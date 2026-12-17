@@ -15,8 +15,8 @@ Guardian is the control plane for VeilNet post-quantum overlays built on Anchor 
 
 ## Identity & Access Control
 - **Global operators**: Hold a tier on the Guardian role ladder (\`guardian-user\`, \`guardian-auditor\`, \`guardian-manager\`, \`guardian-admin\`).
-- **Scoped sub-realm managers (\`guardian-manager\` with \`realmScope: "specific"\`)**: Manager accounts allocated to one or more sub-realms (\`viewer\` or \`operator\`). They see only their allocated sub-realm(s) and cannot access global settings, audit, Manage, PKI, or other realms.
-- **Service accounts (\`guardian-service-account\`)**: Confidential Keycloak OIDC \`client_credentials\` clients bound to RBAC resource privileges (\`realms:read\`, \`realms:write\`, \`telemetry:read\`, \`node-control:write\`, \`realm-members:write\`, etc., where \`write\` implies \`read\`) and a realm scope (\`all\`, \`specific\`, or \`own-created\`).
+- **Scoped sub-realm managers (\`guardian-manager\` with \`realmScope: "specific"\`)**: Manager accounts allocated to one or more sub-realms (\`viewer\` or \`operator\`). They operate only their allocated sub-realm(s) and the users, service accounts, and PKI resources they manage there, and cannot access global Settings or Stack changes.
+- **Service accounts (\`guardian-service-account\`)**: Confidential Keycloak OIDC \`client_credentials\` clients bound to RBAC resource privileges (\`realms:read\`, \`realms:write\`, \`telemetry:read\`, \`node-control:write\`, \`realm-members:write\`, etc., where \`write\` implies \`read\`) and a realm scope (\`all\`, \`specific\`, \`own-created\`, or \`owned-nodes\` for a user's AI agent).
 `;
 
 const ENROLMENT_GUIDE = `# Node Enrolment Reference

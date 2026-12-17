@@ -1,0 +1,259 @@
+{{- include "guardian.validate" . }}
+{{- $full := include "guardian.fullname" . }}
+{{- $pgSvc := .Values.serviceNames.postgres }}
+{{- $secretName := include "guardian.internalSecretsName" . }}
+{{- $pgHba := "" }}
+{{- $pgHbaLines := list
+  "local   all             postgres                                peer"
+  "host    all             postgres        all                     reject"
+}}
+{{- range $cidr := .Values.postgres.allowedCidrs }}
+  {{- $pgHbaLines = append $pgHbaLines (printf "hostssl keycloak        keycloak        %-23s scram-sha-256" $cidr) }}
+  {{- $pgHbaLines = append $pgHbaLines (printf "hostssl guardian        guardian        %-23s scram-sha-256" $cidr) }}
+{{- end }}
+{{- $pgHbaLines = append $pgHbaLines "host    all             all             all                     reject" }}
+{{- $pgHba = printf "%s\n" (join "\n" $pgHbaLines) }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $full }}-postgres-hba
+  labels:
+    {{- include "guardian.labels" . | nindent 4 }}
+    {{- include "guardian.selectorLabels" (dict "root" . "component" "postgres") | nindent 4 }}
+data:
+  pg_hba.conf: |
+{{ $pgHba | indent 4 }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $pgSvc }}
+  labels:
+    {{- include "guardian.labels" . | nindent 4 }}
+    {{- include "guardian.selectorLabels" (dict "root" . "component" "postgres") | nindent 4 }}
+spec:
+  type: ClusterIP
+  clusterIP: None
+  ports:
+    - name: postgres
+      port: 5432
+      targetPort: postgres
+      protocol: TCP
+  selector:
+    {{- include "guardian.selectorLabels" (dict "root" . "component" "postgres") | nindent 4 }}
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: {{ $full }}-postgres
+  labels:
+    {{- include "guardian.labels" . | nindent 4 }}
+    {{- include "guardian.selectorLabels" (dict "root" . "component" "postgres") | nindent 4 }}
+  {{- with .Values.workloadAnnotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  serviceName: {{ $pgSvc }}
+  replicas: 1
+  selector:
+    matchLabels:
+      {{- include "guardian.selectorLabels" (dict "root" . "component" "postgres") | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "guardian.labels" . | nindent 8 }}
+        {{- include "guardian.selectorLabels" (dict "root" . "component" "postgres") | nindent 8 }}
+      annotations:
+        checksum/pg-hba: {{ $pgHba | sha256sum }}
+        {{- with .Values.podAnnotations }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+    spec:
+      {{- include "guardian.imagePullSecrets" . | nindent 6 }}
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 999
+        runAsGroup: 999
+        fsGroup: 999
+        seccompProfile:
+          type: RuntimeDefault
+      {{- with .Values.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      initContainers:
+        # Stage cert-manager's Postgres TLS material with mode 0600 owned by uid 999,
+        # which PostgreSQL requires before enabling ssl = on.
+        - name: stage-tls
+          image: {{ include "guardian.image" (dict "root" . "service" "postgres") }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          command:
+            - /bin/sh
+            - -eu
+            - -c
+            - |
+              cp /tls-src/tls.crt /etc/postgresql/tls/server.crt
+              cp /tls-src/tls.key /etc/postgresql/tls/server.key
+              cp /tls-src/ca.crt  /etc/postgresql/tls/ca.crt
+              chmod 0644 /etc/postgresql/tls/server.crt /etc/postgresql/tls/ca.crt
+              chmod 0600 /etc/postgresql/tls/server.key
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: tls-src
+              mountPath: /tls-src
+              readOnly: true
+            - name: tls-staged
+              mountPath: /etc/postgresql/tls
+      containers:
+        - name: postgres
+          image: {{ include "guardian.image" (dict "root" . "service" "postgres") }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          args:
+            - postgres
+            - -c
+            - config_file=/etc/postgresql/postgresql.conf
+            - -c
+            - hba_file=/etc/postgresql/k8s/pg_hba.conf
+          ports:
+            - name: postgres
+              containerPort: 5432
+              protocol: TCP
+          env:
+            - name: POSTGRES_USER
+              value: postgres
+            - name: POSTGRES_PASSWORD_FILE
+              value: /run/secrets/postgres_superuser_password
+            - name: POSTGRES_DB
+              value: postgres
+            - name: KEYCLOAK_DB_NAME
+              value: keycloak
+            - name: KEYCLOAK_DB_USER
+              value: keycloak
+            - name: KEYCLOAK_DB_PASSWORD_FILE
+              value: /run/secrets/keycloak_db_password
+            - name: GUARDIAN_DB_NAME
+              value: guardian
+            - name: GUARDIAN_DB_USER
+              value: guardian
+            - name: GUARDIAN_DB_PASSWORD_FILE
+              value: /run/secrets/guardian_db_password
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+          # Connectionless readiness/liveness probe (matching postgres/Dockerfile)
+          # so probes never flood AU-9 pgaudit logs with rejected superuser TCP attempts.
+          startupProbe:
+            exec:
+              command:
+                - /bin/sh
+                - -c
+                - 'sed -n 8p "$PGDATA/postmaster.pid" | grep -q "^ready" && grep -qsE "^ *[0-9]+: [0-9A-F]+:1538 [0-9A-F]+:0000 0A " /proc/net/tcp /proc/net/tcp6'
+            periodSeconds: 5
+            timeoutSeconds: 5
+            failureThreshold: 30
+          readinessProbe:
+            exec:
+              command:
+                - /bin/sh
+                - -c
+                - 'sed -n 8p "$PGDATA/postmaster.pid" | grep -q "^ready" && grep -qsE "^ *[0-9]+: [0-9A-F]+:1538 [0-9A-F]+:0000 0A " /proc/net/tcp /proc/net/tcp6'
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 3
+          livenessProbe:
+            exec:
+              command:
+                - /bin/sh
+                - -c
+                - 'sed -n 8p "$PGDATA/postmaster.pid" | grep -q "^ready" && grep -qsE "^ *[0-9]+: [0-9A-F]+:1538 [0-9A-F]+:0000 0A " /proc/net/tcp /proc/net/tcp6'
+            periodSeconds: 15
+            timeoutSeconds: 5
+            failureThreshold: 5
+          resources:
+            {{- toYaml .Values.postgres.resources | nindent 12 }}
+          volumeMounts:
+            - name: pgdata
+              mountPath: /var/lib/postgresql
+            - name: pgaudit
+              mountPath: /var/log/postgresql
+            - name: pg-hba
+              mountPath: /etc/postgresql/k8s
+              readOnly: true
+            - name: tls-staged
+              mountPath: /etc/postgresql/tls
+              readOnly: true
+            - name: run-postgresql
+              mountPath: /run/postgresql
+            - name: secrets
+              mountPath: /run/secrets
+              readOnly: true
+      volumes:
+        - name: pg-hba
+          configMap:
+            name: {{ $full }}-postgres-hba
+            defaultMode: 0444
+        - name: tls-src
+          secret:
+            secretName: {{ include "guardian.postgresTlsSecretName" . }}
+            defaultMode: 0444
+        - name: tls-staged
+          emptyDir:
+            medium: Memory
+        - name: run-postgresql
+          emptyDir:
+            medium: Memory
+        - name: secrets
+          secret:
+            secretName: {{ $secretName }}
+            defaultMode: 0444
+            items:
+              - key: postgres_superuser_password
+                path: postgres_superuser_password
+              - key: keycloak_db_password
+                path: keycloak_db_password
+              - key: guardian_db_password
+                path: guardian_db_password
+        {{- if not .Values.postgres.persistence.enabled }}
+        - name: pgdata
+          emptyDir: {}
+        - name: pgaudit
+          emptyDir: {}
+        {{- end }}
+  {{- if .Values.postgres.persistence.enabled }}
+  volumeClaimTemplates:
+    - metadata:
+        name: pgdata
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        {{- if .Values.postgres.persistence.storageClass }}
+        storageClassName: {{ .Values.postgres.persistence.storageClass | quote }}
+        {{- end }}
+        resources:
+          requests:
+            storage: {{ .Values.postgres.persistence.dataSize }}
+    - metadata:
+        name: pgaudit
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        {{- if .Values.postgres.persistence.storageClass }}
+        storageClassName: {{ .Values.postgres.persistence.storageClass | quote }}
+        {{- end }}
+        resources:
+          requests:
+            storage: {{ .Values.postgres.persistence.auditSize }}
+  {{- end }}

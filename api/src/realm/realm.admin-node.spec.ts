@@ -63,6 +63,8 @@ describe('RealmService admitting an admin node, against a real signer', () => {
         Capability.CAPABILITY_TAINT,
         Capability.CAPABILITY_SUBNETS,
       ],
+      maxRealms: 0,
+      maxNodes: 0,
     });
 
     const realm = {

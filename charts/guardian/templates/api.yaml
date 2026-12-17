@@ -1,0 +1,381 @@
+{{- include "guardian.validate" . }}
+{{- $full := include "guardian.fullname" . }}
+{{- $apiSvc := .Values.serviceNames.api }}
+{{- $colSvc := .Values.serviceNames.collector }}
+{{- $kcSvc := .Values.serviceNames.keycloak }}
+{{- $promSvc := .Values.serviceNames.prometheus }}
+{{- $secretName := include "guardian.internalSecretsName" . }}
+{{- $credSecretName := include "guardian.credentialSecretName" . }}
+{{- $otlpCaSecret := "" }}
+{{- if not .Values.cloudflared.enabled }}
+  {{- $otlpCaSecret = .Values.tls.otlpCaSecretName }}
+  {{- if and (not $otlpCaSecret) .Values.tls.embedEdgeCaForOtlp }}
+    {{- $otlpCaSecret = include "guardian.edgeTlsSecretName" . }}
+  {{- end }}
+{{- end }}
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $apiSvc }}
+  labels:
+    {{- include "guardian.labels" . | nindent 4 }}
+    {{- include "guardian.selectorLabels" (dict "root" . "component" "api") | nindent 4 }}
+spec:
+  type: ClusterIP
+  ports:
+    - name: http
+      port: 3001
+      targetPort: api-http
+      protocol: TCP
+  selector:
+    {{- include "guardian.selectorLabels" (dict "root" . "component" "api") | nindent 4 }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $colSvc }}
+  labels:
+    {{- include "guardian.labels" . | nindent 4 }}
+    {{- include "guardian.selectorLabels" (dict "root" . "component" "api") | nindent 4 }}
+spec:
+  type: ClusterIP
+  ports:
+    - name: otlp-grpc
+      port: 4317
+      targetPort: otlp-grpc
+      protocol: TCP
+      appProtocol: kubernetes.io/h2c
+    - name: metrics
+      port: 8889
+      targetPort: col-metrics
+      protocol: TCP
+  selector:
+    {{- include "guardian.selectorLabels" (dict "root" . "component" "api") | nindent 4 }}
+{{- if .Values.api.confluxPersistence.enabled }}
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ $full }}-conflux
+  labels:
+    {{- include "guardian.labels" . | nindent 4 }}
+    {{- include "guardian.selectorLabels" (dict "root" . "component" "api") | nindent 4 }}
+spec:
+  accessModes: ["ReadWriteOnce"]
+  {{- if .Values.api.confluxPersistence.storageClass }}
+  storageClassName: {{ .Values.api.confluxPersistence.storageClass | quote }}
+  {{- end }}
+  resources:
+    requests:
+      storage: {{ .Values.api.confluxPersistence.size }}
+{{- end }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $full }}-api
+  labels:
+    {{- include "guardian.labels" . | nindent 4 }}
+    {{- include "guardian.selectorLabels" (dict "root" . "component" "api") | nindent 4 }}
+  {{- with .Values.workloadAnnotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  # Single replica: supervises per-realm anchord admin nodes and writes
+  # per-node collector tokens shared with the co-located collector sidecar.
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      {{- include "guardian.selectorLabels" (dict "root" . "component" "api") | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "guardian.labels" . | nindent 8 }}
+        {{- include "guardian.selectorLabels" (dict "root" . "component" "api") | nindent 8 }}
+      {{- with .Values.podAnnotations }}
+      annotations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+    spec:
+      {{- include "guardian.imagePullSecrets" . | nindent 6 }}
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: 30
+      # Resolve the api Service name to pod loopback so the co-located collector
+      # sidecar posts to http://<apiSvc>:3001/otlp without kube-proxy hairpin NAT.
+      hostAliases:
+        - ip: "127.0.0.1"
+          hostnames:
+            - {{ $apiSvc | quote }}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: {{ .Values.image.nodeUid }}
+        runAsGroup: {{ .Values.image.nodeUid }}
+        fsGroup: {{ .Values.image.nodeUid }}
+        seccompProfile:
+          type: RuntimeDefault
+      {{- with .Values.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      initContainers:
+        # Seed a random unissued CSPRNG token file (mode 0600, matching
+        # CollectorCredentials.unissued()) so the collector sidecar starts
+        # cleanly while the API runs database migrations, then hot-reloads the
+        # real fleet tokens when the API atomically rewrites the file at boot.
+        - name: seed-collector-tokens
+          image: {{ include "guardian.image" (dict "root" . "service" "api") }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          command:
+            - node
+            - -e
+            - "const fs=require('fs'),c=require('crypto');fs.writeFileSync('/srv/app/collector/nodes.tokens','unissued-'+c.randomBytes(32).toString('base64url')+'\\n',{mode:0o600})"
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: collector-tokens
+              mountPath: /srv/app/collector
+      containers:
+        - name: api
+          image: {{ include "guardian.image" (dict "root" . "service" "api") }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          ports:
+            - name: api-http
+              containerPort: 3001
+              protocol: TCP
+          env:
+            - name: NODE_ENV
+              value: production
+            - name: PORT
+              value: "3001"
+            - name: OIDC_ISSUER_URL
+              value: {{ printf "https://%s/auth/realms/guardian" .Values.hostname | quote }}
+            - name: OIDC_AUDIENCE
+              value: guardian-api
+            - name: OIDC_JWKS_URI_INTERNAL
+              value: {{ printf "https://%s:8443/auth/realms/guardian/protocol/openid-connect/certs" $kcSvc | quote }}
+            - name: GUARDIAN_MODE
+              value: {{ .Values.mode | quote }}
+            - name: KEYCLOAK_INTERNAL_URL
+              value: {{ printf "https://%s:8443/auth" $kcSvc | quote }}
+            - name: KEYCLOAK_ACCOUNTS_CLIENT_ID
+              value: guardian-accounts
+            - name: KEYCLOAK_ACCOUNTS_CLIENT_SECRET_FILE
+              value: /run/secrets/keycloak_accounts_client_secret
+            - name: KEYCLOAK_AUDIT_CLIENT_ID
+              value: guardian-audit
+            - name: KEYCLOAK_AUDIT_CLIENT_SECRET_FILE
+              value: /run/secrets/keycloak_audit_client_secret
+            - name: KEYCLOAK_SERVICE_ACCOUNTS_CLIENT_ID
+              value: guardian-service-accounts
+            - name: KEYCLOAK_SERVICE_ACCOUNTS_CLIENT_SECRET_FILE
+              value: /run/secrets/keycloak_service_accounts_client_secret
+            - name: DATABASE_URL_FILE
+              value: /run/secrets/guardian_database_url
+            - name: NODE_EXTRA_CA_CERTS
+              value: /srv/app/tls/ca.crt
+            - name: GUARDIAN_CREDENTIAL_FILE
+              value: /run/credential/guardian_credential
+            - name: GUARDIAN_API_URL
+              value: {{ printf "https://%s" .Values.hostname | quote }}
+            - name: GUARDIAN_OTLP_ENDPOINT
+              value: {{ if .Values.overlay.otlpEnabled }}{{ printf "%s:443" .Values.hostname | quote }}{{ else }}""{{ end }}
+            - name: GUARDIAN_OTLP_CA_FILE
+              value: {{ if $otlpCaSecret }}"/srv/app/otlp-ca/ca.crt"{{ else }}""{{ end }}
+            - name: GUARDIAN_COLLECTOR_TOKENS
+              value: /srv/app/collector/nodes.tokens
+            - name: GUARDIAN_INVENTORY_TOKEN_FILE
+              value: /run/secrets/inventory_token
+            - name: GUARDIAN_PROMETHEUS_URL
+              value: {{ printf "http://%s:9090" $promSvc | quote }}
+            - name: GUARDIAN_NODE_CREDENTIAL_DAYS
+              value: {{ .Values.overlay.nodeCredentialDays | quote }}
+            - name: GUARDIAN_DELEGATION_DAYS
+              value: {{ .Values.overlay.delegationDays | quote }}
+            - name: GUARDIAN_RENEWAL_LEAD_DAYS
+              value: {{ .Values.overlay.renewalLeadDays | quote }}
+            - name: GUARDIAN_RECORD_RETENTION_DAYS
+              value: {{ .Values.overlay.recordRetentionDays | quote }}
+            - name: GUARDIAN_INBAND_INTERVAL_SECONDS
+              value: {{ .Values.overlay.inBandIntervalSeconds | quote }}
+            - name: GUARDIAN_METRIC_INTERVAL_SECONDS
+              value: {{ .Values.overlay.metricIntervalSeconds | quote }}
+            - name: GUARDIAN_CONSOLE_CONTROL
+              value: {{ if .Values.overlay.consoleControl }}"on"{{ else }}"off"{{ end }}
+            - name: GUARDIAN_CONFLUX_UPDATES
+              value: {{ if .Values.overlay.confluxUpdates }}"on"{{ else }}"off"{{ end }}
+            - name: GUARDIAN_PROFILE
+              value: {{ .Values.profile | quote }}
+            - name: GUARDIAN_REPORT_MARKING
+              value: {{ .Values.reportMarking | quote }}
+            - name: SEAL_KEY_FILE
+              value: /run/secrets/guardian_seal_key
+            - name: SEAL_KEY_VERSION
+              value: {{ .Values.overlay.sealKeyVersion | quote }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          startupProbe:
+            httpGet:
+              path: /health/ready
+              port: api-http
+            periodSeconds: 5
+            timeoutSeconds: 5
+            failureThreshold: 60
+          readinessProbe:
+            httpGet:
+              path: /health/ready
+              port: api-http
+            periodSeconds: 15
+            timeoutSeconds: 5
+            failureThreshold: 3
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: api-http
+            periodSeconds: 15
+            timeoutSeconds: 5
+            failureThreshold: 5
+          resources:
+            {{- toYaml .Values.api.resources | nindent 12 }}
+          volumeMounts:
+            - name: internal-ca
+              mountPath: /srv/app/tls
+              readOnly: true
+            {{- if $otlpCaSecret }}
+            - name: otlp-ca
+              mountPath: /srv/app/otlp-ca
+              readOnly: true
+            {{- end }}
+            - name: anchor-runtime
+              mountPath: /var/lib/anchor
+            - name: conflux-cache
+              mountPath: /var/lib/conflux
+            - name: collector-tokens
+              mountPath: /srv/app/collector
+            - name: secrets
+              mountPath: /run/secrets
+              readOnly: true
+            - name: guardian-credential
+              mountPath: /run/credential
+              readOnly: true
+            - name: tmp
+              mountPath: /tmp
+        # OTel Collector sidecar: shares the per-node `nodes.tokens` volume with
+        # the API over an in-Pod emptyDir (no ReadWriteMany PVC needed) and runs
+        # as the same UID so the 0600 tokens file remains readable.
+        - name: collector
+          image: {{ include "guardian.image" (dict "root" . "service" "collector") }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          ports:
+            - name: otlp-grpc
+              containerPort: 4317
+              protocol: TCP
+            - name: col-metrics
+              containerPort: 8889
+              protocol: TCP
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          readinessProbe:
+            tcpSocket:
+              port: otlp-grpc
+            periodSeconds: 10
+            timeoutSeconds: 3
+            failureThreshold: 3
+          livenessProbe:
+            tcpSocket:
+              port: otlp-grpc
+            periodSeconds: 15
+            timeoutSeconds: 3
+            failureThreshold: 5
+          resources:
+            {{- toYaml .Values.collector.resources | nindent 12 }}
+          volumeMounts:
+            - name: collector-tokens
+              mountPath: /etc/otelcol/credentials
+              readOnly: true
+            - name: collector-secrets
+              mountPath: /run/secrets
+              readOnly: true
+      volumes:
+        - name: internal-ca
+          secret:
+            secretName: {{ include "guardian.internalCaSecretName" . }}
+            defaultMode: 0444
+            items:
+              - key: ca.crt
+                path: ca.crt
+        {{- if $otlpCaSecret }}
+        - name: otlp-ca
+          secret:
+            secretName: {{ $otlpCaSecret }}
+            defaultMode: 0444
+            items:
+              - key: ca.crt
+                path: ca.crt
+        {{- end }}
+        - name: anchor-runtime
+          emptyDir:
+            medium: Memory
+        - name: conflux-cache
+          {{- if .Values.api.confluxPersistence.enabled }}
+          persistentVolumeClaim:
+            claimName: {{ $full }}-conflux
+          {{- else }}
+          emptyDir: {}
+          {{- end }}
+        - name: collector-tokens
+          emptyDir:
+            medium: Memory
+        - name: tmp
+          emptyDir:
+            medium: Memory
+        - name: secrets
+          secret:
+            secretName: {{ $secretName }}
+            defaultMode: 0444
+            items:
+              - key: guardian_database_url
+                path: guardian_database_url
+              - key: guardian_seal_key
+                path: guardian_seal_key
+              - key: keycloak_accounts_client_secret
+                path: keycloak_accounts_client_secret
+              - key: keycloak_audit_client_secret
+                path: keycloak_audit_client_secret
+              - key: keycloak_service_accounts_client_secret
+                path: keycloak_service_accounts_client_secret
+              - key: inventory_token
+                path: inventory_token
+        - name: collector-secrets
+          secret:
+            secretName: {{ $secretName }}
+            defaultMode: 0444
+            items:
+              - key: inventory_token
+                path: inventory_token
+        - name: guardian-credential
+          secret:
+            secretName: {{ $credSecretName }}
+            defaultMode: 0444
+            items:
+              - key: {{ .Values.secrets.guardianCredentialKey }}
+                path: guardian_credential

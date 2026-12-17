@@ -1,5 +1,4 @@
 import {
-  BadRequestException,
   ConflictException,
   Inject,
   Injectable,
@@ -33,8 +32,7 @@ import {
 import { Turns } from '../common/turns';
 import { ANCHOR_CONFIG, type AnchorConfig } from '../anchor/anchor.config';
 import { AnchorDaemon } from '../anchor/anchor.daemon';
-import { anchorReason, isServiceError } from '../anchor/anchor.errors';
-import { Reason } from '../anchor/gen/anchor/v1/common';
+import { isExpiredDelegationError } from '../anchor/anchor.errors';
 import { GuardianService } from '../guardian/guardian.service';
 import type { ConfluxCheck } from './conflux.dto';
 import { ConfluxPin, PinRefused, type Tree } from './conflux.pin';
@@ -645,21 +643,4 @@ export class ConfluxUpdater implements OnApplicationBootstrap, OnModuleDestroy {
 /** A live release as the log names it: `conflux dev-latest (1a2b3c4d5e6f, update)`. */
 function describeLive(live: LiveRelease): string {
   return `conflux ${live.release.tag} (${live.release.commit.slice(0, 12)}, ${live.source})`;
-}
-
-/** Whether a pin-proof failure was caused by guardian's own lapsed delegation. */
-function isExpiredDelegationError(error: unknown): boolean {
-  const cause = error instanceof Error ? error.cause : undefined;
-  if (
-    isServiceError(cause) &&
-    anchorReason(cause) === Reason.REASON_CRED_REFUSED &&
-    /expired/i.test(cause.details)
-  ) {
-    return true;
-  }
-  return (
-    (error instanceof BadRequestException ||
-      error instanceof ConflictException) &&
-    /expired|issued after a delegation|after parent link/i.test(error.message)
-  );
 }

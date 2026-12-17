@@ -25,6 +25,7 @@ import {
 } from "@/components/console/agent/vocabulary"
 import { CodeBlock } from "@/components/console/code-block"
 import { CopyButton } from "@/components/console/copy-button"
+import { ProblemText } from "@/components/console/form-field"
 import { InfoTip } from "@/components/console/info-tip"
 import { EditButton, EditForm, InlineEdit, useEditing } from "@/components/console/inline-edit"
 import { swap } from "@/components/console/motion"
@@ -316,10 +317,10 @@ function AccountNotice({
         label === "Active" ? "bg-muted/50" : "bg-destructive/8"
       )}
     >
-      <span className="min-w-0 flex-1">
+      <div className="min-w-0 flex-1">
         {words}
-        {error && <span className="block text-destructive">{error}</span>}
-      </span>
+        {error && <ProblemText className="mt-1">{error}</ProblemText>}
+      </div>
       {renews && task && (
         <Button size="sm" variant="outline" onClick={() => void renew(task)} disabled={turnOn.isPending}>
           {turnOn.isPending && <Spinner data-icon="inline-start" aria-hidden />}
@@ -487,12 +488,10 @@ function AddTask({ task }: { task: AgentTask }) {
   }
   return (
     <div className="flex flex-wrap items-center gap-x-3 gap-y-2 border bg-muted/50 px-3 py-2.5">
-      <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+      <div className="flex min-w-0 flex-1 flex-col gap-0.5">
         <span className="text-sm font-medium">Add {TASK_WORD[task].toLowerCase()} to your agent</span>
-        <span className="text-xs text-foreground/60">
-          {error ? <span className="text-destructive">{error}</span> : TASK_LINE[task]}
-        </span>
-      </span>
+        {error ? <ProblemText>{error}</ProblemText> : <span className="text-xs text-foreground/60">{TASK_LINE[task]}</span>}
+      </div>
       <Button onClick={() => void add()} disabled={turnOn.isPending} className="max-sm:w-full">
         {turnOn.isPending && <Spinner data-icon="inline-start" aria-hidden />}
         {turnOn.isPending ? "Adding…" : `Add ${TASK_WORD[task].toLowerCase()}`}
@@ -523,6 +522,7 @@ function SwitchRow({
 }) {
   const [error, setError] = React.useState("")
   const id = React.useId()
+  const descId = `${id}-desc`
   if (!may && !on) return null
 
   async function flip(next: boolean) {
@@ -536,14 +536,27 @@ function SwitchRow({
 
   return (
     <li className="flex items-center gap-3 px-3 py-2.5 max-md:min-h-14">
-      <label htmlFor={id} className="flex min-w-0 flex-1 cursor-pointer flex-col gap-0.5">
-        <span className="text-sm font-medium">{title}</span>
-        <span className="text-xs text-muted-foreground">
-          {error ? <span className="text-destructive">{error}</span> : line}
-        </span>
-      </label>
+      <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+        <label htmlFor={id} className="cursor-pointer text-sm font-medium">
+          {title}
+        </label>
+        {error ? (
+          <ProblemText id={descId}>{error}</ProblemText>
+        ) : (
+          <span id={descId} className="text-xs text-muted-foreground">
+            {line}
+          </span>
+        )}
+      </div>
       {pending && <Spinner aria-label="Saving" />}
-      <Switch id={id} checked={on} disabled={pending || (!may && !on)} onCheckedChange={(v) => void flip(v)} />
+      <Switch
+        id={id}
+        checked={on}
+        disabled={pending || (!may && !on)}
+        aria-describedby={descId}
+        aria-invalid={error ? true : undefined}
+        onCheckedChange={(v) => void flip(v)}
+      />
     </li>
   )
 }
@@ -854,23 +867,25 @@ function CadenceRow({ task: t, stale }: { task: ApiAgentTask; stale: boolean }) 
 
   return (
     <li className="flex flex-wrap items-center gap-x-3 gap-y-1.5 px-3 py-2.5">
-      <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+      <div className="flex min-w-0 flex-1 flex-col gap-0.5">
         <label htmlFor={id} className="text-sm font-medium">
           {TASK_WORD[t.task]}
         </label>
-        <span className="flex items-center gap-1.5 text-xs text-muted-foreground">
-          {error ? (
-            <span className="text-destructive">{error}</span>
-          ) : stale ? (
-            "Could not be read."
-          ) : (
-            <>
-              <StatusDot tone={state.tone} className="size-2" />
-              {state.word}
-            </>
-          )}
-        </span>
-      </span>
+        {error ? (
+          <ProblemText>{error}</ProblemText>
+        ) : (
+          <span className="flex items-center gap-1.5 text-xs text-muted-foreground">
+            {stale ? (
+              "Could not be read."
+            ) : (
+              <>
+                <StatusDot tone={state.tone} className="size-2" />
+                {state.word}
+              </>
+            )}
+          </span>
+        )}
+      </div>
       <span className="text-xs text-muted-foreground tabular-nums">{cadenceOf(t.cadenceMinutes).perDay}</span>
       {set.isPending && <Spinner aria-label="Saving" />}
       <NativeSelect

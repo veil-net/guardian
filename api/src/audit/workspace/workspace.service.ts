@@ -23,7 +23,8 @@ import type { Readable } from 'node:stream';
 import { AccountsService } from '../../accounts/accounts.service';
 import {
   EXTERNAL_AUDITOR,
-  GuardianRole,
+  isUserOnlyRole,
+  onTheLadder,
   type GuardianPrincipal,
 } from '../../auth/roles';
 import type { Actor } from '../../common/actor';
@@ -105,9 +106,9 @@ export interface AuditDetail extends AuditView {
   requests: RequestView[];
 }
 
-/** Whether the principal holds a tier of the ladder at auditor or above. */
+/** Whether the principal holds an internal role above user (admin, manager, or auditor). */
 const internal = (user: GuardianPrincipal) =>
-  user.roles.includes(GuardianRole.Auditor);
+  onTheLadder(user.roles) && !isUserOnlyRole(user.roles);
 const who = (user: GuardianPrincipal) => user.username ?? user.subject;
 
 /** Every write's refusal once the audit is closed. */

@@ -1,0 +1,282 @@
+# Guardian Kubernetes Helm chart values.
+#
+# cert-manager must already be installed in the cluster. Point `tls.issuerRef`
+# at your existing ClusterIssuer or Issuer, set `hostname`, and supply your
+# Guardian realm credential via `secrets.guardianCredentialExistingSecret`
+# (recommended) or `--set-file secrets.guardianCredential=./guardian.credentials`.
+
+# Public hostname browsers, nodes, MCP clients, and OTLP telemetry reach
+# Guardian at (required).
+hostname: ""
+# Optional second IPv4 address added as an IP SAN on the edge certificate and
+# Caddy listener.
+hostIp: ""
+
+# Container images (published to GHCR by `.github/workflows/publish.yml`).
+image:
+  namespace: ghcr.io/veil-net/guardian
+  tag: latest
+  pullPolicy: IfNotPresent
+  pullSecrets: []
+  # UID of the `node` user in api/app/mcp images: 1000 on stock Node base,
+  # 10001 on the optional FIPS Node base.
+  nodeUid: 1000
+
+# External TLS certificate managed by your existing cert-manager installation.
+tls:
+  # Existing cert-manager ClusterIssuer or Issuer to issue the edge certificate.
+  issuerRef:
+    name: ""
+    kind: ClusterIssuer
+    group: cert-manager.io
+  # Optional: use an existing kubernetes.io/tls Secret instead of requesting a
+  # Certificate from cert-manager.
+  existingSecret: ""
+  duration: 2160h
+  renewBefore: 720h
+  privateKey:
+    algorithm: ECDSA
+    size: 384
+  # Set true when `tls.issuerRef` is a private enterprise CA not in node OS
+  # trust stores: mounts `ca.crt` from the edge TLS secret into the API and
+  # sets GUARDIAN_OTLP_CA_FILE so commissioned node manifests embed it.
+  embedEdgeCaForOtlp: false
+  # Optional: name of a separate Secret holding `ca.crt` for GUARDIAN_OTLP_CA_FILE.
+  otlpCaSecretName: ""
+
+# Internal cluster PKI managed automatically by cert-manager (self-signed
+# namespace CA -> Postgres TLS + Keycloak strict-FIPS BCFKS + service CA trust).
+internalTls:
+  caDuration: 87600h
+  caRenewBefore: 8760h
+  certDuration: 8760h
+  certRenewBefore: 720h
+  # cert-manager PKCS12 keystore profile (`Modern2023` avoids LegacyRC2 / 3DES on
+  # cert-manager >=1.15; set to "" only on older cert-manager releases).
+  keycloakPkcs12Profile: "Modern2023"
+
+# Compliance jurisdiction profile: us-dod | au-ism | uk-mod
+profile: us-dod
+# Optional report marking override (empty uses the profile default; <=64 chars).
+reportMarking: ""
+
+# Identity mode: standalone | brokered
+mode: standalone
+# Required only when `mode: brokered`.
+brokered:
+  idpDisplayName: "Agency SSO"
+  idpIssuer: ""
+  idpAuthUrl: ""
+  idpTokenUrl: ""
+  idpJwksUrl: ""
+  idpClientId: ""
+  # Inline secret or key inside `secrets.existingSecret` (`agency_idp_client_secret`).
+  idpClientSecret: ""
+  groupAdmin: "/guardian-admins"
+  groupManager: "/guardian-managers"
+  groupAuditor: "/guardian-auditors"
+  groupUser: "/guardian-users"
+
+# Optional AC-8 system-use notice overrides (empty uses the profile defaults).
+loginBanner:
+  # "" (use profile default), "true", or "false"
+  enabled: ""
+  title: ""
+  text: ""
+
+# Console product visibility flags (`protect` and `audit`). Discover is always on.
+console:
+  protect: true
+  audit: true
+
+# Overlay, renewal, telemetry, and control plane settings.
+overlay:
+  nodeCredentialDays: 90
+  delegationDays: 180
+  renewalLeadDays: 14
+  recordRetentionDays: 14
+  inBandIntervalSeconds: 30
+  metricIntervalSeconds: 60
+  consoleControl: true
+  confluxUpdates: true
+  sealKeyVersion: 1
+  otlpEnabled: true
+
+# Secrets configuration.
+# For production / GitOps, create the realm credential Secret ahead of time and
+# reference it via `secrets.guardianCredentialExistingSecret`.
+secrets:
+  # Existing Secret holding the Guardian realm credential (recommended).
+  guardianCredentialExistingSecret: ""
+  guardianCredentialKey: guardian_credential
+  # Inline realm credential (alternative to existingSecret, e.g. via --set-file).
+  guardianCredential: ""
+  # Optional pre-created Secret holding all internal credentials (keys:
+  # postgres_superuser_password, keycloak_db_password, guardian_db_password,
+  # guardian_database_url, keycloak_bootstrap_password,
+  # keycloak_keystore_password, keycloak_truststore_password,
+  # keycloak_app_client_secret, keycloak_accounts_client_secret,
+  # keycloak_audit_client_secret, keycloak_service_accounts_client_secret,
+  # guardian_seal_key, inventory_token, and optionally agency_idp_client_secret).
+  # When empty, the chart generates and preserves them across upgrades via lookup.
+  existingSecret: ""
+
+# Kubernetes Service names. The defaults match the internal DNS names baked
+# into Guardian's stock container images (Caddyfile, collector/config.yaml,
+# prometheus/prometheus.yml). Deploy Guardian in its own dedicated namespace.
+serviceNames:
+  postgres: postgres
+  keycloak: keycloak
+  api: api
+  collector: collector
+  prometheus: prometheus
+  app: app
+  mcp: mcp
+  caddy: caddy
+
+# Edge reverse proxy (Caddy): single entry point on port 443 carrying HTTPS,
+# HTTP/2, OTLP/gRPC, MCP, Keycloak (/auth), and public CRL/node-renewal routes.
+edge:
+  replicas: 1
+  service:
+    type: LoadBalancer
+    port: 443
+    annotations: {}
+  resources:
+    requests:
+      cpu: 50m
+      memory: 64Mi
+    limits:
+      memory: 256Mi
+
+# Optional Kubernetes Ingress fronting Caddy.
+# Note: Guardian requires HTTP/2 + gRPC (OTLP) on port 443 alongside HTTPS.
+# With an Ingress controller, enable TLS passthrough to Caddy (recommended) or
+# HTTPS backend protocol via `ingress.annotations`.
+ingress:
+  enabled: false
+  className: ""
+  annotations: {}
+  # When true, adds `cert-manager.io/cluster-issuer` or `cert-manager.io/issuer`
+  # on the Ingress so cert-manager's ingress-shim creates the edge Certificate
+  # (and skips rendering the chart's own edge Certificate to avoid collisions).
+  annotateIssuer: false
+
+# Optional Cloudflare Tunnel (`GUARDIAN_INGRESS=cloudflare`) routing to the
+# internal-only `<caddy>-tunnel` Service on port 8444.
+cloudflared:
+  enabled: false
+  replicas: 1
+  image: cloudflare/cloudflared:2026.12.1@sha256:f982e967f083fdb1c6da08954f21e839e117c269f914ec84bfb364f944788cc7
+  tokenExistingSecret: ""
+  tokenSecretKey: cloudflared_token
+  # Optional Secret holding `ca.crt` for Caddy's edge certificate when `tls.issuerRef`
+  # is a private CA (mounted at /etc/cloudflared/ca/ca.crt for Cloudflare's Origin CA Pool).
+  originCaSecretName: ""
+  resources:
+    requests:
+      cpu: 25m
+      memory: 64Mi
+    limits:
+      memory: 256Mi
+
+postgres:
+  # CIDRs allowed over TLS (`hostssl`, SCRAM-SHA-256) in Kubernetes `pg_hba.conf`.
+  # NetworkPolicy restricts ingress on 5432 exclusively to keycloak and api pods.
+  allowedCidrs:
+    - "0.0.0.0/0"
+    - "::/0"
+  persistence:
+    enabled: true
+    storageClass: ""
+    dataSize: 20Gi
+    auditSize: 5Gi
+  resources:
+    requests:
+      cpu: 250m
+      memory: 512Mi
+    limits:
+      memory: 2Gi
+
+keycloak:
+  bootstrapAdminUsername: bootstrap-admin
+  logLevel: info
+  persistence:
+    enabled: true
+    storageClass: ""
+    size: 2Gi
+  resources:
+    requests:
+      cpu: 250m
+      memory: 768Mi
+    limits:
+      memory: 2Gi
+
+api:
+  confluxPersistence:
+    enabled: true
+    storageClass: ""
+    size: 2Gi
+  resources:
+    requests:
+      cpu: 250m
+      memory: 512Mi
+    limits:
+      memory: 2Gi
+
+# OTel Collector runs as a sidecar inside the API Pod so both share the
+# per-node `nodes.tokens` file over an in-Pod volume without requiring RWX PVCs.
+collector:
+  resources:
+    requests:
+      cpu: 100m
+      memory: 128Mi
+    limits:
+      memory: 1Gi
+
+prometheus:
+  persistence:
+    enabled: true
+    storageClass: ""
+    size: 20Gi
+  resources:
+    requests:
+      cpu: 100m
+      memory: 512Mi
+    limits:
+      memory: 2Gi
+
+# Console BFF: pinned to 1 replica because BFF sessions and OIDC PKCE state are
+# held in-memory per process.
+app:
+  resources:
+    requests:
+      cpu: 100m
+      memory: 256Mi
+    limits:
+      memory: 1Gi
+
+mcp:
+  replicas: 1
+  resources:
+    requests:
+      cpu: 50m
+      memory: 128Mi
+    limits:
+      memory: 512Mi
+
+# Restrict inter-pod traffic to mirror Docker Compose's internal/edge boundary.
+networkPolicy:
+  enabled: true
+
+# Extra annotations applied to all Deployment / StatefulSet metadata (e.g.
+# Stakater Reloader `reloader.stakater.com/auto: "true"` to roll workloads
+# automatically when cert-manager renews TLS Secrets).
+workloadAnnotations: {}
+
+# Extra annotations applied to all Pod templates.
+podAnnotations: {}
+
+nodeSelector: {}
+tolerations: []
+affinity: {}

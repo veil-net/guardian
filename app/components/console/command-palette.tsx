@@ -66,7 +66,7 @@ export function CommandPalette() {
         variant="outline"
         onClick={() => setOpen(true)}
         aria-keyshortcuts="Control+K Meta+K"
-        className="max-md:size-9 max-md:border-transparent max-md:bg-transparent max-md:dark:border-transparent max-md:dark:bg-transparent md:w-64 md:justify-start md:bg-muted/50 md:text-muted-foreground"
+        className="max-md:size-9 max-md:border-transparent max-md:bg-transparent max-md:dark:border-transparent max-md:dark:bg-transparent md:w-64 md:justify-start md:bg-muted/50 md:text-foreground/60"
       >
         <SearchIcon />
         {/* Its name is what it says; a phone shows the mark alone and reads the words. */}
@@ -219,7 +219,7 @@ function Palette({ input, close }: { input: React.Ref<HTMLInputElement>; close: 
     ...(g.can.audit
       ? [{ id: "evidence-pack", title: "Build evidence pack", group: "Actions" as const, run: then(() => g.openModal({ kind: "evidence-pack" })) }]
       : []),
-    ...(g.can.realm
+    ...(g.can.realm && g.can.audit
       ? [
           { id: "start-review", title: "Start access review", group: "Actions" as const, run: then(() => g.openModal({ kind: "start-review" })) },
           { id: "new-audit", title: "Create audit", group: "Actions" as const, run: then(() => g.openModal({ kind: "new-audit" })) },
@@ -247,8 +247,8 @@ function Palette({ input, close }: { input: React.Ref<HTMLInputElement>; close: 
 
   // The active option stays in view as the arrows move it. A block body: scrollIntoView may return a Promise.
   React.useEffect(() => {
-    document.getElementById(optionId(at))?.scrollIntoView({ block: "nearest" })
-  })
+    document.getElementById(`${id}-option-${at}`)?.scrollIntoView({ block: "nearest" })
+  }, [at, id])
 
   const onKeyDown = (e: React.KeyboardEvent) => {
     const move = { ArrowDown: at + 1, ArrowUp: at - 1, Home: 0, End: shown.length - 1 }[e.key]

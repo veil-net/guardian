@@ -1,0 +1,16 @@
+apiVersion: v2
+name: guardian
+description: Self-hosted VeilNet Guardian control plane for Kubernetes with cert-manager TLS
+type: application
+version: 0.1.0
+appVersion: "latest"
+kubeVersion: ">=1.28.0-0"
+home: https://github.com/veil-net/guardian
+sources:
+  - https://github.com/veil-net/guardian
+keywords:
+  - veilnet
+  - guardian
+  - zero-trust
+  - post-quantum
+  - cert-manager

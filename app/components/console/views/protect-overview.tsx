@@ -26,15 +26,15 @@ import { useRealmHours } from "@/hooks/use-telemetry"
 import { plural } from "@/lib/guardian/format"
 
 /**
- * Protect's overview. For an admin or a manager it opens with the Agent
- * section (what their AI agent found: its figures, findings per day, the
- * steps it suggests and the latest findings, or the way to link one), then
- * the secure network; a user sees the secure network alone, as before. The
- * secure network is the realms and their nodes on a map with how they are
- * reached (a node with an open finding marked on it), the overlay at a glance
- * as figure tiles, the nodes that need someone beside this guardian's realm
- * credential, then the last hour and the latest control activity. What runs
- * the fleet is on Stack & compliance.
+ * Protect's overview. The network visualiser is the main view and first
+ * section for every Protect role (realms and their nodes on a map with how
+ * they are reached, a node with an open finding marked on it). For an admin
+ * or a manager, AI agent intrusion detection sits below it (its figures,
+ * findings per day, suggested actions and latest findings, or the way to link
+ * one), followed by the fleet & overlay sections (figure tiles, nodes needing
+ * attention beside this guardian's realm credential, the last hour and the
+ * latest control activity); a user sees the network visualiser and fleet
+ * panels alone. What runs the fleet is on Stack & compliance.
  */
 export function ProtectOverviewView() {
   const g = useConsole()
@@ -160,7 +160,7 @@ function ProtectOverview() {
   // The agent's findings are an admin's and a manager's: a user sees the secure network alone, as before.
   const agent = g.isManager
   // The page's one read of the open findings, polled here: the map's marks and Nodes needing attention.
-  const marks = useNodeFindings(agent, g.live)
+  const { marks, open } = useNodeFindings(agent, g.live)
 
   const commissionRealm = g.realms.find((r) => r.depth > 0 && g.canOperateRealm(r.id)) ?? g.realms.find((r) => g.canOperateRealm(r.id))
   const openCommission = () => commissionRealm && g.openModal({ kind: "commission", realmId: commissionRealm.id })
@@ -172,7 +172,7 @@ function ProtectOverview() {
         description={
           g.realms.length === 0
             ? "Nodes, realms and overlay traffic for your account."
-            : `${agent ? "Intrusions, nodes" : "Nodes"}, realms and overlay traffic across ${g.realms.length === 1 ? g.realmLabel(g.realms[0]) : `all ${g.realms.length} realms`}.`
+            : `Realms, nodes, overlay traffic${agent ? " and intrusion detection" : ""} across ${g.realms.length === 1 ? g.realmLabel(g.realms[0]) : `all ${g.realms.length} realms`}.`
         }
       >
         {g.can.commission && commissionRealm && (
@@ -185,22 +185,22 @@ function ProtectOverview() {
 
       <ProductPages product="protect" />
 
+      <NetworkMap marks={marks} />
+
       {agent && (
         <OverviewSection
-          title="Agent"
+          title="AI agent intrusion detection"
           action={
             <Link href="/protect/agent" className={cn(linkText, "text-xs font-medium")}>
               Agent page
             </Link>
           }
         >
-          <AgentOverview />
+          <AgentOverview open={open} />
         </OverviewSection>
       )}
 
-      <Network agent={agent}>
-        <NetworkMap marks={marks} />
-
+      <FleetSections agent={agent}>
         <TileStrip label="Fleet at a glance" tiles={tiles} />
 
         <div className="flex flex-wrap items-start gap-4">
@@ -213,7 +213,7 @@ function ProtectOverview() {
           <HourCard className="grow-999 basis-140" hour={hours.data} pending={hours.pending} meta="Sum across all nodes" href="/protect/telemetry" />
           {g.can.manage && <LatestControlCard className="grow basis-80" />}
         </div>
-      </Network>
+      </FleetSections>
 
       {g.can.realm && (
         <p className="flex items-center gap-2 text-xs text-muted-foreground">
@@ -231,8 +231,8 @@ function ProtectOverview() {
   )
 }
 
-/** The secure network: its own section under the agent's, or the whole page as before for a role with no agent. */
-function Network({ agent, children }: { agent: boolean; children: React.ReactNode }) {
+/** Fleet and overlay panels: their own section below AI agent intrusion detection, or bare for a role with no agent section. */
+function FleetSections({ agent, children }: { agent: boolean; children: React.ReactNode }) {
   if (!agent) return <>{children}</>
-  return <OverviewSection title="Secure network">{children}</OverviewSection>
+  return <OverviewSection title="Fleet & overlay">{children}</OverviewSection>
 }

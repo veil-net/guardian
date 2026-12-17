@@ -64,7 +64,7 @@ function refusalWords(e: unknown): { title: string; line: string } {
   if (e instanceof ApiError && e.status === 400)
     return {
       title: "This client can’t be linked",
-      line: "Its client id or return address isn’t your agent’s, or the agent’s account is disabled or expired. Check them on Protect, Agent, then start again from the AI client.",
+      line: "Its client id or return address isn’t your agent’s, or the agent’s account is disabled or expired. Check them on your Agent page, then start again from the AI client.",
     }
   return {
     title: "The request couldn’t be checked",
@@ -178,7 +178,11 @@ function Question({
   const realms =
     agent.realmScope === "all"
       ? "All realms"
-      : `${agent.realmIds.length} ${agent.realmIds.length === 1 ? "realm" : "realms"}`
+      : agent.realmScope === "owned-nodes"
+        ? "Your own nodes"
+        : agent.realmScope === "own-created"
+          ? "Realms it created"
+          : `${agent.realmIds.length} ${agent.realmIds.length === 1 ? "realm" : "realms"}`
   return (
     <>
       <div className="flex flex-col gap-1">
@@ -218,7 +222,7 @@ function Question({
         </div>
         <p className="inline-flex items-center justify-center gap-1.5 text-center text-xs text-muted-foreground">
           <BotIcon aria-hidden className="size-3 shrink-0" />
-          Unlink it any time on Protect, Agent.
+          Unlink it any time on your Agent page.
         </p>
       </div>
     </>
@@ -284,7 +288,7 @@ export function LinkApproval({ request, signer }: { request: ApiAuthorizeRequest
           <Spinner />
           Returning you to {client}, which finishes the link.
         </p>
-        <p className="text-sm text-muted-foreground">Unlink it any time on Protect, Agent.</p>
+        <p className="text-sm text-muted-foreground">Unlink it any time on your Agent page.</p>
       </div>
     )
   } else if (answered === false) {

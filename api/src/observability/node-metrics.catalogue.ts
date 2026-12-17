@@ -13,7 +13,7 @@
  * - a counter as its per-second rate, summed over its labels;
  * - a gauge as its value;
  * - a running total anchor reports as a gauge (`anchor_forward_failures`, the
- *   translator's packet counts) as its rate of change, `deriv`;
+ *   IPv4-in-IPv6 wrapper's packet counts) as its rate of change, `deriv`;
  * - a histogram as its mean, `_sum / _count`: anchord sets no buckets, so the
  *   SDK's millisecond defaults apply to values in seconds and no percentile is
  *   worth reading;
@@ -619,26 +619,33 @@ export const CATALOGUE: ChartSpec[] = [
     gauge('anchor_host_ports'),
   ),
   one(
-    'translated-clients',
+    'ipv4-clients',
     'Routing & host',
-    'Translated clients',
+    'IPv4 clients',
     'count',
-    gauge('anchor_translated_clients'),
-  ),
-  pair(
-    'translated',
-    'Routing & host',
-    'Packets translated',
-    'per_second',
-    ['to IPv6', deriv('anchor_translated_to_ipv6')],
-    ['to IPv4', deriv('anchor_translated_to_ipv4')],
+    gauge('anchor_ipv4_clients'),
   ),
   one(
-    'translation-refused',
+    'ipv4-flows',
     'Routing & host',
-    'Translations refused',
+    'IPv4 flows',
+    'count',
+    gauge('anchor_ipv4_flows'),
+  ),
+  pair(
+    'ipv4-packets',
+    'Routing & host',
+    'IPv4 packets',
     'per_second',
-    deriv('anchor_translation_refused'),
+    ['wrapped', deriv('anchor_ipv4_wrapped')],
+    ['unwrapped', deriv('anchor_ipv4_unwrapped')],
+  ),
+  one(
+    'ipv4-refused',
+    'Routing & host',
+    'IPv4 packets refused',
+    'per_second',
+    deriv('anchor_ipv4_refused'),
   ),
 
   // --- resources --------------------------------------------------------------
@@ -718,12 +725,12 @@ export const CATALOGUE: ChartSpec[] = [
   ),
 
   // --- LAN discovery --------------------------------------------------------
-  one(
+  byRate(
     'lan-peers',
     'LAN discovery',
     'LAN peers found',
-    'per_second',
-    rate('anchor_lan_peers_found_total'),
+    'anchor_lan_peers_found_total',
+    'iface',
   ),
   one(
     'lan-answered',

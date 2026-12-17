@@ -1,0 +1,96 @@
+{{- if .Values.cloudflared.enabled }}
+{{- include "guardian.validate" . }}
+{{- $full := include "guardian.fullname" . }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $full }}-cloudflared
+  labels:
+    {{- include "guardian.labels" . | nindent 4 }}
+    {{- include "guardian.selectorLabels" (dict "root" . "component" "cloudflared") | nindent 4 }}
+  {{- with .Values.workloadAnnotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  replicas: {{ .Values.cloudflared.replicas }}
+  selector:
+    matchLabels:
+      {{- include "guardian.selectorLabels" (dict "root" . "component" "cloudflared") | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "guardian.labels" . | nindent 8 }}
+        {{- include "guardian.selectorLabels" (dict "root" . "component" "cloudflared") | nindent 8 }}
+      {{- with .Values.podAnnotations }}
+      annotations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+    spec:
+      {{- include "guardian.imagePullSecrets" . | nindent 6 }}
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      {{- with .Values.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: cloudflared
+          image: {{ .Values.cloudflared.image | quote }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          args:
+            - tunnel
+            - run
+            - --token-file
+            - /run/secrets/cloudflared_token
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            {{- toYaml .Values.cloudflared.resources | nindent 12 }}
+          volumeMounts:
+            - name: token
+              mountPath: /run/secrets
+              readOnly: true
+            {{- if .Values.cloudflared.originCaSecretName }}
+            - name: origin-ca
+              mountPath: /etc/cloudflared/ca
+              readOnly: true
+            {{- end }}
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: token
+          secret:
+            secretName: {{ .Values.cloudflared.tokenExistingSecret }}
+            defaultMode: 0444
+            items:
+              - key: {{ .Values.cloudflared.tokenSecretKey }}
+                path: cloudflared_token
+        {{- if .Values.cloudflared.originCaSecretName }}
+        - name: origin-ca
+          secret:
+            secretName: {{ .Values.cloudflared.originCaSecretName }}
+            defaultMode: 0444
+            items:
+              - key: ca.crt
+                path: ca.crt
+        {{- end }}
+        - name: tmp
+          emptyDir: {}
+{{- end }}

@@ -70,6 +70,8 @@ concurrency:
 env:
   # What the API and the app build and run on, as their Dockerfiles' NODE_BASE.
   NODE_IMAGE: node:26-trixie-slim
+  # Python container shared by deploy checks (`setup-otel.sh`, `setup-wizard.sh`, `deploy-bundle.sh`, `helm-check.sh`).
+  PY_IMAGE: python:3.13-slim@sha256:e123d49d13f666b842ae2b925bf30703910481c67c89edc0a6b42e09d2b2168d
   # conflux's production release, unless a run started by hand names the other channel.
   CONFLUX_CHANNEL: ${{ inputs.channel || 'latest' }}
 
@@ -293,11 +295,13 @@ jobs:
       - name: setup.sh parses, answers --help and chooses the conflux channel as documented
         run: docker run --rm -v "$PWD:/repo:ro" -w /repo "$NODE_IMAGE" bash -c 'bash -n setup.sh && bash ./setup.sh --help >/dev/null && bash ci/setup-channel.sh'
       - name: setup.sh derives OTLP endpoint and CA across direct and Cloudflare ingress
-        run: docker run --rm -v "$PWD:/repo:ro" -w /repo python:3.13-slim@sha256:e123d49d13f666b842ae2b925bf30703910481c67c89edc0a6b42e09d2b2168d bash ci/setup-otel.sh
+        run: docker run --rm -v "$PWD:/repo:ro" -w /repo "$PY_IMAGE" bash ci/setup-otel.sh
       - name: setup.sh standalone installer and guided wizard
-        run: docker run --rm -v "$PWD:/repo:ro" -w /repo python:3.13-slim@sha256:e123d49d13f666b842ae2b925bf30703910481c67c89edc0a6b42e09d2b2168d bash ci/setup-wizard.sh
+        run: docker run --rm -v "$PWD:/repo:ro" -w /repo "$PY_IMAGE" bash ci/setup-wizard.sh
       - name: Publish workflow policy, deploy bundle image, and standalone compose resolve
         run: bash ci/deploy-bundle.sh
+      - name: Kubernetes Helm chart lints and renders across modes
+        run: bash ci/helm-check.sh
       # Against what setup.sh would write into secrets/.env: the template with an
       # address filled in, and the block setup derives from it. A variable that
       # neither sets is a failure here, not a warning -- compose would start the
@@ -369,13 +373,16 @@ jobs:
         run: |
           image="$(sed -n 's/^ARG CADDY_IMAGE=//p' caddy/Dockerfile)"
           [ -n "$image" ] || { echo "::error file=caddy/Dockerfile::no ARG CADDY_IMAGE"; exit 1; }
-          for tls in internal own acme; do
-            docker run --rm -v "$PWD/caddy/Caddyfile:/etc/caddy/Caddyfile:ro" \
-              -e GUARDIAN_HOST=guardian.example.gov -e GUARDIAN_TLS="$tls" \
-              -e GUARDIAN_ACME_EMAIL=ops@example.gov \
-              "$image" caddy adapt --config /etc/caddy/Caddyfile >/dev/null
-            echo "caddy adapts with GUARDIAN_TLS=${tls}"
-          done
+          docker run --rm -v "$PWD/caddy/Caddyfile:/etc/caddy/Caddyfile:ro" \
+            -e GUARDIAN_HOST=guardian.example.gov -e GUARDIAN_ACME_EMAIL=ops@example.gov \
+            --entrypoint sh "$image" -ec '
+              for tls in internal own acme; do
+                for ip in "" 192.0.2.10; do
+                  GUARDIAN_TLS="$tls" GUARDIAN_HOST_IP="$ip" caddy adapt --config /etc/caddy/Caddyfile >/dev/null
+                  echo "caddy adapts with GUARDIAN_TLS=${tls} GUARDIAN_HOST_IP=${ip:-none}"
+                done
+              done
+            '
 
   # The API image as a deployment builds it: from the newest release of this
   # run's conflux channel, fetched and verified by the Dockerfile's conflux

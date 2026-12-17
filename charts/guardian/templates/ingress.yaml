@@ -1,0 +1,44 @@
+{{- if .Values.ingress.enabled }}
+{{- include "guardian.validate" . }}
+{{- $full := include "guardian.fullname" . }}
+{{- $caddySvc := .Values.serviceNames.caddy }}
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: {{ $full }}
+  labels:
+    {{- include "guardian.labels" . | nindent 4 }}
+  {{- $hasIssuerAnn := and .Values.ingress.annotateIssuer (not .Values.tls.existingSecret) }}
+  {{- if or $hasIssuerAnn .Values.ingress.annotations }}
+  annotations:
+    {{- if $hasIssuerAnn }}
+    {{- if eq .Values.tls.issuerRef.kind "ClusterIssuer" }}
+    cert-manager.io/cluster-issuer: {{ .Values.tls.issuerRef.name | quote }}
+    {{- else }}
+    cert-manager.io/issuer: {{ .Values.tls.issuerRef.name | quote }}
+    {{- end }}
+    {{- end }}
+    {{- with .Values.ingress.annotations }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+  {{- end }}
+spec:
+  {{- if .Values.ingress.className }}
+  ingressClassName: {{ .Values.ingress.className | quote }}
+  {{- end }}
+  tls:
+    - hosts:
+        - {{ .Values.hostname | quote }}
+      secretName: {{ include "guardian.edgeTlsSecretName" . }}
+  rules:
+    - host: {{ .Values.hostname | quote }}
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: {{ $caddySvc }}
+                port:
+                  number: {{ .Values.edge.service.port }}
+{{- end }}

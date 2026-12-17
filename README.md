@@ -12,7 +12,7 @@ nodes, and renews their credentials — so your fleet continues operating even i
 the upstream delegation link is lost.
 
 ```
-keycloak 26.8.2   OIDC issuer, strict FIPS, x509 CAC/PIV, brokered or standalone
+keycloak 26.8.3   OIDC issuer, strict FIPS, x509 CAC/PIV, brokered or standalone
 postgres 18.7     stock upstream + pgaudit + pgcrypto, TLS enforced
 api               NestJS 12 — OIDC resource server; overlay realms and nodes
   ├── anchord     extracted from conflux; supervised child over a 0600 Unix socket
@@ -23,7 +23,7 @@ api               NestJS 12 — OIDC resource server; overlay realms and nodes
 app               Next.js 16 — backend-for-frontend, httpOnly session cookies
 mcp               NestJS 12 — MCP Streamable HTTP wrapper over the API (`/mcp`)
 collector         OpenTelemetry Collector — OTLP/gRPC, one credential per node
-prometheus 3.16   anchor_* metrics under anchor's native metric names
+prometheus 3.17   anchor_* metrics under anchor's native metric names
 ```
 
 ## Documentation
@@ -35,6 +35,7 @@ prometheus 3.16   anchor_* metrics under anchor's native metric names
 | **[docs/fips.md](docs/fips.md)** | FIPS 140-3 architecture without commercial subscriptions, FIPS 140-2 sunset, container crypto isolation |
 | **[docs/identity.md](docs/identity.md)** | Brokered vs standalone modes, operator tiers, OIDC clients, smartcard setup, break-glass admin |
 | **[docs/deployment.md](docs/deployment.md)** | Host prerequisites, first install, updates, air-gapped install, verification, backup and restore |
+| **[docs/kubernetes.md](docs/kubernetes.md)** | Deploying Guardian on Kubernetes with the [`charts/guardian/`](charts/guardian/) Helm chart and cert-manager |
 | **[docs/overlay.md](docs/overlay.md)** | Realm hierarchy, delegation tiers, renewal boundaries, operator workflow |
 | **[docs/observability.md](docs/observability.md)** | In-band telemetry, OTLP export, retention, and privacy boundaries |
 | **[docs/certificates.md](docs/certificates.md)** | Certificate authorities, post-quantum certificates, and TLS probes via `conflux cert` |

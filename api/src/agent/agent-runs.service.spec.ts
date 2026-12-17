@@ -347,11 +347,15 @@ describe('AgentRunsService', () => {
     });
   });
 
-  /** Active realms as `realms` holds them: id and when each was made. */
-  const activeRealms = (...rows: [string, number][]) =>
+  /** Active realms as `realms` holds them: id, when each was made, and who made it. */
+  const activeRealms = (...rows: [string, number, (string | null)?][]) =>
     answers.push([
       /from "realms"/,
-      rows.map(([id, at]) => [id, new Date(at).toISOString()]),
+      rows.map(([id, at, createdBy = null]) => [
+        id,
+        new Date(at).toISOString(),
+        createdBy,
+      ]),
     ]);
   /**
    * Each realm's last check-in, as the per-realm query answers it: where its
@@ -557,6 +561,31 @@ describe('AgentRunsService', () => {
         people[0].ownerSubject,
         true,
       );
+    });
+
+    it('counts for an own-created agent only the realms that account created', async () => {
+      people[0] = {
+        ...people[0],
+        account: {
+          subject: HUNTER.subject,
+          realmScope: 'own-created',
+          realmIds: [],
+        } as unknown as Agent['account'],
+      };
+      activeRealms(
+        [REALM, LONG_AGO, 'other-subject'],
+        [OTHER, LONG_AGO, HUNTER.subject],
+      );
+      perRealm([OTHER, NOW - 10 * MINUTE]);
+      answers.push([
+        /from "agent_runs"/,
+        [runRow(NOW - 10 * MINUTE, { id: RUN_OTHER, realmIds: [OTHER] })],
+      ]);
+      await expect(service().last(ADMIN, 'hunt')).resolves.toMatchObject({
+        behind: OTHER,
+      });
+      const query = statements.find((s) => /from unnest/i.test(s.text))!;
+      expect(query.values).toEqual(expect.arrayContaining([[OTHER]]));
     });
 
     it('is none with no agent, or no realm it covers that the caller sees', async () => {

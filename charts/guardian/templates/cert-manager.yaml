@@ -1,0 +1,154 @@
+{{- include "guardian.validate" . }}
+{{- $full := include "guardian.fullname" . }}
+{{- $ns := .Release.Namespace }}
+{{- $pgSvc := .Values.serviceNames.postgres }}
+{{- $kcSvc := .Values.serviceNames.keycloak }}
+---
+# Self-signed bootstrap issuer used solely to mint Guardian's namespace-local
+# internal CA (for Postgres TLS, Keycloak strict-FIPS BCFKS, and internal CA trust).
+apiVersion: cert-manager.io/v1
+kind: Issuer
+metadata:
+  name: {{ $full }}-internal-bootstrap
+  labels:
+    {{- include "guardian.labels" . | nindent 4 }}
+spec:
+  selfSigned: {}
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: {{ $full }}-internal-ca
+  labels:
+    {{- include "guardian.labels" . | nindent 4 }}
+spec:
+  isCA: true
+  commonName: {{ printf "%s internal CA" $full | quote }}
+  secretName: {{ include "guardian.internalCaSecretName" . }}
+  duration: {{ .Values.internalTls.caDuration }}
+  renewBefore: {{ .Values.internalTls.caRenewBefore }}
+  privateKey:
+    algorithm: ECDSA
+    size: 384
+    encoding: PKCS8
+    rotationPolicy: Always
+  issuerRef:
+    name: {{ $full }}-internal-bootstrap
+    kind: Issuer
+    group: cert-manager.io
+---
+apiVersion: cert-manager.io/v1
+kind: Issuer
+metadata:
+  name: {{ $full }}-internal-ca
+  labels:
+    {{- include "guardian.labels" . | nindent 4 }}
+spec:
+  ca:
+    secretName: {{ include "guardian.internalCaSecretName" . }}
+---
+# Postgres internal TLS server certificate (TLS 1.2+/1.3 FIPS suites, ECDSA P-384).
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: {{ $full }}-postgres-tls
+  labels:
+    {{- include "guardian.labels" . | nindent 4 }}
+spec:
+  secretName: {{ include "guardian.postgresTlsSecretName" . }}
+  duration: {{ .Values.internalTls.certDuration }}
+  renewBefore: {{ .Values.internalTls.certRenewBefore }}
+  commonName: {{ $pgSvc | quote }}
+  dnsNames:
+    - {{ $pgSvc | quote }}
+    - {{ printf "%s.%s" $pgSvc $ns | quote }}
+    - {{ printf "%s.%s.svc" $pgSvc $ns | quote }}
+    - {{ printf "%s.%s.svc.cluster.local" $pgSvc $ns | quote }}
+  usages:
+    - digital signature
+    - server auth
+  privateKey:
+    algorithm: ECDSA
+    size: 384
+    encoding: PKCS8
+    rotationPolicy: Always
+  issuerRef:
+    name: {{ $full }}-internal-ca
+    kind: Issuer
+    group: cert-manager.io
+---
+# Keycloak internal TLS certificate + PKCS12 keystore (converted to strict-FIPS
+# BCFKS in Keycloak's initContainer using Keycloak's bundled BC-FIPS provider).
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: {{ $full }}-keycloak-tls
+  labels:
+    {{- include "guardian.labels" . | nindent 4 }}
+spec:
+  secretName: {{ include "guardian.keycloakTlsSecretName" . }}
+  duration: {{ .Values.internalTls.certDuration }}
+  renewBefore: {{ .Values.internalTls.certRenewBefore }}
+  commonName: {{ $kcSvc | quote }}
+  dnsNames:
+    - {{ $kcSvc | quote }}
+    - {{ printf "%s.%s" $kcSvc $ns | quote }}
+    - {{ printf "%s.%s.svc" $kcSvc $ns | quote }}
+    - {{ printf "%s.%s.svc.cluster.local" $kcSvc $ns | quote }}
+  usages:
+    - digital signature
+    - server auth
+  privateKey:
+    algorithm: ECDSA
+    size: 384
+    encoding: PKCS8
+    rotationPolicy: Always
+  keystores:
+    pkcs12:
+      create: true
+      {{- if .Values.internalTls.keycloakPkcs12Profile }}
+      profile: {{ .Values.internalTls.keycloakPkcs12Profile }}
+      {{- end }}
+      passwordSecretRef:
+        name: {{ include "guardian.internalSecretsName" . }}
+        key: keycloak_keystore_password
+  issuerRef:
+    name: {{ $full }}-internal-ca
+    kind: Issuer
+    group: cert-manager.io
+{{- if and (not .Values.tls.existingSecret) (not (and .Values.ingress.enabled .Values.ingress.annotateIssuer)) }}
+---
+# External edge TLS certificate issued by the cluster's existing cert-manager issuer.
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: {{ $full }}-edge-tls
+  labels:
+    {{- include "guardian.labels" . | nindent 4 }}
+spec:
+  secretName: {{ include "guardian.edgeTlsSecretName" . }}
+  duration: {{ .Values.tls.duration }}
+  renewBefore: {{ .Values.tls.renewBefore }}
+  commonName: {{ .Values.hostname | quote }}
+  dnsNames:
+    - {{ .Values.hostname | quote }}
+  {{- if .Values.hostIp }}
+  ipAddresses:
+    - {{ .Values.hostIp | quote }}
+  {{- end }}
+  usages:
+    - digital signature
+    {{- if eq .Values.tls.privateKey.algorithm "RSA" }}
+    - key encipherment
+    {{- end }}
+    - server auth
+  privateKey:
+    algorithm: {{ .Values.tls.privateKey.algorithm }}
+    size: {{ .Values.tls.privateKey.size }}
+    encoding: PKCS8
+    rotationPolicy: Always
+  issuerRef:
+    name: {{ .Values.tls.issuerRef.name | quote }}
+    kind: {{ .Values.tls.issuerRef.kind | quote }}
+    group: {{ .Values.tls.issuerRef.group | quote }}
+{{- end }}

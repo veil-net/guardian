@@ -79,4 +79,25 @@ describe('KeyedTurns', () => {
     expect(a3.started()).toBe(true);
     expect(a2.started()).toBe(false);
   });
+
+  it('evicts keys once their last turn settles without disturbing active keys', async () => {
+    const turns = new KeyedTurns();
+    const map = (turns as unknown as { turns: Map<string, unknown> }).turns;
+    const first = held<string>();
+    const second = held<string>();
+
+    const p1 = turns.run('k', first.work);
+    const p2 = turns.run('k', second.work);
+    expect(map.has('k')).toBe(true);
+
+    first.reject(new Error('boom'));
+    await expect(p1).rejects.toThrow('boom');
+    await tick();
+    expect(map.has('k')).toBe(true);
+
+    second.resolve('ok');
+    await expect(p2).resolves.toBe('ok');
+    await tick();
+    expect(map.has('k')).toBe(false);
+  });
 });

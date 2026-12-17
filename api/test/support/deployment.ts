@@ -371,6 +371,8 @@ export async function givenTree(): Promise<Tree> {
       notBeforeUnixNanos: now,
       notAfterUnixNanos: BigInt(notAfter.getTime()) * 1_000_000n,
       caps: [Capability.CAPABILITY_ALL],
+      maxRealms: 0,
+      maxNodes: 0,
     });
     const probe = await client.generateIdentity();
     const { chain: member } = await client.issueAnchorCred({

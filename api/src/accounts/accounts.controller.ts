@@ -157,10 +157,13 @@ export class AccountsController {
   async owners(
     @CurrentUser() user: GuardianPrincipal,
   ): Promise<OwnerDirectoryEntry[]> {
-    const managed = await this.managed(user);
-    if (!managed) return this.accounts.owners();
+    const owners = await this.nodeOwners(user, 'write');
+    if (!owners) return this.accounts.owners();
     // A manager hands a node to a user they answer for, or keeps it.
-    return this.accounts.owners((id) => id === user.subject || managed.has(id));
+    return this.accounts.owners(
+      (id, role) =>
+        id === user.subject || (owners.has(id) && role === GuardianRole.User),
+    );
   }
 
   /** The record over a period, a page at a time: `?from&to&limit&cursor`. */
@@ -209,7 +212,7 @@ export class AccountsController {
     @CurrentUser() user: GuardianPrincipal,
     @CurrentActor() actor: Actor,
   ): Promise<CreatedAccountView> {
-    if (await this.managed(user)) {
+    if (!this.realmAccess.isAdmin(user)) {
       throw new ForbiddenException(
         'A manager makes a user together with the node they own: POST /realms/{realmId}/nodes/{id}/owner-account.',
       );
@@ -227,7 +230,7 @@ export class AccountsController {
   ): Promise<AccountView> {
     if (
       (body.role !== undefined || body.realmScope !== undefined) &&
-      (await this.managed(user))
+      !this.realmAccess.isAdmin(user)
     ) {
       throw new ForbiddenException(
         'A manager may enable or disable a user, never give a role or a realm scope.',

@@ -10,7 +10,7 @@
 # BC-FIPS jars (MIT licensed, FIPS 140-3 certified) dropped into providers/ and
 # a rebuild. In strict mode the keystore type becomes BCFKS.
 
-ARG KEYCLOAK_IMAGE=quay.io/keycloak/keycloak:26.8.2@sha256:b12c63c23040beff917078db3d32acfefae21383dc96362cd4b47dd7a9e3ec43
+ARG KEYCLOAK_IMAGE=quay.io/keycloak/keycloak:26.8.3@sha256:d4b6ba7b426d96b94d4b47d631d6eaa435c86a4857785491522aec92c51bc222
 ARG DEBIAN_BASE=debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
 
 # ---------------------------------------------------------------------------
@@ -54,7 +54,7 @@ RUN set -eu; \
       artifact="${spec%%:*}"; rest="${spec#*:}"; version="${rest%%:*}"; sha256="${rest#*:}"; \
       url="${MAVEN_BASE}/${artifact}/${version}/${artifact}-${version}.jar"; \
       echo "fetching ${artifact}-${version}.jar"; \
-      curl -fsSLO "${url}"; \
+      curl -fsSLO --retry 5 --retry-delay 2 --retry-all-errors "${url}"; \
       echo "${sha256}  ${artifact}-${version}.jar" | sha256sum -c -; \
     done
 

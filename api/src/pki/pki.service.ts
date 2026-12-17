@@ -932,6 +932,7 @@ export class PkiService
       async ({ tx, authority, ws, passphrase }) => {
         const generated = 'algorithm' in what.source;
         const names = what.names?.map(typedName);
+        let csr: Shown | null = null;
 
         if ('algorithm' in what.source) {
           await this.tool.run(
@@ -951,10 +952,10 @@ export class PkiService
           await this.tool.run(req, { cwd: ws.dir });
         } else {
           await ws.write('req.csr', what.source.request);
-          const shown = await this.showRequest(ws, 'req.csr');
-          if (shown.status !== 'signature verifies') {
+          csr = await this.showRequest(ws, 'req.csr');
+          if (csr.status !== 'signature verifies') {
             throw new CertToolRefused(
-              `the request signature does not verify: ${shown.status ?? 'no status reported'}`,
+              `the request signature does not verify: ${csr.status ?? 'no status reported'}`,
             );
           }
         }
@@ -975,13 +976,11 @@ export class PkiService
           CA_PASSPHRASE_ENV,
         ];
         // A request asks only for its subject and names; what the operator
-        // changed of them replaces them (docs/cert.md, Profiles).
+        // changed of them replaces them (docs/cert.md, Profiles). Leaving them
+        // off when unchanged preserves OID subject attributes and non-DNS/IP
+        // SANs (email, URI) carried by the CSR on renewal.
         if (!generated) {
-          if (what.subject) args.push('--subject', what.subject);
-          else if (what.commonName) {
-            args.push('--subject', `CN=${escapeDn(what.commonName)}`);
-          }
-          for (const n of names ?? []) args.push('--san', n);
+          args.push(...csrOverrideArgs(what, csr, names));
         }
         await this.tool.run(args, { cwd: ws.dir, caPassphrase: passphrase });
 
@@ -1516,6 +1515,42 @@ export function commonNameOf(subject: string): string {
   const parts = subject.match(/(?:[^,\\]|\\.)+/g) ?? [];
   const cn = parts.find((p) => p.startsWith('CN='));
   return cn ? cn.slice(3).replace(/\\(.)/g, '$1') : '';
+}
+
+/**
+ * `--subject` / `--san` flags to pass to `conflux cert ca issue` for a CSR:
+ * emitted only when the requested subject or names differ from the CSR itself,
+ * so renewing a CSR-origin certificate preserves OID subject attributes and
+ * non-DNS/IP SANs (such as email or URI) without breaking or stripping them.
+ */
+export function csrOverrideArgs(
+  what: { subject?: string; commonName?: string },
+  csr: Pick<Shown, 'subject' | 'dnsNames' | 'ipAddresses'> | null,
+  names?: readonly string[],
+): string[] {
+  const out: string[] = [];
+  if (what.subject && what.subject !== csr?.subject) {
+    out.push('--subject', what.subject);
+  } else if (
+    !what.subject &&
+    what.commonName &&
+    what.commonName !== commonNameOf(csr?.subject ?? '')
+  ) {
+    out.push('--subject', `CN=${escapeDn(what.commonName)}`);
+  }
+  if (names !== undefined) {
+    const csrNames = [
+      ...(csr?.dnsNames ?? []),
+      ...(csr?.ipAddresses ?? []),
+    ].map(typedName);
+    const sameNames =
+      names.length === csrNames.length &&
+      names.every((n, i) => n === csrNames[i]);
+    if (!sameNames) {
+      for (const n of names) out.push('--san', n);
+    }
+  }
+  return out;
 }
 
 /**

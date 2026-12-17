@@ -38,7 +38,7 @@ const LATEST = 5
 export const findingHref = (f: Pick<ApiFinding, "realmId" | "id">) =>
   agentHref({ tab: "findings", finding: findingRef(f.realmId, f.id) })
 
-/** The heading of one of the overview's two sections, with the page it leads to. */
+/** The heading of a section on Protect's overview below the network map, with the page it leads to. */
 export function OverviewSection({
   title,
   action,
@@ -63,12 +63,16 @@ export function OverviewSection({
 }
 
 /**
- * Protect's overview, its first section: what the person's agent found. Its
- * figures, each day's findings this week beside the steps they suggest,
- * worst first, and the latest findings, each opening its sheet. With no agent,
- * one card that leads to its setup. For admins and managers alone.
+ * Protect's overview, its AI agent intrusion detection section below the
+ * network visualiser: what the person's agent found. Its figures, each day's
+ * findings this week beside the steps they suggest, worst first, and the
+ * latest findings, each opening its sheet. With no agent, one card that leads
+ * to its setup. For admins and managers alone.
  */
-export function AgentOverview() {
+/** The page's single read of open findings, shared by the map's marks and the Agent section. */
+type OpenFindingsRead = ReturnType<typeof useFindings>
+
+export function AgentOverview({ open }: { open: OpenFindingsRead }) {
   const account = useAgentAccount(true)
   if (account.isPending)
     return (
@@ -93,7 +97,7 @@ export function AgentOverview() {
         primary
       />
     )
-  return <Linked />
+  return <Linked open={open} />
 }
 
 /** The hunt's check-in as the overview's tile says it: off is calm, whatever its last check-in was. */
@@ -123,14 +127,12 @@ function checkInTile(hunt: ApiAgentTask | undefined, read: { isPending: boolean;
   }
 }
 
-function Linked() {
+function Linked({ open }: { open: OpenFindingsRead }) {
   const g = useConsole()
   // The window is worked out on each render: the same all day, the next day's after midnight.
   const summary = useFindingSummary({ days: DAYS }, true, g.live).read
   // An agent that stops running must turn overdue here too: the API says so when the tasks are read.
   const tasks = useAgentTasks(true, g.live)
-  // The open findings are polled by the page, for the map's marks and Nodes needing attention.
-  const open = useFindings(OPEN_FINDINGS, true)
   const latest = useLatestFindings(LATEST, true, g.live)
   const coverage = useFlowCoverage(g.realms.map((r) => r.id))
   const hunt = tasks.data?.find((t) => t.task === "hunt")
@@ -320,19 +322,23 @@ function LatestFindings({
  * first 200 still marks its node, and polled where `poll` says, every page of
  * it. Empty where the role reads no findings.
  */
-export function useNodeFindings(enabled: boolean, poll: boolean): ReadonlyMap<string, FindingMark> {
+export function useNodeFindings(
+  enabled: boolean,
+  poll: boolean
+): { marks: ReadonlyMap<string, FindingMark>; open: OpenFindingsRead } {
   const open = useFindings(OPEN_FINDINGS, enabled, poll, true)
   const data = enabled ? open.data : undefined
-  return React.useMemo(() => {
-    const marks = new Map<string, FindingMark>()
+  const marks = React.useMemo(() => {
+    const map = new Map<string, FindingMark>()
     const rank = (s: FindingSeverity) => SEVERITIES.indexOf(s)
     const worstFirst = [...(data ?? [])].sort(
       (a, b) => rank(a.severity) - rank(b.severity) || b.lastSeen.localeCompare(a.lastSeen)
     )
     for (const f of worstFirst)
       for (const id of f.nodeIds)
-        if (!marks.has(id))
-          marks.set(id, { severity: f.severity, title: f.title, status: f.status, href: findingHref(f) })
-    return marks
+        if (!map.has(id))
+          map.set(id, { severity: f.severity, title: f.title, status: f.status, href: findingHref(f) })
+    return map
   }, [data])
+  return { marks, open }
 }

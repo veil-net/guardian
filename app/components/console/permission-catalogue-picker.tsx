@@ -149,7 +149,7 @@ export function PermissionCataloguePicker({
       </div>
 
       <div className={cn("min-w-0 border", fillHeight && "flex min-h-0 flex-1 flex-col")}>
-        <div className="grid shrink-0 grid-cols-[minmax(0,1fr)_3.25rem_3.25rem] items-center gap-1.5 border-b bg-muted/50 px-2.5 py-1.5 text-xs font-medium text-muted-foreground sm:grid-cols-[minmax(0,1fr)_4.25rem_4.25rem] sm:gap-2 sm:px-3">
+        <div className="grid shrink-0 grid-cols-[minmax(0,1fr)_3.25rem_3.25rem] items-center gap-1.5 border-b bg-muted/50 px-2.5 py-1.5 text-xs font-medium text-foreground/60 sm:grid-cols-[minmax(0,1fr)_4.25rem_4.25rem] sm:gap-2 sm:px-3">
           <span>Resource</span>
           <span className="text-center">Read</span>
           <span className="text-center">Write</span>

@@ -277,6 +277,19 @@ describe('AgentLinksService', () => {
       expect(statements.some((s) => /insert into/.test(s.text))).toBe(false);
     });
 
+    it('refuses a non-owner before checking disabled status or redirect URIs', async () => {
+      // Another user must not probe whether an agent is disabled/expired or
+      // which redirect URIs are registered for it.
+      agent = rootsAgent({ enabled: false });
+      found();
+      await expect(
+        service().preview(ALICE, {
+          ...AUTHORIZE,
+          redirect_uri: 'https://probe.example/cb',
+        }),
+      ).rejects.toThrow(ForbiddenException);
+    });
+
     it('never sends anyone to an unknown client or an unregistered address', async () => {
       await expect(service().preview(ROOT, AUTHORIZE)).rejects.toThrow(
         /not a linked agent's client id/,

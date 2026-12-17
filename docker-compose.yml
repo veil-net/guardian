@@ -651,7 +651,7 @@ services:
   # (Network > gRPC) must be on too, or Cloudflare's edge refuses every node's
   # OTLP/gRPC export with a 403 before it reaches the tunnel.
   cloudflared:
-    image: cloudflare/cloudflared:2026.12.0@sha256:cfe98613e211b393c5dd7dfd7adc4d302a16d87d7601b5f193edf343cc1e0254
+    image: cloudflare/cloudflared:2026.12.1@sha256:f982e967f083fdb1c6da08954f21e839e117c269f914ec84bfb364f944788cc7
     profiles: [tunnel]
     <<: *hardening
     logging: *logging

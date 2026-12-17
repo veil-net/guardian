@@ -166,11 +166,13 @@ describe('AccountsController, for a manager', () => {
   });
 
   it('offers as a node’s owner only those users, and themselves', async () => {
-    const { controller } = setup();
+    const { controller, accounts } = setup();
     expect((await controller.owners(MANAGER)).map((o) => o.id)).toEqual([
       THEIRS.id,
       MANAGER.subject,
     ]);
+    // Uses the roles owners() already reads from Keycloak, without usersAmong.
+    expect(accounts.usersAmong).not.toHaveBeenCalled();
     expect(await controller.owners(ADMIN)).toHaveLength(EVERYONE.length + 1);
   });
 
@@ -205,7 +207,7 @@ describe('AccountsController, for a manager', () => {
   });
 
   it('never lets a manager give a role or a realm scope, nor make an account apart from its node', async () => {
-    const { controller, accounts } = setup();
+    const { controller, accounts, realmAccess } = setup();
     await expect(
       controller.update(
         THEIRS.id,
@@ -231,6 +233,9 @@ describe('AccountsController, for a manager', () => {
     ).rejects.toThrow(ForbiddenException);
     expect(accounts.update).not.toHaveBeenCalled();
     expect(accounts.create).not.toHaveBeenCalled();
+    // Refuses synchronously from the role check without querying DB/Keycloak.
+    expect(realmAccess.managedPeople).not.toHaveBeenCalled();
+    expect(accounts.usersAmong).not.toHaveBeenCalled();
   });
 
   it('reads everyone as a manager who is an auditor too, and still changes only their users (S15)', async () => {

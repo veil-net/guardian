@@ -100,6 +100,7 @@ export class RolesGuard implements CanActivate {
       const held = (user.scopes ?? []).filter((s) =>
         isServiceAccountPermission(s),
       );
+      const heldSet = new Set<string>(held);
       // A person's agent bounded to its owner's nodes reads as its owner, a
       // user, does: a route that refuses a user refuses it.
       const asUser = denyUserOnly && user.realmScope === 'owned-nodes';
@@ -110,7 +111,7 @@ export class RolesGuard implements CanActivate {
         requiredPermissions.length > 0 &&
         requiredPermissions.some(
           (perm) =>
-            isServiceAccountPermission(perm) && hasPermission(held, perm),
+            isServiceAccountPermission(perm) && hasPermission(heldSet, perm),
         )
       ) {
         return true;
@@ -140,7 +141,7 @@ export class RolesGuard implements CanActivate {
     }
 
     if (requiredPermissions && requiredPermissions.length > 0) {
-      const held = resolveHumanPermissions(user.roles);
+      const held = new Set<string>(resolveHumanPermissions(user.roles));
       if (requiredPermissions.some((perm) => hasPermission(held, perm))) {
         return true;
       }

@@ -362,7 +362,7 @@ export class FlowQueryService {
           .from(C)
           .where(and(...where))
           .orderBy(
-            order === 'desc' ? desc(key as SQL) : asc(key as SQL),
+            order === 'desc' ? desc(key) : asc(key),
             order === 'desc' ? desc(C.id) : asc(C.id),
           )
           .limit(limit + 1),
@@ -675,7 +675,9 @@ export class FlowQueryService {
         name: n.name,
         role: n.role,
         flows: on,
-        state: !on ? 'off' : n.hour > 0 ? 'observing' : 'silent',
+        // What arrived is what arrived: a machine whose conflux.json turned the
+        // observer on after commissioning is observing all the same.
+        state: n.hour > 0 ? 'observing' : on ? 'silent' : 'off',
         lastRecordAt: n.last ? toIso(n.last) : null,
         recordsLastHour: n.hour,
         captureLostLastHour: lost.get(n.id) ?? null,

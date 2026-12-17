@@ -47,7 +47,8 @@ const SETUP = {
  * Kept for this browser session, for this account alone, when the answer could not be: the console opens all the
  * same, and the step is offered again at the next sign-in (`ONBOARDING_LATER` in `lib/server/session.ts`).
  */
-const laterCookie = (subject: string) => `guardian_onboarding_later=${encodeURIComponent(subject)}; path=/; SameSite=Lax`
+const laterCookie = (subject: string) =>
+  `guardian_onboarding_later=${encodeURIComponent(subject)}; path=/; SameSite=Lax${window.location.protocol === "https:" ? "; Secure" : ""}`
 
 /** The agent's account, once made: its secret only the time it is made, as the API answers it once. */
 interface Made {
@@ -136,14 +137,20 @@ function Welcome() {
         <ol aria-label="Account setup" className={cn("grid gap-2 text-xs", steps.length === 3 ? "grid-cols-3" : "grid-cols-2")}>
           {steps.map((s) => (
             <li key={s.name} className="flex flex-col gap-2" aria-current={s.done ? undefined : "step"}>
-              <span aria-hidden className={cn("h-1", s.done ? "bg-primary" : "bg-primary/35")} />
+              <span
+                aria-hidden
+                className={cn(
+                  "h-1",
+                  s.done ? "bg-primary dark:bg-sidebar-primary" : "bg-primary/35 dark:bg-sidebar-primary/35"
+                )}
+              />
               <span
                 className={cn(
                   "inline-flex items-center gap-1",
                   s.done ? "text-muted-foreground" : "font-medium text-foreground"
                 )}
               >
-                {s.done && <CheckIcon aria-hidden className="size-3.5 text-primary" />}
+                {s.done && <CheckIcon aria-hidden className="size-3.5 text-primary dark:text-sidebar-primary" />}
                 {s.name}
               </span>
             </li>
@@ -176,11 +183,14 @@ function Welcome() {
                   onClick={() => void choose(c.id)}
                   className={cn(
                     "flex min-h-24 flex-col items-start justify-between gap-3 border bg-card p-3 text-left outline-none transition-colors hover:bg-muted/50 focus-visible:ring-3 focus-visible:ring-ring/50 disabled:pointer-events-none disabled:opacity-50",
-                    on && "border-primary ring-1 ring-primary"
+                    on && "border-primary ring-1 ring-primary dark:border-sidebar-primary dark:ring-sidebar-primary"
                   )}
                 >
                   <span
-                    className={cn("flex size-8 items-center justify-center bg-muted", on && "bg-primary text-primary-foreground")}
+                    className={cn(
+                      "flex size-8 items-center justify-center bg-muted",
+                      on && "bg-primary text-primary-foreground"
+                    )}
                   >
                     {c.icon}
                   </span>

@@ -711,6 +711,9 @@ def when(field):
 tier = doc.get('tier') or ''
 if tier and tier not in ('tier0', 'tier1', 'tier2', 'tier3'):
     sys.exit(f'{path} names tier {tier!r}, which is not one this guardian knows.')
+max_del = doc.get('maxDelegationLevel')
+if max_del is not None and (isinstance(max_del, bool) or not isinstance(max_del, int) or not 0 <= max_del <= 5):
+    sys.exit(f'{path} names maxDelegationLevel {max_del!r}, which must be an integer 0..5.')
 
 url, token = doc.get('renewalUrl'), doc.get('renewalToken')
 if bool(url) != bool(token):
@@ -748,12 +751,12 @@ elif severed and severed <= now:
 
 print('|'.join([
     (doc.get('guardianName') or 'a realm credential').replace('|', '/'),
-    tier or 'no tier named',
+    tier or (f'delegation level {max_del}' if max_del is not None else 'no tier named'),
     doc.get('realmId') or 'named by its chain',
     'online' if url else 'offline',
     doc['notAfter'],
     cut,
-    str({'tier0': 0, 'tier1': 0, 'tier2': 1, 'tier3': 2}.get(tier, '')),
+    str(max_del if max_del is not None else {'tier0': 0, 'tier1': 0, 'tier2': 1, 'tier3': 2}.get(tier, '')),
     mismatch,
     pin,
 ]))
@@ -1596,6 +1599,22 @@ wizard_update() {
   fi
 
   # Repair any optional non-empty settings that hold invalid values
+  if [ -n "${CONF[GUARDIAN_RECORD_RETENTION_DAYS]:-}" ] \
+     && { ! [[ "${CONF[GUARDIAN_RECORD_RETENTION_DAYS]}" =~ ^[1-9][0-9]*$ ]] \
+          || [ "${CONF[GUARDIAN_RECORD_RETENTION_DAYS]}" -lt 1 ] \
+          || [ "${CONF[GUARDIAN_RECORD_RETENTION_DAYS]}" -gt 90 ]; }; then
+    prompted=1
+    warn "GUARDIAN_RECORD_RETENTION_DAYS=${CONF[GUARDIAN_RECORD_RETENTION_DAYS]} is invalid (must be 1-90)"
+    while true; do
+      prompt_line val "Flow record retention in days (1-90)" "14"
+      if [[ "$val" =~ ^[1-9][0-9]*$ ]] && [ "$val" -ge 1 ] && [ "$val" -le 90 ]; then
+        CONF[GUARDIAN_RECORD_RETENTION_DAYS]="$val"
+        UPDATED_KEYS+=(GUARDIAN_RECORD_RETENTION_DAYS)
+        break
+      fi
+      warn "must be a whole number between 1 and 90"
+    done
+  fi
   if [ -n "${CONF[GUARDIAN_INBAND_INTERVAL_SECONDS]:-}" ] \
      && { ! [[ "${CONF[GUARDIAN_INBAND_INTERVAL_SECONDS]}" =~ ^[1-9][0-9]*$ ]] \
           || [ "${CONF[GUARDIAN_INBAND_INTERVAL_SECONDS]}" -lt 5 ] \
@@ -4128,7 +4147,12 @@ run service_accounts step_service_accounts
 if ROLES_LIST="$(kc get roles -r guardian --fields name,composite --format csv --noquotes 2>/dev/null)"; then
   ROLES_LIST_OK=1
   while IFS=, read -r _rname _rcomp; do
-    [ "$_rcomp" = true ] || continue
+    [ -n "$_rname" ] || continue
+    if [ "$_rcomp" != true ]; then
+      COMPOSITE_REALM_ROLES["$_rname"]=""
+      COMPOSITE_FETCHED["$_rname"]=1
+      continue
+    fi
     if _cmem="$(kc get "roles/${_rname}/composites/realm" -r guardian --fields name --format csv --noquotes 2>/dev/null)"; then
       COMPOSITE_REALM_ROLES["$_rname"]="$(printf '%s' "$_cmem" | tr '\n' ' ')"
       COMPOSITE_FETCHED["$_rname"]=1
@@ -4244,7 +4268,11 @@ check_tunnel_grpc() {
   local host="$1" url out last code ver head err tries=0 deadline=$((SECONDS + 60))
   local docs="See docs/deployment.md#through-a-cloudflare-tunnel."
   url="https://${host}/opentelemetry.proto.collector.metrics.v1.MetricsService/Export"
-  if ! command -v curl >/dev/null 2>&1 || ! curl -V 2>/dev/null | grep -qw HTTP2; then
+  local curl_ver=""
+  if command -v curl >/dev/null 2>&1; then
+    curl_ver="$(curl -V 2>/dev/null || true)"
+  fi
+  if ! grep -qw HTTP2 <<<"$curl_ver"; then
     warn "could not check that Cloudflare passes OTLP/gRPC to this guardian: there is no curl with HTTP/2 here. Make sure the zone has gRPC on (Network > gRPC). ${docs}"
     return 0
   fi

@@ -468,13 +468,18 @@ describe('AccountsService', () => {
       const demoted = keycloak.add('demoted', {
         realm: [GuardianRole.Manager],
       });
+      const dual = keycloak.add('dual', {
+        realm: [GuardianRole.Manager, GuardianRole.Auditor],
+      });
       const off = keycloak.add('off', {
         realm: [GuardianRole.Admin],
         enabled: false,
       });
       const gone = randomUUID();
-      agents.owners.mockResolvedValueOnce([demoted, off, gone]);
-      await expect(service.followAgents()).resolves.toBe(3);
+      const roleMappings = jest.spyOn(keycloak, 'roleMappings');
+      const federated = jest.spyOn(keycloak, 'federatedIdentities');
+      agents.owners.mockResolvedValueOnce([demoted, dual, off, gone]);
+      await expect(service.followAgents()).resolves.toBe(4);
       const guardian = {
         subject: 'guardian',
         username: 'guardian',
@@ -485,13 +490,28 @@ describe('AccountsService', () => {
           {
             subject: demoted,
             username: 'demoted',
-            roles: [GuardianRole.Manager],
+            roles: [GuardianRole.Manager, GuardianRole.User],
+          },
+          guardian,
+        ],
+        [
+          {
+            subject: dual,
+            username: 'dual',
+            roles: [
+              GuardianRole.Manager,
+              GuardianRole.User,
+              GuardianRole.Auditor,
+            ],
           },
           guardian,
         ],
         [{ subject: off, username: 'off', roles: [] }, guardian],
         [{ subject: gone, roles: [] }, guardian],
       ]);
+      // Skips inspect()'s extra roleMappings/federatedIdentities calls.
+      expect(roleMappings).not.toHaveBeenCalled();
+      expect(federated).not.toHaveBeenCalled();
     });
 
     it('narrows no one on a guess when Keycloak cannot be asked, and goes on to the next', async () => {
@@ -565,7 +585,14 @@ describe('AccountsService', () => {
         expect.objectContaining({ subject: id, username: 'promoted' }),
         actor,
       );
-      expect(asked).toEqual([[GuardianRole.Admin]]);
+      expect(asked).toEqual([
+        [
+          GuardianRole.Admin,
+          GuardianRole.Manager,
+          GuardianRole.Auditor,
+          GuardianRole.User,
+        ],
+      ]);
     });
 
     it('asks Keycloak nothing for a person with no agent, so its being down refuses nothing', async () => {

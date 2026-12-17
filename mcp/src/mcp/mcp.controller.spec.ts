@@ -148,6 +148,38 @@ describe('McpController (Streamable HTTP)', () => {
     expect(names).not.toContain('block_node');
   });
 
+  it('omits @DenyUserOnly flow and renewal tools for an owned-nodes agent', async () => {
+    auth.authenticate.mockResolvedValue({
+      accessToken: 'tok-user',
+      subject: 'sub-user',
+      username: 'service-account-guardian-sa-user',
+      clientId: 'guardian-sa-user',
+      serviceAccountId: '00000000-0000-4000-8000-000000000003',
+      scopes: new Set([
+        'realms:read',
+        'nodes:read',
+        'telemetry:read',
+        'flow-records:read',
+        'findings:write',
+      ]),
+      realmScope: 'owned-nodes',
+    });
+
+    const listRes = await rpc(
+      { jsonrpc: '2.0', id: 1, method: 'tools/list' },
+      'Bearer tok-user',
+    ).expect(200);
+    const names = parseRpc<{ tools: Array<{ name: string }> }>(
+      listRes.text,
+    ).result.tools.map((t) => t.name);
+
+    expect(names).toContain('get_realm_telemetry_series');
+    expect(names).not.toContain('get_realm_flows');
+    expect(names).not.toContain('get_node_flows');
+    expect(names).not.toContain('get_realm_renewals');
+    expect(names).not.toContain('get_realm_renewal_history');
+  });
+
   it('executes tools against GuardianApiClient and returns API errors cleanly as isError', async () => {
     auth.authenticate.mockResolvedValue({
       accessToken: 'tok-prov',

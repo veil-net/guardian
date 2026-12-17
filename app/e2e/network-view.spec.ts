@@ -17,24 +17,16 @@ const map = (page: Page) =>
 const picture = (page: Page) => map(page).getByRole("img", { name: /^The network in three dimensions/ })
 
 /**
- * Protect's overview, once the agent's section above the map has read what
- * it shows (an admin's or a manager's), scrolled so the map starts just
- * under the pinned headers, as it does on a page without that section: from
- * then on it stays where it is, so a point measured on it is still the map's,
- * and nothing pinned lies over the picture.
+ * Protect's overview: the network map leads the page right below the header
+ * and product links. Wait until the map is visible and the intrusion detection
+ * section (when shown for an admin or manager) has finished loading its reads
+ * so any open-finding marks on the map are settled.
  */
 async function overview(page: Page) {
   await page.goto("/protect")
   await expect(map(page)).toBeVisible()
-  const agent = page.getByRole("region", { name: "Agent", exact: true })
+  const agent = page.getByRole("region", { name: "AI agent intrusion detection", exact: true })
   await expect(agent.getByRole("status")).toHaveCount(0)
-  // A phone's map is short enough that scrolling it into view shows it whole.
-  if (isMobile(page) || (await agent.count()) === 0) return
-  await map(page).evaluate((el) => {
-    // The console's header (3.5rem), then the page's pinned header, which says its height.
-    const pinned = 56 + (parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--page-header")) || 0)
-    window.scrollTo({ top: window.scrollY + el.getBoundingClientRect().top - pinned - 16, behavior: "instant" })
-  })
 }
 
 /**

@@ -16,11 +16,7 @@ import {
 
 import { AccountsService } from '../accounts/accounts.service';
 import { CurrentUser, RequirePermission } from '../auth/decorators';
-import {
-  delegablePermissions,
-  hasPermission,
-  type Permission,
-} from '../auth/permissions';
+import { delegablePermissions, hasPermission } from '../auth/permissions';
 import { RealmAccessService } from '../auth/realm-access.service';
 import type { GuardianPrincipal } from '../auth/roles';
 import { CurrentActor, type Actor } from '../common/actor';
@@ -77,7 +73,7 @@ export class ServiceAccountsController {
     return {
       ...list,
       availableScopes: list.availableScopes.filter((s) =>
-        hasPermission(held, s as Permission),
+        hasPermission(held, s),
       ),
       serviceAccounts: list.serviceAccounts.filter((s) =>
         bound({ ...s, agentOwner: owners.get(s.id) ?? null }),

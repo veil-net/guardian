@@ -1,0 +1,343 @@
+{{- include "guardian.validate" . }}
+{{- $full := include "guardian.fullname" . }}
+{{- $pgSvc := .Values.serviceNames.postgres }}
+{{- $kcSvc := .Values.serviceNames.keycloak }}
+{{- $secretName := include "guardian.internalSecretsName" . }}
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $kcSvc }}
+  labels:
+    {{- include "guardian.labels" . | nindent 4 }}
+    {{- include "guardian.selectorLabels" (dict "root" . "component" "keycloak") | nindent 4 }}
+spec:
+  type: ClusterIP
+  ports:
+    - name: https
+      port: 8443
+      targetPort: https
+      protocol: TCP
+  selector:
+    {{- include "guardian.selectorLabels" (dict "root" . "component" "keycloak") | nindent 4 }}
+{{- if .Values.keycloak.persistence.enabled }}
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ $full }}-keycloak-data
+  labels:
+    {{- include "guardian.labels" . | nindent 4 }}
+    {{- include "guardian.selectorLabels" (dict "root" . "component" "keycloak") | nindent 4 }}
+spec:
+  accessModes: ["ReadWriteOnce"]
+  {{- if .Values.keycloak.persistence.storageClass }}
+  storageClassName: {{ .Values.keycloak.persistence.storageClass | quote }}
+  {{- end }}
+  resources:
+    requests:
+      storage: {{ .Values.keycloak.persistence.size }}
+{{- end }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $full }}-keycloak
+  labels:
+    {{- include "guardian.labels" . | nindent 4 }}
+    {{- include "guardian.selectorLabels" (dict "root" . "component" "keycloak") | nindent 4 }}
+  {{- with .Values.workloadAnnotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      {{- include "guardian.selectorLabels" (dict "root" . "component" "keycloak") | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "guardian.labels" . | nindent 8 }}
+        {{- include "guardian.selectorLabels" (dict "root" . "component" "keycloak") | nindent 8 }}
+      annotations:
+        checksum/realm-config: {{ include "guardian.keycloakRealmTemplate" . | sha256sum }}
+        {{- with .Values.podAnnotations }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+    spec:
+      {{- include "guardian.imagePullSecrets" . | nindent 6 }}
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 0
+        fsGroup: 0
+        seccompProfile:
+          type: RuntimeDefault
+      {{- with .Values.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      initContainers:
+        # 1) Convert cert-manager's PKCS12 keystore & CA into strict-FIPS BCFKS stores
+        #    using Keycloak's bundled BC-FIPS jars (no external tooling needed).
+        # 2) Substitute client secrets from mounted Secrets into the realm JSON in
+        #    memory (`emptyDir: Memory`) so secrets never reside in a ConfigMap.
+        - name: prepare-tls-and-realm
+          image: {{ include "guardian.image" (dict "root" . "service" "keycloak") }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          command:
+            - /bin/bash
+            - -euo
+            - pipefail
+            - -c
+            - |
+              shopt -u patsub_replacement 2>/dev/null || true
+              BCJAR="$(ls /opt/keycloak/providers/bc-fips-*.jar | head -1)"
+              BCPROV="org.bouncycastle.jcajce.provider.BouncyCastleFipsProvider"
+              KS_PASS="$(cat /run/secrets/keycloak_keystore_password)"
+              TS_PASS="$(cat /run/secrets/keycloak_truststore_password)"
+              export KS_PASS TS_PASS
+
+              cp /tls-src/ca.crt /opt/keycloak/tls/ca.crt
+              chmod 0644 /opt/keycloak/tls/ca.crt
+
+              rm -f /opt/keycloak/tls/keycloak.bcfks /opt/keycloak/tls/truststore.bcfks /opt/keycloak/tls/truststore.p12
+              keytool -importkeystore \
+                -srckeystore /tls-src/keystore.p12 -srcstoretype PKCS12 \
+                -srcstorepass:env KS_PASS \
+                -destkeystore /opt/keycloak/tls/keycloak.bcfks -deststoretype BCFKS \
+                -deststorepass:env KS_PASS \
+                -providername BCFIPS \
+                -providerclass "$BCPROV" \
+                -providerpath "$BCJAR" \
+                -noprompt
+
+              keytool -importcert \
+                -alias guardian-ca -file /opt/keycloak/tls/ca.crt \
+                -keystore /opt/keycloak/tls/truststore.bcfks -storetype BCFKS \
+                -storepass:env TS_PASS \
+                -providername BCFIPS \
+                -providerclass "$BCPROV" \
+                -providerpath "$BCJAR" \
+                -noprompt
+
+              keytool -importcert \
+                -alias guardian-ca -file /opt/keycloak/tls/ca.crt \
+                -keystore /opt/keycloak/tls/truststore.p12 -storetype PKCS12 \
+                -storepass:env TS_PASS \
+                -noprompt
+
+              chmod 0400 /opt/keycloak/tls/keycloak.bcfks /opt/keycloak/tls/truststore.bcfks /opt/keycloak/tls/truststore.p12
+
+              json_escape() {
+                local s="$1"
+                s="${s//\\/\\\\}"
+                s="${s//\"/\\\"}"
+                s="${s//$'\n'/\\n}"
+                s="${s//$'\r'/\\r}"
+                s="${s//$'\t'/\\t}"
+                printf '%s' "$s"
+              }
+
+              REALM_FILE="{{ .Values.mode }}.json"
+              content="$(cat "/realm-template/${REALM_FILE}")"
+              for pair in \
+                '${KC_APP_CLIENT_SECRET}:keycloak_app_client_secret' \
+                '${KC_ACCOUNTS_CLIENT_SECRET}:keycloak_accounts_client_secret' \
+                '${KC_AUDIT_CLIENT_SECRET}:keycloak_audit_client_secret' \
+                '${KC_SERVICE_ACCOUNTS_CLIENT_SECRET}:keycloak_service_accounts_client_secret'
+              do
+                placeholder="${pair%%:*}"
+                file="${pair#*:}"
+                val="$(json_escape "$(cat "/run/secrets/${file}")")"
+                content="${content//"$placeholder"/$val}"
+              done
+              if [ -r /run/secrets/agency_idp_client_secret ]; then
+                val="$(json_escape "$(cat /run/secrets/agency_idp_client_secret)")"
+                content="${content//'${AGENCY_IDP_CLIENT_SECRET}'/$val}"
+              fi
+              printf '%s\n' "$content" > "/opt/keycloak/data/import-available/${REALM_FILE}"
+              chmod 0400 "/opt/keycloak/data/import-available/${REALM_FILE}"
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: tls-src
+              mountPath: /tls-src
+              readOnly: true
+            - name: tls-staged
+              mountPath: /opt/keycloak/tls
+            - name: realm-template
+              mountPath: /realm-template
+              readOnly: true
+            - name: import-available
+              mountPath: /opt/keycloak/data/import-available
+            - name: secrets
+              mountPath: /run/secrets
+              readOnly: true
+            - name: tmp
+              mountPath: /tmp
+      containers:
+        - name: keycloak
+          image: {{ include "guardian.image" (dict "root" . "service" "keycloak") }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          args: ["start", "--optimized", "--import-realm"]
+          ports:
+            - name: https
+              containerPort: 8443
+              protocol: TCP
+            - name: management
+              containerPort: 9000
+              protocol: TCP
+          env:
+            - name: KC_DB_URL
+              value: {{ printf "jdbc:postgresql://%s:5432/keycloak?ssl=true&sslmode=verify-full&sslrootcert=/opt/keycloak/tls/ca.crt" $pgSvc | quote }}
+            - name: KC_DB_USERNAME
+              value: keycloak
+            - name: KC_DB_PASSWORD_FILE
+              value: /run/secrets/keycloak_db_password
+            - name: KC_FIPS_MODE
+              value: strict
+            - name: KC_HTTPS_KEY_STORE_FILE
+              value: /opt/keycloak/tls/keycloak.bcfks
+            - name: KC_HTTPS_KEY_STORE_PASSWORD_FILE
+              value: /run/secrets/keycloak_keystore_password
+            - name: KC_HTTPS_TRUST_STORE_FILE
+              value: /opt/keycloak/tls/truststore.bcfks
+            - name: KC_HTTPS_TRUST_STORE_PASSWORD_FILE
+              value: /run/secrets/keycloak_truststore_password
+            - name: KC_HTTP_ENABLED
+              value: "false"
+            - name: KC_TRUSTSTORE_PATHS
+              value: /opt/keycloak/tls/ca.crt
+            - name: KC_HOSTNAME
+              value: {{ printf "https://%s/auth" .Values.hostname | quote }}
+            - name: KC_HOSTNAME_STRICT
+              value: "true"
+            - name: KC_PROXY_HEADERS
+              value: xforwarded
+            - name: KC_HTTP_MANAGEMENT_SCHEME
+              value: http
+            - name: KC_BOOTSTRAP_ADMIN_USERNAME
+              value: {{ .Values.keycloak.bootstrapAdminUsername | quote }}
+            - name: KC_BOOTSTRAP_ADMIN_PASSWORD_FILE
+              value: /run/secrets/keycloak_bootstrap_password
+            - name: KC_IMPORT_REALM_FILE
+              value: {{ printf "%s.json" .Values.mode | quote }}
+            - name: KC_LOG_LEVEL
+              value: {{ .Values.keycloak.logLevel | quote }}
+            - name: KC_LOG_CONSOLE_OUTPUT
+              value: json
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          startupProbe:
+            httpGet:
+              path: /health/ready
+              port: management
+              scheme: HTTP
+            periodSeconds: 5
+            timeoutSeconds: 5
+            failureThreshold: 60
+          readinessProbe:
+            httpGet:
+              path: /health/ready
+              port: management
+              scheme: HTTP
+            periodSeconds: 15
+            timeoutSeconds: 5
+            failureThreshold: 3
+          livenessProbe:
+            httpGet:
+              path: /health/live
+              port: management
+              scheme: HTTP
+            periodSeconds: 15
+            timeoutSeconds: 5
+            failureThreshold: 5
+          resources:
+            {{- toYaml .Values.keycloak.resources | nindent 12 }}
+          volumeMounts:
+            - name: keycloak-data
+              mountPath: /opt/keycloak/data
+            - name: import-staged
+              mountPath: /opt/keycloak/data/import
+            - name: import-available
+              mountPath: /opt/keycloak/data/import-available
+              readOnly: true
+            - name: tls-staged
+              mountPath: /opt/keycloak/tls
+              readOnly: true
+            - name: secrets
+              mountPath: /run/secrets
+              readOnly: true
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: tls-src
+          secret:
+            secretName: {{ include "guardian.keycloakTlsSecretName" . }}
+            defaultMode: 0444
+        - name: tls-staged
+          emptyDir:
+            medium: Memory
+        - name: realm-template
+          configMap:
+            name: {{ $full }}-keycloak-realm
+        - name: import-available
+          emptyDir:
+            medium: Memory
+        - name: import-staged
+          emptyDir:
+            medium: Memory
+        # Note: BC-FIPS 2.x extracts libbc-probe.so into /tmp and dlopen()s it;
+        # Kubernetes emptyDir permits exec by default.
+        - name: tmp
+          emptyDir: {}
+        - name: secrets
+          secret:
+            secretName: {{ $secretName }}
+            defaultMode: 0444
+            items:
+              - key: keycloak_db_password
+                path: keycloak_db_password
+              - key: keycloak_bootstrap_password
+                path: keycloak_bootstrap_password
+              - key: keycloak_keystore_password
+                path: keycloak_keystore_password
+              - key: keycloak_truststore_password
+                path: keycloak_truststore_password
+              - key: keycloak_app_client_secret
+                path: keycloak_app_client_secret
+              - key: keycloak_accounts_client_secret
+                path: keycloak_accounts_client_secret
+              - key: keycloak_audit_client_secret
+                path: keycloak_audit_client_secret
+              - key: keycloak_service_accounts_client_secret
+                path: keycloak_service_accounts_client_secret
+              {{- if eq .Values.mode "brokered" }}
+              - key: agency_idp_client_secret
+                path: agency_idp_client_secret
+              {{- end }}
+        - name: keycloak-data
+          {{- if .Values.keycloak.persistence.enabled }}
+          persistentVolumeClaim:
+            claimName: {{ $full }}-keycloak-data
+          {{- else }}
+          emptyDir: {}
+          {{- end }}

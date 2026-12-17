@@ -260,3 +260,24 @@ export function anchorReason(error: ServiceError): Reason {
 
   return Reason.REASON_UNSPECIFIED;
 }
+
+/**
+ * Whether an anchor verification or pin-proof refusal was caused by guardian's
+ * own lapsed delegation (as opposed to a transient signer failure or a
+ * genesis-pin mismatch).
+ */
+export function isExpiredDelegationError(error: unknown): boolean {
+  const cause = error instanceof Error ? error.cause : undefined;
+  if (
+    isServiceError(cause) &&
+    anchorReason(cause) === Reason.REASON_CRED_REFUSED &&
+    /expired/i.test(cause.details)
+  ) {
+    return true;
+  }
+  return (
+    (error instanceof BadRequestException ||
+      error instanceof ConflictException) &&
+    /expired|issued after a delegation|after parent link/i.test(error.message)
+  );
+}

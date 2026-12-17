@@ -112,8 +112,8 @@ const GROUP_RULES: [RegExp, (typeof METRIC_GROUPS)[number]][] = [
   [/^(relay|circuit|circuits|frames_relayed|stale_circuit)/, "Relay"],
   [/^(handshake|knock|gate|dial|duplicate|bootstrap|inbound_introductions)/, "Handshakes & admission"],
   [/^(punch|paths|reach_changed|peers_moved)/, "NAT traversal & recovery"],
-  [/^(route|host|forward|translat|searches|router)/, "Routing & host"],
-  [/(dropped|blackholed|refused|errors|lost|forgotten|receivers_ended|reports_failed)/, "Drops & errors"],
+  [/^(route|host|forward|ipv4_|searches|router)/, "Routing & host"],
+  [/(dropped|blackholed|refused|errors|lost|forgotten|marked|receivers_ended|reports_failed)/, "Drops & errors"],
   [/^(messages|frames|switch)/, "Traffic"],
   [/^(connections|peers|neighbors|segment|reachability|overlay_mtu)/, "Connectivity"],
 ]

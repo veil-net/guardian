@@ -13,6 +13,7 @@ import {
   algorithmOf,
   commonNameOf,
   crlDue,
+  csrOverrideArgs,
   endpointEventSeen,
   escapeDn,
   EXPIRING_MS,
@@ -527,5 +528,45 @@ describe('a manager’s record of certificates', () => {
     expect(read.text).not.toMatch(
       /watchedBy|created_by_subject|issued_by_subject/,
     );
+  });
+});
+
+describe('csrOverrideArgs', () => {
+  it('omits --subject and --san when unchanged from the CSR, preserving OID subjects and non-DNS/IP SANs', () => {
+    const csr = {
+      subject: 'CN=app.example.gov,1.2.840.113549.1.9.1=ops@example.gov',
+      dnsNames: ['app.example.gov'],
+      ipAddresses: ['10.0.0.5'],
+    };
+    expect(
+      csrOverrideArgs(
+        { subject: csr.subject, commonName: 'app.example.gov' },
+        csr,
+        ['DNS:app.example.gov', 'IP:10.0.0.5'],
+      ),
+    ).toEqual([]);
+  });
+
+  it('emits --subject and --san when overridden relative to the CSR', () => {
+    const csr = {
+      subject: 'CN=old.example.gov',
+      dnsNames: ['old.example.gov'],
+      ipAddresses: [],
+    };
+    expect(
+      csrOverrideArgs({ commonName: 'new.example.gov' }, csr, [
+        'DNS:new.example.gov',
+      ]),
+    ).toEqual([
+      '--subject',
+      'CN=new.example.gov',
+      '--san',
+      'DNS:new.example.gov',
+    ]);
+    expect(
+      csrOverrideArgs({ subject: 'CN=override.example.gov,O=Ops' }, csr, [
+        'DNS:old.example.gov',
+      ]),
+    ).toEqual(['--subject', 'CN=override.example.gov,O=Ops']);
   });
 });

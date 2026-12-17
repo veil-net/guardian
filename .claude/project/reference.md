@@ -29,6 +29,8 @@ accurate (`workflow.md` step 8). Paths are relative to the guardian root.
 | `ci/setup-wizard.sh` | Exercises `setup.sh`'s standalone installer mode (bundle extraction without a repo checkout, air-gapped `--skip-build`), interactive first-install wizard, validation re-prompts, brokered/Cloudflare/own-TLS/ACME/advanced flows, update mode (missing-only prompts, invalid-value repair, newly introduced template settings, `--credential` rotation, byte-for-byte preservation), `--channel`/`--tag` symmetry, `--non-interactive` fail-fast, and `--build`/`--conflux`/FIPS refusals outside a repo checkout |
 | `ci/deploy-bundle.sh` | Verifies `.github/workflows/publish.yml` policy, `deploy/Dockerfile` offline scratch bundle contents, standalone `docker-compose.yml` GHCR image resolution, and console/Keycloak cache-busted brand icon parity (runs Python inside pinned `python:3.13-slim` container) |
 | `ci/system/` | The system suite: `run.sh` (host: bash and docker only; `--conflux FILE`, `--credential` defaulting to the CI tree's), `inside.sh` (the run, in `runner.Dockerfile`'s image), `sweep.sh`, `redact.py`, `system.env` (its settings), `compose.system.yml` (sealed topology), `prometheus.yml` (5 s scrape), `machine.Dockerfile` + `machine/` (systemd, conflux, test services) |
+| `charts/guardian/` | Kubernetes Helm chart (1.28+) deploying the full Guardian stack from GHCR images; assumes cert-manager is already installed (`tls.issuerRef`), provisions namespace-local internal PKI via cert-manager self-signed CA (Postgres TLS + Keycloak strict-FIPS BCFKS), runs OTel Collector as an `api` Pod sidecar over `emptyDir` + loopback `hostAliases`, isolates Cloudflare Tunnel (`caddy-tunnel:8444`) and inter-pod traffic with `NetworkPolicy`, and provides `docs/kubernetes.md`. |
+| `ci/helm-check.sh` | Verifies `charts/guardian/files/realms/*.json` parity with `keycloak/realms/`, runs `helm lint --strict` and `helm template` in pinned `alpine/helm:3.17.3` across standalone/brokered/profiles/ClusterIssuer/Issuer/Ingress/cloudflared/boolean-banner/name-length matrices, and checks required-value guards. |
 | `deploy/` | `Dockerfile` + `Dockerfile.dockerignore`: minimal `FROM scratch` bundle image carrying `docker-compose.yml`, `.env.example`, `profiles/*.env`, and `keycloak/realms/*.json` for standalone `setup.sh` deployments without a repo checkout |
 | `.github/` | `workflows/ci.yml` (jobs `anchor`, `conflux`, `api`, `mcp`, `app`, `app-e2e`, `deploy`, `image-api`, `images`, `system`), `workflows/publish.yml` (manual `workflow_dispatch` on `main` publishing all 8 stack images + `deploy` bundle to `ghcr.io/veil-net/guardian/<svc>` with provenance and atomic fan-in tagging), `workflows/branch-flow.yml` with `scripts/branch-flow.sh`, `actionlint.yaml` |
 | `conflux-ci/` | Gitignored. The conflux CI builds around the pair (`conflux-ci/conflux`, the `conflux` job's artifact), which the certificate specs run `conflux cert` from (`src/testing/credential.ts` `PINNED_CONFLUX`; `GUARDIAN_TEST_CONFLUX` overrides). Copy `$S/conflux` there after step 3. |
@@ -44,8 +46,7 @@ everything. Use the same image CI pins (`NODE_IMAGE` in `ci.yml`, now
 `node:26-trixie-slim`). Host-side commands (`pnpm test:e2e`,
 `pnpm test:e2e:live`, `drizzle-kit`, `pnpm proto*`) need
 `pnpm install --frozen-lockfile` in that package first. The host has node, pnpm,
-go, docker (compose v2), `actionlint`, `gh`, `jq`, `protoc` (36.2, pass it as
-`PROTOC=$(command -v protoc)` or let `scripts/protoc.mjs` fetch the pinned one),
+go, docker (compose v2), `actionlint`, `gh`, `jq`, `protoc` (host may trail `api/scripts/protoc.mjs`, currently `37.0` — let `scripts/protoc.mjs` fetch the pinned one or pass `PROTOC=`),
 `openssl`, `make`, and non-interactive `sudo`. It has no `shellcheck`, so use
 the container.
 
@@ -224,7 +225,8 @@ Wall time: record it with the baseline.
 CI's `deploy` job runs only `bash -n setup.sh` and `--help`, the channel
 choice (`ci/setup-channel.sh`), OTLP ingress/TLS derivation and the Cloudflare gRPC check (`ci/setup-otel.sh`),
 the standalone installer & guided wizard (`ci/setup-wizard.sh`), the publish
-policy & deploy bundle (`ci/deploy-bundle.sh`), the compose
+policy & deploy bundle (`ci/deploy-bundle.sh`), the Kubernetes Helm chart
+(`ci/helm-check.sh`), the compose
 resolve, "The system suite's stack is sealed", "The system suite's scripts
 parse" and the Caddyfile `adapt`. ShellCheck, `caddy fmt`, actionlint and the
 published-port check run only here.
@@ -236,6 +238,7 @@ bash ci/setup-channel.sh                       # no docker, no network: setup.sh
 bash ci/setup-otel.sh                          # OTLP ingress/TLS validation and derivation; the Cloudflare gRPC check's answers
 bash ci/setup-wizard.sh                        # standalone installer, wizard, update mode, non-interactive guard
 bash ci/deploy-bundle.sh                       # publish.yml policy, deploy/Dockerfile bundle, standalone compose resolve
+bash ci/helm-check.sh                          # charts/guardian realm parity, helm lint --strict, template matrix, required-value guards
 env="$S/guardian.env"
 sed 's/^GUARDIAN_HOST=$/GUARDIAN_HOST=guardian.example.gov/' .env.example > "$env"
 printf '%s\n' KC_IMPORT_REALM_FILE=standalone.json GUARDIAN_APP_URL=https://guardian.example.gov \
@@ -285,7 +288,7 @@ Find them with `git grep -nE 'node:2[0-9]-|(guardian|ghcr\.io/veil-net/guardian|
 
 | Pin | Lives in |
 |---|---|
-| Node base `node:26-trixie-slim` | `api/Dockerfile`, `app/Dockerfile` (`ARG NODE_BASE`), `docker-compose.yml`, `.env.example`, `setup.sh` (message), `ci.yml` (`NODE_IMAGE`), `api/test/support/deployment.ts`, `app/lib/server/config.ts`, `app/lib/guardian/fixtures.ts`, `ci/run.sh`, `ci/system/system.env`, README, `api/README.md`, `docs/ci.md`, `docs/fips.md`, `docs/compliance.md`, and this skill (`audit.md`'s Tests table, the commands here). `@types/node` follows the FIPS base's major, not this one, so nothing type-checks against an API the FIPS base lacks. Stays on the current LTS major and Debian stable. |
+| Node base `node:26-trixie-slim` | `api/Dockerfile`, `app/Dockerfile`, `mcp/Dockerfile` (`ARG NODE_BASE`), `docker-compose.yml`, `.env.example`, `setup.sh` (message), `ci.yml` (`NODE_IMAGE`), `api/test/support/deployment.ts`, `app/lib/server/config.ts`, `app/lib/guardian/fixtures.ts`, `ci/run.sh`, `ci/system/system.env`, README, `api/README.md`, `docs/ci.md`, `docs/fips.md`, `docs/compliance.md`, and this skill (`audit.md`'s Tests table, the commands here). `@types/node` follows the FIPS base's major, not this one, so nothing type-checks against an API the FIPS base lacks. Stays on the current LTS major and Debian stable. |
 | Debian base `debian:trixie-slim@sha256:…` | `keycloak/Dockerfile`, `node-fips/Dockerfile`, `ci/system/machine.Dockerfile` (`ARG DEBIAN_BASE`), `api/test/support/conflux.Dockerfile` (`FROM`), `setup.sh` (`STAGE_IMAGE`), one digest for all five |
 | pnpm | `packageManager` in `api/`, `app/`, and `mcp/` `package.json` (also recorded in each lockfile), `PNPM_VERSION` in all three Dockerfiles |
 | TypeScript | held below 7 while ts-jest (`<7`) and typescript-eslint (`<6.1`) say so; check their peer ranges |
@@ -295,14 +298,14 @@ Find them with `git grep -nE 'node:2[0-9]-|(guardian|ghcr\.io/veil-net/guardian|
 | Postgres + pgaudit | `postgres/Dockerfile` (`POSTGRES_IMAGE` `postgres:<18.x>-trixie`@digest; pgaudit's package follows the major the base image sets in `PG_MAJOR`, and PGDG's `postgresql-<major>-pgaudit` must exist for that Debian), compose (`image:`), `docs/deployment.md`, `docs/architecture.md`, README |
 | Collector, Prometheus | their `Dockerfile` `ARG …_IMAGE` tag@digest, compose `image:`, `docs/deployment.md`. Validate after a bump: `validate --config /etc/otelcol-contrib/config.yaml` (with an empty `/etc/otelcol/credentials/nodes.tokens` and a dummy `/run/secrets/inventory_token` mounted: the `file` provider reads it, and validate fails without it) and `promtool check config /etc/prometheus/prometheus.yml` in the built images. A valid config proves neither the metric names nor the auth reload: the conflux e2e's "shows every machine exporting over OTLP on the telemetry routes" does, because its collector starts before any node is commissioned and guardian queries anchor's names verbatim. It caught `basicauth` reading its htpasswd only at start and the exporter's default `_ratio` suffix (2026-10-08). |
 | Caddy | `caddy/Dockerfile` `CADDY_IMAGE` tag@digest, which `ci.yml`'s `deploy` job and this file's deployment checks read from it |
-| cloudflared | compose `image:` (`cloudflare/cloudflared:<ver>@sha256:…`, pulled, not built). Traveller's compose takes `cloudflare/cloudflared:latest`, so there is no release of its to match: take the newest, by digest |
+| cloudflared | compose `image:` and `charts/guardian/values.yaml` (`cloudflare/cloudflared:<ver>@sha256:…`, pulled, not built). Traveller's compose takes `cloudflare/cloudflared:latest`, so there is no release of its to match: take the newest, by digest |
 | Docker CLI | `ci/system/runner.Dockerfile` `DOCKER_CLI` tag@digest: the system runner's client, talking to the host daemon (API 1.44, Docker 25, the floor `inside.sh` checks) |
 | conflux | nothing pinned: the API image takes the newest release of its channel, the updater the newest after that, and CI builds the commit the channel's release names. The release must carry contract §8 (`93-cli-control`) and the observer (`conflux up --observe`, which flows need) |
 | Go (CI builds) | none here: `ci/anchor-pair.sh` and `ci/conflux-build.sh` run `golang:<the go line of the source's go.mod>` |
 | ShellCheck | this file's deployment checks (`koalaman/shellcheck:v…`) |
 | Playwright image | derived from `app/pnpm-lock.yaml` by `app/e2e/docker.sh` (`--image` prints it for the system runner), so bump `@playwright/test` |
 | corepack | `COREPACK` in `ci/run.sh`, which the system runner's image is built with (`ci/system/run.sh`) |
-| Actions & CI tool images | `actions/checkout`, `actions/upload-artifact`, `actions/download-artifact`, `actions/create-github-app-token`, `actions/attest-build-provenance` in `ci.yml`, `publish.yml`, and `branch-flow.yml`, plus `moby/buildkit` (`publish.yml`) and `python:3.13-slim` (`ci.yml`, `ci/deploy-bundle.sh`): each pinned to its release's full commit SHA or image digest (`@<sha> # vX.Y.Z`). After a major bump, check the self-hosted runner runs the Node the action's `action.yml` names |
+| Actions & CI tool images | `actions/checkout`, `actions/upload-artifact`, `actions/download-artifact`, `actions/create-github-app-token`, `actions/attest-build-provenance` in `ci.yml`, `publish.yml`, and `branch-flow.yml`, plus `moby/buildkit` (`publish.yml`), `alpine/helm` (`ci/helm-check.sh`), and `python:3.13-slim` (`ci.yml`, `ci/deploy-bundle.sh`, `ci/helm-check.sh`): each pinned to its release's full commit SHA or image digest (`@<sha> # vX.Y.Z`). After a major bump, check the self-hosted runner runs the Node the action's `action.yml` names |
 
 Re-resolve each `@sha256:` digest for the new tag
 (`docker buildx imagetools inspect <image>:<tag>`). Latest releases: `gh api
