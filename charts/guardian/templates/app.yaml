@@ -1,0 +1,166 @@
+{{- include "guardian.validate" . }}
+{{- $full := include "guardian.fullname" . }}
+{{- $appSvc := .Values.serviceNames.app }}
+{{- $apiSvc := .Values.serviceNames.api }}
+{{- $kcSvc := .Values.serviceNames.keycloak }}
+{{- $secretName := include "guardian.internalSecretsName" . }}
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $appSvc }}
+  labels:
+    {{- include "guardian.labels" . | nindent 4 }}
+    {{- include "guardian.selectorLabels" (dict "root" . "component" "app") | nindent 4 }}
+spec:
+  type: ClusterIP
+  ports:
+    - name: http
+      port: 3000
+      targetPort: http
+      protocol: TCP
+  selector:
+    {{- include "guardian.selectorLabels" (dict "root" . "component" "app") | nindent 4 }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $full }}-app
+  labels:
+    {{- include "guardian.labels" . | nindent 4 }}
+    {{- include "guardian.selectorLabels" (dict "root" . "component" "app") | nindent 4 }}
+spec:
+  replicas: {{ .Values.app.replicas }}
+  selector:
+    matchLabels:
+      {{- include "guardian.selectorLabels" (dict "root" . "component" "app") | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "guardian.labels" . | nindent 8 }}
+        {{- include "guardian.selectorLabels" (dict "root" . "component" "app") | nindent 8 }}
+    spec:
+      {{- include "guardian.imagePullSecrets" . | nindent 6 }}
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: {{ .Values.image.nodeUid }}
+        runAsGroup: {{ .Values.image.nodeUid }}
+        fsGroup: {{ .Values.image.nodeUid }}
+        seccompProfile:
+          type: RuntimeDefault
+      {{- with .Values.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: app
+          image: {{ include "guardian.image" (dict "root" . "service" "app") }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          ports:
+            - name: http
+              containerPort: 3000
+              protocol: TCP
+          env:
+            - name: NODE_ENV
+              value: production
+            - name: NEXT_TELEMETRY_DISABLED
+              value: "1"
+            - name: PORT
+              value: "3000"
+            - name: HOSTNAME
+              value: "0.0.0.0"
+            - name: GUARDIAN_APP_URL
+              value: {{ printf "https://%s" .Values.hostname | quote }}
+            - name: GUARDIAN_API_URL
+              value: {{ printf "https://%s" .Values.hostname | quote }}
+            - name: API_INTERNAL_URL
+              value: {{ printf "http://%s:3001" $apiSvc | quote }}
+            - name: OIDC_ISSUER_URL
+              value: {{ printf "https://%s/auth/realms/guardian" .Values.hostname | quote }}
+            - name: OIDC_INTERNAL_ISSUER_URL
+              value: {{ printf "https://%s:8443/auth/realms/guardian" $kcSvc | quote }}
+            - name: KEYCLOAK_PUBLIC_URL
+              value: {{ printf "https://%s/auth" .Values.hostname | quote }}
+            - name: GUARDIAN_PROFILE
+              value: {{ .Values.profile | quote }}
+            - name: GUARDIAN_MODE
+              value: {{ .Values.mode | quote }}
+            - name: GUARDIAN_LOGIN_BANNER
+              value: {{ include "guardian.loginBannerFlag" . | quote }}
+            - name: GUARDIAN_OTLP_ENDPOINT
+              value: {{ if .Values.overlay.otlpEnabled }}{{ printf "%s:443" .Values.hostname | quote }}{{ else }}""{{ end }}
+            - name: GUARDIAN_BIND_ADDR
+              value: "0.0.0.0"
+            - name: GUARDIAN_TLS
+              value: own
+            - name: GUARDIAN_PROTECT
+              value: {{ if .Values.console.protect }}"on"{{ else }}"off"{{ end }}
+            - name: GUARDIAN_AUDIT
+              value: {{ if .Values.console.audit }}"on"{{ else }}"off"{{ end }}
+            - name: GUARDIAN_INGRESS
+              value: {{ if .Values.cloudflared.enabled }}"cloudflare"{{ else }}"direct"{{ end }}
+            - name: OIDC_CLIENT_ID
+              value: guardian-app
+            - name: OIDC_CLIENT_SECRET_FILE
+              value: /run/secrets/keycloak_app_client_secret
+            - name: NODE_EXTRA_CA_CERTS
+              value: /srv/app/tls/ca.crt
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          readinessProbe:
+            httpGet:
+              path: /
+              port: http
+            periodSeconds: 15
+            timeoutSeconds: 5
+            failureThreshold: 3
+          livenessProbe:
+            httpGet:
+              path: /
+              port: http
+            periodSeconds: 15
+            timeoutSeconds: 5
+            failureThreshold: 4
+          resources:
+            {{- toYaml .Values.app.resources | nindent 12 }}
+          volumeMounts:
+            - name: internal-ca
+              mountPath: /srv/app/tls
+              readOnly: true
+            - name: secrets
+              mountPath: /run/secrets
+              readOnly: true
+            - name: next-cache
+              mountPath: /srv/app/.next/cache
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: internal-ca
+          secret:
+            secretName: {{ include "guardian.internalCaSecretName" . }}
+            defaultMode: 0444
+            items:
+              - key: ca.crt
+                path: ca.crt
+        - name: secrets
+          secret:
+            secretName: {{ $secretName }}
+            defaultMode: 0400
+            items:
+              - key: keycloak_app_client_secret
+                path: keycloak_app_client_secret
+        - name: next-cache
+          emptyDir: {}
+        - name: tmp
+          emptyDir: {}

@@ -1,0 +1,210 @@
+{{- if .Values.networkPolicy.enabled }}
+{{- include "guardian.validate" . }}
+{{- $full := include "guardian.fullname" . }}
+---
+# Postgres: internal only — reachable exclusively from keycloak and api on 5432.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $full }}-postgres
+  labels:
+    {{- include "guardian.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "guardian.selectorLabels" (dict "root" . "component" "postgres") | nindent 6 }}
+  policyTypes:
+    - Ingress
+    - Egress
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              {{- include "guardian.selectorLabels" (dict "root" . "component" "keycloak") | nindent 14 }}
+        - podSelector:
+            matchLabels:
+              {{- include "guardian.selectorLabels" (dict "root" . "component" "api") | nindent 14 }}
+      ports:
+        - protocol: TCP
+          port: 5432
+  egress: []
+---
+# Prometheus: internal only — scraped by api alone, scrapes collector alone.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $full }}-prometheus
+  labels:
+    {{- include "guardian.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "guardian.selectorLabels" (dict "root" . "component" "prometheus") | nindent 6 }}
+  policyTypes:
+    - Ingress
+    - Egress
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              {{- include "guardian.selectorLabels" (dict "root" . "component" "api") | nindent 14 }}
+      ports:
+        - protocol: TCP
+          port: 9090
+  egress:
+    - to:
+        - podSelector:
+            matchLabels:
+              {{- include "guardian.selectorLabels" (dict "root" . "component" "api") | nindent 14 }}
+      ports:
+        - protocol: TCP
+          port: 8889
+    - ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+---
+# MCP: edge-only — reachable only from caddy; egress limited to api, keycloak, and DNS
+# (zero access to postgres or prometheus).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $full }}-mcp
+  labels:
+    {{- include "guardian.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "guardian.selectorLabels" (dict "root" . "component" "mcp") | nindent 6 }}
+  policyTypes:
+    - Ingress
+    - Egress
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              {{- include "guardian.selectorLabels" (dict "root" . "component" "caddy") | nindent 14 }}
+      ports:
+        - protocol: TCP
+          port: 3002
+  egress:
+    - to:
+        - podSelector:
+            matchLabels:
+              {{- include "guardian.selectorLabels" (dict "root" . "component" "api") | nindent 14 }}
+      ports:
+        - protocol: TCP
+          port: 3001
+    - to:
+        - podSelector:
+            matchLabels:
+              {{- include "guardian.selectorLabels" (dict "root" . "component" "keycloak") | nindent 14 }}
+      ports:
+        - protocol: TCP
+          port: 8443
+    - ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+---
+# API + Collector Pod: HTTP 3001 from app, mcp, caddy, and self (collector sidecar);
+# OTLP/gRPC 4317 from caddy; metrics 8889 from prometheus.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $full }}-api
+  labels:
+    {{- include "guardian.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "guardian.selectorLabels" (dict "root" . "component" "api") | nindent 6 }}
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              {{- include "guardian.selectorLabels" (dict "root" . "component" "app") | nindent 14 }}
+        - podSelector:
+            matchLabels:
+              {{- include "guardian.selectorLabels" (dict "root" . "component" "mcp") | nindent 14 }}
+        - podSelector:
+            matchLabels:
+              {{- include "guardian.selectorLabels" (dict "root" . "component" "caddy") | nindent 14 }}
+        - podSelector:
+            matchLabels:
+              {{- include "guardian.selectorLabels" (dict "root" . "component" "api") | nindent 14 }}
+      ports:
+        - protocol: TCP
+          port: 3001
+    - from:
+        - podSelector:
+            matchLabels:
+              {{- include "guardian.selectorLabels" (dict "root" . "component" "caddy") | nindent 14 }}
+      ports:
+        - protocol: TCP
+          port: 4317
+    - from:
+        - podSelector:
+            matchLabels:
+              {{- include "guardian.selectorLabels" (dict "root" . "component" "prometheus") | nindent 14 }}
+      ports:
+        - protocol: TCP
+          port: 8889
+---
+# App (BFF): reachable only from caddy on 3000.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $full }}-app
+  labels:
+    {{- include "guardian.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "guardian.selectorLabels" (dict "root" . "component" "app") | nindent 6 }}
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              {{- include "guardian.selectorLabels" (dict "root" . "component" "caddy") | nindent 14 }}
+      ports:
+        - protocol: TCP
+          port: 3000
+---
+# Keycloak: reachable on 8443 from caddy, app, api, and mcp.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $full }}-keycloak
+  labels:
+    {{- include "guardian.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "guardian.selectorLabels" (dict "root" . "component" "keycloak") | nindent 6 }}
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              {{- include "guardian.selectorLabels" (dict "root" . "component" "caddy") | nindent 14 }}
+        - podSelector:
+            matchLabels:
+              {{- include "guardian.selectorLabels" (dict "root" . "component" "app") | nindent 14 }}
+        - podSelector:
+            matchLabels:
+              {{- include "guardian.selectorLabels" (dict "root" . "component" "api") | nindent 14 }}
+        - podSelector:
+            matchLabels:
+              {{- include "guardian.selectorLabels" (dict "root" . "component" "mcp") | nindent 14 }}
+      ports:
+        - protocol: TCP
+          port: 8443
+{{- end }}

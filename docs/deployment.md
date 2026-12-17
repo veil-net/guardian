@@ -1,5 +1,7 @@
 # Deployment
 
+> Deploying on Kubernetes? See [docs/kubernetes.md](kubernetes.md) and the [`charts/guardian/`](../charts/guardian/) Helm chart (uses an existing cert-manager installation).
+
 ## Scope boundary
 
 Guardian provides the container stack; the deployer provides the hardened host.

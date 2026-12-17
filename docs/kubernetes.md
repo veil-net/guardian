@@ -1,0 +1,57 @@
+# Deploying Guardian on Kubernetes
+
+The Helm chart in [`charts/guardian/`](../charts/guardian/) deploys the full Guardian control plane on Kubernetes (1.28+) using the published GHCR images (`ghcr.io/veil-net/guardian/<service>`).
+
+**Prerequisites:**
+
+- Kubernetes 1.28+ with a default StorageClass (or explicit `*.persistence.storageClass` values).
+- **cert-manager** already installed in the cluster with an existing `ClusterIssuer` or `Issuer`. You only pass the issuer reference (`tls.issuerRef.name` and `tls.issuerRef.kind`); the chart requests the edge TLS `Certificate` from it and uses cert-manager's self-signed `Issuer` to provision Guardian's namespace-local internal PKI (Postgres TLS, strict-FIPS Keycloak BCFKS keystores, and internal CA trust).
+- Your Guardian realm credential (`guardian.credentials`).
+- A dedicated namespace per Guardian deployment (the chart's internal Service names match the DNS names baked into Guardian's stock images).
+
+## Quick start
+
+1. Create a dedicated namespace and store your realm credential in a Kubernetes Secret:
+
+```bash
+kubectl create namespace guardian
+kubectl -n guardian create secret generic guardian-credential \
+  --from-file=guardian_credential=./guardian.credentials
+```
+
+2. Install the chart, indicating your existing cert-manager issuer:
+
+```bash
+helm upgrade --install guardian ./charts/guardian \
+  --namespace guardian \
+  --set hostname=guardian.example.gov \
+  --set tls.issuerRef.name=letsencrypt-prod \
+  --set tls.issuerRef.kind=ClusterIssuer \
+  --set secrets.guardianCredentialExistingSecret=guardian-credential
+```
+
+For a namespace-scoped `Issuer` instead of a `ClusterIssuer`, set `--set tls.issuerRef.kind=Issuer`.
+
+## TLS and cert-manager
+
+- **Edge TLS (`<fullname>-edge-tls`):** Requested as a `cert-manager.io/v1` `Certificate` for `hostname` (and optional `hostIp`) from `tls.issuerRef` and mounted into Caddy (`GUARDIAN_TLS=own`) as `/etc/caddy/tls/{server.crt,server.key}`.
+- **Private enterprise CA:** If `tls.issuerRef` is backed by a private CA that nodes do not trust by default, set `--set tls.embedEdgeCaForOtlp=true` (or pass `--set tls.otlpCaSecretName=<secret>` containing `ca.crt`) so commissioned node manifests embed the CA for OTLP/gRPC export.
+- **Internal PKI (`<fullname>-internal-ca`, `<fullname>-postgres-tls`, `<fullname>-keycloak-tls`):** Created automatically via a namespace-scoped cert-manager self-signed CA. Postgres enforces TLS 1.2+/1.3 with FIPS suites; Keycloak's `initContainer` converts cert-manager's PKCS12 keystore into strict-FIPS `BCFKS` stores in memory using Keycloak's bundled BC-FIPS jars.
+
+## Routing and Ingress
+
+- **Default (`edge.service.type=LoadBalancer`):** Caddy exposes TCP 443 directly, carrying HTTPS, HTTP/2, OTLP/gRPC (`/opentelemetry.proto.collector.*`), MCP (`/mcp`), Keycloak (`/auth`), public CRLs (`/ca/*`), and node renewal (`POST /nodes/<uuid>/credential`) while keeping Postgres, Prometheus, and operator API routes unreachable from outside the cluster.
+- **Kubernetes Ingress (`ingress.enabled=true`):** When routing through an existing Ingress controller, set `edge.service.type=ClusterIP`, `ingress.enabled=true`, and configure TLS passthrough (recommended so Caddy handles HTTP/2 + OTLP/gRPC and exact method/path filtering) via `ingress.annotations`.
+- **Cloudflare Tunnel (`cloudflared.enabled=true`):** Create a Secret with key `cloudflared_token`, set `cloudflared.tokenExistingSecret`, and point your tunnel route at `https://caddy:8444` with Origin Server Name = `hostname` and HTTP/2 + Zone gRPC enabled.
+
+## Profiles, identity modes, and secrets
+
+- **Profiles:** Set `profile` to `us-dod` (default), `au-ism`, or `uk-mod`, matching [`profiles/`](../profiles/).
+- **Brokered SSO:** Set `mode=brokered` and populate `brokered.*` (`idpIssuer`, `idpAuthUrl`, `idpTokenUrl`, `idpJwksUrl`, `idpClientId`, `idpClientSecret`, and `group*`).
+- **Offline / air-gapped clusters:** Mirror the GHCR images into your private registry, set `image.namespace` and `image.tag`, set `overlay.confluxUpdates=false`, and point `tls.issuerRef` at your internal cert-manager CA issuer.
+- **Secrets persistence:** When `secrets.existingSecret` is empty, the chart generates all internal credentials once and preserves them across `helm upgrade` via Helm's `lookup`. For GitOps (Argo CD / Flux) where `lookup` is disabled, pre-create a Secret (e.g. via External Secrets Operator or Sealed Secrets) with all keys listed in `charts/guardian/values.yaml` and pass `secrets.existingSecret`.
+
+## Architecture notes
+
+- **API + OTel Collector sidecar:** The OTel Collector runs as a sidecar in the `api` Pod sharing an in-memory `emptyDir` for `/srv/app/collector/nodes.tokens` (`0600`), avoiding any `ReadWriteMany` PVC requirement while exposing separate `api` (`3001`) and `collector` (`4317`/`8889`) Services.
+- **NetworkPolicies (`networkPolicy.enabled=true`):** Mirror Docker Compose's `guardian-internal` and `guardian-edge` isolation: Postgres accepts traffic only from Keycloak and API; Prometheus only from API; MCP can reach only API, Keycloak, and DNS.
