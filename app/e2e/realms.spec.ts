@@ -25,7 +25,7 @@ test("the tree shows the guardian realm over its sub-realms", async ({ page }) =
 /**
  * The run cut: after a downgrade to pathLen 0 the sub-realms are still there and
  * nothing renews them. The page says so -- not that sub-realms are unavailable,
- * which is what a tier that never had any reads -- and why, in the tip.
+ * which is what a credential that never had any reads -- and why, in the tip.
  */
 test("after a downgrade, says the sub-realms can no longer be renewed, and what follows", async ({ page }) => {
   await guardianAs(page, { pathLen: 0 })

@@ -275,8 +275,8 @@ export function useConsole() {
   const allNodes = nodesQ.data
   const renewals = renewalsQ.data
 
-  // Every active realm the API lists, whatever the tier now says. A guardian
-  // whose delegation buys no level (pathLen 0) has no sub-realm to list unless
+  // Every active realm the API lists, whatever pathLen now says. A guardian
+  // whose delegation grants no level (pathLen 0) has no sub-realm to list unless
   // a downgrade took the level away -- and then its sub-realms, and their nodes,
   // are still running, cut at their dates (the run cut), and must stay in sight.
   const realms = allRealms.filter((r) => r.status !== "archived")

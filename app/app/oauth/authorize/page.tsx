@@ -69,7 +69,7 @@ export default async function AuthorizePage({
     if (current && current !== "unavailable")
       signer = signerOf(current.session.user.username, highestRole(current.session.user.roles), protect)
   } else {
-    // The fixture person, tried as the tier the UI suite's cookie names.
+    // The fixture person, tried as the role the UI suite's cookie names.
     const init = await consoleInit()
     if ("session" in init) signer = signerOf(init.session.username, init.session.role, protect)
   }

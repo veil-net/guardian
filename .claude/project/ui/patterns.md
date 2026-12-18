@@ -750,7 +750,7 @@ One pattern per job, every page the same (`states.tsx`, `NoMatch`, `Loading`):
   the compliance profile (idle sign-out, the Node.js runtime, the SC-8 gap,
   host prerequisites the operator's); then the conflux served, the telemetry
   pipeline stage by stage, and the network exposure.
-- The sign-in page says where it is (the deployment, its address, tier and
+- The sign-in page says where it is (the deployment, its address and
   profile; live, the host and profile, since nothing answers before sign-in),
   why the last sign-in came back, the use notice, what Keycloak then asks for
   in order, and Sign in. Keycloak's page is guardian's theme

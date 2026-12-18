@@ -425,12 +425,12 @@ interface FixtureStart {
 }
 
 function createFixtureBackend({ fresh = false }: FixtureStart = {}): FixtureBackend {
-  // A tier whose chain buys no level (DEPLOYMENT.pathLen 0) never had a
+  // A credential whose chain grants no level (DEPLOYMENT.pathLen 0) never had a
   // sub-realm, so the fixture fleet is its guardian realm alone, as a real one
   // is. A downgrade -- sub-realms still there over pathLen 0 -- is the e2e
   // suite's guardianAs({ pathLen: 0 }) over this fleet.
-  const tierRealms = REALMS.filter((r) => DEPLOYMENT.pathLen > 0 || r.depth === 0)
-  let realms = tierRealms.map(toApiRealm)
+  const initialRealms = REALMS.filter((r) => DEPLOYMENT.pathLen > 0 || r.depth === 0)
+  let realms = initialRealms.map(toApiRealm)
   let nodes = NODES.filter((n) => realms.some((r) => r.id === n.realm)).map((n) => toApiNode(n, realms))
   const renewals = seedRenewals(NODES)
   const stamp = () => new Date(getNow()).toISOString()

@@ -132,8 +132,8 @@ describe('AnchorClient against a real anchord', () => {
     expect(verified.cutDepth).toBe(0);
 
     // The signed budget, now read off a chain that was actually checked. This
-    // is the number guardian enforces sub-realm minting against -- not `tier`,
-    // which is a field in a JSON document guardian was handed.
+    // is the number guardian enforces sub-realm minting against -- never an
+    // unsigned JSON field in the credential document.
     const delegationLink = verified.links.findLast(
       (l) => l.kind === CredentialLink_Kind.KIND_REALM,
     );

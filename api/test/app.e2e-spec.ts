@@ -343,7 +343,7 @@ describe('Guardian (e2e)', () => {
   // ==========================================================================
 
   describe('the realm credential', () => {
-    it('was ingested, and reports the signed pathLen rather than the tier', async () => {
+    it('was ingested, and reports the signed pathLen from the verified chain', async () => {
       const status = body<GuardianStatusView>(
         await as('admin').get('/guardian').expect(200),
       );
@@ -352,8 +352,8 @@ describe('Guardian (e2e)', () => {
       expect(status.realmId).toBe(deployment.realmId);
 
       // Read back from a chain the API verified against the genesis it was
-      // given, by issuing a probe anchor under it — not parsed out of the
-      // document, and not derived from `tier`.
+      // given, by issuing a probe anchor under it — never trusted from an
+      // unsigned JSON field in the document.
       expect(status.pathLen).toBe(deployment.tree.pathLen);
     });
 
@@ -502,7 +502,7 @@ describe('Guardian (e2e)', () => {
      * does not offer a parent field at all — there is one place a sub-realm is
      * delegated from — so what this checks is that the guardian realm's own
      * budget is what bounds the tree, and that running out is a refusal naming
-     * the tier rather than a chain anchor rejects later.
+     * the signed pathLen rather than a chain anchor rejects later.
      */
     it('refuses a duplicate name, and refuses a range with host bits set', async () => {
       await as('admin')

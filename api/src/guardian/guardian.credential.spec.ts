@@ -61,8 +61,9 @@ describe('parseGuardianCredential', () => {
   });
 
   it("accepts anchor's own realm manifest, with none of traveller's fields", () => {
-    // What `anchorctl` writes for a realm: no guardianId, guardianName, tier,
-    // realmId or renewal pair. The realm id then comes from the verified chain.
+    // What `anchorctl` writes for a realm: no guardianId, guardianName,
+    // realmId or renewal pair (and any legacy `tier` omitted). The realm id
+    // then comes from the verified chain.
     const {
       guardianId,
       guardianName,
@@ -161,10 +162,10 @@ describe('parseGuardianCredential', () => {
   });
 
   it('refuses a credential carrying no delegation', () => {
-    // A tier with no paid delegation is issued with a window that has already
-    // closed rather than with no chain, precisely so a stack can be deployed
-    // and see it verify its own tree. A null here is a document that cannot be
-    // used for anything.
+    // An expired delegation is issued with a window that has already closed
+    // rather than with no chain, precisely so a stack can be deployed and see
+    // it verify its own tree. A null here is a document that cannot be used
+    // for anything.
     expect(() =>
       parseGuardianCredential(encoded({ ...credential, chain: null }), 'test'),
     ).toThrow(/missing: chain/);

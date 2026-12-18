@@ -331,8 +331,8 @@ export class RealmService {
    * The depth budget is checked against the **parent's** signed `pathLen`, and
    * the child is delegated at one less. A realm delegated at 0 may admit anchors
    * and delegate no further, so a child of it cannot exist — and refusing here
-   * with the tier named says more than the refusal anchor gives when asked to
-   * sign past the budget (`CanDelegate`).
+   * with the signed budget named says more than the refusal anchor gives when
+   * asked to sign past the budget (`CanDelegate`).
    */
   async mint(options: {
     name: string;
@@ -345,9 +345,9 @@ export class RealmService {
     if (parent.pathLen < 1) {
       throw new ConflictException(
         'This guardian is delegated with pathLen 0: it can admit nodes but ' +
-          'cannot create sub-realms. On this tier every node is in the guardian ' +
-          'realm and can exchange data with every other node. Separating nodes ' +
-          'requires a tier that includes a level of delegation.',
+          'cannot create sub-realms. Every node stays in the guardian realm ' +
+          'and can exchange data with every other node. Separating nodes ' +
+          'requires a realm credential delegated with pathLen of at least 1.',
       );
     }
 
