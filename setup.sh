@@ -236,6 +236,11 @@ validate_k8s_dns_label() {
   [ "${#v}" -ge 1 ] && [ "${#v}" -le "$max" ] && [[ "$v" =~ ^[a-z0-9]([a-z0-9-]*[a-z0-9])?$ ]]
 }
 
+validate_k8s_object_name() {
+  local v="$1"
+  [ "${#v}" -ge 1 ] && [ "${#v}" -le 253 ] && [[ "$v" =~ ^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$ ]] && [[ "$v" != *..* ]]
+}
+
 validate_k8s_context() {
   local v="$1"
   [ -n "$v" ] && [[ ! "$v" =~ [[:space:][:cntrl:]] ]]
@@ -243,6 +248,26 @@ validate_k8s_context() {
 
 validate_chart_version() {
   [[ "$1" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]
+}
+
+k8s_fullname() {
+  local rel="$1" out
+  if [[ "$rel" == *guardian* ]]; then
+    out="${rel:0:41}"
+  else
+    out="${rel}-guardian"
+    out="${out:0:41}"
+  fi
+  while [[ "$out" == *- ]]; do out="${out%-}"; done
+  printf '%s' "$out"
+}
+
+validate_ca_pem_file() {
+  local file="$1"
+  [ -f "$file" ] && [ -r "$file" ] || { echo "cannot read CA file: ${file}" >&2; return 1; }
+  openssl x509 -in "$file" -noout >/dev/null 2>&1 || { echo "${file} is not a PEM certificate" >&2; return 1; }
+  grep -q 'CA:TRUE' < <(openssl x509 -in "$file" -noout -ext basicConstraints 2>/dev/null) \
+    || { echo "${file} must be a CA certificate (basicConstraints CA:TRUE)" >&2; return 1; }
 }
 
 is_fips_node_base() {
@@ -753,6 +778,415 @@ fi
 # --------------------------------------------------------------------------
 # Kubernetes (Helm + cert-manager) deployment path
 # --------------------------------------------------------------------------
+
+k8s_cloudflare_steps() {
+  local host="$1" origin_ca_secret="$2" pool
+  if [ -n "$origin_ca_secret" ]; then
+    pool="/etc/cloudflared/ca/ca.crt"
+  else
+    pool="empty, if your certificate is publicly trusted"
+  fi
+  cat <<EOF
+    In the Cloudflare dashboard (Zero Trust, Networks, Tunnels):
+      1. Create a tunnel of type cloudflared and name it.
+      2. On its install page, copy the token: the long string after --token.
+      3. Add a public hostname: ${host}
+           Service             HTTPS  caddy-tunnel:8444
+           Origin Server Name  ${host}
+           CA Pool             ${pool}
+           HTTP2 connection    On
+           No TLS Verify       Off
+      4. On the zone, Network: turn gRPC on. Without it, Cloudflare's edge
+         refuses every node's telemetry.
+EOF
+}
+
+# k8s_load_values_yaml <file> <assoc_array_name> -- reads a Guardian Helm
+# values.yaml into flat dot-separated keys using Python stdlib only (no PyYAML).
+k8s_load_values_yaml() {
+  local file="$1"
+  local -n _k8s_into="$2"
+  [ -f "$file" ] && [ -r "$file" ] || return 0
+  local line key val
+  while IFS= read -r line; do
+    key="${line%%=*}"
+    val="${line#*=}"
+    [ -n "$key" ] || continue
+    # shellcheck disable=SC2004,SC2034
+    _k8s_into[$key]="$val"
+  done < <(python3 - "$file" <<'PYLOAD'
+import json, re, sys
+
+def parse_scalar(raw):
+    s = raw.strip()
+    if s in ("", "~", "null", "Null", "NULL"):
+        return ""
+    if s == "{}":
+        return {}
+    if s == "[]":
+        return []
+    if s.startswith('"') and s.endswith('"') and len(s) >= 2:
+        try:
+            return json.loads(s)
+        except Exception:
+            return s[1:-1]
+    if s.startswith("'") and s.endswith("'") and len(s) >= 2:
+        return s[1:-1].replace("''", "'")
+    # Strip inline comment after unquoted scalar
+    s = re.split(r"[ \t]+#", s, maxsplit=1)[0].strip()
+    if s in ("true", "True", "TRUE"):
+        return True
+    if s in ("false", "False", "FALSE"):
+        return False
+    if re.fullmatch(r"-?[0-9]+", s):
+        return int(s)
+    return s
+
+def strip_comment(line):
+    in_sq = in_dq = esc = False
+    for idx, ch in enumerate(line):
+        if esc:
+            esc = False
+            continue
+        if in_dq and ch == "\\":
+            esc = True
+            continue
+        if ch == '"' and not in_sq:
+            in_dq = not in_dq
+        elif ch == "'" and not in_dq:
+            in_sq = not in_sq
+        elif ch == "#" and not in_sq and not in_dq and (idx == 0 or line[idx - 1] in (" ", "\t")):
+            return line[:idx]
+    return line
+
+lines = []
+for raw in open(sys.argv[1], encoding="utf-8").read().splitlines():
+    cleaned = strip_comment(raw).rstrip()
+    if cleaned.strip():
+        indent = len(cleaned) - len(cleaned.lstrip(" "))
+        lines.append((indent, cleaned.lstrip(" ")))
+
+def parse_block(idx, min_indent):
+    if idx >= len(lines):
+        return {}, idx
+    if lines[idx][1].startswith("- "):
+        arr = []
+        base = lines[idx][0]
+        while idx < len(lines) and lines[idx][0] == base and lines[idx][1].startswith("- "):
+            rest = lines[idx][1][2:].strip()
+            idx += 1
+            if ":" in rest and not rest.startswith(('"', "'")):
+                k, _, v = rest.partition(":")
+                item = {k.strip().strip('"').strip("'"): parse_scalar(v)}
+                while idx < len(lines) and lines[idx][0] > base:
+                    sub, idx = parse_block(idx, lines[idx][0])
+                    if isinstance(sub, dict):
+                        item.update(sub)
+                arr.append(item)
+            else:
+                arr.append(parse_scalar(rest))
+        return arr, idx
+    obj = {}
+    base = lines[idx][0]
+    while idx < len(lines) and lines[idx][0] == base:
+        txt = lines[idx][1]
+        if txt.startswith("- "):
+            break
+        k, sep, v = txt.partition(":")
+        if not sep:
+            idx += 1
+            continue
+        key = k.strip()
+        if (key.startswith('"') and key.endswith('"')) or (key.startswith("'") and key.endswith("'")):
+            key = parse_scalar(key)
+        idx += 1
+        v_str = v.strip()
+        if v_str == "":
+            if idx < len(lines) and lines[idx][0] > base:
+                val, idx = parse_block(idx, lines[idx][0])
+            else:
+                val = ""
+        else:
+            val = parse_scalar(v_str)
+        obj[str(key)] = val
+    return obj, idx
+
+doc, _ = parse_block(0, 0)
+if not isinstance(doc, dict):
+    sys.exit(0)
+
+def get_path(d, *parts):
+    cur = d
+    for p in parts:
+        if not isinstance(cur, dict) or p not in cur:
+            return None
+        cur = cur[p]
+    return cur
+
+def fmt(val):
+    if val is None:
+        return ""
+    if isinstance(val, bool):
+        return "true" if val else "false"
+    return str(val).replace("\r", "").replace("\n", "")
+
+mapping = {
+    "hostname": ("hostname",),
+    "hostIp": ("hostIp",),
+    "image.namespace": ("image", "namespace"),
+    "image.tag": ("image", "tag"),
+    "tls.issuerRef.name": ("tls", "issuerRef", "name"),
+    "tls.issuerRef.kind": ("tls", "issuerRef", "kind"),
+    "tls.existingSecret": ("tls", "existingSecret"),
+    "tls.embedEdgeCaForOtlp": ("tls", "embedEdgeCaForOtlp"),
+    "tls.otlpCaSecretName": ("tls", "otlpCaSecretName"),
+    "profile": ("profile",),
+    "reportMarking": ("reportMarking",),
+    "mode": ("mode",),
+    "brokered.idpDisplayName": ("brokered", "idpDisplayName"),
+    "brokered.idpIssuer": ("brokered", "idpIssuer"),
+    "brokered.idpAuthUrl": ("brokered", "idpAuthUrl"),
+    "brokered.idpTokenUrl": ("brokered", "idpTokenUrl"),
+    "brokered.idpJwksUrl": ("brokered", "idpJwksUrl"),
+    "brokered.idpClientId": ("brokered", "idpClientId"),
+    "brokered.groupAdmin": ("brokered", "groupAdmin"),
+    "brokered.groupManager": ("brokered", "groupManager"),
+    "brokered.groupAuditor": ("brokered", "groupAuditor"),
+    "brokered.groupUser": ("brokered", "groupUser"),
+    "console.protect": ("console", "protect"),
+    "console.audit": ("console", "audit"),
+    "overlay.nodeCredentialDays": ("overlay", "nodeCredentialDays"),
+    "overlay.delegationDays": ("overlay", "delegationDays"),
+    "overlay.renewalLeadDays": ("overlay", "renewalLeadDays"),
+    "overlay.consoleControl": ("overlay", "consoleControl"),
+    "overlay.confluxUpdates": ("overlay", "confluxUpdates"),
+    "secrets.guardianCredentialExistingSecret": ("secrets", "guardianCredentialExistingSecret"),
+    "secrets.existingSecret": ("secrets", "existingSecret"),
+    "edge.service.type": ("edge", "service", "type"),
+    "ingress.enabled": ("ingress", "enabled"),
+    "ingress.className": ("ingress", "className"),
+    "ingress.annotateIssuer": ("ingress", "annotateIssuer"),
+    "cloudflared.enabled": ("cloudflared", "enabled"),
+    "cloudflared.tokenExistingSecret": ("cloudflared", "tokenExistingSecret"),
+    "cloudflared.originCaSecretName": ("cloudflared", "originCaSecretName"),
+    "storageClass": ("postgres", "persistence", "storageClass"),
+    "keycloak.bootstrapAdminUsername": ("keycloak", "bootstrapAdminUsername"),
+    "keycloak.logLevel": ("keycloak", "logLevel"),
+    "networkPolicy.enabled": ("networkPolicy", "enabled"),
+}
+
+for out_key, path in mapping.items():
+    v = get_path(doc, *path)
+    if v is not None:
+        print(f"{out_key}={fmt(v)}")
+
+pull = get_path(doc, "image", "pullSecrets")
+if isinstance(pull, list):
+    names = [item["name"] for item in pull if isinstance(item, dict) and item.get("name")]
+    if names:
+        print(f"image.pullSecret={fmt(names[0])}")
+
+wa = get_path(doc, "workloadAnnotations")
+if isinstance(wa, dict) and str(wa.get("reloader.stakater.com/auto", "")).lower() == "true":
+    print("reloader=true")
+PYLOAD
+  )
+}
+
+# k8s_render_values_yaml <dest_file> <assoc_array_name> -- renders clean,
+# deterministic, zero-secret Helm values.yaml using strict YAML 1.2 quoting.
+k8s_render_values_yaml() {
+  local dest="$1"
+  local -n _kv="$2"
+  local payload_file
+  payload_file="$(mktemp "${ROOT}/.guardian-k8s-kv.XXXXXX")"
+  CLEANUP_PATHS+=("$payload_file")
+  chmod 600 "$payload_file"
+  local k
+  for k in "${!_kv[@]}"; do
+    [ -n "$k" ] || continue
+    printf '%s=%s\n' "$k" "${_kv[$k]}" >> "$payload_file"
+  done
+
+  python3 - "$payload_file" "$dest" <<'PYRENDER'
+import json, sys
+
+kv = {}
+for line in open(sys.argv[1], encoding="utf-8").read().splitlines():
+    if "=" in line:
+        k, v = line.split("=", 1)
+        kv[k] = v
+
+def q(s):
+    return json.dumps(str(s), ensure_ascii=False)
+
+def b(k, default=False):
+    raw = kv.get(k, "")
+    if raw == "":
+        return "true" if default else "false"
+    return "true" if raw.lower() in ("true", "on", "yes", "1") else "false"
+
+def num(k, default):
+    raw = kv.get(k, "")
+    return str(int(raw)) if raw.isdigit() else str(default)
+
+pull_secret = kv.get("image.pullSecret", "")
+sc = kv.get("storageClass", "")
+reloader = b("reloader", False) == "true"
+
+lines = [
+    "# Guardian Kubernetes Helm values generated by setup.sh.",
+    "# Contains no plaintext secrets -- all Secrets are reconciled via kubectl.",
+    "",
+    f'hostname: {q(kv.get("hostname", ""))}',
+    f'hostIp: {q(kv.get("hostIp", ""))}',
+    "",
+    "image:",
+    f'  namespace: {q(kv.get("image.namespace", "ghcr.io/veil-net/guardian"))}',
+    f'  tag: {q(kv.get("image.tag", "latest"))}',
+]
+if pull_secret:
+    lines += [
+        "  pullSecrets:",
+        f"    - name: {q(pull_secret)}",
+    ]
+else:
+    lines.append("  pullSecrets: []")
+
+lines += [
+    "",
+    "tls:",
+    "  issuerRef:",
+    f'    name: {q(kv.get("tls.issuerRef.name", ""))}',
+    f'    kind: {q(kv.get("tls.issuerRef.kind", "ClusterIssuer"))}',
+    '    group: "cert-manager.io"',
+    f'  existingSecret: {q(kv.get("tls.existingSecret", ""))}',
+    f'  embedEdgeCaForOtlp: {b("tls.embedEdgeCaForOtlp", False)}',
+    f'  otlpCaSecretName: {q(kv.get("tls.otlpCaSecretName", ""))}',
+    "",
+    f'profile: {q(kv.get("profile", "us-dod"))}',
+    f'reportMarking: {q(kv.get("reportMarking", ""))}',
+    f'mode: {q(kv.get("mode", "standalone"))}',
+]
+
+if kv.get("mode", "standalone") == "brokered":
+    lines += [
+        "",
+        "brokered:",
+        f'  idpDisplayName: {q(kv.get("brokered.idpDisplayName", "Agency SSO"))}',
+        f'  idpIssuer: {q(kv.get("brokered.idpIssuer", ""))}',
+        f'  idpAuthUrl: {q(kv.get("brokered.idpAuthUrl", ""))}',
+        f'  idpTokenUrl: {q(kv.get("brokered.idpTokenUrl", ""))}',
+        f'  idpJwksUrl: {q(kv.get("brokered.idpJwksUrl", ""))}',
+        f'  idpClientId: {q(kv.get("brokered.idpClientId", ""))}',
+        f'  groupAdmin: {q(kv.get("brokered.groupAdmin", "/guardian-admins"))}',
+        f'  groupManager: {q(kv.get("brokered.groupManager", "/guardian-managers"))}',
+        f'  groupAuditor: {q(kv.get("brokered.groupAuditor", "/guardian-auditors"))}',
+        f'  groupUser: {q(kv.get("brokered.groupUser", "/guardian-users"))}',
+    ]
+
+lines += [
+    "",
+    "console:",
+    f'  protect: {b("console.protect", True)}',
+    f'  audit: {b("console.audit", True)}',
+    "",
+    "overlay:",
+    f'  nodeCredentialDays: {num("overlay.nodeCredentialDays", 90)}',
+    f'  delegationDays: {num("overlay.delegationDays", 180)}',
+    f'  renewalLeadDays: {num("overlay.renewalLeadDays", 14)}',
+    f'  consoleControl: {b("overlay.consoleControl", True)}',
+    f'  confluxUpdates: {b("overlay.confluxUpdates", True)}',
+    "",
+    "secrets:",
+    f'  guardianCredentialExistingSecret: {q(kv.get("secrets.guardianCredentialExistingSecret", ""))}',
+    '  guardianCredentialKey: "guardian_credential"',
+    f'  existingSecret: {q(kv.get("secrets.existingSecret", ""))}',
+    "",
+    "edge:",
+    "  service:",
+    f'    type: {q(kv.get("edge.service.type", "LoadBalancer"))}',
+    "",
+    "ingress:",
+    f'  enabled: {b("ingress.enabled", False)}',
+    f'  className: {q(kv.get("ingress.className", ""))}',
+    f'  annotateIssuer: {b("ingress.annotateIssuer", False)}',
+    "",
+    "cloudflared:",
+    f'  enabled: {b("cloudflared.enabled", False)}',
+    f'  tokenExistingSecret: {q(kv.get("cloudflared.tokenExistingSecret", ""))}',
+    '  tokenSecretKey: "cloudflared_token"',
+    f'  originCaSecretName: {q(kv.get("cloudflared.originCaSecretName", ""))}',
+    "",
+    "postgres:",
+    "  persistence:",
+    f"    storageClass: {q(sc)}",
+    "",
+    "keycloak:",
+    f'  bootstrapAdminUsername: {q(kv.get("keycloak.bootstrapAdminUsername", "bootstrap-admin"))}',
+    f'  logLevel: {q(kv.get("keycloak.logLevel", "info"))}',
+    "  persistence:",
+    f"    storageClass: {q(sc)}",
+    "",
+    "api:",
+    "  confluxPersistence:",
+    f"    storageClass: {q(sc)}",
+    "",
+    "prometheus:",
+    "  persistence:",
+    f"    storageClass: {q(sc)}",
+    "",
+    "networkPolicy:",
+    f'  enabled: {b("networkPolicy.enabled", True)}',
+]
+
+if reloader:
+    lines += [
+        "",
+        "workloadAnnotations:",
+        '  reloader.stakater.com/auto: "true"',
+    ]
+
+with open(sys.argv[2], "w", encoding="utf-8") as fh:
+    fh.write("\n".join(lines) + "\n")
+PYRENDER
+  rm -f "$payload_file"
+}
+
+k8s_prompt_ca_file() {
+  local -n _ca_out="$1"
+  local label="$2" required="${3:-0}" def_ca="${4:-}"
+  local ca_in ca_abs why
+  if [ -z "$def_ca" ]; then
+    if [ -f "${SECRETS}/ca.crt" ] && validate_ca_pem_file "${SECRETS}/ca.crt" 2>/dev/null; then
+      def_ca="${SECRETS}/ca.crt"
+    elif [ -f "${SECRETS}/edge-ca.crt" ] && validate_ca_pem_file "${SECRETS}/edge-ca.crt" 2>/dev/null; then
+      def_ca="${SECRETS}/edge-ca.crt"
+    fi
+  fi
+  while true; do
+    prompt_line ca_in "$label" "$def_ca"
+    if [ -z "$ca_in" ]; then
+      if [ "$required" -eq 1 ]; then
+        warn "a CA certificate PEM file is required"
+        continue
+      fi
+      # shellcheck disable=SC2034
+      _ca_out=""
+      return 0
+    fi
+    ca_abs="$(expand_path "$ca_in")"
+    case "$ca_abs" in /*) ;; *) ca_abs="${ROOT}/${ca_abs}" ;; esac
+    if why="$(validate_ca_pem_file "$ca_abs" 2>&1)"; then
+      # shellcheck disable=SC2034
+      _ca_out="$ca_abs"
+      return 0
+    fi
+    warn "$why"
+    def_ca=""
+  done
+}
+
 run_k8s_setup() {
   step "Preflight (Kubernetes)"
   local cmd
@@ -765,6 +1199,718 @@ run_k8s_setup() {
     done
   fi
   info "openssl $(openssl version | awk '{print $2}')"
+
+  if [ -n "$CHANNEL_FLAG" ]; then
+    case "$CHANNEL_FLAG" in
+      latest|dev-latest) ;;
+      *) die "--channel ${CHANNEL_FLAG}: the channels are latest (the production release) and dev-latest (conflux's dev build)" ;;
+    esac
+  fi
+
+  # Load prior Kubernetes deployment metadata when updating (without --force).
+  local -A KMETA=()
+  if [ "$FORCE" -eq 0 ] && [ -f "$K8S_META" ] && [ -r "$K8S_META" ]; then
+    load_conf "$K8S_META" KMETA
+  fi
+
+  local k8s_values="${K8S_VALUES_FLAG:-${KMETA[K8S_VALUES]:-$K8S_DEFAULT_VALUES}}"
+  k8s_values="$(expand_path "$k8s_values")"
+  case "$k8s_values" in /*) ;; *) k8s_values="${ROOT}/${k8s_values}" ;; esac
+
+  local is_update=0
+  local -A KV=()
+  if [ "$FORCE" -eq 0 ] && [ -f "$k8s_values" ] && [ -r "$k8s_values" ]; then
+    is_update=1
+    k8s_load_values_yaml "$k8s_values" KV
+  fi
+
+  local k8s_context="${K8S_CONTEXT_FLAG:-${KMETA[K8S_CONTEXT]:-}}"
+  local k8s_ns="${K8S_NAMESPACE_FLAG:-${KMETA[K8S_NAMESPACE]:-}}"
+  local k8s_release="${K8S_RELEASE_FLAG:-${KMETA[K8S_RELEASE]:-}}"
+  local k8s_channel="${CHANNEL_FLAG:-${KMETA[K8S_CHANNEL]:-latest}}"
+  local k8s_image_ns="${NAMESPACE_FLAG:-${KV[image.namespace]:-${KMETA[K8S_IMAGE_NAMESPACE]:-ghcr.io/veil-net/guardian}}}"
+  local k8s_image_tag=""
+  if [ -n "$TAG_FLAG" ]; then
+    k8s_image_tag="$TAG_FLAG"
+  elif [ -n "$CHANNEL_FLAG" ]; then
+    k8s_image_tag="$CHANNEL_FLAG"
+  elif [ -n "${KV[image.tag]:-}" ]; then
+    k8s_image_tag="${KV[image.tag]}"
+  elif [ -n "${KMETA[K8S_IMAGE_TAG]:-}" ]; then
+    k8s_image_tag="${KMETA[K8S_IMAGE_TAG]}"
+  else
+    k8s_image_tag="$k8s_channel"
+  fi
+  local k8s_otlp_ca_file="${KMETA[K8S_OTLP_CA_FILE]:-}"
+  local k8s_origin_ca_file="${KMETA[K8S_ORIGIN_CA_FILE]:-}"
+  local pending_idp_secret=""
+  local k8s_cf_steps_shown=0
+
+  # Validate explicit --credential upfront before touching anything.
+  if [ -n "$CREDENTIAL_FROM" ]; then
+    stage_credential_from "$CREDENTIAL_FROM" || die "invalid --credential ${CREDENTIAL_FROM}"
+  fi
+
+  local val next_kind host_kind=""
+  if [ "$is_update" -eq 0 ] && [ "$INTERACTIVE" -eq 1 ]; then
+    step "Guided first-time Kubernetes installation"
+
+    # 1. Cluster targeting (context, namespace, Helm release)
+    if [ -z "$K8S_CONTEXT_FLAG" ]; then
+      local def_ctx="$k8s_context"
+      if [ -z "$def_ctx" ] && command -v kubectl >/dev/null 2>&1; then
+        def_ctx="$(kubectl config current-context 2>/dev/null || true)"
+      fi
+      while true; do
+        prompt_line val "Kubeconfig context (Enter for current default)" "$def_ctx"
+        if [ -z "$val" ] || validate_k8s_context "$val"; then
+          k8s_context="$val"
+          break
+        fi
+        warn "kubeconfig context must not contain whitespace or control characters"
+      done
+    fi
+    if [ -z "$K8S_NAMESPACE_FLAG" ]; then
+      while true; do
+        prompt_line val "Kubernetes namespace (dedicated per deployment)" "${k8s_ns:-guardian}"
+        if validate_k8s_dns_label "$val" 63; then
+          k8s_ns="$val"
+          break
+        fi
+        warn "namespace must be 1-63 lowercase letters, digits, and '-' (RFC 1123 label)"
+      done
+    fi
+    if [ -z "$K8S_RELEASE_FLAG" ]; then
+      while true; do
+        prompt_line val "Helm release name" "${k8s_release:-guardian}"
+        if validate_k8s_dns_label "$val" 52; then
+          k8s_release="$val"
+          break
+        fi
+        warn "release name must be 1-52 lowercase letters, digits, and '-'"
+      done
+    fi
+
+    # 2. Realm credential (auto-discovers secrets/guardian_credential if present)
+    if [ -z "$PENDING_CREDENTIAL_SRC" ]; then
+      if [ -f "$CREDENTIAL" ] && [ -s "$CREDENTIAL" ] && SUMMARY="$(validate_credential_file "$CREDENTIAL")"; then
+        :
+      else
+        [ ! -e "$CREDENTIAL" ] || warn "existing secrets/guardian_credential is invalid -- point at a valid credential to replace it"
+        local def_cred=""
+        if [ -f "${ROOT}/guardian.credentials" ] && [ -r "${ROOT}/guardian.credentials" ]; then
+          def_cred="${ROOT}/guardian.credentials"
+        elif [ -f "${ROOT}/guardian_credential" ] && [ -r "${ROOT}/guardian_credential" ]; then
+          def_cred="${ROOT}/guardian_credential"
+        fi
+        while true; do
+          prompt_line val "Path to Guardian realm credential file" "$def_cred"
+          [ -n "$val" ] || { warn "a Guardian realm credential file is required"; continue; }
+          if stage_credential_from "$val"; then
+            break
+          fi
+          def_cred=""
+        done
+      fi
+    fi
+
+    local cred_name="" cred_tier="" _cred_realm="" cred_renewal="" cred_notafter="" cred_cut="" _cred_del="" cred_mismatch="" _rest=""
+    IFS='|' read -r cred_name cred_tier _cred_realm cred_renewal cred_notafter cred_cut _cred_del cred_mismatch _rest <<<"$SUMMARY"
+    info "credential   ${cred_name} -- ${cred_tier}, renewal ${cred_renewal}, delegated until ${cred_notafter}"
+    [ -z "$cred_cut" ] || warn "realm credential: ${cred_cut}"
+    [ -z "$cred_mismatch" ] || warn "realm credential: ${cred_mismatch}"
+
+    # 3. Public hostname
+    while true; do
+      prompt_line val "Guardian hostname (DNS name or IPv4 address, no scheme/port)" "${KV[hostname]:-}"
+      if next_kind="$(classify_host "$val")"; then
+        host_kind="$next_kind"
+        KV[hostname]="$val"
+        break
+      fi
+    done
+
+    # 4. Exposure mode (LoadBalancer / Kubernetes Ingress / Cloudflare Tunnel)
+    local reach_choice=""
+    printf '\n  How will browsers and nodes reach Guardian in Kubernetes?\n'
+    printf '    1  LoadBalancer Service on port 443 (recommended: direct HTTPS + HTTP/2 + OTLP/gRPC)\n'
+    printf '    2  Kubernetes Ingress (ClusterIP Service behind an existing Ingress controller)\n'
+    printf '    3  Cloudflare Tunnel (no inbound port; routes to internal caddy-tunnel:8444)\n'
+    while true; do
+      prompt_line reach_choice "Choose 1-3" "1"
+      case "$reach_choice" in 1|2|3) break ;; *) warn "choose 1, 2 or 3" ;; esac
+    done
+
+    KV[hostIp]=""
+    KV[ingress.enabled]="false"
+    KV[ingress.className]=""
+    KV[ingress.annotateIssuer]="false"
+    KV[cloudflared.enabled]="false"
+    KV[cloudflared.tokenExistingSecret]=""
+    KV[cloudflared.originCaSecretName]=""
+    k8s_origin_ca_file=""
+
+    local fullname
+    fullname="$(k8s_fullname "$k8s_release")"
+
+    case "$reach_choice" in
+      1)
+        KV[edge.service.type]="LoadBalancer"
+        while true; do
+          prompt_line val "Optional second IPv4 address for edge SAN (Enter to skip)" "${KV[hostIp]:-}"
+          if validate_host_ip_val "$val" "${KV[hostname]}"; then
+            KV[hostIp]="$val"
+            break
+          fi
+        done ;;
+      2)
+        KV[edge.service.type]="ClusterIP"
+        KV[ingress.enabled]="true"
+        info "Configure TLS passthrough (recommended) or HTTPS backend + HTTP/2/gRPC on your Ingress controller."
+        while true; do
+          prompt_line val "Ingress className (Enter for cluster default)" "${KV[ingress.className]:-}"
+          if [ -z "$val" ] || validate_k8s_object_name "$val"; then
+            KV[ingress.className]="$val"
+            break
+          fi
+          warn "Ingress className must be a valid Kubernetes resource name"
+        done
+        prompt_line val "Annotate Ingress for cert-manager ingress-shim instead of chart Certificate? (y/N)" "n"
+        case "$val" in y|Y|yes|YES) KV[ingress.annotateIssuer]="true" ;; *) KV[ingress.annotateIssuer]="false" ;; esac ;;
+      3)
+        KV[edge.service.type]="ClusterIP"
+        KV[cloudflared.enabled]="true"
+        KV[cloudflared.tokenExistingSecret]="${fullname}-cloudflared-token"
+        while [ "$host_kind" != dns ]; do
+          warn "a Cloudflare tunnel needs a public DNS name (not ${KV[hostname]:-<empty>})"
+          prompt_line val "Guardian DNS name" ""
+          if next_kind="$(classify_host "$val")"; then
+            host_kind="$next_kind"
+            KV[hostname]="$val"
+          fi
+        done
+        if [ -f "${SECRETS}/cloudflared_token" ] && [ -s "${SECRETS}/cloudflared_token" ] \
+           && validate_cf_token_str "$(tr -d '\r\n' < "${SECRETS}/cloudflared_token")"; then
+          info "using Cloudflare tunnel token from secrets/cloudflared_token"
+        else
+          k8s_cloudflare_steps "${KV[hostname]}" ""
+          k8s_cf_steps_shown=1
+          prompt_cf_token
+        fi ;;
+    esac
+
+    # 5. Edge TLS via existing cert-manager (or existing TLS Secret)
+    local tls_choice=""
+    printf '\n  Edge TLS certificate (assumes cert-manager is already installed):\n'
+    printf '    1  cert-manager ClusterIssuer (recommended)\n'
+    printf '    2  cert-manager Issuer (namespace-scoped)\n'
+    printf '    3  Existing kubernetes.io/tls Secret in namespace %s\n' "$k8s_ns"
+    while true; do
+      prompt_line tls_choice "Choose 1-3" "1"
+      case "$tls_choice" in 1|2|3) break ;; *) warn "choose 1, 2 or 3" ;; esac
+    done
+
+    KV[tls.issuerRef.name]=""
+    KV[tls.issuerRef.kind]="ClusterIssuer"
+    KV[tls.existingSecret]=""
+    KV[tls.embedEdgeCaForOtlp]="false"
+    KV[tls.otlpCaSecretName]=""
+    k8s_otlp_ca_file=""
+
+    case "$tls_choice" in
+      1|2)
+        if [ "$tls_choice" = "2" ]; then
+          KV[tls.issuerRef.kind]="Issuer"
+        else
+          KV[tls.issuerRef.kind]="ClusterIssuer"
+        fi
+        while true; do
+          prompt_line val "cert-manager ${KV[tls.issuerRef.kind]} name" ""
+          if validate_k8s_object_name "$val"; then
+            KV[tls.issuerRef.name]="$val"
+            break
+          fi
+          warn "${KV[tls.issuerRef.kind]} name must be a valid Kubernetes resource name (e.g. letsencrypt-prod)"
+        done
+        if [ "${KV[cloudflared.enabled]}" = "true" ]; then
+          k8s_prompt_ca_file k8s_origin_ca_file "Optional private CA PEM for Cloudflare Origin CA Pool (Enter to skip)" 0 ""
+          if [ -n "$k8s_origin_ca_file" ]; then
+            KV[cloudflared.originCaSecretName]="${fullname}-origin-ca"
+          fi
+        else
+          prompt_line val "Is this issuer backed by a private enterprise CA not in node OS trust stores? (y/N)" "n"
+          case "$val" in
+            y|Y|yes|YES)
+              prompt_line val "Embed ca.crt directly from the cert-manager edge TLS Secret? (Y/n)" "y"
+              case "$val" in
+                n|N|no|NO)
+                  k8s_prompt_ca_file k8s_otlp_ca_file "Path to enterprise CA PEM file (for node OTLP trust)" 1 ""
+                  KV[tls.otlpCaSecretName]="${fullname}-otlp-ca" ;;
+                *)
+                  KV[tls.embedEdgeCaForOtlp]="true" ;;
+              esac ;;
+          esac
+        fi ;;
+      3)
+        KV[ingress.annotateIssuer]="false"
+        while true; do
+          prompt_line val "Existing kubernetes.io/tls Secret name in namespace ${k8s_ns}" ""
+          if validate_k8s_object_name "$val"; then
+            KV[tls.existingSecret]="$val"
+            break
+          fi
+          warn "Secret name must be a valid Kubernetes resource name"
+        done
+        if [ "${KV[cloudflared.enabled]}" = "true" ]; then
+          k8s_prompt_ca_file k8s_origin_ca_file "Optional private CA PEM for Cloudflare Origin CA Pool (Enter to skip)" 0 ""
+          if [ -n "$k8s_origin_ca_file" ]; then
+            KV[cloudflared.originCaSecretName]="${fullname}-origin-ca"
+          fi
+        else
+          k8s_prompt_ca_file k8s_otlp_ca_file "Optional enterprise CA PEM for node OTLP trust (Enter to skip)" 0 ""
+          if [ -n "$k8s_otlp_ca_file" ]; then
+            KV[tls.otlpCaSecretName]="${fullname}-otlp-ca"
+          fi
+        fi ;;
+    esac
+
+    if [ "${KV[cloudflared.enabled]}" = "true" ] && [ "$k8s_cf_steps_shown" -eq 0 ]; then
+      k8s_cloudflare_steps "${KV[hostname]}" "${KV[cloudflared.originCaSecretName]:-}"
+      k8s_cf_steps_shown=1
+    fi
+
+    # 6. Compliance profile & optional report marking
+    while true; do
+      prompt_line val "Compliance profile (au-ism | uk-mod | us-dod)" "${KV[profile]:-us-dod}"
+      case "$val" in
+        au-ism|uk-mod|us-dod) KV[profile]="$val"; break ;;
+        *) warn "profile must be one of: au-ism uk-mod us-dod" ;;
+      esac
+    done
+
+    while true; do
+      prompt_line val "Custom readiness-report marking (Enter for profile default)" "${KV[reportMarking]:-}"
+      if [ -z "$val" ] || validate_report_marking_val "$val"; then
+        KV[reportMarking]="$val"
+        break
+      fi
+      warn "reportMarking wants at most 64 printable characters, none of <, \" or \\"
+    done
+
+    # 7. Identity mode (standalone | brokered)
+    while true; do
+      prompt_line val "Identity mode (standalone | brokered)" "${KV[mode]:-standalone}"
+      case "$val" in
+        standalone)
+          KV[mode]="standalone"
+          break ;;
+        brokered)
+          KV[mode]="brokered"
+          info "Register redirect URI at your agency IdP: https://${KV[hostname]}/auth/realms/guardian/broker/agency-idp/endpoint"
+          local b_spec b_k b_lbl b_def
+          for b_spec in \
+            "brokered.idpDisplayName|Agency IdP display name|Agency SSO" \
+            "brokered.idpClientId|Agency IdP OIDC client ID|"; do
+            IFS='|' read -r b_k b_lbl b_def <<<"$b_spec"
+            while true; do
+              prompt_line val "$b_lbl" "${KV[$b_k]:-$b_def}"
+              [ -n "$val" ] && { KV[$b_k]="$val"; break; }
+              warn "${b_k} is required in brokered mode"
+            done
+          done
+          if [ -f "${SECRETS}/agency_idp_client_secret" ] && [ -s "${SECRETS}/agency_idp_client_secret" ]; then
+            info "using Agency IdP client secret from secrets/agency_idp_client_secret"
+            pending_idp_secret="$(tr -d '\r\n' < "${SECRETS}/agency_idp_client_secret")"
+          else
+            while true; do
+              prompt_line val "Agency IdP OIDC client secret" "" 1
+              [ -n "$val" ] && { pending_idp_secret="$val"; break; }
+              warn "Agency IdP client secret is required in brokered mode"
+            done
+          fi
+          for b_spec in \
+            "brokered.idpAuthUrl|Agency IdP authorization URL|" \
+            "brokered.idpTokenUrl|Agency IdP token URL|" \
+            "brokered.idpJwksUrl|Agency IdP JWKS URL|" \
+            "brokered.idpIssuer|Agency IdP issuer URL|" \
+            "brokered.groupAdmin|Agency group for guardian-admin|/guardian-admins" \
+            "brokered.groupManager|Agency group for guardian-manager|/guardian-managers" \
+            "brokered.groupUser|Agency group for guardian-user|/guardian-users" \
+            "brokered.groupAuditor|Agency group for guardian-auditor|/guardian-auditors"; do
+            IFS='|' read -r b_k b_lbl b_def <<<"$b_spec"
+            while true; do
+              prompt_line val "$b_lbl" "${KV[$b_k]:-$b_def}"
+              [ -n "$val" ] && { KV[$b_k]="$val"; break; }
+              warn "${b_k} is required in brokered mode"
+            done
+          done
+          break ;;
+        *) warn "mode must be standalone or brokered" ;;
+      esac
+    done
+
+    # 8. Conflux automatic hourly updates
+    local def_upd="on"
+    [ "$cred_renewal" = offline ] && def_upd="off"
+    while true; do
+      prompt_line val "Automatic hourly conflux updates from GitHub (on | off)" "$def_upd"
+      case "$val" in
+        on)  KV[overlay.confluxUpdates]="true"; break ;;
+        off) KV[overlay.confluxUpdates]="false"; break ;;
+        *)   warn "conflux updates must be on or off" ;;
+      esac
+    done
+
+    # 9. Console products (Protect, Audit)
+    local p_key p_name p_desc
+    for p_spec in \
+      "console.protect|Protect|the overlay, its nodes, realms and access" \
+      "console.audit|Audit|compliance tests, evidence and outside audits"; do
+      IFS='|' read -r p_key p_name p_desc <<<"$p_spec"
+      while true; do
+        prompt_line val "${p_name} in the console: ${p_desc} (on | off)" "on"
+        case "$val" in
+          on)  KV[$p_key]="true"; break ;;
+          off) KV[$p_key]="false"; break ;;
+          *)   warn "${p_name} must be on or off" ;;
+        esac
+      done
+    done
+
+    # 10. Optional storage, pull secret, Reloader & advanced settings
+    local adv=""
+    prompt_line adv "Configure storage class, image pull secret, or advanced settings? (y/N)" "n"
+    case "$adv" in
+      y|Y|yes|YES)
+        while true; do
+          prompt_line val "StorageClass name for persistent volumes (Enter for cluster default)" "${KV[storageClass]:-}"
+          if [ -z "$val" ] || validate_k8s_object_name "$val"; then
+            KV[storageClass]="$val"
+            break
+          fi
+          warn "StorageClass name must be a valid Kubernetes resource name"
+        done
+        while true; do
+          prompt_line val "Existing imagePullSecrets name for private registry (Enter to skip)" "${KV[image.pullSecret]:-}"
+          if [ -z "$val" ] || validate_k8s_object_name "$val"; then
+            KV[image.pullSecret]="$val"
+            break
+          fi
+          warn "imagePullSecrets name must be a valid Kubernetes resource name"
+        done
+        prompt_line val "Enable Stakater Reloader auto-rollout annotation on workloads? (y/N)" "n"
+        case "$val" in y|Y|yes|YES) KV[reloader]="true" ;; *) KV[reloader]="false" ;; esac
+        prompt_line val "Enable Kubernetes NetworkPolicies? (Y/n)" "y"
+        case "$val" in n|N|no|NO) KV[networkPolicy.enabled]="false" ;; *) KV[networkPolicy.enabled]="true" ;; esac
+        local min_deleg max_lead def_deleg def_lead
+        while true; do
+          prompt_line val "Node credential lifetime in days (1-90)" "${KV[overlay.nodeCredentialDays]:-90}"
+          if [[ "$val" =~ ^[1-9][0-9]*$ ]] && [ "$val" -ge 1 ] && [ "$val" -le 90 ]; then
+            KV[overlay.nodeCredentialDays]="$val"; break
+          fi
+          warn "must be a whole number between 1 and 90"
+        done
+        min_deleg="${KV[overlay.nodeCredentialDays]}"
+        [ "$min_deleg" -lt 2 ] && min_deleg=2
+        def_deleg="${KV[overlay.delegationDays]:-180}"
+        [ "$def_deleg" -lt "$min_deleg" ] && def_deleg="$min_deleg"
+        while true; do
+          prompt_line val "Sub-realm delegation lifetime in days (${min_deleg}-3650)" "$def_deleg"
+          if [[ "$val" =~ ^[1-9][0-9]*$ ]] && [ "$val" -ge "$min_deleg" ] && [ "$val" -le 3650 ]; then
+            KV[overlay.delegationDays]="$val"; break
+          fi
+          warn "must be a whole number between ${min_deleg} and 3650"
+        done
+        max_lead=$((KV[overlay.delegationDays] - 1))
+        [ "$max_lead" -gt 365 ] && max_lead=365
+        def_lead="${KV[overlay.renewalLeadDays]:-14}"
+        [ "$def_lead" -gt "$max_lead" ] && def_lead="$max_lead"
+        while true; do
+          prompt_line val "Renewal lead time in days (1-${max_lead})" "$def_lead"
+          if [[ "$val" =~ ^[1-9][0-9]*$ ]] && [ "$val" -ge 1 ] && [ "$val" -le "$max_lead" ]; then
+            KV[overlay.renewalLeadDays]="$val"; break
+          fi
+          warn "must be a whole number between 1 and ${max_lead}"
+        done
+        while true; do
+          prompt_line val "Console node control (on | off)" "on"
+          case "$val" in
+            on)  KV[overlay.consoleControl]="true"; break ;;
+            off) KV[overlay.consoleControl]="false"; break ;;
+            *)   warn "consoleControl must be on or off" ;;
+          esac
+        done
+        prompt_line val "Keycloak bootstrap admin username" "${KV[keycloak.bootstrapAdminUsername]:-bootstrap-admin}"
+        [ -n "$val" ] && KV[keycloak.bootstrapAdminUsername]="$val"
+        prompt_line val "Keycloak log level" "${KV[keycloak.logLevel]:-info}"
+        [ -n "$val" ] && KV[keycloak.logLevel]="$val" ;;
+    esac
+  else
+    # Update mode or non-interactive mode: apply defaults for unset metadata,
+    # validate everything, and prompt ONLY for missing/invalid fields when interactive.
+    [ -n "$k8s_ns" ] || k8s_ns="guardian"
+    [ -n "$k8s_release" ] || k8s_release="guardian"
+
+    if [ "$is_update" -eq 1 ]; then
+      step "Update check (existing Kubernetes deployment: ${k8s_release} in namespace ${k8s_ns})"
+    fi
+
+    local -a problems=()
+    if [ -z "$PENDING_CREDENTIAL_SRC" ]; then
+      if [ -f "$CREDENTIAL" ] && [ -s "$CREDENTIAL" ]; then
+        if ! SUMMARY="$(validate_credential_file "$CREDENTIAL" 2>&1)"; then
+          if [ "$INTERACTIVE" -eq 1 ]; then
+            warn "secrets/guardian_credential is invalid: ${SUMMARY}"
+            while true; do
+              prompt_line val "Path to a valid Guardian realm credential file" ""
+              [ -n "$val" ] || { warn "a Guardian realm credential file is required"; continue; }
+              if stage_credential_from "$val"; then break; fi
+            done
+          else
+            problems+=("secrets/guardian_credential is invalid: ${SUMMARY}")
+          fi
+        fi
+      elif [ "$INTERACTIVE" -eq 1 ]; then
+        warn "secrets/guardian_credential is missing"
+        while true; do
+          prompt_line val "Path to Guardian realm credential file" ""
+          [ -n "$val" ] || { warn "a Guardian realm credential file is required"; continue; }
+          if stage_credential_from "$val"; then break; fi
+        done
+      else
+        problems+=("missing Guardian realm credential (place at secrets/guardian_credential or pass --credential PATH)")
+      fi
+    fi
+
+    if ! host_kind="$(classify_host "${KV[hostname]:-}" 2>/dev/null)"; then
+      if [ "$INTERACTIVE" -eq 1 ]; then
+        warn "hostname is missing or invalid in ${k8s_values}"
+        while true; do
+          prompt_line val "Guardian hostname (DNS name or IPv4 address)" ""
+          if next_kind="$(classify_host "$val")"; then
+            host_kind="$next_kind"
+            KV[hostname]="$val"
+            break
+          fi
+        done
+      else
+        problems+=("hostname is missing or invalid in ${k8s_values}")
+      fi
+    fi
+
+    if [ -z "${KV[tls.existingSecret]:-}" ] && [ -z "${KV[tls.issuerRef.name]:-}" ]; then
+      if [ "$INTERACTIVE" -eq 1 ]; then
+        warn "tls.issuerRef.name (or tls.existingSecret) is missing in ${k8s_values}"
+        while true; do
+          prompt_line val "cert-manager ${KV[tls.issuerRef.kind]:-ClusterIssuer} name" ""
+          if validate_k8s_object_name "$val"; then
+            KV[tls.issuerRef.name]="$val"
+            break
+          fi
+          warn "issuer name must be a valid Kubernetes resource name"
+        done
+      else
+        problems+=("tls.issuerRef.name (or tls.existingSecret) is required in ${k8s_values}")
+      fi
+    fi
+
+    case "${KV[profile]:-us-dod}" in
+      au-ism|uk-mod|us-dod) KV[profile]="${KV[profile]:-us-dod}" ;;
+      *) problems+=("profile=${KV[profile]} must be us-dod, au-ism, or uk-mod") ;;
+    esac
+
+    case "${KV[mode]:-standalone}" in
+      standalone) KV[mode]="standalone" ;;
+      brokered)
+        KV[mode]="brokered"
+        local req_bk
+        for req_bk in brokered.idpIssuer brokered.idpAuthUrl brokered.idpTokenUrl brokered.idpJwksUrl brokered.idpClientId; do
+          [ -n "${KV[$req_bk]:-}" ] || problems+=("${req_bk} is required when mode is brokered")
+        done
+        if [ -f "${SECRETS}/agency_idp_client_secret" ] && [ -s "${SECRETS}/agency_idp_client_secret" ]; then
+          pending_idp_secret="$(tr -d '\r\n' < "${SECRETS}/agency_idp_client_secret")"
+        fi ;;
+      *) problems+=("mode=${KV[mode]} must be standalone or brokered") ;;
+    esac
+
+    if [ "${KV[cloudflared.enabled]:-false}" = "true" ]; then
+      if [ "$host_kind" != "dns" ] && [ -n "$host_kind" ]; then
+        problems+=("Cloudflare Tunnel requires a DNS hostname (got ${KV[hostname]})")
+      fi
+      if [ -z "$PENDING_CF_TOKEN" ]; then
+        if [ -f "${SECRETS}/cloudflared_token" ] && [ -s "${SECRETS}/cloudflared_token" ] \
+           && validate_cf_token_str "$(tr -d '\r\n' < "${SECRETS}/cloudflared_token")"; then
+          :
+        elif [ "$INTERACTIVE" -eq 1 ]; then
+          k8s_cloudflare_steps "${KV[hostname]}" "${KV[cloudflared.originCaSecretName]:-}"
+          k8s_cf_steps_shown=1
+          prompt_cf_token
+        else
+          problems+=("missing valid Cloudflare tunnel token at secrets/cloudflared_token")
+        fi
+      fi
+    fi
+
+    if [ "${#problems[@]}" -gt 0 ]; then
+      local p
+      for p in "${problems[@]}"; do warn "$p"; done
+      die "Kubernetes configuration incomplete (${#problems[@]} issue(s)); run interactively or fix ${k8s_values}"
+    fi
+  fi
+
+  # Populate deterministic secret references and image/channel metadata.
+  local fullname
+  fullname="$(k8s_fullname "$k8s_release")"
+  KV[image.namespace]="$k8s_image_ns"
+  KV[image.tag]="$k8s_image_tag"
+  [ -n "${KV[secrets.guardianCredentialExistingSecret]:-}" ] \
+    || KV[secrets.guardianCredentialExistingSecret]="${fullname}-credential"
+  [ -n "${KV[secrets.existingSecret]:-}" ] \
+    || KV[secrets.existingSecret]="${fullname}-secrets"
+  if [ "${KV[cloudflared.enabled]:-false}" = "true" ] && [ -z "${KV[cloudflared.tokenExistingSecret]:-}" ]; then
+    KV[cloudflared.tokenExistingSecret]="${fullname}-cloudflared-token"
+  fi
+  [ -n "${KV[tls.issuerRef.kind]:-}" ] || KV[tls.issuerRef.kind]="ClusterIssuer"
+  [ -n "${KV[edge.service.type]:-}" ] || KV[edge.service.type]="LoadBalancer"
+  [ -n "${KV[console.protect]:-}" ] || KV[console.protect]="true"
+  [ -n "${KV[console.audit]:-}" ] || KV[console.audit]="true"
+  [ -n "${KV[overlay.nodeCredentialDays]:-}" ] || KV[overlay.nodeCredentialDays]="90"
+  [ -n "${KV[overlay.delegationDays]:-}" ] || KV[overlay.delegationDays]="180"
+  [ -n "${KV[overlay.renewalLeadDays]:-}" ] || KV[overlay.renewalLeadDays]="14"
+  [ -n "${KV[overlay.consoleControl]:-}" ] || KV[overlay.consoleControl]="true"
+  [ -n "${KV[overlay.confluxUpdates]:-}" ] || KV[overlay.confluxUpdates]="true"
+  [ -n "${KV[keycloak.bootstrapAdminUsername]:-}" ] || KV[keycloak.bootstrapAdminUsername]="bootstrap-admin"
+  [ -n "${KV[keycloak.logLevel]:-}" ] || KV[keycloak.logLevel]="info"
+  [ -n "${KV[networkPolicy.enabled]:-}" ] || KV[networkPolicy.enabled]="true"
+
+  # Resolve Helm chart source & OCI version.
+  local k8s_chart="" k8s_chart_version=""
+  if [ -n "$K8S_CHART_FLAG" ]; then
+    k8s_chart="$K8S_CHART_FLAG"
+  elif [ -n "${KMETA[K8S_CHART]:-}" ]; then
+    k8s_chart="${KMETA[K8S_CHART]}"
+  elif [ "$IN_REPO" -eq 1 ] && [ -f "${ROOT}/charts/guardian/Chart.yaml" ]; then
+    k8s_chart="${ROOT}/charts/guardian"
+  else
+    k8s_chart="oci://${k8s_image_ns}/charts/guardian"
+  fi
+  if [[ "$k8s_chart" != oci://* ]]; then
+    k8s_chart="$(expand_path "$k8s_chart")"
+    case "$k8s_chart" in /*) ;; *) k8s_chart="${ROOT}/${k8s_chart}" ;; esac
+    if [ ! -f "${k8s_chart}/Chart.yaml" ] && [ ! -f "$k8s_chart" ]; then
+      die "Helm chart not found at ${k8s_chart}"
+    fi
+  else
+    if [ "$SKIP_BUILD" -eq 1 ] && [ "$START" -eq 1 ]; then
+      die "--skip-build with an OCI chart (${k8s_chart}) requires a local chart: pass --chart /path/to/guardian.tgz"
+    fi
+    if [ -n "$K8S_CHART_VERSION_FLAG" ]; then
+      k8s_chart_version="$K8S_CHART_VERSION_FLAG"
+    elif [ -z "$CHANNEL_FLAG" ] && [ -n "${KMETA[K8S_CHART_VERSION]:-}" ]; then
+      k8s_chart_version="${KMETA[K8S_CHART_VERSION]}"
+    elif [ "$k8s_channel" = "dev-latest" ]; then
+      k8s_chart_version="0.0.0-dev"
+    fi
+  fi
+
+  # All preflight and validation passed -- now commit files to ./secrets/.
+  step "Writing Kubernetes configuration"
+  mkdir -p "$SECRETS" "$(dirname "$k8s_values")"
+  chmod 700 "$SECRETS"
+
+  local bak_stamp
+  bak_stamp="$(date -u +%Y%m%d%H%M%S)"
+
+  # Install/rotate realm credential into secrets/guardian_credential if staged.
+  if [ -n "$PENDING_CREDENTIAL_SRC" ]; then
+    local cred_stage
+    cred_stage="$(mktemp "${SECRETS}/.guardian_credential.XXXXXX")"
+    CLEANUP_PATHS+=("$cred_stage")
+    cp "$PENDING_CREDENTIAL_SRC" "$cred_stage"
+    chmod 444 "$cred_stage"
+    if [ -f "$CREDENTIAL" ] && ! cmp -s "$cred_stage" "$CREDENTIAL"; then
+      cp -p "$CREDENTIAL" "${CREDENTIAL}.${bak_stamp}.bak"
+      chmod 400 "${CREDENTIAL}.${bak_stamp}.bak"
+    fi
+    mv -f "$cred_stage" "$CREDENTIAL"
+    info "installed secrets/guardian_credential"
+  fi
+
+  if [ -n "$PENDING_CF_TOKEN" ]; then
+    local cf_stage
+    cf_stage="$(mktemp "${SECRETS}/.cloudflared_token.XXXXXX")"
+    CLEANUP_PATHS+=("$cf_stage")
+    printf '%s\n' "$PENDING_CF_TOKEN" > "$cf_stage"
+    chmod 600 "$cf_stage"
+    mv -f "$cf_stage" "${SECRETS}/cloudflared_token"
+    info "saved secrets/cloudflared_token"
+  fi
+
+  if [ -n "$pending_idp_secret" ]; then
+    local idp_stage
+    idp_stage="$(mktemp "${SECRETS}/.agency_idp_client_secret.XXXXXX")"
+    CLEANUP_PATHS+=("$idp_stage")
+    printf '%s\n' "$pending_idp_secret" > "$idp_stage"
+    chmod 600 "$idp_stage"
+    mv -f "$idp_stage" "${SECRETS}/agency_idp_client_secret"
+    info "saved secrets/agency_idp_client_secret (mode 0600; never written to values.yaml)"
+  fi
+
+  # Render values.yaml atomically; keep existing byte-for-byte when unchanged.
+  local val_stage
+  val_stage="$(mktemp "$(dirname "$k8s_values")/.values.yaml.XXXXXX")"
+  CLEANUP_PATHS+=("$val_stage")
+  k8s_render_values_yaml "$val_stage" KV
+  chmod 600 "$val_stage"
+  if [ -f "$k8s_values" ] && cmp -s "$val_stage" "$k8s_values"; then
+    rm -f "$val_stage"
+    skip "${k8s_values} (unchanged)"
+  else
+    if [ -f "$k8s_values" ] && [ "$FORCE" -eq 1 ]; then
+      cp -p "$k8s_values" "${k8s_values}.${bak_stamp}.bak"
+      chmod 600 "${k8s_values}.${bak_stamp}.bak"
+    fi
+    mv -f "$val_stage" "$k8s_values"
+    info "wrote ${k8s_values} (mode 0600, zero secrets)"
+  fi
+
+  # Persist Kubernetes release metadata in secrets/k8s.env (mode 0600).
+  local meta_stage
+  meta_stage="$(mktemp "${SECRETS}/.k8s.env.XXXXXX")"
+  CLEANUP_PATHS+=("$meta_stage")
+  {
+    printf 'K8S_NAMESPACE=%s\n' "$k8s_ns"
+    printf 'K8S_RELEASE=%s\n' "$k8s_release"
+    printf 'K8S_CONTEXT=%s\n' "$k8s_context"
+    printf 'K8S_VALUES=%s\n' "$k8s_values"
+    printf 'K8S_CHART=%s\n' "${K8S_CHART_FLAG:-${KMETA[K8S_CHART]:-}}"
+    printf 'K8S_CHART_VERSION=%s\n' "$k8s_chart_version"
+    printf 'K8S_CHANNEL=%s\n' "$k8s_channel"
+    printf 'K8S_IMAGE_NAMESPACE=%s\n' "$k8s_image_ns"
+    printf 'K8S_IMAGE_TAG=%s\n' "$k8s_image_tag"
+    printf 'K8S_OTLP_CA_FILE=%s\n' "$k8s_otlp_ca_file"
+    printf 'K8S_ORIGIN_CA_FILE=%s\n' "$k8s_origin_ca_file"
+  } > "$meta_stage"
+  chmod 600 "$meta_stage"
+  if [ -f "$K8S_META" ] && [ "$FORCE" -eq 1 ]; then
+    cp -p "$K8S_META" "${K8S_META}.${bak_stamp}.bak"
+    chmod 600 "${K8S_META}.${bak_stamp}.bak"
+  fi
+  mv -f "$meta_stage" "$K8S_META"
+  info "wrote ${K8S_META}"
+
+  if [ "${KV[cloudflared.enabled]:-false}" = "true" ] && [ "$k8s_cf_steps_shown" -eq 0 ]; then
+    k8s_cloudflare_steps "${KV[hostname]}" "${KV[cloudflared.originCaSecretName]:-}"
+  fi
+
+  if [ "$START" -eq 0 ]; then
+    step "Stopped before cluster changes (--no-start)"
+    info "values file  ${k8s_values}"
+    info "namespace    ${k8s_ns} (release: ${k8s_release})"
+    info "chart        ${k8s_chart}${k8s_chart_version:+ (version ${k8s_chart_version})}"
+    info "re-run ./setup.sh (without --no-start) to create Kubernetes Secrets via kubectl and deploy via helm"
+    return 0
+  fi
 }
 
 if [ "$DEPLOY_TARGET" = "k8s" ]; then
