@@ -146,7 +146,11 @@ cloudflare_steps_named() {
   local out="$1" host="$2" want
   for want in "In the Cloudflare dashboard" "Add a public hostname: ${host}" \
       "HTTPS  caddy:8444" "Origin Server Name  ${host}" "CA Pool             /etc/cloudflared/ca/ca.crt" \
-      "HTTP2 connection    On" "No TLS Verify       Off" "Network: turn gRPC on"; do
+      "HTTP2 connection    On" "No TLS Verify       Off" "Network: turn gRPC on" \
+      "Minimum TLS Version       TLS 1.2" "Always Use HTTPS          On" \
+      "http.host eq \"${host}\" and not (cf.edge.server_port in {80 443})" \
+      "/auth/realms/guardian/login-actions/authenticate" "/oauth/token" \
+      "/auth/admin*"; do
     grep -qF -- "$want" <<<"$out" || { echo "missing: $want" >&2; return 1; }
   done
 }

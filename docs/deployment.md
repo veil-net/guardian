@@ -214,6 +214,31 @@ Cloudflare dashboard (Zero Trust, Networks, Tunnels):
    not under Zero Trust / Tunnels: go back to **Account home → click your
    domain → Network → gRPC: On** (the tunnel's DNS record must stay proxied /
    orange-clouded).
+5. **Harden edge TLS** under **SSL/TLS → Edge Certificates**:
+   - **Minimum TLS Version:** **TLS 1.2** (or **TLS 1.3**). Cloudflare's zone
+     default allows TLS 1.0/1.1 and 3DES (SWEET32).
+   - **Always Use HTTPS:** **On** and **Automatic HTTPS Rewrites:** **On**.
+   - **HTTP Strict Transport Security (HSTS):** **On** (`max-age` 12 months,
+     Include subdomains).
+6. **Block non-standard/orbit ports** under **Security → WAF → Custom rules**:
+   Cloudflare proxies every orange-clouded hostname on alternate ports
+   (`8080`, `8443`, `2052`, `2053`, `2082`, `2083`, `2086`, `2087`) as well as
+   `80`/`443`. Add a Block rule:
+   ```
+   http.host eq "<GUARDIAN_HOST>" and not (cf.edge.server_port in {80 443})
+   ```
+   (Use `cf.edge.server_port ne 443` instead if you want plaintext port 80
+   refused outright rather than redirected by Always Use HTTPS.)
+7. **Add edge rate limiting** under **Security → WAF → Rate limiting rules**:
+   Rate-limit `POST` requests per IP to
+   `/auth/realms/guardian/login-actions/authenticate`,
+   `/auth/realms/guardian/protocol/openid-connect/token`, and `/oauth/token`
+   (e.g. 10 requests per 10 seconds → Block or Managed Challenge) in front of
+   Caddy's origin rate limiter.
+8. **Optional Zero Trust / IP allowlist:** Restrict `/auth/admin*` (and
+   optionally the console itself) via Cloudflare Access or a WAF IP allowlist,
+   leaving `/nodes/*/credential`, `/ca/*`, and
+   `/opentelemetry.proto.collector.*` reachable by nodes.
 
 Setup enables the `tunnel` profile, configures
 `GUARDIAN_OTLP_ENDPOINT=${GUARDIAN_HOST}:443`, and leaves

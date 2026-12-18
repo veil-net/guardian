@@ -72,6 +72,7 @@ For the `dev-latest` channel chart and images, pass `--version 0.0.0-dev --set i
     - **Match SNI to host:** **Off**
     - **Use HTTP/2 to origin:** **On**
   - **Per-domain gRPC toggle:** go to **Account home → your domain → Network → gRPC: On** (not under Tunnels; DNS record must be proxied). `GUARDIAN_OTLP_CA_FILE` is automatically omitted in Cloudflare mode so nodes validate Cloudflare's public edge certificate.
+  - **Edge hardening** (also printed by `./setup.sh --target k8s`): under **SSL/TLS → Edge Certificates**, set **Minimum TLS Version** to **TLS 1.2** (or **1.3**), **Always Use HTTPS: On**, **Automatic HTTPS Rewrites: On**, and **HSTS: On** (12 months, include subdomains). Under **Security → WAF → Custom rules**, block Cloudflare's alternate/orbit ports with `(http.host eq "<hostname>" and not (cf.edge.server_port in {80 443}))` → **Block** (or `cf.edge.server_port ne 443` to refuse port 80 outright). Under **Security → WAF → Rate limiting rules**, rate-limit `POST`s to `/auth/realms/guardian/login-actions/authenticate`, `/auth/realms/guardian/protocol/openid-connect/token`, and `/oauth/token`. Optionally restrict `/auth/admin*` (and the console) with Cloudflare Access or IP allowlists while keeping `/nodes/*/credential`, `/ca/*`, and `/opentelemetry.proto.collector.*` reachable by nodes.
 
 ## Profiles, identity modes, and secrets
 

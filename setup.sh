@@ -800,6 +800,41 @@ has_nonempty_secret_file() {
   [ -f "$f" ] && [ -r "$f" ] && [ -n "$(tr -d '\r\n' < "$f")" ]
 }
 
+# print_cloudflare_steps <host> <service> <ca_pool> -- shared Cloudflare
+# dashboard setup and edge-hardening instructions for both Docker (`caddy:8444`)
+# and Kubernetes (`caddy-tunnel:8444`) deployments.
+print_cloudflare_steps() {
+  local host="$1" service="$2" pool="$3"
+  cat <<EOF
+    In the Cloudflare dashboard (Zero Trust, Networks, Tunnels):
+      1. Create a tunnel of type cloudflared and name it.
+      2. On its install page, copy the token: the long string after --token.
+      3. Add a public hostname: ${host}
+           Service             HTTPS  ${service}
+           Origin Server Name  ${host}
+           CA Pool             ${pool}
+           HTTP2 connection    On
+           No TLS Verify       Off
+      4. On the zone, Network: turn gRPC on. Without it, Cloudflare's edge
+         refuses every node's telemetry.
+      5. On the zone, SSL/TLS -> Edge Certificates:
+           Minimum TLS Version       TLS 1.2 (or TLS 1.3; disables TLS 1.0/1.1 and 3DES)
+           Always Use HTTPS          On
+           Automatic HTTPS Rewrites  On
+           HSTS                      On (max-age 12 months, Include subdomains)
+      6. On the zone, Security -> WAF -> Custom rules (block non-standard/orbit ports):
+           (http.host eq "${host}" and not (cf.edge.server_port in {80 443})) -> Block
+           (Use cf.edge.server_port ne 443 instead if you want port 80 refused outright.)
+      7. On the zone, Security -> WAF -> Rate limiting rules:
+           Rate-limit POSTs to /auth/realms/guardian/login-actions/authenticate,
+           /auth/realms/guardian/protocol/openid-connect/token, and /oauth/token
+           per IP (e.g. 10 requests / 10s -> Block or Managed Challenge).
+      8. Optional (Zero Trust / WAF): restrict /auth/admin* (and the console)
+         by IP allowlist or Cloudflare Access while keeping /nodes/*/credential,
+         /ca/*, and /opentelemetry.proto.collector.* reachable by nodes.
+EOF
+}
+
 k8s_cloudflare_steps() {
   local host="$1" origin_ca_secret="$2" pool
   if [ -n "$origin_ca_secret" ]; then
@@ -807,19 +842,7 @@ k8s_cloudflare_steps() {
   else
     pool="empty, if your certificate is publicly trusted"
   fi
-  cat <<EOF
-    In the Cloudflare dashboard (Zero Trust, Networks, Tunnels):
-      1. Create a tunnel of type cloudflared and name it.
-      2. On its install page, copy the token: the long string after --token.
-      3. Add a public hostname: ${host}
-           Service             HTTPS  caddy-tunnel:8444
-           Origin Server Name  ${host}
-           CA Pool             ${pool}
-           HTTP2 connection    On
-           No TLS Verify       Off
-      4. On the zone, Network: turn gRPC on. Without it, Cloudflare's edge
-         refuses every node's telemetry.
-EOF
+  print_cloudflare_steps "$host" "caddy-tunnel:8444" "$pool"
 }
 
 # k8s_load_values_yaml <file> <assoc_array_name> -- reads a Guardian Helm
@@ -2992,19 +3015,7 @@ cloudflare_steps() {
       pool="empty, if your certificate is publicly trusted"
     fi
   fi
-  cat <<EOF
-    In the Cloudflare dashboard (Zero Trust, Networks, Tunnels):
-      1. Create a tunnel of type cloudflared and name it.
-      2. On its install page, copy the token: the long string after --token.
-      3. Add a public hostname: ${HOST}
-           Service             HTTPS  caddy:8444
-           Origin Server Name  ${HOST}
-           CA Pool             ${pool}
-           HTTP2 connection    On
-           No TLS Verify       Off
-      4. On the zone, Network: turn gRPC on. Without it, Cloudflare's edge
-         refuses every node's telemetry.
-EOF
+  print_cloudflare_steps "$HOST" "caddy:8444" "$pool"
 }
 
 # require_dns_host <why> -- re-asks GUARDIAN_HOST until it is a DNS name.
