@@ -217,8 +217,9 @@ Managed nodes do not authenticate as Keycloak users. The API marks four non-user
 | `guardian-accounts` | Confidential, service account | Client credentials only ([Accounts in the console](#accounts-in-the-console)) |
 | `guardian-audit` | Confidential, service account | Client credentials only ([Keycloak's own records](#keycloaks-own-records)) |
 | `guardian-service-accounts` | Confidential, service account | Client credentials only, prefix-fenced to `guardian-sa-*` ([mcp.md](mcp.md)) |
+| `admin-cli` | Built-in public (disabled) | Disabled (`enabled: false`, `directAccessGrantsEnabled: false`) in realm `guardian`; kept enabled only in realm `master` for `kcadm` and bootstrap-admin replacement |
 
-Implicit flows and direct access grants are disabled on all clients. `guardian-app` carries an audience mapper targeting `guardian-api`. Service-account secrets (`secrets/keycloak_*_client_secret`) are mounted into the `api` container only.
+Implicit flows and direct access grants are disabled on all clients in realm `guardian` (including Keycloak's built-in `admin-cli`, reconciled by `setup.sh`). `guardian-app` carries an audience mapper targeting `guardian-api`. Service-account secrets (`secrets/keycloak_*_client_secret`) are mounted into the `api` container only.
 
 ### Console sessions
 

@@ -134,3 +134,30 @@ test("Keycloak's master realm has every administrator made in it set up a one-ti
   expect(r.code, r.out.replace(/[A-Za-z0-9_-]{30,}/g, "…")).toBe(0)
   expect(r.out.trim().split("\n")).toEqual(["totp=true,true", "policy=totp,HmacSHA256,6,30"])
 })
+
+test("Keycloak's guardian realm disables admin-cli and refuses password grants on it", async ({ request }) => {
+  // Keycloak synthesises a public direct-grant admin-cli in every new realm unless
+  // the template disables it and setup.sh reconciles it. master's admin-cli stays
+  // enabled for kcadm and bootstrap-admin replacement.
+  const r = kcadm([
+    "gid=$(kc get clients -r guardian -q clientId=admin-cli --fields id --format csv --noquotes)",
+    "echo \"guardian=$(kc get clients/$gid -r guardian --fields enabled,directAccessGrantsEnabled --format csv --noquotes)\"",
+    "mid=$(kc get clients -r master -q clientId=admin-cli --fields id --format csv --noquotes)",
+    "echo \"master=$(kc get clients/$mid -r master --fields enabled,directAccessGrantsEnabled --format csv --noquotes)\"",
+  ])
+  expect(r.code, r.out.replace(/[A-Za-z0-9_-]{30,}/g, "…")).toBe(0)
+  expect(r.out.trim().split("\n")).toEqual(["guardian=false,false", "master=true,true"])
+
+  const token = await request.post("/auth/realms/guardian/protocol/openid-connect/token", {
+    form: {
+      client_id: "admin-cli",
+      grant_type: "password",
+      username: "admin",
+      password: "wrong-password",
+    },
+  })
+  expect([400, 401]).toContain(token.status())
+  const body = (await token.json()) as { error?: string }
+  // Never invalid_grant (which would mean client validation passed and reached credential checking).
+  expect(body.error).not.toBe("invalid_grant")
+})

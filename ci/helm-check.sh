@@ -83,6 +83,10 @@ realm = json.loads(realm_str)
 assert realm["realm"] == "guardian"
 assert "forceExpiredPasswordChange(0)" not in realm.get("passwordPolicy", ""), "uk-mod kept forceExpiredPasswordChange(0)"
 assert realm["attributes"]["guardianLoginBannerTitle"] == "Official UK Government System"
+admin_cli = next((c for c in realm.get("clients", []) if c.get("clientId") == "admin-cli"), None)
+assert admin_cli is not None, "standalone.json must explicitly override built-in admin-cli"
+assert admin_cli.get("enabled") is False, "admin-cli must be disabled in realm guardian"
+assert admin_cli.get("directAccessGrantsEnabled") is False, "admin-cli must disable direct access grants"
 
 def no_comments(node):
     if isinstance(node, dict):
@@ -183,6 +187,10 @@ assert m, "brokered.json missing from keycloak realm ConfigMap"
 realm_str = "\n".join(line[4:] for line in m.group(1).splitlines())
 realm = json.loads(realm_str)
 assert realm["attributes"]["guardianLoginBannerTitle"] == "Australian Government Information System"
+admin_cli = next((c for c in realm.get("clients", []) if c.get("clientId") == "admin-cli"), None)
+assert admin_cli is not None, "brokered.json must explicitly override built-in admin-cli"
+assert admin_cli.get("enabled") is False, "admin-cli must be disabled in realm guardian"
+assert admin_cli.get("directAccessGrantsEnabled") is False, "admin-cli must disable direct access grants"
 remaining = set(re.findall(r"\$\{[A-Z0-9_]+\}", realm_str))
 expected = {
     "${KC_APP_CLIENT_SECRET}",

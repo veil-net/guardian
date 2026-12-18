@@ -6119,6 +6119,25 @@ step_sa_token_scope() {
   [ "$changed" -eq 1 ] && echo "sa_token_scope=set" || echo "sa_token_scope=unchanged"
 }
 
+# Disable Keycloak's built-in admin-cli in realm guardian so it cannot accept
+# direct-access password grants (master's admin-cli stays enabled for kcadm and
+# bootstrap-admin replacement).
+step_admin_cli() {
+  local id have
+  id="$(kc get clients -r guardian -q "clientId=admin-cli" --fields id --format csv --noquotes)"
+  if [ -z "$id" ]; then
+    echo "admin_cli=unchanged"
+    return 0
+  fi
+  have="$(kc get "clients/${id}" -r guardian --fields enabled,directAccessGrantsEnabled --format csv --noquotes)"
+  if [ "$have" = "false,false" ]; then
+    echo "admin_cli=unchanged"
+    return 0
+  fi
+  kc update "clients/${id}" -r guardian -s enabled=false -s directAccessGrantsEnabled=false >/dev/null
+  echo "admin_cli=disabled"
+}
+
 # Pre-cache kc-admin-api and guardian-sa-tokens scope IDs once for the steps below.
 while IFS=, read -r _sid _sname; do
   [ "$_sname" = kc-admin-api ] && KC_ADMIN_SCOPE_ID="$_sid"
@@ -6126,6 +6145,7 @@ while IFS=, read -r _sid _sname; do
 done < <(kc get client-scopes -r guardian --fields id,name --format csv --noquotes 2>/dev/null || true)
 
 run app step_app
+run admin_cli step_admin_cli
 run accounts step_accounts
 for realm in guardian master; do
   run "banner_${realm}" step_banner "$realm"
@@ -6177,6 +6197,7 @@ SA_BY_HAND="Until it is right, managing MCP service accounts answers 503. In Key
 SA_ROLE_BY_HAND="Until it exists no MCP service account can be created. In Keycloak's admin console, realm guardian, Realm roles: guardian-service-account, with no associated roles, and among no other role's. See docs/mcp.md."
 SA_TOKEN_SCOPE_BY_HAND="Until it exists with its three mappers and guardian-service-account scope mapping, creating MCP service accounts answers 503. In Keycloak's admin console, realm guardian, Client scopes: create guardian-sa-tokens (OpenID Connect, Type None, Include in token scope off, Display on consent screen off), add protocol mappers realm-roles-to-claim (claim guardian_roles), audience-guardian-api (included client audience guardian-api), and principal-type (hardcoded guardian_principal_type=service_account), and under Scope assign the guardian-service-account realm role. See docs/mcp.md."
 ROLE_HIERARCHY_BY_HAND="Until updated, guardian-manager still inherits guardian-auditor. In Keycloak's admin console, realm guardian, Realm roles: guardian-admin holds guardian-manager and guardian-auditor; guardian-manager holds guardian-user alone (remove guardian-auditor); guardian-auditor holds no associated roles (remove guardian-user). See docs/identity.md."
+ADMIN_CLI_BY_HAND="Until it is disabled, realm guardian's built-in admin-cli accepts password grants. In Keycloak's admin console, realm guardian, Clients, admin-cli: turn Enabled off and Direct access grants off (leave master's admin-cli untouched). See docs/identity.md#clients."
 
 # reconcile_keycloak's output, a line each: a step's result (app=updated), or
 # what a failed step said on stderr (audit! <line>).
@@ -6195,6 +6216,8 @@ report_reconciled() {
   got app=updated && info "re-pointed Keycloak's guardian-app client at https://${HOST}"
   got app_idle=set && info "held Keycloak's guardian-app client to the ${PROFILE} idle timeout"
   got app=failed && warn "could not make sure Keycloak's guardian-app client names ${GUARDIAN_APP_URL} and holds the ${PROFILE} idle timeout ($(said app)). ${APP_BY_HAND}"
+  got admin_cli=disabled && info "disabled Keycloak's built-in admin-cli client in realm guardian (no password grants)"
+  got admin_cli=failed && warn "could not disable Keycloak's built-in admin-cli client in realm guardian ($(said admin_cli)). ${ADMIN_CLI_BY_HAND}"
   got accounts_client=secret && info "set guardian-accounts' secret to ./secrets/keycloak_accounts_client_secret"
   got accounts_roles=set && info "set guardian-accounts' service account to view-users, query-users, manage-users and view-clients"
   got accounts_scope=set && info "set guardian-accounts' client scope to kc-admin-api, which Keycloak's admin API requires"
