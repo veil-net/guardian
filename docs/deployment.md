@@ -229,13 +229,13 @@ Cloudflare dashboard (Zero Trust, Networks, Tunnels):
    refused outright rather than redirected by Always Use HTTPS.)
 7. **Add edge rate limiting** under **Security → WAF → Rate limiting rules**:
    Rate-limit `POST` requests per IP to
-   `/auth/realms/guardian/login-actions/authenticate`,
-   `/auth/realms/guardian/protocol/openid-connect/token`, and `/oauth/token`
+   `/auth/realms/*/login-actions/authenticate`,
+   `/auth/realms/*/protocol/openid-connect/token`, and `/oauth/token`
    (e.g. 10 requests per 10 seconds → Block or Managed Challenge) in front of
    Caddy's origin rate limiter.
-8. **Optional Zero Trust / IP allowlist:** Restrict `/auth/admin*` (and
-   optionally the console itself) via Cloudflare Access or a WAF IP allowlist,
-   leaving `/nodes/*/credential`, `/ca/*`, and
+8. **Optional Zero Trust / IP allowlist:** Restrict `/auth/admin*` and
+   `/auth/realms/master*` (and optionally the console itself) via Cloudflare
+   Access or a WAF IP allowlist, leaving `/nodes/*/credential`, `/ca/*`, and
    `/opentelemetry.proto.collector.*` reachable by nodes.
 
 Setup enables the `tunnel` profile, configures
@@ -440,6 +440,10 @@ auto-updated.
     under `cloudflare` ingress checks that Cloudflare passes OTLP/gRPC through
     the tunnel (a warning, never a stop), and reconciles Keycloak idempotently via `kcadm` as `bootstrap-admin`:
     - Updates `guardian-app` redirect URLs and profile idle timeout.
+    - Disables Keycloak's built-in `admin-cli` client (`enabled=false`,
+      `directAccessGrantsEnabled=false`) in realm `guardian` while leaving
+      `master`'s `admin-cli` enabled for `kcadm` and bootstrap-admin
+      replacement.
     - Syncs client secrets, `kc-admin-api` scope, and least-privilege roles on
       `guardian-accounts`, `guardian-audit`, and `guardian-service-accounts`.
     - Applies the `guardian` login theme, AC-8 banner, and profile security
@@ -694,6 +698,18 @@ kept, and on those of an anchor from before its 2026-12-13 release.
 summaries and refusals ([observability.md](observability.md#probe-summaries-and-refusals)):
 empty at the upgrade and filled from the next collector batch, pruned with the
 flow records. Redeploy the collector with the API: its filter now passes both.
+
+`0020_drop_guardian_tier` removes the unused `guardian.tier` column in place.
+`GET /guardian` no longer includes `tier`, and existing realm credentials that
+still carry a legacy `tier` field continue to load cleanly with that field
+ignored. Redeploy `caddy`, `mcp`, and `app` together so Caddy's `caddy-ratelimit`
+module, HSTS/header stripping, TLS 1.2+ floor, `/oauth/authorize` method and
+syntax checks, and `/oauth/token` auth-first rate limiting take effect. On
+existing stacks, `./setup.sh` also disables Keycloak's built-in `admin-cli`
+client in realm `guardian` (printing manual steps if `bootstrap-admin` has
+already been disabled); Cloudflare Tunnel deployments should also apply the
+edge TLS, HSTS, orbit-port WAF block, and WAF rate-limiting steps printed by
+`./setup.sh`.
 
 If you intentionally need to reset Guardian's database while preserving
 Keycloak and `secrets/guardian_credential`, export audit CSVs and dump audit

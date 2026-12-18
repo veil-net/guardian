@@ -823,12 +823,13 @@ print_cloudflare_steps() {
            (http.host eq "${host}" and not (cf.edge.server_port in {80 443})) -> Block
            (Use cf.edge.server_port ne 443 instead if you want port 80 refused outright.)
       7. On the zone, Security -> WAF -> Rate limiting rules:
-           Rate-limit POSTs to /auth/realms/guardian/login-actions/authenticate,
-           /auth/realms/guardian/protocol/openid-connect/token, and /oauth/token
+           Rate-limit POSTs to /auth/realms/*/login-actions/authenticate,
+           /auth/realms/*/protocol/openid-connect/token, and /oauth/token
            per IP (e.g. 10 requests / 10s -> Block or Managed Challenge).
-      8. Optional (Zero Trust / WAF): restrict /auth/admin* (and the console)
-         by IP allowlist or Cloudflare Access while keeping /nodes/*/credential,
-         /ca/*, and /opentelemetry.proto.collector.* reachable by nodes.
+      8. Optional (Zero Trust / WAF): restrict /auth/admin* and
+         /auth/realms/master* (and optionally the console) by IP allowlist or
+         Cloudflare Access while keeping /nodes/*/credential, /ca/*, and
+         /opentelemetry.proto.collector.* reachable by nodes.
 EOF
 }
 
@@ -5511,39 +5512,39 @@ fi
 chmod 444 "$RENDERED"
 chmod 755 "$REALMS"
 
-# Whether the login banner moved since the realm last rendered: a Keycloak that
-# has imported its realm takes a new one only from the reconcile further down,
-# and is told by hand when that cannot run.
-BANNER_MOVED=0
-if [ -r "${REALMS}/${REALM_TEMPLATE}" ] && ! python3 - "${REALMS}/${REALM_TEMPLATE}" "$RENDERED" <<'SAME'
-import json, sys
-def banner(path):
-    realm = json.load(open(path, encoding="utf-8"))
-    attributes = realm.get("attributes", {})
-    return realm.get("loginTheme"), [attributes.get(k, "") for k in ("guardianLoginBannerTitle", "guardianLoginBannerText")]
-sys.exit(0 if banner(sys.argv[1]) == banner(sys.argv[2]) else 1)
-SAME
-then
-  BANNER_MOVED=1
-fi
-
-# The profile's lockout, password rules, session lifetimes and events, which
-# the same reconcile holds both realms to, and which ones moved since the realm
-# last rendered, each as it now is: a Keycloak administrator is told them when
-# that cannot run.
+# Whether the login banner, profile security policies, or the built-in admin-cli
+# disablement moved since the realm last rendered: a Keycloak that has already
+# imported its realm takes these only from the reconcile further down, and an
+# administrator is told by hand when that cannot run (or under --no-start).
 POLICY_KEYS="bruteForceProtected permanentLockout maxFailureWaitSeconds minimumQuickLoginWaitSeconds
   waitIncrementSeconds quickLoginCheckMilliSeconds maxDeltaTimeSeconds failureFactor
   ssoSessionIdleTimeout ssoSessionMaxLifespan clientSessionIdleTimeout clientSessionMaxLifespan
   eventsEnabled eventsExpiration adminEventsEnabled adminEventsDetailsEnabled passwordPolicy"
+BANNER_MOVED=0
+ADMIN_CLI_MOVED=0
 POLICY_MOVED=""
 if [ -r "${REALMS}/${REALM_TEMPLATE}" ]; then
-  POLICY_MOVED="$(python3 - "${REALMS}/${REALM_TEMPLATE}" "$RENDERED" "$POLICY_KEYS" <<'MOVED'
+  {
+    IFS= read -r BANNER_MOVED
+    IFS= read -r ADMIN_CLI_MOVED
+    IFS= read -r POLICY_MOVED
+  } < <(python3 - "${REALMS}/${REALM_TEMPLATE}" "$RENDERED" "$POLICY_KEYS" <<'MOVED'
 import json, sys
 old, new = (json.load(open(p, encoding="utf-8")) for p in sys.argv[1:3])
+def banner(realm):
+    attrs = realm.get("attributes", {})
+    return realm.get("loginTheme"), [attrs.get(k, "") for k in ("guardianLoginBannerTitle", "guardianLoginBannerText")]
+def admin_cli_disabled(realm):
+    for c in realm.get("clients", []):
+        if c.get("clientId") == "admin-cli":
+            return c.get("enabled") is False and c.get("directAccessGrantsEnabled") is False
+    return False
 show = lambda v: v if isinstance(v, str) else json.dumps(v)
+print("0" if banner(old) == banner(new) else "1")
+print("1" if admin_cli_disabled(new) and not admin_cli_disabled(old) else "0")
 print(", ".join("%s=%s" % (k, show(new.get(k))) for k in sys.argv[3].split() if old.get(k) != new.get(k)))
 MOVED
-)"
+  )
 fi
 
 if cmp -s "$RENDERED" "${REALMS}/${REALM_TEMPLATE}"; then
@@ -6131,14 +6132,14 @@ step_sa_token_scope() {
 # direct-access password grants (master's admin-cli stays enabled for kcadm and
 # bootstrap-admin replacement).
 step_admin_cli() {
-  local id have
-  id="$(kc get clients -r guardian -q "clientId=admin-cli" --fields id --format csv --noquotes)"
-  if [ -z "$id" ]; then
+  local row id en dag
+  row="$(kc get clients -r guardian -q "clientId=admin-cli" --fields id,enabled,directAccessGrantsEnabled --format csv --noquotes | head -n 1)"
+  if [ -z "$row" ]; then
     echo "admin_cli=unchanged"
     return 0
   fi
-  have="$(kc get "clients/${id}" -r guardian --fields enabled,directAccessGrantsEnabled --format csv --noquotes)"
-  if [ "$have" = "false,false" ]; then
+  IFS=, read -r id en dag <<<"$row"
+  if [ "$en" = "false" ] && [ "$dag" = "false" ]; then
     echo "admin_cli=unchanged"
     return 0
   fi
@@ -6425,6 +6426,8 @@ if [ "$START" -eq 1 ]; then
       || warn "the login banner changed, and Keycloak's sign-in pages do not show it: ${NOT_SIGNED_IN}. ${BANNER_BY_HAND}"
     [ -z "$POLICY_MOVED" ] || { reported master_policy && reported guardian_policy; } \
       || warn "the ${PROFILE} profile changed ${POLICY_MOVED}, and Keycloak's master and guardian realms keep what they had: ${NOT_SIGNED_IN}. ${POLICY_BY_HAND}"
+    [ "$ADMIN_CLI_MOVED" -eq 0 ] || reported admin_cli \
+      || warn "Keycloak's built-in admin-cli client in realm guardian may still be enabled: ${NOT_SIGNED_IN}. ${ADMIN_CLI_BY_HAND}"
     # Neither can be seen without signing in, so both are named on a run that
     # drew guardian-audit's secret: the first, --force, or the first run on a
     # deployment older than guardian-audit.
@@ -6451,6 +6454,7 @@ else
   [ "$APP_URL_MOVED" -eq 0 ] || warn "the app moved from ${PRIOR_APP_URL} to ${GUARDIAN_APP_URL}. Keycloak's client still names the old address; run setup again without --no-start and it is re-pointed once the stack is up."
   [ "$BANNER_MOVED" -eq 0 ] || warn "the login banner changed. A Keycloak that has imported its realm keeps showing the old one, or none; run setup again without --no-start and it is put on its sign-in pages once the stack is up."
   [ -z "$POLICY_MOVED" ] || warn "the ${PROFILE} profile changed ${POLICY_MOVED}. A Keycloak that has imported its realm keeps what it had, in master and guardian; run setup again without --no-start and both are held to it once the stack is up."
+  [ "$ADMIN_CLI_MOVED" -eq 0 ] || warn "realm guardian now disables Keycloak's built-in admin-cli client. A Keycloak that has imported its realm keeps it enabled; run setup again without --no-start to disable it, or do it by hand: ${ADMIN_CLI_BY_HAND}"
 fi
 
 # --------------------------------------------------------------------------

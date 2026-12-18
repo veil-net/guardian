@@ -370,8 +370,14 @@ ANSWERS
   if ! grep -qF 'HTTPS  caddy-tunnel:8444' <<<"$out" \
      || ! grep -qF 'Origin Server Name  cf.example.gov' <<<"$out" \
      || ! grep -qF 'Minimum TLS Version       TLS 1.2' <<<"$out" \
+     || ! grep -qF 'HSTS                      On' <<<"$out" \
      || ! grep -qF 'http.host eq "cf.example.gov" and not (cf.edge.server_port in {80 443})' <<<"$out" \
-     || ! grep -qF '/auth/realms/guardian/login-actions/authenticate' <<<"$out"; then
+     || ! grep -qF 'cf.edge.server_port ne 443' <<<"$out" \
+     || ! grep -qF '/auth/realms/*/login-actions/authenticate' <<<"$out" \
+     || ! grep -qF '/auth/realms/*/protocol/openid-connect/token' <<<"$out" \
+     || ! grep -qF '/oauth/token' <<<"$out" \
+     || ! grep -qF '/auth/admin*' <<<"$out" \
+     || ! grep -qF '/auth/realms/master*' <<<"$out"; then
     fail "Cloudflare k8s dashboard steps missing caddy-tunnel:8444 or hardening instructions: $(tail -n 40 <<<"$out")"
     return
   fi
