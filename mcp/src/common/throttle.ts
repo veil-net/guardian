@@ -2,6 +2,8 @@ import { createHash } from 'node:crypto';
 import { normalizeIp, type ThrottlerOptions } from '@nestjs/throttler';
 import type { Request } from 'express';
 
+import { decodeBasic } from '../auth/mcp-auth.service';
+
 /**
  * Per-address flood ceiling tracker, collapsing IPv6 addresses to /64 via
  * `@nestjs/throttler`'s `normalizeIp` (matching `api/src/common/throttle.ts`).
@@ -26,13 +28,19 @@ export function credentialTracker(req: Record<string, unknown>): string {
   return `cred:${createHash('sha256').update(auth.trim()).digest('base64url')}`;
 }
 
+function hashClientCredential(clientId: string, clientSecret: string): string {
+  const material = `client:${Buffer.byteLength(clientId)}:${clientId}:${clientSecret}`;
+  return `cred:${createHash('sha256').update(material).digest('base64url')}`;
+}
+
 /**
  * Per-credential tracker for `POST /oauth/token`, which accepts either HTTP
- * Basic (`client_secret_basic`) or form-body `client_id` + `client_secret`
- * (`client_secret_post`). Normalises Basic scheme casing/whitespace so callers
- * cannot split buckets, avoids collapsing `client_secret_post` callers behind a
- * shared NAT onto one IP bucket, and falls back to `addressTracker` when
- * unauthenticated.
+ * Basic (`client_secret_basic`, RFC 6749 §2.3.1 percent-encoded) or form-body
+ * `client_id` + `client_secret` (`client_secret_post`). Decodes Basic with the
+ * same parser as `OAuthController` so Basic, percent-encoded Basic, and
+ * `client_secret_post` for the same credential share one bucket, avoids
+ * collapsing distinct `client_secret_post` callers behind a shared NAT onto one
+ * IP bucket, and falls back to `addressTracker` when unauthenticated.
  */
 export function oauthTokenTracker(req: Record<string, unknown>): string {
   const request = req as unknown as Request;
@@ -41,8 +49,17 @@ export function oauthTokenTracker(req: Record<string, unknown>): string {
     const trimmed = auth.trim();
     if (trimmed.length > 0) {
       const basic = trimmed.match(/^basic\s+(\S+)$/i);
-      const material = basic ? `basic:${basic[1]}` : `auth:${trimmed}`;
-      return `cred:${createHash('sha256').update(material).digest('base64url')}`;
+      if (basic) {
+        try {
+          const { clientId, clientSecret } = decodeBasic(basic[1], {
+            formEncoded: true,
+          });
+          return hashClientCredential(clientId, clientSecret);
+        } catch {
+          return `cred:${createHash('sha256').update(`basic:${basic[1]}`).digest('base64url')}`;
+        }
+      }
+      return `cred:${createHash('sha256').update(`auth:${trimmed}`).digest('base64url')}`;
     }
   }
   const body = request.body as Record<string, unknown> | undefined;
@@ -54,8 +71,7 @@ export function oauthTokenTracker(req: Record<string, unknown>): string {
     typeof body.client_secret === 'string' &&
     body.client_secret.length > 0
   ) {
-    const material = `post:${body.client_id}\0${body.client_secret}`;
-    return `cred:${createHash('sha256').update(material).digest('base64url')}`;
+    return hashClientCredential(body.client_id, body.client_secret);
   }
   return addressTracker(req);
 }

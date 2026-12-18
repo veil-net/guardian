@@ -468,4 +468,58 @@ describe('OAuthController throttling', () => {
       .expect(429);
     expect(v6Blocked.headers['retry-after-address']).toBeDefined();
   });
+
+  it('shares one 10/min credential bucket across Basic, percent-encoded Basic, and client_secret_post', async () => {
+    const http = () => supertest(app.getHttpServer());
+    const id = 'guardian-sa-shared';
+    const sec = 'shared-secret';
+    // Alternate Basic, percent-encoded Basic (%67uardian-sa-shared), and
+    // client_secret_post from distinct IPs so only the per-credential bucket
+    // can fire on the 11th request.
+    const pctBasic = `Basic ${Buffer.from(`%67uardian-sa-shared:${sec}`).toString('base64')}`;
+    for (let i = 0; i < 10; i++) {
+      const ip = `203.0.113.${10 + i}`;
+      if (i % 3 === 0) {
+        await http()
+          .post('/oauth/token')
+          .set('X-Forwarded-For', ip)
+          .set('Authorization', basic(id, sec))
+          .type('form')
+          .send({ grant_type: 'refresh_token', refresh_token: 'x' })
+          .expect(401);
+      } else if (i % 3 === 1) {
+        await http()
+          .post('/oauth/token')
+          .set('X-Forwarded-For', ip)
+          .set('Authorization', pctBasic)
+          .type('form')
+          .send({ grant_type: 'refresh_token', refresh_token: 'x' })
+          .expect(401);
+      } else {
+        await http()
+          .post('/oauth/token')
+          .set('X-Forwarded-For', ip)
+          .type('form')
+          .send({
+            client_id: id,
+            client_secret: sec,
+            grant_type: 'refresh_token',
+            refresh_token: 'x',
+          })
+          .expect(401);
+      }
+    }
+    const blocked = await http()
+      .post('/oauth/token')
+      .set('X-Forwarded-For', '203.0.113.99')
+      .type('form')
+      .send({
+        client_id: id,
+        client_secret: sec,
+        grant_type: 'refresh_token',
+        refresh_token: 'x',
+      })
+      .expect(429);
+    expect(blocked.headers['retry-after']).toBeDefined();
+  });
 });

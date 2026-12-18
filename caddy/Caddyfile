@@ -117,7 +117,7 @@
 	handle_errors {
 		header -Server
 		header Strict-Transport-Security "max-age=31536000; includeSubDomains"
-		respond {err.status_code}
+		respond "" {err.status_code}
 	}
 
 	@keycloak path /auth /auth/*

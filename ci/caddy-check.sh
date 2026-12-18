@@ -194,13 +194,13 @@ def req(method, path, body=None, headers=None, port=8443):
         hdrs.update(headers)
     conn.request(method, path, body=body, headers=hdrs)
     res = conn.getresponse()
-    res.read()
-    out = (res.status, {k.lower(): v for k, v in res.getheaders()})
+    payload = res.read()
+    out = (res.status, {k.lower(): v for k, v in res.getheaders()}, payload)
     conn.close()
     return out
 
 # Header hardening
-status, hdrs = req("GET", "/overview")
+status, hdrs, _ = req("GET", "/overview")
 assert status == 200, f"expected 200 from mock app, got {status}"
 assert hdrs.get("strict-transport-security") == HSTS, f"missing/wrong HSTS: {hdrs}"
 for forbidden in ("server", "via", "x-nextjs-cache", "x-nextjs-prerender", "x-nextjs-stale-time"):
@@ -209,22 +209,23 @@ print("ok    response headers set HSTS and strip Server/Via/X-Nextjs-*")
 
 # Listener trust boundary: :8443 ignores forged CF-Connecting-IP; :8444 trusts it.
 forged = "198.51.100.42"
-s, h8443 = req("GET", "/overview", headers={"CF-Connecting-IP": forged}, port=8443)
+s, h8443, _ = req("GET", "/overview", headers={"CF-Connecting-IP": forged}, port=8443)
 assert s == 200 and h8443.get("x-mock-xff") != forged, f":8443 trusted forged CF-Connecting-IP: {h8443}"
-s, h8444 = req("GET", "/overview", headers={"CF-Connecting-IP": forged}, port=8444)
+s, h8444, _ = req("GET", "/overview", headers={"CF-Connecting-IP": forged}, port=8444)
 assert s == 200 and h8444.get("x-mock-xff") == forged, f":8444 did not honour CF-Connecting-IP: {h8444}"
-s, h8444_no = req("GET", "/overview", port=8444)
+s, h8444_no, _ = req("GET", "/overview", port=8444)
 assert s == 200 and h8444_no.get("x-mock-xff") != forged and h8444_no.get("x-mock-xff"), f":8444 fallback XFF wrong: {h8444_no}"
 print("ok    :8443 ignores CF-Connecting-IP while :8444 trusts it")
 
 # /oauth/authorize method restriction (with and without trailing slash)
 for m in ("GET", "HEAD"):
-    status, _ = req(m, "/oauth/authorize")
+    status, _, _ = req(m, "/oauth/authorize")
     assert status == 200, f"{m} /oauth/authorize expected 200, got {status}"
 for path in ("/oauth/authorize", "/oauth/authorize/"):
     for m in ("POST", "PUT", "DELETE"):
-        status, hdrs = req(m, path)
+        status, hdrs, body = req(m, path)
         assert status == 405, f"{m} {path} expected 405, got {status}"
+        assert body == b"", f"{m} {path} 405 unexpected body: {body!r}"
         assert hdrs.get("allow") == "GET, HEAD", f"{m} {path} wrong Allow: {hdrs}"
         assert hdrs.get("strict-transport-security") == HSTS, f"{m} {path} missing HSTS: {hdrs}"
         assert "server" not in hdrs, f"{m} {path} leaked Server: {hdrs}"
@@ -259,33 +260,35 @@ print("ok    Caddy accepts TLS 1.2 and refuses TLS 1.0 and TLS 1.1")
 
 # Keycloak login POST rate limit: 20/min allowed, 21st + trailing-slash return 429 + Retry-After + HSTS, no Server
 for i in range(1, 21):
-    s, _ = req("POST", "/auth/realms/guardian/login-actions/authenticate", body="u=a&p=b")
+    s, _, _ = req("POST", "/auth/realms/guardian/login-actions/authenticate", body="u=a&p=b")
     assert s == 200, f"kc_login attempt {i} expected 200, got {s}"
 for path in ("/auth/realms/guardian/login-actions/authenticate", "/auth/realms/guardian/login-actions/authenticate/"):
-    s, hdrs = req("POST", path, body="u=a&p=b")
+    s, hdrs, body = req("POST", path, body="u=a&p=b")
     assert s == 429, f"kc_login {path} expected 429, got {s}"
+    assert body == b"", f"kc_login {path} 429 unexpected body: {body!r}"
     assert "retry-after" in hdrs, f"kc_login {path} 429 missing Retry-After: {hdrs}"
     assert hdrs.get("strict-transport-security") == HSTS, f"kc_login {path} 429 missing HSTS: {hdrs}"
     assert "server" not in hdrs, f"kc_login {path} 429 leaked Server: {hdrs}"
 # Distinct client IP via :8444 CF-Connecting-IP gets its own bucket
-s, _ = req("POST", "/auth/realms/guardian/login-actions/authenticate", body="u=a&p=b", headers={"CF-Connecting-IP": "203.0.113.9"}, port=8444)
+s, _, _ = req("POST", "/auth/realms/guardian/login-actions/authenticate", body="u=a&p=b", headers={"CF-Connecting-IP": "203.0.113.9"}, port=8444)
 assert s == 200, f"distinct client_ip on :8444 expected 200, got {s}"
 print("ok    kc_login POST rate limit allows 20/min per client_ip and refuses 21st[/] with 429 + Retry-After + HSTS")
 
 # Keycloak token POST rate limit: 30/min allowed, 31st + trailing-slash return 429 + Retry-After + HSTS, no Server
 for i in range(1, 31):
-    s, _ = req("POST", "/auth/realms/guardian/protocol/openid-connect/token", body="grant_type=password")
+    s, _, _ = req("POST", "/auth/realms/guardian/protocol/openid-connect/token", body="grant_type=password")
     assert s == 200, f"kc_token attempt {i} expected 200, got {s}"
 for path in ("/auth/realms/guardian/protocol/openid-connect/token", "/auth/realms/guardian/protocol/openid-connect/token/"):
-    s, hdrs = req("POST", path, body="grant_type=password")
+    s, hdrs, body = req("POST", path, body="grant_type=password")
     assert s == 429, f"kc_token {path} expected 429, got {s}"
+    assert body == b"", f"kc_token {path} 429 unexpected body: {body!r}"
     assert "retry-after" in hdrs, f"kc_token {path} 429 missing Retry-After: {hdrs}"
     assert hdrs.get("strict-transport-security") == HSTS, f"kc_token {path} 429 missing HSTS: {hdrs}"
     assert "server" not in hdrs, f"kc_token {path} 429 leaked Server: {hdrs}"
 print("ok    kc_token POST rate limit allows 30/min per client_ip and refuses 31st[/] with 429 + Retry-After + HSTS")
 
 # Control: GET to OIDC discovery/JWKS is unaffected by POST rate limits
-s, _ = req("GET", "/auth/realms/guardian/protocol/openid-connect/certs")
+s, _, _ = req("GET", "/auth/realms/guardian/protocol/openid-connect/certs")
 assert s == 200, f"GET certs control expected 200, got {s}"
 print("ok    non-POST /auth GET control remains unthrottled")
 PY
