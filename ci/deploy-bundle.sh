@@ -77,6 +77,10 @@ for label in ("org.opencontainers.image.source=", "org.opencontainers.image.revi
         errors.append(f"missing OCI label {label}")
 if "actions/attest-build-provenance@" not in text:
     errors.append("missing pinned actions/attest-build-provenance step")
+if "--secret \"id=github_token,env=GITHUB_TOKEN\"" not in text:
+    errors.append("publish.yml api build must pass github_token via BuildKit secret mount")
+if "wait_for_manifest" not in text:
+    errors.append("publish.yml must wait for GHCR manifest propagation before verifying")
 
 m_matrix = re.search(r"(?m)^\s*service:\s*\[([^\]]+)\]", text)
 want_svcs = ["api", "app", "mcp", "caddy", "keycloak", "postgres", "collector", "prometheus", "deploy"]

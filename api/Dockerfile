@@ -86,7 +86,10 @@ COPY scripts/conflux.mjs scripts/conflux.mjs
 
 # Node runs the module directly, its types stripped. NODE_USE_ENV_PROXY so a
 # build behind a proxy (HTTPS_PROXY, a predefined build argument) reaches GitHub.
-RUN set -eu; \
+# An optional BuildKit secret (`--secret id=github_token,...`) authenticates the
+# release-metadata call to api.github.com (never written to any image layer) so
+# GitHub-hosted runners do not hit the 60 req/hr unauthenticated IP rate limit.
+RUN --mount=type=secret,id=github_token,required=false set -eu; \
     case "${CONFLUX_CHANNEL}" in \
       latest|dev-latest) ;; \
       *) echo "CONFLUX_CHANNEL must be latest or dev-latest here, not '${CONFLUX_CHANNEL}'" >&2; exit 1 ;; \
@@ -95,6 +98,10 @@ RUN set -eu; \
       sha256:????????????????????????????????????????????????????????????????) ;; \
       *) echo "CONFLUX_RELEASE is '${CONFLUX_RELEASE}', and wants the release of ${CONFLUX_CHANNEL} to stage: sha256: and the SHA-256 of its SHA256SUMS. ./setup.sh reads it before it builds; by hand, --build-arg CONFLUX_RELEASE=sha256:\$(curl -fsSL --retry 5 https://github.com/veil-net/conflux/releases/download/${CONFLUX_CHANNEL}/SHA256SUMS | sha256sum | cut -c1-64)" >&2; exit 1 ;; \
     esac; \
+    if [ -s /run/secrets/github_token ]; then \
+      GITHUB_TOKEN="$(cat /run/secrets/github_token)"; \
+      export GITHUB_TOKEN; \
+    fi; \
     NODE_USE_ENV_PROXY=1 node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON scripts/conflux.mjs \
       stage --channel "$CONFLUX_CHANNEL" --out /opt/conflux --release "$CONFLUX_RELEASE"
 
