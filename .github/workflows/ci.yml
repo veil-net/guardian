@@ -410,11 +410,15 @@ jobs:
       # The release to stage, read as setup.sh reads it: the SHA-256 of its
       # SHA256SUMS, with GitHub's 5xx tried again. The image's own fetches retry too.
       - name: Build
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
         run: |
           sums=$(curl -fsSL --retry 5 --retry-delay 2 --retry-all-errors \
             "https://github.com/veil-net/conflux/releases/download/${CONFLUX_CHANNEL}/SHA256SUMS" | sha256sum | cut -c1-64)
           echo "conflux ${CONFLUX_CHANNEL}: SHA256SUMS ${sums}"
-          docker build --build-arg "CONFLUX_CHANNEL=${CONFLUX_CHANNEL}" --build-arg "CONFLUX_RELEASE=sha256:${sums}" --tag "$TAG" api
+          docker build --secret "id=github_token,env=GITHUB_TOKEN" \
+            --build-arg "CONFLUX_CHANNEL=${CONFLUX_CHANNEL}" \
+            --build-arg "CONFLUX_RELEASE=sha256:${sums}" --tag "$TAG" api
       - name: Remove
         if: always()
         run: docker image rm --force "$TAG" >/dev/null 2>&1 || true

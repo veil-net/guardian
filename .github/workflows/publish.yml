@@ -141,6 +141,8 @@ jobs:
       # actions/attest-build-provenance and tagged by the fan-in `tag` job.
       - name: Build and push by digest
         id: push
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           args=(
@@ -158,6 +160,7 @@ jobs:
           case "$SERVICE" in
             api)
               args+=(
+                --secret "id=github_token,env=GITHUB_TOKEN"
                 --build-arg "CONFLUX_CHANNEL=${CHANNEL}"
                 --build-arg "CONFLUX_RELEASE=${CONFLUX_RELEASE}"
                 api
@@ -188,11 +191,26 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
+          # GHCR read-after-write can lag briefly right after push-by-digest;
+          # wait for the pushed manifest to become readable before inspecting or pulling.
+          wait_for_manifest() {
+            local ref="$1" attempt out
+            for attempt in 1 2 3 4 5 6; do
+              if out="$(docker buildx imagetools inspect --raw "$ref" 2>/dev/null)" && [ -n "$out" ]; then
+                printf '%s\n' "$out"
+                return 0
+              fi
+              echo "waiting for GHCR propagation of ${ref} (attempt ${attempt}/6)..." >&2
+              sleep $((attempt * 2))
+            done
+            docker buildx imagetools inspect --raw "$ref"
+          }
+          manifest_raw="$(wait_for_manifest "${IMAGE}@${DIGEST}")"
           case "$SERVICE" in
             api)
               # Verify CONFLUX_CHANNEL directly from the pushed OCI config blob
               # without pulling hundreds of MB of layers back onto the runner.
-              cfg_digest="$(docker buildx imagetools inspect --raw "${IMAGE}@${DIGEST}" | jq -r '.config.digest')"
+              cfg_digest="$(printf '%s\n' "$manifest_raw" | jq -r '.config.digest')"
               case "$cfg_digest" in sha256:*) ;; *) echo "::error::no config digest in ${IMAGE}@${DIGEST}" >&2; exit 1 ;; esac
               repo_path="${IMAGE#ghcr.io/}"
               reg_token="$(printf 'Authorization: Basic %s\n' "$(printf '%s:%s' "$GITHUB_ACTOR" "$GH_TOKEN" | base64 -w0)" |
@@ -205,7 +223,16 @@ jobs:
               echo "verified api image config CONFLUX_CHANNEL=${got_channel}"
               ;;
             deploy)
-              docker pull --platform linux/amd64 "${IMAGE}@${DIGEST}" >/dev/null
+              pulled=0
+              for attempt in 1 2 3 4; do
+                if docker pull --platform linux/amd64 "${IMAGE}@${DIGEST}" >/dev/null; then
+                  pulled=1
+                  break
+                fi
+                echo "retrying docker pull for ${IMAGE}@${DIGEST} (attempt ${attempt}/4)..." >&2
+                sleep $((attempt * 2))
+              done
+              [ "$pulled" -eq 1 ] || { echo "::error::failed to pull ${IMAGE}@${DIGEST}" >&2; exit 1; }
               cid="$(docker create "${IMAGE}@${DIGEST}" /nonexistent)"
               trap 'docker rm -f "$cid" >/dev/null 2>&1 || true' EXIT
               mkdir -p /tmp/verify-deploy
@@ -225,7 +252,6 @@ jobs:
               echo "verified exact deploy bundle contents ($(printf '%s\n' "$found" | wc -l) files)"
               ;;
             *)
-              docker buildx imagetools inspect "${IMAGE}@${DIGEST}" >/dev/null
               echo "verified manifest for ${IMAGE}@${DIGEST}"
               ;;
           esac
@@ -305,7 +331,12 @@ jobs:
             docker buildx imagetools create --prefer-index=false \
               "${tag_args[@]}" "${image}@${digest}"
             for t in $TAGS; do
-              tagged_digest="$(docker buildx imagetools inspect --format '{{.Manifest.Digest}}' "${image}:${t}")"
+              tagged_digest=""
+              for attempt in 1 2 3 4 5 6; do
+                tagged_digest="$(docker buildx imagetools inspect --format '{{.Manifest.Digest}}' "${image}:${t}" 2>/dev/null || true)"
+                [ "$tagged_digest" = "$digest" ] && break
+                sleep $((attempt * 2))
+              done
               if [ "$tagged_digest" != "$digest" ]; then
                 echo "::error::tagged digest for ${image}:${t} (${tagged_digest}) differs from attested digest (${digest})" >&2
                 exit 1
@@ -384,7 +415,12 @@ jobs:
             sha256:*) ;;
             *) echo "::error::helm push produced no digest for guardian:${CHART_VERSION}" >&2; exit 1 ;;
           esac
-          remote_digest="$(docker buildx imagetools inspect --format '{{.Manifest.Digest}}' "ghcr.io/veil-net/guardian/charts/guardian:${CHART_VERSION}")"
+          remote_digest=""
+          for attempt in 1 2 3 4 5 6; do
+            remote_digest="$(docker buildx imagetools inspect --format '{{.Manifest.Digest}}' "ghcr.io/veil-net/guardian/charts/guardian:${CHART_VERSION}" 2>/dev/null || true)"
+            [ "$remote_digest" = "$digest" ] && break
+            sleep $((attempt * 2))
+          done
           if [ "$remote_digest" != "$digest" ]; then
             echo "::error::remote OCI chart digest (${remote_digest}) differs from pushed digest (${digest})" >&2
             exit 1
