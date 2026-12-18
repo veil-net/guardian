@@ -19,9 +19,10 @@ ARG CADDY_RATELIMIT_REF=5625512f24f6f59d6f64fb3aafe5eecff0b286db
 
 FROM ${CADDY_BUILDER_IMAGE} AS builder
 ARG CADDY_RATELIMIT_REF
-RUN xcaddy build \
+RUN mkdir -p /out \
+ && xcaddy build \
     --with "github.com/mholt/caddy-ratelimit@${CADDY_RATELIMIT_REF}" \
-    --output /usr/bin/caddy
+    --output /out/caddy
 
 FROM ${CADDY_IMAGE} AS stage
 
@@ -29,11 +30,17 @@ FROM ${CADDY_IMAGE} AS stage
 # mode is chosen, OCSP staples, locks. A named volume takes the ownership of the
 # directory it is mounted over when first created, so owning it here is what
 # makes the volume writable to the unprivileged user.
-# Copying the freshly built binary from `builder` also drops the stock image's
-# file capability (cap_net_bind_service), which no-new-privileges + cap_drop: ALL
-# would refuse to exec -- nothing is needed on 8443.
-COPY --from=builder --chmod=0755 /usr/bin/caddy /usr/bin/caddy
-RUN addgroup -S -g 10080 edge \
+# Both the stock binary and xcaddy's output carry a file capability
+# (cap_net_bind_service) for binding 443. Under cap_drop: ALL +
+# no-new-privileges the kernel refuses to exec a file whose capabilities it
+# cannot grant, so replace it via `install` (which copies bytes without
+# extended attributes) and verify no file capabilities remain.
+COPY --from=builder --chmod=0755 /out/caddy /usr/bin/caddy.plain
+RUN rm -f /usr/bin/caddy \
+ && install -m 0755 /usr/bin/caddy.plain /usr/bin/caddy \
+ && rm -f /usr/bin/caddy.plain \
+ && test -z "$(getcap /usr/bin/caddy)" \
+ && addgroup -S -g 10080 edge \
  && adduser -S -D -H -u 10080 -G edge edge \
  && mkdir -p /data/caddy /config/caddy \
  && chown -R edge:edge /data /config

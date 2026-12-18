@@ -195,7 +195,7 @@ non-WebGL browsers fall back to the standard list view.
 | `@grpc/grpc-js` | Apache 2.0 | No |
 | OpenTelemetry Collector (contrib) | Apache 2.0 | No |
 | Prometheus | Apache 2.0 | No |
-| Caddy | Apache 2.0 | No |
+| Caddy (`caddy-ratelimit` module) | Apache 2.0 | No |
 | Docker Engine + Compose | Apache 2.0 | No |
 
 All third-party infrastructure components are permissively licensed, actively

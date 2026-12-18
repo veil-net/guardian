@@ -114,6 +114,12 @@
 		Strict-Transport-Security "max-age=31536000; includeSubDomains"
 	}
 
+	handle_errors {
+		header -Server
+		header Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		respond {err.status_code}
+	}
+
 	@keycloak path /auth /auth/*
 	handle @keycloak {
 		# Per-IP sliding-window throttling on Keycloak credential endpoints
@@ -124,7 +130,7 @@
 			zone kc_login {
 				match {
 					method POST
-					path /auth/realms/*/login-actions/authenticate
+					path /auth/realms/*/login-actions/authenticate /auth/realms/*/login-actions/authenticate/
 				}
 				key {client_ip}
 				ipv6_prefix 64
@@ -134,7 +140,7 @@
 			zone kc_token {
 				match {
 					method POST
-					path /auth/realms/*/protocol/openid-connect/token
+					path /auth/realms/*/protocol/openid-connect/token /auth/realms/*/protocol/openid-connect/token/
 				}
 				key {client_ip}
 				ipv6_prefix 64
@@ -194,7 +200,7 @@
 	}
 
 	@oauth_authorize_bad_method {
-		path /oauth/authorize
+		path /oauth/authorize /oauth/authorize/
 		not method GET HEAD
 	}
 	handle @oauth_authorize_bad_method {

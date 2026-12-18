@@ -225,11 +225,11 @@ Wall time: record it with the baseline.
 
 CI's `deploy` job runs only `bash -n setup.sh` and `--help`, the channel
 choice (`ci/setup-channel.sh`), OTLP ingress/TLS derivation and the Cloudflare gRPC check (`ci/setup-otel.sh`),
-the standalone installer & guided wizard (`ci/setup-wizard.sh`), the publish
+the standalone installer & guided wizard (`ci/setup-wizard.sh`), the Kubernetes wizard (`ci/setup-k8s.sh`), the publish
 policy & deploy bundle (`ci/deploy-bundle.sh`), the Kubernetes Helm chart
 (`ci/helm-check.sh`), the compose
-resolve, "The system suite's stack is sealed", "The system suite's scripts
-parse" and the Caddyfile `adapt`. ShellCheck, `caddy fmt`, actionlint and the
+resolve, "The system suite's stack is sealed", and "The system suite's scripts
+parse". CI's `images` job (`caddy`) runs `ci/caddy-check.sh "$TAG"` (Caddyfile `adapt` and live header, listener, method, TLS 1.2+, and rate-limit checks). ShellCheck, `caddy fmt` (`ci/caddy-check.sh --fmt`), actionlint and the
 published-port check run only here.
 
 ```bash
@@ -246,12 +246,7 @@ printf '%s\n' KC_IMPORT_REALM_FILE=standalone.json GUARDIAN_APP_URL=https://guar
   GUARDIAN_API_URL=https://guardian.example.gov KEYCLOAK_PUBLIC_URL=https://guardian.example.gov/auth \
   GUARDIAN_OTLP_ENDPOINT=guardian.example.gov:443 NODE_UID=1000 GUARDIAN_LOGIN_BANNER=on >> "$env"
 docker compose --env-file "$env" config --quiet 2>&1 | grep 'variable is not set' && echo FAIL
-bash ci/caddy-check.sh                         # builds caddy (with caddy-ratelimit), checks caddy fmt/adapt across TLS modes, HSTS/header stripping, /oauth/authorize 405, TLS 1.2+, and live /auth rate limits
-# Which address each listener passes on: caddy with a self-signed certificate at
-# /etc/caddy/tls and /etc/caddy/ca, an echo of X-Forwarded-For as `app` and `api`
-# on one network, then curl --resolve guardian.example.gov:<port>:<caddy> with a
-# forged CF-Connecting-IP: 8443 answers the curl container's own address, 8444
-# the forged one, and 8444 without the header the container's again.
+bash ci/caddy-check.sh --fmt                   # builds caddy (with caddy-ratelimit), checks caddy fmt/adapt across TLS modes, HSTS/header stripping, :8443/:8444 CF-Connecting-IP trust boundary, /oauth/authorize 405, TLS 1.2+, and live /auth rate limits
 actionlint                                  # reads .github/actionlint.yaml
 docker compose --env-file "$env" config | grep -n 'published:'   # caddy's 443 only
 ```
@@ -292,7 +287,7 @@ Find them with `git grep -nE 'node:2[0-9]-|(guardian|ghcr\.io/veil-net/guardian|
 | Keycloak | `keycloak/Dockerfile` (`KEYCLOAK_IMAGE` tag@digest, `DEBIAN_BASE`, and each BC-FIPS jar's version + SHA-256 — the versions in that Keycloak release's `pom.xml`, `bouncycastle.*fips.version`; `UPSTREAM_LOGIN_FTL_SHA256`, with `keycloak/themes/guardian/login/login.ftl` re-copied from the new release's keycloak.v2 and its guardian blocks put back — the build names the new hash), compose `image:` (`setup.sh` reads its `KC_IMAGE` from compose), `docs/deployment.md` `docker save` list, `docs/architecture.md`, README |
 | Postgres + pgaudit | `postgres/Dockerfile` (`POSTGRES_IMAGE` `postgres:<18.x>-trixie`@digest; pgaudit's package follows the major the base image sets in `PG_MAJOR`, and PGDG's `postgresql-<major>-pgaudit` must exist for that Debian), compose (`image:`), `docs/deployment.md`, `docs/architecture.md`, README |
 | Collector, Prometheus | their `Dockerfile` `ARG …_IMAGE` tag@digest, compose `image:`, `docs/deployment.md`. Validate after a bump: `validate --config /etc/otelcol-contrib/config.yaml` (with an empty `/etc/otelcol/credentials/nodes.tokens` and a dummy `/run/secrets/inventory_token` mounted: the `file` provider reads it, and validate fails without it) and `promtool check config /etc/prometheus/prometheus.yml` in the built images. A valid config proves neither the metric names nor the auth reload: the conflux e2e's "shows every machine exporting over OTLP on the telemetry routes" does, because its collector starts before any node is commissioned and guardian queries anchor's names verbatim. It caught `basicauth` reading its htpasswd only at start and the exporter's default `_ratio` suffix (2026-10-08). |
-| Caddy | `caddy/Dockerfile` `CADDY_IMAGE` tag@digest, which `ci.yml`'s `deploy` job and this file's deployment checks read from it |
+| Caddy | `caddy/Dockerfile` `CADDY_IMAGE` tag@digest, `CADDY_BUILDER_IMAGE` tag@digest, and `CADDY_RATELIMIT_REF` commit SHA (`github.com/mholt/caddy-ratelimit`, Apache 2.0), verified by `ci/caddy-check.sh` in `ci.yml`'s `images` job (`caddy`) |
 | cloudflared | compose `image:` and `charts/guardian/values.yaml` (`cloudflare/cloudflared:<ver>@sha256:…`, pulled, not built). Traveller's compose takes `cloudflare/cloudflared:latest`, so there is no release of its to match: take the newest, by digest |
 | Docker CLI | `ci/system/runner.Dockerfile` `DOCKER_CLI` tag@digest: the system runner's client, talking to the host daemon (API 1.44, Docker 25, the floor `inside.sh` checks) |
 | conflux | nothing pinned: the API image takes the newest release of its channel, the updater the newest after that, and CI builds the commit the channel's release names. The release must carry contract §8 (`93-cli-control`) and the observer (`conflux up --observe`, which flows need) |
@@ -300,7 +295,7 @@ Find them with `git grep -nE 'node:2[0-9]-|(guardian|ghcr\.io/veil-net/guardian|
 | ShellCheck | this file's deployment checks (`koalaman/shellcheck:v…`) |
 | Playwright image | derived from `app/pnpm-lock.yaml` by `app/e2e/docker.sh` (`--image` prints it for the system runner), so bump `@playwright/test` |
 | corepack | `COREPACK` in `ci/run.sh`, which the system runner's image is built with (`ci/system/run.sh`) |
-| Actions & CI tool images | `actions/checkout`, `actions/upload-artifact`, `actions/download-artifact`, `actions/create-github-app-token`, `actions/attest-build-provenance` in `ci.yml`, `publish.yml`, and `branch-flow.yml`, plus `moby/buildkit` (`publish.yml`), `alpine/helm` (`ci/helm-check.sh`), and `python:3.13-slim` (`ci.yml`, `ci/deploy-bundle.sh`, `ci/helm-check.sh`): each pinned to its release's full commit SHA or image digest (`@<sha> # vX.Y.Z`). After a major bump, check the self-hosted runner runs the Node the action's `action.yml` names |
+| Actions & CI tool images | `actions/checkout`, `actions/upload-artifact`, `actions/download-artifact`, `actions/create-github-app-token`, `actions/attest-build-provenance` in `ci.yml`, `publish.yml`, and `branch-flow.yml`, plus `moby/buildkit` (`publish.yml`), `alpine/helm` (`ci/helm-check.sh`), and `python:3.13-slim` (`ci.yml`, `ci/caddy-check.sh`, `ci/deploy-bundle.sh`, `ci/helm-check.sh`): each pinned to its release's full commit SHA or image digest (`@<sha> # vX.Y.Z`). After a major bump, check the self-hosted runner runs the Node the action's `action.yml` names |
 
 Re-resolve each `@sha256:` digest for the new tag
 (`docker buildx imagetools inspect <image>:<tag>`). Latest releases: `gh api

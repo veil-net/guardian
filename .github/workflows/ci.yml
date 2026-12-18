@@ -280,7 +280,7 @@ jobs:
           retention-days: 14
 
   deploy:
-    name: Deployment · setup, compose, Caddyfile
+    name: Deployment · setup, compose, Helm
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: [self-hosted, Linux, X64, Docker]
     timeout-minutes: 10
@@ -436,7 +436,7 @@ jobs:
           persist-credentials: false
       - name: Build
         run: docker build --tag "$TAG" "${{ matrix.service }}"
-      # Caddy carries caddy-ratelimit, so Caddyfile fmt/adapt and live header,
+      # Caddy carries caddy-ratelimit, so Caddyfile adapt and live header,
       # method, TLS 1.2+, and rate-limit checks run against the image built here
       # without building caddy twice.
       - name: Verify Caddyfile, headers, TLS 1.2+, and auth rate limits
