@@ -91,6 +91,16 @@ else:
 
 if not re.search(r"(?ms)^  tag:\n.*?needs:\s*\[prepare,\s*publish\]", text):
     errors.append("missing atomic fan-in tag job depending on [prepare, publish]")
+if not re.search(r"(?ms)^  chart:\n.*?needs:\s*\[prepare,\s*tag\]", text):
+    errors.append("missing OCI Helm chart publish job depending on [prepare, tag]")
+if "oci://ghcr.io/veil-net/guardian/charts" not in text:
+    errors.append("missing oci://ghcr.io/veil-net/guardian/charts target in publish.yml")
+if "ghcr.io/veil-net/guardian/charts/guardian" not in text:
+    errors.append("missing ghcr.io/veil-net/guardian/charts/guardian provenance subject in publish.yml")
+if "0.0.0-dev" not in text:
+    errors.append("missing 0.0.0-dev Helm chart version for dev-latest channel")
+if "alpine/helm:3.17.3@sha256:" not in text:
+    errors.append("chart job must use pinned alpine/helm digest")
 for perm in ("packages: write", "id-token: write", "attestations: write"):
     if perm not in text:
         errors.append(f"missing required permission: {perm}")
