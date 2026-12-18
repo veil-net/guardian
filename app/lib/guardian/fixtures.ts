@@ -8,7 +8,7 @@
  *
  * Flip a field on `DEPLOYMENT` or `SESSION` to see the console's other states:
  * a guardian with no realm credential, a stopped signer, a failing upstream,
- * no metrics store, a tier1 chain, a brokered sign-in, a lower role.
+ * no metrics store, a pathLen-0 chain, a brokered sign-in, a lower role.
  */
 import type {
   ApiAccount,
@@ -49,7 +49,6 @@ export const DEPLOYMENT: Deployment = {
   appUrl: "https://guardian.example.gov",
   apiUrl: "https://guardian.example.gov",
   guardianId: "grd_7Q2M4K",
-  tier: "tier2",
   identityMode: "standalone",
   profile: "us-dod",
   credential: "adopted",

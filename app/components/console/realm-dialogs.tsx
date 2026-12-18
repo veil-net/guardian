@@ -29,7 +29,7 @@ import { StepsForm, StepsReview, stepsDialog, useSteps, type Step } from "@/comp
 import { useLatest } from "@/hooks/use-latest"
 import { useArchiveRealm, useMintRealm } from "@/hooks/use-realms"
 import { useConsole } from "@/hooks/use-console"
-import { plural, tierLabel } from "@/lib/guardian/format"
+import { plural } from "@/lib/guardian/format"
 import type { Overlay } from "@/stores/ui"
 
 const REALM_NAME = /^[a-z0-9 _-]{1,64}$/
@@ -219,7 +219,7 @@ function NewRealmForm() {
             <span>
               {root ? g.realmLabel(root) : "guardian realm"}{" "}
               <span className="text-muted-foreground">
-                · {tierLabel(g.deployment.tier)} · pathLen {g.pathLen}
+                · pathLen {g.pathLen}
               </span>
             </span>
           </p>

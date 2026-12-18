@@ -84,7 +84,6 @@ export interface GuardianStatus {
   credentialUnchecked: CredentialRefusal | null;
   guardianId?: string | null;
   guardianName?: string;
-  tier?: string | null;
   realmId?: string;
   genesis?: string;
   parent?: string;
@@ -451,7 +450,6 @@ export class GuardianService
   private fromCredential(credential: GuardianCredential) {
     return {
       guardianId: credential.guardianId,
-      tier: credential.tier,
       genesis: credential.genesis,
       parent: credential.parent,
       severedAt: credential.severedAt ? new Date(credential.severedAt) : null,
@@ -520,7 +518,6 @@ export class GuardianService
         .select({
           guardianId: guardian.guardianId,
           guardianName: guardian.guardianName,
-          tier: guardian.tier,
           genesis: guardian.genesis,
           parent: guardian.parent,
           severedAt: guardian.severedAt,
@@ -565,7 +562,6 @@ export class GuardianService
       ...always,
       guardianId: found.guardianId,
       guardianName: found.guardianName,
-      tier: found.tier,
       realmId: realm.realmId,
       genesis: found.genesis,
       parent: found.parent,
@@ -665,19 +661,10 @@ export class GuardianService
         response.status === 429 ||
         response.status >= 500;
       const retryAfter = Number(response.headers.get('retry-after'));
-      // The one refusal the credential explains on its own: traveller signs a
-      // tier0 delegation already expired and renews only a subscribed guardian,
-      // so a bare 403 would send an operator looking for a fault there is none of.
-      const unpaid =
-        response.status === 403 && row.tier === 'tier0'
-          ? ' (tier0: this guardian has no active subscription, and the issuer ' +
-            'renews only subscribed guardians; a new subscription takes effect ' +
-            'at the next renewal)'
-          : '';
 
       return this.recordFailure(
         row.id,
-        `${response.status} from ${row.renewalUrl}: ${text.slice(0, 512)}${unpaid}`,
+        `${response.status} from ${row.renewalUrl}: ${text.slice(0, 512)}`,
         retryable,
         Number.isFinite(retryAfter) && retryAfter > 0
           ? retryAfter * 1000

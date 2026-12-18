@@ -12,7 +12,6 @@ import { AccountMenu } from "@/components/nav-user"
 import { Sidebar, SidebarContent, SidebarFooter, SidebarRail, useSidebar } from "@/components/ui/sidebar"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { useConsole } from "@/hooks/use-console"
-import { tierLabel } from "@/lib/guardian/format"
 
 /**
  * The console's sidebar, inset: the page sits beside it as a raised panel. A
@@ -75,7 +74,7 @@ export function AppSidebar({ ...props }: React.ComponentProps<typeof Sidebar>) {
           <SidebarFooter className="border-t border-sidebar-border px-2 text-xs">
             <span className="truncate font-medium text-sidebar-foreground">{g.deployment.name}</span>
             <span className="-mt-2 truncate text-sidebar-foreground/70">
-              {tierLabel(g.deployment.tier)} · {g.deployment.profile}
+              {g.deployment.profile}
             </span>
           </SidebarFooter>
         </div>

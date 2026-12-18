@@ -88,19 +88,6 @@ export const guardian = pgTable(
     guardianName: text('guardian_name').notNull(),
 
     /**
-     * The tier the artifact claims, kept for display and for nothing else.
-     *
-     * It implies a `pathLen` — tier1 buys 0, tier2 buys 1, tier3 buys 2 — and
-     * that is exactly why it is not what gets enforced. A number in a JSON
-     * document this deployment was handed is not the number anchor checks; the
-     * signed one is on `realms.pathLen`, read back from a verified chain. A
-     * disagreement between the two is logged loudly, because it means the
-     * artifact and the signature say different things. Null when the issuer
-     * named none.
-     */
-    tier: text('tier'),
-
-    /**
      * The genesis realm every anchor in the tree pins, hex.
      *
      * Also the root every credential guardian issues is ultimately checked
@@ -192,10 +179,6 @@ export const guardian = pgTable(
     // One row. `(true)` is constant, so a second insert collides with the first
     // whatever it contains.
     uniqueIndex('guardian_singleton').on(sql`(true)`),
-    check(
-      'guardian_tier_valid',
-      sql`${table.tier} IN ('tier0','tier1','tier2','tier3')`,
-    ),
     // Both or neither: one half of the pair is a document cut short.
     check(
       'guardian_renewal_pair',
@@ -296,10 +279,9 @@ export const realms = pgTable(
      * How many further levels this realm may delegate, read back from a chain
      * that was actually verified.
      *
-     * Zero means it may admit anchors and delegate no further, and **zero is the
-     * common case**: a tier1 guardian is delegated at 0 and cannot create a
-     * sub-realm at all. Guardian says so before an operator designs a tree it
-     * cannot build.
+     * Zero means it may admit anchors and delegate no further: a guardian
+     * delegated with pathLen 0 cannot create a sub-realm at all. Guardian says
+     * so before an operator designs a tree it cannot build.
      *
      * The guardian realm's is what the delegation from above says, a narrower
      * one included (logged). A sub-realm's is narrowed on a renewal only when

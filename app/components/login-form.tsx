@@ -75,9 +75,8 @@ export interface LoginSettings {
   /** Live: the BFF runs the authorization-code flow and Keycloak asks for the password. */
   live: boolean
   host: string
-  /** The deployment's name and tier: known on fixtures; live, no route answers before sign-in. */
+  /** The deployment's name: known on fixtures; live, no route answers before sign-in. */
   name?: string
-  tier?: string | null
   profile?: string
   identityMode: Deployment["identityMode"]
   /** Keycloak's sign-in page shows the system-use notice (AC-8), and asks consent to it before anything else. */
@@ -119,7 +118,7 @@ export function LoginForm({
   const { live, host } = settings
   const standalone = settings.identityMode === "standalone"
   const signIn = () => router.push("/overview")
-  const about = [settings.tier, settings.profile].filter(Boolean).join(" · ")
+  const about = settings.profile ?? ""
   const asks = [...(settings.loginBanner ? [CONSENT] : []), ...ASKS[settings.identityMode]]
 
   function submit(e: React.FormEvent<HTMLFormElement>) {

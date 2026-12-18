@@ -184,11 +184,8 @@ export class RealmService {
    * Verifies a credential's delegation against the genesis it names, and reads
    * back what the signature says: which realm, and how deep it may delegate.
    *
-   * **The `pathLen` is read from a chain that was actually verified, not from
-   * `tier`.** The credential may name a tier, and a tier implies a budget — tier1
-   * buys 0, tier2 buys 1, tier3 buys 2 — but that is a number in a JSON document
-   * this deployment was handed, and it is not the number anchor will enforce. A
-   * disagreement is logged loudly: the signature is the one that decides.
+   * **The `pathLen` is read from a chain that was actually verified** — the
+   * signed chain is what anchor enforces.
    *
    * An expired delegation verifies, as a cut tree. That is a state this realm
    * runs in, not a reason to refuse it.
@@ -202,7 +199,7 @@ export class RealmService {
     });
 
     // The signed date is the one kept; a document that says otherwise is
-    // told, as a tier that disagrees is.
+    // told.
     if (
       Math.abs(Date.parse(credential.notAfter) - verified.notAfter.getTime()) >=
       1000
@@ -211,17 +208,6 @@ export class RealmService {
         `The credential says its delegation lasts until ${credential.notAfter}, ` +
           `and the signed one until ${verified.notAfter.toISOString()}. The ` +
           'signature is what anchor enforces, and is what is kept.',
-      );
-    }
-
-    const expected = credential.tier
-      ? TIER_PATH_LEN[credential.tier]
-      : undefined;
-    if (expected !== undefined && expected !== verified.pathLen) {
-      this.logger.warn(
-        `The credential names tier ${credential.tier}, which buys a pathLen of ` +
-          `${expected}, and the signed delegation carries ${verified.pathLen}. ` +
-          'The signature is what anchor enforces; the tier is display only.',
       );
     }
 
@@ -1198,21 +1184,6 @@ export class RealmService {
     return error as Error;
   }
 }
-
-/**
- * What each tier's delegation *should* carry, for corroboration only.
- *
- * Reproduced here rather than imported, because it lives in a repository this
- * one does not depend on and a shared constant across a network boundary is a
- * coupling that pretends to be a guarantee. Nothing is enforced from it — the
- * signed `pathLen` is — and a mismatch is a warning naming both numbers.
- */
-const TIER_PATH_LEN: Record<string, number> = {
-  tier0: 0,
-  tier1: 0,
-  tier2: 1,
-  tier3: 2,
-};
 
 /**
  * The powers a sub-realm may grant its members: all four.

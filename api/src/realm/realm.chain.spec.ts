@@ -6,7 +6,7 @@ import { pathBudget } from './realm.chain';
  */
 describe('pathBudget', () => {
   it('is the last pathLen when nothing above left less', () => {
-    // genesis → traveller's realm (7) → this guardian at tier2 (1)
+    // genesis → traveller's realm (7) → this guardian (pathLen 1)
     expect(pathBudget([7, 1])).toBe(1);
     expect(pathBudget([6, 0])).toBe(0);
   });

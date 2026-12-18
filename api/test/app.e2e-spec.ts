@@ -47,7 +47,6 @@ jest.setTimeout(600_000);
 
 interface GuardianStatusView {
   adopted: boolean;
-  tier?: string | null;
   realmId?: string;
   pathLen?: number;
   notAfter?: string;

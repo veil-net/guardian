@@ -160,9 +160,7 @@ zero internet egress.
 
 **Realm credential states:**
 - **Online:** carries `renewalUrl` and `renewalToken` from an upstream issuer
-  (such as VeilNet Traveller) and renews automatically before `notAfter`. A
-  `tier0` credential (issued before a subscription is active) starts expired
-  and retries renewal until active.
+  (such as VeilNet Traveller) and renews automatically before `notAfter`.
 - **Offline:** carries no renewal pair; Guardian never contacts an upstream
   issuer. Replace `secrets/guardian_credential` before expiry. Set
   `GUARDIAN_CONFLUX_UPDATES=off` on air-gapped hosts so the API does not poll

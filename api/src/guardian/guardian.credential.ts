@@ -8,7 +8,7 @@
  * `mint-realm` writes them. anchor's own loader needs only `genesis`, `pub`,
  * `key` and `chain`; guardian also requires `parent`, `notAfter` and
  * `issuedAt`, which it records and schedules by. What traveller adds when it
- * issues one — `guardianId`, `guardianName`, `tier`, `realmId` and the renewal
+ * issues one — `guardianId`, `guardianName`, `realmId` and the renewal
  * pair — is optional here, because a credential handed over directly for an
  * offline deployment is anchor's manifest alone. The renewal pair is both or
  * neither. `release`, the issuer's anchor release, is not read: guardian runs
@@ -73,7 +73,6 @@ export interface GuardianCredential {
   /** Traveller's name for this guardian, when traveller issued it. */
   guardianId: string | null;
   guardianName: string | null;
-  tier: string | null;
 
   /**
    * This realm, named by its own root key, when the issuer says so. Checked
@@ -220,7 +219,6 @@ export function parseGuardianCredential(
     kind: CREDENTIAL_KIND,
     guardianId: optional('guardianId'),
     guardianName: optional('guardianName'),
-    tier: optional('tier'),
     realmId: optional('realmId'),
     genesis: required('genesis'),
     parent: required('parent'),
@@ -254,9 +252,6 @@ export function parseGuardianCredential(
   timestamp('notAfter', credential.notAfter);
   timestamp('severedAt', credential.severedAt);
   timestamp('issuedAt', credential.issuedAt);
-  if (credential.tier !== null && !TIERS.includes(credential.tier)) {
-    invalid.push(`tier is ${credential.tier}, not one of ${TIERS.join(', ')}`);
-  }
 
   /**
    * The renewal pair: both, or neither.
@@ -297,9 +292,6 @@ export function parseGuardianCredential(
 
   return credential;
 }
-
-/** The tiers traveller issues. Display only: the signed `pathLen` is what binds. */
-const TIERS = ['tier0', 'tier1', 'tier2', 'tier3'];
 
 function decode(raw: string, source: string): string {
   if (raw.startsWith('{')) return raw;

@@ -35,7 +35,7 @@ describe('parseGuardianCredential', () => {
     const parsed = parseGuardianCredential(encoded(credential), 'test');
 
     expect(parsed.realmId).toBe(credential.realmId);
-    expect(parsed.tier).toBe('tier2');
+    expect(parsed).not.toHaveProperty('tier');
     expect(parsed.renewal).toEqual({
       url: credential.renewalUrl,
       token: credential.renewalToken,
@@ -77,7 +77,7 @@ describe('parseGuardianCredential', () => {
     const parsed = parseGuardianCredential(encoded(anchorOnly), 'test');
 
     expect(parsed.guardianId).toBeNull();
-    expect(parsed.tier).toBeNull();
+    expect(parsed).not.toHaveProperty('tier');
     expect(parsed.realmId).toBeNull();
     expect(parsed.renewal).toBeNull();
   });
@@ -111,10 +111,13 @@ describe('parseGuardianCredential', () => {
     expect(parsed.notAfter).toBe('2020-01-01T00:00:00.000Z');
   });
 
-  it('refuses a tier traveller does not issue, by name', () => {
-    expect(() =>
-      parseGuardianCredential(encoded({ ...credential, tier: 'gold' }), 'test'),
-    ).toThrow(/tier is gold/);
+  it('ignores any legacy tier field on an existing credential', () => {
+    const parsed = parseGuardianCredential(
+      encoded({ ...credential, tier: 'gold' }),
+      'test',
+    );
+    expect(parsed).not.toHaveProperty('tier');
+    expect(parsed.realmId).toBe(credential.realmId);
   });
 
   it('refuses another format version by equality, not by range', () => {

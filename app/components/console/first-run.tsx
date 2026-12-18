@@ -40,7 +40,7 @@ function FirstRun() {
     },
     {
       t: "Validate the credential",
-      d: "setup.sh checks formatVersion and kind, and flags a tier with pathLen 0, which cannot delegate sub-realms.",
+      d: "setup.sh checks formatVersion and kind, and flags a credential with pathLen 0, which cannot delegate sub-realms.",
       cmd: "./setup.sh",
     },
     {

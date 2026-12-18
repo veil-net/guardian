@@ -26,7 +26,7 @@ import {
 import { RoleRequired } from "@/components/console/states"
 import { useStackChecklist } from "@/hooks/use-checklist"
 import { useConsole } from "@/hooks/use-console"
-import { ftime, plural, tierLabel } from "@/lib/guardian/format"
+import { ftime, plural } from "@/lib/guardian/format"
 import { timeLeftTone, timeLeftWord, toneBadge, type Tone } from "@/lib/guardian/tone"
 import type { Power } from "@/lib/guardian/types"
 
@@ -200,7 +200,7 @@ function SettingsAdminView() {
         ]
       : []),
     { k: "Guardian ID", d: "This deployment’s identity in the realm tree.", v: deployment.guardianId, src: "credential" },
-    { k: "Tier", d: "For display only. The delegation depth (pathLen) is read from the verified chain.", v: `${tierLabel(deployment.tier)} · pathLen ${g.pathLen}`, src: "credential · chain" },
+    { k: "Delegation depth", d: "How many sub-realm levels this guardian can delegate, read from the verified chain.", v: `pathLen ${g.pathLen}`, src: "chain" },
     {
       k: "Not after",
       d: `${g.renewal.said} If it lapses, this tree is disconnected from its parent; realms and nodes within it are unaffected.`,

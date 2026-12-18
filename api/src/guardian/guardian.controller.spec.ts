@@ -14,7 +14,6 @@ const full = {
   credentialUnchecked: null,
   guardianId: 'g-1',
   guardianName: 'Northern',
-  tier: 'sovereign',
   realmId: 'root-realm',
   genesis: 'genesis.example',
   parent: 'parent.example',
@@ -67,6 +66,7 @@ describe('GuardianController.status', () => {
       parent: '',
       lastRenewalError: null,
     });
+    expect(seen).not.toHaveProperty('tier');
   });
 
   it('answers a user the same', async () => {

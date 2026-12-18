@@ -424,9 +424,6 @@ def when(field):
     except ValueError:
         sys.exit(f'{path} has a {field} that is not a timestamp: {value!r}')
 
-tier = doc.get('tier') or ''
-if tier and tier not in ('tier0', 'tier1', 'tier2', 'tier3'):
-    sys.exit(f'{path} names tier {tier!r}, which is not one this guardian knows.')
 max_del = doc.get('maxDelegationLevel')
 if max_del is not None and (isinstance(max_del, bool) or not isinstance(max_del, int) or not 0 <= max_del <= 5):
     sys.exit(f'{path} names maxDelegationLevel {max_del!r}, which must be an integer 0..5.')
@@ -467,12 +464,12 @@ elif severed and severed <= now:
 
 print('|'.join([
     (doc.get('guardianName') or 'a realm credential').replace('|', '/'),
-    tier or (f'delegation level {max_del}' if max_del is not None else 'no tier named'),
+    f'pathLen {max_del}' if max_del is not None else 'pathLen from chain',
     doc.get('realmId') or 'named by its chain',
     'online' if url else 'offline',
     doc['notAfter'],
     cut,
-    str(max_del if max_del is not None else {'tier0': 0, 'tier1': 0, 'tier2': 1, 'tier3': 2}.get(tier, '')),
+    str(max_del if max_del is not None else ''),
     mismatch,
     pin,
 ]))
@@ -1640,9 +1637,9 @@ run_k8s_setup() {
       fi
     fi
 
-    local cred_name="" cred_tier="" _cred_realm="" cred_renewal="" cred_notafter="" cred_cut="" _cred_del="" cred_mismatch="" _rest=""
-    IFS='|' read -r cred_name cred_tier _cred_realm cred_renewal cred_notafter cred_cut _cred_del cred_mismatch _rest <<<"$SUMMARY"
-    info "credential   ${cred_name} -- ${cred_tier}, renewal ${cred_renewal}, delegated until ${cred_notafter}"
+    local cred_name="" cred_del="" _cred_realm="" cred_renewal="" cred_notafter="" cred_cut="" _cred_del="" cred_mismatch="" _rest=""
+    IFS='|' read -r cred_name cred_del _cred_realm cred_renewal cred_notafter cred_cut _cred_del cred_mismatch _rest <<<"$SUMMARY"
+    info "credential   ${cred_name} -- ${cred_del}, renewal ${cred_renewal}, delegated until ${cred_notafter}"
     [ -z "$cred_cut" ] || warn "realm credential: ${cred_cut}"
     [ -z "$cred_mismatch" ] || warn "realm credential: ${cred_mismatch}"
 
@@ -3169,7 +3166,7 @@ prompt_product() {
 # wizard_first_install -- guided interactive installer for first setup (or --force).
 wizard_first_install() {
   step "Guided first-time installation"
-  local val next_kind def_cred="" cred_name="" cred_tier="" _cred_realm="" cred_renewal="" cred_notafter="" _rest=""
+  local val next_kind def_cred="" cred_name="" cred_del="" _cred_realm="" cred_renewal="" cred_notafter="" _rest=""
 
   # 1. Realm credential (the only input the operator needs to bring)
   if [ -z "$PENDING_CREDENTIAL_SRC" ]; then
@@ -3193,8 +3190,8 @@ wizard_first_install() {
     fi
   fi
 
-  IFS='|' read -r cred_name cred_tier _cred_realm cred_renewal cred_notafter _rest <<<"$SUMMARY"
-  info "credential   ${cred_name} -- ${cred_tier}, renewal ${cred_renewal}, delegated until ${cred_notafter}"
+  IFS='|' read -r cred_name cred_del _cred_realm cred_renewal cred_notafter _rest <<<"$SUMMARY"
+  info "credential   ${cred_name} -- ${cred_del}, renewal ${cred_renewal}, delegated until ${cred_notafter}"
 
   # 2. Host address
   local def_host="${CONF[GUARDIAN_HOST]:-$(detect_host)}"
@@ -4206,7 +4203,7 @@ if [ "${#problems[@]}" -gt 0 ]; then
   exit 1
 fi
 
-IFS='|' read -r GUARDIAN_NAME GUARDIAN_TIER GUARDIAN_REALM GUARDIAN_RENEWAL \
+IFS='|' read -r GUARDIAN_NAME GUARDIAN_DELEGATION GUARDIAN_REALM GUARDIAN_RENEWAL \
   GUARDIAN_NOTAFTER GUARDIAN_CUT GUARDIAN_PATHLEN GUARDIAN_PAIR_MISMATCH GUARDIAN_PIN <<<"$SUMMARY"
 
 # One address for everything: the app at /, Keycloak at /auth, the renewal route
@@ -4238,7 +4235,7 @@ if [ "$SOURCE" = "$CONFIG" ] && [ -r "$TEMPLATE" ]; then
   fi
 fi
 
-info "credential   ${GUARDIAN_NAME} -- ${GUARDIAN_TIER}, realm ${GUARDIAN_REALM}, delegated until ${GUARDIAN_NOTAFTER}, renewal ${GUARDIAN_RENEWAL}"
+info "credential   ${GUARDIAN_NAME} -- ${GUARDIAN_DELEGATION}, realm ${GUARDIAN_REALM}, delegated until ${GUARDIAN_NOTAFTER}, renewal ${GUARDIAN_RENEWAL}"
 info "pin          ${GUARDIAN_PIN}: the genesis it descends from, which the conflux's anchord must be pinned to (the API checks at boot)"
 # Adopted, never refused for expiry alone: existing anchors keep exchanging
 # data, revocations still propagate, and telemetry keeps collecting, while
@@ -4268,7 +4265,7 @@ fi
 # Said at setup rather than discovered when an operator has already designed a
 # tree they cannot build. A pathLen of 0 is the common case, not an edge one.
 if [ "$GUARDIAN_PATHLEN" = "0" ]; then
-  warn "tier ${GUARDIAN_TIER} is delegated with pathLen 0: this guardian may admit machines and delegate no further, so SUB-REALMS ARE NOT AVAILABLE. Every node lives in the guardian realm itself, which means every node can exchange data with every other. Separating them needs a tier that buys a level of delegation."
+  warn "this credential is delegated with pathLen 0: this guardian may admit machines and delegate no further, so SUB-REALMS ARE NOT AVAILABLE. Every node lives in the guardian realm itself, which means every node can exchange data with every other. Separating them needs a credential delegated with pathLen >= 1."
 fi
 
 # --------------------------------------------------------------------------
@@ -6472,7 +6469,7 @@ ${B}$([ "$START" -eq 1 ] && echo "Guardian is running." || echo "Setup complete.
 
   address     https://${HOST}
   profile     ${PROFILE} (${MODE}), $([ "$LOGIN_BANNER" = on ] && echo "its login banner before every sign-in" || echo "no login banner")
-  credential  ${GUARDIAN_NAME} at ${GUARDIAN_TIER}
+  credential  ${GUARDIAN_NAME} (${GUARDIAN_DELEGATION})
   certificate ${TLS_MODE}
   conflux     $([ "$CONFLUX_CHANNEL" = local ] && echo "local, the one given; never replaced" || echo "${CONFLUX_CHANNEL}, $([ "${CONF[GUARDIAN_CONFLUX_UPDATES]:-on}" = on ] && echo "kept current hourly" || echo "the image's; updates off")"), pinned to ${GUARDIAN_PIN}
   telemetry   ${OTLP_ENDPOINT}, flows on unless turned off per node

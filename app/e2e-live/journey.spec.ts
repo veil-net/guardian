@@ -34,7 +34,7 @@ test("an administrator runs the overlay realm tree end to end", async ({ page })
     parentRealmId: string | null
     cidr: string
   }[]
-  expect(held.pathLen, "a credential with pathLen 0 (tier0) can mint no sub-realm, which this journey does").toBeGreaterThan(0)
+  expect(held.pathLen, "a credential with pathLen 0 can mint no sub-realm, which this journey does").toBeGreaterThan(0)
   await expect(page.getByText(held.guardianName).first()).toBeVisible()
   // The realm credential is Protect's: the overlay and what it rests on.
   await openPage(page, "Protect")

@@ -15,6 +15,9 @@ test("the tree shows the guardian realm over its sub-realms", async ({ page }) =
     await expect(main.getByRole("link", { name: new RegExp(`^${name}`) })).toBeVisible()
   }
   await expect(main.getByRole("region", { name: "Realms at a glance" })).toContainText("7 dlab, until 1 Oct 2026")
+  // Guardian has no subscription tier: delegation depth is shown by pathLen alone.
+  await expect(main).not.toContainText(/\btier[0-3]\b|no tier/i)
+  await expect(main.getByText("Tier", { exact: true })).toHaveCount(0)
   await main.getByRole("link", { name: /^field/ }).click()
   await expect(page).toHaveURL(/\/protect\/realms\/field$/)
 })
