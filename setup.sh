@@ -1813,6 +1813,21 @@ run_k8s_setup() {
     fi
   fi
 
+  # When deploying to a cluster (not --no-start), verify cluster reachability
+  # and Helm v3+ BEFORE writing anything into ./secrets/.
+  local -a kubectl_args=()
+  [ -z "$k8s_context" ] || kubectl_args+=(--context "$k8s_context")
+  if [ "$START" -eq 1 ]; then
+    kubectl "${kubectl_args[@]}" version --request-timeout=10s >/dev/null 2>&1 \
+      || die "cannot reach Kubernetes cluster${k8s_context:+ (context ${k8s_context})}; check KUBECONFIG or pass --no-start to write values.yaml only"
+    local helm_ver
+    helm_ver="$(helm version --short 2>/dev/null || true)"
+    case "$helm_ver" in
+      v3.*|v4.*) info "helm ${helm_ver}" ;;
+      *) die "Helm v3+ is required (got '${helm_ver:-unknown}')" ;;
+    esac
+  fi
+
   # All preflight and validation passed -- now commit files to ./secrets/.
   step "Writing Kubernetes configuration"
   mkdir -p "$SECRETS" "$(dirname "$k8s_values")"
@@ -1910,6 +1925,219 @@ run_k8s_setup() {
     info "chart        ${k8s_chart}${k8s_chart_version:+ (version ${k8s_chart_version})}"
     info "re-run ./setup.sh (without --no-start) to create Kubernetes Secrets via kubectl and deploy via helm"
     return 0
+  fi
+
+  # ------------------------------------------------------------------------
+  # Reconcile Kubernetes namespace and Secrets via kubectl (stdin JSON only)
+  # ------------------------------------------------------------------------
+  step "Reconciling Kubernetes namespace and Secrets (kubectl)"
+
+  if kubectl "${kubectl_args[@]}" get namespace "$k8s_ns" >/dev/null 2>&1; then
+    skip "namespace ${k8s_ns} (exists)"
+  else
+    kubectl "${kubectl_args[@]}" create namespace "$k8s_ns" >/dev/null \
+      || die "failed to create namespace ${k8s_ns}"
+    info "created namespace ${k8s_ns}"
+  fi
+
+  # Helper: apply a single-key Secret from a local file via stdin JSON.
+  k8s_apply_file_secret() {
+    local sec_name="$1" data_key="$2" src_file="$3" trim_ws="${4:-0}"
+    python3 - "$k8s_ns" "$sec_name" "$data_key" "$src_file" "$trim_ws" <<'PYSEC' \
+      | kubectl "${kubectl_args[@]}" -n "$k8s_ns" apply -f - >/dev/null \
+      || die "failed to apply Kubernetes Secret ${sec_name} in namespace ${k8s_ns}"
+import base64, json, sys
+ns, name, key, path, trim_flag = sys.argv[1:6]
+raw = open(path, "rb").read()
+if trim_flag == "1":
+    raw = raw.strip()
+doc = {
+    "apiVersion": "v1",
+    "kind": "Secret",
+    "type": "Opaque",
+    "metadata": {
+        "name": name,
+        "namespace": ns,
+        "labels": {
+            "app.kubernetes.io/part-of": "guardian",
+            "app.kubernetes.io/managed-by": "guardian-setup",
+        },
+    },
+    "data": {
+        key: base64.b64encode(raw).decode("ascii"),
+    },
+}
+json.dump(doc, sys.stdout)
+PYSEC
+  }
+
+  local -a reconciled_secrets=()
+
+  # 1. Realm credential Secret
+  local cred_sec="${KV[secrets.guardianCredentialExistingSecret]}"
+  k8s_apply_file_secret "$cred_sec" "guardian_credential" "$CREDENTIAL" 0
+  reconciled_secrets+=("$cred_sec")
+  info "reconciled Secret ${cred_sec} (guardian_credential)"
+
+  # 2. Internal credentials Secret (preserves existing keys unless --force)
+  local int_sec="${KV[secrets.existingSecret]}"
+  local existing_sec_tmp
+  existing_sec_tmp="$(mktemp "${SECRETS}/.k8s-existing-sec.XXXXXX")"
+  CLEANUP_PATHS+=("$existing_sec_tmp")
+  chmod 600 "$existing_sec_tmp"
+  if [ "$FORCE" -eq 0 ]; then
+    kubectl "${kubectl_args[@]}" -n "$k8s_ns" get secret "$int_sec" -o json > "$existing_sec_tmp" 2>/dev/null \
+      || : > "$existing_sec_tmp"
+  fi
+
+  local idp_sec_file=""
+  if [ "${KV[mode]}" = "brokered" ] && [ -f "${SECRETS}/agency_idp_client_secret" ] && [ -s "${SECRETS}/agency_idp_client_secret" ]; then
+    idp_sec_file="${SECRETS}/agency_idp_client_secret"
+  fi
+
+  python3 - "$k8s_ns" "$int_sec" "$existing_sec_tmp" "${KV[mode]}" "$idp_sec_file" "$FORCE" <<'PYINT' \
+    | kubectl "${kubectl_args[@]}" -n "$k8s_ns" apply -f - >/dev/null \
+    || die "failed to apply Kubernetes Secret ${int_sec} in namespace ${k8s_ns}"
+import base64, json, os, secrets, string, sys
+
+ns, name, existing_path, mode, idp_file, force_flag = sys.argv[1:7]
+force = force_flag == "1"
+
+existing_data = {}
+if not force and os.path.isfile(existing_path) and os.path.getsize(existing_path) > 0:
+    try:
+        prev = json.load(open(existing_path, encoding="utf-8"))
+        if isinstance(prev.get("data"), dict):
+            existing_data = dict(prev["data"])
+    except Exception as exc:
+        sys.exit(f"could not parse existing Secret {name}: {exc}")
+
+alphabet = string.ascii_letters + string.digits
+def rand_alnum(length=43):
+    return "".join(secrets.choice(alphabet) for _ in range(length))
+
+data = dict(existing_data)
+alnum_keys = (
+    "postgres_superuser_password",
+    "keycloak_db_password",
+    "guardian_db_password",
+    "keycloak_bootstrap_password",
+    "keycloak_keystore_password",
+    "keycloak_truststore_password",
+    "keycloak_app_client_secret",
+    "keycloak_accounts_client_secret",
+    "keycloak_audit_client_secret",
+    "keycloak_service_accounts_client_secret",
+    "inventory_token",
+)
+for k in alnum_keys:
+    if force or k not in data or not data[k]:
+        data[k] = base64.b64encode(rand_alnum(43).encode("utf-8")).decode("ascii")
+
+if force or "guardian_seal_key" not in data or not data["guardian_seal_key"]:
+    seal_b64_text = base64.b64encode(os.urandom(32)).decode("ascii")
+    data["guardian_seal_key"] = base64.b64encode(seal_b64_text.encode("ascii")).decode("ascii")
+
+if force or "guardian_database_url" not in data or not data["guardian_database_url"]:
+    db_pw = base64.b64decode(data["guardian_db_password"]).decode("utf-8")
+    dsn = f"postgresql://guardian:{db_pw}@postgres:5432/guardian?sslmode=verify-full&sslrootcert=/srv/app/tls/ca.crt"
+    data["guardian_database_url"] = base64.b64encode(dsn.encode("utf-8")).decode("ascii")
+
+if mode == "brokered":
+    if idp_file:
+        idp_raw = open(idp_file, "rb").read().strip()
+        if not idp_raw:
+            sys.exit(f"brokered mode: {idp_file} is empty")
+        data["agency_idp_client_secret"] = base64.b64encode(idp_raw).decode("ascii")
+    elif "agency_idp_client_secret" not in data or not data["agency_idp_client_secret"]:
+        sys.exit(
+            f"brokered mode requires agency_idp_client_secret in secrets/agency_idp_client_secret "
+            f"or existing Secret {name}"
+        )
+
+doc = {
+    "apiVersion": "v1",
+    "kind": "Secret",
+    "type": "Opaque",
+    "metadata": {
+        "name": name,
+        "namespace": ns,
+        "labels": {
+            "app.kubernetes.io/part-of": "guardian",
+            "app.kubernetes.io/managed-by": "guardian-setup",
+        },
+    },
+    "data": data,
+}
+json.dump(doc, sys.stdout)
+PYINT
+  rm -f "$existing_sec_tmp"
+  reconciled_secrets+=("$int_sec")
+  info "reconciled Secret ${int_sec} (internal credentials; existing keys preserved)"
+
+  # 3. Cloudflare Tunnel token Secret (when enabled)
+  if [ "${KV[cloudflared.enabled]:-false}" = "true" ]; then
+    local cf_sec="${KV[cloudflared.tokenExistingSecret]}"
+    [ -f "${SECRETS}/cloudflared_token" ] && [ -s "${SECRETS}/cloudflared_token" ] \
+      || die "missing secrets/cloudflared_token for Cloudflare Tunnel Secret ${cf_sec}"
+    k8s_apply_file_secret "$cf_sec" "cloudflared_token" "${SECRETS}/cloudflared_token" 1
+    reconciled_secrets+=("$cf_sec")
+    info "reconciled Secret ${cf_sec} (cloudflared_token)"
+  fi
+
+  # 4. Optional private CA Secrets (OTLP CA and/or Cloudflare Origin CA Pool)
+  if [ -n "${KV[tls.otlpCaSecretName]:-}" ]; then
+    local otlp_sec="${KV[tls.otlpCaSecretName]}"
+    if [ -n "$k8s_otlp_ca_file" ] && [ -r "$k8s_otlp_ca_file" ]; then
+      validate_ca_pem_file "$k8s_otlp_ca_file" || die "invalid OTLP CA file: ${k8s_otlp_ca_file}"
+      k8s_apply_file_secret "$otlp_sec" "ca.crt" "$k8s_otlp_ca_file" 0
+      reconciled_secrets+=("$otlp_sec")
+      info "reconciled Secret ${otlp_sec} (ca.crt)"
+    elif kubectl "${kubectl_args[@]}" -n "$k8s_ns" get secret "$otlp_sec" >/dev/null 2>&1; then
+      skip "Secret ${otlp_sec} (already present in cluster)"
+    else
+      die "tls.otlpCaSecretName=${otlp_sec} is configured, but neither CA file (${k8s_otlp_ca_file:-<unset>}) nor cluster Secret exists"
+    fi
+  fi
+
+  if [ -n "${KV[cloudflared.originCaSecretName]:-}" ]; then
+    local origin_sec="${KV[cloudflared.originCaSecretName]}"
+    if [ -n "$k8s_origin_ca_file" ] && [ -r "$k8s_origin_ca_file" ]; then
+      validate_ca_pem_file "$k8s_origin_ca_file" || die "invalid Cloudflare Origin CA file: ${k8s_origin_ca_file}"
+      k8s_apply_file_secret "$origin_sec" "ca.crt" "$k8s_origin_ca_file" 0
+      reconciled_secrets+=("$origin_sec")
+      info "reconciled Secret ${origin_sec} (ca.crt)"
+    elif kubectl "${kubectl_args[@]}" -n "$k8s_ns" get secret "$origin_sec" >/dev/null 2>&1; then
+      skip "Secret ${origin_sec} (already present in cluster)"
+    else
+      die "cloudflared.originCaSecretName=${origin_sec} is configured, but neither CA file (${k8s_origin_ca_file:-<unset>}) nor cluster Secret exists"
+    fi
+  fi
+
+  # ------------------------------------------------------------------------
+  # Deploy with Helm CLI
+  # ------------------------------------------------------------------------
+  step "Deploying Guardian with Helm"
+  local -a helm_args=(
+    upgrade --install "$k8s_release" "$k8s_chart"
+    --namespace "$k8s_ns"
+    --values "$k8s_values"
+    --wait --timeout 10m
+  )
+  [ -z "$k8s_context" ] || helm_args+=(--kube-context "$k8s_context")
+  [ -z "$k8s_chart_version" ] || helm_args+=(--version "$k8s_chart_version")
+
+  info "release      ${k8s_release} (namespace: ${k8s_ns})"
+  info "chart        ${k8s_chart}${k8s_chart_version:+ (version ${k8s_chart_version})}"
+  helm "${helm_args[@]}" || die "helm upgrade --install failed; inspect pods with: kubectl ${k8s_context:+--context ${k8s_context} }-n ${k8s_ns} get pods"
+
+  step "Guardian Kubernetes deployment complete"
+  info "URL          https://${KV[hostname]}"
+  info "values       ${k8s_values}"
+  info "Secrets      ${reconciled_secrets[*]}"
+  if [ "${KV[mode]}" = "standalone" ]; then
+    info "Keycloak bootstrap password (to create your first admin at https://${KV[hostname]}/auth/admin):"
+    info "  kubectl ${k8s_context:+--context ${k8s_context} }-n ${k8s_ns} get secret ${int_sec} -o jsonpath='{.data.keycloak_bootstrap_password}' | base64 -d; echo"
   fi
 }
 

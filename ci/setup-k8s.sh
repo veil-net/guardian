@@ -427,6 +427,387 @@ test_k8s_update_and_non_interactive() {
   ok "k8s update mode auto-detects target, preserves unchanged values.yaml, honours --channel, and fails fast in --non-interactive"
 }
 
+# Create stateful kubectl & helm stubs in a dedicated directory for cluster tests.
+# Uses STUB_K8S_STATE env var per test case for isolated namespace/secret state.
+STUB_K8S_BIN="$WORK/stub-k8s-bin"
+mkdir -p "$STUB_K8S_BIN"
+
+cat > "$STUB_K8S_BIN/kubectl" <<'KUBESTUB'
+#!/usr/bin/env bash
+set -euo pipefail
+state="${STUB_K8S_STATE:?}"
+mkdir -p "$state/namespaces" "$state/secrets"
+printf '%s\n' "$*" >> "$state/kubectl.argv.log"
+
+ns="default"
+args=()
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --context) shift 2 ;;
+    -n|--namespace) ns="$2"; shift 2 ;;
+    --request-timeout=*) shift ;;
+    *) args+=("$1"); shift ;;
+  esac
+done
+
+case "${args[0]:-}" in
+  version)
+    [ "${STUB_KUBECTL_FAIL_VERSION:-0}" -eq 0 ] || exit 1
+    echo "Client Version: v1.32.0"
+    echo "Server Version: v1.32.0"
+    exit 0 ;;
+  config)
+    if [ "${args[1]:-}" = "current-context" ]; then
+      printf '%s\n' "${STUB_CURRENT_CONTEXT:-}"
+      exit 0
+    fi
+    exit 0 ;;
+  get)
+    case "${args[1]:-}" in
+      namespace|ns)
+        [ -f "$state/namespaces/${args[2]:-}" ] || exit 1
+        echo "namespace/${args[2]}"
+        exit 0 ;;
+      secret|secrets)
+        f="$state/secrets/${ns}__${args[2]:-}.json"
+        [ -f "$f" ] || exit 1
+        cat "$f"
+        exit 0 ;;
+      *) exit 1 ;;
+    esac ;;
+  create)
+    case "${args[1]:-}" in
+      namespace|ns)
+        : > "$state/namespaces/${args[2]:?}"
+        echo "namespace/${args[2]} created"
+        exit 0 ;;
+      *)
+        echo "unexpected kubectl create: ${args[*]}" >&2
+        exit 1 ;;
+    esac ;;
+  apply)
+    if [ "${args[1]:-}" = "-f" ] && [ "${args[2]:-}" = "-" ]; then
+      python3 -c '
+import json, os, sys
+state, cli_ns = sys.argv[1:3]
+doc = json.load(sys.stdin)
+kind = doc.get("kind", "")
+if kind != "Secret":
+    sys.exit(f"unexpected kubectl apply kind: {kind}")
+meta = doc.get("metadata", {})
+name = meta.get("name", "")
+sec_ns = meta.get("namespace") or cli_ns
+if "cert-manager" in name:
+    sys.exit("setup.sh must never install cert-manager resources")
+os.makedirs(os.path.join(state, "secrets"), exist_ok=True)
+with open(os.path.join(state, "secrets", f"{sec_ns}__{name}.json"), "w", encoding="utf-8") as fh:
+    json.dump(doc, fh)
+' "$state" "$ns"
+      echo "secret configured"
+      exit 0
+    fi
+    echo "unexpected kubectl apply args: ${args[*]}" >&2
+    exit 1 ;;
+  *)
+    echo "unexpected kubectl command: ${args[*]}" >&2
+    exit 1 ;;
+esac
+KUBESTUB
+chmod +x "$STUB_K8S_BIN/kubectl"
+
+cat > "$STUB_K8S_BIN/helm" <<'HELMSTUB'
+#!/usr/bin/env bash
+set -euo pipefail
+state="${STUB_K8S_STATE:?}"
+mkdir -p "$state"
+printf '%s\n' "$*" >> "$state/helm.argv.log"
+
+case "${1:-}" in
+  version)
+    echo "v3.17.3+g4e00c20"
+    exit 0 ;;
+  upgrade)
+    val_file=""
+    for ((i = 1; i <= $#; i++)); do
+      arg="${!i}"
+      if [ "$arg" = "--values" ] || [ "$arg" = "-f" ]; then
+        nxt=$((i + 1))
+        val_file="${!nxt}"
+      fi
+    done
+    [ -n "$val_file" ] && [ -f "$val_file" ] || { echo "helm stub: missing values file: $val_file" >&2; exit 1; }
+    echo "Release upgraded."
+    exit 0 ;;
+  *)
+    echo "unexpected helm command: $*" >&2
+    exit 1 ;;
+esac
+HELMSTUB
+chmod +x "$STUB_K8S_BIN/helm"
+
+# ---------------------------------------------------------------------------
+# Case 8: Full standalone k8s deploy (kubectl namespace + Secrets + helm OCI)
+# ---------------------------------------------------------------------------
+test_k8s_deploy_creates_secrets_and_runs_helm_standalone() {
+  local dir="$WORK/k8s-deploy-1" state="$WORK/state-1" out="" rc=0
+  mkdir -p "$dir/secrets" "$state"
+  chmod 700 "$dir/secrets"
+  cp "$ROOT/setup.sh" "$dir/"
+  cp "$ROOT/ci/tree/guardian.credentials" "$dir/secrets/guardian_credential"
+  chmod 444 "$dir/secrets/guardian_credential"
+
+  out="$(STUB_K8S_STATE="$state" PATH="$STUB_K8S_BIN:$NO_TOOLS_BIN" \
+    bash "$dir/setup.sh" --interactive <<'ANSWERS' 2>&1
+2
+
+guardian
+guardian
+deploy1.example.gov
+1
+
+1
+letsencrypt-prod
+n
+us-dod
+
+standalone
+off
+on
+on
+n
+ANSWERS
+  )" || rc=$?
+
+  if [ "$rc" -ne 0 ]; then
+    fail "standalone k8s deploy failed (rc=$rc): $(tail -n 35 <<<"$out")"
+    return
+  fi
+  if [ ! -f "$state/namespaces/guardian" ]; then
+    fail "kubectl did not create namespace guardian"
+    return
+  fi
+  if [ ! -f "$state/secrets/guardian__guardian-credential.json" ] \
+     || [ ! -f "$state/secrets/guardian__guardian-secrets.json" ]; then
+    fail "kubectl did not apply guardian-credential and guardian-secrets Secrets"
+    return
+  fi
+
+  # Verify Secret payloads (exact credential match, all 13 internal keys, 32-byte seal key, DSN consistency)
+  # AND verify zero secret values leaked into values.yaml, stdout, or argv logs.
+  if ! python3 - "$dir" "$state" "$out" <<'PYCHECK'
+import base64, json, os, sys
+
+dir_path, state_path, stdout_text = sys.argv[1:4]
+cred_raw = open(os.path.join(dir_path, "secrets", "guardian_credential"), "rb").read()
+cred_sec = json.load(open(os.path.join(state_path, "secrets", "guardian__guardian-credential.json")))
+got_cred = base64.b64decode(cred_sec["data"]["guardian_credential"])
+assert got_cred == cred_raw, "guardian-credential Secret data does not match secrets/guardian_credential"
+
+int_sec = json.load(open(os.path.join(state_path, "secrets", "guardian__guardian-secrets.json")))
+data = {k: base64.b64decode(v).decode("utf-8") for k, v in int_sec["data"].items()}
+want_keys = {
+    "postgres_superuser_password",
+    "keycloak_db_password",
+    "guardian_db_password",
+    "guardian_database_url",
+    "keycloak_bootstrap_password",
+    "keycloak_keystore_password",
+    "keycloak_truststore_password",
+    "keycloak_app_client_secret",
+    "keycloak_accounts_client_secret",
+    "keycloak_audit_client_secret",
+    "keycloak_service_accounts_client_secret",
+    "guardian_seal_key",
+    "inventory_token",
+}
+missing = want_keys - set(data)
+assert not missing, f"guardian-secrets missing keys: {sorted(missing)}"
+seal_bytes = base64.b64decode(data["guardian_seal_key"], validate=True)
+assert len(seal_bytes) == 32, f"guardian_seal_key decoded to {len(seal_bytes)} bytes, expected 32"
+want_dsn = f'postgresql://guardian:{data["guardian_db_password"]}@postgres:5432/guardian?sslmode=verify-full&sslrootcert=/srv/app/tls/ca.crt'
+assert data["guardian_database_url"] == want_dsn, f"DSN mismatch: {data['guardian_database_url']}"
+
+values_text = open(os.path.join(dir_path, "secrets", "values.yaml"), encoding="utf-8").read()
+kubectl_argv = open(os.path.join(state_path, "kubectl.argv.log"), encoding="utf-8").read()
+helm_argv = open(os.path.join(state_path, "helm.argv.log"), encoding="utf-8").read()
+
+for secret_name, secret_val in data.items():
+    assert len(secret_val) >= 32, f"{secret_name} too short"
+    for surface_name, surface in (("values.yaml", values_text), ("stdout", stdout_text), ("kubectl argv", kubectl_argv), ("helm argv", helm_argv)):
+        assert secret_val not in surface, f"secret {secret_name} leaked into {surface_name}"
+PYCHECK
+  then
+    fail "Secret payload or zero-leak check failed"
+    return
+  fi
+
+  local helm_log
+  helm_log="$(cat "$state/helm.argv.log")"
+  if ! grep -qF "upgrade --install guardian oci://ghcr.io/veil-net/guardian/charts/guardian --namespace guardian --values ${dir}/secrets/values.yaml --wait --timeout 10m" <<<"$helm_log"; then
+    fail "unexpected helm command: $helm_log"
+    return
+  fi
+  if grep -qF -- "--version" <<<"$helm_log"; then
+    fail "latest channel should omit --version so Helm selects latest stable OCI chart: $helm_log"
+    return
+  fi
+  ok "standalone k8s deploy creates namespace & Secrets via stdin (exact 32B seal key, zero leaks) and deploys OCI chart via helm"
+}
+
+# ---------------------------------------------------------------------------
+# Case 9: Upgrade preserves existing cluster Secrets and switches to 0.0.0-dev
+# ---------------------------------------------------------------------------
+test_k8s_upgrade_preserves_cluster_secrets_and_dev_channel() {
+  local dir="$WORK/k8s-deploy-1" state="$WORK/state-1" out="" rc=0
+  local before_secrets
+  before_secrets="$(cat "$state/secrets/guardian__guardian-secrets.json")"
+  : > "$state/helm.argv.log"
+
+  out="$(STUB_K8S_STATE="$state" PATH="$STUB_K8S_BIN:$NO_TOOLS_BIN" \
+    bash "$dir/setup.sh" --non-interactive --channel dev-latest 2>&1)" || rc=$?
+  if [ "$rc" -ne 0 ]; then
+    fail "k8s upgrade to dev-latest failed (rc=$rc): $(tail -n 25 <<<"$out")"
+    return
+  fi
+  if ! python3 - "$before_secrets" "$state/secrets/guardian__guardian-secrets.json" <<'PYPRESERVE'
+import json, sys
+old = json.loads(sys.argv[1])["data"]
+new = json.load(open(sys.argv[2]))["data"]
+for k in ("guardian_seal_key", "guardian_db_password", "postgres_superuser_password", "keycloak_bootstrap_password", "guardian_database_url", "inventory_token"):
+    assert old[k] == new[k], f"upgrade rotated existing secret key {k}"
+PYPRESERVE
+  then
+    fail "upgrade did not preserve existing cluster Secret keys"
+    return
+  fi
+  if ! grep -qF -- "--version 0.0.0-dev" "$state/helm.argv.log"; then
+    fail "dev-latest upgrade did not pass --version 0.0.0-dev to helm: $(cat "$state/helm.argv.log")"
+    return
+  fi
+  ok "k8s upgrade preserves existing cluster Secret keys byte-for-byte and deploys --version 0.0.0-dev on dev-latest"
+}
+
+# ---------------------------------------------------------------------------
+# Case 10: Brokered + Cloudflare Tunnel + Origin CA + --kube-context + --chart
+# ---------------------------------------------------------------------------
+test_k8s_deploy_brokered_cloudflare_and_ca_secrets() {
+  local dir="$WORK/k8s-deploy-2" state="$WORK/state-2" out="" rc=0
+  local idp_secret="brokered-secret-\"quote\"-\$val"
+  mkdir -p "$dir/secrets" "$state"
+  chmod 700 "$dir/secrets"
+  cp "$ROOT/setup.sh" "$dir/"
+  cp "$ROOT/ci/tree/guardian.credentials" "$dir/secrets/guardian_credential"
+  printf '%s\n' "$VALID_CF_TOKEN" > "$dir/secrets/cloudflared_token"
+  chmod 600 "$dir/secrets/cloudflared_token"
+
+  out="$(STUB_K8S_STATE="$state" PATH="$STUB_K8S_BIN:$NO_TOOLS_BIN" \
+    bash "$dir/setup.sh" --target k8s --interactive \
+      --kube-context prod-ctx --k8s-namespace sec-k8s --release hq \
+      --chart "$ROOT/charts/guardian" <<ANSWERS 2>&1
+cf-broker.example.gov
+3
+2
+corp-issuer
+$WORK/certs/ca.crt
+uk-mod
+
+brokered
+Agency SSO
+oidc-client
+$idp_secret
+https://idp.example.gov/auth
+https://idp.example.gov/token
+https://idp.example.gov/jwks
+https://idp.example.gov
+/admins
+/managers
+/users
+/auditors
+off
+on
+on
+n
+ANSWERS
+  )" || rc=$?
+
+  if [ "$rc" -ne 0 ]; then
+    fail "brokered Cloudflare k8s deploy failed (rc=$rc): $(tail -n 35 <<<"$out")"
+    return
+  fi
+  if ! python3 - "$state" "$WORK/certs/ca.crt" "$VALID_CF_TOKEN" "$idp_secret" "$dir/secrets/values.yaml" "$out" <<'PYCF'
+import base64, json, os, sys
+state, ca_path, cf_tok, idp_sec, vals_path, stdout_text = sys.argv[1:7]
+
+sec = json.load(open(os.path.join(state, "secrets", "sec-k8s__hq-guardian-secrets.json")))
+assert base64.b64decode(sec["data"]["agency_idp_client_secret"]).decode("utf-8") == idp_sec
+
+cf = json.load(open(os.path.join(state, "secrets", "sec-k8s__hq-guardian-cloudflared-token.json")))
+assert base64.b64decode(cf["data"]["cloudflared_token"]).decode("utf-8") == cf_tok
+
+ca = json.load(open(os.path.join(state, "secrets", "sec-k8s__hq-guardian-origin-ca.json")))
+assert base64.b64decode(ca["data"]["ca.crt"]) == open(ca_path, "rb").read()
+
+kubectl_argv = open(os.path.join(state, "kubectl.argv.log")).read()
+helm_argv = open(os.path.join(state, "helm.argv.log")).read()
+vals = open(vals_path).read()
+
+assert "--context prod-ctx" in kubectl_argv, f"missing --context prod-ctx in kubectl: {kubectl_argv}"
+assert "--kube-context prod-ctx" in helm_argv, f"missing --kube-context prod-ctx in helm: {helm_argv}"
+for s in (cf_tok, idp_sec):
+    for surf in (vals, stdout_text, kubectl_argv, helm_argv):
+        assert s not in surf, "secret leaked in brokered Cloudflare deploy"
+PYCF
+  then
+    fail "brokered Cloudflare/CA Secret or context check failed"
+    return
+  fi
+  ok "brokered + Cloudflare + Origin CA deploy reconciles all 4 Secrets via stdin with --context/--kube-context and zero leaks"
+}
+
+# ---------------------------------------------------------------------------
+# Case 11: Unreachable cluster fails preflight without mutating secrets/ or cluster
+# ---------------------------------------------------------------------------
+test_k8s_unreachable_cluster_leaves_secrets_untouched() {
+  local dir="$WORK/k8s-unreachable" state="$WORK/state-unreachable" out="" rc=0
+  mkdir -p "$dir" "$state"
+  cp "$ROOT/setup.sh" "$dir/"
+
+  out="$(STUB_K8S_STATE="$state" STUB_KUBECTL_FAIL_VERSION=1 PATH="$STUB_K8S_BIN:$NO_TOOLS_BIN" \
+    bash "$dir/setup.sh" --target k8s --interactive --credential "$ROOT/ci/tree/guardian.credentials" <<'ANSWERS' 2>&1
+
+guardian
+guardian
+down.example.gov
+1
+
+1
+letsencrypt-prod
+n
+us-dod
+
+standalone
+off
+on
+on
+n
+ANSWERS
+  )" || rc=$?
+
+  if [ "$rc" -eq 0 ]; then
+    fail "unreachable cluster succeeded unexpectedly"
+    return
+  fi
+  if [ -e "$dir/secrets" ]; then
+    fail "unreachable cluster created secrets/ directory"
+    return
+  fi
+  if [ -e "$state/helm.argv.log" ] || [ -n "$(ls -A "$state/secrets" 2>/dev/null)" ]; then
+    fail "unreachable cluster issued mutating kubectl/helm calls"
+    return
+  fi
+  ok "unreachable cluster fails preflight without touching secrets/ or issuing mutating kubectl/helm calls"
+}
+
 test_help_documents_k8s
 test_flag_guards
 test_k8s_preflight_no_docker
@@ -434,6 +815,10 @@ test_k8s_interactive_standalone_lb
 test_k8s_brokered_ingress_issuer_advanced
 test_k8s_cloudflare_tunnel
 test_k8s_update_and_non_interactive
+test_k8s_deploy_creates_secrets_and_runs_helm_standalone
+test_k8s_upgrade_preserves_cluster_secrets_and_dev_channel
+test_k8s_deploy_brokered_cloudflare_and_ca_secrets
+test_k8s_unreachable_cluster_leaves_secrets_untouched
 
 [ "$failed" -eq 0 ] || { echo "setup-k8s: FAILED" >&2; exit 1; }
 echo "setup-k8s: all checks passed"
