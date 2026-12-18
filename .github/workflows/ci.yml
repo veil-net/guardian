@@ -280,7 +280,8 @@ jobs:
           retention-days: 14
 
   deploy:
-    name: Deployment · setup, compose, Helm
+    # Job display name is pinned by main's required status check rule -- do not rename.
+    name: Deployment · setup, compose, Caddyfile
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: [self-hosted, Linux, X64, Docker]
     timeout-minutes: 10
