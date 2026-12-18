@@ -409,7 +409,7 @@ test_k8s_update_and_non_interactive() {
   rc=0
   out="$(PATH="$NO_TOOLS_BIN" bash "$dir/setup.sh" --no-start --non-interactive --channel dev-latest 2>&1)" || rc=$?
   if [ "$rc" -ne 0 ] || ! grep -qF 'tag: "dev-latest"' "$dir/secrets/values.yaml" \
-     || ! grep -qF 'K8S_CHANNEL=dev-latest' "$dir/secrets/k8s.env"; then
+     || ! grep -qF 'K8S_CHANNEL="dev-latest"' "$dir/secrets/k8s.env"; then
     fail "k8s --channel dev-latest update failed (rc=$rc): $(tail -n 20 <<<"$out")"
     return
   fi
@@ -440,11 +440,15 @@ mkdir -p "$state/namespaces" "$state/secrets"
 printf '%s\n' "$*" >> "$state/kubectl.argv.log"
 
 ns="default"
+ignore_not_found=0
+out_fmt=""
 args=()
 while [ $# -gt 0 ]; do
   case "$1" in
     --context) shift 2 ;;
     -n|--namespace) ns="$2"; shift 2 ;;
+    --ignore-not-found) ignore_not_found=1; shift ;;
+    -o|--output) out_fmt="$2"; shift 2 ;;
     --request-timeout=*) shift ;;
     *) args+=("$1"); shift ;;
   esac
@@ -465,13 +469,31 @@ case "${args[0]:-}" in
   get)
     case "${args[1]:-}" in
       namespace|ns)
-        [ -f "$state/namespaces/${args[2]:-}" ] || exit 1
+        if [ "${STUB_KUBECTL_NS_FORBIDDEN:-0}" -eq 1 ]; then
+          echo "Error from server (Forbidden): namespaces \"${args[2]:-}\" is forbidden" >&2
+          exit 1
+        fi
+        if [ ! -f "$state/namespaces/${args[2]:-}" ]; then
+          [ "$ignore_not_found" -eq 1 ] && exit 0
+          exit 1
+        fi
         echo "namespace/${args[2]}"
         exit 0 ;;
       secret|secrets)
+        if [ "${STUB_KUBECTL_FAIL_GET_SECRET:-0}" -eq 1 ]; then
+          echo "Error from server (Forbidden): secrets \"${args[2]:-}\" is forbidden" >&2
+          exit 1
+        fi
         f="$state/secrets/${ns}__${args[2]:-}.json"
-        [ -f "$f" ] || exit 1
-        cat "$f"
+        if [ ! -f "$f" ]; then
+          [ "$ignore_not_found" -eq 1 ] && exit 0
+          exit 1
+        fi
+        if [ "$out_fmt" = "name" ]; then
+          echo "secret/${args[2]}"
+        else
+          cat "$f"
+        fi
         exit 0 ;;
       *) exit 1 ;;
     esac ;;
@@ -524,9 +546,13 @@ printf '%s\n' "$*" >> "$state/helm.argv.log"
 
 case "${1:-}" in
   version)
-    echo "v3.17.3+g4e00c20"
+    echo "${STUB_HELM_VERSION:-v3.17.3+g4e00c20}"
     exit 0 ;;
   upgrade)
+    if grep -qi 'cert-manager' <<<"$*"; then
+      echo "helm stub: setup.sh must never install cert-manager" >&2
+      exit 1
+    fi
     val_file=""
     for ((i = 1; i <= $#; i++)); do
       arg="${!i}"
@@ -630,6 +656,10 @@ assert data["guardian_database_url"] == want_dsn, f"DSN mismatch: {data['guardia
 values_text = open(os.path.join(dir_path, "secrets", "values.yaml"), encoding="utf-8").read()
 kubectl_argv = open(os.path.join(state_path, "kubectl.argv.log"), encoding="utf-8").read()
 helm_argv = open(os.path.join(state_path, "helm.argv.log"), encoding="utf-8").read()
+
+cred_sample = cred_raw[:40].decode("utf-8", "ignore")
+for surface_name, surface in (("values.yaml", values_text), ("stdout", stdout_text), ("kubectl argv", kubectl_argv), ("helm argv", helm_argv)):
+    assert cred_sample not in surface, f"realm credential leaked into {surface_name}"
 
 for secret_name, secret_val in data.items():
     assert len(secret_val) >= 32, f"{secret_name} too short"
@@ -753,6 +783,8 @@ vals = open(vals_path).read()
 
 assert "--context prod-ctx" in kubectl_argv, f"missing --context prod-ctx in kubectl: {kubectl_argv}"
 assert "--kube-context prod-ctx" in helm_argv, f"missing --kube-context prod-ctx in helm: {helm_argv}"
+assert "charts/guardian" in helm_argv, f"missing local chart path in helm argv: {helm_argv}"
+assert "cert-manager" not in helm_argv.lower() and "cert-manager" not in kubectl_argv.lower()
 for s in (cf_tok, idp_sec):
     for surf in (vals, stdout_text, kubectl_argv, helm_argv):
         assert s not in surf, "secret leaked in brokered Cloudflare deploy"
@@ -808,6 +840,291 @@ ANSWERS
   ok "unreachable cluster fails preflight without touching secrets/ or issuing mutating kubectl/helm calls"
 }
 
+# ---------------------------------------------------------------------------
+# Case 12: Surgical update preserves custom values.yaml (ingress.annotations,
+#          resources, nodeSelector, multiline loginBanner, same-indent lists)
+#          and --channel dev-latest <-> latest clears 0.0.0-dev
+# ---------------------------------------------------------------------------
+test_k8s_preserves_custom_values_yaml() {
+  local dir="$WORK/k8s-lb" out="" rc=0
+  cat >> "$dir/secrets/values.yaml" <<'CUSTOM'
+
+# Operator customizations that MUST survive update runs
+loginBanner:
+  enabled: "true"
+  title: "Custom Notice"
+  text: |
+    Line one of notice.
+    Line two of notice.
+
+nodeSelector:
+  kubernetes.io/os: linux
+
+edge:
+  service:
+    annotations:
+      service.beta.kubernetes.io/aws-load-balancer-scheme: internal
+
+api:
+  resources:
+    requests:
+      cpu: 500m
+      memory: 1Gi
+CUSTOM
+
+  # Inject a same-indent YAML sequence for image.pullSecrets to exercise parser.
+  python3 - "$dir/secrets/values.yaml" <<'PYSAME'
+import sys
+p = sys.argv[1]
+txt = open(p, encoding="utf-8").read().replace("  pullSecrets: []", "  pullSecrets:\n  - name: same-indent-cred")
+open(p, "w", encoding="utf-8").write(txt)
+PYSAME
+
+  out="$(PATH="$NO_TOOLS_BIN" bash "$dir/setup.sh" --no-start --non-interactive --channel latest 2>&1)" || rc=$?
+  if [ "$rc" -ne 0 ]; then
+    fail "surgical update with custom values.yaml failed (rc=$rc): $(tail -n 25 <<<"$out")"
+    return
+  fi
+  if ! grep -qF 'tag: "latest"' "$dir/secrets/values.yaml" \
+     || ! grep -qF 'K8S_CHART_VERSION=""' "$dir/secrets/k8s.env" \
+     || ! grep -qF 'Line two of notice.' "$dir/secrets/values.yaml" \
+     || ! grep -qF 'aws-load-balancer-scheme: internal' "$dir/secrets/values.yaml" \
+     || ! grep -qF 'kubernetes.io/os: linux' "$dir/secrets/values.yaml" \
+     || ! grep -qF 'same-indent-cred' "$dir/secrets/values.yaml" \
+     || ! grep -qF '# Operator customizations that MUST survive update runs' "$dir/secrets/values.yaml"; then
+    fail "surgical update dropped custom values.yaml sections or failed to clear dev-latest chart version: $(cat "$dir/secrets/values.yaml")"
+    return
+  fi
+  if ! helm_check_values "custom" "guardian-hq" "guardian-prod" "$dir/secrets/values.yaml" >/dev/null; then
+    fail "surgically updated custom values.yaml failed helm lint/template"
+    return
+  fi
+  ok "surgical update preserves custom YAML sections, multiline block scalars, same-indent lists, and comments while resetting --channel latest"
+}
+
+# ---------------------------------------------------------------------------
+# Case 13: Non-NotFound kubectl get secret failure refuses to rotate live keys
+# ---------------------------------------------------------------------------
+test_k8s_kubectl_get_secret_error_refuses_rotation() {
+  local dir="$WORK/k8s-deploy-1" state="$WORK/state-1" out="" rc=0
+  local before_sec before_vals
+  before_sec="$(sha256sum "$state/secrets/guardian__guardian-secrets.json" | awk '{print $1}')"
+  before_vals="$(sha256sum "$dir/secrets/values.yaml" | awk '{print $1}')"
+
+  out="$(STUB_K8S_STATE="$state" STUB_KUBECTL_FAIL_GET_SECRET=1 PATH="$STUB_K8S_BIN:$NO_TOOLS_BIN" \
+    bash "$dir/setup.sh" --non-interactive --tag 20261217-231624 2>&1)" || rc=$?
+  if [ "$rc" -eq 0 ]; then
+    fail "kubectl get secret Forbidden error did not abort setup.sh"
+    return
+  fi
+  if [ "$(sha256sum "$state/secrets/guardian__guardian-secrets.json" | awk '{print $1}')" != "$before_sec" ] \
+     || [ "$(sha256sum "$dir/secrets/values.yaml" | awk '{print $1}')" != "$before_vals" ]; then
+    fail "kubectl get secret error mutated cluster Secret or values.yaml"
+    return
+  fi
+  ok "kubectl get secret RBAC/API error fails fast in preflight without rotating live keys or mutating secrets/"
+}
+
+# ---------------------------------------------------------------------------
+# Case 14: --force backs up existing cluster Secret (0600) before regenerating
+# ---------------------------------------------------------------------------
+test_k8s_force_backs_up_cluster_secret() {
+  local dir="$WORK/k8s-deploy-1" state="$WORK/state-1" out="" rc=0
+  local before_sec
+  before_sec="$(cat "$state/secrets/guardian__guardian-secrets.json")"
+
+  out="$(STUB_K8S_STATE="$state" PATH="$STUB_K8S_BIN:$NO_TOOLS_BIN" \
+    bash "$dir/setup.sh" --target k8s --force --interactive <<'ANSWERS' 2>&1
+
+guardian
+guardian
+deploy1.example.gov
+1
+
+1
+letsencrypt-prod
+n
+us-dod
+
+standalone
+off
+on
+on
+n
+ANSWERS
+  )" || rc=$?
+  if [ "$rc" -ne 0 ]; then
+    fail "k8s --force deploy failed (rc=$rc): $(tail -n 30 <<<"$out")"
+    return
+  fi
+  local bak_file
+  bak_file="$(find "$dir/secrets" -maxdepth 1 -name 'guardian-secrets.*.json.bak' | head -n 1)"
+  if [ -z "$bak_file" ] || [ "$(stat -c '%a' "$bak_file")" != "600" ]; then
+    fail "--force did not write 0600 backup of existing cluster Secret"
+    return
+  fi
+  if [ "$(cat "$bak_file")" != "$before_sec" ]; then
+    fail "--force backup contents did not match prior cluster Secret"
+    return
+  fi
+  if [ "$(cat "$state/secrets/guardian__guardian-secrets.json")" = "$before_sec" ]; then
+    fail "--force did not regenerate internal credentials Secret"
+    return
+  fi
+  if ! grep -qF 'regenerated under --force' <<<"$out" || grep -qF 'existing keys preserved' <<<"$out"; then
+    fail "--force printed inaccurate Secret reconciliation message"
+    return
+  fi
+  ok "--force backs up existing cluster Secret (0600 .json.bak), regenerates keys, and logs accurately"
+}
+
+# ---------------------------------------------------------------------------
+# Case 15: --no-start invokes ZERO kubectl/helm commands & --values resolves $PWD
+# ---------------------------------------------------------------------------
+test_k8s_no_start_zero_cluster_calls_and_values_pwd() {
+  local dir="$WORK/k8s-nostart-pwd" caller_cwd="$WORK/caller-cwd" state="$WORK/state-nostart" out="" rc=0
+  mkdir -p "$dir/secrets" "$caller_cwd" "$state"
+  chmod 700 "$dir/secrets"
+  cp "$ROOT/setup.sh" "$dir/"
+  cp "$ROOT/ci/tree/guardian.credentials" "$dir/secrets/guardian_credential"
+
+  out="$(cd "$caller_cwd" && STUB_K8S_STATE="$state" PATH="$STUB_K8S_BIN:$NO_TOOLS_BIN" \
+    bash "$dir/setup.sh" --target k8s --no-start --interactive --values ./custom/my-vals.yaml <<'ANSWERS' 2>&1
+
+guardian
+guardian
+nostart.example.gov
+1
+
+3
+existing-edge-tls
+
+us-dod
+
+standalone
+off
+on
+on
+n
+ANSWERS
+  )" || rc=$?
+  if [ "$rc" -ne 0 ]; then
+    fail "--no-start with --values failed (rc=$rc): $(tail -n 25 <<<"$out")"
+    return
+  fi
+  if [ ! -f "$caller_cwd/custom/my-vals.yaml" ] || [ -f "$dir/custom/my-vals.yaml" ]; then
+    fail "--values ./custom/my-vals.yaml did not resolve relative to caller PWD"
+    return
+  fi
+  if [ -e "$state/kubectl.argv.log" ] || [ -e "$state/helm.argv.log" ]; then
+    fail "--no-start invoked kubectl or helm unexpectedly"
+    return
+  fi
+  if ! grep -qF 'existingSecret: "existing-edge-tls"' "$caller_cwd/custom/my-vals.yaml"; then
+    fail "TLS option 3 did not write tls.existingSecret"
+    return
+  fi
+  if ! helm_check_values "existingtls" "guardian" "guardian" "$caller_cwd/custom/my-vals.yaml" >/dev/null; then
+    fail "existingSecret values.yaml failed helm lint/template"
+    return
+  fi
+  ok "--no-start invokes zero kubectl/helm calls, resolves --values relative to PWD, and supports tls.existingSecret"
+}
+
+# ---------------------------------------------------------------------------
+# Case 16: OTLP CA Secret, namespace-scoped RBAC, --skip-build, --chart-version,
+#          Helm v2 refusal, ambiguous .env+values.yaml, and brokered preflight
+# ---------------------------------------------------------------------------
+test_k8s_extra_limits_and_edge_cases() {
+  local dir="$WORK/k8s-edge" state="$WORK/state-edge" out="" rc=0
+  mkdir -p "$dir/secrets" "$state"
+  chmod 700 "$dir/secrets"
+  cp "$ROOT/setup.sh" "$dir/"
+  cp "$ROOT/ci/tree/guardian.credentials" "$dir/secrets/guardian_credential"
+
+  # 16a. Namespace-scoped RBAC (get namespace Forbidden) + OTLP CA Secret + --chart-version
+  out="$(STUB_K8S_STATE="$state" STUB_KUBECTL_NS_FORBIDDEN=1 PATH="$STUB_K8S_BIN:$NO_TOOLS_BIN" \
+    bash "$dir/setup.sh" --target k8s --interactive --chart-version 0.1.20261217231624 <<ANSWERS 2>&1
+
+precreated-ns
+guardian
+edge.example.gov
+1
+
+1
+corp-ca
+y
+n
+$WORK/certs/ca.crt
+us-dod
+
+standalone
+off
+on
+on
+n
+ANSWERS
+  )" || rc=$?
+  if [ "$rc" -ne 0 ] \
+     || [ ! -f "$state/secrets/precreated-ns__guardian-otlp-ca.json" ] \
+     || ! grep -qF -- "--version 0.1.20261217231624" "$state/helm.argv.log"; then
+    fail "namespace-scoped RBAC + OTLP CA Secret + --chart-version failed (rc=$rc): $(tail -n 25 <<<"$out")"
+    return
+  fi
+
+  # 16b. --skip-build refuses OCI chart without local --chart, preserving existing secrets/.
+  local before_vals
+  before_vals="$(sha256sum "$dir/secrets/values.yaml" | awk '{print $1}')"
+  rc=0
+  out="$(STUB_K8S_STATE="$state" PATH="$STUB_K8S_BIN:$NO_TOOLS_BIN" \
+    bash "$dir/setup.sh" --non-interactive --skip-build 2>&1)" || rc=$?
+  if [ "$rc" -eq 0 ] || [ "$(sha256sum "$dir/secrets/values.yaml" | awk '{print $1}')" != "$before_vals" ]; then
+    fail "--skip-build with OCI chart did not fail cleanly preserving secrets/"
+    return
+  fi
+
+  # 16c. Helm v2 refusal leaves existing secrets/ untouched.
+  rc=0
+  out="$(STUB_K8S_STATE="$state" STUB_HELM_VERSION="v2.17.0" PATH="$STUB_K8S_BIN:$NO_TOOLS_BIN" \
+    bash "$dir/setup.sh" --non-interactive --tag 20261217-999999 2>&1)" || rc=$?
+  if [ "$rc" -eq 0 ] || [ "$(sha256sum "$dir/secrets/values.yaml" | awk '{print $1}')" != "$before_vals" ]; then
+    fail "Helm v2 was not refused cleanly before mutating secrets/"
+    return
+  fi
+
+  # 16d. Ambiguous state (both secrets/.env and secrets/values.yaml) fails fast in --non-interactive.
+  : > "$dir/secrets/.env"
+  rc=0
+  out="$(PATH="$NO_TOOLS_BIN" bash "$dir/setup.sh" --no-start --non-interactive 2>&1)" || rc=$?
+  rm -f "$dir/secrets/.env"
+  if [ "$rc" -eq 0 ] || ! grep -qF -- "--target docker or --target k8s" <<<"$out"; then
+    fail "ambiguous .env + values.yaml did not fail fast in --non-interactive: $out"
+    return
+  fi
+
+  # 16e. Brokered deploy without agency_idp_client_secret fails in preflight BEFORE mutating secrets/ or cluster.
+  local bdir="$WORK/k8s-broker-missing" bstate="$WORK/state-broker-missing"
+  mkdir -p "$bdir/secrets" "$bstate"
+  chmod 700 "$bdir/secrets"
+  cp "$ROOT/setup.sh" "$bdir/"
+  cp "$ROOT/ci/tree/guardian.credentials" "$bdir/secrets/guardian_credential"
+  cp "$WORK/k8s-brokered/secrets/values.yaml" "$bdir/secrets/values.yaml"
+  local b_before
+  b_before="$(sha256sum "$bdir/secrets/values.yaml" | awk '{print $1}')"
+  rc=0
+  out="$(STUB_K8S_STATE="$bstate" PATH="$STUB_K8S_BIN:$NO_TOOLS_BIN" \
+    bash "$bdir/setup.sh" --target k8s --non-interactive --tag 20261217-111111 2>&1)" || rc=$?
+  if [ "$rc" -eq 0 ] \
+     || [ "$(sha256sum "$bdir/secrets/values.yaml" | awk '{print $1}')" != "$b_before" ] \
+     || { [ -f "$bstate/helm.argv.log" ] && grep -qF 'upgrade' "$bstate/helm.argv.log"; } \
+     || [ -n "$(ls -A "$bstate/secrets" 2>/dev/null)" ]; then
+    fail "brokered missing agency_idp_client_secret did not fail cleanly in preflight: $out"
+    return
+  fi
+
+  ok "OTLP CA Secret, namespace-scoped RBAC, --chart-version, --skip-build, Helm v2 refusal, ambiguous-state refusal, and brokered preflight verified"
+}
+
 test_help_documents_k8s
 test_flag_guards
 test_k8s_preflight_no_docker
@@ -819,6 +1136,11 @@ test_k8s_deploy_creates_secrets_and_runs_helm_standalone
 test_k8s_upgrade_preserves_cluster_secrets_and_dev_channel
 test_k8s_deploy_brokered_cloudflare_and_ca_secrets
 test_k8s_unreachable_cluster_leaves_secrets_untouched
+test_k8s_preserves_custom_values_yaml
+test_k8s_kubectl_get_secret_error_refuses_rotation
+test_k8s_force_backs_up_cluster_secret
+test_k8s_no_start_zero_cluster_calls_and_values_pwd
+test_k8s_extra_limits_and_edge_cases
 
 [ "$failed" -eq 0 ] || { echo "setup-k8s: FAILED" >&2; exit 1; }
 echo "setup-k8s: all checks passed"

@@ -89,10 +89,14 @@ nodes, and checks hourly for newer releases on that channel unless
 `GUARDIAN_CONFLUX_UPDATES=off`. See
 [deployment.md](docs/deployment.md#conflux-and-the-anchor-pair).
 
-All deployment configuration and generated secrets live under `secrets/`, so
-backing up `secrets/` alongside your PostgreSQL dump covers the full
-deployment. To change a setting later, edit `secrets/.env` and re-run
-`./setup.sh`. See [docs/deployment.md](docs/deployment.md#first-run).
+All local deployment configuration lives under `secrets/` (`secrets/.env` and
+generated secrets for Docker Compose; `secrets/values.yaml` and
+`secrets/k8s.env` alongside cluster Secrets `<fullname>-secrets` for
+Kubernetes), so backing up `secrets/` (and your Kubernetes Secrets when on K8s)
+alongside your PostgreSQL dump covers the full deployment. To change a setting
+later, edit `secrets/.env` (Docker) or `secrets/values.yaml` (Kubernetes) and
+re-run `./setup.sh`. See [docs/deployment.md](docs/deployment.md#first-run) and
+[docs/kubernetes.md](docs/kubernetes.md).
 
 **FIPS Node base (opt-in).** By default, Node services use stock Node so any
 host can build or run the stack quickly. To run Node crypto inside a

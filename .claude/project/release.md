@@ -33,6 +33,7 @@ gh workflow run publish.yml --ref main -f channel=latest
 gh run watch "$(gh run list --workflow publish.yml --limit 1 --json databaseId --jq '.[0].databaseId')"
 ```
 
-Confirm every matrix job succeeded (`api`, `app`, `mcp`, `caddy`, `keycloak`, `postgres`,
-`collector`, `prometheus`, `deploy`), each digest was attested, and the expected tags appear in
-the run summary.
+Confirm every container matrix job (`api`, `app`, `mcp`, `caddy`, `keycloak`, `postgres`,
+`collector`, `prometheus`, `deploy`), the `tag` job, and the `chart` job succeeded, each digest
+(including `ghcr.io/veil-net/guardian/charts/guardian`) was attested, and the expected tags and
+chart version appear in the run summary.

@@ -50,7 +50,7 @@ helm upgrade --install guardian oci://ghcr.io/veil-net/guardian/charts/guardian 
   --set secrets.guardianCredentialExistingSecret=guardian-credential
 ```
 
-For the `dev-latest` channel chart, pass `--version 0.0.0-dev`. For a namespace-scoped `Issuer` instead of a `ClusterIssuer`, set `--set tls.issuerRef.kind=Issuer`.
+For the `dev-latest` channel chart and images, pass `--version 0.0.0-dev --set image.tag=dev-latest`. For a namespace-scoped `Issuer` instead of a `ClusterIssuer`, set `--set tls.issuerRef.kind=Issuer`.
 
 ## TLS and cert-manager
 
