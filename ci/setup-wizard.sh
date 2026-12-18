@@ -160,7 +160,7 @@ run_first_install() {
   cp "$ROOT/setup.sh" "$dir/"
   local out=""
   if ! run_setup_expect_99 out "$dir" \
-    --no-start --interactive \
+    --target docker --no-start --interactive \
     --credential "$ROOT/ci/tree/guardian.credentials" \
     "$@" <<ANSWERS; then
 $host
@@ -193,6 +193,7 @@ test_standalone_first_install() {
     --no-start --interactive \
     --credential "$ROOT/ci/tree/guardian.credentials" \
     <<'ANSWERS'; then
+1
 guardian.example.gov
 4
 
@@ -270,6 +271,8 @@ test_reprompt_on_invalid() {
   if ! run_setup_expect_99 out "$dir" \
     --no-start --interactive \
     <<ANSWERS; then
+not-a-target
+1
 $WORK
 $WORK/bad.cred
 $ROOT/ci/tree/guardian.credentials
@@ -311,7 +314,7 @@ test_brokered_and_env_quoting() {
   cp "$ROOT/setup.sh" "$dir/"
 
   if ! run_setup_expect_99 out "$dir" \
-    --no-start --interactive \
+    --target docker --no-start --interactive \
     --credential "$ROOT/ci/tree/guardian.credentials" \
     <<'ANSWERS'; then
 broker.example.gov
@@ -370,7 +373,7 @@ test_cloudflare_recovery_and_stack_ca() {
   cp "$ROOT/setup.sh" "$dir/"
 
   if ! run_setup_expect_99 out "$dir" \
-    --no-start --interactive \
+    --target docker --no-start --interactive \
     --credential "$ROOT/ci/tree/guardian.credentials" \
     <<ANSWERS; then
 10.0.0.5
@@ -431,7 +434,7 @@ test_acme_and_advanced_lifetimes() {
   cp "$ROOT/setup.sh" "$dir/"
 
   if ! run_setup_expect_99 out "$dir" \
-    --no-start --interactive \
+    --target docker --no-start --interactive \
     --credential "$ROOT/ci/tree/guardian.credentials" \
     <<'ANSWERS'; then
 192.0.2.7
@@ -540,7 +543,7 @@ test_repo_leaves_env_example_clean() {
   local before after
   before="$(sha256sum "$dir/.env.example" | awk '{print $1}')"
   if ! run_setup_expect_99 out "$dir" \
-    --no-start --interactive \
+    --target docker --no-start --interactive \
     --credential "$ROOT/ci/tree/guardian.credentials" \
     <<'ANSWERS'; then
 repo.example.gov
@@ -807,7 +810,7 @@ test_update_own_tls_mismatch_prompts() {
 
   # First install with valid own TLS (installs secrets/tls/edge/server.{crt,key})
   if ! run_setup_expect_99 out "$dir" \
-    --no-start --interactive \
+    --target docker --no-start --interactive \
     --credential "$ROOT/ci/tree/guardian.credentials" \
     <<ANSWERS; then
 wizard.example.gov
@@ -928,7 +931,7 @@ test_cloudflare_steps_name_private_ca() {
   mkdir -p "$dir"
   cp "$ROOT/setup.sh" "$dir/"
   if ! run_setup_expect_99 out "$dir" \
-    --no-start --interactive \
+    --target docker --no-start --interactive \
     --credential "$ROOT/ci/tree/guardian.credentials" \
     <<ANSWERS; then
 wizard.example.gov
@@ -980,7 +983,7 @@ test_acme_says_host_ip_dropped() {
   mkdir -p "$dir"
   cp "$ROOT/setup.sh" "$dir/"
   if ! run_setup_expect_99 out "$dir" \
-    --no-start --interactive \
+    --target docker --no-start --interactive \
     --credential "$ROOT/ci/tree/guardian.credentials" \
     <<'ANSWERS'; then
 hostip.example.gov
@@ -1026,7 +1029,7 @@ test_update_cloudflare_steps_after_tls_repair() {
   mkdir -p "$dir"
   cp "$ROOT/setup.sh" "$dir/"
   if ! run_setup_expect_99 out "$dir" \
-    --no-start --interactive \
+    --target docker --no-start --interactive \
     --credential "$ROOT/ci/tree/guardian.credentials" \
     <<ANSWERS; then
 wizard.example.gov

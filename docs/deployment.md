@@ -1,6 +1,6 @@
 # Deployment
 
-> Deploying on Kubernetes? See [docs/kubernetes.md](kubernetes.md) and the [`charts/guardian/`](../charts/guardian/) Helm chart (uses an existing cert-manager installation).
+> Deploying on Kubernetes? Run `./setup.sh` and choose Kubernetes (or pass `--target k8s`) — no repo clone or local Docker daemon required. See [docs/kubernetes.md](kubernetes.md) and the [`charts/guardian/`](../charts/guardian/) Helm chart (uses an existing cert-manager installation).
 
 ## Scope boundary
 

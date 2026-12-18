@@ -9,7 +9,10 @@ Published packages (all `linux/amd64`):
 
 - Eight stack images: `api`, `app`, `mcp`, `caddy`, `keycloak`, `postgres`, `collector`, `prometheus`
 - One minimal scratch bundle image: `deploy` (`deploy/Dockerfile`, carrying `docker-compose.yml`,
-  `.env.example`, `profiles/*.env`, and `keycloak/realms/*.json` for standalone `setup.sh` installs)
+  `.env.example`, `profiles/*.env`, and `keycloak/realms/*.json` for standalone Docker `setup.sh` installs)
+- One attested OCI Helm chart: `oci://ghcr.io/veil-net/guardian/charts/guardian` (published in the `chart`
+  job after `tag` succeeds; version `<major>.<minor>.<YYYYMMDDHHMMSS>` on `latest` and `0.0.0-dev` on
+  `dev-latest`, for standalone Kubernetes `setup.sh --target k8s` installs)
 - `node-fips` is opt-in and built locally via `build-node-fips.sh` (not published here).
 
 | Channel / Ask | Dispatch command | Tags published | `api` embeds conflux's |
@@ -30,6 +33,7 @@ gh workflow run publish.yml --ref main -f channel=latest
 gh run watch "$(gh run list --workflow publish.yml --limit 1 --json databaseId --jq '.[0].databaseId')"
 ```
 
-Confirm every matrix job succeeded (`api`, `app`, `mcp`, `caddy`, `keycloak`, `postgres`,
-`collector`, `prometheus`, `deploy`), each digest was attested, and the expected tags appear in
-the run summary.
+Confirm every container matrix job (`api`, `app`, `mcp`, `caddy`, `keycloak`, `postgres`,
+`collector`, `prometheus`, `deploy`), the `tag` job, and the `chart` job succeeded, each digest
+(including `ghcr.io/veil-net/guardian/charts/guardian`) was attested, and the expected tags and
+chart version appear in the run summary.

@@ -1,19 +1,21 @@
 name: Publish container images
 
 # Publishes Guardian's eight stack images (api, app, mcp, caddy, keycloak,
-# postgres, collector, prometheus) plus the minimal `deploy` bundle image
-# (compose file, .env.example, profiles, Keycloak realm templates for standalone
-# setup.sh installs) to GitHub Container Registry:
+# postgres, collector, prometheus), the minimal `deploy` bundle image (compose
+# file, .env.example, profiles, Keycloak realm templates for standalone
+# Docker setup.sh installs), and the OCI Helm chart for standalone Kubernetes
+# setup.sh installs to GitHub Container Registry:
 #
 #   ghcr.io/veil-net/guardian/<service>:<tag>
+#   oci://ghcr.io/veil-net/guardian/charts/guardian
 #
 # Manual dispatch only (CLAUDE.md: nothing publishes automatically on a merge):
 #   gh workflow run publish.yml --ref main
 #   gh workflow run publish.yml --ref main -f channel=dev-latest
 #
 # Tagging matches anchor (no manual version numbers):
-#   - channel=latest     -> `latest` + commit UTC stamp `YYYYMMDD-HHMMSS` (stays)
-#   - channel=dev-latest -> `dev-latest` (replaced by the next dev build)
+#   - channel=latest     -> images: `latest` + `YYYYMMDD-HHMMSS`; chart: `<major>.<minor>.<YYYYMMDDHHMMSS>`
+#   - channel=dev-latest -> images: `dev-latest`; chart: `0.0.0-dev`
 #
 # Runs on GitHub-hosted ubuntu-latest so no registry write credential ever sits
 # on a long-lived self-hosted runner. Each image is pushed by digest, checked,
@@ -316,3 +318,94 @@ jobs:
       - name: Sign out of GitHub Container Registry
         if: always()
         run: docker logout ghcr.io
+
+  # Published ONLY after all nine container images are verified, attested, and
+  # atomically tagged so the OCI Helm chart never points at missing image tags.
+  chart:
+    name: Publish OCI Helm chart · ${{ inputs.channel }}
+    needs: [prepare, tag]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
+    env:
+      HELM_IMAGE: alpine/helm:3.17.3@sha256:d899e6316789fec04ee95300a18e454b7942539cbb3d89bde3e0655d6ca2e895
+      VERSION: ${{ needs.prepare.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Package and lint Helm chart
+        id: pkg
+        run: |
+          set -euo pipefail
+          base_mm="$(sed -n 's/^version:[[:space:]]*\([0-9][0-9]*\.[0-9][0-9]*\)\..*/\1/p' charts/guardian/Chart.yaml | head -n 1)"
+          [ -n "$base_mm" ] || { echo "::error::could not parse major.minor from charts/guardian/Chart.yaml" >&2; exit 1; }
+          if [ "$CHANNEL" = "latest" ]; then
+            chart_version="${base_mm}.${VERSION//-/}"
+          else
+            chart_version="0.0.0-dev"
+          fi
+          mkdir -p "$RUNNER_TEMP/chart-out" "$RUNNER_TEMP/helm-cfg"
+          chmod 700 "$RUNNER_TEMP/helm-cfg"
+          docker run --rm --entrypoint sh \
+            -v "$PWD/charts/guardian:/chart:ro" \
+            -v "$RUNNER_TEMP/chart-out:/out" \
+            "$HELM_IMAGE" -c \
+            'helm package /chart --version "$1" --app-version "$2" -d /out && helm lint --strict "/out/guardian-$1.tgz" --set hostname=guardian.example.gov --set tls.issuerRef.name=letsencrypt-prod --set secrets.guardianCredentialExistingSecret=guardian-credential' \
+            -- "$chart_version" "$VERSION"
+          echo "version=${chart_version}" >> "$GITHUB_OUTPUT"
+          echo "packaged guardian-${chart_version}.tgz (appVersion=${VERSION})"
+
+      - name: Push OCI Helm chart to GHCR and verify digest
+        id: push
+        env:
+          CHART_VERSION: ${{ steps.pkg.outputs.version }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          printf '%s' "$GH_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          printf '%s' "$GH_TOKEN" | docker run --rm -i \
+            -v "$RUNNER_TEMP/helm-cfg:/helm-cfg" \
+            -e HELM_REGISTRY_CONFIG=/helm-cfg/config.json \
+            "$HELM_IMAGE" registry login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          push_out="$(docker run --rm \
+            -v "$RUNNER_TEMP/helm-cfg:/helm-cfg" \
+            -v "$RUNNER_TEMP/chart-out:/out:ro" \
+            -e HELM_REGISTRY_CONFIG=/helm-cfg/config.json \
+            "$HELM_IMAGE" push "/out/guardian-${CHART_VERSION}.tgz" oci://ghcr.io/veil-net/guardian/charts 2>&1)"
+          printf '%s\n' "$push_out"
+          digest="$(printf '%s\n' "$push_out" | sed -n 's/^Digest:[[:space:]]*\(sha256:[0-9a-f]\{64\}\)$/\1/p' | head -n 1)"
+          case "$digest" in
+            sha256:*) ;;
+            *) echo "::error::helm push produced no digest for guardian:${CHART_VERSION}" >&2; exit 1 ;;
+          esac
+          remote_digest="$(docker buildx imagetools inspect --format '{{.Manifest.Digest}}' "ghcr.io/veil-net/guardian/charts/guardian:${CHART_VERSION}")"
+          if [ "$remote_digest" != "$digest" ]; then
+            echo "::error::remote OCI chart digest (${remote_digest}) differs from pushed digest (${digest})" >&2
+            exit 1
+          fi
+          echo "digest=${digest}" >> "$GITHUB_OUTPUT"
+          {
+            echo "### Published Guardian Helm chart (\`${CHANNEL}\`)"
+            echo
+            echo "| Chart | Version | Digest |"
+            echo "|---|---|---|"
+            printf '| `oci://ghcr.io/veil-net/guardian/charts/guardian` | `%s` | `%s` |\n' "$CHART_VERSION" "$digest"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ghcr.io/veil-net/guardian/charts/guardian
+          subject-digest: ${{ steps.push.outputs.digest }}
+          push-to-registry: true
+
+      - name: Sign out of GitHub Container Registry
+        if: always()
+        run: |
+          docker logout ghcr.io || true
+          rm -rf "$RUNNER_TEMP/helm-cfg"

@@ -57,20 +57,29 @@ chmod +x setup.sh
 ./setup.sh --credential /path/to/guardian.credentials
 ```
 
-On first install, `setup.sh` extracts `docker-compose.yml` and the deployment
-templates from the published `ghcr.io/veil-net/guardian/deploy` bundle image,
-creates `./secrets/` (`0700`), validates and installs your credential, walks you
-through the required settings interactively (address, ingress, TLS, jurisdiction
-profile, identity mode, and optional first admin), pulls the published GHCR
-images, and starts the stack.
+On first install, `setup.sh` asks whether to deploy with **Docker Compose** or
+**Kubernetes** (or pass `--target docker|k8s`), with no repository clone needed
+for either target:
 
-On subsequent runs (when `secrets/.env` already exists), `setup.sh` runs in
-update mode: existing secrets and valid settings are preserved without
-`--force`, only missing or invalid settings/files are prompted, updated images
-are pulled, and Keycloak is reconciled. For unattended or CI installs, pass
-`--non-interactive` (or run with non-TTY stdin/stdout) after populating
-`.env.example` and `secrets/guardian_credential`. To build images locally from a
-repository checkout instead of pulling from GHCR, pass `--build`.
+- **Docker Compose:** extracts `docker-compose.yml` and the deployment templates
+  from the published `ghcr.io/veil-net/guardian/deploy` bundle image, creates
+  `./secrets/` (`0700`), validates and installs your credential, walks you
+  through the required settings interactively, pulls the published GHCR images,
+  and starts the stack.
+- **Kubernetes (Helm + existing cert-manager):** requires only `kubectl` and
+  `helm` (no local Docker daemon), auto-discovers files placed in `./secrets/`,
+  writes a zero-secret `./secrets/values.yaml` (`0600`), creates/reconciles all
+  Secrets directly via `kubectl` (preserving existing keys on upgrades), and
+  deploys `oci://ghcr.io/veil-net/guardian/charts/guardian` via `helm upgrade
+  --install`. See [docs/kubernetes.md](docs/kubernetes.md).
+
+On subsequent runs (when `secrets/.env` or `secrets/values.yaml` already
+exists), `setup.sh` auto-detects the deployment target and runs in update mode:
+existing secrets and valid settings are preserved without `--force`, only
+missing or invalid settings/files are prompted, and the stack is upgraded. For
+unattended or CI installs, pass `--non-interactive` (or run with non-TTY
+stdin/stdout). To build images locally from a repository checkout instead of
+pulling from GHCR (Docker Compose only), pass `--build`.
 
 `conflux` (along with its embedded `anchord` daemon) is bundled inside the
 published API image (via `conflux`'s `latest` production release, or `dev-latest`
@@ -80,10 +89,14 @@ nodes, and checks hourly for newer releases on that channel unless
 `GUARDIAN_CONFLUX_UPDATES=off`. See
 [deployment.md](docs/deployment.md#conflux-and-the-anchor-pair).
 
-All deployment configuration and generated secrets live under `secrets/`, so
-backing up `secrets/` alongside your PostgreSQL dump covers the full
-deployment. To change a setting later, edit `secrets/.env` and re-run
-`./setup.sh`. See [docs/deployment.md](docs/deployment.md#first-run).
+All local deployment configuration lives under `secrets/` (`secrets/.env` and
+generated secrets for Docker Compose; `secrets/values.yaml` and
+`secrets/k8s.env` alongside cluster Secrets `<fullname>-secrets` for
+Kubernetes), so backing up `secrets/` (and your Kubernetes Secrets when on K8s)
+alongside your PostgreSQL dump covers the full deployment. To change a setting
+later, edit `secrets/.env` (Docker) or `secrets/values.yaml` (Kubernetes) and
+re-run `./setup.sh`. See [docs/deployment.md](docs/deployment.md#first-run) and
+[docs/kubernetes.md](docs/kubernetes.md).
 
 **FIPS Node base (opt-in).** By default, Node services use stock Node so any
 host can build or run the stack quickly. To run Node crypto inside a
