@@ -469,6 +469,9 @@ case "${args[0]:-}" in
   get)
     case "${args[1]:-}" in
       namespace|ns)
+        if [ "${STUB_KUBECTL_NS_WARN:-0}" -eq 1 ]; then
+          echo "WARNING: Kubernetes configuration file is group-readable. This is insecure." >&2
+        fi
         if [ "${STUB_KUBECTL_NS_FORBIDDEN:-0}" -eq 1 ]; then
           echo "Error from server (Forbidden): namespaces \"${args[2]:-}\" is forbidden" >&2
           exit 1
@@ -847,38 +850,36 @@ ANSWERS
 # ---------------------------------------------------------------------------
 test_k8s_preserves_custom_values_yaml() {
   local dir="$WORK/k8s-lb" out="" rc=0
-  cat >> "$dir/secrets/values.yaml" <<'CUSTOM'
-
+  # Nest custom fields inside existing edge:/api: blocks (no duplicate top-level
+  # keys), add custom top-level loginBanner (with block-scalar inline comment) +
+  # nodeSelector, and convert pullSecrets to a same-indent YAML sequence.
+  python3 - "$dir/secrets/values.yaml" <<'PYCUSTOM'
+import sys
+p = sys.argv[1]
+txt = open(p, encoding="utf-8").read()
+txt = txt.replace("  pullSecrets: []", "  pullSecrets:\n  - name: same-indent-cred")
+txt = txt.replace(
+    'edge:\n  service:\n    type: "LoadBalancer"',
+    'edge:\n  service:\n    type: "LoadBalancer"\n    annotations:\n      service.beta.kubernetes.io/aws-load-balancer-scheme: internal',
+)
+txt = txt.replace(
+    'api:\n  confluxPersistence:',
+    'api:\n  resources:\n    requests:\n      cpu: 500m\n      memory: 1Gi\n  confluxPersistence:',
+)
+txt += """
 # Operator customizations that MUST survive update runs
 loginBanner:
   enabled: "true"
   title: "Custom Notice"
-  text: |
+  text: | # inline comment on block scalar header
     Line one of notice.
     Line two of notice.
 
 nodeSelector:
   kubernetes.io/os: linux
-
-edge:
-  service:
-    annotations:
-      service.beta.kubernetes.io/aws-load-balancer-scheme: internal
-
-api:
-  resources:
-    requests:
-      cpu: 500m
-      memory: 1Gi
-CUSTOM
-
-  # Inject a same-indent YAML sequence for image.pullSecrets to exercise parser.
-  python3 - "$dir/secrets/values.yaml" <<'PYSAME'
-import sys
-p = sys.argv[1]
-txt = open(p, encoding="utf-8").read().replace("  pullSecrets: []", "  pullSecrets:\n  - name: same-indent-cred")
+"""
 open(p, "w", encoding="utf-8").write(txt)
-PYSAME
+PYCUSTOM
 
   out="$(PATH="$NO_TOOLS_BIN" bash "$dir/setup.sh" --no-start --non-interactive --channel latest 2>&1)" || rc=$?
   if [ "$rc" -ne 0 ]; then
@@ -889,6 +890,8 @@ PYSAME
      || ! grep -qF 'K8S_CHART_VERSION=""' "$dir/secrets/k8s.env" \
      || ! grep -qF 'Line two of notice.' "$dir/secrets/values.yaml" \
      || ! grep -qF 'aws-load-balancer-scheme: internal' "$dir/secrets/values.yaml" \
+     || ! grep -qF 'type: "LoadBalancer"' "$dir/secrets/values.yaml" \
+     || ! grep -qF 'cpu: 500m' "$dir/secrets/values.yaml" \
      || ! grep -qF 'kubernetes.io/os: linux' "$dir/secrets/values.yaml" \
      || ! grep -qF 'same-indent-cred' "$dir/secrets/values.yaml" \
      || ! grep -qF '# Operator customizations that MUST survive update runs' "$dir/secrets/values.yaml"; then
@@ -899,7 +902,48 @@ PYSAME
     fail "surgically updated custom values.yaml failed helm lint/template"
     return
   fi
-  ok "surgical update preserves custom YAML sections, multiline block scalars, same-indent lists, and comments while resetting --channel latest"
+
+  # Also verify k8s_patch_values_yaml with 4-space indentation, inline comments
+  # on parent headers, partial parent (`tls:` without `issuerRef:`), and `{}` parent.
+  local pdir="$WORK/k8s-patch-edge"
+  mkdir -p "$pdir/secrets"
+  chmod 700 "$pdir/secrets"
+  cp "$ROOT/setup.sh" "$pdir/"
+  cp "$ROOT/ci/tree/guardian.credentials" "$pdir/secrets/guardian_credential"
+  cat > "$pdir/secrets/values.yaml" <<'EDGEYAML'
+hostname: "patch.example.gov"
+image: # container images
+    namespace: "registry.internal/sec"
+tls: # partial parent missing issuerRef
+  embedEdgeCaForOtlp: true
+secrets: {}
+profile: "us-dod"
+mode: "standalone"
+EDGEYAML
+  rc=0
+  out="$(PATH="$NO_TOOLS_BIN" bash "$pdir/setup.sh" --target k8s --no-start --interactive --channel dev-latest <<'ANSWERS' 2>&1
+corp-ca
+ANSWERS
+  )" || rc=$?
+  if [ "$rc" -ne 0 ]; then
+    fail "patch edge-case (partial parent / {} / 4-space / comments) failed (rc=$rc): $(tail -n 25 <<<"$out")"
+    return
+  fi
+  if [ "$(grep -c '^tls:' "$pdir/secrets/values.yaml")" -ne 1 ] \
+     || [ "$(grep -c '^image:' "$pdir/secrets/values.yaml")" -ne 1 ] \
+     || [ "$(grep -c '^secrets:' "$pdir/secrets/values.yaml")" -ne 1 ] \
+     || ! grep -qF '    tag: "dev-latest"' "$pdir/secrets/values.yaml" \
+     || ! grep -qF 'name: "corp-ca"' "$pdir/secrets/values.yaml" \
+     || ! grep -qF 'embedEdgeCaForOtlp: true' "$pdir/secrets/values.yaml" \
+     || ! grep -qF 'guardianCredentialExistingSecret: "guardian-credential"' "$pdir/secrets/values.yaml"; then
+    fail "patch emitted duplicate top-level keys or bad indent: $(cat "$pdir/secrets/values.yaml")"
+    return
+  fi
+  if ! helm_check_values "patchedge" "guardian" "guardian" "$pdir/secrets/values.yaml" >/dev/null; then
+    fail "patched edge-case values.yaml failed helm lint/template"
+    return
+  fi
+  ok "surgical update preserves custom YAML sections, partial/commented/{}/4-space parents, multiline block scalars, and same-indent lists"
 }
 
 # ---------------------------------------------------------------------------
@@ -1102,13 +1146,16 @@ ANSWERS
     return
   fi
 
-  # 16e. Brokered deploy without agency_idp_client_secret fails in preflight BEFORE mutating secrets/ or cluster.
+  # 16e. Brokered deploy without agency_idp_client_secret (or with newline-only
+  #      file) fails in preflight BEFORE mutating secrets/ or cluster.
   local bdir="$WORK/k8s-broker-missing" bstate="$WORK/state-broker-missing"
   mkdir -p "$bdir/secrets" "$bstate"
   chmod 700 "$bdir/secrets"
   cp "$ROOT/setup.sh" "$bdir/"
   cp "$ROOT/ci/tree/guardian.credentials" "$bdir/secrets/guardian_credential"
   cp "$WORK/k8s-brokered/secrets/values.yaml" "$bdir/secrets/values.yaml"
+  printf '\n' > "$bdir/secrets/agency_idp_client_secret"
+  chmod 600 "$bdir/secrets/agency_idp_client_secret"
   local b_before
   b_before="$(sha256sum "$bdir/secrets/values.yaml" | awk '{print $1}')"
   rc=0
@@ -1118,11 +1165,27 @@ ANSWERS
      || [ "$(sha256sum "$bdir/secrets/values.yaml" | awk '{print $1}')" != "$b_before" ] \
      || { [ -f "$bstate/helm.argv.log" ] && grep -qF 'upgrade' "$bstate/helm.argv.log"; } \
      || [ -n "$(ls -A "$bstate/secrets" 2>/dev/null)" ]; then
-    fail "brokered missing agency_idp_client_secret did not fail cleanly in preflight: $out"
+    fail "brokered newline-only agency_idp_client_secret did not fail cleanly in preflight: $out"
     return
   fi
 
-  ok "OTLP CA Secret, namespace-scoped RBAC, --chart-version, --skip-build, Helm v2 refusal, ambiguous-state refusal, and brokered preflight verified"
+  # 16f. kubectl stderr warning on `get namespace --ignore-not-found` must NOT
+  #      trick setup.sh into skipping `create namespace` on a fresh install.
+  local wdir="$WORK/k8s-ns-warn" wstate="$WORK/state-ns-warn"
+  mkdir -p "$wdir/secrets" "$wstate"
+  chmod 700 "$wdir/secrets"
+  cp "$ROOT/setup.sh" "$wdir/"
+  cp "$ROOT/ci/tree/guardian.credentials" "$wdir/secrets/guardian_credential"
+  cp "$WORK/k8s-deploy-1/secrets/values.yaml" "$wdir/secrets/values.yaml"
+  rc=0
+  out="$(STUB_K8S_STATE="$wstate" STUB_KUBECTL_NS_WARN=1 PATH="$STUB_K8S_BIN:$NO_TOOLS_BIN" \
+    bash "$wdir/setup.sh" --target k8s --non-interactive --k8s-namespace fresh-warn-ns 2>&1)" || rc=$?
+  if [ "$rc" -ne 0 ] || [ ! -f "$wstate/namespaces/fresh-warn-ns" ]; then
+    fail "kubectl stderr warning on get namespace prevented create namespace (rc=$rc): $(tail -n 20 <<<"$out")"
+    return
+  fi
+
+  ok "OTLP CA Secret, namespace-scoped RBAC, stderr warning safety, --chart-version, --skip-build, Helm v2, ambiguous-state, and brokered preflight verified"
 }
 
 test_help_documents_k8s

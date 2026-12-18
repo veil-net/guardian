@@ -795,6 +795,11 @@ quote_env_val() {
   printf '"%s"' "$v"
 }
 
+has_nonempty_secret_file() {
+  local f="$1"
+  [ -f "$f" ] && [ -r "$f" ] && [ -n "$(tr -d '\r\n' < "$f")" ]
+}
+
 k8s_cloudflare_steps() {
   local host="$1" origin_ca_secret="$2" pool
   if [ -n "$origin_ca_secret" ]; then
@@ -1095,12 +1100,42 @@ for line in open(patch_path, encoding="utf-8").read().splitlines():
         k, v = line.split("=", 1)
         updates[k] = v
 
+def strip_inline_comment(s):
+    in_sq = in_dq = esc = False
+    for idx, ch in enumerate(s):
+        if esc:
+            esc = False
+            continue
+        if in_dq and ch == "\\":
+            esc = True
+            continue
+        if ch == '"' and not in_sq:
+            in_dq = not in_dq
+        elif ch == "'" and not in_dq:
+            in_sq = not in_sq
+        elif ch == "#" and not in_sq and not in_dq and (idx == 0 or s[idx - 1] in (" ", "\t")):
+            return s[:idx]
+    return s
+
 def fmt_val(k, v):
     if k in bool_keys:
         return "true" if str(v).lower() in ("true", "on", "yes", "1") else "false"
     if k in int_keys and re.fullmatch(r"[0-9]+", str(v)):
         return str(int(v))
     return json.dumps(str(v), ensure_ascii=False)
+
+def parse_key_line(line):
+    stripped = line.lstrip(" ")
+    indent = len(line) - len(stripped)
+    if not stripped or stripped.startswith("#") or stripped.startswith("- ") or stripped == "-":
+        return None
+    m = re.match(r'^("[^"]+"|\'[^\']+\'|[^:#\s][^:#]*?):(.*)$', stripped)
+    if not m:
+        return None
+    raw_k = m.group(1).strip()
+    rest = m.group(2)
+    key = raw_k[1:-1] if (raw_k.startswith('"') and raw_k.endswith('"')) or (raw_k.startswith("'") and raw_k.endswith("'")) else raw_k
+    return indent, raw_k, key, rest
 
 raw_lines = open(src, encoding="utf-8").read().splitlines()
 out = []
@@ -1117,26 +1152,19 @@ for line in raw_lines:
             continue
         block_scalar_parent_indent = None
 
-    if not stripped or stripped.startswith("#") or stripped.startswith("- ") or stripped == "-":
+    parsed = parse_key_line(line)
+    if not parsed:
         out.append(line)
         continue
 
-    m = re.match(r'^("[^"]+"|\'[^\']+\'|[^:#\s][^:#]*?):(.*)$', stripped)
-    if not m:
-        out.append(line)
-        continue
-
-    raw_k = m.group(1).strip()
-    rest = m.group(2)
-    key = raw_k[1:-1] if (raw_k.startswith('"') and raw_k.endswith('"')) or (raw_k.startswith("'") and raw_k.endswith("'")) else raw_k
-
+    indent, raw_k, key, rest = parsed
     while stack and stack[-1][0] >= indent:
         stack.pop()
     stack.append((indent, key))
     dot_path = ".".join(k for _, k in stack)
 
-    rest_strip = rest.strip()
-    if re.fullmatch(r"[|>][+-]?[0-9]*", rest_strip):
+    rest_no_comment = strip_inline_comment(rest).strip()
+    if re.fullmatch(r"[|>][+-]?[0-9]*", rest_no_comment):
         block_scalar_parent_indent = indent
         out.append(line)
         continue
@@ -1148,50 +1176,79 @@ for line in raw_lines:
         out.append(line)
 
 missing = [k for k in updates if k not in replaced]
-if missing:
-    # Insert missing keys under existing parent mapping if present, else append.
-    for dot_path in missing:
-        parts = dot_path.split(".")
-        val_str = fmt_val(dot_path, updates[dot_path])
-        if len(parts) == 1:
-            out.append(f"{parts[0]}: {val_str}")
+for dot_path in missing:
+    parts = dot_path.split(".")
+    val_str = fmt_val(dot_path, updates[dot_path])
+    if len(parts) == 1:
+        out.append(f"{parts[0]}: {val_str}")
+        continue
+
+    # Find the deepest existing ancestor prefix of parent_parts so we never
+    # emit duplicate top-level or intermediate YAML mapping blocks.
+    parent_parts = parts[:-1]
+    leaf = parts[-1]
+    best_depth = 0
+    best_idx = None
+    best_indent = 0
+    best_is_empty_flow = False
+    p_stack = []
+    in_block = None
+
+    for idx, line in enumerate(out):
+        st = line.lstrip(" ")
+        ind = len(line) - len(st)
+        if in_block is not None:
+            if st == "" or ind > in_block:
+                continue
+            in_block = None
+        parsed = parse_key_line(line)
+        if not parsed:
             continue
-        # Try to find exact parent path line in out
-        parent_parts = parts[:-1]
-        leaf = parts[-1]
-        p_stack = []
-        insert_at = None
-        parent_indent = 0
-        in_block = None
-        for idx, line in enumerate(out):
-            st = line.lstrip(" ")
-            ind = len(line) - len(st)
-            if in_block is not None:
-                if st == "" or ind > in_block:
-                    continue
-                in_block = None
-            if not st or st.startswith("#") or st.startswith("- ") or st == "-":
+        ind, _rk, k_clean, rest = parsed
+        while p_stack and p_stack[-1][0] >= ind:
+            p_stack.pop()
+        p_stack.append((ind, k_clean))
+        rest_clean = strip_inline_comment(rest).strip()
+        if re.fullmatch(r"[|>][+-]?[0-9]*", rest_clean):
+            in_block = ind
+            continue
+        cur_path = [k for _, k in p_stack]
+        if len(cur_path) <= len(parent_parts) and cur_path == parent_parts[:len(cur_path)]:
+            if rest_clean in ("", "{}") and len(cur_path) >= best_depth:
+                best_depth = len(cur_path)
+                best_idx = idx
+                best_indent = ind
+                best_is_empty_flow = (rest_clean == "{}")
+
+    if best_idx is not None:
+        # Expand `parent: {}` to `parent:` before inserting children beneath it.
+        if best_is_empty_flow:
+            _i, rk, _k, _r = parse_key_line(out[best_idx])
+            out[best_idx] = f'{" " * best_indent}{rk}:'
+        # Infer child indentation step from the first existing child line under
+        # best_idx (defaulting to 2 spaces when none exists).
+        step = 2
+        for probe in range(best_idx + 1, len(out)):
+            pst = out[probe].lstrip(" ")
+            if not pst or pst.startswith("#"):
                 continue
-            mm = re.match(r'^("[^"]+"|\'[^\']+\'|[^:#\s][^:#]*?):(.*)$', st)
-            if not mm:
-                continue
-            rk = mm.group(1).strip()
-            k_clean = rk[1:-1] if (rk.startswith('"') and rk.endswith('"')) or (rk.startswith("'") and rk.endswith("'")) else rk
-            while p_stack and p_stack[-1][0] >= ind:
-                p_stack.pop()
-            p_stack.append((ind, k_clean))
-            if re.fullmatch(r"[|>][+-]?[0-9]*", mm.group(2).strip()):
-                in_block = ind
-            if [k for _, k in p_stack] == parent_parts and mm.group(2).strip() == "":
-                insert_at = idx + 1
-                parent_indent = ind
-        if insert_at is not None:
-            out.insert(insert_at, f'{" " * (parent_indent + 2)}{leaf}: {val_str}')
-        else:
-            out.append("")
-            for depth, seg in enumerate(parent_parts):
-                out.append(f'{"  " * depth}{seg}:')
-            out.append(f'{"  " * len(parent_parts)}{leaf}: {val_str}')
+            pind = len(out[probe]) - len(pst)
+            if pind <= best_indent:
+                break
+            step = pind - best_indent
+            break
+        insert_lines = []
+        cur_ind = best_indent + step
+        for seg in parent_parts[best_depth:]:
+            insert_lines.append(f'{" " * cur_ind}{seg}:')
+            cur_ind += step
+        insert_lines.append(f'{" " * cur_ind}{leaf}: {val_str}')
+        out[best_idx + 1:best_idx + 1] = insert_lines
+    else:
+        out.append("")
+        for depth, seg in enumerate(parent_parts):
+            out.append(f'{"  " * depth}{seg}:')
+        out.append(f'{"  " * len(parent_parts)}{leaf}: {val_str}')
 
 with open(dst, "w", encoding="utf-8") as fh:
     fh.write("\n".join(out) + "\n")
@@ -1778,7 +1835,7 @@ run_k8s_setup() {
               warn "${b_k} is required in brokered mode"
             done
           done
-          if [ -f "${SECRETS}/agency_idp_client_secret" ] && [ -s "${SECRETS}/agency_idp_client_secret" ]; then
+          if has_nonempty_secret_file "${SECRETS}/agency_idp_client_secret"; then
             info "using Agency IdP client secret from secrets/agency_idp_client_secret"
           else
             while true; do
@@ -2167,7 +2224,7 @@ run_k8s_setup() {
 
     # Preflight brokered IdP client secret availability before any mutation.
     if [ "${KV[mode]}" = "brokered" ] && [ -z "$pending_idp_secret" ] \
-       && { [ ! -f "${SECRETS}/agency_idp_client_secret" ] || [ ! -s "${SECRETS}/agency_idp_client_secret" ]; }; then
+       && ! has_nonempty_secret_file "${SECRETS}/agency_idp_client_secret"; then
       if [ "$FORCE" -eq 1 ] || ! python3 - "$existing_sec_tmp" <<'PYHASIDP'
 import json, os, sys
 p = sys.argv[1]
@@ -2197,7 +2254,7 @@ PYHASIDP
         || die "cloudflared.originCaSecretName=${KV[cloudflared.originCaSecretName]} is configured, but neither CA file (${k8s_origin_ca_file:-<unset>}) nor cluster Secret exists"
     fi
   elif [ "${KV[mode]}" = "brokered" ] && [ "$is_update" -eq 0 ] && [ -z "$pending_idp_secret" ] \
-       && { [ ! -f "${SECRETS}/agency_idp_client_secret" ] || [ ! -s "${SECRETS}/agency_idp_client_secret" ]; }; then
+       && ! has_nonempty_secret_file "${SECRETS}/agency_idp_client_secret"; then
     die "brokered mode requires secrets/agency_idp_client_secret"
   fi
 
@@ -2330,7 +2387,7 @@ PYHASIDP
 
   local ns_out="" ns_rc=0
   ns_out="$(kubectl "${kubectl_args[@]}" get namespace "$k8s_ns" --ignore-not-found -o name 2>&1)" || ns_rc=$?
-  if [ "$ns_rc" -eq 0 ] && [ -n "$ns_out" ]; then
+  if [ "$ns_rc" -eq 0 ] && grep -qx "namespace/${k8s_ns}" <<<"$ns_out"; then
     skip "namespace ${k8s_ns} (exists)"
   elif [ "$ns_rc" -eq 0 ]; then
     kubectl "${kubectl_args[@]}" create namespace "$k8s_ns" >/dev/null \
@@ -2394,7 +2451,7 @@ PYSEC
   fi
 
   local idp_sec_file=""
-  if [ "${KV[mode]}" = "brokered" ] && [ -f "${SECRETS}/agency_idp_client_secret" ] && [ -s "${SECRETS}/agency_idp_client_secret" ]; then
+  if [ "${KV[mode]}" = "brokered" ] && has_nonempty_secret_file "${SECRETS}/agency_idp_client_secret"; then
     idp_sec_file="${SECRETS}/agency_idp_client_secret"
   fi
 
