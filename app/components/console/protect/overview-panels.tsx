@@ -50,7 +50,7 @@ import { useLatestControlEvents } from "@/hooks/use-control"
 import { useConsole, type NodeView, type RealmView } from "@/hooks/use-console"
 import { useIsMobile } from "@/hooks/use-mobile"
 import type { ApiControlEvent, ApiMetricChart, ApiRealmHour } from "@/lib/guardian/api-types"
-import { ago, fday, ftime, plural, tierLabel } from "@/lib/guardian/format"
+import { ago, fday, ftime, plural } from "@/lib/guardian/format"
 import { meterTone, timeLeftTone, timeLeftWord, toneBadge, type Tone } from "@/lib/guardian/tone"
 import { ReadError } from "@/components/console/states"
 import { NoMatch } from "@/components/console/data-toolbar"
@@ -576,7 +576,7 @@ export function CredentialCard({ className }: { className?: string }) {
             </InfoTip>
           </span>
         }
-        meta={<span className="font-mono">{tierLabel(g.deployment.tier)}</span>}
+        meta={<span className="font-mono">pathLen {g.pathLen}</span>}
         action={
           g.can.realm ? (
             <Link href="/settings" className={cn(linkText, "text-xs font-medium")}>

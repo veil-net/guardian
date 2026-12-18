@@ -179,6 +179,19 @@
   "_comment_clients": "guardian-api is a bearer-only resource server: it validates tokens and is never an OAuth client itself. guardian-app is the Next.js BFF -- confidential, authorization-code with PKCE, no implicit or direct-grant flows. guardian-accounts is the API's service account for account management; guardian-audit its reader of Keycloak's own records; guardian-service-accounts its manager of dynamic guardian-sa-* MCP service accounts.",
   "clients": [
     {
+      "_comment": "Override Keycloak's built-in admin-cli in realm guardian: Keycloak otherwise synthesises it enabled with directAccessGrantsEnabled=true, exposing an unauthenticated password-grant endpoint. master's admin-cli stays enabled for kcadm and bootstrap-admin replacement.",
+      "clientId": "admin-cli",
+      "name": "Admin CLI",
+      "enabled": false,
+      "protocol": "openid-connect",
+      "publicClient": true,
+      "standardFlowEnabled": false,
+      "implicitFlowEnabled": false,
+      "directAccessGrantsEnabled": false,
+      "serviceAccountsEnabled": false,
+      "fullScopeAllowed": false
+    },
+    {
       "clientId": "guardian-api",
       "name": "Guardian API",
       "enabled": true,

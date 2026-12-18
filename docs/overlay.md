@@ -98,7 +98,7 @@ Guardian bootstraps from a single base64-encoded `anchor` realm manifest placed 
 | `bootstrap` | Upstream bootstrap peers appended after this Guardian's own genesis nodes and updated on renewal |
 | `renewalUrl`, `renewalToken` | Optional HTTPS renewal pair (both present for online renewal, or both omitted for air-gapped/offline operation) |
 | `realmId` | Optional realm ID (verified against the chain when present) |
-| `guardianId`, `guardianName`, `tier` | Optional upstream issuer metadata (for example from VeilNet's `traveller` issuer; `tier` is display-only) |
+| `guardianId`, `guardianName` | Optional upstream issuer metadata (for example from VeilNet's `traveller` issuer) |
 | `issuedAt` | Issuance timestamp; a newer file for the same realm triggers re-adoption |
 | `release` | Optional upstream release note (ignored; Guardian pins its own `conflux` release and verifies `anchord` matches `genesis` at boot; see [deployment.md](deployment.md#conflux-and-the-anchor-pair)) |
 
@@ -106,11 +106,11 @@ Guardian bootstraps from a single base64-encoded `anchor` realm manifest placed 
 
 - **Online renewal:** When `renewalUrl` and `renewalToken` are present, Guardian renews its delegation in the background ahead of `notAfter`. Renewal failures are logged and do not interrupt active nodes. On adoption of a renewed chain, Guardian re-signs its root admin node immediately so the fresh link propagates across the overlay; sub-realms and nodes adopt it on their next scheduled renewal.
 - **Offline operation:** Without a renewal pair, Guardian never makes outbound renewal calls and reports renewal status as `offline`. To update an offline delegation, replace `secrets/guardian_credential` with a newly issued credential for the same realm and run `docker compose restart api`. Guardian adopts credentials with a newer `issuedAt` and re-signs sub-realm delegations while preserving the root seed, telemetry secret, sub-realms, and nodes. A credential for a different realm is rejected (`credentialRefused`) while keeping the running realm intact.
-- **Expired delegations:** An expired credential is still ingested with a warning (for example an unsubscribed `tier0` credential issued already expired). Existing nodes continue operating in-realm; new commissioning and renewals pause until a valid delegation is adopted.
+- **Expired delegations:** An expired credential is still ingested with a warning. Existing nodes continue operating in-realm; new commissioning and renewals pause until a valid delegation is adopted.
 
-### `pathLen` vs `tier`
+### Delegation depth (`pathLen`)
 
-Delegation depth is governed strictly by the signed `pathLen` inside the verified chain, never the display-only `tier` field (`tier0`/`tier1` typically carry `pathLen: 0`, `tier2` carries `1`, `tier3` carries `2`). If `pathLen` is `0`, sub-realms cannot be created and all nodes live in the guardian realm itself (Guardian surfaces this during `setup.sh`, at ingestion, and on the status API).
+Delegation depth is governed strictly by the signed `pathLen` inside the verified chain. If `pathLen` is `0`, sub-realms cannot be created and all nodes live in the guardian realm itself (Guardian surfaces this during `setup.sh`, at ingestion, and on the status API).
 
 Because `anchor`'s `CheckChain` verifies chains ending in an anchor subject rather than bare realm delegations, Guardian mints an ephemeral throwaway anchor credential under the realm and verifies it against the pinned genesis key on every ingestion, renewal, and sub-realm delegation.
 

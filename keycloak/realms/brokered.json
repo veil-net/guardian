@@ -238,6 +238,19 @@
 
   "clients": [
     {
+      "_comment": "Override Keycloak's built-in admin-cli in realm guardian: Keycloak otherwise synthesises it enabled with directAccessGrantsEnabled=true, exposing an unauthenticated password-grant endpoint. master's admin-cli stays enabled for kcadm and bootstrap-admin replacement.",
+      "clientId": "admin-cli",
+      "name": "Admin CLI",
+      "enabled": false,
+      "protocol": "openid-connect",
+      "publicClient": true,
+      "standardFlowEnabled": false,
+      "implicitFlowEnabled": false,
+      "directAccessGrantsEnabled": false,
+      "serviceAccountsEnabled": false,
+      "fullScopeAllowed": false
+    },
+    {
       "clientId": "guardian-api",
       "name": "Guardian API",
       "enabled": true,

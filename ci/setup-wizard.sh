@@ -82,7 +82,21 @@ case "\${1:-}" in
         exit 0 ;;
       *) exit 99 ;;
     esac ;;
-  volume|run) exit 99 ;;
+  volume|run)
+    if [ "\${STUB_ALLOW_NO_START:-0}" = "1" ]; then
+      for _a in "\$@"; do
+        case "\$_a" in
+          *:/work)
+            mkdir -p "\${_a%:/work}"
+            printf 'stub\n' > "\${_a%:/work}/keycloak.bcfks"
+            printf 'stub\n' > "\${_a%:/work}/truststore.bcfks"
+            printf 'stub\n' > "\${_a%:/work}/truststore.p12"
+            ;;
+        esac
+      done
+      exit 0
+    fi
+    exit 99 ;;
   *) exit 0 ;;
 esac
 STUB
@@ -146,7 +160,14 @@ cloudflare_steps_named() {
   local out="$1" host="$2" want
   for want in "In the Cloudflare dashboard" "Add a public hostname: ${host}" \
       "HTTPS  caddy:8444" "Origin Server Name  ${host}" "CA Pool             /etc/cloudflared/ca/ca.crt" \
-      "HTTP2 connection    On" "No TLS Verify       Off" "Network: turn gRPC on"; do
+      "HTTP2 connection    On" "No TLS Verify       Off" "Network: turn gRPC on" \
+      "Minimum TLS Version       TLS 1.2" "Always Use HTTPS          On" \
+      "HSTS                      On" \
+      "http.host eq \"${host}\" and not (cf.edge.server_port in {80 443})" \
+      "cf.edge.server_port ne 443" \
+      "/auth/realms/*/login-actions/authenticate" \
+      "/auth/realms/*/protocol/openid-connect/token" "/oauth/token" \
+      "/auth/admin*" "/auth/realms/master*"; do
     grep -qF -- "$want" <<<"$out" || { echo "missing: $want" >&2; return 1; }
   done
 }
@@ -1130,6 +1151,82 @@ test_non_interactive_products() {
   fi
 }
 
+# ---------------------------------------------------------------------------
+# Case 21: Legacy credential carrying "tier" ingests cleanly (printing pathLen,
+# never tier) and --no-start upgrade from a pre-admin-cli realm warns with
+# ADMIN_CLI_BY_HAND once (and stays quiet once updated).
+# ---------------------------------------------------------------------------
+test_legacy_tier_credential_and_admin_cli_upgrade() {
+  local dir="$WORK/legacy-upgrade" cred="$WORK/legacy-tier.credentials" out="" rc=0
+  rm -rf "$dir"
+  mkdir -p "$dir"
+  cp "$ROOT/setup.sh" "$dir/"
+
+  # Build a copy of the CI realm credential carrying a legacy "tier": "tier2" field.
+  python3 - "$ROOT/ci/tree/guardian.credentials" "$cred" <<'PY'
+import base64, json, sys
+raw = open(sys.argv[1], "r", encoding="utf-8").read().strip()
+doc = json.loads(raw if raw.startswith("{") else base64.b64decode("".join(raw.split())).decode("utf-8"))
+doc["tier"] = "tier2"
+open(sys.argv[2], "w", encoding="utf-8").write(base64.b64encode(json.dumps(doc).encode("utf-8")).decode("ascii"))
+PY
+
+  # First install with STUB_ALLOW_NO_START=1 runs all the way through realm rendering to exit 0.
+  out="$(STUB_ALLOW_NO_START=1 PATH="$WORK/bin:$PATH" bash "$dir/setup.sh" \
+    --target docker --no-start --interactive --credential "$cred" <<'ANSWERS' 2>&1
+legacy.example.gov
+4
+
+0.0.0.0
+us-dod
+
+standalone
+off
+
+
+n
+ANSWERS
+  )" || rc=$?
+  if [ "$rc" -ne 0 ]; then
+    fail "legacy tier credential install failed (rc=$rc): $(tail -n 30 <<<"$out")"
+    return
+  fi
+  if ! grep -qF "pathLen " <<<"$out" || grep -qF "tier2" <<<"$out"; then
+    fail "legacy tier credential output should print pathLen and omit tier2: $(grep -iE 'credential|pathLen|tier' <<<"$out" || true)"
+    return
+  fi
+  ok "legacy realm credential carrying 'tier' ingests cleanly and prints pathLen without tier"
+
+  # Simulate an existing realm rendered before admin-cli was disabled in standalone.json.
+  chmod 644 "$dir/secrets/realms/standalone.json"
+  python3 - "$dir/secrets/realms/standalone.json" <<'PY'
+import json, sys
+path = sys.argv[1]
+doc = json.load(open(path, "r", encoding="utf-8"))
+doc["clients"] = [c for c in doc.get("clients", []) if c.get("clientId") != "admin-cli"]
+open(path, "w", encoding="utf-8").write(json.dumps(doc, indent=2))
+PY
+  chmod 444 "$dir/secrets/realms/standalone.json"
+
+  rc=0
+  out="$(STUB_ALLOW_NO_START=1 PATH="$WORK/bin:$PATH" bash "$dir/setup.sh" --no-start --non-interactive 2>&1)" || rc=$?
+  if [ "$rc" -ne 0 ] \
+     || ! grep -qF "realm guardian now disables Keycloak's built-in admin-cli client" <<<"$out" \
+     || ! grep -qF "Direct access grants off" <<<"$out"; then
+    fail "upgrade from pre-admin-cli realm under --no-start did not emit ADMIN_CLI_BY_HAND warning (rc=$rc): $(tail -n 30 <<<"$out")"
+    return
+  fi
+
+  # Re-running once standalone.json already disables admin-cli stays quiet.
+  rc=0
+  out="$(STUB_ALLOW_NO_START=1 PATH="$WORK/bin:$PATH" bash "$dir/setup.sh" --no-start --non-interactive 2>&1)" || rc=$?
+  if [ "$rc" -ne 0 ] || grep -qF "realm guardian now disables Keycloak's built-in admin-cli client" <<<"$out"; then
+    fail "re-run after admin-cli realm update unexpectedly re-warned (rc=$rc): $(tail -n 20 <<<"$out")"
+    return
+  fi
+  ok "--no-start upgrade from a pre-admin-cli realm warns with ADMIN_CLI_BY_HAND once and stays quiet on re-run"
+}
+
 if [ "$#" -gt 0 ]; then
   for t in "$@"; do "$t"; done
   [ "$failed" -eq 0 ] || { echo "setup-wizard: FAILED" >&2; exit 1; }
@@ -1159,6 +1256,7 @@ test_acme_says_host_ip_dropped
 test_non_interactive_products
 test_update_cloudflare_steps_after_tls_repair
 test_host_ip_dropped_names_dns_host
+test_legacy_tier_credential_and_admin_cli_upgrade
 
 [ "$failed" -eq 0 ] || { echo "setup-wizard: FAILED" >&2; exit 1; }
 echo "setup-wizard: all standalone installer, wizard, and update-mode checks passed"

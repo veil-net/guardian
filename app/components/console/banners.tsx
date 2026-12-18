@@ -46,18 +46,7 @@ export function ConsoleBanners() {
         </Banner>
       )}
 
-      {g.adopted && g.upstreamFailing && onTree && g.deployment.tier === "tier0" && (
-        <Banner
-          title="Upstream renewal unavailable on tier0. Traveller renews subscribed guardians only."
-          detail={g.credential.error}
-        >
-          Subscribe this guardian on its page in the VeilNet console; the next renewal, within 6 hours, applies the paid
-          delegation without re-commissioning. Existing realms and nodes keep running; once the delegation expires, new
-          issuance and renewals wait for a valid delegation.
-        </Banner>
-      )}
-
-      {g.adopted && g.upstreamFailing && onTree && g.deployment.tier !== "tier0" && (
+      {g.adopted && g.upstreamFailing && onTree && (
         <Banner
           title={
             days >= 0

@@ -31,7 +31,7 @@ import {
 } from "@/components/console/primitives"
 import { realmHref } from "@/components/console/protect/vocabulary"
 import { TreeCell, treeIndent, treeRows } from "@/components/console/tree-table"
-import { fdate, plural, tierLabel } from "@/lib/guardian/format"
+import { fdate, plural } from "@/lib/guardian/format"
 import { RoleRequired } from "@/components/console/states"
 import { useConsole, type RealmView } from "@/hooks/use-console"
 import { meterTone, timeLeftTone, toneBadge, type Tone } from "@/lib/guardian/tone"
@@ -156,7 +156,7 @@ function Realms() {
         }}
       >
         {g.can.realm && (
-          <Blocked reason={noDelegation && "This tier cannot delegate: its pathLen is 0."}>
+          <Blocked reason={noDelegation && "This credential cannot delegate: its pathLen is 0."}>
             <Button disabled={noDelegation} onClick={() => g.openModal({ kind: "new-realm" })}>
               <PlusIcon data-icon="inline-start" />
               New sub-realm
@@ -184,7 +184,7 @@ function Realms() {
 
       {noDelegation && subs.length === 0 && (
         <Note className="flex items-center gap-2 text-sm/relaxed text-foreground">
-          <b className="font-semibold">Sub-realms are not available on {tierLabel(g.deployment.tier)}.</b>
+          <b className="font-semibold">Sub-realms are not available on this credential.</b>
           <InfoTip label="Why there are no sub-realms">
             This guardian&apos;s chain has pathLen 0, so every node is in the guardian realm and can exchange data
             with every other. Separating nodes requires a delegation level.
@@ -225,7 +225,6 @@ function Realms() {
                 facts={[
                   { k: "pathLen", v: g.pathLen },
                   { k: "Levels used", v: <span>{levelsUsed} <span className="font-sans">· sub-realms at depth {levelsUsed}</span></span> },
-                  { k: "Tier", v: <span>{tierLabel(g.deployment.tier)} <span className="font-sans">· display only; not enforced</span></span> },
                   { k: "Guardian ID", v: g.deployment.guardianId },
                   { k: "Parent", v: g.deployment.parent },
                 ]}

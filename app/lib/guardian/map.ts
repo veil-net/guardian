@@ -14,7 +14,6 @@ import {
   type OverlayRealm,
   type RenewalRecord,
   type Role,
-  type Tier,
 } from "./types"
 
 /** What the server knows about this deployment that no API route reports. */
@@ -118,8 +117,6 @@ export function telemetryFromApi(n: ApiNode, t: ApiTelemetry): NodeTelemetry {
   }
 }
 
-const TIERS: Tier[] = ["tier0", "tier1", "tier2", "tier3"]
-
 export function deploymentFrom(
   g: ApiGuardian,
   health: ApiHealth,
@@ -130,7 +127,6 @@ export function deploymentFrom(
     ...settings,
     name: g.guardianName ?? "Guardian",
     guardianId: g.guardianId ?? "—",
-    tier: TIERS.includes(g.tier as Tier) ? (g.tier as Tier) : null,
     credential: g.adopted ? "adopted" : "not ingested",
     // Degraded only on the API's word: a readiness not yet read, or one that did
     // not come back, says nothing about the signer.

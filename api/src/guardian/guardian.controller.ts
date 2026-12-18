@@ -89,7 +89,6 @@ export class GuardianController {
       credentialUnchecked: null,
       guardianId: '',
       guardianName: full.guardianName,
-      tier: full.tier,
       realmId: '',
       genesis: '',
       parent: '',

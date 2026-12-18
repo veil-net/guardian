@@ -4,6 +4,7 @@ import { connection } from "next/server"
 import {
   LinkApproval,
   LinkIncomplete,
+  LinkInvalid,
   LinkRepeated,
   LinkRoleRefused,
   LinkSignIn,
@@ -11,7 +12,12 @@ import {
   LinkUnavailable,
   type LinkSigner,
 } from "@/components/agent/link-approval"
-import { authorizeQuery, authorizeRequest, repeatedParams } from "@/lib/guardian/agent-link"
+import {
+  authorizeQuery,
+  authorizeRequest,
+  isPlausibleAuthorizeRequest,
+  repeatedParams,
+} from "@/lib/guardian/agent-link"
 import { highestRole } from "@/lib/guardian/map"
 import { ROLE_LADDER, type Role } from "@/lib/guardian/types"
 import { currentSession, KeycloakUnreachable } from "@/lib/server/api"
@@ -63,7 +69,7 @@ export default async function AuthorizePage({
     if (current && current !== "unavailable")
       signer = signerOf(current.session.user.username, highestRole(current.session.user.roles), protect)
   } else {
-    // The fixture person, tried as the tier the UI suite's cookie names.
+    // The fixture person, tried as the role the UI suite's cookie names.
     const init = await consoleInit()
     if ("session" in init) signer = signerOf(init.session.username, init.session.role, protect)
   }
@@ -84,12 +90,14 @@ export default async function AuthorizePage({
     body = <LinkRoleRefused signer={signer} />
   } else if (query === null) {
     body = <LinkTooLong signer={signer} />
-  } else if (!signer) {
-    body = <LinkSignIn next={query ? `/oauth/authorize?${query}` : "/oauth/authorize"} />
   } else if (repeated.length > 0) {
     body = <LinkRepeated signer={signer} params={repeated} />
   } else if (!request) {
     body = <LinkIncomplete signer={signer} />
+  } else if (!isPlausibleAuthorizeRequest(request)) {
+    body = <LinkInvalid signer={signer} />
+  } else if (!signer) {
+    body = <LinkSignIn next={`/oauth/authorize?${query}`} />
   } else {
     body = <LinkApproval request={request} signer={signer} />
   }

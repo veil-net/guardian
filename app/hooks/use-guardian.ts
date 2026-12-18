@@ -6,8 +6,8 @@ import type { ApiGuardian } from "@/lib/guardian/api-types"
 import { read, retryUnlessAnswered } from "@/lib/query"
 
 /**
- * This deployment's own realm credential: whether one is adopted, its tier and
- * signed pathLen, and how renewal with Traveller is going.
+ * This deployment's own realm credential: whether one is adopted, its signed
+ * pathLen, and how renewal with Traveller is going.
  */
 const guardianKeys = {
   guardian: ["guardian"] as const,

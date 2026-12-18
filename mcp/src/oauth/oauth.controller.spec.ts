@@ -3,11 +3,14 @@ import {
   UnauthorizedException,
   type INestApplication,
 } from '@nestjs/common';
+import { APP_GUARD } from '@nestjs/core';
 import { Test } from '@nestjs/testing';
+import { ThrottlerGuard, ThrottlerModule } from '@nestjs/throttler';
 import supertest from 'supertest';
 import type { App } from 'supertest/types';
 
 import { McpAuthService } from '../auth/mcp-auth.service';
+import { mcpThrottlers } from '../common/throttle';
 import { mcpConfig } from '../config/mcp.config';
 import {
   GuardianApiClient,
@@ -167,6 +170,35 @@ describe('OAuthController', () => {
     });
   });
 
+  it('authenticates the client before validating grant_type or grant fields (no unauthenticated validation oracle)', async () => {
+    const forms: Record<string, string>[] = [
+      { grant_type: 'client_credentials' },
+      { grant_type: 'authorization_code' },
+      { grant_type: 'authorization_code', code: 'only-code' },
+      { grant_type: 'refresh_token' },
+    ];
+    for (const form of forms) {
+      auth.clientToken.mockRejectedValueOnce(new UnauthorizedException('no'));
+      const basicRes = await token(form, basic('guardian-app', 'x')).expect(
+        401,
+      );
+      expect(errorOf(basicRes)).toBe('invalid_client');
+      expect(basicRes.headers['www-authenticate']).toBe(
+        'Basic realm="guardian"',
+      );
+
+      auth.clientToken.mockRejectedValueOnce(new UnauthorizedException('no'));
+      const postRes = await token({
+        ...form,
+        client_id: 'guardian-app',
+        client_secret: 'x',
+      }).expect(401);
+      expect(errorOf(postRes)).toBe('invalid_client');
+      expect(postRes.headers['www-authenticate']).toBeUndefined();
+    }
+    expect(api.post).not.toHaveBeenCalled();
+  });
+
   it('answers invalid_client for wrong credentials, one missing, or both methods at once', async () => {
     auth.clientToken.mockRejectedValueOnce(new UnauthorizedException('no'));
     const wrong = await token(CODE, basic(CLIENT_ID, 'wrong')).expect(401);
@@ -314,5 +346,180 @@ describe('OAuthController', () => {
       const res = await token(REFRESH, basic(CLIENT_ID, SECRET)).expect(status);
       expect(errorOf(res)).toBe(error);
     }
+  });
+});
+
+describe('OAuthController throttling', () => {
+  let app: INestApplication<App>;
+  const auth = {
+    clientToken: jest.fn().mockRejectedValue(new UnauthorizedException('no')),
+  };
+  const api = { post: jest.fn() };
+
+  beforeAll(async () => {
+    const module = await Test.createTestingModule({
+      imports: [ThrottlerModule.forRoot(mcpThrottlers())],
+      controllers: [OAuthController],
+      providers: [
+        { provide: McpAuthService, useValue: auth },
+        { provide: GuardianApiClient, useValue: api },
+        { provide: mcpConfig.KEY, useValue: { publicUrl: BASE } },
+        { provide: APP_GUARD, useClass: ThrottlerGuard },
+      ],
+    }).compile();
+    app = module.createNestApplication();
+    // Mirror main.ts: trust one proxy hop (Caddy) so X-Forwarded-For sets req.ip.
+    (
+      app.getHttpAdapter().getInstance() as {
+        set: (k: string, v: unknown) => void;
+      }
+    ).set('trust proxy', 1);
+    await app.init();
+  });
+  afterAll(() => app.close());
+
+  it('limits Basic POST /oauth/token to 10/min per normalised credential and 20/min per address with Retry-After', async () => {
+    const http = () => supertest(app.getHttpServer());
+    const ip = '198.51.100.10';
+    const b64 = Buffer.from('guardian-sa-cred1:bad').toString('base64');
+    // 10 attempts with one credential succeed (401 invalid_client), alternating
+    // scheme casing/whitespace so bucket-splitting is ruled out.
+    for (let i = 0; i < 10; i++) {
+      const hdr = i % 2 === 0 ? `Basic ${b64}` : `BASIC   ${b64}`;
+      await http()
+        .post('/oauth/token')
+        .set('X-Forwarded-For', ip)
+        .set('Authorization', hdr)
+        .type('form')
+        .send({ grant_type: 'refresh_token', refresh_token: 'x' })
+        .expect(401);
+    }
+    const credBlocked = await http()
+      .post('/oauth/token')
+      .set('X-Forwarded-For', ip)
+      .set('Authorization', `basic ${b64}`)
+      .type('form')
+      .send({ grant_type: 'refresh_token', refresh_token: 'x' })
+      .expect(429);
+    expect(credBlocked.headers['retry-after']).toBeDefined();
+
+    // Varying the credential hits the 20/min per-address ceiling on the 21st total request.
+    // 11 requests were already counted against the address above.
+    for (let i = 0; i < 9; i++) {
+      await http()
+        .post('/oauth/token')
+        .set('X-Forwarded-For', ip)
+        .set('Authorization', basic(`guardian-sa-other-${i}`, 'bad'))
+        .type('form')
+        .send({ grant_type: 'refresh_token', refresh_token: 'x' })
+        .expect(401);
+    }
+    const ipBlocked = await http()
+      .post('/oauth/token')
+      .set('X-Forwarded-For', ip)
+      .set('Authorization', basic('guardian-sa-other-final', 'bad'))
+      .type('form')
+      .send({ grant_type: 'refresh_token', refresh_token: 'x' })
+      .expect(429);
+    expect(ipBlocked.headers['retry-after-address']).toBeDefined();
+  });
+
+  it('tracks client_secret_post per credential behind shared NAT and collapses IPv6 /64 for the address ceiling', async () => {
+    const http = () => supertest(app.getHttpServer());
+    // Two distinct client_secret_post callers behind the same IPv6 /64 each get
+    // their own 10/min credential bucket, then hit the shared 20/min /64 ceiling.
+    for (let i = 0; i < 10; i++) {
+      await http()
+        .post('/oauth/token')
+        .set('X-Forwarded-For', '2001:db8:abcd:1234::1')
+        .type('form')
+        .send({
+          client_id: 'guardian-sa-post-a',
+          client_secret: 'secret-a',
+          grant_type: 'refresh_token',
+          refresh_token: 'x',
+        })
+        .expect(401);
+    }
+    for (let i = 0; i < 10; i++) {
+      await http()
+        .post('/oauth/token')
+        .set('X-Forwarded-For', '2001:db8:abcd:1234::2')
+        .type('form')
+        .send({
+          client_id: 'guardian-sa-post-b',
+          client_secret: 'secret-b',
+          grant_type: 'refresh_token',
+          refresh_token: 'x',
+        })
+        .expect(401);
+    }
+    // 21st request from a third host in the same /64 with a fresh credential hits 429.
+    const v6Blocked = await http()
+      .post('/oauth/token')
+      .set('X-Forwarded-For', '2001:db8:abcd:1234::3')
+      .type('form')
+      .send({
+        client_id: 'guardian-sa-post-c',
+        client_secret: 'secret-c',
+        grant_type: 'refresh_token',
+        refresh_token: 'x',
+      })
+      .expect(429);
+    expect(v6Blocked.headers['retry-after-address']).toBeDefined();
+  });
+
+  it('shares one 10/min credential bucket across Basic, percent-encoded Basic, and client_secret_post', async () => {
+    const http = () => supertest(app.getHttpServer());
+    const id = 'guardian-sa-shared';
+    const sec = 'shared-secret';
+    // Alternate Basic, percent-encoded Basic (%67uardian-sa-shared), and
+    // client_secret_post from distinct IPs so only the per-credential bucket
+    // can fire on the 11th request.
+    const pctBasic = `Basic ${Buffer.from(`%67uardian-sa-shared:${sec}`).toString('base64')}`;
+    for (let i = 0; i < 10; i++) {
+      const ip = `203.0.113.${10 + i}`;
+      if (i % 3 === 0) {
+        await http()
+          .post('/oauth/token')
+          .set('X-Forwarded-For', ip)
+          .set('Authorization', basic(id, sec))
+          .type('form')
+          .send({ grant_type: 'refresh_token', refresh_token: 'x' })
+          .expect(401);
+      } else if (i % 3 === 1) {
+        await http()
+          .post('/oauth/token')
+          .set('X-Forwarded-For', ip)
+          .set('Authorization', pctBasic)
+          .type('form')
+          .send({ grant_type: 'refresh_token', refresh_token: 'x' })
+          .expect(401);
+      } else {
+        await http()
+          .post('/oauth/token')
+          .set('X-Forwarded-For', ip)
+          .type('form')
+          .send({
+            client_id: id,
+            client_secret: sec,
+            grant_type: 'refresh_token',
+            refresh_token: 'x',
+          })
+          .expect(401);
+      }
+    }
+    const blocked = await http()
+      .post('/oauth/token')
+      .set('X-Forwarded-For', '203.0.113.99')
+      .type('form')
+      .send({
+        client_id: id,
+        client_secret: sec,
+        grant_type: 'refresh_token',
+        refresh_token: 'x',
+      })
+      .expect(429);
+    expect(blocked.headers['retry-after']).toBeDefined();
   });
 });

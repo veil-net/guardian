@@ -424,9 +424,6 @@ def when(field):
     except ValueError:
         sys.exit(f'{path} has a {field} that is not a timestamp: {value!r}')
 
-tier = doc.get('tier') or ''
-if tier and tier not in ('tier0', 'tier1', 'tier2', 'tier3'):
-    sys.exit(f'{path} names tier {tier!r}, which is not one this guardian knows.')
 max_del = doc.get('maxDelegationLevel')
 if max_del is not None and (isinstance(max_del, bool) or not isinstance(max_del, int) or not 0 <= max_del <= 5):
     sys.exit(f'{path} names maxDelegationLevel {max_del!r}, which must be an integer 0..5.')
@@ -467,12 +464,12 @@ elif severed and severed <= now:
 
 print('|'.join([
     (doc.get('guardianName') or 'a realm credential').replace('|', '/'),
-    tier or (f'delegation level {max_del}' if max_del is not None else 'no tier named'),
+    f'pathLen {max_del}' if max_del is not None else 'pathLen from chain',
     doc.get('realmId') or 'named by its chain',
     'online' if url else 'offline',
     doc['notAfter'],
     cut,
-    str(max_del if max_del is not None else {'tier0': 0, 'tier1': 0, 'tier2': 1, 'tier3': 2}.get(tier, '')),
+    str(max_del if max_del is not None else ''),
     mismatch,
     pin,
 ]))
@@ -800,6 +797,42 @@ has_nonempty_secret_file() {
   [ -f "$f" ] && [ -r "$f" ] && [ -n "$(tr -d '\r\n' < "$f")" ]
 }
 
+# print_cloudflare_steps <host> <service> <ca_pool> -- shared Cloudflare
+# dashboard setup and edge-hardening instructions for both Docker (`caddy:8444`)
+# and Kubernetes (`caddy-tunnel:8444`) deployments.
+print_cloudflare_steps() {
+  local host="$1" service="$2" pool="$3"
+  cat <<EOF
+    In the Cloudflare dashboard (Zero Trust, Networks, Tunnels):
+      1. Create a tunnel of type cloudflared and name it.
+      2. On its install page, copy the token: the long string after --token.
+      3. Add a public hostname: ${host}
+           Service             HTTPS  ${service}
+           Origin Server Name  ${host}
+           CA Pool             ${pool}
+           HTTP2 connection    On
+           No TLS Verify       Off
+      4. On the zone, Network: turn gRPC on. Without it, Cloudflare's edge
+         refuses every node's telemetry.
+      5. On the zone, SSL/TLS -> Edge Certificates:
+           Minimum TLS Version       TLS 1.2 (or TLS 1.3; disables TLS 1.0/1.1 and 3DES)
+           Always Use HTTPS          On
+           Automatic HTTPS Rewrites  On
+           HSTS                      On (max-age 12 months, Include subdomains)
+      6. On the zone, Security -> WAF -> Custom rules (block non-standard/orbit ports):
+           (http.host eq "${host}" and not (cf.edge.server_port in {80 443})) -> Block
+           (Use cf.edge.server_port ne 443 instead if you want port 80 refused outright.)
+      7. On the zone, Security -> WAF -> Rate limiting rules:
+           Rate-limit POSTs to /auth/realms/*/login-actions/authenticate,
+           /auth/realms/*/protocol/openid-connect/token, and /oauth/token
+           per IP (e.g. 10 requests / 10s -> Block or Managed Challenge).
+      8. Optional (Zero Trust / WAF): restrict /auth/admin* and
+         /auth/realms/master* (and optionally the console) by IP allowlist or
+         Cloudflare Access while keeping /nodes/*/credential, /ca/*, and
+         /opentelemetry.proto.collector.* reachable by nodes.
+EOF
+}
+
 k8s_cloudflare_steps() {
   local host="$1" origin_ca_secret="$2" pool
   if [ -n "$origin_ca_secret" ]; then
@@ -807,19 +840,7 @@ k8s_cloudflare_steps() {
   else
     pool="empty, if your certificate is publicly trusted"
   fi
-  cat <<EOF
-    In the Cloudflare dashboard (Zero Trust, Networks, Tunnels):
-      1. Create a tunnel of type cloudflared and name it.
-      2. On its install page, copy the token: the long string after --token.
-      3. Add a public hostname: ${host}
-           Service             HTTPS  caddy-tunnel:8444
-           Origin Server Name  ${host}
-           CA Pool             ${pool}
-           HTTP2 connection    On
-           No TLS Verify       Off
-      4. On the zone, Network: turn gRPC on. Without it, Cloudflare's edge
-         refuses every node's telemetry.
-EOF
+  print_cloudflare_steps "$host" "caddy-tunnel:8444" "$pool"
 }
 
 # k8s_load_values_yaml <file> <assoc_array_name> -- reads a Guardian Helm
@@ -1617,9 +1638,9 @@ run_k8s_setup() {
       fi
     fi
 
-    local cred_name="" cred_tier="" _cred_realm="" cred_renewal="" cred_notafter="" cred_cut="" _cred_del="" cred_mismatch="" _rest=""
-    IFS='|' read -r cred_name cred_tier _cred_realm cred_renewal cred_notafter cred_cut _cred_del cred_mismatch _rest <<<"$SUMMARY"
-    info "credential   ${cred_name} -- ${cred_tier}, renewal ${cred_renewal}, delegated until ${cred_notafter}"
+    local cred_name="" cred_del="" _cred_realm="" cred_renewal="" cred_notafter="" cred_cut="" _cred_del="" cred_mismatch="" _rest=""
+    IFS='|' read -r cred_name cred_del _cred_realm cred_renewal cred_notafter cred_cut _cred_del cred_mismatch _rest <<<"$SUMMARY"
+    info "credential   ${cred_name} -- ${cred_del}, renewal ${cred_renewal}, delegated until ${cred_notafter}"
     [ -z "$cred_cut" ] || warn "realm credential: ${cred_cut}"
     [ -z "$cred_mismatch" ] || warn "realm credential: ${cred_mismatch}"
 
@@ -2992,19 +3013,7 @@ cloudflare_steps() {
       pool="empty, if your certificate is publicly trusted"
     fi
   fi
-  cat <<EOF
-    In the Cloudflare dashboard (Zero Trust, Networks, Tunnels):
-      1. Create a tunnel of type cloudflared and name it.
-      2. On its install page, copy the token: the long string after --token.
-      3. Add a public hostname: ${HOST}
-           Service             HTTPS  caddy:8444
-           Origin Server Name  ${HOST}
-           CA Pool             ${pool}
-           HTTP2 connection    On
-           No TLS Verify       Off
-      4. On the zone, Network: turn gRPC on. Without it, Cloudflare's edge
-         refuses every node's telemetry.
-EOF
+  print_cloudflare_steps "$HOST" "caddy:8444" "$pool"
 }
 
 # require_dns_host <why> -- re-asks GUARDIAN_HOST until it is a DNS name.
@@ -3158,7 +3167,7 @@ prompt_product() {
 # wizard_first_install -- guided interactive installer for first setup (or --force).
 wizard_first_install() {
   step "Guided first-time installation"
-  local val next_kind def_cred="" cred_name="" cred_tier="" _cred_realm="" cred_renewal="" cred_notafter="" _rest=""
+  local val next_kind def_cred="" cred_name="" cred_del="" _cred_realm="" cred_renewal="" cred_notafter="" _rest=""
 
   # 1. Realm credential (the only input the operator needs to bring)
   if [ -z "$PENDING_CREDENTIAL_SRC" ]; then
@@ -3182,8 +3191,8 @@ wizard_first_install() {
     fi
   fi
 
-  IFS='|' read -r cred_name cred_tier _cred_realm cred_renewal cred_notafter _rest <<<"$SUMMARY"
-  info "credential   ${cred_name} -- ${cred_tier}, renewal ${cred_renewal}, delegated until ${cred_notafter}"
+  IFS='|' read -r cred_name cred_del _cred_realm cred_renewal cred_notafter _rest <<<"$SUMMARY"
+  info "credential   ${cred_name} -- ${cred_del}, renewal ${cred_renewal}, delegated until ${cred_notafter}"
 
   # 2. Host address
   local def_host="${CONF[GUARDIAN_HOST]:-$(detect_host)}"
@@ -4195,7 +4204,7 @@ if [ "${#problems[@]}" -gt 0 ]; then
   exit 1
 fi
 
-IFS='|' read -r GUARDIAN_NAME GUARDIAN_TIER GUARDIAN_REALM GUARDIAN_RENEWAL \
+IFS='|' read -r GUARDIAN_NAME GUARDIAN_DELEGATION GUARDIAN_REALM GUARDIAN_RENEWAL \
   GUARDIAN_NOTAFTER GUARDIAN_CUT GUARDIAN_PATHLEN GUARDIAN_PAIR_MISMATCH GUARDIAN_PIN <<<"$SUMMARY"
 
 # One address for everything: the app at /, Keycloak at /auth, the renewal route
@@ -4227,7 +4236,7 @@ if [ "$SOURCE" = "$CONFIG" ] && [ -r "$TEMPLATE" ]; then
   fi
 fi
 
-info "credential   ${GUARDIAN_NAME} -- ${GUARDIAN_TIER}, realm ${GUARDIAN_REALM}, delegated until ${GUARDIAN_NOTAFTER}, renewal ${GUARDIAN_RENEWAL}"
+info "credential   ${GUARDIAN_NAME} -- ${GUARDIAN_DELEGATION}, realm ${GUARDIAN_REALM}, delegated until ${GUARDIAN_NOTAFTER}, renewal ${GUARDIAN_RENEWAL}"
 info "pin          ${GUARDIAN_PIN}: the genesis it descends from, which the conflux's anchord must be pinned to (the API checks at boot)"
 # Adopted, never refused for expiry alone: existing anchors keep exchanging
 # data, revocations still propagate, and telemetry keeps collecting, while
@@ -4257,7 +4266,7 @@ fi
 # Said at setup rather than discovered when an operator has already designed a
 # tree they cannot build. A pathLen of 0 is the common case, not an edge one.
 if [ "$GUARDIAN_PATHLEN" = "0" ]; then
-  warn "tier ${GUARDIAN_TIER} is delegated with pathLen 0: this guardian may admit machines and delegate no further, so SUB-REALMS ARE NOT AVAILABLE. Every node lives in the guardian realm itself, which means every node can exchange data with every other. Separating them needs a tier that buys a level of delegation."
+  warn "this credential is delegated with pathLen 0: this guardian may admit machines and delegate no further, so SUB-REALMS ARE NOT AVAILABLE. Every node lives in the guardian realm itself, which means every node can exchange data with every other. Separating them needs a credential delegated with pathLen >= 1."
 fi
 
 # --------------------------------------------------------------------------
@@ -5503,39 +5512,39 @@ fi
 chmod 444 "$RENDERED"
 chmod 755 "$REALMS"
 
-# Whether the login banner moved since the realm last rendered: a Keycloak that
-# has imported its realm takes a new one only from the reconcile further down,
-# and is told by hand when that cannot run.
-BANNER_MOVED=0
-if [ -r "${REALMS}/${REALM_TEMPLATE}" ] && ! python3 - "${REALMS}/${REALM_TEMPLATE}" "$RENDERED" <<'SAME'
-import json, sys
-def banner(path):
-    realm = json.load(open(path, encoding="utf-8"))
-    attributes = realm.get("attributes", {})
-    return realm.get("loginTheme"), [attributes.get(k, "") for k in ("guardianLoginBannerTitle", "guardianLoginBannerText")]
-sys.exit(0 if banner(sys.argv[1]) == banner(sys.argv[2]) else 1)
-SAME
-then
-  BANNER_MOVED=1
-fi
-
-# The profile's lockout, password rules, session lifetimes and events, which
-# the same reconcile holds both realms to, and which ones moved since the realm
-# last rendered, each as it now is: a Keycloak administrator is told them when
-# that cannot run.
+# Whether the login banner, profile security policies, or the built-in admin-cli
+# disablement moved since the realm last rendered: a Keycloak that has already
+# imported its realm takes these only from the reconcile further down, and an
+# administrator is told by hand when that cannot run (or under --no-start).
 POLICY_KEYS="bruteForceProtected permanentLockout maxFailureWaitSeconds minimumQuickLoginWaitSeconds
   waitIncrementSeconds quickLoginCheckMilliSeconds maxDeltaTimeSeconds failureFactor
   ssoSessionIdleTimeout ssoSessionMaxLifespan clientSessionIdleTimeout clientSessionMaxLifespan
   eventsEnabled eventsExpiration adminEventsEnabled adminEventsDetailsEnabled passwordPolicy"
+BANNER_MOVED=0
+ADMIN_CLI_MOVED=0
 POLICY_MOVED=""
 if [ -r "${REALMS}/${REALM_TEMPLATE}" ]; then
-  POLICY_MOVED="$(python3 - "${REALMS}/${REALM_TEMPLATE}" "$RENDERED" "$POLICY_KEYS" <<'MOVED'
+  {
+    IFS= read -r BANNER_MOVED
+    IFS= read -r ADMIN_CLI_MOVED
+    IFS= read -r POLICY_MOVED
+  } < <(python3 - "${REALMS}/${REALM_TEMPLATE}" "$RENDERED" "$POLICY_KEYS" <<'MOVED'
 import json, sys
 old, new = (json.load(open(p, encoding="utf-8")) for p in sys.argv[1:3])
+def banner(realm):
+    attrs = realm.get("attributes", {})
+    return realm.get("loginTheme"), [attrs.get(k, "") for k in ("guardianLoginBannerTitle", "guardianLoginBannerText")]
+def admin_cli_disabled(realm):
+    for c in realm.get("clients", []):
+        if c.get("clientId") == "admin-cli":
+            return c.get("enabled") is False and c.get("directAccessGrantsEnabled") is False
+    return False
 show = lambda v: v if isinstance(v, str) else json.dumps(v)
+print("0" if banner(old) == banner(new) else "1")
+print("1" if admin_cli_disabled(new) and not admin_cli_disabled(old) else "0")
 print(", ".join("%s=%s" % (k, show(new.get(k))) for k in sys.argv[3].split() if old.get(k) != new.get(k)))
 MOVED
-)"
+  )
 fi
 
 if cmp -s "$RENDERED" "${REALMS}/${REALM_TEMPLATE}"; then
@@ -6119,6 +6128,25 @@ step_sa_token_scope() {
   [ "$changed" -eq 1 ] && echo "sa_token_scope=set" || echo "sa_token_scope=unchanged"
 }
 
+# Disable Keycloak's built-in admin-cli in realm guardian so it cannot accept
+# direct-access password grants (master's admin-cli stays enabled for kcadm and
+# bootstrap-admin replacement).
+step_admin_cli() {
+  local row id en dag
+  row="$(kc get clients -r guardian -q "clientId=admin-cli" --fields id,enabled,directAccessGrantsEnabled --format csv --noquotes | head -n 1)"
+  if [ -z "$row" ]; then
+    echo "admin_cli=unchanged"
+    return 0
+  fi
+  IFS=, read -r id en dag <<<"$row"
+  if [ "$en" = "false" ] && [ "$dag" = "false" ]; then
+    echo "admin_cli=unchanged"
+    return 0
+  fi
+  kc update "clients/${id}" -r guardian -s enabled=false -s directAccessGrantsEnabled=false >/dev/null
+  echo "admin_cli=disabled"
+}
+
 # Pre-cache kc-admin-api and guardian-sa-tokens scope IDs once for the steps below.
 while IFS=, read -r _sid _sname; do
   [ "$_sname" = kc-admin-api ] && KC_ADMIN_SCOPE_ID="$_sid"
@@ -6126,6 +6154,7 @@ while IFS=, read -r _sid _sname; do
 done < <(kc get client-scopes -r guardian --fields id,name --format csv --noquotes 2>/dev/null || true)
 
 run app step_app
+run admin_cli step_admin_cli
 run accounts step_accounts
 for realm in guardian master; do
   run "banner_${realm}" step_banner "$realm"
@@ -6177,6 +6206,7 @@ SA_BY_HAND="Until it is right, managing MCP service accounts answers 503. In Key
 SA_ROLE_BY_HAND="Until it exists no MCP service account can be created. In Keycloak's admin console, realm guardian, Realm roles: guardian-service-account, with no associated roles, and among no other role's. See docs/mcp.md."
 SA_TOKEN_SCOPE_BY_HAND="Until it exists with its three mappers and guardian-service-account scope mapping, creating MCP service accounts answers 503. In Keycloak's admin console, realm guardian, Client scopes: create guardian-sa-tokens (OpenID Connect, Type None, Include in token scope off, Display on consent screen off), add protocol mappers realm-roles-to-claim (claim guardian_roles), audience-guardian-api (included client audience guardian-api), and principal-type (hardcoded guardian_principal_type=service_account), and under Scope assign the guardian-service-account realm role. See docs/mcp.md."
 ROLE_HIERARCHY_BY_HAND="Until updated, guardian-manager still inherits guardian-auditor. In Keycloak's admin console, realm guardian, Realm roles: guardian-admin holds guardian-manager and guardian-auditor; guardian-manager holds guardian-user alone (remove guardian-auditor); guardian-auditor holds no associated roles (remove guardian-user). See docs/identity.md."
+ADMIN_CLI_BY_HAND="Until it is disabled, realm guardian's built-in admin-cli accepts password grants. In Keycloak's admin console, realm guardian, Clients, admin-cli: turn Enabled off and Direct access grants off (leave master's admin-cli untouched). See docs/identity.md#clients."
 
 # reconcile_keycloak's output, a line each: a step's result (app=updated), or
 # what a failed step said on stderr (audit! <line>).
@@ -6195,6 +6225,8 @@ report_reconciled() {
   got app=updated && info "re-pointed Keycloak's guardian-app client at https://${HOST}"
   got app_idle=set && info "held Keycloak's guardian-app client to the ${PROFILE} idle timeout"
   got app=failed && warn "could not make sure Keycloak's guardian-app client names ${GUARDIAN_APP_URL} and holds the ${PROFILE} idle timeout ($(said app)). ${APP_BY_HAND}"
+  got admin_cli=disabled && info "disabled Keycloak's built-in admin-cli client in realm guardian (no password grants)"
+  got admin_cli=failed && warn "could not disable Keycloak's built-in admin-cli client in realm guardian ($(said admin_cli)). ${ADMIN_CLI_BY_HAND}"
   got accounts_client=secret && info "set guardian-accounts' secret to ./secrets/keycloak_accounts_client_secret"
   got accounts_roles=set && info "set guardian-accounts' service account to view-users, query-users, manage-users and view-clients"
   got accounts_scope=set && info "set guardian-accounts' client scope to kc-admin-api, which Keycloak's admin API requires"
@@ -6394,6 +6426,8 @@ if [ "$START" -eq 1 ]; then
       || warn "the login banner changed, and Keycloak's sign-in pages do not show it: ${NOT_SIGNED_IN}. ${BANNER_BY_HAND}"
     [ -z "$POLICY_MOVED" ] || { reported master_policy && reported guardian_policy; } \
       || warn "the ${PROFILE} profile changed ${POLICY_MOVED}, and Keycloak's master and guardian realms keep what they had: ${NOT_SIGNED_IN}. ${POLICY_BY_HAND}"
+    [ "$ADMIN_CLI_MOVED" -eq 0 ] || reported admin_cli \
+      || warn "Keycloak's built-in admin-cli client in realm guardian may still be enabled: ${NOT_SIGNED_IN}. ${ADMIN_CLI_BY_HAND}"
     # Neither can be seen without signing in, so both are named on a run that
     # drew guardian-audit's secret: the first, --force, or the first run on a
     # deployment older than guardian-audit.
@@ -6420,6 +6454,7 @@ else
   [ "$APP_URL_MOVED" -eq 0 ] || warn "the app moved from ${PRIOR_APP_URL} to ${GUARDIAN_APP_URL}. Keycloak's client still names the old address; run setup again without --no-start and it is re-pointed once the stack is up."
   [ "$BANNER_MOVED" -eq 0 ] || warn "the login banner changed. A Keycloak that has imported its realm keeps showing the old one, or none; run setup again without --no-start and it is put on its sign-in pages once the stack is up."
   [ -z "$POLICY_MOVED" ] || warn "the ${PROFILE} profile changed ${POLICY_MOVED}. A Keycloak that has imported its realm keeps what it had, in master and guardian; run setup again without --no-start and both are held to it once the stack is up."
+  [ "$ADMIN_CLI_MOVED" -eq 0 ] || warn "realm guardian now disables Keycloak's built-in admin-cli client. A Keycloak that has imported its realm keeps it enabled; run setup again without --no-start to disable it, or do it by hand: ${ADMIN_CLI_BY_HAND}"
 fi
 
 # --------------------------------------------------------------------------
@@ -6438,7 +6473,7 @@ ${B}$([ "$START" -eq 1 ] && echo "Guardian is running." || echo "Setup complete.
 
   address     https://${HOST}
   profile     ${PROFILE} (${MODE}), $([ "$LOGIN_BANNER" = on ] && echo "its login banner before every sign-in" || echo "no login banner")
-  credential  ${GUARDIAN_NAME} at ${GUARDIAN_TIER}
+  credential  ${GUARDIAN_NAME} (${GUARDIAN_DELEGATION})
   certificate ${TLS_MODE}
   conflux     $([ "$CONFLUX_CHANNEL" = local ] && echo "local, the one given; never replaced" || echo "${CONFLUX_CHANNEL}, $([ "${CONF[GUARDIAN_CONFLUX_UPDATES]:-on}" = on ] && echo "kept current hourly" || echo "the image's; updates off")"), pinned to ${GUARDIAN_PIN}
   telemetry   ${OTLP_ENDPOINT}, flows on unless turned off per node

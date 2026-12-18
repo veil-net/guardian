@@ -11,6 +11,7 @@ import {
   UnauthorizedException,
 } from '@nestjs/common';
 import type { ConfigType } from '@nestjs/config';
+import { Throttle } from '@nestjs/throttler';
 import type { Request, Response } from 'express';
 
 import {
@@ -19,6 +20,7 @@ import {
   McpAuthService,
   PROTECTED_RESOURCE_METADATA,
 } from '../auth/mcp-auth.service';
+import { OAUTH_TOKEN_THROTTLE } from '../common/throttle';
 import { mcpConfig } from '../config/mcp.config';
 import {
   GuardianApiClient,
@@ -107,6 +109,7 @@ export class OAuthController {
   }
 
   @Post('/oauth/token')
+  @Throttle(OAUTH_TOKEN_THROTTLE)
   async token(@Req() req: Request, @Res() res: Response): Promise<void> {
     res.setHeader('Cache-Control', 'no-store');
     res.setHeader('Pragma', 'no-cache');
@@ -120,23 +123,10 @@ export class OAuthController {
     }
     const fields = form.fields;
 
-    const grant = fields.grant_type;
-    if (grant !== 'authorization_code' && grant !== 'refresh_token') {
-      return refuse(
-        res,
-        'unsupported_grant_type',
-        'grant_type must be authorization_code or refresh_token.',
-      );
-    }
-    const missing = (
-      grant === 'authorization_code'
-        ? ['code', 'code_verifier', 'redirect_uri']
-        : ['refresh_token']
-    ).find((k) => !fields[k]);
-    if (missing) {
-      return refuse(res, 'invalid_request', `${missing} is required.`);
-    }
-
+    // Authenticate the confidential client before checking grant_type or grant
+    // fields so unauthenticated callers receive a uniform 401 invalid_client
+    // rather than an error-driven oracle over the token validation chain.
+    // Non-`guardian-sa-*` ids are rejected in memory without touching Keycloak.
     // Each upstream call is given `MCP_REQUEST_TIMEOUT_MS`; a slow one is not
     // cut shorter to fit Claude's wait, since the API would finish a
     // redemption it had started either way.
@@ -153,6 +143,23 @@ export class OAuthController {
         );
       }
       return this.unavailable(res, error);
+    }
+
+    const grant = fields.grant_type;
+    if (grant !== 'authorization_code' && grant !== 'refresh_token') {
+      return refuse(
+        res,
+        'unsupported_grant_type',
+        'grant_type must be authorization_code or refresh_token.',
+      );
+    }
+    const missing = (
+      grant === 'authorization_code'
+        ? ['code', 'code_verifier', 'redirect_uri']
+        : ['refresh_token']
+    ).find((k) => !fields[k]);
+    if (missing) {
+      return refuse(res, 'invalid_request', `${missing} is required.`);
     }
 
     let issued: Issued;

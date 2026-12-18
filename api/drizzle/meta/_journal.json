@@ -141,6 +141,13 @@
       "when": 1797347898938,
       "tag": "0019_pki_event_watched_by",
       "breakpoints": true
+    },
+    {
+      "idx": 20,
+      "version": "7",
+      "when": 1797590240069,
+      "tag": "0020_drop_guardian_tier",
+      "breakpoints": true
     }
   ]
 }

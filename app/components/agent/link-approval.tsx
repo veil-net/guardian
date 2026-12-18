@@ -115,12 +115,28 @@ export function LinkRoleRefused({ signer }: { signer: LinkSigner }) {
 }
 
 /** The request names a parameter more than once (RFC 6749 3.1): it is refused rather than one value chosen. */
-export function LinkRepeated({ signer, params }: { signer: LinkSigner; params: string[] }) {
+export function LinkRepeated({ signer, params }: { signer?: LinkSigner; params: string[] }) {
   return (
     <LinkCard signer={signer}>
       <Problem title="This link request isn’t valid">
         It names <span className="font-mono">{listWords(params)}</span> more than once. Start the link again from the AI
         client.
+      </Problem>
+    </LinkCard>
+  )
+}
+
+/**
+ * The request's client id or return address fails basic Guardian OAuth syntax
+ * (`guardian-sa-*` client id, https or loopback http return address with no
+ * fragment or credentials). Refused with static words before sign-in.
+ */
+export function LinkInvalid({ signer }: { signer?: LinkSigner }) {
+  return (
+    <LinkCard signer={signer}>
+      <Problem title="This client can’t be linked">
+        Its client id or return address isn’t valid for a Guardian agent. Check them on your Agent page, then start
+        again from the AI client.
       </Problem>
     </LinkCard>
   )

@@ -32,7 +32,7 @@ docker compose up -d --build --wait app
 | `app/(console)/` | Authenticated console routes; each page renders a view from `components/console/views/` |
 | `app/login` | Sign-in page (no self-registration; operator accounts live in Keycloak) |
 | `components/console/` | Shared console components, node detail sheet, and dialogs |
-| `lib/guardian/fixtures.ts` | Server-side fixture fleet served by `lib/server/fixture-backend.ts`. Toggle fields on `DEPLOYMENT` or `SESSION` to preview edge states (missing credential, offline signer, failing upstream, no metrics store, `tier1` pathLen-0 delegation, brokered login, lower operator roles) |
+| `lib/guardian/fixtures.ts` | Server-side fixture fleet served by `lib/server/fixture-backend.ts`. Toggle fields on `DEPLOYMENT` or `SESSION` to preview edge states (missing credential, offline signer, failing upstream, no metrics store, `pathLen` 0 delegation, brokered login, lower operator roles) |
 | `hooks/` | Per-resource TanStack Query hooks and keys; `use-console.ts` composes them for pages |
 | `stores/` | Zustand stores for session metadata and UI overlay state |
 | `app/api/auth/`, `app/api/guardian/` | BFF route handlers for OIDC auth and authenticated API proxying |

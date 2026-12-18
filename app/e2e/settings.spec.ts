@@ -12,6 +12,8 @@ test.describe("settings", () => {
     // The realm credential first: its time left, its facts, and how a new one is put in place on the host.
     await expect(sections.getByRole("tab", { name: "Realm credential" })).toHaveAttribute("aria-selected", "true")
     await expect(page.getByText("guardian_seal_key")).toBeVisible()
+    await expect(page.getByRole("row", { name: /^Delegation depth/ })).toContainText("pathLen 1")
+    await expect(page.getByRole("row", { name: /^Tier\b/ })).toHaveCount(0)
     await expect(page.getByRole("row", { name: /^Root key/ })).toContainText("Sealed · AES-256-GCM")
     const replace = page.locator("[data-slot=card]").filter({ has: page.getByRole("heading", { name: "Replace the realm credential" }) })
     await expect(replace.getByText("docker compose restart api")).toBeVisible()

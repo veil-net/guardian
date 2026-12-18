@@ -20,7 +20,6 @@ export default async function LoginPage({ searchParams }: { searchParams: Promis
     live: false,
     host: DEPLOYMENT.host,
     name: DEPLOYMENT.name,
-    tier: DEPLOYMENT.tier,
     profile: DEPLOYMENT.profile,
     identityMode: DEPLOYMENT.identityMode,
     // As the fixture deployment's profile, us-dod, has it. Drawn live only: on fixtures the form stands in for Keycloak's.
@@ -31,7 +30,7 @@ export default async function LoginPage({ searchParams }: { searchParams: Promis
     // Keycloak out of reach: the sign-in page, which says so when it fails.
     if (await currentSession().catch(() => undefined)) redirect("/overview")
     const c = liveConfig()
-    // No route answers before sign-in with the deployment's name or tier: the host and the profile say where this is.
+    // No route answers before sign-in with the deployment's name: the host and the profile say where this is.
     // Whether Keycloak shows the use notice is no secret: its own sign-in page shows it to anyone.
     settings = {
       live: true,

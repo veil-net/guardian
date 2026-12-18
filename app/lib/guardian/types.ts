@@ -314,8 +314,6 @@ export function summarizeCapabilities(
   return { items, readCount, writeCount }
 }
 
-/** traveller's tiers. tier0 is unpaid: its delegation is signed already expired. */
-export type Tier = "tier0" | "tier1" | "tier2" | "tier3"
 export type IdentityMode = "standalone" | "brokered"
 export type Profile = "us-dod" | "au-ism" | "uk-mod"
 export type MetricsStore = "ok" | "down" | "none"
@@ -342,8 +340,6 @@ export interface Deployment {
   /** `GUARDIAN_API_URL`: where a node reaches the API — the renewalUrl in every manifest. */
   apiUrl: string
   guardianId: string
-  /** Null for a credential that names none, as one handed over for an offline deployment may. */
-  tier: Tier | null
   identityMode: IdentityMode
   profile: Profile
   /** Whether the realm credential has been ingested. */

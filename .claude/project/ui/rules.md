@@ -113,7 +113,7 @@ spinner, table, tabs, textarea, toast, tooltip.
   operator: it adds no control a page lacks.
 - Permissions decide visibility: a control the operator's role may not use is
   absent, not disabled. A control the role may use but the state forbids (the
-  signer is down, the tier has no delegation) is disabled with the reason in a
+  signer is down, the credential has no delegation) is disabled with the reason in a
   tooltip.
 
 ## 6. Not busy; helper text short, in tooltips

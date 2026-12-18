@@ -33,7 +33,6 @@ export interface ApiGuardian {
   credentialUnchecked: CredentialRefusal | null
   guardianId?: string | null
   guardianName?: string
-  tier?: string | null
   realmId?: string
   genesis?: string
   parent?: string

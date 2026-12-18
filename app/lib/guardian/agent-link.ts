@@ -138,7 +138,17 @@ export function returnPath(next: string | null): string | undefined {
   if (url.origin !== base || url.pathname !== "/oauth/authorize") return undefined
   const query = authorizeQuery(url.searchParams)
   if (query === null) return undefined
-  return query ? `/oauth/authorize?${query}` : "/oauth/authorize"
+  // Enforce the same pre-auth checks as /oauth/authorize so /api/auth/login?next=...
+  // never persists an incomplete, repeated, non-agent, or malformed return URL.
+  const params: Record<string, string | string[]> = {}
+  for (const [k, v] of url.searchParams) {
+    const prev = params[k]
+    params[k] = prev === undefined ? v : Array.isArray(prev) ? [...prev, v] : [prev, v]
+  }
+  if (repeatedParams(params).length > 0) return undefined
+  const req = authorizeRequest(params)
+  if (!req || !isPlausibleAuthorizeRequest(req)) return undefined
+  return `/oauth/authorize?${query}`
 }
 
 /**
@@ -177,6 +187,40 @@ export function authorizeRequest(params: Record<string, string | string[] | unde
     response_type: out.response_type ?? "",
     ...out,
   } as ApiAuthorizeRequest
+}
+
+const LOOPBACK = new Set(["localhost", "127.0.0.1", "[::1]"])
+
+/**
+ * Syntactic check for an AI client's `redirect_uri` (mirrors `api/src/agent/redirects.ts`):
+ * `https:` or loopback `http:`, whole, with no fragment and no userinfo.
+ * Checked before sign-in so malformed or protocol-relative URIs are never carried into `next=`.
+ */
+export function isValidRedirectUri(uri: string): boolean {
+  let url: URL
+  try {
+    url = new URL(uri)
+  } catch {
+    return false
+  }
+  const secure = url.protocol === "https:" || (url.protocol === "http:" && LOOPBACK.has(url.hostname))
+  if (!secure) return false
+  if (url.hash || uri.includes("#") || url.username || url.password) return false
+  return true
+}
+
+/**
+ * Lightweight pre-auth structural check for `/oauth/authorize`: Guardian agents
+ * always use `guardian-sa-*` client IDs and an https or loopback http return
+ * address. Ownership and exact registered-redirect matching still run at the API
+ * after sign-in so unauthenticated callers gain no enumeration oracle.
+ */
+export function isPlausibleAuthorizeRequest(request: ApiAuthorizeRequest): boolean {
+  return (
+    request.client_id.startsWith("guardian-sa-") &&
+    request.client_id.length > "guardian-sa-".length &&
+    isValidRedirectUri(request.redirect_uri)
+  )
 }
 
 /** What the agent may do, by resource, in the catalogue's words: reads, then writes. */

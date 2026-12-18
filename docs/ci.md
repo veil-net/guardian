@@ -61,9 +61,9 @@ overridable with `channel: dev-latest`). Every job runs inside containers:
 | `api` | Full TypeScript typecheck (source, unit specs, and e2e specs) and Jest unit suite against the pinned `anchord` and `ci/tree/` credential |
 | `mcp` | TypeScript typecheck and unit tests for the MCP server |
 | `app`, `app-e2e` | Console typecheck and Playwright browser suite inside Playwright's pinned image (`desktop`, `mobile`, `dark`, axe accessibility, visual baselines; flaky retries fail the run) |
-| `deploy` | `setup.sh` syntax/help, channel selection (`ci/setup-channel.sh`), OTLP/TLS derivation and the Cloudflare gRPC check (`ci/setup-otel.sh`), standalone installer & wizard (`ci/setup-wizard.sh`), GHCR publish policy / `deploy` bundle / console-Keycloak icon parity (`ci/deploy-bundle.sh`), Compose resolution, sealed system compose check, and Caddyfile adaptation across TLS modes |
+| `deploy` | `setup.sh` syntax/help, channel selection (`ci/setup-channel.sh`), OTLP/TLS derivation and the Cloudflare gRPC check (`ci/setup-otel.sh`), standalone installer & wizard (`ci/setup-wizard.sh`), Kubernetes wizard & Helm chart checks (`ci/setup-k8s.sh`, `ci/helm-check.sh`), GHCR publish policy / `deploy` bundle / console-Keycloak icon parity (`ci/deploy-bundle.sh`), Compose resolution, and sealed system compose check |
 | `image-api` | Builds the API container image from the channel's real `conflux` release and verifies checksums and `anchorctl` lockdown mode |
-| `images` | Builds all remaining container images (`postgres`, `keycloak`, `collector`, `prometheus`, `app`, `mcp`, `caddy`) |
+| `images` | Builds all remaining container images (`postgres`, `keycloak`, `collector`, `prometheus`, `app`, `mcp`, `caddy`), and runs `ci/caddy-check.sh` against the built `caddy` image (Caddyfile adaptation across TLS modes, HSTS/header stripping, `:8443`/`:8444` client-IP trust boundary, `/oauth/authorize` method gating, TLS 1.2+ enforcement, and `/auth` rate limits) |
 | `system` | Runs the sealed full-stack system suite (`ci/system/run.sh --evidence`) with real `conflux` nodes across two sub-realms and all operator roles, uploading redacted logs and screenshots as artifacts |
 
 Linting, formatting, ShellCheck, `actionlint`, dependency/licence checks, and
