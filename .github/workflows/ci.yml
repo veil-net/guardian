@@ -298,6 +298,26 @@ jobs:
         run: docker run --rm -v "$PWD:/repo:ro" -w /repo "$PY_IMAGE" bash ci/setup-otel.sh
       - name: setup.sh standalone installer and guided wizard
         run: docker run --rm -v "$PWD:/repo:ro" -w /repo "$PY_IMAGE" bash ci/setup-wizard.sh
+      - name: setup.sh Kubernetes wizard, kubectl secrets, and Helm values validation
+        run: |
+          set -euo pipefail
+          out="$(mktemp -d "${RUNNER_TEMP}/k8s-vals.XXXXXX")"
+          trap 'rm -rf "$out"' EXIT
+          docker run --rm -v "$PWD:/repo:ro" -v "${out}:/export" -w /repo "$PY_IMAGE" \
+            bash ci/setup-k8s.sh --export-values /export
+          HELM_IMAGE="alpine/helm:3.17.3@sha256:d899e6316789fec04ee95300a18e454b7942539cbb3d89bde3e0655d6ca2e895"
+          for vf in "${out}"/*.yaml; do
+            [ -f "$vf" ] || { echo "::error::no values.yaml exported by ci/setup-k8s.sh" >&2; exit 1; }
+            base="$(basename "$vf" .yaml)"
+            rest="${base#*__}"
+            rel="${rest%%__*}"
+            ns="${rest#*__}"
+            docker run --rm -v "$PWD:/repo:ro" -v "${out}:/vals:ro" "$HELM_IMAGE" \
+              lint --strict /repo/charts/guardian -f "/vals/${base}.yaml" >/dev/null
+            docker run --rm -v "$PWD:/repo:ro" -v "${out}:/vals:ro" "$HELM_IMAGE" \
+              template "$rel" /repo/charts/guardian --namespace "$ns" -f "/vals/${base}.yaml" >/dev/null
+            echo "ok    helm lint & template passed for exported ${base}.yaml (release=${rel}, ns=${ns})"
+          done
       - name: Publish workflow policy, deploy bundle image, and standalone compose resolve
         run: bash ci/deploy-bundle.sh
       - name: Kubernetes Helm chart lints and renders across modes

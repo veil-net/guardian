@@ -1621,7 +1621,7 @@ run_k8s_setup() {
           fi
           warn "must be a whole number between ${min_deleg} and 3650"
         done
-        max_lead=$((KV[overlay.delegationDays] - 1))
+        max_lead=$(( ${KV[overlay.delegationDays]} - 1 ))
         [ "$max_lead" -gt 365 ] && max_lead=365
         def_lead="${KV[overlay.renewalLeadDays]:-14}"
         [ "$def_lead" -gt "$max_lead" ] && def_lead="$max_lead"

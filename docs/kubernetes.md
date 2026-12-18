@@ -9,7 +9,27 @@ The Helm chart in [`charts/guardian/`](../charts/guardian/) deploys the full Gua
 - Your Guardian realm credential (`guardian.credentials`).
 - A dedicated namespace per Guardian deployment (the chart's internal Service names match the DNS names baked into Guardian's stock images).
 
-## Quick start
+## Quick start (guided via `setup.sh`, no repo clone required)
+
+You do not need to clone this repository or install Docker on your Kubernetes workstation. Place your realm credential in `./secrets/guardian_credential` (or pass `--credential PATH`) and run `setup.sh` with `kubectl` and `helm` on your `PATH`:
+
+```bash
+curl -fsSLO https://raw.githubusercontent.com/veil-net/guardian/main/setup.sh
+chmod +x setup.sh
+./setup.sh --target k8s --credential /path/to/guardian.credentials
+```
+
+Running `./setup.sh` interactively without `--target` also lets you choose between `1) Docker Compose` and `2) Kubernetes (Helm)`.
+
+`setup.sh` walks you through the required settings (kubeconfig context, namespace, Helm release name, hostname, exposure via LoadBalancer / Ingress / Cloudflare Tunnel, existing cert-manager `ClusterIssuer` or `Issuer`, compliance profile, identity mode, and optional StorageClass / Reloader), then:
+
+1. Writes `./secrets/values.yaml` (`0600`, containing **zero plaintext secrets**) and `./secrets/k8s.env` (`0600`).
+2. Creates the namespace if absent and reconciles all required Kubernetes Secrets directly via `kubectl apply -f -` over stdin (`<fullname>-credential`, `<fullname>-secrets` preserving existing keys across upgrades, optional `<fullname>-cloudflared-token`, and optional CA Secrets).
+3. Deploys the published OCI chart (`oci://ghcr.io/veil-net/guardian/charts/guardian`, or `./charts/guardian` inside a repo checkout / `--chart PATH` for air-gapped `.tgz` installs) via `helm upgrade --install --wait --timeout 10m`.
+
+Pass `--no-start` to validate inputs and generate `./secrets/values.yaml` without touching the cluster. Re-running `./setup.sh` in the same directory auto-detects the Kubernetes deployment, preserves existing values and cluster Secrets, and upgrades via Helm.
+
+## Manual Helm install
 
 1. Create a dedicated namespace and store your realm credential in a Kubernetes Secret:
 
@@ -19,10 +39,10 @@ kubectl -n guardian create secret generic guardian-credential \
   --from-file=guardian_credential=./guardian.credentials
 ```
 
-2. Install the chart, indicating your existing cert-manager issuer:
+2. Install the chart (from the published OCI registry or a local `./charts/guardian` checkout), indicating your existing cert-manager issuer:
 
 ```bash
-helm upgrade --install guardian ./charts/guardian \
+helm upgrade --install guardian oci://ghcr.io/veil-net/guardian/charts/guardian \
   --namespace guardian \
   --set hostname=guardian.example.gov \
   --set tls.issuerRef.name=letsencrypt-prod \
@@ -30,7 +50,7 @@ helm upgrade --install guardian ./charts/guardian \
   --set secrets.guardianCredentialExistingSecret=guardian-credential
 ```
 
-For a namespace-scoped `Issuer` instead of a `ClusterIssuer`, set `--set tls.issuerRef.kind=Issuer`.
+For the `dev-latest` channel chart, pass `--version 0.0.0-dev`. For a namespace-scoped `Issuer` instead of a `ClusterIssuer`, set `--set tls.issuerRef.kind=Issuer`.
 
 ## TLS and cert-manager
 
