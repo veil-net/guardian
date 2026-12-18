@@ -246,13 +246,7 @@ printf '%s\n' KC_IMPORT_REALM_FILE=standalone.json GUARDIAN_APP_URL=https://guar
   GUARDIAN_API_URL=https://guardian.example.gov KEYCLOAK_PUBLIC_URL=https://guardian.example.gov/auth \
   GUARDIAN_OTLP_ENDPOINT=guardian.example.gov:443 NODE_UID=1000 GUARDIAN_LOGIN_BANNER=on >> "$env"
 docker compose --env-file "$env" config --quiet 2>&1 | grep 'variable is not set' && echo FAIL
-C=$(sed -n 's/^ARG CADDY_IMAGE=//p' caddy/Dockerfile)   # the caddy the edge image is built from
-docker run --rm -v "$PWD/caddy/Caddyfile:/etc/caddy/Caddyfile:ro" $C caddy fmt --diff /etc/caddy/Caddyfile \
-  | grep -E '^[-+] ' && echo FAIL           # exits 0 either way; a -/+ line is drift
-for tls in internal own acme; do for ip in "" 192.0.2.10; do   # GUARDIAN_HOST alone, and with GUARDIAN_HOST_IP
-  docker run --rm -v "$PWD/caddy/Caddyfile:/etc/caddy/Caddyfile:ro" -e GUARDIAN_HOST=guardian.example.gov -e GUARDIAN_HOST_IP=$ip \
-    -e GUARDIAN_TLS=$tls -e GUARDIAN_ACME_EMAIL=ops@example.gov $C caddy adapt --config /etc/caddy/Caddyfile >/dev/null
-done; done
+bash ci/caddy-check.sh                         # builds caddy (with caddy-ratelimit), checks caddy fmt/adapt across TLS modes, HSTS/header stripping, /oauth/authorize 405, TLS 1.2+, and live /auth rate limits
 # Which address each listener passes on: caddy with a self-signed certificate at
 # /etc/caddy/tls and /etc/caddy/ca, an echo of X-Forwarded-For as `app` and `api`
 # on one network, then curl --resolve guardian.example.gov:<port>:<caddy> with a

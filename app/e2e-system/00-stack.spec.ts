@@ -68,6 +68,15 @@ test("caddy routes only what it should", async ({ request }) => {
     expect(res.status(), method).toBe(405)
     expect(res.headers()["allow"], method).toBe("GET, HEAD")
   }
+  // Security headers and stripped origin stack headers on root and console pages.
+  for (const path of ["/", "/login"]) {
+    const res = await request.get(path, { maxRedirects: 0 })
+    const h = res.headers()
+    expect(h["strict-transport-security"], path).toBe("max-age=31536000; includeSubDomains")
+    for (const leaked of ["server", "via", "x-nextjs-cache", "x-nextjs-prerender", "x-nextjs-stale-time"]) {
+      expect(h[leaked], `${path} leaked ${leaked}`).toBeUndefined()
+    }
+  }
 })
 
 test("the BFF refuses what it should", async ({ request }) => {

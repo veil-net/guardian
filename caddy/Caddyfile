@@ -81,13 +81,18 @@
 # and renewed automatically, which needs a public DNS name pointing here and the
 # internet.
 (tls-internal) {
-	tls /etc/caddy/tls/server.crt /etc/caddy/tls/server.key
+	tls /etc/caddy/tls/server.crt /etc/caddy/tls/server.key {
+		protocols tls1.2 tls1.3
+	}
 }
 (tls-own) {
-	tls /etc/caddy/tls/server.crt /etc/caddy/tls/server.key
+	tls /etc/caddy/tls/server.crt /etc/caddy/tls/server.key {
+		protocols tls1.2 tls1.3
+	}
 }
 (tls-acme) {
 	tls {
+		protocols tls1.2 tls1.3
 		issuer acme {
 			email {$GUARDIAN_ACME_EMAIL}
 			# TLS-ALPN on 443 only: port 80 is not published, so HTTP-01 on 8080
@@ -100,10 +105,43 @@
 (routes) {
 	import tls-{$GUARDIAN_TLS:internal}
 
-	header -Server
+	header {
+		-Server
+		-Via
+		-X-Nextjs-Cache
+		-X-Nextjs-Prerender
+		-X-Nextjs-Stale-Time
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+	}
 
 	@keycloak path /auth /auth/*
 	handle @keycloak {
+		# Per-IP sliding-window throttling on Keycloak credential endpoints
+		# (login form POSTs and OIDC token endpoint). Keyed by {client_ip}
+		# (peer address on :8443, CF-Connecting-IP on :8444) with IPv6 /64
+		# bucketing, matching the API/MCP throttlers.
+		rate_limit {
+			zone kc_login {
+				match {
+					method POST
+					path /auth/realms/*/login-actions/authenticate
+				}
+				key {client_ip}
+				ipv6_prefix 64
+				events 20
+				window 1m
+			}
+			zone kc_token {
+				match {
+					method POST
+					path /auth/realms/*/protocol/openid-connect/token
+				}
+				key {client_ip}
+				ipv6_prefix 64
+				events 30
+				window 1m
+			}
+		}
 		# Keycloak keeps its own TLS inside the stack, from the stack's CA.
 		reverse_proxy https://keycloak:8443 {
 			header_up X-Forwarded-For {client_ip}
