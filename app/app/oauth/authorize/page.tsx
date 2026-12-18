@@ -97,7 +97,7 @@ export default async function AuthorizePage({
   } else if (!isPlausibleAuthorizeRequest(request)) {
     body = <LinkInvalid signer={signer} />
   } else if (!signer) {
-    body = <LinkSignIn next={query ? `/oauth/authorize?${query}` : "/oauth/authorize"} />
+    body = <LinkSignIn next={`/oauth/authorize?${query}`} />
   } else {
     body = <LinkApproval request={request} signer={signer} />
   }

@@ -25,21 +25,25 @@ const request =
 
 test("an AI client's request comes back to the approval page as it was", () => {
   expect(returnPath(request)).toBe(request)
-  expect(returnPath("/oauth/authorize")).toBe("/oauth/authorize")
 })
 
-test("anywhere else is the dashboard", () => {
+test("anywhere else, or an implausible /oauth/authorize request, is the dashboard", () => {
   for (const next of [
     null,
     "",
     "/overview",
+    "/oauth/authorize",
+    "/oauth/authorize?client_id=guardian-app&redirect_uri=https%3A%2F%2Fchatgpt.com%2Fcb",
+    "/oauth/authorize?client_id=guardian-sa-&redirect_uri=https%3A%2F%2Fchatgpt.com%2Fcb",
+    "/oauth/authorize?client_id=guardian-sa-agt03e4f&redirect_uri=http%3A%2F%2Fevil.example%2Fcb",
+    `${request}&state=dup`,
     "//evil.example/oauth/authorize?a=b",
     "/oauth/authorizex?client_id=x",
     "/oauth/authorize/../overview",
     "/oauth/authorize\\@evil.example",
     "https://evil.example/oauth/authorize?client_id=x",
   ])
-    expect(returnPath(next)).toBeUndefined()
+    expect(returnPath(next), String(next)).toBeUndefined()
 })
 
 test("only the parameters the API takes are kept, each within its limit", () => {
@@ -63,9 +67,15 @@ test("one parameter over the API's limit is too long, though the whole would fit
 
 test("a failed sign-in's link goes back to the approval page, and nowhere else", () => {
   expect(signInHref(request)).toBe(`/api/auth/login?next=${encodeURIComponent(request)}`)
-  expect(signInHref("/oauth/authorize")).toBe(`/api/auth/login?next=${encodeURIComponent("/oauth/authorize")}`)
-  for (const next of [null, "/overview", "/oauth/authorizex?client_id=x", `/oauth/authorize?state=${"x".repeat(2001)}`])
-    expect(signInHref(next)).toBe("/api/auth/login")
+  for (const next of [
+    null,
+    "/overview",
+    "/oauth/authorize",
+    "/oauth/authorizex?client_id=x",
+    "/oauth/authorize?client_id=guardian-app&redirect_uri=https%3A%2F%2Fchatgpt.com%2Fcb",
+    `/oauth/authorize?state=${"x".repeat(2001)}`,
+  ])
+    expect(signInHref(next), String(next)).toBe("/api/auth/login")
 })
 
 test("a repeated parameter is refused, not chosen", () => {
@@ -101,6 +111,13 @@ test("pre-auth syntax checks accept Guardian agents with https or loopback redir
     isPlausibleAuthorizeRequest({
       response_type: "code",
       client_id: "guardian-app",
+      redirect_uri: "https://claude.ai/api/mcp/auth_callback",
+    })
+  ).toBe(false)
+  expect(
+    isPlausibleAuthorizeRequest({
+      response_type: "code",
+      client_id: "guardian-sa-",
       redirect_uri: "https://claude.ai/api/mcp/auth_callback",
     })
   ).toBe(false)

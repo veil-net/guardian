@@ -179,9 +179,22 @@ describe('OAuthController', () => {
     ];
     for (const form of forms) {
       auth.clientToken.mockRejectedValueOnce(new UnauthorizedException('no'));
-      const res = await token(form, basic('guardian-app', 'x')).expect(401);
-      expect(errorOf(res)).toBe('invalid_client');
-      expect(res.headers['www-authenticate']).toBe('Basic realm="guardian"');
+      const basicRes = await token(form, basic('guardian-app', 'x')).expect(
+        401,
+      );
+      expect(errorOf(basicRes)).toBe('invalid_client');
+      expect(basicRes.headers['www-authenticate']).toBe(
+        'Basic realm="guardian"',
+      );
+
+      auth.clientToken.mockRejectedValueOnce(new UnauthorizedException('no'));
+      const postRes = await token({
+        ...form,
+        client_id: 'guardian-app',
+        client_secret: 'x',
+      }).expect(401);
+      expect(errorOf(postRes)).toBe('invalid_client');
+      expect(postRes.headers['www-authenticate']).toBeUndefined();
     }
     expect(api.post).not.toHaveBeenCalled();
   });
@@ -355,43 +368,104 @@ describe('OAuthController throttling', () => {
       ],
     }).compile();
     app = module.createNestApplication();
+    // Mirror main.ts: trust one proxy hop (Caddy) so X-Forwarded-For sets req.ip.
+    (
+      app.getHttpAdapter().getInstance() as {
+        set: (k: string, v: unknown) => void;
+      }
+    ).set('trust proxy', 1);
     await app.init();
   });
   afterAll(() => app.close());
 
-  it('limits POST /oauth/token to 10/min per credential and 20/min per address', async () => {
+  it('limits Basic POST /oauth/token to 10/min per normalised credential and 20/min per address with Retry-After', async () => {
     const http = () => supertest(app.getHttpServer());
-    // 10 attempts with one credential succeed (401 invalid_client), 11th is 429.
+    const ip = '198.51.100.10';
+    const b64 = Buffer.from('guardian-sa-cred1:bad').toString('base64');
+    // 10 attempts with one credential succeed (401 invalid_client), alternating
+    // scheme casing/whitespace so bucket-splitting is ruled out.
     for (let i = 0; i < 10; i++) {
+      const hdr = i % 2 === 0 ? `Basic ${b64}` : `BASIC   ${b64}`;
       await http()
         .post('/oauth/token')
-        .set('Authorization', basic('guardian-sa-cred1', 'bad'))
+        .set('X-Forwarded-For', ip)
+        .set('Authorization', hdr)
         .type('form')
         .send({ grant_type: 'refresh_token', refresh_token: 'x' })
         .expect(401);
     }
-    await http()
+    const credBlocked = await http()
       .post('/oauth/token')
-      .set('Authorization', basic('guardian-sa-cred1', 'bad'))
+      .set('X-Forwarded-For', ip)
+      .set('Authorization', `basic ${b64}`)
       .type('form')
       .send({ grant_type: 'refresh_token', refresh_token: 'x' })
       .expect(429);
+    expect(credBlocked.headers['retry-after']).toBeDefined();
 
     // Varying the credential hits the 20/min per-address ceiling on the 21st total request.
-    // 11 requests were already counted against the address above (10 + the 11th which hit default after address passed).
+    // 11 requests were already counted against the address above.
     for (let i = 0; i < 9; i++) {
       await http()
         .post('/oauth/token')
+        .set('X-Forwarded-For', ip)
         .set('Authorization', basic(`guardian-sa-other-${i}`, 'bad'))
         .type('form')
         .send({ grant_type: 'refresh_token', refresh_token: 'x' })
         .expect(401);
     }
-    await http()
+    const ipBlocked = await http()
       .post('/oauth/token')
+      .set('X-Forwarded-For', ip)
       .set('Authorization', basic('guardian-sa-other-final', 'bad'))
       .type('form')
       .send({ grant_type: 'refresh_token', refresh_token: 'x' })
       .expect(429);
+    expect(ipBlocked.headers['retry-after-address']).toBeDefined();
+  });
+
+  it('tracks client_secret_post per credential behind shared NAT and collapses IPv6 /64 for the address ceiling', async () => {
+    const http = () => supertest(app.getHttpServer());
+    // Two distinct client_secret_post callers behind the same IPv6 /64 each get
+    // their own 10/min credential bucket, then hit the shared 20/min /64 ceiling.
+    for (let i = 0; i < 10; i++) {
+      await http()
+        .post('/oauth/token')
+        .set('X-Forwarded-For', '2001:db8:abcd:1234::1')
+        .type('form')
+        .send({
+          client_id: 'guardian-sa-post-a',
+          client_secret: 'secret-a',
+          grant_type: 'refresh_token',
+          refresh_token: 'x',
+        })
+        .expect(401);
+    }
+    for (let i = 0; i < 10; i++) {
+      await http()
+        .post('/oauth/token')
+        .set('X-Forwarded-For', '2001:db8:abcd:1234::2')
+        .type('form')
+        .send({
+          client_id: 'guardian-sa-post-b',
+          client_secret: 'secret-b',
+          grant_type: 'refresh_token',
+          refresh_token: 'x',
+        })
+        .expect(401);
+    }
+    // 21st request from a third host in the same /64 with a fresh credential hits 429.
+    const v6Blocked = await http()
+      .post('/oauth/token')
+      .set('X-Forwarded-For', '2001:db8:abcd:1234::3')
+      .type('form')
+      .send({
+        client_id: 'guardian-sa-post-c',
+        client_secret: 'secret-c',
+        grant_type: 'refresh_token',
+        refresh_token: 'x',
+      })
+      .expect(429);
+    expect(v6Blocked.headers['retry-after-address']).toBeDefined();
   });
 });

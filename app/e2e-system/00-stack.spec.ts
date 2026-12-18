@@ -62,12 +62,22 @@ test("caddy routes only what it should", async ({ request }) => {
     expect(res.status(), path).toBe(404)
     expect(res.headers()["content-type"], path).toContain("text/html")
   }
-  // /oauth/authorize accepts GET/HEAD only.
+  // /oauth/authorize accepts GET/HEAD only, and refuses non-agent client IDs or
+  // malformed redirect URIs before offering sign-in.
   for (const method of ["POST", "PUT", "DELETE"] as const) {
     const res = await request.fetch("/oauth/authorize", { method })
     expect(res.status(), method).toBe(405)
     expect(res.headers()["allow"], method).toBe("GET, HEAD")
   }
+  const badAuth = await request.get(
+    "/oauth/authorize?client_id=guardian-app&redirect_uri=https%3A%2F%2Fevil.example%2Fcb&response_type=code"
+  )
+  expect(badAuth.status()).toBe(200)
+  const badAuthHtml = await badAuth.text()
+  expect(badAuthHtml).toContain("This client can’t be linked")
+  expect(badAuthHtml).not.toContain("Sign in to link an AI client")
+  expect(badAuthHtml).not.toContain("/api/auth/login?next=")
+  expect(badAuthHtml).not.toContain("evil.example")
   // Security headers and stripped origin stack headers on root and console pages.
   for (const path of ["/", "/login"]) {
     const res = await request.get(path, { maxRedirects: 0 })
@@ -174,5 +184,5 @@ test("Keycloak's guardian realm disables admin-cli and refuses password grants o
   expect([400, 401]).toContain(token.status())
   const body = (await token.json()) as { error?: string }
   // Never invalid_grant (which would mean client validation passed and reached credential checking).
-  expect(body.error).not.toBe("invalid_grant")
+  expect(["invalid_client", "unauthorized_client"]).toContain(body.error)
 })

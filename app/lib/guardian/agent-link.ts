@@ -138,7 +138,17 @@ export function returnPath(next: string | null): string | undefined {
   if (url.origin !== base || url.pathname !== "/oauth/authorize") return undefined
   const query = authorizeQuery(url.searchParams)
   if (query === null) return undefined
-  return query ? `/oauth/authorize?${query}` : "/oauth/authorize"
+  // Enforce the same pre-auth checks as /oauth/authorize so /api/auth/login?next=...
+  // never persists an incomplete, repeated, non-agent, or malformed return URL.
+  const params: Record<string, string | string[]> = {}
+  for (const [k, v] of url.searchParams) {
+    const prev = params[k]
+    params[k] = prev === undefined ? v : Array.isArray(prev) ? [...prev, v] : [prev, v]
+  }
+  if (repeatedParams(params).length > 0) return undefined
+  const req = authorizeRequest(params)
+  if (!req || !isPlausibleAuthorizeRequest(req)) return undefined
+  return `/oauth/authorize?${query}`
 }
 
 /**
@@ -206,7 +216,11 @@ export function isValidRedirectUri(uri: string): boolean {
  * after sign-in so unauthenticated callers gain no enumeration oracle.
  */
 export function isPlausibleAuthorizeRequest(request: ApiAuthorizeRequest): boolean {
-  return request.client_id.startsWith("guardian-sa-") && isValidRedirectUri(request.redirect_uri)
+  return (
+    request.client_id.startsWith("guardian-sa-") &&
+    request.client_id.length > "guardian-sa-".length &&
+    isValidRedirectUri(request.redirect_uri)
+  )
 }
 
 /** What the agent may do, by resource, in the catalogue's words: reads, then writes. */
