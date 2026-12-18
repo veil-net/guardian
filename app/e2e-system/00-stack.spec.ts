@@ -62,6 +62,12 @@ test("caddy routes only what it should", async ({ request }) => {
     expect(res.status(), path).toBe(404)
     expect(res.headers()["content-type"], path).toContain("text/html")
   }
+  // /oauth/authorize accepts GET/HEAD only.
+  for (const method of ["POST", "PUT", "DELETE"] as const) {
+    const res = await request.fetch("/oauth/authorize", { method })
+    expect(res.status(), method).toBe(405)
+    expect(res.headers()["allow"], method).toBe("GET, HEAD")
+  }
 })
 
 test("the BFF refuses what it should", async ({ request }) => {

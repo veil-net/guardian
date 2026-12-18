@@ -3,11 +3,14 @@ import {
   UnauthorizedException,
   type INestApplication,
 } from '@nestjs/common';
+import { APP_GUARD } from '@nestjs/core';
 import { Test } from '@nestjs/testing';
+import { ThrottlerGuard, ThrottlerModule } from '@nestjs/throttler';
 import supertest from 'supertest';
 import type { App } from 'supertest/types';
 
 import { McpAuthService } from '../auth/mcp-auth.service';
+import { mcpThrottlers } from '../common/throttle';
 import { mcpConfig } from '../config/mcp.config';
 import {
   GuardianApiClient,
@@ -167,6 +170,22 @@ describe('OAuthController', () => {
     });
   });
 
+  it('authenticates the client before validating grant_type or grant fields (no unauthenticated validation oracle)', async () => {
+    const forms: Record<string, string>[] = [
+      { grant_type: 'client_credentials' },
+      { grant_type: 'authorization_code' },
+      { grant_type: 'authorization_code', code: 'only-code' },
+      { grant_type: 'refresh_token' },
+    ];
+    for (const form of forms) {
+      auth.clientToken.mockRejectedValueOnce(new UnauthorizedException('no'));
+      const res = await token(form, basic('guardian-app', 'x')).expect(401);
+      expect(errorOf(res)).toBe('invalid_client');
+      expect(res.headers['www-authenticate']).toBe('Basic realm="guardian"');
+    }
+    expect(api.post).not.toHaveBeenCalled();
+  });
+
   it('answers invalid_client for wrong credentials, one missing, or both methods at once', async () => {
     auth.clientToken.mockRejectedValueOnce(new UnauthorizedException('no'));
     const wrong = await token(CODE, basic(CLIENT_ID, 'wrong')).expect(401);
@@ -314,5 +333,65 @@ describe('OAuthController', () => {
       const res = await token(REFRESH, basic(CLIENT_ID, SECRET)).expect(status);
       expect(errorOf(res)).toBe(error);
     }
+  });
+});
+
+describe('OAuthController throttling', () => {
+  let app: INestApplication<App>;
+  const auth = {
+    clientToken: jest.fn().mockRejectedValue(new UnauthorizedException('no')),
+  };
+  const api = { post: jest.fn() };
+
+  beforeAll(async () => {
+    const module = await Test.createTestingModule({
+      imports: [ThrottlerModule.forRoot(mcpThrottlers())],
+      controllers: [OAuthController],
+      providers: [
+        { provide: McpAuthService, useValue: auth },
+        { provide: GuardianApiClient, useValue: api },
+        { provide: mcpConfig.KEY, useValue: { publicUrl: BASE } },
+        { provide: APP_GUARD, useClass: ThrottlerGuard },
+      ],
+    }).compile();
+    app = module.createNestApplication();
+    await app.init();
+  });
+  afterAll(() => app.close());
+
+  it('limits POST /oauth/token to 10/min per credential and 20/min per address', async () => {
+    const http = () => supertest(app.getHttpServer());
+    // 10 attempts with one credential succeed (401 invalid_client), 11th is 429.
+    for (let i = 0; i < 10; i++) {
+      await http()
+        .post('/oauth/token')
+        .set('Authorization', basic('guardian-sa-cred1', 'bad'))
+        .type('form')
+        .send({ grant_type: 'refresh_token', refresh_token: 'x' })
+        .expect(401);
+    }
+    await http()
+      .post('/oauth/token')
+      .set('Authorization', basic('guardian-sa-cred1', 'bad'))
+      .type('form')
+      .send({ grant_type: 'refresh_token', refresh_token: 'x' })
+      .expect(429);
+
+    // Varying the credential hits the 20/min per-address ceiling on the 21st total request.
+    // 11 requests were already counted against the address above (10 + the 11th which hit default after address passed).
+    for (let i = 0; i < 9; i++) {
+      await http()
+        .post('/oauth/token')
+        .set('Authorization', basic(`guardian-sa-other-${i}`, 'bad'))
+        .type('form')
+        .send({ grant_type: 'refresh_token', refresh_token: 'x' })
+        .expect(401);
+    }
+    await http()
+      .post('/oauth/token')
+      .set('Authorization', basic('guardian-sa-other-final', 'bad'))
+      .type('form')
+      .send({ grant_type: 'refresh_token', refresh_token: 'x' })
+      .expect(429);
   });
 });

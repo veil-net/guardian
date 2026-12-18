@@ -155,6 +155,15 @@
 		}
 	}
 
+	@oauth_authorize_bad_method {
+		path /oauth/authorize
+		not method GET HEAD
+	}
+	handle @oauth_authorize_bad_method {
+		header Allow "GET, HEAD"
+		respond 405
+	}
+
 	@mcp path /mcp /mcp/*
 	handle @mcp {
 		reverse_proxy http://mcp:3002 {

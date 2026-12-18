@@ -183,6 +183,24 @@ test.describe("linking an AI client to a person's agent", () => {
     await expect(page.getByRole("button", { name: "Approve link" })).toHaveCount(0)
     expect(asked).toEqual([])
   })
+
+  test("refuses non-agent client IDs and malformed return addresses before asking the API", async ({ page }) => {
+    const asked = askedOf(page)
+    const cases: Record<string, string>[] = [
+      { client_id: "guardian-app" },
+      { redirect_uri: "//evil.example/cb" },
+      { redirect_uri: "http://evil.example/cb" },
+      { redirect_uri: "https://claude.ai/api/mcp/auth_callback#frag" },
+      { redirect_uri: "https://user:pass@claude.ai/api/mcp/auth_callback" },
+    ]
+    for (const over of cases) {
+      await page.goto(ask(over))
+      await expect(page.getByRole("heading", { level: 1, name: "This client can’t be linked" })).toBeVisible()
+      await expect(page.getByRole("button", { name: "Approve link" })).toHaveCount(0)
+      await expect(page.getByText("evil.example")).toHaveCount(0)
+    }
+    expect(asked).toEqual([])
+  })
 })
 
 test.describe("an agent's scopes as its tasks change", () => {

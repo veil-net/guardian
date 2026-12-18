@@ -1,6 +1,13 @@
 import { expect, test } from "@playwright/test"
 
-import { authorizeQuery, authorizeRequest, repeatedParams, signInHref } from "@/lib/guardian/agent-link"
+import {
+  authorizeQuery,
+  authorizeRequest,
+  isPlausibleAuthorizeRequest,
+  isValidRedirectUri,
+  repeatedParams,
+  signInHref,
+} from "@/lib/guardian/agent-link"
 import { returnPath } from "@/lib/server/session"
 
 // Words, not a screen: one project reads them.
@@ -66,4 +73,35 @@ test("a repeated parameter is refused, not chosen", () => {
   expect(repeatedParams(params)).toEqual(["state"])
   expect(repeatedParams({ client_id: "c", other: ["a", "b"] })).toEqual([])
   expect(authorizeRequest({ client_id: "c" })).toBeNull()
+})
+
+test("pre-auth syntax checks accept Guardian agents with https or loopback redirects and reject malformed URIs", () => {
+  expect(isValidRedirectUri("https://chatgpt.com/connector_platform_oauth_redirect")).toBe(true)
+  expect(isValidRedirectUri("http://localhost:8765/callback")).toBe(true)
+  expect(isValidRedirectUri("http://127.0.0.1:4321/cb")).toBe(true)
+  expect(isValidRedirectUri("http://[::1]:4321/cb")).toBe(true)
+  for (const bad of [
+    "//evil.example/cb",
+    "http://evil.example/cb",
+    "javascript:alert(1)",
+    "https://claude.ai/cb#frag",
+    "https://user:pass@claude.ai/cb",
+    "not-a-url",
+  ]) {
+    expect(isValidRedirectUri(bad), bad).toBe(false)
+  }
+  expect(
+    isPlausibleAuthorizeRequest({
+      response_type: "code",
+      client_id: "guardian-sa-agt03e4f",
+      redirect_uri: "https://claude.ai/api/mcp/auth_callback",
+    })
+  ).toBe(true)
+  expect(
+    isPlausibleAuthorizeRequest({
+      response_type: "code",
+      client_id: "guardian-app",
+      redirect_uri: "https://claude.ai/api/mcp/auth_callback",
+    })
+  ).toBe(false)
 })

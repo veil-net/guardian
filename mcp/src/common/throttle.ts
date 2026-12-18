@@ -26,6 +26,16 @@ export function credentialTracker(req: Record<string, unknown>): string {
   return `cred:${createHash('sha256').update(auth.trim()).digest('base64url')}`;
 }
 
+/**
+ * Tight per-route limits for `POST /oauth/token`, which unauthenticated callers
+ * can reach directly: 20 req/min per IP (evaluated first as `address`) and
+ * 10 req/min per credential (or IP when unauthenticated).
+ */
+export const OAUTH_TOKEN_THROTTLE = {
+  address: { limit: 20, ttl: 60_000 },
+  default: { limit: 10, ttl: 60_000 },
+};
+
 export function mcpThrottlers(): ThrottlerOptions[] {
   return [
     {

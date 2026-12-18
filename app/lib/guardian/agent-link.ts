@@ -179,6 +179,36 @@ export function authorizeRequest(params: Record<string, string | string[] | unde
   } as ApiAuthorizeRequest
 }
 
+const LOOPBACK = new Set(["localhost", "127.0.0.1", "[::1]"])
+
+/**
+ * Syntactic check for an AI client's `redirect_uri` (mirrors `api/src/agent/redirects.ts`):
+ * `https:` or loopback `http:`, whole, with no fragment and no userinfo.
+ * Checked before sign-in so malformed or protocol-relative URIs are never carried into `next=`.
+ */
+export function isValidRedirectUri(uri: string): boolean {
+  let url: URL
+  try {
+    url = new URL(uri)
+  } catch {
+    return false
+  }
+  const secure = url.protocol === "https:" || (url.protocol === "http:" && LOOPBACK.has(url.hostname))
+  if (!secure) return false
+  if (url.hash || uri.includes("#") || url.username || url.password) return false
+  return true
+}
+
+/**
+ * Lightweight pre-auth structural check for `/oauth/authorize`: Guardian agents
+ * always use `guardian-sa-*` client IDs and an https or loopback http return
+ * address. Ownership and exact registered-redirect matching still run at the API
+ * after sign-in so unauthenticated callers gain no enumeration oracle.
+ */
+export function isPlausibleAuthorizeRequest(request: ApiAuthorizeRequest): boolean {
+  return request.client_id.startsWith("guardian-sa-") && isValidRedirectUri(request.redirect_uri)
+}
+
 /** What the agent may do, by resource, in the catalogue's words: reads, then writes. */
 export function mayDo(scopes: readonly ServiceAccountScope[]): {
   read: string[]
