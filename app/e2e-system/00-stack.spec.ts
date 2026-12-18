@@ -74,10 +74,14 @@ test("caddy routes only what it should", async ({ request }) => {
   )
   expect(badAuth.status()).toBe(200)
   const badAuthHtml = await badAuth.text()
-  expect(badAuthHtml).toContain("This client can’t be linked")
-  expect(badAuthHtml).not.toContain("Sign in to link an AI client")
+  // Next.js App Router includes the requested URL's query string in its
+  // <script> flight router state; rendered markup must never reflect it, and
+  // neither markup nor flight payload may carry a /api/auth/login?next= link.
+  const visibleHtml = badAuthHtml.replace(/<script[\s\S]*?<\/script>/gi, "")
+  expect(visibleHtml).toContain("This client can’t be linked")
+  expect(visibleHtml).not.toContain("Sign in to link an AI client")
+  expect(visibleHtml).not.toContain("evil.example")
   expect(badAuthHtml).not.toContain("/api/auth/login?next=")
-  expect(badAuthHtml).not.toContain("evil.example")
   // Security headers and stripped origin stack headers on root and console pages.
   for (const path of ["/", "/login"]) {
     const res = await request.get(path, { maxRedirects: 0 })
