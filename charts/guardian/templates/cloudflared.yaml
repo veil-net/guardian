@@ -53,6 +53,8 @@ spec:
           imagePullPolicy: {{ .Values.image.pullPolicy }}
           args:
             - tunnel
+            - --protocol
+            - http2
             - run
             - --token-file
             - /run/secrets/cloudflared_token

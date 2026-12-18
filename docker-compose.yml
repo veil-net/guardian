@@ -661,11 +661,13 @@ services:
     # retries an origin that is not answering yet, serving a 502 meanwhile.
     networks:
       - guardian-edge
-    # The image's entrypoint is already `cloudflared --no-autoupdate`. The token
-    # as a file, never `--token` or TUNNEL_TOKEN: the command line is in
+    # The image's entrypoint is already `cloudflared --no-autoupdate`. Pin the
+    # edge transport to HTTP/2 over TCP so successful OTLP/gRPC responses keep
+    # their `grpc-status` trailers (cloudflared's default QUIC drops them). The
+    # token is a file, never `--token` or TUNNEL_TOKEN: the command line is in
     # `docker inspect` and the host's process list, and the environment is in
     # `docker inspect`.
-    command: tunnel run --token-file /run/secrets/cloudflared_token
+    command: tunnel --protocol http2 run --token-file /run/secrets/cloudflared_token
     secrets:
       - cloudflared_token
     volumes:
