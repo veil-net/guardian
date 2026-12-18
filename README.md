@@ -95,8 +95,11 @@ generated secrets for Docker Compose; `secrets/values.yaml` and
 Kubernetes), so backing up `secrets/` (and your Kubernetes Secrets when on K8s)
 alongside your PostgreSQL dump covers the full deployment. To change a setting
 later, edit `secrets/.env` (Docker) or `secrets/values.yaml` (Kubernetes) and
-re-run `./setup.sh`. See [docs/deployment.md](docs/deployment.md#first-run) and
-[docs/kubernetes.md](docs/kubernetes.md).
+re-run `./setup.sh`. For Cloudflare Tunnel published-application TLS settings
+(`Use HTTP/2 to origin`, `CA Pool`, `Origin Server Name`, and the per-domain
+**Network → gRPC** toggle) and outbound TCP 7844, see
+[docs/deployment.md#through-a-cloudflare-tunnel](docs/deployment.md#through-a-cloudflare-tunnel)
+and [docs/kubernetes.md#routing-and-ingress](docs/kubernetes.md#routing-and-ingress).
 
 **FIPS Node base (opt-in).** By default, Node services use stock Node so any
 host can build or run the stack quickly. To run Node crypto inside a

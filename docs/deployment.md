@@ -191,28 +191,38 @@ to be exposed (`GUARDIAN_BIND_ADDR=127.0.0.1` is the default it offers).
 asks for the token, and again on every later run in Cloudflare mode. In the
 Cloudflare dashboard (Zero Trust, Networks, Tunnels):
 
-1. Create a tunnel of type cloudflared and name it.
+1. Create a tunnel of type `cloudflared` and name it.
 2. On its install page, copy the token: the base64 string after `--token`.
    Paste it (or a file holding it) when setup asks, or place it at
    `secrets/cloudflared_token`.
-3. Add a public hostname, `GUARDIAN_HOST`, routed to `https://caddy:8444`
-   (Caddy's internal tunnel listener), with:
+3. Under the tunnel's **Routes** tab, add a **Published application** for
+   `GUARDIAN_HOST` with **Service URL** `https://caddy:8444` (Caddy's internal
+   tunnel listener — never `:8443`, or audit logs will record `cloudflared`'s
+   container IP instead of the client's `CF-Connecting-IP`). Expand
+   **Additional application settings → TLS** and set:
 
    | Setting | Value | Purpose |
    |---|---|---|
-   | Origin Server Name | `GUARDIAN_HOST` | Matches Caddy's TLS certificate SAN |
+   | Service URL | `https://caddy:8444` | Routes to Caddy's internal tunnel listener, which trusts `CF-Connecting-IP` |
+   | Origin Server Name | `GUARDIAN_HOST` | SNI hostname matching Caddy's TLS certificate SAN |
    | CA Pool | `/etc/cloudflared/ca/ca.crt` | The CA that issued Caddy's certificate: the stack's own under `GUARDIAN_TLS=internal`. For an `own` certificate set by hand, `/etc/cloudflared/ca/edge-ca.crt` when `GUARDIAN_TLS_CA` names its private CA, or empty when it is publicly trusted |
-   | HTTP2 connection | **On** (`http2Origin: true`) | Required for OTLP/gRPC over HTTP/2 to Caddy's `:8444` listener |
-   | No TLS Verify | **Off** | Cloudflare verifies Caddy |
+   | Disable TLS certificate verification | **Off** | Cloudflare verifies Caddy's certificate |
+   | Match SNI to host | **Off** | Leave off when Origin Server Name is set explicitly |
+   | Use HTTP/2 to origin | **On** (`http2Origin: true`) | Required for OTLP/gRPC over HTTP/2 to Caddy's `:8444` listener |
 
-4. On the zone, **Network → gRPC**: on.
+4. Enable **gRPC** on the domain (zone) itself — this is a per-domain setting,
+   not under Zero Trust / Tunnels: go back to **Account home → click your
+   domain → Network → gRPC: On** (the tunnel's DNS record must stay proxied /
+   orange-clouded).
 
 Setup enables the `tunnel` profile, configures
 `GUARDIAN_OTLP_ENDPOINT=${GUARDIAN_HOST}:443`, and leaves
 `GUARDIAN_OTLP_CA_FILE` empty so nodes verify Cloudflare's public edge
-certificate against their OS trust store. `GUARDIAN_TLS=acme` is rejected in
-this mode. Switching back to a direct choice and re-running removes
-`cloudflared`.
+certificate against their OS trust store. `cloudflared` is pinned to
+`--protocol http2` (over TCP) rather than QUIC so successful OTLP/gRPC responses
+preserve their `grpc-status` trailers; the host must allow **outbound TCP 7844**
+to Cloudflare (QUIC used UDP 7844). `GUARDIAN_TLS=acme` is rejected in this
+mode. Switching back to a direct choice and re-running removes `cloudflared`.
 
 The zone's gRPC setting is easy to miss. With it off, Cloudflare's edge answers
 every node's OTLP/gRPC export with a 403 of its own (`server: cloudflare`, with

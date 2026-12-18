@@ -63,7 +63,15 @@ For the `dev-latest` channel chart and images, pass `--version 0.0.0-dev --set i
 
 - **Default (`edge.service.type=LoadBalancer`):** Caddy exposes TCP 443 directly, carrying HTTPS, HTTP/2, OTLP/gRPC (`/opentelemetry.proto.collector.*`), MCP (`/mcp`), Keycloak (`/auth`), public CRLs (`/ca/*`), and node renewal (`POST /nodes/<uuid>/credential`) while keeping Postgres, Prometheus, and operator API routes unreachable from outside the cluster.
 - **Kubernetes Ingress (`ingress.enabled=true`):** When routing through an existing Ingress controller, set `edge.service.type=ClusterIP`, `ingress.enabled=true`, and configure TLS passthrough (recommended so Caddy handles HTTP/2 + OTLP/gRPC and exact method/path filtering) via `ingress.annotations`.
-- **Cloudflare Tunnel (`cloudflared.enabled=true`):** Create a Secret with key `cloudflared_token`, set `cloudflared.tokenExistingSecret`, set `edge.service.type=ClusterIP` if you do not want a direct public LoadBalancer, and point your tunnel route at the internal-only Service `https://caddy-tunnel:8444` (never exposed on an external LoadBalancer, and restricted by `NetworkPolicy` to `cloudflared` pods alone) with Origin Server Name = `hostname` and HTTP/2 + Zone gRPC enabled. If Caddy's edge certificate is issued by a private CA, also set `cloudflared.originCaSecretName` to mount `ca.crt` at `/etc/cloudflared/ca/ca.crt` for Cloudflare's Origin CA Pool (`GUARDIAN_OTLP_CA_FILE` is automatically omitted in Cloudflare mode so nodes validate Cloudflare's public edge certificate).
+- **Cloudflare Tunnel (`cloudflared.enabled=true`):** Create a Secret with key `cloudflared_token`, set `cloudflared.tokenExistingSecret`, and set `edge.service.type=ClusterIP` if you do not want a direct public LoadBalancer. The chart runs `cloudflared` with `--protocol http2` (requires outbound **TCP 7844** to Cloudflare so OTLP/gRPC `grpc-status` trailers reach nodes). In the Cloudflare dashboard (**Networking → Tunnels → Routes → Published application**), configure:
+  - **Service URL:** `https://caddy-tunnel:8444` (internal-only Service restricted by `NetworkPolicy` to `cloudflared` pods alone, preserving `CF-Connecting-IP`)
+  - **Additional application settings → TLS:**
+    - **Origin Server Name:** your `hostname`
+    - **CA Pool:** `/etc/cloudflared/ca/ca.crt` if Caddy's edge certificate is issued by a private CA (with `cloudflared.originCaSecretName` set), or empty if publicly trusted
+    - **Disable TLS certificate verification:** **Off**
+    - **Match SNI to host:** **Off**
+    - **Use HTTP/2 to origin:** **On**
+  - **Per-domain gRPC toggle:** go to **Account home → your domain → Network → gRPC: On** (not under Tunnels; DNS record must be proxied). `GUARDIAN_OTLP_CA_FILE` is automatically omitted in Cloudflare mode so nodes validate Cloudflare's public edge certificate.
 
 ## Profiles, identity modes, and secrets
 
