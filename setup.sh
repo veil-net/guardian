@@ -42,6 +42,8 @@ SECRETS="${ROOT}/secrets"
 TLS="${SECRETS}/tls"
 REALMS="${SECRETS}/realms"
 CONFIG="${SECRETS}/.env"
+K8S_META="${SECRETS}/k8s.env"
+K8S_DEFAULT_VALUES="${SECRETS}/values.yaml"
 BUNDLE_DIR="${ROOT}/.guardian"
 TEMPLATE="${ROOT}/.env.example"
 PROFILES_DIR="${ROOT}/profiles"
@@ -56,6 +58,13 @@ CONFLUX_FROM=""
 CREDENTIAL_FROM=""
 TAG_FLAG=""
 NAMESPACE_FLAG=""
+TARGET_FLAG=""
+K8S_NAMESPACE_FLAG=""
+K8S_RELEASE_FLAG=""
+K8S_CONTEXT_FLAG=""
+K8S_VALUES_FLAG=""
+K8S_CHART_FLAG=""
+K8S_CHART_VERSION_FLAG=""
 INTERACTIVE_MODE="auto"
 START=1
 SEED_TEST_USERS=0
@@ -63,6 +72,7 @@ FIRST_ADMIN=""
 PENDING_CREDENTIAL_SRC=""
 PENDING_CF_TOKEN=""
 CF_STEPS_SHOWN=0
+SUMMARY=""
 
 CLEANUP_PATHS=()
 CLEANUP_CIDS=()
@@ -128,9 +138,26 @@ Options:
                        install, validates and installs it at
                        secrets/guardian_credential (creating secrets/). On an
                        update run, validates and replaces the stored credential.
+  --target TARGET      Deployment target: docker (Docker Compose, single host)
+                       or k8s (Kubernetes via kubectl + Helm + cert-manager).
+                       On a fresh interactive run, setup asks when omitted.
+  --k8s-namespace NAME Kubernetes namespace for --target k8s (default: guardian;
+                       dedicated namespace per deployment).
+  --release NAME       Helm release name for --target k8s (default: guardian).
+  --kube-context CTX   Optional kubeconfig context for kubectl and helm under
+                       --target k8s.
+  --values PATH        Helm values file path for --target k8s (default:
+                       ./secrets/values.yaml, mode 0600, contains no secrets).
+  --chart PATH         Helm chart path, .tgz, or oci:// URL for --target k8s
+                       (default: ./charts/guardian in a repo checkout, or
+                       oci://<namespace>/charts/guardian standalone).
+  --chart-version VER  Explicit SemVer Helm chart version for OCI charts under
+                       --target k8s (default: latest stable for latest channel,
+                       0.0.0-dev for --channel dev-latest).
   --build              Build container images locally from a Guardian repository
-                       checkout instead of pulling published GHCR images.
-                       Enabled automatically for --conflux or a FIPS NODE_BASE.
+                       checkout instead of pulling published GHCR images
+                       (Docker Compose only). Enabled automatically for
+                       --conflux or a FIPS NODE_BASE.
   --tag TAG            Container image tag to pull (or tag with --build), saved
                        as GUARDIAN_IMAGE_TAG in secrets/.env. Defaults to latest
                        (or dev-latest under --channel dev-latest).
@@ -202,6 +229,20 @@ validate_image_tag() {
 
 validate_volume_prefix() {
   [[ "$1" =~ ^[a-z0-9][a-z0-9_.-]*$ ]]
+}
+
+validate_k8s_dns_label() {
+  local v="$1" max="${2:-63}"
+  [ "${#v}" -ge 1 ] && [ "${#v}" -le "$max" ] && [[ "$v" =~ ^[a-z0-9]([a-z0-9-]*[a-z0-9])?$ ]]
+}
+
+validate_k8s_context() {
+  local v="$1"
+  [ -n "$v" ] && [[ ! "$v" =~ [[:space:][:cntrl:]] ]]
+}
+
+validate_chart_version() {
+  [[ "$1" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]
 }
 
 is_fips_node_base() {
@@ -283,6 +324,270 @@ read_conf_key() {
   printf '%s' "${_tmp[$key]:-}"
 }
 
+# This machine's primary IPv4 address: the source of its default route. A route
+# lookup sends nothing, so it is safe on an air-gapped host, where it simply
+# finds no default route and falls through.
+detect_host() {
+  local ip
+  ip="$(ip -4 route get 1.1.1.1 2>/dev/null | sed -n 's/.* src \([0-9.]*\).*/\1/p' | head -n 1 || true)"
+  [ -n "$ip" ] || ip="$(hostname -I 2>/dev/null | awk '{print $1}' || true)"
+  printf '%s' "${ip:-localhost}"
+}
+
+# --------------------------------------------------------------------------
+# shared validation & interactive prompt helpers (used by Docker and K8s)
+# --------------------------------------------------------------------------
+
+expand_path() {
+  local raw="$1"
+  case "$raw" in
+    \~)   printf '%s' "${HOME}" ;;
+    \~/*) printf '%s/%s' "${HOME}" "${raw#\~/}" ;;
+    *)    printf '%s' "$raw" ;;
+  esac
+}
+
+# validate_credential_file <path> [label] -- validates a Guardian realm
+# credential (formatVersion=1, kind=realm, required fields, hex keys, timestamps,
+# renewal pair, ML-DSA genesis pin) and prints pipe-separated summary fields.
+validate_credential_file() {
+  local file="$1" label="${2:-secrets/guardian_credential}"
+  python3 - "$file" "$label" <<'PYEOF'
+import base64, hashlib, json, re, sys
+from datetime import datetime, timezone
+
+path = sys.argv[2]
+raw = open(sys.argv[1], 'rb').read().decode('utf-8', 'replace').strip()
+
+if raw.startswith('{'):
+    text = raw
+else:
+    try:
+        text = base64.b64decode(''.join(raw.split()), validate=True).decode('utf-8')
+    except Exception as exc:
+        sys.exit(f'{path} is neither base64 nor JSON: {exc}')
+
+try:
+    doc = json.loads(text)
+except Exception as exc:
+    sys.exit(f'{path} is not a JSON document: {exc}')
+
+if doc.get('formatVersion') != 1:
+    sys.exit(
+        f"{path} is format version {doc.get('formatVersion')!r} and this guardian "
+        'understands 1. The two sides change together: download the credential '
+        'again against a build that knows this version, or upgrade this one.')
+
+if doc.get('kind') != 'realm':
+    sys.exit(
+        f"{path} is a {doc.get('kind')!r} manifest and this guardian needs a "
+        "'realm' one. An 'anchor' manifest starts a single machine; a 'realm' "
+        'manifest is what mints them. Both are base64 of JSON holding a private '
+        'key, so check which file was downloaded.')
+
+required = ['genesis', 'parent', 'pub', 'key', 'chain', 'notAfter', 'issuedAt']
+missing = [f for f in required if not isinstance(doc.get(f), str) or not doc[f]]
+if missing:
+    sys.exit(f"{path} is missing: {', '.join(missing)}. That is usually a "
+             'truncated download or the wrong file entirely.')
+
+not_hex = [f for f in ('genesis', 'pub', 'key') if not re.fullmatch(r'(?:[0-9a-fA-F]{2})+', doc[f])]
+if not_hex:
+    sys.exit(f"{path} has a {' and a '.join(not_hex)} that is not hex. That is "
+             'usually a damaged copy: take the file again as it was issued.')
+
+def when(field):
+    value = doc.get(field)
+    if not value:
+        return None
+    try:
+        return datetime.fromisoformat(value.replace('Z', '+00:00'))
+    except ValueError:
+        sys.exit(f'{path} has a {field} that is not a timestamp: {value!r}')
+
+tier = doc.get('tier') or ''
+if tier and tier not in ('tier0', 'tier1', 'tier2', 'tier3'):
+    sys.exit(f'{path} names tier {tier!r}, which is not one this guardian knows.')
+max_del = doc.get('maxDelegationLevel')
+if max_del is not None and (isinstance(max_del, bool) or not isinstance(max_del, int) or not 0 <= max_del <= 5):
+    sys.exit(f'{path} names maxDelegationLevel {max_del!r}, which must be an integer 0..5.')
+
+url, token = doc.get('renewalUrl'), doc.get('renewalToken')
+if bool(url) != bool(token):
+    sys.exit(f'{path} carries half a renewal pair; it is both renewalUrl and '
+             'renewalToken, or neither for a deployment with no egress.')
+if url and not url.startswith('https://'):
+    sys.exit(f'{path} renews at {url}, and the bearer only travels over https.')
+
+mismatch = ''
+if url and token:
+    named = token.split('.', 1)[0]
+    in_path = re.search(r'/guardians/([^/]+)/delegation$', url)
+    if not in_path or in_path.group(1) != named:
+        mismatch = f'its renewalToken names guardian {named}, and renewalUrl does not'
+    elif doc.get('guardianId') and doc['guardianId'] != named:
+        mismatch = f'its renewalToken names guardian {named}, and guardianId is {doc["guardianId"]}'
+
+genesis = bytes.fromhex(doc['genesis'])
+suite = {2592: 0x01, 1952: 0x02}.get(len(genesis))
+if suite is None:
+    sys.exit(f'{path} names a {len(genesis)}-byte genesis, which is no ML-DSA '
+             'public key anchor knows.')
+pin = 'realm' + base64.b32encode(hashlib.sha3_256(
+    b'veilnet/anchor/id/v1' + bytes([0x00, suite]) + genesis
+).digest()).decode().lower().rstrip('=')
+
+now = datetime.now(timezone.utc)
+not_after, severed = when('notAfter'), when('severedAt')
+when('issuedAt')
+cut = ''
+if not_after <= now:
+    cut = f'its delegation expired at {doc["notAfter"]}'
+elif severed and severed <= now:
+    cut = f'the link above it was severed at {doc["severedAt"]}'
+
+print('|'.join([
+    (doc.get('guardianName') or 'a realm credential').replace('|', '/'),
+    tier or (f'delegation level {max_del}' if max_del is not None else 'no tier named'),
+    doc.get('realmId') or 'named by its chain',
+    'online' if url else 'offline',
+    doc['notAfter'],
+    cut,
+    str(max_del if max_del is not None else {'tier0': 0, 'tier1': 0, 'tier2': 1, 'tier3': 2}.get(tier, '')),
+    mismatch,
+    pin,
+]))
+PYEOF
+}
+
+validate_cf_token_str() {
+  printf '%s' "$1" | python3 -c '
+import base64, json, sys
+try:
+    raw = sys.stdin.read().strip()
+    token = json.loads(base64.b64decode(raw + "=" * (-len(raw) % 4), validate=True))
+except ValueError:
+    sys.exit(1)
+sys.exit(0 if isinstance(token, dict) and all(isinstance(token.get(k), str) and token[k] for k in ("a", "t", "s")) else 1)
+'
+}
+
+cert_matches_key() {
+  local cpub kpub
+  cpub="$(openssl x509 -in "$1" -noout -pubkey 2>/dev/null || true)"
+  kpub="$(openssl pkey -in "$2" -pubout 2>/dev/null || true)"
+  [ -n "$cpub" ] && [ -n "$kpub" ] && [ "$cpub" = "$kpub" ]
+}
+
+validate_report_marking_val() {
+  python3 - "$1" <<'MARK'
+import sys, unicodedata
+v = sys.argv[1].strip()
+ok = (not v) or (len(v) <= 64 and all(not unicodedata.category(c).startswith("C") and c not in '<"\\' for c in v))
+sys.exit(0 if ok else 1)
+MARK
+}
+
+# classify_host <val> -- prints local|ip|dns on stdout, or returns 1 with reason on stderr.
+classify_host() {
+  local h="$1" o1 o2 o3 o4
+  case "$h" in
+    "") echo "GUARDIAN_HOST is required" >&2; return 1 ;;
+    *[!A-Za-z0-9.-]*)
+      echo "GUARDIAN_HOST=${h} wants a DNS name or an IPv4 address -- no scheme, port or path" >&2; return 1 ;;
+    localhost|127.0.0.1) echo "local"; return 0 ;;
+    *)
+      if [[ "$h" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]]; then
+        IFS=. read -r o1 o2 o3 o4 <<<"$h"
+        if [ "$((10#$o1))" -le 255 ] && [ "$((10#$o2))" -le 255 ] && [ "$((10#$o3))" -le 255 ] && [ "$((10#$o4))" -le 255 ]; then
+          echo "ip"; return 0
+        else
+          echo "GUARDIAN_HOST=${h} is not an IPv4 address: each of its four parts is 0-255" >&2; return 1
+        fi
+      else
+        echo "dns"; return 0
+      fi ;;
+  esac
+}
+
+validate_host_ip_val() {
+  local ip="$1" primary="$2" o1 o2 o3 o4
+  [ -z "$ip" ] && return 0
+  if ! [[ "$ip" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]]; then
+    echo "GUARDIAN_HOST_IP=${ip} wants an IPv4 address -- no name, port or scheme. The name is GUARDIAN_HOST." >&2; return 1
+  fi
+  IFS=. read -r o1 o2 o3 o4 <<<"$ip"
+  if [ "$((10#$o1))" -gt 255 ] || [ "$((10#$o2))" -gt 255 ] || [ "$((10#$o3))" -gt 255 ] || [ "$((10#$o4))" -gt 255 ]; then
+    echo "GUARDIAN_HOST_IP=${ip} is not an IPv4 address: each of its four parts is 0-255" >&2; return 1
+  elif [ "$((10#$o1))" -eq 127 ]; then
+    echo "GUARDIAN_HOST_IP=${ip} is loopback: no node or browser reaches this host there. $(detect_host) is this machine's own address." >&2; return 1
+  elif [ "$ip" = "$primary" ]; then
+    echo "GUARDIAN_HOST_IP=${ip} is GUARDIAN_HOST already. Leave it empty, or make GUARDIAN_HOST the DNS name." >&2; return 1
+  fi
+}
+
+# prompt_line <var> <prompt> [default] [secret=0|1]
+prompt_line() {
+  local -n _out="$1"
+  local label="$2" def="${3:-}" secret="${4:-0}" answer=""
+  if [ -n "$def" ]; then
+    if [ "$secret" -eq 1 ]; then
+      printf '  %s [<set>]: ' "$label"
+    else
+      printf '  %s [%s]: ' "$label" "$def"
+    fi
+  else
+    printf '  %s: ' "$label"
+  fi
+  if [ "$secret" -eq 1 ] && [ -t 0 ]; then
+    IFS= read -rs answer || [ -n "$answer" ] || die "setup aborted (unexpected end of input)"
+    printf '\n'
+  else
+    IFS= read -r answer || [ -n "$answer" ] || die "setup aborted (unexpected end of input)"
+  fi
+  answer="${answer%$'\r'}"
+  if [ -z "$answer" ] && [ -n "$def" ]; then
+    answer="$def"
+  fi
+  # shellcheck disable=SC2034
+  _out="$answer"
+}
+
+# stage_credential_from <source_path> -- validates a realm credential file and
+# remembers it in PENDING_CREDENTIAL_SRC. Nothing is written to secrets/ until
+# every preflight check passes.
+stage_credential_from() {
+  local src summary
+  src="$(expand_path "$1")"
+  [ -f "$src" ] && [ -r "$src" ] || { warn "cannot read credential file: ${src}"; return 1; }
+  summary="$(validate_credential_file "$src" "$src")" || return 1
+  PENDING_CREDENTIAL_SRC="$src"
+  SUMMARY="$summary"
+}
+
+# prompt_cf_token -- interactively reads and validates a Cloudflare tunnel
+# token (raw base64 string or path to a file containing it) and remembers it in
+# PENDING_CF_TOKEN (written to secrets/cloudflared_token only after preflight).
+prompt_cf_token() {
+  local raw tok p
+  while true; do
+    prompt_line raw "Cloudflare tunnel token (paste token or file path)" "" 1
+    [ -n "$raw" ] || { warn "a Cloudflare tunnel token is required for Cloudflare Tunnel ingress"; continue; }
+    p="$(expand_path "$raw")"
+    if [ -f "$p" ] && [ -r "$p" ]; then
+      tok="$(tr -d '\r\n' < "$p")"
+    else
+      tok="$(printf '%s' "$raw" | tr -d '[:space:]')"
+    fi
+    if validate_cf_token_str "$tok"; then
+      PENDING_CF_TOKEN="$tok"
+      info "validated Cloudflare tunnel token (will save to secrets/cloudflared_token)"
+      return 0
+    fi
+    warn "that is not a valid Cloudflare tunnel token (expected the base64 string after --token from the Cloudflare dashboard)"
+  done
+}
+
 # --------------------------------------------------------------------------
 # argument parsing
 # --------------------------------------------------------------------------
@@ -291,6 +596,27 @@ while [ $# -gt 0 ]; do
     --credential)
       [ $# -ge 2 ] || { usage >&2; die "--credential wants a path to a Guardian realm credential file"; }
       CREDENTIAL_FROM="$2"; shift 2 ;;
+    --target)
+      [ $# -ge 2 ] || { usage >&2; die "--target wants docker or k8s"; }
+      TARGET_FLAG="$2"; shift 2 ;;
+    --k8s-namespace)
+      [ $# -ge 2 ] || { usage >&2; die "--k8s-namespace wants a Kubernetes namespace"; }
+      K8S_NAMESPACE_FLAG="$2"; shift 2 ;;
+    --release)
+      [ $# -ge 2 ] || { usage >&2; die "--release wants a Helm release name"; }
+      K8S_RELEASE_FLAG="$2"; shift 2 ;;
+    --kube-context)
+      [ $# -ge 2 ] || { usage >&2; die "--kube-context wants a kubeconfig context name"; }
+      K8S_CONTEXT_FLAG="$2"; shift 2 ;;
+    --values)
+      [ $# -ge 2 ] || { usage >&2; die "--values wants a path to a Helm values file"; }
+      K8S_VALUES_FLAG="$2"; shift 2 ;;
+    --chart)
+      [ $# -ge 2 ] || { usage >&2; die "--chart wants a Helm chart path, .tgz, or oci:// URL"; }
+      K8S_CHART_FLAG="$2"; shift 2 ;;
+    --chart-version)
+      [ $# -ge 2 ] || { usage >&2; die "--chart-version wants a SemVer chart version"; }
+      K8S_CHART_VERSION_FLAG="$2"; shift 2 ;;
     --build)      BUILD_FLAG=1; shift ;;
     --tag)
       [ $# -ge 2 ] || { usage >&2; die "--tag wants an image tag"; }
@@ -331,6 +657,25 @@ if [ -n "$TAG_FLAG" ]; then
     die "--tag ${TAG_FLAG}: must be a valid image tag (letters, digits, '.', '_' and '-')"
   fi
 fi
+if [ -n "$TARGET_FLAG" ]; then
+  case "$TARGET_FLAG" in
+    docker) TARGET_FLAG="docker" ;;
+    k8s|kubernetes) TARGET_FLAG="k8s" ;;
+    *) die "--target ${TARGET_FLAG}: must be docker or k8s" ;;
+  esac
+fi
+if [ -n "$K8S_NAMESPACE_FLAG" ] && ! validate_k8s_dns_label "$K8S_NAMESPACE_FLAG" 63; then
+  die "--k8s-namespace ${K8S_NAMESPACE_FLAG}: must be a valid RFC 1123 DNS label (1-63 lowercase letters, digits, and '-')"
+fi
+if [ -n "$K8S_RELEASE_FLAG" ] && ! validate_k8s_dns_label "$K8S_RELEASE_FLAG" 52; then
+  die "--release ${K8S_RELEASE_FLAG}: must be a valid Helm release name (1-52 lowercase letters, digits, and '-')"
+fi
+if [ -n "$K8S_CONTEXT_FLAG" ] && ! validate_k8s_context "$K8S_CONTEXT_FLAG"; then
+  die "--kube-context ${K8S_CONTEXT_FLAG}: must not contain whitespace or control characters"
+fi
+if [ -n "$K8S_CHART_VERSION_FLAG" ] && ! validate_chart_version "$K8S_CHART_VERSION_FLAG"; then
+  die "--chart-version ${K8S_CHART_VERSION_FLAG}: must be a valid SemVer2 version (e.g. 0.1.20261217231624 or 0.0.0-dev)"
+fi
 
 case "$INTERACTIVE_MODE" in
   yes) INTERACTIVE=1 ;;
@@ -345,6 +690,88 @@ if [ -f "${ROOT}/api/Dockerfile" ] && [ -d "${ROOT}/profiles" ] && [ -d "${ROOT}
   IN_REPO=1
 fi
 STANDALONE=$((1 - IN_REPO))
+
+# --------------------------------------------------------------------------
+# deployment target resolution (Docker Compose vs Kubernetes)
+# --------------------------------------------------------------------------
+HAS_K8S_FLAGS=0
+if [ -n "$K8S_NAMESPACE_FLAG" ] || [ -n "$K8S_RELEASE_FLAG" ] || [ -n "$K8S_CONTEXT_FLAG" ] \
+   || [ -n "$K8S_VALUES_FLAG" ] || [ -n "$K8S_CHART_FLAG" ] || [ -n "$K8S_CHART_VERSION_FLAG" ]; then
+  HAS_K8S_FLAGS=1
+fi
+HAS_DOCKER_ONLY_FLAGS=0
+if [ "$BUILD_FLAG" -eq 1 ] || [ -n "$CONFLUX_FROM" ] || [ "$SEED_TEST_USERS" -eq 1 ] || [ -n "$FIRST_ADMIN" ]; then
+  HAS_DOCKER_ONLY_FLAGS=1
+fi
+
+if [ "$TARGET_FLAG" = "k8s" ] && [ "$HAS_DOCKER_ONLY_FLAGS" -eq 1 ]; then
+  die "--build, --conflux, --seed-test-users, and --first-admin apply to Docker Compose deployments only"
+fi
+if [ "$TARGET_FLAG" = "docker" ] && [ "$HAS_K8S_FLAGS" -eq 1 ]; then
+  die "--k8s-namespace, --release, --kube-context, --values, --chart, and --chart-version apply to Kubernetes (--target k8s) deployments only"
+fi
+if [ "$HAS_K8S_FLAGS" -eq 1 ] && [ "$HAS_DOCKER_ONLY_FLAGS" -eq 1 ]; then
+  die "Kubernetes flags (--k8s-namespace/--release/--kube-context/--values/--chart/--chart-version) cannot be combined with Docker-only flags (--build/--conflux/--seed-test-users/--first-admin)"
+fi
+
+DEPLOY_TARGET="$TARGET_FLAG"
+if [ -z "$DEPLOY_TARGET" ]; then
+  if [ "$HAS_K8S_FLAGS" -eq 1 ]; then
+    DEPLOY_TARGET="k8s"
+  elif [ "$HAS_DOCKER_ONLY_FLAGS" -eq 1 ]; then
+    DEPLOY_TARGET="docker"
+  else
+    has_docker_state=0
+    has_k8s_state=0
+    [ -f "$CONFIG" ] && has_docker_state=1
+    if [ -f "$K8S_META" ] || [ -f "$K8S_DEFAULT_VALUES" ]; then
+      has_k8s_state=1
+    fi
+    if [ "$has_k8s_state" -eq 1 ] && [ "$has_docker_state" -eq 0 ]; then
+      DEPLOY_TARGET="k8s"
+    elif [ "$has_docker_state" -eq 1 ] && [ "$has_k8s_state" -eq 0 ]; then
+      DEPLOY_TARGET="docker"
+    elif [ "$INTERACTIVE" -eq 1 ]; then
+      printf '\n  How would you like to deploy Guardian?\n'
+      printf '    1  Docker Compose (single host)\n'
+      printf '    2  Kubernetes (Helm + existing cert-manager)\n'
+      while true; do
+        _target_choice=""
+        prompt_line _target_choice "Choose 1-2" "1"
+        case "$_target_choice" in
+          1|docker) DEPLOY_TARGET="docker"; break ;;
+          2|k8s|kubernetes) DEPLOY_TARGET="k8s"; break ;;
+          *) warn "choose 1 (Docker Compose) or 2 (Kubernetes)" ;;
+        esac
+      done
+    else
+      DEPLOY_TARGET="docker"
+    fi
+  fi
+fi
+
+# --------------------------------------------------------------------------
+# Kubernetes (Helm + cert-manager) deployment path
+# --------------------------------------------------------------------------
+run_k8s_setup() {
+  step "Preflight (Kubernetes)"
+  local cmd
+  for cmd in openssl python3; do
+    command -v "$cmd" >/dev/null 2>&1 || die "required command not found: ${cmd}"
+  done
+  if [ "$START" -eq 1 ]; then
+    for cmd in kubectl helm; do
+      command -v "$cmd" >/dev/null 2>&1 || die "required command not found for Kubernetes deployment: ${cmd}"
+    done
+  fi
+  info "openssl $(openssl version | awk '{print $2}')"
+}
+
+if [ "$DEPLOY_TARGET" = "k8s" ]; then
+  run_k8s_setup
+  exit 0
+fi
+
 if [ "$STANDALONE" -eq 1 ] && { [ "$BUILD_FLAG" -eq 1 ] || [ -n "$CONFLUX_FROM" ]; }; then
   die "--build and --conflux require a Guardian repository checkout (api/Dockerfile not found in ${ROOT}). Without a checkout, omit them to pull published container images."
 fi
@@ -627,208 +1054,6 @@ fi
 # configuration, and it is never overwritten without --force. From .env.example
 # otherwise -- the first run, or --force starting over.
 
-# This machine's primary IPv4 address: the source of its default route. A route
-# lookup sends nothing, so it is safe on an air-gapped host, where it simply
-# finds no default route and falls through.
-detect_host() {
-  local ip
-  ip="$(ip -4 route get 1.1.1.1 2>/dev/null | sed -n 's/.* src \([0-9.]*\).*/\1/p' | head -n 1 || true)"
-  [ -n "$ip" ] || ip="$(hostname -I 2>/dev/null | awk '{print $1}' || true)"
-  printf '%s' "${ip:-localhost}"
-}
-
-# --------------------------------------------------------------------------
-# shared validation & interactive prompt helpers
-# --------------------------------------------------------------------------
-
-expand_path() {
-  local raw="$1"
-  case "$raw" in
-    \~)   printf '%s' "${HOME}" ;;
-    \~/*) printf '%s/%s' "${HOME}" "${raw#\~/}" ;;
-    *)    printf '%s' "$raw" ;;
-  esac
-}
-
-# validate_credential_file <path> [label] -- validates a Guardian realm
-# credential (formatVersion=1, kind=realm, required fields, hex keys, timestamps,
-# renewal pair, ML-DSA genesis pin) and prints pipe-separated summary fields.
-validate_credential_file() {
-  local file="$1" label="${2:-secrets/guardian_credential}"
-  python3 - "$file" "$label" <<'PYEOF'
-import base64, hashlib, json, re, sys
-from datetime import datetime, timezone
-
-path = sys.argv[2]
-raw = open(sys.argv[1], 'rb').read().decode('utf-8', 'replace').strip()
-
-if raw.startswith('{'):
-    text = raw
-else:
-    try:
-        text = base64.b64decode(''.join(raw.split()), validate=True).decode('utf-8')
-    except Exception as exc:
-        sys.exit(f'{path} is neither base64 nor JSON: {exc}')
-
-try:
-    doc = json.loads(text)
-except Exception as exc:
-    sys.exit(f'{path} is not a JSON document: {exc}')
-
-if doc.get('formatVersion') != 1:
-    sys.exit(
-        f"{path} is format version {doc.get('formatVersion')!r} and this guardian "
-        'understands 1. The two sides change together: download the credential '
-        'again against a build that knows this version, or upgrade this one.')
-
-if doc.get('kind') != 'realm':
-    sys.exit(
-        f"{path} is a {doc.get('kind')!r} manifest and this guardian needs a "
-        "'realm' one. An 'anchor' manifest starts a single machine; a 'realm' "
-        'manifest is what mints them. Both are base64 of JSON holding a private '
-        'key, so check which file was downloaded.')
-
-required = ['genesis', 'parent', 'pub', 'key', 'chain', 'notAfter', 'issuedAt']
-missing = [f for f in required if not isinstance(doc.get(f), str) or not doc[f]]
-if missing:
-    sys.exit(f"{path} is missing: {', '.join(missing)}. That is usually a "
-             'truncated download or the wrong file entirely.')
-
-not_hex = [f for f in ('genesis', 'pub', 'key') if not re.fullmatch(r'(?:[0-9a-fA-F]{2})+', doc[f])]
-if not_hex:
-    sys.exit(f"{path} has a {' and a '.join(not_hex)} that is not hex. That is "
-             'usually a damaged copy: take the file again as it was issued.')
-
-def when(field):
-    value = doc.get(field)
-    if not value:
-        return None
-    try:
-        return datetime.fromisoformat(value.replace('Z', '+00:00'))
-    except ValueError:
-        sys.exit(f'{path} has a {field} that is not a timestamp: {value!r}')
-
-tier = doc.get('tier') or ''
-if tier and tier not in ('tier0', 'tier1', 'tier2', 'tier3'):
-    sys.exit(f'{path} names tier {tier!r}, which is not one this guardian knows.')
-max_del = doc.get('maxDelegationLevel')
-if max_del is not None and (isinstance(max_del, bool) or not isinstance(max_del, int) or not 0 <= max_del <= 5):
-    sys.exit(f'{path} names maxDelegationLevel {max_del!r}, which must be an integer 0..5.')
-
-url, token = doc.get('renewalUrl'), doc.get('renewalToken')
-if bool(url) != bool(token):
-    sys.exit(f'{path} carries half a renewal pair; it is both renewalUrl and '
-             'renewalToken, or neither for a deployment with no egress.')
-if url and not url.startswith('https://'):
-    sys.exit(f'{path} renews at {url}, and the bearer only travels over https.')
-
-mismatch = ''
-if url and token:
-    named = token.split('.', 1)[0]
-    in_path = re.search(r'/guardians/([^/]+)/delegation$', url)
-    if not in_path or in_path.group(1) != named:
-        mismatch = f'its renewalToken names guardian {named}, and renewalUrl does not'
-    elif doc.get('guardianId') and doc['guardianId'] != named:
-        mismatch = f'its renewalToken names guardian {named}, and guardianId is {doc["guardianId"]}'
-
-genesis = bytes.fromhex(doc['genesis'])
-suite = {2592: 0x01, 1952: 0x02}.get(len(genesis))
-if suite is None:
-    sys.exit(f'{path} names a {len(genesis)}-byte genesis, which is no ML-DSA '
-             'public key anchor knows.')
-pin = 'realm' + base64.b32encode(hashlib.sha3_256(
-    b'veilnet/anchor/id/v1' + bytes([0x00, suite]) + genesis
-).digest()).decode().lower().rstrip('=')
-
-now = datetime.now(timezone.utc)
-not_after, severed = when('notAfter'), when('severedAt')
-when('issuedAt')
-cut = ''
-if not_after <= now:
-    cut = f'its delegation expired at {doc["notAfter"]}'
-elif severed and severed <= now:
-    cut = f'the link above it was severed at {doc["severedAt"]}'
-
-print('|'.join([
-    (doc.get('guardianName') or 'a realm credential').replace('|', '/'),
-    tier or (f'delegation level {max_del}' if max_del is not None else 'no tier named'),
-    doc.get('realmId') or 'named by its chain',
-    'online' if url else 'offline',
-    doc['notAfter'],
-    cut,
-    str(max_del if max_del is not None else {'tier0': 0, 'tier1': 0, 'tier2': 1, 'tier3': 2}.get(tier, '')),
-    mismatch,
-    pin,
-]))
-PYEOF
-}
-
-validate_cf_token_str() {
-  printf '%s' "$1" | python3 -c '
-import base64, json, sys
-try:
-    raw = sys.stdin.read().strip()
-    token = json.loads(base64.b64decode(raw + "=" * (-len(raw) % 4), validate=True))
-except ValueError:
-    sys.exit(1)
-sys.exit(0 if isinstance(token, dict) and all(isinstance(token.get(k), str) and token[k] for k in ("a", "t", "s")) else 1)
-'
-}
-
-cert_matches_key() {
-  local cpub kpub
-  cpub="$(openssl x509 -in "$1" -noout -pubkey 2>/dev/null || true)"
-  kpub="$(openssl pkey -in "$2" -pubout 2>/dev/null || true)"
-  [ -n "$cpub" ] && [ -n "$kpub" ] && [ "$cpub" = "$kpub" ]
-}
-
-validate_report_marking_val() {
-  python3 - "$1" <<'MARK'
-import sys, unicodedata
-v = sys.argv[1].strip()
-ok = (not v) or (len(v) <= 64 and all(not unicodedata.category(c).startswith("C") and c not in '<"\\' for c in v))
-sys.exit(0 if ok else 1)
-MARK
-}
-
-# classify_host <val> -- prints local|ip|dns on stdout, or returns 1 with reason on stderr.
-classify_host() {
-  local h="$1" o1 o2 o3 o4
-  case "$h" in
-    "") echo "GUARDIAN_HOST is required" >&2; return 1 ;;
-    *[!A-Za-z0-9.-]*)
-      echo "GUARDIAN_HOST=${h} wants a DNS name or an IPv4 address -- no scheme, port or path" >&2; return 1 ;;
-    localhost|127.0.0.1) echo "local"; return 0 ;;
-    *)
-      if [[ "$h" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]]; then
-        IFS=. read -r o1 o2 o3 o4 <<<"$h"
-        if [ "$((10#$o1))" -le 255 ] && [ "$((10#$o2))" -le 255 ] && [ "$((10#$o3))" -le 255 ] && [ "$((10#$o4))" -le 255 ]; then
-          echo "ip"; return 0
-        else
-          echo "GUARDIAN_HOST=${h} is not an IPv4 address: each of its four parts is 0-255" >&2; return 1
-        fi
-      else
-        echo "dns"; return 0
-      fi ;;
-  esac
-}
-
-validate_host_ip_val() {
-  local ip="$1" primary="$2" o1 o2 o3 o4
-  [ -z "$ip" ] && return 0
-  if ! [[ "$ip" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]]; then
-    echo "GUARDIAN_HOST_IP=${ip} wants an IPv4 address -- no name, port or scheme. The name is GUARDIAN_HOST." >&2; return 1
-  fi
-  IFS=. read -r o1 o2 o3 o4 <<<"$ip"
-  if [ "$((10#$o1))" -gt 255 ] || [ "$((10#$o2))" -gt 255 ] || [ "$((10#$o3))" -gt 255 ] || [ "$((10#$o4))" -gt 255 ]; then
-    echo "GUARDIAN_HOST_IP=${ip} is not an IPv4 address: each of its four parts is 0-255" >&2; return 1
-  elif [ "$((10#$o1))" -eq 127 ]; then
-    echo "GUARDIAN_HOST_IP=${ip} is loopback: no node or browser reaches this host there. $(detect_host) is this machine's own address." >&2; return 1
-  elif [ "$ip" = "$primary" ]; then
-    echo "GUARDIAN_HOST_IP=${ip} is GUARDIAN_HOST already. Leave it empty, or make GUARDIAN_HOST the DNS name." >&2; return 1
-  fi
-}
-
 # own_cert_problem CERT NAME -- why CERT cannot be caddy's for HOST (and
 # EDGE_IP), or nothing; and a warning when it expires within 30 days.
 own_cert_problem() {
@@ -845,68 +1070,6 @@ own_cert_problem() {
     openssl x509 -in "$cert" -noout -checkend "$RENEW_SECONDS" >/dev/null 2>&1 \
       || warn "${name} expires within 30 days ($(openssl x509 -in "$cert" -noout -enddate | cut -d= -f2)); put its renewal at GUARDIAN_TLS_CERT and run setup again"
   fi
-}
-
-# prompt_line <var> <prompt> [default] [secret=0|1]
-prompt_line() {
-  local -n _out="$1"
-  local label="$2" def="${3:-}" secret="${4:-0}" answer=""
-  if [ -n "$def" ]; then
-    if [ "$secret" -eq 1 ]; then
-      printf '  %s [<set>]: ' "$label"
-    else
-      printf '  %s [%s]: ' "$label" "$def"
-    fi
-  else
-    printf '  %s: ' "$label"
-  fi
-  if [ "$secret" -eq 1 ] && [ -t 0 ]; then
-    IFS= read -rs answer || [ -n "$answer" ] || die "setup aborted (unexpected end of input)"
-    printf '\n'
-  else
-    IFS= read -r answer || [ -n "$answer" ] || die "setup aborted (unexpected end of input)"
-  fi
-  answer="${answer%$'\r'}"
-  if [ -z "$answer" ] && [ -n "$def" ]; then
-    answer="$def"
-  fi
-  # shellcheck disable=SC2034
-  _out="$answer"
-}
-
-# stage_credential_from <source_path> -- validates a realm credential file and
-# remembers it in PENDING_CREDENTIAL_SRC. Nothing is written to secrets/ until
-# every preflight check passes.
-stage_credential_from() {
-  local src summary
-  src="$(expand_path "$1")"
-  [ -f "$src" ] && [ -r "$src" ] || { warn "cannot read credential file: ${src}"; return 1; }
-  summary="$(validate_credential_file "$src" "$src")" || return 1
-  PENDING_CREDENTIAL_SRC="$src"
-  SUMMARY="$summary"
-}
-
-# prompt_cf_token -- interactively reads and validates a Cloudflare tunnel
-# token (raw base64 string or path to a file containing it) and remembers it in
-# PENDING_CF_TOKEN (written to secrets/cloudflared_token only after preflight).
-prompt_cf_token() {
-  local raw tok p
-  while true; do
-    prompt_line raw "Cloudflare tunnel token (paste token or file path)" "" 1
-    [ -n "$raw" ] || { warn "a Cloudflare tunnel token is required for GUARDIAN_INGRESS=cloudflare"; continue; }
-    p="$(expand_path "$raw")"
-    if [ -f "$p" ] && [ -r "$p" ]; then
-      tok="$(tr -d '\r\n' < "$p")"
-    else
-      tok="$(printf '%s' "$raw" | tr -d '[:space:]')"
-    fi
-    if validate_cf_token_str "$tok"; then
-      PENDING_CF_TOKEN="$tok"
-      info "validated Cloudflare tunnel token (will save to secrets/cloudflared_token)"
-      return 0
-    fi
-    warn "that is not a valid Cloudflare tunnel token (expected the base64 string after --token from the Cloudflare dashboard)"
-  done
 }
 
 # prompt_own_tls_ca -- interactively collects an optional valid enterprise CA
