@@ -50,20 +50,20 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
-      # Into main from this repository only, which is the pull request that asks anchor
-      # anything: whether anchor has released the commit the proto lock names. Read access to
-      # anchor's contents, from the organisation's GitHub App, as ci.yml's anchor job has it.
-      # Any other base is refused by the script without one, and a fork's pull request, which
-      # GitHub gives no secrets, never mints one.
-      - name: a token that can read anchor
+      # Into main from this repository only, which is the pull request that asks
+      # veil-net/anchor-releases whether anchor has released the commit the proto
+      # lock names. Read access to anchor-releases's contents alone, from
+      # ANCHOR_ACCESS_APP_*. Any other base is refused by the script without one,
+      # and a fork's pull request, which GitHub gives no secrets, never mints one.
+      - name: a token that can read anchor-releases
         id: app
         if: github.base_ref == 'main' && github.event.pull_request.head.repo.full_name == github.repository
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         with:
-          app-id: ${{ secrets.ANCHOR_APP_ID }}
-          private-key: ${{ secrets.ANCHOR_APP_PRIVATE_KEY }}
+          client-id: ${{ secrets.ANCHOR_ACCESS_APP_ID }}
+          private-key: ${{ secrets.ANCHOR_ACCESS_APP_PRIVATE_KEY }}
           owner: veil-net
-          repositories: anchor
+          repositories: anchor-releases
           permission-contents: read
       # The pull request's names and commit reach the script as environment, never as
       # workflow expressions in its text: a branch name is the pull request author's to choose.

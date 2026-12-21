@@ -24,7 +24,7 @@ accurate (`workflow.md` step 8). Paths are relative to the guardian root.
 | `app/` | Next.js BFF and console: `app/` (including VeilNet globe brand icons `icon.svg`, `favicon.ico`, `apple-icon.png`), `components/`, `hooks/`, `lib/`, `stores/`, `e2e/` (Playwright + baselines), `e2e-live/`, `e2e-system/` (the system suite's specs, `playwright.system.config.ts`) |
 | `ci/run.sh` | Run a package command in a container. |
 | `ci/tree/` | The CI tree: genesis, parent and guardian realm, keys committed; `guardian.credentials` is what the suites sign beneath (`README.md` there) |
-| `ci/anchor-pair.sh`, `ci/conflux-build.sh` | Build the pair pinned to the CI tree, from anchor at the lock's commit; build conflux around it, from conflux at a release's commit. Both in Go's image, cached under `GUARDIAN_CI_CACHE` (`docs/ci.md`) |
+| `ci/anchor-pair.sh`, `ci/conflux-build.sh` | Fetch `dev-latest` pair from `veil-net/anchor-releases` (`ci/anchor-pair.sh`, verifying SHA-256 digests and lockdown `anchorctl`); build conflux around it from conflux at a release's commit (`ci/conflux-build.sh`). Both cached under `GUARDIAN_CI_CACHE` (`docs/ci.md`) |
 | `ci/setup-channel.sh` | Runs `setup.sh`'s own preflight in a scratch copy, with docker, openssl and python3 stood in for, over every way the conflux channel is chosen: first run, `--channel`, a channel or a conflux kept, and each refusal. No docker, no network |
 | `ci/setup-wizard.sh` | Exercises `setup.sh`'s standalone installer mode (bundle extraction without a repo checkout, air-gapped `--skip-build`), interactive first-install wizard, validation re-prompts, brokered/Cloudflare/own-TLS/ACME/advanced flows, update mode (missing-only prompts, invalid-value repair, newly introduced template settings, `--credential` rotation, byte-for-byte preservation), `--channel`/`--tag` symmetry, `--non-interactive` fail-fast, and `--build`/`--conflux`/FIPS refusals outside a repo checkout |
 | `ci/setup-k8s.sh` | Exercises `setup.sh`'s Kubernetes deployment mode (`--target k8s` and interactive target choice `2`), cross-target flag guards, Docker-free preflight, `./secrets/` auto-discovery, zero-secret `secrets/values.yaml` + `secrets/k8s.env` generation across LoadBalancer/Ingress/Cloudflare + ClusterIssuer/Issuer/private-CA + standalone/brokered + advanced settings (with exported `values.yaml` validated via `alpine/helm:3.17.3` `lint --strict` and `template`), stdin-only `kubectl` Secret reconciliation (preserving existing keys on upgrade, exact 32-byte `guardian_seal_key`, zero secret leaks in argv/stdout/`values.yaml`), `helm upgrade --install` invocation (OCI `latest` & `0.0.0-dev` + local `--chart` + `--kube-context`), and unreachable-cluster preflight safety |
@@ -118,8 +118,7 @@ cannot read them), before a merge:
   `conflux-node.sample`: the ones that start the pinned `anchord`, through
   `startSigner` or `PINNED_ANCHORD`),
   and `pki.tool`, which runs the real `conflux cert` (`PINNED_CONFLUX`).
-- `anchor`: `anchor-pair: … pinned to <ci/tree/genesis.pin>`, built or kept at the
-  lock's commit. `conflux`: the commit the channel's release names, and
+- `anchor`: `anchor-pair: bin/anchord-linux-amd64 (…) and anchorctl-linux-amd64 (…), dev-latest, pinned to <dev pin>`, fetched from `veil-net/anchor-releases`. `conflux`: the commit the channel's release names, and
   `conflux-build: …, conflux <version> (<that commit>)`.
 - `Image · api`: the conflux stage staged the channel's release and its checks
   passed.
@@ -291,7 +290,7 @@ Find them with `git grep -nE 'node:2[0-9]-|(guardian|ghcr\.io/veil-net/guardian|
 | cloudflared | compose `image:` and `charts/guardian/values.yaml` (`cloudflare/cloudflared:<ver>@sha256:…`, pulled, not built). Traveller's compose takes `cloudflare/cloudflared:latest`, so there is no release of its to match: take the newest, by digest |
 | Docker CLI | `ci/system/runner.Dockerfile` `DOCKER_CLI` tag@digest: the system runner's client, talking to the host daemon (API 1.44, Docker 25, the floor `inside.sh` checks) |
 | conflux | nothing pinned: the API image takes the newest release of its channel, the updater the newest after that, and CI builds the commit the channel's release names. The release must carry contract §8 (`93-cli-control`) and the observer (`conflux up --observe`, which flows need) |
-| Go (CI builds) | none here: `ci/anchor-pair.sh` and `ci/conflux-build.sh` run `golang:<the go line of the source's go.mod>` |
+| Go (CI builds) | none here: `ci/conflux-build.sh` runs `golang:<the go line of conflux's go.mod>` |
 | ShellCheck | this file's deployment checks (`koalaman/shellcheck:v…`) |
 | Playwright image | derived from `app/pnpm-lock.yaml` by `app/e2e/docker.sh` (`--image` prints it for the system runner), so bump `@playwright/test` |
 | corepack | `COREPACK` in `ci/run.sh`, which the system runner's image is built with (`ci/system/run.sh`) |
@@ -330,21 +329,11 @@ repo has no image scanner, so image scanning is skipped unless one is added.
 
 ## Binaries (step 3)
 
-**The pair**, anchor at the commit `api/proto/anchor.lock.json` names (after step
-2 that is the commit anchor's `latest` names; otherwise a detached worktree at the lock's commit):
+**The pair**, `dev-latest` from `veil-net/anchor-releases` (verified against `manifest.json` and lockdown-checked):
 
 ```bash
-A=../anchor; before=$(git -C $A status --porcelain)
-ci/anchor-pair.sh $A bin            # refuses another commit; checks the lockdown anchorctl
-[ "$(git -C $A status --porcelain)" = "$before" ]
+ci/anchor-pair.sh bin               # fetches dev-latest via ANCHOR_RELEASE_TOKEN or gh auth token
 ```
-
-It runs `make release DIST_TARGETS=linux/amd64 GENESIS_DIR=/tree` in
-`golang:<go.mod's version>`, with `ci/tree/` mounted read-only: the pin is there,
-so make mints nothing. It writes `$A/release/`, which anchor ignores. Never point
-`GENESIS_DIR` anywhere else, and never read `../anchor/genesis/`: it has held a
-genesis key beside a pin equal to production's, and `make release` **mints a new
-genesis** when its pin file is missing.
 
 **conflux**, at the commit its `latest` release was built from (the
 release's `target_commitish`), around that pair:

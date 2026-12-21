@@ -17,21 +17,18 @@
 # `dev-latest` instead (its `channel` input). The API image is built from the
 # channel's real release (image-api), which is what a deployment runs.
 #
-# The suites run on the CI tree (ci/tree/): a realm tree minted with anchor's own
-# tools, whose guardian credential is committed, since nothing real trusts it.
-# A pinned anchord signs only beneath its own genesis, and every anchord anchor
-# publishes is pinned to the production or the dev genesis, so the suites run a
-# pair built here from anchor's source at the commit api/proto/anchor.lock.json
-# names, pinned to ci/tree/genesis.pin (`anchor`, ci/anchor-pair.sh), and the
-# system suite a conflux built from the channel release's own commit around that
-# pair (`conflux`, ci/conflux-build.sh). Both are kept on the runner, so a pull
-# request that changes neither builds nothing.
+# The suites run against anchor's dev-latest pair fetched from
+# veil-net/anchor-releases (`anchor`, ci/anchor-pair.sh), under a delegated
+# offline test credential beneath the dev genesis (secret
+# GUARDIAN_DEV_TEST_CREDENTIAL), and the system suite runs a conflux built from
+# the channel release's own commit around that pair (`conflux`,
+# ci/conflux-build.sh). Both are cached on the runner by digest.
 #
-# One credential: the anchor GitHub App's one-hour token, which reads anchor's
-# source (secrets ANCHOR_APP_ID and ANCHOR_APP_PRIVATE_KEY), minted only when the
-# runner keeps no pair for the lock's commit and the pin. Anybody who can push a
-# branch to this repository can read it, as with any repository secret; it never
-# goes near a fork.
+# Credentials: a short-lived read-only token on veil-net/anchor-releases minted
+# from ANCHOR_ACCESS_APP_ID / ANCHOR_ACCESS_APP_PRIVATE_KEY (zero access to
+# veil-net/anchor source code), plus GUARDIAN_DEV_TEST_CREDENTIAL (a delegated
+# offline test guardian realm under dev genesis, holding no genesis key).
+# Secrets never go near a fork.
 #
 # No job runs a fork's pull request. This machine survives the job, holds a
 # Docker socket, and can mint a token that reads anchor; GitHub withholds secrets
@@ -76,56 +73,30 @@ env:
   CONFLUX_CHANNEL: ${{ inputs.channel || 'latest' }}
 
 jobs:
-  # anchor's linux pair, from its source at the lock's commit, pinned to the CI tree.
+  # anchor's dev-latest linux/amd64 pair, fetched from veil-net/anchor-releases
+  # with zero access to veil-net/anchor source code.
   anchor:
-    name: Anchor · pair pinned to the CI tree
+    name: Anchor · dev-latest pair from anchor-releases
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: [self-hosted, Linux, X64, Docker]
-    timeout-minutes: 30
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      # The pair kept on this runner for the lock's commit and the pin, when there is
-      # one: then no token is minted and anchor is not checked out. Exit 3 is none kept.
-      - name: the pair kept for the lock's commit and pin
-        id: kept
-        run: |
-          status=0
-          ci/anchor-pair.sh --kept bin || status=$?
-          case "$status" in
-            0) echo "hit=true" >> "$GITHUB_OUTPUT" ;;
-            3) ;;
-            *) exit "$status" ;;
-          esac
-      - name: the anchor commit the proto lock names
-        id: lock
-        if: steps.kept.outputs.hit != 'true'
-        run: |
-          echo "commit=$(sed -n 's/.*"commit": *"\([0-9a-f]\{40\}\)".*/\1/p' api/proto/anchor.lock.json)" >> "$GITHUB_OUTPUT"
-      # anchor is private: a one-hour token from the organisation's GitHub App, which
-      # reads its contents and nothing else.
-      - name: a token that can read anchor
+      - name: a token that can read anchor-releases
         id: app
-        if: steps.kept.outputs.hit != 'true'
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         with:
-          app-id: ${{ secrets.ANCHOR_APP_ID }}
-          private-key: ${{ secrets.ANCHOR_APP_PRIVATE_KEY }}
+          client-id: ${{ secrets.ANCHOR_ACCESS_APP_ID }}
+          private-key: ${{ secrets.ANCHOR_ACCESS_APP_PRIVATE_KEY }}
           owner: veil-net
-          repositories: anchor
+          repositories: anchor-releases
           permission-contents: read
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        if: steps.kept.outputs.hit != 'true'
-        with:
-          repository: veil-net/anchor
-          ref: ${{ steps.lock.outputs.commit }}
-          token: ${{ steps.app.outputs.token }}
-          path: .anchor-src
-          persist-credentials: false
-      - name: build the pair
-        if: steps.kept.outputs.hit != 'true'
-        run: ci/anchor-pair.sh .anchor-src bin
+      - name: fetch dev-latest pair
+        env:
+          ANCHOR_RELEASE_TOKEN: ${{ steps.app.outputs.token }}
+        run: ci/anchor-pair.sh --channel dev-latest bin
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: anchor-pair
@@ -227,7 +198,21 @@ jobs:
       # One container for both, as the app job's typecheck: each ci/run.sh is a
       # container, corepack and a frozen install before its command.
       - name: Typecheck, the specs and the e2e suite included, then the unit tests
-        run: ci/run.sh "$NODE_IMAGE" api sh -c 'pnpm exec tsc --noEmit -p tsconfig.json && pnpm test'
+        env:
+          GUARDIAN_DEV_TEST_CREDENTIAL: ${{ secrets.GUARDIAN_DEV_TEST_CREDENTIAL }}
+        run: |
+          set -euo pipefail
+          [ -n "${GUARDIAN_DEV_TEST_CREDENTIAL:-}" ] || {
+            echo "::error::GUARDIAN_DEV_TEST_CREDENTIAL secret is missing" >&2
+            exit 1
+          }
+          cred_dir="$(mktemp -d "${RUNNER_TEMP}/cred.XXXXXX")"
+          trap 'rm -rf "$cred_dir"' EXIT
+          chmod 700 "$cred_dir"
+          cred="${cred_dir}/guardian.credentials"
+          (umask 077 && printf '%s\n' "$GUARDIAN_DEV_TEST_CREDENTIAL" > "$cred")
+          unset GUARDIAN_DEV_TEST_CREDENTIAL
+          GUARDIAN_TEST_CREDENTIAL="$cred" ci/run.sh "$NODE_IMAGE" api sh -c 'pnpm exec tsc --noEmit -p tsconfig.json && pnpm test'
 
   mcp:
     name: MCP · unit
@@ -477,7 +462,21 @@ jobs:
       # [data-sensitive] field masked, into the report's evidence/ -- what the
       # sealed stack and its real machines looked like, for whoever reviews it.
       - name: System suite
-        run: ci/system/run.sh --conflux conflux-ci/conflux --artifacts "${RUNNER_TEMP}/system-report" --evidence
+        env:
+          GUARDIAN_DEV_TEST_CREDENTIAL: ${{ secrets.GUARDIAN_DEV_TEST_CREDENTIAL }}
+        run: |
+          set -euo pipefail
+          [ -n "${GUARDIAN_DEV_TEST_CREDENTIAL:-}" ] || {
+            echo "::error::GUARDIAN_DEV_TEST_CREDENTIAL secret is missing" >&2
+            exit 1
+          }
+          cred_dir="$(mktemp -d "${RUNNER_TEMP}/cred.XXXXXX")"
+          trap 'rm -rf "$cred_dir"' EXIT
+          chmod 700 "$cred_dir"
+          cred="${cred_dir}/guardian.credentials"
+          (umask 077 && printf '%s\n' "$GUARDIAN_DEV_TEST_CREDENTIAL" > "$cred")
+          unset GUARDIAN_DEV_TEST_CREDENTIAL
+          ci/system/run.sh --conflux conflux-ci/conflux --credential "$cred" --artifacts "${RUNNER_TEMP}/system-report" --evidence
       # A cancelled job -- a superseded push, the timeout -- stops the docker
       # CLI, not the runner container it started, which would go on running the
       # suite and holding this host's lock. This removes it and what it made.

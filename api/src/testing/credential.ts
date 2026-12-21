@@ -58,15 +58,15 @@ export function givenCredential(): GivenCredential {
 
   if (!existsSync(PINNED_ANCHORD)) {
     throw new Error(
-      `No pinned anchord at ${PINNED_ANCHORD}. Every test runs the pair ` +
-        'pinned to the CI tree: ci/anchor-pair.sh ../anchor bin (docs/ci.md).',
+      `No pinned anchord at ${PINNED_ANCHORD}. Fetch anchor's dev-latest pair ` +
+        'from veil-net/anchor-releases: ci/anchor-pair.sh bin (docs/ci.md).',
     );
   }
   if (!existsSync(CREDENTIAL_PATH)) {
     throw new Error(
       `No realm credential at ${CREDENTIAL_PATH}. A pinned anchord issues only ` +
-        "beneath its genesis, so these tests run on the CI tree's offline " +
-        'credential, ci/tree/guardian.credentials (or GUARDIAN_TEST_CREDENTIAL).',
+        'beneath its genesis; set GUARDIAN_TEST_CREDENTIAL to a delegated ' +
+        'offline credential beneath that genesis.',
     );
   }
 

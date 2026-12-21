@@ -76,13 +76,13 @@ only when the user says so.
       test against (`docs/contracts/samples/node.manifest.b64`): signed beneath
       the CI tree, for a node no database holds and a host that is nobody's, and
       made only by its spec (`conflux-node.sample.spec.ts`).
-    - Never mint a genesis, a pin, or a realm credential, but the CI tree's
-      (`ci/tree/`), and that only when the user asks. Every test runs pinned
-      binaries, never an unpinned one: the pair `ci/anchor-pair.sh` builds
-      pinned to the CI tree, and conflux built around it; every test that needs
-      a realm credential runs on `ci/tree/guardian.credentials`, committed
-      because nothing real trusts it. Nothing built for the CI tree, and none of
-      its keys, ever reaches a deployment.
+    - Never mint a genesis, a pin, or a realm credential without the user's
+      explicit ask. Automated suites run pinned `dev-latest` binaries fetched
+      from `veil-net/anchor-releases` (`ci/anchor-pair.sh`, zero access to
+      `veil-net/anchor` source) and `conflux` built around them, under an offline
+      delegated dev-genesis test credential (`GUARDIAN_DEV_TEST_CREDENTIAL`),
+      never an unpinned binary and never a production key. Nothing built for
+      tests ever reaches a deployment.
     - Never contact the live traveller API or any production service from tests.
       Online renewal is tested against a local stub built from traveller's
       contract.
@@ -142,8 +142,9 @@ only when the user says so.
 - Every check keeps running in a container through `ci/run.sh`, so the runner
   needs only Docker.
 - Keep the fork guard and the self-hosted `[self-hosted, Linux, X64, Docker]`
-  runner. The only credential is the anchor GitHub App's read token; the suites
-  sign beneath the committed CI tree.
+  runner. CI holds only a read-only token on `veil-net/anchor-releases`
+  (`ANCHOR_ACCESS_APP_*`, zero access to `veil-net/anchor` source) and a
+  delegated offline dev-genesis test credential (`GUARDIAN_DEV_TEST_CREDENTIAL`).
 - CI runs on the pull request into `main`. Validate workflow changes locally
   (`actionlint`) before pushing them, and prove every change on that pull
   request's run before merging it.

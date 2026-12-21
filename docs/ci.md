@@ -56,9 +56,9 @@ overridable with `channel: dev-latest`). Every job runs inside containers:
 
 | Job | Checks |
 |---|---|
-| `anchor` | Builds `anchord`/`anchorctl` for `linux/amd64` at `api/proto/anchor.lock.json`, pinned to `ci/tree/` (`ci/anchor-pair.sh`) |
-| `conflux` | Builds `conflux` at the channel release commit embedding that test pair (`ci/conflux-build.sh`) |
-| `api` | Full TypeScript typecheck (source, unit specs, and e2e specs) and Jest unit suite against the pinned `anchord` and `ci/tree/` credential |
+| `anchor` | Fetches prebuilt `dev-latest` `anchord`/`anchorctl` for `linux/amd64` from `veil-net/anchor-releases` via `ANCHOR_ACCESS_APP_*`, verifying SHA-256 digests and lockdown mode (`ci/anchor-pair.sh`) |
+| `conflux` | Builds `conflux` at the channel release commit embedding that `dev-latest` pair (`ci/conflux-build.sh`) |
+| `api` | Full TypeScript typecheck (source, unit specs, and e2e specs) and Jest unit suite against the pinned `dev-latest` `anchord` and `GUARDIAN_DEV_TEST_CREDENTIAL` |
 | `mcp` | TypeScript typecheck and unit tests for the MCP server |
 | `app`, `app-e2e` | Console typecheck and Playwright browser suite inside Playwright's pinned image (`desktop`, `mobile`, `dark`, axe accessibility, visual baselines; flaky retries fail the run) |
 | `deploy` | `setup.sh` syntax/help, channel selection (`ci/setup-channel.sh`), OTLP/TLS derivation and the Cloudflare gRPC check (`ci/setup-otel.sh`), standalone installer & wizard (`ci/setup-wizard.sh`), Kubernetes wizard & Helm chart checks (`ci/setup-k8s.sh`, `ci/helm-check.sh`), GHCR publish policy / `deploy` bundle / console-Keycloak icon parity (`ci/deploy-bundle.sh`), Compose resolution, and sealed system compose check |
@@ -71,37 +71,39 @@ Linting, formatting, ShellCheck, `actionlint`, dependency/licence checks, and
 `app` live e2e remain manual because they require a pre-staged `secrets/`
 directory or a running stack.
 
-## The CI tree
+## Test binaries and dev-genesis CI credential
 
-Published `anchord` and `conflux` binaries are pinned to the production or dev
-genesis realms, whose private keys are never available to CI. Automated tests
-therefore run against the committed test realm tree in `ci/tree/`
-([ci/tree/README.md](../ci/tree/README.md)), which no production or dev binary
-trusts.
+CI never accesses `veil-net/anchor` source code. Instead, `anchor` publishes
+prebuilt binaries to `veil-net/anchor-releases`, where `dev-latest` is pinned to
+the dev genesis realm (separate from production's `latest` genesis, whose
+private key stays offline). Automated suites run against those `dev-latest`
+binaries under a delegated offline test guardian credential
+(`GUARDIAN_DEV_TEST_CREDENTIAL` repository secret, `pathLen=2`, holding no
+genesis key). `ci/tree/` remains committed for schema/format tests
+(`setup-wizard.sh`, `setup-k8s.sh`, `docs/contracts/samples/node.manifest.b64`).
 
-Two helper scripts build test binaries pinned to `ci/tree/` (both require access
-to the `anchor` and `conflux` source repositories):
+Two helper scripts stage test binaries:
 
-- **`ci/anchor-pair.sh ANCHOR_SRC OUT`:** builds garbled `linux/amd64`
-  `anchord` and lockdown `anchorctl` at the commit named in
-  `api/proto/anchor.lock.json` with `GENESIS_DIR=ci/tree`.
+- **`ci/anchor-pair.sh [--channel dev-latest] OUT`:** downloads `linux/amd64`
+  `anchord` and lockdown `anchorctl` from `veil-net/anchor-releases` using
+  `ANCHOR_RELEASE_TOKEN` (minted in CI from `ANCHOR_ACCESS_APP_*`, or locally
+  via `gh auth token`), verifies SHA-256 digests against `manifest.json`, and
+  proves `anchorctl` is the lockdown build.
 - **`ci/conflux-build.sh CONFLUX_SRC PAIR OUT`:** builds `conflux` at the
-  channel's release commit embedding that test pair.
+  channel's release commit embedding that pair.
 
-Both run inside a Go container matching the repository's `go.mod` version
-(requiring only Docker on the host) and cache outputs under `GUARDIAN_CI_CACHE`
-(default `~/.cache/guardian-ci`) keyed by commit and genesis pin. Set
-`GUARDIAN_CI_DOCKER_ARGS` / `GUARDIAN_CI_DOCKER_BUILD_ARGS` if your build host
-uses an HTTP proxy.
+Both cache outputs under `GUARDIAN_CI_CACHE` (default `~/.cache/guardian-ci`)
+keyed by digest. Set `GUARDIAN_CI_DOCKER_ARGS` if your build host uses an HTTP
+proxy.
 
 Local invocation:
 
 ```console
-$ ci/anchor-pair.sh ../anchor bin                     # anchor at lock commit
-$ ci/anchor-pair.sh --kept bin                        # reuse cached pair (or exit 3)
-$ ci/conflux-build.sh ../conflux bin /tmp/conflux     # conflux at release commit
-$ ci/run.sh node:26-trixie-slim api pnpm test         # unit suite on bin/ and ci/tree/
-$ ci/system/run.sh --conflux /tmp/conflux             # full sealed system suite
+$ ci/anchor-pair.sh bin                                        # dev-latest from veil-net/anchor-releases
+$ ci/conflux-build.sh ../conflux bin /tmp/conflux              # conflux at release commit
+$ GUARDIAN_TEST_CREDENTIAL=/path/to/dev.credentials \
+    ci/run.sh node:26-trixie-slim api pnpm test                # unit suite on bin/
+$ ci/system/run.sh --conflux /tmp/conflux --credential /path/to/dev.credentials
 ```
 
 Separately from `ci/tree/`, `image-api` builds the production API image from

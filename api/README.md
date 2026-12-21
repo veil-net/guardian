@@ -29,13 +29,12 @@ builds are pinned to a genesis realm.
 
 ## Tests
 
-Because `anchord` only signs beneath its compiled-in genesis pin, the test
-suites run against the committed test realm tree in `ci/tree/`
-([docs/ci.md](../docs/ci.md#the-ci-tree)): the test binaries in `../bin/` (built
-from `anchor` via `ci/anchor-pair.sh`, which requires access to the `anchor`
-repository) and `ci/tree/guardian.credentials` (overridable via
-`GUARDIAN_TEST_CREDENTIAL`). If either is missing, tests fail explicitly rather
-than skipping (`src/testing/credential.ts`).
+Because `anchord` only signs beneath its compiled-in genesis pin, automated test
+suites fetch `anchor`'s prebuilt `dev-latest` pair from `veil-net/anchor-releases`
+into `../bin/` (`ci/anchor-pair.sh`, requiring read access to `veil-net/anchor-releases`
+only — never `veil-net/anchor` source) and run under a matching offline delegated
+test guardian credential (`GUARDIAN_TEST_CREDENTIAL`). If either is missing, tests
+fail explicitly rather than skipping (`src/testing/credential.ts`).
 
 ```bash
 pnpm test                                                # unit tests (including pinned anchord specs)
@@ -55,9 +54,10 @@ scripts) because NestJS 12 is ESM-only. Node 24.9+ is required; invoking a bare
 `pnpm test:e2e` requires:
 - `../secrets/` and external TLS volumes staged via `./setup.sh --no-start` (mounted read-only)
 - Docker
-- `../bin/` (`ci/anchor-pair.sh`) and a `conflux` checkout (`CONFLUX_SRC`, default `../../conflux`, requires access to the `conflux` repository) whose `bin/conflux` embeds that pair (`ci/conflux-build.sh ../conflux bin ../conflux/bin/conflux`)
+- `../bin/` (`ci/anchor-pair.sh bin`) and a `conflux` checkout (`CONFLUX_SRC`, default `../../conflux`) whose `bin/conflux` embeds that pair (`ci/conflux-build.sh ../conflux bin ../conflux/bin/conflux`)
+- `GUARDIAN_TEST_CREDENTIAL` pointing to a matching offline delegated test guardian credential (`pathLen >= 2`)
 
-The suite uses `ci/tree/guardian.credentials` (never `secrets/guardian_credential`)
+The suite uses `GUARDIAN_TEST_CREDENTIAL` (never `secrets/guardian_credential`)
 and stubs the upstream realm-delegation service (`test/support/traveller-stub.mjs`).
 To avoid modifying `api/conflux-local/` in the working tree, each run copies
 `api/` into a temporary `guardian-e2e-*` directory (cleaned up on exit or at the
@@ -71,7 +71,7 @@ start of the next run) and builds the test API image from there.
 `src/anchor/gen/`.
 
 ```bash
-pnpm proto:sync    # sync from ../../anchor (or ANCHOR_REPO) and update anchor.lock.json
+pnpm proto:sync    # sync from ../../anchor-releases or ../../anchor (or ANCHOR_REPO) and update anchor.lock.json
 pnpm proto         # regenerate src/anchor/gen with pinned protoc
 pnpm proto:check   # verify proto files, lockfile, and generated code are in sync
 ```

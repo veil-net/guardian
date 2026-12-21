@@ -42,6 +42,15 @@ find "${CACHE}/node_modules" -mindepth 1 -maxdepth 1 -type d -mtime +14 -exec rm
 # Made here, as this user: docker would create a missing mount point as root.
 mkdir -p "${REPO}/${PKG}/node_modules"
 
+extra_args=()
+if [ -n "${GUARDIAN_TEST_CREDENTIAL:-}" ]; then
+  [ -r "$GUARDIAN_TEST_CREDENTIAL" ] || { echo "ci/run.sh: cannot read GUARDIAN_TEST_CREDENTIAL=${GUARDIAN_TEST_CREDENTIAL}" >&2; exit 2; }
+  extra_args+=(
+    --volume "${GUARDIAN_TEST_CREDENTIAL}:/run/guardian-test-credential:ro"
+    --env GUARDIAN_TEST_CREDENTIAL=/run/guardian-test-credential
+  )
+fi
+
 exec docker run --rm --init --ipc=host \
   --user "$(id -u):$(id -g)" \
   --env HOME=/tmp/home \
@@ -56,6 +65,7 @@ exec docker run --rm --init --ipc=host \
   --env "COREPACK=${COREPACK}" \
   --volume "${CACHE}/pnpm-store:/pnpm-store" \
   --volume "${CACHE}/corepack:/corepack" \
+  "${extra_args[@]}" \
   --workdir "/repo/${PKG}" \
   "$IMAGE" \
   bash -c '
