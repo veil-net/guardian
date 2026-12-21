@@ -22,7 +22,15 @@ import type {
   ApiSubnets,
 } from "@/lib/guardian/api-types"
 import type { ConfluxNode } from "@/lib/guardian/types"
-import { ApiError, jsonBody, read, recordQuery, retryUnlessAnswered, type ById, type RecordRange } from "@/lib/query"
+import {
+  isServiceUnavailable,
+  jsonBody,
+  read,
+  recordQuery,
+  retryUnlessAnswered,
+  type ById,
+  type RecordRange,
+} from "@/lib/query"
 import { nodeKeys } from "@/hooks/use-nodes"
 import { realmKeys } from "@/hooks/use-realms"
 import { useRefresh } from "@/hooks/use-refresh"
@@ -92,9 +100,6 @@ const blocksQuery = (realmId: string, poll: boolean) =>
     retry: retryUnlessAnswered,
   })
 
-/** A 503 is the realm's admin node not running yet: a state to show, not a failure of the console. */
-const unavailable = (e: unknown) => e instanceof ApiError && e.status === 503
-
 function combineBlocks(results: UseQueryResult<RealmBlocks>[]) {
   return {
     /** Every block in force in every realm asked, by AnchorID. */
@@ -106,10 +111,10 @@ function combineBlocks(results: UseQueryResult<RealmBlocks>[]) {
     >,
     /** Realms whose blocks could not be read, and why. */
     unreadable: Object.fromEntries(
-      results.flatMap((r, i) => (unavailable(r.error) ? [[i, (r.error as ApiError).message]] : []))
+      results.flatMap((r, i) => (isServiceUnavailable(r.error) ? [[i, r.error.message]] : []))
     ) as Record<number, string>,
     pending: results.some((r) => r.isPending),
-    error: results.find((r) => r.error && !unavailable(r.error))?.error ?? null,
+    error: results.find((r) => r.error && !isServiceUnavailable(r.error))?.error ?? null,
   }
 }
 

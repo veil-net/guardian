@@ -331,7 +331,9 @@ export function RotateAgentSecretDialog() {
   const open = g.state.modal?.kind === "agent-rotate"
   return (
     <Dialog open={open} onOpenChange={(o) => !o && g.closeModal()}>
-      <DialogContent className="sm:max-w-md">{open && <RotateForm />}</DialogContent>
+      <DialogContent className="sm:max-w-md">
+        <RotateForm />
+      </DialogContent>
     </Dialog>
   )
 }

@@ -1,7 +1,7 @@
 "use client"
 
 import * as React from "react"
-import { keepPreviousData, queryOptions, useQueries, useQuery, type UseQueryResult } from "@tanstack/react-query"
+import { queryOptions, useQueries, useQuery, type UseQueryResult } from "@tanstack/react-query"
 
 import type {
   ApiAgentPlan,
@@ -20,7 +20,7 @@ import type {
   InventoryWindow,
 } from "@/lib/guardian/api-types"
 import { WORST } from "@/lib/guardian/exports"
-import { byId, type ById, read, readOnce, retryUnlessAnswered } from "@/lib/query"
+import { byId, type ById, read, readOnce, retryUnlessAnswered, sameKeyAt } from "@/lib/query"
 import { realmKeys } from "@/hooks/use-realms"
 import { useRefresh } from "@/hooks/use-refresh"
 import { ALL_REALMS } from "@/stores/scope"
@@ -93,10 +93,7 @@ const search = (params: Record<string, string>) => new URLSearchParams(params).t
  * A new window, source or policy keeps the last answer on screen until its own
  * arrives; another realm never shows this one's.
  */
-const sameRealm =
-  (realmId: string) =>
-  <T>(previous: T | undefined, previousQuery: { queryKey: readonly unknown[] } | undefined) =>
-    previousQuery?.queryKey[1] === realmId ? keepPreviousData(previous) : undefined
+const sameRealm = (realmId: string) => sameKeyAt(1, realmId)
 
 /** `GET /realms/:id/inventory`. The observer reports every minute, so a minute is plenty. */
 const inventoryQuery = (realmId: string, filters: InventoryFilters, poll: boolean) =>

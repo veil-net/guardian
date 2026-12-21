@@ -47,7 +47,7 @@ import {
   tableHead,
   tableHeadRow,
 } from "@/components/console/primitives"
-import { Sparkline } from "@/components/console/protect/overview-panels"
+import { Sparkline } from "@/components/console/sparkline"
 import { StateMark } from "@/components/console/protect/vocabulary"
 import { EmptyState, ReadError, type Retryable } from "@/components/console/states"
 import { useConsole } from "@/hooks/use-console"

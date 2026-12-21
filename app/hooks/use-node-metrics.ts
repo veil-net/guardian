@@ -1,9 +1,9 @@
 "use client"
 
-import { keepPreviousData, queryOptions, useQuery } from "@tanstack/react-query"
+import { queryOptions, useQuery } from "@tanstack/react-query"
 
 import type { ApiNodeFlows, ApiNodeHistory, ApiNodeInBand } from "@/lib/guardian/api-types"
-import { read, retryUnlessAnswered } from "@/lib/query"
+import { read, retryUnlessAnswered, sameKeyAt } from "@/lib/query"
 import { nodeKeys } from "@/hooks/use-nodes"
 import { useRefresh } from "@/hooks/use-refresh"
 
@@ -37,10 +37,7 @@ const nodePath = (realmId: string, nodeId: string) => `/api/guardian/realms/${en
  * another node never shows this one's, under its name. The node id is the
  * key's fourth part (`nodeKeys.node`).
  */
-const sameNode =
-  (nodeId: string) =>
-  <T>(previous: T | undefined, previousQuery: { queryKey: readonly unknown[] } | undefined) =>
-    previousQuery?.queryKey[3] === nodeId ? keepPreviousData(previous) : undefined
+const sameNode = (nodeId: string) => sameKeyAt(3, nodeId)
 
 /** `GET …/in-band`: asked every 30 s by the admin node, so read every 15 s. */
 const inBandQuery = (realmId: string, nodeId: string, poll: boolean) =>

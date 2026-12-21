@@ -26,6 +26,17 @@ import { Table, TableCell, TableHead, TableHeader, TableRow } from "@/components
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { Algorithm } from "@/components/console/class-mark"
 import { cnOf, endpointName, OUTCOME_LABEL, OUTCOME_TONE, PROBE_RESULT } from "@/components/console/certificates/vocabulary"
+
+/** The probes' outcomes in severity order, with what has not been probed yet. */
+export function endpointParts(endpoints: { outcome: "holds" | "fails" | "unreachable" | null }[]) {
+  const count = (o: "holds" | "fails" | "unreachable" | null) => endpoints.filter((e) => e.outcome === o).length
+  return [
+    { key: "holds", word: OUTCOME_LABEL.holds, n: count("holds"), tone: OUTCOME_TONE.holds },
+    { key: "fails", word: OUTCOME_LABEL.fails, n: count("fails"), tone: OUTCOME_TONE.fails },
+    { key: "unreachable", word: OUTCOME_LABEL.unreachable, n: count("unreachable"), tone: OUTCOME_TONE.unreachable },
+    ...(count(null) ? [{ key: "new", word: "Pending", n: count(null), tone: "muted" as const }] : []),
+  ]
+}
 import { ConsequenceList } from "@/components/console/consequence-list"
 import { DataPager, usePager } from "@/components/console/data-pager"
 import { DataToolbar, narrowedBy, NoMatch, TableRefresh, TableSearch } from "@/components/console/data-toolbar"

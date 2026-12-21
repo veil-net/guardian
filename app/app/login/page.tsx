@@ -3,6 +3,7 @@ import { redirect } from "next/navigation"
 import { connection } from "next/server"
 
 import { LoginForm, type LoginSettings } from "@/components/login-form"
+import { returnPath, signInHref } from "@/lib/guardian/agent-link"
 import { DEPLOYMENT } from "@/lib/guardian/fixtures"
 import { signInError } from "@/lib/guardian/sign-in"
 import { currentSession } from "@/lib/server/api"
@@ -10,10 +11,15 @@ import { dataMode, liveConfig } from "@/lib/server/config"
 
 export const metadata: Metadata = { title: "Sign in" }
 
-export default async function LoginPage({ searchParams }: { searchParams: Promise<{ error?: string }> }) {
-  const { error } = await searchParams
+export default async function LoginPage({
+  searchParams,
+}: {
+  searchParams: Promise<{ error?: string; next?: string }>
+}) {
+  const { error, next } = await searchParams
   // The mode is the running container's environment, not the build's.
   await connection()
+  const signInUrl = signInHref(next ?? null)
   // Built here, on the server, so the fixture fleet never ships to a browser. The
   // error is read the same way in both modes, so the UI suite proves the rule.
   let settings: LoginSettings = {
@@ -25,10 +31,11 @@ export default async function LoginPage({ searchParams }: { searchParams: Promis
     // As the fixture deployment's profile, us-dod, has it. Drawn live only: on fixtures the form stands in for Keycloak's.
     loginBanner: true,
     error: signInError(error),
+    signInHref: signInUrl,
   }
   if (dataMode() === "live") {
     // Keycloak out of reach: the sign-in page, which says so when it fails.
-    if (await currentSession().catch(() => undefined)) redirect("/overview")
+    if (await currentSession().catch(() => undefined)) redirect(returnPath(next ?? null) ?? "/overview")
     const c = liveConfig()
     // No route answers before sign-in with the deployment's name: the host and the profile say where this is.
     // Whether Keycloak shows the use notice is no secret: its own sign-in page shows it to anyone.
@@ -39,6 +46,7 @@ export default async function LoginPage({ searchParams }: { searchParams: Promis
       identityMode: c.identityMode,
       loginBanner: c.loginBanner,
       error: signInError(error),
+      signInHref: signInUrl,
     }
   }
   return (

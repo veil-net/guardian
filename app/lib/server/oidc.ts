@@ -123,7 +123,9 @@ export function verifyIdToken(idToken: string, nonce: string) {
   if (claims.iss !== c.issuer) throw new Error("The ID token names another issuer.")
   if (!audience.includes(c.clientId)) throw new Error("The ID token was issued to another client.")
   if (audience.length > 1 && claims.azp !== c.clientId) throw new Error("The ID token was issued to another client.")
-  if (!claims.exp || claims.exp * 1000 < Date.now()) throw new Error("The ID token has expired.")
+  if (typeof claims.exp !== "number" || !Number.isFinite(claims.exp) || claims.exp * 1000 < Date.now()) {
+    throw new Error("The ID token has expired.")
+  }
   if (!claims.nonce || claims.nonce !== nonce) {
     throw new Error("The sign-in that came back is not the one this browser started. Try again.")
   }

@@ -37,7 +37,7 @@ import {
   tableHead,
   tableHeadRow,
 } from "@/components/console/primitives"
-import { useHealthServices } from "@/components/console/protect/overview-panels"
+import { useHealthServices } from "@/components/console/platform-cards"
 import { ReadError, RoleRequired } from "@/components/console/states"
 import { StepsForm, StepsReview, stepsDialog, useSteps, type Step } from "@/components/console/steps"
 import { settingsHref } from "@/components/console/views/settings"

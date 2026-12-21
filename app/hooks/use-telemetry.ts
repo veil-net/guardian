@@ -5,7 +5,7 @@ import { queryOptions, useQueries, useQuery, type UseQueryResult } from "@tansta
 import type { ApiRealmFlows, ApiRealmHour, ApiRealmSeries, ApiRealmTelemetry } from "@/lib/guardian/api-types"
 import { telemetryFromApi } from "@/lib/guardian/map"
 import type { InBandState, MetricsStore, NodeTelemetry } from "@/lib/guardian/types"
-import { ApiError, read, retryUnlessAnswered, type ById } from "@/lib/query"
+import { isServiceUnavailable, read, retryUnlessAnswered, type ById } from "@/lib/query"
 import { realmKeys } from "@/hooks/use-realms"
 import { useRefresh } from "@/hooks/use-refresh"
 
@@ -50,11 +50,8 @@ const telemetryQuery = (realmId: string, poll: boolean) =>
     retry: retryUnlessAnswered,
   })
 
-/** A 503 is a state to show, not a failure. */
-const unavailable = (e: unknown) => e instanceof ApiError && e.status === 503
-
 function combineTelemetry(results: UseQueryResult<RealmTelemetry>[]) {
-  const store: MetricsStore = results.some((r) => unavailable(r.error) || r.data?.prometheus === "down")
+  const store: MetricsStore = results.some((r) => isServiceUnavailable(r.error) || r.data?.prometheus === "down")
     ? "down"
     : results.some((r) => r.data?.prometheus === "none")
       ? "none"
@@ -68,7 +65,7 @@ function combineTelemetry(results: UseQueryResult<RealmTelemetry>[]) {
       reason: string | null
     }>,
     pending: results.some((r) => r.isPending),
-    error: results.find((r) => r.error && !unavailable(r.error))?.error ?? null,
+    error: results.find((r) => r.error && !isServiceUnavailable(r.error))?.error ?? null,
   }
 }
 
@@ -134,7 +131,7 @@ function combineHours(results: UseQueryResult<ApiRealmHour>[]) {
       }
     return [...slots.entries()].sort((a, b) => a[0] - b[0])
   }
-  const prometheus: ApiRealmHour["prometheus"] = results.some((r) => unavailable(r.error) || r.data?.prometheus === "down")
+  const prometheus: ApiRealmHour["prometheus"] = results.some((r) => isServiceUnavailable(r.error) || r.data?.prometheus === "down")
     ? "down"
     : ok.length
       ? "ok"
@@ -155,7 +152,7 @@ function combineHours(results: UseQueryResult<ApiRealmHour>[]) {
   return {
     data,
     pending: results.some((r) => r.isPending),
-    error: results.find((r) => r.error && !unavailable(r.error))?.error ?? null,
+    error: results.find((r) => r.error && !isServiceUnavailable(r.error))?.error ?? null,
   }
 }
 

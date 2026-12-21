@@ -1,4 +1,4 @@
-import { infiniteQueryOptions, type QueryClient, type QueryKey } from "@tanstack/react-query"
+import { infiniteQueryOptions, keepPreviousData, type QueryClient, type QueryKey } from "@tanstack/react-query"
 
 import type { ApiPage } from "@/lib/guardian/api-types"
 
@@ -156,4 +156,30 @@ const readOnce = {
   refetchOnReconnect: false,
 } as const
 
-export { ApiError, byId, jsonBody, mergedRecord, putEntry, read, readOnce, recordQuery, retryUnlessAnswered, type ById, type RecordRange }
+/** A 503 is an upstream dependency state to show, not a console failure. */
+const isServiceUnavailable = (e: unknown): e is ApiError => e instanceof ApiError && e.status === 503
+
+/**
+ * Keeps previous data while a filter changes within the same entity key segment,
+ * never showing another entity's data under the new one's name.
+ */
+const sameKeyAt =
+  (index: number, value: string) =>
+  <T>(previous: T | undefined, previousQuery: { queryKey: readonly unknown[] } | undefined) =>
+    previousQuery?.queryKey[index] === value ? keepPreviousData(previous) : undefined
+
+export {
+  ApiError,
+  byId,
+  isServiceUnavailable,
+  jsonBody,
+  mergedRecord,
+  putEntry,
+  read,
+  readOnce,
+  recordQuery,
+  retryUnlessAnswered,
+  sameKeyAt,
+  type ById,
+  type RecordRange,
+}

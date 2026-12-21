@@ -2,6 +2,7 @@ import { NextResponse, type NextRequest } from "next/server"
 
 import { apiFetch, currentSession, KeycloakUnreachable } from "@/lib/server/api"
 import { dataMode, liveConfig } from "@/lib/server/config"
+import { FIXTURE_COOKIE, FIXTURE_FRESH, FIXTURE_ROLE } from "@/lib/server/console"
 import { fixtureBackendFor } from "@/lib/server/fixture-backend"
 import { randomToken, type Session } from "@/lib/server/session"
 
@@ -32,11 +33,6 @@ const ALLOWED = new Set([
   "control-events",
   "control-events.csv",
 ])
-const FIXTURE_COOKIE = "guardian_fixture"
-/** The tier a fixture session is tried as (`lib/server/console.ts`): the fixtures' audit area answers by it. */
-const FIXTURE_ROLE = "guardian_fixture_role"
-/** A fixture session as a new account's first sign-in (`lib/server/console.ts`). */
-const FIXTURE_FRESH = "guardian_fixture_fresh"
 
 /**
  * The largest body forwarded, in bytes: the API's own limit (Nest's default
@@ -152,6 +148,7 @@ async function forward(request: NextRequest, ctx: { params: Promise<{ path: stri
         ...(forwardedFor ? { "X-Forwarded-For": forwardedFor } : {}),
       },
       body,
+      signal: request.signal,
     })
   // An API that is down or restarting is a 503 the console shows and retries,
   // not a bare 500 with a stack trace in the log at every poll.
@@ -165,7 +162,7 @@ async function forward(request: NextRequest, ctx: { params: Promise<{ path: stri
     // from the very second of the change only while that second lasts: a
     // refresh that lands in it can be refused once that second has passed, and
     // the next refresh, a second later, is not.
-    for (let refreshed = 0; res.status === 401 && refreshed < 2; refreshed += 1) {
+    for (let refreshed = 0; res.status === 401 && refreshed < 2 && !request.signal.aborted; refreshed += 1) {
       // Drain the small 401 body instead of calling res.body.cancel(): Next.js
       // tees GET fetch responses internally, where body.cancel() can deadlock.
       await res.arrayBuffer().catch(() => undefined)
@@ -183,6 +180,7 @@ async function forward(request: NextRequest, ctx: { params: Promise<{ path: stri
     }
     return new NextResponse(res.status === 204 ? null : res.body, { status: res.status, headers })
   } catch {
+    if (request.signal.aborted) return new NextResponse(null, { status: 499 })
     return unavailable("The API cannot be reached. Try again in a moment.")
   }
 }

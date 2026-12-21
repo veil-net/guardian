@@ -33,7 +33,7 @@ import {
   tableHead,
   tableHeadRow,
 } from "@/components/console/primitives"
-import { Sparkline } from "@/components/console/protect/overview-panels"
+import { Sparkline } from "@/components/console/sparkline"
 import { heard, machineState, REACH_ORDER, REACH_SAID, REACH_WORD, StateMark } from "@/components/console/protect/vocabulary"
 import { useConsole, useRefreshTelemetry, type NodeView } from "@/hooks/use-console"
 import { useRealmFlows, useRealmHour, useRealmSeries, useRefreshRealmFlows, type SeriesRange } from "@/hooks/use-telemetry"

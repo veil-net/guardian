@@ -6,8 +6,15 @@ import { PlusIcon, RefreshCwIcon, TriangleAlertIcon } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Spinner } from "@/components/ui/spinner"
 import { certificatesHref } from "@/components/console/certificates/certificates-tab"
-import { authClass, ENDPOINT_FILTERS, EndpointTable, servedTerm, type EndpointFilter, type ServedTerm } from "@/components/console/discover/endpoints"
-import { endpointParts } from "@/components/console/discover/overview-panels"
+import {
+  authClass,
+  ENDPOINT_FILTERS,
+  endpointParts,
+  EndpointTable,
+  servedTerm,
+  type EndpointFilter,
+  type ServedTerm,
+} from "@/components/console/discover/endpoints"
 import { NeedsAuditor, useAddressParams } from "@/components/console/discover/scope"
 import { TileStrip, type Tile } from "@/components/console/figure-tiles"
 import { Blocked, Loading, Note, Page, PageHeader } from "@/components/console/primitives"

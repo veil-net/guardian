@@ -111,6 +111,11 @@ export function readSession(id: string | undefined): Session | undefined {
   return s
 }
 
+/** Whether `id` is still in the session map (not signed out), ignoring the old token's expiry. */
+export function hasSession(id: string | undefined): boolean {
+  return Boolean(id && store.sessions.has(key(id)))
+}
+
 export function updateSession(id: string, session: Session) {
   store.sessions.set(key(id), session)
 }

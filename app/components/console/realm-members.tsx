@@ -78,8 +78,9 @@ export function RealmMembersPanel({ r }: { r: RealmView }) {
             <span className="flex items-center gap-1.5">
               Members
               <InfoTip label="About sub-realm members">
-                Scoped manager accounts (guardian-manager with allocated sub-realm scope) see only their assigned
-                sub-realms and cannot view other realms, Manage, Audit, or stack settings.
+                Scoped manager accounts (guardian-manager with allocated sub-realm scope) operate only their assigned
+                sub-realms, manage their own people, agents, and PKI within that scope, and read Audit, but cannot view
+                other realms or stack settings.
               </InfoTip>
             </span>
           }

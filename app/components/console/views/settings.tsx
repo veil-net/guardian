@@ -203,7 +203,7 @@ function SettingsAdminView() {
     { k: "Delegation depth", d: "How many sub-realm levels this guardian can delegate, read from the verified chain.", v: `pathLen ${g.pathLen}`, src: "chain" },
     {
       k: "Not after",
-      d: `${g.renewal.said} If it lapses, this tree is disconnected from its parent; realms and nodes within it are unaffected.`,
+      d: `${g.renewal.said} If it lapses, existing nodes keep running while commissioning, sub-realm minting, and renewals pause until a fresh delegation is adopted.`,
       v: credential.notAfterLabel,
       // In the dashboard's words: a lapsed delegation is days since, never "-7 days".
       note: `${days < 0 ? `expired ${plural(-days, "day")} ago` : `${plural(days, "day")} remaining`}${g.cut ? " · disconnected from the genesis tree" : ""}`,
@@ -372,8 +372,8 @@ function SettingsAdminView() {
                         <span className="font-mono text-sm font-normal text-foreground/60 wrap-anywhere">· {lastRenewal.note}</span>
                       </span>
                       <span className="text-xs text-muted-foreground">
-                        If the credential lapses, only the link to the parent tree is lost; realms and nodes in this tree are
-                        unaffected.
+                        If the credential lapses, existing nodes keep running while commissioning, sub-realm minting, and renewals
+                        pause until a fresh delegation is adopted.
                       </span>
                     </div>
                   </div>
