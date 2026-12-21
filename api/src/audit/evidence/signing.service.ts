@@ -93,8 +93,11 @@ export class SigningService implements OnApplicationBootstrap {
    * A key in use for every algorithm this runtime signs with, given the keys
    * in use (read here when not). Answers whether it made one.
    */
-  async ensureKeys(held?: SigningKeyRow[]): Promise<boolean> {
-    const inUse = held ?? (await this.inUse());
+  async ensureKeys(
+    held?: SigningKeyRow[],
+    db: Pick<Database, 'select' | 'insert'> = this.db,
+  ): Promise<boolean> {
+    const inUse = held ?? (await this.inUse(db));
     let made = false;
     for (const algorithm of this.algorithms) {
       if (inUse.some((k) => k.algorithm === algorithm)) continue;
@@ -105,7 +108,7 @@ export class SigningService implements OnApplicationBootstrap {
       const id = fingerprint(publicKey);
       // Two API starts racing: the unique index keeps one, and the loser's key
       // was never used.
-      await this.db
+      await db
         .insert(signingKeys)
         .values({
           id,
@@ -179,30 +182,32 @@ export class SigningService implements OnApplicationBootstrap {
     return rows.map(toView);
   }
 
-  /** Retires every key in use and makes new ones. Answers the keys in use after. */
+  /** Retires every key in use and makes new ones atomically. Answers the keys in use after. */
   async rotate(by: {
     subject: string;
     username?: string | null;
   }): Promise<SigningKeyView[]> {
-    await this.db
-      .update(signingKeys)
-      .set({ retiredAt: new Date(), retiredBy: by.subject })
-      .where(isNull(signingKeys.retiredAt));
-    await this.ensureKeys();
+    const active = await this.db.transaction(async (tx) => {
+      await tx
+        .update(signingKeys)
+        .set({ retiredAt: new Date(), retiredBy: by.subject })
+        .where(isNull(signingKeys.retiredAt));
+      await this.ensureKeys([], tx);
+      return this.inUse(tx);
+    });
     this.logger.warn(
       `Evidence signing keys rotated by ${by.username ?? by.subject}`,
     );
-    return (await this.inUse())
+    return active
       .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime())
       .map(toView);
   }
 
   /** Every key in use: at most one an algorithm, as the unique index holds it. */
-  private inUse(): Promise<SigningKeyRow[]> {
-    return this.db
-      .select()
-      .from(signingKeys)
-      .where(isNull(signingKeys.retiredAt));
+  private inUse(
+    db: Pick<Database, 'select'> = this.db,
+  ): Promise<SigningKeyRow[]> {
+    return db.select().from(signingKeys).where(isNull(signingKeys.retiredAt));
   }
 }
 

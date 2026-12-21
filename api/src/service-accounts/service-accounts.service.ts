@@ -774,12 +774,13 @@ export class ServiceAccountsService {
         detail: {},
       });
 
+      let rotated = false;
       try {
         const clientSecret = await this.keycloak.rotateSecret(
           existing.clientId,
           existing.keycloakClientUuid,
         );
-        this.revocations.revoke(existing.subject);
+        rotated = true;
         await this.settleEvent(evtId);
         return {
           id: existing.id,
@@ -789,6 +790,10 @@ export class ServiceAccountsService {
       } catch (error) {
         await this.failEvent(evtId, error);
         throw error;
+      } finally {
+        // Once Keycloak has rotated the secret, drop any cached/live token
+        // for this subject even if settling the audit row threw.
+        if (rotated) this.revocations.revoke(existing.subject);
       }
     });
   }

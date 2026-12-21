@@ -7,11 +7,7 @@ import {
 import { and, eq, gt, inArray, isNull, ne } from 'drizzle-orm';
 
 import { DRIZZLE, type Database } from '../database/database.module';
-import {
-  delegablePermissions,
-  hasPermission,
-  type Permission,
-} from './permissions';
+import { delegablePermissions } from './permissions';
 import { nodeOwnerOf } from './node-owner';
 import { isServiceAccount } from './principal-kind';
 import {
@@ -212,7 +208,7 @@ export class RealmAccessService {
       return [];
     }
 
-    if (this.isAdmin(user) || this.isAuditorOnly(user)) return null;
+    if (this.readsEveryone(user)) return null;
 
     if (isManagerRole(user.roles)) {
       if ((await this.managerRealmScope(user)) === 'all') return null;
@@ -343,6 +339,8 @@ export class RealmAccessService {
 
     if (this.isAdmin(user)) return;
 
+    if (requiredAccess === 'viewer' && this.readsEveryone(user)) return;
+
     if (this.isAuditorOnly(user)) {
       if (requiredAccess === 'operator') {
         throw new ForbiddenException('Auditor access is read-only.');
@@ -451,14 +449,15 @@ export class RealmAccessService {
       return () => false;
     }
     const operated = await this.operatedRealmIds(user);
-    const held = delegablePermissions(user.roles);
+    const operatedSet = operated === null ? null : new Set(operated);
+    const held = new Set<string>(delegablePermissions(user.roles));
     return (sa) =>
       (sa.agentOwner == null || sa.agentOwner === user.subject) &&
-      sa.scopes.every((s) => hasPermission(held, s as Permission)) &&
-      (operated === null ||
+      sa.scopes.every((s) => held.has(s)) &&
+      (operatedSet === null ||
         (sa.realmScope === 'specific' &&
           sa.realmIds.length > 0 &&
-          sa.realmIds.every((id) => operated.includes(id))));
+          sa.realmIds.every((id) => operatedSet.has(id))));
   }
 
   /**

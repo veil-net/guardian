@@ -113,12 +113,20 @@ export class AuditTestsService
     this.nextAt = new Date(start + FIRST_RUN);
     this.first = setTimeout(() => {
       this.nextAt = new Date(start + HOUR);
-      void this.run().catch(() => undefined);
+      void this.run().catch((error: unknown) => {
+        this.logger.warn(
+          `Scheduled compliance test run failed: ${error instanceof Error ? error.message : String(error)}`,
+        );
+      });
     }, FIRST_RUN);
     this.first.unref();
     this.timer = setInterval(() => {
-      this.nextAt = new Date(this.nextAt!.getTime() + HOUR);
-      void this.run().catch(() => undefined);
+      this.nextAt = new Date(Date.now() + HOUR);
+      void this.run().catch((error: unknown) => {
+        this.logger.warn(
+          `Scheduled compliance test run failed: ${error instanceof Error ? error.message : String(error)}`,
+        );
+      });
     }, HOUR);
     this.timer.unref();
   }

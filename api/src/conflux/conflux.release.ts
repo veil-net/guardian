@@ -486,7 +486,7 @@ export async function stageLocal(options: {
     assets.map((a) => `${a.sha256}  ${a.name}\n`).join(''),
   );
 
-  const pair = await extractPair(join(dir, HOST_BUILD), dir, options.signal);
+  const pair = await extractPair(join(dir, HOST_BUILD), dir);
 
   return writeRelease(dir, {
     channel: null,

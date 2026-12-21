@@ -87,7 +87,7 @@ export class PrometheusClient {
     const rows = await this.query<{
       metric?: Record<string, string>;
       value?: [number, string];
-    }>(`query?query=${encodeURIComponent(query)}`);
+    }>('query', new URLSearchParams({ query }));
 
     return rows.flatMap((row) => {
       const value = finite(row.value?.[1]);
@@ -114,8 +114,13 @@ export class PrometheusClient {
       metric?: Record<string, string>;
       values?: [number, string][];
     }>(
-      `query_range?query=${encodeURIComponent(query)}` +
-        `&start=${start}&end=${end}&step=${step}`,
+      'query_range',
+      new URLSearchParams({
+        query,
+        start: String(start),
+        end: String(end),
+        step: String(step),
+      }),
     );
 
     return rows.map((row) => ({
@@ -127,7 +132,10 @@ export class PrometheusClient {
     }));
   }
 
-  private async query<Row>(path: string): Promise<Row[]> {
+  private async query<Row>(
+    endpoint: 'query' | 'query_range',
+    params: URLSearchParams,
+  ): Promise<Row[]> {
     const base = this.base();
     if (!base) {
       throw new ServiceUnavailableException(
@@ -138,7 +146,12 @@ export class PrometheusClient {
 
     let response: Response;
     try {
-      response = await fetch(`${base}/api/v1/${path}`, {
+      // POST form-urlencoded so large realm node regexes never exceed HTTP
+      // request-line URL length limits.
+      response = await fetch(`${base}/api/v1/${endpoint}`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/x-www-form-urlencoded' },
+        body: params.toString(),
         signal: AbortSignal.timeout(5_000),
       });
     } catch (error) {
@@ -153,6 +166,7 @@ export class PrometheusClient {
     }
 
     if (!response.ok) {
+      await response.body?.cancel();
       throw new ServiceUnavailableException(
         `The metrics store returned HTTP ${response.status} to a query.`,
       );

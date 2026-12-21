@@ -789,10 +789,12 @@ describe('AgentRunsService', () => {
     });
 
     it('is each agent’s own: one overdue says nothing of another', async () => {
+      // `everyone()` evaluates agents in parallel, so both agents' first task
+      // (`hunt`) query runs before either agent's second task (`quantum-safety`).
       answers.push(
         [/from "agent_runs"/, [runRow(NOW - 10 * MINUTE)]],
-        [/from "agent_runs"/, []],
         [/from "agent_runs"/, [runRow(NOW - 300 * MINUTE)]],
+        [/from "agent_runs"/, []],
         [/from "agent_runs"/, []],
       );
       const [root, alice] = await service().everyone(ADMIN);
@@ -807,11 +809,11 @@ describe('AgentRunsService', () => {
       const owners = statements
         .filter((s) => /from "agent_runs"/.test(s.text))
         .map((s) => s.values[0]);
-      expect(owners).toEqual([
-        'root-sub',
-        'root-sub',
+      expect(owners.sort()).toEqual([
         'alice-sub',
         'alice-sub',
+        'root-sub',
+        'root-sub',
       ]);
       await expect(service().everyone(USER)).rejects.toThrow(
         /service-accounts:read/,

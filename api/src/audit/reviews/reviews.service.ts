@@ -241,9 +241,26 @@ export class ReviewsService {
       throw new ConflictException('This access review is already closed.');
     }
     // The admins there are now, not as the review saw them: one disabled since
-    // can decide nothing, and one made since can.
-    const [undecided, { accounts }] = await Promise.all([
-      this.db
+    // can decide nothing, and one made since can. Fetched outside the DB
+    // transaction so we never hold a row lock across a Keycloak HTTP call.
+    const { accounts } = await this.accounts.list(actor.subject);
+    const admins = accounts
+      .filter((a) => a.enabled && a.role === GuardianRole.Admin)
+      .map((a) => a.id);
+
+    const noIndependentReviewer = await this.db.transaction(async (tx) => {
+      const [locked] = await tx
+        .select({
+          status: accessReviews.status,
+          startedBySubject: accessReviews.startedBySubject,
+        })
+        .from(accessReviews)
+        .where(eq(accessReviews.id, id))
+        .for('update');
+      if (!locked || locked.status !== 'open') {
+        throw new ConflictException('This access review is already closed.');
+      }
+      const undecided = await tx
         .select({
           accountSubject: accessReviewItems.accountSubject,
           role: accessReviewItems.role,
@@ -254,33 +271,27 @@ export class ReviewsService {
             eq(accessReviewItems.reviewId, id),
             isNull(accessReviewItems.decision),
           ),
-        ),
-      this.accounts.list(actor.subject),
-    ]);
-    const admins = accounts
-      .filter((a) => a.enabled && a.role === GuardianRole.Admin)
-      .map((a) => a.id);
-    const { refused, noIndependentReviewer } = closing(
-      actor,
-      review.startedBySubject,
-      admins,
-      undecided,
-    );
-    if (refused) throw new ConflictException(refused);
-    const [closed] = await this.db
-      .update(accessReviews)
-      .set({
-        status: 'closed',
-        closedBySubject: actor.subject,
-        closedByUsername: actor.username,
-        closedAt: new Date(),
-        noIndependentReviewer,
-        note: body.note?.trim() || null,
-      })
-      .where(and(eq(accessReviews.id, id), eq(accessReviews.status, 'open')))
-      .returning({ id: accessReviews.id });
-    if (!closed)
-      throw new ConflictException('This access review is already closed.');
+        );
+      const { refused, noIndependentReviewer: flag } = closing(
+        actor,
+        locked.startedBySubject,
+        admins,
+        undecided,
+      );
+      if (refused) throw new ConflictException(refused);
+      await tx
+        .update(accessReviews)
+        .set({
+          status: 'closed',
+          closedBySubject: actor.subject,
+          closedByUsername: actor.username,
+          closedAt: new Date(),
+          noIndependentReviewer: flag,
+          note: body.note?.trim() || null,
+        })
+        .where(eq(accessReviews.id, id));
+      return flag;
+    });
     this.logger.log(
       `Access review ${id} closed by ${actor.username ?? actor.subject}` +
         (noIndependentReviewer ? ', with no independent reviewer' : ''),

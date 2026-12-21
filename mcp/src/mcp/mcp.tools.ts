@@ -166,7 +166,7 @@ export function registerGuardianTools(
       {
         title: 'Get Deployment Status',
         description:
-          'Returns Guardian deployment status, profile, realm credential expiry, and active capabilities (requires realmScope="all").',
+          'Returns Guardian deployment status, profile, and active capabilities (requires realmScope="all"; upstream delegation details require audit-logs:read).',
         annotations: READ_ONLY,
       },
       () => api.get('/guardian', ctx),

@@ -9,6 +9,7 @@ import {
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { eq } from 'drizzle-orm';
+import { rmSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Subscription } from 'rxjs';
 
@@ -62,6 +63,7 @@ interface Running {
   row: AdminNodeRow;
   daemon: AnchorDaemon;
   client: AdminNodeClient;
+  runtimeDir: string;
   state: 'starting' | 'running' | 'failed';
   reason: string | null;
   /** The bootstrap addresses its anchor was started with: the fleet's. */
@@ -541,6 +543,7 @@ export class AdminNodeService
       row,
       daemon,
       client,
+      runtimeDir: config.runtimeDir,
       state: 'starting',
       reason: null,
       bootstrap: [],
@@ -575,7 +578,7 @@ export class AdminNodeService
 
   /** Builds and starts the admin node's anchor in a daemon that is listening. */
   private async startAnchor(running: Running): Promise<void> {
-    if (this.stopping) return;
+    if (this.stopping || this.running.get(running.realm.id) !== running) return;
     try {
       // The issuer's lists from the row read here, so both come from one
       // snapshot of it, as a member's manifest does.
@@ -683,6 +686,9 @@ export class AdminNodeService
    */
   private async refreshStanding(running: Running): Promise<void> {
     await this.locks.run(running.realm.id, async () => {
+      if (this.stopping || this.running.get(running.realm.id) !== running) {
+        return;
+      }
       try {
         const grants = this.grants?.grants ?? (await this.realms.grants());
         const credential = await this.realms.issueAdminCred(running.realm, {
@@ -700,9 +706,13 @@ export class AdminNodeService
           })
           .where(eq(adminNodes.id, running.row.id))
           .returning();
+        if (!row) return;
         running.row = row;
 
-        if (running.state === 'running') {
+        if (
+          running.state === 'running' &&
+          this.running.get(running.realm.id) === running
+        ) {
           await running.client.setRealmCred(Buffer.from(row.chain, 'base64'));
           running.standingPending = false;
         }
@@ -721,10 +731,14 @@ export class AdminNodeService
 
   /** Stops a realm's admin node and forgets it: the realm was archived. */
   private async retire(running: Running): Promise<void> {
-    await this.stop(running);
-    this.running.delete(running.realm.id);
-    this.locks.forget(running.realm.id);
-    await this.db.delete(adminNodes).where(eq(adminNodes.id, running.row.id));
+    const realmId = running.realm.id;
+    await this.locks.run(realmId, async () => {
+      this.running.delete(realmId);
+      await this.stop(running);
+      rmSync(running.runtimeDir, { recursive: true, force: true });
+      await this.db.delete(adminNodes).where(eq(adminNodes.id, running.row.id));
+    });
+    this.locks.forget(realmId);
     this.logger.log(`Retired the admin node of ${running.realm.name}`);
   }
 
@@ -747,6 +761,7 @@ export class AdminNodeService
     this.moves?.unsubscribe();
     if (this.timer) clearTimeout(this.timer);
     await this.rounds.idle();
+    this.settleFirstRound();
     await this.stopAll();
   }
 }

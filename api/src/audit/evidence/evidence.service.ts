@@ -323,7 +323,24 @@ export class EvidenceService {
 
   private async machines(q: EvidenceQuery): Promise<EvidenceOutput> {
     const rows = await this.db
-      .select({ node: nodes, realm: realms.name })
+      .select({
+        node: {
+          name: nodes.name,
+          role: nodes.role,
+          status: nodes.status,
+          address: nodes.address,
+          anchorId: nodes.anchorId,
+          ownerUsername: nodes.ownerUsername,
+          ownerSubject: nodes.ownerSubject,
+          issuedBy: nodes.issuedBy,
+          issuedAt: nodes.issuedAt,
+          notAfter: nodes.notAfter,
+          lastRenewedAt: nodes.lastRenewedAt,
+          revokedBy: nodes.revokedBy,
+          revokedAt: nodes.revokedAt,
+        },
+        realm: realms.name,
+      })
       .from(nodes)
       .innerJoin(realms, eq(realms.id, nodes.realmId))
       .where(
@@ -452,6 +469,7 @@ export class EvidenceService {
           at: pkiEvents.at,
           serial: pkiEvents.serial,
           by: pkiEvents.actorUsername,
+          subject: pkiEvents.actorSubject,
           details: pkiEvents.details,
         })
         .from(pkiEvents)
@@ -479,7 +497,7 @@ export class EvidenceService {
         iso(c.at),
         'certificate',
         c.serial,
-        c.by,
+        c.by ?? c.subject,
         (c.details as { reason?: string }).reason ?? null,
       ]),
     ].sort((a, b) => String(b[0]).localeCompare(String(a[0])));
@@ -575,15 +593,29 @@ export class EvidenceService {
   }
 
   private async cbom(q: EvidenceQuery): Promise<EvidenceOutput> {
+    const rows = await this.realmRows(q);
+    // Disambiguate colliding slugs (e.g. "Prod/East" and "Prod East") with a
+    // short realm-id suffix so ZIP entries, manifest.json, and SHA256SUMS never
+    // carry duplicate paths.
+    const counts = new Map<string, number>();
+    for (const r of rows) {
+      const s = slug(r.name);
+      counts.set(s, (counts.get(s) ?? 0) + 1);
+    }
     const files: EvidenceFile[] = await Promise.all(
-      (await this.realmRows(q)).map(async (realm) => {
+      rows.map(async (realm) => {
         const { bom } = await this.inventory.cbom(realm.id, {
           window: '90d',
           source: 'interfaces',
           policy: 'nist',
         });
+        const base = slug(realm.name);
+        const name =
+          (counts.get(base) ?? 0) > 1
+            ? `${base}-${realm.id.slice(0, 8)}`
+            : base;
         return {
-          path: `cbom/${slug(realm.name)}.cdx.json`,
+          path: `cbom/${name}.cdx.json`,
           type: JSON_TYPE,
           body: Buffer.from(JSON.stringify(bom, null, 2), 'utf8'),
         };

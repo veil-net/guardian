@@ -82,6 +82,7 @@ export class AgentPlanService {
     dto: PublishAgentPlanDto,
   ): Promise<AgentPlanView> {
     agentOnly(who);
+    await this.realms.findActive(realmId);
     const window = dto.window ?? '7d';
     // The plan Discover shows, over every network's traffic and under NIST: the one the page lays the steps over.
     const computed = await this.inventory.plan(
@@ -148,7 +149,7 @@ export class AgentPlanService {
     dto: PublishNarrativeDto,
   ): Promise<NarrativeView> {
     agentOnly(who);
-    if (realmId) await this.realms.findOne(realmId);
+    if (realmId) await this.realms.findActive(realmId);
     const [row] = await this.db
       .insert(agentNarratives)
       .values({

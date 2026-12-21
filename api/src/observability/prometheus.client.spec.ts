@@ -39,9 +39,12 @@ describe('PrometheusClient', () => {
     await expect(client.instant('up')).resolves.toEqual([
       { labels: { node: 'a' }, value: 3 },
     ]);
-    expect(fetch.mock.calls[0][0]).toBe(
-      'http://prometheus:9090/api/v1/query?query=up',
-    );
+    expect(fetch.mock.calls[0][0]).toBe('http://prometheus:9090/api/v1/query');
+    expect(fetch.mock.calls[0][1]).toMatchObject({
+      method: 'POST',
+      headers: { 'content-type': 'application/x-www-form-urlencoded' },
+      body: 'query=up',
+    });
   });
 
   it.each([

@@ -85,10 +85,14 @@ export function streamCsv<R extends { at: Date; id: string }>(
 
   db.transaction(
     async (tx) => {
-      await write(csvLine(spec.header));
+      let headerWritten = false;
       let after: Cursor | undefined;
       for (;;) {
         const rows = await spec.read(tx, after, batch);
+        if (!headerWritten) {
+          await write(csvLine(spec.header));
+          headerWritten = true;
+        }
         for (const row of rows) await write(csvLine(spec.cells(row)));
         const last = rows[rows.length - 1];
         if (rows.length < batch || !last) break;

@@ -251,7 +251,7 @@ describe('a realm’s series', () => {
       nodes: { [NODE]: [[1, 2]] },
       range: '24h',
     });
-    expect(nodes.roster).toHaveBeenCalledWith(REALM, 'active');
+    expect(nodes.roster).toHaveBeenCalledWith(REALM, 'active', undefined);
     expect(metrics.realmSeries).toHaveBeenCalledWith([NODE, OTHER], '24h');
 
     expect((await controller.series(REALM, {}, caller)).range).toBe('1h');

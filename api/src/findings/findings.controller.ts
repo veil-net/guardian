@@ -84,7 +84,7 @@ export class FindingsController {
     @CurrentUser() user: GuardianPrincipal,
   ): Promise<ReportOutcome> {
     await this.realmAccess.assertRealmAccess(realmId, user, 'operator');
-    await this.realms.findOne(realmId);
+    await this.realms.findActive(realmId);
     return this.findings.report(realmId, user, body);
   }
 

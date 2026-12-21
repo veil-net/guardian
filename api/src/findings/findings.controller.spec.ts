@@ -49,7 +49,7 @@ describe('FindingsController', () => {
             : Promise.resolve(),
     ),
   };
-  const realms = { findOne: jest.fn().mockResolvedValue({ id: REALM }) };
+  const realms = { findActive: jest.fn().mockResolvedValue({ id: REALM }) };
 
   beforeAll(async () => {
     const module = await Test.createTestingModule({
@@ -221,9 +221,9 @@ describe('FindingsController', () => {
       .post(`${base}/${FINDING}/status`)
       .send({ status: 'acknowledged' })
       .expect(200);
-    expect(realms.findOne).not.toHaveBeenCalled();
+    expect(realms.findActive).not.toHaveBeenCalled();
     await agent('findings:write').post(base).send(REPORT).expect(201);
-    expect(realms.findOne).toHaveBeenCalledWith(REALM);
+    expect(realms.findActive).toHaveBeenCalledWith(REALM);
   });
 
   it('refuses each field of a report, an update, a decision and a list out of bounds', async () => {

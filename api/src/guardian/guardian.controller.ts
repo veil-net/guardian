@@ -10,7 +10,11 @@ import {
 } from '@nestjs/common';
 
 import { CurrentUser, RequirePermission } from '../auth/decorators';
-import { ALL_PERMISSIONS } from '../auth/permissions';
+import {
+  ALL_PERMISSIONS,
+  hasPermission,
+  resolvePrincipalPermissions,
+} from '../auth/permissions';
 import { RealmAccessService } from '../auth/realm-access.service';
 import { type GuardianPrincipal } from '../auth/roles';
 import { CurrentActor, type Actor } from '../common/actor';
@@ -61,10 +65,15 @@ export class GuardianController {
     // The delegation above is Stack & compliance's, an admin's to run and an
     // auditor's to read. Managers, whatever their realms, and node-scoped users
     // get operational console settings only, never root-realm identifiers,
-    // parent/genesis details, or upstream renewal error text.
+    // parent/genesis details, or upstream renewal error text. A service account
+    // of every realm receives the full status only when it carries an
+    // admin-delegated global audit scope (`audit-logs:read`), preventing an
+    // all-realms manager from bypassing redaction through an agent or service
+    // account.
     if (
-      this.realmAccess.isServiceAccount(user) ||
-      this.realmAccess.readsEveryone(user)
+      this.realmAccess.readsEveryone(user) ||
+      (this.realmAccess.isServiceAccount(user) &&
+        hasPermission(resolvePrincipalPermissions(user), 'audit-logs:read'))
     ) {
       return full;
     }

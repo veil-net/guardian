@@ -85,6 +85,11 @@ function harness(rows: Record<string, unknown>[] = []) {
         ? Promise.resolve({ id: OFFICE })
         : Promise.reject(new NotFoundException('Realm not found')),
     ),
+    findActive: jest.fn((id: string) =>
+      id === OFFICE
+        ? Promise.resolve({ id: OFFICE })
+        : Promise.reject(new NotFoundException('Realm not found')),
+    ),
     findAll: jest.fn(() => Promise.resolve([{ id: OFFICE }])),
   };
   const service = new AgentPlanService(
