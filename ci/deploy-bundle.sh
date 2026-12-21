@@ -103,7 +103,7 @@ if "ghcr.io/veil-net/guardian/charts/guardian" not in text:
     errors.append("missing ghcr.io/veil-net/guardian/charts/guardian provenance subject in publish.yml")
 if "0.0.0-dev" not in text:
     errors.append("missing 0.0.0-dev Helm chart version for dev-latest channel")
-if "alpine/helm:3.17.3@sha256:" not in text:
+if "alpine/helm:3.22.2@sha256:" not in text:
     errors.append("chart job must use pinned alpine/helm digest")
 for perm in ("packages: write", "id-token: write", "attestations: write"):
     if perm not in text:

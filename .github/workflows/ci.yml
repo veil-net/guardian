@@ -291,7 +291,7 @@ jobs:
           trap 'rm -rf "$out"' EXIT
           docker run --rm -v "$PWD:/repo:ro" -v "${out}:/export" -w /repo "$PY_IMAGE" \
             bash ci/setup-k8s.sh --export-values /export
-          HELM_IMAGE="alpine/helm:3.17.3@sha256:d899e6316789fec04ee95300a18e454b7942539cbb3d89bde3e0655d6ca2e895"
+          HELM_IMAGE="alpine/helm:3.22.2@sha256:2dba0a1e8a094be67eeb5e816998dcf21d7ca3b717382f85a14263824bcc2cca"
           for vf in "${out}"/*.yaml; do
             [ -f "$vf" ] || { echo "::error::no values.yaml exported by ci/setup-k8s.sh" >&2; exit 1; }
             base="$(basename "$vf" .yaml)"

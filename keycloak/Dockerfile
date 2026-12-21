@@ -10,7 +10,7 @@
 # BC-FIPS jars (MIT licensed, FIPS 140-3 certified) dropped into providers/ and
 # a rebuild. In strict mode the keystore type becomes BCFKS.
 
-ARG KEYCLOAK_IMAGE=quay.io/keycloak/keycloak:26.8.3@sha256:d4b6ba7b426d96b94d4b47d631d6eaa435c86a4857785491522aec92c51bc222
+ARG KEYCLOAK_IMAGE=quay.io/keycloak/keycloak:26.8.4@sha256:787cf57bff6f1b363a17e15bb87e08b9807159c67c22dc643cf794b740157504
 ARG DEBIAN_BASE=debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
 
 # ---------------------------------------------------------------------------
