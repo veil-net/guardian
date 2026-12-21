@@ -217,3 +217,26 @@ if helm_cmd template guardian charts/guardian --set hostname=g.example --set tls
   exit 1
 fi
 echo "helm-check: required-value guards ok"
+
+# 6. IPv4 and IPv6 literal hostnames must go into ipAddresses (never dnsNames)
+#    and deduplicate cleanly against hostIp.
+for ip_case in "203.0.113.10" "2001:db8::1"; do
+  rendered="$(helm_cmd template guardian charts/guardian \
+    --set "hostname=${ip_case}" \
+    --set "hostIp=${ip_case}" \
+    --set tls.issuerRef.name=internal-ca \
+    --set secrets.guardianCredentialExistingSecret=guardian-credential \
+    -s templates/cert-manager.yaml)"
+  edge_cert="$(printf '%s\n' "$rendered" | awk '/name: guardian-edge-tls/{flag=1} /^---$/ && flag{exit} flag')"
+  if grep -q 'dnsNames:' <<<"$edge_cert"; then
+    echo "FAIL: IP hostname ${ip_case} was emitted in dnsNames" >&2
+    exit 1
+  fi
+  ip_count="$(grep -cF "\"${ip_case}\"" <<<"$edge_cert" || true)"
+  # Expect 2 occurrences: commonName + deduplicated single ipAddresses entry.
+  if [ "$ip_count" -ne 2 ]; then
+    echo "FAIL: IP hostname ${ip_case} expected 2 occurrences (commonName + 1 ipAddresses), got ${ip_count}" >&2
+    exit 1
+  fi
+done
+echo "helm-check: IPv4/IPv6 edge certificate SANs ok"

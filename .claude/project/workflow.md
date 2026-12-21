@@ -136,8 +136,8 @@ Follow `reference.md` (Binaries):
    release was built from, around that pair, into `$S/conflux`.
 3. Verify: what each script checks itself (the lockdown `anchorctl`, the pair
    conflux carries), no `anchoradmin*` anywhere, `git ls-files bin` empty, the
-   pinned `anchord` verifying the CI tree's chain, and the API image building
-   from each channel's real release (`latest`, `dev-latest`).
+   `dev-latest` `anchord` verifying `GUARDIAN_TEST_CREDENTIAL`'s chain, and the
+   API image building from each channel's real release (`latest`, `dev-latest`).
 
 Never commit a binary. Afterwards, the anchor and conflux trees show no
 tracked-file change.

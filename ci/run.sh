@@ -44,9 +44,11 @@ mkdir -p "${REPO}/${PKG}/node_modules"
 
 extra_args=()
 if [ -n "${GUARDIAN_TEST_CREDENTIAL:-}" ]; then
-  [ -r "$GUARDIAN_TEST_CREDENTIAL" ] || { echo "ci/run.sh: cannot read GUARDIAN_TEST_CREDENTIAL=${GUARDIAN_TEST_CREDENTIAL}" >&2; exit 2; }
+  [ -f "$GUARDIAN_TEST_CREDENTIAL" ] && [ -r "$GUARDIAN_TEST_CREDENTIAL" ] \
+    || { echo "ci/run.sh: cannot read GUARDIAN_TEST_CREDENTIAL=${GUARDIAN_TEST_CREDENTIAL}" >&2; exit 2; }
+  cred_abs="$(cd "$(dirname -- "$GUARDIAN_TEST_CREDENTIAL")" && pwd)/$(basename -- "$GUARDIAN_TEST_CREDENTIAL")"
   extra_args+=(
-    --volume "${GUARDIAN_TEST_CREDENTIAL}:/run/guardian-test-credential:ro"
+    --volume "${cred_abs}:/run/guardian-test-credential:ro"
     --env GUARDIAN_TEST_CREDENTIAL=/run/guardian-test-credential
   )
 fi

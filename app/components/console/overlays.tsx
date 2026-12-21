@@ -6,7 +6,7 @@ import { useShallow } from "zustand/react/shallow"
 
 import { useUiStore, type Overlay } from "@/stores/ui"
 
-const CLOSE_MS = 200
+const CLOSE_MS = 300
 
 const NodeSheet = dynamic(() => import("@/components/console/node-sheet").then((m) => m.NodeSheet), { ssr: false })
 const CertificateSheet = dynamic(

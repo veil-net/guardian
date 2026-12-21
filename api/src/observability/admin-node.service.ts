@@ -277,6 +277,14 @@ export class AdminNodeService
   }
 
   /**
+   * Whether `realmId` is still tracked as an active realm (including while its
+   * admin node is momentarily `'starting'` or `'failed'`), vs retired/archived.
+   */
+  isTracked(realmId: string): boolean {
+    return this.running.has(realmId);
+  }
+
+  /**
    * Runs `fn` against a realm's admin node while it holds `power`, and only
    * then.
    *
@@ -447,9 +455,7 @@ export class AdminNodeService
       // another, and one slow or failing realm holds up no other.
       const retiring = [...this.running]
         .filter(([realmId]) => !wanted.has(realmId))
-        .map(([realmId, running]) =>
-          this.locks.run(realmId, () => this.retire(running)),
-        );
+        .map(([, running]) => this.retire(running));
       const rounds = active.map((realm) =>
         this.reconcileOne(realm, bootstrap, fallbackPeers, refresh),
       );
@@ -738,7 +744,6 @@ export class AdminNodeService
       rmSync(running.runtimeDir, { recursive: true, force: true });
       await this.db.delete(adminNodes).where(eq(adminNodes.id, running.row.id));
     });
-    this.locks.forget(realmId);
     this.logger.log(`Retired the admin node of ${running.realm.name}`);
   }
 

@@ -71,6 +71,11 @@ if [ ! -x "${kept}/conflux" ]; then
     staged="$(mktemp -d "${kept}.new.XXXXXX")"
     trap 'rm -rf "$staged"' EXIT
     install -m 0755 "${SRC}/bin/conflux" "${staged}/conflux"
+    # Verify before promoting into the shared cache so a broken build never
+    # poisons subsequent runs for the same (commit, pair).
+    version="$("${staged}/conflux" version 2>&1)" || die "the conflux built does not run: ${version}"
+    grep -q "anchord  *${anchord}" <<<"$version" || die "the conflux built does not carry anchord ${anchord}: ${version}"
+    grep -q "anchorctl  *${anchorctl}" <<<"$version" || die "the conflux built does not carry anchorctl ${anchorctl}: ${version}"
     rm -rf "$kept"
     mv -T "$staged" "$kept"
     trap - EXIT

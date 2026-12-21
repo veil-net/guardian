@@ -248,11 +248,18 @@ describe('AdminNodeService.sync, on a fresh root chain', () => {
         });
       }),
     };
+    const deleted: unknown[] = [];
     const db = {
       update: () => ({
         set: (values: Record<string, unknown>) => ({
           where: () => ({ returning: () => Promise.resolve([values]) }),
         }),
+      }),
+      delete: () => ({
+        where: (cond: unknown) => {
+          deleted.push(cond);
+          return Promise.resolve();
+        },
       }),
     };
     let fallbackPeers: string[] = [];
@@ -306,7 +313,8 @@ describe('AdminNodeService.sync, on a fresh root chain', () => {
           stop: jest.fn(() => Promise.resolve({})),
           close: jest.fn(),
         },
-        daemon: { onApplicationShutdown: () => Promise.resolve() },
+        daemon: { onApplicationShutdown: jest.fn(() => Promise.resolve()) },
+        runtimeDir: `/tmp/guardian-test-nonexistent-${id}`,
         state: 'running',
         reason: null,
         bootstrap: [],
@@ -318,6 +326,7 @@ describe('AdminNodeService.sync, on a fresh root chain', () => {
     return {
       service,
       realms,
+      deleted,
       signed,
       running,
       renew: (next: string) => {
@@ -475,5 +484,36 @@ describe('AdminNodeService.sync, on a fresh root chain', () => {
     // Unchanged on the next round: no second restart.
     await service.sync();
     expect(office.client.start).toHaveBeenCalledTimes(1);
+  });
+
+  it('retires an archived realm without deadlocking and allows subsequent rounds and shutdown', async () => {
+    const { service, realms, running, deleted } = setup();
+    const office = running.get('office') as {
+      client: { close: jest.Mock };
+      daemon: { onApplicationShutdown: jest.Mock };
+    };
+
+    // Archive `office`: only `guardian` remains active.
+    realms.findAll.mockResolvedValue([
+      {
+        id: 'guardian',
+        name: 'guardian',
+        parentRealmId: null,
+        chain: 'guardian-1',
+        notAfter: new Date(Date.now() + 365 * 86_400_000),
+      },
+    ]);
+
+    await service.sync();
+
+    expect(service.isTracked('office')).toBe(false);
+    expect(service.isTracked('guardian')).toBe(true);
+    expect(office.client.close).toHaveBeenCalledTimes(1);
+    expect(office.daemon.onApplicationShutdown).toHaveBeenCalledTimes(1);
+    expect(deleted).toHaveLength(1);
+
+    // Subsequent sync rounds and graceful shutdown must settle without hanging.
+    await service.sync();
+    await service.onApplicationShutdown();
   });
 });

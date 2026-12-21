@@ -136,6 +136,10 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: printf '%s' "$GH_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
 
+      - name: Expose GitHub Actions cache runtime for BuildKit
+        if: matrix.service != 'deploy'
+        uses: crazy-max/ghaction-github-runtime@878d8b7a6623bf7103d29f99dc61bf060c1253a5 # v4.1.0
+
       # Pushed by digest alone with BuildKit's unsigned provenance/SBOM index
       # disabled so the pushed manifest digest matches the digest attested by
       # actions/attest-build-provenance and tagged by the fan-in `tag` job.
@@ -155,10 +159,14 @@ jobs:
             --label "org.opencontainers.image.created=${CREATED}"
             --label "org.opencontainers.image.title=VeilNet Guardian (${SERVICE})"
             --output "type=image,name=${IMAGE},push-by-digest=true,name-canonical=true,push=true"
-            --cache-from "type=gha,scope=publish-${SERVICE}"
-            --cache-to "type=gha,mode=max,scope=publish-${SERVICE}"
             --metadata-file metadata.json
           )
+          if [ "$SERVICE" != "deploy" ]; then
+            args+=(
+              --cache-from "type=gha,scope=publish-${SERVICE}"
+              --cache-to "type=gha,mode=max,ignore-error=true,scope=publish-${SERVICE}"
+            )
+          fi
           case "$SERVICE" in
             api)
               args+=(

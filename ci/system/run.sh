@@ -95,6 +95,15 @@ install -m 0755 "$CONFLUX" "${WORK}/conflux"
 
 # shellcheck disable=SC2329 # run by the EXIT trap
 cleanup() {
+  # Fail-closed artifact guard: if the runner container was killed (OOM,
+  # SIGKILL, daemon crash) before redact.py completed and wrote `.redacted`,
+  # strip all raw logs and Playwright outputs so nothing unredacted is left
+  # behind for CI upload.
+  if [ -f "${ARTIFACTS}/.redacted" ]; then
+    rm -f "${ARTIFACTS}/.redacted"
+  else
+    rm -rf "${ARTIFACTS}/logs" "${ARTIFACTS}/junit.xml" "${ARTIFACTS}/report" "${ARTIFACTS}/test-results"
+  fi
   [ "$KEEP" -eq 1 ] && { echo "run.sh: kept ${WORK} and the run's containers (${RUN}); ci/system/run.sh --sweep removes them"; return; }
   # Anything a container wrote into the work directory as another user.
   rm -rf "$WORK" 2>/dev/null || docker run --rm -v "${WORK}:/w" --entrypoint sh "$RUNNER" -c 'rm -rf /w/* /w/.[!.]*' >/dev/null 2>&1

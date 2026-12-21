@@ -53,7 +53,10 @@ export async function currentSession(
   const session = readSession(id)
   if (!id || !session) return undefined
   const refused = options.refuse !== undefined && options.refuse === session.tokens.accessToken
-  if (!refused && session.tokens.accessExpiresAt - Date.now() > 30_000) return { id, session }
+  const nowMs = Date.now()
+  if (!refused && session.tokens.refreshExpiresAt > nowMs && session.tokens.accessExpiresAt - nowMs > 30_000) {
+    return { id, session }
+  }
 
   const refreshed = await refreshOnce(id, async () => {
     // Somebody else's refresh may have landed since this request read the session.

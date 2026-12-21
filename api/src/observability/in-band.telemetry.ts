@@ -203,13 +203,28 @@ export class InBandTelemetry
       }),
     );
 
-    // Prune reports for archived realms, revoked nodes, and permanently
-    // deleted nodes (keeping cached reports for realms whose roster query
-    // failed transiently this round).
-    for (const nodeId of this.reports.keys()) {
+    // Prune reports for retired/archived realms, revoked nodes, and permanently
+    // deleted nodes, while preserving fresh cached reports for active realms
+    // whose admin node is momentarily restarting (`isTracked` true, not yet in
+    // `observing()`).
+    const now = Date.now();
+    for (const [nodeId, report] of this.reports) {
       const realmId = this.nodeRealm.get(nodeId);
-      if (realmId && failedRealms.has(realmId)) continue;
-      if (!realmId || !activeRealms.has(realmId) || !liveNodes.has(nodeId)) {
+      if (!realmId) {
+        this.reports.delete(nodeId);
+        continue;
+      }
+      if (activeRealms.has(realmId)) {
+        if (!failedRealms.has(realmId) && !liveNodes.has(nodeId)) {
+          this.reports.delete(nodeId);
+          this.nodeRealm.delete(nodeId);
+        }
+        continue;
+      }
+      if (
+        !this.adminNodes.isTracked(realmId) ||
+        now - report.askedAt.getTime() > this.freshMs
+      ) {
         this.reports.delete(nodeId);
         this.nodeRealm.delete(nodeId);
       }
