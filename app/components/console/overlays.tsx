@@ -1,134 +1,83 @@
 "use client"
 
 import * as React from "react"
-import dynamic from "next/dynamic"
 import { useShallow } from "zustand/react/shallow"
 
+import {
+  DeleteAccountDialog,
+  EnableAccountDialog,
+  NewAccountDialog,
+  ResetPasswordDialog,
+  TemporaryPasswordDialog,
+} from "@/components/console/account-dialogs"
+import { RotateAgentSecretDialog, TurnOnAgentDialog, UnlinkClientDialog } from "@/components/console/agent/agent-dialogs"
+import { EvidencePackDialog, RotateKeysDialog } from "@/components/console/audit/pack-dialog"
+import { StartReviewDialog } from "@/components/console/audit/review-controls"
+import { NewAuditDialog } from "@/components/console/audit/workspace"
+import { BlockDialog, UnblockDialog } from "@/components/console/block-dialogs"
+import { CertificateSheet } from "@/components/console/certificates/certificate-sheet"
+import {
+  IssueCertificateDialog,
+  NewAuthorityDialog,
+  RenewCertificateDialog,
+  RevokeCertificateDialog,
+  WatchEndpointDialog,
+} from "@/components/console/certificates/dialogs"
+import { CommissionDialog } from "@/components/console/commission-dialog"
+import { CommissionObserverDialog } from "@/components/console/commission-observer-dialog"
+import { ControlCredentialDialog } from "@/components/console/control-credential"
+import { DeleteNodeDialog } from "@/components/console/delete-node-dialog"
+import { ManifestDialog } from "@/components/console/manifest-dialog"
+import { NodeSheet } from "@/components/console/node-sheet"
+import { ArchiveRealmDialog, NewRealmDialog } from "@/components/console/realm-dialogs"
+import { ProvisionMemberDialog } from "@/components/console/realm-members"
+import { RevokeDialog } from "@/components/console/revoke-dialog"
+import {
+  DeleteServiceAccountDialog,
+  NewServiceAccountDialog,
+  RotateServiceAccountDialog,
+  ServiceAccountSecretDialog,
+  ToggleServiceAccountDialog,
+} from "@/components/console/service-account-dialogs"
+import { ServiceAccountSheet } from "@/components/console/service-account-sheet"
 import { useUiStore, type Overlay } from "@/stores/ui"
 
 const CLOSE_MS = 300
 
-const NodeSheet = dynamic(() => import("@/components/console/node-sheet").then((m) => m.NodeSheet), { ssr: false })
-const CertificateSheet = dynamic(
-  () => import("@/components/console/certificates/certificate-sheet").then((m) => m.CertificateSheet),
-  { ssr: false }
-)
-const ServiceAccountSheet = dynamic(
-  () => import("@/components/console/service-account-sheet").then((m) => m.ServiceAccountSheet),
-  { ssr: false }
-)
-
 const MODAL_COMPONENTS: Record<Overlay["kind"], React.ComponentType> = {
-  commission: dynamic(() => import("@/components/console/commission-dialog").then((m) => m.CommissionDialog), {
-    ssr: false,
-  }),
-  "commission-observer": dynamic(
-    () => import("@/components/console/commission-observer-dialog").then((m) => m.CommissionObserverDialog),
-    { ssr: false }
-  ),
-  manifest: dynamic(() => import("@/components/console/manifest-dialog").then((m) => m.ManifestDialog), { ssr: false }),
-  "new-realm": dynamic(() => import("@/components/console/realm-dialogs").then((m) => m.NewRealmDialog), {
-    ssr: false,
-  }),
-  "archive-realm": dynamic(() => import("@/components/console/realm-dialogs").then((m) => m.ArchiveRealmDialog), {
-    ssr: false,
-  }),
-  revoke: dynamic(() => import("@/components/console/revoke-dialog").then((m) => m.RevokeDialog), { ssr: false }),
-  "delete-node": dynamic(() => import("@/components/console/delete-node-dialog").then((m) => m.DeleteNodeDialog), {
-    ssr: false,
-  }),
-  block: dynamic(() => import("@/components/console/block-dialogs").then((m) => m.BlockDialog), { ssr: false }),
-  unblock: dynamic(() => import("@/components/console/block-dialogs").then((m) => m.UnblockDialog), { ssr: false }),
-  "control-credential": dynamic(
-    () => import("@/components/console/control-credential").then((m) => m.ControlCredentialDialog),
-    { ssr: false }
-  ),
-  "new-account": dynamic(() => import("@/components/console/account-dialogs").then((m) => m.NewAccountDialog), {
-    ssr: false,
-  }),
-  "provision-member": dynamic(
-    () => import("@/components/console/realm-members").then((m) => m.ProvisionMemberDialog),
-    { ssr: false }
-  ),
-  "account-password": dynamic(
-    () => import("@/components/console/account-dialogs").then((m) => m.TemporaryPasswordDialog),
-    { ssr: false }
-  ),
-  "account-enable": dynamic(() => import("@/components/console/account-dialogs").then((m) => m.EnableAccountDialog), {
-    ssr: false,
-  }),
-  "account-reset": dynamic(() => import("@/components/console/account-dialogs").then((m) => m.ResetPasswordDialog), {
-    ssr: false,
-  }),
-  "account-delete": dynamic(() => import("@/components/console/account-dialogs").then((m) => m.DeleteAccountDialog), {
-    ssr: false,
-  }),
-  "issue-certificate": dynamic(
-    () => import("@/components/console/certificates/dialogs").then((m) => m.IssueCertificateDialog),
-    { ssr: false }
-  ),
-  "renew-certificate": dynamic(
-    () => import("@/components/console/certificates/dialogs").then((m) => m.RenewCertificateDialog),
-    { ssr: false }
-  ),
-  "revoke-certificate": dynamic(
-    () => import("@/components/console/certificates/dialogs").then((m) => m.RevokeCertificateDialog),
-    { ssr: false }
-  ),
-  "new-authority": dynamic(
-    () => import("@/components/console/certificates/dialogs").then((m) => m.NewAuthorityDialog),
-    { ssr: false }
-  ),
-  "watch-endpoint": dynamic(
-    () => import("@/components/console/certificates/dialogs").then((m) => m.WatchEndpointDialog),
-    { ssr: false }
-  ),
-  "evidence-pack": dynamic(
-    () => import("@/components/console/audit/pack-dialog").then((m) => m.EvidencePackDialog),
-    { ssr: false }
-  ),
-  "rotate-keys": dynamic(() => import("@/components/console/audit/pack-dialog").then((m) => m.RotateKeysDialog), {
-    ssr: false,
-  }),
-  "start-review": dynamic(
-    () => import("@/components/console/audit/review-controls").then((m) => m.StartReviewDialog),
-    { ssr: false }
-  ),
-  "new-audit": dynamic(() => import("@/components/console/audit/workspace").then((m) => m.NewAuditDialog), {
-    ssr: false,
-  }),
-  "new-service-account": dynamic(
-    () => import("@/components/console/service-account-dialogs").then((m) => m.NewServiceAccountDialog),
-    { ssr: false }
-  ),
-  "toggle-service-account": dynamic(
-    () => import("@/components/console/service-account-dialogs").then((m) => m.ToggleServiceAccountDialog),
-    { ssr: false }
-  ),
-  "rotate-service-account": dynamic(
-    () => import("@/components/console/service-account-dialogs").then((m) => m.RotateServiceAccountDialog),
-    { ssr: false }
-  ),
-  "delete-service-account": dynamic(
-    () => import("@/components/console/service-account-dialogs").then((m) => m.DeleteServiceAccountDialog),
-    { ssr: false }
-  ),
-  "service-account-secret": dynamic(
-    () => import("@/components/console/service-account-dialogs").then((m) => m.ServiceAccountSecretDialog),
-    { ssr: false }
-  ),
-  "agent-turn-on": dynamic(
-    () => import("@/components/console/agent/agent-dialogs").then((m) => m.TurnOnAgentDialog),
-    { ssr: false }
-  ),
-  "agent-rotate": dynamic(
-    () => import("@/components/console/agent/agent-dialogs").then((m) => m.RotateAgentSecretDialog),
-    { ssr: false }
-  ),
-  "agent-unlink": dynamic(
-    () => import("@/components/console/agent/agent-dialogs").then((m) => m.UnlinkClientDialog),
-    { ssr: false }
-  ),
+  commission: CommissionDialog,
+  "commission-observer": CommissionObserverDialog,
+  manifest: ManifestDialog,
+  "new-realm": NewRealmDialog,
+  "archive-realm": ArchiveRealmDialog,
+  revoke: RevokeDialog,
+  "delete-node": DeleteNodeDialog,
+  block: BlockDialog,
+  unblock: UnblockDialog,
+  "control-credential": ControlCredentialDialog,
+  "new-account": NewAccountDialog,
+  "provision-member": ProvisionMemberDialog,
+  "account-password": TemporaryPasswordDialog,
+  "account-enable": EnableAccountDialog,
+  "account-reset": ResetPasswordDialog,
+  "account-delete": DeleteAccountDialog,
+  "issue-certificate": IssueCertificateDialog,
+  "renew-certificate": RenewCertificateDialog,
+  "revoke-certificate": RevokeCertificateDialog,
+  "new-authority": NewAuthorityDialog,
+  "watch-endpoint": WatchEndpointDialog,
+  "evidence-pack": EvidencePackDialog,
+  "rotate-keys": RotateKeysDialog,
+  "start-review": StartReviewDialog,
+  "new-audit": NewAuditDialog,
+  "new-service-account": NewServiceAccountDialog,
+  "toggle-service-account": ToggleServiceAccountDialog,
+  "rotate-service-account": RotateServiceAccountDialog,
+  "delete-service-account": DeleteServiceAccountDialog,
+  "service-account-secret": ServiceAccountSecretDialog,
+  "agent-turn-on": TurnOnAgentDialog,
+  "agent-rotate": RotateAgentSecretDialog,
+  "agent-unlink": UnlinkClientDialog,
 }
 
 /**
@@ -149,9 +98,9 @@ function useSettled<T>(value: T | null): T | null {
 }
 
 /**
- * Every sheet and dialog the console opens, loaded and mounted only when opened
- * by the store so idle pages pay neither bundle weight nor 30+ `useConsole()`
- * hook subscriptions.
+ * Every sheet and dialog the console opens, mounted only when opened by the
+ * store so idle pages do not maintain 30+ `useConsole()` hook subscriptions,
+ * while opening synchronously with zero chunk-fetch delay.
  */
 export function ConsoleOverlays() {
   const { drawer, certificate, serviceAccount, modalKind } = useUiStore(
