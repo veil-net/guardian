@@ -11,7 +11,7 @@ import {
   StreamableFile,
 } from '@nestjs/common';
 import type { Request, Response } from 'express';
-import { createReadStream } from 'node:fs';
+import { closeSync, createReadStream, openSync } from 'node:fs';
 
 import { CurrentUser, RequirePermission } from '../auth/decorators';
 import type { ConfluxCheck, ConfluxView } from './conflux.dto';
@@ -98,7 +98,20 @@ export class ConfluxController {
       return undefined;
     }
 
-    return new StreamableFile(createReadStream(file.path), {
+    // Open synchronously in the same tick as `find()` so a concurrent
+    // `ConfluxUpdater.take()` sweeping the previous release directory cannot
+    // unlink the path before libuv opens it (on POSIX, an open fd keeps its
+    // inode alive until closed).
+    const fd = openSync(file.path, 'r');
+    let stream: ReturnType<typeof createReadStream>;
+    try {
+      stream = createReadStream(file.path, { fd, autoClose: true });
+    } catch (error) {
+      closeSync(fd);
+      throw error;
+    }
+
+    return new StreamableFile(stream, {
       // Opaque bytes, to save — not `application/x-executable`, which invites a
       // browser to try something with it.
       type: 'application/octet-stream',

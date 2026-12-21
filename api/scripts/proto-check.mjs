@@ -88,11 +88,12 @@ if (!lock) {
 // --- 3. the generated client is stale --------------------------------------
 
 const scratch = mkdtempSync(join(tmpdir(), 'guardian-proto-'));
+const scratchGen = join(scratch, 'gen');
 
 try {
-  generate(scratch);
+  generate(scratchGen);
 
-  const generated = filesUnder(scratch, '.ts');
+  const generated = filesUnder(scratchGen, '.ts');
   const committed = existsSync(GEN_DIR) ? filesUnder(GEN_DIR, '.ts') : [];
 
   for (const file of generated.filter((f) => !committed.includes(f))) {
@@ -102,7 +103,7 @@ try {
     problems.push(`committed but no longer generated: src/anchor/gen/${file}`);
   }
   for (const file of generated.filter((f) => committed.includes(f))) {
-    if (readFileSync(join(scratch, file), 'utf8') !== readFileSync(join(GEN_DIR, file), 'utf8')) {
+    if (readFileSync(join(scratchGen, file), 'utf8') !== readFileSync(join(GEN_DIR, file), 'utf8')) {
       problems.push(`stale: src/anchor/gen/${file}`);
     }
   }

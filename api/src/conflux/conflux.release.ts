@@ -316,6 +316,7 @@ export async function fetchReleaseDocument(options: {
   const headers: Record<string, string> = {
     Accept: 'application/vnd.github+json',
     'User-Agent': USER_AGENT,
+    'X-GitHub-Api-Version': '2022-11-28',
   };
   if (options.etag) headers['If-None-Match'] = options.etag;
   if (options.token) headers.Authorization = `Bearer ${options.token}`;
@@ -323,7 +324,10 @@ export async function fetchReleaseDocument(options: {
   const url = `${options.api ?? CONFLUX_API}/releases/tags/${options.channel}`;
   return retrying(options.retry ?? RETRY, options.signal, async () => {
     const res = await fetch(url, { headers, signal: options.signal });
-    if (res.status === 304) return { status: 'unchanged' } as const;
+    if (res.status === 304) {
+      await res.body?.cancel();
+      return { status: 'unchanged' } as const;
+    }
     if (!res.ok) {
       await res.body?.cancel();
       refuseAnswer(url, res);
@@ -381,6 +385,7 @@ export async function stageRelease(options: {
 
   await download(`${base}/${SUMS}`, join(dir, SUMS), {
     expect: digestOf(sumsAsset)!,
+    size: sumsAsset.size,
     signal,
     retry,
   });
@@ -407,6 +412,7 @@ export async function stageRelease(options: {
     }
     await download(`${base}/${asset.name}`, join(dir, asset.name), {
       expect: listed,
+      size: asset.size,
       signal,
       retry,
     });
@@ -422,7 +428,7 @@ export async function stageRelease(options: {
     throw error;
   }
 
-  const pair = await extractPair(join(dir, HOST_BUILD), dir);
+  const pair = await extractPair(join(dir, HOST_BUILD), dir, options.signal);
 
   return writeRelease(dir, {
     channel,
@@ -480,7 +486,7 @@ export async function stageLocal(options: {
     assets.map((a) => `${a.sha256}  ${a.name}\n`).join(''),
   );
 
-  const pair = await extractPair(join(dir, HOST_BUILD), dir);
+  const pair = await extractPair(join(dir, HOST_BUILD), dir, options.signal);
 
   return writeRelease(dir, {
     channel: null,
@@ -700,7 +706,7 @@ function checkListing(doc: ReleaseDocument): void {
     .filter(
       (a) =>
         (a.name === SUMS || BUILD.test(a.name)) &&
-        (a.state !== 'uploaded' || !digestOf(a)),
+        (a.state !== 'uploaded' || !digestOf(a) || a.size < 1),
     )
     .map((a) => a.name);
   for (const name of [SUMS, HOST_BUILD]) {
@@ -785,6 +791,7 @@ function localBuilds(
 async function extractPair(
   conflux: string,
   dir: string,
+  signal?: AbortSignal,
 ): Promise<{ anchord: string; anchorctl: string; revision: string }> {
   chmodSync(conflux, 0o755);
   const scratch = join(dir, `.extract-${randomBytes(6).toString('hex')}`);
@@ -804,6 +811,7 @@ async function extractPair(
         '/nonexistent/root.key',
       ],
       env,
+      signal,
     );
     if (root.status === null) {
       throw new Error(`its build did not run: ${root.output.slice(-400)}`);
@@ -815,7 +823,7 @@ async function extractPair(
       );
     }
 
-    const reported = await embeddedDigests(conflux, env);
+    const reported = await embeddedDigests(conflux, env, signal);
 
     // Each image hashed once, and held to both digests.
     const images = elfImages(readFileSync(conflux)).map((image) => ({
@@ -838,9 +846,12 @@ async function extractPair(
       chmodSync(join(dir, name), 0o555);
     }
 
-    const daemon = await run(join(dir, ANCHORD_FILE), ['-h'], {
-      PATH: env.PATH,
-    });
+    const daemon = await run(
+      join(dir, ANCHORD_FILE),
+      ['-h'],
+      { PATH: env.PATH },
+      signal,
+    );
     if (daemon.status === null) {
       throw new Error(`its anchord did not run: ${daemon.output.slice(-400)}`);
     }
@@ -927,6 +938,7 @@ const sha256Of = (bytes: Buffer): string =>
 async function embeddedDigests(
   conflux: string,
   env?: Record<string, string>,
+  signal?: AbortSignal,
 ): Promise<{ anchord: string; anchorctl: string; revision: string }> {
   const scratch = env
     ? null
@@ -937,6 +949,7 @@ async function embeddedDigests(
       conflux,
       ['version'],
       env ?? { PATH: process.env.PATH ?? '/usr/bin:/bin', HOME: scratch! },
+      signal,
     );
     if (answer.status === null) {
       throw new Error(`its build did not run: ${answer.output.slice(-400)}`);
@@ -968,12 +981,13 @@ function run(
   file: string,
   args: string[],
   env: Record<string, string>,
+  signal?: AbortSignal,
 ): Promise<{ status: number | null; output: string }> {
   return new Promise((resolve) =>
     execFile(
       file,
       args,
-      { env, timeout: 60_000, maxBuffer: 4 << 20 },
+      { env, signal, timeout: 60_000, maxBuffer: 4 << 20 },
       (error, stdout, stderr) => {
         const code = (error as { code?: unknown } | null)?.code;
         resolve({
@@ -987,16 +1001,23 @@ function run(
 
 /**
  * Streams one file to `path` through a hash, and renames it into place only when the
- * hash is the one expected: nothing that failed the compare ever has its final name.
- * Tried again whole, from the first byte, as `retry` says; a file that arrives whole
- * and is not the one listed is refused, never fetched again.
+ * size and hash match what the release lists: nothing that failed the compare ever
+ * has its final name, and a stream exceeding `options.size` is cut short rather than
+ * filling disk. Tried again whole, from the first byte, as `retry` says; a file that
+ * arrives whole and is not the one listed is refused, never fetched again.
  */
 async function download(
   url: string,
   path: string,
-  options: { expect: string; signal?: AbortSignal; retry: RetryPolicy },
+  options: {
+    expect: string;
+    size: number;
+    signal?: AbortSignal;
+    retry: RetryPolicy;
+  },
 ): Promise<void> {
   const part = `${path}.part`;
+  const name = url.slice(url.lastIndexOf('/') + 1);
   await retrying(options.retry, options.signal, async () => {
     rmSync(part, { force: true });
     const res = await fetch(url, {
@@ -1009,11 +1030,34 @@ async function download(
       refuseAnswer(url, res);
     }
 
+    const declared = res.headers.get('content-length');
+    if (declared !== null) {
+      const len = Number(declared);
+      if (Number.isFinite(len) && len > options.size) {
+        await res.body.cancel();
+        throw new ReleaseRefused(
+          `${name} is ${len} bytes, larger than the ${options.size} the release lists`,
+        );
+      }
+    }
+
     const hash = createHash('sha256');
+    let received = 0;
     const body = Readable.fromWeb(
       res.body as unknown as WebReadableStream<Uint8Array>,
     );
-    body.on('data', (chunk: Buffer) => hash.update(chunk));
+    body.on('data', (chunk: Buffer) => {
+      received += chunk.length;
+      if (received > options.size) {
+        body.destroy(
+          new ReleaseRefused(
+            `${name} exceeded the ${options.size} bytes the release lists`,
+          ),
+        );
+        return;
+      }
+      hash.update(chunk);
+    });
     try {
       await pipeline(body, createWriteStream(part, { mode: 0o644 }), {
         signal: options.signal,
@@ -1023,11 +1067,18 @@ async function download(
       throw error;
     }
 
+    if (received !== options.size) {
+      rmSync(part, { force: true });
+      throw new ReleaseRefused(
+        `${name} is ${received} bytes, not the ${options.size} the release lists`,
+      );
+    }
+
     const got = hash.digest('hex');
     if (got !== options.expect) {
       rmSync(part, { force: true });
       throw new ReleaseRefused(
-        `${url.slice(url.lastIndexOf('/') + 1)} is ${got}, not the ${options.expect} the release lists`,
+        `${name} is ${got}, not the ${options.expect} the release lists`,
       );
     }
   });

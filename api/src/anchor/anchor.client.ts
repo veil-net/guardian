@@ -109,7 +109,15 @@ export class AnchorClient implements OnModuleInit, OnApplicationShutdown {
       this.channel?.close();
       this.openChannel();
     });
-    await this.waitForReady();
+    try {
+      await this.waitForReady();
+    } catch (error) {
+      this.restarts.unsubscribe();
+      this.restarts = undefined;
+      this.channel?.close();
+      this.channel = undefined;
+      throw error;
+    }
   }
 
   private openChannel(): void {
