@@ -32,14 +32,14 @@ import { fileURLToPath } from 'node:url';
 const API_DIR = resolve(fileURLToPath(import.meta.url), '../..');
 
 /** Matches anchor's PROTOC_VERSION. The two generate from the same files. */
-export const PROTOC_VERSION = '37.0';
+export const PROTOC_VERSION = '37.1';
 
 const CHECKSUMS = {
-  '37.0': {
-    'linux-x86_64': 'afa8f4004b4c8f446c03359258f6819d57bf061e6a92d5d52b42949a28c6ba88',
-    'linux-aarch_64': '65c266336ad9eaa4ba9eea385ba33f226286dedb04f299bc428f359bafa78460',
-    'osx-x86_64': '2ae4e1a0ca71e5739b744671869cce9fde774191d49da2fe88a945c2f8429cea',
-    'osx-aarch_64': '72926acc267c6da43ae81b8d1ba099c700a6a453d517e44ee12980f05cd59be5',
+  '37.1': {
+    'linux-x86_64': '46f17ec11a31c78aee697c1e588924b8a3c85d72ffbd10690f6b617a331e4bd8',
+    'linux-aarch_64': '9a7af4dd2e1fbfd72d84cf8c98733198d0aae28966871e57dca5e90236cc7462',
+    'osx-x86_64': '47eb86a5ea0eed207916b81534774ab046036a66c2678cc3c2310c41cda9c2ed',
+    'osx-aarch_64': '54960dc0dd71d714d653ec2050bd3f3b0e8393f4c3f174dffc89445e5cee601f',
   },
 };
 

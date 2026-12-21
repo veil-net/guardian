@@ -13,7 +13,7 @@
  * separately is what makes a contract change reviewable.
  */
 import { execFileSync } from 'node:child_process';
-import { copyFileSync, existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 
 import { ANCHOR_REPO, LOCK_FILE, PROTO_DIR, generatorVersion, protoClosure, sha256 } from './proto-lock.mjs';
@@ -21,13 +21,29 @@ import { ANCHOR_REPO, LOCK_FILE, PROTO_DIR, generatorVersion, protoClosure, sha2
 const source = join(ANCHOR_REPO, 'proto');
 
 if (!existsSync(source)) {
-  console.error(`No anchor checkout at ${ANCHOR_REPO}.`);
-  console.error('Set ANCHOR_REPO to where it is.');
+  console.error(`No anchor or anchor-releases checkout at ${ANCHOR_REPO}.`);
+  console.error('Set ANCHOR_REPO to a local veil-net/anchor-releases or veil-net/anchor checkout.');
   process.exit(1);
 }
 
 /** The commit is what makes "which anchor is this client for?" answerable. */
 function commitOf(repo) {
+  // veil-net/anchor-releases carries release.json naming the upstream anchor commit.
+  const releaseJson = join(repo, 'release.json');
+  if (existsSync(releaseJson)) {
+    try {
+      const meta = JSON.parse(readFileSync(releaseJson, 'utf8'));
+      if (typeof meta.anchor === 'string' && /^[0-9a-f]{40}$/.test(meta.anchor)) {
+        const dirty = execFileSync('git', ['-C', repo, 'status', '--porcelain', '--', 'proto', 'release.json'], {
+          encoding: 'utf8',
+        }).trim();
+
+        return dirty ? `${meta.anchor}-dirty` : meta.anchor;
+      }
+    } catch {
+      // Fall through to git rev-parse below.
+    }
+  }
   try {
     const rev = execFileSync('git', ['-C', repo, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
 
