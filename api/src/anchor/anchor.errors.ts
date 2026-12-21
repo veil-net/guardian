@@ -34,6 +34,7 @@ export function mapGrpcError(
   error: ServiceError,
   expected?: Reason,
 ): HttpException {
+  const reason = anchorReason(error);
   switch (error.code) {
     /**
      * A state a retry reaches again, and the daemon's message names it. Only
@@ -41,10 +42,13 @@ export function mapGrpcError(
      * and never sees it, but an admin node's daemon can, between its starts.
      */
     case status.FAILED_PRECONDITION:
-      if (anchorReason(error) === Reason.REASON_NOT_RUNNING) {
+      if (reason === Reason.REASON_NOT_RUNNING) {
         return new ServiceUnavailableException('The anchor is not running');
       }
-      return ourFault(error, expected) ?? new ConflictException(error.details);
+      return (
+        ourFault(error, reason, expected) ??
+        new ConflictException(error.details)
+      );
 
     /**
      * What the channel reports when the socket has gone. Worth retrying. The
@@ -54,7 +58,7 @@ export function mapGrpcError(
      */
     case status.UNAVAILABLE:
       return new ServiceUnavailableException(
-        daemonSaid(error, 'The anchor is not reachable'),
+        daemonSaid(error, reason, 'The anchor is not reachable'),
       );
 
     case status.NOT_FOUND:
@@ -62,7 +66,8 @@ export function mapGrpcError(
 
     case status.INVALID_ARGUMENT:
       return (
-        ourFault(error, expected) ?? new BadRequestException(error.details)
+        ourFault(error, reason, expected) ??
+        new BadRequestException(error.details)
       );
 
     /**
@@ -80,11 +85,11 @@ export function mapGrpcError(
      * contract this API was generated from.
      */
     case status.UNIMPLEMENTED:
-      return anchorReason(error) === Reason.REASON_UNSPECIFIED
+      return reason === Reason.REASON_UNSPECIFIED
         ? new NotImplementedException(
             'This daemon does not serve the Credentials service',
           )
-        : internal(error, error.details, expected);
+        : internal(error, reason, error.details, expected);
 
     /**
      * Our token, not the caller's. A 401 here would tell an API consumer to
@@ -92,7 +97,7 @@ export function mapGrpcError(
      * was refused is one they have never seen.
      */
     case status.UNAUTHENTICATED:
-      return internal(error, 'The anchord token was refused', expected);
+      return internal(error, reason, 'The anchord token was refused', expected);
 
     case status.DEADLINE_EXCEEDED:
       return new GatewayTimeoutException('The anchor did not respond in time');
@@ -105,7 +110,8 @@ export function mapGrpcError(
     default:
       return internal(
         error,
-        anchorReason(error) === Reason.REASON_UNSPECIFIED
+        reason,
+        reason === Reason.REASON_UNSPECIFIED
           ? 'The anchor call failed'
           : error.details,
         expected,
@@ -128,12 +134,14 @@ export function mapGrpcError(
  */
 function ourFault(
   error: ServiceError,
+  reason: Reason,
   expected: Reason | undefined,
 ): HttpException | null {
-  switch (anchorReason(error)) {
+  switch (reason) {
     case Reason.REASON_REALM_ROOT_PINNED:
       return internal(
         error,
+        reason,
         `${error.details}. The anchord this API runs is pinned to a different ` +
           'genesis than the realm credential: name the conflux channel that ' +
           "matches the credential's release pin (./setup.sh --channel latest, " +
@@ -142,7 +150,7 @@ function ourFault(
         expected,
       );
     case Reason.REASON_CRED_TAINTS:
-      return internal(error, error.details, expected);
+      return internal(error, reason, error.details, expected);
     default:
       return null;
   }
@@ -162,10 +170,10 @@ const logger = new Logger('AnchorErrors');
  */
 function internal(
   error: ServiceError,
+  reason: Reason,
   body: string,
   expected: Reason | undefined,
 ): InternalServerErrorException {
-  const reason = anchorReason(error);
   if (reason === Reason.REASON_UNSPECIFIED || reason !== expected) {
     logger.error(
       `anchord call failed (${status[error.code]}): ${error.details}`,
@@ -181,8 +189,8 @@ function internal(
  * socket that has gone, a stream cut short) carries none and can name local
  * paths, which a response body must not.
  */
-function daemonSaid(error: ServiceError, ours: string): string {
-  if (anchorReason(error) !== Reason.REASON_UNSPECIFIED) return error.details;
+function daemonSaid(error: ServiceError, reason: Reason, ours: string): string {
+  if (reason !== Reason.REASON_UNSPECIFIED) return error.details;
   logger.warn(`anchord call failed (${status[error.code]}): ${error.details}`);
 
   return ours;

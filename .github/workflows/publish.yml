@@ -129,12 +129,16 @@ jobs:
         run: |
           set -euo pipefail
           docker buildx create --use --driver docker-container \
-            --driver-opt image=moby/buildkit:v0.35.1@sha256:baf6138eb8c37644800c7c913fba051e840ebb9ba13eaf92d92ef9a1712d0b4c
+            --driver-opt image=moby/buildkit:v0.35.2@sha256:806a47f64ca083ba5729962932a9a5221cce2caf09948e20e671161835091f0c
 
       - name: Sign in to GitHub Container Registry
         env:
           GH_TOKEN: ${{ github.token }}
         run: printf '%s' "$GH_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+
+      - name: Expose GitHub Actions cache runtime for BuildKit
+        if: matrix.service != 'deploy'
+        uses: crazy-max/ghaction-github-runtime@878d8b7a6623bf7103d29f99dc61bf060c1253a5 # v4.1.0
 
       # Pushed by digest alone with BuildKit's unsigned provenance/SBOM index
       # disabled so the pushed manifest digest matches the digest attested by
@@ -157,6 +161,12 @@ jobs:
             --output "type=image,name=${IMAGE},push-by-digest=true,name-canonical=true,push=true"
             --metadata-file metadata.json
           )
+          if [ "$SERVICE" != "deploy" ]; then
+            args+=(
+              --cache-from "type=gha,scope=publish-${SERVICE}"
+              --cache-to "type=gha,mode=max,ignore-error=true,scope=publish-${SERVICE}"
+            )
+          fi
           case "$SERVICE" in
             api)
               args+=(
@@ -214,7 +224,8 @@ jobs:
               case "$cfg_digest" in sha256:*) ;; *) echo "::error::no config digest in ${IMAGE}@${DIGEST}" >&2; exit 1 ;; esac
               repo_path="${IMAGE#ghcr.io/}"
               reg_token="$(printf 'Authorization: Basic %s\n' "$(printf '%s:%s' "$GITHUB_ACTOR" "$GH_TOKEN" | base64 -w0)" |
-                curl -fsSL --retry 5 --retry-delay 2 --retry-all-errors -H @- "https://ghcr.io/token?scope=repository:${repo_path}:pull" | jq -r '.token')"
+                curl -fsSL --retry 5 --retry-delay 2 --retry-all-errors -H @- "https://ghcr.io/token?scope=repository:${repo_path}:pull" | jq -r '.token // empty')"
+              [ -n "$reg_token" ] || { echo "::error::failed to obtain GHCR pull token for ${repo_path}" >&2; exit 1; }
               got_channel="$(printf 'Authorization: Bearer %s\n' "$reg_token" |
                 curl -fsSL --retry 5 --retry-delay 2 --retry-all-errors -H @- "https://ghcr.io/v2/${repo_path}/blobs/${cfg_digest}" |
                 jq -r '.config.Env[]? | select(startswith("CONFLUX_CHANNEL=")) | sub("^CONFLUX_CHANNEL=";"")' | head -n 1)"
@@ -327,9 +338,20 @@ jobs:
               tag_list+=("\`${t}\`")
             done
             # --prefer-index=false preserves the exact single-arch manifest digest
-            # so every tag points to the exact digest attested above.
-            docker buildx imagetools create --prefer-index=false \
-              "${tag_args[@]}" "${image}@${digest}"
+            # so every tag points to the exact digest attested above. Retry on
+            # transient GHCR errors so an atomic multi-service tag loop never
+            # splits a release across two versions.
+            created=0
+            for attempt in 1 2 3 4; do
+              if docker buildx imagetools create --prefer-index=false \
+                "${tag_args[@]}" "${image}@${digest}"; then
+                created=1
+                break
+              fi
+              echo "retrying imagetools create for ${image} (attempt ${attempt}/4)..." >&2
+              sleep $((attempt * 2))
+            done
+            [ "$created" -eq 1 ] || { echo "::error::failed to tag ${image}@${digest}" >&2; exit 1; }
             for t in $TAGS; do
               tagged_digest=""
               for attempt in 1 2 3 4 5 6; do
@@ -363,7 +385,7 @@ jobs:
       id-token: write
       attestations: write
     env:
-      HELM_IMAGE: alpine/helm:3.17.3@sha256:d899e6316789fec04ee95300a18e454b7942539cbb3d89bde3e0655d6ca2e895
+      HELM_IMAGE: alpine/helm:3.22.2@sha256:2dba0a1e8a094be67eeb5e816998dcf21d7ca3b717382f85a14263824bcc2cca
       VERSION: ${{ needs.prepare.outputs.version }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -404,12 +426,22 @@ jobs:
             -v "$RUNNER_TEMP/helm-cfg:/helm-cfg" \
             -e HELM_REGISTRY_CONFIG=/helm-cfg/config.json \
             "$HELM_IMAGE" registry login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
-          push_out="$(docker run --rm \
-            -v "$RUNNER_TEMP/helm-cfg:/helm-cfg" \
-            -v "$RUNNER_TEMP/chart-out:/out:ro" \
-            -e HELM_REGISTRY_CONFIG=/helm-cfg/config.json \
-            "$HELM_IMAGE" push "/out/guardian-${CHART_VERSION}.tgz" oci://ghcr.io/veil-net/guardian/charts 2>&1)"
+          push_out=""
+          pushed=0
+          for attempt in 1 2 3 4; do
+            if push_out="$(docker run --rm \
+              -v "$RUNNER_TEMP/helm-cfg:/helm-cfg" \
+              -v "$RUNNER_TEMP/chart-out:/out:ro" \
+              -e HELM_REGISTRY_CONFIG=/helm-cfg/config.json \
+              "$HELM_IMAGE" push "/out/guardian-${CHART_VERSION}.tgz" oci://ghcr.io/veil-net/guardian/charts 2>&1)"; then
+              pushed=1
+              break
+            fi
+            echo "retrying helm push (attempt ${attempt}/4): ${push_out}" >&2
+            sleep $((attempt * 2))
+          done
           printf '%s\n' "$push_out"
+          [ "$pushed" -eq 1 ] || { echo "::error::helm push failed for guardian:${CHART_VERSION}" >&2; exit 1; }
           digest="$(printf '%s\n' "$push_out" | sed -n 's/^Digest:[[:space:]]*\(sha256:[0-9a-f]\{64\}\)$/\1/p' | head -n 1)"
           case "$digest" in
             sha256:*) ;;

@@ -129,12 +129,28 @@ spec:
   secretName: {{ include "guardian.edgeTlsSecretName" . }}
   duration: {{ .Values.tls.duration }}
   renewBefore: {{ .Values.tls.renewBefore }}
-  commonName: {{ .Values.hostname | quote }}
+  {{- $hostRaw := trimPrefix "[" (trimSuffix "]" .Values.hostname) }}
+  {{- $hostIsIp := or (regexMatch "^([0-9]{1,3}\\.){3}[0-9]{1,3}$" $hostRaw) (contains ":" $hostRaw) }}
+  {{- $ips := list }}
+  {{- if $hostIsIp }}
+    {{- $ips = append $ips $hostRaw }}
+  {{- end }}
+  {{- if .Values.hostIp }}
+    {{- $extraIp := trimPrefix "[" (trimSuffix "]" .Values.hostIp) }}
+    {{- if not (has $extraIp $ips) }}
+      {{- $ips = append $ips $extraIp }}
+    {{- end }}
+  {{- end }}
+  commonName: {{ $hostRaw | quote }}
+  {{- if not $hostIsIp }}
   dnsNames:
     - {{ .Values.hostname | quote }}
-  {{- if .Values.hostIp }}
+  {{- end }}
+  {{- if $ips }}
   ipAddresses:
-    - {{ .Values.hostIp | quote }}
+    {{- range $ips }}
+    - {{ . | quote }}
+    {{- end }}
   {{- end }}
   usages:
     - digital signature

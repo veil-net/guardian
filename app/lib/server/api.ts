@@ -4,6 +4,7 @@ import { liveConfig } from "./config"
 import { refreshTokens, TokenRefused } from "./oidc"
 import {
   destroySession,
+  hasSession,
   readSession,
   refreshOnce,
   SESSION_COOKIE,
@@ -52,7 +53,10 @@ export async function currentSession(
   const session = readSession(id)
   if (!id || !session) return undefined
   const refused = options.refuse !== undefined && options.refuse === session.tokens.accessToken
-  if (!refused && session.tokens.accessExpiresAt - Date.now() > 30_000) return { id, session }
+  const nowMs = Date.now()
+  if (!refused && session.tokens.refreshExpiresAt > nowMs && session.tokens.accessExpiresAt - nowMs > 30_000) {
+    return { id, session }
+  }
 
   const refreshed = await refreshOnce(id, async () => {
     // Somebody else's refresh may have landed since this request read the session.
@@ -72,7 +76,10 @@ export async function currentSession(
     // read at the last refresh stand until the next one.
     const user = await whoAmI(tokens.accessToken).catch(() => now.user)
     const next = { ...now, tokens, user }
-    if (!readSession(id)) return undefined
+    // Check that the operator did not sign out while the refresh was in flight,
+    // without re-evaluating the old token's `refreshExpiresAt` which may have
+    // ticked past while Keycloak was minting the new token.
+    if (!hasSession(id)) return undefined
     updateSession(id, next)
     return next
   })

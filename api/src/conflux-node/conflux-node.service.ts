@@ -833,25 +833,28 @@ export class ConfluxNodeService {
     // signer's words is no answer to hand a node, which is told the one thing.
     // What the signer could not do at all (5xx) stays a failure, and is not
     // recorded as a refusal.
-    const [resignable, peers] = await Promise.all([
-      this.realms.resignable(realm),
+    const [credential, { bootstrap, fallbackPeers }] = await Promise.all([
+      this.realms
+        .resignable(realm)
+        .then((resignable) =>
+          issueNodeCredential({
+            client: this.anchor,
+            realm,
+            rootSeed: this.realms.rootSeed(realm),
+            anchorId: row.anchorId,
+            taints,
+            days,
+            resignable,
+          }),
+        )
+        .catch(async (error: unknown) => {
+          if (error instanceof HttpException && error.getStatus() < 500) {
+            throw await refuse(error.message);
+          }
+          throw error;
+        }),
       this.fleetPeers(),
     ]);
-    const { bootstrap, fallbackPeers } = peers;
-    const credential = await issueNodeCredential({
-      client: this.anchor,
-      realm,
-      rootSeed: this.realms.rootSeed(realm),
-      anchorId: row.anchorId,
-      taints,
-      days,
-      resignable,
-    }).catch(async (error: unknown) => {
-      if (error instanceof HttpException && error.getStatus() < 500) {
-        throw await refuse(error.message);
-      }
-      throw error;
-    });
 
     const notAfter = new Date(credential.notAfter);
 

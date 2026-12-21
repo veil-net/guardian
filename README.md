@@ -12,7 +12,7 @@ nodes, and renews their credentials — so your fleet continues operating even i
 the upstream delegation link is lost.
 
 ```
-keycloak 26.8.3   OIDC issuer, strict FIPS, x509 CAC/PIV, brokered or standalone
+keycloak 26.8.4   OIDC issuer, strict FIPS, x509 CAC/PIV, brokered or standalone
 postgres 18.7     stock upstream + pgaudit + pgcrypto, TLS enforced
 api               NestJS 12 — OIDC resource server; overlay realms and nodes
   ├── anchord     extracted from conflux; supervised child over a 0600 Unix socket
@@ -144,13 +144,12 @@ ci/run.sh node:26-trixie-slim api pnpm test
 ci/run.sh node:26-trixie-slim app pnpm lint
 ```
 
-Automated suites run against the committed test realm tree in `ci/tree/`.
-Because `anchord` only signs beneath its compiled-in genesis pin, building the
-test binaries from source requires access to the `anchor` and `conflux`
-repositories:
+Automated suites run against `anchor`'s prebuilt `dev-latest` binaries fetched
+from `veil-net/anchor-releases` (zero access to `veil-net/anchor` source code)
+under an offline dev-genesis test guardian credential (`GUARDIAN_TEST_CREDENTIAL`):
 
 ```bash
-ci/anchor-pair.sh ../anchor bin                    # anchor checked out at api/proto/anchor.lock.json
+ci/anchor-pair.sh bin                              # dev-latest from veil-net/anchor-releases
 ci/conflux-build.sh ../conflux bin /tmp/conflux    # conflux at its release commit
 ```
 
@@ -185,7 +184,9 @@ pnpm test:e2e       # full containerized stack + conflux against an isolated net
 The API e2e suite brings up Postgres, Keycloak (strict FIPS), API (`anchord`),
 Prometheus, and the collector on a private Docker network with no published
 ports and no egress, applying all schema migrations cleanly on every run. It
-uses `ci/tree/guardian.credentials` with a stubbed upstream delegation service
+uses `GUARDIAN_TEST_CREDENTIAL` (a delegated dev-genesis credential matching the
+`dev-latest` `anchord` pair; falling back to `ci/tree/guardian.credentials` for
+unpinned/custom-pin trees) with a stubbed upstream delegation service
 (`test/support/traveller-stub.mjs`) and never reads `secrets/guardian_credential`.
 
 ## Layout
@@ -206,7 +207,7 @@ postgres/
   Dockerfile            Stock PostgreSQL + pgaudit
   conf/                 postgresql.conf, pg_hba.conf
   init/                 Database, role, and extension bootstrap
-bin/                    CI-built anchord + anchorctl pinned to ci/tree (gitignored)
+bin/                    Fetched dev-latest anchord + anchorctl for tests (gitignored)
 collector/              Dockerfile    OTLP collector with per-node auth; forwards observed flows, probe summaries and refusals to API
 prometheus/             Dockerfile    anchor_* metrics store
 api/
@@ -229,8 +230,8 @@ mcp/                    NestJS 12 stateless MCP Streamable HTTP wrapper over the
 ci/
   run.sh                Containerized command runner
   tree/                 Test realm tree (genesis, parent, and guardian realm)
-  anchor-pair.sh        Builds anchord/anchorctl pinned to ci/tree
-  conflux-build.sh      Builds conflux around the ci/tree pair
+  anchor-pair.sh        Fetches verified dev-latest anchord/anchorctl from veil-net/anchor-releases
+  conflux-build.sh      Builds conflux around the fetched anchor pair
   deploy-bundle.sh      Validates publish.yml, deploy/Dockerfile bundle, compose, and icon parity
   setup-channel.sh      Tests setup.sh conflux channel selection
   setup-otel.sh         Tests ingress/TLS validation and OTLP endpoint/CA derivation

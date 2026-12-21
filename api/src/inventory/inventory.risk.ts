@@ -238,8 +238,6 @@ function suiteClass(cipher: string): SuiteClass | null {
   // family off it.
   if (cipher.startsWith('TLS_GOSTR341112_256_WITH_')) return 'static';
   switch (keyExchangeFamily(cipher)) {
-    case 'null':
-      return 'null';
     case 'ecdh_anon':
     case 'dh_anon':
       return 'anon';

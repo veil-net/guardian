@@ -42,12 +42,14 @@ export class AuthController {
       };
     }
 
-    const realmScope = await this.realmAccess.humanRealmScope(user);
+    const [realmScope, onboarding] = await Promise.all([
+      this.realmAccess.humanRealmScope(user),
+      this.onboarding.stateOf(user),
+    ]);
     const memberships =
       realmScope === 'specific'
         ? await this.realmAccess.membershipsForSubject(user.subject)
         : undefined;
-    const onboarding = await this.onboarding.stateOf(user);
 
     return {
       subject: user.subject,

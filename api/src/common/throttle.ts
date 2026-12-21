@@ -11,7 +11,7 @@ import { sourceAddrOf } from './actor';
  * bearer (`<nodeId>.<secret>`) is not one, and the routes reachable without a
  * session count by `addressTracker` and `nodeTracker` whatever their bearer.
  */
-const JWT = /^Bearer ([A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+)$/;
+const JWT = /^Bearer ([A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+)$/i;
 
 /**
  * Whose a request is, for the per-route limit: the operator's token when it

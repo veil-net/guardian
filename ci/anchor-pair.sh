@@ -1,93 +1,156 @@
 #!/usr/bin/env bash
 #
-# Builds anchor's linux/amd64 pair, anchord and the lockdown anchorctl, from anchor's source,
-# pinned to the CI tree's genesis (ci/tree/genesis.pin), into OUT:
+# Fetches anchor's prebuilt linux/amd64 pair (anchord and the lockdown anchorctl)
+# from veil-net/anchor-releases into OUT, verifying SHA-256 digests against
+# manifest.json and proving anchorctl is the lockdown build:
 #
-#   ci/anchor-pair.sh ANCHOR_SRC OUT
-#   ci/anchor-pair.sh --kept OUT       the pair kept for the lock's commit and the pin, into OUT;
-#                                      exit 3, writing nothing, when none is kept
+#   ci/anchor-pair.sh [--channel dev-latest] OUT
 #
-# What guardian's suites run. A pinned anchord signs and starts only beneath its own genesis,
-# and every anchord anchor publishes is pinned to the production or the dev genesis, whose
-# keys CI does not hold; so the suites sign beneath ci/tree/guardian.credentials, and only a
-# pair built here, pinned to that tree, runs them (ci/tree/README.md). ANCHOR_SRC is anchor
-# at the commit api/proto/anchor.lock.json names, which CI checks out; another commit is
-# refused, since the contract the API was generated from is that commit's.
+# What guardian's suites run. CI fetches dev-latest (pinned to anchor's dev
+# genesis) with a read-only token on veil-net/anchor-releases minted from
+# ANCHOR_ACCESS_APP_* — zero access to veil-net/anchor source code and no Go
+# build. Locally, ANCHOR_RELEASE_TOKEN is used if set, otherwise `gh auth token`.
 #
-# Built as anchor's own `make release` builds a release, garbled, for linux/amd64 alone, in
-# Go's image at the version anchor's go.mod names, with `patch` added (the Makefile patches
-# garble before it builds it): the runner needs Docker and nothing else. Kept under
-# GUARDIAN_CI_CACHE by commit and pin, so the same pair a second time is a copy, and --kept
-# takes it with no source at all: CI's anchor job asks that first, and checks anchor out only
-# when it answers 3.
-# GUARDIAN_CI_DOCKER_ARGS is added to the build's `docker run`, and
-# GUARDIAN_CI_DOCKER_BUILD_ARGS to the `docker build` of that image (a proxy, say).
+# Cached under GUARDIAN_CI_CACHE by the pair's two SHA-256 digests, so repeat
+# runs on the same release are a local copy with no binary download.
 set -euo pipefail
 
-usage="usage: ci/anchor-pair.sh ANCHOR_SRC OUT, or ci/anchor-pair.sh --kept OUT"
-if [ "${1:-}" = --kept ]; then
-  SRC=""
-else
-  SRC="$(cd "${1:?$usage}" && pwd)"
-fi
-OUT="${2:?$usage}"
-REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+usage="usage: ci/anchor-pair.sh [--channel dev-latest|latest] OUT"
+CHANNEL="dev-latest"
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --channel) CHANNEL="${2:?$usage}"; shift 2 ;;
+    -h | --help) sed -n '3,14p' "$0"; exit 0 ;;
+    --*) echo "anchor-pair: unknown flag $1" >&2; exit 2 ;;
+    *) break ;;
+  esac
+done
+[ $# -eq 1 ] || { echo "$usage" >&2; exit 2; }
+OUT="$1"
+case "$CHANNEL" in
+  dev-latest | latest) ;;
+  *) echo "anchor-pair: unsupported channel '${CHANNEL}' (expected dev-latest or latest)" >&2; exit 2 ;;
+esac
 
 die() { echo "anchor-pair: $*" >&2; exit 1; }
 
-pin="$(tr -d '[:space:]' < "${REPO}/ci/tree/genesis.pin")"
-lock="$(sed -n 's/.*"commit": *"\([0-9a-f]\{40\}\)".*/\1/p' "${REPO}/api/proto/anchor.lock.json")"
-[ -n "$lock" ] || die "api/proto/anchor.lock.json names no commit"
-
-# The pair's key: the commit the lock names, and the pin.
-CACHE="${GUARDIAN_CI_CACHE:-${XDG_CACHE_HOME:-$HOME/.cache}/guardian-ci}"
-kept="${CACHE}/anchor-pair/${lock:0:12}-$(printf '%s' "$pin" | sha256sum | cut -c1-12)"
-built() { [ -x "${kept}/anchord-linux-amd64" ] && [ -x "${kept}/anchorctl-linux-amd64" ]; }
-
-if [ -n "$SRC" ]; then
-  commit="$(git -C "$SRC" rev-parse HEAD)"
-  [ "$commit" = "$lock" ] || die "${SRC} is at anchor ${commit}, and api/proto/anchor.lock.json names ${lock}"
-  go="$(sed -n 's/^go \([0-9.]*\)$/\1/p' "${SRC}/go.mod")"
-  [ -n "$go" ] || die "${SRC}/go.mod names no Go version"
+TOKEN="${ANCHOR_RELEASE_TOKEN:-}"
+if [ -z "$TOKEN" ] && command -v gh >/dev/null 2>&1; then
+  TOKEN="$(gh auth token 2>/dev/null || true)"
 fi
+[ -n "$TOKEN" ] || die "no token to read veil-net/anchor-releases: set ANCHOR_RELEASE_TOKEN or log in with gh"
 
-if built; then
-  echo "anchor-pair: anchor ${lock:0:12}, pinned to ${pin}, already built (${kept})"
-elif [ -z "$SRC" ]; then
-  echo "anchor-pair: none kept for anchor ${lock:0:12}, pinned to ${pin}"
-  exit 3
-else
-  mkdir -p "${CACHE}/go" "$(dirname "$kept")"
-  image="guardian-ci/golang:${go}"
-  if ! docker image inspect "$image" >/dev/null 2>&1; then
-    # shellcheck disable=SC2086 # GUARDIAN_CI_DOCKER_BUILD_ARGS is a list of arguments
-    printf 'FROM golang:%s\nRUN apt-get update && apt-get install -y --no-install-recommends patch && rm -rf /var/lib/apt/lists/*\n' "$go" |
-      docker build -q ${GUARDIAN_CI_DOCKER_BUILD_ARGS:-} -t "$image" - >/dev/null
+REPO_SLUG="${ANCHOR_RELEASES_REPO:-veil-net/anchor-releases}"
+NODE_IMAGE="${NODE_IMAGE:-node:26-trixie-slim}"
+run_node() {
+  if command -v node >/dev/null 2>&1; then
+    node "$@"
+  else
+    docker run --rm -i "$NODE_IMAGE" node "$@"
   fi
-  echo "anchor-pair: building anchor ${lock:0:12} for linux/amd64, pinned to ${pin}, in ${image}"
-  # make release builds anchoradmin beside the pair, into ANCHOR_SRC's release/, and in CI
-  # that checkout sits inside guardian's workspace. It is removed whatever the build does:
-  # anchoradmin never enters guardian (rules.md, Rule 15).
-  trap 'rm -f "${SRC}"/release/anchoradmin-*' EXIT
-  # GENESIS_DIR is read, never written: the pin is there, so make mints nothing.
-  # shellcheck disable=SC2086 # GUARDIAN_CI_DOCKER_ARGS is a list of arguments
-  docker run --rm --user "$(id -u):$(id -g)" \
-    --env HOME=/tmp/home --env GOTOOLCHAIN=local \
-    --env GOCACHE=/cache/build --env GOMODCACHE=/cache/mod --env GOPATH=/cache/path \
-    --volume "${SRC}:/src" --volume "${REPO}/ci/tree:/tree:ro" --volume "${CACHE}/go:/cache" \
-    --workdir /src ${GUARDIAN_CI_DOCKER_ARGS:-} \
-    "$image" \
-    make release DIST_TARGETS=linux/amd64 GENESIS_DIR=/tree RELEASE=release
-  # Staged in a directory of this run's own and published by one rename: two runs
-  # building the same pair at once (a new lock, two pull requests) must not
-  # delete what the other is installing. The second to finish finds the first's
-  # in place, and drops its own.
-  staged="$(mktemp -d "${kept}.new.XXXXXX")"
-  cp "${SRC}/release/anchord-linux-amd64" "${SRC}/release/anchorctl-linux-amd64" "${staged}/"
-  rm -f "${SRC}"/release/anchoradmin-*
-  built || rm -rf "$kept"
-  mv -T "$staged" "$kept" 2>/dev/null || rm -rf "$staged"
+}
+
+# Token is passed to curl via stdin (-H @-), never on the command line.
+gh_get() {
+  local accept=$1 url=$2
+  printf 'Authorization: Bearer %s\n' "$TOKEN" |
+    curl -fsSL --retry 5 --retry-delay 2 --retry-all-errors \
+      -H @- -H "Accept: ${accept}" -H 'X-GitHub-Api-Version: 2022-11-28' \
+      "$url"
+}
+
+gh_download() {
+  local asset_id=$1 dest=$2
+  printf 'Authorization: Bearer %s\n' "$TOKEN" |
+    curl -fsSL --retry 5 --retry-delay 2 --retry-all-errors \
+      -H @- -H 'Accept: application/octet-stream' -H 'X-GitHub-Api-Version: 2022-11-28' \
+      -o "$dest" \
+      "https://api.github.com/repos/${REPO_SLUG}/releases/assets/${asset_id}"
+}
+
+release_json="$(gh_get 'application/vnd.github+json' \
+  "https://api.github.com/repos/${REPO_SLUG}/releases/tags/${CHANNEL}")" ||
+  die "failed to read release '${CHANNEL}' from ${REPO_SLUG}"
+
+read -r rel_id manifest_id anchord_id anchord_gh_sha anchorctl_id anchorctl_gh_sha < <(
+  printf '%s' "$release_json" | run_node -e '
+    const r = JSON.parse(require("fs").readFileSync(0, "utf8"));
+    const byName = new Map((r.assets || []).map((a) => [a.name, a]));
+    const pick = (n) => {
+      const a = byName.get(n);
+      if (!a || !a.id) { console.error(`missing asset ${n}`); process.exit(1); }
+      const d = typeof a.digest === "string" && a.digest.startsWith("sha256:") ? a.digest.slice(7) : "-";
+      return [String(a.id), d];
+    };
+    const [mid] = pick("manifest.json");
+    const [did, dsha] = pick("anchord-linux-amd64");
+    const [cid, csha] = pick("anchorctl-linux-amd64");
+    process.stdout.write([String(r.id || 0), mid, did, dsha, cid, csha].join(" ") + "\n");
+  '
+) || die "release '${CHANNEL}' on ${REPO_SLUG} is missing required assets"
+
+manifest_json="$(gh_get 'application/octet-stream' \
+  "https://api.github.com/repos/${REPO_SLUG}/releases/assets/${manifest_id}")" ||
+  die "failed to download manifest.json from ${REPO_SLUG} (${CHANNEL})"
+
+read -r pin anchord_sha anchorctl_sha < <(
+  printf '%s' "$manifest_json" | run_node -e '
+    const m = JSON.parse(require("fs").readFileSync(0, "utf8"));
+    if (m.formatVersion !== 1) { console.error(`unsupported manifest formatVersion ${m.formatVersion}`); process.exit(1); }
+    if (typeof m.pin !== "string" || !/^realm[a-z2-7]{52}$/.test(m.pin)) { console.error(`invalid pin ${m.pin}`); process.exit(1); }
+    const byName = new Map((m.binaries || []).map((b) => [b.name, b]));
+    const shaOf = (n) => {
+      const b = byName.get(n);
+      if (!b || typeof b.sha256 !== "string" || !/^[0-9a-f]{64}$/.test(b.sha256)) {
+        console.error(`invalid manifest entry for ${n}`);
+        process.exit(1);
+      }
+      return b.sha256;
+    };
+    process.stdout.write([m.pin, shaOf("anchord-linux-amd64"), shaOf("anchorctl-linux-amd64")].join(" ") + "\n");
+  '
+) || die "invalid manifest.json on ${REPO_SLUG} (${CHANNEL})"
+
+if [ "$anchord_gh_sha" != "-" ] && [ "$anchord_gh_sha" != "$anchord_sha" ]; then
+  die "GitHub asset digest for anchord-linux-amd64 (${anchord_gh_sha}) disagrees with manifest.json (${anchord_sha})"
 fi
+if [ "$anchorctl_gh_sha" != "-" ] && [ "$anchorctl_gh_sha" != "$anchorctl_sha" ]; then
+  die "GitHub asset digest for anchorctl-linux-amd64 (${anchorctl_gh_sha}) disagrees with manifest.json (${anchorctl_sha})"
+fi
+
+CACHE="${GUARDIAN_CI_CACHE:-${XDG_CACHE_HOME:-$HOME/.cache}/guardian-ci}"
+kept="${CACHE}/anchor-pair/${anchord_sha:0:12}-${anchorctl_sha:0:12}"
+
+pair_valid() {
+  local dir=$1
+  [ -x "${dir}/anchord-linux-amd64" ] && [ -x "${dir}/anchorctl-linux-amd64" ] || return 1
+  [ "$(sha256sum "${dir}/anchord-linux-amd64" | cut -d' ' -f1)" = "$anchord_sha" ] || return 1
+  [ "$(sha256sum "${dir}/anchorctl-linux-amd64" | cut -d' ' -f1)" = "$anchorctl_sha" ] || return 1
+}
+
+if pair_valid "$kept"; then
+  echo "anchor-pair: ${CHANNEL} (release ${rel_id}, pinned to ${pin}) already cached (${kept})"
+else
+  mkdir -p "$(dirname "$kept")" "${CACHE}/locks"
+  exec 9>"${CACHE}/locks/anchor-pair-${anchord_sha:0:12}-${anchorctl_sha:0:12}.lock"
+  flock 9
+  if pair_valid "$kept"; then
+    echo "anchor-pair: ${CHANNEL} (release ${rel_id}, pinned to ${pin}) already cached (${kept})"
+  else
+    staged="$(mktemp -d "${kept}.new.XXXXXX")"
+    trap 'rm -rf "$staged"' EXIT
+    echo "anchor-pair: downloading ${CHANNEL} (release ${rel_id}, pinned to ${pin}) from ${REPO_SLUG}"
+    gh_download "$anchord_id" "${staged}/anchord-linux-amd64"
+    gh_download "$anchorctl_id" "${staged}/anchorctl-linux-amd64"
+    chmod 0755 "${staged}/anchord-linux-amd64" "${staged}/anchorctl-linux-amd64"
+    pair_valid "$staged" || die "downloaded binaries failed SHA-256 verification against manifest.json"
+    rm -rf "$kept"
+    mv -T "$staged" "$kept"
+    trap - EXIT
+  fi
+  exec 9>&-
+fi
+pair_valid "$kept" || die "cached anchor pair at ${kept} failed verification"
 
 # The lockdown anchorctl answers `root` as an unknown command, exit 2: a pair whose anchorctl
 # can mint a realm root is refused here, as the image refuses it.
@@ -97,9 +160,9 @@ else
   status=$?
 fi
 if [ "$status" -ne 2 ] || ! grep -q 'unknown command "root"' <<<"$out"; then
-  die "the anchorctl built is not the lockdown build: asked for 'root', it answered (exit ${status}) ${out}"
+  die "anchorctl is not the lockdown build: asked for 'root', it answered (exit ${status}) ${out}"
 fi
 
 mkdir -p "$OUT"
 install -m 0755 "${kept}/anchord-linux-amd64" "${kept}/anchorctl-linux-amd64" "$OUT/"
-echo "anchor-pair: ${OUT}/anchord-linux-amd64 and anchorctl-linux-amd64, pinned to ${pin}"
+echo "anchor-pair: ${OUT}/anchord-linux-amd64 (${anchord_sha:0:12}) and anchorctl-linux-amd64 (${anchorctl_sha:0:12}), ${CHANNEL}, pinned to ${pin}"

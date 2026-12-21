@@ -30,7 +30,6 @@ import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTi
 import { Skeleton } from "@/components/ui/skeleton"
 import { useAudit, useAudits } from "@/hooks/use-audit"
 import { useOperator } from "@/hooks/use-console"
-import { useMe } from "@/hooks/use-me"
 import { ApiError } from "@/lib/query"
 import { useSessionStore } from "@/stores/session"
 
@@ -51,9 +50,8 @@ const OWN = /^\/audit\/audits(\/[^/]+)?$/
 export function OutsideShell({ children }: { children: React.ReactNode }) {
   const pathname = usePathname()
   const router = useRouter()
-  const op = useOperator()
-  // The one reader that polls who this is: no fleet poller runs here.
-  useMe(op.live, { poll: op.live })
+  // The one reader that polls who this is (including outside auditors): no fleet poller runs here.
+  const op = useOperator({ poll: true, includeOutsider: true })
   // Its first read, which the console waits for as it waits for the fleet: the
   // server renders the wait, so the browser's first render agrees with it.
   const first = useAudits(true)

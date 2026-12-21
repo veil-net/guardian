@@ -103,6 +103,8 @@ export class InBandTelemetry
 
   /** By node id. */
   private readonly reports = new Map<string, InBandReport>();
+  /** Last observed realm id per node, for pruning archived realms on tick. */
+  private readonly nodeRealm = new Map<string, string>();
 
   private timer?: NodeJS.Timeout;
   private stopped = false;
@@ -168,33 +170,65 @@ export class InBandTelemetry
    * realms on its own. Never throws.
    */
   async tick(): Promise<void> {
+    const observing = this.adminNodes.observing();
+    const activeRealms = new Set(observing.map((o) => o.realm.id));
+    const liveNodes = new Set<string>();
+    const failedRealms = new Set<string>();
+
     // Every realm, and every node in it, at once. Asked in turns, a round
     // waits out the order's deadline for each member it cannot reach, and a
     // realm with enough of those outlasts the freshness window, flipping the
     // healthy members to their OTLP figures.
     await Promise.allSettled(
-      this.adminNodes.observing().map(async ({ realm, client }) => {
+      observing.map(async ({ realm, client }) => {
         try {
           const nodes = await this.nodes.roster(realm.id);
           // An observer runs no anchor, so there is nothing to ask it.
           const active = nodes.filter(
             (node) => node.status === 'active' && !node.observer,
           );
+          for (const node of active) {
+            liveNodes.add(node.id);
+            this.nodeRealm.set(node.id, realm.id);
+          }
           await Promise.all(
             active.map((node) => this.ask(client, node.id, node.anchorId)),
           );
-
-          // Forget the nodes that are no longer active in this realm.
-          for (const node of nodes) {
-            if (node.status !== 'active') this.reports.delete(node.id);
-          }
         } catch (error) {
+          failedRealms.add(realm.id);
           this.logger.error(
             `Could not ask the nodes in ${realm.name}: ${describe(error)}`,
           );
         }
       }),
     );
+
+    // Prune reports for retired/archived realms, revoked nodes, and permanently
+    // deleted nodes, while preserving fresh cached reports for active realms
+    // whose admin node is momentarily restarting (`isTracked` true, not yet in
+    // `observing()`).
+    const now = Date.now();
+    for (const [nodeId, report] of this.reports) {
+      const realmId = this.nodeRealm.get(nodeId);
+      if (!realmId) {
+        this.reports.delete(nodeId);
+        continue;
+      }
+      if (activeRealms.has(realmId)) {
+        if (!failedRealms.has(realmId) && !liveNodes.has(nodeId)) {
+          this.reports.delete(nodeId);
+          this.nodeRealm.delete(nodeId);
+        }
+        continue;
+      }
+      if (
+        !this.adminNodes.isTracked(realmId) ||
+        now - report.askedAt.getTime() > this.freshMs
+      ) {
+        this.reports.delete(nodeId);
+        this.nodeRealm.delete(nodeId);
+      }
+    }
   }
 
   private async ask(

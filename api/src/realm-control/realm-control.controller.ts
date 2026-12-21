@@ -11,12 +11,7 @@ import {
   Query,
   StreamableFile,
 } from '@nestjs/common';
-import {
-  AllowRoles,
-  CurrentUser,
-  HumanOnly,
-  RequirePermission,
-} from '../auth/decorators';
+import { CurrentUser, HumanOnly, RequirePermission } from '../auth/decorators';
 import { RealmAccessService } from '../auth/realm-access.service';
 import { CurrentActor, type Actor } from '../common/actor';
 import { rangeFilename, slug, streamedAttachment } from '../common/files';
@@ -26,7 +21,7 @@ import {
   toRange,
   type Page,
 } from '../common/paging';
-import { GuardianRole, type GuardianPrincipal } from '../auth/roles';
+import { type GuardianPrincipal } from '../auth/roles';
 import { RealmService } from '../realm/realm.service';
 import { ControlEventsService } from './control-events.service';
 import {
@@ -71,7 +66,6 @@ export class RealmControlController {
   /** Every block in force in the realm, matched to its nodes. */
   @Get('blocks')
   @RequirePermission('node-control:read', 'nodes:read', 'telemetry:read')
-  @AllowRoles(GuardianRole.User)
   async blocks(
     @Param('realmId', uuid) realmId: string,
     @CurrentUser() user: GuardianPrincipal,

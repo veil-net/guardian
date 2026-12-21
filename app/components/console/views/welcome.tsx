@@ -226,7 +226,9 @@ function Welcome() {
                   </span>
                   {made.secret ? (
                     <div className="flex items-center gap-2 bg-muted/60 px-3 py-2 font-mono text-sm">
-                      <span className="min-w-0 flex-1 truncate select-all">{made.secret}</span>
+                      <span data-sensitive className="min-w-0 flex-1 truncate select-all">
+                        {made.secret}
+                      </span>
                       <CopyButton value={made.secret} label="Copy the secret" />
                     </div>
                   ) : (

@@ -10,14 +10,14 @@ import { AgentOverview, OverviewSection, useNodeFindings } from "@/components/co
 import { TileStrip, type Tile } from "@/components/console/figure-tiles"
 import { RequireCredential } from "@/components/console/first-run"
 import { linkText, Page, PageHeader } from "@/components/console/primitives"
+import { CredentialCard } from "@/components/console/platform-cards"
 import {
-  CredentialCard,
   HourCard,
   LatestControlCard,
   NetworkMap,
   NodesNeedingAttention,
-  Sparkline,
 } from "@/components/console/protect/overview-panels"
+import { Sparkline } from "@/components/console/sparkline"
 import { machinesHref } from "@/components/console/protect/vocabulary"
 import { RoleRequired } from "@/components/console/states"
 import { ProductPages } from "@/components/product-pages"

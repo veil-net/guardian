@@ -30,18 +30,16 @@ files. Nothing from it is committed. **Plan mode:** run step 1's checks read-onl
 (no switch, pull or branch), then produce the plan for steps 2 to 9 without
 making changes.
 
-## The CI tree
+## Test binaries and dev-genesis CI credential
 
-Every test that needs a realm credential runs on **`ci/tree/guardian.credentials`**:
-an offline guardian realm under a genesis of guardian's own, minted with anchor's
-`anchoradmin` and committed, because nothing real trusts it (`ci/tree/README.md`,
-`docs/ci.md`). A pinned `anchord` issues only beneath its own genesis, so the
-suites run binaries built here pinned to that tree: the pair
-(`ci/anchor-pair.sh`) and a conflux around it (`ci/conflux-build.sh`). Every
-`anchord` anchor or conflux publishes is pinned to the production or the dev
-genesis and refuses this tree, as these refuse every other. The run needs no
-credential from the user. The tree expires on 2036-11-01; re-minting it is the
-user's call (`ci/tree/README.md`).
+Automated suites that need a real `anchord` fetch `anchor`'s prebuilt
+`dev-latest` pair from `veil-net/anchor-releases` (`ci/anchor-pair.sh`, using
+`ANCHOR_ACCESS_APP_*` in CI or `gh auth token` locally — zero access to
+`veil-net/anchor` source code), build `conflux` around it (`ci/conflux-build.sh`),
+and sign beneath an offline delegated dev-genesis test guardian credential
+(`GUARDIAN_DEV_TEST_CREDENTIAL` in CI, `GUARDIAN_TEST_CREDENTIAL` locally;
+`pathLen=2`, holding no genesis key). `ci/tree/` remains committed for schema
+and format fixtures (`setup-wizard.sh`, `setup-k8s.sh`, `node.manifest.b64`).
 
 ## Hazards
 
@@ -54,23 +52,25 @@ These cost something that can't be undone. Check each one before acting.
 - **`make release` mints a new genesis** when its pin file is missing, and
   `../anchor/genesis/` is no scratch tree: it has held a genesis key beside a
   pin equal to production's, so treat it as the production genesis key. Never
-  read it or build against it. The pair is built only by `ci/anchor-pair.sh`,
-  which mounts `ci/tree/` read-only with its pin, so nothing mints
-  (`reference.md`, Binaries).
-- **Always pinned binaries.** Every suite runs the pair pinned to the CI tree
+  read it or build against it. Guardian never runs `anchor`'s `make release`;
+  `ci/anchor-pair.sh` fetches verified prebuilt `dev-latest` binaries from
+  `veil-net/anchor-releases`.
+- **Always pinned binaries.** Every suite runs the `dev-latest` pair fetched from
+  `veil-net/anchor-releases` (with `GUARDIAN_DEV_TEST_CREDENTIAL` / `GUARDIAN_TEST_CREDENTIAL`)
   and the conflux built around it; a deployment's image runs conflux's own
   release of its channel. Never build or run an unpinned anchor for guardian,
-  never mint a genesis but the CI tree's (and that only when the user asks), and
-  never put the CI tree's credential or binaries in a deployment. Test images
+  and never put a dev/test credential or binaries in a deployment. Test images
   never take the deployment's tags: the e2e suite builds `guardian-e2e/*`, and
   compose's own `guardian/*:<version>` tags are the deployment's, so anything
   built from a second checkout must not reuse them.
-- **Starting a database over loses its fleet.** A schema change regenerates the
-  one migration (`rules.md` Rule 4), and a deployment's guardian database is
-  then started over. Never do that to this host's own stack unless the user
-  says so; the suites run on throwaway databases of their own.
+- **Starting a database over loses its fleet.** Schema changes are applied as
+  forward-only additive Drizzle migrations (`rules.md` Rule 4); never edit an
+  already-shipped migration in place or reset a live deployment's database
+  unless the owner explicitly asks. The suites run on throwaway databases of
+  their own.
 - **Tests never reach a real `renewalUrl`**, and never ingest this host's
-  `secrets/guardian_credential`: only the CI tree's.
+  `secrets/guardian_credential`: only the delegated dev-genesis test credential
+  (`GUARDIAN_TEST_CREDENTIAL`, or `ci/tree/` fallback for static sample specs).
 
 ## Workflow
 
@@ -101,7 +101,7 @@ run. A dirty or stale sibling is never synced or built against.
    - `realm/` (chain, `pathLen`, expiry, `CutDepth`, `severedAt`)
    - `conflux-node.credential.ts` (lifetimes)
    - `observability/`, `collector/`, `prometheus/` (metric names)
-   - `ci/anchor-pair.sh` (anchor's `make release`, `GENESIS_DIR`, the lockdown
+   - `ci/anchor-pair.sh` (`veil-net/anchor-releases` `manifest.json`, digests, the lockdown
      probe)
    - `collector/config.yaml` (`anchor.observed_flow`, `anchor.observed_probe`,
      `anchor.refused`, `anchor.circuit`)
@@ -130,14 +130,14 @@ run. A dirty or stale sibling is never synced or built against.
 
 Follow `reference.md` (Binaries):
 
-1. The pair: `ci/anchor-pair.sh` from anchor at the proto lock's commit, into
-   `bin/`, pinned to the CI tree.
+1. The pair: `ci/anchor-pair.sh bin` (`dev-latest` from `veil-net/anchor-releases`, into
+   `bin/`).
 2. conflux: `ci/conflux-build.sh` from conflux at the commit its `latest`
    release was built from, around that pair, into `$S/conflux`.
 3. Verify: what each script checks itself (the lockdown `anchorctl`, the pair
    conflux carries), no `anchoradmin*` anywhere, `git ls-files bin` empty, the
-   pinned `anchord` verifying the CI tree's chain, and the API image building
-   from each channel's real release (`latest`, `dev-latest`).
+   `dev-latest` `anchord` verifying `GUARDIAN_TEST_CREDENTIAL`'s chain, and the
+   API image building from each channel's real release (`latest`, `dev-latest`).
 
 Never commit a binary. Afterwards, the anchor and conflux trees show no
 tracked-file change.

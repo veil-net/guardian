@@ -5,8 +5,8 @@ import { CheckIcon, CopyIcon } from "lucide-react"
 import { cn } from "cn"
 
 import { Button } from "@/components/ui/button"
+import { toast } from "@/components/ui/toast"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
-import { useConsole } from "@/hooks/use-console"
 
 /**
  * Copies one value a person would otherwise retype — a command, a digest, a
@@ -27,7 +27,6 @@ export function CopyButton({
   size?: "icon-xs" | "icon-sm" | "icon-lg"
   className?: string
 }) {
-  const g = useConsole()
   const [copied, setCopied] = React.useState(false)
   React.useEffect(() => {
     if (!copied) return
@@ -51,7 +50,7 @@ export function CopyButton({
                 await navigator.clipboard.writeText(value)
                 setCopied(true)
               } catch {
-                g.flash("Clipboard access denied. Select the text and copy it manually.")
+                toast.add({ title: "Clipboard access denied. Select the text and copy it manually." })
               }
             }}
           />

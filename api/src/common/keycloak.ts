@@ -119,24 +119,34 @@ export abstract class KeycloakServiceClient {
     body?: unknown,
   ): Promise<T> {
     const base = this.base();
-    const send = async () =>
-      this.fetch(`${base}/admin/realms/${this.spec.realm}${path}`, {
-        method,
-        headers: {
-          authorization: `Bearer ${await this.serviceToken()}`,
-          ...(body === undefined ? {} : { 'content-type': 'application/json' }),
+    const send = async () => {
+      const usedToken = await this.serviceToken();
+      const response = await this.fetch(
+        `${base}/admin/realms/${this.spec.realm}${path}`,
+        {
+          method,
+          headers: {
+            authorization: `Bearer ${usedToken}`,
+            ...(body === undefined
+              ? {}
+              : { 'content-type': 'application/json' }),
+          },
+          body: body === undefined ? undefined : JSON.stringify(body),
         },
-        body: body === undefined ? undefined : JSON.stringify(body),
-      });
+      );
+      return { response, usedToken };
+    };
 
-    let response = await send();
+    const first = await send();
+    let response = first.response;
     // A token Keycloak has stopped honouring before its expiry -- a realm's
     // not-before pushed, the client's secret reset -- is dropped and asked
-    // for again, once, rather than kept for the rest of its lifetime.
+    // for again, once, rather than kept for the rest of its lifetime. Only
+    // drop it if no concurrent call has already refreshed it.
     if (response.status === 401) {
       await response.body?.cancel();
-      this.token = undefined;
-      response = await send();
+      if (this.token?.value === first.usedToken) this.token = undefined;
+      ({ response } = await send());
     }
 
     if (!response.ok) throw await this.refusal(response);

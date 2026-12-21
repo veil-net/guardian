@@ -9,7 +9,8 @@ import { Badge } from "@/components/ui/badge"
 import { Card } from "@/components/ui/card"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 import { Algorithm, ClassMark } from "@/components/console/class-mark"
-import { endpointName, isPqcKey, OUTCOME_LABEL, OUTCOME_TONE } from "@/components/console/certificates/vocabulary"
+import { endpointName, isPqcKey } from "@/components/console/certificates/vocabulary"
+import { endpointParts } from "@/components/console/discover/endpoints"
 import { InfoTip } from "@/components/console/info-tip"
 import { algorithmsOf } from "@/components/console/inventory/algorithms"
 import { safePct, TrendChart } from "@/components/console/inventory/charts"
@@ -578,17 +579,6 @@ export function CertificatesCard({ certs, pending, error }: { certs: ApiCertific
       )}
     </Card>
   )
-}
-
-/** The probes' outcomes in severity order, with what has not been probed yet. */
-export function endpointParts(endpoints: ApiEndpoint[]) {
-  const count = (o: ApiEndpoint["outcome"]) => endpoints.filter((e) => e.outcome === o).length
-  return [
-    { key: "holds", word: OUTCOME_LABEL.holds, n: count("holds"), tone: OUTCOME_TONE.holds },
-    { key: "fails", word: OUTCOME_LABEL.fails, n: count("fails"), tone: OUTCOME_TONE.fails },
-    { key: "unreachable", word: OUTCOME_LABEL.unreachable, n: count("unreachable"), tone: OUTCOME_TONE.unreachable },
-    ...(count(null) ? [{ key: "new", word: "Pending", n: count(null), tone: "muted" as const }] : []),
-  ]
 }
 
 const FAILING = 3

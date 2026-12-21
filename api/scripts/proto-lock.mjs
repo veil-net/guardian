@@ -22,7 +22,7 @@
  * so a new import upstream is picked up by the next sync.
  */
 import { createHash } from 'node:crypto';
-import { readdirSync, readFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -33,8 +33,16 @@ export const PROTO_DIR = join(API_DIR, 'proto');
 export const GEN_DIR = join(API_DIR, 'src/anchor/gen');
 export const LOCK_FILE = join(PROTO_DIR, 'anchor.lock.json');
 
-/** Where the anchor checkout is, when there is one: a sibling by default. */
-export const ANCHOR_REPO = process.env.ANCHOR_REPO ?? resolve(API_DIR, '../../anchor');
+/**
+ * Where the anchor proto checkout is, when there is one: `ANCHOR_REPO` if set,
+ * otherwise a sibling `anchor-releases` checkout (published by anchor's release
+ * workflow), falling back to a sibling `anchor` checkout.
+ */
+export const ANCHOR_REPO =
+  process.env.ANCHOR_REPO ??
+  (existsSync(resolve(API_DIR, '../../anchor-releases/proto'))
+    ? resolve(API_DIR, '../../anchor-releases')
+    : resolve(API_DIR, '../../anchor'));
 
 /** The services guardian calls, by file. Everything else follows from imports. */
 export const ROOTS = [

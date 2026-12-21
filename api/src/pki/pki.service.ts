@@ -37,7 +37,12 @@ import {
 import type { GuardianConfig } from '../config/guardian.config';
 import { sealedAt } from '../crypto/seal';
 import { SealService } from '../crypto/seal.service';
-import { DRIZZLE, type Database } from '../database/database.module';
+import {
+  DRIZZLE,
+  pgErrorCode,
+  UNIQUE_VIOLATION,
+  type Database,
+} from '../database/database.module';
 import {
   certAuthorities,
   certEndpoints,
@@ -201,12 +206,19 @@ export class PkiService
 
   /** Every authority, or only those `by` made (a manager's). */
   async authorities(by: string | null = null): Promise<AuthorityView[]> {
-    const [rows, counts] = await Promise.all([
-      this.db
+    if (by) {
+      const rows = await this.db
         .select()
         .from(certAuthorities)
-        .where(by ? eq(certAuthorities.createdBySubject, by) : undefined)
-        .orderBy(certAuthorities.createdAt),
+        .where(eq(certAuthorities.createdBySubject, by))
+        .orderBy(certAuthorities.createdAt);
+      if (rows.length === 0) return [];
+      const counts = await this.certificateCounts(rows.map((r) => r.id));
+      const byId = new Map(counts.map((c) => [c.authorityId, c]));
+      return rows.map((row) => this.authorityView(row, byId.get(row.id)));
+    }
+    const [rows, counts] = await Promise.all([
+      this.db.select().from(certAuthorities).orderBy(certAuthorities.createdAt),
       this.certificateCounts(),
     ]);
     const byId = new Map(counts.map((c) => [c.authorityId, c]));
@@ -228,8 +240,13 @@ export class PkiService
     return this.authorityView(row, count);
   }
 
-  /** What each authority issued, by how it stands now; or one authority's. */
-  private certificateCounts(authorityId?: string) {
+  /** What each authority issued, by how it stands now; or a subset of authorities. */
+  private certificateCounts(authorityId?: string | string[]) {
+    const filter = Array.isArray(authorityId)
+      ? inArray(certificates.authorityId, authorityId)
+      : authorityId
+        ? eq(certificates.authorityId, authorityId)
+        : undefined;
     return this.db
       .select({
         authorityId: certificates.authorityId,
@@ -238,9 +255,7 @@ export class PkiService
         expired: sql<number>`count(*) FILTER (WHERE ${certificates.revokedAt} IS NULL AND ${certificates.notAfter} < now())::int`,
       })
       .from(certificates)
-      .where(
-        authorityId ? eq(certificates.authorityId, authorityId) : undefined,
-      )
+      .where(filter)
       .groupBy(certificates.authorityId);
   }
 
@@ -302,42 +317,52 @@ export class PkiService
         }),
     );
 
-    const row = await this.db.transaction(async (tx) => {
-      const [inserted] = await tx
-        .insert(certAuthorities)
-        .values({
-          name: dto.name,
-          slug,
-          organization: dto.organization ?? null,
-          purpose: dto.purpose || null,
-          intermediate: dto.intermediate,
-          leafDays: dto.leafDays,
-          crlDays: dto.crlDays,
-          passphrase: this.sealer.seal(
-            Buffer.from(passphrase, 'utf8'),
-            sealedAt(certAuthorities.passphrase, slug),
-          ),
-          ...made.files,
-          tiers: made.tiers,
-          crlNumber: made.crl.number,
-          crlPublishedAt: made.crl.publishedAt,
-          crlNextUpdate: made.crl.nextUpdate,
-          createdBySubject: actor.subject,
-          createdByUsername: actor.username,
-        })
-        .returning();
-      await tx.insert(pkiEvents).values(
-        event('authority-created', actor, {
-          authorityId: inserted.id,
-          details: {
+    let row: CertAuthorityRow;
+    try {
+      row = await this.db.transaction(async (tx) => {
+        const [inserted] = await tx
+          .insert(certAuthorities)
+          .values({
             name: dto.name,
+            slug,
+            organization: dto.organization ?? null,
+            purpose: dto.purpose || null,
             intermediate: dto.intermediate,
-            tiers: made.tiers.map((t) => t.algorithm),
-          },
-        }),
-      );
-      return inserted;
-    });
+            leafDays: dto.leafDays,
+            crlDays: dto.crlDays,
+            passphrase: this.sealer.seal(
+              Buffer.from(passphrase, 'utf8'),
+              sealedAt(certAuthorities.passphrase, slug),
+            ),
+            ...made.files,
+            tiers: made.tiers,
+            crlNumber: made.crl.number,
+            crlPublishedAt: made.crl.publishedAt,
+            crlNextUpdate: made.crl.nextUpdate,
+            createdBySubject: actor.subject,
+            createdByUsername: actor.username,
+          })
+          .returning();
+        await tx.insert(pkiEvents).values(
+          event('authority-created', actor, {
+            authorityId: inserted.id,
+            details: {
+              name: dto.name,
+              intermediate: dto.intermediate,
+              tiers: made.tiers.map((t) => t.algorithm),
+            },
+          }),
+        );
+        return inserted;
+      });
+    } catch (error) {
+      if (pgErrorCode(error) === UNIQUE_VIOLATION) {
+        throw new ConflictException(
+          `A certificate authority named ${dto.name} already exists.`,
+        );
+      }
+      throw error;
+    }
     return this.authorityView(row, undefined);
   }
 
@@ -486,7 +511,14 @@ export class PkiService
       this.db
         .select()
         .from(certEndpoints)
-        .where(isNotNull(certEndpoints.servedSerial)),
+        .where(
+          by
+            ? and(
+                isNotNull(certEndpoints.servedSerial),
+                eq(certEndpoints.addedBySubject, by),
+              )
+            : isNotNull(certEndpoints.servedSerial),
+        ),
     ]);
     const issuers = new Map(authorities.map((a) => [a.id, issuerName(a)]));
     const makers = new Map(authorities.map((a) => [a.id, a.by]));
@@ -495,10 +527,8 @@ export class PkiService
         .filter((r) => r.replaces)
         .map((r) => [r.replaces as string, r.serial]),
     );
-    // A manager sees only the endpoints they watch serving it.
-    const servedOn = groupServed(
-      by ? served.filter((e) => e.addedBySubject === by) : served,
-    );
+    // A manager sees only the endpoints they watch serving it (filtered in SQL).
+    const servedOn = groupServed(served);
     const now = Date.now();
     return rows.map((row) =>
       certificateView(row, {
@@ -587,24 +617,33 @@ export class PkiService
     view: CertificateView;
   }> {
     const row = await this.findCertificate(serial);
-    const [authority, served, [next]] = await Promise.all([
+    const [authority, endpoints, [successor]] = await Promise.all([
       this.findAuthority(row.authorityId),
       this.db
         .select()
         .from(certEndpoints)
-        .where(eq(certEndpoints.servedSerial, row.serial)),
+        .where(
+          by
+            ? and(
+                eq(certEndpoints.servedSerial, row.serial),
+                eq(certEndpoints.addedBySubject, by),
+              )
+            : eq(certEndpoints.servedSerial, row.serial),
+        ),
       this.db
-        .select({
-          serial: certificates.serial,
-          by: certificates.issuedBySubject,
-        })
+        .select({ serial: certificates.serial })
         .from(certificates)
-        .where(eq(certificates.replaces, row.serial)),
+        .where(
+          by
+            ? and(
+                eq(certificates.replaces, row.serial),
+                eq(certificates.issuedBySubject, by),
+              )
+            : eq(certificates.replaces, row.serial),
+        )
+        .orderBy(desc(certificates.issuedAt))
+        .limit(1),
     ]);
-    const endpoints = by
-      ? served.filter((e) => e.addedBySubject === by)
-      : served;
-    const successor = !by || next?.by === by ? next : undefined;
     const view = certificateView(row, {
       issuer: issuerName(authority),
       replacedBy: successor?.serial ?? null,

@@ -181,9 +181,12 @@ forks, and no paid tier anywhere.
     one over (`setup.sh --conflux`), which is never replaced.
   - Nodes get conflux from the console (`GET /conflux/:name`), every platform
     of the release the API runs.
-  - Nothing binary is committed. `anchoradmin` never enters guardian. The suites
-    run a pair and a conflux built pinned to the CI tree (`ci/tree/`), which no
-    deployment uses.
+  - Nothing binary is committed. `anchoradmin` never enters guardian. Automated
+    suites fetch `anchor`'s prebuilt `dev-latest` pair from `veil-net/anchor-releases`
+    via `ANCHOR_ACCESS_APP_*` (zero access to `veil-net/anchor` source code),
+    wrap it into `conflux`, and run under an offline delegated dev-genesis test
+    credential (`GUARDIAN_DEV_TEST_CREDENTIAL`), leaving `ci/tree/` for schema
+    and contract fixture tests.
 - **`secrets/` is the deployment.** `setup.sh` never overwrites anything in it
   without `--force`.
 - **Relationships:**

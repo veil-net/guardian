@@ -53,14 +53,28 @@ describe('InBandTelemetry.tick', () => {
         ),
       ),
     };
+    const tracked = new Set(['office', 'lab']);
+    let activeRealms = realms;
     const telemetry = new InBandTelemetry(
-      { observing: () => realms } as unknown as AdminNodeService,
+      {
+        observing: () => activeRealms,
+        isTracked: (id: string) => tracked.has(id),
+      } as unknown as AdminNodeService,
       nodes as unknown as ConfluxNodeService,
       {} as GuardianService,
       new ConfigService({ guardian: { inBandIntervalSeconds: 30 } }),
     );
 
-    return { telemetry, asked, nodes, release };
+    return {
+      telemetry,
+      asked,
+      nodes,
+      release,
+      tracked,
+      setObserving: (next: typeof realms) => {
+        activeRealms = next;
+      },
+    };
   };
 
   it('asks every node in every realm without one waiting on another', async () => {
@@ -86,5 +100,22 @@ describe('InBandTelemetry.tick', () => {
     expect(telemetry.reportOf('n1')?.failure).toBeNull();
     // Never asked: it is no longer active.
     expect(asked).not.toContain('office:gone');
+  });
+
+  it('keeps fresh reports across transient admin-node restarts and prunes retired realms', async () => {
+    const { telemetry, release, tracked, setObserving } = setup();
+    release();
+    await telemetry.tick();
+    expect(telemetry.reportOf('n4')?.reading?.connections).toBe(1);
+
+    // Transient restart of `lab`: absent from `observing()` while still tracked.
+    setObserving([]);
+    await telemetry.tick();
+    expect(telemetry.reportOf('n4')?.reading?.connections).toBe(1);
+
+    // Archived/retired `lab`: no longer tracked -> pruned immediately.
+    tracked.delete('lab');
+    await telemetry.tick();
+    expect(telemetry.reportOf('n4')).toBeNull();
   });
 });

@@ -63,6 +63,7 @@ function keyStore() {
           ),
       }),
     }),
+    transaction: async <T>(fn: (tx: unknown) => Promise<T>) => fn(db),
   };
   return { db: db as unknown as Database, rows };
 }

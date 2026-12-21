@@ -1,6 +1,7 @@
 import { Logger } from '@nestjs/common';
 import type { ConfigService } from '@nestjs/config';
 import { drizzle } from 'drizzle-orm/node-postgres';
+import { PgDialect } from 'drizzle-orm/pg-core';
 
 import type { AnchorBinary } from '../anchor/anchor.binary';
 import type { SealService } from '../crypto/seal.service';
@@ -68,16 +69,20 @@ describe('a revocation’s answer', () => {
     const db = {
       select: (fields?: object) => ({
         from: (table: unknown) => ({
-          where: () =>
-            Promise.resolve(
+          where: () => {
+            const rows =
               table === schema.certificates
                 ? fields
                   ? [{ serial: '0b' }]
                   : [reads.shift() ?? row]
                 : table === schema.certAuthorities
                   ? [{ id: 'ca-1', name: 'Lab', intermediate: true }]
-                  : [endpoint],
-            ),
+                  : [endpoint];
+            const result = Promise.resolve(rows);
+            return Object.assign(result, {
+              orderBy: () => ({ limit: () => result }),
+            });
+          },
         }),
       }),
     } as unknown as Database;
@@ -160,22 +165,36 @@ describe('a certificate, as its manager sees it (S13)', () => {
       addedBySubject: by,
     });
     const reads = [{ ...row, revokedAt: null, revocationReason: null }, row];
+    const dialect = new PgDialect();
+    const allEndpoints = [
+      endpoint('mine', 'sub-mgr'),
+      endpoint('theirs', 'sub-admin'),
+    ];
+    const allSuccessors = [{ serial: '0b', by: 'sub-admin' }];
     const db = {
       select: (fields?: object) => ({
         from: (table: unknown) => ({
-          where: () =>
-            Promise.resolve(
+          where: (cond: Parameters<typeof dialect.sqlToQuery>[0]) => {
+            const params = dialect.sqlToQuery(cond).params;
+            const rows =
               table === schema.certificates
                 ? fields
-                  ? [{ serial: '0b', by: 'sub-admin' }]
+                  ? allSuccessors.filter((s) =>
+                      params.length > 1 ? params.includes(s.by) : true,
+                    )
                   : [reads.shift() ?? row]
                 : table === schema.certAuthorities
                   ? [{ id: 'ca-1', name: 'Lab', intermediate: true }]
-                  : [
-                      endpoint('mine', 'sub-mgr'),
-                      endpoint('theirs', 'sub-admin'),
-                    ],
-            ),
+                  : allEndpoints.filter((e) =>
+                      params.length > 1
+                        ? params.includes(e.addedBySubject)
+                        : true,
+                    );
+            const result = Promise.resolve(rows);
+            return Object.assign(result, {
+              orderBy: () => ({ limit: () => result }),
+            });
+          },
         }),
       }),
     } as unknown as Database;

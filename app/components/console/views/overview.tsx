@@ -15,7 +15,7 @@ import { CRITICAL_WHY, cryptographicPairs, inventoryHref } from "@/components/co
 import { testsHref } from "@/components/console/audit/vocabulary"
 import { accountNeed, peopleHref, personHref, personName } from "@/components/console/manage/vocabulary"
 import { Page, PageHeader } from "@/components/console/primitives"
-import { CredentialCard, PlatformCard } from "@/components/console/protect/overview-panels"
+import { CredentialCard, PlatformCard } from "@/components/console/platform-cards"
 import { useNavPages, type ProductId } from "@/components/nav-pages"
 import { useAccounts } from "@/hooks/use-accounts"
 import { useAuditTests } from "@/hooks/use-audit"

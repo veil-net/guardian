@@ -817,7 +817,7 @@ describe('RealmControlController permissions', () => {
       'nodes:read',
       'telemetry:read',
     ]);
-    expect(allowRoles('blocks')).toEqual([GuardianRole.User]);
+    expect(allowRoles('blocks')).toBeUndefined();
     expect(perms('controlEvents')).toEqual([
       'node-control:read',
       'audit-logs:read',

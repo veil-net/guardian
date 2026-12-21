@@ -27,6 +27,7 @@ STATE="${WORK}/state.json"
 NETWORK="${RUN}-outside"
 SELF="${RUN}-runner"
 
+rm -f "${ARTIFACTS}/.redacted"
 say "Waiting for this host's lock"
 exec 9>"${LOCKDIR}/lock"
 flock -w 5400 9 || die "another system run has held the lock for 90 minutes"
@@ -50,9 +51,16 @@ finish() {
   done
   # And everything Playwright wrote beside them, which goes into the same upload:
   # the junit and HTML reports and test-results/, which carry what each test
-  # printed and how each failure read.
-  python3 "${ROOT}/ci/system/redact.py" "${TREE}/secrets" "$STATE" "${ARTIFACTS}"/logs/*.log \
-    "${ARTIFACTS}/junit.xml" "${ARTIFACTS}/report" "${ARTIFACTS}/test-results"
+  # printed and how each failure read. If redaction fails for any reason, remove
+  # the unredacted outputs rather than uploading raw secrets/logs.
+  if ! python3 "${ROOT}/ci/system/redact.py" "${TREE}/secrets" "$STATE" "${ARTIFACTS}"/logs/*.log \
+    "${ARTIFACTS}/junit.xml" "${ARTIFACTS}/report" "${ARTIFACTS}/test-results"; then
+    say "ERROR: redaction failed; removing unredacted artifacts"
+    rm -rf "${ARTIFACTS}/logs" "${ARTIFACTS}/junit.xml" "${ARTIFACTS}/report" "${ARTIFACTS}/test-results" "${ARTIFACTS}/.redacted"
+    status=1
+  else
+    : > "${ARTIFACTS}/.redacted"
+  fi
 
   # Out of the stack's network first: compose cannot remove a network a
   # container is still on.

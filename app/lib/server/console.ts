@@ -12,7 +12,7 @@ import { dataMode, liveConfig } from "./config"
 import { fixtureBackendFor } from "./fixture-backend"
 import { ONBOARDING_LATER, readSession, SESSION_COOKIE, updateSession, type SessionUser } from "./session"
 
-const FIXTURE_ROLE = "guardian_fixture_role"
+export const FIXTURE_ROLE = "guardian_fixture_role"
 /** The fixture console as an outside auditor sees it: its audits, and nothing else. */
 const FIXTURE_OUTSIDER = "external-auditor"
 /** The fixture console as a sub-realm-scoped manager sees it: allocated sub-realms alone. */
@@ -23,12 +23,12 @@ const FIXTURE_SCOPED_MANAGER = "scoped-manager"
  */
 const FIXTURE_OFF = "guardian_fixture_off"
 /** The fixture console's own backend, one per browser (`app/api/guardian/[...path]/route.ts`). */
-const FIXTURE_COOKIE = "guardian_fixture"
+export const FIXTURE_COOKIE = "guardian_fixture"
 /**
  * The fixture console as a new account's first sign-in: no AI agent yet, and
  * "Connect your AI" unanswered (`lib/server/fixture-backend.ts`). Never read live.
  */
-const FIXTURE_FRESH = "guardian_fixture_fresh"
+export const FIXTURE_FRESH = "guardian_fixture_fresh"
 /** A fixture session as a brokered stack's (`e2e/fixtures.ts`, `brokered`). Never read live. */
 const FIXTURE_BROKERED = "guardian_fixture_brokered"
 

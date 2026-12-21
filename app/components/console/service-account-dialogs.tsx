@@ -91,7 +91,9 @@ export function NewServiceAccountDialog() {
   const open = g.state.modal?.kind === "new-service-account"
   return (
     <Dialog open={open} onOpenChange={(o) => !o && g.closeModal()}>
-      <DialogContent className={stepsDialog}>{open && <NewServiceAccountForm />}</DialogContent>
+      <DialogContent className={stepsDialog}>
+        <NewServiceAccountForm />
+      </DialogContent>
     </Dialog>
   )
 }

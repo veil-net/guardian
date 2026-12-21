@@ -10,6 +10,9 @@ const nextConfig: NextConfig = {
   // One less thing telling a scanner what to look up; caddy already drops
   // `Server`.
   poweredByHeader: false,
+  experimental: {
+    optimizePackageImports: ["recharts", "lucide-react"],
+  },
   // On every answer, pages and BFF alike. Keycloak sets these for its own
   // pages only, and the console is the page an operator acts from: never
   // framed (SameSite=Lax does not stop a sibling subdomain framing it), never

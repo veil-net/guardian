@@ -3,7 +3,7 @@
 # Say whether a pull request goes where this repository's branch allows, from where it may.
 #
 #   BASE=main HEAD_REF=feature/x HEAD_REPO=veil-net/guardian HEAD_SHA=<its head commit> \
-#     REPO=veil-net/guardian ANCHOR_TOKEN=<a token that reads anchor> .github/scripts/branch-flow.sh
+#     REPO=veil-net/guardian ANCHOR_TOKEN=<a token that reads anchor-releases> .github/scripts/branch-flow.sh
 #
 # Run by branch-flow.yml on pull_request, in a checkout of the pull request's merge commit with
 # every branch. Its head commit, HEAD_SHA, is read as data, for its anchor lock, and nothing of
@@ -15,8 +15,9 @@
 #   - main is the one long-lived branch: a feature or maintenance branch is cut from it, and its
 #     pull request is opened against it. Any other base is refused.
 #   - main is what is deployed, so it holds only an anchor that anchor has released: a pull request
-#     whose head's api/proto/anchor.lock.json names a commit anchor's `latest` release does not
-#     hold fails. That check asks GitHub, with ANCHOR_TOKEN (read access to anchor's contents).
+#     whose head's api/proto/anchor.lock.json names a commit anchor has not published to
+#     veil-net/anchor-releases fails. That check asks GitHub, with ANCHOR_TOKEN (read access to
+#     veil-net/anchor-releases alone).
 #   - A pull request whose base was just moved (BASE_FROM, the base it had) fails until it is
 #     pushed again: ci.yml does not run on an edit, so it has not run since the move, and a
 #     required check would otherwise pass on whatever ran before.
@@ -29,35 +30,72 @@ set -euo pipefail
 
 die() { echo "::error::branch-flow: $*" >&2; exit 1; }
 
-# Where the locked anchor commit stands against anchor's `latest` release: GitHub's compare of the
-# two, whose status is "ahead" or "identical" when the release holds the commit, and "behind" or
-# "diverged" when it does not.
+# Whether the locked anchor commit has been published on veil-net/anchor-releases:
+# "identical" when it is anchor's `latest` release, "ahead" when it matches an earlier
+# release recorded in veil-net/anchor-releases's history, and "behind" otherwise.
 anchor_status() {
-  local lock=$1 answer type latest
-  [ -n "${ANCHOR_TOKEN:-}" ] || die "no anchor read token (ANCHOR_TOKEN), to ask whether anchor has released $lock"
+  local lock=$1
+  [ -n "${ANCHOR_TOKEN:-}" ] || die "no anchor-releases read token (ANCHOR_TOKEN), to ask whether anchor has released $lock"
   # The token goes to curl on stdin, as a header line (-H @-), never on its command line,
   # where every process on the machine can read it. GitHub's 5xx is asked again.
-  get() {
+  gh_api() {
+    local accept=$1 url=$2
     printf 'Authorization: Bearer %s\n' "$ANCHOR_TOKEN" |
       curl -fsS --retry 5 --retry-delay 2 --retry-all-errors -H @- \
-        -H 'Accept: application/vnd.github+json' \
+        -H "Accept: ${accept}" \
         -H 'X-GitHub-Api-Version: 2022-11-28' \
-        "$1"
+        "$url"
   }
-  # The release's tag, resolved to its commit first, through an annotated tag where it is one:
-  # a bare `latest` in a compare would take a branch of that name as readily as the tag.
-  obj() { node -e 'const o = JSON.parse(require("fs").readFileSync(0, "utf8")).object ?? {}; process.stdout.write(`${o.type ?? ""} ${o.sha ?? ""}\n`)'; }
-  read -r type latest < <(get "https://api.github.com/repos/veil-net/anchor/git/ref/tags/latest" | obj) &&
-    [ -n "${latest:-}" ] ||
-    die "could not ask GitHub where anchor's latest release is"
-  if [ "$type" = tag ]; then
-    read -r type latest < <(get "https://api.github.com/repos/veil-net/anchor/git/tags/$latest" | obj) &&
-      [ "$type" = commit ] ||
-      die "anchor's latest tag does not name a commit"
+  anchor_of() {
+    node -e '
+      const r = JSON.parse(require("fs").readFileSync(0, "utf8"));
+      if (r.channel !== "release" || typeof r.anchor !== "string") process.exit(1);
+      process.stdout.write(r.anchor);
+    '
+  }
+
+  local latest_sha latest_anchor
+  latest_sha=$(gh_api 'application/vnd.github+json' \
+    "https://api.github.com/repos/veil-net/anchor-releases/releases/tags/latest" |
+    node -e 'const r = JSON.parse(require("fs").readFileSync(0, "utf8")); process.stdout.write(typeof r.target_commitish === "string" ? r.target_commitish : "")') ||
+    die "could not read the latest release from veil-net/anchor-releases"
+  [[ "$latest_sha" =~ ^[0-9a-f]{40}$ ]] ||
+    die "veil-net/anchor-releases latest release target_commitish \"$latest_sha\" is not a 40-hex SHA"
+
+  latest_anchor=$(gh_api 'application/vnd.github.raw+json' \
+    "https://api.github.com/repos/veil-net/anchor-releases/contents/release.json?ref=$latest_sha" | anchor_of) ||
+    die "could not read release.json at $latest_sha from veil-net/anchor-releases"
+  [[ "$latest_anchor" =~ ^[0-9a-f]{40}$ ]] ||
+    die "veil-net/anchor-releases release.json at $latest_sha did not name a 40-hex anchor commit"
+
+  if [ "$lock" = "$latest_anchor" ]; then
+    printf 'identical'
+    return
   fi
-  answer=$(get "https://api.github.com/repos/veil-net/anchor/compare/$lock...$latest") ||
-    die "could not ask GitHub where anchor $lock stands against anchor's latest release"
-  node -e 'process.stdout.write(JSON.parse(require("fs").readFileSync(0, "utf8")).status ?? "")' <<<"$answer"
+
+  local page commits sha released_anchor count
+  for page in 1 2 3 4 5; do
+    commits=$(gh_api 'application/vnd.github+json' \
+      "https://api.github.com/repos/veil-net/anchor-releases/commits?sha=$latest_sha&path=release.json&per_page=100&page=$page" |
+      node -e 'for (const c of JSON.parse(require("fs").readFileSync(0, "utf8"))) if (c.sha) console.log(c.sha)') ||
+      die "could not read release.json history at $latest_sha (page $page) from veil-net/anchor-releases"
+    count=0
+    while IFS= read -r sha; do
+      [ -n "$sha" ] || continue
+      count=$((count + 1))
+      [ "$sha" = "$latest_sha" ] && continue
+      released_anchor=$(gh_api 'application/vnd.github.raw+json' \
+        "https://api.github.com/repos/veil-net/anchor-releases/contents/release.json?ref=$sha" | anchor_of) ||
+        die "could not read release.json at historical commit $sha from veil-net/anchor-releases"
+      if [ "$lock" = "$released_anchor" ]; then
+        printf 'ahead'
+        return
+      fi
+    done <<<"$commits"
+    [ "$count" -lt 100 ] && break
+  done
+
+  printf 'behind'
 }
 
 [ "$HEAD_REPO" = "$REPO" ] ||
@@ -83,7 +121,7 @@ case "$status" in
   behind | diverged)
     die "api/proto/anchor.lock.json names anchor $lock, which anchor's latest release does not hold: anchor has not released it. Ask anchor's owner for a release of anchor's main first, then this." ;;
   *)
-    die "GitHub's compare of anchor $lock with anchor's latest release answered status \"$status\"" ;;
+    die "veil-net/anchor-releases lookup for anchor $lock answered unexpected status \"$status\"" ;;
 esac
 
 [ -z "${BASE_FROM:-}" ] ||

@@ -8,9 +8,9 @@
 #
 #   --conflux FILE    the conflux the stack and its machines run: a linux/amd64 build
 #                     whose anchord is pinned to the credential's genesis. CI builds it
-#                     around the pair pinned to the CI tree (ci/conflux-build.sh)
+#                     around the dev-latest pair from veil-net/anchor-releases (ci/conflux-build.sh)
 #   --credential FILE the realm credential, one that can delegate (default
-#                     ci/tree/guardian.credentials, the CI tree's: docs/ci.md)
+#                     $GUARDIAN_TEST_CREDENTIAL if set, else ci/tree/guardian.credentials)
 #   --artifacts DIR   where the report and the logs go, both redacted (default ./system-report)
 #   --keep            leave the stack and machines up afterwards, to look at
 #   --evidence        save screenshots of the key pages (sensitive fields masked) to ARTIFACTS/evidence
@@ -30,7 +30,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 HERE="${ROOT}/ci/system"
 
-CREDENTIAL_FILE="${ROOT}/ci/tree/guardian.credentials"
+CREDENTIAL_FILE="${GUARDIAN_TEST_CREDENTIAL:-${ROOT}/ci/tree/guardian.credentials}"
 CONFLUX=""
 ARTIFACTS="${ROOT}/system-report"
 KEEP=0
@@ -95,6 +95,15 @@ install -m 0755 "$CONFLUX" "${WORK}/conflux"
 
 # shellcheck disable=SC2329 # run by the EXIT trap
 cleanup() {
+  # Fail-closed artifact guard: if the runner container was killed (OOM,
+  # SIGKILL, daemon crash) before redact.py completed and wrote `.redacted`,
+  # strip all raw logs and Playwright outputs so nothing unredacted is left
+  # behind for CI upload.
+  if [ -f "${ARTIFACTS}/.redacted" ]; then
+    rm -f "${ARTIFACTS}/.redacted"
+  else
+    rm -rf "${ARTIFACTS}/logs" "${ARTIFACTS}/junit.xml" "${ARTIFACTS}/report" "${ARTIFACTS}/test-results"
+  fi
   [ "$KEEP" -eq 1 ] && { echo "run.sh: kept ${WORK} and the run's containers (${RUN}); ci/system/run.sh --sweep removes them"; return; }
   # Anything a container wrote into the work directory as another user.
   rm -rf "$WORK" 2>/dev/null || docker run --rm -v "${WORK}:/w" --entrypoint sh "$RUNNER" -c 'rm -rf /w/* /w/.[!.]*' >/dev/null 2>&1

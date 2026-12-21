@@ -15,7 +15,7 @@
  * `proto/` never reaches the image.
  */
 import { execFileSync } from 'node:child_process';
-import { mkdirSync } from 'node:fs';
+import { mkdirSync, rmSync } from 'node:fs';
 import { argv } from 'node:process';
 import { pathToFileURL } from 'node:url';
 
@@ -53,6 +53,7 @@ const TS_PROTO_OPTS = [
  * compare, rather than regenerating in place and asking git what changed.
  */
 export function generate(out = GEN_DIR) {
+  rmSync(out, { recursive: true, force: true });
   mkdirSync(out, { recursive: true });
 
   const files = protoFiles(PROTO_DIR);

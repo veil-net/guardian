@@ -201,9 +201,7 @@ export class NodeTelemetryController {
     // does not exist is a 404 rather than an empty hour.
     const [, nodes] = await Promise.all([
       this.realms.findOne(realmId),
-      ownedBy
-        ? this.nodes.findAll(realmId, 'active', ownedBy)
-        : this.nodes.roster(realmId, 'active'),
+      this.nodes.roster(realmId, 'active', ownedBy ?? undefined),
     ]);
 
     return fromStore(this.metrics.configured(), () =>
@@ -234,9 +232,7 @@ export class NodeTelemetryController {
     // has them.
     const [, nodes] = await Promise.all([
       this.realms.findOne(realmId),
-      ownedBy
-        ? this.nodes.findAll(realmId, 'active', ownedBy)
-        : this.nodes.roster(realmId, 'active'),
+      this.nodes.roster(realmId, 'active', ownedBy ?? undefined),
     ]);
     const answered = await fromStore(this.metrics.configured(), () =>
       this.metrics.realmSeries(

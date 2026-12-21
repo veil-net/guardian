@@ -11,7 +11,7 @@ licences (Apache 2.0, MIT, PostgreSQL) with no paid tiers, paired with VeilNet's
 ```
 [ host: FIPS mode, encrypted volumes, PKI, time sync, log sink ]
 │                                          (deployer's responsibility)
-├── keycloak     26.8.3, upstream + BC-FIPS jars, --fips-mode=strict
+├── keycloak     26.8.4, upstream + BC-FIPS jars, --fips-mode=strict
 │                OIDC issuer, x509 CAC/PIV, brokered or standalone Keycloak realm;
 │                sign-in pages render the profile's AC-8 consent banner
 ├── postgres     18.7 stock + pgaudit + pgcrypto, TLS enforced

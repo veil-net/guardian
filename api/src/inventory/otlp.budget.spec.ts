@@ -712,7 +712,7 @@ describe('the collector’s batches to the API', () => {
     for (const record of [tls, ssh]) {
       const bytes = exporterBytes(fullBatch(record));
       // Half at most: pdata's own marshaller writes these batches to the byte
-      // as `exporterBytes` counts them (checked against contrib v0.166.0), so
+      // as `exporterBytes` counts them (checked against contrib v0.167.0), so
       // the other half is room for anchor to come to write more: a longer
       // name for a group or a scheme, a string or a list more.
       expect(bytes).toBeLessThan(OTLP_BODY_LIMIT / 2);

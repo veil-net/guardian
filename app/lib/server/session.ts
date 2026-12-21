@@ -94,7 +94,9 @@ const key = (id: string) => createHash("sha256").update(id).digest("base64url")
 
 export function createSession(session: Session): string {
   const now = Date.now()
-  for (const [k, s] of store.sessions) if (s.tokens.refreshExpiresAt <= now) store.sessions.delete(k)
+  for (const [k, s] of store.sessions) {
+    if (s.tokens.refreshExpiresAt <= now && !store.refreshing.has(k)) store.sessions.delete(k)
+  }
   const id = randomToken()
   store.sessions.set(key(id), session)
   return id
@@ -102,13 +104,23 @@ export function createSession(session: Session): string {
 
 export function readSession(id: string | undefined): Session | undefined {
   if (!id) return undefined
-  const s = store.sessions.get(key(id))
+  const k = key(id)
+  const s = store.sessions.get(k)
   if (!s) return undefined
   if (s.tokens.refreshExpiresAt <= Date.now()) {
-    store.sessions.delete(key(id))
+    // Keep a session whose token refresh is already in flight so concurrent
+    // reads join `refreshOnce` instead of deleting the entry before the newly
+    // minted refresh token lands.
+    if (store.refreshing.has(k)) return s
+    store.sessions.delete(k)
     return undefined
   }
   return s
+}
+
+/** Whether `id` is still in the session map (not signed out), ignoring the old token's expiry. */
+export function hasSession(id: string | undefined): boolean {
+  return Boolean(id && store.sessions.has(key(id)))
 }
 
 export function updateSession(id: string, session: Session) {

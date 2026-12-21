@@ -42,6 +42,17 @@ find "${CACHE}/node_modules" -mindepth 1 -maxdepth 1 -type d -mtime +14 -exec rm
 # Made here, as this user: docker would create a missing mount point as root.
 mkdir -p "${REPO}/${PKG}/node_modules"
 
+extra_args=()
+if [ -n "${GUARDIAN_TEST_CREDENTIAL:-}" ]; then
+  [ -f "$GUARDIAN_TEST_CREDENTIAL" ] && [ -r "$GUARDIAN_TEST_CREDENTIAL" ] \
+    || { echo "ci/run.sh: cannot read GUARDIAN_TEST_CREDENTIAL=${GUARDIAN_TEST_CREDENTIAL}" >&2; exit 2; }
+  cred_abs="$(cd "$(dirname -- "$GUARDIAN_TEST_CREDENTIAL")" && pwd)/$(basename -- "$GUARDIAN_TEST_CREDENTIAL")"
+  extra_args+=(
+    --volume "${cred_abs}:/run/guardian-test-credential:ro"
+    --env GUARDIAN_TEST_CREDENTIAL=/run/guardian-test-credential
+  )
+fi
+
 exec docker run --rm --init --ipc=host \
   --user "$(id -u):$(id -g)" \
   --env HOME=/tmp/home \
@@ -56,6 +67,7 @@ exec docker run --rm --init --ipc=host \
   --env "COREPACK=${COREPACK}" \
   --volume "${CACHE}/pnpm-store:/pnpm-store" \
   --volume "${CACHE}/corepack:/corepack" \
+  "${extra_args[@]}" \
   --workdir "/repo/${PKG}" \
   "$IMAGE" \
   bash -c '
@@ -80,6 +92,7 @@ exec docker run --rm --init --ipc=host \
       export PATH="${CP_PREFIX}/bin:$PATH"
     fi
     corepack enable --install-directory "$HOME/bin" pnpm
+    flock "/locks/corepack-pnpm" pnpm --version >/dev/null
     flock "/locks/${TREE}" pnpm install --frozen-lockfile --store-dir /pnpm-store
     exec "$@"
   ' _ "$@"

@@ -86,7 +86,11 @@ export async function waitForReady(
     if (state === connectivityState.READY) return;
 
     await new Promise<void>((resolve) =>
-      current.watchConnectivityState(state, Date.now() + 500, () => resolve()),
+      current.watchConnectivityState(
+        state,
+        Math.min(Date.now() + 500, deadline),
+        () => resolve(),
+      ),
     ).catch(() => undefined);
   }
 

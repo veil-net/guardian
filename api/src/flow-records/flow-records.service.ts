@@ -144,11 +144,13 @@ export class FlowRecordsService
     }
 
     // Each store skips what it already holds, so a batch sent again after a
-    // failure part way lands once in each.
-    const refused =
-      (await this.write(rows)) +
-      (await this.writeProbes(probeRows)) +
-      (await this.writeRefusals(refusalRows));
+    // failure part way lands once in each. Independent tables run side by side.
+    const [r1, r2, r3] = await Promise.all([
+      this.write(rows),
+      this.writeProbes(probeRows),
+      this.writeRefusals(refusalRows),
+    ]);
+    const refused = r1 + r2 + r3;
     return {
       stored: kept - refused,
       dropped: given - kept + skipped + refused,

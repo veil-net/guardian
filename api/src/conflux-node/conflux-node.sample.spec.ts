@@ -127,6 +127,7 @@ const rows = (of: {
 /** The document `ConfluxNodeService.manifestFor` writes from those rows. */
 const write = (
   of: Parameters<typeof rows>[0] & {
+    genesis?: string;
     identity: Buffer;
     renewalSecret: string;
     collectorSecret: string;
@@ -138,7 +139,7 @@ const write = (
     buildManifest({
       node,
       realm,
-      genesis: given.credential.genesis,
+      genesis: of.genesis ?? given.credential.genesis,
       identitySeed: of.identity,
       renewalSecret: of.renewalSecret,
       taints: [REALM_NAME],
@@ -228,14 +229,15 @@ describe('the sample node manifest', () => {
     }
     sample = readFileSync(SAMPLE, 'utf8');
 
-    const inspect = (manifest: string) =>
+    const inspect = (manifest: string, root: ReturnType<typeof inline>) =>
       client.inspectCredential(
         Buffer.from(open(manifest).chain, 'base64'),
-        genesis,
+        root,
       );
+    const sampleGenesis = inline(Buffer.from(open(sample).genesis, 'hex'));
     const [ofSample, ofMinted] = await Promise.all([
-      inspect(sample),
-      inspect(minted),
+      inspect(sample, sampleGenesis),
+      inspect(minted, genesis),
     ]);
     read = { sample: ofSample, minted: ofMinted };
   });
@@ -258,6 +260,7 @@ describe('the sample node manifest', () => {
     expect(id).toBe(NODE_ID);
     expect(
       write({
+        genesis: doc.genesis,
         realmId: doc.realm,
         chain: doc.chain,
         notAfter: new Date(doc.notAfter),
@@ -276,7 +279,8 @@ describe('the sample node manifest', () => {
     expect(doc.formatVersion).toBe(1);
     expect(doc.kind).toBe('anchor');
     expect(doc.identity).toMatch(/^[0-9a-f]{128}$/);
-    expect(doc.genesis).toBe(given.credential.genesis);
+    expect(doc.genesis).toMatch(/^[0-9a-f]{5184}$/);
+    expect(open(minted).genesis).toBe(given.credential.genesis);
     // §2, §3: where it renews, and with what. The bearer names the node the
     // URL names; the host is nobody's.
     expect(doc.renewalUrl).toBe(`${API_URL}/nodes/${NODE_ID}/credential`);
@@ -326,12 +330,18 @@ describe('the sample node manifest', () => {
   });
 
   it('carries the powers guardian delegates a sub-realm and admits a node with, link for link', () => {
+    const sameGenesis = open(sample).genesis === open(minted).genesis;
     const links = (chain: InspectCredentialResponse) =>
       chain.links.map((link) => ({
         kind: link.kind,
         pathLen: link.pathLen,
         caps: link.caps,
-        taints: link.taintDigest.toString('hex'),
+        // Taint tags are derived under the genesis pin, so digests match byte
+        // for byte when both chains share a genesis and are checked for
+        // presence/width when the committed sample comes from ci/tree/.
+        taints: sameGenesis
+          ? link.taintDigest.toString('hex')
+          : link.taintDigest.length,
       }));
 
     // `SUB_REALM_CAPS` and what `issueNodeCredential` asks for: a change to

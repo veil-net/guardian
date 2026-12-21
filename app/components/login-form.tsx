@@ -1,7 +1,7 @@
 "use client"
 
 import * as React from "react"
-import { useRouter, useSearchParams } from "next/navigation"
+import { useRouter } from "next/navigation"
 import { CircleAlertIcon, LockIcon, ScrollTextIcon, ShieldCheckIcon } from "lucide-react"
 import { cn } from "cn"
 
@@ -11,7 +11,6 @@ import { Field, FieldDescription, FieldGroup, FieldLabel } from "@/components/ui
 import { Input } from "@/components/ui/input"
 import { VeilnetMark } from "@/components/veilnet-mark"
 import { useForgetSession } from "@/hooks/use-console"
-import { signInHref } from "@/lib/guardian/agent-link"
 import type { Deployment } from "@/lib/guardian/types"
 
 /**
@@ -83,6 +82,8 @@ export interface LoginSettings {
   loginBanner: boolean
   /** Why the last sign-in came back: the sentence for the callback's code. */
   error?: string
+  /** Where the sign-in button goes, preserving a validated `?next=` return path. */
+  signInHref: string
 }
 
 /** What Keycloak asks for after Sign in, in order, after consent to the notice where the deployment shows one. */
@@ -113,7 +114,7 @@ export function LoginForm({
   useForgetSession()
   const router = useRouter()
   // A failed sign-in on the way back to an AI client's approval page keeps that way back (`returnPath`).
-  const login = signInHref(useSearchParams().get("next"))
+  const login = settings.signInHref
   const [breakGlass, setBreakGlass] = React.useState(false)
   const { live, host } = settings
   const standalone = settings.identityMode === "standalone"

@@ -59,6 +59,8 @@ export class AnchorDaemon implements OnModuleInit, OnApplicationShutdown {
   private failures = 0;
   /** Forgets the failures once a daemon has stayed up `STABLE_MS`. */
   private stable?: NodeJS.Timeout;
+  /** Pending crash-backoff respawn timer, cancelled on shutdown. */
+  private respawn?: NodeJS.Timeout;
   private degradedReason: string | null = null;
 
   /** Each child asked to stop, and when it has: see `stop`. */
@@ -156,6 +158,7 @@ export class AnchorDaemon implements OnModuleInit, OnApplicationShutdown {
 
   private async bootstrap(): Promise<void> {
     await this.reclaimOrphan();
+    if (this.stopping) return;
 
     mkdirSync(this.config.runtimeDir, { recursive: true, mode: 0o700 });
     mkdirSync(this.config.credentialsDir, { recursive: true, mode: 0o700 });
@@ -173,6 +176,7 @@ export class AnchorDaemon implements OnModuleInit, OnApplicationShutdown {
   }
 
   private async spawn(): Promise<void> {
+    if (this.stopping) return;
     this.currentToken = randomBytes(32).toString('hex');
     // What explains this spawn's failure is this spawn's output alone.
     this.recentLogs.length = 0;
@@ -241,6 +245,8 @@ export class AnchorDaemon implements OnModuleInit, OnApplicationShutdown {
 
     if (this.stopping) {
       child.kill('SIGKILL');
+      rmSync(this.config.pidFile, { force: true });
+      rmSync(this.config.tokenFile, { force: true });
       return;
     }
 
@@ -324,7 +330,10 @@ export class AnchorDaemon implements OnModuleInit, OnApplicationShutdown {
       const why = ended();
       if (why) throw new Error(`anchord ${why} before it listened`);
 
-      if (await connects(this.config.socketPath)) return;
+      const remaining = Math.max(1, deadline - Date.now());
+      if (await connects(this.config.socketPath, Math.min(500, remaining))) {
+        return;
+      }
       await sleep(20);
     }
 
@@ -398,7 +407,9 @@ export class AnchorDaemon implements OnModuleInit, OnApplicationShutdown {
       this.logger.warn(message);
     }
 
-    setTimeout(() => {
+    clearTimeout(this.respawn);
+    this.respawn = setTimeout(() => {
+      this.respawn = undefined;
       if (this.stopping) return;
       void this.spawn().catch((error: Error) => {
         // Deliberately swallowed: `onExit` fires again and carries the backoff,
@@ -406,7 +417,8 @@ export class AnchorDaemon implements OnModuleInit, OnApplicationShutdown {
         // was no child.
         this.logger.error(`anchord restart failed: ${error.message}`);
       });
-    }, delay).unref();
+    }, delay);
+    this.respawn.unref();
   }
 
   // --- stopping ------------------------------------------------------------
@@ -414,6 +426,7 @@ export class AnchorDaemon implements OnModuleInit, OnApplicationShutdown {
   async onApplicationShutdown(): Promise<void> {
     this.stopping = true;
     clearTimeout(this.stable);
+    clearTimeout(this.respawn);
 
     try {
       if (this.child) await this.stop(this.child);
@@ -439,25 +452,33 @@ export class AnchorDaemon implements OnModuleInit, OnApplicationShutdown {
    * daemon whose stop wedges is not left running whoever asked.
    */
   private stop(child: Anchord): Promise<void> {
+    // One that never started or has already exited is not running.
+    if (
+      child.pid === undefined ||
+      child.exitCode !== null ||
+      child.signalCode !== null
+    ) {
+      return Promise.resolve();
+    }
+
     const asked = this.stops.get(child);
     if (asked) return asked;
 
     const stopped = new Promise<void>((resolve) => {
-      // One that has exited without its 'exit' handled yet is not running.
-      if (child.exitCode !== null || child.signalCode !== null) {
+      const done = () => {
+        clearTimeout(kill);
+        child.off('exit', done);
+        child.off('error', done);
         resolve();
-        return;
-      }
+      };
       const kill = setTimeout(() => {
         this.logger.error(
           `anchord did not exit within ${this.config.shutdownGraceMs}ms; killing it.`,
         );
         child.kill('SIGKILL');
       }, this.config.shutdownGraceMs);
-      child.once('exit', () => {
-        clearTimeout(kill);
-        resolve();
-      });
+      child.once('exit', done);
+      child.once('error', done);
       child.kill('SIGTERM');
     });
     this.stops.set(child, stopped);
@@ -481,7 +502,7 @@ export class AnchorDaemon implements OnModuleInit, OnApplicationShutdown {
    */
   private async reclaimOrphan(): Promise<void> {
     const pid = Number(readFileIfExists(this.config.pidFile));
-    if (!pid || !isAlive(pid)) return;
+    if (!Number.isInteger(pid) || pid <= 0 || !isAlive(pid)) return;
 
     // Confirm it is ours before signalling anything. A pid file outlives its
     // process, and the number gets reused — killing whatever inherited it would
@@ -522,17 +543,21 @@ function sleep(ms: number): Promise<void> {
 }
 
 /** Whether something is listening on a Unix socket right now. */
-function connects(path: string): Promise<boolean> {
+function connects(path: string, timeoutMs: number): Promise<boolean> {
   return new Promise((resolve) => {
+    let settled = false;
+    const finish = (ok: boolean) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      socket.destroy();
+      resolve(ok);
+    };
     const socket = createConnection(path)
-      .once('connect', () => {
-        socket.destroy();
-        resolve(true);
-      })
-      .once('error', () => {
-        socket.destroy();
-        resolve(false);
-      });
+      .once('connect', () => finish(true))
+      .once('error', () => finish(false));
+    const timer = setTimeout(() => finish(false), timeoutMs);
+    timer.unref();
   });
 }
 
@@ -562,8 +587,15 @@ function isAlive(pid: number): boolean {
  */
 function ownsOurSocket(pid: number, socketPath: string): boolean {
   const cmdline = readFileIfExists(`/proc/${pid}/cmdline`);
+  if (!cmdline) return false;
+  const args = cmdline.split('\0');
+  const sockIdx = args.indexOf('-socket');
 
-  return cmdline.includes('anchord') && cmdline.includes(socketPath);
+  return (
+    sockIdx !== -1 &&
+    args[sockIdx + 1] === socketPath &&
+    args.some((a, i) => i !== sockIdx + 1 && a.includes('anchord'))
+  );
 }
 
 async function waitForExit(pid: number, timeoutMs: number): Promise<void> {

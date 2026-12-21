@@ -18,7 +18,7 @@
 #   docker compose build --build-arg NODE_BASE=guardian/node-fips:24.23.0 api
 
 ARG NODE_BASE=node:26-trixie-slim
-ARG PNPM_VERSION=12.29.0
+ARG PNPM_VERSION=12.30.1
 
 # Where this deployment's anchord, and the conflux its machines are handed, come
 # from: `latest`, the production release, or `dev-latest`, fetched from
@@ -191,39 +191,17 @@ COPY --from=build --chown=node:node /srv/app/drizzle      ./drizzle
 # writes, every boot has this to fall back on, and a release kept in the volume
 # runs again only once GitHub vouches for its bytes (AnchorBinary).
 COPY --from=conflux --chown=root:root --chmod=0555 /opt/conflux /opt/conflux
-# The lockdown anchorctl, for an operator in the container.
-RUN ln -s /opt/conflux/anchorctl /usr/local/bin/anchorctl
-
-# The one place this container writes: the daemon's socket, its token, its pid
-# file, and the directory -credentials-dir confines it to.
-#
-# Created here rather than left to the mount, because Docker only inherits
-# ownership onto a fresh named volume from a directory that already exists in the
-# image. Without this the mountpoint is invented root-owned, and an API running as
-# `node` under `read_only: true` cannot create its socket -- which means a clean
-# deployment never boots at all.
-RUN mkdir -p /var/lib/anchor/creds \
-    && chown -R node:node /var/lib/anchor \
-    && chmod 700 /var/lib/anchor /var/lib/anchor/creds
-
-# The conflux releases the updater fetched since the image was built, for the
-# same reason: the conflux volume lands here, and must find it owned by `node`.
-RUN mkdir -p /var/lib/conflux \
-    && chown node:node /var/lib/conflux \
-    && chmod 700 /var/lib/conflux
-
-# The collector's per-node credential file, shared with the collector container.
-#
-# Created here for exactly the reason above, and it is worth repeating because
-# the failure is silent from this side and fatal on the other: Docker only
-# inherits ownership onto a fresh named volume from a directory that already
-# exists in the image. Without this the mountpoint is invented root-owned, the
-# API cannot write the file, and the *collector* is what fails -- it waits for
-# its token file and gives up after ten seconds, so a container that never wrote
-# a file takes down the one that was going to read it.
-RUN mkdir -p /srv/app/collector \
-    && chown node:node /srv/app/collector \
-    && chmod 700 /srv/app/collector
+# The lockdown anchorctl, for an operator in the container, and the three
+# writable volume mountpoints: Docker only inherits ownership onto a fresh
+# named volume from a directory that already exists in the image. Without
+# these, Docker invents root-owned mountpoints and an API running as `node`
+# under `read_only: true` cannot create its anchord socket (/var/lib/anchor),
+# stage conflux updates (/var/lib/conflux), or write the collector's node
+# token file (/srv/app/collector, which would silently take down the collector).
+RUN ln -s /opt/conflux/anchorctl /usr/local/bin/anchorctl \
+    && mkdir -p /var/lib/anchor/creds /var/lib/conflux /srv/app/collector \
+    && chown -R node:node /var/lib/anchor /var/lib/conflux /srv/app/collector \
+    && chmod 700 /var/lib/anchor /var/lib/anchor/creds /var/lib/conflux /srv/app/collector
 
 ARG CONFLUX_CHANNEL
 ENV NODE_ENV=production

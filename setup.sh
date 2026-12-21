@@ -852,7 +852,7 @@ k8s_load_values_yaml() {
   local -n _k8s_into="$2"
   [ -f "$file" ] && [ -r "$file" ] || return 0
   local parsed_tmp
-  parsed_tmp="$(mktemp "${ROOT}/.guardian-k8s-parse.XXXXXX")"
+  parsed_tmp="$(mktemp "${TMPDIR:-/tmp}/guardian-k8s-parse.XXXXXX")"
   CLEANUP_PATHS+=("$parsed_tmp")
   chmod 600 "$parsed_tmp"
   python3 - "$file" > "$parsed_tmp" <<'PYLOAD' || die "failed to parse Kubernetes values file: ${file}"
@@ -1092,7 +1092,7 @@ k8s_patch_values_yaml() {
   local -n _pkv="$3"
   shift 3
   local patch_tmp
-  patch_tmp="$(mktemp "${ROOT}/.guardian-k8s-patch.XXXXXX")"
+  patch_tmp="$(mktemp "${TMPDIR:-/tmp}/guardian-k8s-patch.XXXXXX")"
   CLEANUP_PATHS+=("$patch_tmp")
   chmod 600 "$patch_tmp"
   local k
@@ -1283,7 +1283,7 @@ k8s_render_values_yaml() {
   local dest="$1"
   local -n _kv="$2"
   local payload_file
-  payload_file="$(mktemp "${ROOT}/.guardian-k8s-kv.XXXXXX")"
+  payload_file="$(mktemp "${TMPDIR:-/tmp}/guardian-k8s-kv.XXXXXX")"
   CLEANUP_PATHS+=("$payload_file")
   chmod 600 "$payload_file"
   local k
@@ -2237,7 +2237,7 @@ run_k8s_setup() {
 
     # Read existing internal Secret with --ignore-not-found so RBAC/API errors
     # fail fast instead of silently rotating live guardian_seal_key/DB passwords.
-    existing_sec_tmp="$(mktemp "${ROOT}/.guardian-k8s-sec.XXXXXX")"
+    existing_sec_tmp="$(mktemp "${TMPDIR:-/tmp}/guardian-k8s-sec.XXXXXX")"
     CLEANUP_PATHS+=("$existing_sec_tmp")
     chmod 600 "$existing_sec_tmp"
     kubectl "${kubectl_args[@]}" -n "$k8s_ns" get secret "$int_sec" --ignore-not-found -o json > "$existing_sec_tmp" \
@@ -3928,13 +3928,14 @@ case "$TLS_MODE" in
         else
           problem "GUARDIAN_TLS_CA ${TLS_CA} cannot be read"
         fi
-      elif ! openssl x509 -in "$TLS_CA" -noout >/dev/null 2>&1; then
-        problem "GUARDIAN_TLS_CA ${TLS_CA} is not a PEM certificate"
-      elif ! grep -q 'CA:TRUE' < <(openssl x509 -in "$TLS_CA" -noout -ext basicConstraints 2>/dev/null); then
-        problem "GUARDIAN_TLS_CA ${TLS_CA} must be a CA certificate (basicConstraints CA:TRUE)"
       else
-        INSTALL_EDGE_CA=1
-        HAVE_EDGE_CA=1
+        ca_err=""
+        if ! ca_err="$(validate_ca_pem_file "$TLS_CA" 2>&1)"; then
+          problem "GUARDIAN_TLS_CA ${ca_err}"
+        else
+          INSTALL_EDGE_CA=1
+          HAVE_EDGE_CA=1
+        fi
       fi
     elif [ "$INSTALL_EDGE" -eq 0 ] && [ -z "${CONF[GUARDIAN_TLS_CA]+set}" ] && [ -s "${TLS}/ca-public/edge-ca.crt" ]; then
       HAVE_EDGE_CA=1

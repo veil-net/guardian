@@ -259,7 +259,7 @@ export const CA_PATH = join(ROOT, 'secrets', 'tls', 'ca-public', 'ca.crt');
 export function blocker(): string | null {
   for (const name of ['anchord-linux-amd64', 'anchorctl-linux-amd64']) {
     if (!existsSync(join(PINNED_BIN, name))) {
-      return `no bin/${name} -- the pair pinned to the CI tree: ci/anchor-pair.sh ANCHOR_SRC bin`;
+      return `no bin/${name} -- fetch dev-latest from veil-net/anchor-releases: ci/anchor-pair.sh bin`;
     }
   }
   try {
@@ -335,39 +335,32 @@ export interface Tree {
 const DELEGATION_DAYS = 200;
 
 /**
- * The seed of a key file `anchoradmin` writes unencrypted: an 11-byte header,
- * the 64-byte seed, a 4-byte check (`ci/tree/README.md`).
- */
-function keySeed(path: string): Buffer {
-  return readFileSync(path).subarray(11, 75);
-}
-
-/**
- * The tree, made and read with the pinned `anchord` on the host. The CI
- * tree's guardian realm is delegated until 2036, so no renewal of it would
- * ever fall due; the run delegates the same realm -- its own key, so its own
- * realm id -- again from the parent the tree commits (`ci/tree/parent.*`),
- * for `DELEGATION_DAYS`, which the year's lead the API is given makes due at
- * every boot. Then one anchor is issued beneath it, so the chain is verified
- * to the genesis rather than parsed. The daemon lives for the length of this
- * call; the API spawns its own inside its own container.
+ * The tree, made and read with the pinned `anchord` on the host. The given test
+ * guardian realm is delegated until 2036, so no renewal of it would ever fall
+ * due; the run delegates a fresh test guardian realm beneath `given` (`pathLen: 1`,
+ * still allowing flat sub-realms at `pathLen: 0` and nodes beneath them) for
+ * `DELEGATION_DAYS`, which the year's lead the API is given makes due at every
+ * boot. Then one anchor is issued beneath it, so the chain is verified to the
+ * genesis rather than parsed. Works with any offline test credential of
+ * `pathLen >= 2` (dev-genesis CI credential or `ci/tree/`), with no parent key
+ * file needed.
  */
 export async function givenTree(): Promise<Tree> {
   const given = givenCredential();
-  const tree = join(ROOT, 'ci', 'tree');
   // Whole seconds, as a link carries them; written as the API writes a date.
   const notAfter = new Date(
     Math.floor((Date.now() + DELEGATION_DAYS * 86_400_000) / 1000) * 1000,
   );
-  const { chain, read } = await withSigner(async (client) => {
+  const { root, chain, read } = await withSigner(async (client) => {
     const now = BigInt(Date.now()) * 1_000_000n;
+    const root = await client.generateRealmRoot();
     const { chain } = await client.issueRealmCred({
-      root: inline(keySeed(join(tree, 'parent.key'))),
+      root: inline(given.key),
       rootPassphrase: undefined,
-      parentChain: readFileSync(join(tree, 'parent.chain')),
-      subjectPublicKey: given.pub,
-      // As the CI tree delegates it (ci/tree/README.md): sub-realms beneath it.
-      pathLen: 2,
+      parentChain: given.chain,
+      subjectPublicKey: Buffer.from(root.publicKey),
+      // Guardian only delegates one flat level of sub-realms (depth=1 -> nodes).
+      pathLen: 1,
       notBeforeUnixNanos: now,
       notAfterUnixNanos: BigInt(notAfter.getTime()) * 1_000_000n,
       caps: [Capability.CAPABILITY_ALL],
@@ -376,7 +369,7 @@ export async function givenTree(): Promise<Tree> {
     });
     const probe = await client.generateIdentity();
     const { chain: member } = await client.issueAnchorCred({
-      root: inline(given.key),
+      root: inline(Buffer.from(root.seed)),
       rootPassphrase: undefined,
       parentChain: Buffer.from(chain),
       member: probe.id,
@@ -386,6 +379,7 @@ export async function givenTree(): Promise<Tree> {
       taints: [],
     });
     return {
+      root,
       chain: Buffer.from(chain),
       read: await client.inspectCredential(
         Buffer.from(member),
@@ -406,6 +400,10 @@ export async function givenTree(): Promise<Tree> {
     ...given.credential,
     guardianId: GUARDIAN_ID,
     guardianName: 'E2E',
+    realmId: root.realmId,
+    parent: given.credential.realmId ?? given.credential.parent,
+    pub: Buffer.from(root.publicKey).toString('hex'),
+    key: Buffer.from(root.seed).toString('hex'),
     chain: chain.toString('base64'),
     notAfter: notAfter.toISOString(),
     // The issuer's own genesis nodes, as traveller lists them: written after

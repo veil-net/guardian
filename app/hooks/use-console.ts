@@ -116,12 +116,13 @@ const activeIdsOf = (realms: OverlayRealm[]) => realms.filter((r) => r.status !=
  * workspace reads only this, so an outside auditor -- who may read nothing
  * else -- is asked nothing else of.
  */
-export function useOperator() {
+export function useOperator(options?: { poll?: boolean; includeOutsider?: boolean }) {
   const { mode, session, products } = useSessionStore(
     useShallow((s) => ({ mode: s.mode, session: s.session, products: s.settings.products }))
   )
   const live = mode === "live"
-  const me = useMe(!session.externalAuditor && (live || session.role === "manager"), { poll: false })
+  const askMe = options?.includeOutsider ? live : !session.externalAuditor && (live || session.role === "manager")
+  const me = useMe(askMe, { poll: Boolean(options?.poll) && live })
   const role: Role | null = live && me.data ? (highestRole(me.data.roles) ?? null) : session.role
   const rank = roleRank(role)
   const isAdmin = role === "admin"
@@ -509,8 +510,7 @@ export function useConsole() {
  */
 export function useFleetPolling({ fleet }: { fleet: boolean }) {
   const live = useSessionStore((s) => s.mode === "live")
-  const op = useOperator()
-  useMe(!op.externalAuditor && (live || op.role === "manager"), { poll: live })
+  const op = useOperator({ poll: true })
   useHealth({ poll: live })
   const reads = op.role !== null
   const guardian = useGuardian({ poll: live, enabled: reads })

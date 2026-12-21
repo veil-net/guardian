@@ -104,26 +104,38 @@ export function AgentStepNotes({ s }: { s: ApiAgentPlanStep }) {
           <span>Blocked: {s.blocked}</span>
         </p>
       )}
-      {s.sources.length > 0 && (
-        <ul aria-label="Sources" className="flex flex-wrap gap-x-3">
-          {s.sources.map((u) => (
-            <li key={u}>
-              <a
-                href={u}
-                target="_blank"
-                rel="noreferrer noopener"
-                className={cn(linkText, "inline-flex items-center gap-1 text-xs")}
-              >
-                {hostOf(u)}
-                <ExternalLinkIcon aria-hidden className="size-3" />
-                <span className="sr-only"> (opens in a new tab)</span>
-              </a>
-            </li>
-          ))}
-        </ul>
-      )}
+      {(() => {
+        const safeSources = s.sources.filter(isHttpsUrl)
+        if (safeSources.length === 0) return null
+        return (
+          <ul aria-label="Sources" className="flex flex-wrap gap-x-3">
+            {safeSources.map((u) => (
+              <li key={u}>
+                <a
+                  href={u}
+                  target="_blank"
+                  rel="noreferrer noopener"
+                  className={cn(linkText, "inline-flex items-center gap-1 text-xs")}
+                >
+                  {hostOf(u)}
+                  <ExternalLinkIcon aria-hidden className="size-3" />
+                  <span className="sr-only"> (opens in a new tab)</span>
+                </a>
+              </li>
+            ))}
+          </ul>
+        )
+      })()}
     </div>
   )
+}
+
+function isHttpsUrl(url: string): boolean {
+  try {
+    return new URL(url).protocol === "https:"
+  } catch {
+    return false
+  }
 }
 
 /** "vendor.example/releases/4.2": a source as a person reads it. */

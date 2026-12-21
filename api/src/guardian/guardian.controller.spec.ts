@@ -75,4 +75,34 @@ describe('GuardianController.status', () => {
       realmId: '',
     });
   });
+
+  it('redacts delegation fields for an all-realms service account without audit-logs:read', async () => {
+    const seen = await controller.status({
+      subject: 'sa-mgr',
+      roles: ['guardian-service-account'],
+      kind: 'service',
+      realmScope: 'all',
+      scopes: ['realms:read', 'nodes:read'],
+    });
+    expect(seen).toMatchObject({
+      adopted: true,
+      guardianName: 'Northern',
+      guardianId: '',
+      realmId: '',
+      genesis: '',
+      parent: '',
+      lastRenewalError: null,
+    });
+  });
+
+  it('answers an all-realms service account with audit-logs:read the whole status', async () => {
+    const seen = await controller.status({
+      subject: 'sa-admin',
+      roles: ['guardian-service-account'],
+      kind: 'service',
+      realmScope: 'all',
+      scopes: ['audit-logs:read'],
+    });
+    expect(seen).toEqual(full);
+  });
 });

@@ -208,7 +208,7 @@ export class AgentRunsService
         await this.db
           .select({ id: realms.id })
           .from(realms)
-          .where(inArray(realms.id, ids))
+          .where(and(inArray(realms.id, ids), eq(realms.status, 'active')))
       ).map((r) => r.id);
     const refused = ids.find((id) => !known.includes(id));
     if (refused) {
@@ -350,18 +350,18 @@ export class AgentRunsService
     const tasks = readableTasks(who);
     let active: Promise<ActiveRealm[]> | undefined;
     const realmsOnce = () => (active ??= this.activeRealms());
-    const out: AgentSummary[] = [];
-    for (const agent of await this.agents.all()) {
-      if (bound && !seesAgent(who, agent, bound)) continue;
-      out.push({
+    const visible = (await this.agents.all()).filter(
+      (agent) => !bound || seesAgent(who, agent, bound),
+    );
+    return Promise.all(
+      visible.map(async (agent) => ({
         owner: agent.ownerSubject,
         ownerName: agent.ownerName,
         account: agent.account,
         blockNodes: agent.blockNodes,
         tasks: await this.stateOf(agent, readable, tasks, realmsOnce),
-      });
-    }
-    return out;
+      })),
+    );
   }
 
   /**

@@ -170,12 +170,14 @@ export class RealmChainVerifier {
     }
 
     if (read.cutDepth > 0) {
-      // Not an error. A cut realm still signs for everything beneath it, which
-      // is the whole point — but an operator should know before they wonder why
-      // nothing of ours answers.
+      // Not an error. A cut realm's existing pre-lapse anchors keep running
+      // within their sub-realms (while new issuance beneath the expired link
+      // pauses until a fresh delegation is adopted) — warn the operator so they
+      // know why the link above is disconnected.
       this.logger.warn(
         `The tree is cut at depth ${read.cutDepth}: this realm is separated from ` +
-          'the one above it and keeps running within itself.',
+          'the one above it; existing nodes keep running within itself while ' +
+          'new issuance pauses until renewed.',
       );
     }
 

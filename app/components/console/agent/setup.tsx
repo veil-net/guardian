@@ -45,6 +45,7 @@ import {
   type TurnOn,
 } from "@/hooks/use-agent"
 import { useConsole } from "@/hooks/use-console"
+import { useMountedRef } from "@/hooks/use-latest"
 import {
   AI_SCHEDULE,
   CADENCES,
@@ -452,17 +453,23 @@ function AccountExpiry({ sa }: { sa: ApiServiceAccount }) {
 function useTurnOnShowingSecret() {
   const g = useConsole()
   const turnOn = useTurnOnTask()
+  const mounted = useMountedRef()
   const mutateAsync = async (vars: TurnOn) => {
     const change = await turnOn.mutateAsync(vars)
-    if (change.account && change.clientSecret)
-      g.openModal({
-        kind: "service-account-secret",
-        name: change.account.name,
-        clientId: change.account.clientId,
-        clientSecret: change.clientSecret,
-        rotated: true,
-        next: "Its old secret stopped with the account: give this one to every AI client, on the Setup tab's step 2.",
-      })
+    if (change.account && change.clientSecret) {
+      if (mounted.current) {
+        g.openModal({
+          kind: "service-account-secret",
+          name: change.account.name,
+          clientId: change.account.clientId,
+          clientSecret: change.clientSecret,
+          rotated: true,
+          next: "Its old secret stopped with the account: give this one to every AI client, on the Setup tab's step 2.",
+        })
+      } else {
+        g.flash(`${change.account.name} renewed. Rotate its secret on Setup to see a new one.`)
+      }
+    }
     if (change.clientSecret) {
       turnOn.reset()
       return { ...change, clientSecret: undefined }

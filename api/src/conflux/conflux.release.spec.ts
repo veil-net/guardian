@@ -403,9 +403,9 @@ describe('conflux releases', () => {
 
   it('refuses a file that is not what SHA256SUMS lists, before it has its name', async () => {
     const { files } = publish();
-    // The document is read first, as it was published; the bytes change after.
+    // The document is read first, as it was published; same-length bytes change after.
     const listed = await doc();
-    appendFileSync(files['conflux-darwin-arm64'], ' and then some');
+    writeFileSync(files['conflux-darwin-arm64'], 'a DARWIN build');
 
     await expect(
       stageRelease({
@@ -416,6 +416,43 @@ describe('conflux releases', () => {
       }),
     ).rejects.toThrow(/not the [0-9a-f]{64} the release lists/);
     expect(existsSync(join(dir, 'set', 'conflux-darwin-arm64'))).toBe(false);
+  });
+
+  it('refuses a file whose streamed bytes exceed the size the release lists', async () => {
+    const { files } = publish();
+    const listed = await doc();
+    appendFileSync(files['conflux-darwin-arm64'], ' and then some');
+
+    await expect(
+      stageRelease({
+        doc: listed,
+        channel: 'dev-latest',
+        dir: join(dir, 'set'),
+        downloads: github.downloads,
+      }),
+    ).rejects.toThrow(ReleaseRefused);
+    expect(existsSync(join(dir, 'set', 'conflux-darwin-arm64'))).toBe(false);
+  });
+
+  it('treats a zero-byte build asset as not yet uploaded', async () => {
+    publish();
+    const listed = await doc();
+    const zeroed: ReleaseDocument = {
+      ...listed,
+      assets: listed.assets.map((a) =>
+        a.name === 'conflux-darwin-arm64' ? { ...a, size: 0 } : a,
+      ),
+    };
+
+    await expect(
+      stageRelease({
+        doc: zeroed,
+        channel: 'dev-latest',
+        dir: join(dir, 'set'),
+        downloads: github.downloads,
+      }),
+    ).rejects.toThrow(/not all uploaded yet/);
+    expect(existsSync(join(dir, 'set'))).toBe(false);
   });
 
   it('refuses a release that lists an anchoradmin build, without fetching anything', async () => {

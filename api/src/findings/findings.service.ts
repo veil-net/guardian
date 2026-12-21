@@ -794,7 +794,12 @@ export class FindingsService
         : this.db
             .select({ n: count() })
             .from(findingEvidence)
-            .where(eq(findingEvidence.findingId, id))
+            .where(
+              and(
+                eq(findingEvidence.findingId, id),
+                owner ? evidenceOfOwned(owner) : undefined,
+              ),
+            )
             .then(([r]) => r.n),
       this.db
         .select({
