@@ -131,18 +131,26 @@ pair_valid() {
 if pair_valid "$kept"; then
   echo "anchor-pair: ${CHANNEL} (release ${rel_id}, pinned to ${pin}) already cached (${kept})"
 else
-  mkdir -p "$(dirname "$kept")"
-  staged="$(mktemp -d "${kept}.new.XXXXXX")"
-  trap 'rm -rf "$staged"' EXIT
-  echo "anchor-pair: downloading ${CHANNEL} (release ${rel_id}, pinned to ${pin}) from ${REPO_SLUG}"
-  gh_download "$anchord_id" "${staged}/anchord-linux-amd64"
-  gh_download "$anchorctl_id" "${staged}/anchorctl-linux-amd64"
-  chmod 0755 "${staged}/anchord-linux-amd64" "${staged}/anchorctl-linux-amd64"
-  pair_valid "$staged" || die "downloaded binaries failed SHA-256 verification against manifest.json"
-  pair_valid "$kept" || rm -rf "$kept"
-  mv -T "$staged" "$kept" 2>/dev/null || rm -rf "$staged"
-  trap - EXIT
+  mkdir -p "$(dirname "$kept")" "${CACHE}/locks"
+  exec 9>"${CACHE}/locks/anchor-pair-${anchord_sha:0:12}-${anchorctl_sha:0:12}.lock"
+  flock 9
+  if pair_valid "$kept"; then
+    echo "anchor-pair: ${CHANNEL} (release ${rel_id}, pinned to ${pin}) already cached (${kept})"
+  else
+    staged="$(mktemp -d "${kept}.new.XXXXXX")"
+    trap 'rm -rf "$staged"' EXIT
+    echo "anchor-pair: downloading ${CHANNEL} (release ${rel_id}, pinned to ${pin}) from ${REPO_SLUG}"
+    gh_download "$anchord_id" "${staged}/anchord-linux-amd64"
+    gh_download "$anchorctl_id" "${staged}/anchorctl-linux-amd64"
+    chmod 0755 "${staged}/anchord-linux-amd64" "${staged}/anchorctl-linux-amd64"
+    pair_valid "$staged" || die "downloaded binaries failed SHA-256 verification against manifest.json"
+    rm -rf "$kept"
+    mv -T "$staged" "$kept"
+    trap - EXIT
+  fi
+  exec 9>&-
 fi
+pair_valid "$kept" || die "cached anchor pair at ${kept} failed verification"
 
 # The lockdown anchorctl answers `root` as an unknown command, exit 2: a pair whose anchorctl
 # can mint a realm root is refused here, as the image refuses it.

@@ -73,22 +73,27 @@ anchor_status() {
     return
   fi
 
-  local commits sha released_anchor
-  commits=$(gh_api 'application/vnd.github+json' \
-    "https://api.github.com/repos/veil-net/anchor-releases/commits?sha=$latest_sha&path=release.json&per_page=30" |
-    node -e 'for (const c of JSON.parse(require("fs").readFileSync(0, "utf8"))) if (c.sha) console.log(c.sha)') ||
-    die "could not read release.json history at $latest_sha from veil-net/anchor-releases"
-  while IFS= read -r sha; do
-    [ -n "$sha" ] || continue
-    [ "$sha" = "$latest_sha" ] && continue
-    released_anchor=$(gh_api 'application/vnd.github.raw+json' \
-      "https://api.github.com/repos/veil-net/anchor-releases/contents/release.json?ref=$sha" | anchor_of) ||
-      die "could not read release.json at historical commit $sha from veil-net/anchor-releases"
-    if [ "$lock" = "$released_anchor" ]; then
-      printf 'ahead'
-      return
-    fi
-  done <<<"$commits"
+  local page commits sha released_anchor count
+  for page in 1 2 3 4 5; do
+    commits=$(gh_api 'application/vnd.github+json' \
+      "https://api.github.com/repos/veil-net/anchor-releases/commits?sha=$latest_sha&path=release.json&per_page=100&page=$page" |
+      node -e 'for (const c of JSON.parse(require("fs").readFileSync(0, "utf8"))) if (c.sha) console.log(c.sha)') ||
+      die "could not read release.json history at $latest_sha (page $page) from veil-net/anchor-releases"
+    count=0
+    while IFS= read -r sha; do
+      [ -n "$sha" ] || continue
+      count=$((count + 1))
+      [ "$sha" = "$latest_sha" ] && continue
+      released_anchor=$(gh_api 'application/vnd.github.raw+json' \
+        "https://api.github.com/repos/veil-net/anchor-releases/contents/release.json?ref=$sha" | anchor_of) ||
+        die "could not read release.json at historical commit $sha from veil-net/anchor-releases"
+      if [ "$lock" = "$released_anchor" ]; then
+        printf 'ahead'
+        return
+      fi
+    done <<<"$commits"
+    [ "$count" -lt 100 ] && break
+  done
 
   printf 'behind'
 }
@@ -116,7 +121,7 @@ case "$status" in
   behind | diverged)
     die "api/proto/anchor.lock.json names anchor $lock, which anchor's latest release does not hold: anchor has not released it. Ask anchor's owner for a release of anchor's main first, then this." ;;
   *)
-    die "GitHub's compare of anchor $lock with anchor's latest release answered status \"$status\"" ;;
+    die "veil-net/anchor-releases lookup for anchor $lock answered unexpected status \"$status\"" ;;
 esac
 
 [ -z "${BASE_FROM:-}" ] ||

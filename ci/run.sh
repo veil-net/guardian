@@ -90,6 +90,7 @@ exec docker run --rm --init --ipc=host \
       export PATH="${CP_PREFIX}/bin:$PATH"
     fi
     corepack enable --install-directory "$HOME/bin" pnpm
+    flock "/locks/corepack-pnpm" pnpm --version >/dev/null
     flock "/locks/${TREE}" pnpm install --frozen-lockfile --store-dir /pnpm-store
     exec "$@"
   ' _ "$@"

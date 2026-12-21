@@ -12,7 +12,7 @@ nodes, and renews their credentials — so your fleet continues operating even i
 the upstream delegation link is lost.
 
 ```
-keycloak 26.8.3   OIDC issuer, strict FIPS, x509 CAC/PIV, brokered or standalone
+keycloak 26.8.4   OIDC issuer, strict FIPS, x509 CAC/PIV, brokered or standalone
 postgres 18.7     stock upstream + pgaudit + pgcrypto, TLS enforced
 api               NestJS 12 — OIDC resource server; overlay realms and nodes
   ├── anchord     extracted from conflux; supervised child over a 0600 Unix socket
@@ -184,7 +184,9 @@ pnpm test:e2e       # full containerized stack + conflux against an isolated net
 The API e2e suite brings up Postgres, Keycloak (strict FIPS), API (`anchord`),
 Prometheus, and the collector on a private Docker network with no published
 ports and no egress, applying all schema migrations cleanly on every run. It
-uses `ci/tree/guardian.credentials` with a stubbed upstream delegation service
+uses `GUARDIAN_TEST_CREDENTIAL` (a delegated dev-genesis credential matching the
+`dev-latest` `anchord` pair; falling back to `ci/tree/guardian.credentials` for
+unpinned/custom-pin trees) with a stubbed upstream delegation service
 (`test/support/traveller-stub.mjs`) and never reads `secrets/guardian_credential`.
 
 ## Layout

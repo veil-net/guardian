@@ -24,17 +24,19 @@
 *.swp
 
 # The pinned anchor pair the api specs run on (api/src/testing/credential.ts),
-# built by CI from anchor's source and pinned to ci/tree/. 50 MB of opaque,
-# garbled binary that does not belong in the repository. A deployment never
-# reads it: the API image takes its pair out of conflux.
+# fetched by CI from veil-net/anchor-releases (dev-latest). 50 MB of opaque
+# binary that does not belong in the repository. A deployment never reads it:
+# the API image takes its pair out of conflux.
 /bin/
 /conflux-ci/
 
-# anchor's and conflux's sources, which CI checks out into the workspace to build
-# that pair and conflux (ci/anchor-pair.sh, ci/conflux-build.sh): never guardian's,
+# conflux's source, which CI checks out into the workspace to build conflux
+# around the dev-latest anchor pair (ci/conflux-build.sh): never guardian's,
 # and never copied into the system suite's tree.
-/.anchor-src/
 /.conflux-src/
+
+# Core dumps produced if a test kills a child or worker abruptly.
+core.*
 
 # A conflux given to setup.sh --conflux, copied here for the API image's build.
 /api/conflux-local/

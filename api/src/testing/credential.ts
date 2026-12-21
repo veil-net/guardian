@@ -7,15 +7,15 @@ import {
 } from '../guardian/guardian.credential';
 
 /**
- * What every test that needs a real `anchord` runs on: the pair pinned to the
- * CI tree, and that tree's guardian realm credential.
+ * What every test that needs a real `anchord` runs on: the `dev-latest` anchor
+ * pair fetched from `veil-net/anchor-releases` (`ci/anchor-pair.sh`), and a
+ * delegated offline guardian realm credential (`GUARDIAN_TEST_CREDENTIAL` in
+ * CI via `GUARDIAN_DEV_TEST_CREDENTIAL`, falling back to the committed
+ * `ci/tree/guardian.credentials` fixture for custom-pin local builds).
  *
  * **Pinned, as a deployment is.** A pinned `anchord` issues only beneath its own
  * genesis, so no test mints a tree: each issues beneath the guardian realm of
- * `ci/tree/guardian.credentials` — an offline credential under the CI tree's
- * genesis, committed, since nothing real trusts it (ci/tree/README.md) —
- * exactly as a deployment issues beneath the one it was handed. The pair is
- * built from anchor's source pinned to that genesis (ci/anchor-pair.sh).
+ * `CREDENTIAL_PATH` exactly as a deployment issues beneath the one it was handed.
  * Missing, a suite fails rather than skips: a suite that silently covers
  * nothing covers nothing.
  *
@@ -26,14 +26,14 @@ import {
 export const ROOT = join(__dirname, '..', '..', '..');
 
 /**
- * The pinned pair the specs run, built by CI from anchor's source at the lock and
- * pinned to the CI tree (`ci/tree/`). Not what a deployment runs: its API image
- * takes the pair out of conflux (`src/conflux/`).
+ * The pinned pair the specs run, fetched by CI from `veil-net/anchor-releases`
+ * (`dev-latest`, `ci/anchor-pair.sh`). Not what a deployment runs: its API
+ * image takes the pair out of conflux (`src/conflux/`).
  */
 export const PINNED_BIN = join(ROOT, 'bin');
 export const PINNED_ANCHORD = join(PINNED_BIN, 'anchord-linux-amd64');
 
-/** The CI tree's guardian credential, or wherever this names one. */
+/** The delegated test guardian credential (`GUARDIAN_TEST_CREDENTIAL`, or `ci/tree/` fallback). */
 export const CREDENTIAL_PATH =
   process.env.GUARDIAN_TEST_CREDENTIAL ??
   join(ROOT, 'ci', 'tree', 'guardian.credentials');

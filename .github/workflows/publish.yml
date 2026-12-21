@@ -155,6 +155,8 @@ jobs:
             --label "org.opencontainers.image.created=${CREATED}"
             --label "org.opencontainers.image.title=VeilNet Guardian (${SERVICE})"
             --output "type=image,name=${IMAGE},push-by-digest=true,name-canonical=true,push=true"
+            --cache-from "type=gha,scope=publish-${SERVICE}"
+            --cache-to "type=gha,mode=max,scope=publish-${SERVICE}"
             --metadata-file metadata.json
           )
           case "$SERVICE" in
@@ -214,7 +216,8 @@ jobs:
               case "$cfg_digest" in sha256:*) ;; *) echo "::error::no config digest in ${IMAGE}@${DIGEST}" >&2; exit 1 ;; esac
               repo_path="${IMAGE#ghcr.io/}"
               reg_token="$(printf 'Authorization: Basic %s\n' "$(printf '%s:%s' "$GITHUB_ACTOR" "$GH_TOKEN" | base64 -w0)" |
-                curl -fsSL --retry 5 --retry-delay 2 --retry-all-errors -H @- "https://ghcr.io/token?scope=repository:${repo_path}:pull" | jq -r '.token')"
+                curl -fsSL --retry 5 --retry-delay 2 --retry-all-errors -H @- "https://ghcr.io/token?scope=repository:${repo_path}:pull" | jq -r '.token // empty')"
+              [ -n "$reg_token" ] || { echo "::error::failed to obtain GHCR pull token for ${repo_path}" >&2; exit 1; }
               got_channel="$(printf 'Authorization: Bearer %s\n' "$reg_token" |
                 curl -fsSL --retry 5 --retry-delay 2 --retry-all-errors -H @- "https://ghcr.io/v2/${repo_path}/blobs/${cfg_digest}" |
                 jq -r '.config.Env[]? | select(startswith("CONFLUX_CHANNEL=")) | sub("^CONFLUX_CHANNEL=";"")' | head -n 1)"
@@ -327,9 +330,20 @@ jobs:
               tag_list+=("\`${t}\`")
             done
             # --prefer-index=false preserves the exact single-arch manifest digest
-            # so every tag points to the exact digest attested above.
-            docker buildx imagetools create --prefer-index=false \
-              "${tag_args[@]}" "${image}@${digest}"
+            # so every tag points to the exact digest attested above. Retry on
+            # transient GHCR errors so an atomic multi-service tag loop never
+            # splits a release across two versions.
+            created=0
+            for attempt in 1 2 3 4; do
+              if docker buildx imagetools create --prefer-index=false \
+                "${tag_args[@]}" "${image}@${digest}"; then
+                created=1
+                break
+              fi
+              echo "retrying imagetools create for ${image} (attempt ${attempt}/4)..." >&2
+              sleep $((attempt * 2))
+            done
+            [ "$created" -eq 1 ] || { echo "::error::failed to tag ${image}@${digest}" >&2; exit 1; }
             for t in $TAGS; do
               tagged_digest=""
               for attempt in 1 2 3 4 5 6; do
@@ -404,12 +418,22 @@ jobs:
             -v "$RUNNER_TEMP/helm-cfg:/helm-cfg" \
             -e HELM_REGISTRY_CONFIG=/helm-cfg/config.json \
             "$HELM_IMAGE" registry login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
-          push_out="$(docker run --rm \
-            -v "$RUNNER_TEMP/helm-cfg:/helm-cfg" \
-            -v "$RUNNER_TEMP/chart-out:/out:ro" \
-            -e HELM_REGISTRY_CONFIG=/helm-cfg/config.json \
-            "$HELM_IMAGE" push "/out/guardian-${CHART_VERSION}.tgz" oci://ghcr.io/veil-net/guardian/charts 2>&1)"
+          push_out=""
+          pushed=0
+          for attempt in 1 2 3 4; do
+            if push_out="$(docker run --rm \
+              -v "$RUNNER_TEMP/helm-cfg:/helm-cfg" \
+              -v "$RUNNER_TEMP/chart-out:/out:ro" \
+              -e HELM_REGISTRY_CONFIG=/helm-cfg/config.json \
+              "$HELM_IMAGE" push "/out/guardian-${CHART_VERSION}.tgz" oci://ghcr.io/veil-net/guardian/charts 2>&1)"; then
+              pushed=1
+              break
+            fi
+            echo "retrying helm push (attempt ${attempt}/4): ${push_out}" >&2
+            sleep $((attempt * 2))
+          done
           printf '%s\n' "$push_out"
+          [ "$pushed" -eq 1 ] || { echo "::error::helm push failed for guardian:${CHART_VERSION}" >&2; exit 1; }
           digest="$(printf '%s\n' "$push_out" | sed -n 's/^Digest:[[:space:]]*\(sha256:[0-9a-f]\{64\}\)$/\1/p' | head -n 1)"
           case "$digest" in
             sha256:*) ;;

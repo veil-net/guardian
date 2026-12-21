@@ -178,9 +178,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      # The unit suite drives the pair pinned to the CI tree (src/testing/credential.ts),
-      # signing beneath ci/tree/guardian.credentials. Without the pair it fails
-      # rather than skips.
+      # The unit suite drives the dev-latest anchor pair from veil-net/anchor-releases
+      # (src/testing/credential.ts), signing beneath GUARDIAN_DEV_TEST_CREDENTIAL.
+      # Without the pair it fails rather than skips.
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: anchor-pair
@@ -338,8 +338,10 @@ jobs:
             echo NODE_UID=1000
             echo GUARDIAN_LOGIN_BANNER=on
           } >> "$env"
-          out="$(docker compose --env-file "$env" config --quiet 2>&1)"
+          rc=0
+          out="$(docker compose --env-file "$env" config --quiet 2>&1)" || rc=$?
           [ -z "$out" ] || printf '%s\n' "$out"
+          [ "$rc" -eq 0 ] || exit "$rc"
           if grep -q 'variable is not set' <<<"$out"; then
             echo "::error::docker-compose.yml reads a variable neither .env.example nor setup.sh provides"
             exit 1
@@ -378,7 +380,7 @@ jobs:
   # The API image as a deployment builds it: from the newest release of this
   # run's conflux channel, fetched and verified by the Dockerfile's conflux
   # stage (src/conflux/conflux.release.ts). What runs it is the deployment's
-  # business; the suites run the CI tree's builds instead.
+  # business; the suites run the conflux job's dev-latest build instead.
   image-api:
     name: Image · api, on conflux ${{ inputs.channel || 'latest' }}
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
@@ -436,11 +438,10 @@ jobs:
         if: always()
         run: docker image rm --force "$TAG" >/dev/null 2>&1 || true
 
-  # The whole product, sealed (ci/system/run.sh): setup.sh's stack on the CI
-  # tree's credential, every network internal, the conflux job's build in the
-  # API image (setup.sh --conflux) and on real machines in real sub-realms, and
-  # every role through the console. On a run started by hand too, which is how
-  # the other channel's conflux is put through it.
+  # The whole product, sealed (ci/system/run.sh): setup.sh's stack on the
+  # delegated dev-genesis credential (GUARDIAN_DEV_TEST_CREDENTIAL), every
+  # network internal, the conflux job's build in the API image (setup.sh --conflux)
+  # and on real machines in real sub-realms, and every role through the console.
   #
   # One run at a time per runner host, by a lock inside run.sh: a concurrency
   # group here would cancel the queued runs rather than let them wait.
@@ -485,12 +486,14 @@ jobs:
         run: |
           run="guardian-system-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
           docker rm -f "${run}-runner" >/dev/null 2>&1 || true
+          rm -rf "${RUNNER_TEMP}/system-report"
           ci/system/sweep.sh --only "$run"
       # The HTML report and the stack's and machines' logs, redacted before they
       # leave the run (ci/system/redact.py), and the masked evidence screenshots.
-      # No trace, video or unmasked screen.
+      # No trace, video or unmasked screen. Never runs when cancelled, since
+      # SIGKILLing the runner container skips redact.py.
       - name: Report
-        if: always()
+        if: ${{ !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: system-report

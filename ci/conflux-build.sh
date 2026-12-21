@@ -7,11 +7,10 @@
 #                                                    exit 3, writing nothing, when none is kept
 #
 # The conflux the system suite runs, on its machines and in the API image (setup.sh's local
-# conflux), around the pair ci/anchor-pair.sh built pinned to the CI tree: conflux's own
-# releases carry an anchord pinned to the production or the dev genesis, which the CI tree's
-# credential cannot run under. CONFLUX_SRC is conflux at the commit its release for the
-# channel was built from, which CI checks out, so what runs is that release's conflux with
-# only its pin changed.
+# conflux), around the dev-latest anchor pair ci/anchor-pair.sh fetched from
+# veil-net/anchor-releases: this builds conflux at the commit its release for the channel was
+# built from, embedding that exact verified pair so unit, e2e, and system suites exercise the
+# exact dev-latest anchord and lockdown anchorctl without rebuilding anchor from source.
 #
 # Built with conflux's own `make build`, in Go's image at the version conflux's go.mod names,
 # into CONFLUX_SRC's anchor/bin and bin/, both gitignored there: bin/conflux is where the API's
@@ -52,24 +51,31 @@ if [ ! -x "${kept}/conflux" ]; then
   fi
   go="$(sed -n 's/^go \([0-9.]*\)$/\1/p' "${SRC}/go.mod")"
   [ -n "$go" ] || die "${SRC}/go.mod names no Go version"
-  mkdir -p "$(dirname "$OUT")" "${CACHE}/go" "$(dirname "$kept")"
-  echo "conflux-build: building conflux ${commit:0:12} for linux/amd64 around anchord ${anchord:0:12}, in golang:${go}"
-  mkdir -p "${SRC}/anchor/bin"
-  install -m 0755 "${PAIR}/anchord-linux-amd64" "${PAIR}/anchorctl-linux-amd64" "${SRC}/anchor/bin/"
-  # shellcheck disable=SC2086 # GUARDIAN_CI_DOCKER_ARGS is a list of arguments
-  docker run --rm --user "$(id -u):$(id -g)" \
-    --env HOME=/tmp/home --env GOTOOLCHAIN=local \
-    --env GOCACHE=/cache/build --env GOMODCACHE=/cache/mod --env GOPATH=/cache/path \
-    --volume "${SRC}:/src" --volume "${CACHE}/go:/cache" \
-    --workdir /src ${GUARDIAN_CI_DOCKER_ARGS:-} \
-    "golang:${go}" \
-    make build
-  # Staged and published as ci/anchor-pair.sh does, so two runs building the
-  # same conflux at once cannot delete each other's.
-  staged="$(mktemp -d "${kept}.new.XXXXXX")"
-  install -m 0755 "${SRC}/bin/conflux" "${staged}/conflux"
-  [ -x "${kept}/conflux" ] || rm -rf "$kept"
-  mv -T "$staged" "$kept" 2>/dev/null || rm -rf "$staged"
+  mkdir -p "$(dirname "$OUT")" "${CACHE}/go" "$(dirname "$kept")" "${CACHE}/locks"
+  exec 9>"${CACHE}/locks/conflux-build-$(basename "$kept").lock"
+  flock 9
+  if [ -x "${kept}/conflux" ]; then
+    echo "conflux-build: conflux ${commit:0:12} around anchord ${anchord:0:12}, already built (${kept})"
+  else
+    echo "conflux-build: building conflux ${commit:0:12} for linux/amd64 around anchord ${anchord:0:12}, in golang:${go}"
+    mkdir -p "${SRC}/anchor/bin"
+    install -m 0755 "${PAIR}/anchord-linux-amd64" "${PAIR}/anchorctl-linux-amd64" "${SRC}/anchor/bin/"
+    # shellcheck disable=SC2086 # GUARDIAN_CI_DOCKER_ARGS is a list of arguments
+    docker run --rm --user "$(id -u):$(id -g)" \
+      --env HOME=/tmp/home --env GOTOOLCHAIN=local \
+      --env GOCACHE=/cache/build --env GOMODCACHE=/cache/mod --env GOPATH=/cache/path \
+      --volume "${SRC}:/src" --volume "${CACHE}/go:/cache" \
+      --workdir /src ${GUARDIAN_CI_DOCKER_ARGS:-} \
+      "golang:${go}" \
+      make build
+    staged="$(mktemp -d "${kept}.new.XXXXXX")"
+    trap 'rm -rf "$staged"' EXIT
+    install -m 0755 "${SRC}/bin/conflux" "${staged}/conflux"
+    rm -rf "$kept"
+    mv -T "$staged" "$kept"
+    trap - EXIT
+  fi
+  exec 9>&-
 else
   mkdir -p "$(dirname "$OUT")"
   echo "conflux-build: conflux ${commit:0:12} around anchord ${anchord:0:12}, already built (${kept})"

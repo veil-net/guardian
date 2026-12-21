@@ -8,9 +8,9 @@
 #
 #   --conflux FILE    the conflux the stack and its machines run: a linux/amd64 build
 #                     whose anchord is pinned to the credential's genesis. CI builds it
-#                     around the pair pinned to the CI tree (ci/conflux-build.sh)
+#                     around the dev-latest pair from veil-net/anchor-releases (ci/conflux-build.sh)
 #   --credential FILE the realm credential, one that can delegate (default
-#                     ci/tree/guardian.credentials, the CI tree's: docs/ci.md)
+#                     $GUARDIAN_TEST_CREDENTIAL if set, else ci/tree/guardian.credentials)
 #   --artifacts DIR   where the report and the logs go, both redacted (default ./system-report)
 #   --keep            leave the stack and machines up afterwards, to look at
 #   --evidence        save screenshots of the key pages (sensitive fields masked) to ARTIFACTS/evidence
@@ -30,7 +30,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 HERE="${ROOT}/ci/system"
 
-CREDENTIAL_FILE="${ROOT}/ci/tree/guardian.credentials"
+CREDENTIAL_FILE="${GUARDIAN_TEST_CREDENTIAL:-${ROOT}/ci/tree/guardian.credentials}"
 CONFLUX=""
 ARTIFACTS="${ROOT}/system-report"
 KEEP=0

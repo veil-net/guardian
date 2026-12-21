@@ -40,14 +40,14 @@ accurate (`workflow.md` step 8). Paths are relative to the guardian root.
 
 ## Running package commands
 
-`ci/run.sh <image> <api|app> <command…>` runs a frozen install, then the
+`ci/run.sh <image> <api|app|mcp> <command…>` runs a frozen install, then the
 command, in a container as the calling user. The `node_modules` and pnpm store
 live under `${GUARDIAN_CI_CACHE:-~/.cache/guardian-ci}`. This is how CI runs
 everything. Use the same image CI pins (`NODE_IMAGE` in `ci.yml`, now
 `node:26-trixie-slim`). Host-side commands (`pnpm test:e2e`,
 `pnpm test:e2e:live`, `drizzle-kit`, `pnpm proto*`) need
 `pnpm install --frozen-lockfile` in that package first. The host has node, pnpm,
-go, docker (compose v2), `actionlint`, `gh`, `jq`, `protoc` (host may trail `api/scripts/protoc.mjs`, currently `37.0` — let `scripts/protoc.mjs` fetch the pinned one or pass `PROTOC=`),
+go, docker (compose v2), `actionlint`, `gh`, `jq`, `protoc` (host may trail `api/scripts/protoc.mjs`, currently `37.1` — let `scripts/protoc.mjs` fetch the pinned one or pass `PROTOC=`),
 `openssl`, `make`, and non-interactive `sudo`. It has no `shellcheck`, so use
 the container.
 

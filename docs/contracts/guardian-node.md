@@ -198,7 +198,7 @@ Optional; when present, it matches `anchor.v1.ExportConfig` protojson field-for-
 
 - **Identity overwrite:** The Guardian Collector replaces `guardian_node` with the authenticated username from the `authorization` header so a node cannot spoof another node's metrics.
 - **`caCert`:** Under `GUARDIAN_TLS=internal`, Guardian embeds the stack CA PEM (base64-encoded inside `inline`) so nodes verify the Collector without installing a host CA. Under external/ACME TLS or `insecure: true`, `caCert` is omitted.
-- **`flows`:** Controls `anchor`'s flow observer (`conflux up --observe`). The observer runs under the node's credential and pauses export while a credential is expired.
+- **`flows`:** Controls `anchor`'s flow observer (`conflux up --observe`). The observer and OTLP export run under the node's credential and pause export while the credential has expired or the realm chain is isolated/cut (`CredExpired() || RealmIsolated()`), while in-band telemetry pull continues within the realm.
 - **Separate collector secret:** Each node receives a distinct `collectorSecret` so compromising the Collector cannot yield renewal credentials.
 - **Import-once semantics:** `conflux enrol` validates the entire block (`Validate` in `internal/config/export.go` — rejecting invalid endpoints, unknown fields, missing signals, or malformed mTLS pairs, aborting enrolment on error) and copies it once into `conflux.json` if no `export` block already exists. Subsequent boots use `conflux.json` directly.
 

@@ -130,11 +130,19 @@ spec:
   duration: {{ .Values.tls.duration }}
   renewBefore: {{ .Values.tls.renewBefore }}
   commonName: {{ .Values.hostname | quote }}
+  {{- $hostIsIp := regexMatch "^([0-9]{1,3}\\.){3}[0-9]{1,3}$" .Values.hostname }}
+  {{- if not $hostIsIp }}
   dnsNames:
     - {{ .Values.hostname | quote }}
-  {{- if .Values.hostIp }}
+  {{- end }}
+  {{- if or $hostIsIp .Values.hostIp }}
   ipAddresses:
+    {{- if $hostIsIp }}
+    - {{ .Values.hostname | quote }}
+    {{- end }}
+    {{- if and .Values.hostIp (ne .Values.hostIp .Values.hostname) }}
     - {{ .Values.hostIp | quote }}
+    {{- end }}
   {{- end }}
   usages:
     - digital signature

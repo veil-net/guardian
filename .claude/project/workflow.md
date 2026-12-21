@@ -55,20 +55,22 @@ These cost something that can't be undone. Check each one before acting.
   read it or build against it. Guardian never runs `anchor`'s `make release`;
   `ci/anchor-pair.sh` fetches verified prebuilt `dev-latest` binaries from
   `veil-net/anchor-releases`.
-- **Always pinned binaries.** Every suite runs the pair pinned to the CI tree
+- **Always pinned binaries.** Every suite runs the `dev-latest` pair fetched from
+  `veil-net/anchor-releases` (with `GUARDIAN_DEV_TEST_CREDENTIAL` / `GUARDIAN_TEST_CREDENTIAL`)
   and the conflux built around it; a deployment's image runs conflux's own
   release of its channel. Never build or run an unpinned anchor for guardian,
-  never mint a genesis but the CI tree's (and that only when the user asks), and
-  never put the CI tree's credential or binaries in a deployment. Test images
+  and never put a dev/test credential or binaries in a deployment. Test images
   never take the deployment's tags: the e2e suite builds `guardian-e2e/*`, and
   compose's own `guardian/*:<version>` tags are the deployment's, so anything
   built from a second checkout must not reuse them.
-- **Starting a database over loses its fleet.** A schema change regenerates the
-  one migration (`rules.md` Rule 4), and a deployment's guardian database is
-  then started over. Never do that to this host's own stack unless the user
-  says so; the suites run on throwaway databases of their own.
+- **Starting a database over loses its fleet.** Schema changes are applied as
+  forward-only additive Drizzle migrations (`rules.md` Rule 4); never edit an
+  already-shipped migration in place or reset a live deployment's database
+  unless the owner explicitly asks. The suites run on throwaway databases of
+  their own.
 - **Tests never reach a real `renewalUrl`**, and never ingest this host's
-  `secrets/guardian_credential`: only the CI tree's.
+  `secrets/guardian_credential`: only the delegated dev-genesis test credential
+  (`GUARDIAN_TEST_CREDENTIAL`, or `ci/tree/` fallback for static sample specs).
 
 ## Workflow
 

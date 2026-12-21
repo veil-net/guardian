@@ -481,7 +481,8 @@ export class GuardianService
       this.logger.warn(
         `This realm's delegation ${lapsed ? `expired at ${credential.notAfter}` : `was severed at ${credential.severedAt}`}, ` +
           'so it is cut from the genesis tree: existing nodes keep exchanging ' +
-          'data within their sub-realms and revocation and telemetry continue, ' +
+          'data within their sub-realms and revocation and in-band telemetry continue ' +
+          '(while OTLP export pauses until renewed), ' +
           'while new commissioning, delegation and credential renewal beneath ' +
           'the expired link pause and the link above (bootstrap, relays, ' +
           'external peers) is lost. A fresh credential rejoins it and resumes ' +

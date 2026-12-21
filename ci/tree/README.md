@@ -1,18 +1,21 @@
 # The CI tree
 
-Test-only realm tree used by Guardian's automated test suites: a genesis root,
-a parent realm beneath it, and a Guardian realm beneath that — matching the
-hierarchy of a production deployment credential. Valid until `2036-11-01`.
+Static offline realm-tree fixture (`formatVersion: 1`, valid until `2036-11-01`)
+used by unit tests that parse or round-trip a committed credential sample
+(`conflux-node.sample.spec.ts`, `guardian.credential.spec.ts`) without requiring
+a live secret.
 
-**Production and dev binaries reject this tree.** Every published `anchord` and
-`conflux` binary is compiled with either the production (`latest`) or dev
-(`dev-latest`) genesis pin and refuses to start or sign under any other genesis.
-Only test binaries compiled from `anchor` source with `GENESIS_DIR=ci/tree`
-accept this tree, so committing these fixture keys carries no security risk.
+**Live CI suites (`api`, `system`, and `test:e2e`) run under `dev-latest`
+binaries from `veil-net/anchor-releases` and a delegated dev-genesis credential
+(`GUARDIAN_DEV_TEST_CREDENTIAL` / `GUARDIAN_TEST_CREDENTIAL`), not this
+fixture.** Production (`latest`) and dev (`dev-latest`) `anchord`/`conflux`
+binaries reject this tree because it descends from a synthetic test genesis;
+only binaries compiled with `GENESIS_DIR=ci/tree` accept it, so committing
+these fixture keys carries no security risk.
 
 | File | Description |
 |---|---|
-| `guardian.credentials` | Base64-encoded offline Guardian realm credential (`pathLen=2`, no renewal URL/token), used by unit, e2e, and system suites. |
+| `guardian.credentials` | Base64-encoded offline Guardian realm credential fixture (`pathLen=2`, no renewal URL/token), used for offline format/sample unit tests and as the fallback when `GUARDIAN_TEST_CREDENTIAL` is unset. |
 | `genesis.pin` | Genesis realm ID compiled into CI test binaries (`make release GENESIS_DIR=ci/tree`). |
 | `genesis.pub`, `genesis.key` | Test genesis root keypair. |
 | `parent.pub`, `parent.key`, `parent.chain` | Intermediate parent realm (`pathLen=3`) used to delegate test Guardian realms. |
