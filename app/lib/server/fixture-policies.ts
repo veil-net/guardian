@@ -14,6 +14,10 @@ import type {
   ApiSimulationResult,
 } from "@/lib/guardian/api-types"
 import { isValidCidr } from "@/lib/guardian/control"
+import { FIXTURE_NOW } from "@/lib/guardian/format"
+
+const baseNow = (notAfter: string) =>
+  Date.parse(notAfter) < Date.now() - 86_400_000 ? FIXTURE_NOW : Date.now()
 
 const ACTIVE_DEFENSE_KINDS = new Set<ApiPolicyKind>([
   "tarpit",
@@ -115,7 +119,7 @@ export interface FixturePoliciesDeps {
 }
 
 export function createFixturePolicies(deps: FixturePoliciesDeps) {
-  const now = Date.now()
+  const now = FIXTURE_NOW
   const iso = (offsetMin: number) => new Date(now + offsetMin * 60_000).toISOString()
 
   const findNode = (realmId: string, nodeId: string) =>
@@ -506,7 +510,7 @@ export function createFixturePolicies(deps: FixturePoliciesDeps) {
     `${prefix}-0000-4000-8000-${String(++seq).padStart(12, "0")}`
 
   const sweepExpired = () => {
-    const t = Date.now()
+    const t = FIXTURE_NOW
     for (const p of policies) {
       if (p.status === "active" && p.notAfter && Date.parse(p.notAfter) <= t) {
         p.status = "expired"
@@ -711,10 +715,11 @@ export function createFixturePolicies(deps: FixturePoliciesDeps) {
         }
         const notAfter = typeof body.notAfter === "string" && body.notAfter ? body.notAfter : null
         if (ACTIVE_DEFENSE_KINDS.has(kind)) {
-          if (!notAfter || Date.parse(notAfter) <= Date.now()) {
+          const refNow = notAfter ? baseNow(notAfter) : FIXTURE_NOW
+          if (!notAfter || Date.parse(notAfter) <= refNow) {
             throw deps.refusal(400, `Active defense policy ${kind} requires a future notAfter within 7 days.`)
           }
-          if (Date.parse(notAfter) - Date.now() > MAX_ACTIVE_DEFENSE_TTL_MS) {
+          if (Date.parse(notAfter) - refNow > MAX_ACTIVE_DEFENSE_TTL_MS) {
             throw deps.refusal(400, "Active defense TTL must not exceed 7 days.")
           }
         }
@@ -822,7 +827,7 @@ export function createFixturePolicies(deps: FixturePoliciesDeps) {
 
       if (method === "POST" && action === "extend") {
         const nextEnd = String(body.notAfter ?? "")
-        if (!nextEnd || Date.parse(nextEnd) <= Date.now()) {
+        if (!nextEnd || Date.parse(nextEnd) <= baseNow(nextEnd)) {
           throw deps.refusal(400, "notAfter must be in the future.")
         }
         row.notAfter = nextEnd
@@ -919,7 +924,7 @@ export function createFixturePolicies(deps: FixturePoliciesDeps) {
         ) {
           throw deps.refusal(403, "You may only request temporary access involving a node you own.")
         }
-        if (!notAfter || Date.parse(notAfter) <= Date.now()) {
+        if (!notAfter || Date.parse(notAfter) <= baseNow(notAfter)) {
           throw deps.refusal(400, "notAfter must be in the future.")
         }
         const ts = new Date().toISOString()
