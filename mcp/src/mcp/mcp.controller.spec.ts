@@ -1269,5 +1269,32 @@ describe('McpController (Streamable HTTP)', () => {
       expect.anything(),
       { reason: 'incident resolved' },
     );
+
+    const zeroPort = await rpc(
+      {
+        jsonrpc: '2.0',
+        id: 741,
+        method: 'tools/call',
+        params: {
+          name: 'redirect_node_to_honeypot',
+          arguments: {
+            realmId: REALM_ID,
+            nodeId: NODE_ID,
+            honeypotNodeId: HONEYPOT_ID,
+            honeypotPort: 0,
+          },
+        },
+      },
+      'Bearer tok-p3-full',
+    ).expect(200);
+    expect(parseRpc<{ isError?: boolean }>(zeroPort.text).result.isError).not.toBe(true);
+    expect(api.post).toHaveBeenCalledWith(
+      `/realms/${REALM_ID}/policies`,
+      expect.anything(),
+      expect.objectContaining({
+        kind: 'redirect',
+        spec: expect.objectContaining({ honeypotPort: 0 }),
+      }),
+    );
   });
 });

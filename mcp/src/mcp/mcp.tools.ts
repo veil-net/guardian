@@ -964,20 +964,14 @@ export function registerGuardianTools(
         }),
     );
 
-    const REASON_256 = z
-      .string()
-      .trim()
-      .min(1)
-      .refine(
-        (s) => Buffer.byteLength(s, 'utf8') <= 256,
-        'must be at most 256 bytes of UTF-8',
-      );
-    const BANNER_256 = z
+    const UTF8_256 = z
       .string()
       .refine(
         (s) => Buffer.byteLength(s, 'utf8') <= 256,
         'must be at most 256 bytes of UTF-8',
       );
+    const REASON_256 = UTF8_256.trim().min(1);
+    const BANNER_256 = UTF8_256;
     const isValidPortRange = (portMin: number, portMax: number): boolean =>
       (portMin === 0 && portMax === 0) ||
       (portMin >= 1 && portMax >= portMin && portMax <= 65_535);
@@ -1175,14 +1169,7 @@ export function registerGuardianTools(
         inputSchema: {
           realmId: UUID.describe('Realm UUID'),
           grantRowId: UUID.describe('JIT grant row UUID'),
-          reason: z
-            .string()
-            .trim()
-            .refine(
-              (s) => Buffer.byteLength(s, 'utf8') <= 256,
-              'must be at most 256 bytes of UTF-8',
-            )
-            .optional(),
+          reason: UTF8_256.trim().optional(),
         },
         annotations: DESTRUCTIVE,
       },
@@ -1223,7 +1210,13 @@ export function registerGuardianTools(
               .default(6),
             portMin: z.number().int().min(0).max(65_535).default(0),
             portMax: z.number().int().min(0).max(65_535).default(0),
-            honeypotPort: z.number().int().min(1).max(65_535).default(2222),
+            honeypotPort: z
+              .number()
+              .int()
+              .min(0)
+              .max(65_535)
+              .default(2222)
+              .describe('0 preserves original destination port'),
             durationMinutes: DEFENSE_TTL,
           },
           annotations: DESTRUCTIVE,
