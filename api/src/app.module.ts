@@ -26,6 +26,7 @@ import { ConfluxNodeModule } from './conflux-node/conflux-node.module';
 import { GuardianModule } from './guardian/guardian.module';
 import { ObservabilityModule } from './observability/observability.module';
 import { PkiModule } from './pki/pki.module';
+import { PoliciesModule } from './policies/policies.module';
 import { RealmModule } from './realm/realm.module';
 import { RealmMembersModule } from './realm/realm-members.module';
 import { RealmControlModule } from './realm-control/realm-control.module';
@@ -111,6 +112,11 @@ import { ServiceAccountsModule } from './service-accounts/service-accounts.modul
     // nodes through its admin node, which ObservabilityModule runs, and the
     // record of it. Nothing depends on it either.
     RealmControlModule,
+
+    // Replicated policy CRUD, active defense, rule simulation, and (next
+    // commit) offline JIT grants. Sits on top of RealmControlModule's admin
+    // node power window and control_events log.
+    PoliciesModule,
 
     // What the machines' observers saw of the cryptography around them,
     // handed over by the collector and read by auditors. A view, like

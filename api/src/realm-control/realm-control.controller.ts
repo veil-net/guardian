@@ -64,7 +64,7 @@ const uuid = new ParseUUIDPipe({ version: '4' });
  * `anchor`'s `proto.MaxWireTime` (`1<<62 - 1` ns = 2116-02-20T23:53:38.427Z).
  * Both blocks and policy quarantines are bounded by it on the wire.
  */
-const MAX_WIRE_TIME_MS = Number(((1n << 62n) - 1n) / 1_000_000n);
+export const MAX_WIRE_TIME_MS = Number(((1n << 62n) - 1n) / 1_000_000n);
 
 /**
  * Realm control: what operators do to a realm's nodes through its admin node,
@@ -376,7 +376,7 @@ export class RealmControlController {
   }
 }
 
-function parseFutureNotAfter(
+export function parseFutureNotAfter(
   raw: string | null | undefined,
   label: string,
 ): Date | null {

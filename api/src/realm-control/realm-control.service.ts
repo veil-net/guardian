@@ -927,7 +927,10 @@ function unbound(entry: string): string {
  * `@a+b` subnet bindings, Go `%q`-quoted taint validation errors, and any
  * submitted sensitive taint labels echoed as delimited tokens.
  */
-function scrubBindings(message: string, sensitive?: readonly string[]): string {
+export function scrubBindings(
+  message: string,
+  sensitive?: readonly string[],
+): string {
   let out = message
     .replace(/@[^\s,;:'")\]]+/g, '@…')
     .replace(
