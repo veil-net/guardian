@@ -3178,3 +3178,209 @@ export type AccessReviewItemRow = typeof accessReviewItems.$inferSelect;
 
 export type SigningKeyRow = typeof signingKeys.$inferSelect;
 export type EvidencePackRow = typeof evidencePacks.$inferSelect;
+
+/**
+ * Policy kinds replicated over `anchor/policy/1`.
+ * Active Defense kinds (`tarpit`, `mirage`, `freeze-egress`, `redirect`)
+ * require a non-null `notAfter` TTL at the database boundary so automated or
+ * operator deception/isolation rules always expire on their own.
+ */
+export type RealmPolicyKind =
+  | 'rules'
+  | 'quarantine'
+  | 'rate-limit'
+  | 'residency'
+  | 'canary'
+  | 'tarpit'
+  | 'mirage'
+  | 'freeze-egress'
+  | 'redirect'
+  | 'crypto-gate'
+  | 'dns'
+  | 'data-acl'
+  | 'data-freeze';
+
+export type RealmPolicyStatus = 'active' | 'paused' | 'expired' | 'deleted';
+
+/**
+ * Desired and published `anchor/policy/1` entries per sub-realm.
+ *
+ * `targetKey` is empty string (`''`) for realm-wide defaults, an `AnchorID`
+ * for per-node entries, or a bucket identifier for `data-acl` / `data-freeze`
+ * entries so Postgres's unique index catches live duplicates without treating
+ * two NULLs as distinct.
+ */
+export const realmPolicies = pgTable(
+  'realm_policies',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    realmId: uuid('realm_id')
+      .notNull()
+      .references(() => realms.id, { onDelete: 'restrict' }),
+    kind: text('kind').$type<RealmPolicyKind>().notNull(),
+    name: text('name').notNull(),
+    targetKey: text('target_key').notNull().default(''),
+    targetNodeId: uuid('target_node_id').references(() => nodes.id, {
+      onDelete: 'set null',
+    }),
+    spec: jsonb('spec').$type<Record<string, unknown>>().notNull(),
+    status: text('status')
+      .$type<RealmPolicyStatus>()
+      .notNull()
+      .default('active'),
+    notAfter: timestamp('not_after', { withTimezone: true, precision: 3 }),
+    publishedGen: bigint('published_gen', { mode: 'bigint' }),
+    publishedAt: timestamp('published_at', {
+      withTimezone: true,
+      precision: 3,
+    }),
+    reached: integer('reached'),
+    sourceIdpRuleId: text('source_idp_rule_id'),
+    createdBySubject: text('created_by_subject').notNull(),
+    createdByUsername: text('created_by_username'),
+    createdAt: timestamp('created_at', { withTimezone: true, precision: 3 })
+      .notNull()
+      .defaultNow(),
+    updatedBySubject: text('updated_by_subject').notNull(),
+    updatedByUsername: text('updated_by_username'),
+    updatedAt: timestamp('updated_at', { withTimezone: true, precision: 3 })
+      .notNull()
+      .defaultNow(),
+    deletedBySubject: text('deleted_by_subject'),
+    deletedByUsername: text('deleted_by_username'),
+    deletedAt: timestamp('deleted_at', { withTimezone: true, precision: 3 }),
+  },
+  (table) => [
+    check(
+      'realm_policies_kind_valid',
+      sql`${table.kind} IN ('rules', 'quarantine', 'rate-limit', 'residency', 'canary', 'tarpit', 'mirage', 'freeze-egress', 'redirect', 'crypto-gate', 'dns', 'data-acl', 'data-freeze')`,
+    ),
+    check(
+      'realm_policies_status_valid',
+      sql`${table.status} IN ('active', 'paused', 'expired', 'deleted')`,
+    ),
+    check(
+      'realm_policies_active_defense_ttl',
+      sql`${table.kind} NOT IN ('tarpit', 'mirage', 'freeze-egress', 'redirect') OR ${table.notAfter} IS NOT NULL`,
+    ),
+    uniqueIndex('realm_policies_live_target')
+      .on(table.realmId, table.kind, table.targetKey)
+      .where(sql`${table.status} IN ('active', 'paused')`),
+    index('realm_policies_realm_kind').on(
+      table.realmId,
+      table.kind,
+      table.updatedAt.desc(),
+    ),
+    index('realm_policies_expiry')
+      .on(table.notAfter)
+      .where(sql`${table.status} = 'active' AND ${table.notAfter} IS NOT NULL`),
+  ],
+);
+
+export type JitGrantScopeKind = 'network' | 'data';
+
+export type JitGrantStatus =
+  | 'pending'
+  | 'active'
+  | 'denied'
+  | 'revoked'
+  | 'expired';
+
+/**
+ * Time-bounded just-in-time access grants published as `PolicyJIT` over
+ * `anchor/policy/1` (for L4 network paths or `anchor/data/1` bucket/prefix
+ * access), supporting both standalone Console approval and external PIM
+ * tickets.
+ */
+export const jitGrants = pgTable(
+  'jit_grants',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    realmId: uuid('realm_id')
+      .notNull()
+      .references(() => realms.id, { onDelete: 'restrict' }),
+    grantId: text('grant_id').notNull(),
+    scopeKind: text('scope_kind')
+      .$type<JitGrantScopeKind>()
+      .notNull()
+      .default('network'),
+    status: text('status').$type<JitGrantStatus>().notNull().default('pending'),
+    requesterSubject: text('requester_subject').notNull(),
+    requesterUsername: text('requester_username'),
+    approverSubject: text('approver_subject'),
+    approverUsername: text('approver_username'),
+    approvedAt: timestamp('approved_at', { withTimezone: true, precision: 3 }),
+    externalTicketId: text('external_ticket_id'),
+    reason: text('reason').notNull(),
+    targetNodeId: uuid('target_node_id').references(() => nodes.id, {
+      onDelete: 'set null',
+    }),
+    targetAnchorId: text('target_anchor_id').notNull(),
+    clientNodeId: uuid('client_node_id').references(() => nodes.id, {
+      onDelete: 'set null',
+    }),
+    clientAnchorId: text('client_anchor_id').notNull(),
+    dstCidr: text('dst_cidr'),
+    proto: text('proto'),
+    portStart: integer('port_start'),
+    portEnd: integer('port_end'),
+    dataBucket: text('data_bucket'),
+    dataPrefix: text('data_prefix'),
+    dataOps: jsonb('data_ops').$type<string[]>(),
+    notBefore: timestamp('not_before', {
+      withTimezone: true,
+      precision: 3,
+    }).notNull(),
+    notAfter: timestamp('not_after', {
+      withTimezone: true,
+      precision: 3,
+    }).notNull(),
+    publishedGen: bigint('published_gen', { mode: 'bigint' }),
+    reached: integer('reached'),
+    revokedBySubject: text('revoked_by_subject'),
+    revokedByUsername: text('revoked_by_username'),
+    revokedAt: timestamp('revoked_at', { withTimezone: true, precision: 3 }),
+    revokeReason: text('revoke_reason'),
+    createdAt: timestamp('created_at', { withTimezone: true, precision: 3 })
+      .notNull()
+      .defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true, precision: 3 })
+      .notNull()
+      .defaultNow(),
+  },
+  (table) => [
+    check(
+      'jit_grants_scope_kind_valid',
+      sql`${table.scopeKind} IN ('network', 'data')`,
+    ),
+    check(
+      'jit_grants_status_valid',
+      sql`${table.status} IN ('pending', 'active', 'denied', 'revoked', 'expired')`,
+    ),
+    check('jit_grants_window_valid', sql`${table.notAfter} > ${table.notBefore}`),
+    check(
+      'jit_grants_ports_valid',
+      sql`(${table.portStart} IS NULL AND ${table.portEnd} IS NULL) OR (${table.portStart} >= 0 AND ${table.portStart} <= 65535 AND ${table.portEnd} >= ${table.portStart} AND ${table.portEnd} <= 65535)`,
+    ),
+    check(
+      'jit_grants_scope_fields_valid',
+      sql`(${table.scopeKind} = 'network' AND ${table.dataBucket} IS NULL) OR (${table.scopeKind} = 'data' AND ${table.dataBucket} IS NOT NULL)`,
+    ),
+    uniqueIndex('jit_grants_realm_grant_id').on(table.realmId, table.grantId),
+    index('jit_grants_realm_status_created').on(
+      table.realmId,
+      table.status,
+      table.createdAt.desc(),
+    ),
+    index('jit_grants_requester_created').on(
+      table.requesterSubject,
+      table.createdAt.desc(),
+    ),
+    index('jit_grants_active_expiry')
+      .on(table.notAfter)
+      .where(sql`${table.status} = 'active'`),
+  ],
+);
+
+export type RealmPolicyRow = typeof realmPolicies.$inferSelect;
+export type JitGrantRow = typeof jitGrants.$inferSelect;
