@@ -28,7 +28,7 @@ name: branch-flow
 # anchor read token.
 on:
   pull_request:
-    types: [opened, synchronize, reopened, edited]
+    types: [opened, synchronize, reopened, edited, labeled, unlabeled]
 
 permissions:
   contents: read
@@ -77,4 +77,5 @@ jobs:
           BASE_FROM: ${{ github.event.changes.base.ref.from }}
           REPO: ${{ github.repository }}
           ANCHOR_TOKEN: ${{ steps.app.outputs.token }}
+          ANCHOR_CHANNEL: ${{ (contains(github.event.pull_request.labels.*.name, 'anchor-dev') && 'dev-latest') || vars.CONFLUX_CHANNEL || 'latest' }}
         run: .github/scripts/branch-flow.sh
