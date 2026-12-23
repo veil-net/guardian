@@ -127,6 +127,10 @@ export interface RecordDetail {
   icmpError: string | null;
   tcpFlagsToServer: string[] | null;
   tcpFlagsToClient: string[] | null;
+  /** Policy and JIT attribution (`anchor.observed_flow.{rule_id,grant_id,jit_elevated}`). */
+  ruleId: string | null;
+  grantId: string | null;
+  jitElevated: boolean;
 }
 
 /** How a flow went, as anchor's docs/observe.md, "Records", names it. */
@@ -226,6 +230,9 @@ export interface Refusal {
   peer: string | null;
   /** What it was for: an overlay address and port, an IPv4 address, what an order asked for. */
   destination: string | null;
+  /** Policy and JIT attribution (`anchor.refused.{rule_id,grant_id}`). */
+  ruleId: string | null;
+  grantId: string | null;
   overflow: boolean;
   count: number;
   start: Date;
@@ -412,6 +419,8 @@ function refused(
     sourceAddress: address(text(`${R}source.address`)),
     peer: text('anchor.peer'),
     destination: text(`${R}destination`),
+    ruleId: text(`${R}rule_id`),
+    grantId: text(`${R}grant_id`),
     overflow: a.get(`${R}overflow`) === true,
     count: n,
     start: start <= end ? start : end,
@@ -614,6 +623,9 @@ function recordDetail(
     icmpError: text(`${P}icmp_error`),
     tcpFlagsToServer: tcpFlags(a.get(`${P}tcp.flags_to_server`)),
     tcpFlagsToClient: tcpFlags(a.get(`${P}tcp.flags_to_client`)),
+    ruleId: text(`${P}rule_id`),
+    grantId: text(`${P}grant_id`),
+    jitElevated: a.get(`${P}jit_elevated`) === true,
   };
 }
 

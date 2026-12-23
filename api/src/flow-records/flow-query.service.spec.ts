@@ -153,6 +153,9 @@ describe('FlowQueryService', () => {
         minBytes: 1_000_000,
         joined: false,
         outcome: ['refused', 'unanswered'],
+        ruleId: ['allow-https'],
+        grantId: ['jit-42'],
+        jitElevated: true,
       });
 
       const [{ text, values }] = selects();
@@ -180,6 +183,9 @@ describe('FlowQueryService', () => {
         '"flow_records"."bytes_to_server" + "flow_records"."bytes_to_client" >= $',
         '"flow_records"."joined" = $',
         '"flow_records"."outcome" in ($',
+        '"flow_records"."rule_id" in ($',
+        '"flow_records"."grant_id" in ($',
+        '"flow_records"."jit_elevated" = $',
         'order by "flow_records"."end_time" desc, "flow_records"."id" desc',
       ]) {
         expect(text).toContain(part);
@@ -194,6 +200,9 @@ describe('FlowQueryService', () => {
           '203.0.113.5',
           'refused',
           'unanswered',
+          'allow-https',
+          'jit-42',
+          true,
           // Lower-cased, and LIKE's own characters taken literally.
           '%.example.com',
           22,
