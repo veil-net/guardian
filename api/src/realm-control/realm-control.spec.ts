@@ -9,9 +9,11 @@ import { BinaryWriter } from '@bufbuild/protobuf/wire';
 
 import {
   ALLOW_ROLES_KEY,
+  DENY_USER_ONLY_KEY,
   HUMAN_ONLY_KEY,
   REQUIRED_PERMISSIONS_KEY,
 } from '../auth/decorators';
+import type { RealmAccessService } from '../auth/realm-access.service';
 import { GuardianRole } from '../auth/roles';
 import { Reason, reasonToJSON } from '../anchor/gen/anchor/v1/common';
 import type { ConfluxNodeService } from '../conflux-node/conflux-node.service';
@@ -882,6 +884,450 @@ describe('RealmControlService', () => {
       expect(mintControlAnchor).not.toHaveBeenCalled();
     });
   });
+
+  describe('quarantine and unquarantine', () => {
+    const PEER = `anchor${'b'.repeat(51)}a`;
+
+    it('connects best-effort, uses policy power, converts notAfter to nanos, and omits raw allowTaints from details', async () => {
+      const quarantinePeer = jest.fn(() => Promise.resolve({ reached: 3 }));
+      const { service, withPower, client, recorded } = setup({
+        quarantinePeer,
+      });
+      const notAfter = new Date('2030-06-01T12:00:00.000Z');
+
+      const out = await service.quarantine(
+        'realm-1',
+        'node-1',
+        {
+          reason: 'suspicious egress',
+          allowPeers: [PEER],
+          allowPrefixes: ['10.1.0.0/16'],
+          allowTaints: ['soc-secret', 'remediation'],
+          notAfter,
+        },
+        ACTOR,
+      );
+
+      expect(client.connectPeer).toHaveBeenCalledWith(
+        NODE.anchorId,
+        expect.any(Number),
+      );
+      expect(withPower).toHaveBeenCalledWith(
+        'realm-1',
+        'policy',
+        expect.any(Function),
+      );
+      expect(quarantinePeer).toHaveBeenCalledWith(
+        NODE.anchorId,
+        {
+          reason: 'suspicious egress',
+          allowPeers: [PEER],
+          allowPrefixes: ['10.1.0.0/16'],
+          allowTaints: ['soc-secret', 'remediation'],
+          notAfterUnixNanos: BigInt(notAfter.getTime()) * 1_000_000n,
+        },
+        expect.any(Number),
+      );
+      expect(out).toEqual({
+        nodeId: 'node-1',
+        anchorId: NODE.anchorId,
+        reason: 'suspicious egress',
+        until: notAfter.toISOString(),
+        allowPeers: [PEER],
+        allowPrefixes: ['10.1.0.0/16'],
+        allowTaintCount: 2,
+        reached: 3,
+      });
+      expect('allowTaints' in out).toBe(false);
+      expect(recorded).toHaveLength(1);
+      expect(recorded[0]).toEqual(
+        expect.objectContaining({
+          action: 'quarantined',
+          outcome: 'done',
+          details: {
+            reason: 'suspicious egress',
+            notAfter: notAfter.toISOString(),
+            allowPeerCount: 1,
+            allowPrefixCount: 1,
+            allowTaintCount: 2,
+            reached: 3,
+          },
+        }),
+      );
+      expect(JSON.stringify(recorded[0])).not.toContain('soc-secret');
+    });
+
+    it('sends notAfterUnixNanos 0n when indefinite and skips connectPeer when consoleActs is false', async () => {
+      const quarantinePeer = jest.fn(() => Promise.resolve({ reached: 1 }));
+      const { service, client } = setup(
+        { quarantinePeer },
+        { consoleActs: false },
+      );
+
+      await service.quarantine(
+        'realm-1',
+        'node-1',
+        { reason: 'manual hold', notAfter: null },
+        ACTOR,
+      );
+
+      expect(client.connectPeer).not.toHaveBeenCalled();
+      expect(quarantinePeer).toHaveBeenCalledWith(
+        NODE.anchorId,
+        expect.objectContaining({ notAfterUnixNanos: 0n }),
+        expect.any(Number),
+      );
+    });
+
+    it('records refused on REASON_POLICY_REFUSED without leaking allowTaints', async () => {
+      const quarantinePeer = jest.fn(() =>
+        Promise.reject(
+          refusal(
+            status.FAILED_PRECONDITION,
+            'policy power is not delegated',
+            Reason.REASON_POLICY_REFUSED,
+          ),
+        ),
+      );
+      const { service, recorded } = setup({ quarantinePeer });
+
+      await expect(
+        service.quarantine(
+          'realm-1',
+          'node-1',
+          {
+            reason: 'contain host',
+            allowTaints: ['sealed-compartment'],
+            notAfter: null,
+          },
+          ACTOR,
+        ),
+      ).rejects.toBeInstanceOf(ConflictException);
+      expect(recorded).toHaveLength(1);
+      expect(recorded[0]).toEqual(
+        expect.objectContaining({
+          action: 'quarantined',
+          outcome: 'refused',
+          message: 'policy power is not delegated',
+        }),
+      );
+      expect(JSON.stringify(recorded[0])).not.toContain('sealed-compartment');
+    });
+
+    it('lifts a quarantine using policy power and records unquarantined', async () => {
+      const unquarantinePeer = jest.fn(() => Promise.resolve({ reached: 2 }));
+      const { service, withPower, recorded } = setup({ unquarantinePeer });
+
+      await expect(
+        service.unquarantine('realm-1', 'node-1', ACTOR),
+      ).resolves.toEqual({ nodeId: 'node-1', reached: 2 });
+      expect(withPower).toHaveBeenCalledWith(
+        'realm-1',
+        'policy',
+        expect.any(Function),
+      );
+      expect(unquarantinePeer).toHaveBeenCalledWith(
+        NODE.anchorId,
+        expect.any(Number),
+      );
+      expect(recorded).toEqual([
+        expect.objectContaining({
+          action: 'unquarantined',
+          outcome: 'done',
+          details: { reached: 2 },
+        }),
+      ]);
+    });
+
+    it('lists quarantines, redacting allowTaints unless includeTaints is true and filtering by owner', async () => {
+      const listQuarantines = jest.fn(() =>
+        Promise.resolve({
+          quarantines: [
+            {
+              target: NODE.anchorId,
+              issuer: 'anchoradmin',
+              sinceUnixNanos: BigInt(Date.UTC(2030, 0, 1)) * 1_000_000n,
+              notAfterUnixNanos: BigInt(Date.UTC(2030, 0, 2)) * 1_000_000n,
+              quarantine: {
+                reason: 'triage',
+                allowPeers: [PEER],
+                allowPrefixes: ['10.2.0.0/24'],
+                allowTaints: ['sealed-a', 'sealed-b'],
+              },
+            },
+            {
+              target: 'anchorother',
+              issuer: 'anchorcli',
+              sinceUnixNanos: BigInt(Date.UTC(2030, 0, 1)) * 1_000_000n,
+              notAfterUnixNanos: 0n,
+              quarantine: {
+                reason: 'other',
+                allowPeers: [],
+                allowPrefixes: [],
+                allowTaints: ['sealed-c'],
+              },
+            },
+          ],
+        }),
+      );
+      const { service } = setup({ listQuarantines });
+
+      const redacted = await service.quarantines('realm-1', undefined, false);
+      expect(redacted).toHaveLength(2);
+      expect(redacted[0]).toEqual(
+        expect.objectContaining({
+          nodeId: 'node-1',
+          nodeName: 'db',
+          allowTaints: [],
+          allowTaintCount: 2,
+          until: '2030-01-02T00:00:00.000Z',
+        }),
+      );
+      expect(redacted[1]).toEqual(
+        expect.objectContaining({
+          nodeId: null,
+          nodeName: null,
+          allowTaints: [],
+          allowTaintCount: 1,
+          until: null,
+        }),
+      );
+
+      const full = await service.quarantines('realm-1', undefined, true);
+      expect(full[0].allowTaints).toEqual(['sealed-a', 'sealed-b']);
+
+      const owned = await service.quarantines('realm-1', 'owner-1', false);
+      expect(owned).toHaveLength(1);
+      expect(owned[0].anchorId).toBe(NODE.anchorId);
+    });
+
+    it('returns 409 for archived realms and 503 when admin node is down', async () => {
+      const archived = setup({}, { running: false, realmStatus: 'archived' });
+      await expect(archived.service.quarantines('realm-1')).rejects.toThrow(
+        'Realm is archived',
+      );
+
+      const down = setup({}, { running: false });
+      await expect(down.service.quarantines('realm-1')).rejects.toBeInstanceOf(
+        ServiceUnavailableException,
+      );
+    });
+  });
+
+  describe('killFlows, rekey, and snapshot', () => {
+    const PEER = `anchor${'c'.repeat(51)}a`;
+
+    it('sends killFlows with policy power and records counts', async () => {
+      const killFlows = jest.fn(() =>
+        Promise.resolve({ target: NODE.anchorId, flowsKilled: 4, rstsSent: 8 }),
+      );
+      const { service, withPower, recorded } = setup({ killFlows });
+
+      await expect(
+        service.killFlows(
+          'realm-1',
+          'node-1',
+          { peer: PEER, proto: 6, dstPort: 443, grantId: 'jit-1' },
+          ACTOR,
+        ),
+      ).resolves.toEqual({
+        nodeId: 'node-1',
+        anchorId: NODE.anchorId,
+        flowsKilled: 4,
+        rstsSent: 8,
+      });
+      expect(withPower).toHaveBeenCalledWith(
+        'realm-1',
+        'policy',
+        expect.any(Function),
+      );
+      expect(killFlows).toHaveBeenCalledWith(
+        NODE.anchorId,
+        { peer: PEER, proto: 6, dstPort: 443, grantId: 'jit-1' },
+        expect.any(Number),
+      );
+      expect(recorded).toEqual([
+        expect.objectContaining({
+          action: 'flows-killed',
+          outcome: 'done',
+          details: {
+            peer: PEER,
+            proto: 6,
+            dstPort: 443,
+            grantId: 'jit-1',
+            flowsKilled: 4,
+            rstsSent: 8,
+          },
+        }),
+      ]);
+    });
+
+    it('refuses killFlows and rekey on a revoked node and records refused', async () => {
+      const killFlows = jest.fn();
+      const rekeyPeer = jest.fn();
+      const { service, recorded } = setup(
+        { killFlows, rekeyPeer },
+        { status: 'revoked' },
+      );
+
+      await expect(
+        service.killFlows('realm-1', 'node-1', {}, ACTOR),
+      ).rejects.toBeInstanceOf(ConflictException);
+      await expect(
+        service.rekey('realm-1', 'node-1', {}, ACTOR),
+      ).rejects.toBeInstanceOf(ConflictException);
+      expect(killFlows).not.toHaveBeenCalled();
+      expect(rekeyPeer).not.toHaveBeenCalled();
+      expect(recorded.map((e) => [e.action, e.outcome])).toEqual([
+        ['flows-killed', 'refused'],
+        ['rekeyed', 'refused'],
+      ]);
+    });
+
+    it('sends rekey with policy power and records outcome', async () => {
+      const rekeyPeer = jest.fn(() =>
+        Promise.resolve({
+          target: NODE.anchorId,
+          sessionsRotated: 5,
+          certRotated: true,
+        }),
+      );
+      const { service, withPower, recorded } = setup({ rekeyPeer });
+
+      await expect(
+        service.rekey('realm-1', 'node-1', { peer: '' }, ACTOR),
+      ).resolves.toEqual({
+        nodeId: 'node-1',
+        anchorId: NODE.anchorId,
+        sessionsRotated: 5,
+        certRotated: true,
+      });
+      expect(withPower).toHaveBeenCalledWith(
+        'realm-1',
+        'policy',
+        expect.any(Function),
+      );
+      expect(rekeyPeer).toHaveBeenCalledWith(
+        NODE.anchorId,
+        undefined,
+        expect.any(Number),
+      );
+      expect(recorded).toEqual([
+        expect.objectContaining({
+          action: 'rekeyed',
+          outcome: 'done',
+          details: { peer: null, sessionsRotated: 5, certRotated: true },
+        }),
+      ]);
+    });
+
+    it('collects snapshot on standing telemetry even with consoleActs off, converts BigInts/CBOM, and omits raw data from control_events', async () => {
+      const collectSnapshot = jest.fn(() =>
+        Promise.resolve({
+          target: NODE.anchorId,
+          observerRunning: true,
+          truncated: false,
+          activeFlows: 12,
+          activeSessions: 3,
+          entries: [
+            {
+              source: 'ebpf',
+              role: 'client',
+              ipProtocol: 6,
+              service: 'https',
+              port: 443,
+              protocol: 'tls',
+              application: 'curl',
+              keyExchange: 'X25519MLKEM768',
+              group: 'pqc',
+              standing: 'ok',
+              tlsVersion: '1.3',
+              cipherSuite: 'TLS_AES_256_GCM_SHA384',
+              process: 'curl-secret-proc',
+              unit: 'app.service',
+              user: 'svc',
+              flows: 42n,
+              firstUnixNanos: BigInt(Date.UTC(2030, 0, 1)) * 1_000_000n,
+              lastUnixNanos: 0n,
+            },
+          ],
+          cbom: Buffer.from('{"bomFormat":"CycloneDX-secret"}', 'utf8'),
+        }),
+      );
+      const { service, withPower, recorded } = setup(
+        { collectSnapshot },
+        { consoleActs: false },
+      );
+
+      const snap = await service.snapshot(
+        'realm-1',
+        'node-1',
+        { includeCbom: true, maxEntries: 100 },
+        ACTOR,
+      );
+
+      expect(withPower).not.toHaveBeenCalled();
+      expect(collectSnapshot).toHaveBeenCalledWith(
+        NODE.anchorId,
+        { includeCbom: true, maxEntries: 100 },
+        expect.any(Number),
+      );
+      expect(snap).toEqual({
+        nodeId: 'node-1',
+        anchorId: NODE.anchorId,
+        observerRunning: true,
+        truncated: false,
+        activeFlows: 12,
+        activeSessions: 3,
+        entries: [
+          expect.objectContaining({
+            flows: 42,
+            firstSeen: '2030-01-01T00:00:00.000Z',
+            lastSeen: null,
+            process: 'curl-secret-proc',
+          }),
+        ],
+        cbom: '{"bomFormat":"CycloneDX-secret"}',
+      });
+      expect(recorded).toEqual([
+        expect.objectContaining({
+          action: 'snapshot-collected',
+          outcome: 'done',
+          details: {
+            includeCbom: true,
+            maxEntries: 100,
+            observerRunning: true,
+            truncated: false,
+            activeFlows: 12,
+            activeSessions: 3,
+            entryCount: 1,
+            cbomBytes: Buffer.byteLength('{"bomFormat":"CycloneDX-secret"}'),
+          },
+        }),
+      ]);
+      expect(JSON.stringify(recorded[0])).not.toContain('curl-secret-proc');
+      expect(JSON.stringify(recorded[0])).not.toContain('CycloneDX-secret');
+    });
+
+    it('refuses snapshot on a revoked node', async () => {
+      const collectSnapshot = jest.fn();
+      const { service, recorded } = setup(
+        { collectSnapshot },
+        { status: 'revoked' },
+      );
+
+      await expect(
+        service.snapshot('realm-1', 'node-1', {}, ACTOR),
+      ).rejects.toBeInstanceOf(ConflictException);
+      expect(collectSnapshot).not.toHaveBeenCalled();
+      expect(recorded[0]).toEqual(
+        expect.objectContaining({
+          action: 'snapshot-collected',
+          outcome: 'refused',
+        }),
+      );
+    });
+  });
 });
 
 describe('RealmControlController permissions', () => {
@@ -900,6 +1346,12 @@ describe('RealmControlController permissions', () => {
   const humanOnly = (method: keyof RealmControlController) =>
     Reflect.getMetadata(
       HUMAN_ONLY_KEY,
+      Object.getOwnPropertyDescriptor(RealmControlController.prototype, method)!
+        .value as object,
+    ) as boolean | undefined;
+  const denyUserOnly = (method: keyof RealmControlController) =>
+    Reflect.getMetadata(
+      DENY_USER_ONLY_KEY,
       Object.getOwnPropertyDescriptor(RealmControlController.prototype, method)!
         .value as object,
     ) as boolean | undefined;
@@ -930,5 +1382,94 @@ describe('RealmControlController permissions', () => {
   it('opens control credentials to human managers, block and taint left to the service', () => {
     expect(perms('issueCredential')).toEqual(['nodes:write']);
     expect(humanOnly('issueCredential')).toBe(true);
+  });
+
+  it('guards quarantine, kill-flows, rekey, and snapshot routes and enforces notAfter and taint redaction', async () => {
+    expect(perms('quarantines')).toEqual([
+      'node-control:read',
+      'policies:read',
+      'nodes:read',
+      'telemetry:read',
+    ]);
+    expect(perms('quarantine')).toEqual(['node-control:write']);
+    expect(perms('unquarantine')).toEqual(['node-control:write']);
+    expect(perms('killFlows')).toEqual(['node-control:write']);
+    expect(perms('rekey')).toEqual(['node-control:write']);
+    expect(perms('snapshot')).toEqual(['telemetry:read']);
+    expect(denyUserOnly('snapshot')).toBe(true);
+
+    const quarantines = jest.fn<
+      Promise<unknown[]>,
+      [string, string | undefined, boolean?]
+    >(() => Promise.resolve([]));
+    const quarantine = jest.fn(() => Promise.resolve({}));
+    const controller = new RealmControlController(
+      {} as RealmService,
+      { quarantines, quarantine } as unknown as RealmControlService,
+      {} as ControlEventsService,
+      {
+        assertRealmAccess: jest.fn(() => Promise.resolve()),
+        ownedNodeFilter: jest.fn(() => null),
+      } as unknown as RealmAccessService,
+    );
+
+    const actor = { subject: 's', username: 'u', sourceAddr: '127.0.0.1' };
+    await controller.quarantines('r', {
+      subject: 'admin',
+      roles: [GuardianRole.Admin],
+    });
+    await controller.quarantines('r', {
+      subject: 'mgr',
+      roles: [GuardianRole.Manager],
+    });
+    await controller.quarantines('r', {
+      subject: 'aud',
+      roles: [GuardianRole.Auditor],
+    });
+    await controller.quarantines('r', {
+      subject: 'usr',
+      roles: [GuardianRole.User],
+    });
+    await controller.quarantines('r', {
+      subject: 'sa-no',
+      kind: 'service',
+      roles: [],
+      scopes: ['policies:write'],
+    });
+    await controller.quarantines('r', {
+      subject: 'sa-yes',
+      kind: 'service',
+      roles: [],
+      scopes: ['node-control:write'],
+    });
+
+    expect(quarantines.mock.calls.map((c) => c[2])).toEqual([
+      true,
+      false,
+      false,
+      false,
+      false,
+      true,
+    ]);
+
+    await expect(
+      controller.quarantine(
+        'r',
+        'n',
+        { reason: 'past', notAfter: '2020-01-01T00:00:00Z' },
+        { subject: 'admin', roles: [GuardianRole.Admin] },
+        actor,
+      ),
+    ).rejects.toBeInstanceOf(BadRequestException);
+    await expect(
+      controller.quarantine(
+        'r',
+        'n',
+        { reason: 'too far', notAfter: '2263-01-01T00:00:00Z' },
+        { subject: 'admin', roles: [GuardianRole.Admin] },
+        actor,
+      ),
+    ).rejects.toBeInstanceOf(BadRequestException);
+    expect(quarantine).not.toHaveBeenCalled();
   });
 });
