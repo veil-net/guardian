@@ -15,6 +15,7 @@ import type {
   ApiEndpoint,
   ApiNode,
   ApiOwnerEntry,
+  ApiQuarantine,
   ApiRealm,
   ApiRealmCompartments,
   ApiRealmFlow,
@@ -249,6 +250,12 @@ const ALLOWED: [method: string, path: RegExp, roles: readonly Role[]][] = [
   ["GET", pathOf("realms/:id/blocks"), ["user", "auditor"]],
   ["POST", pathOf("realms/:id/nodes/:id/block"), ["admin"]],
   ["DELETE", pathOf("realms/:id/nodes/:id/block"), ["admin"]],
+  ["GET", pathOf("realms/:id/quarantines"), ["user", "auditor"]],
+  ["POST", pathOf("realms/:id/nodes/:id/quarantine"), ["admin"]],
+  ["DELETE", pathOf("realms/:id/nodes/:id/quarantine"), ["admin"]],
+  ["POST", pathOf("realms/:id/nodes/:id/kill-flows"), ["admin"]],
+  ["POST", pathOf("realms/:id/nodes/:id/rekey"), ["admin"]],
+  ["POST", pathOf("realms/:id/nodes/:id/snapshot"), ["auditor", "manager"]],
   ["GET", pathOf("realms/:id/(compartments|nodes/:id/taints)"), ["admin"]],
   ["PUT", pathOf("realms/:id/nodes/:id/taints"), ["admin"]],
   ["GET", pathOf("realms/:id/nodes/:id/subnets"), ["manager"]],
@@ -457,6 +464,8 @@ function createFixtureBackend({ fresh = false }: FixtureStart = {}): FixtureBack
       reason: b.reason,
     }
   })
+  // Start with no active soft quarantines so existing baselines stay unchanged.
+  let quarantines: (ApiQuarantine & { realm: string })[] = []
   const controlEvents: (ApiControlEvent & { realm: string })[] = CONTROL_EVENTS.map((e) => ({ ...e, details: { ...e.details } }))
   // Where each node was commissioned — sealed in the API, so never on the node
   // — and where an admin has moved it since.
@@ -827,14 +836,16 @@ function createFixtureBackend({ fresh = false }: FixtureStart = {}): FixtureBack
           const membership = myMemberships.find((m) => m.realmId === id)
           if (!membership) throw new Refusal(404, "Realm not found")
           const isOperator = membership.access === "operator"
-          // The flow store's searches are reads sent as a POST: a viewer may run them.
+          // The flow store's searches and ephemeral snapshots are reads sent as a POST: a viewer may run them.
           const flowQuery =
-            b === "flow-records" && method === "POST" && ["search", "summarize", "compare"].includes(nodeId ?? "") && !c
+            (b === "flow-records" && method === "POST" && ["search", "summarize", "compare"].includes(nodeId ?? "") && !c) ||
+            (b === "nodes" && method === "POST" && !!nodeId && c === "snapshot")
           const isAllowedRead =
             flowQuery ||
             (method === "GET" &&
             (!b ||
               b === "blocks" ||
+              b === "quarantines" ||
               b === "telemetry" ||
               b === "flows" ||
               b === "renewals" ||
@@ -1515,6 +1526,21 @@ function createFixtureBackend({ fresh = false }: FixtureStart = {}): FixtureBack
         .map(withoutRealm)
     }
 
+    // /realms/:id/quarantines: soft quarantines in force; allowTaints redacted unless admin.
+    if (id && b === "quarantines" && !nodeId && method === "GET") {
+      realmOf(id)
+      assertUserRealm(id)
+      const ownedIds = isUserOnly ? new Set(nodes.filter((n) => n.realmId === id && userOwnsNode(n)).map((n) => n.id)) : null
+      const includeTaints = !scoped && fixtureRole(caller.role) === "admin"
+      return quarantines
+        .filter((x) => x.realm === id && (!ownedIds || (x.nodeId !== null && ownedIds.has(x.nodeId))))
+        .map((x) => ({
+          ...withoutRealm(x),
+          allowTaints: includeTaints ? x.allowTaints : [],
+          allowTaintCount: x.allowTaints.length,
+        }))
+    }
+
     // /realms/:id/control-events: the realm's record over a period, a page at a time; `?node=` one node's alone.
     if (id && b === "control-events" && !nodeId && method === "GET") {
       realmOf(id)
@@ -1904,6 +1930,164 @@ function createFixtureBackend({ fresh = false }: FixtureStart = {}): FixtureBack
           blocks = blocks.filter((x) => x.anchorId !== node.anchorId)
           record("unblocked", { reached })
           return { nodeId: node.id, reached }
+        }
+      }
+      if (c === "quarantine") {
+        const reached = Math.max(0, nodes.filter((n) => n.realmId === id && n.status === "active" && n.id !== node.id).length)
+        if (method === "POST") {
+          const input = body as {
+            reason?: string
+            allowPeers?: string[]
+            allowPrefixes?: string[]
+            allowTaints?: string[]
+            notAfter?: string | null
+          }
+          const reason = (input.reason ?? "").trim()
+          if (!reason) throw new Refusal(400, "reason must be longer than or equal to 1 characters")
+          if (new TextEncoder().encode(reason).length > 256) throw new Refusal(400, "reason must be at most 256 bytes of UTF-8")
+          const allowPeers = Array.isArray(input.allowPeers) ? input.allowPeers : []
+          const allowPrefixes = Array.isArray(input.allowPrefixes) ? input.allowPrefixes : []
+          const allowTaints = Array.isArray(input.allowTaints) ? input.allowTaints : []
+          if (allowPeers.length > 64 || allowPrefixes.length > 64 || allowTaints.length > 64)
+            throw new Refusal(400, "quarantine allow list exceeds 64 entries")
+          const until = input.notAfter ?? null
+          if (until !== null) {
+            const ms = Date.parse(until)
+            if (Number.isNaN(ms)) throw new Refusal(400, "notAfter must be a valid ISO 8601 date string")
+            if (ms <= getNow()) throw new Refusal(400, "notAfter is in the past")
+            if (ms >= Date.UTC(2262, 0, 1))
+              throw new Refusal(
+                400,
+                "notAfter is later than the latest end a quarantine supports; leave it empty for a quarantine that lasts until it is lifted"
+              )
+          }
+          quarantines = [
+            ...quarantines.filter((x) => x.anchorId !== node.anchorId),
+            {
+              realm: id,
+              anchorId: node.anchorId,
+              nodeId: node.id,
+              nodeName: node.name,
+              issuer: adminNodeOf(id),
+              since: stamp(),
+              until,
+              reason,
+              allowPeers,
+              allowPrefixes,
+              allowTaints,
+              allowTaintCount: allowTaints.length,
+            },
+          ]
+          record("quarantined", {
+            reason,
+            notAfter: until,
+            allowPeerCount: allowPeers.length,
+            allowPrefixCount: allowPrefixes.length,
+            allowTaintCount: allowTaints.length,
+            reached,
+          })
+          return {
+            nodeId: node.id,
+            anchorId: node.anchorId,
+            reason,
+            until,
+            allowPeers,
+            allowPrefixes,
+            allowTaintCount: allowTaints.length,
+            reached,
+          }
+        }
+        if (method === "DELETE") {
+          if (!quarantines.some((x) => x.anchorId === node.anchorId))
+            throw new Refusal(409, `anchor: the quarantine was refused: ${node.name} is not quarantined`)
+          quarantines = quarantines.filter((x) => x.anchorId !== node.anchorId)
+          record("unquarantined", { reached })
+          return { nodeId: node.id, reached }
+        }
+      }
+      if (c === "kill-flows" && method === "POST") {
+        if (node.status === "revoked")
+          throw new Refusal(409, `${node.name} is revoked and cannot be sent a kill-flows order. Block it to cut off its overlay access now.`)
+        const input = (body ?? {}) as { peer?: string | null; proto?: number; dstPort?: number; grantId?: string }
+        const peer = input.peer || null
+        const proto = input.proto ?? 0
+        const dstPort = input.dstPort ?? 0
+        const grantId = input.grantId || null
+        const flowsKilled = 3
+        const rstsSent = 6
+        record("flows-killed", { peer, proto, dstPort, grantId, flowsKilled, rstsSent })
+        return { nodeId: node.id, anchorId: node.anchorId, flowsKilled, rstsSent }
+      }
+      if (c === "rekey" && method === "POST") {
+        if (node.status === "revoked")
+          throw new Refusal(409, `${node.name} is revoked and cannot be rekeyed. Block it to cut off its overlay access now.`)
+        const input = (body ?? {}) as { peer?: string | null }
+        const peer = input.peer || null
+        const sessionsRotated = peer ? 1 : Math.max(1, nodes.filter((n) => n.realmId === id && n.status === "active" && n.id !== node.id).length)
+        const certRotated = !peer
+        record("rekeyed", { peer, sessionsRotated, certRotated })
+        return { nodeId: node.id, anchorId: node.anchorId, sessionsRotated, certRotated }
+      }
+      if (c === "snapshot" && method === "POST") {
+        if (node.status === "revoked")
+          throw new Refusal(409, `${node.name} is revoked and cannot be queried for a forensic snapshot. Block it to cut off its overlay access now.`)
+        const input = (body ?? {}) as { includeCbom?: boolean; maxEntries?: number }
+        const includeCbom = Boolean(input.includeCbom)
+        const maxEntries = input.maxEntries ?? 0
+        const entries = [
+          {
+            source: "ebpf",
+            role: "client",
+            ipProtocol: 6,
+            service: "https",
+            port: 443,
+            protocol: "tls",
+            application: "curl",
+            keyExchange: "X25519MLKEM768",
+            group: "pqc",
+            standing: "ok",
+            tlsVersion: "1.3",
+            cipherSuite: "TLS_AES_256_GCM_SHA384",
+            process: "conflux",
+            unit: "conflux.service",
+            user: "conflux",
+            flows: 7,
+            firstSeen: stamp(),
+            lastSeen: stamp(),
+          },
+        ]
+        const limited = maxEntries > 0 ? entries.slice(0, maxEntries) : entries
+        const cbom = includeCbom
+          ? JSON.stringify(
+              {
+                bomFormat: "CycloneDX",
+                specVersion: "1.6",
+                metadata: { component: { name: node.name, type: "application" } },
+                components: [{ type: "cryptographic-asset", name: "X25519MLKEM768" }],
+              },
+              null,
+              2
+            )
+          : null
+        record("snapshot-collected", {
+          includeCbom,
+          maxEntries,
+          observerRunning: true,
+          truncated: maxEntries > 0 && entries.length > maxEntries,
+          activeFlows: limited.length,
+          activeSessions: 2,
+          entryCount: limited.length,
+          cbomBytes: cbom ? new TextEncoder().encode(cbom).length : 0,
+        })
+        return {
+          nodeId: node.id,
+          anchorId: node.anchorId,
+          observerRunning: true,
+          truncated: maxEntries > 0 && entries.length > maxEntries,
+          activeFlows: limited.length,
+          activeSessions: 2,
+          entries: limited,
+          cbom,
         }
       }
       if (c === "in-band" && method === "GET") return fixtureInBand(asConflux(node))

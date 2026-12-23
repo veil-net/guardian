@@ -471,6 +471,11 @@ export function HourCard({
 const ACTION_TONE: Record<ApiControlEvent["action"], Tone> = {
   blocked: "bad",
   unblocked: "ok",
+  quarantined: "warn",
+  unquarantined: "ok",
+  "flows-killed": "warn",
+  rekeyed: "muted",
+  "snapshot-collected": "muted",
   "taints-moved": "muted",
   "subnets-set": "muted",
   "credential-issued": "muted",

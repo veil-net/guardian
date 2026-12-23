@@ -203,6 +203,85 @@ export interface ApiBlocked {
   reached: number
 }
 
+/** `GET /realms/:id/quarantines`: a soft quarantine in force on the realm's admin node. */
+export interface ApiQuarantine {
+  anchorId: string
+  nodeId: string | null
+  nodeName: string | null
+  issuer: string
+  since: string
+  until: string | null
+  reason: string
+  allowPeers: string[]
+  allowPrefixes: string[]
+  /** Empty for callers lacking `node-control:write` (compartments are sealed). */
+  allowTaints: string[]
+  /** Always present so redacted callers still see how many compartments are exempted. */
+  allowTaintCount: number
+}
+
+/** `POST /realms/:id/nodes/:id/quarantine`: what soft-quarantining it did. */
+export interface ApiQuarantined {
+  nodeId: string
+  anchorId: string
+  reason: string
+  until: string | null
+  allowPeers: string[]
+  allowPrefixes: string[]
+  allowTaintCount: number
+  reached: number
+}
+
+/** `POST /realms/:id/nodes/:id/kill-flows`: what killing flows on it did. */
+export interface ApiKillFlows {
+  nodeId: string
+  anchorId: string
+  flowsKilled: number
+  rstsSent: number
+}
+
+/** `POST /realms/:id/nodes/:id/rekey`: what rekeying it did. */
+export interface ApiRekey {
+  nodeId: string
+  anchorId: string
+  sessionsRotated: number
+  certRotated: boolean
+}
+
+/** One flow entry returned inside an ephemeral forensic snapshot. */
+export interface ApiSnapshotFlowEntry {
+  source: string
+  role: string
+  ipProtocol: number
+  service: string
+  port: number
+  protocol: string
+  application: string
+  keyExchange: string
+  group: string
+  standing: string
+  tlsVersion: string
+  cipherSuite: string
+  process: string
+  unit: string
+  user: string
+  flows: number
+  firstSeen: string | null
+  lastSeen: string | null
+}
+
+/** `POST /realms/:id/nodes/:id/snapshot`: an ephemeral live flow + optional CBOM snapshot. */
+export interface ApiSnapshot {
+  nodeId: string
+  anchorId: string
+  observerRunning: boolean
+  truncated: boolean
+  activeFlows: number
+  activeSessions: number
+  entries: ApiSnapshotFlowEntry[]
+  cbom: string | null
+}
+
 /** `GET`/`PUT /realms/:id/nodes/:id/taints`: where a node sits, for an admin. */
 export interface ApiCompartments {
   nodeId: string
@@ -249,6 +328,11 @@ export interface ApiControlCredential {
 export type ApiControlAction =
   | "blocked"
   | "unblocked"
+  | "quarantined"
+  | "unquarantined"
+  | "flows-killed"
+  | "rekeyed"
+  | "snapshot-collected"
   | "taints-moved"
   | "subnets-set"
   | "credential-issued"

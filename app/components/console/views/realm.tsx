@@ -40,7 +40,7 @@ import {
 import { OwnerEdit, usePeople } from "@/components/console/protect/owner"
 import { CredentialMeter, machinesHref, machineState, ownerName, StateMark } from "@/components/console/protect/vocabulary"
 import { exchange } from "@/components/console/reach-grid"
-import { ACTION, BlocksCard, ControlOutcome, detailOf } from "@/components/console/realm-control"
+import { ACTION, BlocksCard, ControlOutcome, detailOf, QuarantinesCard } from "@/components/console/realm-control"
 import { RealmMembersPanel } from "@/components/console/realm-members"
 import { useControlEvents, useRealmCompartments } from "@/hooks/use-control"
 import { useConsole, useRefreshFleet, type NodeView, type RealmView as OverlayRealmView } from "@/hooks/use-console"
@@ -290,6 +290,7 @@ function RealmDetail({ r }: { r: OverlayRealmView }) {
         {g.can.realmAudit && <RecentRenewals r={r} renewed={renewed} refused={refused} className="min-w-0 grow-999 basis-160" />}
         <div className={cn("flex min-w-0 grow basis-80 flex-col gap-4", !g.can.realmAudit && "basis-full")}>
           <BlocksCard r={r} />
+          <QuarantinesCard r={r} />
           {g.can.realmAudit && <LatestRealmControl r={r} />}
         </div>
       </div>

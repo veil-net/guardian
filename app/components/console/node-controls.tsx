@@ -146,6 +146,8 @@ export function NodeAccess({ n }: { n: NodeView }) {
   return (
     <dl aria-label={`${n.name} access`} className="flex flex-col">
       <AccessRow n={n} />
+      <QuarantineRow n={n} />
+      <IncidentResponseRow n={n} />
     </dl>
   )
 }
@@ -633,6 +635,78 @@ function AccessRow({ n }: { n: NodeView }) {
               Block node
             </Button>
           ))}
+      </div>
+    </ControlRow>
+  )
+}
+
+/** Whether the node is soft-quarantined, and for an admin with console control the button to change it. */
+function QuarantineRow({ n }: { n: NodeView }) {
+  const g = useConsole()
+  const canQuarantine = g.can.incidentOrder && !g.cliControl
+  const q = n.quarantine
+  return (
+    <ControlRow
+      label="Quarantine"
+      info="Soft quarantine cuts off overlay data traffic except allowlisted remediation peers, prefixes, and compartments while keeping policy and order sync alive."
+    >
+      <div className="flex min-h-6 flex-wrap items-center gap-x-2 gap-y-1.5">
+        <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+          <StateMark
+            state={q ? { tone: "warn", word: "Quarantined" } : { tone: "ok", word: "Not quarantined" }}
+            className="text-sm"
+          />
+          {q && (
+            <span className="wrap-anywhere text-muted-foreground">
+              Since {ftime(q.since)} · {q.until ? `until ${ftime(q.until)}` : "until lifted"} · “{q.reason}”
+              {q.allowPeers.length || q.allowPrefixes.length || q.allowTaintCount
+                ? ` · allows ${q.allowPeers.length} peer${q.allowPeers.length === 1 ? "" : "s"}, ${q.allowPrefixes.length} prefix${q.allowPrefixes.length === 1 ? "" : "es"}, ${q.allowTaintCount} compartment${q.allowTaintCount === 1 ? "" : "s"}`
+                : ""}
+            </span>
+          )}
+        </span>
+        {canQuarantine &&
+          (q ? (
+            <Button size="sm" variant="outline" onClick={() => g.openModal({ kind: "unquarantine", nodeId: n.id })}>
+              Unquarantine
+            </Button>
+          ) : (
+            <Button size="sm" variant="outline" onClick={() => g.openModal({ kind: "quarantine", nodeId: n.id })}>
+              Quarantine
+            </Button>
+          ))}
+      </div>
+    </ControlRow>
+  )
+}
+
+/** One-time incident-response orders (admin + console control) and standing-telemetry snapshot (auditor+). */
+function IncidentResponseRow({ n }: { n: NodeView }) {
+  const g = useConsole()
+  const canOrder = g.can.incidentOrder && !g.cliControl && !n.revoked
+  const canSnapshot = g.can.snapshot && !n.revoked
+  if (!canOrder && !canSnapshot) return null
+  return (
+    <ControlRow
+      label="Incident response"
+      info="Kill active flows or rekey ML-KEM sessions via console policy orders. Forensic snapshots use standing telemetry and work even when console control is off."
+    >
+      <div className="flex flex-wrap items-center gap-2">
+        {canOrder && (
+          <>
+            <Button size="sm" variant="outline" onClick={() => g.openModal({ kind: "kill-flows", nodeId: n.id })}>
+              Kill flows
+            </Button>
+            <Button size="sm" variant="outline" onClick={() => g.openModal({ kind: "rekey", nodeId: n.id })}>
+              Rekey
+            </Button>
+          </>
+        )}
+        {canSnapshot && (
+          <Button size="sm" variant="outline" onClick={() => g.openModal({ kind: "snapshot", nodeId: n.id })}>
+            Snapshot
+          </Button>
+        )}
       </div>
     </ControlRow>
   )

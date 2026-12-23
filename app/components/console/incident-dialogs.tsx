@@ -1,0 +1,734 @@
+"use client"
+
+import * as React from "react"
+import { CheckIcon, CopyIcon } from "lucide-react"
+
+import { Button } from "@/components/ui/button"
+import {
+  Dialog,
+  DialogClose,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog"
+import { FieldGroup } from "@/components/ui/field"
+import { Input } from "@/components/ui/input"
+import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select"
+import { Spinner } from "@/components/ui/spinner"
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
+import { ConsequenceList } from "@/components/console/consequence-list"
+import { FormField, ProblemText, problemOf, type FieldProblem } from "@/components/console/form-field"
+import { StatusDot } from "@/components/console/primitives"
+import {
+  useCollectSnapshot,
+  useKillFlows,
+  useQuarantineNode,
+  useRekeyNode,
+  useUnquarantineNode,
+} from "@/hooks/use-control"
+import { useConsole, type NodeView } from "@/hooks/use-console"
+import { useLatest } from "@/hooks/use-latest"
+import type { ApiSnapshot } from "@/lib/guardian/api-types"
+import { ftime, getNow, plural } from "@/lib/guardian/format"
+import { splitList, TAINT } from "@/lib/guardian/taints"
+
+const QUARANTINE_ENDS = [
+  { value: "30m", label: "30 minutes", ms: 30 * 60_000 },
+  { value: "1h", label: "1 hour", ms: 3_600_000 },
+  { value: "4h", label: "4 hours", ms: 4 * 3_600_000 },
+  { value: "1d", label: "1 day", ms: 86_400_000 },
+  { value: "never", label: "Until unquarantined", ms: null },
+] as const
+
+const REASON_BYTES = 256
+const GRANT_ID_BYTES = 64
+const MAX_ALLOWS = 64
+const ANCHOR_ID = /^anchor[a-z2-7]{51}[aq]$/
+
+function useIncidentOverlay(kind: "quarantine" | "unquarantine" | "kill-flows" | "rekey" | "snapshot") {
+  const g = useConsole()
+  const modal = g.state.modal
+  const mine = modal?.kind === kind ? modal : null
+  const [shown, forget] = useLatest(mine)
+  const node = shown ? g.nodeById(shown.nodeId) : undefined
+  return { g, open: mine !== null, forget, n: node ? g.nodeView(node) : undefined }
+}
+
+function splitAllow(raw: string): string[] {
+  return [...new Set(splitList(raw))]
+}
+
+function validCidrEntry(value: string): boolean {
+  const parts = value.split("/")
+  if (parts.length !== 2) return false
+  const [addr, mask] = parts
+  if (!/^(0|[1-9][0-9]*)$/.test(mask)) return false
+  const bits = Number(mask)
+  if (/^(0|[1-9]\d{0,2})(\.(0|[1-9]\d{0,2})){3}$/.test(addr)) {
+    const octets = addr.split(".").map(Number)
+    return octets.every((o) => o >= 0 && o <= 255) && bits >= 0 && bits <= 32
+  }
+  return addr.includes(":") && /^[0-9a-fA-F:.]+$/.test(addr) && bits >= 0 && bits <= 128
+}
+
+export function QuarantineDialog() {
+  const { g, open, forget, n } = useIncidentOverlay("quarantine")
+  return (
+    <Dialog open={open} onOpenChange={(o) => !o && g.closeModal()} onOpenChangeComplete={(o) => !o && forget()}>
+      <DialogContent className="grid max-h-[calc(100dvh-3rem)] grid-rows-[auto_minmax(0,1fr)_auto] gap-0 overflow-hidden p-0 sm:max-w-lg">
+        {n && <QuarantineForm key={n.id} n={n} />}
+      </DialogContent>
+    </Dialog>
+  )
+}
+
+function QuarantineForm({ n }: { n: NodeView }) {
+  const g = useConsole()
+  const [reason, setReason] = React.useState("")
+  const [ends, setEnds] = React.useState<(typeof QUARANTINE_ENDS)[number]["value"]>("1h")
+  const [peers, setPeers] = React.useState("")
+  const [prefixes, setPrefixes] = React.useState("")
+  const [taints, setTaints] = React.useState("")
+  const [problem, setProblem] = React.useState<FieldProblem | null>(null)
+  const [error, setError] = React.useState("")
+  const quarantine = useQuarantineNode()
+
+  async function submit(e: React.FormEvent) {
+    e.preventDefault()
+    const asked = g.state.modal
+    const why = reason.trim()
+    if (!why) return setProblem({ field: "q-reason", message: "Enter a reason for quarantining this node." })
+    if (new TextEncoder().encode(why).length > REASON_BYTES) {
+      return setProblem({ field: "q-reason", message: `The reason can be at most ${REASON_BYTES} bytes.` })
+    }
+    const allowPeers = splitAllow(peers)
+    if (allowPeers.length > MAX_ALLOWS) {
+      return setProblem({ field: "q-peers", message: `At most ${MAX_ALLOWS} remediation peers.` })
+    }
+    const badPeer = allowPeers.find((p) => !ANCHOR_ID.test(p))
+    if (badPeer) return setProblem({ field: "q-peers", message: `Invalid anchor ID: ${badPeer}` })
+
+    const allowPrefixes = splitAllow(prefixes)
+    if (allowPrefixes.length > MAX_ALLOWS) {
+      return setProblem({ field: "q-prefixes", message: `At most ${MAX_ALLOWS} CIDR prefixes.` })
+    }
+    const badPrefix = allowPrefixes.find((p) => !validCidrEntry(p))
+    if (badPrefix) return setProblem({ field: "q-prefixes", message: `Invalid CIDR prefix: ${badPrefix}` })
+
+    const allowTaints = splitAllow(taints)
+    if (allowTaints.length > MAX_ALLOWS) {
+      return setProblem({ field: "q-taints", message: `At most ${MAX_ALLOWS} compartments.` })
+    }
+    const badTaint = allowTaints.find((t) => !TAINT.test(t))
+    if (badTaint) return setProblem({ field: "q-taints", message: `Invalid compartment label: ${badTaint}` })
+
+    setProblem(null)
+    setError("")
+    const ms = QUARANTINE_ENDS.find((x) => x.value === ends)?.ms ?? null
+    try {
+      const done = await quarantine.mutateAsync({
+        node: n,
+        reason: why,
+        allowPeers,
+        allowPrefixes,
+        allowTaints,
+        notAfter: ms === null ? null : new Date(getNow() + ms).toISOString(),
+      })
+      g.closeModalIf(asked)
+      g.flash(`${n.name} quarantined · reached ${plural(done.reached, "member")}.`)
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err))
+    }
+  }
+
+  return (
+    <form onSubmit={submit} className="contents">
+      <DialogHeader className="border-b px-4 py-3.5 sm:px-5">
+        <DialogTitle>Quarantine {n.name}?</DialogTitle>
+        <DialogDescription>
+          Data traffic in {n.realmName} is cut off in both directions except allowlisted remediation access. Policy and order sync stay alive.
+        </DialogDescription>
+      </DialogHeader>
+      <div className="min-h-0 overflow-y-auto px-4 py-4 sm:px-5">
+        <div className="flex flex-col gap-4">
+          <ConsequenceList
+            items={[
+              {
+                key: "now",
+                when: "Now",
+                what: `Members drop overlay data traffic to and from ${n.name} unless exempted below.`,
+              },
+              {
+                key: "control",
+                when: "Control",
+                what: "Policy sync, credential renewal, and incident-response orders remain reachable for triage.",
+              },
+              {
+                key: "undo",
+                when: "Undo",
+                what: "Lift the quarantine from the node sheet or the realm page, or let the duration expire.",
+              },
+            ]}
+          />
+          <FieldGroup>
+            <FormField id="q-reason" label="Reason" problem={problemOf(problem, "q-reason")}>
+              {(aria) => (
+                <Input
+                  {...aria}
+                  value={reason}
+                  onChange={(e) => {
+                    setReason(e.target.value)
+                    setProblem(null)
+                    setError("")
+                  }}
+                  placeholder="Investigating anomalous egress"
+                  autoComplete="off"
+                  autoFocus
+                />
+              )}
+            </FormField>
+            <FormField id="q-duration" label="Duration" hint="Automatically lifts when it expires.">
+              {(aria) => (
+                <NativeSelect
+                  {...aria}
+                  value={ends}
+                  onChange={(e) => setEnds(e.target.value as (typeof QUARANTINE_ENDS)[number]["value"])}
+                >
+                  {QUARANTINE_ENDS.map((x) => (
+                    <NativeSelectOption key={x.value} value={x.value}>
+                      {x.label}
+                    </NativeSelectOption>
+                  ))}
+                </NativeSelect>
+              )}
+            </FormField>
+            <FormField
+              id="q-peers"
+              label="Allow peers (optional)"
+              hint="Comma-separated Anchor IDs allowed to reach this node."
+              problem={problemOf(problem, "q-peers")}
+            >
+              {(aria) => (
+                <Input
+                  {...aria}
+                  className="font-mono"
+                  value={peers}
+                  onChange={(e) => {
+                    setPeers(e.target.value)
+                    setProblem(null)
+                  }}
+                  placeholder="anchor…"
+                  autoComplete="off"
+                />
+              )}
+            </FormField>
+            <FormField
+              id="q-prefixes"
+              label="Allow CIDR prefixes (optional)"
+              hint="Comma-separated IPv4 or IPv6 CIDR prefixes."
+              problem={problemOf(problem, "q-prefixes")}
+            >
+              {(aria) => (
+                <Input
+                  {...aria}
+                  className="font-mono"
+                  value={prefixes}
+                  onChange={(e) => {
+                    setPrefixes(e.target.value)
+                    setProblem(null)
+                  }}
+                  placeholder="10.20.0.0/16"
+                  autoComplete="off"
+                />
+              )}
+            </FormField>
+            <FormField
+              id="q-taints"
+              label="Allow compartments (optional)"
+              hint="Comma-separated compartment labels. Never logged by name in the control record."
+              problem={problemOf(problem, "q-taints")}
+            >
+              {(aria) => (
+                <Input
+                  {...aria}
+                  className="font-mono"
+                  value={taints}
+                  onChange={(e) => {
+                    setTaints(e.target.value)
+                    setProblem(null)
+                  }}
+                  placeholder="soc, remediation"
+                  autoComplete="off"
+                />
+              )}
+            </FormField>
+          </FieldGroup>
+          {error && <ProblemText>{error}</ProblemText>}
+        </div>
+      </div>
+      <DialogFooter className="mx-0 mb-0">
+        <DialogClose render={<Button variant="outline" />}>Cancel</DialogClose>
+        <Button type="submit" disabled={quarantine.isPending}>
+          {quarantine.isPending && <Spinner data-icon="inline-start" />}
+          {quarantine.isPending ? "Quarantining…" : `Quarantine ${n.name}`}
+        </Button>
+      </DialogFooter>
+    </form>
+  )
+}
+
+export function UnquarantineDialog() {
+  const { g, open, forget, n } = useIncidentOverlay("unquarantine")
+  return (
+    <Dialog open={open} onOpenChange={(o) => !o && g.closeModal()} onOpenChangeComplete={(o) => !o && forget()}>
+      <DialogContent className="grid max-h-[calc(100dvh-3rem)] grid-rows-[auto_minmax(0,1fr)_auto] gap-0 overflow-hidden p-0 sm:max-w-lg">
+        {n && <UnquarantineForm key={n.id} n={n} />}
+      </DialogContent>
+    </Dialog>
+  )
+}
+
+function UnquarantineForm({ n }: { n: NodeView }) {
+  const g = useConsole()
+  const [error, setError] = React.useState("")
+  const unquarantine = useUnquarantineNode()
+
+  async function submit(e: React.FormEvent) {
+    e.preventDefault()
+    const asked = g.state.modal
+    setError("")
+    try {
+      const done = await unquarantine.mutateAsync(n)
+      g.closeModalIf(asked)
+      g.flash(`${n.name} unquarantined · reached ${plural(done.reached, "member")}.`)
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err))
+    }
+  }
+
+  return (
+    <form onSubmit={submit} className="contents">
+      <DialogHeader className="border-b px-4 py-3.5 sm:px-5">
+        <DialogTitle>Lift quarantine on {n.name}?</DialogTitle>
+        <DialogDescription>
+          Normal overlay traffic for {n.name} resumes across {n.realmName} as the policy update propagates.
+        </DialogDescription>
+      </DialogHeader>
+      <div className="min-h-0 overflow-y-auto px-4 py-4 sm:px-5">
+        <div className="flex flex-col gap-3">
+          {n.quarantine && (
+            <p className="bg-muted p-3 text-xs/relaxed text-foreground/80">
+              “{n.quarantine.reason}” · since {ftime(n.quarantine.since)} ·{" "}
+              {n.quarantine.until ? `until ${ftime(n.quarantine.until)}` : "until lifted"}
+            </p>
+          )}
+          {error && <ProblemText>{error}</ProblemText>}
+        </div>
+      </div>
+      <DialogFooter className="mx-0 mb-0">
+        <DialogClose render={<Button variant="outline" />}>Cancel</DialogClose>
+        <Button type="submit" disabled={unquarantine.isPending}>
+          {unquarantine.isPending && <Spinner data-icon="inline-start" />}
+          {unquarantine.isPending ? "Lifting…" : `Unquarantine ${n.name}`}
+        </Button>
+      </DialogFooter>
+    </form>
+  )
+}
+
+export function KillFlowsDialog() {
+  const { g, open, forget, n } = useIncidentOverlay("kill-flows")
+  return (
+    <Dialog open={open} onOpenChange={(o) => !o && g.closeModal()} onOpenChangeComplete={(o) => !o && forget()}>
+      <DialogContent className="grid max-h-[calc(100dvh-3rem)] grid-rows-[auto_minmax(0,1fr)_auto] gap-0 overflow-hidden p-0 sm:max-w-lg">
+        {n && <KillFlowsForm key={n.id} n={n} />}
+      </DialogContent>
+    </Dialog>
+  )
+}
+
+function KillFlowsForm({ n }: { n: NodeView }) {
+  const g = useConsole()
+  const [peer, setPeer] = React.useState("")
+  const [proto, setProto] = React.useState("")
+  const [dstPort, setDstPort] = React.useState("")
+  const [grantId, setGrantId] = React.useState("")
+  const [problem, setProblem] = React.useState<FieldProblem | null>(null)
+  const [error, setError] = React.useState("")
+  const killFlows = useKillFlows()
+
+  async function submit(e: React.FormEvent) {
+    e.preventDefault()
+    const asked = g.state.modal
+    const peerVal = peer.trim()
+    if (peerVal && !ANCHOR_ID.test(peerVal)) {
+      return setProblem({ field: "kf-peer", message: "Enter a valid anchor ID or leave blank." })
+    }
+    const protoVal = proto.trim() ? Number(proto.trim()) : undefined
+    if (protoVal !== undefined && (!Number.isInteger(protoVal) || protoVal < 0 || protoVal > 255)) {
+      return setProblem({ field: "kf-proto", message: "Protocol must be an integer from 0 to 255." })
+    }
+    const portVal = dstPort.trim() ? Number(dstPort.trim()) : undefined
+    if (portVal !== undefined && (!Number.isInteger(portVal) || portVal < 0 || portVal > 65535)) {
+      return setProblem({ field: "kf-port", message: "Port must be an integer from 0 to 65535." })
+    }
+    const grantVal = grantId.trim()
+    if (grantVal && new TextEncoder().encode(grantVal).length > GRANT_ID_BYTES) {
+      return setProblem({ field: "kf-grant", message: `Grant ID can be at most ${GRANT_ID_BYTES} bytes.` })
+    }
+
+    setProblem(null)
+    setError("")
+    try {
+      const done = await killFlows.mutateAsync({
+        node: n,
+        ...(peerVal ? { peer: peerVal } : {}),
+        ...(protoVal !== undefined ? { proto: protoVal } : {}),
+        ...(portVal !== undefined ? { dstPort: portVal } : {}),
+        ...(grantVal ? { grantId: grantVal } : {}),
+      })
+      g.closeModalIf(asked)
+      g.flash(`Killed ${plural(done.flowsKilled, "flow")} on ${n.name} (${plural(done.rstsSent, "RST")} sent).`)
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err))
+    }
+  }
+
+  return (
+    <form onSubmit={submit} className="contents">
+      <DialogHeader className="border-b px-4 py-3.5 sm:px-5">
+        <DialogTitle>Kill active flows on {n.name}?</DialogTitle>
+        <DialogDescription>
+          Sends a one-time OrderKillFlows command. Leave all filters empty to sever every active flow.
+        </DialogDescription>
+      </DialogHeader>
+      <div className="min-h-0 overflow-y-auto px-4 py-4 sm:px-5">
+        <div className="flex flex-col gap-4">
+          <FieldGroup>
+            <FormField id="kf-peer" label="Peer Anchor ID (optional)" problem={problemOf(problem, "kf-peer")}>
+              {(aria) => (
+                <Input
+                  {...aria}
+                  className="font-mono"
+                  value={peer}
+                  onChange={(e) => {
+                    setPeer(e.target.value)
+                    setProblem(null)
+                  }}
+                  placeholder="anchor…"
+                  autoComplete="off"
+                />
+              )}
+            </FormField>
+            <div className="grid grid-cols-2 gap-3">
+              <FormField id="kf-proto" label="IP protocol (0–255)" problem={problemOf(problem, "kf-proto")}>
+                {(aria) => (
+                  <Input
+                    {...aria}
+                    className="font-mono"
+                    inputMode="numeric"
+                    value={proto}
+                    onChange={(e) => {
+                      setProto(e.target.value)
+                      setProblem(null)
+                    }}
+                    placeholder="6 (TCP)"
+                  />
+                )}
+              </FormField>
+              <FormField id="kf-port" label="Destination port" problem={problemOf(problem, "kf-port")}>
+                {(aria) => (
+                  <Input
+                    {...aria}
+                    className="font-mono"
+                    inputMode="numeric"
+                    value={dstPort}
+                    onChange={(e) => {
+                      setDstPort(e.target.value)
+                      setProblem(null)
+                    }}
+                    placeholder="443"
+                  />
+                )}
+              </FormField>
+            </div>
+            <FormField id="kf-grant" label="JIT grant ID (optional)" problem={problemOf(problem, "kf-grant")}>
+              {(aria) => (
+                <Input
+                  {...aria}
+                  className="font-mono"
+                  value={grantId}
+                  onChange={(e) => {
+                    setGrantId(e.target.value)
+                    setProblem(null)
+                  }}
+                  placeholder="jit-…"
+                  autoComplete="off"
+                />
+              )}
+            </FormField>
+          </FieldGroup>
+          {error && <ProblemText>{error}</ProblemText>}
+        </div>
+      </div>
+      <DialogFooter className="mx-0 mb-0">
+        <DialogClose render={<Button variant="outline" />}>Cancel</DialogClose>
+        <Button type="submit" variant="destructive" disabled={killFlows.isPending}>
+          {killFlows.isPending && <Spinner data-icon="inline-start" />}
+          {killFlows.isPending ? "Killing…" : "Kill flows"}
+        </Button>
+      </DialogFooter>
+    </form>
+  )
+}
+
+export function RekeyDialog() {
+  const { g, open, forget, n } = useIncidentOverlay("rekey")
+  return (
+    <Dialog open={open} onOpenChange={(o) => !o && g.closeModal()} onOpenChangeComplete={(o) => !o && forget()}>
+      <DialogContent className="grid max-h-[calc(100dvh-3rem)] grid-rows-[auto_minmax(0,1fr)_auto] gap-0 overflow-hidden p-0 sm:max-w-lg">
+        {n && <RekeyForm key={n.id} n={n} />}
+      </DialogContent>
+    </Dialog>
+  )
+}
+
+function RekeyForm({ n }: { n: NodeView }) {
+  const g = useConsole()
+  const [peer, setPeer] = React.useState("")
+  const [problem, setProblem] = React.useState<FieldProblem | null>(null)
+  const [error, setError] = React.useState("")
+  const rekey = useRekeyNode()
+
+  async function submit(e: React.FormEvent) {
+    e.preventDefault()
+    const asked = g.state.modal
+    const peerVal = peer.trim()
+    if (peerVal && !ANCHOR_ID.test(peerVal)) {
+      return setProblem({ field: "rk-peer", message: "Enter a valid anchor ID or leave blank to rekey all sessions." })
+    }
+    setProblem(null)
+    setError("")
+    try {
+      const done = await rekey.mutateAsync({ node: n, ...(peerVal ? { peer: peerVal } : {}) })
+      g.closeModalIf(asked)
+      g.flash(
+        `Rekeyed ${n.name} · ${plural(done.sessionsRotated, "session")} rotated${done.certRotated ? " · KEM epoch rotated" : ""}.`
+      )
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err))
+    }
+  }
+
+  return (
+    <form onSubmit={submit} className="contents">
+      <DialogHeader className="border-b px-4 py-3.5 sm:px-5">
+        <DialogTitle>Rekey {n.name}?</DialogTitle>
+        <DialogDescription>
+          Forces immediate ML-KEM session rotation. Leave the peer blank to rotate all active sessions and the local KEM epoch.
+        </DialogDescription>
+      </DialogHeader>
+      <div className="min-h-0 overflow-y-auto px-4 py-4 sm:px-5">
+        <div className="flex flex-col gap-4">
+          <FieldGroup>
+            <FormField
+              id="rk-peer"
+              label="Peer Anchor ID (optional)"
+              hint="Blank rotates every active session and the local KEM epoch."
+              problem={problemOf(problem, "rk-peer")}
+            >
+              {(aria) => (
+                <Input
+                  {...aria}
+                  className="font-mono"
+                  value={peer}
+                  onChange={(e) => {
+                    setPeer(e.target.value)
+                    setProblem(null)
+                  }}
+                  placeholder="All sessions"
+                  autoComplete="off"
+                />
+              )}
+            </FormField>
+          </FieldGroup>
+          {error && <ProblemText>{error}</ProblemText>}
+        </div>
+      </div>
+      <DialogFooter className="mx-0 mb-0">
+        <DialogClose render={<Button variant="outline" />}>Cancel</DialogClose>
+        <Button type="submit" disabled={rekey.isPending}>
+          {rekey.isPending && <Spinner data-icon="inline-start" />}
+          {rekey.isPending ? "Rekeying…" : `Rekey ${n.name}`}
+        </Button>
+      </DialogFooter>
+    </form>
+  )
+}
+
+export function SnapshotDialog() {
+  const { g, open, forget, n } = useIncidentOverlay("snapshot")
+  return (
+    <Dialog open={open} onOpenChange={(o) => !o && g.closeModal()} onOpenChangeComplete={(o) => !o && forget()}>
+      <DialogContent className="grid max-h-[calc(100dvh-3rem)] grid-rows-[auto_minmax(0,1fr)_auto] gap-0 overflow-hidden p-0 sm:max-w-2xl">
+        {n && <SnapshotForm key={n.id} n={n} />}
+      </DialogContent>
+    </Dialog>
+  )
+}
+
+function SnapshotForm({ n }: { n: NodeView }) {
+  const [includeCbom, setIncludeCbom] = React.useState(true)
+  const [maxEntries, setMaxEntries] = React.useState("50")
+  const [result, setResult] = React.useState<ApiSnapshot | null>(null)
+  const [cbomOpen, setCbomOpen] = React.useState(false)
+  const [copied, setCopied] = React.useState(false)
+  const [problem, setProblem] = React.useState<FieldProblem | null>(null)
+  const [error, setError] = React.useState("")
+  const snapshot = useCollectSnapshot()
+
+  async function collect(e: React.FormEvent) {
+    e.preventDefault()
+    const limit = maxEntries.trim() ? Number(maxEntries.trim()) : 0
+    if (!Number.isInteger(limit) || limit < 0 || limit > 65535) {
+      return setProblem({ field: "snap-max", message: "Max entries must be an integer from 0 to 65535." })
+    }
+    setProblem(null)
+    setError("")
+    try {
+      setResult(await snapshot.mutateAsync({ node: n, includeCbom, maxEntries: limit }))
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err))
+    }
+  }
+
+  async function copyCbom() {
+    if (!result?.cbom) return
+    try {
+      await navigator.clipboard.writeText(result.cbom)
+      setCopied(true)
+      setTimeout(() => setCopied(false), 1500)
+    } catch {
+      // Clipboard may be unavailable in restricted contexts.
+    }
+  }
+
+  return (
+    <form onSubmit={collect} className="contents">
+      <DialogHeader className="border-b px-4 py-3.5 sm:px-5">
+        <DialogTitle>Collect snapshot from {n.name}</DialogTitle>
+        <DialogDescription>
+          Pulls an ephemeral live flow and optional CBOM snapshot over standing telemetry. Raw data is not stored in the control record.
+        </DialogDescription>
+      </DialogHeader>
+      <div className="min-h-0 overflow-y-auto px-4 py-4 sm:px-5">
+        <div className="flex flex-col gap-4">
+          <div className="flex flex-wrap items-end gap-4">
+            <label className="flex h-9 items-center gap-2 text-sm">
+              <input
+                type="checkbox"
+                checked={includeCbom}
+                onChange={(e) => setIncludeCbom(e.target.checked)}
+                className="size-4 accent-foreground"
+              />
+              Include CBOM
+            </label>
+            <div className="w-40">
+              <FormField id="snap-max" label="Max flow entries" problem={problemOf(problem, "snap-max")}>
+                {(aria) => (
+                  <Input
+                    {...aria}
+                    className="font-mono"
+                    inputMode="numeric"
+                    value={maxEntries}
+                    onChange={(e) => {
+                      setMaxEntries(e.target.value)
+                      setProblem(null)
+                    }}
+                  />
+                )}
+              </FormField>
+            </div>
+          </div>
+
+          {error && <ProblemText>{error}</ProblemText>}
+
+          {result && (
+            <div className="flex flex-col gap-3 border-t pt-3">
+              <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted-foreground">
+                <span className="inline-flex items-center gap-1.5 text-foreground">
+                  <StatusDot tone={result.observerRunning ? "ok" : "warn"} className="size-2" />
+                  Observer {result.observerRunning ? "running" : "stopped"}
+                </span>
+                <span className="font-mono">{plural(result.activeFlows, "active flow")}</span>
+                <span className="font-mono">{plural(result.activeSessions, "session")}</span>
+                {result.truncated && <span>Truncated</span>}
+              </div>
+
+              {result.entries.length > 0 ? (
+                <div className="overflow-x-auto border">
+                  <Table>
+                    <TableHeader>
+                      <TableRow>
+                        <TableHead>Service</TableHead>
+                        <TableHead>Protocol</TableHead>
+                        <TableHead>Key exchange</TableHead>
+                        <TableHead>Process</TableHead>
+                        <TableHead className="text-right">Flows</TableHead>
+                      </TableRow>
+                    </TableHeader>
+                    <TableBody>
+                      {result.entries.map((entry, idx) => (
+                        <TableRow key={`${entry.source}-${entry.port}-${entry.process}-${idx}`}>
+                          <TableCell className="font-mono text-xs">
+                            {entry.service || entry.application || "—"}:{entry.port}
+                          </TableCell>
+                          <TableCell className="font-mono text-xs">{entry.protocol || entry.ipProtocol}</TableCell>
+                          <TableCell className="font-mono text-xs">{entry.keyExchange || "—"}</TableCell>
+                          <TableCell className="font-mono text-xs">{entry.process || "—"}</TableCell>
+                          <TableCell className="text-right font-mono text-xs tabular-nums">{entry.flows}</TableCell>
+                        </TableRow>
+                      ))}
+                    </TableBody>
+                  </Table>
+                </div>
+              ) : (
+                <p className="text-xs text-muted-foreground">No active flow entries reported.</p>
+              )}
+
+              {result.cbom && (
+                <div className="border bg-muted/40">
+                  <div className="flex items-center justify-between gap-2 px-3 py-2 text-xs font-medium">
+                    <Button
+                      type="button"
+                      size="xs"
+                      variant="ghost"
+                      aria-expanded={cbomOpen}
+                      onClick={() => setCbomOpen((o) => !o)}
+                    >
+                      {cbomOpen ? "Hide" : "Show"} CBOM payload ({new TextEncoder().encode(result.cbom).length} bytes)
+                    </Button>
+                    <Button type="button" size="xs" variant="outline" onClick={() => void copyCbom()}>
+                      {copied ? <CheckIcon data-icon="inline-start" /> : <CopyIcon data-icon="inline-start" />}
+                      {copied ? "Copied" : "Copy CBOM"}
+                    </Button>
+                  </div>
+                  {cbomOpen && <pre className="max-h-60 overflow-auto border-t p-3 font-mono text-xs">{result.cbom}</pre>}
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      </div>
+      <DialogFooter className="mx-0 mb-0">
+        <DialogClose render={<Button variant="outline" />}>Close</DialogClose>
+        <Button type="submit" disabled={snapshot.isPending}>
+          {snapshot.isPending && <Spinner data-icon="inline-start" />}
+          {snapshot.isPending ? "Collecting…" : result ? "Collect again" : "Collect snapshot"}
+        </Button>
+      </DialogFooter>
+    </form>
+  )
+}

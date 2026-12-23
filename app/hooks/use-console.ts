@@ -20,7 +20,7 @@ import { accountKeys } from "@/hooks/use-accounts"
 import { pkiKeys } from "@/hooks/use-certificates"
 import { serviceAccountKeys } from "@/hooks/use-service-accounts"
 import { useAgentSummary } from "@/hooks/use-findings"
-import { controlKeys, useRealmBlocks } from "@/hooks/use-control"
+import { controlKeys, useRealmBlocks, useRealmQuarantines } from "@/hooks/use-control"
 import { useGuardian } from "@/hooks/use-guardian"
 import { useHealth } from "@/hooks/use-health"
 import { useMe } from "@/hooks/use-me"
@@ -33,7 +33,7 @@ import { FIXTURE_HOURS } from "@/lib/guardian/fixture-hours"
 import { ago, barPct, daysLeft, fdate, ftime, plural, short } from "@/lib/guardian/format"
 import { deploymentFrom, highestRole } from "@/lib/guardian/map"
 import { toneForDays, type Tone } from "@/lib/guardian/tone"
-import type { ApiBlock, ApiGuardian } from "@/lib/guardian/api-types"
+import type { ApiBlock, ApiGuardian, ApiQuarantine } from "@/lib/guardian/api-types"
 import {
   EXTERNAL_AUDITOR,
   ROLE_LADDER,
@@ -60,6 +60,8 @@ export interface NodeView extends ConfluxNode {
   revoked: boolean
   /** The block in force on it, if its realm's admin node holds one. */
   block: ApiBlock | null
+  /** The soft quarantine in force on it, if its realm's admin node holds one. */
+  quarantine: ApiQuarantine | null
   days: number
   credTone: Tone
   credLabel: string
@@ -187,6 +189,10 @@ export function useOperator(options?: { poll?: boolean; includeOutsider?: boolea
       pkiManage: isAdmin || role === "manager",
       /** Deployment-wide admin access (realms, compartments, blocks, Stack & Settings). */
       realm: isAdmin,
+      /** Soft quarantine, kill-flows, and rekey orders (Admin, when console control is on). */
+      incidentOrder: isAdmin,
+      /** On-demand forensic snapshot via standing telemetry (Auditor and above, never User-only). */
+      snapshot: isAdmin || isAuditorOnly || role === "manager",
     },
     /** Which products this deployment's console shows beside Discover and Manage. */
     products,
@@ -260,6 +266,7 @@ export function useConsole() {
   const renewalsQ = useRenewals(activeIds, can.realmAudit)
   const telemetryQ = useRealmTelemetry(activeIds, { enabled: !!guardian.data?.adopted, poll: false })
   const blocksQ = useRealmBlocks(activeIds, { enabled: !!guardian.data?.adopted, poll: false })
+  const quarantinesQ = useRealmQuarantines(activeIds, { enabled: !!guardian.data?.adopted, poll: false })
 
   // The readiness probe's last answer, unless it has failed to answer since: an
   // API out of reach says nothing of its dependencies, the signer among them,
@@ -302,6 +309,7 @@ export function useConsole() {
     const genesis = isGenesis(n)
     const realm = realmById(n.realm)
     const block = blocksQ.byAnchor[n.anchor] ?? null
+    const quarantine = quarantinesQ.byAnchor[n.anchor] ?? null
     return {
       ...n,
       realmName: realm ? realm.name : n.realm,
@@ -311,6 +319,7 @@ export function useConsole() {
       addrShown: genesis ? n.publicAddr : n.address,
       revoked,
       block,
+      quarantine,
       days: d,
       credTone: revoked ? "muted" : toneForDays(d),
       credLabel: revoked ? `revoked · ${d < 0 ? "lapsed" : `${d}d left`}` : d < 0 ? `expired ${-d}d ago` : `${d} days`,
@@ -405,6 +414,12 @@ export function useConsole() {
       blocks: blocksQ.byRealm[realmId] ?? [],
       unreadable: blocksQ.unreadableIn(realmId),
       pending: blocksQ.pending,
+    }),
+    /** The soft quarantines in force in a realm, and why they cannot be read when they cannot. */
+    quarantinesOf: (realmId: string) => ({
+      quarantines: quarantinesQ.byRealm[realmId] ?? [],
+      unreadable: quarantinesQ.unreadableIn(realmId),
+      pending: quarantinesQ.pending,
     }),
     /** Where a realm's admin node stands, once its telemetry has been asked for. */
     inBandOf: (realmId: string) => telemetryQ.inBand[realmId] ?? { state: "off" as const, reason: null },
@@ -519,6 +534,7 @@ export function useFleetPolling({ fleet }: { fleet: boolean }) {
   const adopted = !!guardian.data?.adopted
   useRealmTelemetry(activeIds, { enabled: adopted, poll: live && fleet })
   useRealmBlocks(activeIds, { enabled: adopted, poll: live && fleet })
+  useRealmQuarantines(activeIds, { enabled: adopted, poll: live && fleet })
   // The nav's badge: an admin's, manager's or user's open findings in every realm they see (a user's: about their own
   // nodes), the same entry the Agent page reads; none where there is no Agent page for them.
   useAgentSummary("", op.can.agent, live)
