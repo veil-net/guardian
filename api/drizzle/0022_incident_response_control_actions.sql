@@ -1,0 +1,2 @@
+ALTER TABLE "control_events" DROP CONSTRAINT "control_events_action_valid";--> statement-breakpoint
+ALTER TABLE "control_events" ADD CONSTRAINT "control_events_action_valid" CHECK ("control_events"."action" IN ('blocked', 'unblocked', 'quarantined', 'unquarantined', 'flows-killed', 'rekeyed', 'snapshot-collected', 'taints-moved', 'subnets-set', 'credential-issued', 'owner-changed', 'fallback-changed', 'node-deleted'));
