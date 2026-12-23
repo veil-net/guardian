@@ -1,6 +1,7 @@
 import {
   IsIn,
   IsInt,
+  IsIP,
   IsISO8601,
   IsObject,
   IsOptional,
@@ -76,6 +77,11 @@ export const MAX_DNS_SPLIT_ZONES = 64;
 export const MAX_DNS_UPSTREAMS_PER_ZONE = 4;
 export const MAX_DNS_SINKHOLES = 512;
 export const MAX_DNS_TTL_SEC = 86_400;
+/** Max serialized policy value size (`anchor` `MaxPolicyValue = 96 KiB`). */
+export const MAX_POLICY_SPEC_BYTES = 96 * 1024;
+
+/** Matches `anchor/internal/id/id.go` `RealmID` text form (52-char base32, final 2 bits zero). */
+export const REALM_ID = /^realm[a-z2-7]{51}[aq]$/;
 
 const UUID_V4 =
   /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -103,8 +109,8 @@ function isValidPortRange(portMin: unknown, portMax: unknown): boolean {
   return portMin >= 1 && portMax >= portMin && portMax <= 65_535;
 }
 
-function isValidRealmLabel(v: unknown): v is string {
-  return typeof v === 'string' && v.trim().length > 0 && utf8Len(v) <= 128;
+function isValidRealmId(v: unknown): v is string {
+  return typeof v === 'string' && REALM_ID.test(v);
 }
 
 function isValidTaint(v: unknown): v is string {
@@ -128,8 +134,8 @@ export function isValidDnsName(name: unknown): name is string {
 
 function isBadIpv4Octets(v4: readonly number[]): boolean {
   const [a, b, c, d] = v4;
-  // Unspecified 0.0.0.0/8 (specifically 0.0.0.0)
-  if (a === 0 && b === 0 && c === 0 && d === 0) return true;
+  // Unspecified 0.0.0.0/8 (routes to loopback on Linux)
+  if (a === 0) return true;
   // Broadcast 255.255.255.255
   if (a === 255 && b === 255 && c === 255 && d === 255) return true;
   // Multicast 224.0.0.0/4
@@ -230,34 +236,49 @@ function isBadIpv6Groups(groups: readonly number[]): boolean {
   return false;
 }
 
-/** Valid unicast IPv4/IPv6 address for DNS sinkhole redirect targets. */
+/** Formats 8 IPv6 16-bit groups in canonical RFC 5952 form (matching Go `netip.Addr.String()`). */
+function canonicalIpv6(groups: readonly number[]): string {
+  let bestStart = -1;
+  let bestLen = 0;
+  let curStart = -1;
+  let curLen = 0;
+  for (let i = 0; i < 8; i++) {
+    if (groups[i] === 0) {
+      if (curStart < 0) curStart = i;
+      curLen++;
+      if (curLen > bestLen) {
+        bestStart = curStart;
+        bestLen = curLen;
+      }
+    } else {
+      curStart = -1;
+      curLen = 0;
+    }
+  }
+  if (bestLen < 2) {
+    return groups.map((g) => g.toString(16)).join(':');
+  }
+  const left = groups
+    .slice(0, bestStart)
+    .map((g) => g.toString(16))
+    .join(':');
+  const right = groups
+    .slice(bestStart + bestLen)
+    .map((g) => g.toString(16))
+    .join(':');
+  return `${left}::${right}`;
+}
+
+/** Valid unicast IPv4/IPv6 address for DNS sinkhole redirect targets (rejects IMDS, link-local, 0.0.0.0/8, and IPv4-mapped/xlat forms). */
 export function isValidUnicastIp(addr: unknown): addr is string {
   if (typeof addr !== 'string' || !addr || addr.includes('%')) return false;
   if (isIPv4(addr)) {
     const v4 = parseIpv4(addr);
-    if (!v4) return false;
-    const [a, b, c, d] = v4;
-    if (a === 0 && b === 0 && c === 0 && d === 0) return false;
-    if (a === 255 && b === 255 && c === 255 && d === 255) return false;
-    if (a >= 224 && a <= 239) return false;
-    return true;
+    return v4 !== null && !isBadIpv4Octets(v4);
   }
   if (isIPv6(addr)) {
     const g = parseIpv6Groups(addr);
-    if (!g) return false;
-    if (g.every((x) => x === 0)) return false;
-    if ((g[0] & 0xff00) === 0xff00) return false;
-    if (
-      g[0] === 0 &&
-      g[1] === 0 &&
-      g[2] === 0 &&
-      g[3] === 0 &&
-      g[4] === 0 &&
-      g[5] === 0xffff
-    ) {
-      return false;
-    }
-    return true;
+    return g !== null && !isBadIpv6Groups(g);
   }
   return false;
 }
@@ -275,6 +296,7 @@ export function isValidDnsUpstream(entry: unknown): entry is string {
     if (!isIPv6(host)) return false;
     const groups = parseIpv6Groups(host);
     if (!groups || isBadIpv6Groups(groups)) return false;
+    if (host !== canonicalIpv6(groups)) return false;
   } else {
     const colon = entry.lastIndexOf(':');
     if (colon < 0) return false;
@@ -340,6 +362,9 @@ export function validatePolicySpec(
   targetNodeId?: string | null,
 ): string[] {
   if (!isRecord(spec)) return ['spec must be an object'];
+  if (utf8Len(JSON.stringify(spec)) > MAX_POLICY_SPEC_BYTES) {
+    return [`spec must be at most ${MAX_POLICY_SPEC_BYTES} bytes of UTF-8`];
+  }
   const errors: string[] = [];
 
   switch (kind) {
@@ -394,11 +419,16 @@ export function validatePolicySpec(
         ) {
           errors.push('rule peerId must be a valid AnchorID when peerKind=id');
         }
-        if (pk === 'realm' && !isValidRealmLabel(r.realmId)) {
-          errors.push('rule realmId is required when peerKind=realm');
+        if (pk === 'realm' && !isValidRealmId(r.realmId)) {
+          errors.push(
+            'rule realmId must be a valid RealmID when peerKind=realm',
+          );
         }
         if (pk === 'taint' && !isValidTaint(r.taint)) {
           errors.push('rule taint must be a valid label when peerKind=taint');
+        }
+        if (pk !== 'taint' && r.taint !== undefined && r.taint !== '') {
+          errors.push('rule taint is forbidden unless peerKind=taint');
         }
         const dk = r.dstKind;
         if (dk !== 'self' && dk !== 'prefix' && dk !== 'any') {
@@ -501,7 +531,7 @@ export function validatePolicySpec(
               r[k],
               k,
               MAX_RESIDENCY_SELECTORS,
-              isValidRealmLabel,
+              isValidRealmId,
             ),
           );
         }
@@ -555,10 +585,17 @@ export function validatePolicySpec(
         } else if (r.action !== 'banner') {
           errors.push('canary action must be blackhole or banner');
         }
-        const autoQ = Boolean(r.autoQuarantine);
-        const ttl = Number(r.autoQuarantineTtlSec ?? 0);
+        if (
+          r.autoQuarantine !== undefined &&
+          typeof r.autoQuarantine !== 'boolean'
+        ) {
+          errors.push('autoQuarantine must be a boolean');
+        }
+        const autoQ = r.autoQuarantine === true;
+        const ttl = r.autoQuarantineTtlSec ?? 0;
         if (autoQ) {
           if (
+            typeof ttl !== 'number' ||
             !Number.isInteger(ttl) ||
             ttl < 1 ||
             ttl > MAX_AUTO_QUARANTINE_TTL_SEC
@@ -567,7 +604,7 @@ export function validatePolicySpec(
               `autoQuarantineTtlSec must be 1..${MAX_AUTO_QUARANTINE_TTL_SEC} when autoQuarantine=true`,
             );
           }
-        } else if (ttl !== 0) {
+        } else if (typeof ttl !== 'number' || ttl !== 0) {
           errors.push(
             'autoQuarantineTtlSec must be 0 when autoQuarantine=false',
           );
@@ -579,8 +616,10 @@ export function validatePolicySpec(
     case 'tarpit': {
       if (!isValidPolicyId(spec.id))
         errors.push('tarpit id must be 1..64 bytes');
-      const reasonErr = checkReason(spec.reason);
-      if (reasonErr) errors.push(reasonErr);
+      if (spec.reason !== undefined) {
+        const reasonErr = checkReason(spec.reason);
+        if (reasonErr) errors.push(reasonErr);
+      }
       if (
         spec.dstPrefix !== undefined &&
         spec.dstPrefix !== '' &&
@@ -600,14 +639,19 @@ export function validatePolicySpec(
           `tarpit banner must be at most ${MAX_BANNER_BYTES} bytes of UTF-8`,
         );
       }
-      const trickle = Number(spec.trickleIntervalMs ?? 0);
+      const trickle = spec.trickleIntervalMs ?? 0;
       if (typeof banner === 'string' && banner.length > 0) {
-        if (!Number.isInteger(trickle) || trickle < 100 || trickle > 60_000) {
+        if (
+          typeof trickle !== 'number' ||
+          !Number.isInteger(trickle) ||
+          trickle < 100 ||
+          trickle > 60_000
+        ) {
           errors.push(
             'trickleIntervalMs must be 100..60000 when banner is non-empty',
           );
         }
-      } else if (trickle !== 0) {
+      } else if (typeof trickle !== 'number' || trickle !== 0) {
         errors.push('trickleIntervalMs must be 0 when banner is empty');
       }
       break;
@@ -616,8 +660,10 @@ export function validatePolicySpec(
     case 'mirage': {
       if (!isValidPolicyId(spec.id))
         errors.push('mirage id must be 1..64 bytes');
-      const reasonErr = checkReason(spec.reason);
-      if (reasonErr) errors.push(reasonErr);
+      if (spec.reason !== undefined) {
+        const reasonErr = checkReason(spec.reason);
+        if (reasonErr) errors.push(reasonErr);
+      }
       if (!Array.isArray(spec.prefixes) || spec.prefixes.length === 0) {
         errors.push('mirage prefixes must be a non-empty array');
       } else {
@@ -695,8 +741,10 @@ export function validatePolicySpec(
     case 'redirect': {
       if (!isValidPolicyId(spec.id))
         errors.push('redirect id must be 1..64 bytes');
-      const reasonErr = checkReason(spec.reason);
-      if (reasonErr) errors.push(reasonErr);
+      if (spec.reason !== undefined) {
+        const reasonErr = checkReason(spec.reason);
+        if (reasonErr) errors.push(reasonErr);
+      }
       if (
         spec.dstPrefix !== undefined &&
         spec.dstPrefix !== '' &&
@@ -715,7 +763,10 @@ export function validatePolicySpec(
         !UUID_V4.test(spec.honeypotNodeId)
       ) {
         errors.push('honeypotNodeId must be a valid UUID');
-      } else if (targetNodeId && spec.honeypotNodeId === targetNodeId) {
+      } else if (
+        targetNodeId &&
+        spec.honeypotNodeId.toLowerCase() === targetNodeId.toLowerCase()
+      ) {
         errors.push('honeypotNodeId must differ from targetNodeId');
       }
       if (!nonNegInt(spec.honeypotPort ?? 0, 65_535)) {
@@ -730,14 +781,29 @@ export function validatePolicySpec(
       if (spec.mode !== 'audit' && spec.mode !== 'enforce') {
         errors.push('crypto-gate mode must be audit or enforce');
       }
-      const minTls = Number(spec.minTlsVersion ?? 0);
-      if (minTls !== 0 && minTls !== 0x0303 && minTls !== 0x0304) {
+      const minTls = spec.minTlsVersion ?? 0;
+      if (
+        typeof minTls !== 'number' ||
+        (minTls !== 0 && minTls !== 0x0303 && minTls !== 0x0304)
+      ) {
         errors.push(
           'minTlsVersion must be 0, 0x0303 (TLS 1.2), or 0x0304 (TLS 1.3)',
         );
       }
-      const denyPlaintext = Boolean(spec.denyPlaintext);
-      const requirePqc = Boolean(spec.requirePqc);
+      if (
+        spec.denyPlaintext !== undefined &&
+        typeof spec.denyPlaintext !== 'boolean'
+      ) {
+        errors.push('denyPlaintext must be a boolean');
+      }
+      if (
+        spec.requirePqc !== undefined &&
+        typeof spec.requirePqc !== 'boolean'
+      ) {
+        errors.push('requirePqc must be a boolean');
+      }
+      const denyPlaintext = spec.denyPlaintext === true;
+      const requirePqc = spec.requirePqc === true;
       const unknownAction = spec.unknownAction ?? 'allow';
       if (unknownAction !== 'allow' && unknownAction !== 'deny') {
         errors.push('unknownAction must be allow or deny');
@@ -788,10 +854,20 @@ export function validatePolicySpec(
 
     case 'dns': {
       if (!isValidPolicyId(spec.id)) errors.push('dns id must be 1..64 bytes');
+      if (spec.records !== undefined && !Array.isArray(spec.records)) {
+        errors.push('dns records must be an array');
+      }
+      if (spec.splitZones !== undefined && !Array.isArray(spec.splitZones)) {
+        errors.push('dns splitZones must be an array');
+      }
+      if (spec.sinkholes !== undefined && !Array.isArray(spec.sinkholes)) {
+        errors.push('dns sinkholes must be an array');
+      }
       const records = Array.isArray(spec.records) ? spec.records : [];
       const splitZones = Array.isArray(spec.splitZones) ? spec.splitZones : [];
       const sinkholes = Array.isArray(spec.sinkholes) ? spec.sinkholes : [];
       if (
+        errors.length === 0 &&
         records.length === 0 &&
         splitZones.length === 0 &&
         sinkholes.length === 0
@@ -908,7 +984,7 @@ export function collectPolicySpecTaints(
   };
   if (kind === 'rules' && Array.isArray(spec.rules)) {
     for (const r of spec.rules) {
-      if (isRecord(r) && r.peerKind === 'taint') add(r.taint);
+      if (isRecord(r)) add(r.taint);
     }
   } else if (kind === 'residency' && Array.isArray(spec.rules)) {
     for (const r of spec.rules) {
@@ -934,10 +1010,14 @@ export function redactPolicySpecTaints(
     return {
       ...spec,
       rules: spec.rules.map((r: unknown): unknown => {
-        if (!isRecord(r) || r.peerKind !== 'taint') return r;
+        if (!isRecord(r)) return r;
+        const hadTaint = typeof r.taint === 'string' && r.taint.length > 0;
+        if (r.peerKind !== 'taint' && !hadTaint && !('taint' in r)) return r;
         const next: Record<string, unknown> = { ...r };
         delete next.taint;
-        next.taintRedacted = true;
+        if (r.peerKind === 'taint' || hadTaint) {
+          next.taintRedacted = true;
+        }
         return next;
       }),
     };
@@ -1052,9 +1132,8 @@ export class SimulateRulesDto {
   sourceValue?: string;
 
   @IsString()
-  @Matches(/^[0-9a-fA-F:.]+$/, {
-    message: 'dstIp must be a valid IPv4 or IPv6 address',
-  })
+  @MaxLength(45)
+  @IsIP(undefined, { message: 'dstIp must be a valid IPv4 or IPv6 address' })
   dstIp!: string;
 
   @IsInt()
@@ -1080,6 +1159,7 @@ export interface PolicyView {
   targetKey: string;
   targetNodeId: string | null;
   spec: Record<string, unknown>;
+  taintsRedacted: boolean;
   status: RealmPolicyStatus;
   notAfter: string | null;
   publishedAt: string | null;
@@ -1115,6 +1195,8 @@ export function toPolicyView(
   row: RealmPolicyRow,
   includeTaints: boolean,
 ): PolicyView {
+  const taintsRedacted =
+    !includeTaints && collectPolicySpecTaints(row.kind, row.spec).length > 0;
   return {
     id: row.id,
     realmId: row.realmId,
@@ -1123,6 +1205,7 @@ export function toPolicyView(
     targetKey: row.targetKey,
     targetNodeId: row.targetNodeId,
     spec: includeTaints ? row.spec : redactPolicySpecTaints(row.kind, row.spec),
+    taintsRedacted,
     status: row.status,
     notAfter: row.notAfter ? row.notAfter.toISOString() : null,
     publishedAt: row.publishedAt ? row.publishedAt.toISOString() : null,

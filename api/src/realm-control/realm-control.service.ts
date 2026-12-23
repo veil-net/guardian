@@ -934,20 +934,30 @@ export function scrubBindings(
   let out = message
     .replace(/@[^\s,;:'")\]]+/g, '@…')
     .replace(
-      /invalid taint(?: name)? "(?:\\.|[^"\\])*"/gi,
-      'invalid taint "…"',
-    );
+      /(?:invalid|duplicate) taint(?: name)? "(?:\\.|[^"\\])*"/gi,
+      (match) => match.replace(/"(?:\\.|[^"\\])*"$/, '"…"'),
+    )
+    .replace(/allow_taints "(?:\\.|[^"\\])*"/gi, 'allow_taints "…"');
   if (sensitive && sensitive.length > 0) {
     const ordered = [...sensitive]
-      .filter((t) => t.length >= 2)
+      .filter((t) => t.length >= 1)
       .sort((a, b) => b.length - a.length);
     for (const term of ordered) {
-      const escaped = term.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-      const token = new RegExp(
-        `(?<=^|[\\s,;:()\\[\\]{}"'])${escaped}(?=$|[\\s,;:()\\[\\]{}"'])`,
-        'g',
-      );
-      out = out.replace(token, '…');
+      const goQuoted = JSON.stringify(term).slice(1, -1);
+      const variants = goQuoted !== term ? [goQuoted, term] : [term];
+      for (const variant of variants) {
+        const escaped = variant.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        if (term.length === 1) {
+          const quotedOnly = new RegExp(`"${escaped}"`, 'g');
+          out = out.replace(quotedOnly, '"…"');
+        } else {
+          const token = new RegExp(
+            `(?<=^|[\\s,;:()\\[\\]{}"'=\`])${escaped}(?=$|[\\s,;:()\\[\\]{}"'=\`])`,
+            'g',
+          );
+          out = out.replace(token, '…');
+        }
+      }
     }
   }
   return out;

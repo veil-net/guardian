@@ -10,11 +10,14 @@ import {
   isValidDnsName,
   isValidDnsUpstream,
   isValidUnicastIp,
+  MAX_POLICY_SPEC_BYTES,
 } from './policies.dto';
+import { scrubBindings } from '../realm-control/realm-control.service';
 
 const NODE_A = '6f1c2a5e-0000-4000-8000-000000000001';
 const NODE_B = '6f1c2a5e-0000-4000-8000-000000000002';
 const ANCHOR_A = `anchor${'a'.repeat(51)}a`;
+const REALM_A = `realm${'r'.repeat(51)}a`;
 
 function errorsFor(dto: object): string[] {
   return validateSync(dto, {
@@ -561,6 +564,201 @@ describe('policies.dto', () => {
       });
       expect(errorsFor(bad)).toEqual(
         expect.arrayContaining(['sourceKind', 'dstIp', 'proto', 'port']),
+      );
+
+      for (const badIp of ['999.999.999.999', ':::', 'a'.repeat(100)]) {
+        const d = plainToInstance(SimulateRulesDto, {
+          sourceKind: 'any',
+          dstIp: badIp,
+          proto: 6,
+          port: 443,
+        });
+        expect(errorsFor(d)).toContain('dstIp');
+      }
+    });
+  });
+
+  describe('Round 1 audit hardening', () => {
+    it('allows tarpit, mirage, and redirect without spec.reason while keeping freeze-egress reason mandatory', () => {
+      expect(
+        validatePolicySpec('tarpit', {
+          id: 't1',
+          windowSize: 16,
+          banner: '',
+          trickleIntervalMs: 0,
+        }),
+      ).toEqual([]);
+      expect(
+        validatePolicySpec('mirage', {
+          id: 'm1',
+          prefixes: ['10.30.0.0/24'],
+          ports: [22],
+        }),
+      ).toEqual([]);
+      expect(
+        validatePolicySpec(
+          'redirect',
+          {
+            id: 'r1',
+            proto: 6,
+            portMin: 443,
+            portMax: 443,
+            honeypotNodeId: NODE_B,
+            honeypotPort: 8443,
+          },
+          NODE_A,
+        ),
+      ).toEqual([]);
+      expect(
+        validatePolicySpec('freeze-egress', {
+          id: 'f1',
+          sendIcmp: true,
+        }).length,
+      ).toBeGreaterThan(0);
+    });
+
+    it('rejects uppercase self-redirect honeypotNodeId and invalid RealmID values', () => {
+      expect(
+        validatePolicySpec(
+          'redirect',
+          {
+            id: 'r1',
+            proto: 6,
+            honeypotNodeId: NODE_A.toUpperCase(),
+            honeypotPort: 8443,
+          },
+          NODE_A,
+        ),
+      ).toContain('honeypotNodeId must differ from targetNodeId');
+
+      expect(
+        validatePolicySpec('rules', {
+          rules: [
+            {
+              id: 'ok-realm',
+              action: 'allow',
+              peerKind: 'realm',
+              realmId: REALM_A,
+              dstKind: 'self',
+              priority: 10,
+            },
+          ],
+        }),
+      ).toEqual([]);
+      expect(
+        validatePolicySpec('rules', {
+          rules: [
+            {
+              id: 'bad-realm',
+              action: 'allow',
+              peerKind: 'realm',
+              realmId: 'corp',
+              dstKind: 'self',
+              priority: 10,
+            },
+          ],
+        }).length,
+      ).toBeGreaterThan(0);
+    });
+
+    it('blocks and redacts stray r.taint when peerKind !== taint', () => {
+      const spec = {
+        rules: [
+          {
+            id: 'leak',
+            action: 'allow',
+            peerKind: 'any',
+            taint: 'secret-compartment',
+            dstKind: 'self',
+            priority: 10,
+          },
+        ],
+      };
+      expect(validatePolicySpec('rules', spec)).toContain(
+        'rule taint is forbidden unless peerKind=taint',
+      );
+      expect(collectPolicySpecTaints('rules', spec)).toEqual([
+        'secret-compartment',
+      ]);
+      const redacted = redactPolicySpecTaints('rules', spec);
+      expect(JSON.stringify(redacted)).not.toContain('secret-compartment');
+    });
+
+    it('rejects 0.0.0.0/8, IMDS, link-local, NAT64 bad IPv4, and non-canonical IPv6 DNS addresses', () => {
+      expect(isValidDnsUpstream('0.0.0.1:53')).toBe(false);
+      expect(isValidDnsUpstream('[FD00::53]:53')).toBe(false);
+      expect(isValidDnsUpstream('[fd00:0000::53]:53')).toBe(false);
+      expect(isValidDnsUpstream('[fd00::53]:53')).toBe(true);
+      for (const ip of [
+        '0.0.0.1',
+        '169.254.169.254',
+        '100.100.100.200',
+        'fd00:ec2::254',
+        'fe80::1',
+        '64:ff9b::169.254.169.254',
+      ]) {
+        expect(isValidUnicastIp(ip)).toBe(false);
+      }
+      expect(isValidDnsName('app.internal')).toBe(true);
+    });
+
+    it('rejects stringified booleans/numbers, non-array dns fields, and oversized specs', () => {
+      expect(
+        validatePolicySpec('canary', {
+          rules: [
+            {
+              id: 'c1',
+              dstPrefix: '10.99.0.0/24',
+              proto: 6,
+              action: 'blackhole',
+              autoQuarantine: 'false',
+              autoQuarantineTtlSec: 0,
+            },
+          ],
+        }),
+      ).toContain('autoQuarantine must be a boolean');
+      expect(
+        validatePolicySpec('crypto-gate', {
+          id: 'cg',
+          mode: 'enforce',
+          minTlsVersion: '772',
+          denyPlaintext: 'false',
+          requirePqc: false,
+        }),
+      ).toEqual(
+        expect.arrayContaining([
+          'minTlsVersion must be 0, 0x0303 (TLS 1.2), or 0x0304 (TLS 1.3)',
+          'denyPlaintext must be a boolean',
+        ]),
+      );
+      expect(
+        validatePolicySpec('dns', {
+          id: 'dns-bad',
+          records: 'not-an-array',
+        }),
+      ).toContain('dns records must be an array');
+      expect(
+        validatePolicySpec('dns', {
+          id: 'dns-huge',
+          records: [],
+          pad: 'x'.repeat(MAX_POLICY_SPEC_BYTES),
+        }).length,
+      ).toBeGreaterThan(0);
+    });
+
+    it('scrubs 1-char quoted taints, duplicate taint errors, allow_taints, Go-escaped quotes, and =/` boundaries', () => {
+      expect(
+        scrubBindings('crypto gate match_taints[0] duplicate taint "X"', ['X']),
+      ).toBe('crypto gate match_taints[0] duplicate taint "…"');
+      expect(scrubBindings('a bad X value', ['X'])).toBe('a bad X value');
+      expect(scrubBindings('duplicate taint "foo\\"bar"', ['foo"bar'])).toBe(
+        'duplicate taint "…"',
+      );
+      expect(scrubBindings('allow_taints "sec": refused', ['sec'])).toBe(
+        'allow_taints "…": refused',
+      );
+      expect(scrubBindings('failed taint=secret-ops here', ['secret-ops'])).toBe(
+        'failed taint=… here',
       );
     });
   });
