@@ -123,6 +123,9 @@ function CommissionForm({ overlay }: { overlay: CommissionOverlay }) {
   // says otherwise here. The block is seeded at enrolment, so this is the one
   // place it is decided without editing the machine.
   const [flows, setFlows] = React.useState(true)
+  const [dataNode, setDataNode] = React.useState(false)
+  const [dataZone, setDataZone] = React.useState("")
+  const [dataS3Endpoint, setDataS3Endpoint] = React.useState("")
   const [error, setError] = React.useState("")
   const [problem, setProblem] = React.useState<FieldProblem | null>(null)
   const commission = useCommissionNode()
@@ -173,10 +176,35 @@ function CommissionForm({ overlay }: { overlay: CommissionOverlay }) {
     return null
   }
 
+  function optionsProblem(): FieldProblem | null {
+    if (!dataNode) return null
+    const zone = dataZone.trim()
+    if (zone && (/[\x00-\x1f\x7f]/.test(zone) || new TextEncoder().encode(zone).length > 64)) {
+      return { field: "c-data-zone", message: "Use up to 64 bytes with no control characters." }
+    }
+    const s3 = dataS3Endpoint.trim()
+    if (s3) {
+      if (
+        s3.length > 128 ||
+        /[\x00-\x1f\x7f\s/@?#]/.test(s3) ||
+        (!/^overlay:([1-9]\d{0,4})$/i.test(s3) &&
+          !/^(\d{1,3}(\.\d{1,3}){3}|\[[0-9a-fA-F:]+\]):([1-9]\d{0,4})$/.test(s3))
+      ) {
+        return { field: "c-data-s3", message: "Use overlay:<port> or <ip>:<port> without URLs, credentials, or paths." }
+      }
+      const port = Number(s3.slice(s3.lastIndexOf(":") + 1))
+      if (port < 1 || port > 65535) {
+        return { field: "c-data-s3", message: "Port must be between 1 and 65535." }
+      }
+    }
+    return null
+  }
+
   function stepProblem(atIndex: number): FieldProblem | null {
     const id = stepList[atIndex]?.id
     if (id === "identity") return identityProblem()
     if (id === "fallback") return fallbackProblem(fb)
+    if (id === "options") return optionsProblem()
     return null
   }
 
@@ -194,6 +222,11 @@ function CommissionForm({ overlay }: { overlay: CommissionOverlay }) {
         return setProblem(fbProblem)
       }
     }
+    const optProblem = optionsProblem()
+    if (optProblem) {
+      steps.go(optionsStepIndex)
+      return setProblem(optProblem)
+    }
     const taints = splitList(f.taints)
     const asked = g.state.modal
     try {
@@ -207,6 +240,13 @@ function CommissionForm({ overlay }: { overlay: CommissionOverlay }) {
           address: !genesis && !gateway ? f.addr.trim() || undefined : undefined,
           taints: genesis || !taints.length ? undefined : taints,
           flows,
+          ...(dataNode
+            ? {
+                dataNode: true,
+                ...(dataZone.trim() ? { dataZone: dataZone.trim() } : {}),
+                ...(dataS3Endpoint.trim() ? { dataS3Endpoint: dataS3Endpoint.trim() } : {}),
+              }
+            : {}),
           ...(genesis
             ? { fallback: normalizedFallback() }
             : gateway
@@ -504,6 +544,78 @@ function CommissionForm({ overlay }: { overlay: CommissionOverlay }) {
               <FieldDescription>Auditors see its connections, traffic volume and quantum risk, never the content.</FieldDescription>
             </FieldContent>
           </Field>
+          <Field orientation="horizontal">
+            <Checkbox
+              id="c-datanode"
+              checked={dataNode}
+              onCheckedChange={(v) => {
+                const next = v === true
+                setDataNode(next)
+                if (!next) {
+                  setDataZone("")
+                  setDataS3Endpoint("")
+                }
+                setError("")
+                setProblem(null)
+              }}
+            />
+            <FieldContent>
+              <LabelWithInfo
+                htmlFor="c-datanode"
+                infoLabel="About storage nodes"
+                info={`Adds dataNode: true to the manifest so conflux enrol prints the ${genesis || gateway ? "--data" : "conflux datanode"} start command. S3 credentials stay on the node and are never stored by Guardian.`}
+              >
+                Storage node (PQC RAID)
+              </LabelWithInfo>
+              <FieldDescription>Contributes erasure-coded encrypted shard storage to the realm.</FieldDescription>
+            </FieldContent>
+          </Field>
+          {dataNode && (
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+              <FormField
+                id="c-data-zone"
+                label="Site / zone"
+                optional
+                hint="Failure-domain label (max 64 bytes)."
+                problem={problemOf(problem, "c-data-zone")}
+              >
+                {(aria) => (
+                  <Input
+                    {...aria}
+                    className="font-mono"
+                    value={dataZone}
+                    onChange={(e) => {
+                      setDataZone(e.target.value)
+                      setError("")
+                      setProblem(null)
+                    }}
+                    placeholder="hq-rack-a"
+                  />
+                )}
+              </FormField>
+              <FormField
+                id="c-data-s3"
+                label="S3 endpoint hint"
+                optional
+                hint="Display-only overlay:<port> or <ip>:<port>. Never credentials."
+                problem={problemOf(problem, "c-data-s3")}
+              >
+                {(aria) => (
+                  <Input
+                    {...aria}
+                    className="font-mono"
+                    value={dataS3Endpoint}
+                    onChange={(e) => {
+                      setDataS3Endpoint(e.target.value)
+                      setError("")
+                      setProblem(null)
+                    }}
+                    placeholder="overlay:9000"
+                  />
+                )}
+              </FormField>
+            </div>
+          )}
         </FieldGroup>
       )}
 
@@ -538,6 +650,14 @@ function CommissionForm({ overlay }: { overlay: CommissionOverlay }) {
                 ] as [string, string, number][])),
             ["Description", f.desc.trim() || "—", optionsStepIndex],
             ["Observe traffic", flows ? "On · flow records and PQC inventory" : "Off", optionsStepIndex],
+            [
+              "Storage node",
+              dataNode ? (dataZone.trim() ? `On · ${dataZone.trim()}` : "On · PQC RAID data node") : "Off",
+              optionsStepIndex,
+            ],
+            ...(dataNode && dataS3Endpoint.trim()
+              ? ([["S3 endpoint hint", dataS3Endpoint.trim(), optionsStepIndex]] as [string, string, number][])
+              : []),
           ]}
         >
           {!genesis && delegation <= 30 && (

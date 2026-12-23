@@ -274,4 +274,67 @@ describe('commissioning a node', () => {
       /observer/,
     );
   });
+
+  it('commissions dataNode on member, gateway, and genesis nodes, refuses observer and invalid S3 hints', async () => {
+    const member = await setup().commission({
+      name: 'store-01',
+      dataNode: true,
+      dataZone: 'hq-rack-a',
+      dataS3Endpoint: 'overlay:9000',
+    });
+    expect(member.row).toMatchObject({
+      dataNode: true,
+      dataZone: 'hq-rack-a',
+      dataS3Endpoint: 'overlay:9000',
+    });
+    expect(member.manifest.dataNode).toBe(true);
+    expect(member.manifest).not.toHaveProperty('dataZone');
+    expect(member.manifest).not.toHaveProperty('dataS3Endpoint');
+
+    const gen = await setup().commission({
+      realm: { ...OFFICE, parentRealmId: null } as unknown as RealmRow,
+      name: 'genesis-store',
+      publicAddr: 'g.example.gov:4700',
+      dataNode: true,
+      dataS3Endpoint: '127.0.0.1:9000',
+    });
+    expect(gen.row).toMatchObject({
+      role: 'genesis',
+      dataNode: true,
+      dataS3Endpoint: '127.0.0.1:9000',
+    });
+    expect(gen.manifest.dataNode).toBe(true);
+    expect(gen.manifest.relay).toBe(true);
+
+    const gw = await setup().commission({
+      name: 'gw-store',
+      gateway: true,
+      dataNode: true,
+    });
+    expect(gw.row).toMatchObject({ gateway: true, dataNode: true });
+    expect(gw.manifest.gateway).toBe(true);
+    expect(gw.manifest.dataNode).toBe(true);
+
+    await expect(
+      setup().commission({ observer: true, dataNode: true }),
+    ).rejects.toThrow(/observer/i);
+    await expect(
+      setup().commission({ dataZone: 'rack-a' }),
+    ).rejects.toThrow(/dataNode/i);
+    await expect(
+      setup().commission({ dataS3Endpoint: 'overlay:9000' }),
+    ).rejects.toThrow(/dataNode/i);
+    for (const bad of [
+      '0.0.0.0:9000',
+      '[::]:9000',
+      'overlay:0',
+      '224.0.0.1:9000',
+      'https://key:secret@127.0.0.1:9000',
+      'not-an-endpoint',
+    ]) {
+      await expect(
+        setup().commission({ dataNode: true, dataS3Endpoint: bad }),
+      ).rejects.toThrow(/S3/i);
+    }
+  });
 });

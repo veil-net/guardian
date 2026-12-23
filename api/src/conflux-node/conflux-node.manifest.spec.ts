@@ -112,6 +112,29 @@ describe('manifests', () => {
     expect(gw).not.toHaveProperty('relay');
   });
 
+  it('writes additive dataNode: true hint without S3 endpoint or secrets', () => {
+    const dn = buildManifest({
+      ...inputs,
+      node: {
+        ...node,
+        dataNode: true,
+        dataZone: 'hq-rack-a',
+        dataS3Endpoint: 'overlay:9000',
+      },
+    });
+
+    expect(dn.dataNode).toBe(true);
+    expect(dn).not.toHaveProperty('dataZone');
+    expect(dn).not.toHaveProperty('dataS3Endpoint');
+    expect(dn).not.toHaveProperty('s3Listen');
+
+    const regular = buildManifest({
+      ...inputs,
+      node: { ...node, dataNode: false },
+    });
+    expect(regular).not.toHaveProperty('dataNode');
+  });
+
   describe('the export block', () => {
     const settings = {
       endpoint: 'guardian.example.gov:443',

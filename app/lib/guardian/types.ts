@@ -529,6 +529,12 @@ export interface ConfluxNode {
   exit: boolean
   /** An observer: runs `conflux observe`, with no anchor and no overlay address. */
   observer: boolean
+  /** Commissioned as a PQC RAID data node (`dataNode: true` hint in manifest). */
+  dataNode: boolean
+  /** Optional site / failure-domain display label for a data node. */
+  dataZone: string | null
+  /** Optional read-only S3 gateway listen hint (never credentials). */
+  dataS3Endpoint: string | null
   /** Stream-fallback listener settings (genesis nodes only; null on members). */
   fallback: NodeFallback | null
   /** Null when sealed: the API never returns a node's taints. */

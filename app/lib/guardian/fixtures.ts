@@ -242,6 +242,12 @@ interface NodeOpts {
   exit?: boolean
   /** An observer: `conflux observe`, no anchor and no overlay address. */
   obs?: boolean
+  /** Commissioned as a PQC RAID data node (`dataNode: true` hint). */
+  dataNode?: boolean
+  /** Optional site / failure-domain display label for a data node. */
+  dataZone?: string
+  /** Optional read-only S3 gateway listen hint (never credentials). */
+  dataS3Endpoint?: string
   /** Stream-fallback listener settings for genesis nodes. */
   fb?: NodeFallback
 }
@@ -263,6 +269,9 @@ export function makeNode(realm: string, name: string, address: string | null, o:
     gateway: o.gw ?? false,
     exit: o.exit ?? false,
     observer: o.obs ?? false,
+    dataNode: o.dataNode ?? false,
+    dataZone: o.dataZone ?? null,
+    dataS3Endpoint: o.dataS3Endpoint ?? null,
     fallback: realm === GUARDIAN_REALM_ID ? (o.fb ?? DEFAULT_GENESIS_FALLBACK) : null,
     taints: o.taints ?? (realm === GUARDIAN_REALM_ID ? [] : [realm]),
     anchor: `anchor1${h32(name, 38)}`,
@@ -451,6 +460,7 @@ export function fixtureManifest(n: ConfluxNode, deployment: Deployment, cidr: st
     useExit: false,
     ...(!genesis && !n.gateway && n.address ? { ipv4: `${n.address}/${cidr.split("/")[1]}` } : {}),
     ...(genesis ? { relay: true, ...(Number.isInteger(port) && port > 0 ? { listenPort: port } : {}) } : {}),
+    ...(n.dataNode ? { dataNode: true } : {}),
     ...(genesis && fb && fb.carriers !== "none"
       ? {
           fallbackListen: `:${fb.listenPort}`,

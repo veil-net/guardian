@@ -107,17 +107,31 @@ function ManifestBody({ overlay, n }: { overlay: ManifestOverlay; n: ConfluxNode
         <section className="flex flex-col gap-2">
           <Eyebrow>3 · Install on the node</Eyebrow>
           {/* Flow records and the PQC inventory come from conflux's observer, which runs only when asked. */}
-          <CodeBlock prompt lines={installLines(build, file, n.flows, { genesis, gateway: n.gateway, exit: n.exit, observer: n.observer })} />
+          <CodeBlock prompt lines={installLines(build, file, n.flows, { genesis, gateway: n.gateway, exit: n.exit, observer: n.observer, dataNode: n.dataNode })} />
           <p className="text-xs text-muted-foreground">
             {n.observer
               ? "The machine observes its own traffic with no anchor and no overlay address, from every boot, and renews automatically against this guardian."
               : genesis
-                ? "The node starts in seed mode, relays for sub-realms, and renews automatically against this guardian."
+                ? n.dataNode
+                  ? "The node starts in seed mode with the PQC RAID data node co-located, relays for sub-realms, and renews automatically against this guardian."
+                  : "The node starts in seed mode, relays for sub-realms, and renews automatically against this guardian."
                 : n.gateway
                   ? n.exit
-                    ? "The node starts in forward-only gateway mode offering internet exit, and renews automatically against this guardian."
-                    : "Replace SUBNET with the CIDR or interface to forward. The node starts in forward-only gateway mode and renews automatically against this guardian."
-                  : `The node starts, renews automatically against this guardian, and keeps ${n.address ?? "its overlay address"} across reboots.`}
+                    ? `The node starts in forward-only gateway mode offering internet exit${n.dataNode ? " with the PQC RAID data node co-located" : ""}, and renews automatically against this guardian.`
+                    : `Replace SUBNET with the CIDR or interface to forward. The node starts in forward-only gateway mode${n.dataNode ? " with the PQC RAID data node co-located" : ""} and renews automatically against this guardian.`
+                  : n.dataNode
+                    ? "The node runs as a dedicated userspace PQC RAID data node (pass --tun if it needs a host TUN interface) and renews automatically against this guardian."
+                    : `The node starts, renews automatically against this guardian, and keeps ${n.address ?? "its overlay address"} across reboots.`}
+            {n.dataNode && (n.dataZone || n.dataS3Endpoint) && (
+              <>
+                {" "}
+                Configure optional host flags when starting:{" "}
+                {[n.dataZone ? `--data-zone ${n.dataZone}` : null, n.dataS3Endpoint ? `--s3-listen ${n.dataS3Endpoint}` : null]
+                  .filter(Boolean)
+                  .join(" ")}
+                . S3 credentials stay on the host and are never stored by Guardian.
+              </>
+            )}
           </p>
           <div className="flex gap-2.5 text-xs">
             <span className="shrink-0 text-muted-foreground">renewalUrl</span>

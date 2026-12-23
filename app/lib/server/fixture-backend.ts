@@ -126,6 +126,9 @@ function toApiNode(n: ConfluxNode, realms: ApiRealm[]): ApiNode {
     gateway: n.gateway,
     exit: n.exit,
     observer: n.observer,
+    dataNode: n.dataNode ?? false,
+    dataZone: n.dataZone ?? null,
+    dataS3Endpoint: n.dataS3Endpoint ?? null,
     fallback: n.fallback,
     notAfter: n.notAfter,
     exports: n.exports,
@@ -165,6 +168,9 @@ const asConflux = (n: ApiNode): ConfluxNode => ({
   gateway: n.gateway,
   exit: n.exit,
   observer: n.observer,
+  dataNode: n.dataNode ?? false,
+  dataZone: n.dataZone ?? null,
+  dataS3Endpoint: n.dataS3Endpoint ?? null,
   fallback: n.fallback,
   notAfter: n.notAfter,
   lastRenewed: n.lastRenewedAt,
@@ -1853,6 +1859,20 @@ function createFixtureBackend({ fresh = false }: FixtureStart = {}): FixtureBack
         if (observer && (input.gateway || input.exit || input.address))
           throw new Refusal(400, "An observer runs no anchor: it takes no gateway, exit or overlay IPv4 address.")
         if (observer && input.flows === false) throw new Refusal(400, "An observer records flows: they cannot be turned off for one.")
+        const dataNode = input.dataNode === true
+        const dataZone = input.dataZone?.trim() || undefined
+        const dataS3Endpoint = input.dataS3Endpoint?.trim() || undefined
+        if (dataNode && observer)
+          throw new Refusal(400, "An observer runs no anchor and cannot be commissioned as a dataNode.")
+        if (!dataNode && (dataZone || dataS3Endpoint))
+          throw new Refusal(400, "dataZone and dataS3Endpoint require dataNode: true.")
+        if (
+          dataS3Endpoint &&
+          !/^overlay:([1-9]\d{0,4})$/i.test(dataS3Endpoint) &&
+          !/^(\d{1,3}(\.\d{1,3}){3}|\[[0-9a-fA-F:]+\]):([1-9]\d{0,4})$/.test(dataS3Endpoint)
+        ) {
+          throw new Refusal(400, "S3 endpoint hint must be overlay:<port> or <ip>:<port>.")
+        }
         let address: string | null = null
         if (!genesis && !gateway && !observer) {
           // As the API allocates: with no address asked for, the lowest one in the
@@ -1877,6 +1897,9 @@ function createFixtureBackend({ fresh = false }: FixtureStart = {}): FixtureBack
             gw: gateway,
             exit,
             obs: observer,
+            dataNode,
+            dataZone,
+            dataS3Endpoint,
             fb: genesis ? (input.fallback ?? DEFAULT_GENESIS_FALLBACK) : undefined,
           }),
           flows: input.flows !== false,

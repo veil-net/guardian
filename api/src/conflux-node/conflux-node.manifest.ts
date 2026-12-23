@@ -154,6 +154,9 @@ export interface NodeManifest extends AnchorManifest {
   /** `true` on internet-exit gateway members (hint for `conflux enrol`). */
   exit?: true;
 
+  /** `true` on PQC RAID data nodes (hint for `conflux enrol`; never carries S3 secrets). */
+  dataNode?: true;
+
   /** TCP listen address for a genesis node's stream-fallback listener (e.g. `:443`). */
   fallbackListen?: string;
 
@@ -291,6 +294,10 @@ export function buildManifest(inputs: ManifestInputs): NodeManifest {
   } else {
     if (inputs.node.gateway) manifest.gateway = true;
     if (inputs.node.exit) manifest.exit = true;
+  }
+
+  if (inputs.node.dataNode) {
+    manifest.dataNode = true;
   }
 
   if (inputs.collector) {

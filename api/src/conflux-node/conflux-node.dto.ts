@@ -18,7 +18,10 @@ import {
   ValidateNested,
 } from 'class-validator';
 
+import { isIPv4, isIPv6 } from 'node:net';
+
 import { AbsentOrSet, NAME, trim } from '../common/dto';
+import { parseIpv6Groups } from '../realm-control/realm-control.dto';
 import {
   nodes,
   type FallbackCarriers,
@@ -49,6 +52,111 @@ import { ANCHOR_ID } from './conflux-node.manifest';
  * commissioning.
  */
 export const TAINT = /^[\x21-\x2a\x2d-\x3f\x41-\x7e]+$/;
+
+const MULTICAST_V4 = /^(22[4-9]|23\d)\./;
+
+/**
+ * Validates an optional site / failure-domain display label for a data node.
+ * Rejects empty strings, control characters, and values exceeding 64 UTF-8 bytes.
+ */
+export function validateDataZone(raw: string): string | null {
+  const value = raw.trim();
+  if (!value) return 'dataZone must not be empty.';
+  if (/[\x00-\x1f\x7f]/.test(value)) {
+    return 'dataZone must not contain control characters.';
+  }
+  if (Buffer.byteLength(value, 'utf8') > 64) {
+    return 'dataZone must be at most 64 bytes of UTF-8.';
+  }
+  return null;
+}
+
+/**
+ * Validates an optional read-only S3 gateway listen hint (`overlay:<port>` or
+ * `<ip>:<port>`), matching `anchor/internal/dataspec/dataspec.go:ValidateS3Listen`.
+ * Rejects wildcard (`0.0.0.0`, `::`), multicast, port 0, URLs, credentials, and paths.
+ */
+export function validateS3Endpoint(raw: string): string | null {
+  const value = raw.trim();
+  if (!value) return 'S3 endpoint hint must not be empty.';
+  if (value.length > 128) return 'S3 endpoint hint must be at most 128 characters.';
+  if (/[\x00-\x1f\x7f\s/@?#]/.test(value)) {
+    return 'S3 endpoint hint must be overlay:<port> or <ip>:<port> without credentials, schemes, or paths.';
+  }
+  if (value.toLowerCase().startsWith('overlay:')) {
+    const portStr = value.slice('overlay:'.length);
+    if (!/^[1-9]\d{0,4}$/.test(portStr) || Number(portStr) > 65_535) {
+      return 'S3 overlay port must be an integer from 1 to 65535.';
+    }
+    return null;
+  }
+  let host: string;
+  let portStr: string;
+  let bracketed = false;
+  if (value.startsWith('[')) {
+    bracketed = true;
+    const close = value.indexOf(']');
+    if (close === -1 || value[close + 1] !== ':') {
+      return 'S3 endpoint hint must be overlay:<port> or <ip>:<port>.';
+    }
+    host = value.slice(1, close);
+    portStr = value.slice(close + 2);
+  } else {
+    const colon = value.lastIndexOf(':');
+    if (colon === -1 || value.indexOf(':') !== colon) {
+      return 'S3 endpoint hint must be overlay:<port> or <ip>:<port>.';
+    }
+    host = value.slice(0, colon);
+    portStr = value.slice(colon + 1);
+  }
+  if (!/^[1-9]\d{0,4}$/.test(portStr) || Number(portStr) > 65_535) {
+    return 'S3 endpoint port must be an integer from 1 to 65535.';
+  }
+  if (!bracketed) {
+    if (!isIPv4(host)) {
+      return 'S3 endpoint hint must be overlay:<port> or <ip>:<port>.';
+    }
+    if (host === '0.0.0.0') {
+      return 'S3 endpoint hint must not use an unspecified wildcard address.';
+    }
+    if (MULTICAST_V4.test(host)) {
+      return 'S3 endpoint hint must not use a multicast address.';
+    }
+    return null;
+  }
+  if (!isIPv6(host)) {
+    return 'S3 endpoint hint must be overlay:<port> or <ip>:<port>.';
+  }
+  const groups = parseIpv6Groups(host);
+  if (!groups) {
+    return 'S3 endpoint hint must be overlay:<port> or <ip>:<port>.';
+  }
+  const allZero = groups.every((g) => g === 0);
+  if (allZero) {
+    return 'S3 endpoint hint must not use an unspecified wildcard address.';
+  }
+  // Multicast ff00::/8
+  if ((groups[0] & 0xff00) === 0xff00) {
+    return 'S3 endpoint hint must not use a multicast address.';
+  }
+  // IPv4-mapped ::ffff:0:0/96: check unspecified and multicast v4
+  const isV4Mapped =
+    groups[0] === 0 &&
+    groups[1] === 0 &&
+    groups[2] === 0 &&
+    groups[3] === 0 &&
+    groups[4] === 0 &&
+    groups[5] === 0xffff;
+  if (isV4Mapped) {
+    const firstOctet = (groups[6] >> 8) & 0xff;
+    const isZeroV4 = groups[6] === 0 && groups[7] === 0;
+    const isMulticastV4 = firstOctet >= 224 && firstOctet <= 239;
+    if (isZeroV4 || isMulticastV4) {
+      return 'S3 endpoint hint must not use an unspecified or multicast address.';
+    }
+  }
+  return null;
+}
 
 /**
  * Stream-fallback listener settings when commissioning a genesis node.
@@ -236,6 +344,28 @@ export class CommissionNodeDto {
   exit?: boolean;
 
   /**
+   * PQC RAID data-node hint (genesis, member, or gateway nodes; refused on observers).
+   * Writes `dataNode: true` into the manifest so `conflux enrol` prints `conflux datanode` / `--data`.
+   */
+  @AbsentOrSet()
+  @IsBoolean()
+  dataNode?: boolean;
+
+  /** Optional failure-domain / site display label for a data node (requires `dataNode: true`). */
+  @AbsentOrSet()
+  @IsString()
+  @Length(1, 64)
+  @trim()
+  dataZone?: string;
+
+  /** Optional read-only S3 gateway listen hint (`overlay:<port>` or `<ip>:<port>`; requires `dataNode: true`). */
+  @AbsentOrSet()
+  @IsString()
+  @Length(1, 128)
+  @trim()
+  dataS3Endpoint?: string;
+
+  /**
    * Stream-fallback listener settings (genesis nodes only). Defaults to
    * `{ carriers: 'both', listenPort: 443, tls: 'self-signed', path: '/anchor' }`
    * when omitted on a genesis node; refused on member nodes.
@@ -330,6 +460,12 @@ export interface NodeView {
   exit: boolean;
   /** Commissioned observer only: it runs `conflux observe`, with no anchor. */
   observer: boolean;
+  /** Commissioned as a PQC RAID data node (`dataNode: true` hint in manifest). */
+  dataNode: boolean;
+  /** Optional site / failure-domain display label for a data node. */
+  dataZone: string | null;
+  /** Optional read-only S3 gateway listen hint (never credentials). */
+  dataS3Endpoint: string | null;
   fallback: NodeFallback | null;
   notAfter: string;
   exports: boolean;
@@ -361,6 +497,9 @@ export const nodeViewColumns = {
   gateway: nodes.gateway,
   exit: nodes.exit,
   observer: nodes.observer,
+  dataNode: nodes.dataNode,
+  dataZone: nodes.dataZone,
+  dataS3Endpoint: nodes.dataS3Endpoint,
   fallback: nodes.fallback,
   notAfter: nodes.notAfter,
   exports: nodes.exports,
@@ -391,6 +530,9 @@ export function toNodeView(row: NodeViewRow): NodeView {
     gateway: row.gateway ?? false,
     exit: row.exit ?? false,
     observer: row.observer ?? false,
+    dataNode: row.dataNode ?? false,
+    dataZone: row.dataZone ?? null,
+    dataS3Endpoint: row.dataS3Endpoint ?? null,
     fallback: row.fallback ?? null,
     notAfter: row.notAfter.toISOString(),
     exports: row.exports,
