@@ -1,7 +1,6 @@
 import {
   IsIn,
   IsInt,
-  IsISO8601,
   IsOptional,
   IsString,
   IsUUID,
@@ -10,6 +9,8 @@ import {
   Min,
   Validate,
   ValidateIf,
+  ValidatorConstraint,
+  type ValidatorConstraintInterface,
 } from 'class-validator';
 
 import type {
@@ -17,8 +18,19 @@ import type {
   JitGrantScopeKind,
   JitGrantStatus,
 } from '../database/schema';
+import { rfc3339 } from '../flow-records/flow-query.dto';
 import { Utf8Bytes, ValidCidr } from '../realm-control/realm-control.dto';
 import { MAX_REASON_BYTES } from './policies.dto';
+
+@ValidatorConstraint({ name: 'rfc3339Instant', async: false })
+class Rfc3339Instant implements ValidatorConstraintInterface {
+  validate(value: unknown): boolean {
+    return rfc3339(value);
+  }
+  defaultMessage(): string {
+    return 'must be an RFC 3339 timestamp with timezone (e.g. 2026-12-30T12:00:00Z)';
+  }
+}
 
 export const JIT_STATUSES = [
   'pending',
@@ -92,10 +104,12 @@ export class RequestJitGrantDto {
   portEnd?: number | null;
 
   @IsOptional()
-  @IsISO8601({ strict: true })
+  @IsString()
+  @Validate(Rfc3339Instant)
   notBefore?: string | null;
 
-  @IsISO8601({ strict: true })
+  @IsString()
+  @Validate(Rfc3339Instant)
   notAfter!: string;
 
   @IsString()
@@ -108,8 +122,6 @@ export class RequestJitGrantDto {
   externalTicketId?: string | null;
 }
 
-export class CreateJitGrantDto extends RequestJitGrantDto {}
-
 export class DenyJitGrantDto {
   @IsOptional()
   @IsString()
@@ -118,7 +130,8 @@ export class DenyJitGrantDto {
 }
 
 export class ExtendJitGrantDto {
-  @IsISO8601({ strict: true })
+  @IsString()
+  @Validate(Rfc3339Instant)
   notAfter!: string;
 }
 

@@ -865,7 +865,7 @@ describe('PoliciesController & PoliciesService', () => {
         ACTOR,
       ),
     ).rejects.toThrow(ConflictException);
-    expect(h.adminClient.deleteTarpit).not.toHaveBeenCalled();
+    expect(h.adminClient.deleteTarpit.mock.calls).toHaveLength(0);
   });
 
   it('does not swallow capability refusals on deleteOnWire, while tolerating missing wire policy', async () => {
@@ -931,7 +931,9 @@ describe('PoliciesController & PoliciesService', () => {
         ADMIN,
         ACTOR,
       ),
-    ).rejects.toThrow(new InternalServerErrorException('Policy operation failed.'));
+    ).rejects.toThrow(
+      new InternalServerErrorException('Policy operation failed.'),
+    );
   });
 
   it('fixes simulateRules id tie-break, CIDR containment shadowing, unknown target 404, taint-oracle closure, and taintsRedacted', async () => {

@@ -4,16 +4,27 @@ import {
   ForbiddenException,
   NotFoundException,
 } from '@nestjs/common';
+import {
+  Metadata,
+  status as GrpcStatus,
+  type ServiceError,
+} from '@grpc/grpc-js';
+import { BinaryWriter } from '@bufbuild/protobuf/wire';
+import { plainToInstance } from 'class-transformer';
+import { validateSync } from 'class-validator';
 
+import { HUMAN_ONLY_KEY } from '../auth/decorators';
 import type { RealmAccessService } from '../auth/realm-access.service';
 import { GuardianRole, type GuardianPrincipal } from '../auth/roles';
+import { Reason, reasonToJSON } from '../anchor/gen/anchor/v1/common';
 import type { Actor } from '../common/actor';
 import type { Database } from '../database/database.module';
-import type { JitGrantRow } from '../database/schema';
+import type { JitGrantRow, JitGrantStatus } from '../database/schema';
 import type { AdminNodeClient } from '../observability/admin-node.client';
 import type { AdminNodeService } from '../observability/admin-node.service';
 import type { ControlEventsService } from '../realm-control/control-events.service';
 import { JitController } from './jit.controller';
+import { ExtendJitGrantDto, RequestJitGrantDto } from './jit.dto';
 import { JitService } from './jit.service';
 
 const REALM_ID = '0b6c1a5e-0000-4000-8000-0000000000aa';
@@ -158,17 +169,17 @@ function makeHarness() {
 
   const service = new JitService({} as Database, adminNodes, events);
   const repo = service as unknown as {
-    sweepExpiredInDb: (now: Date) => Promise<number>;
+    sweepExpiredInDb: (now: Date, realmId?: string) => Promise<number>;
     findNode: (realmId: string, nodeId: string) => Promise<NodeInfo | null>;
-    ownedNodeIds: (realmId: string, ownerSubject: string) => Promise<string[]>;
     listRows: (
       realmId: string,
-      filter: { status?: string; ownerSubject?: string; ownedIds?: string[] },
+      filter: { status?: string; ownerSubject?: string },
     ) => Promise<JitGrantRow[]>;
     findRow: (realmId: string, id: string) => Promise<JitGrantRow | null>;
     insertRow: (values: Partial<JitGrantRow>) => Promise<JitGrantRow>;
     updateRow: (
       id: string,
+      expectedStatus: JitGrantStatus,
       patch: Partial<JitGrantRow>,
     ) => Promise<JitGrantRow | null>;
   };
@@ -199,25 +210,21 @@ function makeHarness() {
     return Promise.resolve(n && n.realmId === realmId ? n : null);
   });
 
-  jest
-    .spyOn(repo, 'ownedNodeIds')
-    .mockImplementation((realmId, ownerSubject) =>
-      Promise.resolve(
-        [...nodeMap.values()]
-          .filter(
-            (n) => n.realmId === realmId && n.ownerSubject === ownerSubject,
-          )
-          .map((n) => n.id),
-      ),
-    );
-
   jest.spyOn(repo, 'listRows').mockImplementation((realmId, filter) =>
     Promise.resolve(
       rows.filter((r) => {
         if (r.realmId !== realmId) return false;
         if (filter.status && r.status !== filter.status) return false;
         if (filter.ownerSubject) {
-          const owned = new Set(filter.ownedIds ?? []);
+          const owned = new Set(
+            [...nodeMap.values()]
+              .filter(
+                (n) =>
+                  n.realmId === realmId &&
+                  n.ownerSubject === filter.ownerSubject,
+              )
+              .map((n) => n.id),
+          );
           return (
             r.requesterSubject === filter.ownerSubject ||
             (r.targetNodeId !== null && owned.has(r.targetNodeId)) ||
@@ -282,12 +289,16 @@ function makeHarness() {
     return Promise.resolve(row);
   });
 
-  jest.spyOn(repo, 'updateRow').mockImplementation((id, patch) => {
-    const idx = rows.findIndex((r) => r.id === id);
-    if (idx < 0) return Promise.resolve(null);
-    rows[idx] = { ...rows[idx], ...patch, updatedAt: new Date() };
-    return Promise.resolve(rows[idx]);
-  });
+  const updateRowSpy = jest
+    .spyOn(repo, 'updateRow')
+    .mockImplementation((id, expectedStatus, patch) => {
+      const idx = rows.findIndex(
+        (r) => r.id === id && r.status === expectedStatus,
+      );
+      if (idx < 0) return Promise.resolve(null);
+      rows[idx] = { ...rows[idx], ...patch, updatedAt: new Date() };
+      return Promise.resolve(rows[idx]);
+    });
 
   const controller = new JitController(service, realmAccess);
   return {
@@ -297,6 +308,7 @@ function makeHarness() {
     adminClient,
     withPower,
     realmAccess,
+    updateRowSpy,
     service,
     controller,
   };
@@ -370,7 +382,7 @@ describe('JitController & JitService', () => {
   it('rejects data scopeKind in PR 3 with 400 BadRequestException', async () => {
     const h = makeHarness();
     await expect(
-      h.controller.create(
+      h.controller.request(
         REALM_ID,
         {
           scopeKind: 'data',
@@ -388,7 +400,7 @@ describe('JitController & JitService', () => {
   it('validates both targetNodeId and clientNodeId are active in-realm and distinct', async () => {
     const h = makeHarness();
     await expect(
-      h.controller.create(
+      h.controller.request(
         REALM_ID,
         {
           targetNodeId: NODE_TARGET,
@@ -403,7 +415,7 @@ describe('JitController & JitService', () => {
 
     h.nodeMap.get(NODE_CLIENT)!.status = 'revoked';
     await expect(
-      h.controller.create(
+      h.controller.request(
         REALM_ID,
         {
           targetNodeId: NODE_TARGET,
@@ -520,7 +532,7 @@ describe('JitController & JitService', () => {
     ).not.toMatch(/INC-9999|alice@example\.com|sub-user|sub-mgr|Ticketed DB/);
   });
 
-  it('supports direct grant, deny, extend, and revoke (calling revokeJit + killFlows)', async () => {
+  it('supports deny, peer-approved grant, self-extend block, extend, and revoke (calling revokeJit + killFlows)', async () => {
     const h = makeHarness();
     const pending = await h.controller.request(
       REALM_ID,
@@ -545,7 +557,7 @@ describe('JitController & JitService', () => {
     );
     expect(denied.status).toBe('denied');
 
-    const direct = await h.controller.create(
+    const requested = await h.controller.request(
       REALM_ID,
       {
         targetNodeId: NODE_TARGET,
@@ -554,41 +566,58 @@ describe('JitController & JitService', () => {
         portStart: 443,
         portEnd: 443,
         notAfter: futureIso(30),
-        reason: 'Direct emergency grant',
+        reason: 'Peer-approved grant',
         externalTicketId: 'EMERG-1',
       },
       MANAGER,
       ACTOR_MGR,
     );
-    expect(direct.status).toBe('active');
-    expect(direct.approverSubject).toBe('sub-mgr');
+    const approved = await h.controller.approve(
+      REALM_ID,
+      requested.id,
+      ADMIN,
+      ACTOR_ADMIN,
+    );
+    expect(approved.status).toBe('active');
+    expect(approved.approverSubject).toBe('sub-admin');
+
+    // Requester cannot self-extend their own grant
+    await expect(
+      h.controller.extend(
+        REALM_ID,
+        approved.id,
+        { notAfter: futureIso(120) },
+        MANAGER,
+        ACTOR_MGR,
+      ),
+    ).rejects.toThrow(ForbiddenException);
 
     // Extending earlier or unchanged fails
     await expect(
       h.controller.extend(
         REALM_ID,
-        direct.id,
-        { notAfter: direct.notAfter },
-        MANAGER,
-        ACTOR_MGR,
+        approved.id,
+        { notAfter: approved.notAfter },
+        ADMIN,
+        ACTOR_ADMIN,
       ),
     ).rejects.toThrow(ConflictException);
 
     const extended = await h.controller.extend(
       REALM_ID,
-      direct.id,
+      approved.id,
       { notAfter: futureIso(120) },
-      MANAGER,
-      ACTOR_MGR,
+      ADMIN,
+      ACTOR_ADMIN,
     );
     expect(new Date(extended.notAfter).getTime()).toBeGreaterThan(
-      new Date(direct.notAfter).getTime(),
+      new Date(approved.notAfter).getTime(),
     );
     expect(h.adminClient.grantJit.mock.calls).toHaveLength(2);
 
     const revoked = await h.controller.revoke(
       REALM_ID,
-      direct.id,
+      approved.id,
       { reason: 'Done early' },
       MANAGER,
       ACTOR_MGR,
@@ -597,12 +626,12 @@ describe('JitController & JitService', () => {
     expect(revoked.flowsKilled).toBe(3);
     expect(h.adminClient.revokeJit.mock.calls[0]).toEqual([
       ANCHOR_TARGET,
-      direct.grantId,
+      approved.grantId,
       expect.any(Number),
     ]);
     expect(h.adminClient.killFlows.mock.calls[0]).toEqual([
       ANCHOR_TARGET,
-      { grantId: direct.grantId },
+      { grantId: approved.grantId },
       expect.any(Number),
     ]);
   });
@@ -621,8 +650,8 @@ describe('JitController & JitService', () => {
       USER,
       ACTOR_USER,
     );
-    // Unrelated manager-created grant on bob's node
-    const bobGrant = await h.controller.create(
+    // Unrelated manager-requested, admin-approved grant on bob's node
+    const bobReq = await h.controller.request(
       REALM_ID,
       {
         targetNodeId: NODE_TARGET,
@@ -632,6 +661,12 @@ describe('JitController & JitService', () => {
       },
       MANAGER,
       ACTOR_MGR,
+    );
+    const bobGrant = await h.controller.approve(
+      REALM_ID,
+      bobReq.id,
+      ADMIN,
+      ACTOR_ADMIN,
     );
     // Force bob's grant past expiry
     h.rows.find((r) => r.id === bobGrant.id)!.notAfter = new Date(
@@ -653,7 +688,7 @@ describe('JitController & JitService', () => {
   it('rejects malformed port ranges and TTL > 7 days', async () => {
     const h = makeHarness();
     await expect(
-      h.controller.create(
+      h.controller.request(
         REALM_ID,
         {
           targetNodeId: NODE_TARGET,
@@ -670,7 +705,7 @@ describe('JitController & JitService', () => {
     ).rejects.toThrow(BadRequestException);
 
     await expect(
-      h.controller.create(
+      h.controller.request(
         REALM_ID,
         {
           targetNodeId: NODE_TARGET,
@@ -682,5 +717,185 @@ describe('JitController & JitService', () => {
         ACTOR_MGR,
       ),
     ).rejects.toThrow(BadRequestException);
+  });
+
+  function jitRefusal(details: string): ServiceError {
+    const info = new BinaryWriter()
+      .uint32(10)
+      .string(reasonToJSON(Reason.REASON_POLICY_REFUSED))
+      .uint32(18)
+      .string('anchor.v1')
+      .finish();
+    const any = new BinaryWriter()
+      .uint32(10)
+      .string('type.googleapis.com/google.rpc.ErrorInfo')
+      .uint32(18)
+      .bytes(info)
+      .finish();
+    const statusBytes = new BinaryWriter()
+      .uint32(8)
+      .int32(GrpcStatus.PERMISSION_DENIED)
+      .uint32(18)
+      .string(details)
+      .uint32(26)
+      .bytes(any)
+      .finish();
+    const metadata = new Metadata();
+    metadata.set('grpc-status-details-bin', Buffer.from(statusBytes));
+    return Object.assign(new Error(details), {
+      code: GrpcStatus.PERMISSION_DENIED,
+      details,
+      metadata,
+    });
+  }
+
+  it('marks request/approve/deny/extend as HumanOnly while leaving revoke open for MCP', () => {
+    const proto = JitController.prototype;
+    const desc = (k: keyof JitController) =>
+      Object.getOwnPropertyDescriptor(proto, k)?.value as object;
+    expect(Reflect.getMetadata(HUMAN_ONLY_KEY, desc('request'))).toBe(true);
+    expect(Reflect.getMetadata(HUMAN_ONLY_KEY, desc('approve'))).toBe(true);
+    expect(Reflect.getMetadata(HUMAN_ONLY_KEY, desc('deny'))).toBe(true);
+    expect(Reflect.getMetadata(HUMAN_ONLY_KEY, desc('extend'))).toBe(true);
+    expect(Reflect.getMetadata(HUMAN_ONLY_KEY, desc('revoke'))).toBeUndefined();
+  });
+
+  it('restricts viewer-only managers to owned nodes on JIT requests', async () => {
+    const h = makeHarness();
+    (h.realmAccess.assertRealmAccess as jest.Mock).mockImplementation(
+      (_realmId: string, _user: GuardianPrincipal, access: string) => {
+        if (access === 'operator') {
+          return Promise.reject(
+            new ForbiddenException(
+              'Operator access on this sub-realm is required.',
+            ),
+          );
+        }
+        return Promise.resolve(undefined);
+      },
+    );
+    await expect(
+      h.controller.request(
+        REALM_ID,
+        {
+          targetNodeId: NODE_TARGET,
+          clientNodeId: NODE_OTHER,
+          notAfter: futureIso(30),
+          reason: 'Unowned nodes',
+        },
+        MANAGER,
+        ACTOR_MGR,
+      ),
+    ).rejects.toThrow(ForbiddenException);
+  });
+
+  it('fails revoke on capability refusal, sanitizes killFlowsError, and tolerates missing grant', async () => {
+    const h = makeHarness();
+    const req = await h.controller.request(
+      REALM_ID,
+      {
+        targetNodeId: NODE_TARGET,
+        clientNodeId: NODE_CLIENT,
+        notAfter: futureIso(30),
+        reason: 'Revoke hardening',
+      },
+      USER,
+      ACTOR_USER,
+    );
+    const active = await h.controller.approve(
+      REALM_ID,
+      req.id,
+      ADMIN,
+      ACTOR_ADMIN,
+    );
+
+    h.adminClient.revokeJit.mockRejectedValueOnce(
+      jitRefusal("this anchor's realm credential does not grant policy"),
+    );
+    await expect(
+      h.controller.revoke(REALM_ID, active.id, {}, ADMIN, ACTOR_ADMIN),
+    ).rejects.toThrow(ConflictException);
+    expect(h.rows[0].status).toBe('active');
+
+    h.adminClient.revokeJit.mockRejectedValueOnce(
+      jitRefusal(`no active JIT grant "${active.grantId}" for target`),
+    );
+    h.adminClient.killFlows.mockRejectedValueOnce(
+      new Error('ECONNREFUSED /var/lib/anchor/admin/sock'),
+    );
+    const revoked = await h.controller.revoke(
+      REALM_ID,
+      active.id,
+      {},
+      ADMIN,
+      ACTOR_ADMIN,
+    );
+    expect(revoked.status).toBe('revoked');
+    expect(revoked.reached).toBe(0);
+    expect(revoked.killFlowsError).toBe('Failed to terminate active flows.');
+  });
+
+  it('serializes concurrent extend/revoke and compensates wire grant on approve DB failure', async () => {
+    const h = makeHarness();
+    const req = await h.controller.request(
+      REALM_ID,
+      {
+        targetNodeId: NODE_TARGET,
+        clientNodeId: NODE_CLIENT,
+        notAfter: futureIso(30),
+        reason: 'Race test',
+      },
+      USER,
+      ACTOR_USER,
+    );
+
+    // Simulate DB write failure after wire grantJit succeeds in approve()
+    h.updateRowSpy.mockRejectedValueOnce(new Error('db write failed'));
+    await expect(
+      h.controller.approve(REALM_ID, req.id, ADMIN, ACTOR_ADMIN),
+    ).rejects.toThrow('db write failed');
+    expect(h.adminClient.revokeJit.mock.calls[0]).toEqual([
+      ANCHOR_TARGET,
+      req.grantId,
+      expect.any(Number),
+    ]);
+
+    // Approve cleanly, then fire concurrent revoke + extend
+    h.adminClient.revokeJit.mockClear();
+    h.adminClient.grantJit.mockClear();
+    const active = await h.controller.approve(
+      REALM_ID,
+      req.id,
+      ADMIN,
+      ACTOR_ADMIN,
+    );
+    h.adminClient.grantJit.mockClear();
+    const [revRes, extRes] = await Promise.allSettled([
+      h.controller.revoke(REALM_ID, active.id, {}, ADMIN, ACTOR_ADMIN),
+      h.controller.extend(
+        REALM_ID,
+        active.id,
+        { notAfter: futureIso(120) },
+        ADMIN,
+        ACTOR_ADMIN,
+      ),
+    ]);
+    expect(revRes.status).toBe('fulfilled');
+    expect(extRes.status).toBe('rejected');
+    expect(h.adminClient.grantJit.mock.calls).toHaveLength(0);
+  });
+
+  it('requires RFC 3339 timezone-explicit timestamps on JIT DTOs', () => {
+    for (const badTs of ['2026-12-30', '2026-12-30T12:00:00']) {
+      const reqDto = plainToInstance(RequestJitGrantDto, {
+        targetNodeId: NODE_TARGET,
+        clientNodeId: NODE_CLIENT,
+        notAfter: badTs,
+        reason: 'tz test',
+      });
+      expect(validateSync(reqDto).map((e) => e.property)).toContain('notAfter');
+      const extDto = plainToInstance(ExtendJitGrantDto, { notAfter: badTs });
+      expect(validateSync(extDto).map((e) => e.property)).toContain('notAfter');
+    }
   });
 });

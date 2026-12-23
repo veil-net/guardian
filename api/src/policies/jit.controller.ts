@@ -15,7 +15,6 @@ import { RealmAccessService } from '../auth/realm-access.service';
 import { isAuditorOnlyRole, type GuardianPrincipal } from '../auth/roles';
 import { CurrentActor, type Actor } from '../common/actor';
 import {
-  CreateJitGrantDto,
   DenyJitGrantDto,
   ExtendJitGrantDto,
   ListJitGrantsQueryDto,
@@ -61,22 +60,22 @@ export class JitController {
       );
     }
     await this.realmAccess.assertRealmAccess(realmId, user, 'viewer');
-    return this.jit.request(realmId, body, actor, nodeOwnerOf(user));
-  }
-
-  @Post()
-  @RequirePermission('jit-grants:write')
-  async create(
-    @Param('realmId', uuid) realmId: string,
-    @Body() body: CreateJitGrantDto,
-    @CurrentUser() user: GuardianPrincipal,
-    @CurrentActor() actor: Actor,
-  ): Promise<JitGrantView> {
-    await this.realmAccess.assertRealmAccess(realmId, user, 'operator');
-    return this.jit.create(realmId, body, actor);
+    let ownerSubject = nodeOwnerOf(user);
+    if (ownerSubject === null) {
+      const canOperate = await this.realmAccess
+        .assertRealmAccess(realmId, user, 'operator')
+        .then(() => true)
+        .catch((err) => {
+          if (err instanceof ForbiddenException) return false;
+          throw err;
+        });
+      if (!canOperate) ownerSubject = user.subject;
+    }
+    return this.jit.request(realmId, body, actor, ownerSubject);
   }
 
   @Post(':id/approve')
+  @HumanOnly()
   @RequirePermission('jit-grants:write')
   async approve(
     @Param('realmId', uuid) realmId: string,
@@ -89,6 +88,7 @@ export class JitController {
   }
 
   @Post(':id/deny')
+  @HumanOnly()
   @RequirePermission('jit-grants:write')
   async deny(
     @Param('realmId', uuid) realmId: string,
@@ -102,6 +102,7 @@ export class JitController {
   }
 
   @Post(':id/extend')
+  @HumanOnly()
   @RequirePermission('jit-grants:write')
   async extend(
     @Param('realmId', uuid) realmId: string,

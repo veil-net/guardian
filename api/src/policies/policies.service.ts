@@ -267,8 +267,7 @@ export class PoliciesService
     return this.turns.run(
       `${realmId}:${loaded.kind}:${loaded.targetKey}`,
       async () => {
-        const existing =
-          (await this.findRow(realmId, loaded.id)) ?? loaded;
+        const existing = (await this.findRow(realmId, loaded.id)) ?? loaded;
         if (existing.status === 'deleted') {
           throw new NotFoundException('Policy not found.');
         }
@@ -447,8 +446,7 @@ export class PoliciesService
     return this.turns.run(
       `${realmId}:${loaded.kind}:${loaded.targetKey}`,
       async () => {
-        const existing =
-          (await this.findRow(realmId, loaded.id)) ?? loaded;
+        const existing = (await this.findRow(realmId, loaded.id)) ?? loaded;
         if (existing.status === 'deleted') {
           throw new ConflictException('Policy has already been deleted.');
         }
@@ -649,7 +647,11 @@ export class PoliciesService
       const lo = activeRules[j];
       for (let i = 0; i < j; i++) {
         const hi = activeRules[i];
-        if (!includeTaints && hi.peerKind === 'taint' && lo.peerKind === 'taint') {
+        if (
+          !includeTaints &&
+          hi.peerKind === 'taint' &&
+          lo.peerKind === 'taint'
+        ) {
           continue;
         }
         const samePeerScope =

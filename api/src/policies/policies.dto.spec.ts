@@ -757,9 +757,9 @@ describe('policies.dto', () => {
       expect(scrubBindings('allow_taints "sec": refused', ['sec'])).toBe(
         'allow_taints "…": refused',
       );
-      expect(scrubBindings('failed taint=secret-ops here', ['secret-ops'])).toBe(
-        'failed taint=… here',
-      );
+      expect(
+        scrubBindings('failed taint=secret-ops here', ['secret-ops']),
+      ).toBe('failed taint=… here');
     });
   });
 });
