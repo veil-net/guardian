@@ -185,6 +185,12 @@ function makeHarness() {
       realmId: string,
       policyId: string,
     ) => Promise<RealmPolicyRow | null>;
+    findLiveRowByTarget: (
+      realmId: string,
+      kind: string,
+      targetKey: string,
+      targetSecondary?: string,
+    ) => Promise<RealmPolicyRow | null>;
     upsertActiveRow: (
       values: Partial<RealmPolicyRow>,
     ) => Promise<RealmPolicyRow>;
@@ -218,6 +224,20 @@ function makeHarness() {
     .mockImplementation((realmId, policyId) =>
       Promise.resolve(
         rows.find((r) => r.realmId === realmId && r.id === policyId) ?? null,
+      ),
+    );
+  jest
+    .spyOn(repo, 'findLiveRowByTarget')
+    .mockImplementation((realmId, kind, targetKey, targetSecondary = '') =>
+      Promise.resolve(
+        rows.find(
+          (r) =>
+            r.realmId === realmId &&
+            r.kind === kind &&
+            r.targetKey === targetKey &&
+            r.targetSecondary === targetSecondary &&
+            (r.status === 'active' || r.status === 'paused'),
+        ) ?? null,
       ),
     );
   jest.spyOn(repo, 'upsertActiveRow').mockImplementation((values) => {
@@ -1177,6 +1197,7 @@ describe('PoliciesController & PoliciesService', () => {
     expect(h.connectPeer).toHaveBeenCalledWith(ANCHOR_A, expect.any(Number));
     expect(h.connectPeer).toHaveBeenCalledWith(ANCHOR_B, expect.any(Number));
 
+    // Branch 1: create fails with 23505 when NO live row exists -> deleteTarpit cleans up wire
     h.adminClient.deleteTarpit.mockClear();
     jest
       .spyOn(
@@ -1212,15 +1233,16 @@ describe('PoliciesController & PoliciesService', () => {
       expect.any(Number),
     ]);
 
+    // Branch 2: create hits 23505 while winning live row exists -> re-publish winner, do NOT deleteTarpit
     const existing = await h.controller.create(
       REALM_ID,
       {
         kind: 'tarpit',
-        name: 'Update race',
+        name: 'Winning tarpit',
         targetNodeId: NODE_A,
         notAfter,
         spec: {
-          id: 'tp-upd',
+          id: 'tp-win',
           windowSize: 16,
           banner: '',
           trickleIntervalMs: 0,
@@ -1230,6 +1252,81 @@ describe('PoliciesController & PoliciesService', () => {
       ACTOR,
     );
     h.adminClient.deleteTarpit.mockClear();
+    h.adminClient.publishTarpit.mockClear();
+    jest
+      .spyOn(
+        h.service as unknown as {
+          upsertActiveRow: () => Promise<RealmPolicyRow>;
+        },
+        'upsertActiveRow',
+      )
+      .mockRejectedValueOnce(
+        Object.assign(new Error('duplicate key'), { code: '23505' }),
+      );
+    await expect(
+      h.controller.create(
+        REALM_ID,
+        {
+          kind: 'tarpit',
+          name: 'Losing tarpit',
+          targetNodeId: NODE_A,
+          notAfter,
+          spec: {
+            id: 'tp-lose',
+            windowSize: 32,
+            banner: '',
+            trickleIntervalMs: 0,
+          },
+        },
+        ADMIN,
+        ACTOR,
+      ),
+    ).rejects.toThrow(ConflictException);
+    expect(h.adminClient.deleteTarpit.mock.calls).toHaveLength(0);
+    expect(h.adminClient.publishTarpit.mock.calls).toHaveLength(2);
+    expect(h.adminClient.publishTarpit.mock.calls[1][1].id).toBe('tp-win');
+
+    // Branch 3: updateLoaded DB throw while row remains active -> re-publish existing spec, do NOT deleteTarpit
+    h.adminClient.deleteTarpit.mockClear();
+    h.adminClient.publishTarpit.mockClear();
+    jest
+      .spyOn(
+        h.service as unknown as {
+          updateRow: () => Promise<RealmPolicyRow | null>;
+        },
+        'updateRow',
+      )
+      .mockRejectedValueOnce(new Error('db write lost'));
+    await expect(
+      h.controller.update(
+        REALM_ID,
+        existing.id,
+        {
+          spec: {
+            id: 'tp-bad-update',
+            windowSize: 24,
+            banner: '',
+            trickleIntervalMs: 0,
+          },
+        },
+        ADMIN,
+        ACTOR,
+      ),
+    ).rejects.toThrow('db write lost');
+    expect(h.adminClient.deleteTarpit.mock.calls).toHaveLength(0);
+    expect(h.adminClient.publishTarpit.mock.calls).toHaveLength(2);
+    expect(h.adminClient.publishTarpit.mock.calls[1][1].id).toBe('tp-win');
+
+    // Branch 4: updateLoaded returns null after row was deleted in DB -> deleteTarpit cleans up wire
+    h.adminClient.deleteTarpit.mockClear();
+    jest
+      .spyOn(
+        h.service as unknown as {
+          findLiveRowByTarget: () => Promise<RealmPolicyRow | null>;
+        },
+        'findLiveRowByTarget',
+      )
+      .mockResolvedValueOnce(null);
     jest
       .spyOn(
         h.service as unknown as {

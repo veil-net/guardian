@@ -932,7 +932,7 @@ export function registerGuardianTools(
       {
         title: 'List Realm Policies',
         description:
-          'Lists replicated anchor/policy/1 entries in a realm. Compartment names are redacted unless the caller holds policies:write.',
+          'Lists replicated anchor/policy/1 entries in a realm. Compartment names are redacted unless the caller holds policies:write and operator access to the realm.',
         inputSchema: {
           realmId: UUID.describe('Realm UUID'),
           kind: z
@@ -964,14 +964,14 @@ export function registerGuardianTools(
         }),
     );
 
-    const UTF8_256 = z
+    const utf8Max256 = (s: string) => Buffer.byteLength(s, 'utf8') <= 256;
+    const UTF8_256_MSG = 'must be at most 256 bytes of UTF-8';
+    const REASON_256 = z
       .string()
-      .refine(
-        (s) => Buffer.byteLength(s, 'utf8') <= 256,
-        'must be at most 256 bytes of UTF-8',
-      );
-    const REASON_256 = UTF8_256.trim().min(1);
-    const BANNER_256 = UTF8_256;
+      .trim()
+      .min(1)
+      .refine(utf8Max256, UTF8_256_MSG);
+    const BANNER_256 = z.string().refine(utf8Max256, UTF8_256_MSG);
     const isValidPortRange = (portMin: number, portMax: number): boolean =>
       (portMin === 0 && portMax === 0) ||
       (portMin >= 1 && portMax >= portMin && portMax <= 65_535);
@@ -1169,7 +1169,7 @@ export function registerGuardianTools(
         inputSchema: {
           realmId: UUID.describe('Realm UUID'),
           grantRowId: UUID.describe('JIT grant row UUID'),
-          reason: UTF8_256.trim().optional(),
+          reason: z.string().trim().refine(utf8Max256, UTF8_256_MSG).optional(),
         },
         annotations: DESTRUCTIVE,
       },

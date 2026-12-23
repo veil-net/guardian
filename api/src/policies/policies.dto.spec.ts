@@ -3,7 +3,9 @@ import { validateSync } from 'class-validator';
 
 import {
   CreatePolicyDto,
+  ExtendPolicyDto,
   SimulateRulesDto,
+  UpdatePolicyDto,
   validatePolicySpec,
   collectPolicySpecTaints,
   redactPolicySpecTaints,
@@ -819,6 +821,22 @@ describe('policies.dto', () => {
         expect(
           errs.flatMap((e) => Object.values(e.constraints ?? {})).join(' '),
         ).toContain('RFC 3339');
+
+        for (const otherDto of [
+          plainToInstance(UpdatePolicyDto, { notAfter: badTs }),
+          plainToInstance(ExtendPolicyDto, { notAfter: badTs }),
+        ]) {
+          const otherErrs = validateSync(otherDto, {
+            whitelist: true,
+            forbidNonWhitelisted: true,
+          });
+          expect(otherErrs.map((e) => e.property)).toContain('notAfter');
+          expect(
+            otherErrs
+              .flatMap((e) => Object.values(e.constraints ?? {}))
+              .join(' '),
+          ).toContain('RFC 3339');
+        }
       }
     });
 

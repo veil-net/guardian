@@ -220,7 +220,7 @@ export class PoliciesService
           updatedByUsername: actor.username,
         });
       } catch (dbError) {
-        await this.compensateWireDelete(realmId, dto.kind, targetKey);
+        await this.reconcileWireToDb(realmId, dto.kind, targetKey);
         if (isPgUniqueViolation(dbError)) {
           throw new ConflictException(
             'A live policy for this target was published concurrently; please refresh and retry.',
@@ -411,13 +411,13 @@ export class PoliciesService
           );
         } catch (dbError) {
           if (nextStatus === 'active') {
-            await this.compensateWireDelete(realmId, kind, existing.targetKey);
+            await this.reconcileWireToDb(realmId, kind, existing.targetKey);
           }
           throw dbError;
         }
         if (!updated) {
           if (nextStatus === 'active') {
-            await this.compensateWireDelete(realmId, kind, existing.targetKey);
+            await this.reconcileWireToDb(realmId, kind, existing.targetKey);
           }
           throw new ConflictException(
             'Policy state changed concurrently; please refresh and retry.',
@@ -613,7 +613,7 @@ export class PoliciesService
   ): Promise<SimulationResult> {
     if (!includeTaints && dto.sourceKind === 'taint') {
       throw new ForbiddenException(
-        'Simulating compartment sources requires policies:write permission.',
+        'Simulating compartment sources requires policies:write permission and operator access to this realm.',
       );
     }
     await this.sweepExpiredInDb(new Date(), realmId);
@@ -1181,18 +1181,40 @@ export class PoliciesService
     return connectPeerBestEffort(this.adminNodes, realmId, targetKey);
   }
 
-  private async compensateWireDelete(
+  private async reconcileWireToDb(
     realmId: string,
     kind: Pr3PolicyKind,
     targetKey: string,
   ): Promise<void> {
     try {
+      const live = await this.findLiveRowByTarget(realmId, kind, targetKey);
+      if (live && live.status === 'active' && !isPast(live.notAfter)) {
+        const { honeypotAnchorId } = await this.resolveTargets(
+          realmId,
+          kind,
+          live.targetNodeId,
+          live.spec,
+        );
+        await this.connectTarget(realmId, targetKey);
+        await this.connectTarget(realmId, honeypotAnchorId ?? '');
+        await this.adminNodes.withPower(realmId, 'policy', (client) =>
+          this.publishOnWire(
+            client,
+            kind,
+            targetKey,
+            live.spec,
+            live.notAfter,
+            honeypotAnchorId,
+          ),
+        );
+        return;
+      }
       await this.adminNodes.withPower(realmId, 'policy', (client) =>
         this.deleteOnWire(client, kind, targetKey, true),
       );
     } catch (err) {
       this.logger.error(
-        `Failed to compensate wire policy ${kind} for ${realmId}: ${scrubBindings(err instanceof Error ? err.message : String(err))}`,
+        `Failed to reconcile wire policy ${kind} for ${realmId}: ${scrubBindings(err instanceof Error ? err.message : String(err))}`,
       );
     }
   }
@@ -1306,6 +1328,28 @@ export class PoliciesService
       .from(realmPolicies)
       .where(
         and(eq(realmPolicies.realmId, realmId), eq(realmPolicies.id, policyId)),
+      )
+      .limit(1);
+    return found ?? null;
+  }
+
+  private async findLiveRowByTarget(
+    realmId: string,
+    kind: Pr3PolicyKind,
+    targetKey: string,
+    targetSecondary = '',
+  ): Promise<RealmPolicyRow | null> {
+    const [found] = await this.db
+      .select()
+      .from(realmPolicies)
+      .where(
+        and(
+          eq(realmPolicies.realmId, realmId),
+          eq(realmPolicies.kind, kind),
+          eq(realmPolicies.targetKey, targetKey),
+          eq(realmPolicies.targetSecondary, targetSecondary),
+          inArray(realmPolicies.status, ['active', 'paused']),
+        ),
       )
       .limit(1);
     return found ?? null;

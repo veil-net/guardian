@@ -225,11 +225,11 @@ export class JitService
           reached,
         });
       } catch (dbError) {
-        await this.compensateWireGrant(realmId, existing);
+        await this.reconcileWireGrant(realmId, existing);
         throw dbError;
       }
       if (!updated) {
-        await this.compensateWireGrant(realmId, existing);
+        await this.reconcileWireGrant(realmId, existing);
         throw new ConflictException(
           'JIT grant state changed concurrently; approval was reverted.',
         );
@@ -353,13 +353,13 @@ export class JitService
           reached,
         });
       } catch (dbError) {
-        await this.compensateWireGrant(realmId, existing);
+        await this.reconcileWireGrant(realmId, existing);
         throw dbError;
       }
       if (!updated) {
-        await this.compensateWireGrant(realmId, existing);
+        await this.reconcileWireGrant(realmId, existing);
         throw new ConflictException(
-          'JIT grant state changed concurrently; extension was reverted.',
+          'JIT grant is no longer active; extension was not applied.',
         );
       }
 
@@ -486,17 +486,56 @@ export class JitService
     });
   }
 
-  private async compensateWireGrant(
+  private async reconcileWireGrant(
     realmId: string,
     grant: JitGrantRow,
   ): Promise<void> {
     try {
-      await this.adminNodes.withPower(realmId, 'policy', (client) =>
-        client.revokeJit(grant.targetAnchorId, grant.grantId, SPREAD_MS),
-      );
-    } catch (revokeError) {
+      const current = await this.findRow(realmId, grant.id);
+      if (
+        current &&
+        current.status === 'active' &&
+        current.notAfter.getTime() > Date.now()
+      ) {
+        const protoNum = parseJitProtoNumber(current.proto);
+        if (protoNum < 0) return;
+        await connectPeerBestEffort(
+          this.adminNodes,
+          realmId,
+          current.targetAnchorId,
+        );
+        await this.adminNodes.withPower(realmId, 'policy', (client) =>
+          client.grantJit(
+            {
+              grantId: current.grantId,
+              target: current.targetAnchorId,
+              peer: current.clientAnchorId,
+              dstPrefix: current.dstCidr ?? '',
+              proto: protoNum,
+              portMin: current.portStart ?? 0,
+              portMax: current.portEnd ?? 0,
+              notBeforeUnixNanos: toNanos(current.notBefore),
+              notAfterUnixNanos: toNanos(current.notAfter),
+            },
+            SPREAD_MS,
+          ),
+        );
+        return;
+      }
+      await this.adminNodes.withPower(realmId, 'policy', async (client) => {
+        try {
+          await client.revokeJit(
+            grant.targetAnchorId,
+            grant.grantId,
+            SPREAD_MS,
+          );
+        } catch (err) {
+          if (!isMissingWireJitError(err)) throw err;
+        }
+      });
+    } catch (reconcileError) {
       this.logger.error(
-        `Orphaned JIT grant ${grant.grantId} on wire after DB write failure; compensating revoke failed: ${scrubBindings(revokeError instanceof Error ? revokeError.message : String(revokeError))}`,
+        `Failed to reconcile JIT grant ${grant.grantId} on wire after DB write failure: ${scrubBindings(reconcileError instanceof Error ? reconcileError.message : String(reconcileError))}`,
       );
     }
   }

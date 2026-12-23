@@ -930,7 +930,9 @@ describe('JitController & JitService', () => {
       expect.any(Number),
     );
 
+    // Branch 1: updateRow returns null because row was concurrently revoked -> revokeJit runs with accurate message
     h.adminClient.revokeJit.mockClear();
+    h.adminClient.grantJit.mockClear();
     const updateRowSpy = jest
       .spyOn(
         h.service as unknown as {
@@ -939,6 +941,14 @@ describe('JitController & JitService', () => {
         'updateRow',
       )
       .mockResolvedValueOnce(null);
+    const findRowSpy = jest.spyOn(
+      h.service as unknown as {
+        findRow: (realmId: string, id: string) => Promise<JitGrantRow | null>;
+      },
+      'findRow',
+    );
+    const origFindRow = findRowSpy.getMockImplementation()!;
+    findRowSpy.mockImplementationOnce(origFindRow).mockResolvedValueOnce(null);
     await expect(
       h.controller.extend(
         REALM_ID,
@@ -947,14 +957,16 @@ describe('JitController & JitService', () => {
         ADMIN,
         ACTOR_ADMIN,
       ),
-    ).rejects.toThrow(ConflictException);
+    ).rejects.toThrow('JIT grant is no longer active');
     expect(h.adminClient.revokeJit.mock.calls).toContainEqual([
       ANCHOR_TARGET,
       active.grantId,
       expect.any(Number),
     ]);
 
+    // Branch 2: updateRow throws while row remains active in DB -> re-publish original expiry, do NOT revokeJit
     h.adminClient.revokeJit.mockClear();
+    h.adminClient.grantJit.mockClear();
     updateRowSpy.mockRejectedValueOnce(new Error('db write lost'));
     await expect(
       h.controller.extend(
@@ -965,10 +977,10 @@ describe('JitController & JitService', () => {
         ACTOR_ADMIN,
       ),
     ).rejects.toThrow('db write lost');
-    expect(h.adminClient.revokeJit.mock.calls).toContainEqual([
-      ANCHOR_TARGET,
-      active.grantId,
-      expect.any(Number),
-    ]);
+    expect(h.adminClient.revokeJit.mock.calls).toHaveLength(0);
+    expect(h.adminClient.grantJit.mock.calls).toHaveLength(2);
+    expect(h.adminClient.grantJit.mock.calls[1][0].notAfterUnixNanos).toBe(
+      BigInt(Date.parse(active.notAfter)) * 1_000_000n,
+    );
   });
 });
