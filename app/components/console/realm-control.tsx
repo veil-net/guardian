@@ -146,6 +146,19 @@ export const ACTION: Record<ApiControlEvent["action"], string> = {
   "owner-changed": "transferred ownership of",
   "fallback-changed": "updated stream fallback on",
   "node-deleted": "deleted revoked node",
+  "policy-published": "published a policy",
+  "policy-updated": "updated a policy",
+  "policy-paused": "paused a policy",
+  "policy-resumed": "resumed a policy",
+  "policy-deleted": "removed a policy",
+  "policy-expired": "expired a policy",
+  "jit-requested": "requested temporary access on",
+  "jit-granted": "granted temporary access on",
+  "jit-approved": "approved temporary access on",
+  "jit-denied": "denied temporary access on",
+  "jit-extended": "extended temporary access on",
+  "jit-revoked": "revoked temporary access on",
+  "jit-expired": "expired temporary access on",
 }
 
 export const OUTCOME: Record<ApiControlEvent["outcome"], Tone> = {

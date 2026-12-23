@@ -482,6 +482,19 @@ const ACTION_TONE: Record<ApiControlEvent["action"], Tone> = {
   "owner-changed": "muted",
   "fallback-changed": "muted",
   "node-deleted": "bad",
+  "policy-published": "ok",
+  "policy-updated": "muted",
+  "policy-paused": "warn",
+  "policy-resumed": "ok",
+  "policy-deleted": "warn",
+  "policy-expired": "muted",
+  "jit-requested": "warn",
+  "jit-granted": "ok",
+  "jit-approved": "ok",
+  "jit-denied": "bad",
+  "jit-extended": "muted",
+  "jit-revoked": "warn",
+  "jit-expired": "muted",
 }
 
 /** The latest actions taken on nodes, every realm's, newest first, and who acts on them. An auditor's and up. */

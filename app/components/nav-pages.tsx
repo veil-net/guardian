@@ -119,6 +119,8 @@ export function useNavPages(): {
         badge: g.expiring.length ? { text: String(g.expiring.length), tone: "warn", label: "expiring" } : undefined,
       },
       { title: "Realms", href: "/protect/realms" },
+      { title: "Policies", href: "/protect/policies" },
+      { title: "Temporary access", href: "/protect/jit" },
       { title: "Telemetry", href: "/protect/telemetry" },
       { title: "Access", href: "/protect/access" },
       {
@@ -176,20 +178,33 @@ export function useNavPages(): {
   // Each role sees ONLY the products and pages it may access — absent, never disabled:
   // - Admin: Overview, Discover, Protect, Manage, Audit + Stack & compliance / Settings
   // - Manager (any realms): Overview, Discover, Protect, Manage (for the realms they operate), Audit (read-only)
-  // - Auditor: Audit (landing), Discover (read-only), Manage (read-only) — no Protect or Stack
-  // - User: Overview, Protect (owned nodes only: no Realms, Access or Renewals; their agent)
+  // - Auditor: Audit (landing), Discover (read-only), Protect (Policies & Temporary access read-only), Manage (read-only) — no Stack
+  // - User: Overview, Protect (owned nodes, telemetry, temporary access, agent; no Realms, Policies, Access or Renewals)
   // With GUARDIAN_PROTECT or GUARDIAN_AUDIT off, that product is absent for every role (`can`).
   const discoverForRole: NavProduct = g.can.manage
     ? discover
     : { ...discover, pages: discover.pages.filter((p) => p.href !== "/discover/endpoints") }
-  // A user sees what their nodes need: their nodes, their telemetry, their agent, and no realm's renewals, rules or tree.
-  const hiddenFromUser = ["/protect/renewals", "/protect/realms", "/protect/access"]
+  // A user sees what their nodes need: their nodes, their telemetry, temporary access, their agent.
+  const hiddenFromUser = ["/protect/renewals", "/protect/realms", "/protect/access", "/protect/policies"]
   const protectForRole: NavProduct = g.can.realmAudit
     ? protect
     : { ...protect, pages: protect.pages.filter((p) => !(g.isUserOnly ? hiddenFromUser : ["/protect/renewals"]).includes(p.href)) }
+  const protectForAuditor: NavProduct = {
+    ...protect,
+    href: "/protect/policies",
+    pages: [
+      { title: "Policies", href: "/protect/policies" },
+      { title: "Temporary access", href: "/protect/jit" },
+    ],
+  }
 
   const products: NavProduct[] = g.isAuditorOnly
-    ? [...(g.can.audit ? [audit] : []), discoverForRole, manage]
+    ? [
+        ...(g.can.audit ? [audit] : []),
+        discoverForRole,
+        ...(g.products.protect ? [protectForAuditor] : []),
+        manage,
+      ]
     : [
         overview,
         ...(g.can.discover ? [discoverForRole] : []),

@@ -339,6 +339,19 @@ export type ApiControlAction =
   | "owner-changed"
   | "fallback-changed"
   | "node-deleted"
+  | "policy-published"
+  | "policy-updated"
+  | "policy-paused"
+  | "policy-resumed"
+  | "policy-deleted"
+  | "policy-expired"
+  | "jit-requested"
+  | "jit-granted"
+  | "jit-approved"
+  | "jit-denied"
+  | "jit-extended"
+  | "jit-revoked"
+  | "jit-expired"
 
 /** `GET /realms/:id/control-events`: one action an operator took, refusals included. */
 export interface ApiControlEvent {
@@ -1917,3 +1930,165 @@ export interface ApiAgentLink {
   createdAt: string
   usedAt: string
 }
+
+/* -------------------------------------------------------------------------- */
+/* Policies, Active Defense, Rule Simulator & Offline JIT (PR 3)              */
+/* -------------------------------------------------------------------------- */
+
+export type ApiPolicyKind =
+  | "rules"
+  | "rate-limit"
+  | "residency"
+  | "canary"
+  | "tarpit"
+  | "mirage"
+  | "freeze-egress"
+  | "redirect"
+  | "crypto-gate"
+  | "dns"
+
+export type ApiPolicyStatus = "active" | "paused" | "expired" | "deleted"
+
+export interface ApiRuleSpec {
+  id: string
+  name?: string
+  enabled?: boolean
+  action: "allow" | "deny"
+  peerKind: "any" | "id" | "realm" | "taint"
+  peerId?: string
+  realmId?: string
+  taint?: string
+  taintRedacted?: boolean
+  dstKind: "any" | "self" | "prefix"
+  dstPrefix?: string
+  proto: number
+  portMin: number
+  portMax: number
+  priority: number
+}
+
+export interface ApiPolicy {
+  id: string
+  realmId: string
+  kind: ApiPolicyKind
+  name: string
+  targetKey: string
+  targetNodeId: string | null
+  spec: Record<string, unknown>
+  status: ApiPolicyStatus
+  notAfter: string | null
+  publishedAt: string | null
+  reached: number | null
+  taintsRedacted: boolean
+  createdByUsername: string | null
+  createdAt: string
+  updatedByUsername: string | null
+  updatedAt: string
+  deletedAt: string | null
+}
+
+export interface ApiCreatePolicyBody {
+  kind: ApiPolicyKind
+  name: string
+  targetNodeId?: string | null
+  spec: Record<string, unknown>
+  notAfter?: string | null
+}
+
+export interface ApiUpdatePolicyBody {
+  name?: string
+  spec?: Record<string, unknown>
+  status?: "active" | "paused"
+  notAfter?: string | null
+}
+
+export interface ApiSimulateRulesBody {
+  targetNodeId?: string | null
+  sourceKind: "any" | "id" | "realm" | "taint"
+  sourceValue?: string
+  dstIp: string
+  proto: number
+  port: number
+}
+
+export interface ApiSimulationTraceEntry {
+  ruleId: string
+  name: string | null
+  priority: number
+  action: "allow" | "deny"
+  matched: boolean
+  reason: string
+}
+
+export interface ApiShadowedRule {
+  ruleId: string
+  shadowedByRuleId: string
+  reason: string
+}
+
+export interface ApiSimulationResult {
+  verdict: "allow" | "deny"
+  matchedRuleId: string | null
+  matchedRuleName: string | null
+  reason: string
+  trace: ApiSimulationTraceEntry[]
+  shadowedRules: ApiShadowedRule[]
+}
+
+export interface ApiPromoteToBlockResult {
+  blocked: ApiBlocked
+  policy: ApiPolicy
+}
+
+export type ApiJitGrantStatus = "pending" | "active" | "denied" | "revoked" | "expired"
+
+export interface ApiJitGrant {
+  id: string
+  realmId: string
+  grantId: string
+  scopeKind: "network" | "data"
+  status: ApiJitGrantStatus
+  requesterSubject: string
+  requesterUsername: string | null
+  approverSubject: string | null
+  approverUsername: string | null
+  approvedAt: string | null
+  externalTicketId: string | null
+  reason: string
+  targetNodeId: string | null
+  targetAnchorId: string
+  clientNodeId: string | null
+  clientAnchorId: string
+  dstCidr: string | null
+  proto: string | null
+  portStart: number | null
+  portEnd: number | null
+  notBefore: string
+  notAfter: string
+  reached: number | null
+  revokedBySubject: string | null
+  revokedByUsername: string | null
+  revokedAt: string | null
+  revokeReason: string | null
+  createdAt: string
+  updatedAt: string
+}
+
+export interface ApiRequestJitBody {
+  targetNodeId: string
+  clientNodeId: string
+  dstCidr?: string | null
+  proto?: string | null
+  portStart?: number | null
+  portEnd?: number | null
+  notBefore?: string | null
+  notAfter: string
+  reason: string
+  externalTicketId?: string | null
+}
+
+export interface ApiRevokeJitResult extends ApiJitGrant {
+  flowsKilled: number
+  killFlowsError: string | null
+}
+
