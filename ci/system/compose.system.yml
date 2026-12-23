@@ -6,9 +6,9 @@
 # reach the stack the way a browser or a node in the field does, through caddy
 # under GUARDIAN_HOST. caddy publishes nothing.
 #
-# The credential behind this stack is an offline delegated dev-genesis test
-# credential (`GUARDIAN_DEV_TEST_CREDENTIAL` in CI; `ci/tree/` fallback only
-# for custom-pin trees), listing no bootstrap address: the tree runs on its
+# The credential behind this stack is an offline delegated production-genesis
+# test credential (`GUARDIAN_DEV_TEST_CREDENTIAL` in CI; `ci/tree/` fallback
+# only for custom-pin trees), listing no bootstrap address: the tree runs on its
 # own genesis nodes, as it does on an air-gapped host.
 #
 # One deviation from a deployment: the api joins `outside`. Its admin nodes dial

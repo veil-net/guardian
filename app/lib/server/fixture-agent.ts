@@ -49,10 +49,17 @@ export const MANAGER_HOLDS: ReadonlySet<string> = new Set([
   "flow-records:read",
   "findings:read",
   "findings:write",
+  "policies:read",
+  "policies:write",
+  "jit-grants:read",
+  "jit-grants:write",
   "telemetry:read",
   "inventory:read",
   "endpoints:read",
   "endpoints:write",
+  "data-nodes:read",
+  "data-nodes:write",
+  "data-audit:read",
   "accounts:read",
   "accounts:write",
   "service-accounts:read",
@@ -66,7 +73,15 @@ export const MANAGER_HOLDS: ReadonlySet<string> = new Set([
   "audit-workspaces:read",
 ])
 /** What only an admin hands to a service account, an agent included: the API's `ADMIN_DELEGATED` (`delegablePermissions`). */
-const ADMIN_DELEGATED = ["pki-authorities", "pki-certificates", "endpoints", "audit-logs"]
+const ADMIN_DELEGATED = [
+  "pki-authorities",
+  "pki-certificates",
+  "endpoints",
+  "audit-logs",
+  "policies",
+  "jit-grants",
+  "data-nodes",
+]
 /** What a manager may hand to a service account, their own agent included: what they hold but for what an admin alone delegates. */
 export const MANAGER_DELEGATES: ReadonlySet<string> = new Set(
   [...MANAGER_HOLDS].filter((p) => !ADMIN_DELEGATED.includes(p.slice(0, p.indexOf(":"))))
@@ -78,8 +93,14 @@ const USER_HOLDS: ReadonlySet<string> = new Set([
   "flow-records:read",
   "findings:read",
   "findings:write",
+  "jit-grants:read",
   "telemetry:read",
+  "data-audit:read",
 ])
+/** What a user may hand to their own AI agent: what they hold minus `ADMIN_DELEGATED` (matching `delegablePermissions`). */
+const USER_DELEGATES: ReadonlySet<string> = new Set(
+  [...USER_HOLDS].filter((p) => !ADMIN_DELEGATED.includes(p.slice(0, p.indexOf(":"))))
+)
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 const HOUR = 3_600_000
 const MINUTE = 60_000
@@ -188,7 +209,7 @@ interface AgentState {
   granted: string[]
   /** Its owner holds every permission: what an admin gives it is capped by `MANAGER_DELEGATES` otherwise. */
   ownerAdmin: boolean
-  /** Its owner is a user: it sees their own nodes, and holds no more than `USER_HOLDS`. */
+  /** Its owner is a user: it sees their own nodes, and holds no more than `USER_DELEGATES`. */
   ownerUser?: boolean
 }
 
@@ -486,7 +507,7 @@ export function createFixtureAgents(opts: {
   const capped = (caller: AgentCaller, tasks: readonly AgentTask[], block: boolean) => {
     if (caller.admin) return
     const missing = caller.user
-      ? agentNeeds(tasks, block, true).find((s) => !USER_HOLDS.has(s))
+      ? agentNeeds(tasks, block, true).find((s) => !USER_DELEGATES.has(s))
       : agentNeeds(tasks, block).find((s) => NOT_A_MANAGERS.has(s))
     if (missing)
       throw new FixtureRefusal(403, `Your agent can hold only what you hold, and your role does not hold ${missing}.`)
@@ -563,7 +584,7 @@ export function createFixtureAgents(opts: {
   }
   /** Whether the agent's owner holds a scope: what an admin gave it goes back on only then (the API's `ownerMay`). */
   const ownerMay = (s: AgentState) => (scope: ServiceAccountScope) =>
-    s.ownerAdmin || (s.ownerUser ? USER_HOLDS : MANAGER_DELEGATES).has(scope)
+    s.ownerAdmin || (s.ownerUser ? USER_DELEGATES : MANAGER_DELEGATES).has(scope)
   /** A path's task (`ParseEnumPipe`), or a query's (`@IsIn`). */
   const taskOf = (t: string | undefined, from: "path" | "query"): AgentTask => {
     if (t === "hunt" || t === "quantum-safety") return t
@@ -768,7 +789,7 @@ export function createFixtureAgents(opts: {
               name: dto.name ?? freeName(agentAccountName(caller.person)),
               description: `${caller.person}'s AI agent, linked to guardian over MCP: its tasks set what it holds.`,
               // A user's holds only what they do: no inventory to read.
-              scopes: agentScopesAfter([], { tasks: [], block: false }, after, (x) => !caller.user || USER_HOLDS.has(x)),
+              scopes: agentScopesAfter([], { tasks: [], block: false }, after, (x) => !caller.user || USER_DELEGATES.has(x)),
               realmScope: realms.realmScope,
               realmIds: realms.realmIds,
               expiresInDays: 365,

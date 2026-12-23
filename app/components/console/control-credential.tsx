@@ -29,16 +29,23 @@ import { useOnce } from "@/hooks/use-latest"
 import { useIssueControlCredential } from "@/hooks/use-control"
 import { useConsole, type RealmView } from "@/hooks/use-console"
 import type { ApiControlCredential } from "@/lib/guardian/api-types"
+import type { Power as AnchorPower } from "@/lib/guardian/types"
 import { ftime } from "@/lib/guardian/format"
 
-type Power = ApiControlCredential["powers"][number]
+type ControlPower = Exclude<AnchorPower, "telemetry">
 
-/** Each permission as the console names it, and who may grant it: block and taint an admin, subnets a manager. */
-const POWERS: { power: Power; label: string; what: string; admin: boolean }[] = [
-  { power: "block", label: "Block", what: "conflux block and unblock", admin: true },
-  { power: "taint", label: "Compartments", what: "conflux taints", admin: true },
-  { power: "subnets", label: "Networks", what: "conflux subnets", admin: false },
-]
+/** Each permission as the console names it, and who may grant it: block, taint, policy and data an admin, subnets a manager. */
+const POWER_META: Record<ControlPower, { label: string; what: string; admin: boolean }> = {
+  block: { label: "Block", what: "conflux block and unblock", admin: true },
+  taint: { label: "Compartments", what: "conflux taints", admin: true },
+  subnets: { label: "Networks", what: "conflux subnets", admin: false },
+  policy: { label: "Policy", what: "conflux policy-rules, quarantine, jit, kill-flows, rekey, …", admin: true },
+  data: { label: "Data", what: "conflux data-acl and data-freeze", admin: true },
+}
+
+const POWERS: { power: ControlPower; label: string; what: string; admin: boolean }[] = (
+  ["block", "taint", "subnets", "policy", "data"] as const
+).map((power) => ({ power, ...POWER_META[power] }))
 
 const HOURS = [1, 4, 8, 24] as const
 
@@ -53,8 +60,8 @@ export function ControlCredentialCard({ r, issue = true, className }: { r: Realm
       <PanelHeader title="Control from the CLI" meta="Console control is off" />
       <div className="flex flex-col items-start gap-3 p-4 text-xs/relaxed text-foreground/60">
         <p className="flex items-center gap-1.5">
-          Block nodes, move compartments and set networks in {r.name} from the conflux CLI, with a control credential
-          valid for at most 24 hours.
+          Block nodes, move compartments, set networks, and manage policy or data access in {r.name} from the conflux
+          CLI, with a control credential valid for at most 24 hours.
           <InfoTip label="About control from the CLI">
             This guardian&apos;s console sends no control orders. The credential is delivered as a conflux manifest for
             the operator&apos;s own workstation, and shown once.
@@ -69,7 +76,7 @@ export function ControlCredentialCard({ r, issue = true, className }: { r: Realm
         ) : (
           <dl className="grid grid-cols-[7rem_minmax(0,1fr)] gap-x-3 gap-y-1.5 text-foreground">
             <dt className="text-muted-foreground">Permissions</dt>
-            <dd>Block and Compartments (Admin) · Networks (Manager)</dd>
+            <dd>Block, Compartments, Policy and Data (Admin) · Networks (Manager)</dd>
             <dt className="text-muted-foreground">Validity</dt>
             <dd>1, 4, 8 or 24 hours</dd>
           </dl>
@@ -121,7 +128,7 @@ function Ask({
 }) {
   const g = useConsole()
   const steps = useSteps(CREDENTIAL_STEPS.length)
-  const [powers, setPowers] = React.useState<Power[]>([])
+  const [powers, setPowers] = React.useState<ControlPower[]>([])
   const [hours, setHours] = React.useState<(typeof HOURS)[number]>(1)
   const [error, setError] = React.useState("")
   const issue = useIssueControlCredential()
@@ -164,7 +171,7 @@ function Ask({
               orders.
             </InfoTip>
           </FieldLegend>
-          {/* Only what the role may grant: block and compartments are an admin's, absent for anyone else. */}
+          {/* Only what the role may grant: block, compartments, policy and data are an admin's, absent for anyone else. */}
           {POWERS.filter((p) => !p.admin || g.can.realm).map((p) => (
             <Field key={p.power} orientation="horizontal">
               <Checkbox
@@ -245,6 +252,12 @@ function Issued({ c, realmName }: { c: ApiControlCredential; realmName: string }
       : []),
     ...(c.powers.includes("taint") ? [`sudo conflux taints -peer ${target} -set a,b`] : []),
     ...(c.powers.includes("subnets") ? [`sudo conflux subnets -peer ${target} -set lan0`] : []),
+    ...(c.powers.includes("policy")
+      ? [`sudo conflux quarantine -target ${target} -reason 'why'`, `sudo conflux kill-flows -target ${target}`]
+      : []),
+    ...(c.powers.includes("data")
+      ? ["sudo conflux data-acl", `sudo conflux data-freeze -publish -bucket <bucket> -reason 'why'`]
+      : []),
   ]
 
   return (
@@ -295,8 +308,8 @@ function Issued({ c, realmName }: { c: ApiControlCredential; realmName: string }
             ]}
           />
           <p className="text-xs/relaxed text-muted-foreground">
-            Connect first: a block requires the realm to have seen this identity. Uninstall when finished; the
-            credential expires at {ftime(c.notAfter)} regardless.
+            Connect first: a block or policy action requires the realm to have seen this identity. Uninstall when
+            finished; the credential expires at {ftime(c.notAfter)} regardless.
           </p>
         </section>
       </div>

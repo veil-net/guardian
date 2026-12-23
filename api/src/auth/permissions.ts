@@ -16,7 +16,7 @@
 export type PermissionAction = 'read' | 'write';
 
 export type ResourceGroup =
-  'Protect' | 'Discover' | 'Manage' | 'Audit' | 'Stack';
+  'Protect' | 'Discover' | 'Data' | 'Manage' | 'Audit' | 'Stack';
 
 export type ResourceScope = 'realm' | 'global';
 
@@ -114,6 +114,32 @@ export const RESOURCE_CATALOGUE = [
       'Report and update findings and check in (an agent); acknowledge, mark not a threat and resolve (a person).',
   },
   {
+    id: 'policies',
+    label: 'Policies & active defense',
+    group: 'Protect',
+    description:
+      'Overlay L4 rules, quarantine, rate limits, residency, canaries, crypto gates, split-DNS, and TTL-bounded active defense.',
+    scope: 'realm',
+    privileges: ['read', 'write'],
+    serviceAccount: ['read', 'write'],
+    readDetail:
+      'List and inspect replicated overlay policies and active defense entries within scope.',
+    writeDetail:
+      'Publish, pause, update, and remove overlay policies and TTL-bounded active defense entries.',
+  },
+  {
+    id: 'jit-grants',
+    label: 'JIT access',
+    group: 'Protect',
+    description:
+      'Time-bounded just-in-time access grants for overlay network paths and data buckets.',
+    scope: 'realm',
+    privileges: ['read', 'write'],
+    serviceAccount: ['read', 'write'],
+    readDetail: 'List and inspect pending, active, and historical JIT grants.',
+    writeDetail: 'Request, approve, deny, publish, and revoke JIT grants.',
+  },
+  {
     id: 'telemetry',
     label: 'Telemetry & flows',
     group: 'Discover',
@@ -148,6 +174,32 @@ export const RESOURCE_CATALOGUE = [
     serviceAccount: ['read', 'write'],
     readDetail: 'List watched TLS endpoints and probe results.',
     writeDetail: 'Watch new endpoints, trigger probes, and stop watching.',
+  },
+  {
+    id: 'data-nodes',
+    label: 'Data nodes & buckets',
+    group: 'Data',
+    description:
+      'PQC RAID data nodes, bucket registry, access policies, and write freezes.',
+    scope: 'realm',
+    privileges: ['read', 'write'],
+    serviceAccount: ['read', 'write'],
+    readDetail:
+      'Inspect PQC data-node health, bucket metadata, access policies, and freeze state.',
+    writeDetail:
+      'Manage bucket metadata, access policies, residency pins, canaries, and anti-ransomware write freezes.',
+  },
+  {
+    id: 'data-audit',
+    label: 'Data audit',
+    group: 'Data',
+    description:
+      'Observed PQC data operations, access refusals, corruption alerts, and canary hits.',
+    scope: 'realm',
+    privileges: ['read'],
+    serviceAccount: ['read'],
+    readDetail:
+      'Search and inspect recorded data operations, refusals, corruption events, and canary hits.',
   },
   {
     id: 'accounts',
@@ -198,6 +250,20 @@ export const RESOURCE_CATALOGUE = [
     serviceAccount: ['read', 'write'],
     readDetail: 'List, inspect, and export certificates and chains.',
     writeDetail: 'Issue certificates, sign CSRs, and renew certificates.',
+  },
+  {
+    id: 'idp-integrations',
+    label: 'IdP integrations',
+    group: 'Manage',
+    description:
+      'Optional identity-provider, posture, SCIM, PIM, and SIEM connectors and IdP-driven access mappings.',
+    scope: 'global',
+    privileges: ['read', 'write'],
+    serviceAccount: [],
+    readDetail:
+      'Inspect connected identity providers, posture status, sync events, and SIEM forwarding settings.',
+    writeDetail:
+      'Configure IdP connectors, identity/group policy mappings, posture webhooks, and SIEM exports.',
   },
   {
     id: 'audit-logs',
@@ -346,10 +412,17 @@ export const ROLE_PERMISSIONS: Readonly<
     'node-control:read',
     'flow-records:read',
     'findings:write',
+    'policies:read',
+    'policies:write',
+    'jit-grants:read',
+    'jit-grants:write',
     'telemetry:read',
     'inventory:read',
     'endpoints:read',
     'endpoints:write',
+    'data-nodes:read',
+    'data-nodes:write',
+    'data-audit:read',
     'accounts:read',
     'accounts:write',
     'service-accounts:read',
@@ -369,26 +442,36 @@ export const ROLE_PERMISSIONS: Readonly<
     'realm-members:read',
     'flow-records:read',
     'findings:read',
+    'policies:read',
+    'jit-grants:read',
     'telemetry:read',
     'inventory:read',
     'endpoints:read',
+    'data-nodes:read',
+    'data-audit:read',
     'accounts:read',
     'service-accounts:read',
     'pki-authorities:read',
     'pki-certificates:read',
+    'idp-integrations:read',
     'audit-logs:read',
     'compliance:read',
     'audit-workspaces:read',
   ],
-  // A user's own nodes' flow records and findings alone (`nodeOwnerOf`): the
-  // findings write is their agent's, reporting on those nodes; a person's
-  // change of a finding needs a realm's operator, which a user never is.
+  // A user's own nodes' flow records, findings, JIT grants, and data audit
+  // alone (`nodeOwnerOf`): the findings write is their agent's, reporting on
+  // those nodes; a person's change of a finding needs a realm's operator,
+  // which a user never is. Every future controller admitting `jit-grants:read`
+  // or `data-audit:read` MUST enforce `nodeOwnerOf` / `requesterSubject`
+  // scoping, including NULL-safe checks for `targetNodeId` / `clientNodeId`.
   'guardian-user': [
     'realms:read',
     'nodes:read',
     'flow-records:read',
     'findings:write',
+    'jit-grants:read',
     'telemetry:read',
+    'data-audit:read',
   ],
 };
 
@@ -407,17 +490,24 @@ export function resolveHumanPermissions(
 }
 
 /**
- * What a manager's role reaches only in part, by who made it (authorities,
- * certificates, TLS endpoints) or by whom it is about (the stack's records),
- * which no realm boundary of a service account carries: an account of every
- * realm holding one would reach all of it. Only an admin hands these to a
- * service account, an AI agent included.
+ * Resources a manager (or user) cannot hand directly to a service account or
+ * AI agent:
+ * - `pki-authorities`, `pki-certificates`, `endpoints`, and `audit-logs`, which
+ *   carry no realm boundary on a service account (an account of every realm
+ *   holding one would reach all of it);
+ * - `policies`, `jit-grants`, and `data-nodes`, whose mutating overlay policy,
+ *   JIT approval/revocation, and data-bucket policy scopes are admin-delegated
+ *   for automation and AI agents (`data-audit` stays delegable as read-only
+ *   within realm scope, matching `flow-records`).
  */
 const ADMIN_DELEGATED: readonly ResourceId[] = [
   'pki-authorities',
   'pki-certificates',
   'endpoints',
   'audit-logs',
+  'policies',
+  'jit-grants',
+  'data-nodes',
 ];
 
 /**

@@ -21,10 +21,15 @@ import {
   type UntypedServiceImplementation,
 } from "@grpc/grpc-js";
 import {
+  CryptoGatePolicySpec,
+  DNSPolicySpec,
   Peer,
+  RateLimitPolicySpec,
   Reachability,
   reachabilityFromJSON,
   reachabilityToJSON,
+  ResidencyPolicySpec,
+  ResidencyRuleSpec,
   ReverseProxy,
   Route,
   Secret,
@@ -92,7 +97,7 @@ export enum EventKind {
    */
   EVENT_KIND_REALM_REJOINED = 13,
   /**
-   * EVENT_KIND_BLOCKED - A block on peer has taken force on this anchor: the realm's knowledge says it is an
+   * EVENT_KIND_BLOCKED - A block on peer has taken force on this anchor: the realm's policy says it is an
    * outsider, and this anchor has ended whatever it held with it. detail is the reason of the
    * block in force on it. On every member a block reaches, the one that issued it included;
    * for an anchor a block of another member brought back, since what a blocked member signed
@@ -126,6 +131,19 @@ export enum EventKind {
    * connection of its own.
    */
   EVENT_KIND_PEER_RELAYED = 17,
+  /**
+   * EVENT_KIND_CRED_RENEWAL_DUE - This anchor's own realm credential has entered its renewal lead window ahead of
+   * cred_not_after_unix_nanos, prompting the host agent to call Node.SetRealmCred before
+   * network activity pauses at expiry. Emitted once per installed leaf credential and
+   * re-armed when SetRealmCred installs a replacement.
+   */
+  EVENT_KIND_CRED_RENEWAL_DUE = 18,
+  /**
+   * EVENT_KIND_CANARY_HIT - A verified realm peer (Event.peer) contacted a decoy overlay address or port designated
+   * by PolicyCanary. Event.addr carries the decoy address and port, and Event.detail carries
+   * the matching canary rule ID.
+   */
+  EVENT_KIND_CANARY_HIT = 19,
   UNRECOGNIZED = -1,
 }
 
@@ -185,6 +203,12 @@ export function eventKindFromJSON(object: any): EventKind {
     case 17:
     case "EVENT_KIND_PEER_RELAYED":
       return EventKind.EVENT_KIND_PEER_RELAYED;
+    case 18:
+    case "EVENT_KIND_CRED_RENEWAL_DUE":
+      return EventKind.EVENT_KIND_CRED_RENEWAL_DUE;
+    case 19:
+    case "EVENT_KIND_CANARY_HIT":
+      return EventKind.EVENT_KIND_CANARY_HIT;
     case -1:
     case "UNRECOGNIZED":
     default:
@@ -230,6 +254,10 @@ export function eventKindToJSON(object: EventKind): string {
       return "EVENT_KIND_SUBNETS_WITHHELD";
     case EventKind.EVENT_KIND_PEER_RELAYED:
       return "EVENT_KIND_PEER_RELAYED";
+    case EventKind.EVENT_KIND_CRED_RENEWAL_DUE:
+      return "EVENT_KIND_CRED_RENEWAL_DUE";
+    case EventKind.EVENT_KIND_CANARY_HIT:
+      return "EVENT_KIND_CANARY_HIT";
     case EventKind.UNRECOGNIZED:
     default:
       return "UNRECOGNIZED";
@@ -280,6 +308,180 @@ export function routeStateToJSON(object: RouteState): string {
     case RouteState.ROUTE_STATE_REFUSED:
       return "ROUTE_STATE_REFUSED";
     case RouteState.UNRECOGNIZED:
+    default:
+      return "UNRECOGNIZED";
+  }
+}
+
+export enum PolicyRuleAction {
+  POLICY_RULE_ACTION_UNSPECIFIED = 0,
+  POLICY_RULE_ACTION_ALLOW = 1,
+  POLICY_RULE_ACTION_DENY = 2,
+  UNRECOGNIZED = -1,
+}
+
+export function policyRuleActionFromJSON(object: any): PolicyRuleAction {
+  switch (object) {
+    case 0:
+    case "POLICY_RULE_ACTION_UNSPECIFIED":
+      return PolicyRuleAction.POLICY_RULE_ACTION_UNSPECIFIED;
+    case 1:
+    case "POLICY_RULE_ACTION_ALLOW":
+      return PolicyRuleAction.POLICY_RULE_ACTION_ALLOW;
+    case 2:
+    case "POLICY_RULE_ACTION_DENY":
+      return PolicyRuleAction.POLICY_RULE_ACTION_DENY;
+    case -1:
+    case "UNRECOGNIZED":
+    default:
+      return PolicyRuleAction.UNRECOGNIZED;
+  }
+}
+
+export function policyRuleActionToJSON(object: PolicyRuleAction): string {
+  switch (object) {
+    case PolicyRuleAction.POLICY_RULE_ACTION_UNSPECIFIED:
+      return "POLICY_RULE_ACTION_UNSPECIFIED";
+    case PolicyRuleAction.POLICY_RULE_ACTION_ALLOW:
+      return "POLICY_RULE_ACTION_ALLOW";
+    case PolicyRuleAction.POLICY_RULE_ACTION_DENY:
+      return "POLICY_RULE_ACTION_DENY";
+    case PolicyRuleAction.UNRECOGNIZED:
+    default:
+      return "UNRECOGNIZED";
+  }
+}
+
+export enum PolicyPeerMatchKind {
+  POLICY_PEER_MATCH_KIND_UNSPECIFIED = 0,
+  POLICY_PEER_MATCH_KIND_ANY = 1,
+  POLICY_PEER_MATCH_KIND_ID = 2,
+  POLICY_PEER_MATCH_KIND_REALM = 3,
+  POLICY_PEER_MATCH_KIND_TAINT = 4,
+  UNRECOGNIZED = -1,
+}
+
+export function policyPeerMatchKindFromJSON(object: any): PolicyPeerMatchKind {
+  switch (object) {
+    case 0:
+    case "POLICY_PEER_MATCH_KIND_UNSPECIFIED":
+      return PolicyPeerMatchKind.POLICY_PEER_MATCH_KIND_UNSPECIFIED;
+    case 1:
+    case "POLICY_PEER_MATCH_KIND_ANY":
+      return PolicyPeerMatchKind.POLICY_PEER_MATCH_KIND_ANY;
+    case 2:
+    case "POLICY_PEER_MATCH_KIND_ID":
+      return PolicyPeerMatchKind.POLICY_PEER_MATCH_KIND_ID;
+    case 3:
+    case "POLICY_PEER_MATCH_KIND_REALM":
+      return PolicyPeerMatchKind.POLICY_PEER_MATCH_KIND_REALM;
+    case 4:
+    case "POLICY_PEER_MATCH_KIND_TAINT":
+      return PolicyPeerMatchKind.POLICY_PEER_MATCH_KIND_TAINT;
+    case -1:
+    case "UNRECOGNIZED":
+    default:
+      return PolicyPeerMatchKind.UNRECOGNIZED;
+  }
+}
+
+export function policyPeerMatchKindToJSON(object: PolicyPeerMatchKind): string {
+  switch (object) {
+    case PolicyPeerMatchKind.POLICY_PEER_MATCH_KIND_UNSPECIFIED:
+      return "POLICY_PEER_MATCH_KIND_UNSPECIFIED";
+    case PolicyPeerMatchKind.POLICY_PEER_MATCH_KIND_ANY:
+      return "POLICY_PEER_MATCH_KIND_ANY";
+    case PolicyPeerMatchKind.POLICY_PEER_MATCH_KIND_ID:
+      return "POLICY_PEER_MATCH_KIND_ID";
+    case PolicyPeerMatchKind.POLICY_PEER_MATCH_KIND_REALM:
+      return "POLICY_PEER_MATCH_KIND_REALM";
+    case PolicyPeerMatchKind.POLICY_PEER_MATCH_KIND_TAINT:
+      return "POLICY_PEER_MATCH_KIND_TAINT";
+    case PolicyPeerMatchKind.UNRECOGNIZED:
+    default:
+      return "UNRECOGNIZED";
+  }
+}
+
+export enum PolicyDstMatchKind {
+  POLICY_DST_MATCH_KIND_UNSPECIFIED = 0,
+  POLICY_DST_MATCH_KIND_SELF = 1,
+  POLICY_DST_MATCH_KIND_PREFIX = 2,
+  POLICY_DST_MATCH_KIND_ANY = 3,
+  UNRECOGNIZED = -1,
+}
+
+export function policyDstMatchKindFromJSON(object: any): PolicyDstMatchKind {
+  switch (object) {
+    case 0:
+    case "POLICY_DST_MATCH_KIND_UNSPECIFIED":
+      return PolicyDstMatchKind.POLICY_DST_MATCH_KIND_UNSPECIFIED;
+    case 1:
+    case "POLICY_DST_MATCH_KIND_SELF":
+      return PolicyDstMatchKind.POLICY_DST_MATCH_KIND_SELF;
+    case 2:
+    case "POLICY_DST_MATCH_KIND_PREFIX":
+      return PolicyDstMatchKind.POLICY_DST_MATCH_KIND_PREFIX;
+    case 3:
+    case "POLICY_DST_MATCH_KIND_ANY":
+      return PolicyDstMatchKind.POLICY_DST_MATCH_KIND_ANY;
+    case -1:
+    case "UNRECOGNIZED":
+    default:
+      return PolicyDstMatchKind.UNRECOGNIZED;
+  }
+}
+
+export function policyDstMatchKindToJSON(object: PolicyDstMatchKind): string {
+  switch (object) {
+    case PolicyDstMatchKind.POLICY_DST_MATCH_KIND_UNSPECIFIED:
+      return "POLICY_DST_MATCH_KIND_UNSPECIFIED";
+    case PolicyDstMatchKind.POLICY_DST_MATCH_KIND_SELF:
+      return "POLICY_DST_MATCH_KIND_SELF";
+    case PolicyDstMatchKind.POLICY_DST_MATCH_KIND_PREFIX:
+      return "POLICY_DST_MATCH_KIND_PREFIX";
+    case PolicyDstMatchKind.POLICY_DST_MATCH_KIND_ANY:
+      return "POLICY_DST_MATCH_KIND_ANY";
+    case PolicyDstMatchKind.UNRECOGNIZED:
+    default:
+      return "UNRECOGNIZED";
+  }
+}
+
+export enum CanaryAction {
+  CANARY_ACTION_UNSPECIFIED = 0,
+  CANARY_ACTION_BLACKHOLE = 1,
+  CANARY_ACTION_BANNER = 2,
+  UNRECOGNIZED = -1,
+}
+
+export function canaryActionFromJSON(object: any): CanaryAction {
+  switch (object) {
+    case 0:
+    case "CANARY_ACTION_UNSPECIFIED":
+      return CanaryAction.CANARY_ACTION_UNSPECIFIED;
+    case 1:
+    case "CANARY_ACTION_BLACKHOLE":
+      return CanaryAction.CANARY_ACTION_BLACKHOLE;
+    case 2:
+    case "CANARY_ACTION_BANNER":
+      return CanaryAction.CANARY_ACTION_BANNER;
+    case -1:
+    case "UNRECOGNIZED":
+    default:
+      return CanaryAction.UNRECOGNIZED;
+  }
+}
+
+export function canaryActionToJSON(object: CanaryAction): string {
+  switch (object) {
+    case CanaryAction.CANARY_ACTION_UNSPECIFIED:
+      return "CANARY_ACTION_UNSPECIFIED";
+    case CanaryAction.CANARY_ACTION_BLACKHOLE:
+      return "CANARY_ACTION_BLACKHOLE";
+    case CanaryAction.CANARY_ACTION_BANNER:
+      return "CANARY_ACTION_BANNER";
+    case CanaryAction.UNRECOGNIZED:
     default:
       return "UNRECOGNIZED";
   }
@@ -351,7 +553,8 @@ export interface Event {
   /**
    * CredNotAfterUnixNanos is when the newly installed realm credential lapses, for
    * EVENT_KIND_REALM_CRED_CHANGED, and when the anchor's own credential lapses, for
-   * EVENT_KIND_REALM_ISOLATED and EVENT_KIND_REALM_REJOINED. Zero for every other kind.
+   * EVENT_KIND_REALM_ISOLATED, EVENT_KIND_REALM_REJOINED and EVENT_KIND_CRED_RENEWAL_DUE.
+   * Zero for every other kind.
    */
   credNotAfterUnixNanos: bigint;
   /**
@@ -472,6 +675,9 @@ export interface RefusalRecord {
   count: bigint;
   startUnixNanos: bigint;
   endUnixNanos: bigint;
+  /** RuleId and GrantId name the L4 policy rule or JIT grant behind a policy refusal, if any. */
+  ruleId: string;
+  grantId: string;
 }
 
 export interface CollectTelemetryRequest {
@@ -554,6 +760,18 @@ export interface StartReverseProxyRequest {
    * name a network.
    */
   network: string;
+  /**
+   * Optional per-proxy ACL selectors: when any list is non-empty, a caller is admitted iff it
+   * matches at least one AnchorID, realm path prefix, or taint name.
+   */
+  allowPeers: string[];
+  allowRealms: string[];
+  allowTaints: string[];
+  /**
+   * ProxyV2 prepends a binary HAProxy PROXY protocol v2 header carrying VeilNet's verified
+   * AnchorID, realm path, and taint tags to every TCP backend connection. Refused for udp.
+   */
+  proxyV2: boolean;
 }
 
 export interface StartReverseProxyResponse {
@@ -721,6 +939,659 @@ export interface SetPeerSubnetsRequest {
 export interface SetPeerSubnetsResponse {
   /** Subnets is what the member offers once it has. */
   subnets?: Subnets | undefined;
+}
+
+export interface PolicyL4Rule {
+  id: string;
+  action: PolicyRuleAction;
+  peerKind: PolicyPeerMatchKind;
+  peerId: string;
+  realmId: string;
+  taint: string;
+  dstKind: PolicyDstMatchKind;
+  dstPrefix: string;
+  proto: number;
+  portMin: number;
+  portMax: number;
+  priority: number;
+}
+
+export interface PolicyRuleSet {
+  defaultDeny: boolean;
+  outboundOnly: boolean;
+  rules: PolicyL4Rule[];
+}
+
+export interface PolicyRuleEntry {
+  target: string;
+  issuer: string;
+  sinceUnixNanos: bigint;
+  notAfterUnixNanos: bigint;
+  ruleSet?: PolicyRuleSet | undefined;
+}
+
+export interface PublishPolicyRulesRequest {
+  /** Target is an AnchorID, or empty for the realm-wide default rule set. */
+  target: string;
+  ruleSet?: PolicyRuleSet | undefined;
+  notAfterUnixNanos: bigint;
+}
+
+export interface PublishPolicyRulesResponse {
+  reached: number;
+}
+
+export interface DeletePolicyRulesRequest {
+  /** Target is an AnchorID, or empty for the realm-wide default rule set. */
+  target: string;
+}
+
+export interface DeletePolicyRulesResponse {
+  reached: number;
+}
+
+export interface ListPolicyRulesRequest {
+}
+
+export interface ListPolicyRulesResponse {
+  entries: PolicyRuleEntry[];
+}
+
+export interface QuarantineSpec {
+  reason: string;
+  allowPeers: string[];
+  allowPrefixes: string[];
+  allowTaints: string[];
+}
+
+export interface QuarantineEntry {
+  target: string;
+  issuer: string;
+  sinceUnixNanos: bigint;
+  notAfterUnixNanos: bigint;
+  quarantine?: QuarantineSpec | undefined;
+}
+
+export interface QuarantinePeerRequest {
+  peer: string;
+  quarantine?: QuarantineSpec | undefined;
+  notAfterUnixNanos: bigint;
+}
+
+export interface QuarantinePeerResponse {
+  reached: number;
+}
+
+export interface UnquarantinePeerRequest {
+  peer: string;
+}
+
+export interface UnquarantinePeerResponse {
+  reached: number;
+}
+
+export interface ListQuarantinesRequest {
+}
+
+export interface ListQuarantinesResponse {
+  quarantines: QuarantineEntry[];
+}
+
+export interface JITGrantEntry {
+  grantId: string;
+  target: string;
+  peer: string;
+  dstPrefix: string;
+  proto: number;
+  portMin: number;
+  portMax: number;
+  notBeforeUnixNanos: bigint;
+  notAfterUnixNanos: bigint;
+  issuer: string;
+  sinceUnixNanos: bigint;
+}
+
+export interface GrantJITRequest {
+  grantId: string;
+  target: string;
+  peer: string;
+  dstPrefix: string;
+  proto: number;
+  portMin: number;
+  portMax: number;
+  notBeforeUnixNanos: bigint;
+  notAfterUnixNanos: bigint;
+}
+
+export interface GrantJITResponse {
+  reached: number;
+}
+
+export interface RevokeJITRequest {
+  target: string;
+  grantId: string;
+}
+
+export interface RevokeJITResponse {
+  reached: number;
+}
+
+export interface ListJITGrantsRequest {
+}
+
+export interface ListJITGrantsResponse {
+  grants: JITGrantEntry[];
+}
+
+export interface KillFlowsRequest {
+  target: string;
+  peer: string;
+  proto: number;
+  dstPort: number;
+  grantId: string;
+}
+
+export interface KillFlowsResponse {
+  target: string;
+  flowsKilled: number;
+  rstsSent: number;
+}
+
+export interface RekeyPeerRequest {
+  target: string;
+  peer: string;
+}
+
+export interface RekeyPeerResponse {
+  target: string;
+  sessionsRotated: number;
+  certRotated: boolean;
+}
+
+export interface CollectSnapshotRequest {
+  target: string;
+  includeCbom: boolean;
+  maxEntries: number;
+}
+
+export interface SnapshotFlowEntry {
+  source: string;
+  role: string;
+  ipProtocol: number;
+  service: string;
+  port: number;
+  protocol: string;
+  application: string;
+  keyExchange: string;
+  group: string;
+  standing: string;
+  tlsVersion: string;
+  cipherSuite: string;
+  process: string;
+  unit: string;
+  user: string;
+  flows: bigint;
+  firstUnixNanos: bigint;
+  lastUnixNanos: bigint;
+}
+
+export interface CollectSnapshotResponse {
+  target: string;
+  observerRunning: boolean;
+  truncated: boolean;
+  activeFlows: number;
+  activeSessions: number;
+  entries: SnapshotFlowEntry[];
+  cbom: Buffer;
+}
+
+export interface RateLimitPolicyEntry {
+  target: string;
+  issuer: string;
+  sinceUnixNanos: bigint;
+  notAfterUnixNanos: bigint;
+  policy?: RateLimitPolicySpec | undefined;
+}
+
+export interface PublishRateLimitRequest {
+  target: string;
+  policy?: RateLimitPolicySpec | undefined;
+  notAfterUnixNanos: bigint;
+}
+
+export interface PublishRateLimitResponse {
+  reached: number;
+}
+
+export interface DeleteRateLimitRequest {
+  target: string;
+}
+
+export interface DeleteRateLimitResponse {
+  reached: number;
+}
+
+export interface ListRateLimitsRequest {
+}
+
+export interface ListRateLimitsResponse {
+  entries: RateLimitPolicyEntry[];
+  effective?: RateLimitPolicySpec | undefined;
+}
+
+export interface ResidencyPolicyEntry {
+  target: string;
+  issuer: string;
+  sinceUnixNanos: bigint;
+  notAfterUnixNanos: bigint;
+  policy?: ResidencyPolicySpec | undefined;
+}
+
+export interface PublishResidencyRequest {
+  target: string;
+  policy?: ResidencyPolicySpec | undefined;
+  notAfterUnixNanos: bigint;
+}
+
+export interface PublishResidencyResponse {
+  reached: number;
+}
+
+export interface DeleteResidencyRequest {
+  target: string;
+}
+
+export interface DeleteResidencyResponse {
+  reached: number;
+}
+
+export interface ListResidenciesRequest {
+}
+
+export interface ListResidenciesResponse {
+  entries: ResidencyPolicyEntry[];
+  effective: ResidencyRuleSpec[];
+}
+
+export interface CanaryRuleSpec {
+  id: string;
+  dstPrefix: string;
+  proto: number;
+  portMin: number;
+  portMax: number;
+  action: CanaryAction;
+  banner: string;
+  autoQuarantine: boolean;
+  autoQuarantineTtlSec: number;
+}
+
+export interface CanaryPolicySpec {
+  rules: CanaryRuleSpec[];
+}
+
+export interface CanaryPolicyEntry {
+  target: string;
+  issuer: string;
+  sinceUnixNanos: bigint;
+  notAfterUnixNanos: bigint;
+  policy?: CanaryPolicySpec | undefined;
+}
+
+export interface PublishCanaryRequest {
+  target: string;
+  policy?: CanaryPolicySpec | undefined;
+  notAfterUnixNanos: bigint;
+}
+
+export interface PublishCanaryResponse {
+  reached: number;
+}
+
+export interface DeleteCanaryRequest {
+  target: string;
+}
+
+export interface DeleteCanaryResponse {
+  reached: number;
+}
+
+export interface ListCanariesRequest {
+}
+
+export interface ListCanariesResponse {
+  entries: CanaryPolicyEntry[];
+}
+
+export interface TarpitPolicySpec {
+  id: string;
+  dstPrefix: string;
+  portMin: number;
+  portMax: number;
+  windowSize: number;
+  banner: string;
+  trickleIntervalMs: number;
+}
+
+export interface TarpitPolicyEntry {
+  suspect: string;
+  issuer: string;
+  sinceUnixNanos: bigint;
+  notAfterUnixNanos: bigint;
+  policy?: TarpitPolicySpec | undefined;
+}
+
+export interface PublishTarpitRequest {
+  suspect: string;
+  policy?: TarpitPolicySpec | undefined;
+  notAfterUnixNanos: bigint;
+}
+
+export interface PublishTarpitResponse {
+  reached: number;
+}
+
+export interface DeleteTarpitRequest {
+  suspect: string;
+}
+
+export interface DeleteTarpitResponse {
+  reached: number;
+}
+
+export interface ListTarpitsRequest {
+}
+
+export interface ListTarpitsResponse {
+  entries: TarpitPolicyEntry[];
+}
+
+export interface MiragePolicySpec {
+  id: string;
+  prefixes: string[];
+  ports: number[];
+  banners: string[];
+}
+
+export interface MiragePolicyEntry {
+  suspect: string;
+  issuer: string;
+  sinceUnixNanos: bigint;
+  notAfterUnixNanos: bigint;
+  policy?: MiragePolicySpec | undefined;
+}
+
+export interface PublishMirageRequest {
+  suspect: string;
+  policy?: MiragePolicySpec | undefined;
+  notAfterUnixNanos: bigint;
+}
+
+export interface PublishMirageResponse {
+  reached: number;
+}
+
+export interface DeleteMirageRequest {
+  suspect: string;
+}
+
+export interface DeleteMirageResponse {
+  reached: number;
+}
+
+export interface ListMiragesRequest {
+}
+
+export interface ListMiragesResponse {
+  entries: MiragePolicyEntry[];
+}
+
+export interface FreezeEgressPolicySpec {
+  id: string;
+  reason: string;
+  sendIcmp: boolean;
+  allowPrefixes: string[];
+}
+
+export interface FreezeEgressPolicyEntry {
+  suspect: string;
+  issuer: string;
+  sinceUnixNanos: bigint;
+  notAfterUnixNanos: bigint;
+  policy?: FreezeEgressPolicySpec | undefined;
+}
+
+export interface PublishFreezeEgressRequest {
+  suspect: string;
+  policy?: FreezeEgressPolicySpec | undefined;
+  notAfterUnixNanos: bigint;
+}
+
+export interface PublishFreezeEgressResponse {
+  reached: number;
+}
+
+export interface DeleteFreezeEgressRequest {
+  suspect: string;
+}
+
+export interface DeleteFreezeEgressResponse {
+  reached: number;
+}
+
+export interface ListFreezeEgressesRequest {
+}
+
+export interface ListFreezeEgressesResponse {
+  entries: FreezeEgressPolicyEntry[];
+}
+
+export interface RedirectPolicySpec {
+  id: string;
+  dstPrefix: string;
+  proto: number;
+  portMin: number;
+  portMax: number;
+  honeypotId: string;
+  honeypotPort: number;
+}
+
+export interface RedirectPolicyEntry {
+  suspect: string;
+  issuer: string;
+  sinceUnixNanos: bigint;
+  notAfterUnixNanos: bigint;
+  policy?: RedirectPolicySpec | undefined;
+}
+
+export interface PublishRedirectRequest {
+  suspect: string;
+  policy?: RedirectPolicySpec | undefined;
+  notAfterUnixNanos: bigint;
+}
+
+export interface PublishRedirectResponse {
+  reached: number;
+}
+
+export interface DeleteRedirectRequest {
+  suspect: string;
+}
+
+export interface DeleteRedirectResponse {
+  reached: number;
+}
+
+export interface ListRedirectsRequest {
+}
+
+export interface ListRedirectsResponse {
+  entries: RedirectPolicyEntry[];
+}
+
+export interface CryptoGatePolicyEntry {
+  target: string;
+  issuer: string;
+  sinceUnixNanos: bigint;
+  notAfterUnixNanos: bigint;
+  policy?: CryptoGatePolicySpec | undefined;
+}
+
+export interface PublishCryptoGateRequest {
+  target: string;
+  policy?: CryptoGatePolicySpec | undefined;
+  notAfterUnixNanos: bigint;
+}
+
+export interface PublishCryptoGateResponse {
+  reached: number;
+}
+
+export interface DeleteCryptoGateRequest {
+  target: string;
+}
+
+export interface DeleteCryptoGateResponse {
+  reached: number;
+}
+
+export interface ListCryptoGatesRequest {
+}
+
+export interface ListCryptoGatesResponse {
+  entries: CryptoGatePolicyEntry[];
+  effective: CryptoGatePolicySpec[];
+}
+
+export interface DNSPolicyEntry {
+  target: string;
+  issuer: string;
+  sinceUnixNanos: bigint;
+  notAfterUnixNanos: bigint;
+  policy?: DNSPolicySpec | undefined;
+}
+
+export interface PublishDNSRequest {
+  target: string;
+  policy?: DNSPolicySpec | undefined;
+  notAfterUnixNanos: bigint;
+}
+
+export interface PublishDNSResponse {
+  reached: number;
+}
+
+export interface DeleteDNSRequest {
+  target: string;
+}
+
+export interface DeleteDNSResponse {
+  reached: number;
+}
+
+export interface ListDNSPoliciesRequest {
+}
+
+export interface ListDNSPoliciesResponse {
+  entries: DNSPolicyEntry[];
+  effective: DNSPolicySpec[];
+}
+
+export interface DataACLRuleSpec {
+  id: string;
+  action: PolicyRuleAction;
+  peerKind: PolicyPeerMatchKind;
+  peerId: string;
+  realmId: string;
+  taint: string;
+  keyPrefix: string;
+  /** Ops is a comma-separated list of operations ("get,put,delete,list,admin" or "all"). */
+  ops: string;
+  priority: number;
+}
+
+export interface DataACLPolicySpec {
+  id: string;
+  bucket: string;
+  defaultDeny: boolean;
+  rules: DataACLRuleSpec[];
+  residencyTaints: string[];
+  residencyRealms: string[];
+  canaryBucket: boolean;
+  canaryPrefixes: string[];
+  requireJitDekWrap: boolean;
+  opsPerSec: number;
+  maxConcurrentStreams: number;
+}
+
+export interface DataACLPolicyEntry {
+  issuer: string;
+  sinceUnixNanos: bigint;
+  notAfterUnixNanos: bigint;
+  policy?: DataACLPolicySpec | undefined;
+}
+
+export interface PublishDataACLRequest {
+  policy?: DataACLPolicySpec | undefined;
+  notAfterUnixNanos: bigint;
+}
+
+export interface PublishDataACLResponse {
+  reached: number;
+}
+
+export interface DeleteDataACLRequest {
+  bucket: string;
+}
+
+export interface DeleteDataACLResponse {
+  reached: number;
+}
+
+export interface ListDataACLsRequest {
+}
+
+export interface ListDataACLsResponse {
+  entries: DataACLPolicyEntry[];
+}
+
+export interface DataFreezePolicySpec {
+  id: string;
+  bucket: string;
+  suspect: string;
+  reason: string;
+  decoyBucket: string;
+}
+
+export interface DataFreezePolicyEntry {
+  issuer: string;
+  sinceUnixNanos: bigint;
+  notAfterUnixNanos: bigint;
+  policy?: DataFreezePolicySpec | undefined;
+}
+
+export interface PublishDataFreezeRequest {
+  policy?: DataFreezePolicySpec | undefined;
+  notAfterUnixNanos: bigint;
+}
+
+export interface PublishDataFreezeResponse {
+  reached: number;
+}
+
+export interface DeleteDataFreezeRequest {
+  bucket: string;
+  suspect: string;
+}
+
+export interface DeleteDataFreezeResponse {
+  reached: number;
+}
+
+export interface ListDataFreezesRequest {
+}
+
+export interface ListDataFreezesResponse {
+  entries: DataFreezePolicyEntry[];
 }
 
 function createBaseListPeersRequest(): ListPeersRequest {
@@ -2400,6 +3271,8 @@ function createBaseRefusalRecord(): RefusalRecord {
     count: 0n,
     startUnixNanos: 0n,
     endUnixNanos: 0n,
+    ruleId: "",
+    grantId: "",
   };
 }
 
@@ -2440,6 +3313,12 @@ export const RefusalRecord: MessageFns<RefusalRecord> = {
         throw new globalThis.Error("value provided for field message.endUnixNanos of type int64 too large");
       }
       writer.uint32(72).int64(message.endUnixNanos);
+    }
+    if (message.ruleId !== "") {
+      writer.uint32(82).string(message.ruleId);
+    }
+    if (message.grantId !== "") {
+      writer.uint32(90).string(message.grantId);
     }
     return writer;
   },
@@ -2529,6 +3408,22 @@ export const RefusalRecord: MessageFns<RefusalRecord> = {
             message.endUnixNanos = reader.int64() as bigint;
             continue;
           }
+          case 10: {
+            if (tag !== 82) {
+              break;
+            }
+
+            message.ruleId = reader.string();
+            continue;
+          }
+          case 11: {
+            if (tag !== 90) {
+              break;
+            }
+
+            message.grantId = reader.string();
+            continue;
+          }
         }
         if ((tag & 7) === 4 || tag === 0) {
           break;
@@ -2560,6 +3455,16 @@ export const RefusalRecord: MessageFns<RefusalRecord> = {
         : isSet(object.end_unix_nanos)
         ? BigInt(object.end_unix_nanos)
         : 0n,
+      ruleId: isSet(object.ruleId)
+        ? globalThis.String(object.ruleId)
+        : isSet(object.rule_id)
+        ? globalThis.String(object.rule_id)
+        : "",
+      grantId: isSet(object.grantId)
+        ? globalThis.String(object.grantId)
+        : isSet(object.grant_id)
+        ? globalThis.String(object.grant_id)
+        : "",
     };
   },
 
@@ -2592,6 +3497,12 @@ export const RefusalRecord: MessageFns<RefusalRecord> = {
     if (message.endUnixNanos !== 0n) {
       obj.endUnixNanos = message.endUnixNanos.toString();
     }
+    if (message.ruleId !== "") {
+      obj.ruleId = message.ruleId;
+    }
+    if (message.grantId !== "") {
+      obj.grantId = message.grantId;
+    }
     return obj;
   },
 
@@ -2613,6 +3524,8 @@ export const RefusalRecord: MessageFns<RefusalRecord> = {
     message.endUnixNanos = (object.endUnixNanos !== undefined && object.endUnixNanos !== null)
       ? BigInt(object.endUnixNanos)
       : 0n;
+    message.ruleId = object.ruleId ?? "";
+    message.grantId = object.grantId ?? "";
     return message;
   },
 };
@@ -3159,7 +4072,7 @@ export const ListRoutesResponse: MessageFns<ListRoutesResponse> = {
 };
 
 function createBaseStartReverseProxyRequest(): StartReverseProxyRequest {
-  return { overlayPort: 0, backend: "", network: "" };
+  return { overlayPort: 0, backend: "", network: "", allowPeers: [], allowRealms: [], allowTaints: [], proxyV2: false };
 }
 
 export const StartReverseProxyRequest: MessageFns<StartReverseProxyRequest> = {
@@ -3172,6 +4085,18 @@ export const StartReverseProxyRequest: MessageFns<StartReverseProxyRequest> = {
     }
     if (message.network !== "") {
       writer.uint32(26).string(message.network);
+    }
+    for (const v of message.allowPeers) {
+      writer.uint32(34).string(v!);
+    }
+    for (const v of message.allowRealms) {
+      writer.uint32(42).string(v!);
+    }
+    for (const v of message.allowTaints) {
+      writer.uint32(50).string(v!);
+    }
+    if (message.proxyV2 !== false) {
+      writer.uint32(56).bool(message.proxyV2);
     }
     return writer;
   },
@@ -3213,6 +4138,38 @@ export const StartReverseProxyRequest: MessageFns<StartReverseProxyRequest> = {
             message.network = reader.string();
             continue;
           }
+          case 4: {
+            if (tag !== 34) {
+              break;
+            }
+
+            message.allowPeers.push(reader.string());
+            continue;
+          }
+          case 5: {
+            if (tag !== 42) {
+              break;
+            }
+
+            message.allowRealms.push(reader.string());
+            continue;
+          }
+          case 6: {
+            if (tag !== 50) {
+              break;
+            }
+
+            message.allowTaints.push(reader.string());
+            continue;
+          }
+          case 7: {
+            if (tag !== 56) {
+              break;
+            }
+
+            message.proxyV2 = reader.bool();
+            continue;
+          }
         }
         if ((tag & 7) === 4 || tag === 0) {
           break;
@@ -3234,6 +4191,26 @@ export const StartReverseProxyRequest: MessageFns<StartReverseProxyRequest> = {
         : 0,
       backend: isSet(object.backend) ? globalThis.String(object.backend) : "",
       network: isSet(object.network) ? globalThis.String(object.network) : "",
+      allowPeers: globalThis.Array.isArray(object?.allowPeers)
+        ? object.allowPeers.map((e: any) => globalThis.String(e))
+        : globalThis.Array.isArray(object?.allow_peers)
+        ? object.allow_peers.map((e: any) => globalThis.String(e))
+        : [],
+      allowRealms: globalThis.Array.isArray(object?.allowRealms)
+        ? object.allowRealms.map((e: any) => globalThis.String(e))
+        : globalThis.Array.isArray(object?.allow_realms)
+        ? object.allow_realms.map((e: any) => globalThis.String(e))
+        : [],
+      allowTaints: globalThis.Array.isArray(object?.allowTaints)
+        ? object.allowTaints.map((e: any) => globalThis.String(e))
+        : globalThis.Array.isArray(object?.allow_taints)
+        ? object.allow_taints.map((e: any) => globalThis.String(e))
+        : [],
+      proxyV2: isSet(object.proxyV2)
+        ? globalThis.Boolean(object.proxyV2)
+        : isSet(object.proxy_v2)
+        ? globalThis.Boolean(object.proxy_v2)
+        : false,
     };
   },
 
@@ -3248,6 +4225,18 @@ export const StartReverseProxyRequest: MessageFns<StartReverseProxyRequest> = {
     if (message.network !== "") {
       obj.network = message.network;
     }
+    if (message.allowPeers?.length) {
+      obj.allowPeers = message.allowPeers;
+    }
+    if (message.allowRealms?.length) {
+      obj.allowRealms = message.allowRealms;
+    }
+    if (message.allowTaints?.length) {
+      obj.allowTaints = message.allowTaints;
+    }
+    if (message.proxyV2 !== false) {
+      obj.proxyV2 = message.proxyV2;
+    }
     return obj;
   },
 
@@ -3259,6 +4248,10 @@ export const StartReverseProxyRequest: MessageFns<StartReverseProxyRequest> = {
     message.overlayPort = object.overlayPort ?? 0;
     message.backend = object.backend ?? "";
     message.network = object.network ?? "";
+    message.allowPeers = object.allowPeers?.map((e) => e) || [];
+    message.allowRealms = object.allowRealms?.map((e) => e) || [];
+    message.allowTaints = object.allowTaints?.map((e) => e) || [];
+    message.proxyV2 = object.proxyV2 ?? false;
     return message;
   },
 };
@@ -4950,6 +5943,11772 @@ export const SetPeerSubnetsResponse: MessageFns<SetPeerSubnetsResponse> = {
   },
 };
 
+function createBasePolicyL4Rule(): PolicyL4Rule {
+  return {
+    id: "",
+    action: 0,
+    peerKind: 0,
+    peerId: "",
+    realmId: "",
+    taint: "",
+    dstKind: 0,
+    dstPrefix: "",
+    proto: 0,
+    portMin: 0,
+    portMax: 0,
+    priority: 0,
+  };
+}
+
+export const PolicyL4Rule: MessageFns<PolicyL4Rule> = {
+  encode(message: PolicyL4Rule, writer: BinaryWriter = new BinaryWriter()): BinaryWriter {
+    if (message.id !== "") {
+      writer.uint32(10).string(message.id);
+    }
+    if (message.action !== 0) {
+      writer.uint32(16).int32(message.action);
+    }
+    if (message.peerKind !== 0) {
+      writer.uint32(24).int32(message.peerKind);
+    }
+    if (message.peerId !== "") {
+      writer.uint32(34).string(message.peerId);
+    }
+    if (message.realmId !== "") {
+      writer.uint32(42).string(message.realmId);
+    }
+    if (message.taint !== "") {
+      writer.uint32(50).string(message.taint);
+    }
+    if (message.dstKind !== 0) {
+      writer.uint32(56).int32(message.dstKind);
+    }
+    if (message.dstPrefix !== "") {
+      writer.uint32(66).string(message.dstPrefix);
+    }
+    if (message.proto !== 0) {
+      writer.uint32(72).uint32(message.proto);
+    }
+    if (message.portMin !== 0) {
+      writer.uint32(80).uint32(message.portMin);
+    }
+    if (message.portMax !== 0) {
+      writer.uint32(88).uint32(message.portMax);
+    }
+    if (message.priority !== 0) {
+      writer.uint32(96).uint32(message.priority);
+    }
+    return writer;
+  },
+
+  decode(input: BinaryReader | Uint8Array, length?: number): PolicyL4Rule {
+    const reader = input instanceof BinaryReader ? input : new BinaryReader(input);
+    const previousRecursionDepth = (reader as any).__tsProtoDecodeDepth ?? 0;
+    if (previousRecursionDepth >= 100) {
+      throw new globalThis.Error("protobuf decode recursion limit exceeded");
+    }
+    (reader as any).__tsProtoDecodeDepth = previousRecursionDepth + 1;
+    try {
+      const end = length === undefined ? reader.len : reader.pos + length;
+      const message = createBasePolicyL4Rule();
+      while (reader.pos < end) {
+        const tag = reader.uint32();
+        switch (tag >>> 3) {
+          case 1: {
+            if (tag !== 10) {
+              break;
+            }
+
+            message.id = reader.string();
+            continue;
+          }
+          case 2: {
+            if (tag !== 16) {
+              break;
+            }
+
+            message.action = reader.int32() as any;
+            continue;
+          }
+          case 3: {
+            if (tag !== 24) {
+              break;
+            }
+
+            message.peerKind = reader.int32() as any;
+            continue;
+          }
+          case 4: {
+            if (tag !== 34) {
+              break;
+            }
+
+            message.peerId = reader.string();
+            continue;
+          }
+          case 5: {
+            if (tag !== 42) {
+              break;
+            }
+
+            message.realmId = reader.string();
+            continue;
+          }
+          case 6: {
+            if (tag !== 50) {
+              break;
+            }
+
+            message.taint = reader.string();
+            continue;
+          }
+          case 7: {
+            if (tag !== 56) {
+              break;
+            }
+
+            message.dstKind = reader.int32() as any;
+            continue;
+          }
+          case 8: {
+            if (tag !== 66) {
+              break;
+            }
+
+            message.dstPrefix = reader.string();
+            continue;
+          }
+          case 9: {
+            if (tag !== 72) {
+              break;
+            }
+
+            message.proto = reader.uint32();
+            continue;
+          }
+          case 10: {
+            if (tag !== 80) {
+              break;
+            }
+
+            message.portMin = reader.uint32();
+            continue;
+          }
+          case 11: {
+            if (tag !== 88) {
+              break;
+            }
+
+            message.portMax = reader.uint32();
+            continue;
+          }
+          case 12: {
+            if (tag !== 96) {
+              break;
+            }
+
+            message.priority = reader.uint32();
+            continue;
+          }
+        }
+        if ((tag & 7) === 4 || tag === 0) {
+          break;
+        }
+        reader.skip(tag & 7);
+      }
+      return message;
+    } finally {
+      (reader as any).__tsProtoDecodeDepth = previousRecursionDepth;
+    }
+  },
+
+  fromJSON(object: any): PolicyL4Rule {
+    return {
+      id: isSet(object.id) ? globalThis.String(object.id) : "",
+      action: isSet(object.action) ? policyRuleActionFromJSON(object.action) : 0,
+      peerKind: isSet(object.peerKind)
+        ? policyPeerMatchKindFromJSON(object.peerKind)
+        : isSet(object.peer_kind)
+        ? policyPeerMatchKindFromJSON(object.peer_kind)
+        : 0,
+      peerId: isSet(object.peerId)
+        ? globalThis.String(object.peerId)
+        : isSet(object.peer_id)
+        ? globalThis.String(object.peer_id)
+        : "",
+      realmId: isSet(object.realmId)
+        ? globalThis.String(object.realmId)
+        : isSet(object.realm_id)
+        ? globalThis.String(object.realm_id)
+        : "",
+      taint: isSet(object.taint) ? globalThis.String(object.taint) : "",
+      dstKind: isSet(object.dstKind)
+        ? policyDstMatchKindFromJSON(object.dstKind)
+        : isSet(object.dst_kind)
+        ? policyDstMatchKindFromJSON(object.dst_kind)
+        : 0,
+      dstPrefix: isSet(object.dstPrefix)
+        ? globalThis.String(object.dstPrefix)
+        : isSet(object.dst_prefix)
+        ? globalThis.String(object.dst_prefix)
+        : "",
+      proto: isSet(object.proto) ? globalThis.Number(object.proto) : 0,
+      portMin: isSet(object.portMin)
+        ? globalThis.Number(object.portMin)
+        : isSet(object.port_min)
+        ? globalThis.Number(object.port_min)
+        : 0,
+      portMax: isSet(object.portMax)
+        ? globalThis.Number(object.portMax)
+        : isSet(object.port_max)
+        ? globalThis.Number(object.port_max)
+        : 0,
+      priority: isSet(object.priority) ? globalThis.Number(object.priority) : 0,
+    };
+  },
+
+  toJSON(message: PolicyL4Rule): unknown {
+    const obj: any = {};
+    if (message.id !== "") {
+      obj.id = message.id;
+    }
+    if (message.action !== 0) {
+      obj.action = policyRuleActionToJSON(message.action);
+    }
+    if (message.peerKind !== 0) {
+      obj.peerKind = policyPeerMatchKindToJSON(message.peerKind);
+    }
+    if (message.peerId !== "") {
+      obj.peerId = message.peerId;
+    }
+    if (message.realmId !== "") {
+      obj.realmId = message.realmId;
+    }
+    if (message.taint !== "") {
+      obj.taint = message.taint;
+    }
+    if (message.dstKind !== 0) {
+      obj.dstKind = policyDstMatchKindToJSON(message.dstKind);
+    }
+    if (message.dstPrefix !== "") {
+      obj.dstPrefix = message.dstPrefix;
+    }
+    if (message.proto !== 0) {
+      obj.proto = Math.round(message.proto);
+    }
+    if (message.portMin !== 0) {
+      obj.portMin = Math.round(message.portMin);
+    }
+    if (message.portMax !== 0) {
+      obj.portMax = Math.round(message.portMax);
+    }
+    if (message.priority !== 0) {
+      obj.priority = Math.round(message.priority);
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<PolicyL4Rule>, I>>(base?: I): PolicyL4Rule {
+    return PolicyL4Rule.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<PolicyL4Rule>, I>>(object: I): PolicyL4Rule {
+    const message = createBasePolicyL4Rule();
+    message.id = object.id ?? "";
+    message.action = object.action ?? 0;
+    message.peerKind = object.peerKind ?? 0;
+    message.peerId = object.peerId ?? "";
+    message.realmId = object.realmId ?? "";
+    message.taint = object.taint ?? "";
+    message.dstKind = object.dstKind ?? 0;
+    message.dstPrefix = object.dstPrefix ?? "";
+    message.proto = object.proto ?? 0;
+    message.portMin = object.portMin ?? 0;
+    message.portMax = object.portMax ?? 0;
+    message.priority = object.priority ?? 0;
+    return message;
+  },
+};
+
+function createBasePolicyRuleSet(): PolicyRuleSet {
+  return { defaultDeny: false, outboundOnly: false, rules: [] };
+}
+
+export const PolicyRuleSet: MessageFns<PolicyRuleSet> = {
+  encode(message: PolicyRuleSet, writer: BinaryWriter = new BinaryWriter()): BinaryWriter {
+    if (message.defaultDeny !== false) {
+      writer.uint32(8).bool(message.defaultDeny);
+    }
+    if (message.outboundOnly !== false) {
+      writer.uint32(16).bool(message.outboundOnly);
+    }
+    for (const v of message.rules) {
+      PolicyL4Rule.encode(v!, writer.uint32(26).fork()).join();
+    }
+    return writer;
+  },
+
+  decode(input: BinaryReader | Uint8Array, length?: number): PolicyRuleSet {
+    const reader = input instanceof BinaryReader ? input : new BinaryReader(input);
+    const previousRecursionDepth = (reader as any).__tsProtoDecodeDepth ?? 0;
+    if (previousRecursionDepth >= 100) {
+      throw new globalThis.Error("protobuf decode recursion limit exceeded");
+    }
+    (reader as any).__tsProtoDecodeDepth = previousRecursionDepth + 1;
+    try {
+      const end = length === undefined ? reader.len : reader.pos + length;
+      const message = createBasePolicyRuleSet();
+      while (reader.pos < end) {
+        const tag = reader.uint32();
+        switch (tag >>> 3) {
+          case 1: {
+            if (tag !== 8) {
+              break;
+            }
+
+            message.defaultDeny = reader.bool();
+            continue;
+          }
+          case 2: {
+            if (tag !== 16) {
+              break;
+            }
+
+            message.outboundOnly = reader.bool();
+            continue;
+          }
+          case 3: {
+            if (tag !== 26) {
+              break;
+            }
+
+            message.rules.push(PolicyL4Rule.decode(reader, reader.uint32()));
+            continue;
+          }
+        }
+        if ((tag & 7) === 4 || tag === 0) {
+          break;
+        }
+        reader.skip(tag & 7);
+      }
+      return message;
+    } finally {
+      (reader as any).__tsProtoDecodeDepth = previousRecursionDepth;
+    }
+  },
+
+  fromJSON(object: any): PolicyRuleSet {
+    return {
+      defaultDeny: isSet(object.defaultDeny)
+        ? globalThis.Boolean(object.defaultDeny)
+        : isSet(object.default_deny)
+        ? globalThis.Boolean(object.default_deny)
+        : false,
+      outboundOnly: isSet(object.outboundOnly)
+        ? globalThis.Boolean(object.outboundOnly)
+        : isSet(object.outbound_only)
+        ? globalThis.Boolean(object.outbound_only)
+        : false,
+      rules: globalThis.Array.isArray(object?.rules) ? object.rules.map((e: any) => PolicyL4Rule.fromJSON(e)) : [],
+    };
+  },
+
+  toJSON(message: PolicyRuleSet): unknown {
+    const obj: any = {};
+    if (message.defaultDeny !== false) {
+      obj.defaultDeny = message.defaultDeny;
+    }
+    if (message.outboundOnly !== false) {
+      obj.outboundOnly = message.outboundOnly;
+    }
+    if (message.rules?.length) {
+      obj.rules = message.rules.map((e) => PolicyL4Rule.toJSON(e));
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<PolicyRuleSet>, I>>(base?: I): PolicyRuleSet {
+    return PolicyRuleSet.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<PolicyRuleSet>, I>>(object: I): PolicyRuleSet {
+    const message = createBasePolicyRuleSet();
+    message.defaultDeny = object.defaultDeny ?? false;
+    message.outboundOnly = object.outboundOnly ?? false;
+    message.rules = object.rules?.map((e) => PolicyL4Rule.fromPartial(e)) || [];
+    return message;
+  },
+};
+
+function createBasePolicyRuleEntry(): PolicyRuleEntry {
+  return { target: "", issuer: "", sinceUnixNanos: 0n, notAfterUnixNanos: 0n, ruleSet: undefined };
+}
+
+export const PolicyRuleEntry: MessageFns<PolicyRuleEntry> = {
+  encode(message: PolicyRuleEntry, writer: BinaryWriter = new BinaryWriter()): BinaryWriter {
+    if (message.target !== "") {
+      writer.uint32(10).string(message.target);
+    }
+    if (message.issuer !== "") {
+      writer.uint32(18).string(message.issuer);
+    }
+    if (message.sinceUnixNanos !== 0n) {
+      if (BigInt.asIntN(64, message.sinceUnixNanos) !== message.sinceUnixNanos) {
+        throw new globalThis.Error("value provided for field message.sinceUnixNanos of type int64 too large");
+      }
+      writer.uint32(24).int64(message.sinceUnixNanos);
+    }
+    if (message.notAfterUnixNanos !== 0n) {
+      if (BigInt.asIntN(64, message.notAfterUnixNanos) !== message.notAfterUnixNanos) {
+        throw new globalThis.Error("value provided for field message.notAfterUnixNanos of type int64 too large");
+      }
+      writer.uint32(32).int64(message.notAfterUnixNanos);
+    }
+    if (message.ruleSet !== undefined) {
+      PolicyRuleSet.encode(message.ruleSet, writer.uint32(42).fork()).join();
+    }
+    return writer;
+  },
+
+  decode(input: BinaryReader | Uint8Array, length?: number): PolicyRuleEntry {
+    const reader = input instanceof BinaryReader ? input : new BinaryReader(input);
+    const previousRecursionDepth = (reader as any).__tsProtoDecodeDepth ?? 0;
+    if (previousRecursionDepth >= 100) {
+      throw new globalThis.Error("protobuf decode recursion limit exceeded");
+    }
+    (reader as any).__tsProtoDecodeDepth = previousRecursionDepth + 1;
+    try {
+      const end = length === undefined ? reader.len : reader.pos + length;
+      const message = createBasePolicyRuleEntry();
+      while (reader.pos < end) {
+        const tag = reader.uint32();
+        switch (tag >>> 3) {
+          case 1: {
+            if (tag !== 10) {
+              break;
+            }
+
+            message.target = reader.string();
+            continue;
+          }
+          case 2: {
+            if (tag !== 18) {
+              break;
+            }
+
+            message.issuer = reader.string();
+            continue;
+          }
+          case 3: {
+            if (tag !== 24) {
+              break;
+            }
+
+            message.sinceUnixNanos = reader.int64() as bigint;
+            continue;
+          }
+          case 4: {
+            if (tag !== 32) {
+              break;
+            }
+
+            message.notAfterUnixNanos = reader.int64() as bigint;
+            continue;
+          }
+          case 5: {
+            if (tag !== 42) {
+              break;
+            }
+
+            message.ruleSet = PolicyRuleSet.decode(reader, reader.uint32());
+            continue;
+          }
+        }
+        if ((tag & 7) === 4 || tag === 0) {
+          break;
+        }
+        reader.skip(tag & 7);
+      }
+      return message;
+    } finally {
+      (reader as any).__tsProtoDecodeDepth = previousRecursionDepth;
+    }
+  },
+
+  fromJSON(object: any): PolicyRuleEntry {
+    return {
+      target: isSet(object.target) ? globalThis.String(object.target) : "",
+      issuer: isSet(object.issuer) ? globalThis.String(object.issuer) : "",
+      sinceUnixNanos: isSet(object.sinceUnixNanos)
+        ? BigInt(object.sinceUnixNanos)
+        : isSet(object.since_unix_nanos)
+        ? BigInt(object.since_unix_nanos)
+        : 0n,
+      notAfterUnixNanos: isSet(object.notAfterUnixNanos)
+        ? BigInt(object.notAfterUnixNanos)
+        : isSet(object.not_after_unix_nanos)
+        ? BigInt(object.not_after_unix_nanos)
+        : 0n,
+      ruleSet: isSet(object.ruleSet)
+        ? PolicyRuleSet.fromJSON(object.ruleSet)
+        : isSet(object.rule_set)
+        ? PolicyRuleSet.fromJSON(object.rule_set)
+        : undefined,
+    };
+  },
+
+  toJSON(message: PolicyRuleEntry): unknown {
+    const obj: any = {};
+    if (message.target !== "") {
+      obj.target = message.target;
+    }
+    if (message.issuer !== "") {
+      obj.issuer = message.issuer;
+    }
+    if (message.sinceUnixNanos !== 0n) {
+      obj.sinceUnixNanos = message.sinceUnixNanos.toString();
+    }
+    if (message.notAfterUnixNanos !== 0n) {
+      obj.notAfterUnixNanos = message.notAfterUnixNanos.toString();
+    }
+    if (message.ruleSet !== undefined) {
+      obj.ruleSet = PolicyRuleSet.toJSON(message.ruleSet);
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<PolicyRuleEntry>, I>>(base?: I): PolicyRuleEntry {
+    return PolicyRuleEntry.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<PolicyRuleEntry>, I>>(object: I): PolicyRuleEntry {
+    const message = createBasePolicyRuleEntry();
+    message.target = object.target ?? "";
+    message.issuer = object.issuer ?? "";
+    message.sinceUnixNanos = (object.sinceUnixNanos !== undefined && object.sinceUnixNanos !== null)
+      ? BigInt(object.sinceUnixNanos)
+      : 0n;
+    message.notAfterUnixNanos = (object.notAfterUnixNanos !== undefined && object.notAfterUnixNanos !== null)
+      ? BigInt(object.notAfterUnixNanos)
+      : 0n;
+    message.ruleSet = (object.ruleSet !== undefined && object.ruleSet !== null)
+      ? PolicyRuleSet.fromPartial(object.ruleSet)
+      : undefined;
+    return message;
+  },
+};
+
+function createBasePublishPolicyRulesRequest(): PublishPolicyRulesRequest {
+  return { target: "", ruleSet: undefined, notAfterUnixNanos: 0n };
+}
+
+export const PublishPolicyRulesRequest: MessageFns<PublishPolicyRulesRequest> = {
+  encode(message: PublishPolicyRulesRequest, writer: BinaryWriter = new BinaryWriter()): BinaryWriter {
+    if (message.target !== "") {
+      writer.uint32(10).string(message.target);
+    }
+    if (message.ruleSet !== undefined) {
+      PolicyRuleSet.encode(message.ruleSet, writer.uint32(18).fork()).join();
+    }
+    if (message.notAfterUnixNanos !== 0n) {
+      if (BigInt.asIntN(64, message.notAfterUnixNanos) !== message.notAfterUnixNanos) {
+        throw new globalThis.Error("value provided for field message.notAfterUnixNanos of type int64 too large");
+      }
+      writer.uint32(24).int64(message.notAfterUnixNanos);
+    }
+    return writer;
+  },
+
+  decode(input: BinaryReader | Uint8Array, length?: number): PublishPolicyRulesRequest {
+    const reader = input instanceof BinaryReader ? input : new BinaryReader(input);
+    const previousRecursionDepth = (reader as any).__tsProtoDecodeDepth ?? 0;
+    if (previousRecursionDepth >= 100) {
+      throw new globalThis.Error("protobuf decode recursion limit exceeded");
+    }
+    (reader as any).__tsProtoDecodeDepth = previousRecursionDepth + 1;
+    try {
+      const end = length === undefined ? reader.len : reader.pos + length;
+      const message = createBasePublishPolicyRulesRequest();
+      while (reader.pos < end) {
+        const tag = reader.uint32();
+        switch (tag >>> 3) {
+          case 1: {
+            if (tag !== 10) {
+              break;
+            }
+
+            message.target = reader.string();
+            continue;
+          }
+          case 2: {
+            if (tag !== 18) {
+              break;
+            }
+
+            message.ruleSet = PolicyRuleSet.decode(reader, reader.uint32());
+            continue;
+          }
+          case 3: {
+            if (tag !== 24) {
+              break;
+            }
+
+            message.notAfterUnixNanos = reader.int64() as bigint;
+            continue;
+          }
+        }
+        if ((tag & 7) === 4 || tag === 0) {
+          break;
+        }
+        reader.skip(tag & 7);
+      }
+      return message;
+    } finally {
+      (reader as any).__tsProtoDecodeDepth = previousRecursionDepth;
+    }
+  },
+
+  fromJSON(object: any): PublishPolicyRulesRequest {
+    return {
+      target: isSet(object.target) ? globalThis.String(object.target) : "",
+      ruleSet: isSet(object.ruleSet)
+        ? PolicyRuleSet.fromJSON(object.ruleSet)
+        : isSet(object.rule_set)
+        ? PolicyRuleSet.fromJSON(object.rule_set)
+        : undefined,
+      notAfterUnixNanos: isSet(object.notAfterUnixNanos)
+        ? BigInt(object.notAfterUnixNanos)
+        : isSet(object.not_after_unix_nanos)
+        ? BigInt(object.not_after_unix_nanos)
+        : 0n,
+    };
+  },
+
+  toJSON(message: PublishPolicyRulesRequest): unknown {
+    const obj: any = {};
+    if (message.target !== "") {
+      obj.target = message.target;
+    }
+    if (message.ruleSet !== undefined) {
+      obj.ruleSet = PolicyRuleSet.toJSON(message.ruleSet);
+    }
+    if (message.notAfterUnixNanos !== 0n) {
+      obj.notAfterUnixNanos = message.notAfterUnixNanos.toString();
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<PublishPolicyRulesRequest>, I>>(base?: I): PublishPolicyRulesRequest {
+    return PublishPolicyRulesRequest.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<PublishPolicyRulesRequest>, I>>(object: I): PublishPolicyRulesRequest {
+    const message = createBasePublishPolicyRulesRequest();
+    message.target = object.target ?? "";
+    message.ruleSet = (object.ruleSet !== undefined && object.ruleSet !== null)
+      ? PolicyRuleSet.fromPartial(object.ruleSet)
+      : undefined;
+    message.notAfterUnixNanos = (object.notAfterUnixNanos !== undefined && object.notAfterUnixNanos !== null)
+      ? BigInt(object.notAfterUnixNanos)
+      : 0n;
+    return message;
+  },
+};
+
+function createBasePublishPolicyRulesResponse(): PublishPolicyRulesResponse {
+  return { reached: 0 };
+}
+
+export const PublishPolicyRulesResponse: MessageFns<PublishPolicyRulesResponse> = {
+  encode(message: PublishPolicyRulesResponse, writer: BinaryWriter = new BinaryWriter()): BinaryWriter {
+    if (message.reached !== 0) {
+      writer.uint32(8).uint32(message.reached);
+    }
+    return writer;
+  },
+
+  decode(input: BinaryReader | Uint8Array, length?: number): PublishPolicyRulesResponse {
+    const reader = input instanceof BinaryReader ? input : new BinaryReader(input);
+    const previousRecursionDepth = (reader as any).__tsProtoDecodeDepth ?? 0;
+    if (previousRecursionDepth >= 100) {
+      throw new globalThis.Error("protobuf decode recursion limit exceeded");
+    }
+    (reader as any).__tsProtoDecodeDepth = previousRecursionDepth + 1;
+    try {
+      const end = length === undefined ? reader.len : reader.pos + length;
+      const message = createBasePublishPolicyRulesResponse();
+      while (reader.pos < end) {
+        const tag = reader.uint32();
+        switch (tag >>> 3) {
+          case 1: {
+            if (tag !== 8) {
+              break;
+            }
+
+            message.reached = reader.uint32();
+            continue;
+          }
+        }
+        if ((tag & 7) === 4 || tag === 0) {
+          break;
+        }
+        reader.skip(tag & 7);
+      }
+      return message;
+    } finally {
+      (reader as any).__tsProtoDecodeDepth = previousRecursionDepth;
+    }
+  },
+
+  fromJSON(object: any): PublishPolicyRulesResponse {
+    return { reached: isSet(object.reached) ? globalThis.Number(object.reached) : 0 };
+  },
+
+  toJSON(message: PublishPolicyRulesResponse): unknown {
+    const obj: any = {};
+    if (message.reached !== 0) {
+      obj.reached = Math.round(message.reached);
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<PublishPolicyRulesResponse>, I>>(base?: I): PublishPolicyRulesResponse {
+    return PublishPolicyRulesResponse.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<PublishPolicyRulesResponse>, I>>(object: I): PublishPolicyRulesResponse {
+    const message = createBasePublishPolicyRulesResponse();
+    message.reached = object.reached ?? 0;
+    return message;
+  },
+};
+
+function createBaseDeletePolicyRulesRequest(): DeletePolicyRulesRequest {
+  return { target: "" };
+}
+
+export const DeletePolicyRulesRequest: MessageFns<DeletePolicyRulesRequest> = {
+  encode(message: DeletePolicyRulesRequest, writer: BinaryWriter = new BinaryWriter()): BinaryWriter {
+    if (message.target !== "") {
+      writer.uint32(10).string(message.target);
+    }
+    return writer;
+  },
+
+  decode(input: BinaryReader | Uint8Array, length?: number): DeletePolicyRulesRequest {
+    const reader = input instanceof BinaryReader ? input : new BinaryReader(input);
+    const previousRecursionDepth = (reader as any).__tsProtoDecodeDepth ?? 0;
+    if (previousRecursionDepth >= 100) {
+      throw new globalThis.Error("protobuf decode recursion limit exceeded");
+    }
+    (reader as any).__tsProtoDecodeDepth = previousRecursionDepth + 1;
+    try {
+      const end = length === undefined ? reader.len : reader.pos + length;
+      const message = createBaseDeletePolicyRulesRequest();
+      while (reader.pos < end) {
+        const tag = reader.uint32();
+        switch (tag >>> 3) {
+          case 1: {
+            if (tag !== 10) {
+              break;
+            }
+
+            message.target = reader.string();
+            continue;
+          }
+        }
+        if ((tag & 7) === 4 || tag === 0) {
+          break;
+        }
+        reader.skip(tag & 7);
+      }
+      return message;
+    } finally {
+      (reader as any).__tsProtoDecodeDepth = previousRecursionDepth;
+    }
+  },
+
+  fromJSON(object: any): DeletePolicyRulesRequest {
+    return { target: isSet(object.target) ? globalThis.String(object.target) : "" };
+  },
+
+  toJSON(message: DeletePolicyRulesRequest): unknown {
+    const obj: any = {};
+    if (message.target !== "") {
+      obj.target = message.target;
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<DeletePolicyRulesRequest>, I>>(base?: I): DeletePolicyRulesRequest {
+    return DeletePolicyRulesRequest.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<DeletePolicyRulesRequest>, I>>(object: I): DeletePolicyRulesRequest {
+    const message = createBaseDeletePolicyRulesRequest();
+    message.target = object.target ?? "";
+    return message;
+  },
+};
+
+function createBaseDeletePolicyRulesResponse(): DeletePolicyRulesResponse {
+  return { reached: 0 };
+}
+
+export const DeletePolicyRulesResponse: MessageFns<DeletePolicyRulesResponse> = {
+  encode(message: DeletePolicyRulesResponse, writer: BinaryWriter = new BinaryWriter()): BinaryWriter {
+    if (message.reached !== 0) {
+      writer.uint32(8).uint32(message.reached);
+    }
+    return writer;
+  },
+
+  decode(input: BinaryReader | Uint8Array, length?: number): DeletePolicyRulesResponse {
+    const reader = input instanceof BinaryReader ? input : new BinaryReader(input);
+    const previousRecursionDepth = (reader as any).__tsProtoDecodeDepth ?? 0;
+    if (previousRecursionDepth >= 100) {
+      throw new globalThis.Error("protobuf decode recursion limit exceeded");
+    }
+    (reader as any).__tsProtoDecodeDepth = previousRecursionDepth + 1;
+    try {
+      const end = length === undefined ? reader.len : reader.pos + length;
+      const message = createBaseDeletePolicyRulesResponse();
+      while (reader.pos < end) {
+        const tag = reader.uint32();
+        switch (tag >>> 3) {
+          case 1: {
+            if (tag !== 8) {
+              break;
+            }
+
+            message.reached = reader.uint32();
+            continue;
+          }
+        }
+        if ((tag & 7) === 4 || tag === 0) {
+          break;
+        }
+        reader.skip(tag & 7);
+      }
+      return message;
+    } finally {
+      (reader as any).__tsProtoDecodeDepth = previousRecursionDepth;
+    }
+  },
+
+  fromJSON(object: any): DeletePolicyRulesResponse {
+    return { reached: isSet(object.reached) ? globalThis.Number(object.reached) : 0 };
+  },
+
+  toJSON(message: DeletePolicyRulesResponse): unknown {
+    const obj: any = {};
+    if (message.reached !== 0) {
+      obj.reached = Math.round(message.reached);
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<DeletePolicyRulesResponse>, I>>(base?: I): DeletePolicyRulesResponse {
+    return DeletePolicyRulesResponse.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<DeletePolicyRulesResponse>, I>>(object: I): DeletePolicyRulesResponse {
+    const message = createBaseDeletePolicyRulesResponse();
+    message.reached = object.reached ?? 0;
+    return message;
+  },
+};
+
+function createBaseListPolicyRulesRequest(): ListPolicyRulesRequest {
+  return {};
+}
+
+export const ListPolicyRulesRequest: MessageFns<ListPolicyRulesRequest> = {
+  encode(_: ListPolicyRulesRequest, writer: BinaryWriter = new BinaryWriter()): BinaryWriter {
+    return writer;
+  },
+
+  decode(input: BinaryReader | Uint8Array, length?: number): ListPolicyRulesRequest {
+    const reader = input instanceof BinaryReader ? input : new BinaryReader(input);
+    const previousRecursionDepth = (reader as any).__tsProtoDecodeDepth ?? 0;
+    if (previousRecursionDepth >= 100) {
+      throw new globalThis.Error("protobuf decode recursion limit exceeded");
+    }
+    (reader as any).__tsProtoDecodeDepth = previousRecursionDepth + 1;
+    try {
+      const end = length === undefined ? reader.len : reader.pos + length;
+      const message = createBaseListPolicyRulesRequest();
+      while (reader.pos < end) {
+        const tag = reader.uint32();
+        switch (tag >>> 3) {
+        }
+        if ((tag & 7) === 4 || tag === 0) {
+          break;
+        }
+        reader.skip(tag & 7);
+      }
+      return message;
+    } finally {
+      (reader as any).__tsProtoDecodeDepth = previousRecursionDepth;
+    }
+  },
+
+  fromJSON(_: any): ListPolicyRulesRequest {
+    return {};
+  },
+
+  toJSON(_: ListPolicyRulesRequest): unknown {
+    const obj: any = {};
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<ListPolicyRulesRequest>, I>>(base?: I): ListPolicyRulesRequest {
+    return ListPolicyRulesRequest.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<ListPolicyRulesRequest>, I>>(_: I): ListPolicyRulesRequest {
+    const message = createBaseListPolicyRulesRequest();
+    return message;
+  },
+};
+
+function createBaseListPolicyRulesResponse(): ListPolicyRulesResponse {
+  return { entries: [] };
+}
+
+export const ListPolicyRulesResponse: MessageFns<ListPolicyRulesResponse> = {
+  encode(message: ListPolicyRulesResponse, writer: BinaryWriter = new BinaryWriter()): BinaryWriter {
+    for (const v of message.entries) {
+      PolicyRuleEntry.encode(v!, writer.uint32(10).fork()).join();
+    }
+    return writer;
+  },
+
+  decode(input: BinaryReader | Uint8Array, length?: number): ListPolicyRulesResponse {
+    const reader = input instanceof BinaryReader ? input : new BinaryReader(input);
+    const previousRecursionDepth = (reader as any).__tsProtoDecodeDepth ?? 0;
+    if (previousRecursionDepth >= 100) {
+      throw new globalThis.Error("protobuf decode recursion limit exceeded");
+    }
+    (reader as any).__tsProtoDecodeDepth = previousRecursionDepth + 1;
+    try {
+      const end = length === undefined ? reader.len : reader.pos + length;
+      const message = createBaseListPolicyRulesResponse();
+      while (reader.pos < end) {
+        const tag = reader.uint32();
+        switch (tag >>> 3) {
+          case 1: {
+            if (tag !== 10) {
+              break;
+            }
+
+            message.entries.push(PolicyRuleEntry.decode(reader, reader.uint32()));
+            continue;
+          }
+        }
+        if ((tag & 7) === 4 || tag === 0) {
+          break;
+        }
+        reader.skip(tag & 7);
+      }
+      return message;
+    } finally {
+      (reader as any).__tsProtoDecodeDepth = previousRecursionDepth;
+    }
+  },
+
+  fromJSON(object: any): ListPolicyRulesResponse {
+    return {
+      entries: globalThis.Array.isArray(object?.entries)
+        ? object.entries.map((e: any) => PolicyRuleEntry.fromJSON(e))
+        : [],
+    };
+  },
+
+  toJSON(message: ListPolicyRulesResponse): unknown {
+    const obj: any = {};
+    if (message.entries?.length) {
+      obj.entries = message.entries.map((e) => PolicyRuleEntry.toJSON(e));
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<ListPolicyRulesResponse>, I>>(base?: I): ListPolicyRulesResponse {
+    return ListPolicyRulesResponse.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<ListPolicyRulesResponse>, I>>(object: I): ListPolicyRulesResponse {
+    const message = createBaseListPolicyRulesResponse();
+    message.entries = object.entries?.map((e) => PolicyRuleEntry.fromPartial(e)) || [];
+    return message;
+  },
+};
+
+function createBaseQuarantineSpec(): QuarantineSpec {
+  return { reason: "", allowPeers: [], allowPrefixes: [], allowTaints: [] };
+}
+
+export const QuarantineSpec: MessageFns<QuarantineSpec> = {
+  encode(message: QuarantineSpec, writer: BinaryWriter = new BinaryWriter()): BinaryWriter {
+    if (message.reason !== "") {
+      writer.uint32(10).string(message.reason);
+    }
+    for (const v of message.allowPeers) {
+      writer.uint32(18).string(v!);
+    }
+    for (const v of message.allowPrefixes) {
+      writer.uint32(26).string(v!);
+    }
+    for (const v of message.allowTaints) {
+      writer.uint32(34).string(v!);
+    }
+    return writer;
+  },
+
+  decode(input: BinaryReader | Uint8Array, length?: number): QuarantineSpec {
+    const reader = input instanceof BinaryReader ? input : new BinaryReader(input);
+    const previousRecursionDepth = (reader as any).__tsProtoDecodeDepth ?? 0;
+    if (previousRecursionDepth >= 100) {
+      throw new globalThis.Error("protobuf decode recursion limit exceeded");
+    }
+    (reader as any).__tsProtoDecodeDepth = previousRecursionDepth + 1;
+    try {
+      const end = length === undefined ? reader.len : reader.pos + length;
+      const message = createBaseQuarantineSpec();
+      while (reader.pos < end) {
+        const tag = reader.uint32();
+        switch (tag >>> 3) {
+          case 1: {
+            if (tag !== 10) {
+              break;
+            }
+
+            message.reason = reader.string();
+            continue;
+          }
+          case 2: {
+            if (tag !== 18) {
+              break;
+            }
+
+            message.allowPeers.push(reader.string());
+            continue;
+          }
+          case 3: {
+            if (tag !== 26) {
+              break;
+            }
+
+            message.allowPrefixes.push(reader.string());
+            continue;
+          }
+          case 4: {
+            if (tag !== 34) {
+              break;
+            }
+
+            message.allowTaints.push(reader.string());
+            continue;
+          }
+        }
+        if ((tag & 7) === 4 || tag === 0) {
+          break;
+        }
+        reader.skip(tag & 7);
+      }
+      return message;
+    } finally {
+      (reader as any).__tsProtoDecodeDepth = previousRecursionDepth;
+    }
+  },
+
+  fromJSON(object: any): QuarantineSpec {
+    return {
+      reason: isSet(object.reason) ? globalThis.String(object.reason) : "",
+      allowPeers: globalThis.Array.isArray(object?.allowPeers)
+        ? object.allowPeers.map((e: any) => globalThis.String(e))
+        : globalThis.Array.isArray(object?.allow_peers)
+        ? object.allow_peers.map((e: any) => globalThis.String(e))
+        : [],
+      allowPrefixes: globalThis.Array.isArray(object?.allowPrefixes)
+        ? object.allowPrefixes.map((e: any) => globalThis.String(e))
+        : globalThis.Array.isArray(object?.allow_prefixes)
+        ? object.allow_prefixes.map((e: any) => globalThis.String(e))
+        : [],
+      allowTaints: globalThis.Array.isArray(object?.allowTaints)
+        ? object.allowTaints.map((e: any) => globalThis.String(e))
+        : globalThis.Array.isArray(object?.allow_taints)
+        ? object.allow_taints.map((e: any) => globalThis.String(e))
+        : [],
+    };
+  },
+
+  toJSON(message: QuarantineSpec): unknown {
+    const obj: any = {};
+    if (message.reason !== "") {
+      obj.reason = message.reason;
+    }
+    if (message.allowPeers?.length) {
+      obj.allowPeers = message.allowPeers;
+    }
+    if (message.allowPrefixes?.length) {
+      obj.allowPrefixes = message.allowPrefixes;
+    }
+    if (message.allowTaints?.length) {
+      obj.allowTaints = message.allowTaints;
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<QuarantineSpec>, I>>(base?: I): QuarantineSpec {
+    return QuarantineSpec.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<QuarantineSpec>, I>>(object: I): QuarantineSpec {
+    const message = createBaseQuarantineSpec();
+    message.reason = object.reason ?? "";
+    message.allowPeers = object.allowPeers?.map((e) => e) || [];
+    message.allowPrefixes = object.allowPrefixes?.map((e) => e) || [];
+    message.allowTaints = object.allowTaints?.map((e) => e) || [];
+    return message;
+  },
+};
+
+function createBaseQuarantineEntry(): QuarantineEntry {
+  return { target: "", issuer: "", sinceUnixNanos: 0n, notAfterUnixNanos: 0n, quarantine: undefined };
+}
+
+export const QuarantineEntry: MessageFns<QuarantineEntry> = {
+  encode(message: QuarantineEntry, writer: BinaryWriter = new BinaryWriter()): BinaryWriter {
+    if (message.target !== "") {
+      writer.uint32(10).string(message.target);
+    }
+    if (message.issuer !== "") {
+      writer.uint32(18).string(message.issuer);
+    }
+    if (message.sinceUnixNanos !== 0n) {
+      if (BigInt.asIntN(64, message.sinceUnixNanos) !== message.sinceUnixNanos) {
+        throw new globalThis.Error("value provided for field message.sinceUnixNanos of type int64 too large");
+      }
+      writer.uint32(24).int64(message.sinceUnixNanos);
+    }
+    if (message.notAfterUnixNanos !== 0n) {
+      if (BigInt.asIntN(64, message.notAfterUnixNanos) !== message.notAfterUnixNanos) {
+        throw new globalThis.Error("value provided for field message.notAfterUnixNanos of type int64 too large");
+      }
+      writer.uint32(32).int64(message.notAfterUnixNanos);
+    }
+    if (message.quarantine !== undefined) {
+      QuarantineSpec.encode(message.quarantine, writer.uint32(42).fork()).join();
+    }
+    return writer;
+  },
+
+  decode(input: BinaryReader | Uint8Array, length?: number): QuarantineEntry {
+    const reader = input instanceof BinaryReader ? input : new BinaryReader(input);
+    const previousRecursionDepth = (reader as any).__tsProtoDecodeDepth ?? 0;
+    if (previousRecursionDepth >= 100) {
+      throw new globalThis.Error("protobuf decode recursion limit exceeded");
+    }
+    (reader as any).__tsProtoDecodeDepth = previousRecursionDepth + 1;
+    try {
+      const end = length === undefined ? reader.len : reader.pos + length;
+      const message = createBaseQuarantineEntry();
+      while (reader.pos < end) {
+        const tag = reader.uint32();
+        switch (tag >>> 3) {
+          case 1: {
+            if (tag !== 10) {
+              break;
+            }
+
+            message.target = reader.string();
+            continue;
+          }
+          case 2: {
+            if (tag !== 18) {
+              break;
+            }
+
+            message.issuer = reader.string();
+            continue;
+          }
+          case 3: {
+            if (tag !== 24) {
+              break;
+            }
+
+            message.sinceUnixNanos = reader.int64() as bigint;
+            continue;
+          }
+          case 4: {
+            if (tag !== 32) {
+              break;
+            }
+
+            message.notAfterUnixNanos = reader.int64() as bigint;
+            continue;
+          }
+          case 5: {
+            if (tag !== 42) {
+              break;
+            }
+
+            message.quarantine = QuarantineSpec.decode(reader, reader.uint32());
+            continue;
+          }
+        }
+        if ((tag & 7) === 4 || tag === 0) {
+          break;
+        }
+        reader.skip(tag & 7);
+      }
+      return message;
+    } finally {
+      (reader as any).__tsProtoDecodeDepth = previousRecursionDepth;
+    }
+  },
+
+  fromJSON(object: any): QuarantineEntry {
+    return {
+      target: isSet(object.target) ? globalThis.String(object.target) : "",
+      issuer: isSet(object.issuer) ? globalThis.String(object.issuer) : "",
+      sinceUnixNanos: isSet(object.sinceUnixNanos)
+        ? BigInt(object.sinceUnixNanos)
+        : isSet(object.since_unix_nanos)
+        ? BigInt(object.since_unix_nanos)
+        : 0n,
+      notAfterUnixNanos: isSet(object.notAfterUnixNanos)
+        ? BigInt(object.notAfterUnixNanos)
+        : isSet(object.not_after_unix_nanos)
+        ? BigInt(object.not_after_unix_nanos)
+        : 0n,
+      quarantine: isSet(object.quarantine) ? QuarantineSpec.fromJSON(object.quarantine) : undefined,
+    };
+  },
+
+  toJSON(message: QuarantineEntry): unknown {
+    const obj: any = {};
+    if (message.target !== "") {
+      obj.target = message.target;
+    }
+    if (message.issuer !== "") {
+      obj.issuer = message.issuer;
+    }
+    if (message.sinceUnixNanos !== 0n) {
+      obj.sinceUnixNanos = message.sinceUnixNanos.toString();
+    }
+    if (message.notAfterUnixNanos !== 0n) {
+      obj.notAfterUnixNanos = message.notAfterUnixNanos.toString();
+    }
+    if (message.quarantine !== undefined) {
+      obj.quarantine = QuarantineSpec.toJSON(message.quarantine);
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<QuarantineEntry>, I>>(base?: I): QuarantineEntry {
+    return QuarantineEntry.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<QuarantineEntry>, I>>(object: I): QuarantineEntry {
+    const message = createBaseQuarantineEntry();
+    message.target = object.target ?? "";
+    message.issuer = object.issuer ?? "";
+    message.sinceUnixNanos = (object.sinceUnixNanos !== undefined && object.sinceUnixNanos !== null)
+      ? BigInt(object.sinceUnixNanos)
+      : 0n;
+    message.notAfterUnixNanos = (object.notAfterUnixNanos !== undefined && object.notAfterUnixNanos !== null)
+      ? BigInt(object.notAfterUnixNanos)
+      : 0n;
+    message.quarantine = (object.quarantine !== undefined && object.quarantine !== null)
+      ? QuarantineSpec.fromPartial(object.quarantine)
+      : undefined;
+    return message;
+  },
+};
+
+function createBaseQuarantinePeerRequest(): QuarantinePeerRequest {
+  return { peer: "", quarantine: undefined, notAfterUnixNanos: 0n };
+}
+
+export const QuarantinePeerRequest: MessageFns<QuarantinePeerRequest> = {
+  encode(message: QuarantinePeerRequest, writer: BinaryWriter = new BinaryWriter()): BinaryWriter {
+    if (message.peer !== "") {
+      writer.uint32(10).string(message.peer);
+    }
+    if (message.quarantine !== undefined) {
+      QuarantineSpec.encode(message.quarantine, writer.uint32(18).fork()).join();
+    }
+    if (message.notAfterUnixNanos !== 0n) {
+      if (BigInt.asIntN(64, message.notAfterUnixNanos) !== message.notAfterUnixNanos) {
+        throw new globalThis.Error("value provided for field message.notAfterUnixNanos of type int64 too large");
+      }
+      writer.uint32(24).int64(message.notAfterUnixNanos);
+    }
+    return writer;
+  },
+
+  decode(input: BinaryReader | Uint8Array, length?: number): QuarantinePeerRequest {
+    const reader = input instanceof BinaryReader ? input : new BinaryReader(input);
+    const previousRecursionDepth = (reader as any).__tsProtoDecodeDepth ?? 0;
+    if (previousRecursionDepth >= 100) {
+      throw new globalThis.Error("protobuf decode recursion limit exceeded");
+    }
+    (reader as any).__tsProtoDecodeDepth = previousRecursionDepth + 1;
+    try {
+      const end = length === undefined ? reader.len : reader.pos + length;
+      const message = createBaseQuarantinePeerRequest();
+      while (reader.pos < end) {
+        const tag = reader.uint32();
+        switch (tag >>> 3) {
+          case 1: {
+            if (tag !== 10) {
+              break;
+            }
+
+            message.peer = reader.string();
+            continue;
+          }
+          case 2: {
+            if (tag !== 18) {
+              break;
+            }
+
+            message.quarantine = QuarantineSpec.decode(reader, reader.uint32());
+            continue;
+          }
+          case 3: {
+            if (tag !== 24) {
+              break;
+            }
+
+            message.notAfterUnixNanos = reader.int64() as bigint;
+            continue;
+          }
+        }
+        if ((tag & 7) === 4 || tag === 0) {
+          break;
+        }
+        reader.skip(tag & 7);
+      }
+      return message;
+    } finally {
+      (reader as any).__tsProtoDecodeDepth = previousRecursionDepth;
+    }
+  },
+
+  fromJSON(object: any): QuarantinePeerRequest {
+    return {
+      peer: isSet(object.peer) ? globalThis.String(object.peer) : "",
+      quarantine: isSet(object.quarantine) ? QuarantineSpec.fromJSON(object.quarantine) : undefined,
+      notAfterUnixNanos: isSet(object.notAfterUnixNanos)
+        ? BigInt(object.notAfterUnixNanos)
+        : isSet(object.not_after_unix_nanos)
+        ? BigInt(object.not_after_unix_nanos)
+        : 0n,
+    };
+  },
+
+  toJSON(message: QuarantinePeerRequest): unknown {
+    const obj: any = {};
+    if (message.peer !== "") {
+      obj.peer = message.peer;
+    }
+    if (message.quarantine !== undefined) {
+      obj.quarantine = QuarantineSpec.toJSON(message.quarantine);
+    }
+    if (message.notAfterUnixNanos !== 0n) {
+      obj.notAfterUnixNanos = message.notAfterUnixNanos.toString();
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<QuarantinePeerRequest>, I>>(base?: I): QuarantinePeerRequest {
+    return QuarantinePeerRequest.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<QuarantinePeerRequest>, I>>(object: I): QuarantinePeerRequest {
+    const message = createBaseQuarantinePeerRequest();
+    message.peer = object.peer ?? "";
+    message.quarantine = (object.quarantine !== undefined && object.quarantine !== null)
+      ? QuarantineSpec.fromPartial(object.quarantine)
+      : undefined;
+    message.notAfterUnixNanos = (object.notAfterUnixNanos !== undefined && object.notAfterUnixNanos !== null)
+      ? BigInt(object.notAfterUnixNanos)
+      : 0n;
+    return message;
+  },
+};
+
+function createBaseQuarantinePeerResponse(): QuarantinePeerResponse {
+  return { reached: 0 };
+}
+
+export const QuarantinePeerResponse: MessageFns<QuarantinePeerResponse> = {
+  encode(message: QuarantinePeerResponse, writer: BinaryWriter = new BinaryWriter()): BinaryWriter {
+    if (message.reached !== 0) {
+      writer.uint32(8).uint32(message.reached);
+    }
+    return writer;
+  },
+
+  decode(input: BinaryReader | Uint8Array, length?: number): QuarantinePeerResponse {
+    const reader = input instanceof BinaryReader ? input : new BinaryReader(input);
+    const previousRecursionDepth = (reader as any).__tsProtoDecodeDepth ?? 0;
+    if (previousRecursionDepth >= 100) {
+      throw new globalThis.Error("protobuf decode recursion limit exceeded");
+    }
+    (reader as any).__tsProtoDecodeDepth = previousRecursionDepth + 1;
+    try {
+      const end = length === undefined ? reader.len : reader.pos + length;
+      const message = createBaseQuarantinePeerResponse();
+      while (reader.pos < end) {
+        const tag = reader.uint32();
+        switch (tag >>> 3) {
+          case 1: {
+            if (tag !== 8) {
+              break;
+            }
+
+            message.reached = reader.uint32();
+            continue;
+          }
+        }
+        if ((tag & 7) === 4 || tag === 0) {
+          break;
+        }
+        reader.skip(tag & 7);
+      }
+      return message;
+    } finally {
+      (reader as any).__tsProtoDecodeDepth = previousRecursionDepth;
+    }
+  },
+
+  fromJSON(object: any): QuarantinePeerResponse {
+    return { reached: isSet(object.reached) ? globalThis.Number(object.reached) : 0 };
+  },
+
+  toJSON(message: QuarantinePeerResponse): unknown {
+    const obj: any = {};
+    if (message.reached !== 0) {
+      obj.reached = Math.round(message.reached);
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<QuarantinePeerResponse>, I>>(base?: I): QuarantinePeerResponse {
+    return QuarantinePeerResponse.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<QuarantinePeerResponse>, I>>(object: I): QuarantinePeerResponse {
+    const message = createBaseQuarantinePeerResponse();
+    message.reached = object.reached ?? 0;
+    return message;
+  },
+};
+
+function createBaseUnquarantinePeerRequest(): UnquarantinePeerRequest {
+  return { peer: "" };
+}
+
+export const UnquarantinePeerRequest: MessageFns<UnquarantinePeerRequest> = {
+  encode(message: UnquarantinePeerRequest, writer: BinaryWriter = new BinaryWriter()): BinaryWriter {
+    if (message.peer !== "") {
+      writer.uint32(10).string(message.peer);
+    }
+    return writer;
+  },
+
+  decode(input: BinaryReader | Uint8Array, length?: number): UnquarantinePeerRequest {
+    const reader = input instanceof BinaryReader ? input : new BinaryReader(input);
+    const previousRecursionDepth = (reader as any).__tsProtoDecodeDepth ?? 0;
+    if (previousRecursionDepth >= 100) {
+      throw new globalThis.Error("protobuf decode recursion limit exceeded");
+    }
+    (reader as any).__tsProtoDecodeDepth = previousRecursionDepth + 1;
+    try {
+      const end = length === undefined ? reader.len : reader.pos + length;
+      const message = createBaseUnquarantinePeerRequest();
+      while (reader.pos < end) {
+        const tag = reader.uint32();
+        switch (tag >>> 3) {
+          case 1: {
+            if (tag !== 10) {
+              break;
+            }
+
+            message.peer = reader.string();
+            continue;
+          }
+        }
+        if ((tag & 7) === 4 || tag === 0) {
+          break;
+        }
+        reader.skip(tag & 7);
+      }
+      return message;
+    } finally {
+      (reader as any).__tsProtoDecodeDepth = previousRecursionDepth;
+    }
+  },
+
+  fromJSON(object: any): UnquarantinePeerRequest {
+    return { peer: isSet(object.peer) ? globalThis.String(object.peer) : "" };
+  },
+
+  toJSON(message: UnquarantinePeerRequest): unknown {
+    const obj: any = {};
+    if (message.peer !== "") {
+      obj.peer = message.peer;
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<UnquarantinePeerRequest>, I>>(base?: I): UnquarantinePeerRequest {
+    return UnquarantinePeerRequest.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<UnquarantinePeerRequest>, I>>(object: I): UnquarantinePeerRequest {
+    const message = createBaseUnquarantinePeerRequest();
+    message.peer = object.peer ?? "";
+    return message;
+  },
+};
+
+function createBaseUnquarantinePeerResponse(): UnquarantinePeerResponse {
+  return { reached: 0 };
+}
+
+export const UnquarantinePeerResponse: MessageFns<UnquarantinePeerResponse> = {
+  encode(message: UnquarantinePeerResponse, writer: BinaryWriter = new BinaryWriter()): BinaryWriter {
+    if (message.reached !== 0) {
+      writer.uint32(8).uint32(message.reached);
+    }
+    return writer;
+  },
+
+  decode(input: BinaryReader | Uint8Array, length?: number): UnquarantinePeerResponse {
+    const reader = input instanceof BinaryReader ? input : new BinaryReader(input);
+    const previousRecursionDepth = (reader as any).__tsProtoDecodeDepth ?? 0;
+    if (previousRecursionDepth >= 100) {
+      throw new globalThis.Error("protobuf decode recursion limit exceeded");
+    }
+    (reader as any).__tsProtoDecodeDepth = previousRecursionDepth + 1;
+    try {
+      const end = length === undefined ? reader.len : reader.pos + length;
+      const message = createBaseUnquarantinePeerResponse();
+      while (reader.pos < end) {
+        const tag = reader.uint32();
+        switch (tag >>> 3) {
+          case 1: {
+            if (tag !== 8) {
+              break;
+            }
+
+            message.reached = reader.uint32();
+            continue;
+          }
+        }
+        if ((tag & 7) === 4 || tag === 0) {
+          break;
+        }
+        reader.skip(tag & 7);
+      }
+      return message;
+    } finally {
+      (reader as any).__tsProtoDecodeDepth = previousRecursionDepth;
+    }
+  },
+
+  fromJSON(object: any): UnquarantinePeerResponse {
+    return { reached: isSet(object.reached) ? globalThis.Number(object.reached) : 0 };
+  },
+
+  toJSON(message: UnquarantinePeerResponse): unknown {
+    const obj: any = {};
+    if (message.reached !== 0) {
+      obj.reached = Math.round(message.reached);
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<UnquarantinePeerResponse>, I>>(base?: I): UnquarantinePeerResponse {
+    return UnquarantinePeerResponse.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<UnquarantinePeerResponse>, I>>(object: I): UnquarantinePeerResponse {
+    const message = createBaseUnquarantinePeerResponse();
+    message.reached = object.reached ?? 0;
+    return message;
+  },
+};
+
+function createBaseListQuarantinesRequest(): ListQuarantinesRequest {
+  return {};
+}
+
+export const ListQuarantinesRequest: MessageFns<ListQuarantinesRequest> = {
+  encode(_: ListQuarantinesRequest, writer: BinaryWriter = new BinaryWriter()): BinaryWriter {
+    return writer;
+  },
+
+  decode(input: BinaryReader | Uint8Array, length?: number): ListQuarantinesRequest {
+    const reader = input instanceof BinaryReader ? input : new BinaryReader(input);
+    const previousRecursionDepth = (reader as any).__tsProtoDecodeDepth ?? 0;
+    if (previousRecursionDepth >= 100) {
+      throw new globalThis.Error("protobuf decode recursion limit exceeded");
+    }
+    (reader as any).__tsProtoDecodeDepth = previousRecursionDepth + 1;
+    try {
+      const end = length === undefined ? reader.len : reader.pos + length;
+      const message = createBaseListQuarantinesRequest();
+      while (reader.pos < end) {
+        const tag = reader.uint32();
+        switch (tag >>> 3) {
+        }
+        if ((tag & 7) === 4 || tag === 0) {
+          break;
+        }
+        reader.skip(tag & 7);
+      }
+      return message;
+    } finally {
+      (reader as any).__tsProtoDecodeDepth = previousRecursionDepth;
+    }
+  },
+
+  fromJSON(_: any): ListQuarantinesRequest {
+    return {};
+  },
+
+  toJSON(_: ListQuarantinesRequest): unknown {
+    const obj: any = {};
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<ListQuarantinesRequest>, I>>(base?: I): ListQuarantinesRequest {
+    return ListQuarantinesRequest.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<ListQuarantinesRequest>, I>>(_: I): ListQuarantinesRequest {
+    const message = createBaseListQuarantinesRequest();
+    return message;
+  },
+};
+
+function createBaseListQuarantinesResponse(): ListQuarantinesResponse {
+  return { quarantines: [] };
+}
+
+export const ListQuarantinesResponse: MessageFns<ListQuarantinesResponse> = {
+  encode(message: ListQuarantinesResponse, writer: BinaryWriter = new BinaryWriter()): BinaryWriter {
+    for (const v of message.quarantines) {
+      QuarantineEntry.encode(v!, writer.uint32(10).fork()).join();
+    }
+    return writer;
+  },
+
+  decode(input: BinaryReader | Uint8Array, length?: number): ListQuarantinesResponse {
+    const reader = input instanceof BinaryReader ? input : new BinaryReader(input);
+    const previousRecursionDepth = (reader as any).__tsProtoDecodeDepth ?? 0;
+    if (previousRecursionDepth >= 100) {
+      throw new globalThis.Error("protobuf decode recursion limit exceeded");
+    }
+    (reader as any).__tsProtoDecodeDepth = previousRecursionDepth + 1;
+    try {
+      const end = length === undefined ? reader.len : reader.pos + length;
+      const message = createBaseListQuarantinesResponse();
+      while (reader.pos < end) {
+        const tag = reader.uint32();
+        switch (tag >>> 3) {
+          case 1: {
+            if (tag !== 10) {
+              break;
+            }
+
+            message.quarantines.push(QuarantineEntry.decode(reader, reader.uint32()));
+            continue;
+          }
+        }
+        if ((tag & 7) === 4 || tag === 0) {
+          break;
+        }
+        reader.skip(tag & 7);
+      }
+      return message;
+    } finally {
+      (reader as any).__tsProtoDecodeDepth = previousRecursionDepth;
+    }
+  },
+
+  fromJSON(object: any): ListQuarantinesResponse {
+    return {
+      quarantines: globalThis.Array.isArray(object?.quarantines)
+        ? object.quarantines.map((e: any) => QuarantineEntry.fromJSON(e))
+        : [],
+    };
+  },
+
+  toJSON(message: ListQuarantinesResponse): unknown {
+    const obj: any = {};
+    if (message.quarantines?.length) {
+      obj.quarantines = message.quarantines.map((e) => QuarantineEntry.toJSON(e));
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<ListQuarantinesResponse>, I>>(base?: I): ListQuarantinesResponse {
+    return ListQuarantinesResponse.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<ListQuarantinesResponse>, I>>(object: I): ListQuarantinesResponse {
+    const message = createBaseListQuarantinesResponse();
+    message.quarantines = object.quarantines?.map((e) => QuarantineEntry.fromPartial(e)) || [];
+    return message;
+  },
+};
+
+function createBaseJITGrantEntry(): JITGrantEntry {
+  return {
+    grantId: "",
+    target: "",
+    peer: "",
+    dstPrefix: "",
+    proto: 0,
+    portMin: 0,
+    portMax: 0,
+    notBeforeUnixNanos: 0n,
+    notAfterUnixNanos: 0n,
+    issuer: "",
+    sinceUnixNanos: 0n,
+  };
+}
+
+export const JITGrantEntry: MessageFns<JITGrantEntry> = {
+  encode(message: JITGrantEntry, writer: BinaryWriter = new BinaryWriter()): BinaryWriter {
+    if (message.grantId !== "") {
+      writer.uint32(10).string(message.grantId);
+    }
+    if (message.target !== "") {
+      writer.uint32(18).string(message.target);
+    }
+    if (message.peer !== "") {
+      writer.uint32(26).string(message.peer);
+    }
+    if (message.dstPrefix !== "") {
+      writer.uint32(34).string(message.dstPrefix);
+    }
+    if (message.proto !== 0) {
+      writer.uint32(40).uint32(message.proto);
+    }
+    if (message.portMin !== 0) {
+      writer.uint32(48).uint32(message.portMin);
+    }
+    if (message.portMax !== 0) {
+      writer.uint32(56).uint32(message.portMax);
+    }
+    if (message.notBeforeUnixNanos !== 0n) {
+      if (BigInt.asIntN(64, message.notBeforeUnixNanos) !== message.notBeforeUnixNanos) {
+        throw new globalThis.Error("value provided for field message.notBeforeUnixNanos of type int64 too large");
+      }
+      writer.uint32(64).int64(message.notBeforeUnixNanos);
+    }
+    if (message.notAfterUnixNanos !== 0n) {
+      if (BigInt.asIntN(64, message.notAfterUnixNanos) !== message.notAfterUnixNanos) {
+        throw new globalThis.Error("value provided for field message.notAfterUnixNanos of type int64 too large");
+      }
+      writer.uint32(72).int64(message.notAfterUnixNanos);
+    }
+    if (message.issuer !== "") {
+      writer.uint32(82).string(message.issuer);
+    }
+    if (message.sinceUnixNanos !== 0n) {
+      if (BigInt.asIntN(64, message.sinceUnixNanos) !== message.sinceUnixNanos) {
+        throw new globalThis.Error("value provided for field message.sinceUnixNanos of type int64 too large");
+      }
+      writer.uint32(88).int64(message.sinceUnixNanos);
+    }
+    return writer;
+  },
+
+  decode(input: BinaryReader | Uint8Array, length?: number): JITGrantEntry {
+    const reader = input instanceof BinaryReader ? input : new BinaryReader(input);
+    const previousRecursionDepth = (reader as any).__tsProtoDecodeDepth ?? 0;
+    if (previousRecursionDepth >= 100) {
+      throw new globalThis.Error("protobuf decode recursion limit exceeded");
+    }
+    (reader as any).__tsProtoDecodeDepth = previousRecursionDepth + 1;
+    try {
+      const end = length === undefined ? reader.len : reader.pos + length;
+      const message = createBaseJITGrantEntry();
+      while (reader.pos < end) {
+        const tag = reader.uint32();
+        switch (tag >>> 3) {
+          case 1: {
+            if (tag !== 10) {
+              break;
+            }
+
+            message.grantId = reader.string();
+            continue;
+          }
+          case 2: {
+            if (tag !== 18) {
+              break;
+            }
+
+            message.target = reader.string();
+            continue;
+          }
+          case 3: {
+            if (tag !== 26) {
+              break;
+            }
+
+            message.peer = reader.string();
+            continue;
+          }
+          case 4: {
+            if (tag !== 34) {
+              break;
+            }
+
+            message.dstPrefix = reader.string();
+            continue;
+          }
+          case 5: {
+            if (tag !== 40) {
+              break;
+            }
+
+            message.proto = reader.uint32();
+            continue;
+          }
+          case 6: {
+            if (tag !== 48) {
+              break;
+            }
+
+            message.portMin = reader.uint32();
+            continue;
+          }
+          case 7: {
+            if (tag !== 56) {
+              break;
+            }
+
+            message.portMax = reader.uint32();
+            continue;
+          }
+          case 8: {
+            if (tag !== 64) {
+              break;
+            }
+
+            message.notBeforeUnixNanos = reader.int64() as bigint;
+            continue;
+          }
+          case 9: {
+            if (tag !== 72) {
+              break;
+            }
+
+            message.notAfterUnixNanos = reader.int64() as bigint;
+            continue;
+          }
+          case 10: {
+            if (tag !== 82) {
+              break;
+            }
+
+            message.issuer = reader.string();
+            continue;
+          }
+          case 11: {
+            if (tag !== 88) {
+              break;
+            }
+
+            message.sinceUnixNanos = reader.int64() as bigint;
+            continue;
+          }
+        }
+        if ((tag & 7) === 4 || tag === 0) {
+          break;
+        }
+        reader.skip(tag & 7);
+      }
+      return message;
+    } finally {
+      (reader as any).__tsProtoDecodeDepth = previousRecursionDepth;
+    }
+  },
+
+  fromJSON(object: any): JITGrantEntry {
+    return {
+      grantId: isSet(object.grantId)
+        ? globalThis.String(object.grantId)
+        : isSet(object.grant_id)
+        ? globalThis.String(object.grant_id)
+        : "",
+      target: isSet(object.target) ? globalThis.String(object.target) : "",
+      peer: isSet(object.peer) ? globalThis.String(object.peer) : "",
+      dstPrefix: isSet(object.dstPrefix)
+        ? globalThis.String(object.dstPrefix)
+        : isSet(object.dst_prefix)
+        ? globalThis.String(object.dst_prefix)
+        : "",
+      proto: isSet(object.proto) ? globalThis.Number(object.proto) : 0,
+      portMin: isSet(object.portMin)
+        ? globalThis.Number(object.portMin)
+        : isSet(object.port_min)
+        ? globalThis.Number(object.port_min)
+        : 0,
+      portMax: isSet(object.portMax)
+        ? globalThis.Number(object.portMax)
+        : isSet(object.port_max)
+        ? globalThis.Number(object.port_max)
+        : 0,
+      notBeforeUnixNanos: isSet(object.notBeforeUnixNanos)
+        ? BigInt(object.notBeforeUnixNanos)
+        : isSet(object.not_before_unix_nanos)
+        ? BigInt(object.not_before_unix_nanos)
+        : 0n,
+      notAfterUnixNanos: isSet(object.notAfterUnixNanos)
+        ? BigInt(object.notAfterUnixNanos)
+        : isSet(object.not_after_unix_nanos)
+        ? BigInt(object.not_after_unix_nanos)
+        : 0n,
+      issuer: isSet(object.issuer) ? globalThis.String(object.issuer) : "",
+      sinceUnixNanos: isSet(object.sinceUnixNanos)
+        ? BigInt(object.sinceUnixNanos)
+        : isSet(object.since_unix_nanos)
+        ? BigInt(object.since_unix_nanos)
+        : 0n,
+    };
+  },
+
+  toJSON(message: JITGrantEntry): unknown {
+    const obj: any = {};
+    if (message.grantId !== "") {
+      obj.grantId = message.grantId;
+    }
+    if (message.target !== "") {
+      obj.target = message.target;
+    }
+    if (message.peer !== "") {
+      obj.peer = message.peer;
+    }
+    if (message.dstPrefix !== "") {
+      obj.dstPrefix = message.dstPrefix;
+    }
+    if (message.proto !== 0) {
+      obj.proto = Math.round(message.proto);
+    }
+    if (message.portMin !== 0) {
+      obj.portMin = Math.round(message.portMin);
+    }
+    if (message.portMax !== 0) {
+      obj.portMax = Math.round(message.portMax);
+    }
+    if (message.notBeforeUnixNanos !== 0n) {
+      obj.notBeforeUnixNanos = message.notBeforeUnixNanos.toString();
+    }
+    if (message.notAfterUnixNanos !== 0n) {
+      obj.notAfterUnixNanos = message.notAfterUnixNanos.toString();
+    }
+    if (message.issuer !== "") {
+      obj.issuer = message.issuer;
+    }
+    if (message.sinceUnixNanos !== 0n) {
+      obj.sinceUnixNanos = message.sinceUnixNanos.toString();
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<JITGrantEntry>, I>>(base?: I): JITGrantEntry {
+    return JITGrantEntry.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<JITGrantEntry>, I>>(object: I): JITGrantEntry {
+    const message = createBaseJITGrantEntry();
+    message.grantId = object.grantId ?? "";
+    message.target = object.target ?? "";
+    message.peer = object.peer ?? "";
+    message.dstPrefix = object.dstPrefix ?? "";
+    message.proto = object.proto ?? 0;
+    message.portMin = object.portMin ?? 0;
+    message.portMax = object.portMax ?? 0;
+    message.notBeforeUnixNanos = (object.notBeforeUnixNanos !== undefined && object.notBeforeUnixNanos !== null)
+      ? BigInt(object.notBeforeUnixNanos)
+      : 0n;
+    message.notAfterUnixNanos = (object.notAfterUnixNanos !== undefined && object.notAfterUnixNanos !== null)
+      ? BigInt(object.notAfterUnixNanos)
+      : 0n;
+    message.issuer = object.issuer ?? "";
+    message.sinceUnixNanos = (object.sinceUnixNanos !== undefined && object.sinceUnixNanos !== null)
+      ? BigInt(object.sinceUnixNanos)
+      : 0n;
+    return message;
+  },
+};
+
+function createBaseGrantJITRequest(): GrantJITRequest {
+  return {
+    grantId: "",
+    target: "",
+    peer: "",
+    dstPrefix: "",
+    proto: 0,
+    portMin: 0,
+    portMax: 0,
+    notBeforeUnixNanos: 0n,
+    notAfterUnixNanos: 0n,
+  };
+}
+
+export const GrantJITRequest: MessageFns<GrantJITRequest> = {
+  encode(message: GrantJITRequest, writer: BinaryWriter = new BinaryWriter()): BinaryWriter {
+    if (message.grantId !== "") {
+      writer.uint32(10).string(message.grantId);
+    }
+    if (message.target !== "") {
+      writer.uint32(18).string(message.target);
+    }
+    if (message.peer !== "") {
+      writer.uint32(26).string(message.peer);
+    }
+    if (message.dstPrefix !== "") {
+      writer.uint32(34).string(message.dstPrefix);
+    }
+    if (message.proto !== 0) {
+      writer.uint32(40).uint32(message.proto);
+    }
+    if (message.portMin !== 0) {
+      writer.uint32(48).uint32(message.portMin);
+    }
+    if (message.portMax !== 0) {
+      writer.uint32(56).uint32(message.portMax);
+    }
+    if (message.notBeforeUnixNanos !== 0n) {
+      if (BigInt.asIntN(64, message.notBeforeUnixNanos) !== message.notBeforeUnixNanos) {
+        throw new globalThis.Error("value provided for field message.notBeforeUnixNanos of type int64 too large");
+      }
+      writer.uint32(64).int64(message.notBeforeUnixNanos);
+    }
+    if (message.notAfterUnixNanos !== 0n) {
+      if (BigInt.asIntN(64, message.notAfterUnixNanos) !== message.notAfterUnixNanos) {
+        throw new globalThis.Error("value provided for field message.notAfterUnixNanos of type int64 too large");
+      }
+      writer.uint32(72).int64(message.notAfterUnixNanos);
+    }
+    return writer;
+  },
+
+  decode(input: BinaryReader | Uint8Array, length?: number): GrantJITRequest {
+    const reader = input instanceof BinaryReader ? input : new BinaryReader(input);
+    const previousRecursionDepth = (reader as any).__tsProtoDecodeDepth ?? 0;
+    if (previousRecursionDepth >= 100) {
+      throw new globalThis.Error("protobuf decode recursion limit exceeded");
+    }
+    (reader as any).__tsProtoDecodeDepth = previousRecursionDepth + 1;
+    try {
+      const end = length === undefined ? reader.len : reader.pos + length;
+      const message = createBaseGrantJITRequest();
+      while (reader.pos < end) {
+        const tag = reader.uint32();
+        switch (tag >>> 3) {
+          case 1: {
+            if (tag !== 10) {
+              break;
+            }
+
+            message.grantId = reader.string();
+            continue;
+          }
+          case 2: {
+            if (tag !== 18) {
+              break;
+            }
+
+            message.target = reader.string();
+            continue;
+          }
+          case 3: {
+            if (tag !== 26) {
+              break;
+            }
+
+            message.peer = reader.string();
+            continue;
+          }
+          case 4: {
+            if (tag !== 34) {
+              break;
+            }
+
+            message.dstPrefix = reader.string();
+            continue;
+          }
+          case 5: {
+            if (tag !== 40) {
+              break;
+            }
+
+            message.proto = reader.uint32();
+            continue;
+          }
+          case 6: {
+            if (tag !== 48) {
+              break;
+            }
+
+            message.portMin = reader.uint32();
+            continue;
+          }
+          case 7: {
+            if (tag !== 56) {
+              break;
+            }
+
+            message.portMax = reader.uint32();
+            continue;
+          }
+          case 8: {
+            if (tag !== 64) {
+              break;
+            }
+
+            message.notBeforeUnixNanos = reader.int64() as bigint;
+            continue;
+          }
+          case 9: {
+            if (tag !== 72) {
+              break;
+            }
+
+            message.notAfterUnixNanos = reader.int64() as bigint;
+            continue;
+          }
+        }
+        if ((tag & 7) === 4 || tag === 0) {
+          break;
+        }
+        reader.skip(tag & 7);
+      }
+      return message;
+    } finally {
+      (reader as any).__tsProtoDecodeDepth = previousRecursionDepth;
+    }
+  },
+
+  fromJSON(object: any): GrantJITRequest {
+    return {
+      grantId: isSet(object.grantId)
+        ? globalThis.String(object.grantId)
+        : isSet(object.grant_id)
+        ? globalThis.String(object.grant_id)
+        : "",
+      target: isSet(object.target) ? globalThis.String(object.target) : "",
+      peer: isSet(object.peer) ? globalThis.String(object.peer) : "",
+      dstPrefix: isSet(object.dstPrefix)
+        ? globalThis.String(object.dstPrefix)
+        : isSet(object.dst_prefix)
+        ? globalThis.String(object.dst_prefix)
+        : "",
+      proto: isSet(object.proto) ? globalThis.Number(object.proto) : 0,
+      portMin: isSet(object.portMin)
+        ? globalThis.Number(object.portMin)
+        : isSet(object.port_min)
+        ? globalThis.Number(object.port_min)
+        : 0,
+      portMax: isSet(object.portMax)
+        ? globalThis.Number(object.portMax)
+        : isSet(object.port_max)
+        ? globalThis.Number(object.port_max)
+        : 0,
+      notBeforeUnixNanos: isSet(object.notBeforeUnixNanos)
+        ? BigInt(object.notBeforeUnixNanos)
+        : isSet(object.not_before_unix_nanos)
+        ? BigInt(object.not_before_unix_nanos)
+        : 0n,
+      notAfterUnixNanos: isSet(object.notAfterUnixNanos)
+        ? BigInt(object.notAfterUnixNanos)
+        : isSet(object.not_after_unix_nanos)
+        ? BigInt(object.not_after_unix_nanos)
+        : 0n,
+    };
+  },
+
+  toJSON(message: GrantJITRequest): unknown {
+    const obj: any = {};
+    if (message.grantId !== "") {
+      obj.grantId = message.grantId;
+    }
+    if (message.target !== "") {
+      obj.target = message.target;
+    }
+    if (message.peer !== "") {
+      obj.peer = message.peer;
+    }
+    if (message.dstPrefix !== "") {
+      obj.dstPrefix = message.dstPrefix;
+    }
+    if (message.proto !== 0) {
+      obj.proto = Math.round(message.proto);
+    }
+    if (message.portMin !== 0) {
+      obj.portMin = Math.round(message.portMin);
+    }
+    if (message.portMax !== 0) {
+      obj.portMax = Math.round(message.portMax);
+    }
+    if (message.notBeforeUnixNanos !== 0n) {
+      obj.notBeforeUnixNanos = message.notBeforeUnixNanos.toString();
+    }
+    if (message.notAfterUnixNanos !== 0n) {
+      obj.notAfterUnixNanos = message.notAfterUnixNanos.toString();
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<GrantJITRequest>, I>>(base?: I): GrantJITRequest {
+    return GrantJITRequest.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<GrantJITRequest>, I>>(object: I): GrantJITRequest {
+    const message = createBaseGrantJITRequest();
+    message.grantId = object.grantId ?? "";
+    message.target = object.target ?? "";
+    message.peer = object.peer ?? "";
+    message.dstPrefix = object.dstPrefix ?? "";
+    message.proto = object.proto ?? 0;
+    message.portMin = object.portMin ?? 0;
+    message.portMax = object.portMax ?? 0;
+    message.notBeforeUnixNanos = (object.notBeforeUnixNanos !== undefined && object.notBeforeUnixNanos !== null)
+      ? BigInt(object.notBeforeUnixNanos)
+      : 0n;
+    message.notAfterUnixNanos = (object.notAfterUnixNanos !== undefined && object.notAfterUnixNanos !== null)
+      ? BigInt(object.notAfterUnixNanos)
+      : 0n;
+    return message;
+  },
+};
+
+function createBaseGrantJITResponse(): GrantJITResponse {
+  return { reached: 0 };
+}
+
+export const GrantJITResponse: MessageFns<GrantJITResponse> = {
+  encode(message: GrantJITResponse, writer: BinaryWriter = new BinaryWriter()): BinaryWriter {
+    if (message.reached !== 0) {
+      writer.uint32(8).uint32(message.reached);
+    }
+    return writer;
+  },
+
+  decode(input: BinaryReader | Uint8Array, length?: number): GrantJITResponse {
+    const reader = input instanceof BinaryReader ? input : new BinaryReader(input);
+    const previousRecursionDepth = (reader as any).__tsProtoDecodeDepth ?? 0;
+    if (previousRecursionDepth >= 100) {
+      throw new globalThis.Error("protobuf decode recursion limit exceeded");
+    }
+    (reader as any).__tsProtoDecodeDepth = previousRecursionDepth + 1;
+    try {
+      const end = length === undefined ? reader.len : reader.pos + length;
+      const message = createBaseGrantJITResponse();
+      while (reader.pos < end) {
+        const tag = reader.uint32();
+        switch (tag >>> 3) {
+          case 1: {
+            if (tag !== 8) {
+              break;
+            }
+
+            message.reached = reader.uint32();
+            continue;
+          }
+        }
+        if ((tag & 7) === 4 || tag === 0) {
+          break;
+        }
+        reader.skip(tag & 7);
+      }
+      return message;
+    } finally {
+      (reader as any).__tsProtoDecodeDepth = previousRecursionDepth;
+    }
+  },
+
+  fromJSON(object: any): GrantJITResponse {
+    return { reached: isSet(object.reached) ? globalThis.Number(object.reached) : 0 };
+  },
+
+  toJSON(message: GrantJITResponse): unknown {
+    const obj: any = {};
+    if (message.reached !== 0) {
+      obj.reached = Math.round(message.reached);
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<GrantJITResponse>, I>>(base?: I): GrantJITResponse {
+    return GrantJITResponse.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<GrantJITResponse>, I>>(object: I): GrantJITResponse {
+    const message = createBaseGrantJITResponse();
+    message.reached = object.reached ?? 0;
+    return message;
+  },
+};
+
+function createBaseRevokeJITRequest(): RevokeJITRequest {
+  return { target: "", grantId: "" };
+}
+
+export const RevokeJITRequest: MessageFns<RevokeJITRequest> = {
+  encode(message: RevokeJITRequest, writer: BinaryWriter = new BinaryWriter()): BinaryWriter {
+    if (message.target !== "") {
+      writer.uint32(10).string(message.target);
+    }
+    if (message.grantId !== "") {
+      writer.uint32(18).string(message.grantId);
+    }
+    return writer;
+  },
+
+  decode(input: BinaryReader | Uint8Array, length?: number): RevokeJITRequest {
+    const reader = input instanceof BinaryReader ? input : new BinaryReader(input);
+    const previousRecursionDepth = (reader as any).__tsProtoDecodeDepth ?? 0;
+    if (previousRecursionDepth >= 100) {
+      throw new globalThis.Error("protobuf decode recursion limit exceeded");
+    }
+    (reader as any).__tsProtoDecodeDepth = previousRecursionDepth + 1;
+    try {
+      const end = length === undefined ? reader.len : reader.pos + length;
+      const message = createBaseRevokeJITRequest();
+      while (reader.pos < end) {
+        const tag = reader.uint32();
+        switch (tag >>> 3) {
+          case 1: {
+            if (tag !== 10) {
+              break;
+            }
+
+            message.target = reader.string();
+            continue;
+          }
+          case 2: {
+            if (tag !== 18) {
+              break;
+            }
+
+            message.grantId = reader.string();
+            continue;
+          }
+        }
+        if ((tag & 7) === 4 || tag === 0) {
+          break;
+        }
+        reader.skip(tag & 7);
+      }
+      return message;
+    } finally {
+      (reader as any).__tsProtoDecodeDepth = previousRecursionDepth;
+    }
+  },
+
+  fromJSON(object: any): RevokeJITRequest {
+    return {
+      target: isSet(object.target) ? globalThis.String(object.target) : "",
+      grantId: isSet(object.grantId)
+        ? globalThis.String(object.grantId)
+        : isSet(object.grant_id)
+        ? globalThis.String(object.grant_id)
+        : "",
+    };
+  },
+
+  toJSON(message: RevokeJITRequest): unknown {
+    const obj: any = {};
+    if (message.target !== "") {
+      obj.target = message.target;
+    }
+    if (message.grantId !== "") {
+      obj.grantId = message.grantId;
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<RevokeJITRequest>, I>>(base?: I): RevokeJITRequest {
+    return RevokeJITRequest.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<RevokeJITRequest>, I>>(object: I): RevokeJITRequest {
+    const message = createBaseRevokeJITRequest();
+    message.target = object.target ?? "";
+    message.grantId = object.grantId ?? "";
+    return message;
+  },
+};
+
+function createBaseRevokeJITResponse(): RevokeJITResponse {
+  return { reached: 0 };
+}
+
+export const RevokeJITResponse: MessageFns<RevokeJITResponse> = {
+  encode(message: RevokeJITResponse, writer: BinaryWriter = new BinaryWriter()): BinaryWriter {
+    if (message.reached !== 0) {
+      writer.uint32(8).uint32(message.reached);
+    }
+    return writer;
+  },
+
+  decode(input: BinaryReader | Uint8Array, length?: number): RevokeJITResponse {
+    const reader = input instanceof BinaryReader ? input : new BinaryReader(input);
+    const previousRecursionDepth = (reader as any).__tsProtoDecodeDepth ?? 0;
+    if (previousRecursionDepth >= 100) {
+      throw new globalThis.Error("protobuf decode recursion limit exceeded");
+    }
+    (reader as any).__tsProtoDecodeDepth = previousRecursionDepth + 1;
+    try {
+      const end = length === undefined ? reader.len : reader.pos + length;
+      const message = createBaseRevokeJITResponse();
+      while (reader.pos < end) {
+        const tag = reader.uint32();
+        switch (tag >>> 3) {
+          case 1: {
+            if (tag !== 8) {
+              break;
+            }
+
+            message.reached = reader.uint32();
+            continue;
+          }
+        }
+        if ((tag & 7) === 4 || tag === 0) {
+          break;
+        }
+        reader.skip(tag & 7);
+      }
+      return message;
+    } finally {
+      (reader as any).__tsProtoDecodeDepth = previousRecursionDepth;
+    }
+  },
+
+  fromJSON(object: any): RevokeJITResponse {
+    return { reached: isSet(object.reached) ? globalThis.Number(object.reached) : 0 };
+  },
+
+  toJSON(message: RevokeJITResponse): unknown {
+    const obj: any = {};
+    if (message.reached !== 0) {
+      obj.reached = Math.round(message.reached);
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<RevokeJITResponse>, I>>(base?: I): RevokeJITResponse {
+    return RevokeJITResponse.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<RevokeJITResponse>, I>>(object: I): RevokeJITResponse {
+    const message = createBaseRevokeJITResponse();
+    message.reached = object.reached ?? 0;
+    return message;
+  },
+};
+
+function createBaseListJITGrantsRequest(): ListJITGrantsRequest {
+  return {};
+}
+
+export const ListJITGrantsRequest: MessageFns<ListJITGrantsRequest> = {
+  encode(_: ListJITGrantsRequest, writer: BinaryWriter = new BinaryWriter()): BinaryWriter {
+    return writer;
+  },
+
+  decode(input: BinaryReader | Uint8Array, length?: number): ListJITGrantsRequest {
+    const reader = input instanceof BinaryReader ? input : new BinaryReader(input);
+    const previousRecursionDepth = (reader as any).__tsProtoDecodeDepth ?? 0;
+    if (previousRecursionDepth >= 100) {
+      throw new globalThis.Error("protobuf decode recursion limit exceeded");
+    }
+    (reader as any).__tsProtoDecodeDepth = previousRecursionDepth + 1;
+    try {
+      const end = length === undefined ? reader.len : reader.pos + length;
+      const message = createBaseListJITGrantsRequest();
+      while (reader.pos < end) {
+        const tag = reader.uint32();
+        switch (tag >>> 3) {
+        }
+        if ((tag & 7) === 4 || tag === 0) {
+          break;
+        }
+        reader.skip(tag & 7);
+      }
+      return message;
+    } finally {
+      (reader as any).__tsProtoDecodeDepth = previousRecursionDepth;
+    }
+  },
+
+  fromJSON(_: any): ListJITGrantsRequest {
+    return {};
+  },
+
+  toJSON(_: ListJITGrantsRequest): unknown {
+    const obj: any = {};
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<ListJITGrantsRequest>, I>>(base?: I): ListJITGrantsRequest {
+    return ListJITGrantsRequest.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<ListJITGrantsRequest>, I>>(_: I): ListJITGrantsRequest {
+    const message = createBaseListJITGrantsRequest();
+    return message;
+  },
+};
+
+function createBaseListJITGrantsResponse(): ListJITGrantsResponse {
+  return { grants: [] };
+}
+
+export const ListJITGrantsResponse: MessageFns<ListJITGrantsResponse> = {
+  encode(message: ListJITGrantsResponse, writer: BinaryWriter = new BinaryWriter()): BinaryWriter {
+    for (const v of message.grants) {
+      JITGrantEntry.encode(v!, writer.uint32(10).fork()).join();
+    }
+    return writer;
+  },
+
+  decode(input: BinaryReader | Uint8Array, length?: number): ListJITGrantsResponse {
+    const reader = input instanceof BinaryReader ? input : new BinaryReader(input);
+    const previousRecursionDepth = (reader as any).__tsProtoDecodeDepth ?? 0;
+    if (previousRecursionDepth >= 100) {
+      throw new globalThis.Error("protobuf decode recursion limit exceeded");
+    }
+    (reader as any).__tsProtoDecodeDepth = previousRecursionDepth + 1;
+    try {
+      const end = length === undefined ? reader.len : reader.pos + length;
+      const message = createBaseListJITGrantsResponse();
+      while (reader.pos < end) {
+        const tag = reader.uint32();
+        switch (tag >>> 3) {
+          case 1: {
+            if (tag !== 10) {
+              break;
+            }
+
+            message.grants.push(JITGrantEntry.decode(reader, reader.uint32()));
+            continue;
+          }
+        }
+        if ((tag & 7) === 4 || tag === 0) {
+          break;
+        }
+        reader.skip(tag & 7);
+      }
+      return message;
+    } finally {
+      (reader as any).__tsProtoDecodeDepth = previousRecursionDepth;
+    }
+  },
+
+  fromJSON(object: any): ListJITGrantsResponse {
+    return {
+      grants: globalThis.Array.isArray(object?.grants) ? object.grants.map((e: any) => JITGrantEntry.fromJSON(e)) : [],
+    };
+  },
+
+  toJSON(message: ListJITGrantsResponse): unknown {
+    const obj: any = {};
+    if (message.grants?.length) {
+      obj.grants = message.grants.map((e) => JITGrantEntry.toJSON(e));
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<ListJITGrantsResponse>, I>>(base?: I): ListJITGrantsResponse {
+    return ListJITGrantsResponse.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<ListJITGrantsResponse>, I>>(object: I): ListJITGrantsResponse {
+    const message = createBaseListJITGrantsResponse();
+    message.grants = object.grants?.map((e) => JITGrantEntry.fromPartial(e)) || [];
+    return message;
+  },
+};
+
+function createBaseKillFlowsRequest(): KillFlowsRequest {
+  return { target: "", peer: "", proto: 0, dstPort: 0, grantId: "" };
+}
+
+export const KillFlowsRequest: MessageFns<KillFlowsRequest> = {
+  encode(message: KillFlowsRequest, writer: BinaryWriter = new BinaryWriter()): BinaryWriter {
+    if (message.target !== "") {
+      writer.uint32(10).string(message.target);
+    }
+    if (message.peer !== "") {
+      writer.uint32(18).string(message.peer);
+    }
+    if (message.proto !== 0) {
+      writer.uint32(24).uint32(message.proto);
+    }
+    if (message.dstPort !== 0) {
+      writer.uint32(32).uint32(message.dstPort);
+    }
+    if (message.grantId !== "") {
+      writer.uint32(42).string(message.grantId);
+    }
+    return writer;
+  },
+
+  decode(input: BinaryReader | Uint8Array, length?: number): KillFlowsRequest {
+    const reader = input instanceof BinaryReader ? input : new BinaryReader(input);
+    const previousRecursionDepth = (reader as any).__tsProtoDecodeDepth ?? 0;
+    if (previousRecursionDepth >= 100) {
+      throw new globalThis.Error("protobuf decode recursion limit exceeded");
+    }
+    (reader as any).__tsProtoDecodeDepth = previousRecursionDepth + 1;
+    try {
+      const end = length === undefined ? reader.len : reader.pos + length;
+      const message = createBaseKillFlowsRequest();
+      while (reader.pos < end) {
+        const tag = reader.uint32();
+        switch (tag >>> 3) {
+          case 1: {
+            if (tag !== 10) {
+              break;
+            }
+
+            message.target = reader.string();
+            continue;
+          }
+          case 2: {
+            if (tag !== 18) {
+              break;
+            }
+
+            message.peer = reader.string();
+            continue;
+          }
+          case 3: {
+            if (tag !== 24) {
+              break;
+            }
+
+            message.proto = reader.uint32();
+            continue;
+          }
+          case 4: {
+            if (tag !== 32) {
+              break;
+            }
+
+            message.dstPort = reader.uint32();
+            continue;
+          }
+          case 5: {
+            if (tag !== 42) {
+              break;
+            }
+
+            message.grantId = reader.string();
+            continue;
+          }
+        }
+        if ((tag & 7) === 4 || tag === 0) {
+          break;
+        }
+        reader.skip(tag & 7);
+      }
+      return message;
+    } finally {
+      (reader as any).__tsProtoDecodeDepth = previousRecursionDepth;
+    }
+  },
+
+  fromJSON(object: any): KillFlowsRequest {
+    return {
+      target: isSet(object.target) ? globalThis.String(object.target) : "",
+      peer: isSet(object.peer) ? globalThis.String(object.peer) : "",
+      proto: isSet(object.proto) ? globalThis.Number(object.proto) : 0,
+      dstPort: isSet(object.dstPort)
+        ? globalThis.Number(object.dstPort)
+        : isSet(object.dst_port)
+        ? globalThis.Number(object.dst_port)
+        : 0,
+      grantId: isSet(object.grantId)
+        ? globalThis.String(object.grantId)
+        : isSet(object.grant_id)
+        ? globalThis.String(object.grant_id)
+        : "",
+    };
+  },
+
+  toJSON(message: KillFlowsRequest): unknown {
+    const obj: any = {};
+    if (message.target !== "") {
+      obj.target = message.target;
+    }
+    if (message.peer !== "") {
+      obj.peer = message.peer;
+    }
+    if (message.proto !== 0) {
+      obj.proto = Math.round(message.proto);
+    }
+    if (message.dstPort !== 0) {
+      obj.dstPort = Math.round(message.dstPort);
+    }
+    if (message.grantId !== "") {
+      obj.grantId = message.grantId;
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<KillFlowsRequest>, I>>(base?: I): KillFlowsRequest {
+    return KillFlowsRequest.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<KillFlowsRequest>, I>>(object: I): KillFlowsRequest {
+    const message = createBaseKillFlowsRequest();
+    message.target = object.target ?? "";
+    message.peer = object.peer ?? "";
+    message.proto = object.proto ?? 0;
+    message.dstPort = object.dstPort ?? 0;
+    message.grantId = object.grantId ?? "";
+    return message;
+  },
+};
+
+function createBaseKillFlowsResponse(): KillFlowsResponse {
+  return { target: "", flowsKilled: 0, rstsSent: 0 };
+}
+
+export const KillFlowsResponse: MessageFns<KillFlowsResponse> = {
+  encode(message: KillFlowsResponse, writer: BinaryWriter = new BinaryWriter()): BinaryWriter {
+    if (message.target !== "") {
+      writer.uint32(10).string(message.target);
+    }
+    if (message.flowsKilled !== 0) {
+      writer.uint32(16).uint32(message.flowsKilled);
+    }
+    if (message.rstsSent !== 0) {
+      writer.uint32(24).uint32(message.rstsSent);
+    }
+    return writer;
+  },
+
+  decode(input: BinaryReader | Uint8Array, length?: number): KillFlowsResponse {
+    const reader = input instanceof BinaryReader ? input : new BinaryReader(input);
+    const previousRecursionDepth = (reader as any).__tsProtoDecodeDepth ?? 0;
+    if (previousRecursionDepth >= 100) {
+      throw new globalThis.Error("protobuf decode recursion limit exceeded");
+    }
+    (reader as any).__tsProtoDecodeDepth = previousRecursionDepth + 1;
+    try {
+      const end = length === undefined ? reader.len : reader.pos + length;
+      const message = createBaseKillFlowsResponse();
+      while (reader.pos < end) {
+        const tag = reader.uint32();
+        switch (tag >>> 3) {
+          case 1: {
+            if (tag !== 10) {
+              break;
+            }
+
+            message.target = reader.string();
+            continue;
+          }
+          case 2: {
+            if (tag !== 16) {
+              break;
+            }
+
+            message.flowsKilled = reader.uint32();
+            continue;
+          }
+          case 3: {
+            if (tag !== 24) {
+              break;
+            }
+
+            message.rstsSent = reader.uint32();
+            continue;
+          }
+        }
+        if ((tag & 7) === 4 || tag === 0) {
+          break;
+        }
+        reader.skip(tag & 7);
+      }
+      return message;
+    } finally {
+      (reader as any).__tsProtoDecodeDepth = previousRecursionDepth;
+    }
+  },
+
+  fromJSON(object: any): KillFlowsResponse {
+    return {
+      target: isSet(object.target) ? globalThis.String(object.target) : "",
+      flowsKilled: isSet(object.flowsKilled)
+        ? globalThis.Number(object.flowsKilled)
+        : isSet(object.flows_killed)
+        ? globalThis.Number(object.flows_killed)
+        : 0,
+      rstsSent: isSet(object.rstsSent)
+        ? globalThis.Number(object.rstsSent)
+        : isSet(object.rsts_sent)
+        ? globalThis.Number(object.rsts_sent)
+        : 0,
+    };
+  },
+
+  toJSON(message: KillFlowsResponse): unknown {
+    const obj: any = {};
+    if (message.target !== "") {
+      obj.target = message.target;
+    }
+    if (message.flowsKilled !== 0) {
+      obj.flowsKilled = Math.round(message.flowsKilled);
+    }
+    if (message.rstsSent !== 0) {
+      obj.rstsSent = Math.round(message.rstsSent);
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<KillFlowsResponse>, I>>(base?: I): KillFlowsResponse {
+    return KillFlowsResponse.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<KillFlowsResponse>, I>>(object: I): KillFlowsResponse {
+    const message = createBaseKillFlowsResponse();
+    message.target = object.target ?? "";
+    message.flowsKilled = object.flowsKilled ?? 0;
+    message.rstsSent = object.rstsSent ?? 0;
+    return message;
+  },
+};
+
+function createBaseRekeyPeerRequest(): RekeyPeerRequest {
+  return { target: "", peer: "" };
+}
+
+export const RekeyPeerRequest: MessageFns<RekeyPeerRequest> = {
+  encode(message: RekeyPeerRequest, writer: BinaryWriter = new BinaryWriter()): BinaryWriter {
+    if (message.target !== "") {
+      writer.uint32(10).string(message.target);
+    }
+    if (message.peer !== "") {
+      writer.uint32(18).string(message.peer);
+    }
+    return writer;
+  },
+
+  decode(input: BinaryReader | Uint8Array, length?: number): RekeyPeerRequest {
+    const reader = input instanceof BinaryReader ? input : new BinaryReader(input);
+    const previousRecursionDepth = (reader as any).__tsProtoDecodeDepth ?? 0;
+    if (previousRecursionDepth >= 100) {
+      throw new globalThis.Error("protobuf decode recursion limit exceeded");
+    }
+    (reader as any).__tsProtoDecodeDepth = previousRecursionDepth + 1;
+    try {
+      const end = length === undefined ? reader.len : reader.pos + length;
+      const message = createBaseRekeyPeerRequest();
+      while (reader.pos < end) {
+        const tag = reader.uint32();
+        switch (tag >>> 3) {
+          case 1: {
+            if (tag !== 10) {
+              break;
+            }
+
+            message.target = reader.string();
+            continue;
+          }
+          case 2: {
+            if (tag !== 18) {
+              break;
+            }
+
+            message.peer = reader.string();
+            continue;
+          }
+        }
+        if ((tag & 7) === 4 || tag === 0) {
+          break;
+        }
+        reader.skip(tag & 7);
+      }
+      return message;
+    } finally {
+      (reader as any).__tsProtoDecodeDepth = previousRecursionDepth;
+    }
+  },
+
+  fromJSON(object: any): RekeyPeerRequest {
+    return {
+      target: isSet(object.target) ? globalThis.String(object.target) : "",
+      peer: isSet(object.peer) ? globalThis.String(object.peer) : "",
+    };
+  },
+
+  toJSON(message: RekeyPeerRequest): unknown {
+    const obj: any = {};
+    if (message.target !== "") {
+      obj.target = message.target;
+    }
+    if (message.peer !== "") {
+      obj.peer = message.peer;
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<RekeyPeerRequest>, I>>(base?: I): RekeyPeerRequest {
+    return RekeyPeerRequest.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<RekeyPeerRequest>, I>>(object: I): RekeyPeerRequest {
+    const message = createBaseRekeyPeerRequest();
+    message.target = object.target ?? "";
+    message.peer = object.peer ?? "";
+    return message;
+  },
+};
+
+function createBaseRekeyPeerResponse(): RekeyPeerResponse {
+  return { target: "", sessionsRotated: 0, certRotated: false };
+}
+
+export const RekeyPeerResponse: MessageFns<RekeyPeerResponse> = {
+  encode(message: RekeyPeerResponse, writer: BinaryWriter = new BinaryWriter()): BinaryWriter {
+    if (message.target !== "") {
+      writer.uint32(10).string(message.target);
+    }
+    if (message.sessionsRotated !== 0) {
+      writer.uint32(16).uint32(message.sessionsRotated);
+    }
+    if (message.certRotated !== false) {
+      writer.uint32(24).bool(message.certRotated);
+    }
+    return writer;
+  },
+
+  decode(input: BinaryReader | Uint8Array, length?: number): RekeyPeerResponse {
+    const reader = input instanceof BinaryReader ? input : new BinaryReader(input);
+    const previousRecursionDepth = (reader as any).__tsProtoDecodeDepth ?? 0;
+    if (previousRecursionDepth >= 100) {
+      throw new globalThis.Error("protobuf decode recursion limit exceeded");
+    }
+    (reader as any).__tsProtoDecodeDepth = previousRecursionDepth + 1;
+    try {
+      const end = length === undefined ? reader.len : reader.pos + length;
+      const message = createBaseRekeyPeerResponse();
+      while (reader.pos < end) {
+        const tag = reader.uint32();
+        switch (tag >>> 3) {
+          case 1: {
+            if (tag !== 10) {
+              break;
+            }
+
+            message.target = reader.string();
+            continue;
+          }
+          case 2: {
+            if (tag !== 16) {
+              break;
+            }
+
+            message.sessionsRotated = reader.uint32();
+            continue;
+          }
+          case 3: {
+            if (tag !== 24) {
+              break;
+            }
+
+            message.certRotated = reader.bool();
+            continue;
+          }
+        }
+        if ((tag & 7) === 4 || tag === 0) {
+          break;
+        }
+        reader.skip(tag & 7);
+      }
+      return message;
+    } finally {
+      (reader as any).__tsProtoDecodeDepth = previousRecursionDepth;
+    }
+  },
+
+  fromJSON(object: any): RekeyPeerResponse {
+    return {
+      target: isSet(object.target) ? globalThis.String(object.target) : "",
+      sessionsRotated: isSet(object.sessionsRotated)
+        ? globalThis.Number(object.sessionsRotated)
+        : isSet(object.sessions_rotated)
+        ? globalThis.Number(object.sessions_rotated)
+        : 0,
+      certRotated: isSet(object.certRotated)
+        ? globalThis.Boolean(object.certRotated)
+        : isSet(object.cert_rotated)
+        ? globalThis.Boolean(object.cert_rotated)
+        : false,
+    };
+  },
+
+  toJSON(message: RekeyPeerResponse): unknown {
+    const obj: any = {};
+    if (message.target !== "") {
+      obj.target = message.target;
+    }
+    if (message.sessionsRotated !== 0) {
+      obj.sessionsRotated = Math.round(message.sessionsRotated);
+    }
+    if (message.certRotated !== false) {
+      obj.certRotated = message.certRotated;
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<RekeyPeerResponse>, I>>(base?: I): RekeyPeerResponse {
+    return RekeyPeerResponse.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<RekeyPeerResponse>, I>>(object: I): RekeyPeerResponse {
+    const message = createBaseRekeyPeerResponse();
+    message.target = object.target ?? "";
+    message.sessionsRotated = object.sessionsRotated ?? 0;
+    message.certRotated = object.certRotated ?? false;
+    return message;
+  },
+};
+
+function createBaseCollectSnapshotRequest(): CollectSnapshotRequest {
+  return { target: "", includeCbom: false, maxEntries: 0 };
+}
+
+export const CollectSnapshotRequest: MessageFns<CollectSnapshotRequest> = {
+  encode(message: CollectSnapshotRequest, writer: BinaryWriter = new BinaryWriter()): BinaryWriter {
+    if (message.target !== "") {
+      writer.uint32(10).string(message.target);
+    }
+    if (message.includeCbom !== false) {
+      writer.uint32(16).bool(message.includeCbom);
+    }
+    if (message.maxEntries !== 0) {
+      writer.uint32(24).uint32(message.maxEntries);
+    }
+    return writer;
+  },
+
+  decode(input: BinaryReader | Uint8Array, length?: number): CollectSnapshotRequest {
+    const reader = input instanceof BinaryReader ? input : new BinaryReader(input);
+    const previousRecursionDepth = (reader as any).__tsProtoDecodeDepth ?? 0;
+    if (previousRecursionDepth >= 100) {
+      throw new globalThis.Error("protobuf decode recursion limit exceeded");
+    }
+    (reader as any).__tsProtoDecodeDepth = previousRecursionDepth + 1;
+    try {
+      const end = length === undefined ? reader.len : reader.pos + length;
+      const message = createBaseCollectSnapshotRequest();
+      while (reader.pos < end) {
+        const tag = reader.uint32();
+        switch (tag >>> 3) {
+          case 1: {
+            if (tag !== 10) {
+              break;
+            }
+
+            message.target = reader.string();
+            continue;
+          }
+          case 2: {
+            if (tag !== 16) {
+              break;
+            }
+
+            message.includeCbom = reader.bool();
+            continue;
+          }
+          case 3: {
+            if (tag !== 24) {
+              break;
+            }
+
+            message.maxEntries = reader.uint32();
+            continue;
+          }
+        }
+        if ((tag & 7) === 4 || tag === 0) {
+          break;
+        }
+        reader.skip(tag & 7);
+      }
+      return message;
+    } finally {
+      (reader as any).__tsProtoDecodeDepth = previousRecursionDepth;
+    }
+  },
+
+  fromJSON(object: any): CollectSnapshotRequest {
+    return {
+      target: isSet(object.target) ? globalThis.String(object.target) : "",
+      includeCbom: isSet(object.includeCbom)
+        ? globalThis.Boolean(object.includeCbom)
+        : isSet(object.include_cbom)
+        ? globalThis.Boolean(object.include_cbom)
+        : false,
+      maxEntries: isSet(object.maxEntries)
+        ? globalThis.Number(object.maxEntries)
+        : isSet(object.max_entries)
+        ? globalThis.Number(object.max_entries)
+        : 0,
+    };
+  },
+
+  toJSON(message: CollectSnapshotRequest): unknown {
+    const obj: any = {};
+    if (message.target !== "") {
+      obj.target = message.target;
+    }
+    if (message.includeCbom !== false) {
+      obj.includeCbom = message.includeCbom;
+    }
+    if (message.maxEntries !== 0) {
+      obj.maxEntries = Math.round(message.maxEntries);
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<CollectSnapshotRequest>, I>>(base?: I): CollectSnapshotRequest {
+    return CollectSnapshotRequest.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<CollectSnapshotRequest>, I>>(object: I): CollectSnapshotRequest {
+    const message = createBaseCollectSnapshotRequest();
+    message.target = object.target ?? "";
+    message.includeCbom = object.includeCbom ?? false;
+    message.maxEntries = object.maxEntries ?? 0;
+    return message;
+  },
+};
+
+function createBaseSnapshotFlowEntry(): SnapshotFlowEntry {
+  return {
+    source: "",
+    role: "",
+    ipProtocol: 0,
+    service: "",
+    port: 0,
+    protocol: "",
+    application: "",
+    keyExchange: "",
+    group: "",
+    standing: "",
+    tlsVersion: "",
+    cipherSuite: "",
+    process: "",
+    unit: "",
+    user: "",
+    flows: 0n,
+    firstUnixNanos: 0n,
+    lastUnixNanos: 0n,
+  };
+}
+
+export const SnapshotFlowEntry: MessageFns<SnapshotFlowEntry> = {
+  encode(message: SnapshotFlowEntry, writer: BinaryWriter = new BinaryWriter()): BinaryWriter {
+    if (message.source !== "") {
+      writer.uint32(10).string(message.source);
+    }
+    if (message.role !== "") {
+      writer.uint32(18).string(message.role);
+    }
+    if (message.ipProtocol !== 0) {
+      writer.uint32(24).uint32(message.ipProtocol);
+    }
+    if (message.service !== "") {
+      writer.uint32(34).string(message.service);
+    }
+    if (message.port !== 0) {
+      writer.uint32(40).uint32(message.port);
+    }
+    if (message.protocol !== "") {
+      writer.uint32(50).string(message.protocol);
+    }
+    if (message.application !== "") {
+      writer.uint32(58).string(message.application);
+    }
+    if (message.keyExchange !== "") {
+      writer.uint32(66).string(message.keyExchange);
+    }
+    if (message.group !== "") {
+      writer.uint32(74).string(message.group);
+    }
+    if (message.standing !== "") {
+      writer.uint32(82).string(message.standing);
+    }
+    if (message.tlsVersion !== "") {
+      writer.uint32(90).string(message.tlsVersion);
+    }
+    if (message.cipherSuite !== "") {
+      writer.uint32(98).string(message.cipherSuite);
+    }
+    if (message.process !== "") {
+      writer.uint32(106).string(message.process);
+    }
+    if (message.unit !== "") {
+      writer.uint32(114).string(message.unit);
+    }
+    if (message.user !== "") {
+      writer.uint32(122).string(message.user);
+    }
+    if (message.flows !== 0n) {
+      if (BigInt.asUintN(64, message.flows) !== message.flows) {
+        throw new globalThis.Error("value provided for field message.flows of type uint64 too large");
+      }
+      writer.uint32(128).uint64(message.flows);
+    }
+    if (message.firstUnixNanos !== 0n) {
+      if (BigInt.asIntN(64, message.firstUnixNanos) !== message.firstUnixNanos) {
+        throw new globalThis.Error("value provided for field message.firstUnixNanos of type int64 too large");
+      }
+      writer.uint32(136).int64(message.firstUnixNanos);
+    }
+    if (message.lastUnixNanos !== 0n) {
+      if (BigInt.asIntN(64, message.lastUnixNanos) !== message.lastUnixNanos) {
+        throw new globalThis.Error("value provided for field message.lastUnixNanos of type int64 too large");
+      }
+      writer.uint32(144).int64(message.lastUnixNanos);
+    }
+    return writer;
+  },
+
+  decode(input: BinaryReader | Uint8Array, length?: number): SnapshotFlowEntry {
+    const reader = input instanceof BinaryReader ? input : new BinaryReader(input);
+    const previousRecursionDepth = (reader as any).__tsProtoDecodeDepth ?? 0;
+    if (previousRecursionDepth >= 100) {
+      throw new globalThis.Error("protobuf decode recursion limit exceeded");
+    }
+    (reader as any).__tsProtoDecodeDepth = previousRecursionDepth + 1;
+    try {
+      const end = length === undefined ? reader.len : reader.pos + length;
+      const message = createBaseSnapshotFlowEntry();
+      while (reader.pos < end) {
+        const tag = reader.uint32();
+        switch (tag >>> 3) {
+          case 1: {
+            if (tag !== 10) {
+              break;
+            }
+
+            message.source = reader.string();
+            continue;
+          }
+          case 2: {
+            if (tag !== 18) {
+              break;
+            }
+
+            message.role = reader.string();
+            continue;
+          }
+          case 3: {
+            if (tag !== 24) {
+              break;
+            }
+
+            message.ipProtocol = reader.uint32();
+            continue;
+          }
+          case 4: {
+            if (tag !== 34) {
+              break;
+            }
+
+            message.service = reader.string();
+            continue;
+          }
+          case 5: {
+            if (tag !== 40) {
+              break;
+            }
+
+            message.port = reader.uint32();
+            continue;
+          }
+          case 6: {
+            if (tag !== 50) {
+              break;
+            }
+
+            message.protocol = reader.string();
+            continue;
+          }
+          case 7: {
+            if (tag !== 58) {
+              break;
+            }
+
+            message.application = reader.string();
+            continue;
+          }
+          case 8: {
+            if (tag !== 66) {
+              break;
+            }
+
+            message.keyExchange = reader.string();
+            continue;
+          }
+          case 9: {
+            if (tag !== 74) {
+              break;
+            }
+
+            message.group = reader.string();
+            continue;
+          }
+          case 10: {
+            if (tag !== 82) {
+              break;
+            }
+
+            message.standing = reader.string();
+            continue;
+          }
+          case 11: {
+            if (tag !== 90) {
+              break;
+            }
+
+            message.tlsVersion = reader.string();
+            continue;
+          }
+          case 12: {
+            if (tag !== 98) {
+              break;
+            }
+
+            message.cipherSuite = reader.string();
+            continue;
+          }
+          case 13: {
+            if (tag !== 106) {
+              break;
+            }
+
+            message.process = reader.string();
+            continue;
+          }
+          case 14: {
+            if (tag !== 114) {
+              break;
+            }
+
+            message.unit = reader.string();
+            continue;
+          }
+          case 15: {
+            if (tag !== 122) {
+              break;
+            }
+
+            message.user = reader.string();
+            continue;
+          }
+          case 16: {
+            if (tag !== 128) {
+              break;
+            }
+
+            message.flows = reader.uint64() as bigint;
+            continue;
+          }
+          case 17: {
+            if (tag !== 136) {
+              break;
+            }
+
+            message.firstUnixNanos = reader.int64() as bigint;
+            continue;
+          }
+          case 18: {
+            if (tag !== 144) {
+              break;
+            }
+
+            message.lastUnixNanos = reader.int64() as bigint;
+            continue;
+          }
+        }
+        if ((tag & 7) === 4 || tag === 0) {
+          break;
+        }
+        reader.skip(tag & 7);
+      }
+      return message;
+    } finally {
+      (reader as any).__tsProtoDecodeDepth = previousRecursionDepth;
+    }
+  },
+
+  fromJSON(object: any): SnapshotFlowEntry {
+    return {
+      source: isSet(object.source) ? globalThis.String(object.source) : "",
+      role: isSet(object.role) ? globalThis.String(object.role) : "",
+      ipProtocol: isSet(object.ipProtocol)
+        ? globalThis.Number(object.ipProtocol)
+        : isSet(object.ip_protocol)
+        ? globalThis.Number(object.ip_protocol)
+        : 0,
+      service: isSet(object.service) ? globalThis.String(object.service) : "",
+      port: isSet(object.port) ? globalThis.Number(object.port) : 0,
+      protocol: isSet(object.protocol) ? globalThis.String(object.protocol) : "",
+      application: isSet(object.application) ? globalThis.String(object.application) : "",
+      keyExchange: isSet(object.keyExchange)
+        ? globalThis.String(object.keyExchange)
+        : isSet(object.key_exchange)
+        ? globalThis.String(object.key_exchange)
+        : "",
+      group: isSet(object.group) ? globalThis.String(object.group) : "",
+      standing: isSet(object.standing) ? globalThis.String(object.standing) : "",
+      tlsVersion: isSet(object.tlsVersion)
+        ? globalThis.String(object.tlsVersion)
+        : isSet(object.tls_version)
+        ? globalThis.String(object.tls_version)
+        : "",
+      cipherSuite: isSet(object.cipherSuite)
+        ? globalThis.String(object.cipherSuite)
+        : isSet(object.cipher_suite)
+        ? globalThis.String(object.cipher_suite)
+        : "",
+      process: isSet(object.process) ? globalThis.String(object.process) : "",
+      unit: isSet(object.unit) ? globalThis.String(object.unit) : "",
+      user: isSet(object.user) ? globalThis.String(object.user) : "",
+      flows: isSet(object.flows) ? BigInt(object.flows) : 0n,
+      firstUnixNanos: isSet(object.firstUnixNanos)
+        ? BigInt(object.firstUnixNanos)
+        : isSet(object.first_unix_nanos)
+        ? BigInt(object.first_unix_nanos)
+        : 0n,
+      lastUnixNanos: isSet(object.lastUnixNanos)
+        ? BigInt(object.lastUnixNanos)
+        : isSet(object.last_unix_nanos)
+        ? BigInt(object.last_unix_nanos)
+        : 0n,
+    };
+  },
+
+  toJSON(message: SnapshotFlowEntry): unknown {
+    const obj: any = {};
+    if (message.source !== "") {
+      obj.source = message.source;
+    }
+    if (message.role !== "") {
+      obj.role = message.role;
+    }
+    if (message.ipProtocol !== 0) {
+      obj.ipProtocol = Math.round(message.ipProtocol);
+    }
+    if (message.service !== "") {
+      obj.service = message.service;
+    }
+    if (message.port !== 0) {
+      obj.port = Math.round(message.port);
+    }
+    if (message.protocol !== "") {
+      obj.protocol = message.protocol;
+    }
+    if (message.application !== "") {
+      obj.application = message.application;
+    }
+    if (message.keyExchange !== "") {
+      obj.keyExchange = message.keyExchange;
+    }
+    if (message.group !== "") {
+      obj.group = message.group;
+    }
+    if (message.standing !== "") {
+      obj.standing = message.standing;
+    }
+    if (message.tlsVersion !== "") {
+      obj.tlsVersion = message.tlsVersion;
+    }
+    if (message.cipherSuite !== "") {
+      obj.cipherSuite = message.cipherSuite;
+    }
+    if (message.process !== "") {
+      obj.process = message.process;
+    }
+    if (message.unit !== "") {
+      obj.unit = message.unit;
+    }
+    if (message.user !== "") {
+      obj.user = message.user;
+    }
+    if (message.flows !== 0n) {
+      obj.flows = message.flows.toString();
+    }
+    if (message.firstUnixNanos !== 0n) {
+      obj.firstUnixNanos = message.firstUnixNanos.toString();
+    }
+    if (message.lastUnixNanos !== 0n) {
+      obj.lastUnixNanos = message.lastUnixNanos.toString();
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<SnapshotFlowEntry>, I>>(base?: I): SnapshotFlowEntry {
+    return SnapshotFlowEntry.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<SnapshotFlowEntry>, I>>(object: I): SnapshotFlowEntry {
+    const message = createBaseSnapshotFlowEntry();
+    message.source = object.source ?? "";
+    message.role = object.role ?? "";
+    message.ipProtocol = object.ipProtocol ?? 0;
+    message.service = object.service ?? "";
+    message.port = object.port ?? 0;
+    message.protocol = object.protocol ?? "";
+    message.application = object.application ?? "";
+    message.keyExchange = object.keyExchange ?? "";
+    message.group = object.group ?? "";
+    message.standing = object.standing ?? "";
+    message.tlsVersion = object.tlsVersion ?? "";
+    message.cipherSuite = object.cipherSuite ?? "";
+    message.process = object.process ?? "";
+    message.unit = object.unit ?? "";
+    message.user = object.user ?? "";
+    message.flows = (object.flows !== undefined && object.flows !== null) ? BigInt(object.flows) : 0n;
+    message.firstUnixNanos = (object.firstUnixNanos !== undefined && object.firstUnixNanos !== null)
+      ? BigInt(object.firstUnixNanos)
+      : 0n;
+    message.lastUnixNanos = (object.lastUnixNanos !== undefined && object.lastUnixNanos !== null)
+      ? BigInt(object.lastUnixNanos)
+      : 0n;
+    return message;
+  },
+};
+
+function createBaseCollectSnapshotResponse(): CollectSnapshotResponse {
+  return {
+    target: "",
+    observerRunning: false,
+    truncated: false,
+    activeFlows: 0,
+    activeSessions: 0,
+    entries: [],
+    cbom: Buffer.alloc(0),
+  };
+}
+
+export const CollectSnapshotResponse: MessageFns<CollectSnapshotResponse> = {
+  encode(message: CollectSnapshotResponse, writer: BinaryWriter = new BinaryWriter()): BinaryWriter {
+    if (message.target !== "") {
+      writer.uint32(10).string(message.target);
+    }
+    if (message.observerRunning !== false) {
+      writer.uint32(16).bool(message.observerRunning);
+    }
+    if (message.truncated !== false) {
+      writer.uint32(24).bool(message.truncated);
+    }
+    if (message.activeFlows !== 0) {
+      writer.uint32(32).uint32(message.activeFlows);
+    }
+    if (message.activeSessions !== 0) {
+      writer.uint32(40).uint32(message.activeSessions);
+    }
+    for (const v of message.entries) {
+      SnapshotFlowEntry.encode(v!, writer.uint32(50).fork()).join();
+    }
+    if (message.cbom.length !== 0) {
+      writer.uint32(58).bytes(message.cbom);
+    }
+    return writer;
+  },
+
+  decode(input: BinaryReader | Uint8Array, length?: number): CollectSnapshotResponse {
+    const reader = input instanceof BinaryReader ? input : new BinaryReader(input);
+    const previousRecursionDepth = (reader as any).__tsProtoDecodeDepth ?? 0;
+    if (previousRecursionDepth >= 100) {
+      throw new globalThis.Error("protobuf decode recursion limit exceeded");
+    }
+    (reader as any).__tsProtoDecodeDepth = previousRecursionDepth + 1;
+    try {
+      const end = length === undefined ? reader.len : reader.pos + length;
+      const message = createBaseCollectSnapshotResponse();
+      while (reader.pos < end) {
+        const tag = reader.uint32();
+        switch (tag >>> 3) {
+          case 1: {
+            if (tag !== 10) {
+              break;
+            }
+
+            message.target = reader.string();
+            continue;
+          }
+          case 2: {
+            if (tag !== 16) {
+              break;
+            }
+
+            message.observerRunning = reader.bool();
+            continue;
+          }
+          case 3: {
+            if (tag !== 24) {
+              break;
+            }
+
+            message.truncated = reader.bool();
+            continue;
+          }
+          case 4: {
+            if (tag !== 32) {
+              break;
+            }
+
+            message.activeFlows = reader.uint32();
+            continue;
+          }
+          case 5: {
+            if (tag !== 40) {
+              break;
+            }
+
+            message.activeSessions = reader.uint32();
+            continue;
+          }
+          case 6: {
+            if (tag !== 50) {
+              break;
+            }
+
+            message.entries.push(SnapshotFlowEntry.decode(reader, reader.uint32()));
+            continue;
+          }
+          case 7: {
+            if (tag !== 58) {
+              break;
+            }
+
+            message.cbom = Buffer.from(reader.bytes());
+            continue;
+          }
+        }
+        if ((tag & 7) === 4 || tag === 0) {
+          break;
+        }
+        reader.skip(tag & 7);
+      }
+      return message;
+    } finally {
+      (reader as any).__tsProtoDecodeDepth = previousRecursionDepth;
+    }
+  },
+
+  fromJSON(object: any): CollectSnapshotResponse {
+    return {
+      target: isSet(object.target) ? globalThis.String(object.target) : "",
+      observerRunning: isSet(object.observerRunning)
+        ? globalThis.Boolean(object.observerRunning)
+        : isSet(object.observer_running)
+        ? globalThis.Boolean(object.observer_running)
+        : false,
+      truncated: isSet(object.truncated) ? globalThis.Boolean(object.truncated) : false,
+      activeFlows: isSet(object.activeFlows)
+        ? globalThis.Number(object.activeFlows)
+        : isSet(object.active_flows)
+        ? globalThis.Number(object.active_flows)
+        : 0,
+      activeSessions: isSet(object.activeSessions)
+        ? globalThis.Number(object.activeSessions)
+        : isSet(object.active_sessions)
+        ? globalThis.Number(object.active_sessions)
+        : 0,
+      entries: globalThis.Array.isArray(object?.entries)
+        ? object.entries.map((e: any) => SnapshotFlowEntry.fromJSON(e))
+        : [],
+      cbom: isSet(object.cbom) ? Buffer.from(bytesFromBase64(object.cbom)) : Buffer.alloc(0),
+    };
+  },
+
+  toJSON(message: CollectSnapshotResponse): unknown {
+    const obj: any = {};
+    if (message.target !== "") {
+      obj.target = message.target;
+    }
+    if (message.observerRunning !== false) {
+      obj.observerRunning = message.observerRunning;
+    }
+    if (message.truncated !== false) {
+      obj.truncated = message.truncated;
+    }
+    if (message.activeFlows !== 0) {
+      obj.activeFlows = Math.round(message.activeFlows);
+    }
+    if (message.activeSessions !== 0) {
+      obj.activeSessions = Math.round(message.activeSessions);
+    }
+    if (message.entries?.length) {
+      obj.entries = message.entries.map((e) => SnapshotFlowEntry.toJSON(e));
+    }
+    if (message.cbom.length !== 0) {
+      obj.cbom = base64FromBytes(message.cbom);
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<CollectSnapshotResponse>, I>>(base?: I): CollectSnapshotResponse {
+    return CollectSnapshotResponse.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<CollectSnapshotResponse>, I>>(object: I): CollectSnapshotResponse {
+    const message = createBaseCollectSnapshotResponse();
+    message.target = object.target ?? "";
+    message.observerRunning = object.observerRunning ?? false;
+    message.truncated = object.truncated ?? false;
+    message.activeFlows = object.activeFlows ?? 0;
+    message.activeSessions = object.activeSessions ?? 0;
+    message.entries = object.entries?.map((e) => SnapshotFlowEntry.fromPartial(e)) || [];
+    message.cbom = object.cbom ?? Buffer.alloc(0);
+    return message;
+  },
+};
+
+function createBaseRateLimitPolicyEntry(): RateLimitPolicyEntry {
+  return { target: "", issuer: "", sinceUnixNanos: 0n, notAfterUnixNanos: 0n, policy: undefined };
+}
+
+export const RateLimitPolicyEntry: MessageFns<RateLimitPolicyEntry> = {
+  encode(message: RateLimitPolicyEntry, writer: BinaryWriter = new BinaryWriter()): BinaryWriter {
+    if (message.target !== "") {
+      writer.uint32(10).string(message.target);
+    }
+    if (message.issuer !== "") {
+      writer.uint32(18).string(message.issuer);
+    }
+    if (message.sinceUnixNanos !== 0n) {
+      if (BigInt.asIntN(64, message.sinceUnixNanos) !== message.sinceUnixNanos) {
+        throw new globalThis.Error("value provided for field message.sinceUnixNanos of type int64 too large");
+      }
+      writer.uint32(24).int64(message.sinceUnixNanos);
+    }
+    if (message.notAfterUnixNanos !== 0n) {
+      if (BigInt.asIntN(64, message.notAfterUnixNanos) !== message.notAfterUnixNanos) {
+        throw new globalThis.Error("value provided for field message.notAfterUnixNanos of type int64 too large");
+      }
+      writer.uint32(32).int64(message.notAfterUnixNanos);
+    }
+    if (message.policy !== undefined) {
+      RateLimitPolicySpec.encode(message.policy, writer.uint32(42).fork()).join();
+    }
+    return writer;
+  },
+
+  decode(input: BinaryReader | Uint8Array, length?: number): RateLimitPolicyEntry {
+    const reader = input instanceof BinaryReader ? input : new BinaryReader(input);
+    const previousRecursionDepth = (reader as any).__tsProtoDecodeDepth ?? 0;
+    if (previousRecursionDepth >= 100) {
+      throw new globalThis.Error("protobuf decode recursion limit exceeded");
+    }
+    (reader as any).__tsProtoDecodeDepth = previousRecursionDepth + 1;
+    try {
+      const end = length === undefined ? reader.len : reader.pos + length;
+      const message = createBaseRateLimitPolicyEntry();
+      while (reader.pos < end) {
+        const tag = reader.uint32();
+        switch (tag >>> 3) {
+          case 1: {
+            if (tag !== 10) {
+              break;
+            }
+
+            message.target = reader.string();
+            continue;
+          }
+          case 2: {
+            if (tag !== 18) {
+              break;
+            }
+
+            message.issuer = reader.string();
+            continue;
+          }
+          case 3: {
+            if (tag !== 24) {
+              break;
+            }
+
+            message.sinceUnixNanos = reader.int64() as bigint;
+            continue;
+          }
+          case 4: {
+            if (tag !== 32) {
+              break;
+            }
+
+            message.notAfterUnixNanos = reader.int64() as bigint;
+            continue;
+          }
+          case 5: {
+            if (tag !== 42) {
+              break;
+            }
+
+            message.policy = RateLimitPolicySpec.decode(reader, reader.uint32());
+            continue;
+          }
+        }
+        if ((tag & 7) === 4 || tag === 0) {
+          break;
+        }
+        reader.skip(tag & 7);
+      }
+      return message;
+    } finally {
+      (reader as any).__tsProtoDecodeDepth = previousRecursionDepth;
+    }
+  },
+
+  fromJSON(object: any): RateLimitPolicyEntry {
+    return {
+      target: isSet(object.target) ? globalThis.String(object.target) : "",
+      issuer: isSet(object.issuer) ? globalThis.String(object.issuer) : "",
+      sinceUnixNanos: isSet(object.sinceUnixNanos)
+        ? BigInt(object.sinceUnixNanos)
+        : isSet(object.since_unix_nanos)
+        ? BigInt(object.since_unix_nanos)
+        : 0n,
+      notAfterUnixNanos: isSet(object.notAfterUnixNanos)
+        ? BigInt(object.notAfterUnixNanos)
+        : isSet(object.not_after_unix_nanos)
+        ? BigInt(object.not_after_unix_nanos)
+        : 0n,
+      policy: isSet(object.policy) ? RateLimitPolicySpec.fromJSON(object.policy) : undefined,
+    };
+  },
+
+  toJSON(message: RateLimitPolicyEntry): unknown {
+    const obj: any = {};
+    if (message.target !== "") {
+      obj.target = message.target;
+    }
+    if (message.issuer !== "") {
+      obj.issuer = message.issuer;
+    }
+    if (message.sinceUnixNanos !== 0n) {
+      obj.sinceUnixNanos = message.sinceUnixNanos.toString();
+    }
+    if (message.notAfterUnixNanos !== 0n) {
+      obj.notAfterUnixNanos = message.notAfterUnixNanos.toString();
+    }
+    if (message.policy !== undefined) {
+      obj.policy = RateLimitPolicySpec.toJSON(message.policy);
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<RateLimitPolicyEntry>, I>>(base?: I): RateLimitPolicyEntry {
+    return RateLimitPolicyEntry.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<RateLimitPolicyEntry>, I>>(object: I): RateLimitPolicyEntry {
+    const message = createBaseRateLimitPolicyEntry();
+    message.target = object.target ?? "";
+    message.issuer = object.issuer ?? "";
+    message.sinceUnixNanos = (object.sinceUnixNanos !== undefined && object.sinceUnixNanos !== null)
+      ? BigInt(object.sinceUnixNanos)
+      : 0n;
+    message.notAfterUnixNanos = (object.notAfterUnixNanos !== undefined && object.notAfterUnixNanos !== null)
+      ? BigInt(object.notAfterUnixNanos)
+      : 0n;
+    message.policy = (object.policy !== undefined && object.policy !== null)
+      ? RateLimitPolicySpec.fromPartial(object.policy)
+      : undefined;
+    return message;
+  },
+};
+
+function createBasePublishRateLimitRequest(): PublishRateLimitRequest {
+  return { target: "", policy: undefined, notAfterUnixNanos: 0n };
+}
+
+export const PublishRateLimitRequest: MessageFns<PublishRateLimitRequest> = {
+  encode(message: PublishRateLimitRequest, writer: BinaryWriter = new BinaryWriter()): BinaryWriter {
+    if (message.target !== "") {
+      writer.uint32(10).string(message.target);
+    }
+    if (message.policy !== undefined) {
+      RateLimitPolicySpec.encode(message.policy, writer.uint32(18).fork()).join();
+    }
+    if (message.notAfterUnixNanos !== 0n) {
+      if (BigInt.asIntN(64, message.notAfterUnixNanos) !== message.notAfterUnixNanos) {
+        throw new globalThis.Error("value provided for field message.notAfterUnixNanos of type int64 too large");
+      }
+      writer.uint32(24).int64(message.notAfterUnixNanos);
+    }
+    return writer;
+  },
+
+  decode(input: BinaryReader | Uint8Array, length?: number): PublishRateLimitRequest {
+    const reader = input instanceof BinaryReader ? input : new BinaryReader(input);
+    const previousRecursionDepth = (reader as any).__tsProtoDecodeDepth ?? 0;
+    if (previousRecursionDepth >= 100) {
+      throw new globalThis.Error("protobuf decode recursion limit exceeded");
+    }
+    (reader as any).__tsProtoDecodeDepth = previousRecursionDepth + 1;
+    try {
+      const end = length === undefined ? reader.len : reader.pos + length;
+      const message = createBasePublishRateLimitRequest();
+      while (reader.pos < end) {
+        const tag = reader.uint32();
+        switch (tag >>> 3) {
+          case 1: {
+            if (tag !== 10) {
+              break;
+            }
+
+            message.target = reader.string();
+            continue;
+          }
+          case 2: {
+            if (tag !== 18) {
+              break;
+            }
+
+            message.policy = RateLimitPolicySpec.decode(reader, reader.uint32());
+            continue;
+          }
+          case 3: {
+            if (tag !== 24) {
+              break;
+            }
+
+            message.notAfterUnixNanos = reader.int64() as bigint;
+            continue;
+          }
+        }
+        if ((tag & 7) === 4 || tag === 0) {
+          break;
+        }
+        reader.skip(tag & 7);
+      }
+      return message;
+    } finally {
+      (reader as any).__tsProtoDecodeDepth = previousRecursionDepth;
+    }
+  },
+
+  fromJSON(object: any): PublishRateLimitRequest {
+    return {
+      target: isSet(object.target) ? globalThis.String(object.target) : "",
+      policy: isSet(object.policy) ? RateLimitPolicySpec.fromJSON(object.policy) : undefined,
+      notAfterUnixNanos: isSet(object.notAfterUnixNanos)
+        ? BigInt(object.notAfterUnixNanos)
+        : isSet(object.not_after_unix_nanos)
+        ? BigInt(object.not_after_unix_nanos)
+        : 0n,
+    };
+  },
+
+  toJSON(message: PublishRateLimitRequest): unknown {
+    const obj: any = {};
+    if (message.target !== "") {
+      obj.target = message.target;
+    }
+    if (message.policy !== undefined) {
+      obj.policy = RateLimitPolicySpec.toJSON(message.policy);
+    }
+    if (message.notAfterUnixNanos !== 0n) {
+      obj.notAfterUnixNanos = message.notAfterUnixNanos.toString();
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<PublishRateLimitRequest>, I>>(base?: I): PublishRateLimitRequest {
+    return PublishRateLimitRequest.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<PublishRateLimitRequest>, I>>(object: I): PublishRateLimitRequest {
+    const message = createBasePublishRateLimitRequest();
+    message.target = object.target ?? "";
+    message.policy = (object.policy !== undefined && object.policy !== null)
+      ? RateLimitPolicySpec.fromPartial(object.policy)
+      : undefined;
+    message.notAfterUnixNanos = (object.notAfterUnixNanos !== undefined && object.notAfterUnixNanos !== null)
+      ? BigInt(object.notAfterUnixNanos)
+      : 0n;
+    return message;
+  },
+};
+
+function createBasePublishRateLimitResponse(): PublishRateLimitResponse {
+  return { reached: 0 };
+}
+
+export const PublishRateLimitResponse: MessageFns<PublishRateLimitResponse> = {
+  encode(message: PublishRateLimitResponse, writer: BinaryWriter = new BinaryWriter()): BinaryWriter {
+    if (message.reached !== 0) {
+      writer.uint32(8).uint32(message.reached);
+    }
+    return writer;
+  },
+
+  decode(input: BinaryReader | Uint8Array, length?: number): PublishRateLimitResponse {
+    const reader = input instanceof BinaryReader ? input : new BinaryReader(input);
+    const previousRecursionDepth = (reader as any).__tsProtoDecodeDepth ?? 0;
+    if (previousRecursionDepth >= 100) {
+      throw new globalThis.Error("protobuf decode recursion limit exceeded");
+    }
+    (reader as any).__tsProtoDecodeDepth = previousRecursionDepth + 1;
+    try {
+      const end = length === undefined ? reader.len : reader.pos + length;
+      const message = createBasePublishRateLimitResponse();
+      while (reader.pos < end) {
+        const tag = reader.uint32();
+        switch (tag >>> 3) {
+          case 1: {
+            if (tag !== 8) {
+              break;
+            }
+
+            message.reached = reader.uint32();
+            continue;
+          }
+        }
+        if ((tag & 7) === 4 || tag === 0) {
+          break;
+        }
+        reader.skip(tag & 7);
+      }
+      return message;
+    } finally {
+      (reader as any).__tsProtoDecodeDepth = previousRecursionDepth;
+    }
+  },
+
+  fromJSON(object: any): PublishRateLimitResponse {
+    return { reached: isSet(object.reached) ? globalThis.Number(object.reached) : 0 };
+  },
+
+  toJSON(message: PublishRateLimitResponse): unknown {
+    const obj: any = {};
+    if (message.reached !== 0) {
+      obj.reached = Math.round(message.reached);
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<PublishRateLimitResponse>, I>>(base?: I): PublishRateLimitResponse {
+    return PublishRateLimitResponse.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<PublishRateLimitResponse>, I>>(object: I): PublishRateLimitResponse {
+    const message = createBasePublishRateLimitResponse();
+    message.reached = object.reached ?? 0;
+    return message;
+  },
+};
+
+function createBaseDeleteRateLimitRequest(): DeleteRateLimitRequest {
+  return { target: "" };
+}
+
+export const DeleteRateLimitRequest: MessageFns<DeleteRateLimitRequest> = {
+  encode(message: DeleteRateLimitRequest, writer: BinaryWriter = new BinaryWriter()): BinaryWriter {
+    if (message.target !== "") {
+      writer.uint32(10).string(message.target);
+    }
+    return writer;
+  },
+
+  decode(input: BinaryReader | Uint8Array, length?: number): DeleteRateLimitRequest {
+    const reader = input instanceof BinaryReader ? input : new BinaryReader(input);
+    const previousRecursionDepth = (reader as any).__tsProtoDecodeDepth ?? 0;
+    if (previousRecursionDepth >= 100) {
+      throw new globalThis.Error("protobuf decode recursion limit exceeded");
+    }
+    (reader as any).__tsProtoDecodeDepth = previousRecursionDepth + 1;
+    try {
+      const end = length === undefined ? reader.len : reader.pos + length;
+      const message = createBaseDeleteRateLimitRequest();
+      while (reader.pos < end) {
+        const tag = reader.uint32();
+        switch (tag >>> 3) {
+          case 1: {
+            if (tag !== 10) {
+              break;
+            }
+
+            message.target = reader.string();
+            continue;
+          }
+        }
+        if ((tag & 7) === 4 || tag === 0) {
+          break;
+        }
+        reader.skip(tag & 7);
+      }
+      return message;
+    } finally {
+      (reader as any).__tsProtoDecodeDepth = previousRecursionDepth;
+    }
+  },
+
+  fromJSON(object: any): DeleteRateLimitRequest {
+    return { target: isSet(object.target) ? globalThis.String(object.target) : "" };
+  },
+
+  toJSON(message: DeleteRateLimitRequest): unknown {
+    const obj: any = {};
+    if (message.target !== "") {
+      obj.target = message.target;
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<DeleteRateLimitRequest>, I>>(base?: I): DeleteRateLimitRequest {
+    return DeleteRateLimitRequest.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<DeleteRateLimitRequest>, I>>(object: I): DeleteRateLimitRequest {
+    const message = createBaseDeleteRateLimitRequest();
+    message.target = object.target ?? "";
+    return message;
+  },
+};
+
+function createBaseDeleteRateLimitResponse(): DeleteRateLimitResponse {
+  return { reached: 0 };
+}
+
+export const DeleteRateLimitResponse: MessageFns<DeleteRateLimitResponse> = {
+  encode(message: DeleteRateLimitResponse, writer: BinaryWriter = new BinaryWriter()): BinaryWriter {
+    if (message.reached !== 0) {
+      writer.uint32(8).uint32(message.reached);
+    }
+    return writer;
+  },
+
+  decode(input: BinaryReader | Uint8Array, length?: number): DeleteRateLimitResponse {
+    const reader = input instanceof BinaryReader ? input : new BinaryReader(input);
+    const previousRecursionDepth = (reader as any).__tsProtoDecodeDepth ?? 0;
+    if (previousRecursionDepth >= 100) {
+      throw new globalThis.Error("protobuf decode recursion limit exceeded");
+    }
+    (reader as any).__tsProtoDecodeDepth = previousRecursionDepth + 1;
+    try {
+      const end = length === undefined ? reader.len : reader.pos + length;
+      const message = createBaseDeleteRateLimitResponse();
+      while (reader.pos < end) {
+        const tag = reader.uint32();
+        switch (tag >>> 3) {
+          case 1: {
+            if (tag !== 8) {
+              break;
+            }
+
+            message.reached = reader.uint32();
+            continue;
+          }
+        }
+        if ((tag & 7) === 4 || tag === 0) {
+          break;
+        }
+        reader.skip(tag & 7);
+      }
+      return message;
+    } finally {
+      (reader as any).__tsProtoDecodeDepth = previousRecursionDepth;
+    }
+  },
+
+  fromJSON(object: any): DeleteRateLimitResponse {
+    return { reached: isSet(object.reached) ? globalThis.Number(object.reached) : 0 };
+  },
+
+  toJSON(message: DeleteRateLimitResponse): unknown {
+    const obj: any = {};
+    if (message.reached !== 0) {
+      obj.reached = Math.round(message.reached);
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<DeleteRateLimitResponse>, I>>(base?: I): DeleteRateLimitResponse {
+    return DeleteRateLimitResponse.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<DeleteRateLimitResponse>, I>>(object: I): DeleteRateLimitResponse {
+    const message = createBaseDeleteRateLimitResponse();
+    message.reached = object.reached ?? 0;
+    return message;
+  },
+};
+
+function createBaseListRateLimitsRequest(): ListRateLimitsRequest {
+  return {};
+}
+
+export const ListRateLimitsRequest: MessageFns<ListRateLimitsRequest> = {
+  encode(_: ListRateLimitsRequest, writer: BinaryWriter = new BinaryWriter()): BinaryWriter {
+    return writer;
+  },
+
+  decode(input: BinaryReader | Uint8Array, length?: number): ListRateLimitsRequest {
+    const reader = input instanceof BinaryReader ? input : new BinaryReader(input);
+    const previousRecursionDepth = (reader as any).__tsProtoDecodeDepth ?? 0;
+    if (previousRecursionDepth >= 100) {
+      throw new globalThis.Error("protobuf decode recursion limit exceeded");
+    }
+    (reader as any).__tsProtoDecodeDepth = previousRecursionDepth + 1;
+    try {
+      const end = length === undefined ? reader.len : reader.pos + length;
+      const message = createBaseListRateLimitsRequest();
+      while (reader.pos < end) {
+        const tag = reader.uint32();
+        switch (tag >>> 3) {
+        }
+        if ((tag & 7) === 4 || tag === 0) {
+          break;
+        }
+        reader.skip(tag & 7);
+      }
+      return message;
+    } finally {
+      (reader as any).__tsProtoDecodeDepth = previousRecursionDepth;
+    }
+  },
+
+  fromJSON(_: any): ListRateLimitsRequest {
+    return {};
+  },
+
+  toJSON(_: ListRateLimitsRequest): unknown {
+    const obj: any = {};
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<ListRateLimitsRequest>, I>>(base?: I): ListRateLimitsRequest {
+    return ListRateLimitsRequest.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<ListRateLimitsRequest>, I>>(_: I): ListRateLimitsRequest {
+    const message = createBaseListRateLimitsRequest();
+    return message;
+  },
+};
+
+function createBaseListRateLimitsResponse(): ListRateLimitsResponse {
+  return { entries: [], effective: undefined };
+}
+
+export const ListRateLimitsResponse: MessageFns<ListRateLimitsResponse> = {
+  encode(message: ListRateLimitsResponse, writer: BinaryWriter = new BinaryWriter()): BinaryWriter {
+    for (const v of message.entries) {
+      RateLimitPolicyEntry.encode(v!, writer.uint32(10).fork()).join();
+    }
+    if (message.effective !== undefined) {
+      RateLimitPolicySpec.encode(message.effective, writer.uint32(18).fork()).join();
+    }
+    return writer;
+  },
+
+  decode(input: BinaryReader | Uint8Array, length?: number): ListRateLimitsResponse {
+    const reader = input instanceof BinaryReader ? input : new BinaryReader(input);
+    const previousRecursionDepth = (reader as any).__tsProtoDecodeDepth ?? 0;
+    if (previousRecursionDepth >= 100) {
+      throw new globalThis.Error("protobuf decode recursion limit exceeded");
+    }
+    (reader as any).__tsProtoDecodeDepth = previousRecursionDepth + 1;
+    try {
+      const end = length === undefined ? reader.len : reader.pos + length;
+      const message = createBaseListRateLimitsResponse();
+      while (reader.pos < end) {
+        const tag = reader.uint32();
+        switch (tag >>> 3) {
+          case 1: {
+            if (tag !== 10) {
+              break;
+            }
+
+            message.entries.push(RateLimitPolicyEntry.decode(reader, reader.uint32()));
+            continue;
+          }
+          case 2: {
+            if (tag !== 18) {
+              break;
+            }
+
+            message.effective = RateLimitPolicySpec.decode(reader, reader.uint32());
+            continue;
+          }
+        }
+        if ((tag & 7) === 4 || tag === 0) {
+          break;
+        }
+        reader.skip(tag & 7);
+      }
+      return message;
+    } finally {
+      (reader as any).__tsProtoDecodeDepth = previousRecursionDepth;
+    }
+  },
+
+  fromJSON(object: any): ListRateLimitsResponse {
+    return {
+      entries: globalThis.Array.isArray(object?.entries)
+        ? object.entries.map((e: any) => RateLimitPolicyEntry.fromJSON(e))
+        : [],
+      effective: isSet(object.effective) ? RateLimitPolicySpec.fromJSON(object.effective) : undefined,
+    };
+  },
+
+  toJSON(message: ListRateLimitsResponse): unknown {
+    const obj: any = {};
+    if (message.entries?.length) {
+      obj.entries = message.entries.map((e) => RateLimitPolicyEntry.toJSON(e));
+    }
+    if (message.effective !== undefined) {
+      obj.effective = RateLimitPolicySpec.toJSON(message.effective);
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<ListRateLimitsResponse>, I>>(base?: I): ListRateLimitsResponse {
+    return ListRateLimitsResponse.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<ListRateLimitsResponse>, I>>(object: I): ListRateLimitsResponse {
+    const message = createBaseListRateLimitsResponse();
+    message.entries = object.entries?.map((e) => RateLimitPolicyEntry.fromPartial(e)) || [];
+    message.effective = (object.effective !== undefined && object.effective !== null)
+      ? RateLimitPolicySpec.fromPartial(object.effective)
+      : undefined;
+    return message;
+  },
+};
+
+function createBaseResidencyPolicyEntry(): ResidencyPolicyEntry {
+  return { target: "", issuer: "", sinceUnixNanos: 0n, notAfterUnixNanos: 0n, policy: undefined };
+}
+
+export const ResidencyPolicyEntry: MessageFns<ResidencyPolicyEntry> = {
+  encode(message: ResidencyPolicyEntry, writer: BinaryWriter = new BinaryWriter()): BinaryWriter {
+    if (message.target !== "") {
+      writer.uint32(10).string(message.target);
+    }
+    if (message.issuer !== "") {
+      writer.uint32(18).string(message.issuer);
+    }
+    if (message.sinceUnixNanos !== 0n) {
+      if (BigInt.asIntN(64, message.sinceUnixNanos) !== message.sinceUnixNanos) {
+        throw new globalThis.Error("value provided for field message.sinceUnixNanos of type int64 too large");
+      }
+      writer.uint32(24).int64(message.sinceUnixNanos);
+    }
+    if (message.notAfterUnixNanos !== 0n) {
+      if (BigInt.asIntN(64, message.notAfterUnixNanos) !== message.notAfterUnixNanos) {
+        throw new globalThis.Error("value provided for field message.notAfterUnixNanos of type int64 too large");
+      }
+      writer.uint32(32).int64(message.notAfterUnixNanos);
+    }
+    if (message.policy !== undefined) {
+      ResidencyPolicySpec.encode(message.policy, writer.uint32(42).fork()).join();
+    }
+    return writer;
+  },
+
+  decode(input: BinaryReader | Uint8Array, length?: number): ResidencyPolicyEntry {
+    const reader = input instanceof BinaryReader ? input : new BinaryReader(input);
+    const previousRecursionDepth = (reader as any).__tsProtoDecodeDepth ?? 0;
+    if (previousRecursionDepth >= 100) {
+      throw new globalThis.Error("protobuf decode recursion limit exceeded");
+    }
+    (reader as any).__tsProtoDecodeDepth = previousRecursionDepth + 1;
+    try {
+      const end = length === undefined ? reader.len : reader.pos + length;
+      const message = createBaseResidencyPolicyEntry();
+      while (reader.pos < end) {
+        const tag = reader.uint32();
+        switch (tag >>> 3) {
+          case 1: {
+            if (tag !== 10) {
+              break;
+            }
+
+            message.target = reader.string();
+            continue;
+          }
+          case 2: {
+            if (tag !== 18) {
+              break;
+            }
+
+            message.issuer = reader.string();
+            continue;
+          }
+          case 3: {
+            if (tag !== 24) {
+              break;
+            }
+
+            message.sinceUnixNanos = reader.int64() as bigint;
+            continue;
+          }
+          case 4: {
+            if (tag !== 32) {
+              break;
+            }
+
+            message.notAfterUnixNanos = reader.int64() as bigint;
+            continue;
+          }
+          case 5: {
+            if (tag !== 42) {
+              break;
+            }
+
+            message.policy = ResidencyPolicySpec.decode(reader, reader.uint32());
+            continue;
+          }
+        }
+        if ((tag & 7) === 4 || tag === 0) {
+          break;
+        }
+        reader.skip(tag & 7);
+      }
+      return message;
+    } finally {
+      (reader as any).__tsProtoDecodeDepth = previousRecursionDepth;
+    }
+  },
+
+  fromJSON(object: any): ResidencyPolicyEntry {
+    return {
+      target: isSet(object.target) ? globalThis.String(object.target) : "",
+      issuer: isSet(object.issuer) ? globalThis.String(object.issuer) : "",
+      sinceUnixNanos: isSet(object.sinceUnixNanos)
+        ? BigInt(object.sinceUnixNanos)
+        : isSet(object.since_unix_nanos)
+        ? BigInt(object.since_unix_nanos)
+        : 0n,
+      notAfterUnixNanos: isSet(object.notAfterUnixNanos)
+        ? BigInt(object.notAfterUnixNanos)
+        : isSet(object.not_after_unix_nanos)
+        ? BigInt(object.not_after_unix_nanos)
+        : 0n,
+      policy: isSet(object.policy) ? ResidencyPolicySpec.fromJSON(object.policy) : undefined,
+    };
+  },
+
+  toJSON(message: ResidencyPolicyEntry): unknown {
+    const obj: any = {};
+    if (message.target !== "") {
+      obj.target = message.target;
+    }
+    if (message.issuer !== "") {
+      obj.issuer = message.issuer;
+    }
+    if (message.sinceUnixNanos !== 0n) {
+      obj.sinceUnixNanos = message.sinceUnixNanos.toString();
+    }
+    if (message.notAfterUnixNanos !== 0n) {
+      obj.notAfterUnixNanos = message.notAfterUnixNanos.toString();
+    }
+    if (message.policy !== undefined) {
+      obj.policy = ResidencyPolicySpec.toJSON(message.policy);
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<ResidencyPolicyEntry>, I>>(base?: I): ResidencyPolicyEntry {
+    return ResidencyPolicyEntry.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<ResidencyPolicyEntry>, I>>(object: I): ResidencyPolicyEntry {
+    const message = createBaseResidencyPolicyEntry();
+    message.target = object.target ?? "";
+    message.issuer = object.issuer ?? "";
+    message.sinceUnixNanos = (object.sinceUnixNanos !== undefined && object.sinceUnixNanos !== null)
+      ? BigInt(object.sinceUnixNanos)
+      : 0n;
+    message.notAfterUnixNanos = (object.notAfterUnixNanos !== undefined && object.notAfterUnixNanos !== null)
+      ? BigInt(object.notAfterUnixNanos)
+      : 0n;
+    message.policy = (object.policy !== undefined && object.policy !== null)
+      ? ResidencyPolicySpec.fromPartial(object.policy)
+      : undefined;
+    return message;
+  },
+};
+
+function createBasePublishResidencyRequest(): PublishResidencyRequest {
+  return { target: "", policy: undefined, notAfterUnixNanos: 0n };
+}
+
+export const PublishResidencyRequest: MessageFns<PublishResidencyRequest> = {
+  encode(message: PublishResidencyRequest, writer: BinaryWriter = new BinaryWriter()): BinaryWriter {
+    if (message.target !== "") {
+      writer.uint32(10).string(message.target);
+    }
+    if (message.policy !== undefined) {
+      ResidencyPolicySpec.encode(message.policy, writer.uint32(18).fork()).join();
+    }
+    if (message.notAfterUnixNanos !== 0n) {
+      if (BigInt.asIntN(64, message.notAfterUnixNanos) !== message.notAfterUnixNanos) {
+        throw new globalThis.Error("value provided for field message.notAfterUnixNanos of type int64 too large");
+      }
+      writer.uint32(24).int64(message.notAfterUnixNanos);
+    }
+    return writer;
+  },
+
+  decode(input: BinaryReader | Uint8Array, length?: number): PublishResidencyRequest {
+    const reader = input instanceof BinaryReader ? input : new BinaryReader(input);
+    const previousRecursionDepth = (reader as any).__tsProtoDecodeDepth ?? 0;
+    if (previousRecursionDepth >= 100) {
+      throw new globalThis.Error("protobuf decode recursion limit exceeded");
+    }
+    (reader as any).__tsProtoDecodeDepth = previousRecursionDepth + 1;
+    try {
+      const end = length === undefined ? reader.len : reader.pos + length;
+      const message = createBasePublishResidencyRequest();
+      while (reader.pos < end) {
+        const tag = reader.uint32();
+        switch (tag >>> 3) {
+          case 1: {
+            if (tag !== 10) {
+              break;
+            }
+
+            message.target = reader.string();
+            continue;
+          }
+          case 2: {
+            if (tag !== 18) {
+              break;
+            }
+
+            message.policy = ResidencyPolicySpec.decode(reader, reader.uint32());
+            continue;
+          }
+          case 3: {
+            if (tag !== 24) {
+              break;
+            }
+
+            message.notAfterUnixNanos = reader.int64() as bigint;
+            continue;
+          }
+        }
+        if ((tag & 7) === 4 || tag === 0) {
+          break;
+        }
+        reader.skip(tag & 7);
+      }
+      return message;
+    } finally {
+      (reader as any).__tsProtoDecodeDepth = previousRecursionDepth;
+    }
+  },
+
+  fromJSON(object: any): PublishResidencyRequest {
+    return {
+      target: isSet(object.target) ? globalThis.String(object.target) : "",
+      policy: isSet(object.policy) ? ResidencyPolicySpec.fromJSON(object.policy) : undefined,
+      notAfterUnixNanos: isSet(object.notAfterUnixNanos)
+        ? BigInt(object.notAfterUnixNanos)
+        : isSet(object.not_after_unix_nanos)
+        ? BigInt(object.not_after_unix_nanos)
+        : 0n,
+    };
+  },
+
+  toJSON(message: PublishResidencyRequest): unknown {
+    const obj: any = {};
+    if (message.target !== "") {
+      obj.target = message.target;
+    }
+    if (message.policy !== undefined) {
+      obj.policy = ResidencyPolicySpec.toJSON(message.policy);
+    }
+    if (message.notAfterUnixNanos !== 0n) {
+      obj.notAfterUnixNanos = message.notAfterUnixNanos.toString();
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<PublishResidencyRequest>, I>>(base?: I): PublishResidencyRequest {
+    return PublishResidencyRequest.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<PublishResidencyRequest>, I>>(object: I): PublishResidencyRequest {
+    const message = createBasePublishResidencyRequest();
+    message.target = object.target ?? "";
+    message.policy = (object.policy !== undefined && object.policy !== null)
+      ? ResidencyPolicySpec.fromPartial(object.policy)
+      : undefined;
+    message.notAfterUnixNanos = (object.notAfterUnixNanos !== undefined && object.notAfterUnixNanos !== null)
+      ? BigInt(object.notAfterUnixNanos)
+      : 0n;
+    return message;
+  },
+};
+
+function createBasePublishResidencyResponse(): PublishResidencyResponse {
+  return { reached: 0 };
+}
+
+export const PublishResidencyResponse: MessageFns<PublishResidencyResponse> = {
+  encode(message: PublishResidencyResponse, writer: BinaryWriter = new BinaryWriter()): BinaryWriter {
+    if (message.reached !== 0) {
+      writer.uint32(8).uint32(message.reached);
+    }
+    return writer;
+  },
+
+  decode(input: BinaryReader | Uint8Array, length?: number): PublishResidencyResponse {
+    const reader = input instanceof BinaryReader ? input : new BinaryReader(input);
+    const previousRecursionDepth = (reader as any).__tsProtoDecodeDepth ?? 0;
+    if (previousRecursionDepth >= 100) {
+      throw new globalThis.Error("protobuf decode recursion limit exceeded");
+    }
+    (reader as any).__tsProtoDecodeDepth = previousRecursionDepth + 1;
+    try {
+      const end = length === undefined ? reader.len : reader.pos + length;
+      const message = createBasePublishResidencyResponse();
+      while (reader.pos < end) {
+        const tag = reader.uint32();
+        switch (tag >>> 3) {
+          case 1: {
+            if (tag !== 8) {
+              break;
+            }
+
+            message.reached = reader.uint32();
+            continue;
+          }
+        }
+        if ((tag & 7) === 4 || tag === 0) {
+          break;
+        }
+        reader.skip(tag & 7);
+      }
+      return message;
+    } finally {
+      (reader as any).__tsProtoDecodeDepth = previousRecursionDepth;
+    }
+  },
+
+  fromJSON(object: any): PublishResidencyResponse {
+    return { reached: isSet(object.reached) ? globalThis.Number(object.reached) : 0 };
+  },
+
+  toJSON(message: PublishResidencyResponse): unknown {
+    const obj: any = {};
+    if (message.reached !== 0) {
+      obj.reached = Math.round(message.reached);
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<PublishResidencyResponse>, I>>(base?: I): PublishResidencyResponse {
+    return PublishResidencyResponse.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<PublishResidencyResponse>, I>>(object: I): PublishResidencyResponse {
+    const message = createBasePublishResidencyResponse();
+    message.reached = object.reached ?? 0;
+    return message;
+  },
+};
+
+function createBaseDeleteResidencyRequest(): DeleteResidencyRequest {
+  return { target: "" };
+}
+
+export const DeleteResidencyRequest: MessageFns<DeleteResidencyRequest> = {
+  encode(message: DeleteResidencyRequest, writer: BinaryWriter = new BinaryWriter()): BinaryWriter {
+    if (message.target !== "") {
+      writer.uint32(10).string(message.target);
+    }
+    return writer;
+  },
+
+  decode(input: BinaryReader | Uint8Array, length?: number): DeleteResidencyRequest {
+    const reader = input instanceof BinaryReader ? input : new BinaryReader(input);
+    const previousRecursionDepth = (reader as any).__tsProtoDecodeDepth ?? 0;
+    if (previousRecursionDepth >= 100) {
+      throw new globalThis.Error("protobuf decode recursion limit exceeded");
+    }
+    (reader as any).__tsProtoDecodeDepth = previousRecursionDepth + 1;
+    try {
+      const end = length === undefined ? reader.len : reader.pos + length;
+      const message = createBaseDeleteResidencyRequest();
+      while (reader.pos < end) {
+        const tag = reader.uint32();
+        switch (tag >>> 3) {
+          case 1: {
+            if (tag !== 10) {
+              break;
+            }
+
+            message.target = reader.string();
+            continue;
+          }
+        }
+        if ((tag & 7) === 4 || tag === 0) {
+          break;
+        }
+        reader.skip(tag & 7);
+      }
+      return message;
+    } finally {
+      (reader as any).__tsProtoDecodeDepth = previousRecursionDepth;
+    }
+  },
+
+  fromJSON(object: any): DeleteResidencyRequest {
+    return { target: isSet(object.target) ? globalThis.String(object.target) : "" };
+  },
+
+  toJSON(message: DeleteResidencyRequest): unknown {
+    const obj: any = {};
+    if (message.target !== "") {
+      obj.target = message.target;
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<DeleteResidencyRequest>, I>>(base?: I): DeleteResidencyRequest {
+    return DeleteResidencyRequest.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<DeleteResidencyRequest>, I>>(object: I): DeleteResidencyRequest {
+    const message = createBaseDeleteResidencyRequest();
+    message.target = object.target ?? "";
+    return message;
+  },
+};
+
+function createBaseDeleteResidencyResponse(): DeleteResidencyResponse {
+  return { reached: 0 };
+}
+
+export const DeleteResidencyResponse: MessageFns<DeleteResidencyResponse> = {
+  encode(message: DeleteResidencyResponse, writer: BinaryWriter = new BinaryWriter()): BinaryWriter {
+    if (message.reached !== 0) {
+      writer.uint32(8).uint32(message.reached);
+    }
+    return writer;
+  },
+
+  decode(input: BinaryReader | Uint8Array, length?: number): DeleteResidencyResponse {
+    const reader = input instanceof BinaryReader ? input : new BinaryReader(input);
+    const previousRecursionDepth = (reader as any).__tsProtoDecodeDepth ?? 0;
+    if (previousRecursionDepth >= 100) {
+      throw new globalThis.Error("protobuf decode recursion limit exceeded");
+    }
+    (reader as any).__tsProtoDecodeDepth = previousRecursionDepth + 1;
+    try {
+      const end = length === undefined ? reader.len : reader.pos + length;
+      const message = createBaseDeleteResidencyResponse();
+      while (reader.pos < end) {
+        const tag = reader.uint32();
+        switch (tag >>> 3) {
+          case 1: {
+            if (tag !== 8) {
+              break;
+            }
+
+            message.reached = reader.uint32();
+            continue;
+          }
+        }
+        if ((tag & 7) === 4 || tag === 0) {
+          break;
+        }
+        reader.skip(tag & 7);
+      }
+      return message;
+    } finally {
+      (reader as any).__tsProtoDecodeDepth = previousRecursionDepth;
+    }
+  },
+
+  fromJSON(object: any): DeleteResidencyResponse {
+    return { reached: isSet(object.reached) ? globalThis.Number(object.reached) : 0 };
+  },
+
+  toJSON(message: DeleteResidencyResponse): unknown {
+    const obj: any = {};
+    if (message.reached !== 0) {
+      obj.reached = Math.round(message.reached);
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<DeleteResidencyResponse>, I>>(base?: I): DeleteResidencyResponse {
+    return DeleteResidencyResponse.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<DeleteResidencyResponse>, I>>(object: I): DeleteResidencyResponse {
+    const message = createBaseDeleteResidencyResponse();
+    message.reached = object.reached ?? 0;
+    return message;
+  },
+};
+
+function createBaseListResidenciesRequest(): ListResidenciesRequest {
+  return {};
+}
+
+export const ListResidenciesRequest: MessageFns<ListResidenciesRequest> = {
+  encode(_: ListResidenciesRequest, writer: BinaryWriter = new BinaryWriter()): BinaryWriter {
+    return writer;
+  },
+
+  decode(input: BinaryReader | Uint8Array, length?: number): ListResidenciesRequest {
+    const reader = input instanceof BinaryReader ? input : new BinaryReader(input);
+    const previousRecursionDepth = (reader as any).__tsProtoDecodeDepth ?? 0;
+    if (previousRecursionDepth >= 100) {
+      throw new globalThis.Error("protobuf decode recursion limit exceeded");
+    }
+    (reader as any).__tsProtoDecodeDepth = previousRecursionDepth + 1;
+    try {
+      const end = length === undefined ? reader.len : reader.pos + length;
+      const message = createBaseListResidenciesRequest();
+      while (reader.pos < end) {
+        const tag = reader.uint32();
+        switch (tag >>> 3) {
+        }
+        if ((tag & 7) === 4 || tag === 0) {
+          break;
+        }
+        reader.skip(tag & 7);
+      }
+      return message;
+    } finally {
+      (reader as any).__tsProtoDecodeDepth = previousRecursionDepth;
+    }
+  },
+
+  fromJSON(_: any): ListResidenciesRequest {
+    return {};
+  },
+
+  toJSON(_: ListResidenciesRequest): unknown {
+    const obj: any = {};
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<ListResidenciesRequest>, I>>(base?: I): ListResidenciesRequest {
+    return ListResidenciesRequest.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<ListResidenciesRequest>, I>>(_: I): ListResidenciesRequest {
+    const message = createBaseListResidenciesRequest();
+    return message;
+  },
+};
+
+function createBaseListResidenciesResponse(): ListResidenciesResponse {
+  return { entries: [], effective: [] };
+}
+
+export const ListResidenciesResponse: MessageFns<ListResidenciesResponse> = {
+  encode(message: ListResidenciesResponse, writer: BinaryWriter = new BinaryWriter()): BinaryWriter {
+    for (const v of message.entries) {
+      ResidencyPolicyEntry.encode(v!, writer.uint32(10).fork()).join();
+    }
+    for (const v of message.effective) {
+      ResidencyRuleSpec.encode(v!, writer.uint32(18).fork()).join();
+    }
+    return writer;
+  },
+
+  decode(input: BinaryReader | Uint8Array, length?: number): ListResidenciesResponse {
+    const reader = input instanceof BinaryReader ? input : new BinaryReader(input);
+    const previousRecursionDepth = (reader as any).__tsProtoDecodeDepth ?? 0;
+    if (previousRecursionDepth >= 100) {
+      throw new globalThis.Error("protobuf decode recursion limit exceeded");
+    }
+    (reader as any).__tsProtoDecodeDepth = previousRecursionDepth + 1;
+    try {
+      const end = length === undefined ? reader.len : reader.pos + length;
+      const message = createBaseListResidenciesResponse();
+      while (reader.pos < end) {
+        const tag = reader.uint32();
+        switch (tag >>> 3) {
+          case 1: {
+            if (tag !== 10) {
+              break;
+            }
+
+            message.entries.push(ResidencyPolicyEntry.decode(reader, reader.uint32()));
+            continue;
+          }
+          case 2: {
+            if (tag !== 18) {
+              break;
+            }
+
+            message.effective.push(ResidencyRuleSpec.decode(reader, reader.uint32()));
+            continue;
+          }
+        }
+        if ((tag & 7) === 4 || tag === 0) {
+          break;
+        }
+        reader.skip(tag & 7);
+      }
+      return message;
+    } finally {
+      (reader as any).__tsProtoDecodeDepth = previousRecursionDepth;
+    }
+  },
+
+  fromJSON(object: any): ListResidenciesResponse {
+    return {
+      entries: globalThis.Array.isArray(object?.entries)
+        ? object.entries.map((e: any) => ResidencyPolicyEntry.fromJSON(e))
+        : [],
+      effective: globalThis.Array.isArray(object?.effective)
+        ? object.effective.map((e: any) => ResidencyRuleSpec.fromJSON(e))
+        : [],
+    };
+  },
+
+  toJSON(message: ListResidenciesResponse): unknown {
+    const obj: any = {};
+    if (message.entries?.length) {
+      obj.entries = message.entries.map((e) => ResidencyPolicyEntry.toJSON(e));
+    }
+    if (message.effective?.length) {
+      obj.effective = message.effective.map((e) => ResidencyRuleSpec.toJSON(e));
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<ListResidenciesResponse>, I>>(base?: I): ListResidenciesResponse {
+    return ListResidenciesResponse.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<ListResidenciesResponse>, I>>(object: I): ListResidenciesResponse {
+    const message = createBaseListResidenciesResponse();
+    message.entries = object.entries?.map((e) => ResidencyPolicyEntry.fromPartial(e)) || [];
+    message.effective = object.effective?.map((e) => ResidencyRuleSpec.fromPartial(e)) || [];
+    return message;
+  },
+};
+
+function createBaseCanaryRuleSpec(): CanaryRuleSpec {
+  return {
+    id: "",
+    dstPrefix: "",
+    proto: 0,
+    portMin: 0,
+    portMax: 0,
+    action: 0,
+    banner: "",
+    autoQuarantine: false,
+    autoQuarantineTtlSec: 0,
+  };
+}
+
+export const CanaryRuleSpec: MessageFns<CanaryRuleSpec> = {
+  encode(message: CanaryRuleSpec, writer: BinaryWriter = new BinaryWriter()): BinaryWriter {
+    if (message.id !== "") {
+      writer.uint32(10).string(message.id);
+    }
+    if (message.dstPrefix !== "") {
+      writer.uint32(18).string(message.dstPrefix);
+    }
+    if (message.proto !== 0) {
+      writer.uint32(24).uint32(message.proto);
+    }
+    if (message.portMin !== 0) {
+      writer.uint32(32).uint32(message.portMin);
+    }
+    if (message.portMax !== 0) {
+      writer.uint32(40).uint32(message.portMax);
+    }
+    if (message.action !== 0) {
+      writer.uint32(48).int32(message.action);
+    }
+    if (message.banner !== "") {
+      writer.uint32(58).string(message.banner);
+    }
+    if (message.autoQuarantine !== false) {
+      writer.uint32(64).bool(message.autoQuarantine);
+    }
+    if (message.autoQuarantineTtlSec !== 0) {
+      writer.uint32(72).uint32(message.autoQuarantineTtlSec);
+    }
+    return writer;
+  },
+
+  decode(input: BinaryReader | Uint8Array, length?: number): CanaryRuleSpec {
+    const reader = input instanceof BinaryReader ? input : new BinaryReader(input);
+    const previousRecursionDepth = (reader as any).__tsProtoDecodeDepth ?? 0;
+    if (previousRecursionDepth >= 100) {
+      throw new globalThis.Error("protobuf decode recursion limit exceeded");
+    }
+    (reader as any).__tsProtoDecodeDepth = previousRecursionDepth + 1;
+    try {
+      const end = length === undefined ? reader.len : reader.pos + length;
+      const message = createBaseCanaryRuleSpec();
+      while (reader.pos < end) {
+        const tag = reader.uint32();
+        switch (tag >>> 3) {
+          case 1: {
+            if (tag !== 10) {
+              break;
+            }
+
+            message.id = reader.string();
+            continue;
+          }
+          case 2: {
+            if (tag !== 18) {
+              break;
+            }
+
+            message.dstPrefix = reader.string();
+            continue;
+          }
+          case 3: {
+            if (tag !== 24) {
+              break;
+            }
+
+            message.proto = reader.uint32();
+            continue;
+          }
+          case 4: {
+            if (tag !== 32) {
+              break;
+            }
+
+            message.portMin = reader.uint32();
+            continue;
+          }
+          case 5: {
+            if (tag !== 40) {
+              break;
+            }
+
+            message.portMax = reader.uint32();
+            continue;
+          }
+          case 6: {
+            if (tag !== 48) {
+              break;
+            }
+
+            message.action = reader.int32() as any;
+            continue;
+          }
+          case 7: {
+            if (tag !== 58) {
+              break;
+            }
+
+            message.banner = reader.string();
+            continue;
+          }
+          case 8: {
+            if (tag !== 64) {
+              break;
+            }
+
+            message.autoQuarantine = reader.bool();
+            continue;
+          }
+          case 9: {
+            if (tag !== 72) {
+              break;
+            }
+
+            message.autoQuarantineTtlSec = reader.uint32();
+            continue;
+          }
+        }
+        if ((tag & 7) === 4 || tag === 0) {
+          break;
+        }
+        reader.skip(tag & 7);
+      }
+      return message;
+    } finally {
+      (reader as any).__tsProtoDecodeDepth = previousRecursionDepth;
+    }
+  },
+
+  fromJSON(object: any): CanaryRuleSpec {
+    return {
+      id: isSet(object.id) ? globalThis.String(object.id) : "",
+      dstPrefix: isSet(object.dstPrefix)
+        ? globalThis.String(object.dstPrefix)
+        : isSet(object.dst_prefix)
+        ? globalThis.String(object.dst_prefix)
+        : "",
+      proto: isSet(object.proto) ? globalThis.Number(object.proto) : 0,
+      portMin: isSet(object.portMin)
+        ? globalThis.Number(object.portMin)
+        : isSet(object.port_min)
+        ? globalThis.Number(object.port_min)
+        : 0,
+      portMax: isSet(object.portMax)
+        ? globalThis.Number(object.portMax)
+        : isSet(object.port_max)
+        ? globalThis.Number(object.port_max)
+        : 0,
+      action: isSet(object.action) ? canaryActionFromJSON(object.action) : 0,
+      banner: isSet(object.banner) ? globalThis.String(object.banner) : "",
+      autoQuarantine: isSet(object.autoQuarantine)
+        ? globalThis.Boolean(object.autoQuarantine)
+        : isSet(object.auto_quarantine)
+        ? globalThis.Boolean(object.auto_quarantine)
+        : false,
+      autoQuarantineTtlSec: isSet(object.autoQuarantineTtlSec)
+        ? globalThis.Number(object.autoQuarantineTtlSec)
+        : isSet(object.auto_quarantine_ttl_sec)
+        ? globalThis.Number(object.auto_quarantine_ttl_sec)
+        : 0,
+    };
+  },
+
+  toJSON(message: CanaryRuleSpec): unknown {
+    const obj: any = {};
+    if (message.id !== "") {
+      obj.id = message.id;
+    }
+    if (message.dstPrefix !== "") {
+      obj.dstPrefix = message.dstPrefix;
+    }
+    if (message.proto !== 0) {
+      obj.proto = Math.round(message.proto);
+    }
+    if (message.portMin !== 0) {
+      obj.portMin = Math.round(message.portMin);
+    }
+    if (message.portMax !== 0) {
+      obj.portMax = Math.round(message.portMax);
+    }
+    if (message.action !== 0) {
+      obj.action = canaryActionToJSON(message.action);
+    }
+    if (message.banner !== "") {
+      obj.banner = message.banner;
+    }
+    if (message.autoQuarantine !== false) {
+      obj.autoQuarantine = message.autoQuarantine;
+    }
+    if (message.autoQuarantineTtlSec !== 0) {
+      obj.autoQuarantineTtlSec = Math.round(message.autoQuarantineTtlSec);
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<CanaryRuleSpec>, I>>(base?: I): CanaryRuleSpec {
+    return CanaryRuleSpec.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<CanaryRuleSpec>, I>>(object: I): CanaryRuleSpec {
+    const message = createBaseCanaryRuleSpec();
+    message.id = object.id ?? "";
+    message.dstPrefix = object.dstPrefix ?? "";
+    message.proto = object.proto ?? 0;
+    message.portMin = object.portMin ?? 0;
+    message.portMax = object.portMax ?? 0;
+    message.action = object.action ?? 0;
+    message.banner = object.banner ?? "";
+    message.autoQuarantine = object.autoQuarantine ?? false;
+    message.autoQuarantineTtlSec = object.autoQuarantineTtlSec ?? 0;
+    return message;
+  },
+};
+
+function createBaseCanaryPolicySpec(): CanaryPolicySpec {
+  return { rules: [] };
+}
+
+export const CanaryPolicySpec: MessageFns<CanaryPolicySpec> = {
+  encode(message: CanaryPolicySpec, writer: BinaryWriter = new BinaryWriter()): BinaryWriter {
+    for (const v of message.rules) {
+      CanaryRuleSpec.encode(v!, writer.uint32(10).fork()).join();
+    }
+    return writer;
+  },
+
+  decode(input: BinaryReader | Uint8Array, length?: number): CanaryPolicySpec {
+    const reader = input instanceof BinaryReader ? input : new BinaryReader(input);
+    const previousRecursionDepth = (reader as any).__tsProtoDecodeDepth ?? 0;
+    if (previousRecursionDepth >= 100) {
+      throw new globalThis.Error("protobuf decode recursion limit exceeded");
+    }
+    (reader as any).__tsProtoDecodeDepth = previousRecursionDepth + 1;
+    try {
+      const end = length === undefined ? reader.len : reader.pos + length;
+      const message = createBaseCanaryPolicySpec();
+      while (reader.pos < end) {
+        const tag = reader.uint32();
+        switch (tag >>> 3) {
+          case 1: {
+            if (tag !== 10) {
+              break;
+            }
+
+            message.rules.push(CanaryRuleSpec.decode(reader, reader.uint32()));
+            continue;
+          }
+        }
+        if ((tag & 7) === 4 || tag === 0) {
+          break;
+        }
+        reader.skip(tag & 7);
+      }
+      return message;
+    } finally {
+      (reader as any).__tsProtoDecodeDepth = previousRecursionDepth;
+    }
+  },
+
+  fromJSON(object: any): CanaryPolicySpec {
+    return {
+      rules: globalThis.Array.isArray(object?.rules) ? object.rules.map((e: any) => CanaryRuleSpec.fromJSON(e)) : [],
+    };
+  },
+
+  toJSON(message: CanaryPolicySpec): unknown {
+    const obj: any = {};
+    if (message.rules?.length) {
+      obj.rules = message.rules.map((e) => CanaryRuleSpec.toJSON(e));
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<CanaryPolicySpec>, I>>(base?: I): CanaryPolicySpec {
+    return CanaryPolicySpec.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<CanaryPolicySpec>, I>>(object: I): CanaryPolicySpec {
+    const message = createBaseCanaryPolicySpec();
+    message.rules = object.rules?.map((e) => CanaryRuleSpec.fromPartial(e)) || [];
+    return message;
+  },
+};
+
+function createBaseCanaryPolicyEntry(): CanaryPolicyEntry {
+  return { target: "", issuer: "", sinceUnixNanos: 0n, notAfterUnixNanos: 0n, policy: undefined };
+}
+
+export const CanaryPolicyEntry: MessageFns<CanaryPolicyEntry> = {
+  encode(message: CanaryPolicyEntry, writer: BinaryWriter = new BinaryWriter()): BinaryWriter {
+    if (message.target !== "") {
+      writer.uint32(10).string(message.target);
+    }
+    if (message.issuer !== "") {
+      writer.uint32(18).string(message.issuer);
+    }
+    if (message.sinceUnixNanos !== 0n) {
+      if (BigInt.asIntN(64, message.sinceUnixNanos) !== message.sinceUnixNanos) {
+        throw new globalThis.Error("value provided for field message.sinceUnixNanos of type int64 too large");
+      }
+      writer.uint32(24).int64(message.sinceUnixNanos);
+    }
+    if (message.notAfterUnixNanos !== 0n) {
+      if (BigInt.asIntN(64, message.notAfterUnixNanos) !== message.notAfterUnixNanos) {
+        throw new globalThis.Error("value provided for field message.notAfterUnixNanos of type int64 too large");
+      }
+      writer.uint32(32).int64(message.notAfterUnixNanos);
+    }
+    if (message.policy !== undefined) {
+      CanaryPolicySpec.encode(message.policy, writer.uint32(42).fork()).join();
+    }
+    return writer;
+  },
+
+  decode(input: BinaryReader | Uint8Array, length?: number): CanaryPolicyEntry {
+    const reader = input instanceof BinaryReader ? input : new BinaryReader(input);
+    const previousRecursionDepth = (reader as any).__tsProtoDecodeDepth ?? 0;
+    if (previousRecursionDepth >= 100) {
+      throw new globalThis.Error("protobuf decode recursion limit exceeded");
+    }
+    (reader as any).__tsProtoDecodeDepth = previousRecursionDepth + 1;
+    try {
+      const end = length === undefined ? reader.len : reader.pos + length;
+      const message = createBaseCanaryPolicyEntry();
+      while (reader.pos < end) {
+        const tag = reader.uint32();
+        switch (tag >>> 3) {
+          case 1: {
+            if (tag !== 10) {
+              break;
+            }
+
+            message.target = reader.string();
+            continue;
+          }
+          case 2: {
+            if (tag !== 18) {
+              break;
+            }
+
+            message.issuer = reader.string();
+            continue;
+          }
+          case 3: {
+            if (tag !== 24) {
+              break;
+            }
+
+            message.sinceUnixNanos = reader.int64() as bigint;
+            continue;
+          }
+          case 4: {
+            if (tag !== 32) {
+              break;
+            }
+
+            message.notAfterUnixNanos = reader.int64() as bigint;
+            continue;
+          }
+          case 5: {
+            if (tag !== 42) {
+              break;
+            }
+
+            message.policy = CanaryPolicySpec.decode(reader, reader.uint32());
+            continue;
+          }
+        }
+        if ((tag & 7) === 4 || tag === 0) {
+          break;
+        }
+        reader.skip(tag & 7);
+      }
+      return message;
+    } finally {
+      (reader as any).__tsProtoDecodeDepth = previousRecursionDepth;
+    }
+  },
+
+  fromJSON(object: any): CanaryPolicyEntry {
+    return {
+      target: isSet(object.target) ? globalThis.String(object.target) : "",
+      issuer: isSet(object.issuer) ? globalThis.String(object.issuer) : "",
+      sinceUnixNanos: isSet(object.sinceUnixNanos)
+        ? BigInt(object.sinceUnixNanos)
+        : isSet(object.since_unix_nanos)
+        ? BigInt(object.since_unix_nanos)
+        : 0n,
+      notAfterUnixNanos: isSet(object.notAfterUnixNanos)
+        ? BigInt(object.notAfterUnixNanos)
+        : isSet(object.not_after_unix_nanos)
+        ? BigInt(object.not_after_unix_nanos)
+        : 0n,
+      policy: isSet(object.policy) ? CanaryPolicySpec.fromJSON(object.policy) : undefined,
+    };
+  },
+
+  toJSON(message: CanaryPolicyEntry): unknown {
+    const obj: any = {};
+    if (message.target !== "") {
+      obj.target = message.target;
+    }
+    if (message.issuer !== "") {
+      obj.issuer = message.issuer;
+    }
+    if (message.sinceUnixNanos !== 0n) {
+      obj.sinceUnixNanos = message.sinceUnixNanos.toString();
+    }
+    if (message.notAfterUnixNanos !== 0n) {
+      obj.notAfterUnixNanos = message.notAfterUnixNanos.toString();
+    }
+    if (message.policy !== undefined) {
+      obj.policy = CanaryPolicySpec.toJSON(message.policy);
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<CanaryPolicyEntry>, I>>(base?: I): CanaryPolicyEntry {
+    return CanaryPolicyEntry.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<CanaryPolicyEntry>, I>>(object: I): CanaryPolicyEntry {
+    const message = createBaseCanaryPolicyEntry();
+    message.target = object.target ?? "";
+    message.issuer = object.issuer ?? "";
+    message.sinceUnixNanos = (object.sinceUnixNanos !== undefined && object.sinceUnixNanos !== null)
+      ? BigInt(object.sinceUnixNanos)
+      : 0n;
+    message.notAfterUnixNanos = (object.notAfterUnixNanos !== undefined && object.notAfterUnixNanos !== null)
+      ? BigInt(object.notAfterUnixNanos)
+      : 0n;
+    message.policy = (object.policy !== undefined && object.policy !== null)
+      ? CanaryPolicySpec.fromPartial(object.policy)
+      : undefined;
+    return message;
+  },
+};
+
+function createBasePublishCanaryRequest(): PublishCanaryRequest {
+  return { target: "", policy: undefined, notAfterUnixNanos: 0n };
+}
+
+export const PublishCanaryRequest: MessageFns<PublishCanaryRequest> = {
+  encode(message: PublishCanaryRequest, writer: BinaryWriter = new BinaryWriter()): BinaryWriter {
+    if (message.target !== "") {
+      writer.uint32(10).string(message.target);
+    }
+    if (message.policy !== undefined) {
+      CanaryPolicySpec.encode(message.policy, writer.uint32(18).fork()).join();
+    }
+    if (message.notAfterUnixNanos !== 0n) {
+      if (BigInt.asIntN(64, message.notAfterUnixNanos) !== message.notAfterUnixNanos) {
+        throw new globalThis.Error("value provided for field message.notAfterUnixNanos of type int64 too large");
+      }
+      writer.uint32(24).int64(message.notAfterUnixNanos);
+    }
+    return writer;
+  },
+
+  decode(input: BinaryReader | Uint8Array, length?: number): PublishCanaryRequest {
+    const reader = input instanceof BinaryReader ? input : new BinaryReader(input);
+    const previousRecursionDepth = (reader as any).__tsProtoDecodeDepth ?? 0;
+    if (previousRecursionDepth >= 100) {
+      throw new globalThis.Error("protobuf decode recursion limit exceeded");
+    }
+    (reader as any).__tsProtoDecodeDepth = previousRecursionDepth + 1;
+    try {
+      const end = length === undefined ? reader.len : reader.pos + length;
+      const message = createBasePublishCanaryRequest();
+      while (reader.pos < end) {
+        const tag = reader.uint32();
+        switch (tag >>> 3) {
+          case 1: {
+            if (tag !== 10) {
+              break;
+            }
+
+            message.target = reader.string();
+            continue;
+          }
+          case 2: {
+            if (tag !== 18) {
+              break;
+            }
+
+            message.policy = CanaryPolicySpec.decode(reader, reader.uint32());
+            continue;
+          }
+          case 3: {
+            if (tag !== 24) {
+              break;
+            }
+
+            message.notAfterUnixNanos = reader.int64() as bigint;
+            continue;
+          }
+        }
+        if ((tag & 7) === 4 || tag === 0) {
+          break;
+        }
+        reader.skip(tag & 7);
+      }
+      return message;
+    } finally {
+      (reader as any).__tsProtoDecodeDepth = previousRecursionDepth;
+    }
+  },
+
+  fromJSON(object: any): PublishCanaryRequest {
+    return {
+      target: isSet(object.target) ? globalThis.String(object.target) : "",
+      policy: isSet(object.policy) ? CanaryPolicySpec.fromJSON(object.policy) : undefined,
+      notAfterUnixNanos: isSet(object.notAfterUnixNanos)
+        ? BigInt(object.notAfterUnixNanos)
+        : isSet(object.not_after_unix_nanos)
+        ? BigInt(object.not_after_unix_nanos)
+        : 0n,
+    };
+  },
+
+  toJSON(message: PublishCanaryRequest): unknown {
+    const obj: any = {};
+    if (message.target !== "") {
+      obj.target = message.target;
+    }
+    if (message.policy !== undefined) {
+      obj.policy = CanaryPolicySpec.toJSON(message.policy);
+    }
+    if (message.notAfterUnixNanos !== 0n) {
+      obj.notAfterUnixNanos = message.notAfterUnixNanos.toString();
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<PublishCanaryRequest>, I>>(base?: I): PublishCanaryRequest {
+    return PublishCanaryRequest.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<PublishCanaryRequest>, I>>(object: I): PublishCanaryRequest {
+    const message = createBasePublishCanaryRequest();
+    message.target = object.target ?? "";
+    message.policy = (object.policy !== undefined && object.policy !== null)
+      ? CanaryPolicySpec.fromPartial(object.policy)
+      : undefined;
+    message.notAfterUnixNanos = (object.notAfterUnixNanos !== undefined && object.notAfterUnixNanos !== null)
+      ? BigInt(object.notAfterUnixNanos)
+      : 0n;
+    return message;
+  },
+};
+
+function createBasePublishCanaryResponse(): PublishCanaryResponse {
+  return { reached: 0 };
+}
+
+export const PublishCanaryResponse: MessageFns<PublishCanaryResponse> = {
+  encode(message: PublishCanaryResponse, writer: BinaryWriter = new BinaryWriter()): BinaryWriter {
+    if (message.reached !== 0) {
+      writer.uint32(8).uint32(message.reached);
+    }
+    return writer;
+  },
+
+  decode(input: BinaryReader | Uint8Array, length?: number): PublishCanaryResponse {
+    const reader = input instanceof BinaryReader ? input : new BinaryReader(input);
+    const previousRecursionDepth = (reader as any).__tsProtoDecodeDepth ?? 0;
+    if (previousRecursionDepth >= 100) {
+      throw new globalThis.Error("protobuf decode recursion limit exceeded");
+    }
+    (reader as any).__tsProtoDecodeDepth = previousRecursionDepth + 1;
+    try {
+      const end = length === undefined ? reader.len : reader.pos + length;
+      const message = createBasePublishCanaryResponse();
+      while (reader.pos < end) {
+        const tag = reader.uint32();
+        switch (tag >>> 3) {
+          case 1: {
+            if (tag !== 8) {
+              break;
+            }
+
+            message.reached = reader.uint32();
+            continue;
+          }
+        }
+        if ((tag & 7) === 4 || tag === 0) {
+          break;
+        }
+        reader.skip(tag & 7);
+      }
+      return message;
+    } finally {
+      (reader as any).__tsProtoDecodeDepth = previousRecursionDepth;
+    }
+  },
+
+  fromJSON(object: any): PublishCanaryResponse {
+    return { reached: isSet(object.reached) ? globalThis.Number(object.reached) : 0 };
+  },
+
+  toJSON(message: PublishCanaryResponse): unknown {
+    const obj: any = {};
+    if (message.reached !== 0) {
+      obj.reached = Math.round(message.reached);
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<PublishCanaryResponse>, I>>(base?: I): PublishCanaryResponse {
+    return PublishCanaryResponse.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<PublishCanaryResponse>, I>>(object: I): PublishCanaryResponse {
+    const message = createBasePublishCanaryResponse();
+    message.reached = object.reached ?? 0;
+    return message;
+  },
+};
+
+function createBaseDeleteCanaryRequest(): DeleteCanaryRequest {
+  return { target: "" };
+}
+
+export const DeleteCanaryRequest: MessageFns<DeleteCanaryRequest> = {
+  encode(message: DeleteCanaryRequest, writer: BinaryWriter = new BinaryWriter()): BinaryWriter {
+    if (message.target !== "") {
+      writer.uint32(10).string(message.target);
+    }
+    return writer;
+  },
+
+  decode(input: BinaryReader | Uint8Array, length?: number): DeleteCanaryRequest {
+    const reader = input instanceof BinaryReader ? input : new BinaryReader(input);
+    const previousRecursionDepth = (reader as any).__tsProtoDecodeDepth ?? 0;
+    if (previousRecursionDepth >= 100) {
+      throw new globalThis.Error("protobuf decode recursion limit exceeded");
+    }
+    (reader as any).__tsProtoDecodeDepth = previousRecursionDepth + 1;
+    try {
+      const end = length === undefined ? reader.len : reader.pos + length;
+      const message = createBaseDeleteCanaryRequest();
+      while (reader.pos < end) {
+        const tag = reader.uint32();
+        switch (tag >>> 3) {
+          case 1: {
+            if (tag !== 10) {
+              break;
+            }
+
+            message.target = reader.string();
+            continue;
+          }
+        }
+        if ((tag & 7) === 4 || tag === 0) {
+          break;
+        }
+        reader.skip(tag & 7);
+      }
+      return message;
+    } finally {
+      (reader as any).__tsProtoDecodeDepth = previousRecursionDepth;
+    }
+  },
+
+  fromJSON(object: any): DeleteCanaryRequest {
+    return { target: isSet(object.target) ? globalThis.String(object.target) : "" };
+  },
+
+  toJSON(message: DeleteCanaryRequest): unknown {
+    const obj: any = {};
+    if (message.target !== "") {
+      obj.target = message.target;
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<DeleteCanaryRequest>, I>>(base?: I): DeleteCanaryRequest {
+    return DeleteCanaryRequest.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<DeleteCanaryRequest>, I>>(object: I): DeleteCanaryRequest {
+    const message = createBaseDeleteCanaryRequest();
+    message.target = object.target ?? "";
+    return message;
+  },
+};
+
+function createBaseDeleteCanaryResponse(): DeleteCanaryResponse {
+  return { reached: 0 };
+}
+
+export const DeleteCanaryResponse: MessageFns<DeleteCanaryResponse> = {
+  encode(message: DeleteCanaryResponse, writer: BinaryWriter = new BinaryWriter()): BinaryWriter {
+    if (message.reached !== 0) {
+      writer.uint32(8).uint32(message.reached);
+    }
+    return writer;
+  },
+
+  decode(input: BinaryReader | Uint8Array, length?: number): DeleteCanaryResponse {
+    const reader = input instanceof BinaryReader ? input : new BinaryReader(input);
+    const previousRecursionDepth = (reader as any).__tsProtoDecodeDepth ?? 0;
+    if (previousRecursionDepth >= 100) {
+      throw new globalThis.Error("protobuf decode recursion limit exceeded");
+    }
+    (reader as any).__tsProtoDecodeDepth = previousRecursionDepth + 1;
+    try {
+      const end = length === undefined ? reader.len : reader.pos + length;
+      const message = createBaseDeleteCanaryResponse();
+      while (reader.pos < end) {
+        const tag = reader.uint32();
+        switch (tag >>> 3) {
+          case 1: {
+            if (tag !== 8) {
+              break;
+            }
+
+            message.reached = reader.uint32();
+            continue;
+          }
+        }
+        if ((tag & 7) === 4 || tag === 0) {
+          break;
+        }
+        reader.skip(tag & 7);
+      }
+      return message;
+    } finally {
+      (reader as any).__tsProtoDecodeDepth = previousRecursionDepth;
+    }
+  },
+
+  fromJSON(object: any): DeleteCanaryResponse {
+    return { reached: isSet(object.reached) ? globalThis.Number(object.reached) : 0 };
+  },
+
+  toJSON(message: DeleteCanaryResponse): unknown {
+    const obj: any = {};
+    if (message.reached !== 0) {
+      obj.reached = Math.round(message.reached);
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<DeleteCanaryResponse>, I>>(base?: I): DeleteCanaryResponse {
+    return DeleteCanaryResponse.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<DeleteCanaryResponse>, I>>(object: I): DeleteCanaryResponse {
+    const message = createBaseDeleteCanaryResponse();
+    message.reached = object.reached ?? 0;
+    return message;
+  },
+};
+
+function createBaseListCanariesRequest(): ListCanariesRequest {
+  return {};
+}
+
+export const ListCanariesRequest: MessageFns<ListCanariesRequest> = {
+  encode(_: ListCanariesRequest, writer: BinaryWriter = new BinaryWriter()): BinaryWriter {
+    return writer;
+  },
+
+  decode(input: BinaryReader | Uint8Array, length?: number): ListCanariesRequest {
+    const reader = input instanceof BinaryReader ? input : new BinaryReader(input);
+    const previousRecursionDepth = (reader as any).__tsProtoDecodeDepth ?? 0;
+    if (previousRecursionDepth >= 100) {
+      throw new globalThis.Error("protobuf decode recursion limit exceeded");
+    }
+    (reader as any).__tsProtoDecodeDepth = previousRecursionDepth + 1;
+    try {
+      const end = length === undefined ? reader.len : reader.pos + length;
+      const message = createBaseListCanariesRequest();
+      while (reader.pos < end) {
+        const tag = reader.uint32();
+        switch (tag >>> 3) {
+        }
+        if ((tag & 7) === 4 || tag === 0) {
+          break;
+        }
+        reader.skip(tag & 7);
+      }
+      return message;
+    } finally {
+      (reader as any).__tsProtoDecodeDepth = previousRecursionDepth;
+    }
+  },
+
+  fromJSON(_: any): ListCanariesRequest {
+    return {};
+  },
+
+  toJSON(_: ListCanariesRequest): unknown {
+    const obj: any = {};
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<ListCanariesRequest>, I>>(base?: I): ListCanariesRequest {
+    return ListCanariesRequest.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<ListCanariesRequest>, I>>(_: I): ListCanariesRequest {
+    const message = createBaseListCanariesRequest();
+    return message;
+  },
+};
+
+function createBaseListCanariesResponse(): ListCanariesResponse {
+  return { entries: [] };
+}
+
+export const ListCanariesResponse: MessageFns<ListCanariesResponse> = {
+  encode(message: ListCanariesResponse, writer: BinaryWriter = new BinaryWriter()): BinaryWriter {
+    for (const v of message.entries) {
+      CanaryPolicyEntry.encode(v!, writer.uint32(10).fork()).join();
+    }
+    return writer;
+  },
+
+  decode(input: BinaryReader | Uint8Array, length?: number): ListCanariesResponse {
+    const reader = input instanceof BinaryReader ? input : new BinaryReader(input);
+    const previousRecursionDepth = (reader as any).__tsProtoDecodeDepth ?? 0;
+    if (previousRecursionDepth >= 100) {
+      throw new globalThis.Error("protobuf decode recursion limit exceeded");
+    }
+    (reader as any).__tsProtoDecodeDepth = previousRecursionDepth + 1;
+    try {
+      const end = length === undefined ? reader.len : reader.pos + length;
+      const message = createBaseListCanariesResponse();
+      while (reader.pos < end) {
+        const tag = reader.uint32();
+        switch (tag >>> 3) {
+          case 1: {
+            if (tag !== 10) {
+              break;
+            }
+
+            message.entries.push(CanaryPolicyEntry.decode(reader, reader.uint32()));
+            continue;
+          }
+        }
+        if ((tag & 7) === 4 || tag === 0) {
+          break;
+        }
+        reader.skip(tag & 7);
+      }
+      return message;
+    } finally {
+      (reader as any).__tsProtoDecodeDepth = previousRecursionDepth;
+    }
+  },
+
+  fromJSON(object: any): ListCanariesResponse {
+    return {
+      entries: globalThis.Array.isArray(object?.entries)
+        ? object.entries.map((e: any) => CanaryPolicyEntry.fromJSON(e))
+        : [],
+    };
+  },
+
+  toJSON(message: ListCanariesResponse): unknown {
+    const obj: any = {};
+    if (message.entries?.length) {
+      obj.entries = message.entries.map((e) => CanaryPolicyEntry.toJSON(e));
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<ListCanariesResponse>, I>>(base?: I): ListCanariesResponse {
+    return ListCanariesResponse.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<ListCanariesResponse>, I>>(object: I): ListCanariesResponse {
+    const message = createBaseListCanariesResponse();
+    message.entries = object.entries?.map((e) => CanaryPolicyEntry.fromPartial(e)) || [];
+    return message;
+  },
+};
+
+function createBaseTarpitPolicySpec(): TarpitPolicySpec {
+  return { id: "", dstPrefix: "", portMin: 0, portMax: 0, windowSize: 0, banner: "", trickleIntervalMs: 0 };
+}
+
+export const TarpitPolicySpec: MessageFns<TarpitPolicySpec> = {
+  encode(message: TarpitPolicySpec, writer: BinaryWriter = new BinaryWriter()): BinaryWriter {
+    if (message.id !== "") {
+      writer.uint32(10).string(message.id);
+    }
+    if (message.dstPrefix !== "") {
+      writer.uint32(18).string(message.dstPrefix);
+    }
+    if (message.portMin !== 0) {
+      writer.uint32(24).uint32(message.portMin);
+    }
+    if (message.portMax !== 0) {
+      writer.uint32(32).uint32(message.portMax);
+    }
+    if (message.windowSize !== 0) {
+      writer.uint32(40).uint32(message.windowSize);
+    }
+    if (message.banner !== "") {
+      writer.uint32(50).string(message.banner);
+    }
+    if (message.trickleIntervalMs !== 0) {
+      writer.uint32(56).uint32(message.trickleIntervalMs);
+    }
+    return writer;
+  },
+
+  decode(input: BinaryReader | Uint8Array, length?: number): TarpitPolicySpec {
+    const reader = input instanceof BinaryReader ? input : new BinaryReader(input);
+    const previousRecursionDepth = (reader as any).__tsProtoDecodeDepth ?? 0;
+    if (previousRecursionDepth >= 100) {
+      throw new globalThis.Error("protobuf decode recursion limit exceeded");
+    }
+    (reader as any).__tsProtoDecodeDepth = previousRecursionDepth + 1;
+    try {
+      const end = length === undefined ? reader.len : reader.pos + length;
+      const message = createBaseTarpitPolicySpec();
+      while (reader.pos < end) {
+        const tag = reader.uint32();
+        switch (tag >>> 3) {
+          case 1: {
+            if (tag !== 10) {
+              break;
+            }
+
+            message.id = reader.string();
+            continue;
+          }
+          case 2: {
+            if (tag !== 18) {
+              break;
+            }
+
+            message.dstPrefix = reader.string();
+            continue;
+          }
+          case 3: {
+            if (tag !== 24) {
+              break;
+            }
+
+            message.portMin = reader.uint32();
+            continue;
+          }
+          case 4: {
+            if (tag !== 32) {
+              break;
+            }
+
+            message.portMax = reader.uint32();
+            continue;
+          }
+          case 5: {
+            if (tag !== 40) {
+              break;
+            }
+
+            message.windowSize = reader.uint32();
+            continue;
+          }
+          case 6: {
+            if (tag !== 50) {
+              break;
+            }
+
+            message.banner = reader.string();
+            continue;
+          }
+          case 7: {
+            if (tag !== 56) {
+              break;
+            }
+
+            message.trickleIntervalMs = reader.uint32();
+            continue;
+          }
+        }
+        if ((tag & 7) === 4 || tag === 0) {
+          break;
+        }
+        reader.skip(tag & 7);
+      }
+      return message;
+    } finally {
+      (reader as any).__tsProtoDecodeDepth = previousRecursionDepth;
+    }
+  },
+
+  fromJSON(object: any): TarpitPolicySpec {
+    return {
+      id: isSet(object.id) ? globalThis.String(object.id) : "",
+      dstPrefix: isSet(object.dstPrefix)
+        ? globalThis.String(object.dstPrefix)
+        : isSet(object.dst_prefix)
+        ? globalThis.String(object.dst_prefix)
+        : "",
+      portMin: isSet(object.portMin)
+        ? globalThis.Number(object.portMin)
+        : isSet(object.port_min)
+        ? globalThis.Number(object.port_min)
+        : 0,
+      portMax: isSet(object.portMax)
+        ? globalThis.Number(object.portMax)
+        : isSet(object.port_max)
+        ? globalThis.Number(object.port_max)
+        : 0,
+      windowSize: isSet(object.windowSize)
+        ? globalThis.Number(object.windowSize)
+        : isSet(object.window_size)
+        ? globalThis.Number(object.window_size)
+        : 0,
+      banner: isSet(object.banner) ? globalThis.String(object.banner) : "",
+      trickleIntervalMs: isSet(object.trickleIntervalMs)
+        ? globalThis.Number(object.trickleIntervalMs)
+        : isSet(object.trickle_interval_ms)
+        ? globalThis.Number(object.trickle_interval_ms)
+        : 0,
+    };
+  },
+
+  toJSON(message: TarpitPolicySpec): unknown {
+    const obj: any = {};
+    if (message.id !== "") {
+      obj.id = message.id;
+    }
+    if (message.dstPrefix !== "") {
+      obj.dstPrefix = message.dstPrefix;
+    }
+    if (message.portMin !== 0) {
+      obj.portMin = Math.round(message.portMin);
+    }
+    if (message.portMax !== 0) {
+      obj.portMax = Math.round(message.portMax);
+    }
+    if (message.windowSize !== 0) {
+      obj.windowSize = Math.round(message.windowSize);
+    }
+    if (message.banner !== "") {
+      obj.banner = message.banner;
+    }
+    if (message.trickleIntervalMs !== 0) {
+      obj.trickleIntervalMs = Math.round(message.trickleIntervalMs);
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<TarpitPolicySpec>, I>>(base?: I): TarpitPolicySpec {
+    return TarpitPolicySpec.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<TarpitPolicySpec>, I>>(object: I): TarpitPolicySpec {
+    const message = createBaseTarpitPolicySpec();
+    message.id = object.id ?? "";
+    message.dstPrefix = object.dstPrefix ?? "";
+    message.portMin = object.portMin ?? 0;
+    message.portMax = object.portMax ?? 0;
+    message.windowSize = object.windowSize ?? 0;
+    message.banner = object.banner ?? "";
+    message.trickleIntervalMs = object.trickleIntervalMs ?? 0;
+    return message;
+  },
+};
+
+function createBaseTarpitPolicyEntry(): TarpitPolicyEntry {
+  return { suspect: "", issuer: "", sinceUnixNanos: 0n, notAfterUnixNanos: 0n, policy: undefined };
+}
+
+export const TarpitPolicyEntry: MessageFns<TarpitPolicyEntry> = {
+  encode(message: TarpitPolicyEntry, writer: BinaryWriter = new BinaryWriter()): BinaryWriter {
+    if (message.suspect !== "") {
+      writer.uint32(10).string(message.suspect);
+    }
+    if (message.issuer !== "") {
+      writer.uint32(18).string(message.issuer);
+    }
+    if (message.sinceUnixNanos !== 0n) {
+      if (BigInt.asIntN(64, message.sinceUnixNanos) !== message.sinceUnixNanos) {
+        throw new globalThis.Error("value provided for field message.sinceUnixNanos of type int64 too large");
+      }
+      writer.uint32(24).int64(message.sinceUnixNanos);
+    }
+    if (message.notAfterUnixNanos !== 0n) {
+      if (BigInt.asIntN(64, message.notAfterUnixNanos) !== message.notAfterUnixNanos) {
+        throw new globalThis.Error("value provided for field message.notAfterUnixNanos of type int64 too large");
+      }
+      writer.uint32(32).int64(message.notAfterUnixNanos);
+    }
+    if (message.policy !== undefined) {
+      TarpitPolicySpec.encode(message.policy, writer.uint32(42).fork()).join();
+    }
+    return writer;
+  },
+
+  decode(input: BinaryReader | Uint8Array, length?: number): TarpitPolicyEntry {
+    const reader = input instanceof BinaryReader ? input : new BinaryReader(input);
+    const previousRecursionDepth = (reader as any).__tsProtoDecodeDepth ?? 0;
+    if (previousRecursionDepth >= 100) {
+      throw new globalThis.Error("protobuf decode recursion limit exceeded");
+    }
+    (reader as any).__tsProtoDecodeDepth = previousRecursionDepth + 1;
+    try {
+      const end = length === undefined ? reader.len : reader.pos + length;
+      const message = createBaseTarpitPolicyEntry();
+      while (reader.pos < end) {
+        const tag = reader.uint32();
+        switch (tag >>> 3) {
+          case 1: {
+            if (tag !== 10) {
+              break;
+            }
+
+            message.suspect = reader.string();
+            continue;
+          }
+          case 2: {
+            if (tag !== 18) {
+              break;
+            }
+
+            message.issuer = reader.string();
+            continue;
+          }
+          case 3: {
+            if (tag !== 24) {
+              break;
+            }
+
+            message.sinceUnixNanos = reader.int64() as bigint;
+            continue;
+          }
+          case 4: {
+            if (tag !== 32) {
+              break;
+            }
+
+            message.notAfterUnixNanos = reader.int64() as bigint;
+            continue;
+          }
+          case 5: {
+            if (tag !== 42) {
+              break;
+            }
+
+            message.policy = TarpitPolicySpec.decode(reader, reader.uint32());
+            continue;
+          }
+        }
+        if ((tag & 7) === 4 || tag === 0) {
+          break;
+        }
+        reader.skip(tag & 7);
+      }
+      return message;
+    } finally {
+      (reader as any).__tsProtoDecodeDepth = previousRecursionDepth;
+    }
+  },
+
+  fromJSON(object: any): TarpitPolicyEntry {
+    return {
+      suspect: isSet(object.suspect) ? globalThis.String(object.suspect) : "",
+      issuer: isSet(object.issuer) ? globalThis.String(object.issuer) : "",
+      sinceUnixNanos: isSet(object.sinceUnixNanos)
+        ? BigInt(object.sinceUnixNanos)
+        : isSet(object.since_unix_nanos)
+        ? BigInt(object.since_unix_nanos)
+        : 0n,
+      notAfterUnixNanos: isSet(object.notAfterUnixNanos)
+        ? BigInt(object.notAfterUnixNanos)
+        : isSet(object.not_after_unix_nanos)
+        ? BigInt(object.not_after_unix_nanos)
+        : 0n,
+      policy: isSet(object.policy) ? TarpitPolicySpec.fromJSON(object.policy) : undefined,
+    };
+  },
+
+  toJSON(message: TarpitPolicyEntry): unknown {
+    const obj: any = {};
+    if (message.suspect !== "") {
+      obj.suspect = message.suspect;
+    }
+    if (message.issuer !== "") {
+      obj.issuer = message.issuer;
+    }
+    if (message.sinceUnixNanos !== 0n) {
+      obj.sinceUnixNanos = message.sinceUnixNanos.toString();
+    }
+    if (message.notAfterUnixNanos !== 0n) {
+      obj.notAfterUnixNanos = message.notAfterUnixNanos.toString();
+    }
+    if (message.policy !== undefined) {
+      obj.policy = TarpitPolicySpec.toJSON(message.policy);
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<TarpitPolicyEntry>, I>>(base?: I): TarpitPolicyEntry {
+    return TarpitPolicyEntry.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<TarpitPolicyEntry>, I>>(object: I): TarpitPolicyEntry {
+    const message = createBaseTarpitPolicyEntry();
+    message.suspect = object.suspect ?? "";
+    message.issuer = object.issuer ?? "";
+    message.sinceUnixNanos = (object.sinceUnixNanos !== undefined && object.sinceUnixNanos !== null)
+      ? BigInt(object.sinceUnixNanos)
+      : 0n;
+    message.notAfterUnixNanos = (object.notAfterUnixNanos !== undefined && object.notAfterUnixNanos !== null)
+      ? BigInt(object.notAfterUnixNanos)
+      : 0n;
+    message.policy = (object.policy !== undefined && object.policy !== null)
+      ? TarpitPolicySpec.fromPartial(object.policy)
+      : undefined;
+    return message;
+  },
+};
+
+function createBasePublishTarpitRequest(): PublishTarpitRequest {
+  return { suspect: "", policy: undefined, notAfterUnixNanos: 0n };
+}
+
+export const PublishTarpitRequest: MessageFns<PublishTarpitRequest> = {
+  encode(message: PublishTarpitRequest, writer: BinaryWriter = new BinaryWriter()): BinaryWriter {
+    if (message.suspect !== "") {
+      writer.uint32(10).string(message.suspect);
+    }
+    if (message.policy !== undefined) {
+      TarpitPolicySpec.encode(message.policy, writer.uint32(18).fork()).join();
+    }
+    if (message.notAfterUnixNanos !== 0n) {
+      if (BigInt.asIntN(64, message.notAfterUnixNanos) !== message.notAfterUnixNanos) {
+        throw new globalThis.Error("value provided for field message.notAfterUnixNanos of type int64 too large");
+      }
+      writer.uint32(24).int64(message.notAfterUnixNanos);
+    }
+    return writer;
+  },
+
+  decode(input: BinaryReader | Uint8Array, length?: number): PublishTarpitRequest {
+    const reader = input instanceof BinaryReader ? input : new BinaryReader(input);
+    const previousRecursionDepth = (reader as any).__tsProtoDecodeDepth ?? 0;
+    if (previousRecursionDepth >= 100) {
+      throw new globalThis.Error("protobuf decode recursion limit exceeded");
+    }
+    (reader as any).__tsProtoDecodeDepth = previousRecursionDepth + 1;
+    try {
+      const end = length === undefined ? reader.len : reader.pos + length;
+      const message = createBasePublishTarpitRequest();
+      while (reader.pos < end) {
+        const tag = reader.uint32();
+        switch (tag >>> 3) {
+          case 1: {
+            if (tag !== 10) {
+              break;
+            }
+
+            message.suspect = reader.string();
+            continue;
+          }
+          case 2: {
+            if (tag !== 18) {
+              break;
+            }
+
+            message.policy = TarpitPolicySpec.decode(reader, reader.uint32());
+            continue;
+          }
+          case 3: {
+            if (tag !== 24) {
+              break;
+            }
+
+            message.notAfterUnixNanos = reader.int64() as bigint;
+            continue;
+          }
+        }
+        if ((tag & 7) === 4 || tag === 0) {
+          break;
+        }
+        reader.skip(tag & 7);
+      }
+      return message;
+    } finally {
+      (reader as any).__tsProtoDecodeDepth = previousRecursionDepth;
+    }
+  },
+
+  fromJSON(object: any): PublishTarpitRequest {
+    return {
+      suspect: isSet(object.suspect) ? globalThis.String(object.suspect) : "",
+      policy: isSet(object.policy) ? TarpitPolicySpec.fromJSON(object.policy) : undefined,
+      notAfterUnixNanos: isSet(object.notAfterUnixNanos)
+        ? BigInt(object.notAfterUnixNanos)
+        : isSet(object.not_after_unix_nanos)
+        ? BigInt(object.not_after_unix_nanos)
+        : 0n,
+    };
+  },
+
+  toJSON(message: PublishTarpitRequest): unknown {
+    const obj: any = {};
+    if (message.suspect !== "") {
+      obj.suspect = message.suspect;
+    }
+    if (message.policy !== undefined) {
+      obj.policy = TarpitPolicySpec.toJSON(message.policy);
+    }
+    if (message.notAfterUnixNanos !== 0n) {
+      obj.notAfterUnixNanos = message.notAfterUnixNanos.toString();
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<PublishTarpitRequest>, I>>(base?: I): PublishTarpitRequest {
+    return PublishTarpitRequest.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<PublishTarpitRequest>, I>>(object: I): PublishTarpitRequest {
+    const message = createBasePublishTarpitRequest();
+    message.suspect = object.suspect ?? "";
+    message.policy = (object.policy !== undefined && object.policy !== null)
+      ? TarpitPolicySpec.fromPartial(object.policy)
+      : undefined;
+    message.notAfterUnixNanos = (object.notAfterUnixNanos !== undefined && object.notAfterUnixNanos !== null)
+      ? BigInt(object.notAfterUnixNanos)
+      : 0n;
+    return message;
+  },
+};
+
+function createBasePublishTarpitResponse(): PublishTarpitResponse {
+  return { reached: 0 };
+}
+
+export const PublishTarpitResponse: MessageFns<PublishTarpitResponse> = {
+  encode(message: PublishTarpitResponse, writer: BinaryWriter = new BinaryWriter()): BinaryWriter {
+    if (message.reached !== 0) {
+      writer.uint32(8).uint32(message.reached);
+    }
+    return writer;
+  },
+
+  decode(input: BinaryReader | Uint8Array, length?: number): PublishTarpitResponse {
+    const reader = input instanceof BinaryReader ? input : new BinaryReader(input);
+    const previousRecursionDepth = (reader as any).__tsProtoDecodeDepth ?? 0;
+    if (previousRecursionDepth >= 100) {
+      throw new globalThis.Error("protobuf decode recursion limit exceeded");
+    }
+    (reader as any).__tsProtoDecodeDepth = previousRecursionDepth + 1;
+    try {
+      const end = length === undefined ? reader.len : reader.pos + length;
+      const message = createBasePublishTarpitResponse();
+      while (reader.pos < end) {
+        const tag = reader.uint32();
+        switch (tag >>> 3) {
+          case 1: {
+            if (tag !== 8) {
+              break;
+            }
+
+            message.reached = reader.uint32();
+            continue;
+          }
+        }
+        if ((tag & 7) === 4 || tag === 0) {
+          break;
+        }
+        reader.skip(tag & 7);
+      }
+      return message;
+    } finally {
+      (reader as any).__tsProtoDecodeDepth = previousRecursionDepth;
+    }
+  },
+
+  fromJSON(object: any): PublishTarpitResponse {
+    return { reached: isSet(object.reached) ? globalThis.Number(object.reached) : 0 };
+  },
+
+  toJSON(message: PublishTarpitResponse): unknown {
+    const obj: any = {};
+    if (message.reached !== 0) {
+      obj.reached = Math.round(message.reached);
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<PublishTarpitResponse>, I>>(base?: I): PublishTarpitResponse {
+    return PublishTarpitResponse.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<PublishTarpitResponse>, I>>(object: I): PublishTarpitResponse {
+    const message = createBasePublishTarpitResponse();
+    message.reached = object.reached ?? 0;
+    return message;
+  },
+};
+
+function createBaseDeleteTarpitRequest(): DeleteTarpitRequest {
+  return { suspect: "" };
+}
+
+export const DeleteTarpitRequest: MessageFns<DeleteTarpitRequest> = {
+  encode(message: DeleteTarpitRequest, writer: BinaryWriter = new BinaryWriter()): BinaryWriter {
+    if (message.suspect !== "") {
+      writer.uint32(10).string(message.suspect);
+    }
+    return writer;
+  },
+
+  decode(input: BinaryReader | Uint8Array, length?: number): DeleteTarpitRequest {
+    const reader = input instanceof BinaryReader ? input : new BinaryReader(input);
+    const previousRecursionDepth = (reader as any).__tsProtoDecodeDepth ?? 0;
+    if (previousRecursionDepth >= 100) {
+      throw new globalThis.Error("protobuf decode recursion limit exceeded");
+    }
+    (reader as any).__tsProtoDecodeDepth = previousRecursionDepth + 1;
+    try {
+      const end = length === undefined ? reader.len : reader.pos + length;
+      const message = createBaseDeleteTarpitRequest();
+      while (reader.pos < end) {
+        const tag = reader.uint32();
+        switch (tag >>> 3) {
+          case 1: {
+            if (tag !== 10) {
+              break;
+            }
+
+            message.suspect = reader.string();
+            continue;
+          }
+        }
+        if ((tag & 7) === 4 || tag === 0) {
+          break;
+        }
+        reader.skip(tag & 7);
+      }
+      return message;
+    } finally {
+      (reader as any).__tsProtoDecodeDepth = previousRecursionDepth;
+    }
+  },
+
+  fromJSON(object: any): DeleteTarpitRequest {
+    return { suspect: isSet(object.suspect) ? globalThis.String(object.suspect) : "" };
+  },
+
+  toJSON(message: DeleteTarpitRequest): unknown {
+    const obj: any = {};
+    if (message.suspect !== "") {
+      obj.suspect = message.suspect;
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<DeleteTarpitRequest>, I>>(base?: I): DeleteTarpitRequest {
+    return DeleteTarpitRequest.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<DeleteTarpitRequest>, I>>(object: I): DeleteTarpitRequest {
+    const message = createBaseDeleteTarpitRequest();
+    message.suspect = object.suspect ?? "";
+    return message;
+  },
+};
+
+function createBaseDeleteTarpitResponse(): DeleteTarpitResponse {
+  return { reached: 0 };
+}
+
+export const DeleteTarpitResponse: MessageFns<DeleteTarpitResponse> = {
+  encode(message: DeleteTarpitResponse, writer: BinaryWriter = new BinaryWriter()): BinaryWriter {
+    if (message.reached !== 0) {
+      writer.uint32(8).uint32(message.reached);
+    }
+    return writer;
+  },
+
+  decode(input: BinaryReader | Uint8Array, length?: number): DeleteTarpitResponse {
+    const reader = input instanceof BinaryReader ? input : new BinaryReader(input);
+    const previousRecursionDepth = (reader as any).__tsProtoDecodeDepth ?? 0;
+    if (previousRecursionDepth >= 100) {
+      throw new globalThis.Error("protobuf decode recursion limit exceeded");
+    }
+    (reader as any).__tsProtoDecodeDepth = previousRecursionDepth + 1;
+    try {
+      const end = length === undefined ? reader.len : reader.pos + length;
+      const message = createBaseDeleteTarpitResponse();
+      while (reader.pos < end) {
+        const tag = reader.uint32();
+        switch (tag >>> 3) {
+          case 1: {
+            if (tag !== 8) {
+              break;
+            }
+
+            message.reached = reader.uint32();
+            continue;
+          }
+        }
+        if ((tag & 7) === 4 || tag === 0) {
+          break;
+        }
+        reader.skip(tag & 7);
+      }
+      return message;
+    } finally {
+      (reader as any).__tsProtoDecodeDepth = previousRecursionDepth;
+    }
+  },
+
+  fromJSON(object: any): DeleteTarpitResponse {
+    return { reached: isSet(object.reached) ? globalThis.Number(object.reached) : 0 };
+  },
+
+  toJSON(message: DeleteTarpitResponse): unknown {
+    const obj: any = {};
+    if (message.reached !== 0) {
+      obj.reached = Math.round(message.reached);
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<DeleteTarpitResponse>, I>>(base?: I): DeleteTarpitResponse {
+    return DeleteTarpitResponse.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<DeleteTarpitResponse>, I>>(object: I): DeleteTarpitResponse {
+    const message = createBaseDeleteTarpitResponse();
+    message.reached = object.reached ?? 0;
+    return message;
+  },
+};
+
+function createBaseListTarpitsRequest(): ListTarpitsRequest {
+  return {};
+}
+
+export const ListTarpitsRequest: MessageFns<ListTarpitsRequest> = {
+  encode(_: ListTarpitsRequest, writer: BinaryWriter = new BinaryWriter()): BinaryWriter {
+    return writer;
+  },
+
+  decode(input: BinaryReader | Uint8Array, length?: number): ListTarpitsRequest {
+    const reader = input instanceof BinaryReader ? input : new BinaryReader(input);
+    const previousRecursionDepth = (reader as any).__tsProtoDecodeDepth ?? 0;
+    if (previousRecursionDepth >= 100) {
+      throw new globalThis.Error("protobuf decode recursion limit exceeded");
+    }
+    (reader as any).__tsProtoDecodeDepth = previousRecursionDepth + 1;
+    try {
+      const end = length === undefined ? reader.len : reader.pos + length;
+      const message = createBaseListTarpitsRequest();
+      while (reader.pos < end) {
+        const tag = reader.uint32();
+        switch (tag >>> 3) {
+        }
+        if ((tag & 7) === 4 || tag === 0) {
+          break;
+        }
+        reader.skip(tag & 7);
+      }
+      return message;
+    } finally {
+      (reader as any).__tsProtoDecodeDepth = previousRecursionDepth;
+    }
+  },
+
+  fromJSON(_: any): ListTarpitsRequest {
+    return {};
+  },
+
+  toJSON(_: ListTarpitsRequest): unknown {
+    const obj: any = {};
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<ListTarpitsRequest>, I>>(base?: I): ListTarpitsRequest {
+    return ListTarpitsRequest.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<ListTarpitsRequest>, I>>(_: I): ListTarpitsRequest {
+    const message = createBaseListTarpitsRequest();
+    return message;
+  },
+};
+
+function createBaseListTarpitsResponse(): ListTarpitsResponse {
+  return { entries: [] };
+}
+
+export const ListTarpitsResponse: MessageFns<ListTarpitsResponse> = {
+  encode(message: ListTarpitsResponse, writer: BinaryWriter = new BinaryWriter()): BinaryWriter {
+    for (const v of message.entries) {
+      TarpitPolicyEntry.encode(v!, writer.uint32(10).fork()).join();
+    }
+    return writer;
+  },
+
+  decode(input: BinaryReader | Uint8Array, length?: number): ListTarpitsResponse {
+    const reader = input instanceof BinaryReader ? input : new BinaryReader(input);
+    const previousRecursionDepth = (reader as any).__tsProtoDecodeDepth ?? 0;
+    if (previousRecursionDepth >= 100) {
+      throw new globalThis.Error("protobuf decode recursion limit exceeded");
+    }
+    (reader as any).__tsProtoDecodeDepth = previousRecursionDepth + 1;
+    try {
+      const end = length === undefined ? reader.len : reader.pos + length;
+      const message = createBaseListTarpitsResponse();
+      while (reader.pos < end) {
+        const tag = reader.uint32();
+        switch (tag >>> 3) {
+          case 1: {
+            if (tag !== 10) {
+              break;
+            }
+
+            message.entries.push(TarpitPolicyEntry.decode(reader, reader.uint32()));
+            continue;
+          }
+        }
+        if ((tag & 7) === 4 || tag === 0) {
+          break;
+        }
+        reader.skip(tag & 7);
+      }
+      return message;
+    } finally {
+      (reader as any).__tsProtoDecodeDepth = previousRecursionDepth;
+    }
+  },
+
+  fromJSON(object: any): ListTarpitsResponse {
+    return {
+      entries: globalThis.Array.isArray(object?.entries)
+        ? object.entries.map((e: any) => TarpitPolicyEntry.fromJSON(e))
+        : [],
+    };
+  },
+
+  toJSON(message: ListTarpitsResponse): unknown {
+    const obj: any = {};
+    if (message.entries?.length) {
+      obj.entries = message.entries.map((e) => TarpitPolicyEntry.toJSON(e));
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<ListTarpitsResponse>, I>>(base?: I): ListTarpitsResponse {
+    return ListTarpitsResponse.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<ListTarpitsResponse>, I>>(object: I): ListTarpitsResponse {
+    const message = createBaseListTarpitsResponse();
+    message.entries = object.entries?.map((e) => TarpitPolicyEntry.fromPartial(e)) || [];
+    return message;
+  },
+};
+
+function createBaseMiragePolicySpec(): MiragePolicySpec {
+  return { id: "", prefixes: [], ports: [], banners: [] };
+}
+
+export const MiragePolicySpec: MessageFns<MiragePolicySpec> = {
+  encode(message: MiragePolicySpec, writer: BinaryWriter = new BinaryWriter()): BinaryWriter {
+    if (message.id !== "") {
+      writer.uint32(10).string(message.id);
+    }
+    for (const v of message.prefixes) {
+      writer.uint32(18).string(v!);
+    }
+    if (message.ports.length !== 0) {
+      writer.uint32(26).fork();
+      for (const v of message.ports) {
+        writer.uint32(v);
+      }
+      writer.join();
+    }
+    for (const v of message.banners) {
+      writer.uint32(34).string(v!);
+    }
+    return writer;
+  },
+
+  decode(input: BinaryReader | Uint8Array, length?: number): MiragePolicySpec {
+    const reader = input instanceof BinaryReader ? input : new BinaryReader(input);
+    const previousRecursionDepth = (reader as any).__tsProtoDecodeDepth ?? 0;
+    if (previousRecursionDepth >= 100) {
+      throw new globalThis.Error("protobuf decode recursion limit exceeded");
+    }
+    (reader as any).__tsProtoDecodeDepth = previousRecursionDepth + 1;
+    try {
+      const end = length === undefined ? reader.len : reader.pos + length;
+      const message = createBaseMiragePolicySpec();
+      while (reader.pos < end) {
+        const tag = reader.uint32();
+        switch (tag >>> 3) {
+          case 1: {
+            if (tag !== 10) {
+              break;
+            }
+
+            message.id = reader.string();
+            continue;
+          }
+          case 2: {
+            if (tag !== 18) {
+              break;
+            }
+
+            message.prefixes.push(reader.string());
+            continue;
+          }
+          case 3: {
+            if (tag === 24) {
+              message.ports.push(reader.uint32());
+
+              continue;
+            }
+
+            if (tag === 26) {
+              const end2 = reader.uint32() + reader.pos;
+              while (reader.pos < end2) {
+                message.ports.push(reader.uint32());
+              }
+
+              continue;
+            }
+
+            break;
+          }
+          case 4: {
+            if (tag !== 34) {
+              break;
+            }
+
+            message.banners.push(reader.string());
+            continue;
+          }
+        }
+        if ((tag & 7) === 4 || tag === 0) {
+          break;
+        }
+        reader.skip(tag & 7);
+      }
+      return message;
+    } finally {
+      (reader as any).__tsProtoDecodeDepth = previousRecursionDepth;
+    }
+  },
+
+  fromJSON(object: any): MiragePolicySpec {
+    return {
+      id: isSet(object.id) ? globalThis.String(object.id) : "",
+      prefixes: globalThis.Array.isArray(object?.prefixes) ? object.prefixes.map((e: any) => globalThis.String(e)) : [],
+      ports: globalThis.Array.isArray(object?.ports) ? object.ports.map((e: any) => globalThis.Number(e)) : [],
+      banners: globalThis.Array.isArray(object?.banners) ? object.banners.map((e: any) => globalThis.String(e)) : [],
+    };
+  },
+
+  toJSON(message: MiragePolicySpec): unknown {
+    const obj: any = {};
+    if (message.id !== "") {
+      obj.id = message.id;
+    }
+    if (message.prefixes?.length) {
+      obj.prefixes = message.prefixes;
+    }
+    if (message.ports?.length) {
+      obj.ports = message.ports.map((e) => Math.round(e));
+    }
+    if (message.banners?.length) {
+      obj.banners = message.banners;
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<MiragePolicySpec>, I>>(base?: I): MiragePolicySpec {
+    return MiragePolicySpec.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<MiragePolicySpec>, I>>(object: I): MiragePolicySpec {
+    const message = createBaseMiragePolicySpec();
+    message.id = object.id ?? "";
+    message.prefixes = object.prefixes?.map((e) => e) || [];
+    message.ports = object.ports?.map((e) => e) || [];
+    message.banners = object.banners?.map((e) => e) || [];
+    return message;
+  },
+};
+
+function createBaseMiragePolicyEntry(): MiragePolicyEntry {
+  return { suspect: "", issuer: "", sinceUnixNanos: 0n, notAfterUnixNanos: 0n, policy: undefined };
+}
+
+export const MiragePolicyEntry: MessageFns<MiragePolicyEntry> = {
+  encode(message: MiragePolicyEntry, writer: BinaryWriter = new BinaryWriter()): BinaryWriter {
+    if (message.suspect !== "") {
+      writer.uint32(10).string(message.suspect);
+    }
+    if (message.issuer !== "") {
+      writer.uint32(18).string(message.issuer);
+    }
+    if (message.sinceUnixNanos !== 0n) {
+      if (BigInt.asIntN(64, message.sinceUnixNanos) !== message.sinceUnixNanos) {
+        throw new globalThis.Error("value provided for field message.sinceUnixNanos of type int64 too large");
+      }
+      writer.uint32(24).int64(message.sinceUnixNanos);
+    }
+    if (message.notAfterUnixNanos !== 0n) {
+      if (BigInt.asIntN(64, message.notAfterUnixNanos) !== message.notAfterUnixNanos) {
+        throw new globalThis.Error("value provided for field message.notAfterUnixNanos of type int64 too large");
+      }
+      writer.uint32(32).int64(message.notAfterUnixNanos);
+    }
+    if (message.policy !== undefined) {
+      MiragePolicySpec.encode(message.policy, writer.uint32(42).fork()).join();
+    }
+    return writer;
+  },
+
+  decode(input: BinaryReader | Uint8Array, length?: number): MiragePolicyEntry {
+    const reader = input instanceof BinaryReader ? input : new BinaryReader(input);
+    const previousRecursionDepth = (reader as any).__tsProtoDecodeDepth ?? 0;
+    if (previousRecursionDepth >= 100) {
+      throw new globalThis.Error("protobuf decode recursion limit exceeded");
+    }
+    (reader as any).__tsProtoDecodeDepth = previousRecursionDepth + 1;
+    try {
+      const end = length === undefined ? reader.len : reader.pos + length;
+      const message = createBaseMiragePolicyEntry();
+      while (reader.pos < end) {
+        const tag = reader.uint32();
+        switch (tag >>> 3) {
+          case 1: {
+            if (tag !== 10) {
+              break;
+            }
+
+            message.suspect = reader.string();
+            continue;
+          }
+          case 2: {
+            if (tag !== 18) {
+              break;
+            }
+
+            message.issuer = reader.string();
+            continue;
+          }
+          case 3: {
+            if (tag !== 24) {
+              break;
+            }
+
+            message.sinceUnixNanos = reader.int64() as bigint;
+            continue;
+          }
+          case 4: {
+            if (tag !== 32) {
+              break;
+            }
+
+            message.notAfterUnixNanos = reader.int64() as bigint;
+            continue;
+          }
+          case 5: {
+            if (tag !== 42) {
+              break;
+            }
+
+            message.policy = MiragePolicySpec.decode(reader, reader.uint32());
+            continue;
+          }
+        }
+        if ((tag & 7) === 4 || tag === 0) {
+          break;
+        }
+        reader.skip(tag & 7);
+      }
+      return message;
+    } finally {
+      (reader as any).__tsProtoDecodeDepth = previousRecursionDepth;
+    }
+  },
+
+  fromJSON(object: any): MiragePolicyEntry {
+    return {
+      suspect: isSet(object.suspect) ? globalThis.String(object.suspect) : "",
+      issuer: isSet(object.issuer) ? globalThis.String(object.issuer) : "",
+      sinceUnixNanos: isSet(object.sinceUnixNanos)
+        ? BigInt(object.sinceUnixNanos)
+        : isSet(object.since_unix_nanos)
+        ? BigInt(object.since_unix_nanos)
+        : 0n,
+      notAfterUnixNanos: isSet(object.notAfterUnixNanos)
+        ? BigInt(object.notAfterUnixNanos)
+        : isSet(object.not_after_unix_nanos)
+        ? BigInt(object.not_after_unix_nanos)
+        : 0n,
+      policy: isSet(object.policy) ? MiragePolicySpec.fromJSON(object.policy) : undefined,
+    };
+  },
+
+  toJSON(message: MiragePolicyEntry): unknown {
+    const obj: any = {};
+    if (message.suspect !== "") {
+      obj.suspect = message.suspect;
+    }
+    if (message.issuer !== "") {
+      obj.issuer = message.issuer;
+    }
+    if (message.sinceUnixNanos !== 0n) {
+      obj.sinceUnixNanos = message.sinceUnixNanos.toString();
+    }
+    if (message.notAfterUnixNanos !== 0n) {
+      obj.notAfterUnixNanos = message.notAfterUnixNanos.toString();
+    }
+    if (message.policy !== undefined) {
+      obj.policy = MiragePolicySpec.toJSON(message.policy);
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<MiragePolicyEntry>, I>>(base?: I): MiragePolicyEntry {
+    return MiragePolicyEntry.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<MiragePolicyEntry>, I>>(object: I): MiragePolicyEntry {
+    const message = createBaseMiragePolicyEntry();
+    message.suspect = object.suspect ?? "";
+    message.issuer = object.issuer ?? "";
+    message.sinceUnixNanos = (object.sinceUnixNanos !== undefined && object.sinceUnixNanos !== null)
+      ? BigInt(object.sinceUnixNanos)
+      : 0n;
+    message.notAfterUnixNanos = (object.notAfterUnixNanos !== undefined && object.notAfterUnixNanos !== null)
+      ? BigInt(object.notAfterUnixNanos)
+      : 0n;
+    message.policy = (object.policy !== undefined && object.policy !== null)
+      ? MiragePolicySpec.fromPartial(object.policy)
+      : undefined;
+    return message;
+  },
+};
+
+function createBasePublishMirageRequest(): PublishMirageRequest {
+  return { suspect: "", policy: undefined, notAfterUnixNanos: 0n };
+}
+
+export const PublishMirageRequest: MessageFns<PublishMirageRequest> = {
+  encode(message: PublishMirageRequest, writer: BinaryWriter = new BinaryWriter()): BinaryWriter {
+    if (message.suspect !== "") {
+      writer.uint32(10).string(message.suspect);
+    }
+    if (message.policy !== undefined) {
+      MiragePolicySpec.encode(message.policy, writer.uint32(18).fork()).join();
+    }
+    if (message.notAfterUnixNanos !== 0n) {
+      if (BigInt.asIntN(64, message.notAfterUnixNanos) !== message.notAfterUnixNanos) {
+        throw new globalThis.Error("value provided for field message.notAfterUnixNanos of type int64 too large");
+      }
+      writer.uint32(24).int64(message.notAfterUnixNanos);
+    }
+    return writer;
+  },
+
+  decode(input: BinaryReader | Uint8Array, length?: number): PublishMirageRequest {
+    const reader = input instanceof BinaryReader ? input : new BinaryReader(input);
+    const previousRecursionDepth = (reader as any).__tsProtoDecodeDepth ?? 0;
+    if (previousRecursionDepth >= 100) {
+      throw new globalThis.Error("protobuf decode recursion limit exceeded");
+    }
+    (reader as any).__tsProtoDecodeDepth = previousRecursionDepth + 1;
+    try {
+      const end = length === undefined ? reader.len : reader.pos + length;
+      const message = createBasePublishMirageRequest();
+      while (reader.pos < end) {
+        const tag = reader.uint32();
+        switch (tag >>> 3) {
+          case 1: {
+            if (tag !== 10) {
+              break;
+            }
+
+            message.suspect = reader.string();
+            continue;
+          }
+          case 2: {
+            if (tag !== 18) {
+              break;
+            }
+
+            message.policy = MiragePolicySpec.decode(reader, reader.uint32());
+            continue;
+          }
+          case 3: {
+            if (tag !== 24) {
+              break;
+            }
+
+            message.notAfterUnixNanos = reader.int64() as bigint;
+            continue;
+          }
+        }
+        if ((tag & 7) === 4 || tag === 0) {
+          break;
+        }
+        reader.skip(tag & 7);
+      }
+      return message;
+    } finally {
+      (reader as any).__tsProtoDecodeDepth = previousRecursionDepth;
+    }
+  },
+
+  fromJSON(object: any): PublishMirageRequest {
+    return {
+      suspect: isSet(object.suspect) ? globalThis.String(object.suspect) : "",
+      policy: isSet(object.policy) ? MiragePolicySpec.fromJSON(object.policy) : undefined,
+      notAfterUnixNanos: isSet(object.notAfterUnixNanos)
+        ? BigInt(object.notAfterUnixNanos)
+        : isSet(object.not_after_unix_nanos)
+        ? BigInt(object.not_after_unix_nanos)
+        : 0n,
+    };
+  },
+
+  toJSON(message: PublishMirageRequest): unknown {
+    const obj: any = {};
+    if (message.suspect !== "") {
+      obj.suspect = message.suspect;
+    }
+    if (message.policy !== undefined) {
+      obj.policy = MiragePolicySpec.toJSON(message.policy);
+    }
+    if (message.notAfterUnixNanos !== 0n) {
+      obj.notAfterUnixNanos = message.notAfterUnixNanos.toString();
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<PublishMirageRequest>, I>>(base?: I): PublishMirageRequest {
+    return PublishMirageRequest.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<PublishMirageRequest>, I>>(object: I): PublishMirageRequest {
+    const message = createBasePublishMirageRequest();
+    message.suspect = object.suspect ?? "";
+    message.policy = (object.policy !== undefined && object.policy !== null)
+      ? MiragePolicySpec.fromPartial(object.policy)
+      : undefined;
+    message.notAfterUnixNanos = (object.notAfterUnixNanos !== undefined && object.notAfterUnixNanos !== null)
+      ? BigInt(object.notAfterUnixNanos)
+      : 0n;
+    return message;
+  },
+};
+
+function createBasePublishMirageResponse(): PublishMirageResponse {
+  return { reached: 0 };
+}
+
+export const PublishMirageResponse: MessageFns<PublishMirageResponse> = {
+  encode(message: PublishMirageResponse, writer: BinaryWriter = new BinaryWriter()): BinaryWriter {
+    if (message.reached !== 0) {
+      writer.uint32(8).uint32(message.reached);
+    }
+    return writer;
+  },
+
+  decode(input: BinaryReader | Uint8Array, length?: number): PublishMirageResponse {
+    const reader = input instanceof BinaryReader ? input : new BinaryReader(input);
+    const previousRecursionDepth = (reader as any).__tsProtoDecodeDepth ?? 0;
+    if (previousRecursionDepth >= 100) {
+      throw new globalThis.Error("protobuf decode recursion limit exceeded");
+    }
+    (reader as any).__tsProtoDecodeDepth = previousRecursionDepth + 1;
+    try {
+      const end = length === undefined ? reader.len : reader.pos + length;
+      const message = createBasePublishMirageResponse();
+      while (reader.pos < end) {
+        const tag = reader.uint32();
+        switch (tag >>> 3) {
+          case 1: {
+            if (tag !== 8) {
+              break;
+            }
+
+            message.reached = reader.uint32();
+            continue;
+          }
+        }
+        if ((tag & 7) === 4 || tag === 0) {
+          break;
+        }
+        reader.skip(tag & 7);
+      }
+      return message;
+    } finally {
+      (reader as any).__tsProtoDecodeDepth = previousRecursionDepth;
+    }
+  },
+
+  fromJSON(object: any): PublishMirageResponse {
+    return { reached: isSet(object.reached) ? globalThis.Number(object.reached) : 0 };
+  },
+
+  toJSON(message: PublishMirageResponse): unknown {
+    const obj: any = {};
+    if (message.reached !== 0) {
+      obj.reached = Math.round(message.reached);
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<PublishMirageResponse>, I>>(base?: I): PublishMirageResponse {
+    return PublishMirageResponse.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<PublishMirageResponse>, I>>(object: I): PublishMirageResponse {
+    const message = createBasePublishMirageResponse();
+    message.reached = object.reached ?? 0;
+    return message;
+  },
+};
+
+function createBaseDeleteMirageRequest(): DeleteMirageRequest {
+  return { suspect: "" };
+}
+
+export const DeleteMirageRequest: MessageFns<DeleteMirageRequest> = {
+  encode(message: DeleteMirageRequest, writer: BinaryWriter = new BinaryWriter()): BinaryWriter {
+    if (message.suspect !== "") {
+      writer.uint32(10).string(message.suspect);
+    }
+    return writer;
+  },
+
+  decode(input: BinaryReader | Uint8Array, length?: number): DeleteMirageRequest {
+    const reader = input instanceof BinaryReader ? input : new BinaryReader(input);
+    const previousRecursionDepth = (reader as any).__tsProtoDecodeDepth ?? 0;
+    if (previousRecursionDepth >= 100) {
+      throw new globalThis.Error("protobuf decode recursion limit exceeded");
+    }
+    (reader as any).__tsProtoDecodeDepth = previousRecursionDepth + 1;
+    try {
+      const end = length === undefined ? reader.len : reader.pos + length;
+      const message = createBaseDeleteMirageRequest();
+      while (reader.pos < end) {
+        const tag = reader.uint32();
+        switch (tag >>> 3) {
+          case 1: {
+            if (tag !== 10) {
+              break;
+            }
+
+            message.suspect = reader.string();
+            continue;
+          }
+        }
+        if ((tag & 7) === 4 || tag === 0) {
+          break;
+        }
+        reader.skip(tag & 7);
+      }
+      return message;
+    } finally {
+      (reader as any).__tsProtoDecodeDepth = previousRecursionDepth;
+    }
+  },
+
+  fromJSON(object: any): DeleteMirageRequest {
+    return { suspect: isSet(object.suspect) ? globalThis.String(object.suspect) : "" };
+  },
+
+  toJSON(message: DeleteMirageRequest): unknown {
+    const obj: any = {};
+    if (message.suspect !== "") {
+      obj.suspect = message.suspect;
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<DeleteMirageRequest>, I>>(base?: I): DeleteMirageRequest {
+    return DeleteMirageRequest.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<DeleteMirageRequest>, I>>(object: I): DeleteMirageRequest {
+    const message = createBaseDeleteMirageRequest();
+    message.suspect = object.suspect ?? "";
+    return message;
+  },
+};
+
+function createBaseDeleteMirageResponse(): DeleteMirageResponse {
+  return { reached: 0 };
+}
+
+export const DeleteMirageResponse: MessageFns<DeleteMirageResponse> = {
+  encode(message: DeleteMirageResponse, writer: BinaryWriter = new BinaryWriter()): BinaryWriter {
+    if (message.reached !== 0) {
+      writer.uint32(8).uint32(message.reached);
+    }
+    return writer;
+  },
+
+  decode(input: BinaryReader | Uint8Array, length?: number): DeleteMirageResponse {
+    const reader = input instanceof BinaryReader ? input : new BinaryReader(input);
+    const previousRecursionDepth = (reader as any).__tsProtoDecodeDepth ?? 0;
+    if (previousRecursionDepth >= 100) {
+      throw new globalThis.Error("protobuf decode recursion limit exceeded");
+    }
+    (reader as any).__tsProtoDecodeDepth = previousRecursionDepth + 1;
+    try {
+      const end = length === undefined ? reader.len : reader.pos + length;
+      const message = createBaseDeleteMirageResponse();
+      while (reader.pos < end) {
+        const tag = reader.uint32();
+        switch (tag >>> 3) {
+          case 1: {
+            if (tag !== 8) {
+              break;
+            }
+
+            message.reached = reader.uint32();
+            continue;
+          }
+        }
+        if ((tag & 7) === 4 || tag === 0) {
+          break;
+        }
+        reader.skip(tag & 7);
+      }
+      return message;
+    } finally {
+      (reader as any).__tsProtoDecodeDepth = previousRecursionDepth;
+    }
+  },
+
+  fromJSON(object: any): DeleteMirageResponse {
+    return { reached: isSet(object.reached) ? globalThis.Number(object.reached) : 0 };
+  },
+
+  toJSON(message: DeleteMirageResponse): unknown {
+    const obj: any = {};
+    if (message.reached !== 0) {
+      obj.reached = Math.round(message.reached);
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<DeleteMirageResponse>, I>>(base?: I): DeleteMirageResponse {
+    return DeleteMirageResponse.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<DeleteMirageResponse>, I>>(object: I): DeleteMirageResponse {
+    const message = createBaseDeleteMirageResponse();
+    message.reached = object.reached ?? 0;
+    return message;
+  },
+};
+
+function createBaseListMiragesRequest(): ListMiragesRequest {
+  return {};
+}
+
+export const ListMiragesRequest: MessageFns<ListMiragesRequest> = {
+  encode(_: ListMiragesRequest, writer: BinaryWriter = new BinaryWriter()): BinaryWriter {
+    return writer;
+  },
+
+  decode(input: BinaryReader | Uint8Array, length?: number): ListMiragesRequest {
+    const reader = input instanceof BinaryReader ? input : new BinaryReader(input);
+    const previousRecursionDepth = (reader as any).__tsProtoDecodeDepth ?? 0;
+    if (previousRecursionDepth >= 100) {
+      throw new globalThis.Error("protobuf decode recursion limit exceeded");
+    }
+    (reader as any).__tsProtoDecodeDepth = previousRecursionDepth + 1;
+    try {
+      const end = length === undefined ? reader.len : reader.pos + length;
+      const message = createBaseListMiragesRequest();
+      while (reader.pos < end) {
+        const tag = reader.uint32();
+        switch (tag >>> 3) {
+        }
+        if ((tag & 7) === 4 || tag === 0) {
+          break;
+        }
+        reader.skip(tag & 7);
+      }
+      return message;
+    } finally {
+      (reader as any).__tsProtoDecodeDepth = previousRecursionDepth;
+    }
+  },
+
+  fromJSON(_: any): ListMiragesRequest {
+    return {};
+  },
+
+  toJSON(_: ListMiragesRequest): unknown {
+    const obj: any = {};
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<ListMiragesRequest>, I>>(base?: I): ListMiragesRequest {
+    return ListMiragesRequest.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<ListMiragesRequest>, I>>(_: I): ListMiragesRequest {
+    const message = createBaseListMiragesRequest();
+    return message;
+  },
+};
+
+function createBaseListMiragesResponse(): ListMiragesResponse {
+  return { entries: [] };
+}
+
+export const ListMiragesResponse: MessageFns<ListMiragesResponse> = {
+  encode(message: ListMiragesResponse, writer: BinaryWriter = new BinaryWriter()): BinaryWriter {
+    for (const v of message.entries) {
+      MiragePolicyEntry.encode(v!, writer.uint32(10).fork()).join();
+    }
+    return writer;
+  },
+
+  decode(input: BinaryReader | Uint8Array, length?: number): ListMiragesResponse {
+    const reader = input instanceof BinaryReader ? input : new BinaryReader(input);
+    const previousRecursionDepth = (reader as any).__tsProtoDecodeDepth ?? 0;
+    if (previousRecursionDepth >= 100) {
+      throw new globalThis.Error("protobuf decode recursion limit exceeded");
+    }
+    (reader as any).__tsProtoDecodeDepth = previousRecursionDepth + 1;
+    try {
+      const end = length === undefined ? reader.len : reader.pos + length;
+      const message = createBaseListMiragesResponse();
+      while (reader.pos < end) {
+        const tag = reader.uint32();
+        switch (tag >>> 3) {
+          case 1: {
+            if (tag !== 10) {
+              break;
+            }
+
+            message.entries.push(MiragePolicyEntry.decode(reader, reader.uint32()));
+            continue;
+          }
+        }
+        if ((tag & 7) === 4 || tag === 0) {
+          break;
+        }
+        reader.skip(tag & 7);
+      }
+      return message;
+    } finally {
+      (reader as any).__tsProtoDecodeDepth = previousRecursionDepth;
+    }
+  },
+
+  fromJSON(object: any): ListMiragesResponse {
+    return {
+      entries: globalThis.Array.isArray(object?.entries)
+        ? object.entries.map((e: any) => MiragePolicyEntry.fromJSON(e))
+        : [],
+    };
+  },
+
+  toJSON(message: ListMiragesResponse): unknown {
+    const obj: any = {};
+    if (message.entries?.length) {
+      obj.entries = message.entries.map((e) => MiragePolicyEntry.toJSON(e));
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<ListMiragesResponse>, I>>(base?: I): ListMiragesResponse {
+    return ListMiragesResponse.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<ListMiragesResponse>, I>>(object: I): ListMiragesResponse {
+    const message = createBaseListMiragesResponse();
+    message.entries = object.entries?.map((e) => MiragePolicyEntry.fromPartial(e)) || [];
+    return message;
+  },
+};
+
+function createBaseFreezeEgressPolicySpec(): FreezeEgressPolicySpec {
+  return { id: "", reason: "", sendIcmp: false, allowPrefixes: [] };
+}
+
+export const FreezeEgressPolicySpec: MessageFns<FreezeEgressPolicySpec> = {
+  encode(message: FreezeEgressPolicySpec, writer: BinaryWriter = new BinaryWriter()): BinaryWriter {
+    if (message.id !== "") {
+      writer.uint32(10).string(message.id);
+    }
+    if (message.reason !== "") {
+      writer.uint32(18).string(message.reason);
+    }
+    if (message.sendIcmp !== false) {
+      writer.uint32(24).bool(message.sendIcmp);
+    }
+    for (const v of message.allowPrefixes) {
+      writer.uint32(34).string(v!);
+    }
+    return writer;
+  },
+
+  decode(input: BinaryReader | Uint8Array, length?: number): FreezeEgressPolicySpec {
+    const reader = input instanceof BinaryReader ? input : new BinaryReader(input);
+    const previousRecursionDepth = (reader as any).__tsProtoDecodeDepth ?? 0;
+    if (previousRecursionDepth >= 100) {
+      throw new globalThis.Error("protobuf decode recursion limit exceeded");
+    }
+    (reader as any).__tsProtoDecodeDepth = previousRecursionDepth + 1;
+    try {
+      const end = length === undefined ? reader.len : reader.pos + length;
+      const message = createBaseFreezeEgressPolicySpec();
+      while (reader.pos < end) {
+        const tag = reader.uint32();
+        switch (tag >>> 3) {
+          case 1: {
+            if (tag !== 10) {
+              break;
+            }
+
+            message.id = reader.string();
+            continue;
+          }
+          case 2: {
+            if (tag !== 18) {
+              break;
+            }
+
+            message.reason = reader.string();
+            continue;
+          }
+          case 3: {
+            if (tag !== 24) {
+              break;
+            }
+
+            message.sendIcmp = reader.bool();
+            continue;
+          }
+          case 4: {
+            if (tag !== 34) {
+              break;
+            }
+
+            message.allowPrefixes.push(reader.string());
+            continue;
+          }
+        }
+        if ((tag & 7) === 4 || tag === 0) {
+          break;
+        }
+        reader.skip(tag & 7);
+      }
+      return message;
+    } finally {
+      (reader as any).__tsProtoDecodeDepth = previousRecursionDepth;
+    }
+  },
+
+  fromJSON(object: any): FreezeEgressPolicySpec {
+    return {
+      id: isSet(object.id) ? globalThis.String(object.id) : "",
+      reason: isSet(object.reason) ? globalThis.String(object.reason) : "",
+      sendIcmp: isSet(object.sendIcmp)
+        ? globalThis.Boolean(object.sendIcmp)
+        : isSet(object.send_icmp)
+        ? globalThis.Boolean(object.send_icmp)
+        : false,
+      allowPrefixes: globalThis.Array.isArray(object?.allowPrefixes)
+        ? object.allowPrefixes.map((e: any) => globalThis.String(e))
+        : globalThis.Array.isArray(object?.allow_prefixes)
+        ? object.allow_prefixes.map((e: any) => globalThis.String(e))
+        : [],
+    };
+  },
+
+  toJSON(message: FreezeEgressPolicySpec): unknown {
+    const obj: any = {};
+    if (message.id !== "") {
+      obj.id = message.id;
+    }
+    if (message.reason !== "") {
+      obj.reason = message.reason;
+    }
+    if (message.sendIcmp !== false) {
+      obj.sendIcmp = message.sendIcmp;
+    }
+    if (message.allowPrefixes?.length) {
+      obj.allowPrefixes = message.allowPrefixes;
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<FreezeEgressPolicySpec>, I>>(base?: I): FreezeEgressPolicySpec {
+    return FreezeEgressPolicySpec.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<FreezeEgressPolicySpec>, I>>(object: I): FreezeEgressPolicySpec {
+    const message = createBaseFreezeEgressPolicySpec();
+    message.id = object.id ?? "";
+    message.reason = object.reason ?? "";
+    message.sendIcmp = object.sendIcmp ?? false;
+    message.allowPrefixes = object.allowPrefixes?.map((e) => e) || [];
+    return message;
+  },
+};
+
+function createBaseFreezeEgressPolicyEntry(): FreezeEgressPolicyEntry {
+  return { suspect: "", issuer: "", sinceUnixNanos: 0n, notAfterUnixNanos: 0n, policy: undefined };
+}
+
+export const FreezeEgressPolicyEntry: MessageFns<FreezeEgressPolicyEntry> = {
+  encode(message: FreezeEgressPolicyEntry, writer: BinaryWriter = new BinaryWriter()): BinaryWriter {
+    if (message.suspect !== "") {
+      writer.uint32(10).string(message.suspect);
+    }
+    if (message.issuer !== "") {
+      writer.uint32(18).string(message.issuer);
+    }
+    if (message.sinceUnixNanos !== 0n) {
+      if (BigInt.asIntN(64, message.sinceUnixNanos) !== message.sinceUnixNanos) {
+        throw new globalThis.Error("value provided for field message.sinceUnixNanos of type int64 too large");
+      }
+      writer.uint32(24).int64(message.sinceUnixNanos);
+    }
+    if (message.notAfterUnixNanos !== 0n) {
+      if (BigInt.asIntN(64, message.notAfterUnixNanos) !== message.notAfterUnixNanos) {
+        throw new globalThis.Error("value provided for field message.notAfterUnixNanos of type int64 too large");
+      }
+      writer.uint32(32).int64(message.notAfterUnixNanos);
+    }
+    if (message.policy !== undefined) {
+      FreezeEgressPolicySpec.encode(message.policy, writer.uint32(42).fork()).join();
+    }
+    return writer;
+  },
+
+  decode(input: BinaryReader | Uint8Array, length?: number): FreezeEgressPolicyEntry {
+    const reader = input instanceof BinaryReader ? input : new BinaryReader(input);
+    const previousRecursionDepth = (reader as any).__tsProtoDecodeDepth ?? 0;
+    if (previousRecursionDepth >= 100) {
+      throw new globalThis.Error("protobuf decode recursion limit exceeded");
+    }
+    (reader as any).__tsProtoDecodeDepth = previousRecursionDepth + 1;
+    try {
+      const end = length === undefined ? reader.len : reader.pos + length;
+      const message = createBaseFreezeEgressPolicyEntry();
+      while (reader.pos < end) {
+        const tag = reader.uint32();
+        switch (tag >>> 3) {
+          case 1: {
+            if (tag !== 10) {
+              break;
+            }
+
+            message.suspect = reader.string();
+            continue;
+          }
+          case 2: {
+            if (tag !== 18) {
+              break;
+            }
+
+            message.issuer = reader.string();
+            continue;
+          }
+          case 3: {
+            if (tag !== 24) {
+              break;
+            }
+
+            message.sinceUnixNanos = reader.int64() as bigint;
+            continue;
+          }
+          case 4: {
+            if (tag !== 32) {
+              break;
+            }
+
+            message.notAfterUnixNanos = reader.int64() as bigint;
+            continue;
+          }
+          case 5: {
+            if (tag !== 42) {
+              break;
+            }
+
+            message.policy = FreezeEgressPolicySpec.decode(reader, reader.uint32());
+            continue;
+          }
+        }
+        if ((tag & 7) === 4 || tag === 0) {
+          break;
+        }
+        reader.skip(tag & 7);
+      }
+      return message;
+    } finally {
+      (reader as any).__tsProtoDecodeDepth = previousRecursionDepth;
+    }
+  },
+
+  fromJSON(object: any): FreezeEgressPolicyEntry {
+    return {
+      suspect: isSet(object.suspect) ? globalThis.String(object.suspect) : "",
+      issuer: isSet(object.issuer) ? globalThis.String(object.issuer) : "",
+      sinceUnixNanos: isSet(object.sinceUnixNanos)
+        ? BigInt(object.sinceUnixNanos)
+        : isSet(object.since_unix_nanos)
+        ? BigInt(object.since_unix_nanos)
+        : 0n,
+      notAfterUnixNanos: isSet(object.notAfterUnixNanos)
+        ? BigInt(object.notAfterUnixNanos)
+        : isSet(object.not_after_unix_nanos)
+        ? BigInt(object.not_after_unix_nanos)
+        : 0n,
+      policy: isSet(object.policy) ? FreezeEgressPolicySpec.fromJSON(object.policy) : undefined,
+    };
+  },
+
+  toJSON(message: FreezeEgressPolicyEntry): unknown {
+    const obj: any = {};
+    if (message.suspect !== "") {
+      obj.suspect = message.suspect;
+    }
+    if (message.issuer !== "") {
+      obj.issuer = message.issuer;
+    }
+    if (message.sinceUnixNanos !== 0n) {
+      obj.sinceUnixNanos = message.sinceUnixNanos.toString();
+    }
+    if (message.notAfterUnixNanos !== 0n) {
+      obj.notAfterUnixNanos = message.notAfterUnixNanos.toString();
+    }
+    if (message.policy !== undefined) {
+      obj.policy = FreezeEgressPolicySpec.toJSON(message.policy);
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<FreezeEgressPolicyEntry>, I>>(base?: I): FreezeEgressPolicyEntry {
+    return FreezeEgressPolicyEntry.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<FreezeEgressPolicyEntry>, I>>(object: I): FreezeEgressPolicyEntry {
+    const message = createBaseFreezeEgressPolicyEntry();
+    message.suspect = object.suspect ?? "";
+    message.issuer = object.issuer ?? "";
+    message.sinceUnixNanos = (object.sinceUnixNanos !== undefined && object.sinceUnixNanos !== null)
+      ? BigInt(object.sinceUnixNanos)
+      : 0n;
+    message.notAfterUnixNanos = (object.notAfterUnixNanos !== undefined && object.notAfterUnixNanos !== null)
+      ? BigInt(object.notAfterUnixNanos)
+      : 0n;
+    message.policy = (object.policy !== undefined && object.policy !== null)
+      ? FreezeEgressPolicySpec.fromPartial(object.policy)
+      : undefined;
+    return message;
+  },
+};
+
+function createBasePublishFreezeEgressRequest(): PublishFreezeEgressRequest {
+  return { suspect: "", policy: undefined, notAfterUnixNanos: 0n };
+}
+
+export const PublishFreezeEgressRequest: MessageFns<PublishFreezeEgressRequest> = {
+  encode(message: PublishFreezeEgressRequest, writer: BinaryWriter = new BinaryWriter()): BinaryWriter {
+    if (message.suspect !== "") {
+      writer.uint32(10).string(message.suspect);
+    }
+    if (message.policy !== undefined) {
+      FreezeEgressPolicySpec.encode(message.policy, writer.uint32(18).fork()).join();
+    }
+    if (message.notAfterUnixNanos !== 0n) {
+      if (BigInt.asIntN(64, message.notAfterUnixNanos) !== message.notAfterUnixNanos) {
+        throw new globalThis.Error("value provided for field message.notAfterUnixNanos of type int64 too large");
+      }
+      writer.uint32(24).int64(message.notAfterUnixNanos);
+    }
+    return writer;
+  },
+
+  decode(input: BinaryReader | Uint8Array, length?: number): PublishFreezeEgressRequest {
+    const reader = input instanceof BinaryReader ? input : new BinaryReader(input);
+    const previousRecursionDepth = (reader as any).__tsProtoDecodeDepth ?? 0;
+    if (previousRecursionDepth >= 100) {
+      throw new globalThis.Error("protobuf decode recursion limit exceeded");
+    }
+    (reader as any).__tsProtoDecodeDepth = previousRecursionDepth + 1;
+    try {
+      const end = length === undefined ? reader.len : reader.pos + length;
+      const message = createBasePublishFreezeEgressRequest();
+      while (reader.pos < end) {
+        const tag = reader.uint32();
+        switch (tag >>> 3) {
+          case 1: {
+            if (tag !== 10) {
+              break;
+            }
+
+            message.suspect = reader.string();
+            continue;
+          }
+          case 2: {
+            if (tag !== 18) {
+              break;
+            }
+
+            message.policy = FreezeEgressPolicySpec.decode(reader, reader.uint32());
+            continue;
+          }
+          case 3: {
+            if (tag !== 24) {
+              break;
+            }
+
+            message.notAfterUnixNanos = reader.int64() as bigint;
+            continue;
+          }
+        }
+        if ((tag & 7) === 4 || tag === 0) {
+          break;
+        }
+        reader.skip(tag & 7);
+      }
+      return message;
+    } finally {
+      (reader as any).__tsProtoDecodeDepth = previousRecursionDepth;
+    }
+  },
+
+  fromJSON(object: any): PublishFreezeEgressRequest {
+    return {
+      suspect: isSet(object.suspect) ? globalThis.String(object.suspect) : "",
+      policy: isSet(object.policy) ? FreezeEgressPolicySpec.fromJSON(object.policy) : undefined,
+      notAfterUnixNanos: isSet(object.notAfterUnixNanos)
+        ? BigInt(object.notAfterUnixNanos)
+        : isSet(object.not_after_unix_nanos)
+        ? BigInt(object.not_after_unix_nanos)
+        : 0n,
+    };
+  },
+
+  toJSON(message: PublishFreezeEgressRequest): unknown {
+    const obj: any = {};
+    if (message.suspect !== "") {
+      obj.suspect = message.suspect;
+    }
+    if (message.policy !== undefined) {
+      obj.policy = FreezeEgressPolicySpec.toJSON(message.policy);
+    }
+    if (message.notAfterUnixNanos !== 0n) {
+      obj.notAfterUnixNanos = message.notAfterUnixNanos.toString();
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<PublishFreezeEgressRequest>, I>>(base?: I): PublishFreezeEgressRequest {
+    return PublishFreezeEgressRequest.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<PublishFreezeEgressRequest>, I>>(object: I): PublishFreezeEgressRequest {
+    const message = createBasePublishFreezeEgressRequest();
+    message.suspect = object.suspect ?? "";
+    message.policy = (object.policy !== undefined && object.policy !== null)
+      ? FreezeEgressPolicySpec.fromPartial(object.policy)
+      : undefined;
+    message.notAfterUnixNanos = (object.notAfterUnixNanos !== undefined && object.notAfterUnixNanos !== null)
+      ? BigInt(object.notAfterUnixNanos)
+      : 0n;
+    return message;
+  },
+};
+
+function createBasePublishFreezeEgressResponse(): PublishFreezeEgressResponse {
+  return { reached: 0 };
+}
+
+export const PublishFreezeEgressResponse: MessageFns<PublishFreezeEgressResponse> = {
+  encode(message: PublishFreezeEgressResponse, writer: BinaryWriter = new BinaryWriter()): BinaryWriter {
+    if (message.reached !== 0) {
+      writer.uint32(8).uint32(message.reached);
+    }
+    return writer;
+  },
+
+  decode(input: BinaryReader | Uint8Array, length?: number): PublishFreezeEgressResponse {
+    const reader = input instanceof BinaryReader ? input : new BinaryReader(input);
+    const previousRecursionDepth = (reader as any).__tsProtoDecodeDepth ?? 0;
+    if (previousRecursionDepth >= 100) {
+      throw new globalThis.Error("protobuf decode recursion limit exceeded");
+    }
+    (reader as any).__tsProtoDecodeDepth = previousRecursionDepth + 1;
+    try {
+      const end = length === undefined ? reader.len : reader.pos + length;
+      const message = createBasePublishFreezeEgressResponse();
+      while (reader.pos < end) {
+        const tag = reader.uint32();
+        switch (tag >>> 3) {
+          case 1: {
+            if (tag !== 8) {
+              break;
+            }
+
+            message.reached = reader.uint32();
+            continue;
+          }
+        }
+        if ((tag & 7) === 4 || tag === 0) {
+          break;
+        }
+        reader.skip(tag & 7);
+      }
+      return message;
+    } finally {
+      (reader as any).__tsProtoDecodeDepth = previousRecursionDepth;
+    }
+  },
+
+  fromJSON(object: any): PublishFreezeEgressResponse {
+    return { reached: isSet(object.reached) ? globalThis.Number(object.reached) : 0 };
+  },
+
+  toJSON(message: PublishFreezeEgressResponse): unknown {
+    const obj: any = {};
+    if (message.reached !== 0) {
+      obj.reached = Math.round(message.reached);
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<PublishFreezeEgressResponse>, I>>(base?: I): PublishFreezeEgressResponse {
+    return PublishFreezeEgressResponse.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<PublishFreezeEgressResponse>, I>>(object: I): PublishFreezeEgressResponse {
+    const message = createBasePublishFreezeEgressResponse();
+    message.reached = object.reached ?? 0;
+    return message;
+  },
+};
+
+function createBaseDeleteFreezeEgressRequest(): DeleteFreezeEgressRequest {
+  return { suspect: "" };
+}
+
+export const DeleteFreezeEgressRequest: MessageFns<DeleteFreezeEgressRequest> = {
+  encode(message: DeleteFreezeEgressRequest, writer: BinaryWriter = new BinaryWriter()): BinaryWriter {
+    if (message.suspect !== "") {
+      writer.uint32(10).string(message.suspect);
+    }
+    return writer;
+  },
+
+  decode(input: BinaryReader | Uint8Array, length?: number): DeleteFreezeEgressRequest {
+    const reader = input instanceof BinaryReader ? input : new BinaryReader(input);
+    const previousRecursionDepth = (reader as any).__tsProtoDecodeDepth ?? 0;
+    if (previousRecursionDepth >= 100) {
+      throw new globalThis.Error("protobuf decode recursion limit exceeded");
+    }
+    (reader as any).__tsProtoDecodeDepth = previousRecursionDepth + 1;
+    try {
+      const end = length === undefined ? reader.len : reader.pos + length;
+      const message = createBaseDeleteFreezeEgressRequest();
+      while (reader.pos < end) {
+        const tag = reader.uint32();
+        switch (tag >>> 3) {
+          case 1: {
+            if (tag !== 10) {
+              break;
+            }
+
+            message.suspect = reader.string();
+            continue;
+          }
+        }
+        if ((tag & 7) === 4 || tag === 0) {
+          break;
+        }
+        reader.skip(tag & 7);
+      }
+      return message;
+    } finally {
+      (reader as any).__tsProtoDecodeDepth = previousRecursionDepth;
+    }
+  },
+
+  fromJSON(object: any): DeleteFreezeEgressRequest {
+    return { suspect: isSet(object.suspect) ? globalThis.String(object.suspect) : "" };
+  },
+
+  toJSON(message: DeleteFreezeEgressRequest): unknown {
+    const obj: any = {};
+    if (message.suspect !== "") {
+      obj.suspect = message.suspect;
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<DeleteFreezeEgressRequest>, I>>(base?: I): DeleteFreezeEgressRequest {
+    return DeleteFreezeEgressRequest.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<DeleteFreezeEgressRequest>, I>>(object: I): DeleteFreezeEgressRequest {
+    const message = createBaseDeleteFreezeEgressRequest();
+    message.suspect = object.suspect ?? "";
+    return message;
+  },
+};
+
+function createBaseDeleteFreezeEgressResponse(): DeleteFreezeEgressResponse {
+  return { reached: 0 };
+}
+
+export const DeleteFreezeEgressResponse: MessageFns<DeleteFreezeEgressResponse> = {
+  encode(message: DeleteFreezeEgressResponse, writer: BinaryWriter = new BinaryWriter()): BinaryWriter {
+    if (message.reached !== 0) {
+      writer.uint32(8).uint32(message.reached);
+    }
+    return writer;
+  },
+
+  decode(input: BinaryReader | Uint8Array, length?: number): DeleteFreezeEgressResponse {
+    const reader = input instanceof BinaryReader ? input : new BinaryReader(input);
+    const previousRecursionDepth = (reader as any).__tsProtoDecodeDepth ?? 0;
+    if (previousRecursionDepth >= 100) {
+      throw new globalThis.Error("protobuf decode recursion limit exceeded");
+    }
+    (reader as any).__tsProtoDecodeDepth = previousRecursionDepth + 1;
+    try {
+      const end = length === undefined ? reader.len : reader.pos + length;
+      const message = createBaseDeleteFreezeEgressResponse();
+      while (reader.pos < end) {
+        const tag = reader.uint32();
+        switch (tag >>> 3) {
+          case 1: {
+            if (tag !== 8) {
+              break;
+            }
+
+            message.reached = reader.uint32();
+            continue;
+          }
+        }
+        if ((tag & 7) === 4 || tag === 0) {
+          break;
+        }
+        reader.skip(tag & 7);
+      }
+      return message;
+    } finally {
+      (reader as any).__tsProtoDecodeDepth = previousRecursionDepth;
+    }
+  },
+
+  fromJSON(object: any): DeleteFreezeEgressResponse {
+    return { reached: isSet(object.reached) ? globalThis.Number(object.reached) : 0 };
+  },
+
+  toJSON(message: DeleteFreezeEgressResponse): unknown {
+    const obj: any = {};
+    if (message.reached !== 0) {
+      obj.reached = Math.round(message.reached);
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<DeleteFreezeEgressResponse>, I>>(base?: I): DeleteFreezeEgressResponse {
+    return DeleteFreezeEgressResponse.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<DeleteFreezeEgressResponse>, I>>(object: I): DeleteFreezeEgressResponse {
+    const message = createBaseDeleteFreezeEgressResponse();
+    message.reached = object.reached ?? 0;
+    return message;
+  },
+};
+
+function createBaseListFreezeEgressesRequest(): ListFreezeEgressesRequest {
+  return {};
+}
+
+export const ListFreezeEgressesRequest: MessageFns<ListFreezeEgressesRequest> = {
+  encode(_: ListFreezeEgressesRequest, writer: BinaryWriter = new BinaryWriter()): BinaryWriter {
+    return writer;
+  },
+
+  decode(input: BinaryReader | Uint8Array, length?: number): ListFreezeEgressesRequest {
+    const reader = input instanceof BinaryReader ? input : new BinaryReader(input);
+    const previousRecursionDepth = (reader as any).__tsProtoDecodeDepth ?? 0;
+    if (previousRecursionDepth >= 100) {
+      throw new globalThis.Error("protobuf decode recursion limit exceeded");
+    }
+    (reader as any).__tsProtoDecodeDepth = previousRecursionDepth + 1;
+    try {
+      const end = length === undefined ? reader.len : reader.pos + length;
+      const message = createBaseListFreezeEgressesRequest();
+      while (reader.pos < end) {
+        const tag = reader.uint32();
+        switch (tag >>> 3) {
+        }
+        if ((tag & 7) === 4 || tag === 0) {
+          break;
+        }
+        reader.skip(tag & 7);
+      }
+      return message;
+    } finally {
+      (reader as any).__tsProtoDecodeDepth = previousRecursionDepth;
+    }
+  },
+
+  fromJSON(_: any): ListFreezeEgressesRequest {
+    return {};
+  },
+
+  toJSON(_: ListFreezeEgressesRequest): unknown {
+    const obj: any = {};
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<ListFreezeEgressesRequest>, I>>(base?: I): ListFreezeEgressesRequest {
+    return ListFreezeEgressesRequest.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<ListFreezeEgressesRequest>, I>>(_: I): ListFreezeEgressesRequest {
+    const message = createBaseListFreezeEgressesRequest();
+    return message;
+  },
+};
+
+function createBaseListFreezeEgressesResponse(): ListFreezeEgressesResponse {
+  return { entries: [] };
+}
+
+export const ListFreezeEgressesResponse: MessageFns<ListFreezeEgressesResponse> = {
+  encode(message: ListFreezeEgressesResponse, writer: BinaryWriter = new BinaryWriter()): BinaryWriter {
+    for (const v of message.entries) {
+      FreezeEgressPolicyEntry.encode(v!, writer.uint32(10).fork()).join();
+    }
+    return writer;
+  },
+
+  decode(input: BinaryReader | Uint8Array, length?: number): ListFreezeEgressesResponse {
+    const reader = input instanceof BinaryReader ? input : new BinaryReader(input);
+    const previousRecursionDepth = (reader as any).__tsProtoDecodeDepth ?? 0;
+    if (previousRecursionDepth >= 100) {
+      throw new globalThis.Error("protobuf decode recursion limit exceeded");
+    }
+    (reader as any).__tsProtoDecodeDepth = previousRecursionDepth + 1;
+    try {
+      const end = length === undefined ? reader.len : reader.pos + length;
+      const message = createBaseListFreezeEgressesResponse();
+      while (reader.pos < end) {
+        const tag = reader.uint32();
+        switch (tag >>> 3) {
+          case 1: {
+            if (tag !== 10) {
+              break;
+            }
+
+            message.entries.push(FreezeEgressPolicyEntry.decode(reader, reader.uint32()));
+            continue;
+          }
+        }
+        if ((tag & 7) === 4 || tag === 0) {
+          break;
+        }
+        reader.skip(tag & 7);
+      }
+      return message;
+    } finally {
+      (reader as any).__tsProtoDecodeDepth = previousRecursionDepth;
+    }
+  },
+
+  fromJSON(object: any): ListFreezeEgressesResponse {
+    return {
+      entries: globalThis.Array.isArray(object?.entries)
+        ? object.entries.map((e: any) => FreezeEgressPolicyEntry.fromJSON(e))
+        : [],
+    };
+  },
+
+  toJSON(message: ListFreezeEgressesResponse): unknown {
+    const obj: any = {};
+    if (message.entries?.length) {
+      obj.entries = message.entries.map((e) => FreezeEgressPolicyEntry.toJSON(e));
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<ListFreezeEgressesResponse>, I>>(base?: I): ListFreezeEgressesResponse {
+    return ListFreezeEgressesResponse.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<ListFreezeEgressesResponse>, I>>(object: I): ListFreezeEgressesResponse {
+    const message = createBaseListFreezeEgressesResponse();
+    message.entries = object.entries?.map((e) => FreezeEgressPolicyEntry.fromPartial(e)) || [];
+    return message;
+  },
+};
+
+function createBaseRedirectPolicySpec(): RedirectPolicySpec {
+  return { id: "", dstPrefix: "", proto: 0, portMin: 0, portMax: 0, honeypotId: "", honeypotPort: 0 };
+}
+
+export const RedirectPolicySpec: MessageFns<RedirectPolicySpec> = {
+  encode(message: RedirectPolicySpec, writer: BinaryWriter = new BinaryWriter()): BinaryWriter {
+    if (message.id !== "") {
+      writer.uint32(10).string(message.id);
+    }
+    if (message.dstPrefix !== "") {
+      writer.uint32(18).string(message.dstPrefix);
+    }
+    if (message.proto !== 0) {
+      writer.uint32(24).uint32(message.proto);
+    }
+    if (message.portMin !== 0) {
+      writer.uint32(32).uint32(message.portMin);
+    }
+    if (message.portMax !== 0) {
+      writer.uint32(40).uint32(message.portMax);
+    }
+    if (message.honeypotId !== "") {
+      writer.uint32(50).string(message.honeypotId);
+    }
+    if (message.honeypotPort !== 0) {
+      writer.uint32(56).uint32(message.honeypotPort);
+    }
+    return writer;
+  },
+
+  decode(input: BinaryReader | Uint8Array, length?: number): RedirectPolicySpec {
+    const reader = input instanceof BinaryReader ? input : new BinaryReader(input);
+    const previousRecursionDepth = (reader as any).__tsProtoDecodeDepth ?? 0;
+    if (previousRecursionDepth >= 100) {
+      throw new globalThis.Error("protobuf decode recursion limit exceeded");
+    }
+    (reader as any).__tsProtoDecodeDepth = previousRecursionDepth + 1;
+    try {
+      const end = length === undefined ? reader.len : reader.pos + length;
+      const message = createBaseRedirectPolicySpec();
+      while (reader.pos < end) {
+        const tag = reader.uint32();
+        switch (tag >>> 3) {
+          case 1: {
+            if (tag !== 10) {
+              break;
+            }
+
+            message.id = reader.string();
+            continue;
+          }
+          case 2: {
+            if (tag !== 18) {
+              break;
+            }
+
+            message.dstPrefix = reader.string();
+            continue;
+          }
+          case 3: {
+            if (tag !== 24) {
+              break;
+            }
+
+            message.proto = reader.uint32();
+            continue;
+          }
+          case 4: {
+            if (tag !== 32) {
+              break;
+            }
+
+            message.portMin = reader.uint32();
+            continue;
+          }
+          case 5: {
+            if (tag !== 40) {
+              break;
+            }
+
+            message.portMax = reader.uint32();
+            continue;
+          }
+          case 6: {
+            if (tag !== 50) {
+              break;
+            }
+
+            message.honeypotId = reader.string();
+            continue;
+          }
+          case 7: {
+            if (tag !== 56) {
+              break;
+            }
+
+            message.honeypotPort = reader.uint32();
+            continue;
+          }
+        }
+        if ((tag & 7) === 4 || tag === 0) {
+          break;
+        }
+        reader.skip(tag & 7);
+      }
+      return message;
+    } finally {
+      (reader as any).__tsProtoDecodeDepth = previousRecursionDepth;
+    }
+  },
+
+  fromJSON(object: any): RedirectPolicySpec {
+    return {
+      id: isSet(object.id) ? globalThis.String(object.id) : "",
+      dstPrefix: isSet(object.dstPrefix)
+        ? globalThis.String(object.dstPrefix)
+        : isSet(object.dst_prefix)
+        ? globalThis.String(object.dst_prefix)
+        : "",
+      proto: isSet(object.proto) ? globalThis.Number(object.proto) : 0,
+      portMin: isSet(object.portMin)
+        ? globalThis.Number(object.portMin)
+        : isSet(object.port_min)
+        ? globalThis.Number(object.port_min)
+        : 0,
+      portMax: isSet(object.portMax)
+        ? globalThis.Number(object.portMax)
+        : isSet(object.port_max)
+        ? globalThis.Number(object.port_max)
+        : 0,
+      honeypotId: isSet(object.honeypotId)
+        ? globalThis.String(object.honeypotId)
+        : isSet(object.honeypot_id)
+        ? globalThis.String(object.honeypot_id)
+        : "",
+      honeypotPort: isSet(object.honeypotPort)
+        ? globalThis.Number(object.honeypotPort)
+        : isSet(object.honeypot_port)
+        ? globalThis.Number(object.honeypot_port)
+        : 0,
+    };
+  },
+
+  toJSON(message: RedirectPolicySpec): unknown {
+    const obj: any = {};
+    if (message.id !== "") {
+      obj.id = message.id;
+    }
+    if (message.dstPrefix !== "") {
+      obj.dstPrefix = message.dstPrefix;
+    }
+    if (message.proto !== 0) {
+      obj.proto = Math.round(message.proto);
+    }
+    if (message.portMin !== 0) {
+      obj.portMin = Math.round(message.portMin);
+    }
+    if (message.portMax !== 0) {
+      obj.portMax = Math.round(message.portMax);
+    }
+    if (message.honeypotId !== "") {
+      obj.honeypotId = message.honeypotId;
+    }
+    if (message.honeypotPort !== 0) {
+      obj.honeypotPort = Math.round(message.honeypotPort);
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<RedirectPolicySpec>, I>>(base?: I): RedirectPolicySpec {
+    return RedirectPolicySpec.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<RedirectPolicySpec>, I>>(object: I): RedirectPolicySpec {
+    const message = createBaseRedirectPolicySpec();
+    message.id = object.id ?? "";
+    message.dstPrefix = object.dstPrefix ?? "";
+    message.proto = object.proto ?? 0;
+    message.portMin = object.portMin ?? 0;
+    message.portMax = object.portMax ?? 0;
+    message.honeypotId = object.honeypotId ?? "";
+    message.honeypotPort = object.honeypotPort ?? 0;
+    return message;
+  },
+};
+
+function createBaseRedirectPolicyEntry(): RedirectPolicyEntry {
+  return { suspect: "", issuer: "", sinceUnixNanos: 0n, notAfterUnixNanos: 0n, policy: undefined };
+}
+
+export const RedirectPolicyEntry: MessageFns<RedirectPolicyEntry> = {
+  encode(message: RedirectPolicyEntry, writer: BinaryWriter = new BinaryWriter()): BinaryWriter {
+    if (message.suspect !== "") {
+      writer.uint32(10).string(message.suspect);
+    }
+    if (message.issuer !== "") {
+      writer.uint32(18).string(message.issuer);
+    }
+    if (message.sinceUnixNanos !== 0n) {
+      if (BigInt.asIntN(64, message.sinceUnixNanos) !== message.sinceUnixNanos) {
+        throw new globalThis.Error("value provided for field message.sinceUnixNanos of type int64 too large");
+      }
+      writer.uint32(24).int64(message.sinceUnixNanos);
+    }
+    if (message.notAfterUnixNanos !== 0n) {
+      if (BigInt.asIntN(64, message.notAfterUnixNanos) !== message.notAfterUnixNanos) {
+        throw new globalThis.Error("value provided for field message.notAfterUnixNanos of type int64 too large");
+      }
+      writer.uint32(32).int64(message.notAfterUnixNanos);
+    }
+    if (message.policy !== undefined) {
+      RedirectPolicySpec.encode(message.policy, writer.uint32(42).fork()).join();
+    }
+    return writer;
+  },
+
+  decode(input: BinaryReader | Uint8Array, length?: number): RedirectPolicyEntry {
+    const reader = input instanceof BinaryReader ? input : new BinaryReader(input);
+    const previousRecursionDepth = (reader as any).__tsProtoDecodeDepth ?? 0;
+    if (previousRecursionDepth >= 100) {
+      throw new globalThis.Error("protobuf decode recursion limit exceeded");
+    }
+    (reader as any).__tsProtoDecodeDepth = previousRecursionDepth + 1;
+    try {
+      const end = length === undefined ? reader.len : reader.pos + length;
+      const message = createBaseRedirectPolicyEntry();
+      while (reader.pos < end) {
+        const tag = reader.uint32();
+        switch (tag >>> 3) {
+          case 1: {
+            if (tag !== 10) {
+              break;
+            }
+
+            message.suspect = reader.string();
+            continue;
+          }
+          case 2: {
+            if (tag !== 18) {
+              break;
+            }
+
+            message.issuer = reader.string();
+            continue;
+          }
+          case 3: {
+            if (tag !== 24) {
+              break;
+            }
+
+            message.sinceUnixNanos = reader.int64() as bigint;
+            continue;
+          }
+          case 4: {
+            if (tag !== 32) {
+              break;
+            }
+
+            message.notAfterUnixNanos = reader.int64() as bigint;
+            continue;
+          }
+          case 5: {
+            if (tag !== 42) {
+              break;
+            }
+
+            message.policy = RedirectPolicySpec.decode(reader, reader.uint32());
+            continue;
+          }
+        }
+        if ((tag & 7) === 4 || tag === 0) {
+          break;
+        }
+        reader.skip(tag & 7);
+      }
+      return message;
+    } finally {
+      (reader as any).__tsProtoDecodeDepth = previousRecursionDepth;
+    }
+  },
+
+  fromJSON(object: any): RedirectPolicyEntry {
+    return {
+      suspect: isSet(object.suspect) ? globalThis.String(object.suspect) : "",
+      issuer: isSet(object.issuer) ? globalThis.String(object.issuer) : "",
+      sinceUnixNanos: isSet(object.sinceUnixNanos)
+        ? BigInt(object.sinceUnixNanos)
+        : isSet(object.since_unix_nanos)
+        ? BigInt(object.since_unix_nanos)
+        : 0n,
+      notAfterUnixNanos: isSet(object.notAfterUnixNanos)
+        ? BigInt(object.notAfterUnixNanos)
+        : isSet(object.not_after_unix_nanos)
+        ? BigInt(object.not_after_unix_nanos)
+        : 0n,
+      policy: isSet(object.policy) ? RedirectPolicySpec.fromJSON(object.policy) : undefined,
+    };
+  },
+
+  toJSON(message: RedirectPolicyEntry): unknown {
+    const obj: any = {};
+    if (message.suspect !== "") {
+      obj.suspect = message.suspect;
+    }
+    if (message.issuer !== "") {
+      obj.issuer = message.issuer;
+    }
+    if (message.sinceUnixNanos !== 0n) {
+      obj.sinceUnixNanos = message.sinceUnixNanos.toString();
+    }
+    if (message.notAfterUnixNanos !== 0n) {
+      obj.notAfterUnixNanos = message.notAfterUnixNanos.toString();
+    }
+    if (message.policy !== undefined) {
+      obj.policy = RedirectPolicySpec.toJSON(message.policy);
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<RedirectPolicyEntry>, I>>(base?: I): RedirectPolicyEntry {
+    return RedirectPolicyEntry.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<RedirectPolicyEntry>, I>>(object: I): RedirectPolicyEntry {
+    const message = createBaseRedirectPolicyEntry();
+    message.suspect = object.suspect ?? "";
+    message.issuer = object.issuer ?? "";
+    message.sinceUnixNanos = (object.sinceUnixNanos !== undefined && object.sinceUnixNanos !== null)
+      ? BigInt(object.sinceUnixNanos)
+      : 0n;
+    message.notAfterUnixNanos = (object.notAfterUnixNanos !== undefined && object.notAfterUnixNanos !== null)
+      ? BigInt(object.notAfterUnixNanos)
+      : 0n;
+    message.policy = (object.policy !== undefined && object.policy !== null)
+      ? RedirectPolicySpec.fromPartial(object.policy)
+      : undefined;
+    return message;
+  },
+};
+
+function createBasePublishRedirectRequest(): PublishRedirectRequest {
+  return { suspect: "", policy: undefined, notAfterUnixNanos: 0n };
+}
+
+export const PublishRedirectRequest: MessageFns<PublishRedirectRequest> = {
+  encode(message: PublishRedirectRequest, writer: BinaryWriter = new BinaryWriter()): BinaryWriter {
+    if (message.suspect !== "") {
+      writer.uint32(10).string(message.suspect);
+    }
+    if (message.policy !== undefined) {
+      RedirectPolicySpec.encode(message.policy, writer.uint32(18).fork()).join();
+    }
+    if (message.notAfterUnixNanos !== 0n) {
+      if (BigInt.asIntN(64, message.notAfterUnixNanos) !== message.notAfterUnixNanos) {
+        throw new globalThis.Error("value provided for field message.notAfterUnixNanos of type int64 too large");
+      }
+      writer.uint32(24).int64(message.notAfterUnixNanos);
+    }
+    return writer;
+  },
+
+  decode(input: BinaryReader | Uint8Array, length?: number): PublishRedirectRequest {
+    const reader = input instanceof BinaryReader ? input : new BinaryReader(input);
+    const previousRecursionDepth = (reader as any).__tsProtoDecodeDepth ?? 0;
+    if (previousRecursionDepth >= 100) {
+      throw new globalThis.Error("protobuf decode recursion limit exceeded");
+    }
+    (reader as any).__tsProtoDecodeDepth = previousRecursionDepth + 1;
+    try {
+      const end = length === undefined ? reader.len : reader.pos + length;
+      const message = createBasePublishRedirectRequest();
+      while (reader.pos < end) {
+        const tag = reader.uint32();
+        switch (tag >>> 3) {
+          case 1: {
+            if (tag !== 10) {
+              break;
+            }
+
+            message.suspect = reader.string();
+            continue;
+          }
+          case 2: {
+            if (tag !== 18) {
+              break;
+            }
+
+            message.policy = RedirectPolicySpec.decode(reader, reader.uint32());
+            continue;
+          }
+          case 3: {
+            if (tag !== 24) {
+              break;
+            }
+
+            message.notAfterUnixNanos = reader.int64() as bigint;
+            continue;
+          }
+        }
+        if ((tag & 7) === 4 || tag === 0) {
+          break;
+        }
+        reader.skip(tag & 7);
+      }
+      return message;
+    } finally {
+      (reader as any).__tsProtoDecodeDepth = previousRecursionDepth;
+    }
+  },
+
+  fromJSON(object: any): PublishRedirectRequest {
+    return {
+      suspect: isSet(object.suspect) ? globalThis.String(object.suspect) : "",
+      policy: isSet(object.policy) ? RedirectPolicySpec.fromJSON(object.policy) : undefined,
+      notAfterUnixNanos: isSet(object.notAfterUnixNanos)
+        ? BigInt(object.notAfterUnixNanos)
+        : isSet(object.not_after_unix_nanos)
+        ? BigInt(object.not_after_unix_nanos)
+        : 0n,
+    };
+  },
+
+  toJSON(message: PublishRedirectRequest): unknown {
+    const obj: any = {};
+    if (message.suspect !== "") {
+      obj.suspect = message.suspect;
+    }
+    if (message.policy !== undefined) {
+      obj.policy = RedirectPolicySpec.toJSON(message.policy);
+    }
+    if (message.notAfterUnixNanos !== 0n) {
+      obj.notAfterUnixNanos = message.notAfterUnixNanos.toString();
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<PublishRedirectRequest>, I>>(base?: I): PublishRedirectRequest {
+    return PublishRedirectRequest.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<PublishRedirectRequest>, I>>(object: I): PublishRedirectRequest {
+    const message = createBasePublishRedirectRequest();
+    message.suspect = object.suspect ?? "";
+    message.policy = (object.policy !== undefined && object.policy !== null)
+      ? RedirectPolicySpec.fromPartial(object.policy)
+      : undefined;
+    message.notAfterUnixNanos = (object.notAfterUnixNanos !== undefined && object.notAfterUnixNanos !== null)
+      ? BigInt(object.notAfterUnixNanos)
+      : 0n;
+    return message;
+  },
+};
+
+function createBasePublishRedirectResponse(): PublishRedirectResponse {
+  return { reached: 0 };
+}
+
+export const PublishRedirectResponse: MessageFns<PublishRedirectResponse> = {
+  encode(message: PublishRedirectResponse, writer: BinaryWriter = new BinaryWriter()): BinaryWriter {
+    if (message.reached !== 0) {
+      writer.uint32(8).uint32(message.reached);
+    }
+    return writer;
+  },
+
+  decode(input: BinaryReader | Uint8Array, length?: number): PublishRedirectResponse {
+    const reader = input instanceof BinaryReader ? input : new BinaryReader(input);
+    const previousRecursionDepth = (reader as any).__tsProtoDecodeDepth ?? 0;
+    if (previousRecursionDepth >= 100) {
+      throw new globalThis.Error("protobuf decode recursion limit exceeded");
+    }
+    (reader as any).__tsProtoDecodeDepth = previousRecursionDepth + 1;
+    try {
+      const end = length === undefined ? reader.len : reader.pos + length;
+      const message = createBasePublishRedirectResponse();
+      while (reader.pos < end) {
+        const tag = reader.uint32();
+        switch (tag >>> 3) {
+          case 1: {
+            if (tag !== 8) {
+              break;
+            }
+
+            message.reached = reader.uint32();
+            continue;
+          }
+        }
+        if ((tag & 7) === 4 || tag === 0) {
+          break;
+        }
+        reader.skip(tag & 7);
+      }
+      return message;
+    } finally {
+      (reader as any).__tsProtoDecodeDepth = previousRecursionDepth;
+    }
+  },
+
+  fromJSON(object: any): PublishRedirectResponse {
+    return { reached: isSet(object.reached) ? globalThis.Number(object.reached) : 0 };
+  },
+
+  toJSON(message: PublishRedirectResponse): unknown {
+    const obj: any = {};
+    if (message.reached !== 0) {
+      obj.reached = Math.round(message.reached);
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<PublishRedirectResponse>, I>>(base?: I): PublishRedirectResponse {
+    return PublishRedirectResponse.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<PublishRedirectResponse>, I>>(object: I): PublishRedirectResponse {
+    const message = createBasePublishRedirectResponse();
+    message.reached = object.reached ?? 0;
+    return message;
+  },
+};
+
+function createBaseDeleteRedirectRequest(): DeleteRedirectRequest {
+  return { suspect: "" };
+}
+
+export const DeleteRedirectRequest: MessageFns<DeleteRedirectRequest> = {
+  encode(message: DeleteRedirectRequest, writer: BinaryWriter = new BinaryWriter()): BinaryWriter {
+    if (message.suspect !== "") {
+      writer.uint32(10).string(message.suspect);
+    }
+    return writer;
+  },
+
+  decode(input: BinaryReader | Uint8Array, length?: number): DeleteRedirectRequest {
+    const reader = input instanceof BinaryReader ? input : new BinaryReader(input);
+    const previousRecursionDepth = (reader as any).__tsProtoDecodeDepth ?? 0;
+    if (previousRecursionDepth >= 100) {
+      throw new globalThis.Error("protobuf decode recursion limit exceeded");
+    }
+    (reader as any).__tsProtoDecodeDepth = previousRecursionDepth + 1;
+    try {
+      const end = length === undefined ? reader.len : reader.pos + length;
+      const message = createBaseDeleteRedirectRequest();
+      while (reader.pos < end) {
+        const tag = reader.uint32();
+        switch (tag >>> 3) {
+          case 1: {
+            if (tag !== 10) {
+              break;
+            }
+
+            message.suspect = reader.string();
+            continue;
+          }
+        }
+        if ((tag & 7) === 4 || tag === 0) {
+          break;
+        }
+        reader.skip(tag & 7);
+      }
+      return message;
+    } finally {
+      (reader as any).__tsProtoDecodeDepth = previousRecursionDepth;
+    }
+  },
+
+  fromJSON(object: any): DeleteRedirectRequest {
+    return { suspect: isSet(object.suspect) ? globalThis.String(object.suspect) : "" };
+  },
+
+  toJSON(message: DeleteRedirectRequest): unknown {
+    const obj: any = {};
+    if (message.suspect !== "") {
+      obj.suspect = message.suspect;
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<DeleteRedirectRequest>, I>>(base?: I): DeleteRedirectRequest {
+    return DeleteRedirectRequest.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<DeleteRedirectRequest>, I>>(object: I): DeleteRedirectRequest {
+    const message = createBaseDeleteRedirectRequest();
+    message.suspect = object.suspect ?? "";
+    return message;
+  },
+};
+
+function createBaseDeleteRedirectResponse(): DeleteRedirectResponse {
+  return { reached: 0 };
+}
+
+export const DeleteRedirectResponse: MessageFns<DeleteRedirectResponse> = {
+  encode(message: DeleteRedirectResponse, writer: BinaryWriter = new BinaryWriter()): BinaryWriter {
+    if (message.reached !== 0) {
+      writer.uint32(8).uint32(message.reached);
+    }
+    return writer;
+  },
+
+  decode(input: BinaryReader | Uint8Array, length?: number): DeleteRedirectResponse {
+    const reader = input instanceof BinaryReader ? input : new BinaryReader(input);
+    const previousRecursionDepth = (reader as any).__tsProtoDecodeDepth ?? 0;
+    if (previousRecursionDepth >= 100) {
+      throw new globalThis.Error("protobuf decode recursion limit exceeded");
+    }
+    (reader as any).__tsProtoDecodeDepth = previousRecursionDepth + 1;
+    try {
+      const end = length === undefined ? reader.len : reader.pos + length;
+      const message = createBaseDeleteRedirectResponse();
+      while (reader.pos < end) {
+        const tag = reader.uint32();
+        switch (tag >>> 3) {
+          case 1: {
+            if (tag !== 8) {
+              break;
+            }
+
+            message.reached = reader.uint32();
+            continue;
+          }
+        }
+        if ((tag & 7) === 4 || tag === 0) {
+          break;
+        }
+        reader.skip(tag & 7);
+      }
+      return message;
+    } finally {
+      (reader as any).__tsProtoDecodeDepth = previousRecursionDepth;
+    }
+  },
+
+  fromJSON(object: any): DeleteRedirectResponse {
+    return { reached: isSet(object.reached) ? globalThis.Number(object.reached) : 0 };
+  },
+
+  toJSON(message: DeleteRedirectResponse): unknown {
+    const obj: any = {};
+    if (message.reached !== 0) {
+      obj.reached = Math.round(message.reached);
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<DeleteRedirectResponse>, I>>(base?: I): DeleteRedirectResponse {
+    return DeleteRedirectResponse.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<DeleteRedirectResponse>, I>>(object: I): DeleteRedirectResponse {
+    const message = createBaseDeleteRedirectResponse();
+    message.reached = object.reached ?? 0;
+    return message;
+  },
+};
+
+function createBaseListRedirectsRequest(): ListRedirectsRequest {
+  return {};
+}
+
+export const ListRedirectsRequest: MessageFns<ListRedirectsRequest> = {
+  encode(_: ListRedirectsRequest, writer: BinaryWriter = new BinaryWriter()): BinaryWriter {
+    return writer;
+  },
+
+  decode(input: BinaryReader | Uint8Array, length?: number): ListRedirectsRequest {
+    const reader = input instanceof BinaryReader ? input : new BinaryReader(input);
+    const previousRecursionDepth = (reader as any).__tsProtoDecodeDepth ?? 0;
+    if (previousRecursionDepth >= 100) {
+      throw new globalThis.Error("protobuf decode recursion limit exceeded");
+    }
+    (reader as any).__tsProtoDecodeDepth = previousRecursionDepth + 1;
+    try {
+      const end = length === undefined ? reader.len : reader.pos + length;
+      const message = createBaseListRedirectsRequest();
+      while (reader.pos < end) {
+        const tag = reader.uint32();
+        switch (tag >>> 3) {
+        }
+        if ((tag & 7) === 4 || tag === 0) {
+          break;
+        }
+        reader.skip(tag & 7);
+      }
+      return message;
+    } finally {
+      (reader as any).__tsProtoDecodeDepth = previousRecursionDepth;
+    }
+  },
+
+  fromJSON(_: any): ListRedirectsRequest {
+    return {};
+  },
+
+  toJSON(_: ListRedirectsRequest): unknown {
+    const obj: any = {};
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<ListRedirectsRequest>, I>>(base?: I): ListRedirectsRequest {
+    return ListRedirectsRequest.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<ListRedirectsRequest>, I>>(_: I): ListRedirectsRequest {
+    const message = createBaseListRedirectsRequest();
+    return message;
+  },
+};
+
+function createBaseListRedirectsResponse(): ListRedirectsResponse {
+  return { entries: [] };
+}
+
+export const ListRedirectsResponse: MessageFns<ListRedirectsResponse> = {
+  encode(message: ListRedirectsResponse, writer: BinaryWriter = new BinaryWriter()): BinaryWriter {
+    for (const v of message.entries) {
+      RedirectPolicyEntry.encode(v!, writer.uint32(10).fork()).join();
+    }
+    return writer;
+  },
+
+  decode(input: BinaryReader | Uint8Array, length?: number): ListRedirectsResponse {
+    const reader = input instanceof BinaryReader ? input : new BinaryReader(input);
+    const previousRecursionDepth = (reader as any).__tsProtoDecodeDepth ?? 0;
+    if (previousRecursionDepth >= 100) {
+      throw new globalThis.Error("protobuf decode recursion limit exceeded");
+    }
+    (reader as any).__tsProtoDecodeDepth = previousRecursionDepth + 1;
+    try {
+      const end = length === undefined ? reader.len : reader.pos + length;
+      const message = createBaseListRedirectsResponse();
+      while (reader.pos < end) {
+        const tag = reader.uint32();
+        switch (tag >>> 3) {
+          case 1: {
+            if (tag !== 10) {
+              break;
+            }
+
+            message.entries.push(RedirectPolicyEntry.decode(reader, reader.uint32()));
+            continue;
+          }
+        }
+        if ((tag & 7) === 4 || tag === 0) {
+          break;
+        }
+        reader.skip(tag & 7);
+      }
+      return message;
+    } finally {
+      (reader as any).__tsProtoDecodeDepth = previousRecursionDepth;
+    }
+  },
+
+  fromJSON(object: any): ListRedirectsResponse {
+    return {
+      entries: globalThis.Array.isArray(object?.entries)
+        ? object.entries.map((e: any) => RedirectPolicyEntry.fromJSON(e))
+        : [],
+    };
+  },
+
+  toJSON(message: ListRedirectsResponse): unknown {
+    const obj: any = {};
+    if (message.entries?.length) {
+      obj.entries = message.entries.map((e) => RedirectPolicyEntry.toJSON(e));
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<ListRedirectsResponse>, I>>(base?: I): ListRedirectsResponse {
+    return ListRedirectsResponse.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<ListRedirectsResponse>, I>>(object: I): ListRedirectsResponse {
+    const message = createBaseListRedirectsResponse();
+    message.entries = object.entries?.map((e) => RedirectPolicyEntry.fromPartial(e)) || [];
+    return message;
+  },
+};
+
+function createBaseCryptoGatePolicyEntry(): CryptoGatePolicyEntry {
+  return { target: "", issuer: "", sinceUnixNanos: 0n, notAfterUnixNanos: 0n, policy: undefined };
+}
+
+export const CryptoGatePolicyEntry: MessageFns<CryptoGatePolicyEntry> = {
+  encode(message: CryptoGatePolicyEntry, writer: BinaryWriter = new BinaryWriter()): BinaryWriter {
+    if (message.target !== "") {
+      writer.uint32(10).string(message.target);
+    }
+    if (message.issuer !== "") {
+      writer.uint32(18).string(message.issuer);
+    }
+    if (message.sinceUnixNanos !== 0n) {
+      if (BigInt.asIntN(64, message.sinceUnixNanos) !== message.sinceUnixNanos) {
+        throw new globalThis.Error("value provided for field message.sinceUnixNanos of type int64 too large");
+      }
+      writer.uint32(24).int64(message.sinceUnixNanos);
+    }
+    if (message.notAfterUnixNanos !== 0n) {
+      if (BigInt.asIntN(64, message.notAfterUnixNanos) !== message.notAfterUnixNanos) {
+        throw new globalThis.Error("value provided for field message.notAfterUnixNanos of type int64 too large");
+      }
+      writer.uint32(32).int64(message.notAfterUnixNanos);
+    }
+    if (message.policy !== undefined) {
+      CryptoGatePolicySpec.encode(message.policy, writer.uint32(42).fork()).join();
+    }
+    return writer;
+  },
+
+  decode(input: BinaryReader | Uint8Array, length?: number): CryptoGatePolicyEntry {
+    const reader = input instanceof BinaryReader ? input : new BinaryReader(input);
+    const previousRecursionDepth = (reader as any).__tsProtoDecodeDepth ?? 0;
+    if (previousRecursionDepth >= 100) {
+      throw new globalThis.Error("protobuf decode recursion limit exceeded");
+    }
+    (reader as any).__tsProtoDecodeDepth = previousRecursionDepth + 1;
+    try {
+      const end = length === undefined ? reader.len : reader.pos + length;
+      const message = createBaseCryptoGatePolicyEntry();
+      while (reader.pos < end) {
+        const tag = reader.uint32();
+        switch (tag >>> 3) {
+          case 1: {
+            if (tag !== 10) {
+              break;
+            }
+
+            message.target = reader.string();
+            continue;
+          }
+          case 2: {
+            if (tag !== 18) {
+              break;
+            }
+
+            message.issuer = reader.string();
+            continue;
+          }
+          case 3: {
+            if (tag !== 24) {
+              break;
+            }
+
+            message.sinceUnixNanos = reader.int64() as bigint;
+            continue;
+          }
+          case 4: {
+            if (tag !== 32) {
+              break;
+            }
+
+            message.notAfterUnixNanos = reader.int64() as bigint;
+            continue;
+          }
+          case 5: {
+            if (tag !== 42) {
+              break;
+            }
+
+            message.policy = CryptoGatePolicySpec.decode(reader, reader.uint32());
+            continue;
+          }
+        }
+        if ((tag & 7) === 4 || tag === 0) {
+          break;
+        }
+        reader.skip(tag & 7);
+      }
+      return message;
+    } finally {
+      (reader as any).__tsProtoDecodeDepth = previousRecursionDepth;
+    }
+  },
+
+  fromJSON(object: any): CryptoGatePolicyEntry {
+    return {
+      target: isSet(object.target) ? globalThis.String(object.target) : "",
+      issuer: isSet(object.issuer) ? globalThis.String(object.issuer) : "",
+      sinceUnixNanos: isSet(object.sinceUnixNanos)
+        ? BigInt(object.sinceUnixNanos)
+        : isSet(object.since_unix_nanos)
+        ? BigInt(object.since_unix_nanos)
+        : 0n,
+      notAfterUnixNanos: isSet(object.notAfterUnixNanos)
+        ? BigInt(object.notAfterUnixNanos)
+        : isSet(object.not_after_unix_nanos)
+        ? BigInt(object.not_after_unix_nanos)
+        : 0n,
+      policy: isSet(object.policy) ? CryptoGatePolicySpec.fromJSON(object.policy) : undefined,
+    };
+  },
+
+  toJSON(message: CryptoGatePolicyEntry): unknown {
+    const obj: any = {};
+    if (message.target !== "") {
+      obj.target = message.target;
+    }
+    if (message.issuer !== "") {
+      obj.issuer = message.issuer;
+    }
+    if (message.sinceUnixNanos !== 0n) {
+      obj.sinceUnixNanos = message.sinceUnixNanos.toString();
+    }
+    if (message.notAfterUnixNanos !== 0n) {
+      obj.notAfterUnixNanos = message.notAfterUnixNanos.toString();
+    }
+    if (message.policy !== undefined) {
+      obj.policy = CryptoGatePolicySpec.toJSON(message.policy);
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<CryptoGatePolicyEntry>, I>>(base?: I): CryptoGatePolicyEntry {
+    return CryptoGatePolicyEntry.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<CryptoGatePolicyEntry>, I>>(object: I): CryptoGatePolicyEntry {
+    const message = createBaseCryptoGatePolicyEntry();
+    message.target = object.target ?? "";
+    message.issuer = object.issuer ?? "";
+    message.sinceUnixNanos = (object.sinceUnixNanos !== undefined && object.sinceUnixNanos !== null)
+      ? BigInt(object.sinceUnixNanos)
+      : 0n;
+    message.notAfterUnixNanos = (object.notAfterUnixNanos !== undefined && object.notAfterUnixNanos !== null)
+      ? BigInt(object.notAfterUnixNanos)
+      : 0n;
+    message.policy = (object.policy !== undefined && object.policy !== null)
+      ? CryptoGatePolicySpec.fromPartial(object.policy)
+      : undefined;
+    return message;
+  },
+};
+
+function createBasePublishCryptoGateRequest(): PublishCryptoGateRequest {
+  return { target: "", policy: undefined, notAfterUnixNanos: 0n };
+}
+
+export const PublishCryptoGateRequest: MessageFns<PublishCryptoGateRequest> = {
+  encode(message: PublishCryptoGateRequest, writer: BinaryWriter = new BinaryWriter()): BinaryWriter {
+    if (message.target !== "") {
+      writer.uint32(10).string(message.target);
+    }
+    if (message.policy !== undefined) {
+      CryptoGatePolicySpec.encode(message.policy, writer.uint32(18).fork()).join();
+    }
+    if (message.notAfterUnixNanos !== 0n) {
+      if (BigInt.asIntN(64, message.notAfterUnixNanos) !== message.notAfterUnixNanos) {
+        throw new globalThis.Error("value provided for field message.notAfterUnixNanos of type int64 too large");
+      }
+      writer.uint32(24).int64(message.notAfterUnixNanos);
+    }
+    return writer;
+  },
+
+  decode(input: BinaryReader | Uint8Array, length?: number): PublishCryptoGateRequest {
+    const reader = input instanceof BinaryReader ? input : new BinaryReader(input);
+    const previousRecursionDepth = (reader as any).__tsProtoDecodeDepth ?? 0;
+    if (previousRecursionDepth >= 100) {
+      throw new globalThis.Error("protobuf decode recursion limit exceeded");
+    }
+    (reader as any).__tsProtoDecodeDepth = previousRecursionDepth + 1;
+    try {
+      const end = length === undefined ? reader.len : reader.pos + length;
+      const message = createBasePublishCryptoGateRequest();
+      while (reader.pos < end) {
+        const tag = reader.uint32();
+        switch (tag >>> 3) {
+          case 1: {
+            if (tag !== 10) {
+              break;
+            }
+
+            message.target = reader.string();
+            continue;
+          }
+          case 2: {
+            if (tag !== 18) {
+              break;
+            }
+
+            message.policy = CryptoGatePolicySpec.decode(reader, reader.uint32());
+            continue;
+          }
+          case 3: {
+            if (tag !== 24) {
+              break;
+            }
+
+            message.notAfterUnixNanos = reader.int64() as bigint;
+            continue;
+          }
+        }
+        if ((tag & 7) === 4 || tag === 0) {
+          break;
+        }
+        reader.skip(tag & 7);
+      }
+      return message;
+    } finally {
+      (reader as any).__tsProtoDecodeDepth = previousRecursionDepth;
+    }
+  },
+
+  fromJSON(object: any): PublishCryptoGateRequest {
+    return {
+      target: isSet(object.target) ? globalThis.String(object.target) : "",
+      policy: isSet(object.policy) ? CryptoGatePolicySpec.fromJSON(object.policy) : undefined,
+      notAfterUnixNanos: isSet(object.notAfterUnixNanos)
+        ? BigInt(object.notAfterUnixNanos)
+        : isSet(object.not_after_unix_nanos)
+        ? BigInt(object.not_after_unix_nanos)
+        : 0n,
+    };
+  },
+
+  toJSON(message: PublishCryptoGateRequest): unknown {
+    const obj: any = {};
+    if (message.target !== "") {
+      obj.target = message.target;
+    }
+    if (message.policy !== undefined) {
+      obj.policy = CryptoGatePolicySpec.toJSON(message.policy);
+    }
+    if (message.notAfterUnixNanos !== 0n) {
+      obj.notAfterUnixNanos = message.notAfterUnixNanos.toString();
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<PublishCryptoGateRequest>, I>>(base?: I): PublishCryptoGateRequest {
+    return PublishCryptoGateRequest.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<PublishCryptoGateRequest>, I>>(object: I): PublishCryptoGateRequest {
+    const message = createBasePublishCryptoGateRequest();
+    message.target = object.target ?? "";
+    message.policy = (object.policy !== undefined && object.policy !== null)
+      ? CryptoGatePolicySpec.fromPartial(object.policy)
+      : undefined;
+    message.notAfterUnixNanos = (object.notAfterUnixNanos !== undefined && object.notAfterUnixNanos !== null)
+      ? BigInt(object.notAfterUnixNanos)
+      : 0n;
+    return message;
+  },
+};
+
+function createBasePublishCryptoGateResponse(): PublishCryptoGateResponse {
+  return { reached: 0 };
+}
+
+export const PublishCryptoGateResponse: MessageFns<PublishCryptoGateResponse> = {
+  encode(message: PublishCryptoGateResponse, writer: BinaryWriter = new BinaryWriter()): BinaryWriter {
+    if (message.reached !== 0) {
+      writer.uint32(8).uint32(message.reached);
+    }
+    return writer;
+  },
+
+  decode(input: BinaryReader | Uint8Array, length?: number): PublishCryptoGateResponse {
+    const reader = input instanceof BinaryReader ? input : new BinaryReader(input);
+    const previousRecursionDepth = (reader as any).__tsProtoDecodeDepth ?? 0;
+    if (previousRecursionDepth >= 100) {
+      throw new globalThis.Error("protobuf decode recursion limit exceeded");
+    }
+    (reader as any).__tsProtoDecodeDepth = previousRecursionDepth + 1;
+    try {
+      const end = length === undefined ? reader.len : reader.pos + length;
+      const message = createBasePublishCryptoGateResponse();
+      while (reader.pos < end) {
+        const tag = reader.uint32();
+        switch (tag >>> 3) {
+          case 1: {
+            if (tag !== 8) {
+              break;
+            }
+
+            message.reached = reader.uint32();
+            continue;
+          }
+        }
+        if ((tag & 7) === 4 || tag === 0) {
+          break;
+        }
+        reader.skip(tag & 7);
+      }
+      return message;
+    } finally {
+      (reader as any).__tsProtoDecodeDepth = previousRecursionDepth;
+    }
+  },
+
+  fromJSON(object: any): PublishCryptoGateResponse {
+    return { reached: isSet(object.reached) ? globalThis.Number(object.reached) : 0 };
+  },
+
+  toJSON(message: PublishCryptoGateResponse): unknown {
+    const obj: any = {};
+    if (message.reached !== 0) {
+      obj.reached = Math.round(message.reached);
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<PublishCryptoGateResponse>, I>>(base?: I): PublishCryptoGateResponse {
+    return PublishCryptoGateResponse.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<PublishCryptoGateResponse>, I>>(object: I): PublishCryptoGateResponse {
+    const message = createBasePublishCryptoGateResponse();
+    message.reached = object.reached ?? 0;
+    return message;
+  },
+};
+
+function createBaseDeleteCryptoGateRequest(): DeleteCryptoGateRequest {
+  return { target: "" };
+}
+
+export const DeleteCryptoGateRequest: MessageFns<DeleteCryptoGateRequest> = {
+  encode(message: DeleteCryptoGateRequest, writer: BinaryWriter = new BinaryWriter()): BinaryWriter {
+    if (message.target !== "") {
+      writer.uint32(10).string(message.target);
+    }
+    return writer;
+  },
+
+  decode(input: BinaryReader | Uint8Array, length?: number): DeleteCryptoGateRequest {
+    const reader = input instanceof BinaryReader ? input : new BinaryReader(input);
+    const previousRecursionDepth = (reader as any).__tsProtoDecodeDepth ?? 0;
+    if (previousRecursionDepth >= 100) {
+      throw new globalThis.Error("protobuf decode recursion limit exceeded");
+    }
+    (reader as any).__tsProtoDecodeDepth = previousRecursionDepth + 1;
+    try {
+      const end = length === undefined ? reader.len : reader.pos + length;
+      const message = createBaseDeleteCryptoGateRequest();
+      while (reader.pos < end) {
+        const tag = reader.uint32();
+        switch (tag >>> 3) {
+          case 1: {
+            if (tag !== 10) {
+              break;
+            }
+
+            message.target = reader.string();
+            continue;
+          }
+        }
+        if ((tag & 7) === 4 || tag === 0) {
+          break;
+        }
+        reader.skip(tag & 7);
+      }
+      return message;
+    } finally {
+      (reader as any).__tsProtoDecodeDepth = previousRecursionDepth;
+    }
+  },
+
+  fromJSON(object: any): DeleteCryptoGateRequest {
+    return { target: isSet(object.target) ? globalThis.String(object.target) : "" };
+  },
+
+  toJSON(message: DeleteCryptoGateRequest): unknown {
+    const obj: any = {};
+    if (message.target !== "") {
+      obj.target = message.target;
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<DeleteCryptoGateRequest>, I>>(base?: I): DeleteCryptoGateRequest {
+    return DeleteCryptoGateRequest.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<DeleteCryptoGateRequest>, I>>(object: I): DeleteCryptoGateRequest {
+    const message = createBaseDeleteCryptoGateRequest();
+    message.target = object.target ?? "";
+    return message;
+  },
+};
+
+function createBaseDeleteCryptoGateResponse(): DeleteCryptoGateResponse {
+  return { reached: 0 };
+}
+
+export const DeleteCryptoGateResponse: MessageFns<DeleteCryptoGateResponse> = {
+  encode(message: DeleteCryptoGateResponse, writer: BinaryWriter = new BinaryWriter()): BinaryWriter {
+    if (message.reached !== 0) {
+      writer.uint32(8).uint32(message.reached);
+    }
+    return writer;
+  },
+
+  decode(input: BinaryReader | Uint8Array, length?: number): DeleteCryptoGateResponse {
+    const reader = input instanceof BinaryReader ? input : new BinaryReader(input);
+    const previousRecursionDepth = (reader as any).__tsProtoDecodeDepth ?? 0;
+    if (previousRecursionDepth >= 100) {
+      throw new globalThis.Error("protobuf decode recursion limit exceeded");
+    }
+    (reader as any).__tsProtoDecodeDepth = previousRecursionDepth + 1;
+    try {
+      const end = length === undefined ? reader.len : reader.pos + length;
+      const message = createBaseDeleteCryptoGateResponse();
+      while (reader.pos < end) {
+        const tag = reader.uint32();
+        switch (tag >>> 3) {
+          case 1: {
+            if (tag !== 8) {
+              break;
+            }
+
+            message.reached = reader.uint32();
+            continue;
+          }
+        }
+        if ((tag & 7) === 4 || tag === 0) {
+          break;
+        }
+        reader.skip(tag & 7);
+      }
+      return message;
+    } finally {
+      (reader as any).__tsProtoDecodeDepth = previousRecursionDepth;
+    }
+  },
+
+  fromJSON(object: any): DeleteCryptoGateResponse {
+    return { reached: isSet(object.reached) ? globalThis.Number(object.reached) : 0 };
+  },
+
+  toJSON(message: DeleteCryptoGateResponse): unknown {
+    const obj: any = {};
+    if (message.reached !== 0) {
+      obj.reached = Math.round(message.reached);
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<DeleteCryptoGateResponse>, I>>(base?: I): DeleteCryptoGateResponse {
+    return DeleteCryptoGateResponse.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<DeleteCryptoGateResponse>, I>>(object: I): DeleteCryptoGateResponse {
+    const message = createBaseDeleteCryptoGateResponse();
+    message.reached = object.reached ?? 0;
+    return message;
+  },
+};
+
+function createBaseListCryptoGatesRequest(): ListCryptoGatesRequest {
+  return {};
+}
+
+export const ListCryptoGatesRequest: MessageFns<ListCryptoGatesRequest> = {
+  encode(_: ListCryptoGatesRequest, writer: BinaryWriter = new BinaryWriter()): BinaryWriter {
+    return writer;
+  },
+
+  decode(input: BinaryReader | Uint8Array, length?: number): ListCryptoGatesRequest {
+    const reader = input instanceof BinaryReader ? input : new BinaryReader(input);
+    const previousRecursionDepth = (reader as any).__tsProtoDecodeDepth ?? 0;
+    if (previousRecursionDepth >= 100) {
+      throw new globalThis.Error("protobuf decode recursion limit exceeded");
+    }
+    (reader as any).__tsProtoDecodeDepth = previousRecursionDepth + 1;
+    try {
+      const end = length === undefined ? reader.len : reader.pos + length;
+      const message = createBaseListCryptoGatesRequest();
+      while (reader.pos < end) {
+        const tag = reader.uint32();
+        switch (tag >>> 3) {
+        }
+        if ((tag & 7) === 4 || tag === 0) {
+          break;
+        }
+        reader.skip(tag & 7);
+      }
+      return message;
+    } finally {
+      (reader as any).__tsProtoDecodeDepth = previousRecursionDepth;
+    }
+  },
+
+  fromJSON(_: any): ListCryptoGatesRequest {
+    return {};
+  },
+
+  toJSON(_: ListCryptoGatesRequest): unknown {
+    const obj: any = {};
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<ListCryptoGatesRequest>, I>>(base?: I): ListCryptoGatesRequest {
+    return ListCryptoGatesRequest.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<ListCryptoGatesRequest>, I>>(_: I): ListCryptoGatesRequest {
+    const message = createBaseListCryptoGatesRequest();
+    return message;
+  },
+};
+
+function createBaseListCryptoGatesResponse(): ListCryptoGatesResponse {
+  return { entries: [], effective: [] };
+}
+
+export const ListCryptoGatesResponse: MessageFns<ListCryptoGatesResponse> = {
+  encode(message: ListCryptoGatesResponse, writer: BinaryWriter = new BinaryWriter()): BinaryWriter {
+    for (const v of message.entries) {
+      CryptoGatePolicyEntry.encode(v!, writer.uint32(10).fork()).join();
+    }
+    for (const v of message.effective) {
+      CryptoGatePolicySpec.encode(v!, writer.uint32(18).fork()).join();
+    }
+    return writer;
+  },
+
+  decode(input: BinaryReader | Uint8Array, length?: number): ListCryptoGatesResponse {
+    const reader = input instanceof BinaryReader ? input : new BinaryReader(input);
+    const previousRecursionDepth = (reader as any).__tsProtoDecodeDepth ?? 0;
+    if (previousRecursionDepth >= 100) {
+      throw new globalThis.Error("protobuf decode recursion limit exceeded");
+    }
+    (reader as any).__tsProtoDecodeDepth = previousRecursionDepth + 1;
+    try {
+      const end = length === undefined ? reader.len : reader.pos + length;
+      const message = createBaseListCryptoGatesResponse();
+      while (reader.pos < end) {
+        const tag = reader.uint32();
+        switch (tag >>> 3) {
+          case 1: {
+            if (tag !== 10) {
+              break;
+            }
+
+            message.entries.push(CryptoGatePolicyEntry.decode(reader, reader.uint32()));
+            continue;
+          }
+          case 2: {
+            if (tag !== 18) {
+              break;
+            }
+
+            message.effective.push(CryptoGatePolicySpec.decode(reader, reader.uint32()));
+            continue;
+          }
+        }
+        if ((tag & 7) === 4 || tag === 0) {
+          break;
+        }
+        reader.skip(tag & 7);
+      }
+      return message;
+    } finally {
+      (reader as any).__tsProtoDecodeDepth = previousRecursionDepth;
+    }
+  },
+
+  fromJSON(object: any): ListCryptoGatesResponse {
+    return {
+      entries: globalThis.Array.isArray(object?.entries)
+        ? object.entries.map((e: any) => CryptoGatePolicyEntry.fromJSON(e))
+        : [],
+      effective: globalThis.Array.isArray(object?.effective)
+        ? object.effective.map((e: any) => CryptoGatePolicySpec.fromJSON(e))
+        : [],
+    };
+  },
+
+  toJSON(message: ListCryptoGatesResponse): unknown {
+    const obj: any = {};
+    if (message.entries?.length) {
+      obj.entries = message.entries.map((e) => CryptoGatePolicyEntry.toJSON(e));
+    }
+    if (message.effective?.length) {
+      obj.effective = message.effective.map((e) => CryptoGatePolicySpec.toJSON(e));
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<ListCryptoGatesResponse>, I>>(base?: I): ListCryptoGatesResponse {
+    return ListCryptoGatesResponse.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<ListCryptoGatesResponse>, I>>(object: I): ListCryptoGatesResponse {
+    const message = createBaseListCryptoGatesResponse();
+    message.entries = object.entries?.map((e) => CryptoGatePolicyEntry.fromPartial(e)) || [];
+    message.effective = object.effective?.map((e) => CryptoGatePolicySpec.fromPartial(e)) || [];
+    return message;
+  },
+};
+
+function createBaseDNSPolicyEntry(): DNSPolicyEntry {
+  return { target: "", issuer: "", sinceUnixNanos: 0n, notAfterUnixNanos: 0n, policy: undefined };
+}
+
+export const DNSPolicyEntry: MessageFns<DNSPolicyEntry> = {
+  encode(message: DNSPolicyEntry, writer: BinaryWriter = new BinaryWriter()): BinaryWriter {
+    if (message.target !== "") {
+      writer.uint32(10).string(message.target);
+    }
+    if (message.issuer !== "") {
+      writer.uint32(18).string(message.issuer);
+    }
+    if (message.sinceUnixNanos !== 0n) {
+      if (BigInt.asIntN(64, message.sinceUnixNanos) !== message.sinceUnixNanos) {
+        throw new globalThis.Error("value provided for field message.sinceUnixNanos of type int64 too large");
+      }
+      writer.uint32(24).int64(message.sinceUnixNanos);
+    }
+    if (message.notAfterUnixNanos !== 0n) {
+      if (BigInt.asIntN(64, message.notAfterUnixNanos) !== message.notAfterUnixNanos) {
+        throw new globalThis.Error("value provided for field message.notAfterUnixNanos of type int64 too large");
+      }
+      writer.uint32(32).int64(message.notAfterUnixNanos);
+    }
+    if (message.policy !== undefined) {
+      DNSPolicySpec.encode(message.policy, writer.uint32(42).fork()).join();
+    }
+    return writer;
+  },
+
+  decode(input: BinaryReader | Uint8Array, length?: number): DNSPolicyEntry {
+    const reader = input instanceof BinaryReader ? input : new BinaryReader(input);
+    const previousRecursionDepth = (reader as any).__tsProtoDecodeDepth ?? 0;
+    if (previousRecursionDepth >= 100) {
+      throw new globalThis.Error("protobuf decode recursion limit exceeded");
+    }
+    (reader as any).__tsProtoDecodeDepth = previousRecursionDepth + 1;
+    try {
+      const end = length === undefined ? reader.len : reader.pos + length;
+      const message = createBaseDNSPolicyEntry();
+      while (reader.pos < end) {
+        const tag = reader.uint32();
+        switch (tag >>> 3) {
+          case 1: {
+            if (tag !== 10) {
+              break;
+            }
+
+            message.target = reader.string();
+            continue;
+          }
+          case 2: {
+            if (tag !== 18) {
+              break;
+            }
+
+            message.issuer = reader.string();
+            continue;
+          }
+          case 3: {
+            if (tag !== 24) {
+              break;
+            }
+
+            message.sinceUnixNanos = reader.int64() as bigint;
+            continue;
+          }
+          case 4: {
+            if (tag !== 32) {
+              break;
+            }
+
+            message.notAfterUnixNanos = reader.int64() as bigint;
+            continue;
+          }
+          case 5: {
+            if (tag !== 42) {
+              break;
+            }
+
+            message.policy = DNSPolicySpec.decode(reader, reader.uint32());
+            continue;
+          }
+        }
+        if ((tag & 7) === 4 || tag === 0) {
+          break;
+        }
+        reader.skip(tag & 7);
+      }
+      return message;
+    } finally {
+      (reader as any).__tsProtoDecodeDepth = previousRecursionDepth;
+    }
+  },
+
+  fromJSON(object: any): DNSPolicyEntry {
+    return {
+      target: isSet(object.target) ? globalThis.String(object.target) : "",
+      issuer: isSet(object.issuer) ? globalThis.String(object.issuer) : "",
+      sinceUnixNanos: isSet(object.sinceUnixNanos)
+        ? BigInt(object.sinceUnixNanos)
+        : isSet(object.since_unix_nanos)
+        ? BigInt(object.since_unix_nanos)
+        : 0n,
+      notAfterUnixNanos: isSet(object.notAfterUnixNanos)
+        ? BigInt(object.notAfterUnixNanos)
+        : isSet(object.not_after_unix_nanos)
+        ? BigInt(object.not_after_unix_nanos)
+        : 0n,
+      policy: isSet(object.policy) ? DNSPolicySpec.fromJSON(object.policy) : undefined,
+    };
+  },
+
+  toJSON(message: DNSPolicyEntry): unknown {
+    const obj: any = {};
+    if (message.target !== "") {
+      obj.target = message.target;
+    }
+    if (message.issuer !== "") {
+      obj.issuer = message.issuer;
+    }
+    if (message.sinceUnixNanos !== 0n) {
+      obj.sinceUnixNanos = message.sinceUnixNanos.toString();
+    }
+    if (message.notAfterUnixNanos !== 0n) {
+      obj.notAfterUnixNanos = message.notAfterUnixNanos.toString();
+    }
+    if (message.policy !== undefined) {
+      obj.policy = DNSPolicySpec.toJSON(message.policy);
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<DNSPolicyEntry>, I>>(base?: I): DNSPolicyEntry {
+    return DNSPolicyEntry.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<DNSPolicyEntry>, I>>(object: I): DNSPolicyEntry {
+    const message = createBaseDNSPolicyEntry();
+    message.target = object.target ?? "";
+    message.issuer = object.issuer ?? "";
+    message.sinceUnixNanos = (object.sinceUnixNanos !== undefined && object.sinceUnixNanos !== null)
+      ? BigInt(object.sinceUnixNanos)
+      : 0n;
+    message.notAfterUnixNanos = (object.notAfterUnixNanos !== undefined && object.notAfterUnixNanos !== null)
+      ? BigInt(object.notAfterUnixNanos)
+      : 0n;
+    message.policy = (object.policy !== undefined && object.policy !== null)
+      ? DNSPolicySpec.fromPartial(object.policy)
+      : undefined;
+    return message;
+  },
+};
+
+function createBasePublishDNSRequest(): PublishDNSRequest {
+  return { target: "", policy: undefined, notAfterUnixNanos: 0n };
+}
+
+export const PublishDNSRequest: MessageFns<PublishDNSRequest> = {
+  encode(message: PublishDNSRequest, writer: BinaryWriter = new BinaryWriter()): BinaryWriter {
+    if (message.target !== "") {
+      writer.uint32(10).string(message.target);
+    }
+    if (message.policy !== undefined) {
+      DNSPolicySpec.encode(message.policy, writer.uint32(18).fork()).join();
+    }
+    if (message.notAfterUnixNanos !== 0n) {
+      if (BigInt.asIntN(64, message.notAfterUnixNanos) !== message.notAfterUnixNanos) {
+        throw new globalThis.Error("value provided for field message.notAfterUnixNanos of type int64 too large");
+      }
+      writer.uint32(24).int64(message.notAfterUnixNanos);
+    }
+    return writer;
+  },
+
+  decode(input: BinaryReader | Uint8Array, length?: number): PublishDNSRequest {
+    const reader = input instanceof BinaryReader ? input : new BinaryReader(input);
+    const previousRecursionDepth = (reader as any).__tsProtoDecodeDepth ?? 0;
+    if (previousRecursionDepth >= 100) {
+      throw new globalThis.Error("protobuf decode recursion limit exceeded");
+    }
+    (reader as any).__tsProtoDecodeDepth = previousRecursionDepth + 1;
+    try {
+      const end = length === undefined ? reader.len : reader.pos + length;
+      const message = createBasePublishDNSRequest();
+      while (reader.pos < end) {
+        const tag = reader.uint32();
+        switch (tag >>> 3) {
+          case 1: {
+            if (tag !== 10) {
+              break;
+            }
+
+            message.target = reader.string();
+            continue;
+          }
+          case 2: {
+            if (tag !== 18) {
+              break;
+            }
+
+            message.policy = DNSPolicySpec.decode(reader, reader.uint32());
+            continue;
+          }
+          case 3: {
+            if (tag !== 24) {
+              break;
+            }
+
+            message.notAfterUnixNanos = reader.int64() as bigint;
+            continue;
+          }
+        }
+        if ((tag & 7) === 4 || tag === 0) {
+          break;
+        }
+        reader.skip(tag & 7);
+      }
+      return message;
+    } finally {
+      (reader as any).__tsProtoDecodeDepth = previousRecursionDepth;
+    }
+  },
+
+  fromJSON(object: any): PublishDNSRequest {
+    return {
+      target: isSet(object.target) ? globalThis.String(object.target) : "",
+      policy: isSet(object.policy) ? DNSPolicySpec.fromJSON(object.policy) : undefined,
+      notAfterUnixNanos: isSet(object.notAfterUnixNanos)
+        ? BigInt(object.notAfterUnixNanos)
+        : isSet(object.not_after_unix_nanos)
+        ? BigInt(object.not_after_unix_nanos)
+        : 0n,
+    };
+  },
+
+  toJSON(message: PublishDNSRequest): unknown {
+    const obj: any = {};
+    if (message.target !== "") {
+      obj.target = message.target;
+    }
+    if (message.policy !== undefined) {
+      obj.policy = DNSPolicySpec.toJSON(message.policy);
+    }
+    if (message.notAfterUnixNanos !== 0n) {
+      obj.notAfterUnixNanos = message.notAfterUnixNanos.toString();
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<PublishDNSRequest>, I>>(base?: I): PublishDNSRequest {
+    return PublishDNSRequest.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<PublishDNSRequest>, I>>(object: I): PublishDNSRequest {
+    const message = createBasePublishDNSRequest();
+    message.target = object.target ?? "";
+    message.policy = (object.policy !== undefined && object.policy !== null)
+      ? DNSPolicySpec.fromPartial(object.policy)
+      : undefined;
+    message.notAfterUnixNanos = (object.notAfterUnixNanos !== undefined && object.notAfterUnixNanos !== null)
+      ? BigInt(object.notAfterUnixNanos)
+      : 0n;
+    return message;
+  },
+};
+
+function createBasePublishDNSResponse(): PublishDNSResponse {
+  return { reached: 0 };
+}
+
+export const PublishDNSResponse: MessageFns<PublishDNSResponse> = {
+  encode(message: PublishDNSResponse, writer: BinaryWriter = new BinaryWriter()): BinaryWriter {
+    if (message.reached !== 0) {
+      writer.uint32(8).uint32(message.reached);
+    }
+    return writer;
+  },
+
+  decode(input: BinaryReader | Uint8Array, length?: number): PublishDNSResponse {
+    const reader = input instanceof BinaryReader ? input : new BinaryReader(input);
+    const previousRecursionDepth = (reader as any).__tsProtoDecodeDepth ?? 0;
+    if (previousRecursionDepth >= 100) {
+      throw new globalThis.Error("protobuf decode recursion limit exceeded");
+    }
+    (reader as any).__tsProtoDecodeDepth = previousRecursionDepth + 1;
+    try {
+      const end = length === undefined ? reader.len : reader.pos + length;
+      const message = createBasePublishDNSResponse();
+      while (reader.pos < end) {
+        const tag = reader.uint32();
+        switch (tag >>> 3) {
+          case 1: {
+            if (tag !== 8) {
+              break;
+            }
+
+            message.reached = reader.uint32();
+            continue;
+          }
+        }
+        if ((tag & 7) === 4 || tag === 0) {
+          break;
+        }
+        reader.skip(tag & 7);
+      }
+      return message;
+    } finally {
+      (reader as any).__tsProtoDecodeDepth = previousRecursionDepth;
+    }
+  },
+
+  fromJSON(object: any): PublishDNSResponse {
+    return { reached: isSet(object.reached) ? globalThis.Number(object.reached) : 0 };
+  },
+
+  toJSON(message: PublishDNSResponse): unknown {
+    const obj: any = {};
+    if (message.reached !== 0) {
+      obj.reached = Math.round(message.reached);
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<PublishDNSResponse>, I>>(base?: I): PublishDNSResponse {
+    return PublishDNSResponse.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<PublishDNSResponse>, I>>(object: I): PublishDNSResponse {
+    const message = createBasePublishDNSResponse();
+    message.reached = object.reached ?? 0;
+    return message;
+  },
+};
+
+function createBaseDeleteDNSRequest(): DeleteDNSRequest {
+  return { target: "" };
+}
+
+export const DeleteDNSRequest: MessageFns<DeleteDNSRequest> = {
+  encode(message: DeleteDNSRequest, writer: BinaryWriter = new BinaryWriter()): BinaryWriter {
+    if (message.target !== "") {
+      writer.uint32(10).string(message.target);
+    }
+    return writer;
+  },
+
+  decode(input: BinaryReader | Uint8Array, length?: number): DeleteDNSRequest {
+    const reader = input instanceof BinaryReader ? input : new BinaryReader(input);
+    const previousRecursionDepth = (reader as any).__tsProtoDecodeDepth ?? 0;
+    if (previousRecursionDepth >= 100) {
+      throw new globalThis.Error("protobuf decode recursion limit exceeded");
+    }
+    (reader as any).__tsProtoDecodeDepth = previousRecursionDepth + 1;
+    try {
+      const end = length === undefined ? reader.len : reader.pos + length;
+      const message = createBaseDeleteDNSRequest();
+      while (reader.pos < end) {
+        const tag = reader.uint32();
+        switch (tag >>> 3) {
+          case 1: {
+            if (tag !== 10) {
+              break;
+            }
+
+            message.target = reader.string();
+            continue;
+          }
+        }
+        if ((tag & 7) === 4 || tag === 0) {
+          break;
+        }
+        reader.skip(tag & 7);
+      }
+      return message;
+    } finally {
+      (reader as any).__tsProtoDecodeDepth = previousRecursionDepth;
+    }
+  },
+
+  fromJSON(object: any): DeleteDNSRequest {
+    return { target: isSet(object.target) ? globalThis.String(object.target) : "" };
+  },
+
+  toJSON(message: DeleteDNSRequest): unknown {
+    const obj: any = {};
+    if (message.target !== "") {
+      obj.target = message.target;
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<DeleteDNSRequest>, I>>(base?: I): DeleteDNSRequest {
+    return DeleteDNSRequest.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<DeleteDNSRequest>, I>>(object: I): DeleteDNSRequest {
+    const message = createBaseDeleteDNSRequest();
+    message.target = object.target ?? "";
+    return message;
+  },
+};
+
+function createBaseDeleteDNSResponse(): DeleteDNSResponse {
+  return { reached: 0 };
+}
+
+export const DeleteDNSResponse: MessageFns<DeleteDNSResponse> = {
+  encode(message: DeleteDNSResponse, writer: BinaryWriter = new BinaryWriter()): BinaryWriter {
+    if (message.reached !== 0) {
+      writer.uint32(8).uint32(message.reached);
+    }
+    return writer;
+  },
+
+  decode(input: BinaryReader | Uint8Array, length?: number): DeleteDNSResponse {
+    const reader = input instanceof BinaryReader ? input : new BinaryReader(input);
+    const previousRecursionDepth = (reader as any).__tsProtoDecodeDepth ?? 0;
+    if (previousRecursionDepth >= 100) {
+      throw new globalThis.Error("protobuf decode recursion limit exceeded");
+    }
+    (reader as any).__tsProtoDecodeDepth = previousRecursionDepth + 1;
+    try {
+      const end = length === undefined ? reader.len : reader.pos + length;
+      const message = createBaseDeleteDNSResponse();
+      while (reader.pos < end) {
+        const tag = reader.uint32();
+        switch (tag >>> 3) {
+          case 1: {
+            if (tag !== 8) {
+              break;
+            }
+
+            message.reached = reader.uint32();
+            continue;
+          }
+        }
+        if ((tag & 7) === 4 || tag === 0) {
+          break;
+        }
+        reader.skip(tag & 7);
+      }
+      return message;
+    } finally {
+      (reader as any).__tsProtoDecodeDepth = previousRecursionDepth;
+    }
+  },
+
+  fromJSON(object: any): DeleteDNSResponse {
+    return { reached: isSet(object.reached) ? globalThis.Number(object.reached) : 0 };
+  },
+
+  toJSON(message: DeleteDNSResponse): unknown {
+    const obj: any = {};
+    if (message.reached !== 0) {
+      obj.reached = Math.round(message.reached);
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<DeleteDNSResponse>, I>>(base?: I): DeleteDNSResponse {
+    return DeleteDNSResponse.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<DeleteDNSResponse>, I>>(object: I): DeleteDNSResponse {
+    const message = createBaseDeleteDNSResponse();
+    message.reached = object.reached ?? 0;
+    return message;
+  },
+};
+
+function createBaseListDNSPoliciesRequest(): ListDNSPoliciesRequest {
+  return {};
+}
+
+export const ListDNSPoliciesRequest: MessageFns<ListDNSPoliciesRequest> = {
+  encode(_: ListDNSPoliciesRequest, writer: BinaryWriter = new BinaryWriter()): BinaryWriter {
+    return writer;
+  },
+
+  decode(input: BinaryReader | Uint8Array, length?: number): ListDNSPoliciesRequest {
+    const reader = input instanceof BinaryReader ? input : new BinaryReader(input);
+    const previousRecursionDepth = (reader as any).__tsProtoDecodeDepth ?? 0;
+    if (previousRecursionDepth >= 100) {
+      throw new globalThis.Error("protobuf decode recursion limit exceeded");
+    }
+    (reader as any).__tsProtoDecodeDepth = previousRecursionDepth + 1;
+    try {
+      const end = length === undefined ? reader.len : reader.pos + length;
+      const message = createBaseListDNSPoliciesRequest();
+      while (reader.pos < end) {
+        const tag = reader.uint32();
+        switch (tag >>> 3) {
+        }
+        if ((tag & 7) === 4 || tag === 0) {
+          break;
+        }
+        reader.skip(tag & 7);
+      }
+      return message;
+    } finally {
+      (reader as any).__tsProtoDecodeDepth = previousRecursionDepth;
+    }
+  },
+
+  fromJSON(_: any): ListDNSPoliciesRequest {
+    return {};
+  },
+
+  toJSON(_: ListDNSPoliciesRequest): unknown {
+    const obj: any = {};
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<ListDNSPoliciesRequest>, I>>(base?: I): ListDNSPoliciesRequest {
+    return ListDNSPoliciesRequest.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<ListDNSPoliciesRequest>, I>>(_: I): ListDNSPoliciesRequest {
+    const message = createBaseListDNSPoliciesRequest();
+    return message;
+  },
+};
+
+function createBaseListDNSPoliciesResponse(): ListDNSPoliciesResponse {
+  return { entries: [], effective: [] };
+}
+
+export const ListDNSPoliciesResponse: MessageFns<ListDNSPoliciesResponse> = {
+  encode(message: ListDNSPoliciesResponse, writer: BinaryWriter = new BinaryWriter()): BinaryWriter {
+    for (const v of message.entries) {
+      DNSPolicyEntry.encode(v!, writer.uint32(10).fork()).join();
+    }
+    for (const v of message.effective) {
+      DNSPolicySpec.encode(v!, writer.uint32(18).fork()).join();
+    }
+    return writer;
+  },
+
+  decode(input: BinaryReader | Uint8Array, length?: number): ListDNSPoliciesResponse {
+    const reader = input instanceof BinaryReader ? input : new BinaryReader(input);
+    const previousRecursionDepth = (reader as any).__tsProtoDecodeDepth ?? 0;
+    if (previousRecursionDepth >= 100) {
+      throw new globalThis.Error("protobuf decode recursion limit exceeded");
+    }
+    (reader as any).__tsProtoDecodeDepth = previousRecursionDepth + 1;
+    try {
+      const end = length === undefined ? reader.len : reader.pos + length;
+      const message = createBaseListDNSPoliciesResponse();
+      while (reader.pos < end) {
+        const tag = reader.uint32();
+        switch (tag >>> 3) {
+          case 1: {
+            if (tag !== 10) {
+              break;
+            }
+
+            message.entries.push(DNSPolicyEntry.decode(reader, reader.uint32()));
+            continue;
+          }
+          case 2: {
+            if (tag !== 18) {
+              break;
+            }
+
+            message.effective.push(DNSPolicySpec.decode(reader, reader.uint32()));
+            continue;
+          }
+        }
+        if ((tag & 7) === 4 || tag === 0) {
+          break;
+        }
+        reader.skip(tag & 7);
+      }
+      return message;
+    } finally {
+      (reader as any).__tsProtoDecodeDepth = previousRecursionDepth;
+    }
+  },
+
+  fromJSON(object: any): ListDNSPoliciesResponse {
+    return {
+      entries: globalThis.Array.isArray(object?.entries)
+        ? object.entries.map((e: any) => DNSPolicyEntry.fromJSON(e))
+        : [],
+      effective: globalThis.Array.isArray(object?.effective)
+        ? object.effective.map((e: any) => DNSPolicySpec.fromJSON(e))
+        : [],
+    };
+  },
+
+  toJSON(message: ListDNSPoliciesResponse): unknown {
+    const obj: any = {};
+    if (message.entries?.length) {
+      obj.entries = message.entries.map((e) => DNSPolicyEntry.toJSON(e));
+    }
+    if (message.effective?.length) {
+      obj.effective = message.effective.map((e) => DNSPolicySpec.toJSON(e));
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<ListDNSPoliciesResponse>, I>>(base?: I): ListDNSPoliciesResponse {
+    return ListDNSPoliciesResponse.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<ListDNSPoliciesResponse>, I>>(object: I): ListDNSPoliciesResponse {
+    const message = createBaseListDNSPoliciesResponse();
+    message.entries = object.entries?.map((e) => DNSPolicyEntry.fromPartial(e)) || [];
+    message.effective = object.effective?.map((e) => DNSPolicySpec.fromPartial(e)) || [];
+    return message;
+  },
+};
+
+function createBaseDataACLRuleSpec(): DataACLRuleSpec {
+  return { id: "", action: 0, peerKind: 0, peerId: "", realmId: "", taint: "", keyPrefix: "", ops: "", priority: 0 };
+}
+
+export const DataACLRuleSpec: MessageFns<DataACLRuleSpec> = {
+  encode(message: DataACLRuleSpec, writer: BinaryWriter = new BinaryWriter()): BinaryWriter {
+    if (message.id !== "") {
+      writer.uint32(10).string(message.id);
+    }
+    if (message.action !== 0) {
+      writer.uint32(16).int32(message.action);
+    }
+    if (message.peerKind !== 0) {
+      writer.uint32(24).int32(message.peerKind);
+    }
+    if (message.peerId !== "") {
+      writer.uint32(34).string(message.peerId);
+    }
+    if (message.realmId !== "") {
+      writer.uint32(42).string(message.realmId);
+    }
+    if (message.taint !== "") {
+      writer.uint32(50).string(message.taint);
+    }
+    if (message.keyPrefix !== "") {
+      writer.uint32(58).string(message.keyPrefix);
+    }
+    if (message.ops !== "") {
+      writer.uint32(66).string(message.ops);
+    }
+    if (message.priority !== 0) {
+      writer.uint32(72).uint32(message.priority);
+    }
+    return writer;
+  },
+
+  decode(input: BinaryReader | Uint8Array, length?: number): DataACLRuleSpec {
+    const reader = input instanceof BinaryReader ? input : new BinaryReader(input);
+    const previousRecursionDepth = (reader as any).__tsProtoDecodeDepth ?? 0;
+    if (previousRecursionDepth >= 100) {
+      throw new globalThis.Error("protobuf decode recursion limit exceeded");
+    }
+    (reader as any).__tsProtoDecodeDepth = previousRecursionDepth + 1;
+    try {
+      const end = length === undefined ? reader.len : reader.pos + length;
+      const message = createBaseDataACLRuleSpec();
+      while (reader.pos < end) {
+        const tag = reader.uint32();
+        switch (tag >>> 3) {
+          case 1: {
+            if (tag !== 10) {
+              break;
+            }
+
+            message.id = reader.string();
+            continue;
+          }
+          case 2: {
+            if (tag !== 16) {
+              break;
+            }
+
+            message.action = reader.int32() as any;
+            continue;
+          }
+          case 3: {
+            if (tag !== 24) {
+              break;
+            }
+
+            message.peerKind = reader.int32() as any;
+            continue;
+          }
+          case 4: {
+            if (tag !== 34) {
+              break;
+            }
+
+            message.peerId = reader.string();
+            continue;
+          }
+          case 5: {
+            if (tag !== 42) {
+              break;
+            }
+
+            message.realmId = reader.string();
+            continue;
+          }
+          case 6: {
+            if (tag !== 50) {
+              break;
+            }
+
+            message.taint = reader.string();
+            continue;
+          }
+          case 7: {
+            if (tag !== 58) {
+              break;
+            }
+
+            message.keyPrefix = reader.string();
+            continue;
+          }
+          case 8: {
+            if (tag !== 66) {
+              break;
+            }
+
+            message.ops = reader.string();
+            continue;
+          }
+          case 9: {
+            if (tag !== 72) {
+              break;
+            }
+
+            message.priority = reader.uint32();
+            continue;
+          }
+        }
+        if ((tag & 7) === 4 || tag === 0) {
+          break;
+        }
+        reader.skip(tag & 7);
+      }
+      return message;
+    } finally {
+      (reader as any).__tsProtoDecodeDepth = previousRecursionDepth;
+    }
+  },
+
+  fromJSON(object: any): DataACLRuleSpec {
+    return {
+      id: isSet(object.id) ? globalThis.String(object.id) : "",
+      action: isSet(object.action) ? policyRuleActionFromJSON(object.action) : 0,
+      peerKind: isSet(object.peerKind)
+        ? policyPeerMatchKindFromJSON(object.peerKind)
+        : isSet(object.peer_kind)
+        ? policyPeerMatchKindFromJSON(object.peer_kind)
+        : 0,
+      peerId: isSet(object.peerId)
+        ? globalThis.String(object.peerId)
+        : isSet(object.peer_id)
+        ? globalThis.String(object.peer_id)
+        : "",
+      realmId: isSet(object.realmId)
+        ? globalThis.String(object.realmId)
+        : isSet(object.realm_id)
+        ? globalThis.String(object.realm_id)
+        : "",
+      taint: isSet(object.taint) ? globalThis.String(object.taint) : "",
+      keyPrefix: isSet(object.keyPrefix)
+        ? globalThis.String(object.keyPrefix)
+        : isSet(object.key_prefix)
+        ? globalThis.String(object.key_prefix)
+        : "",
+      ops: isSet(object.ops) ? globalThis.String(object.ops) : "",
+      priority: isSet(object.priority) ? globalThis.Number(object.priority) : 0,
+    };
+  },
+
+  toJSON(message: DataACLRuleSpec): unknown {
+    const obj: any = {};
+    if (message.id !== "") {
+      obj.id = message.id;
+    }
+    if (message.action !== 0) {
+      obj.action = policyRuleActionToJSON(message.action);
+    }
+    if (message.peerKind !== 0) {
+      obj.peerKind = policyPeerMatchKindToJSON(message.peerKind);
+    }
+    if (message.peerId !== "") {
+      obj.peerId = message.peerId;
+    }
+    if (message.realmId !== "") {
+      obj.realmId = message.realmId;
+    }
+    if (message.taint !== "") {
+      obj.taint = message.taint;
+    }
+    if (message.keyPrefix !== "") {
+      obj.keyPrefix = message.keyPrefix;
+    }
+    if (message.ops !== "") {
+      obj.ops = message.ops;
+    }
+    if (message.priority !== 0) {
+      obj.priority = Math.round(message.priority);
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<DataACLRuleSpec>, I>>(base?: I): DataACLRuleSpec {
+    return DataACLRuleSpec.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<DataACLRuleSpec>, I>>(object: I): DataACLRuleSpec {
+    const message = createBaseDataACLRuleSpec();
+    message.id = object.id ?? "";
+    message.action = object.action ?? 0;
+    message.peerKind = object.peerKind ?? 0;
+    message.peerId = object.peerId ?? "";
+    message.realmId = object.realmId ?? "";
+    message.taint = object.taint ?? "";
+    message.keyPrefix = object.keyPrefix ?? "";
+    message.ops = object.ops ?? "";
+    message.priority = object.priority ?? 0;
+    return message;
+  },
+};
+
+function createBaseDataACLPolicySpec(): DataACLPolicySpec {
+  return {
+    id: "",
+    bucket: "",
+    defaultDeny: false,
+    rules: [],
+    residencyTaints: [],
+    residencyRealms: [],
+    canaryBucket: false,
+    canaryPrefixes: [],
+    requireJitDekWrap: false,
+    opsPerSec: 0,
+    maxConcurrentStreams: 0,
+  };
+}
+
+export const DataACLPolicySpec: MessageFns<DataACLPolicySpec> = {
+  encode(message: DataACLPolicySpec, writer: BinaryWriter = new BinaryWriter()): BinaryWriter {
+    if (message.id !== "") {
+      writer.uint32(10).string(message.id);
+    }
+    if (message.bucket !== "") {
+      writer.uint32(18).string(message.bucket);
+    }
+    if (message.defaultDeny !== false) {
+      writer.uint32(24).bool(message.defaultDeny);
+    }
+    for (const v of message.rules) {
+      DataACLRuleSpec.encode(v!, writer.uint32(34).fork()).join();
+    }
+    for (const v of message.residencyTaints) {
+      writer.uint32(42).string(v!);
+    }
+    for (const v of message.residencyRealms) {
+      writer.uint32(50).string(v!);
+    }
+    if (message.canaryBucket !== false) {
+      writer.uint32(56).bool(message.canaryBucket);
+    }
+    for (const v of message.canaryPrefixes) {
+      writer.uint32(66).string(v!);
+    }
+    if (message.requireJitDekWrap !== false) {
+      writer.uint32(72).bool(message.requireJitDekWrap);
+    }
+    if (message.opsPerSec !== 0) {
+      writer.uint32(80).uint32(message.opsPerSec);
+    }
+    if (message.maxConcurrentStreams !== 0) {
+      writer.uint32(88).uint32(message.maxConcurrentStreams);
+    }
+    return writer;
+  },
+
+  decode(input: BinaryReader | Uint8Array, length?: number): DataACLPolicySpec {
+    const reader = input instanceof BinaryReader ? input : new BinaryReader(input);
+    const previousRecursionDepth = (reader as any).__tsProtoDecodeDepth ?? 0;
+    if (previousRecursionDepth >= 100) {
+      throw new globalThis.Error("protobuf decode recursion limit exceeded");
+    }
+    (reader as any).__tsProtoDecodeDepth = previousRecursionDepth + 1;
+    try {
+      const end = length === undefined ? reader.len : reader.pos + length;
+      const message = createBaseDataACLPolicySpec();
+      while (reader.pos < end) {
+        const tag = reader.uint32();
+        switch (tag >>> 3) {
+          case 1: {
+            if (tag !== 10) {
+              break;
+            }
+
+            message.id = reader.string();
+            continue;
+          }
+          case 2: {
+            if (tag !== 18) {
+              break;
+            }
+
+            message.bucket = reader.string();
+            continue;
+          }
+          case 3: {
+            if (tag !== 24) {
+              break;
+            }
+
+            message.defaultDeny = reader.bool();
+            continue;
+          }
+          case 4: {
+            if (tag !== 34) {
+              break;
+            }
+
+            message.rules.push(DataACLRuleSpec.decode(reader, reader.uint32()));
+            continue;
+          }
+          case 5: {
+            if (tag !== 42) {
+              break;
+            }
+
+            message.residencyTaints.push(reader.string());
+            continue;
+          }
+          case 6: {
+            if (tag !== 50) {
+              break;
+            }
+
+            message.residencyRealms.push(reader.string());
+            continue;
+          }
+          case 7: {
+            if (tag !== 56) {
+              break;
+            }
+
+            message.canaryBucket = reader.bool();
+            continue;
+          }
+          case 8: {
+            if (tag !== 66) {
+              break;
+            }
+
+            message.canaryPrefixes.push(reader.string());
+            continue;
+          }
+          case 9: {
+            if (tag !== 72) {
+              break;
+            }
+
+            message.requireJitDekWrap = reader.bool();
+            continue;
+          }
+          case 10: {
+            if (tag !== 80) {
+              break;
+            }
+
+            message.opsPerSec = reader.uint32();
+            continue;
+          }
+          case 11: {
+            if (tag !== 88) {
+              break;
+            }
+
+            message.maxConcurrentStreams = reader.uint32();
+            continue;
+          }
+        }
+        if ((tag & 7) === 4 || tag === 0) {
+          break;
+        }
+        reader.skip(tag & 7);
+      }
+      return message;
+    } finally {
+      (reader as any).__tsProtoDecodeDepth = previousRecursionDepth;
+    }
+  },
+
+  fromJSON(object: any): DataACLPolicySpec {
+    return {
+      id: isSet(object.id) ? globalThis.String(object.id) : "",
+      bucket: isSet(object.bucket) ? globalThis.String(object.bucket) : "",
+      defaultDeny: isSet(object.defaultDeny)
+        ? globalThis.Boolean(object.defaultDeny)
+        : isSet(object.default_deny)
+        ? globalThis.Boolean(object.default_deny)
+        : false,
+      rules: globalThis.Array.isArray(object?.rules) ? object.rules.map((e: any) => DataACLRuleSpec.fromJSON(e)) : [],
+      residencyTaints: globalThis.Array.isArray(object?.residencyTaints)
+        ? object.residencyTaints.map((e: any) => globalThis.String(e))
+        : globalThis.Array.isArray(object?.residency_taints)
+        ? object.residency_taints.map((e: any) => globalThis.String(e))
+        : [],
+      residencyRealms: globalThis.Array.isArray(object?.residencyRealms)
+        ? object.residencyRealms.map((e: any) => globalThis.String(e))
+        : globalThis.Array.isArray(object?.residency_realms)
+        ? object.residency_realms.map((e: any) => globalThis.String(e))
+        : [],
+      canaryBucket: isSet(object.canaryBucket)
+        ? globalThis.Boolean(object.canaryBucket)
+        : isSet(object.canary_bucket)
+        ? globalThis.Boolean(object.canary_bucket)
+        : false,
+      canaryPrefixes: globalThis.Array.isArray(object?.canaryPrefixes)
+        ? object.canaryPrefixes.map((e: any) => globalThis.String(e))
+        : globalThis.Array.isArray(object?.canary_prefixes)
+        ? object.canary_prefixes.map((e: any) => globalThis.String(e))
+        : [],
+      requireJitDekWrap: isSet(object.requireJitDekWrap)
+        ? globalThis.Boolean(object.requireJitDekWrap)
+        : isSet(object.require_jit_dek_wrap)
+        ? globalThis.Boolean(object.require_jit_dek_wrap)
+        : false,
+      opsPerSec: isSet(object.opsPerSec)
+        ? globalThis.Number(object.opsPerSec)
+        : isSet(object.ops_per_sec)
+        ? globalThis.Number(object.ops_per_sec)
+        : 0,
+      maxConcurrentStreams: isSet(object.maxConcurrentStreams)
+        ? globalThis.Number(object.maxConcurrentStreams)
+        : isSet(object.max_concurrent_streams)
+        ? globalThis.Number(object.max_concurrent_streams)
+        : 0,
+    };
+  },
+
+  toJSON(message: DataACLPolicySpec): unknown {
+    const obj: any = {};
+    if (message.id !== "") {
+      obj.id = message.id;
+    }
+    if (message.bucket !== "") {
+      obj.bucket = message.bucket;
+    }
+    if (message.defaultDeny !== false) {
+      obj.defaultDeny = message.defaultDeny;
+    }
+    if (message.rules?.length) {
+      obj.rules = message.rules.map((e) => DataACLRuleSpec.toJSON(e));
+    }
+    if (message.residencyTaints?.length) {
+      obj.residencyTaints = message.residencyTaints;
+    }
+    if (message.residencyRealms?.length) {
+      obj.residencyRealms = message.residencyRealms;
+    }
+    if (message.canaryBucket !== false) {
+      obj.canaryBucket = message.canaryBucket;
+    }
+    if (message.canaryPrefixes?.length) {
+      obj.canaryPrefixes = message.canaryPrefixes;
+    }
+    if (message.requireJitDekWrap !== false) {
+      obj.requireJitDekWrap = message.requireJitDekWrap;
+    }
+    if (message.opsPerSec !== 0) {
+      obj.opsPerSec = Math.round(message.opsPerSec);
+    }
+    if (message.maxConcurrentStreams !== 0) {
+      obj.maxConcurrentStreams = Math.round(message.maxConcurrentStreams);
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<DataACLPolicySpec>, I>>(base?: I): DataACLPolicySpec {
+    return DataACLPolicySpec.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<DataACLPolicySpec>, I>>(object: I): DataACLPolicySpec {
+    const message = createBaseDataACLPolicySpec();
+    message.id = object.id ?? "";
+    message.bucket = object.bucket ?? "";
+    message.defaultDeny = object.defaultDeny ?? false;
+    message.rules = object.rules?.map((e) => DataACLRuleSpec.fromPartial(e)) || [];
+    message.residencyTaints = object.residencyTaints?.map((e) => e) || [];
+    message.residencyRealms = object.residencyRealms?.map((e) => e) || [];
+    message.canaryBucket = object.canaryBucket ?? false;
+    message.canaryPrefixes = object.canaryPrefixes?.map((e) => e) || [];
+    message.requireJitDekWrap = object.requireJitDekWrap ?? false;
+    message.opsPerSec = object.opsPerSec ?? 0;
+    message.maxConcurrentStreams = object.maxConcurrentStreams ?? 0;
+    return message;
+  },
+};
+
+function createBaseDataACLPolicyEntry(): DataACLPolicyEntry {
+  return { issuer: "", sinceUnixNanos: 0n, notAfterUnixNanos: 0n, policy: undefined };
+}
+
+export const DataACLPolicyEntry: MessageFns<DataACLPolicyEntry> = {
+  encode(message: DataACLPolicyEntry, writer: BinaryWriter = new BinaryWriter()): BinaryWriter {
+    if (message.issuer !== "") {
+      writer.uint32(10).string(message.issuer);
+    }
+    if (message.sinceUnixNanos !== 0n) {
+      if (BigInt.asIntN(64, message.sinceUnixNanos) !== message.sinceUnixNanos) {
+        throw new globalThis.Error("value provided for field message.sinceUnixNanos of type int64 too large");
+      }
+      writer.uint32(16).int64(message.sinceUnixNanos);
+    }
+    if (message.notAfterUnixNanos !== 0n) {
+      if (BigInt.asIntN(64, message.notAfterUnixNanos) !== message.notAfterUnixNanos) {
+        throw new globalThis.Error("value provided for field message.notAfterUnixNanos of type int64 too large");
+      }
+      writer.uint32(24).int64(message.notAfterUnixNanos);
+    }
+    if (message.policy !== undefined) {
+      DataACLPolicySpec.encode(message.policy, writer.uint32(34).fork()).join();
+    }
+    return writer;
+  },
+
+  decode(input: BinaryReader | Uint8Array, length?: number): DataACLPolicyEntry {
+    const reader = input instanceof BinaryReader ? input : new BinaryReader(input);
+    const previousRecursionDepth = (reader as any).__tsProtoDecodeDepth ?? 0;
+    if (previousRecursionDepth >= 100) {
+      throw new globalThis.Error("protobuf decode recursion limit exceeded");
+    }
+    (reader as any).__tsProtoDecodeDepth = previousRecursionDepth + 1;
+    try {
+      const end = length === undefined ? reader.len : reader.pos + length;
+      const message = createBaseDataACLPolicyEntry();
+      while (reader.pos < end) {
+        const tag = reader.uint32();
+        switch (tag >>> 3) {
+          case 1: {
+            if (tag !== 10) {
+              break;
+            }
+
+            message.issuer = reader.string();
+            continue;
+          }
+          case 2: {
+            if (tag !== 16) {
+              break;
+            }
+
+            message.sinceUnixNanos = reader.int64() as bigint;
+            continue;
+          }
+          case 3: {
+            if (tag !== 24) {
+              break;
+            }
+
+            message.notAfterUnixNanos = reader.int64() as bigint;
+            continue;
+          }
+          case 4: {
+            if (tag !== 34) {
+              break;
+            }
+
+            message.policy = DataACLPolicySpec.decode(reader, reader.uint32());
+            continue;
+          }
+        }
+        if ((tag & 7) === 4 || tag === 0) {
+          break;
+        }
+        reader.skip(tag & 7);
+      }
+      return message;
+    } finally {
+      (reader as any).__tsProtoDecodeDepth = previousRecursionDepth;
+    }
+  },
+
+  fromJSON(object: any): DataACLPolicyEntry {
+    return {
+      issuer: isSet(object.issuer) ? globalThis.String(object.issuer) : "",
+      sinceUnixNanos: isSet(object.sinceUnixNanos)
+        ? BigInt(object.sinceUnixNanos)
+        : isSet(object.since_unix_nanos)
+        ? BigInt(object.since_unix_nanos)
+        : 0n,
+      notAfterUnixNanos: isSet(object.notAfterUnixNanos)
+        ? BigInt(object.notAfterUnixNanos)
+        : isSet(object.not_after_unix_nanos)
+        ? BigInt(object.not_after_unix_nanos)
+        : 0n,
+      policy: isSet(object.policy) ? DataACLPolicySpec.fromJSON(object.policy) : undefined,
+    };
+  },
+
+  toJSON(message: DataACLPolicyEntry): unknown {
+    const obj: any = {};
+    if (message.issuer !== "") {
+      obj.issuer = message.issuer;
+    }
+    if (message.sinceUnixNanos !== 0n) {
+      obj.sinceUnixNanos = message.sinceUnixNanos.toString();
+    }
+    if (message.notAfterUnixNanos !== 0n) {
+      obj.notAfterUnixNanos = message.notAfterUnixNanos.toString();
+    }
+    if (message.policy !== undefined) {
+      obj.policy = DataACLPolicySpec.toJSON(message.policy);
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<DataACLPolicyEntry>, I>>(base?: I): DataACLPolicyEntry {
+    return DataACLPolicyEntry.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<DataACLPolicyEntry>, I>>(object: I): DataACLPolicyEntry {
+    const message = createBaseDataACLPolicyEntry();
+    message.issuer = object.issuer ?? "";
+    message.sinceUnixNanos = (object.sinceUnixNanos !== undefined && object.sinceUnixNanos !== null)
+      ? BigInt(object.sinceUnixNanos)
+      : 0n;
+    message.notAfterUnixNanos = (object.notAfterUnixNanos !== undefined && object.notAfterUnixNanos !== null)
+      ? BigInt(object.notAfterUnixNanos)
+      : 0n;
+    message.policy = (object.policy !== undefined && object.policy !== null)
+      ? DataACLPolicySpec.fromPartial(object.policy)
+      : undefined;
+    return message;
+  },
+};
+
+function createBasePublishDataACLRequest(): PublishDataACLRequest {
+  return { policy: undefined, notAfterUnixNanos: 0n };
+}
+
+export const PublishDataACLRequest: MessageFns<PublishDataACLRequest> = {
+  encode(message: PublishDataACLRequest, writer: BinaryWriter = new BinaryWriter()): BinaryWriter {
+    if (message.policy !== undefined) {
+      DataACLPolicySpec.encode(message.policy, writer.uint32(10).fork()).join();
+    }
+    if (message.notAfterUnixNanos !== 0n) {
+      if (BigInt.asIntN(64, message.notAfterUnixNanos) !== message.notAfterUnixNanos) {
+        throw new globalThis.Error("value provided for field message.notAfterUnixNanos of type int64 too large");
+      }
+      writer.uint32(16).int64(message.notAfterUnixNanos);
+    }
+    return writer;
+  },
+
+  decode(input: BinaryReader | Uint8Array, length?: number): PublishDataACLRequest {
+    const reader = input instanceof BinaryReader ? input : new BinaryReader(input);
+    const previousRecursionDepth = (reader as any).__tsProtoDecodeDepth ?? 0;
+    if (previousRecursionDepth >= 100) {
+      throw new globalThis.Error("protobuf decode recursion limit exceeded");
+    }
+    (reader as any).__tsProtoDecodeDepth = previousRecursionDepth + 1;
+    try {
+      const end = length === undefined ? reader.len : reader.pos + length;
+      const message = createBasePublishDataACLRequest();
+      while (reader.pos < end) {
+        const tag = reader.uint32();
+        switch (tag >>> 3) {
+          case 1: {
+            if (tag !== 10) {
+              break;
+            }
+
+            message.policy = DataACLPolicySpec.decode(reader, reader.uint32());
+            continue;
+          }
+          case 2: {
+            if (tag !== 16) {
+              break;
+            }
+
+            message.notAfterUnixNanos = reader.int64() as bigint;
+            continue;
+          }
+        }
+        if ((tag & 7) === 4 || tag === 0) {
+          break;
+        }
+        reader.skip(tag & 7);
+      }
+      return message;
+    } finally {
+      (reader as any).__tsProtoDecodeDepth = previousRecursionDepth;
+    }
+  },
+
+  fromJSON(object: any): PublishDataACLRequest {
+    return {
+      policy: isSet(object.policy) ? DataACLPolicySpec.fromJSON(object.policy) : undefined,
+      notAfterUnixNanos: isSet(object.notAfterUnixNanos)
+        ? BigInt(object.notAfterUnixNanos)
+        : isSet(object.not_after_unix_nanos)
+        ? BigInt(object.not_after_unix_nanos)
+        : 0n,
+    };
+  },
+
+  toJSON(message: PublishDataACLRequest): unknown {
+    const obj: any = {};
+    if (message.policy !== undefined) {
+      obj.policy = DataACLPolicySpec.toJSON(message.policy);
+    }
+    if (message.notAfterUnixNanos !== 0n) {
+      obj.notAfterUnixNanos = message.notAfterUnixNanos.toString();
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<PublishDataACLRequest>, I>>(base?: I): PublishDataACLRequest {
+    return PublishDataACLRequest.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<PublishDataACLRequest>, I>>(object: I): PublishDataACLRequest {
+    const message = createBasePublishDataACLRequest();
+    message.policy = (object.policy !== undefined && object.policy !== null)
+      ? DataACLPolicySpec.fromPartial(object.policy)
+      : undefined;
+    message.notAfterUnixNanos = (object.notAfterUnixNanos !== undefined && object.notAfterUnixNanos !== null)
+      ? BigInt(object.notAfterUnixNanos)
+      : 0n;
+    return message;
+  },
+};
+
+function createBasePublishDataACLResponse(): PublishDataACLResponse {
+  return { reached: 0 };
+}
+
+export const PublishDataACLResponse: MessageFns<PublishDataACLResponse> = {
+  encode(message: PublishDataACLResponse, writer: BinaryWriter = new BinaryWriter()): BinaryWriter {
+    if (message.reached !== 0) {
+      writer.uint32(8).uint32(message.reached);
+    }
+    return writer;
+  },
+
+  decode(input: BinaryReader | Uint8Array, length?: number): PublishDataACLResponse {
+    const reader = input instanceof BinaryReader ? input : new BinaryReader(input);
+    const previousRecursionDepth = (reader as any).__tsProtoDecodeDepth ?? 0;
+    if (previousRecursionDepth >= 100) {
+      throw new globalThis.Error("protobuf decode recursion limit exceeded");
+    }
+    (reader as any).__tsProtoDecodeDepth = previousRecursionDepth + 1;
+    try {
+      const end = length === undefined ? reader.len : reader.pos + length;
+      const message = createBasePublishDataACLResponse();
+      while (reader.pos < end) {
+        const tag = reader.uint32();
+        switch (tag >>> 3) {
+          case 1: {
+            if (tag !== 8) {
+              break;
+            }
+
+            message.reached = reader.uint32();
+            continue;
+          }
+        }
+        if ((tag & 7) === 4 || tag === 0) {
+          break;
+        }
+        reader.skip(tag & 7);
+      }
+      return message;
+    } finally {
+      (reader as any).__tsProtoDecodeDepth = previousRecursionDepth;
+    }
+  },
+
+  fromJSON(object: any): PublishDataACLResponse {
+    return { reached: isSet(object.reached) ? globalThis.Number(object.reached) : 0 };
+  },
+
+  toJSON(message: PublishDataACLResponse): unknown {
+    const obj: any = {};
+    if (message.reached !== 0) {
+      obj.reached = Math.round(message.reached);
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<PublishDataACLResponse>, I>>(base?: I): PublishDataACLResponse {
+    return PublishDataACLResponse.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<PublishDataACLResponse>, I>>(object: I): PublishDataACLResponse {
+    const message = createBasePublishDataACLResponse();
+    message.reached = object.reached ?? 0;
+    return message;
+  },
+};
+
+function createBaseDeleteDataACLRequest(): DeleteDataACLRequest {
+  return { bucket: "" };
+}
+
+export const DeleteDataACLRequest: MessageFns<DeleteDataACLRequest> = {
+  encode(message: DeleteDataACLRequest, writer: BinaryWriter = new BinaryWriter()): BinaryWriter {
+    if (message.bucket !== "") {
+      writer.uint32(10).string(message.bucket);
+    }
+    return writer;
+  },
+
+  decode(input: BinaryReader | Uint8Array, length?: number): DeleteDataACLRequest {
+    const reader = input instanceof BinaryReader ? input : new BinaryReader(input);
+    const previousRecursionDepth = (reader as any).__tsProtoDecodeDepth ?? 0;
+    if (previousRecursionDepth >= 100) {
+      throw new globalThis.Error("protobuf decode recursion limit exceeded");
+    }
+    (reader as any).__tsProtoDecodeDepth = previousRecursionDepth + 1;
+    try {
+      const end = length === undefined ? reader.len : reader.pos + length;
+      const message = createBaseDeleteDataACLRequest();
+      while (reader.pos < end) {
+        const tag = reader.uint32();
+        switch (tag >>> 3) {
+          case 1: {
+            if (tag !== 10) {
+              break;
+            }
+
+            message.bucket = reader.string();
+            continue;
+          }
+        }
+        if ((tag & 7) === 4 || tag === 0) {
+          break;
+        }
+        reader.skip(tag & 7);
+      }
+      return message;
+    } finally {
+      (reader as any).__tsProtoDecodeDepth = previousRecursionDepth;
+    }
+  },
+
+  fromJSON(object: any): DeleteDataACLRequest {
+    return { bucket: isSet(object.bucket) ? globalThis.String(object.bucket) : "" };
+  },
+
+  toJSON(message: DeleteDataACLRequest): unknown {
+    const obj: any = {};
+    if (message.bucket !== "") {
+      obj.bucket = message.bucket;
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<DeleteDataACLRequest>, I>>(base?: I): DeleteDataACLRequest {
+    return DeleteDataACLRequest.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<DeleteDataACLRequest>, I>>(object: I): DeleteDataACLRequest {
+    const message = createBaseDeleteDataACLRequest();
+    message.bucket = object.bucket ?? "";
+    return message;
+  },
+};
+
+function createBaseDeleteDataACLResponse(): DeleteDataACLResponse {
+  return { reached: 0 };
+}
+
+export const DeleteDataACLResponse: MessageFns<DeleteDataACLResponse> = {
+  encode(message: DeleteDataACLResponse, writer: BinaryWriter = new BinaryWriter()): BinaryWriter {
+    if (message.reached !== 0) {
+      writer.uint32(8).uint32(message.reached);
+    }
+    return writer;
+  },
+
+  decode(input: BinaryReader | Uint8Array, length?: number): DeleteDataACLResponse {
+    const reader = input instanceof BinaryReader ? input : new BinaryReader(input);
+    const previousRecursionDepth = (reader as any).__tsProtoDecodeDepth ?? 0;
+    if (previousRecursionDepth >= 100) {
+      throw new globalThis.Error("protobuf decode recursion limit exceeded");
+    }
+    (reader as any).__tsProtoDecodeDepth = previousRecursionDepth + 1;
+    try {
+      const end = length === undefined ? reader.len : reader.pos + length;
+      const message = createBaseDeleteDataACLResponse();
+      while (reader.pos < end) {
+        const tag = reader.uint32();
+        switch (tag >>> 3) {
+          case 1: {
+            if (tag !== 8) {
+              break;
+            }
+
+            message.reached = reader.uint32();
+            continue;
+          }
+        }
+        if ((tag & 7) === 4 || tag === 0) {
+          break;
+        }
+        reader.skip(tag & 7);
+      }
+      return message;
+    } finally {
+      (reader as any).__tsProtoDecodeDepth = previousRecursionDepth;
+    }
+  },
+
+  fromJSON(object: any): DeleteDataACLResponse {
+    return { reached: isSet(object.reached) ? globalThis.Number(object.reached) : 0 };
+  },
+
+  toJSON(message: DeleteDataACLResponse): unknown {
+    const obj: any = {};
+    if (message.reached !== 0) {
+      obj.reached = Math.round(message.reached);
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<DeleteDataACLResponse>, I>>(base?: I): DeleteDataACLResponse {
+    return DeleteDataACLResponse.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<DeleteDataACLResponse>, I>>(object: I): DeleteDataACLResponse {
+    const message = createBaseDeleteDataACLResponse();
+    message.reached = object.reached ?? 0;
+    return message;
+  },
+};
+
+function createBaseListDataACLsRequest(): ListDataACLsRequest {
+  return {};
+}
+
+export const ListDataACLsRequest: MessageFns<ListDataACLsRequest> = {
+  encode(_: ListDataACLsRequest, writer: BinaryWriter = new BinaryWriter()): BinaryWriter {
+    return writer;
+  },
+
+  decode(input: BinaryReader | Uint8Array, length?: number): ListDataACLsRequest {
+    const reader = input instanceof BinaryReader ? input : new BinaryReader(input);
+    const previousRecursionDepth = (reader as any).__tsProtoDecodeDepth ?? 0;
+    if (previousRecursionDepth >= 100) {
+      throw new globalThis.Error("protobuf decode recursion limit exceeded");
+    }
+    (reader as any).__tsProtoDecodeDepth = previousRecursionDepth + 1;
+    try {
+      const end = length === undefined ? reader.len : reader.pos + length;
+      const message = createBaseListDataACLsRequest();
+      while (reader.pos < end) {
+        const tag = reader.uint32();
+        switch (tag >>> 3) {
+        }
+        if ((tag & 7) === 4 || tag === 0) {
+          break;
+        }
+        reader.skip(tag & 7);
+      }
+      return message;
+    } finally {
+      (reader as any).__tsProtoDecodeDepth = previousRecursionDepth;
+    }
+  },
+
+  fromJSON(_: any): ListDataACLsRequest {
+    return {};
+  },
+
+  toJSON(_: ListDataACLsRequest): unknown {
+    const obj: any = {};
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<ListDataACLsRequest>, I>>(base?: I): ListDataACLsRequest {
+    return ListDataACLsRequest.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<ListDataACLsRequest>, I>>(_: I): ListDataACLsRequest {
+    const message = createBaseListDataACLsRequest();
+    return message;
+  },
+};
+
+function createBaseListDataACLsResponse(): ListDataACLsResponse {
+  return { entries: [] };
+}
+
+export const ListDataACLsResponse: MessageFns<ListDataACLsResponse> = {
+  encode(message: ListDataACLsResponse, writer: BinaryWriter = new BinaryWriter()): BinaryWriter {
+    for (const v of message.entries) {
+      DataACLPolicyEntry.encode(v!, writer.uint32(10).fork()).join();
+    }
+    return writer;
+  },
+
+  decode(input: BinaryReader | Uint8Array, length?: number): ListDataACLsResponse {
+    const reader = input instanceof BinaryReader ? input : new BinaryReader(input);
+    const previousRecursionDepth = (reader as any).__tsProtoDecodeDepth ?? 0;
+    if (previousRecursionDepth >= 100) {
+      throw new globalThis.Error("protobuf decode recursion limit exceeded");
+    }
+    (reader as any).__tsProtoDecodeDepth = previousRecursionDepth + 1;
+    try {
+      const end = length === undefined ? reader.len : reader.pos + length;
+      const message = createBaseListDataACLsResponse();
+      while (reader.pos < end) {
+        const tag = reader.uint32();
+        switch (tag >>> 3) {
+          case 1: {
+            if (tag !== 10) {
+              break;
+            }
+
+            message.entries.push(DataACLPolicyEntry.decode(reader, reader.uint32()));
+            continue;
+          }
+        }
+        if ((tag & 7) === 4 || tag === 0) {
+          break;
+        }
+        reader.skip(tag & 7);
+      }
+      return message;
+    } finally {
+      (reader as any).__tsProtoDecodeDepth = previousRecursionDepth;
+    }
+  },
+
+  fromJSON(object: any): ListDataACLsResponse {
+    return {
+      entries: globalThis.Array.isArray(object?.entries)
+        ? object.entries.map((e: any) => DataACLPolicyEntry.fromJSON(e))
+        : [],
+    };
+  },
+
+  toJSON(message: ListDataACLsResponse): unknown {
+    const obj: any = {};
+    if (message.entries?.length) {
+      obj.entries = message.entries.map((e) => DataACLPolicyEntry.toJSON(e));
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<ListDataACLsResponse>, I>>(base?: I): ListDataACLsResponse {
+    return ListDataACLsResponse.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<ListDataACLsResponse>, I>>(object: I): ListDataACLsResponse {
+    const message = createBaseListDataACLsResponse();
+    message.entries = object.entries?.map((e) => DataACLPolicyEntry.fromPartial(e)) || [];
+    return message;
+  },
+};
+
+function createBaseDataFreezePolicySpec(): DataFreezePolicySpec {
+  return { id: "", bucket: "", suspect: "", reason: "", decoyBucket: "" };
+}
+
+export const DataFreezePolicySpec: MessageFns<DataFreezePolicySpec> = {
+  encode(message: DataFreezePolicySpec, writer: BinaryWriter = new BinaryWriter()): BinaryWriter {
+    if (message.id !== "") {
+      writer.uint32(10).string(message.id);
+    }
+    if (message.bucket !== "") {
+      writer.uint32(18).string(message.bucket);
+    }
+    if (message.suspect !== "") {
+      writer.uint32(26).string(message.suspect);
+    }
+    if (message.reason !== "") {
+      writer.uint32(34).string(message.reason);
+    }
+    if (message.decoyBucket !== "") {
+      writer.uint32(42).string(message.decoyBucket);
+    }
+    return writer;
+  },
+
+  decode(input: BinaryReader | Uint8Array, length?: number): DataFreezePolicySpec {
+    const reader = input instanceof BinaryReader ? input : new BinaryReader(input);
+    const previousRecursionDepth = (reader as any).__tsProtoDecodeDepth ?? 0;
+    if (previousRecursionDepth >= 100) {
+      throw new globalThis.Error("protobuf decode recursion limit exceeded");
+    }
+    (reader as any).__tsProtoDecodeDepth = previousRecursionDepth + 1;
+    try {
+      const end = length === undefined ? reader.len : reader.pos + length;
+      const message = createBaseDataFreezePolicySpec();
+      while (reader.pos < end) {
+        const tag = reader.uint32();
+        switch (tag >>> 3) {
+          case 1: {
+            if (tag !== 10) {
+              break;
+            }
+
+            message.id = reader.string();
+            continue;
+          }
+          case 2: {
+            if (tag !== 18) {
+              break;
+            }
+
+            message.bucket = reader.string();
+            continue;
+          }
+          case 3: {
+            if (tag !== 26) {
+              break;
+            }
+
+            message.suspect = reader.string();
+            continue;
+          }
+          case 4: {
+            if (tag !== 34) {
+              break;
+            }
+
+            message.reason = reader.string();
+            continue;
+          }
+          case 5: {
+            if (tag !== 42) {
+              break;
+            }
+
+            message.decoyBucket = reader.string();
+            continue;
+          }
+        }
+        if ((tag & 7) === 4 || tag === 0) {
+          break;
+        }
+        reader.skip(tag & 7);
+      }
+      return message;
+    } finally {
+      (reader as any).__tsProtoDecodeDepth = previousRecursionDepth;
+    }
+  },
+
+  fromJSON(object: any): DataFreezePolicySpec {
+    return {
+      id: isSet(object.id) ? globalThis.String(object.id) : "",
+      bucket: isSet(object.bucket) ? globalThis.String(object.bucket) : "",
+      suspect: isSet(object.suspect) ? globalThis.String(object.suspect) : "",
+      reason: isSet(object.reason) ? globalThis.String(object.reason) : "",
+      decoyBucket: isSet(object.decoyBucket)
+        ? globalThis.String(object.decoyBucket)
+        : isSet(object.decoy_bucket)
+        ? globalThis.String(object.decoy_bucket)
+        : "",
+    };
+  },
+
+  toJSON(message: DataFreezePolicySpec): unknown {
+    const obj: any = {};
+    if (message.id !== "") {
+      obj.id = message.id;
+    }
+    if (message.bucket !== "") {
+      obj.bucket = message.bucket;
+    }
+    if (message.suspect !== "") {
+      obj.suspect = message.suspect;
+    }
+    if (message.reason !== "") {
+      obj.reason = message.reason;
+    }
+    if (message.decoyBucket !== "") {
+      obj.decoyBucket = message.decoyBucket;
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<DataFreezePolicySpec>, I>>(base?: I): DataFreezePolicySpec {
+    return DataFreezePolicySpec.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<DataFreezePolicySpec>, I>>(object: I): DataFreezePolicySpec {
+    const message = createBaseDataFreezePolicySpec();
+    message.id = object.id ?? "";
+    message.bucket = object.bucket ?? "";
+    message.suspect = object.suspect ?? "";
+    message.reason = object.reason ?? "";
+    message.decoyBucket = object.decoyBucket ?? "";
+    return message;
+  },
+};
+
+function createBaseDataFreezePolicyEntry(): DataFreezePolicyEntry {
+  return { issuer: "", sinceUnixNanos: 0n, notAfterUnixNanos: 0n, policy: undefined };
+}
+
+export const DataFreezePolicyEntry: MessageFns<DataFreezePolicyEntry> = {
+  encode(message: DataFreezePolicyEntry, writer: BinaryWriter = new BinaryWriter()): BinaryWriter {
+    if (message.issuer !== "") {
+      writer.uint32(10).string(message.issuer);
+    }
+    if (message.sinceUnixNanos !== 0n) {
+      if (BigInt.asIntN(64, message.sinceUnixNanos) !== message.sinceUnixNanos) {
+        throw new globalThis.Error("value provided for field message.sinceUnixNanos of type int64 too large");
+      }
+      writer.uint32(16).int64(message.sinceUnixNanos);
+    }
+    if (message.notAfterUnixNanos !== 0n) {
+      if (BigInt.asIntN(64, message.notAfterUnixNanos) !== message.notAfterUnixNanos) {
+        throw new globalThis.Error("value provided for field message.notAfterUnixNanos of type int64 too large");
+      }
+      writer.uint32(24).int64(message.notAfterUnixNanos);
+    }
+    if (message.policy !== undefined) {
+      DataFreezePolicySpec.encode(message.policy, writer.uint32(34).fork()).join();
+    }
+    return writer;
+  },
+
+  decode(input: BinaryReader | Uint8Array, length?: number): DataFreezePolicyEntry {
+    const reader = input instanceof BinaryReader ? input : new BinaryReader(input);
+    const previousRecursionDepth = (reader as any).__tsProtoDecodeDepth ?? 0;
+    if (previousRecursionDepth >= 100) {
+      throw new globalThis.Error("protobuf decode recursion limit exceeded");
+    }
+    (reader as any).__tsProtoDecodeDepth = previousRecursionDepth + 1;
+    try {
+      const end = length === undefined ? reader.len : reader.pos + length;
+      const message = createBaseDataFreezePolicyEntry();
+      while (reader.pos < end) {
+        const tag = reader.uint32();
+        switch (tag >>> 3) {
+          case 1: {
+            if (tag !== 10) {
+              break;
+            }
+
+            message.issuer = reader.string();
+            continue;
+          }
+          case 2: {
+            if (tag !== 16) {
+              break;
+            }
+
+            message.sinceUnixNanos = reader.int64() as bigint;
+            continue;
+          }
+          case 3: {
+            if (tag !== 24) {
+              break;
+            }
+
+            message.notAfterUnixNanos = reader.int64() as bigint;
+            continue;
+          }
+          case 4: {
+            if (tag !== 34) {
+              break;
+            }
+
+            message.policy = DataFreezePolicySpec.decode(reader, reader.uint32());
+            continue;
+          }
+        }
+        if ((tag & 7) === 4 || tag === 0) {
+          break;
+        }
+        reader.skip(tag & 7);
+      }
+      return message;
+    } finally {
+      (reader as any).__tsProtoDecodeDepth = previousRecursionDepth;
+    }
+  },
+
+  fromJSON(object: any): DataFreezePolicyEntry {
+    return {
+      issuer: isSet(object.issuer) ? globalThis.String(object.issuer) : "",
+      sinceUnixNanos: isSet(object.sinceUnixNanos)
+        ? BigInt(object.sinceUnixNanos)
+        : isSet(object.since_unix_nanos)
+        ? BigInt(object.since_unix_nanos)
+        : 0n,
+      notAfterUnixNanos: isSet(object.notAfterUnixNanos)
+        ? BigInt(object.notAfterUnixNanos)
+        : isSet(object.not_after_unix_nanos)
+        ? BigInt(object.not_after_unix_nanos)
+        : 0n,
+      policy: isSet(object.policy) ? DataFreezePolicySpec.fromJSON(object.policy) : undefined,
+    };
+  },
+
+  toJSON(message: DataFreezePolicyEntry): unknown {
+    const obj: any = {};
+    if (message.issuer !== "") {
+      obj.issuer = message.issuer;
+    }
+    if (message.sinceUnixNanos !== 0n) {
+      obj.sinceUnixNanos = message.sinceUnixNanos.toString();
+    }
+    if (message.notAfterUnixNanos !== 0n) {
+      obj.notAfterUnixNanos = message.notAfterUnixNanos.toString();
+    }
+    if (message.policy !== undefined) {
+      obj.policy = DataFreezePolicySpec.toJSON(message.policy);
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<DataFreezePolicyEntry>, I>>(base?: I): DataFreezePolicyEntry {
+    return DataFreezePolicyEntry.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<DataFreezePolicyEntry>, I>>(object: I): DataFreezePolicyEntry {
+    const message = createBaseDataFreezePolicyEntry();
+    message.issuer = object.issuer ?? "";
+    message.sinceUnixNanos = (object.sinceUnixNanos !== undefined && object.sinceUnixNanos !== null)
+      ? BigInt(object.sinceUnixNanos)
+      : 0n;
+    message.notAfterUnixNanos = (object.notAfterUnixNanos !== undefined && object.notAfterUnixNanos !== null)
+      ? BigInt(object.notAfterUnixNanos)
+      : 0n;
+    message.policy = (object.policy !== undefined && object.policy !== null)
+      ? DataFreezePolicySpec.fromPartial(object.policy)
+      : undefined;
+    return message;
+  },
+};
+
+function createBasePublishDataFreezeRequest(): PublishDataFreezeRequest {
+  return { policy: undefined, notAfterUnixNanos: 0n };
+}
+
+export const PublishDataFreezeRequest: MessageFns<PublishDataFreezeRequest> = {
+  encode(message: PublishDataFreezeRequest, writer: BinaryWriter = new BinaryWriter()): BinaryWriter {
+    if (message.policy !== undefined) {
+      DataFreezePolicySpec.encode(message.policy, writer.uint32(10).fork()).join();
+    }
+    if (message.notAfterUnixNanos !== 0n) {
+      if (BigInt.asIntN(64, message.notAfterUnixNanos) !== message.notAfterUnixNanos) {
+        throw new globalThis.Error("value provided for field message.notAfterUnixNanos of type int64 too large");
+      }
+      writer.uint32(16).int64(message.notAfterUnixNanos);
+    }
+    return writer;
+  },
+
+  decode(input: BinaryReader | Uint8Array, length?: number): PublishDataFreezeRequest {
+    const reader = input instanceof BinaryReader ? input : new BinaryReader(input);
+    const previousRecursionDepth = (reader as any).__tsProtoDecodeDepth ?? 0;
+    if (previousRecursionDepth >= 100) {
+      throw new globalThis.Error("protobuf decode recursion limit exceeded");
+    }
+    (reader as any).__tsProtoDecodeDepth = previousRecursionDepth + 1;
+    try {
+      const end = length === undefined ? reader.len : reader.pos + length;
+      const message = createBasePublishDataFreezeRequest();
+      while (reader.pos < end) {
+        const tag = reader.uint32();
+        switch (tag >>> 3) {
+          case 1: {
+            if (tag !== 10) {
+              break;
+            }
+
+            message.policy = DataFreezePolicySpec.decode(reader, reader.uint32());
+            continue;
+          }
+          case 2: {
+            if (tag !== 16) {
+              break;
+            }
+
+            message.notAfterUnixNanos = reader.int64() as bigint;
+            continue;
+          }
+        }
+        if ((tag & 7) === 4 || tag === 0) {
+          break;
+        }
+        reader.skip(tag & 7);
+      }
+      return message;
+    } finally {
+      (reader as any).__tsProtoDecodeDepth = previousRecursionDepth;
+    }
+  },
+
+  fromJSON(object: any): PublishDataFreezeRequest {
+    return {
+      policy: isSet(object.policy) ? DataFreezePolicySpec.fromJSON(object.policy) : undefined,
+      notAfterUnixNanos: isSet(object.notAfterUnixNanos)
+        ? BigInt(object.notAfterUnixNanos)
+        : isSet(object.not_after_unix_nanos)
+        ? BigInt(object.not_after_unix_nanos)
+        : 0n,
+    };
+  },
+
+  toJSON(message: PublishDataFreezeRequest): unknown {
+    const obj: any = {};
+    if (message.policy !== undefined) {
+      obj.policy = DataFreezePolicySpec.toJSON(message.policy);
+    }
+    if (message.notAfterUnixNanos !== 0n) {
+      obj.notAfterUnixNanos = message.notAfterUnixNanos.toString();
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<PublishDataFreezeRequest>, I>>(base?: I): PublishDataFreezeRequest {
+    return PublishDataFreezeRequest.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<PublishDataFreezeRequest>, I>>(object: I): PublishDataFreezeRequest {
+    const message = createBasePublishDataFreezeRequest();
+    message.policy = (object.policy !== undefined && object.policy !== null)
+      ? DataFreezePolicySpec.fromPartial(object.policy)
+      : undefined;
+    message.notAfterUnixNanos = (object.notAfterUnixNanos !== undefined && object.notAfterUnixNanos !== null)
+      ? BigInt(object.notAfterUnixNanos)
+      : 0n;
+    return message;
+  },
+};
+
+function createBasePublishDataFreezeResponse(): PublishDataFreezeResponse {
+  return { reached: 0 };
+}
+
+export const PublishDataFreezeResponse: MessageFns<PublishDataFreezeResponse> = {
+  encode(message: PublishDataFreezeResponse, writer: BinaryWriter = new BinaryWriter()): BinaryWriter {
+    if (message.reached !== 0) {
+      writer.uint32(8).uint32(message.reached);
+    }
+    return writer;
+  },
+
+  decode(input: BinaryReader | Uint8Array, length?: number): PublishDataFreezeResponse {
+    const reader = input instanceof BinaryReader ? input : new BinaryReader(input);
+    const previousRecursionDepth = (reader as any).__tsProtoDecodeDepth ?? 0;
+    if (previousRecursionDepth >= 100) {
+      throw new globalThis.Error("protobuf decode recursion limit exceeded");
+    }
+    (reader as any).__tsProtoDecodeDepth = previousRecursionDepth + 1;
+    try {
+      const end = length === undefined ? reader.len : reader.pos + length;
+      const message = createBasePublishDataFreezeResponse();
+      while (reader.pos < end) {
+        const tag = reader.uint32();
+        switch (tag >>> 3) {
+          case 1: {
+            if (tag !== 8) {
+              break;
+            }
+
+            message.reached = reader.uint32();
+            continue;
+          }
+        }
+        if ((tag & 7) === 4 || tag === 0) {
+          break;
+        }
+        reader.skip(tag & 7);
+      }
+      return message;
+    } finally {
+      (reader as any).__tsProtoDecodeDepth = previousRecursionDepth;
+    }
+  },
+
+  fromJSON(object: any): PublishDataFreezeResponse {
+    return { reached: isSet(object.reached) ? globalThis.Number(object.reached) : 0 };
+  },
+
+  toJSON(message: PublishDataFreezeResponse): unknown {
+    const obj: any = {};
+    if (message.reached !== 0) {
+      obj.reached = Math.round(message.reached);
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<PublishDataFreezeResponse>, I>>(base?: I): PublishDataFreezeResponse {
+    return PublishDataFreezeResponse.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<PublishDataFreezeResponse>, I>>(object: I): PublishDataFreezeResponse {
+    const message = createBasePublishDataFreezeResponse();
+    message.reached = object.reached ?? 0;
+    return message;
+  },
+};
+
+function createBaseDeleteDataFreezeRequest(): DeleteDataFreezeRequest {
+  return { bucket: "", suspect: "" };
+}
+
+export const DeleteDataFreezeRequest: MessageFns<DeleteDataFreezeRequest> = {
+  encode(message: DeleteDataFreezeRequest, writer: BinaryWriter = new BinaryWriter()): BinaryWriter {
+    if (message.bucket !== "") {
+      writer.uint32(10).string(message.bucket);
+    }
+    if (message.suspect !== "") {
+      writer.uint32(18).string(message.suspect);
+    }
+    return writer;
+  },
+
+  decode(input: BinaryReader | Uint8Array, length?: number): DeleteDataFreezeRequest {
+    const reader = input instanceof BinaryReader ? input : new BinaryReader(input);
+    const previousRecursionDepth = (reader as any).__tsProtoDecodeDepth ?? 0;
+    if (previousRecursionDepth >= 100) {
+      throw new globalThis.Error("protobuf decode recursion limit exceeded");
+    }
+    (reader as any).__tsProtoDecodeDepth = previousRecursionDepth + 1;
+    try {
+      const end = length === undefined ? reader.len : reader.pos + length;
+      const message = createBaseDeleteDataFreezeRequest();
+      while (reader.pos < end) {
+        const tag = reader.uint32();
+        switch (tag >>> 3) {
+          case 1: {
+            if (tag !== 10) {
+              break;
+            }
+
+            message.bucket = reader.string();
+            continue;
+          }
+          case 2: {
+            if (tag !== 18) {
+              break;
+            }
+
+            message.suspect = reader.string();
+            continue;
+          }
+        }
+        if ((tag & 7) === 4 || tag === 0) {
+          break;
+        }
+        reader.skip(tag & 7);
+      }
+      return message;
+    } finally {
+      (reader as any).__tsProtoDecodeDepth = previousRecursionDepth;
+    }
+  },
+
+  fromJSON(object: any): DeleteDataFreezeRequest {
+    return {
+      bucket: isSet(object.bucket) ? globalThis.String(object.bucket) : "",
+      suspect: isSet(object.suspect) ? globalThis.String(object.suspect) : "",
+    };
+  },
+
+  toJSON(message: DeleteDataFreezeRequest): unknown {
+    const obj: any = {};
+    if (message.bucket !== "") {
+      obj.bucket = message.bucket;
+    }
+    if (message.suspect !== "") {
+      obj.suspect = message.suspect;
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<DeleteDataFreezeRequest>, I>>(base?: I): DeleteDataFreezeRequest {
+    return DeleteDataFreezeRequest.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<DeleteDataFreezeRequest>, I>>(object: I): DeleteDataFreezeRequest {
+    const message = createBaseDeleteDataFreezeRequest();
+    message.bucket = object.bucket ?? "";
+    message.suspect = object.suspect ?? "";
+    return message;
+  },
+};
+
+function createBaseDeleteDataFreezeResponse(): DeleteDataFreezeResponse {
+  return { reached: 0 };
+}
+
+export const DeleteDataFreezeResponse: MessageFns<DeleteDataFreezeResponse> = {
+  encode(message: DeleteDataFreezeResponse, writer: BinaryWriter = new BinaryWriter()): BinaryWriter {
+    if (message.reached !== 0) {
+      writer.uint32(8).uint32(message.reached);
+    }
+    return writer;
+  },
+
+  decode(input: BinaryReader | Uint8Array, length?: number): DeleteDataFreezeResponse {
+    const reader = input instanceof BinaryReader ? input : new BinaryReader(input);
+    const previousRecursionDepth = (reader as any).__tsProtoDecodeDepth ?? 0;
+    if (previousRecursionDepth >= 100) {
+      throw new globalThis.Error("protobuf decode recursion limit exceeded");
+    }
+    (reader as any).__tsProtoDecodeDepth = previousRecursionDepth + 1;
+    try {
+      const end = length === undefined ? reader.len : reader.pos + length;
+      const message = createBaseDeleteDataFreezeResponse();
+      while (reader.pos < end) {
+        const tag = reader.uint32();
+        switch (tag >>> 3) {
+          case 1: {
+            if (tag !== 8) {
+              break;
+            }
+
+            message.reached = reader.uint32();
+            continue;
+          }
+        }
+        if ((tag & 7) === 4 || tag === 0) {
+          break;
+        }
+        reader.skip(tag & 7);
+      }
+      return message;
+    } finally {
+      (reader as any).__tsProtoDecodeDepth = previousRecursionDepth;
+    }
+  },
+
+  fromJSON(object: any): DeleteDataFreezeResponse {
+    return { reached: isSet(object.reached) ? globalThis.Number(object.reached) : 0 };
+  },
+
+  toJSON(message: DeleteDataFreezeResponse): unknown {
+    const obj: any = {};
+    if (message.reached !== 0) {
+      obj.reached = Math.round(message.reached);
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<DeleteDataFreezeResponse>, I>>(base?: I): DeleteDataFreezeResponse {
+    return DeleteDataFreezeResponse.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<DeleteDataFreezeResponse>, I>>(object: I): DeleteDataFreezeResponse {
+    const message = createBaseDeleteDataFreezeResponse();
+    message.reached = object.reached ?? 0;
+    return message;
+  },
+};
+
+function createBaseListDataFreezesRequest(): ListDataFreezesRequest {
+  return {};
+}
+
+export const ListDataFreezesRequest: MessageFns<ListDataFreezesRequest> = {
+  encode(_: ListDataFreezesRequest, writer: BinaryWriter = new BinaryWriter()): BinaryWriter {
+    return writer;
+  },
+
+  decode(input: BinaryReader | Uint8Array, length?: number): ListDataFreezesRequest {
+    const reader = input instanceof BinaryReader ? input : new BinaryReader(input);
+    const previousRecursionDepth = (reader as any).__tsProtoDecodeDepth ?? 0;
+    if (previousRecursionDepth >= 100) {
+      throw new globalThis.Error("protobuf decode recursion limit exceeded");
+    }
+    (reader as any).__tsProtoDecodeDepth = previousRecursionDepth + 1;
+    try {
+      const end = length === undefined ? reader.len : reader.pos + length;
+      const message = createBaseListDataFreezesRequest();
+      while (reader.pos < end) {
+        const tag = reader.uint32();
+        switch (tag >>> 3) {
+        }
+        if ((tag & 7) === 4 || tag === 0) {
+          break;
+        }
+        reader.skip(tag & 7);
+      }
+      return message;
+    } finally {
+      (reader as any).__tsProtoDecodeDepth = previousRecursionDepth;
+    }
+  },
+
+  fromJSON(_: any): ListDataFreezesRequest {
+    return {};
+  },
+
+  toJSON(_: ListDataFreezesRequest): unknown {
+    const obj: any = {};
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<ListDataFreezesRequest>, I>>(base?: I): ListDataFreezesRequest {
+    return ListDataFreezesRequest.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<ListDataFreezesRequest>, I>>(_: I): ListDataFreezesRequest {
+    const message = createBaseListDataFreezesRequest();
+    return message;
+  },
+};
+
+function createBaseListDataFreezesResponse(): ListDataFreezesResponse {
+  return { entries: [] };
+}
+
+export const ListDataFreezesResponse: MessageFns<ListDataFreezesResponse> = {
+  encode(message: ListDataFreezesResponse, writer: BinaryWriter = new BinaryWriter()): BinaryWriter {
+    for (const v of message.entries) {
+      DataFreezePolicyEntry.encode(v!, writer.uint32(10).fork()).join();
+    }
+    return writer;
+  },
+
+  decode(input: BinaryReader | Uint8Array, length?: number): ListDataFreezesResponse {
+    const reader = input instanceof BinaryReader ? input : new BinaryReader(input);
+    const previousRecursionDepth = (reader as any).__tsProtoDecodeDepth ?? 0;
+    if (previousRecursionDepth >= 100) {
+      throw new globalThis.Error("protobuf decode recursion limit exceeded");
+    }
+    (reader as any).__tsProtoDecodeDepth = previousRecursionDepth + 1;
+    try {
+      const end = length === undefined ? reader.len : reader.pos + length;
+      const message = createBaseListDataFreezesResponse();
+      while (reader.pos < end) {
+        const tag = reader.uint32();
+        switch (tag >>> 3) {
+          case 1: {
+            if (tag !== 10) {
+              break;
+            }
+
+            message.entries.push(DataFreezePolicyEntry.decode(reader, reader.uint32()));
+            continue;
+          }
+        }
+        if ((tag & 7) === 4 || tag === 0) {
+          break;
+        }
+        reader.skip(tag & 7);
+      }
+      return message;
+    } finally {
+      (reader as any).__tsProtoDecodeDepth = previousRecursionDepth;
+    }
+  },
+
+  fromJSON(object: any): ListDataFreezesResponse {
+    return {
+      entries: globalThis.Array.isArray(object?.entries)
+        ? object.entries.map((e: any) => DataFreezePolicyEntry.fromJSON(e))
+        : [],
+    };
+  },
+
+  toJSON(message: ListDataFreezesResponse): unknown {
+    const obj: any = {};
+    if (message.entries?.length) {
+      obj.entries = message.entries.map((e) => DataFreezePolicyEntry.toJSON(e));
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<ListDataFreezesResponse>, I>>(base?: I): ListDataFreezesResponse {
+    return ListDataFreezesResponse.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<ListDataFreezesResponse>, I>>(object: I): ListDataFreezesResponse {
+    const message = createBaseListDataFreezesResponse();
+    message.entries = object.entries?.map((e) => DataFreezePolicyEntry.fromPartial(e)) || [];
+    return message;
+  },
+};
+
 /**
  * Node observes and steers the running anchor.
  *
@@ -5094,7 +17853,7 @@ export const NodeService = {
    * not stopped: each member closes its connections with it, and ignores its dials, refused at
    * their knock, for as long as the block lasts. The block names the anchor's ID and nothing else.
    *
-   * A block is an entry of the realm's knowledge: signed by this anchor's identity, carrying
+   * A block is an entry of the realm's policy: signed by this anchor's identity, carrying
    * its credential chain, held by every member, written down by each and handed to a member
    * that was away when it is back. The response says how many members it reached as it
    * spread; the rest are handed it when next heard from.
@@ -5138,6 +17897,122 @@ export const NodeService = {
     requestDeserialize: (value: Buffer): ListBlocksRequest => ListBlocksRequest.decode(value),
     responseSerialize: (value: ListBlocksResponse): Buffer => Buffer.from(ListBlocksResponse.encode(value).finish()),
     responseDeserialize: (value: Buffer): ListBlocksResponse => ListBlocksResponse.decode(value),
+  },
+  /**
+   * PublishPolicyRules publishes a signed L3/L4 rule set for a target anchor (or empty for
+   * the realm-wide default) over anchor/policy/1. Requires CAPABILITY_POLICY.
+   */
+  publishPolicyRules: {
+    path: "/anchor.v1.Node/PublishPolicyRules" as const,
+    requestStream: false as const,
+    responseStream: false as const,
+    requestSerialize: (value: PublishPolicyRulesRequest): Buffer =>
+      Buffer.from(PublishPolicyRulesRequest.encode(value).finish()),
+    requestDeserialize: (value: Buffer): PublishPolicyRulesRequest => PublishPolicyRulesRequest.decode(value),
+    responseSerialize: (value: PublishPolicyRulesResponse): Buffer =>
+      Buffer.from(PublishPolicyRulesResponse.encode(value).finish()),
+    responseDeserialize: (value: Buffer): PublishPolicyRulesResponse => PublishPolicyRulesResponse.decode(value),
+  },
+  /**
+   * DeletePolicyRules deletes the active L3/L4 rule set for a target anchor (or empty for
+   * the realm-wide default). Requires CAPABILITY_POLICY.
+   */
+  deletePolicyRules: {
+    path: "/anchor.v1.Node/DeletePolicyRules" as const,
+    requestStream: false as const,
+    responseStream: false as const,
+    requestSerialize: (value: DeletePolicyRulesRequest): Buffer =>
+      Buffer.from(DeletePolicyRulesRequest.encode(value).finish()),
+    requestDeserialize: (value: Buffer): DeletePolicyRulesRequest => DeletePolicyRulesRequest.decode(value),
+    responseSerialize: (value: DeletePolicyRulesResponse): Buffer =>
+      Buffer.from(DeletePolicyRulesResponse.encode(value).finish()),
+    responseDeserialize: (value: Buffer): DeletePolicyRulesResponse => DeletePolicyRulesResponse.decode(value),
+  },
+  /** ListPolicyRules returns every live PolicyRules entry held by this anchor. */
+  listPolicyRules: {
+    path: "/anchor.v1.Node/ListPolicyRules" as const,
+    requestStream: false as const,
+    responseStream: false as const,
+    requestSerialize: (value: ListPolicyRulesRequest): Buffer =>
+      Buffer.from(ListPolicyRulesRequest.encode(value).finish()),
+    requestDeserialize: (value: Buffer): ListPolicyRulesRequest => ListPolicyRulesRequest.decode(value),
+    responseSerialize: (value: ListPolicyRulesResponse): Buffer =>
+      Buffer.from(ListPolicyRulesResponse.encode(value).finish()),
+    responseDeserialize: (value: Buffer): ListPolicyRulesResponse => ListPolicyRulesResponse.decode(value),
+  },
+  /**
+   * QuarantinePeer places a realm member into soft quarantine: overlay data traffic to and
+   * from the peer is blocked in both directions (except allowlisted remediation peers, taints,
+   * and prefixes) while anchor/policy/1 and anchor/order/1 stay alive. Requires CAPABILITY_POLICY.
+   */
+  quarantinePeer: {
+    path: "/anchor.v1.Node/QuarantinePeer" as const,
+    requestStream: false as const,
+    responseStream: false as const,
+    requestSerialize: (value: QuarantinePeerRequest): Buffer =>
+      Buffer.from(QuarantinePeerRequest.encode(value).finish()),
+    requestDeserialize: (value: Buffer): QuarantinePeerRequest => QuarantinePeerRequest.decode(value),
+    responseSerialize: (value: QuarantinePeerResponse): Buffer =>
+      Buffer.from(QuarantinePeerResponse.encode(value).finish()),
+    responseDeserialize: (value: Buffer): QuarantinePeerResponse => QuarantinePeerResponse.decode(value),
+  },
+  /** UnquarantinePeer lifts a soft quarantine on a realm member. Requires CAPABILITY_POLICY. */
+  unquarantinePeer: {
+    path: "/anchor.v1.Node/UnquarantinePeer" as const,
+    requestStream: false as const,
+    responseStream: false as const,
+    requestSerialize: (value: UnquarantinePeerRequest): Buffer =>
+      Buffer.from(UnquarantinePeerRequest.encode(value).finish()),
+    requestDeserialize: (value: Buffer): UnquarantinePeerRequest => UnquarantinePeerRequest.decode(value),
+    responseSerialize: (value: UnquarantinePeerResponse): Buffer =>
+      Buffer.from(UnquarantinePeerResponse.encode(value).finish()),
+    responseDeserialize: (value: Buffer): UnquarantinePeerResponse => UnquarantinePeerResponse.decode(value),
+  },
+  /** ListQuarantines returns every live PolicyQuarantine entry held by this anchor. */
+  listQuarantines: {
+    path: "/anchor.v1.Node/ListQuarantines" as const,
+    requestStream: false as const,
+    responseStream: false as const,
+    requestSerialize: (value: ListQuarantinesRequest): Buffer =>
+      Buffer.from(ListQuarantinesRequest.encode(value).finish()),
+    requestDeserialize: (value: Buffer): ListQuarantinesRequest => ListQuarantinesRequest.decode(value),
+    responseSerialize: (value: ListQuarantinesResponse): Buffer =>
+      Buffer.from(ListQuarantinesResponse.encode(value).finish()),
+    responseDeserialize: (value: Buffer): ListQuarantinesResponse => ListQuarantinesResponse.decode(value),
+  },
+  /**
+   * GrantJIT publishes a time-bounded just-in-time access grant over anchor/policy/1.
+   * not_after_unix_nanos is mandatory and must be in the future. Requires CAPABILITY_POLICY.
+   */
+  grantJit: {
+    path: "/anchor.v1.Node/GrantJIT" as const,
+    requestStream: false as const,
+    responseStream: false as const,
+    requestSerialize: (value: GrantJITRequest): Buffer => Buffer.from(GrantJITRequest.encode(value).finish()),
+    requestDeserialize: (value: Buffer): GrantJITRequest => GrantJITRequest.decode(value),
+    responseSerialize: (value: GrantJITResponse): Buffer => Buffer.from(GrantJITResponse.encode(value).finish()),
+    responseDeserialize: (value: Buffer): GrantJITResponse => GrantJITResponse.decode(value),
+  },
+  /** RevokeJIT revokes an active JIT grant before its expiry. Requires CAPABILITY_POLICY. */
+  revokeJit: {
+    path: "/anchor.v1.Node/RevokeJIT" as const,
+    requestStream: false as const,
+    responseStream: false as const,
+    requestSerialize: (value: RevokeJITRequest): Buffer => Buffer.from(RevokeJITRequest.encode(value).finish()),
+    requestDeserialize: (value: Buffer): RevokeJITRequest => RevokeJITRequest.decode(value),
+    responseSerialize: (value: RevokeJITResponse): Buffer => Buffer.from(RevokeJITResponse.encode(value).finish()),
+    responseDeserialize: (value: Buffer): RevokeJITResponse => RevokeJITResponse.decode(value),
+  },
+  /** ListJITGrants returns every live PolicyJIT entry held by this anchor. */
+  listJitGrants: {
+    path: "/anchor.v1.Node/ListJITGrants" as const,
+    requestStream: false as const,
+    responseStream: false as const,
+    requestSerialize: (value: ListJITGrantsRequest): Buffer => Buffer.from(ListJITGrantsRequest.encode(value).finish()),
+    requestDeserialize: (value: Buffer): ListJITGrantsRequest => ListJITGrantsRequest.decode(value),
+    responseSerialize: (value: ListJITGrantsResponse): Buffer =>
+      Buffer.from(ListJITGrantsResponse.encode(value).finish()),
+    responseDeserialize: (value: Buffer): ListJITGrantsResponse => ListJITGrantsResponse.decode(value),
   },
   /**
    * ReadPeerTaints reads another member's compartments as it claims them: a Taints order,
@@ -5331,6 +18206,443 @@ export const NodeService = {
       Buffer.from(OfferRealmLinksResponse.encode(value).finish()),
     responseDeserialize: (value: Buffer): OfferRealmLinksResponse => OfferRealmLinksResponse.decode(value),
   },
+  /**
+   * KillFlows sends a one-time OrderKillFlows incident-response order (requiring CapPolicy)
+   * to target, evicting matching active L4 flows and injecting bidirectional TCP RSTs.
+   */
+  killFlows: {
+    path: "/anchor.v1.Node/KillFlows" as const,
+    requestStream: false as const,
+    responseStream: false as const,
+    requestSerialize: (value: KillFlowsRequest): Buffer => Buffer.from(KillFlowsRequest.encode(value).finish()),
+    requestDeserialize: (value: Buffer): KillFlowsRequest => KillFlowsRequest.decode(value),
+    responseSerialize: (value: KillFlowsResponse): Buffer => Buffer.from(KillFlowsResponse.encode(value).finish()),
+    responseDeserialize: (value: Buffer): KillFlowsResponse => KillFlowsResponse.decode(value),
+  },
+  /**
+   * RekeyPeer sends a one-time OrderRekey incident-response order (requiring CapPolicy) to
+   * target, forcing immediate ML-KEM session rotation for peer (or all active peers plus local
+   * KEM epoch keypair rotation when peer is empty).
+   */
+  rekeyPeer: {
+    path: "/anchor.v1.Node/RekeyPeer" as const,
+    requestStream: false as const,
+    responseStream: false as const,
+    requestSerialize: (value: RekeyPeerRequest): Buffer => Buffer.from(RekeyPeerRequest.encode(value).finish()),
+    requestDeserialize: (value: Buffer): RekeyPeerRequest => RekeyPeerRequest.decode(value),
+    responseSerialize: (value: RekeyPeerResponse): Buffer => Buffer.from(RekeyPeerResponse.encode(value).finish()),
+    responseDeserialize: (value: Buffer): RekeyPeerResponse => RekeyPeerResponse.decode(value),
+  },
+  /**
+   * CollectSnapshot sends a one-time OrderSnapshot incident-response order (requiring
+   * CapTelemetry) to target, returning live active flow/session counts and observer inventory
+   * (plus an optional CycloneDX CBOM when include_cbom is true).
+   */
+  collectSnapshot: {
+    path: "/anchor.v1.Node/CollectSnapshot" as const,
+    requestStream: false as const,
+    responseStream: false as const,
+    requestSerialize: (value: CollectSnapshotRequest): Buffer =>
+      Buffer.from(CollectSnapshotRequest.encode(value).finish()),
+    requestDeserialize: (value: Buffer): CollectSnapshotRequest => CollectSnapshotRequest.decode(value),
+    responseSerialize: (value: CollectSnapshotResponse): Buffer =>
+      Buffer.from(CollectSnapshotResponse.encode(value).finish()),
+    responseDeserialize: (value: Buffer): CollectSnapshotResponse => CollectSnapshotResponse.decode(value),
+  },
+  /**
+   * PublishRateLimit publishes a signed PolicyRateLimit entry (target empty for realm-wide
+   * default, or a member's AnchorID) over anchor/policy/1. Requires CapPolicy.
+   */
+  publishRateLimit: {
+    path: "/anchor.v1.Node/PublishRateLimit" as const,
+    requestStream: false as const,
+    responseStream: false as const,
+    requestSerialize: (value: PublishRateLimitRequest): Buffer =>
+      Buffer.from(PublishRateLimitRequest.encode(value).finish()),
+    requestDeserialize: (value: Buffer): PublishRateLimitRequest => PublishRateLimitRequest.decode(value),
+    responseSerialize: (value: PublishRateLimitResponse): Buffer =>
+      Buffer.from(PublishRateLimitResponse.encode(value).finish()),
+    responseDeserialize: (value: Buffer): PublishRateLimitResponse => PublishRateLimitResponse.decode(value),
+  },
+  /**
+   * DeleteRateLimit deletes the live PolicyRateLimit entry for target (empty for realm-wide
+   * default). Requires CapPolicy.
+   */
+  deleteRateLimit: {
+    path: "/anchor.v1.Node/DeleteRateLimit" as const,
+    requestStream: false as const,
+    responseStream: false as const,
+    requestSerialize: (value: DeleteRateLimitRequest): Buffer =>
+      Buffer.from(DeleteRateLimitRequest.encode(value).finish()),
+    requestDeserialize: (value: Buffer): DeleteRateLimitRequest => DeleteRateLimitRequest.decode(value),
+    responseSerialize: (value: DeleteRateLimitResponse): Buffer =>
+      Buffer.from(DeleteRateLimitResponse.encode(value).finish()),
+    responseDeserialize: (value: Buffer): DeleteRateLimitResponse => DeleteRateLimitResponse.decode(value),
+  },
+  /**
+   * ListRateLimits returns all live replicated PolicyRateLimit entries held by this anchor,
+   * together with the effective local+replicated rate limit currently enforced.
+   */
+  listRateLimits: {
+    path: "/anchor.v1.Node/ListRateLimits" as const,
+    requestStream: false as const,
+    responseStream: false as const,
+    requestSerialize: (value: ListRateLimitsRequest): Buffer =>
+      Buffer.from(ListRateLimitsRequest.encode(value).finish()),
+    requestDeserialize: (value: Buffer): ListRateLimitsRequest => ListRateLimitsRequest.decode(value),
+    responseSerialize: (value: ListRateLimitsResponse): Buffer =>
+      Buffer.from(ListRateLimitsResponse.encode(value).finish()),
+    responseDeserialize: (value: Buffer): ListRateLimitsResponse => ListRateLimitsResponse.decode(value),
+  },
+  /**
+   * PublishResidency publishes a signed PolicyResidency entry (target empty for realm-wide,
+   * or a member's AnchorID) over anchor/policy/1. Requires CapPolicy.
+   */
+  publishResidency: {
+    path: "/anchor.v1.Node/PublishResidency" as const,
+    requestStream: false as const,
+    responseStream: false as const,
+    requestSerialize: (value: PublishResidencyRequest): Buffer =>
+      Buffer.from(PublishResidencyRequest.encode(value).finish()),
+    requestDeserialize: (value: Buffer): PublishResidencyRequest => PublishResidencyRequest.decode(value),
+    responseSerialize: (value: PublishResidencyResponse): Buffer =>
+      Buffer.from(PublishResidencyResponse.encode(value).finish()),
+    responseDeserialize: (value: Buffer): PublishResidencyResponse => PublishResidencyResponse.decode(value),
+  },
+  /**
+   * DeleteResidency deletes the live PolicyResidency entry for target (empty for realm-wide).
+   * Requires CapPolicy.
+   */
+  deleteResidency: {
+    path: "/anchor.v1.Node/DeleteResidency" as const,
+    requestStream: false as const,
+    responseStream: false as const,
+    requestSerialize: (value: DeleteResidencyRequest): Buffer =>
+      Buffer.from(DeleteResidencyRequest.encode(value).finish()),
+    requestDeserialize: (value: Buffer): DeleteResidencyRequest => DeleteResidencyRequest.decode(value),
+    responseSerialize: (value: DeleteResidencyResponse): Buffer =>
+      Buffer.from(DeleteResidencyResponse.encode(value).finish()),
+    responseDeserialize: (value: Buffer): DeleteResidencyResponse => DeleteResidencyResponse.decode(value),
+  },
+  /**
+   * ListResidencies returns all live replicated PolicyResidency entries held by this anchor,
+   * together with the active rules currently enforced on this anchor.
+   */
+  listResidencies: {
+    path: "/anchor.v1.Node/ListResidencies" as const,
+    requestStream: false as const,
+    responseStream: false as const,
+    requestSerialize: (value: ListResidenciesRequest): Buffer =>
+      Buffer.from(ListResidenciesRequest.encode(value).finish()),
+    requestDeserialize: (value: Buffer): ListResidenciesRequest => ListResidenciesRequest.decode(value),
+    responseSerialize: (value: ListResidenciesResponse): Buffer =>
+      Buffer.from(ListResidenciesResponse.encode(value).finish()),
+    responseDeserialize: (value: Buffer): ListResidenciesResponse => ListResidenciesResponse.decode(value),
+  },
+  /**
+   * PublishCanary publishes a signed PolicyCanary entry (target empty for realm-wide, or a
+   * member's AnchorID) over anchor/policy/1. Requires CapPolicy.
+   */
+  publishCanary: {
+    path: "/anchor.v1.Node/PublishCanary" as const,
+    requestStream: false as const,
+    responseStream: false as const,
+    requestSerialize: (value: PublishCanaryRequest): Buffer => Buffer.from(PublishCanaryRequest.encode(value).finish()),
+    requestDeserialize: (value: Buffer): PublishCanaryRequest => PublishCanaryRequest.decode(value),
+    responseSerialize: (value: PublishCanaryResponse): Buffer =>
+      Buffer.from(PublishCanaryResponse.encode(value).finish()),
+    responseDeserialize: (value: Buffer): PublishCanaryResponse => PublishCanaryResponse.decode(value),
+  },
+  deleteCanary: {
+    path: "/anchor.v1.Node/DeleteCanary" as const,
+    requestStream: false as const,
+    responseStream: false as const,
+    requestSerialize: (value: DeleteCanaryRequest): Buffer => Buffer.from(DeleteCanaryRequest.encode(value).finish()),
+    requestDeserialize: (value: Buffer): DeleteCanaryRequest => DeleteCanaryRequest.decode(value),
+    responseSerialize: (value: DeleteCanaryResponse): Buffer =>
+      Buffer.from(DeleteCanaryResponse.encode(value).finish()),
+    responseDeserialize: (value: Buffer): DeleteCanaryResponse => DeleteCanaryResponse.decode(value),
+  },
+  listCanaries: {
+    path: "/anchor.v1.Node/ListCanaries" as const,
+    requestStream: false as const,
+    responseStream: false as const,
+    requestSerialize: (value: ListCanariesRequest): Buffer => Buffer.from(ListCanariesRequest.encode(value).finish()),
+    requestDeserialize: (value: Buffer): ListCanariesRequest => ListCanariesRequest.decode(value),
+    responseSerialize: (value: ListCanariesResponse): Buffer =>
+      Buffer.from(ListCanariesResponse.encode(value).finish()),
+    responseDeserialize: (value: Buffer): ListCanariesResponse => ListCanariesResponse.decode(value),
+  },
+  /** PublishTarpit publishes a TTL-bounded PolicyTarpit entry for a suspect AnchorID. Requires CapPolicy. */
+  publishTarpit: {
+    path: "/anchor.v1.Node/PublishTarpit" as const,
+    requestStream: false as const,
+    responseStream: false as const,
+    requestSerialize: (value: PublishTarpitRequest): Buffer => Buffer.from(PublishTarpitRequest.encode(value).finish()),
+    requestDeserialize: (value: Buffer): PublishTarpitRequest => PublishTarpitRequest.decode(value),
+    responseSerialize: (value: PublishTarpitResponse): Buffer =>
+      Buffer.from(PublishTarpitResponse.encode(value).finish()),
+    responseDeserialize: (value: Buffer): PublishTarpitResponse => PublishTarpitResponse.decode(value),
+  },
+  deleteTarpit: {
+    path: "/anchor.v1.Node/DeleteTarpit" as const,
+    requestStream: false as const,
+    responseStream: false as const,
+    requestSerialize: (value: DeleteTarpitRequest): Buffer => Buffer.from(DeleteTarpitRequest.encode(value).finish()),
+    requestDeserialize: (value: Buffer): DeleteTarpitRequest => DeleteTarpitRequest.decode(value),
+    responseSerialize: (value: DeleteTarpitResponse): Buffer =>
+      Buffer.from(DeleteTarpitResponse.encode(value).finish()),
+    responseDeserialize: (value: Buffer): DeleteTarpitResponse => DeleteTarpitResponse.decode(value),
+  },
+  listTarpits: {
+    path: "/anchor.v1.Node/ListTarpits" as const,
+    requestStream: false as const,
+    responseStream: false as const,
+    requestSerialize: (value: ListTarpitsRequest): Buffer => Buffer.from(ListTarpitsRequest.encode(value).finish()),
+    requestDeserialize: (value: Buffer): ListTarpitsRequest => ListTarpitsRequest.decode(value),
+    responseSerialize: (value: ListTarpitsResponse): Buffer => Buffer.from(ListTarpitsResponse.encode(value).finish()),
+    responseDeserialize: (value: Buffer): ListTarpitsResponse => ListTarpitsResponse.decode(value),
+  },
+  /** PublishMirage publishes a TTL-bounded PolicyMirage entry for a suspect AnchorID. Requires CapPolicy. */
+  publishMirage: {
+    path: "/anchor.v1.Node/PublishMirage" as const,
+    requestStream: false as const,
+    responseStream: false as const,
+    requestSerialize: (value: PublishMirageRequest): Buffer => Buffer.from(PublishMirageRequest.encode(value).finish()),
+    requestDeserialize: (value: Buffer): PublishMirageRequest => PublishMirageRequest.decode(value),
+    responseSerialize: (value: PublishMirageResponse): Buffer =>
+      Buffer.from(PublishMirageResponse.encode(value).finish()),
+    responseDeserialize: (value: Buffer): PublishMirageResponse => PublishMirageResponse.decode(value),
+  },
+  deleteMirage: {
+    path: "/anchor.v1.Node/DeleteMirage" as const,
+    requestStream: false as const,
+    responseStream: false as const,
+    requestSerialize: (value: DeleteMirageRequest): Buffer => Buffer.from(DeleteMirageRequest.encode(value).finish()),
+    requestDeserialize: (value: Buffer): DeleteMirageRequest => DeleteMirageRequest.decode(value),
+    responseSerialize: (value: DeleteMirageResponse): Buffer =>
+      Buffer.from(DeleteMirageResponse.encode(value).finish()),
+    responseDeserialize: (value: Buffer): DeleteMirageResponse => DeleteMirageResponse.decode(value),
+  },
+  listMirages: {
+    path: "/anchor.v1.Node/ListMirages" as const,
+    requestStream: false as const,
+    responseStream: false as const,
+    requestSerialize: (value: ListMiragesRequest): Buffer => Buffer.from(ListMiragesRequest.encode(value).finish()),
+    requestDeserialize: (value: Buffer): ListMiragesRequest => ListMiragesRequest.decode(value),
+    responseSerialize: (value: ListMiragesResponse): Buffer => Buffer.from(ListMiragesResponse.encode(value).finish()),
+    responseDeserialize: (value: Buffer): ListMiragesResponse => ListMiragesResponse.decode(value),
+  },
+  /** PublishFreezeEgress publishes a TTL-bounded PolicyFreezeEgress entry for a suspect AnchorID. Requires CapPolicy. */
+  publishFreezeEgress: {
+    path: "/anchor.v1.Node/PublishFreezeEgress" as const,
+    requestStream: false as const,
+    responseStream: false as const,
+    requestSerialize: (value: PublishFreezeEgressRequest): Buffer =>
+      Buffer.from(PublishFreezeEgressRequest.encode(value).finish()),
+    requestDeserialize: (value: Buffer): PublishFreezeEgressRequest => PublishFreezeEgressRequest.decode(value),
+    responseSerialize: (value: PublishFreezeEgressResponse): Buffer =>
+      Buffer.from(PublishFreezeEgressResponse.encode(value).finish()),
+    responseDeserialize: (value: Buffer): PublishFreezeEgressResponse => PublishFreezeEgressResponse.decode(value),
+  },
+  deleteFreezeEgress: {
+    path: "/anchor.v1.Node/DeleteFreezeEgress" as const,
+    requestStream: false as const,
+    responseStream: false as const,
+    requestSerialize: (value: DeleteFreezeEgressRequest): Buffer =>
+      Buffer.from(DeleteFreezeEgressRequest.encode(value).finish()),
+    requestDeserialize: (value: Buffer): DeleteFreezeEgressRequest => DeleteFreezeEgressRequest.decode(value),
+    responseSerialize: (value: DeleteFreezeEgressResponse): Buffer =>
+      Buffer.from(DeleteFreezeEgressResponse.encode(value).finish()),
+    responseDeserialize: (value: Buffer): DeleteFreezeEgressResponse => DeleteFreezeEgressResponse.decode(value),
+  },
+  listFreezeEgresses: {
+    path: "/anchor.v1.Node/ListFreezeEgresses" as const,
+    requestStream: false as const,
+    responseStream: false as const,
+    requestSerialize: (value: ListFreezeEgressesRequest): Buffer =>
+      Buffer.from(ListFreezeEgressesRequest.encode(value).finish()),
+    requestDeserialize: (value: Buffer): ListFreezeEgressesRequest => ListFreezeEgressesRequest.decode(value),
+    responseSerialize: (value: ListFreezeEgressesResponse): Buffer =>
+      Buffer.from(ListFreezeEgressesResponse.encode(value).finish()),
+    responseDeserialize: (value: Buffer): ListFreezeEgressesResponse => ListFreezeEgressesResponse.decode(value),
+  },
+  /** PublishRedirect publishes a TTL-bounded PolicyRedirect entry for a suspect AnchorID. Requires CapPolicy. */
+  publishRedirect: {
+    path: "/anchor.v1.Node/PublishRedirect" as const,
+    requestStream: false as const,
+    responseStream: false as const,
+    requestSerialize: (value: PublishRedirectRequest): Buffer =>
+      Buffer.from(PublishRedirectRequest.encode(value).finish()),
+    requestDeserialize: (value: Buffer): PublishRedirectRequest => PublishRedirectRequest.decode(value),
+    responseSerialize: (value: PublishRedirectResponse): Buffer =>
+      Buffer.from(PublishRedirectResponse.encode(value).finish()),
+    responseDeserialize: (value: Buffer): PublishRedirectResponse => PublishRedirectResponse.decode(value),
+  },
+  deleteRedirect: {
+    path: "/anchor.v1.Node/DeleteRedirect" as const,
+    requestStream: false as const,
+    responseStream: false as const,
+    requestSerialize: (value: DeleteRedirectRequest): Buffer =>
+      Buffer.from(DeleteRedirectRequest.encode(value).finish()),
+    requestDeserialize: (value: Buffer): DeleteRedirectRequest => DeleteRedirectRequest.decode(value),
+    responseSerialize: (value: DeleteRedirectResponse): Buffer =>
+      Buffer.from(DeleteRedirectResponse.encode(value).finish()),
+    responseDeserialize: (value: Buffer): DeleteRedirectResponse => DeleteRedirectResponse.decode(value),
+  },
+  listRedirects: {
+    path: "/anchor.v1.Node/ListRedirects" as const,
+    requestStream: false as const,
+    responseStream: false as const,
+    requestSerialize: (value: ListRedirectsRequest): Buffer => Buffer.from(ListRedirectsRequest.encode(value).finish()),
+    requestDeserialize: (value: Buffer): ListRedirectsRequest => ListRedirectsRequest.decode(value),
+    responseSerialize: (value: ListRedirectsResponse): Buffer =>
+      Buffer.from(ListRedirectsResponse.encode(value).finish()),
+    responseDeserialize: (value: Buffer): ListRedirectsResponse => ListRedirectsResponse.decode(value),
+  },
+  /**
+   * PublishCryptoGate publishes a signed PolicyCryptoGate entry (target empty for realm-wide,
+   * or a member's AnchorID) over anchor/policy/1. Requires CapPolicy.
+   */
+  publishCryptoGate: {
+    path: "/anchor.v1.Node/PublishCryptoGate" as const,
+    requestStream: false as const,
+    responseStream: false as const,
+    requestSerialize: (value: PublishCryptoGateRequest): Buffer =>
+      Buffer.from(PublishCryptoGateRequest.encode(value).finish()),
+    requestDeserialize: (value: Buffer): PublishCryptoGateRequest => PublishCryptoGateRequest.decode(value),
+    responseSerialize: (value: PublishCryptoGateResponse): Buffer =>
+      Buffer.from(PublishCryptoGateResponse.encode(value).finish()),
+    responseDeserialize: (value: Buffer): PublishCryptoGateResponse => PublishCryptoGateResponse.decode(value),
+  },
+  deleteCryptoGate: {
+    path: "/anchor.v1.Node/DeleteCryptoGate" as const,
+    requestStream: false as const,
+    responseStream: false as const,
+    requestSerialize: (value: DeleteCryptoGateRequest): Buffer =>
+      Buffer.from(DeleteCryptoGateRequest.encode(value).finish()),
+    requestDeserialize: (value: Buffer): DeleteCryptoGateRequest => DeleteCryptoGateRequest.decode(value),
+    responseSerialize: (value: DeleteCryptoGateResponse): Buffer =>
+      Buffer.from(DeleteCryptoGateResponse.encode(value).finish()),
+    responseDeserialize: (value: Buffer): DeleteCryptoGateResponse => DeleteCryptoGateResponse.decode(value),
+  },
+  listCryptoGates: {
+    path: "/anchor.v1.Node/ListCryptoGates" as const,
+    requestStream: false as const,
+    responseStream: false as const,
+    requestSerialize: (value: ListCryptoGatesRequest): Buffer =>
+      Buffer.from(ListCryptoGatesRequest.encode(value).finish()),
+    requestDeserialize: (value: Buffer): ListCryptoGatesRequest => ListCryptoGatesRequest.decode(value),
+    responseSerialize: (value: ListCryptoGatesResponse): Buffer =>
+      Buffer.from(ListCryptoGatesResponse.encode(value).finish()),
+    responseDeserialize: (value: Buffer): ListCryptoGatesResponse => ListCryptoGatesResponse.decode(value),
+  },
+  /**
+   * PublishDNS publishes a signed PolicyDNS entry (target empty for realm-wide, or a member's
+   * AnchorID for a per-peer override) over anchor/policy/1. Requires CapPolicy.
+   */
+  publishDns: {
+    path: "/anchor.v1.Node/PublishDNS" as const,
+    requestStream: false as const,
+    responseStream: false as const,
+    requestSerialize: (value: PublishDNSRequest): Buffer => Buffer.from(PublishDNSRequest.encode(value).finish()),
+    requestDeserialize: (value: Buffer): PublishDNSRequest => PublishDNSRequest.decode(value),
+    responseSerialize: (value: PublishDNSResponse): Buffer => Buffer.from(PublishDNSResponse.encode(value).finish()),
+    responseDeserialize: (value: Buffer): PublishDNSResponse => PublishDNSResponse.decode(value),
+  },
+  deleteDns: {
+    path: "/anchor.v1.Node/DeleteDNS" as const,
+    requestStream: false as const,
+    responseStream: false as const,
+    requestSerialize: (value: DeleteDNSRequest): Buffer => Buffer.from(DeleteDNSRequest.encode(value).finish()),
+    requestDeserialize: (value: Buffer): DeleteDNSRequest => DeleteDNSRequest.decode(value),
+    responseSerialize: (value: DeleteDNSResponse): Buffer => Buffer.from(DeleteDNSResponse.encode(value).finish()),
+    responseDeserialize: (value: Buffer): DeleteDNSResponse => DeleteDNSResponse.decode(value),
+  },
+  listDnsPolicies: {
+    path: "/anchor.v1.Node/ListDNSPolicies" as const,
+    requestStream: false as const,
+    responseStream: false as const,
+    requestSerialize: (value: ListDNSPoliciesRequest): Buffer =>
+      Buffer.from(ListDNSPoliciesRequest.encode(value).finish()),
+    requestDeserialize: (value: Buffer): ListDNSPoliciesRequest => ListDNSPoliciesRequest.decode(value),
+    responseSerialize: (value: ListDNSPoliciesResponse): Buffer =>
+      Buffer.from(ListDNSPoliciesResponse.encode(value).finish()),
+    responseDeserialize: (value: Buffer): ListDNSPoliciesResponse => ListDNSPoliciesResponse.decode(value),
+  },
+  /**
+   * PublishDataACL publishes a signed PolicyDataACL entry for a bucket (or realm-wide default
+   * when bucket is empty) over anchor/policy/1. Requires CAPABILITY_DATA or CAPABILITY_POLICY.
+   */
+  publishDataAcl: {
+    path: "/anchor.v1.Node/PublishDataACL" as const,
+    requestStream: false as const,
+    responseStream: false as const,
+    requestSerialize: (value: PublishDataACLRequest): Buffer =>
+      Buffer.from(PublishDataACLRequest.encode(value).finish()),
+    requestDeserialize: (value: Buffer): PublishDataACLRequest => PublishDataACLRequest.decode(value),
+    responseSerialize: (value: PublishDataACLResponse): Buffer =>
+      Buffer.from(PublishDataACLResponse.encode(value).finish()),
+    responseDeserialize: (value: Buffer): PublishDataACLResponse => PublishDataACLResponse.decode(value),
+  },
+  deleteDataAcl: {
+    path: "/anchor.v1.Node/DeleteDataACL" as const,
+    requestStream: false as const,
+    responseStream: false as const,
+    requestSerialize: (value: DeleteDataACLRequest): Buffer => Buffer.from(DeleteDataACLRequest.encode(value).finish()),
+    requestDeserialize: (value: Buffer): DeleteDataACLRequest => DeleteDataACLRequest.decode(value),
+    responseSerialize: (value: DeleteDataACLResponse): Buffer =>
+      Buffer.from(DeleteDataACLResponse.encode(value).finish()),
+    responseDeserialize: (value: Buffer): DeleteDataACLResponse => DeleteDataACLResponse.decode(value),
+  },
+  listDataAcLs: {
+    path: "/anchor.v1.Node/ListDataACLs" as const,
+    requestStream: false as const,
+    responseStream: false as const,
+    requestSerialize: (value: ListDataACLsRequest): Buffer => Buffer.from(ListDataACLsRequest.encode(value).finish()),
+    requestDeserialize: (value: Buffer): ListDataACLsRequest => ListDataACLsRequest.decode(value),
+    responseSerialize: (value: ListDataACLsResponse): Buffer =>
+      Buffer.from(ListDataACLsResponse.encode(value).finish()),
+    responseDeserialize: (value: Buffer): ListDataACLsResponse => ListDataACLsResponse.decode(value),
+  },
+  /**
+   * PublishDataFreeze publishes a signed PolicyDataFreeze entry (WORM bucket freeze and/or
+   * per-suspect freeze with optional decoy-bucket redirect) over anchor/policy/1. Requires
+   * CAPABILITY_DATA or CAPABILITY_POLICY.
+   */
+  publishDataFreeze: {
+    path: "/anchor.v1.Node/PublishDataFreeze" as const,
+    requestStream: false as const,
+    responseStream: false as const,
+    requestSerialize: (value: PublishDataFreezeRequest): Buffer =>
+      Buffer.from(PublishDataFreezeRequest.encode(value).finish()),
+    requestDeserialize: (value: Buffer): PublishDataFreezeRequest => PublishDataFreezeRequest.decode(value),
+    responseSerialize: (value: PublishDataFreezeResponse): Buffer =>
+      Buffer.from(PublishDataFreezeResponse.encode(value).finish()),
+    responseDeserialize: (value: Buffer): PublishDataFreezeResponse => PublishDataFreezeResponse.decode(value),
+  },
+  deleteDataFreeze: {
+    path: "/anchor.v1.Node/DeleteDataFreeze" as const,
+    requestStream: false as const,
+    responseStream: false as const,
+    requestSerialize: (value: DeleteDataFreezeRequest): Buffer =>
+      Buffer.from(DeleteDataFreezeRequest.encode(value).finish()),
+    requestDeserialize: (value: Buffer): DeleteDataFreezeRequest => DeleteDataFreezeRequest.decode(value),
+    responseSerialize: (value: DeleteDataFreezeResponse): Buffer =>
+      Buffer.from(DeleteDataFreezeResponse.encode(value).finish()),
+    responseDeserialize: (value: Buffer): DeleteDataFreezeResponse => DeleteDataFreezeResponse.decode(value),
+  },
+  listDataFreezes: {
+    path: "/anchor.v1.Node/ListDataFreezes" as const,
+    requestStream: false as const,
+    responseStream: false as const,
+    requestSerialize: (value: ListDataFreezesRequest): Buffer =>
+      Buffer.from(ListDataFreezesRequest.encode(value).finish()),
+    requestDeserialize: (value: Buffer): ListDataFreezesRequest => ListDataFreezesRequest.decode(value),
+    responseSerialize: (value: ListDataFreezesResponse): Buffer =>
+      Buffer.from(ListDataFreezesResponse.encode(value).finish()),
+    responseDeserialize: (value: Buffer): ListDataFreezesResponse => ListDataFreezesResponse.decode(value),
+  },
 } as const;
 
 export interface NodeServer extends UntypedServiceImplementation {
@@ -5404,7 +18716,7 @@ export interface NodeServer extends UntypedServiceImplementation {
    * not stopped: each member closes its connections with it, and ignores its dials, refused at
    * their knock, for as long as the block lasts. The block names the anchor's ID and nothing else.
    *
-   * A block is an entry of the realm's knowledge: signed by this anchor's identity, carrying
+   * A block is an entry of the realm's policy: signed by this anchor's identity, carrying
    * its credential chain, held by every member, written down by each and handed to a member
    * that was away when it is back. The response says how many members it reached as it
    * spread; the rest are handed it when next heard from.
@@ -5425,6 +18737,37 @@ export interface NodeServer extends UntypedServiceImplementation {
   unblockPeer: handleUnaryCall<UnblockPeerRequest, UnblockPeerResponse>;
   /** ListBlocks returns every block in force on this anchor. */
   listBlocks: handleUnaryCall<ListBlocksRequest, ListBlocksResponse>;
+  /**
+   * PublishPolicyRules publishes a signed L3/L4 rule set for a target anchor (or empty for
+   * the realm-wide default) over anchor/policy/1. Requires CAPABILITY_POLICY.
+   */
+  publishPolicyRules: handleUnaryCall<PublishPolicyRulesRequest, PublishPolicyRulesResponse>;
+  /**
+   * DeletePolicyRules deletes the active L3/L4 rule set for a target anchor (or empty for
+   * the realm-wide default). Requires CAPABILITY_POLICY.
+   */
+  deletePolicyRules: handleUnaryCall<DeletePolicyRulesRequest, DeletePolicyRulesResponse>;
+  /** ListPolicyRules returns every live PolicyRules entry held by this anchor. */
+  listPolicyRules: handleUnaryCall<ListPolicyRulesRequest, ListPolicyRulesResponse>;
+  /**
+   * QuarantinePeer places a realm member into soft quarantine: overlay data traffic to and
+   * from the peer is blocked in both directions (except allowlisted remediation peers, taints,
+   * and prefixes) while anchor/policy/1 and anchor/order/1 stay alive. Requires CAPABILITY_POLICY.
+   */
+  quarantinePeer: handleUnaryCall<QuarantinePeerRequest, QuarantinePeerResponse>;
+  /** UnquarantinePeer lifts a soft quarantine on a realm member. Requires CAPABILITY_POLICY. */
+  unquarantinePeer: handleUnaryCall<UnquarantinePeerRequest, UnquarantinePeerResponse>;
+  /** ListQuarantines returns every live PolicyQuarantine entry held by this anchor. */
+  listQuarantines: handleUnaryCall<ListQuarantinesRequest, ListQuarantinesResponse>;
+  /**
+   * GrantJIT publishes a time-bounded just-in-time access grant over anchor/policy/1.
+   * not_after_unix_nanos is mandatory and must be in the future. Requires CAPABILITY_POLICY.
+   */
+  grantJit: handleUnaryCall<GrantJITRequest, GrantJITResponse>;
+  /** RevokeJIT revokes an active JIT grant before its expiry. Requires CAPABILITY_POLICY. */
+  revokeJit: handleUnaryCall<RevokeJITRequest, RevokeJITResponse>;
+  /** ListJITGrants returns every live PolicyJIT entry held by this anchor. */
+  listJitGrants: handleUnaryCall<ListJITGrantsRequest, ListJITGrantsResponse>;
   /**
    * ReadPeerTaints reads another member's compartments as it claims them: a Taints order,
    * which this anchor's credential must grant taint for. Tags only — a compartment's name
@@ -5531,6 +18874,105 @@ export interface NodeServer extends UntypedServiceImplementation {
    * holds, and rebuilds the chain it presents around the new link.
    */
   offerRealmLinks: handleUnaryCall<OfferRealmLinksRequest, OfferRealmLinksResponse>;
+  /**
+   * KillFlows sends a one-time OrderKillFlows incident-response order (requiring CapPolicy)
+   * to target, evicting matching active L4 flows and injecting bidirectional TCP RSTs.
+   */
+  killFlows: handleUnaryCall<KillFlowsRequest, KillFlowsResponse>;
+  /**
+   * RekeyPeer sends a one-time OrderRekey incident-response order (requiring CapPolicy) to
+   * target, forcing immediate ML-KEM session rotation for peer (or all active peers plus local
+   * KEM epoch keypair rotation when peer is empty).
+   */
+  rekeyPeer: handleUnaryCall<RekeyPeerRequest, RekeyPeerResponse>;
+  /**
+   * CollectSnapshot sends a one-time OrderSnapshot incident-response order (requiring
+   * CapTelemetry) to target, returning live active flow/session counts and observer inventory
+   * (plus an optional CycloneDX CBOM when include_cbom is true).
+   */
+  collectSnapshot: handleUnaryCall<CollectSnapshotRequest, CollectSnapshotResponse>;
+  /**
+   * PublishRateLimit publishes a signed PolicyRateLimit entry (target empty for realm-wide
+   * default, or a member's AnchorID) over anchor/policy/1. Requires CapPolicy.
+   */
+  publishRateLimit: handleUnaryCall<PublishRateLimitRequest, PublishRateLimitResponse>;
+  /**
+   * DeleteRateLimit deletes the live PolicyRateLimit entry for target (empty for realm-wide
+   * default). Requires CapPolicy.
+   */
+  deleteRateLimit: handleUnaryCall<DeleteRateLimitRequest, DeleteRateLimitResponse>;
+  /**
+   * ListRateLimits returns all live replicated PolicyRateLimit entries held by this anchor,
+   * together with the effective local+replicated rate limit currently enforced.
+   */
+  listRateLimits: handleUnaryCall<ListRateLimitsRequest, ListRateLimitsResponse>;
+  /**
+   * PublishResidency publishes a signed PolicyResidency entry (target empty for realm-wide,
+   * or a member's AnchorID) over anchor/policy/1. Requires CapPolicy.
+   */
+  publishResidency: handleUnaryCall<PublishResidencyRequest, PublishResidencyResponse>;
+  /**
+   * DeleteResidency deletes the live PolicyResidency entry for target (empty for realm-wide).
+   * Requires CapPolicy.
+   */
+  deleteResidency: handleUnaryCall<DeleteResidencyRequest, DeleteResidencyResponse>;
+  /**
+   * ListResidencies returns all live replicated PolicyResidency entries held by this anchor,
+   * together with the active rules currently enforced on this anchor.
+   */
+  listResidencies: handleUnaryCall<ListResidenciesRequest, ListResidenciesResponse>;
+  /**
+   * PublishCanary publishes a signed PolicyCanary entry (target empty for realm-wide, or a
+   * member's AnchorID) over anchor/policy/1. Requires CapPolicy.
+   */
+  publishCanary: handleUnaryCall<PublishCanaryRequest, PublishCanaryResponse>;
+  deleteCanary: handleUnaryCall<DeleteCanaryRequest, DeleteCanaryResponse>;
+  listCanaries: handleUnaryCall<ListCanariesRequest, ListCanariesResponse>;
+  /** PublishTarpit publishes a TTL-bounded PolicyTarpit entry for a suspect AnchorID. Requires CapPolicy. */
+  publishTarpit: handleUnaryCall<PublishTarpitRequest, PublishTarpitResponse>;
+  deleteTarpit: handleUnaryCall<DeleteTarpitRequest, DeleteTarpitResponse>;
+  listTarpits: handleUnaryCall<ListTarpitsRequest, ListTarpitsResponse>;
+  /** PublishMirage publishes a TTL-bounded PolicyMirage entry for a suspect AnchorID. Requires CapPolicy. */
+  publishMirage: handleUnaryCall<PublishMirageRequest, PublishMirageResponse>;
+  deleteMirage: handleUnaryCall<DeleteMirageRequest, DeleteMirageResponse>;
+  listMirages: handleUnaryCall<ListMiragesRequest, ListMiragesResponse>;
+  /** PublishFreezeEgress publishes a TTL-bounded PolicyFreezeEgress entry for a suspect AnchorID. Requires CapPolicy. */
+  publishFreezeEgress: handleUnaryCall<PublishFreezeEgressRequest, PublishFreezeEgressResponse>;
+  deleteFreezeEgress: handleUnaryCall<DeleteFreezeEgressRequest, DeleteFreezeEgressResponse>;
+  listFreezeEgresses: handleUnaryCall<ListFreezeEgressesRequest, ListFreezeEgressesResponse>;
+  /** PublishRedirect publishes a TTL-bounded PolicyRedirect entry for a suspect AnchorID. Requires CapPolicy. */
+  publishRedirect: handleUnaryCall<PublishRedirectRequest, PublishRedirectResponse>;
+  deleteRedirect: handleUnaryCall<DeleteRedirectRequest, DeleteRedirectResponse>;
+  listRedirects: handleUnaryCall<ListRedirectsRequest, ListRedirectsResponse>;
+  /**
+   * PublishCryptoGate publishes a signed PolicyCryptoGate entry (target empty for realm-wide,
+   * or a member's AnchorID) over anchor/policy/1. Requires CapPolicy.
+   */
+  publishCryptoGate: handleUnaryCall<PublishCryptoGateRequest, PublishCryptoGateResponse>;
+  deleteCryptoGate: handleUnaryCall<DeleteCryptoGateRequest, DeleteCryptoGateResponse>;
+  listCryptoGates: handleUnaryCall<ListCryptoGatesRequest, ListCryptoGatesResponse>;
+  /**
+   * PublishDNS publishes a signed PolicyDNS entry (target empty for realm-wide, or a member's
+   * AnchorID for a per-peer override) over anchor/policy/1. Requires CapPolicy.
+   */
+  publishDns: handleUnaryCall<PublishDNSRequest, PublishDNSResponse>;
+  deleteDns: handleUnaryCall<DeleteDNSRequest, DeleteDNSResponse>;
+  listDnsPolicies: handleUnaryCall<ListDNSPoliciesRequest, ListDNSPoliciesResponse>;
+  /**
+   * PublishDataACL publishes a signed PolicyDataACL entry for a bucket (or realm-wide default
+   * when bucket is empty) over anchor/policy/1. Requires CAPABILITY_DATA or CAPABILITY_POLICY.
+   */
+  publishDataAcl: handleUnaryCall<PublishDataACLRequest, PublishDataACLResponse>;
+  deleteDataAcl: handleUnaryCall<DeleteDataACLRequest, DeleteDataACLResponse>;
+  listDataAcLs: handleUnaryCall<ListDataACLsRequest, ListDataACLsResponse>;
+  /**
+   * PublishDataFreeze publishes a signed PolicyDataFreeze entry (WORM bucket freeze and/or
+   * per-suspect freeze with optional decoy-bucket redirect) over anchor/policy/1. Requires
+   * CAPABILITY_DATA or CAPABILITY_POLICY.
+   */
+  publishDataFreeze: handleUnaryCall<PublishDataFreezeRequest, PublishDataFreezeResponse>;
+  deleteDataFreeze: handleUnaryCall<DeleteDataFreezeRequest, DeleteDataFreezeResponse>;
+  listDataFreezes: handleUnaryCall<ListDataFreezesRequest, ListDataFreezesResponse>;
 }
 
 export interface NodeClient extends Client {
@@ -5707,7 +19149,7 @@ export interface NodeClient extends Client {
    * not stopped: each member closes its connections with it, and ignores its dials, refused at
    * their knock, for as long as the block lasts. The block names the anchor's ID and nothing else.
    *
-   * A block is an entry of the realm's knowledge: signed by this anchor's identity, carrying
+   * A block is an entry of the realm's policy: signed by this anchor's identity, carrying
    * its credential chain, held by every member, written down by each and handed to a member
    * that was away when it is back. The response says how many members it reached as it
    * spread; the rest are handed it when next heard from.
@@ -5769,6 +19211,163 @@ export interface NodeClient extends Client {
     metadata: Metadata,
     options: Partial<CallOptions>,
     callback: (error: ServiceError | null, response: ListBlocksResponse) => void,
+  ): ClientUnaryCall;
+  /**
+   * PublishPolicyRules publishes a signed L3/L4 rule set for a target anchor (or empty for
+   * the realm-wide default) over anchor/policy/1. Requires CAPABILITY_POLICY.
+   */
+  publishPolicyRules(
+    request: PublishPolicyRulesRequest,
+    callback: (error: ServiceError | null, response: PublishPolicyRulesResponse) => void,
+  ): ClientUnaryCall;
+  publishPolicyRules(
+    request: PublishPolicyRulesRequest,
+    metadata: Metadata,
+    callback: (error: ServiceError | null, response: PublishPolicyRulesResponse) => void,
+  ): ClientUnaryCall;
+  publishPolicyRules(
+    request: PublishPolicyRulesRequest,
+    metadata: Metadata,
+    options: Partial<CallOptions>,
+    callback: (error: ServiceError | null, response: PublishPolicyRulesResponse) => void,
+  ): ClientUnaryCall;
+  /**
+   * DeletePolicyRules deletes the active L3/L4 rule set for a target anchor (or empty for
+   * the realm-wide default). Requires CAPABILITY_POLICY.
+   */
+  deletePolicyRules(
+    request: DeletePolicyRulesRequest,
+    callback: (error: ServiceError | null, response: DeletePolicyRulesResponse) => void,
+  ): ClientUnaryCall;
+  deletePolicyRules(
+    request: DeletePolicyRulesRequest,
+    metadata: Metadata,
+    callback: (error: ServiceError | null, response: DeletePolicyRulesResponse) => void,
+  ): ClientUnaryCall;
+  deletePolicyRules(
+    request: DeletePolicyRulesRequest,
+    metadata: Metadata,
+    options: Partial<CallOptions>,
+    callback: (error: ServiceError | null, response: DeletePolicyRulesResponse) => void,
+  ): ClientUnaryCall;
+  /** ListPolicyRules returns every live PolicyRules entry held by this anchor. */
+  listPolicyRules(
+    request: ListPolicyRulesRequest,
+    callback: (error: ServiceError | null, response: ListPolicyRulesResponse) => void,
+  ): ClientUnaryCall;
+  listPolicyRules(
+    request: ListPolicyRulesRequest,
+    metadata: Metadata,
+    callback: (error: ServiceError | null, response: ListPolicyRulesResponse) => void,
+  ): ClientUnaryCall;
+  listPolicyRules(
+    request: ListPolicyRulesRequest,
+    metadata: Metadata,
+    options: Partial<CallOptions>,
+    callback: (error: ServiceError | null, response: ListPolicyRulesResponse) => void,
+  ): ClientUnaryCall;
+  /**
+   * QuarantinePeer places a realm member into soft quarantine: overlay data traffic to and
+   * from the peer is blocked in both directions (except allowlisted remediation peers, taints,
+   * and prefixes) while anchor/policy/1 and anchor/order/1 stay alive. Requires CAPABILITY_POLICY.
+   */
+  quarantinePeer(
+    request: QuarantinePeerRequest,
+    callback: (error: ServiceError | null, response: QuarantinePeerResponse) => void,
+  ): ClientUnaryCall;
+  quarantinePeer(
+    request: QuarantinePeerRequest,
+    metadata: Metadata,
+    callback: (error: ServiceError | null, response: QuarantinePeerResponse) => void,
+  ): ClientUnaryCall;
+  quarantinePeer(
+    request: QuarantinePeerRequest,
+    metadata: Metadata,
+    options: Partial<CallOptions>,
+    callback: (error: ServiceError | null, response: QuarantinePeerResponse) => void,
+  ): ClientUnaryCall;
+  /** UnquarantinePeer lifts a soft quarantine on a realm member. Requires CAPABILITY_POLICY. */
+  unquarantinePeer(
+    request: UnquarantinePeerRequest,
+    callback: (error: ServiceError | null, response: UnquarantinePeerResponse) => void,
+  ): ClientUnaryCall;
+  unquarantinePeer(
+    request: UnquarantinePeerRequest,
+    metadata: Metadata,
+    callback: (error: ServiceError | null, response: UnquarantinePeerResponse) => void,
+  ): ClientUnaryCall;
+  unquarantinePeer(
+    request: UnquarantinePeerRequest,
+    metadata: Metadata,
+    options: Partial<CallOptions>,
+    callback: (error: ServiceError | null, response: UnquarantinePeerResponse) => void,
+  ): ClientUnaryCall;
+  /** ListQuarantines returns every live PolicyQuarantine entry held by this anchor. */
+  listQuarantines(
+    request: ListQuarantinesRequest,
+    callback: (error: ServiceError | null, response: ListQuarantinesResponse) => void,
+  ): ClientUnaryCall;
+  listQuarantines(
+    request: ListQuarantinesRequest,
+    metadata: Metadata,
+    callback: (error: ServiceError | null, response: ListQuarantinesResponse) => void,
+  ): ClientUnaryCall;
+  listQuarantines(
+    request: ListQuarantinesRequest,
+    metadata: Metadata,
+    options: Partial<CallOptions>,
+    callback: (error: ServiceError | null, response: ListQuarantinesResponse) => void,
+  ): ClientUnaryCall;
+  /**
+   * GrantJIT publishes a time-bounded just-in-time access grant over anchor/policy/1.
+   * not_after_unix_nanos is mandatory and must be in the future. Requires CAPABILITY_POLICY.
+   */
+  grantJit(
+    request: GrantJITRequest,
+    callback: (error: ServiceError | null, response: GrantJITResponse) => void,
+  ): ClientUnaryCall;
+  grantJit(
+    request: GrantJITRequest,
+    metadata: Metadata,
+    callback: (error: ServiceError | null, response: GrantJITResponse) => void,
+  ): ClientUnaryCall;
+  grantJit(
+    request: GrantJITRequest,
+    metadata: Metadata,
+    options: Partial<CallOptions>,
+    callback: (error: ServiceError | null, response: GrantJITResponse) => void,
+  ): ClientUnaryCall;
+  /** RevokeJIT revokes an active JIT grant before its expiry. Requires CAPABILITY_POLICY. */
+  revokeJit(
+    request: RevokeJITRequest,
+    callback: (error: ServiceError | null, response: RevokeJITResponse) => void,
+  ): ClientUnaryCall;
+  revokeJit(
+    request: RevokeJITRequest,
+    metadata: Metadata,
+    callback: (error: ServiceError | null, response: RevokeJITResponse) => void,
+  ): ClientUnaryCall;
+  revokeJit(
+    request: RevokeJITRequest,
+    metadata: Metadata,
+    options: Partial<CallOptions>,
+    callback: (error: ServiceError | null, response: RevokeJITResponse) => void,
+  ): ClientUnaryCall;
+  /** ListJITGrants returns every live PolicyJIT entry held by this anchor. */
+  listJitGrants(
+    request: ListJITGrantsRequest,
+    callback: (error: ServiceError | null, response: ListJITGrantsResponse) => void,
+  ): ClientUnaryCall;
+  listJitGrants(
+    request: ListJITGrantsRequest,
+    metadata: Metadata,
+    callback: (error: ServiceError | null, response: ListJITGrantsResponse) => void,
+  ): ClientUnaryCall;
+  listJitGrants(
+    request: ListJITGrantsRequest,
+    metadata: Metadata,
+    options: Partial<CallOptions>,
+    callback: (error: ServiceError | null, response: ListJITGrantsResponse) => void,
   ): ClientUnaryCall;
   /**
    * ReadPeerTaints reads another member's compartments as it claims them: a Taints order,
@@ -6001,6 +19600,609 @@ export interface NodeClient extends Client {
     metadata: Metadata,
     options: Partial<CallOptions>,
     callback: (error: ServiceError | null, response: OfferRealmLinksResponse) => void,
+  ): ClientUnaryCall;
+  /**
+   * KillFlows sends a one-time OrderKillFlows incident-response order (requiring CapPolicy)
+   * to target, evicting matching active L4 flows and injecting bidirectional TCP RSTs.
+   */
+  killFlows(
+    request: KillFlowsRequest,
+    callback: (error: ServiceError | null, response: KillFlowsResponse) => void,
+  ): ClientUnaryCall;
+  killFlows(
+    request: KillFlowsRequest,
+    metadata: Metadata,
+    callback: (error: ServiceError | null, response: KillFlowsResponse) => void,
+  ): ClientUnaryCall;
+  killFlows(
+    request: KillFlowsRequest,
+    metadata: Metadata,
+    options: Partial<CallOptions>,
+    callback: (error: ServiceError | null, response: KillFlowsResponse) => void,
+  ): ClientUnaryCall;
+  /**
+   * RekeyPeer sends a one-time OrderRekey incident-response order (requiring CapPolicy) to
+   * target, forcing immediate ML-KEM session rotation for peer (or all active peers plus local
+   * KEM epoch keypair rotation when peer is empty).
+   */
+  rekeyPeer(
+    request: RekeyPeerRequest,
+    callback: (error: ServiceError | null, response: RekeyPeerResponse) => void,
+  ): ClientUnaryCall;
+  rekeyPeer(
+    request: RekeyPeerRequest,
+    metadata: Metadata,
+    callback: (error: ServiceError | null, response: RekeyPeerResponse) => void,
+  ): ClientUnaryCall;
+  rekeyPeer(
+    request: RekeyPeerRequest,
+    metadata: Metadata,
+    options: Partial<CallOptions>,
+    callback: (error: ServiceError | null, response: RekeyPeerResponse) => void,
+  ): ClientUnaryCall;
+  /**
+   * CollectSnapshot sends a one-time OrderSnapshot incident-response order (requiring
+   * CapTelemetry) to target, returning live active flow/session counts and observer inventory
+   * (plus an optional CycloneDX CBOM when include_cbom is true).
+   */
+  collectSnapshot(
+    request: CollectSnapshotRequest,
+    callback: (error: ServiceError | null, response: CollectSnapshotResponse) => void,
+  ): ClientUnaryCall;
+  collectSnapshot(
+    request: CollectSnapshotRequest,
+    metadata: Metadata,
+    callback: (error: ServiceError | null, response: CollectSnapshotResponse) => void,
+  ): ClientUnaryCall;
+  collectSnapshot(
+    request: CollectSnapshotRequest,
+    metadata: Metadata,
+    options: Partial<CallOptions>,
+    callback: (error: ServiceError | null, response: CollectSnapshotResponse) => void,
+  ): ClientUnaryCall;
+  /**
+   * PublishRateLimit publishes a signed PolicyRateLimit entry (target empty for realm-wide
+   * default, or a member's AnchorID) over anchor/policy/1. Requires CapPolicy.
+   */
+  publishRateLimit(
+    request: PublishRateLimitRequest,
+    callback: (error: ServiceError | null, response: PublishRateLimitResponse) => void,
+  ): ClientUnaryCall;
+  publishRateLimit(
+    request: PublishRateLimitRequest,
+    metadata: Metadata,
+    callback: (error: ServiceError | null, response: PublishRateLimitResponse) => void,
+  ): ClientUnaryCall;
+  publishRateLimit(
+    request: PublishRateLimitRequest,
+    metadata: Metadata,
+    options: Partial<CallOptions>,
+    callback: (error: ServiceError | null, response: PublishRateLimitResponse) => void,
+  ): ClientUnaryCall;
+  /**
+   * DeleteRateLimit deletes the live PolicyRateLimit entry for target (empty for realm-wide
+   * default). Requires CapPolicy.
+   */
+  deleteRateLimit(
+    request: DeleteRateLimitRequest,
+    callback: (error: ServiceError | null, response: DeleteRateLimitResponse) => void,
+  ): ClientUnaryCall;
+  deleteRateLimit(
+    request: DeleteRateLimitRequest,
+    metadata: Metadata,
+    callback: (error: ServiceError | null, response: DeleteRateLimitResponse) => void,
+  ): ClientUnaryCall;
+  deleteRateLimit(
+    request: DeleteRateLimitRequest,
+    metadata: Metadata,
+    options: Partial<CallOptions>,
+    callback: (error: ServiceError | null, response: DeleteRateLimitResponse) => void,
+  ): ClientUnaryCall;
+  /**
+   * ListRateLimits returns all live replicated PolicyRateLimit entries held by this anchor,
+   * together with the effective local+replicated rate limit currently enforced.
+   */
+  listRateLimits(
+    request: ListRateLimitsRequest,
+    callback: (error: ServiceError | null, response: ListRateLimitsResponse) => void,
+  ): ClientUnaryCall;
+  listRateLimits(
+    request: ListRateLimitsRequest,
+    metadata: Metadata,
+    callback: (error: ServiceError | null, response: ListRateLimitsResponse) => void,
+  ): ClientUnaryCall;
+  listRateLimits(
+    request: ListRateLimitsRequest,
+    metadata: Metadata,
+    options: Partial<CallOptions>,
+    callback: (error: ServiceError | null, response: ListRateLimitsResponse) => void,
+  ): ClientUnaryCall;
+  /**
+   * PublishResidency publishes a signed PolicyResidency entry (target empty for realm-wide,
+   * or a member's AnchorID) over anchor/policy/1. Requires CapPolicy.
+   */
+  publishResidency(
+    request: PublishResidencyRequest,
+    callback: (error: ServiceError | null, response: PublishResidencyResponse) => void,
+  ): ClientUnaryCall;
+  publishResidency(
+    request: PublishResidencyRequest,
+    metadata: Metadata,
+    callback: (error: ServiceError | null, response: PublishResidencyResponse) => void,
+  ): ClientUnaryCall;
+  publishResidency(
+    request: PublishResidencyRequest,
+    metadata: Metadata,
+    options: Partial<CallOptions>,
+    callback: (error: ServiceError | null, response: PublishResidencyResponse) => void,
+  ): ClientUnaryCall;
+  /**
+   * DeleteResidency deletes the live PolicyResidency entry for target (empty for realm-wide).
+   * Requires CapPolicy.
+   */
+  deleteResidency(
+    request: DeleteResidencyRequest,
+    callback: (error: ServiceError | null, response: DeleteResidencyResponse) => void,
+  ): ClientUnaryCall;
+  deleteResidency(
+    request: DeleteResidencyRequest,
+    metadata: Metadata,
+    callback: (error: ServiceError | null, response: DeleteResidencyResponse) => void,
+  ): ClientUnaryCall;
+  deleteResidency(
+    request: DeleteResidencyRequest,
+    metadata: Metadata,
+    options: Partial<CallOptions>,
+    callback: (error: ServiceError | null, response: DeleteResidencyResponse) => void,
+  ): ClientUnaryCall;
+  /**
+   * ListResidencies returns all live replicated PolicyResidency entries held by this anchor,
+   * together with the active rules currently enforced on this anchor.
+   */
+  listResidencies(
+    request: ListResidenciesRequest,
+    callback: (error: ServiceError | null, response: ListResidenciesResponse) => void,
+  ): ClientUnaryCall;
+  listResidencies(
+    request: ListResidenciesRequest,
+    metadata: Metadata,
+    callback: (error: ServiceError | null, response: ListResidenciesResponse) => void,
+  ): ClientUnaryCall;
+  listResidencies(
+    request: ListResidenciesRequest,
+    metadata: Metadata,
+    options: Partial<CallOptions>,
+    callback: (error: ServiceError | null, response: ListResidenciesResponse) => void,
+  ): ClientUnaryCall;
+  /**
+   * PublishCanary publishes a signed PolicyCanary entry (target empty for realm-wide, or a
+   * member's AnchorID) over anchor/policy/1. Requires CapPolicy.
+   */
+  publishCanary(
+    request: PublishCanaryRequest,
+    callback: (error: ServiceError | null, response: PublishCanaryResponse) => void,
+  ): ClientUnaryCall;
+  publishCanary(
+    request: PublishCanaryRequest,
+    metadata: Metadata,
+    callback: (error: ServiceError | null, response: PublishCanaryResponse) => void,
+  ): ClientUnaryCall;
+  publishCanary(
+    request: PublishCanaryRequest,
+    metadata: Metadata,
+    options: Partial<CallOptions>,
+    callback: (error: ServiceError | null, response: PublishCanaryResponse) => void,
+  ): ClientUnaryCall;
+  deleteCanary(
+    request: DeleteCanaryRequest,
+    callback: (error: ServiceError | null, response: DeleteCanaryResponse) => void,
+  ): ClientUnaryCall;
+  deleteCanary(
+    request: DeleteCanaryRequest,
+    metadata: Metadata,
+    callback: (error: ServiceError | null, response: DeleteCanaryResponse) => void,
+  ): ClientUnaryCall;
+  deleteCanary(
+    request: DeleteCanaryRequest,
+    metadata: Metadata,
+    options: Partial<CallOptions>,
+    callback: (error: ServiceError | null, response: DeleteCanaryResponse) => void,
+  ): ClientUnaryCall;
+  listCanaries(
+    request: ListCanariesRequest,
+    callback: (error: ServiceError | null, response: ListCanariesResponse) => void,
+  ): ClientUnaryCall;
+  listCanaries(
+    request: ListCanariesRequest,
+    metadata: Metadata,
+    callback: (error: ServiceError | null, response: ListCanariesResponse) => void,
+  ): ClientUnaryCall;
+  listCanaries(
+    request: ListCanariesRequest,
+    metadata: Metadata,
+    options: Partial<CallOptions>,
+    callback: (error: ServiceError | null, response: ListCanariesResponse) => void,
+  ): ClientUnaryCall;
+  /** PublishTarpit publishes a TTL-bounded PolicyTarpit entry for a suspect AnchorID. Requires CapPolicy. */
+  publishTarpit(
+    request: PublishTarpitRequest,
+    callback: (error: ServiceError | null, response: PublishTarpitResponse) => void,
+  ): ClientUnaryCall;
+  publishTarpit(
+    request: PublishTarpitRequest,
+    metadata: Metadata,
+    callback: (error: ServiceError | null, response: PublishTarpitResponse) => void,
+  ): ClientUnaryCall;
+  publishTarpit(
+    request: PublishTarpitRequest,
+    metadata: Metadata,
+    options: Partial<CallOptions>,
+    callback: (error: ServiceError | null, response: PublishTarpitResponse) => void,
+  ): ClientUnaryCall;
+  deleteTarpit(
+    request: DeleteTarpitRequest,
+    callback: (error: ServiceError | null, response: DeleteTarpitResponse) => void,
+  ): ClientUnaryCall;
+  deleteTarpit(
+    request: DeleteTarpitRequest,
+    metadata: Metadata,
+    callback: (error: ServiceError | null, response: DeleteTarpitResponse) => void,
+  ): ClientUnaryCall;
+  deleteTarpit(
+    request: DeleteTarpitRequest,
+    metadata: Metadata,
+    options: Partial<CallOptions>,
+    callback: (error: ServiceError | null, response: DeleteTarpitResponse) => void,
+  ): ClientUnaryCall;
+  listTarpits(
+    request: ListTarpitsRequest,
+    callback: (error: ServiceError | null, response: ListTarpitsResponse) => void,
+  ): ClientUnaryCall;
+  listTarpits(
+    request: ListTarpitsRequest,
+    metadata: Metadata,
+    callback: (error: ServiceError | null, response: ListTarpitsResponse) => void,
+  ): ClientUnaryCall;
+  listTarpits(
+    request: ListTarpitsRequest,
+    metadata: Metadata,
+    options: Partial<CallOptions>,
+    callback: (error: ServiceError | null, response: ListTarpitsResponse) => void,
+  ): ClientUnaryCall;
+  /** PublishMirage publishes a TTL-bounded PolicyMirage entry for a suspect AnchorID. Requires CapPolicy. */
+  publishMirage(
+    request: PublishMirageRequest,
+    callback: (error: ServiceError | null, response: PublishMirageResponse) => void,
+  ): ClientUnaryCall;
+  publishMirage(
+    request: PublishMirageRequest,
+    metadata: Metadata,
+    callback: (error: ServiceError | null, response: PublishMirageResponse) => void,
+  ): ClientUnaryCall;
+  publishMirage(
+    request: PublishMirageRequest,
+    metadata: Metadata,
+    options: Partial<CallOptions>,
+    callback: (error: ServiceError | null, response: PublishMirageResponse) => void,
+  ): ClientUnaryCall;
+  deleteMirage(
+    request: DeleteMirageRequest,
+    callback: (error: ServiceError | null, response: DeleteMirageResponse) => void,
+  ): ClientUnaryCall;
+  deleteMirage(
+    request: DeleteMirageRequest,
+    metadata: Metadata,
+    callback: (error: ServiceError | null, response: DeleteMirageResponse) => void,
+  ): ClientUnaryCall;
+  deleteMirage(
+    request: DeleteMirageRequest,
+    metadata: Metadata,
+    options: Partial<CallOptions>,
+    callback: (error: ServiceError | null, response: DeleteMirageResponse) => void,
+  ): ClientUnaryCall;
+  listMirages(
+    request: ListMiragesRequest,
+    callback: (error: ServiceError | null, response: ListMiragesResponse) => void,
+  ): ClientUnaryCall;
+  listMirages(
+    request: ListMiragesRequest,
+    metadata: Metadata,
+    callback: (error: ServiceError | null, response: ListMiragesResponse) => void,
+  ): ClientUnaryCall;
+  listMirages(
+    request: ListMiragesRequest,
+    metadata: Metadata,
+    options: Partial<CallOptions>,
+    callback: (error: ServiceError | null, response: ListMiragesResponse) => void,
+  ): ClientUnaryCall;
+  /** PublishFreezeEgress publishes a TTL-bounded PolicyFreezeEgress entry for a suspect AnchorID. Requires CapPolicy. */
+  publishFreezeEgress(
+    request: PublishFreezeEgressRequest,
+    callback: (error: ServiceError | null, response: PublishFreezeEgressResponse) => void,
+  ): ClientUnaryCall;
+  publishFreezeEgress(
+    request: PublishFreezeEgressRequest,
+    metadata: Metadata,
+    callback: (error: ServiceError | null, response: PublishFreezeEgressResponse) => void,
+  ): ClientUnaryCall;
+  publishFreezeEgress(
+    request: PublishFreezeEgressRequest,
+    metadata: Metadata,
+    options: Partial<CallOptions>,
+    callback: (error: ServiceError | null, response: PublishFreezeEgressResponse) => void,
+  ): ClientUnaryCall;
+  deleteFreezeEgress(
+    request: DeleteFreezeEgressRequest,
+    callback: (error: ServiceError | null, response: DeleteFreezeEgressResponse) => void,
+  ): ClientUnaryCall;
+  deleteFreezeEgress(
+    request: DeleteFreezeEgressRequest,
+    metadata: Metadata,
+    callback: (error: ServiceError | null, response: DeleteFreezeEgressResponse) => void,
+  ): ClientUnaryCall;
+  deleteFreezeEgress(
+    request: DeleteFreezeEgressRequest,
+    metadata: Metadata,
+    options: Partial<CallOptions>,
+    callback: (error: ServiceError | null, response: DeleteFreezeEgressResponse) => void,
+  ): ClientUnaryCall;
+  listFreezeEgresses(
+    request: ListFreezeEgressesRequest,
+    callback: (error: ServiceError | null, response: ListFreezeEgressesResponse) => void,
+  ): ClientUnaryCall;
+  listFreezeEgresses(
+    request: ListFreezeEgressesRequest,
+    metadata: Metadata,
+    callback: (error: ServiceError | null, response: ListFreezeEgressesResponse) => void,
+  ): ClientUnaryCall;
+  listFreezeEgresses(
+    request: ListFreezeEgressesRequest,
+    metadata: Metadata,
+    options: Partial<CallOptions>,
+    callback: (error: ServiceError | null, response: ListFreezeEgressesResponse) => void,
+  ): ClientUnaryCall;
+  /** PublishRedirect publishes a TTL-bounded PolicyRedirect entry for a suspect AnchorID. Requires CapPolicy. */
+  publishRedirect(
+    request: PublishRedirectRequest,
+    callback: (error: ServiceError | null, response: PublishRedirectResponse) => void,
+  ): ClientUnaryCall;
+  publishRedirect(
+    request: PublishRedirectRequest,
+    metadata: Metadata,
+    callback: (error: ServiceError | null, response: PublishRedirectResponse) => void,
+  ): ClientUnaryCall;
+  publishRedirect(
+    request: PublishRedirectRequest,
+    metadata: Metadata,
+    options: Partial<CallOptions>,
+    callback: (error: ServiceError | null, response: PublishRedirectResponse) => void,
+  ): ClientUnaryCall;
+  deleteRedirect(
+    request: DeleteRedirectRequest,
+    callback: (error: ServiceError | null, response: DeleteRedirectResponse) => void,
+  ): ClientUnaryCall;
+  deleteRedirect(
+    request: DeleteRedirectRequest,
+    metadata: Metadata,
+    callback: (error: ServiceError | null, response: DeleteRedirectResponse) => void,
+  ): ClientUnaryCall;
+  deleteRedirect(
+    request: DeleteRedirectRequest,
+    metadata: Metadata,
+    options: Partial<CallOptions>,
+    callback: (error: ServiceError | null, response: DeleteRedirectResponse) => void,
+  ): ClientUnaryCall;
+  listRedirects(
+    request: ListRedirectsRequest,
+    callback: (error: ServiceError | null, response: ListRedirectsResponse) => void,
+  ): ClientUnaryCall;
+  listRedirects(
+    request: ListRedirectsRequest,
+    metadata: Metadata,
+    callback: (error: ServiceError | null, response: ListRedirectsResponse) => void,
+  ): ClientUnaryCall;
+  listRedirects(
+    request: ListRedirectsRequest,
+    metadata: Metadata,
+    options: Partial<CallOptions>,
+    callback: (error: ServiceError | null, response: ListRedirectsResponse) => void,
+  ): ClientUnaryCall;
+  /**
+   * PublishCryptoGate publishes a signed PolicyCryptoGate entry (target empty for realm-wide,
+   * or a member's AnchorID) over anchor/policy/1. Requires CapPolicy.
+   */
+  publishCryptoGate(
+    request: PublishCryptoGateRequest,
+    callback: (error: ServiceError | null, response: PublishCryptoGateResponse) => void,
+  ): ClientUnaryCall;
+  publishCryptoGate(
+    request: PublishCryptoGateRequest,
+    metadata: Metadata,
+    callback: (error: ServiceError | null, response: PublishCryptoGateResponse) => void,
+  ): ClientUnaryCall;
+  publishCryptoGate(
+    request: PublishCryptoGateRequest,
+    metadata: Metadata,
+    options: Partial<CallOptions>,
+    callback: (error: ServiceError | null, response: PublishCryptoGateResponse) => void,
+  ): ClientUnaryCall;
+  deleteCryptoGate(
+    request: DeleteCryptoGateRequest,
+    callback: (error: ServiceError | null, response: DeleteCryptoGateResponse) => void,
+  ): ClientUnaryCall;
+  deleteCryptoGate(
+    request: DeleteCryptoGateRequest,
+    metadata: Metadata,
+    callback: (error: ServiceError | null, response: DeleteCryptoGateResponse) => void,
+  ): ClientUnaryCall;
+  deleteCryptoGate(
+    request: DeleteCryptoGateRequest,
+    metadata: Metadata,
+    options: Partial<CallOptions>,
+    callback: (error: ServiceError | null, response: DeleteCryptoGateResponse) => void,
+  ): ClientUnaryCall;
+  listCryptoGates(
+    request: ListCryptoGatesRequest,
+    callback: (error: ServiceError | null, response: ListCryptoGatesResponse) => void,
+  ): ClientUnaryCall;
+  listCryptoGates(
+    request: ListCryptoGatesRequest,
+    metadata: Metadata,
+    callback: (error: ServiceError | null, response: ListCryptoGatesResponse) => void,
+  ): ClientUnaryCall;
+  listCryptoGates(
+    request: ListCryptoGatesRequest,
+    metadata: Metadata,
+    options: Partial<CallOptions>,
+    callback: (error: ServiceError | null, response: ListCryptoGatesResponse) => void,
+  ): ClientUnaryCall;
+  /**
+   * PublishDNS publishes a signed PolicyDNS entry (target empty for realm-wide, or a member's
+   * AnchorID for a per-peer override) over anchor/policy/1. Requires CapPolicy.
+   */
+  publishDns(
+    request: PublishDNSRequest,
+    callback: (error: ServiceError | null, response: PublishDNSResponse) => void,
+  ): ClientUnaryCall;
+  publishDns(
+    request: PublishDNSRequest,
+    metadata: Metadata,
+    callback: (error: ServiceError | null, response: PublishDNSResponse) => void,
+  ): ClientUnaryCall;
+  publishDns(
+    request: PublishDNSRequest,
+    metadata: Metadata,
+    options: Partial<CallOptions>,
+    callback: (error: ServiceError | null, response: PublishDNSResponse) => void,
+  ): ClientUnaryCall;
+  deleteDns(
+    request: DeleteDNSRequest,
+    callback: (error: ServiceError | null, response: DeleteDNSResponse) => void,
+  ): ClientUnaryCall;
+  deleteDns(
+    request: DeleteDNSRequest,
+    metadata: Metadata,
+    callback: (error: ServiceError | null, response: DeleteDNSResponse) => void,
+  ): ClientUnaryCall;
+  deleteDns(
+    request: DeleteDNSRequest,
+    metadata: Metadata,
+    options: Partial<CallOptions>,
+    callback: (error: ServiceError | null, response: DeleteDNSResponse) => void,
+  ): ClientUnaryCall;
+  listDnsPolicies(
+    request: ListDNSPoliciesRequest,
+    callback: (error: ServiceError | null, response: ListDNSPoliciesResponse) => void,
+  ): ClientUnaryCall;
+  listDnsPolicies(
+    request: ListDNSPoliciesRequest,
+    metadata: Metadata,
+    callback: (error: ServiceError | null, response: ListDNSPoliciesResponse) => void,
+  ): ClientUnaryCall;
+  listDnsPolicies(
+    request: ListDNSPoliciesRequest,
+    metadata: Metadata,
+    options: Partial<CallOptions>,
+    callback: (error: ServiceError | null, response: ListDNSPoliciesResponse) => void,
+  ): ClientUnaryCall;
+  /**
+   * PublishDataACL publishes a signed PolicyDataACL entry for a bucket (or realm-wide default
+   * when bucket is empty) over anchor/policy/1. Requires CAPABILITY_DATA or CAPABILITY_POLICY.
+   */
+  publishDataAcl(
+    request: PublishDataACLRequest,
+    callback: (error: ServiceError | null, response: PublishDataACLResponse) => void,
+  ): ClientUnaryCall;
+  publishDataAcl(
+    request: PublishDataACLRequest,
+    metadata: Metadata,
+    callback: (error: ServiceError | null, response: PublishDataACLResponse) => void,
+  ): ClientUnaryCall;
+  publishDataAcl(
+    request: PublishDataACLRequest,
+    metadata: Metadata,
+    options: Partial<CallOptions>,
+    callback: (error: ServiceError | null, response: PublishDataACLResponse) => void,
+  ): ClientUnaryCall;
+  deleteDataAcl(
+    request: DeleteDataACLRequest,
+    callback: (error: ServiceError | null, response: DeleteDataACLResponse) => void,
+  ): ClientUnaryCall;
+  deleteDataAcl(
+    request: DeleteDataACLRequest,
+    metadata: Metadata,
+    callback: (error: ServiceError | null, response: DeleteDataACLResponse) => void,
+  ): ClientUnaryCall;
+  deleteDataAcl(
+    request: DeleteDataACLRequest,
+    metadata: Metadata,
+    options: Partial<CallOptions>,
+    callback: (error: ServiceError | null, response: DeleteDataACLResponse) => void,
+  ): ClientUnaryCall;
+  listDataAcLs(
+    request: ListDataACLsRequest,
+    callback: (error: ServiceError | null, response: ListDataACLsResponse) => void,
+  ): ClientUnaryCall;
+  listDataAcLs(
+    request: ListDataACLsRequest,
+    metadata: Metadata,
+    callback: (error: ServiceError | null, response: ListDataACLsResponse) => void,
+  ): ClientUnaryCall;
+  listDataAcLs(
+    request: ListDataACLsRequest,
+    metadata: Metadata,
+    options: Partial<CallOptions>,
+    callback: (error: ServiceError | null, response: ListDataACLsResponse) => void,
+  ): ClientUnaryCall;
+  /**
+   * PublishDataFreeze publishes a signed PolicyDataFreeze entry (WORM bucket freeze and/or
+   * per-suspect freeze with optional decoy-bucket redirect) over anchor/policy/1. Requires
+   * CAPABILITY_DATA or CAPABILITY_POLICY.
+   */
+  publishDataFreeze(
+    request: PublishDataFreezeRequest,
+    callback: (error: ServiceError | null, response: PublishDataFreezeResponse) => void,
+  ): ClientUnaryCall;
+  publishDataFreeze(
+    request: PublishDataFreezeRequest,
+    metadata: Metadata,
+    callback: (error: ServiceError | null, response: PublishDataFreezeResponse) => void,
+  ): ClientUnaryCall;
+  publishDataFreeze(
+    request: PublishDataFreezeRequest,
+    metadata: Metadata,
+    options: Partial<CallOptions>,
+    callback: (error: ServiceError | null, response: PublishDataFreezeResponse) => void,
+  ): ClientUnaryCall;
+  deleteDataFreeze(
+    request: DeleteDataFreezeRequest,
+    callback: (error: ServiceError | null, response: DeleteDataFreezeResponse) => void,
+  ): ClientUnaryCall;
+  deleteDataFreeze(
+    request: DeleteDataFreezeRequest,
+    metadata: Metadata,
+    callback: (error: ServiceError | null, response: DeleteDataFreezeResponse) => void,
+  ): ClientUnaryCall;
+  deleteDataFreeze(
+    request: DeleteDataFreezeRequest,
+    metadata: Metadata,
+    options: Partial<CallOptions>,
+    callback: (error: ServiceError | null, response: DeleteDataFreezeResponse) => void,
+  ): ClientUnaryCall;
+  listDataFreezes(
+    request: ListDataFreezesRequest,
+    callback: (error: ServiceError | null, response: ListDataFreezesResponse) => void,
+  ): ClientUnaryCall;
+  listDataFreezes(
+    request: ListDataFreezesRequest,
+    metadata: Metadata,
+    callback: (error: ServiceError | null, response: ListDataFreezesResponse) => void,
+  ): ClientUnaryCall;
+  listDataFreezes(
+    request: ListDataFreezesRequest,
+    metadata: Metadata,
+    options: Partial<CallOptions>,
+    callback: (error: ServiceError | null, response: ListDataFreezesResponse) => void,
   ): ClientUnaryCall;
 }
 

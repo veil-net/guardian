@@ -33,6 +33,8 @@ const nanos = (ms: number) => BigInt(ms) * 1_000_000n;
 const TELEMETRY = 1n << 16n;
 const SUBNETS = 1n << 17n;
 const BLOCK = 1n << 18n;
+const POLICY = 1n << 20n;
+const DATA = 1n << 21n;
 
 describe('RealmService admitting an admin node, against a real signer', () => {
   /** Each realm's seed sealed for its row, and each admin node's opened from its own. */
@@ -62,6 +64,8 @@ describe('RealmService admitting an admin node, against a real signer', () => {
         Capability.CAPABILITY_BLOCK,
         Capability.CAPABILITY_TAINT,
         Capability.CAPABILITY_SUBNETS,
+        Capability.CAPABILITY_POLICY,
+        Capability.CAPABILITY_DATA,
       ],
       maxRealms: 0,
       maxNodes: 0,
@@ -113,6 +117,8 @@ describe('RealmService admitting an admin node, against a real signer', () => {
     block: true,
     taint: true,
     subnets: true,
+    policy: true,
+    data: true,
   });
 
   it('admits it in a compartment of its own, holding telemetry and nothing that acts', async () => {
@@ -146,8 +152,8 @@ describe('RealmService admitting an admin node, against a real signer', () => {
       (link) => link.kind === CredentialLink_Kind.KIND_ANCHOR,
     );
     expect(leaf?.subject).toBe(row.anchorId);
-    // Telemetry, and only telemetry: block, taint and subnets are given for
-    // the length of an action and never stored.
+    // Telemetry, and only telemetry: block, taint, subnets, policy and data are
+    // given for the length of an action and never stored.
     expect(leaf?.caps).toBe(TELEMETRY);
   });
 
@@ -179,6 +185,28 @@ describe('RealmService admitting an admin node, against a real signer', () => {
     expect(minted.notAfter.getTime() - minted.issuedAt.getTime()).toBe(
       2 * 3_600_000,
     );
+  });
+
+  it('mints an operator’s control anchor carrying policy and data bits when asked', async () => {
+    const { realm } = await subRealm();
+    const { realms } = service();
+
+    const minted = await realms.mintControlAnchor(realm, {
+      taint: 'guardian-cli-00fe',
+      powers: ['policy', 'data'],
+      days: 1 / 24,
+    });
+
+    const read = await signer.inspectCredential(
+      Buffer.from(minted.chain, 'base64'),
+      inline(given.genesis),
+    );
+    expect(read.verified).toBe(true);
+    const leaf = read.links.find(
+      (link) => link.kind === CredentialLink_Kind.KIND_ANCHOR,
+    );
+    expect(leaf?.subject).toBe(minted.anchorId);
+    expect(leaf?.caps).toBe(POLICY | DATA);
   });
 
   /**

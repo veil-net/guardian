@@ -17,7 +17,7 @@ import {
   type ServiceAccountScope,
 } from "@/lib/guardian/types"
 
-const GROUP_ORDER: readonly ResourceGroup[] = ["Protect", "Discover", "Manage", "Audit", "Stack"]
+const GROUP_ORDER: readonly ResourceGroup[] = ["Protect", "Discover", "Data", "Manage", "Audit", "Stack"]
 
 /**
  * Searchable, domain-grouped Resource Catalogue Read / Write selector built on

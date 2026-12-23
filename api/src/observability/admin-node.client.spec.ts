@@ -51,6 +51,8 @@ const EVERY_POWER = [
   Capability.CAPABILITY_BLOCK,
   Capability.CAPABILITY_TAINT,
   Capability.CAPABILITY_SUBNETS,
+  Capability.CAPABILITY_POLICY,
+  Capability.CAPABILITY_DATA,
 ];
 
 describe('AdminNodeClient against real anchord', () => {

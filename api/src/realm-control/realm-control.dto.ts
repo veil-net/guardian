@@ -147,7 +147,13 @@ export interface SubnetsView {
   offered: string[];
 }
 
-const CONTROL_POWERS: ControlPower[] = ['block', 'taint', 'subnets'];
+const CONTROL_POWERS: ControlPower[] = [
+  'block',
+  'taint',
+  'subnets',
+  'policy',
+  'data',
+];
 
 /**
  * A control credential for an operator, in CLI mode: the powers it is to carry,

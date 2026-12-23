@@ -12,14 +12,18 @@
 # on what happens to be installed on the machine, and nothing left in the
 # checkout is owned by root.
 #
-# The channel is conflux's `latest`, the production release, which is what
-# setup.sh deploys unless it is told otherwise. A run started by hand can name
-# `dev-latest` instead (its `channel` input). The API image is built from the
-# channel's real release (image-api), which is what a deployment runs.
+# The channel defaults to `latest`, the production release, which is what
+# setup.sh deploys unless it is told otherwise. It can be switched to
+# `dev-latest` in three ways (in order of precedence):
+#   1. Manual workflow_dispatch input (`channel: dev-latest` or `latest`);
+#   2. The `anchor-dev` label on a pull request (re-runs CI when toggled);
+#   3. The `CONFLUX_CHANNEL` repository Actions variable (`latest` or `dev-latest`).
+# The API image is built from the channel's real release (image-api), which is
+# what a deployment runs.
 #
-# The suites run against anchor's dev-latest pair fetched from
+# The suites run against the selected channel's anchor pair fetched from
 # veil-net/anchor-releases (`anchor`, ci/anchor-pair.sh), under a delegated
-# offline test credential beneath the dev genesis (secret
+# offline test guardian credential beneath the production genesis (secret
 # GUARDIAN_DEV_TEST_CREDENTIAL), and the system suite runs a conflux built from
 # the channel release's own commit around that pair (`conflux`,
 # ci/conflux-build.sh). Both are cached on the runner by digest.
@@ -27,7 +31,8 @@
 # Credentials: a short-lived read-only token on veil-net/anchor-releases minted
 # from ANCHOR_ACCESS_APP_ID / ANCHOR_ACCESS_APP_PRIVATE_KEY (zero access to
 # veil-net/anchor source code), plus GUARDIAN_DEV_TEST_CREDENTIAL (a delegated
-# offline test guardian realm under dev genesis, holding no genesis key).
+# offline test guardian realm under the production genesis, holding no genesis
+# key and storing nothing in Firebase/production).
 # Secrets never go near a fork.
 #
 # No job runs a fork's pull request. This machine survives the job, holds a
@@ -47,10 +52,11 @@ on:
   # hold the shared runner for a pull request that cannot merge.
   pull_request:
     branches: [main]
+    types: [opened, synchronize, reopened, labeled, unlabeled]
   workflow_dispatch:
     inputs:
       channel:
-        description: The conflux channel to build and test against
+        description: The anchor/conflux channel to build and test against
         type: choice
         options: [latest, dev-latest]
         default: latest
@@ -59,25 +65,27 @@ permissions:
   contents: read
 
 concurrency:
-  # A pull request's runs, or a ref's by hand on one channel: a run on the other
-  # channel is another question, and is not cancelled for it.
-  group: ci-${{ github.event.pull_request.number || github.ref }}-${{ inputs.channel || 'latest' }}
-  cancel-in-progress: true
+  # One run per pull request (switching `anchor-dev` cancels the superseded run),
+  # or per ref+channel on manual dispatch. Unrelated label toggles use a separate
+  # non-cancelling group so they never interrupt an in-flight CI run.
+  group: ci-${{ github.event.pull_request.number || format('{0}-{1}', github.ref, inputs.channel || vars.CONFLUX_CHANNEL || 'latest') }}-${{ (github.event.action == 'labeled' || github.event.action == 'unlabeled') && github.event.label.name != 'anchor-dev' && 'ignore' || 'run' }}
+  cancel-in-progress: ${{ (github.event.action != 'labeled' && github.event.action != 'unlabeled') || github.event.label.name == 'anchor-dev' }}
 
 env:
   # What the API and the app build and run on, as their Dockerfiles' NODE_BASE.
   NODE_IMAGE: node:26-trixie-slim
   # Python container shared by deploy checks (`setup-otel.sh`, `setup-wizard.sh`, `deploy-bundle.sh`, `helm-check.sh`).
   PY_IMAGE: python:3.13-slim@sha256:e123d49d13f666b842ae2b925bf30703910481c67c89edc0a6b42e09d2b2168d
-  # conflux's production release, unless a run started by hand names the other channel.
-  CONFLUX_CHANNEL: ${{ inputs.channel || 'latest' }}
+  # Production `latest` by default; switchable via workflow_dispatch input,
+  # PR label `anchor-dev`, or repository Actions variable `CONFLUX_CHANNEL`.
+  CONFLUX_CHANNEL: ${{ inputs.channel || (contains(github.event.pull_request.labels.*.name, 'anchor-dev') && 'dev-latest') || vars.CONFLUX_CHANNEL || 'latest' }}
 
 jobs:
-  # anchor's dev-latest linux/amd64 pair, fetched from veil-net/anchor-releases
-  # with zero access to veil-net/anchor source code.
+  # anchor's linux/amd64 pair for the selected channel, fetched from
+  # veil-net/anchor-releases with zero access to veil-net/anchor source code.
   anchor:
-    name: Anchor · dev-latest pair from anchor-releases
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    name: Anchor · ${{ inputs.channel || (contains(github.event.pull_request.labels.*.name, 'anchor-dev') && 'dev-latest') || vars.CONFLUX_CHANNEL || 'latest' }} pair from anchor-releases
+    if: (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (github.event_name != 'pull_request' || (github.event.action != 'labeled' && github.event.action != 'unlabeled') || github.event.label.name == 'anchor-dev')
     runs-on: [self-hosted, Linux, X64, Docker]
     timeout-minutes: 15
     steps:
@@ -93,10 +101,10 @@ jobs:
           owner: veil-net
           repositories: anchor-releases
           permission-contents: read
-      - name: fetch dev-latest pair
+      - name: fetch ${{ env.CONFLUX_CHANNEL }} pair
         env:
           ANCHOR_RELEASE_TOKEN: ${{ steps.app.outputs.token }}
-        run: ci/anchor-pair.sh --channel dev-latest bin
+        run: ci/anchor-pair.sh --channel "${CONFLUX_CHANNEL}" bin
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: anchor-pair
@@ -107,9 +115,9 @@ jobs:
   # conflux, from its source at the commit the channel's release was built from,
   # around that pair: what the system suite's machines and API image run.
   conflux:
-    name: conflux · ${{ inputs.channel || 'latest' }}'s source around the CI pair
+    name: conflux · ${{ inputs.channel || (contains(github.event.pull_request.labels.*.name, 'anchor-dev') && 'dev-latest') || vars.CONFLUX_CHANNEL || 'latest' }}'s source around the CI pair
     needs: anchor
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    if: (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (github.event_name != 'pull_request' || (github.event.action != 'labeled' && github.event.action != 'unlabeled') || github.event.label.name == 'anchor-dev')
     runs-on: [self-hosted, Linux, X64, Docker]
     timeout-minutes: 20
     steps:
@@ -124,6 +132,10 @@ jobs:
         # command line, where every process on the runner can read it. GitHub's
         # 5xx asked again, as image-api asks for the release's SHA256SUMS.
         run: |
+          case "$CONFLUX_CHANNEL" in
+            latest|dev-latest) ;;
+            *) echo "::error::invalid CONFLUX_CHANNEL '${CONFLUX_CHANNEL}' (expected latest or dev-latest)"; exit 1 ;;
+          esac
           commit=$(printf 'Authorization: Bearer %s\n' "$GH_TOKEN" |
             curl -fsS --retry 5 --retry-delay 2 --retry-all-errors \
               -H @- -H 'Accept: application/vnd.github+json' \
@@ -171,7 +183,7 @@ jobs:
   api:
     name: API · unit
     needs: [anchor, conflux]
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    if: (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (github.event_name != 'pull_request' || (github.event.action != 'labeled' && github.event.action != 'unlabeled') || github.event.label.name == 'anchor-dev')
     runs-on: [self-hosted, Linux, X64, Docker]
     timeout-minutes: 20
     steps:
@@ -216,7 +228,7 @@ jobs:
 
   mcp:
     name: MCP · unit
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    if: (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (github.event_name != 'pull_request' || (github.event.action != 'labeled' && github.event.action != 'unlabeled') || github.event.label.name == 'anchor-dev')
     runs-on: [self-hosted, Linux, X64, Docker]
     timeout-minutes: 15
     steps:
@@ -228,7 +240,7 @@ jobs:
 
   app:
     name: App · typecheck
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    if: (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (github.event_name != 'pull_request' || (github.event.action != 'labeled' && github.event.action != 'unlabeled') || github.event.label.name == 'anchor-dev')
     runs-on: [self-hosted, Linux, X64, Docker]
     timeout-minutes: 15
     steps:
@@ -241,7 +253,7 @@ jobs:
 
   app-e2e:
     name: App · browser tests
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    if: (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (github.event_name != 'pull_request' || (github.event.action != 'labeled' && github.event.action != 'unlabeled') || github.event.label.name == 'anchor-dev')
     runs-on: [self-hosted, Linux, X64, Docker]
     timeout-minutes: 45
     steps:
@@ -267,7 +279,7 @@ jobs:
   deploy:
     # Job display name is pinned by main's required status check rule -- do not rename.
     name: Deployment · setup, compose, Caddyfile
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    if: (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (github.event_name != 'pull_request' || (github.event.action != 'labeled' && github.event.action != 'unlabeled') || github.event.label.name == 'anchor-dev')
     runs-on: [self-hosted, Linux, X64, Docker]
     timeout-minutes: 10
     steps:
@@ -380,10 +392,11 @@ jobs:
   # The API image as a deployment builds it: from the newest release of this
   # run's conflux channel, fetched and verified by the Dockerfile's conflux
   # stage (src/conflux/conflux.release.ts). What runs it is the deployment's
-  # business; the suites run the conflux job's dev-latest build instead.
+  # business; the suites run the conflux job's build for the selected channel.
   image-api:
-    name: Image · api, on conflux ${{ inputs.channel || 'latest' }}
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    # Job display name is pinned by main's required status check rule -- do not rename.
+    name: Image · api
+    if: (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (github.event_name != 'pull_request' || (github.event.action != 'labeled' && github.event.action != 'unlabeled') || github.event.label.name == 'anchor-dev')
     runs-on: [self-hosted, Linux, X64, Docker]
     timeout-minutes: 30
     env:
@@ -396,10 +409,14 @@ jobs:
           persist-credentials: false
       # The release to stage, read as setup.sh reads it: the SHA-256 of its
       # SHA256SUMS, with GitHub's 5xx tried again. The image's own fetches retry too.
-      - name: Build
+      - name: Build (conflux ${{ env.CONFLUX_CHANNEL }})
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: |
+          case "$CONFLUX_CHANNEL" in
+            latest|dev-latest) ;;
+            *) echo "::error::invalid CONFLUX_CHANNEL '${CONFLUX_CHANNEL}' (expected latest or dev-latest)"; exit 1 ;;
+          esac
           sums=$(curl -fsSL --retry 5 --retry-delay 2 --retry-all-errors \
             "https://github.com/veil-net/conflux/releases/download/${CONFLUX_CHANNEL}/SHA256SUMS" | sha256sum | cut -c1-64)
           echo "conflux ${CONFLUX_CHANNEL}: SHA256SUMS ${sums}"
@@ -412,7 +429,7 @@ jobs:
 
   images:
     name: Image · ${{ matrix.service }}
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    if: (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (github.event_name != 'pull_request' || (github.event.action != 'labeled' && github.event.action != 'unlabeled') || github.event.label.name == 'anchor-dev')
     runs-on: [self-hosted, Linux, X64, Docker]
     timeout-minutes: 30
     strategy:
@@ -439,16 +456,17 @@ jobs:
         run: docker image rm --force "$TAG" >/dev/null 2>&1 || true
 
   # The whole product, sealed (ci/system/run.sh): setup.sh's stack on the
-  # delegated dev-genesis credential (GUARDIAN_DEV_TEST_CREDENTIAL), every
-  # network internal, the conflux job's build in the API image (setup.sh --conflux)
-  # and on real machines in real sub-realms, and every role through the console.
+  # delegated production-genesis test credential (GUARDIAN_DEV_TEST_CREDENTIAL),
+  # every network internal, the conflux job's build in the API image
+  # (setup.sh --conflux) and on real machines in real sub-realms, and every role
+  # through the console.
   #
   # One run at a time per runner host, by a lock inside run.sh: a concurrency
   # group here would cancel the queued runs rather than let them wait.
   system:
     name: System · sealed stack, real machines, every role
     needs: conflux
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    if: (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (github.event_name != 'pull_request' || (github.event.action != 'labeled' && github.event.action != 'unlabeled') || github.event.label.name == 'anchor-dev')
     runs-on: [self-hosted, Linux, X64, Docker]
     timeout-minutes: 120
     steps:

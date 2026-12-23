@@ -29,6 +29,8 @@ describe('AdminNodeService.withPower', () => {
     block: true,
     taint: true,
     subnets: true,
+    policy: true,
+    data: true,
   };
 
   const setup = (
@@ -198,6 +200,50 @@ describe('AdminNodeService.withPower', () => {
       service.withPower('nowhere', 'block', () => Promise.resolve()),
     ).rejects.toThrow(/not running/);
   });
+
+  it('grants policy and data for a single action and restores standing', async () => {
+    const { service, realms, installed } = setup();
+
+    await service.withPower('realm-1', 'policy', () => Promise.resolve());
+    await service.withPower('realm-1', 'data', () => Promise.resolve());
+
+    expect(installed).toEqual([
+      'cred:telemetry,policy',
+      'standing',
+      'cred:telemetry,data',
+      'standing',
+    ]);
+    expect(realms.issueAdminCred).toHaveBeenNthCalledWith(
+      1,
+      expect.objectContaining({ id: 'realm-1' }),
+      expect.objectContaining({
+        powers: ['telemetry', 'policy'],
+        days: 10 / (24 * 60),
+      }),
+    );
+    expect(realms.issueAdminCred).toHaveBeenNthCalledWith(
+      2,
+      expect.objectContaining({ id: 'realm-1' }),
+      expect.objectContaining({
+        powers: ['telemetry', 'data'],
+        days: 10 / (24 * 60),
+      }),
+    );
+  });
+
+  it('refuses policy and data when the delegation withholds them', async () => {
+    const { service, realms } = setup({
+      grants: { ...EVERY, policy: false, data: false },
+    });
+
+    await expect(
+      service.withPower('realm-1', 'policy', () => Promise.resolve()),
+    ).rejects.toThrow(/does not grant policy/);
+    await expect(
+      service.withPower('realm-1', 'data', () => Promise.resolve()),
+    ).rejects.toThrow(/does not grant data/);
+    expect(realms.issueAdminCred).not.toHaveBeenCalled();
+  });
 });
 
 /**
@@ -211,6 +257,8 @@ describe('AdminNodeService.sync, on a fresh root chain', () => {
     block: true,
     taint: true,
     subnets: true,
+    policy: true,
+    data: true,
   };
   const WEEK = 7 * 86_400_000;
 

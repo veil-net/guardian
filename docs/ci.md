@@ -24,18 +24,22 @@ existing databases ([deployment.md](deployment.md#upgrades)).
 
 ### Upstream anchor/conflux alignment
 
-`main` tracks `anchor`'s released `latest` build: `api/proto/` and
+`main` tracks `anchor`'s released `latest` build by default: `api/proto/` and
 `api/proto/anchor.lock.json` (`pnpm proto:sync`, `pnpm proto`) must reference a
 commit included in `anchor`'s `latest` release. Pull requests referencing an
-unreleased `anchor` commit fail `branch-flow`. `dev-latest` is opt-in via
+unreleased `anchor` commit fail `branch-flow` unless the CI channel is switched
+to `dev-latest` (via the `anchor-dev` PR label or the `CONFLUX_CHANNEL`
+repository Actions variable). `dev-latest` is also selectable via
 `setup.sh --channel dev-latest` or manual `ci.yml` / `publish.yml` dispatch.
 
 [`branch-flow.yml`](../.github/workflows/branch-flow.yml)
 (`.github/scripts/branch-flow.sh`) enforces these rules on every pull request:
 - Rejects pull requests targeting any branch other than `main`.
 - Rejects fork pull requests (since `ci.yml` does not execute on untrusted forks).
-- Verifies that `api/proto/anchor.lock.json` resolves to a commit contained in
-  `anchor`'s `latest` release via a read-only GitHub App token.
+- Verifies that `api/proto/anchor.lock.json` resolves to a commit published in
+  `veil-net/anchor-releases` (`latest` by default, or `dev-latest` when the PR
+  carries the `anchor-dev` label or `vars.CONFLUX_CHANNEL=dev-latest`) via a
+  read-only GitHub App token.
 - Requires a fresh push after changing a pull request's base branch so `ci.yml`
   runs against the new base.
 
@@ -51,18 +55,24 @@ rewrite its own copy to pass; CI green and the owner's merge are what hold
 ## What CI runs
 
 `.github/workflows/ci.yml` runs on pull requests into `main` from this
-repository and on manual `workflow_dispatch` (default channel `latest`,
-overridable with `channel: dev-latest`). Every job runs inside containers:
+repository and on manual `workflow_dispatch`. The anchor/conflux channel
+defaults to `latest` and can be switched to `dev-latest` in three ways (in order
+of precedence):
+1. Manual `workflow_dispatch` input (`channel: dev-latest` or `latest`).
+2. Adding the `anchor-dev` label to a pull request (re-runs CI on label toggle).
+3. Setting the `CONFLUX_CHANNEL` repository Actions variable (`latest` or `dev-latest`).
+
+Every job runs inside containers:
 
 | Job | Checks |
 |---|---|
-| `anchor` | Fetches prebuilt `dev-latest` `anchord`/`anchorctl` for `linux/amd64` from `veil-net/anchor-releases` via `ANCHOR_ACCESS_APP_*`, verifying SHA-256 digests and lockdown mode (`ci/anchor-pair.sh`) |
-| `conflux` | Builds `conflux` at the channel release commit embedding that `dev-latest` pair (`ci/conflux-build.sh`) |
-| `api` | Full TypeScript typecheck (source, unit specs, and e2e specs) and Jest unit suite against the pinned `dev-latest` `anchord` and `GUARDIAN_DEV_TEST_CREDENTIAL` |
+| `anchor` | Fetches the selected channel's prebuilt `anchord`/`anchorctl` for `linux/amd64` from `veil-net/anchor-releases` via `ANCHOR_ACCESS_APP_*`, verifying SHA-256 digests and lockdown mode (`ci/anchor-pair.sh`) |
+| `conflux` | Builds `conflux` at the selected channel's release commit embedding that pair (`ci/conflux-build.sh`) |
+| `api` | Full TypeScript typecheck (source, unit specs, and e2e specs) and Jest unit suite against the pinned `anchord` and `GUARDIAN_DEV_TEST_CREDENTIAL` |
 | `mcp` | TypeScript typecheck and unit tests for the MCP server |
 | `app`, `app-e2e` | Console typecheck and Playwright browser suite inside Playwright's pinned image (`desktop`, `mobile`, `dark`, axe accessibility, visual baselines; flaky retries fail the run) |
 | `deploy` | `setup.sh` syntax/help, channel selection (`ci/setup-channel.sh`), OTLP/TLS derivation and the Cloudflare gRPC check (`ci/setup-otel.sh`), standalone installer & wizard (`ci/setup-wizard.sh`), Kubernetes wizard & Helm chart checks (`ci/setup-k8s.sh`, `ci/helm-check.sh`), GHCR publish policy / `deploy` bundle / console-Keycloak icon parity (`ci/deploy-bundle.sh`), Compose resolution, and sealed system compose check |
-| `image-api` | Builds the API container image from the channel's real `conflux` release and verifies checksums and `anchorctl` lockdown mode |
+| `image-api` | Builds the API container image from the selected channel's real `conflux` release and verifies checksums and `anchorctl` lockdown mode |
 | `images` | Builds all remaining container images (`postgres`, `keycloak`, `collector`, `prometheus`, `app`, `mcp`, `caddy`), and runs `ci/caddy-check.sh` against the built `caddy` image (Caddyfile adaptation across TLS modes, HSTS/header stripping, `:8443`/`:8444` client-IP trust boundary, `/oauth/authorize` method gating, TLS 1.2+ enforcement, and `/auth` rate limits) |
 | `system` | Runs the sealed full-stack system suite (`ci/system/run.sh --evidence`) with real `conflux` nodes across two sub-realms and all operator roles, uploading redacted logs and screenshots as artifacts |
 
@@ -71,20 +81,20 @@ Linting, formatting, ShellCheck, `actionlint`, dependency/licence checks, and
 `app` live e2e remain manual because they require a pre-staged `secrets/`
 directory or a running stack.
 
-## Test binaries and dev-genesis CI credential
+## Test binaries and CI guardian credential
 
 CI never accesses `veil-net/anchor` source code. Instead, `anchor` publishes
-prebuilt binaries to `veil-net/anchor-releases`, where `dev-latest` is pinned to
-the dev genesis realm (separate from production's `latest` genesis, whose
-private key stays offline). Automated suites run against those `dev-latest`
-binaries under a delegated offline test guardian credential
-(`GUARDIAN_DEV_TEST_CREDENTIAL` repository secret, `pathLen=2`, holding no
-genesis key). `ci/tree/` remains committed for schema/format tests
-(`setup-wizard.sh`, `setup-k8s.sh`, `docs/contracts/samples/node.manifest.b64`).
+prebuilt binaries to `veil-net/anchor-releases` (both `latest` and `dev-latest`
+pin to the single production genesis, whose private key stays offline).
+Automated suites run against those binaries under a delegated offline test
+guardian credential (`GUARDIAN_DEV_TEST_CREDENTIAL` repository secret,
+`pathLen=2`, holding no genesis key and storing nothing in Firebase/production).
+`ci/tree/` remains committed for schema/format tests (`setup-wizard.sh`,
+`setup-k8s.sh`, `docs/contracts/samples/node.manifest.b64`).
 
 Two helper scripts stage test binaries:
 
-- **`ci/anchor-pair.sh [--channel dev-latest] OUT`:** downloads `linux/amd64`
+- **`ci/anchor-pair.sh [--channel dev-latest|latest] OUT`:** downloads `linux/amd64`
   `anchord` and lockdown `anchorctl` from `veil-net/anchor-releases` using
   `ANCHOR_RELEASE_TOKEN` (minted in CI from `ANCHOR_ACCESS_APP_*`, or locally
   via `gh auth token`), verifies SHA-256 digests against `manifest.json`, and

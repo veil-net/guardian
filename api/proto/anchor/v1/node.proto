@@ -75,7 +75,7 @@ service Node {
   // not stopped: each member closes its connections with it, and ignores its dials, refused at
   // their knock, for as long as the block lasts. The block names the anchor's ID and nothing else.
   //
-  // A block is an entry of the realm's knowledge: signed by this anchor's identity, carrying
+  // A block is an entry of the realm's policy: signed by this anchor's identity, carrying
   // its credential chain, held by every member, written down by each and handed to a member
   // that was away when it is back. The response says how many members it reached as it
   // spread; the rest are handed it when next heard from.
@@ -95,6 +95,38 @@ service Node {
 
   // ListBlocks returns every block in force on this anchor.
   rpc ListBlocks(ListBlocksRequest) returns (ListBlocksResponse);
+
+  // PublishPolicyRules publishes a signed L3/L4 rule set for a target anchor (or empty for
+  // the realm-wide default) over anchor/policy/1. Requires CAPABILITY_POLICY.
+  rpc PublishPolicyRules(PublishPolicyRulesRequest) returns (PublishPolicyRulesResponse);
+
+  // DeletePolicyRules deletes the active L3/L4 rule set for a target anchor (or empty for
+  // the realm-wide default). Requires CAPABILITY_POLICY.
+  rpc DeletePolicyRules(DeletePolicyRulesRequest) returns (DeletePolicyRulesResponse);
+
+  // ListPolicyRules returns every live PolicyRules entry held by this anchor.
+  rpc ListPolicyRules(ListPolicyRulesRequest) returns (ListPolicyRulesResponse);
+
+  // QuarantinePeer places a realm member into soft quarantine: overlay data traffic to and
+  // from the peer is blocked in both directions (except allowlisted remediation peers, taints,
+  // and prefixes) while anchor/policy/1 and anchor/order/1 stay alive. Requires CAPABILITY_POLICY.
+  rpc QuarantinePeer(QuarantinePeerRequest) returns (QuarantinePeerResponse);
+
+  // UnquarantinePeer lifts a soft quarantine on a realm member. Requires CAPABILITY_POLICY.
+  rpc UnquarantinePeer(UnquarantinePeerRequest) returns (UnquarantinePeerResponse);
+
+  // ListQuarantines returns every live PolicyQuarantine entry held by this anchor.
+  rpc ListQuarantines(ListQuarantinesRequest) returns (ListQuarantinesResponse);
+
+  // GrantJIT publishes a time-bounded just-in-time access grant over anchor/policy/1.
+  // not_after_unix_nanos is mandatory and must be in the future. Requires CAPABILITY_POLICY.
+  rpc GrantJIT(GrantJITRequest) returns (GrantJITResponse);
+
+  // RevokeJIT revokes an active JIT grant before its expiry. Requires CAPABILITY_POLICY.
+  rpc RevokeJIT(RevokeJITRequest) returns (RevokeJITResponse);
+
+  // ListJITGrants returns every live PolicyJIT entry held by this anchor.
+  rpc ListJITGrants(ListJITGrantsRequest) returns (ListJITGrantsResponse);
 
   // ReadPeerTaints reads another member's compartments as it claims them: a Taints order,
   // which this anchor's credential must grant taint for. Tags only — a compartment's name
@@ -192,6 +224,95 @@ service Node {
   // Nothing is reissued. The anchor keeps its own credential and every other delegation it
   // holds, and rebuilds the chain it presents around the new link.
   rpc OfferRealmLinks(OfferRealmLinksRequest) returns (OfferRealmLinksResponse);
+
+  // KillFlows sends a one-time OrderKillFlows incident-response order (requiring CapPolicy)
+  // to target, evicting matching active L4 flows and injecting bidirectional TCP RSTs.
+  rpc KillFlows(KillFlowsRequest) returns (KillFlowsResponse);
+
+  // RekeyPeer sends a one-time OrderRekey incident-response order (requiring CapPolicy) to
+  // target, forcing immediate ML-KEM session rotation for peer (or all active peers plus local
+  // KEM epoch keypair rotation when peer is empty).
+  rpc RekeyPeer(RekeyPeerRequest) returns (RekeyPeerResponse);
+
+  // CollectSnapshot sends a one-time OrderSnapshot incident-response order (requiring
+  // CapTelemetry) to target, returning live active flow/session counts and observer inventory
+  // (plus an optional CycloneDX CBOM when include_cbom is true).
+  rpc CollectSnapshot(CollectSnapshotRequest) returns (CollectSnapshotResponse);
+
+  // PublishRateLimit publishes a signed PolicyRateLimit entry (target empty for realm-wide
+  // default, or a member's AnchorID) over anchor/policy/1. Requires CapPolicy.
+  rpc PublishRateLimit(PublishRateLimitRequest) returns (PublishRateLimitResponse);
+
+  // DeleteRateLimit deletes the live PolicyRateLimit entry for target (empty for realm-wide
+  // default). Requires CapPolicy.
+  rpc DeleteRateLimit(DeleteRateLimitRequest) returns (DeleteRateLimitResponse);
+
+  // ListRateLimits returns all live replicated PolicyRateLimit entries held by this anchor,
+  // together with the effective local+replicated rate limit currently enforced.
+  rpc ListRateLimits(ListRateLimitsRequest) returns (ListRateLimitsResponse);
+
+  // PublishResidency publishes a signed PolicyResidency entry (target empty for realm-wide,
+  // or a member's AnchorID) over anchor/policy/1. Requires CapPolicy.
+  rpc PublishResidency(PublishResidencyRequest) returns (PublishResidencyResponse);
+
+  // DeleteResidency deletes the live PolicyResidency entry for target (empty for realm-wide).
+  // Requires CapPolicy.
+  rpc DeleteResidency(DeleteResidencyRequest) returns (DeleteResidencyResponse);
+
+  // ListResidencies returns all live replicated PolicyResidency entries held by this anchor,
+  // together with the active rules currently enforced on this anchor.
+  rpc ListResidencies(ListResidenciesRequest) returns (ListResidenciesResponse);
+
+  // PublishCanary publishes a signed PolicyCanary entry (target empty for realm-wide, or a
+  // member's AnchorID) over anchor/policy/1. Requires CapPolicy.
+  rpc PublishCanary(PublishCanaryRequest) returns (PublishCanaryResponse);
+  rpc DeleteCanary(DeleteCanaryRequest) returns (DeleteCanaryResponse);
+  rpc ListCanaries(ListCanariesRequest) returns (ListCanariesResponse);
+
+  // PublishTarpit publishes a TTL-bounded PolicyTarpit entry for a suspect AnchorID. Requires CapPolicy.
+  rpc PublishTarpit(PublishTarpitRequest) returns (PublishTarpitResponse);
+  rpc DeleteTarpit(DeleteTarpitRequest) returns (DeleteTarpitResponse);
+  rpc ListTarpits(ListTarpitsRequest) returns (ListTarpitsResponse);
+
+  // PublishMirage publishes a TTL-bounded PolicyMirage entry for a suspect AnchorID. Requires CapPolicy.
+  rpc PublishMirage(PublishMirageRequest) returns (PublishMirageResponse);
+  rpc DeleteMirage(DeleteMirageRequest) returns (DeleteMirageResponse);
+  rpc ListMirages(ListMiragesRequest) returns (ListMiragesResponse);
+
+  // PublishFreezeEgress publishes a TTL-bounded PolicyFreezeEgress entry for a suspect AnchorID. Requires CapPolicy.
+  rpc PublishFreezeEgress(PublishFreezeEgressRequest) returns (PublishFreezeEgressResponse);
+  rpc DeleteFreezeEgress(DeleteFreezeEgressRequest) returns (DeleteFreezeEgressResponse);
+  rpc ListFreezeEgresses(ListFreezeEgressesRequest) returns (ListFreezeEgressesResponse);
+
+  // PublishRedirect publishes a TTL-bounded PolicyRedirect entry for a suspect AnchorID. Requires CapPolicy.
+  rpc PublishRedirect(PublishRedirectRequest) returns (PublishRedirectResponse);
+  rpc DeleteRedirect(DeleteRedirectRequest) returns (DeleteRedirectResponse);
+  rpc ListRedirects(ListRedirectsRequest) returns (ListRedirectsResponse);
+
+  // PublishCryptoGate publishes a signed PolicyCryptoGate entry (target empty for realm-wide,
+  // or a member's AnchorID) over anchor/policy/1. Requires CapPolicy.
+  rpc PublishCryptoGate(PublishCryptoGateRequest) returns (PublishCryptoGateResponse);
+  rpc DeleteCryptoGate(DeleteCryptoGateRequest) returns (DeleteCryptoGateResponse);
+  rpc ListCryptoGates(ListCryptoGatesRequest) returns (ListCryptoGatesResponse);
+
+  // PublishDNS publishes a signed PolicyDNS entry (target empty for realm-wide, or a member's
+  // AnchorID for a per-peer override) over anchor/policy/1. Requires CapPolicy.
+  rpc PublishDNS(PublishDNSRequest) returns (PublishDNSResponse);
+  rpc DeleteDNS(DeleteDNSRequest) returns (DeleteDNSResponse);
+  rpc ListDNSPolicies(ListDNSPoliciesRequest) returns (ListDNSPoliciesResponse);
+
+  // PublishDataACL publishes a signed PolicyDataACL entry for a bucket (or realm-wide default
+  // when bucket is empty) over anchor/policy/1. Requires CAPABILITY_DATA or CAPABILITY_POLICY.
+  rpc PublishDataACL(PublishDataACLRequest) returns (PublishDataACLResponse);
+  rpc DeleteDataACL(DeleteDataACLRequest) returns (DeleteDataACLResponse);
+  rpc ListDataACLs(ListDataACLsRequest) returns (ListDataACLsResponse);
+
+  // PublishDataFreeze publishes a signed PolicyDataFreeze entry (WORM bucket freeze and/or
+  // per-suspect freeze with optional decoy-bucket redirect) over anchor/policy/1. Requires
+  // CAPABILITY_DATA or CAPABILITY_POLICY.
+  rpc PublishDataFreeze(PublishDataFreezeRequest) returns (PublishDataFreezeResponse);
+  rpc DeleteDataFreeze(DeleteDataFreezeRequest) returns (DeleteDataFreezeResponse);
+  rpc ListDataFreezes(ListDataFreezesRequest) returns (ListDataFreezesResponse);
 }
 
 message ListPeersRequest {
@@ -285,7 +406,7 @@ enum EventKind {
   // network fault clearing also looks like.
   EVENT_KIND_REALM_REJOINED = 13;
 
-  // A block on peer has taken force on this anchor: the realm's knowledge says it is an
+  // A block on peer has taken force on this anchor: the realm's policy says it is an
   // outsider, and this anchor has ended whatever it held with it. detail is the reason of the
   // block in force on it. On every member a block reaches, the one that issued it included;
   // for an anchor a block of another member brought back, since what a blocked member signed
@@ -315,6 +436,17 @@ enum EventKind {
   // the return no other kind marks, since a peer reached only through a relay brings no
   // connection of its own.
   EVENT_KIND_PEER_RELAYED = 17;
+
+  // This anchor's own realm credential has entered its renewal lead window ahead of
+  // cred_not_after_unix_nanos, prompting the host agent to call Node.SetRealmCred before
+  // network activity pauses at expiry. Emitted once per installed leaf credential and
+  // re-armed when SetRealmCred installs a replacement.
+  EVENT_KIND_CRED_RENEWAL_DUE = 18;
+
+  // A verified realm peer (Event.peer) contacted a decoy overlay address or port designated
+  // by PolicyCanary. Event.addr carries the decoy address and port, and Event.detail carries
+  // the matching canary rule ID.
+  EVENT_KIND_CANARY_HIT = 19;
 }
 
 message Event {
@@ -341,7 +473,8 @@ message Event {
 
   // CredNotAfterUnixNanos is when the newly installed realm credential lapses, for
   // EVENT_KIND_REALM_CRED_CHANGED, and when the anchor's own credential lapses, for
-  // EVENT_KIND_REALM_ISOLATED and EVENT_KIND_REALM_REJOINED. Zero for every other kind.
+  // EVENT_KIND_REALM_ISOLATED, EVENT_KIND_REALM_REJOINED and EVENT_KIND_CRED_RENEWAL_DUE.
+  // Zero for every other kind.
   int64 cred_not_after_unix_nanos = 9;
 
   // CutDepth is where the realm tree is cut above this anchor, for the two realm-cut
@@ -450,6 +583,10 @@ message RefusalRecord {
   uint64 count = 7;
   int64 start_unix_nanos = 8;
   int64 end_unix_nanos = 9;
+
+  // RuleId and GrantId name the L4 policy rule or JIT grant behind a policy refusal, if any.
+  string rule_id = 10;
+  string grant_id = 11;
 }
 
 message CollectTelemetryRequest {
@@ -540,6 +677,16 @@ message StartReverseProxyRequest {
   // Network is "tcp" or "udp". Empty means tcp, so a client with no use for UDP need not
   // name a network.
   string network = 3;
+
+  // Optional per-proxy ACL selectors: when any list is non-empty, a caller is admitted iff it
+  // matches at least one AnchorID, realm path prefix, or taint name.
+  repeated string allow_peers = 4;
+  repeated string allow_realms = 5;
+  repeated string allow_taints = 6;
+
+  // ProxyV2 prepends a binary HAProxy PROXY protocol v2 header carrying VeilNet's verified
+  // AnchorID, realm path, and taint tags to every TCP backend connection. Refused for udp.
+  bool proxy_v2 = 7;
 }
 
 message StartReverseProxyResponse {
@@ -690,4 +837,670 @@ message SetPeerSubnetsRequest {
 message SetPeerSubnetsResponse {
   // Subnets is what the member offers once it has.
   Subnets subnets = 1;
+}
+
+enum PolicyRuleAction {
+  POLICY_RULE_ACTION_UNSPECIFIED = 0;
+  POLICY_RULE_ACTION_ALLOW = 1;
+  POLICY_RULE_ACTION_DENY = 2;
+}
+
+enum PolicyPeerMatchKind {
+  POLICY_PEER_MATCH_KIND_UNSPECIFIED = 0;
+  POLICY_PEER_MATCH_KIND_ANY = 1;
+  POLICY_PEER_MATCH_KIND_ID = 2;
+  POLICY_PEER_MATCH_KIND_REALM = 3;
+  POLICY_PEER_MATCH_KIND_TAINT = 4;
+}
+
+enum PolicyDstMatchKind {
+  POLICY_DST_MATCH_KIND_UNSPECIFIED = 0;
+  POLICY_DST_MATCH_KIND_SELF = 1;
+  POLICY_DST_MATCH_KIND_PREFIX = 2;
+  POLICY_DST_MATCH_KIND_ANY = 3;
+}
+
+message PolicyL4Rule {
+  string id = 1;
+  PolicyRuleAction action = 2;
+  PolicyPeerMatchKind peer_kind = 3;
+  string peer_id = 4;
+  string realm_id = 5;
+  string taint = 6;
+  PolicyDstMatchKind dst_kind = 7;
+  string dst_prefix = 8;
+  uint32 proto = 9;
+  uint32 port_min = 10;
+  uint32 port_max = 11;
+  uint32 priority = 12;
+}
+
+message PolicyRuleSet {
+  bool default_deny = 1;
+  bool outbound_only = 2;
+  repeated PolicyL4Rule rules = 3;
+}
+
+message PolicyRuleEntry {
+  string target = 1;
+  string issuer = 2;
+  int64 since_unix_nanos = 3;
+  int64 not_after_unix_nanos = 4;
+  PolicyRuleSet rule_set = 5;
+}
+
+message PublishPolicyRulesRequest {
+  // Target is an AnchorID, or empty for the realm-wide default rule set.
+  string target = 1;
+  PolicyRuleSet rule_set = 2;
+  int64 not_after_unix_nanos = 3;
+}
+
+message PublishPolicyRulesResponse {
+  uint32 reached = 1;
+}
+
+message DeletePolicyRulesRequest {
+  // Target is an AnchorID, or empty for the realm-wide default rule set.
+  string target = 1;
+}
+
+message DeletePolicyRulesResponse {
+  uint32 reached = 1;
+}
+
+message ListPolicyRulesRequest {}
+
+message ListPolicyRulesResponse {
+  repeated PolicyRuleEntry entries = 1;
+}
+
+message QuarantineSpec {
+  string reason = 1;
+  repeated string allow_peers = 2;
+  repeated string allow_prefixes = 3;
+  repeated string allow_taints = 4;
+}
+
+message QuarantineEntry {
+  string target = 1;
+  string issuer = 2;
+  int64 since_unix_nanos = 3;
+  int64 not_after_unix_nanos = 4;
+  QuarantineSpec quarantine = 5;
+}
+
+message QuarantinePeerRequest {
+  string peer = 1;
+  QuarantineSpec quarantine = 2;
+  int64 not_after_unix_nanos = 3;
+}
+
+message QuarantinePeerResponse {
+  uint32 reached = 1;
+}
+
+message UnquarantinePeerRequest {
+  string peer = 1;
+}
+
+message UnquarantinePeerResponse {
+  uint32 reached = 1;
+}
+
+message ListQuarantinesRequest {}
+
+message ListQuarantinesResponse {
+  repeated QuarantineEntry quarantines = 1;
+}
+
+message JITGrantEntry {
+  string grant_id = 1;
+  string target = 2;
+  string peer = 3;
+  string dst_prefix = 4;
+  uint32 proto = 5;
+  uint32 port_min = 6;
+  uint32 port_max = 7;
+  int64 not_before_unix_nanos = 8;
+  int64 not_after_unix_nanos = 9;
+  string issuer = 10;
+  int64 since_unix_nanos = 11;
+}
+
+message GrantJITRequest {
+  string grant_id = 1;
+  string target = 2;
+  string peer = 3;
+  string dst_prefix = 4;
+  uint32 proto = 5;
+  uint32 port_min = 6;
+  uint32 port_max = 7;
+  int64 not_before_unix_nanos = 8;
+  int64 not_after_unix_nanos = 9;
+}
+
+message GrantJITResponse {
+  uint32 reached = 1;
+}
+
+message RevokeJITRequest {
+  string target = 1;
+  string grant_id = 2;
+}
+
+message RevokeJITResponse {
+  uint32 reached = 1;
+}
+
+message ListJITGrantsRequest {}
+
+message ListJITGrantsResponse {
+  repeated JITGrantEntry grants = 1;
+}
+
+message KillFlowsRequest {
+  string target = 1;
+  string peer = 2;
+  uint32 proto = 3;
+  uint32 dst_port = 4;
+  string grant_id = 5;
+}
+
+message KillFlowsResponse {
+  string target = 1;
+  uint32 flows_killed = 2;
+  uint32 rsts_sent = 3;
+}
+
+message RekeyPeerRequest {
+  string target = 1;
+  string peer = 2;
+}
+
+message RekeyPeerResponse {
+  string target = 1;
+  uint32 sessions_rotated = 2;
+  bool cert_rotated = 3;
+}
+
+message CollectSnapshotRequest {
+  string target = 1;
+  bool include_cbom = 2;
+  uint32 max_entries = 3;
+}
+
+message SnapshotFlowEntry {
+  string source = 1;
+  string role = 2;
+  uint32 ip_protocol = 3;
+  string service = 4;
+  uint32 port = 5;
+  string protocol = 6;
+  string application = 7;
+  string key_exchange = 8;
+  string group = 9;
+  string standing = 10;
+  string tls_version = 11;
+  string cipher_suite = 12;
+  string process = 13;
+  string unit = 14;
+  string user = 15;
+  uint64 flows = 16;
+  int64 first_unix_nanos = 17;
+  int64 last_unix_nanos = 18;
+}
+
+message CollectSnapshotResponse {
+  string target = 1;
+  bool observer_running = 2;
+  bool truncated = 3;
+  uint32 active_flows = 4;
+  uint32 active_sessions = 5;
+  repeated SnapshotFlowEntry entries = 6;
+  bytes cbom = 7;
+}
+
+message RateLimitPolicyEntry {
+  string target = 1;
+  string issuer = 2;
+  int64 since_unix_nanos = 3;
+  int64 not_after_unix_nanos = 4;
+  RateLimitPolicySpec policy = 5;
+}
+
+message PublishRateLimitRequest {
+  string target = 1;
+  RateLimitPolicySpec policy = 2;
+  int64 not_after_unix_nanos = 3;
+}
+
+message PublishRateLimitResponse {
+  uint32 reached = 1;
+}
+
+message DeleteRateLimitRequest {
+  string target = 1;
+}
+
+message DeleteRateLimitResponse {
+  uint32 reached = 1;
+}
+
+message ListRateLimitsRequest {}
+
+message ListRateLimitsResponse {
+  repeated RateLimitPolicyEntry entries = 1;
+  RateLimitPolicySpec effective = 2;
+}
+
+message ResidencyPolicyEntry {
+  string target = 1;
+  string issuer = 2;
+  int64 since_unix_nanos = 3;
+  int64 not_after_unix_nanos = 4;
+  ResidencyPolicySpec policy = 5;
+}
+
+message PublishResidencyRequest {
+  string target = 1;
+  ResidencyPolicySpec policy = 2;
+  int64 not_after_unix_nanos = 3;
+}
+
+message PublishResidencyResponse {
+  uint32 reached = 1;
+}
+
+message DeleteResidencyRequest {
+  string target = 1;
+}
+
+message DeleteResidencyResponse {
+  uint32 reached = 1;
+}
+
+message ListResidenciesRequest {}
+
+message ListResidenciesResponse {
+  repeated ResidencyPolicyEntry entries = 1;
+  repeated ResidencyRuleSpec effective = 2;
+}
+
+enum CanaryAction {
+  CANARY_ACTION_UNSPECIFIED = 0;
+  CANARY_ACTION_BLACKHOLE = 1;
+  CANARY_ACTION_BANNER = 2;
+}
+
+message CanaryRuleSpec {
+  string id = 1;
+  string dst_prefix = 2;
+  uint32 proto = 3;
+  uint32 port_min = 4;
+  uint32 port_max = 5;
+  CanaryAction action = 6;
+  string banner = 7;
+  bool auto_quarantine = 8;
+  uint32 auto_quarantine_ttl_sec = 9;
+}
+
+message CanaryPolicySpec {
+  repeated CanaryRuleSpec rules = 1;
+}
+
+message CanaryPolicyEntry {
+  string target = 1;
+  string issuer = 2;
+  int64 since_unix_nanos = 3;
+  int64 not_after_unix_nanos = 4;
+  CanaryPolicySpec policy = 5;
+}
+
+message PublishCanaryRequest {
+  string target = 1;
+  CanaryPolicySpec policy = 2;
+  int64 not_after_unix_nanos = 3;
+}
+
+message PublishCanaryResponse {
+  uint32 reached = 1;
+}
+
+message DeleteCanaryRequest {
+  string target = 1;
+}
+
+message DeleteCanaryResponse {
+  uint32 reached = 1;
+}
+
+message ListCanariesRequest {}
+
+message ListCanariesResponse {
+  repeated CanaryPolicyEntry entries = 1;
+}
+
+message TarpitPolicySpec {
+  string id = 1;
+  string dst_prefix = 2;
+  uint32 port_min = 3;
+  uint32 port_max = 4;
+  uint32 window_size = 5;
+  string banner = 6;
+  uint32 trickle_interval_ms = 7;
+}
+
+message TarpitPolicyEntry {
+  string suspect = 1;
+  string issuer = 2;
+  int64 since_unix_nanos = 3;
+  int64 not_after_unix_nanos = 4;
+  TarpitPolicySpec policy = 5;
+}
+
+message PublishTarpitRequest {
+  string suspect = 1;
+  TarpitPolicySpec policy = 2;
+  int64 not_after_unix_nanos = 3;
+}
+
+message PublishTarpitResponse {
+  uint32 reached = 1;
+}
+
+message DeleteTarpitRequest {
+  string suspect = 1;
+}
+
+message DeleteTarpitResponse {
+  uint32 reached = 1;
+}
+
+message ListTarpitsRequest {}
+
+message ListTarpitsResponse {
+  repeated TarpitPolicyEntry entries = 1;
+}
+
+message MiragePolicySpec {
+  string id = 1;
+  repeated string prefixes = 2;
+  repeated uint32 ports = 3;
+  repeated string banners = 4;
+}
+
+message MiragePolicyEntry {
+  string suspect = 1;
+  string issuer = 2;
+  int64 since_unix_nanos = 3;
+  int64 not_after_unix_nanos = 4;
+  MiragePolicySpec policy = 5;
+}
+
+message PublishMirageRequest {
+  string suspect = 1;
+  MiragePolicySpec policy = 2;
+  int64 not_after_unix_nanos = 3;
+}
+
+message PublishMirageResponse {
+  uint32 reached = 1;
+}
+
+message DeleteMirageRequest {
+  string suspect = 1;
+}
+
+message DeleteMirageResponse {
+  uint32 reached = 1;
+}
+
+message ListMiragesRequest {}
+
+message ListMiragesResponse {
+  repeated MiragePolicyEntry entries = 1;
+}
+
+message FreezeEgressPolicySpec {
+  string id = 1;
+  string reason = 2;
+  bool send_icmp = 3;
+  repeated string allow_prefixes = 4;
+}
+
+message FreezeEgressPolicyEntry {
+  string suspect = 1;
+  string issuer = 2;
+  int64 since_unix_nanos = 3;
+  int64 not_after_unix_nanos = 4;
+  FreezeEgressPolicySpec policy = 5;
+}
+
+message PublishFreezeEgressRequest {
+  string suspect = 1;
+  FreezeEgressPolicySpec policy = 2;
+  int64 not_after_unix_nanos = 3;
+}
+
+message PublishFreezeEgressResponse {
+  uint32 reached = 1;
+}
+
+message DeleteFreezeEgressRequest {
+  string suspect = 1;
+}
+
+message DeleteFreezeEgressResponse {
+  uint32 reached = 1;
+}
+
+message ListFreezeEgressesRequest {}
+
+message ListFreezeEgressesResponse {
+  repeated FreezeEgressPolicyEntry entries = 1;
+}
+
+message RedirectPolicySpec {
+  string id = 1;
+  string dst_prefix = 2;
+  uint32 proto = 3;
+  uint32 port_min = 4;
+  uint32 port_max = 5;
+  string honeypot_id = 6;
+  uint32 honeypot_port = 7;
+}
+
+message RedirectPolicyEntry {
+  string suspect = 1;
+  string issuer = 2;
+  int64 since_unix_nanos = 3;
+  int64 not_after_unix_nanos = 4;
+  RedirectPolicySpec policy = 5;
+}
+
+message PublishRedirectRequest {
+  string suspect = 1;
+  RedirectPolicySpec policy = 2;
+  int64 not_after_unix_nanos = 3;
+}
+
+message PublishRedirectResponse {
+  uint32 reached = 1;
+}
+
+message DeleteRedirectRequest {
+  string suspect = 1;
+}
+
+message DeleteRedirectResponse {
+  uint32 reached = 1;
+}
+
+message ListRedirectsRequest {}
+
+message ListRedirectsResponse {
+  repeated RedirectPolicyEntry entries = 1;
+}
+
+message CryptoGatePolicyEntry {
+  string target = 1;
+  string issuer = 2;
+  int64 since_unix_nanos = 3;
+  int64 not_after_unix_nanos = 4;
+  CryptoGatePolicySpec policy = 5;
+}
+
+message PublishCryptoGateRequest {
+  string target = 1;
+  CryptoGatePolicySpec policy = 2;
+  int64 not_after_unix_nanos = 3;
+}
+
+message PublishCryptoGateResponse {
+  uint32 reached = 1;
+}
+
+message DeleteCryptoGateRequest {
+  string target = 1;
+}
+
+message DeleteCryptoGateResponse {
+  uint32 reached = 1;
+}
+
+message ListCryptoGatesRequest {}
+
+message ListCryptoGatesResponse {
+  repeated CryptoGatePolicyEntry entries = 1;
+  repeated CryptoGatePolicySpec effective = 2;
+}
+
+message DNSPolicyEntry {
+  string target = 1;
+  string issuer = 2;
+  int64 since_unix_nanos = 3;
+  int64 not_after_unix_nanos = 4;
+  DNSPolicySpec policy = 5;
+}
+
+message PublishDNSRequest {
+  string target = 1;
+  DNSPolicySpec policy = 2;
+  int64 not_after_unix_nanos = 3;
+}
+
+message PublishDNSResponse {
+  uint32 reached = 1;
+}
+
+message DeleteDNSRequest {
+  string target = 1;
+}
+
+message DeleteDNSResponse {
+  uint32 reached = 1;
+}
+
+message ListDNSPoliciesRequest {}
+
+message ListDNSPoliciesResponse {
+  repeated DNSPolicyEntry entries = 1;
+  repeated DNSPolicySpec effective = 2;
+}
+
+message DataACLRuleSpec {
+  string id = 1;
+  PolicyRuleAction action = 2;
+  PolicyPeerMatchKind peer_kind = 3;
+  string peer_id = 4;
+  string realm_id = 5;
+  string taint = 6;
+  string key_prefix = 7;
+  // Ops is a comma-separated list of operations ("get,put,delete,list,admin" or "all").
+  string ops = 8;
+  uint32 priority = 9;
+}
+
+message DataACLPolicySpec {
+  string id = 1;
+  string bucket = 2;
+  bool default_deny = 3;
+  repeated DataACLRuleSpec rules = 4;
+  repeated string residency_taints = 5;
+  repeated string residency_realms = 6;
+  bool canary_bucket = 7;
+  repeated string canary_prefixes = 8;
+  bool require_jit_dek_wrap = 9;
+  uint32 ops_per_sec = 10;
+  uint32 max_concurrent_streams = 11;
+}
+
+message DataACLPolicyEntry {
+  string issuer = 1;
+  int64 since_unix_nanos = 2;
+  int64 not_after_unix_nanos = 3;
+  DataACLPolicySpec policy = 4;
+}
+
+message PublishDataACLRequest {
+  DataACLPolicySpec policy = 1;
+  int64 not_after_unix_nanos = 2;
+}
+
+message PublishDataACLResponse {
+  uint32 reached = 1;
+}
+
+message DeleteDataACLRequest {
+  string bucket = 1;
+}
+
+message DeleteDataACLResponse {
+  uint32 reached = 1;
+}
+
+message ListDataACLsRequest {}
+
+message ListDataACLsResponse {
+  repeated DataACLPolicyEntry entries = 1;
+}
+
+message DataFreezePolicySpec {
+  string id = 1;
+  string bucket = 2;
+  string suspect = 3;
+  string reason = 4;
+  string decoy_bucket = 5;
+}
+
+message DataFreezePolicyEntry {
+  string issuer = 1;
+  int64 since_unix_nanos = 2;
+  int64 not_after_unix_nanos = 3;
+  DataFreezePolicySpec policy = 4;
+}
+
+message PublishDataFreezeRequest {
+  DataFreezePolicySpec policy = 1;
+  int64 not_after_unix_nanos = 2;
+}
+
+message PublishDataFreezeResponse {
+  uint32 reached = 1;
+}
+
+message DeleteDataFreezeRequest {
+  string bucket = 1;
+  string suspect = 2;
+}
+
+message DeleteDataFreezeResponse {
+  uint32 reached = 1;
+}
+
+message ListDataFreezesRequest {}
+
+message ListDataFreezesResponse {
+  repeated DataFreezePolicyEntry entries = 1;
 }

@@ -6,10 +6,11 @@
 #
 #   ci/anchor-pair.sh [--channel dev-latest] OUT
 #
-# What guardian's suites run. CI fetches dev-latest (pinned to anchor's dev
-# genesis) with a read-only token on veil-net/anchor-releases minted from
-# ANCHOR_ACCESS_APP_* — zero access to veil-net/anchor source code and no Go
-# build. Locally, ANCHOR_RELEASE_TOKEN is used if set, otherwise `gh auth token`.
+# What guardian's suites run. CI fetches the selected channel (`latest` or
+# `dev-latest`, both pinned to the production genesis) with a read-only token on
+# veil-net/anchor-releases minted from ANCHOR_ACCESS_APP_* — zero access to
+# veil-net/anchor source code and no Go build. Locally, ANCHOR_RELEASE_TOKEN is
+# used if set, otherwise `gh auth token`.
 #
 # Cached under GUARDIAN_CI_CACHE by the pair's two SHA-256 digests, so repeat
 # runs on the same release are a local copy with no binary download.

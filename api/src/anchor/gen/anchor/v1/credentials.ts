@@ -39,6 +39,16 @@ export enum Capability {
   CAPABILITY_TAINT = 4,
   /** CAPABILITY_SUBNETS - Subnets: read or overwrite the networks another member offers to forward for the realm. */
   CAPABILITY_SUBNETS = 5,
+  /**
+   * CAPABILITY_POLICY - Policy: publish replicated realm policy entries (L4/directional rules, soft quarantine,
+   * and signed JIT grants) on anchor/policy/1.
+   */
+  CAPABILITY_POLICY = 6,
+  /**
+   * CAPABILITY_DATA - Data: publish replicated decentralized data-node access policies (PolicyDataACL) and
+   * WORM/decoy freezes (PolicyDataFreeze) on anchor/policy/1.
+   */
+  CAPABILITY_DATA = 7,
   UNRECOGNIZED = -1,
 }
 
@@ -62,6 +72,12 @@ export function capabilityFromJSON(object: any): Capability {
     case 5:
     case "CAPABILITY_SUBNETS":
       return Capability.CAPABILITY_SUBNETS;
+    case 6:
+    case "CAPABILITY_POLICY":
+      return Capability.CAPABILITY_POLICY;
+    case 7:
+    case "CAPABILITY_DATA":
+      return Capability.CAPABILITY_DATA;
     case -1:
     case "UNRECOGNIZED":
     default:
@@ -83,6 +99,10 @@ export function capabilityToJSON(object: Capability): string {
       return "CAPABILITY_TAINT";
     case Capability.CAPABILITY_SUBNETS:
       return "CAPABILITY_SUBNETS";
+    case Capability.CAPABILITY_POLICY:
+      return "CAPABILITY_POLICY";
+    case Capability.CAPABILITY_DATA:
+      return "CAPABILITY_DATA";
     case Capability.UNRECOGNIZED:
     default:
       return "UNRECOGNIZED";

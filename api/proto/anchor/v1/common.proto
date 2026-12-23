@@ -223,7 +223,7 @@ enum Reason {
   REASON_ORDER_FAILED = 33;
 
   // The protocol name is one the anchor answers itself — anchor/l2/1, anchor/l2-gso/1,
-  // anchor/punch/1, anchor/stream/1, anchor/order/1 or anchor/knowledge/1 — so a Subscribe would replace the
+  // anchor/punch/1, anchor/stream/1, anchor/order/1 or anchor/policy/1 — so a Subscribe would replace the
   // anchor's own handler, and a Send would be taken for the anchor's own message. Refused before anything is registered or sent; any
   // other name is the caller's to use. INVALID_ARGUMENT.
   REASON_PROTOCOL_RESERVED = 34;
@@ -246,7 +246,7 @@ enum Reason {
   // has already ended the call.
   REASON_ORDER_TIMEOUT = 37;
 
-  // The anchor is blocked in this realm: the realm's knowledge says it is an outsider, and
+  // The anchor is blocked in this realm: the realm's policy says it is an outsider, and
   // nothing is sent, dialled, routed or opened to it. PERMISSION_DENIED. A rule holding, which
   // ends when the block does or a member unblocks it.
   REASON_PEER_BLOCKED = 38;
@@ -283,6 +283,11 @@ enum Reason {
   // The peer's realm subtree exceeds a MaxRealms or MaxNodes quota baked into a delegation
   // link in its credential chain, based on the peers visible to this anchor. PERMISSION_DENIED.
   REASON_REALM_LIMIT_EXCEEDED = 44;
+
+  // This anchor will not publish, delete, quarantine, unquarantine, grant, or revoke that
+  // policy entry. PERMISSION_DENIED. The message names which rule held (missing policy
+  // capability, target outside this realm, or no live entry to delete/revoke).
+  REASON_POLICY_REFUSED = 45;
 }
 
 // Peer is what this anchor knows about another member of its realm.
@@ -375,6 +380,10 @@ message Peer {
   // for a peer whose relation is SAME: for one in another realm, which data never
   // reaches, it can stay false while the facts it would judge never arrive.
   bool data_refused = 20;
+
+  // OffersData reports whether this peer has advertised that it serves the
+  // anchor/data/1 decentralized PQC RAID data node protocol.
+  bool offers_data = 21;
 }
 
 // RealmRelation is where another anchor's realm stands to this anchor's.
@@ -483,4 +492,121 @@ message ReverseProxy {
   // LastError is why the most recent connection failed, empty when none has. A proxy whose
   // backend is down is otherwise indistinguishable from one nobody is using.
   string last_error = 7;
+
+  // AllowPeers, AllowRealms, and AllowTaints are the per-proxy access control list selectors.
+  // Empty means every realm member permitted by the switch may reach this proxy.
+  repeated string allow_peers = 10;
+  repeated string allow_realms = 11;
+  repeated string allow_taints = 12;
+
+  // ProxyV2 reports whether HAProxy PROXY protocol v2 headers carrying VeilNet identity TLVs
+  // are prepended to TCP connections opened to the backend.
+  bool proxy_v2 = 13;
+
+  // Denied counts connections or datagrams rejected by this proxy's ACL or identity check.
+  int64 denied = 14;
+}
+
+// RateLimitPolicySpec configures per-AnchorID L3 ingress token-bucket rate limits. Zero rates
+// disable that dimension; zero burst on an active rate defaults to a 1-second burst (= rate).
+message RateLimitPolicySpec {
+  uint32 packets_per_sec = 1;
+  uint32 packets_burst = 2;
+  uint32 new_flows_per_sec = 3;
+  uint32 new_flows_burst = 4;
+  uint32 syns_per_sec = 5;
+  uint32 syns_burst = 6;
+}
+
+// ResidencyRuleSpec constrains which onion-circuit relay hops and exit providers an anchor may
+// use when this anchor matches match_taints / match_realms (empty matches every anchor covered
+// by the policy entry's target).
+message ResidencyRuleSpec {
+  string id = 1;
+  repeated string match_taints = 2;
+  repeated string match_realms = 3;
+  repeated string require_relay_taints = 4;
+  repeated string require_relay_realms = 5;
+  repeated string deny_relay_taints = 6;
+  repeated string deny_relay_realms = 7;
+  repeated string require_exit_taints = 8;
+  repeated string require_exit_realms = 9;
+  repeated string deny_exit_taints = 10;
+  repeated string deny_exit_realms = 11;
+}
+
+// ResidencyPolicySpec is a set of path-residency / sovereignty rules enforced conjunctively.
+message ResidencyPolicySpec {
+  repeated ResidencyRuleSpec rules = 1;
+}
+
+// CryptoGateMode selects whether an inline cryptographic policy gate only audits violations
+// or actively drops/resets violating flows. CRYPTO_GATE_MODE_OFF is accepted only in local
+// Config.crypto_gate (disabling the local gate) and rejected by Node.PublishCryptoGate.
+enum CryptoGateMode {
+  CRYPTO_GATE_MODE_UNSPECIFIED = 0;
+  CRYPTO_GATE_MODE_OFF = 1;
+  CRYPTO_GATE_MODE_AUDIT = 2;
+  CRYPTO_GATE_MODE_ENFORCE = 3;
+}
+
+// CryptoUnknownAction selects how flows whose first bytes do not match a recognized protocol
+// (after the inspection window) are handled by the inline crypto gate.
+enum CryptoUnknownAction {
+  CRYPTO_UNKNOWN_ACTION_UNSPECIFIED = 0;
+  CRYPTO_UNKNOWN_ACTION_ALLOW = 1;
+  CRYPTO_UNKNOWN_ACTION_DENY = 2;
+}
+
+// CryptoGatePolicySpec configures an inline cryptographic policy gate enforced on overlay
+// TCP/UDP flows via internal/inspect.
+message CryptoGatePolicySpec {
+  string id = 1;
+  CryptoGateMode mode = 2;
+  bool deny_plaintext = 3;
+  // Minimum TLS record/handshake version: 0 = no floor, 0x0303 (771) = TLS 1.2, 0x0304 (772) = TLS 1.3.
+  uint32 min_tls_version = 4;
+  bool require_pqc = 5;
+  CryptoUnknownAction unknown_action = 6;
+  bool exempt_dns = 7;
+  repeated uint32 allow_ports = 8;
+  repeated string match_taints = 9;
+}
+
+// DNSSinkholeAction controls how a sinkholed domain is answered locally.
+enum DNSSinkholeAction {
+  DNS_SINKHOLE_ACTION_UNSPECIFIED = 0;
+  DNS_SINKHOLE_ACTION_NXDOMAIN = 1;
+  DNS_SINKHOLE_ACTION_ZERO = 2;
+  DNS_SINKHOLE_ACTION_REDIRECT = 3;
+}
+
+// DNSRecordSpec binds a canonical DNS name directly to a verified AnchorID.
+message DNSRecordSpec {
+  string name = 1;
+  string target = 2;
+  uint32 ttl = 3;
+}
+
+// DNSSplitZoneSpec forwards queries for zone (and its subdomains) to one or more ip:port upstreams.
+message DNSSplitZoneSpec {
+  string zone = 1;
+  repeated string upstreams = 2;
+}
+
+// DNSSinkholeSpec intercepts queries matching domain (exact or subdomain) and answers locally
+// while recording an anchor.refused (stage=policy, reason=dns-sinkhole) event.
+message DNSSinkholeSpec {
+  string id = 1;
+  string domain = 2;
+  DNSSinkholeAction action = 3;
+  string redirect_ip = 4;
+}
+
+// DNSPolicySpec configures split-DNS zones, signed internal naming records, and domain sinkholes.
+message DNSPolicySpec {
+  string id = 1;
+  repeated DNSRecordSpec records = 2;
+  repeated DNSSplitZoneSpec split_zones = 3;
+  repeated DNSSinkholeSpec sinkholes = 4;
 }

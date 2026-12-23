@@ -205,12 +205,14 @@ export async function issueNodeCredential(options: {
      *
      * Every power anchor defines acts on the other members of the holder's
      * realm: `CAPABILITY_BLOCK` makes one an outsider to all of them,
-     * `CAPABILITY_TAINT` and `CAPABILITY_SUBNETS` rewrite what they run, and
-     * `CAPABILITY_ALL` is every power including those a later build adds.
-     * Revocation is by expiry and lifetimes are not bounded, so one stolen
-     * credential carrying any of them could act on every machine in its realm
-     * for as long as it was signed. This is guardian's "never `CapAdmin`, never
-     * a stop order", in anchor's current vocabulary.
+     * `CAPABILITY_TAINT` and `CAPABILITY_SUBNETS` rewrite what they run,
+     * `CAPABILITY_POLICY` and `CAPABILITY_DATA` publish realm or data-bucket
+     * policies and incident-response orders, and `CAPABILITY_ALL` is every
+     * power including those a later build adds. Revocation is by expiry and
+     * lifetimes are not bounded, so one stolen credential carrying any of them
+     * could act on every machine in its realm for as long as it was signed.
+     * This is guardian's "never `CapAdmin`, never a stop order", in anchor's
+     * current vocabulary.
      *
      * Nothing on this side needs a power either. Removing a node is refusing to
      * renew it, which is what the window above is for.

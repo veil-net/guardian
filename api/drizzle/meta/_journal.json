@@ -148,6 +148,13 @@
       "when": 1797590240069,
       "tag": "0020_drop_guardian_tier",
       "breakpoints": true
+    },
+    {
+      "idx": 21,
+      "version": "7",
+      "when": 1798001897567,
+      "tag": "0021_policy_and_jit_tables",
+      "breakpoints": true
     }
   ]
 }

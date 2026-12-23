@@ -325,8 +325,8 @@ export class RealmControlService {
    * renews it.
    *
    * Only when console control is off: with it on, a power reaches an admin
-   * node for one action and nothing else. Block and taint are an admin's, as
-   * they are in the console; subnets a manager's. It is issued in a
+   * node for one action and nothing else. Block, taint, policy and data are an
+   * admin's, as they are in the console; subnets a manager's. It is issued in a
    * compartment of its own, so the anchor exchanges data with nothing — orders
    * pass regardless. Answered once and kept nowhere: the record names the
    * anchor, never its seed, the manifest or the chain.
@@ -355,17 +355,21 @@ export class RealmControlService {
               'Control credentials are issued only when GUARDIAN_CONSOLE_CONTROL=off.',
           );
         }
+        // CLI control manifests carry raw anchor capability bits: `policy`
+        // and `data` authorize incident-response orders and data freezes as
+        // well as rules, bypassing console-scoped RBAC, so both remain
+        // admin-only here (only `subnets` is manager-grantable).
         const adminOnly = powers.filter((p) => p !== 'subnets');
         if (adminOnly.length && !roles.includes(GuardianRole.Admin)) {
           throw new ForbiddenException(
-            `Only an admin can grant the ${adminOnly.join(' and ')} ${adminOnly.length > 1 ? 'powers' : 'power'}.`,
+            `Only an admin can grant the ${joinList(adminOnly, 'and')} ${adminOnly.length > 1 ? 'powers' : 'power'}.`,
           );
         }
         const grants = await this.realms.grants();
         const withheld = powers.filter((p) => !grants[p]);
         if (withheld.length) {
           throw new ConflictException(
-            `This guardian's delegation does not grant ${withheld.join(' or ')}.`,
+            `This guardian's delegation does not grant ${joinList(withheld, 'or')}.`,
           );
         }
 
@@ -566,4 +570,10 @@ function unbound(entry: string): string {
 /** The same, inside anchor's words about an entry. */
 function scrubBindings(message: string): string {
   return message.replace(/@[^\s,;:'")\]]+/g, '@…');
+}
+
+function joinList(items: readonly string[], conjunction: 'and' | 'or'): string {
+  return items.length > 1
+    ? `${items.slice(0, -1).join(', ')} ${conjunction} ${items.at(-1)}`
+    : items[0];
 }

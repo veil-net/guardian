@@ -77,7 +77,7 @@ export const DEPLOYMENT: Deployment = {
   ingress: "direct",
   products: { protect: true, audit: true },
   control: "console",
-  powers: { telemetry: true, block: true, taint: true, subnets: true },
+  powers: { telemetry: true, block: true, taint: true, subnets: true, policy: true, data: true },
 }
 
 export const SESSION: Session = {

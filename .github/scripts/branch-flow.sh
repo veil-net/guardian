@@ -27,12 +27,20 @@
 set -euo pipefail
 
 : "${BASE:?}" "${HEAD_REF:?}" "${HEAD_REPO:?}" "${HEAD_SHA:?}" "${REPO:?}"
+ANCHOR_CHANNEL="${ANCHOR_CHANNEL:-latest}"
 
 die() { echo "::error::branch-flow: $*" >&2; exit 1; }
 
+case "$ANCHOR_CHANNEL" in
+  latest | dev-latest) ;;
+  *) die "unsupported ANCHOR_CHANNEL \"$ANCHOR_CHANNEL\" (expected latest or dev-latest)" ;;
+esac
+
 # Whether the locked anchor commit has been published on veil-net/anchor-releases:
-# "identical" when it is anchor's `latest` release, "ahead" when it matches an earlier
-# release recorded in veil-net/anchor-releases's history, and "behind" otherwise.
+# "dev-latest" when ANCHOR_CHANNEL=dev-latest and it matches anchor's `dev-latest`
+# pre-release, "identical" when it is anchor's `latest` release, "ahead" when it
+# matches an earlier release recorded in veil-net/anchor-releases's history, and
+# "behind" otherwise.
 anchor_status() {
   local lock=$1
   [ -n "${ANCHOR_TOKEN:-}" ] || die "no anchor-releases read token (ANCHOR_TOKEN), to ask whether anchor has released $lock"
@@ -47,12 +55,34 @@ anchor_status() {
         "$url"
   }
   anchor_of() {
-    node -e '
+    local expected_channel=$1
+    EXPECTED_CHANNEL="$expected_channel" node -e '
       const r = JSON.parse(require("fs").readFileSync(0, "utf8"));
-      if (r.channel !== "release" || typeof r.anchor !== "string") process.exit(1);
+      if (r.channel !== process.env.EXPECTED_CHANNEL || typeof r.anchor !== "string") process.exit(1);
       process.stdout.write(r.anchor);
     '
   }
+
+  if [ "$ANCHOR_CHANNEL" = dev-latest ]; then
+    local dev_sha dev_anchor
+    dev_sha=$(gh_api 'application/vnd.github+json' \
+      "https://api.github.com/repos/veil-net/anchor-releases/releases/tags/dev-latest" |
+      node -e 'const r = JSON.parse(require("fs").readFileSync(0, "utf8")); process.stdout.write(typeof r.target_commitish === "string" ? r.target_commitish : "")') ||
+      die "could not read the dev-latest release from veil-net/anchor-releases"
+    [[ "$dev_sha" =~ ^[0-9a-f]{40}$ ]] ||
+      die "veil-net/anchor-releases dev-latest release target_commitish \"$dev_sha\" is not a 40-hex SHA"
+
+    dev_anchor=$(gh_api 'application/vnd.github.raw+json' \
+      "https://api.github.com/repos/veil-net/anchor-releases/contents/release.json?ref=$dev_sha" | anchor_of dev) ||
+      die "could not read release.json at $dev_sha from veil-net/anchor-releases"
+    [[ "$dev_anchor" =~ ^[0-9a-f]{40}$ ]] ||
+      die "veil-net/anchor-releases release.json at $dev_sha did not name a 40-hex anchor commit"
+
+    if [ "$lock" = "$dev_anchor" ]; then
+      printf 'dev-latest'
+      return
+    fi
+  fi
 
   local latest_sha latest_anchor
   latest_sha=$(gh_api 'application/vnd.github+json' \
@@ -63,7 +93,7 @@ anchor_status() {
     die "veil-net/anchor-releases latest release target_commitish \"$latest_sha\" is not a 40-hex SHA"
 
   latest_anchor=$(gh_api 'application/vnd.github.raw+json' \
-    "https://api.github.com/repos/veil-net/anchor-releases/contents/release.json?ref=$latest_sha" | anchor_of) ||
+    "https://api.github.com/repos/veil-net/anchor-releases/contents/release.json?ref=$latest_sha" | anchor_of release) ||
     die "could not read release.json at $latest_sha from veil-net/anchor-releases"
   [[ "$latest_anchor" =~ ^[0-9a-f]{40}$ ]] ||
     die "veil-net/anchor-releases release.json at $latest_sha did not name a 40-hex anchor commit"
@@ -85,7 +115,7 @@ anchor_status() {
       count=$((count + 1))
       [ "$sha" = "$latest_sha" ] && continue
       released_anchor=$(gh_api 'application/vnd.github.raw+json' \
-        "https://api.github.com/repos/veil-net/anchor-releases/contents/release.json?ref=$sha" | anchor_of) ||
+        "https://api.github.com/repos/veil-net/anchor-releases/contents/release.json?ref=$sha" | anchor_of release) ||
         die "could not read release.json at historical commit $sha from veil-net/anchor-releases"
       if [ "$lock" = "$released_anchor" ]; then
         printf 'ahead'
@@ -117,8 +147,11 @@ lock=$(git show "$HEAD_SHA:api/proto/anchor.lock.json" |
   die "api/proto/anchor.lock.json at $HEAD_SHA names \"$lock\", which is no anchor commit"
 status=$(anchor_status "$lock")
 case "$status" in
-  ahead | identical) ;;
+  ahead | identical | dev-latest) ;;
   behind | diverged)
+    if [ "$ANCHOR_CHANNEL" = dev-latest ]; then
+      die "api/proto/anchor.lock.json names anchor $lock, which neither anchor's dev-latest nor latest release holds. Publish a dev-latest build of anchor first, then this."
+    fi
     die "api/proto/anchor.lock.json names anchor $lock, which anchor's latest release does not hold: anchor has not released it. Ask anchor's owner for a release of anchor's main first, then this." ;;
   *)
     die "veil-net/anchor-releases lookup for anchor $lock answered unexpected status \"$status\"" ;;
@@ -126,4 +159,4 @@ esac
 
 [ -z "${BASE_FROM:-}" ] ||
   die "this pull request's base moved from $BASE_FROM to $BASE, and ci.yml, which an edit does not run, has not run since. Push to it again, or close and reopen it, so that it does."
-echo "branch-flow: $HEAD_REF into main, locked to anchor $lock, which anchor has released"
+echo "branch-flow: $HEAD_REF into main, locked to anchor $lock (${status}, channel=${ANCHOR_CHANNEL})"

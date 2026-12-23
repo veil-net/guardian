@@ -5,8 +5,9 @@ used by unit tests that parse or round-trip a committed credential sample
 (`conflux-node.sample.spec.ts`, `guardian.credential.spec.ts`) without requiring
 a live secret.
 
-**Live CI suites (`api`, `system`, and `test:e2e`) run under `dev-latest`
-binaries from `veil-net/anchor-releases` and a delegated dev-genesis credential
+**Live CI suites (`api`, `system`, and `test:e2e`) run under binaries from
+`veil-net/anchor-releases` (both `latest` and `dev-latest` pin to the single
+production genesis) and a delegated offline test guardian credential
 (`GUARDIAN_DEV_TEST_CREDENTIAL` / `GUARDIAN_TEST_CREDENTIAL`), not this
 fixture.** Production (`latest`) and dev (`dev-latest`) `anchord`/`conflux`
 binaries reject this tree because it descends from a synthetic test genesis;

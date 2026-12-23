@@ -15,7 +15,10 @@ import { randomBytes } from 'node:crypto';
 
 import { AnchorClient } from '../anchor/anchor.client';
 import { isExpiredDelegationError } from '../anchor/anchor.errors';
-import { Capability } from '../anchor/gen/anchor/v1/credentials';
+import {
+  Capability,
+  CredentialLink_Kind,
+} from '../anchor/gen/anchor/v1/credentials';
 import type { GuardianConfig } from '../config/guardian.config';
 import { credentialWindow } from '../conflux-node/conflux-node.credential';
 import { sealedAt } from '../crypto/seal';
@@ -40,6 +43,7 @@ import {
   CAPABILITY,
   POWERS,
   RealmChainVerifier,
+  grantsOf,
   inline,
   toNanos,
   type Grants,
@@ -718,17 +722,46 @@ export class RealmService {
       return 0;
     }
 
-    // Due: coming up, or signed under a chain of ours that has since been
-    // replaced -- every sub-realm's stored chain embeds the guardian realm's,
-    // so one re-signed before the last replacement still carries the old link.
-    // That second rule is what re-signs one that failed when the replacement
-    // was adopted, on the next pass rather than at its own expiry.
-    const stale = children.filter(
-      (child) =>
+    // Due: coming up, signed under a chain of ours that has since been
+    // replaced (every sub-realm's stored chain embeds the guardian realm's, so
+    // one re-signed before the last replacement still carries the old link),
+    // or missing any capability our current root chain grants (e.g. an upgraded
+    // stack whose pre-existing sub-realms still hold the old 4-cap chain
+    // without `CAPABILITY_POLICY` / `CAPABILITY_DATA`).
+    const parentGrants = await this.grants(parent).catch(() => null);
+    const stale: RealmRow[] = [];
+    for (const child of children) {
+      if (
         options.all ||
         child.notAfter <= due ||
-        child.updatedAt < parent.updatedAt,
-    );
+        child.updatedAt < parent.updatedAt
+      ) {
+        stale.push(child);
+        continue;
+      }
+      if (parentGrants) {
+        try {
+          // Parsed from our own DB row strictly as a staleness hint (a
+          // realm-only chain does not end in an anchor credential so anchord
+          // does not verify signatures here; every re-sign is verified below).
+          const read = await this.anchor.inspectCredential(
+            Buffer.from(child.chain, 'base64'),
+          );
+          const realmLinks = read.links.filter(
+            (link) => link.kind === CredentialLink_Kind.KIND_REALM,
+          );
+          const childGrants = grantsOf(realmLinks.map((link) => link.caps));
+          if (POWERS.some((p) => parentGrants[p] && !childGrants[p])) {
+            stale.push(child);
+          }
+        } catch (error) {
+          this.logger.warn(
+            `Could not inspect sub-realm ${child.name} for missing capabilities: ` +
+              `${(error as Error)?.message ?? String(error)}`,
+          );
+        }
+      }
+    }
     const rootSeed = this.rootSeed(parent);
     const parentChain = Buffer.from(parent.chain, 'base64');
 
@@ -1186,26 +1219,29 @@ export class RealmService {
 }
 
 /**
- * The powers a sub-realm may grant its members: all four.
+ * The powers a sub-realm may grant its members: all six.
  *
  * What a delegation leaves out is withheld from the whole subtree, so this is
  * the ceiling on every credential beneath, and every power is in it for one
  * holder: the admin node guardian runs in each realm (see `AdminNodeService`).
  * It orders telemetry from every member on its standing credential, and it is
- * given `block`, `taint` or `subnets` for the length of one operator's action.
- * An order is same-realm only, so the guardian realm's admin node cannot act
- * on a sub-realm's nodes: each realm needs its own, and its own ceiling.
+ * given `block`, `taint`, `subnets`, `policy` or `data` for the length of one
+ * operator's action. An order is same-realm only, so the guardian realm's admin
+ * node cannot act on a sub-realm's nodes: each realm needs its own, and its own
+ * ceiling.
  *
  * The ceiling is not who holds a power. Nodes are still issued with none (see
  * `issueNodeCredential`), and an admin node holds a power that acts on members
- * for at most ten minutes after an action. The root seed that could sign more
- * is sealed here, as it always was.
+ * or policy for at most ten minutes after an action. The root seed that could
+ * sign more is sealed here, as it always was.
  */
 export const SUB_REALM_CAPS: Capability[] = [
   Capability.CAPABILITY_TELEMETRY,
   Capability.CAPABILITY_BLOCK,
   Capability.CAPABILITY_TAINT,
   Capability.CAPABILITY_SUBNETS,
+  Capability.CAPABILITY_POLICY,
+  Capability.CAPABILITY_DATA,
 ];
 
 /** An admin node's standing credential: renewed daily, so a week is ample. */

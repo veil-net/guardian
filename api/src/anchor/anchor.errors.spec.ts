@@ -1,6 +1,7 @@
 import {
   BadRequestException,
   ConflictException,
+  ForbiddenException,
   InternalServerErrorException,
   Logger,
   NotImplementedException,
@@ -232,5 +233,19 @@ describe('mapGrpcError', () => {
         ),
       ).toBeInstanceOf(InternalServerErrorException);
     }
+  });
+
+  it('decodes REASON_POLICY_REFUSED and REASON_REALM_LIMIT_EXCEEDED as 403 without logging 500s', () => {
+    for (const [reason, message] of [
+      [Reason.REASON_POLICY_REFUSED, 'missing policy capability'],
+      [Reason.REASON_REALM_LIMIT_EXCEEDED, 'realm node limit exceeded'],
+    ] as const) {
+      const error = refusal(status.PERMISSION_DENIED, message, reason);
+      expect(anchorReason(error)).toBe(reason);
+      const mapped = mapGrpcError(error);
+      expect(mapped).toBeInstanceOf(ForbiddenException);
+      expect(mapped.message).toBe(message);
+    }
+    expect(errors).toEqual([]);
   });
 });
