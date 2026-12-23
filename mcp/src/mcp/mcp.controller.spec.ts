@@ -1051,7 +1051,12 @@ describe('McpController (Streamable HTTP)', () => {
         method: 'tools/call',
         params: {
           name: 'mirage_node',
-          arguments: { realmId: REALM_ID, nodeId: NODE_ID, ports: [22, 443] },
+          arguments: {
+            realmId: REALM_ID,
+            nodeId: NODE_ID,
+            prefixes: ['10.30.0.0/24'],
+            ports: [22, 443],
+          },
         },
       },
       'Bearer tok-p3-full',
@@ -1062,6 +1067,10 @@ describe('McpController (Streamable HTTP)', () => {
       expect.objectContaining({
         kind: 'mirage',
         targetNodeId: NODE_ID,
+        spec: expect.objectContaining({
+          prefixes: ['10.30.0.0/24'],
+          ports: [22, 443],
+        }),
       }),
     );
 
@@ -1120,8 +1129,124 @@ describe('McpController (Streamable HTTP)', () => {
       spec: {
         honeypotNodeId: HONEYPOT_ID,
         honeypotPort: 2222,
+        proto: 6,
       },
     });
+
+    // Verify tarpit default trickleIntervalMs is 0 when banner is empty
+    const tpCall = api.post.mock.calls.find(
+      (c) =>
+        c[0] === `/realms/${REALM_ID}/policies` &&
+        (c[2] as { kind?: string } | undefined)?.kind === 'tarpit',
+    );
+    expect(tpCall![2]).toMatchObject({
+      spec: { windowSize: 16, banner: '', trickleIntervalMs: 0 },
+    });
+
+    // Negative API-parity schema checks
+    for (const [id, name, args] of [
+      [
+        730,
+        'tarpit_node',
+        { realmId: REALM_ID, nodeId: NODE_ID, windowSize: 65 },
+      ],
+      [
+        731,
+        'tarpit_node',
+        {
+          realmId: REALM_ID,
+          nodeId: NODE_ID,
+          banner: '',
+          trickleIntervalMs: 1000,
+        },
+      ],
+      [
+        732,
+        'mirage_node',
+        { realmId: REALM_ID, nodeId: NODE_ID, prefixes: [] },
+      ],
+      [
+        733,
+        'mirage_node',
+        {
+          realmId: REALM_ID,
+          nodeId: NODE_ID,
+          prefixes: ['10.30.0.0/24', '10.30.0.0/24'],
+        },
+      ],
+      [
+        734,
+        'freeze_node_egress',
+        {
+          realmId: REALM_ID,
+          nodeId: NODE_ID,
+          reason: 'dup',
+          allowPrefixes: ['10.0.0.0/24', '10.0.0.0/24'],
+        },
+      ],
+      [
+        735,
+        'redirect_node_to_honeypot',
+        {
+          realmId: REALM_ID,
+          nodeId: NODE_ID,
+          honeypotNodeId: HONEYPOT_ID,
+          proto: 1,
+        },
+      ],
+      [
+        736,
+        'redirect_node_to_honeypot',
+        {
+          realmId: REALM_ID,
+          nodeId: NODE_ID,
+          honeypotNodeId: NODE_ID.toUpperCase(),
+        },
+      ],
+    ] as const) {
+      const bad = await rpc(
+        {
+          jsonrpc: '2.0',
+          id,
+          method: 'tools/call',
+          params: { name, arguments: args },
+        },
+        'Bearer tok-p3-full',
+      ).expect(200);
+      expect(parseRpc<{ isError?: boolean }>(bad.text).result.isError).toBe(
+        true,
+      );
+    }
+
+    // tools/call denial for single-scope caller invoking redirect_node_to_honeypot
+    auth.authenticate.mockResolvedValueOnce({
+      accessToken: 'tok-p3-pol',
+      subject: 'sub-p3-pol',
+      username: 'service-account-p3-pol',
+      clientId: 'p3-pol',
+      serviceAccountId: '00000000-0000-4000-8000-000000000021',
+      scopes: new Set(['policies:write']),
+      realmScope: 'all',
+    });
+    const denied = await rpc(
+      {
+        jsonrpc: '2.0',
+        id: 740,
+        method: 'tools/call',
+        params: {
+          name: 'redirect_node_to_honeypot',
+          arguments: {
+            realmId: REALM_ID,
+            nodeId: NODE_ID,
+            honeypotNodeId: HONEYPOT_ID,
+          },
+        },
+      },
+      'Bearer tok-p3-pol',
+    ).expect(200);
+    expect(parseRpc<{ isError?: boolean }>(denied.text).result.isError).toBe(
+      true,
+    );
 
     await rpc(
       {

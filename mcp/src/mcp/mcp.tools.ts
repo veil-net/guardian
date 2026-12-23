@@ -964,6 +964,23 @@ export function registerGuardianTools(
         }),
     );
 
+    const REASON_256 = z
+      .string()
+      .trim()
+      .min(1)
+      .refine(
+        (s) => Buffer.byteLength(s, 'utf8') <= 256,
+        'must be at most 256 bytes of UTF-8',
+      );
+    const BANNER_256 = z
+      .string()
+      .refine(
+        (s) => Buffer.byteLength(s, 'utf8') <= 256,
+        'must be at most 256 bytes of UTF-8',
+      );
+    const isValidPortRange = (portMin: number, portMax: number): boolean =>
+      (portMin === 0 && portMax === 0) ||
+      (portMin >= 1 && portMax >= portMin && portMax <= 65_535);
     const DEFENSE_TTL = z
       .number()
       .int()
@@ -989,9 +1006,9 @@ export function registerGuardianTools(
           ),
           portMin: z.number().int().min(0).max(65_535).default(0),
           portMax: z.number().int().min(0).max(65_535).default(0),
-          windowSize: z.number().int().min(0).max(65_535).default(16),
-          trickleIntervalMs: z.number().int().min(0).max(60_000).default(1000),
-          banner: z.string().max(256).default(''),
+          windowSize: z.number().int().min(0).max(64).default(16),
+          trickleIntervalMs: z.number().int().min(0).max(60_000).default(0),
+          banner: BANNER_256.default(''),
           durationMinutes: DEFENSE_TTL,
         },
         annotations: MUTATING,
@@ -1006,24 +1023,49 @@ export function registerGuardianTools(
         trickleIntervalMs,
         banner,
         durationMinutes,
-      }) =>
-        api.post(`/realms/${encodeURIComponent(realmId)}/policies`, ctx, {
-          kind: 'tarpit',
-          name: `MCP tarpit ${nodeId.slice(0, 8)}`,
-          targetNodeId: nodeId,
-          notAfter: new Date(
-            Date.now() + durationMinutes * 60_000,
-          ).toISOString(),
-          spec: {
-            id: `mcp-tp-${nodeId.slice(0, 8)}`,
-            ...(dstPrefix !== undefined ? { dstPrefix } : {}),
-            portMin,
-            portMax,
-            windowSize,
-            trickleIntervalMs,
-            banner,
+      }) => {
+        if (!isValidPortRange(portMin, portMax)) {
+          return Promise.reject(
+            new Error(
+              'portMin/portMax must be 0..0 or 1..65535 with portMax >= portMin',
+            ),
+          );
+        }
+        if (banner.length > 0) {
+          if (trickleIntervalMs < 100 || trickleIntervalMs > 60_000) {
+            return Promise.reject(
+              new Error(
+                'trickleIntervalMs must be 100..60000 when banner is non-empty',
+              ),
+            );
+          }
+        } else if (trickleIntervalMs !== 0) {
+          return Promise.reject(
+            new Error('trickleIntervalMs must be 0 when banner is empty'),
+          );
+        }
+        return api.post(
+          `/realms/${encodeURIComponent(realmId)}/policies`,
+          ctx,
+          {
+            kind: 'tarpit',
+            name: `MCP tarpit ${nodeId.slice(0, 8)}`,
+            targetNodeId: nodeId,
+            notAfter: new Date(
+              Date.now() + durationMinutes * 60_000,
+            ).toISOString(),
+            spec: {
+              id: `mcp-tp-${nodeId.slice(0, 8)}`,
+              ...(dstPrefix !== undefined ? { dstPrefix } : {}),
+              portMin,
+              portMax,
+              windowSize,
+              trickleIntervalMs,
+              banner,
+            },
           },
-        }),
+        );
+      },
     );
 
     register(
@@ -1036,12 +1078,31 @@ export function registerGuardianTools(
         inputSchema: {
           realmId: UUID.describe('Realm UUID'),
           nodeId: UUID.describe('Target node UUID'),
-          prefixes: z.array(CIDR_PREFIX).max(16).default([]),
+          prefixes: z
+            .array(CIDR_PREFIX)
+            .min(1)
+            .max(16)
+            .refine(
+              (items) => new Set(items).size === items.length,
+              'prefixes must be unique',
+            ),
           ports: z
             .array(z.number().int().min(1).max(65_535))
             .max(64)
+            .refine(
+              (items) => new Set(items).size === items.length,
+              'ports must be unique',
+            )
             .default([]),
-          banners: z.array(z.string().max(256)).max(16).default([]),
+          banners: z
+            .array(
+              BANNER_256.refine(
+                (s) => s.length > 0,
+                'banner must not be empty',
+              ),
+            )
+            .max(16)
+            .default([]),
           durationMinutes: DEFENSE_TTL,
         },
         annotations: MUTATING,
@@ -1073,17 +1134,16 @@ export function registerGuardianTools(
         inputSchema: {
           realmId: UUID.describe('Realm UUID'),
           nodeId: UUID.describe('Target node UUID'),
-          reason: z
-            .string()
-            .trim()
-            .min(1)
-            .refine(
-              (s) => Buffer.byteLength(s, 'utf8') <= 256,
-              'must be at most 256 bytes of UTF-8',
-            )
-            .describe('Audit reason for freezing egress'),
+          reason: REASON_256.describe('Audit reason for freezing egress'),
           sendIcmp: z.boolean().default(false),
-          allowPrefixes: z.array(CIDR_PREFIX).max(64).default([]),
+          allowPrefixes: z
+            .array(CIDR_PREFIX)
+            .max(64)
+            .refine(
+              (items) => new Set(items).size === items.length,
+              'allowPrefixes must be unique',
+            )
+            .default([]),
           durationMinutes: DEFENSE_TTL,
         },
         annotations: MUTATING,
@@ -1115,7 +1175,14 @@ export function registerGuardianTools(
         inputSchema: {
           realmId: UUID.describe('Realm UUID'),
           grantRowId: UUID.describe('JIT grant row UUID'),
-          reason: z.string().trim().max(256).optional(),
+          reason: z
+            .string()
+            .trim()
+            .refine(
+              (s) => Buffer.byteLength(s, 'utf8') <= 256,
+              'must be at most 256 bytes of UTF-8',
+            )
+            .optional(),
         },
         annotations: DESTRUCTIVE,
       },
@@ -1146,7 +1213,14 @@ export function registerGuardianTools(
               'Active honeypot node UUID (must differ from nodeId)',
             ),
             dstPrefix: CIDR_PREFIX.optional(),
-            proto: z.number().int().min(0).max(255).default(6),
+            proto: z
+              .number()
+              .int()
+              .refine(
+                (p) => p === 0 || p === 6 || p === 17,
+                'proto must be 0, 6, or 17',
+              )
+              .default(6),
             portMin: z.number().int().min(0).max(65_535).default(0),
             portMax: z.number().int().min(0).max(65_535).default(0),
             honeypotPort: z.number().int().min(1).max(65_535).default(2222),
@@ -1165,9 +1239,16 @@ export function registerGuardianTools(
           honeypotPort,
           durationMinutes,
         }) => {
-          if (honeypotNodeId === nodeId) {
+          if (honeypotNodeId.toLowerCase() === nodeId.toLowerCase()) {
             return Promise.reject(
               new Error('honeypotNodeId must differ from nodeId'),
+            );
+          }
+          if (!isValidPortRange(portMin, portMax)) {
+            return Promise.reject(
+              new Error(
+                'portMin/portMax must be 0..0 or 1..65535 with portMax >= portMin',
+              ),
             );
           }
           return api.post(

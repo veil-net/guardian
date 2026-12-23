@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 
 import {
+  FILTER,
   GROUP_UNTRUSTED,
   GROUPS,
   KIND_FILTER,
@@ -67,8 +68,11 @@ describe('the tools’ lists', () => {
     });
   });
 
-  it('take each probe and refusal filter the API takes beside the flows’', () => {
+  it('take each flow, probe and refusal filter the API takes', () => {
     const own = new Set(api.FLOW_FILTERS);
+    expect(Object.keys(FILTER).sort()).toEqual(
+      [...new Set(['from', 'to', 'nodes', ...api.FLOW_FILTERS])].sort(),
+    );
     expect(Object.keys(KIND_FILTER).sort()).toEqual(
       [
         'kind',

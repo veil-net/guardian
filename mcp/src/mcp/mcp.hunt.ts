@@ -488,7 +488,7 @@ const CATEGORY = z.enum([
 ]);
 
 /** What every flow-record query may narrow by, besides its realm. */
-const FILTER = {
+export const FILTER = {
   from: TIME.optional().describe(
     'Window start (ISO 8601), by each record’s end; the hour to now when absent. At most 7 days.',
   ),
@@ -528,6 +528,12 @@ const FILTER = {
   outcome: SOME(z.enum(OUTCOMES)).describe(
     'How the flow went: answered, refused (a TCP reset or an ICMP unreachable), unanswered, or unknown. A record from a node that sends no outcomes matches none',
   ),
+  ruleId: NAMES.describe('Policy rule ID that matched or refused the record'),
+  grantId: NAMES.describe('JIT grant ID associated with the record'),
+  jitElevated: z
+    .boolean()
+    .optional()
+    .describe('Flows admitted under a temporary JIT grant'),
 };
 
 /**
@@ -1056,7 +1062,7 @@ Ask \`search_flow_records\` or \`summarize_flow_records\` for \`kind: "refusals"
 |---|---|
 | \`id\` | The record's id, as \`refusal:7\`: no flow record's, so \`get_flow_record\` and a finding's \`records\` refuse it |
 | \`nodeId\` | The node whose anchor refused it |
-| \`stage\` | Where it was refused: \`knock\`, \`gate\`, \`handshake\`, \`introduction\`, \`resource\`, \`switch\`, \`translation\`, \`send\`, \`circuit\`, \`relay\`, \`order\`, \`host_defense\` |
+| \`stage\` | Where it was refused: \`knock\`, \`gate\`, \`handshake\`, \`introduction\`, \`resource\`, \`switch\`, \`translation\`, \`send\`, \`circuit\`, \`relay\`, \`order\`, \`policy\`, \`host_defense\` |
 | \`reason\` | The stage's own name for why: \`replayed\`, \`not_admitted\`, \`blocked\`, \`realm_separated\` … |
 | \`sourceAddress\` | The address it came from, without its port: the underlay's (a UDP source, which can be spoofed); at the translator, the sending member's overlay address; at the switch, only for \`forwarding-refused\`: whatever source the packet carried, unchecked, which a member can forge; none over the stream fallback |
 | \`peer\` | The anchor it came from or was for |
@@ -1067,7 +1073,7 @@ Ask \`search_flow_records\` or \`summarize_flow_records\` for \`kind: "refusals"
 | \`count\` | How many were refused in the minute |
 | \`startTime\`, \`endTime\` | The minute; windows filter by \`endTime\` |
 
-Filters: \`nodes\`, \`stage\`, \`reason\`, \`sourceAddress\` (an address or a network), \`peer\`, \`destination\` and \`overflow\`. Summaries group by \`node\`, \`stage\`, \`reason\`, \`sourceAddress\`, \`peer\`, \`destination\` or \`time\`; each group has its records, refusals (the counts added up), and first and last seen. A search sorts by \`end\`; a summary by \`refusals\` (the default), \`records\`, \`first\` or \`last\`.
+Filters: \`nodes\`, \`stage\`, \`reason\`, \`sourceAddress\` (an address or a network), \`peer\`, \`destination\`, \`ruleId\`, \`grantId\` and \`overflow\`. Summaries group by \`node\`, \`stage\`, \`reason\`, \`sourceAddress\`, \`peer\`, \`destination\` or \`time\`; each group has its records, refusals (the counts added up), and first and last seen. A search sorts by \`end\`; a summary by \`refusals\` (the default), \`records\`, \`first\` or \`last\`.
 
 A kind takes its own filters, fields and groupings, and a query naming another kind's is refused with what it takes. \`compare_flow_windows\` and \`get_flow_record\` read flow records alone. A finding's \`records\` are flow record ids: cite probe summaries and refusals by a saved query, with its \`kind\`.
 `;
