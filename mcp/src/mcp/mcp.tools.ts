@@ -901,6 +901,305 @@ export function registerGuardianTools(
       ),
   );
 
+  // --- Policies, JIT grants & Active Defense (PR 3) -------------------------
+
+  register(
+    'list_jit_grants',
+    ['jit-grants:read'],
+    {
+      title: 'List JIT Grants',
+      description:
+        'Lists temporary network L4 just-in-time access grants visible to this service account.',
+      inputSchema: {
+        realmId: UUID.describe('Realm UUID'),
+        status: z
+          .enum(['pending', 'active', 'denied', 'revoked', 'expired'])
+          .optional()
+          .describe('Optional filter by grant status'),
+      },
+      annotations: READ_ONLY,
+    },
+    ({ realmId, status }) =>
+      api.get(`/realms/${encodeURIComponent(realmId)}/jit-grants`, ctx, {
+        ...(status !== undefined ? { status } : {}),
+      }),
+  );
+
+  if (caller.realmScope !== 'owned-nodes') {
+    register(
+      'list_policies',
+      ['policies:read'],
+      {
+        title: 'List Realm Policies',
+        description:
+          'Lists replicated anchor/policy/1 entries in a realm. Compartment names are redacted unless the caller holds policies:write.',
+        inputSchema: {
+          realmId: UUID.describe('Realm UUID'),
+          kind: z
+            .enum([
+              'rules',
+              'rate-limit',
+              'residency',
+              'canary',
+              'tarpit',
+              'mirage',
+              'freeze-egress',
+              'redirect',
+              'crypto-gate',
+              'dns',
+            ])
+            .optional()
+            .describe('Optional filter by policy kind'),
+          status: z
+            .enum(['active', 'paused', 'expired', 'deleted'])
+            .optional()
+            .describe('Optional filter by policy status'),
+        },
+        annotations: READ_ONLY,
+      },
+      ({ realmId, kind, status }) =>
+        api.get(`/realms/${encodeURIComponent(realmId)}/policies`, ctx, {
+          ...(kind !== undefined ? { kind } : {}),
+          ...(status !== undefined ? { status } : {}),
+        }),
+    );
+
+    const DEFENSE_TTL = z
+      .number()
+      .int()
+      .min(1)
+      .max(60)
+      .default(30)
+      .describe(
+        'Required TTL in minutes (1-60, default 30); automatically expires on its own',
+      );
+
+    register(
+      'tarpit_node',
+      ['policies:write'],
+      {
+        title: 'Tarpit Node',
+        description:
+          'Publishes a TTL-bounded TCP tarpit policy on a node to slow down suspect traffic.',
+        inputSchema: {
+          realmId: UUID.describe('Realm UUID'),
+          nodeId: UUID.describe('Target node UUID'),
+          dstPrefix: CIDR_PREFIX.optional().describe(
+            'Optional destination CIDR prefix',
+          ),
+          portMin: z.number().int().min(0).max(65_535).default(0),
+          portMax: z.number().int().min(0).max(65_535).default(0),
+          windowSize: z.number().int().min(0).max(65_535).default(16),
+          trickleIntervalMs: z.number().int().min(0).max(60_000).default(1000),
+          banner: z.string().max(256).default(''),
+          durationMinutes: DEFENSE_TTL,
+        },
+        annotations: MUTATING,
+      },
+      ({
+        realmId,
+        nodeId,
+        dstPrefix,
+        portMin,
+        portMax,
+        windowSize,
+        trickleIntervalMs,
+        banner,
+        durationMinutes,
+      }) =>
+        api.post(`/realms/${encodeURIComponent(realmId)}/policies`, ctx, {
+          kind: 'tarpit',
+          name: `MCP tarpit ${nodeId.slice(0, 8)}`,
+          targetNodeId: nodeId,
+          notAfter: new Date(
+            Date.now() + durationMinutes * 60_000,
+          ).toISOString(),
+          spec: {
+            id: `mcp-tp-${nodeId.slice(0, 8)}`,
+            ...(dstPrefix !== undefined ? { dstPrefix } : {}),
+            portMin,
+            portMax,
+            windowSize,
+            trickleIntervalMs,
+            banner,
+          },
+        }),
+    );
+
+    register(
+      'mirage_node',
+      ['policies:write'],
+      {
+        title: 'Mirage Node',
+        description:
+          'Publishes a TTL-bounded mirage deception policy on a node advertising fake ports/prefixes.',
+        inputSchema: {
+          realmId: UUID.describe('Realm UUID'),
+          nodeId: UUID.describe('Target node UUID'),
+          prefixes: z.array(CIDR_PREFIX).max(16).default([]),
+          ports: z.array(z.number().int().min(1).max(65_535)).max(64).default([]),
+          banners: z.array(z.string().max(256)).max(16).default([]),
+          durationMinutes: DEFENSE_TTL,
+        },
+        annotations: MUTATING,
+      },
+      ({ realmId, nodeId, prefixes, ports, banners, durationMinutes }) =>
+        api.post(`/realms/${encodeURIComponent(realmId)}/policies`, ctx, {
+          kind: 'mirage',
+          name: `MCP mirage ${nodeId.slice(0, 8)}`,
+          targetNodeId: nodeId,
+          notAfter: new Date(
+            Date.now() + durationMinutes * 60_000,
+          ).toISOString(),
+          spec: {
+            id: `mcp-mg-${nodeId.slice(0, 8)}`,
+            prefixes,
+            ports,
+            banners,
+          },
+        }),
+    );
+
+    register(
+      'freeze_node_egress',
+      ['policies:write'],
+      {
+        title: 'Freeze Node Egress',
+        description:
+          'Publishes a TTL-bounded egress freeze policy on a node to halt suspected exfiltration while keeping control sync alive.',
+        inputSchema: {
+          realmId: UUID.describe('Realm UUID'),
+          nodeId: UUID.describe('Target node UUID'),
+          reason: z
+            .string()
+            .trim()
+            .min(1)
+            .refine(
+              (s) => Buffer.byteLength(s, 'utf8') <= 256,
+              'must be at most 256 bytes of UTF-8',
+            )
+            .describe('Audit reason for freezing egress'),
+          sendIcmp: z.boolean().default(false),
+          allowPrefixes: z.array(CIDR_PREFIX).max(64).default([]),
+          durationMinutes: DEFENSE_TTL,
+        },
+        annotations: MUTATING,
+      },
+      ({
+        realmId,
+        nodeId,
+        reason,
+        sendIcmp,
+        allowPrefixes,
+        durationMinutes,
+      }) =>
+        api.post(`/realms/${encodeURIComponent(realmId)}/policies`, ctx, {
+          kind: 'freeze-egress',
+          name: `MCP freeze egress ${nodeId.slice(0, 8)}`,
+          targetNodeId: nodeId,
+          notAfter: new Date(
+            Date.now() + durationMinutes * 60_000,
+          ).toISOString(),
+          spec: {
+            id: `mcp-fe-${nodeId.slice(0, 8)}`,
+            reason,
+            sendIcmp,
+            allowPrefixes,
+          },
+        }),
+    );
+
+    register(
+      'revoke_jit_grant',
+      ['jit-grants:write'],
+      {
+        title: 'Revoke JIT Grant',
+        description:
+          'Revokes an active network L4 JIT grant and requests termination of active flows carrying its grant ID.',
+        inputSchema: {
+          realmId: UUID.describe('Realm UUID'),
+          grantRowId: UUID.describe('JIT grant row UUID'),
+          reason: z.string().trim().max(256).optional(),
+        },
+        annotations: DESTRUCTIVE,
+      },
+      ({ realmId, grantRowId, reason }) =>
+        api.post(
+          `/realms/${encodeURIComponent(realmId)}/jit-grants/${encodeURIComponent(grantRowId)}/revoke`,
+          ctx,
+          reason !== undefined ? { reason } : {},
+        ),
+    );
+
+    // Redirecting traffic to a honeypot requires BOTH policies:write AND node-control:write.
+    if (
+      hasPermission(caller.scopes, 'policies:write') &&
+      hasPermission(caller.scopes, 'node-control:write')
+    ) {
+      register(
+        'redirect_node_to_honeypot',
+        ['policies:write'],
+        {
+          title: 'Redirect Node To Honeypot',
+          description:
+            'Publishes a TTL-bounded honeypot redirect policy on a node (requires both policies:write and node-control:write).',
+          inputSchema: {
+            realmId: UUID.describe('Realm UUID'),
+            nodeId: UUID.describe('Suspect source/target node UUID'),
+            honeypotNodeId: UUID.describe(
+              'Active honeypot node UUID (must differ from nodeId)',
+            ),
+            dstPrefix: CIDR_PREFIX.optional(),
+            proto: z.number().int().min(0).max(255).default(6),
+            portMin: z.number().int().min(0).max(65_535).default(0),
+            portMax: z.number().int().min(0).max(65_535).default(0),
+            honeypotPort: z.number().int().min(1).max(65_535).default(2222),
+            durationMinutes: DEFENSE_TTL,
+          },
+          annotations: DESTRUCTIVE,
+        },
+        ({
+          realmId,
+          nodeId,
+          honeypotNodeId,
+          dstPrefix,
+          proto,
+          portMin,
+          portMax,
+          honeypotPort,
+          durationMinutes,
+        }) => {
+          if (honeypotNodeId === nodeId) {
+            return Promise.reject(
+              new Error('honeypotNodeId must differ from nodeId'),
+            );
+          }
+          return api.post(
+            `/realms/${encodeURIComponent(realmId)}/policies`,
+            ctx,
+            {
+              kind: 'redirect',
+              name: `MCP redirect ${nodeId.slice(0, 8)}`,
+              targetNodeId: nodeId,
+              notAfter: new Date(
+                Date.now() + durationMinutes * 60_000,
+              ).toISOString(),
+              spec: {
+                id: `mcp-rd-${nodeId.slice(0, 8)}`,
+                honeypotNodeId,
+                honeypotPort,
+                ...(dstPrefix !== undefined ? { dstPrefix } : {}),
+                proto,
+                portMin,
+                portMax,
+              },
+            },
+          );
+        },
+      );
+    }
+  }
+
   register(
     'kill_node_flows',
     ['node-control:write'],
