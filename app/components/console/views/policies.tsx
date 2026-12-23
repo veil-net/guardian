@@ -260,9 +260,9 @@ function PoliciesContent() {
     rule: ApiRuleSpec
   } | null>(null)
   const [simRealm, setSimRealm] = React.useState<string | null>(null)
-  const [defenseRealm, setDefenseRealm] = React.useState<string | null>(null)
+  const [defenseRealm, setDefenseRealm] = React.useState<{ realmId: string } | null>(null)
   const [blockTarget, setBlockTarget] = React.useState<ApiPolicy | null>(null)
-  const [dnsRealm, setDnsRealm] = React.useState<string | null>(null)
+  const [dnsRealm, setDnsRealm] = React.useState<{ realmId: string } | null>(null)
 
   const policies = useRealmPolicies(realmId, { enabled: Boolean(realm) && g.can.policiesRead })
   const createPolicy = useCreatePolicy(realmId)
@@ -418,13 +418,13 @@ function PoliciesContent() {
       </div>
     ) : tab === "defense" ? (
       canEdit ? (
-        <Button size="sm" onClick={() => setDefenseRealm(realm.id)}>
+        <Button size="sm" onClick={() => setDefenseRealm({ realmId: realm.id })}>
           <PlusIcon data-icon="inline-start" />
           Add defense or trap
         </Button>
       ) : null
     ) : canEdit ? (
-      <Button size="sm" onClick={() => setDnsRealm(realm.id)}>
+      <Button size="sm" onClick={() => setDnsRealm({ realmId: realm.id })}>
         <PlusIcon data-icon="inline-start" />
         Add domain rule
       </Button>
@@ -1030,7 +1030,7 @@ function PoliciesContent() {
                         </p>
                       </div>
                       {canEdit && (
-                        <Button variant="outline" size="xs" onClick={() => setDnsRealm(realm.id)}>
+                        <Button variant="outline" size="xs" onClick={() => setDnsRealm({ realmId: realm.id })}>
                           Add
                         </Button>
                       )}
@@ -1065,20 +1065,23 @@ function PoliciesContent() {
         editing={ruleDialog.realmId === realm.id ? ruleDialog.editing : null}
         nodes={realmNodes}
         onOpenChange={(open) => {
+          const origin = ruleDialog
           const rId = realm.id
           setRuleDialog((prev) => {
-            if (open) return { ...prev, open: true, realmId: rId }
-            return prev.realmId === rId ? { realmId: "", open: false, editing: null } : prev
+            if (open) {
+              return prev.realmId === rId ? { ...prev, open: true } : { realmId: rId, open: true, editing: null }
+            }
+            return prev === origin ? { realmId: "", open: false, editing: null } : prev
           })
         }}
         onSave={async (rule) => {
-          const originRealm = realm.id
-          if (ruleDialog.realmId !== originRealm) return
+          const origin = ruleDialog
+          if (origin.realmId !== realm.id) return
           const exists = rules.some((x) => x.id === rule.id)
           const next = exists ? rules.map((x) => (x.id === rule.id ? rule : x)) : [rule, ...rules]
           await saveRuleList(next)
           setRuleDialog((prev) =>
-            prev.realmId === originRealm ? { realmId: "", open: false, editing: null } : prev
+            prev === origin ? { realmId: "", open: false, editing: null } : prev
           )
         }}
       />
@@ -1115,16 +1118,17 @@ function PoliciesContent() {
       />
 
       <DefenseWizardDialog
-        key={`${realm.id}-${defenseRealm === realm.id ? "open" : "closed"}`}
-        open={defenseRealm === realm.id}
+        key={`${realm.id}-${defenseRealm?.realmId === realm.id ? "open" : "closed"}`}
+        open={defenseRealm?.realmId === realm.id}
         onOpenChange={(open) => {
-          const originRealm = realm.id
-          setDefenseRealm((cur) => (open ? originRealm : cur === originRealm ? null : cur))
+          const origin = defenseRealm
+          const rId = realm.id
+          setDefenseRealm((cur) => (open ? { realmId: rId } : cur === origin ? null : cur))
         }}
         nodes={realmNodes}
         canRedirect={canRedirect}
         onSubmit={async (kind, name, targetNodeId, spec, notAfter) => {
-          const originRealm = realm.id
+          const origin = defenseRealm
           if (kind === "canary" && canaryPolicy) {
             const newRules = Array.isArray(spec.rules) ? spec.rules : []
             await updatePolicy.mutateAsync({
@@ -1136,7 +1140,7 @@ function PoliciesContent() {
             await createPolicy.mutateAsync({ kind, name, targetNodeId, spec, notAfter })
             g.flash(`${name} published`)
           }
-          setDefenseRealm((cur) => (cur === originRealm ? null : cur))
+          setDefenseRealm((cur) => (cur === origin ? null : cur))
         }}
       />
 
@@ -1158,15 +1162,16 @@ function PoliciesContent() {
       />
 
       <DnsAddDialog
-        key={`${realm.id}:${dnsRealm === realm.id ? "open" : "closed"}`}
-        open={dnsRealm === realm.id}
+        key={`${realm.id}:${dnsRealm?.realmId === realm.id ? "open" : "closed"}`}
+        open={dnsRealm?.realmId === realm.id}
         onOpenChange={(open) => {
-          const originRealm = realm.id
-          setDnsRealm((cur) => (open ? originRealm : cur === originRealm ? null : cur))
+          const origin = dnsRealm
+          const rId = realm.id
+          setDnsRealm((cur) => (open ? { realmId: rId } : cur === origin ? null : cur))
         }}
         policy={dnsPolicy}
         onSave={async (spec) => {
-          const originRealm = realm.id
+          const origin = dnsRealm
           if (dnsPolicy) {
             await updatePolicy.mutateAsync({ policyId: dnsPolicy.id, body: { spec } })
           } else {
@@ -1177,7 +1182,7 @@ function PoliciesContent() {
             })
           }
           g.flash("Domain rule added")
-          setDnsRealm((cur) => (cur === originRealm ? null : cur))
+          setDnsRealm((cur) => (cur === origin ? null : cur))
         }}
       />
     </Page>

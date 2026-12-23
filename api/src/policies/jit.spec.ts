@@ -949,11 +949,10 @@ describe('JitController & JitService', () => {
     );
     const origFindRow = findRowSpy.getMockImplementation()!;
     const activeRow = await origFindRow(REALM_ID, active.id);
+    expect(activeRow).not.toBeNull();
     findRowSpy
       .mockImplementationOnce(origFindRow)
-      .mockResolvedValueOnce(
-        activeRow ? { ...activeRow, status: 'revoked' } : null,
-      );
+      .mockResolvedValueOnce({ ...activeRow!, status: 'revoked' });
     await expect(
       h.controller.extend(
         REALM_ID,
@@ -988,15 +987,21 @@ describe('JitController & JitService', () => {
       BigInt(Date.parse(active.notAfter)) * 1_000_000n,
     );
 
-    // Branch 3: re-publish fails with 4xx (e.g., lapsed NotAfter) -> fall back to revokeJit
+    // Branch 3: re-publish fails with gRPC INVALID_ARGUMENT (400 lapsed NotAfter) -> fall back to revokeJit
     h.adminClient.revokeJit.mockClear();
     h.adminClient.grantJit.mockClear();
     updateRowSpy.mockRejectedValueOnce(new Error('db write lost'));
+    const invalidErr: ServiceError = Object.assign(
+      new Error('JIT grant requires a future NotAfter'),
+      {
+        code: GrpcStatus.INVALID_ARGUMENT,
+        details: 'JIT grant requires a future NotAfter',
+        metadata: new Metadata(),
+      },
+    );
     h.adminClient.grantJit
       .mockResolvedValueOnce({ reached: 2 })
-      .mockRejectedValueOnce(
-        new BadRequestException('JIT grant requires a future NotAfter'),
-      );
+      .mockRejectedValueOnce(invalidErr);
     await expect(
       h.controller.extend(
         REALM_ID,
@@ -1011,5 +1016,28 @@ describe('JitController & JitService', () => {
       active.grantId,
       expect.any(Number),
     ]);
+
+    // Branch 4: re-publish fails with gRPC NOT_FOUND (404 peer unknown) -> do NOT revoke active grant
+    h.adminClient.revokeJit.mockClear();
+    h.adminClient.grantJit.mockClear();
+    updateRowSpy.mockRejectedValueOnce(new Error('db write lost'));
+    const notFoundErr: ServiceError = Object.assign(new Error('peer unknown'), {
+      code: GrpcStatus.NOT_FOUND,
+      details: 'peer unknown',
+      metadata: new Metadata(),
+    });
+    h.adminClient.grantJit
+      .mockResolvedValueOnce({ reached: 2 })
+      .mockRejectedValueOnce(notFoundErr);
+    await expect(
+      h.controller.extend(
+        REALM_ID,
+        active.id,
+        { notAfter: futureIso(180) },
+        ADMIN,
+        ACTOR_ADMIN,
+      ),
+    ).rejects.toThrow('db write lost');
+    expect(h.adminClient.revokeJit.mock.calls).toHaveLength(0);
   });
 });

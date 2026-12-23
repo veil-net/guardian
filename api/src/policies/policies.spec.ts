@@ -1350,7 +1350,7 @@ describe('PoliciesController & PoliciesService', () => {
       expect.any(Number),
     ]);
 
-    // Branch 5: re-publish fails with 4xx (e.g., lapsed notAfter / revoked target) -> fall back to deleteTarpit
+    // Branch 5: re-publish fails with gRPC INVALID_ARGUMENT (400) -> fall back to deleteTarpit
     h.adminClient.deleteTarpit.mockClear();
     h.adminClient.publishTarpit.mockClear();
     jest
@@ -1361,9 +1361,17 @@ describe('PoliciesController & PoliciesService', () => {
         'updateRow',
       )
       .mockRejectedValueOnce(new Error('db write lost'));
+    const invalidErr: ServiceError = Object.assign(
+      new Error('it would end before now'),
+      {
+        code: GrpcStatus.INVALID_ARGUMENT,
+        details: 'it would end before now',
+        metadata: new Metadata(),
+      },
+    );
     h.adminClient.publishTarpit
       .mockResolvedValueOnce({ reached: 2 })
-      .mockRejectedValueOnce(new BadRequestException('lapsed expiry'));
+      .mockRejectedValueOnce(invalidErr);
     await expect(
       h.controller.update(
         REALM_ID,
@@ -1377,5 +1385,35 @@ describe('PoliciesController & PoliciesService', () => {
       ANCHOR_A,
       expect.any(Number),
     ]);
+
+    // Branch 6: re-publish fails with gRPC NOT_FOUND (404 peer unknown) -> do NOT delete active policy
+    h.adminClient.deleteTarpit.mockClear();
+    h.adminClient.publishTarpit.mockClear();
+    jest
+      .spyOn(
+        h.service as unknown as {
+          updateRow: () => Promise<RealmPolicyRow | null>;
+        },
+        'updateRow',
+      )
+      .mockRejectedValueOnce(new Error('db write lost'));
+    const notFoundErr: ServiceError = Object.assign(new Error('peer unknown'), {
+      code: GrpcStatus.NOT_FOUND,
+      details: 'peer unknown',
+      metadata: new Metadata(),
+    });
+    h.adminClient.publishTarpit
+      .mockResolvedValueOnce({ reached: 2 })
+      .mockRejectedValueOnce(notFoundErr);
+    await expect(
+      h.controller.update(
+        REALM_ID,
+        existing.id,
+        { name: 'Keep enforcement' },
+        ADMIN,
+        ACTOR,
+      ),
+    ).rejects.toThrow('db write lost');
+    expect(h.adminClient.deleteTarpit.mock.calls).toHaveLength(0);
   });
 });

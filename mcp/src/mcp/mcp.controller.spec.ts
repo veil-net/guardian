@@ -1341,6 +1341,11 @@ describe('McpController (Streamable HTTP)', () => {
       'Bearer tok-p3-full',
     ).expect(200);
     expect(parseRpc<{ isError?: boolean }>(revokePadded.text).result.isError).not.toBe(true);
+    expect(api.post).toHaveBeenCalledWith(
+      `/realms/${REALM_ID}/jit-grants/${GRANT_ROW_ID}/revoke`,
+      expect.anything(),
+      { reason: 'a'.repeat(255) },
+    );
     const paddedBoundary = `  ${'a'.repeat(256)}  `;
     const freezeBoundary = await rpc(
       {

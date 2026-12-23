@@ -538,7 +538,7 @@ export class JitService
           const mapped = controlError(publishErr);
           const unpublishable =
             current.notAfter.getTime() <= Date.now() ||
-            (mapped instanceof HttpException && mapped.getStatus() < 500);
+            mapped instanceof BadRequestException;
           this.logger.error(
             `Failed to re-publish JIT grant ${current.grantId}: ${scrubBindings(publishErr instanceof Error ? publishErr.message : String(publishErr))}`,
           );

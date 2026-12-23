@@ -118,7 +118,7 @@ function JitContent() {
   const realmId = params.realm || fallback
   const realm = g.realms.find((r) => r.id === realmId)
   const [filter, setFilter] = React.useState<JitFilter>("pending")
-  const [requestRealm, setRequestRealm] = React.useState<string | null>(null)
+  const [requestRealm, setRequestRealm] = React.useState<{ realmId: string } | null>(null)
   const [revokeTarget, setRevokeTarget] = React.useState<ApiJitGrant | null>(null)
   const [pendingId, setPendingId] = React.useState<string | null>(null)
 
@@ -337,7 +337,7 @@ function JitContent() {
             <Button
               size="sm"
               disabled={Boolean(requestDisabledReason)}
-              onClick={() => setRequestRealm(realm.id)}
+              onClick={() => setRequestRealm({ realmId: realm.id })}
             >
               <PlusIcon data-icon="inline-start" />
               Request temporary access
@@ -475,19 +475,20 @@ function JitContent() {
       )}
 
       <RequestJitDialog
-        key={`${realm.id}-${requestRealm === realm.id ? "open" : "closed"}`}
-        open={requestRealm === realm.id}
+        key={`${realm.id}-${requestRealm?.realmId === realm.id ? "open" : "closed"}`}
+        open={requestRealm?.realmId === realm.id}
         onOpenChange={(open) => {
-          const originRealm = realm.id
-          setRequestRealm((cur) => (open ? originRealm : cur === originRealm ? null : cur))
+          const origin = requestRealm
+          const rId = realm.id
+          setRequestRealm((cur) => (open ? { realmId: rId } : cur === origin ? null : cur))
         }}
         isScopedToOwned={isScopedToOwned}
         nodes={isScopedToOwned ? ownedRealmNodes : realmNodes}
         onSubmit={async (payload) => {
-          const originRealm = realm.id
+          const origin = requestRealm
           await requestJit.mutateAsync(payload)
           g.flash("Temporary access requested")
-          setRequestRealm((cur) => (cur === originRealm ? null : cur))
+          setRequestRealm((cur) => (cur === origin ? null : cur))
         }}
       />
 

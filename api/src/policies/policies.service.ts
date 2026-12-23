@@ -2,7 +2,6 @@ import {
   BadRequestException,
   ConflictException,
   ForbiddenException,
-  HttpException,
   Inject,
   Injectable,
   Logger,
@@ -1203,35 +1202,50 @@ export class PoliciesService
 
     const sensitive = live ? collectPolicySpecTaints(kind, live.spec) : [];
     if (live && live.status === 'active' && !isPast(live.notAfter)) {
+      let honeypotAnchorId: string | null = null;
+      let targetResolved = false;
       try {
-        const { honeypotAnchorId } = await this.resolveTargets(
+        ({ honeypotAnchorId } = await this.resolveTargets(
           realmId,
           kind,
           live.targetNodeId,
           live.spec,
-        );
-        await this.connectTarget(realmId, targetKey);
-        await this.connectTarget(realmId, honeypotAnchorId ?? '');
-        await this.adminNodes.withPower(realmId, 'policy', (client) =>
-          this.publishOnWire(
-            client,
-            kind,
-            targetKey,
-            live.spec,
-            live.notAfter,
-            honeypotAnchorId,
-          ),
-        );
-        return;
-      } catch (publishErr) {
-        const mapped = controlError(publishErr);
-        const unpublishable =
-          isPast(live.notAfter) ||
-          (mapped instanceof HttpException && mapped.getStatus() < 500);
+        ));
+        targetResolved = true;
+      } catch (targetErr) {
+        const unresolvable =
+          targetErr instanceof BadRequestException ||
+          targetErr instanceof NotFoundException;
         this.logger.error(
-          `Failed to re-publish wire policy ${kind} for ${realmId}: ${scrubBindings(publishErr instanceof Error ? publishErr.message : String(publishErr), sensitive)}`,
+          `Failed to resolve targets while reconciling wire policy ${kind} for ${realmId}: ${scrubBindings(targetErr instanceof Error ? targetErr.message : String(targetErr), sensitive)}`,
         );
-        if (!unpublishable) return;
+        if (!unresolvable) return;
+      }
+
+      if (targetResolved) {
+        try {
+          await this.connectTarget(realmId, targetKey);
+          await this.connectTarget(realmId, honeypotAnchorId ?? '');
+          await this.adminNodes.withPower(realmId, 'policy', (client) =>
+            this.publishOnWire(
+              client,
+              kind,
+              targetKey,
+              live.spec,
+              live.notAfter,
+              honeypotAnchorId,
+            ),
+          );
+          return;
+        } catch (publishErr) {
+          const mapped = controlError(publishErr);
+          const unpublishable =
+            isPast(live.notAfter) || mapped instanceof BadRequestException;
+          this.logger.error(
+            `Failed to re-publish wire policy ${kind} for ${realmId}: ${scrubBindings(publishErr instanceof Error ? publishErr.message : String(publishErr), sensitive)}`,
+          );
+          if (!unpublishable) return;
+        }
       }
     }
 
