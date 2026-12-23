@@ -42,6 +42,7 @@ import { RequireCredential } from "@/components/console/first-run"
 import { InfoTip } from "@/components/console/info-tip"
 import { ALL_REALMS } from "@/components/console/inventory/vocabulary"
 import {
+  linkText,
   Loading,
   Meter,
   Page,
@@ -394,7 +395,7 @@ function PoliciesContent() {
             <div className="mt-4 space-y-4">
               {tab === "rules" && (
                 <>
-                  <Card className="flex flex-wrap items-center justify-between gap-4 p-4">
+                  <Card className="flex flex-row flex-wrap items-center justify-between gap-4 p-4">
                     <div className="flex flex-wrap items-center gap-5 text-sm">
                       <label className="inline-flex items-center gap-2">
                         <Checkbox
@@ -436,7 +437,7 @@ function PoliciesContent() {
                         value={ruleSearch}
                         onChange={setRuleSearch}
                         label="Search rules"
-                        placeholder="Search rules, destinations, ports…"
+                        placeholder="Search rules…"
                       />
                       <Segmented<RuleFilter>
                         value={ruleFilter}
@@ -509,7 +510,7 @@ function PoliciesContent() {
                                         {canEdit && (
                                           <button
                                             type="button"
-                                            className="cursor-pointer text-xs text-primary underline-offset-4 hover:underline"
+                                            className={cn(linkText, "cursor-pointer text-xs")}
                                             onClick={() => moveAbove(r.id, conflict.byId)}
                                           >
                                             Move above #{conflict.byIndex}
@@ -536,7 +537,7 @@ function PoliciesContent() {
                                     <Button
                                       variant="outline"
                                       size="xs"
-                                      aria-label={`${active ? "Pause" : "Resume"} ${r.name ?? r.id}`}
+                                      aria-label={`${active ? "Active" : "Paused"} (${r.name ?? r.id}): ${active ? "pause" : "resume"}`}
                                       onClick={() => {
                                         const next = rules.map((x) => (x.id === r.id ? { ...x, enabled: !active } : x))
                                         void saveRuleList(next)
@@ -635,7 +636,7 @@ function PoliciesContent() {
                                 {canEdit && (
                                   <button
                                     type="button"
-                                    className="cursor-pointer text-xs text-primary underline-offset-4 hover:underline"
+                                    className={cn(linkText, "cursor-pointer text-xs")}
                                     onClick={() => moveAbove(r.id, conflict.byId)}
                                   >
                                     Move above #{conflict.byIndex}

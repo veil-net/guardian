@@ -218,7 +218,7 @@ function JitContent() {
               <Button size="xs" disabled>
                 Approve
               </Button>
-              <span className="hidden text-xs text-muted-foreground sm:inline">Self-approval blocked</span>
+              <span className="text-xs text-muted-foreground">Self-approval blocked</span>
             </span>
           ) : (
             <Button
