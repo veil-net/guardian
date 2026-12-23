@@ -411,3 +411,129 @@ test.describe("a long control record", () => {
     await expect(record.getByRole("button", { name: "Load older" })).toHaveCount(0)
   })
 })
+
+test.describe("soft quarantine and incident-response orders", () => {
+  test("an admin soft-quarantines a node without logging raw taint names, sees it on realm and access pages, and lifts it", async ({
+    page,
+  }) => {
+    await page.goto("/protect/nodes")
+    await page.getByRole("button", { name: "Open ws-ops-02" }).click()
+    const sheet = nodeSheet(page, "ws-ops-02")
+    await sheet.getByRole("tab", { name: "Access" }).click()
+    await expect(sheet.getByText("Not quarantined", { exact: true })).toBeVisible()
+    await sheet.getByRole("button", { name: "Quarantine", exact: true }).click()
+
+    const form = dialog(page, "Quarantine ws-ops-02?")
+    await form.getByRole("button", { name: "Quarantine ws-ops-02" }).click()
+    await expect(form.getByRole("alert")).toContainText("Enter a reason")
+
+    await form.getByLabel("Reason").fill("Suspected beacon")
+    await form.getByLabel("Duration").selectOption("30 minutes")
+    await form.getByLabel("Allow CIDR prefixes (optional)").fill("::ffff:10.0.0.1/128")
+    await form.getByRole("button", { name: "Quarantine ws-ops-02" }).click()
+    await expect(form.getByRole("alert")).toContainText("Invalid CIDR prefix")
+
+    await form.getByLabel("Allow CIDR prefixes (optional)").fill("10.20.0.0/16")
+    await form.getByLabel("Allow compartments (optional)").fill("soc-secret")
+    await form.getByRole("button", { name: "Quarantine ws-ops-02" }).click()
+
+    await expect(toast(page, /ws-ops-02 quarantined · reached \d+ members/)).toBeVisible()
+    await expect(form).toBeHidden()
+    await expect(sheet.getByRole("tabpanel", { name: "Access" }).getByText("Quarantined", { exact: true })).toBeVisible()
+    await expect(sheet.getByRole("region", { name: "Control activity" }).getByRole("listitem").first()).toContainText(
+      "r.okafor quarantined · Done"
+    )
+    await expect(sheet.getByRole("region", { name: "Control activity" })).not.toContainText("soc-secret")
+    await page.keyboard.press("Escape")
+
+    await page.goto("/protect/realms/office")
+    const qCard = card(page, "Quarantines")
+    await expect(qCard).toContainText("ws-ops-02")
+    await expect(qCard).toContainText("1 compartment")
+
+    await page.goto("/protect/access?realm=office")
+    const accessQ = card(page, "Quarantines in force")
+    await expect(accessQ).toContainText("ws-ops-02")
+    await expect(card(page, "Control activity")).not.toContainText("soc-secret")
+    await accessQ.getByRole("button", { name: "Unquarantine" }).click()
+
+    const confirm = dialog(page, "Lift quarantine on ws-ops-02?")
+    await confirm.getByRole("button", { name: "Unquarantine ws-ops-02" }).click()
+    await expect(toast(page, /ws-ops-02 unquarantined/)).toBeVisible()
+    await expect(accessQ).toContainText("No nodes are quarantined in office.")
+  })
+
+  test("an admin sends kill-flows and rekey orders from a node sheet", async ({ page }) => {
+    await page.goto("/protect/nodes")
+    await page.getByRole("button", { name: "Open ws-ops-02" }).click()
+    const sheet = nodeSheet(page, "ws-ops-02")
+    await sheet.getByRole("tab", { name: "Access" }).click()
+
+    await sheet.getByRole("button", { name: "Kill flows" }).click()
+    const kill = dialog(page, "Kill active flows on ws-ops-02?")
+    await kill.getByLabel("IP protocol (0–255)").fill("6")
+    await kill.getByLabel("Destination port").fill("443")
+    await kill.getByRole("button", { name: "Kill flows" }).click()
+    await expect(toast(page, /Killed 3 flows on ws-ops-02/)).toBeVisible()
+    await expect(sheet.getByRole("region", { name: "Control activity" }).getByRole("listitem").first()).toContainText(
+      "r.okafor killed flows on · Done"
+    )
+
+    await sheet.getByRole("button", { name: "Rekey" }).click()
+    const rekey = dialog(page, "Rekey ws-ops-02?")
+    await rekey.getByRole("button", { name: "Rekey ws-ops-02" }).click()
+    await expect(toast(page, /Rekeyed ws-ops-02/)).toBeVisible()
+    await expect(sheet.getByRole("region", { name: "Control activity" }).getByRole("listitem").first()).toContainText(
+      "r.okafor rekeyed · Done"
+    )
+  })
+
+  test("snapshot works in CLI mode while policy orders are hidden", async ({ page }) => {
+    await cliMode(page)
+    await page.goto("/protect/nodes")
+    await page.getByRole("button", { name: "Open ws-ops-02" }).click()
+    const sheet = nodeSheet(page, "ws-ops-02")
+    await sheet.getByRole("tab", { name: "Access" }).click()
+    await expect(sheet.getByRole("button", { name: "Quarantine", exact: true })).toHaveCount(0)
+    await expect(sheet.getByRole("button", { name: "Kill flows", exact: true })).toHaveCount(0)
+    await expect(sheet.getByRole("button", { name: "Rekey", exact: true })).toHaveCount(0)
+
+    await sheet.getByRole("button", { name: "Snapshot" }).click()
+    const snap = dialog(page, "Collect snapshot from ws-ops-02")
+    await snap.getByRole("button", { name: "Collect snapshot" }).click()
+    await expect(snap).toContainText("Observer running")
+    await expect(snap).toContainText("X25519MLKEM768")
+    await snap.getByRole("button", { name: /Show CBOM payload/ }).click()
+    await expect(snap.locator("pre")).toContainText("CycloneDX")
+    await expect(snap.getByRole("button", { name: "Copy CBOM" })).toBeVisible()
+    await snap.locator("[data-slot=dialog-footer]").getByRole("button", { name: "Close" }).click()
+    await expect(snap).toBeHidden()
+  })
+
+  test("managers see Snapshot on the Access tab while policy orders stay hidden", async ({ page }) => {
+    await asRole(page, "manager")
+    await page.goto("/protect/nodes")
+    await page.getByRole("button", { name: "Open ws-ops-02" }).click()
+    const sheet = nodeSheet(page, "ws-ops-02")
+    await sheet.getByRole("tab", { name: "Access" }).click()
+    await expect(sheet.getByRole("button", { name: "Snapshot", exact: true })).toBeVisible()
+    await expect(sheet.getByRole("button", { name: "Quarantine", exact: true })).toHaveCount(0)
+    await expect(sheet.getByRole("button", { name: "Kill flows", exact: true })).toHaveCount(0)
+    await expect(sheet.getByRole("button", { name: "Rekey", exact: true })).toHaveCount(0)
+  })
+
+  test("incident-response controls and snapshot API are refused for user-only operators", async ({ page }) => {
+    await asRole(page, "user")
+    await page.goto("/protect/nodes")
+    await page.getByRole("button", { name: "Open gateway-1" }).click()
+    const sheet = nodeSheet(page, "gateway-1")
+    await expect(sheet.getByRole("tab", { name: "Access" })).toHaveCount(0)
+    await expect(sheet.getByRole("button", { name: "Snapshot", exact: true })).toHaveCount(0)
+    const origin = new URL(page.url()).origin
+    const res = await page.request.post("/api/guardian/realms/office/nodes/n-gateway-1/snapshot", {
+      headers: { origin },
+      data: {},
+    })
+    expect(res.status()).toBe(403)
+  })
+})

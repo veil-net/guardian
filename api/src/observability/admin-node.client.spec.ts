@@ -414,4 +414,106 @@ describe('AdminNodeClient against real anchord', () => {
     expect(subnets?.by).toBe(admin.started.id);
     expect(subnets?.atUnixNanos).toBeGreaterThan(0n);
   });
+
+  it('quarantines and unquarantines a member only while holding policy, and keeps the entry on standing creds', async () => {
+    const { member, admin, holding, standing } = await realmWith(EVERY_POWER);
+    const peer = member.started.id;
+    await order(admin.client, peer);
+
+    expect((await admin.client.listQuarantines()).quarantines).toEqual([]);
+
+    const unpowered = await refusal(
+      admin.client.quarantinePeer(
+        peer,
+        {
+          reason: 'suspected beacon',
+          allowTaints: ['remediation'],
+          notAfterUnixNanos: 0n,
+        },
+        10_000,
+      ),
+    );
+    expect(anchorReason(unpowered!)).toBe(Reason.REASON_POLICY_REFUSED);
+
+    const notAfter = nanos(Date.now() + 3_600_000);
+    await holding(Capability.CAPABILITY_POLICY);
+    const quarantined = await admin.client.quarantinePeer(
+      peer,
+      {
+        reason: 'suspected beacon',
+        allowPrefixes: ['10.99.0.0/24'],
+        allowTaints: ['remediation'],
+        notAfterUnixNanos: notAfter,
+      },
+      30_000,
+    );
+    await standing();
+
+    expect(quarantined.reached).toBeGreaterThanOrEqual(1);
+    const { quarantines } = await admin.client.listQuarantines();
+    expect(quarantines).toHaveLength(1);
+    expect(quarantines[0].target).toBe(peer);
+    expect(quarantines[0].issuer).toBe(admin.started.id);
+    expect(quarantines[0].notAfterUnixNanos).toBe(notAfter);
+    expect(quarantines[0].quarantine).toEqual({
+      reason: 'suspected beacon',
+      allowPeers: [],
+      allowPrefixes: ['10.99.0.0/24'],
+      allowTaints: ['remediation'],
+    });
+
+    const unliftable = await refusal(
+      admin.client.unquarantinePeer(peer, 10_000),
+    );
+    expect(anchorReason(unliftable!)).toBe(Reason.REASON_POLICY_REFUSED);
+
+    await holding(Capability.CAPABILITY_POLICY);
+    await admin.client.unquarantinePeer(peer, 30_000);
+    await standing();
+
+    expect((await admin.client.listQuarantines()).quarantines).toEqual([]);
+  });
+
+  it('collects a snapshot on standing telemetry, and runs killFlows and rekeyPeer only while holding policy', async () => {
+    const { member, admin, holding, standing } = await realmWith(EVERY_POWER);
+    const peer = member.started.id;
+    await order(admin.client, peer);
+
+    // Standing telemetry suffices for OrderSnapshot.
+    const snapshot = await admin.client.collectSnapshot(
+      peer,
+      { includeCbom: false, maxEntries: 10 },
+      30_000,
+    );
+    expect(snapshot.target).toBe(peer);
+    expect(snapshot.observerRunning).toBe(false);
+    expect(snapshot.activeSessions).toBeGreaterThanOrEqual(1);
+
+    // KillFlows and RekeyPeer require CAPABILITY_POLICY.
+    const killRefused = await refusal(
+      admin.client.killFlows(peer, { proto: 6, dstPort: 443 }, 10_000),
+    );
+    expect(anchorReason(killRefused!)).toBe(Reason.REASON_ORDER_REFUSED);
+
+    const rekeyRefused = await refusal(
+      admin.client.rekeyPeer(peer, undefined, 10_000),
+    );
+    expect(anchorReason(rekeyRefused!)).toBe(Reason.REASON_ORDER_REFUSED);
+
+    await holding(Capability.CAPABILITY_POLICY);
+    const killed = await admin.client.killFlows(
+      peer,
+      { proto: 6, dstPort: 443 },
+      30_000,
+    );
+    const rekeyed = await admin.client.rekeyPeer(peer, undefined, 30_000);
+    await standing();
+
+    expect(killed.target).toBe(peer);
+    expect(killed.flowsKilled).toBeGreaterThanOrEqual(0);
+    expect(killed.rstsSent).toBeGreaterThanOrEqual(0);
+    expect(rekeyed.target).toBe(peer);
+    expect(rekeyed.sessionsRotated).toBeGreaterThanOrEqual(0);
+    expect(typeof rekeyed.certRotated).toBe('boolean');
+  });
 });

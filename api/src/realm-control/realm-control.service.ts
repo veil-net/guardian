@@ -8,7 +8,11 @@ import {
 import { randomBytes } from 'node:crypto';
 
 import type { Subnets } from '../anchor/gen/anchor/v1/common';
-import type { BlockedPeer } from '../anchor/gen/anchor/v1/node';
+import type {
+  BlockedPeer,
+  QuarantineEntry,
+  SnapshotFlowEntry,
+} from '../anchor/gen/anchor/v1/node';
 import {
   controlManifest,
   encodeManifest,
@@ -21,6 +25,7 @@ import {
 import type { Actor } from '../common/actor';
 import type { ControlAction, NodeRow } from '../database/schema';
 import { GuardianRole, type PrincipalRole } from '../auth/roles';
+import type { AdminNodeClient } from '../observability/admin-node.client';
 import { AdminNodeService } from '../observability/admin-node.service';
 import type { ControlPower } from '../realm/realm.chain';
 import { RealmService } from '../realm/realm.service';
@@ -30,7 +35,13 @@ import type {
   BlockView,
   BlockedView,
   CompartmentsView,
+  KillFlowsView,
+  QuarantineView,
+  QuarantinedView,
   RealmCompartmentsView,
+  RekeyView,
+  SnapshotFlowEntryView,
+  SnapshotView,
   ControlCredentialView,
   SubnetsView,
 } from './realm-control.dto';
@@ -142,25 +153,11 @@ export class RealmControlService {
    * member nobody here knows — is listed with no node.
    */
   async blocks(realmId: string, ownerSubject?: string): Promise<BlockView[]> {
-    const found = this.realms.findOne(realmId);
-
-    const client = this.adminNodes.adminNodeFor(realmId);
-    if (!client) {
-      // A realm that does not exist is a 404, not a missing admin node; one
-      // archived is said as such, since its admin node is never coming up.
-      const realm = await found;
-      if (realm.status !== 'active') {
-        throw new ConflictException('Realm is archived');
-      }
-      const { reason } = this.adminNodes.stateOf(realm);
-      throw new ServiceUnavailableException(
-        `The admin node of this realm is not running${reason ? `: ${reason}` : ''}, ` +
-          'so its blocks cannot be read.',
-      );
-    }
-
-    const [, { blocks }, rows] = await Promise.all([
-      found,
+    const client = await this.adminClientFor(
+      realmId,
+      'its blocks cannot be read',
+    );
+    const [{ blocks }, rows] = await Promise.all([
       // A daemon that went down under it is a 503 like any other order's,
       // not a 500.
       client.listBlocks().catch((error: unknown) => {
@@ -174,6 +171,289 @@ export class RealmControlService {
       : blocks;
 
     return visible.map((block) => toBlockView(block, byAnchor.get(block.peer)));
+  }
+
+  /**
+   * Soft-quarantines a node: overlay data traffic is cut off in both
+   * directions except allowlisted remediation peers, prefixes, and
+   * compartments, while `anchor/policy/1` and `anchor/order/1` stay alive.
+   * Uses `CAPABILITY_POLICY`. Never writes raw `allowTaints` names to
+   * `control_events.details`.
+   */
+  async quarantine(
+    realmId: string,
+    nodeId: string,
+    options: {
+      reason: string;
+      allowPeers?: string[];
+      allowPrefixes?: string[];
+      allowTaints?: string[];
+      notAfter: Date | null;
+    },
+    actor: Actor,
+  ): Promise<QuarantinedView> {
+    const node = await this.node(realmId, nodeId);
+    const allowPeers = options.allowPeers ?? [];
+    const allowPrefixes = options.allowPrefixes ?? [];
+    const allowTaints = options.allowTaints ?? [];
+    const notAfterIso = options.notAfter?.toISOString() ?? null;
+    const details = {
+      reason: options.reason,
+      notAfter: notAfterIso,
+      allowPeerCount: allowPeers.length,
+      allowPrefixCount: allowPrefixes.length,
+      // Never the names: compartments are sealed where they are kept.
+      allowTaintCount: allowTaints.length,
+    };
+
+    const { reached } = await this.act(
+      {
+        realmId,
+        nodeId: node.id,
+        action: 'quarantined',
+        details,
+        actor,
+        sensitive: allowTaints,
+      },
+      async () => {
+        if (this.adminNodes.consoleActs) {
+          await this.adminNodes
+            .adminNodeFor(realmId)
+            ?.connectPeer(node.anchorId, CONNECT_MS)
+            .catch(() => undefined);
+        }
+
+        return this.adminNodes.withPower(realmId, 'policy', (client) =>
+          client.quarantinePeer(
+            node.anchorId,
+            {
+              reason: options.reason,
+              allowPeers,
+              allowPrefixes,
+              allowTaints,
+              notAfterUnixNanos: options.notAfter
+                ? BigInt(options.notAfter.getTime()) * 1_000_000n
+                : 0n,
+            },
+            SPREAD_MS,
+          ),
+        );
+      },
+      (answer) => ({ reached: answer.reached }),
+    );
+
+    return {
+      nodeId: node.id,
+      anchorId: node.anchorId,
+      reason: options.reason,
+      until: notAfterIso,
+      allowPeers,
+      allowPrefixes,
+      allowTaintCount: allowTaints.length,
+      reached,
+    };
+  }
+
+  /** Lifts a soft quarantine from a node using `CAPABILITY_POLICY`. */
+  async unquarantine(
+    realmId: string,
+    nodeId: string,
+    actor: Actor,
+  ): Promise<{ nodeId: string; reached: number }> {
+    const node = await this.node(realmId, nodeId);
+
+    const { reached } = await this.act(
+      {
+        realmId,
+        nodeId: node.id,
+        action: 'unquarantined',
+        details: {},
+        actor,
+      },
+      () =>
+        this.adminNodes.withPower(realmId, 'policy', (client) =>
+          client.unquarantinePeer(node.anchorId, SPREAD_MS),
+        ),
+      (answer) => ({ reached: answer.reached }),
+    );
+
+    return { nodeId: node.id, reached };
+  }
+
+  /**
+   * Every soft quarantine in force in a realm, matched to its nodes. Reading
+   * needs no power. Raw `allowTaints` are returned only when `includeTaints`
+   * is true (`node-control:write`), while `allowTaintCount` is always set.
+   */
+  async quarantines(
+    realmId: string,
+    ownerSubject?: string,
+    includeTaints = false,
+  ): Promise<QuarantineView[]> {
+    const client = await this.adminClientFor(
+      realmId,
+      'its quarantines cannot be read',
+    );
+    const [{ quarantines }, rows] = await Promise.all([
+      client.listQuarantines().catch((error: unknown) => {
+        throw controlError(error);
+      }),
+      this.nodes.roster(realmId, undefined, ownerSubject),
+    ]);
+    const byAnchor = new Map(rows.map((row) => [row.anchorId, row]));
+    const visible = ownerSubject
+      ? quarantines.filter((entry) => byAnchor.has(entry.target))
+      : quarantines;
+
+    return visible.map((entry) =>
+      toQuarantineView(entry, byAnchor.get(entry.target), includeTaints),
+    );
+  }
+
+  /**
+   * Sends a one-time `OrderKillFlows` incident-response order to a node using
+   * `CAPABILITY_POLICY`.
+   */
+  async killFlows(
+    realmId: string,
+    nodeId: string,
+    options: {
+      peer?: string | null;
+      proto?: number;
+      dstPort?: number;
+      grantId?: string;
+    },
+    actor: Actor,
+  ): Promise<KillFlowsView> {
+    const node = await this.node(realmId, nodeId);
+    const peer = options.peer || undefined;
+    const proto = options.proto ?? 0;
+    const dstPort = options.dstPort ?? 0;
+    const grantId = options.grantId ?? '';
+    const details = {
+      peer: peer ?? null,
+      proto,
+      dstPort,
+      grantId: grantId || null,
+    };
+
+    const answer = await this.act(
+      { realmId, nodeId: node.id, action: 'flows-killed', details, actor },
+      () => {
+        this.assertInService(node, 'sent a kill-flows order');
+        return this.adminNodes.withPower(realmId, 'policy', (client) =>
+          client.killFlows(
+            node.anchorId,
+            { peer, proto, dstPort, grantId },
+            ORDER_MS,
+          ),
+        );
+      },
+      (res) => ({ flowsKilled: res.flowsKilled, rstsSent: res.rstsSent }),
+    );
+
+    return {
+      nodeId: node.id,
+      anchorId: node.anchorId,
+      flowsKilled: answer.flowsKilled,
+      rstsSent: answer.rstsSent,
+    };
+  }
+
+  /**
+   * Sends a one-time `OrderRekey` incident-response order to a node using
+   * `CAPABILITY_POLICY`. Empty/absent `peer` rotates all active sessions and
+   * the local KEM epoch.
+   */
+  async rekey(
+    realmId: string,
+    nodeId: string,
+    options: { peer?: string | null },
+    actor: Actor,
+  ): Promise<RekeyView> {
+    const node = await this.node(realmId, nodeId);
+    const peer = options.peer || undefined;
+    const details = { peer: peer ?? null };
+
+    const answer = await this.act(
+      { realmId, nodeId: node.id, action: 'rekeyed', details, actor },
+      () => {
+        this.assertInService(node, 'rekeyed');
+        return this.adminNodes.withPower(realmId, 'policy', (client) =>
+          client.rekeyPeer(node.anchorId, peer, ORDER_MS),
+        );
+      },
+      (res) => ({
+        sessionsRotated: res.sessionsRotated,
+        certRotated: res.certRotated,
+      }),
+    );
+
+    return {
+      nodeId: node.id,
+      anchorId: node.anchorId,
+      sessionsRotated: answer.sessionsRotated,
+      certRotated: answer.certRotated,
+    };
+  }
+
+  /**
+   * Collects an ephemeral forensic snapshot from a node using the admin node's
+   * standing `CAPABILITY_TELEMETRY` — works even when `GUARDIAN_CONSOLE_CONTROL=off`.
+   * Raw flow entries and CBOM payloads are returned to the caller and never
+   * written into `control_events.details`.
+   */
+  async snapshot(
+    realmId: string,
+    nodeId: string,
+    options: { includeCbom?: boolean; maxEntries?: number },
+    actor: Actor,
+  ): Promise<SnapshotView> {
+    const node = await this.node(realmId, nodeId);
+    const includeCbom = Boolean(options.includeCbom);
+    const maxEntries = options.maxEntries ?? 0;
+    const details = { includeCbom, maxEntries };
+
+    const answer = await this.act(
+      {
+        realmId,
+        nodeId: node.id,
+        action: 'snapshot-collected',
+        details,
+        actor,
+      },
+      async () => {
+        this.assertInService(node, 'queried for a forensic snapshot');
+        const client = await this.adminClientFor(
+          realmId,
+          'forensic snapshots cannot be collected',
+        );
+        return client.collectSnapshot(
+          node.anchorId,
+          { includeCbom, maxEntries },
+          ORDER_MS,
+        );
+      },
+      (res) => ({
+        observerRunning: res.observerRunning,
+        truncated: res.truncated,
+        activeFlows: res.activeFlows,
+        activeSessions: res.activeSessions,
+        entryCount: res.entries.length,
+        cbomBytes: res.cbom.byteLength,
+      }),
+    );
+
+    return {
+      nodeId: node.id,
+      anchorId: node.anchorId,
+      observerRunning: answer.observerRunning,
+      truncated: answer.truncated,
+      activeFlows: answer.activeFlows,
+      activeSessions: answer.activeSessions,
+      entries: answer.entries.map(toSnapshotFlowEntryView),
+      cbom: answer.cbom.byteLength > 0 ? answer.cbom.toString('utf8') : null,
+    };
   }
 
   /**
@@ -408,6 +688,31 @@ export class RealmControlService {
   }
 
   /**
+   * The realm's running admin node client, ensuring a missing realm is 404 and
+   * an archived realm is 409 rather than a misleading 503.
+   */
+  private async adminClientFor(
+    realmId: string,
+    consequence: string,
+  ): Promise<AdminNodeClient> {
+    const found = this.realms.findOne(realmId);
+    const client = this.adminNodes.adminNodeFor(realmId);
+    if (!client) {
+      const realm = await found;
+      if (realm.status !== 'active') {
+        throw new ConflictException('Realm is archived');
+      }
+      const { reason } = this.adminNodes.stateOf(realm);
+      throw new ServiceUnavailableException(
+        `The admin node of this realm is not running${reason ? `: ${reason}` : ''}, ` +
+          `so ${consequence}.`,
+      );
+    }
+    await found;
+    return client;
+  }
+
+  /**
    * The node, in its realm, whatever its status. One read: the node query is
    * scoped by the realm, so a node of another realm, or a realm that is not
    * there, is a 404 either way.
@@ -465,6 +770,8 @@ export class RealmControlService {
       action: ControlAction;
       details: Record<string, unknown>;
       actor: Actor;
+      /** Sealed terms (e.g. quarantine allowTaints) to scrub if echoed in an error message. */
+      sensitive?: readonly string[];
     },
     run: () => Promise<A>,
     summarise: (answer: A) => R,
@@ -483,9 +790,10 @@ export class RealmControlService {
         action: entry.action,
         outcome: refused ? 'refused' : 'failed',
         details: entry.details,
-        // anchor's words, less any compartment a Subnets entry was bound to.
+        // anchor's words, less any compartment a Subnets entry or taint error named.
         message: scrubBindings(
           mapped instanceof Error ? mapped.message : String(mapped),
+          entry.sensitive,
         ),
       });
       throw mapped;
@@ -505,23 +813,23 @@ export class RealmControlService {
 }
 
 /**
- * How long a block or an unblock is given to spread. anchor answers once the
- * entry has gone down its spreading tree, a hop at most per level, and hands
- * it to any member it could not reach when that member is next heard from.
+ * How long a policy spread (block, unblock, quarantine, unquarantine) is given.
+ * anchor answers once the entry has gone down its spreading tree, a hop at most
+ * per level, and hands it to any member it could not reach when next heard from.
  */
 const SPREAD_MS = 60_000;
 
 /**
- * How long a Taints or Subnets order is given. It goes by the path there is to
- * the machine, as an order does, and is answered once the machine has done it
- * or refused; a machine that is off is unreachable, said as such.
+ * How long a direct node order (Taints, Subnets, KillFlows, Rekey, Snapshot) is
+ * given. It goes by the path there is to the machine and is answered once the
+ * machine has done it or refused; a machine that is off is unreachable.
  */
 const ORDER_MS = 30_000;
 
 /**
- * How long the connection a block wants first is given: long enough to reach a
- * running machine through a relay, short enough that one that is off costs the
- * operator little before anchor says why it cannot be blocked yet.
+ * How long the connection a block or quarantine wants first is given: long
+ * enough to reach a running machine through a relay, short enough that one that
+ * is off costs the operator little before anchor says why it cannot be acted on.
  */
 const CONNECT_MS = 10_000;
 
@@ -551,6 +859,53 @@ function toBlockView(
   };
 }
 
+function toQuarantineView(
+  entry: QuarantineEntry,
+  node: Pick<NodeRosterRow, 'id' | 'name'> | undefined,
+  includeTaints: boolean,
+): QuarantineView {
+  const spec = entry.quarantine;
+  const allowTaints = spec?.allowTaints ?? [];
+  return {
+    anchorId: entry.target,
+    nodeId: node?.id ?? null,
+    nodeName: node?.name ?? null,
+    issuer: entry.issuer,
+    since: nanosToIso(entry.sinceUnixNanos),
+    until: entry.notAfterUnixNanos ? nanosToIso(entry.notAfterUnixNanos) : null,
+    reason: spec?.reason ?? '',
+    allowPeers: spec?.allowPeers ?? [],
+    allowPrefixes: spec?.allowPrefixes ?? [],
+    allowTaints: includeTaints ? allowTaints : [],
+    allowTaintCount: allowTaints.length,
+  };
+}
+
+function toSnapshotFlowEntryView(
+  entry: SnapshotFlowEntry,
+): SnapshotFlowEntryView {
+  return {
+    source: entry.source,
+    role: entry.role,
+    ipProtocol: entry.ipProtocol,
+    service: entry.service,
+    port: entry.port,
+    protocol: entry.protocol,
+    application: entry.application,
+    keyExchange: entry.keyExchange,
+    group: entry.group,
+    standing: entry.standing,
+    tlsVersion: entry.tlsVersion,
+    cipherSuite: entry.cipherSuite,
+    process: entry.process,
+    unit: entry.unit,
+    user: entry.user,
+    flows: Number(entry.flows),
+    firstSeen: entry.firstUnixNanos ? nanosToIso(entry.firstUnixNanos) : null,
+    lastSeen: entry.lastUnixNanos ? nanosToIso(entry.lastUnixNanos) : null,
+  };
+}
+
 function nanosToIso(nanos: bigint): string {
   return new Date(Number(nanos / 1_000_000n)).toISOString();
 }
@@ -567,9 +922,32 @@ function unbound(entry: string): string {
   return `${entry.slice(0, at)} (${bound} compartment${bound === 1 ? '' : 's'})`;
 }
 
-/** The same, inside anchor's words about an entry. */
-function scrubBindings(message: string): string {
-  return message.replace(/@[^\s,;:'")\]]+/g, '@…');
+/**
+ * Scrubs compartment names from anchor error strings before logging or storing:
+ * `@a+b` subnet bindings, Go `%q`-quoted taint validation errors, and any
+ * submitted sensitive taint labels echoed as delimited tokens.
+ */
+function scrubBindings(message: string, sensitive?: readonly string[]): string {
+  let out = message
+    .replace(/@[^\s,;:'")\]]+/g, '@…')
+    .replace(
+      /invalid taint(?: name)? "(?:\\.|[^"\\])*"/gi,
+      'invalid taint "…"',
+    );
+  if (sensitive && sensitive.length > 0) {
+    const ordered = [...sensitive]
+      .filter((t) => t.length >= 2)
+      .sort((a, b) => b.length - a.length);
+    for (const term of ordered) {
+      const escaped = term.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const token = new RegExp(
+        `(?<=^|[\\s,;:()\\[\\]{}"'])${escaped}(?=$|[\\s,;:()\\[\\]{}"'])`,
+        'g',
+      );
+      out = out.replace(token, '…');
+    }
+  }
+  return out;
 }
 
 function joinList(items: readonly string[], conjunction: 'and' | 'or'): string {

@@ -14,8 +14,9 @@ import { dataPanel, dataPanelBody, Loading, LoadOlder, PanelHeader, StatusDot, t
 import { controlEventsCsvHref, useControlEvents, useRefreshControl } from "@/hooks/use-control"
 import { useConsole, type RealmView } from "@/hooks/use-console"
 import type { ApiControlAction, ApiControlEvent } from "@/lib/guardian/api-types"
+import { formatQuarantineAllows } from "@/lib/guardian/control"
 import { describeFallback } from "@/lib/guardian/fallback"
-import { ftime, short } from "@/lib/guardian/format"
+import { ftime, plural, short } from "@/lib/guardian/format"
 import type { Tone } from "@/lib/guardian/tone"
 import { ReadError } from "@/components/console/states"
 
@@ -73,9 +74,72 @@ export function BlocksCard({ r, title = "Blocks", className }: { r: RealmView; t
   )
 }
 
+/**
+ * The soft quarantines in force in a realm, as its admin node holds them:
+ * which node, why, since when, until when, and exemption counts.
+ */
+export function QuarantinesCard({ r, title = "Quarantines", className }: { r: RealmView; title?: string; className?: string }) {
+  const g = useConsole()
+  const { quarantines, unreadable, pending } = g.quarantinesOf(r.id)
+
+  return (
+    <Card className={cn("gap-0 py-0", className)}>
+      <PanelHeader
+        title={title}
+        meta={unreadable ? undefined : title === "Quarantines" ? `${quarantines.length} in force` : `${quarantines.length} in ${r.label}`}
+      />
+      {unreadable ? (
+        <p className="p-4 text-xs/relaxed text-muted-foreground">{unreadable}</p>
+      ) : quarantines.length === 0 ? (
+        pending ? (
+          <Loading label="Loading quarantines…" lines={2} className="p-4" />
+        ) : (
+          <div className="flex flex-col gap-1 p-4">
+            <p className="flex items-center gap-2 text-sm">
+              <StatusDot tone="ok" className="size-2" />
+              No nodes are quarantined in {r.label}.
+            </p>
+            <p className="pl-4 text-xs text-muted-foreground">
+              Soft quarantine isolates data traffic while keeping control sync alive; active quarantines appear here with Unquarantine.
+            </p>
+          </div>
+        )
+      ) : (
+        <ul className="divide-y">
+          {quarantines.map((q) => {
+            const node = q.nodeId ? g.nodeById(q.nodeId) : undefined
+            return (
+              <li key={q.anchorId} className="flex items-start gap-3 px-4 py-3">
+                <div className="min-w-0 flex-1">
+                  <div className="truncate font-medium">{q.nodeName ?? short(q.anchorId)}</div>
+                  <div className="text-xs/relaxed wrap-anywhere text-foreground/60">“{q.reason}”</div>
+                  <div className="font-mono text-xs text-muted-foreground">
+                    {ftime(q.since)} · {q.until ? `until ${ftime(q.until)}` : "until lifted"} ·{" "}
+                    {formatQuarantineAllows(q) || "no exemptions"}
+                  </div>
+                </div>
+                {g.can.incidentOrder && !g.cliControl && node && (
+                  <Button size="sm" variant="outline" onClick={() => g.openModal({ kind: "unquarantine", nodeId: node.id })}>
+                    Unquarantine
+                  </Button>
+                )}
+              </li>
+            )
+          })}
+        </ul>
+      )}
+    </Card>
+  )
+}
+
 export const ACTION: Record<ApiControlEvent["action"], string> = {
   blocked: "blocked",
   unblocked: "unblocked",
+  quarantined: "quarantined",
+  unquarantined: "unquarantined",
+  "flows-killed": "killed flows on",
+  rekeyed: "rekeyed",
+  "snapshot-collected": "collected a snapshot from",
   "taints-moved": "moved the compartments of",
   "subnets-set": "set the networks served by",
   "credential-issued": "issued a control credential",
@@ -108,6 +172,14 @@ export function detailOf(e: ApiControlEvent) {
   const d = e.details
   if (e.action === "blocked") return `“${String(d.reason ?? "")}” · reached ${String(d.reached ?? 0)}`
   if (e.action === "unblocked") return `reached ${String(d.reached ?? 0)}`
+  if (e.action === "quarantined")
+    return `“${String(d.reason ?? "")}” · ${plural(Number(d.allowTaintCount ?? 0), "compartment")} · reached ${String(d.reached ?? 0)}`
+  if (e.action === "unquarantined") return `reached ${String(d.reached ?? 0)}`
+  if (e.action === "flows-killed") return `killed ${String(d.flowsKilled ?? 0)} · ${String(d.rstsSent ?? 0)} RSTs`
+  if (e.action === "rekeyed")
+    return `${plural(Number(d.sessionsRotated ?? 0), "session")} rotated${d.certRotated ? " · KEM epoch" : ""}`
+  if (e.action === "snapshot-collected")
+    return `${String(d.entryCount ?? 0)} entries · ${String(d.activeFlows ?? 0)} active flows${d.cbomBytes ? ` · CBOM ${String(d.cbomBytes)} B` : ""}`
   // Never the names: a move is recorded by how many and at what generation.
   if (e.action === "taints-moved") {
     const count = Number(d.count ?? 0)
@@ -140,6 +212,8 @@ export function detailOf(e: ApiControlEvent) {
 const ACTION_FILTERS: { value: string; label: string; actions: ApiControlAction[] }[] = [
   { value: "all", label: "All actions", actions: [] },
   { value: "blocks", label: "Blocks", actions: ["blocked", "unblocked"] },
+  { value: "quarantines", label: "Quarantines", actions: ["quarantined", "unquarantined"] },
+  { value: "incident", label: "Incident response", actions: ["flows-killed", "rekeyed", "snapshot-collected"] },
   { value: "moves", label: "Compartment moves", actions: ["taints-moved"] },
   { value: "networks", label: "Networks", actions: ["subnets-set"] },
   { value: "owners", label: "Ownership", actions: ["owner-changed"] },

@@ -5,6 +5,8 @@
  * one person's commissions — or one test's — never show up in another's.
  */
 import { fixtureCsv, fixtureCsvName, fixturePage } from "@/lib/server/fixture-paging"
+import { ANCHOR_ID, GRANT_ID_PRINTABLE, isValidCidr, MAX_WIRE_TIME_MS } from "@/lib/guardian/control"
+import { TAINT } from "@/lib/guardian/taints"
 import type {
   ApiAccount,
   ApiAccountEvent,
@@ -15,6 +17,7 @@ import type {
   ApiEndpoint,
   ApiNode,
   ApiOwnerEntry,
+  ApiQuarantine,
   ApiRealm,
   ApiRealmCompartments,
   ApiRealmFlow,
@@ -249,6 +252,12 @@ const ALLOWED: [method: string, path: RegExp, roles: readonly Role[]][] = [
   ["GET", pathOf("realms/:id/blocks"), ["user", "auditor"]],
   ["POST", pathOf("realms/:id/nodes/:id/block"), ["admin"]],
   ["DELETE", pathOf("realms/:id/nodes/:id/block"), ["admin"]],
+  ["GET", pathOf("realms/:id/quarantines"), ["user", "auditor"]],
+  ["POST", pathOf("realms/:id/nodes/:id/quarantine"), ["admin"]],
+  ["DELETE", pathOf("realms/:id/nodes/:id/quarantine"), ["admin"]],
+  ["POST", pathOf("realms/:id/nodes/:id/kill-flows"), ["admin"]],
+  ["POST", pathOf("realms/:id/nodes/:id/rekey"), ["admin"]],
+  ["POST", pathOf("realms/:id/nodes/:id/snapshot"), ["auditor", "manager"]],
   ["GET", pathOf("realms/:id/(compartments|nodes/:id/taints)"), ["admin"]],
   ["PUT", pathOf("realms/:id/nodes/:id/taints"), ["admin"]],
   ["GET", pathOf("realms/:id/nodes/:id/subnets"), ["manager"]],
@@ -457,6 +466,8 @@ function createFixtureBackend({ fresh = false }: FixtureStart = {}): FixtureBack
       reason: b.reason,
     }
   })
+  // Start with no active soft quarantines so existing baselines stay unchanged.
+  let quarantines: (ApiQuarantine & { realm: string })[] = []
   const controlEvents: (ApiControlEvent & { realm: string })[] = CONTROL_EVENTS.map((e) => ({ ...e, details: { ...e.details } }))
   // Where each node was commissioned — sealed in the API, so never on the node
   // — and where an admin has moved it since.
@@ -827,14 +838,16 @@ function createFixtureBackend({ fresh = false }: FixtureStart = {}): FixtureBack
           const membership = myMemberships.find((m) => m.realmId === id)
           if (!membership) throw new Refusal(404, "Realm not found")
           const isOperator = membership.access === "operator"
-          // The flow store's searches are reads sent as a POST: a viewer may run them.
+          // The flow store's searches and ephemeral snapshots are reads sent as a POST: a viewer may run them.
           const flowQuery =
-            b === "flow-records" && method === "POST" && ["search", "summarize", "compare"].includes(nodeId ?? "") && !c
+            (b === "flow-records" && method === "POST" && ["search", "summarize", "compare"].includes(nodeId ?? "") && !c) ||
+            (b === "nodes" && method === "POST" && !!nodeId && c === "snapshot")
           const isAllowedRead =
             flowQuery ||
             (method === "GET" &&
             (!b ||
               b === "blocks" ||
+              b === "quarantines" ||
               b === "telemetry" ||
               b === "flows" ||
               b === "renewals" ||
@@ -1515,6 +1528,21 @@ function createFixtureBackend({ fresh = false }: FixtureStart = {}): FixtureBack
         .map(withoutRealm)
     }
 
+    // /realms/:id/quarantines: soft quarantines in force; allowTaints redacted unless admin.
+    if (id && b === "quarantines" && !nodeId && method === "GET") {
+      realmOf(id)
+      assertUserRealm(id)
+      const ownedIds = isUserOnly ? new Set(nodes.filter((n) => n.realmId === id && userOwnsNode(n)).map((n) => n.id)) : null
+      const includeTaints = !scoped && (!caller.role || caller.role === "admin")
+      return quarantines
+        .filter((x) => x.realm === id && (!ownedIds || (x.nodeId !== null && ownedIds.has(x.nodeId))))
+        .map((x) => ({
+          ...withoutRealm(x),
+          allowTaints: includeTaints ? x.allowTaints : [],
+          allowTaintCount: x.allowTaints.length,
+        }))
+    }
+
     // /realms/:id/control-events: the realm's record over a period, a page at a time; `?node=` one node's alone.
     if (id && b === "control-events" && !nodeId && method === "GET") {
       realmOf(id)
@@ -1904,6 +1932,196 @@ function createFixtureBackend({ fresh = false }: FixtureStart = {}): FixtureBack
           blocks = blocks.filter((x) => x.anchorId !== node.anchorId)
           record("unblocked", { reached })
           return { nodeId: node.id, reached }
+        }
+      }
+      if (c === "quarantine") {
+        const reached = Math.max(0, nodes.filter((n) => n.realmId === id && n.status === "active" && n.id !== node.id).length)
+        if (method === "POST") {
+          const input = (body ?? {}) as {
+            reason?: unknown
+            allowPeers?: unknown
+            allowPrefixes?: unknown
+            allowTaints?: unknown
+            notAfter?: string | null
+          }
+          if (typeof input.reason !== "string" || !input.reason.trim())
+            throw new Refusal(400, "reason must not be blank")
+          const reason = input.reason
+          if (new TextEncoder().encode(reason).length > 256) throw new Refusal(400, "reason must be at most 256 bytes of UTF-8")
+          const asStrings = (val: unknown, label: string): string[] => {
+            if (val === undefined) return []
+            if (!Array.isArray(val) || val.some((x) => typeof x !== "string"))
+              throw new Refusal(400, `${label} must be an array of strings`)
+            if (val.length > 64) throw new Refusal(400, `${label} must contain no more than 64 elements`)
+            if (new Set(val).size !== val.length) throw new Refusal(400, `All ${label}'s elements must be unique`)
+            return val as string[]
+          }
+          const allowPeers = asStrings(input.allowPeers, "allowPeers")
+          if (allowPeers.some((p) => !ANCHOR_ID.test(p))) throw new Refusal(400, "allowPeers entries must be valid anchor IDs")
+          const allowPrefixes = asStrings(input.allowPrefixes, "allowPrefixes")
+          if (allowPrefixes.some((p) => !isValidCidr(p)))
+            throw new Refusal(400, "allowPrefixes entries must be valid IPv4 or IPv6 CIDR prefixes")
+          const allowTaints = asStrings(input.allowTaints, "allowTaints")
+          if (allowTaints.some((t) => !TAINT.test(t)))
+            throw new Refusal(400, "each value in allowTaints must be a valid compartment label")
+          const until = input.notAfter ?? null
+          if (until !== null) {
+            if (typeof until !== "string") throw new Refusal(400, "notAfter must be a valid ISO 8601 date string")
+            const ms = Date.parse(until)
+            if (!Number.isFinite(ms)) throw new Refusal(400, "notAfter must be a valid ISO 8601 date string")
+            if (ms <= getNow()) throw new Refusal(400, "notAfter is in the past")
+            if (ms > MAX_WIRE_TIME_MS)
+              throw new Refusal(
+                400,
+                "notAfter is later than the latest end a quarantine supports; leave it empty for a quarantine that lasts until it is lifted"
+              )
+          }
+          quarantines = [
+            ...quarantines.filter((x) => x.anchorId !== node.anchorId),
+            {
+              realm: id,
+              anchorId: node.anchorId,
+              nodeId: node.id,
+              nodeName: node.name,
+              issuer: adminNodeOf(id),
+              since: stamp(),
+              until,
+              reason,
+              allowPeers,
+              allowPrefixes,
+              allowTaints,
+              allowTaintCount: allowTaints.length,
+            },
+          ]
+          record("quarantined", {
+            reason,
+            notAfter: until,
+            allowPeerCount: allowPeers.length,
+            allowPrefixCount: allowPrefixes.length,
+            allowTaintCount: allowTaints.length,
+            reached,
+          })
+          return {
+            nodeId: node.id,
+            anchorId: node.anchorId,
+            reason,
+            until,
+            allowPeers,
+            allowPrefixes,
+            allowTaintCount: allowTaints.length,
+            reached,
+          }
+        }
+        if (method === "DELETE") {
+          if (!quarantines.some((x) => x.anchorId === node.anchorId))
+            throw new Refusal(409, `anchor: the quarantine was refused: ${node.name} is not quarantined`)
+          quarantines = quarantines.filter((x) => x.anchorId !== node.anchorId)
+          record("unquarantined", { reached })
+          return { nodeId: node.id, reached }
+        }
+      }
+      if (c === "kill-flows" && method === "POST") {
+        if (node.status === "revoked")
+          throw new Refusal(409, `${node.name} is revoked and cannot be sent a kill-flows order. Block it to cut off its overlay access now.`)
+        const input = (body ?? {}) as { peer?: unknown; proto?: unknown; dstPort?: unknown; grantId?: unknown }
+        const peer = input.peer === undefined || input.peer === null || input.peer === "" ? null : input.peer
+        if (peer !== null && (typeof peer !== "string" || !ANCHOR_ID.test(peer)))
+          throw new Refusal(400, "peer must be a valid anchor ID")
+        const proto = input.proto === undefined ? 0 : input.proto
+        if (typeof proto !== "number" || !Number.isInteger(proto) || proto < 0 || proto > 255)
+          throw new Refusal(400, "proto must be an integer between 0 and 255")
+        const dstPort = input.dstPort === undefined ? 0 : input.dstPort
+        if (typeof dstPort !== "number" || !Number.isInteger(dstPort) || dstPort < 0 || dstPort > 65535)
+          throw new Refusal(400, "dstPort must be an integer between 0 and 65535")
+        const grantId = input.grantId === undefined || input.grantId === null || input.grantId === "" ? null : input.grantId
+        if (
+          grantId !== null &&
+          (typeof grantId !== "string" ||
+            !GRANT_ID_PRINTABLE.test(grantId) ||
+            new TextEncoder().encode(grantId).length > 64)
+        )
+          throw new Refusal(400, "grantId must be printable ASCII of at most 64 bytes")
+        const flowsKilled = 3
+        const rstsSent = 6
+        record("flows-killed", { peer, proto, dstPort, grantId, flowsKilled, rstsSent })
+        return { nodeId: node.id, anchorId: node.anchorId, flowsKilled, rstsSent }
+      }
+      if (c === "rekey" && method === "POST") {
+        if (node.status === "revoked")
+          throw new Refusal(409, `${node.name} is revoked and cannot be rekeyed. Block it to cut off its overlay access now.`)
+        const input = (body ?? {}) as { peer?: unknown }
+        const peer = input.peer === undefined || input.peer === null || input.peer === "" ? null : input.peer
+        if (peer !== null && (typeof peer !== "string" || !ANCHOR_ID.test(peer)))
+          throw new Refusal(400, "peer must be a valid anchor ID")
+        const sessionsRotated = peer ? 1 : Math.max(1, nodes.filter((n) => n.realmId === id && n.status === "active" && n.id !== node.id).length)
+        const certRotated = !peer
+        record("rekeyed", { peer, sessionsRotated, certRotated })
+        return { nodeId: node.id, anchorId: node.anchorId, sessionsRotated, certRotated }
+      }
+      if (c === "snapshot" && method === "POST") {
+        if (node.status === "revoked")
+          throw new Refusal(409, `${node.name} is revoked and cannot be queried for a forensic snapshot. Block it to cut off its overlay access now.`)
+        const input = (body ?? {}) as { includeCbom?: unknown; maxEntries?: unknown }
+        if (input.includeCbom !== undefined && typeof input.includeCbom !== "boolean")
+          throw new Refusal(400, "includeCbom must be a boolean")
+        const includeCbom = input.includeCbom ?? false
+        const maxEntries = input.maxEntries === undefined ? 0 : input.maxEntries
+        if (typeof maxEntries !== "number" || !Number.isInteger(maxEntries) || maxEntries < 0 || maxEntries > 65535)
+          throw new Refusal(400, "maxEntries must be an integer between 0 and 65535")
+        const entries = [
+          {
+            source: "ebpf",
+            role: "client",
+            ipProtocol: 6,
+            service: "https",
+            port: 443,
+            protocol: "tls",
+            application: "curl",
+            keyExchange: "X25519MLKEM768",
+            group: "pqc",
+            standing: "ok",
+            tlsVersion: "1.3",
+            cipherSuite: "TLS_AES_256_GCM_SHA384",
+            process: "conflux",
+            unit: "conflux.service",
+            user: "conflux",
+            flows: 7,
+            firstSeen: stamp(),
+            lastSeen: stamp(),
+          },
+        ]
+        const limited = maxEntries > 0 ? entries.slice(0, maxEntries) : entries
+        const cbom = includeCbom
+          ? JSON.stringify(
+              {
+                bomFormat: "CycloneDX",
+                specVersion: "1.6",
+                metadata: { component: { name: node.name, type: "application" } },
+                components: [{ type: "cryptographic-asset", name: "X25519MLKEM768" }],
+              },
+              null,
+              2
+            )
+          : null
+        record("snapshot-collected", {
+          includeCbom,
+          maxEntries,
+          observerRunning: true,
+          truncated: maxEntries > 0 && entries.length > maxEntries,
+          activeFlows: entries.length,
+          activeSessions: 2,
+          entryCount: limited.length,
+          cbomBytes: cbom ? new TextEncoder().encode(cbom).length : 0,
+        })
+        return {
+          nodeId: node.id,
+          anchorId: node.anchorId,
+          observerRunning: true,
+          truncated: maxEntries > 0 && entries.length > maxEntries,
+          activeFlows: entries.length,
+          activeSessions: 2,
+          entries: limited,
+          cbom,
         }
       }
       if (c === "in-band" && method === "GET") return fixtureInBand(asConflux(node))

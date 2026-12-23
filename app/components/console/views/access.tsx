@@ -15,7 +15,7 @@ import { ALL_REALMS } from "@/components/console/inventory/vocabulary"
 import { currentTaints } from "@/components/console/node-controls"
 import { linkText, Loading, LoadOlder, Note, Page, PageHeader, PanelHeader, StatusDot } from "@/components/console/primitives"
 import { exchange, ReachGrid } from "@/components/console/reach-grid"
-import { BlocksCard, ControlActivity } from "@/components/console/realm-control"
+import { BlocksCard, ControlActivity, QuarantinesCard } from "@/components/console/realm-control"
 import { RealmScope, useScopedParams } from "@/components/console/realm-scope"
 import { useControlEvents, useRealmCompartments } from "@/hooks/use-control"
 import { useConsole, type RealmView } from "@/hooks/use-console"
@@ -85,10 +85,10 @@ function Access() {
       <PageHeader
         title="Access"
         scope={<RealmScope place="page" />}
-        description={`Compartments, blocks and control orders for nodes in ${r.label}.`}
+        description={`Compartments, blocks, quarantines and control orders for nodes in ${r.label}.`}
         info={{
           label: "About access",
-          text: "Each realm's admin node issues every control order: it signs node compartments, holds the blocks in force and sets the networks a node serves. Every member enforces them.",
+          text: "Each realm's admin node issues every control order: it signs node compartments, holds blocks and soft quarantines in force, and sets the networks a node serves. Every member enforces them.",
         }}
       >
         <span className="flex items-center gap-2 text-xs text-foreground/60">
@@ -126,6 +126,7 @@ function Access() {
 
       <div className="flex flex-wrap items-start gap-4">
         <BlocksCard r={r} title="Blocks in force" className="min-w-0 grow basis-105" />
+        <QuarantinesCard r={r} title="Quarantines in force" className="min-w-0 grow basis-105" />
         {g.can.realmAudit && <NetworksServed r={r} className="min-w-0 grow basis-105" />}
         {g.cliControl && g.canOperateRealm(r.id) && <ControlCredentialCard r={r} issue={false} className="min-w-0 grow basis-105" />}
       </div>

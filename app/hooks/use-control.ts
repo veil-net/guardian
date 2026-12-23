@@ -16,9 +16,14 @@ import type {
   ApiCompartments,
   ApiControlCredential,
   ApiControlEvent,
+  ApiKillFlows,
   ApiPage,
+  ApiQuarantine,
+  ApiQuarantined,
   ApiRealmCompartments,
   ApiRealmControlEvent,
+  ApiRekey,
+  ApiSnapshot,
   ApiSubnets,
 } from "@/lib/guardian/api-types"
 import type { ConfluxNode } from "@/lib/guardian/types"
@@ -47,6 +52,7 @@ const realmPath = (realmId: string) => `/api/guardian/realms/${enc(realmId)}`
  *     ["control-events"]                               what operators did in every realm, newest first
  *     ["control-events", {limit}]                      its latest few, for a summary
  *     ["realms", realmId, "blocks"]                    the blocks in force there, by AnchorID
+ *     ["realms", realmId, "quarantines"]               the soft quarantines in force there, by AnchorID
  *     ["realms", realmId, "control-events"]            what operators did there, newest first
  *     ["realms", realmId, "control-events", {node}]    the same, one node's alone
  *     ["realms", realmId, "compartments"]              where every active node sits, by node id
@@ -60,6 +66,7 @@ const controlKeys = {
   all: ["control-events"] as const,
   latest: () => [...controlKeys.all, { limit: LATEST }] as const,
   blocks: (realmId: string) => [...realmKeys.realm(realmId), "blocks"] as const,
+  quarantines: (realmId: string) => [...realmKeys.realm(realmId), "quarantines"] as const,
   events: (realmId: string) => [...realmKeys.realm(realmId), "control-events"] as const,
   nodeEvents: (realmId: string, node: string) => [...controlKeys.events(realmId), { node }] as const,
   compartments: (realmId: string) => [...realmKeys.realm(realmId), "compartments"] as const,
@@ -160,6 +167,157 @@ function useUnblockNode() {
       ),
     onSettled: (_res, _error, node, _result, { client }) =>
       Promise.all([client.invalidateQueries({ queryKey: controlKeys.blocks(node.realm), exact: true }), settleRecord(client, node.realm)]),
+  })
+}
+
+interface RealmQuarantines {
+  realmId: string
+  /** By the AnchorID quarantined. */
+  byAnchor: ById<ApiQuarantine>
+}
+
+const quarantinesQuery = (realmId: string, poll: boolean) =>
+  queryOptions({
+    queryKey: controlKeys.quarantines(realmId),
+    queryFn: async (): Promise<RealmQuarantines> => ({
+      realmId,
+      byAnchor: Object.fromEntries(
+        (await read<ApiQuarantine[]>(await fetch(`${realmPath(realmId)}/quarantines`))).map((q) => [q.anchorId, q])
+      ),
+    }),
+    refetchInterval: poll ? 15_000 : false,
+    retry: retryUnlessAnswered,
+  })
+
+function combineQuarantines(results: UseQueryResult<RealmQuarantines>[]) {
+  return {
+    byAnchor: Object.assign({}, ...results.map((r) => r.data?.byAnchor ?? {})) as ById<ApiQuarantine>,
+    byRealm: Object.fromEntries(
+      results.flatMap((r) => (r.data ? [[r.data.realmId, Object.values(r.data.byAnchor)]] : []))
+    ) as Record<string, ApiQuarantine[]>,
+    unreadable: Object.fromEntries(
+      results.flatMap((r, i) => (isServiceUnavailable(r.error) ? [[i, r.error.message]] : []))
+    ) as Record<number, string>,
+    pending: results.some((r) => r.isPending),
+    error: results.find((r) => r.error && !isServiceUnavailable(r.error))?.error ?? null,
+  }
+}
+
+/** The soft quarantines in force in every overlay realm given, joined into one map. */
+function useRealmQuarantines(realmIds: string[], { enabled, poll }: { enabled: boolean; poll: boolean }) {
+  const quarantines = useQueries({
+    queries: enabled ? realmIds.map((id) => quarantinesQuery(id, poll)) : [],
+    combine: combineQuarantines,
+  })
+  return {
+    ...quarantines,
+    unreadableIn: (realmId: string) => quarantines.unreadable[realmIds.indexOf(realmId)] ?? null,
+  }
+}
+
+/** Soft-quarantines a node. `POST /realms/:id/nodes/:id/quarantine`. Requires admin. */
+function useQuarantineNode() {
+  return useMutation({
+    mutationFn: async ({
+      node,
+      ...body
+    }: {
+      node: ConfluxNode
+      reason: string
+      allowPeers?: string[]
+      allowPrefixes?: string[]
+      allowTaints?: string[]
+      notAfter: string | null
+    }) =>
+      read<ApiQuarantined>(
+        await fetch(`${nodePath(node)}/quarantine`, {
+          method: "POST",
+          ...jsonBody(body),
+        })
+      ),
+    onSettled: (_res, _error, { node }, _result, { client }) =>
+      Promise.all([
+        client.invalidateQueries({ queryKey: controlKeys.quarantines(node.realm), exact: true }),
+        settleRecord(client, node.realm),
+      ]),
+  })
+}
+
+/** Lifts a soft quarantine. `DELETE /realms/:id/nodes/:id/quarantine`. Requires admin. */
+function useUnquarantineNode() {
+  return useMutation({
+    mutationFn: async (node: Pick<ConfluxNode, "id" | "realm">) =>
+      read<{ nodeId: string; reached: number }>(
+        await fetch(`${nodePath(node)}/quarantine`, { method: "DELETE" })
+      ),
+    onSettled: (_res, _error, node, _result, { client }) =>
+      Promise.all([
+        client.invalidateQueries({ queryKey: controlKeys.quarantines(node.realm), exact: true }),
+        settleRecord(client, node.realm),
+      ]),
+  })
+}
+
+/** Sends a one-time `OrderKillFlows` order. `POST /realms/:id/nodes/:id/kill-flows`. Requires admin. */
+function useKillFlows() {
+  return useMutation({
+    mutationFn: async ({
+      node,
+      ...body
+    }: {
+      node: Pick<ConfluxNode, "id" | "realm">
+      peer?: string
+      proto?: number
+      dstPort?: number
+      grantId?: string
+    }) =>
+      read<ApiKillFlows>(
+        await fetch(`${nodePath(node)}/kill-flows`, {
+          method: "POST",
+          ...jsonBody(body),
+        })
+      ),
+    onSettled: (_res, _error, { node }, _result, { client }) => settleRecord(client, node.realm),
+  })
+}
+
+/** Sends a one-time `OrderRekey` order. `POST /realms/:id/nodes/:id/rekey`. Requires admin. */
+function useRekeyNode() {
+  return useMutation({
+    mutationFn: async ({ node, peer }: { node: Pick<ConfluxNode, "id" | "realm">; peer?: string }) =>
+      read<ApiRekey>(
+        await fetch(`${nodePath(node)}/rekey`, {
+          method: "POST",
+          ...jsonBody(peer ? { peer } : {}),
+        })
+      ),
+    onSettled: (_res, _error, { node }, _result, { client }) => settleRecord(client, node.realm),
+  })
+}
+
+/** Collects an ephemeral forensic snapshot over standing telemetry. `POST /realms/:id/nodes/:id/snapshot`. */
+function useCollectSnapshot() {
+  return useMutation({
+    mutationFn: async ({
+      node,
+      includeCbom,
+      maxEntries,
+    }: {
+      node: Pick<ConfluxNode, "id" | "realm">
+      includeCbom?: boolean
+      maxEntries?: number
+    }) =>
+      read<ApiSnapshot>(
+        await fetch(`${nodePath(node)}/snapshot`, {
+          method: "POST",
+          ...jsonBody({
+            ...(includeCbom !== undefined ? { includeCbom } : {}),
+            ...(maxEntries !== undefined ? { maxEntries } : {}),
+          }),
+        })
+      ),
+    gcTime: 0,
+    onSettled: (_res, _error, { node }, _result, { client }) => settleRecord(client, node.realm),
   })
 }
 
@@ -324,9 +482,9 @@ function useIssueControlCredential() {
   })
 }
 
-/** A realm's control record and the blocks in force there, read again on the operator's ask. */
+/** A realm's control record, blocks, and quarantines, read again on the operator's ask. */
 function useRefreshControl(realmId: string) {
-  return useRefresh([controlKeys.events(realmId), controlKeys.blocks(realmId)])
+  return useRefresh([controlKeys.events(realmId), controlKeys.blocks(realmId), controlKeys.quarantines(realmId)])
 }
 
 export {
@@ -335,16 +493,22 @@ export {
   controlKeys,
   useAllControlEvents,
   useBlockNode,
+  useCollectSnapshot,
   useControlEvents,
   useIssueControlCredential,
+  useKillFlows,
   useLatestControlEvents,
   useMoveTaints,
   useNodeControlEvents,
   useNodeCompartments,
   useNodeSubnets,
+  useQuarantineNode,
   useRealmBlocks,
   useRealmCompartments,
+  useRealmQuarantines,
   useRefreshControl,
+  useRekeyNode,
   useSetSubnets,
   useUnblockNode,
+  useUnquarantineNode,
 }

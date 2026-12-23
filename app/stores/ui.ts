@@ -17,6 +17,7 @@ type Overlay =
   | { kind: "revoke"; nodeId: string }
   | { kind: "delete-node"; nodeId: string }
   | { kind: "block" | "unblock"; nodeId: string }
+  | { kind: "quarantine" | "unquarantine" | "kill-flows" | "rekey" | "snapshot"; nodeId: string }
   | { kind: "control-credential"; realmId: string }
   | { kind: "new-account" }
   | { kind: "provision-member"; realmId: string }

@@ -983,6 +983,11 @@ export const accountEvents = pgTable(
 export type ControlAction =
   | 'blocked'
   | 'unblocked'
+  | 'quarantined'
+  | 'unquarantined'
+  | 'flows-killed'
+  | 'rekeyed'
+  | 'snapshot-collected'
   | 'taints-moved'
   | 'subnets-set'
   | 'credential-issued'
@@ -1055,7 +1060,7 @@ export const controlEvents = pgTable(
   (table) => [
     check(
       'control_events_action_valid',
-      sql`${table.action} IN ('blocked', 'unblocked', 'taints-moved', 'subnets-set', 'credential-issued', 'owner-changed', 'fallback-changed', 'node-deleted')`,
+      sql`${table.action} IN ('blocked', 'unblocked', 'quarantined', 'unquarantined', 'flows-killed', 'rekeyed', 'snapshot-collected', 'taints-moved', 'subnets-set', 'credential-issued', 'owner-changed', 'fallback-changed', 'node-deleted')`,
     ),
     check(
       'control_events_outcome_valid',

@@ -3,6 +3,7 @@ import {
   ArrayNotEmpty,
   ArrayUnique,
   IsArray,
+  IsBoolean,
   IsIn,
   IsISO8601,
   IsInt,
@@ -19,14 +20,16 @@ import {
   type ValidatorConstraintInterface,
   Validate,
 } from 'class-validator';
+import { isIPv4, isIPv6 } from 'node:net';
 
 import { TAINT } from '../conflux-node/conflux-node.dto';
+import { ANCHOR_ID } from '../conflux-node/conflux-node.manifest';
 import type { ControlEventRow } from '../database/schema';
 import type { ControlPower } from '../realm/realm.chain';
 
 /**
- * A string anchor bounds in bytes of UTF-8: a block's reason (256) and a
- * subnet entry (255, `MaxSubnetEntry`).
+ * A string anchor bounds in bytes of UTF-8: a block or quarantine reason (256),
+ * a subnet entry (255, `MaxSubnetEntry`), or a kill-flows grant ID (64, `MaxPolicyIDLen`).
  */
 @ValidatorConstraint({ name: 'utf8Bytes' })
 class Utf8Bytes implements ValidatorConstraintInterface {
@@ -38,6 +41,77 @@ class Utf8Bytes implements ValidatorConstraintInterface {
   defaultMessage(args: ValidationArguments): string {
     const [max] = args.constraints as [number];
     return `${args.property} must be at most ${max} bytes of UTF-8`;
+  }
+}
+
+function parseIpv4(addr: string): number[] | null {
+  if (!/^(0|[1-9]\d{0,2})(\.(0|[1-9]\d{0,2})){3}$/.test(addr)) return null;
+  const parts = addr.split('.').map(Number);
+  return parts.every((o) => o >= 0 && o <= 255) ? parts : null;
+}
+
+function parseIpv6Groups(addr: string): number[] | null {
+  if (!addr || addr.includes('%') || addr.includes(':::')) return null;
+  const halves = addr.split('::');
+  if (halves.length > 2) return null;
+  const parseSide = (side: string, allowV4: boolean): number[] | null => {
+    if (!side) return [];
+    const tokens = side.split(':');
+    const out: number[] = [];
+    for (let i = 0; i < tokens.length; i++) {
+      const tok = tokens[i];
+      if (tok.includes('.')) {
+        if (!allowV4 || i !== tokens.length - 1) return null;
+        const v4 = parseIpv4(tok);
+        if (!v4) return null;
+        out.push((v4[0] << 8) | v4[1], (v4[2] << 8) | v4[3]);
+      } else {
+        if (!/^[0-9a-fA-F]{1,4}$/.test(tok)) return null;
+        out.push(parseInt(tok, 16));
+      }
+    }
+    return out;
+  };
+  const left = parseSide(halves[0], halves.length === 1);
+  if (!left) return null;
+  if (halves.length === 1) return left.length === 8 ? left : null;
+  const right = parseSide(halves[1], true);
+  if (!right) return null;
+  const missing = 8 - left.length - right.length;
+  if (missing < 1) return null;
+  return [...left, ...new Array<number>(missing).fill(0), ...right];
+}
+
+/**
+ * An IPv4 or IPv6 CIDR prefix (`addr/bits`) without leading zeroes on the mask,
+ * zone IDs, malformed IPv6, or IPv4-mapped IPv6 (`::ffff:0:0/96`, refused by anchor).
+ */
+@ValidatorConstraint({ name: 'validCidr' })
+class ValidCidr implements ValidatorConstraintInterface {
+  validate(value: unknown): boolean {
+    if (typeof value !== 'string') return false;
+    const parts = value.split('/');
+    if (parts.length !== 2) return false;
+    const [addr, mask] = parts;
+    if (!/^(0|[1-9][0-9]*)$/.test(mask)) return false;
+    const bits = Number(mask);
+    if (isIPv4(addr) && parseIpv4(addr)) return bits >= 0 && bits <= 32;
+    if (!isIPv6(addr)) return false;
+    const groups = parseIpv6Groups(addr);
+    if (!groups) return false;
+    const isV4Mapped =
+      groups[0] === 0 &&
+      groups[1] === 0 &&
+      groups[2] === 0 &&
+      groups[3] === 0 &&
+      groups[4] === 0 &&
+      groups[5] === 0xffff;
+    if (isV4Mapped) return false;
+    return bits >= 0 && bits <= 128;
+  }
+
+  defaultMessage(args: ValidationArguments): string {
+    return `${args.property} entries must be valid IPv4 or IPv6 CIDR prefixes`;
   }
 }
 
@@ -80,6 +154,186 @@ export interface BlockedView {
   until: string | null;
   /** How many members it reached as it spread; the rest are handed it when next heard from. */
   reached: number;
+}
+
+/**
+ * Soft-quarantining a node: overlay data traffic is cut off in both directions
+ * except allowlisted remediation peers, CIDR prefixes, and compartments, while
+ * `anchor/policy/1` and `anchor/order/1` stay alive. Held to anchor's bounds:
+ * reason ≤ 256 UTF-8 bytes, each allowlist ≤ 64 entries (`MaxQuarantineAllows`).
+ */
+export class QuarantineNodeDto {
+  @IsString()
+  @MinLength(1)
+  @Matches(/\S/, { message: 'reason must not be blank' })
+  @Validate(Utf8Bytes, [256])
+  reason!: string;
+
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(64)
+  @ArrayUnique()
+  @IsString({ each: true })
+  @Matches(ANCHOR_ID, {
+    each: true,
+    message: 'allowPeers entries must be valid anchor IDs',
+  })
+  allowPeers?: string[];
+
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(64)
+  @ArrayUnique()
+  @IsString({ each: true })
+  @Validate(ValidCidr, { each: true })
+  allowPrefixes?: string[];
+
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(64)
+  @ArrayUnique()
+  @IsString({ each: true })
+  @Length(1, 64, { each: true })
+  @Matches(TAINT, { each: true })
+  allowTaints?: string[];
+
+  /** When it lifts on its own. Absent or null: until it is unquarantined. */
+  @IsOptional()
+  @ValidateIf((_, value) => value !== null)
+  @IsISO8601({ strict: true })
+  notAfter?: string | null;
+}
+
+/** A soft quarantine in force, as the realm's admin node holds it. */
+export interface QuarantineView {
+  anchorId: string;
+  nodeId: string | null;
+  nodeName: string | null;
+  issuer: string;
+  since: string;
+  until: string | null;
+  reason: string;
+  allowPeers: string[];
+  allowPrefixes: string[];
+  /** Empty for callers lacking `node-control:write` (compartments are sealed). */
+  allowTaints: string[];
+  /** Always present so redacted callers still know how many compartments are exempted. */
+  allowTaintCount: number;
+}
+
+/** What soft-quarantining a node did. */
+export interface QuarantinedView {
+  nodeId: string;
+  anchorId: string;
+  reason: string;
+  until: string | null;
+  allowPeers: string[];
+  /** Echoed as requested; `anchor` normalizes stored prefixes to masked form. */
+  allowPrefixes: string[];
+  allowTaintCount: number;
+  reached: number;
+}
+
+/** Filters for a one-time `OrderKillFlows` incident-response order. */
+export class KillFlowsDto {
+  @IsOptional()
+  @ValidateIf((_, value) => value !== null && value !== '')
+  @IsString()
+  @Matches(ANCHOR_ID, { message: 'peer must be a valid anchor ID' })
+  peer?: string | null;
+
+  @IsOptional()
+  @IsInt()
+  @Min(0)
+  @Max(255)
+  proto?: number;
+
+  @IsOptional()
+  @IsInt()
+  @Min(0)
+  @Max(65535)
+  dstPort?: number;
+
+  @IsOptional()
+  @IsString()
+  @Matches(/^[\x21-\x7e]*$/, {
+    message: 'grantId must contain only printable ASCII characters',
+  })
+  @Validate(Utf8Bytes, [64])
+  grantId?: string;
+}
+
+/** What killing flows on a node did. */
+export interface KillFlowsView {
+  nodeId: string;
+  anchorId: string;
+  flowsKilled: number;
+  rstsSent: number;
+}
+
+/** Options for a one-time `OrderRekey` incident-response order. */
+export class RekeyNodeDto {
+  @IsOptional()
+  @ValidateIf((_, value) => value !== null && value !== '')
+  @IsString()
+  @Matches(ANCHOR_ID, { message: 'peer must be a valid anchor ID' })
+  peer?: string | null;
+}
+
+/** What rekeying a node did. */
+export interface RekeyView {
+  nodeId: string;
+  anchorId: string;
+  sessionsRotated: number;
+  certRotated: boolean;
+}
+
+/** Options for a one-time `OrderSnapshot` incident-response order. */
+export class CollectSnapshotDto {
+  @IsOptional()
+  @IsBoolean()
+  includeCbom?: boolean;
+
+  /** Valid wire range 0..65535; anchor caps returned entries at `MaxSnapshotEntries` (1024). */
+  @IsOptional()
+  @IsInt()
+  @Min(0)
+  @Max(65535)
+  maxEntries?: number;
+}
+
+/** One flow entry inside an ephemeral forensic snapshot. */
+export interface SnapshotFlowEntryView {
+  source: string;
+  role: string;
+  ipProtocol: number;
+  service: string;
+  port: number;
+  protocol: string;
+  application: string;
+  keyExchange: string;
+  group: string;
+  standing: string;
+  tlsVersion: string;
+  cipherSuite: string;
+  process: string;
+  unit: string;
+  user: string;
+  flows: number;
+  firstSeen: string | null;
+  lastSeen: string | null;
+}
+
+/** An ephemeral forensic snapshot returned directly by the node. */
+export interface SnapshotView {
+  nodeId: string;
+  anchorId: string;
+  observerRunning: boolean;
+  truncated: boolean;
+  activeFlows: number;
+  activeSessions: number;
+  entries: SnapshotFlowEntryView[];
+  cbom: string | null;
 }
 
 /**

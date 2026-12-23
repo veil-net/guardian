@@ -486,4 +486,264 @@ describe('McpController (Streamable HTTP)', () => {
     expect(names).toContain('run_compliance_tests');
     expect(names).not.toContain('issue_pki_certificate');
   });
+
+  it('registers incident-response tools by scope, omits snapshot_node for owned-nodes, and bounds quarantine_node TTL', async () => {
+    const NODE_ID = '22222222-2222-4222-8222-222222222222';
+    const PEER = `anchor${'a'.repeat(51)}a`;
+
+    // owned-nodes user agent must not see snapshot_node or node-control:write tools
+    auth.authenticate.mockResolvedValue({
+      accessToken: 'tok-owned',
+      subject: 'sub-owned',
+      username: 'service-account-guardian-sa-owned',
+      clientId: 'guardian-sa-owned',
+      serviceAccountId: '00000000-0000-4000-8000-000000000010',
+      scopes: new Set(['realms:read', 'telemetry:read']),
+      realmScope: 'owned-nodes',
+    });
+    const ownedList = await rpc(
+      { jsonrpc: '2.0', id: 60, method: 'tools/list' },
+      'Bearer tok-owned',
+    ).expect(200);
+    const ownedNames = parseRpc<{ tools: Array<{ name: string }> }>(
+      ownedList.text,
+    ).result.tools.map((t) => t.name);
+    expect(ownedNames).toContain('list_quarantines');
+    expect(ownedNames).not.toContain('snapshot_node');
+    expect(ownedNames).not.toContain('quarantine_node');
+    expect(ownedNames).not.toContain('kill_node_flows');
+    expect(ownedNames).not.toContain('rekey_node');
+
+    // Agent with telemetry:read + node-control:write (no flow-records:read) must NOT see snapshot_node
+    auth.authenticate.mockResolvedValue({
+      accessToken: 'tok-no-flows',
+      subject: 'sub-no-flows',
+      username: 'service-account-guardian-sa-no-flows',
+      clientId: 'guardian-sa-no-flows',
+      serviceAccountId: '00000000-0000-4000-8000-000000000012',
+      scopes: new Set(['telemetry:read', 'node-control:write']),
+      realmScope: 'all',
+    });
+    const noFlowsList = await rpc(
+      { jsonrpc: '2.0', id: 601, method: 'tools/list' },
+      'Bearer tok-no-flows',
+    ).expect(200);
+    expect(
+      parseRpc<{ tools: Array<{ name: string }> }>(
+        noFlowsList.text,
+      ).result.tools.map((t) => t.name),
+    ).not.toContain('snapshot_node');
+
+    // Agent with telemetry:read + flow-records:read (no inventory:read) gets snapshot_node without includeCbom
+    auth.authenticate.mockResolvedValue({
+      accessToken: 'tok-no-cbom',
+      subject: 'sub-no-cbom',
+      username: 'service-account-guardian-sa-no-cbom',
+      clientId: 'guardian-sa-no-cbom',
+      serviceAccountId: '00000000-0000-4000-8000-000000000013',
+      scopes: new Set(['telemetry:read', 'flow-records:read']),
+      realmScope: 'all',
+    });
+    const noCbomList = await rpc(
+      { jsonrpc: '2.0', id: 602, method: 'tools/list' },
+      'Bearer tok-no-cbom',
+    ).expect(200);
+    const snapTool = parseRpc<{
+      tools: Array<{
+        name: string;
+        inputSchema?: { properties?: Record<string, unknown> };
+      }>;
+    }>(noCbomList.text).result.tools.find((t) => t.name === 'snapshot_node');
+    expect(snapTool).toBeDefined();
+    expect(snapTool?.inputSchema?.properties?.includeCbom).toBeUndefined();
+
+    // Full SOC agent sees all six incident-response tools including includeCbom
+    auth.authenticate.mockResolvedValue({
+      accessToken: 'tok-ir',
+      subject: 'sub-ir',
+      username: 'service-account-guardian-sa-ir',
+      clientId: 'guardian-sa-ir',
+      serviceAccountId: '00000000-0000-4000-8000-000000000011',
+      scopes: new Set([
+        'telemetry:read',
+        'flow-records:read',
+        'inventory:read',
+        'node-control:write',
+      ]),
+      realmScope: 'all',
+    });
+    const irList = await rpc(
+      { jsonrpc: '2.0', id: 61, method: 'tools/list' },
+      'Bearer tok-ir',
+    ).expect(200);
+    const irNames = parseRpc<{ tools: Array<{ name: string }> }>(
+      irList.text,
+    ).result.tools.map((t) => t.name);
+    for (const tool of [
+      'list_quarantines',
+      'quarantine_node',
+      'unquarantine_node',
+      'kill_node_flows',
+      'rekey_node',
+      'snapshot_node',
+    ]) {
+      expect(irNames).toContain(tool);
+    }
+
+    // Reject out-of-range durationMinutes, invalid CIDR, bad taint, duplicate allowlist, and bad grantId
+    for (const [id, name, args] of [
+      [620, 'quarantine_node', { realmId: REALM_ID, nodeId: NODE_ID, reason: 'zero', durationMinutes: 0 }],
+      [621, 'quarantine_node', { realmId: REALM_ID, nodeId: NODE_ID, reason: 'too long', durationMinutes: 61 }],
+      [622, 'quarantine_node', { realmId: REALM_ID, nodeId: NODE_ID, reason: 'bad cidr', allowPrefixes: ['::ffff:10.0.0.1/128'] }],
+      [6221, 'quarantine_node', { realmId: REALM_ID, nodeId: NODE_ID, reason: 'bad v4 before ::', allowPrefixes: ['1.2.3.4::/128'] }],
+      [623, 'quarantine_node', { realmId: REALM_ID, nodeId: NODE_ID, reason: 'bad taint', allowTaints: ['bad taint!'] }],
+      [624, 'quarantine_node', { realmId: REALM_ID, nodeId: NODE_ID, reason: 'dup', allowPeers: [PEER, PEER] }],
+      [625, 'kill_node_flows', { realmId: REALM_ID, nodeId: NODE_ID, grantId: 'bad\nid' }],
+      [626, 'kill_node_flows', { realmId: REALM_ID, nodeId: NODE_ID, proto: 256 }],
+    ] as const) {
+      const bad = await rpc(
+        { jsonrpc: '2.0', id, method: 'tools/call', params: { name, arguments: args } },
+        'Bearer tok-ir',
+      ).expect(200);
+      expect(parseRpc<{ isError?: boolean }>(bad.text).result.isError).toBe(true);
+    }
+
+    api.post.mockResolvedValue({ ok: true });
+    api.get.mockResolvedValue([]);
+    api.delete.mockResolvedValue({ ok: true });
+
+    const before = Date.now();
+    await rpc(
+      {
+        jsonrpc: '2.0',
+        id: 63,
+        method: 'tools/call',
+        params: {
+          name: 'quarantine_node',
+          arguments: {
+            realmId: REALM_ID,
+            nodeId: NODE_ID,
+            reason: 'contain lateral movement',
+            allowPeers: [PEER],
+            allowPrefixes: ['10.20.0.0/16'],
+            allowTaints: ['soc'],
+          },
+        },
+      },
+      'Bearer tok-ir',
+    ).expect(200);
+    const after = Date.now();
+
+    const qCall = api.post.mock.calls.find(
+      (c) => c[0] === `/realms/${REALM_ID}/nodes/${NODE_ID}/quarantine`,
+    );
+    expect(qCall).toBeDefined();
+    const qBody = qCall![2] as Record<string, unknown>;
+    expect(qBody).toMatchObject({
+      reason: 'contain lateral movement',
+      allowPeers: [PEER],
+      allowPrefixes: ['10.20.0.0/16'],
+      allowTaints: ['soc'],
+    });
+    const notAfterMs = Date.parse(qBody.notAfter as string);
+    expect(notAfterMs).toBeGreaterThanOrEqual(before + 29 * 60_000);
+    expect(notAfterMs).toBeLessThanOrEqual(after + 31 * 60_000);
+
+    await rpc(
+      {
+        jsonrpc: '2.0',
+        id: 64,
+        method: 'tools/call',
+        params: { name: 'list_quarantines', arguments: { realmId: REALM_ID } },
+      },
+      'Bearer tok-ir',
+    ).expect(200);
+    expect(api.get).toHaveBeenCalledWith(
+      `/realms/${REALM_ID}/quarantines`,
+      expect.anything(),
+    );
+
+    await rpc(
+      {
+        jsonrpc: '2.0',
+        id: 65,
+        method: 'tools/call',
+        params: {
+          name: 'unquarantine_node',
+          arguments: { realmId: REALM_ID, nodeId: NODE_ID },
+        },
+      },
+      'Bearer tok-ir',
+    ).expect(200);
+    expect(api.delete).toHaveBeenCalledWith(
+      `/realms/${REALM_ID}/nodes/${NODE_ID}/quarantine`,
+      expect.anything(),
+    );
+
+    await rpc(
+      {
+        jsonrpc: '2.0',
+        id: 66,
+        method: 'tools/call',
+        params: {
+          name: 'kill_node_flows',
+          arguments: {
+            realmId: REALM_ID,
+            nodeId: NODE_ID,
+            peer: PEER,
+            proto: 6,
+            dstPort: 443,
+            grantId: 'jit-42',
+          },
+        },
+      },
+      'Bearer tok-ir',
+    ).expect(200);
+    expect(api.post).toHaveBeenCalledWith(
+      `/realms/${REALM_ID}/nodes/${NODE_ID}/kill-flows`,
+      expect.anything(),
+      { peer: PEER, proto: 6, dstPort: 443, grantId: 'jit-42' },
+    );
+
+    await rpc(
+      {
+        jsonrpc: '2.0',
+        id: 67,
+        method: 'tools/call',
+        params: {
+          name: 'rekey_node',
+          arguments: { realmId: REALM_ID, nodeId: NODE_ID, peer: PEER },
+        },
+      },
+      'Bearer tok-ir',
+    ).expect(200);
+    expect(api.post).toHaveBeenCalledWith(
+      `/realms/${REALM_ID}/nodes/${NODE_ID}/rekey`,
+      expect.anything(),
+      { peer: PEER },
+    );
+
+    await rpc(
+      {
+        jsonrpc: '2.0',
+        id: 68,
+        method: 'tools/call',
+        params: {
+          name: 'snapshot_node',
+          arguments: {
+            realmId: REALM_ID,
+            nodeId: NODE_ID,
+            includeCbom: true,
+            maxEntries: 50,
+          },
+        },
+      },
+      'Bearer tok-ir',
+    ).expect(200);
+    expect(api.post).toHaveBeenCalledWith(
+      `/realms/${REALM_ID}/nodes/${NODE_ID}/snapshot`,
+      expect.anything(),
+      { includeCbom: true, maxEntries: 50 },
+    );
+  });
 });

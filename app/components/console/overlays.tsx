@@ -27,6 +27,13 @@ import { CommissionDialog } from "@/components/console/commission-dialog"
 import { CommissionObserverDialog } from "@/components/console/commission-observer-dialog"
 import { ControlCredentialDialog } from "@/components/console/control-credential"
 import { DeleteNodeDialog } from "@/components/console/delete-node-dialog"
+import {
+  KillFlowsDialog,
+  QuarantineDialog,
+  RekeyDialog,
+  SnapshotDialog,
+  UnquarantineDialog,
+} from "@/components/console/incident-dialogs"
 import { ManifestDialog } from "@/components/console/manifest-dialog"
 import { NodeSheet } from "@/components/console/node-sheet"
 import { ArchiveRealmDialog, NewRealmDialog } from "@/components/console/realm-dialogs"
@@ -54,6 +61,11 @@ const MODAL_COMPONENTS: Record<Overlay["kind"], React.ComponentType> = {
   "delete-node": DeleteNodeDialog,
   block: BlockDialog,
   unblock: UnblockDialog,
+  quarantine: QuarantineDialog,
+  unquarantine: UnquarantineDialog,
+  "kill-flows": KillFlowsDialog,
+  rekey: RekeyDialog,
+  snapshot: SnapshotDialog,
   "control-credential": ControlCredentialDialog,
   "new-account": NewAccountDialog,
   "provision-member": ProvisionMemberDialog,

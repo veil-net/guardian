@@ -18,15 +18,21 @@ import {
 import {
   NodeClient,
   type BlockPeerResponse,
+  type CollectSnapshotResponse,
   type CollectTelemetryResponse,
   type ConnectResponse,
+  type KillFlowsResponse,
   type ListBlocksResponse,
+  type ListQuarantinesResponse,
+  type QuarantinePeerResponse,
   type ReadPeerSubnetsResponse,
   type ReadPeerTaintsResponse,
+  type RekeyPeerResponse,
   type SetPeerSubnetsResponse,
   type SetPeerTaintsResponse,
   type SetRealmCredResponse,
   type UnblockPeerResponse,
+  type UnquarantinePeerResponse,
 } from '../anchor/gen/anchor/v1/node';
 
 /**
@@ -247,6 +253,128 @@ export class AdminNodeClient {
   ): Promise<SetPeerSubnetsResponse> {
     return unary<SetPeerSubnetsResponse>(timeoutMs, (md, opts, cb) =>
       this.node.setPeerSubnets({ peer, subnets }, md, opts, cb),
+    );
+  }
+
+  /**
+   * Soft-quarantines a member: overlay data traffic is blocked in both
+   * directions except allowlisted remediation peers, prefixes, and taints,
+   * while `anchor/policy/1` and `anchor/order/1` stay alive. Requires
+   * `CAPABILITY_POLICY`.
+   */
+  quarantinePeer(
+    peer: string,
+    options: {
+      reason: string;
+      allowPeers?: string[];
+      allowPrefixes?: string[];
+      allowTaints?: string[];
+      notAfterUnixNanos: bigint;
+    },
+    timeoutMs: number,
+  ): Promise<QuarantinePeerResponse> {
+    return unary<QuarantinePeerResponse>(timeoutMs, (md, opts, cb) =>
+      this.node.quarantinePeer(
+        {
+          peer,
+          quarantine: {
+            reason: options.reason,
+            allowPeers: options.allowPeers ?? [],
+            allowPrefixes: options.allowPrefixes ?? [],
+            allowTaints: options.allowTaints ?? [],
+          },
+          notAfterUnixNanos: options.notAfterUnixNanos,
+        },
+        md,
+        opts,
+        cb,
+      ),
+    );
+  }
+
+  /** Lifts a soft quarantine on a member. Requires `CAPABILITY_POLICY`. */
+  unquarantinePeer(
+    peer: string,
+    timeoutMs: number,
+  ): Promise<UnquarantinePeerResponse> {
+    return unary<UnquarantinePeerResponse>(timeoutMs, (md, opts, cb) =>
+      this.node.unquarantinePeer({ peer }, md, opts, cb),
+    );
+  }
+
+  /** Every soft quarantine in force on this node. Needs no power. */
+  listQuarantines(): Promise<ListQuarantinesResponse> {
+    return unary<ListQuarantinesResponse>(
+      this.config.callTimeoutMs,
+      (md, opts, cb) => this.node.listQuarantines({}, md, opts, cb),
+    );
+  }
+
+  /**
+   * Sends a one-time `OrderKillFlows` incident-response order to `target`.
+   * Requires `CAPABILITY_POLICY`.
+   */
+  killFlows(
+    target: string,
+    options: {
+      peer?: string;
+      proto?: number;
+      dstPort?: number;
+      grantId?: string;
+    },
+    timeoutMs: number,
+  ): Promise<KillFlowsResponse> {
+    return unary<KillFlowsResponse>(timeoutMs, (md, opts, cb) =>
+      this.node.killFlows(
+        {
+          target,
+          peer: options.peer ?? '',
+          proto: options.proto ?? 0,
+          dstPort: options.dstPort ?? 0,
+          grantId: options.grantId ?? '',
+        },
+        md,
+        opts,
+        cb,
+      ),
+    );
+  }
+
+  /**
+   * Sends a one-time `OrderRekey` incident-response order to `target`.
+   * Empty/undefined `peer` rotates all active sessions and the local KEM epoch.
+   * Requires `CAPABILITY_POLICY`.
+   */
+  rekeyPeer(
+    target: string,
+    peer: string | undefined,
+    timeoutMs: number,
+  ): Promise<RekeyPeerResponse> {
+    return unary<RekeyPeerResponse>(timeoutMs, (md, opts, cb) =>
+      this.node.rekeyPeer({ target, peer: peer ?? '' }, md, opts, cb),
+    );
+  }
+
+  /**
+   * Sends a one-time `OrderSnapshot` incident-response order to `target`.
+   * Uses standing `CAPABILITY_TELEMETRY`.
+   */
+  collectSnapshot(
+    target: string,
+    options: { includeCbom?: boolean; maxEntries?: number },
+    timeoutMs: number,
+  ): Promise<CollectSnapshotResponse> {
+    return unary<CollectSnapshotResponse>(timeoutMs, (md, opts, cb) =>
+      this.node.collectSnapshot(
+        {
+          target,
+          includeCbom: options.includeCbom ?? false,
+          maxEntries: options.maxEntries ?? 0,
+        },
+        md,
+        opts,
+        cb,
+      ),
     );
   }
 }
