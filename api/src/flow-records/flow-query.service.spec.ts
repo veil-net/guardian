@@ -153,6 +153,9 @@ describe('FlowQueryService', () => {
         minBytes: 1_000_000,
         joined: false,
         outcome: ['refused', 'unanswered'],
+        ruleId: ['allow-https'],
+        grantId: ['jit-42'],
+        jitElevated: true,
       });
 
       const [{ text, values }] = selects();
@@ -180,6 +183,9 @@ describe('FlowQueryService', () => {
         '"flow_records"."bytes_to_server" + "flow_records"."bytes_to_client" >= $',
         '"flow_records"."joined" = $',
         '"flow_records"."outcome" in ($',
+        '"flow_records"."rule_id" in ($',
+        '"flow_records"."grant_id" in ($',
+        '"flow_records"."jit_elevated" = $',
         'order by "flow_records"."end_time" desc, "flow_records"."id" desc',
       ]) {
         expect(text).toContain(part);
@@ -194,6 +200,9 @@ describe('FlowQueryService', () => {
           '203.0.113.5',
           'refused',
           'unanswered',
+          'allow-https',
+          'jit-42',
+          true,
           // Lower-cased, and LIKE's own characters taken literally.
           '%.example.com',
           22,
@@ -697,6 +706,30 @@ describe('FlowQueryService', () => {
         'refusals',
         /sorts by no probes/,
       ],
+      [
+        { kind: 'probes', ruleId: ['allow-https'] },
+        'search',
+        'probes',
+        /takes no `ruleId` filter/,
+      ],
+      [
+        { kind: 'probes', grantId: ['jit-42'] },
+        'search',
+        'probes',
+        /takes no `grantId` filter/,
+      ],
+      [
+        { kind: 'probes', jitElevated: true },
+        'search',
+        'probes',
+        /takes no `jitElevated` filter/,
+      ],
+      [
+        { kind: 'refusals', jitElevated: true },
+        'search',
+        'refusals',
+        /takes no `jitElevated` filter/,
+      ],
     ] as const)(
       'refuses what a kind does not take, by name: %j',
       async (q, as, kind, message) => {
@@ -809,6 +842,8 @@ describe('FlowQueryService', () => {
         reason: ['r-reason'],
         sourceAddress: '10.8.8.0/24',
         destination: ['r-destination'],
+        ruleId: ['r-rule'],
+        grantId: ['r-grant'],
         overflow: false,
       });
       const refusals = selects()[0];
@@ -820,6 +855,8 @@ describe('FlowQueryService', () => {
             'reason',
             'source_address',
             'destination',
+            'rule_id',
+            'grant_id',
             'overflow',
           ].map((c) => [c, bound(refusals.text, refusals.values, c)]),
         ),
@@ -829,6 +866,8 @@ describe('FlowQueryService', () => {
         reason: 'r-reason',
         source_address: '10.8.8.0/24',
         destination: 'r-destination',
+        rule_id: 'r-rule',
+        grant_id: 'r-grant',
         overflow: false,
       });
     });

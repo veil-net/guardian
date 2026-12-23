@@ -142,6 +142,9 @@ describe('observedFlows', () => {
           icmpError: null,
           tcpFlagsToServer: ['SYN', 'ACK', 'FIN', 'PSH'],
           tcpFlagsToClient: ['SYN', 'ACK', 'FIN', 'PSH'],
+          ruleId: null,
+          grantId: null,
+          jitElevated: false,
         },
       },
     ]);
@@ -202,6 +205,9 @@ describe('observedFlows', () => {
       icmpError: null,
       tcpFlagsToServer: ['SYN', 'ACK', 'FIN', 'PSH'],
       tcpFlagsToClient: ['SYN', 'ACK', 'FIN', 'PSH'],
+      ruleId: null,
+      grantId: null,
+      jitElevated: false,
     });
 
     // A direct path names no relays, which is not the same as none recorded.
@@ -769,6 +775,8 @@ describe('observedFlows', () => {
           sourceAddress: '203.0.113.5',
           peer: null,
           destination: null,
+          ruleId: null,
+          grantId: null,
           overflow: false,
           count: 40,
           start: new Date(end - 60_000),
@@ -782,6 +790,66 @@ describe('observedFlows', () => {
           count: 900,
         }),
       ]);
+    });
+
+    it('parses rule_id and grant_id on host_defense refusals and observed flows', () => {
+      const parsed = observedFlows(
+        exportLogs(NODE, [
+          observedFlow({
+            [`${P}rule_id`]: 'allow-ssh',
+            [`${P}grant_id`]: 'jit-7',
+            [`${P}jit_elevated`]: true,
+          }),
+          refusedRecord({
+            [`${R}stage`]: 'host_defense',
+            [`${R}reason`]: 'host-canary',
+            [`${R}rule_id`]: 'canary-1',
+            [`${R}grant_id`]: 'jit-7',
+          }),
+        ]),
+      );
+      expect(parsed.flows[0].record.ruleId).toBe('allow-ssh');
+      expect(parsed.flows[0].record.grantId).toBe('jit-7');
+      expect(parsed.flows[0].record.jitElevated).toBe(true);
+      expect(parsed.refusals[0].stage).toBe('host_defense');
+      expect(parsed.refusals[0].reason).toBe('host-canary');
+      expect(parsed.refusals[0].ruleId).toBe('canary-1');
+      expect(parsed.refusals[0].grantId).toBe('jit-7');
+    });
+
+    it('truncates, strips control chars, and coerces non-boolean jit_elevated on attribution fields', () => {
+      const parsed = observedFlows(
+        exportLogs(NODE, [
+          observedFlow({
+            [`${P}rule_id`]: `r\u0000${'a'.repeat(300)}`,
+            [`${P}grant_id`]: `g\n${'b'.repeat(300)}`,
+            [`${P}jit_elevated`]: 'true',
+          }),
+          refusedRecord({
+            [`${R}stage`]: 'policy',
+            [`${R}reason`]: 'deny',
+            [`${R}rule_id`]: `p\u0007${'c'.repeat(300)}`,
+            [`${R}grant_id`]: `j\t${'d'.repeat(300)}`,
+          }),
+        ]),
+      );
+      expect(parsed.flows[0].record.ruleId).not.toContain('\u0000');
+      expect(
+        Buffer.byteLength(parsed.flows[0].record.ruleId!),
+      ).toBeLessThanOrEqual(128);
+      expect(parsed.flows[0].record.grantId).not.toContain('\n');
+      expect(
+        Buffer.byteLength(parsed.flows[0].record.grantId!),
+      ).toBeLessThanOrEqual(128);
+      expect(parsed.flows[0].record.jitElevated).toBe(false);
+      expect(parsed.refusals[0].ruleId).not.toContain('\u0007');
+      expect(Buffer.byteLength(parsed.refusals[0].ruleId!)).toBeLessThanOrEqual(
+        128,
+      );
+      expect(parsed.refusals[0].grantId).not.toContain('\t');
+      expect(
+        Buffer.byteLength(parsed.refusals[0].grantId!),
+      ).toBeLessThanOrEqual(128);
     });
 
     it('keeps a source only as an address, and bounds what a sender wrote', () => {

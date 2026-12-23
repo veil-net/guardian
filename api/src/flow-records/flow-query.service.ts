@@ -992,6 +992,11 @@ function conditions(
   }
   if (f.joined !== undefined) where.push(eq(t.joined, f.joined));
   any(t.outcome, f.outcome);
+  any(t.ruleId, f.ruleId);
+  any(t.grantId, f.grantId);
+  if (f.jitElevated !== undefined) {
+    where.push(eq(t.jitElevated, f.jitElevated));
+  }
   return where;
 }
 

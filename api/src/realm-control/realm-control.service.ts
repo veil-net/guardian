@@ -29,7 +29,7 @@ import type { AdminNodeClient } from '../observability/admin-node.client';
 import { AdminNodeService } from '../observability/admin-node.service';
 import type { ControlPower } from '../realm/realm.chain';
 import { RealmService } from '../realm/realm.service';
-import { controlError } from './control.errors';
+import { controlError, withScrubbedMessage } from './control.errors';
 import { ControlEventsService } from './control-events.service';
 import type {
   BlockView,
@@ -783,6 +783,11 @@ export class RealmControlService {
       const mapped = controlError(error);
       const refused =
         mapped instanceof HttpException && mapped.getStatus() < 500;
+      // anchor's words, less any compartment a Subnets entry or taint error named.
+      const message = scrubBindings(
+        mapped instanceof Error ? mapped.message : String(mapped),
+        entry.sensitive,
+      );
       await this.events.record({
         actor: entry.actor,
         realmId: entry.realmId,
@@ -790,13 +795,11 @@ export class RealmControlService {
         action: entry.action,
         outcome: refused ? 'refused' : 'failed',
         details: entry.details,
-        // anchor's words, less any compartment a Subnets entry or taint error named.
-        message: scrubBindings(
-          mapped instanceof Error ? mapped.message : String(mapped),
-          entry.sensitive,
-        ),
+        message,
       });
-      throw mapped;
+      throw mapped instanceof HttpException
+        ? withScrubbedMessage(mapped, message)
+        : mapped;
     }
 
     await this.events.record({
@@ -927,24 +930,37 @@ function unbound(entry: string): string {
  * `@a+b` subnet bindings, Go `%q`-quoted taint validation errors, and any
  * submitted sensitive taint labels echoed as delimited tokens.
  */
-function scrubBindings(message: string, sensitive?: readonly string[]): string {
+export function scrubBindings(
+  message: string,
+  sensitive?: readonly string[],
+): string {
   let out = message
     .replace(/@[^\s,;:'")\]]+/g, '@…')
     .replace(
-      /invalid taint(?: name)? "(?:\\.|[^"\\])*"/gi,
-      'invalid taint "…"',
-    );
+      /(?:invalid|duplicate) taint(?: name)? "(?:\\.|[^"\\])*"/gi,
+      (match) => match.replace(/"(?:\\.|[^"\\])*"$/, '"…"'),
+    )
+    .replace(/allow_taints "(?:\\.|[^"\\])*"/gi, 'allow_taints "…"');
   if (sensitive && sensitive.length > 0) {
     const ordered = [...sensitive]
-      .filter((t) => t.length >= 2)
+      .filter((t) => t.length >= 1)
       .sort((a, b) => b.length - a.length);
     for (const term of ordered) {
-      const escaped = term.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-      const token = new RegExp(
-        `(?<=^|[\\s,;:()\\[\\]{}"'])${escaped}(?=$|[\\s,;:()\\[\\]{}"'])`,
-        'g',
-      );
-      out = out.replace(token, '…');
+      const goQuoted = JSON.stringify(term).slice(1, -1);
+      const variants = goQuoted !== term ? [goQuoted, term] : [term];
+      for (const variant of variants) {
+        const escaped = variant.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        if (term.length === 1) {
+          const quotedOnly = new RegExp(`"${escaped}"`, 'g');
+          out = out.replace(quotedOnly, '"…"');
+        } else {
+          const token = new RegExp(
+            `(?<=^|[\\s,;:()\\[\\]{}"'=\`])${escaped}(?=$|[\\s,;:()\\[\\]{}"'=\`])`,
+            'g',
+          );
+          out = out.replace(token, '…');
+        }
+      }
     }
   }
   return out;

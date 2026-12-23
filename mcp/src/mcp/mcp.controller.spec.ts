@@ -592,20 +592,89 @@ describe('McpController (Streamable HTTP)', () => {
 
     // Reject out-of-range durationMinutes, invalid CIDR, bad taint, duplicate allowlist, and bad grantId
     for (const [id, name, args] of [
-      [620, 'quarantine_node', { realmId: REALM_ID, nodeId: NODE_ID, reason: 'zero', durationMinutes: 0 }],
-      [621, 'quarantine_node', { realmId: REALM_ID, nodeId: NODE_ID, reason: 'too long', durationMinutes: 61 }],
-      [622, 'quarantine_node', { realmId: REALM_ID, nodeId: NODE_ID, reason: 'bad cidr', allowPrefixes: ['::ffff:10.0.0.1/128'] }],
-      [6221, 'quarantine_node', { realmId: REALM_ID, nodeId: NODE_ID, reason: 'bad v4 before ::', allowPrefixes: ['1.2.3.4::/128'] }],
-      [623, 'quarantine_node', { realmId: REALM_ID, nodeId: NODE_ID, reason: 'bad taint', allowTaints: ['bad taint!'] }],
-      [624, 'quarantine_node', { realmId: REALM_ID, nodeId: NODE_ID, reason: 'dup', allowPeers: [PEER, PEER] }],
-      [625, 'kill_node_flows', { realmId: REALM_ID, nodeId: NODE_ID, grantId: 'bad\nid' }],
-      [626, 'kill_node_flows', { realmId: REALM_ID, nodeId: NODE_ID, proto: 256 }],
+      [
+        620,
+        'quarantine_node',
+        {
+          realmId: REALM_ID,
+          nodeId: NODE_ID,
+          reason: 'zero',
+          durationMinutes: 0,
+        },
+      ],
+      [
+        621,
+        'quarantine_node',
+        {
+          realmId: REALM_ID,
+          nodeId: NODE_ID,
+          reason: 'too long',
+          durationMinutes: 61,
+        },
+      ],
+      [
+        622,
+        'quarantine_node',
+        {
+          realmId: REALM_ID,
+          nodeId: NODE_ID,
+          reason: 'bad cidr',
+          allowPrefixes: ['::ffff:10.0.0.1/128'],
+        },
+      ],
+      [
+        6221,
+        'quarantine_node',
+        {
+          realmId: REALM_ID,
+          nodeId: NODE_ID,
+          reason: 'bad v4 before ::',
+          allowPrefixes: ['1.2.3.4::/128'],
+        },
+      ],
+      [
+        623,
+        'quarantine_node',
+        {
+          realmId: REALM_ID,
+          nodeId: NODE_ID,
+          reason: 'bad taint',
+          allowTaints: ['bad taint!'],
+        },
+      ],
+      [
+        624,
+        'quarantine_node',
+        {
+          realmId: REALM_ID,
+          nodeId: NODE_ID,
+          reason: 'dup',
+          allowPeers: [PEER, PEER],
+        },
+      ],
+      [
+        625,
+        'kill_node_flows',
+        { realmId: REALM_ID, nodeId: NODE_ID, grantId: 'bad\nid' },
+      ],
+      [
+        626,
+        'kill_node_flows',
+        { realmId: REALM_ID, nodeId: NODE_ID, proto: 256 },
+      ],
     ] as const) {
       const bad = await rpc(
-        { jsonrpc: '2.0', id, method: 'tools/call', params: { name, arguments: args } },
+        {
+          jsonrpc: '2.0',
+          id,
+          method: 'tools/call',
+          params: { name, arguments: args },
+        },
         'Bearer tok-ir',
       ).expect(200);
-      expect(parseRpc<{ isError?: boolean }>(bad.text).result.isError).toBe(true);
+      expect(parseRpc<{ isError?: boolean }>(bad.text).result.isError).toBe(
+        true,
+      );
     }
 
     api.post.mockResolvedValue({ ok: true });
@@ -745,5 +814,590 @@ describe('McpController (Streamable HTTP)', () => {
       expect.anything(),
       { includeCbom: true, maxEntries: 50 },
     );
+  });
+
+  it('registers policy, jit, and active-defense tools by scope with AND check on redirect_node_to_honeypot', async () => {
+    const NODE_ID = '22222222-2222-4222-8222-222222222222';
+    const HONEYPOT_ID = '33333333-3333-4333-8333-333333333333';
+    const GRANT_ROW_ID = '44444444-4444-4444-8444-444444444444';
+
+    // owned-nodes user agent sees list_jit_grants only
+    auth.authenticate.mockResolvedValue({
+      accessToken: 'tok-p3-owned',
+      subject: 'sub-p3-owned',
+      username: 'service-account-p3-owned',
+      clientId: 'p3-owned',
+      serviceAccountId: '00000000-0000-4000-8000-000000000020',
+      scopes: new Set([
+        'policies:read',
+        'policies:write',
+        'node-control:write',
+        'jit-grants:read',
+        'jit-grants:write',
+      ]),
+      realmScope: 'owned-nodes',
+    });
+    const ownedRes = await rpc(
+      { jsonrpc: '2.0', id: 700, method: 'tools/list' },
+      'Bearer tok-p3-owned',
+    ).expect(200);
+    const ownedTools = parseRpc<{ tools: Array<{ name: string }> }>(
+      ownedRes.text,
+    ).result.tools.map((t) => t.name);
+    expect(ownedTools).toContain('list_jit_grants');
+    for (const omitted of [
+      'list_policies',
+      'tarpit_node',
+      'mirage_node',
+      'freeze_node_egress',
+      'revoke_jit_grant',
+      'redirect_node_to_honeypot',
+    ]) {
+      expect(ownedTools).not.toContain(omitted);
+    }
+
+    // policies:write WITHOUT node-control:write must NOT see redirect_node_to_honeypot
+    auth.authenticate.mockResolvedValue({
+      accessToken: 'tok-p3-pol',
+      subject: 'sub-p3-pol',
+      username: 'service-account-p3-pol',
+      clientId: 'p3-pol',
+      serviceAccountId: '00000000-0000-4000-8000-000000000021',
+      scopes: new Set(['policies:write']),
+      realmScope: 'all',
+    });
+    const polRes = await rpc(
+      { jsonrpc: '2.0', id: 701, method: 'tools/list' },
+      'Bearer tok-p3-pol',
+    ).expect(200);
+    const polTools = parseRpc<{ tools: Array<{ name: string }> }>(
+      polRes.text,
+    ).result.tools.map((t) => t.name);
+    expect(polTools).toContain('list_policies');
+    expect(polTools).toContain('tarpit_node');
+    expect(polTools).toContain('mirage_node');
+    expect(polTools).toContain('freeze_node_egress');
+    expect(polTools).not.toContain('redirect_node_to_honeypot');
+    expect(polTools).not.toContain('revoke_jit_grant');
+
+    // node-control:write WITHOUT policies:write must NOT see redirect_node_to_honeypot
+    auth.authenticate.mockResolvedValue({
+      accessToken: 'tok-p3-ctrl',
+      subject: 'sub-p3-ctrl',
+      username: 'service-account-p3-ctrl',
+      clientId: 'p3-ctrl',
+      serviceAccountId: '00000000-0000-4000-8000-000000000022',
+      scopes: new Set(['node-control:write']),
+      realmScope: 'all',
+    });
+    const ctrlRes = await rpc(
+      { jsonrpc: '2.0', id: 702, method: 'tools/list' },
+      'Bearer tok-p3-ctrl',
+    ).expect(200);
+    expect(
+      parseRpc<{ tools: Array<{ name: string }> }>(
+        ctrlRes.text,
+      ).result.tools.map((t) => t.name),
+    ).not.toContain('redirect_node_to_honeypot');
+
+    // Full policy + node-control + jit operator sees all 7 tools
+    auth.authenticate.mockResolvedValue({
+      accessToken: 'tok-p3-full',
+      subject: 'sub-p3-full',
+      username: 'service-account-p3-full',
+      clientId: 'p3-full',
+      serviceAccountId: '00000000-0000-4000-8000-000000000023',
+      scopes: new Set([
+        'policies:write',
+        'node-control:write',
+        'jit-grants:write',
+      ]),
+      realmScope: 'all',
+    });
+    const fullRes = await rpc(
+      { jsonrpc: '2.0', id: 703, method: 'tools/list' },
+      'Bearer tok-p3-full',
+    ).expect(200);
+    const fullTools = parseRpc<{ tools: Array<{ name: string }> }>(
+      fullRes.text,
+    ).result.tools.map((t) => t.name);
+    for (const tool of [
+      'list_policies',
+      'list_jit_grants',
+      'tarpit_node',
+      'mirage_node',
+      'freeze_node_egress',
+      'revoke_jit_grant',
+      'redirect_node_to_honeypot',
+    ]) {
+      expect(fullTools).toContain(tool);
+    }
+
+    // Invalid TTL & self-redirect rejected
+    for (const [id, name, args] of [
+      [
+        710,
+        'tarpit_node',
+        { realmId: REALM_ID, nodeId: NODE_ID, durationMinutes: 0 },
+      ],
+      [
+        711,
+        'mirage_node',
+        { realmId: REALM_ID, nodeId: NODE_ID, durationMinutes: 61 },
+      ],
+      [
+        712,
+        'freeze_node_egress',
+        {
+          realmId: REALM_ID,
+          nodeId: NODE_ID,
+          reason: 'x',
+          durationMinutes: 90,
+        },
+      ],
+      [
+        713,
+        'redirect_node_to_honeypot',
+        {
+          realmId: REALM_ID,
+          nodeId: NODE_ID,
+          honeypotNodeId: NODE_ID,
+          durationMinutes: 15,
+        },
+      ],
+    ] as const) {
+      const bad = await rpc(
+        {
+          jsonrpc: '2.0',
+          id,
+          method: 'tools/call',
+          params: { name, arguments: args },
+        },
+        'Bearer tok-p3-full',
+      ).expect(200);
+      expect(parseRpc<{ isError?: boolean }>(bad.text).result.isError).toBe(
+        true,
+      );
+    }
+
+    api.get.mockResolvedValue([]);
+    api.post.mockResolvedValue({ ok: true });
+
+    await rpc(
+      {
+        jsonrpc: '2.0',
+        id: 720,
+        method: 'tools/call',
+        params: {
+          name: 'list_policies',
+          arguments: { realmId: REALM_ID, kind: 'tarpit' },
+        },
+      },
+      'Bearer tok-p3-full',
+    ).expect(200);
+    expect(api.get).toHaveBeenCalledWith(
+      `/realms/${REALM_ID}/policies`,
+      expect.anything(),
+      { kind: 'tarpit' },
+    );
+
+    await rpc(
+      {
+        jsonrpc: '2.0',
+        id: 721,
+        method: 'tools/call',
+        params: {
+          name: 'list_jit_grants',
+          arguments: { realmId: REALM_ID, status: 'active' },
+        },
+      },
+      'Bearer tok-p3-full',
+    ).expect(200);
+    expect(api.get).toHaveBeenCalledWith(
+      `/realms/${REALM_ID}/jit-grants`,
+      expect.anything(),
+      { status: 'active' },
+    );
+
+    await rpc(
+      {
+        jsonrpc: '2.0',
+        id: 722,
+        method: 'tools/call',
+        params: {
+          name: 'tarpit_node',
+          arguments: {
+            realmId: REALM_ID,
+            nodeId: NODE_ID,
+            dstPrefix: '10.0.0.0/24',
+          },
+        },
+      },
+      'Bearer tok-p3-full',
+    ).expect(200);
+    expect(api.post).toHaveBeenCalledWith(
+      `/realms/${REALM_ID}/policies`,
+      expect.anything(),
+      expect.objectContaining({
+        kind: 'tarpit',
+        targetNodeId: NODE_ID,
+      }),
+    );
+
+    await rpc(
+      {
+        jsonrpc: '2.0',
+        id: 723,
+        method: 'tools/call',
+        params: {
+          name: 'mirage_node',
+          arguments: {
+            realmId: REALM_ID,
+            nodeId: NODE_ID,
+            prefixes: ['10.30.0.0/24'],
+            ports: [22, 443],
+          },
+        },
+      },
+      'Bearer tok-p3-full',
+    ).expect(200);
+    expect(api.post).toHaveBeenCalledWith(
+      `/realms/${REALM_ID}/policies`,
+      expect.anything(),
+      expect.objectContaining({
+        kind: 'mirage',
+        targetNodeId: NODE_ID,
+        spec: expect.objectContaining({
+          prefixes: ['10.30.0.0/24'],
+          ports: [22, 443],
+        }),
+      }),
+    );
+
+    await rpc(
+      {
+        jsonrpc: '2.0',
+        id: 724,
+        method: 'tools/call',
+        params: {
+          name: 'freeze_node_egress',
+          arguments: {
+            realmId: REALM_ID,
+            nodeId: NODE_ID,
+            reason: 'suspected exfil',
+          },
+        },
+      },
+      'Bearer tok-p3-full',
+    ).expect(200);
+    expect(api.post).toHaveBeenCalledWith(
+      `/realms/${REALM_ID}/policies`,
+      expect.anything(),
+      expect.objectContaining({
+        kind: 'freeze-egress',
+        targetNodeId: NODE_ID,
+      }),
+    );
+
+    await rpc(
+      {
+        jsonrpc: '2.0',
+        id: 725,
+        method: 'tools/call',
+        params: {
+          name: 'redirect_node_to_honeypot',
+          arguments: {
+            realmId: REALM_ID,
+            nodeId: NODE_ID,
+            honeypotNodeId: HONEYPOT_ID,
+            honeypotPort: 2222,
+            durationMinutes: 20,
+          },
+        },
+      },
+      'Bearer tok-p3-full',
+    ).expect(200);
+    const rdCall = api.post.mock.calls.find(
+      (c) =>
+        c[0] === `/realms/${REALM_ID}/policies` &&
+        (c[2] as { kind?: string } | undefined)?.kind === 'redirect',
+    );
+    expect(rdCall).toBeDefined();
+    expect(rdCall![2]).toMatchObject({
+      kind: 'redirect',
+      targetNodeId: NODE_ID,
+      spec: {
+        honeypotNodeId: HONEYPOT_ID,
+        honeypotPort: 2222,
+        proto: 6,
+      },
+    });
+
+    // Verify tarpit default trickleIntervalMs is 0 when banner is empty
+    const tpCall = api.post.mock.calls.find(
+      (c) =>
+        c[0] === `/realms/${REALM_ID}/policies` &&
+        (c[2] as { kind?: string } | undefined)?.kind === 'tarpit',
+    );
+    expect(tpCall![2]).toMatchObject({
+      spec: { windowSize: 16, banner: '', trickleIntervalMs: 0 },
+    });
+
+    // Negative API-parity schema checks
+    for (const [id, name, args] of [
+      [
+        730,
+        'tarpit_node',
+        { realmId: REALM_ID, nodeId: NODE_ID, windowSize: 65 },
+      ],
+      [
+        731,
+        'tarpit_node',
+        {
+          realmId: REALM_ID,
+          nodeId: NODE_ID,
+          banner: '',
+          trickleIntervalMs: 1000,
+        },
+      ],
+      [
+        732,
+        'mirage_node',
+        { realmId: REALM_ID, nodeId: NODE_ID, prefixes: [] },
+      ],
+      [
+        733,
+        'mirage_node',
+        {
+          realmId: REALM_ID,
+          nodeId: NODE_ID,
+          prefixes: ['10.30.0.0/24', '10.30.0.0/24'],
+        },
+      ],
+      [
+        734,
+        'freeze_node_egress',
+        {
+          realmId: REALM_ID,
+          nodeId: NODE_ID,
+          reason: 'dup',
+          allowPrefixes: ['10.0.0.0/24', '10.0.0.0/24'],
+        },
+      ],
+      [
+        735,
+        'redirect_node_to_honeypot',
+        {
+          realmId: REALM_ID,
+          nodeId: NODE_ID,
+          honeypotNodeId: HONEYPOT_ID,
+          proto: 1,
+        },
+      ],
+      [
+        736,
+        'redirect_node_to_honeypot',
+        {
+          realmId: REALM_ID,
+          nodeId: NODE_ID,
+          honeypotNodeId: NODE_ID.toUpperCase(),
+        },
+      ],
+    ] as const) {
+      const bad = await rpc(
+        {
+          jsonrpc: '2.0',
+          id,
+          method: 'tools/call',
+          params: { name, arguments: args },
+        },
+        'Bearer tok-p3-full',
+      ).expect(200);
+      expect(parseRpc<{ isError?: boolean }>(bad.text).result.isError).toBe(
+        true,
+      );
+    }
+
+    // tools/call denial for single-scope caller invoking redirect_node_to_honeypot
+    auth.authenticate.mockResolvedValueOnce({
+      accessToken: 'tok-p3-pol',
+      subject: 'sub-p3-pol',
+      username: 'service-account-p3-pol',
+      clientId: 'p3-pol',
+      serviceAccountId: '00000000-0000-4000-8000-000000000021',
+      scopes: new Set(['policies:write']),
+      realmScope: 'all',
+    });
+    const denied = await rpc(
+      {
+        jsonrpc: '2.0',
+        id: 740,
+        method: 'tools/call',
+        params: {
+          name: 'redirect_node_to_honeypot',
+          arguments: {
+            realmId: REALM_ID,
+            nodeId: NODE_ID,
+            honeypotNodeId: HONEYPOT_ID,
+          },
+        },
+      },
+      'Bearer tok-p3-pol',
+    ).expect(200);
+    expect(parseRpc<{ isError?: boolean }>(denied.text).result.isError).toBe(
+      true,
+    );
+
+    await rpc(
+      {
+        jsonrpc: '2.0',
+        id: 726,
+        method: 'tools/call',
+        params: {
+          name: 'revoke_jit_grant',
+          arguments: {
+            realmId: REALM_ID,
+            grantRowId: GRANT_ROW_ID,
+            reason: 'incident resolved',
+          },
+        },
+      },
+      'Bearer tok-p3-full',
+    ).expect(200);
+    expect(api.post).toHaveBeenCalledWith(
+      `/realms/${REALM_ID}/jit-grants/${GRANT_ROW_ID}/revoke`,
+      expect.anything(),
+      { reason: 'incident resolved' },
+    );
+
+    const zeroPort = await rpc(
+      {
+        jsonrpc: '2.0',
+        id: 741,
+        method: 'tools/call',
+        params: {
+          name: 'redirect_node_to_honeypot',
+          arguments: {
+            realmId: REALM_ID,
+            nodeId: NODE_ID,
+            honeypotNodeId: HONEYPOT_ID,
+            honeypotPort: 0,
+          },
+        },
+      },
+      'Bearer tok-p3-full',
+    ).expect(200);
+    expect(parseRpc<{ isError?: boolean }>(zeroPort.text).result.isError).not.toBe(true);
+    expect(api.post).toHaveBeenCalledWith(
+      `/realms/${REALM_ID}/policies`,
+      expect.anything(),
+      expect.objectContaining({
+        kind: 'redirect',
+        spec: expect.objectContaining({ honeypotPort: 0 }),
+      }),
+    );
+
+    const paddedReason = `  ${'a'.repeat(255)}  `;
+    const freezePadded = await rpc(
+      {
+        jsonrpc: '2.0',
+        id: 742,
+        method: 'tools/call',
+        params: {
+          name: 'freeze_node_egress',
+          arguments: {
+            realmId: REALM_ID,
+            nodeId: NODE_ID,
+            reason: paddedReason,
+          },
+        },
+      },
+      'Bearer tok-p3-full',
+    ).expect(200);
+    expect(parseRpc<{ isError?: boolean }>(freezePadded.text).result.isError).not.toBe(true);
+    expect(api.post).toHaveBeenCalledWith(
+      `/realms/${REALM_ID}/policies`,
+      expect.anything(),
+      expect.objectContaining({
+        kind: 'freeze-egress',
+        spec: expect.objectContaining({ reason: 'a'.repeat(255) }),
+      }),
+    );
+
+    const revokePadded = await rpc(
+      {
+        jsonrpc: '2.0',
+        id: 743,
+        method: 'tools/call',
+        params: {
+          name: 'revoke_jit_grant',
+          arguments: {
+            realmId: REALM_ID,
+            grantRowId: GRANT_ROW_ID,
+            reason: paddedReason,
+          },
+        },
+      },
+      'Bearer tok-p3-full',
+    ).expect(200);
+    expect(parseRpc<{ isError?: boolean }>(revokePadded.text).result.isError).not.toBe(true);
+    expect(api.post).toHaveBeenCalledWith(
+      `/realms/${REALM_ID}/jit-grants/${GRANT_ROW_ID}/revoke`,
+      expect.anything(),
+      { reason: 'a'.repeat(255) },
+    );
+    const paddedBoundary = `  ${'a'.repeat(256)}  `;
+    const freezeBoundary = await rpc(
+      {
+        jsonrpc: '2.0',
+        id: 744,
+        method: 'tools/call',
+        params: {
+          name: 'freeze_node_egress',
+          arguments: {
+            realmId: REALM_ID,
+            nodeId: NODE_ID,
+            reason: paddedBoundary,
+          },
+        },
+      },
+      'Bearer tok-p3-full',
+    ).expect(200);
+    expect(
+      parseRpc<{ isError?: boolean }>(freezeBoundary.text).result.isError,
+    ).not.toBe(true);
+    expect(api.post).toHaveBeenCalledWith(
+      `/realms/${REALM_ID}/policies`,
+      expect.anything(),
+      expect.objectContaining({
+        kind: 'freeze-egress',
+        spec: expect.objectContaining({ reason: 'a'.repeat(256) }),
+      }),
+    );
+
+    for (const [id, reason] of [
+      [745, `  ${'a'.repeat(257)}  `],
+      [746, 'é'.repeat(129)],
+    ] as const) {
+      const over = await rpc(
+        {
+          jsonrpc: '2.0',
+          id,
+          method: 'tools/call',
+          params: {
+            name: 'revoke_jit_grant',
+            arguments: {
+              realmId: REALM_ID,
+              grantRowId: GRANT_ROW_ID,
+              reason,
+            },
+          },
+        },
+        'Bearer tok-p3-full',
+      ).expect(200);
+      expect(parseRpc<{ isError?: boolean }>(over.text).result.isError).toBe(
+        true,
+      );
+    }
   });
 });

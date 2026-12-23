@@ -193,6 +193,16 @@ export function useOperator(options?: { poll?: boolean; includeOutsider?: boolea
       incidentOrder: isAdmin,
       /** On-demand forensic snapshot via standing telemetry (Auditor and above, never User-only). */
       snapshot: isAdmin || isAuditorOnly || role === "manager",
+      /** Replicated policy reads (Admin + Auditor read-only + Manager). */
+      policiesRead: products.protect && (isAdmin || isAuditorOnly || isManager),
+      /** Replicated policy writes (Admin + Manager operating a realm). */
+      policiesWrite: products.protect && (isAdmin || (role === "manager" && canOperateAnyRealm)),
+      /** Temporary access (JIT) reads (Admin + Auditor read-only + Manager + User for own/owned nodes). */
+      jitRead: products.protect && (isAdmin || isAuditorOnly || isManager || isUserOnly),
+      /** Temporary access (JIT) approvals and direct grants (Admin + Manager operating a realm). */
+      jitWrite: products.protect && (isAdmin || (role === "manager" && canOperateAnyRealm)),
+      /** Admin-only honeypot redirect and promote-to-block (`node-control:write`). */
+      redirect: products.protect && isAdmin,
     },
     /** Which products this deployment's console shows beside Discover and Manage. */
     products,

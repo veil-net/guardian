@@ -35,6 +35,8 @@ const ROUTES = [
   { path: "/protect/realms/office", heading: "office", title: "Realm · Guardian" },
   { path: "/protect/realms/field", heading: "field", title: "Realm · Guardian" },
   { path: "/protect/realms/nope", heading: "Realm not found", title: "Realm · Guardian" },
+  { path: "/protect/policies", heading: "Policies", title: "Policies · Guardian" },
+  { path: "/protect/jit", heading: "Temporary access", title: "Temporary access · Guardian" },
   { path: "/protect/telemetry", heading: "Telemetry", title: "Telemetry · Guardian" },
   { path: "/protect/telemetry?realm=office&window=24h&top=50", heading: "Telemetry", title: "Telemetry · Guardian" },
   { path: "/protect/access", heading: "Access", title: "Access · Guardian" },

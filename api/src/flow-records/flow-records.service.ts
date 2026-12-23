@@ -293,6 +293,8 @@ async function insertRefusals(
         refusalRecords.sourceAddress,
         refusalRecords.peer,
         refusalRecords.destination,
+        refusalRecords.ruleId,
+        refusalRecords.grantId,
         refusalRecords.overflow,
         refusalRecords.startTime,
       ],
@@ -309,6 +311,8 @@ function refusalRow(r: Refusal, realmId: string): NewRefusal {
     sourceAddress: r.sourceAddress,
     peer: r.peer,
     destination: r.destination,
+    ruleId: r.ruleId,
+    grantId: r.grantId,
     overflow: r.overflow,
     count: r.count,
     startTime: r.start,
@@ -436,6 +440,9 @@ function row(f: ObservedFlow, realmId: string): NewRecord {
     bytesToClient: f.bytesToClient,
     packetsToServer: f.packetsToServer,
     packetsToClient: f.packetsToClient,
+    ruleId: r.ruleId,
+    grantId: r.grantId,
+    jitElevated: r.jitElevated,
     details: {
       ...Object.fromEntries(
         Object.entries(f.evidence).filter(([key]) => !IN_COLUMNS.has(key)),

@@ -190,6 +190,9 @@ describe('FlowRecordsService', () => {
       bytes_to_client: 9_800,
       packets_to_server: 12,
       packets_to_client: 15,
+      rule_id: null,
+      grant_id: null,
+      jit_elevated: false,
       // The handshake's facts that have no column of their own: what has one
       // is kept once, in it.
       details: {
@@ -208,6 +211,24 @@ describe('FlowRecordsService', () => {
           'TLS_CHACHA20_POLY1305_SHA256',
         ],
       },
+    });
+  });
+
+  it('keeps rule_id, grant_id, and jit_elevated from anchor.observed_flow', async () => {
+    await ingest(
+      batch([
+        observedFlow({
+          [`${P}rule_id`]: 'allow-https',
+          [`${P}grant_id`]: 'jit-42',
+          [`${P}jit_elevated`]: true,
+        }),
+      ]),
+    );
+
+    expect(firstRow(inserts()[0])).toMatchObject({
+      rule_id: 'allow-https',
+      grant_id: 'jit-42',
+      jit_elevated: true,
     });
   });
 
@@ -669,7 +690,7 @@ describe('FlowRecordsService', () => {
       expect(refusalInserts()).toHaveLength(1);
       // A key that leaves a part out matches one that leaves it out too.
       expect(refusalInserts()[0].text).toContain(
-        'on conflict ("node_id","end_time","stage","reason","source_address","peer","destination","overflow","start_time") do nothing',
+        'on conflict ("node_id","end_time","stage","reason","source_address","peer","destination","rule_id","grant_id","overflow","start_time") do nothing',
       );
       expect(firstRefusal(refusalInserts()[0])).toEqual({
         id: undefined,
@@ -680,6 +701,8 @@ describe('FlowRecordsService', () => {
         source_address: '203.0.113.5',
         peer: null,
         destination: null,
+        rule_id: null,
+        grant_id: null,
         overflow: false,
         count: 40,
         start_time: new Date(end - 60_000).toISOString(),
@@ -691,8 +714,29 @@ describe('FlowRecordsService', () => {
         source_address: null,
         peer: 'zvukrxk67n',
         destination: '[fd00:77::20]:22',
+        rule_id: null,
+        grant_id: null,
         overflow: false,
         count: 3,
+      });
+    });
+
+    it('keeps host_defense refusals with rule_id and grant_id attribution', async () => {
+      await ingest(
+        batch([
+          refusedRecord({
+            'anchor.refused.stage': 'host_defense',
+            'anchor.refused.reason': 'host-canary',
+            'anchor.refused.rule_id': 'decoy-smb',
+            'anchor.refused.grant_id': 'jit-99',
+          }),
+        ]),
+      );
+      expect(firstRefusal(refusalInserts()[0])).toMatchObject({
+        stage: 'host_defense',
+        reason: 'host-canary',
+        rule_id: 'decoy-smb',
+        grant_id: 'jit-99',
       });
     });
 

@@ -99,6 +99,9 @@ export const FIELDS = [
   'bytesToClient',
   'packetsToServer',
   'packetsToClient',
+  'ruleId',
+  'grantId',
+  'jitElevated',
   'details',
 ] as const;
 export type Field = (typeof FIELDS)[number];
@@ -153,6 +156,8 @@ export const REFUSAL_FIELDS = [
   'sourceAddress',
   'peer',
   'destination',
+  'ruleId',
+  'grantId',
   'overflow',
   'count',
   'startTime',
@@ -455,6 +460,19 @@ export class FlowFilterDto {
   @ArrayUnique()
   @IsIn(OUTCOMES, { each: true })
   outcome?: Outcome[];
+
+  /** Policy rule id (`anchor.observed_flow.rule_id` / `anchor.refused.rule_id`). */
+  @Names()
+  ruleId?: string[];
+
+  /** JIT grant id (`anchor.observed_flow.grant_id` / `anchor.refused.grant_id`). */
+  @Names()
+  grantId?: string[];
+
+  /** Flows elevated by a JIT grant (`anchor.observed_flow.jit_elevated`). */
+  @AbsentOrSet()
+  @IsBoolean()
+  jitElevated?: boolean;
 }
 
 /**

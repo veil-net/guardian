@@ -62,7 +62,7 @@ const realmPath = (realmId: string) => `/api/guardian/realms/${enc(realmId)}`
  * An action is on two records, its realm's and every realm's: a write reaches
  * both by their prefixes (`settleRecord`).
  */
-const controlKeys = {
+export const controlKeys = {
   all: ["control-events"] as const,
   latest: () => [...controlKeys.all, { limit: LATEST }] as const,
   blocks: (realmId: string) => [...realmKeys.realm(realmId), "blocks"] as const,
@@ -80,7 +80,7 @@ type NodeRef = Pick<ConfluxNode, "id" | "realm">
  * What an action leaves for the API alone to say: the record of it, in its
  * realm's log and in every realm's, each with the latest page under it.
  */
-const settleRecord = (client: QueryClient, realmId: string) =>
+export const settleRecord = (client: QueryClient, realmId: string) =>
   Promise.all([
     client.invalidateQueries({ queryKey: controlKeys.events(realmId) }),
     client.invalidateQueries({ queryKey: controlKeys.all }),
@@ -490,7 +490,6 @@ function useRefreshControl(realmId: string) {
 export {
   allControlEventsCsvHref,
   controlEventsCsvHref,
-  controlKeys,
   useAllControlEvents,
   useBlockNode,
   useCollectSnapshot,

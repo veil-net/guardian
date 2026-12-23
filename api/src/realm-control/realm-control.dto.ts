@@ -32,7 +32,7 @@ import type { ControlPower } from '../realm/realm.chain';
  * a subnet entry (255, `MaxSubnetEntry`), or a kill-flows grant ID (64, `MaxPolicyIDLen`).
  */
 @ValidatorConstraint({ name: 'utf8Bytes' })
-class Utf8Bytes implements ValidatorConstraintInterface {
+export class Utf8Bytes implements ValidatorConstraintInterface {
   validate(value: unknown, args: ValidationArguments): boolean {
     const [max] = args.constraints as [number];
     return typeof value === 'string' && Buffer.byteLength(value, 'utf8') <= max;
@@ -44,13 +44,13 @@ class Utf8Bytes implements ValidatorConstraintInterface {
   }
 }
 
-function parseIpv4(addr: string): number[] | null {
+export function parseIpv4(addr: string): number[] | null {
   if (!/^(0|[1-9]\d{0,2})(\.(0|[1-9]\d{0,2})){3}$/.test(addr)) return null;
   const parts = addr.split('.').map(Number);
   return parts.every((o) => o >= 0 && o <= 255) ? parts : null;
 }
 
-function parseIpv6Groups(addr: string): number[] | null {
+export function parseIpv6Groups(addr: string): number[] | null {
   if (!addr || addr.includes('%') || addr.includes(':::')) return null;
   const halves = addr.split('::');
   if (halves.length > 2) return null;
@@ -82,32 +82,36 @@ function parseIpv6Groups(addr: string): number[] | null {
   return [...left, ...new Array<number>(missing).fill(0), ...right];
 }
 
+export function isValidCidr(value: unknown): boolean {
+  if (typeof value !== 'string') return false;
+  const parts = value.split('/');
+  if (parts.length !== 2) return false;
+  const [addr, mask] = parts;
+  if (!/^(0|[1-9][0-9]*)$/.test(mask)) return false;
+  const bits = Number(mask);
+  if (isIPv4(addr) && parseIpv4(addr)) return bits >= 0 && bits <= 32;
+  if (!isIPv6(addr)) return false;
+  const groups = parseIpv6Groups(addr);
+  if (!groups) return false;
+  const isV4Mapped =
+    groups[0] === 0 &&
+    groups[1] === 0 &&
+    groups[2] === 0 &&
+    groups[3] === 0 &&
+    groups[4] === 0 &&
+    groups[5] === 0xffff;
+  if (isV4Mapped) return false;
+  return bits >= 0 && bits <= 128;
+}
+
 /**
  * An IPv4 or IPv6 CIDR prefix (`addr/bits`) without leading zeroes on the mask,
  * zone IDs, malformed IPv6, or IPv4-mapped IPv6 (`::ffff:0:0/96`, refused by anchor).
  */
 @ValidatorConstraint({ name: 'validCidr' })
-class ValidCidr implements ValidatorConstraintInterface {
+export class ValidCidr implements ValidatorConstraintInterface {
   validate(value: unknown): boolean {
-    if (typeof value !== 'string') return false;
-    const parts = value.split('/');
-    if (parts.length !== 2) return false;
-    const [addr, mask] = parts;
-    if (!/^(0|[1-9][0-9]*)$/.test(mask)) return false;
-    const bits = Number(mask);
-    if (isIPv4(addr) && parseIpv4(addr)) return bits >= 0 && bits <= 32;
-    if (!isIPv6(addr)) return false;
-    const groups = parseIpv6Groups(addr);
-    if (!groups) return false;
-    const isV4Mapped =
-      groups[0] === 0 &&
-      groups[1] === 0 &&
-      groups[2] === 0 &&
-      groups[3] === 0 &&
-      groups[4] === 0 &&
-      groups[5] === 0xffff;
-    if (isV4Mapped) return false;
-    return bits >= 0 && bits <= 128;
+    return isValidCidr(value);
   }
 
   defaultMessage(args: ValidationArguments): string {

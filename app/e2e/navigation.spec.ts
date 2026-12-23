@@ -81,7 +81,7 @@ test("the rail switches product, the sidebar lists its pages, and both mark the 
 test("every product is whole: each page it lists is its own, and no placeholder is left", async ({ page }) => {
   const products = [
     ["/discover", "Discover", ["Inventory", "Migration plan", "TLS endpoints", "Reports", "Observers"]],
-    ["/protect", "Protect", [/^Nodes/, "Realms", "Telemetry", "Access", /^Renewals/, /^Agent/]],
+    ["/protect", "Protect", [/^Nodes/, "Realms", "Policies", "Temporary access", "Telemetry", "Access", /^Renewals/, /^Agent/]],
     ["/manage", "Manage", ["People", "Service accounts", "Certificates", "Authorities", "Activity"]],
     // Audit's, the last to come: Reviews and the auditors' workspace after Evidence.
     ["/audit", "Audit", ["Tests", "Controls", "Evidence", "Reviews", "Audits"]],
@@ -115,9 +115,9 @@ test("a role sees only the products it may use", async ({ page }) => {
 
   await asRole(page, "auditor")
   await page.goto("/audit")
-  for (const name of ["Audit", "Discover", "Manage"])
+  for (const name of ["Audit", "Discover", "Protect", "Manage"])
     await expect(products.getByRole("link", { name, exact: true })).toBeVisible()
-  for (const name of ["Overview", "Protect", "Stack & compliance", "Settings"])
+  for (const name of ["Overview", "Stack & compliance", "Settings"])
     await expect(products.getByRole("link", { name, exact: true })).toHaveCount(0)
 
   await asRole(page, "manager")

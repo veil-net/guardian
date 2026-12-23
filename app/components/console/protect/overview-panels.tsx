@@ -64,11 +64,16 @@ function mapMeta({ n, t }: Reading) {
   return n.exports ? "" : "no telemetry export"
 }
 
-/** Hovering or focusing a node's row lifts it in the view; leaving lets it go. */
-type OnFocusNode = (id: string | null) => void
+/** Moving a mouse over or focusing a node's row lifts it in the view; leaving lets it go. */
+type MapFocus = {
+  onHover: (id: string) => void
+  onLeave: (id: string) => void
+  onFocus: (id: string) => void
+  onBlur: (id: string) => void
+}
 
 /** One node on the map: its state's dot, its name and how it is reached, its credential's days; it opens the node. */
-function MapNode({ x, mark, onFocusNode }: { x: Reading; mark?: FindingMark; onFocusNode?: OnFocusNode }) {
+function MapNode({ x, mark, focusNode }: { x: Reading; mark?: FindingMark; focusNode?: MapFocus }) {
   const g = useConsole()
   const { n } = x
   const state = machineState(n, x.t)
@@ -79,10 +84,14 @@ function MapNode({ x, mark, onFocusNode }: { x: Reading; mark?: FindingMark; onF
       <button
         type="button"
         onClick={() => g.openNode(n.id)}
-        onPointerEnter={() => onFocusNode?.(n.id)}
-        onPointerLeave={() => onFocusNode?.(null)}
-        onFocus={() => onFocusNode?.(n.id)}
-        onBlur={() => onFocusNode?.(null)}
+        onPointerMove={(e) => {
+          if (e.pointerType === "mouse") focusNode?.onHover(n.id)
+        }}
+        onPointerLeave={(e) => {
+          if (e.pointerType === "mouse") focusNode?.onLeave(n.id)
+        }}
+        onFocus={() => focusNode?.onFocus(n.id)}
+        onBlur={() => focusNode?.onBlur(n.id)}
         className="grid h-8 w-full grid-cols-[0.5rem_minmax(0,1fr)_auto] items-center gap-2.5 px-2 text-left outline-none hover:bg-muted/60 focus-visible:bg-muted"
       >
         <StatusDot tone={state.tone} className="size-2" />
@@ -116,18 +125,18 @@ function MapNodes({
   r,
   active,
   marks,
-  onFocusNode,
+  focusNode,
 }: {
   r: RealmView
   active: Reading[]
   marks?: ReadonlyMap<string, FindingMark>
-  onFocusNode?: OnFocusNode
+  focusNode?: MapFocus
 }) {
   if (!active.length) return <p className="py-1 text-xs text-muted-foreground">No nodes commissioned.</p>
   return (
     <ul aria-label={`Nodes in ${r.isRoot ? "guardian" : r.name}`} className="-mx-2">
       {active.slice(0, LISTED).map((x) => (
-        <MapNode key={x.n.id} x={x} mark={marks?.get(x.n.id)} onFocusNode={onFocusNode} />
+        <MapNode key={x.n.id} x={x} mark={marks?.get(x.n.id)} focusNode={focusNode} />
       ))}
       {active.length > LISTED && (
         <li className="px-2 py-1.5">
@@ -162,12 +171,12 @@ function RealmBox({
   r,
   readings,
   marks,
-  onFocusNode,
+  focusNode,
 }: {
   r: RealmView
   readings: Reading[]
   marks?: ReadonlyMap<string, FindingMark>
-  onFocusNode?: OnFocusNode
+  focusNode?: MapFocus
 }) {
   const g = useConsole()
   const active = readings.filter(({ n }) => !n.revoked)
@@ -210,7 +219,7 @@ function RealmBox({
           </span>
         </div>
       )}
-      <MapNodes r={r} active={active} marks={marks} onFocusNode={onFocusNode} />
+      <MapNodes r={r} active={active} marks={marks} focusNode={focusNode} />
     </div>
   )
 }
@@ -249,17 +258,47 @@ export function NetworkMap({ className, marks }: { className?: string; marks?: R
   const g = useConsole()
   const view = useNetworkView()
   const controls = React.useRef<SceneControls>(null)
-  const [focus, setFocus] = React.useState<string | null>(null)
+  const [hovered, setHovered] = React.useState<string | null>(null)
+  const [focused, setFocused] = React.useState<string | null>(null)
   const [list, setList] = React.useState(false)
   const phone = useIsMobile()
+  const listFocus: MapFocus = {
+    onHover: (id) => setHovered(id),
+    onLeave: (id) => setHovered((was) => (was === id ? null : was)),
+    onFocus: (id) => {
+      setHovered(null)
+      setFocused(id)
+    },
+    onBlur: (id) => setFocused((was) => (was === id ? null : was)),
+  }
+  const toggleList = () => {
+    if (list) {
+      setHovered(null)
+      setFocused(null)
+    }
+    setList((was) => !was)
+  }
   // Every node read once, for the list and the picture.
   const all = g.nodes.map(g.nodeView).map((n) => ({ n, t: g.telemetryOf(n) }))
   const readings = (realmId: string) => all.filter(({ n }) => n.realm === realmId)
   const realms = [...g.realms.filter((r) => r.depth === 0), ...g.realms.filter((r) => r.depth > 0)]
   const drawn = view.report?.state === "ready" ? view.report : null
   const scene = view.state !== "fallback"
+  const listedIds = new Set(
+    realms.flatMap((r) =>
+      readings(r.id)
+        .filter(({ n }) => !n.revoked)
+        .slice(0, LISTED)
+        .map(({ n }) => n.id)
+    )
+  )
+  const liveHover = scene && list && hovered && listedIds.has(hovered) ? hovered : null
+  const liveFocus = scene && list && focused && listedIds.has(focused) ? focused : null
+  if (hovered !== liveHover) setHovered(liveHover)
+  if (focused !== liveFocus) setFocused(liveFocus)
+  const focus = liveHover ?? liveFocus
   const boxes = realms.map((r) => (
-    <RealmBox key={r.id} r={g.realmView(r)} readings={readings(r.id)} marks={marks} onFocusNode={scene ? setFocus : undefined} />
+    <RealmBox key={r.id} r={g.realmView(r)} readings={readings(r.id)} marks={marks} focusNode={scene ? listFocus : undefined} />
   ))
   return (
     <Card
@@ -282,13 +321,13 @@ export function NetworkMap({ className, marks }: { className?: string; marks?: R
           scene && (
             <div className="flex items-center gap-2">
               {drawn && <FoldSwitch view={view} phone={phone} />}
-              <ViewButtons controls={controls} list={list} onList={() => setList(!list)} drawn={!!drawn} phone={phone} />
+              <ViewButtons controls={controls} list={list} onList={toggleList} drawn={!!drawn} phone={phone} />
             </div>
           )
         }
       />
       {scene ? (
-        <div className="relative">
+        <div className="relative isolate">
           <NetworkView view={view} readings={all} controls={controls} focus={focus} marks={marks} className="h-144 @4xl:h-180" />
           {list && (
             <div data-obstacle className="absolute inset-y-0 right-0 z-30 w-80 max-w-full overflow-y-auto border-l bg-card">
@@ -482,6 +521,19 @@ const ACTION_TONE: Record<ApiControlEvent["action"], Tone> = {
   "owner-changed": "muted",
   "fallback-changed": "muted",
   "node-deleted": "bad",
+  "policy-published": "ok",
+  "policy-updated": "muted",
+  "policy-paused": "warn",
+  "policy-resumed": "ok",
+  "policy-deleted": "warn",
+  "policy-expired": "muted",
+  "jit-requested": "warn",
+  "jit-granted": "ok",
+  "jit-approved": "ok",
+  "jit-denied": "bad",
+  "jit-extended": "muted",
+  "jit-revoked": "warn",
+  "jit-expired": "muted",
 }
 
 /** The latest actions taken on nodes, every realm's, newest first, and who acts on them. An auditor's and up. */

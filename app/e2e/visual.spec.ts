@@ -52,6 +52,8 @@ test.describe("screens @visual", () => {
     ["telemetry", "/protect/telemetry"],
     ["telemetry-office", "/protect/telemetry?realm=office"],
     ["access", "/protect/access"],
+    ["policies", "/protect/policies"],
+    ["jit", "/protect/jit"],
     ["inventory", "/discover/inventory"],
     ["inventory-algorithms", "/discover/inventory?tab=algorithms"],
     ["inventory-observers", "/discover/inventory?tab=observers"],

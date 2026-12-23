@@ -239,20 +239,26 @@ test.describe("unified resource scoping", () => {
     await expect(page.getByText("Admin role required")).toBeVisible()
   })
 
-  test("restricts guardian-auditor to Audit, Discover, and Manage read-only without Protect or Stack", async ({
+  test("restricts guardian-auditor to Audit, Discover, Manage, and Policies/JIT read-only without Protect ops or Stack", async ({
     page,
   }) => {
     await asRole(page, "auditor")
     await page.goto("/overview")
     await expect(page).toHaveURL(/\/audit$/)
     await expect(page.getByRole("heading", { level: 1, name: "Audit" })).toBeVisible()
-    for (const forbidden of ["Protect", "Stack & compliance", "Settings"]) {
+    for (const forbidden of ["Stack & compliance", "Settings"]) {
       await expect(page.getByRole("link", { name: forbidden, exact: true })).toHaveCount(0)
     }
     await page.goto("/protect")
     await expect(page.getByText("Manager or User role required")).toBeVisible()
     await page.goto("/protect/nodes")
     await expect(page.getByText("Manager or User role required")).toBeVisible()
+    await page.goto("/protect/policies")
+    await expect(page.getByRole("heading", { level: 1, name: "Policies" })).toBeVisible()
+    await expect(page.getByRole("button", { name: "New access rule" })).toHaveCount(0)
+    await page.goto("/protect/jit")
+    await expect(page.getByRole("heading", { level: 1, name: "Temporary access" })).toBeVisible()
+    await expect(page.getByRole("button", { name: /^(Grant|Request) temporary access$/ })).toHaveCount(0)
   })
 
   test("restricts guardian-user to owned nodes only and allows enrolment manifest download", async ({ page }) => {

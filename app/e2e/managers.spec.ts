@@ -177,11 +177,13 @@ test("a user sees their own nodes, with no owner to choose and no realm's pages"
   await expect(page.getByRole("combobox", { name: "Owner" })).toHaveCount(0)
   await expect(page.getByRole("columnheader", { name: "Owner" })).toHaveCount(0)
   if (!isMobile(page))
-    for (const name of ["Realms", "Access", "Renewals"]) await expect(sidebar(page).getByRole("link", { name, exact: true })).toHaveCount(0)
+    for (const name of ["Realms", "Policies", "Access", "Renewals"]) await expect(sidebar(page).getByRole("link", { name, exact: true })).toHaveCount(0)
   for (const path of ["/protect/realms", "/protect/access"]) {
     await page.goto(path)
     await expect(page.getByText("Manager role required")).toBeVisible()
   }
+  await page.goto("/protect/policies")
+  await expect(page.getByText("Manager or Auditor role required")).toBeVisible()
 })
 
 test("a manager of every realm has no realm credential card: the delegation is the stack's (U3)", async ({ page }) => {

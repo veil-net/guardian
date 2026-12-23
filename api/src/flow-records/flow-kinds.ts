@@ -56,6 +56,9 @@ export const FLOW_FILTERS = [
   'minBytes',
   'joined',
   'outcome',
+  'ruleId',
+  'grantId',
+  'jitElevated',
 ] as const;
 export const PROBE_FILTERS = [
   'source',
@@ -75,6 +78,8 @@ export const REFUSAL_FILTERS = [
   'reason',
   'sourceAddress',
   'destination',
+  'ruleId',
+  'grantId',
   'overflow',
 ] as const;
 
@@ -198,6 +203,8 @@ export const REFUSALS: KindSpec = {
     any(where, R.stage, f.stage);
     any(where, R.reason, f.reason);
     any(where, R.destination, f.destination);
+    any(where, R.ruleId, f.ruleId);
+    any(where, R.grantId, f.grantId);
     if (f.sourceAddress) {
       where.push(sql`${R.sourceAddress} <<= ${f.sourceAddress}::inet`);
     }

@@ -119,6 +119,9 @@ export const RECORD_FIELDS = [
   'bytesToClient',
   'packetsToServer',
   'packetsToClient',
+  'ruleId',
+  'grantId',
+  'jitElevated',
   'details',
 ] as const;
 
@@ -166,6 +169,8 @@ export const REFUSAL_FIELDS = [
   'sourceAddress',
   'peer',
   'destination',
+  'ruleId',
+  'grantId',
   'overflow',
   'count',
   'startTime',
@@ -483,7 +488,7 @@ const CATEGORY = z.enum([
 ]);
 
 /** What every flow-record query may narrow by, besides its realm. */
-const FILTER = {
+export const FILTER = {
   from: TIME.optional().describe(
     'Window start (ISO 8601), by each record’s end; the hour to now when absent. At most 7 days.',
   ),
@@ -523,6 +528,12 @@ const FILTER = {
   outcome: SOME(z.enum(OUTCOMES)).describe(
     'How the flow went: answered, refused (a TCP reset or an ICMP unreachable), unanswered, or unknown. A record from a node that sends no outcomes matches none',
   ),
+  ruleId: NAMES.describe('Policy rule ID that matched or refused the record'),
+  grantId: NAMES.describe('JIT grant ID associated with the record'),
+  jitElevated: z
+    .boolean()
+    .optional()
+    .describe('Flows admitted under a temporary JIT grant'),
 };
 
 /**
@@ -1007,6 +1018,9 @@ A record is one interval of one flow, as an anchor node's observer saw it. Field
 | \`icmpError\` | The ICMP destination unreachable that refused the flow, where one did: \`port-unreachable\`, \`admin-prohibited\` … |
 | \`tcpFlagsToServer\`, \`tcpFlagsToClient\` | The TCP flags each end has sent: \`SYN\`, \`ACK\`, \`FIN\`, \`RST\`, \`PSH\`, \`URG\` |
 | \`bytesToServer\`, \`bytesToClient\`, \`packetsToServer\`, \`packetsToClient\` | Volume each way |
+| \`ruleId\` | The policy rule ID that allowed or matched the flow, when attributed |
+| \`grantId\` | The JIT grant ID that allowed the flow, when attributed |
+| \`jitElevated\` | Whether the flow was allowed via a temporary JIT elevation |
 | \`details\` | *untrusted*: handshake facts: an SSH banner, ALPN, a certificate's names. A list a client offers keeps its first 64 entries, fewer if its own strings come to more than 1 KB (ALPN, SSH key exchanges), down to one entry, itself cut short if it alone is past 1 KB: never dropped; beside a list so cut, \`<list>.offered\` is how many entries the client offered, present only when the list was cut: \`tls.client.supported_ciphers.offered\`, \`tls.supported_groups.offered\`, \`tls.key_share_groups.offered\`, \`tls.signature_schemes.offered\`, \`tls.alpn.offered\`, \`ssh.client_kex.offered\` |
 
 Summaries group by \`node\`, \`process\`, \`unit\`, \`user\`, \`clientAddress\`, \`serverAddress\`, \`serverName\`, \`port\`, \`protocol\`, \`application\`, \`peer\`, \`outcome\` or \`time\`. \`serverName\` groups by a record's \`server\` (the name its client asked for, else its address), not by the TLS server name. A query spans at most 7 days and runs at most 10 s; a service account makes at most 60 queries a minute and has at most 4 in flight (10 across guardian), so run them one after another. A refusal says which limit, and how to narrow.
@@ -1048,16 +1062,18 @@ Ask \`search_flow_records\` or \`summarize_flow_records\` for \`kind: "refusals"
 |---|---|
 | \`id\` | The record's id, as \`refusal:7\`: no flow record's, so \`get_flow_record\` and a finding's \`records\` refuse it |
 | \`nodeId\` | The node whose anchor refused it |
-| \`stage\` | Where it was refused: \`knock\`, \`gate\`, \`handshake\`, \`introduction\`, \`resource\`, \`switch\`, \`translation\`, \`send\`, \`circuit\`, \`relay\`, \`order\` |
+| \`stage\` | Where it was refused: \`knock\`, \`gate\`, \`handshake\`, \`introduction\`, \`resource\`, \`switch\`, \`translation\`, \`send\`, \`circuit\`, \`relay\`, \`order\`, \`policy\`, \`host_defense\` |
 | \`reason\` | The stage's own name for why: \`replayed\`, \`not_admitted\`, \`blocked\`, \`realm_separated\` … |
 | \`sourceAddress\` | The address it came from, without its port: the underlay's (a UDP source, which can be spoofed); at the translator, the sending member's overlay address; at the switch, only for \`forwarding-refused\`: whatever source the packet carried, unchecked, which a member can forge; none over the stream fallback |
 | \`peer\` | The anchor it came from or was for |
 | \`destination\` | *untrusted*: what it was for: an overlay address and port, an IPv4 address, what an order asked for |
+| \`ruleId\` | The policy rule ID that triggered the refusal, when attributed |
+| \`grantId\` | The JIT grant ID associated with the refusal, when attributed |
 | \`overflow\` | A stage's overflow row, past 4,096 keys a minute: it names only its stage |
 | \`count\` | How many were refused in the minute |
 | \`startTime\`, \`endTime\` | The minute; windows filter by \`endTime\` |
 
-Filters: \`nodes\`, \`stage\`, \`reason\`, \`sourceAddress\` (an address or a network), \`peer\`, \`destination\` and \`overflow\`. Summaries group by \`node\`, \`stage\`, \`reason\`, \`sourceAddress\`, \`peer\`, \`destination\` or \`time\`; each group has its records, refusals (the counts added up), and first and last seen. A search sorts by \`end\`; a summary by \`refusals\` (the default), \`records\`, \`first\` or \`last\`.
+Filters: \`nodes\`, \`stage\`, \`reason\`, \`sourceAddress\` (an address or a network), \`peer\`, \`destination\`, \`ruleId\`, \`grantId\` and \`overflow\`. Summaries group by \`node\`, \`stage\`, \`reason\`, \`sourceAddress\`, \`peer\`, \`destination\` or \`time\`; each group has its records, refusals (the counts added up), and first and last seen. A search sorts by \`end\`; a summary by \`refusals\` (the default), \`records\`, \`first\` or \`last\`.
 
 A kind takes its own filters, fields and groupings, and a query naming another kind's is refused with what it takes. \`compare_flow_windows\` and \`get_flow_record\` read flow records alone. A finding's \`records\` are flow record ids: cite probe summaries and refusals by a saved query, with its \`kind\`.
 `;
