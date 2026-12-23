@@ -1,0 +1,227 @@
+import { BadRequestException, ForbiddenException } from '@nestjs/common';
+
+import type { Actor } from '../common/actor';
+import type { Database } from '../database/database.module';
+import type { AdminNodeService } from '../observability/admin-node.service';
+import type { PrometheusClient } from '../observability/prometheus.client';
+import type { ControlEventsService } from '../realm-control/control-events.service';
+import type { DataAclSpec } from './data-nodes.dto';
+import { DataNodesService, evaluateDataAccess } from './data-nodes.service';
+
+const REALM_ID = '22222222-2222-4222-8222-222222222222';
+const PEER = `anchor${'a'.repeat(51)}q`;
+const OTHER = `anchor${'b'.repeat(51)}q`;
+const ACTOR: Actor = { subject: 'u1', username: 'alice', sourceAddr: null };
+
+describe('evaluateDataAccess (mirrors anchor EvaluateAccess)', () => {
+  const acl: DataAclSpec = {
+    id: 'acl-backups',
+    bucket: 'backups',
+    defaultDeny: true,
+    rules: [
+      { id: 'allow-get', action: 'allow', peerKind: 'id', peerId: PEER, keyPrefix: 'daily/', ops: ['get', 'list'], priority: 10 },
+      { id: 'deny-tie', action: 'deny', peerKind: 'any', keyPrefix: 'daily/locked/', ops: ['get'], priority: 10 },
+      { id: 'allow-taint', action: 'allow', peerKind: 'taint', taint: 'ops', keyPrefix: '', ops: ['put'], priority: 5 },
+    ],
+    residencyTaints: [],
+    residencyRealms: [],
+    canaryBucket: false,
+    canaryPrefixes: ['canary/'],
+    requireJitDekWrap: true,
+    opsPerSec: 250,
+    maxConcurrentStreams: 16,
+  };
+
+  it('denies quarantined callers first while still flagging canary hits', () => {
+    const res = evaluateDataAccess({
+      callerAnchorId: PEER,
+      callerRealmPath: [],
+      callerTaints: [],
+      callerQuarantined: true,
+      callerJitGrantIds: ['jit-1'],
+      bucket: 'backups',
+      key: 'canary/keys.txt',
+      op: 'get',
+      acls: [acl],
+      freezes: [],
+    });
+    expect(res.allowed).toBe(false);
+    expect(res.reason).toBe('quarantined');
+    expect(res.canaryHit).toBe(true);
+    expect(res.requireJitDekWrap).toBe(true);
+  });
+
+  it('enforces WORM freeze writes and suspect decoy redirects on reads', () => {
+    const future = new Date(Date.now() + 3600_000);
+    const writeBlocked = evaluateDataAccess({
+      callerAnchorId: PEER,
+      callerRealmPath: [],
+      callerTaints: ['ops'],
+      callerQuarantined: false,
+      callerJitGrantIds: [],
+      bucket: 'backups',
+      key: 'daily/a.snap',
+      op: 'put',
+      acls: [acl],
+      freezes: [{ policy: { id: 'frz-1', bucket: 'backups', suspect: '', reason: 'worm', decoyBucket: '' }, notAfter: null }],
+    });
+    expect(writeBlocked).toMatchObject({ allowed: false, reason: 'data_freeze', ruleId: 'frz-1' });
+
+    const redirected = evaluateDataAccess({
+      callerAnchorId: PEER,
+      callerRealmPath: [],
+      callerTaints: [],
+      callerQuarantined: false,
+      callerJitGrantIds: [],
+      bucket: 'backups',
+      key: 'daily/a.snap',
+      op: 'get',
+      acls: [acl],
+      freezes: [{ policy: { id: 'frz-d', bucket: 'backups', suspect: PEER, reason: 'exfil', decoyBucket: 'decoy-backups' }, notAfter: future }],
+    });
+    expect(redirected).toMatchObject({ allowed: true, reason: 'decoy_redirect', redirectBucket: 'decoy-backups', ruleId: 'frz-d' });
+  });
+
+  it('breaks priority ties in favor of deny and falls back to JIT grant on default_deny', () => {
+    const tie = evaluateDataAccess({
+      callerAnchorId: PEER,
+      callerRealmPath: [],
+      callerTaints: [],
+      callerQuarantined: false,
+      callerJitGrantIds: [],
+      bucket: 'backups',
+      key: 'daily/locked/file',
+      op: 'get',
+      acls: [acl],
+      freezes: [],
+    });
+    expect(tie).toMatchObject({ allowed: false, reason: 'acl_denied', ruleId: 'deny-tie' });
+
+    const jit = evaluateDataAccess({
+      callerAnchorId: OTHER,
+      callerRealmPath: [],
+      callerTaints: [],
+      callerQuarantined: false,
+      callerJitGrantIds: ['jit-breakglass'],
+      bucket: 'backups',
+      key: 'other/file',
+      op: 'get',
+      acls: [acl],
+      freezes: [],
+    });
+    expect(jit).toMatchObject({ allowed: true, reason: 'jit_grant', grantId: 'jit-breakglass' });
+
+    const denied = evaluateDataAccess({
+      callerAnchorId: OTHER,
+      callerRealmPath: [],
+      callerTaints: [],
+      callerQuarantined: false,
+      callerJitGrantIds: [],
+      bucket: 'backups',
+      key: 'other/file',
+      op: 'get',
+      acls: [acl],
+      freezes: [],
+    });
+    expect(denied).toMatchObject({ allowed: false, reason: 'default_deny', ruleId: 'acl-backups' });
+  });
+});
+
+describe('DataNodesService freeze RBAC and TTL rules', () => {
+  const events = { record: jest.fn().mockResolvedValue(undefined) } as unknown as ControlEventsService;
+  const adminNodes = {
+    consoleActs: false,
+    adminNodeFor: () => undefined,
+    withPower: jest.fn().mockResolvedValue(1),
+  } as unknown as AdminNodeService;
+  const prometheus = { configured: () => false } as unknown as PrometheusClient;
+
+  function makeService(existingRow: unknown = null) {
+    const db = {
+      select: () => ({
+        from: () => ({
+          where: () => ({
+            limit: async () => (existingRow ? [existingRow] : []),
+          }),
+        }),
+      }),
+      insert: () => ({
+        values: (vals: Record<string, unknown>) => ({
+          returning: async () => [{
+            id: '33333333-3333-4333-8333-333333333333',
+            ...vals,
+            createdAt: new Date(),
+            updatedAt: new Date(),
+          }],
+        }),
+      }),
+      update: () => ({
+        set: () => ({
+          where: async () => undefined,
+        }),
+      }),
+    } as unknown as Database;
+    return new DataNodesService(db, adminNodes, events, prometheus);
+  }
+
+  it('refuses decoyBucket without node-control:write on create and delete', async () => {
+    const svc = makeService();
+    await expect(
+      svc.createFreeze(
+        REALM_ID,
+        {
+          bucket: 'backups',
+          suspect: PEER,
+          decoyBucket: 'decoy-backups',
+          notAfter: new Date(Date.now() + 3600_000).toISOString(),
+        },
+        ACTOR,
+        { canDecoy: false, requireBoundedTtl: false },
+      ),
+    ).rejects.toBeInstanceOf(ForbiddenException);
+
+    const svcWithDecoy = makeService({
+      id: '33333333-3333-4333-8333-333333333333',
+      realmId: REALM_ID,
+      kind: 'data-freeze',
+      targetKey: 'backups',
+      targetSecondary: PEER,
+      spec: { id: 'f1', bucket: 'backups', suspect: PEER, reason: '', decoyBucket: 'decoy-backups' },
+      status: 'active',
+      notAfter: new Date(Date.now() + 3600_000),
+    });
+    await expect(
+      svcWithDecoy.deleteFreeze(REALM_ID, '33333333-3333-4333-8333-333333333333', ACTOR, false),
+    ).rejects.toBeInstanceOf(ForbiddenException);
+  });
+
+  it('allows indefinite whole-bucket WORM hold for humans, refuses it for suspects and service accounts', async () => {
+    const svc = makeService();
+    const worm = await svc.createFreeze(
+      REALM_ID,
+      { bucket: 'backups', reason: 'legal hold', notAfter: null },
+      ACTOR,
+      { canDecoy: false, requireBoundedTtl: false },
+    );
+    expect(worm.notAfter).toBeNull();
+    expect(worm.bucket).toBe('backups');
+
+    await expect(
+      svc.createFreeze(
+        REALM_ID,
+        { bucket: 'backups', notAfter: null },
+        ACTOR,
+        { canDecoy: false, requireBoundedTtl: true },
+      ),
+    ).rejects.toBeInstanceOf(BadRequestException);
+
+    await expect(
+      svc.createFreeze(
+        REALM_ID,
+        { bucket: 'backups', suspect: PEER, notAfter: null },
+        ACTOR,
+        { canDecoy: true, requireBoundedTtl: false },
+      ),
+    ).rejects.toBeInstanceOf(BadRequestException);
+  });
+});

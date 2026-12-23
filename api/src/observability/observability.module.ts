@@ -23,6 +23,6 @@ import { TelemetryService } from './telemetry.service';
     NodeMetricsService,
     FlowsService,
   ],
-  exports: [AdminNodeService],
+  exports: [AdminNodeService, PrometheusClient],
 })
 export class ObservabilityModule {}

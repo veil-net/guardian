@@ -534,6 +534,13 @@ const ACTION_TONE: Record<ApiControlEvent["action"], Tone> = {
   "jit-extended": "muted",
   "jit-revoked": "warn",
   "jit-expired": "muted",
+  "data-acl-published": "ok",
+  "data-acl-deleted": "warn",
+  "data-freeze-published": "warn",
+  "data-freeze-deleted": "ok",
+  "data-bucket-registered": "ok",
+  "data-bucket-updated": "muted",
+  "data-bucket-deleted": "warn",
 }
 
 /** The latest actions taken on nodes, every realm's, newest first, and who acts on them. An auditor's and up. */

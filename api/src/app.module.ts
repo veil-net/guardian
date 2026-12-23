@@ -23,6 +23,7 @@ import inventoryConfig from './inventory/inventory.config';
 import { InventoryModule } from './inventory/inventory.module';
 import { ConfluxModule } from './conflux/conflux.module';
 import { ConfluxNodeModule } from './conflux-node/conflux-node.module';
+import { DataNodesModule } from './data-nodes/data-nodes.module';
 import { GuardianModule } from './guardian/guardian.module';
 import { ObservabilityModule } from './observability/observability.module';
 import { PkiModule } from './pki/pki.module';
@@ -117,6 +118,10 @@ import { ServiceAccountsModule } from './service-accounts/service-accounts.modul
     // grants. Uses ObservabilityModule's admin node power window and
     // RealmControlModule's control_events log.
     PoliciesModule,
+
+    // PQC RAID data nodes, bucket registry, PolicyDataACL/PolicyDataFreeze,
+    // simulator, and Data Audit query API.
+    DataNodesModule,
 
     // What the machines' observers saw of the cryptography around them,
     // handed over by the collector and read by auditors. A view, like

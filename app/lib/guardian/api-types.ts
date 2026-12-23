@@ -352,6 +352,13 @@ export type ApiControlAction =
   | "jit-extended"
   | "jit-revoked"
   | "jit-expired"
+  | "data-acl-published"
+  | "data-acl-deleted"
+  | "data-freeze-published"
+  | "data-freeze-deleted"
+  | "data-bucket-registered"
+  | "data-bucket-updated"
+  | "data-bucket-deleted"
 
 /** `GET /realms/:id/control-events`: one action an operator took, refusals included. */
 export interface ApiControlEvent {

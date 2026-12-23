@@ -28,8 +28,12 @@ import {
   type CollectSnapshotResponse,
   type CollectTelemetryResponse,
   type ConnectResponse,
+  type DataACLPolicySpec,
+  type DataFreezePolicySpec,
   type DeleteCanaryResponse,
   type DeleteCryptoGateResponse,
+  type DeleteDataACLResponse,
+  type DeleteDataFreezeResponse,
   type DeleteDNSResponse,
   type DeleteFreezeEgressResponse,
   type DeleteMirageResponse,
@@ -45,6 +49,8 @@ import {
   type ListBlocksResponse,
   type ListCanariesResponse,
   type ListCryptoGatesResponse,
+  type ListDataACLsResponse,
+  type ListDataFreezesResponse,
   type ListDNSPoliciesResponse,
   type ListFreezeEgressesResponse,
   type ListJITGrantsResponse,
@@ -59,6 +65,8 @@ import {
   type PolicyRuleSet,
   type PublishCanaryResponse,
   type PublishCryptoGateResponse,
+  type PublishDataACLResponse,
+  type PublishDataFreezeResponse,
   type PublishDNSResponse,
   type PublishFreezeEgressResponse,
   type PublishMirageResponse,
@@ -793,6 +801,65 @@ export class AdminNodeClient {
     return unary<ListDNSPoliciesResponse>(
       this.config.callTimeoutMs,
       (md, opts, cb) => this.node.listDnsPolicies({}, md, opts, cb),
+    );
+  }
+
+  /** Publishes a `PolicyDataACL` entry (empty bucket = realm default). Requires `CAPABILITY_DATA`. */
+  publishDataAcl(
+    policy: DataACLPolicySpec,
+    notAfterUnixNanos: bigint,
+    timeoutMs: number,
+  ): Promise<PublishDataACLResponse> {
+    return unary<PublishDataACLResponse>(timeoutMs, (md, opts, cb) =>
+      this.node.publishDataAcl({ policy, notAfterUnixNanos }, md, opts, cb),
+    );
+  }
+
+  /** Deletes a `PolicyDataACL` entry for `bucket`. Requires `CAPABILITY_DATA`. */
+  deleteDataAcl(
+    bucket: string,
+    timeoutMs: number,
+  ): Promise<DeleteDataACLResponse> {
+    return unary<DeleteDataACLResponse>(timeoutMs, (md, opts, cb) =>
+      this.node.deleteDataAcl({ bucket }, md, opts, cb),
+    );
+  }
+
+  /** Every replicated `PolicyDataACL` entry on this node. Needs no power. */
+  listDataAcls(): Promise<ListDataACLsResponse> {
+    return unary<ListDataACLsResponse>(
+      this.config.callTimeoutMs,
+      (md, opts, cb) => this.node.listDataAcLs({}, md, opts, cb),
+    );
+  }
+
+  /** Publishes a `PolicyDataFreeze` entry (WORM lock and/or suspect decoy redirect). Requires `CAPABILITY_DATA`. */
+  publishDataFreeze(
+    policy: DataFreezePolicySpec,
+    notAfterUnixNanos: bigint,
+    timeoutMs: number,
+  ): Promise<PublishDataFreezeResponse> {
+    return unary<PublishDataFreezeResponse>(timeoutMs, (md, opts, cb) =>
+      this.node.publishDataFreeze({ policy, notAfterUnixNanos }, md, opts, cb),
+    );
+  }
+
+  /** Deletes a `PolicyDataFreeze` entry for `(bucket, suspect)`. Requires `CAPABILITY_DATA`. */
+  deleteDataFreeze(
+    bucket: string,
+    suspect: string,
+    timeoutMs: number,
+  ): Promise<DeleteDataFreezeResponse> {
+    return unary<DeleteDataFreezeResponse>(timeoutMs, (md, opts, cb) =>
+      this.node.deleteDataFreeze({ bucket, suspect }, md, opts, cb),
+    );
+  }
+
+  /** Every replicated `PolicyDataFreeze` entry on this node. Needs no power. */
+  listDataFreezes(): Promise<ListDataFreezesResponse> {
+    return unary<ListDataFreezesResponse>(
+      this.config.callTimeoutMs,
+      (md, opts, cb) => this.node.listDataFreezes({}, md, opts, cb),
     );
   }
 }
