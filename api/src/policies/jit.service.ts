@@ -28,10 +28,7 @@ import {
 import { AdminNodeService } from '../observability/admin-node.service';
 import { ControlEventsService } from '../realm-control/control-events.service';
 import { controlError } from '../realm-control/control.errors';
-import {
-  MAX_WIRE_TIME_MS,
-  parseFutureNotAfter,
-} from '../realm-control/realm-control.controller';
+import { parseFutureNotAfter } from '../realm-control/realm-control.controller';
 import { scrubBindings } from '../realm-control/realm-control.service';
 import { toNanos } from '../realm/realm.chain';
 import {
@@ -46,7 +43,11 @@ import {
   type RevokeJitGrantResult,
 } from './jit.dto';
 import { MAX_ACTIVE_DEFENSE_TTL_MS } from './policies.dto';
-import { isMissingWireJitError, runWireAction } from './policy-wire';
+import {
+  connectPeerBestEffort,
+  isMissingWireJitError,
+  runWireAction,
+} from './policy-wire';
 
 const SPREAD_MS = 15_000;
 const SYSTEM_ACTOR: Actor = {
@@ -345,13 +346,20 @@ export class JitService
         },
       );
 
-      const updated = await this.updateRow(existing.id, 'active', {
-        notAfter: nextNotAfter,
-        reached,
-      });
+      let updated: JitGrantRow | null;
+      try {
+        updated = await this.updateRow(existing.id, 'active', {
+          notAfter: nextNotAfter,
+          reached,
+        });
+      } catch (dbError) {
+        await this.compensateWireGrant(realmId, existing);
+        throw dbError;
+      }
       if (!updated) {
+        await this.compensateWireGrant(realmId, existing);
         throw new ConflictException(
-          'JIT grant state changed concurrently; please refresh and retry.',
+          'JIT grant state changed concurrently; extension was reverted.',
         );
       }
 
@@ -557,11 +565,6 @@ export class JitService
         'notBefore must not be more than 5 minutes in the past.',
       );
     }
-    if (notBefore.getTime() > MAX_WIRE_TIME_MS) {
-      throw new BadRequestException(
-        'notBefore exceeds maximum wire timestamp.',
-      );
-    }
     if (notAfter.getTime() <= notBefore.getTime()) {
       throw new BadRequestException('notAfter must be after notBefore.');
     }
@@ -671,6 +674,7 @@ export class JitService
       details: { grantId: request.grantId },
       fallbackMessage: 'Temporary access operation failed.',
       fn: async () => {
+        await connectPeerBestEffort(this.adminNodes, realmId, request.target);
         const res = await this.adminNodes.withPower(
           realmId,
           'policy',

@@ -2,7 +2,6 @@ import {
   IsIn,
   IsInt,
   IsIP,
-  IsISO8601,
   IsObject,
   IsOptional,
   IsString,
@@ -14,18 +13,31 @@ import {
   MinLength,
   Validate,
   ValidateIf,
+  ValidatorConstraint,
+  type ValidatorConstraintInterface,
 } from 'class-validator';
 import { isIPv4, isIPv6 } from 'node:net';
 
 import { TAINT } from '../conflux-node/conflux-node.dto';
 import { ANCHOR_ID } from '../conflux-node/conflux-node.manifest';
 import type { RealmPolicyRow, RealmPolicyStatus } from '../database/schema';
+import { rfc3339 } from '../flow-records/flow-query.dto';
 import {
   isValidCidr,
   parseIpv4,
   parseIpv6Groups,
   Utf8Bytes,
 } from '../realm-control/realm-control.dto';
+
+@ValidatorConstraint({ name: 'rfc3339Instant', async: false })
+export class Rfc3339Instant implements ValidatorConstraintInterface {
+  validate(value: unknown): boolean {
+    return rfc3339(value);
+  }
+  defaultMessage(): string {
+    return 'must be an RFC 3339 timestamp with timezone (e.g. 2026-12-30T12:00:00Z)';
+  }
+}
 
 /** The 10 replicated policy kinds managed by PR 3 (`quarantine` is PR 2; `data-acl`/`data-freeze` are PR 4). */
 export const PR3_POLICY_KINDS = [
@@ -80,7 +92,7 @@ export const MAX_DNS_TTL_SEC = 86_400;
 /** Max serialized policy value size (`anchor` `MaxPolicyValue = 96 KiB`). */
 export const MAX_POLICY_SPEC_BYTES = 96 * 1024;
 
-/** Matches `anchor/internal/id/id.go` `RealmID` text form (52-char base32, final 2 bits zero). */
+/** Matches `anchor/internal/id/id.go` `RealmID` text form (52-char base32, final 4 bits zero). */
 export const REALM_ID = /^realm[a-z2-7]{51}[aq]$/;
 
 const UUID_V4 =
@@ -399,6 +411,9 @@ export function validatePolicySpec(
         else ids.add(r.id);
         if (r.action !== 'allow' && r.action !== 'deny') {
           errors.push('rule action must be allow or deny');
+        }
+        if (r.enabled !== undefined && typeof r.enabled !== 'boolean') {
+          errors.push('rule enabled must be a boolean');
         }
         if (!nonNegInt(r.priority, 65_535)) {
           errors.push('rule priority must be 0..65535');
@@ -802,6 +817,9 @@ export function validatePolicySpec(
       ) {
         errors.push('requirePqc must be a boolean');
       }
+      if (spec.exemptDns !== undefined && typeof spec.exemptDns !== 'boolean') {
+        errors.push('exemptDns must be a boolean');
+      }
       const denyPlaintext = spec.denyPlaintext === true;
       const requirePqc = spec.requirePqc === true;
       const unknownAction = spec.unknownAction ?? 'allow';
@@ -1073,7 +1091,7 @@ export class CreatePolicyDto {
   /** Expiry ISO-8601 timestamp (mandatory & <= 7d for active defense). */
   @IsOptional()
   @ValidateIf((_, v) => v !== null)
-  @IsISO8601({ strict: true })
+  @Validate(Rfc3339Instant)
   notAfter?: string | null;
 }
 
@@ -1091,7 +1109,7 @@ export class UpdatePolicyDto {
 
   @IsOptional()
   @ValidateIf((_, v) => v !== null)
-  @IsISO8601({ strict: true })
+  @Validate(Rfc3339Instant)
   notAfter?: string | null;
 
   @IsOptional()
@@ -1100,7 +1118,7 @@ export class UpdatePolicyDto {
 }
 
 export class ExtendPolicyDto {
-  @IsISO8601({ strict: true })
+  @Validate(Rfc3339Instant)
   notAfter!: string;
 }
 

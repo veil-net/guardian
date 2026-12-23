@@ -64,6 +64,7 @@ const ACTOR: Actor = {
 };
 
 function makeHarness() {
+  let nextRowSeq = 0;
   const rows: RealmPolicyRow[] = [];
   const recorded: Array<Record<string, unknown>> = [];
   const nodeMap = new Map<
@@ -230,7 +231,12 @@ function makeHarness() {
         (r.status === 'active' || r.status === 'paused'),
     );
     const row: RealmPolicyRow = {
-      id: existingIdx >= 0 ? rows[existingIdx].id : POLICY_ID,
+      id:
+        existingIdx >= 0
+          ? rows[existingIdx].id
+          : nextRowSeq++ === 0
+            ? POLICY_ID
+            : `00000000-0000-4000-8000-0000000000${String(10 + nextRowSeq).padStart(2, '0')}`,
       realmId: values.realmId!,
       kind: values.kind!,
       name: values.name!,
@@ -277,6 +283,7 @@ function makeHarness() {
     findRowSpy,
     withPower,
     realmControl,
+    realmAccess,
     controller,
     service,
   };
@@ -1079,5 +1086,170 @@ describe('PoliciesController & PoliciesService', () => {
     expect(promoted.policy.status).toBe('deleted');
     // 1 initial load + 1 reload inside KeyedTurns lock (no 3rd reload after remove)
     expect(h.findRowSpy).toHaveBeenCalledTimes(2);
+  });
+
+  it('redacts taints and refuses taint simulation for viewer-only managers', async () => {
+    const h = makeHarness();
+    const policy = await h.controller.create(
+      REALM_ID,
+      {
+        kind: 'rules',
+        name: 'Tainted rules',
+        spec: {
+          defaultDeny: true,
+          outboundOnly: false,
+          rules: [
+            {
+              id: 'r-secret',
+              action: 'allow',
+              peerKind: 'taint',
+              taint: 'finance-secret',
+              dstKind: 'self',
+              proto: 6,
+              portMin: 443,
+              portMax: 443,
+              priority: 100,
+            },
+          ],
+        },
+      },
+      ADMIN,
+      ACTOR,
+    );
+
+    jest
+      .spyOn(h.realmAccess, 'assertRealmAccess')
+      .mockImplementation(
+        (_realm: string, _user: GuardianPrincipal, access?: string) => {
+          if (access === 'operator') {
+            return Promise.reject(new ForbiddenException('viewer only'));
+          }
+          return Promise.resolve();
+        },
+      );
+
+    const listed = await h.controller.list(REALM_ID, {}, MANAGER);
+    expect(listed[0].taintsRedacted).toBe(true);
+    expect(JSON.stringify(listed)).not.toContain('finance-secret');
+
+    const single = await h.controller.get(REALM_ID, policy.id, MANAGER);
+    expect(single.taintsRedacted).toBe(true);
+    expect(JSON.stringify(single)).not.toContain('finance-secret');
+
+    await expect(
+      h.controller.simulate(
+        REALM_ID,
+        {
+          sourceKind: 'taint',
+          sourceValue: 'finance-secret',
+          dstIp: '10.0.0.1',
+          proto: 6,
+          port: 443,
+        },
+        MANAGER,
+      ),
+    ).rejects.toThrow(ForbiddenException);
+  });
+
+  it('connects honeypot peer for redirects and compensates wire deletes on create 23505 and updateLoaded null', async () => {
+    const h = makeHarness();
+
+    const notAfter = new Date(Date.now() + 3600_000).toISOString();
+    await h.controller.create(
+      REALM_ID,
+      {
+        kind: 'redirect',
+        name: 'Redirect test',
+        targetNodeId: NODE_A,
+        notAfter,
+        spec: {
+          id: 'rd-conn',
+          proto: 6,
+          portMin: 22,
+          portMax: 22,
+          honeypotNodeId: NODE_B,
+          honeypotPort: 2222,
+        },
+      },
+      ADMIN,
+      ACTOR,
+    );
+    expect(h.connectPeer).toHaveBeenCalledWith(ANCHOR_A, expect.any(Number));
+    expect(h.connectPeer).toHaveBeenCalledWith(ANCHOR_B, expect.any(Number));
+
+    h.adminClient.deleteTarpit.mockClear();
+    jest
+      .spyOn(
+        h.service as unknown as {
+          upsertActiveRow: () => Promise<RealmPolicyRow>;
+        },
+        'upsertActiveRow',
+      )
+      .mockRejectedValueOnce(
+        Object.assign(new Error('duplicate key'), { code: '23505' }),
+      );
+    await expect(
+      h.controller.create(
+        REALM_ID,
+        {
+          kind: 'tarpit',
+          name: 'Race tarpit',
+          targetNodeId: NODE_A,
+          notAfter,
+          spec: {
+            id: 'tp-race',
+            windowSize: 16,
+            banner: '',
+            trickleIntervalMs: 0,
+          },
+        },
+        ADMIN,
+        ACTOR,
+      ),
+    ).rejects.toThrow(ConflictException);
+    expect(h.adminClient.deleteTarpit.mock.calls).toContainEqual([
+      ANCHOR_A,
+      expect.any(Number),
+    ]);
+
+    const existing = await h.controller.create(
+      REALM_ID,
+      {
+        kind: 'tarpit',
+        name: 'Update race',
+        targetNodeId: NODE_A,
+        notAfter,
+        spec: {
+          id: 'tp-upd',
+          windowSize: 16,
+          banner: '',
+          trickleIntervalMs: 0,
+        },
+      },
+      ADMIN,
+      ACTOR,
+    );
+    h.adminClient.deleteTarpit.mockClear();
+    jest
+      .spyOn(
+        h.service as unknown as {
+          updateRow: () => Promise<RealmPolicyRow | null>;
+        },
+        'updateRow',
+      )
+      .mockResolvedValueOnce(null);
+    await expect(
+      h.controller.update(
+        REALM_ID,
+        existing.id,
+        { name: 'Renamed' },
+        ADMIN,
+        ACTOR,
+      ),
+    ).rejects.toThrow(ConflictException);
+    expect(h.adminClient.deleteTarpit.mock.calls).toContainEqual([
+      ANCHOR_A,
+      expect.any(Number),
+    ]);
   });
 });

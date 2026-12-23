@@ -1,8 +1,12 @@
 import {
   BadGatewayException,
+  BadRequestException,
   ConflictException,
+  ForbiddenException,
   GatewayTimeoutException,
-  type HttpException,
+  HttpException,
+  InternalServerErrorException,
+  NotFoundException,
   ServiceUnavailableException,
 } from '@nestjs/common';
 
@@ -12,6 +16,34 @@ import {
   mapGrpcError,
 } from '../anchor/anchor.errors';
 import { Reason } from '../anchor/gen/anchor/v1/common';
+
+/** Rebuilds an `HttpException` with a scrubbed message while preserving its class, status, and cause. */
+export function withScrubbedMessage(
+  error: HttpException,
+  message: string,
+): HttpException {
+  const opts = error.cause !== undefined ? { cause: error.cause } : undefined;
+  if (error instanceof BadRequestException)
+    return new BadRequestException(message, opts);
+  if (error instanceof ForbiddenException)
+    return new ForbiddenException(message, opts);
+  if (error instanceof NotFoundException)
+    return new NotFoundException(message, opts);
+  if (error instanceof ConflictException)
+    return new ConflictException(message, opts);
+  if (error instanceof BadGatewayException)
+    return new BadGatewayException(message, opts);
+  if (error instanceof GatewayTimeoutException) {
+    return new GatewayTimeoutException(message, opts);
+  }
+  if (error instanceof ServiceUnavailableException) {
+    return new ServiceUnavailableException(message, opts);
+  }
+  if (error instanceof InternalServerErrorException) {
+    return new InternalServerErrorException(message, opts);
+  }
+  return new HttpException(message, error.getStatus(), opts);
+}
 
 /**
  * What an operator is told when an order or a block they asked for does not

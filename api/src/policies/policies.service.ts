@@ -38,7 +38,10 @@ import { AdminNodeService } from '../observability/admin-node.service';
 import { ControlEventsService } from '../realm-control/control-events.service';
 import { parseFutureNotAfter } from '../realm-control/realm-control.controller';
 import type { BlockedView } from '../realm-control/realm-control.dto';
-import { RealmControlService } from '../realm-control/realm-control.service';
+import {
+  RealmControlService,
+  scrubBindings,
+} from '../realm-control/realm-control.service';
 import { toNanos as dateToNanos } from '../realm/realm.chain';
 import {
   collectPolicySpecTaints,
@@ -58,13 +61,19 @@ import {
 } from './policies.dto';
 import {
   cidrContains,
-  CONNECT_MS,
+  connectPeerBestEffort,
   ipInCidr,
   isMissingWirePolicyError,
   runWireAction,
 } from './policy-wire';
 
 const SPREAD_MS = 60_000;
+
+function isPgUniqueViolation(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false;
+  const e = error as { code?: unknown; cause?: { code?: unknown } };
+  return e.code === '23505' || e.cause?.code === '23505';
+}
 const SYSTEM_ACTOR: Actor = {
   subject: 'system:expiry-reaper',
   username: 'expiry-reaper',
@@ -179,6 +188,7 @@ export class PoliciesService
         sensitive,
         async () => {
           await this.connectTarget(realmId, targetKey);
+          await this.connectTarget(realmId, honeypotAnchorId ?? '');
           return this.adminNodes.withPower(realmId, 'policy', (client) =>
             this.publishOnWire(
               client,
@@ -192,21 +202,32 @@ export class PoliciesService
         },
       );
 
-      const saved = await this.upsertActiveRow({
-        realmId,
-        kind: dto.kind,
-        name: dto.name.trim(),
-        targetKey,
-        targetSecondary: '',
-        targetNodeId: targetNode?.id ?? null,
-        spec: dto.spec,
-        notAfter,
-        reached,
-        createdBySubject: actor.subject,
-        createdByUsername: actor.username,
-        updatedBySubject: actor.subject,
-        updatedByUsername: actor.username,
-      });
+      let saved: RealmPolicyRow;
+      try {
+        saved = await this.upsertActiveRow({
+          realmId,
+          kind: dto.kind,
+          name: dto.name.trim(),
+          targetKey,
+          targetSecondary: '',
+          targetNodeId: targetNode?.id ?? null,
+          spec: dto.spec,
+          notAfter,
+          reached,
+          createdBySubject: actor.subject,
+          createdByUsername: actor.username,
+          updatedBySubject: actor.subject,
+          updatedByUsername: actor.username,
+        });
+      } catch (dbError) {
+        await this.compensateWireDelete(realmId, dto.kind, targetKey);
+        if (isPgUniqueViolation(dbError)) {
+          throw new ConflictException(
+            'A live policy for this target was published concurrently; please refresh and retry.',
+          );
+        }
+        throw dbError;
+      }
 
       await this.events.record({
         actor,
@@ -267,8 +288,8 @@ export class PoliciesService
     return this.turns.run(
       `${realmId}:${loaded.kind}:${loaded.targetKey}`,
       async () => {
-        const existing = (await this.findRow(realmId, loaded.id)) ?? loaded;
-        if (existing.status === 'deleted') {
+        const existing = await this.findRow(realmId, loaded.id);
+        if (!existing || existing.status === 'deleted') {
           throw new NotFoundException('Policy not found.');
         }
         if (
@@ -356,6 +377,7 @@ export class PoliciesService
             sensitive,
             async () => {
               await this.connectTarget(realmId, existing.targetKey);
+              await this.connectTarget(realmId, honeypotAnchorId ?? '');
               return this.adminNodes.withPower(realmId, 'policy', (client) =>
                 this.publishOnWire(
                   client,
@@ -370,22 +392,33 @@ export class PoliciesService
           );
         }
 
-        const updated = await this.updateRow(
-          existing.id,
-          {
-            name: nextName,
-            spec: nextSpec,
-            status: nextStatus,
-            notAfter: nextNotAfter,
-            reached,
-            publishedAt:
-              nextStatus === 'active' ? new Date() : existing.publishedAt,
-            updatedBySubject: actor.subject,
-            updatedByUsername: actor.username,
-          },
-          ['active', 'paused'],
-        );
+        let updated: RealmPolicyRow | null;
+        try {
+          updated = await this.updateRow(
+            existing.id,
+            {
+              name: nextName,
+              spec: nextSpec,
+              status: nextStatus,
+              notAfter: nextNotAfter,
+              reached,
+              publishedAt:
+                nextStatus === 'active' ? new Date() : existing.publishedAt,
+              updatedBySubject: actor.subject,
+              updatedByUsername: actor.username,
+            },
+            ['active', 'paused'],
+          );
+        } catch (dbError) {
+          if (nextStatus === 'active') {
+            await this.compensateWireDelete(realmId, kind, existing.targetKey);
+          }
+          throw dbError;
+        }
         if (!updated) {
+          if (nextStatus === 'active') {
+            await this.compensateWireDelete(realmId, kind, existing.targetKey);
+          }
           throw new ConflictException(
             'Policy state changed concurrently; please refresh and retry.',
           );
@@ -446,7 +479,10 @@ export class PoliciesService
     return this.turns.run(
       `${realmId}:${loaded.kind}:${loaded.targetKey}`,
       async () => {
-        const existing = (await this.findRow(realmId, loaded.id)) ?? loaded;
+        const existing = await this.findRow(realmId, loaded.id);
+        if (!existing) {
+          throw new NotFoundException('Policy not found.');
+        }
         if (existing.status === 'deleted') {
           throw new ConflictException('Policy has already been deleted.');
         }
@@ -1141,15 +1177,24 @@ export class PoliciesService
     }
   }
 
-  private async connectTarget(
+  private connectTarget(realmId: string, targetKey: string): Promise<void> {
+    return connectPeerBestEffort(this.adminNodes, realmId, targetKey);
+  }
+
+  private async compensateWireDelete(
     realmId: string,
+    kind: Pr3PolicyKind,
     targetKey: string,
   ): Promise<void> {
-    if (!targetKey || !this.adminNodes.consoleActs) return;
-    await this.adminNodes
-      .adminNodeFor(realmId)
-      ?.connectPeer(targetKey, CONNECT_MS)
-      .catch(() => undefined);
+    try {
+      await this.adminNodes.withPower(realmId, 'policy', (client) =>
+        this.deleteOnWire(client, kind, targetKey, true),
+      );
+    } catch (err) {
+      this.logger.error(
+        `Failed to compensate wire policy ${kind} for ${realmId}: ${scrubBindings(err instanceof Error ? err.message : String(err))}`,
+      );
+    }
   }
 
   private runPolicyAction<T>(

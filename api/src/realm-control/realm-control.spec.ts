@@ -957,6 +957,32 @@ describe('RealmControlService', () => {
       expect(JSON.stringify(recorded[0])).not.toContain('soc-secret');
     });
 
+    it('scrubs raw allowTaints labels from the thrown HttpException message', async () => {
+      const quarantinePeer = jest.fn(() =>
+        Promise.reject(
+          new ConflictException('allow_taints "soc-secret": rejected'),
+        ),
+      );
+      const { service, recorded } = setup({ quarantinePeer });
+
+      const err = await service
+        .quarantine(
+          'realm-1',
+          'node-1',
+          {
+            reason: 'bad taint',
+            allowTaints: ['soc-secret'],
+            notAfter: null,
+          },
+          ACTOR,
+        )
+        .catch((e: unknown) => e);
+
+      expect(err).toBeInstanceOf(ConflictException);
+      expect((err as Error).message).not.toContain('soc-secret');
+      expect(JSON.stringify(recorded[0])).not.toContain('soc-secret');
+    });
+
     it('sends notAfterUnixNanos 0n when indefinite and skips connectPeer when consoleActs is false', async () => {
       const quarantinePeer = jest.fn(() => Promise.resolve({ reached: 1 }));
       const { service, client } = setup(
@@ -1008,7 +1034,7 @@ describe('RealmControlService', () => {
         expect.objectContaining({
           action: 'quarantined',
           outcome: 'refused',
-          message: 'invalid taint "…": the member is not in this realm',
+          message: 'invalid taint name "…": the member is not in this realm',
         }),
       );
       expect(JSON.stringify(recorded[0])).not.toContain('secret');

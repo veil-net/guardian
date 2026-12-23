@@ -12,6 +12,7 @@ import {
   isValidUnicastIp,
   MAX_POLICY_SPEC_BYTES,
 } from './policies.dto';
+import { cidrContains, ipInCidr } from './policy-wire';
 import { scrubBindings } from '../realm-control/realm-control.service';
 
 const NODE_A = '6f1c2a5e-0000-4000-8000-000000000001';
@@ -760,6 +761,75 @@ describe('policies.dto', () => {
       expect(
         scrubBindings('failed taint=secret-ops here', ['secret-ops']),
       ).toBe('failed taint=… here');
+    });
+
+    it('rejects stringified booleans for rules[].enabled and crypto-gate.exemptDns', () => {
+      expect(
+        validatePolicySpec('rules', {
+          defaultDeny: false,
+          outboundOnly: false,
+          rules: [
+            {
+              id: 'r-str-enabled',
+              action: 'deny',
+              enabled: 'false',
+              priority: 10,
+              peerKind: 'any',
+              dstKind: 'any',
+              proto: 6,
+              portMin: 22,
+              portMax: 22,
+            },
+          ],
+        }),
+      ).toContain('rule enabled must be a boolean');
+
+      expect(
+        validatePolicySpec('crypto-gate', {
+          id: 'cg-str-exempt',
+          mode: 'audit',
+          minTlsVersion: 0x0304,
+          denyPlaintext: true,
+          requirePqc: false,
+          unknownAction: 'allow',
+          exemptDns: 'false',
+        }),
+      ).toContain('exemptDns must be a boolean');
+    });
+
+    it('requires RFC 3339 timezone-explicit timestamps on CreatePolicyDto notAfter', () => {
+      for (const badTs of ['2026-12-30', '2026-12-30T12:00:00']) {
+        const dto = plainToInstance(CreatePolicyDto, {
+          kind: 'tarpit',
+          name: 'tz test',
+          targetNodeId: NODE_A,
+          notAfter: badTs,
+          spec: {
+            id: 'tp-tz',
+            windowSize: 16,
+            banner: '',
+            trickleIntervalMs: 0,
+          },
+        });
+        const errs = validateSync(dto, {
+          whitelist: true,
+          forbidNonWhitelisted: true,
+        });
+        expect(errs.map((e) => e.property)).toContain('notAfter');
+        expect(
+          errs.flatMap((e) => Object.values(e.constraints ?? {})).join(' '),
+        ).toContain('RFC 3339');
+      }
+    });
+
+    it('rejects empty, leading-zero, and multi-slash CIDR masks in policy-wire helpers', () => {
+      expect(ipInCidr('1.2.3.4', '10.0.0.0/')).toBe(false);
+      expect(ipInCidr('1.2.3.4', '10.0.0.0/08')).toBe(false);
+      expect(ipInCidr('10.0.0.4', '10.0.0.0/24/extra')).toBe(false);
+      expect(cidrContains('10.0.0.0/', '192.168.1.0/24')).toBe(false);
+      expect(cidrContains('fd00::/', 'fe80::/10')).toBe(false);
+      expect(ipInCidr('10.0.0.4', '10.0.0.0/24')).toBe(true);
+      expect(cidrContains('10.0.0.0/16', '10.0.1.0/24')).toBe(true);
     });
   });
 });

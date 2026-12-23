@@ -1,13 +1,6 @@
 import {
-  BadGatewayException,
-  BadRequestException,
-  ConflictException,
-  ForbiddenException,
-  GatewayTimeoutException,
   HttpException,
   InternalServerErrorException,
-  NotFoundException,
-  ServiceUnavailableException,
   type Logger,
 } from '@nestjs/common';
 import { isIPv4, isIPv6 } from 'node:net';
@@ -16,12 +9,31 @@ import { anchorReason, isServiceError } from '../anchor/anchor.errors';
 import { Reason } from '../anchor/gen/anchor/v1/common';
 import type { Actor } from '../common/actor';
 import type { ControlAction } from '../database/schema';
+import type { AdminNodeService } from '../observability/admin-node.service';
 import type { ControlEventsService } from '../realm-control/control-events.service';
-import { controlError } from '../realm-control/control.errors';
+import {
+  controlError,
+  withScrubbedMessage,
+} from '../realm-control/control.errors';
 import { parseIpv4, parseIpv6Groups } from '../realm-control/realm-control.dto';
 import { scrubBindings } from '../realm-control/realm-control.service';
 
+export { withScrubbedMessage };
+
 export const CONNECT_MS = 10_000;
+
+/** Best-effort `connectPeer` so `anchor` proves realm membership before policy/JIT RPCs. */
+export async function connectPeerBestEffort(
+  adminNodes: Pick<AdminNodeService, 'consoleActs' | 'adminNodeFor'>,
+  realmId: string,
+  anchorId: string | null | undefined,
+): Promise<void> {
+  if (!anchorId || !adminNodes.consoleActs) return;
+  await adminNodes
+    .adminNodeFor(realmId)
+    ?.connectPeer(anchorId, CONNECT_MS)
+    .catch(() => undefined);
+}
 
 /**
  * Narrow check matching only `anchor`'s absence errors for policy deletion
@@ -51,34 +63,6 @@ export function isMissingWireJitError(error: unknown): boolean {
     return false;
   }
   return /\bno active jit grant\b/i.test(error.details ?? '');
-}
-
-/** Rebuilds an `HttpException` with a scrubbed message while preserving its class, status, and cause. */
-export function withScrubbedMessage(
-  error: HttpException,
-  message: string,
-): HttpException {
-  const opts = error.cause !== undefined ? { cause: error.cause } : undefined;
-  if (error instanceof BadRequestException)
-    return new BadRequestException(message, opts);
-  if (error instanceof ForbiddenException)
-    return new ForbiddenException(message, opts);
-  if (error instanceof NotFoundException)
-    return new NotFoundException(message, opts);
-  if (error instanceof ConflictException)
-    return new ConflictException(message, opts);
-  if (error instanceof BadGatewayException)
-    return new BadGatewayException(message, opts);
-  if (error instanceof GatewayTimeoutException) {
-    return new GatewayTimeoutException(message, opts);
-  }
-  if (error instanceof ServiceUnavailableException) {
-    return new ServiceUnavailableException(message, opts);
-  }
-  if (error instanceof InternalServerErrorException) {
-    return new InternalServerErrorException(message, opts);
-  }
-  return new HttpException(message, error.getStatus(), opts);
 }
 
 /**
@@ -133,11 +117,15 @@ export async function runWireAction<T>(opts: {
   }
 }
 
+const CANONICAL_MASK = /^(0|[1-9][0-9]*)$/;
+
 function parseIpv4Cidr(cidr: string): { net: number; bits: number } | null {
-  const [ip, bitsStr] = cidr.split('/');
-  if (!ip || bitsStr === undefined || !isIPv4(ip)) return null;
+  const parts = cidr.split('/');
+  if (parts.length !== 2) return null;
+  const [ip, bitsStr] = parts;
+  if (!ip || !CANONICAL_MASK.test(bitsStr) || !isIPv4(ip)) return null;
   const bits = Number(bitsStr);
-  if (!Number.isInteger(bits) || bits < 0 || bits > 32) return null;
+  if (bits > 32) return null;
   const octets = parseIpv4(ip);
   if (!octets) return null;
   const raw =
@@ -152,10 +140,12 @@ function parseIpv4Cidr(cidr: string): { net: number; bits: number } | null {
 function parseIpv6Cidr(
   cidr: string,
 ): { groups: number[]; bits: number } | null {
-  const [ip, bitsStr] = cidr.split('/');
-  if (!ip || bitsStr === undefined || !isIPv6(ip)) return null;
+  const parts = cidr.split('/');
+  if (parts.length !== 2) return null;
+  const [ip, bitsStr] = parts;
+  if (!ip || !CANONICAL_MASK.test(bitsStr) || !isIPv6(ip)) return null;
   const bits = Number(bitsStr);
-  if (!Number.isInteger(bits) || bits < 0 || bits > 128) return null;
+  if (bits > 128) return null;
   const groups = parseIpv6Groups(ip);
   if (!groups) return null;
   return { groups: [...groups], bits };

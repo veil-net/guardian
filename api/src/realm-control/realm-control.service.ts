@@ -29,7 +29,7 @@ import type { AdminNodeClient } from '../observability/admin-node.client';
 import { AdminNodeService } from '../observability/admin-node.service';
 import type { ControlPower } from '../realm/realm.chain';
 import { RealmService } from '../realm/realm.service';
-import { controlError } from './control.errors';
+import { controlError, withScrubbedMessage } from './control.errors';
 import { ControlEventsService } from './control-events.service';
 import type {
   BlockView,
@@ -783,6 +783,11 @@ export class RealmControlService {
       const mapped = controlError(error);
       const refused =
         mapped instanceof HttpException && mapped.getStatus() < 500;
+      // anchor's words, less any compartment a Subnets entry or taint error named.
+      const message = scrubBindings(
+        mapped instanceof Error ? mapped.message : String(mapped),
+        entry.sensitive,
+      );
       await this.events.record({
         actor: entry.actor,
         realmId: entry.realmId,
@@ -790,13 +795,11 @@ export class RealmControlService {
         action: entry.action,
         outcome: refused ? 'refused' : 'failed',
         details: entry.details,
-        // anchor's words, less any compartment a Subnets entry or taint error named.
-        message: scrubBindings(
-          mapped instanceof Error ? mapped.message : String(mapped),
-          entry.sensitive,
-        ),
+        message,
       });
-      throw mapped;
+      throw mapped instanceof HttpException
+        ? withScrubbedMessage(mapped, message)
+        : mapped;
     }
 
     await this.events.record({

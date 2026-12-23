@@ -50,6 +50,20 @@ export class PoliciesController {
     private readonly realmAccess: RealmAccessService,
   ) {}
 
+  private async canOperatePolicies(
+    realmId: string,
+    user: GuardianPrincipal,
+  ): Promise<boolean> {
+    if (!canWritePolicies(user)) return false;
+    return this.realmAccess
+      .assertRealmAccess(realmId, user, 'operator')
+      .then(() => true)
+      .catch((err) => {
+        if (err instanceof ForbiddenException) return false;
+        throw err;
+      });
+  }
+
   @Get()
   @RequirePermission('policies:read')
   async list(
@@ -58,7 +72,11 @@ export class PoliciesController {
     @CurrentUser() user: GuardianPrincipal,
   ): Promise<PolicyView[]> {
     await this.realmAccess.assertRealmAccess(realmId, user, 'viewer');
-    return this.policies.list(realmId, query, canWritePolicies(user));
+    return this.policies.list(
+      realmId,
+      query,
+      await this.canOperatePolicies(realmId, user),
+    );
   }
 
   @Post('rules/simulate')
@@ -69,7 +87,11 @@ export class PoliciesController {
     @CurrentUser() user: GuardianPrincipal,
   ): Promise<SimulationResult> {
     await this.realmAccess.assertRealmAccess(realmId, user, 'viewer');
-    return this.policies.simulateRules(realmId, body, canWritePolicies(user));
+    return this.policies.simulateRules(
+      realmId,
+      body,
+      await this.canOperatePolicies(realmId, user),
+    );
   }
 
   @Get(':policyId')
@@ -80,7 +102,11 @@ export class PoliciesController {
     @CurrentUser() user: GuardianPrincipal,
   ): Promise<PolicyView> {
     await this.realmAccess.assertRealmAccess(realmId, user, 'viewer');
-    return this.policies.get(realmId, policyId, canWritePolicies(user));
+    return this.policies.get(
+      realmId,
+      policyId,
+      await this.canOperatePolicies(realmId, user),
+    );
   }
 
   @Post()

@@ -154,7 +154,12 @@ function makeHarness() {
       fn: (c: AdminNodeClient) => Promise<unknown>,
     ) => fn(adminClient),
   );
-  const adminNodes = { withPower } as unknown as AdminNodeService;
+  const connectPeer = jest.fn().mockResolvedValue(undefined);
+  const adminNodes = {
+    withPower,
+    consoleActs: true,
+    adminNodeFor: () => ({ connectPeer }),
+  } as unknown as AdminNodeService;
 
   const events = {
     record: jest.fn((entry: Record<string, unknown>) => {
@@ -306,6 +311,7 @@ function makeHarness() {
     recorded,
     nodeMap,
     adminClient,
+    connectPeer,
     withPower,
     realmAccess,
     updateRowSpy,
@@ -897,5 +903,72 @@ describe('JitController & JitService', () => {
       const extDto = plainToInstance(ExtendJitGrantDto, { notAfter: badTs });
       expect(validateSync(extDto).map((e) => e.property)).toContain('notAfter');
     }
+  });
+
+  it('connects target peer before grantJit and compensates wire grant when extend DB update returns null or throws', async () => {
+    const h = makeHarness();
+
+    const req = await h.controller.request(
+      REALM_ID,
+      {
+        targetNodeId: NODE_TARGET,
+        clientNodeId: NODE_CLIENT,
+        notAfter: futureIso(30),
+        reason: 'Compensate extend',
+      },
+      USER,
+      ACTOR_USER,
+    );
+    const active = await h.controller.approve(
+      REALM_ID,
+      req.id,
+      ADMIN,
+      ACTOR_ADMIN,
+    );
+    expect(h.connectPeer).toHaveBeenCalledWith(
+      ANCHOR_TARGET,
+      expect.any(Number),
+    );
+
+    h.adminClient.revokeJit.mockClear();
+    const updateRowSpy = jest
+      .spyOn(
+        h.service as unknown as {
+          updateRow: () => Promise<JitGrantRow | null>;
+        },
+        'updateRow',
+      )
+      .mockResolvedValueOnce(null);
+    await expect(
+      h.controller.extend(
+        REALM_ID,
+        active.id,
+        { notAfter: futureIso(90) },
+        ADMIN,
+        ACTOR_ADMIN,
+      ),
+    ).rejects.toThrow(ConflictException);
+    expect(h.adminClient.revokeJit.mock.calls).toContainEqual([
+      ANCHOR_TARGET,
+      active.grantId,
+      expect.any(Number),
+    ]);
+
+    h.adminClient.revokeJit.mockClear();
+    updateRowSpy.mockRejectedValueOnce(new Error('db write lost'));
+    await expect(
+      h.controller.extend(
+        REALM_ID,
+        active.id,
+        { notAfter: futureIso(120) },
+        ADMIN,
+        ACTOR_ADMIN,
+      ),
+    ).rejects.toThrow('db write lost');
+    expect(h.adminClient.revokeJit.mock.calls).toContainEqual([
+      ANCHOR_TARGET,
+      active.grantId,
+      expect.any(Number),
+    ]);
   });
 });
