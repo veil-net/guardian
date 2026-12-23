@@ -43,25 +43,31 @@ export function sortRules<T extends { priority: number; action: "allow" | "deny"
   })
 }
 
+const CANONICAL_MASK = /^(0|[1-9][0-9]*)$/
+
 function parseIpv4Cidr(cidr: string): { net: number; bits: number } | null {
-  const [ip, bitsStr] = cidr.split("/")
-  if (!ip || bitsStr === undefined) return null
+  const parts = cidr.split("/")
+  if (parts.length !== 2) return null
+  const [ip, bitsStr] = parts
+  if (!ip || !CANONICAL_MASK.test(bitsStr)) return null
   const octets = parseIpv4(ip)
   if (!octets) return null
   const bits = Number(bitsStr)
-  if (!Number.isInteger(bits) || bits < 0 || bits > 32) return null
+  if (bits < 0 || bits > 32) return null
   const raw = ((octets[0] << 24) >>> 0) + (octets[1] << 16) + (octets[2] << 8) + octets[3]
   const mask = bits === 0 ? 0 : (0xffffffff << (32 - bits)) >>> 0
   return { net: (raw & mask) >>> 0, bits }
 }
 
 function parseIpv6Cidr(cidr: string): { groups: number[]; bits: number } | null {
-  const [ip, bitsStr] = cidr.split("/")
-  if (!ip || bitsStr === undefined) return null
+  const parts = cidr.split("/")
+  if (parts.length !== 2) return null
+  const [ip, bitsStr] = parts
+  if (!ip || !CANONICAL_MASK.test(bitsStr)) return null
   const groups = parseIpv6Groups(ip)
   if (!groups) return null
   const bits = Number(bitsStr)
-  if (!Number.isInteger(bits) || bits < 0 || bits > 128) return null
+  if (bits < 0 || bits > 128) return null
   return { groups, bits }
 }
 

@@ -224,8 +224,9 @@ function JitContent() {
   }
 
   const isSelfRequest = (x: ApiJitGrant) =>
-    (Boolean(currentSubject) && x.requesterSubject === currentSubject) ||
-    (Boolean(currentUsername) && x.requesterUsername === currentUsername)
+    currentSubject
+      ? x.requesterSubject === currentSubject
+      : Boolean(currentUsername) && x.requesterUsername === currentUsername
 
   const renderActions = (x: ApiJitGrant) => {
     if (!canOperate) return null
@@ -237,7 +238,7 @@ function JitContent() {
           {self ? (
             <span className="inline-flex items-center gap-1.5">
               <Blocked reason="You cannot approve your own request">
-                <Button size="xs" disabled focusableWhenDisabled>
+                <Button size="xs" disabled>
                   Approve
                 </Button>
               </Blocked>
@@ -248,6 +249,7 @@ function JitContent() {
               size="xs"
               disabled={rowBusy}
               focusableWhenDisabled
+              className="data-disabled:opacity-50"
               onClick={() => {
                 setPendingId(x.id)
                 void approveJit
@@ -265,6 +267,7 @@ function JitContent() {
             size="xs"
             disabled={rowBusy}
             focusableWhenDisabled
+            className="data-disabled:opacity-50"
             onClick={() => {
               setPendingId(x.id)
               void denyJit
@@ -285,7 +288,7 @@ function JitContent() {
         <div className="flex flex-wrap items-center justify-end gap-1.5">
           {self ? (
             <Blocked reason="You cannot extend your own temporary access grant">
-              <Button variant="outline" size="xs" disabled focusableWhenDisabled>
+              <Button variant="outline" size="xs" disabled>
                 Extend +30m
               </Button>
             </Blocked>
@@ -295,6 +298,7 @@ function JitContent() {
               size="xs"
               disabled={rowBusy}
               focusableWhenDisabled
+              className="data-disabled:opacity-50"
               onClick={() => {
                 setPendingId(x.id)
                 const nextEnd = new Date(Math.max(getNow(), Date.parse(x.notAfter)) + 30 * 60_000).toISOString()
@@ -333,7 +337,6 @@ function JitContent() {
             <Button
               size="sm"
               disabled={Boolean(requestDisabledReason)}
-              focusableWhenDisabled
               onClick={() => setRequestOpen(true)}
             >
               <PlusIcon data-icon="inline-start" />
@@ -481,13 +484,17 @@ function JitContent() {
       />
 
       <RevokeJitDialog
-        key={revokeTarget?.id ?? "closed"}
+        key={`${realm.id}:${revokeTarget?.id ?? "closed"}`}
         grant={revokeTarget}
         onClose={() => setRevokeTarget(null)}
         onConfirm={async (reason) => {
           if (!revokeTarget) return
           const res = await revokeJit.mutateAsync({ id: revokeTarget.id, reason })
-          g.flash(`Access revoked (${res.flowsKilled} active flow(s) terminated)`)
+          g.flash(
+            res.killFlowsError
+              ? `Access revoked (${res.flowsKilled} active flow(s) terminated; flow cleanup warning: ${res.killFlowsError})`
+              : `Access revoked (${res.flowsKilled} active flow(s) terminated)`
+          )
           setRevokeTarget(null)
         }}
       />
@@ -548,7 +555,7 @@ function RequestJitDialog({
           </DialogDescription>
         </DialogHeader>
         <div className="space-y-3">
-          <div className="grid grid-cols-2 gap-3">
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <Field>
               <FieldLabel htmlFor="jit-client">From node</FieldLabel>
               <NativeSelect id="jit-client" value={clientNodeId} onChange={(e) => handleClientChange(e.target.value)}>
@@ -579,7 +586,7 @@ function RequestJitDialog({
               )}
             </Field>
           </div>
-          <div className="grid grid-cols-2 gap-3">
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <Field>
               <FieldLabel htmlFor="jit-proto">Protocol</FieldLabel>
               <NativeSelect id="jit-proto" value={proto} onChange={(e) => setProto(e.target.value)}>
@@ -631,6 +638,7 @@ function RequestJitDialog({
           <Button
             disabled={!reason.trim() || !targetNodeId.trim() || pending || clientNodeId === targetNodeId.trim()}
             focusableWhenDisabled
+            className="data-disabled:opacity-50"
             onClick={() => {
               setPending(true)
               setError("")
@@ -700,6 +708,7 @@ function RevokeJitDialog({
             variant="destructive"
             disabled={pending}
             focusableWhenDisabled
+            className="data-disabled:opacity-50"
             onClick={() => {
               setPending(true)
               setError("")

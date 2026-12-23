@@ -24,12 +24,19 @@ test("admin manages network rules in evaluation order, resolves shadowing, delet
   await expect(sim).toBeVisible()
   await sim.getByRole("button", { name: "Run test" }).click()
   await expect(sim.getByText("Verdict")).toBeVisible()
+  await expect(sim.getByText("Allow", { exact: true })).toBeVisible()
+  await expect(sim.getByText(/Matched rule allow-ops-web \(priority 100\)/)).toBeVisible()
   await sim.getByRole("button", { name: "Close" }).first().click()
 
   // Resolve shadowed rule with one click (preserving Block legacy telnet priority 200)
   await rulesTable.getByRole("button", { name: /Move above #2/ }).click()
   await expect(toast(page, "Rules published across realm")).toBeVisible()
   await expect(rulesTable.locator("tbody tr").nth(0)).toContainText("priority 200")
+  await expect(rulesTable.locator("tbody tr").nth(1)).toContainText("Legacy HTTPS allow")
+  await expect(rulesTable.locator("tbody tr").nth(1)).toContainText("priority 150")
+  await expect(rulesTable.locator("tbody tr").nth(1)).not.toContainText("Shadowed by")
+  await expect(rulesTable.locator("tbody tr").nth(2)).toContainText("Allow ops HTTPS")
+  await expect(rulesTable.locator("tbody tr").nth(2)).toContainText("Shadowed by #2")
 
   // Add a new rule
   await page.getByRole("button", { name: "New access rule" }).click()
@@ -57,18 +64,23 @@ test("admin manages network rules in evaluation order, resolves shadowing, delet
   await wiz.getByRole("button", { name: "Next" }).click()
   await wiz.getByRole("button", { name: "Next" }).click()
   await expect(wiz.getByText("Step 3 of 3")).toBeVisible()
-  await expect(wiz.getByLabel("What will be published")).toBeVisible()
+  const review = wiz.getByLabel("What will be published")
+  await expect(review).toBeVisible()
+  await expect(review).toContainText("Tarpit")
+  await expect(review).toContainText(/Ends in|Duration|1h|60m|TTL/i)
   await wiz.getByRole("button", { name: "Publish", exact: true }).click()
   await expect(toast(page, /tarpit on .* published/)).toBeVisible()
+  await expect(page.locator("main").getByText(/^tarpit on /i)).toBeVisible()
 
-  // Promote-to-block dialog promotes a defense policy to a peer block
-  await page.getByRole("button", { name: "Block node" }).first().click()
+  // Promote-to-block dialog promotes a defense policy to a peer block and removes the card
+  await page.locator("main [data-slot='card']", { hasText: "Slowdown on ws-ops-03" }).getByRole("button", { name: "Block node" }).click()
   const promote = dialog(page, "Block node")
   await promote.getByLabel("Reason").fill("Confirmed exfiltration attempt")
   await promote.getByRole("button", { name: "Block node" }).click()
   await expect(toast(page, "Node blocked and temporary protection retired")).toBeVisible()
+  await expect(page.getByText("Slowdown on ws-ops-03")).toHaveCount(0)
 
-  // Controls tab saves wire TLS version (0x0304 = 772, 0x0303 = 771) and resets cleanly on realm switch
+  // Controls tab saves wire TLS version (0x0304 = 772, 0x0303 = 771), resets on realm switch, and persists on return
   await page.getByRole("tab", { name: /Routing, limits, encryption & DNS/ }).click()
   const tlsSelect = page.getByLabel("Minimum TLS version")
   await expect(tlsSelect).toHaveValue("772")
@@ -79,6 +91,10 @@ test("admin manages network rules in evaluation order, resolves shadowing, delet
   await page.goto("/protect/policies?realm=field")
   await page.getByRole("tab", { name: /Routing, limits, encryption & DNS/ }).click()
   await expect(page.getByLabel("Minimum TLS version")).toHaveValue("772")
+
+  await page.goto("/protect/policies?realm=office")
+  await page.getByRole("tab", { name: /Routing, limits, encryption & DNS/ }).click()
+  await expect(page.getByLabel("Minimum TLS version")).toHaveValue("771")
 })
 
 test("manager cannot see admin-only redirect or promote-to-block controls @desktop", async ({ page }) => {
@@ -115,6 +131,11 @@ test("mobile shows decoy traps card list and auditor can navigate to Temporary a
   await page.getByRole("tab", { name: /Active defense & traps/ }).click()
   const trapsList = page.getByRole("list", { name: "Decoy traps" })
   await expect(trapsList).toBeVisible()
+  await expect(trapsList).toContainText("trap-db")
+  const noOverflow = await page.evaluate(
+    () => document.documentElement.scrollWidth <= document.documentElement.clientWidth
+  )
+  expect(noOverflow).toBe(true)
 
   await asRole(page, "auditor")
   await page.goto("/protect/policies")

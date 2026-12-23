@@ -15,26 +15,37 @@ test("admin uses Request temporary access, sees self-approval blocked, and can a
   await expect(ownRow).toContainText("Self-approval blocked")
   await expect(ownRow.getByRole("button", { name: "Approve" })).toBeDisabled()
 
-  // Peer request by m.hale can be approved
+  // Peer request by m.hale can be approved and leaves Pending tab
   const peerRow = page.getByRole("row", { name: /m\.hale/ })
   await peerRow.getByRole("button", { name: "Approve" }).click()
   await expect(toast(page, "Temporary access approved")).toBeVisible()
+  await expect(page.getByRole("row", { name: /m\.hale/ })).toHaveCount(0)
 
-  // Own pending request can be denied
+  // Own pending request can be denied and leaves Pending tab
   await ownRow.getByRole("button", { name: "Deny" }).click()
   await expect(toast(page, "Request denied")).toBeVisible()
+  await expect(page.getByRole("row", { name: /r\.okafor/ })).toHaveCount(0)
 
-  // Switch to Active tab, extend and revoke peer grant
+  // Switch to Active tab, confirm approved row arrived, extend (+30m moves expiry forward), and revoke peer grant
   await page.getByRole("tab", { name: /Active/ }).click()
+  await expect(page.getByRole("row", { name: /Incident triage SSH window/ })).toBeVisible()
   const activeRow = page.getByRole("row", { name: /Live packet capture inspection/ })
+  const beforeExtend = await activeRow.innerText()
   await activeRow.getByRole("button", { name: "Extend +30m" }).click()
   await expect(toast(page, "Extended by 30 minutes")).toBeVisible()
+  await expect(activeRow).not.toHaveText(beforeExtend)
 
   await activeRow.getByRole("button", { name: "Revoke now" }).click()
   const confirm = dialog(page, "Revoke temporary access")
   await confirm.getByLabel("Reason (optional)").fill("Completed early")
   await confirm.getByRole("button", { name: "Revoke now" }).click()
   await expect(toast(page, /Access revoked \(\d+ active flow\(s\) terminated\)/)).toBeVisible()
+  await expect(page.getByRole("row", { name: /Live packet capture inspection/ })).toHaveCount(0)
+
+  // History tab records both Denied and Revoked early badges
+  await page.getByRole("tab", { name: /History/ }).click()
+  await expect(page.getByRole("row", { name: /Emergency DB patch verification/ })).toContainText("Denied")
+  await expect(page.getByRole("row", { name: /Live packet capture inspection/ })).toContainText("Revoked early")
 })
 
 test("user sees self-service request button and auditor is read-only @desktop", async ({ page }) => {
@@ -64,6 +75,11 @@ test("requester cannot extend their own active temporary access grant @desktop",
   const pendingRow = page.getByRole("row", { name: /Self-extend check/ })
   await pendingRow.getByRole("button", { name: "Approve" }).click()
   await expect(toast(page, "Temporary access approved")).toBeVisible()
+
+  // Peer admin can extend t.chen's active grant
+  await page.getByRole("tab", { name: /Active/ }).click()
+  const peerActive = page.getByRole("row", { name: /Self-extend check/ })
+  await expect(peerActive.getByRole("button", { name: "Extend +30m" })).toBeEnabled()
 
   await asRole(page, "scoped-manager")
   await page.goto("/protect/jit?realm=lab")

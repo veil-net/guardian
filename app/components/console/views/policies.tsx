@@ -76,7 +76,7 @@ import type {
   ApiRuleSpec,
   ApiSimulationResult,
 } from "@/lib/guardian/api-types"
-import { parseIpv4, parseIpv6Groups } from "@/lib/guardian/control"
+import { isValidCidr } from "@/lib/guardian/control"
 import { getNow } from "@/lib/guardian/format"
 import {
   ACTIVE_DEFENSE_KINDS,
@@ -109,17 +109,6 @@ const DEFENSE_LABEL: Record<string, string> = {
 }
 
 const protoLabel = (proto: number) => PROTO_LABEL[proto] ?? `Proto ${proto}`
-
-function isValidCidrPrefix(raw: string): boolean {
-  const parts = raw.trim().split("/")
-  if (parts.length !== 2) return false
-  const [ip, bitsStr] = parts
-  if (!ip || !/^\d+$/.test(bitsStr)) return false
-  const bits = Number(bitsStr)
-  if (parseIpv4(ip)) return bits >= 0 && bits <= 32
-  if (parseIpv6Groups(ip)) return bits >= 0 && bits <= 128
-  return false
-}
 
 function formatRemaining(mins: number | null): string {
   if (mins === null) return "No expiry"
@@ -985,7 +974,6 @@ function PoliciesContent() {
                   <CryptoGateCard
                     key={`${realm.id}:${cryptoPolicy?.updatedAt ?? "none"}`}
                     policy={cryptoPolicy}
-                    realmName={realm.name}
                     canEdit={canEdit}
                     onSave={async (spec) => {
                       if (cryptoPolicy) {
@@ -1005,7 +993,6 @@ function PoliciesContent() {
                   <RateLimitCard
                     key={`${realm.id}:${ratePolicy?.updatedAt ?? "none"}`}
                     policy={ratePolicy}
-                    realmName={realm.name}
                     canEdit={canEdit}
                     onSave={async (spec) => {
                       if (ratePolicy) {
@@ -1044,6 +1031,11 @@ function PoliciesContent() {
                         await updatePolicy.mutateAsync({ policyId: dnsPolicy.id, body: { spec } })
                         g.flash("DNS policy updated")
                       }}
+                      onDelete={async () => {
+                        if (!dnsPolicy) return
+                        await deletePolicy.mutateAsync(dnsPolicy.id)
+                        g.flash("DNS policy removed")
+                      }}
                       onError={(err) => g.flash(err instanceof Error ? err.message : "Could not update DNS policy")}
                     />
                   </Card>
@@ -1055,7 +1047,7 @@ function PoliciesContent() {
       )}
 
       <RuleEditorDialog
-        key={`${ruleDialog.open ? "open" : "closed"}-${ruleDialog.editing?.id ?? "new"}`}
+        key={`${realm.id}:${ruleDialog.open ? "open" : "closed"}-${ruleDialog.editing?.id ?? "new"}`}
         open={ruleDialog.open}
         editing={ruleDialog.editing}
         nodes={realmNodes}
@@ -1069,7 +1061,7 @@ function PoliciesContent() {
       />
 
       <DeleteRuleDialog
-        key={deleteRuleTarget?.id ?? "closed"}
+        key={`${realm.id}:${deleteRuleTarget?.id ?? "closed"}`}
         rule={deleteRuleTarget}
         onClose={() => setDeleteRuleTarget(null)}
         onConfirm={async () => {
@@ -1112,7 +1104,7 @@ function PoliciesContent() {
       />
 
       <PromoteBlockDialog
-        key={blockTarget?.id ?? "closed"}
+        key={`${realm.id}:${blockTarget?.id ?? "closed"}`}
         policy={blockTarget}
         onClose={() => setBlockTarget(null)}
         onConfirm={async (reason) => {
@@ -1128,7 +1120,6 @@ function PoliciesContent() {
         open={dnsOpen}
         onOpenChange={setDnsOpen}
         policy={dnsPolicy}
-        realmName={realm.name}
         onSave={async (spec) => {
           if (dnsPolicy) {
             await updatePolicy.mutateAsync({ policyId: dnsPolicy.id, body: { spec } })
@@ -1153,7 +1144,6 @@ function CryptoGateCard({
   onSave,
 }: {
   policy: ApiPolicy | undefined
-  realmName: string
   canEdit: boolean
   onSave: (spec: Record<string, unknown>) => Promise<void>
 }) {
@@ -1229,6 +1219,7 @@ function CryptoGateCard({
           size="xs"
           disabled={saving}
           focusableWhenDisabled
+          className="data-disabled:opacity-50"
           onClick={() => {
             setSaving(true)
             setError("")
@@ -1260,7 +1251,6 @@ function RateLimitCard({
   onSave,
 }: {
   policy: ApiPolicy | undefined
-  realmName: string
   canEdit: boolean
   onSave: (spec: Record<string, unknown>) => Promise<void>
 }) {
@@ -1314,6 +1304,7 @@ function RateLimitCard({
           size="xs"
           disabled={saving}
           focusableWhenDisabled
+          className="data-disabled:opacity-50"
           onClick={() => {
             setSaving(true)
             setError("")
@@ -1340,11 +1331,13 @@ function DnsList({
   policy,
   canEdit,
   onUpdate,
+  onDelete,
   onError,
 }: {
   policy: ApiPolicy | undefined
   canEdit: boolean
   onUpdate: (spec: Record<string, unknown>) => Promise<void>
+  onDelete: () => Promise<void>
   onError: (err: unknown) => void
 }) {
   const records = (Array.isArray(policy?.spec.records) ? policy.spec.records : []) as Array<Record<string, unknown>>
@@ -1370,12 +1363,17 @@ function DnsList({
             {canEdit && (
               <IconTooltipButton
                 label={`Remove ${String(s.domain)}`}
-                onClick={() =>
-                  void onUpdate({
-                    ...policy?.spec,
-                    sinkholes: sinkholes.filter((x) => x.id !== s.id),
-                  }).catch(onError)
-                }
+                onClick={() => {
+                  const nextSinkholes = sinkholes.filter((x) => x.id !== s.id)
+                  const req =
+                    nextSinkholes.length === 0 && records.length === 0 && splitZones.length === 0
+                      ? onDelete()
+                      : onUpdate({
+                          ...policy?.spec,
+                          sinkholes: nextSinkholes,
+                        })
+                  void req.catch(onError)
+                }}
               >
                 <XIcon />
               </IconTooltipButton>
@@ -1455,7 +1453,7 @@ function RuleEditorDialog({
             <FieldLabel htmlFor="rule-name">Name</FieldLabel>
             <Input id="rule-name" value={name} onChange={(e) => setName(e.target.value)} placeholder="Allow ops HTTPS" />
           </Field>
-          <div className="grid grid-cols-2 gap-3">
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <Field>
               <FieldLabel htmlFor="rule-action">Action</FieldLabel>
               <NativeSelect id="rule-action" value={action} onChange={(e) => setAction(e.target.value as "allow" | "deny")}>
@@ -1468,10 +1466,18 @@ function RuleEditorDialog({
               <Input id="rule-priority" type="number" min={0} max={65535} value={priority} onChange={(e) => setPriority(e.target.value)} />
             </Field>
           </div>
-          <div className="grid grid-cols-2 gap-3">
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <Field>
               <FieldLabel htmlFor="rule-peer">Who</FieldLabel>
-              <NativeSelect id="rule-peer" value={peerKind} onChange={(e) => setPeerKind(e.target.value as "any" | "id" | "taint")}>
+              <NativeSelect
+                id="rule-peer"
+                value={peerKind}
+                onChange={(e) => {
+                  const next = e.target.value as "any" | "id" | "taint"
+                  if (next !== peerKind) setPeerValue("")
+                  setPeerKind(next)
+                }}
+              >
                 <NativeSelectOption value="any">Any node</NativeSelectOption>
                 <NativeSelectOption value="id">Specific node</NativeSelectOption>
                 <NativeSelectOption value="taint">Compartment</NativeSelectOption>
@@ -1496,7 +1502,7 @@ function RuleEditorDialog({
               </Field>
             ) : null}
           </div>
-          <div className="grid grid-cols-2 gap-3">
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <Field>
               <FieldLabel htmlFor="rule-dst">Destination</FieldLabel>
               <NativeSelect id="rule-dst" value={dstKind} onChange={(e) => setDstKind(e.target.value as "any" | "self" | "prefix")}>
@@ -1512,7 +1518,7 @@ function RuleEditorDialog({
               </Field>
             )}
           </div>
-          <div className="grid grid-cols-2 gap-3">
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <Field>
               <FieldLabel htmlFor="rule-proto">Protocol</FieldLabel>
               <NativeSelect id="rule-proto" value={proto} onChange={(e) => setProto(e.target.value)}>
@@ -1540,8 +1546,9 @@ function RuleEditorDialog({
           <Button
             disabled={pending}
             focusableWhenDisabled
+            className="data-disabled:opacity-50"
             onClick={() => {
-              if (dstKind === "prefix" && !isValidCidrPrefix(dstPrefix)) {
+              if (dstKind === "prefix" && !isValidCidr(dstPrefix.trim())) {
                 setError("Enter a valid CIDR prefix (e.g. 10.20.0.0/24).")
                 return
               }
@@ -1615,6 +1622,7 @@ function DeleteRuleDialog({
             variant="destructive"
             disabled={pending}
             focusableWhenDisabled
+            className="data-disabled:opacity-50"
             onClick={() => {
               setPending(true)
               setError("")
@@ -1750,6 +1758,7 @@ function SimulateDialog({
           <Button
             disabled={pending}
             focusableWhenDisabled
+            className="data-disabled:opacity-50"
             onClick={() => {
               setError("")
               void simulate({
@@ -1833,7 +1842,7 @@ function DefenseWizardDialog({
             if (at === 0 && kind === "redirect" && !canRedirect) return "Redirect requires admin permission."
             if (at === 1) {
               if (kind === "canary") {
-                if (!isValidCidrPrefix(dstPrefix)) return "Enter a valid decoy CIDR prefix (e.g. 10.20.0.250/32)."
+                if (!isValidCidr(dstPrefix.trim())) return "Enter a valid decoy CIDR prefix (e.g. 10.20.0.250/32)."
               } else {
                 if (!targetNodeId) return "Select a target node."
                 if (kind === "redirect" && (!honeypotNodeId || honeypotNodeId === targetNodeId)) {
@@ -2025,6 +2034,7 @@ function PromoteBlockDialog({
             variant="destructive"
             disabled={!reason.trim() || pending}
             focusableWhenDisabled
+            className="data-disabled:opacity-50"
             onClick={() => {
               setPending(true)
               setError("")
@@ -2050,7 +2060,6 @@ function DnsAddDialog({
   open: boolean
   onOpenChange: (open: boolean) => void
   policy: ApiPolicy | undefined
-  realmName: string
   onSave: (spec: Record<string, unknown>) => Promise<void>
 }) {
   const [domain, setDomain] = React.useState("")
@@ -2081,6 +2090,7 @@ function DnsAddDialog({
           <Button
             disabled={!domain.trim() || pending}
             focusableWhenDisabled
+            className="data-disabled:opacity-50"
             onClick={() => {
               setPending(true)
               setError("")

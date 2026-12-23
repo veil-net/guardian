@@ -30,17 +30,20 @@ const FIXTURE_REALM_ID = `realm${"r".repeat(51)}a`
 
 function validateFixtureSpec(kind: ApiPolicyKind, spec: Record<string, unknown>, targetNodeId: string | null): string | null {
   if (kind === "tarpit") {
-    const windowSize = Number(spec.windowSize ?? 0)
-    const banner = typeof spec.banner === "string" ? spec.banner : ""
-    const trickle = Number(spec.trickleIntervalMs ?? 0)
-    if (!Number.isInteger(windowSize) || windowSize < 0 || windowSize > 64) {
+    const rawWindow = spec.windowSize ?? 0
+    if (typeof rawWindow !== "number" || !Number.isInteger(rawWindow) || rawWindow < 0 || rawWindow > 64) {
       return "tarpit windowSize must be 0..64"
     }
+    const banner = typeof spec.banner === "string" ? spec.banner : ""
+    const rawTrickle = spec.trickleIntervalMs ?? 0
+    if (typeof rawTrickle !== "number" || !Number.isInteger(rawTrickle)) {
+      return "trickleIntervalMs must be an integer"
+    }
     if (banner.length > 0) {
-      if (!Number.isInteger(trickle) || trickle < 100 || trickle > 60_000) {
+      if (rawTrickle < 100 || rawTrickle > 60_000) {
         return "trickleIntervalMs must be 100..60000 when banner is non-empty"
       }
-    } else if (trickle !== 0) {
+    } else if (rawTrickle !== 0) {
       return "trickleIntervalMs must be 0 when banner is empty"
     }
   }
@@ -68,6 +71,22 @@ function validateFixtureSpec(kind: ApiPolicyKind, spec: Record<string, unknown>,
     const minTls = spec.minTlsVersion ?? 0
     if (typeof minTls !== "number" || (minTls !== 0 && minTls !== 0x0303 && minTls !== 0x0304)) {
       return "minTlsVersion must be 0, 0x0303 (TLS 1.2), or 0x0304 (TLS 1.3)"
+    }
+    const hasCheck =
+      Boolean(spec.denyPlaintext) ||
+      Boolean(spec.requirePqc) ||
+      minTls > 0 ||
+      spec.unknownAction === "deny"
+    if (!hasCheck) {
+      return "crypto-gate requires at least one check enabled"
+    }
+  }
+  if (kind === "dns") {
+    const records = Array.isArray(spec.records) ? spec.records : []
+    const splitZones = Array.isArray(spec.splitZones) ? spec.splitZones : []
+    const sinkholes = Array.isArray(spec.sinkholes) ? spec.sinkholes : []
+    if (records.length === 0 && splitZones.length === 0 && sinkholes.length === 0) {
+      return "dns policy must contain at least one record, split zone, or sinkhole"
     }
   }
   return null
