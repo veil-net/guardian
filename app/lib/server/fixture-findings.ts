@@ -82,6 +82,8 @@ const NAMES: Record<string, string> = {
   keyExchange: "keyExchange",
   peer: "peer",
   endReason: "endReason",
+  ruleId: "ruleId",
+  grantId: "grantId",
 }
 /** What a summary groups by (`GROUPS`), and the record field each reads. */
 const GROUPS: Record<string, string> = {
@@ -133,6 +135,9 @@ export const KIND_SPECS = {
       "minBytes",
       "joined",
       "outcome",
+      "ruleId",
+      "grantId",
+      "jitElevated",
     ],
     fields: [
       "id",
@@ -185,6 +190,9 @@ export const KIND_SPECS = {
       "bytesToClient",
       "packetsToServer",
       "packetsToClient",
+      "ruleId",
+      "grantId",
+      "jitElevated",
       "details",
     ],
     names: NAMES,
@@ -244,9 +252,9 @@ export const KIND_SPECS = {
     untrustedGroups: ["process", "unit", "user"],
   },
   refusals: {
-    filters: ["peer", "stage", "reason", "sourceAddress", "destination", "overflow"],
-    fields: ["id", "nodeId", "stage", "reason", "sourceAddress", "peer", "destination", "overflow", "count", "startTime", "endTime"],
-    names: { peer: "peer", stage: "stage", reason: "reason", destination: "destination" },
+    filters: ["peer", "stage", "reason", "sourceAddress", "destination", "ruleId", "grantId", "overflow"],
+    fields: ["id", "nodeId", "stage", "reason", "sourceAddress", "peer", "destination", "ruleId", "grantId", "overflow", "count", "startTime", "endTime"],
+    names: { peer: "peer", stage: "stage", reason: "reason", destination: "destination", ruleId: "ruleId", grantId: "grantId" },
     groups: {
       node: "nodeId",
       stage: "stage",
@@ -1304,6 +1312,7 @@ export function createFixtureFindings(
     return (r: ApiFlowRecord) =>
       (!nodeIds.length || nodeIds.includes(String(r.nodeId))) &&
       (!outcomes?.length || outcomes.includes(String(r.outcome))) &&
+      (q.jitElevated === undefined || Boolean(r.jitElevated) === q.jitElevated) &&
       Object.entries(NAMES).every(([name, field]) => {
         const want = q[name] as string[] | undefined
         return !want?.length || want.includes(String(r[field]))
@@ -1327,7 +1336,7 @@ export function createFixtureFindings(
     if (q.fields !== undefined && (!Array.isArray(q.fields) || q.fields.some((f) => !ALL_FIELDS.includes(f))))
       throw new FixtureRefusal(400, `each value in fields must be one of the following values: ${ALL_FIELDS.join(", ")}`)
     oneOf(q, "direction", ["inbound", "outbound"], true)
-    for (const name of ["overflow", "joined"])
+    for (const name of ["overflow", "joined", "jitElevated"])
       if (q[name] !== undefined && typeof q[name] !== "boolean") throw new FixtureRefusal(400, `${name} must be a boolean value`)
     for (const name of ["prober", "sourceAddress"])
       if (q[name] !== undefined && q[name] !== null && !addressOrNetwork(q[name]))
