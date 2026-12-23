@@ -207,7 +207,14 @@ export class RealmControlService {
     };
 
     const { reached } = await this.act(
-      { realmId, nodeId: node.id, action: 'quarantined', details, actor },
+      {
+        realmId,
+        nodeId: node.id,
+        action: 'quarantined',
+        details,
+        actor,
+        sensitive: allowTaints,
+      },
       async () => {
         if (this.adminNodes.consoleActs) {
           await this.adminNodes
@@ -763,6 +770,8 @@ export class RealmControlService {
       action: ControlAction;
       details: Record<string, unknown>;
       actor: Actor;
+      /** Sealed terms (e.g. quarantine allowTaints) to scrub if echoed in an error message. */
+      sensitive?: readonly string[];
     },
     run: () => Promise<A>,
     summarise: (answer: A) => R,
@@ -781,9 +790,10 @@ export class RealmControlService {
         action: entry.action,
         outcome: refused ? 'refused' : 'failed',
         details: entry.details,
-        // anchor's words, less any compartment a Subnets entry was bound to.
+        // anchor's words, less any compartment a Subnets entry or taint error named.
         message: scrubBindings(
           mapped instanceof Error ? mapped.message : String(mapped),
+          entry.sensitive,
         ),
       });
       throw mapped;
@@ -803,23 +813,23 @@ export class RealmControlService {
 }
 
 /**
- * How long a block or an unblock is given to spread. anchor answers once the
- * entry has gone down its spreading tree, a hop at most per level, and hands
- * it to any member it could not reach when that member is next heard from.
+ * How long a policy spread (block, unblock, quarantine, unquarantine) is given.
+ * anchor answers once the entry has gone down its spreading tree, a hop at most
+ * per level, and hands it to any member it could not reach when next heard from.
  */
 const SPREAD_MS = 60_000;
 
 /**
- * How long a Taints or Subnets order is given. It goes by the path there is to
- * the machine, as an order does, and is answered once the machine has done it
- * or refused; a machine that is off is unreachable, said as such.
+ * How long a direct node order (Taints, Subnets, KillFlows, Rekey, Snapshot) is
+ * given. It goes by the path there is to the machine and is answered once the
+ * machine has done it or refused; a machine that is off is unreachable.
  */
 const ORDER_MS = 30_000;
 
 /**
- * How long the connection a block wants first is given: long enough to reach a
- * running machine through a relay, short enough that one that is off costs the
- * operator little before anchor says why it cannot be blocked yet.
+ * How long the connection a block or quarantine wants first is given: long
+ * enough to reach a running machine through a relay, short enough that one that
+ * is off costs the operator little before anchor says why it cannot be acted on.
  */
 const CONNECT_MS = 10_000;
 
@@ -912,9 +922,24 @@ function unbound(entry: string): string {
   return `${entry.slice(0, at)} (${bound} compartment${bound === 1 ? '' : 's'})`;
 }
 
-/** The same, inside anchor's words about an entry. */
-function scrubBindings(message: string): string {
-  return message.replace(/@[^\s,;:'")\]]+/g, '@…');
+/**
+ * Scrubs compartment names from anchor error strings before logging or storing:
+ * `@a+b` subnet bindings, quoted taint validation errors, and any submitted
+ * sensitive taint labels echoed verbatim.
+ */
+function scrubBindings(message: string, sensitive?: readonly string[]): string {
+  let out = message
+    .replace(/@[^\s,;:'")\]]+/g, '@…')
+    .replace(/invalid taint(?: name)? "[^"]*"/gi, 'invalid taint "…"');
+  if (sensitive && sensitive.length > 0) {
+    const ordered = [...sensitive]
+      .filter(Boolean)
+      .sort((a, b) => b.length - a.length);
+    for (const term of ordered) {
+      out = out.split(term).join('…');
+    }
+  }
+  return out;
 }
 
 function joinList(items: readonly string[], conjunction: 'and' | 'or'): string {

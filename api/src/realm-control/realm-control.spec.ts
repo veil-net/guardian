@@ -984,7 +984,7 @@ describe('RealmControlService', () => {
         Promise.reject(
           refusal(
             status.FAILED_PRECONDITION,
-            'policy power is not delegated',
+            'invalid taint name "sealed-compartment": rejected',
             Reason.REASON_POLICY_REFUSED,
           ),
         ),
@@ -1008,7 +1008,7 @@ describe('RealmControlService', () => {
         expect.objectContaining({
           action: 'quarantined',
           outcome: 'refused',
-          message: 'policy power is not delegated',
+          message: 'invalid taint "…": rejected',
         }),
       );
       expect(JSON.stringify(recorded[0])).not.toContain('sealed-compartment');
@@ -1465,11 +1465,87 @@ describe('RealmControlController permissions', () => {
       controller.quarantine(
         'r',
         'n',
-        { reason: 'too far', notAfter: '2263-01-01T00:00:00Z' },
+        { reason: 'too far', notAfter: '2116-03-01T00:00:00Z' },
+        { subject: 'admin', roles: [GuardianRole.Admin] },
+        actor,
+      ),
+    ).rejects.toBeInstanceOf(BadRequestException);
+    await expect(
+      controller.quarantine(
+        'r',
+        'n',
+        { reason: 'nan', notAfter: 'not-a-date' },
         { subject: 'admin', roles: [GuardianRole.Admin] },
         actor,
       ),
     ).rejects.toBeInstanceOf(BadRequestException);
     expect(quarantine).not.toHaveBeenCalled();
+
+    const snapshot = jest.fn(() => Promise.resolve({}));
+    const snapController = new RealmControlController(
+      {} as RealmService,
+      { snapshot } as unknown as RealmControlService,
+      {} as ControlEventsService,
+      {
+        assertRealmAccess: jest.fn(() => Promise.resolve()),
+        ownedNodeFilter: jest.fn(() => null),
+      } as unknown as RealmAccessService,
+    );
+
+    await expect(
+      snapController.snapshot(
+        'r',
+        'n',
+        { includeCbom: false },
+        {
+          subject: 'sa-tel-only',
+          kind: 'service',
+          roles: [],
+          scopes: ['telemetry:read'],
+        },
+        actor,
+      ),
+    ).rejects.toBeInstanceOf(ForbiddenException);
+    await expect(
+      snapController.snapshot(
+        'r',
+        'n',
+        { includeCbom: true },
+        {
+          subject: 'sa-flows-only',
+          kind: 'service',
+          roles: [],
+          scopes: ['telemetry:read', 'flow-records:read'],
+        },
+        actor,
+      ),
+    ).rejects.toBeInstanceOf(ForbiddenException);
+    expect(snapshot).not.toHaveBeenCalled();
+
+    await snapController.snapshot(
+      'r',
+      'n',
+      { includeCbom: false },
+      {
+        subject: 'sa-flows-only',
+        kind: 'service',
+        roles: [],
+        scopes: ['telemetry:read', 'flow-records:read'],
+      },
+      actor,
+    );
+    await snapController.snapshot(
+      'r',
+      'n',
+      { includeCbom: true },
+      {
+        subject: 'sa-full',
+        kind: 'service',
+        roles: [],
+        scopes: ['telemetry:read', 'flow-records:read', 'inventory:read'],
+      },
+      actor,
+    );
+    expect(snapshot).toHaveBeenCalledTimes(2);
   });
 });

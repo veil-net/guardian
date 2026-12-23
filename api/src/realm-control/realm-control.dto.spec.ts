@@ -68,6 +68,7 @@ describe('the control DTOs hold what anchor holds', () => {
       }),
     ).toEqual([]);
     expect(await q({ reason: '' })).not.toEqual([]);
+    expect(await q({ reason: '   ' })).not.toEqual([]);
     expect(await q({ reason: 'é'.repeat(129) })).not.toEqual([]);
     expect(await q({ reason: 'ok', allowPeers: ['not-an-id'] })).not.toEqual(
       [],
@@ -90,6 +91,21 @@ describe('the control DTOs hold what anchor holds', () => {
     expect(
       await q({ reason: 'ok', allowPrefixes: ['2001:db8::/129'] }),
     ).not.toEqual([]);
+    expect(
+      await q({ reason: 'ok', allowPrefixes: ['::ffff:192.0.2.1/128'] }),
+    ).not.toEqual([]);
+    expect(
+      await q({
+        reason: 'ok',
+        allowPrefixes: ['0:0:0:0:0:ffff:c000:0201/128'],
+      }),
+    ).not.toEqual([]);
+    expect(
+      await q({ reason: 'ok', allowPrefixes: ['fe80::1%eth0/64'] }),
+    ).not.toEqual([]);
+    expect(await q({ reason: 'ok', allowPrefixes: [':::/64'] })).not.toEqual(
+      [],
+    );
     expect(
       await q({ reason: 'ok', allowPrefixes: ['not-an-ip/24'] }),
     ).not.toEqual([]);
@@ -121,6 +137,9 @@ describe('the control DTOs hold what anchor holds', () => {
         }),
       ),
     ).toEqual([]);
+    expect(
+      await problems(plainToInstance(KillFlowsDto, { grantId: 'bad\nid' })),
+    ).not.toEqual([]);
     expect(
       await problems(plainToInstance(KillFlowsDto, { proto: 256 })),
     ).not.toEqual([]);

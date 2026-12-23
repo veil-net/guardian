@@ -14,8 +14,9 @@ import { dataPanel, dataPanelBody, Loading, LoadOlder, PanelHeader, StatusDot, t
 import { controlEventsCsvHref, useControlEvents, useRefreshControl } from "@/hooks/use-control"
 import { useConsole, type RealmView } from "@/hooks/use-console"
 import type { ApiControlAction, ApiControlEvent } from "@/lib/guardian/api-types"
+import { formatQuarantineAllows } from "@/lib/guardian/control"
 import { describeFallback } from "@/lib/guardian/fallback"
-import { ftime, short } from "@/lib/guardian/format"
+import { ftime, plural, short } from "@/lib/guardian/format"
 import type { Tone } from "@/lib/guardian/tone"
 import { ReadError } from "@/components/console/states"
 
@@ -113,9 +114,8 @@ export function QuarantinesCard({ r, title = "Quarantines", className }: { r: Re
                   <div className="truncate font-medium">{q.nodeName ?? short(q.anchorId)}</div>
                   <div className="text-xs/relaxed wrap-anywhere text-foreground/60">“{q.reason}”</div>
                   <div className="font-mono text-xs text-muted-foreground">
-                    {ftime(q.since)} · {q.until ? `until ${ftime(q.until)}` : "until lifted"} · {q.allowPeers.length} peer
-                    {q.allowPeers.length === 1 ? "" : "s"}, {q.allowPrefixes.length} prefix{q.allowPrefixes.length === 1 ? "" : "es"},{" "}
-                    {q.allowTaintCount} compartment{q.allowTaintCount === 1 ? "" : "s"}
+                    {ftime(q.since)} · {q.until ? `until ${ftime(q.until)}` : "until lifted"} ·{" "}
+                    {formatQuarantineAllows(q) || "no exemptions"}
                   </div>
                 </div>
                 {g.can.incidentOrder && !g.cliControl && node && (
@@ -173,11 +173,11 @@ export function detailOf(e: ApiControlEvent) {
   if (e.action === "blocked") return `“${String(d.reason ?? "")}” · reached ${String(d.reached ?? 0)}`
   if (e.action === "unblocked") return `reached ${String(d.reached ?? 0)}`
   if (e.action === "quarantined")
-    return `“${String(d.reason ?? "")}” · ${String(d.allowTaintCount ?? 0)} compartment${Number(d.allowTaintCount ?? 0) === 1 ? "" : "s"} · reached ${String(d.reached ?? 0)}`
+    return `“${String(d.reason ?? "")}” · ${plural(Number(d.allowTaintCount ?? 0), "compartment")} · reached ${String(d.reached ?? 0)}`
   if (e.action === "unquarantined") return `reached ${String(d.reached ?? 0)}`
   if (e.action === "flows-killed") return `killed ${String(d.flowsKilled ?? 0)} · ${String(d.rstsSent ?? 0)} RSTs`
   if (e.action === "rekeyed")
-    return `${String(d.sessionsRotated ?? 0)} session${Number(d.sessionsRotated ?? 0) === 1 ? "" : "s"} rotated${d.certRotated ? " · KEM epoch" : ""}`
+    return `${plural(Number(d.sessionsRotated ?? 0), "session")} rotated${d.certRotated ? " · KEM epoch" : ""}`
   if (e.action === "snapshot-collected")
     return `${String(d.entryCount ?? 0)} entries · ${String(d.activeFlows ?? 0)} active flows${d.cbomBytes ? ` · CBOM ${String(d.cbomBytes)} B` : ""}`
   // Never the names: a move is recorded by how many and at what generation.

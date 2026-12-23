@@ -85,10 +85,10 @@ function Access() {
       <PageHeader
         title="Access"
         scope={<RealmScope place="page" />}
-        description={`Compartments, blocks and control orders for nodes in ${r.label}.`}
+        description={`Compartments, blocks, quarantines and control orders for nodes in ${r.label}.`}
         info={{
           label: "About access",
-          text: "Each realm's admin node issues every control order: it signs node compartments, holds the blocks in force and sets the networks a node serves. Every member enforces them.",
+          text: "Each realm's admin node issues every control order: it signs node compartments, holds blocks and soft quarantines in force, and sets the networks a node serves. Every member enforces them.",
         }}
       >
         <span className="flex items-center gap-2 text-xs text-foreground/60">

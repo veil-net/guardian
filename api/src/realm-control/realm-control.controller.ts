@@ -3,6 +3,7 @@ import {
   Body,
   Controller,
   Delete,
+  ForbiddenException,
   Get,
   Param,
   ParseUUIDPipe,
@@ -17,8 +18,10 @@ import {
   HumanOnly,
   RequirePermission,
 } from '../auth/decorators';
-import { hasPermission, resolveHumanPermissions } from '../auth/permissions';
-import { isServiceAccount } from '../auth/principal-kind';
+import {
+  hasPermission,
+  resolvePrincipalPermissions,
+} from '../auth/permissions';
 import { RealmAccessService } from '../auth/realm-access.service';
 import { CurrentActor, type Actor } from '../common/actor';
 import { rangeFilename, slug, streamedAttachment } from '../common/files';
@@ -57,8 +60,11 @@ import { RealmControlService } from './realm-control.service';
 
 const uuid = new ParseUUIDPipe({ version: '4' });
 
-/** 2262-01-01: before anchor's int64 nanoseconds run out. */
-const LATEST_BLOCK_END = Date.UTC(2262, 0, 1);
+/**
+ * `anchor`'s `proto.MaxWireTime` (`1<<62 - 1` ns = 2116-02-20T23:53:38.427Z).
+ * Both blocks and policy quarantines are bounded by it on the wire.
+ */
+const MAX_WIRE_TIME_MS = Number(((1n << 62n) - 1n) / 1_000_000n);
 
 /**
  * Realm control: what operators do to a realm's nodes through its admin node,
@@ -210,7 +216,8 @@ export class RealmControlController {
 
   /**
    * Collects an ephemeral forensic snapshot using standing `CAPABILITY_TELEMETRY`.
-   * Same audience as flow records: Auditor and above, never user-only.
+   * Requires `telemetry:read` + `flow-records:read` (and `inventory:read` when
+   * `includeCbom` is true), never user-only.
    */
   @Post('nodes/:id/snapshot')
   @RequirePermission('telemetry:read')
@@ -222,6 +229,17 @@ export class RealmControlController {
     @CurrentUser() user: GuardianPrincipal,
     @CurrentActor() actor: Actor,
   ): Promise<SnapshotView> {
+    const held = resolvePrincipalPermissions(user);
+    if (!hasPermission(held, 'flow-records:read')) {
+      throw new ForbiddenException(
+        'Collecting a forensic snapshot requires flow-records:read.',
+      );
+    }
+    if (body.includeCbom && !hasPermission(held, 'inventory:read')) {
+      throw new ForbiddenException(
+        'Collecting a CBOM in a forensic snapshot requires inventory:read.',
+      );
+    }
     await this.realmAccess.assertRealmAccess(realmId, user, 'viewer');
     return this.control.snapshot(realmId, id, body, actor);
   }
@@ -363,11 +381,14 @@ function parseFutureNotAfter(
   label: string,
 ): Date | null {
   const notAfter = raw ? new Date(raw) : null;
+  if (notAfter && !Number.isFinite(notAfter.getTime())) {
+    throw new BadRequestException('notAfter is not a valid ISO 8601 timestamp');
+  }
   if (notAfter && notAfter.getTime() <= Date.now()) {
     throw new BadRequestException('notAfter is in the past');
   }
-  // anchor carries the end in int64 nanoseconds, which run out in 2262.
-  if (notAfter && notAfter.getTime() >= LATEST_BLOCK_END) {
+  // anchor bounds wire timestamps to proto.MaxWireTime (2116-02-20T23:53:38.427Z).
+  if (notAfter && notAfter.getTime() > MAX_WIRE_TIME_MS) {
     throw new BadRequestException(
       `notAfter is later than the latest end a ${label} supports; leave it empty for a ${label} that lasts until it is lifted`,
     );
@@ -376,8 +397,5 @@ function parseFutureNotAfter(
 }
 
 function canReadTaints(user: GuardianPrincipal): boolean {
-  const held = isServiceAccount(user)
-    ? (user.scopes ?? [])
-    : resolveHumanPermissions(user.roles);
-  return hasPermission(held, 'node-control:write');
+  return hasPermission(resolvePrincipalPermissions(user), 'node-control:write');
 }

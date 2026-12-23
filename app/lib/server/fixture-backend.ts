@@ -5,6 +5,8 @@
  * one person's commissions — or one test's — never show up in another's.
  */
 import { fixtureCsv, fixtureCsvName, fixturePage } from "@/lib/server/fixture-paging"
+import { ANCHOR_ID, GRANT_ID_PRINTABLE, isValidCidr, MAX_WIRE_TIME_MS } from "@/lib/guardian/control"
+import { TAINT } from "@/lib/guardian/taints"
 import type {
   ApiAccount,
   ApiAccountEvent,
@@ -1531,7 +1533,7 @@ function createFixtureBackend({ fresh = false }: FixtureStart = {}): FixtureBack
       realmOf(id)
       assertUserRealm(id)
       const ownedIds = isUserOnly ? new Set(nodes.filter((n) => n.realmId === id && userOwnsNode(n)).map((n) => n.id)) : null
-      const includeTaints = !scoped && fixtureRole(caller.role) === "admin"
+      const includeTaints = !scoped && (!caller.role || caller.role === "admin")
       return quarantines
         .filter((x) => x.realm === id && (!ownedIds || (x.nodeId !== null && ownedIds.has(x.nodeId))))
         .map((x) => ({
@@ -1935,27 +1937,39 @@ function createFixtureBackend({ fresh = false }: FixtureStart = {}): FixtureBack
       if (c === "quarantine") {
         const reached = Math.max(0, nodes.filter((n) => n.realmId === id && n.status === "active" && n.id !== node.id).length)
         if (method === "POST") {
-          const input = body as {
-            reason?: string
-            allowPeers?: string[]
-            allowPrefixes?: string[]
-            allowTaints?: string[]
+          const input = (body ?? {}) as {
+            reason?: unknown
+            allowPeers?: unknown
+            allowPrefixes?: unknown
+            allowTaints?: unknown
             notAfter?: string | null
           }
-          const reason = (input.reason ?? "").trim()
-          if (!reason) throw new Refusal(400, "reason must be longer than or equal to 1 characters")
+          if (typeof input.reason !== "string" || !input.reason.trim())
+            throw new Refusal(400, "reason must not be blank")
+          const reason = input.reason
           if (new TextEncoder().encode(reason).length > 256) throw new Refusal(400, "reason must be at most 256 bytes of UTF-8")
-          const allowPeers = Array.isArray(input.allowPeers) ? input.allowPeers : []
-          const allowPrefixes = Array.isArray(input.allowPrefixes) ? input.allowPrefixes : []
-          const allowTaints = Array.isArray(input.allowTaints) ? input.allowTaints : []
-          if (allowPeers.length > 64 || allowPrefixes.length > 64 || allowTaints.length > 64)
-            throw new Refusal(400, "quarantine allow list exceeds 64 entries")
+          const asStrings = (val: unknown, label: string): string[] => {
+            if (val === undefined) return []
+            if (!Array.isArray(val) || val.some((x) => typeof x !== "string"))
+              throw new Refusal(400, `${label} must be an array of strings`)
+            if (val.length > 64) throw new Refusal(400, `${label} must contain no more than 64 elements`)
+            if (new Set(val).size !== val.length) throw new Refusal(400, `All ${label}'s elements must be unique`)
+            return val as string[]
+          }
+          const allowPeers = asStrings(input.allowPeers, "allowPeers")
+          if (allowPeers.some((p) => !ANCHOR_ID.test(p))) throw new Refusal(400, "allowPeers entries must be valid anchor IDs")
+          const allowPrefixes = asStrings(input.allowPrefixes, "allowPrefixes")
+          if (allowPrefixes.some((p) => !isValidCidr(p)))
+            throw new Refusal(400, "allowPrefixes entries must be valid IPv4 or IPv6 CIDR prefixes")
+          const allowTaints = asStrings(input.allowTaints, "allowTaints")
+          if (allowTaints.some((t) => !TAINT.test(t)))
+            throw new Refusal(400, "each value in allowTaints must be a valid compartment label")
           const until = input.notAfter ?? null
           if (until !== null) {
             const ms = Date.parse(until)
-            if (Number.isNaN(ms)) throw new Refusal(400, "notAfter must be a valid ISO 8601 date string")
+            if (!Number.isFinite(ms)) throw new Refusal(400, "notAfter must be a valid ISO 8601 date string")
             if (ms <= getNow()) throw new Refusal(400, "notAfter is in the past")
-            if (ms >= Date.UTC(2262, 0, 1))
+            if (ms > MAX_WIRE_TIME_MS)
               throw new Refusal(
                 400,
                 "notAfter is later than the latest end a quarantine supports; leave it empty for a quarantine that lasts until it is lifted"
@@ -2008,11 +2022,24 @@ function createFixtureBackend({ fresh = false }: FixtureStart = {}): FixtureBack
       if (c === "kill-flows" && method === "POST") {
         if (node.status === "revoked")
           throw new Refusal(409, `${node.name} is revoked and cannot be sent a kill-flows order. Block it to cut off its overlay access now.`)
-        const input = (body ?? {}) as { peer?: string | null; proto?: number; dstPort?: number; grantId?: string }
-        const peer = input.peer || null
-        const proto = input.proto ?? 0
-        const dstPort = input.dstPort ?? 0
-        const grantId = input.grantId || null
+        const input = (body ?? {}) as { peer?: unknown; proto?: unknown; dstPort?: unknown; grantId?: unknown }
+        const peer = input.peer === undefined || input.peer === null || input.peer === "" ? null : input.peer
+        if (peer !== null && (typeof peer !== "string" || !ANCHOR_ID.test(peer)))
+          throw new Refusal(400, "peer must be a valid anchor ID")
+        const proto = input.proto === undefined ? 0 : input.proto
+        if (typeof proto !== "number" || !Number.isInteger(proto) || proto < 0 || proto > 255)
+          throw new Refusal(400, "proto must be an integer between 0 and 255")
+        const dstPort = input.dstPort === undefined ? 0 : input.dstPort
+        if (typeof dstPort !== "number" || !Number.isInteger(dstPort) || dstPort < 0 || dstPort > 65535)
+          throw new Refusal(400, "dstPort must be an integer between 0 and 65535")
+        const grantId = input.grantId === undefined || input.grantId === "" ? null : input.grantId
+        if (
+          grantId !== null &&
+          (typeof grantId !== "string" ||
+            !GRANT_ID_PRINTABLE.test(grantId) ||
+            new TextEncoder().encode(grantId).length > 64)
+        )
+          throw new Refusal(400, "grantId must be printable ASCII of at most 64 bytes")
         const flowsKilled = 3
         const rstsSent = 6
         record("flows-killed", { peer, proto, dstPort, grantId, flowsKilled, rstsSent })
@@ -2021,8 +2048,10 @@ function createFixtureBackend({ fresh = false }: FixtureStart = {}): FixtureBack
       if (c === "rekey" && method === "POST") {
         if (node.status === "revoked")
           throw new Refusal(409, `${node.name} is revoked and cannot be rekeyed. Block it to cut off its overlay access now.`)
-        const input = (body ?? {}) as { peer?: string | null }
-        const peer = input.peer || null
+        const input = (body ?? {}) as { peer?: unknown }
+        const peer = input.peer === undefined || input.peer === null || input.peer === "" ? null : input.peer
+        if (peer !== null && (typeof peer !== "string" || !ANCHOR_ID.test(peer)))
+          throw new Refusal(400, "peer must be a valid anchor ID")
         const sessionsRotated = peer ? 1 : Math.max(1, nodes.filter((n) => n.realmId === id && n.status === "active" && n.id !== node.id).length)
         const certRotated = !peer
         record("rekeyed", { peer, sessionsRotated, certRotated })
@@ -2031,9 +2060,11 @@ function createFixtureBackend({ fresh = false }: FixtureStart = {}): FixtureBack
       if (c === "snapshot" && method === "POST") {
         if (node.status === "revoked")
           throw new Refusal(409, `${node.name} is revoked and cannot be queried for a forensic snapshot. Block it to cut off its overlay access now.`)
-        const input = (body ?? {}) as { includeCbom?: boolean; maxEntries?: number }
+        const input = (body ?? {}) as { includeCbom?: unknown; maxEntries?: unknown }
         const includeCbom = Boolean(input.includeCbom)
-        const maxEntries = input.maxEntries ?? 0
+        const maxEntries = input.maxEntries === undefined ? 0 : input.maxEntries
+        if (typeof maxEntries !== "number" || !Number.isInteger(maxEntries) || maxEntries < 0 || maxEntries > 65535)
+          throw new Refusal(400, "maxEntries must be an integer between 0 and 65535")
         const entries = [
           {
             source: "ebpf",
@@ -2074,7 +2105,7 @@ function createFixtureBackend({ fresh = false }: FixtureStart = {}): FixtureBack
           maxEntries,
           observerRunning: true,
           truncated: maxEntries > 0 && entries.length > maxEntries,
-          activeFlows: limited.length,
+          activeFlows: entries.length,
           activeSessions: 2,
           entryCount: limited.length,
           cbomBytes: cbom ? new TextEncoder().encode(cbom).length : 0,
@@ -2084,7 +2115,7 @@ function createFixtureBackend({ fresh = false }: FixtureStart = {}): FixtureBack
           anchorId: node.anchorId,
           observerRunning: true,
           truncated: maxEntries > 0 && entries.length > maxEntries,
-          activeFlows: limited.length,
+          activeFlows: entries.length,
           activeSessions: 2,
           entries: limited,
           cbom,

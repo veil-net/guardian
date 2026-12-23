@@ -424,8 +424,15 @@ test.describe("soft quarantine and incident-response orders", () => {
     await sheet.getByRole("button", { name: "Quarantine", exact: true }).click()
 
     const form = dialog(page, "Quarantine ws-ops-02?")
+    await form.getByRole("button", { name: "Quarantine ws-ops-02" }).click()
+    await expect(form.getByRole("alert")).toContainText("Enter a reason")
+
     await form.getByLabel("Reason").fill("Suspected beacon")
     await form.getByLabel("Duration").selectOption("30 minutes")
+    await form.getByLabel("Allow CIDR prefixes (optional)").fill("::ffff:10.0.0.1/128")
+    await form.getByRole("button", { name: "Quarantine ws-ops-02" }).click()
+    await expect(form.getByRole("alert")).toContainText("Invalid CIDR prefix")
+
     await form.getByLabel("Allow CIDR prefixes (optional)").fill("10.20.0.0/16")
     await form.getByLabel("Allow compartments (optional)").fill("soc-secret")
     await form.getByRole("button", { name: "Quarantine ws-ops-02" }).click()
@@ -440,7 +447,7 @@ test.describe("soft quarantine and incident-response orders", () => {
     await page.keyboard.press("Escape")
 
     await page.goto("/protect/realms/office")
-    const qCard = page.locator("[data-slot=card]").filter({ has: page.getByRole("heading", { name: /^Quarantines( in force)?$/ }) })
+    const qCard = card(page, "Quarantines")
     await expect(qCard).toContainText("ws-ops-02")
     await expect(qCard).toContainText("1 compartment")
 
@@ -481,15 +488,15 @@ test.describe("soft quarantine and incident-response orders", () => {
     )
   })
 
-  test("snapshot works in CLI mode while policy orders are hidden, and is hidden from users", async ({ page }) => {
+  test("snapshot works in CLI mode while policy orders are hidden", async ({ page }) => {
     await cliMode(page)
     await page.goto("/protect/nodes")
     await page.getByRole("button", { name: "Open ws-ops-02" }).click()
     const sheet = nodeSheet(page, "ws-ops-02")
     await sheet.getByRole("tab", { name: "Access" }).click()
-    await expect(sheet.getByRole("button", { name: "Quarantine" })).toHaveCount(0)
-    await expect(sheet.getByRole("button", { name: "Kill flows" })).toHaveCount(0)
-    await expect(sheet.getByRole("button", { name: "Rekey" })).toHaveCount(0)
+    await expect(sheet.getByRole("button", { name: "Quarantine", exact: true })).toHaveCount(0)
+    await expect(sheet.getByRole("button", { name: "Kill flows", exact: true })).toHaveCount(0)
+    await expect(sheet.getByRole("button", { name: "Rekey", exact: true })).toHaveCount(0)
 
     await sheet.getByRole("button", { name: "Snapshot" }).click()
     const snap = dialog(page, "Collect snapshot from ws-ops-02")
@@ -499,13 +506,34 @@ test.describe("soft quarantine and incident-response orders", () => {
     await snap.getByRole("button", { name: /Show CBOM payload/ }).click()
     await expect(snap.locator("pre")).toContainText("CycloneDX")
     await expect(snap.getByRole("button", { name: "Copy CBOM" })).toBeVisible()
-    await snap.getByRole("button", { name: "Close" }).first().click()
-    await page.keyboard.press("Escape")
+    await snap.locator("[data-slot=dialog-footer]").getByRole("button", { name: "Close" }).click()
+    await expect(snap).toBeHidden()
+  })
 
+  test("managers see Snapshot on the Access tab while policy orders stay hidden", async ({ page }) => {
+    await asRole(page, "manager")
+    await page.goto("/protect/nodes")
+    await page.getByRole("button", { name: "Open ws-ops-02" }).click()
+    const sheet = nodeSheet(page, "ws-ops-02")
+    await sheet.getByRole("tab", { name: "Access" }).click()
+    await expect(sheet.getByRole("button", { name: "Snapshot", exact: true })).toBeVisible()
+    await expect(sheet.getByRole("button", { name: "Quarantine", exact: true })).toHaveCount(0)
+    await expect(sheet.getByRole("button", { name: "Kill flows", exact: true })).toHaveCount(0)
+    await expect(sheet.getByRole("button", { name: "Rekey", exact: true })).toHaveCount(0)
+  })
+
+  test("incident-response controls and snapshot API are refused for user-only operators", async ({ page }) => {
     await asRole(page, "user")
     await page.goto("/protect/nodes")
-    await page.getByRole("button", { name: /^Open / }).first().click()
-    await page.getByRole("dialog").getByRole("tab", { name: "Access" }).click()
-    await expect(page.getByRole("dialog").getByRole("button", { name: "Snapshot" })).toHaveCount(0)
+    await page.getByRole("button", { name: "Open gateway-1" }).click()
+    const sheet = nodeSheet(page, "gateway-1")
+    await expect(sheet.getByRole("tab", { name: "Access" })).toHaveCount(0)
+    await expect(sheet.getByRole("button", { name: "Snapshot", exact: true })).toHaveCount(0)
+    const origin = new URL(page.url()).origin
+    const res = await page.request.post("/api/guardian/realms/office/nodes/n-gateway-1/snapshot", {
+      headers: { origin },
+      data: {},
+    })
+    expect(res.status()).toBe(403)
   })
 })

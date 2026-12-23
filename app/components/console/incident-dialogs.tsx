@@ -4,6 +4,7 @@ import * as React from "react"
 import { CheckIcon, CopyIcon } from "lucide-react"
 
 import { Button } from "@/components/ui/button"
+import { Checkbox } from "@/components/ui/checkbox"
 import {
   Dialog,
   DialogClose,
@@ -31,6 +32,7 @@ import {
 import { useConsole, type NodeView } from "@/hooks/use-console"
 import { useLatest } from "@/hooks/use-latest"
 import type { ApiSnapshot } from "@/lib/guardian/api-types"
+import { ANCHOR_ID, GRANT_ID_PRINTABLE, isValidCidr } from "@/lib/guardian/control"
 import { ftime, getNow, plural } from "@/lib/guardian/format"
 import { splitList, TAINT } from "@/lib/guardian/taints"
 
@@ -45,7 +47,7 @@ const QUARANTINE_ENDS = [
 const REASON_BYTES = 256
 const GRANT_ID_BYTES = 64
 const MAX_ALLOWS = 64
-const ANCHOR_ID = /^anchor[a-z2-7]{51}[aq]$/
+const DECIMAL_INT = /^\d+$/
 
 function useIncidentOverlay(kind: "quarantine" | "unquarantine" | "kill-flows" | "rekey" | "snapshot") {
   const g = useConsole()
@@ -56,21 +58,13 @@ function useIncidentOverlay(kind: "quarantine" | "unquarantine" | "kill-flows" |
   return { g, open: mine !== null, forget, n: node ? g.nodeView(node) : undefined }
 }
 
-function splitAllow(raw: string): string[] {
-  return [...new Set(splitList(raw))]
-}
-
-function validCidrEntry(value: string): boolean {
-  const parts = value.split("/")
-  if (parts.length !== 2) return false
-  const [addr, mask] = parts
-  if (!/^(0|[1-9][0-9]*)$/.test(mask)) return false
-  const bits = Number(mask)
-  if (/^(0|[1-9]\d{0,2})(\.(0|[1-9]\d{0,2})){3}$/.test(addr)) {
-    const octets = addr.split(".").map(Number)
-    return octets.every((o) => o >= 0 && o <= 255) && bits >= 0 && bits <= 32
+function findDuplicate(items: string[]): string | undefined {
+  const seen = new Set<string>()
+  for (const item of items) {
+    if (seen.has(item)) return item
+    seen.add(item)
   }
-  return addr.includes(":") && /^[0-9a-fA-F:.]+$/.test(addr) && bits >= 0 && bits <= 128
+  return undefined
 }
 
 export function QuarantineDialog() {
@@ -95,6 +89,11 @@ function QuarantineForm({ n }: { n: NodeView }) {
   const [error, setError] = React.useState("")
   const quarantine = useQuarantineNode()
 
+  const clearFeedback = () => {
+    setProblem(null)
+    setError("")
+  }
+
   async function submit(e: React.FormEvent) {
     e.preventDefault()
     const asked = g.state.modal
@@ -103,29 +102,34 @@ function QuarantineForm({ n }: { n: NodeView }) {
     if (new TextEncoder().encode(why).length > REASON_BYTES) {
       return setProblem({ field: "q-reason", message: `The reason can be at most ${REASON_BYTES} bytes.` })
     }
-    const allowPeers = splitAllow(peers)
+    const allowPeers = splitList(peers)
     if (allowPeers.length > MAX_ALLOWS) {
       return setProblem({ field: "q-peers", message: `At most ${MAX_ALLOWS} remediation peers.` })
     }
+    const dupPeer = findDuplicate(allowPeers)
+    if (dupPeer) return setProblem({ field: "q-peers", message: `Duplicate anchor ID: ${dupPeer}` })
     const badPeer = allowPeers.find((p) => !ANCHOR_ID.test(p))
     if (badPeer) return setProblem({ field: "q-peers", message: `Invalid anchor ID: ${badPeer}` })
 
-    const allowPrefixes = splitAllow(prefixes)
+    const allowPrefixes = splitList(prefixes)
     if (allowPrefixes.length > MAX_ALLOWS) {
       return setProblem({ field: "q-prefixes", message: `At most ${MAX_ALLOWS} CIDR prefixes.` })
     }
-    const badPrefix = allowPrefixes.find((p) => !validCidrEntry(p))
+    const dupPrefix = findDuplicate(allowPrefixes)
+    if (dupPrefix) return setProblem({ field: "q-prefixes", message: `Duplicate CIDR prefix: ${dupPrefix}` })
+    const badPrefix = allowPrefixes.find((p) => !isValidCidr(p))
     if (badPrefix) return setProblem({ field: "q-prefixes", message: `Invalid CIDR prefix: ${badPrefix}` })
 
-    const allowTaints = splitAllow(taints)
+    const allowTaints = splitList(taints)
     if (allowTaints.length > MAX_ALLOWS) {
       return setProblem({ field: "q-taints", message: `At most ${MAX_ALLOWS} compartments.` })
     }
+    const dupTaint = findDuplicate(allowTaints)
+    if (dupTaint) return setProblem({ field: "q-taints", message: `Duplicate compartment label: ${dupTaint}` })
     const badTaint = allowTaints.find((t) => !TAINT.test(t))
     if (badTaint) return setProblem({ field: "q-taints", message: `Invalid compartment label: ${badTaint}` })
 
-    setProblem(null)
-    setError("")
+    clearFeedback()
     const ms = QUARANTINE_ENDS.find((x) => x.value === ends)?.ms ?? null
     try {
       const done = await quarantine.mutateAsync({
@@ -180,8 +184,7 @@ function QuarantineForm({ n }: { n: NodeView }) {
                   value={reason}
                   onChange={(e) => {
                     setReason(e.target.value)
-                    setProblem(null)
-                    setError("")
+                    clearFeedback()
                   }}
                   placeholder="Investigating anomalous egress"
                   autoComplete="off"
@@ -193,8 +196,12 @@ function QuarantineForm({ n }: { n: NodeView }) {
               {(aria) => (
                 <NativeSelect
                   {...aria}
+                  className="w-full"
                   value={ends}
-                  onChange={(e) => setEnds(e.target.value as (typeof QUARANTINE_ENDS)[number]["value"])}
+                  onChange={(e) => {
+                    setEnds(e.target.value as (typeof QUARANTINE_ENDS)[number]["value"])
+                    clearFeedback()
+                  }}
                 >
                   {QUARANTINE_ENDS.map((x) => (
                     <NativeSelectOption key={x.value} value={x.value}>
@@ -217,7 +224,7 @@ function QuarantineForm({ n }: { n: NodeView }) {
                   value={peers}
                   onChange={(e) => {
                     setPeers(e.target.value)
-                    setProblem(null)
+                    clearFeedback()
                   }}
                   placeholder="anchor…"
                   autoComplete="off"
@@ -237,7 +244,7 @@ function QuarantineForm({ n }: { n: NodeView }) {
                   value={prefixes}
                   onChange={(e) => {
                     setPrefixes(e.target.value)
-                    setProblem(null)
+                    clearFeedback()
                   }}
                   placeholder="10.20.0.0/16"
                   autoComplete="off"
@@ -257,7 +264,7 @@ function QuarantineForm({ n }: { n: NodeView }) {
                   value={taints}
                   onChange={(e) => {
                     setTaints(e.target.value)
-                    setProblem(null)
+                    clearFeedback()
                   }}
                   placeholder="soc, remediation"
                   autoComplete="off"
@@ -270,8 +277,8 @@ function QuarantineForm({ n }: { n: NodeView }) {
       </div>
       <DialogFooter className="mx-0 mb-0">
         <DialogClose render={<Button variant="outline" />}>Cancel</DialogClose>
-        <Button type="submit" disabled={quarantine.isPending}>
-          {quarantine.isPending && <Spinner data-icon="inline-start" />}
+        <Button type="submit" disabled={quarantine.isPending} focusableWhenDisabled className="data-disabled:opacity-50">
+          {quarantine.isPending && <Spinner aria-hidden data-icon="inline-start" />}
           {quarantine.isPending ? "Quarantining…" : `Quarantine ${n.name}`}
         </Button>
       </DialogFooter>
@@ -329,8 +336,8 @@ function UnquarantineForm({ n }: { n: NodeView }) {
       </div>
       <DialogFooter className="mx-0 mb-0">
         <DialogClose render={<Button variant="outline" />}>Cancel</DialogClose>
-        <Button type="submit" disabled={unquarantine.isPending}>
-          {unquarantine.isPending && <Spinner data-icon="inline-start" />}
+        <Button type="submit" disabled={unquarantine.isPending} focusableWhenDisabled className="data-disabled:opacity-50">
+          {unquarantine.isPending && <Spinner aria-hidden data-icon="inline-start" />}
           {unquarantine.isPending ? "Lifting…" : `Unquarantine ${n.name}`}
         </Button>
       </DialogFooter>
@@ -359,6 +366,11 @@ function KillFlowsForm({ n }: { n: NodeView }) {
   const [error, setError] = React.useState("")
   const killFlows = useKillFlows()
 
+  const clearFeedback = () => {
+    setProblem(null)
+    setError("")
+  }
+
   async function submit(e: React.FormEvent) {
     e.preventDefault()
     const asked = g.state.modal
@@ -366,21 +378,31 @@ function KillFlowsForm({ n }: { n: NodeView }) {
     if (peerVal && !ANCHOR_ID.test(peerVal)) {
       return setProblem({ field: "kf-peer", message: "Enter a valid anchor ID or leave blank." })
     }
-    const protoVal = proto.trim() ? Number(proto.trim()) : undefined
-    if (protoVal !== undefined && (!Number.isInteger(protoVal) || protoVal < 0 || protoVal > 255)) {
+    const protoRaw = proto.trim()
+    if (protoRaw && !DECIMAL_INT.test(protoRaw)) {
+      return setProblem({ field: "kf-proto", message: "Protocol must be a decimal integer from 0 to 255." })
+    }
+    const protoVal = protoRaw ? Number(protoRaw) : undefined
+    if (protoVal !== undefined && (protoVal < 0 || protoVal > 255)) {
       return setProblem({ field: "kf-proto", message: "Protocol must be an integer from 0 to 255." })
     }
-    const portVal = dstPort.trim() ? Number(dstPort.trim()) : undefined
-    if (portVal !== undefined && (!Number.isInteger(portVal) || portVal < 0 || portVal > 65535)) {
+    const portRaw = dstPort.trim()
+    if (portRaw && !DECIMAL_INT.test(portRaw)) {
+      return setProblem({ field: "kf-port", message: "Port must be a decimal integer from 0 to 65535." })
+    }
+    const portVal = portRaw ? Number(portRaw) : undefined
+    if (portVal !== undefined && (portVal < 0 || portVal > 65535)) {
       return setProblem({ field: "kf-port", message: "Port must be an integer from 0 to 65535." })
     }
     const grantVal = grantId.trim()
+    if (grantVal && !GRANT_ID_PRINTABLE.test(grantVal)) {
+      return setProblem({ field: "kf-grant", message: "Grant ID must contain only printable ASCII characters." })
+    }
     if (grantVal && new TextEncoder().encode(grantVal).length > GRANT_ID_BYTES) {
       return setProblem({ field: "kf-grant", message: `Grant ID can be at most ${GRANT_ID_BYTES} bytes.` })
     }
 
-    setProblem(null)
-    setError("")
+    clearFeedback()
     try {
       const done = await killFlows.mutateAsync({
         node: n,
@@ -415,10 +437,11 @@ function KillFlowsForm({ n }: { n: NodeView }) {
                   value={peer}
                   onChange={(e) => {
                     setPeer(e.target.value)
-                    setProblem(null)
+                    clearFeedback()
                   }}
                   placeholder="anchor…"
                   autoComplete="off"
+                  autoFocus
                 />
               )}
             </FormField>
@@ -432,7 +455,7 @@ function KillFlowsForm({ n }: { n: NodeView }) {
                     value={proto}
                     onChange={(e) => {
                       setProto(e.target.value)
-                      setProblem(null)
+                      clearFeedback()
                     }}
                     placeholder="6 (TCP)"
                   />
@@ -447,7 +470,7 @@ function KillFlowsForm({ n }: { n: NodeView }) {
                     value={dstPort}
                     onChange={(e) => {
                       setDstPort(e.target.value)
-                      setProblem(null)
+                      clearFeedback()
                     }}
                     placeholder="443"
                   />
@@ -462,7 +485,7 @@ function KillFlowsForm({ n }: { n: NodeView }) {
                   value={grantId}
                   onChange={(e) => {
                     setGrantId(e.target.value)
-                    setProblem(null)
+                    clearFeedback()
                   }}
                   placeholder="jit-…"
                   autoComplete="off"
@@ -475,8 +498,8 @@ function KillFlowsForm({ n }: { n: NodeView }) {
       </div>
       <DialogFooter className="mx-0 mb-0">
         <DialogClose render={<Button variant="outline" />}>Cancel</DialogClose>
-        <Button type="submit" variant="destructive" disabled={killFlows.isPending}>
-          {killFlows.isPending && <Spinner data-icon="inline-start" />}
+        <Button type="submit" variant="destructive" disabled={killFlows.isPending} focusableWhenDisabled className="data-disabled:opacity-50">
+          {killFlows.isPending && <Spinner aria-hidden data-icon="inline-start" />}
           {killFlows.isPending ? "Killing…" : "Kill flows"}
         </Button>
       </DialogFooter>
@@ -547,9 +570,11 @@ function RekeyForm({ n }: { n: NodeView }) {
                   onChange={(e) => {
                     setPeer(e.target.value)
                     setProblem(null)
+                    setError("")
                   }}
                   placeholder="All sessions"
                   autoComplete="off"
+                  autoFocus
                 />
               )}
             </FormField>
@@ -559,8 +584,8 @@ function RekeyForm({ n }: { n: NodeView }) {
       </div>
       <DialogFooter className="mx-0 mb-0">
         <DialogClose render={<Button variant="outline" />}>Cancel</DialogClose>
-        <Button type="submit" disabled={rekey.isPending}>
-          {rekey.isPending && <Spinner data-icon="inline-start" />}
+        <Button type="submit" disabled={rekey.isPending} focusableWhenDisabled className="data-disabled:opacity-50">
+          {rekey.isPending && <Spinner aria-hidden data-icon="inline-start" />}
           {rekey.isPending ? "Rekeying…" : `Rekey ${n.name}`}
         </Button>
       </DialogFooter>
@@ -580,19 +605,33 @@ export function SnapshotDialog() {
 }
 
 function SnapshotForm({ n }: { n: NodeView }) {
+  const cbomId = React.useId()
+  const includeCbomId = React.useId()
   const [includeCbom, setIncludeCbom] = React.useState(true)
   const [maxEntries, setMaxEntries] = React.useState("50")
   const [result, setResult] = React.useState<ApiSnapshot | null>(null)
   const [cbomOpen, setCbomOpen] = React.useState(false)
   const [copied, setCopied] = React.useState(false)
+  const copyTimer = React.useRef<ReturnType<typeof setTimeout> | null>(null)
   const [problem, setProblem] = React.useState<FieldProblem | null>(null)
   const [error, setError] = React.useState("")
   const snapshot = useCollectSnapshot()
 
+  React.useEffect(
+    () => () => {
+      if (copyTimer.current) clearTimeout(copyTimer.current)
+    },
+    []
+  )
+
   async function collect(e: React.FormEvent) {
     e.preventDefault()
-    const limit = maxEntries.trim() ? Number(maxEntries.trim()) : 0
-    if (!Number.isInteger(limit) || limit < 0 || limit > 65535) {
+    const raw = maxEntries.trim()
+    if (raw && !DECIMAL_INT.test(raw)) {
+      return setProblem({ field: "snap-max", message: "Max entries must be a decimal integer from 0 to 65535." })
+    }
+    const limit = raw ? Number(raw) : 0
+    if (limit < 0 || limit > 65535) {
       return setProblem({ field: "snap-max", message: "Max entries must be an integer from 0 to 65535." })
     }
     setProblem(null)
@@ -609,7 +648,8 @@ function SnapshotForm({ n }: { n: NodeView }) {
     try {
       await navigator.clipboard.writeText(result.cbom)
       setCopied(true)
-      setTimeout(() => setCopied(false), 1500)
+      if (copyTimer.current) clearTimeout(copyTimer.current)
+      copyTimer.current = setTimeout(() => setCopied(false), 1500)
     } catch {
       // Clipboard may be unavailable in restricted contexts.
     }
@@ -626,17 +666,23 @@ function SnapshotForm({ n }: { n: NodeView }) {
       <div className="min-h-0 overflow-y-auto px-4 py-4 sm:px-5">
         <div className="flex flex-col gap-4">
           <div className="flex flex-wrap items-end gap-4">
-            <label className="flex h-9 items-center gap-2 text-sm">
-              <input
-                type="checkbox"
+            <div className="flex h-9 items-center gap-2">
+              <Checkbox
+                id={includeCbomId}
                 checked={includeCbom}
-                onChange={(e) => setIncludeCbom(e.target.checked)}
-                className="size-4 accent-foreground"
+                onCheckedChange={(v) => setIncludeCbom(v === true)}
               />
-              Include CBOM
-            </label>
-            <div className="w-40">
-              <FormField id="snap-max" label="Max flow entries" problem={problemOf(problem, "snap-max")}>
+              <label htmlFor={includeCbomId} className="text-sm">
+                Include CBOM
+              </label>
+            </div>
+            <div className="w-56">
+              <FormField
+                id="snap-max"
+                label="Max flow entries"
+                hint="0 or above 1024 is capped at 1024 by anchor."
+                problem={problemOf(problem, "snap-max")}
+              >
                 {(aria) => (
                   <Input
                     {...aria}
@@ -646,6 +692,7 @@ function SnapshotForm({ n }: { n: NodeView }) {
                     onChange={(e) => {
                       setMaxEntries(e.target.value)
                       setProblem(null)
+                      setError("")
                     }}
                   />
                 )}
@@ -706,6 +753,7 @@ function SnapshotForm({ n }: { n: NodeView }) {
                       size="xs"
                       variant="ghost"
                       aria-expanded={cbomOpen}
+                      aria-controls={cbomId}
                       onClick={() => setCbomOpen((o) => !o)}
                     >
                       {cbomOpen ? "Hide" : "Show"} CBOM payload ({new TextEncoder().encode(result.cbom).length} bytes)
@@ -715,7 +763,11 @@ function SnapshotForm({ n }: { n: NodeView }) {
                       {copied ? "Copied" : "Copy CBOM"}
                     </Button>
                   </div>
-                  {cbomOpen && <pre className="max-h-60 overflow-auto border-t p-3 font-mono text-xs">{result.cbom}</pre>}
+                  {cbomOpen && (
+                    <pre id={cbomId} className="max-h-60 overflow-auto border-t p-3 font-mono text-xs">
+                      {result.cbom}
+                    </pre>
+                  )}
                 </div>
               )}
             </div>
@@ -724,8 +776,8 @@ function SnapshotForm({ n }: { n: NodeView }) {
       </div>
       <DialogFooter className="mx-0 mb-0">
         <DialogClose render={<Button variant="outline" />}>Close</DialogClose>
-        <Button type="submit" disabled={snapshot.isPending}>
-          {snapshot.isPending && <Spinner data-icon="inline-start" />}
+        <Button type="submit" disabled={snapshot.isPending} focusableWhenDisabled className="data-disabled:opacity-50">
+          {snapshot.isPending && <Spinner aria-hidden data-icon="inline-start" />}
           {snapshot.isPending ? "Collecting…" : result ? "Collect again" : "Collect snapshot"}
         </Button>
       </DialogFooter>

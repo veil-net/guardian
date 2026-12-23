@@ -52,6 +52,7 @@ const realmPath = (realmId: string) => `/api/guardian/realms/${enc(realmId)}`
  *     ["control-events"]                               what operators did in every realm, newest first
  *     ["control-events", {limit}]                      its latest few, for a summary
  *     ["realms", realmId, "blocks"]                    the blocks in force there, by AnchorID
+ *     ["realms", realmId, "quarantines"]               the soft quarantines in force there, by AnchorID
  *     ["realms", realmId, "control-events"]            what operators did there, newest first
  *     ["realms", realmId, "control-events", {node}]    the same, one node's alone
  *     ["realms", realmId, "compartments"]              where every active node sits, by node id

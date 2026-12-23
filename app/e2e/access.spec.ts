@@ -16,7 +16,7 @@ test("opens on the first sub-realm, with every active machine's compartments in 
   await page.goto("/protect/access")
   // The top bar's scope is every realm: Access reads one, the first sub-realm, and its line says which.
   await expectScope(page, "all")
-  await expect(page.getByText("Compartments, blocks and control orders for nodes in office.")).toBeVisible()
+  await expect(page.getByText("Compartments, blocks, quarantines and control orders for nodes in office.")).toBeVisible()
   await expect(page.getByText("Control from this console")).toBeVisible()
   const glance = page.getByRole("region", { name: "Access in office at a glance" })
   await expect(glance.getByRole("group", { name: "Compartments" })).toContainText("1compartment · 6 nodes")

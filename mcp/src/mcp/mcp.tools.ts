@@ -42,6 +42,69 @@ const CERT_SERIAL = z
 const ANCHOR_ID = z
   .string()
   .regex(/^anchor[a-z2-7]{51}[aq]$/, 'must be a valid anchor ID');
+const TAINT_LABEL = z
+  .string()
+  .regex(
+    /^[\x21-\x2a\x2d-\x3f\x41-\x7e]{1,64}$/,
+    'must be 1-64 printable ASCII characters without spaces, +, or @',
+  );
+
+function parseIpv4(addr: string): number[] | null {
+  if (!/^(0|[1-9]\d{0,2})(\.(0|[1-9]\d{0,2})){3}$/.test(addr)) return null;
+  const parts = addr.split('.').map(Number);
+  return parts.every((o) => o >= 0 && o <= 255) ? parts : null;
+}
+
+function parseIpv6Groups(addr: string): number[] | null {
+  if (!addr || addr.includes('%') || addr.includes(':::')) return null;
+  const halves = addr.split('::');
+  if (halves.length > 2) return null;
+  const parseSide = (side: string): number[] | null => {
+    if (!side) return [];
+    const tokens = side.split(':');
+    const out: number[] = [];
+    for (let i = 0; i < tokens.length; i++) {
+      const tok = tokens[i];
+      if (tok.includes('.')) {
+        if (i !== tokens.length - 1) return null;
+        const v4 = parseIpv4(tok);
+        if (!v4) return null;
+        out.push((v4[0] << 8) | v4[1], (v4[2] << 8) | v4[3]);
+      } else {
+        if (!/^[0-9a-fA-F]{1,4}$/.test(tok)) return null;
+        out.push(parseInt(tok, 16));
+      }
+    }
+    return out;
+  };
+  const left = parseSide(halves[0]);
+  if (!left) return null;
+  if (halves.length === 1) return left.length === 8 ? left : null;
+  const right = parseSide(halves[1]);
+  if (!right) return null;
+  const missing = 8 - left.length - right.length;
+  if (missing < 1) return null;
+  return [...left, ...new Array<number>(missing).fill(0), ...right];
+}
+
+const CIDR_PREFIX = z.string().refine((value) => {
+  const parts = value.split('/');
+  if (parts.length !== 2) return false;
+  const [addr, mask] = parts;
+  if (!/^(0|[1-9][0-9]*)$/.test(mask)) return false;
+  const bits = Number(mask);
+  if (parseIpv4(addr)) return bits >= 0 && bits <= 32;
+  const groups = parseIpv6Groups(addr);
+  if (!groups) return false;
+  const isV4Mapped =
+    groups[0] === 0 &&
+    groups[1] === 0 &&
+    groups[2] === 0 &&
+    groups[3] === 0 &&
+    groups[4] === 0 &&
+    groups[5] === 0xffff;
+  return !isV4Mapped && bits >= 0 && bits <= 128;
+}, 'must be a valid IPv4 or IPv6 CIDR prefix (no zone ID or IPv4-mapped IPv6)');
 const METRIC_RANGE = z.enum(['1h', '6h', '24h', '7d']);
 const FLOW_WINDOW = z.enum(['15m', '1h', '24h']);
 const DESTRUCTIVE: ToolAnnotations = {
@@ -749,6 +812,7 @@ export function registerGuardianTools(
         nodeId: UUID.describe('Node UUID'),
         reason: z
           .string()
+          .trim()
           .min(1)
           .refine(
             (s) => Buffer.byteLength(s, 'utf8') <= 256,
@@ -767,16 +831,28 @@ export function registerGuardianTools(
         allowPeers: z
           .array(ANCHOR_ID)
           .max(64)
+          .refine(
+            (items) => new Set(items).size === items.length,
+            'allowPeers must be unique',
+          )
           .optional()
           .describe('Optional allowlisted remediation peer Anchor IDs'),
         allowPrefixes: z
-          .array(z.string().min(3).max(64))
+          .array(CIDR_PREFIX)
           .max(64)
+          .refine(
+            (items) => new Set(items).size === items.length,
+            'allowPrefixes must be unique',
+          )
           .optional()
           .describe('Optional allowlisted IPv4/IPv6 CIDR prefixes'),
         allowTaints: z
-          .array(z.string().min(1).max(64))
+          .array(TAINT_LABEL)
           .max(64)
+          .refine(
+            (items) => new Set(items).size === items.length,
+            'allowTaints must be unique',
+          )
           .optional()
           .describe('Optional allowlisted remediation compartments'),
       },
@@ -852,6 +928,10 @@ export function registerGuardianTools(
           .describe('Optional destination port filter (0-65535)'),
         grantId: z
           .string()
+          .regex(
+            /^[\x21-\x7e]*$/,
+            'must contain only printable ASCII characters',
+          )
           .refine(
             (s) => Buffer.byteLength(s, 'utf8') <= 64,
             'must be at most 64 bytes of UTF-8',
@@ -1135,40 +1215,52 @@ export function registerGuardianTools(
         ),
     );
 
-    register(
-      'snapshot_node',
-      ['telemetry:read'],
-      {
-        title: 'Collect Node Forensic Snapshot',
-        description:
-          'Pulls an ephemeral live flow and optional CBOM snapshot directly from a node over standing telemetry (works even when console control is off).',
-        inputSchema: {
-          realmId: UUID.describe('Realm UUID'),
-          nodeId: UUID.describe('Node UUID'),
-          includeCbom: z
-            .boolean()
-            .optional()
-            .describe('Include CycloneDX CBOM payload in the snapshot'),
-          maxEntries: z
-            .number()
-            .int()
-            .min(0)
-            .max(65535)
-            .optional()
-            .describe('Maximum number of flow entries to return (0-65535)'),
-        },
-        annotations: READ_ONLY,
-      },
-      ({ realmId, nodeId, includeCbom, maxEntries }) =>
-        api.post(
-          `/realms/${encodeURIComponent(realmId)}/nodes/${encodeURIComponent(nodeId)}/snapshot`,
-          ctx,
-          {
-            ...(includeCbom !== undefined ? { includeCbom } : {}),
-            ...(maxEntries !== undefined ? { maxEntries } : {}),
+    if (
+      hasAnyScope(caller, 'telemetry:read') &&
+      hasAnyScope(caller, 'flow-records:read')
+    ) {
+      const canCbom = hasAnyScope(caller, 'inventory:read');
+      register(
+        'snapshot_node',
+        ['telemetry:read'],
+        {
+          title: 'Collect Node Forensic Snapshot',
+          description:
+            'Pulls an ephemeral live flow snapshot directly from a node over standing telemetry (works even when console control is off; CBOM requires inventory:read; anchor caps entries at 1024).',
+          inputSchema: {
+            realmId: UUID.describe('Realm UUID'),
+            nodeId: UUID.describe('Node UUID'),
+            ...(canCbom
+              ? {
+                  includeCbom: z
+                    .boolean()
+                    .optional()
+                    .describe('Include CycloneDX CBOM payload in the snapshot'),
+                }
+              : {}),
+            maxEntries: z
+              .number()
+              .int()
+              .min(0)
+              .max(65535)
+              .optional()
+              .describe(
+                'Maximum number of flow entries to return (0-65535; capped at 1024 by anchor)',
+              ),
           },
-        ),
-    );
+          annotations: READ_ONLY,
+        },
+        ({ realmId, nodeId, includeCbom, maxEntries }) =>
+          api.post(
+            `/realms/${encodeURIComponent(realmId)}/nodes/${encodeURIComponent(nodeId)}/snapshot`,
+            ctx,
+            {
+              ...(canCbom && includeCbom !== undefined ? { includeCbom } : {}),
+              ...(maxEntries !== undefined ? { maxEntries } : {}),
+            },
+          ),
+      );
+    }
   }
 
   register(

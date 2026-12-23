@@ -28,8 +28,8 @@ import type { ControlEventRow } from '../database/schema';
 import type { ControlPower } from '../realm/realm.chain';
 
 /**
- * A string anchor bounds in bytes of UTF-8: a block's reason (256) and a
- * subnet entry (255, `MaxSubnetEntry`).
+ * A string anchor bounds in bytes of UTF-8: a block or quarantine reason (256),
+ * a subnet entry (255, `MaxSubnetEntry`), or a kill-flows grant ID (64, `MaxPolicyIDLen`).
  */
 @ValidatorConstraint({ name: 'utf8Bytes' })
 class Utf8Bytes implements ValidatorConstraintInterface {
@@ -44,7 +44,48 @@ class Utf8Bytes implements ValidatorConstraintInterface {
   }
 }
 
-/** An IPv4 or IPv6 CIDR prefix (`addr/bits`) without leading zeroes on the mask. */
+function parseIpv4(addr: string): number[] | null {
+  if (!/^(0|[1-9]\d{0,2})(\.(0|[1-9]\d{0,2})){3}$/.test(addr)) return null;
+  const parts = addr.split('.').map(Number);
+  return parts.every((o) => o >= 0 && o <= 255) ? parts : null;
+}
+
+function parseIpv6Groups(addr: string): number[] | null {
+  if (!addr || addr.includes('%') || addr.includes(':::')) return null;
+  const halves = addr.split('::');
+  if (halves.length > 2) return null;
+  const parseSide = (side: string): number[] | null => {
+    if (!side) return [];
+    const tokens = side.split(':');
+    const out: number[] = [];
+    for (let i = 0; i < tokens.length; i++) {
+      const tok = tokens[i];
+      if (tok.includes('.')) {
+        if (i !== tokens.length - 1) return null;
+        const v4 = parseIpv4(tok);
+        if (!v4) return null;
+        out.push((v4[0] << 8) | v4[1], (v4[2] << 8) | v4[3]);
+      } else {
+        if (!/^[0-9a-fA-F]{1,4}$/.test(tok)) return null;
+        out.push(parseInt(tok, 16));
+      }
+    }
+    return out;
+  };
+  const left = parseSide(halves[0]);
+  if (!left) return null;
+  if (halves.length === 1) return left.length === 8 ? left : null;
+  const right = parseSide(halves[1]);
+  if (!right) return null;
+  const missing = 8 - left.length - right.length;
+  if (missing < 1) return null;
+  return [...left, ...new Array<number>(missing).fill(0), ...right];
+}
+
+/**
+ * An IPv4 or IPv6 CIDR prefix (`addr/bits`) without leading zeroes on the mask,
+ * zone IDs, malformed IPv6, or IPv4-mapped IPv6 (`::ffff:0:0/96`, refused by anchor).
+ */
 @ValidatorConstraint({ name: 'validCidr' })
 class ValidCidr implements ValidatorConstraintInterface {
   validate(value: unknown): boolean {
@@ -54,9 +95,19 @@ class ValidCidr implements ValidatorConstraintInterface {
     const [addr, mask] = parts;
     if (!/^(0|[1-9][0-9]*)$/.test(mask)) return false;
     const bits = Number(mask);
-    if (isIPv4(addr)) return bits >= 0 && bits <= 32;
-    if (isIPv6(addr)) return bits >= 0 && bits <= 128;
-    return false;
+    if (isIPv4(addr) && parseIpv4(addr)) return bits >= 0 && bits <= 32;
+    if (!isIPv6(addr)) return false;
+    const groups = parseIpv6Groups(addr);
+    if (!groups) return false;
+    const isV4Mapped =
+      groups[0] === 0 &&
+      groups[1] === 0 &&
+      groups[2] === 0 &&
+      groups[3] === 0 &&
+      groups[4] === 0 &&
+      groups[5] === 0xffff;
+    if (isV4Mapped) return false;
+    return bits >= 0 && bits <= 128;
   }
 
   defaultMessage(args: ValidationArguments): string {
@@ -114,6 +165,7 @@ export interface BlockedView {
 export class QuarantineNodeDto {
   @IsString()
   @MinLength(1)
+  @Matches(/\S/, { message: 'reason must not be blank' })
   @Validate(Utf8Bytes, [256])
   reason!: string;
 
@@ -176,6 +228,7 @@ export interface QuarantinedView {
   reason: string;
   until: string | null;
   allowPeers: string[];
+  /** Echoed as requested; `anchor` normalizes stored prefixes to masked form. */
   allowPrefixes: string[];
   allowTaintCount: number;
   reached: number;
@@ -203,6 +256,9 @@ export class KillFlowsDto {
 
   @IsOptional()
   @IsString()
+  @Matches(/^[\x21-\x7e]*$/, {
+    message: 'grantId must contain only printable ASCII characters',
+  })
   @Validate(Utf8Bytes, [64])
   grantId?: string;
 }
@@ -238,6 +294,7 @@ export class CollectSnapshotDto {
   @IsBoolean()
   includeCbom?: boolean;
 
+  /** Valid wire range 0..65535; anchor caps returned entries at `MaxSnapshotEntries` (1024). */
   @IsOptional()
   @IsInt()
   @Min(0)

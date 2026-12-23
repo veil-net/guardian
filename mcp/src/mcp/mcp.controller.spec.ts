@@ -514,14 +514,62 @@ describe('McpController (Streamable HTTP)', () => {
     expect(ownedNames).not.toContain('kill_node_flows');
     expect(ownedNames).not.toContain('rekey_node');
 
-    // SOC agent with telemetry:read + node-control:write sees all six
+    // Agent with telemetry:read + node-control:write (no flow-records:read) must NOT see snapshot_node
+    auth.authenticate.mockResolvedValue({
+      accessToken: 'tok-no-flows',
+      subject: 'sub-no-flows',
+      username: 'service-account-guardian-sa-no-flows',
+      clientId: 'guardian-sa-no-flows',
+      serviceAccountId: '00000000-0000-4000-8000-000000000012',
+      scopes: new Set(['telemetry:read', 'node-control:write']),
+      realmScope: 'all',
+    });
+    const noFlowsList = await rpc(
+      { jsonrpc: '2.0', id: 601, method: 'tools/list' },
+      'Bearer tok-no-flows',
+    ).expect(200);
+    expect(
+      parseRpc<{ tools: Array<{ name: string }> }>(
+        noFlowsList.text,
+      ).result.tools.map((t) => t.name),
+    ).not.toContain('snapshot_node');
+
+    // Agent with telemetry:read + flow-records:read (no inventory:read) gets snapshot_node without includeCbom
+    auth.authenticate.mockResolvedValue({
+      accessToken: 'tok-no-cbom',
+      subject: 'sub-no-cbom',
+      username: 'service-account-guardian-sa-no-cbom',
+      clientId: 'guardian-sa-no-cbom',
+      serviceAccountId: '00000000-0000-4000-8000-000000000013',
+      scopes: new Set(['telemetry:read', 'flow-records:read']),
+      realmScope: 'all',
+    });
+    const noCbomList = await rpc(
+      { jsonrpc: '2.0', id: 602, method: 'tools/list' },
+      'Bearer tok-no-cbom',
+    ).expect(200);
+    const snapTool = parseRpc<{
+      tools: Array<{
+        name: string;
+        inputSchema?: { properties?: Record<string, unknown> };
+      }>;
+    }>(noCbomList.text).result.tools.find((t) => t.name === 'snapshot_node');
+    expect(snapTool).toBeDefined();
+    expect(snapTool?.inputSchema?.properties?.includeCbom).toBeUndefined();
+
+    // Full SOC agent sees all six incident-response tools including includeCbom
     auth.authenticate.mockResolvedValue({
       accessToken: 'tok-ir',
       subject: 'sub-ir',
       username: 'service-account-guardian-sa-ir',
       clientId: 'guardian-sa-ir',
       serviceAccountId: '00000000-0000-4000-8000-000000000011',
-      scopes: new Set(['telemetry:read', 'node-control:write']),
+      scopes: new Set([
+        'telemetry:read',
+        'flow-records:read',
+        'inventory:read',
+        'node-control:write',
+      ]),
       realmScope: 'all',
     });
     const irList = await rpc(
@@ -542,27 +590,22 @@ describe('McpController (Streamable HTTP)', () => {
       expect(irNames).toContain(tool);
     }
 
-    // Reject out-of-range durationMinutes
-    const badTtl = await rpc(
-      {
-        jsonrpc: '2.0',
-        id: 62,
-        method: 'tools/call',
-        params: {
-          name: 'quarantine_node',
-          arguments: {
-            realmId: REALM_ID,
-            nodeId: NODE_ID,
-            reason: 'too long',
-            durationMinutes: 61,
-          },
-        },
-      },
-      'Bearer tok-ir',
-    ).expect(200);
-    expect(
-      parseRpc<{ isError?: boolean }>(badTtl.text).result.isError,
-    ).toBe(true);
+    // Reject out-of-range durationMinutes, invalid CIDR, bad taint, duplicate allowlist, and bad grantId
+    for (const [id, name, args] of [
+      [620, 'quarantine_node', { realmId: REALM_ID, nodeId: NODE_ID, reason: 'zero', durationMinutes: 0 }],
+      [621, 'quarantine_node', { realmId: REALM_ID, nodeId: NODE_ID, reason: 'too long', durationMinutes: 61 }],
+      [622, 'quarantine_node', { realmId: REALM_ID, nodeId: NODE_ID, reason: 'bad cidr', allowPrefixes: ['::ffff:10.0.0.1/128'] }],
+      [623, 'quarantine_node', { realmId: REALM_ID, nodeId: NODE_ID, reason: 'bad taint', allowTaints: ['bad taint!'] }],
+      [624, 'quarantine_node', { realmId: REALM_ID, nodeId: NODE_ID, reason: 'dup', allowPeers: [PEER, PEER] }],
+      [625, 'kill_node_flows', { realmId: REALM_ID, nodeId: NODE_ID, grantId: 'bad\nid' }],
+      [626, 'kill_node_flows', { realmId: REALM_ID, nodeId: NODE_ID, proto: 256 }],
+    ] as const) {
+      const bad = await rpc(
+        { jsonrpc: '2.0', id, method: 'tools/call', params: { name, arguments: args } },
+        'Bearer tok-ir',
+      ).expect(200);
+      expect(parseRpc<{ isError?: boolean }>(bad.text).result.isError).toBe(true);
+    }
 
     api.post.mockResolvedValue({ ok: true });
     api.get.mockResolvedValue([]);

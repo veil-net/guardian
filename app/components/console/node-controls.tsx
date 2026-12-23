@@ -35,6 +35,7 @@ import {
   TLS_LABEL,
   toFallbackPayload,
 } from "@/lib/guardian/fallback"
+import { formatQuarantineAllows } from "@/lib/guardian/control"
 import { ftime, short } from "@/lib/guardian/format"
 import { splitList, taintsProblem } from "@/lib/guardian/taints"
 import type { FallbackCarriers, FallbackTls, NodeFallback } from "@/lib/guardian/types"
@@ -659,9 +660,7 @@ function QuarantineRow({ n }: { n: NodeView }) {
           {q && (
             <span className="wrap-anywhere text-muted-foreground">
               Since {ftime(q.since)} · {q.until ? `until ${ftime(q.until)}` : "until lifted"} · “{q.reason}”
-              {q.allowPeers.length || q.allowPrefixes.length || q.allowTaintCount
-                ? ` · allows ${q.allowPeers.length} peer${q.allowPeers.length === 1 ? "" : "s"}, ${q.allowPrefixes.length} prefix${q.allowPrefixes.length === 1 ? "" : "es"}, ${q.allowTaintCount} compartment${q.allowTaintCount === 1 ? "" : "s"}`
-                : ""}
+              {formatQuarantineAllows(q) ? ` · allows ${formatQuarantineAllows(q)}` : ""}
             </span>
           )}
         </span>
