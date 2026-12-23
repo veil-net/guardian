@@ -29,6 +29,8 @@ const ALLOWED = new Set([
   "findings",
   "agent",
   "agents",
+  // Cross-realm data cluster health and data operation audit.
+  "data",
   // Every realm's control record, and its file: each a first segment of its own.
   "control-events",
   "control-events.csv",

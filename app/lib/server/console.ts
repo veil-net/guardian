@@ -18,8 +18,8 @@ const FIXTURE_OUTSIDER = "external-auditor"
 /** The fixture console as a sub-realm-scoped manager sees it: allocated sub-realms alone. */
 const FIXTURE_SCOPED_MANAGER = "scoped-manager"
 /**
- * The products a fixture console turns off, as GUARDIAN_PROTECT and GUARDIAN_AUDIT
- * would: `protect`, `audit`, or both, comma-separated. Never read live.
+ * The products a fixture console turns off, as GUARDIAN_PROTECT, GUARDIAN_AUDIT
+ * and GUARDIAN_DATA would: `protect`, `audit`, `data`, comma-separated. Never read live.
  */
 const FIXTURE_OFF = "guardian_fixture_off"
 /** The fixture console's own backend, one per browser (`app/api/guardian/[...path]/route.ts`). */
@@ -37,7 +37,7 @@ export async function consoleProducts(): Promise<Products> {
   await connection()
   if (dataMode() === "live") return liveConfig().products
   const off = ((await cookies()).get(FIXTURE_OFF)?.value ?? "").split(",")
-  return { protect: !off.includes("protect"), audit: !off.includes("audit") }
+  return { protect: !off.includes("protect"), audit: !off.includes("audit"), data: !off.includes("data") }
 }
 
 const initials = (name: string) =>

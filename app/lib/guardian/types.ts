@@ -514,6 +514,7 @@ export interface NodeFallback {
 export interface Products {
   protect: boolean
   audit: boolean
+  data: boolean
 }
 
 /** A commissioned machine. Its role follows from the overlay realm it sits in. */

@@ -5,6 +5,7 @@
  * one person's commissions — or one test's — never show up in another's.
  */
 import { fixtureCsv, fixtureCsvName, fixturePage } from "@/lib/server/fixture-paging"
+import { createFixtureData } from "@/lib/server/fixture-data"
 import { createFixturePolicies } from "@/lib/server/fixture-policies"
 import { FIXTURE_NOW } from "@/lib/guardian/format"
 import { ANCHOR_ID, GRANT_ID_PRINTABLE, isValidCidr, MAX_WIRE_TIME_MS } from "@/lib/guardian/control"
@@ -276,6 +277,15 @@ const ALLOWED: [method: string, path: RegExp, roles: readonly Role[]][] = [
   ["GET", pathOf("realms/:id/jit-grants"), ["user", "auditor", "manager"]],
   ["POST", pathOf("realms/:id/jit-grants/requests"), ["user", "manager"]],
   ["POST", pathOf("realms/:id/jit-grants/:id/(approve|deny|extend|revoke)"), ["manager"]],
+  // Data plane (PR 4).
+  ["GET", pathOf("data/cluster"), ["auditor", "manager"]],
+  ["GET", pathOf("data/audit"), ["user", "auditor", "manager"]],
+  ["GET", pathOf("realms/:id/data/(cluster|buckets|acls|acls/:id|freezes)"), ["auditor", "manager"]],
+  ["GET", pathOf("realms/:id/data/audit"), ["user", "auditor", "manager"]],
+  ["POST", pathOf("realms/:id/data/acls/simulate"), ["auditor", "manager"]],
+  ["POST", pathOf("realms/:id/data/(buckets|acls|freezes)"), ["manager"]],
+  ["PUT", pathOf("realms/:id/data/(buckets|acls)/:id"), ["manager"]],
+  ["DELETE", pathOf("realms/:id/data/(buckets|acls|freezes)/:id"), ["manager"]],
   ["GET", pathOf("realms/:id/(compartments|nodes/:id/taints)"), ["admin"]],
   ["PUT", pathOf("realms/:id/nodes/:id/taints"), ["admin"]],
   ["GET", pathOf("realms/:id/nodes/:id/subnets"), ["manager"]],
@@ -575,6 +585,27 @@ function createFixtureBackend({ fresh = false }: FixtureStart = {}): FixtureBack
         sourceAddr: "127.0.0.1",
       })
       return { nodeId: node.id, anchorId: node.anchorId, reason, until: null, reached: 6 }
+    },
+  })
+
+  // Data plane cluster, buckets, ACLs, freezes, simulator, and audit (PR 4).
+  const dataApi = createFixtureData({
+    refusal: (status, message) => new Refusal(status, message),
+    nodes: () => nodes,
+    realmAnchorId: (realmId) => realms.find((r) => r.id === realmId)?.realmId ?? `realm${"0".repeat(52)}`,
+    recordEvent: (realmId, nodeId, action, details) => {
+      controlEvents.unshift({
+        id: `ce-p4-${++policyEventSeq}`,
+        at: new Date(FIXTURE_NOW).toISOString(),
+        actor: me.username,
+        realm: realmId,
+        nodeId,
+        action,
+        outcome: "done",
+        details,
+        message: null,
+        sourceAddr: "127.0.0.1",
+      })
     },
   })
 
@@ -896,7 +927,8 @@ function createFixtureBackend({ fresh = false }: FixtureStart = {}): FixtureBack
         a === "pki" ||
         (a === "agents" && method === "GET") ||
         (a === "audit" && method === "GET") ||
-        ((a === "control-events" || a === "control-events.csv") && method === "GET")
+        ((a === "control-events" || a === "control-events.csv") && method === "GET") ||
+        (a === "data" && (id === "cluster" || id === "audit") && method === "GET")
       if (!allowedGlobal) {
         if (a !== "realms") throw new Refusal(403, "Forbidden resource")
         if (!id) {
@@ -912,7 +944,8 @@ function createFixtureBackend({ fresh = false }: FixtureStart = {}): FixtureBack
             (b === "flow-records" && method === "POST" && ["search", "summarize", "compare"].includes(nodeId ?? "") && !c) ||
             (b === "nodes" && method === "POST" && !!nodeId && c === "snapshot") ||
             (b === "policies" && method === "POST" && nodeId === "rules" && c === "simulate") ||
-            (b === "jit-grants" && method === "POST" && nodeId === "requests" && !c)
+            (b === "jit-grants" && method === "POST" && nodeId === "requests" && !c) ||
+            (b === "data" && method === "POST" && nodeId === "acls" && c === "simulate")
           const isAllowedRead =
             flowQuery ||
             (method === "GET" &&
@@ -921,6 +954,7 @@ function createFixtureBackend({ fresh = false }: FixtureStart = {}): FixtureBack
               b === "quarantines" ||
               b === "policies" ||
               b === "jit-grants" ||
+              b === "data" ||
               b === "telemetry" ||
               b === "flows" ||
               b === "renewals" ||
@@ -944,6 +978,7 @@ function createFixtureBackend({ fresh = false }: FixtureStart = {}): FixtureBack
             (b === "findings" && method === "POST") ||
             (b === "policies" && ["POST", "PUT", "DELETE"].includes(method) && c !== "promote-to-block") ||
             (b === "jit-grants" && method === "POST" && nodeId !== "requests") ||
+            (b === "data" && ["POST", "PUT", "DELETE"].includes(method)) ||
             (b === "nodes" &&
               ((method === "POST" && !nodeId) ||
                 (method === "DELETE" && !!nodeId && (!c || c === "permanent")) ||
@@ -1093,6 +1128,19 @@ function createFixtureBackend({ fresh = false }: FixtureStart = {}): FixtureBack
       })
       if (answer === undefined) throw new Refusal(404, `No fixture for ${method} ${path}.`)
       return answer
+    }
+
+    if (a === "data" && id === "cluster" && method === "GET") {
+      if (isUserOnly) throw new Refusal(403, "Forbidden resource")
+      return dataApi.clusterHealth(scopedRealms ?? null)
+    }
+    if (a === "data" && id === "audit" && method === "GET") {
+      const ownedIds = isUserOnly ? new Set(nodes.filter((n) => userOwnsNode(n)).map((n) => n.id)) : null
+      const ownedAnchors = isUserOnly ? new Set(nodes.filter((n) => userOwnsNode(n)).map((n) => n.anchorId)) : null
+      const realmIds = isUserOnly
+        ? [...new Set(nodes.filter((n) => userOwnsNode(n)).map((n) => n.realmId))]
+        : scopedRealms ?? null
+      return dataApi.queryAudit(realmIds, query, ownedIds, ownedAnchors)
     }
 
     if (a === "pki") {
@@ -1663,6 +1711,33 @@ function createFixtureBackend({ fresh = false }: FixtureStart = {}): FixtureBack
       })
     }
 
+    // /realms/:id/data: storage cluster, buckets, ACLs, freezes, simulator, and audit (PR 4).
+    if (id && b === "data") {
+      realmOf(id)
+      if (nodeId === "audit") assertUserRealm(id)
+      const effectiveRole = myMemberships ? "manager" : fixtureRole(caller.role)
+      const canWrite = !isUserOnly && (
+        !scoped && (effectiveRole === "admin" || effectiveRole === "manager")
+          ? true
+          : Boolean(myMemberships?.some((m) => m.realmId === id && m.access === "operator"))
+      )
+      const canDecoy = !scoped && effectiveRole === "admin"
+      const ownedIds = isUserOnly ? new Set(nodes.filter((n) => userOwnsNode(n)).map((n) => n.id)) : null
+      const ownedAnchors = isUserOnly ? new Set(nodes.filter((n) => userOwnsNode(n)).map((n) => n.anchorId)) : null
+      return dataApi.handleRealmData({
+        realmId: id,
+        method,
+        sub: nodeId,
+        itemId: c,
+        query,
+        body: (body ?? {}) as Record<string, unknown>,
+        canWrite,
+        canDecoy,
+        ownedNodeIds: ownedIds,
+        ownedAnchors,
+      })
+    }
+
     // /realms/:id/control-events: the realm's record over a period, a page at a time; `?node=` one node's alone.
     if (id && b === "control-events" && !nodeId && method === "GET") {
       realmOf(id)
@@ -1866,12 +1941,27 @@ function createFixtureBackend({ fresh = false }: FixtureStart = {}): FixtureBack
           throw new Refusal(400, "An observer runs no anchor and cannot be commissioned as a dataNode.")
         if (!dataNode && (dataZone || dataS3Endpoint))
           throw new Refusal(400, "dataZone and dataS3Endpoint require dataNode: true.")
-        if (
-          dataS3Endpoint &&
-          !/^overlay:([1-9]\d{0,4})$/i.test(dataS3Endpoint) &&
-          !/^(\d{1,3}(\.\d{1,3}){3}|\[[0-9a-fA-F:]+\]):([1-9]\d{0,4})$/.test(dataS3Endpoint)
-        ) {
-          throw new Refusal(400, "S3 endpoint hint must be overlay:<port> or <ip>:<port>.")
+        if (dataS3Endpoint) {
+          const overlayMatch = /^overlay:([1-9]\d{0,4})$/i.exec(dataS3Endpoint)
+          const ipPortMatch = /^(\d{1,3}(?:\.\d{1,3}){3}|\[[0-9a-fA-F:]+\]):([1-9]\d{0,4})$/.exec(dataS3Endpoint)
+          const port = Number((overlayMatch ?? ipPortMatch)?.[overlayMatch ? 1 : 2] ?? 0)
+          if ((!overlayMatch && !ipPortMatch) || port < 1 || port > 65535) {
+            throw new Refusal(400, "S3 endpoint hint must be overlay:<port> or <ip>:<port>.")
+          }
+          if (ipPortMatch) {
+            const host = ipPortMatch[1]
+            if (host.startsWith("[")) {
+              const v6 = host.slice(1, -1).toLowerCase()
+              if (v6 === "::" || /^0+(:0+){7}$/.test(v6) || /^ff/i.test(v6)) {
+                throw new Refusal(400, "S3 endpoint hint must be a unicast non-wildcard address.")
+              }
+            } else {
+              const octets = host.split(".").map(Number)
+              if (octets.some((o) => o > 255) || host === "0.0.0.0" || (octets[0] >= 224 && octets[0] <= 239)) {
+                throw new Refusal(400, "S3 endpoint hint must be a unicast non-wildcard address.")
+              }
+            }
+          }
         }
         let address: string | null = null
         if (!genesis && !gateway && !observer) {

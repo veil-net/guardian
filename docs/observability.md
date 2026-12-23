@@ -257,6 +257,17 @@ Setting export over the daemon socket (`conflux anchorctl export -endpoint …`)
 
 ---
 
+## Data plane telemetry and Policy/Data metrics (`anchor` v2)
+
+When storage nodes (`dataNode: true`) emit encrypted object-storage audit records (`anchor.data_op`, carrying `attributes["anchor.data.op"]`), the Collector's `logs/inventory` pipeline forwards them to `POST /otlp/v1/logs` without adding a separate `signal_to_metrics` connector:
+
+- **PostgreSQL store (`data_op_records`):** Deduplicated deterministically on `dedupe_key` (SHA-256 of the record identity) so retries after `503` are idempotent. Valid bucket names auto-register in `data_buckets`; `KEY_ROTATE` records with `outcome = "ok"` increment `last_key_epoch` only on newly inserted rows. Pruned hourly in bounded 5,000-row slices.
+- **Native Prometheus metrics:** Guardian charts 4 `Policy` series (`anchor_policy_*`) and 12 `Data` series (`anchor_data_*`) directly from Prometheus under `node-metrics.catalogue.ts` and `metric-format.ts`.
+- **Console toggle:** `GUARDIAN_DATA=on|off` (default `on`) controls visibility of the **Data** product (`/data`, `/data/buckets`, `/data/audit`) without changing API behavior. See [deployment.md](deployment.md#console-products-protect-audit-and-data).
+- **Access scoping:** `guardian-admin`, `guardian-manager` (permitted realms), and `guardian-auditor` read cluster health and bucket metadata; `guardian-user` sees only **Data › Activity** (`/data/audit`), strictly scoped to nodes they own.
+
+---
+
 ## Related
 
 - [overlay.md](overlay.md) — overlay realm hierarchy and genesis relaying

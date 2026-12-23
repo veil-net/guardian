@@ -1,0 +1,1218 @@
+/**
+ * In-memory PR 4 backend for Data plane cluster health, buckets, ACLs,
+ * WORM/suspect freezes, access simulation, and data operation audit records
+ * in the fixture console.
+ */
+import type { ApiControlAction, ApiNode } from "@/lib/guardian/api-types"
+import { ANCHOR_ID } from "@/lib/guardian/control"
+import {
+  DATA_OP_MASK,
+  MAX_DATA_FREEZE_TTL_MS,
+  validateBucketName,
+  validateKeyPrefix,
+  type ApiDataAcl,
+  type ApiDataAclRule,
+  type ApiDataAclSpec,
+  type ApiDataAuditPage,
+  type ApiDataBucket,
+  type ApiDataClusterHealth,
+  type ApiDataFreeze,
+  type ApiDataOp,
+  type ApiDataOpKind,
+  type ApiDataSimulationResult,
+} from "@/lib/guardian/data"
+import { DAY, FIXTURE_NOW } from "@/lib/guardian/format"
+
+const isRecord = (v: unknown): v is Record<string, unknown> =>
+  typeof v === "object" && v !== null && !Array.isArray(v)
+
+const DATA_OPS = ["get", "put", "delete", "list", "admin"] as const
+const RFC3339 = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/
+
+interface StoredBucket {
+  id: string
+  realmId: string
+  name: string
+  description: string | null
+  lastKeyEpoch: number
+  resilienceNote: string | null
+  createdAt: string
+  updatedAt: string
+}
+
+interface StoredAcl {
+  id: string
+  realmId: string
+  bucket: string
+  name: string
+  status: "active" | "deleted"
+  spec: ApiDataAclSpec
+  notAfter: string | null
+  reached: number
+  publishedAt: string | null
+  createdAt: string
+  updatedAt: string
+}
+
+interface StoredFreeze {
+  id: string
+  realmId: string
+  bucket: string
+  suspect: string
+  reason: string
+  decoyBucket: string
+  status: "active" | "deleted" | "expired"
+  notAfter: string | null
+  reached: number
+  publishedAt: string | null
+  createdAt: string
+  updatedAt: string
+}
+
+function redactAcl(row: StoredAcl, includeTaints: boolean): ApiDataAcl {
+  const hasTaints =
+    row.spec.residencyTaints.length > 0 ||
+    row.spec.rules.some((r) => r.peerKind === "taint")
+  const redact = hasTaints && !includeTaints
+  const spec: ApiDataAclSpec = redact
+    ? {
+        ...row.spec,
+        residencyTaints: [],
+        rules: row.spec.rules.map((r) =>
+          r.peerKind === "taint" ? { ...r, taint: undefined } : r
+        ),
+      }
+    : row.spec
+  return {
+    id: row.id,
+    realmId: row.realmId,
+    bucket: row.bucket,
+    name: row.name,
+    status: row.status,
+    spec,
+    taintsRedacted: redact,
+    notAfter: row.notAfter,
+    reached: row.reached,
+    publishedAt: row.publishedAt,
+    createdAt: row.createdAt,
+    updatedAt: row.updatedAt,
+  }
+}
+
+function evaluateDataAccess(input: {
+  callerAnchorId: string
+  callerRealmPath: string[]
+  callerTaints: string[]
+  callerQuarantined: boolean
+  callerJitGrantIds: string[]
+  bucket: string
+  key: string
+  op: ApiDataOpKind
+  acls: ApiDataAclSpec[]
+  freezes: StoredFreeze[]
+  now: number
+}): Omit<ApiDataSimulationResult, "taintsRedacted"> {
+  const opBit = DATA_OP_MASK[input.op]
+  const taintSet = new Set(input.callerTaints)
+
+  let acl: ApiDataAclSpec | undefined
+  let realmDefault: ApiDataAclSpec | undefined
+  for (const entry of input.acls) {
+    if (entry.bucket && entry.bucket === input.bucket) {
+      acl = entry
+      break
+    }
+    if (!entry.bucket) realmDefault = entry
+  }
+  const activeAcl = acl ?? realmDefault
+
+  let canaryHit = false
+  let opsPerSec = 0
+  let maxConcurrentStreams = 0
+  let requireJitDekWrap = false
+  if (activeAcl) {
+    opsPerSec = activeAcl.opsPerSec
+    maxConcurrentStreams = activeAcl.maxConcurrentStreams
+    requireJitDekWrap = activeAcl.requireJitDekWrap
+    if (activeAcl.canaryBucket) {
+      canaryHit = true
+    } else if (input.key) {
+      for (const cp of activeAcl.canaryPrefixes) {
+        if (
+          input.key.startsWith(cp) ||
+          (input.op === "list" && cp.startsWith(input.key))
+        ) {
+          canaryHit = true
+          break
+        }
+      }
+    }
+  }
+
+  const base = {
+    ruleId: "",
+    grantId: "",
+    redirectBucket: "",
+    canaryHit,
+    requireJitDekWrap,
+    opsPerSec,
+    maxConcurrentStreams,
+  }
+
+  if (input.callerQuarantined) {
+    return { ...base, allowed: false, reason: "quarantined" }
+  }
+
+  const writeMask = DATA_OP_MASK.put | DATA_OP_MASK.delete | DATA_OP_MASK.admin
+  const readMask = DATA_OP_MASK.get | DATA_OP_MASK.list
+  for (const f of input.freezes) {
+    if (f.status !== "active") continue
+    if (f.notAfter && Date.parse(f.notAfter) <= input.now) continue
+    const bucketMatches = !f.bucket || f.bucket === input.bucket
+    const suspectMatches = !f.suspect || f.suspect === input.callerAnchorId
+    if (!bucketMatches || !suspectMatches) continue
+    if ((opBit & writeMask) !== 0) {
+      return { ...base, allowed: false, reason: "data_freeze", ruleId: f.id }
+    }
+    if (
+      f.decoyBucket &&
+      f.suspect &&
+      f.suspect === input.callerAnchorId &&
+      (opBit & readMask) !== 0
+    ) {
+      return {
+        ...base,
+        allowed: true,
+        reason: "decoy_redirect",
+        ruleId: f.id,
+        redirectBucket: f.decoyBucket,
+      }
+    }
+  }
+
+  if (!activeAcl) {
+    return { ...base, allowed: true, reason: "no_acl" }
+  }
+
+  let bestPrio = -1
+  let bestAction: "allow" | "deny" | null = null
+  let bestRuleId = ""
+  for (const r of activeAcl.rules) {
+    const rMask = r.ops.reduce((m, o) => m | DATA_OP_MASK[o], 0)
+    if ((rMask & opBit) === 0) continue
+    if (r.keyPrefix && !input.key.startsWith(r.keyPrefix)) continue
+    let matches = false
+    switch (r.peerKind) {
+      case "any":
+        matches = true
+        break
+      case "id":
+        matches = r.peerId === input.callerAnchorId
+        break
+      case "realm":
+        matches = Boolean(r.realmId) && input.callerRealmPath.includes(r.realmId!)
+        break
+      case "taint":
+        matches = Boolean(r.taint) && taintSet.has(r.taint!)
+        break
+    }
+    if (!matches) continue
+    if (
+      bestAction === null ||
+      r.priority > bestPrio ||
+      (r.priority === bestPrio && r.action === "deny" && bestAction !== "deny")
+    ) {
+      bestPrio = r.priority
+      bestAction = r.action
+      bestRuleId = r.id
+    }
+  }
+
+  const jitGrantId = input.callerJitGrantIds[0] ?? ""
+  if (bestAction !== null) {
+    if (bestAction === "allow") {
+      return {
+        ...base,
+        allowed: true,
+        reason: "acl_allowed",
+        ruleId: bestRuleId,
+        grantId: jitGrantId,
+      }
+    }
+    return { ...base, allowed: false, reason: "acl_denied", ruleId: bestRuleId }
+  }
+  if (!activeAcl.defaultDeny) {
+    return {
+      ...base,
+      allowed: true,
+      reason: "default_allow",
+      grantId: jitGrantId,
+    }
+  }
+  if (jitGrantId) {
+    return { ...base, allowed: true, reason: "jit_grant", grantId: jitGrantId }
+  }
+  return { ...base, allowed: false, reason: "default_deny" }
+}
+
+function normalizeAclSpec(
+  raw: unknown,
+  refusal: (status: number, message: string) => Error
+): ApiDataAclSpec {
+  if (!isRecord(raw)) throw refusal(400, "ACL spec must be an object.")
+  const id = typeof raw.id === "string" ? raw.id.trim() : ""
+  if (id.length > 64) throw refusal(400, "ACL id must be at most 64 bytes.")
+  const bucket = typeof raw.bucket === "string" ? raw.bucket.trim() : ""
+  if (bucket) {
+    const err = validateBucketName(bucket)
+    if (err) throw refusal(400, err)
+  }
+  const rulesRaw = Array.isArray(raw.rules) ? raw.rules : []
+  const rules: ApiDataAclRule[] = rulesRaw.map((item, i) => {
+    if (!isRecord(item)) throw refusal(400, `rule ${i} must be an object.`)
+    const action = item.action
+    if (action !== "allow" && action !== "deny") {
+      throw refusal(400, `rule ${i}: action must be allow or deny.`)
+    }
+    const peerKind = item.peerKind
+    if (
+      peerKind !== "any" &&
+      peerKind !== "id" &&
+      peerKind !== "realm" &&
+      peerKind !== "taint"
+    ) {
+      throw refusal(400, `rule ${i}: invalid peerKind.`)
+    }
+    const keyPrefix = typeof item.keyPrefix === "string" ? item.keyPrefix : ""
+    const prefixErr = validateKeyPrefix(keyPrefix)
+    if (prefixErr) throw refusal(400, prefixErr)
+    const ops = Array.isArray(item.ops)
+      ? item.ops.filter((o): o is ApiDataOpKind =>
+          (DATA_OPS as readonly string[]).includes(String(o))
+        )
+      : []
+    if (ops.length === 0) {
+      throw refusal(400, `rule ${i}: select at least one operation.`)
+    }
+    const prio = Number(item.priority ?? 100)
+    if (!Number.isInteger(prio) || prio < 0 || prio > 1_000_000) {
+      throw refusal(400, `rule ${i}: priority must be an integer 0..1000000.`)
+    }
+    const out: ApiDataAclRule = {
+      id: typeof item.id === "string" && item.id.trim() ? item.id.trim() : `rule-${i + 1}`,
+      action,
+      peerKind,
+      ops,
+      priority: prio,
+    }
+    if (peerKind === "id" && typeof item.peerId === "string" && item.peerId.trim()) {
+      out.peerId = item.peerId.trim()
+    }
+    if (peerKind === "realm" && typeof item.realmId === "string" && item.realmId.trim()) {
+      out.realmId = item.realmId.trim()
+    }
+    if (peerKind === "taint" && typeof item.taint === "string" && item.taint.trim()) {
+      out.taint = item.taint.trim()
+    }
+    if (keyPrefix) out.keyPrefix = keyPrefix
+    return out
+  })
+  const strList = (v: unknown) =>
+    Array.isArray(v)
+      ? v.map((x) => String(x).trim()).filter(Boolean)
+      : []
+  const canaryPrefixes = strList(raw.canaryPrefixes)
+  for (const cp of canaryPrefixes) {
+    const err = validateKeyPrefix(cp)
+    if (err) throw refusal(400, err)
+  }
+  const opsPerSec = Number(raw.opsPerSec ?? 0)
+  const maxConcurrentStreams = Number(raw.maxConcurrentStreams ?? 0)
+  if (!Number.isInteger(opsPerSec) || opsPerSec < 0 || opsPerSec > 1_000_000) {
+    throw refusal(400, "opsPerSec must be 0..1000000.")
+  }
+  if (
+    !Number.isInteger(maxConcurrentStreams) ||
+    maxConcurrentStreams < 0 ||
+    maxConcurrentStreams > 4096
+  ) {
+    throw refusal(400, "maxConcurrentStreams must be 0..4096.")
+  }
+  return {
+    id,
+    bucket,
+    defaultDeny: typeof raw.defaultDeny === "boolean" ? raw.defaultDeny : true,
+    rules,
+    residencyTaints: strList(raw.residencyTaints),
+    residencyRealms: strList(raw.residencyRealms),
+    canaryBucket: raw.canaryBucket === true,
+    canaryPrefixes,
+    requireJitDekWrap: raw.requireJitDekWrap === true,
+    opsPerSec,
+    maxConcurrentStreams,
+  }
+}
+
+export function createFixtureData(deps: {
+  refusal: (status: number, message: string) => Error
+  nodes: () => ApiNode[]
+  realmAnchorId: (realmId: string) => string
+  recordEvent: (
+    realmId: string,
+    nodeId: string | null,
+    action: ApiControlAction,
+    details: Record<string, unknown>
+  ) => void
+}) {
+  const iso = (ms: number) => new Date(ms).toISOString()
+  const seedAt = FIXTURE_NOW
+  let seq = 100
+  const nextId = (prefix: string) =>
+    `5f1c0a2e-0000-4000-8000-0000000${prefix}${String(++seq).padStart(3, "0")}`
+
+  const nodeByName = (name: string) => deps.nodes().find((n) => n.name === name)
+  const isValidFixtureAnchor = (v: string) => ANCHOR_ID.test(v) || deps.nodes().some((n) => n.anchorId === v)
+  const ws01 = nodeByName("ws-ops-01")
+  const ws02 = nodeByName("ws-ops-02")
+  const ws03 = nodeByName("ws-ops-03")
+  const gw2 = nodeByName("gateway-2")
+  const rug01 = nodeByName("rugged-01")
+  const bench1 = nodeByName("bench-1")
+
+  const buckets: StoredBucket[] = [
+    {
+      id: "5f1c0a2e-0000-4000-8000-0000000d0001",
+      realmId: "office",
+      name: "classified-intel",
+      description: "Primary analyst object store with canary prefix and JIT key wrap.",
+      lastKeyEpoch: 4,
+      resilienceNote: "RS(2,1) across site-a and site-b",
+      createdAt: iso(seedAt - 45 * DAY),
+      updatedAt: iso(seedAt - 2 * DAY),
+    },
+    {
+      id: "5f1c0a2e-0000-4000-8000-0000000d0002",
+      realmId: "office",
+      name: "ops-backups",
+      description: "Immutable quarterly compliance archives.",
+      lastKeyEpoch: 2,
+      resilienceNote: "Indefinite WORM hold enabled",
+      createdAt: iso(seedAt - 90 * DAY),
+      updatedAt: iso(seedAt - 5 * DAY),
+    },
+    {
+      id: "5f1c0a2e-0000-4000-8000-0000000d0003",
+      realmId: "office",
+      name: "field-telemetry",
+      description: "Unrestricted staging bucket awaiting ACL policy.",
+      lastKeyEpoch: 1,
+      resilienceNote: null,
+      createdAt: iso(seedAt - 14 * DAY),
+      updatedAt: iso(seedAt - 14 * DAY),
+    },
+    {
+      id: "5f1c0a2e-0000-4000-8000-0000000d0004",
+      realmId: "office",
+      name: "decoy-trap",
+      description: "Honeypot decoy bucket for suspect caller read redirects.",
+      lastKeyEpoch: 1,
+      resilienceNote: "Isolated synthetic fixtures only",
+      createdAt: iso(seedAt - 30 * DAY),
+      updatedAt: iso(seedAt - 30 * DAY),
+    },
+    {
+      id: "5f1c0a2e-0000-4000-8000-0000000d0005",
+      realmId: "field",
+      name: "field-logs",
+      description: "Disconnected vehicle uplink log uploads.",
+      lastKeyEpoch: 2,
+      resilienceNote: "Single-zone local cache",
+      createdAt: iso(seedAt - 20 * DAY),
+      updatedAt: iso(seedAt - 1 * DAY),
+    },
+    {
+      id: "5f1c0a2e-0000-4000-8000-0000000d0006",
+      realmId: "lab",
+      name: "lab-scratch",
+      description: "Test bench bucket for integration experiments.",
+      lastKeyEpoch: 1,
+      resilienceNote: null,
+      createdAt: iso(seedAt - 10 * DAY),
+      updatedAt: iso(seedAt - 10 * DAY),
+    },
+  ]
+
+  const acls: StoredAcl[] = [
+    {
+      id: "5f1c0a2e-0000-4000-8000-0000000da001",
+      realmId: "office",
+      bucket: "classified-intel",
+      name: "classified-intel ACL",
+      status: "active",
+      spec: {
+        id: "acl-classified-intel",
+        bucket: "classified-intel",
+        defaultDeny: true,
+        rules: [
+          {
+            id: "allow-office-read",
+            action: "allow",
+            peerKind: "realm",
+            realmId: deps.realmAnchorId("office"),
+            ops: ["get", "list"],
+            priority: 200,
+          },
+          {
+            id: "allow-ops-taint-write",
+            action: "allow",
+            peerKind: "taint",
+            taint: "office",
+            keyPrefix: "reports/",
+            ops: ["put", "admin"],
+            priority: 250,
+          },
+          {
+            id: "deny-delete-all",
+            action: "deny",
+            peerKind: "any",
+            ops: ["delete"],
+            priority: 900,
+          },
+        ],
+        residencyTaints: ["office"],
+        residencyRealms: [deps.realmAnchorId("office")],
+        canaryBucket: false,
+        canaryPrefixes: ["canary/"],
+        requireJitDekWrap: true,
+        opsPerSec: 500,
+        maxConcurrentStreams: 64,
+      },
+      notAfter: null,
+      reached: 2,
+      publishedAt: iso(seedAt - 2 * DAY),
+      createdAt: iso(seedAt - 30 * DAY),
+      updatedAt: iso(seedAt - 2 * DAY),
+    },
+    {
+      id: "5f1c0a2e-0000-4000-8000-0000000da002",
+      realmId: "office",
+      bucket: "ops-backups",
+      name: "ops-backups ACL",
+      status: "active",
+      spec: {
+        id: "acl-ops-backups",
+        bucket: "ops-backups",
+        defaultDeny: false,
+        rules: [
+          {
+            id: "allow-office-rw",
+            action: "allow",
+            peerKind: "realm",
+            realmId: deps.realmAnchorId("office"),
+            ops: ["get", "put", "list"],
+            priority: 100,
+          },
+        ],
+        residencyTaints: [],
+        residencyRealms: [],
+        canaryBucket: false,
+        canaryPrefixes: [],
+        requireJitDekWrap: false,
+        opsPerSec: 0,
+        maxConcurrentStreams: 0,
+      },
+      notAfter: null,
+      reached: 2,
+      publishedAt: iso(seedAt - 5 * DAY),
+      createdAt: iso(seedAt - 60 * DAY),
+      updatedAt: iso(seedAt - 5 * DAY),
+    },
+    {
+      id: "5f1c0a2e-0000-4000-8000-0000000da003",
+      realmId: "field",
+      bucket: "field-logs",
+      name: "field-logs ACL",
+      status: "active",
+      spec: {
+        id: "acl-field-logs",
+        bucket: "field-logs",
+        defaultDeny: true,
+        rules: [
+          {
+            id: "allow-field-realm",
+            action: "allow",
+            peerKind: "realm",
+            realmId: deps.realmAnchorId("field"),
+            ops: ["get", "put", "list"],
+            priority: 100,
+          },
+        ],
+        residencyTaints: [],
+        residencyRealms: [],
+        canaryBucket: false,
+        canaryPrefixes: [],
+        requireJitDekWrap: false,
+        opsPerSec: 120,
+        maxConcurrentStreams: 16,
+      },
+      notAfter: null,
+      reached: 1,
+      publishedAt: iso(seedAt - 1 * DAY),
+      createdAt: iso(seedAt - 20 * DAY),
+      updatedAt: iso(seedAt - 1 * DAY),
+    },
+  ]
+
+  const freezes: StoredFreeze[] = [
+    {
+      id: "5f1c0a2e-0000-4000-8000-0000000df001",
+      realmId: "office",
+      bucket: "ops-backups",
+      suspect: "",
+      reason: "Quarterly compliance hold",
+      decoyBucket: "",
+      status: "active",
+      notAfter: null,
+      reached: 2,
+      publishedAt: iso(seedAt - 5 * DAY),
+      createdAt: iso(seedAt - 5 * DAY),
+      updatedAt: iso(seedAt - 5 * DAY),
+    },
+    {
+      id: "5f1c0a2e-0000-4000-8000-0000000df002",
+      realmId: "office",
+      bucket: "classified-intel",
+      suspect: ws03?.anchorId ?? `anchor1${"s".repeat(52)}`,
+      reason: "Anomalous read spike detected on ws-ops-03",
+      decoyBucket: "decoy-trap",
+      status: "active",
+      notAfter: iso(seedAt + 1 * DAY),
+      reached: 2,
+      publishedAt: iso(seedAt - 4 * 3_600_000),
+      createdAt: iso(seedAt - 4 * 3_600_000),
+      updatedAt: iso(seedAt - 4 * 3_600_000),
+    },
+  ]
+
+  const ops: ApiDataOp[] = [
+    {
+      id: "5f1c0a2e-0000-4000-8000-0000000de001",
+      realmId: "office",
+      nodeId: ws01?.id ?? null,
+      op: "CANARY",
+      outcome: "canary",
+      callerAnchorId: ws03?.anchorId ?? null,
+      callerRealmPath: deps.realmAnchorId("office"),
+      bucket: "classified-intel",
+      objectId: "canary/keys-export-2026.tar",
+      manifestVersion: "v4",
+      shardIndex: 0,
+      bytes: 4096,
+      latencyMs: 3.4,
+      ruleId: "acl-classified-intel",
+      grantId: null,
+      pqcSuite: "ML-KEM-1024/ML-DSA-87",
+      observedAt: iso(seedAt - 18 * 60_000),
+    },
+    {
+      id: "5f1c0a2e-0000-4000-8000-0000000de002",
+      realmId: "office",
+      nodeId: ws01?.id ?? null,
+      op: "GET",
+      outcome: "redirected",
+      callerAnchorId: ws03?.anchorId ?? null,
+      callerRealmPath: deps.realmAnchorId("office"),
+      bucket: "classified-intel",
+      objectId: "reports/q3-brief.pdf",
+      manifestVersion: "v12",
+      shardIndex: 1,
+      bytes: 184320,
+      latencyMs: 6.1,
+      ruleId: "5f1c0a2e-0000-4000-8000-0000000df002",
+      grantId: null,
+      pqcSuite: "ML-KEM-1024/ML-DSA-87",
+      observedAt: iso(seedAt - 42 * 60_000),
+    },
+    {
+      id: "5f1c0a2e-0000-4000-8000-0000000de003",
+      realmId: "office",
+      nodeId: ws01?.id ?? null,
+      op: "PUT",
+      outcome: "ok",
+      callerAnchorId: ws01?.anchorId ?? null,
+      callerRealmPath: deps.realmAnchorId("office"),
+      bucket: "classified-intel",
+      objectId: "reports/2026-09-summary.json",
+      manifestVersion: "v3",
+      shardIndex: 0,
+      bytes: 524288,
+      latencyMs: 11.2,
+      ruleId: "allow-ops-taint-write",
+      grantId: "jit-412",
+      pqcSuite: "ML-KEM-1024/ML-DSA-87",
+      observedAt: iso(seedAt - 2 * 3_600_000),
+    },
+    {
+      id: "5f1c0a2e-0000-4000-8000-0000000de004",
+      realmId: "office",
+      nodeId: ws02?.id ?? null,
+      op: "DELETE",
+      outcome: "denied",
+      callerAnchorId: gw2?.anchorId ?? null,
+      callerRealmPath: deps.realmAnchorId("office"),
+      bucket: "ops-backups",
+      objectId: "fy26/q2-snapshot.zst",
+      manifestVersion: "v1",
+      shardIndex: null,
+      bytes: 0,
+      latencyMs: 0.9,
+      ruleId: "5f1c0a2e-0000-4000-8000-0000000df001",
+      grantId: null,
+      pqcSuite: "ML-KEM-1024/ML-DSA-87",
+      observedAt: iso(seedAt - 3 * 3_600_000),
+    },
+    {
+      id: "5f1c0a2e-0000-4000-8000-0000000de005",
+      realmId: "office",
+      nodeId: ws02?.id ?? null,
+      op: "REPAIR",
+      outcome: "ok",
+      callerAnchorId: ws02?.anchorId ?? null,
+      callerRealmPath: deps.realmAnchorId("office"),
+      bucket: "ops-backups",
+      objectId: "fy26/q3-snapshot.zst",
+      manifestVersion: "v2",
+      shardIndex: 2,
+      bytes: 16_777_216,
+      latencyMs: 48.5,
+      ruleId: null,
+      grantId: null,
+      pqcSuite: "ML-KEM-1024/ML-DSA-87",
+      observedAt: iso(seedAt - 5 * 3_600_000),
+    },
+    {
+      id: "5f1c0a2e-0000-4000-8000-0000000de006",
+      realmId: "office",
+      nodeId: gw2?.id ?? null,
+      op: "LIST",
+      outcome: "ok",
+      callerAnchorId: gw2?.anchorId ?? null,
+      callerRealmPath: deps.realmAnchorId("office"),
+      bucket: "field-telemetry",
+      objectId: "2026-09/",
+      manifestVersion: null,
+      shardIndex: null,
+      bytes: 8192,
+      latencyMs: 2.3,
+      ruleId: null,
+      grantId: null,
+      pqcSuite: "ML-KEM-1024/ML-DSA-87",
+      observedAt: iso(seedAt - 6 * 3_600_000),
+    },
+    {
+      id: "5f1c0a2e-0000-4000-8000-0000000de007",
+      realmId: "office",
+      nodeId: ws01?.id ?? null,
+      op: "KEY_ROTATE",
+      outcome: "ok",
+      callerAnchorId: ws01?.anchorId ?? null,
+      callerRealmPath: deps.realmAnchorId("office"),
+      bucket: "classified-intel",
+      objectId: null,
+      manifestVersion: "epoch-4",
+      shardIndex: null,
+      bytes: 0,
+      latencyMs: 142.0,
+      ruleId: null,
+      grantId: null,
+      pqcSuite: "ML-KEM-1024/ML-DSA-87",
+      observedAt: iso(seedAt - 12 * 3_600_000),
+    },
+    {
+      id: "5f1c0a2e-0000-4000-8000-0000000de008",
+      realmId: "field",
+      nodeId: rug01?.id ?? null,
+      op: "BITROT",
+      outcome: "error",
+      callerAnchorId: rug01?.anchorId ?? null,
+      callerRealmPath: deps.realmAnchorId("field"),
+      bucket: "field-logs",
+      objectId: "uplink/2026-09-22.log.enc",
+      manifestVersion: "v1",
+      shardIndex: 0,
+      bytes: 65536,
+      latencyMs: 7.8,
+      ruleId: null,
+      grantId: null,
+      pqcSuite: "ML-KEM-1024/ML-DSA-87",
+      observedAt: iso(seedAt - 7 * 3_600_000),
+    },
+    {
+      id: "5f1c0a2e-0000-4000-8000-0000000de009",
+      realmId: "lab",
+      nodeId: bench1?.id ?? null,
+      op: "PUT",
+      outcome: "ok",
+      callerAnchorId: bench1?.anchorId ?? null,
+      callerRealmPath: deps.realmAnchorId("lab"),
+      bucket: "lab-scratch",
+      objectId: "fixtures/smoke.bin",
+      manifestVersion: "v1",
+      shardIndex: 0,
+      bytes: 131072,
+      latencyMs: 4.9,
+      ruleId: null,
+      grantId: null,
+      pqcSuite: "ML-KEM-1024/ML-DSA-87",
+      observedAt: iso(seedAt - 4 * 3_600_000),
+    },
+  ]
+
+  function sweepExpired(realmId: string) {
+    const now = FIXTURE_NOW
+    for (const f of freezes) {
+      if (f.realmId === realmId && f.status === "active" && f.notAfter && Date.parse(f.notAfter) <= now) {
+        f.status = "expired"
+      }
+    }
+  }
+
+  function clusterHealth(realmIds: string[] | null): ApiDataClusterHealth {
+    const inScope = (r: string) => realmIds === null || realmIds.includes(r)
+    const dataNodesList = deps
+      .nodes()
+      .filter((n) => n.status === "active" && n.dataNode && inScope(n.realmId))
+      .map((n) => ({
+        id: n.id,
+        realmId: n.realmId,
+        name: n.name,
+        anchorId: n.anchorId,
+        role: n.role,
+        dataNode: true,
+        dataZone: n.dataZone ?? null,
+        dataS3Endpoint: n.dataS3Endpoint ?? null,
+        status: n.status,
+      }))
+    const zoneCounts = new Map<string, number>()
+    for (const n of dataNodesList) {
+      const z = n.dataZone || "unassigned"
+      zoneCounts.set(z, (zoneCounts.get(z) ?? 0) + 1)
+    }
+    const scopedBuckets = buckets.filter((b) => inScope(b.realmId))
+    const scopedFreezes = freezes.filter((f) => f.status === "active" && inScope(f.realmId))
+    const wormSet = new Set(
+      scopedFreezes.filter((f) => !f.suspect).map((f) => `${f.realmId}:${f.bucket}`)
+    )
+    const cutoff = FIXTURE_NOW - DAY
+    const recentOps = ops.filter((o) => inScope(o.realmId) && Date.parse(o.observedAt) >= cutoff)
+    return {
+      prometheus: "ok",
+      dataNodes: dataNodesList.length,
+      zones: [...zoneCounts.entries()]
+        .map(([zone, count]) => ({ zone, count }))
+        .sort((a, b) => a.zone.localeCompare(b.zone)),
+      nodes: dataNodesList,
+      metrics: {
+        opsTotal: 4280 + recentOps.length,
+        readBytesTotal: 1_820_400_000,
+        writtenBytesTotal: 642_150_000,
+        refusedTotal: 14,
+        repairsTotal: 3,
+        bitrotTotal: recentOps.filter((o) => o.op === "BITROT").length,
+        canaryHitsTotal: recentOps.filter((o) => o.op === "CANARY").length,
+        buckets: scopedBuckets.length,
+        objects: 1284 * scopedBuckets.length,
+        shards: 3852 * scopedBuckets.length,
+        storedBytes: 642_150_000,
+        activeStreams: dataNodesList.length * 4,
+      },
+      activeFreezes: scopedFreezes.length,
+      wormBuckets: wormSet.size,
+      buckets: scopedBuckets.length,
+      events24h: {
+        ops: recentOps.length,
+        refused: recentOps.filter((o) => o.outcome === "denied").length,
+        canaryHits: recentOps.filter((o) => o.op === "CANARY" || o.outcome === "canary").length,
+        bitrot: recentOps.filter((o) => o.op === "BITROT").length,
+        repairs: recentOps.filter((o) => o.op === "REPAIR").length,
+      },
+    }
+  }
+
+  function bucketViews(realmId: string): ApiDataBucket[] {
+    sweepExpired(realmId)
+    const cutoff = FIXTURE_NOW - DAY
+    return buckets
+      .filter((b) => b.realmId === realmId)
+      .sort((a, b) => a.name.localeCompare(b.name))
+      .map((b) => {
+        const acl = acls.find((a) => a.realmId === realmId && a.bucket === b.name && a.status === "active")
+        const bFreezes = freezes.filter(
+          (f) => f.realmId === realmId && f.bucket === b.name && f.status === "active"
+        )
+        const bOps = ops.filter(
+          (o) => o.realmId === realmId && o.bucket === b.name && Date.parse(o.observedAt) >= cutoff
+        )
+        return {
+          ...b,
+          ops24h: bOps.length,
+          refused24h: bOps.filter((o) => o.outcome === "denied").length,
+          hasAcl: Boolean(acl),
+          aclDefaultDeny: acl ? acl.spec.defaultDeny : null,
+          canaryEnabled: Boolean(
+            acl && (acl.spec.canaryBucket || acl.spec.canaryPrefixes.length > 0)
+          ),
+          wormLocked: bFreezes.some((f) => !f.suspect),
+          activeFreezes: bFreezes.length,
+        }
+      })
+  }
+
+  function queryAudit(
+    realmIds: string[] | null,
+    query: URLSearchParams,
+    ownedNodeIds: Set<string> | null,
+    ownedAnchors: Set<string> | null
+  ): ApiDataAuditPage {
+    const bucket = query.get("bucket")?.trim() || ""
+    const op = query.get("op")?.trim().toUpperCase() || ""
+    const outcome = query.get("outcome")?.trim().toLowerCase() || ""
+    const nodeId = query.get("nodeId")?.trim() || ""
+    const callerAnchorId = query.get("callerAnchorId")?.trim() || ""
+    const from = query.get("from")?.trim() || ""
+    const to = query.get("to")?.trim() || ""
+    const limit = Math.min(200, Math.max(1, Number(query.get("limit") ?? 50) || 50))
+    const offset = Number(query.get("cursor") ?? 0) || 0
+
+    let rows = ops.filter((o) => {
+      if (realmIds !== null && !realmIds.includes(o.realmId)) return false
+      if (ownedNodeIds && ownedAnchors) {
+        const matchNode = o.nodeId !== null && ownedNodeIds.has(o.nodeId)
+        const matchCaller = o.callerAnchorId !== null && ownedAnchors.has(o.callerAnchorId)
+        if (!matchNode && !matchCaller) return false
+      }
+      if (bucket && o.bucket !== bucket) return false
+      if (op && o.op.toUpperCase() !== op) return false
+      if (outcome && o.outcome.toLowerCase() !== outcome) return false
+      if (nodeId && o.nodeId !== nodeId) return false
+      if (callerAnchorId && o.callerAnchorId !== callerAnchorId) return false
+      if (from && Date.parse(o.observedAt) < Date.parse(from)) return false
+      if (to && Date.parse(o.observedAt) > Date.parse(to)) return false
+      return true
+    })
+    rows = [...rows].sort((a, b) => Date.parse(b.observedAt) - Date.parse(a.observedAt))
+    const slice = rows.slice(offset, offset + limit)
+    const nextCursor = offset + limit < rows.length ? String(offset + limit) : null
+    return { items: slice, nextCursor }
+  }
+
+  return {
+    clusterHealth,
+    queryAudit,
+    handleRealmData(ctx: {
+      realmId: string
+      method: string
+      sub: string | undefined
+      itemId: string | undefined
+      query: URLSearchParams
+      body: Record<string, unknown>
+      canWrite: boolean
+      canDecoy: boolean
+      ownedNodeIds: Set<string> | null
+      ownedAnchors: Set<string> | null
+    }): unknown {
+      const { realmId, method, sub, itemId, query, body, canWrite, canDecoy } = ctx
+
+      if (sub === "cluster" && method === "GET") {
+        return clusterHealth([realmId])
+      }
+      if (sub === "audit" && method === "GET") {
+        return queryAudit([realmId], query, ctx.ownedNodeIds, ctx.ownedAnchors)
+      }
+
+      // --- buckets ---------------------------------------------------------
+      if (sub === "buckets") {
+        if (method === "GET" && !itemId) return bucketViews(realmId)
+        if (method === "POST" && !itemId) {
+          if (!canWrite) throw deps.refusal(403, "Operator access required.")
+          const name = typeof body.name === "string" ? body.name.trim() : ""
+          const err = validateBucketName(name)
+          if (err) throw deps.refusal(400, err)
+          if (buckets.some((b) => b.realmId === realmId && b.name === name)) {
+            throw deps.refusal(409, `Bucket ${name} is already registered in this realm.`)
+          }
+          const now = iso(Date.now())
+          const made: StoredBucket = {
+            id: nextId("db"),
+            realmId,
+            name,
+            description: typeof body.description === "string" ? body.description.trim() || null : null,
+            lastKeyEpoch: 1,
+            resilienceNote:
+              typeof body.resilienceNote === "string" ? body.resilienceNote.trim() || null : null,
+            createdAt: now,
+            updatedAt: now,
+          }
+          buckets.push(made)
+          deps.recordEvent(realmId, null, "data-bucket-registered", { bucket: name })
+          return bucketViews(realmId).find((b) => b.id === made.id)!
+        }
+        if (method === "PUT" && itemId) {
+          if (!canWrite) throw deps.refusal(403, "Operator access required.")
+          const row = buckets.find((b) => b.realmId === realmId && b.id === itemId)
+          if (!row) throw deps.refusal(404, "Bucket not found.")
+          if (body.description !== undefined) {
+            row.description = typeof body.description === "string" ? body.description.trim() || null : null
+          }
+          if (body.resilienceNote !== undefined) {
+            row.resilienceNote =
+              typeof body.resilienceNote === "string" ? body.resilienceNote.trim() || null : null
+          }
+          row.updatedAt = iso(Date.now())
+          return bucketViews(realmId).find((b) => b.id === row.id)!
+        }
+        if (method === "DELETE" && itemId) {
+          if (!canWrite) throw deps.refusal(403, "Operator access required.")
+          const idx = buckets.findIndex((b) => b.realmId === realmId && b.id === itemId)
+          if (idx === -1) throw deps.refusal(404, "Bucket not found.")
+          const target = buckets[idx]
+          const hasAcl = acls.some(
+            (a) => a.realmId === realmId && a.bucket === target.name && a.status === "active"
+          )
+          const hasFreeze = freezes.some(
+            (f) => f.realmId === realmId && f.bucket === target.name && f.status === "active"
+          )
+          if (hasAcl || hasFreeze) {
+            throw deps.refusal(409, "Remove active ACL policies and freezes before deleting this bucket.")
+          }
+          buckets.splice(idx, 1)
+          deps.recordEvent(realmId, null, "data-bucket-deleted", { bucket: target.name })
+          return { id: itemId, deleted: true as const }
+        }
+      }
+
+      // --- ACLs ------------------------------------------------------------
+      if (sub === "acls") {
+        if (method === "GET" && !itemId) {
+          return acls
+            .filter((a) => a.realmId === realmId && a.status === "active")
+            .map((a) => redactAcl(a, canWrite))
+        }
+        if (method === "POST" && itemId === "simulate") {
+          const callerAnchorId = typeof body.callerAnchorId === "string" ? body.callerAnchorId.trim() : ""
+          if (!isValidFixtureAnchor(callerAnchorId)) {
+            throw deps.refusal(400, "callerAnchorId must be a valid AnchorID.")
+          }
+          const bucket = typeof body.bucket === "string" ? body.bucket.trim() : ""
+          const bErr = validateBucketName(bucket)
+          if (bErr) throw deps.refusal(400, bErr)
+          const op = String(body.op ?? "").toLowerCase() as ApiDataOpKind
+          if (!(DATA_OPS as readonly string[]).includes(op)) {
+            throw deps.refusal(400, "op must be one of get, put, delete, list, admin.")
+          }
+          const key = typeof body.key === "string" ? body.key : ""
+          const kErr = validateKeyPrefix(key)
+          if (kErr) throw deps.refusal(400, kErr)
+
+          sweepExpired(realmId)
+          const liveSpecs = acls
+            .filter((a) => a.realmId === realmId && a.status === "active")
+            .map((a) => a.spec)
+          let hasTaints = false
+          const effectiveAcls = [...liveSpecs]
+          if (body.draftSpec !== undefined) {
+            const draft = normalizeAclSpec(body.draftSpec, deps.refusal)
+            if (draft.residencyTaints.length > 0 || draft.rules.some((r) => r.peerKind === "taint")) {
+              if (!canWrite) throw deps.refusal(403, "Operator access required for taint rules.")
+            }
+            const replaced = effectiveAcls.findIndex((s) => s.bucket === draft.bucket)
+            if (replaced >= 0) effectiveAcls[replaced] = draft
+            else effectiveAcls.push(draft)
+          }
+          for (const s of effectiveAcls) {
+            if (s.residencyTaints.length > 0 || s.rules.some((r) => r.peerKind === "taint")) {
+              hasTaints = true
+            }
+          }
+          const sim = evaluateDataAccess({
+            callerAnchorId,
+            callerRealmPath: Array.isArray(body.callerRealmPath)
+              ? body.callerRealmPath.map(String)
+              : [deps.realmAnchorId(realmId)],
+            callerTaints: canWrite && Array.isArray(body.callerTaints)
+              ? body.callerTaints.map(String)
+              : [],
+            callerQuarantined: body.callerQuarantined === true,
+            callerJitGrantIds: Array.isArray(body.callerJitGrantIds)
+              ? body.callerJitGrantIds.map(String).filter(Boolean)
+              : [],
+            bucket,
+            key,
+            op,
+            acls: effectiveAcls,
+            freezes: freezes.filter((f) => f.realmId === realmId),
+            now: FIXTURE_NOW,
+          })
+          return { ...sim, taintsRedacted: hasTaints && !canWrite }
+        }
+        if (method === "GET" && itemId) {
+          const row = acls.find((a) => a.realmId === realmId && a.id === itemId && a.status === "active")
+          if (!row) throw deps.refusal(404, "ACL not found.")
+          return redactAcl(row, canWrite)
+        }
+        if (method === "POST" && !itemId) {
+          if (!canWrite) throw deps.refusal(403, "Operator access required.")
+          const spec = normalizeAclSpec(body.spec, deps.refusal)
+          if (acls.some((a) => a.realmId === realmId && a.bucket === spec.bucket && a.status === "active")) {
+            throw deps.refusal(409, `An ACL already exists for bucket ${spec.bucket || "(default)"}.`)
+          }
+          const now = iso(Date.now())
+          const made: StoredAcl = {
+            id: nextId("da"),
+            realmId,
+            bucket: spec.bucket,
+            name: typeof body.name === "string" && body.name.trim() ? body.name.trim() : `${spec.bucket || "default"} ACL`,
+            status: "active",
+            spec,
+            notAfter: typeof body.notAfter === "string" && body.notAfter ? body.notAfter : null,
+            reached: deps.nodes().filter((n) => n.realmId === realmId && n.dataNode && n.status === "active").length,
+            publishedAt: now,
+            createdAt: now,
+            updatedAt: now,
+          }
+          acls.push(made)
+          deps.recordEvent(realmId, null, "data-acl-published", {
+            bucket: spec.bucket,
+            rules: spec.rules.length,
+          })
+          return redactAcl(made, true)
+        }
+        if (method === "PUT" && itemId) {
+          if (!canWrite) throw deps.refusal(403, "Operator access required.")
+          const row = acls.find((a) => a.realmId === realmId && a.id === itemId && a.status === "active")
+          if (!row) throw deps.refusal(404, "ACL not found.")
+          if (body.spec !== undefined) {
+            row.spec = normalizeAclSpec(body.spec, deps.refusal)
+            row.bucket = row.spec.bucket
+          }
+          if (typeof body.name === "string" && body.name.trim()) row.name = body.name.trim()
+          if (body.notAfter !== undefined) {
+            row.notAfter = typeof body.notAfter === "string" && body.notAfter ? body.notAfter : null
+          }
+          row.updatedAt = iso(Date.now())
+          deps.recordEvent(realmId, null, "data-acl-published", {
+            bucket: row.bucket,
+            rules: row.spec.rules.length,
+          })
+          return redactAcl(row, true)
+        }
+        if (method === "DELETE" && itemId) {
+          if (!canWrite) throw deps.refusal(403, "Operator access required.")
+          const row = acls.find((a) => a.realmId === realmId && a.id === itemId && a.status === "active")
+          if (!row) throw deps.refusal(404, "ACL not found.")
+          row.status = "deleted"
+          row.updatedAt = iso(Date.now())
+          deps.recordEvent(realmId, null, "data-acl-deleted", { bucket: row.bucket })
+          return { id: itemId, status: "deleted" as const, reached: row.reached }
+        }
+      }
+
+      // --- freezes ---------------------------------------------------------
+      if (sub === "freezes") {
+        sweepExpired(realmId)
+        if (method === "GET" && !itemId) {
+          return freezes.filter((f) => f.realmId === realmId && f.status === "active") as ApiDataFreeze[]
+        }
+        if (method === "POST" && !itemId) {
+          if (!canWrite) throw deps.refusal(403, "Operator access required.")
+          const bucket = typeof body.bucket === "string" ? body.bucket.trim() : ""
+          if (bucket) {
+            const err = validateBucketName(bucket)
+            if (err) throw deps.refusal(400, err)
+          }
+          const suspect = typeof body.suspect === "string" ? body.suspect.trim() : ""
+          if (suspect && !isValidFixtureAnchor(suspect)) {
+            throw deps.refusal(400, "suspect must be a valid AnchorID.")
+          }
+          const decoyBucket = typeof body.decoyBucket === "string" ? body.decoyBucket.trim() : ""
+          if (decoyBucket) {
+            if (!canDecoy) {
+              throw deps.refusal(403, "Decoy bucket redirection requires admin access (node-control:write).")
+            }
+            if (!suspect) {
+              throw deps.refusal(400, "decoyBucket requires a suspect AnchorID.")
+            }
+            const err = validateBucketName(decoyBucket)
+            if (err) throw deps.refusal(400, err)
+            if (decoyBucket === bucket) {
+              throw deps.refusal(400, "decoyBucket must differ from the frozen bucket.")
+            }
+          }
+          const reason = typeof body.reason === "string" ? body.reason.trim() : ""
+          if (!reason) throw deps.refusal(400, "A reason is required for data freezes.")
+
+          const rawNotAfter = body.notAfter
+          let notAfter: string | null = null
+          if (rawNotAfter === null || rawNotAfter === undefined || rawNotAfter === "") {
+            // Decision 4A: indefinite hold only for whole-bucket WORM locks.
+            if (suspect || decoyBucket) {
+              throw deps.refusal(400, "Suspect and decoy freezes require a bounded expiry (max 7 days).")
+            }
+            notAfter = null
+          } else {
+            if (typeof rawNotAfter !== "string" || !RFC3339.test(rawNotAfter)) {
+              throw deps.refusal(400, "notAfter must be an RFC3339 timestamp.")
+            }
+            const expMs = Date.parse(rawNotAfter)
+            const nowMs = Date.now()
+            if (expMs <= nowMs) throw deps.refusal(400, "notAfter must be in the future.")
+            if ((suspect || decoyBucket) && expMs - nowMs > MAX_DATA_FREEZE_TTL_MS) {
+              throw deps.refusal(400, "Suspect and decoy freezes must expire within 7 days.")
+            }
+            notAfter = rawNotAfter
+          }
+          const now = iso(Date.now())
+          const made: StoredFreeze = {
+            id: nextId("df"),
+            realmId,
+            bucket,
+            suspect,
+            reason,
+            decoyBucket,
+            status: "active",
+            notAfter,
+            reached: deps.nodes().filter((n) => n.realmId === realmId && n.dataNode && n.status === "active").length,
+            publishedAt: now,
+            createdAt: now,
+            updatedAt: now,
+          }
+          freezes.unshift(made)
+          deps.recordEvent(realmId, null, "data-freeze-published", {
+            bucket,
+            suspect: suspect || undefined,
+            decoyBucket: decoyBucket || undefined,
+            indefinite: notAfter === null,
+          })
+          return made
+        }
+        if (method === "DELETE" && itemId) {
+          if (!canWrite) throw deps.refusal(403, "Operator access required.")
+          const row = freezes.find((f) => f.realmId === realmId && f.id === itemId && f.status === "active")
+          if (!row) throw deps.refusal(404, "Data freeze not found.")
+          if (row.decoyBucket && !canDecoy) {
+            throw deps.refusal(403, "Lifting a decoy-redirect freeze requires admin access (node-control:write).")
+          }
+          row.status = "deleted"
+          row.updatedAt = iso(Date.now())
+          deps.recordEvent(realmId, null, "data-freeze-deleted", {
+            bucket: row.bucket,
+            suspect: row.suspect || undefined,
+          })
+          return { id: itemId, status: "deleted" as const, reached: row.reached }
+        }
+      }
+
+      throw deps.refusal(404, `No fixture for ${method} /realms/${realmId}/data/${sub ?? ""}.`)
+    },
+  }
+}

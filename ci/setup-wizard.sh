@@ -194,6 +194,7 @@ standalone
 off
 
 
+
 n
 ANSWERS
     fail "helper run_first_install failed in $dir; output: $(tail -n 25 <<<"$out")"
@@ -224,6 +225,7 @@ OFFICIAL: Sensitive
 standalone
 off
 off
+on
 on
 n
 ANSWERS
@@ -268,14 +270,15 @@ ANSWERS
   else
     fail "standalone first install wrote wrong settings: host='$host' prof='$prof' mode='$mode' tls='$tls' upd='$upd' mark='$mark'"
   fi
-  # Protect off and Audit on, as answered: a stack that discovers, with its audits.
-  local protect audit
+  # Protect off, Audit on, and Data on, as answered.
+  local protect audit data
   protect="$(env_val "$dir/secrets/.env" GUARDIAN_PROTECT)"
   audit="$(env_val "$dir/secrets/.env" GUARDIAN_AUDIT)"
-  if [ "$protect" = off ] && [ "$audit" = on ]; then
-    ok "the wizard asks whether the console shows Protect and Audit, and writes the answers"
+  data="$(env_val "$dir/secrets/.env" GUARDIAN_DATA)"
+  if [ "$protect" = off ] && [ "$audit" = on ] && [ "$data" = on ]; then
+    ok "the wizard asks whether the console shows Protect, Audit and Data, and writes the answers"
   else
-    fail "the console's products were not written as answered: GUARDIAN_PROTECT='$protect' GUARDIAN_AUDIT='$audit'"
+    fail "the console's products were not written as answered: GUARDIAN_PROTECT='$protect' GUARDIAN_AUDIT='$audit' GUARDIAN_DATA='$data'"
   fi
 }
 
@@ -309,6 +312,7 @@ uk-mod
 
 standalone
 off
+
 
 
 n
@@ -357,6 +361,7 @@ MANAGERS
 USERS
 AUDITORS
 off
+
 
 
 n
@@ -409,6 +414,7 @@ us-dod
 
 standalone
 off
+
 
 
 n
@@ -468,6 +474,7 @@ us-dod
 
 standalone
 off
+
 
 
 y
@@ -575,6 +582,7 @@ us-dod
 
 standalone
 off
+
 
 
 n
@@ -847,6 +855,7 @@ standalone
 off
 
 
+
 n
 ANSWERS
     fail "own TLS initial install failed; output: $(tail -n 20 <<<"$out")"
@@ -888,23 +897,25 @@ ANSWERS
 test_update_asks_missing_products() {
   local dir="$WORK/upd-products" out=""
   run_first_install "$dir" "products.example.gov" || return
-  sed -i '/^GUARDIAN_PROTECT=/d; /^GUARDIAN_AUDIT=/d' "$dir/secrets/.env"
+  sed -i '/^GUARDIAN_PROTECT=/d; /^GUARDIAN_AUDIT=/d; /^GUARDIAN_DATA=/d' "$dir/secrets/.env"
 
   if ! run_setup_expect_99 out "$dir" --no-start --interactive <<'ANSWERS'; then
 maybe
 off
 
+
 ANSWERS
-    fail "update mode did not ask for the missing Protect and Audit; output: $(tail -n 25 <<<"$out")"
+    fail "update mode did not ask for the missing Protect, Audit and Data; output: $(tail -n 25 <<<"$out")"
     return
   fi
-  if grep -qF "Protect in the console" <<<"$out" && grep -qF "Audit in the console" <<<"$out" \
+  if grep -qF "Protect in the console" <<<"$out" && grep -qF "Audit in the console" <<<"$out" && grep -qF "Data in the console" <<<"$out" \
      && grep -qF "GUARDIAN_PROTECT must be on or off" <<<"$out" \
      && [ "$(env_val "$dir/secrets/.env" GUARDIAN_PROTECT)" = off ] \
-     && [ "$(env_val "$dir/secrets/.env" GUARDIAN_AUDIT)" = on ]; then
-    ok "update mode asks a missing Protect and Audit by name, on or off only"
+     && [ "$(env_val "$dir/secrets/.env" GUARDIAN_AUDIT)" = on ] \
+     && [ "$(env_val "$dir/secrets/.env" GUARDIAN_DATA)" = on ]; then
+    ok "update mode asks a missing Protect, Audit and Data by name, on or off only"
   else
-    fail "update mode wrote GUARDIAN_PROTECT='$(env_val "$dir/secrets/.env" GUARDIAN_PROTECT)' GUARDIAN_AUDIT='$(env_val "$dir/secrets/.env" GUARDIAN_AUDIT)'; output: $(tail -n 25 <<<"$out")"
+    fail "update mode wrote GUARDIAN_PROTECT='$(env_val "$dir/secrets/.env" GUARDIAN_PROTECT)' GUARDIAN_AUDIT='$(env_val "$dir/secrets/.env" GUARDIAN_AUDIT)' GUARDIAN_DATA='$(env_val "$dir/secrets/.env" GUARDIAN_DATA)'; output: $(tail -n 25 <<<"$out")"
   fi
   if grep -qF "whether the console shows Protect" <<<"$out" \
      && ! grep -qF "shows PROTECT" <<<"$out"; then
@@ -968,6 +979,7 @@ standalone
 off
 
 
+
 n
 ANSWERS
     fail "own TLS install for the tunnel failed; output: $(tail -n 20 <<<"$out")"
@@ -1017,6 +1029,7 @@ standalone
 off
 
 
+
 n
 ANSWERS
     fail "install with a second IPv4 failed; output: $(tail -n 20 <<<"$out")"
@@ -1064,6 +1077,7 @@ us-dod
 
 standalone
 off
+
 
 
 n
@@ -1127,18 +1141,19 @@ ANSWERS
 test_non_interactive_products() {
   local dir="$WORK/nonint-products" out="" rc=0
   run_first_install "$dir" "nonintprod.example.gov" || return
-  sed -i '/^GUARDIAN_PROTECT=/d; /^GUARDIAN_AUDIT=/d' "$dir/secrets/.env"
+  sed -i '/^GUARDIAN_PROTECT=/d; /^GUARDIAN_AUDIT=/d; /^GUARDIAN_DATA=/d' "$dir/secrets/.env"
   if ! run_setup_expect_99 out "$dir" --no-start --non-interactive; then
-    fail "a non-interactive update without Protect and Audit failed; output: $(tail -n 25 <<<"$out")"
+    fail "a non-interactive update without Protect, Audit and Data failed; output: $(tail -n 25 <<<"$out")"
     return
   fi
-  local protect audit
+  local protect audit data
   protect="$(env_val "$dir/secrets/.env" GUARDIAN_PROTECT)"
   audit="$(env_val "$dir/secrets/.env" GUARDIAN_AUDIT)"
-  if [ "${protect:-on}" = on ] && [ "${audit:-on}" = on ]; then
-    ok "a non-interactive update keeps a missing Protect and Audit on"
+  data="$(env_val "$dir/secrets/.env" GUARDIAN_DATA)"
+  if [ "${protect:-on}" = on ] && [ "${audit:-on}" = on ] && [ "${data:-on}" = on ]; then
+    ok "a non-interactive update keeps a missing Protect, Audit and Data on"
   else
-    fail "a non-interactive update wrote GUARDIAN_PROTECT='$protect' GUARDIAN_AUDIT='$audit'"
+    fail "a non-interactive update wrote GUARDIAN_PROTECT='$protect' GUARDIAN_AUDIT='$audit' GUARDIAN_DATA='$data'"
   fi
 
   sed -i 's/^GUARDIAN_PROTECT=.*//' "$dir/secrets/.env"
@@ -1182,6 +1197,7 @@ us-dod
 
 standalone
 off
+
 
 
 n

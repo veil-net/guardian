@@ -21,6 +21,7 @@ import { useAccounts } from "@/hooks/use-accounts"
 import { useAuditTests } from "@/hooks/use-audit"
 import { useCertificates } from "@/hooks/use-certificates"
 import { useConsole } from "@/hooks/use-console"
+import { useDataCluster } from "@/hooks/use-data"
 import { allRealmsCbomHref, useRealmInventories, type InventoryFilters } from "@/hooks/use-inventory"
 import { daysLeft, fdate, pct, plural } from "@/lib/guardian/format"
 import type { Tone } from "@/lib/guardian/tone"
@@ -114,7 +115,7 @@ function Overview() {
 }
 
 /** Within a level, the fleet first: a node is what an operator acts on soonest. */
-const PRODUCT_ORDER: Record<string, number> = { Protect: 0, Discover: 1, Manage: 2, Audit: 3 }
+const PRODUCT_ORDER: Record<string, number> = { Protect: 0, Data: 1, Discover: 2, Manage: 3, Audit: 4 }
 
 /**
  * A fleet item as a console with no Protect says it: a machine is an observer, opened in place or from Discover's
@@ -148,6 +149,7 @@ function useOverview(): { tiles: Tile[]; attention: AttentionItem[] } {
   const realmIds = g.realms.map((r) => r.id)
 
   const inventory = useRealmInventories(realmIds, INVENTORY, { enabled: g.can.discover })
+  const dataCluster = useDataCluster("all", g.can.dataRead)
   const accounts = useAccounts(g.can.manage)
   const certificates = useCertificates({ enabled: g.can.manage, poll: false })
   const tests = useAuditTests(g.can.audit)
@@ -469,6 +471,57 @@ function useOverview(): { tiles: Tile[]; attention: AttentionItem[] } {
             name: personName(a),
             href: personHref(a.id),
           })
+    }
+  }
+
+  // Data: encrypted object storage cluster health, buckets, WORM locks, and 24h events.
+  const data = product("data")
+  if (data && g.can.dataRead) {
+    const d = dataCluster.data
+    const nodeCount = d?.dataNodes ?? 0
+    const bucketCount = d?.buckets ?? 0
+    const wormCount = d?.wormBuckets ?? 0
+    const freezeCount = d?.activeFreezes ?? 0
+    const canaryHits = d?.events24h.canaryHits ?? 0
+    const bitrot = d?.events24h.bitrot ?? 0
+    const refused = d?.events24h.refused ?? 0
+    tiles.push({
+      key: "data",
+      area: data.title,
+      label: "Storage",
+      state: state(dataCluster.isPending, dataCluster.error),
+      figure: nodeCount,
+      context: `${plural(bucketCount, "bucket")} · ${plural(freezeCount, "active freeze")}`,
+      counts: [
+        { key: "worm", tone: wormCount > 0 ? "ok" : "muted", n: wormCount, word: "WORM locked" },
+        { key: "canary", tone: canaryHits > 0 ? "bad" : "muted", n: canaryHits, word: canaryHits === 1 ? "canary hit" : "canary hits" },
+        { key: "refused", tone: refused > 0 ? "warn" : "muted", n: refused, word: "refused 24h" },
+      ],
+      action: { href: data.href, label: "Open", name: data.title },
+    })
+    if (canaryHits > 0) {
+      attention.push({
+        key: "data:canary",
+        level: "critical",
+        area: "Data",
+        title: `${plural(canaryHits, "canary hit")} in the last 24 h`,
+        sub: "A caller touched a decoy bucket or canary key prefix.",
+        action: "Review activity",
+        name: "canary hits in Data activity",
+        href: "/data/audit?op=CANARY",
+      })
+    }
+    if (bitrot > 0) {
+      attention.push({
+        key: "data:bitrot",
+        level: "high",
+        area: "Data",
+        title: `${plural(bitrot, "bitrot event")} in the last 24 h`,
+        sub: "Run a scrub on affected storage nodes to verify shard integrity.",
+        action: "Open Data",
+        name: "bitrot events in Data",
+        href: "/data",
+      })
     }
   }
 

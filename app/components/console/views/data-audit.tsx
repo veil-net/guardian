@@ -1,0 +1,418 @@
+"use client"
+
+import * as React from "react"
+import { useSearchParams } from "next/navigation"
+import { RefreshCwIcon } from "lucide-react"
+import { cn } from "cn"
+
+import { Badge } from "@/components/ui/badge"
+import { Button } from "@/components/ui/button"
+import { Card } from "@/components/ui/card"
+import { Input } from "@/components/ui/input"
+import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select"
+import {
+  Sheet,
+  SheetContent,
+  SheetDescription,
+  SheetHeader,
+  SheetTitle,
+} from "@/components/ui/sheet"
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from "@/components/ui/table"
+import { CopyButton } from "@/components/console/copy-button"
+import { DataToolbar } from "@/components/console/data-toolbar"
+import { RequireCredential } from "@/components/console/first-run"
+import { ALL_REALMS } from "@/components/console/inventory/vocabulary"
+import {
+  Loading,
+  Page,
+  PageHeader,
+  StatusDot,
+  tableCell,
+  tableHead,
+  tableHeadRow,
+} from "@/components/console/primitives"
+import { RealmScope, useScopedParams } from "@/components/console/realm-scope"
+import { EmptyState, ReadError } from "@/components/console/states"
+import { useConsole } from "@/hooks/use-console"
+import { useDataAudit } from "@/hooks/use-data"
+import {
+  DATA_AUDIT_OPS,
+  DATA_AUDIT_OUTCOMES,
+  formatBytes,
+  type ApiDataOp,
+  type DataAuditFilters,
+} from "@/lib/guardian/data"
+import { DAY, ftime, short } from "@/lib/guardian/format"
+import { toneBadge, type Tone } from "@/lib/guardian/tone"
+
+const WINDOWS = [
+  { key: "1h", label: "Last 1 h", ms: 3_600_000 },
+  { key: "24h", label: "Last 24 h", ms: DAY },
+  { key: "7d", label: "Last 7 d", ms: 7 * DAY },
+  { key: "30d", label: "Last 30 d", ms: 30 * DAY },
+] as const
+
+const parse = (sp: URLSearchParams, realm: string) => ({
+  realm: sp.get("realm") ?? realm,
+  op: sp.get("op") ?? "",
+  outcome: sp.get("outcome") ?? "",
+  bucket: sp.get("bucket") ?? "",
+  window: sp.get("window") ?? "7d",
+})
+
+const hrefOf = (p: { realm: string; op: string; outcome: string; bucket: string; window: string }) => {
+  const qs = new URLSearchParams()
+  if (p.realm && p.realm !== ALL_REALMS) qs.set("realm", p.realm)
+  if (p.op) qs.set("op", p.op)
+  if (p.outcome) qs.set("outcome", p.outcome)
+  if (p.bucket) qs.set("bucket", p.bucket)
+  if (p.window && p.window !== "7d") qs.set("window", p.window)
+  const s = qs.toString()
+  return s ? `/data/audit?${s}` : "/data/audit"
+}
+
+function outcomeTone(outcome: string): Tone {
+  switch (outcome.toLowerCase()) {
+    case "ok":
+      return "ok"
+    case "denied":
+    case "error":
+    case "canary":
+      return "bad"
+    case "redirected":
+      return "warn"
+    default:
+      return "muted"
+  }
+}
+
+export function DataAuditView() {
+  return (
+    <RequireCredential>
+      <DataAudit />
+    </RequireCredential>
+  )
+}
+
+function DataAudit() {
+  const g = useConsole()
+  const sp = useSearchParams()
+  const [params, set, scope] = useScopedParams(parse, hrefOf)
+  const [cursor, setCursor] = React.useState<string | undefined>(undefined)
+  const [extraItems, setExtraItems] = React.useState<ApiDataOp[]>([])
+  const [selected, setSelected] = React.useState<ApiDataOp | null>(null)
+  const [bucketInput, setBucketInput] = React.useState(() => sp.get("bucket") ?? "")
+  const [anchorNow, setAnchorNow] = React.useState(() => Date.now())
+
+  const realmId = g.isUserOnly || scope === ALL_REALMS ? "all" : scope
+  const win = WINDOWS.find((w) => w.key === params.window) ?? WINDOWS[2]
+
+  const filters: DataAuditFilters = React.useMemo(() => {
+    const f: DataAuditFilters = { limit: 50 }
+    if (params.bucket) f.bucket = params.bucket
+    if (params.op) f.op = params.op
+    if (params.outcome) f.outcome = params.outcome
+    if (win) f.from = new Date(anchorNow - win.ms).toISOString()
+    if (cursor) f.cursor = cursor
+    return f
+  }, [params.bucket, params.op, params.outcome, win, anchorNow, cursor])
+
+  // Note: fixture mode uses FIXTURE_NOW (2026-09-23), so omit `from` when running on fixtures
+  // to avoid filtering out deterministic fixture audit records against wall clock.
+  const effectiveFilters: DataAuditFilters = React.useMemo(() => {
+    if (!g.live) {
+      const { from: _omit, ...rest } = filters
+      void _omit
+      return rest
+    }
+    return filters
+  }, [filters, g.live])
+
+  const query = useDataAudit(realmId, effectiveFilters, g.can.dataAudit)
+
+  const resetPaging = () => {
+    setCursor(undefined)
+    setExtraItems([])
+  }
+
+  const rows = React.useMemo(() => {
+    const first = query.data?.items ?? []
+    if (!cursor) return first
+    const seen = new Set(extraItems.map((x) => x.id))
+    return [...extraItems, ...first.filter((x) => !seen.has(x.id))]
+  }, [cursor, extraItems, query.data?.items])
+
+  const nodeNameByAnchor = React.useMemo(() => {
+    const map = new Map<string, string>()
+    for (const n of g.nodes) map.set(n.anchor, n.name)
+    return map
+  }, [g.nodes])
+
+  const nodeNameById = React.useMemo(() => {
+    const map = new Map<string, string>()
+    for (const n of g.nodes) map.set(n.id, n.name)
+    return map
+  }, [g.nodes])
+
+  const realmLabel = (id: string) => {
+    const r = g.realms.find((x) => x.id === id)
+    return r ? g.realmLabel(r) : id
+  }
+
+  return (
+    <Page>
+      <PageHeader
+        title="Activity"
+        description={
+          g.isUserOnly
+            ? "Data operations involving nodes you own."
+            : "Signed object-storage operations, canary triggers, repairs, and key rotations."
+        }
+        scope={!g.isUserOnly ? <RealmScope place="page" /> : undefined}
+      >
+        <Button
+          variant="outline"
+          onClick={() => {
+            resetPaging()
+            setAnchorNow(Date.now())
+            void query.refetch()
+          }}
+          disabled={query.isFetching}
+        >
+          <RefreshCwIcon data-icon="inline-start" className={cn(query.isFetching && "animate-spin")} />
+          Refresh
+        </Button>
+      </PageHeader>
+
+      <Card className="overflow-hidden p-0">
+        <div className="border-b p-3">
+          <DataToolbar>
+            <Input
+              aria-label="Filter by bucket"
+              placeholder="Filter bucket name"
+              value={bucketInput}
+              onChange={(e) => {
+                setBucketInput(e.target.value)
+                if (!e.target.value) {
+                  resetPaging()
+                  set({ bucket: "" })
+                }
+              }}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") {
+                  resetPaging()
+                  set({ bucket: bucketInput.trim() })
+                }
+              }}
+              className="h-8 w-full sm:w-48"
+            />
+            <NativeSelect
+              aria-label="Filter by operation"
+              value={params.op}
+              onChange={(e) => {
+                resetPaging()
+                set({ op: e.target.value })
+              }}
+              className="h-8"
+            >
+              <NativeSelectOption value="">All ops</NativeSelectOption>
+              {DATA_AUDIT_OPS.map((op) => (
+                <NativeSelectOption key={op} value={op}>
+                  {op}
+                </NativeSelectOption>
+              ))}
+            </NativeSelect>
+            <NativeSelect
+              aria-label="Filter by outcome"
+              value={params.outcome}
+              onChange={(e) => {
+                resetPaging()
+                set({ outcome: e.target.value })
+              }}
+              className="h-8"
+            >
+              <NativeSelectOption value="">All outcomes</NativeSelectOption>
+              {DATA_AUDIT_OUTCOMES.map((o) => (
+                <NativeSelectOption key={o} value={o}>
+                  {o}
+                </NativeSelectOption>
+              ))}
+            </NativeSelect>
+            <NativeSelect
+              aria-label="Time window"
+              value={params.window}
+              onChange={(e) => {
+                resetPaging()
+                set({ window: e.target.value })
+              }}
+              className="h-8"
+            >
+              {WINDOWS.map((w) => (
+                <NativeSelectOption key={w.key} value={w.key}>
+                  {w.label}
+                </NativeSelectOption>
+              ))}
+            </NativeSelect>
+          </DataToolbar>
+        </div>
+
+        {query.error ? (
+          <div className="p-4">
+            <ReadError title="Could not load data activity" error={query.error} retry={query} />
+          </div>
+        ) : query.isPending && rows.length === 0 ? (
+          <div className="p-6">
+            <Loading label="Loading data activity" />
+          </div>
+        ) : rows.length === 0 ? (
+          <EmptyState title="No data operations match">
+            Adjust the bucket, operation, outcome, or time window filters.
+          </EmptyState>
+        ) : (
+          <>
+            <div className="overflow-x-auto">
+              <Table>
+                <TableHeader>
+                  <TableRow className={tableHeadRow}>
+                    <TableHead className={tableHead}>Time</TableHead>
+                    <TableHead className={tableHead}>Bucket / Object</TableHead>
+                    <TableHead className={tableHead}>Op</TableHead>
+                    <TableHead className={tableHead}>Outcome</TableHead>
+                    <TableHead className={tableHead}>Caller</TableHead>
+                    <TableHead className={cn(tableHead, "text-right")}>Bytes</TableHead>
+                    <TableHead className={cn(tableHead, "text-right")}>Latency</TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {rows.map((op) => {
+                    const callerLabel = op.callerAnchorId
+                      ? (nodeNameByAnchor.get(op.callerAnchorId) ?? short(op.callerAnchorId))
+                      : "—"
+                    return (
+                      <TableRow
+                        key={op.id}
+                        className="cursor-pointer"
+                        onClick={() => setSelected(op)}
+                      >
+                        <TableCell className={cn(tableCell, "whitespace-nowrap text-xs text-muted-foreground")}>
+                          {ftime(op.observedAt)}
+                        </TableCell>
+                        <TableCell className={tableCell}>
+                          <button
+                            type="button"
+                            className="text-left"
+                            onClick={(e) => {
+                              e.stopPropagation()
+                              setSelected(op)
+                            }}
+                          >
+                            <div className="font-medium">{op.bucket ?? "—"}</div>
+                            {op.objectId && (
+                              <div className="max-w-xs truncate font-mono text-xs text-muted-foreground">
+                                {op.objectId}
+                              </div>
+                            )}
+                          </button>
+                        </TableCell>
+                        <TableCell className={tableCell}>
+                          <Badge variant="outline" className="font-mono text-xs">
+                            {op.op}
+                          </Badge>
+                        </TableCell>
+                        <TableCell className={tableCell}>
+                          <span className="inline-flex items-center gap-2"><StatusDot tone={outcomeTone(op.outcome)} /><span>{op.outcome}</span></span>
+                        </TableCell>
+                        <TableCell className={cn(tableCell, "text-xs")}>{callerLabel}</TableCell>
+                        <TableCell className={cn(tableCell, "text-right tabular-nums")}>
+                          {op.bytes > 0 ? formatBytes(op.bytes) : "—"}
+                        </TableCell>
+                        <TableCell className={cn(tableCell, "text-right tabular-nums text-xs")}>
+                          {op.latencyMs !== null ? `${op.latencyMs.toFixed(1)} ms` : "—"}
+                        </TableCell>
+                      </TableRow>
+                    )
+                  })}
+                </TableBody>
+              </Table>
+            </div>
+            {query.data?.nextCursor && (
+              <div className="flex justify-center border-t p-3">
+                <Button
+                  variant="outline"
+                  size="sm"
+                  disabled={query.isFetching}
+                  onClick={() => {
+                    setExtraItems(rows)
+                    setCursor(query.data!.nextCursor!)
+                  }}
+                >
+                  Load more
+                </Button>
+              </div>
+            )}
+          </>
+        )}
+      </Card>
+
+      <Sheet open={!!selected} onOpenChange={(o) => !o && setSelected(null)}>
+        <SheetContent className="sm:max-w-md">
+          {selected && (
+            <>
+              <SheetHeader>
+                <SheetTitle className="flex items-center gap-2">
+                  <span>{selected.op}</span>
+                  <Badge variant="outline" className={toneBadge[outcomeTone(selected.outcome)]}>
+                    {selected.outcome}
+                  </Badge>
+                </SheetTitle>
+                <SheetDescription>{ftime(selected.observedAt)}</SheetDescription>
+              </SheetHeader>
+              <dl className="grid grid-cols-[7.5rem_1fr] gap-y-2.5 px-4 pb-6 text-sm">
+                <dt className="text-muted-foreground">Realm</dt>
+                <dd>{realmLabel(selected.realmId)}</dd>
+                <dt className="text-muted-foreground">Storage node</dt>
+                <dd>{selected.nodeId ? (nodeNameById.get(selected.nodeId) ?? short(selected.nodeId)) : "—"}</dd>
+                <dt className="text-muted-foreground">Bucket</dt>
+                <dd className="font-mono text-xs">{selected.bucket ?? "—"}</dd>
+                <dt className="text-muted-foreground">Object</dt>
+                <dd className="break-all font-mono text-xs">{selected.objectId ?? "—"}</dd>
+                <dt className="text-muted-foreground">Caller</dt>
+                <dd className="flex items-center gap-1.5 font-mono text-xs">
+                  <span>
+                    {selected.callerAnchorId
+                      ? (nodeNameByAnchor.get(selected.callerAnchorId) ?? short(selected.callerAnchorId))
+                      : "—"}
+                  </span>
+                  {selected.callerAnchorId && (
+                    <CopyButton value={selected.callerAnchorId} label="Copy caller Anchor ID" />
+                  )}
+                </dd>
+                <dt className="text-muted-foreground">Manifest ver.</dt>
+                <dd className="font-mono text-xs">{selected.manifestVersion ?? "—"}</dd>
+                <dt className="text-muted-foreground">Shard index</dt>
+                <dd>{selected.shardIndex !== null ? selected.shardIndex : "—"}</dd>
+                <dt className="text-muted-foreground">Bytes</dt>
+                <dd>{selected.bytes > 0 ? formatBytes(selected.bytes) : "0 B"}</dd>
+                <dt className="text-muted-foreground">Latency</dt>
+                <dd>{selected.latencyMs !== null ? `${selected.latencyMs.toFixed(1)} ms` : "—"}</dd>
+                <dt className="text-muted-foreground">Rule ID</dt>
+                <dd className="break-all font-mono text-xs">{selected.ruleId ?? "—"}</dd>
+                <dt className="text-muted-foreground">JIT grant ID</dt>
+                <dd className="break-all font-mono text-xs">{selected.grantId ?? "—"}</dd>
+                <dt className="text-muted-foreground">PQC suite</dt>
+                <dd className="font-mono text-xs">{selected.pqcSuite ?? "—"}</dd>
+              </dl>
+            </>
+          )}
+        </SheetContent>
+      </Sheet>
+    </Page>
+  )
+}

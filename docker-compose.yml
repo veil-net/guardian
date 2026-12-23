@@ -516,10 +516,11 @@ services:
       GUARDIAN_OTLP_ENDPOINT: "${GUARDIAN_OTLP_ENDPOINT:-}"
       GUARDIAN_BIND_ADDR: "${GUARDIAN_BIND_ADDR:-0.0.0.0}"
       GUARDIAN_TLS: "${GUARDIAN_TLS:-internal}"
-      # Whether the console shows Protect and Audit; off hides their screens
-      # alone, and the API, which never reads them, answers the same.
+      # Whether the console shows Protect, Audit and Data; off hides their
+      # screens alone, and the API, which never reads them, answers the same.
       GUARDIAN_PROTECT: "${GUARDIAN_PROTECT:-on}"
       GUARDIAN_AUDIT: "${GUARDIAN_AUDIT:-on}"
+      GUARDIAN_DATA: "${GUARDIAN_DATA:-on}"
       GUARDIAN_INGRESS: "${GUARDIAN_INGRESS:-direct}"
       NODE_BASE: "${NODE_BASE:-node:26-trixie-slim}"
       OIDC_CLIENT_ID: guardian-app

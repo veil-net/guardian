@@ -3144,14 +3144,15 @@ prompt_brokered_settings() {
   done
 }
 
-# prompt_product <GUARDIAN_PROTECT|GUARDIAN_AUDIT> [new] -- asks whether the
-# console shows that product, on or off, until it is one of them; `new` says
-# first that an update found it unset.
+# prompt_product <GUARDIAN_PROTECT|GUARDIAN_AUDIT|GUARDIAN_DATA> [new] -- asks
+# whether the console shows that product, on or off, until it is one of them;
+# `new` says first that an update found it unset.
 prompt_product() {
   local key="$1" name label val
   case "$key" in
     GUARDIAN_PROTECT) name=Protect label="the overlay, its nodes, realms and access" ;;
     GUARDIAN_AUDIT) name=Audit label="compliance tests, evidence and outside audits" ;;
+    GUARDIAN_DATA) name=Data label="encrypted storage cluster, buckets, ACLs and activity" ;;
   esac
   [ "${2:-}" != new ] || info "new setting: whether the console shows ${name}"
   label="${name} in the console: ${label} (on | off)"
@@ -3274,7 +3275,7 @@ wizard_first_install() {
   # on unless turned off, for a stack that only discovers. Off hides the screens
   # alone: the API answers the same either way.
   local product
-  for product in GUARDIAN_PROTECT GUARDIAN_AUDIT; do
+  for product in GUARDIAN_PROTECT GUARDIAN_AUDIT GUARDIAN_DATA; do
     prompt_product "$product"
   done
 
@@ -3656,14 +3657,14 @@ wizard_update() {
   fi
   # An install from before the console's products has neither: ask them by
   # name, as the first install does.
-  for key in GUARDIAN_PROTECT GUARDIAN_AUDIT; do
+  for key in GUARDIAN_PROTECT GUARDIAN_AUDIT GUARDIAN_DATA; do
     if [ -z "${CONF[$key]:-}" ]; then
       prompted=1
       prompt_product "$key" new
       UPDATED_KEYS+=("$key")
     fi
   done
-  for key in GUARDIAN_CONSOLE_CONTROL GUARDIAN_CONFLUX_UPDATES GUARDIAN_PROTECT GUARDIAN_AUDIT; do
+  for key in GUARDIAN_CONSOLE_CONTROL GUARDIAN_CONFLUX_UPDATES GUARDIAN_PROTECT GUARDIAN_AUDIT GUARDIAN_DATA; do
     if [ -n "${CONF[$key]:-}" ]; then
       case "${CONF[$key]}" in
         on|off) ;;
@@ -4057,7 +4058,7 @@ esac
 
 # Whether the console shows Protect and Audit, each on unless turned off. The
 # app reads them; the API never does.
-for key in GUARDIAN_PROTECT GUARDIAN_AUDIT; do
+for key in GUARDIAN_PROTECT GUARDIAN_AUDIT GUARDIAN_DATA; do
   case "${CONF[$key]:-on}" in
     on | off) ;;
     *) problem "${key}=${CONF[$key]} must be on or off" ;;
@@ -6478,7 +6479,7 @@ ${B}$([ "$START" -eq 1 ] && echo "Guardian is running." || echo "Setup complete.
   certificate ${TLS_MODE}
   conflux     $([ "$CONFLUX_CHANNEL" = local ] && echo "local, the one given; never replaced" || echo "${CONFLUX_CHANNEL}, $([ "${CONF[GUARDIAN_CONFLUX_UPDATES]:-on}" = on ] && echo "kept current hourly" || echo "the image's; updates off")"), pinned to ${GUARDIAN_PIN}
   telemetry   ${OTLP_ENDPOINT}, flows on unless turned off per node
-  console     Discover$([ "${CONF[GUARDIAN_PROTECT]:-on}" = on ] && echo ", Protect")$([ "${CONF[GUARDIAN_AUDIT]:-on}" = on ] && echo ", Audit"), Manage
+  console     Discover$([ "${CONF[GUARDIAN_PROTECT]:-on}" = on ] && echo ", Protect")$([ "${CONF[GUARDIAN_DATA]:-on}" = on ] && echo ", Data"), Manage$([ "${CONF[GUARDIAN_AUDIT]:-on}" = on ] && echo ", Audit")
   secrets     ./secrets/ -- the settings (secrets/.env), the credential, every
               generated secret and the PKI. Back it up, apart from the database.
   operators   ${OPERATORS}

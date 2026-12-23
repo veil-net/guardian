@@ -235,3 +235,12 @@ test("with Audit off, an outside auditor is told the audits are not open here, n
   await page.goto("/overview")
   await expect(page.getByRole("heading", { level: 1, name: "Audits are not available" })).toBeVisible()
 })
+
+test("with Data off, the console hides Data and its addresses answer not found", async ({ page }) => {
+  await productsOff(page, "data")
+  await page.goto("/overview")
+  await expect(page.getByRole("heading", { name: "Overview", level: 1 })).toBeVisible()
+  await expect(products(page).getByRole("link", { name: "Data", exact: true })).toHaveCount(0)
+  await expect(page.locator('a[href^="/data"]')).toHaveCount(0)
+  for (const path of ["/data", "/data/buckets", "/data/audit"]) await notFound(page, path)
+})

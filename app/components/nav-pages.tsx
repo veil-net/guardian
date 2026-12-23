@@ -3,6 +3,7 @@
 import * as React from "react"
 import {
   ClipboardCheckIcon,
+  DatabaseIcon,
   LayersIcon,
   LayoutDashboardIcon,
   RadarIcon,
@@ -22,7 +23,7 @@ export interface NavItem {
   badge?: { text: string; tone: Tone; label: string }
 }
 
-export type ProductId = "overview" | "discover" | "protect" | "manage" | "audit" | "deployment"
+export type ProductId = "overview" | "discover" | "protect" | "data" | "manage" | "audit" | "deployment"
 
 export interface NavProduct {
   id: ProductId
@@ -132,6 +133,18 @@ export function useNavPages(): {
       ...(agent ? [agentPage("/protect/agent")] : []),
     ],
   }
+  const data: NavProduct = {
+    id: "data",
+    title: "Data",
+    tagline: "Encrypted storage and ACLs",
+    href: "/data",
+    icon: <DatabaseIcon />,
+    pages: [
+      { title: "Overview", href: "/data" },
+      { title: "Buckets", href: "/data/buckets" },
+      { title: "Activity", href: "/data/audit" },
+    ],
+  }
   const manage: NavProduct = {
     id: "manage",
     title: "Manage",
@@ -174,13 +187,13 @@ export function useNavPages(): {
     ],
   }
 
-  const every = [overview, discover, protect, manage, audit, deployment]
+  const every = [overview, discover, protect, data, manage, audit, deployment]
   // Each role sees ONLY the products and pages it may access — absent, never disabled:
-  // - Admin: Overview, Discover, Protect, Manage, Audit + Stack & compliance / Settings
-  // - Manager (any realms): Overview, Discover, Protect, Manage (for the realms they operate), Audit (read-only)
-  // - Auditor: Audit (landing), Discover (read-only), Protect (Policies & Temporary access read-only), Manage (read-only) — no Stack
-  // - User: Overview, Protect (owned nodes, telemetry, temporary access, agent; no Realms, Policies, Access or Renewals)
-  // With GUARDIAN_PROTECT or GUARDIAN_AUDIT off, that product is absent for every role (`can`).
+  // - Admin: Overview, Discover, Protect, Data, Manage, Audit + Stack & compliance / Settings
+  // - Manager (any realms): Overview, Discover, Protect, Data, Manage (for the realms they operate), Audit (read-only)
+  // - Auditor: Audit (landing), Discover (read-only), Protect (Policies & Temporary access read-only), Data (read-only), Manage (read-only) — no Stack
+  // - User: Overview, Protect (owned nodes, telemetry, temporary access, agent), Data (owned-node Activity only)
+  // With GUARDIAN_PROTECT, GUARDIAN_AUDIT, or GUARDIAN_DATA off, that product is absent for every role (`can`).
   const discoverForRole: NavProduct = g.can.manage
     ? discover
     : { ...discover, pages: discover.pages.filter((p) => p.href !== "/discover/endpoints") }
@@ -197,18 +210,27 @@ export function useNavPages(): {
       { title: "Temporary access", href: "/protect/jit" },
     ],
   }
+  const dataForRole: NavProduct = g.isUserOnly
+    ? {
+        ...data,
+        href: "/data/audit",
+        pages: [{ title: "Activity", href: "/data/audit" }],
+      }
+    : data
 
   const products: NavProduct[] = g.isAuditorOnly
     ? [
         ...(g.can.audit ? [audit] : []),
         discoverForRole,
         ...(g.products.protect ? [protectForAuditor] : []),
+        ...(g.can.dataRead ? [data] : []),
         manage,
       ]
     : [
         overview,
         ...(g.can.discover ? [discoverForRole] : []),
         ...(g.can.protect ? [protectForRole] : []),
+        ...(g.can.data ? [dataForRole] : []),
         ...(g.can.manage ? [manage] : []),
         ...(g.can.audit ? [audit] : []),
       ]
