@@ -45,6 +45,7 @@ Unrecognised fields are preserved verbatim across renewals: `enrol.Manifest` sto
 | `listenPort` | Genesis nodes only | Public listen port from `publicAddr` (overridable via `--port`) |
 | `fallbackListen`, `fallbackDomain`, `fallbackPath` | Genesis nodes with fallback enabled | TCP fallback listener (`:<port>`), optional ACME domain (`tls: "acme"`), and HTTPS path when HTTPS carrier is enabled; imported once at `conflux enrol` |
 | `gateway`, `exit` | Gateway members only | `gateway: true` (and `exit: true` for internet exit). Used by `conflux enrol` strictly to print the matching `Next:` command hint (`conflux up --serve-exit --gateway` or `conflux up --gateway --subnet SUBNET`); never applied automatically |
+| `dataNode`, `outboundOnly` | Optional boolean hints | `dataNode: true` (commissioned as a PQC RAID data node) and `outboundOnly: true` (commissioned as outbound-only). Used by `conflux enrol` strictly to print the matching `Next:` command hint (`conflux datanode`, `--data`, or `--outbound-only`); never applied automatically |
 
 ---
 
@@ -219,7 +220,7 @@ Guardian must never:
 - **Expose an unauthenticated enrolment route.** Nodes are commissioned by operators and installed via `conflux enrol`.
 - **Require `conflux` to understand a new manifest field without a coordinated release** (§1).
 - **Expose identity seeds, renewal secrets, or collector secrets outside manifest endpoints** (commissioning response, `GET /realms/:id/nodes/:id/manifest`, and the single response creating a CLI control manifest).
-- **Grant overlay control capabilities (`BLOCK`, `TAINT`, `SUBNETS`, `TELEMETRY`) to fleet node manifests.**
+- **Grant overlay control capabilities (`BLOCK`, `TAINT`, `SUBNETS`, `TELEMETRY`, `POLICY`, `DATA`) to fleet node manifests.**
 
 ---
 
@@ -232,14 +233,14 @@ When `GUARDIAN_CONSOLE_CONTROL=off`, `POST /realms/:id/control-credentials` issu
 | `formatVersion`, `kind` | `1`, `"anchor"` |
 | `identity` | Ephemeral hex seed generated for this request only; never stored in Guardian |
 | `genesis`, `realm`, `bootstrap`, `fallbackPeers` | Same as a machine manifest (`fallbackPeers` omitted when empty) |
-| `chain` | Credential under the realm root carrying requested capabilities (`CAPABILITY_BLOCK`, `CAPABILITY_TAINT`, `CAPABILITY_SUBNETS`) for 1–24 hours |
+| `chain` | Credential under the realm root carrying requested capabilities (`CAPABILITY_BLOCK`, `CAPABILITY_TAINT`, `CAPABILITY_SUBNETS`, `CAPABILITY_POLICY`, `CAPABILITY_DATA`) for 1–24 hours |
 | `notAfter`, `issuedAt` | Validity window |
 | `taints` | `["guardian-cli-<32 hex>"]` (isolated compartment that cannot exchange data with member nodes; control orders still pass) |
 | `relay`, `useExit` | `false`, `false` |
 | `renewalUrl`, `renewalAuth`, `renewalSecret` | **All omitted** so `conflux` treats the manifest as fixed-term |
 | `ipv4`, `export`, `listenPort`, `lanDiscovery` | Omitted |
 
-Operators install the manifest on a host without an existing `conflux` credential, run control commands (`conflux connect`, `block`, `unblock`, `taints`, `subnets`), and clean up with `conflux uninstall --yes`.
+Operators install the manifest on a host without an existing `conflux` credential, run control commands (`conflux connect`, `block`, `unblock`, `taints`, `subnets`, `policy-rules`, `quarantine`, `unquarantine`, `jit`, `revoke-jit`, `kill-flows`, `rekey`, `data-acl`, `data-freeze`), and clean up with `conflux uninstall --yes`.
 
 ---
 
