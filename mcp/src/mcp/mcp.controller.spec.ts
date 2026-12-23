@@ -1287,7 +1287,9 @@ describe('McpController (Streamable HTTP)', () => {
       },
       'Bearer tok-p3-full',
     ).expect(200);
-    expect(parseRpc<{ isError?: boolean }>(zeroPort.text).result.isError).not.toBe(true);
+    expect(
+      parseRpc<{ isError?: boolean }>(zeroPort.text).result.isError,
+    ).not.toBe(true);
     expect(api.post).toHaveBeenCalledWith(
       `/realms/${REALM_ID}/policies`,
       expect.anything(),
@@ -1314,7 +1316,9 @@ describe('McpController (Streamable HTTP)', () => {
       },
       'Bearer tok-p3-full',
     ).expect(200);
-    expect(parseRpc<{ isError?: boolean }>(freezePadded.text).result.isError).not.toBe(true);
+    expect(
+      parseRpc<{ isError?: boolean }>(freezePadded.text).result.isError,
+    ).not.toBe(true);
     expect(api.post).toHaveBeenCalledWith(
       `/realms/${REALM_ID}/policies`,
       expect.anything(),
@@ -1340,7 +1344,9 @@ describe('McpController (Streamable HTTP)', () => {
       },
       'Bearer tok-p3-full',
     ).expect(200);
-    expect(parseRpc<{ isError?: boolean }>(revokePadded.text).result.isError).not.toBe(true);
+    expect(
+      parseRpc<{ isError?: boolean }>(revokePadded.text).result.isError,
+    ).not.toBe(true);
     expect(api.post).toHaveBeenCalledWith(
       `/realms/${REALM_ID}/jit-grants/${GRANT_ROW_ID}/revoke`,
       expect.anything(),
@@ -1399,5 +1405,180 @@ describe('McpController (Streamable HTTP)', () => {
         true,
       );
     }
+  });
+
+  it('registers scoped data-plane MCP tools, omits rotate_bucket_key, and enforces TTL + decoyBucket dual-scope', async () => {
+    const SUSPECT = `anchor${'a'.repeat(51)}q`;
+    const FREEZE_ID = '00000000-0000-4000-8000-000000000099';
+    api.get.mockResolvedValue({ items: [] });
+    api.post.mockResolvedValue({ ok: true });
+    api.delete.mockResolvedValue({ ok: true });
+
+    // Reader with data-audit:read + data-nodes:read sees read tools only.
+    auth.authenticate.mockResolvedValue({
+      accessToken: 'tok-data-read',
+      subject: 'sub-data-read',
+      username: 'service-account-data-read',
+      clientId: 'data-read',
+      serviceAccountId: '00000000-0000-4000-8000-000000000041',
+      scopes: new Set(['data-audit:read', 'data-nodes:read']),
+      realmScope: 'all',
+    });
+    const readList = await rpc(
+      { jsonrpc: '2.0', id: 801, method: 'tools/list' },
+      'Bearer tok-data-read',
+    ).expect(200);
+    const readTools = parseRpc<{ tools: Array<{ name: string }> }>(
+      readList.text,
+    ).result.tools.map((t) => t.name);
+    expect(readTools).toContain('query_data_ops');
+    expect(readTools).toContain('get_data_cluster_health');
+    expect(readTools).not.toContain('freeze_data_bucket');
+    expect(readTools).not.toContain('unfreeze_data_bucket');
+    expect(readTools).not.toContain('rotate_bucket_key');
+
+    await rpc(
+      {
+        jsonrpc: '2.0',
+        id: 802,
+        method: 'tools/call',
+        params: {
+          name: 'query_data_ops',
+          arguments: {
+            realmId: REALM_ID,
+            bucket: 'backups',
+            outcome: 'refused',
+          },
+        },
+      },
+      'Bearer tok-data-read',
+    ).expect(200);
+    expect(api.get).toHaveBeenCalledWith(
+      `/realms/${REALM_ID}/data/audit`,
+      expect.anything(),
+      { bucket: 'backups', outcome: 'refused' },
+    );
+
+    await rpc(
+      {
+        jsonrpc: '2.0',
+        id: 803,
+        method: 'tools/call',
+        params: { name: 'get_data_cluster_health', arguments: {} },
+      },
+      'Bearer tok-data-read',
+    ).expect(200);
+    expect(api.get).toHaveBeenCalledWith('/data/cluster', expect.anything());
+
+    // data-nodes:write without node-control:write can freeze/unfreeze but cannot set decoyBucket.
+    auth.authenticate.mockResolvedValue({
+      accessToken: 'tok-data-write',
+      subject: 'sub-data-write',
+      username: 'service-account-data-write',
+      clientId: 'data-write',
+      serviceAccountId: '00000000-0000-4000-8000-000000000042',
+      scopes: new Set(['data-nodes:write']),
+      realmScope: 'all',
+    });
+    const noDecoy = await rpc(
+      {
+        jsonrpc: '2.0',
+        id: 804,
+        method: 'tools/call',
+        params: {
+          name: 'freeze_data_bucket',
+          arguments: {
+            realmId: REALM_ID,
+            bucket: 'backups',
+            suspect: SUSPECT,
+            decoyBucket: 'decoy-backups',
+            durationMinutes: 15,
+          },
+        },
+      },
+      'Bearer tok-data-write',
+    ).expect(200);
+    expect(parseRpc<{ isError?: boolean }>(noDecoy.text).result.isError).toBe(
+      true,
+    );
+
+    // Missing or >60m durationMinutes must fail.
+    for (const [id, extra] of [
+      [805, {}],
+      [806, { durationMinutes: 61 }],
+      [807, { durationMinutes: 0 }],
+    ] as const) {
+      const bad = await rpc(
+        {
+          jsonrpc: '2.0',
+          id,
+          method: 'tools/call',
+          params: {
+            name: 'freeze_data_bucket',
+            arguments: { realmId: REALM_ID, bucket: 'backups', ...extra },
+          },
+        },
+        'Bearer tok-data-write',
+      ).expect(200);
+      expect(parseRpc<{ isError?: boolean }>(bad.text).result.isError).toBe(
+        true,
+      );
+    }
+
+    const okFreeze = await rpc(
+      {
+        jsonrpc: '2.0',
+        id: 808,
+        method: 'tools/call',
+        params: {
+          name: 'freeze_data_bucket',
+          arguments: {
+            realmId: REALM_ID,
+            bucket: 'backups',
+            reason: 'ransomware alert',
+            durationMinutes: 30,
+          },
+        },
+      },
+      'Bearer tok-data-write',
+    ).expect(200);
+    expect(
+      parseRpc<{ isError?: boolean }>(okFreeze.text).result.isError,
+    ).not.toBe(true);
+    expect(api.post).toHaveBeenCalledWith(
+      `/realms/${REALM_ID}/data/freezes`,
+      expect.anything(),
+      expect.objectContaining({
+        bucket: 'backups',
+        reason: 'ransomware alert',
+      }),
+    );
+    const postCalls = api.post.mock.calls as Array<
+      [string, unknown, { notAfter?: string } | undefined]
+    >;
+    const frzCall = postCalls.find(
+      (c) => c[0] === `/realms/${REALM_ID}/data/freezes`,
+    );
+    expect(frzCall?.[2]?.notAfter).toMatch(/^\d{4}-\d{2}-\d{2}T/);
+
+    const okUnfreeze = await rpc(
+      {
+        jsonrpc: '2.0',
+        id: 809,
+        method: 'tools/call',
+        params: {
+          name: 'unfreeze_data_bucket',
+          arguments: { realmId: REALM_ID, freezeId: FREEZE_ID },
+        },
+      },
+      'Bearer tok-data-write',
+    ).expect(200);
+    expect(
+      parseRpc<{ isError?: boolean }>(okUnfreeze.text).result.isError,
+    ).not.toBe(true);
+    expect(api.delete).toHaveBeenCalledWith(
+      `/realms/${REALM_ID}/data/freezes/${FREEZE_ID}`,
+      expect.anything(),
+    );
   });
 });
