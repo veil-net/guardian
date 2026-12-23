@@ -13,6 +13,7 @@ import type {
   ApiUpdatePolicyBody,
 } from "@/lib/guardian/api-types"
 import { jsonBody, read, retryUnlessAnswered } from "@/lib/query"
+import { controlKeys, settleRecord } from "@/hooks/use-control"
 import { realmKeys } from "@/hooks/use-realms"
 
 const enc = encodeURIComponent
@@ -49,7 +50,7 @@ export function useCreatePolicy(realmId: string) {
     onSettled: () =>
       Promise.all([
         client.invalidateQueries({ queryKey: policyKeys.all(realmId) }),
-        client.invalidateQueries({ queryKey: [...realmKeys.realm(realmId), "control-events"] }),
+        settleRecord(client, realmId),
       ]),
   })
 }
@@ -64,7 +65,7 @@ export function useUpdatePolicy(realmId: string) {
     onSettled: () =>
       Promise.all([
         client.invalidateQueries({ queryKey: policyKeys.all(realmId) }),
-        client.invalidateQueries({ queryKey: [...realmKeys.realm(realmId), "control-events"] }),
+        settleRecord(client, realmId),
       ]),
   })
 }
@@ -79,7 +80,7 @@ export function useDeletePolicy(realmId: string) {
     onSettled: () =>
       Promise.all([
         client.invalidateQueries({ queryKey: policyKeys.all(realmId) }),
-        client.invalidateQueries({ queryKey: [...realmKeys.realm(realmId), "control-events"] }),
+        settleRecord(client, realmId),
       ]),
   })
 }
@@ -97,7 +98,7 @@ export function useExtendPolicy(realmId: string) {
     onSettled: () =>
       Promise.all([
         client.invalidateQueries({ queryKey: policyKeys.all(realmId) }),
-        client.invalidateQueries({ queryKey: [...realmKeys.realm(realmId), "control-events"] }),
+        settleRecord(client, realmId),
       ]),
   })
 }
@@ -115,8 +116,8 @@ export function usePromotePolicyToBlock(realmId: string) {
     onSettled: () =>
       Promise.all([
         client.invalidateQueries({ queryKey: policyKeys.all(realmId) }),
-        client.invalidateQueries({ queryKey: [...realmKeys.realm(realmId), "blocks"] }),
-        client.invalidateQueries({ queryKey: [...realmKeys.realm(realmId), "control-events"] }),
+        client.invalidateQueries({ queryKey: controlKeys.blocks(realmId) }),
+        settleRecord(client, realmId),
       ]),
   })
 }

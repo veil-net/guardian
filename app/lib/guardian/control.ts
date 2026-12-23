@@ -6,13 +6,13 @@ export const GRANT_ID_PRINTABLE = /^[\x21-\x7e]*$/
 /** `anchor`'s `proto.MaxWireTime` (`1<<62 - 1` ns) in ms: `2116-02-20T23:53:38.427Z`. */
 export const MAX_WIRE_TIME_MS = 4_611_686_018_427
 
-function parseIpv4(addr: string): number[] | null {
+export function parseIpv4(addr: string): number[] | null {
   if (!/^(0|[1-9]\d{0,2})(\.(0|[1-9]\d{0,2})){3}$/.test(addr)) return null
   const parts = addr.split(".").map(Number)
   return parts.every((o) => o >= 0 && o <= 255) ? parts : null
 }
 
-function parseIpv6Groups(addr: string): number[] | null {
+export function parseIpv6Groups(addr: string): number[] | null {
   if (!addr || addr.includes("%") || addr.includes(":::")) return null
   const halves = addr.split("::")
   if (halves.length > 2) return null

@@ -9,6 +9,7 @@ import type {
   ApiRevokeJitResult,
 } from "@/lib/guardian/api-types"
 import { jsonBody, read, retryUnlessAnswered } from "@/lib/query"
+import { settleRecord } from "@/hooks/use-control"
 import { realmKeys } from "@/hooks/use-realms"
 
 const enc = encodeURIComponent
@@ -44,20 +45,7 @@ export function useRequestJitGrant(realmId: string) {
     onSettled: () =>
       Promise.all([
         client.invalidateQueries({ queryKey: jitKeys.all(realmId) }),
-        client.invalidateQueries({ queryKey: [...realmKeys.realm(realmId), "control-events"] }),
-      ]),
-  })
-}
-
-export function useCreateJitGrant(realmId: string) {
-  const client = useQueryClient()
-  return useMutation({
-    mutationFn: async (body: ApiRequestJitBody) =>
-      read<ApiJitGrant>(await fetch(base(realmId), { method: "POST", ...jsonBody(body) })),
-    onSettled: () =>
-      Promise.all([
-        client.invalidateQueries({ queryKey: jitKeys.all(realmId) }),
-        client.invalidateQueries({ queryKey: [...realmKeys.realm(realmId), "control-events"] }),
+        settleRecord(client, realmId),
       ]),
   })
 }
@@ -70,7 +58,7 @@ export function useApproveJitGrant(realmId: string) {
     onSettled: () =>
       Promise.all([
         client.invalidateQueries({ queryKey: jitKeys.all(realmId) }),
-        client.invalidateQueries({ queryKey: [...realmKeys.realm(realmId), "control-events"] }),
+        settleRecord(client, realmId),
       ]),
   })
 }
@@ -88,7 +76,7 @@ export function useDenyJitGrant(realmId: string) {
     onSettled: () =>
       Promise.all([
         client.invalidateQueries({ queryKey: jitKeys.all(realmId) }),
-        client.invalidateQueries({ queryKey: [...realmKeys.realm(realmId), "control-events"] }),
+        settleRecord(client, realmId),
       ]),
   })
 }
@@ -106,7 +94,7 @@ export function useExtendJitGrant(realmId: string) {
     onSettled: () =>
       Promise.all([
         client.invalidateQueries({ queryKey: jitKeys.all(realmId) }),
-        client.invalidateQueries({ queryKey: [...realmKeys.realm(realmId), "control-events"] }),
+        settleRecord(client, realmId),
       ]),
   })
 }
@@ -124,7 +112,7 @@ export function useRevokeJitGrant(realmId: string) {
     onSettled: () =>
       Promise.all([
         client.invalidateQueries({ queryKey: jitKeys.all(realmId) }),
-        client.invalidateQueries({ queryKey: [...realmKeys.realm(realmId), "control-events"] }),
+        settleRecord(client, realmId),
       ]),
   })
 }

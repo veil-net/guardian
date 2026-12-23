@@ -36,7 +36,9 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table"
-import { DataToolbar, NoMatch, TableSearch } from "@/components/console/data-toolbar"
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
+import { DataPager, usePager } from "@/components/console/data-pager"
+import { DataToolbar, NoMatch, TableRefresh, TableSearch } from "@/components/console/data-toolbar"
 import { useFallbackRealm } from "@/components/console/discover/scope"
 import { RequireCredential } from "@/components/console/first-run"
 import { InfoTip } from "@/components/console/info-tip"
@@ -56,7 +58,8 @@ import {
 } from "@/components/console/primitives"
 import { RealmScope, useScopedParams } from "@/components/console/realm-scope"
 import { emptyCard, EmptyState, ReadError, RoleRequired } from "@/components/console/states"
-import { StepsForm, stepsDialog, useSteps } from "@/components/console/steps"
+import { StepsForm, StepsReview, stepsDialog, useSteps } from "@/components/console/steps"
+import { ProductPages } from "@/components/product-pages"
 import { useConsole } from "@/hooks/use-console"
 import {
   useCreatePolicy,
@@ -73,25 +76,20 @@ import type {
   ApiRuleSpec,
   ApiSimulationResult,
 } from "@/lib/guardian/api-types"
+import { parseIpv4, parseIpv6Groups } from "@/lib/guardian/control"
 import { getNow } from "@/lib/guardian/format"
-import { toneBadge } from "@/lib/guardian/tone"
+import {
+  ACTIVE_DEFENSE_KINDS,
+  detectShadowed,
+  PROTO_LABEL,
+  remainingMinutes,
+  sortRules,
+  TTL_PRESETS,
+} from "@/lib/guardian/policies"
+import { toneBadge, toneText } from "@/lib/guardian/tone"
 
 type PolicyTab = "rules" | "defense" | "controls"
 type RuleFilter = "all" | "allow" | "deny" | "paused"
-
-const ACTIVE_DEFENSE_KINDS = new Set<ApiPolicyKind>([
-  "tarpit",
-  "mirage",
-  "freeze-egress",
-  "redirect",
-])
-
-const TTL_PRESETS: Array<{ label: string; minutes: number }> = [
-  { label: "15m", minutes: 15 },
-  { label: "30m", minutes: 30 },
-  { label: "1h", minutes: 60 },
-  { label: "6h", minutes: 360 },
-]
 
 const RATE_PRESETS: Record<
   string,
@@ -102,12 +100,25 @@ const RATE_PRESETS: Record<
   strict: { label: "Strict", packetsPerSec: 10_000, synsPerSec: 300, newFlowsPerSec: 500 },
 }
 
-const PROTO_LABEL = (proto: number) =>
-  proto === 6 ? "TCP" : proto === 17 ? "UDP" : proto === 1 ? "ICMP" : proto === 58 ? "ICMPv6" : proto === 0 ? "Any" : `Proto ${proto}`
+const DEFENSE_LABEL: Record<string, string> = {
+  tarpit: "Tarpit (slow down attacker)",
+  mirage: "Mirage (fake open ports)",
+  "freeze-egress": "Freeze egress (stop outbound data)",
+  canary: "Decoy trap (canary address)",
+  redirect: "Redirect to honeypot",
+}
 
-function remainingMinutes(notAfter: string | null): number | null {
-  if (!notAfter) return null
-  return Math.max(0, Math.round((Date.parse(notAfter) - getNow()) / 60_000))
+const protoLabel = (proto: number) => PROTO_LABEL[proto] ?? `Proto ${proto}`
+
+function isValidCidrPrefix(raw: string): boolean {
+  const parts = raw.trim().split("/")
+  if (parts.length !== 2) return false
+  const [ip, bitsStr] = parts
+  if (!ip || !/^\d+$/.test(bitsStr)) return false
+  const bits = Number(bitsStr)
+  if (parseIpv4(ip)) return bits >= 0 && bits <= 32
+  if (parseIpv6Groups(ip)) return bits >= 0 && bits <= 128
+  return false
 }
 
 function formatRemaining(mins: number | null): string {
@@ -116,43 +127,6 @@ function formatRemaining(mins: number | null): string {
   if (mins < 60) return `Ends in ${mins}m`
   if (mins < 1440) return `Ends in ${Math.round(mins / 60)}h`
   return `Ends in ${Math.round(mins / 1440)}d`
-}
-
-function detectShadowed(rules: ApiRuleSpec[]): Map<string, { byIndex: number; byId: string }> {
-  const active = rules
-    .map((r, idx) => ({ r, idx }))
-    .filter(({ r }) => r.enabled !== false)
-    .sort((a, b) => {
-      if (b.r.priority !== a.r.priority) return b.r.priority - a.r.priority
-      if (a.r.action === b.r.action) return a.idx - b.idx
-      return a.r.action === "deny" ? -1 : 1
-    })
-
-  const out = new Map<string, { byIndex: number; byId: string }>()
-  for (let j = 1; j < active.length; j++) {
-    const lo = active[j].r
-    for (let i = 0; i < j; i++) {
-      const hi = active[i].r
-      const samePeer =
-        hi.peerKind === "any" ||
-        (hi.peerKind === lo.peerKind &&
-          ((hi.peerKind === "id" && hi.peerId === lo.peerId) ||
-            (hi.peerKind === "realm" && hi.realmId === lo.realmId) ||
-            (hi.peerKind === "taint" && !hi.taintRedacted && !lo.taintRedacted && hi.taint === lo.taint)))
-      const sameDst =
-        hi.dstKind === "any" ||
-        (hi.dstKind === lo.dstKind && (hi.dstKind !== "prefix" || hi.dstPrefix === lo.dstPrefix))
-      const sameProto = hi.proto === 0 || hi.proto === lo.proto
-      const samePorts =
-        (hi.portMin === 0 && hi.portMax === 0) ||
-        (lo.portMin >= hi.portMin && lo.portMax <= hi.portMax)
-      if (samePeer && sameDst && sameProto && samePorts) {
-        out.set(lo.id, { byIndex: active[i].idx + 1, byId: hi.id })
-        break
-      }
-    }
-  }
-  return out
 }
 
 function asRuleList(policy: ApiPolicy | undefined): ApiRuleSpec[] {
@@ -175,10 +149,68 @@ function dstLabel(r: ApiRuleSpec): string {
 }
 
 function svcLabel(r: ApiRuleSpec): string {
-  const p = PROTO_LABEL(r.proto)
+  const p = protoLabel(r.proto)
   if (!r.portMin && !r.portMax) return p
   if (r.portMin === r.portMax) return `${p}/${r.portMin}`
   return `${p}/${r.portMin}-${r.portMax}`
+}
+
+/**
+ * Computes rule priorities that guarantee `next` sorts in exact top-to-bottom
+ * order under `sortRules` (`priority DESC`, `deny` before `allow`, `id ASC`),
+ * preserving every unmoved rule's priority whenever a midpoint gap exists.
+ */
+function assignOrderPriorities(next: ApiRuleSpec[], movedIndex: number): ApiRuleSpec[] {
+  const fallback = () => next.map((r, idx) => ({ ...r, priority: (next.length - idx) * 10 }))
+  const prev = movedIndex > 0 ? next[movedIndex - 1] : null
+  const after = movedIndex < next.length - 1 ? next[movedIndex + 1] : null
+  let candidate: number | null = null
+
+  if (!prev && after) {
+    if (after.priority < 65535) candidate = after.priority + 1
+  } else if (prev && !after) {
+    if (prev.priority > 0) candidate = prev.priority - 1
+  } else if (prev && after && prev.priority - after.priority > 1) {
+    candidate = Math.floor((prev.priority + after.priority) / 2)
+  }
+
+  if (candidate === null || candidate < 0 || candidate > 65535) return fallback()
+  const updated = next.map((r, idx) => (idx === movedIndex ? { ...r, priority: candidate } : r))
+  const sortedIds = sortRules(updated).map((r) => r.id)
+  const expectedIds = updated.map((r) => r.id)
+  if (sortedIds.every((id, idx) => id === expectedIds[idx])) return updated
+  return fallback()
+}
+
+function IconTooltipButton({
+  label,
+  disabled,
+  onClick,
+  children,
+}: {
+  label: string
+  disabled?: boolean
+  onClick: () => void
+  children: React.ReactNode
+}) {
+  return (
+    <Tooltip>
+      <TooltipTrigger
+        render={
+          <Button
+            variant="ghost"
+            size="icon-xs"
+            aria-label={label}
+            disabled={disabled}
+            onClick={onClick}
+          />
+        }
+      >
+        {children}
+      </TooltipTrigger>
+      <TooltipContent>{label}</TooltipContent>
+    </Tooltip>
+  )
 }
 
 /**
@@ -225,6 +257,7 @@ function PoliciesContent() {
     open: false,
     editing: null,
   })
+  const [deleteRuleTarget, setDeleteRuleTarget] = React.useState<ApiRuleSpec | null>(null)
   const [simOpen, setSimOpen] = React.useState(false)
   const [defenseOpen, setDefenseOpen] = React.useState(false)
   const [blockTarget, setBlockTarget] = React.useState<ApiPolicy | null>(null)
@@ -237,6 +270,35 @@ function PoliciesContent() {
   const extendPolicy = useExtendPolicy(realmId)
   const promoteToBlock = usePromotePolicyToBlock(realmId)
   const simulate = useSimulateRules(realmId)
+
+  const canEdit = Boolean(realm) && g.can.policiesWrite && g.canOperateRealm(realm!.id)
+  const all = React.useMemo(() => policies.data ?? [], [policies.data])
+  const rulePolicy = all.find((p) => p.kind === "rules" && p.targetKey === "")
+  const rules = React.useMemo(() => sortRules(asRuleList(rulePolicy)), [rulePolicy])
+  const shadowed = React.useMemo(
+    () => detectShadowed(rules, { includeTaints: canEdit }).byId,
+    [rules, canEdit]
+  )
+
+  const q = ruleSearch.trim().toLowerCase()
+  const filteredRules = React.useMemo(
+    () =>
+      rules
+        .map((r, i) => ({ r, order: i + 1, conflict: shadowed.get(r.id) ?? null }))
+        .filter(({ r }) => {
+          if (ruleFilter === "allow" && r.action !== "allow") return false
+          if (ruleFilter === "deny" && r.action !== "deny") return false
+          if (ruleFilter === "paused" && r.enabled !== false) return false
+          if (q) {
+            const hay = `${r.name ?? ""} ${r.id} ${peerLabel(r)} ${dstLabel(r)} ${svcLabel(r)}`.toLowerCase()
+            if (!hay.includes(q)) return false
+          }
+          return true
+        }),
+    [rules, shadowed, ruleFilter, q]
+  )
+
+  const rulePager = usePager(filteredRules, 10, `${realmId}:${ruleFilter}:${q}`)
 
   if (!realm) {
     return (
@@ -252,20 +314,16 @@ function PoliciesContent() {
     )
   }
 
-  const canEdit = g.can.policiesWrite && g.canOperateRealm(realm.id)
   const canRedirect = g.can.redirect && canEdit
+  const canPromoteBlock = canRedirect && !g.cliControl
   const realmNodes = g.nodes
     .filter((n) => n.realm === realm.id && n.status === "active" && !n.observer)
     .map((n) => ({ id: n.id, name: n.name, anchorId: n.anchor }))
-  const nodeName = (id: string | null) => realmNodes.find((n) => n.id === id)?.name ?? (id ? id.slice(0, 8) : "Realm-wide")
+  const nodeName = (id: string | null) =>
+    realmNodes.find((n) => n.id === id)?.name ?? (id ? id.slice(0, 8) : "Realm-wide")
 
-  const all = policies.data ?? []
-  const rulePolicy = all.find((p) => p.kind === "rules" && p.targetKey === "")
-  const rules = asRuleList(rulePolicy)
   const defaultDeny = Boolean(rulePolicy?.spec.defaultDeny)
   const outboundOnly = Boolean(rulePolicy?.spec.outboundOnly)
-  const shadowed = detectShadowed(rules)
-
   const defenses = all.filter((p) => ACTIVE_DEFENSE_KINDS.has(p.kind))
   const canaryPolicy = all.find((p) => p.kind === "canary")
   const traps = (Array.isArray(canaryPolicy?.spec.rules) ? canaryPolicy.spec.rules : []) as Array<
@@ -279,36 +337,38 @@ function PoliciesContent() {
   const ratePolicy = all.find((p) => p.kind === "rate-limit")
   const dnsPolicy = all.find((p) => p.kind === "dns")
 
-  const q = ruleSearch.trim().toLowerCase()
-  const filteredRules = rules
-    .map((r, i) => ({ r, order: i + 1, conflict: shadowed.get(r.id) ?? null }))
-    .filter(({ r }) => {
-      if (ruleFilter === "allow" && r.action !== "allow") return false
-      if (ruleFilter === "deny" && r.action !== "deny") return false
-      if (ruleFilter === "paused" && r.enabled !== false) return false
-      if (q) {
-        const hay = `${r.name ?? ""} ${r.id} ${peerLabel(r)} ${dstLabel(r)} ${svcLabel(r)}`.toLowerCase()
-        if (!hay.includes(q)) return false
-      }
-      return true
-    })
+  const refreshHandle = {
+    lastUpdated: () => policies.dataUpdatedAt,
+    pending: policies.isFetching,
+    refresh: async () => {
+      await policies.refetch()
+    },
+  }
 
-  const saveRuleList = async (nextRules: ApiRuleSpec[], nextPosture?: { defaultDeny: boolean; outboundOnly: boolean }) => {
+  const saveRuleList = async (
+    nextRules: ApiRuleSpec[],
+    nextPosture?: { defaultDeny: boolean; outboundOnly: boolean }
+  ) => {
     const spec = {
       defaultDeny: nextPosture?.defaultDeny ?? defaultDeny,
       outboundOnly: nextPosture?.outboundOnly ?? outboundOnly,
       rules: nextRules,
     }
-    try {
-      if (rulePolicy) {
-        await updatePolicy.mutateAsync({ policyId: rulePolicy.id, body: { spec } })
-      } else {
-        await createPolicy.mutateAsync({ kind: "rules", name: `${realm.name} network rules`, spec })
-      }
-      g.flash("Rules published across realm")
-    } catch (err) {
-      g.flash(err instanceof Error ? err.message : "Could not save rules")
+    if (rulePolicy) {
+      await updatePolicy.mutateAsync({ policyId: rulePolicy.id, body: { spec } })
+    } else {
+      await createPolicy.mutateAsync({ kind: "rules", name: `${realm.name} network rules`, spec })
     }
+    g.flash("Rules published across realm")
+  }
+
+  const runRuleSave = (
+    nextRules: ApiRuleSpec[],
+    nextPosture?: { defaultDeny: boolean; outboundOnly: boolean }
+  ) => {
+    void saveRuleList(nextRules, nextPosture).catch((err) =>
+      g.flash(err instanceof Error ? err.message : "Could not save rules")
+    )
   }
 
   const moveRule = (index: number, delta: number) => {
@@ -317,9 +377,7 @@ function PoliciesContent() {
     const next = [...rules]
     const [item] = next.splice(index, 1)
     next.splice(target, 0, item)
-    // Adjust priorities so evaluation matches displayed top-to-bottom order.
-    const prioritized = next.map((r, idx) => ({ ...r, priority: (next.length - idx) * 10 }))
-    void saveRuleList(prioritized)
+    runRuleSave(assignOrderPriorities(next, target))
   }
 
   const moveAbove = (ruleId: string, targetId: string) => {
@@ -329,8 +387,19 @@ function PoliciesContent() {
     const next = [...rules]
     const [item] = next.splice(fromIdx, 1)
     next.splice(toIdx, 0, item)
-    const prioritized = next.map((r, idx) => ({ ...r, priority: (next.length - idx) * 10 }))
-    void saveRuleList(prioritized)
+    runRuleSave(assignOrderPriorities(next, toIdx))
+  }
+
+  const removeTrap = (trapId: unknown) => {
+    if (!canaryPolicy) return
+    const next = traps.filter((x) => x.id !== trapId)
+    const req =
+      next.length === 0
+        ? deletePolicy.mutateAsync(canaryPolicy.id)
+        : updatePolicy.mutateAsync({ policyId: canaryPolicy.id, body: { spec: { rules: next } } })
+    void req
+      .then(() => g.flash("Decoy trap removed"))
+      .catch((err) => g.flash(err instanceof Error ? err.message : "Could not remove trap"))
   }
 
   const actions =
@@ -362,6 +431,7 @@ function PoliciesContent() {
 
   return (
     <Page>
+      {g.isAuditorOnly && <ProductPages product="protect" />}
       <PageHeader
         title="Policies"
         description="Rules run top to bottom and apply automatically across the realm."
@@ -386,7 +456,10 @@ function PoliciesContent() {
           items={[
             {
               value: "rules",
-              label: shadowed.size > 0 ? `Network access (${rules.length}) · ${shadowed.size} alert` : `Network access (${rules.length})`,
+              label:
+                shadowed.size > 0
+                  ? `Network access (${rules.length}) · ${shadowed.size} alert`
+                  : `Network access (${rules.length})`,
             },
             { value: "defense", label: `Active defense & traps (${defenses.length + traps.length})` },
             { value: "controls", label: "Routing, limits, encryption & DNS" },
@@ -402,7 +475,7 @@ function PoliciesContent() {
                           checked={defaultDeny}
                           disabled={!canEdit || updatePolicy.isPending}
                           onCheckedChange={(checked) =>
-                            void saveRuleList(rules, { defaultDeny: Boolean(checked), outboundOnly })
+                            runRuleSave(rules, { defaultDeny: Boolean(checked), outboundOnly })
                           }
                         />
                         <span className="font-medium">Block unapproved traffic</span>
@@ -415,7 +488,7 @@ function PoliciesContent() {
                           checked={outboundOnly}
                           disabled={!canEdit || updatePolicy.isPending}
                           onCheckedChange={(checked) =>
-                            void saveRuleList(rules, { defaultDeny, outboundOnly: Boolean(checked) })
+                            runRuleSave(rules, { defaultDeny, outboundOnly: Boolean(checked) })
                           }
                         />
                         <span className="font-medium">Outbound-only mode</span>
@@ -450,6 +523,7 @@ function PoliciesContent() {
                           { value: "paused", label: "Paused", count: rules.filter((r) => r.enabled === false).length },
                         ]}
                       />
+                      <TableRefresh refresh={refreshHandle} label="Refresh policies" />
                     </DataToolbar>
 
                     {/* Desktop table */}
@@ -468,8 +542,9 @@ function PoliciesContent() {
                           </TableRow>
                         </TableHeader>
                         <TableBody>
-                          {filteredRules.map(({ r, order, conflict }) => {
+                          {rulePager.pageRows.map(({ r, order, conflict }) => {
                             const active = r.enabled !== false
+                            const conflictPos = conflict ? conflict.displayIndex + 1 : null
                             return (
                               <TableRow key={r.id} className={cn(!active && "opacity-60")}>
                                 <TableCell className={cn(tableCell, "whitespace-nowrap")}>
@@ -477,24 +552,20 @@ function PoliciesContent() {
                                     <span className="w-6 font-mono text-xs text-muted-foreground">#{order}</span>
                                     {canEdit && (
                                       <>
-                                        <Button
-                                          variant="ghost"
-                                          size="icon-xs"
-                                          aria-label={`Move ${r.name ?? r.id} up`}
+                                        <IconTooltipButton
+                                          label={`Move ${r.name ?? r.id} up`}
                                           disabled={order === 1}
                                           onClick={() => moveRule(order - 1, -1)}
                                         >
                                           <ArrowUpIcon />
-                                        </Button>
-                                        <Button
-                                          variant="ghost"
-                                          size="icon-xs"
-                                          aria-label={`Move ${r.name ?? r.id} down`}
+                                        </IconTooltipButton>
+                                        <IconTooltipButton
+                                          label={`Move ${r.name ?? r.id} down`}
                                           disabled={order === rules.length}
                                           onClick={() => moveRule(order - 1, 1)}
                                         >
                                           <ArrowDownIcon />
-                                        </Button>
+                                        </IconTooltipButton>
                                       </>
                                     )}
                                   </div>
@@ -502,18 +573,18 @@ function PoliciesContent() {
                                 <TableCell className={tableCell}>
                                   <div className="flex flex-wrap items-center gap-2">
                                     <span className="font-medium">{r.name ?? r.id}</span>
-                                    {conflict && (
+                                    {conflict && conflictPos !== null && (
                                       <>
                                         <Badge variant="outline" className={toneBadge.warn}>
-                                          Shadowed by #{conflict.byIndex}
+                                          Shadowed by #{conflictPos}
                                         </Badge>
                                         {canEdit && (
                                           <button
                                             type="button"
                                             className={cn(linkText, "cursor-pointer text-xs")}
-                                            onClick={() => moveAbove(r.id, conflict.byId)}
+                                            onClick={() => moveAbove(r.id, conflict.shadowedByRuleId)}
                                           >
-                                            Move above #{conflict.byIndex}
+                                            Move above #{conflictPos}
                                           </button>
                                         )}
                                       </>
@@ -538,10 +609,9 @@ function PoliciesContent() {
                                       variant="outline"
                                       size="xs"
                                       aria-label={`${active ? "Active" : "Paused"} (${r.name ?? r.id}): ${active ? "pause" : "resume"}`}
-                                      onClick={() => {
-                                        const next = rules.map((x) => (x.id === r.id ? { ...x, enabled: !active } : x))
-                                        void saveRuleList(next)
-                                      }}
+                                      onClick={() =>
+                                        runRuleSave(rules.map((x) => (x.id === r.id ? { ...x, enabled: !active } : x)))
+                                      }
                                     >
                                       {active ? "Active" : "Paused"}
                                     </Button>
@@ -552,22 +622,18 @@ function PoliciesContent() {
                                 <TableCell className={cn(tableCell, "whitespace-nowrap text-right")}>
                                   {canEdit && (
                                     <div className="inline-flex items-center gap-1">
-                                      <Button
-                                        variant="ghost"
-                                        size="icon-xs"
-                                        aria-label={`Edit ${r.name ?? r.id}`}
+                                      <IconTooltipButton
+                                        label={`Edit ${r.name ?? r.id}`}
                                         onClick={() => setRuleDialog({ open: true, editing: r })}
                                       >
                                         <PencilIcon />
-                                      </Button>
-                                      <Button
-                                        variant="ghost"
-                                        size="icon-xs"
-                                        aria-label={`Remove ${r.name ?? r.id}`}
-                                        onClick={() => void saveRuleList(rules.filter((x) => x.id !== r.id))}
+                                      </IconTooltipButton>
+                                      <IconTooltipButton
+                                        label={`Remove ${r.name ?? r.id}`}
+                                        onClick={() => setDeleteRuleTarget(r)}
                                       >
                                         <Trash2Icon />
-                                      </Button>
+                                      </IconTooltipButton>
                                     </div>
                                   )}
                                 </TableCell>
@@ -596,7 +662,7 @@ function PoliciesContent() {
                                 {defaultDeny ? "Block" : "Allow"}
                               </Badge>
                             </TableCell>
-                            <TableCell colSpan={5} className={cn(tableCell, "text-xs text-muted-foreground")}>
+                            <TableCell colSpan={5} className={cn(tableCell, "text-xs text-foreground/60")}>
                               Controlled by realm posture above
                             </TableCell>
                           </TableRow>
@@ -606,8 +672,9 @@ function PoliciesContent() {
 
                     {/* Mobile cards */}
                     <ul className="divide-y md:hidden">
-                      {filteredRules.map(({ r, order, conflict }) => {
+                      {rulePager.pageRows.map(({ r, order, conflict }) => {
                         const active = r.enabled !== false
+                        const conflictPos = conflict ? conflict.displayIndex + 1 : null
                         return (
                           <li key={r.id} className={cn("space-y-2 p-4", !active && "opacity-60")}>
                             <div className="flex items-start justify-between gap-2">
@@ -628,18 +695,18 @@ function PoliciesContent() {
                               </Badge>
                             </div>
                             <div className="font-mono text-xs text-muted-foreground">{svcLabel(r)}</div>
-                            {conflict && (
+                            {conflict && conflictPos !== null && (
                               <div className="flex flex-wrap items-center gap-2">
                                 <Badge variant="outline" className={toneBadge.warn}>
-                                  Shadowed by #{conflict.byIndex}
+                                  Shadowed by #{conflictPos}
                                 </Badge>
                                 {canEdit && (
                                   <button
                                     type="button"
                                     className={cn(linkText, "cursor-pointer text-xs")}
-                                    onClick={() => moveAbove(r.id, conflict.byId)}
+                                    onClick={() => moveAbove(r.id, conflict.shadowedByRuleId)}
                                   >
-                                    Move above #{conflict.byIndex}
+                                    Move above #{conflictPos}
                                   </button>
                                 )}
                               </div>
@@ -649,39 +716,34 @@ function PoliciesContent() {
                                 <Button
                                   variant="outline"
                                   size="xs"
-                                  onClick={() => {
-                                    const next = rules.map((x) => (x.id === r.id ? { ...x, enabled: !active } : x))
-                                    void saveRuleList(next)
-                                  }}
+                                  onClick={() =>
+                                    runRuleSave(rules.map((x) => (x.id === r.id ? { ...x, enabled: !active } : x)))
+                                  }
                                 >
                                   {active ? "Active" : "Paused"}
                                 </Button>
                                 <Button variant="outline" size="xs" onClick={() => setRuleDialog({ open: true, editing: r })}>
                                   Edit
                                 </Button>
-                                <Button
-                                  variant="ghost"
-                                  size="icon-xs"
-                                  aria-label={`Move ${r.name ?? r.id} up`}
+                                <IconTooltipButton
+                                  label={`Move ${r.name ?? r.id} up`}
                                   disabled={order === 1}
                                   onClick={() => moveRule(order - 1, -1)}
                                 >
                                   <ArrowUpIcon />
-                                </Button>
-                                <Button
-                                  variant="ghost"
-                                  size="icon-xs"
-                                  aria-label={`Move ${r.name ?? r.id} down`}
+                                </IconTooltipButton>
+                                <IconTooltipButton
+                                  label={`Move ${r.name ?? r.id} down`}
                                   disabled={order === rules.length}
                                   onClick={() => moveRule(order - 1, 1)}
                                 >
                                   <ArrowDownIcon />
-                                </Button>
+                                </IconTooltipButton>
                                 <Button
                                   variant="ghost"
                                   size="xs"
                                   className="ml-auto"
-                                  onClick={() => void saveRuleList(rules.filter((x) => x.id !== r.id))}
+                                  onClick={() => setDeleteRuleTarget(r)}
                                 >
                                   Remove
                                 </Button>
@@ -690,7 +752,20 @@ function PoliciesContent() {
                           </li>
                         )
                       })}
+                      {filteredRules.length === 0 && (
+                        <li className="p-6">
+                          <NoMatch
+                            onClear={() => {
+                              setRuleSearch("")
+                              setRuleFilter("all")
+                            }}
+                          >
+                            No rule matches.
+                          </NoMatch>
+                        </li>
+                      )}
                     </ul>
+                    {filteredRules.length > 0 && <DataPager pager={rulePager.pager} />}
                   </Card>
                 </>
               )}
@@ -705,7 +780,7 @@ function PoliciesContent() {
                   </div>
                   <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
                     {defenses.map((d) => {
-                      const mins = remainingMinutes(d.notAfter)
+                      const mins = remainingMinutes(d.notAfter, getNow())
                       const tone = d.kind === "redirect" ? "bad" : mins !== null && mins < 15 ? "warn" : "ok"
                       const pct = mins === null ? 100 : Math.min(100, Math.max(6, Math.round((mins / 60) * 100)))
                       return (
@@ -740,7 +815,7 @@ function PoliciesContent() {
                               >
                                 Add 30 min
                               </Button>
-                              {canRedirect && (
+                              {canPromoteBlock && (
                                 <Button variant="destructive" size="xs" onClick={() => setBlockTarget(d)}>
                                   Block node
                                 </Button>
@@ -778,56 +853,85 @@ function PoliciesContent() {
                       </p>
                     </div>
                     <Card className="gap-0 py-0">
-                      <Table>
-                        <TableHeader>
-                          <TableRow className={tableHeadRow}>
-                            <TableHead className={tableHead}>Trap</TableHead>
-                            <TableHead className={tableHead}>Listening on</TableHead>
-                            <TableHead className={tableHead}>Response</TableHead>
-                            <TableHead className={tableHead}>Auto-quarantine</TableHead>
-                            <TableHead className={cn(tableHead, "text-right")} />
-                          </TableRow>
-                        </TableHeader>
-                        <TableBody>
-                          {traps.map((t) => (
-                            <TableRow key={String(t.id)}>
-                              <TableCell className={cn(tableCell, "font-medium")}>{String(t.id)}</TableCell>
-                              <TableCell className={cn(tableCell, "font-mono text-xs")}>
-                                {String(t.dstPrefix ?? "")} · {PROTO_LABEL(Number(t.proto ?? 0))}/{String(t.portMin ?? 0)}
-                              </TableCell>
-                              <TableCell className={cn(tableCell, "text-xs")}>{String(t.action ?? "blackhole")}</TableCell>
-                              <TableCell className={tableCell}>
-                                <Badge variant="outline" className={t.autoQuarantine ? toneBadge.warn : toneBadge.muted}>
-                                  {t.autoQuarantine ? `Yes (${String(t.autoQuarantineTtlSec ?? 0)}s)` : "Alert only"}
-                                </Badge>
-                              </TableCell>
-                              <TableCell className={cn(tableCell, "text-right")}>
-                                {canEdit && canaryPolicy && (
-                                  <Button
-                                    variant="ghost"
-                                    size="icon-xs"
-                                    aria-label={`Remove trap ${String(t.id)}`}
-                                    onClick={() => {
-                                      const next = traps.filter((x) => x.id !== t.id)
-                                      if (next.length === 0) void deletePolicy.mutateAsync(canaryPolicy.id)
-                                      else void updatePolicy.mutateAsync({ policyId: canaryPolicy.id, body: { spec: { rules: next } } })
-                                    }}
-                                  >
-                                    <XIcon />
-                                  </Button>
-                                )}
-                              </TableCell>
+                      {/* Desktop table */}
+                      <div className="hidden overflow-x-auto md:block">
+                        <Table>
+                          <TableHeader>
+                            <TableRow className={tableHeadRow}>
+                              <TableHead className={tableHead}>Trap</TableHead>
+                              <TableHead className={tableHead}>Listening on</TableHead>
+                              <TableHead className={tableHead}>Response</TableHead>
+                              <TableHead className={tableHead}>Auto-quarantine</TableHead>
+                              <TableHead className={cn(tableHead, "text-right")} />
                             </TableRow>
-                          ))}
-                          {traps.length === 0 && (
-                            <TableRow>
-                              <TableCell colSpan={5} className="py-6 text-center text-xs text-muted-foreground">
-                                No decoy traps configured.
-                              </TableCell>
-                            </TableRow>
-                          )}
-                        </TableBody>
-                      </Table>
+                          </TableHeader>
+                          <TableBody>
+                            {traps.map((t) => (
+                              <TableRow key={String(t.id)}>
+                                <TableCell className={cn(tableCell, "font-medium")}>{String(t.id)}</TableCell>
+                                <TableCell className={cn(tableCell, "font-mono text-xs")}>
+                                  {String(t.dstPrefix ?? "")} · {protoLabel(Number(t.proto ?? 0))}/{String(t.portMin ?? 0)}
+                                </TableCell>
+                                <TableCell className={cn(tableCell, "text-xs")}>{String(t.action ?? "blackhole")}</TableCell>
+                                <TableCell className={tableCell}>
+                                  <Badge variant="outline" className={t.autoQuarantine ? toneBadge.warn : toneBadge.muted}>
+                                    {t.autoQuarantine ? `Yes (${String(t.autoQuarantineTtlSec ?? 0)}s)` : "Alert only"}
+                                  </Badge>
+                                </TableCell>
+                                <TableCell className={cn(tableCell, "text-right")}>
+                                  {canEdit && canaryPolicy && (
+                                    <IconTooltipButton
+                                      label={`Remove trap ${String(t.id)}`}
+                                      onClick={() => removeTrap(t.id)}
+                                    >
+                                      <XIcon />
+                                    </IconTooltipButton>
+                                  )}
+                                </TableCell>
+                              </TableRow>
+                            ))}
+                            {traps.length === 0 && (
+                              <TableRow>
+                                <TableCell colSpan={5} className="py-6 text-center text-xs text-muted-foreground">
+                                  No decoy traps configured.
+                                </TableCell>
+                              </TableRow>
+                            )}
+                          </TableBody>
+                        </Table>
+                      </div>
+
+                      {/* Mobile cards */}
+                      <ul className="divide-y md:hidden" aria-label="Decoy traps">
+                        {traps.map((t) => (
+                          <li key={String(t.id)} className="space-y-2 p-4">
+                            <div className="flex items-start justify-between gap-2">
+                              <div className="min-w-0">
+                                <div className="text-sm font-medium">{String(t.id)}</div>
+                                <div className="font-mono text-xs text-muted-foreground">
+                                  {String(t.dstPrefix ?? "")} · {protoLabel(Number(t.proto ?? 0))}/{String(t.portMin ?? 0)}
+                                </div>
+                              </div>
+                              <Badge variant="outline" className={t.autoQuarantine ? toneBadge.warn : toneBadge.muted}>
+                                {t.autoQuarantine ? `Yes (${String(t.autoQuarantineTtlSec ?? 0)}s)` : "Alert only"}
+                              </Badge>
+                            </div>
+                            <div className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
+                              <span>Response: {String(t.action ?? "blackhole")}</span>
+                              {canEdit && canaryPolicy && (
+                                <Button variant="ghost" size="xs" onClick={() => removeTrap(t.id)}>
+                                  Remove
+                                </Button>
+                              )}
+                            </div>
+                          </li>
+                        ))}
+                        {traps.length === 0 && (
+                          <li className="p-6 text-center text-xs text-muted-foreground">
+                            No decoy traps configured.
+                          </li>
+                        )}
+                      </ul>
                     </Card>
                   </div>
                 </div>
@@ -879,6 +983,7 @@ function PoliciesContent() {
 
                   {/* Crypto gate */}
                   <CryptoGateCard
+                    key={`${realm.id}:${cryptoPolicy?.updatedAt ?? "none"}`}
                     policy={cryptoPolicy}
                     realmName={realm.name}
                     canEdit={canEdit}
@@ -898,6 +1003,7 @@ function PoliciesContent() {
 
                   {/* Rate limit */}
                   <RateLimitCard
+                    key={`${realm.id}:${ratePolicy?.updatedAt ?? "none"}`}
                     policy={ratePolicy}
                     realmName={realm.name}
                     canEdit={canEdit}
@@ -919,7 +1025,7 @@ function PoliciesContent() {
                   <Card className="space-y-3 p-4">
                     <div className="flex items-start justify-between gap-2">
                       <div>
-                        <h3 className="text-sm font-semibold">Private DNS & domain blocking</h3>
+                        <h3 className="text-sm font-semibold">Private DNS &amp; domain blocking</h3>
                         <p className="text-xs text-muted-foreground">
                           Block malicious domains or map friendly names to nodes.
                         </p>
@@ -938,6 +1044,7 @@ function PoliciesContent() {
                         await updatePolicy.mutateAsync({ policyId: dnsPolicy.id, body: { spec } })
                         g.flash("DNS policy updated")
                       }}
+                      onError={(err) => g.flash(err instanceof Error ? err.message : "Could not update DNS policy")}
                     />
                   </Card>
                 </div>
@@ -961,7 +1068,19 @@ function PoliciesContent() {
         }}
       />
 
+      <DeleteRuleDialog
+        key={deleteRuleTarget?.id ?? "closed"}
+        rule={deleteRuleTarget}
+        onClose={() => setDeleteRuleTarget(null)}
+        onConfirm={async () => {
+          if (!deleteRuleTarget) return
+          await saveRuleList(rules.filter((x) => x.id !== deleteRuleTarget.id))
+          setDeleteRuleTarget(null)
+        }}
+      />
+
       <SimulateDialog
+        key={`${realm.id}:${simOpen ? "open" : "closed"}`}
         open={simOpen}
         onOpenChange={setSimOpen}
         canTaint={canEdit}
@@ -977,13 +1096,23 @@ function PoliciesContent() {
         nodes={realmNodes}
         canRedirect={canRedirect}
         onSubmit={async (kind, name, targetNodeId, spec, notAfter) => {
-          await createPolicy.mutateAsync({ kind, name, targetNodeId, spec, notAfter })
-          g.flash(`${name} published`)
+          if (kind === "canary" && canaryPolicy) {
+            const newRules = Array.isArray(spec.rules) ? spec.rules : []
+            await updatePolicy.mutateAsync({
+              policyId: canaryPolicy.id,
+              body: { spec: { rules: [...traps, ...newRules] } },
+            })
+            g.flash("Decoy trap added")
+          } else {
+            await createPolicy.mutateAsync({ kind, name, targetNodeId, spec, notAfter })
+            g.flash(`${name} published`)
+          }
           setDefenseOpen(false)
         }}
       />
 
       <PromoteBlockDialog
+        key={blockTarget?.id ?? "closed"}
         policy={blockTarget}
         onClose={() => setBlockTarget(null)}
         onConfirm={async (reason) => {
@@ -995,6 +1124,7 @@ function PoliciesContent() {
       />
 
       <DnsAddDialog
+        key={`${realm.id}:${dnsOpen ? "open" : "closed"}`}
         open={dnsOpen}
         onOpenChange={setDnsOpen}
         policy={dnsPolicy}
@@ -1027,12 +1157,19 @@ function CryptoGateCard({
   canEdit: boolean
   onSave: (spec: Record<string, unknown>) => Promise<void>
 }) {
+  const initialTls =
+    policy?.spec.minTlsVersion === 771 ||
+    policy?.spec.minTlsVersion === 772 ||
+    policy?.spec.minTlsVersion === 0
+      ? Number(policy.spec.minTlsVersion)
+      : 772
   const [mode, setMode] = React.useState<"audit" | "enforce">(policy?.spec.mode === "enforce" ? "enforce" : "audit")
-  const [minTlsVersion, setMinTlsVersion] = React.useState<number>(Number(policy?.spec.minTlsVersion ?? 13))
+  const [minTlsVersion, setMinTlsVersion] = React.useState<number>(initialTls)
   const [denyPlaintext, setDenyPlaintext] = React.useState(Boolean(policy?.spec.denyPlaintext ?? true))
   const [requirePqc, setRequirePqc] = React.useState(Boolean(policy?.spec.requirePqc ?? true))
   const [exemptDns, setExemptDns] = React.useState(Boolean(policy?.spec.exemptDns ?? true))
   const [saving, setSaving] = React.useState(false)
+  const [error, setError] = React.useState("")
 
   return (
     <Card className="space-y-3 p-4">
@@ -1063,8 +1200,9 @@ function CryptoGateCard({
           aria-label="Minimum TLS version"
           onChange={(e) => setMinTlsVersion(Number(e.target.value))}
         >
-          <NativeSelectOption value="13">Require TLS 1.3 or newer</NativeSelectOption>
-          <NativeSelectOption value="12">Require TLS 1.2 or newer</NativeSelectOption>
+          <NativeSelectOption value="772">Require TLS 1.3 or newer</NativeSelectOption>
+          <NativeSelectOption value="771">Require TLS 1.2 or newer</NativeSelectOption>
+          <NativeSelectOption value="0">No minimum TLS version</NativeSelectOption>
         </NativeSelect>
       </div>
       <div className="space-y-2 text-xs">
@@ -1081,12 +1219,19 @@ function CryptoGateCard({
           Always allow DNS lookups
         </label>
       </div>
+      {error && (
+        <p role="alert" className="text-xs text-destructive">
+          {error}
+        </p>
+      )}
       {canEdit && (
         <Button
           size="xs"
           disabled={saving}
+          focusableWhenDisabled
           onClick={() => {
             setSaving(true)
+            setError("")
             void onSave({
               id: String(policy?.spec.id ?? "cg-realm"),
               mode,
@@ -1097,7 +1242,9 @@ function CryptoGateCard({
               exemptDns,
               allowPorts: Array.isArray(policy?.spec.allowPorts) ? policy.spec.allowPorts : [53],
               matchTaints: Array.isArray(policy?.spec.matchTaints) ? policy.spec.matchTaints : [],
-            }).finally(() => setSaving(false))
+            })
+              .catch((e) => setError(e instanceof Error ? e.message : "Could not save encryption rules"))
+              .finally(() => setSaving(false))
           }}
         >
           Save encryption rules
@@ -1120,6 +1267,8 @@ function RateLimitCard({
   const [pps, setPps] = React.useState(String(policy?.spec.packetsPerSec ?? 50000))
   const [syns, setSyns] = React.useState(String(policy?.spec.synsPerSec ?? 1500))
   const [flows, setFlows] = React.useState(String(policy?.spec.newFlowsPerSec ?? 2000))
+  const [saving, setSaving] = React.useState(false)
+  const [error, setError] = React.useState("")
 
   return (
     <Card className="space-y-3 p-4">
@@ -1143,22 +1292,31 @@ function RateLimitCard({
       </div>
       <div className="grid grid-cols-1 gap-2 text-xs sm:grid-cols-3">
         <div className="space-y-1 border bg-muted/40 p-2.5">
-          <div className="text-muted-foreground">Packets/sec</div>
+          <div className="text-foreground/60">Packets/sec</div>
           <Input value={pps} disabled={!canEdit} onChange={(e) => setPps(e.target.value)} className="h-8 font-mono text-xs" />
         </div>
         <div className="space-y-1 border bg-muted/40 p-2.5">
-          <div className="text-muted-foreground">New connections</div>
+          <div className="text-foreground/60">New connections</div>
           <Input value={syns} disabled={!canEdit} onChange={(e) => setSyns(e.target.value)} className="h-8 font-mono text-xs" />
         </div>
         <div className="space-y-1 border bg-muted/40 p-2.5">
-          <div className="text-muted-foreground">New streams/sec</div>
+          <div className="text-foreground/60">New streams/sec</div>
           <Input value={flows} disabled={!canEdit} onChange={(e) => setFlows(e.target.value)} className="h-8 font-mono text-xs" />
         </div>
       </div>
+      {error && (
+        <p role="alert" className="text-xs text-destructive">
+          {error}
+        </p>
+      )}
       {canEdit && (
         <Button
           size="xs"
-          onClick={() =>
+          disabled={saving}
+          focusableWhenDisabled
+          onClick={() => {
+            setSaving(true)
+            setError("")
             void onSave({
               packetsPerSec: Number(pps) || 0,
               packetsBurst: Math.round((Number(pps) || 0) * 0.2),
@@ -1167,7 +1325,9 @@ function RateLimitCard({
               newFlowsPerSec: Number(flows) || 0,
               newFlowsBurst: Math.round((Number(flows) || 0) * 0.25),
             })
-          }
+              .catch((e) => setError(e instanceof Error ? e.message : "Could not save rate limits"))
+              .finally(() => setSaving(false))
+          }}
         >
           Save rate limits
         </Button>
@@ -1180,10 +1340,12 @@ function DnsList({
   policy,
   canEdit,
   onUpdate,
+  onError,
 }: {
   policy: ApiPolicy | undefined
   canEdit: boolean
   onUpdate: (spec: Record<string, unknown>) => Promise<void>
+  onError: (err: unknown) => void
 }) {
   const records = (Array.isArray(policy?.spec.records) ? policy.spec.records : []) as Array<Record<string, unknown>>
   const splitZones = (Array.isArray(policy?.spec.splitZones) ? policy.spec.splitZones : []) as Array<Record<string, unknown>>
@@ -1199,26 +1361,24 @@ function DnsList({
         <div key={String(s.id)} className="flex items-center justify-between gap-2 border bg-muted/40 p-2">
           <div className="min-w-0 truncate">
             <span className="font-mono font-medium">{String(s.domain)}</span>
-            <span className="text-muted-foreground"> · {String(s.action)}</span>
+            <span className="text-foreground/60"> · {String(s.action)}</span>
           </div>
           <div className="flex items-center gap-1.5">
             <Badge variant="outline" className={toneBadge.bad}>
               Blocked
             </Badge>
             {canEdit && (
-              <Button
-                variant="ghost"
-                size="icon-xs"
-                aria-label={`Remove ${String(s.domain)}`}
+              <IconTooltipButton
+                label={`Remove ${String(s.domain)}`}
                 onClick={() =>
                   void onUpdate({
                     ...policy?.spec,
                     sinkholes: sinkholes.filter((x) => x.id !== s.id),
-                  })
+                  }).catch(onError)
                 }
               >
                 <XIcon />
-              </Button>
+              </IconTooltipButton>
             )}
           </div>
         </div>
@@ -1227,7 +1387,7 @@ function DnsList({
         <div key={String(r.name)} className="flex items-center justify-between gap-2 border bg-muted/40 p-2">
           <div className="min-w-0 truncate">
             <span className="font-mono font-medium">{String(r.name)}</span>
-            <span className="text-muted-foreground"> · TTL {String(r.ttl ?? 60)}s</span>
+            <span className="text-foreground/60"> · TTL {String(r.ttl ?? 60)}s</span>
           </div>
           <Badge variant="outline" className={toneBadge.ok}>
             Private name
@@ -1238,7 +1398,7 @@ function DnsList({
         <div key={String(z.zone)} className="flex items-center justify-between gap-2 border bg-muted/40 p-2">
           <div className="min-w-0 truncate">
             <span className="font-mono font-medium">{String(z.zone)}</span>
-            <span className="text-muted-foreground">
+            <span className="text-foreground/60">
               {" "}
               · {Array.isArray(z.upstreams) ? z.upstreams.join(", ") : ""}
             </span>
@@ -1278,6 +1438,8 @@ function RuleEditorDialog({
   const [proto, setProto] = React.useState(String(editing?.proto ?? 6))
   const [port, setPort] = React.useState(editing?.portMin ? String(editing.portMin) : "")
   const [priority, setPriority] = React.useState(String(editing?.priority ?? 100))
+  const [pending, setPending] = React.useState(false)
+  const [error, setError] = React.useState("")
 
   const parsedPort = port.trim() ? Number(port) : 0
 
@@ -1365,13 +1527,34 @@ function RuleEditorDialog({
               <Input id="rule-port" type="number" min={1} max={65535} value={port} onChange={(e) => setPort(e.target.value)} placeholder="443" />
             </Field>
           </div>
+          {error && (
+            <p role="alert" className="text-xs text-destructive">
+              {error}
+            </p>
+          )}
         </div>
         <DialogFooter>
           <Button variant="outline" onClick={() => onOpenChange(false)}>
             Cancel
           </Button>
           <Button
-            onClick={() =>
+            disabled={pending}
+            focusableWhenDisabled
+            onClick={() => {
+              if (dstKind === "prefix" && !isValidCidrPrefix(dstPrefix)) {
+                setError("Enter a valid CIDR prefix (e.g. 10.20.0.0/24).")
+                return
+              }
+              if (peerKind === "id" && !peerValue) {
+                setError("Select a specific node.")
+                return
+              }
+              if (peerKind === "taint" && !peerValue.trim()) {
+                setError("Enter a compartment label.")
+                return
+              }
+              setPending(true)
+              setError("")
               void onSave({
                 id: editing?.id ?? `rule-${Date.now()}`,
                 name: name.trim() || "Access rule",
@@ -1387,9 +1570,60 @@ function RuleEditorDialog({
                 portMax: parsedPort,
                 priority: Number(priority) || 0,
               })
-            }
+                .catch((e) => setError(e instanceof Error ? e.message : "Could not save rule"))
+                .finally(() => setPending(false))
+            }}
           >
             Save rule
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  )
+}
+
+function DeleteRuleDialog({
+  rule,
+  onClose,
+  onConfirm,
+}: {
+  rule: ApiRuleSpec | null
+  onClose: () => void
+  onConfirm: () => Promise<void>
+}) {
+  const [pending, setPending] = React.useState(false)
+  const [error, setError] = React.useState("")
+  return (
+    <Dialog open={Boolean(rule)} onOpenChange={(o) => !o && onClose()}>
+      <DialogContent className="sm:max-w-md">
+        <DialogHeader>
+          <DialogTitle>Remove access rule</DialogTitle>
+          <DialogDescription>
+            Remove <span className="font-medium text-foreground">{rule?.name ?? rule?.id}</span> from this realm&apos;s published rule list?
+          </DialogDescription>
+        </DialogHeader>
+        {error && (
+          <p role="alert" className="text-xs text-destructive">
+            {error}
+          </p>
+        )}
+        <DialogFooter>
+          <Button variant="outline" onClick={onClose}>
+            Cancel
+          </Button>
+          <Button
+            variant="destructive"
+            disabled={pending}
+            focusableWhenDisabled
+            onClick={() => {
+              setPending(true)
+              setError("")
+              void onConfirm()
+                .catch((e) => setError(e instanceof Error ? e.message : "Could not remove rule"))
+                .finally(() => setPending(false))
+            }}
+          >
+            Remove rule
           </Button>
         </DialogFooter>
       </DialogContent>
@@ -1466,7 +1700,7 @@ function SimulateDialog({
               </Field>
             ) : null}
           </div>
-          <div className="grid grid-cols-3 gap-3">
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
             <Field className="col-span-1">
               <FieldLabel htmlFor="sim-dst">Destination IP</FieldLabel>
               <Input id="sim-dst" value={dstIp} onChange={(e) => setDstIp(e.target.value)} />
@@ -1485,7 +1719,11 @@ function SimulateDialog({
             </Field>
           </div>
 
-          {error && <p className="text-xs text-destructive">{error}</p>}
+          {error && (
+            <p role="alert" className="text-xs text-destructive">
+              {error}
+            </p>
+          )}
 
           {result && (
             <div className="space-y-2 border bg-muted/40 p-3 text-xs">
@@ -1495,9 +1733,9 @@ function SimulateDialog({
                   {result.verdict === "allow" ? "Allow" : "Block"}
                 </Badge>
               </div>
-              <p className="text-muted-foreground">{result.reason}</p>
+              <p className="text-foreground/60">{result.reason}</p>
               {result.shadowedRules.length > 0 && (
-                <div className="flex items-center gap-1.5 text-amber-600 dark:text-amber-400">
+                <div className={cn("flex items-center gap-1.5", toneText.warn)}>
                   <ShieldAlertIcon className="size-3.5" />
                   <span>{result.shadowedRules.length} shadowed rule(s) detected in this realm.</span>
                 </div>
@@ -1511,6 +1749,7 @@ function SimulateDialog({
           </Button>
           <Button
             disabled={pending}
+            focusableWhenDisabled
             onClick={() => {
               setError("")
               void simulate({
@@ -1551,7 +1790,7 @@ function DefenseWizardDialog({
     notAfter: string | null
   ) => Promise<void>
 }) {
-  const flow = useSteps(2)
+  const flow = useSteps(3)
   const [kind, setKind] = React.useState<ApiPolicyKind>("tarpit")
   const [targetNodeId, setTargetNodeId] = React.useState(nodes[0]?.id ?? "")
   const [honeypotNodeId, setHoneypotNodeId] = React.useState(nodes[1]?.id ?? "")
@@ -1560,6 +1799,18 @@ function DefenseWizardDialog({
   const [dstPrefix, setDstPrefix] = React.useState("10.20.0.250/32")
   const [error, setError] = React.useState("")
   const [pending, setPending] = React.useState(false)
+
+  const targetName = nodes.find((n) => n.id === targetNodeId)?.name ?? "—"
+  const honeypotName = nodes.find((n) => n.id === honeypotNodeId)?.name ?? "—"
+  const ttlLabel = TTL_PRESETS.find((p) => p.minutes === ttlMinutes)?.label ?? `${ttlMinutes}m`
+
+  const handleTargetChange = (nextId: string) => {
+    setTargetNodeId(nextId)
+    if (honeypotNodeId === nextId) {
+      const alt = nodes.find((n) => n.id !== nextId)
+      setHoneypotNodeId(alt?.id ?? "")
+    }
+  }
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -1570,6 +1821,7 @@ function DefenseWizardDialog({
           steps={[
             { id: "kind", label: "Choose protection" },
             { id: "target", label: "Target & timer" },
+            { id: "review", label: "Review & publish" },
           ]}
           flow={flow}
           error={error}
@@ -1579,16 +1831,25 @@ function DefenseWizardDialog({
           pendingLabel="Publishing…"
           check={(at) => {
             if (at === 0 && kind === "redirect" && !canRedirect) return "Redirect requires admin permission."
+            if (at === 1) {
+              if (kind === "canary") {
+                if (!isValidCidrPrefix(dstPrefix)) return "Enter a valid decoy CIDR prefix (e.g. 10.20.0.250/32)."
+              } else {
+                if (!targetNodeId) return "Select a target node."
+                if (kind === "redirect" && (!honeypotNodeId || honeypotNodeId === targetNodeId)) {
+                  return "Select a honeypot node distinct from the target node."
+                }
+              }
+            }
             return null
           }}
           onSubmit={() => {
             setPending(true)
             setError("")
             const notAfter = kind === "canary" ? null : new Date(getNow() + ttlMinutes * 60_000).toISOString()
-            const targetName = nodes.find((n) => n.id === targetNodeId)?.name ?? "node"
             const spec: Record<string, unknown> =
               kind === "tarpit"
-                ? { id: `tp-${Date.now()}`, dstPrefix: "", portMin: 0, portMax: 0, windowSize: 16, trickleIntervalMs: 1000, banner: "" }
+                ? { id: `tp-${Date.now()}`, dstPrefix: "", portMin: 0, portMax: 0, windowSize: 16, trickleIntervalMs: 0, banner: "" }
                 : kind === "mirage"
                   ? { id: `mg-${Date.now()}`, prefixes: ["10.20.99.0/24"], ports: [22, 443], banners: [] }
                   : kind === "freeze-egress"
@@ -1634,7 +1895,7 @@ function DefenseWizardDialog({
                 </NativeSelect>
               </Field>
             </div>
-          ) : (
+          ) : flow.at === 1 ? (
             <div className="space-y-3 py-2">
               {kind === "canary" ? (
                 <Field>
@@ -1645,7 +1906,7 @@ function DefenseWizardDialog({
                 <>
                   <Field>
                     <FieldLabel htmlFor="def-target">Target node</FieldLabel>
-                    <NativeSelect id="def-target" value={targetNodeId} onChange={(e) => setTargetNodeId(e.target.value)}>
+                    <NativeSelect id="def-target" value={targetNodeId} onChange={(e) => handleTargetChange(e.target.value)}>
                       {nodes.map((n) => (
                         <NativeSelectOption key={n.id} value={n.id}>
                           {n.name}
@@ -1657,6 +1918,7 @@ function DefenseWizardDialog({
                     <Field>
                       <FieldLabel htmlFor="def-hp">Honeypot node</FieldLabel>
                       <NativeSelect id="def-hp" value={honeypotNodeId} onChange={(e) => setHoneypotNodeId(e.target.value)}>
+                        <NativeSelectOption value="">Select honeypot…</NativeSelectOption>
                         {nodes
                           .filter((n) => n.id !== targetNodeId)
                           .map((n) => (
@@ -1692,6 +1954,30 @@ function DefenseWizardDialog({
                 </>
               )}
             </div>
+          ) : (
+            <StepsReview
+              label="What will be published"
+              onEdit={flow.go}
+              rows={[
+                ["Protection", DEFENSE_LABEL[kind] ?? kind, 0],
+                ...(kind === "canary"
+                  ? ([["Decoy prefix", dstPrefix.trim(), 1]] as [string, React.ReactNode, number][])
+                  : ([
+                      ["Target node", targetName, 1],
+                      ...(kind === "redirect" ? ([["Honeypot node", honeypotName, 1]] as [string, React.ReactNode, number][]) : []),
+                      ...(kind === "freeze-egress"
+                        ? ([["Reason", reason.trim() || "Suspected exfiltration", 1]] as [string, React.ReactNode, number][])
+                        : []),
+                      ["Duration", ttlLabel, 1],
+                    ] as [string, React.ReactNode, number][])),
+              ]}
+            >
+              <p className="text-xs text-muted-foreground">
+                {kind === "canary"
+                  ? "This trap alerts on any probe to the decoy prefix and stays active until removed."
+                  : "This protection is published across the realm and automatically expires when the timer ends."}
+              </p>
+            </StepsReview>
           )}
         </StepsForm>
       </DialogContent>
@@ -1710,6 +1996,7 @@ function PromoteBlockDialog({
 }) {
   const [reason, setReason] = React.useState("")
   const [pending, setPending] = React.useState(false)
+  const [error, setError] = React.useState("")
   return (
     <Dialog open={Boolean(policy)} onOpenChange={(o) => !o && onClose()}>
       <DialogContent className="sm:max-w-md">
@@ -1719,10 +2006,17 @@ function PromoteBlockDialog({
             This promotes the temporary protection into a realm-wide peer block and retires the temporary policy.
           </DialogDescription>
         </DialogHeader>
-        <Field>
-          <FieldLabel htmlFor="promote-reason">Reason</FieldLabel>
-          <Input id="promote-reason" value={reason} onChange={(e) => setReason(e.target.value)} placeholder="Confirmed malicious activity" />
-        </Field>
+        <div className="space-y-3">
+          <Field>
+            <FieldLabel htmlFor="promote-reason">Reason</FieldLabel>
+            <Input id="promote-reason" value={reason} onChange={(e) => setReason(e.target.value)} placeholder="Confirmed malicious activity" />
+          </Field>
+          {error && (
+            <p role="alert" className="text-xs text-destructive">
+              {error}
+            </p>
+          )}
+        </div>
         <DialogFooter>
           <Button variant="outline" onClick={onClose}>
             Cancel
@@ -1730,9 +2024,13 @@ function PromoteBlockDialog({
           <Button
             variant="destructive"
             disabled={!reason.trim() || pending}
+            focusableWhenDisabled
             onClick={() => {
               setPending(true)
-              void onConfirm(reason.trim()).finally(() => setPending(false))
+              setError("")
+              void onConfirm(reason.trim())
+                .catch((e) => setError(e instanceof Error ? e.message : "Could not block node"))
+                .finally(() => setPending(false))
             }}
           >
             Block node
@@ -1757,6 +2055,7 @@ function DnsAddDialog({
 }) {
   const [domain, setDomain] = React.useState("")
   const [pending, setPending] = React.useState(false)
+  const [error, setError] = React.useState("")
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="sm:max-w-md">
@@ -1764,18 +2063,27 @@ function DnsAddDialog({
           <DialogTitle>Block domain (sinkhole)</DialogTitle>
           <DialogDescription>Return NXDOMAIN across this realm for the specified hostname.</DialogDescription>
         </DialogHeader>
-        <Field>
-          <FieldLabel htmlFor="dns-domain">Domain</FieldLabel>
-          <Input id="dns-domain" value={domain} onChange={(e) => setDomain(e.target.value)} placeholder="bad.example" />
-        </Field>
+        <div className="space-y-3">
+          <Field>
+            <FieldLabel htmlFor="dns-domain">Domain</FieldLabel>
+            <Input id="dns-domain" value={domain} onChange={(e) => setDomain(e.target.value)} placeholder="bad.example" />
+          </Field>
+          {error && (
+            <p role="alert" className="text-xs text-destructive">
+              {error}
+            </p>
+          )}
+        </div>
         <DialogFooter>
           <Button variant="outline" onClick={() => onOpenChange(false)}>
             Cancel
           </Button>
           <Button
             disabled={!domain.trim() || pending}
+            focusableWhenDisabled
             onClick={() => {
               setPending(true)
+              setError("")
               const existing = (Array.isArray(policy?.spec.sinkholes) ? policy.spec.sinkholes : []) as Array<Record<string, unknown>>
               void onSave({
                 id: String(policy?.spec.id ?? "dns-realm"),
@@ -1784,6 +2092,7 @@ function DnsAddDialog({
                 sinkholes: [...existing, { id: `sink-${Date.now()}`, domain: domain.trim().toLowerCase(), action: "nxdomain" }],
               })
                 .then(() => setDomain(""))
+                .catch((e) => setError(e instanceof Error ? e.message : "Could not add domain rule"))
                 .finally(() => setPending(false))
             }}
           >

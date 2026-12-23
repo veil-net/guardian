@@ -1980,9 +1980,9 @@ export interface ApiPolicy {
   publishedAt: string | null
   reached: number | null
   taintsRedacted: boolean
-  createdByUsername: string | null
+  createdBy: string
   createdAt: string
-  updatedByUsername: string | null
+  updatedBy: string
   updatedAt: string
   deletedAt: string | null
 }

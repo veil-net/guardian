@@ -38,7 +38,8 @@ export function ConsoleHeader() {
   const { name, products, deployment } = useNavPages()
   const { product, page } = name(pathname)
   const allowedProducts = deployment ? [...products, deployment] : products
-  const canVisitProduct = !!product && allowedProducts.some((p) => p.id === product.id)
+  const allowedProduct = product ? allowedProducts.find((p) => p.id === product.id) : undefined
+  const canVisitProduct = !!allowedProduct
 
   // An overlay realm's own page sits beneath Realms, a person's beneath People, an audit beneath Audits.
   const rawRealmId = pathname.match(/^\/protect\/realms\/([^/]+)$/)?.[1]
@@ -90,7 +91,7 @@ export function ConsoleHeader() {
             <>
               <BreadcrumbItem>
                 {canVisitProduct ? (
-                  <BreadcrumbLink render={<Link href={product.href} />}>{product.title}</BreadcrumbLink>
+                  <BreadcrumbLink render={<Link href={allowedProduct.href} />}>{product.title}</BreadcrumbLink>
                 ) : (
                   <BreadcrumbPage>{product.title}</BreadcrumbPage>
                 )}

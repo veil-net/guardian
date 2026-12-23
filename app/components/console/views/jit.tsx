@@ -26,10 +26,13 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table"
+import { DataPager, usePager } from "@/components/console/data-pager"
+import { TableRefresh } from "@/components/console/data-toolbar"
 import { useFallbackRealm } from "@/components/console/discover/scope"
 import { RequireCredential } from "@/components/console/first-run"
 import { ALL_REALMS } from "@/components/console/inventory/vocabulary"
 import {
+  Blocked,
   Loading,
   Meter,
   Page,
@@ -44,25 +47,19 @@ import { emptyCard, EmptyState, ReadError, RoleRequired } from "@/components/con
 import { useConsole } from "@/hooks/use-console"
 import {
   useApproveJitGrant,
-  useCreateJitGrant,
   useDenyJitGrant,
   useExtendJitGrant,
   useRealmJitGrants,
   useRequestJitGrant,
   useRevokeJitGrant,
 } from "@/hooks/use-jit"
+import { useMe } from "@/hooks/use-me"
 import type { ApiJitGrant } from "@/lib/guardian/api-types"
 import { getNow } from "@/lib/guardian/format"
+import { TTL_PRESETS } from "@/lib/guardian/policies"
 import { toneBadge } from "@/lib/guardian/tone"
 
 type JitFilter = "pending" | "active" | "history" | "all"
-
-const TTL_PRESETS: Array<{ label: string; minutes: number }> = [
-  { label: "15m", minutes: 15 },
-  { label: "30m", minutes: 30 },
-  { label: "1h", minutes: 60 },
-  { label: "6h", minutes: 360 },
-]
 
 function minutesLeft(notAfter: string): number {
   return Math.max(0, Math.round((Date.parse(notAfter) - getNow()) / 60_000))
@@ -82,10 +79,12 @@ function formatGrantWhat(g: ApiJitGrant): string {
 
 /**
  * Protect · Temporary access (offline JIT workflow):
- * - Admins & Managers review requests, grant, extend, and revoke (with strict
- *   separation of duties — self-approval is blocked for every role).
- * - Users submit self-service requests involving nodes they own.
- * - Auditors and viewer-only Managers have read-only visibility.
+ * - All eligible non-auditors submit requests; a peer must approve (strict
+ *   separation of duties — self-approval and self-extension are blocked for
+ *   every role, and there is no direct self-grant path).
+ * - Operators review, approve, deny, extend, and revoke grants.
+ * - Auditors and viewer-only Managers have read-only visibility (viewer-only
+ *   Managers who own a node may still submit requests involving owned nodes).
  */
 export function JitView() {
   const g = useConsole()
@@ -94,7 +93,7 @@ export function JitView() {
       <Page>
         <PageHeader
           title="Temporary access"
-          description="Review requests and grant time-bounded access with separation of duties."
+          description="Review requests and approve time-bounded access with separation of duties."
         />
         <RoleRequired title="Protect access required">
           Temporary access is unavailable when Protect is disabled.
@@ -121,21 +120,34 @@ function JitContent() {
   const [filter, setFilter] = React.useState<JitFilter>("pending")
   const [requestOpen, setRequestOpen] = React.useState(false)
   const [revokeTarget, setRevokeTarget] = React.useState<ApiJitGrant | null>(null)
+  const [pendingId, setPendingId] = React.useState<string | null>(null)
 
+  const me = useMe(g.live, { poll: false })
   const grants = useRealmJitGrants(realmId, { enabled: Boolean(realm) && g.can.jitRead })
   const requestJit = useRequestJitGrant(realmId)
-  const createJit = useCreateJitGrant(realmId)
   const approveJit = useApproveJitGrant(realmId)
   const denyJit = useDenyJitGrant(realmId)
   const extendJit = useExtendJitGrant(realmId)
   const revokeJit = useRevokeJitGrant(realmId)
+
+  const all = React.useMemo(() => grants.data ?? [], [grants.data])
+  const visible = React.useMemo(
+    () =>
+      all.filter((x) => {
+        if (filter === "all") return true
+        if (filter === "history") return x.status === "expired" || x.status === "revoked" || x.status === "denied"
+        return x.status === filter
+      }),
+    [all, filter]
+  )
+  const pager = usePager(visible, 10, `${realmId}:${filter}`)
 
   if (!realm) {
     return (
       <Page>
         <PageHeader
           title="Temporary access"
-          description="Review requests and grant time-bounded access with separation of duties."
+          description="Review requests and approve time-bounded access with separation of duties."
         />
         <EmptyState icon={<BoxIcon />} title="No realms available" className={emptyCard}>
           {g.isUserOnly
@@ -147,24 +159,32 @@ function JitContent() {
   }
 
   const canOperate = g.can.jitWrite && g.canOperateRealm(realm.id)
-  const canRequest = g.isUserOnly || canOperate
-  const currentSubject = g.session.subject
-  const currentUsername = g.session.username
+  const currentSubject = me.data?.subject ?? g.session.subject
+  const currentUsername = me.data?.username ?? g.session.username
   const realmNodes = g.nodes.filter((n) => n.realm === realm.id && n.status === "active" && !n.observer)
+  const ownedRealmNodes = realmNodes.filter((n) => n.owner.subject === currentSubject)
+  const isScopedToOwned = g.isUserOnly || (!g.isAuditorOnly && !canOperate)
+  const canRequest = !g.isAuditorOnly
+  const requestDisabledReason =
+    isScopedToOwned && ownedRealmNodes.length === 0
+      ? "You do not own an active node in this realm"
+      : ""
   const nodeName = (id: string | null) => realmNodes.find((n) => n.id === id)?.name ?? (id ? id.slice(0, 8) : "—")
 
-  const all = grants.data ?? []
   const counts = {
     pending: all.filter((x) => x.status === "pending").length,
     active: all.filter((x) => x.status === "active").length,
     history: all.filter((x) => x.status === "expired" || x.status === "revoked" || x.status === "denied").length,
     all: all.length,
   }
-  const visible = all.filter((x) => {
-    if (filter === "all") return true
-    if (filter === "history") return x.status === "expired" || x.status === "revoked" || x.status === "denied"
-    return x.status === filter
-  })
+
+  const refreshHandle = {
+    lastUpdated: () => grants.dataUpdatedAt,
+    pending: grants.isFetching,
+    refresh: async () => {
+      await grants.refetch()
+    },
+  }
 
   const statusBadge = (x: ApiJitGrant) => {
     if (x.status === "pending") {
@@ -209,27 +229,33 @@ function JitContent() {
 
   const renderActions = (x: ApiJitGrant) => {
     if (!canOperate) return null
+    const rowBusy = pendingId === x.id
     if (x.status === "pending") {
       const self = isSelfRequest(x)
       return (
         <div className="flex flex-wrap items-center justify-end gap-1.5">
           {self ? (
-            <span className="inline-flex items-center gap-1.5" title="You cannot approve your own request">
-              <Button size="xs" disabled>
-                Approve
-              </Button>
+            <span className="inline-flex items-center gap-1.5">
+              <Blocked reason="You cannot approve your own request">
+                <Button size="xs" disabled focusableWhenDisabled>
+                  Approve
+                </Button>
+              </Blocked>
               <span className="text-xs text-muted-foreground">Self-approval blocked</span>
             </span>
           ) : (
             <Button
               size="xs"
-              disabled={approveJit.isPending}
-              onClick={() =>
+              disabled={rowBusy}
+              focusableWhenDisabled
+              onClick={() => {
+                setPendingId(x.id)
                 void approveJit
                   .mutateAsync(x.id)
                   .then(() => g.flash("Temporary access approved"))
                   .catch((e) => g.flash(e instanceof Error ? e.message : "Could not approve"))
-              }
+                  .finally(() => setPendingId((cur) => (cur === x.id ? null : cur)))
+              }}
             >
               Approve
             </Button>
@@ -237,13 +263,16 @@ function JitContent() {
           <Button
             variant="outline"
             size="xs"
-            disabled={denyJit.isPending}
-            onClick={() =>
+            disabled={rowBusy}
+            focusableWhenDisabled
+            onClick={() => {
+              setPendingId(x.id)
               void denyJit
                 .mutateAsync({ id: x.id })
                 .then(() => g.flash("Request denied"))
                 .catch((e) => g.flash(e instanceof Error ? e.message : "Could not deny"))
-            }
+                .finally(() => setPendingId((cur) => (cur === x.id ? null : cur)))
+            }}
           >
             Deny
           </Button>
@@ -251,23 +280,35 @@ function JitContent() {
       )
     }
     if (x.status === "active") {
+      const self = isSelfRequest(x)
       return (
         <div className="flex flex-wrap items-center justify-end gap-1.5">
-          <Button
-            variant="outline"
-            size="xs"
-            disabled={extendJit.isPending}
-            onClick={() => {
-              const nextEnd = new Date(Math.max(getNow(), Date.parse(x.notAfter)) + 30 * 60_000).toISOString()
-              void extendJit
-                .mutateAsync({ id: x.id, notAfter: nextEnd })
-                .then(() => g.flash("Extended by 30 minutes"))
-                .catch((e) => g.flash(e instanceof Error ? e.message : "Could not extend"))
-            }}
-          >
-            Extend +30m
-          </Button>
-          <Button variant="destructive" size="xs" onClick={() => setRevokeTarget(x)}>
+          {self ? (
+            <Blocked reason="You cannot extend your own temporary access grant">
+              <Button variant="outline" size="xs" disabled focusableWhenDisabled>
+                Extend +30m
+              </Button>
+            </Blocked>
+          ) : (
+            <Button
+              variant="outline"
+              size="xs"
+              disabled={rowBusy}
+              focusableWhenDisabled
+              onClick={() => {
+                setPendingId(x.id)
+                const nextEnd = new Date(Math.max(getNow(), Date.parse(x.notAfter)) + 30 * 60_000).toISOString()
+                void extendJit
+                  .mutateAsync({ id: x.id, notAfter: nextEnd })
+                  .then(() => g.flash("Extended by 30 minutes"))
+                  .catch((e) => g.flash(e instanceof Error ? e.message : "Could not extend"))
+                  .finally(() => setPendingId((cur) => (cur === x.id ? null : cur)))
+              }}
+            >
+              Extend +30m
+            </Button>
+          )}
+          <Button variant="destructive" size="xs" disabled={rowBusy} onClick={() => setRevokeTarget(x)}>
             Revoke now
           </Button>
         </div>
@@ -283,15 +324,22 @@ function JitContent() {
         description={
           g.isUserOnly
             ? "Request short-term access to a node — automatically revoked when time is up."
-            : "Review requests and grant time-bounded access with separation of duties."
+            : "Review requests and approve time-bounded access with separation of duties."
         }
         scope={<RealmScope place="page" />}
       >
         {canRequest && (
-          <Button size="sm" onClick={() => setRequestOpen(true)}>
-            <PlusIcon data-icon="inline-start" />
-            {g.isUserOnly ? "Request temporary access" : "Grant temporary access"}
-          </Button>
+          <Blocked reason={requestDisabledReason}>
+            <Button
+              size="sm"
+              disabled={Boolean(requestDisabledReason)}
+              focusableWhenDisabled
+              onClick={() => setRequestOpen(true)}
+            >
+              <PlusIcon data-icon="inline-start" />
+              Request temporary access
+            </Button>
+          </Blocked>
         )}
       </PageHeader>
 
@@ -317,7 +365,10 @@ function JitContent() {
                 { value: "all", label: "All", count: counts.all },
               ]}
             />
-            <span className="font-mono text-xs text-muted-foreground">{visible.length} shown</span>
+            <div className="flex items-center gap-2">
+              <span className="font-mono text-xs text-muted-foreground">{visible.length} shown</span>
+              <TableRefresh refresh={refreshHandle} label="Refresh temporary access" />
+            </div>
           </div>
 
           {/* Desktop table */}
@@ -333,7 +384,7 @@ function JitContent() {
                 </TableRow>
               </TableHeader>
               <TableBody>
-                {visible.map((x) => {
+                {pager.pageRows.map((x) => {
                   const total = durationMinutes(x.notBefore, x.notAfter)
                   const left = minutesLeft(x.notAfter)
                   const pct = Math.min(100, Math.max(4, Math.round((left / total) * 100)))
@@ -382,7 +433,7 @@ function JitContent() {
 
           {/* Mobile cards */}
           <ul className="divide-y md:hidden">
-            {visible.map((x) => {
+            {pager.pageRows.map((x) => {
               const total = durationMinutes(x.notBefore, x.notAfter)
               const left = minutesLeft(x.notAfter)
               const pct = Math.min(100, Math.max(4, Math.round((left / total) * 100)))
@@ -412,28 +463,25 @@ function JitContent() {
               <li className="p-6 text-center text-xs text-muted-foreground">No requests in this view.</li>
             )}
           </ul>
+          {visible.length > 0 && <DataPager pager={pager.pager} />}
         </Card>
       )}
 
-      <RequestOrGrantDialog
+      <RequestJitDialog
         key={`${realm.id}-${requestOpen ? "open" : "closed"}`}
         open={requestOpen}
         onOpenChange={setRequestOpen}
-        isUserOnly={g.isUserOnly}
-        nodes={realmNodes}
+        isScopedToOwned={isScopedToOwned}
+        nodes={isScopedToOwned ? ownedRealmNodes : realmNodes}
         onSubmit={async (payload) => {
-          if (g.isUserOnly) {
-            await requestJit.mutateAsync(payload)
-            g.flash("Temporary access requested")
-          } else {
-            await createJit.mutateAsync(payload)
-            g.flash("Temporary access granted")
-          }
+          await requestJit.mutateAsync(payload)
+          g.flash("Temporary access requested")
           setRequestOpen(false)
         }}
       />
 
       <RevokeJitDialog
+        key={revokeTarget?.id ?? "closed"}
         grant={revokeTarget}
         onClose={() => setRevokeTarget(null)}
         onConfirm={async (reason) => {
@@ -447,16 +495,16 @@ function JitContent() {
   )
 }
 
-function RequestOrGrantDialog({
+function RequestJitDialog({
   open,
   onOpenChange,
-  isUserOnly,
+  isScopedToOwned,
   nodes,
   onSubmit,
 }: {
   open: boolean
   onOpenChange: (open: boolean) => void
-  isUserOnly: boolean
+  isScopedToOwned: boolean
   nodes: Array<{ id: string; name: string }>
   onSubmit: (body: {
     targetNodeId: string
@@ -480,24 +528,30 @@ function RequestOrGrantDialog({
   const [pending, setPending] = React.useState(false)
 
   const parsedPort = port.trim() ? Number(port) : null
-  const singleNodeFallback = isUserOnly && nodes.length < 2
+  const singleNodeFallback = isScopedToOwned && nodes.length < 2
+
+  const handleClientChange = (nextId: string) => {
+    setClientNodeId(nextId)
+    if (!singleNodeFallback && targetNodeId === nextId) {
+      const alt = nodes.find((n) => n.id !== nextId)
+      setTargetNodeId(alt?.id ?? "")
+    }
+  }
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="sm:max-w-lg">
         <DialogHeader>
-          <DialogTitle>{isUserOnly ? "Request temporary access" : "Grant temporary access"}</DialogTitle>
+          <DialogTitle>Request temporary access</DialogTitle>
           <DialogDescription>
-            {isUserOnly
-              ? "Your request waits for peer approval and automatically expires when the window ends."
-              : "Direct grants apply immediately and automatically expire (max 7 days)."}
+            Your request waits for peer approval and automatically expires when the window ends (max 7 days).
           </DialogDescription>
         </DialogHeader>
         <div className="space-y-3">
           <div className="grid grid-cols-2 gap-3">
             <Field>
               <FieldLabel htmlFor="jit-client">From node</FieldLabel>
-              <NativeSelect id="jit-client" value={clientNodeId} onChange={(e) => setClientNodeId(e.target.value)}>
+              <NativeSelect id="jit-client" value={clientNodeId} onChange={(e) => handleClientChange(e.target.value)}>
                 {nodes.map((n) => (
                   <NativeSelectOption key={n.id} value={n.id}>
                     {n.name}
@@ -564,7 +618,11 @@ function RequestOrGrantDialog({
             <FieldLabel htmlFor="jit-ticket">External ticket ID (optional)</FieldLabel>
             <Input id="jit-ticket" value={externalTicketId} onChange={(e) => setExternalTicketId(e.target.value)} placeholder="CHG-4012" />
           </Field>
-          {error && <p className="text-xs text-destructive">{error}</p>}
+          {error && (
+            <p role="alert" className="text-xs text-destructive">
+              {error}
+            </p>
+          )}
         </div>
         <DialogFooter>
           <Button variant="outline" onClick={() => onOpenChange(false)}>
@@ -572,6 +630,7 @@ function RequestOrGrantDialog({
           </Button>
           <Button
             disabled={!reason.trim() || !targetNodeId.trim() || pending || clientNodeId === targetNodeId.trim()}
+            focusableWhenDisabled
             onClick={() => {
               setPending(true)
               setError("")
@@ -593,7 +652,7 @@ function RequestOrGrantDialog({
                 .finally(() => setPending(false))
             }}
           >
-            {isUserOnly ? "Submit request" : "Grant access"}
+            Submit request
           </Button>
         </DialogFooter>
       </DialogContent>
@@ -612,6 +671,7 @@ function RevokeJitDialog({
 }) {
   const [reason, setReason] = React.useState("")
   const [pending, setPending] = React.useState(false)
+  const [error, setError] = React.useState("")
   return (
     <Dialog open={Boolean(grant)} onOpenChange={(o) => !o && onClose()}>
       <DialogContent className="sm:max-w-md">
@@ -621,10 +681,17 @@ function RevokeJitDialog({
             This revokes the grant across the realm and severs any active flows carrying its grant ID.
           </DialogDescription>
         </DialogHeader>
-        <Field>
-          <FieldLabel htmlFor="revoke-jit-reason">Reason (optional)</FieldLabel>
-          <Input id="revoke-jit-reason" value={reason} onChange={(e) => setReason(e.target.value)} placeholder="Completed early" />
-        </Field>
+        <div className="space-y-3">
+          <Field>
+            <FieldLabel htmlFor="revoke-jit-reason">Reason (optional)</FieldLabel>
+            <Input id="revoke-jit-reason" value={reason} onChange={(e) => setReason(e.target.value)} placeholder="Completed early" />
+          </Field>
+          {error && (
+            <p role="alert" className="text-xs text-destructive">
+              {error}
+            </p>
+          )}
+        </div>
         <DialogFooter>
           <Button variant="outline" onClick={onClose}>
             Cancel
@@ -632,10 +699,13 @@ function RevokeJitDialog({
           <Button
             variant="destructive"
             disabled={pending}
+            focusableWhenDisabled
             onClick={() => {
               setPending(true)
+              setError("")
               void onConfirm(reason.trim() || "Revoked by operator")
                 .then(() => setReason(""))
+                .catch((e) => setError(e instanceof Error ? e.message : "Could not revoke"))
                 .finally(() => setPending(false))
             }}
           >

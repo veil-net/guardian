@@ -9,53 +9,77 @@ import type {
   ApiNode,
   ApiPolicy,
   ApiPolicyKind,
+  ApiRuleSpec,
   ApiPolicyStatus,
-  ApiShadowedRule,
   ApiSimulationResult,
 } from "@/lib/guardian/api-types"
 import { isValidCidr } from "@/lib/guardian/control"
 import { FIXTURE_NOW } from "@/lib/guardian/format"
-
-const baseNow = (notAfter: string) =>
-  Date.parse(notAfter) < Date.now() - 86_400_000 ? FIXTURE_NOW : Date.now()
-
-const ACTIVE_DEFENSE_KINDS = new Set<ApiPolicyKind>([
-  "tarpit",
-  "mirage",
-  "freeze-egress",
-  "redirect",
-])
-
-const MAX_ACTIVE_DEFENSE_TTL_MS = 7 * 86_400_000
+import {
+  ACTIVE_DEFENSE_KINDS,
+  detectShadowed,
+  ipInCidr,
+  MAX_ACTIVE_DEFENSE_TTL_MS,
+  sortRules,
+} from "@/lib/guardian/policies"
 
 const isRecord = (v: unknown): v is Record<string, unknown> =>
   typeof v === "object" && v !== null && !Array.isArray(v)
 
-function ipToIpv4Int(ip: string): number | null {
-  const parts = ip.split(".")
-  if (parts.length !== 4) return null
-  const nums = parts.map(Number)
-  if (nums.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) return null
-  return (((nums[0] << 24) | (nums[1] << 16) | (nums[2] << 8) | nums[3]) >>> 0)
-}
+const FIXTURE_REALM_ID = `realm${"r".repeat(51)}a`
 
-function ipInCidr(ip: string, cidr: string): boolean {
-  const [net, bitsStr] = cidr.split("/")
-  const bits = Number(bitsStr)
-  const ipInt = ipToIpv4Int(ip)
-  const netInt = ipToIpv4Int(net ?? "")
-  if (ipInt === null || netInt === null || !Number.isInteger(bits)) return false
-  if (bits <= 0) return true
-  if (bits >= 32) return ipInt === netInt
-  const mask = (0xffffffff << (32 - bits)) >>> 0
-  return (ipInt & mask) === (netInt & mask)
+function validateFixtureSpec(kind: ApiPolicyKind, spec: Record<string, unknown>, targetNodeId: string | null): string | null {
+  if (kind === "tarpit") {
+    const windowSize = Number(spec.windowSize ?? 0)
+    const banner = typeof spec.banner === "string" ? spec.banner : ""
+    const trickle = Number(spec.trickleIntervalMs ?? 0)
+    if (!Number.isInteger(windowSize) || windowSize < 0 || windowSize > 64) {
+      return "tarpit windowSize must be 0..64"
+    }
+    if (banner.length > 0) {
+      if (!Number.isInteger(trickle) || trickle < 100 || trickle > 60_000) {
+        return "trickleIntervalMs must be 100..60000 when banner is non-empty"
+      }
+    } else if (trickle !== 0) {
+      return "trickleIntervalMs must be 0 when banner is empty"
+    }
+  }
+  if (kind === "mirage") {
+    if (!Array.isArray(spec.prefixes) || spec.prefixes.length === 0) {
+      return "mirage prefixes must be a non-empty array"
+    }
+  }
+  if (kind === "freeze-egress") {
+    if (typeof spec.reason !== "string" || !spec.reason.trim()) {
+      return "reason must not be blank"
+    }
+  }
+  if (kind === "redirect") {
+    const hpId = typeof spec.honeypotNodeId === "string" ? spec.honeypotNodeId : ""
+    if (!hpId || (targetNodeId && hpId.toLowerCase() === targetNodeId.toLowerCase())) {
+      return "honeypotNodeId must differ from targetNodeId"
+    }
+    const proto = Number(spec.proto ?? 0)
+    if (proto !== 0 && proto !== 6 && proto !== 17) {
+      return "redirect proto must be 0, 6, or 17"
+    }
+  }
+  if (kind === "crypto-gate") {
+    const minTls = spec.minTlsVersion ?? 0
+    if (typeof minTls !== "number" || (minTls !== 0 && minTls !== 0x0303 && minTls !== 0x0304)) {
+      return "minTlsVersion must be 0, 0x0303 (TLS 1.2), or 0x0304 (TLS 1.3)"
+    }
+  }
+  return null
 }
 
 function redactSpecTaints(kind: string, spec: Record<string, unknown>): { spec: Record<string, unknown>; redacted: boolean } {
   if (kind === "rules" && Array.isArray(spec.rules)) {
     let redacted = false
     const rules = spec.rules.map((r: unknown) => {
-      if (!isRecord(r) || r.peerKind !== "taint") return r
+      if (!isRecord(r)) return r
+      const hadTaint = typeof r.taint === "string" && r.taint.length > 0
+      if (r.peerKind !== "taint" && !hadTaint) return r
       redacted = true
       const next: Record<string, unknown> = { ...r }
       delete next.taint
@@ -120,10 +144,21 @@ export interface FixturePoliciesDeps {
 
 export function createFixturePolicies(deps: FixturePoliciesDeps) {
   const now = FIXTURE_NOW
+  const nowIso = () => new Date(now).toISOString()
   const iso = (offsetMin: number) => new Date(now + offsetMin * 60_000).toISOString()
 
   const findNode = (realmId: string, nodeId: string) =>
     deps.nodes().find((n) => n.realmId === realmId && n.id === nodeId && n.status === "active") ?? null
+
+  const assertFutureWithin7d = (notAfter: string, kindLabel: string) => {
+    const end = Date.parse(notAfter)
+    if (!notAfter || Number.isNaN(end) || end <= now) {
+      throw deps.refusal(400, `${kindLabel} requires a future notAfter within 7 days.`)
+    }
+    if (end - now > MAX_ACTIVE_DEFENSE_TTL_MS) {
+      throw deps.refusal(400, `${kindLabel} TTL must not exceed 7 days.`)
+    }
+  }
 
   const policies: ApiPolicy[] = [
     {
@@ -196,9 +231,9 @@ export function createFixturePolicies(deps: FixturePoliciesDeps) {
       publishedAt: iso(-120),
       reached: 6,
       taintsRedacted: false,
-      createdByUsername: "r.okafor",
+      createdBy: "r.okafor",
       createdAt: iso(-240),
-      updatedByUsername: "r.okafor",
+      updatedBy: "r.okafor",
       updatedAt: iso(-120),
       deletedAt: null,
     },
@@ -223,9 +258,9 @@ export function createFixturePolicies(deps: FixturePoliciesDeps) {
       publishedAt: iso(-15),
       reached: 6,
       taintsRedacted: false,
-      createdByUsername: "r.okafor",
+      createdBy: "r.okafor",
       createdAt: iso(-15),
-      updatedByUsername: "r.okafor",
+      updatedBy: "r.okafor",
       updatedAt: iso(-15),
       deletedAt: null,
     },
@@ -256,9 +291,9 @@ export function createFixturePolicies(deps: FixturePoliciesDeps) {
       publishedAt: iso(-300),
       reached: 6,
       taintsRedacted: false,
-      createdByUsername: "r.okafor",
+      createdBy: "r.okafor",
       createdAt: iso(-300),
-      updatedByUsername: "r.okafor",
+      updatedBy: "r.okafor",
       updatedAt: iso(-300),
       deletedAt: null,
     },
@@ -273,7 +308,7 @@ export function createFixturePolicies(deps: FixturePoliciesDeps) {
         id: "cg-office",
         mode: "audit",
         denyPlaintext: true,
-        minTlsVersion: 13,
+        minTlsVersion: 0x0304,
         requirePqc: true,
         unknownAction: "allow",
         exemptDns: true,
@@ -285,9 +320,9 @@ export function createFixturePolicies(deps: FixturePoliciesDeps) {
       publishedAt: iso(-200),
       reached: 6,
       taintsRedacted: false,
-      createdByUsername: "r.okafor",
+      createdBy: "r.okafor",
       createdAt: iso(-200),
-      updatedByUsername: "r.okafor",
+      updatedBy: "r.okafor",
       updatedAt: iso(-200),
       deletedAt: null,
     },
@@ -311,9 +346,9 @@ export function createFixturePolicies(deps: FixturePoliciesDeps) {
       publishedAt: iso(-200),
       reached: 6,
       taintsRedacted: false,
-      createdByUsername: "r.okafor",
+      createdBy: "r.okafor",
       createdAt: iso(-200),
-      updatedByUsername: "r.okafor",
+      updatedBy: "r.okafor",
       updatedAt: iso(-200),
       deletedAt: null,
     },
@@ -329,7 +364,7 @@ export function createFixturePolicies(deps: FixturePoliciesDeps) {
           {
             id: "res-au",
             matchTaints: ["finance-core"],
-            matchRealms: ["office"],
+            matchRealms: [FIXTURE_REALM_ID],
             requireRelayTaints: ["au-sovereign"],
             denyExitTaints: ["untrusted-exit"],
           },
@@ -340,9 +375,9 @@ export function createFixturePolicies(deps: FixturePoliciesDeps) {
       publishedAt: iso(-200),
       reached: 6,
       taintsRedacted: false,
-      createdByUsername: "r.okafor",
+      createdBy: "r.okafor",
       createdAt: iso(-200),
-      updatedByUsername: "r.okafor",
+      updatedBy: "r.okafor",
       updatedAt: iso(-200),
       deletedAt: null,
     },
@@ -370,9 +405,9 @@ export function createFixturePolicies(deps: FixturePoliciesDeps) {
       publishedAt: iso(-200),
       reached: 6,
       taintsRedacted: false,
-      createdByUsername: "r.okafor",
+      createdBy: "r.okafor",
       createdAt: iso(-200),
-      updatedByUsername: "r.okafor",
+      updatedBy: "r.okafor",
       updatedAt: iso(-200),
       deletedAt: null,
     },
@@ -421,25 +456,25 @@ export function createFixturePolicies(deps: FixturePoliciesDeps) {
       approverSubject: null,
       approverUsername: null,
       approvedAt: null,
-      externalTicketId: "INC-2291",
-      reason: "Inspect gateway-2 packet drops",
-      targetNodeId: "n-gateway-2",
-      targetAnchorId: findNode("office", "n-gateway-2")?.anchorId ?? "",
-      clientNodeId: "n-ws-ops-01",
-      clientAnchorId: findNode("office", "n-ws-ops-01")?.anchorId ?? "",
+      externalTicketId: "CHG-4019",
+      reason: "Incident triage SSH window",
+      targetNodeId: "n-ws-ops-03",
+      targetAnchorId: findNode("office", "n-ws-ops-03")?.anchorId ?? "",
+      clientNodeId: "n-gateway-1",
+      clientAnchorId: findNode("office", "n-gateway-1")?.anchorId ?? "",
       dstCidr: null,
       proto: "tcp",
       portStart: 22,
       portEnd: 22,
-      notBefore: iso(-10),
-      notAfter: iso(50),
+      notBefore: iso(-2),
+      notAfter: iso(60),
       reached: null,
       revokedBySubject: null,
       revokedByUsername: null,
       revokedAt: null,
       revokeReason: null,
-      createdAt: iso(-10),
-      updatedAt: iso(-10),
+      createdAt: iso(-2),
+      updatedAt: iso(-2),
     },
     {
       id: "9b000000-0000-4000-8000-000000000003",
@@ -451,26 +486,26 @@ export function createFixturePolicies(deps: FixturePoliciesDeps) {
       requesterUsername: "m.hale",
       approverSubject: "0b0f1c55-1a51-4d7e-9a0b-5f3e1d2c0001",
       approverUsername: "r.okafor",
-      approvedAt: iso(-20),
-      externalTicketId: "CHG-3988",
-      reason: "Deploy TLS cert update",
-      targetNodeId: "n-ws-ops-01",
-      targetAnchorId: findNode("office", "n-ws-ops-01")?.anchorId ?? "",
-      clientNodeId: "n-gateway-2",
-      clientAnchorId: findNode("office", "n-gateway-2")?.anchorId ?? "",
-      dstCidr: "10.20.0.5/32",
+      approvedAt: iso(-15),
+      externalTicketId: "INC-2204",
+      reason: "Live packet capture inspection",
+      targetNodeId: "n-ws-ops-02",
+      targetAnchorId: findNode("office", "n-ws-ops-02")?.anchorId ?? "",
+      clientNodeId: "n-ws-ops-04",
+      clientAnchorId: findNode("office", "n-ws-ops-04")?.anchorId ?? "",
+      dstCidr: "10.20.0.0/24",
       proto: "tcp",
       portStart: 443,
       portEnd: 443,
-      notBefore: iso(-20),
-      notAfter: iso(40),
+      notBefore: iso(-15),
+      notAfter: iso(45),
       reached: 6,
       revokedBySubject: null,
       revokedByUsername: null,
       revokedAt: null,
       revokeReason: null,
-      createdAt: iso(-25),
-      updatedAt: iso(-20),
+      createdAt: iso(-20),
+      updatedAt: iso(-15),
     },
     {
       id: "9b000000-0000-4000-8000-000000000004",
@@ -478,10 +513,10 @@ export function createFixturePolicies(deps: FixturePoliciesDeps) {
       grantId: "jit-office-expired-1",
       scopeKind: "network",
       status: "expired",
-      requesterSubject: "0b0f1c55-1a51-4d7e-9a0b-5f3e1d2c0001",
-      requesterUsername: "r.okafor",
-      approverSubject: "0b0f1c55-1a51-4d7e-9a0b-5f3e1d2c0002",
-      approverUsername: "m.hale",
+      requesterSubject: "0b0f1c55-1a51-4d7e-9a0b-5f3e1d2c0003",
+      requesterUsername: "d.chen",
+      approverSubject: "0b0f1c55-1a51-4d7e-9a0b-5f3e1d2c0001",
+      approverUsername: "r.okafor",
       approvedAt: iso(-180),
       externalTicketId: null,
       reason: "Routine health audit",
@@ -564,9 +599,23 @@ export function createFixturePolicies(deps: FixturePoliciesDeps) {
         const dstIp = String(body.dstIp ?? "")
         const proto = Number(body.proto ?? 0)
         const port = Number(body.port ?? 0)
-        const rulePolicy = policies.find(
-          (p) => p.realmId === realmId && p.kind === "rules" && p.status === "active" && p.targetKey === "",
-        )
+        const targetNodeId = typeof body.targetNodeId === "string" && body.targetNodeId ? body.targetNodeId : null
+        const targetNode = targetNodeId ? findNode(realmId, targetNodeId) : null
+        if (targetNodeId && !targetNode) {
+          throw deps.refusal(404, "Target node not found in realm.")
+        }
+        const rulePolicy =
+          (targetNode &&
+            policies.find(
+              (p) =>
+                p.realmId === realmId &&
+                p.kind === "rules" &&
+                p.status === "active" &&
+                p.targetKey === targetNode.anchorId,
+            )) ||
+          policies.find(
+            (p) => p.realmId === realmId && p.kind === "rules" && p.status === "active" && p.targetKey === "",
+          )
         if (!rulePolicy) {
           return {
             verdict: "allow",
@@ -580,77 +629,31 @@ export function createFixturePolicies(deps: FixturePoliciesDeps) {
         const defaultDeny = Boolean(rulePolicy.spec.defaultDeny)
         const outboundOnly = Boolean(rulePolicy.spec.outboundOnly)
         const rawRules = Array.isArray(rulePolicy.spec.rules) ? rulePolicy.spec.rules : []
-        const activeRules = rawRules
-          .filter((r): r is Record<string, unknown> => isRecord(r) && r.enabled !== false)
-          .map((r) => ({
-            id: String(r.id ?? ""),
-            name: typeof r.name === "string" ? r.name : null,
-            action: r.action === "deny" ? ("deny" as const) : ("allow" as const),
-            peerKind: String(r.peerKind ?? "any"),
-            peerId: typeof r.peerId === "string" ? r.peerId : "",
-            realmId: typeof r.realmId === "string" ? r.realmId : "",
-            taint: typeof r.taint === "string" ? r.taint : "",
-            dstKind: String(r.dstKind ?? "any"),
-            dstPrefix: typeof r.dstPrefix === "string" ? r.dstPrefix : "",
-            proto: Number(r.proto ?? 0),
-            portMin: Number(r.portMin ?? 0),
-            portMax: Number(r.portMax ?? 0),
-            priority: Number(r.priority ?? 0),
-          }))
-          .sort((a, b) => {
-            if (b.priority !== a.priority) return b.priority - a.priority
-            if (a.action === b.action) return 0
-            return a.action === "deny" ? -1 : 1
-          })
-
-        const shadowedRules: ApiShadowedRule[] = []
-        for (let j = 1; j < activeRules.length; j++) {
-          const lo = activeRules[j]
-          for (let i = 0; i < j; i++) {
-            const hi = activeRules[i]
-            const samePeer =
-              hi.peerKind === "any" ||
-              (hi.peerKind === lo.peerKind &&
-                ((hi.peerKind === "id" && hi.peerId === lo.peerId) ||
-                  (hi.peerKind === "realm" && hi.realmId === lo.realmId) ||
-                  (hi.peerKind === "taint" && hi.taint === lo.taint)))
-            const sameDst =
-              hi.dstKind === "any" ||
-              (hi.dstKind === lo.dstKind && (hi.dstKind !== "prefix" || hi.dstPrefix === lo.dstPrefix))
-            const sameProto = hi.proto === 0 || hi.proto === lo.proto
-            const samePorts =
-              (hi.portMin === 0 && hi.portMax === 0) ||
-              (lo.portMin >= hi.portMin && lo.portMax <= hi.portMax)
-            if (samePeer && sameDst && sameProto && samePorts) {
-              shadowedRules.push({
-                ruleId: lo.id,
-                shadowedByRuleId: hi.id,
-                reason: `Matched first by higher/tie-break priority rule ${hi.id}`,
-              })
-              break
-            }
-          }
-        }
+        const typedRules = rawRules
+          .filter((r): r is ApiRuleSpec => isRecord(r) && typeof r.id === "string")
+          .filter((r) => r.enabled !== false)
+        const activeRules = sortRules(typedRules)
+        const { list: shadowedRules } = detectShadowed(typedRules, { includeTaints: canWrite })
 
         const trace: ApiSimulationResult["trace"] = []
-        let matched: (typeof activeRules)[number] | null = null
+        let matched: ApiRuleSpec | null = null
         for (const r of activeRules) {
           const peerMatch =
             r.peerKind === "any" ||
             (r.peerKind === sourceKind &&
-              ((r.peerKind === "id" && r.peerId === sourceValue) ||
-                (r.peerKind === "realm" && r.realmId === sourceValue) ||
-                (r.peerKind === "taint" && r.taint === sourceValue)))
+              ((r.peerKind === "id" && (r.peerId ?? "") === sourceValue) ||
+                (r.peerKind === "realm" && (r.realmId ?? "") === sourceValue) ||
+                (r.peerKind === "taint" && (r.taint ?? "") === sourceValue)))
           const dstMatch =
             r.dstKind === "any" ||
             r.dstKind === "self" ||
-            (r.dstKind === "prefix" && isValidCidr(r.dstPrefix) && ipInCidr(dstIp, r.dstPrefix))
+            (r.dstKind === "prefix" && !!r.dstPrefix && isValidCidr(r.dstPrefix) && ipInCidr(dstIp, r.dstPrefix))
           const protoMatch = r.proto === 0 || r.proto === proto
           const portMatch = (r.portMin === 0 && r.portMax === 0) || (port >= r.portMin && port <= r.portMax)
           const hit = peerMatch && dstMatch && protoMatch && portMatch
           trace.push({
             ruleId: r.id,
-            name: r.name,
+            name: r.name ?? null,
             priority: r.priority,
             action: r.action,
             matched: hit,
@@ -670,7 +673,7 @@ export function createFixturePolicies(deps: FixturePoliciesDeps) {
           return {
             verdict: matched.action,
             matchedRuleId: matched.id,
-            matchedRuleName: matched.name,
+            matchedRuleName: matched.name ?? null,
             reason:
               !canWrite && matched.peerKind === "taint"
                 ? `Matched compartment rule ${matched.id}`
@@ -707,21 +710,17 @@ export function createFixturePolicies(deps: FixturePoliciesDeps) {
           throw deps.refusal(400, `Active defense policy ${kind} requires an active targetNodeId.`)
         }
         const spec = isRecord(body.spec) ? structuredClone(body.spec) : {}
+        const specErr = validateFixtureSpec(kind, spec, targetNodeId)
+        if (specErr) throw deps.refusal(400, specErr)
         if (kind === "redirect") {
           const hpId = String(spec.honeypotNodeId ?? "")
-          if (!hpId || hpId === targetNodeId || !findNode(realmId, hpId)) {
+          if (!hpId || hpId.toLowerCase() === targetNodeId?.toLowerCase() || !findNode(realmId, hpId)) {
             throw deps.refusal(400, "redirect requires a different active honeypotNodeId in this realm.")
           }
         }
         const notAfter = typeof body.notAfter === "string" && body.notAfter ? body.notAfter : null
         if (ACTIVE_DEFENSE_KINDS.has(kind)) {
-          const refNow = notAfter ? baseNow(notAfter) : FIXTURE_NOW
-          if (!notAfter || Date.parse(notAfter) <= refNow) {
-            throw deps.refusal(400, `Active defense policy ${kind} requires a future notAfter within 7 days.`)
-          }
-          if (Date.parse(notAfter) - refNow > MAX_ACTIVE_DEFENSE_TTL_MS) {
-            throw deps.refusal(400, "Active defense TTL must not exceed 7 days.")
-          }
+          assertFutureWithin7d(notAfter ?? "", `Active defense policy ${kind}`)
         }
         const targetKey = targetNode?.anchorId ?? ""
         const existingIdx = policies.findIndex(
@@ -731,7 +730,7 @@ export function createFixturePolicies(deps: FixturePoliciesDeps) {
             p.targetKey === targetKey &&
             (p.status === "active" || p.status === "paused"),
         )
-        const ts = new Date().toISOString()
+        const ts = nowIso()
         if (existingIdx >= 0) {
           const next: ApiPolicy = {
             ...policies[existingIdx],
@@ -742,7 +741,7 @@ export function createFixturePolicies(deps: FixturePoliciesDeps) {
             notAfter,
             publishedAt: ts,
             reached: 6,
-            updatedByUsername: actor.username,
+            updatedBy: actor.username,
             updatedAt: ts,
           }
           policies[existingIdx] = next
@@ -767,9 +766,9 @@ export function createFixturePolicies(deps: FixturePoliciesDeps) {
           publishedAt: ts,
           reached: 6,
           taintsRedacted: false,
-          createdByUsername: actor.username,
+          createdBy: actor.username,
           createdAt: ts,
-          updatedByUsername: actor.username,
+          updatedBy: actor.username,
           updatedAt: ts,
           deletedAt: null,
         }
@@ -793,15 +792,30 @@ export function createFixturePolicies(deps: FixturePoliciesDeps) {
         if (row.kind === "redirect" && !canRedirect) {
           throw deps.refusal(403, "Honeypot redirect policies require node-control:write permission.")
         }
-        const prev = row.status
-        if (typeof body.name === "string" && body.name.trim()) row.name = body.name.trim()
-        if (isRecord(body.spec)) row.spec = structuredClone(body.spec)
-        if (body.notAfter !== undefined) {
-          row.notAfter = typeof body.notAfter === "string" && body.notAfter ? body.notAfter : null
+        if (row.status === "expired") {
+          throw deps.refusal(409, "Expired policies cannot be modified; publish a new policy instead.")
         }
+        const prev = row.status
+        const nextSpec = isRecord(body.spec) ? structuredClone(body.spec) : row.spec
+        if (isRecord(body.spec)) {
+          const specErr = validateFixtureSpec(row.kind, nextSpec, row.targetNodeId)
+          if (specErr) throw deps.refusal(400, specErr)
+        }
+        const nextNotAfter =
+          body.notAfter !== undefined
+            ? typeof body.notAfter === "string" && body.notAfter
+              ? body.notAfter
+              : null
+            : row.notAfter
+        if (ACTIVE_DEFENSE_KINDS.has(row.kind) && (body.status ?? row.status) === "active") {
+          assertFutureWithin7d(nextNotAfter ?? "", `Active defense policy ${row.kind}`)
+        }
+        if (typeof body.name === "string" && body.name.trim()) row.name = body.name.trim()
+        row.spec = nextSpec
+        row.notAfter = nextNotAfter
         if (body.status === "active" || body.status === "paused") row.status = body.status
-        row.updatedByUsername = actor.username
-        row.updatedAt = new Date().toISOString()
+        row.updatedBy = actor.username
+        row.updatedAt = nowIso()
         const ev: ApiControlAction =
           row.status === "paused" && prev !== "paused"
             ? "policy-paused"
@@ -816,31 +830,35 @@ export function createFixturePolicies(deps: FixturePoliciesDeps) {
         if (row.kind === "redirect" && !canRedirect) {
           throw deps.refusal(403, "Honeypot redirect policies require node-control:write permission.")
         }
-        const ts = new Date().toISOString()
+        const ts = nowIso()
         row.status = "deleted"
         row.deletedAt = ts
         row.updatedAt = ts
-        row.updatedByUsername = actor.username
+        row.updatedBy = actor.username
         deps.recordEvent(realmId, row.targetNodeId, "policy-deleted", { policyId: row.id, kind: row.kind })
         return { id: row.id, status: "deleted", reached: 6 }
       }
 
       if (method === "POST" && action === "extend") {
-        const nextEnd = String(body.notAfter ?? "")
-        if (!nextEnd || Date.parse(nextEnd) <= baseNow(nextEnd)) {
-          throw deps.refusal(400, "notAfter must be in the future.")
+        if (row.status === "expired") {
+          throw deps.refusal(409, "Expired policies cannot be modified; publish a new policy instead.")
         }
+        const nextEnd = String(body.notAfter ?? "")
+        assertFutureWithin7d(nextEnd, `Active defense policy ${row.kind}`)
         row.notAfter = nextEnd
         row.status = "active"
-        row.updatedAt = new Date().toISOString()
-        row.updatedByUsername = actor.username
+        row.updatedAt = nowIso()
+        row.updatedBy = actor.username
         deps.recordEvent(realmId, row.targetNodeId, "policy-updated", { policyId: row.id, notAfter: nextEnd })
         return toPolicyView(row, canWrite)
       }
 
       if (method === "POST" && action === "promote-to-block") {
-        if (!canRedirect) {
-          throw deps.refusal(403, "Promoting to a block requires node-control:write permission.")
+        if (!canRedirect || !canWrite) {
+          throw deps.refusal(403, "Promoting to a block requires node-control:write and policies:write permissions.")
+        }
+        if (row.status === "expired") {
+          throw deps.refusal(409, "Expired policies cannot be promoted to a block.")
         }
         if (!ACTIVE_DEFENSE_KINDS.has(row.kind) || !row.targetNodeId) {
           throw deps.refusal(400, "Only node-targeted active-defense policies can be promoted to a block.")
@@ -848,11 +866,11 @@ export function createFixturePolicies(deps: FixturePoliciesDeps) {
         const reason = String(body.reason ?? "").trim()
         if (!reason) throw deps.refusal(400, "Reason is required.")
         const blocked = deps.blockNode(realmId, row.targetNodeId, reason)
-        const ts = new Date().toISOString()
+        const ts = nowIso()
         row.status = "deleted"
         row.deletedAt = ts
         row.updatedAt = ts
-        row.updatedByUsername = actor.username
+        row.updatedBy = actor.username
         deps.recordEvent(realmId, row.targetNodeId, "policy-deleted", { policyId: row.id, promoted: true })
         return { blocked, policy: toPolicyView(row, canWrite) }
       }
@@ -870,9 +888,10 @@ export function createFixturePolicies(deps: FixturePoliciesDeps) {
       actor: { subject: string; username: string }
       isUserOnly: boolean
       isAuditorOnly: boolean
+      canOperate: boolean
     }): unknown {
       sweepExpired()
-      const { realmId, method, sub, action, query, body, actor, isUserOnly, isAuditorOnly } = args
+      const { realmId, method, sub, action, query, body, actor, isUserOnly, isAuditorOnly, canOperate } = args
 
       // GET /realms/:id/jit-grants
       if (method === "GET" && !sub) {
@@ -918,20 +937,19 @@ export function createFixturePolicies(deps: FixturePoliciesDeps) {
         const client = findNode(realmId, clientNodeId)
         if (!target || !client) throw deps.refusal(404, "Active target/client node not found in realm.")
         if (
-          isUserOnly &&
+          (isUserOnly || !canOperate) &&
           target.owner.subject !== actor.subject &&
           client.owner.subject !== actor.subject
         ) {
           throw deps.refusal(403, "You may only request temporary access involving a node you own.")
         }
-        if (!notAfter || Date.parse(notAfter) <= baseNow(notAfter)) {
-          throw deps.refusal(400, "notAfter must be in the future.")
-        }
-        const ts = new Date().toISOString()
+        assertFutureWithin7d(notAfter, "JIT grant")
+        const ts = nowIso()
+        const id = nextUuid("9b000000")
         const created: ApiJitGrant = {
-          id: nextUuid("9b000000"),
+          id,
           realmId,
-          grantId: `jit-${Date.now()}`,
+          grantId: `jit-req-${seq}`,
           scopeKind: "network",
           status: "pending",
           requesterSubject: actor.subject,
@@ -967,59 +985,6 @@ export function createFixturePolicies(deps: FixturePoliciesDeps) {
         return { ...created }
       }
 
-      // POST /realms/:id/jit-grants (direct grant by operator)
-      if (method === "POST" && !sub) {
-        const targetNodeId = String(body.targetNodeId ?? "")
-        const clientNodeId = String(body.clientNodeId ?? "")
-        const reason = String(body.reason ?? "").trim()
-        const notAfter = String(body.notAfter ?? "")
-        if (!reason) throw deps.refusal(400, "A reason is required.")
-        if (targetNodeId === clientNodeId) {
-          throw deps.refusal(400, "targetNodeId and clientNodeId must be different nodes.")
-        }
-        const target = findNode(realmId, targetNodeId)
-        const client = findNode(realmId, clientNodeId)
-        if (!target || !client) throw deps.refusal(404, "Active target/client node not found in realm.")
-        const ts = new Date().toISOString()
-        const created: ApiJitGrant = {
-          id: nextUuid("9b000000"),
-          realmId,
-          grantId: `jit-${Date.now()}`,
-          scopeKind: "network",
-          status: "active",
-          requesterSubject: actor.subject,
-          requesterUsername: actor.username,
-          approverSubject: actor.subject,
-          approverUsername: actor.username,
-          approvedAt: ts,
-          externalTicketId:
-            typeof body.externalTicketId === "string" && body.externalTicketId.trim()
-              ? body.externalTicketId.trim()
-              : null,
-          reason,
-          targetNodeId: target.id,
-          targetAnchorId: target.anchorId,
-          clientNodeId: client.id,
-          clientAnchorId: client.anchorId,
-          dstCidr: typeof body.dstCidr === "string" && body.dstCidr.trim() ? body.dstCidr.trim() : null,
-          proto: typeof body.proto === "string" && body.proto.trim() ? body.proto.trim() : "tcp",
-          portStart: typeof body.portStart === "number" ? body.portStart : null,
-          portEnd: typeof body.portEnd === "number" ? body.portEnd : null,
-          notBefore: ts,
-          notAfter,
-          reached: 6,
-          revokedBySubject: null,
-          revokedByUsername: null,
-          revokedAt: null,
-          revokeReason: null,
-          createdAt: ts,
-          updatedAt: ts,
-        }
-        grants.unshift(created)
-        deps.recordEvent(realmId, target.id, "jit-granted", { id: created.id, grantId: created.grantId })
-        return { ...created }
-      }
-
       if (!sub) throw deps.refusal(404, "Not found")
       const row = grants.find((g) => g.realmId === realmId && g.id === sub)
       if (!row) throw deps.refusal(404, "JIT grant not found.")
@@ -1029,7 +994,7 @@ export function createFixturePolicies(deps: FixturePoliciesDeps) {
         if (row.requesterSubject === actor.subject) {
           throw deps.refusal(403, "A requester cannot approve their own JIT access request.")
         }
-        const ts = new Date().toISOString()
+        const ts = nowIso()
         row.status = "active"
         row.approverSubject = actor.subject
         row.approverUsername = actor.username
@@ -1042,7 +1007,7 @@ export function createFixturePolicies(deps: FixturePoliciesDeps) {
 
       if (method === "POST" && action === "deny") {
         if (row.status !== "pending") throw deps.refusal(409, "Only pending JIT grants can be denied.")
-        const ts = new Date().toISOString()
+        const ts = nowIso()
         row.status = "denied"
         row.approverSubject = actor.subject
         row.approverUsername = actor.username
@@ -1055,19 +1020,23 @@ export function createFixturePolicies(deps: FixturePoliciesDeps) {
 
       if (method === "POST" && action === "extend") {
         if (row.status !== "active") throw deps.refusal(409, "Only active JIT grants can be extended.")
+        if (row.requesterSubject === actor.subject) {
+          throw deps.refusal(403, "A requester cannot extend their own JIT access grant.")
+        }
         const nextEnd = String(body.notAfter ?? "")
-        if (!nextEnd || Date.parse(nextEnd) <= Date.parse(row.notAfter)) {
+        assertFutureWithin7d(nextEnd, "JIT grant")
+        if (Date.parse(nextEnd) <= Date.parse(row.notAfter)) {
           throw deps.refusal(409, "Extended notAfter must be later than the current expiry.")
         }
         row.notAfter = nextEnd
-        row.updatedAt = new Date().toISOString()
+        row.updatedAt = nowIso()
         deps.recordEvent(realmId, row.targetNodeId, "jit-extended", { id: row.id, notAfter: nextEnd })
         return { ...row }
       }
 
       if (method === "POST" && action === "revoke") {
         if (row.status !== "active") throw deps.refusal(409, "Only active JIT grants can be revoked.")
-        const ts = new Date().toISOString()
+        const ts = nowIso()
         row.status = "revoked"
         row.revokedBySubject = actor.subject
         row.revokedByUsername = actor.username

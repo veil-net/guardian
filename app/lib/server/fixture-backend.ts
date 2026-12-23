@@ -6,6 +6,7 @@
  */
 import { fixtureCsv, fixtureCsvName, fixturePage } from "@/lib/server/fixture-paging"
 import { createFixturePolicies } from "@/lib/server/fixture-policies"
+import { FIXTURE_NOW } from "@/lib/guardian/format"
 import { ANCHOR_ID, GRANT_ID_PRINTABLE, isValidCidr, MAX_WIRE_TIME_MS } from "@/lib/guardian/control"
 import { TAINT } from "@/lib/guardian/taints"
 import type {
@@ -268,7 +269,6 @@ const ALLOWED: [method: string, path: RegExp, roles: readonly Role[]][] = [
   ["POST", pathOf("realms/:id/policies/:id/promote-to-block"), ["admin"]],
   ["GET", pathOf("realms/:id/jit-grants"), ["user", "auditor", "manager"]],
   ["POST", pathOf("realms/:id/jit-grants/requests"), ["user", "manager"]],
-  ["POST", pathOf("realms/:id/jit-grants"), ["manager"]],
   ["POST", pathOf("realms/:id/jit-grants/:id/(approve|deny|extend|revoke)"), ["manager"]],
   ["GET", pathOf("realms/:id/(compartments|nodes/:id/taints)"), ["admin"]],
   ["PUT", pathOf("realms/:id/nodes/:id/taints"), ["admin"]],
@@ -522,13 +522,14 @@ function createFixtureBackend({ fresh = false }: FixtureStart = {}): FixtureBack
   const pki = createFixturePki()
 
   // Replicated policies, active defense, rule simulation, and offline JIT grants (PR 3).
+  let policyEventSeq = 0
   const policiesApi = createFixturePolicies({
     refusal: (status, message) => new Refusal(status, message),
     nodes: () => nodes,
     recordEvent: (realmId, nodeId, action, details) => {
       controlEvents.unshift({
-        id: `ce-${Date.now()}-${controlEvents.length}`,
-        at: new Date().toISOString(),
+        id: `ce-p3-${++policyEventSeq}`,
+        at: new Date(FIXTURE_NOW).toISOString(),
         actor: me.username,
         realm: realmId,
         nodeId,
@@ -541,7 +542,7 @@ function createFixtureBackend({ fresh = false }: FixtureStart = {}): FixtureBack
     },
     blockNode: (realmId, nodeId, reason) => {
       const node = nodeOf(nodeId)
-      const since = new Date().toISOString()
+      const since = new Date(FIXTURE_NOW).toISOString()
       blocks = [
         ...blocks.filter((x) => x.anchorId !== node.anchorId),
         {
@@ -556,7 +557,7 @@ function createFixtureBackend({ fresh = false }: FixtureStart = {}): FixtureBack
         },
       ]
       controlEvents.unshift({
-        id: `ce-${Date.now()}-${controlEvents.length}`,
+        id: `ce-p3-${++policyEventSeq}`,
         at: since,
         actor: me.username,
         realm: realmId,
@@ -904,7 +905,8 @@ function createFixtureBackend({ fresh = false }: FixtureStart = {}): FixtureBack
           const flowQuery =
             (b === "flow-records" && method === "POST" && ["search", "summarize", "compare"].includes(nodeId ?? "") && !c) ||
             (b === "nodes" && method === "POST" && !!nodeId && c === "snapshot") ||
-            (b === "policies" && method === "POST" && nodeId === "rules" && c === "simulate")
+            (b === "policies" && method === "POST" && nodeId === "rules" && c === "simulate") ||
+            (b === "jit-grants" && method === "POST" && nodeId === "requests" && !c)
           const isAllowedRead =
             flowQuery ||
             (method === "GET" &&
@@ -935,7 +937,7 @@ function createFixtureBackend({ fresh = false }: FixtureStart = {}): FixtureBack
             (b === "nodes" && method === "POST" && !!nodeId && c === "owner-account") ||
             (b === "findings" && method === "POST") ||
             (b === "policies" && ["POST", "PUT", "DELETE"].includes(method) && c !== "promote-to-block") ||
-            (b === "jit-grants" && method === "POST") ||
+            (b === "jit-grants" && method === "POST" && nodeId !== "requests") ||
             (b === "nodes" &&
               ((method === "POST" && !nodeId) ||
                 (method === "DELETE" && !!nodeId && (!c || c === "permanent")) ||
@@ -1626,7 +1628,7 @@ function createFixtureBackend({ fresh = false }: FixtureStart = {}): FixtureBack
         action: c,
         query,
         body: (body ?? {}) as Record<string, unknown>,
-        actor: { subject: me.id, username: me.username },
+        actor: { subject: callerSubject, username: person },
         canWrite,
         canRedirect,
       })
@@ -1637,6 +1639,10 @@ function createFixtureBackend({ fresh = false }: FixtureStart = {}): FixtureBack
       realmOf(id)
       assertUserRealm(id)
       const effectiveRole = myMemberships ? "manager" : fixtureRole(caller.role)
+      const canOperate =
+        !scoped && (effectiveRole === "admin" || effectiveRole === "manager")
+          ? true
+          : Boolean(myMemberships?.some((m) => m.realmId === id && m.access === "operator"))
       return policiesApi.handleJit({
         realmId: id,
         method,
@@ -1644,9 +1650,10 @@ function createFixtureBackend({ fresh = false }: FixtureStart = {}): FixtureBack
         action: c,
         query,
         body: (body ?? {}) as Record<string, unknown>,
-        actor: { subject: me.id, username: me.username },
+        actor: { subject: callerSubject, username: person },
         isUserOnly,
         isAuditorOnly: effectiveRole === "auditor",
+        canOperate,
       })
     }
 
