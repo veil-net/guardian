@@ -34,7 +34,7 @@ CREATE TABLE "jit_grants" (
 	CONSTRAINT "jit_grants_scope_kind_valid" CHECK ("jit_grants"."scope_kind" IN ('network', 'data')),
 	CONSTRAINT "jit_grants_status_valid" CHECK ("jit_grants"."status" IN ('pending', 'active', 'denied', 'revoked', 'expired')),
 	CONSTRAINT "jit_grants_window_valid" CHECK ("jit_grants"."not_after" > "jit_grants"."not_before"),
-	CONSTRAINT "jit_grants_active_approved" CHECK ("jit_grants"."status" <> 'active' OR ("jit_grants"."approver_subject" IS NOT NULL AND "jit_grants"."approved_at" IS NOT NULL)),
+	CONSTRAINT "jit_grants_active_approved" CHECK ("jit_grants"."status" <> 'active' OR ("jit_grants"."approver_subject" IS NOT NULL AND btrim("jit_grants"."approver_subject") <> '' AND "jit_grants"."approved_at" IS NOT NULL)),
 	CONSTRAINT "jit_grants_ports_valid" CHECK (("jit_grants"."port_start" IS NULL AND "jit_grants"."port_end" IS NULL) OR ("jit_grants"."port_start" IS NOT NULL AND "jit_grants"."port_end" IS NOT NULL AND "jit_grants"."port_start" >= 1 AND "jit_grants"."port_start" <= 65535 AND "jit_grants"."port_end" >= "jit_grants"."port_start" AND "jit_grants"."port_end" <= 65535)),
 	CONSTRAINT "jit_grants_scope_fields_valid" CHECK (("jit_grants"."scope_kind" = 'network' AND "jit_grants"."data_bucket" IS NULL AND "jit_grants"."data_prefix" IS NULL AND "jit_grants"."data_ops" IS NULL) OR ("jit_grants"."scope_kind" = 'data' AND "jit_grants"."data_bucket" IS NOT NULL AND btrim("jit_grants"."data_bucket") <> '' AND ("jit_grants"."data_ops" IS NULL OR jsonb_typeof("jit_grants"."data_ops") = 'array') AND "jit_grants"."dst_cidr" IS NULL AND "jit_grants"."proto" IS NULL AND "jit_grants"."port_start" IS NULL AND "jit_grants"."port_end" IS NULL))
 );
@@ -65,8 +65,9 @@ CREATE TABLE "realm_policies" (
 	CONSTRAINT "realm_policies_kind_valid" CHECK ("realm_policies"."kind" IN ('rules', 'quarantine', 'rate-limit', 'residency', 'canary', 'tarpit', 'mirage', 'freeze-egress', 'redirect', 'crypto-gate', 'dns', 'data-acl', 'data-freeze')),
 	CONSTRAINT "realm_policies_status_valid" CHECK ("realm_policies"."status" IN ('active', 'paused', 'expired', 'deleted')),
 	CONSTRAINT "realm_policies_spec_object" CHECK (jsonb_typeof("realm_policies"."spec") = 'object'),
-	CONSTRAINT "realm_policies_deleted_at_consistent" CHECK ("realm_policies"."status" <> 'deleted' OR "realm_policies"."deleted_at" IS NOT NULL),
-	CONSTRAINT "realm_policies_active_defense_ttl" CHECK (("realm_policies"."kind" NOT IN ('tarpit', 'mirage', 'freeze-egress', 'redirect') AND NOT ("realm_policies"."kind" = 'data-freeze' AND ("realm_policies"."target_secondary" <> '' OR coalesce("realm_policies"."spec"->>'decoyBucket', '') <> ''))) OR "realm_policies"."not_after" IS NOT NULL)
+	CONSTRAINT "realm_policies_target_secondary_scope" CHECK ("realm_policies"."kind" = 'data-freeze' OR "realm_policies"."target_secondary" = ''),
+	CONSTRAINT "realm_policies_deleted_at_consistent" CHECK (("realm_policies"."status" = 'deleted' AND "realm_policies"."deleted_at" IS NOT NULL) OR ("realm_policies"."status" <> 'deleted' AND "realm_policies"."deleted_at" IS NULL)),
+	CONSTRAINT "realm_policies_active_defense_ttl" CHECK (("realm_policies"."kind" NOT IN ('tarpit', 'mirage', 'freeze-egress', 'redirect') AND NOT ("realm_policies"."kind" = 'data-freeze' AND ("realm_policies"."target_secondary" <> '' OR coalesce("realm_policies"."spec"->>'decoyBucket', '') <> '' OR coalesce("realm_policies"."spec"->>'decoy_bucket', '') <> ''))) OR "realm_policies"."not_after" IS NOT NULL)
 );
 --> statement-breakpoint
 ALTER TABLE "jit_grants" ADD CONSTRAINT "jit_grants_realm_id_realms_id_fk" FOREIGN KEY ("realm_id") REFERENCES "public"."realms"("id") ON DELETE restrict ON UPDATE no action;--> statement-breakpoint

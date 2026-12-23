@@ -1,5 +1,5 @@
 {
-  "id": "64f35829-9adf-462c-8a1c-72f849042678",
+  "id": "26b77419-768e-4bd1-a8b1-38911a5b028c",
   "prevId": "851f56ec-6cf8-4144-acf1-6e81052f5f95",
   "version": "7",
   "dialect": "postgresql",
@@ -4723,7 +4723,7 @@
         },
         "jit_grants_active_approved": {
           "name": "jit_grants_active_approved",
-          "value": "\"jit_grants\".\"status\" <> 'active' OR (\"jit_grants\".\"approver_subject\" IS NOT NULL AND \"jit_grants\".\"approved_at\" IS NOT NULL)"
+          "value": "\"jit_grants\".\"status\" <> 'active' OR (\"jit_grants\".\"approver_subject\" IS NOT NULL AND btrim(\"jit_grants\".\"approver_subject\") <> '' AND \"jit_grants\".\"approved_at\" IS NOT NULL)"
         },
         "jit_grants_ports_valid": {
           "name": "jit_grants_ports_valid",
@@ -6322,13 +6322,17 @@
           "name": "realm_policies_spec_object",
           "value": "jsonb_typeof(\"realm_policies\".\"spec\") = 'object'"
         },
+        "realm_policies_target_secondary_scope": {
+          "name": "realm_policies_target_secondary_scope",
+          "value": "\"realm_policies\".\"kind\" = 'data-freeze' OR \"realm_policies\".\"target_secondary\" = ''"
+        },
         "realm_policies_deleted_at_consistent": {
           "name": "realm_policies_deleted_at_consistent",
-          "value": "\"realm_policies\".\"status\" <> 'deleted' OR \"realm_policies\".\"deleted_at\" IS NOT NULL"
+          "value": "(\"realm_policies\".\"status\" = 'deleted' AND \"realm_policies\".\"deleted_at\" IS NOT NULL) OR (\"realm_policies\".\"status\" <> 'deleted' AND \"realm_policies\".\"deleted_at\" IS NULL)"
         },
         "realm_policies_active_defense_ttl": {
           "name": "realm_policies_active_defense_ttl",
-          "value": "(\"realm_policies\".\"kind\" NOT IN ('tarpit', 'mirage', 'freeze-egress', 'redirect') AND NOT (\"realm_policies\".\"kind\" = 'data-freeze' AND (\"realm_policies\".\"target_secondary\" <> '' OR coalesce(\"realm_policies\".\"spec\"->>'decoyBucket', '') <> ''))) OR \"realm_policies\".\"not_after\" IS NOT NULL"
+          "value": "(\"realm_policies\".\"kind\" NOT IN ('tarpit', 'mirage', 'freeze-egress', 'redirect') AND NOT (\"realm_policies\".\"kind\" = 'data-freeze' AND (\"realm_policies\".\"target_secondary\" <> '' OR coalesce(\"realm_policies\".\"spec\"->>'decoyBucket', '') <> '' OR coalesce(\"realm_policies\".\"spec\"->>'decoy_bucket', '') <> ''))) OR \"realm_policies\".\"not_after\" IS NOT NULL"
         }
       },
       "isRLSEnabled": false

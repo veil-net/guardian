@@ -1,6 +1,7 @@
 import type { ConfigService } from '@nestjs/config';
 
 import type { AnchorClient } from '../anchor/anchor.client';
+import { CredentialLink_Kind } from '../anchor/gen/anchor/v1/credentials';
 import { sealedAt } from '../crypto/seal';
 import type { Database } from '../database/database.module';
 import { guardian, realms, type RealmRow } from '../database/schema';
@@ -95,6 +96,21 @@ describe('RealmService delegation renewal', () => {
           ? Promise.reject(new Error('anchord is restarting'))
           : Promise.resolve({ chain: Buffer.from(`renewed-${name}`) });
       },
+      inspectCredential: () =>
+        Promise.resolve({
+          links: [
+            {
+              kind: CredentialLink_Kind.KIND_REALM,
+              caps:
+                (1n << 16n) |
+                (1n << 17n) |
+                (1n << 18n) |
+                (1n << 19n) |
+                (1n << 20n) |
+                (1n << 21n),
+            },
+          ],
+        }),
     } as unknown as AnchorClient;
     const verifier = {
       verify: (): Promise<VerifiedChain> =>
@@ -204,9 +220,14 @@ describe('RealmService delegation renewal', () => {
         return Promise.reject(new Error('transient parse error'));
       }
       const caps = name === 'chain-a' ? FOUR_CAPS : SIX_CAPS;
-      return Promise.resolve({
-        links: [{ kind: 1, caps }],
-      });
+      const links =
+        name === 'chain-c'
+          ? [
+              { kind: CredentialLink_Kind.KIND_REALM, caps },
+              { kind: CredentialLink_Kind.KIND_ANCHOR, caps: 0n },
+            ]
+          : [{ kind: CredentialLink_Kind.KIND_REALM, caps }];
+      return Promise.resolve({ links });
     });
     (
       service as unknown as {
@@ -217,5 +238,44 @@ describe('RealmService delegation renewal', () => {
     await expect(service.renewDelegations()).resolves.toBe(1);
     expect(inspectCredential).toHaveBeenCalledTimes(3);
     expect(resigned()).toEqual(['a']);
+  });
+
+  it('fails closed and re-signs a sub-realm whose inspected chain has no KIND_REALM link', async () => {
+    const { service, children, resigned } = setup();
+    for (const child of children) {
+      child.notAfter = new Date(Date.now() + 100 * DAY);
+      child.updatedAt = new Date();
+    }
+    const inspectCredential = jest.fn((chain: Buffer) => {
+      const name = chain.toString();
+      if (name === 'chain-a') return Promise.resolve({ links: [] });
+      if (name === 'chain-b') {
+        return Promise.resolve({
+          links: [{ kind: CredentialLink_Kind.KIND_ANCHOR, caps: 0n }],
+        });
+      }
+      return Promise.resolve({
+        links: [
+          {
+            kind: CredentialLink_Kind.KIND_REALM,
+            caps:
+              (1n << 16n) |
+              (1n << 17n) |
+              (1n << 18n) |
+              (1n << 19n) |
+              (1n << 20n) |
+              (1n << 21n),
+          },
+        ],
+      });
+    });
+    (
+      service as unknown as {
+        anchor: { inspectCredential: typeof inspectCredential };
+      }
+    ).anchor.inspectCredential = inspectCredential;
+
+    await expect(service.renewDelegations()).resolves.toBe(2);
+    expect(resigned().sort()).toEqual(['a', 'b']);
   });
 });

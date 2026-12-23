@@ -3269,12 +3269,16 @@ export const realmPolicies = pgTable(
       sql`jsonb_typeof(${table.spec}) = 'object'`,
     ),
     check(
+      'realm_policies_target_secondary_scope',
+      sql`${table.kind} = 'data-freeze' OR ${table.targetSecondary} = ''`,
+    ),
+    check(
       'realm_policies_deleted_at_consistent',
-      sql`${table.status} <> 'deleted' OR ${table.deletedAt} IS NOT NULL`,
+      sql`(${table.status} = 'deleted' AND ${table.deletedAt} IS NOT NULL) OR (${table.status} <> 'deleted' AND ${table.deletedAt} IS NULL)`,
     ),
     check(
       'realm_policies_active_defense_ttl',
-      sql`(${table.kind} NOT IN ('tarpit', 'mirage', 'freeze-egress', 'redirect') AND NOT (${table.kind} = 'data-freeze' AND (${table.targetSecondary} <> '' OR coalesce(${table.spec}->>'decoyBucket', '') <> ''))) OR ${table.notAfter} IS NOT NULL`,
+      sql`(${table.kind} NOT IN ('tarpit', 'mirage', 'freeze-egress', 'redirect') AND NOT (${table.kind} = 'data-freeze' AND (${table.targetSecondary} <> '' OR coalesce(${table.spec}->>'decoyBucket', '') <> '' OR coalesce(${table.spec}->>'decoy_bucket', '') <> ''))) OR ${table.notAfter} IS NOT NULL`,
     ),
     uniqueIndex('realm_policies_live_target')
       .on(table.realmId, table.kind, table.targetKey, table.targetSecondary)
@@ -3379,7 +3383,7 @@ export const jitGrants = pgTable(
     ),
     check(
       'jit_grants_active_approved',
-      sql`${table.status} <> 'active' OR (${table.approverSubject} IS NOT NULL AND ${table.approvedAt} IS NOT NULL)`,
+      sql`${table.status} <> 'active' OR (${table.approverSubject} IS NOT NULL AND btrim(${table.approverSubject}) <> '' AND ${table.approvedAt} IS NOT NULL)`,
     ),
     check(
       'jit_grants_ports_valid',

@@ -209,7 +209,7 @@ interface AgentState {
   granted: string[]
   /** Its owner holds every permission: what an admin gives it is capped by `MANAGER_DELEGATES` otherwise. */
   ownerAdmin: boolean
-  /** Its owner is a user: it sees their own nodes, and holds no more than `USER_HOLDS`. */
+  /** Its owner is a user: it sees their own nodes, and holds no more than `USER_DELEGATES`. */
   ownerUser?: boolean
 }
 
@@ -507,7 +507,7 @@ export function createFixtureAgents(opts: {
   const capped = (caller: AgentCaller, tasks: readonly AgentTask[], block: boolean) => {
     if (caller.admin) return
     const missing = caller.user
-      ? agentNeeds(tasks, block, true).find((s) => !USER_HOLDS.has(s))
+      ? agentNeeds(tasks, block, true).find((s) => !USER_DELEGATES.has(s))
       : agentNeeds(tasks, block).find((s) => NOT_A_MANAGERS.has(s))
     if (missing)
       throw new FixtureRefusal(403, `Your agent can hold only what you hold, and your role does not hold ${missing}.`)
@@ -789,7 +789,7 @@ export function createFixtureAgents(opts: {
               name: dto.name ?? freeName(agentAccountName(caller.person)),
               description: `${caller.person}'s AI agent, linked to guardian over MCP: its tasks set what it holds.`,
               // A user's holds only what they do: no inventory to read.
-              scopes: agentScopesAfter([], { tasks: [], block: false }, after, (x) => !caller.user || USER_HOLDS.has(x)),
+              scopes: agentScopesAfter([], { tasks: [], block: false }, after, (x) => !caller.user || USER_DELEGATES.has(x)),
               realmScope: realms.realmScope,
               realmIds: realms.realmIds,
               expiresInDays: 365,

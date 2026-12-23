@@ -214,7 +214,9 @@ describe('RBAC resource catalogue', () => {
       'audit-logs:read',
       'policies:read',
       'policies:write',
+      'jit-grants:read',
       'jit-grants:write',
+      'data-nodes:read',
       'data-nodes:write',
       'idp-integrations:read',
     ] as Permission[]) {

@@ -739,11 +739,13 @@ export class RealmService {
         stale.push(child);
         continue;
       }
-      if (parentGrants && typeof this.anchor.inspectCredential === 'function') {
+      if (parentGrants) {
         try {
+          // Parsed from our own DB row strictly as a staleness hint (a
+          // realm-only chain does not end in an anchor credential so anchord
+          // does not verify signatures here; every re-sign is verified below).
           const read = await this.anchor.inspectCredential(
             Buffer.from(child.chain, 'base64'),
-            inline(Buffer.from(guardianRow.genesis, 'hex')),
           );
           const realmLinks = read.links.filter(
             (link) => link.kind === CredentialLink_Kind.KIND_REALM,
