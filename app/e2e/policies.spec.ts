@@ -67,7 +67,7 @@ test("admin manages network rules in evaluation order, resolves shadowing, delet
   const review = wiz.getByLabel("What will be published")
   await expect(review).toBeVisible()
   await expect(review).toContainText("Tarpit")
-  await expect(review).toContainText(/Ends in|Duration|1h|60m|TTL/i)
+  await expect(review).toContainText("30m")
   await wiz.getByRole("button", { name: "Publish", exact: true }).click()
   await expect(toast(page, /tarpit on .* published/)).toBeVisible()
   await expect(page.locator("main").getByText(/^tarpit on /i)).toBeVisible()

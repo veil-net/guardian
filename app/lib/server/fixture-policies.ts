@@ -34,6 +34,9 @@ function validateFixtureSpec(kind: ApiPolicyKind, spec: Record<string, unknown>,
     if (typeof rawWindow !== "number" || !Number.isInteger(rawWindow) || rawWindow < 0 || rawWindow > 64) {
       return "tarpit windowSize must be 0..64"
     }
+    if (spec.banner !== undefined && typeof spec.banner !== "string") {
+      return "tarpit banner must be a string"
+    }
     const banner = typeof spec.banner === "string" ? spec.banner : ""
     const rawTrickle = spec.trickleIntervalMs ?? 0
     if (typeof rawTrickle !== "number" || !Number.isInteger(rawTrickle)) {
@@ -72,9 +75,21 @@ function validateFixtureSpec(kind: ApiPolicyKind, spec: Record<string, unknown>,
     if (typeof minTls !== "number" || (minTls !== 0 && minTls !== 0x0303 && minTls !== 0x0304)) {
       return "minTlsVersion must be 0, 0x0303 (TLS 1.2), or 0x0304 (TLS 1.3)"
     }
+    if (spec.denyPlaintext !== undefined && typeof spec.denyPlaintext !== "boolean") {
+      return "denyPlaintext must be a boolean"
+    }
+    if (spec.requirePqc !== undefined && typeof spec.requirePqc !== "boolean") {
+      return "requirePqc must be a boolean"
+    }
+    if (spec.exemptDns !== undefined && typeof spec.exemptDns !== "boolean") {
+      return "exemptDns must be a boolean"
+    }
+    if (spec.unknownAction !== undefined && spec.unknownAction !== "allow" && spec.unknownAction !== "deny") {
+      return "unknownAction must be allow or deny"
+    }
     const hasCheck =
-      Boolean(spec.denyPlaintext) ||
-      Boolean(spec.requirePqc) ||
+      spec.denyPlaintext === true ||
+      spec.requirePqc === true ||
       minTls > 0 ||
       spec.unknownAction === "deny"
     if (!hasCheck) {
@@ -82,6 +97,15 @@ function validateFixtureSpec(kind: ApiPolicyKind, spec: Record<string, unknown>,
     }
   }
   if (kind === "dns") {
+    if (spec.records !== undefined && !Array.isArray(spec.records)) {
+      return "dns records must be an array"
+    }
+    if (spec.splitZones !== undefined && !Array.isArray(spec.splitZones)) {
+      return "dns splitZones must be an array"
+    }
+    if (spec.sinkholes !== undefined && !Array.isArray(spec.sinkholes)) {
+      return "dns sinkholes must be an array"
+    }
     const records = Array.isArray(spec.records) ? spec.records : []
     const splitZones = Array.isArray(spec.splitZones) ? spec.splitZones : []
     const sinkholes = Array.isArray(spec.sinkholes) ? spec.sinkholes : []

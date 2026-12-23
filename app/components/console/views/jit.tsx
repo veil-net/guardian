@@ -118,7 +118,7 @@ function JitContent() {
   const realmId = params.realm || fallback
   const realm = g.realms.find((r) => r.id === realmId)
   const [filter, setFilter] = React.useState<JitFilter>("pending")
-  const [requestOpen, setRequestOpen] = React.useState(false)
+  const [requestRealm, setRequestRealm] = React.useState<string | null>(null)
   const [revokeTarget, setRevokeTarget] = React.useState<ApiJitGrant | null>(null)
   const [pendingId, setPendingId] = React.useState<string | null>(null)
 
@@ -337,7 +337,7 @@ function JitContent() {
             <Button
               size="sm"
               disabled={Boolean(requestDisabledReason)}
-              onClick={() => setRequestOpen(true)}
+              onClick={() => setRequestRealm(realm.id)}
             >
               <PlusIcon data-icon="inline-start" />
               Request temporary access
@@ -396,7 +396,9 @@ function JitContent() {
                       <TableCell className={tableCell}>
                         <div className="text-sm font-medium">{x.requesterUsername ?? x.requesterSubject.slice(0, 8)}</div>
                         <div className="text-xs text-muted-foreground">
-                          {x.approverUsername ? `Approved by ${x.approverUsername}` : "Awaiting peer approval"}
+                          {x.approverUsername
+                            ? `${x.status === "denied" ? "Denied" : "Approved"} by ${x.approverUsername}`
+                            : "Awaiting peer approval"}
                         </div>
                       </TableCell>
                       <TableCell className={cn(tableCell, "text-xs")}>
@@ -471,24 +473,24 @@ function JitContent() {
       )}
 
       <RequestJitDialog
-        key={`${realm.id}-${requestOpen ? "open" : "closed"}`}
-        open={requestOpen}
-        onOpenChange={setRequestOpen}
+        key={`${realm.id}-${requestRealm === realm.id ? "open" : "closed"}`}
+        open={requestRealm === realm.id}
+        onOpenChange={(open) => setRequestRealm(open ? realm.id : null)}
         isScopedToOwned={isScopedToOwned}
         nodes={isScopedToOwned ? ownedRealmNodes : realmNodes}
         onSubmit={async (payload) => {
           await requestJit.mutateAsync(payload)
           g.flash("Temporary access requested")
-          setRequestOpen(false)
+          setRequestRealm(null)
         }}
       />
 
       <RevokeJitDialog
-        key={`${realm.id}:${revokeTarget?.id ?? "closed"}`}
-        grant={revokeTarget}
+        key={`${realm.id}:${revokeTarget?.realmId === realm.id ? revokeTarget.id : "closed"}`}
+        grant={revokeTarget?.realmId === realm.id ? revokeTarget : null}
         onClose={() => setRevokeTarget(null)}
         onConfirm={async (reason) => {
-          if (!revokeTarget) return
+          if (!revokeTarget || revokeTarget.realmId !== realm.id) return
           const res = await revokeJit.mutateAsync({ id: revokeTarget.id, reason })
           g.flash(
             res.killFlowsError

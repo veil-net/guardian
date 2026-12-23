@@ -30,10 +30,10 @@ test("admin uses Request temporary access, sees self-approval blocked, and can a
   await page.getByRole("tab", { name: /Active/ }).click()
   await expect(page.getByRole("row", { name: /Incident triage SSH window/ })).toBeVisible()
   const activeRow = page.getByRole("row", { name: /Live packet capture inspection/ })
-  const beforeExtend = await activeRow.innerText()
+  await expect(activeRow).toContainText("· 60m")
   await activeRow.getByRole("button", { name: "Extend +30m" }).click()
   await expect(toast(page, "Extended by 30 minutes")).toBeVisible()
-  await expect(activeRow).not.toHaveText(beforeExtend)
+  await expect(activeRow).toContainText("· 90m")
 
   await activeRow.getByRole("button", { name: "Revoke now" }).click()
   const confirm = dialog(page, "Revoke temporary access")
