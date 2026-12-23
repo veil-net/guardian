@@ -1341,10 +1341,58 @@ describe('McpController (Streamable HTTP)', () => {
       'Bearer tok-p3-full',
     ).expect(200);
     expect(parseRpc<{ isError?: boolean }>(revokePadded.text).result.isError).not.toBe(true);
+    const paddedBoundary = `  ${'a'.repeat(256)}  `;
+    const freezeBoundary = await rpc(
+      {
+        jsonrpc: '2.0',
+        id: 744,
+        method: 'tools/call',
+        params: {
+          name: 'freeze_node_egress',
+          arguments: {
+            realmId: REALM_ID,
+            nodeId: NODE_ID,
+            reason: paddedBoundary,
+          },
+        },
+      },
+      'Bearer tok-p3-full',
+    ).expect(200);
+    expect(
+      parseRpc<{ isError?: boolean }>(freezeBoundary.text).result.isError,
+    ).not.toBe(true);
     expect(api.post).toHaveBeenCalledWith(
-      `/realms/${REALM_ID}/jit-grants/${GRANT_ROW_ID}/revoke`,
+      `/realms/${REALM_ID}/policies`,
       expect.anything(),
-      { reason: 'a'.repeat(255) },
+      expect.objectContaining({
+        kind: 'freeze-egress',
+        spec: expect.objectContaining({ reason: 'a'.repeat(256) }),
+      }),
     );
+
+    for (const [id, reason] of [
+      [745, `  ${'a'.repeat(257)}  `],
+      [746, 'é'.repeat(129)],
+    ] as const) {
+      const over = await rpc(
+        {
+          jsonrpc: '2.0',
+          id,
+          method: 'tools/call',
+          params: {
+            name: 'revoke_jit_grant',
+            arguments: {
+              realmId: REALM_ID,
+              grantRowId: GRANT_ROW_ID,
+              reason,
+            },
+          },
+        },
+        'Bearer tok-p3-full',
+      ).expect(200);
+      expect(parseRpc<{ isError?: boolean }>(over.text).result.isError).toBe(
+        true,
+      );
+    }
   });
 });

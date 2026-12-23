@@ -189,7 +189,6 @@ function makeHarness() {
       realmId: string,
       kind: string,
       targetKey: string,
-      targetSecondary?: string,
     ) => Promise<RealmPolicyRow | null>;
     upsertActiveRow: (
       values: Partial<RealmPolicyRow>,
@@ -228,14 +227,14 @@ function makeHarness() {
     );
   jest
     .spyOn(repo, 'findLiveRowByTarget')
-    .mockImplementation((realmId, kind, targetKey, targetSecondary = '') =>
+    .mockImplementation((realmId, kind, targetKey) =>
       Promise.resolve(
         rows.find(
           (r) =>
             r.realmId === realmId &&
             r.kind === kind &&
             r.targetKey === targetKey &&
-            r.targetSecondary === targetSecondary &&
+            r.targetSecondary === '' &&
             (r.status === 'active' || r.status === 'paused'),
         ) ?? null,
       ),
@@ -1317,8 +1316,9 @@ describe('PoliciesController & PoliciesService', () => {
     expect(h.adminClient.publishTarpit.mock.calls).toHaveLength(2);
     expect(h.adminClient.publishTarpit.mock.calls[1][1].id).toBe('tp-win');
 
-    // Branch 4: updateLoaded returns null after row was deleted in DB -> deleteTarpit cleans up wire
+    // Branch 4: updateLoaded returns null after row was deleted in DB -> deleteTarpit cleans up wire (no re-publish)
     h.adminClient.deleteTarpit.mockClear();
+    h.adminClient.publishTarpit.mockClear();
     jest
       .spyOn(
         h.service as unknown as {
@@ -1344,6 +1344,35 @@ describe('PoliciesController & PoliciesService', () => {
         ACTOR,
       ),
     ).rejects.toThrow(ConflictException);
+    expect(h.adminClient.publishTarpit.mock.calls).toHaveLength(1);
+    expect(h.adminClient.deleteTarpit.mock.calls).toContainEqual([
+      ANCHOR_A,
+      expect.any(Number),
+    ]);
+
+    // Branch 5: re-publish fails with 4xx (e.g., lapsed notAfter / revoked target) -> fall back to deleteTarpit
+    h.adminClient.deleteTarpit.mockClear();
+    h.adminClient.publishTarpit.mockClear();
+    jest
+      .spyOn(
+        h.service as unknown as {
+          updateRow: () => Promise<RealmPolicyRow | null>;
+        },
+        'updateRow',
+      )
+      .mockRejectedValueOnce(new Error('db write lost'));
+    h.adminClient.publishTarpit
+      .mockResolvedValueOnce({ reached: 2 })
+      .mockRejectedValueOnce(new BadRequestException('lapsed expiry'));
+    await expect(
+      h.controller.update(
+        REALM_ID,
+        existing.id,
+        { name: 'Trigger fallback' },
+        ADMIN,
+        ACTOR,
+      ),
+    ).rejects.toThrow('db write lost');
     expect(h.adminClient.deleteTarpit.mock.calls).toContainEqual([
       ANCHOR_A,
       expect.any(Number),

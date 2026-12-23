@@ -174,11 +174,13 @@ function assignOrderPriorities(next: ApiRuleSpec[], movedIndex: number): ApiRule
 function IconTooltipButton({
   label,
   disabled,
+  focusableWhenDisabled,
   onClick,
   children,
 }: {
   label: string
   disabled?: boolean
+  focusableWhenDisabled?: boolean
   onClick: () => void
   children: React.ReactNode
 }) {
@@ -191,6 +193,8 @@ function IconTooltipButton({
             size="icon-xs"
             aria-label={label}
             disabled={disabled}
+            focusableWhenDisabled={focusableWhenDisabled}
+            className={focusableWhenDisabled ? "data-disabled:opacity-50" : undefined}
             onClick={onClick}
           />
         }
@@ -1060,31 +1064,50 @@ function PoliciesContent() {
         open={ruleDialog.open && ruleDialog.realmId === realm.id}
         editing={ruleDialog.realmId === realm.id ? ruleDialog.editing : null}
         nodes={realmNodes}
-        onOpenChange={(open) => setRuleDialog((prev) => ({ ...prev, open, realmId: open ? realm.id : prev.realmId }))}
+        onOpenChange={(open) => {
+          const rId = realm.id
+          setRuleDialog((prev) => {
+            if (open) return { ...prev, open: true, realmId: rId }
+            return prev.realmId === rId ? { realmId: "", open: false, editing: null } : prev
+          })
+        }}
         onSave={async (rule) => {
-          if (ruleDialog.realmId !== realm.id) return
+          const originRealm = realm.id
+          if (ruleDialog.realmId !== originRealm) return
           const exists = rules.some((x) => x.id === rule.id)
           const next = exists ? rules.map((x) => (x.id === rule.id ? rule : x)) : [rule, ...rules]
           await saveRuleList(next)
-          setRuleDialog({ realmId: "", open: false, editing: null })
+          setRuleDialog((prev) =>
+            prev.realmId === originRealm ? { realmId: "", open: false, editing: null } : prev
+          )
         }}
       />
 
       <DeleteRuleDialog
         key={`${realm.id}:${deleteRuleTarget?.realmId === realm.id ? deleteRuleTarget.rule.id : "closed"}`}
         rule={deleteRuleTarget?.realmId === realm.id ? deleteRuleTarget.rule : null}
-        onClose={() => setDeleteRuleTarget(null)}
+        onClose={() => {
+          const originRealm = realm.id
+          setDeleteRuleTarget((cur) => (cur?.realmId === originRealm ? null : cur))
+        }}
         onConfirm={async () => {
-          if (!deleteRuleTarget || deleteRuleTarget.realmId !== realm.id) return
-          await saveRuleList(rules.filter((x) => x.id !== deleteRuleTarget.rule.id))
-          setDeleteRuleTarget(null)
+          const originTarget = deleteRuleTarget
+          const originRealm = realm.id
+          if (!originTarget || originTarget.realmId !== originRealm) return
+          await saveRuleList(rules.filter((x) => x.id !== originTarget.rule.id))
+          setDeleteRuleTarget((cur) =>
+            cur?.realmId === originRealm && cur.rule.id === originTarget.rule.id ? null : cur
+          )
         }}
       />
 
       <SimulateDialog
         key={`${realm.id}:${simRealm === realm.id ? "open" : "closed"}`}
         open={simRealm === realm.id}
-        onOpenChange={(open) => setSimRealm(open ? realm.id : null)}
+        onOpenChange={(open) => {
+          const originRealm = realm.id
+          setSimRealm((cur) => (open ? originRealm : cur === originRealm ? null : cur))
+        }}
         canTaint={canEdit}
         nodes={realmNodes}
         simulate={simulate.mutateAsync}
@@ -1094,10 +1117,14 @@ function PoliciesContent() {
       <DefenseWizardDialog
         key={`${realm.id}-${defenseRealm === realm.id ? "open" : "closed"}`}
         open={defenseRealm === realm.id}
-        onOpenChange={(open) => setDefenseRealm(open ? realm.id : null)}
+        onOpenChange={(open) => {
+          const originRealm = realm.id
+          setDefenseRealm((cur) => (open ? originRealm : cur === originRealm ? null : cur))
+        }}
         nodes={realmNodes}
         canRedirect={canRedirect}
         onSubmit={async (kind, name, targetNodeId, spec, notAfter) => {
+          const originRealm = realm.id
           if (kind === "canary" && canaryPolicy) {
             const newRules = Array.isArray(spec.rules) ? spec.rules : []
             await updatePolicy.mutateAsync({
@@ -1109,28 +1136,37 @@ function PoliciesContent() {
             await createPolicy.mutateAsync({ kind, name, targetNodeId, spec, notAfter })
             g.flash(`${name} published`)
           }
-          setDefenseRealm(null)
+          setDefenseRealm((cur) => (cur === originRealm ? null : cur))
         }}
       />
 
       <PromoteBlockDialog
         key={`${realm.id}:${blockTarget?.realmId === realm.id ? blockTarget.id : "closed"}`}
         policy={blockTarget?.realmId === realm.id ? blockTarget : null}
-        onClose={() => setBlockTarget(null)}
+        onClose={() => {
+          const originRealm = realm.id
+          setBlockTarget((cur) => (cur?.realmId === originRealm ? null : cur))
+        }}
         onConfirm={async (reason) => {
-          if (!blockTarget || blockTarget.realmId !== realm.id) return
-          await promoteToBlock.mutateAsync({ policyId: blockTarget.id, reason })
+          const originTarget = blockTarget
+          const originRealm = realm.id
+          if (!originTarget || originTarget.realmId !== originRealm) return
+          await promoteToBlock.mutateAsync({ policyId: originTarget.id, reason })
           g.flash("Node blocked and temporary protection retired")
-          setBlockTarget(null)
+          setBlockTarget((cur) => (cur?.id === originTarget.id ? null : cur))
         }}
       />
 
       <DnsAddDialog
         key={`${realm.id}:${dnsRealm === realm.id ? "open" : "closed"}`}
         open={dnsRealm === realm.id}
-        onOpenChange={(open) => setDnsRealm(open ? realm.id : null)}
+        onOpenChange={(open) => {
+          const originRealm = realm.id
+          setDnsRealm((cur) => (open ? originRealm : cur === originRealm ? null : cur))
+        }}
         policy={dnsPolicy}
         onSave={async (spec) => {
+          const originRealm = realm.id
           if (dnsPolicy) {
             await updatePolicy.mutateAsync({ policyId: dnsPolicy.id, body: { spec } })
           } else {
@@ -1141,7 +1177,7 @@ function PoliciesContent() {
             })
           }
           g.flash("Domain rule added")
-          setDnsRealm(null)
+          setDnsRealm((cur) => (cur === originRealm ? null : cur))
         }}
       />
     </Page>
@@ -1376,6 +1412,7 @@ function DnsList({
               <IconTooltipButton
                 label={`Remove ${String(s.domain)}`}
                 disabled={pending}
+                focusableWhenDisabled
                 onClick={() => {
                   const nextSinkholes = sinkholes.filter((x) => x.id !== s.id)
                   const req =

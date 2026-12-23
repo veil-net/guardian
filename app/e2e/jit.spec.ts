@@ -45,6 +45,7 @@ test("admin uses Request temporary access, sees self-approval blocked, and can a
   // History tab records both Denied and Revoked early badges
   await page.getByRole("tab", { name: /History/ }).click()
   await expect(page.getByRole("row", { name: /Emergency DB patch verification/ })).toContainText("Denied")
+  await expect(page.getByRole("row", { name: /Emergency DB patch verification/ })).toContainText("Denied by r.okafor")
   await expect(page.getByRole("row", { name: /Live packet capture inspection/ })).toContainText("Revoked early")
 })
 

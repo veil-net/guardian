@@ -948,7 +948,12 @@ describe('JitController & JitService', () => {
       'findRow',
     );
     const origFindRow = findRowSpy.getMockImplementation()!;
-    findRowSpy.mockImplementationOnce(origFindRow).mockResolvedValueOnce(null);
+    const activeRow = await origFindRow(REALM_ID, active.id);
+    findRowSpy
+      .mockImplementationOnce(origFindRow)
+      .mockResolvedValueOnce(
+        activeRow ? { ...activeRow, status: 'revoked' } : null,
+      );
     await expect(
       h.controller.extend(
         REALM_ID,
@@ -957,7 +962,7 @@ describe('JitController & JitService', () => {
         ADMIN,
         ACTOR_ADMIN,
       ),
-    ).rejects.toThrow('JIT grant is no longer active');
+    ).rejects.toThrow('JIT grant state changed concurrently');
     expect(h.adminClient.revokeJit.mock.calls).toContainEqual([
       ANCHOR_TARGET,
       active.grantId,
@@ -982,5 +987,29 @@ describe('JitController & JitService', () => {
     expect(h.adminClient.grantJit.mock.calls[1][0].notAfterUnixNanos).toBe(
       BigInt(Date.parse(active.notAfter)) * 1_000_000n,
     );
+
+    // Branch 3: re-publish fails with 4xx (e.g., lapsed NotAfter) -> fall back to revokeJit
+    h.adminClient.revokeJit.mockClear();
+    h.adminClient.grantJit.mockClear();
+    updateRowSpy.mockRejectedValueOnce(new Error('db write lost'));
+    h.adminClient.grantJit
+      .mockResolvedValueOnce({ reached: 2 })
+      .mockRejectedValueOnce(
+        new BadRequestException('JIT grant requires a future NotAfter'),
+      );
+    await expect(
+      h.controller.extend(
+        REALM_ID,
+        active.id,
+        { notAfter: futureIso(150) },
+        ADMIN,
+        ACTOR_ADMIN,
+      ),
+    ).rejects.toThrow('db write lost');
+    expect(h.adminClient.revokeJit.mock.calls).toContainEqual([
+      ANCHOR_TARGET,
+      active.grantId,
+      expect.any(Number),
+    ]);
   });
 });

@@ -396,9 +396,11 @@ function JitContent() {
                       <TableCell className={tableCell}>
                         <div className="text-sm font-medium">{x.requesterUsername ?? x.requesterSubject.slice(0, 8)}</div>
                         <div className="text-xs text-muted-foreground">
-                          {x.approverUsername
-                            ? `${x.status === "denied" ? "Denied" : "Approved"} by ${x.approverUsername}`
-                            : "Awaiting peer approval"}
+                          {x.approverUsername || x.approverSubject
+                            ? `${x.status === "denied" ? "Denied" : "Approved"} by ${x.approverUsername ?? x.approverSubject!.slice(0, 8)}`
+                            : x.status === "pending"
+                              ? "Awaiting peer approval"
+                              : "Decision recorded"}
                         </div>
                       </TableCell>
                       <TableCell className={cn(tableCell, "text-xs")}>
@@ -475,29 +477,38 @@ function JitContent() {
       <RequestJitDialog
         key={`${realm.id}-${requestRealm === realm.id ? "open" : "closed"}`}
         open={requestRealm === realm.id}
-        onOpenChange={(open) => setRequestRealm(open ? realm.id : null)}
+        onOpenChange={(open) => {
+          const originRealm = realm.id
+          setRequestRealm((cur) => (open ? originRealm : cur === originRealm ? null : cur))
+        }}
         isScopedToOwned={isScopedToOwned}
         nodes={isScopedToOwned ? ownedRealmNodes : realmNodes}
         onSubmit={async (payload) => {
+          const originRealm = realm.id
           await requestJit.mutateAsync(payload)
           g.flash("Temporary access requested")
-          setRequestRealm(null)
+          setRequestRealm((cur) => (cur === originRealm ? null : cur))
         }}
       />
 
       <RevokeJitDialog
         key={`${realm.id}:${revokeTarget?.realmId === realm.id ? revokeTarget.id : "closed"}`}
         grant={revokeTarget?.realmId === realm.id ? revokeTarget : null}
-        onClose={() => setRevokeTarget(null)}
+        onClose={() => {
+          const originRealm = realm.id
+          setRevokeTarget((cur) => (cur?.realmId === originRealm ? null : cur))
+        }}
         onConfirm={async (reason) => {
-          if (!revokeTarget || revokeTarget.realmId !== realm.id) return
-          const res = await revokeJit.mutateAsync({ id: revokeTarget.id, reason })
+          const originTarget = revokeTarget
+          const originRealm = realm.id
+          if (!originTarget || originTarget.realmId !== originRealm) return
+          const res = await revokeJit.mutateAsync({ id: originTarget.id, reason })
           g.flash(
             res.killFlowsError
               ? `Access revoked (${res.flowsKilled} active flow(s) terminated; flow cleanup warning: ${res.killFlowsError})`
               : `Access revoked (${res.flowsKilled} active flow(s) terminated)`
           )
-          setRevokeTarget(null)
+          setRevokeTarget((cur) => (cur?.id === originTarget.id ? null : cur))
         }}
       />
     </Page>

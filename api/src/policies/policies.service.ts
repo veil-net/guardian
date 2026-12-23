@@ -2,6 +2,7 @@ import {
   BadRequestException,
   ConflictException,
   ForbiddenException,
+  HttpException,
   Inject,
   Injectable,
   Logger,
@@ -35,6 +36,7 @@ import {
 } from '../database/schema';
 import type { AdminNodeClient } from '../observability/admin-node.client';
 import { AdminNodeService } from '../observability/admin-node.service';
+import { controlError } from '../realm-control/control.errors';
 import { ControlEventsService } from '../realm-control/control-events.service';
 import { parseFutureNotAfter } from '../realm-control/realm-control.controller';
 import type { BlockedView } from '../realm-control/realm-control.dto';
@@ -392,6 +394,9 @@ export class PoliciesService
           );
         }
 
+        const wireChanged =
+          (nextStatus === 'paused' && existing.status !== 'paused') ||
+          nextStatus === 'active';
         let updated: RealmPolicyRow | null;
         try {
           updated = await this.updateRow(
@@ -410,13 +415,13 @@ export class PoliciesService
             ['active', 'paused'],
           );
         } catch (dbError) {
-          if (nextStatus === 'active') {
+          if (wireChanged) {
             await this.reconcileWireToDb(realmId, kind, existing.targetKey);
           }
           throw dbError;
         }
         if (!updated) {
-          if (nextStatus === 'active') {
+          if (wireChanged) {
             await this.reconcileWireToDb(realmId, kind, existing.targetKey);
           }
           throw new ConflictException(
@@ -1186,9 +1191,19 @@ export class PoliciesService
     kind: Pr3PolicyKind,
     targetKey: string,
   ): Promise<void> {
+    let live: RealmPolicyRow | null;
     try {
-      const live = await this.findLiveRowByTarget(realmId, kind, targetKey);
-      if (live && live.status === 'active' && !isPast(live.notAfter)) {
+      live = await this.findLiveRowByTarget(realmId, kind, targetKey);
+    } catch (readErr) {
+      this.logger.error(
+        `Failed to read DB truth while reconciling wire policy ${kind} for ${realmId}: ${scrubBindings(readErr instanceof Error ? readErr.message : String(readErr))}`,
+      );
+      return;
+    }
+
+    const sensitive = live ? collectPolicySpecTaints(kind, live.spec) : [];
+    if (live && live.status === 'active' && !isPast(live.notAfter)) {
+      try {
         const { honeypotAnchorId } = await this.resolveTargets(
           realmId,
           kind,
@@ -1208,13 +1223,25 @@ export class PoliciesService
           ),
         );
         return;
+      } catch (publishErr) {
+        const mapped = controlError(publishErr);
+        const unpublishable =
+          isPast(live.notAfter) ||
+          (mapped instanceof HttpException && mapped.getStatus() < 500);
+        this.logger.error(
+          `Failed to re-publish wire policy ${kind} for ${realmId}: ${scrubBindings(publishErr instanceof Error ? publishErr.message : String(publishErr), sensitive)}`,
+        );
+        if (!unpublishable) return;
       }
+    }
+
+    try {
       await this.adminNodes.withPower(realmId, 'policy', (client) =>
         this.deleteOnWire(client, kind, targetKey, true),
       );
-    } catch (err) {
+    } catch (deleteErr) {
       this.logger.error(
-        `Failed to reconcile wire policy ${kind} for ${realmId}: ${scrubBindings(err instanceof Error ? err.message : String(err))}`,
+        `Failed to delete orphaned wire policy ${kind} for ${realmId}: ${scrubBindings(deleteErr instanceof Error ? deleteErr.message : String(deleteErr), sensitive)}`,
       );
     }
   }
@@ -1337,7 +1364,6 @@ export class PoliciesService
     realmId: string,
     kind: Pr3PolicyKind,
     targetKey: string,
-    targetSecondary = '',
   ): Promise<RealmPolicyRow | null> {
     const [found] = await this.db
       .select()
@@ -1347,7 +1373,7 @@ export class PoliciesService
           eq(realmPolicies.realmId, realmId),
           eq(realmPolicies.kind, kind),
           eq(realmPolicies.targetKey, targetKey),
-          eq(realmPolicies.targetSecondary, targetSecondary),
+          eq(realmPolicies.targetSecondary, ''),
           inArray(realmPolicies.status, ['active', 'paused']),
         ),
       )

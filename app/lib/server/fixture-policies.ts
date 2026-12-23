@@ -38,6 +38,9 @@ function validateFixtureSpec(kind: ApiPolicyKind, spec: Record<string, unknown>,
       return "tarpit banner must be a string"
     }
     const banner = typeof spec.banner === "string" ? spec.banner : ""
+    if (new TextEncoder().encode(banner).length > 256) {
+      return "tarpit banner must be at most 256 bytes of UTF-8"
+    }
     const rawTrickle = spec.trickleIntervalMs ?? 0
     if (typeof rawTrickle !== "number" || !Number.isInteger(rawTrickle)) {
       return "trickleIntervalMs must be an integer"
@@ -111,6 +114,17 @@ function validateFixtureSpec(kind: ApiPolicyKind, spec: Record<string, unknown>,
     const sinkholes = Array.isArray(spec.sinkholes) ? spec.sinkholes : []
     if (records.length === 0 && splitZones.length === 0 && sinkholes.length === 0) {
       return "dns policy must contain at least one record, split zone, or sinkhole"
+    }
+    const seenDomains = new Set<string>()
+    for (const s of sinkholes) {
+      if (!isRecord(s) || typeof s.domain !== "string" || !s.domain.trim()) {
+        return "dns sinkhole domain must be a non-empty string"
+      }
+      const norm = s.domain.trim().toLowerCase()
+      if (seenDomains.has(norm)) {
+        return `duplicate dns sinkhole domain: ${norm}`
+      }
+      seenDomains.add(norm)
     }
   }
   return null
