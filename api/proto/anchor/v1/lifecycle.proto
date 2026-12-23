@@ -115,7 +115,7 @@ message Config {
 
   // Dir is where the anchor keeps its files: the bootstrap cache; the realm links it has
   // adopted, which a long-running anchor in a delegated realm needs across a restart; the
-  // realm's knowledge; and what a Taints or Subnets order changed about it. Empty keeps none
+  // realm's policy; and what a Taints or Subnets order changed about it. Empty keeps none
   // of them, and those orders are refused.
   string dir = 8;
 
@@ -317,6 +317,38 @@ message Config {
   // advertise those exact URLs (e.g. behind a reverse proxy or CDN). Refused without
   // fallback_listen or alongside an uplink.
   repeated string fallback_advertise = 40;
+
+  // CredRenewalLeadNanos is how far ahead of this anchor's own credential expiry
+  // EVENT_KIND_CRED_RENEWAL_DUE is emitted. Zero uses one third of the credential's
+  // lifetime ((NotAfter - NotBefore) / 3). Negative is refused.
+  int64 cred_renewal_lead_nanos = 41;
+
+  // OutboundOnly refuses all unsolicited inbound overlay L3/L4 traffic while permitting
+  // stateful replies to flows initiated by this anchor, active JIT grants, and explicit
+  // L4 allow rules replicated via anchor/policy/1.
+  bool outbound_only = 42;
+
+  // RateLimit configures optional local per-AnchorID L3 ingress rate limits. Merged with
+  // replicated PolicyRateLimit entries by taking the strictest non-zero cap per dimension.
+  RateLimitPolicySpec rate_limit = 43;
+
+  // Residency configures optional local path-residency / sovereignty rules constraining
+  // relay hops and exit providers by taint or sub-realm prefix. Combines conjunctively with
+  // matching replicated PolicyResidency entries.
+  ResidencyPolicySpec residency = 44;
+
+  // CryptoGate configures an optional local inline cryptographic policy gate enforced on
+  // overlay TCP/UDP flows. Combines conjunctively with matching replicated PolicyCryptoGate
+  // entries.
+  CryptoGatePolicySpec crypto_gate = 45;
+
+  // Dns configures optional local split-DNS zones, signed internal naming records, and domain
+  // sinkholes. Combines with replicated realm-wide and per-peer PolicyDNS entries.
+  DNSPolicySpec dns = 46;
+
+  // DnsListen binds an optional local host UDP stub DNS listener (for example "127.0.0.1:5353")
+  // answering queries under this anchor's identity against active PolicyDNS entries.
+  string dns_listen = 47;
 }
 
 // RelayLimits bound what carrying traffic for others costs.
@@ -490,6 +522,10 @@ message StatusResponse {
   // FallbackListenAddr is the bound TCP address of the stream fallback listener when
   // fallback_listen is configured, or empty otherwise.
   string fallback_listen_addr = 22;
+
+  // DnsListenAddr is the bound host UDP address of the local DNS stub listener when
+  // dns_listen is configured, or empty otherwise.
+  string dns_listen_addr = 23;
 }
 
 

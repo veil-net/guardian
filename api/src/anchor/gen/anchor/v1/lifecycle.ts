@@ -19,9 +19,13 @@ import {
   type UntypedServiceImplementation,
 } from "@grpc/grpc-js";
 import {
+  CryptoGatePolicySpec,
+  DNSPolicySpec,
+  RateLimitPolicySpec,
   Reachability,
   reachabilityFromJSON,
   reachabilityToJSON,
+  ResidencyPolicySpec,
   ReverseProxy,
   Secret,
   Subnets,
@@ -99,7 +103,7 @@ export interface Config {
   /**
    * Dir is where the anchor keeps its files: the bootstrap cache; the realm links it has
    * adopted, which a long-running anchor in a delegated realm needs across a restart; the
-   * realm's knowledge; and what a Taints or Subnets order changed about it. Empty keeps none
+   * realm's policy; and what a Taints or Subnets order changed about it. Empty keeps none
    * of them, and those orders are refused.
    */
   dir: string;
@@ -330,6 +334,53 @@ export interface Config {
    * fallback_listen or alongside an uplink.
    */
   fallbackAdvertise: string[];
+  /**
+   * CredRenewalLeadNanos is how far ahead of this anchor's own credential expiry
+   * EVENT_KIND_CRED_RENEWAL_DUE is emitted. Zero uses one third of the credential's
+   * lifetime ((NotAfter - NotBefore) / 3). Negative is refused.
+   */
+  credRenewalLeadNanos: bigint;
+  /**
+   * OutboundOnly refuses all unsolicited inbound overlay L3/L4 traffic while permitting
+   * stateful replies to flows initiated by this anchor, active JIT grants, and explicit
+   * L4 allow rules replicated via anchor/policy/1.
+   */
+  outboundOnly: boolean;
+  /**
+   * RateLimit configures optional local per-AnchorID L3 ingress rate limits. Merged with
+   * replicated PolicyRateLimit entries by taking the strictest non-zero cap per dimension.
+   */
+  rateLimit?:
+    | RateLimitPolicySpec
+    | undefined;
+  /**
+   * Residency configures optional local path-residency / sovereignty rules constraining
+   * relay hops and exit providers by taint or sub-realm prefix. Combines conjunctively with
+   * matching replicated PolicyResidency entries.
+   */
+  residency?:
+    | ResidencyPolicySpec
+    | undefined;
+  /**
+   * CryptoGate configures an optional local inline cryptographic policy gate enforced on
+   * overlay TCP/UDP flows. Combines conjunctively with matching replicated PolicyCryptoGate
+   * entries.
+   */
+  cryptoGate?:
+    | CryptoGatePolicySpec
+    | undefined;
+  /**
+   * Dns configures optional local split-DNS zones, signed internal naming records, and domain
+   * sinkholes. Combines with replicated realm-wide and per-peer PolicyDNS entries.
+   */
+  dns?:
+    | DNSPolicySpec
+    | undefined;
+  /**
+   * DnsListen binds an optional local host UDP stub DNS listener (for example "127.0.0.1:5353")
+   * answering queries under this anchor's identity against active PolicyDNS entries.
+   */
+  dnsListen: string;
 }
 
 /**
@@ -514,6 +565,11 @@ export interface StatusResponse {
    * fallback_listen is configured, or empty otherwise.
    */
   fallbackListenAddr: string;
+  /**
+   * DnsListenAddr is the bound host UDP address of the local DNS stub listener when
+   * dns_listen is configured, or empty otherwise.
+   */
+  dnsListenAddr: string;
 }
 
 function createBaseConfig(): Config {
@@ -555,6 +611,13 @@ function createBaseConfig(): Config {
     fallbackAfterNanos: 0n,
     gateway: false,
     fallbackAdvertise: [],
+    credRenewalLeadNanos: 0n,
+    outboundOnly: false,
+    rateLimit: undefined,
+    residency: undefined,
+    cryptoGate: undefined,
+    dns: undefined,
+    dnsListen: "",
   };
 }
 
@@ -676,6 +739,30 @@ export const Config: MessageFns<Config> = {
     }
     for (const v of message.fallbackAdvertise) {
       writer.uint32(322).string(v!);
+    }
+    if (message.credRenewalLeadNanos !== 0n) {
+      if (BigInt.asIntN(64, message.credRenewalLeadNanos) !== message.credRenewalLeadNanos) {
+        throw new globalThis.Error("value provided for field message.credRenewalLeadNanos of type int64 too large");
+      }
+      writer.uint32(328).int64(message.credRenewalLeadNanos);
+    }
+    if (message.outboundOnly !== false) {
+      writer.uint32(336).bool(message.outboundOnly);
+    }
+    if (message.rateLimit !== undefined) {
+      RateLimitPolicySpec.encode(message.rateLimit, writer.uint32(346).fork()).join();
+    }
+    if (message.residency !== undefined) {
+      ResidencyPolicySpec.encode(message.residency, writer.uint32(354).fork()).join();
+    }
+    if (message.cryptoGate !== undefined) {
+      CryptoGatePolicySpec.encode(message.cryptoGate, writer.uint32(362).fork()).join();
+    }
+    if (message.dns !== undefined) {
+      DNSPolicySpec.encode(message.dns, writer.uint32(370).fork()).join();
+    }
+    if (message.dnsListen !== "") {
+      writer.uint32(378).string(message.dnsListen);
     }
     return writer;
   },
@@ -989,6 +1076,62 @@ export const Config: MessageFns<Config> = {
             message.fallbackAdvertise.push(reader.string());
             continue;
           }
+          case 41: {
+            if (tag !== 328) {
+              break;
+            }
+
+            message.credRenewalLeadNanos = reader.int64() as bigint;
+            continue;
+          }
+          case 42: {
+            if (tag !== 336) {
+              break;
+            }
+
+            message.outboundOnly = reader.bool();
+            continue;
+          }
+          case 43: {
+            if (tag !== 346) {
+              break;
+            }
+
+            message.rateLimit = RateLimitPolicySpec.decode(reader, reader.uint32());
+            continue;
+          }
+          case 44: {
+            if (tag !== 354) {
+              break;
+            }
+
+            message.residency = ResidencyPolicySpec.decode(reader, reader.uint32());
+            continue;
+          }
+          case 45: {
+            if (tag !== 362) {
+              break;
+            }
+
+            message.cryptoGate = CryptoGatePolicySpec.decode(reader, reader.uint32());
+            continue;
+          }
+          case 46: {
+            if (tag !== 370) {
+              break;
+            }
+
+            message.dns = DNSPolicySpec.decode(reader, reader.uint32());
+            continue;
+          }
+          case 47: {
+            if (tag !== 378) {
+              break;
+            }
+
+            message.dnsListen = reader.string();
+            continue;
+          }
         }
         if ((tag & 7) === 4 || tag === 0) {
           break;
@@ -1164,6 +1307,33 @@ export const Config: MessageFns<Config> = {
         : globalThis.Array.isArray(object?.fallback_advertise)
         ? object.fallback_advertise.map((e: any) => globalThis.String(e))
         : [],
+      credRenewalLeadNanos: isSet(object.credRenewalLeadNanos)
+        ? BigInt(object.credRenewalLeadNanos)
+        : isSet(object.cred_renewal_lead_nanos)
+        ? BigInt(object.cred_renewal_lead_nanos)
+        : 0n,
+      outboundOnly: isSet(object.outboundOnly)
+        ? globalThis.Boolean(object.outboundOnly)
+        : isSet(object.outbound_only)
+        ? globalThis.Boolean(object.outbound_only)
+        : false,
+      rateLimit: isSet(object.rateLimit)
+        ? RateLimitPolicySpec.fromJSON(object.rateLimit)
+        : isSet(object.rate_limit)
+        ? RateLimitPolicySpec.fromJSON(object.rate_limit)
+        : undefined,
+      residency: isSet(object.residency) ? ResidencyPolicySpec.fromJSON(object.residency) : undefined,
+      cryptoGate: isSet(object.cryptoGate)
+        ? CryptoGatePolicySpec.fromJSON(object.cryptoGate)
+        : isSet(object.crypto_gate)
+        ? CryptoGatePolicySpec.fromJSON(object.crypto_gate)
+        : undefined,
+      dns: isSet(object.dns) ? DNSPolicySpec.fromJSON(object.dns) : undefined,
+      dnsListen: isSet(object.dnsListen)
+        ? globalThis.String(object.dnsListen)
+        : isSet(object.dns_listen)
+        ? globalThis.String(object.dns_listen)
+        : "",
     };
   },
 
@@ -1280,6 +1450,27 @@ export const Config: MessageFns<Config> = {
     if (message.fallbackAdvertise?.length) {
       obj.fallbackAdvertise = message.fallbackAdvertise;
     }
+    if (message.credRenewalLeadNanos !== 0n) {
+      obj.credRenewalLeadNanos = message.credRenewalLeadNanos.toString();
+    }
+    if (message.outboundOnly !== false) {
+      obj.outboundOnly = message.outboundOnly;
+    }
+    if (message.rateLimit !== undefined) {
+      obj.rateLimit = RateLimitPolicySpec.toJSON(message.rateLimit);
+    }
+    if (message.residency !== undefined) {
+      obj.residency = ResidencyPolicySpec.toJSON(message.residency);
+    }
+    if (message.cryptoGate !== undefined) {
+      obj.cryptoGate = CryptoGatePolicySpec.toJSON(message.cryptoGate);
+    }
+    if (message.dns !== undefined) {
+      obj.dns = DNSPolicySpec.toJSON(message.dns);
+    }
+    if (message.dnsListen !== "") {
+      obj.dnsListen = message.dnsListen;
+    }
     return obj;
   },
 
@@ -1347,6 +1538,21 @@ export const Config: MessageFns<Config> = {
       : 0n;
     message.gateway = object.gateway ?? false;
     message.fallbackAdvertise = object.fallbackAdvertise?.map((e) => e) || [];
+    message.credRenewalLeadNanos = (object.credRenewalLeadNanos !== undefined && object.credRenewalLeadNanos !== null)
+      ? BigInt(object.credRenewalLeadNanos)
+      : 0n;
+    message.outboundOnly = object.outboundOnly ?? false;
+    message.rateLimit = (object.rateLimit !== undefined && object.rateLimit !== null)
+      ? RateLimitPolicySpec.fromPartial(object.rateLimit)
+      : undefined;
+    message.residency = (object.residency !== undefined && object.residency !== null)
+      ? ResidencyPolicySpec.fromPartial(object.residency)
+      : undefined;
+    message.cryptoGate = (object.cryptoGate !== undefined && object.cryptoGate !== null)
+      ? CryptoGatePolicySpec.fromPartial(object.cryptoGate)
+      : undefined;
+    message.dns = (object.dns !== undefined && object.dns !== null) ? DNSPolicySpec.fromPartial(object.dns) : undefined;
+    message.dnsListen = object.dnsListen ?? "";
     return message;
   },
 };
@@ -2441,6 +2647,7 @@ function createBaseStatusResponse(): StatusResponse {
     observer: undefined,
     tunName: "",
     fallbackListenAddr: "",
+    dnsListenAddr: "",
   };
 }
 
@@ -2522,6 +2729,9 @@ export const StatusResponse: MessageFns<StatusResponse> = {
     }
     if (message.fallbackListenAddr !== "") {
       writer.uint32(178).string(message.fallbackListenAddr);
+    }
+    if (message.dnsListenAddr !== "") {
+      writer.uint32(186).string(message.dnsListenAddr);
     }
     return writer;
   },
@@ -2715,6 +2925,14 @@ export const StatusResponse: MessageFns<StatusResponse> = {
             message.fallbackListenAddr = reader.string();
             continue;
           }
+          case 23: {
+            if (tag !== 186) {
+              break;
+            }
+
+            message.dnsListenAddr = reader.string();
+            continue;
+          }
         }
         if ((tag & 7) === 4 || tag === 0) {
           break;
@@ -2811,6 +3029,11 @@ export const StatusResponse: MessageFns<StatusResponse> = {
         : isSet(object.fallback_listen_addr)
         ? globalThis.String(object.fallback_listen_addr)
         : "",
+      dnsListenAddr: isSet(object.dnsListenAddr)
+        ? globalThis.String(object.dnsListenAddr)
+        : isSet(object.dns_listen_addr)
+        ? globalThis.String(object.dns_listen_addr)
+        : "",
     };
   },
 
@@ -2882,6 +3105,9 @@ export const StatusResponse: MessageFns<StatusResponse> = {
     if (message.fallbackListenAddr !== "") {
       obj.fallbackListenAddr = message.fallbackListenAddr;
     }
+    if (message.dnsListenAddr !== "") {
+      obj.dnsListenAddr = message.dnsListenAddr;
+    }
     return obj;
   },
 
@@ -2921,6 +3147,7 @@ export const StatusResponse: MessageFns<StatusResponse> = {
       : undefined;
     message.tunName = object.tunName ?? "";
     message.fallbackListenAddr = object.fallbackListenAddr ?? "";
+    message.dnsListenAddr = object.dnsListenAddr ?? "";
     return message;
   },
 };

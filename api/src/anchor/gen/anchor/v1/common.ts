@@ -313,7 +313,7 @@ export enum Reason {
   REASON_ORDER_FAILED = 33,
   /**
    * REASON_PROTOCOL_RESERVED - The protocol name is one the anchor answers itself — anchor/l2/1, anchor/l2-gso/1,
-   * anchor/punch/1, anchor/stream/1, anchor/order/1 or anchor/knowledge/1 — so a Subscribe would replace the
+   * anchor/punch/1, anchor/stream/1, anchor/order/1 or anchor/policy/1 — so a Subscribe would replace the
    * anchor's own handler, and a Send would be taken for the anchor's own message. Refused before anything is registered or sent; any
    * other name is the caller's to use. INVALID_ARGUMENT.
    */
@@ -340,7 +340,7 @@ export enum Reason {
    */
   REASON_ORDER_TIMEOUT = 37,
   /**
-   * REASON_PEER_BLOCKED - The anchor is blocked in this realm: the realm's knowledge says it is an outsider, and
+   * REASON_PEER_BLOCKED - The anchor is blocked in this realm: the realm's policy says it is an outsider, and
    * nothing is sent, dialled, routed or opened to it. PERMISSION_DENIED. A rule holding, which
    * ends when the block does or a member unblocks it.
    */
@@ -384,6 +384,12 @@ export enum Reason {
    * link in its credential chain, based on the peers visible to this anchor. PERMISSION_DENIED.
    */
   REASON_REALM_LIMIT_EXCEEDED = 44,
+  /**
+   * REASON_POLICY_REFUSED - This anchor will not publish, delete, quarantine, unquarantine, grant, or revoke that
+   * policy entry. PERMISSION_DENIED. The message names which rule held (missing policy
+   * capability, target outside this realm, or no live entry to delete/revoke).
+   */
+  REASON_POLICY_REFUSED = 45,
   UNRECOGNIZED = -1,
 }
 
@@ -506,6 +512,9 @@ export function reasonFromJSON(object: any): Reason {
     case 44:
     case "REASON_REALM_LIMIT_EXCEEDED":
       return Reason.REASON_REALM_LIMIT_EXCEEDED;
+    case 45:
+    case "REASON_POLICY_REFUSED":
+      return Reason.REASON_POLICY_REFUSED;
     case -1:
     case "UNRECOGNIZED":
     default:
@@ -593,6 +602,8 @@ export function reasonToJSON(object: Reason): string {
       return "REASON_KEYSTORE_REFUSED";
     case Reason.REASON_REALM_LIMIT_EXCEEDED:
       return "REASON_REALM_LIMIT_EXCEEDED";
+    case Reason.REASON_POLICY_REFUSED:
+      return "REASON_POLICY_REFUSED";
     case Reason.UNRECOGNIZED:
     default:
       return "UNRECOGNIZED";
@@ -666,6 +677,145 @@ export function realmRelationToJSON(object: RealmRelation): string {
     case RealmRelation.REALM_RELATION_UNRELATED:
       return "REALM_RELATION_UNRELATED";
     case RealmRelation.UNRECOGNIZED:
+    default:
+      return "UNRECOGNIZED";
+  }
+}
+
+/**
+ * CryptoGateMode selects whether an inline cryptographic policy gate only audits violations
+ * or actively drops/resets violating flows. CRYPTO_GATE_MODE_OFF is accepted only in local
+ * Config.crypto_gate (disabling the local gate) and rejected by Node.PublishCryptoGate.
+ */
+export enum CryptoGateMode {
+  CRYPTO_GATE_MODE_UNSPECIFIED = 0,
+  CRYPTO_GATE_MODE_OFF = 1,
+  CRYPTO_GATE_MODE_AUDIT = 2,
+  CRYPTO_GATE_MODE_ENFORCE = 3,
+  UNRECOGNIZED = -1,
+}
+
+export function cryptoGateModeFromJSON(object: any): CryptoGateMode {
+  switch (object) {
+    case 0:
+    case "CRYPTO_GATE_MODE_UNSPECIFIED":
+      return CryptoGateMode.CRYPTO_GATE_MODE_UNSPECIFIED;
+    case 1:
+    case "CRYPTO_GATE_MODE_OFF":
+      return CryptoGateMode.CRYPTO_GATE_MODE_OFF;
+    case 2:
+    case "CRYPTO_GATE_MODE_AUDIT":
+      return CryptoGateMode.CRYPTO_GATE_MODE_AUDIT;
+    case 3:
+    case "CRYPTO_GATE_MODE_ENFORCE":
+      return CryptoGateMode.CRYPTO_GATE_MODE_ENFORCE;
+    case -1:
+    case "UNRECOGNIZED":
+    default:
+      return CryptoGateMode.UNRECOGNIZED;
+  }
+}
+
+export function cryptoGateModeToJSON(object: CryptoGateMode): string {
+  switch (object) {
+    case CryptoGateMode.CRYPTO_GATE_MODE_UNSPECIFIED:
+      return "CRYPTO_GATE_MODE_UNSPECIFIED";
+    case CryptoGateMode.CRYPTO_GATE_MODE_OFF:
+      return "CRYPTO_GATE_MODE_OFF";
+    case CryptoGateMode.CRYPTO_GATE_MODE_AUDIT:
+      return "CRYPTO_GATE_MODE_AUDIT";
+    case CryptoGateMode.CRYPTO_GATE_MODE_ENFORCE:
+      return "CRYPTO_GATE_MODE_ENFORCE";
+    case CryptoGateMode.UNRECOGNIZED:
+    default:
+      return "UNRECOGNIZED";
+  }
+}
+
+/**
+ * CryptoUnknownAction selects how flows whose first bytes do not match a recognized protocol
+ * (after the inspection window) are handled by the inline crypto gate.
+ */
+export enum CryptoUnknownAction {
+  CRYPTO_UNKNOWN_ACTION_UNSPECIFIED = 0,
+  CRYPTO_UNKNOWN_ACTION_ALLOW = 1,
+  CRYPTO_UNKNOWN_ACTION_DENY = 2,
+  UNRECOGNIZED = -1,
+}
+
+export function cryptoUnknownActionFromJSON(object: any): CryptoUnknownAction {
+  switch (object) {
+    case 0:
+    case "CRYPTO_UNKNOWN_ACTION_UNSPECIFIED":
+      return CryptoUnknownAction.CRYPTO_UNKNOWN_ACTION_UNSPECIFIED;
+    case 1:
+    case "CRYPTO_UNKNOWN_ACTION_ALLOW":
+      return CryptoUnknownAction.CRYPTO_UNKNOWN_ACTION_ALLOW;
+    case 2:
+    case "CRYPTO_UNKNOWN_ACTION_DENY":
+      return CryptoUnknownAction.CRYPTO_UNKNOWN_ACTION_DENY;
+    case -1:
+    case "UNRECOGNIZED":
+    default:
+      return CryptoUnknownAction.UNRECOGNIZED;
+  }
+}
+
+export function cryptoUnknownActionToJSON(object: CryptoUnknownAction): string {
+  switch (object) {
+    case CryptoUnknownAction.CRYPTO_UNKNOWN_ACTION_UNSPECIFIED:
+      return "CRYPTO_UNKNOWN_ACTION_UNSPECIFIED";
+    case CryptoUnknownAction.CRYPTO_UNKNOWN_ACTION_ALLOW:
+      return "CRYPTO_UNKNOWN_ACTION_ALLOW";
+    case CryptoUnknownAction.CRYPTO_UNKNOWN_ACTION_DENY:
+      return "CRYPTO_UNKNOWN_ACTION_DENY";
+    case CryptoUnknownAction.UNRECOGNIZED:
+    default:
+      return "UNRECOGNIZED";
+  }
+}
+
+/** DNSSinkholeAction controls how a sinkholed domain is answered locally. */
+export enum DNSSinkholeAction {
+  DNS_SINKHOLE_ACTION_UNSPECIFIED = 0,
+  DNS_SINKHOLE_ACTION_NXDOMAIN = 1,
+  DNS_SINKHOLE_ACTION_ZERO = 2,
+  DNS_SINKHOLE_ACTION_REDIRECT = 3,
+  UNRECOGNIZED = -1,
+}
+
+export function dNSSinkholeActionFromJSON(object: any): DNSSinkholeAction {
+  switch (object) {
+    case 0:
+    case "DNS_SINKHOLE_ACTION_UNSPECIFIED":
+      return DNSSinkholeAction.DNS_SINKHOLE_ACTION_UNSPECIFIED;
+    case 1:
+    case "DNS_SINKHOLE_ACTION_NXDOMAIN":
+      return DNSSinkholeAction.DNS_SINKHOLE_ACTION_NXDOMAIN;
+    case 2:
+    case "DNS_SINKHOLE_ACTION_ZERO":
+      return DNSSinkholeAction.DNS_SINKHOLE_ACTION_ZERO;
+    case 3:
+    case "DNS_SINKHOLE_ACTION_REDIRECT":
+      return DNSSinkholeAction.DNS_SINKHOLE_ACTION_REDIRECT;
+    case -1:
+    case "UNRECOGNIZED":
+    default:
+      return DNSSinkholeAction.UNRECOGNIZED;
+  }
+}
+
+export function dNSSinkholeActionToJSON(object: DNSSinkholeAction): string {
+  switch (object) {
+    case DNSSinkholeAction.DNS_SINKHOLE_ACTION_UNSPECIFIED:
+      return "DNS_SINKHOLE_ACTION_UNSPECIFIED";
+    case DNSSinkholeAction.DNS_SINKHOLE_ACTION_NXDOMAIN:
+      return "DNS_SINKHOLE_ACTION_NXDOMAIN";
+    case DNSSinkholeAction.DNS_SINKHOLE_ACTION_ZERO:
+      return "DNS_SINKHOLE_ACTION_ZERO";
+    case DNSSinkholeAction.DNS_SINKHOLE_ACTION_REDIRECT:
+      return "DNS_SINKHOLE_ACTION_REDIRECT";
+    case DNSSinkholeAction.UNRECOGNIZED:
     default:
       return "UNRECOGNIZED";
   }
@@ -794,6 +944,11 @@ export interface Peer {
    * reaches, it can stay false while the facts it would judge never arrive.
    */
   dataRefused: boolean;
+  /**
+   * OffersData reports whether this peer has advertised that it serves the
+   * anchor/data/1 decentralized PQC RAID data node protocol.
+   */
+  offersData: boolean;
 }
 
 /** Connection is one of the connections an anchor holds to a peer. */
@@ -889,6 +1044,106 @@ export interface ReverseProxy {
    * backend is down is otherwise indistinguishable from one nobody is using.
    */
   lastError: string;
+  /**
+   * AllowPeers, AllowRealms, and AllowTaints are the per-proxy access control list selectors.
+   * Empty means every realm member permitted by the switch may reach this proxy.
+   */
+  allowPeers: string[];
+  allowRealms: string[];
+  allowTaints: string[];
+  /**
+   * ProxyV2 reports whether HAProxy PROXY protocol v2 headers carrying VeilNet identity TLVs
+   * are prepended to TCP connections opened to the backend.
+   */
+  proxyV2: boolean;
+  /** Denied counts connections or datagrams rejected by this proxy's ACL or identity check. */
+  denied: bigint;
+}
+
+/**
+ * RateLimitPolicySpec configures per-AnchorID L3 ingress token-bucket rate limits. Zero rates
+ * disable that dimension; zero burst on an active rate defaults to a 1-second burst (= rate).
+ */
+export interface RateLimitPolicySpec {
+  packetsPerSec: number;
+  packetsBurst: number;
+  newFlowsPerSec: number;
+  newFlowsBurst: number;
+  synsPerSec: number;
+  synsBurst: number;
+}
+
+/**
+ * ResidencyRuleSpec constrains which onion-circuit relay hops and exit providers an anchor may
+ * use when this anchor matches match_taints / match_realms (empty matches every anchor covered
+ * by the policy entry's target).
+ */
+export interface ResidencyRuleSpec {
+  id: string;
+  matchTaints: string[];
+  matchRealms: string[];
+  requireRelayTaints: string[];
+  requireRelayRealms: string[];
+  denyRelayTaints: string[];
+  denyRelayRealms: string[];
+  requireExitTaints: string[];
+  requireExitRealms: string[];
+  denyExitTaints: string[];
+  denyExitRealms: string[];
+}
+
+/** ResidencyPolicySpec is a set of path-residency / sovereignty rules enforced conjunctively. */
+export interface ResidencyPolicySpec {
+  rules: ResidencyRuleSpec[];
+}
+
+/**
+ * CryptoGatePolicySpec configures an inline cryptographic policy gate enforced on overlay
+ * TCP/UDP flows via internal/inspect.
+ */
+export interface CryptoGatePolicySpec {
+  id: string;
+  mode: CryptoGateMode;
+  denyPlaintext: boolean;
+  /** Minimum TLS record/handshake version: 0 = no floor, 0x0303 (771) = TLS 1.2, 0x0304 (772) = TLS 1.3. */
+  minTlsVersion: number;
+  requirePqc: boolean;
+  unknownAction: CryptoUnknownAction;
+  exemptDns: boolean;
+  allowPorts: number[];
+  matchTaints: string[];
+}
+
+/** DNSRecordSpec binds a canonical DNS name directly to a verified AnchorID. */
+export interface DNSRecordSpec {
+  name: string;
+  target: string;
+  ttl: number;
+}
+
+/** DNSSplitZoneSpec forwards queries for zone (and its subdomains) to one or more ip:port upstreams. */
+export interface DNSSplitZoneSpec {
+  zone: string;
+  upstreams: string[];
+}
+
+/**
+ * DNSSinkholeSpec intercepts queries matching domain (exact or subdomain) and answers locally
+ * while recording an anchor.refused (stage=policy, reason=dns-sinkhole) event.
+ */
+export interface DNSSinkholeSpec {
+  id: string;
+  domain: string;
+  action: DNSSinkholeAction;
+  redirectIp: string;
+}
+
+/** DNSPolicySpec configures split-DNS zones, signed internal naming records, and domain sinkholes. */
+export interface DNSPolicySpec {
+  id: string;
+  records: DNSRecordSpec[];
+  splitZones: DNSSplitZoneSpec[];
+  sinkholes: DNSSinkholeSpec[];
 }
 
 function createBaseSecret(): Secret {
@@ -1014,6 +1269,7 @@ function createBasePeer(): Peer {
     relation: 0,
     offersRelay: false,
     dataRefused: false,
+    offersData: false,
   };
 }
 
@@ -1084,6 +1340,9 @@ export const Peer: MessageFns<Peer> = {
     }
     if (message.dataRefused !== false) {
       writer.uint32(160).bool(message.dataRefused);
+    }
+    if (message.offersData !== false) {
+      writer.uint32(168).bool(message.offersData);
     }
     return writer;
   },
@@ -1261,6 +1520,14 @@ export const Peer: MessageFns<Peer> = {
             message.dataRefused = reader.bool();
             continue;
           }
+          case 21: {
+            if (tag !== 168) {
+              break;
+            }
+
+            message.offersData = reader.bool();
+            continue;
+          }
         }
         if ((tag & 7) === 4 || tag === 0) {
           break;
@@ -1339,6 +1606,11 @@ export const Peer: MessageFns<Peer> = {
         : isSet(object.data_refused)
         ? globalThis.Boolean(object.data_refused)
         : false,
+      offersData: isSet(object.offersData)
+        ? globalThis.Boolean(object.offersData)
+        : isSet(object.offers_data)
+        ? globalThis.Boolean(object.offers_data)
+        : false,
     };
   },
 
@@ -1404,6 +1676,9 @@ export const Peer: MessageFns<Peer> = {
     if (message.dataRefused !== false) {
       obj.dataRefused = message.dataRefused;
     }
+    if (message.offersData !== false) {
+      obj.offersData = message.offersData;
+    }
     return obj;
   },
 
@@ -1438,6 +1713,7 @@ export const Peer: MessageFns<Peer> = {
     message.relation = object.relation ?? 0;
     message.offersRelay = object.offersRelay ?? false;
     message.dataRefused = object.dataRefused ?? false;
+    message.offersData = object.offersData ?? false;
     return message;
   },
 };
@@ -1838,6 +2114,11 @@ function createBaseReverseProxy(): ReverseProxy {
     live: 0n,
     failed: 0n,
     lastError: "",
+    allowPeers: [],
+    allowRealms: [],
+    allowTaints: [],
+    proxyV2: false,
+    denied: 0n,
   };
 }
 
@@ -1878,6 +2159,24 @@ export const ReverseProxy: MessageFns<ReverseProxy> = {
     }
     if (message.lastError !== "") {
       writer.uint32(58).string(message.lastError);
+    }
+    for (const v of message.allowPeers) {
+      writer.uint32(82).string(v!);
+    }
+    for (const v of message.allowRealms) {
+      writer.uint32(90).string(v!);
+    }
+    for (const v of message.allowTaints) {
+      writer.uint32(98).string(v!);
+    }
+    if (message.proxyV2 !== false) {
+      writer.uint32(104).bool(message.proxyV2);
+    }
+    if (message.denied !== 0n) {
+      if (BigInt.asIntN(64, message.denied) !== message.denied) {
+        throw new globalThis.Error("value provided for field message.denied of type int64 too large");
+      }
+      writer.uint32(112).int64(message.denied);
     }
     return writer;
   },
@@ -1967,6 +2266,46 @@ export const ReverseProxy: MessageFns<ReverseProxy> = {
             message.lastError = reader.string();
             continue;
           }
+          case 10: {
+            if (tag !== 82) {
+              break;
+            }
+
+            message.allowPeers.push(reader.string());
+            continue;
+          }
+          case 11: {
+            if (tag !== 90) {
+              break;
+            }
+
+            message.allowRealms.push(reader.string());
+            continue;
+          }
+          case 12: {
+            if (tag !== 98) {
+              break;
+            }
+
+            message.allowTaints.push(reader.string());
+            continue;
+          }
+          case 13: {
+            if (tag !== 104) {
+              break;
+            }
+
+            message.proxyV2 = reader.bool();
+            continue;
+          }
+          case 14: {
+            if (tag !== 112) {
+              break;
+            }
+
+            message.denied = reader.int64() as bigint;
+            continue;
+          }
         }
         if ((tag & 7) === 4 || tag === 0) {
           break;
@@ -2006,6 +2345,27 @@ export const ReverseProxy: MessageFns<ReverseProxy> = {
         : isSet(object.last_error)
         ? globalThis.String(object.last_error)
         : "",
+      allowPeers: globalThis.Array.isArray(object?.allowPeers)
+        ? object.allowPeers.map((e: any) => globalThis.String(e))
+        : globalThis.Array.isArray(object?.allow_peers)
+        ? object.allow_peers.map((e: any) => globalThis.String(e))
+        : [],
+      allowRealms: globalThis.Array.isArray(object?.allowRealms)
+        ? object.allowRealms.map((e: any) => globalThis.String(e))
+        : globalThis.Array.isArray(object?.allow_realms)
+        ? object.allow_realms.map((e: any) => globalThis.String(e))
+        : [],
+      allowTaints: globalThis.Array.isArray(object?.allowTaints)
+        ? object.allowTaints.map((e: any) => globalThis.String(e))
+        : globalThis.Array.isArray(object?.allow_taints)
+        ? object.allow_taints.map((e: any) => globalThis.String(e))
+        : [],
+      proxyV2: isSet(object.proxyV2)
+        ? globalThis.Boolean(object.proxyV2)
+        : isSet(object.proxy_v2)
+        ? globalThis.Boolean(object.proxy_v2)
+        : false,
+      denied: isSet(object.denied) ? BigInt(object.denied) : 0n,
     };
   },
 
@@ -2038,6 +2398,21 @@ export const ReverseProxy: MessageFns<ReverseProxy> = {
     if (message.lastError !== "") {
       obj.lastError = message.lastError;
     }
+    if (message.allowPeers?.length) {
+      obj.allowPeers = message.allowPeers;
+    }
+    if (message.allowRealms?.length) {
+      obj.allowRealms = message.allowRealms;
+    }
+    if (message.allowTaints?.length) {
+      obj.allowTaints = message.allowTaints;
+    }
+    if (message.proxyV2 !== false) {
+      obj.proxyV2 = message.proxyV2;
+    }
+    if (message.denied !== 0n) {
+      obj.denied = message.denied.toString();
+    }
     return obj;
   },
 
@@ -2055,6 +2430,1217 @@ export const ReverseProxy: MessageFns<ReverseProxy> = {
     message.live = (object.live !== undefined && object.live !== null) ? BigInt(object.live) : 0n;
     message.failed = (object.failed !== undefined && object.failed !== null) ? BigInt(object.failed) : 0n;
     message.lastError = object.lastError ?? "";
+    message.allowPeers = object.allowPeers?.map((e) => e) || [];
+    message.allowRealms = object.allowRealms?.map((e) => e) || [];
+    message.allowTaints = object.allowTaints?.map((e) => e) || [];
+    message.proxyV2 = object.proxyV2 ?? false;
+    message.denied = (object.denied !== undefined && object.denied !== null) ? BigInt(object.denied) : 0n;
+    return message;
+  },
+};
+
+function createBaseRateLimitPolicySpec(): RateLimitPolicySpec {
+  return { packetsPerSec: 0, packetsBurst: 0, newFlowsPerSec: 0, newFlowsBurst: 0, synsPerSec: 0, synsBurst: 0 };
+}
+
+export const RateLimitPolicySpec: MessageFns<RateLimitPolicySpec> = {
+  encode(message: RateLimitPolicySpec, writer: BinaryWriter = new BinaryWriter()): BinaryWriter {
+    if (message.packetsPerSec !== 0) {
+      writer.uint32(8).uint32(message.packetsPerSec);
+    }
+    if (message.packetsBurst !== 0) {
+      writer.uint32(16).uint32(message.packetsBurst);
+    }
+    if (message.newFlowsPerSec !== 0) {
+      writer.uint32(24).uint32(message.newFlowsPerSec);
+    }
+    if (message.newFlowsBurst !== 0) {
+      writer.uint32(32).uint32(message.newFlowsBurst);
+    }
+    if (message.synsPerSec !== 0) {
+      writer.uint32(40).uint32(message.synsPerSec);
+    }
+    if (message.synsBurst !== 0) {
+      writer.uint32(48).uint32(message.synsBurst);
+    }
+    return writer;
+  },
+
+  decode(input: BinaryReader | Uint8Array, length?: number): RateLimitPolicySpec {
+    const reader = input instanceof BinaryReader ? input : new BinaryReader(input);
+    const previousRecursionDepth = (reader as any).__tsProtoDecodeDepth ?? 0;
+    if (previousRecursionDepth >= 100) {
+      throw new globalThis.Error("protobuf decode recursion limit exceeded");
+    }
+    (reader as any).__tsProtoDecodeDepth = previousRecursionDepth + 1;
+    try {
+      const end = length === undefined ? reader.len : reader.pos + length;
+      const message = createBaseRateLimitPolicySpec();
+      while (reader.pos < end) {
+        const tag = reader.uint32();
+        switch (tag >>> 3) {
+          case 1: {
+            if (tag !== 8) {
+              break;
+            }
+
+            message.packetsPerSec = reader.uint32();
+            continue;
+          }
+          case 2: {
+            if (tag !== 16) {
+              break;
+            }
+
+            message.packetsBurst = reader.uint32();
+            continue;
+          }
+          case 3: {
+            if (tag !== 24) {
+              break;
+            }
+
+            message.newFlowsPerSec = reader.uint32();
+            continue;
+          }
+          case 4: {
+            if (tag !== 32) {
+              break;
+            }
+
+            message.newFlowsBurst = reader.uint32();
+            continue;
+          }
+          case 5: {
+            if (tag !== 40) {
+              break;
+            }
+
+            message.synsPerSec = reader.uint32();
+            continue;
+          }
+          case 6: {
+            if (tag !== 48) {
+              break;
+            }
+
+            message.synsBurst = reader.uint32();
+            continue;
+          }
+        }
+        if ((tag & 7) === 4 || tag === 0) {
+          break;
+        }
+        reader.skip(tag & 7);
+      }
+      return message;
+    } finally {
+      (reader as any).__tsProtoDecodeDepth = previousRecursionDepth;
+    }
+  },
+
+  fromJSON(object: any): RateLimitPolicySpec {
+    return {
+      packetsPerSec: isSet(object.packetsPerSec)
+        ? globalThis.Number(object.packetsPerSec)
+        : isSet(object.packets_per_sec)
+        ? globalThis.Number(object.packets_per_sec)
+        : 0,
+      packetsBurst: isSet(object.packetsBurst)
+        ? globalThis.Number(object.packetsBurst)
+        : isSet(object.packets_burst)
+        ? globalThis.Number(object.packets_burst)
+        : 0,
+      newFlowsPerSec: isSet(object.newFlowsPerSec)
+        ? globalThis.Number(object.newFlowsPerSec)
+        : isSet(object.new_flows_per_sec)
+        ? globalThis.Number(object.new_flows_per_sec)
+        : 0,
+      newFlowsBurst: isSet(object.newFlowsBurst)
+        ? globalThis.Number(object.newFlowsBurst)
+        : isSet(object.new_flows_burst)
+        ? globalThis.Number(object.new_flows_burst)
+        : 0,
+      synsPerSec: isSet(object.synsPerSec)
+        ? globalThis.Number(object.synsPerSec)
+        : isSet(object.syns_per_sec)
+        ? globalThis.Number(object.syns_per_sec)
+        : 0,
+      synsBurst: isSet(object.synsBurst)
+        ? globalThis.Number(object.synsBurst)
+        : isSet(object.syns_burst)
+        ? globalThis.Number(object.syns_burst)
+        : 0,
+    };
+  },
+
+  toJSON(message: RateLimitPolicySpec): unknown {
+    const obj: any = {};
+    if (message.packetsPerSec !== 0) {
+      obj.packetsPerSec = Math.round(message.packetsPerSec);
+    }
+    if (message.packetsBurst !== 0) {
+      obj.packetsBurst = Math.round(message.packetsBurst);
+    }
+    if (message.newFlowsPerSec !== 0) {
+      obj.newFlowsPerSec = Math.round(message.newFlowsPerSec);
+    }
+    if (message.newFlowsBurst !== 0) {
+      obj.newFlowsBurst = Math.round(message.newFlowsBurst);
+    }
+    if (message.synsPerSec !== 0) {
+      obj.synsPerSec = Math.round(message.synsPerSec);
+    }
+    if (message.synsBurst !== 0) {
+      obj.synsBurst = Math.round(message.synsBurst);
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<RateLimitPolicySpec>, I>>(base?: I): RateLimitPolicySpec {
+    return RateLimitPolicySpec.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<RateLimitPolicySpec>, I>>(object: I): RateLimitPolicySpec {
+    const message = createBaseRateLimitPolicySpec();
+    message.packetsPerSec = object.packetsPerSec ?? 0;
+    message.packetsBurst = object.packetsBurst ?? 0;
+    message.newFlowsPerSec = object.newFlowsPerSec ?? 0;
+    message.newFlowsBurst = object.newFlowsBurst ?? 0;
+    message.synsPerSec = object.synsPerSec ?? 0;
+    message.synsBurst = object.synsBurst ?? 0;
+    return message;
+  },
+};
+
+function createBaseResidencyRuleSpec(): ResidencyRuleSpec {
+  return {
+    id: "",
+    matchTaints: [],
+    matchRealms: [],
+    requireRelayTaints: [],
+    requireRelayRealms: [],
+    denyRelayTaints: [],
+    denyRelayRealms: [],
+    requireExitTaints: [],
+    requireExitRealms: [],
+    denyExitTaints: [],
+    denyExitRealms: [],
+  };
+}
+
+export const ResidencyRuleSpec: MessageFns<ResidencyRuleSpec> = {
+  encode(message: ResidencyRuleSpec, writer: BinaryWriter = new BinaryWriter()): BinaryWriter {
+    if (message.id !== "") {
+      writer.uint32(10).string(message.id);
+    }
+    for (const v of message.matchTaints) {
+      writer.uint32(18).string(v!);
+    }
+    for (const v of message.matchRealms) {
+      writer.uint32(26).string(v!);
+    }
+    for (const v of message.requireRelayTaints) {
+      writer.uint32(34).string(v!);
+    }
+    for (const v of message.requireRelayRealms) {
+      writer.uint32(42).string(v!);
+    }
+    for (const v of message.denyRelayTaints) {
+      writer.uint32(50).string(v!);
+    }
+    for (const v of message.denyRelayRealms) {
+      writer.uint32(58).string(v!);
+    }
+    for (const v of message.requireExitTaints) {
+      writer.uint32(66).string(v!);
+    }
+    for (const v of message.requireExitRealms) {
+      writer.uint32(74).string(v!);
+    }
+    for (const v of message.denyExitTaints) {
+      writer.uint32(82).string(v!);
+    }
+    for (const v of message.denyExitRealms) {
+      writer.uint32(90).string(v!);
+    }
+    return writer;
+  },
+
+  decode(input: BinaryReader | Uint8Array, length?: number): ResidencyRuleSpec {
+    const reader = input instanceof BinaryReader ? input : new BinaryReader(input);
+    const previousRecursionDepth = (reader as any).__tsProtoDecodeDepth ?? 0;
+    if (previousRecursionDepth >= 100) {
+      throw new globalThis.Error("protobuf decode recursion limit exceeded");
+    }
+    (reader as any).__tsProtoDecodeDepth = previousRecursionDepth + 1;
+    try {
+      const end = length === undefined ? reader.len : reader.pos + length;
+      const message = createBaseResidencyRuleSpec();
+      while (reader.pos < end) {
+        const tag = reader.uint32();
+        switch (tag >>> 3) {
+          case 1: {
+            if (tag !== 10) {
+              break;
+            }
+
+            message.id = reader.string();
+            continue;
+          }
+          case 2: {
+            if (tag !== 18) {
+              break;
+            }
+
+            message.matchTaints.push(reader.string());
+            continue;
+          }
+          case 3: {
+            if (tag !== 26) {
+              break;
+            }
+
+            message.matchRealms.push(reader.string());
+            continue;
+          }
+          case 4: {
+            if (tag !== 34) {
+              break;
+            }
+
+            message.requireRelayTaints.push(reader.string());
+            continue;
+          }
+          case 5: {
+            if (tag !== 42) {
+              break;
+            }
+
+            message.requireRelayRealms.push(reader.string());
+            continue;
+          }
+          case 6: {
+            if (tag !== 50) {
+              break;
+            }
+
+            message.denyRelayTaints.push(reader.string());
+            continue;
+          }
+          case 7: {
+            if (tag !== 58) {
+              break;
+            }
+
+            message.denyRelayRealms.push(reader.string());
+            continue;
+          }
+          case 8: {
+            if (tag !== 66) {
+              break;
+            }
+
+            message.requireExitTaints.push(reader.string());
+            continue;
+          }
+          case 9: {
+            if (tag !== 74) {
+              break;
+            }
+
+            message.requireExitRealms.push(reader.string());
+            continue;
+          }
+          case 10: {
+            if (tag !== 82) {
+              break;
+            }
+
+            message.denyExitTaints.push(reader.string());
+            continue;
+          }
+          case 11: {
+            if (tag !== 90) {
+              break;
+            }
+
+            message.denyExitRealms.push(reader.string());
+            continue;
+          }
+        }
+        if ((tag & 7) === 4 || tag === 0) {
+          break;
+        }
+        reader.skip(tag & 7);
+      }
+      return message;
+    } finally {
+      (reader as any).__tsProtoDecodeDepth = previousRecursionDepth;
+    }
+  },
+
+  fromJSON(object: any): ResidencyRuleSpec {
+    return {
+      id: isSet(object.id) ? globalThis.String(object.id) : "",
+      matchTaints: globalThis.Array.isArray(object?.matchTaints)
+        ? object.matchTaints.map((e: any) => globalThis.String(e))
+        : globalThis.Array.isArray(object?.match_taints)
+        ? object.match_taints.map((e: any) => globalThis.String(e))
+        : [],
+      matchRealms: globalThis.Array.isArray(object?.matchRealms)
+        ? object.matchRealms.map((e: any) => globalThis.String(e))
+        : globalThis.Array.isArray(object?.match_realms)
+        ? object.match_realms.map((e: any) => globalThis.String(e))
+        : [],
+      requireRelayTaints: globalThis.Array.isArray(object?.requireRelayTaints)
+        ? object.requireRelayTaints.map((e: any) => globalThis.String(e))
+        : globalThis.Array.isArray(object?.require_relay_taints)
+        ? object.require_relay_taints.map((e: any) => globalThis.String(e))
+        : [],
+      requireRelayRealms: globalThis.Array.isArray(object?.requireRelayRealms)
+        ? object.requireRelayRealms.map((e: any) => globalThis.String(e))
+        : globalThis.Array.isArray(object?.require_relay_realms)
+        ? object.require_relay_realms.map((e: any) => globalThis.String(e))
+        : [],
+      denyRelayTaints: globalThis.Array.isArray(object?.denyRelayTaints)
+        ? object.denyRelayTaints.map((e: any) => globalThis.String(e))
+        : globalThis.Array.isArray(object?.deny_relay_taints)
+        ? object.deny_relay_taints.map((e: any) => globalThis.String(e))
+        : [],
+      denyRelayRealms: globalThis.Array.isArray(object?.denyRelayRealms)
+        ? object.denyRelayRealms.map((e: any) => globalThis.String(e))
+        : globalThis.Array.isArray(object?.deny_relay_realms)
+        ? object.deny_relay_realms.map((e: any) => globalThis.String(e))
+        : [],
+      requireExitTaints: globalThis.Array.isArray(object?.requireExitTaints)
+        ? object.requireExitTaints.map((e: any) => globalThis.String(e))
+        : globalThis.Array.isArray(object?.require_exit_taints)
+        ? object.require_exit_taints.map((e: any) => globalThis.String(e))
+        : [],
+      requireExitRealms: globalThis.Array.isArray(object?.requireExitRealms)
+        ? object.requireExitRealms.map((e: any) => globalThis.String(e))
+        : globalThis.Array.isArray(object?.require_exit_realms)
+        ? object.require_exit_realms.map((e: any) => globalThis.String(e))
+        : [],
+      denyExitTaints: globalThis.Array.isArray(object?.denyExitTaints)
+        ? object.denyExitTaints.map((e: any) => globalThis.String(e))
+        : globalThis.Array.isArray(object?.deny_exit_taints)
+        ? object.deny_exit_taints.map((e: any) => globalThis.String(e))
+        : [],
+      denyExitRealms: globalThis.Array.isArray(object?.denyExitRealms)
+        ? object.denyExitRealms.map((e: any) => globalThis.String(e))
+        : globalThis.Array.isArray(object?.deny_exit_realms)
+        ? object.deny_exit_realms.map((e: any) => globalThis.String(e))
+        : [],
+    };
+  },
+
+  toJSON(message: ResidencyRuleSpec): unknown {
+    const obj: any = {};
+    if (message.id !== "") {
+      obj.id = message.id;
+    }
+    if (message.matchTaints?.length) {
+      obj.matchTaints = message.matchTaints;
+    }
+    if (message.matchRealms?.length) {
+      obj.matchRealms = message.matchRealms;
+    }
+    if (message.requireRelayTaints?.length) {
+      obj.requireRelayTaints = message.requireRelayTaints;
+    }
+    if (message.requireRelayRealms?.length) {
+      obj.requireRelayRealms = message.requireRelayRealms;
+    }
+    if (message.denyRelayTaints?.length) {
+      obj.denyRelayTaints = message.denyRelayTaints;
+    }
+    if (message.denyRelayRealms?.length) {
+      obj.denyRelayRealms = message.denyRelayRealms;
+    }
+    if (message.requireExitTaints?.length) {
+      obj.requireExitTaints = message.requireExitTaints;
+    }
+    if (message.requireExitRealms?.length) {
+      obj.requireExitRealms = message.requireExitRealms;
+    }
+    if (message.denyExitTaints?.length) {
+      obj.denyExitTaints = message.denyExitTaints;
+    }
+    if (message.denyExitRealms?.length) {
+      obj.denyExitRealms = message.denyExitRealms;
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<ResidencyRuleSpec>, I>>(base?: I): ResidencyRuleSpec {
+    return ResidencyRuleSpec.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<ResidencyRuleSpec>, I>>(object: I): ResidencyRuleSpec {
+    const message = createBaseResidencyRuleSpec();
+    message.id = object.id ?? "";
+    message.matchTaints = object.matchTaints?.map((e) => e) || [];
+    message.matchRealms = object.matchRealms?.map((e) => e) || [];
+    message.requireRelayTaints = object.requireRelayTaints?.map((e) => e) || [];
+    message.requireRelayRealms = object.requireRelayRealms?.map((e) => e) || [];
+    message.denyRelayTaints = object.denyRelayTaints?.map((e) => e) || [];
+    message.denyRelayRealms = object.denyRelayRealms?.map((e) => e) || [];
+    message.requireExitTaints = object.requireExitTaints?.map((e) => e) || [];
+    message.requireExitRealms = object.requireExitRealms?.map((e) => e) || [];
+    message.denyExitTaints = object.denyExitTaints?.map((e) => e) || [];
+    message.denyExitRealms = object.denyExitRealms?.map((e) => e) || [];
+    return message;
+  },
+};
+
+function createBaseResidencyPolicySpec(): ResidencyPolicySpec {
+  return { rules: [] };
+}
+
+export const ResidencyPolicySpec: MessageFns<ResidencyPolicySpec> = {
+  encode(message: ResidencyPolicySpec, writer: BinaryWriter = new BinaryWriter()): BinaryWriter {
+    for (const v of message.rules) {
+      ResidencyRuleSpec.encode(v!, writer.uint32(10).fork()).join();
+    }
+    return writer;
+  },
+
+  decode(input: BinaryReader | Uint8Array, length?: number): ResidencyPolicySpec {
+    const reader = input instanceof BinaryReader ? input : new BinaryReader(input);
+    const previousRecursionDepth = (reader as any).__tsProtoDecodeDepth ?? 0;
+    if (previousRecursionDepth >= 100) {
+      throw new globalThis.Error("protobuf decode recursion limit exceeded");
+    }
+    (reader as any).__tsProtoDecodeDepth = previousRecursionDepth + 1;
+    try {
+      const end = length === undefined ? reader.len : reader.pos + length;
+      const message = createBaseResidencyPolicySpec();
+      while (reader.pos < end) {
+        const tag = reader.uint32();
+        switch (tag >>> 3) {
+          case 1: {
+            if (tag !== 10) {
+              break;
+            }
+
+            message.rules.push(ResidencyRuleSpec.decode(reader, reader.uint32()));
+            continue;
+          }
+        }
+        if ((tag & 7) === 4 || tag === 0) {
+          break;
+        }
+        reader.skip(tag & 7);
+      }
+      return message;
+    } finally {
+      (reader as any).__tsProtoDecodeDepth = previousRecursionDepth;
+    }
+  },
+
+  fromJSON(object: any): ResidencyPolicySpec {
+    return {
+      rules: globalThis.Array.isArray(object?.rules) ? object.rules.map((e: any) => ResidencyRuleSpec.fromJSON(e)) : [],
+    };
+  },
+
+  toJSON(message: ResidencyPolicySpec): unknown {
+    const obj: any = {};
+    if (message.rules?.length) {
+      obj.rules = message.rules.map((e) => ResidencyRuleSpec.toJSON(e));
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<ResidencyPolicySpec>, I>>(base?: I): ResidencyPolicySpec {
+    return ResidencyPolicySpec.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<ResidencyPolicySpec>, I>>(object: I): ResidencyPolicySpec {
+    const message = createBaseResidencyPolicySpec();
+    message.rules = object.rules?.map((e) => ResidencyRuleSpec.fromPartial(e)) || [];
+    return message;
+  },
+};
+
+function createBaseCryptoGatePolicySpec(): CryptoGatePolicySpec {
+  return {
+    id: "",
+    mode: 0,
+    denyPlaintext: false,
+    minTlsVersion: 0,
+    requirePqc: false,
+    unknownAction: 0,
+    exemptDns: false,
+    allowPorts: [],
+    matchTaints: [],
+  };
+}
+
+export const CryptoGatePolicySpec: MessageFns<CryptoGatePolicySpec> = {
+  encode(message: CryptoGatePolicySpec, writer: BinaryWriter = new BinaryWriter()): BinaryWriter {
+    if (message.id !== "") {
+      writer.uint32(10).string(message.id);
+    }
+    if (message.mode !== 0) {
+      writer.uint32(16).int32(message.mode);
+    }
+    if (message.denyPlaintext !== false) {
+      writer.uint32(24).bool(message.denyPlaintext);
+    }
+    if (message.minTlsVersion !== 0) {
+      writer.uint32(32).uint32(message.minTlsVersion);
+    }
+    if (message.requirePqc !== false) {
+      writer.uint32(40).bool(message.requirePqc);
+    }
+    if (message.unknownAction !== 0) {
+      writer.uint32(48).int32(message.unknownAction);
+    }
+    if (message.exemptDns !== false) {
+      writer.uint32(56).bool(message.exemptDns);
+    }
+    if (message.allowPorts.length !== 0) {
+      writer.uint32(66).fork();
+      for (const v of message.allowPorts) {
+        writer.uint32(v);
+      }
+      writer.join();
+    }
+    for (const v of message.matchTaints) {
+      writer.uint32(74).string(v!);
+    }
+    return writer;
+  },
+
+  decode(input: BinaryReader | Uint8Array, length?: number): CryptoGatePolicySpec {
+    const reader = input instanceof BinaryReader ? input : new BinaryReader(input);
+    const previousRecursionDepth = (reader as any).__tsProtoDecodeDepth ?? 0;
+    if (previousRecursionDepth >= 100) {
+      throw new globalThis.Error("protobuf decode recursion limit exceeded");
+    }
+    (reader as any).__tsProtoDecodeDepth = previousRecursionDepth + 1;
+    try {
+      const end = length === undefined ? reader.len : reader.pos + length;
+      const message = createBaseCryptoGatePolicySpec();
+      while (reader.pos < end) {
+        const tag = reader.uint32();
+        switch (tag >>> 3) {
+          case 1: {
+            if (tag !== 10) {
+              break;
+            }
+
+            message.id = reader.string();
+            continue;
+          }
+          case 2: {
+            if (tag !== 16) {
+              break;
+            }
+
+            message.mode = reader.int32() as any;
+            continue;
+          }
+          case 3: {
+            if (tag !== 24) {
+              break;
+            }
+
+            message.denyPlaintext = reader.bool();
+            continue;
+          }
+          case 4: {
+            if (tag !== 32) {
+              break;
+            }
+
+            message.minTlsVersion = reader.uint32();
+            continue;
+          }
+          case 5: {
+            if (tag !== 40) {
+              break;
+            }
+
+            message.requirePqc = reader.bool();
+            continue;
+          }
+          case 6: {
+            if (tag !== 48) {
+              break;
+            }
+
+            message.unknownAction = reader.int32() as any;
+            continue;
+          }
+          case 7: {
+            if (tag !== 56) {
+              break;
+            }
+
+            message.exemptDns = reader.bool();
+            continue;
+          }
+          case 8: {
+            if (tag === 64) {
+              message.allowPorts.push(reader.uint32());
+
+              continue;
+            }
+
+            if (tag === 66) {
+              const end2 = reader.uint32() + reader.pos;
+              while (reader.pos < end2) {
+                message.allowPorts.push(reader.uint32());
+              }
+
+              continue;
+            }
+
+            break;
+          }
+          case 9: {
+            if (tag !== 74) {
+              break;
+            }
+
+            message.matchTaints.push(reader.string());
+            continue;
+          }
+        }
+        if ((tag & 7) === 4 || tag === 0) {
+          break;
+        }
+        reader.skip(tag & 7);
+      }
+      return message;
+    } finally {
+      (reader as any).__tsProtoDecodeDepth = previousRecursionDepth;
+    }
+  },
+
+  fromJSON(object: any): CryptoGatePolicySpec {
+    return {
+      id: isSet(object.id) ? globalThis.String(object.id) : "",
+      mode: isSet(object.mode) ? cryptoGateModeFromJSON(object.mode) : 0,
+      denyPlaintext: isSet(object.denyPlaintext)
+        ? globalThis.Boolean(object.denyPlaintext)
+        : isSet(object.deny_plaintext)
+        ? globalThis.Boolean(object.deny_plaintext)
+        : false,
+      minTlsVersion: isSet(object.minTlsVersion)
+        ? globalThis.Number(object.minTlsVersion)
+        : isSet(object.min_tls_version)
+        ? globalThis.Number(object.min_tls_version)
+        : 0,
+      requirePqc: isSet(object.requirePqc)
+        ? globalThis.Boolean(object.requirePqc)
+        : isSet(object.require_pqc)
+        ? globalThis.Boolean(object.require_pqc)
+        : false,
+      unknownAction: isSet(object.unknownAction)
+        ? cryptoUnknownActionFromJSON(object.unknownAction)
+        : isSet(object.unknown_action)
+        ? cryptoUnknownActionFromJSON(object.unknown_action)
+        : 0,
+      exemptDns: isSet(object.exemptDns)
+        ? globalThis.Boolean(object.exemptDns)
+        : isSet(object.exempt_dns)
+        ? globalThis.Boolean(object.exempt_dns)
+        : false,
+      allowPorts: globalThis.Array.isArray(object?.allowPorts)
+        ? object.allowPorts.map((e: any) => globalThis.Number(e))
+        : globalThis.Array.isArray(object?.allow_ports)
+        ? object.allow_ports.map((e: any) => globalThis.Number(e))
+        : [],
+      matchTaints: globalThis.Array.isArray(object?.matchTaints)
+        ? object.matchTaints.map((e: any) => globalThis.String(e))
+        : globalThis.Array.isArray(object?.match_taints)
+        ? object.match_taints.map((e: any) => globalThis.String(e))
+        : [],
+    };
+  },
+
+  toJSON(message: CryptoGatePolicySpec): unknown {
+    const obj: any = {};
+    if (message.id !== "") {
+      obj.id = message.id;
+    }
+    if (message.mode !== 0) {
+      obj.mode = cryptoGateModeToJSON(message.mode);
+    }
+    if (message.denyPlaintext !== false) {
+      obj.denyPlaintext = message.denyPlaintext;
+    }
+    if (message.minTlsVersion !== 0) {
+      obj.minTlsVersion = Math.round(message.minTlsVersion);
+    }
+    if (message.requirePqc !== false) {
+      obj.requirePqc = message.requirePqc;
+    }
+    if (message.unknownAction !== 0) {
+      obj.unknownAction = cryptoUnknownActionToJSON(message.unknownAction);
+    }
+    if (message.exemptDns !== false) {
+      obj.exemptDns = message.exemptDns;
+    }
+    if (message.allowPorts?.length) {
+      obj.allowPorts = message.allowPorts.map((e) => Math.round(e));
+    }
+    if (message.matchTaints?.length) {
+      obj.matchTaints = message.matchTaints;
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<CryptoGatePolicySpec>, I>>(base?: I): CryptoGatePolicySpec {
+    return CryptoGatePolicySpec.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<CryptoGatePolicySpec>, I>>(object: I): CryptoGatePolicySpec {
+    const message = createBaseCryptoGatePolicySpec();
+    message.id = object.id ?? "";
+    message.mode = object.mode ?? 0;
+    message.denyPlaintext = object.denyPlaintext ?? false;
+    message.minTlsVersion = object.minTlsVersion ?? 0;
+    message.requirePqc = object.requirePqc ?? false;
+    message.unknownAction = object.unknownAction ?? 0;
+    message.exemptDns = object.exemptDns ?? false;
+    message.allowPorts = object.allowPorts?.map((e) => e) || [];
+    message.matchTaints = object.matchTaints?.map((e) => e) || [];
+    return message;
+  },
+};
+
+function createBaseDNSRecordSpec(): DNSRecordSpec {
+  return { name: "", target: "", ttl: 0 };
+}
+
+export const DNSRecordSpec: MessageFns<DNSRecordSpec> = {
+  encode(message: DNSRecordSpec, writer: BinaryWriter = new BinaryWriter()): BinaryWriter {
+    if (message.name !== "") {
+      writer.uint32(10).string(message.name);
+    }
+    if (message.target !== "") {
+      writer.uint32(18).string(message.target);
+    }
+    if (message.ttl !== 0) {
+      writer.uint32(24).uint32(message.ttl);
+    }
+    return writer;
+  },
+
+  decode(input: BinaryReader | Uint8Array, length?: number): DNSRecordSpec {
+    const reader = input instanceof BinaryReader ? input : new BinaryReader(input);
+    const previousRecursionDepth = (reader as any).__tsProtoDecodeDepth ?? 0;
+    if (previousRecursionDepth >= 100) {
+      throw new globalThis.Error("protobuf decode recursion limit exceeded");
+    }
+    (reader as any).__tsProtoDecodeDepth = previousRecursionDepth + 1;
+    try {
+      const end = length === undefined ? reader.len : reader.pos + length;
+      const message = createBaseDNSRecordSpec();
+      while (reader.pos < end) {
+        const tag = reader.uint32();
+        switch (tag >>> 3) {
+          case 1: {
+            if (tag !== 10) {
+              break;
+            }
+
+            message.name = reader.string();
+            continue;
+          }
+          case 2: {
+            if (tag !== 18) {
+              break;
+            }
+
+            message.target = reader.string();
+            continue;
+          }
+          case 3: {
+            if (tag !== 24) {
+              break;
+            }
+
+            message.ttl = reader.uint32();
+            continue;
+          }
+        }
+        if ((tag & 7) === 4 || tag === 0) {
+          break;
+        }
+        reader.skip(tag & 7);
+      }
+      return message;
+    } finally {
+      (reader as any).__tsProtoDecodeDepth = previousRecursionDepth;
+    }
+  },
+
+  fromJSON(object: any): DNSRecordSpec {
+    return {
+      name: isSet(object.name) ? globalThis.String(object.name) : "",
+      target: isSet(object.target) ? globalThis.String(object.target) : "",
+      ttl: isSet(object.ttl) ? globalThis.Number(object.ttl) : 0,
+    };
+  },
+
+  toJSON(message: DNSRecordSpec): unknown {
+    const obj: any = {};
+    if (message.name !== "") {
+      obj.name = message.name;
+    }
+    if (message.target !== "") {
+      obj.target = message.target;
+    }
+    if (message.ttl !== 0) {
+      obj.ttl = Math.round(message.ttl);
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<DNSRecordSpec>, I>>(base?: I): DNSRecordSpec {
+    return DNSRecordSpec.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<DNSRecordSpec>, I>>(object: I): DNSRecordSpec {
+    const message = createBaseDNSRecordSpec();
+    message.name = object.name ?? "";
+    message.target = object.target ?? "";
+    message.ttl = object.ttl ?? 0;
+    return message;
+  },
+};
+
+function createBaseDNSSplitZoneSpec(): DNSSplitZoneSpec {
+  return { zone: "", upstreams: [] };
+}
+
+export const DNSSplitZoneSpec: MessageFns<DNSSplitZoneSpec> = {
+  encode(message: DNSSplitZoneSpec, writer: BinaryWriter = new BinaryWriter()): BinaryWriter {
+    if (message.zone !== "") {
+      writer.uint32(10).string(message.zone);
+    }
+    for (const v of message.upstreams) {
+      writer.uint32(18).string(v!);
+    }
+    return writer;
+  },
+
+  decode(input: BinaryReader | Uint8Array, length?: number): DNSSplitZoneSpec {
+    const reader = input instanceof BinaryReader ? input : new BinaryReader(input);
+    const previousRecursionDepth = (reader as any).__tsProtoDecodeDepth ?? 0;
+    if (previousRecursionDepth >= 100) {
+      throw new globalThis.Error("protobuf decode recursion limit exceeded");
+    }
+    (reader as any).__tsProtoDecodeDepth = previousRecursionDepth + 1;
+    try {
+      const end = length === undefined ? reader.len : reader.pos + length;
+      const message = createBaseDNSSplitZoneSpec();
+      while (reader.pos < end) {
+        const tag = reader.uint32();
+        switch (tag >>> 3) {
+          case 1: {
+            if (tag !== 10) {
+              break;
+            }
+
+            message.zone = reader.string();
+            continue;
+          }
+          case 2: {
+            if (tag !== 18) {
+              break;
+            }
+
+            message.upstreams.push(reader.string());
+            continue;
+          }
+        }
+        if ((tag & 7) === 4 || tag === 0) {
+          break;
+        }
+        reader.skip(tag & 7);
+      }
+      return message;
+    } finally {
+      (reader as any).__tsProtoDecodeDepth = previousRecursionDepth;
+    }
+  },
+
+  fromJSON(object: any): DNSSplitZoneSpec {
+    return {
+      zone: isSet(object.zone) ? globalThis.String(object.zone) : "",
+      upstreams: globalThis.Array.isArray(object?.upstreams)
+        ? object.upstreams.map((e: any) => globalThis.String(e))
+        : [],
+    };
+  },
+
+  toJSON(message: DNSSplitZoneSpec): unknown {
+    const obj: any = {};
+    if (message.zone !== "") {
+      obj.zone = message.zone;
+    }
+    if (message.upstreams?.length) {
+      obj.upstreams = message.upstreams;
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<DNSSplitZoneSpec>, I>>(base?: I): DNSSplitZoneSpec {
+    return DNSSplitZoneSpec.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<DNSSplitZoneSpec>, I>>(object: I): DNSSplitZoneSpec {
+    const message = createBaseDNSSplitZoneSpec();
+    message.zone = object.zone ?? "";
+    message.upstreams = object.upstreams?.map((e) => e) || [];
+    return message;
+  },
+};
+
+function createBaseDNSSinkholeSpec(): DNSSinkholeSpec {
+  return { id: "", domain: "", action: 0, redirectIp: "" };
+}
+
+export const DNSSinkholeSpec: MessageFns<DNSSinkholeSpec> = {
+  encode(message: DNSSinkholeSpec, writer: BinaryWriter = new BinaryWriter()): BinaryWriter {
+    if (message.id !== "") {
+      writer.uint32(10).string(message.id);
+    }
+    if (message.domain !== "") {
+      writer.uint32(18).string(message.domain);
+    }
+    if (message.action !== 0) {
+      writer.uint32(24).int32(message.action);
+    }
+    if (message.redirectIp !== "") {
+      writer.uint32(34).string(message.redirectIp);
+    }
+    return writer;
+  },
+
+  decode(input: BinaryReader | Uint8Array, length?: number): DNSSinkholeSpec {
+    const reader = input instanceof BinaryReader ? input : new BinaryReader(input);
+    const previousRecursionDepth = (reader as any).__tsProtoDecodeDepth ?? 0;
+    if (previousRecursionDepth >= 100) {
+      throw new globalThis.Error("protobuf decode recursion limit exceeded");
+    }
+    (reader as any).__tsProtoDecodeDepth = previousRecursionDepth + 1;
+    try {
+      const end = length === undefined ? reader.len : reader.pos + length;
+      const message = createBaseDNSSinkholeSpec();
+      while (reader.pos < end) {
+        const tag = reader.uint32();
+        switch (tag >>> 3) {
+          case 1: {
+            if (tag !== 10) {
+              break;
+            }
+
+            message.id = reader.string();
+            continue;
+          }
+          case 2: {
+            if (tag !== 18) {
+              break;
+            }
+
+            message.domain = reader.string();
+            continue;
+          }
+          case 3: {
+            if (tag !== 24) {
+              break;
+            }
+
+            message.action = reader.int32() as any;
+            continue;
+          }
+          case 4: {
+            if (tag !== 34) {
+              break;
+            }
+
+            message.redirectIp = reader.string();
+            continue;
+          }
+        }
+        if ((tag & 7) === 4 || tag === 0) {
+          break;
+        }
+        reader.skip(tag & 7);
+      }
+      return message;
+    } finally {
+      (reader as any).__tsProtoDecodeDepth = previousRecursionDepth;
+    }
+  },
+
+  fromJSON(object: any): DNSSinkholeSpec {
+    return {
+      id: isSet(object.id) ? globalThis.String(object.id) : "",
+      domain: isSet(object.domain) ? globalThis.String(object.domain) : "",
+      action: isSet(object.action) ? dNSSinkholeActionFromJSON(object.action) : 0,
+      redirectIp: isSet(object.redirectIp)
+        ? globalThis.String(object.redirectIp)
+        : isSet(object.redirect_ip)
+        ? globalThis.String(object.redirect_ip)
+        : "",
+    };
+  },
+
+  toJSON(message: DNSSinkholeSpec): unknown {
+    const obj: any = {};
+    if (message.id !== "") {
+      obj.id = message.id;
+    }
+    if (message.domain !== "") {
+      obj.domain = message.domain;
+    }
+    if (message.action !== 0) {
+      obj.action = dNSSinkholeActionToJSON(message.action);
+    }
+    if (message.redirectIp !== "") {
+      obj.redirectIp = message.redirectIp;
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<DNSSinkholeSpec>, I>>(base?: I): DNSSinkholeSpec {
+    return DNSSinkholeSpec.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<DNSSinkholeSpec>, I>>(object: I): DNSSinkholeSpec {
+    const message = createBaseDNSSinkholeSpec();
+    message.id = object.id ?? "";
+    message.domain = object.domain ?? "";
+    message.action = object.action ?? 0;
+    message.redirectIp = object.redirectIp ?? "";
+    return message;
+  },
+};
+
+function createBaseDNSPolicySpec(): DNSPolicySpec {
+  return { id: "", records: [], splitZones: [], sinkholes: [] };
+}
+
+export const DNSPolicySpec: MessageFns<DNSPolicySpec> = {
+  encode(message: DNSPolicySpec, writer: BinaryWriter = new BinaryWriter()): BinaryWriter {
+    if (message.id !== "") {
+      writer.uint32(10).string(message.id);
+    }
+    for (const v of message.records) {
+      DNSRecordSpec.encode(v!, writer.uint32(18).fork()).join();
+    }
+    for (const v of message.splitZones) {
+      DNSSplitZoneSpec.encode(v!, writer.uint32(26).fork()).join();
+    }
+    for (const v of message.sinkholes) {
+      DNSSinkholeSpec.encode(v!, writer.uint32(34).fork()).join();
+    }
+    return writer;
+  },
+
+  decode(input: BinaryReader | Uint8Array, length?: number): DNSPolicySpec {
+    const reader = input instanceof BinaryReader ? input : new BinaryReader(input);
+    const previousRecursionDepth = (reader as any).__tsProtoDecodeDepth ?? 0;
+    if (previousRecursionDepth >= 100) {
+      throw new globalThis.Error("protobuf decode recursion limit exceeded");
+    }
+    (reader as any).__tsProtoDecodeDepth = previousRecursionDepth + 1;
+    try {
+      const end = length === undefined ? reader.len : reader.pos + length;
+      const message = createBaseDNSPolicySpec();
+      while (reader.pos < end) {
+        const tag = reader.uint32();
+        switch (tag >>> 3) {
+          case 1: {
+            if (tag !== 10) {
+              break;
+            }
+
+            message.id = reader.string();
+            continue;
+          }
+          case 2: {
+            if (tag !== 18) {
+              break;
+            }
+
+            message.records.push(DNSRecordSpec.decode(reader, reader.uint32()));
+            continue;
+          }
+          case 3: {
+            if (tag !== 26) {
+              break;
+            }
+
+            message.splitZones.push(DNSSplitZoneSpec.decode(reader, reader.uint32()));
+            continue;
+          }
+          case 4: {
+            if (tag !== 34) {
+              break;
+            }
+
+            message.sinkholes.push(DNSSinkholeSpec.decode(reader, reader.uint32()));
+            continue;
+          }
+        }
+        if ((tag & 7) === 4 || tag === 0) {
+          break;
+        }
+        reader.skip(tag & 7);
+      }
+      return message;
+    } finally {
+      (reader as any).__tsProtoDecodeDepth = previousRecursionDepth;
+    }
+  },
+
+  fromJSON(object: any): DNSPolicySpec {
+    return {
+      id: isSet(object.id) ? globalThis.String(object.id) : "",
+      records: globalThis.Array.isArray(object?.records)
+        ? object.records.map((e: any) => DNSRecordSpec.fromJSON(e))
+        : [],
+      splitZones: globalThis.Array.isArray(object?.splitZones)
+        ? object.splitZones.map((e: any) => DNSSplitZoneSpec.fromJSON(e))
+        : globalThis.Array.isArray(object?.split_zones)
+        ? object.split_zones.map((e: any) => DNSSplitZoneSpec.fromJSON(e))
+        : [],
+      sinkholes: globalThis.Array.isArray(object?.sinkholes)
+        ? object.sinkholes.map((e: any) => DNSSinkholeSpec.fromJSON(e))
+        : [],
+    };
+  },
+
+  toJSON(message: DNSPolicySpec): unknown {
+    const obj: any = {};
+    if (message.id !== "") {
+      obj.id = message.id;
+    }
+    if (message.records?.length) {
+      obj.records = message.records.map((e) => DNSRecordSpec.toJSON(e));
+    }
+    if (message.splitZones?.length) {
+      obj.splitZones = message.splitZones.map((e) => DNSSplitZoneSpec.toJSON(e));
+    }
+    if (message.sinkholes?.length) {
+      obj.sinkholes = message.sinkholes.map((e) => DNSSinkholeSpec.toJSON(e));
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<DNSPolicySpec>, I>>(base?: I): DNSPolicySpec {
+    return DNSPolicySpec.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<DNSPolicySpec>, I>>(object: I): DNSPolicySpec {
+    const message = createBaseDNSPolicySpec();
+    message.id = object.id ?? "";
+    message.records = object.records?.map((e) => DNSRecordSpec.fromPartial(e)) || [];
+    message.splitZones = object.splitZones?.map((e) => DNSSplitZoneSpec.fromPartial(e)) || [];
+    message.sinkholes = object.sinkholes?.map((e) => DNSSinkholeSpec.fromPartial(e)) || [];
     return message;
   },
 };
