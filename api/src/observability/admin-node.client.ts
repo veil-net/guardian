@@ -777,12 +777,7 @@ export class AdminNodeClient {
     timeoutMs: number,
   ): Promise<PublishDNSResponse> {
     return unary<PublishDNSResponse>(timeoutMs, (md, opts, cb) =>
-      this.node.publishDns(
-        { target, policy, notAfterUnixNanos },
-        md,
-        opts,
-        cb,
-      ),
+      this.node.publishDns({ target, policy, notAfterUnixNanos }, md, opts, cb),
     );
   }
 
