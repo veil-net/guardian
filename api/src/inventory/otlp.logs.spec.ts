@@ -817,6 +817,41 @@ describe('observedFlows', () => {
       expect(parsed.refusals[0].grantId).toBe('jit-7');
     });
 
+    it('truncates, strips control chars, and coerces non-boolean jit_elevated on attribution fields', () => {
+      const parsed = observedFlows(
+        exportLogs(NODE, [
+          observedFlow({
+            [`${P}rule_id`]: `r\u0000${'a'.repeat(300)}`,
+            [`${P}grant_id`]: `g\n${'b'.repeat(300)}`,
+            [`${P}jit_elevated`]: 'true',
+          }),
+          refusedRecord({
+            [`${R}stage`]: 'policy',
+            [`${R}reason`]: 'deny',
+            [`${R}rule_id`]: `p\u0007${'c'.repeat(300)}`,
+            [`${R}grant_id`]: `j\t${'d'.repeat(300)}`,
+          }),
+        ]),
+      );
+      expect(parsed.flows[0].record.ruleId).not.toContain('\u0000');
+      expect(
+        Buffer.byteLength(parsed.flows[0].record.ruleId!),
+      ).toBeLessThanOrEqual(128);
+      expect(parsed.flows[0].record.grantId).not.toContain('\n');
+      expect(
+        Buffer.byteLength(parsed.flows[0].record.grantId!),
+      ).toBeLessThanOrEqual(128);
+      expect(parsed.flows[0].record.jitElevated).toBe(false);
+      expect(parsed.refusals[0].ruleId).not.toContain('\u0007');
+      expect(Buffer.byteLength(parsed.refusals[0].ruleId!)).toBeLessThanOrEqual(
+        128,
+      );
+      expect(parsed.refusals[0].grantId).not.toContain('\t');
+      expect(
+        Buffer.byteLength(parsed.refusals[0].grantId!),
+      ).toBeLessThanOrEqual(128);
+    });
+
     it('keeps a source only as an address, and bounds what a sender wrote', () => {
       const [r] = observedFlows(
         exportLogs(NODE, [

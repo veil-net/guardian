@@ -715,11 +715,18 @@ describe('AdminNodeClient against real anchord', () => {
     await standing();
 
     expect((await admin.client.listPolicyRules()).entries).toHaveLength(1);
-    expect((await admin.client.listJitGrants()).grants).toHaveLength(1);
+    const listedJit = (await admin.client.listJitGrants()).grants;
+    expect(listedJit).toHaveLength(1);
+    expect(listedJit[0].grantId).toBe('jit-test-1');
+    expect(listedJit[0].dstPrefix).toBe('10.10.0.0/24');
     expect((await admin.client.listRateLimits()).entries).toHaveLength(1);
     expect((await admin.client.listResidencies()).entries).toHaveLength(1);
     expect((await admin.client.listCanaries()).entries).toHaveLength(1);
-    expect((await admin.client.listCryptoGates()).entries).toHaveLength(1);
+    const listedCrypto = (await admin.client.listCryptoGates()).entries;
+    expect(listedCrypto).toHaveLength(1);
+    expect(listedCrypto[0].policy?.minTlsVersion).toBe(0x0304);
+    expect(listedCrypto[0].policy?.exemptDns).toBe(true);
+    expect(listedCrypto[0].policy?.allowPorts).toEqual([53]);
     expect((await admin.client.listDnsPolicies()).entries).toHaveLength(1);
 
     await holding(Capability.CAPABILITY_POLICY);
@@ -810,10 +817,20 @@ describe('AdminNodeClient against real anchord', () => {
 
     await standing();
 
-    expect((await admin.client.listTarpits()).entries).toHaveLength(1);
-    expect((await admin.client.listMirages()).entries).toHaveLength(1);
-    expect((await admin.client.listFreezeEgresses()).entries).toHaveLength(1);
-    expect((await admin.client.listRedirects()).entries).toHaveLength(1);
+    const tarpits = (await admin.client.listTarpits()).entries;
+    expect(tarpits).toHaveLength(1);
+    expect(tarpits[0].policy?.id).toBe('tp-1');
+    expect(tarpits[0].policy?.trickleIntervalMs).toBe(0);
+    const mirages = (await admin.client.listMirages()).entries;
+    expect(mirages).toHaveLength(1);
+    expect(mirages[0].policy?.ports).toEqual([22, 443]);
+    const freezes = (await admin.client.listFreezeEgresses()).entries;
+    expect(freezes).toHaveLength(1);
+    expect(freezes[0].policy?.reason).toBe('suspected exfil');
+    expect(freezes[0].policy?.sendIcmp).toBe(true);
+    const redirects = (await admin.client.listRedirects()).entries;
+    expect(redirects).toHaveLength(1);
+    expect(redirects[0].policy?.honeypotPort).toBe(8443);
 
     await holding(Capability.CAPABILITY_POLICY);
     await admin.client.deleteTarpit(peer, 30_000);

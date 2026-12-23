@@ -105,6 +105,7 @@ describe('flow query DTOs', () => {
       [{ kind: 'probes', overflow: null }, /^overflow must be a boolean/],
       [{ kind: 'refusals', overflow: null }, /^overflow must be a boolean/],
       [{ joined: null }, /^joined must be a boolean/],
+      [{ jitElevated: null }, /^jitElevated must be a boolean/],
       [{ minBytes: null }, /^minBytes must be an integer/],
       [{ kind: 'probes', direction: 'sideways' }, /^direction must be one of/],
       [{ kind: 'probes', prober: '10.0.0.0/33' }, /^prober /],

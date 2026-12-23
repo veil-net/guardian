@@ -711,6 +711,20 @@ already been disabled); Cloudflare Tunnel deployments should also apply the
 edge TLS, HSTS, orbit-port WAF block, and WAF rate-limiting steps printed by
 `./setup.sh`.
 
+`0021_policy_and_jit_tables` adds `realm_policies` and `jit_grants` (empty at
+upgrade). `0022_incident_response_control_actions` widens the `control_events`
+action check constraint for incident-response actions (`quarantined`,
+`unquarantined`, `flows-killed`, `rekeyed`, `snapshot-collected`).
+`0023_policy_jit_and_flow_attribution` adds nullable `rule_id` and `grant_id`
+columns to `flow_records` and `refusal_records`, plus `jit_elevated boolean
+DEFAULT false NOT NULL` to `flow_records`, five partial btree indexes (empty at
+upgrade), replaces `refusal_records_record` with a `UNIQUE NULLS NOT DISTINCT`
+constraint including `rule_id` and `grant_id` (requires a full unique-index
+rebuild on existing `refusal_records` rows), and widens the `control_events`
+action check constraint for policy and JIT events. On deployments with large
+`flow_records` or `refusal_records` tables, plan a brief maintenance window for
+the constraint rebuild and index creation.
+
 If you intentionally need to reset Guardian's database while preserving
 Keycloak and `secrets/guardian_credential`, export audit CSVs and dump audit
 tables first, then recreate the `guardian` database:

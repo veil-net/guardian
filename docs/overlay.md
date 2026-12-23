@@ -198,6 +198,18 @@ $ sudo conflux uninstall --yes
 
 `conflux` forwards unrecognised subcommands (`connect`, `block`, `unblock`, `taints`, `subnets`) directly to its embedded `anchorctl`. Changes applied via CLI take effect on the overlay immediately; Guardian's database compartment grid reflects console-initiated moves only.
 
+### Replicated policies, active defense, and temporary access (JIT)
+
+On top of `CAPABILITY_POLICY`, Guardian manages replicated realm policies and time-bounded JIT grants under `/realms/:realmId/policies` and `/realms/:realmId/jit-grants` (Console: **Protect › Policies** and **Protect › Temporary access**):
+
+| Kind / Endpoint | Role & scope | Behaviour |
+|---|---|---|
+| **Network rules, rate limits, residency, canary, crypto gate, DNS** (`GET/POST/PUT/DELETE /realms/:realmId/policies`) | `policies:read` (`auditor`, `manager`, `admin`); `policies:write` (`manager` operator on realm, `admin`) | Published through the realm's admin node with short-lived `CAPABILITY_POLICY`. Callers without `policies:write` receive redacted compartment labels (`taintRedacted: true`, `taintsRedacted: true`), and `scrubBindings` strips raw taint labels from errors and `control_events.details`. |
+| **Rule simulator** (`POST /realms/:realmId/policies/rules/simulate`) | `policies:read` (simulating `sourceKind: "taint"` requires `policies:write`) | Evaluates a hypothetical packet in canonical `anchor` order (`priority DESC`, `deny` before `allow`, `id ASC`), returns the verdict, trace, and shadowed rules (skipping taint-to-taint shadowing for non-writers to prevent equality oracles). Unknown `targetNodeId` returns `404`. |
+| **Reversible active defense** (`tarpit`, `mirage`, `freeze-egress`) | `policies:write` | Bounded to a maximum TTL of 7 days (UI presets `15m`/`30m`/`1h`/`6h`; MCP `1–60m`) and swept automatically on expiry. `Tarpit`, `Mirage`, and `Redirect` specs carry no `reason` field on the wire; only `FreezeEgress` carries `reason`. |
+| **Redirect & promote-to-block** (`kind: "redirect"`, `POST .../policies/:id/promote-to-block`) | `node-control:write` (and `policies:write` for `promote-to-block`), `guardian-admin` | Redirects matched traffic to a distinct honeypot node. Promoting an active defense policy replaces it with a realm-wide peer block and retires the temporary policy. |
+| **Offline JIT grants** (`GET .../jit-grants`, `POST .../requests`, `POST .../:id/{approve,deny,extend,revoke}`) | `jit-grants:read` (`user` owned-node, `auditor` read-only, `manager`, `admin`); `approve`/`deny`/`extend` are `@HumanOnly()` + `jit-grants:write` | **Strict two-person separation of duties:** there is no direct self-grant endpoint (`POST .../jit-grants` does not exist). Every requester — including `guardian-admin` — submits a request (`POST .../requests`); a different human operator approves or denies it. Self-approval and self-extension return `403` for every role. Viewer-only `guardian-manager` and `guardian-user` accounts may request only when owning the target or client node. Revoking an active grant severs flows carrying its `grantId`. |
+
 ---
 
 ## The operator flow, end to end

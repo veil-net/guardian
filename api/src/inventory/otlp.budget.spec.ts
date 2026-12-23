@@ -321,6 +321,9 @@ function worstRecords() {
     'user.name': quoted,
     'process.executable.name': quoted,
     [`${P}unit`]: quoted,
+    [`${P}rule_id`]: quoted,
+    [`${P}grant_id`]: quoted,
+    [`${P}jit_elevated`]: true,
   };
   const tls = observedFlow({
     ...OVERLAY,
@@ -652,6 +655,8 @@ describe('the collector’s batches to the API', () => {
       'anchor.refused.source.address': IPV6,
       'anchor.peer': ANCHOR_ID,
       'anchor.refused.destination': quoted,
+      'anchor.refused.rule_id': quoted,
+      'anchor.refused.grant_id': quoted,
     });
     expect(
       exporterBytes(
