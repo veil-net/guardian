@@ -107,6 +107,9 @@ describe('the control DTOs hold what anchor holds', () => {
       [],
     );
     expect(
+      await q({ reason: 'ok', allowPrefixes: ['1.2.3.4::/128'] }),
+    ).not.toEqual([]);
+    expect(
       await q({ reason: 'ok', allowPrefixes: ['not-an-ip/24'] }),
     ).not.toEqual([]);
     expect(

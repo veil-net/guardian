@@ -16,14 +16,14 @@ function parseIpv6Groups(addr: string): number[] | null {
   if (!addr || addr.includes("%") || addr.includes(":::")) return null
   const halves = addr.split("::")
   if (halves.length > 2) return null
-  const parseSide = (side: string): number[] | null => {
+  const parseSide = (side: string, allowV4: boolean): number[] | null => {
     if (!side) return []
     const tokens = side.split(":")
     const out: number[] = []
     for (let i = 0; i < tokens.length; i++) {
       const tok = tokens[i]
       if (tok.includes(".")) {
-        if (i !== tokens.length - 1) return null
+        if (!allowV4 || i !== tokens.length - 1) return null
         const v4 = parseIpv4(tok)
         if (!v4) return null
         out.push((v4[0] << 8) | v4[1], (v4[2] << 8) | v4[3])
@@ -34,10 +34,10 @@ function parseIpv6Groups(addr: string): number[] | null {
     }
     return out
   }
-  const left = parseSide(halves[0])
+  const left = parseSide(halves[0], halves.length === 1)
   if (!left) return null
   if (halves.length === 1) return left.length === 8 ? left : null
-  const right = parseSide(halves[1])
+  const right = parseSide(halves[1], true)
   if (!right) return null
   const missing = 8 - left.length - right.length
   if (missing < 1) return null

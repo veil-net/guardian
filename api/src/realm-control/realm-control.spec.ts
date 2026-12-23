@@ -984,7 +984,7 @@ describe('RealmControlService', () => {
         Promise.reject(
           refusal(
             status.FAILED_PRECONDITION,
-            'invalid taint name "sealed-compartment": rejected',
+            'invalid taint name "foo\\"secret": the member is not in this realm',
             Reason.REASON_POLICY_REFUSED,
           ),
         ),
@@ -997,7 +997,7 @@ describe('RealmControlService', () => {
           'node-1',
           {
             reason: 'contain host',
-            allowTaints: ['sealed-compartment'],
+            allowTaints: ['foo"secret', 'e'],
             notAfter: null,
           },
           ACTOR,
@@ -1008,10 +1008,10 @@ describe('RealmControlService', () => {
         expect.objectContaining({
           action: 'quarantined',
           outcome: 'refused',
-          message: 'invalid taint "…": rejected',
+          message: 'invalid taint "…": the member is not in this realm',
         }),
       );
-      expect(JSON.stringify(recorded[0])).not.toContain('sealed-compartment');
+      expect(JSON.stringify(recorded[0])).not.toContain('secret');
     });
 
     it('lifts a quarantine using policy power and records unquarantined', async () => {

@@ -646,6 +646,7 @@ function QuarantineRow({ n }: { n: NodeView }) {
   const g = useConsole()
   const canQuarantine = g.can.incidentOrder && !g.cliControl
   const q = n.quarantine
+  const allows = q ? formatQuarantineAllows(q) : ""
   return (
     <ControlRow
       label="Quarantine"
@@ -660,7 +661,7 @@ function QuarantineRow({ n }: { n: NodeView }) {
           {q && (
             <span className="wrap-anywhere text-muted-foreground">
               Since {ftime(q.since)} · {q.until ? `until ${ftime(q.until)}` : "until lifted"} · “{q.reason}”
-              {formatQuarantineAllows(q) ? ` · allows ${formatQuarantineAllows(q)}` : ""}
+              {allows ? ` · allows ${allows}` : ""}
             </span>
           )}
         </span>

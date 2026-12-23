@@ -1966,6 +1966,7 @@ function createFixtureBackend({ fresh = false }: FixtureStart = {}): FixtureBack
             throw new Refusal(400, "each value in allowTaints must be a valid compartment label")
           const until = input.notAfter ?? null
           if (until !== null) {
+            if (typeof until !== "string") throw new Refusal(400, "notAfter must be a valid ISO 8601 date string")
             const ms = Date.parse(until)
             if (!Number.isFinite(ms)) throw new Refusal(400, "notAfter must be a valid ISO 8601 date string")
             if (ms <= getNow()) throw new Refusal(400, "notAfter is in the past")
@@ -2032,7 +2033,7 @@ function createFixtureBackend({ fresh = false }: FixtureStart = {}): FixtureBack
         const dstPort = input.dstPort === undefined ? 0 : input.dstPort
         if (typeof dstPort !== "number" || !Number.isInteger(dstPort) || dstPort < 0 || dstPort > 65535)
           throw new Refusal(400, "dstPort must be an integer between 0 and 65535")
-        const grantId = input.grantId === undefined || input.grantId === "" ? null : input.grantId
+        const grantId = input.grantId === undefined || input.grantId === null || input.grantId === "" ? null : input.grantId
         if (
           grantId !== null &&
           (typeof grantId !== "string" ||
@@ -2061,7 +2062,9 @@ function createFixtureBackend({ fresh = false }: FixtureStart = {}): FixtureBack
         if (node.status === "revoked")
           throw new Refusal(409, `${node.name} is revoked and cannot be queried for a forensic snapshot. Block it to cut off its overlay access now.`)
         const input = (body ?? {}) as { includeCbom?: unknown; maxEntries?: unknown }
-        const includeCbom = Boolean(input.includeCbom)
+        if (input.includeCbom !== undefined && typeof input.includeCbom !== "boolean")
+          throw new Refusal(400, "includeCbom must be a boolean")
+        const includeCbom = input.includeCbom ?? false
         const maxEntries = input.maxEntries === undefined ? 0 : input.maxEntries
         if (typeof maxEntries !== "number" || !Number.isInteger(maxEntries) || maxEntries < 0 || maxEntries > 65535)
           throw new Refusal(400, "maxEntries must be an integer between 0 and 65535")

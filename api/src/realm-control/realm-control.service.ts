@@ -924,19 +924,27 @@ function unbound(entry: string): string {
 
 /**
  * Scrubs compartment names from anchor error strings before logging or storing:
- * `@a+b` subnet bindings, quoted taint validation errors, and any submitted
- * sensitive taint labels echoed verbatim.
+ * `@a+b` subnet bindings, Go `%q`-quoted taint validation errors, and any
+ * submitted sensitive taint labels echoed as delimited tokens.
  */
 function scrubBindings(message: string, sensitive?: readonly string[]): string {
   let out = message
     .replace(/@[^\s,;:'")\]]+/g, '@…')
-    .replace(/invalid taint(?: name)? "[^"]*"/gi, 'invalid taint "…"');
+    .replace(
+      /invalid taint(?: name)? "(?:\\.|[^"\\])*"/gi,
+      'invalid taint "…"',
+    );
   if (sensitive && sensitive.length > 0) {
     const ordered = [...sensitive]
-      .filter(Boolean)
+      .filter((t) => t.length >= 2)
       .sort((a, b) => b.length - a.length);
     for (const term of ordered) {
-      out = out.split(term).join('…');
+      const escaped = term.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const token = new RegExp(
+        `(?<=^|[\\s,;:()\\[\\]{}"'])${escaped}(?=$|[\\s,;:()\\[\\]{}"'])`,
+        'g',
+      );
+      out = out.replace(token, '…');
     }
   }
   return out;

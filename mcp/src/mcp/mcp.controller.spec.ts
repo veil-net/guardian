@@ -595,6 +595,7 @@ describe('McpController (Streamable HTTP)', () => {
       [620, 'quarantine_node', { realmId: REALM_ID, nodeId: NODE_ID, reason: 'zero', durationMinutes: 0 }],
       [621, 'quarantine_node', { realmId: REALM_ID, nodeId: NODE_ID, reason: 'too long', durationMinutes: 61 }],
       [622, 'quarantine_node', { realmId: REALM_ID, nodeId: NODE_ID, reason: 'bad cidr', allowPrefixes: ['::ffff:10.0.0.1/128'] }],
+      [6221, 'quarantine_node', { realmId: REALM_ID, nodeId: NODE_ID, reason: 'bad v4 before ::', allowPrefixes: ['1.2.3.4::/128'] }],
       [623, 'quarantine_node', { realmId: REALM_ID, nodeId: NODE_ID, reason: 'bad taint', allowTaints: ['bad taint!'] }],
       [624, 'quarantine_node', { realmId: REALM_ID, nodeId: NODE_ID, reason: 'dup', allowPeers: [PEER, PEER] }],
       [625, 'kill_node_flows', { realmId: REALM_ID, nodeId: NODE_ID, grantId: 'bad\nid' }],

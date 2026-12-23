@@ -14,7 +14,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog"
-import { FieldGroup } from "@/components/ui/field"
+import { Field, FieldGroup, FieldLabel } from "@/components/ui/field"
 import { Input } from "@/components/ui/input"
 import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select"
 import { Spinner } from "@/components/ui/spinner"
@@ -665,17 +665,15 @@ function SnapshotForm({ n }: { n: NodeView }) {
       </DialogHeader>
       <div className="min-h-0 overflow-y-auto px-4 py-4 sm:px-5">
         <div className="flex flex-col gap-4">
-          <div className="flex flex-wrap items-end gap-4">
-            <div className="flex h-9 items-center gap-2">
+          <div className="flex flex-wrap items-start gap-4">
+            <Field orientation="horizontal" className="w-auto pt-7">
               <Checkbox
                 id={includeCbomId}
                 checked={includeCbom}
                 onCheckedChange={(v) => setIncludeCbom(v === true)}
               />
-              <label htmlFor={includeCbomId} className="text-sm">
-                Include CBOM
-              </label>
-            </div>
+              <FieldLabel htmlFor={includeCbomId}>Include CBOM</FieldLabel>
+            </Field>
             <div className="w-56">
               <FormField
                 id="snap-max"
@@ -753,7 +751,7 @@ function SnapshotForm({ n }: { n: NodeView }) {
                       size="xs"
                       variant="ghost"
                       aria-expanded={cbomOpen}
-                      aria-controls={cbomId}
+                      aria-controls={cbomOpen ? cbomId : undefined}
                       onClick={() => setCbomOpen((o) => !o)}
                     >
                       {cbomOpen ? "Hide" : "Show"} CBOM payload ({new TextEncoder().encode(result.cbom).length} bytes)
