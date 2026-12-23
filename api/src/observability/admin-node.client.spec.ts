@@ -7,9 +7,21 @@ import type { AnchorClient } from '../anchor/anchor.client';
 import { type AnchorConfig, loadAnchorConfig } from '../anchor/anchor.config';
 import { AnchorDaemon } from '../anchor/anchor.daemon';
 import { anchorReason } from '../anchor/anchor.errors';
-import { Reason, Tristate } from '../anchor/gen/anchor/v1/common';
+import {
+  CryptoGateMode,
+  CryptoUnknownAction,
+  DNSSinkholeAction,
+  Reason,
+  Tristate,
+} from '../anchor/gen/anchor/v1/common';
 import { Capability } from '../anchor/gen/anchor/v1/credentials';
 import { Config } from '../anchor/gen/anchor/v1/lifecycle';
+import {
+  CanaryAction,
+  PolicyDstMatchKind,
+  PolicyPeerMatchKind,
+  PolicyRuleAction,
+} from '../anchor/gen/anchor/v1/node';
 import { givenCredential, PINNED_ANCHORD } from '../testing/credential';
 import { startSigner } from '../testing/signer';
 import { AdminNodeClient } from './admin-node.client';
@@ -515,5 +527,304 @@ describe('AdminNodeClient against real anchord', () => {
     expect(rekeyed.target).toBe(peer);
     expect(rekeyed.sessionsRotated).toBeGreaterThanOrEqual(0);
     expect(typeof rekeyed.certRotated).toBe('boolean');
+  });
+
+  it('publishes, lists on standing creds, and deletes replicated policies and JIT grants', async () => {
+    const { member, admin, holding, standing } = await realmWith(EVERY_POWER);
+    const peer = member.started.id;
+    await order(admin.client, peer);
+    const now = Date.now();
+    const notAfter = nanos(now + 3_600_000);
+
+    // Standing list calls succeed without CAPABILITY_POLICY.
+    expect((await admin.client.listPolicyRules()).entries).toEqual([]);
+    expect((await admin.client.listJitGrants()).grants).toEqual([]);
+    expect((await admin.client.listRateLimits()).entries).toEqual([]);
+    expect((await admin.client.listResidencies()).entries).toEqual([]);
+    expect((await admin.client.listCanaries()).entries).toEqual([]);
+    expect((await admin.client.listCryptoGates()).entries).toEqual([]);
+    expect((await admin.client.listDnsPolicies()).entries).toEqual([]);
+
+    // Mutations are refused without CAPABILITY_POLICY.
+    const unpowered = await refusal(
+      admin.client.publishPolicyRules(
+        peer,
+        {
+          defaultDeny: true,
+          outboundOnly: false,
+          rules: [
+            {
+              id: 'allow-https',
+              action: PolicyRuleAction.POLICY_RULE_ACTION_ALLOW,
+              peerKind: PolicyPeerMatchKind.POLICY_PEER_MATCH_KIND_ANY,
+              peerId: '',
+              realmId: '',
+              taint: '',
+              dstKind: PolicyDstMatchKind.POLICY_DST_MATCH_KIND_SELF,
+              dstPrefix: '',
+              proto: 6,
+              portMin: 443,
+              portMax: 443,
+              priority: 100,
+            },
+          ],
+        },
+        notAfter,
+        10_000,
+      ),
+    );
+    expect(anchorReason(unpowered!)).toBe(Reason.REASON_POLICY_REFUSED);
+
+    await holding(Capability.CAPABILITY_POLICY);
+
+    await admin.client.publishPolicyRules(
+      peer,
+      {
+        defaultDeny: true,
+        outboundOnly: false,
+        rules: [
+          {
+            id: 'allow-https',
+            action: PolicyRuleAction.POLICY_RULE_ACTION_ALLOW,
+            peerKind: PolicyPeerMatchKind.POLICY_PEER_MATCH_KIND_ANY,
+            peerId: '',
+            realmId: '',
+            taint: '',
+            dstKind: PolicyDstMatchKind.POLICY_DST_MATCH_KIND_SELF,
+            dstPrefix: '',
+            proto: 6,
+            portMin: 443,
+            portMax: 443,
+            priority: 100,
+          },
+        ],
+      },
+      notAfter,
+      30_000,
+    );
+
+    await admin.client.grantJit(
+      {
+        grantId: 'jit-test-1',
+        target: peer,
+        peer: admin.started.id,
+        dstPrefix: '10.10.0.0/24',
+        proto: 6,
+        portMin: 22,
+        portMax: 22,
+        notBeforeUnixNanos: 0n,
+        notAfterUnixNanos: notAfter,
+      },
+      30_000,
+    );
+
+    await admin.client.publishRateLimit(
+      peer,
+      {
+        packetsPerSec: 1000,
+        packetsBurst: 2000,
+        newFlowsPerSec: 50,
+        newFlowsBurst: 100,
+        synsPerSec: 25,
+        synsBurst: 50,
+      },
+      notAfter,
+      30_000,
+    );
+
+    await admin.client.publishResidency(
+      peer,
+      {
+        rules: [
+          {
+            id: 'sovereign-relay',
+            matchTaints: [],
+            matchRealms: [],
+            requireRelayTaints: ['au-relay'],
+            requireRelayRealms: [],
+            denyRelayTaints: [],
+            denyRelayRealms: [],
+            requireExitTaints: [],
+            requireExitRealms: [],
+            denyExitTaints: [],
+            denyExitRealms: [],
+          },
+        ],
+      },
+      notAfter,
+      30_000,
+    );
+
+    await admin.client.publishCanary(
+      peer,
+      {
+        rules: [
+          {
+            id: 'decoy-smb',
+            dstPrefix: '10.99.99.0/24',
+            proto: 6,
+            portMin: 445,
+            portMax: 445,
+            action: CanaryAction.CANARY_ACTION_BLACKHOLE,
+            banner: '',
+            autoQuarantine: false,
+            autoQuarantineTtlSec: 0,
+          },
+        ],
+      },
+      notAfter,
+      30_000,
+    );
+
+    await admin.client.publishCryptoGate(
+      peer,
+      {
+        id: 'cg-tls13',
+        mode: CryptoGateMode.CRYPTO_GATE_MODE_AUDIT,
+        denyPlaintext: true,
+        minTlsVersion: 0x0304,
+        requirePqc: true,
+        unknownAction: CryptoUnknownAction.CRYPTO_UNKNOWN_ACTION_ALLOW,
+        exemptDns: true,
+        allowPorts: [53],
+        matchTaints: [],
+      },
+      notAfter,
+      30_000,
+    );
+
+    await admin.client.publishDns(
+      peer,
+      {
+        id: 'dns-corp',
+        records: [{ name: 'api.internal', target: peer, ttl: 60 }],
+        splitZones: [],
+        sinkholes: [
+          {
+            id: 'sink-c2',
+            domain: 'c2.example',
+            action: DNSSinkholeAction.DNS_SINKHOLE_ACTION_NXDOMAIN,
+            redirectIp: '',
+          },
+        ],
+      },
+      notAfter,
+      30_000,
+    );
+
+    await standing();
+
+    expect((await admin.client.listPolicyRules()).entries).toHaveLength(1);
+    expect((await admin.client.listJitGrants()).grants).toHaveLength(1);
+    expect((await admin.client.listRateLimits()).entries).toHaveLength(1);
+    expect((await admin.client.listResidencies()).entries).toHaveLength(1);
+    expect((await admin.client.listCanaries()).entries).toHaveLength(1);
+    expect((await admin.client.listCryptoGates()).entries).toHaveLength(1);
+    expect((await admin.client.listDnsPolicies()).entries).toHaveLength(1);
+
+    await holding(Capability.CAPABILITY_POLICY);
+    await admin.client.deletePolicyRules(peer, 30_000);
+    await admin.client.revokeJit(peer, 'jit-test-1', 30_000);
+    await admin.client.deleteRateLimit(peer, 30_000);
+    await admin.client.deleteResidency(peer, 30_000);
+    await admin.client.deleteCanary(peer, 30_000);
+    await admin.client.deleteCryptoGate(peer, 30_000);
+    await admin.client.deleteDns(peer, 30_000);
+    await standing();
+
+    expect((await admin.client.listPolicyRules()).entries).toEqual([]);
+    expect((await admin.client.listJitGrants()).grants).toEqual([]);
+    expect((await admin.client.listRateLimits()).entries).toEqual([]);
+    expect((await admin.client.listResidencies()).entries).toEqual([]);
+    expect((await admin.client.listCanaries()).entries).toEqual([]);
+    expect((await admin.client.listCryptoGates()).entries).toEqual([]);
+    expect((await admin.client.listDnsPolicies()).entries).toEqual([]);
+  });
+
+  it('publishes, lists on standing creds, and deletes active-defense policies', async () => {
+    const { member, admin, holding, standing } = await realmWith(EVERY_POWER);
+    const peer = member.started.id;
+    await order(admin.client, peer);
+    const notAfter = nanos(Date.now() + 1_800_000);
+
+    expect((await admin.client.listTarpits()).entries).toEqual([]);
+    expect((await admin.client.listMirages()).entries).toEqual([]);
+    expect((await admin.client.listFreezeEgresses()).entries).toEqual([]);
+    expect((await admin.client.listRedirects()).entries).toEqual([]);
+
+    await holding(Capability.CAPABILITY_POLICY);
+
+    await admin.client.publishTarpit(
+      peer,
+      {
+        id: 'tp-1',
+        dstPrefix: '10.20.0.0/24',
+        portMin: 22,
+        portMax: 22,
+        windowSize: 0,
+        banner: '',
+        trickleIntervalMs: 0,
+      },
+      notAfter,
+      30_000,
+    );
+
+    await admin.client.publishMirage(
+      peer,
+      {
+        id: 'mg-1',
+        prefixes: ['10.30.0.0/24'],
+        ports: [22, 443],
+        banners: ['SSH-2.0-OpenSSH_9.0'],
+      },
+      notAfter,
+      30_000,
+    );
+
+    await admin.client.publishFreezeEgress(
+      peer,
+      {
+        id: 'fe-1',
+        reason: 'suspected exfil',
+        sendIcmp: true,
+        allowPrefixes: ['10.99.0.0/24'],
+      },
+      notAfter,
+      30_000,
+    );
+
+    await admin.client.publishRedirect(
+      peer,
+      {
+        id: 'rd-1',
+        dstPrefix: '10.40.0.0/24',
+        proto: 6,
+        portMin: 443,
+        portMax: 443,
+        honeypotId: admin.started.id,
+        honeypotPort: 8443,
+      },
+      notAfter,
+      30_000,
+    );
+
+    await standing();
+
+    expect((await admin.client.listTarpits()).entries).toHaveLength(1);
+    expect((await admin.client.listMirages()).entries).toHaveLength(1);
+    expect((await admin.client.listFreezeEgresses()).entries).toHaveLength(1);
+    expect((await admin.client.listRedirects()).entries).toHaveLength(1);
+
+    await holding(Capability.CAPABILITY_POLICY);
+    await admin.client.deleteTarpit(peer, 30_000);
+    await admin.client.deleteMirage(peer, 30_000);
+    await admin.client.deleteFreezeEgress(peer, 30_000);
+    await admin.client.deleteRedirect(peer, 30_000);
+    await standing();
+
+    expect((await admin.client.listTarpits()).entries).toEqual([]);
+    expect((await admin.client.listMirages()).entries).toEqual([]);
+    expect((await admin.client.listFreezeEgresses()).entries).toEqual([]);
+    expect((await admin.client.listRedirects()).entries).toEqual([]);
   });
 });

@@ -15,22 +15,68 @@ import {
   type StartResponse,
   type StopResponse,
 } from '../anchor/gen/anchor/v1/lifecycle';
+import type {
+  CryptoGatePolicySpec,
+  DNSPolicySpec,
+  RateLimitPolicySpec,
+  ResidencyPolicySpec,
+} from '../anchor/gen/anchor/v1/common';
 import {
   NodeClient,
   type BlockPeerResponse,
+  type CanaryPolicySpec,
   type CollectSnapshotResponse,
   type CollectTelemetryResponse,
   type ConnectResponse,
+  type DeleteCanaryResponse,
+  type DeleteCryptoGateResponse,
+  type DeleteDNSResponse,
+  type DeleteFreezeEgressResponse,
+  type DeleteMirageResponse,
+  type DeletePolicyRulesResponse,
+  type DeleteRateLimitResponse,
+  type DeleteRedirectResponse,
+  type DeleteResidencyResponse,
+  type DeleteTarpitResponse,
+  type FreezeEgressPolicySpec,
+  type GrantJITRequest,
+  type GrantJITResponse,
   type KillFlowsResponse,
   type ListBlocksResponse,
+  type ListCanariesResponse,
+  type ListCryptoGatesResponse,
+  type ListDNSPoliciesResponse,
+  type ListFreezeEgressesResponse,
+  type ListJITGrantsResponse,
+  type ListMiragesResponse,
+  type ListPolicyRulesResponse,
   type ListQuarantinesResponse,
+  type ListRateLimitsResponse,
+  type ListRedirectsResponse,
+  type ListResidenciesResponse,
+  type ListTarpitsResponse,
+  type MiragePolicySpec,
+  type PolicyRuleSet,
+  type PublishCanaryResponse,
+  type PublishCryptoGateResponse,
+  type PublishDNSResponse,
+  type PublishFreezeEgressResponse,
+  type PublishMirageResponse,
+  type PublishPolicyRulesResponse,
+  type PublishRateLimitResponse,
+  type PublishRedirectResponse,
+  type PublishResidencyResponse,
+  type PublishTarpitResponse,
   type QuarantinePeerResponse,
   type ReadPeerSubnetsResponse,
   type ReadPeerTaintsResponse,
+  type RedirectPolicySpec,
   type RekeyPeerResponse,
+  type RevokeJITResponse,
   type SetPeerSubnetsResponse,
   type SetPeerTaintsResponse,
   type SetRealmCredResponse,
+  type TarpitPolicySpec,
   type UnblockPeerResponse,
   type UnquarantinePeerResponse,
 } from '../anchor/gen/anchor/v1/node';
@@ -375,6 +421,382 @@ export class AdminNodeClient {
         opts,
         cb,
       ),
+    );
+  }
+
+  /** Publishes an L3/L4 policy rule set. Empty `target` is realm-wide. Requires `CAPABILITY_POLICY`. */
+  publishPolicyRules(
+    target: string,
+    ruleSet: PolicyRuleSet,
+    notAfterUnixNanos: bigint,
+    timeoutMs: number,
+  ): Promise<PublishPolicyRulesResponse> {
+    return unary<PublishPolicyRulesResponse>(timeoutMs, (md, opts, cb) =>
+      this.node.publishPolicyRules(
+        { target, ruleSet, notAfterUnixNanos },
+        md,
+        opts,
+        cb,
+      ),
+    );
+  }
+
+  /** Deletes an L3/L4 policy rule set. Requires `CAPABILITY_POLICY`. */
+  deletePolicyRules(
+    target: string,
+    timeoutMs: number,
+  ): Promise<DeletePolicyRulesResponse> {
+    return unary<DeletePolicyRulesResponse>(timeoutMs, (md, opts, cb) =>
+      this.node.deletePolicyRules({ target }, md, opts, cb),
+    );
+  }
+
+  /** Every replicated L3/L4 policy rule set on this node. Needs no power. */
+  listPolicyRules(): Promise<ListPolicyRulesResponse> {
+    return unary<ListPolicyRulesResponse>(
+      this.config.callTimeoutMs,
+      (md, opts, cb) => this.node.listPolicyRules({}, md, opts, cb),
+    );
+  }
+
+  /** Grants a time-bounded network L4 JIT exception. Requires `CAPABILITY_POLICY`. */
+  grantJit(
+    request: GrantJITRequest,
+    timeoutMs: number,
+  ): Promise<GrantJITResponse> {
+    return unary<GrantJITResponse>(timeoutMs, (md, opts, cb) =>
+      this.node.grantJit(request, md, opts, cb),
+    );
+  }
+
+  /** Revokes a network L4 JIT exception. Requires `CAPABILITY_POLICY`. */
+  revokeJit(
+    target: string,
+    grantId: string,
+    timeoutMs: number,
+  ): Promise<RevokeJITResponse> {
+    return unary<RevokeJITResponse>(timeoutMs, (md, opts, cb) =>
+      this.node.revokeJit({ target, grantId }, md, opts, cb),
+    );
+  }
+
+  /** Every replicated JIT grant on this node. Needs no power. */
+  listJitGrants(): Promise<ListJITGrantsResponse> {
+    return unary<ListJITGrantsResponse>(
+      this.config.callTimeoutMs,
+      (md, opts, cb) => this.node.listJitGrants({}, md, opts, cb),
+    );
+  }
+
+  /** Publishes a rate-limit policy. Empty `target` is realm-wide. Requires `CAPABILITY_POLICY`. */
+  publishRateLimit(
+    target: string,
+    policy: RateLimitPolicySpec,
+    notAfterUnixNanos: bigint,
+    timeoutMs: number,
+  ): Promise<PublishRateLimitResponse> {
+    return unary<PublishRateLimitResponse>(timeoutMs, (md, opts, cb) =>
+      this.node.publishRateLimit(
+        { target, policy, notAfterUnixNanos },
+        md,
+        opts,
+        cb,
+      ),
+    );
+  }
+
+  /** Deletes a rate-limit policy. Requires `CAPABILITY_POLICY`. */
+  deleteRateLimit(
+    target: string,
+    timeoutMs: number,
+  ): Promise<DeleteRateLimitResponse> {
+    return unary<DeleteRateLimitResponse>(timeoutMs, (md, opts, cb) =>
+      this.node.deleteRateLimit({ target }, md, opts, cb),
+    );
+  }
+
+  /** Every replicated rate-limit policy on this node. Needs no power. */
+  listRateLimits(): Promise<ListRateLimitsResponse> {
+    return unary<ListRateLimitsResponse>(
+      this.config.callTimeoutMs,
+      (md, opts, cb) => this.node.listRateLimits({}, md, opts, cb),
+    );
+  }
+
+  /** Publishes a path-residency policy. Empty `target` is realm-wide. Requires `CAPABILITY_POLICY`. */
+  publishResidency(
+    target: string,
+    policy: ResidencyPolicySpec,
+    notAfterUnixNanos: bigint,
+    timeoutMs: number,
+  ): Promise<PublishResidencyResponse> {
+    return unary<PublishResidencyResponse>(timeoutMs, (md, opts, cb) =>
+      this.node.publishResidency(
+        { target, policy, notAfterUnixNanos },
+        md,
+        opts,
+        cb,
+      ),
+    );
+  }
+
+  /** Deletes a path-residency policy. Requires `CAPABILITY_POLICY`. */
+  deleteResidency(
+    target: string,
+    timeoutMs: number,
+  ): Promise<DeleteResidencyResponse> {
+    return unary<DeleteResidencyResponse>(timeoutMs, (md, opts, cb) =>
+      this.node.deleteResidency({ target }, md, opts, cb),
+    );
+  }
+
+  /** Every replicated path-residency policy on this node. Needs no power. */
+  listResidencies(): Promise<ListResidenciesResponse> {
+    return unary<ListResidenciesResponse>(
+      this.config.callTimeoutMs,
+      (md, opts, cb) => this.node.listResidencies({}, md, opts, cb),
+    );
+  }
+
+  /** Publishes an L3/L4 canary policy. Empty `target` is realm-wide. Requires `CAPABILITY_POLICY`. */
+  publishCanary(
+    target: string,
+    policy: CanaryPolicySpec,
+    notAfterUnixNanos: bigint,
+    timeoutMs: number,
+  ): Promise<PublishCanaryResponse> {
+    return unary<PublishCanaryResponse>(timeoutMs, (md, opts, cb) =>
+      this.node.publishCanary(
+        { target, policy, notAfterUnixNanos },
+        md,
+        opts,
+        cb,
+      ),
+    );
+  }
+
+  /** Deletes an L3/L4 canary policy. Requires `CAPABILITY_POLICY`. */
+  deleteCanary(
+    target: string,
+    timeoutMs: number,
+  ): Promise<DeleteCanaryResponse> {
+    return unary<DeleteCanaryResponse>(timeoutMs, (md, opts, cb) =>
+      this.node.deleteCanary({ target }, md, opts, cb),
+    );
+  }
+
+  /** Every replicated canary policy on this node. Needs no power. */
+  listCanaries(): Promise<ListCanariesResponse> {
+    return unary<ListCanariesResponse>(
+      this.config.callTimeoutMs,
+      (md, opts, cb) => this.node.listCanaries({}, md, opts, cb),
+    );
+  }
+
+  /** Publishes a TTL-bounded tarpit policy against `suspect`. Requires `CAPABILITY_POLICY`. */
+  publishTarpit(
+    suspect: string,
+    policy: TarpitPolicySpec,
+    notAfterUnixNanos: bigint,
+    timeoutMs: number,
+  ): Promise<PublishTarpitResponse> {
+    return unary<PublishTarpitResponse>(timeoutMs, (md, opts, cb) =>
+      this.node.publishTarpit(
+        { suspect, policy, notAfterUnixNanos },
+        md,
+        opts,
+        cb,
+      ),
+    );
+  }
+
+  /** Deletes a tarpit policy for `suspect`. Requires `CAPABILITY_POLICY`. */
+  deleteTarpit(
+    suspect: string,
+    timeoutMs: number,
+  ): Promise<DeleteTarpitResponse> {
+    return unary<DeleteTarpitResponse>(timeoutMs, (md, opts, cb) =>
+      this.node.deleteTarpit({ suspect }, md, opts, cb),
+    );
+  }
+
+  /** Every replicated tarpit policy on this node. Needs no power. */
+  listTarpits(): Promise<ListTarpitsResponse> {
+    return unary<ListTarpitsResponse>(
+      this.config.callTimeoutMs,
+      (md, opts, cb) => this.node.listTarpits({}, md, opts, cb),
+    );
+  }
+
+  /** Publishes a TTL-bounded mirage policy against `suspect`. Requires `CAPABILITY_POLICY`. */
+  publishMirage(
+    suspect: string,
+    policy: MiragePolicySpec,
+    notAfterUnixNanos: bigint,
+    timeoutMs: number,
+  ): Promise<PublishMirageResponse> {
+    return unary<PublishMirageResponse>(timeoutMs, (md, opts, cb) =>
+      this.node.publishMirage(
+        { suspect, policy, notAfterUnixNanos },
+        md,
+        opts,
+        cb,
+      ),
+    );
+  }
+
+  /** Deletes a mirage policy for `suspect`. Requires `CAPABILITY_POLICY`. */
+  deleteMirage(
+    suspect: string,
+    timeoutMs: number,
+  ): Promise<DeleteMirageResponse> {
+    return unary<DeleteMirageResponse>(timeoutMs, (md, opts, cb) =>
+      this.node.deleteMirage({ suspect }, md, opts, cb),
+    );
+  }
+
+  /** Every replicated mirage policy on this node. Needs no power. */
+  listMirages(): Promise<ListMiragesResponse> {
+    return unary<ListMiragesResponse>(
+      this.config.callTimeoutMs,
+      (md, opts, cb) => this.node.listMirages({}, md, opts, cb),
+    );
+  }
+
+  /** Publishes a TTL-bounded egress-freeze policy against `suspect`. Requires `CAPABILITY_POLICY`. */
+  publishFreezeEgress(
+    suspect: string,
+    policy: FreezeEgressPolicySpec,
+    notAfterUnixNanos: bigint,
+    timeoutMs: number,
+  ): Promise<PublishFreezeEgressResponse> {
+    return unary<PublishFreezeEgressResponse>(timeoutMs, (md, opts, cb) =>
+      this.node.publishFreezeEgress(
+        { suspect, policy, notAfterUnixNanos },
+        md,
+        opts,
+        cb,
+      ),
+    );
+  }
+
+  /** Deletes an egress-freeze policy for `suspect`. Requires `CAPABILITY_POLICY`. */
+  deleteFreezeEgress(
+    suspect: string,
+    timeoutMs: number,
+  ): Promise<DeleteFreezeEgressResponse> {
+    return unary<DeleteFreezeEgressResponse>(timeoutMs, (md, opts, cb) =>
+      this.node.deleteFreezeEgress({ suspect }, md, opts, cb),
+    );
+  }
+
+  /** Every replicated egress-freeze policy on this node. Needs no power. */
+  listFreezeEgresses(): Promise<ListFreezeEgressesResponse> {
+    return unary<ListFreezeEgressesResponse>(
+      this.config.callTimeoutMs,
+      (md, opts, cb) => this.node.listFreezeEgresses({}, md, opts, cb),
+    );
+  }
+
+  /** Publishes a TTL-bounded honeypot redirect policy against `suspect`. Requires `CAPABILITY_POLICY`. */
+  publishRedirect(
+    suspect: string,
+    policy: RedirectPolicySpec,
+    notAfterUnixNanos: bigint,
+    timeoutMs: number,
+  ): Promise<PublishRedirectResponse> {
+    return unary<PublishRedirectResponse>(timeoutMs, (md, opts, cb) =>
+      this.node.publishRedirect(
+        { suspect, policy, notAfterUnixNanos },
+        md,
+        opts,
+        cb,
+      ),
+    );
+  }
+
+  /** Deletes a honeypot redirect policy for `suspect`. Requires `CAPABILITY_POLICY`. */
+  deleteRedirect(
+    suspect: string,
+    timeoutMs: number,
+  ): Promise<DeleteRedirectResponse> {
+    return unary<DeleteRedirectResponse>(timeoutMs, (md, opts, cb) =>
+      this.node.deleteRedirect({ suspect }, md, opts, cb),
+    );
+  }
+
+  /** Every replicated honeypot redirect policy on this node. Needs no power. */
+  listRedirects(): Promise<ListRedirectsResponse> {
+    return unary<ListRedirectsResponse>(
+      this.config.callTimeoutMs,
+      (md, opts, cb) => this.node.listRedirects({}, md, opts, cb),
+    );
+  }
+
+  /** Publishes an inline crypto-gate policy. Empty `target` is realm-wide. Requires `CAPABILITY_POLICY`. */
+  publishCryptoGate(
+    target: string,
+    policy: CryptoGatePolicySpec,
+    notAfterUnixNanos: bigint,
+    timeoutMs: number,
+  ): Promise<PublishCryptoGateResponse> {
+    return unary<PublishCryptoGateResponse>(timeoutMs, (md, opts, cb) =>
+      this.node.publishCryptoGate(
+        { target, policy, notAfterUnixNanos },
+        md,
+        opts,
+        cb,
+      ),
+    );
+  }
+
+  /** Deletes a crypto-gate policy. Requires `CAPABILITY_POLICY`. */
+  deleteCryptoGate(
+    target: string,
+    timeoutMs: number,
+  ): Promise<DeleteCryptoGateResponse> {
+    return unary<DeleteCryptoGateResponse>(timeoutMs, (md, opts, cb) =>
+      this.node.deleteCryptoGate({ target }, md, opts, cb),
+    );
+  }
+
+  /** Every replicated crypto-gate policy on this node. Needs no power. */
+  listCryptoGates(): Promise<ListCryptoGatesResponse> {
+    return unary<ListCryptoGatesResponse>(
+      this.config.callTimeoutMs,
+      (md, opts, cb) => this.node.listCryptoGates({}, md, opts, cb),
+    );
+  }
+
+  /** Publishes a split-DNS / naming / sinkhole policy. Empty `target` is realm-wide. Requires `CAPABILITY_POLICY`. */
+  publishDns(
+    target: string,
+    policy: DNSPolicySpec,
+    notAfterUnixNanos: bigint,
+    timeoutMs: number,
+  ): Promise<PublishDNSResponse> {
+    return unary<PublishDNSResponse>(timeoutMs, (md, opts, cb) =>
+      this.node.publishDns(
+        { target, policy, notAfterUnixNanos },
+        md,
+        opts,
+        cb,
+      ),
+    );
+  }
+
+  /** Deletes a DNS policy. Requires `CAPABILITY_POLICY`. */
+  deleteDns(target: string, timeoutMs: number): Promise<DeleteDNSResponse> {
+    return unary<DeleteDNSResponse>(timeoutMs, (md, opts, cb) =>
+      this.node.deleteDns({ target }, md, opts, cb),
+    );
+  }
+
+  /** Every replicated DNS policy on this node. Needs no power. */
+  listDnsPolicies(): Promise<ListDNSPoliciesResponse> {
+    return unary<ListDNSPoliciesResponse>(
+      this.config.callTimeoutMs,
+      (md, opts, cb) => this.node.listDnsPolicies({}, md, opts, cb),
     );
   }
 }
