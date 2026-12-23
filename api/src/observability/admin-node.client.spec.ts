@@ -451,18 +451,16 @@ describe('AdminNodeClient against real anchord', () => {
 
     expect(quarantined.reached).toBeGreaterThanOrEqual(1);
     const { quarantines } = await admin.client.listQuarantines();
-    expect(quarantines).toEqual([
-      expect.objectContaining({
-        target: peer,
-        issuer: admin.started.id,
-        notAfterUnixNanos: notAfter,
-        quarantine: expect.objectContaining({
-          reason: 'suspected beacon',
-          allowPrefixes: ['10.99.0.0/24'],
-          allowTaints: ['remediation'],
-        }),
-      }),
-    ]);
+    expect(quarantines).toHaveLength(1);
+    expect(quarantines[0].target).toBe(peer);
+    expect(quarantines[0].issuer).toBe(admin.started.id);
+    expect(quarantines[0].notAfterUnixNanos).toBe(notAfter);
+    expect(quarantines[0].quarantine).toEqual({
+      reason: 'suspected beacon',
+      allowPeers: [],
+      allowPrefixes: ['10.99.0.0/24'],
+      allowTaints: ['remediation'],
+    });
 
     const unliftable = await refusal(
       admin.client.unquarantinePeer(peer, 10_000),
