@@ -5,6 +5,7 @@ import {
   check,
   type AnyPgColumn,
   customType,
+  doublePrecision,
   index,
   integer,
   jsonb,
@@ -483,6 +484,22 @@ export const nodes = pgTable(
     observer: boolean('observer').notNull().default(false),
 
     /**
+     * Whether this node is commissioned as a PQC RAID data node (`dataNode: true`
+     * hint in its manifest for `conflux enrol`). Allowed on genesis, member, and
+     * gateway nodes; refused on observer-only nodes.
+     */
+    dataNode: boolean('data_node').notNull().default(false),
+
+    /** Optional operator-supplied failure-domain / site display label for a data node. */
+    dataZone: text('data_zone'),
+
+    /**
+     * Optional read-only S3 gateway listen hint (`overlay:<port>` or `<ip>:<port>`).
+     * Never holds SigV4 credentials or secrets.
+     */
+    dataS3Endpoint: text('data_s3_endpoint'),
+
+    /**
      * Stream-fallback listener settings. Genesis nodes only (non-null on genesis,
      * null on member). Editable in place via `PATCH /realms/:realmId/nodes/:id`.
      */
@@ -689,6 +706,12 @@ export const nodes = pgTable(
     check(
       'nodes_observer_member_only',
       sql`NOT ${table.observer} OR (${table.role} = 'member' AND ${table.address} IS NULL AND NOT ${table.gateway})`,
+    ),
+
+    // Data nodes may be genesis, member, or gateway nodes, never observer-only.
+    check(
+      'nodes_data_node_constraints',
+      sql`(NOT ${table.observer} OR NOT ${table.dataNode}) AND (${table.dataNode} OR (${table.dataZone} IS NULL AND ${table.dataS3Endpoint} IS NULL))`,
     ),
 
     // Only genesis nodes host a stream-fallback listener; member nodes dial
@@ -1007,7 +1030,14 @@ export type ControlAction =
   | 'jit-denied'
   | 'jit-extended'
   | 'jit-revoked'
-  | 'jit-expired';
+  | 'jit-expired'
+  | 'data-acl-published'
+  | 'data-acl-deleted'
+  | 'data-freeze-published'
+  | 'data-freeze-deleted'
+  | 'data-bucket-registered'
+  | 'data-bucket-updated'
+  | 'data-bucket-deleted';
 
 /** How it went: done, refused by a rule, or failed on the way. */
 export type ControlOutcome = 'done' | 'refused' | 'failed';
@@ -1074,7 +1104,7 @@ export const controlEvents = pgTable(
   (table) => [
     check(
       'control_events_action_valid',
-      sql`${table.action} IN ('blocked', 'unblocked', 'quarantined', 'unquarantined', 'flows-killed', 'rekeyed', 'snapshot-collected', 'taints-moved', 'subnets-set', 'credential-issued', 'owner-changed', 'fallback-changed', 'node-deleted', 'policy-published', 'policy-updated', 'policy-paused', 'policy-resumed', 'policy-deleted', 'policy-expired', 'jit-requested', 'jit-granted', 'jit-approved', 'jit-denied', 'jit-extended', 'jit-revoked', 'jit-expired')`,
+      sql`${table.action} IN ('blocked', 'unblocked', 'quarantined', 'unquarantined', 'flows-killed', 'rekeyed', 'snapshot-collected', 'taints-moved', 'subnets-set', 'credential-issued', 'owner-changed', 'fallback-changed', 'node-deleted', 'policy-published', 'policy-updated', 'policy-paused', 'policy-resumed', 'policy-deleted', 'policy-expired', 'jit-requested', 'jit-granted', 'jit-approved', 'jit-denied', 'jit-extended', 'jit-revoked', 'jit-expired', 'data-acl-published', 'data-acl-deleted', 'data-freeze-published', 'data-freeze-deleted', 'data-bucket-registered', 'data-bucket-updated', 'data-bucket-deleted')`,
     ),
     check(
       'control_events_outcome_valid',
@@ -3455,3 +3485,106 @@ export const jitGrants = pgTable(
 
 export type RealmPolicyRow = typeof realmPolicies.$inferSelect;
 export type JitGrantRow = typeof jitGrants.$inferSelect;
+
+/**
+ * Per-realm PQC RAID bucket metadata registry. Auto-populated when
+ * `anchor.data_op` records arrive or registered explicitly by operators.
+ */
+export const dataBuckets = pgTable(
+  'data_buckets',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    realmId: uuid('realm_id')
+      .notNull()
+      .references(() => realms.id, { onDelete: 'restrict' }),
+    name: text('name').notNull(),
+    description: text('description'),
+    lastKeyEpoch: integer('last_key_epoch').notNull().default(1),
+    resilienceNote: text('resilience_note'),
+    createdBySubject: text('created_by_subject'),
+    createdByUsername: text('created_by_username'),
+    createdAt: timestamp('created_at', { withTimezone: true, precision: 3 })
+      .notNull()
+      .defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true, precision: 3 })
+      .notNull()
+      .defaultNow(),
+  },
+  (table) => [
+    check(
+      'data_buckets_name_len',
+      sql`char_length(${table.name}) BETWEEN 1 AND 63`,
+    ),
+    check('data_buckets_key_epoch_pos', sql`${table.lastKeyEpoch} >= 1`),
+    uniqueIndex('data_buckets_realm_name').on(table.realmId, table.name),
+    index('data_buckets_realm_updated').on(
+      table.realmId,
+      table.updatedAt.desc(),
+    ),
+  ],
+);
+
+/**
+ * Observed `anchor.data_op` audit records ingested from the OTel collector.
+ * `dedupeKey` guarantees idempotent writes across collector retries.
+ */
+export const dataOpRecords = pgTable(
+  'data_op_records',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    realmId: uuid('realm_id')
+      .notNull()
+      .references(() => realms.id, { onDelete: 'restrict' }),
+    nodeId: uuid('node_id').references(() => nodes.id, {
+      onDelete: 'set null',
+    }),
+    op: text('op').notNull(),
+    outcome: text('outcome').notNull(),
+    callerAnchorId: text('caller_anchor_id'),
+    callerRealmPath: text('caller_realm_path'),
+    bucket: text('bucket'),
+    objectId: text('object_id'),
+    manifestVersion: text('manifest_version'),
+    shardIndex: integer('shard_index'),
+    bytes: bigint('bytes', { mode: 'number' }).notNull().default(0),
+    latencyMs: doublePrecision('latency_ms'),
+    ruleId: text('rule_id'),
+    grantId: text('grant_id'),
+    pqcSuite: text('pqc_suite'),
+    observedAt: timestamp('observed_at', {
+      withTimezone: true,
+      precision: 3,
+    }).notNull(),
+    ingestedAt: timestamp('ingested_at', { withTimezone: true, precision: 3 })
+      .notNull()
+      .defaultNow(),
+    dedupeKey: text('dedupe_key').notNull(),
+  },
+  (table) => [
+    check('data_op_records_bytes_nonneg', sql`${table.bytes} >= 0`),
+    uniqueIndex('data_op_records_dedupe_key').on(table.dedupeKey),
+    index('data_op_records_realm_observed').on(
+      table.realmId,
+      table.observedAt.desc(),
+      table.id.desc(),
+    ),
+    index('data_op_records_realm_bucket_observed').on(
+      table.realmId,
+      table.bucket,
+      table.observedAt.desc(),
+    ),
+    index('data_op_records_realm_outcome_observed').on(
+      table.realmId,
+      table.outcome,
+      table.observedAt.desc(),
+    ),
+    index('data_op_records_node_observed').on(
+      table.nodeId,
+      table.observedAt.desc(),
+    ),
+    index('data_op_records_observed_at').on(table.observedAt),
+  ],
+);
+
+export type DataBucketRow = typeof dataBuckets.$inferSelect;
+export type DataOpRecordRow = typeof dataOpRecords.$inferSelect;
