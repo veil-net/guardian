@@ -54,7 +54,7 @@ export type AccountRealmScope = "all" | "specific"
 export const SLUG_ID = /^[a-z0-9][a-z0-9._-]{1,62}$/
 
 export type PermissionAction = "read" | "write"
-export type ResourceGroup = "Protect" | "Discover" | "Manage" | "Audit" | "Stack"
+export type ResourceGroup = "Protect" | "Discover" | "Data" | "Manage" | "Audit" | "Stack"
 export type ResourceScope = "realm" | "global"
 
 export type ServiceAccountScope =
@@ -69,11 +69,18 @@ export type ServiceAccountScope =
   | "flow-records:read"
   | "findings:read"
   | "findings:write"
+  | "policies:read"
+  | "policies:write"
+  | "jit-grants:read"
+  | "jit-grants:write"
   | "telemetry:read"
   | "inventory:read"
   | "inventory:write"
   | "endpoints:read"
   | "endpoints:write"
+  | "data-nodes:read"
+  | "data-nodes:write"
+  | "data-audit:read"
   | "pki-authorities:read"
   | "pki-authorities:write"
   | "pki-certificates:read"
@@ -88,6 +95,8 @@ export type Permission =
   | "accounts:write"
   | "service-accounts:read"
   | "service-accounts:write"
+  | "idp-integrations:read"
+  | "idp-integrations:write"
   | "audit-workspaces:read"
   | "audit-workspaces:write"
   | "stack:read"
@@ -180,6 +189,29 @@ export const SERVICE_ACCOUNT_RESOURCE_CATALOGUE: readonly ResourceCatalogueEntry
     writeDetail: "Report and update findings and check in (an agent); acknowledge, mark not a threat and resolve (a person).",
   },
   {
+    id: "policies",
+    label: "Policies & active defense",
+    group: "Protect",
+    description:
+      "Overlay L4 rules, quarantine, rate limits, residency, canaries, crypto gates, split-DNS, and TTL-bounded active defense.",
+    scope: "realm",
+    privileges: ["read", "write"],
+    serviceAccount: ["read", "write"],
+    readDetail: "List and inspect replicated overlay policies and active defense entries within scope.",
+    writeDetail: "Publish, pause, update, and remove overlay policies and TTL-bounded active defense entries.",
+  },
+  {
+    id: "jit-grants",
+    label: "JIT access",
+    group: "Protect",
+    description: "Time-bounded just-in-time access grants for overlay network paths and data buckets.",
+    scope: "realm",
+    privileges: ["read", "write"],
+    serviceAccount: ["read", "write"],
+    readDetail: "List and inspect pending, active, and historical JIT grants.",
+    writeDetail: "Request, approve, deny, publish, and revoke JIT grants.",
+  },
+  {
     id: "telemetry",
     label: "Telemetry & flows",
     group: "Discover",
@@ -210,6 +242,28 @@ export const SERVICE_ACCOUNT_RESOURCE_CATALOGUE: readonly ResourceCatalogueEntry
     serviceAccount: ["read", "write"],
     readDetail: "List watched TLS endpoints and probe results.",
     writeDetail: "Watch new endpoints, trigger probes, and stop watching.",
+  },
+  {
+    id: "data-nodes",
+    label: "Data nodes & buckets",
+    group: "Data",
+    description: "PQC RAID data nodes, bucket registry, access policies, and write freezes.",
+    scope: "realm",
+    privileges: ["read", "write"],
+    serviceAccount: ["read", "write"],
+    readDetail: "Inspect PQC data-node health, bucket metadata, access policies, and freeze state.",
+    writeDetail:
+      "Manage bucket metadata, access policies, residency pins, canaries, and anti-ransomware write freezes.",
+  },
+  {
+    id: "data-audit",
+    label: "Data audit",
+    group: "Data",
+    description: "Observed PQC data operations, access refusals, corruption alerts, and canary hits.",
+    scope: "realm",
+    privileges: ["read"],
+    serviceAccount: ["read"],
+    readDetail: "Search and inspect recorded data operations, refusals, corruption events, and canary hits.",
   },
   {
     id: "pki-authorities",

@@ -29,13 +29,18 @@ describe('RBAC resource catalogue', () => {
       'realm-members',
       'flow-records',
       'findings',
+      'policies',
+      'jit-grants',
       'telemetry',
       'inventory',
       'endpoints',
+      'data-nodes',
+      'data-audit',
       'accounts',
       'service-accounts',
       'pki-authorities',
       'pki-certificates',
+      'idp-integrations',
       'audit-logs',
       'compliance',
       'audit-workspaces',
@@ -80,6 +85,8 @@ describe('RBAC resource catalogue', () => {
       'accounts:write',
       'service-accounts:read',
       'service-accounts:write',
+      'idp-integrations:read',
+      'idp-integrations:write',
       'audit-workspaces:read',
       'audit-workspaces:write',
       'stack:read',
@@ -91,6 +98,18 @@ describe('RBAC resource catalogue', () => {
     }
     expect(SERVICE_ACCOUNT_PERMISSIONS).toContain('pki-authorities:write');
     expect(SERVICE_ACCOUNT_PERMISSIONS).toContain('compliance:write');
+    expect(isPermission('data-audit:write')).toBe(false);
+    for (const allowedForSa of [
+      'policies:read',
+      'policies:write',
+      'jit-grants:read',
+      'jit-grants:write',
+      'data-nodes:read',
+      'data-nodes:write',
+      'data-audit:read',
+    ]) {
+      expect(isServiceAccountPermission(allowedForSa)).toBe(true);
+    }
   });
 
   it('treats write as implying read on the same resource only', () => {
@@ -114,20 +133,26 @@ describe('RBAC resource catalogue', () => {
       'realm-members:read',
       'flow-records:read',
       'findings:read',
+      'policies:read',
+      'jit-grants:read',
       'telemetry:read',
       'inventory:read',
       'endpoints:read',
+      'data-nodes:read',
+      'data-audit:read',
       'accounts:read',
       'service-accounts:read',
       'pki-authorities:read',
       'pki-certificates:read',
+      'idp-integrations:read',
       'audit-logs:read',
       'compliance:read',
       'audit-workspaces:read',
     ]);
     // A manager: fleet operations, the people and service accounts of their
     // realms, the PKI they made, Activity in scope and the Audit product
-    // read whole (Q5 B); never a realm's making or its members (L2).
+    // read whole (Q5 B); never a realm's making or its members (L2) or IdP
+    // integrations.
     expect(ROLE_PERMISSIONS[GuardianRole.Manager]).toEqual([
       'realms:read',
       'nodes:read',
@@ -135,10 +160,17 @@ describe('RBAC resource catalogue', () => {
       'node-control:read',
       'flow-records:read',
       'findings:write',
+      'policies:read',
+      'policies:write',
+      'jit-grants:read',
+      'jit-grants:write',
       'telemetry:read',
       'inventory:read',
       'endpoints:read',
       'endpoints:write',
+      'data-nodes:read',
+      'data-nodes:write',
+      'data-audit:read',
       'accounts:read',
       'accounts:write',
       'service-accounts:read',
@@ -153,15 +185,17 @@ describe('RBAC resource catalogue', () => {
     ]);
 
     // User reads realms, nodes, and telemetry (blocks are allowed explicitly),
-    // and their own nodes' flow records and findings (Q8 A): the findings
-    // write is their agent's to report, a person's change of one needing a
-    // realm's operator.
+    // and their own nodes' flow records, findings, JIT grants, and data audit
+    // (Q8 A): the findings write is their agent's to report, a person's change
+    // of one needing a realm's operator.
     expect(ROLE_PERMISSIONS[GuardianRole.User]).toEqual([
       'realms:read',
       'nodes:read',
       'flow-records:read',
       'findings:write',
+      'jit-grants:read',
       'telemetry:read',
+      'data-audit:read',
     ]);
 
     // External auditor sits outside the ladder.

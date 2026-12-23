@@ -49,10 +49,17 @@ export const MANAGER_HOLDS: ReadonlySet<string> = new Set([
   "flow-records:read",
   "findings:read",
   "findings:write",
+  "policies:read",
+  "policies:write",
+  "jit-grants:read",
+  "jit-grants:write",
   "telemetry:read",
   "inventory:read",
   "endpoints:read",
   "endpoints:write",
+  "data-nodes:read",
+  "data-nodes:write",
+  "data-audit:read",
   "accounts:read",
   "accounts:write",
   "service-accounts:read",
@@ -78,7 +85,9 @@ const USER_HOLDS: ReadonlySet<string> = new Set([
   "flow-records:read",
   "findings:read",
   "findings:write",
+  "jit-grants:read",
   "telemetry:read",
+  "data-audit:read",
 ])
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 const HOUR = 3_600_000
