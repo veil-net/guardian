@@ -17,7 +17,14 @@ import { RealmService } from './realm.service';
  */
 describe('RealmService delegation renewal', () => {
   const DAY = 86_400_000;
-  const ALL = { telemetry: true, block: true, taint: true, subnets: true };
+  const ALL = {
+    telemetry: true,
+    block: true,
+    taint: true,
+    subnets: true,
+    policy: true,
+    data: true,
+  };
 
   /** Each realm's seed sealed for its row, as the root's is opened from there. */
   const sealer = testSealer();

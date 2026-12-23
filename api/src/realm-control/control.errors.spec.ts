@@ -16,6 +16,12 @@ describe('controlError', () => {
     [status.PERMISSION_DENIED, Reason.REASON_BLOCK_REFUSED, ConflictException],
     [status.PERMISSION_DENIED, Reason.REASON_ORDER_REFUSED, ConflictException],
     [status.PERMISSION_DENIED, Reason.REASON_PEER_BLOCKED, ConflictException],
+    [status.PERMISSION_DENIED, Reason.REASON_POLICY_REFUSED, ConflictException],
+    [
+      status.PERMISSION_DENIED,
+      Reason.REASON_REALM_LIMIT_EXCEEDED,
+      ConflictException,
+    ],
     [
       status.UNAVAILABLE,
       Reason.REASON_ORDER_UNREACHABLE,

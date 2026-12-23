@@ -1186,26 +1186,29 @@ export class RealmService {
 }
 
 /**
- * The powers a sub-realm may grant its members: all four.
+ * The powers a sub-realm may grant its members: all six.
  *
  * What a delegation leaves out is withheld from the whole subtree, so this is
  * the ceiling on every credential beneath, and every power is in it for one
  * holder: the admin node guardian runs in each realm (see `AdminNodeService`).
  * It orders telemetry from every member on its standing credential, and it is
- * given `block`, `taint` or `subnets` for the length of one operator's action.
- * An order is same-realm only, so the guardian realm's admin node cannot act
- * on a sub-realm's nodes: each realm needs its own, and its own ceiling.
+ * given `block`, `taint`, `subnets`, `policy` or `data` for the length of one
+ * operator's action. An order is same-realm only, so the guardian realm's admin
+ * node cannot act on a sub-realm's nodes: each realm needs its own, and its own
+ * ceiling.
  *
  * The ceiling is not who holds a power. Nodes are still issued with none (see
  * `issueNodeCredential`), and an admin node holds a power that acts on members
- * for at most ten minutes after an action. The root seed that could sign more
- * is sealed here, as it always was.
+ * or policy for at most ten minutes after an action. The root seed that could
+ * sign more is sealed here, as it always was.
  */
 export const SUB_REALM_CAPS: Capability[] = [
   Capability.CAPABILITY_TELEMETRY,
   Capability.CAPABILITY_BLOCK,
   Capability.CAPABILITY_TAINT,
   Capability.CAPABILITY_SUBNETS,
+  Capability.CAPABILITY_POLICY,
+  Capability.CAPABILITY_DATA,
 ];
 
 /** An admin node's standing credential: renewed daily, so a week is ample. */

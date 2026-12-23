@@ -15,12 +15,18 @@ export const toNanos = (at: Date): bigint => BigInt(at.getTime()) * 1_000_000n;
 
 /**
  * anchor's powers over the members of a realm, by the name guardian uses for
- * each: `telemetry` reads a member's own report; `block`, `taint` and `subnets`
- * act on it.
+ * each: `telemetry` reads a member's own report; `block`, `taint`, `subnets`,
+ * `policy` and `data` act on members, realm policy, or PQC data buckets.
  */
-export type Power = 'telemetry' | 'block' | 'taint' | 'subnets';
+export type Power =
+  | 'telemetry'
+  | 'block'
+  | 'taint'
+  | 'subnets'
+  | 'policy'
+  | 'data';
 
-/** The powers that act on another member, which an operator asks for. */
+/** The powers that act on another member, realm policy, or data policy, which an operator asks for. */
 export type ControlPower = Exclude<Power, 'telemetry'>;
 
 export const POWERS: readonly Power[] = [
@@ -28,6 +34,8 @@ export const POWERS: readonly Power[] = [
   'block',
   'taint',
   'subnets',
+  'policy',
+  'data',
 ];
 
 /** Each power as a credential request names it. */
@@ -36,6 +44,8 @@ export const CAPABILITY: Record<Power, Capability> = {
   block: Capability.CAPABILITY_BLOCK,
   taint: Capability.CAPABILITY_TAINT,
   subnets: Capability.CAPABILITY_SUBNETS,
+  policy: Capability.CAPABILITY_POLICY,
+  data: Capability.CAPABILITY_DATA,
 };
 
 /** Which powers a chain grants. */
@@ -203,6 +213,8 @@ const BIT: Record<Power, bigint> = {
   subnets: 1n << 17n,
   block: 1n << 18n,
   taint: 1n << 19n,
+  policy: 1n << 20n,
+  data: 1n << 21n,
 };
 const ALL = 1n << 63n;
 
@@ -227,7 +239,7 @@ export function pathBudget(pathLens: number[]): number {
 const MAX_DELEGATIONS = 7;
 
 /** What a chain grants: each power that every one of its delegations grants. */
-function grantsOf(links: bigint[]): Grants {
+export function grantsOf(links: bigint[]): Grants {
   const every = (bit: bigint) =>
     links.every((caps) => (caps & ALL) !== 0n || (caps & bit) !== 0n);
 
@@ -236,5 +248,7 @@ function grantsOf(links: bigint[]): Grants {
     block: every(BIT.block),
     taint: every(BIT.taint),
     subnets: every(BIT.subnets),
+    policy: every(BIT.policy),
+    data: every(BIT.data),
   };
 }

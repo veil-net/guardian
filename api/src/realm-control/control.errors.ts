@@ -24,9 +24,10 @@ import { Reason } from '../anchor/gen/anchor/v1/common';
  *
  *  - **409, a rule held.** anchor refused: the power is not held, the member
  *    is in another realm, it was started without a directory, another grant
- *    reached it first, or it is blocked. anchor's message names which, and is
- *    passed on whole — guardian has nothing to add to "the member was started
- *    without a directory".
+ *    reached it first, it is blocked, a policy entry was refused, or a realm
+ *    quota was exceeded. anchor's message names which, and is passed on whole
+ *    — guardian has nothing to add to "the member was started without a
+ *    directory".
  *  - **503, no path.** Nothing was sent: the admin node has no route to the
  *    member. It is offline, or has not been heard from.
  *  - **504, no answer.** Sent, and nothing came back before the order's
@@ -46,6 +47,8 @@ export function controlError(error: unknown): unknown {
     case Reason.REASON_BLOCK_REFUSED:
     case Reason.REASON_ORDER_REFUSED:
     case Reason.REASON_PEER_BLOCKED:
+    case Reason.REASON_POLICY_REFUSED:
+    case Reason.REASON_REALM_LIMIT_EXCEEDED:
       return new ConflictException(error.details);
     case Reason.REASON_ORDER_UNREACHABLE:
       return new ServiceUnavailableException(

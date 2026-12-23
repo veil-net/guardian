@@ -127,6 +127,8 @@ describe('RealmControlService', () => {
             block: true,
             taint: true,
             subnets: true,
+            policy: true,
+            data: true,
             ...options.grants,
           }),
         ),
