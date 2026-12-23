@@ -1463,12 +1463,17 @@ function createFixtureBackend({ fresh = false }: FixtureStart = {}): FixtureBack
         !Array.isArray(powers) ||
         !powers.length ||
         new Set(powers).size !== powers.length ||
-        powers.some((p) => !["block", "taint", "subnets"].includes(p as string))
+        powers.some((p) => !["block", "taint", "subnets", "policy", "data"].includes(p as string))
       )
-        throw new Refusal(400, "each value in powers must be one of the following values: block, taint, subnets")
+        throw new Refusal(400, "each value in powers must be one of the following values: block, taint, subnets, policy, data")
       const effectiveRole = caller.role === "scoped-manager" ? "manager" : fixtureRole(caller.role)
-      if (effectiveRole !== "admin" && powers.some((p) => p === "block" || p === "taint")) {
-        throw new Refusal(403, "Only guardian-admin may request block or taint powers.")
+      const adminOnly = powers.filter((p) => p !== "subnets")
+      if (effectiveRole !== "admin" && adminOnly.length) {
+        const list =
+          adminOnly.length > 1
+            ? `${adminOnly.slice(0, -1).join(", ")} and ${adminOnly.at(-1)}`
+            : String(adminOnly[0])
+        throw new Refusal(403, `Only an admin can grant the ${list} ${adminOnly.length > 1 ? "powers" : "power"}.`)
       }
       const hours = ask.hours ?? 1
       if (typeof hours !== "number" || !Number.isInteger(hours) || hours < 1 || hours > 24)

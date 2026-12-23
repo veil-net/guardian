@@ -325,8 +325,8 @@ export class RealmControlService {
    * renews it.
    *
    * Only when console control is off: with it on, a power reaches an admin
-   * node for one action and nothing else. Block and taint are an admin's, as
-   * they are in the console; subnets a manager's. It is issued in a
+   * node for one action and nothing else. Block, taint, policy and data are an
+   * admin's, as they are in the console; subnets a manager's. It is issued in a
    * compartment of its own, so the anchor exchanges data with nothing — orders
    * pass regardless. Answered once and kept nowhere: the record names the
    * anchor, never its seed, the manifest or the chain.
@@ -357,8 +357,12 @@ export class RealmControlService {
         }
         const adminOnly = powers.filter((p) => p !== 'subnets');
         if (adminOnly.length && !roles.includes(GuardianRole.Admin)) {
+          const list =
+            adminOnly.length > 1
+              ? `${adminOnly.slice(0, -1).join(', ')} and ${adminOnly.at(-1)}`
+              : adminOnly[0];
           throw new ForbiddenException(
-            `Only an admin can grant the ${adminOnly.join(' and ')} ${adminOnly.length > 1 ? 'powers' : 'power'}.`,
+            `Only an admin can grant the ${list} ${adminOnly.length > 1 ? 'powers' : 'power'}.`,
           );
         }
         const grants = await this.realms.grants();

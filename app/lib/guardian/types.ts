@@ -320,7 +320,7 @@ export type MetricsStore = "ok" | "down" | "none"
 
 /** What `GET /guardian` and the deployment say about this stack. */
 /** anchor's powers over the members of a realm, as guardian names them. */
-export type Power = "telemetry" | "block" | "taint" | "subnets"
+export type Power = "telemetry" | "block" | "taint" | "subnets" | "policy" | "data"
 
 /** Which powers a delegation grants. */
 export type Powers = Record<Power, boolean>

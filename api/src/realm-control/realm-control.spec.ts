@@ -790,6 +790,75 @@ describe('RealmControlService', () => {
       ).rejects.toThrow(/does not grant block/);
       expect(mintControlAnchor).not.toHaveBeenCalled();
     });
+
+    it('lets an admin mint policy and data control credentials when delegated', async () => {
+      const { service, mintControlAnchor } = setup({}, { consoleActs: false });
+
+      const issued = await service.issueCredential(
+        'realm-1',
+        { powers: ['policy', 'data'], hours: 4 },
+        ACTOR,
+        ADMIN,
+      );
+
+      expect(issued.powers).toEqual(['policy', 'data']);
+      expect(mintControlAnchor).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.objectContaining({ powers: ['policy', 'data'], days: 4 / 24 }),
+      );
+    });
+
+    it('holds policy and data to an admin, refusing managers with 403 and a clear list', async () => {
+      const { service, recorded, mintControlAnchor } = setup(
+        {},
+        { consoleActs: false },
+      );
+
+      await expect(
+        service.issueCredential(
+          'realm-1',
+          { powers: ['block', 'taint', 'policy'] },
+          ACTOR,
+          MANAGER,
+        ),
+      ).rejects.toThrow('Only an admin can grant the block, taint and policy powers.');
+      await expect(
+        service.issueCredential(
+          'realm-1',
+          { powers: ['data'] },
+          ACTOR,
+          MANAGER,
+        ),
+      ).rejects.toThrow('Only an admin can grant the data power.');
+      expect(mintControlAnchor).not.toHaveBeenCalled();
+      expect(recorded).toHaveLength(2);
+      expect(recorded[0]).toEqual(
+        expect.objectContaining({ outcome: 'refused' }),
+      );
+      expect(recorded[1]).toEqual(
+        expect.objectContaining({ outcome: 'refused' }),
+      );
+    });
+
+    it('refuses policy or data when the delegation withholds them', async () => {
+      const { service, mintControlAnchor } = setup(
+        {},
+        { consoleActs: false, grants: { policy: false, data: false } },
+      );
+
+      await expect(
+        service.issueCredential(
+          'realm-1',
+          { powers: ['policy'] },
+          ACTOR,
+          ADMIN,
+        ),
+      ).rejects.toThrow(/does not grant policy/);
+      await expect(
+        service.issueCredential('realm-1', { powers: ['data'] }, ACTOR, ADMIN),
+      ).rejects.toThrow(/does not grant data/);
+      expect(mintControlAnchor).not.toHaveBeenCalled();
+    });
   });
 });
 

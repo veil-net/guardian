@@ -238,7 +238,7 @@ export interface ApiControlCredential {
   realmId: string
   /** The anchor guardian minted for it, as `conflux status` prints it. */
   anchorId: string
-  powers: ("block" | "taint" | "subnets")[]
+  powers: ("block" | "taint" | "subnets" | "policy" | "data")[]
   /** The compartment it is issued in, which nobody else's contains. */
   taint: string
   notAfter: string

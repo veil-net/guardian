@@ -295,6 +295,8 @@ function SettingsAdminView() {
     { k: "Block", d: "Exclude a node from every member of its realm, or restore it. Held for at most 10 minutes, for a single action.", ...acting("block", "Admin"), src: "credential · chain" },
     { k: "Compartments", d: "Move a running node to other compartments. Its credential retains the compartments it was commissioned with.", ...acting("taint", "Admin"), src: "credential · chain" },
     { k: "Networks served", d: "Change which networks a node routes for its realm. Running conflux up --subnet on the node resets them.", ...acting("subnets", "Manager and Admin"), src: "credential · chain" },
+    { k: "Policy", d: "Publish replicated overlay rules, quarantine, JIT grants, active defense, and incident-response orders. Held for at most 10 minutes, for a single action.", ...acting("policy", "Admin"), src: "credential · chain" },
+    { k: "Data", d: "Publish PQC data-bucket access policies and anti-ransomware write freezes. Held for at most 10 minutes, for a single action.", ...acting("data", "Admin"), src: "credential · chain" },
   ]
 
   const tabs: SegmentItem<SettingsSection>[] = SECTIONS.map((s) => ({

@@ -1,7 +1,11 @@
 import { plainToInstance } from 'class-transformer';
 import { validate } from 'class-validator';
 
-import { BlockNodeDto, SetSubnetsDto } from './realm-control.dto';
+import {
+  BlockNodeDto,
+  IssueControlCredentialDto,
+  SetSubnetsDto,
+} from './realm-control.dto';
 
 const problems = async (dto: object): Promise<string[]> =>
   (await validate(dto)).flatMap((e) => Object.values(e.constraints ?? {}));
@@ -27,5 +31,17 @@ describe('the control DTOs hold what anchor holds', () => {
 
     expect(await reason('a'.repeat(256))).toEqual([]);
     expect(await reason('é'.repeat(129))).not.toEqual([]);
+  });
+
+  it('accepts policy, data, and all five control powers and rejects unknown ones', async () => {
+    const powersOf = (powers: string[]) =>
+      problems(plainToInstance(IssueControlCredentialDto, { powers }));
+
+    expect(await powersOf(['policy'])).toEqual([]);
+    expect(await powersOf(['data'])).toEqual([]);
+    expect(
+      await powersOf(['block', 'taint', 'subnets', 'policy', 'data']),
+    ).toEqual([]);
+    expect(await powersOf(['unknown'])).not.toEqual([]);
   });
 });
