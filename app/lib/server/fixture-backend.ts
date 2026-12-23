@@ -5,6 +5,7 @@
  * one person's commissions — or one test's — never show up in another's.
  */
 import { fixtureCsv, fixtureCsvName, fixturePage } from "@/lib/server/fixture-paging"
+import { createFixturePolicies } from "@/lib/server/fixture-policies"
 import { ANCHOR_ID, GRANT_ID_PRINTABLE, isValidCidr, MAX_WIRE_TIME_MS } from "@/lib/guardian/control"
 import { TAINT } from "@/lib/guardian/taints"
 import type {
@@ -258,6 +259,17 @@ const ALLOWED: [method: string, path: RegExp, roles: readonly Role[]][] = [
   ["POST", pathOf("realms/:id/nodes/:id/kill-flows"), ["admin"]],
   ["POST", pathOf("realms/:id/nodes/:id/rekey"), ["admin"]],
   ["POST", pathOf("realms/:id/nodes/:id/snapshot"), ["auditor", "manager"]],
+  ["GET", pathOf("realms/:id/policies(/:id)?"), ["auditor", "manager"]],
+  ["POST", pathOf("realms/:id/policies/rules/simulate"), ["auditor", "manager"]],
+  ["POST", pathOf("realms/:id/policies"), ["manager"]],
+  ["PUT", pathOf("realms/:id/policies/:id"), ["manager"]],
+  ["DELETE", pathOf("realms/:id/policies/:id"), ["manager"]],
+  ["POST", pathOf("realms/:id/policies/:id/extend"), ["manager"]],
+  ["POST", pathOf("realms/:id/policies/:id/promote-to-block"), ["admin"]],
+  ["GET", pathOf("realms/:id/jit-grants"), ["user", "auditor", "manager"]],
+  ["POST", pathOf("realms/:id/jit-grants/requests"), ["user", "manager"]],
+  ["POST", pathOf("realms/:id/jit-grants"), ["manager"]],
+  ["POST", pathOf("realms/:id/jit-grants/:id/(approve|deny|extend|revoke)"), ["manager"]],
   ["GET", pathOf("realms/:id/(compartments|nodes/:id/taints)"), ["admin"]],
   ["PUT", pathOf("realms/:id/nodes/:id/taints"), ["admin"]],
   ["GET", pathOf("realms/:id/nodes/:id/subnets"), ["manager"]],
@@ -508,6 +520,56 @@ function createFixtureBackend({ fresh = false }: FixtureStart = {}): FixtureBack
 
   // The certificate service: its authorities, what they issued, the endpoints probed.
   const pki = createFixturePki()
+
+  // Replicated policies, active defense, rule simulation, and offline JIT grants (PR 3).
+  const policiesApi = createFixturePolicies({
+    refusal: (status, message) => new Refusal(status, message),
+    nodes: () => nodes,
+    recordEvent: (realmId, nodeId, action, details) => {
+      controlEvents.unshift({
+        id: `ce-${Date.now()}-${controlEvents.length}`,
+        at: new Date().toISOString(),
+        actor: me.username,
+        realm: realmId,
+        nodeId,
+        action,
+        outcome: "done",
+        details,
+        message: null,
+        sourceAddr: "127.0.0.1",
+      })
+    },
+    blockNode: (realmId, nodeId, reason) => {
+      const node = nodeOf(nodeId)
+      const since = new Date().toISOString()
+      blocks = [
+        ...blocks.filter((x) => x.anchorId !== node.anchorId),
+        {
+          realm: realmId,
+          anchorId: node.anchorId,
+          nodeId: node.id,
+          nodeName: node.name,
+          issuer: adminNodeOf(realmId),
+          since,
+          until: null,
+          reason,
+        },
+      ]
+      controlEvents.unshift({
+        id: `ce-${Date.now()}-${controlEvents.length}`,
+        at: since,
+        actor: me.username,
+        realm: realmId,
+        nodeId: node.id,
+        action: "blocked",
+        outcome: "done",
+        details: { reason, reached: 6 },
+        message: null,
+        sourceAddr: "127.0.0.1",
+      })
+      return { nodeId: node.id, anchorId: node.anchorId, reason, until: null, reached: 6 }
+    },
+  })
 
   /** Every active realm's inventory, for what changed since the agent wrote. */
   const activeInventories = () => realms.filter((r) => r.status === "active").map((r) => fixtureInventory(nodes, r.id, CHANGES_QUERY))
@@ -841,13 +903,16 @@ function createFixtureBackend({ fresh = false }: FixtureStart = {}): FixtureBack
           // The flow store's searches and ephemeral snapshots are reads sent as a POST: a viewer may run them.
           const flowQuery =
             (b === "flow-records" && method === "POST" && ["search", "summarize", "compare"].includes(nodeId ?? "") && !c) ||
-            (b === "nodes" && method === "POST" && !!nodeId && c === "snapshot")
+            (b === "nodes" && method === "POST" && !!nodeId && c === "snapshot") ||
+            (b === "policies" && method === "POST" && nodeId === "rules" && c === "simulate")
           const isAllowedRead =
             flowQuery ||
             (method === "GET" &&
             (!b ||
               b === "blocks" ||
               b === "quarantines" ||
+              b === "policies" ||
+              b === "jit-grants" ||
               b === "telemetry" ||
               b === "flows" ||
               b === "renewals" ||
@@ -869,6 +934,8 @@ function createFixtureBackend({ fresh = false }: FixtureStart = {}): FixtureBack
             (b === "control-credentials" && method === "POST" && !nodeId) ||
             (b === "nodes" && method === "POST" && !!nodeId && c === "owner-account") ||
             (b === "findings" && method === "POST") ||
+            (b === "policies" && ["POST", "PUT", "DELETE"].includes(method) && c !== "promote-to-block") ||
+            (b === "jit-grants" && method === "POST") ||
             (b === "nodes" &&
               ((method === "POST" && !nodeId) ||
                 (method === "DELETE" && !!nodeId && (!c || c === "permanent")) ||
@@ -1541,6 +1608,46 @@ function createFixtureBackend({ fresh = false }: FixtureStart = {}): FixtureBack
           allowTaints: includeTaints ? x.allowTaints : [],
           allowTaintCount: x.allowTaints.length,
         }))
+    }
+
+    // /realms/:id/policies: replicated policies, active defense, and simulator (PR 3).
+    if (id && b === "policies") {
+      realmOf(id)
+      const effectiveRole = myMemberships ? "manager" : fixtureRole(caller.role)
+      const canWrite =
+        !scoped && (effectiveRole === "admin" || effectiveRole === "manager")
+          ? true
+          : Boolean(myMemberships?.some((m) => m.realmId === id && m.access === "operator"))
+      const canRedirect = !scoped && effectiveRole === "admin"
+      return policiesApi.handlePolicies({
+        realmId: id,
+        method,
+        sub: nodeId,
+        action: c,
+        query,
+        body: (body ?? {}) as Record<string, unknown>,
+        actor: { subject: me.id, username: me.username },
+        canWrite,
+        canRedirect,
+      })
+    }
+
+    // /realms/:id/jit-grants: offline temporary access workflow (PR 3).
+    if (id && b === "jit-grants") {
+      realmOf(id)
+      assertUserRealm(id)
+      const effectiveRole = myMemberships ? "manager" : fixtureRole(caller.role)
+      return policiesApi.handleJit({
+        realmId: id,
+        method,
+        sub: nodeId,
+        action: c,
+        query,
+        body: (body ?? {}) as Record<string, unknown>,
+        actor: { subject: me.id, username: me.username },
+        isUserOnly,
+        isAuditorOnly: effectiveRole === "auditor",
+      })
     }
 
     // /realms/:id/control-events: the realm's record over a period, a page at a time; `?node=` one node's alone.
