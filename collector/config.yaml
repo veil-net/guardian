@@ -225,14 +225,14 @@ processors:
   # export is already one request per interval, so there is nothing to gather.
 
   # The API's records and nothing else: an observed flow is a record carrying
-  # anchor's flow id, a probe summary one carrying its summary id, and a
-  # refusal one carrying its stage. A circuit, or a daemon log line, is
-  # dropped here.
+  # anchor's flow id, a probe summary one carrying its summary id, a refusal
+  # one carrying its stage, and a data op one carrying its op. A circuit, or a
+  # daemon log line, is dropped here.
   filter/inventory:
     error_mode: ignore
     logs:
       log_record:
-        - 'attributes["anchor.observed_flow.id"] == nil and attributes["anchor.observed_probe.id"] == nil and attributes["anchor.refused.stage"] == nil'
+        - 'attributes["anchor.observed_flow.id"] == nil and attributes["anchor.observed_probe.id"] == nil and attributes["anchor.refused.stage"] == nil and attributes["anchor.data.op"] == nil'
 
   # **Every list a client offers, cut to its first 64.** anchor writes each
   # list a ClientHello or a KEXINIT carries as it came, unbounded but by the

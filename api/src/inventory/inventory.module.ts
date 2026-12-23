@@ -1,6 +1,7 @@
 import { Module } from '@nestjs/common';
 
 import { ConfluxNodeModule } from '../conflux-node/conflux-node.module';
+import { DataAuditModule } from '../data-nodes/data-audit.module';
 import { FlowRecordsModule } from '../flow-records/flow-records.module';
 import { PkiModule } from '../pki/pki.module';
 import { RealmModule } from '../realm/realm.module';
@@ -25,7 +26,13 @@ import { ReportService } from './report.service';
  * module reads the inventory through `InventoryService`.
  */
 @Module({
-  imports: [ConfluxNodeModule, FlowRecordsModule, PkiModule, RealmModule],
+  imports: [
+    ConfluxNodeModule,
+    DataAuditModule,
+    FlowRecordsModule,
+    PkiModule,
+    RealmModule,
+  ],
   controllers: [
     OtlpController,
     InventoryController,

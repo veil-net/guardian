@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 import {
+  dataOpRecord,
   exportLogs,
   observedFlow,
   observedProbe,
@@ -632,14 +633,42 @@ describe('the collector’s batches to the API', () => {
     }
   });
 
-  it('passes the API observed flows, probe summaries and refusals, and nothing else', () => {
+  it('passes the API observed flows, probe summaries, refusals, and data_ops, and nothing else', () => {
     const filter =
       /filter\/inventory:\s*\n\s*error_mode: ignore\s*\n\s*logs:\s*\n\s*log_record:\s*\n\s*- '(.*)'/.exec(
         config,
       )?.[1];
     expect(filter).toBe(
-      'attributes["anchor.observed_flow.id"] == nil and attributes["anchor.observed_probe.id"] == nil and attributes["anchor.refused.stage"] == nil',
+      'attributes["anchor.observed_flow.id"] == nil and attributes["anchor.observed_probe.id"] == nil and attributes["anchor.refused.stage"] == nil and attributes["anchor.data.op"] == nil',
     );
+    expect(config).not.toContain('signal_to_metrics/data');
+  });
+
+  it('keeps a full batch of the worst data_op records anchor can write under half the API’s body limit', () => {
+    const quoted = QUOTED(CUT);
+    const record = dataOpRecord({
+      'anchor.data.op': quoted,
+      'anchor.data.outcome': quoted,
+      'anchor.data.bytes': INT64_MIN,
+      'anchor.data.latency_ms': 123456789.5,
+      'anchor.data.caller_anchor_id': quoted,
+      'anchor.data.caller_realm_path': quoted,
+      'anchor.data.bucket': quoted,
+      'anchor.data.object_id': quoted,
+      'anchor.data.manifest_version': quoted,
+      'anchor.data.shard_index': 255,
+      'anchor.data.rule_id': quoted,
+      'anchor.data.grant_id': quoted,
+      'anchor.data.pqc_suite': quoted,
+    });
+    expect(
+      exporterBytes(
+        fullBatch({
+          ...record,
+          body: { stringValue: quoted },
+        }),
+      ),
+    ).toBeLessThan(OTLP_BODY_LIMIT / 2);
   });
 
   it('keeps a full batch of the worst refusal records anchor can write under half the API’s body limit', () => {

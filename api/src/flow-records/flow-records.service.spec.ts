@@ -410,6 +410,7 @@ describe('FlowRecordsService', () => {
       ],
       probes: [],
       refusals: [],
+      dataOps: [],
       skipped: 1,
     });
 
@@ -435,7 +436,13 @@ describe('FlowRecordsService', () => {
 
     statements = [];
     expect(
-      await ingest({ flows: [], probes: [], refusals: [], skipped: 0 }),
+      await ingest({
+        flows: [],
+        probes: [],
+        refusals: [],
+        dataOps: [],
+        skipped: 0,
+      }),
     ).toEqual({
       stored: 0,
       dropped: 0,
@@ -643,6 +650,7 @@ describe('FlowRecordsService', () => {
             .probes,
         ],
         refusals: [],
+        dataOps: [],
         skipped: 0,
       });
       expect(result).toEqual({ stored: 1, dropped: 2 });

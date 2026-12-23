@@ -1,4 +1,5 @@
 import { BadRequestException } from '@nestjs/common';
+import { createHash } from 'node:crypto';
 import { isIP } from 'node:net';
 
 /**
@@ -160,11 +161,33 @@ export interface Batch {
   probes: ObservedProbe[];
   /** What the node's anchor turned away (`anchor.refused`), kept by the flow store alone. */
   refusals: Refusal[];
+  /** Observed PQC RAID data-node operations (`anchor.data_op`), kept in `data_op_records`. */
+  dataOps: DataOp[];
   /**
    * Log records that were none of these, or were missing what makes one: a
    * circuit, a daemon's log line.
    */
   skipped: number;
+}
+
+/** One `anchor.data_op` audit record emitted by a PQC RAID data node. */
+export interface DataOp {
+  nodeId: string;
+  op: string;
+  outcome: string;
+  bytes: number;
+  latencyMs: number | null;
+  callerAnchorId: string | null;
+  callerRealmPath: string | null;
+  bucket: string | null;
+  objectId: string | null;
+  manifestVersion: string | null;
+  shardIndex: number | null;
+  ruleId: string | null;
+  grantId: string | null;
+  pqcSuite: string | null;
+  observedAt: Date;
+  dedupeKey: string;
 }
 
 /**
@@ -356,6 +379,7 @@ export function observedFlows(body: unknown): Batch {
   const flows: ObservedFlow[] = [];
   const probes: ObservedProbe[] = [];
   const refusals: Refusal[] = [];
+  const dataOps: DataOp[] = [];
   let skipped = 0;
 
   for (const resourceLogs of body.resourceLogs) {
@@ -384,15 +408,105 @@ export function observedFlows(body: unknown): Batch {
         const refusal = a.has(`${R}stage`)
           ? refused(resource, record, a)
           : null;
+        const op = a.has(`${D}op`) ? dataOp(resource, record, a) : null;
         if (flow) flows.push(flow);
         else if (probe) probes.push(probe);
         else if (refusal) refusals.push(refusal);
+        else if (op) dataOps.push(op);
         else skipped += 1;
       }
     }
   }
 
-  return { flows, probes, refusals, skipped };
+  return { flows, probes, refusals, dataOps, skipped };
+}
+
+const D = 'anchor.data.';
+
+/** One `anchor.data_op` record, or null when missing nodeId, op, outcome, or timestamp. */
+function dataOp(
+  resource: Map<string, Value>,
+  record: Record<string, unknown>,
+  a: Map<string, Value>,
+): DataOp | null {
+  const text = (key: string, bytes = MAX_TEXT) => bounded(a.get(key), bytes);
+  const nodeId = bounded(resource.get('guardian_node'), MAX_SHAPE);
+  const op = text(`${D}op`, MAX_SHAPE);
+  const outcomeVal = text(`${D}outcome`, MAX_SHAPE);
+  const observedAt = nanos(record.timeUnixNano);
+  if (!nodeId || !op || !outcomeVal || !observedAt) return null;
+
+  const rawBytes = integer(a.get(`${D}bytes`));
+  const bytes = rawBytes !== null && rawBytes >= 0 ? rawBytes : 0;
+
+  const rawLatency = a.get(`${D}latency_ms`);
+  let latencyMs: number | null = null;
+  if (typeof rawLatency === 'number' && Number.isFinite(rawLatency) && rawLatency >= 0) {
+    latencyMs = rawLatency;
+  } else if (typeof rawLatency === 'bigint' && rawLatency >= 0n) {
+    const asNum = integer(rawLatency);
+    if (asNum !== null) latencyMs = asNum;
+  }
+
+  const rawShard = integer(a.get(`${D}shard_index`));
+  const shardIndex =
+    rawShard !== null && rawShard >= 0 && rawShard <= 2_147_483_647
+      ? rawShard
+      : null;
+
+  const callerAnchorId = text(`${D}caller_anchor_id`, MAX_SHAPE);
+  const callerRealmPath = text(`${D}caller_realm_path`, MAX_TEXT);
+  const bucket = text(`${D}bucket`, MAX_SHAPE);
+  const objectId = text(`${D}object_id`, MAX_TEXT);
+  const manifestVersion = text(`${D}manifest_version`, MAX_SHAPE);
+  const ruleId = text(`${D}rule_id`, MAX_SHAPE);
+  const grantId = text(`${D}grant_id`, MAX_SHAPE);
+  const pqcSuite = text(`${D}pqc_suite`, MAX_SHAPE);
+
+  const timeKey =
+    typeof record.timeUnixNano === 'string' ||
+    typeof record.timeUnixNano === 'number' ||
+    typeof record.timeUnixNano === 'bigint'
+      ? String(record.timeUnixNano)
+      : String(observedAt.getTime());
+
+  const dedupeKey = createHash('sha256')
+    .update(
+      JSON.stringify([
+        nodeId,
+        timeKey,
+        op,
+        outcomeVal,
+        callerAnchorId ?? '',
+        bucket ?? '',
+        objectId ?? '',
+        manifestVersion ?? '',
+        shardIndex ?? -1,
+        bytes,
+        ruleId ?? '',
+        grantId ?? '',
+      ]),
+    )
+    .digest('hex');
+
+  return {
+    nodeId,
+    op,
+    outcome: outcomeVal,
+    bytes,
+    latencyMs,
+    callerAnchorId,
+    callerRealmPath,
+    bucket,
+    objectId,
+    manifestVersion,
+    shardIndex,
+    ruleId,
+    grantId,
+    pqcSuite,
+    observedAt,
+    dedupeKey,
+  };
 }
 
 const R = 'anchor.refused.';

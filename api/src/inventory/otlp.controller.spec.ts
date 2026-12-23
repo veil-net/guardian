@@ -16,6 +16,7 @@ import supertest from 'supertest';
 import type { App } from 'supertest/types';
 
 import { Public } from '../auth/decorators';
+import { DataAuditService } from '../data-nodes/data-audit.service';
 import { FlowRecordsService } from '../flow-records/flow-records.service';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { RolesGuard } from '../auth/roles.guard';
@@ -49,6 +50,7 @@ describe('OtlpController', () => {
   const TOKEN = 'k'.repeat(43);
   const ingest = jest.fn().mockResolvedValue({ accepted: 0, dropped: 0 });
   const store = jest.fn().mockResolvedValue({ stored: 0, dropped: 0 });
+  const dataAudit = jest.fn().mockResolvedValue({ stored: 0, dropped: 0 });
   const REALMS = new Map([
     [
       '6f1c2a5e-0000-4000-8000-000000000001',
@@ -68,6 +70,7 @@ describe('OtlpController', () => {
           provide: FlowRecordsService,
           useValue: { ingest: store, activeRealms },
         },
+        { provide: DataAuditService, useValue: { ingest: dataAudit } },
         {
           provide: ConfigService,
           useValue: {
@@ -99,6 +102,7 @@ describe('OtlpController', () => {
   beforeEach(() => {
     ingest.mockClear();
     store.mockClear();
+    dataAudit.mockClear();
     activeRealms.mockClear();
   });
 
@@ -119,6 +123,7 @@ describe('OtlpController', () => {
     // the flow store first.
     expect(activeRealms).toHaveBeenCalledTimes(1);
     expect(store).toHaveBeenCalledWith(observedFlows(BATCH), REALMS);
+    expect(dataAudit).toHaveBeenCalledWith(observedFlows(BATCH), REALMS);
     expect(ingest).toHaveBeenCalledWith(
       observedFlows(BATCH),
       new Set(REALMS.keys()),
@@ -136,6 +141,13 @@ describe('OtlpController', () => {
     expect((await post().send(BATCH)).status).toBe(503);
   });
 
+  it('is 503 when the data audit store could not take it, so the collector retries', async () => {
+    dataAudit.mockRejectedValueOnce(new Error('connection terminated'));
+
+    expect((await post().send(BATCH)).status).toBe(503);
+    expect(ingest).not.toHaveBeenCalled();
+  });
+
   it('is 503 when the flow store could not take it, and leaves the inventory for the batch sent again', async () => {
     store.mockRejectedValueOnce(new Error('connection terminated'));
 
@@ -146,6 +158,7 @@ describe('OtlpController', () => {
   it('is 400 for a body that is not an OTLP batch, which it would not take again', async () => {
     expect((await post().send({ resourceLogs: {} })).status).toBe(400);
     expect(store).not.toHaveBeenCalled();
+    expect(dataAudit).not.toHaveBeenCalled();
     expect(ingest).not.toHaveBeenCalled();
   });
 
