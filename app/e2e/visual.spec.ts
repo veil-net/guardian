@@ -359,8 +359,13 @@ test.describe("screens @visual", () => {
   test("revoke", async ({ page }) => {
     await page.goto("/protect/nodes")
     await page.getByRole("button", { name: "Open ws-ops-03" }).click()
-    await nodeSheet(page, "ws-ops-03").getByRole("button", { name: "Revoke" }).click()
+    const sheet = nodeSheet(page, "ws-ops-03")
+    await expect(sheet).not.toHaveAttribute("data-starting-style")
+    await settle(page)
+    await sheet.getByRole("button", { name: "Revoke" }).click()
     const revoke = dialog(page, "Revoke ws-ops-03?")
+    await expect(revoke).not.toHaveAttribute("data-starting-style")
+    await settle(page)
     await revoke.getByLabel(/to confirm/).fill("ws-ops-03")
     await settle(page)
     // The dialog alone: it opens over the node sheet over the page, and what
