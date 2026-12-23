@@ -394,7 +394,8 @@ jobs:
   # stage (src/conflux/conflux.release.ts). What runs it is the deployment's
   # business; the suites run the conflux job's build for the selected channel.
   image-api:
-    name: Image · api, on conflux ${{ inputs.channel || (contains(github.event.pull_request.labels.*.name, 'anchor-dev') && 'dev-latest') || vars.CONFLUX_CHANNEL || 'latest' }}
+    # Job display name is pinned by main's required status check rule -- do not rename.
+    name: Image · api
     if: (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (github.event_name != 'pull_request' || (github.event.action != 'labeled' && github.event.action != 'unlabeled') || github.event.label.name == 'anchor-dev')
     runs-on: [self-hosted, Linux, X64, Docker]
     timeout-minutes: 30
@@ -408,7 +409,7 @@ jobs:
           persist-credentials: false
       # The release to stage, read as setup.sh reads it: the SHA-256 of its
       # SHA256SUMS, with GitHub's 5xx tried again. The image's own fetches retry too.
-      - name: Build
+      - name: Build (conflux ${{ env.CONFLUX_CHANNEL }})
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: |
