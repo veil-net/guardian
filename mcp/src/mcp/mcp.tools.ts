@@ -39,6 +39,9 @@ const CERT_SERIAL = z
     /^[0-9A-Fa-f:]+$/,
     'must be a hex certificate serial (with or without colons)',
   );
+const ANCHOR_ID = z
+  .string()
+  .regex(/^anchor[a-z2-7]{51}[aq]$/, 'must be a valid anchor ID');
 const METRIC_RANGE = z.enum(['1h', '6h', '24h', '7d']);
 const FLOW_WINDOW = z.enum(['15m', '1h', '24h']);
 const DESTRUCTIVE: ToolAnnotations = {
@@ -719,6 +722,185 @@ export function registerGuardianTools(
   );
 
   register(
+    'list_quarantines',
+    ['node-control:read', 'policies:read', 'nodes:read', 'telemetry:read'],
+    {
+      title: 'List Realm Quarantines',
+      description:
+        'Lists active soft quarantines enforced across a realm. Sealed allowTaints names are returned only when the caller holds node-control:write.',
+      inputSchema: {
+        realmId: UUID.describe('Realm UUID'),
+      },
+      annotations: READ_ONLY,
+    },
+    ({ realmId }) =>
+      api.get(`/realms/${encodeURIComponent(realmId)}/quarantines`, ctx),
+  );
+
+  register(
+    'quarantine_node',
+    ['node-control:write'],
+    {
+      title: 'Soft-Quarantine Node',
+      description:
+        'Soft-quarantines a node: overlay data traffic is cut off except allowlisted remediation peers, prefixes, and taints, while policy and order sync stay alive. Always TTL-bounded (1-60 minutes, default 30) so automated actions auto-expire.',
+      inputSchema: {
+        realmId: UUID.describe('Realm UUID'),
+        nodeId: UUID.describe('Node UUID'),
+        reason: z
+          .string()
+          .min(1)
+          .refine(
+            (s) => Buffer.byteLength(s, 'utf8') <= 256,
+            'must be at most 256 bytes of UTF-8',
+          )
+          .describe('Audit reason for soft-quarantining the node'),
+        durationMinutes: z
+          .number()
+          .int()
+          .min(1)
+          .max(60)
+          .default(30)
+          .describe(
+            'Required TTL in minutes (1-60, default 30); automatically lifts when expired',
+          ),
+        allowPeers: z
+          .array(ANCHOR_ID)
+          .max(64)
+          .optional()
+          .describe('Optional allowlisted remediation peer Anchor IDs'),
+        allowPrefixes: z
+          .array(z.string().min(3).max(64))
+          .max(64)
+          .optional()
+          .describe('Optional allowlisted IPv4/IPv6 CIDR prefixes'),
+        allowTaints: z
+          .array(z.string().min(1).max(64))
+          .max(64)
+          .optional()
+          .describe('Optional allowlisted remediation compartments'),
+      },
+      annotations: DESTRUCTIVE,
+    },
+    ({
+      realmId,
+      nodeId,
+      reason,
+      durationMinutes,
+      allowPeers,
+      allowPrefixes,
+      allowTaints,
+    }) =>
+      api.post(
+        `/realms/${encodeURIComponent(realmId)}/nodes/${encodeURIComponent(nodeId)}/quarantine`,
+        ctx,
+        {
+          reason,
+          notAfter: new Date(
+            Date.now() + durationMinutes * 60_000,
+          ).toISOString(),
+          ...(allowPeers !== undefined ? { allowPeers } : {}),
+          ...(allowPrefixes !== undefined ? { allowPrefixes } : {}),
+          ...(allowTaints !== undefined ? { allowTaints } : {}),
+        },
+      ),
+  );
+
+  register(
+    'unquarantine_node',
+    ['node-control:write'],
+    {
+      title: 'Unquarantine Node',
+      description: 'Lifts an active soft quarantine on a node.',
+      inputSchema: {
+        realmId: UUID.describe('Realm UUID'),
+        nodeId: UUID.describe('Node UUID'),
+      },
+      annotations: MUTATING,
+    },
+    ({ realmId, nodeId }) =>
+      api.delete(
+        `/realms/${encodeURIComponent(realmId)}/nodes/${encodeURIComponent(nodeId)}/quarantine`,
+        ctx,
+      ),
+  );
+
+  register(
+    'kill_node_flows',
+    ['node-control:write'],
+    {
+      title: 'Kill Node Flows',
+      description:
+        'Sends an OrderKillFlows incident-response order to sever active flows matching optional peer, protocol, destination port, or JIT grant ID filters.',
+      inputSchema: {
+        realmId: UUID.describe('Realm UUID'),
+        nodeId: UUID.describe('Node UUID'),
+        peer: ANCHOR_ID.optional().describe('Optional peer Anchor ID filter'),
+        proto: z
+          .number()
+          .int()
+          .min(0)
+          .max(255)
+          .optional()
+          .describe('Optional IP protocol number filter (0-255)'),
+        dstPort: z
+          .number()
+          .int()
+          .min(0)
+          .max(65535)
+          .optional()
+          .describe('Optional destination port filter (0-65535)'),
+        grantId: z
+          .string()
+          .refine(
+            (s) => Buffer.byteLength(s, 'utf8') <= 64,
+            'must be at most 64 bytes of UTF-8',
+          )
+          .optional()
+          .describe('Optional revoked JIT grant ID filter'),
+      },
+      annotations: DESTRUCTIVE,
+    },
+    ({ realmId, nodeId, peer, proto, dstPort, grantId }) =>
+      api.post(
+        `/realms/${encodeURIComponent(realmId)}/nodes/${encodeURIComponent(nodeId)}/kill-flows`,
+        ctx,
+        {
+          ...(peer !== undefined ? { peer } : {}),
+          ...(proto !== undefined ? { proto } : {}),
+          ...(dstPort !== undefined ? { dstPort } : {}),
+          ...(grantId !== undefined ? { grantId } : {}),
+        },
+      ),
+  );
+
+  register(
+    'rekey_node',
+    ['node-control:write'],
+    {
+      title: 'Rekey Node',
+      description:
+        'Sends an OrderRekey incident-response order to rotate ML-KEM session keys for one peer or all active sessions and the local KEM epoch.',
+      inputSchema: {
+        realmId: UUID.describe('Realm UUID'),
+        nodeId: UUID.describe('Node UUID'),
+        peer: ANCHOR_ID.optional().describe(
+          'Optional peer Anchor ID; omit to rotate all sessions and local KEM epoch',
+        ),
+      },
+      annotations: MUTATING,
+    },
+    ({ realmId, nodeId, peer }) =>
+      api.post(
+        `/realms/${encodeURIComponent(realmId)}/nodes/${encodeURIComponent(nodeId)}/rekey`,
+        ctx,
+        {
+          ...(peer !== undefined ? { peer } : {}),
+        },
+      ),
+  );
+
+  register(
     'get_realm_compartments',
     ['node-control:write'],
     {
@@ -950,6 +1132,41 @@ export function registerGuardianTools(
           `/realms/${encodeURIComponent(realmId)}/nodes/${encodeURIComponent(nodeId)}/flows`,
           ctx,
           { window },
+        ),
+    );
+
+    register(
+      'snapshot_node',
+      ['telemetry:read'],
+      {
+        title: 'Collect Node Forensic Snapshot',
+        description:
+          'Pulls an ephemeral live flow and optional CBOM snapshot directly from a node over standing telemetry (works even when console control is off).',
+        inputSchema: {
+          realmId: UUID.describe('Realm UUID'),
+          nodeId: UUID.describe('Node UUID'),
+          includeCbom: z
+            .boolean()
+            .optional()
+            .describe('Include CycloneDX CBOM payload in the snapshot'),
+          maxEntries: z
+            .number()
+            .int()
+            .min(0)
+            .max(65535)
+            .optional()
+            .describe('Maximum number of flow entries to return (0-65535)'),
+        },
+        annotations: READ_ONLY,
+      },
+      ({ realmId, nodeId, includeCbom, maxEntries }) =>
+        api.post(
+          `/realms/${encodeURIComponent(realmId)}/nodes/${encodeURIComponent(nodeId)}/snapshot`,
+          ctx,
+          {
+            ...(includeCbom !== undefined ? { includeCbom } : {}),
+            ...(maxEntries !== undefined ? { maxEntries } : {}),
+          },
         ),
     );
   }
