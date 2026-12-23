@@ -16,12 +16,7 @@
 export type PermissionAction = 'read' | 'write';
 
 export type ResourceGroup =
-  | 'Protect'
-  | 'Discover'
-  | 'Data'
-  | 'Manage'
-  | 'Audit'
-  | 'Stack';
+  'Protect' | 'Discover' | 'Data' | 'Manage' | 'Audit' | 'Stack';
 
 export type ResourceScope = 'realm' | 'global';
 
@@ -466,7 +461,9 @@ export const ROLE_PERMISSIONS: Readonly<
   // A user's own nodes' flow records, findings, JIT grants, and data audit
   // alone (`nodeOwnerOf`): the findings write is their agent's, reporting on
   // those nodes; a person's change of a finding needs a realm's operator,
-  // which a user never is.
+  // which a user never is. Every future controller admitting `jit-grants:read`
+  // or `data-audit:read` MUST enforce `nodeOwnerOf` / `requesterSubject`
+  // scoping, including NULL-safe checks for `targetNodeId` / `clientNodeId`.
   'guardian-user': [
     'realms:read',
     'nodes:read',
@@ -493,17 +490,24 @@ export function resolveHumanPermissions(
 }
 
 /**
- * What a manager's role reaches only in part, by who made it (authorities,
- * certificates, TLS endpoints) or by whom it is about (the stack's records),
- * which no realm boundary of a service account carries: an account of every
- * realm holding one would reach all of it. Only an admin hands these to a
- * service account, an AI agent included.
+ * Resources a manager (or user) cannot hand directly to a service account or
+ * AI agent:
+ * - `pki-authorities`, `pki-certificates`, `endpoints`, and `audit-logs`, which
+ *   carry no realm boundary on a service account (an account of every realm
+ *   holding one would reach all of it);
+ * - `policies`, `jit-grants`, and `data-nodes`, whose mutating overlay policy,
+ *   JIT approval/revocation, and data-bucket policy scopes are admin-delegated
+ *   for automation and AI agents (`data-audit` stays delegable as read-only
+ *   within realm scope, matching `flow-records`).
  */
 const ADMIN_DELEGATED: readonly ResourceId[] = [
   'pki-authorities',
   'pki-certificates',
   'endpoints',
   'audit-logs',
+  'policies',
+  'jit-grants',
+  'data-nodes',
 ];
 
 /**

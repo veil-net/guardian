@@ -247,6 +247,9 @@ export function mayNotDo(scopes: readonly ServiceAccountScope[]): string[] {
     !held.has("node-control:write") && "block or unblock nodes",
     !held.has("nodes:write") && "commission or remove nodes",
     !held.has("realms:write") && "change realms",
+    !held.has("policies:write") && "change overlay policies",
+    !held.has("jit-grants:write") && "approve or revoke JIT grants",
+    !held.has("data-nodes:write") && "change data-bucket policies",
     !held.has("inventory:write") && "publish Discover's plan and report",
     "change people or service accounts",
   ].filter((x): x is string => !!x)

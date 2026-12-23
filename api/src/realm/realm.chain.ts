@@ -19,12 +19,7 @@ export const toNanos = (at: Date): bigint => BigInt(at.getTime()) * 1_000_000n;
  * `policy` and `data` act on members, realm policy, or PQC data buckets.
  */
 export type Power =
-  | 'telemetry'
-  | 'block'
-  | 'taint'
-  | 'subnets'
-  | 'policy'
-  | 'data';
+  'telemetry' | 'block' | 'taint' | 'subnets' | 'policy' | 'data';
 
 /** The powers that act on another member, realm policy, or data policy, which an operator asks for. */
 export type ControlPower = Exclude<Power, 'telemetry'>;
@@ -241,6 +236,7 @@ const MAX_DELEGATIONS = 7;
 /** What a chain grants: each power that every one of its delegations grants. */
 export function grantsOf(links: bigint[]): Grants {
   const every = (bit: bigint) =>
+    links.length > 0 &&
     links.every((caps) => (caps & ALL) !== 0n || (caps & bit) !== 0n);
 
   return {

@@ -33,7 +33,7 @@ describe('the control DTOs hold what anchor holds', () => {
     expect(await reason('é'.repeat(129))).not.toEqual([]);
   });
 
-  it('accepts policy, data, and all five control powers and rejects unknown ones', async () => {
+  it('accepts policy, data, and all five control powers and rejects invalid ones', async () => {
     const powersOf = (powers: string[]) =>
       problems(plainToInstance(IssueControlCredentialDto, { powers }));
 
@@ -42,6 +42,9 @@ describe('the control DTOs hold what anchor holds', () => {
     expect(
       await powersOf(['block', 'taint', 'subnets', 'policy', 'data']),
     ).toEqual([]);
+    expect(await powersOf([])).not.toEqual([]);
+    expect(await powersOf(['policy', 'policy'])).not.toEqual([]);
+    expect(await powersOf(['telemetry'])).not.toEqual([]);
     expect(await powersOf(['unknown'])).not.toEqual([]);
   });
 });

@@ -355,21 +355,21 @@ export class RealmControlService {
               'Control credentials are issued only when GUARDIAN_CONSOLE_CONTROL=off.',
           );
         }
+        // CLI control manifests carry raw anchor capability bits: `policy`
+        // and `data` authorize incident-response orders and data freezes as
+        // well as rules, bypassing console-scoped RBAC, so both remain
+        // admin-only here (only `subnets` is manager-grantable).
         const adminOnly = powers.filter((p) => p !== 'subnets');
         if (adminOnly.length && !roles.includes(GuardianRole.Admin)) {
-          const list =
-            adminOnly.length > 1
-              ? `${adminOnly.slice(0, -1).join(', ')} and ${adminOnly.at(-1)}`
-              : adminOnly[0];
           throw new ForbiddenException(
-            `Only an admin can grant the ${list} ${adminOnly.length > 1 ? 'powers' : 'power'}.`,
+            `Only an admin can grant the ${joinList(adminOnly, 'and')} ${adminOnly.length > 1 ? 'powers' : 'power'}.`,
           );
         }
         const grants = await this.realms.grants();
         const withheld = powers.filter((p) => !grants[p]);
         if (withheld.length) {
           throw new ConflictException(
-            `This guardian's delegation does not grant ${withheld.join(' or ')}.`,
+            `This guardian's delegation does not grant ${joinList(withheld, 'or')}.`,
           );
         }
 
@@ -570,4 +570,10 @@ function unbound(entry: string): string {
 /** The same, inside anchor's words about an entry. */
 function scrubBindings(message: string): string {
   return message.replace(/@[^\s,;:'")\]]+/g, '@…');
+}
+
+function joinList(items: readonly string[], conjunction: 'and' | 'or'): string {
+  return items.length > 1
+    ? `${items.slice(0, -1).join(', ')} ${conjunction} ${items.at(-1)}`
+    : items[0];
 }

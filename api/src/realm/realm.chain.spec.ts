@@ -85,4 +85,19 @@ describe('grantsOf', () => {
       data: true,
     });
   });
+
+  it('fails closed for empty links, zero caps, and unknown reserved bits', () => {
+    const NONE = {
+      telemetry: false,
+      block: false,
+      taint: false,
+      subnets: false,
+      policy: false,
+      data: false,
+    };
+    expect(grantsOf([])).toEqual(NONE);
+    expect(grantsOf([0n])).toEqual(NONE);
+    expect(grantsOf([ALL, 0n])).toEqual(NONE);
+    expect(grantsOf([1n << 22n])).toEqual(NONE);
+  });
 });

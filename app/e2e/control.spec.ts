@@ -309,7 +309,7 @@ test.describe("with console control off", () => {
     await card(page, "Control from the CLI").getByRole("button", { name: "Issue control credential" }).click()
     const form = dialog(page, "Control credential for office")
     await expect(form.getByRole("checkbox", { name: "Networks" })).toBeEnabled()
-    // Block and compartments are an admin's: absent, not disabled.
+    // Block, compartments, policy and data are an admin's: absent, not disabled.
     await expect(form.getByRole("checkbox")).toHaveCount(1)
     await expect(form).not.toContainText("requires the Admin role")
   })

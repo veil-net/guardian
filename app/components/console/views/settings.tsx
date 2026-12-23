@@ -280,7 +280,7 @@ function SettingsAdminView() {
     {
       k: "Console control",
       d: consoleControl
-        ? "Operators block nodes, move compartments and change served networks from this console, through each realm’s admin node."
+        ? "Operators block nodes, move compartments, change served networks, and manage overlay or data policies from this console, through each realm’s admin node."
         : "No admin node holds a power over members. Operators perform these actions from conflux with a control credential.",
       ...(consoleControl ? { st: { tone: "ok" as const, word: "On" } } : { st: { tone: "muted" as const, word: "Off" }, note: "CLI" }),
       src: "GUARDIAN_CONSOLE_CONTROL · secrets/.env",
@@ -295,8 +295,8 @@ function SettingsAdminView() {
     { k: "Block", d: "Exclude a node from every member of its realm, or restore it. Held for at most 10 minutes, for a single action.", ...acting("block", "Admin"), src: "credential · chain" },
     { k: "Compartments", d: "Move a running node to other compartments. Its credential retains the compartments it was commissioned with.", ...acting("taint", "Admin"), src: "credential · chain" },
     { k: "Networks served", d: "Change which networks a node routes for its realm. Running conflux up --subnet on the node resets them.", ...acting("subnets", "Manager and Admin"), src: "credential · chain" },
-    { k: "Policy", d: "Publish replicated overlay rules, quarantine, JIT grants, active defense, and incident-response orders. Held for at most 10 minutes, for a single action.", ...acting("policy", "Admin"), src: "credential · chain" },
-    { k: "Data", d: "Publish PQC data-bucket access policies and anti-ransomware write freezes. Held for at most 10 minutes, for a single action.", ...acting("data", "Admin"), src: "credential · chain" },
+    { k: "Policy", d: "Publish replicated overlay rules, quarantine, JIT grants, active defense, and incident-response orders. Held for at most 10 minutes, for a single action. CLI credentials remain Admin-only.", ...acting("policy", "Manager and Admin"), src: "credential · chain" },
+    { k: "Data", d: "Publish PQC data-bucket access policies and anti-ransomware write freezes. Held for at most 10 minutes, for a single action. CLI credentials remain Admin-only.", ...acting("data", "Manager and Admin"), src: "credential · chain" },
   ]
 
   const tabs: SegmentItem<SettingsSection>[] = SECTIONS.map((s) => ({

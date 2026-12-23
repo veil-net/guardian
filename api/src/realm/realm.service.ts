@@ -15,7 +15,10 @@ import { randomBytes } from 'node:crypto';
 
 import { AnchorClient } from '../anchor/anchor.client';
 import { isExpiredDelegationError } from '../anchor/anchor.errors';
-import { Capability } from '../anchor/gen/anchor/v1/credentials';
+import {
+  Capability,
+  CredentialLink_Kind,
+} from '../anchor/gen/anchor/v1/credentials';
 import type { GuardianConfig } from '../config/guardian.config';
 import { credentialWindow } from '../conflux-node/conflux-node.credential';
 import { sealedAt } from '../crypto/seal';
@@ -40,6 +43,7 @@ import {
   CAPABILITY,
   POWERS,
   RealmChainVerifier,
+  grantsOf,
   inline,
   toNanos,
   type Grants,
@@ -718,17 +722,44 @@ export class RealmService {
       return 0;
     }
 
-    // Due: coming up, or signed under a chain of ours that has since been
-    // replaced -- every sub-realm's stored chain embeds the guardian realm's,
-    // so one re-signed before the last replacement still carries the old link.
-    // That second rule is what re-signs one that failed when the replacement
-    // was adopted, on the next pass rather than at its own expiry.
-    const stale = children.filter(
-      (child) =>
+    // Due: coming up, signed under a chain of ours that has since been
+    // replaced (every sub-realm's stored chain embeds the guardian realm's, so
+    // one re-signed before the last replacement still carries the old link),
+    // or missing any capability our current root chain grants (e.g. an upgraded
+    // stack whose pre-existing sub-realms still hold the old 4-cap chain
+    // without `CAPABILITY_POLICY` / `CAPABILITY_DATA`).
+    const parentGrants = await this.grants(parent).catch(() => null);
+    const stale: RealmRow[] = [];
+    for (const child of children) {
+      if (
         options.all ||
         child.notAfter <= due ||
-        child.updatedAt < parent.updatedAt,
-    );
+        child.updatedAt < parent.updatedAt
+      ) {
+        stale.push(child);
+        continue;
+      }
+      if (parentGrants && typeof this.anchor.inspectCredential === 'function') {
+        try {
+          const read = await this.anchor.inspectCredential(
+            Buffer.from(child.chain, 'base64'),
+            inline(Buffer.from(guardianRow.genesis, 'hex')),
+          );
+          const realmLinks = read.links.filter(
+            (link) => link.kind === CredentialLink_Kind.KIND_REALM,
+          );
+          const childGrants = grantsOf(realmLinks.map((link) => link.caps));
+          if (POWERS.some((p) => parentGrants[p] && !childGrants[p])) {
+            stale.push(child);
+          }
+        } catch (error) {
+          this.logger.warn(
+            `Could not inspect sub-realm ${child.name} for missing capabilities: ` +
+              `${(error as Error)?.message ?? String(error)}`,
+          );
+        }
+      }
+    }
     const rootSeed = this.rootSeed(parent);
     const parentChain = Buffer.from(parent.chain, 'base64');
 

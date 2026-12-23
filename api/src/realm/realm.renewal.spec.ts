@@ -189,4 +189,33 @@ describe('RealmService delegation renewal', () => {
     );
     expect(resigned().sort()).toEqual(['a', 'b', 'c']);
   });
+
+  it('re-signs active sub-realms lacking capabilities the parent grants, leaving current ones alone', async () => {
+    const { service, children, resigned } = setup();
+    for (const child of children) {
+      child.notAfter = new Date(Date.now() + 100 * DAY);
+      child.updatedAt = new Date();
+    }
+    const FOUR_CAPS = (1n << 16n) | (1n << 17n) | (1n << 18n) | (1n << 19n);
+    const SIX_CAPS = FOUR_CAPS | (1n << 20n) | (1n << 21n);
+    const inspectCredential = jest.fn((chain: Buffer) => {
+      const name = chain.toString();
+      if (name === 'chain-b') {
+        return Promise.reject(new Error('transient parse error'));
+      }
+      const caps = name === 'chain-a' ? FOUR_CAPS : SIX_CAPS;
+      return Promise.resolve({
+        links: [{ kind: 1, caps }],
+      });
+    });
+    (
+      service as unknown as {
+        anchor: { inspectCredential: typeof inspectCredential };
+      }
+    ).anchor.inspectCredential = inspectCredential;
+
+    await expect(service.renewDelegations()).resolves.toBe(1);
+    expect(inspectCredential).toHaveBeenCalledTimes(3);
+    expect(resigned()).toEqual(['a']);
+  });
 });

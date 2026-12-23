@@ -45,7 +45,7 @@ Unrecognised fields are preserved verbatim across renewals: `enrol.Manifest` sto
 | `listenPort` | Genesis nodes only | Public listen port from `publicAddr` (overridable via `--port`) |
 | `fallbackListen`, `fallbackDomain`, `fallbackPath` | Genesis nodes with fallback enabled | TCP fallback listener (`:<port>`), optional ACME domain (`tls: "acme"`), and HTTPS path when HTTPS carrier is enabled; imported once at `conflux enrol` |
 | `gateway`, `exit` | Gateway members only | `gateway: true` (and `exit: true` for internet exit). Used by `conflux enrol` strictly to print the matching `Next:` command hint (`conflux up --serve-exit --gateway` or `conflux up --gateway --subnet SUBNET`); never applied automatically |
-| `dataNode`, `outboundOnly` | Optional boolean hints | `dataNode: true` (commissioned as a PQC RAID data node) and `outboundOnly: true` (commissioned as outbound-only). Used by `conflux enrol` strictly to print the matching `Next:` command hint (`conflux datanode`, `--data`, or `--outbound-only`); never applied automatically |
+| `dataNode`, `outboundOnly` | Optional boolean hints | `dataNode: true` (commissioned as a PQC RAID data node; `conflux`-only) and `outboundOnly: true` (commissioned as outbound-only; also read directly by `anchorctl start -manifest`). Used by `conflux enrol` strictly to print the matching `Next:` command hint (`conflux datanode`, `--data`, or `--outbound-only`); never applied automatically by `conflux enrol` |
 
 ---
 
@@ -240,7 +240,7 @@ When `GUARDIAN_CONSOLE_CONTROL=off`, `POST /realms/:id/control-credentials` issu
 | `renewalUrl`, `renewalAuth`, `renewalSecret` | **All omitted** so `conflux` treats the manifest as fixed-term |
 | `ipv4`, `export`, `listenPort`, `lanDiscovery` | Omitted |
 
-Operators install the manifest on a host without an existing `conflux` credential, run control commands (`conflux connect`, `block`, `unblock`, `taints`, `subnets`, `policy-rules`, `quarantine`, `unquarantine`, `jit`, `revoke-jit`, `kill-flows`, `rekey`, `data-acl`, `data-freeze`), and clean up with `conflux uninstall --yes`.
+Operators install the manifest on a host without an existing `conflux` credential, run control commands (`conflux connect`, `block`, `unblock`, `taints`, `subnets`, `policy-rules`, `rate-limits`, `residency`, `canary`, `active-defense`, `crypto-gate`, `dns`, `quarantine`, `unquarantine`, `jit`, `revoke-jit`, `kill-flows`, `rekey`, `data-acl`, `data-freeze`), and clean up with `conflux uninstall --yes`.
 
 ---
 

@@ -73,7 +73,15 @@ export const MANAGER_HOLDS: ReadonlySet<string> = new Set([
   "audit-workspaces:read",
 ])
 /** What only an admin hands to a service account, an agent included: the API's `ADMIN_DELEGATED` (`delegablePermissions`). */
-const ADMIN_DELEGATED = ["pki-authorities", "pki-certificates", "endpoints", "audit-logs"]
+const ADMIN_DELEGATED = [
+  "pki-authorities",
+  "pki-certificates",
+  "endpoints",
+  "audit-logs",
+  "policies",
+  "jit-grants",
+  "data-nodes",
+]
 /** What a manager may hand to a service account, their own agent included: what they hold but for what an admin alone delegates. */
 export const MANAGER_DELEGATES: ReadonlySet<string> = new Set(
   [...MANAGER_HOLDS].filter((p) => !ADMIN_DELEGATED.includes(p.slice(0, p.indexOf(":"))))
@@ -89,6 +97,10 @@ const USER_HOLDS: ReadonlySet<string> = new Set([
   "telemetry:read",
   "data-audit:read",
 ])
+/** What a user may hand to their own AI agent: what they hold minus `ADMIN_DELEGATED` (matching `delegablePermissions`). */
+const USER_DELEGATES: ReadonlySet<string> = new Set(
+  [...USER_HOLDS].filter((p) => !ADMIN_DELEGATED.includes(p.slice(0, p.indexOf(":"))))
+)
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 const HOUR = 3_600_000
 const MINUTE = 60_000
@@ -572,7 +584,7 @@ export function createFixtureAgents(opts: {
   }
   /** Whether the agent's owner holds a scope: what an admin gave it goes back on only then (the API's `ownerMay`). */
   const ownerMay = (s: AgentState) => (scope: ServiceAccountScope) =>
-    s.ownerAdmin || (s.ownerUser ? USER_HOLDS : MANAGER_DELEGATES).has(scope)
+    s.ownerAdmin || (s.ownerUser ? USER_DELEGATES : MANAGER_DELEGATES).has(scope)
   /** A path's task (`ParseEnumPipe`), or a query's (`@IsIn`). */
   const taskOf = (t: string | undefined, from: "path" | "query"): AgentTask => {
     if (t === "hunt" || t === "quantum-safety") return t

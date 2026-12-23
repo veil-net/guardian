@@ -204,21 +204,30 @@ describe('RBAC resource catalogue', () => {
 
   it('leaves what a manager reaches only in part to an admin to delegate', () => {
     // An account of every realm holding one would reach all of it: every
-    // authority, certificate and endpoint, and the stack's records.
+    // authority, certificate and endpoint, and the stack's records; mutating
+    // policy, JIT, and data-node scopes are likewise admin-delegated.
     const manager = delegablePermissions([GuardianRole.Manager]);
     for (const p of [
       'pki-authorities:read',
       'pki-certificates:write',
       'endpoints:read',
       'audit-logs:read',
+      'policies:read',
+      'policies:write',
+      'jit-grants:write',
+      'data-nodes:write',
+      'idp-integrations:read',
     ] as Permission[]) {
       expect(manager).not.toContain(p);
     }
     expect(manager).toContain('nodes:write');
     expect(manager).toContain('findings:write');
+    expect(manager).toContain('data-audit:read');
     expect(delegablePermissions([GuardianRole.Admin])).toEqual(ALL_PERMISSIONS);
     expect(delegablePermissions([GuardianRole.User])).toEqual(
-      resolveHumanPermissions([GuardianRole.User]),
+      resolveHumanPermissions([GuardianRole.User]).filter(
+        (p) => p !== 'jit-grants:read',
+      ),
     );
   });
 
