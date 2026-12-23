@@ -993,7 +993,20 @@ export type ControlAction =
   | 'credential-issued'
   | 'owner-changed'
   | 'fallback-changed'
-  | 'node-deleted';
+  | 'node-deleted'
+  | 'policy-published'
+  | 'policy-updated'
+  | 'policy-paused'
+  | 'policy-resumed'
+  | 'policy-deleted'
+  | 'policy-expired'
+  | 'jit-requested'
+  | 'jit-granted'
+  | 'jit-approved'
+  | 'jit-denied'
+  | 'jit-extended'
+  | 'jit-revoked'
+  | 'jit-expired';
 
 /** How it went: done, refused by a rule, or failed on the way. */
 export type ControlOutcome = 'done' | 'refused' | 'failed';
@@ -1060,7 +1073,7 @@ export const controlEvents = pgTable(
   (table) => [
     check(
       'control_events_action_valid',
-      sql`${table.action} IN ('blocked', 'unblocked', 'quarantined', 'unquarantined', 'flows-killed', 'rekeyed', 'snapshot-collected', 'taints-moved', 'subnets-set', 'credential-issued', 'owner-changed', 'fallback-changed', 'node-deleted')`,
+      sql`${table.action} IN ('blocked', 'unblocked', 'quarantined', 'unquarantined', 'flows-killed', 'rekeyed', 'snapshot-collected', 'taints-moved', 'subnets-set', 'credential-issued', 'owner-changed', 'fallback-changed', 'node-deleted', 'policy-published', 'policy-updated', 'policy-paused', 'policy-resumed', 'policy-deleted', 'policy-expired', 'jit-requested', 'jit-granted', 'jit-approved', 'jit-denied', 'jit-extended', 'jit-revoked', 'jit-expired')`,
     ),
     check(
       'control_events_outcome_valid',
@@ -1358,6 +1371,11 @@ export const flowRecords = pgTable(
     packetsToServer: bigint('packets_to_server', { mode: 'number' }).notNull(),
     packetsToClient: bigint('packets_to_client', { mode: 'number' }).notNull(),
 
+    /** Policy and JIT attribution from `anchor.observed_flow.{rule_id,grant_id,jit_elevated}`. */
+    ruleId: text('rule_id'),
+    grantId: text('grant_id'),
+    jitElevated: boolean('jit_elevated').notNull().default(false),
+
     /**
      * The handshake's facts that have no column of their own, as the
      * inventory's evidence names them.
@@ -1392,6 +1410,15 @@ export const flowRecords = pgTable(
     index('flow_records_realm_process').on(table.realmId, table.process),
     index('flow_records_realm_unit').on(table.realmId, table.unit),
     index('flow_records_realm_peer').on(table.realmId, table.peer),
+    index('flow_records_realm_rule_end')
+      .on(table.realmId, table.ruleId, table.endTime.desc())
+      .where(sql`${table.ruleId} IS NOT NULL`),
+    index('flow_records_realm_grant_end')
+      .on(table.realmId, table.grantId, table.endTime.desc())
+      .where(sql`${table.grantId} IS NOT NULL`),
+    index('flow_records_realm_jit_end')
+      .on(table.realmId, table.endTime.desc())
+      .where(sql`${table.jitElevated} = true`),
     // The hourly prune.
     index('flow_records_end').on(table.endTime),
   ],
@@ -1515,6 +1542,9 @@ export const refusalRecords = pgTable(
     peer: text('peer'),
     /** What it was for: an overlay address and port, an IPv4 address, what an order asked for. */
     destination: text('destination'),
+    /** Policy and JIT attribution from `anchor.refused.{rule_id,grant_id}`. */
+    ruleId: text('rule_id'),
+    grantId: text('grant_id'),
     /** The stage's overflow row: what found no room among the minute's 4,096 keys. */
     overflow: boolean('overflow').notNull().default(false),
     /** How many over the minute. */
@@ -1535,6 +1565,8 @@ export const refusalRecords = pgTable(
         table.sourceAddress,
         table.peer,
         table.destination,
+        table.ruleId,
+        table.grantId,
         table.overflow,
         table.startTime,
       )
@@ -1544,6 +1576,12 @@ export const refusalRecords = pgTable(
       table.realmId,
       table.sourceAddress,
     ),
+    index('refusal_records_realm_rule_end')
+      .on(table.realmId, table.ruleId, table.endTime.desc())
+      .where(sql`${table.ruleId} IS NOT NULL`),
+    index('refusal_records_realm_grant_end')
+      .on(table.realmId, table.grantId, table.endTime.desc())
+      .where(sql`${table.grantId} IS NOT NULL`),
     // The hourly prune.
     index('refusal_records_end').on(table.endTime),
   ],
