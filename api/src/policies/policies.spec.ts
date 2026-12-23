@@ -1,13 +1,23 @@
 import {
   BadRequestException,
+  ConflictException,
   ForbiddenException,
+  InternalServerErrorException,
+  NotFoundException,
   ServiceUnavailableException,
 } from '@nestjs/common';
+import {
+  Metadata,
+  status as GrpcStatus,
+  type ServiceError,
+} from '@grpc/grpc-js';
+import { BinaryWriter } from '@bufbuild/protobuf/wire';
 
 import type { Actor } from '../common/actor';
+import { Reason, reasonToJSON } from '../anchor/gen/anchor/v1/common';
 import { GuardianRole, type GuardianPrincipal } from '../auth/roles';
 import type { Database } from '../database/database.module';
-import type { RealmPolicyRow } from '../database/schema';
+import type { RealmPolicyRow, RealmPolicyStatus } from '../database/schema';
 import type { AdminNodeClient } from '../observability/admin-node.client';
 import type { AdminNodeService } from '../observability/admin-node.service';
 import type { ControlEventsService } from '../realm-control/control-events.service';
@@ -118,7 +128,12 @@ function makeHarness() {
       fn: (c: AdminNodeClient) => Promise<unknown>,
     ) => fn(adminClient),
   );
-  const adminNodes = { withPower } as unknown as AdminNodeService;
+  const connectPeer = jest.fn(() => Promise.resolve({}));
+  const adminNodes = {
+    consoleActs: true,
+    adminNodeFor: jest.fn(() => ({ connectPeer })),
+    withPower,
+  } as unknown as AdminNodeService;
 
   const events = {
     record: jest.fn((entry: Record<string, unknown>) => {
@@ -150,7 +165,7 @@ function makeHarness() {
   );
   // Spy on repository helpers so unit tests focus on policy logic, RBAC, wire marshalling, redaction, and audit events
   const repo = service as unknown as {
-    sweepExpiredInDb: () => Promise<number>;
+    sweepExpiredInDb: (now: Date, realmId?: string) => Promise<number>;
     findNode: (
       realmId: string,
       nodeId: string,
@@ -175,6 +190,7 @@ function makeHarness() {
     updateRow: (
       policyId: string,
       patch: Partial<RealmPolicyRow>,
+      allowedStatuses?: readonly RealmPolicyStatus[],
     ) => Promise<RealmPolicyRow | null>;
   };
   jest.spyOn(repo, 'sweepExpiredInDb').mockResolvedValue(0);
@@ -190,11 +206,13 @@ function makeHarness() {
           (r) =>
             r.realmId === realmId &&
             (!filter?.kind || r.kind === filter.kind) &&
-            (!filter?.status || r.status === filter.status),
+            (filter?.status
+              ? r.status === filter.status
+              : r.status === 'active' || r.status === 'paused'),
         ),
       ),
     );
-  jest
+  const findRowSpy = jest
     .spyOn(repo, 'findRow')
     .mockImplementation((realmId, policyId) =>
       Promise.resolve(
@@ -239,18 +257,24 @@ function makeHarness() {
     else rows.push(row);
     return Promise.resolve(row);
   });
-  jest.spyOn(repo, 'updateRow').mockImplementation((policyId, patch) => {
-    const idx = rows.findIndex((r) => r.id === policyId);
-    if (idx < 0) return Promise.resolve(null);
-    rows[idx] = { ...rows[idx], ...patch, updatedAt: new Date() };
-    return Promise.resolve(rows[idx]);
-  });
+  jest
+    .spyOn(repo, 'updateRow')
+    .mockImplementation((policyId, patch, allowedStatuses) => {
+      const idx = rows.findIndex((r) => r.id === policyId);
+      if (idx < 0) return Promise.resolve(null);
+      const allowed = allowedStatuses ?? ['active', 'paused', 'expired'];
+      if (!allowed.includes(rows[idx].status)) return Promise.resolve(null);
+      rows[idx] = { ...rows[idx], ...patch, updatedAt: new Date() };
+      return Promise.resolve(rows[idx]);
+    });
 
   const controller = new PoliciesController(service, realmAccess);
   return {
     rows,
     recorded,
     adminClient,
+    connectPeer,
+    findRowSpy,
     withPower,
     realmControl,
     controller,
@@ -749,5 +773,309 @@ describe('PoliciesController & PoliciesService', () => {
 
     expect(h.recorded[0]).toMatchObject({ outcome: 'failed' });
     expect(JSON.stringify(h.recorded[0])).not.toContain('super-secret-zone');
+  });
+
+  function policyRefusal(details: string): ServiceError {
+    const info = new BinaryWriter()
+      .uint32(10)
+      .string(reasonToJSON(Reason.REASON_POLICY_REFUSED))
+      .uint32(18)
+      .string('anchor.v1')
+      .finish();
+    const any = new BinaryWriter()
+      .uint32(10)
+      .string('type.googleapis.com/google.rpc.ErrorInfo')
+      .uint32(18)
+      .bytes(info)
+      .finish();
+    const statusBytes = new BinaryWriter()
+      .uint32(8)
+      .int32(GrpcStatus.PERMISSION_DENIED)
+      .uint32(18)
+      .string(details)
+      .uint32(26)
+      .bytes(any)
+      .finish();
+    const metadata = new Metadata();
+    metadata.set('grpc-status-details-bin', Buffer.from(statusBytes));
+    return Object.assign(new Error(details), {
+      code: GrpcStatus.PERMISSION_DENIED,
+      details,
+      metadata,
+    });
+  }
+
+  it('requires policies:write alongside node-control:write on promoteToBlock and rejects expired policies', async () => {
+    const h = makeHarness();
+    const nodeControlOnly: GuardianPrincipal = {
+      subject: 'sa-nc',
+      username: 'sa-nc',
+      roles: [],
+      clientId: 'guardian-sa-nc',
+      scopes: ['node-control:write'],
+      realmScope: 'all',
+    };
+    await expect(
+      h.controller.promoteToBlock(
+        REALM_ID,
+        POLICY_ID,
+        { reason: 'promote' },
+        nodeControlOnly,
+        ACTOR,
+      ),
+    ).rejects.toThrow(ForbiddenException);
+
+    const created = await h.controller.create(
+      REALM_ID,
+      {
+        kind: 'tarpit',
+        name: 'Slow',
+        targetNodeId: NODE_A,
+        notAfter: new Date(Date.now() + 3600_000).toISOString(),
+        spec: { id: 't1', windowSize: 16, banner: '', trickleIntervalMs: 0 },
+      },
+      ADMIN,
+      ACTOR,
+    );
+    h.rows[0].status = 'expired';
+    await expect(
+      h.controller.promoteToBlock(
+        REALM_ID,
+        created.id,
+        { reason: 'late' },
+        ADMIN,
+        ACTOR,
+      ),
+    ).rejects.toThrow(ConflictException);
+    await expect(
+      h.controller.update(
+        REALM_ID,
+        created.id,
+        { status: 'paused' },
+        ADMIN,
+        ACTOR,
+      ),
+    ).rejects.toThrow(ConflictException);
+    await expect(
+      h.controller.extend(
+        REALM_ID,
+        created.id,
+        { notAfter: new Date(Date.now() + 7200_000).toISOString() },
+        ADMIN,
+        ACTOR,
+      ),
+    ).rejects.toThrow(ConflictException);
+    expect(h.adminClient.deleteTarpit).not.toHaveBeenCalled();
+  });
+
+  it('does not swallow capability refusals on deleteOnWire, while tolerating missing wire policy', async () => {
+    const h = makeHarness();
+    const created = await h.controller.create(
+      REALM_ID,
+      {
+        kind: 'rules',
+        name: 'Realm rules',
+        spec: { rules: [] },
+      },
+      ADMIN,
+      ACTOR,
+    );
+    h.adminClient.deletePolicyRules.mockRejectedValueOnce(
+      policyRefusal("this anchor's realm credential does not grant policy"),
+    );
+    await expect(
+      h.controller.remove(REALM_ID, created.id, ADMIN, ACTOR),
+    ).rejects.toThrow(ConflictException);
+    expect(h.rows[0].status).toBe('active');
+
+    h.adminClient.deletePolicyRules.mockRejectedValueOnce(
+      policyRefusal('no policy rules held for realm'),
+    );
+    await expect(
+      h.controller.remove(REALM_ID, created.id, ADMIN, ACTOR),
+    ).resolves.toMatchObject({ status: 'deleted', reached: 0 });
+  });
+
+  it('calls connectPeer before withPower on node-targeted policy publish and masks raw non-HttpException 500s', async () => {
+    const h = makeHarness();
+    await h.controller.create(
+      REALM_ID,
+      {
+        kind: 'tarpit',
+        name: 'Slow',
+        targetNodeId: NODE_A,
+        notAfter: new Date(Date.now() + 3600_000).toISOString(),
+        spec: { id: 't1', windowSize: 16, banner: '', trickleIntervalMs: 0 },
+      },
+      ADMIN,
+      ACTOR,
+    );
+    expect(h.connectPeer).toHaveBeenCalledWith(ANCHOR_A, 10_000);
+    expect(h.connectPeer.mock.invocationCallOrder[0]).toBeLessThan(
+      h.withPower.mock.invocationCallOrder[0],
+    );
+
+    h.adminClient.publishTarpit.mockRejectedValueOnce(
+      new Error('SELECT secret_col FROM internal_tbl'),
+    );
+    await expect(
+      h.controller.create(
+        REALM_ID,
+        {
+          kind: 'tarpit',
+          name: 'Boom',
+          targetNodeId: NODE_A,
+          notAfter: new Date(Date.now() + 3600_000).toISOString(),
+          spec: { id: 't2', windowSize: 16, banner: '', trickleIntervalMs: 0 },
+        },
+        ADMIN,
+        ACTOR,
+      ),
+    ).rejects.toThrow(new InternalServerErrorException('Policy operation failed.'));
+  });
+
+  it('fixes simulateRules id tie-break, CIDR containment shadowing, unknown target 404, taint-oracle closure, and taintsRedacted', async () => {
+    const h = makeHarness();
+    await h.controller.create(
+      REALM_ID,
+      {
+        kind: 'rules',
+        name: 'Simulator rules',
+        spec: {
+          rules: [
+            {
+              id: 'z-allow',
+              action: 'allow',
+              peerKind: 'any',
+              dstKind: 'prefix',
+              dstPrefix: '10.0.0.0/24',
+              proto: 6,
+              portMin: 443,
+              portMax: 443,
+              priority: 100,
+            },
+            {
+              id: 'a-allow',
+              action: 'allow',
+              peerKind: 'any',
+              dstKind: 'prefix',
+              dstPrefix: '10.0.0.0/8',
+              proto: 6,
+              portMin: 443,
+              portMax: 443,
+              priority: 100,
+            },
+            {
+              id: 'taint-1',
+              action: 'allow',
+              peerKind: 'taint',
+              taint: 'alpha',
+              dstKind: 'prefix',
+              dstPrefix: '10.1.0.0/24',
+              proto: 6,
+              portMin: 80,
+              portMax: 80,
+              priority: 50,
+            },
+            {
+              id: 'taint-2',
+              action: 'allow',
+              peerKind: 'taint',
+              taint: 'alpha',
+              dstKind: 'prefix',
+              dstPrefix: '10.1.0.0/24',
+              proto: 6,
+              portMin: 80,
+              portMax: 80,
+              priority: 40,
+            },
+          ],
+        },
+      },
+      ADMIN,
+      ACTOR,
+    );
+
+    const [viewAsAuditor] = await h.controller.list(REALM_ID, {}, AUDITOR);
+    expect(viewAsAuditor.taintsRedacted).toBe(true);
+    const [viewAsAdmin] = await h.controller.list(REALM_ID, {}, ADMIN);
+    expect(viewAsAdmin.taintsRedacted).toBe(false);
+
+    const asAdmin = await h.controller.simulate(
+      REALM_ID,
+      { sourceKind: 'any', dstIp: '10.0.0.5', proto: 6, port: 443 },
+      ADMIN,
+    );
+    expect(asAdmin.matchedRuleId).toBe('a-allow');
+    expect(asAdmin.shadowedRules.map((s) => s.ruleId)).toEqual([
+      'z-allow',
+      'taint-2',
+    ]);
+
+    const asAuditor = await h.controller.simulate(
+      REALM_ID,
+      { sourceKind: 'any', dstIp: '10.0.0.5', proto: 6, port: 443 },
+      AUDITOR,
+    );
+    expect(asAuditor.shadowedRules.map((s) => s.ruleId)).toEqual(['z-allow']);
+
+    await expect(
+      h.controller.simulate(
+        REALM_ID,
+        {
+          sourceKind: 'any',
+          dstIp: '10.0.0.5',
+          proto: 6,
+          port: 443,
+          targetNodeId: '6f1c2a5e-0000-4000-8000-0000000000ff',
+        },
+        ADMIN,
+      ),
+    ).rejects.toThrow(NotFoundException);
+  });
+
+  it('skips wire delete for unswept expired policy on remove and returns deleted view in promoteToBlock without redundant final lookup', async () => {
+    const h = makeHarness();
+    const created = await h.controller.create(
+      REALM_ID,
+      {
+        kind: 'tarpit',
+        name: 'Expiring',
+        targetNodeId: NODE_A,
+        notAfter: new Date(Date.now() + 3600_000).toISOString(),
+        spec: { id: 't-exp', windowSize: 16, banner: '', trickleIntervalMs: 0 },
+      },
+      ADMIN,
+      ACTOR,
+    );
+    h.rows[0].notAfter = new Date(Date.now() - 1000);
+    h.withPower.mockClear();
+    await h.controller.remove(REALM_ID, created.id, ADMIN, ACTOR);
+    expect(h.withPower).not.toHaveBeenCalled();
+
+    h.rows.length = 0;
+    const p2 = await h.controller.create(
+      REALM_ID,
+      {
+        kind: 'tarpit',
+        name: 'Promote',
+        targetNodeId: NODE_A,
+        notAfter: new Date(Date.now() + 3600_000).toISOString(),
+        spec: { id: 't-pro', windowSize: 16, banner: '', trickleIntervalMs: 0 },
+      },
+      ADMIN,
+      ACTOR,
+    );
+    h.findRowSpy.mockClear();
+    const promoted = await h.controller.promoteToBlock(
+      REALM_ID,
+      p2.id,
+      { reason: 'escalate' },
+      ADMIN,
+      ACTOR,
+    );
+    expect(promoted.policy.status).toBe('deleted');
+    // 1 initial load + 1 reload inside KeyedTurns lock (no 3rd reload after remove)
+    expect(h.findRowSpy).toHaveBeenCalledTimes(2);
   });
 });

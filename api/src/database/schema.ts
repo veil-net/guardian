@@ -976,7 +976,8 @@ export const accountEvents = pgTable(
 );
 
 /**
- * What an operator did to a node: through its realm's admin node, or, for
+ * What an operator (or the expiry reaper) did to a node or realm: through its
+ * realm's admin node (including policy and JIT lifecycle actions), or, for
  * `owner-changed`, `fallback-changed`, and `node-deleted`, to guardian's own
  * record of it.
  */

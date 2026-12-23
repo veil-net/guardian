@@ -2,6 +2,7 @@ import {
   Body,
   Controller,
   Delete,
+  ForbiddenException,
   Get,
   Param,
   ParseUUIDPipe,
@@ -161,6 +162,11 @@ export class PoliciesController {
     @CurrentUser() user: GuardianPrincipal,
     @CurrentActor() actor: Actor,
   ): Promise<{ blocked: BlockedView; policy: PolicyView }> {
+    if (!canWritePolicies(user)) {
+      throw new ForbiddenException(
+        'Promoting a policy to a block requires policies:write permission.',
+      );
+    }
     await this.realmAccess.assertRealmAccess(realmId, user, 'operator');
     return this.policies.promoteToBlock(
       realmId,

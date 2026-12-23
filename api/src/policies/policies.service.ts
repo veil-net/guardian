@@ -1,28 +1,20 @@
 import {
-  BadGatewayException,
   BadRequestException,
   ConflictException,
   ForbiddenException,
-  GatewayTimeoutException,
-  HttpException,
   Inject,
   Injectable,
-  InternalServerErrorException,
   Logger,
   NotFoundException,
-  ServiceUnavailableException,
   type OnApplicationBootstrap,
   type OnApplicationShutdown,
 } from '@nestjs/common';
-import { and, desc, eq, inArray, lte } from 'drizzle-orm';
-import { isIPv4, isIPv6 } from 'node:net';
+import { and, desc, eq, inArray, lte, ne } from 'drizzle-orm';
 
-import { anchorReason, isServiceError } from '../anchor/anchor.errors';
 import {
   CryptoGateMode,
   CryptoUnknownAction,
   DNSSinkholeAction,
-  Reason,
 } from '../anchor/gen/anchor/v1/common';
 import {
   CanaryAction,
@@ -32,6 +24,7 @@ import {
 } from '../anchor/gen/anchor/v1/node';
 import type { Actor } from '../common/actor';
 import { everyHour, type Hourly } from '../common/hourly';
+import { KeyedTurns } from '../common/turns';
 import { DRIZZLE, type Database } from '../database/database.module';
 import {
   nodes,
@@ -43,14 +36,10 @@ import {
 import type { AdminNodeClient } from '../observability/admin-node.client';
 import { AdminNodeService } from '../observability/admin-node.service';
 import { ControlEventsService } from '../realm-control/control-events.service';
-import { controlError } from '../realm-control/control.errors';
 import { parseFutureNotAfter } from '../realm-control/realm-control.controller';
-import { parseIpv4, parseIpv6Groups } from '../realm-control/realm-control.dto';
-import {
-  RealmControlService,
-  scrubBindings,
-} from '../realm-control/realm-control.service';
 import type { BlockedView } from '../realm-control/realm-control.dto';
+import { RealmControlService } from '../realm-control/realm-control.service';
+import { toNanos as dateToNanos } from '../realm/realm.chain';
 import {
   collectPolicySpecTaints,
   isActiveDefenseKind,
@@ -67,6 +56,13 @@ import {
   type SimulationResult,
   type UpdatePolicyDto,
 } from './policies.dto';
+import {
+  cidrContains,
+  CONNECT_MS,
+  ipInCidr,
+  isMissingWirePolicyError,
+  runWireAction,
+} from './policy-wire';
 
 const SPREAD_MS = 60_000;
 const SYSTEM_ACTOR: Actor = {
@@ -89,45 +85,18 @@ const isRecord = (v: unknown): v is Record<string, unknown> =>
 const str = (v: unknown, fallback = ''): string =>
   typeof v === 'string' ? v : fallback;
 
-function toNanos(date: Date | null | undefined): bigint {
-  return date ? BigInt(date.getTime()) * 1_000_000n : 0n;
-}
+const toNanos = (date: Date | null | undefined): bigint =>
+  date ? dateToNanos(date) : 0n;
 
-function ipInCidr(ip: string, cidr: string): boolean {
-  const [net, bitsStr] = cidr.split('/');
-  if (!net || !bitsStr) return false;
-  const bits = Number(bitsStr);
-  if (isIPv4(ip) && isIPv4(net)) {
-    const a = parseIpv4(ip);
-    const b = parseIpv4(net);
-    if (!a || !b) return false;
-    const ipNum = ((a[0] << 24) >>> 0) + (a[1] << 16) + (a[2] << 8) + a[3];
-    const netNum = ((b[0] << 24) >>> 0) + (b[1] << 16) + (b[2] << 8) + b[3];
-    if (bits === 0) return true;
-    const mask = (0xffffffff << (32 - bits)) >>> 0;
-    return (ipNum & mask) >>> 0 === (netNum & mask) >>> 0;
-  }
-  if (isIPv6(ip) && isIPv6(net)) {
-    const a = parseIpv6Groups(ip);
-    const b = parseIpv6Groups(net);
-    if (!a || !b) return false;
-    let remaining = bits;
-    for (let i = 0; i < 8 && remaining > 0; i++) {
-      const take = Math.min(16, remaining);
-      const mask = (0xffff << (16 - take)) & 0xffff;
-      if ((a[i] & mask) !== (b[i] & mask)) return false;
-      remaining -= take;
-    }
-    return true;
-  }
-  return false;
-}
+const isPast = (date: Date | null | undefined, now = Date.now()): boolean =>
+  date !== null && date !== undefined && date.getTime() <= now;
 
 @Injectable()
 export class PoliciesService
   implements OnApplicationBootstrap, OnApplicationShutdown
 {
   private readonly logger = new Logger(PoliciesService.name);
+  private readonly turns = new KeyedTurns();
   private hourly?: Hourly;
 
   constructor(
@@ -159,7 +128,7 @@ export class PoliciesService
     query: ListPoliciesQueryDto,
     includeTaints: boolean,
   ): Promise<PolicyView[]> {
-    await this.sweepExpiredInDb(new Date());
+    await this.sweepExpiredInDb(new Date(), realmId);
     const rows = await this.listRows(realmId, query);
     return rows.map((r) => toPolicyView(r, includeTaints));
   }
@@ -169,7 +138,7 @@ export class PoliciesService
     policyId: string,
     includeTaints: boolean,
   ): Promise<PolicyView> {
-    await this.sweepExpiredInDb(new Date());
+    await this.sweepExpiredInDb(new Date(), realmId);
     const row = await this.findRow(realmId, policyId);
     if (!row) throw new NotFoundException('Policy not found.');
     return toPolicyView(row, includeTaints);
@@ -198,59 +167,65 @@ export class PoliciesService
       await this.resolveTargets(realmId, dto.kind, dto.targetNodeId, dto.spec);
     const sensitive = collectPolicySpecTaints(dto.kind, dto.spec);
 
-    const reached = await this.runPolicyAction(
-      realmId,
-      targetNode?.id ?? null,
-      'policy-published',
-      actor,
-      { kind: dto.kind, targetKey, taintCount: sensitive.length },
-      sensitive,
-      () =>
-        this.adminNodes.withPower(realmId, 'policy', (client) =>
-          this.publishOnWire(
-            client,
-            dto.kind,
-            targetKey,
-            dto.spec,
-            notAfter,
-            honeypotAnchorId,
-          ),
-        ),
-    );
+    return this.turns.run(`${realmId}:${dto.kind}:${targetKey}`, async () => {
+      await this.sweepExpiredInDb(new Date(), realmId);
 
-    const saved = await this.upsertActiveRow({
-      realmId,
-      kind: dto.kind,
-      name: dto.name.trim(),
-      targetKey,
-      targetSecondary: '',
-      targetNodeId: targetNode?.id ?? null,
-      spec: dto.spec,
-      notAfter,
-      reached,
-      createdBySubject: actor.subject,
-      createdByUsername: actor.username,
-      updatedBySubject: actor.subject,
-      updatedByUsername: actor.username,
-    });
+      const reached = await this.runPolicyAction(
+        realmId,
+        targetNode?.id ?? null,
+        'policy-published',
+        actor,
+        { kind: dto.kind, targetKey, taintCount: sensitive.length },
+        sensitive,
+        async () => {
+          await this.connectTarget(realmId, targetKey);
+          return this.adminNodes.withPower(realmId, 'policy', (client) =>
+            this.publishOnWire(
+              client,
+              dto.kind,
+              targetKey,
+              dto.spec,
+              notAfter,
+              honeypotAnchorId,
+            ),
+          );
+        },
+      );
 
-    await this.events.record({
-      actor,
-      realmId,
-      nodeId: targetNode?.id ?? null,
-      action: 'policy-published',
-      outcome: 'done',
-      details: {
-        policyId: saved.id,
+      const saved = await this.upsertActiveRow({
+        realmId,
         kind: dto.kind,
+        name: dto.name.trim(),
         targetKey,
+        targetSecondary: '',
+        targetNodeId: targetNode?.id ?? null,
+        spec: dto.spec,
+        notAfter,
         reached,
-        notAfter: notAfter ? notAfter.toISOString() : null,
-        taintCount: sensitive.length,
-      },
-    });
+        createdBySubject: actor.subject,
+        createdByUsername: actor.username,
+        updatedBySubject: actor.subject,
+        updatedByUsername: actor.username,
+      });
 
-    return toPolicyView(saved, includeTaints);
+      await this.events.record({
+        actor,
+        realmId,
+        nodeId: targetNode?.id ?? null,
+        action: 'policy-published',
+        outcome: 'done',
+        details: {
+          policyId: saved.id,
+          kind: dto.kind,
+          targetKey,
+          reached,
+          notAfter: notAfter ? notAfter.toISOString() : null,
+          taintCount: sensitive.length,
+        },
+      });
+
+      return toPolicyView(saved, includeTaints);
+    });
   }
 
   async update(
@@ -265,122 +240,177 @@ export class PoliciesService
     if (!existing || existing.status === 'deleted') {
       throw new NotFoundException('Policy not found.');
     }
-    if (existing.kind === 'redirect' && !canRedirect) {
+    return this.updateLoaded(
+      realmId,
+      existing,
+      dto,
+      actor,
+      includeTaints,
+      canRedirect,
+    );
+  }
+
+  private async updateLoaded(
+    realmId: string,
+    loaded: RealmPolicyRow,
+    dto: UpdatePolicyDto,
+    actor: Actor,
+    includeTaints: boolean,
+    canRedirect: boolean,
+  ): Promise<PolicyView> {
+    if (loaded.kind === 'redirect' && !canRedirect) {
       throw new ForbiddenException(
         'Honeypot redirect policies require node-control:write permission.',
       );
     }
 
-    const kind = existing.kind as Pr3PolicyKind;
-    const nextSpec = dto.spec ?? existing.spec;
-    const nextName = dto.name?.trim() ?? existing.name;
-    const nextStatus =
-      dto.status ?? (existing.status === 'paused' ? 'paused' : 'active');
-    const nextNotAfter =
-      dto.notAfter !== undefined
-        ? this.parsePolicyExpiry(kind, dto.notAfter)
-        : existing.notAfter;
+    return this.turns.run(
+      `${realmId}:${loaded.kind}:${loaded.targetKey}`,
+      async () => {
+        const existing =
+          (await this.findRow(realmId, loaded.id)) ?? loaded;
+        if (existing.status === 'deleted') {
+          throw new NotFoundException('Policy not found.');
+        }
+        if (
+          existing.status === 'expired' ||
+          (existing.status === 'active' && isPast(existing.notAfter))
+        ) {
+          throw new ConflictException(
+            'Expired policies cannot be modified; publish a new policy instead.',
+          );
+        }
 
-    if (dto.spec !== undefined) {
-      const errs = validatePolicySpec(kind, nextSpec, existing.targetNodeId);
-      if (errs.length > 0) throw new BadRequestException(errs.join('; '));
-    }
+        const kind = existing.kind as Pr3PolicyKind;
+        const nextSpec = dto.spec ?? existing.spec;
+        const nextName = dto.name?.trim() ?? existing.name;
+        const nextStatus =
+          dto.status ?? (existing.status === 'paused' ? 'paused' : 'active');
+        const nextNotAfter =
+          dto.notAfter !== undefined
+            ? this.parsePolicyExpiry(kind, dto.notAfter)
+            : existing.notAfter;
 
-    const sensitive = collectPolicySpecTaints(kind, nextSpec);
-    let reached = existing.reached;
-    let action: ControlAction = 'policy-updated';
+        if (dto.spec !== undefined) {
+          const errs = validatePolicySpec(
+            kind,
+            nextSpec,
+            existing.targetNodeId,
+          );
+          if (errs.length > 0) throw new BadRequestException(errs.join('; '));
+        }
 
-    if (nextStatus === 'paused' && existing.status !== 'paused') {
-      action = 'policy-paused';
-      reached = await this.runPolicyAction(
-        realmId,
-        existing.targetNodeId,
-        action,
-        actor,
-        {
-          policyId,
-          kind,
-          targetKey: existing.targetKey,
-          taintCount: sensitive.length,
-        },
-        sensitive,
-        () =>
-          this.adminNodes.withPower(realmId, 'policy', (client) =>
-            this.deleteOnWire(client, kind, existing.targetKey, true),
-          ),
-      );
-    } else if (nextStatus === 'active') {
-      action =
-        existing.status === 'paused' ? 'policy-resumed' : 'policy-updated';
-      const { honeypotAnchorId } = await this.resolveTargets(
-        realmId,
-        kind,
-        existing.targetNodeId,
-        nextSpec,
-      );
-      if (
-        isActiveDefenseKind(kind) &&
-        (!nextNotAfter || nextNotAfter.getTime() <= Date.now())
-      ) {
-        throw new BadRequestException(
-          `Active defense policy ${kind} requires a future notAfter within 7 days`,
-        );
-      }
-      reached = await this.runPolicyAction(
-        realmId,
-        existing.targetNodeId,
-        action,
-        actor,
-        {
-          policyId,
-          kind,
-          targetKey: existing.targetKey,
-          taintCount: sensitive.length,
-        },
-        sensitive,
-        () =>
-          this.adminNodes.withPower(realmId, 'policy', (client) =>
-            this.publishOnWire(
-              client,
+        const sensitive = collectPolicySpecTaints(kind, nextSpec);
+        let reached = existing.reached;
+        let action: ControlAction = 'policy-updated';
+
+        if (nextStatus === 'paused' && existing.status !== 'paused') {
+          action = 'policy-paused';
+          reached = await this.runPolicyAction(
+            realmId,
+            existing.targetNodeId,
+            action,
+            actor,
+            {
+              policyId: existing.id,
               kind,
-              existing.targetKey,
-              nextSpec,
-              nextNotAfter,
-              honeypotAnchorId,
-            ),
-          ),
-      );
-    }
+              targetKey: existing.targetKey,
+              taintCount: sensitive.length,
+            },
+            sensitive,
+            () =>
+              this.adminNodes.withPower(realmId, 'policy', (client) =>
+                this.deleteOnWire(client, kind, existing.targetKey, true),
+              ),
+          );
+        } else if (nextStatus === 'active') {
+          action =
+            existing.status === 'paused' ? 'policy-resumed' : 'policy-updated';
+          const { honeypotAnchorId } = await this.resolveTargets(
+            realmId,
+            kind,
+            existing.targetNodeId,
+            nextSpec,
+          );
+          if (isActiveDefenseKind(kind)) {
+            if (!nextNotAfter || isPast(nextNotAfter)) {
+              throw new BadRequestException(
+                `Active defense policy ${kind} requires a future notAfter within 7 days`,
+              );
+            }
+          } else if (isPast(nextNotAfter)) {
+            throw new BadRequestException(
+              `Policy ${kind} notAfter has already passed; set a future notAfter or clear it before resuming.`,
+            );
+          }
+          reached = await this.runPolicyAction(
+            realmId,
+            existing.targetNodeId,
+            action,
+            actor,
+            {
+              policyId: existing.id,
+              kind,
+              targetKey: existing.targetKey,
+              taintCount: sensitive.length,
+            },
+            sensitive,
+            async () => {
+              await this.connectTarget(realmId, existing.targetKey);
+              return this.adminNodes.withPower(realmId, 'policy', (client) =>
+                this.publishOnWire(
+                  client,
+                  kind,
+                  existing.targetKey,
+                  nextSpec,
+                  nextNotAfter,
+                  honeypotAnchorId,
+                ),
+              );
+            },
+          );
+        }
 
-    const updated = await this.updateRow(policyId, {
-      name: nextName,
-      spec: nextSpec,
-      status: nextStatus,
-      notAfter: nextNotAfter,
-      reached,
-      publishedAt: nextStatus === 'active' ? new Date() : existing.publishedAt,
-      updatedBySubject: actor.subject,
-      updatedByUsername: actor.username,
-    });
-    if (!updated) throw new NotFoundException('Policy not found.');
+        const updated = await this.updateRow(
+          existing.id,
+          {
+            name: nextName,
+            spec: nextSpec,
+            status: nextStatus,
+            notAfter: nextNotAfter,
+            reached,
+            publishedAt:
+              nextStatus === 'active' ? new Date() : existing.publishedAt,
+            updatedBySubject: actor.subject,
+            updatedByUsername: actor.username,
+          },
+          ['active', 'paused'],
+        );
+        if (!updated) {
+          throw new ConflictException(
+            'Policy state changed concurrently; please refresh and retry.',
+          );
+        }
 
-    await this.events.record({
-      actor,
-      realmId,
-      nodeId: existing.targetNodeId,
-      action,
-      outcome: 'done',
-      details: {
-        policyId,
-        kind,
-        targetKey: existing.targetKey,
-        reached,
-        notAfter: nextNotAfter ? nextNotAfter.toISOString() : null,
-        taintCount: sensitive.length,
+        await this.events.record({
+          actor,
+          realmId,
+          nodeId: existing.targetNodeId,
+          action,
+          outcome: 'done',
+          details: {
+            policyId: existing.id,
+            kind,
+            targetKey: existing.targetKey,
+            reached,
+            notAfter: nextNotAfter ? nextNotAfter.toISOString() : null,
+            taintCount: sensitive.length,
+          },
+        });
+
+        return toPolicyView(updated, includeTaints);
       },
-    });
-
-    return toPolicyView(updated, includeTaints);
+    );
   }
 
   async remove(
@@ -393,62 +423,95 @@ export class PoliciesService
     if (!existing || existing.status === 'deleted') {
       throw new NotFoundException('Policy not found.');
     }
-    if (existing.kind === 'redirect' && !canRedirect) {
+    const { reached } = await this.removeLoaded(
+      realmId,
+      existing,
+      actor,
+      canRedirect,
+    );
+    return { id: policyId, status: 'deleted', reached };
+  }
+
+  private async removeLoaded(
+    realmId: string,
+    loaded: RealmPolicyRow,
+    actor: Actor,
+    canRedirect: boolean,
+  ): Promise<{ row: RealmPolicyRow; reached: number }> {
+    if (loaded.kind === 'redirect' && !canRedirect) {
       throw new ForbiddenException(
         'Honeypot redirect policies require node-control:write permission.',
       );
     }
 
-    const kind = existing.kind as Pr3PolicyKind;
-    const sensitive = collectPolicySpecTaints(kind, existing.spec);
-    let reached = 0;
+    return this.turns.run(
+      `${realmId}:${loaded.kind}:${loaded.targetKey}`,
+      async () => {
+        const existing =
+          (await this.findRow(realmId, loaded.id)) ?? loaded;
+        if (existing.status === 'deleted') {
+          throw new ConflictException('Policy has already been deleted.');
+        }
 
-    if (existing.status === 'active') {
-      reached = await this.runPolicyAction(
-        realmId,
-        existing.targetNodeId,
-        'policy-deleted',
-        actor,
-        {
-          policyId,
-          kind,
-          targetKey: existing.targetKey,
-          taintCount: sensitive.length,
-        },
-        sensitive,
-        () =>
-          this.adminNodes.withPower(realmId, 'policy', (client) =>
-            this.deleteOnWire(client, kind, existing.targetKey, true),
-          ),
-      );
-    }
+        const kind = existing.kind as Pr3PolicyKind;
+        const sensitive = collectPolicySpecTaints(kind, existing.spec);
+        let reached = 0;
 
-    const deletedAt = new Date();
-    await this.updateRow(policyId, {
-      status: 'deleted',
-      deletedAt,
-      deletedBySubject: actor.subject,
-      deletedByUsername: actor.username,
-      updatedBySubject: actor.subject,
-      updatedByUsername: actor.username,
-    });
+        if (existing.status === 'active' && !isPast(existing.notAfter)) {
+          reached = await this.runPolicyAction(
+            realmId,
+            existing.targetNodeId,
+            'policy-deleted',
+            actor,
+            {
+              policyId: existing.id,
+              kind,
+              targetKey: existing.targetKey,
+              taintCount: sensitive.length,
+            },
+            sensitive,
+            () =>
+              this.adminNodes.withPower(realmId, 'policy', (client) =>
+                this.deleteOnWire(client, kind, existing.targetKey, true),
+              ),
+          );
+        }
 
-    await this.events.record({
-      actor,
-      realmId,
-      nodeId: existing.targetNodeId,
-      action: 'policy-deleted',
-      outcome: 'done',
-      details: {
-        policyId,
-        kind,
-        targetKey: existing.targetKey,
-        reached,
-        taintCount: sensitive.length,
+        const deletedAt = new Date();
+        const updated = await this.updateRow(
+          existing.id,
+          {
+            status: 'deleted',
+            deletedAt,
+            deletedBySubject: actor.subject,
+            deletedByUsername: actor.username,
+            updatedBySubject: actor.subject,
+            updatedByUsername: actor.username,
+          },
+          ['active', 'paused', 'expired'],
+        );
+        if (!updated) {
+          throw new ConflictException('Policy has already been deleted.');
+        }
+
+        await this.events.record({
+          actor,
+          realmId,
+          nodeId: existing.targetNodeId,
+          action: 'policy-deleted',
+          outcome: 'done',
+          details: {
+            policyId: existing.id,
+            kind,
+            targetKey: existing.targetKey,
+            reached,
+            taintCount: sensitive.length,
+          },
+        });
+
+        return { row: updated, reached };
       },
-    });
-
-    return { id: policyId, status: 'deleted', reached };
+    );
   }
 
   async extend(
@@ -463,14 +526,9 @@ export class PoliciesService
     if (!existing || existing.status === 'deleted') {
       throw new NotFoundException('Policy not found.');
     }
-    if (existing.kind === 'redirect' && !canRedirect) {
-      throw new ForbiddenException(
-        'Honeypot redirect policies require node-control:write permission.',
-      );
-    }
-    return this.update(
+    return this.updateLoaded(
       realmId,
-      policyId,
+      existing,
       { notAfter: dto.notAfter, status: 'active' },
       actor,
       includeTaints,
@@ -489,6 +547,11 @@ export class PoliciesService
     if (!existing || existing.status === 'deleted') {
       throw new NotFoundException('Policy not found.');
     }
+    if (existing.status === 'expired' || isPast(existing.notAfter)) {
+      throw new ConflictException(
+        'Expired policies cannot be promoted to a block.',
+      );
+    }
     if (!isActiveDefenseKind(existing.kind) || !existing.targetNodeId) {
       throw new BadRequestException(
         'Only node-targeted active-defense policies can be promoted to a block.',
@@ -502,14 +565,10 @@ export class PoliciesService
       actor,
     );
 
-    await this.remove(realmId, policyId, actor, true);
-    const after = await this.findRow(realmId, policyId);
+    const { row } = await this.removeLoaded(realmId, existing, actor, true);
     return {
       blocked,
-      policy: toPolicyView(
-        after ?? { ...existing, status: 'deleted' },
-        includeTaints,
-      ),
+      policy: toPolicyView(row, includeTaints),
     };
   }
 
@@ -523,14 +582,18 @@ export class PoliciesService
         'Simulating compartment sources requires policies:write permission.',
       );
     }
-    await this.sweepExpiredInDb(new Date());
+    await this.sweepExpiredInDb(new Date(), realmId);
     const rows = await this.listRows(realmId, {
       kind: 'rules',
       status: 'active',
     });
-    const targetNode = dto.targetNodeId
-      ? await this.findNode(realmId, dto.targetNodeId)
-      : null;
+    let targetNode: NodeRef | null = null;
+    if (dto.targetNodeId) {
+      targetNode = await this.findNode(realmId, dto.targetNodeId);
+      if (!targetNode) {
+        throw new NotFoundException('Target node not found in realm.');
+      }
+    }
 
     const chosen =
       (targetNode && rows.find((r) => r.targetKey === targetNode.anchorId)) ||
@@ -574,16 +637,21 @@ export class PoliciesService
       }))
       .sort((a, b) => {
         if (b.priority !== a.priority) return b.priority - a.priority;
-        if (a.action === b.action) return 0;
-        return a.action === 'deny' ? -1 : 1;
+        if (a.action !== b.action) return a.action === 'deny' ? -1 : 1;
+        return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
       });
 
-    // Detect shadowed rules (broader earlier rule with equal/higher priority)
+    // Detect shadowed rules (broader earlier rule with equal/higher priority).
+    // Skip taint-to-taint pairs when `!includeTaints` so callers without
+    // `policies:write` cannot use shadowing as a taint-equality oracle.
     const shadowedRules: SimulationResult['shadowedRules'] = [];
     for (let j = 1; j < activeRules.length; j++) {
       const lo = activeRules[j];
       for (let i = 0; i < j; i++) {
         const hi = activeRules[i];
+        if (!includeTaints && hi.peerKind === 'taint' && lo.peerKind === 'taint') {
+          continue;
+        }
         const samePeerScope =
           hi.peerKind === 'any' ||
           (hi.peerKind === lo.peerKind &&
@@ -593,7 +661,8 @@ export class PoliciesService
         const sameDstScope =
           hi.dstKind === 'any' ||
           (hi.dstKind === lo.dstKind &&
-            (hi.dstKind !== 'prefix' || hi.dstPrefix === lo.dstPrefix));
+            (hi.dstKind !== 'prefix' ||
+              cidrContains(hi.dstPrefix, lo.dstPrefix)));
         const sameProto = hi.proto === 0 || hi.proto === lo.proto;
         const samePorts =
           (hi.portMin === 0 && hi.portMax === 0) ||
@@ -1063,18 +1132,25 @@ export class PoliciesService
           return (await client.deleteDns(targetKey, SPREAD_MS)).reached;
       }
     } catch (error) {
-      if (
-        tolerateMissing &&
-        isServiceError(error) &&
-        anchorReason(error) === Reason.REASON_POLICY_REFUSED
-      ) {
+      if (tolerateMissing && isMissingWirePolicyError(error)) {
         return 0;
       }
       throw error;
     }
   }
 
-  private async runPolicyAction<T>(
+  private async connectTarget(
+    realmId: string,
+    targetKey: string,
+  ): Promise<void> {
+    if (!targetKey || !this.adminNodes.consoleActs) return;
+    await this.adminNodes
+      .adminNodeFor(realmId)
+      ?.connectPeer(targetKey, CONNECT_MS)
+      .catch(() => undefined);
+  }
+
+  private runPolicyAction<T>(
     realmId: string,
     nodeId: string | null,
     action: ControlAction,
@@ -1083,77 +1159,30 @@ export class PoliciesService
     sensitive: readonly string[],
     fn: () => Promise<T>,
   ): Promise<T> {
-    try {
-      return await fn();
-    } catch (error) {
-      const mapped = controlError(error);
-      if (mapped instanceof HttpException) {
-        const status = mapped.getStatus();
-        const safeMessage = scrubBindings(mapped.message, sensitive);
-        await this.events.record({
-          actor,
-          realmId,
-          nodeId,
-          action,
-          outcome: status < 500 ? 'refused' : 'failed',
-          details,
-          message: safeMessage,
-        });
-        throw this.withScrubbedMessage(mapped, safeMessage);
-      }
-      const rawMessage =
-        mapped instanceof Error ? mapped.message : String(mapped);
-      const safeMessage = scrubBindings(rawMessage, sensitive);
-      await this.events.record({
-        actor,
-        realmId,
-        nodeId,
-        action,
-        outcome: 'failed',
-        details,
-        message: safeMessage,
-      });
-      throw new InternalServerErrorException(safeMessage);
-    }
+    return runWireAction({
+      events: this.events,
+      logger: this.logger,
+      realmId,
+      nodeId,
+      action,
+      actor,
+      details,
+      sensitive,
+      fallbackMessage: 'Policy operation failed.',
+      fn,
+    });
   }
 
-  private withScrubbedMessage(
-    error: HttpException,
-    message: string,
-  ): HttpException {
-    const status = error.getStatus();
-    if (error instanceof BadRequestException)
-      return new BadRequestException(message);
-    if (error instanceof ForbiddenException)
-      return new ForbiddenException(message);
-    if (error instanceof NotFoundException)
-      return new NotFoundException(message);
-    if (error instanceof ConflictException)
-      return new ConflictException(message);
-    if (error instanceof BadGatewayException)
-      return new BadGatewayException(message);
-    if (error instanceof GatewayTimeoutException) {
-      return new GatewayTimeoutException(message);
-    }
-    if (error instanceof ServiceUnavailableException) {
-      return new ServiceUnavailableException(message);
-    }
-    if (error instanceof InternalServerErrorException) {
-      return new InternalServerErrorException(message);
-    }
-    return new HttpException(message, status);
-  }
-
-  private async sweepExpiredInDb(now: Date): Promise<number> {
+  private async sweepExpiredInDb(now: Date, realmId?: string): Promise<number> {
+    const conds = [
+      eq(realmPolicies.status, 'active'),
+      lte(realmPolicies.notAfter, now),
+    ];
+    if (realmId) conds.push(eq(realmPolicies.realmId, realmId));
     const expired = await this.db
       .update(realmPolicies)
       .set({ status: 'expired', updatedAt: now })
-      .where(
-        and(
-          eq(realmPolicies.status, 'active'),
-          lte(realmPolicies.notAfter, now),
-        ),
-      )
+      .where(and(...conds))
       .returning({
         id: realmPolicies.id,
         realmId: realmPolicies.realmId,
@@ -1163,14 +1192,24 @@ export class PoliciesService
       });
 
     for (const row of expired) {
-      await this.events.record({
-        actor: SYSTEM_ACTOR,
-        realmId: row.realmId,
-        nodeId: row.targetNodeId,
-        action: 'policy-expired',
-        outcome: 'done',
-        details: { policyId: row.id, kind: row.kind, targetKey: row.targetKey },
-      });
+      try {
+        await this.events.record({
+          actor: SYSTEM_ACTOR,
+          realmId: row.realmId,
+          nodeId: row.targetNodeId,
+          action: 'policy-expired',
+          outcome: 'done',
+          details: {
+            policyId: row.id,
+            kind: row.kind,
+            targetKey: row.targetKey,
+          },
+        });
+      } catch (error) {
+        this.logger.warn(
+          `Could not record expiry event for policy ${row.id}: ${String(error)}`,
+        );
+      }
     }
     return expired.length;
   }
@@ -1228,55 +1267,65 @@ export class PoliciesService
   private async upsertActiveRow(
     values: typeof realmPolicies.$inferInsert,
   ): Promise<RealmPolicyRow> {
-    const existing = await this.db
-      .select()
-      .from(realmPolicies)
-      .where(
-        and(
-          eq(realmPolicies.realmId, values.realmId),
-          eq(realmPolicies.kind, values.kind),
-          eq(realmPolicies.targetKey, values.targetKey ?? ''),
-          eq(realmPolicies.targetSecondary, values.targetSecondary ?? ''),
-          inArray(realmPolicies.status, ['active', 'paused']),
-        ),
-      )
-      .limit(1);
+    const now = new Date();
+    const targetKey = values.targetKey ?? '';
+    const targetSecondary = values.targetSecondary ?? '';
+    return this.db.transaction(async (tx) => {
+      const [existing] = await tx
+        .select()
+        .from(realmPolicies)
+        .where(
+          and(
+            eq(realmPolicies.realmId, values.realmId),
+            eq(realmPolicies.kind, values.kind),
+            eq(realmPolicies.targetKey, targetKey),
+            eq(realmPolicies.targetSecondary, targetSecondary),
+            inArray(realmPolicies.status, ['active', 'paused']),
+          ),
+        )
+        .for('update')
+        .limit(1);
 
-    if (existing[0]) {
-      const [updated] = await this.db
-        .update(realmPolicies)
-        .set({
-          name: values.name,
-          targetNodeId: values.targetNodeId ?? null,
-          spec: values.spec,
-          status: 'active',
-          notAfter: values.notAfter ?? null,
-          publishedAt: new Date(),
-          reached: values.reached ?? 0,
-          updatedBySubject: values.updatedBySubject,
-          updatedByUsername: values.updatedByUsername,
-          updatedAt: new Date(),
-        })
-        .where(eq(realmPolicies.id, existing[0].id))
+      if (existing) {
+        const [updated] = await tx
+          .update(realmPolicies)
+          .set({
+            name: values.name,
+            targetNodeId: values.targetNodeId ?? null,
+            spec: values.spec,
+            status: 'active',
+            notAfter: values.notAfter ?? null,
+            publishedAt: now,
+            reached: values.reached ?? 0,
+            updatedBySubject: values.updatedBySubject,
+            updatedByUsername: values.updatedByUsername,
+            updatedAt: now,
+          })
+          .where(eq(realmPolicies.id, existing.id))
+          .returning();
+        return updated;
+      }
+
+      const [inserted] = await tx
+        .insert(realmPolicies)
+        .values({ ...values, status: 'active', publishedAt: now })
         .returning();
-      return updated;
-    }
-
-    const [inserted] = await this.db
-      .insert(realmPolicies)
-      .values({ ...values, status: 'active', publishedAt: new Date() })
-      .returning();
-    return inserted;
+      return inserted;
+    });
   }
 
   private async updateRow(
     policyId: string,
     patch: Partial<typeof realmPolicies.$inferInsert>,
+    allowedStatuses?: readonly RealmPolicyStatus[],
   ): Promise<RealmPolicyRow | null> {
+    const statusCond = allowedStatuses
+      ? inArray(realmPolicies.status, [...allowedStatuses])
+      : ne(realmPolicies.status, 'deleted');
     const [updated] = await this.db
       .update(realmPolicies)
       .set({ ...patch, updatedAt: new Date() })
-      .where(eq(realmPolicies.id, policyId))
+      .where(and(eq(realmPolicies.id, policyId), statusCond))
       .returning();
     return updated ?? null;
   }

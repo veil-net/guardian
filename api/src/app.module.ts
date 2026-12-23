@@ -110,12 +110,12 @@ import { ServiceAccountsModule } from './service-accounts/service-accounts.modul
 
     // Acting on the tree rather than reading it: what operators do to a realm's
     // nodes through its admin node, which ObservabilityModule runs, and the
-    // record of it. Nothing depends on it either.
+    // record of it. Exported for PoliciesModule.
     RealmControlModule,
 
-    // Replicated policy CRUD, active defense, rule simulation, and (next
-    // commit) offline JIT grants. Sits on top of RealmControlModule's admin
-    // node power window and control_events log.
+    // Replicated policy CRUD, active defense, rule simulation, and offline JIT
+    // grants. Uses ObservabilityModule's admin node power window and
+    // RealmControlModule's control_events log.
     PoliciesModule,
 
     // What the machines' observers saw of the cryptography around them,

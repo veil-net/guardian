@@ -91,8 +91,9 @@ import {
  * here would be a stub for a call that answers `UNIMPLEMENTED`. Of Node, the
  * calls an admin node makes: ordering telemetry, opening a path to a member
  * that has none, installing a credential, and the orders and knowledge that
- * act on members — blocks, taints, subnets, realm policy and data-bucket
- * policies.
+ * act on members — blocks, quarantines, taints, subnets, policy rules, rate
+ * limits, residency, canaries, active defense (tarpit, mirage, freeze-egress,
+ * redirect), crypto gates, DNS, and JIT grants.
  *
  * Calls reject with the raw `ServiceError`. The poller records why an order
  * failed (`anchorReason`) rather than turning it into an HTTP error: a member
