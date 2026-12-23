@@ -1037,7 +1037,10 @@ export function registerGuardianTools(
           realmId: UUID.describe('Realm UUID'),
           nodeId: UUID.describe('Target node UUID'),
           prefixes: z.array(CIDR_PREFIX).max(16).default([]),
-          ports: z.array(z.number().int().min(1).max(65_535)).max(64).default([]),
+          ports: z
+            .array(z.number().int().min(1).max(65_535))
+            .max(64)
+            .default([]),
           banners: z.array(z.string().max(256)).max(16).default([]),
           durationMinutes: DEFENSE_TTL,
         },
@@ -1085,14 +1088,7 @@ export function registerGuardianTools(
         },
         annotations: MUTATING,
       },
-      ({
-        realmId,
-        nodeId,
-        reason,
-        sendIcmp,
-        allowPrefixes,
-        durationMinutes,
-      }) =>
+      ({ realmId, nodeId, reason, sendIcmp, allowPrefixes, durationMinutes }) =>
         api.post(`/realms/${encodeURIComponent(realmId)}/policies`, ctx, {
           kind: 'freeze-egress',
           name: `MCP freeze egress ${nodeId.slice(0, 8)}`,

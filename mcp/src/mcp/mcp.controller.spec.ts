@@ -592,20 +592,89 @@ describe('McpController (Streamable HTTP)', () => {
 
     // Reject out-of-range durationMinutes, invalid CIDR, bad taint, duplicate allowlist, and bad grantId
     for (const [id, name, args] of [
-      [620, 'quarantine_node', { realmId: REALM_ID, nodeId: NODE_ID, reason: 'zero', durationMinutes: 0 }],
-      [621, 'quarantine_node', { realmId: REALM_ID, nodeId: NODE_ID, reason: 'too long', durationMinutes: 61 }],
-      [622, 'quarantine_node', { realmId: REALM_ID, nodeId: NODE_ID, reason: 'bad cidr', allowPrefixes: ['::ffff:10.0.0.1/128'] }],
-      [6221, 'quarantine_node', { realmId: REALM_ID, nodeId: NODE_ID, reason: 'bad v4 before ::', allowPrefixes: ['1.2.3.4::/128'] }],
-      [623, 'quarantine_node', { realmId: REALM_ID, nodeId: NODE_ID, reason: 'bad taint', allowTaints: ['bad taint!'] }],
-      [624, 'quarantine_node', { realmId: REALM_ID, nodeId: NODE_ID, reason: 'dup', allowPeers: [PEER, PEER] }],
-      [625, 'kill_node_flows', { realmId: REALM_ID, nodeId: NODE_ID, grantId: 'bad\nid' }],
-      [626, 'kill_node_flows', { realmId: REALM_ID, nodeId: NODE_ID, proto: 256 }],
+      [
+        620,
+        'quarantine_node',
+        {
+          realmId: REALM_ID,
+          nodeId: NODE_ID,
+          reason: 'zero',
+          durationMinutes: 0,
+        },
+      ],
+      [
+        621,
+        'quarantine_node',
+        {
+          realmId: REALM_ID,
+          nodeId: NODE_ID,
+          reason: 'too long',
+          durationMinutes: 61,
+        },
+      ],
+      [
+        622,
+        'quarantine_node',
+        {
+          realmId: REALM_ID,
+          nodeId: NODE_ID,
+          reason: 'bad cidr',
+          allowPrefixes: ['::ffff:10.0.0.1/128'],
+        },
+      ],
+      [
+        6221,
+        'quarantine_node',
+        {
+          realmId: REALM_ID,
+          nodeId: NODE_ID,
+          reason: 'bad v4 before ::',
+          allowPrefixes: ['1.2.3.4::/128'],
+        },
+      ],
+      [
+        623,
+        'quarantine_node',
+        {
+          realmId: REALM_ID,
+          nodeId: NODE_ID,
+          reason: 'bad taint',
+          allowTaints: ['bad taint!'],
+        },
+      ],
+      [
+        624,
+        'quarantine_node',
+        {
+          realmId: REALM_ID,
+          nodeId: NODE_ID,
+          reason: 'dup',
+          allowPeers: [PEER, PEER],
+        },
+      ],
+      [
+        625,
+        'kill_node_flows',
+        { realmId: REALM_ID, nodeId: NODE_ID, grantId: 'bad\nid' },
+      ],
+      [
+        626,
+        'kill_node_flows',
+        { realmId: REALM_ID, nodeId: NODE_ID, proto: 256 },
+      ],
     ] as const) {
       const bad = await rpc(
-        { jsonrpc: '2.0', id, method: 'tools/call', params: { name, arguments: args } },
+        {
+          jsonrpc: '2.0',
+          id,
+          method: 'tools/call',
+          params: { name, arguments: args },
+        },
         'Bearer tok-ir',
       ).expect(200);
-      expect(parseRpc<{ isError?: boolean }>(bad.text).result.isError).toBe(true);
+      expect(parseRpc<{ isError?: boolean }>(bad.text).result.isError).toBe(
+        true,
+      );
     }
 
     api.post.mockResolvedValue({ ok: true });
@@ -838,7 +907,11 @@ describe('McpController (Streamable HTTP)', () => {
       username: 'service-account-p3-full',
       clientId: 'p3-full',
       serviceAccountId: '00000000-0000-4000-8000-000000000023',
-      scopes: new Set(['policies:write', 'node-control:write', 'jit-grants:write']),
+      scopes: new Set([
+        'policies:write',
+        'node-control:write',
+        'jit-grants:write',
+      ]),
       realmScope: 'all',
     });
     const fullRes = await rpc(
@@ -862,20 +935,49 @@ describe('McpController (Streamable HTTP)', () => {
 
     // Invalid TTL & self-redirect rejected
     for (const [id, name, args] of [
-      [710, 'tarpit_node', { realmId: REALM_ID, nodeId: NODE_ID, durationMinutes: 0 }],
-      [711, 'mirage_node', { realmId: REALM_ID, nodeId: NODE_ID, durationMinutes: 61 }],
-      [712, 'freeze_node_egress', { realmId: REALM_ID, nodeId: NODE_ID, reason: 'x', durationMinutes: 90 }],
+      [
+        710,
+        'tarpit_node',
+        { realmId: REALM_ID, nodeId: NODE_ID, durationMinutes: 0 },
+      ],
+      [
+        711,
+        'mirage_node',
+        { realmId: REALM_ID, nodeId: NODE_ID, durationMinutes: 61 },
+      ],
+      [
+        712,
+        'freeze_node_egress',
+        {
+          realmId: REALM_ID,
+          nodeId: NODE_ID,
+          reason: 'x',
+          durationMinutes: 90,
+        },
+      ],
       [
         713,
         'redirect_node_to_honeypot',
-        { realmId: REALM_ID, nodeId: NODE_ID, honeypotNodeId: NODE_ID, durationMinutes: 15 },
+        {
+          realmId: REALM_ID,
+          nodeId: NODE_ID,
+          honeypotNodeId: NODE_ID,
+          durationMinutes: 15,
+        },
       ],
     ] as const) {
       const bad = await rpc(
-        { jsonrpc: '2.0', id, method: 'tools/call', params: { name, arguments: args } },
+        {
+          jsonrpc: '2.0',
+          id,
+          method: 'tools/call',
+          params: { name, arguments: args },
+        },
         'Bearer tok-p3-full',
       ).expect(200);
-      expect(parseRpc<{ isError?: boolean }>(bad.text).result.isError).toBe(true);
+      expect(parseRpc<{ isError?: boolean }>(bad.text).result.isError).toBe(
+        true,
+      );
     }
 
     api.get.mockResolvedValue([]);
@@ -886,7 +988,10 @@ describe('McpController (Streamable HTTP)', () => {
         jsonrpc: '2.0',
         id: 720,
         method: 'tools/call',
-        params: { name: 'list_policies', arguments: { realmId: REALM_ID, kind: 'tarpit' } },
+        params: {
+          name: 'list_policies',
+          arguments: { realmId: REALM_ID, kind: 'tarpit' },
+        },
       },
       'Bearer tok-p3-full',
     ).expect(200);
@@ -901,7 +1006,10 @@ describe('McpController (Streamable HTTP)', () => {
         jsonrpc: '2.0',
         id: 721,
         method: 'tools/call',
-        params: { name: 'list_jit_grants', arguments: { realmId: REALM_ID, status: 'active' } },
+        params: {
+          name: 'list_jit_grants',
+          arguments: { realmId: REALM_ID, status: 'active' },
+        },
       },
       'Bearer tok-p3-full',
     ).expect(200);
@@ -918,7 +1026,11 @@ describe('McpController (Streamable HTTP)', () => {
         method: 'tools/call',
         params: {
           name: 'tarpit_node',
-          arguments: { realmId: REALM_ID, nodeId: NODE_ID, dstPrefix: '10.0.0.0/24' },
+          arguments: {
+            realmId: REALM_ID,
+            nodeId: NODE_ID,
+            dstPrefix: '10.0.0.0/24',
+          },
         },
       },
       'Bearer tok-p3-full',
@@ -960,7 +1072,11 @@ describe('McpController (Streamable HTTP)', () => {
         method: 'tools/call',
         params: {
           name: 'freeze_node_egress',
-          arguments: { realmId: REALM_ID, nodeId: NODE_ID, reason: 'suspected exfil' },
+          arguments: {
+            realmId: REALM_ID,
+            nodeId: NODE_ID,
+            reason: 'suspected exfil',
+          },
         },
       },
       'Bearer tok-p3-full',
@@ -992,18 +1108,20 @@ describe('McpController (Streamable HTTP)', () => {
       },
       'Bearer tok-p3-full',
     ).expect(200);
-    expect(api.post).toHaveBeenCalledWith(
-      `/realms/${REALM_ID}/policies`,
-      expect.anything(),
-      expect.objectContaining({
-        kind: 'redirect',
-        targetNodeId: NODE_ID,
-        spec: expect.objectContaining({
-          honeypotNodeId: HONEYPOT_ID,
-          honeypotPort: 2222,
-        }),
-      }),
+    const rdCall = api.post.mock.calls.find(
+      (c) =>
+        c[0] === `/realms/${REALM_ID}/policies` &&
+        (c[2] as { kind?: string } | undefined)?.kind === 'redirect',
     );
+    expect(rdCall).toBeDefined();
+    expect(rdCall![2]).toMatchObject({
+      kind: 'redirect',
+      targetNodeId: NODE_ID,
+      spec: {
+        honeypotNodeId: HONEYPOT_ID,
+        honeypotPort: 2222,
+      },
+    });
 
     await rpc(
       {
