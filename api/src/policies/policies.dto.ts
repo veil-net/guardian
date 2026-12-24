@@ -1015,6 +1015,13 @@ export function collectPolicySpecTaints(
     }
   } else if (kind === 'crypto-gate') {
     addArr(spec.matchTaints);
+  } else if (kind === 'data-acl') {
+    addArr(spec.residencyTaints);
+    if (Array.isArray(spec.rules)) {
+      for (const r of spec.rules) {
+        if (isRecord(r)) add(r.taint);
+      }
+    }
   }
   return [...out];
 }
@@ -1024,21 +1031,29 @@ export function redactPolicySpecTaints(
   kind: string,
   spec: Record<string, unknown>,
 ): Record<string, unknown> {
-  if (kind === 'rules' && Array.isArray(spec.rules)) {
-    return {
+  if ((kind === 'rules' || kind === 'data-acl') && Array.isArray(spec.rules)) {
+    const next: Record<string, unknown> = {
       ...spec,
       rules: spec.rules.map((r: unknown): unknown => {
         if (!isRecord(r)) return r;
         const hadTaint = typeof r.taint === 'string' && r.taint.length > 0;
         if (r.peerKind !== 'taint' && !hadTaint && !('taint' in r)) return r;
-        const next: Record<string, unknown> = { ...r };
-        delete next.taint;
+        const rule: Record<string, unknown> = { ...r };
+        delete rule.taint;
         if (r.peerKind === 'taint' || hadTaint) {
-          next.taintRedacted = true;
+          rule.taintRedacted = true;
         }
-        return next;
+        return rule;
       }),
     };
+    if (kind === 'data-acl') {
+      const list = Array.isArray(spec.residencyTaints)
+        ? spec.residencyTaints
+        : [];
+      next.residencyTaints = [];
+      next.residencyTaintCount = list.length;
+    }
+    return next;
   }
   if (kind === 'residency' && Array.isArray(spec.rules)) {
     const pairs: Array<[string, string]> = [

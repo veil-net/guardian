@@ -184,6 +184,7 @@ standalone
 off
 off
 on
+on
 n
 ANSWERS
   )" || rc=$?
@@ -216,7 +217,8 @@ ANSWERS
      || ! grep -qF 'guardianCredentialExistingSecret: "guardian-hq-credential"' "$dir/secrets/values.yaml" \
      || ! grep -qF 'existingSecret: "guardian-hq-secrets"' "$dir/secrets/values.yaml" \
      || ! grep -qF 'protect: false' "$dir/secrets/values.yaml" \
-     || ! grep -qF 'audit: true' "$dir/secrets/values.yaml"; then
+     || ! grep -qF 'audit: true' "$dir/secrets/values.yaml" \
+     || ! grep -qF 'data: true' "$dir/secrets/values.yaml"; then
     fail "values.yaml missing expected LB/ClusterIssuer fields: $(cat "$dir/secrets/values.yaml")"
     return
   fi
@@ -273,6 +275,7 @@ https://idp.example.gov
 /users
 /auditors
 off
+on
 on
 on
 y
@@ -353,6 +356,7 @@ us-dod
 
 standalone
 off
+on
 on
 on
 n
@@ -612,6 +616,7 @@ standalone
 off
 on
 on
+on
 n
 ANSWERS
   )" || rc=$?
@@ -768,6 +773,7 @@ https://idp.example.gov
 off
 on
 on
+on
 n
 ANSWERS
   )" || rc=$?
@@ -831,6 +837,7 @@ us-dod
 
 standalone
 off
+on
 on
 on
 n
@@ -1003,6 +1010,7 @@ standalone
 off
 on
 on
+on
 n
 ANSWERS
   )" || rc=$?
@@ -1056,6 +1064,7 @@ us-dod
 
 standalone
 off
+on
 on
 on
 n
@@ -1113,6 +1122,7 @@ us-dod
 
 standalone
 off
+on
 on
 on
 n

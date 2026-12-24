@@ -32,18 +32,20 @@ export const DATA_AUDIT_OPS = [
   "PUT",
   "DELETE",
   "LIST",
-  "CANARY",
-  "REPAIR",
-  "BITROT",
+  "CREATE_BUCKET",
+  "ACL_CHANGE",
   "KEY_ROTATE",
+  "SHARD_REPAIR",
+  "BITROT_DETECTED",
+  "CANARY_HIT",
+  "AUTH_REFUSED",
 ] as const
 
 export const DATA_AUDIT_OUTCOMES = [
   "ok",
-  "denied",
-  "error",
-  "canary",
-  "redirected",
+  "refused",
+  "degraded",
+  "corrupt",
 ] as const
 
 export type ApiDataAclRuleAction = "allow" | "deny"

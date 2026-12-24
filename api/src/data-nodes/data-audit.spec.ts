@@ -16,7 +16,7 @@ describe('DataNodesService.queryAudit scoping', () => {
       select: () => ({
         from: (table: unknown) => {
           if (table === nodes) {
-            return { where: async () => [] };
+            return { where: () => Promise.resolve([]) };
           }
           if (table === dataOpRecords) {
             queriedOps = true;
@@ -43,7 +43,7 @@ describe('DataNodesService.queryAudit scoping', () => {
       select: () => ({
         from: (table: unknown) => {
           if (table === nodes) {
-            return { where: async () => [{ id: OWNED_NODE }] };
+            return { where: () => Promise.resolve([{ id: OWNED_NODE }]) };
           }
           if (table === dataOpRecords) {
             queriedOps = true;
@@ -59,7 +59,11 @@ describe('DataNodesService.queryAudit scoping', () => {
       {} as ControlEventsService,
       {} as PrometheusClient,
     );
-    const res = await svc.queryAudit([REALM_ID], { nodeId: OTHER_NODE }, 'user-sub');
+    const res = await svc.queryAudit(
+      [REALM_ID],
+      { nodeId: OTHER_NODE },
+      'user-sub',
+    );
     expect(res).toEqual({ items: [], nextCursor: null });
     expect(queriedOps).toBe(false);
   });

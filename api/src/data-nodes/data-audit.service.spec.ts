@@ -38,6 +38,7 @@ function makeDb() {
   const deletedOps: number[] = [];
 
   const db = {
+    transaction: async (fn: (tx: Database) => Promise<unknown>) => fn(db),
     insert: (table: unknown) => ({
       values: (
         rows: Array<{
@@ -62,13 +63,15 @@ function makeDb() {
               })),
             );
             return {
-              returning: async () =>
-                fresh.map((r) => ({
-                  realmId: r.realmId,
-                  bucket: r.bucket,
-                  op: r.op,
-                  outcome: r.outcome,
-                })),
+              returning: () =>
+                Promise.resolve(
+                  fresh.map((r) => ({
+                    realmId: r.realmId,
+                    bucket: r.bucket,
+                    op: r.op,
+                    outcome: r.outcome,
+                  })),
+                ),
             };
           }
           if (table === dataBuckets) {
@@ -76,11 +79,11 @@ function makeDb() {
           }
           return Promise.resolve({ rowCount: rows.length });
         },
-        onConflictDoUpdate: async () => {
+        onConflictDoUpdate: () => {
           if (table === dataBuckets) {
             updatedBuckets.push(...rows);
           }
-          return { rowCount: rows.length };
+          return Promise.resolve({ rowCount: rows.length });
         },
       }),
     }),
@@ -92,9 +95,9 @@ function makeDb() {
       }),
     }),
     delete: () => ({
-      where: async () => {
+      where: () => {
         deletedOps.push(1);
-        return { rowCount: 0 };
+        return Promise.resolve({ rowCount: 0 });
       },
     }),
   } as unknown as Database;

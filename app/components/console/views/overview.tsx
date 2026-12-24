@@ -508,7 +508,7 @@ function useOverview(): { tiles: Tile[]; attention: AttentionItem[] } {
         sub: "A caller touched a decoy bucket or canary key prefix.",
         action: "Review activity",
         name: "canary hits in Data activity",
-        href: "/data/audit?op=CANARY",
+        href: "/data/audit?op=CANARY_HIT",
       })
     }
     if (bitrot > 0) {

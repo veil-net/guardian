@@ -5,6 +5,7 @@
  * one person's commissions — or one test's — never show up in another's.
  */
 import { fixtureCsv, fixtureCsvName, fixturePage } from "@/lib/server/fixture-paging"
+import { isIPv4, isIPv6 } from "node:net"
 import { createFixtureData } from "@/lib/server/fixture-data"
 import { createFixturePolicies } from "@/lib/server/fixture-policies"
 import { FIXTURE_NOW } from "@/lib/guardian/format"
@@ -593,6 +594,7 @@ function createFixtureBackend({ fresh = false }: FixtureStart = {}): FixtureBack
     refusal: (status, message) => new Refusal(status, message),
     nodes: () => nodes,
     realmAnchorId: (realmId) => realms.find((r) => r.id === realmId)?.realmId ?? `realm${"0".repeat(52)}`,
+    realmAnchorIds: () => realms.map((r) => r.realmId),
     recordEvent: (realmId, nodeId, action, details) => {
       controlEvents.unshift({
         id: `ce-p4-${++policyEventSeq}`,
@@ -1136,11 +1138,10 @@ function createFixtureBackend({ fresh = false }: FixtureStart = {}): FixtureBack
     }
     if (a === "data" && id === "audit" && method === "GET") {
       const ownedIds = isUserOnly ? new Set(nodes.filter((n) => userOwnsNode(n)).map((n) => n.id)) : null
-      const ownedAnchors = isUserOnly ? new Set(nodes.filter((n) => userOwnsNode(n)).map((n) => n.anchorId)) : null
       const realmIds = isUserOnly
         ? [...new Set(nodes.filter((n) => userOwnsNode(n)).map((n) => n.realmId))]
         : scopedRealms ?? null
-      return dataApi.queryAudit(realmIds, query, ownedIds, ownedAnchors)
+      return dataApi.queryAudit(realmIds, query, ownedIds)
     }
 
     if (a === "pki") {
@@ -1723,7 +1724,6 @@ function createFixtureBackend({ fresh = false }: FixtureStart = {}): FixtureBack
       )
       const canDecoy = !scoped && effectiveRole === "admin"
       const ownedIds = isUserOnly ? new Set(nodes.filter((n) => userOwnsNode(n)).map((n) => n.id)) : null
-      const ownedAnchors = isUserOnly ? new Set(nodes.filter((n) => userOwnsNode(n)).map((n) => n.anchorId)) : null
       return dataApi.handleRealmData({
         realmId: id,
         method,
@@ -1734,7 +1734,6 @@ function createFixtureBackend({ fresh = false }: FixtureStart = {}): FixtureBack
         canWrite,
         canDecoy,
         ownedNodeIds: ownedIds,
-        ownedAnchors,
       })
     }
 
@@ -1941,24 +1940,79 @@ function createFixtureBackend({ fresh = false }: FixtureStart = {}): FixtureBack
           throw new Refusal(400, "An observer runs no anchor and cannot be commissioned as a dataNode.")
         if (!dataNode && (dataZone || dataS3Endpoint))
           throw new Refusal(400, "dataZone and dataS3Endpoint require dataNode: true.")
-        if (dataS3Endpoint) {
-          const overlayMatch = /^overlay:([1-9]\d{0,4})$/i.exec(dataS3Endpoint)
-          const ipPortMatch = /^(\d{1,3}(?:\.\d{1,3}){3}|\[[0-9a-fA-F:]+\]):([1-9]\d{0,4})$/.exec(dataS3Endpoint)
-          const port = Number((overlayMatch ?? ipPortMatch)?.[overlayMatch ? 1 : 2] ?? 0)
-          if ((!overlayMatch && !ipPortMatch) || port < 1 || port > 65535) {
-            throw new Refusal(400, "S3 endpoint hint must be overlay:<port> or <ip>:<port>.")
+        if (dataZone) {
+          if (/[\x00-\x1f\x7f]/.test(dataZone) || new TextEncoder().encode(dataZone).length > 64) {
+            throw new Refusal(400, "dataZone must be at most 64 UTF-8 bytes without control characters.")
           }
-          if (ipPortMatch) {
-            const host = ipPortMatch[1]
-            if (host.startsWith("[")) {
-              const v6 = host.slice(1, -1).toLowerCase()
-              if (v6 === "::" || /^0+(:0+){7}$/.test(v6) || /^ff/i.test(v6)) {
+        }
+        if (dataS3Endpoint) {
+          if (dataS3Endpoint.length > 128 || /[\x00-\x1f\x7f\s/@?#]/.test(dataS3Endpoint)) {
+            throw new Refusal(400, "S3 endpoint hint must be overlay:<port> or <ip>:<port> without credentials, schemes, or paths.")
+          }
+          if (dataS3Endpoint.toLowerCase().startsWith("overlay:")) {
+            const portStr = dataS3Endpoint.slice("overlay:".length)
+            if (!/^[1-9]\d{0,4}$/.test(portStr) || Number(portStr) > 65_535) {
+              throw new Refusal(400, "S3 overlay port must be an integer from 1 to 65535.")
+            }
+          } else {
+            let host: string
+            let portStr: string
+            let bracketed = false
+            if (dataS3Endpoint.startsWith("[")) {
+              bracketed = true
+              const close = dataS3Endpoint.indexOf("]")
+              if (close === -1 || dataS3Endpoint[close + 1] !== ":") {
+                throw new Refusal(400, "S3 endpoint hint must be overlay:<port> or <ip>:<port>.")
+              }
+              host = dataS3Endpoint.slice(1, close)
+              portStr = dataS3Endpoint.slice(close + 2)
+            } else {
+              const colon = dataS3Endpoint.lastIndexOf(":")
+              if (colon === -1 || dataS3Endpoint.indexOf(":") !== colon) {
+                throw new Refusal(400, "S3 endpoint hint must be overlay:<port> or <ip>:<port>.")
+              }
+              host = dataS3Endpoint.slice(0, colon)
+              portStr = dataS3Endpoint.slice(colon + 1)
+            }
+            if (!/^[1-9]\d{0,4}$/.test(portStr) || Number(portStr) > 65_535) {
+              throw new Refusal(400, "S3 endpoint port must be an integer from 1 to 65535.")
+            }
+            if (!bracketed) {
+              if (!isIPv4(host)) throw new Refusal(400, "S3 endpoint hint must be overlay:<port> or <ip>:<port>.")
+              const first = Number(host.split(".")[0])
+              if (host === "0.0.0.0" || (first >= 224 && first <= 239)) {
                 throw new Refusal(400, "S3 endpoint hint must be a unicast non-wildcard address.")
               }
             } else {
-              const octets = host.split(".").map(Number)
-              if (octets.some((o) => o > 255) || host === "0.0.0.0" || (octets[0] >= 224 && octets[0] <= 239)) {
+              if (!isIPv6(host)) throw new Refusal(400, "S3 endpoint hint must be overlay:<port> or <ip>:<port>.")
+              const lower = host.toLowerCase()
+              const [leftRaw, rightRaw] = lower.split("::")
+              const parseSegs = (seg: string) => {
+                if (!seg) return [] as number[]
+                const out: number[] = []
+                for (const part of seg.split(":")) {
+                  if (part.includes(".")) {
+                    const o = part.split(".").map(Number)
+                    out.push((o[0] << 8) | o[1], (o[2] << 8) | o[3])
+                  } else {
+                    out.push(parseInt(part, 16))
+                  }
+                }
+                return out
+              }
+              const left = parseSegs(leftRaw)
+              const right = rightRaw !== undefined ? parseSegs(rightRaw) : []
+              const fill = rightRaw !== undefined ? Math.max(0, 8 - left.length - right.length) : 0
+              const g = [...left, ...Array<number>(fill).fill(0), ...right]
+              if (g.length !== 8 || g.every((x) => x === 0) || (g[0] & 0xff00) === 0xff00) {
                 throw new Refusal(400, "S3 endpoint hint must be a unicast non-wildcard address.")
+              }
+              const isV4Mapped = g[0] === 0 && g[1] === 0 && g[2] === 0 && g[3] === 0 && g[4] === 0 && g[5] === 0xffff
+              if (isV4Mapped) {
+                const first = (g[6] >> 8) & 0xff
+                if ((g[6] === 0 && g[7] === 0) || (first >= 224 && first <= 239)) {
+                  throw new Refusal(400, "S3 endpoint hint must not use an unspecified or multicast address.")
+                }
               }
             }
           }

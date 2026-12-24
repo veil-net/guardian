@@ -243,9 +243,20 @@ function DataBuckets() {
           </DataToolbar>
         </div>
 
-        {buckets.error ? (
+        {!realmId ? (
+          <EmptyState title="No realm available">
+            Create or request access to a realm to manage buckets and ACL policies.
+          </EmptyState>
+        ) : buckets.error || acls.error || freezes.error ? (
           <div className="p-4">
-            <ReadError title="Could not load buckets" error={buckets.error} retry={buckets} />
+            <ReadError
+              title="Could not load bucket data"
+              error={buckets.error ?? acls.error ?? freezes.error}
+              retry={{
+                refetch: () => Promise.all([buckets.refetch(), acls.refetch(), freezes.refetch()]),
+                isFetching: buckets.isFetching || acls.isFetching || freezes.isFetching,
+              }}
+            />
           </div>
         ) : buckets.isPending ? (
           <div className="p-6">
@@ -369,6 +380,7 @@ function DataBuckets() {
           freezes={selectedFreezes}
           canOperate={canOperate}
           canDecoy={g.can.dataDecoy}
+          metadataLoaded={acls.isSuccess && freezes.isSuccess}
           allBuckets={buckets.data ?? []}
           onClose={() => setSelectedName(null)}
           onSimulate={() => setSimulateOpen(true)}
@@ -482,6 +494,7 @@ function BucketSheet({
   freezes,
   canOperate,
   canDecoy,
+  metadataLoaded,
   allBuckets,
   onClose,
   onSimulate,
@@ -492,6 +505,7 @@ function BucketSheet({
   freezes: ApiDataFreeze[]
   canOperate: boolean
   canDecoy: boolean
+  metadataLoaded: boolean
   allBuckets: ApiDataBucket[]
   onClose: () => void
   onSimulate: () => void
@@ -508,7 +522,7 @@ function BucketSheet({
   const [lifting, setLifting] = React.useState<ApiDataFreeze | null>(null)
 
 
-  const canDelete = canOperate && !acl && freezes.length === 0
+  const canDelete = canOperate && metadataLoaded && !acl && freezes.length === 0
 
   return (
     <Sheet open onOpenChange={(o) => !o && onClose()}>
@@ -549,8 +563,8 @@ function BucketSheet({
                     {
                       bucketId: bucket.id,
                       body: {
-                        description: desc.trim() || undefined,
-                        resilienceNote: resNote.trim() || undefined,
+                        description: desc.trim(),
+                        resilienceNote: resNote.trim(),
                       },
                     },
                     {
@@ -829,12 +843,16 @@ function AclEditor({
 
 
   const addRule = () => {
-    setSpec((prev) => ({
+    setSpec((prev) => {
+      const used = new Set(prev.rules.map((r) => r.id))
+      let n = 1
+      while (used.has(`rule-${n}`)) n++
+      return {
       ...prev,
       rules: [
         ...prev.rules,
         {
-          id: `rule-${prev.rules.length + 1}`,
+          id: `rule-${n}`,
           action: "allow",
           peerKind: "realm",
           realmId: g.realms.find((r) => r.id === realmId)?.anchorRealmId ?? "",
@@ -842,7 +860,8 @@ function AclEditor({
           priority: 100,
         },
       ],
-    }))
+    }
+    })
   }
 
   const updateRule = (idx: number, patch: Partial<ApiDataAclRule>) => {
@@ -1465,13 +1484,6 @@ function SimulateAccessDialog({
               <div className="flex items-center gap-2 font-medium">
                 <StatusDot
                   tone={result.redirectBucket ? "warn" : result.allowed ? "ok" : "bad"}
-                  label={
-                    result.redirectBucket
-                      ? `Redirected to decoy (${result.redirectBucket})`
-                      : result.allowed
-                        ? "Allowed"
-                        : "Denied"
-                  }
                 />
                 <span>
                   {result.redirectBucket

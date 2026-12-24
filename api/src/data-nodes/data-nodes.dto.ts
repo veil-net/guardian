@@ -93,7 +93,11 @@ export interface DataFreezeSpec {
 
 /** Matches `anchor/internal/dataspec/dataspec.go:ValidateBucket`. */
 export function validateBucketName(name: string): string | null {
-  if (typeof name !== 'string' || name.length < 1 || name.length > MAX_DATA_BUCKET_LEN) {
+  if (
+    typeof name !== 'string' ||
+    name.length < 1 ||
+    name.length > MAX_DATA_BUCKET_LEN
+  ) {
     return `Bucket name length must be between 1 and ${MAX_DATA_BUCKET_LEN}.`;
   }
   if (!/^[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?$/.test(name)) {
@@ -120,6 +124,7 @@ export function validateKeyPrefix(
   if (prefix.startsWith('/')) {
     return 'Key prefix must not start with "/".';
   }
+  // eslint-disable-next-line no-control-regex
   if (/[\x00-\x1f\x7f]/.test(prefix)) {
     return 'Key prefix must not contain control characters.';
   }
@@ -137,6 +142,7 @@ export function validateDataPolicyId(
   if (Buffer.byteLength(id, 'utf8') > MAX_DATA_POLICY_ID_BYTES) {
     return `${label} must be at most ${MAX_DATA_POLICY_ID_BYTES} bytes of UTF-8.`;
   }
+  // eslint-disable-next-line no-control-regex
   if (/[\x00-\x1f\x7f]/.test(id)) {
     return `${label} must not contain control characters.`;
   }
@@ -192,15 +198,13 @@ export function validateDataAclSpec(raw: unknown): {
     if (bErr) return { error: bErr };
   }
 
-  const defaultDeny =
-    typeof s.defaultDeny === 'boolean' ? s.defaultDeny : true;
+  const defaultDeny = typeof s.defaultDeny === 'boolean' ? s.defaultDeny : true;
   const canaryBucket =
     typeof s.canaryBucket === 'boolean' ? s.canaryBucket : false;
   const requireJitDekWrap =
     typeof s.requireJitDekWrap === 'boolean' ? s.requireJitDekWrap : false;
 
-  const opsPerSec =
-    s.opsPerSec === undefined ? 0 : Number(s.opsPerSec);
+  const opsPerSec = s.opsPerSec === undefined ? 0 : Number(s.opsPerSec);
   if (
     !Number.isInteger(opsPerSec) ||
     opsPerSec < 0 ||
@@ -231,7 +235,7 @@ export function validateDataAclSpec(raw: unknown): {
 
   const rules: DataAclRule[] = [];
   for (let i = 0; i < rawRules.length; i++) {
-    const r = rawRules[i];
+    const r: unknown = rawRules[i];
     if (!r || typeof r !== 'object' || Array.isArray(r)) {
       return { error: `rule ${i} must be an object.` };
     }
@@ -260,26 +264,39 @@ export function validateDataAclSpec(raw: unknown): {
     const taint = typeof rec.taint === 'string' ? rec.taint.trim() : '';
 
     if (peerKind === 'any' && (peerId || realmId || taint)) {
-      return { error: `rule ${i}: peerKind "any" must not set peerId, realmId, or taint.` };
+      return {
+        error: `rule ${i}: peerKind "any" must not set peerId, realmId, or taint.`,
+      };
     }
     if (peerKind === 'id') {
       if (!ANCHOR_ID.test(peerId) || realmId || taint) {
-        return { error: `rule ${i}: peerKind "id" requires a valid peerId only.` };
+        return {
+          error: `rule ${i}: peerKind "id" requires a valid peerId only.`,
+        };
       }
     }
     if (peerKind === 'realm') {
       if (!REALM_ID.test(realmId) || peerId || taint) {
-        return { error: `rule ${i}: peerKind "realm" requires a valid realmId only.` };
+        return {
+          error: `rule ${i}: peerKind "realm" requires a valid realmId only.`,
+        };
       }
     }
     if (peerKind === 'taint') {
-      if (!taint || Buffer.byteLength(taint, 'utf8') > 64 || !TAINT.test(taint) || peerId || realmId) {
-        return { error: `rule ${i}: peerKind "taint" requires a valid taint only.` };
+      if (
+        !taint ||
+        Buffer.byteLength(taint, 'utf8') > 64 ||
+        !TAINT.test(taint) ||
+        peerId ||
+        realmId
+      ) {
+        return {
+          error: `rule ${i}: peerKind "taint" requires a valid taint only.`,
+        };
       }
     }
 
-    const keyPrefix =
-      typeof rec.keyPrefix === 'string' ? rec.keyPrefix : '';
+    const keyPrefix = typeof rec.keyPrefix === 'string' ? rec.keyPrefix : '';
     const kpErr = validateKeyPrefix(keyPrefix, false);
     if (kpErr) return { error: `rule ${i}: ${kpErr}` };
 
@@ -319,7 +336,8 @@ export function validateDataAclSpec(raw: unknown): {
   }
   const residencyTaints: string[] = [];
   for (let i = 0; i < rawTaints.length; i++) {
-    const t = typeof rawTaints[i] === 'string' ? rawTaints[i].trim() : '';
+    const rawT: unknown = rawTaints[i];
+    const t = typeof rawT === 'string' ? rawT.trim() : '';
     if (!t || Buffer.byteLength(t, 'utf8') > 64 || !TAINT.test(t)) {
       return { error: `residencyTaints[${i}] is invalid.` };
     }
@@ -337,7 +355,8 @@ export function validateDataAclSpec(raw: unknown): {
   }
   const residencyRealms: string[] = [];
   for (let i = 0; i < rawRealms.length; i++) {
-    const r = typeof rawRealms[i] === 'string' ? rawRealms[i].trim() : '';
+    const rawR: unknown = rawRealms[i];
+    const r = typeof rawR === 'string' ? rawR.trim() : '';
     if (!REALM_ID.test(r)) {
       return { error: `residencyRealms[${i}] must be a valid realm ID.` };
     }
@@ -355,7 +374,7 @@ export function validateDataAclSpec(raw: unknown): {
   }
   const canaryPrefixes: string[] = [];
   for (let i = 0; i < rawCanaries.length; i++) {
-    const cp = rawCanaries[i];
+    const cp: unknown = rawCanaries[i];
     if (typeof cp !== 'string' || !cp) {
       return {
         error: `canaryPrefixes[${i}] must be a non-empty prefix (use canaryBucket for whole bucket).`,
@@ -380,7 +399,9 @@ export function validateDataAclSpec(raw: unknown): {
     maxConcurrentStreams,
   };
 
-  if (Buffer.byteLength(JSON.stringify(spec), 'utf8') > MAX_DATA_ACL_SPEC_BYTES) {
+  if (
+    Buffer.byteLength(JSON.stringify(spec), 'utf8') > MAX_DATA_ACL_SPEC_BYTES
+  ) {
     return { error: `ACL spec exceeds ${MAX_DATA_ACL_SPEC_BYTES} bytes.` };
   }
 
@@ -399,7 +420,12 @@ export function collectDataAclTaints(spec: unknown): string[] {
   }
   if (Array.isArray(s.rules)) {
     for (const r of s.rules) {
-      if (r && typeof r === 'object' && typeof r.taint === 'string' && r.taint) {
+      if (
+        r &&
+        typeof r === 'object' &&
+        typeof r.taint === 'string' &&
+        r.taint
+      ) {
         out.add(r.taint);
       }
     }
@@ -481,7 +507,8 @@ export class CreateDataFreezeDto {
   bucket?: string;
 
   @IsOptional()
-  @ValidateIf((_, v) => typeof v === 'string' && v.length > 0)
+  @ValidateIf((_, v) => v !== undefined && v !== null && v !== '')
+  @IsString()
   @Matches(ANCHOR_ID, { message: 'suspect must be a valid AnchorID' })
   suspect?: string;
 

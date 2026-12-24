@@ -112,70 +112,72 @@ export class DataAuditService
       { realmId: string; name: string; count: number }
     >();
 
-    for (let i = 0; i < rows.length; i += ROWS_PER_STATEMENT) {
-      const slice = rows.slice(i, i + ROWS_PER_STATEMENT);
-      const inserted = await this.db
-        .insert(dataOpRecords)
-        .values(slice)
-        .onConflictDoNothing({ target: dataOpRecords.dedupeKey })
-        .returning({
-          realmId: dataOpRecords.realmId,
-          bucket: dataOpRecords.bucket,
-          op: dataOpRecords.op,
-          outcome: dataOpRecords.outcome,
-        });
+    await this.db.transaction(async (tx) => {
+      for (let i = 0; i < rows.length; i += ROWS_PER_STATEMENT) {
+        const slice = rows.slice(i, i + ROWS_PER_STATEMENT);
+        const inserted = await tx
+          .insert(dataOpRecords)
+          .values(slice)
+          .onConflictDoNothing({ target: dataOpRecords.dedupeKey })
+          .returning({
+            realmId: dataOpRecords.realmId,
+            bucket: dataOpRecords.bucket,
+            op: dataOpRecords.op,
+            outcome: dataOpRecords.outcome,
+          });
 
-      for (const row of inserted) {
-        if (!row.bucket || !isValidBucketName(row.bucket)) continue;
-        const key = `${row.realmId}\0${row.bucket}`;
-        if (!discovered.has(key)) {
-          discovered.set(key, { realmId: row.realmId, name: row.bucket });
-        }
-        if (row.op === 'KEY_ROTATE' && row.outcome === 'ok') {
-          const prev = rotateCounts.get(key);
-          if (prev) prev.count += 1;
-          else
-            rotateCounts.set(key, {
-              realmId: row.realmId,
-              name: row.bucket,
-              count: 1,
-            });
+        for (const row of inserted) {
+          if (!row.bucket || !isValidBucketName(row.bucket)) continue;
+          const key = `${row.realmId}\0${row.bucket}`;
+          if (!discovered.has(key)) {
+            discovered.set(key, { realmId: row.realmId, name: row.bucket });
+          }
+          if (row.op === 'KEY_ROTATE' && row.outcome === 'ok') {
+            const prev = rotateCounts.get(key);
+            if (prev) prev.count += 1;
+            else
+              rotateCounts.set(key, {
+                realmId: row.realmId,
+                name: row.bucket,
+                count: 1,
+              });
+          }
         }
       }
-    }
 
-    if (discovered.size > 0) {
-      await this.db
-        .insert(dataBuckets)
-        .values(
-          [...discovered.values()].map((b) => ({
-            realmId: b.realmId,
-            name: b.name,
-          })),
-        )
-        .onConflictDoNothing({
-          target: [dataBuckets.realmId, dataBuckets.name],
-        });
-    }
+      if (discovered.size > 0) {
+        await tx
+          .insert(dataBuckets)
+          .values(
+            [...discovered.values()].map((b) => ({
+              realmId: b.realmId,
+              name: b.name,
+            })),
+          )
+          .onConflictDoNothing({
+            target: [dataBuckets.realmId, dataBuckets.name],
+          });
+      }
 
-    for (const rot of rotateCounts.values()) {
-      await this.db
-        .insert(dataBuckets)
-        .values([
-          {
-            realmId: rot.realmId,
-            name: rot.name,
-            lastKeyEpoch: 1 + rot.count,
-          },
-        ])
-        .onConflictDoUpdate({
-          target: [dataBuckets.realmId, dataBuckets.name],
-          set: {
-            lastKeyEpoch: sql`${dataBuckets.lastKeyEpoch} + ${rot.count}`,
-            updatedAt: new Date(),
-          },
-        });
-    }
+      for (const rot of rotateCounts.values()) {
+        await tx
+          .insert(dataBuckets)
+          .values([
+            {
+              realmId: rot.realmId,
+              name: rot.name,
+              lastKeyEpoch: 1 + rot.count,
+            },
+          ])
+          .onConflictDoUpdate({
+            target: [dataBuckets.realmId, dataBuckets.name],
+            set: {
+              lastKeyEpoch: sql`${dataBuckets.lastKeyEpoch} + ${rot.count}`,
+              updatedAt: new Date(),
+            },
+          });
+      }
+    });
 
     return { stored: rows.length, dropped };
   }

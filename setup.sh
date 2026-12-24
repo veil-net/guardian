@@ -1035,6 +1035,7 @@ mapping = {
     "brokered.groupUser": ("brokered", "groupUser"),
     "console.protect": ("console", "protect"),
     "console.audit": ("console", "audit"),
+    "console.data": ("console", "data"),
     "overlay.nodeCredentialDays": ("overlay", "nodeCredentialDays"),
     "overlay.delegationDays": ("overlay", "delegationDays"),
     "overlay.renewalLeadDays": ("overlay", "renewalLeadDays"),
@@ -1106,7 +1107,7 @@ import json, re, sys
 
 src, dst, patch_path = sys.argv[1:4]
 bool_keys = {
-    "tls.embedEdgeCaForOtlp", "console.protect", "console.audit",
+    "tls.embedEdgeCaForOtlp", "console.protect", "console.audit", "console.data",
     "overlay.consoleControl", "overlay.confluxUpdates",
     "ingress.enabled", "ingress.annotateIssuer",
     "cloudflared.enabled", "networkPolicy.enabled",
@@ -1374,6 +1375,7 @@ lines += [
     "console:",
     f'  protect: {b("console.protect", True)}',
     f'  audit: {b("console.audit", True)}',
+    f'  data: {b("console.data", True)}',
     "",
     "overlay:",
     f'  nodeCredentialDays: {num("overlay.nodeCredentialDays", 90)}',
@@ -1902,7 +1904,8 @@ run_k8s_setup() {
     local p_key p_name p_desc
     for p_spec in \
       "console.protect|Protect|the overlay, its nodes, realms and access" \
-      "console.audit|Audit|compliance tests, evidence and outside audits"; do
+      "console.audit|Audit|compliance tests, evidence and outside audits" \
+      "console.data|Data|encrypted storage cluster, buckets, ACLs and activity"; do
       IFS='|' read -r p_key p_name p_desc <<<"$p_spec"
       while true; do
         prompt_line val "${p_name} in the console: ${p_desc} (on | off)" "on"
@@ -2165,6 +2168,7 @@ run_k8s_setup() {
   [ -n "${KV[edge.service.type]:-}" ] || KV[edge.service.type]="LoadBalancer"
   [ -n "${KV[console.protect]:-}" ] || KV[console.protect]="true"
   [ -n "${KV[console.audit]:-}" ] || KV[console.audit]="true"
+  [ -n "${KV[console.data]:-}" ] || KV[console.data]="true"
   [ -n "${KV[overlay.nodeCredentialDays]:-}" ] || KV[overlay.nodeCredentialDays]="90"
   [ -n "${KV[overlay.delegationDays]:-}" ] || KV[overlay.delegationDays]="180"
   [ -n "${KV[overlay.renewalLeadDays]:-}" ] || KV[overlay.renewalLeadDays]="14"

@@ -104,6 +104,7 @@ function DataOverview() {
 
   const freezeRealmIds =
     realmId === "all" ? g.realms.map((r) => r.id) : [realmId]
+  const freezesQuery = useRealmsDataFreezes(freezeRealmIds, g.can.dataRead)
 
   const d = cluster.data
   const promOk = d?.prometheus === "ok"
@@ -177,7 +178,10 @@ function DataOverview() {
       >
         <Button
           variant="outline"
-          onClick={() => void cluster.refetch()}
+          onClick={() => {
+            void cluster.refetch()
+            void freezesQuery.refetchAll()
+          }}
           disabled={cluster.isFetching}
         >
           <RefreshCwIcon data-icon="inline-start" className={cn(cluster.isFetching && "animate-spin")} />
@@ -260,7 +264,10 @@ function DataOverview() {
       </Card>
 
       <ActiveFreezesPanel
-        realmIds={freezeRealmIds}
+        freezes={freezesQuery.freezes}
+        pending={freezesQuery.isPending}
+        error={freezesQuery.error}
+        refetchAll={freezesQuery.refetchAll}
         realmLabel={realmLabel}
         onLift={setLifting}
       />
@@ -332,16 +339,21 @@ function DataOverview() {
 }
 
 function ActiveFreezesPanel({
-  realmIds,
+  freezes,
+  pending,
+  error,
+  refetchAll,
   realmLabel,
   onLift,
 }: {
-  realmIds: string[]
+  freezes: ApiDataFreeze[]
+  pending: boolean
+  error: Error | null
+  refetchAll: () => Promise<unknown>
   realmLabel: (id: string) => string
   onLift: (f: ApiDataFreeze) => void
 }) {
   const g = useConsole()
-  const { freezes, isPending: pending } = useRealmsDataFreezes(realmIds, g.can.dataRead)
 
   return (
     <Card className="overflow-hidden p-0">
@@ -349,7 +361,15 @@ function ActiveFreezesPanel({
         title="Active holds and freezes"
         meta="Whole-bucket WORM locks and suspect-caller freezes currently enforced by storage nodes."
       />
-      {pending ? (
+      {error ? (
+        <div className="p-4">
+          <ReadError
+            title="Could not load active freezes"
+            error={error}
+            retry={{ refetch: refetchAll, isFetching: pending }}
+          />
+        </div>
+      ) : pending ? (
         <div className="p-6">
           <Loading label="Loading active freezes" />
         </div>

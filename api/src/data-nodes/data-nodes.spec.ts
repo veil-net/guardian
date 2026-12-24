@@ -19,9 +19,32 @@ describe('evaluateDataAccess (mirrors anchor EvaluateAccess)', () => {
     bucket: 'backups',
     defaultDeny: true,
     rules: [
-      { id: 'allow-get', action: 'allow', peerKind: 'id', peerId: PEER, keyPrefix: 'daily/', ops: ['get', 'list'], priority: 10 },
-      { id: 'deny-tie', action: 'deny', peerKind: 'any', keyPrefix: 'daily/locked/', ops: ['get'], priority: 10 },
-      { id: 'allow-taint', action: 'allow', peerKind: 'taint', taint: 'ops', keyPrefix: '', ops: ['put'], priority: 5 },
+      {
+        id: 'allow-get',
+        action: 'allow',
+        peerKind: 'id',
+        peerId: PEER,
+        keyPrefix: 'daily/',
+        ops: ['get', 'list'],
+        priority: 10,
+      },
+      {
+        id: 'deny-tie',
+        action: 'deny',
+        peerKind: 'any',
+        keyPrefix: 'daily/locked/',
+        ops: ['get'],
+        priority: 10,
+      },
+      {
+        id: 'allow-taint',
+        action: 'allow',
+        peerKind: 'taint',
+        taint: 'ops',
+        keyPrefix: '',
+        ops: ['put'],
+        priority: 5,
+      },
     ],
     residencyTaints: [],
     residencyRealms: [],
@@ -63,9 +86,24 @@ describe('evaluateDataAccess (mirrors anchor EvaluateAccess)', () => {
       key: 'daily/a.snap',
       op: 'put',
       acls: [acl],
-      freezes: [{ policy: { id: 'frz-1', bucket: 'backups', suspect: '', reason: 'worm', decoyBucket: '' }, notAfter: null }],
+      freezes: [
+        {
+          policy: {
+            id: 'frz-1',
+            bucket: 'backups',
+            suspect: '',
+            reason: 'worm',
+            decoyBucket: '',
+          },
+          notAfter: null,
+        },
+      ],
     });
-    expect(writeBlocked).toMatchObject({ allowed: false, reason: 'data_freeze', ruleId: 'frz-1' });
+    expect(writeBlocked).toMatchObject({
+      allowed: false,
+      reason: 'data_freeze',
+      ruleId: 'frz-1',
+    });
 
     const redirected = evaluateDataAccess({
       callerAnchorId: PEER,
@@ -77,9 +115,25 @@ describe('evaluateDataAccess (mirrors anchor EvaluateAccess)', () => {
       key: 'daily/a.snap',
       op: 'get',
       acls: [acl],
-      freezes: [{ policy: { id: 'frz-d', bucket: 'backups', suspect: PEER, reason: 'exfil', decoyBucket: 'decoy-backups' }, notAfter: future }],
+      freezes: [
+        {
+          policy: {
+            id: 'frz-d',
+            bucket: 'backups',
+            suspect: PEER,
+            reason: 'exfil',
+            decoyBucket: 'decoy-backups',
+          },
+          notAfter: future,
+        },
+      ],
     });
-    expect(redirected).toMatchObject({ allowed: true, reason: 'decoy_redirect', redirectBucket: 'decoy-backups', ruleId: 'frz-d' });
+    expect(redirected).toMatchObject({
+      allowed: true,
+      reason: 'decoy_redirect',
+      redirectBucket: 'decoy-backups',
+      ruleId: 'frz-d',
+    });
   });
 
   it('breaks priority ties in favor of deny and falls back to JIT grant on default_deny', () => {
@@ -95,7 +149,11 @@ describe('evaluateDataAccess (mirrors anchor EvaluateAccess)', () => {
       acls: [acl],
       freezes: [],
     });
-    expect(tie).toMatchObject({ allowed: false, reason: 'acl_denied', ruleId: 'deny-tie' });
+    expect(tie).toMatchObject({
+      allowed: false,
+      reason: 'acl_denied',
+      ruleId: 'deny-tie',
+    });
 
     const jit = evaluateDataAccess({
       callerAnchorId: OTHER,
@@ -109,7 +167,11 @@ describe('evaluateDataAccess (mirrors anchor EvaluateAccess)', () => {
       acls: [acl],
       freezes: [],
     });
-    expect(jit).toMatchObject({ allowed: true, reason: 'jit_grant', grantId: 'jit-breakglass' });
+    expect(jit).toMatchObject({
+      allowed: true,
+      reason: 'jit_grant',
+      grantId: 'jit-breakglass',
+    });
 
     const denied = evaluateDataAccess({
       callerAnchorId: OTHER,
@@ -123,12 +185,18 @@ describe('evaluateDataAccess (mirrors anchor EvaluateAccess)', () => {
       acls: [acl],
       freezes: [],
     });
-    expect(denied).toMatchObject({ allowed: false, reason: 'default_deny', ruleId: 'acl-backups' });
+    expect(denied).toMatchObject({
+      allowed: false,
+      reason: 'default_deny',
+      ruleId: 'acl-backups',
+    });
   });
 });
 
 describe('DataNodesService freeze RBAC and TTL rules', () => {
-  const events = { record: jest.fn().mockResolvedValue(undefined) } as unknown as ControlEventsService;
+  const events = {
+    record: jest.fn().mockResolvedValue(undefined),
+  } as unknown as ControlEventsService;
   const adminNodes = {
     consoleActs: false,
     adminNodeFor: () => undefined,
@@ -141,23 +209,26 @@ describe('DataNodesService freeze RBAC and TTL rules', () => {
       select: () => ({
         from: () => ({
           where: () => ({
-            limit: async () => (existingRow ? [existingRow] : []),
+            limit: () => Promise.resolve(existingRow ? [existingRow] : []),
           }),
         }),
       }),
       insert: () => ({
         values: (vals: Record<string, unknown>) => ({
-          returning: async () => [{
-            id: '33333333-3333-4333-8333-333333333333',
-            ...vals,
-            createdAt: new Date(),
-            updatedAt: new Date(),
-          }],
+          returning: () =>
+            Promise.resolve([
+              {
+                id: '33333333-3333-4333-8333-333333333333',
+                ...vals,
+                createdAt: new Date(),
+                updatedAt: new Date(),
+              },
+            ]),
         }),
       }),
       update: () => ({
         set: () => ({
-          where: async () => undefined,
+          where: () => Promise.resolve(undefined),
         }),
       }),
     } as unknown as Database;
@@ -186,12 +257,23 @@ describe('DataNodesService freeze RBAC and TTL rules', () => {
       kind: 'data-freeze',
       targetKey: 'backups',
       targetSecondary: PEER,
-      spec: { id: 'f1', bucket: 'backups', suspect: PEER, reason: '', decoyBucket: 'decoy-backups' },
+      spec: {
+        id: 'f1',
+        bucket: 'backups',
+        suspect: PEER,
+        reason: '',
+        decoyBucket: 'decoy-backups',
+      },
       status: 'active',
       notAfter: new Date(Date.now() + 3600_000),
     });
     await expect(
-      svcWithDecoy.deleteFreeze(REALM_ID, '33333333-3333-4333-8333-333333333333', ACTOR, false),
+      svcWithDecoy.deleteFreeze(
+        REALM_ID,
+        '33333333-3333-4333-8333-333333333333',
+        ACTOR,
+        false,
+      ),
     ).rejects.toBeInstanceOf(ForbiddenException);
   });
 
@@ -207,12 +289,10 @@ describe('DataNodesService freeze RBAC and TTL rules', () => {
     expect(worm.bucket).toBe('backups');
 
     await expect(
-      svc.createFreeze(
-        REALM_ID,
-        { bucket: 'backups', notAfter: null },
-        ACTOR,
-        { canDecoy: false, requireBoundedTtl: true },
-      ),
+      svc.createFreeze(REALM_ID, { bucket: 'backups', notAfter: null }, ACTOR, {
+        canDecoy: false,
+        requireBoundedTtl: true,
+      }),
     ).rejects.toBeInstanceOf(BadRequestException);
 
     await expect(

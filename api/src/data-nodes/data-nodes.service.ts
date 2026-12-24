@@ -27,7 +27,12 @@ import {
 } from '../anchor/gen/anchor/v1/node';
 import type { Actor } from '../common/actor';
 import { KeyedTurns } from '../common/turns';
-import { DRIZZLE, pgErrorCode, UNIQUE_VIOLATION, type Database } from '../database/database.module';
+import {
+  DRIZZLE,
+  pgErrorCode,
+  UNIQUE_VIOLATION,
+  type Database,
+} from '../database/database.module';
 import {
   dataBuckets,
   dataOpRecords,
@@ -37,7 +42,10 @@ import {
 } from '../database/schema';
 import type { AdminNodeClient } from '../observability/admin-node.client';
 import { AdminNodeService } from '../observability/admin-node.service';
-import { fromStore, PrometheusClient } from '../observability/prometheus.client';
+import {
+  fromStore,
+  PrometheusClient,
+} from '../observability/prometheus.client';
 import { nodesMatcher } from '../observability/promql';
 import {
   connectPeerBestEffort,
@@ -197,8 +205,7 @@ export function evaluateDataAccess(input: {
   }
 
   // 2. PolicyDataFreeze: WORM write/delete/admin freeze + optional suspect decoy redirect.
-  const writeMask =
-    DATA_OP_MASK.put | DATA_OP_MASK.delete | DATA_OP_MASK.admin;
+  const writeMask = DATA_OP_MASK.put | DATA_OP_MASK.delete | DATA_OP_MASK.admin;
   const readMask = DATA_OP_MASK.get | DATA_OP_MASK.list;
   for (const entry of input.freezes) {
     if (entry.notAfter && entry.notAfter.getTime() <= now) continue;
@@ -252,7 +259,8 @@ export function evaluateDataAccess(input: {
         matches = r.peerId === input.callerAnchorId;
         break;
       case 'realm':
-        matches = Boolean(r.realmId) && input.callerRealmPath.includes(r.realmId!);
+        matches =
+          Boolean(r.realmId) && input.callerRealmPath.includes(r.realmId!);
         break;
       case 'taint':
         matches = Boolean(r.taint) && taintSet.has(r.taint!);
@@ -322,6 +330,9 @@ function encodeCursor(observedAt: Date, id: string): string {
   );
 }
 
+const UUID_RE =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 function decodeCursor(cursor: string): { observedAt: Date; id: string } | null {
   try {
     const raw = Buffer.from(cursor, 'base64url').toString('utf8');
@@ -329,7 +340,7 @@ function decodeCursor(cursor: string): { observedAt: Date; id: string } | null {
     if (sep <= 0) return null;
     const d = new Date(raw.slice(0, sep));
     const id = raw.slice(sep + 1);
-    if (Number.isNaN(d.getTime()) || !id) return null;
+    if (Number.isNaN(d.getTime()) || !UUID_RE.test(id)) return null;
     return { observedAt: d, id };
   } catch {
     return null;
@@ -399,6 +410,7 @@ export class DataNodesService {
         .where(realmList ? inArray(dataBuckets.realmId, realmList) : undefined),
       this.db
         .select({
+          realmId: realmPolicies.realmId,
           targetKey: realmPolicies.targetKey,
           targetSecondary: realmPolicies.targetSecondary,
           notAfter: realmPolicies.notAfter,
@@ -431,7 +443,9 @@ export class DataNodesService {
       (f) => !f.notAfter || f.notAfter.getTime() > now.getTime(),
     );
     const wormBuckets = new Set(
-      liveFreezes.filter((f) => !f.targetSecondary && f.targetKey).map((f) => f.targetKey),
+      liveFreezes
+        .filter((f) => !f.targetSecondary && f.targetKey)
+        .map((f) => `${f.realmId}\0${f.targetKey}`),
     ).size;
 
     const zoneMap = new Map<string, number>();
@@ -684,7 +698,9 @@ export class DataNodesService {
           : {}),
         updatedAt: new Date(),
       })
-      .where(and(eq(dataBuckets.realmId, realmId), eq(dataBuckets.id, bucketId)))
+      .where(
+        and(eq(dataBuckets.realmId, realmId), eq(dataBuckets.id, bucketId)),
+      )
       .returning();
 
     if (!updated) throw new NotFoundException('Bucket not found.');
@@ -720,7 +736,9 @@ export class DataNodesService {
   ): Promise<{ id: string; deleted: true }> {
     const [deleted] = await this.db
       .delete(dataBuckets)
-      .where(and(eq(dataBuckets.realmId, realmId), eq(dataBuckets.id, bucketId)))
+      .where(
+        and(eq(dataBuckets.realmId, realmId), eq(dataBuckets.id, bucketId)),
+      )
       .returning();
 
     if (!deleted) throw new NotFoundException('Bucket not found.');
@@ -739,7 +757,10 @@ export class DataNodesService {
 
   // --- data ACLs ------------------------------------------------------------
 
-  async listAcls(realmId: string, includeTaints: boolean): Promise<DataAclView[]> {
+  async listAcls(
+    realmId: string,
+    includeTaints: boolean,
+  ): Promise<DataAclView[]> {
     await this.sweepExpired(realmId);
     const rows = await this.db
       .select()
@@ -829,7 +850,9 @@ export class DataNodesService {
             kind: 'data-acl',
             targetKey,
             targetSecondary: '',
-            name: dto.name?.trim() || (targetKey ? `${targetKey} ACL` : 'Realm default ACL'),
+            name:
+              dto.name?.trim() ||
+              (targetKey ? `${targetKey} ACL` : 'Realm default ACL'),
             spec: spec as unknown as Record<string, unknown>,
             status: 'active',
             notAfter,
@@ -883,119 +906,139 @@ export class DataNodesService {
       throw new NotFoundException('Data ACL not found.');
     }
 
-    return this.turns.run(`${realmId}:data-acl:${loaded.targetKey}`, async () => {
-      const existing = await this.findPolicy(realmId, aclId, 'data-acl');
-      if (!existing || existing.status === 'deleted') {
-        throw new NotFoundException('Data ACL not found.');
-      }
-
-      let nextSpec = existing.spec as unknown as DataAclSpec;
-      if (dto.spec !== undefined) {
-        const checked = validateDataAclSpec(dto.spec);
-        if (checked.error || !checked.spec) {
-          throw new BadRequestException(checked.error ?? 'Invalid ACL spec.');
+    return this.turns.run(
+      `${realmId}:data-acl:${loaded.targetKey}`,
+      async () => {
+        await this.sweepExpired(realmId);
+        const existing = await this.findPolicy(realmId, aclId, 'data-acl');
+        if (!existing || existing.status === 'deleted') {
+          throw new NotFoundException('Data ACL not found.');
         }
-        if (checked.spec.bucket !== existing.targetKey) {
-          throw new BadRequestException(
-            'Cannot change the target bucket of an existing data ACL; delete and create a new one.',
+        if (
+          existing.status === 'expired' ||
+          (existing.status === 'active' && isPast(existing.notAfter))
+        ) {
+          throw new ConflictException(
+            'Cannot update an expired data ACL; create a new one.',
           );
         }
-        nextSpec = checked.spec;
-      }
+        if (existing.status === 'paused') {
+          throw new ConflictException(
+            'Cannot update a paused data ACL; resume or delete it first.',
+          );
+        }
 
-      const nextNotAfter =
-        dto.notAfter === undefined
-          ? existing.notAfter
-          : dto.notAfter === null
-            ? null
-            : new Date(dto.notAfter);
-      if (nextNotAfter && nextNotAfter.getTime() <= Date.now()) {
-        throw new BadRequestException('notAfter must be in the future.');
-      }
-
-      const sensitive = [
-        ...new Set([
-          ...collectDataAclTaints(existing.spec),
-          ...collectDataAclTaints(nextSpec),
-        ]),
-      ];
-
-      const reached = await runWireAction({
-        events: this.events,
-        logger: this.logger,
-        realmId,
-        nodeId: null,
-        action: 'data-acl-published',
-        actor,
-        details: {
-          policyId: existing.id,
-          bucket: existing.targetKey,
-          taintCount: sensitive.length,
-        },
-        sensitive,
-        fallbackMessage: 'Failed to update data ACL.',
-        fn: () =>
-          this.adminNodes.withPower(realmId, 'data', async (client) => {
-            const res = await client.publishDataAcl(
-              toProtoDataAcl(nextSpec),
-              toNanos(nextNotAfter),
-              DATA_TIMEOUT_MS,
+        let nextSpec = existing.spec as unknown as DataAclSpec;
+        if (dto.spec !== undefined) {
+          const checked = validateDataAclSpec(dto.spec);
+          if (checked.error || !checked.spec) {
+            throw new BadRequestException(checked.error ?? 'Invalid ACL spec.');
+          }
+          if (checked.spec.bucket !== existing.targetKey) {
+            throw new BadRequestException(
+              'Cannot change the target bucket of an existing data ACL; delete and create a new one.',
             );
-            return res.reached;
-          }),
-      });
+          }
+          nextSpec = checked.spec;
+        }
 
-      let updated: RealmPolicyRow | undefined;
-      try {
-        const rows = await this.db
-          .update(realmPolicies)
-          .set({
-            name: dto.name !== undefined ? dto.name.trim() || existing.name : existing.name,
-            spec: nextSpec as unknown as Record<string, unknown>,
-            notAfter: nextNotAfter,
+        const nextNotAfter =
+          dto.notAfter === undefined
+            ? existing.notAfter
+            : dto.notAfter === null
+              ? null
+              : new Date(dto.notAfter);
+        if (nextNotAfter && nextNotAfter.getTime() <= Date.now()) {
+          throw new BadRequestException('notAfter must be in the future.');
+        }
+
+        const sensitive = [
+          ...new Set([
+            ...collectDataAclTaints(existing.spec),
+            ...collectDataAclTaints(nextSpec),
+          ]),
+        ];
+
+        const reached = await runWireAction({
+          events: this.events,
+          logger: this.logger,
+          realmId,
+          nodeId: null,
+          action: 'data-acl-published',
+          actor,
+          details: {
+            policyId: existing.id,
+            bucket: existing.targetKey,
+            taintCount: sensitive.length,
+          },
+          sensitive,
+          fallbackMessage: 'Failed to update data ACL.',
+          fn: () =>
+            this.adminNodes.withPower(realmId, 'data', async (client) => {
+              const res = await client.publishDataAcl(
+                toProtoDataAcl(nextSpec),
+                toNanos(nextNotAfter),
+                DATA_TIMEOUT_MS,
+              );
+              return res.reached;
+            }),
+        });
+
+        let updated: RealmPolicyRow | undefined;
+        try {
+          const rows = await this.db
+            .update(realmPolicies)
+            .set({
+              name:
+                dto.name !== undefined
+                  ? dto.name.trim() || existing.name
+                  : existing.name,
+              spec: nextSpec as unknown as Record<string, unknown>,
+              notAfter: nextNotAfter,
+              reached,
+              publishedAt: new Date(),
+              updatedAt: new Date(),
+              updatedBySubject: actor.subject,
+              updatedByUsername: actor.username,
+            })
+            .where(
+              and(
+                eq(realmPolicies.id, existing.id),
+                eq(realmPolicies.status, existing.status),
+              ),
+            )
+            .returning();
+          updated = rows[0];
+        } catch (dbError) {
+          await this.reconcileAclWireToDb(realmId, existing.targetKey);
+          throw dbError;
+        }
+
+        if (!updated) {
+          await this.reconcileAclWireToDb(realmId, existing.targetKey);
+          throw new ConflictException(
+            'Data ACL changed concurrently; please refresh and retry.',
+          );
+        }
+
+        await this.events.record({
+          actor,
+          realmId,
+          nodeId: null,
+          action: 'data-acl-published',
+          outcome: 'done',
+          details: {
+            policyId: updated.id,
+            bucket: existing.targetKey,
             reached,
-            publishedAt: new Date(),
-            updatedAt: new Date(),
-            updatedBySubject: actor.subject,
-            updatedByUsername: actor.username,
-          })
-          .where(
-            and(
-              eq(realmPolicies.id, existing.id),
-              eq(realmPolicies.status, existing.status),
-            ),
-          )
-          .returning();
-        updated = rows[0];
-      } catch (dbError) {
-        await this.reconcileAclWireToDb(realmId, existing.targetKey);
-        throw dbError;
-      }
+            notAfter: nextNotAfter ? nextNotAfter.toISOString() : null,
+            taintCount: sensitive.length,
+          },
+        });
 
-      if (!updated) {
-        await this.reconcileAclWireToDb(realmId, existing.targetKey);
-        throw new ConflictException(
-          'Data ACL changed concurrently; please refresh and retry.',
-        );
-      }
-
-      await this.events.record({
-        actor,
-        realmId,
-        nodeId: null,
-        action: 'data-acl-published',
-        outcome: 'done',
-        details: {
-          policyId: updated.id,
-          bucket: existing.targetKey,
-          reached,
-          notAfter: nextNotAfter ? nextNotAfter.toISOString() : null,
-          taintCount: sensitive.length,
-        },
-      });
-
-      return toDataAclView(updated, includeTaints);
-    });
+        return toDataAclView(updated, includeTaints);
+      },
+    );
   }
 
   async deleteAcl(
@@ -1008,72 +1051,77 @@ export class DataNodesService {
       throw new NotFoundException('Data ACL not found.');
     }
 
-    return this.turns.run(`${realmId}:data-acl:${loaded.targetKey}`, async () => {
-      const existing = await this.findPolicy(realmId, aclId, 'data-acl');
-      if (!existing || existing.status === 'deleted') {
-        throw new NotFoundException('Data ACL not found.');
-      }
-      const sensitive = collectDataAclTaints(existing.spec);
-      let reached = 0;
-      if (existing.status === 'active' && !isPast(existing.notAfter)) {
-        reached = await runWireAction({
-          events: this.events,
-          logger: this.logger,
+    return this.turns.run(
+      `${realmId}:data-acl:${loaded.targetKey}`,
+      async () => {
+        const existing = await this.findPolicy(realmId, aclId, 'data-acl');
+        if (!existing || existing.status === 'deleted') {
+          throw new NotFoundException('Data ACL not found.');
+        }
+        const sensitive = collectDataAclTaints(existing.spec);
+        let reached = 0;
+        if (existing.status === 'active' && !isPast(existing.notAfter)) {
+          reached = await runWireAction({
+            events: this.events,
+            logger: this.logger,
+            realmId,
+            nodeId: null,
+            action: 'data-acl-deleted',
+            actor,
+            details: {
+              policyId: existing.id,
+              bucket: existing.targetKey,
+              taintCount: sensitive.length,
+            },
+            sensitive,
+            fallbackMessage: 'Failed to delete data ACL.',
+            fn: () =>
+              this.adminNodes.withPower(realmId, 'data', async (client) => {
+                try {
+                  const res = await client.deleteDataAcl(
+                    existing.targetKey,
+                    DATA_TIMEOUT_MS,
+                  );
+                  return res.reached;
+                } catch (err) {
+                  if (isMissingWirePolicyError(err)) return 0;
+                  throw err;
+                }
+              }),
+          });
+        }
+
+        await this.db
+          .update(realmPolicies)
+          .set({
+            status: 'deleted',
+            reached,
+            deletedAt: new Date(),
+            deletedBySubject: actor.subject,
+            deletedByUsername: actor.username,
+            updatedAt: new Date(),
+            updatedBySubject: actor.subject,
+            updatedByUsername: actor.username,
+          })
+          .where(eq(realmPolicies.id, existing.id));
+
+        await this.events.record({
+          actor,
           realmId,
           nodeId: null,
           action: 'data-acl-deleted',
-          actor,
+          outcome: 'done',
           details: {
             policyId: existing.id,
             bucket: existing.targetKey,
+            reached,
             taintCount: sensitive.length,
           },
-          sensitive,
-          fallbackMessage: 'Failed to delete data ACL.',
-          fn: () =>
-            this.adminNodes.withPower(realmId, 'data', async (client) => {
-              try {
-                const res = await client.deleteDataAcl(
-                  existing.targetKey,
-                  DATA_TIMEOUT_MS,
-                );
-                return res.reached;
-              } catch (err) {
-                if (isMissingWirePolicyError(err)) return 0;
-                throw err;
-              }
-            }),
         });
-      }
 
-      await this.db
-        .update(realmPolicies)
-        .set({
-          status: 'deleted',
-          reached,
-          deletedAt: new Date(),
-          updatedAt: new Date(),
-          updatedBySubject: actor.subject,
-          updatedByUsername: actor.username,
-        })
-        .where(eq(realmPolicies.id, existing.id));
-
-      await this.events.record({
-        actor,
-        realmId,
-        nodeId: null,
-        action: 'data-acl-deleted',
-        outcome: 'done',
-        details: {
-          policyId: existing.id,
-          bucket: existing.targetKey,
-          reached,
-          taintCount: sensitive.length,
-        },
-      });
-
-      return { id: existing.id, status: 'deleted', reached };
-    });
+        return { id: existing.id, status: 'deleted', reached };
+      },
+    );
   }
 
   async simulateAccess(
@@ -1227,9 +1275,7 @@ export class DataNodesService {
         throw new BadRequestException('notAfter must be in the future.');
       }
       if (mustBound && delta > MAX_DATA_FREEZE_TTL_MS) {
-        throw new BadRequestException(
-          'Freeze TTL must not exceed 7 days.',
-        );
+        throw new BadRequestException('Freeze TTL must not exceed 7 days.');
       }
     }
 
@@ -1352,7 +1398,11 @@ export class DataNodesService {
     return this.turns.run(
       `${realmId}:data-freeze:${loaded.targetKey}:${loaded.targetSecondary}`,
       async () => {
-        const existing = await this.findPolicy(realmId, freezeId, 'data-freeze');
+        const existing = await this.findPolicy(
+          realmId,
+          freezeId,
+          'data-freeze',
+        );
         if (!existing || existing.status === 'deleted') {
           throw new NotFoundException('Data freeze not found.');
         }
@@ -1402,6 +1452,8 @@ export class DataNodesService {
             status: 'deleted',
             reached,
             deletedAt: new Date(),
+            deletedBySubject: actor.subject,
+            deletedByUsername: actor.username,
             updatedAt: new Date(),
             updatedBySubject: actor.subject,
             updatedByUsername: actor.username,
@@ -1469,7 +1521,8 @@ export class DataNodesService {
     if (query.callerAnchorId) {
       conds.push(eq(dataOpRecords.callerAnchorId, query.callerAnchorId));
     }
-    if (query.from) conds.push(gte(dataOpRecords.observedAt, new Date(query.from)));
+    if (query.from)
+      conds.push(gte(dataOpRecords.observedAt, new Date(query.from)));
     if (query.to) conds.push(lte(dataOpRecords.observedAt, new Date(query.to)));
 
     if (query.cursor) {
@@ -1603,12 +1656,15 @@ export class DataNodesService {
       }
       const sensitive = collectDataAclTaints(checked.spec);
       try {
-        await this.adminNodes.withPower(realmId, 'data', (client: AdminNodeClient) =>
-          client.publishDataAcl(
-            toProtoDataAcl(checked.spec!),
-            toNanos(live!.notAfter),
-            DATA_TIMEOUT_MS,
-          ),
+        await this.adminNodes.withPower(
+          realmId,
+          'data',
+          (client: AdminNodeClient) =>
+            client.publishDataAcl(
+              toProtoDataAcl(checked.spec!),
+              toNanos(live.notAfter),
+              DATA_TIMEOUT_MS,
+            ),
         );
       } catch (err) {
         if (controlError(err) instanceof BadRequestException) {
@@ -1665,7 +1721,11 @@ export class DataNodesService {
       try {
         const spec = live.spec as unknown as DataFreezeSpec;
         await this.adminNodes.withPower(realmId, 'data', (client) =>
-          client.publishDataFreeze(spec, toNanos(live!.notAfter), DATA_TIMEOUT_MS),
+          client.publishDataFreeze(
+            spec,
+            toNanos(live.notAfter),
+            DATA_TIMEOUT_MS,
+          ),
         );
       } catch (err) {
         if (controlError(err) instanceof BadRequestException) {

@@ -82,11 +82,10 @@ function outcomeTone(outcome: string): Tone {
   switch (outcome.toLowerCase()) {
     case "ok":
       return "ok"
-    case "denied":
-    case "error":
-    case "canary":
+    case "refused":
+    case "corrupt":
       return "bad"
-    case "redirected":
+    case "degraded":
       return "warn"
     default:
       return "muted"
@@ -109,6 +108,11 @@ function DataAudit() {
   const [extraItems, setExtraItems] = React.useState<ApiDataOp[]>([])
   const [selected, setSelected] = React.useState<ApiDataOp | null>(null)
   const [bucketInput, setBucketInput] = React.useState(() => sp.get("bucket") ?? "")
+  const [prevBucketParam, setPrevBucketParam] = React.useState(params.bucket)
+  if (params.bucket !== prevBucketParam) {
+    setPrevBucketParam(params.bucket)
+    setBucketInput(params.bucket)
+  }
   const [anchorNow, setAnchorNow] = React.useState(() => Date.now())
 
   const realmId = g.isUserOnly || scope === ALL_REALMS ? "all" : scope

@@ -48,6 +48,7 @@ import {
   collectPolicySpecTaints,
   isActiveDefenseKind,
   MAX_ACTIVE_DEFENSE_TTL_MS,
+  PR3_POLICY_KINDS,
   toPolicyView,
   validatePolicySpec,
   type CreatePolicyDto,
@@ -1346,7 +1347,10 @@ export class PoliciesService
     realmId: string,
     filter?: ListPoliciesQueryDto,
   ): Promise<RealmPolicyRow[]> {
-    const conds = [eq(realmPolicies.realmId, realmId)];
+    const conds = [
+      eq(realmPolicies.realmId, realmId),
+      inArray(realmPolicies.kind, [...PR3_POLICY_KINDS]),
+    ];
     if (filter?.kind) conds.push(eq(realmPolicies.kind, filter.kind));
     if (filter?.status) {
       conds.push(eq(realmPolicies.status, filter.status));
@@ -1368,7 +1372,11 @@ export class PoliciesService
       .select()
       .from(realmPolicies)
       .where(
-        and(eq(realmPolicies.realmId, realmId), eq(realmPolicies.id, policyId)),
+        and(
+          eq(realmPolicies.realmId, realmId),
+          eq(realmPolicies.id, policyId),
+          inArray(realmPolicies.kind, [...PR3_POLICY_KINDS]),
+        ),
       )
       .limit(1);
     return found ?? null;

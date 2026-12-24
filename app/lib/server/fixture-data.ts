@@ -5,6 +5,7 @@
  */
 import type { ApiControlAction, ApiNode } from "@/lib/guardian/api-types"
 import { ANCHOR_ID } from "@/lib/guardian/control"
+import { TAINT } from "@/lib/guardian/taints"
 import {
   DATA_OP_MASK,
   MAX_DATA_FREEZE_TTL_MS,
@@ -252,22 +253,38 @@ function evaluateDataAccess(input: {
   if (jitGrantId) {
     return { ...base, allowed: true, reason: "jit_grant", grantId: jitGrantId }
   }
-  return { ...base, allowed: false, reason: "default_deny" }
+  return { ...base, allowed: false, reason: "default_deny", ruleId: activeAcl.id }
 }
+
+const MAX_DATA_ACL_RULES = 256
+const MAX_DATA_RESIDENCY_TAINTS = 32
+const MAX_DATA_RESIDENCY_REALMS = 32
+const MAX_DATA_CANARY_PREFIXES = 64
+const MAX_DATA_ACL_SPEC_BYTES = 96 * 1024
+const REALM_ID_RE = /^realm[a-z2-7]{51}[aq]$/
 
 function normalizeAclSpec(
   raw: unknown,
-  refusal: (status: number, message: string) => Error
+  refusal: (status: number, message: string) => Error,
+  isValidAnchor: (v: string) => boolean,
+  isValidRealm: (v: string) => boolean
 ): ApiDataAclSpec {
   if (!isRecord(raw)) throw refusal(400, "ACL spec must be an object.")
+  if (new TextEncoder().encode(JSON.stringify(raw)).length > MAX_DATA_ACL_SPEC_BYTES) {
+    throw refusal(400, `ACL spec exceeds ${MAX_DATA_ACL_SPEC_BYTES} bytes.`)
+  }
   const id = typeof raw.id === "string" ? raw.id.trim() : ""
-  if (id.length > 64) throw refusal(400, "ACL id must be at most 64 bytes.")
+  if (new TextEncoder().encode(id).length > 64) throw refusal(400, "ACL id must be at most 64 bytes.")
   const bucket = typeof raw.bucket === "string" ? raw.bucket.trim() : ""
   if (bucket) {
     const err = validateBucketName(bucket)
     if (err) throw refusal(400, err)
   }
-  const rulesRaw = Array.isArray(raw.rules) ? raw.rules : []
+  const rulesRaw = raw.rules === undefined ? [] : raw.rules
+  if (!Array.isArray(rulesRaw)) throw refusal(400, "rules must be an array.")
+  if (rulesRaw.length > MAX_DATA_ACL_RULES) {
+    throw refusal(400, `rules count exceeds ${MAX_DATA_ACL_RULES}.`)
+  }
   const rules: ApiDataAclRule[] = rulesRaw.map((item, i) => {
     if (!isRecord(item)) throw refusal(400, `rule ${i} must be an object.`)
     const action = item.action
@@ -283,20 +300,37 @@ function normalizeAclSpec(
     ) {
       throw refusal(400, `rule ${i}: invalid peerKind.`)
     }
+    const peerId = typeof item.peerId === "string" ? item.peerId.trim() : ""
+    const realmId = typeof item.realmId === "string" ? item.realmId.trim() : ""
+    const taint = typeof item.taint === "string" ? item.taint.trim() : ""
+    if (peerKind === "id" && (!isValidAnchor(peerId) || realmId || taint)) {
+      throw refusal(400, `rule ${i}: peerKind "id" requires a valid peerId and no realmId/taint.`)
+    }
+    if (peerKind === "realm" && (!isValidRealm(realmId) || peerId || taint)) {
+      throw refusal(400, `rule ${i}: peerKind "realm" requires a valid realmId and no peerId/taint.`)
+    }
+    if (peerKind === "taint" && (!TAINT.test(taint) || taint.length > 64 || peerId || realmId)) {
+      throw refusal(400, `rule ${i}: peerKind "taint" requires a valid taint and no peerId/realmId.`)
+    }
+    if (peerKind === "any" && (peerId || realmId || taint)) {
+      throw refusal(400, `rule ${i}: peerKind "any" must not set peerId, realmId, or taint.`)
+    }
     const keyPrefix = typeof item.keyPrefix === "string" ? item.keyPrefix : ""
     const prefixErr = validateKeyPrefix(keyPrefix)
     if (prefixErr) throw refusal(400, prefixErr)
-    const ops = Array.isArray(item.ops)
-      ? item.ops.filter((o): o is ApiDataOpKind =>
-          (DATA_OPS as readonly string[]).includes(String(o))
-        )
-      : []
-    if (ops.length === 0) {
+    if (!Array.isArray(item.ops) || item.ops.length === 0) {
       throw refusal(400, `rule ${i}: select at least one operation.`)
     }
-    const prio = Number(item.priority ?? 100)
-    if (!Number.isInteger(prio) || prio < 0 || prio > 1_000_000) {
-      throw refusal(400, `rule ${i}: priority must be an integer 0..1000000.`)
+    const ops: ApiDataOpKind[] = []
+    for (const o of item.ops) {
+      if (typeof o !== "string" || !(DATA_OPS as readonly string[]).includes(o)) {
+        throw refusal(400, `rule ${i}: unknown operation "${String(o)}".`)
+      }
+      if (!ops.includes(o as ApiDataOpKind)) ops.push(o as ApiDataOpKind)
+    }
+    const prio = item.priority === undefined ? 0 : Number(item.priority)
+    if (!Number.isInteger(prio) || prio < 0 || prio > 65_535) {
+      throw refusal(400, `rule ${i}: priority must be an integer 0..65535.`)
     }
     const out: ApiDataAclRule = {
       id: typeof item.id === "string" && item.id.trim() ? item.id.trim() : `rule-${i + 1}`,
@@ -305,24 +339,33 @@ function normalizeAclSpec(
       ops,
       priority: prio,
     }
-    if (peerKind === "id" && typeof item.peerId === "string" && item.peerId.trim()) {
-      out.peerId = item.peerId.trim()
-    }
-    if (peerKind === "realm" && typeof item.realmId === "string" && item.realmId.trim()) {
-      out.realmId = item.realmId.trim()
-    }
-    if (peerKind === "taint" && typeof item.taint === "string" && item.taint.trim()) {
-      out.taint = item.taint.trim()
-    }
+    if (peerKind === "id") out.peerId = peerId
+    if (peerKind === "realm") out.realmId = realmId
+    if (peerKind === "taint") out.taint = taint
     if (keyPrefix) out.keyPrefix = keyPrefix
     return out
   })
-  const strList = (v: unknown) =>
-    Array.isArray(v)
-      ? v.map((x) => String(x).trim()).filter(Boolean)
-      : []
-  const canaryPrefixes = strList(raw.canaryPrefixes)
+  const strList = (v: unknown, max: number, label: string) => {
+    if (v === undefined) return []
+    if (!Array.isArray(v)) throw refusal(400, `${label} must be an array.`)
+    if (v.length > max) throw refusal(400, `${label} count exceeds ${max}.`)
+    return v.map((x) => (typeof x === "string" ? x.trim() : ""))
+  }
+  const residencyTaints = strList(raw.residencyTaints, MAX_DATA_RESIDENCY_TAINTS, "residencyTaints")
+  for (const t of residencyTaints) {
+    if (!t || !TAINT.test(t) || t.length > 64) {
+      throw refusal(400, "residencyTaints entries must be valid compartment taints.")
+    }
+  }
+  const residencyRealms = strList(raw.residencyRealms, MAX_DATA_RESIDENCY_REALMS, "residencyRealms")
+  for (const r of residencyRealms) {
+    if (!isValidRealm(r)) {
+      throw refusal(400, "residencyRealms entries must be valid RealmIDs.")
+    }
+  }
+  const canaryPrefixes = strList(raw.canaryPrefixes, MAX_DATA_CANARY_PREFIXES, "canaryPrefixes")
   for (const cp of canaryPrefixes) {
+    if (!cp) throw refusal(400, "canaryPrefixes entries must not be empty.")
     const err = validateKeyPrefix(cp)
     if (err) throw refusal(400, err)
   }
@@ -343,8 +386,8 @@ function normalizeAclSpec(
     bucket,
     defaultDeny: typeof raw.defaultDeny === "boolean" ? raw.defaultDeny : true,
     rules,
-    residencyTaints: strList(raw.residencyTaints),
-    residencyRealms: strList(raw.residencyRealms),
+    residencyTaints,
+    residencyRealms,
     canaryBucket: raw.canaryBucket === true,
     canaryPrefixes,
     requireJitDekWrap: raw.requireJitDekWrap === true,
@@ -357,6 +400,7 @@ export function createFixtureData(deps: {
   refusal: (status: number, message: string) => Error
   nodes: () => ApiNode[]
   realmAnchorId: (realmId: string) => string
+  realmAnchorIds: () => string[]
   recordEvent: (
     realmId: string,
     nodeId: string | null,
@@ -372,6 +416,8 @@ export function createFixtureData(deps: {
 
   const nodeByName = (name: string) => deps.nodes().find((n) => n.name === name)
   const isValidFixtureAnchor = (v: string) => ANCHOR_ID.test(v) || deps.nodes().some((n) => n.anchorId === v)
+  const isValidFixtureRealm = (v: string) =>
+    REALM_ID_RE.test(v) || deps.realmAnchorIds().includes(v)
   const ws01 = nodeByName("ws-ops-01")
   const ws02 = nodeByName("ws-ops-02")
   const ws03 = nodeByName("ws-ops-03")
@@ -599,8 +645,8 @@ export function createFixtureData(deps: {
       id: "5f1c0a2e-0000-4000-8000-0000000de001",
       realmId: "office",
       nodeId: ws01?.id ?? null,
-      op: "CANARY",
-      outcome: "canary",
+      op: "CANARY_HIT",
+      outcome: "refused",
       callerAnchorId: ws03?.anchorId ?? null,
       callerRealmPath: deps.realmAnchorId("office"),
       bucket: "classified-intel",
@@ -619,7 +665,7 @@ export function createFixtureData(deps: {
       realmId: "office",
       nodeId: ws01?.id ?? null,
       op: "GET",
-      outcome: "redirected",
+      outcome: "degraded",
       callerAnchorId: ws03?.anchorId ?? null,
       callerRealmPath: deps.realmAnchorId("office"),
       bucket: "classified-intel",
@@ -657,7 +703,7 @@ export function createFixtureData(deps: {
       realmId: "office",
       nodeId: ws02?.id ?? null,
       op: "DELETE",
-      outcome: "denied",
+      outcome: "refused",
       callerAnchorId: gw2?.anchorId ?? null,
       callerRealmPath: deps.realmAnchorId("office"),
       bucket: "ops-backups",
@@ -675,7 +721,7 @@ export function createFixtureData(deps: {
       id: "5f1c0a2e-0000-4000-8000-0000000de005",
       realmId: "office",
       nodeId: ws02?.id ?? null,
-      op: "REPAIR",
+      op: "SHARD_REPAIR",
       outcome: "ok",
       callerAnchorId: ws02?.anchorId ?? null,
       callerRealmPath: deps.realmAnchorId("office"),
@@ -732,8 +778,8 @@ export function createFixtureData(deps: {
       id: "5f1c0a2e-0000-4000-8000-0000000de008",
       realmId: "field",
       nodeId: rug01?.id ?? null,
-      op: "BITROT",
-      outcome: "error",
+      op: "BITROT_DETECTED",
+      outcome: "corrupt",
       callerAnchorId: rug01?.anchorId ?? null,
       callerRealmPath: deps.realmAnchorId("field"),
       bucket: "field-logs",
@@ -818,8 +864,8 @@ export function createFixtureData(deps: {
         writtenBytesTotal: 642_150_000,
         refusedTotal: 14,
         repairsTotal: 3,
-        bitrotTotal: recentOps.filter((o) => o.op === "BITROT").length,
-        canaryHitsTotal: recentOps.filter((o) => o.op === "CANARY").length,
+        bitrotTotal: recentOps.filter((o) => o.op === "BITROT_DETECTED").length,
+        canaryHitsTotal: recentOps.filter((o) => o.op === "CANARY_HIT").length,
         buckets: scopedBuckets.length,
         objects: 1284 * scopedBuckets.length,
         shards: 3852 * scopedBuckets.length,
@@ -831,10 +877,10 @@ export function createFixtureData(deps: {
       buckets: scopedBuckets.length,
       events24h: {
         ops: recentOps.length,
-        refused: recentOps.filter((o) => o.outcome === "denied").length,
-        canaryHits: recentOps.filter((o) => o.op === "CANARY" || o.outcome === "canary").length,
-        bitrot: recentOps.filter((o) => o.op === "BITROT").length,
-        repairs: recentOps.filter((o) => o.op === "REPAIR").length,
+        refused: recentOps.filter((o) => o.outcome === "refused").length,
+        canaryHits: recentOps.filter((o) => o.op === "CANARY_HIT").length,
+        bitrot: recentOps.filter((o) => o.op === "BITROT_DETECTED").length,
+        repairs: recentOps.filter((o) => o.op === "SHARD_REPAIR").length,
       },
     }
   }
@@ -856,7 +902,7 @@ export function createFixtureData(deps: {
         return {
           ...b,
           ops24h: bOps.length,
-          refused24h: bOps.filter((o) => o.outcome === "denied").length,
+          refused24h: bOps.filter((o) => o.outcome === "refused").length,
           hasAcl: Boolean(acl),
           aclDefaultDeny: acl ? acl.spec.defaultDeny : null,
           canaryEnabled: Boolean(
@@ -871,8 +917,7 @@ export function createFixtureData(deps: {
   function queryAudit(
     realmIds: string[] | null,
     query: URLSearchParams,
-    ownedNodeIds: Set<string> | null,
-    ownedAnchors: Set<string> | null
+    ownedNodeIds: Set<string> | null
   ): ApiDataAuditPage {
     const bucket = query.get("bucket")?.trim() || ""
     const op = query.get("op")?.trim().toUpperCase() || ""
@@ -884,12 +929,14 @@ export function createFixtureData(deps: {
     const limit = Math.min(200, Math.max(1, Number(query.get("limit") ?? 50) || 50))
     const offset = Number(query.get("cursor") ?? 0) || 0
 
+    if (ownedNodeIds !== null && (ownedNodeIds.size === 0 || (nodeId && !ownedNodeIds.has(nodeId)))) {
+      return { items: [], nextCursor: null }
+    }
+
     let rows = ops.filter((o) => {
       if (realmIds !== null && !realmIds.includes(o.realmId)) return false
-      if (ownedNodeIds && ownedAnchors) {
-        const matchNode = o.nodeId !== null && ownedNodeIds.has(o.nodeId)
-        const matchCaller = o.callerAnchorId !== null && ownedAnchors.has(o.callerAnchorId)
-        if (!matchNode && !matchCaller) return false
+      if (ownedNodeIds !== null && (o.nodeId === null || !ownedNodeIds.has(o.nodeId))) {
+        return false
       }
       if (bucket && o.bucket !== bucket) return false
       if (op && o.op.toUpperCase() !== op) return false
@@ -919,7 +966,6 @@ export function createFixtureData(deps: {
       canWrite: boolean
       canDecoy: boolean
       ownedNodeIds: Set<string> | null
-      ownedAnchors: Set<string> | null
     }): unknown {
       const { realmId, method, sub, itemId, query, body, canWrite, canDecoy } = ctx
 
@@ -927,7 +973,7 @@ export function createFixtureData(deps: {
         return clusterHealth([realmId])
       }
       if (sub === "audit" && method === "GET") {
-        return queryAudit([realmId], query, ctx.ownedNodeIds, ctx.ownedAnchors)
+        return queryAudit([realmId], query, ctx.ownedNodeIds)
       }
 
       // --- buckets ---------------------------------------------------------
@@ -969,6 +1015,7 @@ export function createFixtureData(deps: {
               typeof body.resilienceNote === "string" ? body.resilienceNote.trim() || null : null
           }
           row.updatedAt = iso(Date.now())
+          deps.recordEvent(realmId, null, "data-bucket-updated", { bucket: row.name })
           return bucketViews(realmId).find((b) => b.id === row.id)!
         }
         if (method === "DELETE" && itemId) {
@@ -1021,10 +1068,7 @@ export function createFixtureData(deps: {
           let hasTaints = false
           const effectiveAcls = [...liveSpecs]
           if (body.draftSpec !== undefined) {
-            const draft = normalizeAclSpec(body.draftSpec, deps.refusal)
-            if (draft.residencyTaints.length > 0 || draft.rules.some((r) => r.peerKind === "taint")) {
-              if (!canWrite) throw deps.refusal(403, "Operator access required for taint rules.")
-            }
+            const draft = normalizeAclSpec(body.draftSpec, deps.refusal, isValidFixtureAnchor, isValidFixtureRealm)
             const replaced = effectiveAcls.findIndex((s) => s.bucket === draft.bucket)
             if (replaced >= 0) effectiveAcls[replaced] = draft
             else effectiveAcls.push(draft)
@@ -1034,14 +1078,21 @@ export function createFixtureData(deps: {
               hasTaints = true
             }
           }
+          const callerTaints = Array.isArray(body.callerTaints)
+            ? body.callerTaints.map(String).filter(Boolean)
+            : []
+          if (!canWrite && (hasTaints || callerTaints.length > 0)) {
+            throw deps.refusal(
+              403,
+              "Simulating taint-bearing data ACLs requires data-nodes:write operator access."
+            )
+          }
           const sim = evaluateDataAccess({
             callerAnchorId,
             callerRealmPath: Array.isArray(body.callerRealmPath)
               ? body.callerRealmPath.map(String)
               : [deps.realmAnchorId(realmId)],
-            callerTaints: canWrite && Array.isArray(body.callerTaints)
-              ? body.callerTaints.map(String)
-              : [],
+            callerTaints,
             callerQuarantined: body.callerQuarantined === true,
             callerJitGrantIds: Array.isArray(body.callerJitGrantIds)
               ? body.callerJitGrantIds.map(String).filter(Boolean)
@@ -1053,7 +1104,7 @@ export function createFixtureData(deps: {
             freezes: freezes.filter((f) => f.realmId === realmId),
             now: FIXTURE_NOW,
           })
-          return { ...sim, taintsRedacted: hasTaints && !canWrite }
+          return { ...sim, taintsRedacted: false }
         }
         if (method === "GET" && itemId) {
           const row = acls.find((a) => a.realmId === realmId && a.id === itemId && a.status === "active")
@@ -1062,7 +1113,7 @@ export function createFixtureData(deps: {
         }
         if (method === "POST" && !itemId) {
           if (!canWrite) throw deps.refusal(403, "Operator access required.")
-          const spec = normalizeAclSpec(body.spec, deps.refusal)
+          const spec = normalizeAclSpec(body.spec, deps.refusal, isValidFixtureAnchor, isValidFixtureRealm)
           if (acls.some((a) => a.realmId === realmId && a.bucket === spec.bucket && a.status === "active")) {
             throw deps.refusal(409, `An ACL already exists for bucket ${spec.bucket || "(default)"}.`)
           }
@@ -1092,8 +1143,14 @@ export function createFixtureData(deps: {
           const row = acls.find((a) => a.realmId === realmId && a.id === itemId && a.status === "active")
           if (!row) throw deps.refusal(404, "ACL not found.")
           if (body.spec !== undefined) {
-            row.spec = normalizeAclSpec(body.spec, deps.refusal)
-            row.bucket = row.spec.bucket
+            const nextSpec = normalizeAclSpec(body.spec, deps.refusal, isValidFixtureAnchor, isValidFixtureRealm)
+            if (nextSpec.bucket !== row.bucket) {
+              throw deps.refusal(
+                400,
+                "Cannot change the target bucket of an existing data ACL; delete and create a new one."
+              )
+            }
+            row.spec = nextSpec
           }
           if (typeof body.name === "string" && body.name.trim()) row.name = body.name.trim()
           if (body.notAfter !== undefined) {
@@ -1134,10 +1191,16 @@ export function createFixtureData(deps: {
           if (suspect && !isValidFixtureAnchor(suspect)) {
             throw deps.refusal(400, "suspect must be a valid AnchorID.")
           }
+          if (!bucket && !suspect) {
+            throw deps.refusal(400, "Specify a bucket, a suspect AnchorID, or both.")
+          }
           const decoyBucket = typeof body.decoyBucket === "string" ? body.decoyBucket.trim() : ""
           if (decoyBucket) {
             if (!canDecoy) {
               throw deps.refusal(403, "Decoy bucket redirection requires admin access (node-control:write).")
+            }
+            if (!bucket) {
+              throw deps.refusal(400, "decoyBucket requires a target bucket.")
             }
             if (!suspect) {
               throw deps.refusal(400, "decoyBucket requires a suspect AnchorID.")
@@ -1147,6 +1210,17 @@ export function createFixtureData(deps: {
             if (decoyBucket === bucket) {
               throw deps.refusal(400, "decoyBucket must differ from the frozen bucket.")
             }
+          }
+          if (
+            freezes.some(
+              (f) =>
+                f.realmId === realmId &&
+                f.status === "active" &&
+                f.bucket === bucket &&
+                f.suspect === suspect
+            )
+          ) {
+            throw deps.refusal(409, "An active data freeze already exists for this target.")
           }
           const reason = typeof body.reason === "string" ? body.reason.trim() : ""
           if (!reason) throw deps.refusal(400, "A reason is required for data freezes.")

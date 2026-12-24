@@ -10,7 +10,11 @@ import {
   Put,
 } from '@nestjs/common';
 
-import { CurrentUser, DenyUserOnly, RequirePermission } from '../auth/decorators';
+import {
+  CurrentUser,
+  DenyUserOnly,
+  RequirePermission,
+} from '../auth/decorators';
 import {
   hasPermission,
   resolvePrincipalPermissions,
@@ -263,6 +267,11 @@ export class DataNodesController {
     @CurrentActor() actor: Actor,
   ): Promise<{ id: string; status: 'deleted'; reached: number }> {
     await this.realmAccess.assertRealmAccess(realmId, user, 'operator');
-    return this.dataNodes.deleteFreeze(realmId, freezeId, actor, canDecoy(user));
+    return this.dataNodes.deleteFreeze(
+      realmId,
+      freezeId,
+      actor,
+      canDecoy(user),
+    );
   }
 }

@@ -20,7 +20,15 @@ describe('data-nodes DTO validation', () => {
     expect(validateBucketName('backups')).toBeNull();
     expect(validateBucketName('eu.vault-01')).toBeNull();
     expect(validateBucketName('a')).toBeNull();
-    for (const bad of ['', '-lead', 'trail-', 'a..b', 'Upper', 'bad_name', 'x'.repeat(64)]) {
+    for (const bad of [
+      '',
+      '-lead',
+      'trail-',
+      'a..b',
+      'Upper',
+      'bad_name',
+      'x'.repeat(64),
+    ]) {
       expect(validateBucketName(bad)).not.toBeNull();
     }
   });
@@ -36,8 +44,18 @@ describe('data-nodes DTO validation', () => {
 
   it('parses data ops from array or comma string', () => {
     expect(parseDataOps(['put', 'get'])).toEqual(['get', 'put']);
-    expect(parseDataOps('read,list,key_wrap')).toEqual(['get', 'list', 'admin']);
-    expect(parseDataOps('all')).toEqual(['get', 'put', 'delete', 'list', 'admin']);
+    expect(parseDataOps('read,list,key_wrap')).toEqual([
+      'get',
+      'list',
+      'admin',
+    ]);
+    expect(parseDataOps('all')).toEqual([
+      'get',
+      'put',
+      'delete',
+      'list',
+      'admin',
+    ]);
     expect(parseDataOps('bogus')).toBeNull();
     expect(parseDataOps([])).toBeNull();
   });
@@ -48,9 +66,31 @@ describe('data-nodes DTO validation', () => {
       bucket: 'backups',
       defaultDeny: true,
       rules: [
-        { id: 'r1', action: 'allow', peerKind: 'id', peerId: PEER, ops: ['get', 'list'], priority: 10 },
-        { id: 'r2', action: 'deny', peerKind: 'realm', realmId: REALM, keyPrefix: 'secret/', ops: 'all', priority: 20 },
-        { id: 'r3', action: 'allow', peerKind: 'taint', taint: 'finance', ops: ['put'], priority: 5 },
+        {
+          id: 'r1',
+          action: 'allow',
+          peerKind: 'id',
+          peerId: PEER,
+          ops: ['get', 'list'],
+          priority: 10,
+        },
+        {
+          id: 'r2',
+          action: 'deny',
+          peerKind: 'realm',
+          realmId: REALM,
+          keyPrefix: 'secret/',
+          ops: 'all',
+          priority: 20,
+        },
+        {
+          id: 'r3',
+          action: 'allow',
+          peerKind: 'taint',
+          taint: 'finance',
+          ops: ['put'],
+          priority: 5,
+        },
       ],
       residencyTaints: ['eu-west'],
       residencyRealms: [REALM],
@@ -75,7 +115,16 @@ describe('data-nodes DTO validation', () => {
       validateDataAclSpec({
         id: 'acl-bad',
         bucket: 'backups',
-        rules: [{ id: 'r1', action: 'allow', peerKind: 'any', peerId: PEER, ops: ['get'], priority: 1 }],
+        rules: [
+          {
+            id: 'r1',
+            action: 'allow',
+            peerKind: 'any',
+            peerId: PEER,
+            ops: ['get'],
+            priority: 1,
+          },
+        ],
       }).error,
     ).toBeDefined();
 
@@ -101,7 +150,16 @@ describe('data-nodes DTO validation', () => {
         id: 'acl-1',
         bucket: 'backups',
         defaultDeny: true,
-        rules: [{ id: 'r1', action: 'allow', peerKind: 'taint', taint: 'secret-compartment', ops: ['get'], priority: 1 }],
+        rules: [
+          {
+            id: 'r1',
+            action: 'allow',
+            peerKind: 'taint',
+            taint: 'secret-compartment',
+            ops: ['get'],
+            priority: 1,
+          },
+        ],
         residencyTaints: ['eu-west'],
         residencyRealms: [],
         canaryBucket: false,
@@ -131,7 +189,12 @@ describe('data-nodes DTO validation', () => {
 
   it('passes all data-nodes DTOs through real requestPipe() whitelist validation', async () => {
     const pipe = requestPipe();
-    const spec = { id: 'acl-1', bucket: 'backups', defaultDeny: true, rules: [] };
+    const spec = {
+      id: 'acl-1',
+      bucket: 'backups',
+      defaultDeny: true,
+      rules: [],
+    };
     await expect(
       pipe.transform(
         { name: 'Backups ACL', spec, notAfter: null },
@@ -159,5 +222,12 @@ describe('data-nodes DTO validation', () => {
         { type: 'body', metatype: SimulateDataAclDto },
       ),
     ).resolves.toMatchObject({ bucket: 'backups', draftSpec: spec });
+
+    await expect(
+      pipe.transform(
+        { bucket: 'backups', suspect: 12345, reason: 'hold' },
+        { type: 'body', metatype: CreateDataFreezeDto },
+      ),
+    ).rejects.toThrow();
   });
 });

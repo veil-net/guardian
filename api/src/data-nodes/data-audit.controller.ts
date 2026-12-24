@@ -1,18 +1,10 @@
-import {
-  Controller,
-  Get,
-  Param,
-  ParseUUIDPipe,
-  Query,
-} from '@nestjs/common';
+import { Controller, Get, Param, ParseUUIDPipe, Query } from '@nestjs/common';
 
 import { CurrentUser, RequirePermission } from '../auth/decorators';
 import { RealmAccessService } from '../auth/realm-access.service';
 import type { GuardianPrincipal } from '../auth/roles';
 import { DataAuditQueryDto, type DataOpView } from './data-nodes.dto';
 import { DataNodesService } from './data-nodes.service';
-
-const uuid = new ParseUUIDPipe({ version: '4' });
 
 @Controller('data/audit')
 export class AllRealmsDataAuditController {
@@ -43,7 +35,7 @@ export class DataAuditController {
   @Get()
   @RequirePermission('data-audit:read')
   async query(
-    @Param('realmId', uuid) realmId: string,
+    @Param('realmId', new ParseUUIDPipe({ version: '4' })) realmId: string,
     @Query() query: DataAuditQueryDto,
     @CurrentUser() user: GuardianPrincipal,
   ): Promise<{ items: DataOpView[]; nextCursor: string | null }> {
