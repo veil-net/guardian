@@ -250,8 +250,13 @@ export class WorkloadIdentityService {
     if (typeof payload.exp !== 'number' || payload.exp <= nowSec) {
       throw new UnauthorizedException('Workload JWT has expired.');
     }
-    if (typeof payload.nbf === 'number' && payload.nbf > nowSec + 60) {
-      throw new UnauthorizedException('Workload JWT is not yet valid.');
+    if (payload.nbf !== undefined) {
+      if (typeof payload.nbf !== 'number' || !Number.isFinite(payload.nbf)) {
+        throw new UnauthorizedException('Workload JWT has invalid nbf claim.');
+      }
+      if (payload.nbf > nowSec + 60) {
+        throw new UnauthorizedException('Workload JWT is not yet valid.');
+      }
     }
     if (typeof payload.sub !== 'string' || !payload.sub.trim()) {
       throw new UnauthorizedException('Workload JWT is missing sub claim.');
@@ -288,6 +293,10 @@ export class WorkloadIdentityService {
     }
     const taints = requestedTaints.length > 0 ? requestedTaints : [...allowed];
     const role = settings.workloadDefaultRole;
+    const credentialDays =
+      settings.credentialLifetimeHours !== null
+        ? settings.credentialLifetimeHours / 24
+        : undefined;
     return this.nodes.commission({
       realm,
       name: body.name.trim(),
@@ -295,6 +304,7 @@ export class WorkloadIdentityService {
       taints,
       gateway: role === 'gateway',
       observer: role === 'observer',
+      credentialDays,
       issuedBy: { subject: `workload:${sub}`, username: sub },
     });
   }

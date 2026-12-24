@@ -8629,6 +8629,30 @@
           "primaryKey": false,
           "notNull": false
         },
+        "last_control_event_at": {
+          "name": "last_control_event_at",
+          "type": "timestamp (3) with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "last_control_event_id": {
+          "name": "last_control_event_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "last_data_op_at": {
+          "name": "last_data_op_at",
+          "type": "timestamp (3) with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "last_data_op_id": {
+          "name": "last_data_op_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
         "last_export_status": {
           "name": "last_export_status",
           "type": "text",

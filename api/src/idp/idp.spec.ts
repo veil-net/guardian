@@ -14,11 +14,12 @@ import type { PoliciesService } from '../policies/policies.service';
 import type { JitService } from '../policies/jit.service';
 import type { ControlEventsService } from '../realm-control/control-events.service';
 import type { RealmControlService } from '../realm-control/realm-control.service';
-import { verifyHmacWebhookSignature } from './idp.adapter';
+import { EntraIdpAdapter, verifyHmacWebhookSignature } from './idp.adapter';
 import { toIdpConnectorView, toSiemForwarderView } from './idp.dto';
 import { IdpInboundController } from './idp-inbound.controller';
 import { IdpEventsService } from './idp-events.service';
 import { IdpService } from './idp.service';
+import * as idpUrl from './idp.url';
 import { tokenHostForGraph, validateHttpsEndpointUrl } from './idp.url';
 import type { WorkloadIdentityService } from './workload-identity.service';
 import type { IdpConnectorRow, SiemForwarderRow } from '../database/schema';
@@ -437,5 +438,254 @@ describe('PR 5 feature flag & webhook enforcement', () => {
         deliveryId: 'deliv-2',
       }),
     ).rejects.toBeInstanceOf(UnauthorizedException);
+  });
+
+  it('scopes pim_revoked to nodes linked to this connector even when externalUserId is omitted', async () => {
+    const connector = {
+      id: '11111111-1111-4111-8111-111111111111',
+      enabled: true,
+      autoBlockOnRevoke: false,
+      autoRotateKeysOnRevoke: false,
+    } as IdpConnectorRow;
+    const idpMock = {
+      assertEnabled: () => undefined,
+      getConnectorRow: () => Promise.resolve(connector),
+      openSecret: () => 'wh-secret-long-enough',
+    } as unknown as IdpService;
+    const revoke = jest.fn(() => Promise.resolve());
+    const jit = { revoke } as unknown as JitService;
+    const events = {
+      record: jest.fn(() => Promise.resolve()),
+    } as unknown as ControlEventsService;
+
+    let selectCall = 0;
+    const db = {
+      select: () => ({
+        from: () => ({
+          where: () => {
+            selectCall++;
+            if (selectCall === 1) {
+              // connectorRealmIds -> idpIdentityLinks
+              return Promise.resolve([
+                { realmId: '22222222-2222-4222-8222-222222222222' },
+              ]);
+            }
+            if (selectCall === 2) {
+              // connectorRealmIds -> idpPolicyMappings
+              return Promise.resolve([]);
+            }
+            if (selectCall === 3) {
+              // connLinks for connector.id
+              return Promise.resolve([
+                { nodeId: 'aaaa1111-1111-4111-8111-111111111111' },
+              ]);
+            }
+            // jitGrants matching ticketId (one owned by this connector, one unrelated)
+            return Promise.resolve([
+              {
+                id: 'grant-owned',
+                realmId: '22222222-2222-4222-8222-222222222222',
+                clientNodeId: 'aaaa1111-1111-4111-8111-111111111111',
+              },
+              {
+                id: 'grant-other-connector',
+                realmId: '22222222-2222-4222-8222-222222222222',
+                clientNodeId: 'bbbb2222-2222-4222-8222-222222222222',
+              },
+            ]);
+          },
+        }),
+      }),
+    } as unknown as Database;
+
+    const svc = new IdpEventsService(
+      db,
+      idpMock,
+      {} as RealmControlService,
+      jit,
+      events,
+    );
+    const payload = { kind: 'pim_revoked', ticketId: 'INC-42' };
+    const raw = Buffer.from(JSON.stringify(payload));
+    const ts = String(Math.floor(Date.now() / 1000));
+    const sig =
+      'sha256=' +
+      createHmac('sha256', 'wh-secret-long-enough')
+        .update(Buffer.concat([Buffer.from(`${ts}.`, 'utf8'), raw]))
+        .digest('hex');
+
+    const res = await svc.handleWebhook(connector.id, raw, sig, payload, {
+      timestamp: ts,
+    });
+    expect(res.actions).toEqual(['pim-revoke:grant-owned']);
+    expect(revoke).toHaveBeenCalledTimes(1);
+    expect(revoke).toHaveBeenCalledWith(
+      '22222222-2222-4222-8222-222222222222',
+      'grant-owned',
+      { reason: 'PIM elevation revoked' },
+      expect.any(Object),
+    );
+  });
+});
+
+describe('PR 5 Round 3 regressions (status, deleteMapping, Entra delta/pagination)', () => {
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  it('returns zeroed status without querying the DB when disabled', async () => {
+    const select = jest.fn();
+    const db = { select } as unknown as Database;
+    const config = {
+      getOrThrow: () => false,
+    } as unknown as ConfigService;
+    const svc = new IdpService(
+      db,
+      config,
+      {} as SealService,
+      {} as PoliciesService,
+      {} as DataNodesService,
+      {} as ControlEventsService,
+    );
+    await expect(svc.getStatus()).resolves.toEqual({
+      enabled: false,
+      connectorCount: 0,
+      activeLinks: 0,
+      activeMappings: 0,
+    });
+    expect(select).not.toHaveBeenCalled();
+  });
+
+  it('deletes an empty IdP-owned data ACL policy instead of publishing rules: []', async () => {
+    const mapping = {
+      id: '33333333-3333-4333-8333-333333333333',
+      connectorId: '11111111-1111-4111-8111-111111111111',
+      realmId: '22222222-2222-4222-8222-222222222222',
+      groupName: 'finance-readers',
+      targetKind: 'data-acl' as const,
+      targetKey: 'finance-ledger',
+      enabled: true,
+      specTemplate: { action: 'allow', ops: ['get'], priority: 100 },
+    };
+    const existingPolicy = {
+      id: '44444444-4444-4444-8444-444444444444',
+      realmId: mapping.realmId,
+      kind: 'data-acl',
+      targetKey: mapping.targetKey,
+      status: 'active',
+      sourceIdpRuleId: mapping.id,
+      spec: {
+        id: 'idp-33333333',
+        bucket: 'finance-ledger',
+        defaultDeny: true,
+        rules: [{ id: 'idp-33333333-1', action: 'allow' }],
+      },
+    };
+    const deleteAcl = jest.fn(() =>
+      Promise.resolve({ id: existingPolicy.id, status: 'deleted', reached: 1 }),
+    );
+    const updateAcl = jest.fn();
+    let selectCall = 0;
+    const db = {
+      select: () => ({
+        from: () => ({
+          where: () => ({
+            limit: () => {
+              selectCall++;
+              return Promise.resolve(
+                selectCall === 1 ? [mapping] : [existingPolicy],
+              );
+            },
+          }),
+        }),
+      }),
+      delete: () => ({
+        where: () => ({
+          returning: () => Promise.resolve([{ id: mapping.id }]),
+        }),
+      }),
+    } as unknown as Database;
+    const config = {
+      getOrThrow: () => true,
+    } as unknown as ConfigService;
+    const svc = new IdpService(
+      db,
+      config,
+      {} as SealService,
+      {} as PoliciesService,
+      { deleteAcl, updateAcl } as unknown as DataNodesService,
+      {} as ControlEventsService,
+    );
+
+    const res = await svc.deleteMapping(mapping.id, {
+      subject: 'admin',
+      username: 'admin',
+      sourceAddr: null,
+    });
+    expect(res).toEqual({ id: mapping.id, deleted: true });
+    expect(deleteAcl).toHaveBeenCalledTimes(1);
+    expect(updateAcl).not.toHaveBeenCalled();
+  });
+
+  it('marks Entra sync degraded on wrong Graph nextLink path and handles @removed + omitted delta fields', async () => {
+    const startCursor =
+      'https://graph.microsoft.com/v1.0/users/delta?$deltatoken=start';
+    jest.spyOn(idpUrl, 'safeHttpsFetch').mockImplementation((url) => {
+      if (url.includes('/oauth2/v2.0/token')) {
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          json: () => Promise.resolve({ access_token: 'tok' }),
+          text: () => Promise.resolve(''),
+        });
+      }
+      if (url.includes('/v1.0/users/delta')) {
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          json: () =>
+            Promise.resolve({
+              value: [
+                {
+                  id: 'u-partial',
+                  userPrincipalName: 'alice@contoso.example',
+                },
+                { id: 'u-removed', '@removed': { reason: 'deleted' } },
+              ],
+              '@odata.nextLink':
+                'https://graph.microsoft.com/v1.0/me/messages?$skiptoken=bad',
+            }),
+          text: () => Promise.resolve(''),
+        });
+      }
+      return Promise.resolve({
+        ok: true,
+        status: 200,
+        json: () => Promise.resolve({ value: [] }),
+        text: () => Promise.resolve(''),
+      });
+    });
+
+    const adapter = new EntraIdpAdapter();
+    const res = await adapter.syncIdentities({
+      issuerUrl: null,
+      tenantId: 'tenant-1',
+      graphBaseUrl: 'https://graph.microsoft.com',
+      clientId: 'client-1',
+      clientSecret: 'secret-1',
+      syncCursor: startCursor,
+    });
+    expect(res.degraded).toBe(true);
+    expect(res.nextCursor).toBe(startCursor);
+    expect(res.error).toContain('nextLink');
+    const partial = res.identities.find(
+      (i) => i.externalUserId === 'u-partial',
+    );
+    const removed = res.identities.find(
+      (i) => i.externalUserId === 'u-removed',
+    );
+    expect(partial?.groups).toBeUndefined();
+    expect(partial?.userDisabled).toBeUndefined();
+    expect(removed?.userDisabled).toBe(true);
   });
 });

@@ -8,7 +8,7 @@ import {
   ServiceUnavailableException,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { and, desc, eq, inArray, type SQL } from 'drizzle-orm';
+import { and, count, desc, eq, inArray, type SQL } from 'drizzle-orm';
 
 import type { Actor } from '../common/actor';
 import { KeyedTurns } from '../common/turns';
@@ -270,20 +270,27 @@ export class IdpService {
     activeLinks: number;
     activeMappings: number;
   }> {
-    const enabled = this.isEnabled();
-    const [conns, links, maps] = await Promise.all([
-      this.db.select({ id: idpConnectors.id }).from(idpConnectors),
-      this.db.select({ id: idpIdentityLinks.id }).from(idpIdentityLinks),
+    if (!this.isEnabled()) {
+      return {
+        enabled: false,
+        connectorCount: 0,
+        activeLinks: 0,
+        activeMappings: 0,
+      };
+    }
+    const [[conns], [links], [maps]] = await Promise.all([
+      this.db.select({ n: count() }).from(idpConnectors),
+      this.db.select({ n: count() }).from(idpIdentityLinks),
       this.db
-        .select({ id: idpPolicyMappings.id })
+        .select({ n: count() })
         .from(idpPolicyMappings)
         .where(eq(idpPolicyMappings.enabled, true)),
     ]);
     return {
-      enabled,
-      connectorCount: conns.length,
-      activeLinks: links.length,
-      activeMappings: maps.length,
+      enabled: true,
+      connectorCount: Number(conns?.n ?? 0),
+      activeLinks: Number(links?.n ?? 0),
+      activeMappings: Number(maps?.n ?? 0),
     };
   }
 
@@ -573,21 +580,23 @@ export class IdpService {
           const nextDeviceId = result.degraded
             ? link.externalDeviceId
             : (ident.externalDeviceId ?? link.externalDeviceId);
+          const nextGroups = ident.groups ?? link.groups;
+          const nextDisabled = ident.userDisabled ?? link.userDisabled;
           await this.db
             .update(idpIdentityLinks)
             .set({
               upn: ident.upn ?? link.upn,
               externalDeviceId: nextDeviceId,
-              groups: ident.groups,
+              groups: nextGroups,
               postureState: nextPosture,
-              userDisabled: ident.userDisabled,
+              userDisabled: nextDisabled,
               lastVerifiedAt: now,
               updatedAt: now,
             })
             .where(eq(idpIdentityLinks.id, link.id));
           updatedLinks++;
 
-          if (ident.userDisabled && !link.userDisabled) {
+          if (nextDisabled && !link.userDisabled) {
             transitions.push({
               realmId: link.realmId,
               nodeId: link.nodeId,
@@ -919,6 +928,7 @@ export class IdpService {
         )
         .limit(1);
 
+      let removedPolicy = false;
       if (existing) {
         if (existing.status === 'paused') {
           throw new ConflictException(
@@ -932,13 +942,25 @@ export class IdpService {
             (r) => typeof r.id !== 'string' || !r.id.startsWith(rulePrefix),
           );
           if (retained.length !== orig.length) {
-            await this.dataNodes.updateAcl(
-              mapping.realmId,
-              existing.id,
-              { spec: { ...spec, rules: retained } },
-              actor,
-              true,
-            );
+            if (
+              retained.length === 0 &&
+              existing.sourceIdpRuleId === mapping.id
+            ) {
+              await this.dataNodes.deleteAcl(
+                mapping.realmId,
+                existing.id,
+                actor,
+              );
+              removedPolicy = true;
+            } else {
+              await this.dataNodes.updateAcl(
+                mapping.realmId,
+                existing.id,
+                { spec: { ...spec, rules: retained } },
+                actor,
+                true,
+              );
+            }
           }
         } else {
           const orig = Array.isArray(existing.spec.rules)
@@ -948,19 +970,36 @@ export class IdpService {
             (r) => typeof r.id !== 'string' || !r.id.startsWith(rulePrefix),
           );
           if (retained.length !== orig.length) {
-            await this.policies.update(
-              mapping.realmId,
-              existing.id,
-              { spec: { ...existing.spec, rules: retained } },
-              actor,
-              true,
-              false,
-            );
+            if (
+              retained.length === 0 &&
+              existing.sourceIdpRuleId === mapping.id
+            ) {
+              await this.policies.remove(
+                mapping.realmId,
+                existing.id,
+                actor,
+                true,
+              );
+              removedPolicy = true;
+            } else {
+              await this.policies.update(
+                mapping.realmId,
+                existing.id,
+                { spec: { ...existing.spec, rules: retained } },
+                actor,
+                true,
+                false,
+              );
+            }
           }
         }
       }
 
-      if (existing && existing.sourceIdpRuleId === mapping.id) {
+      if (
+        existing &&
+        !removedPolicy &&
+        existing.sourceIdpRuleId === mapping.id
+      ) {
         await this.db
           .update(realmPolicies)
           .set({ sourceIdpRuleId: null })

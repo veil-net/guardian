@@ -79,10 +79,12 @@ export function ManageIntegrationsView() {
   const canWrite = g.can.idpWrite
 
   const status = useIdpStatus(canRead)
-  const connectors = useIdpConnectors(canRead)
-  const links = useIdpLinks(canRead)
-  const mappings = useIdpMappings(canRead)
-  const forwarders = useSiemForwarders(canRead)
+  const featureEnabled = status.data?.enabled ?? false
+  const canReadEnabled = canRead && featureEnabled
+  const connectors = useIdpConnectors(canReadEnabled)
+  const links = useIdpLinks(canReadEnabled)
+  const mappings = useIdpMappings(canReadEnabled)
+  const forwarders = useSiemForwarders(canReadEnabled)
   const mut = useIdpMutations()
 
   const activeRealms = React.useMemo(
@@ -90,10 +92,11 @@ export function ManageIntegrationsView() {
     [g.realms],
   )
   const [selectedRealmId, setSelectedRealmId] = React.useState<string>("")
-  const effectiveRealmId = selectedRealmId || activeRealms[0]?.id || ""
-  const realmSettings = useIdpRealmSettings(effectiveRealmId || null, canRead)
+  const effectiveRealmId = activeRealms.some((r) => r.id === selectedRealmId)
+    ? selectedRealmId
+    : (activeRealms[0]?.id ?? "")
+  const realmSettings = useIdpRealmSettings(effectiveRealmId || null, canReadEnabled)
 
-  const featureEnabled = status.data?.enabled ?? false
   const writable = canWrite && featureEnabled
 
   // Dialog states
@@ -456,7 +459,7 @@ export function ManageIntegrationsView() {
 
       {status.isLoading ? (
         <Loading label="Loading integrations" />
-      ) : (
+      ) : status.data && !featureEnabled ? null : (
         <Tabs defaultValue="connectors" className="space-y-4">
           <TabsList className="flex h-auto flex-wrap justify-start gap-1">
             <TabsTrigger value="connectors">Connectors</TabsTrigger>
@@ -1003,10 +1006,15 @@ export function ManageIntegrationsView() {
         open={connectorOpen}
         onOpenChange={(o) => {
           setConnectorOpen(o)
-          if (!o) setFormError(null)
+          if (!o) {
+            setFormError(null)
+            setConnSecret("")
+            setConnWebhookSecret("")
+            setConnScimToken("")
+          }
         }}
       >
-        <DialogContent className="max-h-[calc(100dvh-2rem)] overflow-y-auto">
+        <DialogContent className="max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-lg">
           <DialogHeader>
             <DialogTitle>Add IdP connector</DialogTitle>
             <DialogDescription>Configure an external Entra ID, OIDC, or SCIM 2.0 connector. Only public HTTPS URLs are accepted.</DialogDescription>
@@ -1092,7 +1100,7 @@ export function ManageIntegrationsView() {
           if (!o) setFormError(null)
         }}
       >
-        <DialogContent className="max-h-[calc(100dvh-2rem)] overflow-y-auto">
+        <DialogContent className="max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-lg">
           <DialogHeader>
             <DialogTitle>Link node identity</DialogTitle>
             <DialogDescription>Associate an overlay node with an external IdP user, device, and group set. Stored strictly in Postgres.</DialogDescription>
@@ -1157,7 +1165,7 @@ export function ManageIntegrationsView() {
           if (!o) setFormError(null)
         }}
       >
-        <DialogContent className="max-h-[calc(100dvh-2rem)] overflow-y-auto">
+        <DialogContent className="max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-lg">
           <DialogHeader>
             <DialogTitle>New policy mapping</DialogTitle>
             <DialogDescription>Translate an IdP group into AnchorID-scoped network rules or a data bucket ACL.</DialogDescription>
@@ -1230,7 +1238,7 @@ export function ManageIntegrationsView() {
 
       {/* --- Dialog: Dry-run preview --- */}
       <Dialog open={Boolean(preview)} onOpenChange={(o) => !o && setPreview(null)}>
-        <DialogContent showCloseButton={false}>
+        <DialogContent showCloseButton={false} className="max-h-[calc(100dvh-2rem)] overflow-y-auto">
           <DialogHeader>
             <DialogTitle>Dry-run compile preview</DialogTitle>
             <DialogDescription>
@@ -1255,10 +1263,13 @@ export function ManageIntegrationsView() {
         open={forwarderOpen}
         onOpenChange={(o) => {
           setForwarderOpen(o)
-          if (!o) setFormError(null)
+          if (!o) {
+            setFormError(null)
+            setSiemToken("")
+          }
         }}
       >
-        <DialogContent className="max-h-[calc(100dvh-2rem)] overflow-y-auto">
+        <DialogContent className="max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-lg">
           <DialogHeader>
             <DialogTitle>Add SIEM forwarder</DialogTitle>
             <DialogDescription>Export control and data audit events over HTTPS with optional identity enrichment.</DialogDescription>

@@ -3861,6 +3861,16 @@ export const siemForwarders = pgTable(
       withTimezone: true,
       precision: 3,
     }),
+    lastControlEventAt: timestamp('last_control_event_at', {
+      withTimezone: true,
+      precision: 3,
+    }),
+    lastControlEventId: uuid('last_control_event_id'),
+    lastDataOpAt: timestamp('last_data_op_at', {
+      withTimezone: true,
+      precision: 3,
+    }),
+    lastDataOpId: uuid('last_data_op_id'),
     lastExportStatus: text('last_export_status')
       .$type<IdpSyncStatus>()
       .notNull()

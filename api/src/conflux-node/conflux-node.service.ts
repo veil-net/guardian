@@ -373,6 +373,8 @@ export class ConfluxNodeService {
     dataS3Endpoint?: string;
     /** Stream-fallback listener settings (genesis nodes only). */
     fallback?: CommissionNodeFallbackDto;
+    /** Optional credential lifetime override in days (clamped to guardian.nodeCredentialDays). */
+    credentialDays?: number;
     /** The commissioner, who owns the machine until a manager hands it on. */
     issuedBy: NodeOwner;
   }): Promise<CommissionedNode> {
@@ -509,9 +511,15 @@ export class ConfluxNodeService {
     const held = await this.guardianRow();
 
     const identity = await this.anchor.generateIdentity();
-    const days = this.config.getOrThrow<GuardianConfig['nodeCredentialDays']>(
-      'guardian.nodeCredentialDays',
-    );
+    const maxDays = this.config.getOrThrow<
+      GuardianConfig['nodeCredentialDays']
+    >('guardian.nodeCredentialDays');
+    const days =
+      typeof options.credentialDays === 'number' &&
+      Number.isFinite(options.credentialDays) &&
+      options.credentialDays > 0
+        ? Math.min(maxDays, options.credentialDays)
+        : maxDays;
 
     // A closed window is a 409 of its own, and the signer's failures keep
     // theirs (503, 504): neither is repainted as something it is not.

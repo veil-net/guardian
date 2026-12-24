@@ -121,9 +121,60 @@ export function createFixtureIdp(deps: FixtureIdpDeps) {
     },
   ]
 
+  const VALID_CONNECTOR_KINDS = new Set(["entra", "oidc", "scim"])
+  const VALID_SIEM_KINDS = new Set(["webhook", "sentinel", "splunk"])
+  const VALID_SIEM_EVENT_TYPES = new Set(["control_event", "data_op"])
+  const VALID_WORKLOAD_ROLES = new Set(["member", "gateway", "observer"])
+  const VALID_DATA_OPS = new Set(["get", "put", "delete", "list", "admin"])
+  const BUCKET_RE = /^[a-z0-9](?:[a-z0-9-]{1,61}[a-z0-9])$/
+
   function checkUrl(val: string | undefined, label: string) {
     if (val && val.trim() && !isValidHttpsUrlClient(val)) {
       throw deps.refusal(400, `${label} must be a valid public HTTPS URL without credentials or fragments.`)
+    }
+  }
+
+  function checkSyncInterval(val: number | undefined) {
+    if (val !== undefined && (!Number.isInteger(val) || val < 5 || val > 1440)) {
+      throw deps.refusal(400, "syncIntervalMinutes must be an integer 5..1440.")
+    }
+  }
+
+  function checkMappingTemplate(targetKind: string, tmpl: Record<string, unknown>) {
+    if (tmpl.action !== "allow" && tmpl.action !== "deny") {
+      throw deps.refusal(400, 'specTemplate.action must be explicitly "allow" or "deny".')
+    }
+    const prio = tmpl.priority === undefined ? 100 : tmpl.priority
+    if (typeof prio !== "number" || !Number.isInteger(prio) || prio < 0 || prio > 65535) {
+      throw deps.refusal(400, "specTemplate.priority must be an integer 0..65535.")
+    }
+    if (tmpl.defaultDeny !== undefined && typeof tmpl.defaultDeny !== "boolean") {
+      throw deps.refusal(400, "specTemplate.defaultDeny must be a boolean.")
+    }
+    if (targetKind === "data-acl") {
+      if (!Array.isArray(tmpl.ops) || tmpl.ops.length === 0 || tmpl.ops.some((o) => typeof o !== "string" || !VALID_DATA_OPS.has(o))) {
+        throw deps.refusal(400, "specTemplate.ops must be a non-empty array of valid data operations.")
+      }
+      if (tmpl.keyPrefix !== undefined && typeof tmpl.keyPrefix !== "string") {
+        throw deps.refusal(400, "specTemplate.keyPrefix must be a string.")
+      }
+      if (tmpl.requireJitDekWrap !== undefined && typeof tmpl.requireJitDekWrap !== "boolean") {
+        throw deps.refusal(400, "specTemplate.requireJitDekWrap must be a boolean.")
+      }
+    } else {
+      const dst = tmpl.dstPrefix ?? tmpl.dstCidr
+      if (dst !== undefined && typeof dst !== "string") {
+        throw deps.refusal(400, "specTemplate.dstPrefix must be a string.")
+      }
+      if (tmpl.proto !== undefined && (typeof tmpl.proto !== "number" || !Number.isInteger(tmpl.proto) || tmpl.proto < 0 || tmpl.proto > 255)) {
+        throw deps.refusal(400, "specTemplate.proto must be an integer 0..255.")
+      }
+      if (tmpl.portMin !== undefined && (typeof tmpl.portMin !== "number" || !Number.isInteger(tmpl.portMin) || tmpl.portMin < 0 || tmpl.portMin > 65535)) {
+        throw deps.refusal(400, "specTemplate.portMin must be an integer 0..65535.")
+      }
+      if (tmpl.portMax !== undefined && (typeof tmpl.portMax !== "number" || !Number.isInteger(tmpl.portMax) || tmpl.portMax < 0 || tmpl.portMax > 65535)) {
+        throw deps.refusal(400, "specTemplate.portMax must be an integer 0..65535.")
+      }
     }
   }
 
@@ -171,21 +222,27 @@ export function createFixtureIdp(deps: FixtureIdpDeps) {
         requireWrite()
         const input = (body ?? {}) as CreateIdpConnectorInput
         const name = input.name?.trim() ?? ""
-        if (name.length < 2) throw deps.refusal(400, "Connector name must be at least 2 characters.")
+        if (name.length < 2 || name.length > 64) {
+          throw deps.refusal(400, "Connector name must be 2..64 characters.")
+        }
+        if (!VALID_CONNECTOR_KINDS.has(input.kind)) {
+          throw deps.refusal(400, "kind must be one of entra, oidc, scim.")
+        }
         if (input.webhookSecret && input.webhookSecret.length < 16) {
           throw deps.refusal(400, "webhookSecret must be at least 16 characters.")
         }
         if (input.scimToken && input.scimToken.length < 16) {
           throw deps.refusal(400, "scimToken must be at least 16 characters.")
         }
+        checkSyncInterval(input.syncIntervalMinutes)
         checkUrl(input.issuerUrl, "issuerUrl")
         checkUrl(input.graphBaseUrl, "graphBaseUrl")
         checkUrl(input.jwksUrl, "jwksUrl")
         const created: IdpConnectorView = {
           id: nextId("11111111"),
           name,
-          kind: input.kind === "oidc" || input.kind === "scim" ? input.kind : "entra",
-          enabled: input.enabled ?? false,
+          kind: input.kind,
+          enabled: input.enabled ?? true,
           issuerUrl: input.issuerUrl?.trim() || null,
           tenantId: input.tenantId?.trim() || null,
           graphBaseUrl: input.graphBaseUrl?.trim() || null,
@@ -195,7 +252,7 @@ export function createFixtureIdp(deps: FixtureIdpDeps) {
           hasWebhookSecret: Boolean(input.webhookSecret),
           hasScimToken: Boolean(input.scimToken),
           failMode: input.failMode ?? "fail-open-offline",
-          autoQuarantineOnNonCompliant: input.autoQuarantineOnNonCompliant ?? false,
+          autoQuarantineOnNonCompliant: input.autoQuarantineOnNonCompliant ?? true,
           autoBlockOnRevoke: input.autoBlockOnRevoke ?? false,
           autoRotateKeysOnRevoke: input.autoRotateKeysOnRevoke ?? false,
           syncIntervalMinutes: input.syncIntervalMinutes ?? 15,
@@ -213,13 +270,26 @@ export function createFixtureIdp(deps: FixtureIdpDeps) {
       if (method === "PUT" && !action) {
         requireWrite()
         const input = (body ?? {}) as UpdateIdpConnectorInput
+        if (input.name !== undefined) {
+          const n = input.name.trim()
+          if (n.length < 2 || n.length > 64) {
+            throw deps.refusal(400, "Connector name must be 2..64 characters.")
+          }
+        }
+        if (input.webhookSecret && input.webhookSecret.length < 16) {
+          throw deps.refusal(400, "webhookSecret must be at least 16 characters.")
+        }
+        if (input.scimToken && input.scimToken.length < 16) {
+          throw deps.refusal(400, "scimToken must be at least 16 characters.")
+        }
+        checkSyncInterval(input.syncIntervalMinutes)
         checkUrl(input.issuerUrl, "issuerUrl")
         checkUrl(input.graphBaseUrl, "graphBaseUrl")
         checkUrl(input.jwksUrl, "jwksUrl")
         const cur = connectors[idx]
         const updated: IdpConnectorView = {
           ...cur,
-          name: input.name?.trim() || cur.name,
+          name: input.name !== undefined ? input.name.trim() : cur.name,
           enabled: input.enabled ?? cur.enabled,
           issuerUrl: input.issuerUrl !== undefined ? input.issuerUrl.trim() || null : cur.issuerUrl,
           tenantId: input.tenantId !== undefined ? input.tenantId.trim() || null : cur.tenantId,
@@ -242,6 +312,12 @@ export function createFixtureIdp(deps: FixtureIdpDeps) {
       if (method === "DELETE" && !action) {
         requireWrite()
         connectors.splice(idx, 1)
+        for (let i = links.length - 1; i >= 0; i--) {
+          if (links[i].connectorId === id) links.splice(i, 1)
+        }
+        for (let i = mappings.length - 1; i >= 0; i--) {
+          if (mappings[i].connectorId === id) mappings.splice(i, 1)
+        }
         return { id, deleted: true }
       }
       if (method === "POST" && action === "sync") {
@@ -308,25 +384,22 @@ export function createFixtureIdp(deps: FixtureIdpDeps) {
         if (!connectors.some((c) => c.id === input.connectorId)) {
           throw deps.refusal(404, "IdP connector not found.")
         }
+        if (!deps.realms().some((r) => r.id === input.realmId)) {
+          throw deps.refusal(404, "Realm not found.")
+        }
         if (!input.groupName?.trim()) throw deps.refusal(400, "groupName is required.")
+        if (input.targetKind !== "data-acl" && input.targetKind !== "network-rules") {
+          throw deps.refusal(400, 'targetKind must be "data-acl" or "network-rules".')
+        }
         const targetKey = input.targetKey?.trim() ?? ""
         if (input.targetKind === "network-rules" && targetKey !== "") {
           throw deps.refusal(400, "targetKey must be empty for realm-wide network-rules mappings.")
         }
+        if (input.targetKind === "data-acl" && targetKey !== "" && !BUCKET_RE.test(targetKey)) {
+          throw deps.refusal(400, "targetKey must be a valid bucket name.")
+        }
         const tmpl = input.specTemplate ?? {}
-        if (tmpl.action !== "allow" && tmpl.action !== "deny") {
-          throw deps.refusal(400, 'specTemplate.action must be explicitly "allow" or "deny".')
-        }
-        const prio = tmpl.priority === undefined ? 100 : tmpl.priority
-        if (typeof prio !== "number" || !Number.isInteger(prio) || prio < 0 || prio > 65535) {
-          throw deps.refusal(400, "specTemplate.priority must be an integer 0..65535.")
-        }
-        if (input.targetKind === "data-acl") {
-          const validOps = new Set(["get", "put", "delete", "list", "admin"])
-          if (!Array.isArray(tmpl.ops) || tmpl.ops.length === 0 || tmpl.ops.some((o) => typeof o !== "string" || !validOps.has(o))) {
-            throw deps.refusal(400, "specTemplate.ops must be a non-empty array of valid data operations.")
-          }
-        }
+        checkMappingTemplate(input.targetKind, tmpl)
         const saved: IdpPolicyMappingView = {
           id: nextId("33333333"),
           connectorId: input.connectorId,
@@ -345,6 +418,22 @@ export function createFixtureIdp(deps: FixtureIdpDeps) {
       }
       const idx = mappings.findIndex((m) => m.id === id)
       if (idx < 0) throw deps.refusal(404, "Policy mapping not found.")
+      if (method === "PUT" && !action) {
+        requireWrite()
+        const input = (body ?? {}) as { enabled?: boolean; specTemplate?: Record<string, unknown> }
+        const cur = mappings[idx]
+        if (input.specTemplate !== undefined) {
+          checkMappingTemplate(cur.targetKind, input.specTemplate)
+        }
+        const updated: IdpPolicyMappingView = {
+          ...cur,
+          enabled: input.enabled ?? cur.enabled,
+          specTemplate: input.specTemplate ?? cur.specTemplate,
+          updatedAt: nowIso(),
+        }
+        mappings[idx] = updated
+        return updated
+      }
       if (method === "DELETE" && !action) {
         requireWrite()
         mappings.splice(idx, 1)
@@ -354,6 +443,9 @@ export function createFixtureIdp(deps: FixtureIdpDeps) {
         requireWrite()
         const m = mappings[idx]
         const dryRun = query.get("dryRun") === "true"
+        if (!dryRun && !m.enabled) {
+          throw deps.refusal(409, "Cannot compile a disabled policy mapping; enable it first.")
+        }
         const matchedAnchorIds = [
           ...new Set(
             links
@@ -391,10 +483,22 @@ export function createFixtureIdp(deps: FixtureIdpDeps) {
     }
 
     if (sub === "realms" && id && action === "settings") {
+      if (!deps.realms().some((r) => r.id === id)) {
+        throw deps.refusal(404, "Realm not found.")
+      }
       if (method === "GET") return settingsFor(id)
       if (method === "PUT") {
         requireWrite()
         const input = (body ?? {}) as UpdateIdpRealmSettingsInput
+        if (input.credentialLifetimeHours !== undefined && input.credentialLifetimeHours !== null) {
+          const hrs = input.credentialLifetimeHours
+          if (!Number.isInteger(hrs) || hrs < 1 || hrs > 2160) {
+            throw deps.refusal(400, "credentialLifetimeHours must be an integer 1..2160.")
+          }
+        }
+        if (input.workloadDefaultRole !== undefined && !VALID_WORKLOAD_ROLES.has(input.workloadDefaultRole)) {
+          throw deps.refusal(400, "workloadDefaultRole must be member, gateway, or observer.")
+        }
         checkUrl(input.workloadIssuerUrl ?? undefined, "workloadIssuerUrl")
         checkUrl(input.workloadJwksUrl ?? undefined, "workloadJwksUrl")
         const cur = settingsFor(id)
@@ -415,7 +519,17 @@ export function createFixtureIdp(deps: FixtureIdpDeps) {
         requireWrite()
         const input = (body ?? {}) as CreateSiemForwarderInput
         const name = input.name?.trim() ?? ""
-        if (name.length < 2) throw deps.refusal(400, "Forwarder name must be at least 2 characters.")
+        if (name.length < 2 || name.length > 64) {
+          throw deps.refusal(400, "Forwarder name must be 2..64 characters.")
+        }
+        if (!VALID_SIEM_KINDS.has(input.kind)) {
+          throw deps.refusal(400, "kind must be one of webhook, sentinel, splunk.")
+        }
+        if (input.eventTypes !== undefined) {
+          if (!Array.isArray(input.eventTypes) || input.eventTypes.length === 0 || input.eventTypes.some((t) => !VALID_SIEM_EVENT_TYPES.has(t))) {
+            throw deps.refusal(400, "eventTypes must be a non-empty array of control_event or data_op.")
+          }
+        }
         checkUrl(input.endpointUrl, "endpointUrl")
         const created: SiemForwarderView = {
           id: nextId("44444444"),
@@ -438,6 +552,42 @@ export function createFixtureIdp(deps: FixtureIdpDeps) {
       }
       const idx = forwarders.findIndex((f) => f.id === id)
       if (idx < 0) throw deps.refusal(404, "SIEM forwarder not found.")
+      if (method === "PUT" && !action) {
+        requireWrite()
+        const input = (body ?? {}) as {
+          name?: string
+          enabled?: boolean
+          endpointUrl?: string
+          authToken?: string | null
+          enrichIdentity?: boolean
+          eventTypes?: string[]
+        }
+        if (input.name !== undefined) {
+          const n = input.name.trim()
+          if (n.length < 2 || n.length > 64) {
+            throw deps.refusal(400, "Forwarder name must be 2..64 characters.")
+          }
+        }
+        if (input.eventTypes !== undefined) {
+          if (!Array.isArray(input.eventTypes) || input.eventTypes.length === 0 || input.eventTypes.some((t) => !VALID_SIEM_EVENT_TYPES.has(t))) {
+            throw deps.refusal(400, "eventTypes must be a non-empty array of control_event or data_op.")
+          }
+        }
+        checkUrl(input.endpointUrl, "endpointUrl")
+        const cur = forwarders[idx]
+        const updated: SiemForwarderView = {
+          ...cur,
+          name: input.name !== undefined ? input.name.trim() : cur.name,
+          enabled: input.enabled ?? cur.enabled,
+          endpointUrl: input.endpointUrl !== undefined ? input.endpointUrl.trim() : cur.endpointUrl,
+          hasAuthToken: input.authToken !== undefined ? Boolean(input.authToken) : cur.hasAuthToken,
+          enrichIdentity: input.enrichIdentity ?? cur.enrichIdentity,
+          eventTypes: input.eventTypes ?? cur.eventTypes,
+          updatedAt: nowIso(),
+        }
+        forwarders[idx] = updated
+        return updated
+      }
       if (method === "DELETE" && !action) {
         requireWrite()
         forwarders.splice(idx, 1)

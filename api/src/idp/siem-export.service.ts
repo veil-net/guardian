@@ -5,7 +5,7 @@ import {
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
-import { and, asc, desc, eq, gt, inArray, ne } from 'drizzle-orm';
+import { and, asc, eq, gt, inArray, ne, or, sql } from 'drizzle-orm';
 
 import type { Actor } from '../common/actor';
 import { KeyedTurns } from '../common/turns';
@@ -224,11 +224,18 @@ export class SiemExportService {
         throw new ConflictException('SIEM forwarder is disabled.');
       }
 
-      const watermark = row.lastExportAt;
+      const ceLastAt = row.lastControlEventAt;
+      const ceLastId = row.lastControlEventId;
+      const opLastAt = row.lastDataOpAt;
+      const opLastId = row.lastDataOpId;
       const types = new Set(
         Array.isArray(row.eventTypes) ? row.eventTypes : [],
       );
       const batch: EnrichedSiemEvent[] = [];
+      let nextCeAt = ceLastAt;
+      let nextCeId = ceLastId;
+      let nextOpAt = opLastAt;
+      let nextOpId = opLastId;
       let maxEventAt: Date | null = null;
       const trackAt = (d: Date) => {
         if (!maxEventAt || d.getTime() > maxEventAt.getTime()) maxEventAt = d;
@@ -236,7 +243,15 @@ export class SiemExportService {
 
       if (types.has('control_event')) {
         const conds = [ne(controlEvents.action, 'siem-exported')];
-        if (watermark) conds.push(gt(controlEvents.at, watermark));
+        if (ceLastAt && ceLastId) {
+          const cursorCond = or(
+            gt(controlEvents.at, ceLastAt),
+            and(eq(controlEvents.at, ceLastAt), gt(controlEvents.id, ceLastId)),
+          );
+          if (cursorCond) conds.push(cursorCond);
+        } else if (ceLastAt) {
+          conds.push(gt(controlEvents.at, ceLastAt));
+        }
         const ceRows = await this.db
           .select()
           .from(controlEvents)
@@ -245,6 +260,8 @@ export class SiemExportService {
           .limit(50);
         for (const ce of ceRows) {
           trackAt(ce.at);
+          nextCeAt = ce.at;
+          nextCeId = ce.id;
           batch.push({
             type: 'control_event',
             at: ce.at.toISOString(),
@@ -258,16 +275,28 @@ export class SiemExportService {
       }
 
       if (types.has('data_op')) {
+        const opCond =
+          opLastAt && opLastId
+            ? or(
+                gt(dataOpRecords.observedAt, opLastAt),
+                and(
+                  eq(dataOpRecords.observedAt, opLastAt),
+                  gt(dataOpRecords.id, opLastId),
+                ),
+              )
+            : opLastAt
+              ? gt(dataOpRecords.observedAt, opLastAt)
+              : undefined;
         const opRows = await this.db
           .select()
           .from(dataOpRecords)
-          .where(
-            watermark ? gt(dataOpRecords.observedAt, watermark) : undefined,
-          )
+          .where(opCond)
           .orderBy(asc(dataOpRecords.observedAt), asc(dataOpRecords.id))
           .limit(50);
         for (const op of opRows) {
           trackAt(op.observedAt);
+          nextOpAt = op.observedAt;
+          nextOpId = op.id;
           batch.push({
             type: 'data_op',
             at: op.observedAt.toISOString(),
@@ -305,7 +334,9 @@ export class SiemExportService {
                 .select()
                 .from(idpIdentityLinks)
                 .where(inArray(idpIdentityLinks.nodeId, nodeIds))
-                .orderBy(desc(idpIdentityLinks.lastVerifiedAt))
+                .orderBy(
+                  sql`${idpIdentityLinks.lastVerifiedAt} DESC NULLS LAST`,
+                )
             : Promise.resolve(
                 [] as Array<typeof idpIdentityLinks.$inferSelect>,
               ),
@@ -414,6 +445,10 @@ export class SiemExportService {
         .update(siemForwarders)
         .set({
           lastExportAt: nextWatermark,
+          lastControlEventAt: exportError ? row.lastControlEventAt : nextCeAt,
+          lastControlEventId: exportError ? row.lastControlEventId : nextCeId,
+          lastDataOpAt: exportError ? row.lastDataOpAt : nextOpAt,
+          lastDataOpId: exportError ? row.lastDataOpId : nextOpId,
           lastExportStatus: exportError ? 'error' : 'ok',
           lastExportError: exportError,
           lastExportCount: exportError ? 0 : batch.length,

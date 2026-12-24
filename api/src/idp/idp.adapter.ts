@@ -14,9 +14,9 @@ export interface IdpSyncedIdentity {
   externalUserId: string | null;
   upn: string | null;
   externalDeviceId: string | null;
-  groups: string[];
+  groups?: string[];
   postureState: IdpPostureState;
-  userDisabled: boolean;
+  userDisabled?: boolean;
 }
 
 /** Result of a single delta/full sync pass against an external IdP. */
@@ -117,16 +117,25 @@ export class EntraIdpAdapter implements IdpAdapter {
       };
     }
     const graphOrigin = new URL(graphBase).origin;
-    const isValidGraphCursor = (candidate: string): boolean => {
+    const isValidGraphCursor = (
+      candidate: string,
+      requiredPathPrefix: string,
+    ): boolean => {
       if (validateHttpsEndpointUrl(candidate, 'syncCursor', 4096) !== null) {
         return false;
       }
       try {
-        return new URL(candidate).origin === graphOrigin;
+        const parsed = new URL(candidate);
+        return (
+          parsed.origin === graphOrigin &&
+          parsed.pathname.startsWith(requiredPathPrefix)
+        );
       } catch {
         return false;
       }
     };
+    const USERS_DELTA_PREFIX = '/v1.0/users/delta';
+    const DEVICES_PREFIX = '/v1.0/deviceManagement/managedDevices';
     const MAX_PAGES = 20;
 
     try {
@@ -169,14 +178,15 @@ export class EntraIdpAdapter implements IdpAdapter {
       };
 
       const rawUsers: Array<Record<string, unknown>> = [];
-      let usersUrl: string | null =
-        ctx.syncCursor && isValidGraphCursor(ctx.syncCursor)
-          ? ctx.syncCursor
-          : `${graphBase}/v1.0/users/delta?$select=id,userPrincipalName,accountEnabled,memberOf`;
-      let nextCursor: string | null =
-        ctx.syncCursor && isValidGraphCursor(ctx.syncCursor)
-          ? ctx.syncCursor
-          : null;
+      const hasValidStartCursor =
+        ctx.syncCursor !== null &&
+        isValidGraphCursor(ctx.syncCursor, USERS_DELTA_PREFIX);
+      let usersUrl: string | null = hasValidStartCursor
+        ? ctx.syncCursor
+        : `${graphBase}/v1.0/users/delta?$select=id,userPrincipalName,accountEnabled,memberOf`;
+      let nextCursor: string | null = hasValidStartCursor
+        ? ctx.syncCursor
+        : null;
       let degraded = false;
       let degradedError: string | null = null;
       for (let page = 0; page < MAX_PAGES && usersUrl; page++) {
@@ -202,19 +212,39 @@ export class EntraIdpAdapter implements IdpAdapter {
         }
         const delta = usersBody['@odata.deltaLink'];
         const next = usersBody['@odata.nextLink'];
-        if (typeof delta === 'string' && isValidGraphCursor(delta)) {
-          nextCursor = delta;
+        if (delta !== undefined && delta !== null && delta !== '') {
+          if (
+            typeof delta === 'string' &&
+            isValidGraphCursor(delta, USERS_DELTA_PREFIX)
+          ) {
+            nextCursor = delta;
+          } else {
+            degraded = true;
+            degradedError = 'Rejected invalid Graph users deltaLink URL.';
+            nextCursor = ctx.syncCursor;
+          }
           usersUrl = null;
-        } else if (typeof next === 'string' && isValidGraphCursor(next)) {
-          nextCursor = next;
-          usersUrl = next;
+        } else if (next !== undefined && next !== null && next !== '') {
+          if (
+            typeof next === 'string' &&
+            isValidGraphCursor(next, USERS_DELTA_PREFIX)
+          ) {
+            nextCursor = next;
+            usersUrl = next;
+          } else {
+            degraded = true;
+            degradedError = 'Rejected invalid Graph users nextLink URL.';
+            nextCursor = ctx.syncCursor;
+            usersUrl = null;
+          }
         } else {
           usersUrl = null;
         }
       }
       if (usersUrl) {
         degraded = true;
-        degradedError = `Graph users delta exceeded ${MAX_PAGES} pages.`;
+        degradedError =
+          degradedError ?? `Graph users delta exceeded ${MAX_PAGES} pages.`;
       }
 
       // Fetch Intune managed-device compliance state (best-effort — degraded if unavailable or truncated).
@@ -239,7 +269,9 @@ export class EntraIdpAdapter implements IdpAdapter {
           });
           if (!devRes.ok) {
             degraded = true;
-            degradedError = `Intune managedDevices returned HTTP ${devRes.status}.`;
+            degradedError =
+              degradedError ??
+              `Intune managedDevices returned HTTP ${devRes.status}.`;
             break;
           }
           const devBody = (await devRes.json()) as {
@@ -266,8 +298,22 @@ export class EntraIdpAdapter implements IdpAdapter {
             }
           }
           const next = devBody['@odata.nextLink'];
-          devUrl =
-            typeof next === 'string' && isValidGraphCursor(next) ? next : null;
+          if (next !== undefined && next !== null && next !== '') {
+            if (
+              typeof next === 'string' &&
+              isValidGraphCursor(next, DEVICES_PREFIX)
+            ) {
+              devUrl = next;
+            } else {
+              degraded = true;
+              degradedError =
+                degradedError ??
+                'Rejected invalid Intune managedDevices nextLink URL.';
+              devUrl = null;
+            }
+          } else {
+            devUrl = null;
+          }
         }
         if (devUrl) {
           degraded = true;
@@ -277,7 +323,7 @@ export class EntraIdpAdapter implements IdpAdapter {
         }
       } catch (err) {
         degraded = true;
-        degradedError = scrubExternalError(err);
+        degradedError = degradedError ?? scrubExternalError(err);
       }
 
       const identities: IdpSyncedIdentity[] = [];
@@ -286,16 +332,26 @@ export class EntraIdpAdapter implements IdpAdapter {
         if (!id) continue;
         const upn =
           typeof u.userPrincipalName === 'string' ? u.userPrincipalName : null;
-        const disabled = u.accountEnabled === false;
-        const rawGroups = Array.isArray(u.memberOf) ? u.memberOf : [];
-        const groups: string[] = [];
-        for (const g of rawGroups) {
-          if (g && typeof g === 'object') {
-            const rec = g as Record<string, unknown>;
-            if (typeof rec.displayName === 'string' && rec.displayName.trim()) {
-              groups.push(rec.displayName.trim());
-            } else if (typeof rec.id === 'string' && rec.id.trim()) {
-              groups.push(rec.id.trim());
+        const removed = Boolean(u['@removed']);
+        const userDisabled = removed
+          ? true
+          : typeof u.accountEnabled === 'boolean'
+            ? !u.accountEnabled
+            : undefined;
+        let groups: string[] | undefined;
+        if (Array.isArray(u.memberOf)) {
+          groups = [];
+          for (const g of u.memberOf) {
+            if (g && typeof g === 'object') {
+              const rec = g as Record<string, unknown>;
+              if (
+                typeof rec.displayName === 'string' &&
+                rec.displayName.trim()
+              ) {
+                groups.push(rec.displayName.trim());
+              } else if (typeof rec.id === 'string' && rec.id.trim()) {
+                groups.push(rec.id.trim());
+              }
             }
           }
         }
@@ -304,9 +360,9 @@ export class EntraIdpAdapter implements IdpAdapter {
           externalUserId: id,
           upn,
           externalDeviceId: dev?.deviceId ?? null,
-          groups,
+          ...(groups !== undefined ? { groups } : {}),
           postureState: dev?.state ?? 'unknown',
-          userDisabled: disabled,
+          ...(userDisabled !== undefined ? { userDisabled } : {}),
         });
       }
 

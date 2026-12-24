@@ -536,8 +536,8 @@ answers as it would with all three on. Settings shows which are on. Edit
 posture/CAE/PIM webhooks, optional per-realm OIDC workload identity JWT exchange
 (`/workload/commission`, `/workload/renew`), and outbound SIEM forwarding
 (webhook, Microsoft Sentinel, Splunk HEC). When `off`, the stack performs zero
-external IdP/SIEM calls and mutating routes under `/idp/*` and `/workload/*`
-return `503`. Operator management lives under **Manage → Integrations**
+external IdP/SIEM calls and all `/idp/*` routes (except `GET /idp/status`) plus
+`/workload/*` routes return `503`. Operator management lives under **Manage → Integrations**
 (`/manage/integrations`), accessible only to human `guardian-admin`
 (read/write) and `guardian-auditor` (read-only) sessions — never service
 accounts.

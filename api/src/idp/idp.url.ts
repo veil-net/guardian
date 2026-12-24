@@ -292,7 +292,9 @@ export async function safeHttpsFetch(
     headers['content-length'] = String(Buffer.byteLength(init.body, 'utf8'));
   }
 
-  const rawServername = parsed.hostname.replace(/^\[|\]$/g, '');
+  const rawServername = parsed.hostname
+    .replace(/^\[|\]$/g, '')
+    .replace(/\.+$/, '');
   const isIpHost = isIPv4(rawServername) || isIPv6(rawServername);
 
   return new Promise<SafeHttpResponse>((resolve, reject) => {

@@ -1,4 +1,6 @@
 import {
+  ArrayMaxSize,
+  ArrayMinSize,
   IsArray,
   IsBoolean,
   IsIn,
@@ -216,7 +218,9 @@ export class UpsertIdpIdentityLinkDto {
 
   @IsOptional()
   @IsArray()
+  @ArrayMaxSize(256)
   @IsString({ each: true })
+  @MaxLength(128, { each: true })
   groups?: string[];
 
   @IsOptional()
@@ -298,7 +302,9 @@ export class UpdateIdpRealmSettingsDto {
 
   @IsOptional()
   @IsArray()
+  @ArrayMaxSize(64)
   @IsString({ each: true })
+  @MaxLength(64, { each: true })
   workloadAllowedTaints?: string[];
 
   @IsOptional()
@@ -322,7 +328,9 @@ export class WorkloadCommissionDto {
 
   @IsOptional()
   @IsArray()
+  @ArrayMaxSize(64)
   @IsString({ each: true })
+  @MaxLength(64, { each: true })
   taints?: string[];
 }
 
@@ -372,6 +380,7 @@ export class CreateSiemForwarderDto {
 
   @IsOptional()
   @IsArray()
+  @ArrayMinSize(1)
   @IsIn(SIEM_EVENT_TYPES, { each: true })
   eventTypes?: string[];
 }
@@ -403,6 +412,7 @@ export class UpdateSiemForwarderDto {
 
   @IsOptional()
   @IsArray()
+  @ArrayMinSize(1)
   @IsIn(SIEM_EVENT_TYPES, { each: true })
   eventTypes?: string[];
 }

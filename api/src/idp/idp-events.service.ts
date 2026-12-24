@@ -349,6 +349,7 @@ export class IdpEventsService {
           connector.id,
           evt.externalUserId,
           evt.externalDeviceId,
+          'user-first',
         );
         const now = new Date();
         const reason = sanitizeReason(evt.reason, `IdP ${evt.kind}`);
@@ -391,7 +392,10 @@ export class IdpEventsService {
         if (evt.scopeKind === 'network' || evt.scopeKind === 'data') {
           conds.push(eq(jitGrants.scopeKind, evt.scopeKind));
         }
-        let targetNodeIds: Set<string> | null = null;
+
+        // Always scope PIM revocations to nodes linked to this connector so one
+        // connector cannot revoke another connector's or standalone grants.
+        let targetNodeIds: Set<string>;
         if (
           typeof evt.externalUserId === 'string' &&
           evt.externalUserId.trim()
@@ -400,10 +404,22 @@ export class IdpEventsService {
             connector.id,
             evt.externalUserId.trim(),
             undefined,
+            'user-first',
           );
           targetNodeIds = new Set(userLinks.map((l) => l.nodeId));
-          if (targetNodeIds.size === 0) continue;
+        } else {
+          const connLinks = await this.db
+            .select({ nodeId: idpIdentityLinks.nodeId })
+            .from(idpIdentityLinks)
+            .where(
+              and(
+                eq(idpIdentityLinks.connectorId, connector.id),
+                inArray(idpIdentityLinks.realmId, scopedRealms),
+              ),
+            );
+          targetNodeIds = new Set(connLinks.map((l) => l.nodeId));
         }
+        if (targetNodeIds.size === 0) continue;
 
         const reason = sanitizeReason(evt.reason, 'PIM elevation revoked');
         const grants = await this.db
@@ -411,10 +427,7 @@ export class IdpEventsService {
           .from(jitGrants)
           .where(and(...conds));
         for (const g of grants) {
-          if (
-            targetNodeIds &&
-            (!g.clientNodeId || !targetNodeIds.has(g.clientNodeId))
-          ) {
+          if (!g.clientNodeId || !targetNodeIds.has(g.clientNodeId)) {
             continue;
           }
           const ok = await this.safeExecute(
@@ -435,34 +448,28 @@ export class IdpEventsService {
     connectorId: string,
     externalUserId?: unknown,
     externalDeviceId?: unknown,
+    mode: 'device-and-user' | 'user-first' = 'device-and-user',
   ) {
     const devId =
       typeof externalDeviceId === 'string' ? externalDeviceId.trim() : '';
-    if (devId) {
-      return this.db
-        .select()
-        .from(idpIdentityLinks)
-        .where(
-          and(
-            eq(idpIdentityLinks.connectorId, connectorId),
-            eq(idpIdentityLinks.externalDeviceId, devId),
-          ),
-        );
-    }
     const userId =
       typeof externalUserId === 'string' ? externalUserId.trim() : '';
-    if (userId) {
-      return this.db
-        .select()
-        .from(idpIdentityLinks)
-        .where(
-          and(
-            eq(idpIdentityLinks.connectorId, connectorId),
-            eq(idpIdentityLinks.externalUserId, userId),
-          ),
-        );
+    if (!devId && !userId) return [];
+    const conds = [eq(idpIdentityLinks.connectorId, connectorId)];
+    if (mode === 'user-first') {
+      if (userId) {
+        conds.push(eq(idpIdentityLinks.externalUserId, userId));
+      } else {
+        conds.push(eq(idpIdentityLinks.externalDeviceId, devId));
+      }
+    } else {
+      if (devId) conds.push(eq(idpIdentityLinks.externalDeviceId, devId));
+      if (userId) conds.push(eq(idpIdentityLinks.externalUserId, userId));
     }
-    return [];
+    return this.db
+      .select()
+      .from(idpIdentityLinks)
+      .where(and(...conds));
   }
 
   /** Applies soft quarantine + killFlows independently for non-compliant posture. */
