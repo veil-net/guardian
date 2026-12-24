@@ -441,7 +441,11 @@ function dataOp(
 
   const rawLatency = a.get(`${D}latency_ms`);
   let latencyMs: number | null = null;
-  if (typeof rawLatency === 'number' && Number.isFinite(rawLatency) && rawLatency >= 0) {
+  if (
+    typeof rawLatency === 'number' &&
+    Number.isFinite(rawLatency) &&
+    rawLatency >= 0
+  ) {
     latencyMs = rawLatency;
   } else if (typeof rawLatency === 'bigint' && rawLatency >= 0n) {
     const asNum = integer(rawLatency);

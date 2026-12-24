@@ -469,7 +469,9 @@ export class ConfluxNodeService {
 
     const dataNode = options.dataNode === true;
     const dataZoneRaw =
-      typeof options.dataZone === 'string' ? options.dataZone.trim() : undefined;
+      typeof options.dataZone === 'string'
+        ? options.dataZone.trim()
+        : undefined;
     const dataS3Raw =
       typeof options.dataS3Endpoint === 'string'
         ? options.dataS3Endpoint.trim()

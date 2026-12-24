@@ -318,9 +318,9 @@ describe('commissioning a node', () => {
     await expect(
       setup().commission({ observer: true, dataNode: true }),
     ).rejects.toThrow(/observer/i);
-    await expect(
-      setup().commission({ dataZone: 'rack-a' }),
-    ).rejects.toThrow(/dataNode/i);
+    await expect(setup().commission({ dataZone: 'rack-a' })).rejects.toThrow(
+      /dataNode/i,
+    );
     await expect(
       setup().commission({ dataS3Endpoint: 'overlay:9000' }),
     ).rejects.toThrow(/dataNode/i);

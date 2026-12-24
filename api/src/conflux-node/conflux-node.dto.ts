@@ -62,6 +62,7 @@ const MULTICAST_V4 = /^(22[4-9]|23\d)\./;
 export function validateDataZone(raw: string): string | null {
   const value = raw.trim();
   if (!value) return 'dataZone must not be empty.';
+  // eslint-disable-next-line no-control-regex
   if (/[\x00-\x1f\x7f]/.test(value)) {
     return 'dataZone must not contain control characters.';
   }
@@ -79,7 +80,9 @@ export function validateDataZone(raw: string): string | null {
 export function validateS3Endpoint(raw: string): string | null {
   const value = raw.trim();
   if (!value) return 'S3 endpoint hint must not be empty.';
-  if (value.length > 128) return 'S3 endpoint hint must be at most 128 characters.';
+  if (value.length > 128)
+    return 'S3 endpoint hint must be at most 128 characters.';
+  // eslint-disable-next-line no-control-regex
   if (/[\x00-\x1f\x7f\s/@?#]/.test(value)) {
     return 'S3 endpoint hint must be overlay:<port> or <ip>:<port> without credentials, schemes, or paths.';
   }
