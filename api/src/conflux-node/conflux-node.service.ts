@@ -887,8 +887,8 @@ export class ConfluxNodeService {
         if (links.some((l) => l.userDisabled)) {
           throw await refuse('linked IdP user is disabled');
         }
-        if (links.some((l) => l.postureState === 'non_compliant')) {
-          throw await refuse('linked IdP device posture is non-compliant');
+        if (links.some((l) => l.postureState !== 'compliant')) {
+          throw await refuse('linked IdP device posture is not compliant');
         }
       }
       // Enforce failMode='fail-closed' on any connector linked to this node.
@@ -911,8 +911,10 @@ export class ConfluxNodeService {
         if (lc.userDisabled) {
           throw await refuse('fail-closed IdP link is disabled');
         }
-        if (lc.lastSyncStatus === 'error') {
-          throw await refuse('fail-closed IdP connector sync failed');
+        if (lc.lastSyncStatus !== 'ok') {
+          throw await refuse(
+            `fail-closed IdP connector sync status is ${lc.lastSyncStatus}`,
+          );
         }
         if (lc.postureState !== 'compliant') {
           throw await refuse('fail-closed IdP link posture is not compliant');

@@ -54,13 +54,15 @@ describe('PR 5 IdP URL validation (SSRF guards)', () => {
       'https://[::169.254.169.254]/hook',
       'https://[64:ff9b::169.254.169.254]/hook',
       'https://[2002:7f00:0001::]/hook',
+      'https://[2001:0000:4136:e378:8000:63bf:3fff:fdd2]/hook',
+      'https://[::ffff:0:127.0.0.1]/hook',
       'https://bad\nexample.com',
     ]) {
       expect(validateHttpsEndpointUrl(bad, 'endpointUrl')).not.toBeNull();
     }
   });
 
-  it('strictly allowlists Microsoft Graph hosts for Entra token routing', () => {
+  it('strictly allowlists Microsoft Graph hosts (origin only) for Entra token routing', () => {
     expect(tokenHostForGraph('https://graph.microsoft.com')).toBe(
       'https://login.microsoftonline.com',
     );
@@ -69,6 +71,9 @@ describe('PR 5 IdP URL validation (SSRF guards)', () => {
     );
     expect(tokenHostForGraph('https://evil.example.us')).toBeNull();
     expect(tokenHostForGraph('https://graph.evil.com/?q=.us')).toBeNull();
+    expect(tokenHostForGraph('https://graph.microsoft.com:8443')).toBeNull();
+    expect(tokenHostForGraph('https://graph.microsoft.com/evil')).toBeNull();
+    expect(tokenHostForGraph('https://graph.microsoft.com/?x=1')).toBeNull();
   });
 });
 
@@ -277,9 +282,51 @@ describe('PR 5 feature flag & webhook enforcement', () => {
         actor,
       ),
     ).rejects.toBeInstanceOf(BadRequestException);
+
+    await expect(
+      svc.createMapping(
+        {
+          connectorId: '11111111-1111-4111-8111-111111111111',
+          realmId: '44444444-4444-4444-8444-444444444444',
+          groupName: 'secops',
+          targetKind: 'network-rules',
+          targetKey: '',
+          specTemplate: { action: 'allow', dstPrefix: 'not-a-cidr' },
+        },
+        actor,
+      ),
+    ).rejects.toBeInstanceOf(BadRequestException);
+
+    await expect(
+      svc.createMapping(
+        {
+          connectorId: '11111111-1111-4111-8111-111111111111',
+          realmId: '44444444-4444-4444-8444-444444444444',
+          groupName: 'secops',
+          targetKind: 'data-acl',
+          targetKey: 'INVALID_BUCKET',
+          specTemplate: { action: 'allow', ops: ['get'] },
+        },
+        actor,
+      ),
+    ).rejects.toBeInstanceOf(BadRequestException);
+
+    await expect(
+      svc.createMapping(
+        {
+          connectorId: '11111111-1111-4111-8111-111111111111',
+          realmId: '44444444-4444-4444-8444-444444444444',
+          groupName: 'secops',
+          targetKind: 'data-acl',
+          targetKey: 'finance',
+          specTemplate: { action: 'allow', ops: ['get'], keyPrefix: 123 },
+        },
+        actor,
+      ),
+    ).rejects.toBeInstanceOf(BadRequestException);
   });
 
-  it('rejects unsigned webhooks and replays, runs rekey even if killFlows fails, and records key-rotation alert', async () => {
+  it('requires signed timestamp, rejects unsigned webhooks and deliveryId-swapped replays, runs rekey even if killFlows fails, and records key-rotation alert', async () => {
     const connector = {
       id: '11111111-1111-4111-8111-111111111111',
       kind: 'entra',
@@ -344,14 +391,36 @@ describe('PR 5 feature flag & webhook enforcement', () => {
       reason: 'session revoked',
     };
     const raw = Buffer.from(JSON.stringify(payload));
-    await expect(
-      svc.handleWebhook(connector.id, raw, 'sha256=' + 'f'.repeat(64), payload),
-    ).rejects.toBeInstanceOf(UnauthorizedException);
-
+    const ts = String(Math.floor(Date.now() / 1000));
+    const signed = Buffer.concat([Buffer.from(`${ts}.`, 'utf8'), raw]);
     const sig =
       'sha256=' +
-      createHmac('sha256', 'wh-secret-long-enough').update(raw).digest('hex');
-    const res = await svc.handleWebhook(connector.id, raw, sig, payload);
+      createHmac('sha256', 'wh-secret-long-enough')
+        .update(signed)
+        .digest('hex');
+
+    // Missing timestamp must be rejected.
+    await expect(
+      svc.handleWebhook(connector.id, raw, sig, payload),
+    ).rejects.toBeInstanceOf(UnauthorizedException);
+
+    // Invalid signature must be rejected.
+    await expect(
+      svc.handleWebhook(
+        connector.id,
+        raw,
+        'sha256=' + 'f'.repeat(64),
+        payload,
+        {
+          timestamp: ts,
+        },
+      ),
+    ).rejects.toBeInstanceOf(UnauthorizedException);
+
+    const res = await svc.handleWebhook(connector.id, raw, sig, payload, {
+      timestamp: ts,
+      deliveryId: 'deliv-1',
+    });
     // killFlows failed on offline node, yet quarantine and rekey still succeeded.
     expect(res.actions).toEqual([`quarantine+rekey:${link.nodeId}`]);
     expect(quarantine).toHaveBeenCalledTimes(1);
@@ -361,9 +430,12 @@ describe('PR 5 feature flag & webhook enforcement', () => {
       expect.objectContaining({ action: 'idp-key-rotation-required' }),
     );
 
-    // Replaying the same webhook delivery must be rejected.
+    // Replaying the same signed payload with a DIFFERENT unsigned deliveryId must be rejected.
     await expect(
-      svc.handleWebhook(connector.id, raw, sig, payload),
+      svc.handleWebhook(connector.id, raw, sig, payload, {
+        timestamp: ts,
+        deliveryId: 'deliv-2',
+      }),
     ).rejects.toBeInstanceOf(UnauthorizedException);
   });
 });

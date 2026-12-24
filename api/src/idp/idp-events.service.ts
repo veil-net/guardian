@@ -181,7 +181,12 @@ export class IdpEventsService {
                 : typeof rec.value === 'string'
                   ? rec.value.trim()
                   : '';
-            return raw.length <= 128 ? raw : raw.slice(0, 128);
+            if (raw.length > 128) {
+              throw new BadRequestException(
+                'SCIM group name exceeds 128 characters.',
+              );
+            }
+            return raw;
           })
           .filter(Boolean)
       : undefined;
@@ -256,30 +261,30 @@ export class IdpEventsService {
       'Invalid webhook signature.',
     );
 
-    if (meta?.timestamp !== undefined) {
-      const tsSec = Number(meta.timestamp);
-      const nowSec = Math.floor(Date.now() / 1000);
-      if (
-        !Number.isFinite(tsSec) ||
-        Math.abs(nowSec - tsSec) > WEBHOOK_REPLAY_WINDOW_MS / 1000
-      ) {
-        throw new UnauthorizedException('Webhook timestamp out of range.');
-      }
-      const signed = Buffer.concat([
-        Buffer.from(`${meta.timestamp}.`, 'utf8'),
-        rawBody,
-      ]);
-      if (!verifyHmacWebhookSignature(signed, secret, signatureHeader)) {
-        throw new UnauthorizedException('Invalid webhook signature.');
-      }
-    } else if (!verifyHmacWebhookSignature(rawBody, secret, signatureHeader)) {
+    if (typeof meta?.timestamp !== 'string' || !meta.timestamp.trim()) {
+      throw new UnauthorizedException(
+        'Webhook x-guardian-timestamp header is required.',
+      );
+    }
+    const tsRaw = meta.timestamp.trim();
+    const tsSec = Number(tsRaw);
+    const nowSec = Math.floor(Date.now() / 1000);
+    if (
+      !/^\d+$/.test(tsRaw) ||
+      !Number.isFinite(tsSec) ||
+      Math.abs(nowSec - tsSec) > WEBHOOK_REPLAY_WINDOW_MS / 1000
+    ) {
+      throw new UnauthorizedException('Webhook timestamp out of range.');
+    }
+    const signed = Buffer.concat([Buffer.from(`${tsRaw}.`, 'utf8'), rawBody]);
+    if (!verifyHmacWebhookSignature(signed, secret, signatureHeader)) {
       throw new UnauthorizedException('Invalid webhook signature.');
     }
 
-    const replayId = meta?.deliveryId?.trim()
-      ? `${connector.id}:id:${meta.deliveryId.trim()}`
-      : `${connector.id}:h:${createHash('sha256').update(rawBody).digest('hex')}`;
-    this.checkAndRecordReplay(replayId);
+    // Always bind the replay key to the HMAC-verified payload hash so an
+    // unsigned deliveryId header cannot bypass replay deduplication.
+    const bodyHash = createHash('sha256').update(signed).digest('hex');
+    this.checkAndRecordReplay(`${connector.id}:h:${bodyHash}`);
 
     const rawEvents = Array.isArray(body)
       ? body
@@ -329,39 +334,11 @@ export class IdpEventsService {
             posture === 'non_compliant' &&
             connector.autoQuarantineOnNonCompliant
           ) {
-            const doneSteps: string[] = [];
-            if (
-              await this.safeExecute(
-                link.realmId,
-                link.nodeId,
-                'idp-posture-action',
-                () =>
-                  this.realmControl.quarantine(
-                    link.realmId,
-                    link.nodeId,
-                    { reason, notAfter: null },
-                    WEBHOOK_ACTOR,
-                  ),
-              )
-            ) {
-              doneSteps.push('quarantine');
-            }
-            if (
-              await this.safeExecute(
-                link.realmId,
-                link.nodeId,
-                'idp-posture-action',
-                () =>
-                  this.realmControl.killFlows(
-                    link.realmId,
-                    link.nodeId,
-                    {},
-                    WEBHOOK_ACTOR,
-                  ),
-              )
-            ) {
-              doneSteps.push('kill');
-            }
+            const doneSteps = await this.applyPostureQuarantine(
+              link.realmId,
+              link.nodeId,
+              reason,
+            );
             if (doneSteps.length > 0) {
               actions.push(`${doneSteps.join('+')}:${link.nodeId}`);
             }
@@ -403,18 +380,43 @@ export class IdpEventsService {
             : allowedRealms;
         if (scopedRealms.length === 0) continue;
 
+        const conds = [
+          eq(jitGrants.externalTicketId, ticketId),
+          eq(jitGrants.status, 'active'),
+          inArray(jitGrants.realmId, scopedRealms),
+        ];
+        if (typeof evt.grantId === 'string' && evt.grantId.trim()) {
+          conds.push(eq(jitGrants.grantId, evt.grantId.trim()));
+        }
+        if (evt.scopeKind === 'network' || evt.scopeKind === 'data') {
+          conds.push(eq(jitGrants.scopeKind, evt.scopeKind));
+        }
+        let targetNodeIds: Set<string> | null = null;
+        if (
+          typeof evt.externalUserId === 'string' &&
+          evt.externalUserId.trim()
+        ) {
+          const userLinks = await this.findTargetLinks(
+            connector.id,
+            evt.externalUserId.trim(),
+            undefined,
+          );
+          targetNodeIds = new Set(userLinks.map((l) => l.nodeId));
+          if (targetNodeIds.size === 0) continue;
+        }
+
         const reason = sanitizeReason(evt.reason, 'PIM elevation revoked');
         const grants = await this.db
           .select()
           .from(jitGrants)
-          .where(
-            and(
-              eq(jitGrants.externalTicketId, ticketId),
-              eq(jitGrants.status, 'active'),
-              inArray(jitGrants.realmId, scopedRealms),
-            ),
-          );
+          .where(and(...conds));
         for (const g of grants) {
+          if (
+            targetNodeIds &&
+            (!g.clientNodeId || !targetNodeIds.has(g.clientNodeId))
+          ) {
+            continue;
+          }
           const ok = await this.safeExecute(
             g.realmId,
             g.clientNodeId,
@@ -431,28 +433,32 @@ export class IdpEventsService {
 
   private async findTargetLinks(
     connectorId: string,
-    externalUserId?: string,
-    externalDeviceId?: string,
+    externalUserId?: unknown,
+    externalDeviceId?: unknown,
   ) {
-    if (externalDeviceId) {
+    const devId =
+      typeof externalDeviceId === 'string' ? externalDeviceId.trim() : '';
+    if (devId) {
       return this.db
         .select()
         .from(idpIdentityLinks)
         .where(
           and(
             eq(idpIdentityLinks.connectorId, connectorId),
-            eq(idpIdentityLinks.externalDeviceId, externalDeviceId),
+            eq(idpIdentityLinks.externalDeviceId, devId),
           ),
         );
     }
-    if (externalUserId) {
+    const userId =
+      typeof externalUserId === 'string' ? externalUserId.trim() : '';
+    if (userId) {
       return this.db
         .select()
         .from(idpIdentityLinks)
         .where(
           and(
             eq(idpIdentityLinks.connectorId, connectorId),
-            eq(idpIdentityLinks.externalUserId, externalUserId),
+            eq(idpIdentityLinks.externalUserId, userId),
           ),
         );
     }

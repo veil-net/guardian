@@ -18,6 +18,13 @@ import { IdpEventsService } from './idp-events.service';
 import { IdpService } from './idp.service';
 import { WorkloadIdentityService } from './workload-identity.service';
 
+function assertPlainObject(body: unknown): Record<string, unknown> {
+  if (!body || typeof body !== 'object' || Array.isArray(body)) {
+    throw new BadRequestException('SCIM payload must be a JSON object.');
+  }
+  return body as Record<string, unknown>;
+}
+
 /**
  * Unauthenticated (no Keycloak session) inbound routes authenticated strictly
  * by connector-specific sealed secrets or verified OIDC workload JWTs. Every
@@ -37,10 +44,14 @@ export class IdpInboundController {
     @Param('connectorId', new ParseUUIDPipe({ version: '4' }))
     connectorId: string,
     @Headers('authorization') authHeader: string | undefined,
-    @Body() body: Record<string, unknown>,
+    @Body() body: unknown,
   ) {
     this.idp.assertEnabled();
-    return this.idpEvents.ingestScimUser(connectorId, authHeader, body);
+    return this.idpEvents.ingestScimUser(
+      connectorId,
+      authHeader,
+      assertPlainObject(body),
+    );
   }
 
   @Put('idp/scim/:connectorId/Users/:externalId')
@@ -49,7 +60,7 @@ export class IdpInboundController {
     connectorId: string,
     @Param('externalId') externalId: string,
     @Headers('authorization') authHeader: string | undefined,
-    @Body() body: Record<string, unknown>,
+    @Body() body: unknown,
   ) {
     this.idp.assertEnabled();
     const cleaned = externalId.trim();
@@ -59,7 +70,7 @@ export class IdpInboundController {
       );
     }
     return this.idpEvents.ingestScimUser(connectorId, authHeader, {
-      ...body,
+      ...assertPlainObject(body),
       externalId: cleaned,
     });
   }

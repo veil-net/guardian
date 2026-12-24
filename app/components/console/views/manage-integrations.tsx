@@ -116,6 +116,7 @@ export function ManageIntegrationsView() {
   const [connClientId, setConnClientId] = React.useState("")
   const [connSecret, setConnSecret] = React.useState("")
   const [connWebhookSecret, setConnWebhookSecret] = React.useState("")
+  const [connScimToken, setConnScimToken] = React.useState("")
   const [connFailMode, setConnFailMode] = React.useState<IdpFailMode>("fail-open-offline")
   const [connAutoQuarantine, setConnAutoQuarantine] = React.useState(true)
   const [connAutoBlock, setConnAutoBlock] = React.useState(false)
@@ -193,11 +194,31 @@ export function ManageIntegrationsView() {
   const realmName = (id: string) => g.realms.find((r) => r.id === id)?.name ?? short(id)
   const nodeName = (id: string) => g.nodes.find((n) => n.id === id)?.name ?? short(id)
   const connectorName = (id: string) => connectors.data?.find((c) => c.id === id)?.name ?? short(id)
+  const effectiveLinkConnectorId = connectors.data?.some((c) => c.id === linkConnectorId)
+    ? linkConnectorId
+    : (connectors.data?.[0]?.id ?? "")
+  const effectiveLinkNodeId = g.nodes.some((n) => n.id === linkNodeId)
+    ? linkNodeId
+    : (g.nodes[0]?.id ?? "")
+  const effectiveMapConnectorId = connectors.data?.some((c) => c.id === mapConnectorId)
+    ? mapConnectorId
+    : (connectors.data?.[0]?.id ?? "")
+  const effectiveMapRealmId = activeRealms.some((r) => r.id === mapRealmId)
+    ? mapRealmId
+    : effectiveRealmId
 
   async function handleCreateConnector(e: React.FormEvent) {
     e.preventDefault()
     setFormError(null)
-    if (!connName.trim()) return setFormError("Connector name is required.")
+    if (connName.trim().length < 2) {
+      return setFormError("Connector name must be at least 2 characters.")
+    }
+    if (connWebhookSecret && connWebhookSecret.length < 16) {
+      return setFormError("Webhook HMAC secret must be at least 16 characters.")
+    }
+    if (connScimToken && connScimToken.length < 16) {
+      return setFormError("SCIM bearer token must be at least 16 characters.")
+    }
     if (connIssuer.trim() && !isValidHttpsUrlClient(connIssuer)) {
       return setFormError("Issuer URL must be a valid HTTPS URL without credentials or fragments.")
     }
@@ -211,6 +232,7 @@ export function ManageIntegrationsView() {
         ...(connClientId.trim() ? { clientId: connClientId.trim() } : {}),
         ...(connSecret ? { clientSecret: connSecret } : {}),
         ...(connWebhookSecret ? { webhookSecret: connWebhookSecret } : {}),
+        ...(connScimToken ? { scimToken: connScimToken } : {}),
         failMode: connFailMode,
         autoQuarantineOnNonCompliant: connAutoQuarantine,
         autoBlockOnRevoke: connAutoBlock,
@@ -223,17 +245,18 @@ export function ManageIntegrationsView() {
       setConnClientId("")
       setConnSecret("")
       setConnWebhookSecret("")
+      setConnScimToken("")
       g.flash("IdP connector added.")
     } catch (err) {
-      setFormError(err instanceof Error ? err.message : "Failed to create connector.")
+      setFormError(errMsg(err, "Failed to create connector."))
     }
   }
 
   async function handleSaveLink(e: React.FormEvent) {
     e.preventDefault()
     setFormError(null)
-    const cid = linkConnectorId || connectors.data?.[0]?.id || ""
-    const nid = linkNodeId || g.nodes[0]?.id || ""
+    const cid = effectiveLinkConnectorId
+    const nid = effectiveLinkNodeId
     if (!cid || !nid) return setFormError("Select both a connector and a node.")
     try {
       await mut.upsertLink.mutateAsync({
@@ -255,33 +278,41 @@ export function ManageIntegrationsView() {
       setLinkGroups("")
       g.flash("Identity link saved.")
     } catch (err) {
-      setFormError(err instanceof Error ? err.message : "Failed to save identity link.")
+      setFormError(errMsg(err, "Failed to save identity link."))
     }
   }
 
   async function handleCreateMapping(e: React.FormEvent) {
     e.preventDefault()
     setFormError(null)
-    const cid = mapConnectorId || connectors.data?.[0]?.id || ""
-    const rid = mapRealmId || effectiveRealmId
+    const cid = effectiveMapConnectorId
+    const rid = effectiveMapRealmId
     if (!cid || !rid || !mapGroup.trim()) {
       return setFormError("Connector, realm, and group name are required.")
     }
-    const prio = Number(mapPriority)
+    const prio = mapPriority.trim() ? Number(mapPriority) : 100
+    if (!Number.isInteger(prio) || prio < 0 || prio > 65535) {
+      return setFormError("Priority must be an integer between 0 and 65535.")
+    }
+    const validOps = new Set(["get", "put", "delete", "list", "admin"])
+    const parsedOps = mapOps
+      .split(",")
+      .map((s) => s.trim())
+      .filter(Boolean)
+    if (mapKind === "data-acl" && (parsedOps.length === 0 || parsedOps.some((o) => !validOps.has(o)))) {
+      return setFormError("Ops must be a non-empty comma-separated list of get, put, delete, list, admin.")
+    }
     const specTemplate =
       mapKind === "data-acl"
         ? {
             action: mapAction,
-            ops: mapOps
-              .split(",")
-              .map((s) => s.trim())
-              .filter(Boolean),
-            priority: Number.isInteger(prio) ? prio : 100,
+            ops: parsedOps,
+            priority: prio,
             defaultDeny: true,
           }
         : {
             action: mapAction,
-            priority: Number.isInteger(prio) ? prio : 100,
+            priority: prio,
             defaultDeny: true,
           }
     try {
@@ -290,7 +321,7 @@ export function ManageIntegrationsView() {
         realmId: rid,
         groupName: mapGroup.trim(),
         targetKind: mapKind,
-        targetKey: mapTargetKey.trim(),
+        targetKey: mapKind === "data-acl" ? mapTargetKey.trim() : "",
         enabled: true,
         specTemplate,
       })
@@ -299,7 +330,7 @@ export function ManageIntegrationsView() {
       setMapTargetKey("")
       g.flash("Policy mapping created.")
     } catch (err) {
-      setFormError(err instanceof Error ? err.message : "Failed to create policy mapping.")
+      setFormError(errMsg(err, "Failed to create policy mapping."))
     }
   }
 
@@ -340,8 +371,8 @@ export function ManageIntegrationsView() {
   async function handleCreateForwarder(e: React.FormEvent) {
     e.preventDefault()
     setFormError(null)
-    if (!siemName.trim() || !isValidHttpsUrlClient(siemUrl)) {
-      return setFormError("Forwarder name and valid HTTPS endpoint URL are required.")
+    if (siemName.trim().length < 2 || !isValidHttpsUrlClient(siemUrl)) {
+      return setFormError("Forwarder name (min 2 chars) and valid HTTPS endpoint URL are required.")
     }
     try {
       await mut.createForwarder.mutateAsync({
@@ -369,7 +400,8 @@ export function ManageIntegrationsView() {
     mappings.error ||
     realmSettings.error ||
     forwarders.error
-  const realmFormWritable = writable && !realmSettings.isLoading && !realmSettings.error
+  const realmFormWritable =
+    writable && Boolean(effectiveRealmId) && !realmSettings.isLoading && !realmSettings.error
 
   return (
     <Page>
@@ -974,7 +1006,7 @@ export function ManageIntegrationsView() {
           if (!o) setFormError(null)
         }}
       >
-        <DialogContent>
+        <DialogContent className="max-h-[calc(100dvh-2rem)] overflow-y-auto">
           <DialogHeader>
             <DialogTitle>Add IdP connector</DialogTitle>
             <DialogDescription>Configure an external Entra ID, OIDC, or SCIM 2.0 connector. Only public HTTPS URLs are accepted.</DialogDescription>
@@ -1022,10 +1054,14 @@ export function ManageIntegrationsView() {
                 <Input id="conn-secret" type="password" value={connSecret} onChange={(e) => setConnSecret(e.target.value)} autoComplete="off" />
               </Field>
               <Field>
-                <FieldLabel htmlFor="conn-webhook">Webhook HMAC secret</FieldLabel>
+                <FieldLabel htmlFor="conn-webhook">Webhook HMAC secret (min 16 chars)</FieldLabel>
                 <Input id="conn-webhook" type="password" value={connWebhookSecret} onChange={(e) => setConnWebhookSecret(e.target.value)} autoComplete="off" />
               </Field>
             </div>
+            <Field>
+              <FieldLabel htmlFor="conn-scim">SCIM bearer token (min 16 chars)</FieldLabel>
+              <Input id="conn-scim" type="password" value={connScimToken} onChange={(e) => setConnScimToken(e.target.value)} autoComplete="off" />
+            </Field>
             <div className="flex flex-wrap gap-4 pt-1 text-sm">
               <label className="flex items-center gap-2">
                 <Checkbox checked={connAutoQuarantine} onCheckedChange={(v) => setConnAutoQuarantine(v === true)} />
@@ -1056,7 +1092,7 @@ export function ManageIntegrationsView() {
           if (!o) setFormError(null)
         }}
       >
-        <DialogContent>
+        <DialogContent className="max-h-[calc(100dvh-2rem)] overflow-y-auto">
           <DialogHeader>
             <DialogTitle>Link node identity</DialogTitle>
             <DialogDescription>Associate an overlay node with an external IdP user, device, and group set. Stored strictly in Postgres.</DialogDescription>
@@ -1066,13 +1102,13 @@ export function ManageIntegrationsView() {
             <div className="grid gap-3 sm:grid-cols-2">
               <Field>
                 <FieldLabel htmlFor="link-conn">Connector</FieldLabel>
-                <NativeSelect id="link-conn" value={linkConnectorId || connectors.data?.[0]?.id || ""} onChange={(e) => setLinkConnectorId(e.target.value)}>
+                <NativeSelect id="link-conn" value={effectiveLinkConnectorId} onChange={(e) => setLinkConnectorId(e.target.value)}>
                   {connectors.data?.map((c) => <NativeSelectOption key={c.id} value={c.id}>{c.name}</NativeSelectOption>)}
                 </NativeSelect>
               </Field>
               <Field>
                 <FieldLabel htmlFor="link-node">Node</FieldLabel>
-                <NativeSelect id="link-node" value={linkNodeId || g.nodes[0]?.id || ""} onChange={(e) => setLinkNodeId(e.target.value)}>
+                <NativeSelect id="link-node" value={effectiveLinkNodeId} onChange={(e) => setLinkNodeId(e.target.value)}>
                   {g.nodes.map((n) => <NativeSelectOption key={n.id} value={n.id}>{n.name}</NativeSelectOption>)}
                 </NativeSelect>
               </Field>
@@ -1121,7 +1157,7 @@ export function ManageIntegrationsView() {
           if (!o) setFormError(null)
         }}
       >
-        <DialogContent>
+        <DialogContent className="max-h-[calc(100dvh-2rem)] overflow-y-auto">
           <DialogHeader>
             <DialogTitle>New policy mapping</DialogTitle>
             <DialogDescription>Translate an IdP group into AnchorID-scoped network rules or a data bucket ACL.</DialogDescription>
@@ -1131,13 +1167,13 @@ export function ManageIntegrationsView() {
             <div className="grid gap-3 sm:grid-cols-2">
               <Field>
                 <FieldLabel htmlFor="map-conn">Connector</FieldLabel>
-                <NativeSelect id="map-conn" value={mapConnectorId || connectors.data?.[0]?.id || ""} onChange={(e) => setMapConnectorId(e.target.value)}>
+                <NativeSelect id="map-conn" value={effectiveMapConnectorId} onChange={(e) => setMapConnectorId(e.target.value)}>
                   {connectors.data?.map((c) => <NativeSelectOption key={c.id} value={c.id}>{c.name}</NativeSelectOption>)}
                 </NativeSelect>
               </Field>
               <Field>
                 <FieldLabel htmlFor="map-realm">Realm</FieldLabel>
-                <NativeSelect id="map-realm" value={mapRealmId || effectiveRealmId} onChange={(e) => setMapRealmId(e.target.value)}>
+                <NativeSelect id="map-realm" value={effectiveMapRealmId} onChange={(e) => setMapRealmId(e.target.value)}>
                   {activeRealms.map((r) => <NativeSelectOption key={r.id} value={r.id}>{r.name}</NativeSelectOption>)}
                 </NativeSelect>
               </Field>
@@ -1149,14 +1185,22 @@ export function ManageIntegrationsView() {
             <div className="grid gap-3 sm:grid-cols-2">
               <Field>
                 <FieldLabel htmlFor="map-kind">Target kind</FieldLabel>
-                <NativeSelect id="map-kind" value={mapKind} onChange={(e) => setMapKind(e.target.value as IdpMappingTargetKind)}>
+                <NativeSelect
+                  id="map-kind"
+                  value={mapKind}
+                  onChange={(e) => {
+                    const next = e.target.value as IdpMappingTargetKind
+                    setMapKind(next)
+                    if (next === "network-rules") setMapTargetKey("")
+                  }}
+                >
                   <NativeSelectOption value="data-acl">Data bucket ACL</NativeSelectOption>
                   <NativeSelectOption value="network-rules">Network rules</NativeSelectOption>
                 </NativeSelect>
               </Field>
               <Field>
-                <FieldLabel htmlFor="map-key">Bucket name (optional for network)</FieldLabel>
-                <Input id="map-key" value={mapTargetKey} onChange={(e) => setMapTargetKey(e.target.value)} placeholder="finance-ledger" />
+                <FieldLabel htmlFor="map-key">Bucket name (data ACL only)</FieldLabel>
+                <Input id="map-key" value={mapTargetKey} onChange={(e) => setMapTargetKey(e.target.value)} placeholder="finance-ledger" disabled={mapKind !== "data-acl"} />
               </Field>
             </div>
             <div className="grid gap-3 sm:grid-cols-3">
@@ -1173,7 +1217,7 @@ export function ManageIntegrationsView() {
               </Field>
               <Field>
                 <FieldLabel htmlFor="map-prio">Priority</FieldLabel>
-                <Input id="map-prio" type="number" value={mapPriority} onChange={(e) => setMapPriority(e.target.value)} />
+                <Input id="map-prio" type="number" min={0} max={65535} value={mapPriority} onChange={(e) => setMapPriority(e.target.value)} />
               </Field>
             </div>
             <DialogFooter>
@@ -1186,7 +1230,7 @@ export function ManageIntegrationsView() {
 
       {/* --- Dialog: Dry-run preview --- */}
       <Dialog open={Boolean(preview)} onOpenChange={(o) => !o && setPreview(null)}>
-        <DialogContent>
+        <DialogContent showCloseButton={false}>
           <DialogHeader>
             <DialogTitle>Dry-run compile preview</DialogTitle>
             <DialogDescription>
@@ -1214,7 +1258,7 @@ export function ManageIntegrationsView() {
           if (!o) setFormError(null)
         }}
       >
-        <DialogContent>
+        <DialogContent className="max-h-[calc(100dvh-2rem)] overflow-y-auto">
           <DialogHeader>
             <DialogTitle>Add SIEM forwarder</DialogTitle>
             <DialogDescription>Export control and data audit events over HTTPS with optional identity enrichment.</DialogDescription>

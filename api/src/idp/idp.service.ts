@@ -34,6 +34,7 @@ import {
 } from '../database/schema';
 import {
   DATA_OPS,
+  validateBucketName,
   validateKeyPrefix,
   type DataAclSpec,
   type DataOpKind,
@@ -41,6 +42,7 @@ import {
 import { DataNodesService } from '../data-nodes/data-nodes.service';
 import { PoliciesService } from '../policies/policies.service';
 import { ControlEventsService } from '../realm-control/control-events.service';
+import { isValidCidr } from '../realm-control/realm-control.dto';
 import { createIdpAdapter } from './idp.adapter';
 import {
   toIdpConnectorView,
@@ -138,11 +140,22 @@ function validateMappingTemplate(
         `Invalid data operation "${label}" in specTemplate.ops.`,
       );
     }
+    if (tmpl.keyPrefix !== undefined && typeof tmpl.keyPrefix !== 'string') {
+      throw new BadRequestException('specTemplate.keyPrefix must be a string.');
+    }
     const keyPrefix =
       typeof tmpl.keyPrefix === 'string' ? tmpl.keyPrefix.trim() : '';
     if (keyPrefix) {
       const err = validateKeyPrefix(keyPrefix, false);
       if (err) throw new BadRequestException(err);
+    }
+    if (
+      tmpl.requireJitDekWrap !== undefined &&
+      typeof tmpl.requireJitDekWrap !== 'boolean'
+    ) {
+      throw new BadRequestException(
+        'specTemplate.requireJitDekWrap must be boolean.',
+      );
     }
     return {
       action: tmpl.action,
@@ -154,12 +167,23 @@ function validateMappingTemplate(
     };
   }
 
+  if (tmpl.dstPrefix !== undefined && typeof tmpl.dstPrefix !== 'string') {
+    throw new BadRequestException('specTemplate.dstPrefix must be a string.');
+  }
+  if (tmpl.dstCidr !== undefined && typeof tmpl.dstCidr !== 'string') {
+    throw new BadRequestException('specTemplate.dstCidr must be a string.');
+  }
   const rawDst =
     typeof tmpl.dstPrefix === 'string' && tmpl.dstPrefix.trim()
       ? tmpl.dstPrefix.trim()
       : typeof tmpl.dstCidr === 'string' && tmpl.dstCidr.trim()
         ? tmpl.dstCidr.trim()
         : '';
+  if (rawDst && !isValidCidr(rawDst)) {
+    throw new BadRequestException(
+      'specTemplate.dstPrefix must be a valid CIDR.',
+    );
+  }
   const proto = tmpl.proto === undefined ? 6 : tmpl.proto;
   if (
     typeof proto !== 'number' ||
@@ -283,6 +307,7 @@ export class IdpService {
   // --- Connectors -----------------------------------------------------------
 
   async listConnectors(): Promise<IdpConnectorView[]> {
+    this.assertEnabled();
     const rows = await this.db
       .select()
       .from(idpConnectors)
@@ -542,13 +567,19 @@ export class IdpService {
           .from(idpIdentityLinks)
           .where(and(...matchConds));
         for (const link of matched) {
+          const nextPosture = result.degraded
+            ? link.postureState
+            : ident.postureState;
+          const nextDeviceId = result.degraded
+            ? link.externalDeviceId
+            : (ident.externalDeviceId ?? link.externalDeviceId);
           await this.db
             .update(idpIdentityLinks)
             .set({
               upn: ident.upn ?? link.upn,
-              externalDeviceId: ident.externalDeviceId ?? link.externalDeviceId,
+              externalDeviceId: nextDeviceId,
               groups: ident.groups,
-              postureState: ident.postureState,
+              postureState: nextPosture,
               userDisabled: ident.userDisabled,
               lastVerifiedAt: now,
               updatedAt: now,
@@ -563,7 +594,8 @@ export class IdpService {
               kind: 'user_disabled',
             });
           } else if (
-            ident.postureState === 'non_compliant' &&
+            !result.degraded &&
+            nextPosture === 'non_compliant' &&
             link.postureState !== 'non_compliant' &&
             row.autoQuarantineOnNonCompliant
           ) {
@@ -642,6 +674,7 @@ export class IdpService {
     connectorId?: string;
     realmId?: string;
   }): Promise<IdpIdentityLinkView[]> {
+    this.assertEnabled();
     const conds: SQL[] = [];
     if (filters?.connectorId) {
       conds.push(eq(idpIdentityLinks.connectorId, filters.connectorId));
@@ -739,6 +772,7 @@ export class IdpService {
     connectorId?: string;
     realmId?: string;
   }): Promise<IdpPolicyMappingView[]> {
+    this.assertEnabled();
     const conds: SQL[] = [];
     if (filters?.connectorId) {
       conds.push(eq(idpPolicyMappings.connectorId, filters.connectorId));
@@ -781,6 +815,10 @@ export class IdpService {
         'targetKey must be empty for realm-wide network-rules mappings.',
       );
     }
+    if (dto.targetKind === 'data-acl' && targetKey !== '') {
+      const bucketErr = validateBucketName(targetKey);
+      if (bucketErr) throw new BadRequestException(bucketErr);
+    }
     validateMappingTemplate(dto.targetKind, dto.specTemplate);
 
     try {
@@ -817,29 +855,38 @@ export class IdpService {
     actor: Actor,
   ): Promise<IdpPolicyMappingView> {
     this.assertEnabled();
-    const [existing] = await this.db
+    const [peek] = await this.db
       .select()
       .from(idpPolicyMappings)
       .where(eq(idpPolicyMappings.id, id))
       .limit(1);
-    if (!existing) throw new NotFoundException('Policy mapping not found.');
-    if (dto.specTemplate !== undefined) {
-      validateMappingTemplate(existing.targetKind, dto.specTemplate);
-    }
-    const [updated] = await this.db
-      .update(idpPolicyMappings)
-      .set({
-        ...(dto.enabled !== undefined ? { enabled: dto.enabled } : {}),
-        ...(dto.specTemplate !== undefined
-          ? { specTemplate: dto.specTemplate }
-          : {}),
-        updatedBySubject: actor.subject,
-        updatedByUsername: actor.username,
-        updatedAt: new Date(),
-      })
-      .where(eq(idpPolicyMappings.id, id))
-      .returning();
-    return toIdpPolicyMappingView(updated ?? existing);
+    if (!peek) throw new NotFoundException('Policy mapping not found.');
+    const lockKey = `${peek.realmId}:${peek.targetKind}:${peek.targetKey}`;
+    return this.turns.run(lockKey, async () => {
+      const [existing] = await this.db
+        .select()
+        .from(idpPolicyMappings)
+        .where(eq(idpPolicyMappings.id, id))
+        .limit(1);
+      if (!existing) throw new NotFoundException('Policy mapping not found.');
+      if (dto.specTemplate !== undefined) {
+        validateMappingTemplate(existing.targetKind, dto.specTemplate);
+      }
+      const [updated] = await this.db
+        .update(idpPolicyMappings)
+        .set({
+          ...(dto.enabled !== undefined ? { enabled: dto.enabled } : {}),
+          ...(dto.specTemplate !== undefined
+            ? { specTemplate: dto.specTemplate }
+            : {}),
+          updatedBySubject: actor.subject,
+          updatedByUsername: actor.username,
+          updatedAt: new Date(),
+        })
+        .where(eq(idpPolicyMappings.id, id))
+        .returning();
+      return toIdpPolicyMappingView(updated ?? existing);
+    });
   }
 
   async deleteMapping(
@@ -913,6 +960,13 @@ export class IdpService {
         }
       }
 
+      if (existing && existing.sourceIdpRuleId === mapping.id) {
+        await this.db
+          .update(realmPolicies)
+          .set({ sourceIdpRuleId: null })
+          .where(eq(realmPolicies.id, existing.id));
+      }
+
       const [deleted] = await this.db
         .delete(idpPolicyMappings)
         .where(eq(idpPolicyMappings.id, id))
@@ -960,38 +1014,45 @@ export class IdpService {
     dryRun: boolean,
   ): Promise<IdpCompilePreview> {
     this.assertEnabled();
-    const [mapping] = await this.db
+    const [peek] = await this.db
       .select()
       .from(idpPolicyMappings)
       .where(eq(idpPolicyMappings.id, id))
       .limit(1);
-    if (!mapping) throw new NotFoundException('Policy mapping not found.');
-    if (!dryRun && !mapping.enabled) {
-      throw new ConflictException(
-        'Cannot compile a disabled policy mapping; enable it first.',
-      );
-    }
-
-    const validated = validateMappingTemplate(
-      mapping.targetKind,
-      mapping.specTemplate,
-    );
-    const matchedAnchorIds = await this.resolveMappingAnchors(mapping);
+    if (!peek) throw new NotFoundException('Policy mapping not found.');
 
     if (dryRun) {
+      validateMappingTemplate(peek.targetKind, peek.specTemplate);
+      const matchedAnchorIds = await this.resolveMappingAnchors(peek);
       return {
-        mappingId: mapping.id,
-        realmId: mapping.realmId,
-        groupName: mapping.groupName,
-        targetKind: mapping.targetKind,
-        targetKey: mapping.targetKey,
+        mappingId: peek.id,
+        realmId: peek.realmId,
+        groupName: peek.groupName,
+        targetKind: peek.targetKind,
+        targetKey: peek.targetKey,
         matchedAnchorIds,
         ruleCount: matchedAnchorIds.length,
       };
     }
 
-    const lockKey = `${mapping.realmId}:${mapping.targetKind}:${mapping.targetKey}`;
+    const lockKey = `${peek.realmId}:${peek.targetKind}:${peek.targetKey}`;
     return this.turns.run(lockKey, async () => {
+      const [mapping] = await this.db
+        .select()
+        .from(idpPolicyMappings)
+        .where(eq(idpPolicyMappings.id, id))
+        .limit(1);
+      if (!mapping) throw new NotFoundException('Policy mapping not found.');
+      if (!mapping.enabled) {
+        throw new ConflictException(
+          'Cannot compile a disabled policy mapping; enable it first.',
+        );
+      }
+      const validated = validateMappingTemplate(
+        mapping.targetKind,
+        mapping.specTemplate,
+      );
+      const matchedAnchorIds = await this.resolveMappingAnchors(mapping);
       const baseId = `idp-${mapping.id.slice(0, 8)}`;
       const rulePrefix = `${baseId}-`;
       const now = new Date();
@@ -1190,6 +1251,7 @@ export class IdpService {
   // --- Per-realm renewal & workload identity settings -----------------------
 
   async getRealmSettings(realmId: string): Promise<IdpRealmSettingsView> {
+    this.assertEnabled();
     const [row] = await this.db
       .select()
       .from(idpRealmSettings)

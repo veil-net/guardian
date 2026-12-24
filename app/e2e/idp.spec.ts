@@ -14,7 +14,7 @@ test.describe("Manage -> Integrations (PR 5)", () => {
     await page.getByRole("button", { name: "Preview" }).first().click()
     await expect(page.getByRole("heading", { name: "Dry-run compile preview" })).toBeVisible()
     await expect(page.getByText(/zero UPNs or group names are published to anchor/i)).toBeVisible()
-    await page.getByRole("button", { name: "Close" }).click()
+    await page.getByRole("button", { name: "Close" }).first().click()
 
     // Identity links tab.
     await page.getByRole("tab", { name: "Identity links" }).click()

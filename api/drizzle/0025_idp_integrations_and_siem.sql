@@ -96,7 +96,7 @@ CREATE TABLE "siem_forwarders" (
 	"endpoint_url" text NOT NULL,
 	"sealed_auth_token" jsonb,
 	"enrich_identity" boolean DEFAULT true NOT NULL,
-	"event_types" jsonb DEFAULT '["control_event","data_op","refused","observed_flow"]'::jsonb NOT NULL,
+	"event_types" jsonb DEFAULT '["control_event","data_op"]'::jsonb NOT NULL,
 	"last_export_at" timestamp (3) with time zone,
 	"last_export_status" text DEFAULT 'never' NOT NULL,
 	"last_export_error" text,

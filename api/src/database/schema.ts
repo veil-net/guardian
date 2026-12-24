@@ -3657,7 +3657,10 @@ export const idpConnectors = pgTable(
   },
   (table) => [
     uniqueIndex('idp_connectors_name_key').on(table.name),
-    check('idp_connectors_kind_valid', sql`${table.kind} IN ('entra', 'oidc', 'scim')`),
+    check(
+      'idp_connectors_kind_valid',
+      sql`${table.kind} IN ('entra', 'oidc', 'scim')`,
+    ),
     check(
       'idp_connectors_fail_mode_valid',
       sql`${table.failMode} IN ('fail-open-offline', 'fail-closed')`,
@@ -3749,7 +3752,9 @@ export const idpPolicyMappings = pgTable(
     targetKind: text('target_kind').$type<IdpMappingTargetKind>().notNull(),
     targetKey: text('target_key').notNull().default(''),
     enabled: boolean('enabled').notNull().default(true),
-    specTemplate: jsonb('spec_template').$type<Record<string, unknown>>().notNull(),
+    specTemplate: jsonb('spec_template')
+      .$type<Record<string, unknown>>()
+      .notNull(),
     lastCompiledAt: timestamp('last_compiled_at', {
       withTimezone: true,
       precision: 3,
@@ -3796,7 +3801,9 @@ export const idpRealmSettings = pgTable(
       .primaryKey()
       .references(() => realms.id, { onDelete: 'cascade' }),
     credentialLifetimeHours: integer('credential_lifetime_hours'),
-    requireCompliantPostureOnRenew: boolean('require_compliant_posture_on_renew')
+    requireCompliantPostureOnRenew: boolean(
+      'require_compliant_posture_on_renew',
+    )
       .notNull()
       .default(false),
     workloadIdentityEnabled: boolean('workload_identity_enabled')
@@ -3849,7 +3856,7 @@ export const siemForwarders = pgTable(
     eventTypes: jsonb('event_types')
       .$type<string[]>()
       .notNull()
-      .default(['control_event', 'data_op', 'refused', 'observed_flow']),
+      .default(['control_event', 'data_op']),
     lastExportAt: timestamp('last_export_at', {
       withTimezone: true,
       precision: 3,

@@ -5,7 +5,7 @@ import {
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
-import { desc, eq, gt, inArray } from 'drizzle-orm';
+import { and, asc, desc, eq, gt, inArray, ne } from 'drizzle-orm';
 
 import type { Actor } from '../common/actor';
 import { KeyedTurns } from '../common/turns';
@@ -61,8 +61,8 @@ export interface EnrichedSiemEvent {
 /**
  * Optional outbound SIEM forwarder supporting generic HTTPS webhooks,
  * Microsoft Sentinel HTTP ingestion, and Splunk HEC. Joins Postgres-local
- * `AnchorID <-> UPN/device` and `grant_id <-> PIM ticket` strictly before
- * egress so PII never touches `anchor`'s wire.
+ * `AnchorID <-> UPN/device` and `realmId:grantId <-> PIM ticket` strictly
+ * before egress so PII never touches `anchor`'s wire.
  */
 @Injectable()
 export class SiemExportService {
@@ -76,6 +76,7 @@ export class SiemExportService {
   ) {}
 
   async listForwarders(): Promise<SiemForwarderView[]> {
+    this.idp.assertEnabled();
     const rows = await this.db
       .select()
       .from(siemForwarders)
@@ -203,7 +204,11 @@ export class SiemExportService {
     return { id: existing.id, deleted: true };
   }
 
-  /** Builds a bounded enriched batch of new events since `lastExportAt` and exports it once. */
+  /**
+   * Exports the next ascending batch of events after `lastExportAt` (preserved
+   * across failures, excluding `siem-exported` self-events) and advances the
+   * watermark to the latest exported event's timestamp.
+   */
   async exportNow(
     id: string,
     actor: Actor,
@@ -219,20 +224,27 @@ export class SiemExportService {
         throw new ConflictException('SIEM forwarder is disabled.');
       }
 
-      const watermark = row.lastExportStatus === 'ok' ? row.lastExportAt : null;
+      const watermark = row.lastExportAt;
       const types = new Set(
         Array.isArray(row.eventTypes) ? row.eventTypes : [],
       );
       const batch: EnrichedSiemEvent[] = [];
+      let maxEventAt: Date | null = null;
+      const trackAt = (d: Date) => {
+        if (!maxEventAt || d.getTime() > maxEventAt.getTime()) maxEventAt = d;
+      };
 
       if (types.has('control_event')) {
+        const conds = [ne(controlEvents.action, 'siem-exported')];
+        if (watermark) conds.push(gt(controlEvents.at, watermark));
         const ceRows = await this.db
           .select()
           .from(controlEvents)
-          .where(watermark ? gt(controlEvents.at, watermark) : undefined)
-          .orderBy(desc(controlEvents.at))
+          .where(and(...conds))
+          .orderBy(asc(controlEvents.at), asc(controlEvents.id))
           .limit(50);
         for (const ce of ceRows) {
+          trackAt(ce.at);
           batch.push({
             type: 'control_event',
             at: ce.at.toISOString(),
@@ -252,9 +264,10 @@ export class SiemExportService {
           .where(
             watermark ? gt(dataOpRecords.observedAt, watermark) : undefined,
           )
-          .orderBy(desc(dataOpRecords.observedAt))
+          .orderBy(asc(dataOpRecords.observedAt), asc(dataOpRecords.id))
           .limit(50);
         for (const op of opRows) {
+          trackAt(op.observedAt);
           batch.push({
             type: 'data_op',
             at: op.observedAt.toISOString(),
@@ -285,6 +298,7 @@ export class SiemExportService {
             batch.map((e) => e.grantId).filter((v): v is string => Boolean(v)),
           ),
         ];
+        const realmIds = [...new Set(batch.map((e) => e.realmId))];
         const [links, grants] = await Promise.all([
           nodeIds.length > 0
             ? this.db
@@ -295,22 +309,28 @@ export class SiemExportService {
             : Promise.resolve(
                 [] as Array<typeof idpIdentityLinks.$inferSelect>,
               ),
-          grantIds.length > 0
+          grantIds.length > 0 && realmIds.length > 0
             ? this.db
                 .select({
+                  realmId: jitGrants.realmId,
                   grantId: jitGrants.grantId,
                   externalTicketId: jitGrants.externalTicketId,
                 })
                 .from(jitGrants)
-                .where(inArray(jitGrants.grantId, grantIds))
+                .where(
+                  and(
+                    inArray(jitGrants.realmId, realmIds),
+                    inArray(jitGrants.grantId, grantIds),
+                  ),
+                )
             : Promise.resolve(
                 [] as Array<{
+                  realmId: string;
                   grantId: string;
                   externalTicketId: string | null;
                 }>,
               ),
         ]);
-        // Pick the most recently verified identity link deterministically per node.
         const linkByNode = new Map<
           string,
           typeof idpIdentityLinks.$inferSelect
@@ -318,8 +338,11 @@ export class SiemExportService {
         for (const l of links) {
           if (!linkByNode.has(l.nodeId)) linkByNode.set(l.nodeId, l);
         }
+        // Key by realmId:grantId because grant_id is unique per realm, not globally.
         const ticketByGrant = new Map(
-          grants.map((g) => [g.grantId, g.externalTicketId] as const),
+          grants.map(
+            (g) => [`${g.realmId}:${g.grantId}`, g.externalTicketId] as const,
+          ),
         );
         for (const evt of batch) {
           if (evt.nodeId) {
@@ -334,7 +357,8 @@ export class SiemExportService {
             }
           }
           if (evt.grantId) {
-            evt.pimTicketId = ticketByGrant.get(evt.grantId) ?? null;
+            evt.pimTicketId =
+              ticketByGrant.get(`${evt.realmId}:${evt.grantId}`) ?? null;
           }
         }
       }
@@ -382,10 +406,14 @@ export class SiemExportService {
         }
       }
 
+      const nextWatermark = exportError
+        ? row.lastExportAt
+        : (maxEventAt ?? row.lastExportAt);
+
       const [updated] = await this.db
         .update(siemForwarders)
         .set({
-          lastExportAt: exportError ? row.lastExportAt : now,
+          lastExportAt: nextWatermark,
           lastExportStatus: exportError ? 'error' : 'ok',
           lastExportError: exportError,
           lastExportCount: exportError ? 0 : batch.length,

@@ -16,14 +16,31 @@ export const MICROSOFT_GRAPH_HOSTS: ReadonlyMap<string, string> = new Map([
   ['microsoftgraph.chinacloudapi.cn', 'https://login.chinacloudapi.cn'],
 ]);
 
-/** Returns the exact Microsoft login token endpoint for an allowlisted Graph base URL, or null. */
-export function tokenHostForGraph(graphBase: string): string | null {
+/** Validates and normalizes an allowlisted Microsoft Graph base URL (origin only). */
+export function normalizeGraphBaseUrl(raw: string): string | null {
+  let parsed: URL;
   try {
-    const host = new URL(graphBase).hostname.toLowerCase().replace(/\.+$/, '');
-    return MICROSOFT_GRAPH_HOSTS.get(host) ?? null;
+    parsed = new URL(raw.trim());
   } catch {
     return null;
   }
+  if (parsed.protocol !== 'https:') return null;
+  if (parsed.username || parsed.password || parsed.hash || parsed.search) {
+    return null;
+  }
+  if (parsed.port && parsed.port !== '443') return null;
+  if (parsed.pathname !== '/' && parsed.pathname !== '') return null;
+  const host = parsed.hostname.toLowerCase().replace(/\.+$/, '');
+  if (!MICROSOFT_GRAPH_HOSTS.has(host)) return null;
+  return `https://${host}`;
+}
+
+/** Returns the exact Microsoft login token endpoint for an allowlisted Graph base URL, or null. */
+export function tokenHostForGraph(graphBase: string): string | null {
+  const normalized = normalizeGraphBaseUrl(graphBase);
+  if (!normalized) return null;
+  const host = new URL(normalized).hostname.toLowerCase().replace(/\.+$/, '');
+  return MICROSOFT_GRAPH_HOSTS.get(host) ?? null;
 }
 
 /**
@@ -108,6 +125,19 @@ function isPrivateOrReservedIpv6(raw: string): boolean {
   ) {
     return embeddedIpv4Private(g6, g7);
   }
+  // IPv4-translated ::ffff:0:0:0/96 (RFC 2765)
+  if (
+    g0 === 0 &&
+    g1 === 0 &&
+    g2 === 0 &&
+    g3 === 0 &&
+    g4 === 0xffff &&
+    g5 === 0
+  ) {
+    return embeddedIpv4Private(g6, g7);
+  }
+  // Teredo 2001::/32
+  if (g0 === 0x2001 && g1 === 0) return true;
   // NAT64 well-known 64:ff9b::/96 and local-use 64:ff9b:1::/48
   if (g0 === 0x0064 && g1 === 0xff9b) {
     if (g2 === 1) return true;
@@ -262,6 +292,9 @@ export async function safeHttpsFetch(
     headers['content-length'] = String(Buffer.byteLength(init.body, 'utf8'));
   }
 
+  const rawServername = parsed.hostname.replace(/^\[|\]$/g, '');
+  const isIpHost = isIPv4(rawServername) || isIPv6(rawServername);
+
   return new Promise<SafeHttpResponse>((resolve, reject) => {
     const req = httpsRequest(
       {
@@ -271,9 +304,14 @@ export async function safeHttpsFetch(
         path: `${parsed.pathname}${parsed.search}`,
         method,
         headers,
-        servername: parsed.hostname.replace(/^\[|\]$/g, ''),
-        lookup: (_host, _opts, cb) => {
-          cb(null, pinned.address, pinned.family);
+        agent: false,
+        ...(isIpHost ? {} : { servername: rawServername }),
+        lookup: (_host, opts, cb) => {
+          if (opts && typeof opts === 'object' && opts.all) {
+            cb(null, [{ address: pinned.address, family: pinned.family }]);
+          } else {
+            cb(null, pinned.address, pinned.family);
+          }
         },
       },
       (res) => {

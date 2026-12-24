@@ -170,13 +170,20 @@ export function createFixtureIdp(deps: FixtureIdpDeps) {
       if (method === "POST" && !id) {
         requireWrite()
         const input = (body ?? {}) as CreateIdpConnectorInput
-        if (!input.name?.trim()) throw deps.refusal(400, "Connector name is required.")
+        const name = input.name?.trim() ?? ""
+        if (name.length < 2) throw deps.refusal(400, "Connector name must be at least 2 characters.")
+        if (input.webhookSecret && input.webhookSecret.length < 16) {
+          throw deps.refusal(400, "webhookSecret must be at least 16 characters.")
+        }
+        if (input.scimToken && input.scimToken.length < 16) {
+          throw deps.refusal(400, "scimToken must be at least 16 characters.")
+        }
         checkUrl(input.issuerUrl, "issuerUrl")
         checkUrl(input.graphBaseUrl, "graphBaseUrl")
         checkUrl(input.jwksUrl, "jwksUrl")
         const created: IdpConnectorView = {
           id: nextId("11111111"),
-          name: input.name.trim(),
+          name,
           kind: input.kind === "oidc" || input.kind === "scim" ? input.kind : "entra",
           enabled: input.enabled ?? false,
           issuerUrl: input.issuerUrl?.trim() || null,
@@ -259,6 +266,9 @@ export function createFixtureIdp(deps: FixtureIdpDeps) {
       if (method === "POST" && !id) {
         requireWrite()
         const input = (body ?? {}) as UpsertIdpIdentityLinkInput
+        if (!connectors.some((c) => c.id === input.connectorId)) {
+          throw deps.refusal(404, "IdP connector not found.")
+        }
         const node = deps.nodes().find((n) => n.id === input.nodeId)
         if (!node) throw deps.refusal(404, "Node not found.")
         const existingIdx = links.findIndex((l) => l.connectorId === input.connectorId && l.nodeId === node.id)
@@ -295,16 +305,37 @@ export function createFixtureIdp(deps: FixtureIdpDeps) {
       if (method === "POST" && !id) {
         requireWrite()
         const input = (body ?? {}) as CreateIdpPolicyMappingInput
+        if (!connectors.some((c) => c.id === input.connectorId)) {
+          throw deps.refusal(404, "IdP connector not found.")
+        }
         if (!input.groupName?.trim()) throw deps.refusal(400, "groupName is required.")
+        const targetKey = input.targetKey?.trim() ?? ""
+        if (input.targetKind === "network-rules" && targetKey !== "") {
+          throw deps.refusal(400, "targetKey must be empty for realm-wide network-rules mappings.")
+        }
+        const tmpl = input.specTemplate ?? {}
+        if (tmpl.action !== "allow" && tmpl.action !== "deny") {
+          throw deps.refusal(400, 'specTemplate.action must be explicitly "allow" or "deny".')
+        }
+        const prio = tmpl.priority === undefined ? 100 : tmpl.priority
+        if (typeof prio !== "number" || !Number.isInteger(prio) || prio < 0 || prio > 65535) {
+          throw deps.refusal(400, "specTemplate.priority must be an integer 0..65535.")
+        }
+        if (input.targetKind === "data-acl") {
+          const validOps = new Set(["get", "put", "delete", "list", "admin"])
+          if (!Array.isArray(tmpl.ops) || tmpl.ops.length === 0 || tmpl.ops.some((o) => typeof o !== "string" || !validOps.has(o))) {
+            throw deps.refusal(400, "specTemplate.ops must be a non-empty array of valid data operations.")
+          }
+        }
         const saved: IdpPolicyMappingView = {
           id: nextId("33333333"),
           connectorId: input.connectorId,
           realmId: input.realmId,
-          groupName: input.groupName.trim(),
+          groupName: input.groupName.trim().toLowerCase(),
           targetKind: input.targetKind,
-          targetKey: input.targetKey?.trim() ?? "",
+          targetKey,
           enabled: input.enabled ?? true,
-          specTemplate: input.specTemplate ?? { action: "allow", ops: ["get", "list"], priority: 100 },
+          specTemplate: tmpl,
           lastCompiledAt: null,
           lastCompiledCount: 0,
           updatedAt: nowIso(),
@@ -383,17 +414,18 @@ export function createFixtureIdp(deps: FixtureIdpDeps) {
       if (method === "POST" && !id) {
         requireWrite()
         const input = (body ?? {}) as CreateSiemForwarderInput
-        if (!input.name?.trim()) throw deps.refusal(400, "Forwarder name is required.")
+        const name = input.name?.trim() ?? ""
+        if (name.length < 2) throw deps.refusal(400, "Forwarder name must be at least 2 characters.")
         checkUrl(input.endpointUrl, "endpointUrl")
         const created: SiemForwarderView = {
           id: nextId("44444444"),
-          name: input.name.trim(),
+          name,
           kind: input.kind,
           enabled: input.enabled ?? false,
           endpointUrl: input.endpointUrl.trim(),
           hasAuthToken: Boolean(input.authToken),
           enrichIdentity: input.enrichIdentity ?? true,
-          eventTypes: input.eventTypes ?? ["control_event", "data_op", "refused", "observed_flow"],
+          eventTypes: input.eventTypes ?? ["control_event", "data_op"],
           lastExportAt: null,
           lastExportStatus: "never",
           lastExportError: null,

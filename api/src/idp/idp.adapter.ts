@@ -2,6 +2,7 @@ import { createHmac, timingSafeEqual } from 'node:crypto';
 
 import type { IdpConnectorKind, IdpPostureState } from '../database/schema';
 import {
+  normalizeGraphBaseUrl,
   safeHttpsFetch,
   scrubExternalError,
   tokenHostForGraph,
@@ -103,17 +104,16 @@ export class EntraIdpAdapter implements IdpAdapter {
       };
     }
 
-    const graphBase = (
-      ctx.graphBaseUrl || 'https://graph.microsoft.com'
-    ).replace(/\/+$/, '');
-    const tokenHost = tokenHostForGraph(graphBase);
-    if (!tokenHost) {
+    const rawGraphBase = ctx.graphBaseUrl || 'https://graph.microsoft.com';
+    const graphBase = normalizeGraphBaseUrl(rawGraphBase);
+    const tokenHost = graphBase ? tokenHostForGraph(graphBase) : null;
+    if (!graphBase || !tokenHost) {
       return {
         identities: [],
         nextCursor: null,
         degraded: false,
         error:
-          'Entra graphBaseUrl must be an allowlisted Microsoft Graph hostname.',
+          'Entra graphBaseUrl must be an allowlisted Microsoft Graph origin.',
       };
     }
     const graphOrigin = new URL(graphBase).origin;
@@ -127,6 +127,7 @@ export class EntraIdpAdapter implements IdpAdapter {
         return false;
       }
     };
+    const MAX_PAGES = 20;
 
     try {
       const tokenRes = await safeHttpsFetch(
@@ -167,29 +168,56 @@ export class EntraIdpAdapter implements IdpAdapter {
         accept: 'application/json',
       };
 
-      const usersUrl =
+      const rawUsers: Array<Record<string, unknown>> = [];
+      let usersUrl: string | null =
         ctx.syncCursor && isValidGraphCursor(ctx.syncCursor)
           ? ctx.syncCursor
           : `${graphBase}/v1.0/users/delta?$select=id,userPrincipalName,accountEnabled,memberOf`;
-      const usersRes = await safeHttpsFetch(usersUrl, {
-        headers,
-        maxUrlLen: 4096,
-      });
-      if (!usersRes.ok) {
-        return {
-          identities: [],
-          nextCursor: ctx.syncCursor,
-          degraded: false,
-          error: `Graph users delta failed (HTTP ${usersRes.status}).`,
+      let nextCursor: string | null =
+        ctx.syncCursor && isValidGraphCursor(ctx.syncCursor)
+          ? ctx.syncCursor
+          : null;
+      let degraded = false;
+      let degradedError: string | null = null;
+      for (let page = 0; page < MAX_PAGES && usersUrl; page++) {
+        const usersRes = await safeHttpsFetch(usersUrl, {
+          headers,
+          maxUrlLen: 4096,
+        });
+        if (!usersRes.ok) {
+          return {
+            identities: [],
+            nextCursor: ctx.syncCursor,
+            degraded: false,
+            error: `Graph users delta failed (HTTP ${usersRes.status}).`,
+          };
+        }
+        const usersBody = (await usersRes.json()) as {
+          value?: Array<Record<string, unknown>>;
+          '@odata.deltaLink'?: string;
+          '@odata.nextLink'?: string;
         };
+        if (Array.isArray(usersBody.value)) {
+          rawUsers.push(...usersBody.value);
+        }
+        const delta = usersBody['@odata.deltaLink'];
+        const next = usersBody['@odata.nextLink'];
+        if (typeof delta === 'string' && isValidGraphCursor(delta)) {
+          nextCursor = delta;
+          usersUrl = null;
+        } else if (typeof next === 'string' && isValidGraphCursor(next)) {
+          nextCursor = next;
+          usersUrl = next;
+        } else {
+          usersUrl = null;
+        }
       }
-      const usersBody = (await usersRes.json()) as {
-        value?: Array<Record<string, unknown>>;
-        '@odata.deltaLink'?: string;
-        '@odata.nextLink'?: string;
-      };
+      if (usersUrl) {
+        degraded = true;
+        degradedError = `Graph users delta exceeded ${MAX_PAGES} pages.`;
+      }
 
-      // Fetch Intune managed-device compliance state (best-effort — degraded if unavailable).
+      // Fetch Intune managed-device compliance state (best-effort — degraded if unavailable or truncated).
       // Aggregate worst-case posture per user (non_compliant > unknown > compliant) so a
       // compliant secondary device never masks a non-compliant device.
       const rank: Record<IdpPostureState, number> = {
@@ -201,16 +229,22 @@ export class EntraIdpAdapter implements IdpAdapter {
         string,
         { deviceId: string; state: IdpPostureState }
       >();
-      let degraded = false;
-      let degradedError: string | null = null;
       try {
-        const devRes = await safeHttpsFetch(
-          `${graphBase}/v1.0/deviceManagement/managedDevices?$select=id,userId,complianceState`,
-          { headers },
-        );
-        if (devRes.ok) {
+        let devUrl: string | null =
+          `${graphBase}/v1.0/deviceManagement/managedDevices?$select=id,userId,complianceState`;
+        for (let page = 0; page < MAX_PAGES && devUrl; page++) {
+          const devRes = await safeHttpsFetch(devUrl, {
+            headers,
+            maxUrlLen: 4096,
+          });
+          if (!devRes.ok) {
+            degraded = true;
+            degradedError = `Intune managedDevices returned HTTP ${devRes.status}.`;
+            break;
+          }
           const devBody = (await devRes.json()) as {
             value?: Array<Record<string, unknown>>;
+            '@odata.nextLink'?: string;
           };
           for (const d of devBody.value ?? []) {
             const uid = typeof d.userId === 'string' ? d.userId : '';
@@ -231,9 +265,15 @@ export class EntraIdpAdapter implements IdpAdapter {
               devicePosture.set(uid, { deviceId: did, state });
             }
           }
-        } else {
+          const next = devBody['@odata.nextLink'];
+          devUrl =
+            typeof next === 'string' && isValidGraphCursor(next) ? next : null;
+        }
+        if (devUrl) {
           degraded = true;
-          degradedError = `Intune managedDevices returned HTTP ${devRes.status}.`;
+          degradedError =
+            degradedError ??
+            `Intune managedDevices exceeded ${MAX_PAGES} pages.`;
         }
       } catch (err) {
         degraded = true;
@@ -241,7 +281,7 @@ export class EntraIdpAdapter implements IdpAdapter {
       }
 
       const identities: IdpSyncedIdentity[] = [];
-      for (const u of usersBody.value ?? []) {
+      for (const u of rawUsers) {
         const id = typeof u.id === 'string' ? u.id : null;
         if (!id) continue;
         const upn =
@@ -270,15 +310,6 @@ export class EntraIdpAdapter implements IdpAdapter {
         });
       }
 
-      const candidateCursor =
-        usersBody['@odata.deltaLink'] ?? usersBody['@odata.nextLink'];
-      const nextCursor =
-        typeof candidateCursor === 'string' &&
-        isValidGraphCursor(candidateCursor)
-          ? candidateCursor
-          : ctx.syncCursor && isValidGraphCursor(ctx.syncCursor)
-            ? ctx.syncCursor
-            : null;
       return {
         identities,
         nextCursor,

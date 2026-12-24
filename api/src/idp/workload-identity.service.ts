@@ -163,7 +163,12 @@ export class WorkloadIdentityService {
     } catch {
       throw new UnauthorizedException('Invalid workload JWT encoding.');
     }
-    if (!header.alg || !ALLOWED_JWT_ALGS.has(header.alg) || !header.kid) {
+    if (
+      !header.alg ||
+      !ALLOWED_JWT_ALGS.has(header.alg) ||
+      typeof header.kid !== 'string' ||
+      !header.kid.trim()
+    ) {
       throw new UnauthorizedException('Unsupported workload JWT header.');
     }
 
@@ -171,22 +176,18 @@ export class WorkloadIdentityService {
     let keyAlg: string | undefined;
     try {
       const key = await this.jwksClient(settings.workloadJwksUrl).getSigningKey(
-        header.kid,
+        header.kid.trim(),
       );
       pem = key.getPublicKey();
       keyAlg = key.alg;
     } catch (err) {
       if (err instanceof BadRequestException) throw err;
       if (err instanceof ServiceUnavailableException) throw err;
-      const msg = scrubExternalError(err);
-      if (
-        msg.toLowerCase().includes('unable to find a signing key') ||
-        msg.toLowerCase().includes('kid')
-      ) {
+      if (err instanceof Error && err.name === 'SigningKeyNotFoundError') {
         throw new UnauthorizedException('Unknown workload JWT signing key.');
       }
       throw new ServiceUnavailableException(
-        `Failed to fetch workload JWKS: ${msg}`,
+        `Failed to fetch workload JWKS: ${scrubExternalError(err)}`,
       );
     }
 
@@ -200,6 +201,21 @@ export class WorkloadIdentityService {
       const expectedType = header.alg.startsWith('ES') ? 'ec' : 'rsa';
       if (pubKey.asymmetricKeyType !== expectedType) {
         throw new UnauthorizedException('Workload JWT key type mismatch.');
+      }
+      if (expectedType === 'ec') {
+        const curve = pubKey.asymmetricKeyDetails?.namedCurve;
+        const expectedCurve =
+          header.alg === 'ES256' ? 'prime256v1' : 'secp384r1';
+        if (curve !== expectedCurve) {
+          throw new UnauthorizedException('Workload JWT EC curve mismatch.');
+        }
+      } else {
+        const bits = pubKey.asymmetricKeyDetails?.modulusLength ?? 0;
+        if (bits < 2048) {
+          throw new UnauthorizedException(
+            'Workload JWT RSA key size must be at least 2048 bits.',
+          );
+        }
       }
       const verifier = createVerify(nodeDigestForAlg(header.alg));
       verifier.update(`${parts[0]}.${parts[1]}`);

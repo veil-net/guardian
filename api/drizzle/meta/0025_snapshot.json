@@ -8621,7 +8621,7 @@
           "type": "jsonb",
           "primaryKey": false,
           "notNull": true,
-          "default": "'[\"control_event\",\"data_op\",\"refused\",\"observed_flow\"]'::jsonb"
+          "default": "'[\"control_event\",\"data_op\"]'::jsonb"
         },
         "last_export_at": {
           "name": "last_export_at",
