@@ -821,8 +821,9 @@ export function createFixtureData(deps: {
         f.status = "expired"
       }
     }
+    const aclNow = Math.max(FIXTURE_NOW, Date.now())
     for (const a of acls) {
-      if (a.realmId === realmId && a.status === "active" && a.notAfter && Date.parse(a.notAfter) <= now) {
+      if (a.realmId === realmId && a.status === "active" && a.notAfter && Date.parse(a.notAfter) <= aclNow) {
         a.status = "expired"
       }
     }
@@ -1038,6 +1039,7 @@ export function createFixtureData(deps: {
 
       // --- ACLs ------------------------------------------------------------
       if (sub === "acls") {
+        sweepExpired(realmId)
         if (method === "GET" && !itemId) {
           return acls
             .filter((a) => a.realmId === realmId && a.status === "active")

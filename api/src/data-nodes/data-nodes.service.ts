@@ -1485,6 +1485,11 @@ export class DataNodesService {
           )
           .returning();
         if (!deletedRows[0]) {
+          await this.reconcileFreezeWireToDb(
+            realmId,
+            existing.targetKey,
+            existing.targetSecondary,
+          );
           throw new ConflictException(
             'Data freeze changed concurrently; please refresh and retry.',
           );

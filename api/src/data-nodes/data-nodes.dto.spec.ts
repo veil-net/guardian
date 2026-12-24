@@ -206,6 +206,21 @@ describe('data-nodes DTO validation', () => {
     const strayRedacted = toDataAclView(strayRow, false);
     expect(strayRedacted.taintsRedacted).toBe(true);
     expect('taint' in strayRedacted.spec.rules[0]).toBe(false);
+
+    const primitiveRow = {
+      ...row,
+      spec: {
+        ...row.spec,
+        residencyTaints: [],
+        rules: ['bad', 42, true],
+      },
+    } as unknown as RealmPolicyRow;
+    expect(toDataAclView(primitiveRow, false).taintsRedacted).toBe(false);
+    expect(toDataAclView(primitiveRow, true).spec.rules).toEqual([
+      'bad',
+      42,
+      true,
+    ]);
   });
 
   it('rejects silent type coercions in validateDataAclSpec and parseDataOps', () => {

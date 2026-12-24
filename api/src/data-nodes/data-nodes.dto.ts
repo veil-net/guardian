@@ -798,11 +798,13 @@ export function toDataAclView(
   includeTaints: boolean,
 ): DataAclView {
   const raw = row.spec as unknown as DataAclSpec;
+  const isObj = (v: unknown): v is Record<string, unknown> =>
+    v !== null && typeof v === 'object';
   const hasTaints =
     (Array.isArray(raw.residencyTaints) && raw.residencyTaints.length > 0) ||
     (Array.isArray(raw.rules) &&
       raw.rules.some(
-        (r) => Boolean(r) && (r.peerKind === 'taint' || 'taint' in r),
+        (r) => isObj(r) && (r.peerKind === 'taint' || 'taint' in r),
       ));
   const redact = hasTaints && !includeTaints;
   const spec: DataAclSpec = redact
@@ -810,7 +812,8 @@ export function toDataAclView(
         ...raw,
         residencyTaints: [],
         rules: (raw.rules ?? []).map((r) => {
-          if (!r || (r.peerKind !== 'taint' && !('taint' in r))) return r;
+          if (!isObj(r) || (r.peerKind !== 'taint' && !('taint' in r)))
+            return r;
           const copy = { ...r };
           delete copy.taint;
           return copy;

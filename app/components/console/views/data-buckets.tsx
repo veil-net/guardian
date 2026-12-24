@@ -179,7 +179,7 @@ function DataBuckets() {
     const all = acls.data ?? []
     const exact = all.find((a) => a.bucket === selectedBucket.name)
     if (exact) return exact
-    return all.find((a) => a.bucket === "" && a.status === "active") ?? all.find((a) => a.bucket === "") ?? null
+    return all.find((a) => a.bucket === "" && a.status === "active") ?? null
   }, [acls.data, selectedBucket])
   const selectedFreezes = selectedBucket
     ? (freezes.data ?? []).filter((f) => !f.bucket || f.bucket === selectedBucket.name)
@@ -846,6 +846,7 @@ function AclEditor({
   const initial: ApiDataAclSpec = acl?.spec
     ? {
         ...acl.spec,
+        id: isInherited ? `acl-${bucketName}` : acl.spec.id,
         bucket: bucketName,
       }
     : {
@@ -1461,11 +1462,9 @@ function SimulateAccessDialog({
     e.preventDefault()
     const trimmedCaller = callerAnchorId.trim()
     const callerNode = g.nodes.find((n) => n.anchor === trimmedCaller)
-    const callerRealmId = callerNode?.realm ?? realmId
-    const callerRealmAnchor =
-      g.realms.find((r) => r.id === callerRealmId)?.anchorRealmId ??
-      g.realms.find((r) => r.id === realmId)?.anchorRealmId ??
-      ""
+    const callerRealmAnchor = callerNode
+      ? (g.realms.find((r) => r.id === callerNode.realm)?.anchorRealmId ?? "")
+      : ""
     sim.mutate(
       {
         bucket: effectiveBucket,
