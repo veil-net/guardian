@@ -821,7 +821,7 @@ export function createFixtureData(deps: {
         f.status = "expired"
       }
     }
-    const aclNow = Math.max(FIXTURE_NOW, Date.now())
+    const aclNow = Date.now()
     for (const a of acls) {
       if (a.realmId === realmId && a.status === "active" && a.notAfter && Date.parse(a.notAfter) <= aclNow) {
         a.status = "expired"

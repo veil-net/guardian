@@ -843,14 +843,15 @@ function AclEditor({
   const isPaused = Boolean(isOwnAcl && acl?.status === "paused")
   const canEdit = canOperate && !isPaused
 
+  const defaultAclId = `acl-${bucketName}`.slice(0, 64)
   const initial: ApiDataAclSpec = acl?.spec
     ? {
         ...acl.spec,
-        id: isInherited ? `acl-${bucketName}` : acl.spec.id,
+        id: isInherited ? defaultAclId : acl.spec.id,
         bucket: bucketName,
       }
     : {
-        id: `acl-${bucketName}`,
+        id: defaultAclId,
         bucket: bucketName,
         defaultDeny: true,
         rules: [],
