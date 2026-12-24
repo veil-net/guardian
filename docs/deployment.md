@@ -529,6 +529,19 @@ They hide screens alone: the app reads them, the API never does, and every route
 answers as it would with all three on. Settings shows which are on. Edit
 `secrets/.env` and re-run `./setup.sh` to change them.
 
+### Optional enterprise IdP & SIEM connectors
+
+`GUARDIAN_IDP_CONNECTORS` (`off` by default) gates external IdP connectors
+(Microsoft Entra ID / Intune / PIM and generic SCIM 2.0 / OIDC), HMAC-verified
+posture/CAE/PIM webhooks, optional per-realm OIDC workload identity JWT exchange
+(`/workload/commission`, `/workload/renew`), and outbound SIEM forwarding
+(webhook, Microsoft Sentinel, Splunk HEC). When `off`, the stack performs zero
+external IdP/SIEM calls and all `/idp/*` routes (except `GET /idp/status`) plus
+`/workload/*` routes return `503`. Operator management lives under **Manage → Integrations**
+(`/manage/integrations`), accessible only to human `guardian-admin`
+(read/write) and `guardian-auditor` (read-only) sessions — never service
+accounts.
+
 ## After first run
 
 1. **First admin:** in standalone mode, run `./setup.sh --first-admin <name>`

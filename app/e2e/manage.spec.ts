@@ -210,6 +210,7 @@ test("a phone lists Manage's pages at the top of its overview", async ({ page })
     "Service accounts",
     "Certificates",
     "Authorities",
+    "Integrations",
     "Activity",
   ])
 })

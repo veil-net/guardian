@@ -100,6 +100,7 @@ overlay:
   metricIntervalSeconds: 60
   consoleControl: true
   confluxUpdates: true
+  idpConnectors: false
   sealKeyVersion: 1
   otlpEnabled: true
 

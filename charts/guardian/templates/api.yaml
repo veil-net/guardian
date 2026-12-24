@@ -217,6 +217,8 @@ spec:
               value: {{ if .Values.overlay.consoleControl }}"on"{{ else }}"off"{{ end }}
             - name: GUARDIAN_CONFLUX_UPDATES
               value: {{ if .Values.overlay.confluxUpdates }}"on"{{ else }}"off"{{ end }}
+            - name: GUARDIAN_IDP_CONNECTORS
+              value: {{ if .Values.overlay.idpConnectors }}"on"{{ else }}"off"{{ end }}
             - name: GUARDIAN_PROFILE
               value: {{ .Values.profile | quote }}
             - name: GUARDIAN_REPORT_MARKING

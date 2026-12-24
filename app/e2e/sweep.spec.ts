@@ -59,6 +59,7 @@ const ROUTES = [
   { path: "/manage/certificates", heading: "Certificates", title: "Certificates · Guardian" },
   { path: "/manage/certificates?status=expiring&key=classical", heading: "Certificates", title: "Certificates · Guardian" },
   { path: "/manage/authorities", heading: "Authorities", title: "Authorities · Guardian" },
+  { path: "/manage/integrations", heading: "Integrations", title: "Integrations · Guardian" },
   { path: "/manage/activity", heading: "Activity", title: "Activity · Guardian" },
   { path: "/manage/activity?record=certificates", heading: "Activity", title: "Activity · Guardian" },
   { path: "/audit", heading: "Audit", title: "Audit · Guardian" },

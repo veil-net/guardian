@@ -359,6 +359,13 @@ export type ApiControlAction =
   | "data-bucket-registered"
   | "data-bucket-updated"
   | "data-bucket-deleted"
+  | "idp-synced"
+  | "idp-policy-compiled"
+  | "idp-posture-action"
+  | "idp-cae-action"
+  | "idp-pim-action"
+  | "idp-key-rotation-required"
+  | "siem-exported"
 
 /** `GET /realms/:id/control-events`: one action an operator took, refusals included. */
 export interface ApiControlEvent {

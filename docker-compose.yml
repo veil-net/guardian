@@ -327,6 +327,9 @@ services:
       # each realm's admin node; off, they do it from conflux. See
       # docs/overlay.md.
       GUARDIAN_CONSOLE_CONTROL: "${GUARDIAN_CONSOLE_CONTROL:-on}"
+      # Optional external IdP connectors, SCIM, webhooks, workload JWT, and SIEM
+      # export. Off by default for air-gapped parity.
+      GUARDIAN_IDP_CONNECTORS: "${GUARDIAN_IDP_CONNECTORS:-off}"
       # The jurisdiction profile, which dates the migration plan and marks the
       # readiness report: CUI, OFFICIAL: Sensitive or OFFICIAL-SENSITIVE, by
       # profile, unless GUARDIAN_REPORT_MARKING names another. The API checks

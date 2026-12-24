@@ -541,6 +541,13 @@ const ACTION_TONE: Record<ApiControlEvent["action"], Tone> = {
   "data-bucket-registered": "ok",
   "data-bucket-updated": "muted",
   "data-bucket-deleted": "warn",
+  "idp-synced": "ok",
+  "idp-policy-compiled": "ok",
+  "idp-posture-action": "warn",
+  "idp-cae-action": "bad",
+  "idp-pim-action": "warn",
+  "idp-key-rotation-required": "warn",
+  "siem-exported": "muted",
 }
 
 /** The latest actions taken on nodes, every realm's, newest first, and who acts on them. An auditor's and up. */

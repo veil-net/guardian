@@ -141,7 +141,10 @@ const setup = (
     anchor as unknown as AnchorClient,
     realms,
     sealer,
-    { getOrThrow: () => 90 } as unknown as ConfigService,
+    {
+      getOrThrow: (key: string) =>
+        key === 'guardian.idpConnectors' ? false : 90,
+    } as unknown as ConfigService,
   );
   jest.spyOn(service, 'fleetPeers').mockResolvedValue({
     bootstrap: ['genesis-1:4700'],

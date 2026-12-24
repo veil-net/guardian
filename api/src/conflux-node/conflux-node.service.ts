@@ -38,6 +38,9 @@ import {
 import {
   controlEvents,
   guardian,
+  idpConnectors,
+  idpIdentityLinks,
+  idpRealmSettings,
   nodeRenewals,
   nodes,
   realms,
@@ -370,6 +373,8 @@ export class ConfluxNodeService {
     dataS3Endpoint?: string;
     /** Stream-fallback listener settings (genesis nodes only). */
     fallback?: CommissionNodeFallbackDto;
+    /** Optional credential lifetime override in days (clamped to guardian.nodeCredentialDays). */
+    credentialDays?: number;
     /** The commissioner, who owns the machine until a manager hands it on. */
     issuedBy: NodeOwner;
   }): Promise<CommissionedNode> {
@@ -506,9 +511,15 @@ export class ConfluxNodeService {
     const held = await this.guardianRow();
 
     const identity = await this.anchor.generateIdentity();
-    const days = this.config.getOrThrow<GuardianConfig['nodeCredentialDays']>(
-      'guardian.nodeCredentialDays',
-    );
+    const maxDays = this.config.getOrThrow<
+      GuardianConfig['nodeCredentialDays']
+    >('guardian.nodeCredentialDays');
+    const days =
+      typeof options.credentialDays === 'number' &&
+      Number.isFinite(options.credentialDays) &&
+      options.credentialDays > 0
+        ? Math.min(maxDays, options.credentialDays)
+        : maxDays;
 
     // A closed window is a 409 of its own, and the signer's failures keep
     // theirs (503, 504): neither is repainted as something it is not.
@@ -856,9 +867,68 @@ export class ConfluxNodeService {
       throw await refuse(`realm "${realm.name}" is archived`);
     }
 
-    const days = this.config.getOrThrow<GuardianConfig['nodeCredentialDays']>(
+    let days = this.config.getOrThrow<GuardianConfig['nodeCredentialDays']>(
       'guardian.nodeCredentialDays',
     );
+
+    if (
+      this.config.getOrThrow<GuardianConfig['idpConnectors']>(
+        'guardian.idpConnectors',
+      ) === true
+    ) {
+      const [idpSettings] = await this.db
+        .select()
+        .from(idpRealmSettings)
+        .where(eq(idpRealmSettings.realmId, realm.id))
+        .limit(1);
+      if (idpSettings?.credentialLifetimeHours) {
+        days = Math.min(days, idpSettings.credentialLifetimeHours / 24);
+      }
+      if (idpSettings?.requireCompliantPostureOnRenew) {
+        const links = await this.db
+          .select({
+            postureState: idpIdentityLinks.postureState,
+            userDisabled: idpIdentityLinks.userDisabled,
+          })
+          .from(idpIdentityLinks)
+          .where(eq(idpIdentityLinks.nodeId, row.id));
+        if (links.some((l) => l.userDisabled)) {
+          throw await refuse('linked IdP user is disabled');
+        }
+        if (links.some((l) => l.postureState !== 'compliant')) {
+          throw await refuse('linked IdP device posture is not compliant');
+        }
+      }
+      // Enforce failMode='fail-closed' on any connector linked to this node.
+      const linkedConnectors = await this.db
+        .select({
+          failMode: idpConnectors.failMode,
+          lastSyncStatus: idpConnectors.lastSyncStatus,
+          enabled: idpConnectors.enabled,
+          postureState: idpIdentityLinks.postureState,
+          userDisabled: idpIdentityLinks.userDisabled,
+        })
+        .from(idpIdentityLinks)
+        .innerJoin(
+          idpConnectors,
+          eq(idpIdentityLinks.connectorId, idpConnectors.id),
+        )
+        .where(eq(idpIdentityLinks.nodeId, row.id));
+      for (const lc of linkedConnectors) {
+        if (!lc.enabled || lc.failMode !== 'fail-closed') continue;
+        if (lc.userDisabled) {
+          throw await refuse('fail-closed IdP link is disabled');
+        }
+        if (lc.lastSyncStatus !== 'ok') {
+          throw await refuse(
+            `fail-closed IdP connector sync status is ${lc.lastSyncStatus}`,
+          );
+        }
+        if (lc.postureState !== 'compliant') {
+          throw await refuse('fail-closed IdP link posture is not compliant');
+        }
+      }
+    }
 
     // Read before anything is signed: a node whose compartments will not
     // unseal is refused, never handed a credential for some other set.

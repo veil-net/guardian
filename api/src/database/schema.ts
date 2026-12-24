@@ -1037,7 +1037,14 @@ export type ControlAction =
   | 'data-freeze-deleted'
   | 'data-bucket-registered'
   | 'data-bucket-updated'
-  | 'data-bucket-deleted';
+  | 'data-bucket-deleted'
+  | 'idp-synced'
+  | 'idp-policy-compiled'
+  | 'idp-posture-action'
+  | 'idp-cae-action'
+  | 'idp-pim-action'
+  | 'idp-key-rotation-required'
+  | 'siem-exported';
 
 /** How it went: done, refused by a rule, or failed on the way. */
 export type ControlOutcome = 'done' | 'refused' | 'failed';
@@ -1104,7 +1111,7 @@ export const controlEvents = pgTable(
   (table) => [
     check(
       'control_events_action_valid',
-      sql`${table.action} IN ('blocked', 'unblocked', 'quarantined', 'unquarantined', 'flows-killed', 'rekeyed', 'snapshot-collected', 'taints-moved', 'subnets-set', 'credential-issued', 'owner-changed', 'fallback-changed', 'node-deleted', 'policy-published', 'policy-updated', 'policy-paused', 'policy-resumed', 'policy-deleted', 'policy-expired', 'jit-requested', 'jit-granted', 'jit-approved', 'jit-denied', 'jit-extended', 'jit-revoked', 'jit-expired', 'data-acl-published', 'data-acl-deleted', 'data-freeze-published', 'data-freeze-deleted', 'data-bucket-registered', 'data-bucket-updated', 'data-bucket-deleted')`,
+      sql`${table.action} IN ('blocked', 'unblocked', 'quarantined', 'unquarantined', 'flows-killed', 'rekeyed', 'snapshot-collected', 'taints-moved', 'subnets-set', 'credential-issued', 'owner-changed', 'fallback-changed', 'node-deleted', 'policy-published', 'policy-updated', 'policy-paused', 'policy-resumed', 'policy-deleted', 'policy-expired', 'jit-requested', 'jit-granted', 'jit-approved', 'jit-denied', 'jit-extended', 'jit-revoked', 'jit-expired', 'data-acl-published', 'data-acl-deleted', 'data-freeze-published', 'data-freeze-deleted', 'data-bucket-registered', 'data-bucket-updated', 'data-bucket-deleted', 'idp-synced', 'idp-policy-compiled', 'idp-posture-action', 'idp-cae-action', 'idp-pim-action', 'idp-key-rotation-required', 'siem-exported')`,
     ),
     check(
       'control_events_outcome_valid',
@@ -3588,3 +3595,314 @@ export const dataOpRecords = pgTable(
 
 export type DataBucketRow = typeof dataBuckets.$inferSelect;
 export type DataOpRecordRow = typeof dataOpRecords.$inferSelect;
+
+// --- PR 5: Optional Enterprise IdP, Posture, PIM, SCIM, Workload JWT & SIEM ---
+
+export type IdpConnectorKind = 'entra' | 'oidc' | 'scim';
+export type IdpFailMode = 'fail-open-offline' | 'fail-closed';
+export type IdpSyncStatus = 'never' | 'ok' | 'degraded' | 'error';
+export type IdpPostureState = 'compliant' | 'non_compliant' | 'unknown';
+export type IdpMappingTargetKind = 'network-rules' | 'data-acl';
+export type SiemForwarderKind = 'webhook' | 'sentinel' | 'splunk';
+
+/**
+ * Optional external IdP, SCIM, posture, PIM, and CAE connectors. All secrets
+ * are sealed via `SealService` (AES-256-GCM bound to table/column/row id).
+ * Unused when `GUARDIAN_IDP_CONNECTORS=off`.
+ */
+export const idpConnectors = pgTable(
+  'idp_connectors',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    name: text('name').notNull(),
+    kind: text('kind').$type<IdpConnectorKind>().notNull(),
+    enabled: boolean('enabled').notNull().default(true),
+    issuerUrl: text('issuer_url'),
+    tenantId: text('tenant_id'),
+    graphBaseUrl: text('graph_base_url'),
+    jwksUrl: text('jwks_url'),
+    clientId: text('client_id'),
+    sealedClientSecret: jsonb('sealed_client_secret').$type<Sealed>(),
+    sealedWebhookSecret: jsonb('sealed_webhook_secret').$type<Sealed>(),
+    sealedScimToken: jsonb('sealed_scim_token').$type<Sealed>(),
+    failMode: text('fail_mode')
+      .$type<IdpFailMode>()
+      .notNull()
+      .default('fail-open-offline'),
+    autoQuarantineOnNonCompliant: boolean('auto_quarantine_on_non_compliant')
+      .notNull()
+      .default(true),
+    autoBlockOnRevoke: boolean('auto_block_on_revoke').notNull().default(false),
+    autoRotateKeysOnRevoke: boolean('auto_rotate_keys_on_revoke')
+      .notNull()
+      .default(false),
+    syncIntervalMinutes: integer('sync_interval_minutes').notNull().default(15),
+    syncCursor: text('sync_cursor'),
+    lastSyncAt: timestamp('last_sync_at', { withTimezone: true, precision: 3 }),
+    lastSyncStatus: text('last_sync_status')
+      .$type<IdpSyncStatus>()
+      .notNull()
+      .default('never'),
+    lastSyncError: text('last_sync_error'),
+    createdBySubject: text('created_by_subject').notNull(),
+    createdByUsername: text('created_by_username'),
+    createdAt: timestamp('created_at', { withTimezone: true, precision: 3 })
+      .notNull()
+      .defaultNow(),
+    updatedBySubject: text('updated_by_subject').notNull(),
+    updatedByUsername: text('updated_by_username'),
+    updatedAt: timestamp('updated_at', { withTimezone: true, precision: 3 })
+      .notNull()
+      .defaultNow(),
+  },
+  (table) => [
+    uniqueIndex('idp_connectors_name_key').on(table.name),
+    check(
+      'idp_connectors_kind_valid',
+      sql`${table.kind} IN ('entra', 'oidc', 'scim')`,
+    ),
+    check(
+      'idp_connectors_fail_mode_valid',
+      sql`${table.failMode} IN ('fail-open-offline', 'fail-closed')`,
+    ),
+    check(
+      'idp_connectors_sync_status_valid',
+      sql`${table.lastSyncStatus} IN ('never', 'ok', 'degraded', 'error')`,
+    ),
+    check(
+      'idp_connectors_sync_interval_bounds',
+      sql`${table.syncIntervalMinutes} >= 5 AND ${table.syncIntervalMinutes} <= 1440`,
+    ),
+  ],
+);
+
+/**
+ * Strictly Postgres-local mapping between an overlay node (`AnchorID`) and an
+ * external IdP user, device, group list, and cached posture state. Zero PII
+ * ever leaves Postgres onto `anchor`'s wire.
+ */
+export const idpIdentityLinks = pgTable(
+  'idp_identity_links',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    connectorId: uuid('connector_id')
+      .notNull()
+      .references(() => idpConnectors.id, { onDelete: 'cascade' }),
+    realmId: uuid('realm_id')
+      .notNull()
+      .references(() => realms.id, { onDelete: 'cascade' }),
+    nodeId: uuid('node_id')
+      .notNull()
+      .references(() => nodes.id, { onDelete: 'cascade' }),
+    anchorId: text('anchor_id').notNull(),
+    externalUserId: text('external_user_id'),
+    upn: text('upn'),
+    externalDeviceId: text('external_device_id'),
+    groups: jsonb('groups').$type<string[]>().notNull().default([]),
+    postureState: text('posture_state')
+      .$type<IdpPostureState>()
+      .notNull()
+      .default('unknown'),
+    userDisabled: boolean('user_disabled').notNull().default(false),
+    lastVerifiedAt: timestamp('last_verified_at', {
+      withTimezone: true,
+      precision: 3,
+    }),
+    createdAt: timestamp('created_at', { withTimezone: true, precision: 3 })
+      .notNull()
+      .defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true, precision: 3 })
+      .notNull()
+      .defaultNow(),
+  },
+  (table) => [
+    uniqueIndex('idp_identity_links_connector_node').on(
+      table.connectorId,
+      table.nodeId,
+    ),
+    index('idp_identity_links_realm_anchor').on(table.realmId, table.anchorId),
+    index('idp_identity_links_connector_user')
+      .on(table.connectorId, table.externalUserId)
+      .where(sql`${table.externalUserId} IS NOT NULL`),
+    index('idp_identity_links_connector_device')
+      .on(table.connectorId, table.externalDeviceId)
+      .where(sql`${table.externalDeviceId} IS NOT NULL`),
+    check(
+      'idp_identity_links_posture_valid',
+      sql`${table.postureState} IN ('compliant', 'non_compliant', 'unknown')`,
+    ),
+  ],
+);
+
+/**
+ * Group-to-policy mapping compiled into standard `realm_policies` entries
+ * (`source_idp_rule_id = mapping.id`) targeting resolved `AnchorID`s.
+ */
+export const idpPolicyMappings = pgTable(
+  'idp_policy_mappings',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    connectorId: uuid('connector_id')
+      .notNull()
+      .references(() => idpConnectors.id, { onDelete: 'cascade' }),
+    realmId: uuid('realm_id')
+      .notNull()
+      .references(() => realms.id, { onDelete: 'cascade' }),
+    groupName: text('group_name').notNull(),
+    targetKind: text('target_kind').$type<IdpMappingTargetKind>().notNull(),
+    targetKey: text('target_key').notNull().default(''),
+    enabled: boolean('enabled').notNull().default(true),
+    specTemplate: jsonb('spec_template')
+      .$type<Record<string, unknown>>()
+      .notNull(),
+    lastCompiledAt: timestamp('last_compiled_at', {
+      withTimezone: true,
+      precision: 3,
+    }),
+    lastCompiledCount: integer('last_compiled_count').notNull().default(0),
+    createdBySubject: text('created_by_subject').notNull(),
+    createdByUsername: text('created_by_username'),
+    createdAt: timestamp('created_at', { withTimezone: true, precision: 3 })
+      .notNull()
+      .defaultNow(),
+    updatedBySubject: text('updated_by_subject').notNull(),
+    updatedByUsername: text('updated_by_username'),
+    updatedAt: timestamp('updated_at', { withTimezone: true, precision: 3 })
+      .notNull()
+      .defaultNow(),
+  },
+  (table) => [
+    uniqueIndex('idp_policy_mappings_unique_target').on(
+      table.connectorId,
+      table.realmId,
+      table.groupName,
+      table.targetKind,
+      table.targetKey,
+    ),
+    check(
+      'idp_policy_mappings_target_kind_valid',
+      sql`${table.targetKind} IN ('network-rules', 'data-acl')`,
+    ),
+    check(
+      'idp_policy_mappings_template_object',
+      sql`jsonb_typeof(${table.specTemplate}) = 'object'`,
+    ),
+  ],
+);
+
+/**
+ * Per-realm short-lived node credential lifetime, cached-posture renewal gate,
+ * and optional Workload Identity OIDC JWT exchange settings.
+ */
+export const idpRealmSettings = pgTable(
+  'idp_realm_settings',
+  {
+    realmId: uuid('realm_id')
+      .primaryKey()
+      .references(() => realms.id, { onDelete: 'cascade' }),
+    credentialLifetimeHours: integer('credential_lifetime_hours'),
+    requireCompliantPostureOnRenew: boolean(
+      'require_compliant_posture_on_renew',
+    )
+      .notNull()
+      .default(false),
+    workloadIdentityEnabled: boolean('workload_identity_enabled')
+      .notNull()
+      .default(false),
+    workloadIssuerUrl: text('workload_issuer_url'),
+    workloadAudience: text('workload_audience'),
+    workloadJwksUrl: text('workload_jwks_url'),
+    workloadAllowedTaints: jsonb('workload_allowed_taints')
+      .$type<string[]>()
+      .notNull()
+      .default([]),
+    workloadDefaultRole: text('workload_default_role')
+      .$type<'member' | 'gateway' | 'observer'>()
+      .notNull()
+      .default('member'),
+    updatedBySubject: text('updated_by_subject').notNull(),
+    updatedByUsername: text('updated_by_username'),
+    updatedAt: timestamp('updated_at', { withTimezone: true, precision: 3 })
+      .notNull()
+      .defaultNow(),
+  },
+  (table) => [
+    check(
+      'idp_realm_settings_lifetime_bounds',
+      sql`${table.credentialLifetimeHours} IS NULL OR (${table.credentialLifetimeHours} >= 1 AND ${table.credentialLifetimeHours} <= 2160)`,
+    ),
+    check(
+      'idp_realm_settings_workload_role_valid',
+      sql`${table.workloadDefaultRole} IN ('member', 'gateway', 'observer')`,
+    ),
+  ],
+);
+
+/**
+ * Optional outbound SIEM webhook forwarders (generic JSON/OTLP, Microsoft
+ * Sentinel Data Collector/Logs Ingestion, Splunk HEC) enriching events with
+ * Postgres-local identity & PIM ticket fields before egress.
+ */
+export const siemForwarders = pgTable(
+  'siem_forwarders',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    name: text('name').notNull(),
+    kind: text('kind').$type<SiemForwarderKind>().notNull(),
+    enabled: boolean('enabled').notNull().default(false),
+    endpointUrl: text('endpoint_url').notNull(),
+    sealedAuthToken: jsonb('sealed_auth_token').$type<Sealed>(),
+    enrichIdentity: boolean('enrich_identity').notNull().default(true),
+    eventTypes: jsonb('event_types')
+      .$type<string[]>()
+      .notNull()
+      .default(['control_event', 'data_op']),
+    lastExportAt: timestamp('last_export_at', {
+      withTimezone: true,
+      precision: 3,
+    }),
+    lastControlEventAt: timestamp('last_control_event_at', {
+      withTimezone: true,
+      precision: 3,
+    }),
+    lastControlEventId: uuid('last_control_event_id'),
+    lastDataOpAt: timestamp('last_data_op_at', {
+      withTimezone: true,
+      precision: 3,
+    }),
+    lastDataOpId: uuid('last_data_op_id'),
+    lastExportStatus: text('last_export_status')
+      .$type<IdpSyncStatus>()
+      .notNull()
+      .default('never'),
+    lastExportError: text('last_export_error'),
+    lastExportCount: integer('last_export_count').notNull().default(0),
+    createdBySubject: text('created_by_subject').notNull(),
+    createdByUsername: text('created_by_username'),
+    createdAt: timestamp('created_at', { withTimezone: true, precision: 3 })
+      .notNull()
+      .defaultNow(),
+    updatedBySubject: text('updated_by_subject').notNull(),
+    updatedByUsername: text('updated_by_username'),
+    updatedAt: timestamp('updated_at', { withTimezone: true, precision: 3 })
+      .notNull()
+      .defaultNow(),
+  },
+  (table) => [
+    uniqueIndex('siem_forwarders_name_key').on(table.name),
+    check(
+      'siem_forwarders_kind_valid',
+      sql`${table.kind} IN ('webhook', 'sentinel', 'splunk')`,
+    ),
+    check(
+      'siem_forwarders_export_status_valid',
+      sql`${table.lastExportStatus} IN ('never', 'ok', 'degraded', 'error')`,
+    ),
+  ],
+);
+
+export type IdpConnectorRow = typeof idpConnectors.$inferSelect;
+export type IdpIdentityLinkRow = typeof idpIdentityLinks.$inferSelect;
+export type IdpPolicyMappingRow = typeof idpPolicyMappings.$inferSelect;
+export type IdpRealmSettingsRow = typeof idpRealmSettings.$inferSelect;
+export type SiemForwarderRow = typeof siemForwarders.$inferSelect;

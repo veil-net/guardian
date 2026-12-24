@@ -137,6 +137,13 @@ export interface GuardianConfig {
   consoleControl: boolean;
 
   /**
+   * Whether optional external IdP, SCIM, posture, PIM, CAE, workload identity,
+   * and SIEM forwarder integrations are enabled (`GUARDIAN_IDP_CONNECTORS=on|off`,
+   * default `off` so air-gapped stacks perform zero external egress).
+   */
+  idpConnectors: boolean;
+
+  /**
    * How often a node exports its metrics over OTLP, in seconds, written into
    * every manifest's export block. 60 is anchor's own default and is left out of
    * the manifest; anything else is written as `metricIntervalNanos`. Like the
@@ -372,6 +379,7 @@ export function loadGuardianConfig(
       unit: 'seconds',
     }),
     consoleControl: onOff('GUARDIAN_CONSOLE_CONTROL', env, true),
+    idpConnectors: onOff('GUARDIAN_IDP_CONNECTORS', env, false),
     metricIntervalSeconds: boundedInt('GUARDIAN_METRIC_INTERVAL_SECONDS', env, {
       fallback: 60,
       min: 5,

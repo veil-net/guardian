@@ -31,6 +31,8 @@ const ALLOWED = new Set([
   "agents",
   // Cross-realm data cluster health and data operation audit.
   "data",
+  // Optional external IdP, policy mappings, realm settings, and SIEM forwarders (human-only).
+  "idp",
   // Every realm's control record, and its file: each a first segment of its own.
   "control-events",
   "control-events.csv",
@@ -71,7 +73,12 @@ async function bodyWithin(request: NextRequest): Promise<string | null> {
 
 async function forward(request: NextRequest, ctx: { params: Promise<{ path: string[] }> }) {
   const { path } = await ctx.params
-  if (!ALLOWED.has(path[0]) || path.some((p) => p === ".." || p === "." || p === "")) {
+  const idpSub = path[1]?.toLowerCase()
+  if (
+    !ALLOWED.has(path[0]) ||
+    (path[0] === "idp" && (idpSub === "scim" || idpSub === "webhooks")) ||
+    path.some((p) => p === ".." || p === "." || p === "")
+  ) {
     return NextResponse.json({ message: "Not an operator route." }, { status: 404 })
   }
   const live = dataMode() === "live"

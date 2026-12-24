@@ -157,6 +157,7 @@ export function useNavPages(): {
       { title: "Service accounts", href: "/manage/service-accounts" },
       { title: "Certificates", href: "/manage/certificates" },
       { title: "Authorities", href: "/manage/authorities" },
+      { title: "Integrations", href: "/manage/integrations" },
       { title: "Activity", href: "/manage/activity" },
     ],
   }
@@ -218,20 +219,24 @@ export function useNavPages(): {
       }
     : data
 
+  const manageForRole: NavProduct = g.can.idpRead
+    ? manage
+    : { ...manage, pages: manage.pages.filter((p) => p.href !== "/manage/integrations") }
+
   const products: NavProduct[] = g.isAuditorOnly
     ? [
         ...(g.can.audit ? [audit] : []),
         discoverForRole,
         ...(g.products.protect ? [protectForAuditor] : []),
         ...(g.can.dataRead ? [data] : []),
-        manage,
+        manageForRole,
       ]
     : [
         overview,
         ...(g.can.discover ? [discoverForRole] : []),
         ...(g.can.protect ? [protectForRole] : []),
         ...(g.can.data ? [dataForRole] : []),
-        ...(g.can.manage ? [manage] : []),
+        ...(g.can.manage ? [manageForRole] : []),
         ...(g.can.audit ? [audit] : []),
       ]
   const adminDeployment = g.can.realm ? deployment : null
