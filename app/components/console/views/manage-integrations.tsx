@@ -1,0 +1,1177 @@
+"use client"
+
+import * as React from "react"
+import {
+  AlertTriangleIcon,
+  EyeIcon,
+  Link2Icon,
+  PlayIcon,
+  PlusIcon,
+  RefreshCwIcon,
+  SendIcon,
+  ShieldCheckIcon,
+  Trash2Icon,
+} from "lucide-react"
+
+import { Badge } from "@/components/ui/badge"
+import { Button } from "@/components/ui/button"
+import { Card } from "@/components/ui/card"
+import { Checkbox } from "@/components/ui/checkbox"
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog"
+import { Field, FieldLabel } from "@/components/ui/field"
+import { Input } from "@/components/ui/input"
+import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select"
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from "@/components/ui/table"
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
+import {
+  Loading,
+  Page,
+  PageHeader,
+  StatusDot,
+  tableCell,
+  tableHead,
+  tableHeadRow,
+} from "@/components/console/primitives"
+import { EmptyState, ReadError, RoleRequired } from "@/components/console/states"
+import { useConsole } from "@/hooks/use-console"
+import {
+  useIdpConnectors,
+  useIdpLinks,
+  useIdpMappings,
+  useIdpMutations,
+  useIdpRealmSettings,
+  useIdpStatus,
+  useSiemForwarders,
+} from "@/hooks/use-idp"
+import { ftime, short } from "@/lib/guardian/format"
+import {
+  IDP_KIND_LABEL,
+  isValidHttpsUrlClient,
+  MAPPING_TARGET_LABEL,
+  POSTURE_LABEL,
+  SIEM_KIND_LABEL,
+  type IdpCompilePreview,
+  type IdpConnectorKind,
+  type IdpFailMode,
+  type IdpMappingTargetKind,
+  type IdpPostureState,
+  type SiemForwarderKind,
+} from "@/lib/guardian/idp"
+import { toneBadge } from "@/lib/guardian/tone"
+
+export function ManageIntegrationsView() {
+  const g = useConsole()
+  const canRead = g.can.idpRead
+  const canWrite = g.can.idpWrite
+
+  const status = useIdpStatus(canRead)
+  const connectors = useIdpConnectors(canRead)
+  const links = useIdpLinks(canRead)
+  const mappings = useIdpMappings(canRead)
+  const forwarders = useSiemForwarders(canRead)
+  const mut = useIdpMutations()
+
+  const activeRealms = React.useMemo(
+    () => g.realms.filter((r) => r.status === "active"),
+    [g.realms],
+  )
+  const [selectedRealmId, setSelectedRealmId] = React.useState<string>("")
+  const effectiveRealmId = selectedRealmId || activeRealms[0]?.id || ""
+  const realmSettings = useIdpRealmSettings(effectiveRealmId || null, canRead)
+
+  const featureEnabled = status.data?.enabled ?? false
+  const writable = canWrite && featureEnabled
+
+  // Dialog states
+  const [connectorOpen, setConnectorOpen] = React.useState(false)
+  const [linkOpen, setLinkOpen] = React.useState(false)
+  const [mappingOpen, setMappingOpen] = React.useState(false)
+  const [forwarderOpen, setForwarderOpen] = React.useState(false)
+  const [preview, setPreview] = React.useState<IdpCompilePreview | null>(null)
+  const [formError, setFormError] = React.useState<string | null>(null)
+
+  // Connector form
+  const [connName, setConnName] = React.useState("")
+  const [connKind, setConnKind] = React.useState<IdpConnectorKind>("entra")
+  const [connIssuer, setConnIssuer] = React.useState("")
+  const [connTenant, setConnTenant] = React.useState("")
+  const [connClientId, setConnClientId] = React.useState("")
+  const [connSecret, setConnSecret] = React.useState("")
+  const [connWebhookSecret, setConnWebhookSecret] = React.useState("")
+  const [connFailMode, setConnFailMode] = React.useState<IdpFailMode>("fail-open-offline")
+  const [connAutoQuarantine, setConnAutoQuarantine] = React.useState(true)
+  const [connAutoBlock, setConnAutoBlock] = React.useState(false)
+  const [connAutoRotate, setConnAutoRotate] = React.useState(false)
+
+  // Identity link form
+  const [linkConnectorId, setLinkConnectorId] = React.useState("")
+  const [linkNodeId, setLinkNodeId] = React.useState("")
+  const [linkUpn, setLinkUpn] = React.useState("")
+  const [linkExternalUserId, setLinkExternalUserId] = React.useState("")
+  const [linkDeviceId, setLinkDeviceId] = React.useState("")
+  const [linkGroups, setLinkGroups] = React.useState("")
+  const [linkPosture, setLinkPosture] = React.useState<IdpPostureState>("compliant")
+
+  // Mapping form
+  const [mapConnectorId, setMapConnectorId] = React.useState("")
+  const [mapRealmId, setMapRealmId] = React.useState("")
+  const [mapGroup, setMapGroup] = React.useState("")
+  const [mapKind, setMapKind] = React.useState<IdpMappingTargetKind>("data-acl")
+  const [mapTargetKey, setMapTargetKey] = React.useState("")
+  const [mapAction, setMapAction] = React.useState<"allow" | "deny">("allow")
+  const [mapOps, setMapOps] = React.useState("get,list")
+  const [mapPriority, setMapPriority] = React.useState("100")
+
+  // Realm settings form (draft overrides derived over loaded server data; no effect sync)
+  const [rsDraft, setRsDraft] = React.useState<{
+    lifetime?: string
+    requirePosture?: boolean
+    workloadEnabled?: boolean
+    issuer?: string
+    audience?: string
+    jwks?: string
+    taints?: string
+    role?: "member" | "observer"
+  }>({})
+  const rsData = realmSettings.data
+  const rsLifetime =
+    rsDraft.lifetime ?? (rsData?.credentialLifetimeHours ? String(rsData.credentialLifetimeHours) : "")
+  const rsRequirePosture = rsDraft.requirePosture ?? rsData?.requireCompliantPostureOnRenew ?? false
+  const rsWorkloadEnabled = rsDraft.workloadEnabled ?? rsData?.workloadIdentityEnabled ?? false
+  const rsIssuer = rsDraft.issuer ?? rsData?.workloadIssuerUrl ?? ""
+  const rsAudience = rsDraft.audience ?? rsData?.workloadAudience ?? ""
+  const rsJwks = rsDraft.jwks ?? rsData?.workloadJwksUrl ?? ""
+  const rsTaints = rsDraft.taints ?? (rsData ? rsData.workloadAllowedTaints.join(", ") : "")
+  const rsRole = rsDraft.role ?? rsData?.workloadDefaultRole ?? "member"
+
+  // SIEM form
+  const [siemName, setSiemName] = React.useState("")
+  const [siemKind, setSiemKind] = React.useState<SiemForwarderKind>("sentinel")
+  const [siemUrl, setSiemUrl] = React.useState("")
+  const [siemToken, setSiemToken] = React.useState("")
+  const [siemEnrich, setSiemEnrich] = React.useState(true)
+
+  if (!canRead) {
+    return (
+      <Page>
+        <RoleRequired title="Integrations restricted">
+          External IdP connectors, group policy mappings, and SIEM forwarders are restricted to human administrators and auditors.
+        </RoleRequired>
+      </Page>
+    )
+  }
+
+  const realmName = (id: string) => g.realms.find((r) => r.id === id)?.name ?? short(id)
+  const nodeName = (id: string) => g.nodes.find((n) => n.id === id)?.name ?? short(id)
+  const connectorName = (id: string) => connectors.data?.find((c) => c.id === id)?.name ?? short(id)
+
+  async function handleCreateConnector(e: React.FormEvent) {
+    e.preventDefault()
+    setFormError(null)
+    if (!connName.trim()) return setFormError("Connector name is required.")
+    if (connIssuer.trim() && !isValidHttpsUrlClient(connIssuer)) {
+      return setFormError("Issuer URL must be a valid HTTPS URL without credentials or fragments.")
+    }
+    try {
+      await mut.createConnector.mutateAsync({
+        name: connName.trim(),
+        kind: connKind,
+        enabled: true,
+        ...(connIssuer.trim() ? { issuerUrl: connIssuer.trim() } : {}),
+        ...(connTenant.trim() ? { tenantId: connTenant.trim() } : {}),
+        ...(connClientId.trim() ? { clientId: connClientId.trim() } : {}),
+        ...(connSecret ? { clientSecret: connSecret } : {}),
+        ...(connWebhookSecret ? { webhookSecret: connWebhookSecret } : {}),
+        failMode: connFailMode,
+        autoQuarantineOnNonCompliant: connAutoQuarantine,
+        autoBlockOnRevoke: connAutoBlock,
+        autoRotateKeysOnRevoke: connAutoRotate,
+      })
+      setConnectorOpen(false)
+      setConnName("")
+      setConnIssuer("")
+      setConnTenant("")
+      setConnClientId("")
+      setConnSecret("")
+      setConnWebhookSecret("")
+      g.flash("IdP connector added.")
+    } catch (err) {
+      setFormError(err instanceof Error ? err.message : "Failed to create connector.")
+    }
+  }
+
+  async function handleSaveLink(e: React.FormEvent) {
+    e.preventDefault()
+    setFormError(null)
+    const cid = linkConnectorId || connectors.data?.[0]?.id || ""
+    const nid = linkNodeId || g.nodes[0]?.id || ""
+    if (!cid || !nid) return setFormError("Select both a connector and a node.")
+    try {
+      await mut.upsertLink.mutateAsync({
+        connectorId: cid,
+        nodeId: nid,
+        ...(linkUpn.trim() ? { upn: linkUpn.trim() } : {}),
+        ...(linkExternalUserId.trim() ? { externalUserId: linkExternalUserId.trim() } : {}),
+        ...(linkDeviceId.trim() ? { externalDeviceId: linkDeviceId.trim() } : {}),
+        groups: linkGroups
+          .split(",")
+          .map((s) => s.trim())
+          .filter(Boolean),
+        postureState: linkPosture,
+      })
+      setLinkOpen(false)
+      setLinkUpn("")
+      setLinkExternalUserId("")
+      setLinkDeviceId("")
+      setLinkGroups("")
+      g.flash("Identity link saved.")
+    } catch (err) {
+      setFormError(err instanceof Error ? err.message : "Failed to save identity link.")
+    }
+  }
+
+  async function handleCreateMapping(e: React.FormEvent) {
+    e.preventDefault()
+    setFormError(null)
+    const cid = mapConnectorId || connectors.data?.[0]?.id || ""
+    const rid = mapRealmId || effectiveRealmId
+    if (!cid || !rid || !mapGroup.trim()) {
+      return setFormError("Connector, realm, and group name are required.")
+    }
+    const prio = Number(mapPriority)
+    const specTemplate =
+      mapKind === "data-acl"
+        ? {
+            action: mapAction,
+            ops: mapOps
+              .split(",")
+              .map((s) => s.trim())
+              .filter(Boolean),
+            priority: Number.isInteger(prio) ? prio : 100,
+            defaultDeny: true,
+          }
+        : {
+            action: mapAction,
+            priority: Number.isInteger(prio) ? prio : 100,
+            defaultDeny: true,
+          }
+    try {
+      await mut.createMapping.mutateAsync({
+        connectorId: cid,
+        realmId: rid,
+        groupName: mapGroup.trim(),
+        targetKind: mapKind,
+        targetKey: mapTargetKey.trim(),
+        enabled: true,
+        specTemplate,
+      })
+      setMappingOpen(false)
+      setMapGroup("")
+      setMapTargetKey("")
+      g.flash("Policy mapping created.")
+    } catch (err) {
+      setFormError(err instanceof Error ? err.message : "Failed to create policy mapping.")
+    }
+  }
+
+  async function handleSaveRealmSettings(e: React.FormEvent) {
+    e.preventDefault()
+    setFormError(null)
+    if (!effectiveRealmId) return
+    if (rsIssuer.trim() && !isValidHttpsUrlClient(rsIssuer)) {
+      return setFormError("Workload issuer URL must be a valid HTTPS URL.")
+    }
+    if (rsJwks.trim() && !isValidHttpsUrlClient(rsJwks)) {
+      return setFormError("Workload JWKS URL must be a valid HTTPS URL.")
+    }
+    try {
+      await mut.updateRealmSettings.mutateAsync({
+        realmId: effectiveRealmId,
+        body: {
+          credentialLifetimeHours: rsLifetime.trim() ? Number(rsLifetime) : null,
+          requireCompliantPostureOnRenew: rsRequirePosture,
+          workloadIdentityEnabled: rsWorkloadEnabled,
+          workloadIssuerUrl: rsIssuer.trim() || null,
+          workloadAudience: rsAudience.trim() || null,
+          workloadJwksUrl: rsJwks.trim() || null,
+          workloadAllowedTaints: rsTaints
+            .split(",")
+            .map((s) => s.trim())
+            .filter(Boolean),
+          workloadDefaultRole: rsRole,
+        },
+      })
+      setRsDraft({})
+      g.flash("Realm integration settings updated.")
+    } catch (err) {
+      setFormError(err instanceof Error ? err.message : "Failed to save realm settings.")
+    }
+  }
+
+  async function handleCreateForwarder(e: React.FormEvent) {
+    e.preventDefault()
+    setFormError(null)
+    if (!siemName.trim() || !isValidHttpsUrlClient(siemUrl)) {
+      return setFormError("Forwarder name and valid HTTPS endpoint URL are required.")
+    }
+    try {
+      await mut.createForwarder.mutateAsync({
+        name: siemName.trim(),
+        kind: siemKind,
+        enabled: true,
+        endpointUrl: siemUrl.trim(),
+        ...(siemToken ? { authToken: siemToken } : {}),
+        enrichIdentity: siemEnrich,
+      })
+      setForwarderOpen(false)
+      setSiemName("")
+      setSiemUrl("")
+      setSiemToken("")
+      g.flash("SIEM forwarder added.")
+    } catch (err) {
+      setFormError(err instanceof Error ? err.message : "Failed to create SIEM forwarder.")
+    }
+  }
+
+  const anyError = status.error || connectors.error || links.error || mappings.error || forwarders.error
+
+  return (
+    <Page>
+      <PageHeader
+        title="Integrations"
+        description="Optional external IdP connectors, identity-to-node links, group policy compilers, workload JWT exchange, and SIEM export. Zero PII leaves Postgres onto anchor's wire."
+        status={
+          <Badge variant="outline" className={toneBadge[featureEnabled ? "ok" : "muted"]}>
+            <StatusDot tone={featureEnabled ? "ok" : "muted"} />
+            {featureEnabled ? "Connectors enabled" : "Offline (disabled)"}
+          </Badge>
+        }
+      />
+
+      {anyError ? (
+        <ReadError
+          title="Could not load integrations"
+          error={anyError}
+          retry={
+            status.error
+              ? status
+              : connectors.error
+                ? connectors
+                : links.error
+                  ? links
+                  : mappings.error
+                    ? mappings
+                    : forwarders
+          }
+        />
+      ) : null}
+
+      {status.data && !featureEnabled ? (
+        <Card className="border-border bg-muted/40 p-4 text-sm">
+          <div className="flex items-start gap-3">
+            <AlertTriangleIcon className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
+            <div className="space-y-1">
+              <p className="font-medium">Air-gapped offline mode active</p>
+              <p className="text-muted-foreground">
+                <code className="font-mono text-xs">GUARDIAN_IDP_CONNECTORS=off</code> disables all
+                external IdP, SCIM, webhook, workload JWT, and SIEM calls. Set{" "}
+                <code className="font-mono text-xs">GUARDIAN_IDP_CONNECTORS=on</code> in{" "}
+                <code className="font-mono text-xs">secrets/.env</code> (or Helm{" "}
+                <code className="font-mono text-xs">overlay.idpConnectors=true</code>) to enable changes.
+              </p>
+            </div>
+          </div>
+        </Card>
+      ) : null}
+
+      {status.isLoading ? (
+        <Loading label="Loading integrations" />
+      ) : (
+        <Tabs defaultValue="connectors" className="space-y-4">
+          <TabsList className="flex h-auto flex-wrap justify-start gap-1">
+            <TabsTrigger value="connectors">Connectors</TabsTrigger>
+            <TabsTrigger value="links">Identity links</TabsTrigger>
+            <TabsTrigger value="mappings">Policy mappings</TabsTrigger>
+            <TabsTrigger value="realm">Realm &amp; workload</TabsTrigger>
+            <TabsTrigger value="siem">SIEM forwarders</TabsTrigger>
+          </TabsList>
+
+          {/* --- Connectors --- */}
+          <TabsContent value="connectors" className="space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <p className="text-sm text-muted-foreground">
+                Connect Microsoft Entra ID / Intune / PIM or generic OIDC / SCIM 2.0 providers. Secrets are sealed with AES-256-GCM at rest and never returned.
+              </p>
+              {writable ? (
+                <Button size="sm" onClick={() => { setFormError(null); setConnectorOpen(true) }}>
+                  <PlusIcon className="size-4" /> Add connector
+                </Button>
+              ) : null}
+            </div>
+            {(connectors.data?.length ?? 0) === 0 ? (
+              <EmptyState icon={<ShieldCheckIcon className="size-5" />} title="No IdP connectors configured">
+                Add an Entra ID or OIDC/SCIM connector to synchronize user/device posture and compile group-based access policies.
+              </EmptyState>
+            ) : (
+              <div className="overflow-x-auto rounded-md border">
+                <Table>
+                  <TableHeader>
+                    <TableRow className={tableHeadRow}>
+                      <TableHead className={tableHead}>Name</TableHead>
+                      <TableHead className={tableHead}>Provider</TableHead>
+                      <TableHead className={tableHead}>Automation</TableHead>
+                      <TableHead className={tableHead}>Secrets</TableHead>
+                      <TableHead className={tableHead}>Last sync</TableHead>
+                      {writable ? <TableHead className={tableHead} /> : null}
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {connectors.data?.map((c) => (
+                      <TableRow key={c.id}>
+                        <TableCell className={tableCell}>
+                          <div className="flex items-center gap-2 font-medium">
+                            <StatusDot tone={c.enabled ? "ok" : "muted"} />
+                            {c.name}
+                          </div>
+                          <div className="text-xs text-muted-foreground">{c.failMode}</div>
+                        </TableCell>
+                        <TableCell className={tableCell}>{IDP_KIND_LABEL[c.kind]}</TableCell>
+                        <TableCell className={tableCell}>
+                          <div className="flex flex-wrap gap-1">
+                            {c.autoQuarantineOnNonCompliant ? <Badge variant="outline">Auto-quarantine</Badge> : null}
+                            {c.autoBlockOnRevoke ? <Badge variant="outline">Auto-block</Badge> : null}
+                            {c.autoRotateKeysOnRevoke ? <Badge variant="outline">Key rotation alert</Badge> : null}
+                            {!c.autoQuarantineOnNonCompliant && !c.autoBlockOnRevoke && !c.autoRotateKeysOnRevoke ? (
+                              <span className="text-xs text-muted-foreground">Manual</span>
+                            ) : null}
+                          </div>
+                        </TableCell>
+                        <TableCell className={tableCell}>
+                          <div className="flex flex-wrap gap-1">
+                            {c.hasClientSecret ? <Badge variant="secondary">Client</Badge> : null}
+                            {c.hasWebhookSecret ? <Badge variant="secondary">HMAC</Badge> : null}
+                            {c.hasScimToken ? <Badge variant="secondary">SCIM</Badge> : null}
+                          </div>
+                        </TableCell>
+                        <TableCell className={tableCell}>
+                          <div className="text-xs">
+                            {c.lastSyncAt ? ftime(c.lastSyncAt) : "Never"}
+                          </div>
+                          {c.lastSyncError ? (
+                            <div className="text-xs text-destructive">{c.lastSyncError}</div>
+                          ) : null}
+                        </TableCell>
+                        {writable ? (
+                          <TableCell className={tableCell}>
+                            <div className="flex justify-end gap-1">
+                              <Button
+                                size="sm"
+                                variant="outline"
+                                disabled={!c.enabled || mut.syncConnector.isPending}
+                                onClick={() =>
+                                  void mut.syncConnector.mutateAsync(c.id).then((r) =>
+                                    g.flash(`Synced ${r.updatedUsers} users, ${r.updatedDevices} devices.`),
+                                  )
+                                }
+                              >
+                                <RefreshCwIcon className="size-3.5" /> Sync
+                              </Button>
+                              <Button
+                                size="icon-sm"
+                                variant="ghost"
+                                aria-label={`Delete connector ${c.name}`}
+                                onClick={() =>
+                                  void mut.deleteConnector.mutateAsync(c.id).then(() =>
+                                    g.flash(`Deleted ${c.name}.`),
+                                  )
+                                }
+                              >
+                                <Trash2Icon className="size-3.5" />
+                              </Button>
+                            </div>
+                          </TableCell>
+                        ) : null}
+                      </TableRow>
+                    ))}
+                  </TableBody>
+                </Table>
+              </div>
+            )}
+          </TabsContent>
+
+          {/* --- Identity links --- */}
+          <TabsContent value="links" className="space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <p className="text-sm text-muted-foreground">
+                Links stay strictly in Postgres to map external users, devices, and groups to local node AnchorIDs.
+              </p>
+              {writable ? (
+                <Button
+                  size="sm"
+                  disabled={(connectors.data?.length ?? 0) === 0}
+                  onClick={() => { setFormError(null); setLinkOpen(true) }}
+                >
+                  <Link2Icon className="size-4" /> Link node
+                </Button>
+              ) : null}
+            </div>
+            {(links.data?.length ?? 0) === 0 ? (
+              <EmptyState icon={<Link2Icon className="size-5" />} title="No identity links yet">
+                Link a node to an IdP user or Intune device so posture drops and group mappings resolve cleanly.
+              </EmptyState>
+            ) : (
+              <div className="overflow-x-auto rounded-md border">
+                <Table>
+                  <TableHeader>
+                    <TableRow className={tableHeadRow}>
+                      <TableHead className={tableHead}>Node / AnchorID</TableHead>
+                      <TableHead className={tableHead}>Identity</TableHead>
+                      <TableHead className={tableHead}>Groups</TableHead>
+                      <TableHead className={tableHead}>Posture</TableHead>
+                      <TableHead className={tableHead}>Connector</TableHead>
+                      {writable ? <TableHead className={tableHead} /> : null}
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {links.data?.map((l) => (
+                      <TableRow key={l.id}>
+                        <TableCell className={tableCell}>
+                          <div className="font-medium">{nodeName(l.nodeId)}</div>
+                          <div className="font-mono text-xs text-muted-foreground">{short(l.anchorId)}</div>
+                        </TableCell>
+                        <TableCell className={tableCell}>
+                          <div>{l.upn ?? l.externalUserId ?? "—"}</div>
+                          {l.externalDeviceId ? (
+                            <div className="text-xs text-muted-foreground">Device: {l.externalDeviceId}</div>
+                          ) : null}
+                        </TableCell>
+                        <TableCell className={tableCell}>
+                          <div className="flex flex-wrap gap-1">
+                            {l.groups.length > 0 ? l.groups.map((grp) => <Badge key={grp} variant="outline">{grp}</Badge>) : <span className="text-xs text-muted-foreground">—</span>}
+                          </div>
+                        </TableCell>
+                        <TableCell className={tableCell}>
+                          <Badge
+                            variant="outline"
+                            className={
+                              toneBadge[
+                                l.userDisabled || l.postureState === "non_compliant"
+                                  ? "bad"
+                                  : l.postureState === "compliant"
+                                    ? "ok"
+                                    : "muted"
+                              ]
+                            }
+                          >
+                            {l.userDisabled ? "Disabled" : POSTURE_LABEL[l.postureState]}
+                          </Badge>
+                        </TableCell>
+                        <TableCell className={tableCell}>{connectorName(l.connectorId)}</TableCell>
+                        {writable ? (
+                          <TableCell className={tableCell}>
+                            <Button
+                              size="icon-sm"
+                              variant="ghost"
+                              aria-label={`Remove link for ${nodeName(l.nodeId)}`}
+                              onClick={() => void mut.deleteLink.mutateAsync(l.id).then(() => g.flash("Identity link removed."))}
+                            >
+                              <Trash2Icon className="size-3.5" />
+                            </Button>
+                          </TableCell>
+                        ) : null}
+                      </TableRow>
+                    ))}
+                  </TableBody>
+                </Table>
+              </div>
+            )}
+          </TabsContent>
+
+          {/* --- Policy mappings --- */}
+          <TabsContent value="mappings" className="space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <p className="text-sm text-muted-foreground">
+                Compile IdP group rules into standard <code className="font-mono text-xs">PolicyRules</code> or <code className="font-mono text-xs">PolicyDataACL</code> entries referencing AnchorIDs only.
+              </p>
+              {writable ? (
+                <Button
+                  size="sm"
+                  disabled={(connectors.data?.length ?? 0) === 0}
+                  onClick={() => { setFormError(null); setMappingOpen(true) }}
+                >
+                  <PlusIcon className="size-4" /> New mapping
+                </Button>
+              ) : null}
+            </div>
+            {(mappings.data?.length ?? 0) === 0 ? (
+              <EmptyState icon={<ShieldCheckIcon className="size-5" />} title="No group policy mappings">
+                Create a mapping to translate IdP group membership into AnchorID-scoped network rules or data bucket ACLs.
+              </EmptyState>
+            ) : (
+              <div className="overflow-x-auto rounded-md border">
+                <Table>
+                  <TableHeader>
+                    <TableRow className={tableHeadRow}>
+                      <TableHead className={tableHead}>Group</TableHead>
+                      <TableHead className={tableHead}>Target</TableHead>
+                      <TableHead className={tableHead}>Realm</TableHead>
+                      <TableHead className={tableHead}>Last compiled</TableHead>
+                      {writable ? <TableHead className={tableHead} /> : null}
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {mappings.data?.map((m) => (
+                      <TableRow key={m.id}>
+                        <TableCell className={tableCell}>
+                          <div className="font-medium">{m.groupName}</div>
+                          <div className="text-xs text-muted-foreground">{connectorName(m.connectorId)}</div>
+                        </TableCell>
+                        <TableCell className={tableCell}>
+                          <div>{MAPPING_TARGET_LABEL[m.targetKind]}</div>
+                          {m.targetKey ? (
+                            <div className="font-mono text-xs text-muted-foreground">{m.targetKey}</div>
+                          ) : null}
+                        </TableCell>
+                        <TableCell className={tableCell}>{realmName(m.realmId)}</TableCell>
+                        <TableCell className={tableCell}>
+                          <div className="text-xs">
+                            {m.lastCompiledAt ? `${ftime(m.lastCompiledAt)} (${m.lastCompiledCount} anchors)` : "Never"}
+                          </div>
+                        </TableCell>
+                        {writable ? (
+                          <TableCell className={tableCell}>
+                            <div className="flex justify-end gap-1">
+                              <Button
+                                size="sm"
+                                variant="outline"
+                                onClick={() =>
+                                  void mut.compileMapping
+                                    .mutateAsync({ id: m.id, dryRun: true })
+                                    .then((res) => setPreview(res))
+                                }
+                              >
+                                <EyeIcon className="size-3.5" /> Preview
+                              </Button>
+                              <Button
+                                size="sm"
+                                onClick={() =>
+                                  void mut.compileMapping
+                                    .mutateAsync({ id: m.id, dryRun: false })
+                                    .then((res) => g.flash(`Compiled ${res.ruleCount} AnchorID rule(s).`))
+                                }
+                              >
+                                <PlayIcon className="size-3.5" /> Compile
+                              </Button>
+                              <Button
+                                size="icon-sm"
+                                variant="ghost"
+                                aria-label={`Delete mapping ${m.groupName}`}
+                                onClick={() => void mut.deleteMapping.mutateAsync(m.id).then(() => g.flash("Mapping deleted."))}
+                              >
+                                <Trash2Icon className="size-3.5" />
+                              </Button>
+                            </div>
+                          </TableCell>
+                        ) : null}
+                      </TableRow>
+                    ))}
+                  </TableBody>
+                </Table>
+              </div>
+            )}
+          </TabsContent>
+
+          {/* --- Realm settings & Workload Identity --- */}
+          <TabsContent value="realm" className="space-y-4">
+            <Card className="p-5">
+              <form onSubmit={handleSaveRealmSettings} className="space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h3 className="text-sm font-medium">Per-realm renewal &amp; workload identity</h3>
+                    <p className="text-xs text-muted-foreground">
+                      Shorten node credential lifetimes, enforce compliant posture on renewal, or allow OIDC workload JWT commissioning.
+                    </p>
+                  </div>
+                  <NativeSelect
+                    aria-label="Select realm"
+                    value={effectiveRealmId}
+                    onChange={(e) => {
+                      setSelectedRealmId(e.target.value)
+                      setRsDraft({})
+                    }}
+                  >
+                    {activeRealms.map((r) => (
+                      <NativeSelectOption key={r.id} value={r.id}>{r.name}</NativeSelectOption>
+                    ))}
+                  </NativeSelect>
+                </div>
+
+                {formError ? <p className="text-sm text-destructive">{formError}</p> : null}
+
+                <div className="grid gap-4 sm:grid-cols-2">
+                  <Field>
+                    <FieldLabel htmlFor="rs-lifetime">Credential lifetime cap (hours)</FieldLabel>
+                    <Input
+                      id="rs-lifetime"
+                      type="number"
+                      min={1}
+                      max={2160}
+                      placeholder="Default (90 days)"
+                      value={rsLifetime}
+                      onChange={(e) => setRsDraft((d) => ({ ...d, lifetime: e.target.value }))}
+                      disabled={!writable}
+                    />
+                  </Field>
+                  <Field>
+                    <FieldLabel htmlFor="rs-role">Workload default role</FieldLabel>
+                    <NativeSelect
+                      id="rs-role"
+                      value={rsRole}
+                      onChange={(e) =>
+                        setRsDraft((d) => ({ ...d, role: e.target.value as "member" | "observer" }))
+                      }
+                      disabled={!writable}
+                    >
+                      <NativeSelectOption value="member">member</NativeSelectOption>
+                      <NativeSelectOption value="observer">observer</NativeSelectOption>
+                    </NativeSelect>
+                  </Field>
+                </div>
+
+                <div className="flex flex-wrap gap-6">
+                  <label className="flex items-center gap-2 text-sm">
+                    <Checkbox
+                      checked={rsRequirePosture}
+                      onCheckedChange={(v) => setRsDraft((d) => ({ ...d, requirePosture: v === true }))}
+                      disabled={!writable}
+                    />
+                    Require compliant posture on renew
+                  </label>
+                  <label className="flex items-center gap-2 text-sm">
+                    <Checkbox
+                      checked={rsWorkloadEnabled}
+                      onCheckedChange={(v) => setRsDraft((d) => ({ ...d, workloadEnabled: v === true }))}
+                      disabled={!writable}
+                    />
+                    Enable OIDC workload identity JWT exchange
+                  </label>
+                </div>
+
+                <div className="grid gap-4 sm:grid-cols-2">
+                  <Field>
+                    <FieldLabel htmlFor="rs-issuer">Workload issuer URL</FieldLabel>
+                    <Input
+                      id="rs-issuer"
+                      placeholder="https://token.actions.githubusercontent.com"
+                      value={rsIssuer}
+                      onChange={(e) => setRsDraft((d) => ({ ...d, issuer: e.target.value }))}
+                      disabled={!writable}
+                    />
+                  </Field>
+                  <Field>
+                    <FieldLabel htmlFor="rs-audience">Workload audience</FieldLabel>
+                    <Input
+                      id="rs-audience"
+                      placeholder="api://guardian"
+                      value={rsAudience}
+                      onChange={(e) => setRsDraft((d) => ({ ...d, audience: e.target.value }))}
+                      disabled={!writable}
+                    />
+                  </Field>
+                  <Field>
+                    <FieldLabel htmlFor="rs-jwks">Workload JWKS URL</FieldLabel>
+                    <Input
+                      id="rs-jwks"
+                      placeholder="https://token.actions.githubusercontent.com/.well-known/jwks"
+                      value={rsJwks}
+                      onChange={(e) => setRsDraft((d) => ({ ...d, jwks: e.target.value }))}
+                      disabled={!writable}
+                    />
+                  </Field>
+                  <Field>
+                    <FieldLabel htmlFor="rs-taints">Allowed taints (comma-separated)</FieldLabel>
+                    <Input
+                      id="rs-taints"
+                      placeholder="ci, workload"
+                      value={rsTaints}
+                      onChange={(e) => setRsDraft((d) => ({ ...d, taints: e.target.value }))}
+                      disabled={!writable}
+                    />
+                  </Field>
+                </div>
+
+                {writable ? (
+                  <div className="flex justify-end">
+                    <Button type="submit" disabled={mut.updateRealmSettings.isPending}>
+                      Save realm settings
+                    </Button>
+                  </div>
+                ) : null}
+              </form>
+            </Card>
+          </TabsContent>
+
+          {/* --- SIEM forwarders --- */}
+          <TabsContent value="siem" className="space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <p className="text-sm text-muted-foreground">
+                Forward control and data audit batches to HTTPS webhooks, Microsoft Sentinel, or Splunk HEC with optional UPN &amp; PIM ticket enrichment.
+              </p>
+              {writable ? (
+                <Button size="sm" onClick={() => { setFormError(null); setForwarderOpen(true) }}>
+                  <PlusIcon className="size-4" /> Add forwarder
+                </Button>
+              ) : null}
+            </div>
+            {(forwarders.data?.length ?? 0) === 0 ? (
+              <EmptyState icon={<SendIcon className="size-5" />} title="No SIEM forwarders configured">
+                Add a webhook, Sentinel, or Splunk HEC destination to export enriched audit events.
+              </EmptyState>
+            ) : (
+              <div className="overflow-x-auto rounded-md border">
+                <Table>
+                  <TableHeader>
+                    <TableRow className={tableHeadRow}>
+                      <TableHead className={tableHead}>Name</TableHead>
+                      <TableHead className={tableHead}>Kind</TableHead>
+                      <TableHead className={tableHead}>Enrichment</TableHead>
+                      <TableHead className={tableHead}>Last export</TableHead>
+                      {writable ? <TableHead className={tableHead} /> : null}
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {forwarders.data?.map((f) => (
+                      <TableRow key={f.id}>
+                        <TableCell className={tableCell}>
+                          <div className="flex items-center gap-2 font-medium">
+                            <StatusDot tone={f.enabled ? "ok" : "muted"} />
+                            {f.name}
+                          </div>
+                          <div className="font-mono text-xs text-muted-foreground">{f.endpointUrl}</div>
+                        </TableCell>
+                        <TableCell className={tableCell}>{SIEM_KIND_LABEL[f.kind]}</TableCell>
+                        <TableCell className={tableCell}>
+                          {f.enrichIdentity ? <Badge variant="outline">Identity + PIM</Badge> : <span className="text-xs text-muted-foreground">AnchorID only</span>}
+                        </TableCell>
+                        <TableCell className={tableCell}>
+                          <div className="text-xs">
+                            {f.lastExportAt ? `${ftime(f.lastExportAt)} (${f.lastExportCount} events)` : "Never"}
+                          </div>
+                          {f.lastExportError ? <div className="text-xs text-destructive">{f.lastExportError}</div> : null}
+                        </TableCell>
+                        {writable ? (
+                          <TableCell className={tableCell}>
+                            <div className="flex justify-end gap-1">
+                              <Button
+                                size="sm"
+                                variant="outline"
+                                disabled={!f.enabled || mut.exportForwarder.isPending}
+                                onClick={() =>
+                                  void mut.exportForwarder.mutateAsync(f.id).then((r) =>
+                                    g.flash(r.error ? `Export failed: ${r.error}` : `Exported ${r.sent} event(s).`),
+                                  )
+                                }
+                              >
+                                <SendIcon className="size-3.5" /> Export now
+                              </Button>
+                              <Button
+                                size="icon-sm"
+                                variant="ghost"
+                                aria-label={`Delete forwarder ${f.name}`}
+                                onClick={() => void mut.deleteForwarder.mutateAsync(f.id).then(() => g.flash(`Deleted ${f.name}.`))}
+                              >
+                                <Trash2Icon className="size-3.5" />
+                              </Button>
+                            </div>
+                          </TableCell>
+                        ) : null}
+                      </TableRow>
+                    ))}
+                  </TableBody>
+                </Table>
+              </div>
+            )}
+          </TabsContent>
+        </Tabs>
+      )}
+
+      {/* --- Dialog: Add Connector --- */}
+      <Dialog open={connectorOpen} onOpenChange={setConnectorOpen}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Add IdP connector</DialogTitle>
+            <DialogDescription>Configure an external Entra ID or generic OIDC/SCIM 2.0 connector. Only public HTTPS URLs are accepted.</DialogDescription>
+          </DialogHeader>
+          <form onSubmit={handleCreateConnector} className="space-y-3">
+            {formError ? <p className="text-sm text-destructive">{formError}</p> : null}
+            <Field>
+              <FieldLabel htmlFor="conn-name">Name</FieldLabel>
+              <Input id="conn-name" value={connName} onChange={(e) => setConnName(e.target.value)} placeholder="corp-entra" />
+            </Field>
+            <div className="grid gap-3 sm:grid-cols-2">
+              <Field>
+                <FieldLabel htmlFor="conn-kind">Provider</FieldLabel>
+                <NativeSelect id="conn-kind" value={connKind} onChange={(e) => setConnKind(e.target.value as IdpConnectorKind)}>
+                  <NativeSelectOption value="entra">Microsoft Entra ID / Intune</NativeSelectOption>
+                  <NativeSelectOption value="oidc-scim">Generic OIDC / SCIM 2.0</NativeSelectOption>
+                </NativeSelect>
+              </Field>
+              <Field>
+                <FieldLabel htmlFor="conn-failmode">Offline behavior</FieldLabel>
+                <NativeSelect id="conn-failmode" value={connFailMode} onChange={(e) => setConnFailMode(e.target.value as IdpFailMode)}>
+                  <NativeSelectOption value="fail-open-offline">fail-open-offline</NativeSelectOption>
+                  <NativeSelectOption value="fail-closed">fail-closed</NativeSelectOption>
+                </NativeSelect>
+              </Field>
+            </div>
+            <Field>
+              <FieldLabel htmlFor="conn-issuer">Issuer URL</FieldLabel>
+              <Input id="conn-issuer" value={connIssuer} onChange={(e) => setConnIssuer(e.target.value)} placeholder="https://login.microsoftonline.com/<tenant>/v2.0" />
+            </Field>
+            <div className="grid gap-3 sm:grid-cols-2">
+              <Field>
+                <FieldLabel htmlFor="conn-tenant">Tenant ID</FieldLabel>
+                <Input id="conn-tenant" value={connTenant} onChange={(e) => setConnTenant(e.target.value)} />
+              </Field>
+              <Field>
+                <FieldLabel htmlFor="conn-client">Client ID</FieldLabel>
+                <Input id="conn-client" value={connClientId} onChange={(e) => setConnClientId(e.target.value)} />
+              </Field>
+            </div>
+            <div className="grid gap-3 sm:grid-cols-2">
+              <Field>
+                <FieldLabel htmlFor="conn-secret">Client secret</FieldLabel>
+                <Input id="conn-secret" type="password" value={connSecret} onChange={(e) => setConnSecret(e.target.value)} autoComplete="off" />
+              </Field>
+              <Field>
+                <FieldLabel htmlFor="conn-webhook">Webhook HMAC secret</FieldLabel>
+                <Input id="conn-webhook" type="password" value={connWebhookSecret} onChange={(e) => setConnWebhookSecret(e.target.value)} autoComplete="off" />
+              </Field>
+            </div>
+            <div className="flex flex-wrap gap-4 pt-1 text-sm">
+              <label className="flex items-center gap-2">
+                <Checkbox checked={connAutoQuarantine} onCheckedChange={(v) => setConnAutoQuarantine(v === true)} />
+                Auto-quarantine non-compliant
+              </label>
+              <label className="flex items-center gap-2">
+                <Checkbox checked={connAutoBlock} onCheckedChange={(v) => setConnAutoBlock(v === true)} />
+                Auto-block on revoke
+              </label>
+              <label className="flex items-center gap-2">
+                <Checkbox checked={connAutoRotate} onCheckedChange={(v) => setConnAutoRotate(v === true)} />
+                Key rotation alert
+              </label>
+            </div>
+            <DialogFooter>
+              <Button type="button" variant="outline" onClick={() => setConnectorOpen(false)}>Cancel</Button>
+              <Button type="submit" disabled={mut.createConnector.isPending}>Add connector</Button>
+            </DialogFooter>
+          </form>
+        </DialogContent>
+      </Dialog>
+
+      {/* --- Dialog: Link Node --- */}
+      <Dialog open={linkOpen} onOpenChange={setLinkOpen}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Link node identity</DialogTitle>
+            <DialogDescription>Associate an overlay node with an external IdP user, device, and group set. Stored strictly in Postgres.</DialogDescription>
+          </DialogHeader>
+          <form onSubmit={handleSaveLink} className="space-y-3">
+            {formError ? <p className="text-sm text-destructive">{formError}</p> : null}
+            <div className="grid gap-3 sm:grid-cols-2">
+              <Field>
+                <FieldLabel htmlFor="link-conn">Connector</FieldLabel>
+                <NativeSelect id="link-conn" value={linkConnectorId || connectors.data?.[0]?.id || ""} onChange={(e) => setLinkConnectorId(e.target.value)}>
+                  {connectors.data?.map((c) => <NativeSelectOption key={c.id} value={c.id}>{c.name}</NativeSelectOption>)}
+                </NativeSelect>
+              </Field>
+              <Field>
+                <FieldLabel htmlFor="link-node">Node</FieldLabel>
+                <NativeSelect id="link-node" value={linkNodeId || g.nodes[0]?.id || ""} onChange={(e) => setLinkNodeId(e.target.value)}>
+                  {g.nodes.map((n) => <NativeSelectOption key={n.id} value={n.id}>{n.name}</NativeSelectOption>)}
+                </NativeSelect>
+              </Field>
+            </div>
+            <div className="grid gap-3 sm:grid-cols-2">
+              <Field>
+                <FieldLabel htmlFor="link-upn">UPN</FieldLabel>
+                <Input id="link-upn" value={linkUpn} onChange={(e) => setLinkUpn(e.target.value)} placeholder="user@contoso.example" />
+              </Field>
+              <Field>
+                <FieldLabel htmlFor="link-uid">External user ID</FieldLabel>
+                <Input id="link-uid" value={linkExternalUserId} onChange={(e) => setLinkExternalUserId(e.target.value)} />
+              </Field>
+            </div>
+            <div className="grid gap-3 sm:grid-cols-2">
+              <Field>
+                <FieldLabel htmlFor="link-dev">External device ID</FieldLabel>
+                <Input id="link-dev" value={linkDeviceId} onChange={(e) => setLinkDeviceId(e.target.value)} />
+              </Field>
+              <Field>
+                <FieldLabel htmlFor="link-posture">Posture</FieldLabel>
+                <NativeSelect id="link-posture" value={linkPosture} onChange={(e) => setLinkPosture(e.target.value as IdpPostureState)}>
+                  <NativeSelectOption value="compliant">Compliant</NativeSelectOption>
+                  <NativeSelectOption value="non_compliant">Non-compliant</NativeSelectOption>
+                  <NativeSelectOption value="unknown">Unknown</NativeSelectOption>
+                </NativeSelect>
+              </Field>
+            </div>
+            <Field>
+              <FieldLabel htmlFor="link-groups">Groups (comma-separated)</FieldLabel>
+              <Input id="link-groups" value={linkGroups} onChange={(e) => setLinkGroups(e.target.value)} placeholder="finance-readers, secops-admins" />
+            </Field>
+            <DialogFooter>
+              <Button type="button" variant="outline" onClick={() => setLinkOpen(false)}>Cancel</Button>
+              <Button type="submit" disabled={mut.upsertLink.isPending}>Save link</Button>
+            </DialogFooter>
+          </form>
+        </DialogContent>
+      </Dialog>
+
+      {/* --- Dialog: New Policy Mapping --- */}
+      <Dialog open={mappingOpen} onOpenChange={setMappingOpen}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>New policy mapping</DialogTitle>
+            <DialogDescription>Translate an IdP group into AnchorID-scoped network rules or a data bucket ACL.</DialogDescription>
+          </DialogHeader>
+          <form onSubmit={handleCreateMapping} className="space-y-3">
+            {formError ? <p className="text-sm text-destructive">{formError}</p> : null}
+            <div className="grid gap-3 sm:grid-cols-2">
+              <Field>
+                <FieldLabel htmlFor="map-conn">Connector</FieldLabel>
+                <NativeSelect id="map-conn" value={mapConnectorId || connectors.data?.[0]?.id || ""} onChange={(e) => setMapConnectorId(e.target.value)}>
+                  {connectors.data?.map((c) => <NativeSelectOption key={c.id} value={c.id}>{c.name}</NativeSelectOption>)}
+                </NativeSelect>
+              </Field>
+              <Field>
+                <FieldLabel htmlFor="map-realm">Realm</FieldLabel>
+                <NativeSelect id="map-realm" value={mapRealmId || effectiveRealmId} onChange={(e) => setMapRealmId(e.target.value)}>
+                  {activeRealms.map((r) => <NativeSelectOption key={r.id} value={r.id}>{r.name}</NativeSelectOption>)}
+                </NativeSelect>
+              </Field>
+            </div>
+            <Field>
+              <FieldLabel htmlFor="map-group">IdP group name</FieldLabel>
+              <Input id="map-group" value={mapGroup} onChange={(e) => setMapGroup(e.target.value)} placeholder="finance-readers" />
+            </Field>
+            <div className="grid gap-3 sm:grid-cols-2">
+              <Field>
+                <FieldLabel htmlFor="map-kind">Target kind</FieldLabel>
+                <NativeSelect id="map-kind" value={mapKind} onChange={(e) => setMapKind(e.target.value as IdpMappingTargetKind)}>
+                  <NativeSelectOption value="data-acl">Data bucket ACL</NativeSelectOption>
+                  <NativeSelectOption value="network-rules">Network rules</NativeSelectOption>
+                </NativeSelect>
+              </Field>
+              <Field>
+                <FieldLabel htmlFor="map-key">Bucket name (optional for network)</FieldLabel>
+                <Input id="map-key" value={mapTargetKey} onChange={(e) => setMapTargetKey(e.target.value)} placeholder="finance-ledger" />
+              </Field>
+            </div>
+            <div className="grid gap-3 sm:grid-cols-3">
+              <Field>
+                <FieldLabel htmlFor="map-action">Action</FieldLabel>
+                <NativeSelect id="map-action" value={mapAction} onChange={(e) => setMapAction(e.target.value as "allow" | "deny")}>
+                  <NativeSelectOption value="allow">Allow</NativeSelectOption>
+                  <NativeSelectOption value="deny">Deny</NativeSelectOption>
+                </NativeSelect>
+              </Field>
+              <Field>
+                <FieldLabel htmlFor="map-ops">Ops (data ACL)</FieldLabel>
+                <Input id="map-ops" value={mapOps} onChange={(e) => setMapOps(e.target.value)} placeholder="get,list" disabled={mapKind !== "data-acl"} />
+              </Field>
+              <Field>
+                <FieldLabel htmlFor="map-prio">Priority</FieldLabel>
+                <Input id="map-prio" type="number" value={mapPriority} onChange={(e) => setMapPriority(e.target.value)} />
+              </Field>
+            </div>
+            <DialogFooter>
+              <Button type="button" variant="outline" onClick={() => setMappingOpen(false)}>Cancel</Button>
+              <Button type="submit" disabled={mut.createMapping.isPending}>Create mapping</Button>
+            </DialogFooter>
+          </form>
+        </DialogContent>
+      </Dialog>
+
+      {/* --- Dialog: Dry-run preview --- */}
+      <Dialog open={Boolean(preview)} onOpenChange={(o) => !o && setPreview(null)}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Dry-run compile preview</DialogTitle>
+            <DialogDescription>
+              Group <strong>{preview?.groupName}</strong> resolves to {preview?.ruleCount ?? 0} compliant AnchorID(s) — zero UPNs or group names are published to anchor.
+            </DialogDescription>
+          </DialogHeader>
+          <div className="max-h-60 space-y-1 overflow-y-auto rounded-md border bg-muted/30 p-3 font-mono text-xs">
+            {(preview?.matchedAnchorIds.length ?? 0) === 0 ? (
+              <span className="text-muted-foreground">No compliant, active nodes matched this group.</span>
+            ) : (
+              preview?.matchedAnchorIds.map((id) => <div key={id}>{id}</div>)
+            )}
+          </div>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setPreview(null)}>Close</Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* --- Dialog: Add SIEM Forwarder --- */}
+      <Dialog open={forwarderOpen} onOpenChange={setForwarderOpen}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Add SIEM forwarder</DialogTitle>
+            <DialogDescription>Export control and data audit events over HTTPS with optional identity enrichment.</DialogDescription>
+          </DialogHeader>
+          <form onSubmit={handleCreateForwarder} className="space-y-3">
+            {formError ? <p className="text-sm text-destructive">{formError}</p> : null}
+            <div className="grid gap-3 sm:grid-cols-2">
+              <Field>
+                <FieldLabel htmlFor="siem-name">Name</FieldLabel>
+                <Input id="siem-name" value={siemName} onChange={(e) => setSiemName(e.target.value)} placeholder="sentinel-primary" />
+              </Field>
+              <Field>
+                <FieldLabel htmlFor="siem-kind">Destination</FieldLabel>
+                <NativeSelect id="siem-kind" value={siemKind} onChange={(e) => setSiemKind(e.target.value as SiemForwarderKind)}>
+                  <NativeSelectOption value="sentinel">Microsoft Sentinel</NativeSelectOption>
+                  <NativeSelectOption value="splunk">Splunk HEC</NativeSelectOption>
+                  <NativeSelectOption value="webhook">HTTPS Webhook</NativeSelectOption>
+                </NativeSelect>
+              </Field>
+            </div>
+            <Field>
+              <FieldLabel htmlFor="siem-url">HTTPS endpoint URL</FieldLabel>
+              <Input id="siem-url" value={siemUrl} onChange={(e) => setSiemUrl(e.target.value)} placeholder="https://siem.example.com/ingest" />
+            </Field>
+            <Field>
+              <FieldLabel htmlFor="siem-token">Auth / HEC token</FieldLabel>
+              <Input id="siem-token" type="password" value={siemToken} onChange={(e) => setSiemToken(e.target.value)} autoComplete="off" />
+            </Field>
+            <label className="flex items-center gap-2 text-sm">
+              <Checkbox checked={siemEnrich} onCheckedChange={(v) => setSiemEnrich(v === true)} />
+              Enrich with UPN, device posture, and PIM ticket ID before egress
+            </label>
+            <DialogFooter>
+              <Button type="button" variant="outline" onClick={() => setForwarderOpen(false)}>Cancel</Button>
+              <Button type="submit" disabled={mut.createForwarder.isPending}>Add forwarder</Button>
+            </DialogFooter>
+          </form>
+        </DialogContent>
+      </Dialog>
+    </Page>
+  )
+}

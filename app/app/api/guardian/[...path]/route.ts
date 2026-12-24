@@ -31,6 +31,8 @@ const ALLOWED = new Set([
   "agents",
   // Cross-realm data cluster health and data operation audit.
   "data",
+  // Optional external IdP, policy mappings, realm settings, and SIEM forwarders (human-only).
+  "idp",
   // Every realm's control record, and its file: each a first segment of its own.
   "control-events",
   "control-events.csv",

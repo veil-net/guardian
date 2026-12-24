@@ -70,6 +70,7 @@ test.describe("screens @visual", () => {
     ["person-locked", "/manage/people/0b0f1c55-1a51-4d7e-9a0b-5f3e1d2c0003"],
     ["certificates", "/manage/certificates"],
     ["authorities", "/manage/authorities"],
+    ["integrations", "/manage/integrations"],
     ["activity", "/manage/activity"],
     ["audit", "/audit"],
     ["audit-tests", "/audit/tests"],

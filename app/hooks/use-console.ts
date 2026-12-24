@@ -213,6 +213,10 @@ export function useOperator(options?: { poll?: boolean; includeOutsider?: boolea
       dataDecoy: products.data && isAdmin,
       /** Data operation audit reads (Admin + Auditor + Manager + User scoped to owned nodes). */
       dataAudit: products.data && (isAdmin || isAuditorOnly || isManager || isUserOnly),
+      /** Optional enterprise IdP, mapping, and SIEM reads (human Admin + Auditor only; never Manager or User). */
+      idpRead: isAdmin || isAuditorOnly,
+      /** Optional enterprise IdP, mapping, and SIEM writes (human Admin only). */
+      idpWrite: isAdmin,
     },
     /** Which products this deployment's console shows beside Discover and Manage. */
     products,

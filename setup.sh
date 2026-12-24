@@ -1041,6 +1041,7 @@ mapping = {
     "overlay.renewalLeadDays": ("overlay", "renewalLeadDays"),
     "overlay.consoleControl": ("overlay", "consoleControl"),
     "overlay.confluxUpdates": ("overlay", "confluxUpdates"),
+    "overlay.idpConnectors": ("overlay", "idpConnectors"),
     "secrets.guardianCredentialExistingSecret": ("secrets", "guardianCredentialExistingSecret"),
     "secrets.existingSecret": ("secrets", "existingSecret"),
     "serviceNames.postgres": ("serviceNames", "postgres"),
@@ -1108,7 +1109,7 @@ import json, re, sys
 src, dst, patch_path = sys.argv[1:4]
 bool_keys = {
     "tls.embedEdgeCaForOtlp", "console.protect", "console.audit", "console.data",
-    "overlay.consoleControl", "overlay.confluxUpdates",
+    "overlay.consoleControl", "overlay.confluxUpdates", "overlay.idpConnectors",
     "ingress.enabled", "ingress.annotateIssuer",
     "cloudflared.enabled", "networkPolicy.enabled",
 }
@@ -1383,6 +1384,7 @@ lines += [
     f'  renewalLeadDays: {num("overlay.renewalLeadDays", 14)}',
     f'  consoleControl: {b("overlay.consoleControl", True)}',
     f'  confluxUpdates: {b("overlay.confluxUpdates", True)}',
+    f'  idpConnectors: {b("overlay.idpConnectors", False)}',
     "",
     "secrets:",
     f'  guardianCredentialExistingSecret: {q(kv.get("secrets.guardianCredentialExistingSecret", ""))}',
@@ -3668,7 +3670,7 @@ wizard_update() {
       UPDATED_KEYS+=("$key")
     fi
   done
-  for key in GUARDIAN_CONSOLE_CONTROL GUARDIAN_CONFLUX_UPDATES GUARDIAN_PROTECT GUARDIAN_AUDIT GUARDIAN_DATA; do
+  for key in GUARDIAN_CONSOLE_CONTROL GUARDIAN_CONFLUX_UPDATES GUARDIAN_IDP_CONNECTORS GUARDIAN_PROTECT GUARDIAN_AUDIT GUARDIAN_DATA; do
     if [ -n "${CONF[$key]:-}" ]; then
       case "${CONF[$key]}" in
         on|off) ;;
@@ -4058,6 +4060,13 @@ esac
 case "${CONF[GUARDIAN_CONFLUX_UPDATES]:-on}" in
   on | off) ;;
   *) problem "GUARDIAN_CONFLUX_UPDATES=${CONF[GUARDIAN_CONFLUX_UPDATES]} must be on or off" ;;
+esac
+
+# Optional external IdP, posture, CAE, PIM, workload JWT, and SIEM connectors:
+# off unless explicitly enabled. The API refuses anything else at boot.
+case "${CONF[GUARDIAN_IDP_CONNECTORS]:-off}" in
+  on | off) ;;
+  *) problem "GUARDIAN_IDP_CONNECTORS=${CONF[GUARDIAN_IDP_CONNECTORS]} must be on or off" ;;
 esac
 
 # Whether the console shows Protect and Audit, each on unless turned off. The

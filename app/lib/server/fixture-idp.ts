@@ -1,0 +1,430 @@
+import type { ApiNode } from "@/lib/guardian/api-types"
+import { FIXTURE_NOW } from "@/lib/guardian/format"
+import type {
+  CreateIdpConnectorInput,
+  CreateIdpPolicyMappingInput,
+  CreateSiemForwarderInput,
+  IdpCompilePreview,
+  IdpConnectorView,
+  IdpIdentityLinkView,
+  IdpPolicyMappingView,
+  IdpRealmSettingsView,
+  SiemForwarderView,
+  UpdateIdpConnectorInput,
+  UpdateIdpRealmSettingsInput,
+  UpsertIdpIdentityLinkInput,
+} from "@/lib/guardian/idp"
+import { isValidHttpsUrlClient } from "@/lib/guardian/idp"
+
+export interface FixtureIdpDeps {
+  refusal: (status: number, message: string) => Error
+  nodes: () => ApiNode[]
+  realms: () => Array<{ id: string; name: string }>
+  recordEvent: (
+    realmId: string,
+    nodeId: string | null,
+    action: "idp-synced" | "idp-policy-compiled" | "siem-exported",
+    details: Record<string, unknown>,
+  ) => void
+}
+
+const nowIso = () => new Date(FIXTURE_NOW).toISOString()
+
+export function createFixtureIdp(deps: FixtureIdpDeps) {
+  let seq = 100
+  const nextId = (prefix: string) =>
+    `${prefix}-${String(++seq).padStart(4, "0")}-4000-8000-000000000001`
+
+  const sampleRealmId = deps.realms()[0]?.id ?? "realm-root"
+  const sampleNode = deps.nodes().find((n) => n.realmId === sampleRealmId) ?? deps.nodes()[0]
+
+  const connectors: IdpConnectorView[] = [
+    {
+      id: "11111111-1111-4111-8111-111111111111",
+      name: "contoso-entra",
+      kind: "entra",
+      enabled: true,
+      issuerUrl: "https://login.microsoftonline.com/00000000-0000-4000-8000-000000000099/v2.0",
+      tenantId: "00000000-0000-4000-8000-000000000099",
+      graphBaseUrl: "https://graph.microsoft.com",
+      jwksUrl: null,
+      clientId: "contoso-guardian-sync",
+      hasClientSecret: true,
+      hasWebhookSecret: true,
+      hasScimToken: true,
+      failMode: "fail-open-offline",
+      autoQuarantineOnNonCompliant: true,
+      autoBlockOnRevoke: false,
+      autoRotateKeysOnRevoke: true,
+      syncIntervalMinutes: 15,
+      lastSyncAt: nowIso(),
+      lastSyncStatus: "ok",
+      lastSyncError: null,
+      createdAt: nowIso(),
+      updatedAt: nowIso(),
+    },
+  ]
+
+  const links: IdpIdentityLinkView[] = sampleNode
+    ? [
+        {
+          id: "22222222-2222-4222-8222-222222222222",
+          connectorId: connectors[0].id,
+          realmId: sampleNode.realmId,
+          nodeId: sampleNode.id,
+          anchorId: sampleNode.anchorId,
+          externalUserId: "entra-u-alice",
+          upn: "alice@contoso.example",
+          externalDeviceId: "intune-dev-042",
+          groups: ["secops-admins", "finance-readers"],
+          postureState: "compliant",
+          userDisabled: false,
+          lastVerifiedAt: nowIso(),
+          updatedAt: nowIso(),
+        },
+      ]
+    : []
+
+  const mappings: IdpPolicyMappingView[] = [
+    {
+      id: "33333333-3333-4333-8333-333333333333",
+      connectorId: connectors[0].id,
+      realmId: sampleRealmId,
+      groupName: "finance-readers",
+      targetKind: "data-acl",
+      targetKey: "finance-ledger",
+      enabled: true,
+      specTemplate: { action: "allow", ops: ["get", "list"], priority: 100, defaultDeny: true },
+      lastCompiledAt: nowIso(),
+      lastCompiledCount: links.length,
+      updatedAt: nowIso(),
+    },
+  ]
+
+  const realmSettings = new Map<string, IdpRealmSettingsView>()
+  const forwarders: SiemForwarderView[] = [
+    {
+      id: "44444444-4444-4444-8444-444444444444",
+      name: "sentinel-primary",
+      kind: "sentinel",
+      enabled: true,
+      endpointUrl: "https://sentinel.contoso.example/ingest",
+      hasAuthToken: true,
+      enrichIdentity: true,
+      eventTypes: ["control_event", "data_op", "refused", "observed_flow"],
+      lastExportAt: nowIso(),
+      lastExportStatus: "ok",
+      lastExportError: null,
+      lastExportCount: 18,
+      createdAt: nowIso(),
+      updatedAt: nowIso(),
+    },
+  ]
+
+  function checkUrl(val: string | undefined, label: string) {
+    if (val && val.trim() && !isValidHttpsUrlClient(val)) {
+      throw deps.refusal(400, `${label} must be a valid public HTTPS URL without credentials or fragments.`)
+    }
+  }
+
+  function settingsFor(realmId: string): IdpRealmSettingsView {
+    return (
+      realmSettings.get(realmId) ?? {
+        realmId,
+        credentialLifetimeHours: null,
+        requireCompliantPostureOnRenew: false,
+        workloadIdentityEnabled: false,
+        workloadIssuerUrl: null,
+        workloadAudience: null,
+        workloadJwksUrl: null,
+        workloadAllowedTaints: [],
+        workloadDefaultRole: "member",
+        updatedAt: null,
+      }
+    )
+  }
+
+  function handle(
+    method: string,
+    parts: string[],
+    query: URLSearchParams,
+    body: unknown,
+    canWrite: boolean,
+  ): unknown {
+    const requireWrite = () => {
+      if (!canWrite) throw deps.refusal(403, "Forbidden resource")
+    }
+    const [, sub, id, action] = parts
+
+    if (sub === "status" && method === "GET") {
+      return {
+        enabled: true,
+        connectorCount: connectors.length,
+        activeLinks: links.length,
+        activeMappings: mappings.filter((m) => m.enabled).length,
+      }
+    }
+
+    if (sub === "connectors") {
+      if (method === "GET" && !id) return connectors
+      if (method === "POST" && !id) {
+        requireWrite()
+        const input = (body ?? {}) as CreateIdpConnectorInput
+        if (!input.name?.trim()) throw deps.refusal(400, "Connector name is required.")
+        checkUrl(input.issuerUrl, "issuerUrl")
+        checkUrl(input.graphBaseUrl, "graphBaseUrl")
+        checkUrl(input.jwksUrl, "jwksUrl")
+        const created: IdpConnectorView = {
+          id: nextId("11111111"),
+          name: input.name.trim(),
+          kind: input.kind === "oidc-scim" ? "oidc-scim" : "entra",
+          enabled: input.enabled ?? false,
+          issuerUrl: input.issuerUrl?.trim() || null,
+          tenantId: input.tenantId?.trim() || null,
+          graphBaseUrl: input.graphBaseUrl?.trim() || null,
+          jwksUrl: input.jwksUrl?.trim() || null,
+          clientId: input.clientId?.trim() || null,
+          hasClientSecret: Boolean(input.clientSecret),
+          hasWebhookSecret: Boolean(input.webhookSecret),
+          hasScimToken: Boolean(input.scimToken),
+          failMode: input.failMode ?? "fail-open-offline",
+          autoQuarantineOnNonCompliant: input.autoQuarantineOnNonCompliant ?? false,
+          autoBlockOnRevoke: input.autoBlockOnRevoke ?? false,
+          autoRotateKeysOnRevoke: input.autoRotateKeysOnRevoke ?? false,
+          syncIntervalMinutes: input.syncIntervalMinutes ?? 15,
+          lastSyncAt: null,
+          lastSyncStatus: "never",
+          lastSyncError: null,
+          createdAt: nowIso(),
+          updatedAt: nowIso(),
+        }
+        connectors.push(created)
+        return created
+      }
+      const idx = connectors.findIndex((c) => c.id === id)
+      if (idx < 0) throw deps.refusal(404, "IdP connector not found.")
+      if (method === "PUT" && !action) {
+        requireWrite()
+        const input = (body ?? {}) as UpdateIdpConnectorInput
+        checkUrl(input.issuerUrl, "issuerUrl")
+        checkUrl(input.graphBaseUrl, "graphBaseUrl")
+        checkUrl(input.jwksUrl, "jwksUrl")
+        const cur = connectors[idx]
+        const updated: IdpConnectorView = {
+          ...cur,
+          name: input.name?.trim() || cur.name,
+          enabled: input.enabled ?? cur.enabled,
+          issuerUrl: input.issuerUrl !== undefined ? input.issuerUrl.trim() || null : cur.issuerUrl,
+          tenantId: input.tenantId !== undefined ? input.tenantId.trim() || null : cur.tenantId,
+          graphBaseUrl: input.graphBaseUrl !== undefined ? input.graphBaseUrl.trim() || null : cur.graphBaseUrl,
+          jwksUrl: input.jwksUrl !== undefined ? input.jwksUrl.trim() || null : cur.jwksUrl,
+          clientId: input.clientId !== undefined ? input.clientId.trim() || null : cur.clientId,
+          hasClientSecret: input.clientSecret !== undefined ? Boolean(input.clientSecret) : cur.hasClientSecret,
+          hasWebhookSecret: input.webhookSecret !== undefined ? Boolean(input.webhookSecret) : cur.hasWebhookSecret,
+          hasScimToken: input.scimToken !== undefined ? Boolean(input.scimToken) : cur.hasScimToken,
+          failMode: input.failMode ?? cur.failMode,
+          autoQuarantineOnNonCompliant: input.autoQuarantineOnNonCompliant ?? cur.autoQuarantineOnNonCompliant,
+          autoBlockOnRevoke: input.autoBlockOnRevoke ?? cur.autoBlockOnRevoke,
+          autoRotateKeysOnRevoke: input.autoRotateKeysOnRevoke ?? cur.autoRotateKeysOnRevoke,
+          syncIntervalMinutes: input.syncIntervalMinutes ?? cur.syncIntervalMinutes,
+          updatedAt: nowIso(),
+        }
+        connectors[idx] = updated
+        return updated
+      }
+      if (method === "DELETE" && !action) {
+        requireWrite()
+        connectors.splice(idx, 1)
+        return { id, deleted: true }
+      }
+      if (method === "POST" && action === "sync") {
+        requireWrite()
+        const cur = connectors[idx]
+        if (!cur.enabled) throw deps.refusal(409, "IdP connector is disabled.")
+        const updated = { ...cur, lastSyncAt: nowIso(), lastSyncStatus: "ok" as const, lastSyncError: null }
+        connectors[idx] = updated
+        deps.recordEvent(sampleRealmId, null, "idp-synced", { connectorId: id, updatedUsers: 1, updatedDevices: 1 })
+        return { connector: updated, updatedUsers: 1, updatedDevices: 1 }
+      }
+    }
+
+    if (sub === "links") {
+      if (method === "GET" && !id) return links
+      if (method === "POST" && !id) {
+        requireWrite()
+        const input = (body ?? {}) as UpsertIdpIdentityLinkInput
+        const node = deps.nodes().find((n) => n.id === input.nodeId)
+        if (!node) throw deps.refusal(404, "Node not found.")
+        const existingIdx = links.findIndex((l) => l.connectorId === input.connectorId && l.nodeId === node.id)
+        const saved: IdpIdentityLinkView = {
+          id: existingIdx >= 0 ? links[existingIdx].id : nextId("22222222"),
+          connectorId: input.connectorId,
+          realmId: node.realmId,
+          nodeId: node.id,
+          anchorId: node.anchorId,
+          externalUserId: input.externalUserId?.trim() || null,
+          upn: input.upn?.trim() || null,
+          externalDeviceId: input.externalDeviceId?.trim() || null,
+          groups: input.groups ?? [],
+          postureState: input.postureState ?? "unknown",
+          userDisabled: input.userDisabled ?? false,
+          lastVerifiedAt: nowIso(),
+          updatedAt: nowIso(),
+        }
+        if (existingIdx >= 0) links[existingIdx] = saved
+        else links.push(saved)
+        return saved
+      }
+      if (method === "DELETE" && id) {
+        requireWrite()
+        const idx = links.findIndex((l) => l.id === id)
+        if (idx < 0) throw deps.refusal(404, "Identity link not found.")
+        links.splice(idx, 1)
+        return { id, deleted: true }
+      }
+    }
+
+    if (sub === "mappings") {
+      if (method === "GET" && !id) return mappings
+      if (method === "POST" && !id) {
+        requireWrite()
+        const input = (body ?? {}) as CreateIdpPolicyMappingInput
+        if (!input.groupName?.trim()) throw deps.refusal(400, "groupName is required.")
+        const saved: IdpPolicyMappingView = {
+          id: nextId("33333333"),
+          connectorId: input.connectorId,
+          realmId: input.realmId,
+          groupName: input.groupName.trim(),
+          targetKind: input.targetKind,
+          targetKey: input.targetKey?.trim() ?? "",
+          enabled: input.enabled ?? true,
+          specTemplate: input.specTemplate ?? { action: "allow", ops: ["get", "list"], priority: 100 },
+          lastCompiledAt: null,
+          lastCompiledCount: 0,
+          updatedAt: nowIso(),
+        }
+        mappings.push(saved)
+        return saved
+      }
+      const idx = mappings.findIndex((m) => m.id === id)
+      if (idx < 0) throw deps.refusal(404, "Policy mapping not found.")
+      if (method === "DELETE" && !action) {
+        requireWrite()
+        mappings.splice(idx, 1)
+        return { id, deleted: true }
+      }
+      if (method === "POST" && action === "compile") {
+        requireWrite()
+        const m = mappings[idx]
+        const dryRun = query.get("dryRun") === "true"
+        const matchedAnchorIds = [
+          ...new Set(
+            links
+              .filter(
+                (l) =>
+                  l.connectorId === m.connectorId &&
+                  l.realmId === m.realmId &&
+                  !l.userDisabled &&
+                  l.postureState !== "non_compliant" &&
+                  l.groups.some((g) => g.toLowerCase() === m.groupName.toLowerCase()),
+              )
+              .map((l) => l.anchorId),
+          ),
+        ].sort()
+        if (!dryRun) {
+          mappings[idx] = { ...m, lastCompiledAt: nowIso(), lastCompiledCount: matchedAnchorIds.length, updatedAt: nowIso() }
+          deps.recordEvent(m.realmId, null, "idp-policy-compiled", {
+            mappingId: m.id,
+            targetKind: m.targetKind,
+            targetKey: m.targetKey,
+            matchedCount: matchedAnchorIds.length,
+          })
+        }
+        const preview: IdpCompilePreview = {
+          mappingId: m.id,
+          realmId: m.realmId,
+          groupName: m.groupName,
+          targetKind: m.targetKind,
+          targetKey: m.targetKey,
+          matchedAnchorIds,
+          ruleCount: matchedAnchorIds.length,
+        }
+        return preview
+      }
+    }
+
+    if (sub === "realms" && id && action === "settings") {
+      if (method === "GET") return settingsFor(id)
+      if (method === "PUT") {
+        requireWrite()
+        const input = (body ?? {}) as UpdateIdpRealmSettingsInput
+        checkUrl(input.workloadIssuerUrl ?? undefined, "workloadIssuerUrl")
+        checkUrl(input.workloadJwksUrl ?? undefined, "workloadJwksUrl")
+        const cur = settingsFor(id)
+        const next: IdpRealmSettingsView = {
+          ...cur,
+          ...input,
+          realmId: id,
+          updatedAt: nowIso(),
+        }
+        realmSettings.set(id, next)
+        return next
+      }
+    }
+
+    if (sub === "siem") {
+      if (method === "GET" && !id) return forwarders
+      if (method === "POST" && !id) {
+        requireWrite()
+        const input = (body ?? {}) as CreateSiemForwarderInput
+        if (!input.name?.trim()) throw deps.refusal(400, "Forwarder name is required.")
+        checkUrl(input.endpointUrl, "endpointUrl")
+        const created: SiemForwarderView = {
+          id: nextId("44444444"),
+          name: input.name.trim(),
+          kind: input.kind,
+          enabled: input.enabled ?? false,
+          endpointUrl: input.endpointUrl.trim(),
+          hasAuthToken: Boolean(input.authToken),
+          enrichIdentity: input.enrichIdentity ?? true,
+          eventTypes: input.eventTypes ?? ["control_event", "data_op", "refused", "observed_flow"],
+          lastExportAt: null,
+          lastExportStatus: "never",
+          lastExportError: null,
+          lastExportCount: 0,
+          createdAt: nowIso(),
+          updatedAt: nowIso(),
+        }
+        forwarders.push(created)
+        return created
+      }
+      const idx = forwarders.findIndex((f) => f.id === id)
+      if (idx < 0) throw deps.refusal(404, "SIEM forwarder not found.")
+      if (method === "DELETE" && !action) {
+        requireWrite()
+        forwarders.splice(idx, 1)
+        return { id, deleted: true }
+      }
+      if (method === "POST" && action === "export") {
+        requireWrite()
+        const cur = forwarders[idx]
+        if (!cur.enabled) throw deps.refusal(409, "SIEM forwarder is disabled.")
+        const updated: SiemForwarderView = {
+          ...cur,
+          lastExportAt: nowIso(),
+          lastExportStatus: "ok",
+          lastExportError: null,
+          lastExportCount: 12,
+          updatedAt: nowIso(),
+        }
+        forwarders[idx] = updated
+        deps.recordEvent(sampleRealmId, null, "siem-exported", { forwarderId: id, kind: cur.kind, sent: 12 })
+        return { forwarder: updated, sent: 12, error: null }
+      }
+    }
+
+    throw deps.refusal(404, `No IdP fixture for ${method} /${parts.join("/")}.`)
+  }
+
+  return { handle }
+}

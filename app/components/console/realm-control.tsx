@@ -166,6 +166,13 @@ export const ACTION: Record<ApiControlEvent["action"], string> = {
   "data-bucket-registered": "registered a data bucket",
   "data-bucket-updated": "updated a data bucket",
   "data-bucket-deleted": "removed a data bucket",
+  "idp-synced": "synchronized IdP directory",
+  "idp-policy-compiled": "compiled IdP policy mapping",
+  "idp-posture-action": "acted on non-compliant device posture",
+  "idp-cae-action": "acted on IdP revocation",
+  "idp-pim-action": "acted on PIM elevation revocation",
+  "idp-key-rotation-required": "flagged bucket key rotation",
+  "siem-exported": "exported audit batch to SIEM",
 }
 
 export const OUTCOME: Record<ApiControlEvent["outcome"], Tone> = {

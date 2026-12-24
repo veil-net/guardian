@@ -7,6 +7,7 @@
 import { fixtureCsv, fixtureCsvName, fixturePage } from "@/lib/server/fixture-paging"
 import { isIPv4, isIPv6 } from "node:net"
 import { createFixtureData } from "@/lib/server/fixture-data"
+import { createFixtureIdp } from "@/lib/server/fixture-idp"
 import { createFixturePolicies } from "@/lib/server/fixture-policies"
 import { FIXTURE_NOW } from "@/lib/guardian/format"
 import { ANCHOR_ID, GRANT_ID_PRINTABLE, isValidCidr, MAX_WIRE_TIME_MS } from "@/lib/guardian/control"
@@ -287,6 +288,16 @@ const ALLOWED: [method: string, path: RegExp, roles: readonly Role[]][] = [
   ["POST", pathOf("realms/:id/data/(buckets|acls|freezes)"), ["manager"]],
   ["PUT", pathOf("realms/:id/data/(buckets|acls)/:id"), ["manager"]],
   ["DELETE", pathOf("realms/:id/data/(buckets|acls|freezes)/:id"), ["manager"]],
+  // Optional Enterprise IdP, mappings, realm settings, and SIEM forwarders (PR 5, human admin + auditor only).
+  ["GET", pathOf("idp/(status|connectors|links|mappings|siem)"), ["auditor"]],
+  ["GET", pathOf("idp/realms/:id/settings"), ["auditor"]],
+  ["POST", pathOf("idp/(connectors|links|mappings|siem)"), ["admin"]],
+  ["POST", pathOf("idp/connectors/:id/sync"), ["admin"]],
+  ["POST", pathOf("idp/mappings/:id/compile"), ["admin"]],
+  ["POST", pathOf("idp/siem/:id/export"), ["admin"]],
+  ["PUT", pathOf("idp/(connectors|mappings|siem)/:id"), ["admin"]],
+  ["PUT", pathOf("idp/realms/:id/settings"), ["admin"]],
+  ["DELETE", pathOf("idp/(connectors|links|mappings|siem)/:id"), ["admin"]],
   ["GET", pathOf("realms/:id/(compartments|nodes/:id/taints)"), ["admin"]],
   ["PUT", pathOf("realms/:id/nodes/:id/taints"), ["admin"]],
   ["GET", pathOf("realms/:id/nodes/:id/subnets"), ["manager"]],
@@ -598,6 +609,27 @@ function createFixtureBackend({ fresh = false }: FixtureStart = {}): FixtureBack
     recordEvent: (realmId, nodeId, action, details) => {
       controlEvents.unshift({
         id: `ce-p4-${++policyEventSeq}`,
+        at: new Date(FIXTURE_NOW).toISOString(),
+        actor: me.username,
+        realm: realmId,
+        nodeId,
+        action,
+        outcome: "done",
+        details,
+        message: null,
+        sourceAddr: "127.0.0.1",
+      })
+    },
+  })
+
+  // Optional Enterprise IdP, mappings, realm settings, and SIEM forwarders (PR 5).
+  const idpApi = createFixtureIdp({
+    refusal: (status, message) => new Refusal(status, message),
+    nodes: () => nodes,
+    realms: () => realms.map((r) => ({ id: r.id, name: r.name })),
+    recordEvent: (realmId, nodeId, action, details) => {
+      controlEvents.unshift({
+        id: `ce-p5-${++policyEventSeq}`,
         at: new Date(FIXTURE_NOW).toISOString(),
         actor: me.username,
         realm: realmId,
@@ -1147,6 +1179,16 @@ function createFixtureBackend({ fresh = false }: FixtureStart = {}): FixtureBack
     if (a === "pki") {
       const answer = pki(method, path.split("/").filter(Boolean), query, body, pkiWho)
       return answer instanceof PkiFile ? new Download(answer.file) : answer
+    }
+
+    if (a === "idp") {
+      return idpApi.handle(
+        method,
+        path.split("/").filter(Boolean),
+        query,
+        body,
+        pkiWho.writesAll,
+      )
     }
 
     if (a === "guardian" && id === "checklist") {
