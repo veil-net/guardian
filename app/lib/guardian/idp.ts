@@ -209,6 +209,7 @@ function isBlockedIpv4(host: string): boolean {
     (a === 169 && b === 254) ||
     (a === 172 && b >= 16 && b <= 31) ||
     (a === 192 && b === 168) ||
+    (a === 198 && (b === 18 || b === 19)) ||
     a >= 224
   )
 }
@@ -258,8 +259,8 @@ function isBlockedIpv6(raw: string): boolean {
   if ((g0 & 0xfe00) === 0xfc00 || (g0 & 0xffc0) === 0xfe80 || (g0 & 0xff00) === 0xff00) {
     return true
   }
-  // 64:ff9b::/96 (NAT64), 2002::/16 (6to4), 2001::/32 (Teredo)
-  if (g0 === 0x0064 && g1 === 0xff9b && g2 === 0 && g3 === 0 && g4 === 0 && g5 === 0) {
+  // 64:ff9b::/96 (NAT64), 64:ff9b:1::/48 (NAT64 local-use), 2002::/16 (6to4), 2001::/32 (Teredo)
+  if (g0 === 0x0064 && g1 === 0xff9b && ((g2 === 0 && g3 === 0 && g4 === 0 && g5 === 0) || g2 === 1)) {
     return true
   }
   if (g0 === 0x2002 || (g0 === 0x2001 && g1 === 0)) {

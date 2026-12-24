@@ -73,9 +73,10 @@ async function bodyWithin(request: NextRequest): Promise<string | null> {
 
 async function forward(request: NextRequest, ctx: { params: Promise<{ path: string[] }> }) {
   const { path } = await ctx.params
+  const idpSub = path[1]?.toLowerCase()
   if (
     !ALLOWED.has(path[0]) ||
-    (path[0] === "idp" && (path[1] === "scim" || path[1] === "webhooks")) ||
+    (path[0] === "idp" && (idpSub === "scim" || idpSub === "webhooks")) ||
     path.some((p) => p === ".." || p === "." || p === "")
   ) {
     return NextResponse.json({ message: "Not an operator route." }, { status: 404 })

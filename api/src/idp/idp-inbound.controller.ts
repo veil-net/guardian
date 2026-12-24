@@ -95,7 +95,7 @@ export class IdpInboundController {
     return this.idpEvents.handleWebhook(
       connectorId,
       req.rawBody,
-      sig ?? hubSig,
+      sig?.trim() || hubSig?.trim() || undefined,
       body,
       { timestamp, deliveryId },
     );

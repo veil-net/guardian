@@ -126,7 +126,33 @@ export function createFixtureIdp(deps: FixtureIdpDeps) {
   const VALID_SIEM_EVENT_TYPES = new Set(["control_event", "data_op"])
   const VALID_WORKLOAD_ROLES = new Set(["member", "gateway", "observer"])
   const VALID_DATA_OPS = new Set(["get", "put", "delete", "list", "admin"])
-  const BUCKET_RE = /^[a-z0-9](?:[a-z0-9-]{1,61}[a-z0-9])$/
+  const BUCKET_RE = /^[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?$/
+
+  function isValidBucket(name: string): boolean {
+    return name.length >= 1 && name.length <= 63 && !name.includes("..") && BUCKET_RE.test(name)
+  }
+
+  function isValidCidrSimple(cidr: string): boolean {
+    const parts = cidr.split("/")
+    if (parts.length !== 2 || !/^\d+$/.test(parts[1])) return false
+    const prefix = Number(parts[1])
+    const addr = parts[0]
+    if (/^\d{1,3}(\.\d{1,3}){3}$/.test(addr)) {
+      const octets = addr.split(".").map(Number)
+      return octets.every((o) => o >= 0 && o <= 255) && prefix >= 0 && prefix <= 32
+    }
+    if (addr.includes(":") && /^[0-9a-fA-F:]+$/.test(addr) && !addr.includes(":::")) {
+      return prefix >= 0 && prefix <= 128
+    }
+    return false
+  }
+
+  function checkSecret(val: string | null | undefined, label: string) {
+    if (val === undefined || val === null) return
+    if (val.length < 16 || val.length > 512) {
+      throw deps.refusal(400, `${label} must be 16..512 characters.`)
+    }
+  }
 
   function checkUrl(val: string | undefined, label: string) {
     if (val && val.trim() && !isValidHttpsUrlClient(val)) {
@@ -163,17 +189,21 @@ export function createFixtureIdp(deps: FixtureIdpDeps) {
       }
     } else {
       const dst = tmpl.dstPrefix ?? tmpl.dstCidr
-      if (dst !== undefined && typeof dst !== "string") {
-        throw deps.refusal(400, "specTemplate.dstPrefix must be a string.")
+      if (dst !== undefined) {
+        if (typeof dst !== "string" || (dst.trim() !== "" && !isValidCidrSimple(dst.trim()))) {
+          throw deps.refusal(400, "specTemplate.dstPrefix must be a valid CIDR.")
+        }
       }
       if (tmpl.proto !== undefined && (typeof tmpl.proto !== "number" || !Number.isInteger(tmpl.proto) || tmpl.proto < 0 || tmpl.proto > 255)) {
         throw deps.refusal(400, "specTemplate.proto must be an integer 0..255.")
       }
-      if (tmpl.portMin !== undefined && (typeof tmpl.portMin !== "number" || !Number.isInteger(tmpl.portMin) || tmpl.portMin < 0 || tmpl.portMin > 65535)) {
-        throw deps.refusal(400, "specTemplate.portMin must be an integer 0..65535.")
+      const pMin = tmpl.portMin === undefined ? 0 : tmpl.portMin
+      const pMax = tmpl.portMax === undefined ? 0 : tmpl.portMax
+      if (typeof pMin !== "number" || !Number.isInteger(pMin) || typeof pMax !== "number" || !Number.isInteger(pMax)) {
+        throw deps.refusal(400, "specTemplate portMin/portMax must be integers.")
       }
-      if (tmpl.portMax !== undefined && (typeof tmpl.portMax !== "number" || !Number.isInteger(tmpl.portMax) || tmpl.portMax < 0 || tmpl.portMax > 65535)) {
-        throw deps.refusal(400, "specTemplate.portMax must be an integer 0..65535.")
+      if (!((pMin === 0 && pMax === 0) || (pMin >= 1 && pMax >= pMin && pMax <= 65535))) {
+        throw deps.refusal(400, "specTemplate portMin/portMax must be both 0 or 1 <= portMin <= portMax <= 65535.")
       }
     }
   }
@@ -228,12 +258,8 @@ export function createFixtureIdp(deps: FixtureIdpDeps) {
         if (!VALID_CONNECTOR_KINDS.has(input.kind)) {
           throw deps.refusal(400, "kind must be one of entra, oidc, scim.")
         }
-        if (input.webhookSecret && input.webhookSecret.length < 16) {
-          throw deps.refusal(400, "webhookSecret must be at least 16 characters.")
-        }
-        if (input.scimToken && input.scimToken.length < 16) {
-          throw deps.refusal(400, "scimToken must be at least 16 characters.")
-        }
+        checkSecret(input.webhookSecret, "webhookSecret")
+        checkSecret(input.scimToken, "scimToken")
         checkSyncInterval(input.syncIntervalMinutes)
         checkUrl(input.issuerUrl, "issuerUrl")
         checkUrl(input.graphBaseUrl, "graphBaseUrl")
@@ -276,12 +302,8 @@ export function createFixtureIdp(deps: FixtureIdpDeps) {
             throw deps.refusal(400, "Connector name must be 2..64 characters.")
           }
         }
-        if (input.webhookSecret && input.webhookSecret.length < 16) {
-          throw deps.refusal(400, "webhookSecret must be at least 16 characters.")
-        }
-        if (input.scimToken && input.scimToken.length < 16) {
-          throw deps.refusal(400, "scimToken must be at least 16 characters.")
-        }
+        checkSecret(input.webhookSecret, "webhookSecret")
+        checkSecret(input.scimToken, "scimToken")
         checkSyncInterval(input.syncIntervalMinutes)
         checkUrl(input.issuerUrl, "issuerUrl")
         checkUrl(input.graphBaseUrl, "graphBaseUrl")
@@ -395,7 +417,7 @@ export function createFixtureIdp(deps: FixtureIdpDeps) {
         if (input.targetKind === "network-rules" && targetKey !== "") {
           throw deps.refusal(400, "targetKey must be empty for realm-wide network-rules mappings.")
         }
-        if (input.targetKind === "data-acl" && targetKey !== "" && !BUCKET_RE.test(targetKey)) {
+        if (input.targetKind === "data-acl" && targetKey !== "" && !isValidBucket(targetKey)) {
           throw deps.refusal(400, "targetKey must be a valid bucket name.")
         }
         const tmpl = input.specTemplate ?? {}
@@ -503,9 +525,31 @@ export function createFixtureIdp(deps: FixtureIdpDeps) {
         checkUrl(input.workloadJwksUrl ?? undefined, "workloadJwksUrl")
         const cur = settingsFor(id)
         const next: IdpRealmSettingsView = {
-          ...cur,
-          ...input,
           realmId: id,
+          credentialLifetimeHours:
+            input.credentialLifetimeHours !== undefined
+              ? input.credentialLifetimeHours
+              : cur.credentialLifetimeHours,
+          requireCompliantPostureOnRenew:
+            input.requireCompliantPostureOnRenew ?? cur.requireCompliantPostureOnRenew,
+          workloadIdentityEnabled: input.workloadIdentityEnabled ?? cur.workloadIdentityEnabled,
+          workloadIssuerUrl:
+            input.workloadIssuerUrl !== undefined
+              ? input.workloadIssuerUrl?.trim() || null
+              : cur.workloadIssuerUrl,
+          workloadAudience:
+            input.workloadAudience !== undefined
+              ? input.workloadAudience?.trim() || null
+              : cur.workloadAudience,
+          workloadJwksUrl:
+            input.workloadJwksUrl !== undefined
+              ? input.workloadJwksUrl?.trim() || null
+              : cur.workloadJwksUrl,
+          workloadAllowedTaints:
+            input.workloadAllowedTaints !== undefined
+              ? [...new Set(input.workloadAllowedTaints.map((t) => t.trim()).filter(Boolean))]
+              : cur.workloadAllowedTaints,
+          workloadDefaultRole: input.workloadDefaultRole ?? cur.workloadDefaultRole,
           updatedAt: nowIso(),
         }
         realmSettings.set(id, next)
@@ -530,7 +574,9 @@ export function createFixtureIdp(deps: FixtureIdpDeps) {
             throw deps.refusal(400, "eventTypes must be a non-empty array of control_event or data_op.")
           }
         }
-        checkUrl(input.endpointUrl, "endpointUrl")
+        if (typeof input.endpointUrl !== "string" || !isValidHttpsUrlClient(input.endpointUrl)) {
+          throw deps.refusal(400, "endpointUrl must be a valid public HTTPS URL without credentials or fragments.")
+        }
         const created: SiemForwarderView = {
           id: nextId("44444444"),
           name,
@@ -573,7 +619,12 @@ export function createFixtureIdp(deps: FixtureIdpDeps) {
             throw deps.refusal(400, "eventTypes must be a non-empty array of control_event or data_op.")
           }
         }
-        checkUrl(input.endpointUrl, "endpointUrl")
+        if (
+          input.endpointUrl !== undefined &&
+          (typeof input.endpointUrl !== "string" || !isValidHttpsUrlClient(input.endpointUrl))
+        ) {
+          throw deps.refusal(400, "endpointUrl must be a valid public HTTPS URL without credentials or fragments.")
+        }
         const cur = forwarders[idx]
         const updated: SiemForwarderView = {
           ...cur,

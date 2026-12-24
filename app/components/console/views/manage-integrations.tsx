@@ -459,7 +459,7 @@ export function ManageIntegrationsView() {
 
       {status.isLoading ? (
         <Loading label="Loading integrations" />
-      ) : status.data && !featureEnabled ? null : (
+      ) : !featureEnabled ? null : (
         <Tabs defaultValue="connectors" className="space-y-4">
           <TabsList className="flex h-auto flex-wrap justify-start gap-1">
             <TabsTrigger value="connectors">Connectors</TabsTrigger>

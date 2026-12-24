@@ -476,19 +476,17 @@ export class IdpEventsService {
   async applyPostureQuarantine(
     realmId: string,
     nodeId: string,
-    reason: string,
+    localReason?: string,
   ): Promise<string[]> {
     const doneSteps: string[] = [];
-    const safeReason = sanitizeReason(
-      reason,
-      'IdP device posture non-compliant',
-    );
+    const wireReason = 'IdP device posture non-compliant';
+    void localReason;
     if (
       await this.safeExecute(realmId, nodeId, 'idp-posture-action', () =>
         this.realmControl.quarantine(
           realmId,
           nodeId,
-          { reason: safeReason, notAfter: null },
+          { reason: wireReason, notAfter: null },
           WEBHOOK_ACTOR,
         ),
       )
@@ -510,10 +508,11 @@ export class IdpEventsService {
     connector: IdpConnectorRow,
     realmId: string,
     nodeId: string,
-    reason: string,
+    localReason?: string,
   ): Promise<string[]> {
     const doneSteps: string[] = [];
-    const safeReason = sanitizeReason(reason, 'IdP access revoked');
+    const wireReason = 'IdP access revoked';
+    void localReason;
 
     if (connector.autoBlockOnRevoke) {
       if (
@@ -521,7 +520,7 @@ export class IdpEventsService {
           this.realmControl.block(
             realmId,
             nodeId,
-            { reason: safeReason, notAfter: null },
+            { reason: wireReason, notAfter: null },
             WEBHOOK_ACTOR,
           ),
         )
@@ -533,7 +532,7 @@ export class IdpEventsService {
         this.realmControl.quarantine(
           realmId,
           nodeId,
-          { reason: safeReason, notAfter: null },
+          { reason: wireReason, notAfter: null },
           WEBHOOK_ACTOR,
         ),
       )

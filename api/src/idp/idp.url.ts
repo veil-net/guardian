@@ -301,7 +301,7 @@ export async function safeHttpsFetch(
     const req = httpsRequest(
       {
         protocol: 'https:',
-        hostname: parsed.hostname,
+        hostname: rawServername,
         port: parsed.port ? Number(parsed.port) : 443,
         path: `${parsed.pathname}${parsed.search}`,
         method,

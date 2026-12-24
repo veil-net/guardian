@@ -128,7 +128,8 @@ export class EntraIdpAdapter implements IdpAdapter {
         const parsed = new URL(candidate);
         return (
           parsed.origin === graphOrigin &&
-          parsed.pathname.startsWith(requiredPathPrefix)
+          (parsed.pathname === requiredPathPrefix ||
+            parsed.pathname.startsWith(`${requiredPathPrefix}/`))
         );
       } catch {
         return false;
@@ -327,9 +328,11 @@ export class EntraIdpAdapter implements IdpAdapter {
       }
 
       const identities: IdpSyncedIdentity[] = [];
+      const seenUserIds = new Set<string>();
       for (const u of rawUsers) {
         const id = typeof u.id === 'string' ? u.id : null;
         if (!id) continue;
+        seenUserIds.add(id);
         const upn =
           typeof u.userPrincipalName === 'string' ? u.userPrincipalName : null;
         const removed = Boolean(u['@removed']);
@@ -366,9 +369,23 @@ export class EntraIdpAdapter implements IdpAdapter {
         });
       }
 
+      // Emit posture-only records for users whose Intune compliance changed
+      // without a corresponding Entra users/delta entry.
+      if (!degraded) {
+        for (const [uid, dev] of devicePosture) {
+          if (seenUserIds.has(uid)) continue;
+          identities.push({
+            externalUserId: uid,
+            upn: null,
+            externalDeviceId: dev.deviceId,
+            postureState: dev.state,
+          });
+        }
+      }
+
       return {
         identities,
-        nextCursor,
+        nextCursor: degraded ? ctx.syncCursor : nextCursor,
         degraded,
         error: degradedError,
       };

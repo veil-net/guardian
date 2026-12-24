@@ -149,22 +149,28 @@ export class WorkloadIdentityService {
       );
     }
 
-    let header: { alg?: string; kid?: string };
-    let payload: Record<string, unknown>;
+    let parsedHeader: unknown;
+    let parsedPayload: unknown;
     try {
-      header = JSON.parse(b64urlDecode(parts[0]).toString('utf8')) as {
-        alg?: string;
-        kid?: string;
-      };
-      payload = JSON.parse(b64urlDecode(parts[1]).toString('utf8')) as Record<
-        string,
-        unknown
-      >;
+      parsedHeader = JSON.parse(b64urlDecode(parts[0]).toString('utf8'));
+      parsedPayload = JSON.parse(b64urlDecode(parts[1]).toString('utf8'));
     } catch {
       throw new UnauthorizedException('Invalid workload JWT encoding.');
     }
     if (
-      !header.alg ||
+      !parsedHeader ||
+      typeof parsedHeader !== 'object' ||
+      Array.isArray(parsedHeader) ||
+      !parsedPayload ||
+      typeof parsedPayload !== 'object' ||
+      Array.isArray(parsedPayload)
+    ) {
+      throw new UnauthorizedException('Invalid workload JWT payload.');
+    }
+    const header = parsedHeader as { alg?: unknown; kid?: unknown };
+    const payload = parsedPayload as Record<string, unknown>;
+    if (
+      typeof header.alg !== 'string' ||
       !ALLOWED_JWT_ALGS.has(header.alg) ||
       typeof header.kid !== 'string' ||
       !header.kid.trim()
