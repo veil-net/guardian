@@ -844,4 +844,116 @@ describe('AdminNodeClient against real anchord', () => {
     expect((await admin.client.listFreezeEgresses()).entries).toEqual([]);
     expect((await admin.client.listRedirects()).entries).toEqual([]);
   });
+
+  it('publishes, lists on standing creds, refuses without CAPABILITY_DATA, and deletes PolicyDataACL and PolicyDataFreeze', async () => {
+    const { member, admin, holding, standing } = await realmWith(EVERY_POWER);
+    const peer = member.started.id;
+    await order(admin.client, peer);
+    const notAfter = nanos(Date.now() + 1_800_000);
+
+    expect((await admin.client.listDataAcls()).entries).toEqual([]);
+    expect((await admin.client.listDataFreezes()).entries).toEqual([]);
+
+    // Standing credential lacks CAPABILITY_DATA and must be refused.
+    await expect(
+      admin.client.publishDataAcl(
+        {
+          id: 'acl-standing',
+          bucket: 'backups',
+          defaultDeny: true,
+          rules: [],
+          residencyTaints: [],
+          residencyRealms: [],
+          canaryBucket: false,
+          canaryPrefixes: [],
+          requireJitDekWrap: false,
+          opsPerSec: 0,
+          maxConcurrentStreams: 0,
+        },
+        notAfter,
+        30_000,
+      ),
+    ).rejects.toThrow();
+
+    await holding(Capability.CAPABILITY_DATA);
+
+    await admin.client.publishDataAcl(
+      {
+        id: 'acl-backups',
+        bucket: 'backups',
+        defaultDeny: true,
+        rules: [
+          {
+            id: 'allow-read',
+            action: PolicyRuleAction.POLICY_RULE_ACTION_ALLOW,
+            peerKind: PolicyPeerMatchKind.POLICY_PEER_MATCH_KIND_ID,
+            peerId: peer,
+            realmId: '',
+            taint: '',
+            keyPrefix: 'daily/',
+            ops: 'get,list',
+            priority: 100,
+          },
+        ],
+        residencyTaints: [],
+        residencyRealms: [],
+        canaryBucket: false,
+        canaryPrefixes: ['canary/'],
+        requireJitDekWrap: false,
+        opsPerSec: 500,
+        maxConcurrentStreams: 32,
+      },
+      notAfter,
+      30_000,
+    );
+
+    await admin.client.publishDataFreeze(
+      {
+        id: 'frz-worm',
+        bucket: 'backups',
+        suspect: '',
+        reason: 'quarterly hold',
+        decoyBucket: '',
+      },
+      0n,
+      30_000,
+    );
+
+    await admin.client.publishDataFreeze(
+      {
+        id: 'frz-decoy',
+        bucket: 'backups',
+        suspect: peer,
+        reason: 'suspected exfil',
+        decoyBucket: 'decoy-backups',
+      },
+      notAfter,
+      30_000,
+    );
+
+    await standing();
+
+    const acls = (await admin.client.listDataAcls()).entries;
+    expect(acls).toHaveLength(1);
+    expect(acls[0].policy?.id).toBe('acl-backups');
+    expect(acls[0].policy?.rules).toHaveLength(1);
+    expect(acls[0].policy?.opsPerSec).toBe(500);
+    expect(acls[0].policy?.canaryPrefixes).toEqual(['canary/']);
+
+    const freezes = (await admin.client.listDataFreezes()).entries;
+    expect(freezes).toHaveLength(2);
+    expect(freezes.map((f) => f.policy?.id).sort()).toEqual([
+      'frz-decoy',
+      'frz-worm',
+    ]);
+
+    await holding(Capability.CAPABILITY_DATA);
+    await admin.client.deleteDataAcl('backups', 30_000);
+    await admin.client.deleteDataFreeze('backups', '', 30_000);
+    await admin.client.deleteDataFreeze('backups', peer, 30_000);
+    await standing();
+
+    expect((await admin.client.listDataAcls()).entries).toEqual([]);
+    expect((await admin.client.listDataFreezes()).entries).toEqual([]);
+  });
 });

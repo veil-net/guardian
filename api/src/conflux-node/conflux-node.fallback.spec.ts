@@ -410,6 +410,9 @@ describe('node fallback DTOs and PATCH updates', () => {
     const at = new Date('2030-01-01T00:00:00Z');
     const view = toNodeView({
       ...GENESIS_NODE,
+      dataNode: false,
+      dataZone: null,
+      dataS3Endpoint: null,
       description: '',
       exports: true,
       flows: true,

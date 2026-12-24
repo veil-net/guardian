@@ -28,6 +28,9 @@ const PAGES = [
   { product: "Protect", page: "Access", url: /\/protect\/access$/, heading: "Access" },
   { product: "Protect", page: "Renewals", url: /\/protect\/renewals$/, heading: "Renewals" },
   { product: "Protect", page: "Agent", url: /\/protect\/agent$/, heading: "Agent" },
+  { product: "Data", url: /\/data$/, heading: "Data" },
+  { product: "Data", page: "Buckets", url: /\/data\/buckets$/, heading: "Buckets" },
+  { product: "Data", page: "Activity", url: /\/data\/audit$/, heading: "Activity" },
   { product: "Manage", url: /\/manage$/, heading: "Manage" },
   { product: "Manage", page: "People", url: /\/manage\/people$/, heading: "People" },
   { product: "Manage", page: "Service accounts", url: /\/manage\/service-accounts$/, heading: "Service accounts" },
@@ -82,6 +85,7 @@ test("every product is whole: each page it lists is its own, and no placeholder 
   const products = [
     ["/discover", "Discover", ["Inventory", "Migration plan", "TLS endpoints", "Reports", "Observers"]],
     ["/protect", "Protect", [/^Nodes/, "Realms", "Policies", "Temporary access", "Telemetry", "Access", /^Renewals/, /^Agent/]],
+    ["/data", "Data", ["Buckets", "Activity"]],
     ["/manage", "Manage", ["People", "Service accounts", "Certificates", "Authorities", "Activity"]],
     // Audit's, the last to come: Reviews and the auditors' workspace after Evidence.
     ["/audit", "Audit", ["Tests", "Controls", "Evidence", "Reviews", "Audits"]],
@@ -109,20 +113,20 @@ test("a role sees only the products it may use", async ({ page }) => {
   await asRole(page, "user")
   await page.goto("/overview")
   const products = isMobile(page) ? tabBar(page) : rail(page)
-  for (const name of ["Overview", "Protect"]) await expect(products.getByRole("link", { name, exact: true })).toBeVisible()
+  for (const name of ["Overview", "Protect", "Data"]) await expect(products.getByRole("link", { name, exact: true })).toBeVisible()
   for (const name of ["Discover", "Manage", "Audit", "Stack & compliance", "Settings"])
     await expect(products.getByRole("link", { name, exact: true })).toHaveCount(0)
 
   await asRole(page, "auditor")
   await page.goto("/audit")
-  for (const name of ["Audit", "Discover", "Protect", "Manage"])
+  for (const name of ["Audit", "Discover", "Protect", "Data", "Manage"])
     await expect(products.getByRole("link", { name, exact: true })).toBeVisible()
   for (const name of ["Overview", "Stack & compliance", "Settings"])
     await expect(products.getByRole("link", { name, exact: true })).toHaveCount(0)
 
   await asRole(page, "manager")
   await page.goto("/overview")
-  for (const name of ["Overview", "Discover", "Protect", "Manage", "Audit"])
+  for (const name of ["Overview", "Discover", "Protect", "Data", "Manage", "Audit"])
     await expect(products.getByRole("link", { name, exact: true })).toBeVisible()
   for (const name of ["Stack & compliance", "Settings"])
     await expect(products.getByRole("link", { name, exact: true })).toHaveCount(0)
@@ -290,7 +294,7 @@ test("a phone moves between products with the tab bar, and a product's overview 
   test.skip(!isMobile(page), "the tab bar is a phone's")
   await page.goto("/overview")
   const tabs = tabBar(page)
-  await expect(tabs.getByRole("link")).toHaveText(["Overview", "Discover", "Protect", "Manage", "Audit"])
+  await expect(tabs.getByRole("link")).toHaveText(["Overview", "Discover", "Protect", "Data", "Manage", "Audit"])
   await expect(tabs.getByRole("link", { name: "Overview" })).toHaveAttribute("aria-current", "page")
 
   await tabs.getByRole("link", { name: "Protect" }).click()

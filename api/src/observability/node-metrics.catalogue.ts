@@ -51,6 +51,8 @@ export const GROUPS = [
   'Orders & knowledge',
   'LAN discovery',
   'Observer',
+  'Policy',
+  'Data',
 ] as const;
 
 export type Group = (typeof GROUPS)[number];
@@ -777,6 +779,116 @@ export const CATALOGUE: ChartSpec[] = [
     'Capture copies dropped',
     'per_second',
     rate('anchor_observe_capture_dropped_total'),
+  ),
+
+  // --- policy ---------------------------------------------------------------
+  one(
+    'policy-published',
+    'Policy',
+    'Policy entries published',
+    'per_second',
+    rate('anchor_policy_published_total'),
+  ),
+  byRate(
+    'policy-learned',
+    'Policy',
+    'Policy entries learned',
+    'anchor_policy_learned_total',
+    'how',
+  ),
+  byRate(
+    'policy-refused',
+    'Policy',
+    'Policy entries refused',
+    'anchor_policy_refused_total',
+    'reason',
+  ),
+  one(
+    'policy-held',
+    'Policy',
+    'Policy entries held',
+    'count',
+    gauge('anchor_policy_held'),
+  ),
+
+  // --- data node (anchor/data/1) --------------------------------------------
+  one(
+    'data-ops',
+    'Data',
+    'Data operations',
+    'per_second',
+    rate('anchor_data_ops_total'),
+  ),
+  pair(
+    'data-throughput',
+    'Data',
+    'Data throughput',
+    'bytes_per_second',
+    ['read', rate('anchor_data_read_bytes_total')],
+    ['written', rate('anchor_data_written_bytes_total')],
+  ),
+  one(
+    'data-refused',
+    'Data',
+    'Data operations refused',
+    'per_second',
+    rate('anchor_data_refused_total'),
+  ),
+  one(
+    'data-repairs',
+    'Data',
+    'Shard repairs',
+    'per_second',
+    rate('anchor_data_repairs_total'),
+  ),
+  one(
+    'data-bitrot',
+    'Data',
+    'Bitrot detections',
+    'per_second',
+    rate('anchor_data_bitrot_total'),
+  ),
+  one(
+    'data-canary-hits',
+    'Data',
+    'Canary hits',
+    'per_second',
+    rate('anchor_data_canary_hits_total'),
+  ),
+  one(
+    'data-buckets',
+    'Data',
+    'Data buckets',
+    'count',
+    gauge('anchor_data_buckets'),
+  ),
+  one(
+    'data-objects',
+    'Data',
+    'Data objects',
+    'count',
+    gauge('anchor_data_objects'),
+  ),
+  one(
+    'data-shards',
+    'Data',
+    'Data shards',
+    'count',
+    gauge('anchor_data_shards'),
+  ),
+  one(
+    'data-stored-bytes',
+    'Data',
+    'Data stored',
+    'bytes',
+    gauge('anchor_data_stored_bytes'),
+  ),
+  one(
+    'data-active-streams',
+    'Data',
+    'Active data streams',
+    'count',
+    gauge('anchor_data_active_streams'),
   ),
 ];
 

@@ -288,7 +288,10 @@ test("observe traffic is on unless unticked, and the machine is brought up as it
   await expect(form.getByText("Auditors see its connections, traffic volume and quantum risk, never the content.")).toBeVisible()
   await observe.uncheck()
   await form.getByRole("button", { name: "Next" }).click()
-  await expect(form.getByRole("definition").filter({ hasText: /^Off\s*Change$/ })).toBeVisible()
+  const observeDef = form.getByRole("definition").filter({
+    has: page.getByRole("button", { name: "Change observe traffic", exact: true }),
+  })
+  await expect(observeDef).toHaveText(/^Off\s*Change$/)
 
   const [sent] = await Promise.all([
     page.waitForRequest((r) => r.url().endsWith("/nodes") && r.method() === "POST"),

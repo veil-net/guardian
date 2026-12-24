@@ -62,6 +62,36 @@ describe('the history catalogue', () => {
     expect(stepFor('1h')).toEqual({ step: 30, window: '300s' });
     expect(stepFor('7d')).toEqual({ step: 5040, window: '5040s' });
   });
+
+  it('charts every anchor_policy_* and anchor_data_* metric under Policy and Data', () => {
+    const selector = nodeSelector(NODE);
+    const allQueries = CATALOGUE.flatMap((c) => [
+      ...c.series.map((s) => s.expr(selector, '300s')),
+      ...(c.by ? [c.by.expr(selector, '300s')] : []),
+    ]).join('\n');
+    for (const metric of [
+      'anchor_policy_published_total',
+      'anchor_policy_learned_total',
+      'anchor_policy_refused_total',
+      'anchor_policy_held',
+      'anchor_data_ops_total',
+      'anchor_data_read_bytes_total',
+      'anchor_data_written_bytes_total',
+      'anchor_data_refused_total',
+      'anchor_data_repairs_total',
+      'anchor_data_bitrot_total',
+      'anchor_data_canary_hits_total',
+      'anchor_data_buckets',
+      'anchor_data_objects',
+      'anchor_data_shards',
+      'anchor_data_stored_bytes',
+      'anchor_data_active_streams',
+    ]) {
+      expect(allQueries).toContain(metric);
+    }
+    expect(GROUPS).toContain('Policy');
+    expect(GROUPS).toContain('Data');
+  });
 });
 
 describe('breakdownOf', () => {

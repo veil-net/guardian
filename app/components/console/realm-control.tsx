@@ -159,6 +159,13 @@ export const ACTION: Record<ApiControlEvent["action"], string> = {
   "jit-extended": "extended temporary access on",
   "jit-revoked": "revoked temporary access on",
   "jit-expired": "expired temporary access on",
+  "data-acl-published": "published a data ACL",
+  "data-acl-deleted": "removed a data ACL",
+  "data-freeze-published": "froze data bucket writes",
+  "data-freeze-deleted": "lifted a data bucket freeze",
+  "data-bucket-registered": "registered a data bucket",
+  "data-bucket-updated": "updated a data bucket",
+  "data-bucket-deleted": "removed a data bucket",
 }
 
 export const OUTCOME: Record<ApiControlEvent["outcome"], Tone> = {

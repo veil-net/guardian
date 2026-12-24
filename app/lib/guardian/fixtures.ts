@@ -75,7 +75,7 @@ export const DEPLOYMENT: Deployment = {
   tls: "internal",
   nodeBase: "node:26-trixie-slim",
   ingress: "direct",
-  products: { protect: true, audit: true },
+  products: { protect: true, audit: true, data: true },
   control: "console",
   powers: { telemetry: true, block: true, taint: true, subnets: true, policy: true, data: true },
 }
@@ -242,6 +242,12 @@ interface NodeOpts {
   exit?: boolean
   /** An observer: `conflux observe`, no anchor and no overlay address. */
   obs?: boolean
+  /** Commissioned as a PQC RAID data node (`dataNode: true` hint). */
+  dataNode?: boolean
+  /** Optional site / failure-domain display label for a data node. */
+  dataZone?: string
+  /** Optional read-only S3 gateway listen hint (never credentials). */
+  dataS3Endpoint?: string
   /** Stream-fallback listener settings for genesis nodes. */
   fb?: NodeFallback
 }
@@ -263,6 +269,9 @@ export function makeNode(realm: string, name: string, address: string | null, o:
     gateway: o.gw ?? false,
     exit: o.exit ?? false,
     observer: o.obs ?? false,
+    dataNode: o.dataNode ?? false,
+    dataZone: o.dataZone ?? null,
+    dataS3Endpoint: o.dataS3Endpoint ?? null,
     fallback: realm === GUARDIAN_REALM_ID ? (o.fb ?? DEFAULT_GENESIS_FALLBACK) : null,
     taints: o.taints ?? (realm === GUARDIAN_REALM_ID ? [] : [realm]),
     anchor: `anchor1${h32(name, 38)}`,
@@ -289,12 +298,12 @@ export const NODES: ConfluxNode[] = [
   N("g", "genesis-3", "10.0.0.3", { pub: "203.0.113.40:4700", na: "2026-10-20T00:00:00Z", lr: "2026-09-20T03:02:00Z", ia: "2026-06-03T11:00:00Z", desc: "Cloud relay for field units." }),
   N("office", "gateway-1", "10.20.0.1", { na: "2026-10-20T00:00:00Z", desc: "conflux up --subnet 192.168.20.0/24" }),
   N("office", "gateway-2", "10.20.0.50", { na: "2026-10-19T00:00:00Z", desc: "Pinned address — written into the site firewall.", ow: "m.hale" }),
-  N("office", "ws-ops-01", "10.20.0.5", { na: "2026-10-18T00:00:00Z", lr: "2026-09-18T08:00:00Z" }),
-  N("office", "ws-ops-02", "10.20.0.6", { na: "2026-10-18T00:00:00Z", lr: "2026-09-18T08:03:00Z" }),
+  N("office", "ws-ops-01", "10.20.0.5", { na: "2026-10-18T00:00:00Z", lr: "2026-09-18T08:00:00Z", dataNode: true, dataZone: "site-a", dataS3Endpoint: "overlay:9000" }),
+  N("office", "ws-ops-02", "10.20.0.6", { na: "2026-10-18T00:00:00Z", lr: "2026-09-18T08:03:00Z", dataNode: true, dataZone: "site-b", dataS3Endpoint: "overlay:9000" }),
   N("office", "ws-ops-03", "10.20.0.7", { na: "2026-09-27T00:00:00Z", lr: "2026-08-28T07:50:00Z", desc: "Has not renewed on its timer for 26 days." }),
   N("office", "ws-ops-04", "10.20.0.8", { na: "2026-10-17T00:00:00Z", lr: "2026-09-17T09:31:00Z", fl: false }),
   N("field", "uplink-1", "10.30.0.1", { na: "2026-10-21T00:00:00Z", lr: "2026-09-21T12:00:00Z", desc: "Vehicle uplink over --uplink /dev/ttyUSB0:115200." }),
-  N("field", "rugged-01", "10.30.0.10", { na: "2026-10-16T00:00:00Z", lr: "2026-09-16T06:20:00Z" }),
+  N("field", "rugged-01", "10.30.0.10", { na: "2026-10-16T00:00:00Z", lr: "2026-09-16T06:20:00Z", dataNode: true, dataZone: "field-east", dataS3Endpoint: "overlay:9000" }),
   N("field", "rugged-02", "10.30.0.11", { na: "2026-10-12T00:00:00Z", lr: "2026-09-12T15:45:00Z" }),
   N("field", "rugged-03", "10.30.0.12", { na: "2026-09-29T00:00:00Z", lr: "2026-08-30T10:00:00Z" }),
   N("field", "rugged-04", "10.30.0.13", { na: "2026-09-12T00:00:00Z", lr: "2026-08-13T09:00:00Z", desc: "On a shelf since August. Will renew on its next start and keep its address." }),
@@ -451,6 +460,7 @@ export function fixtureManifest(n: ConfluxNode, deployment: Deployment, cidr: st
     useExit: false,
     ...(!genesis && !n.gateway && n.address ? { ipv4: `${n.address}/${cidr.split("/")[1]}` } : {}),
     ...(genesis ? { relay: true, ...(Number.isInteger(port) && port > 0 ? { listenPort: port } : {}) } : {}),
+    ...(n.dataNode ? { dataNode: true } : {}),
     ...(genesis && fb && fb.carriers !== "none"
       ? {
           fallbackListen: `:${fb.listenPort}`,

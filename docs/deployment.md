@@ -507,11 +507,11 @@ node blocks, compartment moves, and subnet updates:
 All actions and issued control credentials are logged in `control_events`. Edit
 `secrets/.env` and re-run `./setup.sh` to toggle this setting.
 
-### A stack that only discovers: Protect and Audit
+### Console products: Protect, Audit, and Data
 
-The console always shows Discover and Manage. `GUARDIAN_PROTECT` and
-`GUARDIAN_AUDIT` (each `on` by default, asked by the wizard) show or hide the
-other two:
+The console always shows Discover and Manage. `GUARDIAN_PROTECT`,
+`GUARDIAN_AUDIT`, and `GUARDIAN_DATA` (each `on` by default, asked by the
+wizard) show or hide the other three:
 
 - **`GUARDIAN_PROTECT=off`:** no Protect in the rail, sidebar, tab bar, jump list
   or Overview, and its addresses answer not found. Machines are commissioned as
@@ -521,9 +521,12 @@ other two:
   to connect an AI, since a user's agent lives under Protect.
 - **`GUARDIAN_AUDIT=off`:** no Audit, the same way, for a manager who reads it
   too. An auditor lands in Discover.
+- **`GUARDIAN_DATA=off`:** no Data (storage cluster, buckets, ACLs, WORM locks
+  and data activity) in the rail, sidebar, tab bar or Overview, and `/data*`
+  addresses answer not found.
 
 They hide screens alone: the app reads them, the API never does, and every route
-answers as it would with both on. Settings shows which are on. Edit
+answers as it would with all three on. Settings shows which are on. Edit
 `secrets/.env` and re-run `./setup.sh` to change them.
 
 ## After first run

@@ -238,3 +238,50 @@ export function refusedRecord(
       .map(([key, value]) => keyValue(key, value)),
   };
 }
+
+const D = 'anchor.data.';
+
+/**
+ * One `anchor.data_op` record as anchor exports it (`otelbridge/records.go`,
+ * `EmitDataOp`). `latency_ms` is encoded as a `doubleValue`, matching Go's
+ * `attribute.Float64`.
+ */
+export function dataOpRecord(
+  over: Record<string, Attribute | undefined> = {},
+  at: { time?: number } = {},
+): Record<string, unknown> {
+  const time = at.time ?? Date.now() - 60_000;
+  const attributes: Record<string, Attribute | undefined> = {
+    [`${D}op`]: 'PUT',
+    [`${D}outcome`]: 'ok',
+    [`${D}bytes`]: 4096,
+    [`${D}latency_ms`]: 12.5,
+    [`${D}caller_anchor_id`]: 'anchor1caller',
+    [`${D}caller_realm_path`]: 'office',
+    [`${D}bucket`]: 'backups',
+    [`${D}object_id`]: 'db/2026-12-23.snap',
+    [`${D}manifest_version`]: 'v1',
+    [`${D}shard_index`]: 0,
+    [`${D}rule_id`]: 'rule-1',
+    [`${D}grant_id`]: undefined,
+    [`${D}pqc_suite`]: 'ML-KEM-1024+AES-256-GCM',
+    ...over,
+  };
+  return {
+    timeUnixNano: nanos(time).toString(),
+    observedTimeUnixNano: nanos(Date.now()).toString(),
+    severityNumber: 9,
+    severityText: 'INFO',
+    eventName: 'anchor.data_op',
+    body: {
+      stringValue: `data ${String(attributes[`${D}op`] ?? '')} ${String(attributes[`${D}bucket`] ?? '')}/${String(attributes[`${D}object_id`] ?? '')} (${String(attributes[`${D}outcome`] ?? '')})`,
+    },
+    attributes: Object.entries(attributes)
+      .filter((e): e is [string, Attribute] => e[1] !== undefined)
+      .map(([key, value]) =>
+        key === `${D}latency_ms` && typeof value === 'number'
+          ? { key, value: { doubleValue: value } }
+          : keyValue(key, value),
+      ),
+  };
+}

@@ -203,6 +203,16 @@ export function useOperator(options?: { poll?: boolean; includeOutsider?: boolea
       jitWrite: products.protect && (isAdmin || (role === "manager" && canOperateAnyRealm)),
       /** Admin-only honeypot redirect and promote-to-block (`node-control:write`). */
       redirect: products.protect && isAdmin,
+      /** Data product nav visibility (Admin, Auditor, Manager, and owned-node-scoped User), unless GUARDIAN_DATA is off. */
+      data: products.data && (isAdmin || isAuditorOnly || isManager || isUserOnly),
+      /** Data cluster, buckets, ACLs, and freezes reads (Admin + Auditor read-only + Manager). */
+      dataRead: products.data && (isAdmin || isAuditorOnly || isManager),
+      /** Data bucket, ACL, and freeze writes (Admin + Manager operating a realm). */
+      dataWrite: products.data && (isAdmin || (role === "manager" && canOperateAnyRealm)),
+      /** Admin-only decoy bucket redirection on suspect freezes (`data-nodes:write` + `node-control:write`). */
+      dataDecoy: products.data && isAdmin,
+      /** Data operation audit reads (Admin + Auditor + Manager + User scoped to owned nodes). */
+      dataAudit: products.data && (isAdmin || isAuditorOnly || isManager || isUserOnly),
     },
     /** Which products this deployment's console shows beside Discover and Manage. */
     products,

@@ -12,14 +12,16 @@ import {
 import { SkipThrottle } from '@nestjs/throttler';
 
 import { Public } from '../auth/decorators';
+import { DataAuditService } from '../data-nodes/data-audit.service';
 import { FlowRecordsService } from '../flow-records/flow-records.service';
 import { InventoryService } from './inventory.service';
 import { OtlpTokenGuard } from './otlp.guard';
 import { observedFlows } from './otlp.logs';
 
 /**
- * Where the collector hands over observed flows, probe summaries and refusals: OTLP/HTTP, JSON, `POST
- * /otlp/v1/logs` (collector/config.yaml, `otlp_http/inventory`).
+ * Where the collector hands over observed flows, probe summaries, refusals,
+ * and data ops: OTLP/HTTP, JSON, `POST /otlp/v1/logs` (collector/config.yaml,
+ * `otlp_http/inventory`).
  *
  * **Never reachable from outside the stack.** caddy routes nothing here — its
  * OTLP paths go to the collector — and the console's backend-for-frontend
@@ -42,13 +44,9 @@ import { observedFlows } from './otlp.logs';
  * and drops one answered anything else); a body that is not OTLP stays the
  * 400 it is.
  *
- * **Two stores, one batch.** Each record is kept whole in the flow store
- * (`FlowRecordsService`, which keeps probe summaries and refusals beside the
- * flows, and never hands them on) and then folded into the inventory. The store goes
- * first and skips a record it already holds, so a batch the inventory could
- * not take is sent again and lands once in each: a 503 from either is a batch
- * the inventory has not counted. So a batch the flow store cannot take is not
- * folded into the inventory either, until it can.
+ * **Three stores, one batch.** Each record is kept whole in the flow store
+ * (`FlowRecordsService`), `anchor.data_op` records are written idempotently via
+ * `DataAuditService`, and then flows are folded into the inventory.
  */
 @Controller('otlp')
 @Public()
@@ -59,6 +57,7 @@ export class OtlpController {
   constructor(
     private readonly inventory: InventoryService,
     private readonly records: FlowRecordsService,
+    private readonly dataAudit: DataAuditService,
   ) {}
 
   @Post('v1/logs')
@@ -67,9 +66,10 @@ export class OtlpController {
   async logs(@Body() body: unknown): Promise<Record<string, never>> {
     const batch = observedFlows(body);
     try {
-      // The batch's active nodes, read once for both.
+      // The batch's active nodes, read once for all stores.
       const realms = await this.records.activeRealms(batch);
       await this.records.ingest(batch, realms);
+      await this.dataAudit.ingest(batch, realms);
       await this.inventory.ingest(batch, new Set(realms.keys()));
     } catch (error) {
       if (error instanceof HttpException) throw error;

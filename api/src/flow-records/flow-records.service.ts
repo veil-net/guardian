@@ -204,13 +204,16 @@ export class FlowRecordsService
    * batch's nodes: what it counts as active holds for the inventory too.
    */
   async activeRealms(
-    batch: Pick<Batch, 'flows' | 'probes' | 'refusals'>,
+    batch: Pick<Batch, 'flows' | 'probes' | 'refusals' | 'dataOps'>,
   ): Promise<Map<string, string>> {
     const named = [
       ...new Set(
-        [...batch.flows, ...batch.probes, ...batch.refusals].map(
-          (r) => r.nodeId,
-        ),
+        [
+          ...batch.flows,
+          ...batch.probes,
+          ...batch.refusals,
+          ...batch.dataOps,
+        ].map((r) => r.nodeId),
       ),
     ].filter((id) => UUID.test(id));
     if (named.length === 0) return new Map();

@@ -352,6 +352,13 @@ export type ApiControlAction =
   | "jit-extended"
   | "jit-revoked"
   | "jit-expired"
+  | "data-acl-published"
+  | "data-acl-deleted"
+  | "data-freeze-published"
+  | "data-freeze-deleted"
+  | "data-bucket-registered"
+  | "data-bucket-updated"
+  | "data-bucket-deleted"
 
 /** `GET /realms/:id/control-events`: one action an operator took, refusals included. */
 export interface ApiControlEvent {
@@ -414,6 +421,12 @@ export interface ApiNode {
   exit: boolean
   /** An observer: a member that runs `conflux observe`, no anchor and no overlay address. */
   observer: boolean
+  /** Commissioned as a PQC RAID data node (`dataNode: true` hint in manifest). */
+  dataNode: boolean
+  /** Optional site / failure-domain display label for a data node. */
+  dataZone: string | null
+  /** Optional read-only S3 gateway listen hint (never credentials). */
+  dataS3Endpoint: string | null
   fallback: NodeFallback | null
   notAfter: string
   exports: boolean
@@ -508,6 +521,12 @@ export interface CommissionBody {
   exit?: boolean
   /** An observer: no anchor, no overlay address, flows on (member nodes only). */
   observer?: boolean
+  /** PQC RAID data-node hint (genesis, member, or gateway; refused on observers). */
+  dataNode?: boolean
+  /** Optional site / failure-domain display label (requires `dataNode: true`). */
+  dataZone?: string
+  /** Optional read-only S3 gateway listen hint (requires `dataNode: true`). */
+  dataS3Endpoint?: string
   /** Stream-fallback listener settings (genesis nodes only). */
   fallback?: NodeFallback
 }

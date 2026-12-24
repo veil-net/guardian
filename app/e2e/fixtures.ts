@@ -33,11 +33,12 @@ export async function asRole(
 }
 
 /**
- * The fixture console with products turned off, as GUARDIAN_PROTECT=off and
- * GUARDIAN_AUDIT=off turn them off: the `guardian_fixture_off` cookie, which
- * only the fixture mode reads. Call it before the first navigation.
+ * The fixture console with products turned off, as GUARDIAN_PROTECT=off,
+ * GUARDIAN_AUDIT=off and GUARDIAN_DATA=off turn them off: the
+ * `guardian_fixture_off` cookie, which only the fixture mode reads. Call it
+ * before the first navigation.
  */
-export async function productsOff(page: Page, ...off: ("protect" | "audit")[]) {
+export async function productsOff(page: Page, ...off: ("protect" | "audit" | "data")[]) {
   const url = base.info().project.use.baseURL ?? "http://localhost:3210"
   await page.context().addCookies([{ name: "guardian_fixture_off", value: off.join(","), url }])
 }

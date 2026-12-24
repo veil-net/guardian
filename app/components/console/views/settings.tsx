@@ -138,6 +138,12 @@ function SettingsAdminView() {
       src: "GUARDIAN_AUDIT · secrets/.env",
     },
     {
+      k: "Data",
+      d: "Encrypted object storage: cluster health, buckets, ACL policies, WORM locks and operation audit.",
+      v: g.products.data ? "On" : "Off",
+      src: "GUARDIAN_DATA · secrets/.env",
+    },
+    {
       k: "Node.js base image",
       d: "The Node.js runtime image. A FIPS-validated build is optional and takes 30–60 minutes to compile.",
       v: deployment.nodeBase,

@@ -114,6 +114,8 @@ spec:
               value: {{ if .Values.console.protect }}"on"{{ else }}"off"{{ end }}
             - name: GUARDIAN_AUDIT
               value: {{ if .Values.console.audit }}"on"{{ else }}"off"{{ end }}
+            - name: GUARDIAN_DATA
+              value: {{ if .Values.console.data }}"on"{{ else }}"off"{{ end }}
             - name: GUARDIAN_INGRESS
               value: {{ if .Values.cloudflared.enabled }}"cloudflare"{{ else }}"direct"{{ end }}
             - name: OIDC_CLIENT_ID

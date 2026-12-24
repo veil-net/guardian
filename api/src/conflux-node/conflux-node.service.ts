@@ -52,6 +52,8 @@ import {
   nodeViewColumns,
   RENEWAL_COUNT_CAP,
   toRealmRenewalView,
+  validateDataZone,
+  validateS3Endpoint,
   type CommissionNodeFallbackDto,
   type NodeViewRow,
   type RealmRenewalSummary,
@@ -360,6 +362,12 @@ export class ConfluxNodeService {
     exit?: boolean;
     /** Observer only (member nodes only): `conflux observe`, no anchor, no overlay IPv4. */
     observer?: boolean;
+    /** PQC RAID data-node hint (genesis, member, or gateway; refused on observers). */
+    dataNode?: boolean;
+    /** Optional failure-domain / site display label for a data node. */
+    dataZone?: string;
+    /** Optional read-only S3 gateway listen hint (`overlay:<port>` or `<ip>:<port>`). */
+    dataS3Endpoint?: string;
     /** Stream-fallback listener settings (genesis nodes only). */
     fallback?: CommissionNodeFallbackDto;
     /** The commissioner, who owns the machine until a manager hands it on. */
@@ -459,6 +467,39 @@ export class ConfluxNodeService {
       }
     }
 
+    const dataNode = options.dataNode === true;
+    const dataZoneRaw =
+      typeof options.dataZone === 'string'
+        ? options.dataZone.trim()
+        : undefined;
+    const dataS3Raw =
+      typeof options.dataS3Endpoint === 'string'
+        ? options.dataS3Endpoint.trim()
+        : undefined;
+
+    if (dataNode && observer) {
+      throw new BadRequestException(
+        'An observer runs no anchor and cannot be commissioned as a dataNode.',
+      );
+    }
+    if (!dataNode && (dataZoneRaw || dataS3Raw)) {
+      throw new BadRequestException(
+        'dataZone and dataS3Endpoint require dataNode: true.',
+      );
+    }
+    let dataZone: string | null = null;
+    if (dataZoneRaw) {
+      const zoneErr = validateDataZone(dataZoneRaw);
+      if (zoneErr) throw new BadRequestException(zoneErr);
+      dataZone = dataZoneRaw;
+    }
+    let dataS3Endpoint: string | null = null;
+    if (dataS3Raw) {
+      const s3Err = validateS3Endpoint(dataS3Raw);
+      if (s3Err) throw new BadRequestException(s3Err);
+      dataS3Endpoint = dataS3Raw;
+    }
+
     // Before an identity is drawn, so a deployment with no realm credential
     // refuses without having minted a key for a machine that cannot be
     // admitted; and kept, for the manifest at the end.
@@ -530,6 +571,9 @@ export class ConfluxNodeService {
             gateway,
             exit,
             observer,
+            dataNode,
+            dataZone,
+            dataS3Endpoint,
             fallback,
             chain: credential.chain,
             notAfter: new Date(credential.notAfter),

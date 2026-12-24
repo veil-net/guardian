@@ -99,12 +99,16 @@ export const METRIC_GROUPS = [
   "Orders & knowledge",
   "LAN discovery",
   "Observer",
+  "Policy",
+  "Data",
   "Other",
 ] as const
 
 /** Each group by the names it takes, first match wins: see `groupOfMetric`. */
 const GROUP_RULES: [RegExp, (typeof METRIC_GROUPS)[number]][] = [
   [/^(observed_flows|observe_)/, "Observer"],
+  [/^policy_/, "Policy"],
+  [/^data_/, "Data"],
   [/^lan_/, "LAN discovery"],
   [/^(rtt|path_cost)/, "Latency"],
   [/^resource_/, "Resources"],

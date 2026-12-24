@@ -849,5 +849,47 @@ describe('policies.dto', () => {
       expect(ipInCidr('10.0.0.4', '10.0.0.0/24')).toBe(true);
       expect(cidrContains('10.0.0.0/16', '10.0.1.0/24')).toBe(true);
     });
+    it('collects and redacts data-acl taints as defense-in-depth', () => {
+      expect(
+        redactPolicySpecTaints('data-acl', {
+          residencyTaints: ['eu-west'],
+          rules: [
+            {
+              id: 'r1',
+              peerKind: 'taint',
+              taint: 'secret-taint',
+              ops: ['get'],
+            },
+          ],
+        }),
+      ).toEqual({
+        residencyTaints: [],
+        residencyTaintCount: 1,
+        rules: [
+          { id: 'r1', peerKind: 'taint', taintRedacted: true, ops: ['get'] },
+        ],
+      });
+      expect(
+        collectPolicySpecTaints('data-acl', {
+          residencyTaints: ['eu-west'],
+          rules: [
+            {
+              id: 'r1',
+              peerKind: 'taint',
+              taint: 'secret-taint',
+              ops: ['get'],
+            },
+          ],
+        }).sort(),
+      ).toEqual(['eu-west', 'secret-taint']);
+      expect(
+        redactPolicySpecTaints('data-acl', {
+          residencyTaints: ['secret-zone'],
+        }),
+      ).toEqual({
+        residencyTaints: [],
+        residencyTaintCount: 1,
+      });
+    });
   });
 });

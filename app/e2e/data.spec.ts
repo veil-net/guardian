@@ -1,0 +1,126 @@
+import { asRole, dialog, expect, isMobile, productsOff, rail, tabBar, test } from "./fixtures"
+
+const products = (page: import("@playwright/test").Page) => (isMobile(page) ? tabBar(page) : rail(page))
+
+test("data overview shows storage nodes, zones, active freezes, and scrub CLI", async ({ page }) => {
+  await page.goto("/data")
+  await expect(page.getByRole("heading", { level: 1, name: "Data", exact: true })).toBeVisible()
+  await expect(page.getByRole("button", { name: "ws-ops-01", exact: true })).toBeVisible()
+  await expect(page.getByRole("button", { name: "ws-ops-02", exact: true })).toBeVisible()
+  await expect(page.getByRole("button", { name: "rugged-01", exact: true })).toBeVisible()
+  await expect(page.getByText("Quarterly compliance hold")).toBeVisible()
+  await expect(page.getByText("Indefinite hold")).toBeVisible()
+
+  await page.getByRole("button", { name: "ws-ops-01", exact: true }).click()
+  const sheet = page.locator("[data-slot=sheet-content]")
+  await expect(sheet).toBeVisible()
+  await expect(sheet).toContainText("sudo conflux datanode scrub")
+})
+
+test("buckets CRUD, IdP-free ACL editor, and access simulator", async ({ page }) => {
+  await page.goto("/data/buckets?realm=office")
+  await expect(page.getByRole("heading", { level: 1, name: "Buckets", exact: true })).toBeVisible()
+
+  // Register bucket with validation error first, then valid name.
+  await page.getByRole("button", { name: "Register bucket" }).click()
+  const reg = dialog(page, "Register bucket")
+  await reg.getByLabel("Bucket name").fill("BAD_NAME")
+  await reg.getByRole("button", { name: "Register bucket" }).click()
+  await expect(reg.getByRole("alert")).toContainText("lowercase")
+  await reg.getByLabel("Bucket name").fill("mission-archive")
+  await reg.getByLabel("Description").fill("Mission artifacts")
+  await reg.getByRole("button", { name: "Register bucket" }).click()
+
+  const sheet = page.locator("[data-slot=sheet-content]")
+  await expect(sheet).toContainText("mission-archive")
+  await expect(sheet).toContainText("sudo conflux data rotate-key -bucket mission-archive -reencrypt")
+
+  // Access rules tab must remain IdP-free in PR 4.
+  await sheet.getByRole("tab", { name: "Access rules" }).click()
+  await sheet.getByRole("button", { name: "Add rule" }).click()
+  const subjectSelect = sheet.getByLabel("Rule 1 subject")
+  const options = await subjectSelect.locator("option").allTextContents()
+  expect(options).toEqual(["Any node", "Node ID", "Realm", "Compartment (taint)"])
+  await subjectSelect.selectOption("any")
+  await sheet.getByRole("button", { name: "Publish ACL policy" }).click()
+  await expect(sheet.getByRole("button", { name: "Save ACL policy" })).toBeVisible()
+
+  // Close sheet and run simulator.
+  await page.keyboard.press("Escape")
+  await page.getByRole("button", { name: "Test bucket access" }).click()
+  const sim = dialog(page, "Test bucket access")
+  await sim.getByLabel("Bucket").selectOption("classified-intel")
+  await sim.getByLabel("Object key (optional)").fill("canary/probe.txt")
+  await sim.getByRole("button", { name: "Run simulation" }).click()
+  await expect(sim).toContainText("Canary triggered")
+})
+
+test("whole-bucket WORM hold requires typed bucket name and enforces decoy admin RBAC", async ({ page }) => {
+  await page.goto("/data/buckets?realm=office")
+  await page.getByRole("button", { name: /field-telemetry/ }).click()
+  const sheet = page.locator("[data-slot=sheet-content]")
+  await sheet.getByRole("button", { name: "Lock or freeze" }).click()
+
+  const lock = dialog(page, "Lock or freeze field-telemetry")
+  await lock.getByLabel("Reason").fill("Legal preservation")
+  await lock.getByLabel("Type field-telemetry to confirm").fill("wrong-name")
+  await lock.getByRole("button", { name: "Apply WORM hold" }).click()
+  await expect(lock.getByRole("alert")).toContainText('Type "field-telemetry"')
+  await lock.getByLabel("Type field-telemetry to confirm").fill("field-telemetry")
+  await lock.getByRole("button", { name: "Apply WORM hold" }).click()
+
+  await sheet.getByRole("tab", { name: /Locks & freezes/ }).click()
+  await expect(sheet).toContainText("Legal preservation")
+  await expect(sheet).toContainText("Indefinite hold")
+  await sheet.getByRole("button", { name: "Lift" }).click()
+  await dialog(page, "Lift freeze on field-telemetry?").getByRole("button", { name: "Lift freeze" }).click()
+  await expect(sheet).toContainText("No active holds or freezes")
+
+  // Manager cannot see decoy redirect option or lift a decoy freeze.
+  await asRole(page, "manager")
+  await page.goto("/data")
+  await expect(page.getByText("Admin only")).toBeVisible()
+  await page.goto("/data/buckets?realm=office")
+  await page.getByRole("button", { name: /classified-intel/ }).click()
+  await page.locator("[data-slot=sheet-content]").getByRole("button", { name: "Lock or freeze" }).click()
+  const mgrLock = dialog(page, "Lock or freeze classified-intel")
+  await mgrLock.getByRole("tab", { name: "Suspect caller" }).click()
+  await expect(mgrLock.getByLabel(/Decoy redirect bucket/)).toHaveCount(0)
+})
+
+test("auditor sees read-only views with redacted taints", async ({ page }) => {
+  await asRole(page, "auditor")
+  await page.goto("/data/buckets?realm=office")
+  await expect(page.getByRole("button", { name: "Register bucket" })).toHaveCount(0)
+  await page.getByRole("button", { name: /classified-intel/ }).click()
+  const sheet = page.locator("[data-slot=sheet-content]")
+  await sheet.getByRole("tab", { name: "Access rules" }).click()
+  await expect(sheet).toContainText("Compartment (taint) selectors are redacted")
+  await expect(sheet.getByRole("button", { name: "Save ACL policy" })).toHaveCount(0)
+})
+
+test("activity log filters operations and scopes guardian-user to owned nodes", async ({ page }) => {
+  await page.goto("/data/audit")
+  await expect(page.getByRole("heading", { level: 1, name: "Activity", exact: true })).toBeVisible()
+  await page.getByLabel("Filter by operation").selectOption("CANARY_HIT")
+  await expect(page.getByText("canary/keys-export-2026.tar")).toBeVisible()
+  await page.getByText("canary/keys-export-2026.tar").click()
+  await expect(page.locator("[data-slot=sheet-content]")).toContainText("ML-KEM-1024/ML-DSA-87")
+  await page.keyboard.press("Escape")
+
+  // User lands on /data/audit and does not see m.hale's bench-1 or gateway-2 ops.
+  await asRole(page, "user")
+  await page.goto("/data")
+  await expect(page).toHaveURL(/\/data\/audit$/)
+  await expect(page.getByText("Data operations involving nodes you own.")).toBeVisible()
+  await expect(page.getByText("lab-scratch")).toHaveCount(0)
+  await expect(page.getByText("field-telemetry")).toHaveCount(0)
+})
+
+test("GUARDIAN_DATA=off hides Data across console", async ({ page }) => {
+  await productsOff(page, "data")
+  await page.goto("/overview")
+  await expect(products(page).getByRole("link", { name: "Data", exact: true })).toHaveCount(0)
+  await page.goto("/data")
+  await expect(page.getByText("This page could not be found.")).toBeVisible()
+})

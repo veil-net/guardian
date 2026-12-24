@@ -88,6 +88,9 @@ export class ConfluxNodeController {
       gateway: body.gateway,
       exit: body.exit,
       observer: body.observer,
+      dataNode: body.dataNode,
+      dataZone: body.dataZone,
+      dataS3Endpoint: body.dataS3Endpoint,
       fallback: body.fallback,
       issuedBy: actor,
     });

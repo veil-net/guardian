@@ -84,10 +84,11 @@ loginBanner:
   title: ""
   text: ""
 
-# Console product visibility flags (`protect` and `audit`). Discover is always on.
+# Console product visibility flags (`protect`, `audit`, and `data`). Discover is always on.
 console:
   protect: true
   audit: true
+  data: true
 
 # Overlay, renewal, telemetry, and control plane settings.
 overlay:

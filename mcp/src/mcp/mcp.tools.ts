@@ -2330,6 +2330,209 @@ export function registerGuardianTools(
     );
   }
 
+  // --- Data plane (anchor/data/1) -------------------------------------------
+  // Host-local RPCs (CreateBucket, RotateBucketKey, ScrubDataNode) are
+  // intentionally NOT exposed as MCP tools (operator CLI on the data node).
+  const DATA_BUCKET = z
+    .string()
+    .min(1)
+    .max(63)
+    .regex(
+      /^[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?$/,
+      'must be lowercase ASCII letters, digits, hyphens, or dots starting and ending with a letter or digit',
+    )
+    .refine((v) => !v.includes('..'), 'must not contain ".."');
+
+  const DATA_FREEZE_TTL = z
+    .number()
+    .int()
+    .min(1)
+    .max(60)
+    .describe(
+      'Mandatory TTL in minutes (1-60); automatically expires on its own',
+    );
+
+  register(
+    'query_data_ops',
+    ['data-audit:read'],
+    {
+      title: 'Query Data Operations Audit',
+      description:
+        'Queries observed PQC RAID data-node operations (anchor.data_op), refusals, corruption alerts, and canary hits.',
+      inputSchema: {
+        realmId: UUID.optional().describe('Optional realm UUID filter'),
+        bucket: DATA_BUCKET.optional().describe('Optional bucket name filter'),
+        op: z
+          .string()
+          .min(1)
+          .max(64)
+          .optional()
+          .describe(
+            'Optional operation filter (e.g. GET, PUT, KEY_ROTATE, CANARY_HIT)',
+          ),
+        outcome: z
+          .string()
+          .min(1)
+          .max(64)
+          .optional()
+          .describe('Optional outcome filter (e.g. ok, refused, corrupt)'),
+        nodeId: UUID.optional().describe('Optional data node UUID filter'),
+        callerAnchorId: ANCHOR_ID.optional().describe(
+          'Optional caller Anchor ID filter',
+        ),
+        from: z
+          .string()
+          .optional()
+          .describe('Optional RFC 3339 start timestamp'),
+        to: z.string().optional().describe('Optional RFC 3339 end timestamp'),
+        limit: z
+          .number()
+          .int()
+          .min(1)
+          .max(200)
+          .optional()
+          .describe('Page size (1-200)'),
+        cursor: z
+          .string()
+          .min(1)
+          .max(256)
+          .optional()
+          .describe('Opaque pagination cursor'),
+      },
+      annotations: READ_ONLY,
+    },
+    ({ realmId, ...filters }) => {
+      const path = realmId
+        ? `/realms/${encodeURIComponent(realmId)}/data/audit`
+        : '/data/audit';
+      const query: Record<string, string | number | boolean> = {};
+      for (const [k, v] of Object.entries(filters)) {
+        if (v !== undefined) query[k] = v;
+      }
+      return api.get(
+        path,
+        ctx,
+        Object.keys(query).length > 0 ? query : undefined,
+      );
+    },
+  );
+
+  register(
+    'get_data_cluster_health',
+    ['data-nodes:read'],
+    {
+      title: 'Get Data Cluster Health',
+      description:
+        'Returns PQC RAID data-node fleet health, zone distribution, Prometheus anchor_data_* totals, active freezes, and 24h event counts.',
+      inputSchema: {
+        realmId: UUID.optional().describe('Optional realm UUID filter'),
+      },
+      annotations: READ_ONLY,
+    },
+    ({ realmId }) =>
+      api.get(
+        realmId
+          ? `/realms/${encodeURIComponent(realmId)}/data/cluster`
+          : '/data/cluster',
+        ctx,
+      ),
+  );
+
+  register(
+    'freeze_data_bucket',
+    ['data-nodes:write'],
+    {
+      title: 'Freeze Data Bucket',
+      description:
+        'Publishes a TTL-bounded (1-60 min) PolicyDataFreeze entry against a bucket and/or suspect AnchorID. decoyBucket requires both data-nodes:write and node-control:write.',
+      inputSchema: {
+        realmId: UUID.describe('Realm UUID'),
+        bucket: DATA_BUCKET.optional().describe('Target bucket name'),
+        suspect: ANCHOR_ID.optional().describe(
+          'Optional suspect caller Anchor ID',
+        ),
+        reason: z
+          .string()
+          .trim()
+          .min(1)
+          .max(256)
+          .refine(
+            (s) => Buffer.byteLength(s, 'utf8') <= 256,
+            'must be at most 256 UTF-8 bytes',
+          )
+          .optional()
+          .describe('Optional audit reason (<= 256 UTF-8 bytes)'),
+        decoyBucket: DATA_BUCKET.optional().describe(
+          'Optional decoy bucket for transparent suspect read redirection (requires node-control:write)',
+        ),
+        durationMinutes: DATA_FREEZE_TTL,
+      },
+      annotations: DESTRUCTIVE,
+    },
+    ({ realmId, bucket, suspect, reason, decoyBucket, durationMinutes }) => {
+      if (!bucket && !suspect) {
+        return Promise.reject(
+          new Error(
+            'A data freeze must name a bucket, a suspect AnchorID, or both.',
+          ),
+        );
+      }
+      if (decoyBucket) {
+        if (!hasPermission(caller.scopes, 'node-control:write')) {
+          return Promise.reject(
+            new Error(
+              'decoyBucket redirect requires both data-nodes:write and node-control:write permissions.',
+            ),
+          );
+        }
+        if (!bucket || !suspect) {
+          return Promise.reject(
+            new Error('decoyBucket redirect requires both bucket and suspect.'),
+          );
+        }
+        if (decoyBucket === bucket) {
+          return Promise.reject(
+            new Error('decoyBucket must differ from the target bucket.'),
+          );
+        }
+      }
+      const notAfter = new Date(
+        Date.now() + durationMinutes * 60_000,
+      ).toISOString();
+      return api.post(
+        `/realms/${encodeURIComponent(realmId)}/data/freezes`,
+        ctx,
+        {
+          ...(bucket ? { bucket } : {}),
+          ...(suspect ? { suspect } : {}),
+          ...(reason ? { reason } : {}),
+          ...(decoyBucket ? { decoyBucket } : {}),
+          notAfter,
+        },
+      );
+    },
+  );
+
+  register(
+    'unfreeze_data_bucket',
+    ['data-nodes:write'],
+    {
+      title: 'Unfreeze Data Bucket',
+      description:
+        'Removes an active PolicyDataFreeze entry by ID. Removing a freeze with decoyBucket requires both data-nodes:write and node-control:write.',
+      inputSchema: {
+        realmId: UUID.describe('Realm UUID'),
+        freezeId: UUID.describe('Data freeze policy row UUID'),
+      },
+      annotations: DESTRUCTIVE,
+    },
+    ({ realmId, freezeId }) =>
+      api.delete(
+        `/realms/${encodeURIComponent(realmId)}/data/freezes/${encodeURIComponent(freezeId)}`,
+        ctx,
+      ),
+  );
+
   registerHuntTools(register, api, ctx, caller);
   registerPlanTools(register, api, ctx, caller);
 

@@ -41,9 +41,9 @@ test("Discover sums every realm's inventory, its mix has words, and it leads to 
 
 test("needs attention groups by severity, worst first, and each row leads to where it is dealt with", async ({ page }) => {
   await page.goto("/overview")
-  await expect(needsAttention(page).getByRole("heading", { level: 3 })).toHaveText([/^Critical\s*4$/, /^High\s*5$/, /^Medium\s*4$/, /^Low\s*2$/])
+  await expect(needsAttention(page).getByRole("heading", { level: 3 })).toHaveText([/^Critical\s*5$/, /^High\s*6$/, /^Medium\s*4$/, /^Low\s*2$/])
   const critical = needsAttention(page).getByRole("list", { name: /^Critical/ }).getByRole("listitem")
-  await expect(critical).toHaveCount(4)
+  await expect(critical).toHaveCount(5)
   await expect(needsAttention(page).getByRole("list", { name: /^Low/ })).toContainText("require only a client update")
   // The accounts, as Manage says them: locked out High, pending setup Medium, disabled with a role Low.
   await expect(needsAttention(page).getByRole("list", { name: /^High/ })).toContainText("Sol Ibarra: locked out")

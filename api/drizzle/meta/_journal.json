@@ -169,6 +169,13 @@
       "when": 1798023916113,
       "tag": "0023_policy_jit_and_flow_attribution",
       "breakpoints": true
+    },
+    {
+      "idx": 24,
+      "version": "7",
+      "when": 1798065975565,
+      "tag": "0024_data_plane_and_audit",
+      "breakpoints": true
     }
   ]
 }

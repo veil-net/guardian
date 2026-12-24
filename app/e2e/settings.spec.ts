@@ -66,9 +66,11 @@ test("General says which products the console shows, as the host set them, and c
   await expect(page.getByRole("row", { name: /^Protect/ })).toContainText("GUARDIAN_PROTECT · secrets/.env")
   await expect(page.getByRole("row", { name: /^Audit/ })).toContainText("On")
   await expect(page.getByRole("row", { name: /^Audit/ })).toContainText("GUARDIAN_AUDIT · secrets/.env")
+  await expect(page.getByRole("row", { name: /^Data/ })).toContainText("On")
+  await expect(page.getByRole("row", { name: /^Data/ })).toContainText("GUARDIAN_DATA · secrets/.env")
   await expect(page.getByRole("row", { name: /^Ingress/ })).toContainText("Direct")
   // Read-only: set on the host and applied by setup.sh, so nothing here edits them.
-  for (const k of ["Protect", "Audit", "Ingress"])
+  for (const k of ["Protect", "Audit", "Data", "Ingress"])
     await expect(page.getByRole("row", { name: new RegExp(`^${k}`) }).getByRole("button", { name: /^(Edit|Change)/ })).toHaveCount(0)
 })
 

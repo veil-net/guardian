@@ -1,6 +1,7 @@
 import { BadRequestException } from '@nestjs/common';
 
 import {
+  dataOpRecord,
   exportLogs,
   keyValue,
   nanos,
@@ -372,6 +373,7 @@ describe('observedFlows', () => {
       flows: [],
       probes: [],
       refusals: [],
+      dataOps: [],
       skipped: 3,
     });
   });
@@ -915,6 +917,74 @@ describe('observedFlows', () => {
     expect(clean('a\tb\nc', 10)).toBe('abc');
   });
 
+  describe('data operation records', () => {
+    const D = 'anchor.data.';
+
+    it('reads every anchor.data.* attribute including float latency', () => {
+      const time = Date.UTC(2026, 11, 1, 12, 0, 0);
+      const batch = observedFlows(
+        exportLogs(NODE, [
+          dataOpRecord(
+            {
+              [`${D}op`]: 'GET',
+              [`${D}outcome`]: 'refused',
+              [`${D}bytes`]: 0,
+              [`${D}latency_ms`]: 3.25,
+              [`${D}shard_index`]: 2,
+              [`${D}grant_id`]: 'grant-42',
+            },
+            { time },
+          ),
+        ]),
+      );
+      expect(batch.skipped).toBe(0);
+      expect(batch.dataOps).toHaveLength(1);
+      expect(batch.dataOps[0]).toMatchObject({
+        nodeId: NODE.id,
+        op: 'GET',
+        outcome: 'refused',
+        bytes: 0,
+        latencyMs: 3.25,
+        callerAnchorId: 'anchor1caller',
+        callerRealmPath: 'office',
+        bucket: 'backups',
+        objectId: 'db/2026-12-23.snap',
+        manifestVersion: 'v1',
+        shardIndex: 2,
+        ruleId: 'rule-1',
+        grantId: 'grant-42',
+        pqcSuite: 'ML-KEM-1024+AES-256-GCM',
+        observedAt: new Date(time),
+      });
+      expect(batch.dataOps[0].dedupeKey).toMatch(/^[0-9a-f]{64}$/);
+    });
+
+    it('skips incomplete data_op records and clamps negative bytes/latency', () => {
+      const time = Date.UTC(2026, 11, 1, 12, 0, 0);
+      const batch = observedFlows(
+        exportLogs(NODE, [
+          dataOpRecord(
+            {
+              [`${D}bytes`]: -5,
+              [`${D}latency_ms`]: -1,
+              [`${D}shard_index`]: -1,
+            },
+            { time },
+          ),
+          dataOpRecord({ [`${D}op`]: '' }, { time }),
+          dataOpRecord({ [`${D}outcome`]: undefined }, { time }),
+        ]),
+      );
+      expect(batch.skipped).toBe(2);
+      expect(batch.dataOps).toHaveLength(1);
+      expect(batch.dataOps[0]).toMatchObject({
+        bytes: 0,
+        latencyMs: null,
+        shardIndex: null,
+      });
+    });
+  });
+
   it('refuses a body that is not an ExportLogsServiceRequest at all', () => {
     for (const body of [null, [], 'x', {}, { resourceLogs: {} }]) {
       expect(() => observedFlows(body)).toThrow(BadRequestException);
@@ -923,6 +993,7 @@ describe('observedFlows', () => {
       flows: [],
       probes: [],
       refusals: [],
+      dataOps: [],
       skipped: 0,
     });
   });
