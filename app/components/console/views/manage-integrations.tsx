@@ -1085,7 +1085,19 @@ export function ManageIntegrationsView() {
               </label>
             </div>
             <DialogFooter>
-              <Button type="button" variant="outline" onClick={() => setConnectorOpen(false)}>Cancel</Button>
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => {
+                  setFormError(null)
+                  setConnSecret("")
+                  setConnWebhookSecret("")
+                  setConnScimToken("")
+                  setConnectorOpen(false)
+                }}
+              >
+                Cancel
+              </Button>
               <Button type="submit" disabled={mut.createConnector.isPending}>Add connector</Button>
             </DialogFooter>
           </form>
@@ -1150,7 +1162,16 @@ export function ManageIntegrationsView() {
               <Input id="link-groups" value={linkGroups} onChange={(e) => setLinkGroups(e.target.value)} placeholder="finance-readers, secops-admins" />
             </Field>
             <DialogFooter>
-              <Button type="button" variant="outline" onClick={() => setLinkOpen(false)}>Cancel</Button>
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => {
+                  setFormError(null)
+                  setLinkOpen(false)
+                }}
+              >
+                Cancel
+              </Button>
               <Button type="submit" disabled={mut.upsertLink.isPending}>Save link</Button>
             </DialogFooter>
           </form>
@@ -1229,7 +1250,16 @@ export function ManageIntegrationsView() {
               </Field>
             </div>
             <DialogFooter>
-              <Button type="button" variant="outline" onClick={() => setMappingOpen(false)}>Cancel</Button>
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => {
+                  setFormError(null)
+                  setMappingOpen(false)
+                }}
+              >
+                Cancel
+              </Button>
               <Button type="submit" disabled={mut.createMapping.isPending}>Create mapping</Button>
             </DialogFooter>
           </form>
@@ -1238,14 +1268,14 @@ export function ManageIntegrationsView() {
 
       {/* --- Dialog: Dry-run preview --- */}
       <Dialog open={Boolean(preview)} onOpenChange={(o) => !o && setPreview(null)}>
-        <DialogContent showCloseButton={false} className="max-h-[calc(100dvh-2rem)] overflow-y-auto">
+        <DialogContent showCloseButton={false} className="max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-lg">
           <DialogHeader>
             <DialogTitle>Dry-run compile preview</DialogTitle>
             <DialogDescription>
               Group <strong>{preview?.groupName}</strong> resolves to {preview?.ruleCount ?? 0} compliant AnchorID(s) — zero UPNs or group names are published to anchor.
             </DialogDescription>
           </DialogHeader>
-          <div className="max-h-60 space-y-1 overflow-y-auto rounded-md border bg-muted/30 p-3 font-mono text-xs">
+          <div className="max-h-60 space-y-1 overflow-y-auto overflow-x-auto rounded-md border bg-muted/30 p-3 font-mono text-xs break-all">
             {(preview?.matchedAnchorIds.length ?? 0) === 0 ? (
               <span className="text-muted-foreground">No compliant, active nodes matched this group.</span>
             ) : (
@@ -1303,7 +1333,17 @@ export function ManageIntegrationsView() {
               Enrich with UPN, device posture, and PIM ticket ID before egress
             </label>
             <DialogFooter>
-              <Button type="button" variant="outline" onClick={() => setForwarderOpen(false)}>Cancel</Button>
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => {
+                  setFormError(null)
+                  setSiemToken("")
+                  setForwarderOpen(false)
+                }}
+              >
+                Cancel
+              </Button>
               <Button type="submit" disabled={mut.createForwarder.isPending}>Add forwarder</Button>
             </DialogFooter>
           </form>

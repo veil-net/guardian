@@ -14,6 +14,8 @@ import type {
   UpdateIdpRealmSettingsInput,
   UpsertIdpIdentityLinkInput,
 } from "@/lib/guardian/idp"
+import { isValidCidr } from "@/lib/guardian/control"
+import { validateKeyPrefix } from "@/lib/guardian/data"
 import { isValidHttpsUrlClient } from "@/lib/guardian/idp"
 
 export interface FixtureIdpDeps {
@@ -132,30 +134,19 @@ export function createFixtureIdp(deps: FixtureIdpDeps) {
     return name.length >= 1 && name.length <= 63 && !name.includes("..") && BUCKET_RE.test(name)
   }
 
-  function isValidCidrSimple(cidr: string): boolean {
-    const parts = cidr.split("/")
-    if (parts.length !== 2 || !/^\d+$/.test(parts[1])) return false
-    const prefix = Number(parts[1])
-    const addr = parts[0]
-    if (/^\d{1,3}(\.\d{1,3}){3}$/.test(addr)) {
-      const octets = addr.split(".").map(Number)
-      return octets.every((o) => o >= 0 && o <= 255) && prefix >= 0 && prefix <= 32
-    }
-    if (addr.includes(":") && /^[0-9a-fA-F:]+$/.test(addr) && !addr.includes(":::")) {
-      return prefix >= 0 && prefix <= 128
-    }
-    return false
-  }
-
-  function checkSecret(val: string | null | undefined, label: string) {
+  function checkSecret(val: unknown, label: string, minLen = 16, maxLen = 512) {
     if (val === undefined || val === null) return
-    if (val.length < 16 || val.length > 512) {
-      throw deps.refusal(400, `${label} must be 16..512 characters.`)
+    if (typeof val !== "string" || val.length < minLen || val.length > maxLen) {
+      throw deps.refusal(400, `${label} must be a string of ${minLen}..${maxLen} characters.`)
     }
   }
 
-  function checkUrl(val: string | undefined, label: string) {
-    if (val && val.trim() && !isValidHttpsUrlClient(val)) {
+  function checkUrl(val: unknown, label: string) {
+    if (val === undefined || val === null) return
+    if (typeof val !== "string") {
+      throw deps.refusal(400, `${label} must be a string.`)
+    }
+    if (val.trim() && !isValidHttpsUrlClient(val)) {
       throw deps.refusal(400, `${label} must be a valid public HTTPS URL without credentials or fragments.`)
     }
   }
@@ -181,24 +172,38 @@ export function createFixtureIdp(deps: FixtureIdpDeps) {
       if (!Array.isArray(tmpl.ops) || tmpl.ops.length === 0 || tmpl.ops.some((o) => typeof o !== "string" || !VALID_DATA_OPS.has(o))) {
         throw deps.refusal(400, "specTemplate.ops must be a non-empty array of valid data operations.")
       }
-      if (tmpl.keyPrefix !== undefined && typeof tmpl.keyPrefix !== "string") {
-        throw deps.refusal(400, "specTemplate.keyPrefix must be a string.")
+      if (tmpl.keyPrefix !== undefined) {
+        if (typeof tmpl.keyPrefix !== "string") {
+          throw deps.refusal(400, "specTemplate.keyPrefix must be a string.")
+        }
+        if (tmpl.keyPrefix !== "") {
+          const kpErr = validateKeyPrefix(tmpl.keyPrefix)
+          if (kpErr) throw deps.refusal(400, kpErr)
+        }
       }
       if (tmpl.requireJitDekWrap !== undefined && typeof tmpl.requireJitDekWrap !== "boolean") {
         throw deps.refusal(400, "specTemplate.requireJitDekWrap must be a boolean.")
       }
     } else {
-      const dst = tmpl.dstPrefix ?? tmpl.dstCidr
-      if (dst !== undefined) {
-        if (typeof dst !== "string" || (dst.trim() !== "" && !isValidCidrSimple(dst.trim()))) {
-          throw deps.refusal(400, "specTemplate.dstPrefix must be a valid CIDR.")
-        }
+      if (tmpl.dstPrefix !== undefined && typeof tmpl.dstPrefix !== "string") {
+        throw deps.refusal(400, "specTemplate.dstPrefix must be a string.")
+      }
+      if (tmpl.dstCidr !== undefined && typeof tmpl.dstCidr !== "string") {
+        throw deps.refusal(400, "specTemplate.dstCidr must be a string.")
+      }
+      const pfx = typeof tmpl.dstPrefix === "string" ? tmpl.dstPrefix.trim() : ""
+      const cidr = typeof tmpl.dstCidr === "string" ? tmpl.dstCidr.trim() : ""
+      const dst = pfx || cidr
+      if (dst !== "" && !isValidCidr(dst)) {
+        throw deps.refusal(400, "specTemplate.dstPrefix must be a valid CIDR.")
       }
       if (tmpl.proto !== undefined && (typeof tmpl.proto !== "number" || !Number.isInteger(tmpl.proto) || tmpl.proto < 0 || tmpl.proto > 255)) {
         throw deps.refusal(400, "specTemplate.proto must be an integer 0..255.")
       }
-      const pMin = tmpl.portMin === undefined ? 0 : tmpl.portMin
-      const pMax = tmpl.portMax === undefined ? 0 : tmpl.portMax
+      const rawMin = tmpl.portMin ?? tmpl.portStart
+      const rawMax = tmpl.portMax ?? tmpl.portEnd
+      const pMin = rawMin === undefined ? 0 : rawMin
+      const pMax = rawMax === undefined ? pMin : rawMax
       if (typeof pMin !== "number" || !Number.isInteger(pMin) || typeof pMax !== "number" || !Number.isInteger(pMax)) {
         throw deps.refusal(400, "specTemplate portMin/portMax must be integers.")
       }
@@ -258,6 +263,7 @@ export function createFixtureIdp(deps: FixtureIdpDeps) {
         if (!VALID_CONNECTOR_KINDS.has(input.kind)) {
           throw deps.refusal(400, "kind must be one of entra, oidc, scim.")
         }
+        checkSecret(input.clientSecret, "clientSecret", 0, 4096)
         checkSecret(input.webhookSecret, "webhookSecret")
         checkSecret(input.scimToken, "scimToken")
         checkSyncInterval(input.syncIntervalMinutes)
@@ -302,6 +308,7 @@ export function createFixtureIdp(deps: FixtureIdpDeps) {
             throw deps.refusal(400, "Connector name must be 2..64 characters.")
           }
         }
+        checkSecret(input.clientSecret, "clientSecret", 0, 4096)
         checkSecret(input.webhookSecret, "webhookSecret")
         checkSecret(input.scimToken, "scimToken")
         checkSyncInterval(input.syncIntervalMinutes)
@@ -313,11 +320,11 @@ export function createFixtureIdp(deps: FixtureIdpDeps) {
           ...cur,
           name: input.name !== undefined ? input.name.trim() : cur.name,
           enabled: input.enabled ?? cur.enabled,
-          issuerUrl: input.issuerUrl !== undefined ? input.issuerUrl.trim() || null : cur.issuerUrl,
-          tenantId: input.tenantId !== undefined ? input.tenantId.trim() || null : cur.tenantId,
-          graphBaseUrl: input.graphBaseUrl !== undefined ? input.graphBaseUrl.trim() || null : cur.graphBaseUrl,
-          jwksUrl: input.jwksUrl !== undefined ? input.jwksUrl.trim() || null : cur.jwksUrl,
-          clientId: input.clientId !== undefined ? input.clientId.trim() || null : cur.clientId,
+          issuerUrl: input.issuerUrl !== undefined ? input.issuerUrl?.trim() || null : cur.issuerUrl,
+          tenantId: input.tenantId !== undefined ? input.tenantId?.trim() || null : cur.tenantId,
+          graphBaseUrl: input.graphBaseUrl !== undefined ? input.graphBaseUrl?.trim() || null : cur.graphBaseUrl,
+          jwksUrl: input.jwksUrl !== undefined ? input.jwksUrl?.trim() || null : cur.jwksUrl,
+          clientId: input.clientId !== undefined ? input.clientId?.trim() || null : cur.clientId,
           hasClientSecret: input.clientSecret !== undefined ? Boolean(input.clientSecret) : cur.hasClientSecret,
           hasWebhookSecret: input.webhookSecret !== undefined ? Boolean(input.webhookSecret) : cur.hasWebhookSecret,
           hasScimToken: input.scimToken !== undefined ? Boolean(input.scimToken) : cur.hasScimToken,
@@ -369,19 +376,30 @@ export function createFixtureIdp(deps: FixtureIdpDeps) {
         }
         const node = deps.nodes().find((n) => n.id === input.nodeId)
         if (!node) throw deps.refusal(404, "Node not found.")
+        const normalizedGroups =
+          input.groups !== undefined
+            ? [...new Set(input.groups.map((g) => g.trim()).filter(Boolean))]
+            : undefined
         const existingIdx = links.findIndex((l) => l.connectorId === input.connectorId && l.nodeId === node.id)
+        const prev = existingIdx >= 0 ? links[existingIdx] : null
         const saved: IdpIdentityLinkView = {
-          id: existingIdx >= 0 ? links[existingIdx].id : nextId("22222222"),
+          id: prev ? prev.id : nextId("22222222"),
           connectorId: input.connectorId,
           realmId: node.realmId,
           nodeId: node.id,
           anchorId: node.anchorId,
-          externalUserId: input.externalUserId?.trim() || null,
-          upn: input.upn?.trim() || null,
-          externalDeviceId: input.externalDeviceId?.trim() || null,
-          groups: input.groups ?? [],
-          postureState: input.postureState ?? "unknown",
-          userDisabled: input.userDisabled ?? false,
+          externalUserId:
+            input.externalUserId !== undefined
+              ? input.externalUserId?.trim() || null
+              : (prev?.externalUserId ?? null),
+          upn: input.upn !== undefined ? input.upn?.trim() || null : (prev?.upn ?? null),
+          externalDeviceId:
+            input.externalDeviceId !== undefined
+              ? input.externalDeviceId?.trim() || null
+              : (prev?.externalDeviceId ?? null),
+          groups: normalizedGroups !== undefined ? normalizedGroups : (prev?.groups ?? []),
+          postureState: input.postureState ?? prev?.postureState ?? "unknown",
+          userDisabled: input.userDisabled ?? prev?.userDisabled ?? false,
           lastVerifiedAt: nowIso(),
           updatedAt: nowIso(),
         }
@@ -577,6 +595,7 @@ export function createFixtureIdp(deps: FixtureIdpDeps) {
         if (typeof input.endpointUrl !== "string" || !isValidHttpsUrlClient(input.endpointUrl)) {
           throw deps.refusal(400, "endpointUrl must be a valid public HTTPS URL without credentials or fragments.")
         }
+        checkSecret(input.authToken, "authToken", 0, 4096)
         const created: SiemForwarderView = {
           id: nextId("44444444"),
           name,
@@ -625,6 +644,7 @@ export function createFixtureIdp(deps: FixtureIdpDeps) {
         ) {
           throw deps.refusal(400, "endpointUrl must be a valid public HTTPS URL without credentials or fragments.")
         }
+        checkSecret(input.authToken, "authToken", 0, 4096)
         const cur = forwarders[idx]
         const updated: SiemForwarderView = {
           ...cur,
