@@ -187,6 +187,10 @@ export function ManageIntegrationsView() {
   if (!canRead) {
     return (
       <Page>
+        <PageHeader
+          title="Integrations"
+          description="Optional external IdP connectors, identity-to-node links, group policy compilers, workload JWT exchange, and SIEM export."
+        />
         <RoleRequired title="Integrations restricted">
           External IdP connectors, group policy mappings, and SIEM forwarders are restricted to human administrators and auditors.
         </RoleRequired>
@@ -461,12 +465,15 @@ export function ManageIntegrationsView() {
         <Loading label="Loading integrations" />
       ) : !featureEnabled ? null : (
         <Tabs defaultValue="connectors" className="space-y-4">
-          <TabsList className="flex h-auto flex-wrap justify-start gap-1">
-            <TabsTrigger value="connectors">Connectors</TabsTrigger>
-            <TabsTrigger value="links">Identity links</TabsTrigger>
-            <TabsTrigger value="mappings">Policy mappings</TabsTrigger>
-            <TabsTrigger value="realm">Realm &amp; workload</TabsTrigger>
-            <TabsTrigger value="siem">SIEM forwarders</TabsTrigger>
+          <TabsList
+            aria-label="Integrations sections"
+            className="max-w-full justify-start gap-1 overflow-x-auto group-data-horizontal/tabs:h-auto"
+          >
+            <TabsTrigger value="connectors" className="h-8 flex-none px-2.5 after:hidden">Connectors</TabsTrigger>
+            <TabsTrigger value="links" className="h-8 flex-none px-2.5 after:hidden">Identity links</TabsTrigger>
+            <TabsTrigger value="mappings" className="h-8 flex-none px-2.5 after:hidden">Policy mappings</TabsTrigger>
+            <TabsTrigger value="realm" className="h-8 flex-none px-2.5 after:hidden">Realm &amp; workload</TabsTrigger>
+            <TabsTrigger value="siem" className="h-8 flex-none px-2.5 after:hidden">SIEM forwarders</TabsTrigger>
           </TabsList>
 
           {/* --- Connectors --- */}
