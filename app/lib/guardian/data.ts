@@ -266,7 +266,7 @@ export const DATA_FREEZE_TTL_PRESETS = [
   { label: "30 min", minutes: 30 },
   { label: "2 hours", minutes: 120 },
   { label: "24 hours", minutes: 1440 },
-  { label: "7 days", minutes: 10080 },
+  { label: "7 days", minutes: 10075 },
 ] as const
 
 export function validateBucketName(name: string): string | null {

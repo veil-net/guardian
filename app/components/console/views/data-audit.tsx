@@ -116,6 +116,13 @@ function DataAudit() {
   const [anchorNow, setAnchorNow] = React.useState(() => Date.now())
 
   const realmId = g.isUserOnly || scope === ALL_REALMS ? "all" : scope
+  const filterKey = `${realmId}\0${params.bucket}\0${params.op}\0${params.outcome}\0${params.window}`
+  const [prevFilterKey, setPrevFilterKey] = React.useState(filterKey)
+  if (filterKey !== prevFilterKey) {
+    setPrevFilterKey(filterKey)
+    setCursor(undefined)
+    setExtraItems([])
+  }
   const win = WINDOWS.find((w) => w.key === params.window) ?? WINDOWS[2]
 
   const filters: DataAuditFilters = React.useMemo(() => {

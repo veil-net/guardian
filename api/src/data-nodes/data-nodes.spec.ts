@@ -228,7 +228,9 @@ describe('DataNodesService freeze RBAC and TTL rules', () => {
       }),
       update: () => ({
         set: () => ({
-          where: () => Promise.resolve(undefined),
+          where: () => ({
+            returning: () => Promise.resolve(existingRow ? [existingRow] : []),
+          }),
         }),
       }),
     } as unknown as Database;
@@ -303,5 +305,71 @@ describe('DataNodesService freeze RBAC and TTL rules', () => {
         { canDecoy: true, requireBoundedTtl: false },
       ),
     ).rejects.toBeInstanceOf(BadRequestException);
+  });
+
+  it('scopes simulateAccess taint check to the effective ACL for the target bucket', async () => {
+    const rows = [
+      {
+        kind: 'data-acl',
+        targetKey: 'restricted',
+        status: 'active',
+        notAfter: null,
+        spec: {
+          id: 'acl-r',
+          bucket: 'restricted',
+          defaultDeny: true,
+          rules: [],
+          residencyTaints: ['secret-zone'],
+          residencyRealms: [],
+          canaryBucket: false,
+          canaryPrefixes: [],
+          requireJitDekWrap: false,
+          opsPerSec: 0,
+          maxConcurrentStreams: 0,
+        },
+      },
+      {
+        kind: 'data-acl',
+        targetKey: 'public-data',
+        status: 'active',
+        notAfter: null,
+        spec: {
+          id: 'acl-p',
+          bucket: 'public-data',
+          defaultDeny: false,
+          rules: [],
+          residencyTaints: [],
+          residencyRealms: [],
+          canaryBucket: false,
+          canaryPrefixes: [],
+          requireJitDekWrap: false,
+          opsPerSec: 0,
+          maxConcurrentStreams: 0,
+        },
+      },
+    ];
+    const db = {
+      select: () => ({
+        from: () => ({
+          where: () => Promise.resolve(rows),
+        }),
+      }),
+    } as unknown as Database;
+    const svc = new DataNodesService(db, adminNodes, events, prometheus);
+
+    const ok = await svc.simulateAccess(
+      REALM_ID,
+      { bucket: 'public-data', callerAnchorId: PEER, op: 'get' },
+      false,
+    );
+    expect(ok.allowed).toBe(true);
+
+    await expect(
+      svc.simulateAccess(
+        REALM_ID,
+        { bucket: 'restricted', callerAnchorId: PEER, op: 'get' },
+        false,
+      ),
+    ).rejects.toBeInstanceOf(ForbiddenException);
   });
 });

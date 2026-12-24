@@ -144,6 +144,11 @@ function DataBuckets() {
   const freezes = useDataFreezes(realmId, g.can.dataRead && Boolean(realmId))
 
   const [selectedName, setSelectedName] = React.useState<string | null>(null)
+  const [prevRealmId, setPrevRealmId] = React.useState(realmId)
+  if (realmId !== prevRealmId) {
+    setPrevRealmId(realmId)
+    setSelectedName(null)
+  }
   const [registerOpen, setRegisterOpen] = React.useState(false)
   const [simulateOpen, setSimulateOpen] = React.useState(false)
 
@@ -169,11 +174,15 @@ function DataBuckets() {
   }, [buckets.data, params.filter, params.q])
 
   const selectedBucket = (buckets.data ?? []).find((b) => b.name === selectedName) ?? null
-  const selectedAcl = selectedBucket
-    ? (acls.data ?? []).find((a) => a.bucket === selectedBucket.name) ?? null
-    : null
+  const selectedAcl = React.useMemo(() => {
+    if (!selectedBucket) return null
+    const all = acls.data ?? []
+    const exact = all.find((a) => a.bucket === selectedBucket.name)
+    if (exact) return exact
+    return all.find((a) => a.bucket === "" && a.status === "active") ?? all.find((a) => a.bucket === "") ?? null
+  }, [acls.data, selectedBucket])
   const selectedFreezes = selectedBucket
-    ? (freezes.data ?? []).filter((f) => f.bucket === selectedBucket.name)
+    ? (freezes.data ?? []).filter((f) => !f.bucket || f.bucket === selectedBucket.name)
     : []
 
   const realmLabel = (id: string) => {
@@ -522,7 +531,11 @@ function BucketSheet({
   const [lifting, setLifting] = React.useState<ApiDataFreeze | null>(null)
 
 
-  const canDelete = canOperate && metadataLoaded && !acl && freezes.length === 0
+  const canDelete =
+    canOperate &&
+    metadataLoaded &&
+    (!acl || acl.bucket === "" || acl.status !== "active") &&
+    !freezes.some((f) => f.bucket === bucket.name)
 
   return (
     <Sheet open onOpenChange={(o) => !o && onClose()}>
@@ -704,6 +717,9 @@ function BucketSheet({
                               Whole-bucket WORM
                             </Badge>
                           )}
+                          {!f.bucket && (
+                            <Badge variant="outline">All buckets</Badge>
+                          )}
                           <span className="text-muted-foreground text-xs">
                             {isIndefiniteFreeze(f) ? "Indefinite hold" : `Expires ${ftime(f.notAfter!)}`}
                           </span>
@@ -715,7 +731,7 @@ function BucketSheet({
                           </Button>
                         )}
                       </div>
-                      <p className="text-sm">{f.reason}</p>
+                      <p className="text-sm">{f.reason || "No reason recorded."}</p>
                       {f.decoyBucket && (
                         <p className="font-mono text-xs text-muted-foreground">
                           Decoy redirect: {f.decoyBucket}
@@ -822,19 +838,29 @@ function AclEditor({
   const update = useUpdateDataAcl(realmId)
   const remove = useDeleteDataAcl(realmId)
 
-  const initial: ApiDataAclSpec = acl?.spec ?? {
-    id: `acl-${bucketName}`,
-    bucket: bucketName,
-    defaultDeny: true,
-    rules: [],
-    residencyTaints: [],
-    residencyRealms: [],
-    canaryBucket: false,
-    canaryPrefixes: [],
-    requireJitDekWrap: false,
-    opsPerSec: 0,
-    maxConcurrentStreams: 0,
-  }
+  const isOwnAcl = Boolean(acl && acl.bucket === bucketName)
+  const isInherited = Boolean(acl && acl.bucket === "")
+  const isPaused = Boolean(isOwnAcl && acl?.status === "paused")
+  const canEdit = canOperate && !isPaused
+
+  const initial: ApiDataAclSpec = acl?.spec
+    ? {
+        ...acl.spec,
+        bucket: bucketName,
+      }
+    : {
+        id: `acl-${bucketName}`,
+        bucket: bucketName,
+        defaultDeny: true,
+        rules: [],
+        residencyTaints: [],
+        residencyRealms: [],
+        canaryBucket: false,
+        canaryPrefixes: [],
+        requireJitDekWrap: false,
+        opsPerSec: 0,
+        maxConcurrentStreams: 0,
+      }
 
   const [spec, setSpec] = React.useState<ApiDataAclSpec>(initial)
   const [canaryText, setCanaryText] = React.useState(initial.canaryPrefixes.join(", "))
@@ -879,14 +905,29 @@ function AclEditor({
   }
 
   const save = () => {
+    const sanitizedRules: ApiDataAclRule[] = spec.rules.map((r) => {
+      const base: ApiDataAclRule = {
+        id: r.id,
+        action: r.action,
+        peerKind: r.peerKind,
+        ops: r.ops,
+        priority: r.priority,
+      }
+      if (r.keyPrefix) base.keyPrefix = r.keyPrefix
+      if (r.peerKind === "id" && r.peerId !== undefined) base.peerId = r.peerId
+      if (r.peerKind === "realm" && r.realmId !== undefined) base.realmId = r.realmId
+      if (r.peerKind === "taint" && r.taint !== undefined) base.taint = r.taint
+      return base
+    })
     const payload: ApiDataAclSpec = {
       ...spec,
       bucket: bucketName,
+      rules: sanitizedRules,
       canaryPrefixes: canaryText.split(",").map((s) => s.trim()).filter(Boolean),
       residencyTaints: taintsText.split(",").map((s) => s.trim()).filter(Boolean),
       residencyRealms: realmsText.split(",").map((s) => s.trim()).filter(Boolean),
     }
-    if (acl) {
+    if (isOwnAcl && acl) {
       update.mutate(
         { aclId: acl.id, body: { name: `${bucketName} ACL`, spec: payload } },
         { onSuccess: () => g.flash(`Updated ACL for ${bucketName}`) }
@@ -903,6 +944,16 @@ function AclEditor({
 
   return (
     <div className="flex flex-col gap-4 text-sm">
+      {isInherited && (
+        <p className="rounded-md border bg-muted/40 px-3 py-2 text-xs text-muted-foreground">
+          Inheriting the realm default ACL. Publishing below creates a bucket-specific override for {bucketName}.
+        </p>
+      )}
+      {isPaused && (
+        <p className="rounded-md border bg-muted/40 px-3 py-2 text-xs text-muted-foreground">
+          This ACL is paused and cannot be edited until resumed or removed.
+        </p>
+      )}
       {acl?.taintsRedacted && (
         <p className="rounded-md border bg-muted/40 px-3 py-2 text-xs text-muted-foreground">
           Compartment (taint) selectors are redacted for read-only accounts.
@@ -913,7 +964,7 @@ function AclEditor({
         <label className="flex items-center gap-2">
           <Checkbox
             checked={spec.defaultDeny}
-            disabled={!canOperate}
+            disabled={!canEdit}
             onCheckedChange={(v) => setSpec((p) => ({ ...p, defaultDeny: v === true }))}
           />
           <span>Default deny (deny operations not matched by an allow rule)</span>
@@ -921,7 +972,7 @@ function AclEditor({
         <label className="flex items-center gap-2">
           <Checkbox
             checked={spec.requireJitDekWrap}
-            disabled={!canOperate}
+            disabled={!canEdit}
             onCheckedChange={(v) => setSpec((p) => ({ ...p, requireJitDekWrap: v === true }))}
           />
           <span>Require active temporary access (JIT) grant for DEK wrap</span>
@@ -929,7 +980,7 @@ function AclEditor({
         <label className="flex items-center gap-2">
           <Checkbox
             checked={spec.canaryBucket}
-            disabled={!canOperate}
+            disabled={!canEdit}
             onCheckedChange={(v) => setSpec((p) => ({ ...p, canaryBucket: v === true }))}
           />
           <span>Treat entire bucket as a canary trap</span>
@@ -941,7 +992,7 @@ function AclEditor({
           <FieldLabel htmlFor="acl-canary">Canary prefixes</FieldLabel>
           <Input
             id="acl-canary"
-            disabled={!canOperate}
+            disabled={!canEdit}
             placeholder="canary/, traps/"
             value={canaryText}
             onChange={(e) => setCanaryText(e.target.value)}
@@ -951,13 +1002,13 @@ function AclEditor({
           <FieldLabel htmlFor="acl-realms">Residency realm IDs</FieldLabel>
           <Input
             id="acl-realms"
-            disabled={!canOperate}
+            disabled={!canEdit}
             placeholder="Comma-separated realm IDs"
             value={realmsText}
             onChange={(e) => setRealmsText(e.target.value)}
           />
         </Field>
-        {canOperate && (
+        {canEdit && (
           <Field className="sm:col-span-2">
             <FieldLabel htmlFor="acl-taints">Residency compartments (taints)</FieldLabel>
             <Input
@@ -974,7 +1025,7 @@ function AclEditor({
             id="acl-ops-sec"
             type="number"
             min={0}
-            disabled={!canOperate}
+            disabled={!canEdit}
             value={spec.opsPerSec}
             onChange={(e) => setSpec((p) => ({ ...p, opsPerSec: Number(e.target.value) || 0 }))}
           />
@@ -985,7 +1036,7 @@ function AclEditor({
             id="acl-streams"
             type="number"
             min={0}
-            disabled={!canOperate}
+            disabled={!canEdit}
             value={spec.maxConcurrentStreams}
             onChange={(e) =>
               setSpec((p) => ({ ...p, maxConcurrentStreams: Number(e.target.value) || 0 }))
@@ -997,7 +1048,7 @@ function AclEditor({
       <div className="flex flex-col gap-3 border-t pt-4">
         <div className="flex items-center justify-between">
           <h3 className="font-medium">Access rules ({spec.rules.length})</h3>
-          {canOperate && (
+          {canEdit && (
             <Button type="button" variant="outline" size="sm" onClick={addRule}>
               <PlusIcon data-icon="inline-start" />
               Add rule
@@ -1015,7 +1066,7 @@ function AclEditor({
                 <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
                   <Input
                     aria-label={`Rule ${idx + 1} ID`}
-                    disabled={!canOperate}
+                    disabled={!canEdit}
                     value={r.id}
                     onChange={(e) => updateRule(idx, { id: e.target.value })}
                     placeholder="rule-id"
@@ -1023,7 +1074,7 @@ function AclEditor({
                   />
                   <NativeSelect
                     aria-label={`Rule ${idx + 1} action`}
-                    disabled={!canOperate}
+                    disabled={!canEdit}
                     value={r.action}
                     onChange={(e) => updateRule(idx, { action: e.target.value as "allow" | "deny" })}
                     className="h-8"
@@ -1033,9 +1084,40 @@ function AclEditor({
                   </NativeSelect>
                   <NativeSelect
                     aria-label={`Rule ${idx + 1} subject`}
-                    disabled={!canOperate}
+                    disabled={!canEdit}
                     value={r.peerKind}
-                    onChange={(e) => updateRule(idx, { peerKind: e.target.value as ApiDataAclPeerKind })}
+                    onChange={(e) => {
+                      const next = e.target.value as ApiDataAclPeerKind
+                      if (next === "any") {
+                        updateRule(idx, {
+                          peerKind: "any",
+                          peerId: undefined,
+                          realmId: undefined,
+                          taint: undefined,
+                        })
+                      } else if (next === "id") {
+                        updateRule(idx, {
+                          peerKind: "id",
+                          peerId: "",
+                          realmId: undefined,
+                          taint: undefined,
+                        })
+                      } else if (next === "realm") {
+                        updateRule(idx, {
+                          peerKind: "realm",
+                          peerId: undefined,
+                          realmId: g.realms.find((x) => x.id === realmId)?.anchorRealmId ?? "",
+                          taint: undefined,
+                        })
+                      } else {
+                        updateRule(idx, {
+                          peerKind: "taint",
+                          peerId: undefined,
+                          realmId: undefined,
+                          taint: "",
+                        })
+                      }
+                    }}
                     className="h-8"
                   >
                     <NativeSelectOption value="any">Any node</NativeSelectOption>
@@ -1046,7 +1128,7 @@ function AclEditor({
                   <Input
                     aria-label={`Rule ${idx + 1} priority`}
                     type="number"
-                    disabled={!canOperate}
+                    disabled={!canEdit}
                     value={r.priority}
                     onChange={(e) => updateRule(idx, { priority: Number(e.target.value) || 0 })}
                     placeholder="Priority"
@@ -1057,7 +1139,7 @@ function AclEditor({
                   {r.peerKind === "id" && (
                     <Input
                       aria-label={`Rule ${idx + 1} peer Anchor ID`}
-                      disabled={!canOperate}
+                      disabled={!canEdit}
                       value={r.peerId ?? ""}
                       onChange={(e) => updateRule(idx, { peerId: e.target.value })}
                       placeholder="Anchor ID"
@@ -1067,7 +1149,7 @@ function AclEditor({
                   {r.peerKind === "realm" && (
                     <Input
                       aria-label={`Rule ${idx + 1} realm ID`}
-                      disabled={!canOperate}
+                      disabled={!canEdit}
                       value={r.realmId ?? ""}
                       onChange={(e) => updateRule(idx, { realmId: e.target.value })}
                       placeholder="Realm ID"
@@ -1077,7 +1159,7 @@ function AclEditor({
                   {r.peerKind === "taint" && (
                     <Input
                       aria-label={`Rule ${idx + 1} compartment taint`}
-                      disabled={!canOperate}
+                      disabled={!canEdit}
                       value={r.taint ?? ""}
                       onChange={(e) => updateRule(idx, { taint: e.target.value })}
                       placeholder={acl?.taintsRedacted ? "Redacted" : "Compartment taint"}
@@ -1086,7 +1168,7 @@ function AclEditor({
                   )}
                   <Input
                     aria-label={`Rule ${idx + 1} key prefix`}
-                    disabled={!canOperate}
+                    disabled={!canEdit}
                     value={r.keyPrefix ?? ""}
                     onChange={(e) => updateRule(idx, { keyPrefix: e.target.value })}
                     placeholder="Key prefix (optional)"
@@ -1101,7 +1183,7 @@ function AclEditor({
                         <label key={op} className="flex items-center gap-1.5">
                           <Checkbox
                             checked={checked}
-                            disabled={!canOperate}
+                            disabled={!canEdit}
                             onCheckedChange={(v) => {
                               const nextOps =
                                 v === true
@@ -1115,7 +1197,7 @@ function AclEditor({
                       )
                     })}
                   </div>
-                  {canOperate && (
+                  {canEdit && (
                     <Button
                       type="button"
                       variant="ghost"
@@ -1141,7 +1223,7 @@ function AclEditor({
 
       {canOperate && (
         <div className="flex flex-wrap justify-between gap-2 pt-2">
-          {acl ? (
+          {isOwnAcl && acl ? (
             <Button
               type="button"
               variant="outline"
@@ -1155,8 +1237,8 @@ function AclEditor({
           ) : (
             <span />
           )}
-          <Button type="button" onClick={save} disabled={create.isPending || update.isPending}>
-            {acl ? "Save ACL policy" : "Publish ACL policy"}
+          <Button type="button" onClick={save} disabled={!canEdit || create.isPending || update.isPending}>
+            {isOwnAcl ? "Save ACL policy" : "Publish ACL policy"}
           </Button>
         </div>
       )}
@@ -1367,6 +1449,7 @@ function SimulateAccessDialog({
   const sim = useSimulateDataAcl(realmId)
   const realmNodes = g.nodes.filter((n) => n.realm === realmId)
   const [bucket, setBucket] = React.useState(initialBucket)
+  const effectiveBucket = bucket || initialBucket || buckets[0]?.name || ""
   const [callerAnchorId, setCallerAnchorId] = React.useState(realmNodes[0]?.anchor ?? "")
   const [op, setOp] = React.useState<ApiDataOpKind>("get")
   const [key, setKey] = React.useState("")
@@ -1376,10 +1459,18 @@ function SimulateAccessDialog({
 
   const submit = (e: React.FormEvent) => {
     e.preventDefault()
+    const trimmedCaller = callerAnchorId.trim()
+    const callerNode = g.nodes.find((n) => n.anchor === trimmedCaller)
+    const callerRealmId = callerNode?.realm ?? realmId
+    const callerRealmAnchor =
+      g.realms.find((r) => r.id === callerRealmId)?.anchorRealmId ??
+      g.realms.find((r) => r.id === realmId)?.anchorRealmId ??
+      ""
     sim.mutate(
       {
-        bucket,
-        callerAnchorId: callerAnchorId.trim(),
+        bucket: effectiveBucket,
+        callerAnchorId: trimmedCaller,
+        callerRealmPath: callerRealmAnchor ? [callerRealmAnchor] : [],
         op,
         key,
         callerQuarantined,
@@ -1402,7 +1493,11 @@ function SimulateAccessDialog({
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <Field>
               <FieldLabel htmlFor="sim-bucket">Bucket</FieldLabel>
-              <NativeSelect id="sim-bucket" value={bucket} onChange={(e) => setBucket(e.target.value)}>
+              <NativeSelect
+                id="sim-bucket"
+                value={effectiveBucket}
+                onChange={(e) => setBucket(e.target.value)}
+              >
                 {buckets.map((b) => (
                   <NativeSelectOption key={b.id} value={b.name}>
                     {b.name}
@@ -1507,7 +1602,7 @@ function SimulateAccessDialog({
             <Button type="button" variant="outline" onClick={onClose}>
               Close
             </Button>
-            <Button type="submit" disabled={sim.isPending || !bucket}>
+            <Button type="submit" disabled={sim.isPending || !effectiveBucket}>
               Run simulation
             </Button>
           </DialogFooter>

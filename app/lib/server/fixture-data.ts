@@ -46,7 +46,7 @@ interface StoredAcl {
   realmId: string
   bucket: string
   name: string
-  status: "active" | "deleted"
+  status: "active" | "expired" | "deleted"
   spec: ApiDataAclSpec
   notAfter: string | null
   reached: number
@@ -821,6 +821,11 @@ export function createFixtureData(deps: {
         f.status = "expired"
       }
     }
+    for (const a of acls) {
+      if (a.realmId === realmId && a.status === "active" && a.notAfter && Date.parse(a.notAfter) <= now) {
+        a.status = "expired"
+      }
+    }
   }
 
   function clusterHealth(realmIds: string[] | null): ApiDataClusterHealth {
@@ -892,9 +897,11 @@ export function createFixtureData(deps: {
       .filter((b) => b.realmId === realmId)
       .sort((a, b) => a.name.localeCompare(b.name))
       .map((b) => {
-        const acl = acls.find((a) => a.realmId === realmId && a.bucket === b.name && a.status === "active")
+        const acl =
+          acls.find((a) => a.realmId === realmId && a.bucket === b.name && a.status === "active") ??
+          acls.find((a) => a.realmId === realmId && a.bucket === "" && a.status === "active")
         const bFreezes = freezes.filter(
-          (f) => f.realmId === realmId && f.bucket === b.name && f.status === "active"
+          (f) => f.realmId === realmId && (!f.bucket || f.bucket === b.name) && f.status === "active"
         )
         const bOps = ops.filter(
           (o) => o.realmId === realmId && o.bucket === b.name && Date.parse(o.observedAt) >= cutoff
@@ -1023,15 +1030,6 @@ export function createFixtureData(deps: {
           const idx = buckets.findIndex((b) => b.realmId === realmId && b.id === itemId)
           if (idx === -1) throw deps.refusal(404, "Bucket not found.")
           const target = buckets[idx]
-          const hasAcl = acls.some(
-            (a) => a.realmId === realmId && a.bucket === target.name && a.status === "active"
-          )
-          const hasFreeze = freezes.some(
-            (f) => f.realmId === realmId && f.bucket === target.name && f.status === "active"
-          )
-          if (hasAcl || hasFreeze) {
-            throw deps.refusal(409, "Remove active ACL policies and freezes before deleting this bucket.")
-          }
           buckets.splice(idx, 1)
           deps.recordEvent(realmId, null, "data-bucket-deleted", { bucket: target.name })
           return { id: itemId, deleted: true as const }
@@ -1065,7 +1063,6 @@ export function createFixtureData(deps: {
           const liveSpecs = acls
             .filter((a) => a.realmId === realmId && a.status === "active")
             .map((a) => a.spec)
-          let hasTaints = false
           const effectiveAcls = [...liveSpecs]
           if (body.draftSpec !== undefined) {
             const draft = normalizeAclSpec(body.draftSpec, deps.refusal, isValidFixtureAnchor, isValidFixtureRealm)
@@ -1073,11 +1070,14 @@ export function createFixtureData(deps: {
             if (replaced >= 0) effectiveAcls[replaced] = draft
             else effectiveAcls.push(draft)
           }
-          for (const s of effectiveAcls) {
-            if (s.residencyTaints.length > 0 || s.rules.some((r) => r.peerKind === "taint")) {
-              hasTaints = true
-            }
-          }
+          const effectiveAcl =
+            effectiveAcls.find((s) => s.bucket === bucket) ??
+            effectiveAcls.find((s) => s.bucket === "")
+          const hasTaints = Boolean(
+            effectiveAcl &&
+              (effectiveAcl.residencyTaints.length > 0 ||
+                effectiveAcl.rules.some((r) => r.peerKind === "taint"))
+          )
           const callerTaints = Array.isArray(body.callerTaints)
             ? body.callerTaints.map(String).filter(Boolean)
             : []
@@ -1091,7 +1091,7 @@ export function createFixtureData(deps: {
             callerAnchorId,
             callerRealmPath: Array.isArray(body.callerRealmPath)
               ? body.callerRealmPath.map(String)
-              : [deps.realmAnchorId(realmId)],
+              : [],
             callerTaints,
             callerQuarantined: body.callerQuarantined === true,
             callerJitGrantIds: Array.isArray(body.callerJitGrantIds)
@@ -1106,6 +1106,16 @@ export function createFixtureData(deps: {
           })
           return { ...sim, taintsRedacted: false }
         }
+        const parseAclNotAfter = (raw: unknown): string | null => {
+          if (raw === null || raw === undefined || raw === "") return null
+          if (typeof raw !== "string" || !RFC3339.test(raw)) {
+            throw deps.refusal(400, "notAfter must be an RFC3339 timestamp.")
+          }
+          if (Date.parse(raw) <= Date.now()) {
+            throw deps.refusal(400, "notAfter must be in the future.")
+          }
+          return raw
+        }
         if (method === "GET" && itemId) {
           const row = acls.find((a) => a.realmId === realmId && a.id === itemId && a.status === "active")
           if (!row) throw deps.refusal(404, "ACL not found.")
@@ -1117,6 +1127,7 @@ export function createFixtureData(deps: {
           if (acls.some((a) => a.realmId === realmId && a.bucket === spec.bucket && a.status === "active")) {
             throw deps.refusal(409, `An ACL already exists for bucket ${spec.bucket || "(default)"}.`)
           }
+          const notAfter = parseAclNotAfter(body.notAfter)
           const now = iso(Date.now())
           const made: StoredAcl = {
             id: nextId("da"),
@@ -1125,7 +1136,7 @@ export function createFixtureData(deps: {
             name: typeof body.name === "string" && body.name.trim() ? body.name.trim() : `${spec.bucket || "default"} ACL`,
             status: "active",
             spec,
-            notAfter: typeof body.notAfter === "string" && body.notAfter ? body.notAfter : null,
+            notAfter,
             reached: deps.nodes().filter((n) => n.realmId === realmId && n.dataNode && n.status === "active").length,
             publishedAt: now,
             createdAt: now,
@@ -1154,7 +1165,7 @@ export function createFixtureData(deps: {
           }
           if (typeof body.name === "string" && body.name.trim()) row.name = body.name.trim()
           if (body.notAfter !== undefined) {
-            row.notAfter = typeof body.notAfter === "string" && body.notAfter ? body.notAfter : null
+            row.notAfter = parseAclNotAfter(body.notAfter)
           }
           row.updatedAt = iso(Date.now())
           deps.recordEvent(realmId, null, "data-acl-published", {
@@ -1223,7 +1234,9 @@ export function createFixtureData(deps: {
             throw deps.refusal(409, "An active data freeze already exists for this target.")
           }
           const reason = typeof body.reason === "string" ? body.reason.trim() : ""
-          if (!reason) throw deps.refusal(400, "A reason is required for data freezes.")
+          if (new TextEncoder().encode(reason).length > 256) {
+            throw deps.refusal(400, "Reason must be at most 256 UTF-8 bytes.")
+          }
 
           const rawNotAfter = body.notAfter
           let notAfter: string | null = null

@@ -41,6 +41,7 @@ test("buckets CRUD, IdP-free ACL editor, and access simulator", async ({ page })
   const subjectSelect = sheet.getByLabel("Rule 1 subject")
   const options = await subjectSelect.locator("option").allTextContents()
   expect(options).toEqual(["Any node", "Node ID", "Realm", "Compartment (taint)"])
+  await subjectSelect.selectOption("any")
   await sheet.getByRole("button", { name: "Publish ACL policy" }).click()
   await expect(sheet.getByRole("button", { name: "Save ACL policy" })).toBeVisible()
 

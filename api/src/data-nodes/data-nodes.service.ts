@@ -1005,6 +1005,7 @@ export class DataNodesService {
               and(
                 eq(realmPolicies.id, existing.id),
                 eq(realmPolicies.status, existing.status),
+                eq(realmPolicies.updatedAt, existing.updatedAt),
               ),
             )
             .returning();
@@ -1091,7 +1092,7 @@ export class DataNodesService {
           });
         }
 
-        await this.db
+        const deletedRows = await this.db
           .update(realmPolicies)
           .set({
             status: 'deleted',
@@ -1103,7 +1104,20 @@ export class DataNodesService {
             updatedBySubject: actor.subject,
             updatedByUsername: actor.username,
           })
-          .where(eq(realmPolicies.id, existing.id));
+          .where(
+            and(
+              eq(realmPolicies.id, existing.id),
+              eq(realmPolicies.status, existing.status),
+              eq(realmPolicies.updatedAt, existing.updatedAt),
+            ),
+          )
+          .returning();
+        if (!deletedRows[0]) {
+          await this.reconcileAclWireToDb(realmId, existing.targetKey);
+          throw new ConflictException(
+            'Data ACL changed concurrently; please refresh and retry.',
+          );
+        }
 
         await this.events.record({
           actor,
@@ -1129,7 +1143,8 @@ export class DataNodesService {
     dto: SimulateDataAclDto,
     includeTaints: boolean,
   ): Promise<DataSimulationResult> {
-    const bErr = validateBucketName(dto.bucket.trim());
+    const bucket = dto.bucket.trim();
+    const bErr = validateBucketName(bucket);
     if (bErr) throw new BadRequestException(bErr);
     const key = dto.key ?? '';
     const kErr = validateKeyPrefix(key, false);
@@ -1169,9 +1184,12 @@ export class DataNodesService {
         notAfter: r.notAfter,
       }));
 
+    const effectiveAcl =
+      acls.find((a) => a.bucket === bucket) ??
+      acls.find((a) => a.bucket === '');
     const hasTaintInput =
       (dto.callerTaints?.length ?? 0) > 0 ||
-      acls.some((a) => collectDataAclTaints(a).length > 0);
+      Boolean(effectiveAcl && collectDataAclTaints(effectiveAcl).length > 0);
     if (hasTaintInput && !includeTaints) {
       throw new ForbiddenException(
         'Simulating taint-bearing data ACLs requires data-nodes:write operator access.',
@@ -1446,7 +1464,7 @@ export class DataNodesService {
           });
         }
 
-        await this.db
+        const deletedRows = await this.db
           .update(realmPolicies)
           .set({
             status: 'deleted',
@@ -1458,7 +1476,19 @@ export class DataNodesService {
             updatedBySubject: actor.subject,
             updatedByUsername: actor.username,
           })
-          .where(eq(realmPolicies.id, existing.id));
+          .where(
+            and(
+              eq(realmPolicies.id, existing.id),
+              eq(realmPolicies.status, existing.status),
+              eq(realmPolicies.updatedAt, existing.updatedAt),
+            ),
+          )
+          .returning();
+        if (!deletedRows[0]) {
+          throw new ConflictException(
+            'Data freeze changed concurrently; please refresh and retry.',
+          );
+        }
 
         await this.events.record({
           actor,

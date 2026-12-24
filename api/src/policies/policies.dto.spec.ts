@@ -882,6 +882,14 @@ describe('policies.dto', () => {
           ],
         }).sort(),
       ).toEqual(['eu-west', 'secret-taint']);
+      expect(
+        redactPolicySpecTaints('data-acl', {
+          residencyTaints: ['secret-zone'],
+        }),
+      ).toEqual({
+        residencyTaints: [],
+        residencyTaintCount: 1,
+      });
     });
   });
 });

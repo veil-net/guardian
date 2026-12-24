@@ -185,6 +185,79 @@ describe('data-nodes DTO validation', () => {
     expect(full.taintsRedacted).toBe(false);
     expect(full.spec.residencyTaints).toEqual(['eu-west']);
     expect(full.spec.rules[0].taint).toBe('secret-compartment');
+
+    const strayRow = {
+      ...row,
+      spec: {
+        ...row.spec,
+        residencyTaints: [],
+        rules: [
+          {
+            id: 'r2',
+            action: 'allow',
+            peerKind: 'any',
+            taint: 'stray-secret',
+            ops: ['get'],
+            priority: 1,
+          },
+        ],
+      },
+    } as unknown as RealmPolicyRow;
+    const strayRedacted = toDataAclView(strayRow, false);
+    expect(strayRedacted.taintsRedacted).toBe(true);
+    expect('taint' in strayRedacted.spec.rules[0]).toBe(false);
+  });
+
+  it('rejects silent type coercions in validateDataAclSpec and parseDataOps', () => {
+    expect(parseDataOps(['get', 123])).toBeNull();
+    expect(parseDataOps([true])).toBeNull();
+    for (const bad of [
+      { id: 123 },
+      { bucket: null },
+      { bucket: 42 },
+      { defaultDeny: 'false' },
+      { canaryBucket: 'true' },
+      { requireJitDekWrap: 1 },
+      { opsPerSec: null },
+      { opsPerSec: '' },
+      { maxConcurrentStreams: false },
+      {
+        rules: [
+          {
+            id: 'r1',
+            action: 'allow',
+            peerKind: 'any',
+            keyPrefix: 123,
+            ops: ['get'],
+            priority: 1,
+          },
+        ],
+      },
+      {
+        rules: [
+          {
+            id: 'r1',
+            action: 'allow',
+            peerKind: 'any',
+            ops: ['get'],
+            priority: '',
+          },
+        ],
+      },
+      {
+        rules: [
+          {
+            id: 'r1',
+            action: 'allow',
+            peerKind: 'any',
+            ops: ['get'],
+            priority: null,
+          },
+        ],
+      },
+    ]) {
+      expect(validateDataAclSpec(bad).error).toBeDefined();
+    }
   });
 
   it('passes all data-nodes DTOs through real requestPipe() whitelist validation', async () => {

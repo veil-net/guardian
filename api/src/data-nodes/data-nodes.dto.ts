@@ -151,11 +151,18 @@ export function validateDataPolicyId(
 
 /** Parses `ops` as either an array of op names or a comma-separated string. */
 export function parseDataOps(raw: unknown): DataOpKind[] | null {
-  const parts: string[] = Array.isArray(raw)
-    ? raw.filter((x): x is string => typeof x === 'string')
-    : typeof raw === 'string'
-      ? raw.split(',')
-      : [];
+  let parts: string[];
+  if (Array.isArray(raw)) {
+    parts = [];
+    for (const x of raw) {
+      if (typeof x !== 'string') return null;
+      parts.push(x);
+    }
+  } else if (typeof raw === 'string') {
+    parts = raw.split(',');
+  } else {
+    return null;
+  }
   if (parts.length === 0) return null;
   const out = new Set<DataOpKind>();
   for (const part of parts) {
@@ -188,23 +195,42 @@ export function validateDataAclSpec(raw: unknown): {
     return { error: 'ACL spec must be an object.' };
   }
   const s = raw as Record<string, unknown>;
+  if (s.id !== undefined && typeof s.id !== 'string') {
+    return { error: 'ACL id must be a string.' };
+  }
   const id = typeof s.id === 'string' ? s.id.trim() : '';
   const idErr = validateDataPolicyId(id, 'ACL id');
   if (idErr) return { error: idErr };
 
+  if (s.bucket !== undefined && typeof s.bucket !== 'string') {
+    return { error: 'bucket must be a string.' };
+  }
   const bucket = typeof s.bucket === 'string' ? s.bucket.trim() : '';
   if (bucket) {
     const bErr = validateBucketName(bucket);
     if (bErr) return { error: bErr };
   }
 
-  const defaultDeny = typeof s.defaultDeny === 'boolean' ? s.defaultDeny : true;
-  const canaryBucket =
-    typeof s.canaryBucket === 'boolean' ? s.canaryBucket : false;
-  const requireJitDekWrap =
-    typeof s.requireJitDekWrap === 'boolean' ? s.requireJitDekWrap : false;
+  if (s.defaultDeny !== undefined && typeof s.defaultDeny !== 'boolean') {
+    return { error: 'defaultDeny must be a boolean.' };
+  }
+  if (s.canaryBucket !== undefined && typeof s.canaryBucket !== 'boolean') {
+    return { error: 'canaryBucket must be a boolean.' };
+  }
+  if (
+    s.requireJitDekWrap !== undefined &&
+    typeof s.requireJitDekWrap !== 'boolean'
+  ) {
+    return { error: 'requireJitDekWrap must be a boolean.' };
+  }
+  const defaultDeny = s.defaultDeny === undefined ? true : s.defaultDeny;
+  const canaryBucket = s.canaryBucket === true;
+  const requireJitDekWrap = s.requireJitDekWrap === true;
 
-  const opsPerSec = s.opsPerSec === undefined ? 0 : Number(s.opsPerSec);
+  if (s.opsPerSec !== undefined && typeof s.opsPerSec !== 'number') {
+    return { error: 'opsPerSec must be a number.' };
+  }
+  const opsPerSec = s.opsPerSec === undefined ? 0 : s.opsPerSec;
   if (
     !Number.isInteger(opsPerSec) ||
     opsPerSec < 0 ||
@@ -215,8 +241,14 @@ export function validateDataAclSpec(raw: unknown): {
     };
   }
 
+  if (
+    s.maxConcurrentStreams !== undefined &&
+    typeof s.maxConcurrentStreams !== 'number'
+  ) {
+    return { error: 'maxConcurrentStreams must be a number.' };
+  }
   const maxConcurrentStreams =
-    s.maxConcurrentStreams === undefined ? 0 : Number(s.maxConcurrentStreams);
+    s.maxConcurrentStreams === undefined ? 0 : s.maxConcurrentStreams;
   if (
     !Number.isInteger(maxConcurrentStreams) ||
     maxConcurrentStreams < 0 ||
@@ -240,6 +272,9 @@ export function validateDataAclSpec(raw: unknown): {
       return { error: `rule ${i} must be an object.` };
     }
     const rec = r as Record<string, unknown>;
+    if (rec.id !== undefined && typeof rec.id !== 'string') {
+      return { error: `rule ${i} id must be a string.` };
+    }
     const rid = typeof rec.id === 'string' ? rec.id.trim() : '';
     const rIdErr = validateDataPolicyId(rid, `rule ${i} id`);
     if (rIdErr) return { error: rIdErr };
@@ -258,6 +293,15 @@ export function validateDataAclSpec(raw: unknown): {
       return {
         error: `rule ${i}: peerKind must be any, id, realm, or taint.`,
       };
+    }
+    if (rec.peerId !== undefined && typeof rec.peerId !== 'string') {
+      return { error: `rule ${i}: peerId must be a string.` };
+    }
+    if (rec.realmId !== undefined && typeof rec.realmId !== 'string') {
+      return { error: `rule ${i}: realmId must be a string.` };
+    }
+    if (rec.taint !== undefined && typeof rec.taint !== 'string') {
+      return { error: `rule ${i}: taint must be a string.` };
     }
     const peerId = typeof rec.peerId === 'string' ? rec.peerId.trim() : '';
     const realmId = typeof rec.realmId === 'string' ? rec.realmId.trim() : '';
@@ -296,6 +340,9 @@ export function validateDataAclSpec(raw: unknown): {
       }
     }
 
+    if (rec.keyPrefix !== undefined && typeof rec.keyPrefix !== 'string') {
+      return { error: `rule ${i}: keyPrefix must be a string.` };
+    }
     const keyPrefix = typeof rec.keyPrefix === 'string' ? rec.keyPrefix : '';
     const kpErr = validateKeyPrefix(keyPrefix, false);
     if (kpErr) return { error: `rule ${i}: ${kpErr}` };
@@ -307,7 +354,10 @@ export function validateDataAclSpec(raw: unknown): {
       };
     }
 
-    const priority = rec.priority === undefined ? 0 : Number(rec.priority);
+    if (rec.priority !== undefined && typeof rec.priority !== 'number') {
+      return { error: `rule ${i}: priority must be a number.` };
+    }
+    const priority = rec.priority === undefined ? 0 : rec.priority;
     if (!Number.isInteger(priority) || priority < 0 || priority > 65_535) {
       return { error: `rule ${i}: priority must be an integer 0..65535.` };
     }
@@ -751,15 +801,20 @@ export function toDataAclView(
   const hasTaints =
     (Array.isArray(raw.residencyTaints) && raw.residencyTaints.length > 0) ||
     (Array.isArray(raw.rules) &&
-      raw.rules.some((r) => Boolean(r && r.peerKind === 'taint')));
+      raw.rules.some(
+        (r) => Boolean(r) && (r.peerKind === 'taint' || 'taint' in r),
+      ));
   const redact = hasTaints && !includeTaints;
   const spec: DataAclSpec = redact
     ? {
         ...raw,
         residencyTaints: [],
-        rules: (raw.rules ?? []).map((r) =>
-          r.peerKind === 'taint' ? { ...r, taint: undefined } : r,
-        ),
+        rules: (raw.rules ?? []).map((r) => {
+          if (!r || (r.peerKind !== 'taint' && !('taint' in r))) return r;
+          const copy = { ...r };
+          delete copy.taint;
+          return copy;
+        }),
       }
     : raw;
   return {
