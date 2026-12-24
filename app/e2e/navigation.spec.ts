@@ -86,7 +86,7 @@ test("every product is whole: each page it lists is its own, and no placeholder 
     ["/discover", "Discover", ["Inventory", "Migration plan", "TLS endpoints", "Reports", "Observers"]],
     ["/protect", "Protect", [/^Nodes/, "Realms", "Policies", "Temporary access", "Telemetry", "Access", /^Renewals/, /^Agent/]],
     ["/data", "Data", ["Buckets", "Activity"]],
-    ["/manage", "Manage", ["People", "Service accounts", "Certificates", "Authorities", "Activity"]],
+    ["/manage", "Manage", ["People", "Service accounts", "Certificates", "Authorities", "Integrations", "Activity"]],
     // Audit's, the last to come: Reviews and the auditors' workspace after Evidence.
     ["/audit", "Audit", ["Tests", "Controls", "Evidence", "Reviews", "Audits"]],
   ] as const
