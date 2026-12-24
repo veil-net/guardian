@@ -25,6 +25,7 @@ import { ConfluxModule } from './conflux/conflux.module';
 import { ConfluxNodeModule } from './conflux-node/conflux-node.module';
 import { DataNodesModule } from './data-nodes/data-nodes.module';
 import { GuardianModule } from './guardian/guardian.module';
+import { IdpModule } from './idp/idp.module';
 import { ObservabilityModule } from './observability/observability.module';
 import { PkiModule } from './pki/pki.module';
 import { PoliciesModule } from './policies/policies.module';
@@ -122,6 +123,10 @@ import { ServiceAccountsModule } from './service-accounts/service-accounts.modul
     // PQC RAID data nodes, bucket registry, PolicyDataACL/PolicyDataFreeze,
     // simulator, and Data Audit query API.
     DataNodesModule,
+
+    // Optional external IdP, SCIM, posture, PIM, CAE, workload identity JWT,
+    // and enriched SIEM forwarders (gated off by GUARDIAN_IDP_CONNECTORS=off).
+    IdpModule,
 
     // What the machines' observers saw of the cryptography around them,
     // handed over by the collector and read by auditors. A view, like

@@ -20,6 +20,8 @@ async function bootstrap() {
     // parser -- and with no colour codes, which the default logger writes
     // whether or not anything is a terminal.
     logger: new ConsoleLogger({ json: true }),
+    // Preserve raw request bytes for HMAC-SHA256 verification on inbound IdP webhooks.
+    rawBody: true,
   });
 
   // Removes the framework's advertisement of itself. Free, and one less thing

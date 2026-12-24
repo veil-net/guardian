@@ -1,0 +1,306 @@
+import { createHmac, timingSafeEqual } from 'node:crypto';
+
+import type { IdpConnectorKind, IdpPostureState } from '../database/schema';
+import { safeHttpsFetch, scrubExternalError } from './idp.url';
+
+/** One normalized identity/device record fetched from an external IdP. */
+export interface IdpSyncedIdentity {
+  externalUserId: string | null;
+  upn: string | null;
+  externalDeviceId: string | null;
+  groups: string[];
+  postureState: IdpPostureState;
+  userDisabled: boolean;
+}
+
+/** Result of a single delta/full sync pass against an external IdP. */
+export interface IdpSyncResult {
+  identities: IdpSyncedIdentity[];
+  nextCursor: string | null;
+  degraded: boolean;
+  error: string | null;
+}
+
+/** Inbound webhook / CAE / PIM event after normalization. */
+export type IdpWebhookEvent =
+  | {
+      kind: 'posture_changed';
+      externalUserId?: string;
+      externalDeviceId?: string;
+      postureState: IdpPostureState;
+      reason?: string;
+    }
+  | {
+      kind: 'user_disabled' | 'cae_revoked';
+      externalUserId?: string;
+      externalDeviceId?: string;
+      reason?: string;
+    }
+  | {
+      kind: 'pim_activated' | 'pim_revoked';
+      ticketId: string;
+      externalUserId?: string;
+      grantId?: string;
+      realmId?: string;
+      scopeKind?: 'network' | 'data';
+      reason?: string;
+    };
+
+export interface IdpAdapterContext {
+  issuerUrl: string | null;
+  tenantId: string | null;
+  graphBaseUrl: string | null;
+  clientId: string | null;
+  clientSecret: string | null;
+  syncCursor: string | null;
+}
+
+/** Provider-neutral interface implemented by Entra ID, OIDC, and SCIM adapters. */
+export interface IdpAdapter {
+  readonly kind: IdpConnectorKind;
+  syncIdentities(ctx: IdpAdapterContext): Promise<IdpSyncResult>;
+}
+
+/**
+ * Verifies an HMAC-SHA256 webhook signature (`sha256=<hex>` or bare `<hex>`)
+ * using constant-time comparison over the raw request body.
+ */
+export function verifyHmacWebhookSignature(
+  rawBody: Buffer | string,
+  secret: string,
+  signatureHeader: string | undefined,
+): boolean {
+  if (!secret || !signatureHeader) return false;
+  const cleaned = signatureHeader.trim().replace(/^sha256=/i, '');
+  if (!/^[0-9a-f]{64}$/i.test(cleaned)) return false;
+  const expected = createHmac('sha256', secret).update(rawBody).digest();
+  const provided = Buffer.from(cleaned, 'hex');
+  if (expected.length !== provided.length) return false;
+  return timingSafeEqual(expected, provided);
+}
+
+/**
+ * Microsoft Entra ID + Intune + PIM reference adapter using native `fetch`
+ * against the Microsoft Graph API (global or US Gov sovereign cloud via
+ * `graphBaseUrl`). Zero external SDK dependencies.
+ */
+export class EntraIdpAdapter implements IdpAdapter {
+  readonly kind = 'entra' as const;
+
+  async syncIdentities(ctx: IdpAdapterContext): Promise<IdpSyncResult> {
+    if (!ctx.tenantId || !ctx.clientId || !ctx.clientSecret) {
+      return {
+        identities: [],
+        nextCursor: ctx.syncCursor,
+        degraded: true,
+        error:
+          'Entra connector is missing tenantId, clientId, or clientSecret.',
+      };
+    }
+
+    const graphBase = (
+      ctx.graphBaseUrl || 'https://graph.microsoft.com'
+    ).replace(/\/+$/, '');
+    const tokenHost = graphBase.includes('.us')
+      ? 'https://login.microsoftonline.us'
+      : 'https://login.microsoftonline.com';
+
+    try {
+      const tokenRes = await safeHttpsFetch(
+        `${tokenHost}/${encodeURIComponent(ctx.tenantId)}/oauth2/v2.0/token`,
+        {
+          method: 'POST',
+          headers: { 'content-type': 'application/x-www-form-urlencoded' },
+          body: new URLSearchParams({
+            grant_type: 'client_credentials',
+            client_id: ctx.clientId,
+            client_secret: ctx.clientSecret,
+            scope: `${graphBase}/.default`,
+          }).toString(),
+        },
+      );
+      if (!tokenRes.ok) {
+        return {
+          identities: [],
+          nextCursor: ctx.syncCursor,
+          degraded: false,
+          error: `Entra token request failed (HTTP ${tokenRes.status}).`,
+        };
+      }
+      const tokenJson = (await tokenRes.json()) as { access_token?: unknown };
+      if (
+        typeof tokenJson.access_token !== 'string' ||
+        !tokenJson.access_token
+      ) {
+        return {
+          identities: [],
+          nextCursor: ctx.syncCursor,
+          degraded: false,
+          error: 'Entra token response did not contain access_token.',
+        };
+      }
+      const headers = {
+        authorization: `Bearer ${tokenJson.access_token}`,
+        accept: 'application/json',
+      };
+
+      const usersUrl = ctx.syncCursor
+        ? ctx.syncCursor
+        : `${graphBase}/v1.0/users/delta?$select=id,userPrincipalName,accountEnabled,memberOf`;
+      const usersRes = await safeHttpsFetch(usersUrl, { headers });
+      if (!usersRes.ok) {
+        return {
+          identities: [],
+          nextCursor: ctx.syncCursor,
+          degraded: false,
+          error: `Graph users delta failed (HTTP ${usersRes.status}).`,
+        };
+      }
+      const usersBody = (await usersRes.json()) as {
+        value?: Array<Record<string, unknown>>;
+        '@odata.deltaLink'?: string;
+        '@odata.nextLink'?: string;
+      };
+
+      // Fetch Intune managed-device compliance state (best-effort — degraded if unavailable).
+      const devicePosture = new Map<
+        string,
+        { deviceId: string; state: IdpPostureState }
+      >();
+      let degraded = false;
+      let degradedError: string | null = null;
+      try {
+        const devRes = await safeHttpsFetch(
+          `${graphBase}/v1.0/deviceManagement/managedDevices?$select=id,userId,complianceState`,
+          { headers },
+        );
+        if (devRes.ok) {
+          const devBody = (await devRes.json()) as {
+            value?: Array<Record<string, unknown>>;
+          };
+          for (const d of devBody.value ?? []) {
+            const uid = typeof d.userId === 'string' ? d.userId : '';
+            const did = typeof d.id === 'string' ? d.id : '';
+            const cs =
+              typeof d.complianceState === 'string'
+                ? d.complianceState.toLowerCase()
+                : '';
+            if (!uid || !did) continue;
+            const state: IdpPostureState =
+              cs === 'compliant'
+                ? 'compliant'
+                : cs === 'noncompliant' || cs === 'conflict' || cs === 'error'
+                  ? 'non_compliant'
+                  : 'unknown';
+            devicePosture.set(uid, { deviceId: did, state });
+          }
+        } else {
+          degraded = true;
+          degradedError = `Intune managedDevices returned HTTP ${devRes.status}.`;
+        }
+      } catch (err) {
+        degraded = true;
+        degradedError = scrubExternalError(err);
+      }
+
+      const identities: IdpSyncedIdentity[] = [];
+      for (const u of usersBody.value ?? []) {
+        const id = typeof u.id === 'string' ? u.id : null;
+        if (!id) continue;
+        const upn =
+          typeof u.userPrincipalName === 'string' ? u.userPrincipalName : null;
+        const disabled = u.accountEnabled === false;
+        const rawGroups = Array.isArray(u.memberOf) ? u.memberOf : [];
+        const groups: string[] = [];
+        for (const g of rawGroups) {
+          if (g && typeof g === 'object') {
+            const rec = g as Record<string, unknown>;
+            if (typeof rec.displayName === 'string' && rec.displayName.trim()) {
+              groups.push(rec.displayName.trim());
+            } else if (typeof rec.id === 'string' && rec.id.trim()) {
+              groups.push(rec.id.trim());
+            }
+          }
+        }
+        const dev = devicePosture.get(id);
+        identities.push({
+          externalUserId: id,
+          upn,
+          externalDeviceId: dev?.deviceId ?? null,
+          groups,
+          postureState: dev?.state ?? 'unknown',
+          userDisabled: disabled,
+        });
+      }
+
+      const nextCursor =
+        usersBody['@odata.deltaLink'] ??
+        usersBody['@odata.nextLink'] ??
+        ctx.syncCursor;
+      return {
+        identities,
+        nextCursor,
+        degraded,
+        error: degradedError,
+      };
+    } catch (err) {
+      return {
+        identities: [],
+        nextCursor: ctx.syncCursor,
+        degraded: false,
+        error: scrubExternalError(err),
+      };
+    }
+  }
+}
+
+/**
+ * Generic OIDC / SCIM adapter. Outbound sync verifies the issuer's OIDC
+ * discovery document; identity updates arrive via inbound SCIM 2.0 or webhooks.
+ */
+export class PassiveIdpAdapter implements IdpAdapter {
+  constructor(readonly kind: 'oidc' | 'scim') {}
+
+  async syncIdentities(ctx: IdpAdapterContext): Promise<IdpSyncResult> {
+    if (this.kind === 'scim' || !ctx.issuerUrl) {
+      return {
+        identities: [],
+        nextCursor: ctx.syncCursor,
+        degraded: false,
+        error: null,
+      };
+    }
+    try {
+      const wellKnown = `${ctx.issuerUrl.replace(/\/+$/, '')}/.well-known/openid-configuration`;
+      const res = await safeHttpsFetch(wellKnown, {
+        headers: { accept: 'application/json' },
+      });
+      if (!res.ok) {
+        return {
+          identities: [],
+          nextCursor: ctx.syncCursor,
+          degraded: false,
+          error: `OIDC discovery failed (HTTP ${res.status}).`,
+        };
+      }
+      return {
+        identities: [],
+        nextCursor: ctx.syncCursor,
+        degraded: false,
+        error: null,
+      };
+    } catch (err) {
+      return {
+        identities: [],
+        nextCursor: ctx.syncCursor,
+        degraded: false,
+        error: scrubExternalError(err),
+      };
+    }
+  }
+}
+
+export function createIdpAdapter(kind: IdpConnectorKind): IdpAdapter {
+  if (kind === 'entra') return new EntraIdpAdapter();
+  return new PassiveIdpAdapter(kind);
+}

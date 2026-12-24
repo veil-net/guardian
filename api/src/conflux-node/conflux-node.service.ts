@@ -38,6 +38,8 @@ import {
 import {
   controlEvents,
   guardian,
+  idpIdentityLinks,
+  idpRealmSettings,
   nodeRenewals,
   nodes,
   realms,
@@ -856,9 +858,39 @@ export class ConfluxNodeService {
       throw await refuse(`realm "${realm.name}" is archived`);
     }
 
-    const days = this.config.getOrThrow<GuardianConfig['nodeCredentialDays']>(
+    let days = this.config.getOrThrow<GuardianConfig['nodeCredentialDays']>(
       'guardian.nodeCredentialDays',
     );
+
+    if (
+      this.config.getOrThrow<GuardianConfig['idpConnectors']>(
+        'guardian.idpConnectors',
+      ) === true
+    ) {
+      const [idpSettings] = await this.db
+        .select()
+        .from(idpRealmSettings)
+        .where(eq(idpRealmSettings.realmId, realm.id))
+        .limit(1);
+      if (idpSettings?.credentialLifetimeHours) {
+        days = Math.min(days, idpSettings.credentialLifetimeHours / 24);
+      }
+      if (idpSettings?.requireCompliantPostureOnRenew) {
+        const links = await this.db
+          .select({
+            postureState: idpIdentityLinks.postureState,
+            userDisabled: idpIdentityLinks.userDisabled,
+          })
+          .from(idpIdentityLinks)
+          .where(eq(idpIdentityLinks.nodeId, row.id));
+        if (links.some((l) => l.userDisabled)) {
+          throw await refuse('linked IdP user is disabled');
+        }
+        if (links.some((l) => l.postureState === 'non_compliant')) {
+          throw await refuse('linked IdP device posture is non-compliant');
+        }
+      }
+    }
 
     // Read before anything is signed: a node whose compartments will not
     // unseal is refused, never handed a credential for some other set.
