@@ -1,20 +1,44 @@
+import { lookup } from 'node:dns/promises';
+import { request as httpsRequest } from 'node:https';
 import { isIPv4, isIPv6 } from 'node:net';
 
 /** Default outbound HTTP timeout for optional IdP and SIEM calls (10s). */
 export const IDP_HTTP_TIMEOUT_MS = 10_000;
 
+/** Default maximum response body size (2 MiB) for outbound IdP/JWKS/SIEM calls. */
+export const IDP_MAX_RESPONSE_BYTES = 2 * 1024 * 1024;
+
+/** Allowlisted Microsoft Graph API hostnames (global and sovereign clouds). */
+export const MICROSOFT_GRAPH_HOSTS: ReadonlyMap<string, string> = new Map([
+  ['graph.microsoft.com', 'https://login.microsoftonline.com'],
+  ['graph.microsoft.us', 'https://login.microsoftonline.us'],
+  ['dod-graph.microsoft.us', 'https://login.microsoftonline.us'],
+  ['microsoftgraph.chinacloudapi.cn', 'https://login.chinacloudapi.cn'],
+]);
+
+/** Returns the exact Microsoft login token endpoint for an allowlisted Graph base URL, or null. */
+export function tokenHostForGraph(graphBase: string): string | null {
+  try {
+    const host = new URL(graphBase).hostname.toLowerCase().replace(/\.+$/, '');
+    return MICROSOFT_GRAPH_HOSTS.get(host) ?? null;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Checks whether an IPv4 address belongs to a loopback, RFC1918 private,
- * link-local (including cloud metadata 169.254.169.254), CGNAT, multicast, or
- * unspecified block.
+ * link-local (including cloud metadata 169.254.169.254), CGNAT, multicast,
+ * benchmarking, or unspecified block.
  */
 function isPrivateOrReservedIpv4(ip: string): boolean {
   const parts = ip.split('.').map(Number);
   if (parts.length !== 4 || parts.some((n) => !Number.isInteger(n)))
     return true;
-  const [a, b] = parts;
+  const [a, b, c, d] = parts;
   if (a === 0 || a === 10 || a === 127) return true;
   if (a === 100 && b >= 64 && b <= 127) return true;
+  if (a === 100 && b === 100 && c === 100 && d === 200) return true;
   if (a === 169 && b === 254) return true;
   if (a === 172 && b >= 16 && b <= 31) return true;
   if (a === 192 && b === 168) return true;
@@ -23,54 +47,109 @@ function isPrivateOrReservedIpv4(ip: string): boolean {
   return false;
 }
 
+/** Parses an IPv6 literal into 8 16-bit groups, returning null if malformed. */
+function parseIpv6Groups(raw: string): number[] | null {
+  const ip = raw.toLowerCase().replace(/^\[|\]$/g, '');
+  let normalized = ip;
+  const lastColon = ip.lastIndexOf(':');
+  if (lastColon >= 0) {
+    const tail = ip.slice(lastColon + 1);
+    if (isIPv4(tail)) {
+      const oct = tail.split('.').map(Number);
+      const hi = ((oct[0] << 8) | oct[1]).toString(16);
+      const lo = ((oct[2] << 8) | oct[3]).toString(16);
+      normalized = `${ip.slice(0, lastColon + 1)}${hi}:${lo}`;
+    }
+  }
+  const halves = normalized.split('::');
+  if (halves.length > 2) return null;
+  const left = halves[0] ? halves[0].split(':') : [];
+  const right = halves.length === 2 && halves[1] ? halves[1].split(':') : [];
+  const fill = 8 - left.length - right.length;
+  if (fill < 0 || (halves.length === 1 && fill !== 0)) return null;
+  const rawGroups = [...left, ...Array<string>(fill).fill('0'), ...right];
+  if (rawGroups.length !== 8) return null;
+  const groups: number[] = [];
+  for (const g of rawGroups) {
+    if (!/^[0-9a-f]{1,4}$/.test(g)) return null;
+    groups.push(parseInt(g, 16));
+  }
+  return groups;
+}
+
+function embeddedIpv4Private(hi: number, lo: number): boolean {
+  const ip = `${(hi >> 8) & 0xff}.${hi & 0xff}.${(lo >> 8) & 0xff}.${lo & 0xff}`;
+  return isPrivateOrReservedIpv4(ip);
+}
+
 /**
  * Checks whether an IPv6 literal is loopback, unspecified, link-local, unique
- * local (`fc00::/7`), multicast, or an IPv4-mapped private address.
+ * local (`fc00::/7`), multicast, NAT64, IPv4-compatible, 6to4-private, or an
+ * IPv4-mapped private address.
  */
 function isPrivateOrReservedIpv6(raw: string): boolean {
-  const ip = raw.toLowerCase().replace(/^\[|\]$/g, '');
-  if (ip === '::' || ip === '::1') return true;
+  const groups = parseIpv6Groups(raw);
+  if (!groups) return true;
+  const [g0, g1, g2, g3, g4, g5, g6, g7] = groups;
+  // Unspecified :: or loopback ::1
+  if (g0 === 0 && g1 === 0 && g2 === 0 && g3 === 0 && g4 === 0 && g5 === 0) {
+    if (g6 === 0 && (g7 === 0 || g7 === 1)) return true;
+    // IPv4-compatible ::/96
+    return embeddedIpv4Private(g6, g7);
+  }
+  // IPv4-mapped ::ffff:0:0/96
   if (
-    ip.startsWith('fe8') ||
-    ip.startsWith('fe9') ||
-    ip.startsWith('fea') ||
-    ip.startsWith('feb')
+    g0 === 0 &&
+    g1 === 0 &&
+    g2 === 0 &&
+    g3 === 0 &&
+    g4 === 0 &&
+    g5 === 0xffff
   ) {
-    return true;
+    return embeddedIpv4Private(g6, g7);
   }
-  if (ip.startsWith('fc') || ip.startsWith('fd') || ip.startsWith('ff')) {
-    return true;
-  }
-  if (ip.startsWith('::ffff:')) {
-    const tail = ip.slice('::ffff:'.length);
-    if (isIPv4(tail)) return isPrivateOrReservedIpv4(tail);
-    const hexParts = tail.split(':');
-    if (hexParts.length === 2) {
-      const hi = parseInt(hexParts[0], 16);
-      const lo = parseInt(hexParts[1], 16);
-      if (Number.isFinite(hi) && Number.isFinite(lo)) {
-        const mapped = `${(hi >> 8) & 0xff}.${hi & 0xff}.${(lo >> 8) & 0xff}.${lo & 0xff}`;
-        return isPrivateOrReservedIpv4(mapped);
-      }
+  // NAT64 well-known 64:ff9b::/96 and local-use 64:ff9b:1::/48
+  if (g0 === 0x0064 && g1 === 0xff9b) {
+    if (g2 === 1) return true;
+    if (g2 === 0 && g3 === 0 && g4 === 0 && g5 === 0) {
+      return embeddedIpv4Private(g6, g7);
     }
-    return true;
   }
+  // 6to4 2002::/16 embedding an IPv4 address in g1:g2
+  if (g0 === 0x2002 && embeddedIpv4Private(g1, g2)) return true;
+  // Link-local fe80::/10
+  if ((g0 & 0xffc0) === 0xfe80) return true;
+  // Unique local fc00::/7
+  if ((g0 & 0xfe00) === 0xfc00) return true;
+  // Multicast ff00::/8
+  if ((g0 & 0xff00) === 0xff00) return true;
   return false;
+}
+
+/** Returns true if the resolved IP literal is private, loopback, link-local, or reserved. */
+export function isPrivateOrReservedIp(ip: string): boolean {
+  const bare = ip.replace(/^\[|\]$/g, '');
+  if (isIPv4(bare)) return isPrivateOrReservedIpv4(bare);
+  if (isIPv6(bare)) return isPrivateOrReservedIpv6(bare);
+  return true;
 }
 
 /**
  * Validates an outbound HTTPS URL for optional IdP, JWKS, Graph, or SIEM
  * endpoints. Refuses plaintext HTTP, embedded credentials, fragments, control
- * characters, localhost, and private/link-local/metadata IP literals to reduce
- * SSRF exposure.
+ * characters, localhost (including trailing-dot `localhost.`), and
+ * private/link-local/metadata/NAT64/6to4/mapped IP literals.
  */
 export function validateHttpsEndpointUrl(
   raw: string,
   label: string,
+  maxLen = 512,
 ): string | null {
   const trimmed = raw.trim();
   if (!trimmed) return `${label} must not be empty.`;
-  if (trimmed.length > 512) return `${label} must be at most 512 characters.`;
+  if (trimmed.length > maxLen) {
+    return `${label} must be at most ${maxLen} characters.`;
+  }
   // eslint-disable-next-line no-control-regex
   if (/[\x00-\x1f\x7f]/.test(trimmed)) {
     return `${label} must not contain control characters.`;
@@ -90,7 +169,7 @@ export function validateHttpsEndpointUrl(
   if (parsed.hash) {
     return `${label} must not contain a URL fragment.`;
   }
-  const host = parsed.hostname.toLowerCase();
+  const host = parsed.hostname.toLowerCase().replace(/\.+$/, '');
   if (!host || host === 'localhost' || host.endsWith('.localhost')) {
     return `${label} must not point to localhost.`;
   }
@@ -104,21 +183,144 @@ export function validateHttpsEndpointUrl(
   return null;
 }
 
+export interface SafeHttpResponse {
+  ok: boolean;
+  status: number;
+  text(): Promise<string>;
+  json(): Promise<unknown>;
+}
+
 /**
- * Performs an outbound HTTPS request with a strict timeout and redirects
- * disabled (preventing redirect-based SSRF).
+ * Resolves the hostname once, verifies every returned address is public (never
+ * private/loopback/link-local/metadata), and returns a pinned address/family
+ * pair so DNS rebinding cannot redirect the subsequent TLS connection.
+ */
+async function resolvePinnedPublicAddress(
+  hostname: string,
+): Promise<{ address: string; family: 4 | 6 }> {
+  const bare = hostname
+    .toLowerCase()
+    .replace(/\.+$/, '')
+    .replace(/^\[|\]$/g, '');
+  if (isIPv4(bare)) {
+    if (isPrivateOrReservedIpv4(bare)) {
+      throw new Error('Outbound IPv4 address is private or reserved.');
+    }
+    return { address: bare, family: 4 };
+  }
+  if (isIPv6(bare)) {
+    if (isPrivateOrReservedIpv6(bare)) {
+      throw new Error('Outbound IPv6 address is private or reserved.');
+    }
+    return { address: bare, family: 6 };
+  }
+  const results = await lookup(bare, { all: true, verbatim: true });
+  if (results.length === 0) {
+    throw new Error('Outbound hostname did not resolve.');
+  }
+  for (const r of results) {
+    if (isPrivateOrReservedIp(r.address)) {
+      throw new Error(
+        'Outbound hostname resolved to a private or reserved address.',
+      );
+    }
+  }
+  const chosen = results[0];
+  return {
+    address: chosen.address,
+    family: chosen.family === 6 ? 6 : 4,
+  };
+}
+
+/**
+ * Performs an outbound HTTPS request pinned to a verified public IP with
+ * strict timeout, response-size cap, and redirects refused (preventing
+ * DNS-rebinding and redirect-based SSRF).
  */
 export async function safeHttpsFetch(
   url: string,
-  init: RequestInit & { timeoutMs?: number } = {},
-): Promise<Response> {
-  const err = validateHttpsEndpointUrl(url, 'Outbound URL');
+  init: {
+    method?: string;
+    headers?: Record<string, string>;
+    body?: string;
+    timeoutMs?: number;
+    maxUrlLen?: number;
+    maxResponseBytes?: number;
+  } = {},
+): Promise<SafeHttpResponse> {
+  const maxUrlLen = init.maxUrlLen ?? 512;
+  const err = validateHttpsEndpointUrl(url, 'Outbound URL', maxUrlLen);
   if (err) throw new Error(err);
-  const { timeoutMs = IDP_HTTP_TIMEOUT_MS, ...rest } = init;
-  return fetch(url, {
-    ...rest,
-    redirect: 'error',
-    signal: AbortSignal.timeout(timeoutMs),
+
+  const parsed = new URL(url.trim());
+  const pinned = await resolvePinnedPublicAddress(parsed.hostname);
+  const timeoutMs = init.timeoutMs ?? IDP_HTTP_TIMEOUT_MS;
+  const maxBytes = init.maxResponseBytes ?? IDP_MAX_RESPONSE_BYTES;
+  const method = init.method ?? 'GET';
+  const headers: Record<string, string> = { ...(init.headers ?? {}) };
+  if (init.body !== undefined && !headers['content-length']) {
+    headers['content-length'] = String(Buffer.byteLength(init.body, 'utf8'));
+  }
+
+  return new Promise<SafeHttpResponse>((resolve, reject) => {
+    const req = httpsRequest(
+      {
+        protocol: 'https:',
+        hostname: parsed.hostname,
+        port: parsed.port ? Number(parsed.port) : 443,
+        path: `${parsed.pathname}${parsed.search}`,
+        method,
+        headers,
+        servername: parsed.hostname.replace(/^\[|\]$/g, ''),
+        lookup: (_host, _opts, cb) => {
+          cb(null, pinned.address, pinned.family);
+        },
+      },
+      (res) => {
+        const status = res.statusCode ?? 0;
+        if (status >= 300 && status < 400) {
+          res.resume();
+          reject(
+            new Error(`Outbound HTTPS redirect refused (HTTP ${status}).`),
+          );
+          return;
+        }
+        const chunks: Buffer[] = [];
+        let total = 0;
+        res.on('data', (chunk: Buffer) => {
+          total += chunk.byteLength;
+          if (total > maxBytes) {
+            res.destroy();
+            reject(
+              new Error(`Outbound response exceeded ${maxBytes} byte limit.`),
+            );
+            return;
+          }
+          chunks.push(chunk);
+        });
+        res.on('end', () => {
+          const textBody = Buffer.concat(chunks).toString('utf8');
+          resolve({
+            ok: status >= 200 && status < 300,
+            status,
+            text: () => Promise.resolve(textBody),
+            json: () => Promise.resolve(JSON.parse(textBody) as unknown),
+          });
+        });
+        res.on('error', reject);
+      },
+    );
+
+    req.setTimeout(timeoutMs, () => {
+      req.destroy(
+        new Error(`Outbound HTTPS request timed out after ${timeoutMs}ms.`),
+      );
+    });
+    req.on('error', reject);
+    if (init.body !== undefined) {
+      req.write(init.body);
+    }
+    req.end();
   });
 }
 

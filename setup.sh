@@ -3678,7 +3678,9 @@ wizard_update() {
           prompted=1
           warn "${key}=${CONF[$key]} is invalid (must be on or off)"
           while true; do
-            prompt_line val "Set ${key} (on | off)" "on"
+            local def="on"
+            [ "$key" = "GUARDIAN_IDP_CONNECTORS" ] && def="off"
+            prompt_line val "Set ${key} (on | off)" "$def"
             case "$val" in
               on|off) CONF[$key]="$val"; UPDATED_KEYS+=("$key"); break ;;
               *) warn "${key} must be on or off" ;;

@@ -5,14 +5,15 @@ import {
   Logger,
   UnauthorizedException,
 } from '@nestjs/common';
-import { timingSafeEqual } from 'node:crypto';
-import { and, eq } from 'drizzle-orm';
+import { createHash, timingSafeEqual } from 'node:crypto';
+import { and, eq, inArray } from 'drizzle-orm';
 
 import type { Actor } from '../common/actor';
 import { DRIZZLE, type Database } from '../database/database.module';
 import {
   dataBuckets,
   idpIdentityLinks,
+  idpPolicyMappings,
   jitGrants,
   type IdpConnectorRow,
   type IdpPostureState,
@@ -33,11 +34,33 @@ const WEBHOOK_ACTOR: Actor = {
   sourceAddr: null,
 };
 
+const MAX_WEBHOOK_EVENTS = 50;
+const MAX_SCIM_GROUPS = 128;
+const MAX_SCIM_STR_LEN = 256;
+const WEBHOOK_REPLAY_WINDOW_MS = 5 * 60 * 1000;
+const MAX_SEEN_DELIVERIES = 2048;
+
 function constantTimeEquals(a: string, b: string): boolean {
   const bufA = Buffer.from(a, 'utf8');
   const bufB = Buffer.from(b, 'utf8');
   if (bufA.length !== bufB.length) return false;
   return timingSafeEqual(bufA, bufB);
+}
+
+/** Strips control characters and clamps reason to at most 256 UTF-8 bytes. */
+function sanitizeReason(raw: unknown, fallback: string): string {
+  const base =
+    typeof raw === 'string' && raw.trim()
+      ? raw
+          // eslint-disable-next-line no-control-regex
+          .replace(/[\x00-\x1f\x7f]+/g, ' ')
+          .trim()
+      : fallback;
+  let out = base;
+  while (Buffer.byteLength(out, 'utf8') > 256) {
+    out = out.slice(0, -1);
+  }
+  return out || fallback;
 }
 
 /**
@@ -47,6 +70,7 @@ function constantTimeEquals(a: string, b: string): boolean {
 @Injectable()
 export class IdpEventsService {
   private readonly logger = new Logger(IdpEventsService.name);
+  private readonly seenDeliveries = new Map<string, number>();
 
   constructor(
     @Inject(DRIZZLE) private readonly db: Database,
@@ -55,6 +79,42 @@ export class IdpEventsService {
     private readonly jit: JitService,
     private readonly events: ControlEventsService,
   ) {}
+
+  private openConnectorSecret(
+    row: IdpConnectorRow,
+    field: 'sealedWebhookSecret' | 'sealedScimToken',
+    message: string,
+  ): string {
+    try {
+      const secret = this.idp.openSecret(row, field);
+      if (!secret) throw new UnauthorizedException(message);
+      return secret;
+    } catch (err) {
+      if (err instanceof UnauthorizedException) throw err;
+      this.logger.error(
+        `Failed to open ${field} for connector ${row.id}: ${scrubExternalError(err)}`,
+      );
+      throw new UnauthorizedException(message);
+    }
+  }
+
+  private checkAndRecordReplay(key: string): void {
+    const now = Date.now();
+    for (const [k, exp] of this.seenDeliveries) {
+      if (exp <= now) this.seenDeliveries.delete(k);
+    }
+    const existing = this.seenDeliveries.get(key);
+    if (existing && existing > now) {
+      throw new UnauthorizedException(
+        'Duplicate or replayed webhook delivery.',
+      );
+    }
+    if (this.seenDeliveries.size >= MAX_SEEN_DELIVERIES) {
+      const oldest = this.seenDeliveries.keys().next().value;
+      if (oldest) this.seenDeliveries.delete(oldest);
+    }
+    this.seenDeliveries.set(key, now + WEBHOOK_REPLAY_WINDOW_MS);
+  }
 
   private async authenticateScim(
     connectorId: string,
@@ -65,8 +125,12 @@ export class IdpEventsService {
     if (!row.enabled) {
       throw new UnauthorizedException('IdP connector is disabled.');
     }
-    const token = this.idp.openSecret(row, 'sealedScimToken');
-    if (!token || !authHeader || !authHeader.startsWith('Bearer ')) {
+    const token = this.openConnectorSecret(
+      row,
+      'sealedScimToken',
+      'Invalid SCIM bearer token.',
+    );
+    if (!authHeader || !authHeader.startsWith('Bearer ')) {
       throw new UnauthorizedException('Invalid SCIM bearer token.');
     }
     const presented = authHeader.slice('Bearer '.length).trim();
@@ -88,28 +152,39 @@ export class IdpEventsService {
         : typeof payload.id === 'string' && payload.id.trim()
           ? payload.id.trim()
           : '';
-    if (!externalUserId) {
+    if (!externalUserId || externalUserId.length > MAX_SCIM_STR_LEN) {
       throw new BadRequestException(
-        'SCIM user payload requires id or externalId.',
+        'SCIM user payload requires id or externalId (1..256 chars).',
       );
     }
-    const upn =
-      typeof payload.userName === 'string' && payload.userName.trim()
-        ? payload.userName.trim()
-        : null;
+    const hasUpn = typeof payload.userName === 'string';
+    const upn = hasUpn ? (payload.userName as string).trim() || null : null;
+    if (upn && upn.length > MAX_SCIM_STR_LEN) {
+      throw new BadRequestException('SCIM userName exceeds 256 characters.');
+    }
+    const hasActive = typeof payload.active === 'boolean';
     const disabled = payload.active === false;
-    const rawGroups = Array.isArray(payload.groups) ? payload.groups : [];
-    const groups = rawGroups
-      .map((g) => {
-        if (!g || typeof g !== 'object') return '';
-        const rec = g as Record<string, unknown>;
-        return typeof rec.display === 'string'
-          ? rec.display.trim()
-          : typeof rec.value === 'string'
-            ? rec.value.trim()
-            : '';
-      })
-      .filter(Boolean);
+    const hasGroups = Array.isArray(payload.groups);
+    if (hasGroups && (payload.groups as unknown[]).length > MAX_SCIM_GROUPS) {
+      throw new BadRequestException(
+        `SCIM groups array exceeds ${MAX_SCIM_GROUPS} entries.`,
+      );
+    }
+    const groups = hasGroups
+      ? (payload.groups as unknown[])
+          .map((g) => {
+            if (!g || typeof g !== 'object') return '';
+            const rec = g as Record<string, unknown>;
+            const raw =
+              typeof rec.display === 'string'
+                ? rec.display.trim()
+                : typeof rec.value === 'string'
+                  ? rec.value.trim()
+                  : '';
+            return raw.length <= 128 ? raw : raw.slice(0, 128);
+          })
+          .filter(Boolean)
+      : undefined;
 
     const matched = await this.db
       .select()
@@ -123,18 +198,20 @@ export class IdpEventsService {
     const now = new Date();
     let triggeredActions = 0;
     for (const link of matched) {
+      const updatePatch: Partial<typeof idpIdentityLinks.$inferInsert> = {
+        lastVerifiedAt: now,
+        updatedAt: now,
+      };
+      if (upn !== null) updatePatch.upn = upn;
+      if (groups !== undefined) updatePatch.groups = groups;
+      if (hasActive) updatePatch.userDisabled = disabled;
+
       await this.db
         .update(idpIdentityLinks)
-        .set({
-          upn: upn ?? link.upn,
-          groups,
-          userDisabled: disabled,
-          lastVerifiedAt: now,
-          updatedAt: now,
-        })
+        .set(updatePatch)
         .where(eq(idpIdentityLinks.id, link.id));
 
-      if (disabled && !link.userDisabled) {
+      if (hasActive && disabled && !link.userDisabled) {
         await this.applyRevocation(
           connector,
           link.realmId,
@@ -147,24 +224,62 @@ export class IdpEventsService {
     return { updatedLinks: matched.length, triggeredActions };
   }
 
+  private async connectorRealmIds(connectorId: string): Promise<string[]> {
+    const [links, maps] = await Promise.all([
+      this.db
+        .select({ realmId: idpIdentityLinks.realmId })
+        .from(idpIdentityLinks)
+        .where(eq(idpIdentityLinks.connectorId, connectorId)),
+      this.db
+        .select({ realmId: idpPolicyMappings.realmId })
+        .from(idpPolicyMappings)
+        .where(eq(idpPolicyMappings.connectorId, connectorId)),
+    ]);
+    return [...new Set([...links, ...maps].map((r) => r.realmId))];
+  }
+
   async handleWebhook(
     connectorId: string,
     rawBody: Buffer,
     signatureHeader: string | undefined,
     body: unknown,
+    meta?: { timestamp?: string; deliveryId?: string },
   ): Promise<{ handled: number; actions: string[] }> {
     this.idp.assertEnabled();
     const connector = await this.idp.getConnectorRow(connectorId);
     if (!connector.enabled) {
       throw new UnauthorizedException('IdP connector is disabled.');
     }
-    const secret = this.idp.openSecret(connector, 'sealedWebhookSecret');
-    if (
-      !secret ||
-      !verifyHmacWebhookSignature(rawBody, secret, signatureHeader)
-    ) {
+    const secret = this.openConnectorSecret(
+      connector,
+      'sealedWebhookSecret',
+      'Invalid webhook signature.',
+    );
+
+    if (meta?.timestamp !== undefined) {
+      const tsSec = Number(meta.timestamp);
+      const nowSec = Math.floor(Date.now() / 1000);
+      if (
+        !Number.isFinite(tsSec) ||
+        Math.abs(nowSec - tsSec) > WEBHOOK_REPLAY_WINDOW_MS / 1000
+      ) {
+        throw new UnauthorizedException('Webhook timestamp out of range.');
+      }
+      const signed = Buffer.concat([
+        Buffer.from(`${meta.timestamp}.`, 'utf8'),
+        rawBody,
+      ]);
+      if (!verifyHmacWebhookSignature(signed, secret, signatureHeader)) {
+        throw new UnauthorizedException('Invalid webhook signature.');
+      }
+    } else if (!verifyHmacWebhookSignature(rawBody, secret, signatureHeader)) {
       throw new UnauthorizedException('Invalid webhook signature.');
     }
+
+    const replayId = meta?.deliveryId?.trim()
+      ? `${connector.id}:id:${meta.deliveryId.trim()}`
+      : `${connector.id}:h:${createHash('sha256').update(rawBody).digest('hex')}`;
+    this.checkAndRecordReplay(replayId);
 
     const rawEvents = Array.isArray(body)
       ? body
@@ -173,6 +288,12 @@ export class IdpEventsService {
           Array.isArray((body as { events?: unknown[] }).events)
         ? (body as { events: unknown[] }).events
         : [body];
+
+    if (rawEvents.length > MAX_WEBHOOK_EVENTS) {
+      throw new BadRequestException(
+        `Webhook batch exceeds maximum of ${MAX_WEBHOOK_EVENTS} events.`,
+      );
+    }
 
     const actions: string[] = [];
     for (const item of rawEvents) {
@@ -194,6 +315,10 @@ export class IdpEventsService {
           evt.externalDeviceId,
         );
         const now = new Date();
+        const reason = sanitizeReason(
+          evt.reason,
+          'IdP device posture non-compliant',
+        );
         for (const link of links) {
           await this.db
             .update(idpIdentityLinks)
@@ -204,29 +329,42 @@ export class IdpEventsService {
             posture === 'non_compliant' &&
             connector.autoQuarantineOnNonCompliant
           ) {
-            await this.safeExecute(
-              link.realmId,
-              link.nodeId,
-              'idp-posture-action',
-              async () => {
-                await this.realmControl.quarantine(
-                  link.realmId,
-                  link.nodeId,
-                  {
-                    reason: evt.reason ?? 'IdP device posture non-compliant',
-                    notAfter: null,
-                  },
-                  WEBHOOK_ACTOR,
-                );
-                await this.realmControl.killFlows(
-                  link.realmId,
-                  link.nodeId,
-                  {},
-                  WEBHOOK_ACTOR,
-                );
-              },
-            );
-            actions.push(`quarantine+kill:${link.nodeId}`);
+            const doneSteps: string[] = [];
+            if (
+              await this.safeExecute(
+                link.realmId,
+                link.nodeId,
+                'idp-posture-action',
+                () =>
+                  this.realmControl.quarantine(
+                    link.realmId,
+                    link.nodeId,
+                    { reason, notAfter: null },
+                    WEBHOOK_ACTOR,
+                  ),
+              )
+            ) {
+              doneSteps.push('quarantine');
+            }
+            if (
+              await this.safeExecute(
+                link.realmId,
+                link.nodeId,
+                'idp-posture-action',
+                () =>
+                  this.realmControl.killFlows(
+                    link.realmId,
+                    link.nodeId,
+                    {},
+                    WEBHOOK_ACTOR,
+                  ),
+              )
+            ) {
+              doneSteps.push('kill');
+            }
+            if (doneSteps.length > 0) {
+              actions.push(`${doneSteps.join('+')}:${link.nodeId}`);
+            }
           }
         }
       } else if (evt.kind === 'user_disabled' || evt.kind === 'cae_revoked') {
@@ -236,49 +374,54 @@ export class IdpEventsService {
           evt.externalDeviceId,
         );
         const now = new Date();
+        const reason = sanitizeReason(evt.reason, `IdP ${evt.kind}`);
         for (const link of links) {
           await this.db
             .update(idpIdentityLinks)
             .set({ userDisabled: true, lastVerifiedAt: now, updatedAt: now })
             .where(eq(idpIdentityLinks.id, link.id));
-          await this.applyRevocation(
+          const doneSteps = await this.applyRevocation(
             connector,
             link.realmId,
             link.nodeId,
-            evt.reason ?? `IdP ${evt.kind}`,
+            reason,
           );
-          actions.push(
-            `${connector.autoBlockOnRevoke ? 'block' : 'quarantine'}+kill+rekey:${link.nodeId}`,
-          );
+          if (doneSteps.length > 0) {
+            actions.push(`${doneSteps.join('+')}:${link.nodeId}`);
+          }
         }
       } else if (
         evt.kind === 'pim_revoked' &&
-        typeof evt.ticketId === 'string'
+        typeof evt.ticketId === 'string' &&
+        evt.ticketId.trim()
       ) {
+        const ticketId = evt.ticketId.trim();
+        const allowedRealms = await this.connectorRealmIds(connector.id);
+        const scopedRealms =
+          typeof evt.realmId === 'string' && evt.realmId.trim()
+            ? allowedRealms.filter((r) => r === evt.realmId!.trim())
+            : allowedRealms;
+        if (scopedRealms.length === 0) continue;
+
+        const reason = sanitizeReason(evt.reason, 'PIM elevation revoked');
         const grants = await this.db
           .select()
           .from(jitGrants)
           .where(
             and(
-              eq(jitGrants.externalTicketId, evt.ticketId),
+              eq(jitGrants.externalTicketId, ticketId),
               eq(jitGrants.status, 'active'),
+              inArray(jitGrants.realmId, scopedRealms),
             ),
           );
         for (const g of grants) {
-          await this.safeExecute(
+          const ok = await this.safeExecute(
             g.realmId,
             g.clientNodeId,
             'idp-pim-action',
-            async () => {
-              await this.jit.revoke(
-                g.realmId,
-                g.id,
-                { reason: evt.reason ?? 'PIM elevation revoked' },
-                WEBHOOK_ACTOR,
-              );
-            },
+            () => this.jit.revoke(g.realmId, g.id, { reason }, WEBHOOK_ACTOR),
           );
-          actions.push(`pim-revoke:${g.id}`);
+          if (ok) actions.push(`pim-revoke:${g.id}`);
         }
       }
     }
@@ -316,31 +459,90 @@ export class IdpEventsService {
     return [];
   }
 
-  private async applyRevocation(
+  /** Applies soft quarantine + killFlows independently for non-compliant posture. */
+  async applyPostureQuarantine(
+    realmId: string,
+    nodeId: string,
+    reason: string,
+  ): Promise<string[]> {
+    const doneSteps: string[] = [];
+    const safeReason = sanitizeReason(
+      reason,
+      'IdP device posture non-compliant',
+    );
+    if (
+      await this.safeExecute(realmId, nodeId, 'idp-posture-action', () =>
+        this.realmControl.quarantine(
+          realmId,
+          nodeId,
+          { reason: safeReason, notAfter: null },
+          WEBHOOK_ACTOR,
+        ),
+      )
+    ) {
+      doneSteps.push('quarantine');
+    }
+    if (
+      await this.safeExecute(realmId, nodeId, 'idp-posture-action', () =>
+        this.realmControl.killFlows(realmId, nodeId, {}, WEBHOOK_ACTOR),
+      )
+    ) {
+      doneSteps.push('kill');
+    }
+    return doneSteps;
+  }
+
+  /** Applies revocation steps independently so an offline killFlows failure never skips rekey. */
+  async applyRevocation(
     connector: IdpConnectorRow,
     realmId: string,
     nodeId: string,
     reason: string,
-  ): Promise<void> {
-    await this.safeExecute(realmId, nodeId, 'idp-cae-action', async () => {
-      if (connector.autoBlockOnRevoke) {
-        await this.realmControl.block(
-          realmId,
-          nodeId,
-          { reason, notAfter: null },
-          WEBHOOK_ACTOR,
-        );
-      } else {
-        await this.realmControl.quarantine(
-          realmId,
-          nodeId,
-          { reason, notAfter: null },
-          WEBHOOK_ACTOR,
-        );
+  ): Promise<string[]> {
+    const doneSteps: string[] = [];
+    const safeReason = sanitizeReason(reason, 'IdP access revoked');
+
+    if (connector.autoBlockOnRevoke) {
+      if (
+        await this.safeExecute(realmId, nodeId, 'idp-cae-action', () =>
+          this.realmControl.block(
+            realmId,
+            nodeId,
+            { reason: safeReason, notAfter: null },
+            WEBHOOK_ACTOR,
+          ),
+        )
+      ) {
+        doneSteps.push('block');
       }
-      await this.realmControl.killFlows(realmId, nodeId, {}, WEBHOOK_ACTOR);
-      await this.realmControl.rekey(realmId, nodeId, {}, WEBHOOK_ACTOR);
-    });
+    } else if (
+      await this.safeExecute(realmId, nodeId, 'idp-cae-action', () =>
+        this.realmControl.quarantine(
+          realmId,
+          nodeId,
+          { reason: safeReason, notAfter: null },
+          WEBHOOK_ACTOR,
+        ),
+      )
+    ) {
+      doneSteps.push('quarantine');
+    }
+
+    if (
+      await this.safeExecute(realmId, nodeId, 'idp-cae-action', () =>
+        this.realmControl.killFlows(realmId, nodeId, {}, WEBHOOK_ACTOR),
+      )
+    ) {
+      doneSteps.push('kill');
+    }
+
+    if (
+      await this.safeExecute(realmId, nodeId, 'idp-cae-action', () =>
+        this.realmControl.rekey(realmId, nodeId, {}, WEBHOOK_ACTOR),
+      )
+    ) {
+      doneSteps.push('rekey');
+    }
 
     if (connector.autoRotateKeysOnRevoke) {
       // RotateBucketKey is local datanode gRPC only (PR 4 decision 2A): record
@@ -365,14 +567,16 @@ export class IdpEventsService {
         message: 'Revocation completed; local bucket key rotation recommended.',
       });
     }
+
+    return doneSteps;
   }
 
   private async safeExecute(
     realmId: string,
     nodeId: string | null,
     action: 'idp-posture-action' | 'idp-cae-action' | 'idp-pim-action',
-    fn: () => Promise<void>,
-  ): Promise<void> {
+    fn: () => Promise<unknown>,
+  ): Promise<boolean> {
     try {
       await fn();
       await this.events.record({
@@ -383,6 +587,7 @@ export class IdpEventsService {
         outcome: 'done',
         details: {},
       });
+      return true;
     } catch (err) {
       const msg = scrubExternalError(err);
       this.logger.warn(`IdP automated ${action} failed for ${realmId}: ${msg}`);
@@ -395,6 +600,7 @@ export class IdpEventsService {
         details: {},
         message: msg,
       });
+      return false;
     }
   }
 }

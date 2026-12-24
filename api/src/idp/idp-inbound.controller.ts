@@ -1,4 +1,5 @@
 import {
+  BadRequestException,
   Body,
   Controller,
   Headers,
@@ -14,6 +15,7 @@ import type { Request } from 'express';
 import { Public } from '../auth/decorators';
 import { WorkloadCommissionDto, WorkloadRenewDto } from './idp.dto';
 import { IdpEventsService } from './idp-events.service';
+import { IdpService } from './idp.service';
 import { WorkloadIdentityService } from './workload-identity.service';
 
 /**
@@ -25,6 +27,7 @@ import { WorkloadIdentityService } from './workload-identity.service';
 @Controller()
 export class IdpInboundController {
   constructor(
+    private readonly idp: IdpService,
     private readonly idpEvents: IdpEventsService,
     private readonly workload: WorkloadIdentityService,
   ) {}
@@ -36,6 +39,7 @@ export class IdpInboundController {
     @Headers('authorization') authHeader: string | undefined,
     @Body() body: Record<string, unknown>,
   ) {
+    this.idp.assertEnabled();
     return this.idpEvents.ingestScimUser(connectorId, authHeader, body);
   }
 
@@ -47,9 +51,16 @@ export class IdpInboundController {
     @Headers('authorization') authHeader: string | undefined,
     @Body() body: Record<string, unknown>,
   ) {
+    this.idp.assertEnabled();
+    const cleaned = externalId.trim();
+    if (!cleaned || cleaned.length > 256) {
+      throw new BadRequestException(
+        'SCIM externalId must be between 1 and 256 characters.',
+      );
+    }
     return this.idpEvents.ingestScimUser(connectorId, authHeader, {
       ...body,
-      externalId,
+      externalId: cleaned,
     });
   }
 
@@ -59,9 +70,12 @@ export class IdpInboundController {
     connectorId: string,
     @Headers('x-guardian-signature') sig: string | undefined,
     @Headers('x-hub-signature-256') hubSig: string | undefined,
+    @Headers('x-guardian-timestamp') timestamp: string | undefined,
+    @Headers('x-guardian-delivery') deliveryId: string | undefined,
     @Req() req: Request & { rawBody?: Buffer },
     @Body() body: unknown,
   ) {
+    this.idp.assertEnabled();
     if (!req.rawBody || !Buffer.isBuffer(req.rawBody)) {
       throw new UnauthorizedException(
         'Raw request body required for HMAC verification.',
@@ -72,6 +86,7 @@ export class IdpInboundController {
       req.rawBody,
       sig ?? hubSig,
       body,
+      { timestamp, deliveryId },
     );
   }
 
@@ -80,6 +95,7 @@ export class IdpInboundController {
     @Headers('authorization') authHeader: string | undefined,
     @Body() body: WorkloadCommissionDto,
   ) {
+    this.idp.assertEnabled();
     return this.workload.commission(authHeader, body);
   }
 
@@ -89,6 +105,7 @@ export class IdpInboundController {
     @Req() req: Request,
     @Body() body: WorkloadRenewDto,
   ) {
+    this.idp.assertEnabled();
     return this.workload.renew(authHeader, body, req.ip ?? null);
   }
 }

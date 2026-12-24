@@ -32,7 +32,7 @@ test.describe("Manage -> Integrations (PR 5)", () => {
     await page.getByRole("tab", { name: "Connectors" }).click()
     await page.getByRole("button", { name: /Add connector/i }).click()
     await page.getByLabel("Name").fill("okta-scim")
-    await page.getByLabel("Provider").selectOption("oidc-scim")
+    await page.getByLabel("Provider").selectOption("scim")
     await page.getByLabel("Issuer URL").fill("https://example.okta.com/oauth2/default")
     await page.getByRole("dialog").getByRole("button", { name: /Add connector/i }).click()
     await expect(page.getByText("okta-scim")).toBeVisible()
@@ -50,6 +50,6 @@ test.describe("Manage -> Integrations (PR 5)", () => {
   test("manager cannot access Integrations", async ({ page }) => {
     await asRole(page, "manager")
     await page.goto("/manage/integrations")
-    await expect(page.getByText(/guardian-admin or guardian-auditor/i)).toBeVisible()
+    await expect(page.getByText(/restricted to human administrators and auditors/i)).toBeVisible()
   })
 })

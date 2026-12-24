@@ -111,7 +111,7 @@ export function createFixtureIdp(deps: FixtureIdpDeps) {
       endpointUrl: "https://sentinel.contoso.example/ingest",
       hasAuthToken: true,
       enrichIdentity: true,
-      eventTypes: ["control_event", "data_op", "refused", "observed_flow"],
+      eventTypes: ["control_event", "data_op"],
       lastExportAt: nowIso(),
       lastExportStatus: "ok",
       lastExportError: null,
@@ -177,7 +177,7 @@ export function createFixtureIdp(deps: FixtureIdpDeps) {
         const created: IdpConnectorView = {
           id: nextId("11111111"),
           name: input.name.trim(),
-          kind: input.kind === "oidc-scim" ? "oidc-scim" : "entra",
+          kind: input.kind === "oidc" || input.kind === "scim" ? input.kind : "entra",
           enabled: input.enabled ?? false,
           issuerUrl: input.issuerUrl?.trim() || null,
           tenantId: input.tenantId?.trim() || null,
@@ -243,8 +243,14 @@ export function createFixtureIdp(deps: FixtureIdpDeps) {
         if (!cur.enabled) throw deps.refusal(409, "IdP connector is disabled.")
         const updated = { ...cur, lastSyncAt: nowIso(), lastSyncStatus: "ok" as const, lastSyncError: null }
         connectors[idx] = updated
-        deps.recordEvent(sampleRealmId, null, "idp-synced", { connectorId: id, updatedUsers: 1, updatedDevices: 1 })
-        return { connector: updated, updatedUsers: 1, updatedDevices: 1 }
+        const updatedLinks = links.filter((l) => l.connectorId === id).length
+        deps.recordEvent(sampleRealmId, null, "idp-synced", {
+          connectorId: id,
+          connectorKind: cur.kind,
+          updatedLinks,
+          status: "ok",
+        })
+        return { connector: updated, updatedLinks, error: null }
       }
     }
 

@@ -7,9 +7,9 @@
  * returned by the API — only `has*` booleans.
  */
 
-export type IdpConnectorKind = "entra" | "oidc-scim"
+export type IdpConnectorKind = "entra" | "oidc" | "scim"
 export type IdpFailMode = "fail-open-offline" | "fail-closed"
-export type IdpSyncStatus = "never" | "ok" | "error"
+export type IdpSyncStatus = "never" | "ok" | "degraded" | "error"
 export type IdpPostureState = "unknown" | "compliant" | "non_compliant"
 export type IdpMappingTargetKind = "network-rules" | "data-acl"
 export type SiemForwarderKind = "webhook" | "sentinel" | "splunk"
@@ -137,7 +137,7 @@ export interface IdpRealmSettingsView {
   workloadAudience: string | null
   workloadJwksUrl: string | null
   workloadAllowedTaints: string[]
-  workloadDefaultRole: "member" | "observer"
+  workloadDefaultRole: "member" | "gateway" | "observer"
   updatedAt: string | null
 }
 
@@ -174,7 +174,8 @@ export interface CreateSiemForwarderInput {
 
 export const IDP_KIND_LABEL: Record<IdpConnectorKind, string> = {
   entra: "Microsoft Entra ID / Intune",
-  "oidc-scim": "Generic OIDC / SCIM 2.0",
+  oidc: "Generic OIDC",
+  scim: "Generic SCIM 2.0",
 }
 
 export const SIEM_KIND_LABEL: Record<SiemForwarderKind, string> = {

@@ -36,12 +36,7 @@ export const IDP_POSTURE_STATES = [
 ] as const;
 export const IDP_MAPPING_TARGET_KINDS = ['network-rules', 'data-acl'] as const;
 export const SIEM_FORWARDER_KINDS = ['webhook', 'sentinel', 'splunk'] as const;
-export const SIEM_EVENT_TYPES = [
-  'control_event',
-  'data_op',
-  'refused',
-  'observed_flow',
-] as const;
+export const SIEM_EVENT_TYPES = ['control_event', 'data_op'] as const;
 
 export class CreateIdpConnectorDto {
   @IsString()
@@ -88,11 +83,13 @@ export class CreateIdpConnectorDto {
 
   @IsOptional()
   @IsString()
+  @MinLength(16)
   @MaxLength(512)
   webhookSecret?: string | null;
 
   @IsOptional()
   @IsString()
+  @MinLength(16)
   @MaxLength(512)
   scimToken?: string | null;
 
@@ -162,11 +159,13 @@ export class UpdateIdpConnectorDto {
 
   @IsOptional()
   @IsString()
+  @MinLength(16)
   @MaxLength(512)
   webhookSecret?: string | null;
 
   @IsOptional()
   @IsString()
+  @MinLength(16)
   @MaxLength(512)
   scimToken?: string | null;
 

@@ -15,7 +15,12 @@ import { KeyedTurns } from '../common/turns';
 import type { GuardianConfig } from '../config/guardian.config';
 import { sealedAt } from '../crypto/seal';
 import { SealService } from '../crypto/seal.service';
-import { DRIZZLE, type Database } from '../database/database.module';
+import {
+  DRIZZLE,
+  pgErrorCode,
+  UNIQUE_VIOLATION,
+  type Database,
+} from '../database/database.module';
 import {
   idpConnectors,
   idpIdentityLinks,
@@ -29,6 +34,7 @@ import {
 } from '../database/schema';
 import {
   DATA_OPS,
+  validateKeyPrefix,
   type DataAclSpec,
   type DataOpKind,
 } from '../data-nodes/data-nodes.dto';
@@ -68,6 +74,137 @@ export interface IdpCompilePreview {
   targetKey: string;
   matchedAnchorIds: string[];
   ruleCount: number;
+}
+
+export interface IdpSyncTransition {
+  realmId: string;
+  nodeId: string;
+  kind: 'user_disabled' | 'non_compliant';
+}
+
+function validateMappingTemplate(
+  targetKind: 'network-rules' | 'data-acl',
+  tmpl: Record<string, unknown>,
+): {
+  action: 'allow' | 'deny';
+  priority: number;
+  ops?: DataOpKind[];
+  keyPrefix?: string;
+  dstPrefix?: string;
+  proto?: number;
+  portMin?: number;
+  portMax?: number;
+  defaultDeny: boolean;
+  requireJitDekWrap: boolean;
+} {
+  if (!tmpl || typeof tmpl !== 'object' || Array.isArray(tmpl)) {
+    throw new BadRequestException('specTemplate must be an object.');
+  }
+  if (tmpl.action !== 'allow' && tmpl.action !== 'deny') {
+    throw new BadRequestException(
+      'specTemplate.action must be explicitly "allow" or "deny".',
+    );
+  }
+  const priority = tmpl.priority === undefined ? 100 : tmpl.priority;
+  if (
+    typeof priority !== 'number' ||
+    !Number.isInteger(priority) ||
+    priority < 0 ||
+    priority > 65_535
+  ) {
+    throw new BadRequestException(
+      'specTemplate.priority must be an integer 0..65535.',
+    );
+  }
+  if (tmpl.defaultDeny !== undefined && typeof tmpl.defaultDeny !== 'boolean') {
+    throw new BadRequestException('specTemplate.defaultDeny must be boolean.');
+  }
+  const defaultDeny = tmpl.defaultDeny !== false;
+
+  if (targetKind === 'data-acl') {
+    if (!Array.isArray(tmpl.ops) || tmpl.ops.length === 0) {
+      throw new BadRequestException(
+        'specTemplate.ops must be a non-empty array of data operations.',
+      );
+    }
+    const invalidOp: unknown = tmpl.ops.find(
+      (o) =>
+        typeof o !== 'string' || !(DATA_OPS as readonly string[]).includes(o),
+    );
+    if (invalidOp !== undefined) {
+      const label =
+        typeof invalidOp === 'string' ? invalidOp : typeof invalidOp;
+      throw new BadRequestException(
+        `Invalid data operation "${label}" in specTemplate.ops.`,
+      );
+    }
+    const keyPrefix =
+      typeof tmpl.keyPrefix === 'string' ? tmpl.keyPrefix.trim() : '';
+    if (keyPrefix) {
+      const err = validateKeyPrefix(keyPrefix, false);
+      if (err) throw new BadRequestException(err);
+    }
+    return {
+      action: tmpl.action,
+      priority,
+      ops: [...new Set(tmpl.ops as DataOpKind[])],
+      keyPrefix,
+      defaultDeny,
+      requireJitDekWrap: tmpl.requireJitDekWrap === true,
+    };
+  }
+
+  const rawDst =
+    typeof tmpl.dstPrefix === 'string' && tmpl.dstPrefix.trim()
+      ? tmpl.dstPrefix.trim()
+      : typeof tmpl.dstCidr === 'string' && tmpl.dstCidr.trim()
+        ? tmpl.dstCidr.trim()
+        : '';
+  const proto = tmpl.proto === undefined ? 6 : tmpl.proto;
+  if (
+    typeof proto !== 'number' ||
+    !Number.isInteger(proto) ||
+    proto < 0 ||
+    proto > 255
+  ) {
+    throw new BadRequestException('specTemplate.proto must be 0..255.');
+  }
+  const portMin =
+    tmpl.portMin !== undefined
+      ? tmpl.portMin
+      : tmpl.portStart !== undefined
+        ? tmpl.portStart
+        : 0;
+  const portMax =
+    tmpl.portMax !== undefined
+      ? tmpl.portMax
+      : tmpl.portEnd !== undefined
+        ? tmpl.portEnd
+        : portMin;
+  if (
+    typeof portMin !== 'number' ||
+    typeof portMax !== 'number' ||
+    !Number.isInteger(portMin) ||
+    !Number.isInteger(portMax) ||
+    !(
+      (portMin === 0 && portMax === 0) ||
+      (portMin >= 1 && portMax >= portMin && portMax <= 65_535)
+    )
+  ) {
+    throw new BadRequestException(
+      'specTemplate.portMin/portMax must be 0..0 or 1..65535.',
+    );
+  }
+  return {
+    action: tmpl.action,
+    priority,
+    dstPrefix: rawDst,
+    proto,
+    portMin,
+    portMax,
+    defaultDeny,
+    requireJitDekWrap: false,
+  };
 }
 
 @Injectable()
@@ -172,68 +309,66 @@ export class IdpService {
     if (!name) throw new BadRequestException('Connector name is required.');
     this.validateUrls(dto);
 
-    const [dup] = await this.db
-      .select({ id: idpConnectors.id })
-      .from(idpConnectors)
-      .where(eq(idpConnectors.name, name))
-      .limit(1);
-    if (dup) {
-      throw new ConflictException(`IdP connector "${name}" already exists.`);
-    }
+    try {
+      const saved = await this.db.transaction(async (tx) => {
+        const [inserted] = await tx
+          .insert(idpConnectors)
+          .values({
+            name,
+            kind: dto.kind,
+            enabled: dto.enabled ?? true,
+            issuerUrl: dto.issuerUrl?.trim() || null,
+            tenantId: dto.tenantId?.trim() || null,
+            graphBaseUrl: dto.graphBaseUrl?.trim() || null,
+            jwksUrl: dto.jwksUrl?.trim() || null,
+            clientId: dto.clientId?.trim() || null,
+            failMode: dto.failMode ?? 'fail-open-offline',
+            autoQuarantineOnNonCompliant:
+              dto.autoQuarantineOnNonCompliant ?? true,
+            autoBlockOnRevoke: dto.autoBlockOnRevoke ?? false,
+            autoRotateKeysOnRevoke: dto.autoRotateKeysOnRevoke ?? false,
+            syncIntervalMinutes: dto.syncIntervalMinutes ?? 15,
+            createdBySubject: actor.subject,
+            createdByUsername: actor.username,
+            updatedBySubject: actor.subject,
+            updatedByUsername: actor.username,
+          })
+          .returning();
 
-    const [inserted] = await this.db
-      .insert(idpConnectors)
-      .values({
-        name,
-        kind: dto.kind,
-        enabled: dto.enabled ?? true,
-        issuerUrl: dto.issuerUrl?.trim() || null,
-        tenantId: dto.tenantId?.trim() || null,
-        graphBaseUrl: dto.graphBaseUrl?.trim() || null,
-        jwksUrl: dto.jwksUrl?.trim() || null,
-        clientId: dto.clientId?.trim() || null,
-        failMode: dto.failMode ?? 'fail-open-offline',
-        autoQuarantineOnNonCompliant: dto.autoQuarantineOnNonCompliant ?? true,
-        autoBlockOnRevoke: dto.autoBlockOnRevoke ?? false,
-        autoRotateKeysOnRevoke: dto.autoRotateKeysOnRevoke ?? false,
-        syncIntervalMinutes: dto.syncIntervalMinutes ?? 15,
-        createdBySubject: actor.subject,
-        createdByUsername: actor.username,
-        updatedBySubject: actor.subject,
-        updatedByUsername: actor.username,
-      })
-      .returning();
-
-    const sealedPatch: Partial<typeof idpConnectors.$inferInsert> = {};
-    if (dto.clientSecret) {
-      sealedPatch.sealedClientSecret = this.sealer.seal(
-        Buffer.from(dto.clientSecret, 'utf8'),
-        sealedAt(idpConnectors.sealedClientSecret, inserted.id),
-      );
+        const sealedPatch: Partial<typeof idpConnectors.$inferInsert> = {};
+        if (dto.clientSecret) {
+          sealedPatch.sealedClientSecret = this.sealer.seal(
+            Buffer.from(dto.clientSecret, 'utf8'),
+            sealedAt(idpConnectors.sealedClientSecret, inserted.id),
+          );
+        }
+        if (dto.webhookSecret) {
+          sealedPatch.sealedWebhookSecret = this.sealer.seal(
+            Buffer.from(dto.webhookSecret, 'utf8'),
+            sealedAt(idpConnectors.sealedWebhookSecret, inserted.id),
+          );
+        }
+        if (dto.scimToken) {
+          sealedPatch.sealedScimToken = this.sealer.seal(
+            Buffer.from(dto.scimToken, 'utf8'),
+            sealedAt(idpConnectors.sealedScimToken, inserted.id),
+          );
+        }
+        if (Object.keys(sealedPatch).length === 0) return inserted;
+        const [updated] = await tx
+          .update(idpConnectors)
+          .set(sealedPatch)
+          .where(eq(idpConnectors.id, inserted.id))
+          .returning();
+        return updated ?? inserted;
+      });
+      return toIdpConnectorView(saved);
+    } catch (err) {
+      if (pgErrorCode(err) === UNIQUE_VIOLATION) {
+        throw new ConflictException(`IdP connector "${name}" already exists.`);
+      }
+      throw err;
     }
-    if (dto.webhookSecret) {
-      sealedPatch.sealedWebhookSecret = this.sealer.seal(
-        Buffer.from(dto.webhookSecret, 'utf8'),
-        sealedAt(idpConnectors.sealedWebhookSecret, inserted.id),
-      );
-    }
-    if (dto.scimToken) {
-      sealedPatch.sealedScimToken = this.sealer.seal(
-        Buffer.from(dto.scimToken, 'utf8'),
-        sealedAt(idpConnectors.sealedScimToken, inserted.id),
-      );
-    }
-    let finalRow = inserted;
-    if (Object.keys(sealedPatch).length > 0) {
-      const [updated] = await this.db
-        .update(idpConnectors)
-        .set(sealedPatch)
-        .where(eq(idpConnectors.id, inserted.id))
-        .returning();
-      finalRow = updated ?? inserted;
-    }
-
-    return toIdpConnectorView(finalRow);
   }
 
   async updateConnector(
@@ -252,33 +387,25 @@ export class IdpService {
     };
     if (dto.name !== undefined) {
       const name = dto.name.trim();
-      if (!name)
+      if (!name) {
         throw new BadRequestException('Connector name cannot be empty.');
-      if (name !== existing.name) {
-        const [dup] = await this.db
-          .select({ id: idpConnectors.id })
-          .from(idpConnectors)
-          .where(eq(idpConnectors.name, name))
-          .limit(1);
-        if (dup) {
-          throw new ConflictException(
-            `IdP connector "${name}" already exists.`,
-          );
-        }
       }
       patch.name = name;
     }
     if (dto.enabled !== undefined) patch.enabled = dto.enabled;
-    if (dto.issuerUrl !== undefined)
+    if (dto.issuerUrl !== undefined) {
       patch.issuerUrl = dto.issuerUrl?.trim() || null;
-    if (dto.tenantId !== undefined)
+    }
+    if (dto.tenantId !== undefined) {
       patch.tenantId = dto.tenantId?.trim() || null;
+    }
     if (dto.graphBaseUrl !== undefined) {
       patch.graphBaseUrl = dto.graphBaseUrl?.trim() || null;
     }
     if (dto.jwksUrl !== undefined) patch.jwksUrl = dto.jwksUrl?.trim() || null;
-    if (dto.clientId !== undefined)
+    if (dto.clientId !== undefined) {
       patch.clientId = dto.clientId?.trim() || null;
+    }
     if (dto.failMode !== undefined) patch.failMode = dto.failMode;
     if (dto.autoQuarantineOnNonCompliant !== undefined) {
       patch.autoQuarantineOnNonCompliant = dto.autoQuarantineOnNonCompliant;
@@ -317,12 +444,21 @@ export class IdpService {
         : null;
     }
 
-    const [updated] = await this.db
-      .update(idpConnectors)
-      .set(patch)
-      .where(eq(idpConnectors.id, existing.id))
-      .returning();
-    return toIdpConnectorView(updated ?? existing);
+    try {
+      const [updated] = await this.db
+        .update(idpConnectors)
+        .set(patch)
+        .where(eq(idpConnectors.id, existing.id))
+        .returning();
+      return toIdpConnectorView(updated ?? existing);
+    } catch (err) {
+      if (pgErrorCode(err) === UNIQUE_VIOLATION) {
+        throw new ConflictException(
+          `IdP connector "${patch.name ?? existing.name}" already exists.`,
+        );
+      }
+      throw err;
+    }
   }
 
   async deleteConnector(id: string): Promise<{ id: string; deleted: true }> {
@@ -345,7 +481,7 @@ export class IdpService {
       .toString('utf8');
   }
 
-  /** Triggers an asynchronous/on-demand sync for one connector. */
+  /** Triggers an on-demand sync for one connector and returns revocation/posture transitions. */
   async syncConnector(
     id: string,
     actor: Actor = SYSTEM_ACTOR,
@@ -353,6 +489,8 @@ export class IdpService {
     connector: IdpConnectorView;
     updatedLinks: number;
     error: string | null;
+    transitions: IdpSyncTransition[];
+    connectorRow: IdpConnectorRow;
   }> {
     this.assertEnabled();
     return this.turns.run(`sync:${id}`, async () => {
@@ -361,17 +499,31 @@ export class IdpService {
         throw new ConflictException('IdP connector is disabled.');
       }
       const adapter = createIdpAdapter(row.kind);
-      const clientSecret = this.openSecret(row, 'sealedClientSecret');
-      const result = await adapter.syncIdentities({
-        issuerUrl: row.issuerUrl,
-        tenantId: row.tenantId,
-        graphBaseUrl: row.graphBaseUrl,
-        clientId: row.clientId,
-        clientSecret,
-        syncCursor: row.syncCursor,
-      });
+      let clientSecret: string | null = null;
+      let secretErr: string | null = null;
+      try {
+        clientSecret = this.openSecret(row, 'sealedClientSecret');
+      } catch (err) {
+        secretErr = `Failed to unseal client secret: ${scrubExternalError(err)}`;
+      }
+      const result = secretErr
+        ? {
+            identities: [],
+            nextCursor: row.syncCursor,
+            degraded: false,
+            error: secretErr,
+          }
+        : await adapter.syncIdentities({
+            issuerUrl: row.issuerUrl,
+            tenantId: row.tenantId,
+            graphBaseUrl: row.graphBaseUrl,
+            clientId: row.clientId,
+            clientSecret,
+            syncCursor: row.syncCursor,
+          });
 
       let updatedLinks = 0;
+      const transitions: IdpSyncTransition[] = [];
       const now = new Date();
       for (const ident of result.identities) {
         if (!ident.externalUserId && !ident.externalDeviceId) continue;
@@ -403,6 +555,24 @@ export class IdpService {
             })
             .where(eq(idpIdentityLinks.id, link.id));
           updatedLinks++;
+
+          if (ident.userDisabled && !link.userDisabled) {
+            transitions.push({
+              realmId: link.realmId,
+              nodeId: link.nodeId,
+              kind: 'user_disabled',
+            });
+          } else if (
+            ident.postureState === 'non_compliant' &&
+            link.postureState !== 'non_compliant' &&
+            row.autoQuarantineOnNonCompliant
+          ) {
+            transitions.push({
+              realmId: link.realmId,
+              nodeId: link.nodeId,
+              kind: 'non_compliant',
+            });
+          }
         }
       }
 
@@ -446,6 +616,8 @@ export class IdpService {
         connector: toIdpConnectorView(updated ?? row),
         updatedLinks,
         error: result.error,
+        transitions,
+        connectorRow: updated ?? row,
       };
     });
   }
@@ -601,46 +773,42 @@ export class IdpService {
       .limit(1);
     if (!realm) throw new NotFoundException('Realm not found.');
 
-    const groupName = dto.groupName.trim();
+    const groupName = dto.groupName.trim().toLowerCase();
     const targetKey = (dto.targetKey ?? '').trim();
     if (!groupName) throw new BadRequestException('groupName is required.');
-
-    const [dup] = await this.db
-      .select({ id: idpPolicyMappings.id })
-      .from(idpPolicyMappings)
-      .where(
-        and(
-          eq(idpPolicyMappings.connectorId, dto.connectorId),
-          eq(idpPolicyMappings.realmId, dto.realmId),
-          eq(idpPolicyMappings.groupName, groupName),
-          eq(idpPolicyMappings.targetKind, dto.targetKind),
-          eq(idpPolicyMappings.targetKey, targetKey),
-        ),
-      )
-      .limit(1);
-    if (dup) {
-      throw new ConflictException(
-        'A policy mapping for this connector, realm, group, and target already exists.',
+    if (dto.targetKind === 'network-rules' && targetKey !== '') {
+      throw new BadRequestException(
+        'targetKey must be empty for realm-wide network-rules mappings.',
       );
     }
+    validateMappingTemplate(dto.targetKind, dto.specTemplate);
 
-    const [inserted] = await this.db
-      .insert(idpPolicyMappings)
-      .values({
-        connectorId: dto.connectorId,
-        realmId: dto.realmId,
-        groupName,
-        targetKind: dto.targetKind,
-        targetKey,
-        enabled: dto.enabled ?? true,
-        specTemplate: dto.specTemplate,
-        createdBySubject: actor.subject,
-        createdByUsername: actor.username,
-        updatedBySubject: actor.subject,
-        updatedByUsername: actor.username,
-      })
-      .returning();
-    return toIdpPolicyMappingView(inserted);
+    try {
+      const [inserted] = await this.db
+        .insert(idpPolicyMappings)
+        .values({
+          connectorId: dto.connectorId,
+          realmId: dto.realmId,
+          groupName,
+          targetKind: dto.targetKind,
+          targetKey,
+          enabled: dto.enabled ?? true,
+          specTemplate: dto.specTemplate,
+          createdBySubject: actor.subject,
+          createdByUsername: actor.username,
+          updatedBySubject: actor.subject,
+          updatedByUsername: actor.username,
+        })
+        .returning();
+      return toIdpPolicyMappingView(inserted);
+    } catch (err) {
+      if (pgErrorCode(err) === UNIQUE_VIOLATION) {
+        throw new ConflictException(
+          'A policy mapping for this connector, realm, group, and target already exists.',
+        );
+      }
+      throw err;
+    }
   }
 
   async updateMapping(
@@ -655,6 +823,9 @@ export class IdpService {
       .where(eq(idpPolicyMappings.id, id))
       .limit(1);
     if (!existing) throw new NotFoundException('Policy mapping not found.');
+    if (dto.specTemplate !== undefined) {
+      validateMappingTemplate(existing.targetKind, dto.specTemplate);
+    }
     const [updated] = await this.db
       .update(idpPolicyMappings)
       .set({
@@ -671,14 +842,84 @@ export class IdpService {
     return toIdpPolicyMappingView(updated ?? existing);
   }
 
-  async deleteMapping(id: string): Promise<{ id: string; deleted: true }> {
+  async deleteMapping(
+    id: string,
+    actor: Actor = SYSTEM_ACTOR,
+  ): Promise<{ id: string; deleted: true }> {
     this.assertEnabled();
-    const [deleted] = await this.db
-      .delete(idpPolicyMappings)
+    const [mapping] = await this.db
+      .select()
+      .from(idpPolicyMappings)
       .where(eq(idpPolicyMappings.id, id))
-      .returning({ id: idpPolicyMappings.id });
-    if (!deleted) throw new NotFoundException('Policy mapping not found.');
-    return { id: deleted.id, deleted: true };
+      .limit(1);
+    if (!mapping) throw new NotFoundException('Policy mapping not found.');
+
+    const rulePrefix = `idp-${mapping.id.slice(0, 8)}-`;
+    const lockKey = `${mapping.realmId}:${mapping.targetKind}:${mapping.targetKey}`;
+    return this.turns.run(lockKey, async () => {
+      const policyKind =
+        mapping.targetKind === 'data-acl' ? 'data-acl' : 'rules';
+      const [existing] = await this.db
+        .select()
+        .from(realmPolicies)
+        .where(
+          and(
+            eq(realmPolicies.realmId, mapping.realmId),
+            eq(realmPolicies.kind, policyKind),
+            eq(realmPolicies.targetKey, mapping.targetKey),
+            inArray(realmPolicies.status, ['active', 'paused']),
+          ),
+        )
+        .limit(1);
+
+      if (existing) {
+        if (existing.status === 'paused') {
+          throw new ConflictException(
+            'Cannot delete mapping while its target policy is paused; resume or remove the policy first.',
+          );
+        }
+        if (mapping.targetKind === 'data-acl') {
+          const spec = existing.spec as unknown as DataAclSpec;
+          const orig = Array.isArray(spec.rules) ? spec.rules : [];
+          const retained = orig.filter(
+            (r) => typeof r.id !== 'string' || !r.id.startsWith(rulePrefix),
+          );
+          if (retained.length !== orig.length) {
+            await this.dataNodes.updateAcl(
+              mapping.realmId,
+              existing.id,
+              { spec: { ...spec, rules: retained } },
+              actor,
+              true,
+            );
+          }
+        } else {
+          const orig = Array.isArray(existing.spec.rules)
+            ? (existing.spec.rules as Array<Record<string, unknown>>)
+            : [];
+          const retained = orig.filter(
+            (r) => typeof r.id !== 'string' || !r.id.startsWith(rulePrefix),
+          );
+          if (retained.length !== orig.length) {
+            await this.policies.update(
+              mapping.realmId,
+              existing.id,
+              { spec: { ...existing.spec, rules: retained } },
+              actor,
+              true,
+              false,
+            );
+          }
+        }
+      }
+
+      const [deleted] = await this.db
+        .delete(idpPolicyMappings)
+        .where(eq(idpPolicyMappings.id, id))
+        .returning({ id: idpPolicyMappings.id });
+      if (!deleted) throw new NotFoundException('Policy mapping not found.');
+      return { id: deleted.id, deleted: true };
+    });
   }
 
   private async resolveMappingAnchors(
@@ -725,9 +966,17 @@ export class IdpService {
       .where(eq(idpPolicyMappings.id, id))
       .limit(1);
     if (!mapping) throw new NotFoundException('Policy mapping not found.');
+    if (!dryRun && !mapping.enabled) {
+      throw new ConflictException(
+        'Cannot compile a disabled policy mapping; enable it first.',
+      );
+    }
 
+    const validated = validateMappingTemplate(
+      mapping.targetKind,
+      mapping.specTemplate,
+    );
     const matchedAnchorIds = await this.resolveMappingAnchors(mapping);
-    const tmpl = mapping.specTemplate;
 
     if (dryRun) {
       return {
@@ -741,231 +990,201 @@ export class IdpService {
       };
     }
 
-    const baseId = `idp-${mapping.id.slice(0, 8)}`;
-    const rulePrefix = `${baseId}-`;
-    const now = new Date();
+    const lockKey = `${mapping.realmId}:${mapping.targetKind}:${mapping.targetKey}`;
+    return this.turns.run(lockKey, async () => {
+      const baseId = `idp-${mapping.id.slice(0, 8)}`;
+      const rulePrefix = `${baseId}-`;
+      const now = new Date();
 
-    if (mapping.targetKind === 'data-acl') {
-      const parsedOps: DataOpKind[] = Array.isArray(tmpl.ops)
-        ? tmpl.ops.filter(
-            (o): o is DataOpKind =>
-              typeof o === 'string' &&
-              (DATA_OPS as readonly string[]).includes(o),
+      if (mapping.targetKind === 'data-acl') {
+        const compiledRules: DataAclSpec['rules'] = matchedAnchorIds.map(
+          (anchorId, i) => ({
+            id: `${rulePrefix}${i + 1}`,
+            action: validated.action,
+            peerKind: 'id',
+            peerId: anchorId,
+            ...(validated.keyPrefix ? { keyPrefix: validated.keyPrefix } : {}),
+            ops: validated.ops ?? ['get', 'list'],
+            priority: validated.priority,
+          }),
+        );
+
+        const [existing] = await this.db
+          .select()
+          .from(realmPolicies)
+          .where(
+            and(
+              eq(realmPolicies.realmId, mapping.realmId),
+              eq(realmPolicies.kind, 'data-acl'),
+              eq(realmPolicies.targetKey, mapping.targetKey),
+              inArray(realmPolicies.status, ['active', 'paused']),
+            ),
           )
-        : ['get', 'list'];
-      const ops: DataOpKind[] =
-        parsedOps.length > 0 ? parsedOps : ['get', 'list'];
-      const action: 'allow' | 'deny' =
-        tmpl.action === 'deny' ? 'deny' : 'allow';
-      const priority =
-        typeof tmpl.priority === 'number' && Number.isInteger(tmpl.priority)
-          ? tmpl.priority
-          : 100;
-      const keyPrefix =
-        typeof tmpl.keyPrefix === 'string' ? tmpl.keyPrefix : '';
+          .limit(1);
 
-      const compiledRules: DataAclSpec['rules'] = matchedAnchorIds.map(
-        (anchorId, i) => ({
+        if (existing) {
+          if (existing.status === 'paused') {
+            throw new ConflictException(
+              'Target data ACL is paused; resume it before compiling.',
+            );
+          }
+          const existingSpec = existing.spec as unknown as DataAclSpec;
+          const retainedRules = Array.isArray(existingSpec.rules)
+            ? existingSpec.rules.filter(
+                (r) => typeof r.id !== 'string' || !r.id.startsWith(rulePrefix),
+              )
+            : [];
+          const mergedSpec: DataAclSpec = {
+            ...existingSpec,
+            id: existingSpec.id || baseId,
+            bucket: mapping.targetKey,
+            rules: [...retainedRules, ...compiledRules],
+          };
+          await this.dataNodes.updateAcl(
+            mapping.realmId,
+            existing.id,
+            { spec: mergedSpec },
+            actor,
+            true,
+          );
+        } else if (compiledRules.length === 0) {
+          // Do not create an empty defaultDeny=true ACL that could cause an outage.
+        } else {
+          const spec: DataAclSpec = {
+            id: baseId,
+            bucket: mapping.targetKey,
+            defaultDeny: validated.defaultDeny,
+            rules: compiledRules,
+            residencyTaints: [],
+            residencyRealms: [],
+            canaryBucket: false,
+            canaryPrefixes: [],
+            requireJitDekWrap: validated.requireJitDekWrap,
+            opsPerSec: 0,
+            maxConcurrentStreams: 0,
+          };
+          const created = await this.dataNodes.createAcl(
+            mapping.realmId,
+            { name: `IdP mapped ${mapping.targetKey || 'default'} ACL`, spec },
+            actor,
+            true,
+          );
+          await this.db
+            .update(realmPolicies)
+            .set({ sourceIdpRuleId: mapping.id })
+            .where(eq(realmPolicies.id, created.id));
+        }
+      } else {
+        const dstPrefix = validated.dstPrefix ?? '';
+        const dstKind: 'prefix' | 'any' = dstPrefix ? 'prefix' : 'any';
+        const compiledRules = matchedAnchorIds.map((anchorId, i) => ({
           id: `${rulePrefix}${i + 1}`,
-          action,
-          peerKind: 'id',
+          action: validated.action,
+          peerKind: 'id' as const,
           peerId: anchorId,
-          ...(keyPrefix ? { keyPrefix } : {}),
-          ops,
-          priority,
-        }),
-      );
+          dstKind,
+          ...(dstKind === 'prefix' ? { dstPrefix } : {}),
+          proto: validated.proto ?? 6,
+          portMin: validated.portMin ?? 0,
+          portMax: validated.portMax ?? 0,
+          priority: validated.priority,
+        }));
 
-      const [existing] = await this.db
-        .select()
-        .from(realmPolicies)
-        .where(
-          and(
-            eq(realmPolicies.realmId, mapping.realmId),
-            eq(realmPolicies.kind, 'data-acl'),
-            eq(realmPolicies.targetKey, mapping.targetKey),
-            inArray(realmPolicies.status, ['active', 'paused']),
-          ),
-        )
-        .limit(1);
+        const [existing] = await this.db
+          .select()
+          .from(realmPolicies)
+          .where(
+            and(
+              eq(realmPolicies.realmId, mapping.realmId),
+              eq(realmPolicies.kind, 'rules'),
+              eq(realmPolicies.targetKey, mapping.targetKey),
+              inArray(realmPolicies.status, ['active', 'paused']),
+            ),
+          )
+          .limit(1);
 
-      if (existing) {
-        const existingSpec = existing.spec as unknown as DataAclSpec;
-        const retainedRules = Array.isArray(existingSpec.rules)
-          ? existingSpec.rules.filter(
-              (r) => typeof r.id !== 'string' || !r.id.startsWith(rulePrefix),
-            )
-          : [];
-        const mergedSpec: DataAclSpec = {
-          ...existingSpec,
-          id: existingSpec.id || baseId,
-          bucket: mapping.targetKey,
-          rules: [...retainedRules, ...compiledRules],
-        };
-        await this.dataNodes.updateAcl(
-          mapping.realmId,
-          existing.id,
-          { spec: mergedSpec },
-          actor,
-          true,
-        );
-      } else {
-        const spec: DataAclSpec = {
-          id: baseId,
-          bucket: mapping.targetKey,
-          defaultDeny: tmpl.defaultDeny !== false,
-          rules: compiledRules,
-          residencyTaints: [],
-          residencyRealms: [],
-          canaryBucket: false,
-          canaryPrefixes: [],
-          requireJitDekWrap: tmpl.requireJitDekWrap === true,
-          opsPerSec: 0,
-          maxConcurrentStreams: 0,
-        };
-        const created = await this.dataNodes.createAcl(
-          mapping.realmId,
-          { name: `IdP mapped ${mapping.targetKey || 'default'} ACL`, spec },
-          actor,
-          true,
-        );
-        await this.db
-          .update(realmPolicies)
-          .set({ sourceIdpRuleId: mapping.id })
-          .where(eq(realmPolicies.id, created.id));
+        if (existing) {
+          if (existing.status === 'paused') {
+            throw new ConflictException(
+              'Target network rules policy is paused; resume it before compiling.',
+            );
+          }
+          const existingRules = Array.isArray(existing.spec.rules)
+            ? (existing.spec.rules as Array<Record<string, unknown>>)
+            : [];
+          const retainedRules = existingRules.filter(
+            (r) => typeof r.id !== 'string' || !r.id.startsWith(rulePrefix),
+          );
+          const mergedSpec = {
+            ...existing.spec,
+            rules: [...retainedRules, ...compiledRules],
+          };
+          await this.policies.update(
+            mapping.realmId,
+            existing.id,
+            { spec: mergedSpec },
+            actor,
+            true,
+            false,
+          );
+        } else if (compiledRules.length === 0) {
+          // Do not create an empty defaultDeny=true ruleset that could cause an outage.
+        } else {
+          const spec = {
+            defaultDeny: validated.defaultDeny,
+            rules: compiledRules,
+          };
+          const created = await this.policies.create(
+            mapping.realmId,
+            {
+              kind: 'rules',
+              name: `IdP rules (${baseId})`,
+              spec,
+            },
+            actor,
+            true,
+            false,
+          );
+          await this.db
+            .update(realmPolicies)
+            .set({ sourceIdpRuleId: mapping.id })
+            .where(eq(realmPolicies.id, created.id));
+        }
       }
-    } else {
-      const action: 'allow' | 'deny' =
-        tmpl.action === 'deny' ? 'deny' : 'allow';
-      const dstPrefix =
-        typeof tmpl.dstPrefix === 'string' && tmpl.dstPrefix.trim()
-          ? tmpl.dstPrefix.trim()
-          : typeof tmpl.dstCidr === 'string' && tmpl.dstCidr.trim()
-            ? tmpl.dstCidr.trim()
-            : '';
-      const dstKind: 'prefix' | 'any' = dstPrefix ? 'prefix' : 'any';
-      const proto =
-        typeof tmpl.proto === 'number' && Number.isInteger(tmpl.proto)
-          ? tmpl.proto
-          : 6;
-      const portMin =
-        typeof tmpl.portMin === 'number' && Number.isInteger(tmpl.portMin)
-          ? tmpl.portMin
-          : typeof tmpl.portStart === 'number' &&
-              Number.isInteger(tmpl.portStart)
-            ? tmpl.portStart
-            : 0;
-      const portMax =
-        typeof tmpl.portMax === 'number' && Number.isInteger(tmpl.portMax)
-          ? tmpl.portMax
-          : typeof tmpl.portEnd === 'number' && Number.isInteger(tmpl.portEnd)
-            ? tmpl.portEnd
-            : portMin;
-      const priority =
-        typeof tmpl.priority === 'number' && Number.isInteger(tmpl.priority)
-          ? tmpl.priority
-          : 100;
 
-      const compiledRules = matchedAnchorIds.map((anchorId, i) => ({
-        id: `${rulePrefix}${i + 1}`,
-        action,
-        peerKind: 'id' as const,
-        peerId: anchorId,
-        dstKind,
-        ...(dstKind === 'prefix' ? { dstPrefix } : {}),
-        proto,
-        portMin,
-        portMax,
-        priority,
-      }));
+      await this.db
+        .update(idpPolicyMappings)
+        .set({
+          lastCompiledAt: now,
+          lastCompiledCount: matchedAnchorIds.length,
+          updatedAt: now,
+        })
+        .where(eq(idpPolicyMappings.id, mapping.id));
 
-      const [existing] = await this.db
-        .select()
-        .from(realmPolicies)
-        .where(
-          and(
-            eq(realmPolicies.realmId, mapping.realmId),
-            eq(realmPolicies.kind, 'rules'),
-            eq(realmPolicies.targetKey, ''),
-            inArray(realmPolicies.status, ['active', 'paused']),
-          ),
-        )
-        .limit(1);
+      await this.events.record({
+        actor,
+        realmId: mapping.realmId,
+        nodeId: null,
+        action: 'idp-policy-compiled',
+        outcome: 'done',
+        details: {
+          mappingId: mapping.id,
+          targetKind: mapping.targetKind,
+          targetKey: mapping.targetKey,
+          matchedCount: matchedAnchorIds.length,
+        },
+      });
 
-      if (existing) {
-        const existingRules = Array.isArray(existing.spec.rules)
-          ? (existing.spec.rules as Array<Record<string, unknown>>)
-          : [];
-        const retainedRules = existingRules.filter(
-          (r) => typeof r.id !== 'string' || !r.id.startsWith(rulePrefix),
-        );
-        const mergedSpec = {
-          ...existing.spec,
-          rules: [...retainedRules, ...compiledRules],
-        };
-        await this.policies.update(
-          mapping.realmId,
-          existing.id,
-          { spec: mergedSpec },
-          actor,
-          true,
-          false,
-        );
-      } else {
-        const spec = {
-          defaultDeny: tmpl.defaultDeny !== false,
-          rules: compiledRules,
-        };
-        const created = await this.policies.create(
-          mapping.realmId,
-          {
-            kind: 'rules',
-            name: `IdP rules (${baseId})`,
-            spec,
-          },
-          actor,
-          true,
-          false,
-        );
-        await this.db
-          .update(realmPolicies)
-          .set({ sourceIdpRuleId: mapping.id })
-          .where(eq(realmPolicies.id, created.id));
-      }
-    }
-
-    await this.db
-      .update(idpPolicyMappings)
-      .set({
-        lastCompiledAt: now,
-        lastCompiledCount: matchedAnchorIds.length,
-        updatedAt: now,
-      })
-      .where(eq(idpPolicyMappings.id, mapping.id));
-
-    await this.events.record({
-      actor,
-      realmId: mapping.realmId,
-      nodeId: null,
-      action: 'idp-policy-compiled',
-      outcome: 'done',
-      details: {
+      return {
         mappingId: mapping.id,
+        realmId: mapping.realmId,
+        groupName: mapping.groupName,
         targetKind: mapping.targetKind,
         targetKey: mapping.targetKey,
-        matchedCount: matchedAnchorIds.length,
-      },
+        matchedAnchorIds,
+        ruleCount: matchedAnchorIds.length,
+      };
     });
-
-    return {
-      mappingId: mapping.id,
-      realmId: mapping.realmId,
-      groupName: mapping.groupName,
-      targetKind: mapping.targetKind,
-      targetKey: mapping.targetKey,
-      matchedAnchorIds,
-      ruleCount: matchedAnchorIds.length,
-    };
   }
 
   // --- Per-realm renewal & workload identity settings -----------------------

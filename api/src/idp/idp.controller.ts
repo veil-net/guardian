@@ -22,6 +22,7 @@ import {
   UpdateSiemForwarderDto,
   UpsertIdpIdentityLinkDto,
 } from './idp.dto';
+import { IdpEventsService } from './idp-events.service';
 import { IdpService } from './idp.service';
 import { SiemExportService } from './siem-export.service';
 
@@ -29,6 +30,7 @@ import { SiemExportService } from './siem-export.service';
 export class IdpController {
   constructor(
     private readonly idp: IdpService,
+    private readonly idpEvents: IdpEventsService,
     private readonly siem: SiemExportService,
   ) {}
 
@@ -81,11 +83,32 @@ export class IdpController {
   @Post('connectors/:id/sync')
   @HumanOnly()
   @RequirePermission('idp-integrations:write')
-  syncConnector(
+  async syncConnector(
     @Param('id', new ParseUUIDPipe({ version: '4' })) id: string,
     @CurrentActor() actor: Actor,
   ) {
-    return this.idp.syncConnector(id, actor);
+    const res = await this.idp.syncConnector(id, actor);
+    for (const tr of res.transitions) {
+      if (tr.kind === 'user_disabled') {
+        await this.idpEvents.applyRevocation(
+          res.connectorRow,
+          tr.realmId,
+          tr.nodeId,
+          'IdP sync detected disabled user',
+        );
+      } else {
+        await this.idpEvents.applyPostureQuarantine(
+          tr.realmId,
+          tr.nodeId,
+          'IdP sync detected non-compliant device posture',
+        );
+      }
+    }
+    return {
+      connector: res.connector,
+      updatedLinks: res.updatedLinks,
+      error: res.error,
+    };
   }
 
   // --- Identity links -------------------------------------------------------
@@ -94,8 +117,10 @@ export class IdpController {
   @HumanOnly()
   @RequirePermission('idp-integrations:read')
   listLinks(
-    @Query('connectorId') connectorId?: string,
-    @Query('realmId') realmId?: string,
+    @Query('connectorId', new ParseUUIDPipe({ version: '4', optional: true }))
+    connectorId?: string,
+    @Query('realmId', new ParseUUIDPipe({ version: '4', optional: true }))
+    realmId?: string,
   ) {
     return this.idp.listIdentityLinks({ connectorId, realmId });
   }
@@ -120,8 +145,10 @@ export class IdpController {
   @HumanOnly()
   @RequirePermission('idp-integrations:read')
   listMappings(
-    @Query('connectorId') connectorId?: string,
-    @Query('realmId') realmId?: string,
+    @Query('connectorId', new ParseUUIDPipe({ version: '4', optional: true }))
+    connectorId?: string,
+    @Query('realmId', new ParseUUIDPipe({ version: '4', optional: true }))
+    realmId?: string,
   ) {
     return this.idp.listMappings({ connectorId, realmId });
   }
@@ -150,8 +177,11 @@ export class IdpController {
   @Delete('mappings/:id')
   @HumanOnly()
   @RequirePermission('idp-integrations:write')
-  deleteMapping(@Param('id', new ParseUUIDPipe({ version: '4' })) id: string) {
-    return this.idp.deleteMapping(id);
+  deleteMapping(
+    @Param('id', new ParseUUIDPipe({ version: '4' })) id: string,
+    @CurrentActor() actor: Actor,
+  ) {
+    return this.idp.deleteMapping(id, actor);
   }
 
   @Post('mappings/:id/compile')

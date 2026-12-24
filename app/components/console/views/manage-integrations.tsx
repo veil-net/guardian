@@ -103,6 +103,10 @@ export function ManageIntegrationsView() {
   const [forwarderOpen, setForwarderOpen] = React.useState(false)
   const [preview, setPreview] = React.useState<IdpCompilePreview | null>(null)
   const [formError, setFormError] = React.useState<string | null>(null)
+  const [realmError, setRealmError] = React.useState<string | null>(null)
+
+  const errMsg = (err: unknown, fallback: string) =>
+    err instanceof Error && err.message ? err.message : fallback
 
   // Connector form
   const [connName, setConnName] = React.useState("")
@@ -136,8 +140,8 @@ export function ManageIntegrationsView() {
   const [mapOps, setMapOps] = React.useState("get,list")
   const [mapPriority, setMapPriority] = React.useState("100")
 
-  // Realm settings form (draft overrides derived over loaded server data; no effect sync)
-  const [rsDraft, setRsDraft] = React.useState<{
+  // Realm settings form (draft overrides keyed by effectiveRealmId; no effect sync)
+  type RealmDraft = {
     lifetime?: string
     requirePosture?: boolean
     workloadEnabled?: boolean
@@ -145,8 +149,19 @@ export function ManageIntegrationsView() {
     audience?: string
     jwks?: string
     taints?: string
-    role?: "member" | "observer"
-  }>({})
+    role?: "member" | "gateway" | "observer"
+  }
+  const [rsDraftState, setRsDraftState] = React.useState<{
+    realmId: string
+    draft: RealmDraft
+  } | null>(null)
+  const rsDraft: RealmDraft =
+    rsDraftState?.realmId === effectiveRealmId ? rsDraftState.draft : {}
+  const updateRsDraft = (patch: RealmDraft) =>
+    setRsDraftState((cur) => ({
+      realmId: effectiveRealmId,
+      draft: { ...(cur?.realmId === effectiveRealmId ? cur.draft : {}), ...patch },
+    }))
   const rsData = realmSettings.data
   const rsLifetime =
     rsDraft.lifetime ?? (rsData?.credentialLifetimeHours ? String(rsData.credentialLifetimeHours) : "")
@@ -290,13 +305,13 @@ export function ManageIntegrationsView() {
 
   async function handleSaveRealmSettings(e: React.FormEvent) {
     e.preventDefault()
-    setFormError(null)
+    setRealmError(null)
     if (!effectiveRealmId) return
     if (rsIssuer.trim() && !isValidHttpsUrlClient(rsIssuer)) {
-      return setFormError("Workload issuer URL must be a valid HTTPS URL.")
+      return setRealmError("Workload issuer URL must be a valid HTTPS URL.")
     }
     if (rsJwks.trim() && !isValidHttpsUrlClient(rsJwks)) {
-      return setFormError("Workload JWKS URL must be a valid HTTPS URL.")
+      return setRealmError("Workload JWKS URL must be a valid HTTPS URL.")
     }
     try {
       await mut.updateRealmSettings.mutateAsync({
@@ -315,10 +330,10 @@ export function ManageIntegrationsView() {
           workloadDefaultRole: rsRole,
         },
       })
-      setRsDraft({})
+      setRsDraftState(null)
       g.flash("Realm integration settings updated.")
     } catch (err) {
-      setFormError(err instanceof Error ? err.message : "Failed to save realm settings.")
+      setRealmError(errMsg(err, "Failed to save realm settings."))
     }
   }
 
@@ -343,11 +358,18 @@ export function ManageIntegrationsView() {
       setSiemToken("")
       g.flash("SIEM forwarder added.")
     } catch (err) {
-      setFormError(err instanceof Error ? err.message : "Failed to create SIEM forwarder.")
+      setFormError(errMsg(err, "Failed to create SIEM forwarder."))
     }
   }
 
-  const anyError = status.error || connectors.error || links.error || mappings.error || forwarders.error
+  const anyError =
+    status.error ||
+    connectors.error ||
+    links.error ||
+    mappings.error ||
+    realmSettings.error ||
+    forwarders.error
+  const realmFormWritable = writable && !realmSettings.isLoading && !realmSettings.error
 
   return (
     <Page>
@@ -375,7 +397,9 @@ export function ManageIntegrationsView() {
                   ? links
                   : mappings.error
                     ? mappings
-                    : forwarders
+                    : realmSettings.error
+                      ? realmSettings
+                      : forwarders
           }
         />
       ) : null}
@@ -483,9 +507,16 @@ export function ManageIntegrationsView() {
                                 variant="outline"
                                 disabled={!c.enabled || mut.syncConnector.isPending}
                                 onClick={() =>
-                                  void mut.syncConnector.mutateAsync(c.id).then((r) =>
-                                    g.flash(`Synced ${r.updatedUsers} users, ${r.updatedDevices} devices.`),
-                                  )
+                                  void mut.syncConnector
+                                    .mutateAsync(c.id)
+                                    .then((r) =>
+                                      g.flash(
+                                        r.error
+                                          ? `Sync failed: ${r.error}`
+                                          : `Synced ${r.updatedLinks} identity link(s).`,
+                                      ),
+                                    )
+                                    .catch((err) => g.flash(errMsg(err, "Sync failed.")))
                                 }
                               >
                                 <RefreshCwIcon className="size-3.5" /> Sync
@@ -495,9 +526,10 @@ export function ManageIntegrationsView() {
                                 variant="ghost"
                                 aria-label={`Delete connector ${c.name}`}
                                 onClick={() =>
-                                  void mut.deleteConnector.mutateAsync(c.id).then(() =>
-                                    g.flash(`Deleted ${c.name}.`),
-                                  )
+                                  void mut.deleteConnector
+                                    .mutateAsync(c.id)
+                                    .then(() => g.flash(`Deleted ${c.name}.`))
+                                    .catch((err) => g.flash(errMsg(err, "Failed to delete connector.")))
                                 }
                               >
                                 <Trash2Icon className="size-3.5" />
@@ -587,7 +619,12 @@ export function ManageIntegrationsView() {
                               size="icon-sm"
                               variant="ghost"
                               aria-label={`Remove link for ${nodeName(l.nodeId)}`}
-                              onClick={() => void mut.deleteLink.mutateAsync(l.id).then(() => g.flash("Identity link removed."))}
+                              onClick={() =>
+                                void mut.deleteLink
+                                  .mutateAsync(l.id)
+                                  .then(() => g.flash("Identity link removed."))
+                                  .catch((err) => g.flash(errMsg(err, "Failed to remove link.")))
+                              }
                             >
                               <Trash2Icon className="size-3.5" />
                             </Button>
@@ -662,6 +699,7 @@ export function ManageIntegrationsView() {
                                   void mut.compileMapping
                                     .mutateAsync({ id: m.id, dryRun: true })
                                     .then((res) => setPreview(res))
+                                    .catch((err) => g.flash(errMsg(err, "Preview failed.")))
                                 }
                               >
                                 <EyeIcon className="size-3.5" /> Preview
@@ -672,6 +710,7 @@ export function ManageIntegrationsView() {
                                   void mut.compileMapping
                                     .mutateAsync({ id: m.id, dryRun: false })
                                     .then((res) => g.flash(`Compiled ${res.ruleCount} AnchorID rule(s).`))
+                                    .catch((err) => g.flash(errMsg(err, "Compile failed.")))
                                 }
                               >
                                 <PlayIcon className="size-3.5" /> Compile
@@ -680,7 +719,12 @@ export function ManageIntegrationsView() {
                                 size="icon-sm"
                                 variant="ghost"
                                 aria-label={`Delete mapping ${m.groupName}`}
-                                onClick={() => void mut.deleteMapping.mutateAsync(m.id).then(() => g.flash("Mapping deleted."))}
+                                onClick={() =>
+                                  void mut.deleteMapping
+                                    .mutateAsync(m.id)
+                                    .then(() => g.flash("Mapping deleted."))
+                                    .catch((err) => g.flash(errMsg(err, "Failed to delete mapping.")))
+                                }
                               >
                                 <Trash2Icon className="size-3.5" />
                               </Button>
@@ -711,7 +755,8 @@ export function ManageIntegrationsView() {
                     value={effectiveRealmId}
                     onChange={(e) => {
                       setSelectedRealmId(e.target.value)
-                      setRsDraft({})
+                      setRsDraftState(null)
+                      setRealmError(null)
                     }}
                   >
                     {activeRealms.map((r) => (
@@ -720,7 +765,7 @@ export function ManageIntegrationsView() {
                   </NativeSelect>
                 </div>
 
-                {formError ? <p className="text-sm text-destructive">{formError}</p> : null}
+                {realmError ? <p className="text-sm text-destructive">{realmError}</p> : null}
 
                 <div className="grid gap-4 sm:grid-cols-2">
                   <Field>
@@ -732,8 +777,8 @@ export function ManageIntegrationsView() {
                       max={2160}
                       placeholder="Default (90 days)"
                       value={rsLifetime}
-                      onChange={(e) => setRsDraft((d) => ({ ...d, lifetime: e.target.value }))}
-                      disabled={!writable}
+                      onChange={(e) => updateRsDraft({ lifetime: e.target.value })}
+                      disabled={!realmFormWritable}
                     />
                   </Field>
                   <Field>
@@ -742,11 +787,12 @@ export function ManageIntegrationsView() {
                       id="rs-role"
                       value={rsRole}
                       onChange={(e) =>
-                        setRsDraft((d) => ({ ...d, role: e.target.value as "member" | "observer" }))
+                        updateRsDraft({ role: e.target.value as "member" | "gateway" | "observer" })
                       }
-                      disabled={!writable}
+                      disabled={!realmFormWritable}
                     >
                       <NativeSelectOption value="member">member</NativeSelectOption>
+                      <NativeSelectOption value="gateway">gateway</NativeSelectOption>
                       <NativeSelectOption value="observer">observer</NativeSelectOption>
                     </NativeSelect>
                   </Field>
@@ -756,16 +802,16 @@ export function ManageIntegrationsView() {
                   <label className="flex items-center gap-2 text-sm">
                     <Checkbox
                       checked={rsRequirePosture}
-                      onCheckedChange={(v) => setRsDraft((d) => ({ ...d, requirePosture: v === true }))}
-                      disabled={!writable}
+                      onCheckedChange={(v) => updateRsDraft({ requirePosture: v === true })}
+                      disabled={!realmFormWritable}
                     />
                     Require compliant posture on renew
                   </label>
                   <label className="flex items-center gap-2 text-sm">
                     <Checkbox
                       checked={rsWorkloadEnabled}
-                      onCheckedChange={(v) => setRsDraft((d) => ({ ...d, workloadEnabled: v === true }))}
-                      disabled={!writable}
+                      onCheckedChange={(v) => updateRsDraft({ workloadEnabled: v === true })}
+                      disabled={!realmFormWritable}
                     />
                     Enable OIDC workload identity JWT exchange
                   </label>
@@ -778,8 +824,8 @@ export function ManageIntegrationsView() {
                       id="rs-issuer"
                       placeholder="https://token.actions.githubusercontent.com"
                       value={rsIssuer}
-                      onChange={(e) => setRsDraft((d) => ({ ...d, issuer: e.target.value }))}
-                      disabled={!writable}
+                      onChange={(e) => updateRsDraft({ issuer: e.target.value })}
+                      disabled={!realmFormWritable}
                     />
                   </Field>
                   <Field>
@@ -788,8 +834,8 @@ export function ManageIntegrationsView() {
                       id="rs-audience"
                       placeholder="api://guardian"
                       value={rsAudience}
-                      onChange={(e) => setRsDraft((d) => ({ ...d, audience: e.target.value }))}
-                      disabled={!writable}
+                      onChange={(e) => updateRsDraft({ audience: e.target.value })}
+                      disabled={!realmFormWritable}
                     />
                   </Field>
                   <Field>
@@ -798,8 +844,8 @@ export function ManageIntegrationsView() {
                       id="rs-jwks"
                       placeholder="https://token.actions.githubusercontent.com/.well-known/jwks"
                       value={rsJwks}
-                      onChange={(e) => setRsDraft((d) => ({ ...d, jwks: e.target.value }))}
-                      disabled={!writable}
+                      onChange={(e) => updateRsDraft({ jwks: e.target.value })}
+                      disabled={!realmFormWritable}
                     />
                   </Field>
                   <Field>
@@ -808,15 +854,18 @@ export function ManageIntegrationsView() {
                       id="rs-taints"
                       placeholder="ci, workload"
                       value={rsTaints}
-                      onChange={(e) => setRsDraft((d) => ({ ...d, taints: e.target.value }))}
-                      disabled={!writable}
+                      onChange={(e) => updateRsDraft({ taints: e.target.value })}
+                      disabled={!realmFormWritable}
                     />
                   </Field>
                 </div>
 
                 {writable ? (
                   <div className="flex justify-end">
-                    <Button type="submit" disabled={mut.updateRealmSettings.isPending}>
+                    <Button
+                      type="submit"
+                      disabled={!realmFormWritable || mut.updateRealmSettings.isPending}
+                    >
                       Save realm settings
                     </Button>
                   </div>
@@ -881,9 +930,12 @@ export function ManageIntegrationsView() {
                                 variant="outline"
                                 disabled={!f.enabled || mut.exportForwarder.isPending}
                                 onClick={() =>
-                                  void mut.exportForwarder.mutateAsync(f.id).then((r) =>
-                                    g.flash(r.error ? `Export failed: ${r.error}` : `Exported ${r.sent} event(s).`),
-                                  )
+                                  void mut.exportForwarder
+                                    .mutateAsync(f.id)
+                                    .then((r) =>
+                                      g.flash(r.error ? `Export failed: ${r.error}` : `Exported ${r.sent} event(s).`),
+                                    )
+                                    .catch((err) => g.flash(errMsg(err, "Export failed.")))
                                 }
                               >
                                 <SendIcon className="size-3.5" /> Export now
@@ -892,7 +944,12 @@ export function ManageIntegrationsView() {
                                 size="icon-sm"
                                 variant="ghost"
                                 aria-label={`Delete forwarder ${f.name}`}
-                                onClick={() => void mut.deleteForwarder.mutateAsync(f.id).then(() => g.flash(`Deleted ${f.name}.`))}
+                                onClick={() =>
+                                  void mut.deleteForwarder
+                                    .mutateAsync(f.id)
+                                    .then(() => g.flash(`Deleted ${f.name}.`))
+                                    .catch((err) => g.flash(errMsg(err, "Failed to delete forwarder.")))
+                                }
                               >
                                 <Trash2Icon className="size-3.5" />
                               </Button>
@@ -910,11 +967,17 @@ export function ManageIntegrationsView() {
       )}
 
       {/* --- Dialog: Add Connector --- */}
-      <Dialog open={connectorOpen} onOpenChange={setConnectorOpen}>
+      <Dialog
+        open={connectorOpen}
+        onOpenChange={(o) => {
+          setConnectorOpen(o)
+          if (!o) setFormError(null)
+        }}
+      >
         <DialogContent>
           <DialogHeader>
             <DialogTitle>Add IdP connector</DialogTitle>
-            <DialogDescription>Configure an external Entra ID or generic OIDC/SCIM 2.0 connector. Only public HTTPS URLs are accepted.</DialogDescription>
+            <DialogDescription>Configure an external Entra ID, OIDC, or SCIM 2.0 connector. Only public HTTPS URLs are accepted.</DialogDescription>
           </DialogHeader>
           <form onSubmit={handleCreateConnector} className="space-y-3">
             {formError ? <p className="text-sm text-destructive">{formError}</p> : null}
@@ -927,7 +990,8 @@ export function ManageIntegrationsView() {
                 <FieldLabel htmlFor="conn-kind">Provider</FieldLabel>
                 <NativeSelect id="conn-kind" value={connKind} onChange={(e) => setConnKind(e.target.value as IdpConnectorKind)}>
                   <NativeSelectOption value="entra">Microsoft Entra ID / Intune</NativeSelectOption>
-                  <NativeSelectOption value="oidc-scim">Generic OIDC / SCIM 2.0</NativeSelectOption>
+                  <NativeSelectOption value="oidc">Generic OIDC</NativeSelectOption>
+                  <NativeSelectOption value="scim">Generic SCIM 2.0</NativeSelectOption>
                 </NativeSelect>
               </Field>
               <Field>
@@ -985,7 +1049,13 @@ export function ManageIntegrationsView() {
       </Dialog>
 
       {/* --- Dialog: Link Node --- */}
-      <Dialog open={linkOpen} onOpenChange={setLinkOpen}>
+      <Dialog
+        open={linkOpen}
+        onOpenChange={(o) => {
+          setLinkOpen(o)
+          if (!o) setFormError(null)
+        }}
+      >
         <DialogContent>
           <DialogHeader>
             <DialogTitle>Link node identity</DialogTitle>
@@ -1044,7 +1114,13 @@ export function ManageIntegrationsView() {
       </Dialog>
 
       {/* --- Dialog: New Policy Mapping --- */}
-      <Dialog open={mappingOpen} onOpenChange={setMappingOpen}>
+      <Dialog
+        open={mappingOpen}
+        onOpenChange={(o) => {
+          setMappingOpen(o)
+          if (!o) setFormError(null)
+        }}
+      >
         <DialogContent>
           <DialogHeader>
             <DialogTitle>New policy mapping</DialogTitle>
@@ -1131,7 +1207,13 @@ export function ManageIntegrationsView() {
       </Dialog>
 
       {/* --- Dialog: Add SIEM Forwarder --- */}
-      <Dialog open={forwarderOpen} onOpenChange={setForwarderOpen}>
+      <Dialog
+        open={forwarderOpen}
+        onOpenChange={(o) => {
+          setForwarderOpen(o)
+          if (!o) setFormError(null)
+        }}
+      >
         <DialogContent>
           <DialogHeader>
             <DialogTitle>Add SIEM forwarder</DialogTitle>

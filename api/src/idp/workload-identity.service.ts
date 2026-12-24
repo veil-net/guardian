@@ -4,19 +4,25 @@ import {
   Inject,
   Injectable,
   NotFoundException,
+  ServiceUnavailableException,
   UnauthorizedException,
 } from '@nestjs/common';
-import { createVerify } from 'node:crypto';
+import { createPublicKey, createVerify } from 'node:crypto';
 import { eq } from 'drizzle-orm';
 import jwksRsa from 'jwks-rsa';
 
 import { ConfluxNodeService } from '../conflux-node/conflux-node.service';
 import { DRIZZLE, type Database } from '../database/database.module';
-import { idpRealmSettings, realms } from '../database/schema';
+import { idpRealmSettings, nodes, realms } from '../database/schema';
 import { IdpService } from './idp.service';
-import { validateHttpsEndpointUrl } from './idp.url';
+import {
+  safeHttpsFetch,
+  scrubExternalError,
+  validateHttpsEndpointUrl,
+} from './idp.url';
 
 const ALLOWED_JWT_ALGS = new Set(['RS256', 'RS384', 'ES256', 'ES384']);
+const MAX_JWKS_CLIENTS = 32;
 
 function b64urlDecode(s: string): Buffer {
   const normalized = s.replace(/-/g, '+').replace(/_/g, '/');
@@ -59,6 +65,10 @@ export class WorkloadIdentityService {
     if (!client) {
       const err = validateHttpsEndpointUrl(jwksUrl, 'workloadJwksUrl');
       if (err) throw new BadRequestException(err);
+      if (this.jwksClients.size >= MAX_JWKS_CLIENTS) {
+        const oldest = this.jwksClients.keys().next().value;
+        if (oldest) this.jwksClients.delete(oldest);
+      }
       client = jwksRsa({
         jwksUri: jwksUrl,
         cache: true,
@@ -67,6 +77,29 @@ export class WorkloadIdentityService {
         rateLimit: true,
         jwksRequestsPerMinute: 10,
         timeout: 10_000,
+        // Use DNS-pinned HTTPS fetcher with redirect blocking to stop SSRF.
+        fetcher: async (uri: string): Promise<{ keys: unknown[] }> => {
+          const res = await safeHttpsFetch(uri, {
+            method: 'GET',
+            headers: { accept: 'application/json' },
+          });
+          if (!res.ok) {
+            throw new ServiceUnavailableException(
+              `JWKS endpoint returned HTTP ${res.status}.`,
+            );
+          }
+          const data = await res.json();
+          if (
+            !data ||
+            typeof data !== 'object' ||
+            !Array.isArray((data as { keys?: unknown }).keys)
+          ) {
+            throw new ServiceUnavailableException(
+              'JWKS endpoint returned an invalid key set.',
+            );
+          }
+          return data as { keys: unknown[] };
+        },
       });
       this.jwksClients.set(jwksUrl, client);
     }
@@ -134,17 +167,53 @@ export class WorkloadIdentityService {
       throw new UnauthorizedException('Unsupported workload JWT header.');
     }
 
-    const key = await this.jwksClient(settings.workloadJwksUrl).getSigningKey(
-      header.kid,
-    );
-    const pem = key.getPublicKey();
-    const verifier = createVerify(nodeDigestForAlg(header.alg));
-    verifier.update(`${parts[0]}.${parts[1]}`);
-    verifier.end();
-    const sig = b64urlDecode(parts[2]);
-    const valid = header.alg.startsWith('ES')
-      ? verifier.verify({ key: pem, dsaEncoding: 'ieee-p1363' }, sig)
-      : verifier.verify(pem, sig);
+    let pem: string;
+    let keyAlg: string | undefined;
+    try {
+      const key = await this.jwksClient(settings.workloadJwksUrl).getSigningKey(
+        header.kid,
+      );
+      pem = key.getPublicKey();
+      keyAlg = key.alg;
+    } catch (err) {
+      if (err instanceof BadRequestException) throw err;
+      if (err instanceof ServiceUnavailableException) throw err;
+      const msg = scrubExternalError(err);
+      if (
+        msg.toLowerCase().includes('unable to find a signing key') ||
+        msg.toLowerCase().includes('kid')
+      ) {
+        throw new UnauthorizedException('Unknown workload JWT signing key.');
+      }
+      throw new ServiceUnavailableException(
+        `Failed to fetch workload JWKS: ${msg}`,
+      );
+    }
+
+    if (keyAlg && keyAlg !== header.alg) {
+      throw new UnauthorizedException('Workload JWT algorithm mismatch.');
+    }
+
+    let valid: boolean;
+    try {
+      const pubKey = createPublicKey(pem);
+      const expectedType = header.alg.startsWith('ES') ? 'ec' : 'rsa';
+      if (pubKey.asymmetricKeyType !== expectedType) {
+        throw new UnauthorizedException('Workload JWT key type mismatch.');
+      }
+      const verifier = createVerify(nodeDigestForAlg(header.alg));
+      verifier.update(`${parts[0]}.${parts[1]}`);
+      verifier.end();
+      const sig = b64urlDecode(parts[2]);
+      valid = header.alg.startsWith('ES')
+        ? verifier.verify({ key: pubKey, dsaEncoding: 'ieee-p1363' }, sig)
+        : verifier.verify(pubKey, sig);
+    } catch (err) {
+      if (err instanceof UnauthorizedException) throw err;
+      throw new UnauthorizedException(
+        'Workload JWT signature verification failed.',
+      );
+    }
     if (!valid) {
       throw new UnauthorizedException(
         'Workload JWT signature verification failed.',
@@ -225,6 +294,19 @@ export class WorkloadIdentityService {
     sourceAddr: string | null,
   ) {
     await this.verifyWorkloadJwt(authHeader, body.realmId);
+    const [node] = await this.db
+      .select({ id: nodes.id, realmId: nodes.realmId })
+      .from(nodes)
+      .where(eq(nodes.id, body.nodeId))
+      .limit(1);
+    if (!node) {
+      throw new NotFoundException('Node not found.');
+    }
+    if (node.realmId !== body.realmId) {
+      throw new ForbiddenException(
+        'Workload JWT realm does not match target node realm.',
+      );
+    }
     return this.nodes.renew(
       body.nodeId,
       body.secret,

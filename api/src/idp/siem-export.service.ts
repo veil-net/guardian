@@ -5,12 +5,18 @@ import {
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
-import { desc, eq, inArray } from 'drizzle-orm';
+import { desc, eq, gt, inArray } from 'drizzle-orm';
 
 import type { Actor } from '../common/actor';
+import { KeyedTurns } from '../common/turns';
 import { sealedAt } from '../crypto/seal';
 import { SealService } from '../crypto/seal.service';
-import { DRIZZLE, type Database } from '../database/database.module';
+import {
+  DRIZZLE,
+  pgErrorCode,
+  UNIQUE_VIOLATION,
+  type Database,
+} from '../database/database.module';
 import {
   controlEvents,
   dataOpRecords,
@@ -34,7 +40,7 @@ import {
 } from './idp.url';
 
 export interface EnrichedSiemEvent {
-  type: 'control_event' | 'data_op' | 'refused' | 'observed_flow';
+  type: 'control_event' | 'data_op';
   at: string;
   realmId: string;
   nodeId: string | null;
@@ -60,6 +66,8 @@ export interface EnrichedSiemEvent {
  */
 @Injectable()
 export class SiemExportService {
+  private readonly turns = new KeyedTurns();
+
   constructor(
     @Inject(DRIZZLE) private readonly db: Database,
     private readonly idp: IdpService,
@@ -94,51 +102,43 @@ export class SiemExportService {
     const urlErr = validateHttpsEndpointUrl(dto.endpointUrl, 'endpointUrl');
     if (urlErr) throw new BadRequestException(urlErr);
 
-    const [dup] = await this.db
-      .select({ id: siemForwarders.id })
-      .from(siemForwarders)
-      .where(eq(siemForwarders.name, name))
-      .limit(1);
-    if (dup) {
-      throw new ConflictException(`SIEM forwarder "${name}" already exists.`);
+    try {
+      const saved = await this.db.transaction(async (tx) => {
+        const [inserted] = await tx
+          .insert(siemForwarders)
+          .values({
+            name,
+            kind: dto.kind,
+            enabled: dto.enabled ?? false,
+            endpointUrl: dto.endpointUrl.trim(),
+            enrichIdentity: dto.enrichIdentity ?? true,
+            eventTypes: dto.eventTypes ?? ['control_event', 'data_op'],
+            createdBySubject: actor.subject,
+            createdByUsername: actor.username,
+            updatedBySubject: actor.subject,
+            updatedByUsername: actor.username,
+          })
+          .returning();
+
+        if (!dto.authToken) return inserted;
+        const sealed = this.sealer.seal(
+          Buffer.from(dto.authToken, 'utf8'),
+          sealedAt(siemForwarders.sealedAuthToken, inserted.id),
+        );
+        const [updated] = await tx
+          .update(siemForwarders)
+          .set({ sealedAuthToken: sealed })
+          .where(eq(siemForwarders.id, inserted.id))
+          .returning();
+        return updated ?? inserted;
+      });
+      return toSiemForwarderView(saved);
+    } catch (err) {
+      if (pgErrorCode(err) === UNIQUE_VIOLATION) {
+        throw new ConflictException(`SIEM forwarder "${name}" already exists.`);
+      }
+      throw err;
     }
-
-    const [inserted] = await this.db
-      .insert(siemForwarders)
-      .values({
-        name,
-        kind: dto.kind,
-        enabled: dto.enabled ?? false,
-        endpointUrl: dto.endpointUrl.trim(),
-        enrichIdentity: dto.enrichIdentity ?? true,
-        eventTypes: dto.eventTypes ?? [
-          'control_event',
-          'data_op',
-          'refused',
-          'observed_flow',
-        ],
-        createdBySubject: actor.subject,
-        createdByUsername: actor.username,
-        updatedBySubject: actor.subject,
-        updatedByUsername: actor.username,
-      })
-      .returning();
-
-    let finalRow = inserted;
-    if (dto.authToken) {
-      const sealed = this.sealer.seal(
-        Buffer.from(dto.authToken, 'utf8'),
-        sealedAt(siemForwarders.sealedAuthToken, inserted.id),
-      );
-      const [updated] = await this.db
-        .update(siemForwarders)
-        .set({ sealedAuthToken: sealed })
-        .where(eq(siemForwarders.id, inserted.id))
-        .returning();
-      finalRow = updated ?? inserted;
-    }
-
-    return toSiemForwarderView(finalRow);
   }
 
   async updateForwarder(
@@ -156,18 +156,6 @@ export class SiemExportService {
     if (dto.name !== undefined) {
       const name = dto.name.trim();
       if (!name) throw new BadRequestException('Name cannot be empty.');
-      if (name !== existing.name) {
-        const [dup] = await this.db
-          .select({ id: siemForwarders.id })
-          .from(siemForwarders)
-          .where(eq(siemForwarders.name, name))
-          .limit(1);
-        if (dup) {
-          throw new ConflictException(
-            `SIEM forwarder "${name}" already exists.`,
-          );
-        }
-      }
       patch.name = name;
     }
     if (dto.enabled !== undefined) patch.enabled = dto.enabled;
@@ -176,8 +164,9 @@ export class SiemExportService {
       if (urlErr) throw new BadRequestException(urlErr);
       patch.endpointUrl = dto.endpointUrl.trim();
     }
-    if (dto.enrichIdentity !== undefined)
+    if (dto.enrichIdentity !== undefined) {
       patch.enrichIdentity = dto.enrichIdentity;
+    }
     if (dto.eventTypes !== undefined) patch.eventTypes = dto.eventTypes;
     if (dto.authToken !== undefined) {
       patch.sealedAuthToken = dto.authToken
@@ -188,12 +177,21 @@ export class SiemExportService {
         : null;
     }
 
-    const [updated] = await this.db
-      .update(siemForwarders)
-      .set(patch)
-      .where(eq(siemForwarders.id, existing.id))
-      .returning();
-    return toSiemForwarderView(updated ?? existing);
+    try {
+      const [updated] = await this.db
+        .update(siemForwarders)
+        .set(patch)
+        .where(eq(siemForwarders.id, existing.id))
+        .returning();
+      return toSiemForwarderView(updated ?? existing);
+    } catch (err) {
+      if (pgErrorCode(err) === UNIQUE_VIOLATION) {
+        throw new ConflictException(
+          `SIEM forwarder "${patch.name ?? existing.name}" already exists.`,
+        );
+      }
+      throw err;
+    }
   }
 
   async deleteForwarder(id: string): Promise<{ id: string; deleted: true }> {
@@ -205,7 +203,7 @@ export class SiemExportService {
     return { id: existing.id, deleted: true };
   }
 
-  /** Builds a bounded enriched batch of recent events and exports it once. */
+  /** Builds a bounded enriched batch of new events since `lastExportAt` and exports it once. */
   async exportNow(
     id: string,
     actor: Actor,
@@ -215,182 +213,209 @@ export class SiemExportService {
     error: string | null;
   }> {
     this.idp.assertEnabled();
-    const row = await this.getForwarderRow(id);
-    if (!row.enabled) {
-      throw new ConflictException('SIEM forwarder is disabled.');
-    }
-
-    const types = new Set(Array.isArray(row.eventTypes) ? row.eventTypes : []);
-    const batch: EnrichedSiemEvent[] = [];
-
-    if (types.has('control_event')) {
-      const ceRows = await this.db
-        .select()
-        .from(controlEvents)
-        .orderBy(desc(controlEvents.at))
-        .limit(50);
-      for (const ce of ceRows) {
-        batch.push({
-          type: 'control_event',
-          at: ce.at.toISOString(),
-          realmId: ce.realmId,
-          nodeId: ce.nodeId,
-          action: ce.action,
-          outcome: ce.outcome,
-          details: ce.details,
-        });
+    return this.turns.run(`siem:${id}`, async () => {
+      const row = await this.getForwarderRow(id);
+      if (!row.enabled) {
+        throw new ConflictException('SIEM forwarder is disabled.');
       }
-    }
 
-    if (types.has('data_op')) {
-      const opRows = await this.db
-        .select()
-        .from(dataOpRecords)
-        .orderBy(desc(dataOpRecords.observedAt))
-        .limit(50);
-      for (const op of opRows) {
-        batch.push({
-          type: 'data_op',
-          at: op.observedAt.toISOString(),
-          realmId: op.realmId,
-          nodeId: op.nodeId,
-          action: op.op,
-          outcome: op.outcome,
-          bucket: op.bucket,
-          grantId: op.grantId,
-          details: {
-            callerAnchorId: op.callerAnchorId,
-            bytes: op.bytes,
-            ruleId: op.ruleId,
-            pqcSuite: op.pqcSuite,
-          },
-        });
-      }
-    }
-
-    if (row.enrichIdentity && batch.length > 0) {
-      const nodeIds = [
-        ...new Set(
-          batch.map((e) => e.nodeId).filter((v): v is string => Boolean(v)),
-        ),
-      ];
-      const grantIds = [
-        ...new Set(
-          batch.map((e) => e.grantId).filter((v): v is string => Boolean(v)),
-        ),
-      ];
-      const [links, grants] = await Promise.all([
-        nodeIds.length > 0
-          ? this.db
-              .select()
-              .from(idpIdentityLinks)
-              .where(inArray(idpIdentityLinks.nodeId, nodeIds))
-          : Promise.resolve([] as Array<typeof idpIdentityLinks.$inferSelect>),
-        grantIds.length > 0
-          ? this.db
-              .select({
-                grantId: jitGrants.grantId,
-                externalTicketId: jitGrants.externalTicketId,
-              })
-              .from(jitGrants)
-              .where(inArray(jitGrants.grantId, grantIds))
-          : Promise.resolve(
-              [] as Array<{
-                grantId: string;
-                externalTicketId: string | null;
-              }>,
-            ),
-      ]);
-      const linkByNode = new Map(links.map((l) => [l.nodeId, l] as const));
-      const ticketByGrant = new Map(
-        grants.map((g) => [g.grantId, g.externalTicketId] as const),
+      const watermark = row.lastExportStatus === 'ok' ? row.lastExportAt : null;
+      const types = new Set(
+        Array.isArray(row.eventTypes) ? row.eventTypes : [],
       );
-      for (const evt of batch) {
-        if (evt.nodeId) {
-          const link = linkByNode.get(evt.nodeId);
-          if (link) {
-            evt.identity = {
-              upn: link.upn,
-              externalUserId: link.externalUserId,
-              externalDeviceId: link.externalDeviceId,
-              postureState: link.postureState,
-            };
+      const batch: EnrichedSiemEvent[] = [];
+
+      if (types.has('control_event')) {
+        const ceRows = await this.db
+          .select()
+          .from(controlEvents)
+          .where(watermark ? gt(controlEvents.at, watermark) : undefined)
+          .orderBy(desc(controlEvents.at))
+          .limit(50);
+        for (const ce of ceRows) {
+          batch.push({
+            type: 'control_event',
+            at: ce.at.toISOString(),
+            realmId: ce.realmId,
+            nodeId: ce.nodeId,
+            action: ce.action,
+            outcome: ce.outcome,
+            details: ce.details,
+          });
+        }
+      }
+
+      if (types.has('data_op')) {
+        const opRows = await this.db
+          .select()
+          .from(dataOpRecords)
+          .where(
+            watermark ? gt(dataOpRecords.observedAt, watermark) : undefined,
+          )
+          .orderBy(desc(dataOpRecords.observedAt))
+          .limit(50);
+        for (const op of opRows) {
+          batch.push({
+            type: 'data_op',
+            at: op.observedAt.toISOString(),
+            realmId: op.realmId,
+            nodeId: op.nodeId,
+            action: op.op,
+            outcome: op.outcome,
+            bucket: op.bucket,
+            grantId: op.grantId,
+            details: {
+              callerAnchorId: op.callerAnchorId,
+              bytes: op.bytes,
+              ruleId: op.ruleId,
+              pqcSuite: op.pqcSuite,
+            },
+          });
+        }
+      }
+
+      if (row.enrichIdentity && batch.length > 0) {
+        const nodeIds = [
+          ...new Set(
+            batch.map((e) => e.nodeId).filter((v): v is string => Boolean(v)),
+          ),
+        ];
+        const grantIds = [
+          ...new Set(
+            batch.map((e) => e.grantId).filter((v): v is string => Boolean(v)),
+          ),
+        ];
+        const [links, grants] = await Promise.all([
+          nodeIds.length > 0
+            ? this.db
+                .select()
+                .from(idpIdentityLinks)
+                .where(inArray(idpIdentityLinks.nodeId, nodeIds))
+                .orderBy(desc(idpIdentityLinks.lastVerifiedAt))
+            : Promise.resolve(
+                [] as Array<typeof idpIdentityLinks.$inferSelect>,
+              ),
+          grantIds.length > 0
+            ? this.db
+                .select({
+                  grantId: jitGrants.grantId,
+                  externalTicketId: jitGrants.externalTicketId,
+                })
+                .from(jitGrants)
+                .where(inArray(jitGrants.grantId, grantIds))
+            : Promise.resolve(
+                [] as Array<{
+                  grantId: string;
+                  externalTicketId: string | null;
+                }>,
+              ),
+        ]);
+        // Pick the most recently verified identity link deterministically per node.
+        const linkByNode = new Map<
+          string,
+          typeof idpIdentityLinks.$inferSelect
+        >();
+        for (const l of links) {
+          if (!linkByNode.has(l.nodeId)) linkByNode.set(l.nodeId, l);
+        }
+        const ticketByGrant = new Map(
+          grants.map((g) => [g.grantId, g.externalTicketId] as const),
+        );
+        for (const evt of batch) {
+          if (evt.nodeId) {
+            const link = linkByNode.get(evt.nodeId);
+            if (link) {
+              evt.identity = {
+                upn: link.upn,
+                externalUserId: link.externalUserId,
+                externalDeviceId: link.externalDeviceId,
+                postureState: link.postureState,
+              };
+            }
+          }
+          if (evt.grantId) {
+            evt.pimTicketId = ticketByGrant.get(evt.grantId) ?? null;
           }
         }
-        if (evt.grantId) {
-          evt.pimTicketId = ticketByGrant.get(evt.grantId) ?? null;
+      }
+
+      const now = new Date();
+      let exportError: string | null = null;
+      let token: string | null = null;
+      if (row.sealedAuthToken) {
+        try {
+          token = this.sealer
+            .open(
+              row.sealedAuthToken,
+              sealedAt(siemForwarders.sealedAuthToken, row.id),
+            )
+            .toString('utf8');
+        } catch (err) {
+          exportError = `Failed to unseal auth token: ${scrubExternalError(err)}`;
         }
       }
-    }
 
-    const token = row.sealedAuthToken
-      ? this.sealer
-          .open(
-            row.sealedAuthToken,
-            sealedAt(siemForwarders.sealedAuthToken, row.id),
-          )
-          .toString('utf8')
-      : null;
-    const headers: Record<string, string> = {
-      'content-type': 'application/json',
-    };
-    if (token) {
-      headers.authorization =
-        row.kind === 'splunk' ? `Splunk ${token}` : `Bearer ${token}`;
-    }
-    const payload =
-      row.kind === 'splunk'
-        ? batch.map((e) => ({ time: Date.parse(e.at) / 1000, event: e }))
-        : { events: batch };
+      if (!exportError && batch.length > 0) {
+        const headers: Record<string, string> = {
+          'content-type': 'application/json',
+        };
+        if (token) {
+          headers.authorization =
+            row.kind === 'splunk' ? `Splunk ${token}` : `Bearer ${token}`;
+        }
+        const payload =
+          row.kind === 'splunk'
+            ? batch.map((e) => ({ time: Date.parse(e.at) / 1000, event: e }))
+            : { events: batch };
 
-    const now = new Date();
-    let exportError: string | null = null;
-    try {
-      const res = await safeHttpsFetch(row.endpointUrl, {
-        method: 'POST',
-        headers,
-        body: JSON.stringify(payload),
-      });
-      if (!res.ok) {
-        exportError = `SIEM endpoint returned HTTP ${res.status}.`;
+        try {
+          const res = await safeHttpsFetch(row.endpointUrl, {
+            method: 'POST',
+            headers,
+            body: JSON.stringify(payload),
+          });
+          if (!res.ok) {
+            exportError = `SIEM endpoint returned HTTP ${res.status}.`;
+          }
+        } catch (err) {
+          exportError = scrubExternalError(err);
+        }
       }
-    } catch (err) {
-      exportError = scrubExternalError(err);
-    }
 
-    const [updated] = await this.db
-      .update(siemForwarders)
-      .set({
-        lastExportAt: now,
-        lastExportStatus: exportError ? 'error' : 'ok',
-        lastExportError: exportError,
-        lastExportCount: exportError ? 0 : batch.length,
-        updatedAt: now,
-      })
-      .where(eq(siemForwarders.id, row.id))
-      .returning();
+      const [updated] = await this.db
+        .update(siemForwarders)
+        .set({
+          lastExportAt: exportError ? row.lastExportAt : now,
+          lastExportStatus: exportError ? 'error' : 'ok',
+          lastExportError: exportError,
+          lastExportCount: exportError ? 0 : batch.length,
+          updatedAt: now,
+        })
+        .where(eq(siemForwarders.id, row.id))
+        .returning();
 
-    const firstRealm = batch[0]?.realmId;
-    if (firstRealm) {
-      await this.events.record({
-        actor,
-        realmId: firstRealm,
-        nodeId: null,
-        action: 'siem-exported',
-        outcome: exportError ? 'failed' : 'done',
-        details: {
-          forwarderId: row.id,
-          kind: row.kind,
-          sent: exportError ? 0 : batch.length,
-        },
-        message: exportError,
-      });
-    }
+      const firstRealm = batch[0]?.realmId;
+      if (firstRealm) {
+        await this.events.record({
+          actor,
+          realmId: firstRealm,
+          nodeId: null,
+          action: 'siem-exported',
+          outcome: exportError ? 'failed' : 'done',
+          details: {
+            forwarderId: row.id,
+            kind: row.kind,
+            sent: exportError ? 0 : batch.length,
+          },
+          message: exportError,
+        });
+      }
 
-    return {
-      forwarder: toSiemForwarderView(updated ?? row),
-      sent: exportError ? 0 : batch.length,
-      error: exportError,
-    };
+      return {
+        forwarder: toSiemForwarderView(updated ?? row),
+        sent: exportError ? 0 : batch.length,
+        error: exportError,
+      };
+    });
   }
 }

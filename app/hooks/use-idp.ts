@@ -127,7 +127,7 @@ export function useIdpMutations() {
 
   const syncConnector = useMutation({
     mutationFn: (id: string) =>
-      apiJson<{ connector: IdpConnectorView; updatedUsers: number; updatedDevices: number }>(
+      apiJson<{ connector: IdpConnectorView; updatedLinks: number; error: string | null }>(
         `/api/guardian/idp/connectors/${encodeURIComponent(id)}/sync`,
         { method: "POST" },
       ),

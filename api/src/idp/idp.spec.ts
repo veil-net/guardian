@@ -16,13 +16,15 @@ import type { ControlEventsService } from '../realm-control/control-events.servi
 import type { RealmControlService } from '../realm-control/realm-control.service';
 import { verifyHmacWebhookSignature } from './idp.adapter';
 import { toIdpConnectorView, toSiemForwarderView } from './idp.dto';
+import { IdpInboundController } from './idp-inbound.controller';
 import { IdpEventsService } from './idp-events.service';
 import { IdpService } from './idp.service';
-import { validateHttpsEndpointUrl } from './idp.url';
+import { tokenHostForGraph, validateHttpsEndpointUrl } from './idp.url';
+import type { WorkloadIdentityService } from './workload-identity.service';
 import type { IdpConnectorRow, SiemForwarderRow } from '../database/schema';
 
 describe('PR 5 IdP URL validation (SSRF guards)', () => {
-  it('accepts public HTTPS URLs and refuses HTTP, credentials, fragments, localhost, and private/metadata IPs', () => {
+  it('accepts public HTTPS URLs and refuses HTTP, credentials, fragments, localhost, trailing-dot, and private/metadata/NAT64/6to4 IPs', () => {
     expect(
       validateHttpsEndpointUrl('https://graph.microsoft.com', 'graphBaseUrl'),
     ).toBeNull();
@@ -39,6 +41,8 @@ describe('PR 5 IdP URL validation (SSRF guards)', () => {
       'https://user:pass@example.com',
       'https://example.com/#frag',
       'https://localhost/hook',
+      'https://localhost./hook',
+      'https://sub.localhost./hook',
       'https://127.0.0.1/hook',
       'https://169.254.169.254/latest/meta-data',
       'https://10.0.0.5/scim',
@@ -47,10 +51,24 @@ describe('PR 5 IdP URL validation (SSRF guards)', () => {
       'https://[::1]/hook',
       'https://[fd00::1]/hook',
       'https://[::ffff:127.0.0.1]/hook',
+      'https://[::169.254.169.254]/hook',
+      'https://[64:ff9b::169.254.169.254]/hook',
+      'https://[2002:7f00:0001::]/hook',
       'https://bad\nexample.com',
     ]) {
       expect(validateHttpsEndpointUrl(bad, 'endpointUrl')).not.toBeNull();
     }
+  });
+
+  it('strictly allowlists Microsoft Graph hosts for Entra token routing', () => {
+    expect(tokenHostForGraph('https://graph.microsoft.com')).toBe(
+      'https://login.microsoftonline.com',
+    );
+    expect(tokenHostForGraph('https://graph.microsoft.us')).toBe(
+      'https://login.microsoftonline.us',
+    );
+    expect(tokenHostForGraph('https://evil.example.us')).toBeNull();
+    expect(tokenHostForGraph('https://graph.evil.com/?q=.us')).toBeNull();
   });
 });
 
@@ -139,7 +157,7 @@ describe('PR 5 secret redaction in views', () => {
 });
 
 describe('PR 5 feature flag & webhook enforcement', () => {
-  it('refuses mutating IdP actions when GUARDIAN_IDP_CONNECTORS=off', async () => {
+  it('refuses mutating IdP actions and inbound webhook (even without rawBody) with 503 when GUARDIAN_IDP_CONNECTORS=off', async () => {
     const config = {
       getOrThrow: (k: string) => {
         if (k === 'guardian.idpConnectors') return false;
@@ -160,6 +178,23 @@ describe('PR 5 feature flag & webhook enforcement', () => {
         { subject: 'admin', username: 'admin', sourceAddr: null },
       ),
     ).rejects.toBeInstanceOf(ServiceUnavailableException);
+
+    const inbound = new IdpInboundController(
+      svc,
+      {} as IdpEventsService,
+      {} as WorkloadIdentityService,
+    );
+    expect(() =>
+      inbound.webhook(
+        '11111111-1111-4111-8111-111111111111',
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        {} as never,
+        {},
+      ),
+    ).toThrow(ServiceUnavailableException);
   });
 
   it('rejects private URLs on connector creation when enabled', async () => {
@@ -189,7 +224,62 @@ describe('PR 5 feature flag & webhook enforcement', () => {
     ).rejects.toBeInstanceOf(BadRequestException);
   });
 
-  it('rejects unsigned webhooks with 401 and dispatches valid posture + CAE events', async () => {
+  it('fails closed on invalid policy mapping templates (unknown action, non-empty network targetKey)', async () => {
+    const config = {
+      getOrThrow: (k: string) => {
+        if (k === 'guardian.idpConnectors') return true;
+        throw new Error(k);
+      },
+    } as unknown as ConfigService;
+    const db = {
+      select: () => ({
+        from: () => ({
+          where: () => ({
+            limit: () =>
+              Promise.resolve([{ id: '11111111-1111-4111-8111-111111111111' }]),
+          }),
+        }),
+      }),
+    } as unknown as Database;
+    const svc = new IdpService(
+      db,
+      config,
+      {} as SealService,
+      {} as PoliciesService,
+      {} as DataNodesService,
+      {} as ControlEventsService,
+    );
+    const actor = { subject: 'admin', username: 'admin', sourceAddr: null };
+    await expect(
+      svc.createMapping(
+        {
+          connectorId: '11111111-1111-4111-8111-111111111111',
+          realmId: '44444444-4444-4444-8444-444444444444',
+          groupName: 'secops',
+          targetKind: 'data-acl',
+          targetKey: 'finance',
+          specTemplate: { action: 'DENY', ops: ['get'] },
+        },
+        actor,
+      ),
+    ).rejects.toBeInstanceOf(BadRequestException);
+
+    await expect(
+      svc.createMapping(
+        {
+          connectorId: '11111111-1111-4111-8111-111111111111',
+          realmId: '44444444-4444-4444-8444-444444444444',
+          groupName: 'secops',
+          targetKind: 'network-rules',
+          targetKey: 'should-be-empty',
+          specTemplate: { action: 'allow' },
+        },
+        actor,
+      ),
+    ).rejects.toBeInstanceOf(BadRequestException);
+  });
+
+  it('rejects unsigned webhooks and replays, runs rekey even if killFlows fails, and records key-rotation alert', async () => {
     const connector = {
       id: '11111111-1111-4111-8111-111111111111',
       kind: 'entra',
@@ -211,10 +301,10 @@ describe('PR 5 feature flag & webhook enforcement', () => {
     const idpMock = {
       assertEnabled: () => undefined,
       getConnectorRow: () => Promise.resolve(connector),
-      openSecret: () => 'wh-secret',
+      openSecret: () => 'wh-secret-long-enough',
     } as unknown as IdpService;
     const quarantine = jest.fn(() => Promise.resolve());
-    const killFlows = jest.fn(() => Promise.resolve());
+    const killFlows = jest.fn(() => Promise.reject(new Error('node offline')));
     const rekey = jest.fn(() => Promise.resolve());
     const block = jest.fn(() => Promise.resolve());
     const realmControl = {
@@ -259,14 +349,21 @@ describe('PR 5 feature flag & webhook enforcement', () => {
     ).rejects.toBeInstanceOf(UnauthorizedException);
 
     const sig =
-      'sha256=' + createHmac('sha256', 'wh-secret').update(raw).digest('hex');
+      'sha256=' +
+      createHmac('sha256', 'wh-secret-long-enough').update(raw).digest('hex');
     const res = await svc.handleWebhook(connector.id, raw, sig, payload);
-    expect(res.actions).toEqual([`quarantine+kill+rekey:${link.nodeId}`]);
+    // killFlows failed on offline node, yet quarantine and rekey still succeeded.
+    expect(res.actions).toEqual([`quarantine+rekey:${link.nodeId}`]);
     expect(quarantine).toHaveBeenCalledTimes(1);
     expect(killFlows).toHaveBeenCalledTimes(1);
     expect(rekey).toHaveBeenCalledTimes(1);
     expect(record).toHaveBeenCalledWith(
       expect.objectContaining({ action: 'idp-key-rotation-required' }),
     );
+
+    // Replaying the same webhook delivery must be rejected.
+    await expect(
+      svc.handleWebhook(connector.id, raw, sig, payload),
+    ).rejects.toBeInstanceOf(UnauthorizedException);
   });
 });

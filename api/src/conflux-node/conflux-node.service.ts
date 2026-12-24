@@ -38,6 +38,7 @@ import {
 import {
   controlEvents,
   guardian,
+  idpConnectors,
   idpIdentityLinks,
   idpRealmSettings,
   nodeRenewals,
@@ -888,6 +889,33 @@ export class ConfluxNodeService {
         }
         if (links.some((l) => l.postureState === 'non_compliant')) {
           throw await refuse('linked IdP device posture is non-compliant');
+        }
+      }
+      // Enforce failMode='fail-closed' on any connector linked to this node.
+      const linkedConnectors = await this.db
+        .select({
+          failMode: idpConnectors.failMode,
+          lastSyncStatus: idpConnectors.lastSyncStatus,
+          enabled: idpConnectors.enabled,
+          postureState: idpIdentityLinks.postureState,
+          userDisabled: idpIdentityLinks.userDisabled,
+        })
+        .from(idpIdentityLinks)
+        .innerJoin(
+          idpConnectors,
+          eq(idpIdentityLinks.connectorId, idpConnectors.id),
+        )
+        .where(eq(idpIdentityLinks.nodeId, row.id));
+      for (const lc of linkedConnectors) {
+        if (!lc.enabled || lc.failMode !== 'fail-closed') continue;
+        if (lc.userDisabled) {
+          throw await refuse('fail-closed IdP link is disabled');
+        }
+        if (lc.lastSyncStatus === 'error') {
+          throw await refuse('fail-closed IdP connector sync failed');
+        }
+        if (lc.postureState !== 'compliant') {
+          throw await refuse('fail-closed IdP link posture is not compliant');
         }
       }
     }

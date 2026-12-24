@@ -1,7 +1,12 @@
 import { createHmac, timingSafeEqual } from 'node:crypto';
 
 import type { IdpConnectorKind, IdpPostureState } from '../database/schema';
-import { safeHttpsFetch, scrubExternalError } from './idp.url';
+import {
+  safeHttpsFetch,
+  scrubExternalError,
+  tokenHostForGraph,
+  validateHttpsEndpointUrl,
+} from './idp.url';
 
 /** One normalized identity/device record fetched from an external IdP. */
 export interface IdpSyncedIdentity {
@@ -101,9 +106,27 @@ export class EntraIdpAdapter implements IdpAdapter {
     const graphBase = (
       ctx.graphBaseUrl || 'https://graph.microsoft.com'
     ).replace(/\/+$/, '');
-    const tokenHost = graphBase.includes('.us')
-      ? 'https://login.microsoftonline.us'
-      : 'https://login.microsoftonline.com';
+    const tokenHost = tokenHostForGraph(graphBase);
+    if (!tokenHost) {
+      return {
+        identities: [],
+        nextCursor: null,
+        degraded: false,
+        error:
+          'Entra graphBaseUrl must be an allowlisted Microsoft Graph hostname.',
+      };
+    }
+    const graphOrigin = new URL(graphBase).origin;
+    const isValidGraphCursor = (candidate: string): boolean => {
+      if (validateHttpsEndpointUrl(candidate, 'syncCursor', 4096) !== null) {
+        return false;
+      }
+      try {
+        return new URL(candidate).origin === graphOrigin;
+      } catch {
+        return false;
+      }
+    };
 
     try {
       const tokenRes = await safeHttpsFetch(
@@ -144,10 +167,14 @@ export class EntraIdpAdapter implements IdpAdapter {
         accept: 'application/json',
       };
 
-      const usersUrl = ctx.syncCursor
-        ? ctx.syncCursor
-        : `${graphBase}/v1.0/users/delta?$select=id,userPrincipalName,accountEnabled,memberOf`;
-      const usersRes = await safeHttpsFetch(usersUrl, { headers });
+      const usersUrl =
+        ctx.syncCursor && isValidGraphCursor(ctx.syncCursor)
+          ? ctx.syncCursor
+          : `${graphBase}/v1.0/users/delta?$select=id,userPrincipalName,accountEnabled,memberOf`;
+      const usersRes = await safeHttpsFetch(usersUrl, {
+        headers,
+        maxUrlLen: 4096,
+      });
       if (!usersRes.ok) {
         return {
           identities: [],
@@ -163,6 +190,13 @@ export class EntraIdpAdapter implements IdpAdapter {
       };
 
       // Fetch Intune managed-device compliance state (best-effort — degraded if unavailable).
+      // Aggregate worst-case posture per user (non_compliant > unknown > compliant) so a
+      // compliant secondary device never masks a non-compliant device.
+      const rank: Record<IdpPostureState, number> = {
+        compliant: 0,
+        unknown: 1,
+        non_compliant: 2,
+      };
       const devicePosture = new Map<
         string,
         { deviceId: string; state: IdpPostureState }
@@ -192,7 +226,10 @@ export class EntraIdpAdapter implements IdpAdapter {
                 : cs === 'noncompliant' || cs === 'conflict' || cs === 'error'
                   ? 'non_compliant'
                   : 'unknown';
-            devicePosture.set(uid, { deviceId: did, state });
+            const prev = devicePosture.get(uid);
+            if (!prev || rank[state] >= rank[prev.state]) {
+              devicePosture.set(uid, { deviceId: did, state });
+            }
           }
         } else {
           degraded = true;
@@ -233,10 +270,15 @@ export class EntraIdpAdapter implements IdpAdapter {
         });
       }
 
+      const candidateCursor =
+        usersBody['@odata.deltaLink'] ?? usersBody['@odata.nextLink'];
       const nextCursor =
-        usersBody['@odata.deltaLink'] ??
-        usersBody['@odata.nextLink'] ??
-        ctx.syncCursor;
+        typeof candidateCursor === 'string' &&
+        isValidGraphCursor(candidateCursor)
+          ? candidateCursor
+          : ctx.syncCursor && isValidGraphCursor(ctx.syncCursor)
+            ? ctx.syncCursor
+            : null;
       return {
         identities,
         nextCursor,
