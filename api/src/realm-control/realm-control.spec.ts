@@ -643,6 +643,30 @@ describe('RealmControlService', () => {
     expect(JSON.stringify(recorded)).not.toContain('finance');
   });
 
+  it('passes taint labels extracted from subnets as sensitive so unprefixed echoes are scrubbed', async () => {
+    const words = 'setting subnets: rejected label env:prod';
+    const setPeerSubnets = jest.fn(() =>
+      Promise.reject(
+        Object.assign(new Error(words), {
+          code: status.INVALID_ARGUMENT,
+          details: words,
+          metadata: new Metadata(),
+        }),
+      ),
+    );
+    const { service, recorded } = setup({ setPeerSubnets });
+
+    await expect(
+      service.setSubnets(
+        'realm-1',
+        'node-1',
+        ['lan0@env:prod+sec:alpha'],
+        ACTOR,
+      ),
+    ).rejects.toThrow(BadRequestException);
+    expect(JSON.stringify(recorded)).not.toContain('env:prod');
+  });
+
   describe('control credentials, in CLI mode', () => {
     const ASK = { powers: ['block' as const], hours: 2 };
     const ADMIN = [GuardianRole.Admin, GuardianRole.Manager];

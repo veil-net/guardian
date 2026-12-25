@@ -25,7 +25,12 @@ import {
 import type { Actor } from '../common/actor';
 import { everyHour, type Hourly } from '../common/hourly';
 import { KeyedTurns } from '../common/turns';
-import { DRIZZLE, type Database } from '../database/database.module';
+import {
+  DRIZZLE,
+  pgErrorCode,
+  UNIQUE_VIOLATION,
+  type Database,
+} from '../database/database.module';
 import {
   nodes,
   realmPolicies,
@@ -47,6 +52,7 @@ import { toNanos as dateToNanos } from '../realm/realm.chain';
 import {
   collectPolicySpecTaints,
   isActiveDefenseKind,
+  isRecord,
   MAX_ACTIVE_DEFENSE_TTL_MS,
   PR3_POLICY_KINDS,
   toPolicyView,
@@ -71,11 +77,6 @@ import {
 
 const SPREAD_MS = 60_000;
 
-function isPgUniqueViolation(error: unknown): boolean {
-  if (!error || typeof error !== 'object') return false;
-  const e = error as { code?: unknown; cause?: { code?: unknown } };
-  return e.code === '23505' || e.cause?.code === '23505';
-}
 const SYSTEM_ACTOR: Actor = {
   subject: 'system:expiry-reaper',
   username: 'expiry-reaper',
@@ -89,9 +90,6 @@ interface NodeRef {
   anchorId: string;
   status: string;
 }
-
-const isRecord = (v: unknown): v is Record<string, unknown> =>
-  typeof v === 'object' && v !== null && !Array.isArray(v);
 
 const str = (v: unknown, fallback = ''): string =>
   typeof v === 'string' ? v : fallback;
@@ -223,7 +221,7 @@ export class PoliciesService
         });
       } catch (dbError) {
         await this.reconcileWireToDb(realmId, dto.kind, targetKey);
-        if (isPgUniqueViolation(dbError)) {
+        if (pgErrorCode(dbError) === UNIQUE_VIOLATION) {
           throw new ConflictException(
             'A live policy for this target was published concurrently; please refresh and retry.',
           );
@@ -488,69 +486,77 @@ export class PoliciesService
         if (!existing) {
           throw new NotFoundException('Policy not found.');
         }
-        if (existing.status === 'deleted') {
-          throw new ConflictException('Policy has already been deleted.');
-        }
-
-        const kind = existing.kind as Pr3PolicyKind;
-        const sensitive = collectPolicySpecTaints(kind, existing.spec);
-        let reached = 0;
-
-        if (existing.status === 'active' && !isPast(existing.notAfter)) {
-          reached = await this.runPolicyAction(
-            realmId,
-            existing.targetNodeId,
-            'policy-deleted',
-            actor,
-            {
-              policyId: existing.id,
-              kind,
-              targetKey: existing.targetKey,
-              taintCount: sensitive.length,
-            },
-            sensitive,
-            () =>
-              this.adminNodes.withPower(realmId, 'policy', (client) =>
-                this.deleteOnWire(client, kind, existing.targetKey, true),
-              ),
-          );
-        }
-
-        const deletedAt = new Date();
-        const updated = await this.updateRow(
-          existing.id,
-          {
-            status: 'deleted',
-            deletedAt,
-            deletedBySubject: actor.subject,
-            deletedByUsername: actor.username,
-            updatedBySubject: actor.subject,
-            updatedByUsername: actor.username,
-          },
-          ['active', 'paused', 'expired'],
-        );
-        if (!updated) {
-          throw new ConflictException('Policy has already been deleted.');
-        }
-
-        await this.events.record({
-          actor,
-          realmId,
-          nodeId: existing.targetNodeId,
-          action: 'policy-deleted',
-          outcome: 'done',
-          details: {
-            policyId: existing.id,
-            kind,
-            targetKey: existing.targetKey,
-            reached,
-            taintCount: sensitive.length,
-          },
-        });
-
-        return { row: updated, reached };
+        return this.removeUnlocked(realmId, existing, actor);
       },
     );
+  }
+
+  private async removeUnlocked(
+    realmId: string,
+    existing: RealmPolicyRow,
+    actor: Actor,
+  ): Promise<{ row: RealmPolicyRow; reached: number }> {
+    if (existing.status === 'deleted') {
+      throw new ConflictException('Policy has already been deleted.');
+    }
+
+    const kind = existing.kind as Pr3PolicyKind;
+    const sensitive = collectPolicySpecTaints(kind, existing.spec);
+    let reached = 0;
+
+    if (existing.status === 'active' && !isPast(existing.notAfter)) {
+      reached = await this.runPolicyAction(
+        realmId,
+        existing.targetNodeId,
+        'policy-deleted',
+        actor,
+        {
+          policyId: existing.id,
+          kind,
+          targetKey: existing.targetKey,
+          taintCount: sensitive.length,
+        },
+        sensitive,
+        () =>
+          this.adminNodes.withPower(realmId, 'policy', (client) =>
+            this.deleteOnWire(client, kind, existing.targetKey, true),
+          ),
+      );
+    }
+
+    const deletedAt = new Date();
+    const updated = await this.updateRow(
+      existing.id,
+      {
+        status: 'deleted',
+        deletedAt,
+        deletedBySubject: actor.subject,
+        deletedByUsername: actor.username,
+        updatedBySubject: actor.subject,
+        updatedByUsername: actor.username,
+      },
+      ['active', 'paused', 'expired'],
+    );
+    if (!updated) {
+      throw new ConflictException('Policy has already been deleted.');
+    }
+
+    await this.events.record({
+      actor,
+      realmId,
+      nodeId: existing.targetNodeId,
+      action: 'policy-deleted',
+      outcome: 'done',
+      details: {
+        policyId: existing.id,
+        kind,
+        targetKey: existing.targetKey,
+        reached,
+        taintCount: sensitive.length,
+      },
+    });
+
+    return { row: updated, reached };
   }
 
   async extend(
@@ -582,33 +588,46 @@ export class PoliciesService
     actor: Actor,
     includeTaints: boolean,
   ): Promise<{ blocked: BlockedView; policy: PolicyView }> {
-    const existing = await this.findRow(realmId, policyId);
-    if (!existing || existing.status === 'deleted') {
+    const loaded = await this.findRow(realmId, policyId);
+    if (!loaded || loaded.status === 'deleted') {
       throw new NotFoundException('Policy not found.');
     }
-    if (existing.status === 'expired' || isPast(existing.notAfter)) {
-      throw new ConflictException(
-        'Expired policies cannot be promoted to a block.',
-      );
-    }
-    if (!isActiveDefenseKind(existing.kind) || !existing.targetNodeId) {
-      throw new BadRequestException(
-        'Only node-targeted active-defense policies can be promoted to a block.',
-      );
-    }
 
-    const blocked = await this.realmControl.block(
-      realmId,
-      existing.targetNodeId,
-      { reason: dto.reason, notAfter: null },
-      actor,
+    return this.turns.run(
+      `${realmId}:${loaded.kind}:${loaded.targetKey}`,
+      async () => {
+        const existing = await this.findRow(realmId, loaded.id);
+        if (!existing) {
+          throw new NotFoundException('Policy not found.');
+        }
+        if (existing.status === 'deleted') {
+          throw new ConflictException('Policy has already been deleted.');
+        }
+        if (existing.status === 'expired' || isPast(existing.notAfter)) {
+          throw new ConflictException(
+            'Expired policies cannot be promoted to a block.',
+          );
+        }
+        if (!isActiveDefenseKind(existing.kind) || !existing.targetNodeId) {
+          throw new BadRequestException(
+            'Only node-targeted active-defense policies can be promoted to a block.',
+          );
+        }
+
+        const blocked = await this.realmControl.block(
+          realmId,
+          existing.targetNodeId,
+          { reason: dto.reason, notAfter: null },
+          actor,
+        );
+
+        const { row } = await this.removeUnlocked(realmId, existing, actor);
+        return {
+          blocked,
+          policy: toPolicyView(row, includeTaints),
+        };
+      },
     );
-
-    const { row } = await this.removeLoaded(realmId, existing, actor, true);
-    return {
-      blocked,
-      policy: toPolicyView(row, includeTaints),
-    };
   }
 
   async simulateRules(
@@ -830,17 +849,12 @@ export class PoliciesService
     honeypotAnchorId: string | null;
   }> {
     let targetNode: NodeRef | null = null;
-    if (isActiveDefenseKind(kind)) {
-      if (!targetNodeId) {
-        throw new BadRequestException(
-          `Active defense policy ${kind} requires targetNodeId.`,
-        );
-      }
-      targetNode = await this.findNode(realmId, targetNodeId);
-      if (!targetNode || targetNode.status !== 'active') {
-        throw new NotFoundException('Active target node not found in realm.');
-      }
-    } else if (targetNodeId) {
+    if (isActiveDefenseKind(kind) && !targetNodeId) {
+      throw new BadRequestException(
+        `Active defense policy ${kind} requires targetNodeId.`,
+      );
+    }
+    if (targetNodeId) {
       targetNode = await this.findNode(realmId, targetNodeId);
       if (!targetNode || targetNode.status !== 'active') {
         throw new NotFoundException('Active target node not found in realm.');
@@ -976,7 +990,7 @@ export class PoliciesService
           .filter(isRecord)
           .map((r) => ({
             id: String(r.id),
-            dstPrefix: String(r.dstPrefix),
+            dstPrefix: str(r.dstPrefix),
             proto: Number(r.proto ?? 0),
             portMin: Number(r.portMin ?? 0),
             portMax: Number(r.portMax ?? 0),

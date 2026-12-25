@@ -31,6 +31,7 @@ import type { ControlPower } from '../realm/realm.chain';
 import { RealmService } from '../realm/realm.service';
 import { controlError, withScrubbedMessage } from './control.errors';
 import { ControlEventsService } from './control-events.service';
+import { connectPeerBestEffort } from '../policies/policy-wire';
 import type {
   BlockView,
   BlockedView,
@@ -94,12 +95,7 @@ export class RealmControlService {
         // proves the machine's realm to anchor. A machine that is off answers
         // nothing, and the block then says why in anchor's words. Not with
         // console control off, where the power is refused anyway.
-        if (this.adminNodes.consoleActs) {
-          await this.adminNodes
-            .adminNodeFor(realmId)
-            ?.connectPeer(node.anchorId, CONNECT_MS)
-            .catch(() => undefined);
-        }
+        await connectPeerBestEffort(this.adminNodes, realmId, node.anchorId);
 
         return this.adminNodes.withPower(realmId, 'block', (client) =>
           client.blockPeer(
@@ -216,12 +212,7 @@ export class RealmControlService {
         sensitive: allowTaints,
       },
       async () => {
-        if (this.adminNodes.consoleActs) {
-          await this.adminNodes
-            .adminNodeFor(realmId)
-            ?.connectPeer(node.anchorId, CONNECT_MS)
-            .catch(() => undefined);
-        }
+        await connectPeerBestEffort(this.adminNodes, realmId, node.anchorId);
 
         return this.adminNodes.withPower(realmId, 'policy', (client) =>
           client.quarantinePeer(
@@ -572,6 +563,10 @@ export class RealmControlService {
     actor: Actor,
   ): Promise<SubnetsView> {
     const node = await this.node(realmId, nodeId);
+    const sensitive = subnets.flatMap((entry) => {
+      const at = entry.indexOf('@');
+      return at < 0 ? [] : entry.slice(at + 1).split('+');
+    });
 
     const answer = await this.act(
       {
@@ -580,6 +575,7 @@ export class RealmControlService {
         action: 'subnets-set',
         details: { subnets: subnets.map(unbound) },
         actor,
+        sensitive,
       },
       () => {
         this.assertInService(node, 'assigned networks to serve');
@@ -829,13 +825,6 @@ const SPREAD_MS = 60_000;
  */
 const ORDER_MS = 30_000;
 
-/**
- * How long the connection a block or quarantine wants first is given: long
- * enough to reach a running machine through a relay, short enough that one that
- * is off costs the operator little before anchor says why it cannot be acted on.
- */
-const CONNECT_MS = 10_000;
-
 function toCompartmentsView(
   nodeId: string,
   { commissioned, moved }: NodeCompartments,
@@ -927,20 +916,15 @@ function unbound(entry: string): string {
 
 /**
  * Scrubs compartment names from anchor error strings before logging or storing:
- * `@a+b` subnet bindings, Go `%q`-quoted taint validation errors, and any
- * submitted sensitive taint labels echoed as delimited tokens.
+ * submitted sensitive taint labels first (so multi-part `@a+b` labels with
+ * valid punctuation like `:`, `;`, `'`, `"`, `)`, `]` leave no suffix), then
+ * `@…` subnet bindings and Go `%q`-quoted taint validation errors.
  */
 export function scrubBindings(
   message: string,
   sensitive?: readonly string[],
 ): string {
-  let out = message
-    .replace(/@[^\s,;:'")\]]+/g, '@…')
-    .replace(
-      /(?:invalid|duplicate) taint(?: name)? "(?:\\.|[^"\\])*"/gi,
-      (match) => match.replace(/"(?:\\.|[^"\\])*"$/, '"…"'),
-    )
-    .replace(/allow_taints "(?:\\.|[^"\\])*"/gi, 'allow_taints "…"');
+  let out = message;
   if (sensitive && sensitive.length > 0) {
     const ordered = [...sensitive]
       .filter((t) => t.length >= 1)
@@ -955,7 +939,7 @@ export function scrubBindings(
           out = out.replace(quotedOnly, '"…"');
         } else {
           const token = new RegExp(
-            `(?<=^|[\\s,;:()\\[\\]{}"'=\`])${escaped}(?=$|[\\s,;:()\\[\\]{}"'=\`])`,
+            `(?<=^|[\\s,+@;:()\\[\\]{}"'=\`])${escaped}(?=$|[\\s,+@;:()\\[\\]{}"'=\`])`,
             'g',
           );
           out = out.replace(token, '…');
@@ -963,7 +947,13 @@ export function scrubBindings(
       }
     }
   }
-  return out;
+  return out
+    .replace(/@[^\s,]+/g, '@…')
+    .replace(
+      /(?:(?:invalid|duplicate) taint(?: name)?|taint name[^:"]*:) "(?:\\.|[^"\\])*"/gi,
+      (match) => match.replace(/"(?:\\.|[^"\\])*"$/, '"…"'),
+    )
+    .replace(/allow_taints "(?:\\.|[^"\\])*"/gi, 'allow_taints "…"');
 }
 
 function joinList(items: readonly string[], conjunction: 'and' | 'or'): string {

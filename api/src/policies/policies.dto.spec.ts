@@ -763,6 +763,40 @@ describe('policies.dto', () => {
       expect(
         scrubBindings('failed taint=secret-ops here', ['secret-ops']),
       ).toBe('failed taint=… here');
+      // Valid taint chars (`:`, `;`, `'`, `"`, `)`, `]`) must not terminate `@…` scrubbing early.
+      expect(
+        scrubBindings('entry lan0@env:prod+sec:alpha invalid', [
+          'env:prod',
+          'sec:alpha',
+        ]),
+      ).not.toMatch(/prod|sec|alpha/);
+      expect(scrubBindings('entry lan0@env:prod+sec:alpha invalid')).toBe(
+        'entry lan0@… invalid',
+      );
+      // anchor ErrTaintName format: `taint name ...: "<label>"`.
+      expect(
+        scrubBindings('taint name has whitespace: "finance-team"'),
+      ).toBe('taint name has whitespace: "…"');
+    });
+
+    it('accepts empty/omitted dstPrefix and ICMP proto 1/58 on canary rules', () => {
+      expect(
+        validatePolicySpec('canary', {
+          rules: [
+            {
+              id: 'icmp4',
+              dstPrefix: '',
+              proto: 1,
+              action: 'blackhole',
+            },
+            {
+              id: 'icmp6',
+              proto: 58,
+              action: 'blackhole',
+            },
+          ],
+        }),
+      ).toEqual([]);
     });
 
     it('rejects stringified booleans for rules[].enabled and crypto-gate.exemptDns', () => {
