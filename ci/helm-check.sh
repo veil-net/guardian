@@ -225,7 +225,9 @@ def check_security_invariants(raw, require_cloudflared=False):
                             if not stripped or stripped.startswith("#"):
                                 continue
                             indent = len(line) - len(line.lstrip(" "))
-                            if indent <= 6 and not stripped.startswith("- "):
+                            if indent <= 6 and not (
+                                stripped.startswith("- ") or stripped == "-"
+                            ):
                                 break
                             body_lines.append((indent, stripped))
                         assert body_lines, (
@@ -264,12 +266,30 @@ def check_security_invariants(raw, require_cloudflared=False):
                                 kv_clean = kv.split("#", 1)[0].strip()
                                 if not kv_clean:
                                     continue
-                                assert not re.match(r"^endPort\s*:", kv_clean), (
-                                    "cloudflared NetworkPolicy egress rule must not set endPort:"
+                                assert not kv_clean.startswith("?"), (
+                                    f"cloudflared NetworkPolicy egress rule port entry must not use explicit YAML key syntax: {kv_clean!r}"
                                 )
-                                m_port = re.match(r"^port\s*:\s*(.*)$", kv_clean)
-                                if m_port:
-                                    val = m_port.group(1).strip()
+                                m_kv = re.match(
+                                    r"^(?:\"([^\"]*)\"|'([^']*)'|([^:\s]+))\s*:\s*(.*)$",
+                                    kv_clean,
+                                )
+                                assert m_kv, (
+                                    f"cloudflared NetworkPolicy egress rule has invalid port entry line: {kv_clean!r}"
+                                )
+                                key = (
+                                    m_kv.group(1)
+                                    if m_kv.group(1) is not None
+                                    else (
+                                        m_kv.group(2)
+                                        if m_kv.group(2) is not None
+                                        else m_kv.group(3)
+                                    )
+                                )
+                                assert key in ("protocol", "port"), (
+                                    f"cloudflared NetworkPolicy egress rule port entry key not allowed: {key!r}"
+                                )
+                                if key == "port":
+                                    val = m_kv.group(4).strip()
                                     assert (
                                         re.fullmatch(r"\d+", val)
                                         and 1 <= int(val) <= 65535
@@ -456,4 +476,77 @@ for fname, ip_case in (("/out/ip-v4.yaml", "203.0.113.10"), ("/out/ip-v6.yaml", 
     # Expect 2 occurrences: commonName + deduplicated single ipAddresses entry.
     assert ip_count == 2, f"IP hostname {ip_case} expected 2 occurrences (commonName + 1 ipAddresses), got {ip_count}"
 print("helm-check: IPv4/IPv6 edge certificate SANs ok")
+
+# 6. Negative self-tests for cloudflared NetworkPolicy ports parser.
+edge_raw = open("/out/edge.yaml", encoding="utf-8").read()
+target_ports_block = (
+    "      ports:\n"
+    "        - protocol: TCP\n"
+    "          port: 7844\n"
+    "        - protocol: TCP\n"
+    "          port: 443\n"
+)
+bad_ports_cases = [
+    (
+        "bare dash at indent 6 with trailing endPort",
+        "      ports:\n"
+        "      - protocol: TCP\n"
+        "        port: 7844\n"
+        "      -\n"
+        "        protocol: TCP\n"
+        "        port: 443\n"
+        "        endPort: 65535\n",
+    ),
+    (
+        "bare dash as first item with endPort",
+        "      ports:\n"
+        "      -\n"
+        "        protocol: TCP\n"
+        "        port: 7844\n"
+        "        endPort: 65535\n"
+        "      - protocol: TCP\n"
+        "        port: 443\n",
+    ),
+    (
+        "double-quoted endPort key",
+        "      ports:\n"
+        "        - protocol: TCP\n"
+        "          port: 7844\n"
+        "        - protocol: TCP\n"
+        "          port: 443\n"
+        "          \"endPort\": 65535\n",
+    ),
+    (
+        "single-quoted endPort key",
+        "      ports:\n"
+        "        - protocol: TCP\n"
+        "          port: 7844\n"
+        "        - protocol: TCP\n"
+        "          port: 443\n"
+        "          'endPort': 65535\n",
+    ),
+    (
+        "explicit YAML key syntax",
+        "      ports:\n"
+        "        - protocol: TCP\n"
+        "          port: 7844\n"
+        "        - protocol: TCP\n"
+        "          port: 443\n"
+        "          ? endPort\n"
+        "          : 65535\n",
+    ),
+]
+assert edge_raw.count(target_ports_block) == 1, "expected unique cloudflared 7844/443 ports block in edge.yaml"
+unrejected = []
+for label, replacement in bad_ports_cases:
+    mutated = edge_raw.replace(target_ports_block, replacement, 1)
+    assert mutated != edge_raw
+    try:
+        check_security_invariants(mutated, require_cloudflared=True)
+    except AssertionError:
+        pass
+    else:
+        unrejected.append(label)
+assert not unrejected, f"ports parser failed to reject: {unrejected}"
+print("helm-check: cloudflared NetworkPolicy ports parser negative self-tests ok")
 PY

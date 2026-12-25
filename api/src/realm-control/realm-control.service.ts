@@ -920,27 +920,17 @@ function unbound(entry: string): string {
 
 /**
  * Scrubs compartment names from anchor error strings before logging or storing:
- * Go `%q`-quoted taint validation errors, `allow_taints`, and `@…` subnet
- * bindings first (so a trailing-`\` or `@`-containing sensitive term cannot
- * break quote-escape parsing), then submitted sensitive taint labels (so
- * multi-part labels with valid punctuation like `:`, `;`, `'`, `"`, `)`, `]`
- * leave no suffix).
+ * submitted sensitive taint labels first (so labels containing `@`, `,`,
+ * whitespace, or unescaped `"` are matched whole before structural passes split
+ * them, while a trailing-`\` raw term excludes `"` from its trailing boundary
+ * so it cannot break Go `%q` quote-escape parsing), then Go `%q`-quoted taint
+ * validation errors, `allow_taints`, and `@…` subnet bindings.
  */
 export function scrubBindings(
   message: string,
   sensitive?: readonly string[],
 ): string {
-  let out = message
-    .replace(
-      /(?:(?:invalid|duplicate) taint(?: name)?|taint name[^:"]*:) "(?:\\.|[^"\\])*"/gi,
-      (match) => match.replace(/"(?:\\.|[^"\\])*"$/, '"…"'),
-    )
-    .replace(/allow_taints "(?:\\.|[^"\\])*"/gi, 'allow_taints "…"')
-    .replace(
-      /(\bentry "(?:\\.|[^"\\@])*@)(?:\\.|[^"\\])*"|@[^\s,]+/gi,
-      (_match, quotedEntryPrefix?: string) =>
-        quotedEntryPrefix ? `${quotedEntryPrefix}…"` : '@…',
-    );
+  let out = message;
   if (sensitive && sensitive.length > 0) {
     const ordered = [...sensitive]
       .filter((t) => t.length >= 1)
@@ -954,8 +944,13 @@ export function scrubBindings(
           const quotedOnly = new RegExp(`"${escaped}"`, 'g');
           out = out.replace(quotedOnly, '"…"');
         } else {
+          // Exclude `"` from the trailing boundary when a raw term ends with `\`
+          // so it cannot eat the backslash escaping `"` inside a Go `%q` string.
+          const after = variant.endsWith('\\')
+            ? '(?!")(?=$|[\\s,+@;:()\\[\\]{}"\'=`])'
+            : '(?=$|[\\s,+@;:()\\[\\]{}"\'=`])';
           const token = new RegExp(
-            `(?<=^|[\\s,+@;:()\\[\\]{}"'=\`])${escaped}(?=$|[\\s,+@;:()\\[\\]{}"'=\`])`,
+            `(?<=^|[\\s,+@;:()\\[\\]{}"'=\`])${escaped}${after}`,
             'g',
           );
           out = out.replace(token, '…');
@@ -963,7 +958,17 @@ export function scrubBindings(
       }
     }
   }
-  return out;
+  return out
+    .replace(
+      /(?:(?:invalid|duplicate) taint(?: name)?|taint name[^:"]*:) "(?:\\.|[^"\\])*"/gi,
+      (match) => match.replace(/"(?:\\.|[^"\\])*"$/, '"…"'),
+    )
+    .replace(/allow_taints "(?:\\.|[^"\\])*"/gi, 'allow_taints "…"')
+    .replace(
+      /(\bentry "(?:\\.|[^"\\@])*@)(?:\\.|[^"\\])*"|@[^\s,]+/gi,
+      (_match, quotedEntryPrefix?: string) =>
+        quotedEntryPrefix ? `${quotedEntryPrefix}…"` : '@…',
+    );
 }
 
 function joinList(items: readonly string[], conjunction: 'and' | 'or'): string {

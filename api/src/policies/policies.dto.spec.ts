@@ -812,6 +812,23 @@ describe('policies.dto', () => {
       expect(scrubBindings('entry lan0@sec"ops+team invalid')).toBe(
         'entry lan0@… invalid',
       );
+      // Sensitive terms must match before structural passes split on `@`, `,`,
+      // whitespace, or unescaped `"`.
+      expect(scrubBindings('taint "a@b\\"c" rejected', ['a@b"c'])).toBe(
+        'taint "…" rejected',
+      );
+      expect(scrubBindings('rejected secret@corp', ['secret@corp'])).toBe(
+        'rejected …',
+      );
+      expect(scrubBindings('entry lan0@sec,ops invalid', ['sec,ops'])).toBe(
+        'entry lan0@… invalid',
+      );
+      expect(scrubBindings('entry lan0@sec ops invalid', ['sec ops'])).toBe(
+        'entry lan0@… invalid',
+      );
+      expect(scrubBindings('entry "lan0@foo"bar" invalid', ['foo"bar'])).toBe(
+        'entry "lan0@…" invalid',
+      );
     });
 
     it('accepts empty/omitted dstPrefix and ICMP proto 1/58 on canary rules', () => {
