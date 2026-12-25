@@ -22,15 +22,16 @@ function fakeDb(selectResults: unknown[][], writeResults: unknown[][] = []) {
   const nextWrite = () => Promise.resolve(writeResults[wIdx++] ?? []);
 
   const selectChain = (): Record<string, unknown> => {
+    const result = nextSelect();
     const obj: Record<string, unknown> = {
       from: () => obj,
       where: () => obj,
       orderBy: () => obj,
-      limit: () => nextSelect(),
+      limit: () => result,
       then: (
         onFulfilled: (v: unknown) => unknown,
         onRejected?: (e: unknown) => unknown,
-      ) => nextSelect().then(onFulfilled, onRejected),
+      ) => result.then(onFulfilled, onRejected),
     };
     return obj;
   };
@@ -868,6 +869,46 @@ describe('ServiceAccountsService & prefix fence', () => {
       ).rejects.toThrow(
         'Could not check what alice holds, so agent-root was not changed.',
       );
+      expect(sets).toEqual([]);
+    });
+
+    it('refuses compliance:read when creating or updating a service account with realmScope !== all (A3)', async () => {
+      const { db, sets } = tableDb(
+        {
+          service_accounts: [[saRow(['realms:read'], { realmScope: 'specific' })]],
+          service_account_realms: [[{ serviceAccountId: 'sa-uuid-1', realmId: 'lab' }]],
+          agent_accounts: [[]],
+        },
+        [],
+      );
+      const service = new ServiceAccountsService(
+        db as never,
+        {} as never,
+        { revoke: jest.fn() } as never,
+        { get: () => 'https://guardian.example' } as never,
+        noRealms,
+      );
+
+      await expect(
+        service.create(
+          {
+            name: 'scoped-compliance',
+            scopes: ['compliance:read'],
+            realmScope: 'specific',
+            realmIds: ['lab'],
+            expiresInDays: 30,
+          },
+          actor,
+        ),
+      ).rejects.toThrow(/compliance:read/);
+
+      await expect(
+        service.update(
+          'sa-uuid-1',
+          { scopes: ['realms:read', 'compliance:read'] },
+          actor,
+        ),
+      ).rejects.toThrow(/compliance:read/);
       expect(sets).toEqual([]);
     });
   });
