@@ -811,7 +811,9 @@ describe('ConfluxUpdater', () => {
           changed: false,
           anchordRestarted: false,
         });
-        expect((updater as unknown as { etag: string | null }).etag).toBe('"1"');
+        expect((updater as unknown as { etag: string | null }).etag).toBe(
+          '"1"',
+        );
         expect(result.status.lastError).toBeNull();
         expect(warn).not.toHaveBeenCalled();
       } finally {

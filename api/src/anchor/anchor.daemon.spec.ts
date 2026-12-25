@@ -341,16 +341,20 @@ describe('AnchorDaemon', () => {
       daemon = build('slow');
       // Stop as soon as the stand-in has been spawned (still inside waitForSocket).
       let stopPromise: Promise<void> | undefined;
-      const origWait = (
-        daemon as unknown as { waitForSocket: (e: () => string | null) => Promise<void> }
-      ).waitForSocket.bind(daemon);
+      type DaemonWithWait = {
+        waitForSocket: (e: () => string | null) => Promise<void>;
+      };
+      const waitable = daemon as unknown as DaemonWithWait;
+      // Save the prototype method before spying so the mock can delegate to it.
+      const waitMethod = waitable.waitForSocket;
       jest
-        .spyOn(
-          daemon as unknown as { waitForSocket: (e: () => string | null) => Promise<void> },
-          'waitForSocket',
-        )
+        .spyOn(waitable, 'waitForSocket')
         .mockImplementation(async (ended) => {
-          await origWait(ended);
+          await Reflect.apply<
+            DaemonWithWait,
+            [() => string | null],
+            Promise<void>
+          >(waitMethod, waitable, [ended]);
           stopPromise = daemon!.onApplicationShutdown();
           await until(() => terms() === 1);
         });

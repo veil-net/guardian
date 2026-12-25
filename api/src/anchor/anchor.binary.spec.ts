@@ -484,7 +484,9 @@ describe('AnchorBinary', () => {
     ).not.toThrow();
     expect(binary.live).toMatchObject({ dir: set, source: 'update' });
     expect(binary.liveAnchord.path()).toBe(join(set, 'anchord'));
-    expect(binary.status.lastError).toMatch(/could not be kept for the next boot/);
+    expect(binary.status.lastError).toMatch(
+      /could not be kept for the next boot/,
+    );
 
     // Clear the obstacle and retry.
     rmSync(join(config.confluxDir, 'current'), { recursive: true });

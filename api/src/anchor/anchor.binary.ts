@@ -121,7 +121,9 @@ export class AnchorBinary implements AnchordSource {
           !this.kept && this.liveValue
             ? `conflux ${this.liveValue.release.tag} is live but could not be kept for the next boot; it will be retried at the next check`
             : null;
-        return [this.progressLastError, unkept].filter(Boolean).join('. ') || null;
+        return (
+          [this.progressLastError, unkept].filter(Boolean).join('. ') || null
+        );
       },
       set: (value: string | null) => {
         this.progressLastError = value;
