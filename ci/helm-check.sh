@@ -71,6 +71,32 @@ assert "defaultMode: 0400" not in raw, "Secret volume used 0400 (unreadable by n
 assert "pg_isready" not in raw, "pg_isready probe floods AU-9 pgaudit logs"
 assert "subPath: guardian_credential" not in raw, "nested subPath inside read-only /run/secrets causes EROFS"
 
+# Every rendered workload component must have a matching NetworkPolicy, and
+# every sensitive Secret volume (non-public-CA) must use defaultMode: 0440.
+public_ca_vols = {"internal-ca", "otlp-ca", "origin-ca"}
+workload_components = set()
+netpol_components = set()
+for doc in raw.split("\n---\n"):
+    m_kind = re.search(r"^kind:\s*(\S+)", doc, re.M)
+    if not m_kind:
+        continue
+    kind = m_kind.group(1)
+    if kind in ("Deployment", "StatefulSet"):
+        m_comp = re.search(r"app\.kubernetes\.io/component:\s*(\S+)", doc)
+        if m_comp:
+            workload_components.add(m_comp.group(1))
+        for vm in re.finditer(r"        - name: ([a-z0-9-]+)\n          secret:\n(?:            .*\n)*", doc):
+            vname, block = vm.group(1), vm.group(0)
+            if vname in public_ca_vols:
+                continue
+            assert "defaultMode: 0440" in block, f"{kind} {m_comp and m_comp.group(1)} secret volume {vname} must use defaultMode: 0440"
+    elif kind == "NetworkPolicy":
+        m_comp = re.search(r"app\.kubernetes\.io/component:\s*(\S+)", doc)
+        if m_comp:
+            netpol_components.add(m_comp.group(1))
+missing_np = workload_components - netpol_components
+assert not missing_np, f"workload components missing NetworkPolicy: {sorted(missing_np)}"
+
 # guardian_seal_key must decode to exact 32-byte AES-256-GCM key.
 m_key = re.search(r"  guardian_seal_key: \"([^\"]+)\"", raw)
 assert m_key, "guardian_seal_key missing"
@@ -141,6 +167,32 @@ assert raw.count("reloader.stakater.com/auto: \"true\"") == 8, "workloadAnnotati
 assert raw.count("example.com/audit: \"true\"") == 8, "podAnnotations must render on all 8 workloads"
 for m_name in re.finditer(r"^  name: ([a-z0-9-]+)$", raw, re.M):
     assert len(m_name.group(1)) <= 63, f"K8s metadata.name > 63 chars: {m_name.group(1)}"
+
+public_ca_vols = {"internal-ca", "otlp-ca", "origin-ca"}
+workload_components = set()
+netpol_components = set()
+for doc in raw.split("\n---\n"):
+    m_kind = re.search(r"^kind:\s*(\S+)", doc, re.M)
+    if not m_kind:
+        continue
+    kind = m_kind.group(1)
+    if kind in ("Deployment", "StatefulSet"):
+        m_comp = re.search(r"app\.kubernetes\.io/component:\s*(\S+)", doc)
+        if m_comp:
+            workload_components.add(m_comp.group(1))
+        for vm in re.finditer(r"        - name: ([a-z0-9-]+)\n          secret:\n(?:            .*\n)*", doc):
+            vname, block = vm.group(1), vm.group(0)
+            if vname in public_ca_vols:
+                continue
+            assert "defaultMode: 0440" in block, f"{kind} {m_comp and m_comp.group(1)} secret volume {vname} must use defaultMode: 0440"
+    elif kind == "NetworkPolicy":
+        m_comp = re.search(r"app\.kubernetes\.io/component:\s*(\S+)", doc)
+        if m_comp:
+            netpol_components.add(m_comp.group(1))
+assert "cloudflared" in workload_components, "cloudflared Deployment missing from edge-case render"
+missing_np = workload_components - netpol_components
+assert not missing_np, f"workload components missing NetworkPolicy: {sorted(missing_np)}"
+assert "defaultMode: 0400" not in raw, "Secret volume used 0400 (unreadable by non-root pods)"
 
 m = re.search(r"  standalone\.json: \|\n((?:    .*\n)+)", raw)
 assert m, "standalone.json missing"

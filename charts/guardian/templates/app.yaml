@@ -167,7 +167,7 @@ spec:
         - name: secrets
           secret:
             secretName: {{ $secretName }}
-            defaultMode: 0444
+            defaultMode: 0440
             items:
               - key: keycloak_app_client_secret
                 path: keycloak_app_client_secret
