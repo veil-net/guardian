@@ -789,5 +789,34 @@ describe('ConfluxUpdater', () => {
       expect(binary.live!.release.commit).toBe(older.release.commit);
       expect(last.status.refused).toBeNull();
     });
+
+    it('does not clear etag, set lastError, or warn when stopped mid-fetch', async () => {
+      // Prime the ETag with a first check.
+      await updater.update();
+      expect((updater as unknown as { etag: string | null }).etag).toBe('"1"');
+
+      const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation();
+      try {
+        github.answerAfter(
+          new Promise<void>((resolve) => {
+            setTimeout(() => {
+              updater.onModuleDestroy();
+              resolve();
+            }, 10);
+          }),
+        );
+        const result = await updater.update();
+
+        expect(result).toMatchObject({
+          changed: false,
+          anchordRestarted: false,
+        });
+        expect((updater as unknown as { etag: string | null }).etag).toBe('"1"');
+        expect(result.status.lastError).toBeNull();
+        expect(warn).not.toHaveBeenCalled();
+      } finally {
+        warn.mockRestore();
+      }
+    });
   });
 });
