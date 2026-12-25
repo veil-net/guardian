@@ -26,8 +26,8 @@ licences (Apache 2.0, MIT, PostgreSQL) with no paid tiers, paired with VeilNet's
 ├── app          Next.js 16 BFF — auth code + PKCE, httpOnly cookies
 ├── mcp          NestJS 12 — stateless MCP Streamable HTTP wrapper over the API
 ├── collector    OpenTelemetry Collector (contrib) — OTLP/gRPC 4317, per-node
-│                credentials; forwards observed flows, probe summaries and refusals
-│                to the API
+│                credentials; forwards observed flows, probe summaries, refusals,
+│                and `anchor.data.op` records to the API
 ├── prometheus   anchor_* metrics under anchor's native metric names
 └── caddy        TLS termination on 443 (sole published port), path-based routing
 ```
@@ -47,11 +47,13 @@ through (`/.well-known/oauth-protected-resource[/*]`,
 public CA distribution endpoints (`/ca/<authority>/*`), and OTLP/gRPC telemetry.
 The renewal endpoint must remain reachable because nodes with expired
 credentials cannot join the overlay to renew over it. Security trade-offs are
-documented in [compliance.md](compliance.md). The API's unauthenticated surface
-is limited to health probes, the node renewal route (authenticated per node
-against a sealed secret), and public read-only CRL/CA certificate endpoints.
-Observed-flow ingestion (`POST /otlp/v1/logs`) is not forwarded by Caddy and
-accepts only the shared bearer token mounted into the collector and API.
+documented in [compliance.md](compliance.md). The API marks five non-user
+surfaces `@Public()`: health probes, the node renewal route (authenticated per
+node against a sealed secret), public read-only CRL/CA certificate endpoints,
+internal observed-flow ingestion (`POST /otlp/v1/logs`, not forwarded by Caddy,
+authenticated by `secrets/inventory_token`), and inbound IdP connector routes
+(`api/src/idp/idp-inbound.controller.ts`, not forwarded by Caddy, refused with
+`503` when `GUARDIAN_IDP_CONNECTORS=off`).
 
 Guardian does not handle peer NAT traversal or relaying; operator-hosted genesis
 nodes perform relaying for sub-realms. The stack's only presence on the overlay

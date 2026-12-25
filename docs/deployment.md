@@ -286,7 +286,8 @@ Operational notes for Cloudflare ingress:
 | `cloudflared` *(tunnel profile only)* | 64M | 256M |
 
 Limits act as an SC-6 fault-containment control and are sized above typical
-working sets (~2.9 GB reserved, 10.5 GB ceiling plus host overhead). Keycloak
+working sets (~2.9 GB reserved, 11.0 GB ceiling with `cloudflared`, 10.75 GB
+without it, plus host overhead). Keycloak
 in strict FIPS uses extra memory at startup, and the API container runs
 `anchord` plus one ~50 MB admin node process per overlay realm.
 
@@ -363,22 +364,23 @@ Anchor binaries are bundled via `conflux` on one of two channels:
 
 | Channel | Selected by | `anchord` genesis pin |
 |---|---|---|
-| `latest` | Default on first install | Production genesis |
-| `dev-latest` | `--channel dev-latest` | Dev genesis |
+| `latest` | Default on first install | Single production genesis |
+| `dev-latest` | `--channel dev-latest` | Single production genesis |
 
 Once selected, subsequent runs keep the deployment's channel until overridden
 with `--channel latest` or `--channel dev-latest`.
 
 Published GHCR API images already contain the verified `conflux` release for
-their channel. Under `--build`, `setup.sh` fetches the channel's `SHA256SUMS`
-digest into `CONFLUX_RELEASE` (retrying transient GitHub 5xx errors), verifies
-every archive against it, rejects any archive containing `anchoradmin` or an
-unlocked `anchorctl`, and installs the release into `/opt/conflux`.
+their channel. Under `--build`, `setup.sh` fetches only the channel's
+`SHA256SUMS` digest into `CONFLUX_RELEASE` (retrying transient GitHub 5xx
+errors); `api/Dockerfile` (`conflux-github` stage) downloads and verifies the
+raw `conflux-*` binaries against it, rejects any release containing
+`anchoradmin` or an unlocked `anchorctl`, and installs into `/opt/conflux`.
 
 **Genesis pin match:** your realm credential must descend from the genesis the
-selected channel is pinned to (`latest` for production credentials,
-`dev-latest` for dev credentials). The API verifies the pin at startup and
-refuses to boot on a mismatch.
+selected channel is pinned to (both `latest` and `dev-latest` pin to the single
+production genesis). The API verifies the pin at startup and refuses to boot on
+a mismatch.
 
 **Automatic hourly updates:** once an hour (and on demand via
 `POST /conflux/check`), the API checks GitHub for a newer release on its
@@ -740,6 +742,15 @@ rebuild on existing `refusal_records` rows), and widens the `control_events`
 action check constraint for policy and JIT events. On deployments with large
 `flow_records` or `refusal_records` tables, plan a brief maintenance window for
 the constraint rebuild and index creation.
+
+`0024_data_plane_and_audit` adds `data_buckets` and `data_op_records` (empty at
+upgrade), adds `data_node`, `data_zone`, and `data_s3_endpoint` columns with
+constraints to `nodes`, and widens the `control_events` action check constraint
+for data-plane ACL, freeze, and bucket actions.
+`0025_idp_integrations_and_siem` adds `idp_connectors`, `idp_identity_links`,
+`idp_policy_mappings`, `idp_realm_settings`, and `siem_forwarders` (all empty
+and unused while `GUARDIAN_IDP_CONNECTORS=off`, the default), and widens the
+`control_events` action check constraint for IdP and SIEM actions.
 
 If you intentionally need to reset Guardian's database while preserving
 Keycloak and `secrets/guardian_credential`, export audit CSVs and dump audit

@@ -60,7 +60,7 @@ Keycloak holds the local user directory and enforces MFA directly. Use this mode
 
 MFA is enforced by setting `CONFIGURE_TOTP` as a default required action so newly created accounts must enrol a TOTP authenticator on first sign-in. In brokered mode the upstream IdP handles MFA for federated users, while the local break-glass account is assigned `CONFIGURE_TOTP` explicitly (see [Break-glass](#break-glass)).
 
-> **Keycloak realm template notes:** Every entry in `requiredActions` must include an explicit `providerId` (Keycloak does not fall back to `alias` and returns HTTP 500 during authentication if omitted). For profiles with password expiry disabled (`GUARDIAN_PASSWORD_MAX_AGE_DAYS=0`), `setup.sh` omits `forceExpiredPasswordChange` from `passwordPolicy` because Keycloak treats `forceExpiredPasswordChange(0)` as immediately expired.
+> **Keycloak realm template notes:** Every entry in `requiredActions` must include an explicit `providerId` (Keycloak does not fall back to `alias` and returns HTTP 500 during authentication if omitted). For profiles with password expiry disabled (`KC_PASSWORD_MAX_AGE_DAYS=0`), `setup.sh` omits `forceExpiredPasswordChange` from `passwordPolicy` because Keycloak treats `forceExpiredPasswordChange(0)` as immediately expired.
 
 ### Seeded test operators
 
@@ -199,12 +199,13 @@ Notes on key boundaries:
 
 ## Node authentication
 
-Managed nodes do not authenticate as Keycloak users. The API marks four non-user surfaces `@Public()` to bypass `JwtAuthGuard`:
+Managed nodes do not authenticate as Keycloak users. The API marks five non-user surfaces `@Public()` to bypass `JwtAuthGuard`:
 
 1. `POST /nodes/:id/credential` (node renewal): authenticated in constant time against a per-node sealed secret (`<nodeId>.<secret>`), matching both `:id` and the body's `anchorId` ([contracts/guardian-node.md](contracts/guardian-node.md)).
 2. Health probes.
 3. Public CA/CRL files under `/ca/` (read-only).
 4. Internal OTLP inventory ingestion (`/otlp/v1/logs`, not routed by Caddy, authenticated by `secrets/inventory_token`).
+5. Inbound IdP connector endpoints (`api/src/idp/idp-inbound.controller.ts`: SCIM, webhook, and workload identity routes, not routed by Caddy and refused with `503` when `GUARDIAN_IDP_CONNECTORS=off`).
 
 `@Public()` bypasses human JWT verification only; node renewal is kept in its own controller (`conflux-node.machine.controller.ts`) to maintain clear separation from operator routes.
 

@@ -96,6 +96,7 @@ Guardian bootstraps from a single base64-encoded `anchor` realm manifest placed 
 | `chain`, `notAfter` | Signed delegation chain and expiry |
 | `severedAt` | Optional earlier expiry of an ancestor link (informational; unaffected by local renewal) |
 | `bootstrap` | Upstream bootstrap peers appended after this Guardian's own genesis nodes and updated on renewal |
+| `fallbackPeers` | Optional fallback bootstrap peers carried in the manifest when primary peers are unreachable |
 | `renewalUrl`, `renewalToken` | Optional HTTPS renewal pair (both present for online renewal, or both omitted for air-gapped/offline operation) |
 | `realmId` | Optional realm ID (verified against the chain when present) |
 | `guardianId`, `guardianName` | Optional upstream issuer metadata (for example from VeilNet's `traveller` issuer) |
@@ -104,9 +105,9 @@ Guardian bootstraps from a single base64-encoded `anchor` realm manifest placed 
 
 ### Online, offline, and expired delegations
 
-- **Online renewal:** When `renewalUrl` and `renewalToken` are present, Guardian renews its delegation in the background ahead of `notAfter`. Renewal failures are logged and do not interrupt active nodes. On adoption of a renewed chain, Guardian re-signs its root admin node immediately so the fresh link propagates across the overlay; sub-realms and nodes adopt it on their next scheduled renewal.
+- **Online renewal:** When `renewalUrl` and `renewalToken` are present, Guardian renews its delegation in the background ahead of `notAfter`. Renewal failures are logged and do not interrupt active nodes. On adoption of a renewed chain, `RealmService.replaceRootChain` calls `renewDelegations({ all: true })` immediately so sub-realm delegations pick up the fresh chain; the root admin node re-signs on `AdminNodeService.reconcile`'s next round, and fleet nodes adopt it on their next scheduled renewal.
 - **Offline operation:** Without a renewal pair, Guardian never makes outbound renewal calls and reports renewal status as `offline`. To update an offline delegation, replace `secrets/guardian_credential` with a newly issued credential for the same realm and run `docker compose restart api`. Guardian adopts credentials with a newer `issuedAt` and re-signs sub-realm delegations while preserving the root seed, telemetry secret, sub-realms, and nodes. A credential for a different realm is rejected (`credentialRefused`) while keeping the running realm intact.
-- **Expired delegations:** An expired credential is still ingested with a warning. Existing nodes continue operating in-realm; new commissioning and renewals pause until a valid delegation is adopted.
+- **Expired delegations:** Fresh adoption requires a live (unexpired) credential; `anchord` refuses expired links. Once already adopted, if a delegation later expires while running, existing nodes continue operating in-realm while new commissioning and renewals pause until a valid delegation is adopted.
 
 ### Delegation depth (`pathLen`)
 
@@ -149,7 +150,7 @@ Permanent revocation works by refusing future renewals, so access ends at creden
 
 ### Realm control
 
-`anchor` provides four same-realm control capabilities: `telemetry` (read status), `block` (exclude/unblock a peer), `taint` (move a peer's compartments dynamically), and `subnets` (update advertised routes).
+`anchor` provides six same-realm control capabilities: `telemetry` (read status), `block` (exclude/unblock a peer), `taint` (move a peer's compartments dynamically), `subnets` (update advertised routes), `policy` (replicated realm policies, quarantines, and JIT grants), and `data` (data-node bucket ACLs and write freezes).
 
 With console control enabled (the default), only Guardian's per-realm admin nodes ever receive capabilities:
 
@@ -157,15 +158,16 @@ With console control enabled (the default), only Guardian's per-realm admin node
 - **Short-lived write capabilities:** `AdminNodeService.withPower` mints a 10-minute credential adding the single required capability, executes the operator's action, and immediately restores the standing read-only credential. Because peers validate blocks and taint records as of their signing timestamp, actions persist after the temporary credential expires.
 - **No capabilities on fleet nodes:** Compromising a fleet node never grants control over other realm members.
 
-Sub-realms are delegated all four capabilities from the guardian realm (subject to what Guardian's own upstream delegation grants).
+Sub-realms are delegated all six capabilities from the guardian realm (subject to what Guardian's own upstream delegation grants).
 
 | Action | Location | Role | Behaviour |
 |---|---|---|---|
 | **Block** | Node sheet, or *Also block it now* during revocation | `guardian-admin` | Publishes a realm block with reason and optional expiry. Requires the admin node to have met the target node at least once; offline nodes not yet met cannot be blocked until seen. |
 | **Unblock** | Node sheet or realm **Blocks** card | `guardian-admin` | Lifts an active block across the realm regardless of who issued it. |
+| **Incident response** (`quarantines`, `kill-flows`, `rekey`, `snapshot`) | Node sheet / API | `guardian-admin` (or scoped `manager` for non-destructive read where permitted) | Soft-quarantines a member (`POST .../quarantines`), terminates active flows (`POST .../kill-flows`), triggers peer key rotation (`POST .../rekey`), or collects a point-in-time node snapshot (`POST .../snapshot`). |
 | **Compartments** | Node sheet | `guardian-admin` | Sends a `Taints` order replacing the node's active compartments (`[]` = realm default). Persists across node restarts via signed taint records even though renewals keep the commissioned taint set. |
 | **Networks** | Node sheet | `guardian-manager` | Queries and updates advertised routes (interface names, private CIDRs, `*`, optionally compartment-bound such as `lan0@finance`). Persists across restarts until overridden by `conflux up --subnet`. |
-| **Blocks in force** | Realm page | `user` (owned) / `manager` / `admin` | Lists active blocks held by the realm's admin node. |
+| **Blocks in force** | Realm page | `user` (owned) / `manager` / `auditor` / `admin` | Lists active blocks held by the realm's admin node. |
 | **Control activity** | Realm page | `manager` (permitted) / `auditor` / `admin` | Audit log of all control actions and refusals (actor, target, source IP, error text). |
 | **Access grid** | Realm page | `guardian-admin` | Overview of every active node's commissioned and moved compartments (`GET /realms/:realmId/compartments`). |
 
@@ -175,7 +177,7 @@ Setting `GUARDIAN_CONSOLE_CONTROL=off` keeps admin nodes strictly read-only (`CA
 
 When `GUARDIAN_CONSOLE_CONTROL=off`, the Console remains read-only for blocks, compartments, and subnets, and exposes **Control from the CLI** on each realm page (`POST /realms/:id/control-credentials`):
 
-- **Ephemeral fixed-term manifest:** Guardian generates a fresh identity seed, signs a 1–24 hour credential carrying the requested capabilities (role-gated: `guardian-admin` for block/taint, `guardian-manager` for subnets), returns it once, and stores neither the seed nor credential.
+- **Ephemeral fixed-term manifest:** Guardian generates a fresh identity seed, signs a 1–24 hour credential carrying the requested capabilities (role-gated: `guardian-admin` for `block`/`taint`/`policy`/`data`, `guardian-manager` for `subnets`), returns it once, and stores neither the seed nor credential.
 - **Isolated and non-relaying:** Assigned a unique compartment (`guardian-cli-<32 hex>`) and `"relay": false` so it exchanges no application data and relays no traffic.
 - **Audited:** Every issuance and refusal is logged as `credential-issued` in `control_events`.
 
