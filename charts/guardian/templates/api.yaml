@@ -171,6 +171,8 @@ spec:
               value: {{ .Values.mode | quote }}
             - name: KEYCLOAK_INTERNAL_URL
               value: {{ printf "https://%s:8443/auth" $kcSvc | quote }}
+            - name: KC_BOOTSTRAP_ADMIN_USERNAME
+              value: {{ .Values.keycloak.bootstrapAdminUsername | quote }}
             - name: KEYCLOAK_ACCOUNTS_CLIENT_ID
               value: guardian-accounts
             - name: KEYCLOAK_ACCOUNTS_CLIENT_SECRET_FILE

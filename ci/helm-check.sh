@@ -65,6 +65,7 @@ docker run --rm -v "${REPO}:/repo:ro" -v "${WORK}:/out" -w /repo --entrypoint sh
     --set hostname=guardian.example.gov \
     --set tls.issuerRef.name=letsencrypt-prod \
     --set profile=uk-mod \
+    --set keycloak.bootstrapAdminUsername=custom-kc-admin \
     --set secrets.guardianCredentialExistingSecret=guardian-credential \
     > /out/standalone.yaml
 
@@ -158,17 +159,47 @@ def check_security_invariants(raw, require_cloudflared=False):
         kind = m_kind.group(1)
         if kind in ("Deployment", "StatefulSet"):
             m_comp = re.search(r"app\.kubernetes\.io/component:\s*(\S+)", doc)
-            if m_comp:
-                workload_components.add(m_comp.group(1))
+            comp = m_comp.group(1) if m_comp else None
+            if comp:
+                workload_components.add(comp)
+            has_0440 = False
             for vm in re.finditer(r"        - name: ([a-z0-9-]+)\n          secret:\n(?:            .*\n)*", doc):
                 vname, block = vm.group(1), vm.group(0)
                 if vname in public_ca_vols:
                     continue
-                assert "defaultMode: 0440" in block, f"{kind} {m_comp and m_comp.group(1)} secret volume {vname} must use defaultMode: 0440"
+                assert "defaultMode: 0440" in block, f"{kind} {comp} secret volume {vname} must use defaultMode: 0440"
+                has_0440 = True
+                for im in re.finditer(r"mode:\s*(0[0-7]+|[0-9]+)", block):
+                    mode_val = int(im.group(1), 8) if im.group(1).startswith("0") else int(im.group(1))
+                    assert mode_val <= 0o440, f"{kind} {comp} secret volume {vname} widens mode to {im.group(1)}"
+            if has_0440:
+                m_rag = re.search(r"\brunAsGroup:\s*(\d+)", doc)
+                m_fsg = re.search(r"\bfsGroup:\s*(\d+)", doc)
+                assert m_rag and m_fsg and m_rag.group(1) == m_fsg.group(1), (
+                    f"{kind} {comp} mounts 0440 secret volume but fsGroup ({m_fsg and m_fsg.group(1)}) != runAsGroup ({m_rag and m_rag.group(1)})"
+                )
         elif kind == "NetworkPolicy":
-            m_comp = re.search(r"app\.kubernetes\.io/component:\s*(\S+)", doc)
+            m_sel = re.search(r"(?ms)^  podSelector:\n    matchLabels:\n(.*?)(?=^  \S|\Z)", doc)
+            m_comp = re.search(r"app\.kubernetes\.io/component:\s*(\S+)", m_sel.group(1)) if m_sel else None
             if m_comp:
-                netpol_components.add(m_comp.group(1))
+                comp = m_comp.group(1)
+                netpol_components.add(comp)
+                if comp == "cloudflared":
+                    assert re.search(r"^  ingress:\s*\[\]", doc, re.M), "cloudflared NetworkPolicy must set ingress: []"
+                    m_eg = re.search(r"(?ms)^  egress:\n(.*?)(?=^\S|\Z)", doc)
+                    assert m_eg, "cloudflared NetworkPolicy missing egress section"
+                    rules = re.split(r"(?m)^    - ", m_eg.group(1))[1:]
+                    has_caddy_8444 = any(
+                        "app.kubernetes.io/component: caddy" in r and re.search(r"\bport:\s*8444\b", r)
+                        for r in rules
+                    )
+                    assert has_caddy_8444, "cloudflared NetworkPolicy must allow egress to caddy on port 8444"
+                    for p in ("443", "7844"):
+                        port_rules = [r for r in rules if re.search(rf"\bport:\s*{p}\b", r)]
+                        assert port_rules, f"cloudflared NetworkPolicy missing egress rule for port {p}"
+                        assert all("to:" in r and "ipBlock:" in r for r in port_rules), (
+                            f"cloudflared NetworkPolicy egress on port {p} must restrict destination with to:/ipBlock"
+                        )
     if require_cloudflared:
         assert "cloudflared" in workload_components, "cloudflared Deployment missing from edge-case render"
     missing_np = workload_components - netpol_components
@@ -192,6 +223,18 @@ for needle in ("kind: Certificate", "kind: Issuer", "kind: NetworkPolicy", "lets
 assert "pg_isready" not in raw, "pg_isready probe floods AU-9 pgaudit logs"
 assert "subPath: guardian_credential" not in raw, "nested subPath inside read-only /run/secrets causes EROFS"
 check_security_invariants(raw)
+
+# Custom KC_BOOTSTRAP_ADMIN_USERNAME must propagate to BOTH keycloak and api.
+for comp in ("keycloak", "api"):
+    comp_docs = [
+        d for d in raw.split("\n---\n")
+        if re.search(r"^kind:\s*(Deployment|StatefulSet)", d, re.M)
+        and re.search(rf"  name: guardian-{comp}$", d, re.M)
+    ]
+    assert len(comp_docs) == 1, f"expected 1 workload for {comp}, got {len(comp_docs)}"
+    assert re.search(r"name: KC_BOOTSTRAP_ADMIN_USERNAME\n\s+value: \"custom-kc-admin\"", comp_docs[0]), (
+        f"{comp} missing KC_BOOTSTRAP_ADMIN_USERNAME=custom-kc-admin"
+    )
 
 # guardian_seal_key must decode to exact 32-byte AES-256-GCM key.
 m_key = re.search(r"  guardian_seal_key: \"([^\"]+)\"", raw)

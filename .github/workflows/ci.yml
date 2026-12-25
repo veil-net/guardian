@@ -313,7 +313,7 @@ jobs:
               exit 1
             fi
           '
-      - name: Publish workflow policy, deploy bundle image, and standalone compose resolve
+      - name: Deploy bundle image and standalone compose resolve
         run: bash ci/deploy-bundle.sh
       - name: Kubernetes Helm chart lints and renders across modes
         run: bash ci/helm-check.sh
