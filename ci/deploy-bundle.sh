@@ -109,12 +109,13 @@ if [ "$RUN_BUNDLE" -eq 1 ]; then
   PY_MOUNTS+=(-v "${WORK}:/work:ro")
 fi
 
-if ! docker run --rm -i "${PY_MOUNTS[@]}" \
-  -e "RUN_CHECKS=${RUN_CHECKS}" \
-  -e "BUNDLE_BUILT=${BUNDLE_BUILT}" \
-  -e "COMPOSE_DEFAULT_OK=${COMPOSE_DEFAULT_OK}" \
-  -e "COMPOSE_CUSTOM_OK=${COMPOSE_CUSTOM_OK}" \
-  "$PY_IMAGE" python3 - <<'PY'
+if [ "$RUN_CHECKS" -eq 1 ] || [ "$BUNDLE_BUILT" -eq 1 ] || [ "$COMPOSE_DEFAULT_OK" -eq 1 ] || [ "$COMPOSE_CUSTOM_OK" -eq 1 ]; then
+  if ! docker run --rm -i "${PY_MOUNTS[@]}" \
+    -e "RUN_CHECKS=${RUN_CHECKS}" \
+    -e "BUNDLE_BUILT=${BUNDLE_BUILT}" \
+    -e "COMPOSE_DEFAULT_OK=${COMPOSE_DEFAULT_OK}" \
+    -e "COMPOSE_CUSTOM_OK=${COMPOSE_CUSTOM_OK}" \
+    "$PY_IMAGE" python3 - <<'PY'
 import filecmp, glob, os, re, sys
 
 failed = False
@@ -307,8 +308,9 @@ if run_checks:
 if failed:
     sys.exit(1)
 PY
-then
-  failed=1
+  then
+    failed=1
+  fi
 fi
 
 [ "$failed" -eq 0 ] || { echo "deploy-bundle: FAILED" >&2; exit 1; }

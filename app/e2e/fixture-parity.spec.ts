@@ -301,4 +301,20 @@ test("data audit uses an opaque keyset cursor and rejects malformed cursors with
     { atKey: "observedAt", strictCursor: true }
   )
   expect(tied.items.map((x) => x.id)).toEqual(["00000000-0000-4000-8000-0000000000aa"])
+
+  // Multi-page traversal with tied timestamps and mixed-case UUID row IDs never drops …00BB.
+  const mixedRows = [
+    { id: "00000000-0000-4000-8000-0000000000aa", observedAt: tiedAt },
+    { id: "00000000-0000-4000-8000-0000000000BB", observedAt: tiedAt },
+    { id: "00000000-0000-4000-8000-0000000000cc", observedAt: tiedAt },
+  ]
+  const mp1 = fixturePage(mixedRows, new URLSearchParams("limit=1"), { atKey: "observedAt", strictCursor: true })
+  const mp2 = fixturePage(mixedRows, new URLSearchParams(`limit=1&cursor=${encodeURIComponent(mp1.next!)}`), { atKey: "observedAt", strictCursor: true })
+  const mp3 = fixturePage(mixedRows, new URLSearchParams(`limit=1&cursor=${encodeURIComponent(mp2.next!)}`), { atKey: "observedAt", strictCursor: true })
+  expect([mp1.items[0]?.id, mp2.items[0]?.id, mp3.items[0]?.id]).toEqual([
+    "00000000-0000-4000-8000-0000000000cc",
+    "00000000-0000-4000-8000-0000000000BB",
+    "00000000-0000-4000-8000-0000000000aa",
+  ])
+  expect(mp3.next).toBeNull()
 })

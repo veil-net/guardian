@@ -28,18 +28,21 @@ const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 const readAt = <T>(row: T, atKey: string): string => String((row as Record<string, unknown>)[atKey] ?? "")
 
 const newestFirst =
-  (atKey: string) =>
+  (atKey: string, lowercaseId = false) =>
   <T extends { id: string }>(a: T, b: T) => {
     const dt = Date.parse(readAt(b, atKey)) - Date.parse(readAt(a, atKey))
     if (dt !== 0) return dt
-    return b.id < a.id ? -1 : b.id > a.id ? 1 : 0
+    const aId = lowercaseId ? a.id.toLowerCase() : a.id
+    const bId = lowercaseId ? b.id.toLowerCase() : b.id
+    return bId < aId ? -1 : bId > aId ? 1 : 0
   }
 
 function inRange<T extends { id: string }>(
   rows: T[],
   query: URLSearchParams,
   atKey = "at",
-  toInclusive = false
+  toInclusive = false,
+  lowercaseId = false
 ): T[] {
   const from = query.get("from")?.trim() || ""
   const to = query.get("to")?.trim() || ""
@@ -50,7 +53,7 @@ function inRange<T extends { id: string }>(
       const t = new Date(readAt(r, atKey)).getTime()
       return t >= fromMs && (toInclusive ? t <= toMs : t < toMs)
     })
-    .sort(newestFirst(atKey))
+    .sort(newestFirst(atKey, lowercaseId))
 }
 
 function decodeCursor(cursor: string, requireUuidId: boolean): { atMs: number; id: string } | null {
@@ -93,7 +96,7 @@ export function fixturePage<T extends { id: string }>(
   const strictCursor = options.strictCursor ?? false
 
   const limit = Math.min(Math.max(Number(query.get("limit") ?? defaultLimit) || defaultLimit, 1), maxLimit)
-  const sorted = inRange(rows, query, atKey, toInclusive)
+  const sorted = inRange(rows, query, atKey, toInclusive, strictCursor)
   const cursor = query.get("cursor")
   let start = 0
   if (cursor) {

@@ -163,15 +163,29 @@ def check_security_invariants(raw, require_cloudflared=False):
             if comp:
                 workload_components.add(comp)
             has_0440 = False
-            for vm in re.finditer(r"        - name: ([a-z0-9-]+)\n          secret:\n(?:            .*\n)*", doc):
+            for vm in re.finditer(r"        - name: ([a-z0-9-]+)\n          secret:\n(?:            .*(?:\n|\Z))*", doc):
                 vname, block = vm.group(1), vm.group(0)
                 if vname in public_ca_vols:
                     continue
                 assert "defaultMode: 0440" in block, f"{kind} {comp} secret volume {vname} must use defaultMode: 0440"
                 has_0440 = True
-                for im in re.finditer(r"mode:\s*(0[0-7]+|[0-9]+)", block):
-                    mode_val = int(im.group(1), 8) if im.group(1).startswith("0") else int(im.group(1))
-                    assert mode_val <= 0o440, f"{kind} {comp} secret volume {vname} widens mode to {im.group(1)}"
+                for im in re.finditer(r"\bmode:\s*(\S+)", block):
+                    tok = im.group(1)
+                    if re.fullmatch(r"0[oO][0-7]+", tok):
+                        mode_val = int(tok, 8)
+                    elif re.fullmatch(r"0[xX][0-9a-fA-F]+", tok):
+                        mode_val = int(tok, 16)
+                    elif re.fullmatch(r"0[0-7]+", tok):
+                        mode_val = int(tok, 8)
+                    elif re.fullmatch(r"[0-9]+", tok):
+                        mode_val = int(tok, 10)
+                    else:
+                        raise AssertionError(
+                            f"{kind} {comp} secret volume {vname} has unrecognized mode {tok!r}"
+                        )
+                    assert (mode_val & ~0o440) == 0, (
+                        f"{kind} {comp} secret volume {vname} widens mode to {tok} (0o{mode_val:o})"
+                    )
             if has_0440:
                 m_rag = re.search(r"\brunAsGroup:\s*(\d+)", doc)
                 m_fsg = re.search(r"\bfsGroup:\s*(\d+)", doc)
@@ -185,21 +199,73 @@ def check_security_invariants(raw, require_cloudflared=False):
                 comp = m_comp.group(1)
                 netpol_components.add(comp)
                 if comp == "cloudflared":
+                    m_pt = re.search(r"(?ms)^  policyTypes:\n(.*?)(?=^  \S|\Z)", doc)
+                    assert m_pt, "cloudflared NetworkPolicy missing policyTypes"
+                    policy_types = set(re.findall(r"(?m)^    - (\S+)\s*$", m_pt.group(1)))
+                    assert {"Ingress", "Egress"}.issubset(policy_types), (
+                        f"cloudflared NetworkPolicy policyTypes must include Ingress and Egress, got {sorted(policy_types)}"
+                    )
                     assert re.search(r"^  ingress:\s*\[\]", doc, re.M), "cloudflared NetworkPolicy must set ingress: []"
                     m_eg = re.search(r"(?ms)^  egress:\n(.*?)(?=^\S|\Z)", doc)
                     assert m_eg, "cloudflared NetworkPolicy missing egress section"
                     rules = re.split(r"(?m)^    - ", m_eg.group(1))[1:]
-                    has_caddy_8444 = any(
-                        "app.kubernetes.io/component: caddy" in r and re.search(r"\bport:\s*8444\b", r)
-                        for r in rules
-                    )
-                    assert has_caddy_8444, "cloudflared NetworkPolicy must allow egress to caddy on port 8444"
+                    assert rules, "cloudflared NetworkPolicy has empty egress section"
+                    for r in rules:
+                        assert re.search(r"(?m)^(?:      )?ports:", r), (
+                            "cloudflared NetworkPolicy egress rule must define ports:"
+                        )
+                    rules_8444 = [r for r in rules if re.search(r"\bport:\s*8444\b", r)]
+                    assert rules_8444, "cloudflared NetworkPolicy must allow egress to caddy on port 8444"
+                    for r in rules_8444:
+                        assert re.search(r"(?m)^(?:      )?to:", r), (
+                            "cloudflared NetworkPolicy port 8444 rule must specify to:"
+                        )
+                        assert "ipBlock:" not in r and "namespaceSelector:" not in r, (
+                            "cloudflared NetworkPolicy port 8444 rule must select caddy podSelector only"
+                        )
+                        m_to = re.search(r"(?ms)^(?:      )?to:\n(.*?)(?=^(?:      )?ports:|\Z)", r)
+                        to_peers = re.split(r"(?m)^        - ", m_to.group(1))[1:] if m_to else []
+                        assert to_peers and all(
+                            peer.startswith("podSelector:")
+                            and re.findall(r"app\.kubernetes\.io/component:\s*(\S+)", peer) == ["caddy"]
+                            for peer in to_peers
+                        ), "cloudflared NetworkPolicy port 8444 rule must select caddy only"
+                    req_v4_except = {
+                        "10.0.0.0/8",
+                        "172.16.0.0/12",
+                        "192.168.0.0/16",
+                        "169.254.0.0/16",
+                        "100.64.0.0/10",
+                        "127.0.0.0/8",
+                    }
+                    req_v6_except = {"fc00::/7", "fe80::/10", "::1/128"}
                     for p in ("443", "7844"):
                         port_rules = [r for r in rules if re.search(rf"\bport:\s*{p}\b", r)]
                         assert port_rules, f"cloudflared NetworkPolicy missing egress rule for port {p}"
-                        assert all("to:" in r and "ipBlock:" in r for r in port_rules), (
-                            f"cloudflared NetworkPolicy egress on port {p} must restrict destination with to:/ipBlock"
-                        )
+                        for r in port_rules:
+                            assert re.search(r"(?m)^(?:      )?to:", r), (
+                                f"cloudflared NetworkPolicy egress on port {p} must restrict destination with to:/ipBlock"
+                            )
+                            assert "podSelector:" not in r and "namespaceSelector:" not in r, (
+                                f"cloudflared NetworkPolicy egress on port {p} must use ipBlock peers exclusively"
+                            )
+                            m_to = re.search(r"(?ms)^(?:      )?to:\n(.*?)(?=^(?:      )?ports:|\Z)", r)
+                            to_peers = re.split(r"(?m)^        - ", m_to.group(1))[1:] if m_to else []
+                            assert to_peers, f"cloudflared NetworkPolicy egress on port {p} has empty to:"
+                            for peer in to_peers:
+                                assert peer.startswith("ipBlock:"), (
+                                    f"cloudflared NetworkPolicy egress on port {p} must use ipBlock peers exclusively"
+                                )
+                                m_cidr = re.search(r"(?m)^\s+cidr:\s*(\S+)", peer)
+                                assert m_cidr, f"cloudflared NetworkPolicy ipBlock missing cidr on port {p}"
+                                cidr = m_cidr.group(1)
+                                m_ex = re.search(r"(?ms)^\s+except:\n((?:\s+- \S+\n?)*)", peer)
+                                excepts = set(re.findall(r"(?m)^\s+- (\S+)", m_ex.group(1))) if m_ex else set()
+                                req_except = req_v6_except if ":" in cidr else req_v4_except
+                                missing = req_except - excepts
+                                assert not missing, (
+                                    f"cloudflared NetworkPolicy port {p} ipBlock {cidr} missing except CIDRs: {sorted(missing)}"
+                                )
     if require_cloudflared:
         assert "cloudflared" in workload_components, "cloudflared Deployment missing from edge-case render"
     missing_np = workload_components - netpol_components
