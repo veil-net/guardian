@@ -762,12 +762,13 @@ export class AccountsService
           await this.assertOwnsNoMachines(tx, id, user.username);
         },
       );
-      let clearError: unknown;
+      let clearError: Error | undefined;
       try {
         try {
           await this.clearManagerScope(id, actor);
         } catch (error) {
-          clearError = error;
+          clearError =
+            error instanceof Error ? error : new Error(String(error));
         }
         await this.follow(id, user.username, [], actor, 'account was deleted');
       } finally {

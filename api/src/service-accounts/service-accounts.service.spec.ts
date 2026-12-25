@@ -875,8 +875,12 @@ describe('ServiceAccountsService & prefix fence', () => {
     it('refuses compliance:read when creating or updating a service account with realmScope !== all (A3)', async () => {
       const { db, sets } = tableDb(
         {
-          service_accounts: [[saRow(['realms:read'], { realmScope: 'specific' })]],
-          service_account_realms: [[{ serviceAccountId: 'sa-uuid-1', realmId: 'lab' }]],
+          service_accounts: [
+            [saRow(['realms:read'], { realmScope: 'specific' })],
+          ],
+          service_account_realms: [
+            [{ serviceAccountId: 'sa-uuid-1', realmId: 'lab' }],
+          ],
           agent_accounts: [[]],
         },
         [],

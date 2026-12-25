@@ -774,9 +774,9 @@ describe('policies.dto', () => {
         'entry lan0@… invalid',
       );
       // anchor ErrTaintName format: `taint name ...: "<label>"`.
-      expect(
-        scrubBindings('taint name has whitespace: "finance-team"'),
-      ).toBe('taint name has whitespace: "…"');
+      expect(scrubBindings('taint name has whitespace: "finance-team"')).toBe(
+        'taint name has whitespace: "…"',
+      );
     });
 
     it('accepts empty/omitted dstPrefix and ICMP proto 1/58 on canary rules', () => {

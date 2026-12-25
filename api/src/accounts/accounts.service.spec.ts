@@ -1480,11 +1480,7 @@ describe('AccountsService', () => {
         .mockRejectedValueOnce(new Error('Keycloak down'));
 
       await expect(
-        service.update(
-          mgr,
-          { role: GuardianRole.User, enabled: false },
-          actor,
-        ),
+        service.update(mgr, { role: GuardianRole.User, enabled: false }, actor),
       ).rejects.toThrow('Keycloak down');
       expect(agents.followOwner).toHaveBeenCalledTimes(1);
     });

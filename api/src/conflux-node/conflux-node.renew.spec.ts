@@ -559,7 +559,8 @@ describe('POST /nodes/:id/credential', () => {
               where: () => {
                 if (call === 1) {
                   return {
-                    limit: () => Promise.resolve([{ node: NODE, realm: REALM }]),
+                    limit: () =>
+                      Promise.resolve([{ node: NODE, realm: REALM }]),
                   };
                 }
                 bothStarted = selectCalls === 3;

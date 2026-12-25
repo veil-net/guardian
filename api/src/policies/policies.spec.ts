@@ -1448,6 +1448,7 @@ describe('PoliciesController & PoliciesService', () => {
       () => new Promise<void>((resolve) => (releaseLock = resolve)),
     );
 
+    const blockSpy = jest.spyOn(h.realmControl, 'block');
     const promote = h.controller.promoteToBlock(
       REALM_ID,
       created.id,
@@ -1463,6 +1464,6 @@ describe('PoliciesController & PoliciesService', () => {
     await held;
 
     await expect(promote).rejects.toBeInstanceOf(ConflictException);
-    expect(h.realmControl.block).not.toHaveBeenCalled();
+    expect(blockSpy).not.toHaveBeenCalled();
   });
 });
