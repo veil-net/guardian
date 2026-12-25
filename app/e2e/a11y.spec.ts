@@ -358,9 +358,12 @@ test("rows that open a node keep their role, and open from their name @a11y", as
     ["/discover/inventory?q=10.20.0.12", "10.20.0.12:5432"],
     ["/discover?realm=office", "10.20.0.9:6514"],
     ["/manage/people/0b0f1c55-1a51-4d7e-9a0b-5f3e1d2c0002", "bench-3"],
+    ["/data", "ws-ops-01"],
+    ["/data/buckets", "classified-intel"],
+    ["/data/audit", "classified-intel"],
   ] as const) {
     await page.goto(path)
-    await expect(page.getByRole("button", { name: `Open ${node}` })).toBeVisible()
+    await expect(page.getByRole("button", { name: `Open ${node}` }).first()).toBeVisible()
     await expect(page.locator("tr[role]"), path).toHaveCount(0)
   }
 })

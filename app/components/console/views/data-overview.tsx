@@ -5,14 +5,6 @@ import Link from "next/link"
 import { useRouter } from "next/navigation"
 import { PlusIcon, RefreshCwIcon, ShieldOffIcon } from "lucide-react"
 
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from "@/components/ui/dialog"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Card } from "@/components/ui/card"
@@ -41,6 +33,8 @@ import {
   Page,
   PageHeader,
   PanelHeader,
+  RowOpenButton,
+  rowOpenProps,
   StatusDot,
   tableCell,
   tableHead,
@@ -48,9 +42,10 @@ import {
 } from "@/components/console/primitives"
 import { RealmScope, useScopedParams } from "@/components/console/realm-scope"
 import { EmptyState, ReadError } from "@/components/console/states"
+import { dataRealmLabel, LiftFreezeDialog } from "@/components/console/views/data-shared"
 import { ProductPages } from "@/components/product-pages"
 import { useConsole } from "@/hooks/use-console"
-import { useDataCluster, useDeleteDataFreeze, useRealmsDataFreezes } from "@/hooks/use-data"
+import { useDataCluster, useRealmsDataFreezes } from "@/hooks/use-data"
 import {
   cliScrubDataNode,
   formatBytes,
@@ -90,10 +85,7 @@ function DataOverview() {
   const [selectedNode, setSelectedNode] = React.useState<ApiDataClusterNode | null>(null)
   const [lifting, setLifting] = React.useState<ApiDataFreeze | null>(null)
 
-  const realmLabel = (id: string) => {
-    const r = g.realms.find((x) => x.id === id)
-    return r ? g.realmLabel(r) : id
-  }
+  const realmLabel = (id: string) => dataRealmLabel(g.realms, g.realmLabel, id)
 
   const commissionRealm =
     (realmId !== "all" && g.canOperateRealm(realmId)
@@ -232,20 +224,16 @@ function DataOverview() {
                 {(d?.nodes ?? []).map((n) => (
                   <TableRow
                     key={n.id}
-                    className="cursor-pointer"
-                    onClick={() => setSelectedNode(n)}
+                    {...rowOpenProps(() => setSelectedNode(n))}
                   >
                     <TableCell className={tableCell}>
-                      <button
-                        type="button"
-                        className={cn(linkText, "text-left font-medium")}
-                        onClick={(e) => {
-                          e.stopPropagation()
-                          setSelectedNode(n)
-                        }}
+                      <RowOpenButton
+                        name={n.name}
+                        onOpen={() => setSelectedNode(n)}
+                        className={cn(linkText, "font-medium")}
                       >
                         {n.name}
-                      </button>
+                      </RowOpenButton>
                     </TableCell>
                     <TableCell className={tableCell}>{realmLabel(n.realmId)}</TableCell>
                     <TableCell className={tableCell}>{n.dataZone ?? "—"}</TableCell>
@@ -328,10 +316,7 @@ function DataOverview() {
         <LiftFreezeDialog
           freeze={lifting}
           onClose={() => setLifting(null)}
-          onDone={() => {
-            setLifting(null)
-            void cluster.refetch()
-          }}
+          onDone={() => void cluster.refetch()}
         />
       )}
     </Page>
@@ -440,49 +425,5 @@ function ActiveFreezesPanel({
         </div>
       )}
     </Card>
-  )
-}
-
-function LiftFreezeDialog({
-  freeze,
-  onClose,
-  onDone,
-}: {
-  freeze: ApiDataFreeze
-  onClose: () => void
-  onDone: () => void
-}) {
-  const g = useConsole()
-  const lift = useDeleteDataFreeze(freeze.realmId)
-  return (
-    <Dialog open onOpenChange={(o) => !o && onClose()}>
-      <DialogContent className="sm:max-w-md">
-        <DialogHeader>
-          <DialogTitle>Lift freeze on {freeze.bucket || "all buckets"}?</DialogTitle>
-          <DialogDescription>
-            {freeze.suspect
-              ? `Removes the freeze on suspect caller ${short(freeze.suspect)}${freeze.decoyBucket ? ` and stops redirecting reads to ${freeze.decoyBucket}` : ""}.`
-              : "Removes the whole-bucket WORM lock and allows authorized writes, deletes, and key admin operations again."}
-          </DialogDescription>
-        </DialogHeader>
-        {lift.error && <p role="alert" className="text-destructive text-sm">{lift.error.message}</p>}
-        <DialogFooter>
-          <Button variant="outline" onClick={onClose}>Cancel</Button>
-          <Button
-            disabled={lift.isPending}
-            onClick={() => {
-              lift.mutate(freeze.id, {
-                onSuccess: () => {
-                  g.flash("Freeze lifted")
-                  onDone()
-                },
-              })
-            }}
-          >
-            Lift freeze
-          </Button>
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
   )
 }

@@ -53,6 +53,8 @@ import {
   Loading,
   Page,
   PageHeader,
+  RowOpenButton,
+  rowOpenProps,
   Segmented,
   StatusDot,
   tableCell,
@@ -61,6 +63,7 @@ import {
 } from "@/components/console/primitives"
 import { RealmScope, useScopedParams } from "@/components/console/realm-scope"
 import { EmptyState, ReadError, RoleRequired } from "@/components/console/states"
+import { dataRealmLabel, LiftFreezeDialog } from "@/components/console/views/data-shared"
 import { useConsole } from "@/hooks/use-console"
 import {
   useCreateDataAcl,
@@ -71,7 +74,6 @@ import {
   useDataFreezes,
   useDeleteDataAcl,
   useDeleteDataBucket,
-  useDeleteDataFreeze,
   useSimulateDataAcl,
   useUpdateDataAcl,
   useUpdateDataBucket,
@@ -185,10 +187,7 @@ function DataBuckets() {
     ? (freezes.data ?? []).filter((f) => !f.bucket || f.bucket === selectedBucket.name)
     : []
 
-  const realmLabel = (id: string) => {
-    const r = g.realms.find((x) => x.id === id)
-    return r ? g.realmLabel(r) : id
-  }
+  const realmLabel = (id: string) => dataRealmLabel(g.realms, g.realmLabel, id)
 
   return (
     <Page>
@@ -292,25 +291,21 @@ function DataBuckets() {
                 {filtered.map((b) => (
                   <TableRow
                     key={b.id}
-                    className="cursor-pointer"
-                    onClick={() => setSelectedName(b.name)}
+                    {...rowOpenProps(() => setSelectedName(b.name))}
                   >
                     <TableCell className={tableCell}>
-                      <button
-                        type="button"
-                        className="text-left"
-                        onClick={(e) => {
-                          e.stopPropagation()
-                          setSelectedName(b.name)
-                        }}
+                      <RowOpenButton
+                        name={b.name}
+                        onOpen={() => setSelectedName(b.name)}
+                        className={cn(linkText, "block font-medium")}
                       >
-                        <div className={cn(linkText, "font-medium")}>{b.name}</div>
-                        {b.description && (
-                          <div className="max-w-sm truncate text-xs text-muted-foreground">
-                            {b.description}
-                          </div>
-                        )}
-                      </button>
+                        {b.name}
+                      </RowOpenButton>
+                      {b.description && (
+                        <div className="max-w-sm truncate text-xs text-muted-foreground">
+                          {b.description}
+                        </div>
+                      )}
                     </TableCell>
                     <TableCell className={tableCell}>
                       {!b.hasAcl ? (
@@ -522,7 +517,6 @@ function BucketSheet({
   const g = useConsole()
   const update = useUpdateDataBucket(realmId)
   const del = useDeleteDataBucket(realmId)
-  const liftFreeze = useDeleteDataFreeze(realmId)
   const [editing, setEditing] = React.useState(false)
   const [desc, setDesc] = React.useState(bucket.description ?? "")
   const [resNote, setResNote] = React.useState(bucket.resilienceNote ?? "")
@@ -785,38 +779,12 @@ function BucketSheet({
           </DialogContent>
         </Dialog>
 
-        <Dialog open={!!lifting} onOpenChange={(o) => !o && setLifting(null)}>
-          <DialogContent className="sm:max-w-md">
-            <DialogHeader>
-              <DialogTitle>Lift freeze on {bucket.name}?</DialogTitle>
-              <DialogDescription>
-                {lifting?.suspect
-                  ? `Removes the freeze on suspect caller ${short(lifting.suspect)}.`
-                  : "Removes the whole-bucket WORM hold."}
-              </DialogDescription>
-            </DialogHeader>
-            {liftFreeze.error && (
-              <p role="alert" className="text-destructive text-sm">{liftFreeze.error.message}</p>
-            )}
-            <DialogFooter>
-              <Button variant="outline" onClick={() => setLifting(null)}>Cancel</Button>
-              <Button
-                disabled={liftFreeze.isPending}
-                onClick={() => {
-                  if (!lifting) return
-                  liftFreeze.mutate(lifting.id, {
-                    onSuccess: () => {
-                      g.flash("Freeze lifted")
-                      setLifting(null)
-                    },
-                  })
-                }}
-              >
-                Lift freeze
-              </Button>
-            </DialogFooter>
-          </DialogContent>
-        </Dialog>
+        {lifting && (
+          <LiftFreezeDialog
+            freeze={lifting}
+            onClose={() => setLifting(null)}
+          />
+        )}
       </SheetContent>
     </Sheet>
   )

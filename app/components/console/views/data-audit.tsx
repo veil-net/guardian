@@ -33,6 +33,8 @@ import {
   Loading,
   Page,
   PageHeader,
+  RowOpenButton,
+  rowOpenProps,
   StatusDot,
   tableCell,
   tableHead,
@@ -40,6 +42,7 @@ import {
 } from "@/components/console/primitives"
 import { RealmScope, useScopedParams } from "@/components/console/realm-scope"
 import { EmptyState, ReadError } from "@/components/console/states"
+import { dataRealmLabel } from "@/components/console/views/data-shared"
 import { useConsole } from "@/hooks/use-console"
 import { useDataAudit } from "@/hooks/use-data"
 import {
@@ -172,10 +175,7 @@ function DataAudit() {
     return map
   }, [g.nodes])
 
-  const realmLabel = (id: string) => {
-    const r = g.realms.find((x) => x.id === id)
-    return r ? g.realmLabel(r) : id
-  }
+  const realmLabel = (id: string) => dataRealmLabel(g.realms, g.realmLabel, id)
 
   return (
     <Page>
@@ -309,28 +309,24 @@ function DataAudit() {
                     return (
                       <TableRow
                         key={op.id}
-                        className="cursor-pointer"
-                        onClick={() => setSelected(op)}
+                        {...rowOpenProps(() => setSelected(op))}
                       >
                         <TableCell className={cn(tableCell, "whitespace-nowrap text-xs text-muted-foreground")}>
                           {ftime(op.observedAt)}
                         </TableCell>
                         <TableCell className={tableCell}>
-                          <button
-                            type="button"
-                            className="text-left"
-                            onClick={(e) => {
-                              e.stopPropagation()
-                              setSelected(op)
-                            }}
+                          <RowOpenButton
+                            name={op.bucket ?? op.op}
+                            onOpen={() => setSelected(op)}
+                            className="block font-medium"
                           >
-                            <div className="font-medium">{op.bucket ?? "—"}</div>
-                            {op.objectId && (
-                              <div className="max-w-xs truncate font-mono text-xs text-muted-foreground">
-                                {op.objectId}
-                              </div>
-                            )}
-                          </button>
+                            {op.bucket ?? "—"}
+                          </RowOpenButton>
+                          {op.objectId && (
+                            <div className="max-w-xs truncate font-mono text-xs text-muted-foreground">
+                              {op.objectId}
+                            </div>
+                          )}
                         </TableCell>
                         <TableCell className={tableCell}>
                           <Badge variant="outline" className="font-mono text-xs">
