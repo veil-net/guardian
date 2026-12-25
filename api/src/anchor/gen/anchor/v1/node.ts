@@ -653,8 +653,8 @@ export interface GetRefusalsResponse {
 export interface RefusalRecord {
   /**
    * Stage is where it was refused: knock, gate, handshake, introduction, resource, switch,
-   * translation, send, circuit, relay or order. Reason is that stage's own name for why, the one
-   * its metric uses.
+   * translation, send, circuit, relay, order or policy. Reason is that stage's own name for why,
+   * the one its metric uses.
    */
   stage: string;
   reason: string;
