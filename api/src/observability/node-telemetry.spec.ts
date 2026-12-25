@@ -63,12 +63,20 @@ describe('the history catalogue', () => {
     expect(stepFor('7d')).toEqual({ step: 5040, window: '5040s' });
   });
 
-  it('charts every anchor_policy_* and anchor_data_* metric under Policy and Data', () => {
+  it('charts every anchor_policy_*, anchor_data_*, and anchor_host_defense_* metric and drops anchor_knowledge_*', () => {
     const selector = nodeSelector(NODE);
     const allQueries = CATALOGUE.flatMap((c) => [
       ...c.series.map((s) => s.expr(selector, '300s')),
       ...(c.by ? [c.by.expr(selector, '300s')] : []),
     ]).join('\n');
+    for (const metric of [
+      'anchor_knowledge_held',
+      'anchor_knowledge_published_total',
+      'anchor_knowledge_learned_total',
+      'anchor_knowledge_refused_total',
+    ]) {
+      expect(allQueries).not.toContain(metric);
+    }
     for (const metric of [
       'anchor_policy_published_total',
       'anchor_policy_learned_total',
@@ -86,11 +94,19 @@ describe('the history catalogue', () => {
       'anchor_data_shards',
       'anchor_data_stored_bytes',
       'anchor_data_active_streams',
+      'anchor_host_defense_hits_total',
+      'anchor_host_defense_rate_limited_total',
+      'anchor_host_defense_sent_bytes_total',
+      'anchor_host_defense_active_connections',
+      'anchor_host_defense_bindings',
     ]) {
       expect(allQueries).toContain(metric);
     }
+    expect(GROUPS).toContain('Orders');
+    expect(GROUPS).not.toContain('Orders & knowledge');
     expect(GROUPS).toContain('Policy');
     expect(GROUPS).toContain('Data');
+    expect(GROUPS).toContain('Host defense');
   });
 });
 

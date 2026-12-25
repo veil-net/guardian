@@ -48,11 +48,12 @@ export const GROUPS = [
   'Routing & host',
   'Resources',
   'Latency',
-  'Orders & knowledge',
+  'Orders',
   'LAN discovery',
   'Observer',
   'Policy',
   'Data',
+  'Host defense',
 ] as const;
 
 export type Group = (typeof GROUPS)[number];
@@ -682,47 +683,19 @@ export const CATALOGUE: ChartSpec[] = [
     mean('anchor_path_cost_seconds'),
   ),
 
-  // --- orders & knowledge ---------------------------------------------------
+  // --- orders ---------------------------------------------------------------
   byRate(
     'orders',
-    'Orders & knowledge',
+    'Orders',
     'Orders executed',
     'anchor_orders_carried_out_total',
     'kind',
   ),
   byRate(
     'orders-refused',
-    'Orders & knowledge',
+    'Orders',
     'Orders refused',
     'anchor_orders_refused_total',
-    'reason',
-  ),
-  one(
-    'knowledge-held',
-    'Orders & knowledge',
-    'Knowledge held',
-    'count',
-    gauge('anchor_knowledge_held'),
-  ),
-  one(
-    'knowledge-published',
-    'Orders & knowledge',
-    'Knowledge published',
-    'per_second',
-    rate('anchor_knowledge_published_total'),
-  ),
-  byRate(
-    'knowledge-learned',
-    'Orders & knowledge',
-    'Knowledge learned',
-    'anchor_knowledge_learned_total',
-    'how',
-  ),
-  byRate(
-    'knowledge-refused',
-    'Orders & knowledge',
-    'Knowledge refused',
-    'anchor_knowledge_refused_total',
     'reason',
   ),
 
@@ -889,6 +862,43 @@ export const CATALOGUE: ChartSpec[] = [
     'Active data streams',
     'count',
     gauge('anchor_data_active_streams'),
+  ),
+
+  // --- host defense (cmd/anchord/internal/hostdefense) ----------------------
+  one(
+    'host-defense-hits',
+    'Host defense',
+    'Host defense hits',
+    'per_second',
+    rate('anchor_host_defense_hits_total'),
+  ),
+  one(
+    'host-defense-rate-limited',
+    'Host defense',
+    'Host defense rate-limited',
+    'per_second',
+    rate('anchor_host_defense_rate_limited_total'),
+  ),
+  one(
+    'host-defense-bytes-sent',
+    'Host defense',
+    'Host defense sent',
+    'bytes_per_second',
+    rate('anchor_host_defense_sent_bytes_total'),
+  ),
+  one(
+    'host-defense-active-connections',
+    'Host defense',
+    'Host defense connections',
+    'count',
+    gauge('anchor_host_defense_active_connections'),
+  ),
+  one(
+    'host-defense-bindings',
+    'Host defense',
+    'Host defense bindings',
+    'count',
+    gauge('anchor_host_defense_bindings'),
   ),
 ];
 
