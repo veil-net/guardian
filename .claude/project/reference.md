@@ -23,8 +23,8 @@ accurate (`workflow.md` step 8). Paths are relative to the guardian root.
 | `mcp/` | NestJS MCP server (`mcp/Dockerfile`, `src/{auth,common,config,guardian,health,mcp,oauth}`, `src/testing/` spec support outside the build): Streamable HTTP MCP endpoint for service accounts (`guardian-sa-*`), tool/prompt gating on the `<resource>:read\|write` RBAC catalogue; `oauth/`, the OAuth metadata and `POST /oauth/token` a person's agent is linked by in Claude or ChatGPT |
 | `app/` | Next.js BFF and console: `app/` (including VeilNet globe brand icons `icon.svg`, `favicon.ico`, `apple-icon.png`), `components/`, `hooks/`, `lib/`, `stores/`, `e2e/` (Playwright + baselines), `e2e-live/`, `e2e-system/` (the system suite's specs, `playwright.system.config.ts`) |
 | `ci/run.sh` | Run a package command in a container. |
-| `ci/tree/` | Offline static realm-tree fixture (`guardian.credentials`) for format/sample unit tests and custom-pin local builds; live CI suites run on `dev-latest` from `veil-net/anchor-releases` + `GUARDIAN_DEV_TEST_CREDENTIAL` (`README.md` there) |
-| `ci/anchor-pair.sh`, `ci/conflux-build.sh` | Fetch `dev-latest` pair from `veil-net/anchor-releases` (`ci/anchor-pair.sh`, verifying SHA-256 digests and lockdown `anchorctl`); build conflux around it from conflux at a release's commit (`ci/conflux-build.sh`). Both cached under `GUARDIAN_CI_CACHE` (`docs/ci.md`) |
+| `ci/tree/` | Offline static realm-tree fixture (`guardian.credentials`) for format/sample unit tests and custom-pin local builds; live CI suites run on `latest`/`dev-latest` from public `veil-net/anchor-public-releases` + `GUARDIAN_DEV_TEST_CREDENTIAL` (`README.md` there) |
+| `ci/anchor-pair.sh`, `ci/conflux-build.sh` | Fetch `latest`/`dev-latest` pair from public `veil-net/anchor-public-releases` (`ci/anchor-pair.sh`, verifying SHA-256 digests and lockdown `anchorctl`, no token required); build conflux around it from conflux at a release's commit (`ci/conflux-build.sh`). Both cached under `GUARDIAN_CI_CACHE` (`docs/ci.md`) |
 | `ci/setup-channel.sh` | Runs `setup.sh`'s own preflight in a scratch copy, with docker, openssl and python3 stood in for, over every way the conflux channel is chosen: first run, `--channel`, a channel or a conflux kept, and each refusal. No docker, no network |
 | `ci/setup-wizard.sh` | Exercises `setup.sh`'s standalone installer mode (bundle extraction without a repo checkout, air-gapped `--skip-build`), interactive first-install wizard, validation re-prompts, brokered/Cloudflare/own-TLS/ACME/advanced flows, update mode (missing-only prompts, invalid-value repair, newly introduced template settings, `--credential` rotation, byte-for-byte preservation), `--channel`/`--tag` symmetry, `--non-interactive` fail-fast, and `--build`/`--conflux`/FIPS refusals outside a repo checkout |
 | `ci/setup-k8s.sh` | Exercises `setup.sh`'s Kubernetes deployment mode (`--target k8s` and interactive target choice `2`), cross-target flag guards, Docker-free preflight, `./secrets/` auto-discovery, zero-secret `secrets/values.yaml` + `secrets/k8s.env` generation across LoadBalancer/Ingress/Cloudflare + ClusterIssuer/Issuer/private-CA + standalone/brokered + advanced settings (with exported `values.yaml` validated via `alpine/helm:3.22.2` `lint --strict` and `template`), stdin-only `kubectl` Secret reconciliation (preserving existing keys on upgrade, exact 32-byte `guardian_seal_key`, zero secret leaks in argv/stdout/`values.yaml`), `helm upgrade --install` invocation (OCI `latest` & `0.0.0-dev` + local `--chart` + `--kube-context`), and unreachable-cluster preflight safety |
@@ -35,7 +35,7 @@ accurate (`workflow.md` step 8). Paths are relative to the guardian root.
 | `deploy/` | `Dockerfile` + `Dockerfile.dockerignore`: minimal `FROM scratch` bundle image carrying `docker-compose.yml`, `.env.example`, `profiles/*.env`, and `keycloak/realms/*.json` for standalone `setup.sh` deployments without a repo checkout |
 | `.github/` | `workflows/ci.yml` (jobs `anchor`, `conflux`, `api`, `mcp`, `app`, `app-e2e`, `deploy`, `image-api`, `images`, `system`), `workflows/publish.yml` (manual `workflow_dispatch` on `main` publishing all 8 stack images + `deploy` bundle to `ghcr.io/veil-net/guardian/<svc>` with provenance and atomic fan-in tagging), `workflows/branch-flow.yml` with `scripts/branch-flow.sh`, `actionlint.yaml` |
 | `conflux-ci/` | Gitignored. The conflux CI builds around the pair (`conflux-ci/conflux`, the `conflux` job's artifact), which the certificate specs run `conflux cert` from (`src/testing/credential.ts` `PINNED_CONFLUX`; `GUARDIAN_TEST_CONFLUX` overrides). Copy `$S/conflux` there after step 3. |
-| `bin/` | Gitignored. The `dev-latest` anchor pair fetched from `veil-net/anchor-releases`, `anchord-linux-amd64` and `anchorctl-linux-amd64` (lockdown), which the specs run. No deployment reads it. |
+| `bin/` | Gitignored. The anchor pair fetched from public `veil-net/anchor-public-releases`, `anchord-linux-amd64` and `anchorctl-linux-amd64` (lockdown), which the specs run. No deployment reads it. |
 | `secrets/` | Gitignored. The deployment. Never read its contents into output, never commit it. |
 
 ## Running package commands
@@ -118,7 +118,7 @@ cannot read them), before a merge:
   `conflux-node.sample`: the ones that start the pinned `anchord`, through
   `startSigner` or `PINNED_ANCHORD`),
   and `pki.tool`, which runs the real `conflux cert` (`PINNED_CONFLUX`).
-- `anchor`: `anchor-pair: bin/anchord-linux-amd64 (…) and anchorctl-linux-amd64 (…), dev-latest, pinned to <dev pin>`, fetched from `veil-net/anchor-releases`. `conflux`: the commit the channel's release names, and
+- `anchor`: `anchor-pair: bin/anchord-linux-amd64 (…) and anchorctl-linux-amd64 (…), <channel>, pinned to <pin>`, fetched from public `veil-net/anchor-public-releases`. `conflux`: the commit the channel's release names, and
   `conflux-build: …, conflux <version> (<that commit>)`.
 - `Image · api`: the conflux stage staged the channel's release and its checks
   passed.
@@ -294,7 +294,7 @@ Find them with `git grep -nE 'node:2[0-9]-|(guardian|ghcr\.io/veil-net/guardian|
 | ShellCheck | this file's deployment checks (`koalaman/shellcheck:v…`) |
 | Playwright image | derived from `app/pnpm-lock.yaml` by `app/e2e/docker.sh` (`--image` prints it for the system runner), so bump `@playwright/test` |
 | corepack | `COREPACK` in `ci/run.sh`, which the system runner's image is built with (`ci/system/run.sh`) |
-| Actions & CI tool images | `actions/checkout`, `actions/upload-artifact`, `actions/download-artifact`, `actions/create-github-app-token`, `actions/attest-build-provenance` in `ci.yml`, `publish.yml`, and `branch-flow.yml`, plus `moby/buildkit` (`publish.yml`), `alpine/helm` (`ci/helm-check.sh`), and `python:3.13-slim` (`ci.yml`, `ci/caddy-check.sh`, `ci/deploy-bundle.sh`, `ci/helm-check.sh`): each pinned to its release's full commit SHA or image digest (`@<sha> # vX.Y.Z`). After a major bump, check the self-hosted runner runs the Node the action's `action.yml` names |
+| Actions & CI tool images | `actions/checkout`, `actions/upload-artifact`, `actions/download-artifact`, `actions/attest-build-provenance` in `ci.yml`, `publish.yml`, and `branch-flow.yml`, plus `moby/buildkit` (`publish.yml`), `alpine/helm` (`ci/helm-check.sh`), and `python:3.13-slim` (`ci.yml`, `ci/caddy-check.sh`, `ci/deploy-bundle.sh`, `ci/helm-check.sh`): each pinned to its release's full commit SHA or image digest (`@<sha> # vX.Y.Z`). After a major bump, check the self-hosted runner runs the Node the action's `action.yml` names |
 
 Re-resolve each `@sha256:` digest for the new tag
 (`docker buildx imagetools inspect <image>:<tag>`). Latest releases: `gh api
@@ -329,10 +329,10 @@ repo has no image scanner, so image scanning is skipped unless one is added.
 
 ## Binaries (step 3)
 
-**The pair**, `dev-latest` from `veil-net/anchor-releases` (verified against `manifest.json` and lockdown-checked):
+**The pair**, `dev-latest` (or `latest`) from public `veil-net/anchor-public-releases` (verified against `manifest.json` and lockdown-checked):
 
 ```bash
-ci/anchor-pair.sh bin               # fetches dev-latest via ANCHOR_RELEASE_TOKEN or gh auth token
+ci/anchor-pair.sh bin               # fetches dev-latest (no token required; optional ANCHOR_RELEASE_TOKEN/GITHUB_TOKEN/GH_TOKEN or gh auth token for rate limits)
 ```
 
 **conflux**, at the commit its `latest` release was built from (the

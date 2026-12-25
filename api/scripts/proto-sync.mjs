@@ -21,14 +21,14 @@ import { ANCHOR_REPO, LOCK_FILE, PROTO_DIR, generatorVersion, protoClosure, sha2
 const source = join(ANCHOR_REPO, 'proto');
 
 if (!existsSync(source)) {
-  console.error(`No anchor or anchor-releases checkout at ${ANCHOR_REPO}.`);
-  console.error('Set ANCHOR_REPO to a local veil-net/anchor-releases or veil-net/anchor checkout.');
+  console.error(`No anchor-public-releases, anchor-releases, or anchor checkout at ${ANCHOR_REPO}.`);
+  console.error('Set ANCHOR_REPO to a local veil-net/anchor-public-releases, veil-net/anchor-releases, or veil-net/anchor checkout.');
   process.exit(1);
 }
 
 /** The commit is what makes "which anchor is this client for?" answerable. */
 function commitOf(repo) {
-  // veil-net/anchor-releases carries release.json naming the upstream anchor commit.
+  // veil-net/anchor-public-releases (and anchor-releases) carry release.json naming the upstream anchor commit.
   const releaseJson = join(repo, 'release.json');
   if (existsSync(releaseJson)) {
     try {

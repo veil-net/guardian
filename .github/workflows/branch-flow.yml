@@ -17,15 +17,14 @@ name: branch-flow
 # trigger to keep allowed (owner's choice, 2026-12-12). On pull_request, a pull request runs its
 # own copy, so one could rewrite the check to pass it: what holds main to the branch is CI green
 # and the owner's merge (CLAUDE.md), with this as the check that says so. A fork's pull request
-# is given no secrets and is refused before anything is read; the anchor token is minted only for
-# a pull request into main from this repository. The checkout is the pull request's merge commit
-# with every branch, so its head commit is there to read, as data.
+# is refused before anything is read. The checkout is the pull request's merge commit with every
+# branch, so its head commit is there to read, as data.
 #
 # Required on main, beside ci.yml's checks (the ruleset names it by this job's name). Wherever it
 # runs it fails rather than skips, since a skipped required check counts as passing. On a hosted
 # runner, not the self-hosted one ci.yml shares with the organisation's other repositories: it is
-# seconds of work, and would otherwise queue behind a whole suite. It holds no secret but the
-# anchor read token.
+# seconds of work, and would otherwise queue behind a whole suite. No App secret is needed:
+# veil-net/anchor-public-releases is public, and github.token is passed only for rate limits.
 on:
   pull_request:
     types: [opened, synchronize, reopened, edited, labeled, unlabeled]
@@ -50,23 +49,9 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
-      # Into main from this repository only, which is the pull request that asks
-      # veil-net/anchor-releases whether anchor has released the commit the proto
-      # lock names. Read access to anchor-releases's contents alone, from
-      # ANCHOR_ACCESS_APP_*. Any other base is refused by the script without one,
-      # and a fork's pull request, which GitHub gives no secrets, never mints one.
-      - name: a token that can read anchor-releases
-        id: app
-        if: github.base_ref == 'main' && github.event.pull_request.head.repo.full_name == github.repository
-        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
-        with:
-          client-id: ${{ secrets.ANCHOR_ACCESS_APP_ID }}
-          private-key: ${{ secrets.ANCHOR_ACCESS_APP_PRIVATE_KEY }}
-          owner: veil-net
-          repositories: anchor-releases
-          permission-contents: read
       # The pull request's names and commit reach the script as environment, never as
       # workflow expressions in its text: a branch name is the pull request author's to choose.
+      # github.token raises rate limits when querying public veil-net/anchor-public-releases.
       - name: where it goes, and from where
         env:
           BASE: ${{ github.base_ref }}
@@ -76,6 +61,6 @@ jobs:
           # Set only on an edit that moved the base: the base it had.
           BASE_FROM: ${{ github.event.changes.base.ref.from }}
           REPO: ${{ github.repository }}
-          ANCHOR_TOKEN: ${{ steps.app.outputs.token }}
+          ANCHOR_TOKEN: ${{ github.token }}
           ANCHOR_CHANNEL: ${{ (contains(github.event.pull_request.labels.*.name, 'anchor-dev') && 'dev-latest') || vars.CONFLUX_CHANNEL || 'latest' }}
         run: .github/scripts/branch-flow.sh

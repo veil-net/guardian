@@ -24,7 +24,7 @@
 *.swp
 
 # The pinned anchor pair the api specs run on (api/src/testing/credential.ts),
-# fetched by CI from veil-net/anchor-releases (dev-latest). 50 MB of opaque
+# fetched by CI from public veil-net/anchor-public-releases (dev-latest/latest). 50 MB of opaque
 # binary that does not belong in the repository. A deployment never reads it:
 # the API image takes its pair out of conflux.
 /bin/

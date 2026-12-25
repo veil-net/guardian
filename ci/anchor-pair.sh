@@ -1,16 +1,16 @@
 #!/usr/bin/env bash
 #
 # Fetches anchor's prebuilt linux/amd64 pair (anchord and the lockdown anchorctl)
-# from veil-net/anchor-releases into OUT, verifying SHA-256 digests against
-# manifest.json and proving anchorctl is the lockdown build:
+# from public veil-net/anchor-public-releases into OUT, verifying SHA-256 digests
+# against manifest.json and proving anchorctl is the lockdown build:
 #
 #   ci/anchor-pair.sh [--channel dev-latest] OUT
 #
-# What guardian's suites run. CI fetches the selected channel (`latest` or
-# `dev-latest`, both pinned to the production genesis) with a read-only token on
-# veil-net/anchor-releases minted from ANCHOR_ACCESS_APP_* — zero access to
-# veil-net/anchor source code and no Go build. Locally, ANCHOR_RELEASE_TOKEN is
-# used if set, otherwise `gh auth token`.
+# What guardian's suites run. Both `latest` and `dev-latest` are pinned to the
+# production genesis and published without anchor source code, kyberspaced, or
+# mobile bindings. No token is required; ANCHOR_RELEASE_TOKEN (falling back to
+# GITHUB_TOKEN, GH_TOKEN, or `gh auth token`) is used only to raise GitHub API
+# rate limits.
 #
 # Cached under GUARDIAN_CI_CACHE by the pair's two SHA-256 digests, so repeat
 # runs on the same release are a local copy with no binary download.
@@ -35,13 +35,14 @@ esac
 
 die() { echo "anchor-pair: $*" >&2; exit 1; }
 
-TOKEN="${ANCHOR_RELEASE_TOKEN:-}"
-if [ -z "$TOKEN" ] && command -v gh >/dev/null 2>&1; then
+REPO_SLUG="${ANCHOR_RELEASES_REPO:-veil-net/anchor-public-releases}"
+API_URL="${GITHUB_API_URL:-https://api.github.com}"
+API_URL="${API_URL%/}"
+
+TOKEN="${ANCHOR_RELEASE_TOKEN:-${GITHUB_TOKEN:-${GH_TOKEN:-}}}"
+if [ -z "$TOKEN" ] && [ "$API_URL" = "https://api.github.com" ] && command -v gh >/dev/null 2>&1; then
   TOKEN="$(gh auth token 2>/dev/null || true)"
 fi
-[ -n "$TOKEN" ] || die "no token to read veil-net/anchor-releases: set ANCHOR_RELEASE_TOKEN or log in with gh"
-
-REPO_SLUG="${ANCHOR_RELEASES_REPO:-veil-net/anchor-releases}"
 NODE_IMAGE="${NODE_IMAGE:-node:26-trixie-slim}"
 run_node() {
   if command -v node >/dev/null 2>&1; then
@@ -51,26 +52,39 @@ run_node() {
   fi
 }
 
-# Token is passed to curl via stdin (-H @-), never on the command line.
+# Token is optional (public repository) and passed to curl via stdin (-H @-), never on the command line.
 gh_get() {
   local accept=$1 url=$2
-  printf 'Authorization: Bearer %s\n' "$TOKEN" |
+  if [ -n "$TOKEN" ]; then
+    printf 'Authorization: Bearer %s\n' "$TOKEN" |
+      curl -fsSL --retry 5 --retry-delay 2 --retry-all-errors \
+        -H @- -H "Accept: ${accept}" -H 'X-GitHub-Api-Version: 2022-11-28' \
+        "$url"
+  else
     curl -fsSL --retry 5 --retry-delay 2 --retry-all-errors \
-      -H @- -H "Accept: ${accept}" -H 'X-GitHub-Api-Version: 2022-11-28' \
+      -H "Accept: ${accept}" -H 'X-GitHub-Api-Version: 2022-11-28' \
       "$url"
+  fi
 }
 
 gh_download() {
   local asset_id=$1 dest=$2
-  printf 'Authorization: Bearer %s\n' "$TOKEN" |
+  if [ -n "$TOKEN" ]; then
+    printf 'Authorization: Bearer %s\n' "$TOKEN" |
+      curl -fsSL --retry 5 --retry-delay 2 --retry-all-errors \
+        -H @- -H 'Accept: application/octet-stream' -H 'X-GitHub-Api-Version: 2022-11-28' \
+        -o "$dest" \
+        "${API_URL}/repos/${REPO_SLUG}/releases/assets/${asset_id}"
+  else
     curl -fsSL --retry 5 --retry-delay 2 --retry-all-errors \
-      -H @- -H 'Accept: application/octet-stream' -H 'X-GitHub-Api-Version: 2022-11-28' \
+      -H 'Accept: application/octet-stream' -H 'X-GitHub-Api-Version: 2022-11-28' \
       -o "$dest" \
-      "https://api.github.com/repos/${REPO_SLUG}/releases/assets/${asset_id}"
+      "${API_URL}/repos/${REPO_SLUG}/releases/assets/${asset_id}"
+  fi
 }
 
 release_json="$(gh_get 'application/vnd.github+json' \
-  "https://api.github.com/repos/${REPO_SLUG}/releases/tags/${CHANNEL}")" ||
+  "${API_URL}/repos/${REPO_SLUG}/releases/tags/${CHANNEL}")" ||
   die "failed to read release '${CHANNEL}' from ${REPO_SLUG}"
 
 read -r rel_id manifest_id anchord_id anchord_gh_sha anchorctl_id anchorctl_gh_sha < <(
@@ -91,7 +105,7 @@ read -r rel_id manifest_id anchord_id anchord_gh_sha anchorctl_id anchorctl_gh_s
 ) || die "release '${CHANNEL}' on ${REPO_SLUG} is missing required assets"
 
 manifest_json="$(gh_get 'application/octet-stream' \
-  "https://api.github.com/repos/${REPO_SLUG}/releases/assets/${manifest_id}")" ||
+  "${API_URL}/repos/${REPO_SLUG}/releases/assets/${manifest_id}")" ||
   die "failed to download manifest.json from ${REPO_SLUG} (${CHANNEL})"
 
 read -r pin anchord_sha anchorctl_sha < <(

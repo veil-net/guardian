@@ -21,24 +21,24 @@
 # The API image is built from the channel's real release (image-api), which is
 # what a deployment runs.
 #
-# The suites run against the selected channel's anchor pair fetched from
-# veil-net/anchor-releases (`anchor`, ci/anchor-pair.sh), under a delegated
+# The suites run against the selected channel's anchor pair fetched from public
+# veil-net/anchor-public-releases (`anchor`, ci/anchor-pair.sh), under a delegated
 # offline test guardian credential beneath the production genesis (secret
 # GUARDIAN_DEV_TEST_CREDENTIAL), and the system suite runs a conflux built from
 # the channel release's own commit around that pair (`conflux`,
 # ci/conflux-build.sh). Both are cached on the runner by digest.
 #
-# Credentials: a short-lived read-only token on veil-net/anchor-releases minted
-# from ANCHOR_ACCESS_APP_ID / ANCHOR_ACCESS_APP_PRIVATE_KEY (zero access to
-# veil-net/anchor source code), plus GUARDIAN_DEV_TEST_CREDENTIAL (a delegated
-# offline test guardian realm under the production genesis, holding no genesis
-# key and storing nothing in Firebase/production).
+# Credentials: GUARDIAN_DEV_TEST_CREDENTIAL (a delegated offline test guardian realm
+# under the production genesis, holding no genesis key and storing nothing in
+# Firebase/production). Fetching anchor binaries from public
+# veil-net/anchor-public-releases needs no App secret (GITHUB_TOKEN is passed only
+# for API rate limits).
 # Secrets never go near a fork.
 #
-# No job runs a fork's pull request. This machine survives the job, holds a
-# Docker socket, and can mint a token that reads anchor; GitHub withholds secrets
-# from forks, and this refusal is the belt beside that, since running a
-# stranger's code here is worth refusing on its own.
+# No job runs a fork's pull request. This machine survives the job and holds a
+# Docker socket; GitHub withholds secrets from forks, and this refusal is the
+# belt beside that, since running a stranger's code here is worth refusing on its
+# own.
 #
 # Two suites stay manual, and run in the maintenance pass:
 #   - the API's e2e suite (api: pnpm test:e2e) needs setup.sh's secrets and the
@@ -81,10 +81,10 @@ env:
   CONFLUX_CHANNEL: ${{ inputs.channel || (contains(github.event.pull_request.labels.*.name, 'anchor-dev') && 'dev-latest') || vars.CONFLUX_CHANNEL || 'latest' }}
 
 jobs:
-  # anchor's linux/amd64 pair for the selected channel, fetched from
-  # veil-net/anchor-releases with zero access to veil-net/anchor source code.
+  # anchor's linux/amd64 pair for the selected channel, fetched from public
+  # veil-net/anchor-public-releases with no App secret required.
   anchor:
-    name: Anchor · ${{ inputs.channel || (contains(github.event.pull_request.labels.*.name, 'anchor-dev') && 'dev-latest') || vars.CONFLUX_CHANNEL || 'latest' }} pair from anchor-releases
+    name: Anchor · ${{ inputs.channel || (contains(github.event.pull_request.labels.*.name, 'anchor-dev') && 'dev-latest') || vars.CONFLUX_CHANNEL || 'latest' }} pair from anchor-public-releases
     if: (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (github.event_name != 'pull_request' || (github.event.action != 'labeled' && github.event.action != 'unlabeled') || github.event.label.name == 'anchor-dev')
     runs-on: [self-hosted, Linux, X64, Docker]
     timeout-minutes: 15
@@ -92,18 +92,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: a token that can read anchor-releases
-        id: app
-        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
-        with:
-          client-id: ${{ secrets.ANCHOR_ACCESS_APP_ID }}
-          private-key: ${{ secrets.ANCHOR_ACCESS_APP_PRIVATE_KEY }}
-          owner: veil-net
-          repositories: anchor-releases
-          permission-contents: read
       - name: fetch ${{ env.CONFLUX_CHANNEL }} pair
         env:
-          ANCHOR_RELEASE_TOKEN: ${{ steps.app.outputs.token }}
+          GITHUB_TOKEN: ${{ github.token }}
         run: ci/anchor-pair.sh --channel "${CONFLUX_CHANNEL}" bin
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -190,7 +181,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      # The unit suite drives the dev-latest anchor pair from veil-net/anchor-releases
+      # The unit suite drives the selected channel's anchor pair from veil-net/anchor-public-releases
       # (src/testing/credential.ts), signing beneath GUARDIAN_DEV_TEST_CREDENTIAL.
       # Without the pair it fails rather than skips.
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2

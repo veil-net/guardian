@@ -33,8 +33,9 @@ making changes.
 ## Test binaries and dev-genesis CI credential
 
 Automated suites that need a real `anchord` fetch `anchor`'s prebuilt
-`dev-latest` pair from `veil-net/anchor-releases` (`ci/anchor-pair.sh`, using
-`ANCHOR_ACCESS_APP_*` in CI or `gh auth token` locally — zero access to
+pair from public `veil-net/anchor-public-releases` (`ci/anchor-pair.sh`, no token
+required; `github.token` in CI or `gh auth token` locally only raises API rate
+limits — zero access to
 `veil-net/anchor` source code), build `conflux` around it (`ci/conflux-build.sh`),
 and sign beneath an offline delegated dev-genesis test guardian credential
 (`GUARDIAN_DEV_TEST_CREDENTIAL` in CI, `GUARDIAN_TEST_CREDENTIAL` locally;
@@ -54,9 +55,9 @@ These cost something that can't be undone. Check each one before acting.
   pin equal to production's, so treat it as the production genesis key. Never
   read it or build against it. Guardian never runs `anchor`'s `make release`;
   `ci/anchor-pair.sh` fetches verified prebuilt `dev-latest` binaries from
-  `veil-net/anchor-releases`.
+  `veil-net/anchor-public-releases`.
 - **Always pinned binaries.** Every suite runs the `dev-latest` pair fetched from
-  `veil-net/anchor-releases` (with `GUARDIAN_DEV_TEST_CREDENTIAL` / `GUARDIAN_TEST_CREDENTIAL`)
+  `veil-net/anchor-public-releases` (with `GUARDIAN_DEV_TEST_CREDENTIAL` / `GUARDIAN_TEST_CREDENTIAL`)
   and the conflux built around it; a deployment's image runs conflux's own
   release of its channel. Never build or run an unpinned anchor for guardian,
   and never put a dev/test credential or binaries in a deployment. Test images
@@ -101,7 +102,7 @@ run. A dirty or stale sibling is never synced or built against.
    - `realm/` (chain, `pathLen`, expiry, `CutDepth`, `severedAt`)
    - `conflux-node.credential.ts` (lifetimes)
    - `observability/`, `collector/`, `prometheus/` (metric names)
-   - `ci/anchor-pair.sh` (`veil-net/anchor-releases` `manifest.json`, digests, the lockdown
+   - `ci/anchor-pair.sh` (`veil-net/anchor-public-releases` `manifest.json`, digests, the lockdown
      probe)
    - `collector/config.yaml` (`anchor.observed_flow`, `anchor.observed_probe`,
      `anchor.refused`, `anchor.circuit`)
@@ -130,7 +131,7 @@ run. A dirty or stale sibling is never synced or built against.
 
 Follow `reference.md` (Binaries):
 
-1. The pair: `ci/anchor-pair.sh bin` (`dev-latest` from `veil-net/anchor-releases`, into
+1. The pair: `ci/anchor-pair.sh bin` (`dev-latest` from public `veil-net/anchor-public-releases`, into
    `bin/`).
 2. conflux: `ci/conflux-build.sh` from conflux at the commit its `latest`
    release was built from, around that pair, into `$S/conflux`.

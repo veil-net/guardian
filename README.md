@@ -145,11 +145,11 @@ ci/run.sh node:26-trixie-slim app pnpm lint
 ```
 
 Automated suites run against `anchor`'s prebuilt `dev-latest` binaries fetched
-from `veil-net/anchor-releases` (zero access to `veil-net/anchor` source code)
+from `veil-net/anchor-public-releases` (zero access to `veil-net/anchor` source code)
 under an offline dev-genesis test guardian credential (`GUARDIAN_TEST_CREDENTIAL`):
 
 ```bash
-ci/anchor-pair.sh bin                              # dev-latest from veil-net/anchor-releases
+ci/anchor-pair.sh bin                              # dev-latest from veil-net/anchor-public-releases
 ci/conflux-build.sh ../conflux bin /tmp/conflux    # conflux at its release commit
 ```
 
@@ -230,7 +230,7 @@ mcp/                    NestJS 12 stateless MCP Streamable HTTP wrapper over the
 ci/
   run.sh                Containerized command runner
   tree/                 Test realm tree (genesis, parent, and guardian realm)
-  anchor-pair.sh        Fetches verified dev-latest anchord/anchorctl from veil-net/anchor-releases
+  anchor-pair.sh        Fetches verified anchord/anchorctl from veil-net/anchor-public-releases
   conflux-build.sh      Builds conflux around the fetched anchor pair
   deploy-bundle.sh      Validates publish.yml, deploy/Dockerfile bundle, compose, and icon parity
   setup-channel.sh      Tests setup.sh conflux channel selection

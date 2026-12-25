@@ -8,7 +8,7 @@ import {
 
 /**
  * What every test that needs a real `anchord` runs on: the `dev-latest` anchor
- * pair fetched from `veil-net/anchor-releases` (`ci/anchor-pair.sh`), and a
+ * pair fetched from `veil-net/anchor-public-releases` (`ci/anchor-pair.sh`), and a
  * delegated offline guardian realm credential (`GUARDIAN_TEST_CREDENTIAL` in
  * CI via `GUARDIAN_DEV_TEST_CREDENTIAL`, falling back to the committed
  * `ci/tree/guardian.credentials` fixture for custom-pin local builds).
@@ -26,7 +26,7 @@ import {
 export const ROOT = join(__dirname, '..', '..', '..');
 
 /**
- * The pinned pair the specs run, fetched by CI from `veil-net/anchor-releases`
+ * The pinned pair the specs run, fetched by CI from `veil-net/anchor-public-releases`
  * (`dev-latest`, `ci/anchor-pair.sh`). Not what a deployment runs: its API
  * image takes the pair out of conflux (`src/conflux/`).
  */
@@ -59,7 +59,7 @@ export function givenCredential(): GivenCredential {
   if (!existsSync(PINNED_ANCHORD)) {
     throw new Error(
       `No pinned anchord at ${PINNED_ANCHORD}. Fetch anchor's dev-latest pair ` +
-        'from veil-net/anchor-releases: ci/anchor-pair.sh bin (docs/ci.md).',
+        'from veil-net/anchor-public-releases: ci/anchor-pair.sh bin (docs/ci.md).',
     );
   }
   if (!existsSync(CREDENTIAL_PATH)) {

@@ -263,10 +263,12 @@ export enum Reason {
    */
   REASON_TUN_UNAVAILABLE = 26,
   /**
-   * REASON_LISTEN_PORT_IN_USE - Start or Restart asked for a listen port (UDP listen_port or TCP fallback_listen)
-   * something on this host already holds — often another anchord or web server. Where
-   * the daemon runs decides it, not the request's shape: the same config binds on a host
-   * where the port is free, and listen_port 0 lets the anchor pick one.
+   * REASON_LISTEN_PORT_IN_USE - Start or Restart asked for a listen port (UDP listen_port, TCP fallback_listen, or
+   * dns_listen) something on this host already holds — another process, an active host-defense
+   * binding, or the DataNode S3 host listener. Host-defense and DataNode start calls also return
+   * this reason when a requested address overlaps another listener. Where the daemon runs
+   * decides it, not the request's shape: the same config binds on a host where the port is free,
+   * and listen_port 0 lets the anchor pick one.
    * FAILED_PRECONDITION.
    */
   REASON_LISTEN_PORT_IN_USE = 27,

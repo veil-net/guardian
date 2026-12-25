@@ -259,7 +259,7 @@ export const CA_PATH = join(ROOT, 'secrets', 'tls', 'ca-public', 'ca.crt');
 export function blocker(): string | null {
   for (const name of ['anchord-linux-amd64', 'anchorctl-linux-amd64']) {
     if (!existsSync(join(PINNED_BIN, name))) {
-      return `no bin/${name} -- fetch dev-latest from veil-net/anchor-releases: ci/anchor-pair.sh bin`;
+      return `no bin/${name} -- fetch dev-latest from veil-net/anchor-public-releases: ci/anchor-pair.sh bin`;
     }
   }
   try {

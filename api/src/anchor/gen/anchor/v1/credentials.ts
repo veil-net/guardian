@@ -330,8 +330,8 @@ export interface CredentialLink {
   notAfterUnixNanos: bigint;
   /**
    * Caps is the link's capability bits: 0 for an ordinary member, 1<<16 telemetry, 1<<17
-   * subnets, 1<<18 block, 1<<19 taint, and 1<<63 every power for a delegation that narrowed
-   * nothing. The low sixteen bits are unused.
+   * subnets, 1<<18 block, 1<<19 taint, 1<<20 policy, 1<<21 data, and 1<<63 every power for
+   * a delegation that narrowed nothing. The low sixteen bits are unused.
    */
   caps: bigint;
   /**

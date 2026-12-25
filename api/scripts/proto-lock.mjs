@@ -35,14 +35,16 @@ export const LOCK_FILE = join(PROTO_DIR, 'anchor.lock.json');
 
 /**
  * Where the anchor proto checkout is, when there is one: `ANCHOR_REPO` if set,
- * otherwise a sibling `anchor-releases` checkout (published by anchor's release
- * workflow), falling back to a sibling `anchor` checkout.
+ * otherwise a sibling `anchor-public-releases` checkout, then `anchor-releases`,
+ * falling back to a sibling `anchor` checkout.
  */
 export const ANCHOR_REPO =
   process.env.ANCHOR_REPO ??
-  (existsSync(resolve(API_DIR, '../../anchor-releases/proto'))
-    ? resolve(API_DIR, '../../anchor-releases')
-    : resolve(API_DIR, '../../anchor'));
+  (existsSync(resolve(API_DIR, '../../anchor-public-releases/proto'))
+    ? resolve(API_DIR, '../../anchor-public-releases')
+    : existsSync(resolve(API_DIR, '../../anchor-releases/proto'))
+      ? resolve(API_DIR, '../../anchor-releases')
+      : resolve(API_DIR, '../../anchor'));
 
 /** The services guardian calls, by file. Everything else follows from imports. */
 export const ROOTS = [
