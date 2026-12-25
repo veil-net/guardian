@@ -74,7 +74,7 @@ describe('GuardianService.renewDelegation', () => {
     // An alpha fleet node by AnchorID, then an API instance bare, as traveller
     // lists them.
     bootstrap: [
-      'anchor1qxy8kd5l7qe3c9mz@alpha.example.com:4700',
+      `anchor${'a'.repeat(51)}q@alpha.example.com:4700`,
       'api.example.com:4700',
     ],
   };

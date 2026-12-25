@@ -7,7 +7,7 @@
  * `Authorization: Bearer <id>.<secret>`, answered from `state.json` beside this
  * file, which the suite rewrites between cases:
  *
- *   { "status": 200, "delayMs": 0, "body": { chain, link, notAfter, severedAt, bootstrap } }
+ *   { "status": 200, "delayMs": 0, "body": { chain, link, notAfter, severedAt, bootstrap, fallbackPeers } }
  *
  * Every request is appended to `requests.log` as one JSON line, so a case can
  * assert what guardian sent. The bearer is recorded as presented: it is a
@@ -43,12 +43,14 @@ const badRequest = (res, message) =>
  * scheme in any case, the id up to the first dot.
  */
 const tokenId = (header) => {
-  const [scheme, value] = (header ?? '').split(' ');
+  const [scheme, value] = (header ?? '').split(/\s+/);
   const token = /^bearer$/i.test(scheme ?? '') && value ? value : '';
   const dot = token.indexOf('.');
   const id = token.slice(0, dot);
 
-  return dot > 0 && GUARDIAN_ID.test(id) ? id : null;
+  return dot > 0 && dot !== token.length - 1 && GUARDIAN_ID.test(id)
+    ? id
+    : null;
 };
 
 createServer(
@@ -62,7 +64,10 @@ createServer(
       `${JSON.stringify({ method: req.method, path: req.url, authorization: req.headers.authorization ?? null })}\n`,
     );
 
-    const route = ROUTE.exec(req.url ?? '');
+    const rawUrl = req.url ?? '';
+    const pathname = rawUrl.split('?', 1)[0];
+    if (/%2f|%5c/i.test(pathname)) return badRequest(res, MALFORMED);
+    const route = ROUTE.exec(pathname);
     if (req.method !== 'POST' || !route) {
       return reply(res, 404, { statusCode: 404, message: 'Not Found' });
     }
