@@ -877,6 +877,20 @@ describe('policies.dto', () => {
       expect(scrubBindings('entry "lan0@sec" failed', ['sec"'])).toBe(
         'entry "lan0@…" failed',
       );
+      expect(scrubBindings('entry "lan0@"secret" invalid', ['"secret'])).toBe(
+        'entry "lan0@"…" invalid',
+      );
+      expect(
+        scrubBindings('invalid taint ""secret" rejected', ['"secret']),
+      ).toBe('invalid taint ""…" rejected');
+      expect(
+        scrubBindings('invalid taint "a"secret" rejected', ['"secret']),
+      ).toBe('invalid taint "…"…" rejected');
+      expect(scrubBindings('entry "lan0@a"secret" invalid', ['"secret"'])).toBe(
+        'entry "lan0@…"… invalid',
+      );
+      expect(scrubBindings('entry lan0@foo@bar')).toBe('entry lan0@…');
+      expect(scrubBindings('entry lan0@@secret')).toBe('entry lan0@…');
     });
 
     it('accepts empty/omitted dstPrefix and ICMP proto 1/58 on canary rules', () => {

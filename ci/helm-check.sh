@@ -208,10 +208,17 @@ def check_security_invariants(raw, require_cloudflared=False):
                     assert re.search(r"^  ingress:\s*\[\]", doc, re.M), "cloudflared NetworkPolicy must set ingress: []"
                     m_eg = re.search(r"(?ms)^  egress:\n(.*?)(?=^\S|\Z)", doc)
                     assert m_eg, "cloudflared NetworkPolicy missing egress section"
-                    rules = re.split(r"(?m)^    - ", m_eg.group(1))[1:]
+                    split_rules = re.split(r"(?m)^    -(?:[ \t]+|\n|\Z)", m_eg.group(1))
+                    preamble = split_rules[0]
+                    assert not any(
+                        line.strip() and not line.strip().startswith("#")
+                        for line in preamble.splitlines()
+                    ), f"cloudflared NetworkPolicy egress has unexpected preamble: {preamble!r}"
+                    rules = split_rules[1:]
                     assert rules, "cloudflared NetworkPolicy has empty egress section"
                     for r in rules:
                         r_lines = r.splitlines()
+                        to_key_matches = []
                         port_key_matches = []
                         for line_idx, line in enumerate(r_lines):
                             stripped = line.strip()
@@ -246,8 +253,13 @@ def check_security_invariants(raw, require_cloudflared=False):
                             assert key in ("to", "ports"), (
                                 f"cloudflared NetworkPolicy egress rule has unexpected key {key!r}: {stripped!r}"
                             )
-                            if key == "ports":
+                            if key == "to":
+                                to_key_matches.append((line_idx, m_key.group(4)))
+                            elif key == "ports":
                                 port_key_matches.append((line_idx, m_key.group(4)))
+                        assert len(to_key_matches) <= 1, (
+                            f"cloudflared NetworkPolicy egress rule must define at most 1 to: key, found {len(to_key_matches)}"
+                        )
                         assert len(port_key_matches) == 1, (
                             f"cloudflared NetworkPolicy egress rule must define exactly 1 ports: key, found {len(port_key_matches)}"
                         )
@@ -640,6 +652,29 @@ bad_ports_cases = [
         "        - protocol: TCP\n"
         "          port: 443\n"
         "      <<: *open_ports\n",
+    ),
+    (
+        "bare dash egress rule appended",
+        "      ports:\n"
+        "        - protocol: TCP\n"
+        "          port: 7844\n"
+        "        - protocol: TCP\n"
+        "          port: 443\n"
+        "    -\n"
+        "      to:\n"
+        "        - ipBlock:\n"
+        "            cidr: 0.0.0.0/0\n",
+    ),
+    (
+        "duplicate to key after ports overriding except CIDRs",
+        "      ports:\n"
+        "        - protocol: TCP\n"
+        "          port: 7844\n"
+        "        - protocol: TCP\n"
+        "          port: 443\n"
+        "      to:\n"
+        "        - ipBlock:\n"
+        "            cidr: 0.0.0.0/0\n",
     ),
 ]
 assert edge_raw.count(target_ports_block) == 1, "expected unique cloudflared 7844/443 ports block in edge.yaml"

@@ -1009,25 +1009,33 @@ export function scrubBindings(
             variant === term && term.endsWith('\\')
               ? '(?!")(?=$|[\\s,+@;:()\\[\\]{}"\'=`])'
               : '(?=$|[\\s,+@;:()\\[\\]{}"\'=`])';
-          const token = new RegExp(
-            `(?<=^|[\\s,+@;:()\\[\\]{}"'=\`])${escaped}${after}`,
-            'g',
-          );
           const isRawUnescaped = variant === term && goQuoted !== term;
+          const checkBefore = isRawUnescaped && term.startsWith('"');
+          const before = checkBefore ? '' : '(?<=^|[\\s,+@;:()\\[\\]{}"\'=`])';
+          const token = new RegExp(`${before}${escaped}${after}`, 'g');
           for (const m of message.matchAll(token)) {
             if (m.index === undefined) continue;
             const mStart = m.index;
             const mEnd = mStart + m[0].length;
-            // Preserve structural outer `"` quotes when a raw sensitive term
-            // starts or ends with `"`, while still allowing terms with an
-            // internal unescaped `"` (e.g. `foo"bar`) to cover past a split.
             if (
-              isRawUnescaped &&
-              (quotedDelimiters.has(mStart) || quotedDelimiters.has(mEnd - 1))
+              checkBefore &&
+              mStart > 0 &&
+              !/[\s,+@;:()[\]{}"'=`]/.test(message[mStart - 1]) &&
+              !quotedDelimiters.has(mStart)
             ) {
               continue;
             }
-            pushSpan(mStart, mEnd);
+            // Preserve structural outer `"` quotes when a raw sensitive term
+            // starts or ends with `"`, trimming only the delimiter quote(s) so
+            // the remainder of the match is still redacted and terms with an
+            // internal unescaped `"` (e.g. `foo"bar`) still cover past a split.
+            let spanStart = mStart;
+            let spanEnd = mEnd;
+            if (isRawUnescaped) {
+              if (quotedDelimiters.has(spanStart)) spanStart += 1;
+              if (quotedDelimiters.has(spanEnd - 1)) spanEnd -= 1;
+            }
+            pushSpan(spanStart, spanEnd);
           }
         }
       }
@@ -1036,14 +1044,19 @@ export function scrubBindings(
 
   // Structural matcher 3b: unquoted `@<label>` fallback. Skip `@` only when
   // already handled by matcher 3a or covered by a quoted/sensitive span so
-  // closing quotes stay intact while a later `@secret` still gets scrubbed.
-  for (const m of message.matchAll(/@([^\s,@]+)/g)) {
-    if (m.index === undefined) continue;
+  // closing quotes stay intact while a later `@secret` still gets scrubbed;
+  // advance `lastIndex` by one past a skipped `@` so `/@([^\s,]+)/g` still
+  // redacts unquoted multi-`@` tokens with a single ellipsis without skipping
+  // past a later `@secret` after a quoted label.
+  const atRe = /@([^\s,]+)/g;
+  let m: RegExpExecArray | null;
+  while ((m = atRe.exec(message)) !== null) {
     const atIndex = m.index;
     if (
       handledAt.has(atIndex) ||
       spans.some(([s, e]) => atIndex >= s && atIndex < e)
     ) {
+      atRe.lastIndex = atIndex + 1;
       continue;
     }
     pushSpan(atIndex + 1, atIndex + 1 + m[1].length);
