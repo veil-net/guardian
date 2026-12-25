@@ -6,6 +6,7 @@ import {
 import { ConfigService } from '@nestjs/config';
 import { Subject } from 'rxjs';
 
+import { Tristate } from '../anchor/gen/anchor/v1/common';
 import type { AnchorBinary } from '../anchor/anchor.binary';
 import type { AnchorConfig } from '../anchor/anchor.config';
 import type { ConfluxNodeService } from '../conflux-node/conflux-node.service';
@@ -532,6 +533,28 @@ describe('AdminNodeService.sync, on a fresh root chain', () => {
     // Unchanged on the next round: no second restart.
     await service.sync();
     expect(office.client.start).toHaveBeenCalledTimes(1);
+  });
+
+  it('starts admin nodes with outboundOnly and all passive flags disabled', async () => {
+    const issuerPeer = 'genesis.issuer.example:4747';
+    const { service, running, setIssuer } = setup();
+    const office = running.get('office') as {
+      client: { start: jest.Mock<Promise<unknown>, [unknown]> };
+    };
+
+    setIssuer([issuerPeer]);
+    await service.sync();
+
+    expect(office.client.start).toHaveBeenCalledTimes(1);
+    expect(office.client.start.mock.calls[0][0]).toMatchObject({
+      outboundOnly: true,
+      enableTun: false,
+      relay: Tristate.TRISTATE_NO,
+      portMapping: Tristate.TRISTATE_NO,
+      holePunch: Tristate.TRISTATE_NO,
+      lanDiscovery: Tristate.TRISTATE_NO,
+      learnRoutes: Tristate.TRISTATE_NO,
+    });
   });
 
   it('retires an archived realm without deadlocking and allows subsequent rounds and shutdown', async () => {

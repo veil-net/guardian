@@ -161,7 +161,13 @@ jobs:
             --output "type=image,name=${IMAGE},push-by-digest=true,name-canonical=true,push=true"
             --metadata-file metadata.json
           )
-          if [ "$SERVICE" != "deploy" ]; then
+          if [ "$SERVICE" = "api" ]; then
+            args+=(
+              --cache-from "type=gha,scope=publish-api-${CHANNEL}"
+              --cache-from "type=gha,scope=publish-api"
+              --cache-to "type=gha,mode=max,ignore-error=true,scope=publish-api-${CHANNEL}"
+            )
+          elif [ "$SERVICE" != "deploy" ]; then
             args+=(
               --cache-from "type=gha,scope=publish-${SERVICE}"
               --cache-to "type=gha,mode=max,ignore-error=true,scope=publish-${SERVICE}"

@@ -248,7 +248,7 @@ Operators install the manifest on a host without an existing `conflux` credentia
 
 [`samples/node.manifest.b64`](samples/node.manifest.b64) contains a complete member manifest fixture signed under the repository's committed test tree (`ci/tree/`) using reserved hostnames (`guardian.example`, RFC 2606) and throwaway keys. Consumers can use it to test base64 decoding, field parsing, renewal rewriting, and round-tripping.
 
-Production `anchord` and `conflux` binaries will not start an anchor with this sample because they pin the production or dev genesis key; only test builds pinned to `ci/tree/genesis.pin` accept it. `conflux-node.sample.spec.ts` asserts that the fixture matches Guardian's current manifest builder byte-for-byte.
+Production `anchord` and `conflux` binaries will not start an anchor with this sample because they pin the single production genesis key; only test builds pinned to `ci/tree/genesis.pin` accept it. `conflux-node.sample.spec.ts` asserts that the fixture matches Guardian's current manifest builder byte-for-byte.
 
 ---
 

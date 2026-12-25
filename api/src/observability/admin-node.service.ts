@@ -620,6 +620,11 @@ export class AdminNodeService
           // nowhere else (docs/deployment.md): this guardian's own genesis
           // nodes, then the issuer's. It reaches members through them,
           // relayed, which is what the genesis tier is for.
+          // Defense-in-depth (mirroring traveller's anchor.watch.ts): admin
+          // nodes only initiate outbound connections for telemetry/control
+          // orders, dropping unsolicited inbound overlay L3/L4 while keeping
+          // stateful replies and anchor/{order,policy,data}/1.
+          outboundOnly: true,
           enableTun: false,
           relay: Tristate.TRISTATE_NO,
           portMapping: Tristate.TRISTATE_NO,
