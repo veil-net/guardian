@@ -295,18 +295,24 @@ jobs:
           docker run --rm -v "$PWD:/repo:ro" -v "${out}:/export" -w /repo "$PY_IMAGE" \
             bash ci/setup-k8s.sh --export-values /export
           HELM_IMAGE="alpine/helm:4.3.3@sha256:7a67b35df96f2ebc295072d4748a82853224c8ea70eed5aaddc107482d0589ba"
-          for vf in "${out}"/*.yaml; do
-            [ -f "$vf" ] || { echo "::error::no values.yaml exported by ci/setup-k8s.sh" >&2; exit 1; }
-            base="$(basename "$vf" .yaml)"
-            rest="${base#*__}"
-            rel="${rest%%__*}"
-            ns="${rest#*__}"
-            docker run --rm -v "$PWD:/repo:ro" -v "${out}:/vals:ro" "$HELM_IMAGE" \
-              lint --strict /repo/charts/guardian -f "/vals/${base}.yaml" >/dev/null
-            docker run --rm -v "$PWD:/repo:ro" -v "${out}:/vals:ro" "$HELM_IMAGE" \
-              template "$rel" /repo/charts/guardian --namespace "$ns" -f "/vals/${base}.yaml" >/dev/null
-            echo "ok    helm lint & template passed for exported ${base}.yaml (release=${rel}, ns=${ns})"
-          done
+          docker run --rm -v "$PWD:/repo:ro" -v "${out}:/vals:ro" --entrypoint sh "$HELM_IMAGE" -ec '
+            found=0
+            for vf in /vals/*.yaml; do
+              [ -f "$vf" ] || continue
+              found=1
+              base="$(basename "$vf" .yaml)"
+              rest="${base#*__}"
+              rel="${rest%%__*}"
+              ns="${rest#*__}"
+              helm lint --strict /repo/charts/guardian -f "$vf" >/dev/null
+              helm template "$rel" /repo/charts/guardian --namespace "$ns" -f "$vf" >/dev/null
+              echo "ok    helm lint & template passed for exported ${base}.yaml (release=${rel}, ns=${ns})"
+            done
+            if [ "$found" -eq 0 ]; then
+              echo "::error::no values.yaml exported by ci/setup-k8s.sh" >&2
+              exit 1
+            fi
+          '
       - name: Publish workflow policy, deploy bundle image, and standalone compose resolve
         run: bash ci/deploy-bundle.sh
       - name: Kubernetes Helm chart lints and renders across modes
