@@ -233,7 +233,7 @@ describe('an access review decision', () => {
       db as unknown as Database,
       {
         list: () => Promise.resolve({ mode: 'standalone', accounts: [person] }),
-      } as AccountsService,
+      } as unknown as AccountsService,
     );
 
     await reviews.start({ title: 'Q4' }, starter);

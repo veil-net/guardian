@@ -289,7 +289,7 @@ describe('AuditTestsService.gather', () => {
       rows,
       now: now.getTime(),
       since: now.getTime() - 7 * 86_400_000,
-      lastRecord: [],
+      lastRecord: new Map<string, Date>(),
       changes: [],
       trend: [],
     };
