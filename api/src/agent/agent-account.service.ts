@@ -442,8 +442,15 @@ export class AgentAccountService {
         const given = now ?? {};
         const revive = live.expired && endIsGuardians(given, live);
         if (revive) {
-          clientSecret = (await this.accounts.rotate(live.id, actor))
-            .clientSecret;
+          // Re-check inside ServiceAccountsService's turn so a concurrent
+          // admin extension of expiresAt never rotates a live secret.
+          clientSecret = (
+            await this.accounts.rotateIf(
+              live.id,
+              (current) => current.expired && endIsGuardians(given, current),
+              actor,
+            )
+          )?.clientSecret;
         }
         let renewed = false;
         try {
@@ -453,7 +460,7 @@ export class AgentAccountService {
               renewed =
                 renewable(current) &&
                 endIsGuardians(given, current) &&
-                (!current.expired || revive);
+                (!current.expired || Boolean(clientSecret));
               return {
                 // Never more than its owner may give it, whatever it drifted to.
                 scopes: scopesAfter(

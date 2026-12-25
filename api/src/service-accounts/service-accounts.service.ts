@@ -787,37 +787,71 @@ export class ServiceAccountsService {
           'Cannot rotate secret for a revoked service account.',
         );
       }
-
-      const evtId = await this.recordPending(actor, {
-        serviceAccountId: existing.id,
-        clientId: existing.clientId,
-        name: existing.name,
-        action: 'secret-rotated',
-        detail: {},
-      });
-
-      let rotated = false;
-      try {
-        const clientSecret = await this.keycloak.rotateSecret(
-          existing.clientId,
-          existing.keycloakClientUuid,
-        );
-        rotated = true;
-        await this.settleEvent(evtId);
-        return {
-          id: existing.id,
-          clientId: existing.clientId,
-          clientSecret,
-        };
-      } catch (error) {
-        await this.failEvent(evtId, error);
-        throw error;
-      } finally {
-        // Once Keycloak has rotated the secret, drop any cached/live token
-        // for this subject even if settling the audit row threw.
-        if (rotated) this.revocations.revoke(existing.subject);
-      }
+      return this.rotateInTurn(existing, actor);
     });
+  }
+
+  /**
+   * Rotates the secret only when `onlyIf` holds for the account as this turn
+   * finds it; returns `null` without calling Keycloak or recording an event
+   * otherwise.
+   */
+  async rotateIf(
+    id: string,
+    onlyIf: (current: ServiceAccountView) => boolean,
+    actor: Actor,
+    options: Within = {},
+  ): Promise<RotatedServiceAccountView | null> {
+    return this.changes.run(async () => {
+      const existing = await this.requireRow(id);
+      const realmMap = await this.loadRealmIds([existing.id]);
+      const currentRealms = realmMap.get(existing.id) ?? [];
+      await this.assertWithin(existing, currentRealms, options);
+      if (existing.revokedAt !== null) {
+        throw new ConflictException(
+          'Cannot rotate secret for a revoked service account.',
+        );
+      }
+      if (!onlyIf(toServiceAccountView(existing, currentRealms))) {
+        return null;
+      }
+      return this.rotateInTurn(existing, actor);
+    });
+  }
+
+  private async rotateInTurn(
+    existing: ServiceAccountRow,
+    actor: Actor,
+  ): Promise<RotatedServiceAccountView> {
+    const evtId = await this.recordPending(actor, {
+      serviceAccountId: existing.id,
+      clientId: existing.clientId,
+      name: existing.name,
+      action: 'secret-rotated',
+      detail: {},
+    });
+
+    let rotated = false;
+    try {
+      const clientSecret = await this.keycloak.rotateSecret(
+        existing.clientId,
+        existing.keycloakClientUuid,
+      );
+      rotated = true;
+      await this.settleEvent(evtId);
+      return {
+        id: existing.id,
+        clientId: existing.clientId,
+        clientSecret,
+      };
+    } catch (error) {
+      await this.failEvent(evtId, error);
+      throw error;
+    } finally {
+      // Once Keycloak has rotated the secret, drop any cached/live token
+      // for this subject even if settling the audit row threw.
+      if (rotated) this.revocations.revoke(existing.subject);
+    }
   }
 
   async revoke(id: string, actor: Actor, options: Within = {}): Promise<void> {

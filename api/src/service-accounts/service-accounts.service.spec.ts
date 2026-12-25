@@ -315,6 +315,89 @@ describe('ServiceAccountsService & prefix fence', () => {
     );
   });
 
+  it('rotateIf skips Keycloak and event recording when predicate is false', async () => {
+    const now = new Date();
+    const row = {
+      id: 'sa-uuid-1',
+      name: 'agent-root',
+      description: '',
+      clientId: 'guardian-sa-12345678',
+      keycloakClientUuid: 'kc-client-1',
+      subject: 'kc-sa-sub-1',
+      scopes: ['realms:read'],
+      realmScope: 'all',
+      enabled: true,
+      expiresAt: new Date(now.getTime() + 86_400_000),
+      lastUsedAt: null,
+      createdBySubject: actor.subject,
+      createdByUsername: actor.username,
+      createdAt: now,
+      updatedAt: now,
+      revokedBySubject: null,
+      revokedByUsername: null,
+      revokedAt: null,
+    };
+    const db = fakeDb([[row], []]);
+    const kc = { rotateSecret: jest.fn() };
+    const revocations = { revoke: jest.fn() };
+    const svc = new ServiceAccountsService(
+      db as never,
+      kc as never,
+      revocations as never,
+      { get: () => 'https://guardian.example' } as never,
+      noRealms,
+    );
+
+    const out = await svc.rotateIf('sa-uuid-1', (c) => c.expired, actor);
+    expect(out).toBeNull();
+    expect(kc.rotateSecret).not.toHaveBeenCalled();
+    expect(revocations.revoke).not.toHaveBeenCalled();
+  });
+
+  it('rotateIf rotates when predicate is true', async () => {
+    const now = new Date();
+    const row = {
+      id: 'sa-uuid-1',
+      name: 'agent-root',
+      description: '',
+      clientId: 'guardian-sa-12345678',
+      keycloakClientUuid: 'kc-client-1',
+      subject: 'kc-sa-sub-1',
+      scopes: ['realms:read'],
+      realmScope: 'all',
+      enabled: true,
+      expiresAt: new Date(now.getTime() - 86_400_000),
+      lastUsedAt: null,
+      createdBySubject: actor.subject,
+      createdByUsername: actor.username,
+      createdAt: now,
+      updatedAt: now,
+      revokedBySubject: null,
+      revokedByUsername: null,
+      revokedAt: null,
+    };
+    const db = fakeDb([[row], []], [[{ id: 'evt-3' }], []]);
+    const kc = {
+      rotateSecret: jest.fn().mockResolvedValue('rotated-if-secret'),
+    };
+    const revocations = { revoke: jest.fn() };
+    const svc = new ServiceAccountsService(
+      db as never,
+      kc as never,
+      revocations as never,
+      { get: () => 'https://guardian.example' } as never,
+      noRealms,
+    );
+
+    const out = await svc.rotateIf('sa-uuid-1', (c) => c.expired, actor);
+    expect(out?.clientSecret).toBe('rotated-if-secret');
+    expect(kc.rotateSecret).toHaveBeenCalledWith(
+      'guardian-sa-12345678',
+      'kc-client-1',
+    );
+    expect(revocations.revoke).toHaveBeenCalledWith('kc-sa-sub-1');
+  });
+
   /** A row as the table holds it, scopes and all. */
   const saRow = (scopes: string[], over: Record<string, unknown> = {}) => {
     const now = new Date('2026-12-08T06:00:00Z');
