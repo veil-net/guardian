@@ -1,14 +1,30 @@
 #!/usr/bin/env bash
 #
-# Verifies the GHCR container publish workflow, the standalone deploy bundle
-# image (deploy/Dockerfile), standalone docker-compose.yml GHCR defaults, and
-# brand icon parity between the Next.js console and Keycloak's /auth theme:
+# Verifies the standalone deploy bundle image (deploy/Dockerfile) and standalone
+# docker-compose.yml GHCR defaults by default; with --checks runs the static
+# GHCR publish workflow policy checks and brand-icon parity check between the
+# Next.js console and Keycloak's /auth theme instead:
 #
-#   ci/deploy-bundle.sh
+#   ci/deploy-bundle.sh [--checks | --all]
 #
 # Runs its Python checks inside the pinned python:3.13-slim container so the
 # self-hosted CI runner requires Docker alone.
 set -euo pipefail
+
+RUN_BUNDLE=1
+RUN_CHECKS=0
+case "${1:-}" in
+  "") ;;
+  --checks) RUN_BUNDLE=0; RUN_CHECKS=1 ;;
+  --all)    RUN_BUNDLE=1; RUN_CHECKS=1 ;;
+  *)
+    echo "usage: ci/deploy-bundle.sh [--checks | --all]" >&2
+    exit 1 ;;
+esac
+if [ "$#" -gt 1 ]; then
+  echo "usage: ci/deploy-bundle.sh [--checks | --all]" >&2
+  exit 1
+fi
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 PY_IMAGE="${PY_IMAGE:-python:3.13-slim@sha256:8ecf205d1da0963036b80808e1d91b2a92c6eb305ecf9e663b5b4934e33d0f1f}"
@@ -35,6 +51,7 @@ run_py() {
 #    linux/amd64, --provenance=false, --prefer-index=false, OCI labels,
 #    all 8 stack services + deploy (never node-fips), fan-in tag job, and
 #    pinned actions/attest-build-provenance with exact permissions.
+if [ "$RUN_CHECKS" -eq 1 ]; then
 WF="${ROOT}/.github/workflows/publish.yml"
 if [ ! -f "$WF" ]; then
   fail ".github/workflows/publish.yml does not exist"
@@ -120,9 +137,11 @@ PY
     fail "publish.yml failed structural policy checks"
   fi
 fi
+fi
 
 # 2. deploy/Dockerfile builds a pure FROM scratch bundle (no # syntax=) with
 #    exact deployment assets discovered from the repo (including profiles/*.env).
+if [ "$RUN_BUNDLE" -eq 1 ]; then
 DF="${ROOT}/deploy/Dockerfile"
 if [ ! -f "$DF" ]; then
   fail "deploy/Dockerfile does not exist"
@@ -239,9 +258,11 @@ PY
     fail "standalone docker-compose.yml failed to resolve: $(cat "$WORK/compose.err")"
   fi
 fi
+fi
 
 # 4. Brand icon parity between the Next.js console and Keycloak's /auth login
 #    theme (with cache-busted favicons.* declarations in theme.properties).
+if [ "$RUN_CHECKS" -eq 1 ]; then
 if run_py <<'PY'
 import filecmp, os, sys
 
@@ -286,6 +307,13 @@ then
 else
   fail "Keycloak login theme favicon declarations or icon parity check failed"
 fi
+fi
 
 [ "$failed" -eq 0 ] || { echo "deploy-bundle: FAILED" >&2; exit 1; }
-echo "deploy-bundle: all GHCR publish, standalone bundle, and brand-icon parity checks passed"
+if [ "$RUN_BUNDLE" -eq 1 ] && [ "$RUN_CHECKS" -eq 1 ]; then
+  echo "deploy-bundle: all GHCR publish, standalone bundle, and brand-icon parity checks passed"
+elif [ "$RUN_CHECKS" -eq 1 ]; then
+  echo "deploy-bundle: all static publish policy and brand-icon parity checks passed"
+else
+  echo "deploy-bundle: all standalone bundle and docker-compose checks passed"
+fi
