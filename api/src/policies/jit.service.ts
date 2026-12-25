@@ -43,11 +43,8 @@ import {
   type RevokeJitGrantResult,
 } from './jit.dto';
 import { MAX_ACTIVE_DEFENSE_TTL_MS } from './policies.dto';
-import {
-  connectPeerBestEffort,
-  isMissingWireJitError,
-  runWireAction,
-} from './policy-wire';
+import { connectPeerBestEffort } from '../realm-control/control.errors';
+import { isMissingWireJitError, runWireAction } from './policy-wire';
 
 const SPREAD_MS = 15_000;
 const SYSTEM_ACTOR: Actor = {

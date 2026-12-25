@@ -33,8 +33,10 @@ describe('OnboardingService', () => {
       await expect(service.stateOf(person(role))).resolves.toBe('due');
       expect(statements).toHaveLength(1);
       expect(statements[0].text).toMatch(/from "account_onboarding"/);
-      expect(statements[0].text).toMatch(/from "agent_accounts"/);
-      expect(statements[0].values).toContain('u-1');
+      expect(statements[0].text).toMatch(
+        /case when exists \(.*from "agent_accounts".*then 'connected' else 'due' end/i,
+      );
+      expect(statements[0].values).toEqual(['u-1', 'u-1']);
     },
   );
 

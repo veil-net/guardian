@@ -980,7 +980,7 @@ export class ServiceAccountsService {
     }
     if (scope !== 'all' && scopes && hasPermission(scopes, 'compliance:read')) {
       throw new BadRequestException(
-        'compliance:read requires realmScope "all".',
+        'compliance:read and compliance:write require realmScope "all".',
       );
     }
   }

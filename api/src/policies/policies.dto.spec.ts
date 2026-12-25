@@ -791,6 +791,19 @@ describe('policies.dto', () => {
       expect(scrubBindings('entry "lan9@finance" names no interface')).toBe(
         'entry "lan9@…" names no interface',
       );
+      expect(
+        scrubBindings('entry "lan9@finance" names no interface here', [
+          'finance',
+        ]),
+      ).toBe('entry "lan9@…" names no interface here');
+      // Go-escaped quotes inside quoted entry labels must not stop scrubbing early.
+      expect(scrubBindings('entry "lan0@sec\\"ops" names no interface')).toBe(
+        'entry "lan0@…" names no interface',
+      );
+      // Unquoted entry bindings containing a quote must still be scrubbed to the next whitespace/comma.
+      expect(scrubBindings('entry lan0@sec"ops+team invalid')).toBe(
+        'entry lan0@… invalid',
+      );
     });
 
     it('accepts empty/omitted dstPrefix and ICMP proto 1/58 on canary rules', () => {

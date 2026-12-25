@@ -20,6 +20,7 @@ import {
 } from 'class-validator';
 
 import { trim } from '../common/dto';
+import { CURSOR_RE } from '../common/paging';
 import { RECORD_ID } from '../flow-records/flow-query.dto';
 import type {
   FindingCategory,
@@ -323,7 +324,7 @@ export class FindingListQueryDto {
   /** The `next` a page gave, unchanged (`common/paging.ts`). */
   @IsOptional()
   @IsString()
-  @Matches(/^[A-Za-z0-9_-]{1,200}$/)
+  @Matches(CURSOR_RE)
   cursor?: string;
 }
 

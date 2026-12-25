@@ -33,7 +33,9 @@ import { ConfluxNodeService } from './conflux-node.service';
  * ingestion (`inventory/otlp.controller.ts`, held to its own bearer), the
  * certificate authorities' distribution point (`pki/pki.public.controller.ts`,
  * published files only), and inbound IdP webhooks/SCIM
- * (`idp/idp-inbound.controller.ts`, held to connector secrets/tokens) -- and
+ * (`idp/idp-inbound.controller.ts`, inbound webhooks/SCIM held to connector
+ * secrets/tokens plus `workload/commission` and `workload/renew` held to OIDC
+ * workload JWTs) -- and
  * `@Public()` is **not the same as unauthenticated**: the bearer presented is
  * checked in the service, in constant time, against a per-node secret sealed in
  * the database. What it is public *to* is `JwtAuthGuard`, which knows only about

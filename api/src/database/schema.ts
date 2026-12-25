@@ -107,9 +107,10 @@ export const guardian = pgTable(
      * A different date and a different remedy, which is why it is not folded
      * into the realm's own expiry. Renewing does not move it: it is the link
      * between us and the realm above this one, and only we can renew that. Past
-     * it this realm is cut off from ours and **keeps running within itself**, so
-     * it is a reachability date rather than an outage, and nothing on this side
-     * acts on it. It is surfaced to the operator and gates nothing.
+     * it existing nodes and sub-realms keep running within the cut subtree,
+     * while `anchor` (`realm.CanIssue` and `CheckChain`) freezes new issuance
+     * and renewal beneath the expired delegation until a fresh one is adopted.
+     * It is surfaced to the operator as a reachability date.
      */
     severedAt: timestamp('severed_at', { withTimezone: true }),
 
@@ -167,11 +168,10 @@ export const guardian = pgTable(
     /**
      * The last time the delegation renewal ran, and what went wrong if it did.
      *
-     * Recorded rather than thrown, because **a failed renewal must not stop this
-     * guardian issuing or renewing its own nodes.** What a lapse costs is our
-     * bootstrap, our relays and our anchors as peers; the operator's own tree
-     * goes on working, and a control plane that refused to sign because it could
-     * not reach us would be the outage the tree is designed not to have.
+     * Recorded rather than thrown: existing nodes and sub-realms keep running
+     * within the cut subtree, while once the delegation passes `notAfter`,
+     * `anchor` (`realm.CanIssue` and `CheckChain`) freezes new issuance and
+     * renewal beneath the expired link until a fresh delegation is adopted.
      */
     lastRenewalAt: timestamp('last_renewal_at', { withTimezone: true }),
     lastRenewalError: text('last_renewal_error'),
@@ -237,10 +237,9 @@ export const realms = pgTable(
     /**
      * The private half, sealed.
      *
-     * This is what makes the deployment self-hosting: with it this guardian
-     * admits its own anchors and delegates its own sub-realms without asking
-     * anybody, for as long as it likes, whatever happens to the link above it.
-     * It is passed to the daemon **inline** on every signature and written to no
+     * With it this guardian admits its own anchors and delegates its own
+     * sub-realms without asking anybody while its delegation is live. It is
+     * passed to the daemon **inline** on every signature and written to no
      * filesystem at any point.
      */
     rootSeed: jsonb('root_seed').$type<Sealed>().notNull(),
@@ -268,8 +267,10 @@ export const realms = pgTable(
      *
      * A sub-realm's guardian renews on its own schedule, with its own key; the
      * guardian realm's is the delegation from above, renewed through traveller
-     * or a re-issued credential. Past it the realm is cut from the one above
-     * and keeps running within itself. A sub-realm's node credentials are
+     * or a re-issued credential. Past it existing nodes and sub-realms keep
+     * running inside the cut subtree, while `anchor` (`realm.CanIssue` and
+     * `CheckChain`) refuses new issuance and renewal beneath the expired link
+     * until a fresh delegation is adopted. A sub-realm's node credentials are
      * clamped to this date while guardian can re-sign it (`credentialWindow`),
      * so its nodes come back for a fresh chain before it arrives and carry the
      * renewed delegation with them; the guardian realm's never are.

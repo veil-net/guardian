@@ -28,6 +28,9 @@ import type { AnyPgColumn } from 'drizzle-orm/pg-core';
 export const MAX_PAGE = 1000;
 export const DEFAULT_PAGE = 100;
 
+/** Valid base64url cursor token (`next` from a previous page). */
+export const CURSOR_RE = /^[A-Za-z0-9_-]{1,200}$/;
+
 /** `?from&to&limit&cursor`, as every paged record takes them. */
 export class RangeQueryDto {
   /** From this instant, inclusive. ISO 8601. */
@@ -52,7 +55,7 @@ export class RangeQueryDto {
   /** The `next` a previous page gave, unchanged. */
   @IsOptional()
   @IsString()
-  @Matches(/^[A-Za-z0-9_-]{1,200}$/)
+  @Matches(CURSOR_RE)
   cursor?: string;
 }
 

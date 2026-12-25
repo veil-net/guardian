@@ -957,7 +957,11 @@ export function scrubBindings(
       (match) => match.replace(/"(?:\\.|[^"\\])*"$/, '"…"'),
     )
     .replace(/allow_taints "(?:\\.|[^"\\])*"/gi, 'allow_taints "…"')
-    .replace(/@[^\s,"]+/g, '@…');
+    .replace(
+      /(\bentry "(?:\\.|[^"\\@])*@)(?:\\.|[^"\\])*"|@[^\s,]+/gi,
+      (_match, quotedEntryPrefix?: string) =>
+        quotedEntryPrefix ? `${quotedEntryPrefix}…"` : '@…',
+    );
 }
 
 function joinList(items: readonly string[], conjunction: 'and' | 'or'): string {

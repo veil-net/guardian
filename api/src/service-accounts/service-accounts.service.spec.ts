@@ -955,7 +955,7 @@ describe('ServiceAccountsService & prefix fence', () => {
       expect(sets).toEqual([]);
     });
 
-    it('refuses compliance:read when creating or updating a service account with realmScope !== all (A3)', async () => {
+    it('refuses compliance:read and compliance:write when creating or updating a service account with realmScope !== all (A3)', async () => {
       const { db, sets } = tableDb(
         {
           service_accounts: [
@@ -989,7 +989,9 @@ describe('ServiceAccountsService & prefix fence', () => {
           },
           actor,
         ),
-      ).rejects.toThrow(/compliance:read/);
+      ).rejects.toThrow(
+        'compliance:read and compliance:write require realmScope "all".',
+      );
 
       await expect(
         service.update(
@@ -997,7 +999,9 @@ describe('ServiceAccountsService & prefix fence', () => {
           { scopes: ['realms:read', 'compliance:read'] },
           actor,
         ),
-      ).rejects.toThrow(/compliance:read/);
+      ).rejects.toThrow(
+        'compliance:read and compliance:write require realmScope "all".',
+      );
       await expect(
         service.create(
           {
@@ -1009,14 +1013,18 @@ describe('ServiceAccountsService & prefix fence', () => {
           },
           actor,
         ),
-      ).rejects.toThrow(/compliance:read/);
+      ).rejects.toThrow(
+        'compliance:read and compliance:write require realmScope "all".',
+      );
       await expect(
         service.update(
           'sa-uuid-1',
           { scopes: ['realms:read', 'compliance:write'] },
           actor,
         ),
-      ).rejects.toThrow(/compliance:read/);
+      ).rejects.toThrow(
+        'compliance:read and compliance:write require realmScope "all".',
+      );
       expect(sets).toEqual([]);
     });
   });

@@ -898,13 +898,6 @@ describe('IdP single-insert sealing and dstPrefix alignment', () => {
           };
         },
       }),
-      update: () => ({
-        set: () => ({
-          where: () => ({
-            returning: () => Promise.resolve([mappingRow]),
-          }),
-        }),
-      }),
     } as unknown as Database;
     const idpSvc = new IdpService(
       db,

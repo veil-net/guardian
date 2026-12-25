@@ -70,8 +70,10 @@ export async function writeInSlicesInTx<R>(
 }
 
 /**
- * One statement. `db` is the pool, or the transaction of a larger batch, in
- * which the statement runs under a savepoint: a refusal would otherwise end it.
+ * One statement. `pool` is the pool unless the caller already holds a
+ * transaction (`writeInSlicesInTx`), in which case `pool` is `undefined`.
+ * `db` is that pool or transaction; inside a transaction the statement runs
+ * under a savepoint because a refusal would otherwise abort it.
  */
 async function slice<R>(
   pool: Database | undefined,

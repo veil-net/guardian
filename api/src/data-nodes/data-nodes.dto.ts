@@ -16,6 +16,7 @@ import {
 } from 'class-validator';
 import { Type } from 'class-transformer';
 
+import { CURSOR_RE } from '../common/paging';
 import { TAINT } from '../conflux-node/conflux-node.dto';
 import { ANCHOR_ID } from '../conflux-node/conflux-node.manifest';
 import type {
@@ -665,7 +666,7 @@ export class DataAuditQueryDto {
 
   @IsOptional()
   @IsString()
-  @Matches(/^[A-Za-z0-9_-]{1,200}$/)
+  @Matches(CURSOR_RE)
   cursor?: string;
 }
 

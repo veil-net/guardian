@@ -149,11 +149,16 @@ export class RealmService {
         severedAt: guardian.severedAt,
       })
       .from(realms)
-      .innerJoin(guardian, sql`true`)
+      .leftJoin(guardian, sql`true`)
       .where(isNull(realms.parentRealmId))
       .limit(1);
 
     if (!row) return null;
+    if (!row.genesis) {
+      throw new ServiceUnavailableException(
+        'No realm credential is installed.',
+      );
+    }
 
     return {
       genesis: row.genesis,

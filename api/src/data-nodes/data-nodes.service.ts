@@ -49,11 +49,13 @@ import {
 } from '../observability/prometheus.client';
 import { nodesMatcher } from '../observability/promql';
 import {
-  connectPeerBestEffort,
   isMissingWirePolicyError,
   runWireAction,
 } from '../policies/policy-wire';
-import { controlError } from '../realm-control/control.errors';
+import {
+  connectPeerBestEffort,
+  controlError,
+} from '../realm-control/control.errors';
 import { ControlEventsService } from '../realm-control/control-events.service';
 import { scrubBindings } from '../realm-control/realm-control.service';
 import { toNanos as dateToNanos } from '../realm/realm.chain';

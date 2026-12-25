@@ -11,15 +11,11 @@ import type { Actor } from '../common/actor';
 import type { ControlAction } from '../database/schema';
 import type { ControlEventsService } from '../realm-control/control-events.service';
 import {
-  CONNECT_MS,
-  connectPeerBestEffort,
   controlError,
   withScrubbedMessage,
 } from '../realm-control/control.errors';
 import { parseIpv4, parseIpv6Groups } from '../realm-control/realm-control.dto';
 import { scrubBindings } from '../realm-control/realm-control.service';
-
-export { CONNECT_MS, connectPeerBestEffort, withScrubbedMessage };
 
 /**
  * Narrow check matching only `anchor`'s absence errors for policy deletion

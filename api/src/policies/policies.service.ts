@@ -67,9 +67,9 @@ import {
   type SimulationResult,
   type UpdatePolicyDto,
 } from './policies.dto';
+import { connectPeerBestEffort } from '../realm-control/control.errors';
 import {
   cidrContains,
-  connectPeerBestEffort,
   ipInCidr,
   isMissingWirePolicyError,
   runWireAction,
