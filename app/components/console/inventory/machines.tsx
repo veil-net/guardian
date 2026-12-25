@@ -10,7 +10,7 @@ import { CopyButton } from "@/components/console/copy-button"
 import { DataPager, usePager } from "@/components/console/data-pager"
 import { DataToolbar, NoMatch, TableRefresh, TableSearch } from "@/components/console/data-toolbar"
 import { InfoTip } from "@/components/console/info-tip"
-import { MACHINE_STATE, observeCommand, type InventoryParams } from "@/components/console/inventory/vocabulary"
+import { MACHINE_STATE, observeCommand, type ConfluxShape, type InventoryParams } from "@/components/console/inventory/vocabulary"
 import {
   dataPanel,
   dataPanelBody,
@@ -28,6 +28,7 @@ import {
 import { useConsole } from "@/hooks/use-console"
 import type { Refresh } from "@/hooks/use-refresh"
 import type { ApiInventoryMachine } from "@/lib/guardian/api-types"
+import type { ConfluxNode } from "@/lib/guardian/types"
 import { ago } from "@/lib/guardian/format"
 import { ReadError } from "@/components/console/states"
 
@@ -102,7 +103,7 @@ export function InventoryMachines({
             <ul aria-label="Nodes" className="divide-y md:hidden">
               {pageRows.map((m) => (
                 <li key={`${m.realmId}:${m.nodeId}`}>
-                  <MachineListItem m={m} address={g.nodeById(m.nodeId)?.address ?? null} />
+                  <MachineListItem m={m} node={g.nodeById(m.nodeId)} />
                 </li>
               ))}
             </ul>
@@ -149,8 +150,12 @@ export function InventoryMachines({
 }
 
 /** How to turn the observer on, on the node itself. */
-function TurnItOn({ className }: { className?: string }) {
-  const command = observeCommand(useConsole().deployment.otlpEndpoint)
+function TurnItOn({ node, className }: { node?: ConfluxNode; className?: string }) {
+  const g = useConsole()
+  const shape: ConfluxShape | undefined = node
+    ? { genesis: g.isGenesis(node), gateway: node.gateway, observer: node.observer, dataNode: node.dataNode }
+    : undefined
+  const command = observeCommand(g.deployment.otlpEndpoint, shape)
   return (
     <div className={cn("flex items-center gap-2", className)}>
       <span className="text-xs text-muted-foreground max-md:hidden">Enable observer:</span>
@@ -190,7 +195,7 @@ function MachineRow({ m }: { m: ApiInventoryMachine }) {
       </TableCell>
       {m.state === "not-observing" ? (
         <TableCell colSpan={3} className={tableCell}>
-          <TurnItOn />
+          <TurnItOn node={node} />
         </TableCell>
       ) : (
         <>
@@ -221,7 +226,7 @@ function MachineRow({ m }: { m: ApiInventoryMachine }) {
 }
 
 /** One node on a phone: the row opens its sheet; one with the observer off says how to turn it on. */
-function MachineListItem({ m, address }: { m: ApiInventoryMachine; address: string | null }) {
+function MachineListItem({ m, node }: { m: ApiInventoryMachine; node?: ConfluxNode }) {
   const g = useConsole()
   const state = MACHINE_STATE[m.state]
   const detail =
@@ -229,7 +234,7 @@ function MachineListItem({ m, address }: { m: ApiInventoryMachine; address: stri
       ? `${thousands(m.records)} records · ${ago(m.lastRecordAt)}`
       : m.state === "silent"
         ? "no records yet"
-        : address
+        : (node?.address ?? null)
   return (
     <>
       <button
@@ -251,7 +256,7 @@ function MachineListItem({ m, address }: { m: ApiInventoryMachine; address: stri
         {m.safePct !== null && <span className="shrink-0 font-mono text-xs">{m.safePct}%</span>}
         <ChevronRightIcon aria-hidden className="size-4 shrink-0 text-muted-foreground" />
       </button>
-      {m.state === "not-observing" && <TurnItOn className="px-4 pb-3 pl-8.5" />}
+      {m.state === "not-observing" && <TurnItOn node={node} className="px-4 pb-3 pl-8.5" />}
     </>
   )
 }

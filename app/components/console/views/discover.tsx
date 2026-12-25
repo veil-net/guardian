@@ -141,7 +141,7 @@ function Discover() {
     if (data.summary.pairs === 0)
       return (
         <>
-          <NothingAssessed observers={inventoryHref({ realm: scope.realm, window: scope.window, tab: "observers" })} />
+          <NothingAssessed observers={inventoryHref({ realm: scope.realm, window: scope.window, tab: "observers" })} realm={scope.realm} />
           {held}
         </>
       )

@@ -634,6 +634,49 @@ test.describe("observers", () => {
     await expect(nodeSheet(page, "gateway-1")).toBeVisible()
   })
 
+  test("each node shape shows its own enable command", async ({ page }) => {
+    // Dedicated data node (ws-ops-01): conflux datanode --observe
+    await page.route(/\/api\/guardian\/realms\/office\/inventory\/machines\?/, async (route) => {
+      const response = await route.fetch()
+      const body = (await response.json()) as { name: string; state: string }[]
+      const next = body.map((m) =>
+        m.name === "ws-ops-01" ? { ...m, state: "not-observing", records: 0, lastRecordAt: null, safePct: null } : m
+      )
+      await route.fulfill({ response, json: next })
+    })
+    await page.goto("/discover/inventory?realm=office&tab=observers&coverage=not-observing")
+    await expect(page.getByText("sudo conflux datanode --observe --export guardian.example.gov:443").filter({ visible: true })).toHaveCount(1)
+
+    // Genesis node (genesis-1): conflux seed --observe
+    await page.route(/\/api\/guardian\/realms\/g\/inventory\/machines\?/, async (route) => {
+      const response = await route.fetch()
+      const body = (await response.json()) as { name: string; state: string }[]
+      const next = body.map((m) =>
+        m.name === "genesis-1" ? { ...m, state: "not-observing", records: 0, lastRecordAt: null, safePct: null } : m
+      )
+      await route.fulfill({ response, json: next })
+    })
+    await page.goto("/discover/inventory?realm=g&tab=observers&coverage=not-observing")
+    await expect(page.getByText("sudo conflux seed --observe --export guardian.example.gov:443").filter({ visible: true })).toHaveCount(1)
+
+    // Observer-only node: conflux observe (no --observe)
+    await page.route(/\/api\/guardian\/realms\/office\/nodes$/, async (route) => {
+      const response = await route.fetch()
+      const body = (await response.json()) as Record<string, unknown>[]
+      body.push({ ...body[0], id: "n-obs-test", name: "scan-test", observer: true, gateway: false, dataNode: false, flows: false, address: null })
+      await route.fulfill({ response, json: body })
+    })
+    await page.unroute(/\/api\/guardian\/realms\/office\/inventory\/machines\?/)
+    await page.route(/\/api\/guardian\/realms\/office\/inventory\/machines\?/, async (route) => {
+      const response = await route.fetch()
+      await route.fulfill({
+        response,
+        json: [{ realmId: "office", nodeId: "n-obs-test", name: "scan-test", state: "not-observing", records: 0, lastRecordAt: null, safePct: null }],
+      })
+    })
+    await page.goto("/discover/inventory?realm=office&tab=observers&coverage=not-observing")
+    await expect(page.getByText("sudo conflux observe --export guardian.example.gov:443").filter({ visible: true })).toHaveCount(1)
+  })
 })
 
 test("a realm nothing has been seen in says how to start, and never 0 at risk", async ({ page }) => {
@@ -645,6 +688,27 @@ test("a realm nothing has been seen in says how to start, and never 0 at risk", 
   await expect(page.getByText("sudo conflux up --observe --export guardian.example.gov:443")).toBeVisible()
   await page.getByRole("link", { name: "View observers" }).click()
   await expect(page.getByRole("button", { name: /^Open bench-3/ })).toBeVisible()
+})
+
+test("empty inventory adapts its command to the realm's node shapes", async ({ page }) => {
+  const empty = async (route: import("@playwright/test").Route) => {
+    const response = await route.fetch()
+    const body = await response.json()
+    body.summary = { ...body.summary, pairs: 0 }
+    body.services = []
+    await route.fulfill({ response, json: body })
+  }
+  // All-genesis realm (g): conflux seed --observe
+  await page.route(/\/api\/guardian\/realms\/g\/inventory\?/, empty)
+  await page.goto("/discover/inventory?realm=g")
+  await expect(page.getByText("sudo conflux seed --observe --export guardian.example.gov:443")).toBeVisible()
+
+  // Mixed-role realm (office has tunnel + dedicated data nodes): points to Observers tab
+  await page.route(/\/api\/guardian\/realms\/office\/inventory\?/, empty)
+  await page.goto("/discover/inventory?realm=office")
+  await expect(page.getByText(/different roles/i)).toBeVisible()
+  await expect(page.getByText(/sudo conflux /)).toHaveCount(0)
+  await expect(page.getByRole("link", { name: "View observers" })).toBeVisible()
 })
 
 test("a window and a realm are asked of the API", async ({ page }) => {
