@@ -1015,22 +1015,26 @@ export class RealmService {
     by: string,
   ): Promise<RealmRow> {
     const realm = await this.findActive(id);
+    const set: Partial<Pick<RealmRow, 'name' | 'description'>> = {};
+    if (changes.name !== undefined) set.name = changes.name;
+    if (changes.description !== undefined)
+      set.description = changes.description;
+    if (Object.keys(set).length === 0) return realm;
 
     try {
       const [row] = await this.db
         .update(realms)
         // Not `updatedAt`: that marks the chain's signing, which a name is
         // not (see `renewDelegations`).
-        .set({
-          name: changes.name ?? realm.name,
-          description: changes.description ?? realm.description,
-        })
-        .where(eq(realms.id, id))
+        .set(set)
+        .where(and(eq(realms.id, id), eq(realms.status, 'active')))
         .returning();
+      if (!row) throw new ConflictException('Realm is archived');
       this.logger.log(`Renamed realm ${realm.name} to ${row.name} for ${by}`);
 
       return row;
     } catch (error) {
+      if (error instanceof ConflictException) throw error;
       // Another active realm's name is a 409, as it is when minting.
       throw this.translate(error, changes.name ?? realm.name, realm.cidr);
     }

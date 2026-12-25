@@ -876,44 +876,41 @@ export class ConfluxNodeService {
         'guardian.idpConnectors',
       ) === true
     ) {
-      const [idpSettings] = await this.db
-        .select()
-        .from(idpRealmSettings)
-        .where(eq(idpRealmSettings.realmId, realm.id))
-        .limit(1);
-      if (idpSettings?.credentialLifetimeHours) {
-        days = Math.min(days, idpSettings.credentialLifetimeHours / 24);
-      }
-      if (idpSettings?.requireCompliantPostureOnRenew) {
-        const links = await this.db
+      const [[idpSettings], linkedConnectors] = await Promise.all([
+        this.db
+          .select()
+          .from(idpRealmSettings)
+          .where(eq(idpRealmSettings.realmId, realm.id))
+          .limit(1),
+        this.db
           .select({
+            failMode: idpConnectors.failMode,
+            lastSyncStatus: idpConnectors.lastSyncStatus,
+            enabled: idpConnectors.enabled,
             postureState: idpIdentityLinks.postureState,
             userDisabled: idpIdentityLinks.userDisabled,
           })
           .from(idpIdentityLinks)
-          .where(eq(idpIdentityLinks.nodeId, row.id));
-        if (links.some((l) => l.userDisabled)) {
+          .innerJoin(
+            idpConnectors,
+            eq(idpIdentityLinks.connectorId, idpConnectors.id),
+          )
+          .where(eq(idpIdentityLinks.nodeId, row.id)),
+      ]);
+      if (idpSettings?.credentialLifetimeHours) {
+        days = Math.min(days, idpSettings.credentialLifetimeHours / 24);
+      }
+      if (idpSettings?.requireCompliantPostureOnRenew) {
+        // Evaluated over all returned links (including disabled connectors)
+        // before the fail-closed connector loop below.
+        if (linkedConnectors.some((l) => l.userDisabled)) {
           throw await refuse('linked IdP user is disabled');
         }
-        if (links.some((l) => l.postureState !== 'compliant')) {
+        if (linkedConnectors.some((l) => l.postureState !== 'compliant')) {
           throw await refuse('linked IdP device posture is not compliant');
         }
       }
       // Enforce failMode='fail-closed' on any connector linked to this node.
-      const linkedConnectors = await this.db
-        .select({
-          failMode: idpConnectors.failMode,
-          lastSyncStatus: idpConnectors.lastSyncStatus,
-          enabled: idpConnectors.enabled,
-          postureState: idpIdentityLinks.postureState,
-          userDisabled: idpIdentityLinks.userDisabled,
-        })
-        .from(idpIdentityLinks)
-        .innerJoin(
-          idpConnectors,
-          eq(idpIdentityLinks.connectorId, idpConnectors.id),
-        )
-        .where(eq(idpIdentityLinks.nodeId, row.id));
       for (const lc of linkedConnectors) {
         if (!lc.enabled || lc.failMode !== 'fail-closed') continue;
         if (lc.userDisabled) {
@@ -1336,43 +1333,6 @@ export class ConfluxNodeService {
   }
 
   // --- ownership -----------------------------------------------------------
-
-  /**
-   * Hands a node to another account, and records who did it.
-   *
-   * One transaction, with the row locked: the change and its control event
-   * are written together or not at all, so two managers at once cannot both
-   * win while only one is on the record. The account is the caller's to
-   * check (an enabled person, `AccountsService.ownerFor`), and is held in it
-   * against its deletion (`holdOwner`). Naming the owner it already has
-   * changes nothing and records nothing.
-   *
-   * A revoked node keeps the owner it had: the record says whose it was when
-   * it was withdrawn, which is the question an assessor asks of it.
-   */
-  async setOwner(
-    realmId: string,
-    id: string,
-    owner: NodeOwner,
-    actor: Actor,
-  ): Promise<NodeRow> {
-    return this.updateNode(realmId, id, { owner }, actor);
-  }
-
-  /**
-   * Updates an active genesis node's stream-fallback listener settings, and
-   * records who changed it (`fallback-changed`) in the same transaction.
-   *
-   * Writing the same settings already held changes nothing and records nothing.
-   */
-  async setFallback(
-    realmId: string,
-    id: string,
-    input: UpdateNodeFallbackDto,
-    actor: Actor,
-  ): Promise<NodeRow> {
-    return this.updateNode(realmId, id, { fallback: input }, actor);
-  }
 
   /**
    * Atomically applies owner and/or stream-fallback updates to an active node

@@ -168,7 +168,23 @@ describe('RealmService delegation renewal', () => {
     const { service, updates } = setup();
 
     await service.rename('root', { name: 'renamed' }, 'subject-1');
-    expect(updates).toEqual([{ name: 'renamed', description: undefined }]);
+    expect(updates).toStrictEqual([{ name: 'renamed' }]);
+  });
+
+  it('throws 409 Realm is archived when the realm is archived between check and rename UPDATE', async () => {
+    const { service } = setup();
+    const db = (service as unknown as { db: Database }).db;
+    jest.spyOn(db, 'update').mockReturnValueOnce({
+      set: () => ({
+        where: () => ({
+          returning: () => Promise.resolve([]),
+        }),
+      }),
+    } as never);
+
+    await expect(
+      service.rename('root', { name: 'renamed' }, 'subject-1'),
+    ).rejects.toThrow('Realm is archived');
   });
 
   it('adopts a renewal that changes nothing material as nothing at all', async () => {
