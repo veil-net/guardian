@@ -43,9 +43,9 @@ Unrecognised fields are preserved verbatim across renewals: `enrol.Manifest` sto
 | `useExit` | Yes | Always `false`; `conflux` only enables exit routing via explicit CLI flags |
 | `relay` | Genesis (`true`) / CLI control (`false`) | `true` on genesis nodes (`conflux seed`), `false` on CLI control manifests |
 | `listenPort` | Genesis nodes only | Public listen port from `publicAddr` (overridable via `--port`) |
-| `fallbackListen`, `fallbackDomain`, `fallbackPath` | Genesis nodes with fallback enabled | TCP fallback listener (`:<port>`), optional ACME domain (`tls: "acme"`), and HTTPS path when HTTPS carrier is enabled; imported once at `conflux enrol` |
+| `fallbackListen`, `fallbackDomain`, `fallbackPath`, `fallbackAfter` | Genesis nodes with fallback enabled | TCP fallback listener (`:<port>`), optional ACME domain (`tls: "acme"`), HTTPS path when HTTPS carrier is enabled, and optional `fallbackAfter` duration (`seedFallback` in `conflux/internal/cli/enrol.go`); imported once at `conflux enrol` |
 | `gateway`, `exit` | Gateway members only | `gateway: true` (and `exit: true` for internet exit). Used by `conflux enrol` strictly to print the matching `Next:` command hint (`conflux up --serve-exit --gateway` or `conflux up --gateway --subnet SUBNET`); never applied automatically |
-| `dataNode`, `outboundOnly` | Optional boolean hints | `dataNode: true` (commissioned as a PQC RAID data node; `conflux`-only) and `outboundOnly: true` (commissioned as outbound-only; also read directly by `anchorctl start -manifest`). Used by `conflux enrol` strictly to print the matching `Next:` command hint (`conflux datanode`, `--data`, or `--outbound-only`); never applied automatically by `conflux enrol` |
+| `dataNode`, `outboundOnly` | Optional boolean hints | `dataNode: true` (commissioned as a PQC RAID data node; `conflux`-only) and `outboundOnly: true` (commissioned as outbound-only; also read directly by `anchorctl start -manifest`). Used by `conflux enrol` strictly to print the matching `Next:` command hint (`conflux datanode`, `--data`, or `--outbound-only`); never applied automatically by `conflux enrol`. When both `outboundOnly: true` and `dataNode: true` are set (without `exit`/`gateway`), `conflux enrol` prints `conflux up --outbound-only --data` rather than `conflux datanode` because `conflux datanode` has no outbound-only mode hint |
 
 ---
 
@@ -134,7 +134,7 @@ Response:
 
 ### Client retry behaviour and rate limits
 
-`conflux` enforces HTTPS, same-host checks (max 2 same-host redirects), a 30-second timeout, and a 1 MiB response cap. It renews at two-thirds of `issuedAt..notAfter` (or on startup if due or if clock skew previously exceeded 10 minutes). Running nodes retry failures once per minute; nodes starting on an expired credential retry with exponential backoff from 1 s to 30 s. Any non-2xx status is treated as a failure.
+`conflux` enforces HTTPS, same-host checks (max 2 same-host redirects), a 30-second timeout, and a 1 MiB response cap. It renews at two-thirds of `issuedAt..notAfter` (or earlier when `anchorctl events` emits `cred-renewal-due`, configured via `--cred-renewal-lead` on `up`/`proxy`; or on startup if due or if clock skew previously exceeded 10 minutes). Running nodes retry failures once per minute; nodes starting on an expired credential retry with exponential backoff from 1 s to 30 s. Any non-2xx status is treated as a failure.
 
 Guardian's rate limiter accommodates normal retries while capping abuse:
 
@@ -157,7 +157,7 @@ IPv6 addresses are bucketed by `/64`.
 
 Guardian allocates a per-node overlay IPv4 CIDR (for example `10.20.0.7/24`) from the sub-realm's pool and writes it into `ipv4`. `conflux enrol` imports it once into `conflux.json` (overridable via `conflux enrol --ipv4`) and does not re-read it on subsequent boots. If omitted, the node runs IPv6-only using its identity-derived overlay address.
 
-`conflux` rejects non-unicast host addresses (loopback, link-local, multicast, broadcast), `/0`, and `198.18.0.0/15` (reserved for `anchor`'s IPv4 translation). Guardian rejects sub-realm CIDRs overlapping those ranges or `0.0.0.0/8` at realm creation. When commissioning, Guardian assigns the lowest free IP unless an explicit address is requested (returning `400` if outside the realm range and `409` if already allocated to an active node).
+`conflux`'s `ParseOverlayIPv4` (`internal/config/spec.go`) rejects non-IPv4 addresses, non-global-unicast addresses (loopback, link-local, multicast, broadcast), and `/0`. It does **not** reject `198.18.0.0/15`; Guardian rejects sub-realm CIDRs overlapping non-unicast ranges, `0.0.0.0/8`, or `198.18.0.0/15` (reserved for `anchor`'s IPv4 translation) at realm creation. When commissioning, Guardian assigns the lowest free IP unless an explicit address is requested (returning `400` if outside the realm range and `409` if already allocated to an active node).
 
 ### `taints`
 
@@ -199,9 +199,9 @@ Optional; when present, it matches `anchor.v1.ExportConfig` protojson field-for-
 
 - **Identity overwrite:** The Guardian Collector replaces `guardian_node` with the authenticated username from the `authorization` header so a node cannot spoof another node's metrics.
 - **`caCert`:** Under `GUARDIAN_TLS=internal`, Guardian embeds the stack CA PEM (base64-encoded inside `inline`) so nodes verify the Collector without installing a host CA. Under external/ACME TLS or `insecure: true`, `caCert` is omitted.
-- **`flows`:** Controls `anchor`'s flow observer (`conflux up --observe`). The observer and OTLP export run under the node's credential and pause export while the credential has expired or the realm chain is isolated/cut (`CredExpired() || RealmIsolated()`), while in-band telemetry pull continues within the realm.
+- **`flows`:** Controls `anchor`'s flow observer (`conflux up --observe`), probe summaries (`anchor.observed_probe`), relayed circuits (`anchor.circuit`), refusal rollups and host-defense alerts (`anchor.refused` with `stage="host_defense"`), and DataNode operation records (`anchor.data_op`). The observer and OTLP export run under the node's credential and pause export while the credential has expired or the realm chain is isolated/cut (`CredExpired() || RealmIsolated()`), while in-band telemetry pull continues within the realm.
 - **Separate collector secret:** Each node receives a distinct `collectorSecret` so compromising the Collector cannot yield renewal credentials.
-- **Import-once semantics:** `conflux enrol` validates the entire block (`Validate` in `internal/config/export.go` — rejecting invalid endpoints, unknown fields, missing signals, or malformed mTLS pairs, aborting enrolment on error) and copies it once into `conflux.json` if no `export` block already exists. Subsequent boots use `conflux.json` directly.
+- **Import-once semantics:** `conflux enrol` validates the entire block (`Validate` in `internal/config/export.go` — rejecting invalid endpoints, unknown fields, missing signals, or malformed mTLS pairs, aborting enrolment on error) and copies it once into `conflux.json` if no `export` block already exists. Subsequent boots use `conflux.json` directly: `conflux` strips any `export` field via `Manifest.WithoutExport` before handing the envelope to `anchorctl start` or `observe -start` (leaving `manifest.b64` untouched on disk), so `anchorctl` never re-applies the manifest's `export` block over `conflux.json`.
 
 ---
 
@@ -240,7 +240,7 @@ When `GUARDIAN_CONSOLE_CONTROL=off`, `POST /realms/:id/control-credentials` issu
 | `renewalUrl`, `renewalAuth`, `renewalSecret` | **All omitted** so `conflux` treats the manifest as fixed-term |
 | `ipv4`, `export`, `listenPort`, `lanDiscovery` | Omitted |
 
-Operators install the manifest on a host without an existing `conflux` credential, run control commands (`conflux connect`, `block`, `unblock`, `taints`, `subnets`, `policy-rules`, `rate-limits`, `residency`, `canary`, `active-defense`, `crypto-gate`, `dns`, `quarantine`, `unquarantine`, `jit`, `revoke-jit`, `kill-flows`, `rekey`, `data-acl`, `data-freeze`), and clean up with `conflux uninstall --yes`.
+Operators install the manifest on a host without an existing `conflux` credential, run control commands (`conflux connect`, `block`, `unblock`, `blocks`, `quarantine`, `unquarantine`, `quarantines`, `jit`, `revoke-jit`, `jits`, `taints`, `subnets`, `telemetry`, `kill-flows`, `rekey`, `snapshot`, `policy-rules`, `rate-limits`, `residency`, `canary`, `active-defense`, `host-defense`, `crypto-gate`, `dns`, `data`, `data-acl`, `data-freeze`), and clean up with `conflux uninstall --yes`.
 
 ---
 
