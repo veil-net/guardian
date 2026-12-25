@@ -110,6 +110,7 @@ describe('ConfluxPin refusals', () => {
     genesis,
     chain: Buffer.from('chain'),
     rootSeed: Buffer.from('seed'),
+    severedAt: null,
   };
   const pinned = (details: string) =>
     mapGrpcError(
