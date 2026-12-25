@@ -33,6 +33,7 @@ const TREE: Tree = {
   genesis: 'ab',
   chain: Buffer.from('chain'),
   rootSeed: Buffer.from('seed'),
+  severedAt: null,
 };
 
 /**
@@ -770,6 +771,25 @@ describe('ConfluxUpdater', () => {
 
       await expect(off.onApplicationBootstrap()).resolves.toBeUndefined();
       expect(prove).not.toHaveBeenCalled();
+    });
+
+    it('defers without restarting or refusing when notAfter is future and severedAt is past', async () => {
+      const older = binary.live!;
+      tree = {
+        ...TREE,
+        notAfter: new Date(Date.now() + 86_400_000),
+        severedAt: new Date(Date.now() - 60_000),
+      };
+      publish(build(true));
+
+      const result = await updater.update();
+      expect(result.changed).toBe(false);
+      expect(result.anchordRestarted).toBe(false);
+      expect(result.status.refused).toBeNull();
+      expect(result.status.lastError).toMatch(/severed|expired/);
+      expect(prove).not.toHaveBeenCalled();
+      expect(binary.live!.release.commit).toBe(older.release.commit);
+      expect(daemon.shelf).toEqual([]);
     });
 
     it('defers without refusing when pin proof fails with anchord 4b7da325 BadRequestException on expired delegation', async () => {

@@ -387,13 +387,21 @@ export class ConfluxUpdater implements OnApplicationBootstrap, OnModuleDestroy {
         new Error('no realm credential'),
       );
     }
-    if (tree.notAfter && tree.notAfter.getTime() <= Date.now()) {
+    const now = Date.now();
+    if (
+      (tree.notAfter && tree.notAfter.getTime() <= now) ||
+      (tree.severedAt && tree.severedAt.getTime() <= now)
+    ) {
       rmSync(dir, { recursive: true, force: true });
 
+      const cut =
+        tree.severedAt && tree.severedAt.getTime() <= now
+          ? 'severed'
+          : 'expired';
       return failed(
         `conflux ${doc.tag_name} includes a new anchord, and its pin cannot ` +
-          "be verified while this guardian's realm delegation is expired",
-        new Error('realm delegation expired'),
+          `be verified while this guardian's realm delegation is ${cut}`,
+        new Error(`realm delegation ${cut}`),
       );
     }
 

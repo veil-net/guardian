@@ -567,6 +567,28 @@ describe('conflux releases', () => {
       ).resolves.toBe(false);
     });
 
+    it('is not, when the release document lists an anchoradmin asset', async () => {
+      publish();
+      const release = await stage();
+      const listed = await doc();
+      const poisoned: ReleaseDocument = {
+        ...listed,
+        assets: [
+          ...listed.assets,
+          {
+            name: 'anchoradmin-linux-amd64',
+            size: 123,
+            digest: `sha256:${'a'.repeat(64)}`,
+            state: 'uploaded',
+          },
+        ],
+      };
+
+      await expect(
+        verifyRelease(join(dir, 'set'), release, poisoned),
+      ).resolves.toBe(false);
+    });
+
     it('is not, once the channel has moved to another release', async () => {
       publish();
       const release = await stage();

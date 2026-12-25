@@ -44,6 +44,7 @@ describe('ConfluxPin against a real anchord', () => {
     genesis: given.credential.genesis,
     chain: given.chain,
     rootSeed: given.key,
+    severedAt: null,
   };
 
   beforeAll(async () => {
@@ -181,13 +182,15 @@ describe('ConfluxPin.tree', () => {
   const given = givenCredential();
 
   it('is the realm held, once one has been ingested', async () => {
+    const severedAt = new Date('2026-12-01T00:00:00.000Z');
+    const notAfter = new Date('2027-01-01T00:00:00.000Z');
     const pin = new ConfluxPin(
       {} as AnchorClient,
       {} as RealmChainVerifier,
       {
         adopted: () => Promise.resolve(true),
-        root: () => Promise.resolve({ chain: 'Y2hhaW4=' }),
-        genesis: () => Promise.resolve('abcd'),
+        root: () => Promise.resolve({ chain: 'Y2hhaW4=', notAfter }),
+        guardianRow: () => Promise.resolve({ genesis: 'abcd', severedAt }),
         rootSeed: () => Buffer.from('seed'),
       } as unknown as RealmService,
       new ConfigService({}),
@@ -197,6 +200,8 @@ describe('ConfluxPin.tree', () => {
       genesis: 'abcd',
       chain: Buffer.from('chain'),
       rootSeed: Buffer.from('seed'),
+      notAfter,
+      severedAt,
     });
   });
 
@@ -222,6 +227,9 @@ describe('ConfluxPin.tree', () => {
       chain: given.chain,
       rootSeed: given.key,
       notAfter: new Date(given.credential.notAfter),
+      severedAt: given.credential.severedAt
+        ? new Date(given.credential.severedAt)
+        : null,
     });
     await expect(none.tree()).resolves.toBeNull();
   });

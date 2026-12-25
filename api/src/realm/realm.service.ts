@@ -1182,7 +1182,7 @@ export class RealmService {
     return (await this.guardianRow()).genesis;
   }
 
-  private async guardianRow(): Promise<{
+  async guardianRow(): Promise<{
     genesis: string;
     severedAt: Date | null;
   }> {
