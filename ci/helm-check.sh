@@ -211,16 +211,48 @@ def check_security_invariants(raw, require_cloudflared=False):
                     rules = re.split(r"(?m)^    - ", m_eg.group(1))[1:]
                     assert rules, "cloudflared NetworkPolicy has empty egress section"
                     for r in rules:
-                        m_ports = re.search(r"(?m)^(?:      )?ports:[ \t]*(.*?)[ \t]*$", r)
-                        assert m_ports, (
-                            "cloudflared NetworkPolicy egress rule must define ports:"
+                        r_lines = r.splitlines()
+                        port_key_matches = []
+                        for line_idx, line in enumerate(r_lines):
+                            stripped = line.strip()
+                            if not stripped or stripped.startswith("#"):
+                                continue
+                            indent = len(line) - len(line.lstrip(" "))
+                            if indent > 6:
+                                continue
+                            if line_idx > 0 and (
+                                stripped.startswith("- ") or stripped == "-"
+                            ):
+                                continue
+                            assert not re.match(r"^\?(?:\s|$)", stripped), (
+                                f"cloudflared NetworkPolicy egress rule must not use explicit YAML key syntax: {stripped!r}"
+                            )
+                            m_key = re.match(
+                                r"^(?:\"([^\"]*)\"|'([^']*)'|([^:\s]+))[ \t]*:[ \t]*(.*?)[ \t]*$",
+                                stripped,
+                            )
+                            if m_key:
+                                key = (
+                                    m_key.group(1)
+                                    if m_key.group(1) is not None
+                                    else (
+                                        m_key.group(2)
+                                        if m_key.group(2) is not None
+                                        else m_key.group(3)
+                                    )
+                                )
+                                if key == "ports":
+                                    port_key_matches.append((line_idx, m_key.group(4)))
+                        assert len(port_key_matches) == 1, (
+                            f"cloudflared NetworkPolicy egress rule must define exactly 1 ports: key, found {len(port_key_matches)}"
                         )
-                        inline_ports = m_ports.group(1).split("#", 1)[0].strip()
+                        port_line_idx, raw_inline_ports = port_key_matches[0]
+                        inline_ports = raw_inline_ports.split("#", 1)[0].strip()
                         assert not inline_ports, (
                             f"cloudflared NetworkPolicy egress rule ports must be a non-empty YAML list, got {inline_ports!r}"
                         )
                         body_lines = []
-                        for line in r[m_ports.end():].splitlines():
+                        for line in r_lines[port_line_idx + 1:]:
                             stripped = line.strip()
                             if not stripped or stripped.startswith("#"):
                                 continue
@@ -534,6 +566,30 @@ bad_ports_cases = [
         "          port: 443\n"
         "          ? endPort\n"
         "          : 65535\n",
+    ),
+    (
+        "duplicate ports key",
+        "      ports:\n"
+        "        - protocol: TCP\n"
+        "          port: 7844\n"
+        "        - protocol: TCP\n"
+        "          port: 443\n"
+        "      ports:\n"
+        "        - protocol: TCP\n"
+        "          port: 22\n"
+        "          endPort: 65535\n",
+    ),
+    (
+        "duplicate double-quoted ports key",
+        "      ports:\n"
+        "        - protocol: TCP\n"
+        "          port: 7844\n"
+        "        - protocol: TCP\n"
+        "          port: 443\n"
+        "      \"ports\":\n"
+        "        - protocol: TCP\n"
+        "          port: 22\n"
+        "          endPort: 65535\n",
     ),
 ]
 assert edge_raw.count(target_ports_block) == 1, "expected unique cloudflared 7844/443 ports block in edge.yaml"

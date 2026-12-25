@@ -919,56 +919,124 @@ function unbound(entry: string): string {
 }
 
 /**
- * Scrubs compartment names from anchor error strings before logging or storing:
- * submitted sensitive taint labels first (so labels containing `@`, `,`,
- * whitespace, or unescaped `"` are matched whole before structural passes split
- * them, while a trailing-`\` raw term excludes `"` from its trailing boundary
- * so it cannot break Go `%q` quote-escape parsing), then Go `%q`-quoted taint
- * validation errors, `allow_taints`, and `@…` subnet bindings.
+ * Scrubs compartment names from anchor error strings before logging or storing
+ * by collecting `[start, end)` intervals from every matcher against the
+ * unmutated original `message` and merging overlapping or touching spans:
+ * submitted sensitive taint labels (skipping raw `\`-trailing terms before `"`
+ * and non-`goQuoted` 1-char terms so Go `%q` quote-escape parsing stays
+ * intact), Go `%q`-quoted taint validation errors, `allow_taints`, and
+ * quoted `entry "...@..."` or uncovered `@…` subnet bindings.
  */
 export function scrubBindings(
   message: string,
   sensitive?: readonly string[],
 ): string {
-  let out = message;
+  const spans: [number, number][] = [];
+  const pushSpan = (start: number, end: number) => {
+    if (start < end) spans.push([start, end]);
+  };
+
+  // Structural matcher 1: Go `%q`-quoted taint validation errors.
+  for (const m of message.matchAll(
+    /((?:(?:invalid|duplicate) taint(?: name)?|taint name[^:"]*:) ")((?:\\.|[^"\\])*)"/gi,
+  )) {
+    if (m.index !== undefined) {
+      const start = m.index + m[1].length;
+      pushSpan(start, start + m[2].length);
+    }
+  }
+
+  // Structural matcher 2: `allow_taints "..."`.
+  for (const m of message.matchAll(/(allow_taints ")((?:\\.|[^"\\])*)"/gi)) {
+    if (m.index !== undefined) {
+      const start = m.index + m[1].length;
+      pushSpan(start, start + m[2].length);
+    }
+  }
+
+  // Submitted sensitive taint labels (sorted longest first) against the
+  // unmutated message so structural keywords redacted by a sensitive match
+  // never hide a quoted label from the structural matchers.
   if (sensitive && sensitive.length > 0) {
-    const ordered = [...sensitive]
+    const ordered = [...new Set(sensitive)]
       .filter((t) => t.length >= 1)
       .sort((a, b) => b.length - a.length);
     for (const term of ordered) {
       const goQuoted = JSON.stringify(term).slice(1, -1);
-      const variants = goQuoted !== term ? [goQuoted, term] : [term];
+      const variants =
+        term.length === 1
+          ? [goQuoted]
+          : goQuoted !== term
+            ? [goQuoted, term]
+            : [term];
       for (const variant of variants) {
         const escaped = variant.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
         if (term.length === 1) {
-          const quotedOnly = new RegExp(`"${escaped}"`, 'g');
-          out = out.replace(quotedOnly, '"…"');
+          const quotedOnly = new RegExp(`"(${escaped})"`, 'g');
+          for (const m of message.matchAll(quotedOnly)) {
+            if (m.index !== undefined) {
+              pushSpan(m.index + 1, m.index + 1 + m[1].length);
+            }
+          }
         } else {
-          // Exclude `"` from the trailing boundary when a raw term ends with `\`
-          // so it cannot eat the backslash escaping `"` inside a Go `%q` string.
-          const after = variant.endsWith('\\')
-            ? '(?!")(?=$|[\\s,+@;:()\\[\\]{}"\'=`])'
-            : '(?=$|[\\s,+@;:()\\[\\]{}"\'=`])';
+          // Exclude `"` from the trailing boundary only when a raw term ends
+          // with `\` so it cannot eat the backslash escaping `"` inside a Go
+          // `%q` string (goQuoted already doubles trailing backslashes).
+          const after =
+            variant === term && term.endsWith('\\')
+              ? '(?!")(?=$|[\\s,+@;:()\\[\\]{}"\'=`])'
+              : '(?=$|[\\s,+@;:()\\[\\]{}"\'=`])';
           const token = new RegExp(
             `(?<=^|[\\s,+@;:()\\[\\]{}"'=\`])${escaped}${after}`,
             'g',
           );
-          out = out.replace(token, '…');
+          for (const m of message.matchAll(token)) {
+            if (m.index !== undefined) {
+              pushSpan(m.index, m.index + m[0].length);
+            }
+          }
         }
       }
     }
   }
-  return out
-    .replace(
-      /(?:(?:invalid|duplicate) taint(?: name)?|taint name[^:"]*:) "(?:\\.|[^"\\])*"/gi,
-      (match) => match.replace(/"(?:\\.|[^"\\])*"$/, '"…"'),
-    )
-    .replace(/allow_taints "(?:\\.|[^"\\])*"/gi, 'allow_taints "…"')
-    .replace(
-      /(\bentry "(?:\\.|[^"\\@])*@)(?:\\.|[^"\\])*"|@[^\s,]+/gi,
-      (_match, quotedEntryPrefix?: string) =>
-        quotedEntryPrefix ? `${quotedEntryPrefix}…"` : '@…',
-    );
+
+  // Structural matcher 3: quoted `entry "<iface>@<label>"` or `@<label>`.
+  // Skip the `@<label>` fallback when `@` already lies inside a quoted-label
+  // or sensitive span so closing quotes after `@` stay intact.
+  for (const m of message.matchAll(
+    /(\bentry "(?:\\.|[^"\\@])*@)((?:\\.|[^"\\])*)"|@([^\s,]+)/gi,
+  )) {
+    if (m.index === undefined) continue;
+    if (m[1] !== undefined) {
+      const start = m.index + m[1].length;
+      pushSpan(start, start + m[2].length);
+    } else if (m[3] !== undefined) {
+      const atIndex = m.index;
+      if (!spans.some(([s, e]) => atIndex >= s && atIndex < e)) {
+        pushSpan(atIndex + 1, atIndex + 1 + m[3].length);
+      }
+    }
+  }
+
+  if (spans.length === 0) return message;
+  spans.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+  const merged: [number, number][] = [];
+  for (const [start, end] of spans) {
+    const prev = merged.at(-1);
+    if (prev && start <= prev[1]) {
+      if (end > prev[1]) prev[1] = end;
+    } else {
+      merged.push([start, end]);
+    }
+  }
+
+  let out = '';
+  let cursor = 0;
+  for (const [start, end] of merged) {
+    out += message.slice(cursor, start) + '…';
+    cursor = end;
+  }
+  return out + message.slice(cursor);
 }
 
 function joinList(items: readonly string[], conjunction: 'and' | 'or'): string {

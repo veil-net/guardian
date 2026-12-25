@@ -829,6 +829,34 @@ describe('policies.dto', () => {
       expect(scrubBindings('entry "lan0@foo"bar" invalid', ['foo"bar'])).toBe(
         'entry "lan0@…" invalid',
       );
+      // Unmutated-input interval-span & Go `%q` trailing-backslash edge cases.
+      expect(scrubBindings('taint "sec\\\\" rejected', ['sec\\'])).toBe(
+        'taint "…" rejected',
+      );
+      expect(scrubBindings('taint "sec\\\\\\\\" rejected', ['sec\\\\'])).toBe(
+        'taint "…" rejected',
+      );
+      expect(scrubBindings('rejected "a@b\\\\" here', ['a@b\\'])).toBe(
+        'rejected "…" here',
+      );
+      expect(
+        scrubBindings('invalid taint "taint-prod" rejected', ['taint']),
+      ).toBe('invalid … "…" rejected');
+      expect(
+        scrubBindings('allow_taints "secret-ops": refused', ['allow_taints']),
+      ).toBe('… "…": refused');
+      expect(
+        scrubBindings('taint name has whitespace: "secret ops"', ['name']),
+      ).toBe('taint … has whitespace: "…"');
+      expect(
+        scrubBindings('entry "lan0@sec ops" names no interface', ['entry']),
+      ).toBe('… "lan0@…" names no interface');
+      expect(scrubBindings('invalid taint "\\"secret" rejected', ['\\'])).toBe(
+        'invalid taint "…" rejected',
+      );
+      expect(scrubBindings('entry "\\"foo@secret" bad', ['\\'])).toBe(
+        'entry "\\"foo@…" bad',
+      );
     });
 
     it('accepts empty/omitted dstPrefix and ICMP proto 1/58 on canary rules', () => {
