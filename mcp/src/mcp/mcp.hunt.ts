@@ -293,16 +293,23 @@ export const DATA_OP_UNTRUSTED = [
   'pqcSuite',
 ];
 
-/** A page of data-operation audit rows (`{ items, nextCursor }`) with untrusted fields marked. */
-export function markDataOps(result: unknown): unknown {
+function markItems(
+  result: unknown,
+  markItem: (item: unknown) => unknown,
+): unknown {
   if (!isJson(result) || !Array.isArray(result.items)) return result;
   return {
     notice: NOTICE,
     ...result,
-    items: (result.items as unknown[]).map((item) =>
-      isJson(item) ? marked(item, DATA_OP_UNTRUSTED) : item,
-    ),
+    items: (result.items as unknown[]).map(markItem),
   };
+}
+
+/** A page of data-operation audit rows (`{ items, nextCursor }`) with untrusted fields marked. */
+export function markDataOps(result: unknown): unknown {
+  return markItems(result, (item) =>
+    isJson(item) ? marked(item, DATA_OP_UNTRUSTED) : item,
+  );
 }
 
 /** A summary's or a comparison's groups; the API's list names group keys, and is folded in. */
@@ -396,12 +403,7 @@ export function markInventory(result: unknown): unknown {
 
 /** A page of findings, `{ items, next }`. */
 export function markFindings(result: unknown): unknown {
-  if (!isJson(result) || !Array.isArray(result.items)) return result;
-  return {
-    notice: NOTICE,
-    ...result,
-    items: (result.items as unknown[]).map(markFinding),
-  };
+  return markItems(result, markFinding);
 }
 
 const markRun = (run: unknown): unknown =>
