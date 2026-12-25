@@ -180,6 +180,9 @@ export function createFixtureIdp(deps: FixtureIdpDeps) {
         throw deps.refusal(400, "specTemplate.requireJitDekWrap must be a boolean.")
       }
     } else {
+      if (tmpl.dstCidr !== undefined) {
+        throw deps.refusal(400, "specTemplate.dstCidr is not supported; use dstPrefix.")
+      }
       if (tmpl.dstPrefix !== undefined && typeof tmpl.dstPrefix !== "string") {
         throw deps.refusal(400, "specTemplate.dstPrefix must be a string.")
       }

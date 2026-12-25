@@ -29,11 +29,9 @@ export function dataRealmLabel(
 export function LiftFreezeDialog({
   freeze,
   onClose,
-  onDone,
 }: {
   freeze: ApiDataFreeze
   onClose: () => void
-  onDone?: () => void
 }) {
   const g = useConsole()
   const lift = useDeleteDataFreeze(freeze.realmId)
@@ -57,7 +55,6 @@ export function LiftFreezeDialog({
               lift.mutate(freeze.id, {
                 onSuccess: () => {
                   g.flash("Freeze lifted")
-                  onDone?.()
                   onClose()
                 },
               })

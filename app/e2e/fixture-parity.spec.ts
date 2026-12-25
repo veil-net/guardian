@@ -5,6 +5,7 @@ import { expect, test } from "@playwright/test"
 import type { ApiAgentAccountChange, ApiServiceAccount, ApiSignIn } from "@/lib/guardian/api-types"
 import { FIXTURE_NOW } from "@/lib/guardian/format"
 import { fixtureBackendFor } from "@/lib/server/fixture-backend"
+import { fixturePage } from "@/lib/server/fixture-paging"
 
 // The fixture backend itself, not a screen: one project runs it.
 test.skip(({ isMobile }) => isMobile, "no screen")
@@ -274,9 +275,30 @@ test("data audit uses an opaque keyset cursor and rejects malformed cursors with
   expect(bounded.status).toBe(200)
   expect((bounded.body.items as { id: string }[]).some((x) => x.id === (page1.body.items as { id: string }[])[1].id)).toBe(true)
 
-  for (const bad of ["0", "not-a-cursor", Buffer.from("invalid-date|5f1c0a2e-0000-4000-8000-0000000de001").toString("base64url"), Buffer.from("2026-09-23T00:00:00.000Z|not-a-uuid").toString("base64url")]) {
+  for (const bad of [
+    "0",
+    "not-a-cursor",
+    "!!!",
+    "a".repeat(201),
+    Buffer.from("invalid-date|5f1c0a2e-0000-4000-8000-0000000de001").toString("base64url"),
+    Buffer.from("2026-01-01T00:00:00Z|5f1c0a2e-0000-4000-8000-0000000de001").toString("base64url"),
+    Buffer.from("2026-09-23T00:00:00.000Z|not-a-uuid").toString("base64url"),
+  ]) {
     const refused = api("GET", "/data/audit", undefined, ADMIN, `cursor=${encodeURIComponent(bad)}`)
     expect(refused.status, bad).toBe(400)
-    expect(refused.body.message, bad).toBe("Invalid cursor.")
+    expect(refused.body.message, bad).toBe("The cursor is invalid.")
   }
+
+  // Uppercase UUID in cursor matches lowercase row IDs at tied observedAt.
+  const tiedAt = "2026-01-01T00:00:00.000Z"
+  const upperCursor = Buffer.from(`${tiedAt}|00000000-0000-4000-8000-0000000000BB`, "utf8").toString("base64url")
+  const tied = fixturePage(
+    [
+      { id: "00000000-0000-4000-8000-0000000000bb", observedAt: tiedAt },
+      { id: "00000000-0000-4000-8000-0000000000aa", observedAt: tiedAt },
+    ],
+    new URLSearchParams(`limit=10&cursor=${encodeURIComponent(upperCursor)}`),
+    { atKey: "observedAt", strictCursor: true }
+  )
+  expect(tied.items.map((x) => x.id)).toEqual(["00000000-0000-4000-8000-0000000000aa"])
 })

@@ -7,7 +7,7 @@ import { cn } from "cn"
 import { CodeBlock } from "@/components/console/code-block"
 import { CopyButton } from "@/components/console/copy-button"
 import { InfoTip } from "@/components/console/info-tip"
-import { ALL_REALMS, observeCommand, type ConfluxShape } from "@/components/console/inventory/vocabulary"
+import { ALL_REALMS, confluxVerb, observeCommand, type ConfluxShape } from "@/components/console/inventory/vocabulary"
 import { linkText, StatusDot } from "@/components/console/primitives"
 import { useConsole } from "@/hooks/use-console"
 import type { ApiInventory } from "@/lib/guardian/api-types"
@@ -37,13 +37,6 @@ export function CoverageLine({ coverage, className }: { coverage: ApiInventory["
  * Nothing observed yet: how to turn the observer on, and never a "0 at risk".
  * The coverage beside it says how many nodes could.
  */
-function shapeKey(shape: ConfluxShape) {
-  if (shape.observer) return "observer"
-  if (shape.genesis) return "genesis"
-  if (shape.dataNode && !shape.gateway) return "datanode"
-  return "tunnel"
-}
-
 export function NothingAssessed({ observers, realm }: { observers: string; realm?: string }) {
   const g = useConsole()
   const scoped = g.active.filter((n) => !realm || realm === ALL_REALMS || n.realm === realm)
@@ -53,7 +46,7 @@ export function NothingAssessed({ observers, realm }: { observers: string; realm
     observer: n.observer,
     dataNode: n.dataNode,
   }))
-  const distinct = new Set(shapes.map(shapeKey))
+  const distinct = new Set(shapes.map(confluxVerb))
   const mixed = distinct.size > 1
   const singleShape = distinct.size === 1 ? shapes[0] : undefined
   const command = observeCommand(g.deployment.otlpEndpoint, singleShape)

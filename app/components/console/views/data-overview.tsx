@@ -316,7 +316,6 @@ function DataOverview() {
         <LiftFreezeDialog
           freeze={lifting}
           onClose={() => setLifting(null)}
-          onDone={() => void cluster.refetch()}
         />
       )}
     </Page>

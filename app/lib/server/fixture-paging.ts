@@ -22,6 +22,7 @@ export interface FixturePageOptions<K extends string = "at"> {
   onInvalidCursor?: (message: string) => Error
 }
 
+const CURSOR_RE = /^[A-Za-z0-9_-]{1,200}$/
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
 const readAt = <T>(row: T, atKey: string): string => String((row as Record<string, unknown>)[atKey] ?? "")
@@ -52,17 +53,19 @@ function inRange<T extends { id: string }>(
     .sort(newestFirst(atKey))
 }
 
-function decodeCursor(cursor: string, requireUuidId: boolean): { atMs: number; atRaw: string; id: string } | null {
+function decodeCursor(cursor: string, requireUuidId: boolean): { atMs: number; id: string } | null {
+  if (requireUuidId && !CURSOR_RE.test(cursor)) return null
   try {
     const raw = Buffer.from(cursor, "base64url").toString("utf8")
+    if (requireUuidId && Buffer.from(raw, "utf8").toString("base64url") !== cursor) return null
     const sep = raw.indexOf("|")
     if (sep <= 0) return null
     const atRaw = raw.slice(0, sep)
     const d = new Date(atRaw)
     const id = raw.slice(sep + 1)
     if (Number.isNaN(d.getTime()) || !id) return null
-    if (requireUuidId && !UUID_RE.test(id)) return null
-    return { atMs: d.getTime(), atRaw, id }
+    if (requireUuidId && (d.toISOString() !== atRaw || !UUID_RE.test(id))) return null
+    return { atMs: d.getTime(), id: requireUuidId ? id.toLowerCase() : id }
   } catch {
     return null
   }
@@ -97,7 +100,7 @@ export function fixturePage<T extends { id: string }>(
     const parsed = decodeCursor(cursor, strictCursor)
     if (!parsed) {
       if (strictCursor) {
-        const message = "Invalid cursor."
+        const message = "The cursor is invalid."
         throw options.onInvalidCursor ? options.onInvalidCursor(message) : new FixtureRefusal(400, message)
       }
       const [at, id] = Buffer.from(cursor, "base64url").toString("utf8").split("|")
@@ -108,7 +111,8 @@ export function fixturePage<T extends { id: string }>(
     } else {
       start = sorted.findIndex((r) => {
         const rMs = Date.parse(readAt(r, atKey))
-        return rMs < parsed.atMs || (rMs === parsed.atMs && r.id < parsed.id)
+        const rId = strictCursor ? r.id.toLowerCase() : r.id
+        return rMs < parsed.atMs || (rMs === parsed.atMs && rId < parsed.id)
       })
     }
     if (start < 0) start = sorted.length

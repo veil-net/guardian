@@ -1,4 +1,4 @@
-import { asRole, expect, expectRefusal, test } from "./fixtures"
+import { asRole, dialog, expect, expectRefusal, isMobile, tableRows, test } from "./fixtures"
 
 test.describe("Manage -> Integrations (PR 5)", () => {
   test("admin can view tabs, add a connector, dry-run compile a mapping, and manage SIEM forwarders", async ({
@@ -55,13 +55,22 @@ test.describe("Manage -> Integrations (PR 5)", () => {
 
   test("403 mutation error triggers /auth/me refetch via ApiError", async ({ page }) => {
     expectRefusal(page, 403)
-    await page.goto("/manage/integrations")
-    await expect(page.getByText("contoso-entra")).toBeVisible()
-    await page.route(/\/api\/guardian\/idp\/connectors\/[^/]+\/sync$/, async (route) => {
+    // In fixture mode useOperator() enables /auth/me for managers (use-console.ts),
+    // so run against a manager-accessible mutation rather than admin-only Integrations.
+    await asRole(page, "manager")
+    await page.route("**/api/guardian/realms/*/findings/*/status", async (route) => {
       await route.fulfill({ status: 403, json: { statusCode: 403, message: "Forbidden resource" } })
     })
+    const initialMe = page.waitForResponse((r) => new URL(r.url()).pathname === "/api/guardian/auth/me")
+    await page.goto("/protect/agent?tab=findings")
+    await initialMe
+    const title = "Port scan of the office subnet from ws-ops-02"
+    const row = isMobile(page)
+      ? page.getByRole("list", { name: "Findings" }).getByRole("button", { name: new RegExp(title) })
+      : tableRows(page).getByRole("button", { name: title })
+    await row.click()
     const meRefetch = page.waitForRequest((r) => new URL(r.url()).pathname === "/api/guardian/auth/me")
-    await page.getByRole("button", { name: "Sync" }).first().click()
+    await dialog(page, title).getByRole("button", { name: "Resolve" }).click()
     await meRefetch
   })
 
