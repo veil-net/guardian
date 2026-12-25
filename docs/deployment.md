@@ -349,7 +349,7 @@ regenerates all internal secrets and PKI (backing up replaced files as `.bak`)
 and rebuilds `secrets/.env`, which invalidates sessions and breaks existing
 database passwords and sealed columns — use it only when starting over.
 
-**Opt-in FIPS Node base:** build once with `./build-node-fips.sh --tag registry.example/node-fips:24.23.0 --push`, then set `NODE_BASE` in `secrets/.env` and re-run `./setup.sh`. `setup.sh` pulls only names with an explicit registry host (preventing accidental Docker Hub pulls for `guardian/node-fips:*`) and never compiles the image at deploy time.
+**Opt-in FIPS Node base:** build once with `./build-node-fips.sh --tag registry.example/node-fips:24.24.0 --push`, then set `NODE_BASE` in `secrets/.env` and re-run `./setup.sh`. `setup.sh` pulls only names with an explicit registry host (preventing accidental Docker Hub pulls for `guardian/node-fips:*`) and never compiles the image at deploy time.
 
 **TLS-inspecting proxies:** for local source builds behind a corporate proxy,
 pass custom base images that trust your proxy CA via `NODE_BASE` (with

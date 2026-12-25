@@ -14,8 +14,8 @@ To opt into the FIPS Node base, build and push it once as a separate release
 step, then set `NODE_BASE` in `secrets/.env`:
 
 ```bash
-./build-node-fips.sh --tag registry.example/node-fips:24.23.0 --push
-# NODE_BASE=registry.example/node-fips:24.23.0
+./build-node-fips.sh --tag registry.example/node-fips:24.24.0 --push
+# NODE_BASE=registry.example/node-fips:24.24.0
 ```
 
 `setup.sh` verifies that the referenced image is present locally or pullable

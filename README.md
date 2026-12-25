@@ -108,8 +108,8 @@ minutes to compile OpenSSL and Node from source) and reference it via
 `NODE_BASE` in `secrets/.env`:
 
 ```bash
-./build-node-fips.sh --tag registry.example/node-fips:24.23.0 --push
-# NODE_BASE=registry.example/node-fips:24.23.0
+./build-node-fips.sh --tag registry.example/node-fips:24.24.0 --push
+# NODE_BASE=registry.example/node-fips:24.24.0
 ```
 
 Keycloak runs in strict FIPS mode regardless of `NODE_BASE`. See

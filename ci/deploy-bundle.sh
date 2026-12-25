@@ -11,7 +11,7 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-PY_IMAGE="${PY_IMAGE:-python:3.13-slim@sha256:e123d49d13f666b842ae2b925bf30703910481c67c89edc0a6b42e09d2b2168d}"
+PY_IMAGE="${PY_IMAGE:-python:3.13-slim@sha256:8ecf205d1da0963036b80808e1d91b2a92c6eb305ecf9e663b5b4934e33d0f1f}"
 WORK="$(mktemp -d)"
 TAG="guardian-ci/deploy-bundle-test:$$"
 CID=""
@@ -103,7 +103,7 @@ if "ghcr.io/veil-net/guardian/charts/guardian" not in text:
     errors.append("missing ghcr.io/veil-net/guardian/charts/guardian provenance subject in publish.yml")
 if "0.0.0-dev" not in text:
     errors.append("missing 0.0.0-dev Helm chart version for dev-latest channel")
-if "alpine/helm:3.22.2@sha256:" not in text:
+if "alpine/helm:4.3.3@sha256:" not in text:
     errors.append("chart job must use pinned alpine/helm digest")
 for perm in ("packages: write", "id-token: write", "attestations: write"):
     if perm not in text:
