@@ -46,14 +46,14 @@ console.
 | Manage, Service accounts | create, edit, rotate secret, revoke MCP `guardian-sa-*` service accounts on the 17-resource `<resource>:read\|write` catalogue | `POST/PATCH/DELETE /service-accounts*`, `POST …/rotate` | `useCreateServiceAccount`, `useUpdateServiceAccount`, `useRotateServiceAccount`, `useDeleteServiceAccount` | admin | `ServiceAccountSheet` slide-over panel (shadcn `Sheet`, `Combobox`, `Switch`) & row actions |
 | Stack & compliance | replace `bootstrap-admin` with break-glass admin; attest/clear post-install & IdP outage drill records | `POST /guardian/checklist/bootstrap-admin/replace`, `POST/DELETE /guardian/checklist/:key*` | `useReplaceBootstrapAdmin`, `useAttestChecklist`, `useClearChecklist` | admin | dialog |
 | People page, Manage overview | create account | `POST /accounts` | `useCreateAccount` | admin, password mode | `StepsForm` dialog |
-| Certificates page, Manage overview | issue a certificate | `POST /pki/certificates` | `useIssueCertificate` | manager | `StepsForm` dialog; a key made here handed over once |
-| Certificate sheet, footer; Certificates, row menu; Manage overview, Certificates to renew; a person's Certificates and Needs attention | renew | `POST /pki/certificates/:serial/renew` | `useRenewCertificate` | manager, not revoked | dialog |
-| Certificate sheet, footer; Certificates, row menu | revoke | `POST /pki/certificates/:serial/revoke` | `useRevokeCertificate` | admin, not revoked | destructive, its consequences, type the name to confirm |
-| Authorities page | new authority | `POST /pki/authorities` | `useCreateAuthority` | admin | `StepsForm` dialog |
-| Authority card, Purpose | what it is for | `PATCH /pki/authorities/:id` | `useUpdateAuthority` | admin | inline text |
-| Authority card, Default validity | lifetimes (certificates, revocation lists) | `PATCH /pki/authorities/:id` | `useUpdateAuthority` | admin | inline pair of selects, one Save |
-| Authority card, Revocation list | publish its lists | `POST /pki/authorities/:id/crl` | `usePublishCrl` | admin | outline button |
-| Discover, TLS endpoints | watch, probe, probe all, stop watching | `POST /pki/endpoints`, `POST …/:id/probe`, `POST …/probe`, `DELETE …/:id` | `useWatchEndpoint`, `useProbeEndpoint`, `useProbeAll`, `useUnwatchEndpoint` | manager | dialog; ghost button; row menu |
+| Certificates page, Manage overview | issue a certificate | `POST /pki/certificates` | `useIssueCertificate` | manager (own) / admin | `StepsForm` dialog; a key made here handed over once |
+| Certificate sheet, footer; Certificates, row menu; Manage overview, Certificates to renew; a person's Certificates and Needs attention | renew | `POST /pki/certificates/:serial/renew` | `useRenewCertificate` | manager (own) / admin, not revoked | dialog |
+| Certificate sheet, footer; Certificates, row menu | revoke | `POST /pki/certificates/:serial/revoke` | `useRevokeCertificate` | manager (own) / admin, not revoked | destructive, its consequences, type the name to confirm |
+| Authorities page | new authority | `POST /pki/authorities` | `useCreateAuthority` | manager (own) / admin | `StepsForm` dialog |
+| Authority card, Purpose | what it is for | `PATCH /pki/authorities/:id` | `useUpdateAuthority` | manager (own) / admin | inline text |
+| Authority card, Default validity | lifetimes (certificates, revocation lists) | `PATCH /pki/authorities/:id` | `useUpdateAuthority` | manager (own) / admin | inline pair of selects, one Save |
+| Authority card, Revocation list | publish its lists | `POST /pki/authorities/:id/crl` | `usePublishCrl` | manager (own) / admin | outline button |
+| Discover, TLS endpoints | watch, probe, probe all, stop watching | `POST /pki/endpoints`, `POST …/:id/probe`, `POST …/probe`, `DELETE …/:id` | `useWatchEndpoint`, `useProbeEndpoint`, `useProbeAll`, `useUnwatchEndpoint` | manager (own) / admin | dialog; ghost button; row menu |
 | Tests page and a test's sheet, Owner | who answers for a test | `PATCH /audit/tests/:id { owner }` | `useConfigureAuditTest` | admin; an enabled account, or nobody | inline select of the enabled people, Save |
 | Tests page and a test's sheet, Deadline | the days it may stay wrong, past which it reads overdue | `PATCH /audit/tests/:id { deadlineDays }` | `useConfigureAuditTest` | admin; 1 to 365 days, or none | inline number, empty for none, Save |
 | Tests page header | run every test now | `POST /audit/tests/run` | `useRunAuditTests` | admin | primary button, no confirm: it takes nothing away |
