@@ -82,7 +82,7 @@ docker run --rm -v "${REPO}/caddy/Caddyfile:/etc/caddy/Caddyfile:ro" \
 
 # 3. Live header, method, TLS-version, CF-Connecting-IP, and rate-limit verification
 # against a throwaway mock upstream, using only Docker containers (no host openssl).
-PY_IMAGE="${PY_IMAGE:-python:3.13-slim@sha256:e123d49d13f666b842ae2b925bf30703910481c67c89edc0a6b42e09d2b2168d}"
+PY_IMAGE="${PY_IMAGE:-python:3.13-slim@sha256:8ecf205d1da0963036b80808e1d91b2a92c6eb305ecf9e663b5b4934e33d0f1f}"
 WORK="$(mktemp -d)"
 chmod 0755 "$WORK"
 docker run --rm -v "${WORK}:/work" "$PY_IMAGE" sh -ec '

@@ -353,7 +353,7 @@ function validateStringArray(
   return errors;
 }
 
-const isRecord = (v: unknown): v is Record<string, unknown> =>
+export const isRecord = (v: unknown): v is Record<string, unknown> =>
   typeof v === 'object' && v !== null && !Array.isArray(v);
 
 const nonNegInt = (v: unknown, max: number): boolean =>
@@ -579,10 +579,20 @@ export function validatePolicySpec(
         }
         if (!isValidPolicyId(r.id))
           errors.push('canary rule id must be 1..64 bytes');
-        if (!isValidCidr(r.dstPrefix))
+        if (
+          r.dstPrefix !== undefined &&
+          r.dstPrefix !== '' &&
+          !isValidCidr(r.dstPrefix)
+        )
           errors.push('canary dstPrefix must be a valid CIDR');
-        if (r.proto !== 0 && r.proto !== 6 && r.proto !== 17) {
-          errors.push('canary proto must be 0, 6, or 17');
+        if (
+          r.proto !== 0 &&
+          r.proto !== 1 &&
+          r.proto !== 6 &&
+          r.proto !== 17 &&
+          r.proto !== 58
+        ) {
+          errors.push('canary proto must be 0, 1, 6, 17, or 58');
         }
         if (!isValidPortRange(r.portMin ?? 0, r.portMax ?? 0)) {
           errors.push('canary portMin/portMax must be 0..0 or 1..65535');

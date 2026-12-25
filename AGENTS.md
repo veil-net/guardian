@@ -5,15 +5,15 @@ has the why.
 
 **Skills.** The maintenance, feature, release and UI/UX design skills are shared by every VeilNet
 repository: `veilnet:maintenance`, `veilnet:feature`, `veilnet:release` and
-`veilnet:ui-ux-design`, from the `veilnet` plugin in veil-net/claude-skills, which
-`.claude/settings.json` enables. What is guardian's own is in `.claude/project/`: `context.md`
+`veilnet:ui-ux-design`, from the `veilnet` plugin in `veil-net/skills`. What is
+guardian's own is in `.agents/project/`: `context.md`
 (the project context, threat model and design references), `rules.md` (the rules, performance
 and CI/CD rules), `siblings.md` (the anchor, traveller and conflux surfaces), `reference.md`
 (layout, commands, pins, the binary build, baseline, the clean slate), `audit.md` (audit goals,
 areas, invariants, suites), `workflow.md` (guardian's maintenance steps and hazards),
 `release.md` (how `.github/workflows/publish.yml` publishes container images to GHCR) and `ui/` (the console's specifics for the UI/UX
 skill). Where they say more than a shared skill, or otherwise, they hold. A change a shared skill
-needs goes to veil-net/claude-skills by pull request.
+needs goes to `veil-net/skills` by pull request.
 
 - **One long-lived branch, `main`.** There is no `dev`. A feature or maintenance branch is cut
   from an up-to-date `main` (`git switch main && git pull --ff-only origin main`).
@@ -22,7 +22,8 @@ needs goes to veil-net/claude-skills by pull request.
 - **CI green before a merge, and the merge is the owner's.** `main` is what `setup.sh` deploys,
   so nobody else merges into it unless the owner says so for that pull request. A merge
   publishes nothing on its own; container images are published to GitHub Packages (`ghcr.io/veil-net/guardian/<service>`)
-  only when asked via `.github/workflows/publish.yml` (`.claude/project/release.md`).
+  only when asked via `.github/workflows/publish.yml` (`.agents/project/release.md`).
+  Local `publish.yml` policy and icon parity checks run via `ci/deploy-bundle.sh --checks`.
 - **Nothing is pushed to `main` directly.**
 - **`main` holds only an anchor that anchor has released.** The lock
   (`api/proto/anchor.lock.json`) is synced from the commit anchor's `latest` release was built

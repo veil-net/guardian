@@ -29,7 +29,11 @@ import type { AdminNodeClient } from '../observability/admin-node.client';
 import { AdminNodeService } from '../observability/admin-node.service';
 import type { ControlPower } from '../realm/realm.chain';
 import { RealmService } from '../realm/realm.service';
-import { controlError, withScrubbedMessage } from './control.errors';
+import {
+  connectPeerBestEffort,
+  controlError,
+  withScrubbedMessage,
+} from './control.errors';
 import { ControlEventsService } from './control-events.service';
 import type {
   BlockView,
@@ -94,12 +98,7 @@ export class RealmControlService {
         // proves the machine's realm to anchor. A machine that is off answers
         // nothing, and the block then says why in anchor's words. Not with
         // console control off, where the power is refused anyway.
-        if (this.adminNodes.consoleActs) {
-          await this.adminNodes
-            .adminNodeFor(realmId)
-            ?.connectPeer(node.anchorId, CONNECT_MS)
-            .catch(() => undefined);
-        }
+        await connectPeerBestEffort(this.adminNodes, realmId, node.anchorId);
 
         return this.adminNodes.withPower(realmId, 'block', (client) =>
           client.blockPeer(
@@ -216,12 +215,7 @@ export class RealmControlService {
         sensitive: allowTaints,
       },
       async () => {
-        if (this.adminNodes.consoleActs) {
-          await this.adminNodes
-            .adminNodeFor(realmId)
-            ?.connectPeer(node.anchorId, CONNECT_MS)
-            .catch(() => undefined);
-        }
+        await connectPeerBestEffort(this.adminNodes, realmId, node.anchorId);
 
         return this.adminNodes.withPower(realmId, 'policy', (client) =>
           client.quarantinePeer(
@@ -517,6 +511,7 @@ export class RealmControlService {
         // Never the names: they are sealed where they are kept.
         details: { count: taints.length },
         actor,
+        sensitive: taints,
       },
       () => {
         this.assertInService(node, 'moved');
@@ -572,6 +567,10 @@ export class RealmControlService {
     actor: Actor,
   ): Promise<SubnetsView> {
     const node = await this.node(realmId, nodeId);
+    const sensitive = subnets.flatMap((entry) => {
+      const at = entry.indexOf('@');
+      return at < 0 ? [] : entry.slice(at + 1).split('+');
+    });
 
     const answer = await this.act(
       {
@@ -580,6 +579,7 @@ export class RealmControlService {
         action: 'subnets-set',
         details: { subnets: subnets.map(unbound) },
         actor,
+        sensitive,
       },
       () => {
         this.assertInService(node, 'assigned networks to serve');
@@ -829,13 +829,6 @@ const SPREAD_MS = 60_000;
  */
 const ORDER_MS = 30_000;
 
-/**
- * How long the connection a block or quarantine wants first is given: long
- * enough to reach a running machine through a relay, short enough that one that
- * is off costs the operator little before anchor says why it cannot be acted on.
- */
-const CONNECT_MS = 10_000;
-
 function toCompartmentsView(
   nodeId: string,
   { commissioned, moved }: NodeCompartments,
@@ -926,44 +919,181 @@ function unbound(entry: string): string {
 }
 
 /**
- * Scrubs compartment names from anchor error strings before logging or storing:
- * `@a+b` subnet bindings, Go `%q`-quoted taint validation errors, and any
- * submitted sensitive taint labels echoed as delimited tokens.
+ * Scrubs compartment names from anchor error strings before logging or storing
+ * by collecting `[start, end)` intervals from every matcher against the
+ * unmutated original `message` and merging overlapping or touching spans:
+ * submitted sensitive taint labels (skipping raw `\`-trailing terms before `"`
+ * and non-`goQuoted` 1-char terms so Go `%q` quote-escape parsing stays
+ * intact), Go `%q`-quoted taint validation errors, `allow_taints`, and
+ * quoted `entry "...@..."` or uncovered `@…` subnet bindings.
  */
 export function scrubBindings(
   message: string,
   sensitive?: readonly string[],
 ): string {
-  let out = message
-    .replace(/@[^\s,;:'")\]]+/g, '@…')
-    .replace(
-      /(?:invalid|duplicate) taint(?: name)? "(?:\\.|[^"\\])*"/gi,
-      (match) => match.replace(/"(?:\\.|[^"\\])*"$/, '"…"'),
-    )
-    .replace(/allow_taints "(?:\\.|[^"\\])*"/gi, 'allow_taints "…"');
+  const spans: [number, number][] = [];
+  const quotedDelimiters = new Set<number>();
+  const handledAt = new Set<number>();
+  const pushSpan = (start: number, end: number) => {
+    if (start < end) spans.push([start, end]);
+  };
+
+  // Structural matcher 1: Go `%q`-quoted taint validation errors.
+  for (const m of message.matchAll(
+    /((?:(?:invalid|duplicate) taint(?: name)?|taint name[^:"]*:) ")((?:\\.|[^"\\])*)"/gi,
+  )) {
+    if (m.index !== undefined) {
+      const start = m.index + m[1].length;
+      const end = start + m[2].length;
+      quotedDelimiters.add(start - 1);
+      quotedDelimiters.add(end);
+      pushSpan(start, end);
+    }
+  }
+
+  // Structural matcher 2: `allow_taints "..."`.
+  for (const m of message.matchAll(/(allow_taints ")((?:\\.|[^"\\])*)"/gi)) {
+    if (m.index !== undefined) {
+      const start = m.index + m[1].length;
+      const end = start + m[2].length;
+      quotedDelimiters.add(start - 1);
+      quotedDelimiters.add(end);
+      pushSpan(start, end);
+    }
+  }
+
+  // Structural matcher 3a: quoted `entry "<iface>@<label>"`. Run before the
+  // sensitive-term loop so its outer quotes and `@` position are recorded.
+  for (const m of message.matchAll(
+    /(\bentry "(?:\\.|[^"\\@])*@)((?:\\.|[^"\\])*)"/gi,
+  )) {
+    if (m.index !== undefined) {
+      const start = m.index + m[1].length;
+      const end = start + m[2].length;
+      quotedDelimiters.add(m.index + m[1].indexOf('"'));
+      quotedDelimiters.add(end);
+      handledAt.add(start - 1);
+      pushSpan(start, end);
+    }
+  }
+
+  // Submitted sensitive taint labels (sorted longest first) against the
+  // unmutated message so structural keywords redacted by a sensitive match
+  // never hide a quoted label from the structural matchers.
   if (sensitive && sensitive.length > 0) {
-    const ordered = [...sensitive]
+    const ordered = [...new Set(sensitive)]
       .filter((t) => t.length >= 1)
       .sort((a, b) => b.length - a.length);
     for (const term of ordered) {
       const goQuoted = JSON.stringify(term).slice(1, -1);
-      const variants = goQuoted !== term ? [goQuoted, term] : [term];
+      const variants =
+        term.length === 1
+          ? [goQuoted]
+          : goQuoted !== term
+            ? [goQuoted, term]
+            : [term];
       for (const variant of variants) {
         const escaped = variant.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
         if (term.length === 1) {
-          const quotedOnly = new RegExp(`"${escaped}"`, 'g');
-          out = out.replace(quotedOnly, '"…"');
+          const quotedOnly = new RegExp(`"(${escaped})"`, 'g');
+          let qm: RegExpExecArray | null;
+          while ((qm = quotedOnly.exec(message)) !== null) {
+            pushSpan(qm.index + 1, qm.index + 1 + qm[1].length);
+            quotedOnly.lastIndex = qm.index + 1;
+          }
         } else {
-          const token = new RegExp(
-            `(?<=^|[\\s,;:()\\[\\]{}"'=\`])${escaped}(?=$|[\\s,;:()\\[\\]{}"'=\`])`,
-            'g',
-          );
-          out = out.replace(token, '…');
+          const isRawUnescaped = variant === term && goQuoted !== term;
+          // Exclude `"` from the trailing boundary only when a raw term ends
+          // with `\` so it cannot eat the backslash escaping `"` inside a Go
+          // `%q` string (goQuoted already doubles trailing backslashes).
+          // When a raw unescaped term starts or ends with `"`, that quote is
+          // itself a delimiter, so omit the corresponding outer boundary check
+          // to catch overlapping quote-delimited occurrences.
+          const after =
+            isRawUnescaped && term.endsWith('"')
+              ? ''
+              : variant === term && term.endsWith('\\')
+                ? '(?!")(?=$|[\\s,+@;:()\\[\\]{}"\'=`])'
+                : '(?=$|[\\s,+@;:()\\[\\]{}"\'=`])';
+          const before =
+            isRawUnescaped && term.startsWith('"')
+              ? ''
+              : '(?<=^|[\\s,+@;:()\\[\\]{}"\'=`])';
+          const token = new RegExp(`${before}${escaped}${after}`, 'g');
+          let tm: RegExpExecArray | null;
+          while ((tm = token.exec(message)) !== null) {
+            const mStart = tm.index;
+            const mEnd = mStart + tm[0].length;
+            token.lastIndex = mStart + 1;
+            // Preserve structural outer `"` quotes when a raw sensitive term
+            // starts or ends with `"`, trimming only the delimiter quote(s) so
+            // the remainder of the match is still redacted and terms with an
+            // internal unescaped `"` (e.g. `foo"bar`) still cover past a split.
+            let spanStart = mStart;
+            let spanEnd = mEnd;
+            if (isRawUnescaped) {
+              if (quotedDelimiters.has(spanStart)) spanStart += 1;
+              if (quotedDelimiters.has(spanEnd - 1)) spanEnd -= 1;
+            }
+            pushSpan(spanStart, spanEnd);
+          }
         }
       }
     }
   }
-  return out;
+
+  // Structural matcher 3b: unquoted `@<label>` fallback. Skip `@` only when
+  // already handled by matcher 3a or covered by a quoted/sensitive span so
+  // closing quotes stay intact while a later `@secret` still gets scrubbed.
+  // Walk sorted spans monotonically with `/@/g` so unquoted multi-`@` tokens
+  // scrub in O(n + m log m) without regex backtracking.
+  const sortedSpans = [...spans].sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+  let spanIdx = 0;
+  const atRe = /@/g;
+  let m: RegExpExecArray | null;
+  while ((m = atRe.exec(message)) !== null) {
+    const atIndex = m.index;
+    while (spanIdx < sortedSpans.length && sortedSpans[spanIdx][1] <= atIndex) {
+      spanIdx += 1;
+    }
+    if (
+      spanIdx < sortedSpans.length &&
+      sortedSpans[spanIdx][0] <= atIndex &&
+      atIndex < sortedSpans[spanIdx][1]
+    ) {
+      atRe.lastIndex = sortedSpans[spanIdx][1];
+      continue;
+    }
+    if (handledAt.has(atIndex)) continue;
+    let end = atIndex + 1;
+    while (end < message.length && !/[\s,]/.test(message[end])) {
+      end += 1;
+    }
+    if (end > atIndex + 1) {
+      pushSpan(atIndex + 1, end);
+    }
+    atRe.lastIndex = end;
+  }
+
+  if (spans.length === 0) return message;
+  spans.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+  const merged: [number, number][] = [];
+  for (const [start, end] of spans) {
+    const prev = merged.at(-1);
+    if (prev && start <= prev[1]) {
+      if (end > prev[1]) prev[1] = end;
+    } else {
+      merged.push([start, end]);
+    }
+  }
+
+  let out = '';
+  let cursor = 0;
+  for (const [start, end] of merged) {
+    out += message.slice(cursor, start) + '…';
+    cursor = end;
+  }
+  return out + message.slice(cursor);
 }
 
 function joinList(items: readonly string[], conjunction: 'and' | 'or'): string {

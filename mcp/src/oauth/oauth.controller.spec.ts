@@ -170,6 +170,41 @@ describe('OAuthController', () => {
     });
   });
 
+  it('forwards an empty resource= parameter on both authorization_code and refresh_token so the API rejects it as invalid_target', async () => {
+    api.post.mockRejectedValueOnce(
+      new GuardianApiError(400, 'Wrong resource', { error: 'invalid_target' }),
+    );
+    const codeRes = await token(
+      { ...CODE, resource: '' },
+      basic(CLIENT_ID, SECRET),
+    ).expect(400);
+    expect(errorOf(codeRes)).toBe('invalid_target');
+    expect(api.post).toHaveBeenCalledWith(
+      '/agent/oauth/redeem',
+      expect.objectContaining({ accessToken: 'kc-token' }),
+      {
+        code: CODE.code,
+        code_verifier: CODE.code_verifier,
+        redirect_uri: CODE.redirect_uri,
+        resource: '',
+      },
+    );
+
+    api.post.mockRejectedValueOnce(
+      new GuardianApiError(400, 'Wrong resource', { error: 'invalid_target' }),
+    );
+    const refreshRes = await token(
+      { grant_type: 'refresh_token', refresh_token: 'old', resource: '' },
+      basic(CLIENT_ID, SECRET),
+    ).expect(400);
+    expect(errorOf(refreshRes)).toBe('invalid_target');
+    expect(api.post).toHaveBeenCalledWith(
+      '/agent/oauth/refresh',
+      expect.objectContaining({ accessToken: 'kc-token' }),
+      { refresh_token: 'old', resource: '' },
+    );
+  });
+
   it('authenticates the client before validating grant_type or grant fields (no unauthenticated validation oracle)', async () => {
     const forms: Record<string, string>[] = [
       { grant_type: 'client_credentials' },

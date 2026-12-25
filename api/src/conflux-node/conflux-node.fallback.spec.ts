@@ -323,10 +323,10 @@ describe('node fallback DTOs and PATCH updates', () => {
       path: '/stream',
     };
 
-    const updated = await service.setFallback(
+    const updated = await service.updateNode(
       'realm-root',
       GENESIS_NODE.id,
-      next,
+      { fallback: next },
       ACTOR,
     );
 
@@ -348,10 +348,10 @@ describe('node fallback DTOs and PATCH updates', () => {
 
   it('is a no-op when fallback matches what is already stored', async () => {
     const { service, written, recorded } = setup();
-    await service.setFallback(
+    await service.updateNode(
       'realm-root',
       GENESIS_NODE.id,
-      { ...DEFAULT_GENESIS_FALLBACK },
+      { fallback: { ...DEFAULT_GENESIS_FALLBACK } },
       ACTOR,
     );
     expect(written).toEqual([]);
@@ -364,42 +364,44 @@ describe('node fallback DTOs and PATCH updates', () => {
         ...GENESIS_NODE,
         role: 'member',
         fallback: null,
-      }).service.setFallback(
+      }).service.updateNode(
         'realm-root',
         GENESIS_NODE.id,
-        DEFAULT_GENESIS_FALLBACK,
+        { fallback: DEFAULT_GENESIS_FALLBACK },
         ACTOR,
       ),
     ).rejects.toBeInstanceOf(BadRequestException);
 
     await expect(
-      setup({ ...GENESIS_NODE, status: 'revoked' }).service.setFallback(
+      setup({ ...GENESIS_NODE, status: 'revoked' }).service.updateNode(
         'realm-root',
         GENESIS_NODE.id,
-        DEFAULT_GENESIS_FALLBACK,
+        { fallback: DEFAULT_GENESIS_FALLBACK },
         ACTOR,
       ),
     ).rejects.toBeInstanceOf(ConflictException);
 
     await expect(
-      setup(null).service.setFallback(
+      setup(null).service.updateNode(
         'realm-root',
         GENESIS_NODE.id,
-        DEFAULT_GENESIS_FALLBACK,
+        { fallback: DEFAULT_GENESIS_FALLBACK },
         ACTOR,
       ),
     ).rejects.toBeInstanceOf(NotFoundException);
 
     await expect(
-      setup().service.setFallback(
+      setup().service.updateNode(
         'realm-root',
         GENESIS_NODE.id,
         {
-          carriers: 'both',
-          listenPort: 8443,
-          tls: 'acme',
-          domain: 'gen1.example.gov',
-          path: '/anchor',
+          fallback: {
+            carriers: 'both',
+            listenPort: 8443,
+            tls: 'acme',
+            domain: 'gen1.example.gov',
+            path: '/anchor',
+          },
         },
         ACTOR,
       ),

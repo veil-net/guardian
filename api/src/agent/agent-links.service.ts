@@ -289,7 +289,13 @@ export class AgentLinksService
         .returning();
       if (!code) return null;
       const client = clientOf(code.redirectUri);
-      const checked = refuseCode(code, dto, serviceAccountId, holder);
+      const checked = refuseCode(
+        code,
+        dto,
+        serviceAccountId,
+        holder,
+        this.resource,
+      );
       if ('refused' in checked) {
         await this.record(
           tx,
@@ -645,6 +651,7 @@ function refuseCode(
   dto: RedeemDto,
   serviceAccountId: string,
   holder: Agent | null,
+  resource: string,
 ): { refused: string } | { account: Named } {
   const refused = (why: string) => ({ refused: why });
   if (code.expiresAt.getTime() <= Date.now()) {
@@ -655,6 +662,9 @@ function refuseCode(
   }
   if (code.redirectUri !== dto.redirect_uri) {
     return refused('redirect_uri is not the one the code was approved for.');
+  }
+  if ((dto.resource === undefined ? null : resource) !== code.resource) {
+    return refused('resource is not the one the code was approved for.');
   }
   if (!VERIFIER.test(dto.code_verifier)) {
     return refused('code_verifier is not 43 to 128 unreserved characters.');

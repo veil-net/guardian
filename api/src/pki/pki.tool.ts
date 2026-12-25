@@ -84,11 +84,15 @@ export interface Shown {
   ipAddresses?: string[];
   emailAddresses?: string[];
   uris?: string[];
+  subjectKeyId?: string;
+  authorityKeyId?: string;
   crlDistributionPoints?: string[];
+  otherExtensions?: string[];
   crlNumber?: string;
   thisUpdate?: string;
   nextUpdate?: string;
   revoked?: { serial: string; revokedAt: string; reason: string }[];
+  encryption?: string;
   sha256?: string;
 }
 

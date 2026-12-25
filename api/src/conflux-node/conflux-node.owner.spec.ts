@@ -110,7 +110,12 @@ describe('a node’s owner', () => {
   it('hands an active node on, and records it in the same transaction', async () => {
     const { service, written, recorded, locks } = setup();
 
-    const row = await service.setOwner('realm-1', NODE.id, NEW_OWNER, ACTOR);
+    const row = await service.updateNode(
+      'realm-1',
+      NODE.id,
+      { owner: NEW_OWNER },
+      ACTOR,
+    );
 
     // The row, then the new owner's account, so a deletion of it waits or is seen.
     expect(locks).toEqual(['update', 'account:sub-ops']);
@@ -232,7 +237,7 @@ describe('a node’s owner', () => {
       const { service, written, recorded, locks } = setup(NODE, [deletion]);
 
       await expect(
-        service.setOwner('realm-1', NODE.id, NEW_OWNER, ACTOR),
+        service.updateNode('realm-1', NODE.id, { owner: NEW_OWNER }, ACTOR),
       ).rejects.toThrow(
         new ConflictException(
           'ops-lead is being deleted, or was. Choose another account.',
@@ -253,7 +258,7 @@ describe('a node’s owner', () => {
       deleting('pending', 3_600_000),
     ]);
 
-    await service.setOwner('realm-1', NODE.id, NEW_OWNER, ACTOR);
+    await service.updateNode('realm-1', NODE.id, { owner: NEW_OWNER }, ACTOR);
     expect(written).toEqual([
       { ownerSubject: 'sub-ops', ownerUsername: 'ops-lead' },
     ]);
@@ -262,10 +267,10 @@ describe('a node’s owner', () => {
   it('writes and records nothing when the owner named is the owner it has', async () => {
     const { service, written, recorded } = setup();
 
-    await service.setOwner(
+    await service.updateNode(
       'realm-1',
       NODE.id,
-      { subject: 'sub-commissioner', username: 'rhea' },
+      { owner: { subject: 'sub-commissioner', username: 'rhea' } },
       ACTOR,
     );
 
@@ -280,7 +285,7 @@ describe('a node’s owner', () => {
     });
 
     await expect(
-      service.setOwner('realm-1', NODE.id, NEW_OWNER, ACTOR),
+      service.updateNode('realm-1', NODE.id, { owner: NEW_OWNER }, ACTOR),
     ).rejects.toBeInstanceOf(ConflictException);
     expect(written).toEqual([]);
     expect(recorded).toEqual([]);
@@ -337,7 +342,7 @@ describe('a node’s owner', () => {
     const { service } = setup(null);
 
     await expect(
-      service.setOwner('realm-1', NODE.id, NEW_OWNER, ACTOR),
+      service.updateNode('realm-1', NODE.id, { owner: NEW_OWNER }, ACTOR),
     ).rejects.toBeInstanceOf(NotFoundException);
   });
 

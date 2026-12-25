@@ -1,9 +1,9 @@
 import { Injectable, Logger } from '@nestjs/common';
-import { readFileSync } from 'node:fs';
+import { mkdirSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { Subject } from 'rxjs';
 
-import type { ConfluxStatus } from '../conflux/conflux.dto';
+import type { ConfluxRefusal, ConfluxStatus } from '../conflux/conflux.dto';
 import {
   ANCHORD_FILE,
   fetchReleaseDocument,
@@ -12,6 +12,7 @@ import {
   verifyRelease,
   writeWhole,
   type ConfluxRelease,
+  type ReleaseDocument,
 } from '../conflux/conflux.release';
 import type { AnchorConfig } from './anchor.config';
 
@@ -34,6 +35,17 @@ export interface AnchordSource {
 /** How long a boot waits on GitHub to vouch for a kept release before running the image's. */
 const VOUCH_TIMEOUT_MS = 10_000;
 
+/** Refused release ids kept across restarts; dev-latest is a new id per dev build. */
+const REFUSED_KEPT = 32;
+
+const CURRENT = 'current';
+const REFUSED = 'refused.json';
+
+type Refusals = {
+  ids: number[];
+  last: ConfluxRefusal | null;
+};
+
 /**
  * Which `anchord` the daemons run, and the conflux release it came out of.
  *
@@ -49,11 +61,12 @@ const VOUCH_TIMEOUT_MS = 10_000;
  * newer one the updater kept in `CONFLUX_STATE_DIR`. That directory is writable by
  * this process, so a kept release runs only once GitHub's answer for the channel
  * lists the very digests it holds and its linux build names the pair beside it
- * (`verifyRelease`). Anything else, including GitHub not answering, boots the
- * image's, and the updater fetches the newest afresh. So nothing this process wrote
- * outlives a restart on its own word, which is what an image-owned `anchord` used to
- * guarantee by being unwritable. With updates off, or a local conflux, nothing is
- * asked of GitHub and the image's runs.
+ * (`verifyRelease`), and never once it was refused. Anything else, including
+ * GitHub not answering, boots the image's, sweeps what was kept, and the updater
+ * fetches the newest afresh. So nothing this process wrote outlives a restart on its
+ * own word, which is what an image-owned `anchord` used to guarantee by being
+ * unwritable. With updates off, or a local conflux, nothing is asked of GitHub and
+ * the image's runs.
  */
 @Injectable()
 export class AnchorBinary implements AnchordSource {
@@ -67,12 +80,19 @@ export class AnchorBinary implements AnchordSource {
   /** A release whose `anchord` the signer is trying before it goes live. */
   private trial: LiveRelease | null = null;
 
+  /** False while the live release is one `use` took and `current` does not name yet. */
+  private kept = true;
+
+  /** Last check error, separate from the unkept warning so checks cannot clear it. */
+  private progressLastError: string | null = null;
+
   /** The live release's `anchord`, for a daemon that never runs one on trial. */
   readonly liveAnchord: AnchordSource = { path: () => this.livePath() };
 
   private constructor(
     private readonly config: AnchorConfig,
     private liveValue: LiveRelease | null,
+    private refusals: Refusals = { ids: [], last: null },
     /**
      * The ETag of the release document that vouched for the kept release this
      * boot runs, for the updater's first check to send: a 304 while the channel
@@ -90,9 +110,25 @@ export class AnchorBinary implements AnchordSource {
       updates: updatesOn(config),
       checkedAt: null,
       updatedAt: null,
-      refused: null,
+      refused: refusals.last,
       lastError: null,
     };
+    Object.defineProperty(this.status, 'lastError', {
+      enumerable: true,
+      configurable: true,
+      get: () => {
+        const unkept =
+          !this.kept && this.liveValue
+            ? `conflux ${this.liveValue.release.tag} is live but could not be kept for the next boot; it will be retried at the next check`
+            : null;
+        return (
+          [this.progressLastError, unkept].filter(Boolean).join('. ') || null
+        );
+      },
+      set: (value: string | null) => {
+        this.progressLastError = value;
+      },
+    });
   }
 
   /** The provider's factory: decides, before the daemon's first spawn, what it runs. */
@@ -123,14 +159,19 @@ export class AnchorBinary implements AnchordSource {
     }
 
     const logger = new Logger(AnchorBinary.name);
+    const refusals = readRefusals(config.confluxDir);
     // Throws, failing the boot, only for an anchoradmin build in the kept release.
     const kept = keptRelease(config);
+    const keptMs = kept ? Date.parse(kept.release.publishedAt) : NaN;
+    const seededMs = Date.parse(seeded.publishedAt);
     if (
       !kept ||
       kept.release.channel !== channel ||
-      !(kept.release.publishedAt > seeded.publishedAt)
+      !(keptMs > seededMs) ||
+      refusals.ids.includes(kept.release.id)
     ) {
-      return new AnchorBinary(config, image);
+      sweep(config.confluxDir, [REFUSED], logger);
+      return new AnchorBinary(config, image, refusals);
     }
 
     // Read while GitHub is asked; nothing kept is run until it has answered.
@@ -150,7 +191,12 @@ export class AnchorBinary implements AnchordSource {
         fetched.status === 'found' &&
         (await verifyRelease(kept.dir, kept.release, fetched.doc, hashed))
       ) {
-        return new AnchorBinary(config, kept, fetched.etag);
+        sweep(
+          config.confluxDir,
+          [CURRENT, REFUSED, basename(kept.dir)],
+          logger,
+        );
+        return new AnchorBinary(config, kept, refusals, fetched.etag);
       }
       logger.warn(
         `conflux ${kept.release.tag} (${kept.release.commit.slice(0, 12)}) in ` +
@@ -166,7 +212,8 @@ export class AnchorBinary implements AnchordSource {
       decided.abort();
     }
 
-    return new AnchorBinary(config, image);
+    sweep(config.confluxDir, [REFUSED], logger);
+    return new AnchorBinary(config, image, refusals);
   }
 
   /** The release the daemons run and `GET /conflux` serves; null without a channel. */
@@ -201,14 +248,15 @@ export class AnchorBinary implements AnchordSource {
   }
 
   /**
-   * Makes `next`, a release the updater fetched, the live release, and what a
-   * restart boots (once GitHub vouches for it again): it is served at once, and
-   * the daemons run its `anchord` from their next spawn. Ends any trial.
+   * Makes `next`, a release the updater fetched, the live release: it is served
+   * at once, and the daemons run its `anchord` from their next spawn. Ends any
+   * trial. Then keeps it for the next boot (`keep`, best-effort) and sweeps
+   * every other release directory.
    */
   use(next: LiveRelease): void {
-    writeWhole(join(this.config.confluxDir, 'current'), `${next.dir}\n`);
     this.liveValue = next;
     this.trial = null;
+    this.kept = false;
     Object.assign(this.status, {
       tag: next.release.tag,
       commit: next.release.commit,
@@ -220,6 +268,75 @@ export class AnchorBinary implements AnchordSource {
         ` from ${next.dir}`,
     );
     this.changed$.next(next);
+
+    this.keep();
+    sweep(
+      this.config.confluxDir,
+      [CURRENT, REFUSED, basename(next.dir)],
+      this.logger,
+    );
+  }
+
+  /**
+   * Names the live release in `current`, as what a restart boots once GitHub
+   * vouches for it again, unless it is named there already. A release `use`
+   * could not keep is live all the same, and every check calls this again: until
+   * one has kept it, `status.lastError` says so.
+   */
+  keep(): void {
+    if (this.kept) return;
+    const live = this.liveValue;
+    if (!live) return;
+    try {
+      mkdirSync(this.config.confluxDir, { recursive: true, mode: 0o700 });
+      writeWhole(join(this.config.confluxDir, CURRENT), `${live.dir}\n`);
+      this.kept = true;
+    } catch (error) {
+      this.logger.warn(
+        `conflux ${live.release.tag} (${live.release.commit.slice(0, 12)}) is live ` +
+          `but could not be kept for the next boot: ${(error as Error).message}`,
+      );
+    }
+  }
+
+  /** Whether the release GitHub numbers `id` was refused (and the channel has not moved). */
+  refused(id: number): boolean {
+    return this.refusals.ids.includes(id);
+  }
+
+  /**
+   * Refuses `doc` until the channel moves, across restarts, and reports it on
+   * `status`. `reason` is shown to operators, so it never names a local path;
+   * `detail` goes to the log alone.
+   */
+  refuse(doc: ReleaseDocument, reason: string, detail = ''): void {
+    const last: ConfluxRefusal = {
+      tag: doc.tag_name,
+      commit: doc.target_commitish,
+      reason,
+      at: new Date().toISOString(),
+    };
+    this.refusals = {
+      ids: [...this.refusals.ids, doc.id].slice(-REFUSED_KEPT),
+      last,
+    };
+    this.status.refused = last;
+    this.logger.error(
+      `Refused conflux ${doc.tag_name} (${doc.target_commitish.slice(0, 12)}, release ` +
+        `${doc.id}): ${reason}${detail ? ` (${detail.trim()})` : ''}. Not tried ` +
+        `again until the channel moves.`,
+    );
+    try {
+      mkdirSync(this.config.confluxDir, { recursive: true, mode: 0o700 });
+      writeWhole(
+        join(this.config.confluxDir, REFUSED),
+        `${JSON.stringify(this.refusals)}\n`,
+      );
+    } catch (error) {
+      this.logger.warn(
+        `Could not keep the refusal: ${(error as Error).message}`,
+      );
+    }
   }
 }
 
@@ -239,7 +356,7 @@ export function updatesOn(config: AnchorConfig): boolean {
 function keptRelease(config: AnchorConfig): LiveRelease | null {
   let dir: string;
   try {
-    dir = readFileSync(join(config.confluxDir, 'current'), 'utf8').trim();
+    dir = readFileSync(join(config.confluxDir, CURRENT), 'utf8').trim();
   } catch {
     return null;
   }
@@ -248,4 +365,63 @@ function keptRelease(config: AnchorConfig): LiveRelease | null {
   const release = readRelease(dir);
 
   return release ? { dir, release, source: 'update' } : null;
+}
+
+/** Validates a stored refusal before serving it on `/conflux`. */
+function parseRefusal(value: unknown): ConfluxRefusal | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+  const r = value as Record<string, unknown>;
+  if (
+    typeof r.tag !== 'string' ||
+    typeof r.commit !== 'string' ||
+    typeof r.reason !== 'string' ||
+    typeof r.at !== 'string'
+  ) {
+    return null;
+  }
+  return { tag: r.tag, commit: r.commit, reason: r.reason, at: r.at };
+}
+
+/** `refused.json` (`{ ids, last }`). Anything unreadable is no refusals. */
+function readRefusals(confluxDir: string): Refusals {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(readFileSync(join(confluxDir, REFUSED), 'utf8'));
+  } catch {
+    return { ids: [], last: null };
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    return { ids: [], last: null };
+  }
+  const kept = parsed as { ids?: unknown; last?: unknown };
+  return {
+    ids: Array.isArray(kept.ids)
+      ? kept.ids.filter((id): id is number => Number.isInteger(id))
+      : [],
+    last: parseRefusal(kept.last ?? null),
+  };
+}
+
+/**
+ * Removes from the state directory everything but `keep`. Best-effort: what is
+ * left is removed at the next boot or update, and nothing reads a release that
+ * `current` does not name.
+ */
+function sweep(confluxDir: string, keep: string[], logger: Logger): void {
+  let names: string[];
+  try {
+    names = readdirSync(confluxDir);
+  } catch {
+    return;
+  }
+  for (const name of names) {
+    if (keep.includes(name)) continue;
+    try {
+      rmSync(join(confluxDir, name), { recursive: true, force: true });
+    } catch (error) {
+      logger.warn(
+        `Could not remove ${join(confluxDir, name)}: ${(error as Error).message}`,
+      );
+    }
+  }
 }

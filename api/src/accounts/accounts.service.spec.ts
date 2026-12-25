@@ -457,7 +457,11 @@ describe('AccountsService', () => {
       const id = keycloak.add('mgr', { realm: [GuardianRole.Manager] });
       await service.update(id, { realmScope: 'specific' }, actor);
       expect(agents.followOwner).toHaveBeenCalledWith(
-        { subject: id, username: 'mgr', roles: [GuardianRole.Manager] },
+        {
+          subject: id,
+          username: 'mgr',
+          roles: [GuardianRole.Manager, GuardianRole.User],
+        },
         actor,
       );
     });
@@ -1436,6 +1440,149 @@ describe('AccountsService', () => {
 
       const view = await service.unlock(mgr, actor);
       expect(view.realmScope).toBe('specific');
+    });
+
+    it('preserves all effective guardian roles (Manager+Auditor) in followOwner when only realmScope changes', async () => {
+      const { keycloak, service, actor, realmScopesStore, agents } = setup();
+      const dual = keycloak.add('dual-mgr-aud', {
+        realm: [GuardianRole.Manager, GuardianRole.Auditor],
+      });
+      realmScopesStore.set(dual, 'all');
+
+      await service.update(dual, { realmScope: 'specific' }, actor);
+
+      expect(agents.followOwner).toHaveBeenCalledTimes(1);
+      const [ownerArg] = agents.followOwner.mock.calls[0] as unknown as [Owner];
+      expect(ownerArg.roles).toEqual(
+        expect.arrayContaining([GuardianRole.Manager, GuardianRole.Auditor]),
+      );
+    });
+
+    it('runs Keycloak setEnabled before committing realmScope/realm_members DB changes', async () => {
+      const { keycloak, service, actor, realmScopesStore } = setup();
+      const mgr = keycloak.add('scoped-mgr', { realm: [GuardianRole.Manager] });
+      realmScopesStore.set(mgr, 'specific');
+      jest
+        .spyOn(keycloak, 'setEnabled')
+        .mockRejectedValueOnce(new Error('Keycloak down'));
+
+      await expect(
+        service.update(mgr, { enabled: false, realmScope: 'all' }, actor),
+      ).rejects.toThrow('Keycloak down');
+      expect(realmScopesStore.get(mgr)).toBe('specific');
+    });
+
+    it('still calls follow() when role changed and a follow-up step fails in update()', async () => {
+      const { keycloak, service, actor, agents } = setup();
+      const mgr = keycloak.add('mgr-fail', { realm: [GuardianRole.Manager] });
+      jest
+        .spyOn(keycloak, 'setEnabled')
+        .mockRejectedValueOnce(new Error('Keycloak down'));
+
+      await expect(
+        service.update(mgr, { role: GuardianRole.User, enabled: false }, actor),
+      ).rejects.toThrow('Keycloak down');
+      expect(agents.followOwner).toHaveBeenCalledTimes(1);
+    });
+
+    it('still calls follow() and deletes accountOnboarding when clearManagerScope fails in remove()', async () => {
+      const { keycloak, service, actor, agents } = setup();
+      const mgr = keycloak.add('mgr-del', { realm: [GuardianRole.Manager] });
+      const db = (service as unknown as { db: Database }).db;
+      const origDelete = db.delete.bind(db) as Database['delete'];
+      const deletedTables: unknown[] = [];
+      jest.spyOn(db, 'delete').mockImplementation(((table: PgTable) => {
+        const name = getTableName(table);
+        deletedTables.push(name);
+        if (name === 'account_realm_scopes') {
+          return { where: () => Promise.reject(new Error('db blip')) };
+        }
+        return origDelete(table);
+      }) as Database['delete']);
+
+      await expect(service.remove(mgr, actor)).rejects.toThrow('db blip');
+      expect(agents.followOwner).toHaveBeenCalledTimes(1);
+      expect(deletedTables).toContain('account_onboarding');
+    });
+
+    it('still calls follow() with roles: [] when setEnabled succeeds and logout fails (single and compound update)', async () => {
+      const { keycloak, service, actor, agents } = setup();
+      const single = keycloak.add('mgr-single', {
+        realm: [GuardianRole.Manager],
+      });
+      keycloak.logoutFails = true;
+      await expect(
+        service.update(single, { enabled: false }, actor),
+      ).rejects.toThrow(/restarting/);
+      expect(agents.followOwner).toHaveBeenCalledWith(
+        { subject: single, username: 'mgr-single', roles: [] },
+        actor,
+      );
+
+      agents.followOwner.mockClear();
+      const compound = keycloak.add('mgr-compound', {
+        realm: [GuardianRole.Manager],
+      });
+      keycloak.logoutFails = true;
+      await expect(
+        service.update(
+          compound,
+          { role: GuardianRole.User, enabled: false },
+          actor,
+        ),
+      ).rejects.toThrow(/restarting/);
+      expect(agents.followOwner).toHaveBeenCalledWith(
+        { subject: compound, username: 'mgr-compound', roles: [] },
+        actor,
+      );
+    });
+
+    it('still calls follow() with partial role removal when removeRealmRoles succeeds before a later grant step fails', async () => {
+      const { keycloak, service, actor, agents } = setup();
+      const mgr = keycloak.add('mgr-partial', {
+        realm: [GuardianRole.Manager],
+      });
+      jest
+        .spyOn(keycloak, 'addRealmRoles')
+        .mockRejectedValueOnce(new Error('add role failed'));
+
+      await expect(
+        service.update(mgr, { role: GuardianRole.User }, actor),
+      ).rejects.toThrow('add role failed');
+      expect(agents.followOwner).toHaveBeenCalledWith(
+        { subject: mgr, username: 'mgr-partial', roles: [] },
+        actor,
+      );
+    });
+
+    it('logs clearError when both clearManagerScope and follow() fail in remove()', async () => {
+      const { keycloak, service, actor, agents } = setup();
+      const mgr = keycloak.add('mgr-dual-fail', {
+        realm: [GuardianRole.Manager],
+      });
+      const db = (service as unknown as { db: Database }).db;
+      const origDelete = db.delete.bind(db) as Database['delete'];
+      jest.spyOn(db, 'delete').mockImplementation(((table: PgTable) => {
+        if (getTableName(table) === 'account_realm_scopes') {
+          return { where: () => Promise.reject(new Error('scope clear boom')) };
+        }
+        return origDelete(table);
+      }) as Database['delete']);
+      const logError = jest
+        .spyOn(
+          (service as unknown as { logger: { error: (m: string) => void } })
+            .logger,
+          'error',
+        )
+        .mockImplementation(() => undefined);
+      agents.followOwner.mockRejectedValueOnce(new Error('follow boom'));
+
+      await expect(service.remove(mgr, actor)).rejects.toThrow(
+        /AI agent could not follow/,
+      );
+      expect(logError).toHaveBeenCalledWith(
+        expect.stringContaining('scope clear boom'),
+      );
     });
   });
 });

@@ -110,6 +110,7 @@ export class ReviewsService {
       this.countBy(nodes.issuedBy, ids),
       this.countBy(pkiEvents.actorSubject, ids, [
         eq(pkiEvents.action, 'issued'),
+        eq(pkiEvents.outcome, 'done'),
         ...period(pkiEvents.at, body),
       ]),
       this.countBy(

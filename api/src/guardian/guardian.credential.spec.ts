@@ -6,7 +6,7 @@ const credential = {
   kind: 'realm',
   guardianId: 'G01HZYABCDEFGHJKMNPQ',
   guardianName: 'Example Agency',
-  tier: 'tier2',
+  maxDelegationLevel: 1,
   realmId: 'realmmsrkb4ul4dpucj2235u3d5tx6g4qxdbpg3vzkaxrkwc5zip2fn7a',
   genesis: '00112233445566778899aabbccddeeff',
   parent: 'realmvqpgiie3qxioqf467a5mdjk6bz243orw5pka7up3eps4jssr22qq',
@@ -20,6 +20,9 @@ const credential = {
     'https://api.example.com/guardians/G01HZYABCDEFGHJKMNPQ/delegation',
   renewalToken: 'G01HZYABCDEFGHJKMNPQ.c2VjcmV0',
   release: {
+    channel: 'latest',
+    tag: 'v2026.12.25',
+    commit: '0123456789abcdef0123456789abcdef01234567',
     manifestUrl: 'https://api.example.com/anchor/release',
     pin: null,
     binaries: [],
@@ -35,7 +38,7 @@ describe('parseGuardianCredential', () => {
     const parsed = parseGuardianCredential(encoded(credential), 'test');
 
     expect(parsed.realmId).toBe(credential.realmId);
-    expect(parsed).not.toHaveProperty('tier');
+    expect(parsed).not.toHaveProperty('maxDelegationLevel');
     expect(parsed.renewal).toEqual({
       url: credential.renewalUrl,
       token: credential.renewalToken,
@@ -62,23 +65,30 @@ describe('parseGuardianCredential', () => {
 
   it("accepts anchor's own realm manifest, with none of traveller's fields", () => {
     // What `anchorctl` writes for a realm: no guardianId, guardianName,
-    // realmId or renewal pair (and any legacy `tier` omitted). The realm id
-    // then comes from the verified chain.
+    // maxDelegationLevel, realmId or renewal pair. The realm id then comes
+    // from the verified chain.
     const {
       guardianId,
       guardianName,
-      tier,
+      maxDelegationLevel,
       realmId,
       renewalUrl,
       renewalToken,
       ...anchorOnly
     } = credential;
-    void [guardianId, guardianName, tier, realmId, renewalUrl, renewalToken];
+    void [
+      guardianId,
+      guardianName,
+      maxDelegationLevel,
+      realmId,
+      renewalUrl,
+      renewalToken,
+    ];
 
     const parsed = parseGuardianCredential(encoded(anchorOnly), 'test');
 
     expect(parsed.guardianId).toBeNull();
-    expect(parsed).not.toHaveProperty('tier');
+    expect(parsed).not.toHaveProperty('maxDelegationLevel');
     expect(parsed.realmId).toBeNull();
     expect(parsed.renewal).toBeNull();
   });
@@ -101,9 +111,10 @@ describe('parseGuardianCredential', () => {
     ).toThrow(/must be https/);
   });
 
-  it('parses an expired credential, which is adopted with a warning', () => {
-    // Expiry cuts this realm from the tree above and stops nothing beneath it,
-    // so it is never refused for that alone.
+  it('parses an expired credential (fresh adoption still refuses it via anchord)', () => {
+    // Parsing accepts past `notAfter` so callers can report expiry cleanly;
+    // fresh adoption requires a live delegation because anchord refuses signing
+    // the verification probe beneath an expired one.
     const parsed = parseGuardianCredential(
       encoded({ ...credential, notAfter: '2020-01-01T00:00:00.000Z' }),
       'test',
@@ -112,12 +123,13 @@ describe('parseGuardianCredential', () => {
     expect(parsed.notAfter).toBe('2020-01-01T00:00:00.000Z');
   });
 
-  it('ignores any legacy tier field on an existing credential', () => {
+  it('ignores maxDelegationLevel and any legacy tier field on an existing credential', () => {
     const parsed = parseGuardianCredential(
-      encoded({ ...credential, tier: 'gold' }),
+      encoded({ ...credential, maxDelegationLevel: 2, tier: 'legacy' }),
       'test',
     );
     expect(parsed).not.toHaveProperty('tier');
+    expect(parsed).not.toHaveProperty('maxDelegationLevel');
     expect(parsed.realmId).toBe(credential.realmId);
   });
 

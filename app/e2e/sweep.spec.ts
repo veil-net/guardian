@@ -181,6 +181,7 @@ test("no page can be framed, sniffed or name itself to the sites it links", asyn
     expect(headers["x-content-type-options"], path).toBe("nosniff")
     expect(headers["referrer-policy"], path).toBe("same-origin")
     expect(headers["x-powered-by"], path).toBeUndefined()
+    if (path.startsWith("/api/")) expect(headers["cache-control"], path).toBe("no-store")
   }
 })
 

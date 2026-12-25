@@ -171,7 +171,7 @@ function Plan() {
     if (inv.pending || planned.pending || agent.pending) return <Loading label="Loading plan…" shape="figures" lines={4} className="bg-card ring-1 ring-foreground/10" />
     if (inv.error || !data)
       return <ReadError title="The inventory could not be loaded" error={inv.error} retry={inv} className="bg-card ring-1 ring-foreground/10" />
-    if (data.summary.pairs === 0) return <NothingAssessed observers={inventoryHref({ realm: params.realm, window: params.window, tab: "observers" })} />
+    if (data.summary.pairs === 0) return <NothingAssessed observers={inventoryHref({ realm: params.realm, window: params.window, tab: "observers" })} realm={params.realm} />
     const plan = planned.data
     if (planned.error || !plan)
       return <ReadError title="The plan could not be loaded" error={planned.error} retry={planned} className="bg-card ring-1 ring-foreground/10" />

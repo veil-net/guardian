@@ -7,7 +7,7 @@
 # setup.sh needs -- python3, openssl -- and inside.sh, git, to list the
 # checkout it copies; plus curl for the conflux release and util-linux for flock.
 ARG PLAYWRIGHT_IMAGE
-ARG DOCKER_CLI=docker:29-cli@sha256:f65e9c50deb9606383e317aabf6ea5336a5e81721ff038de7ec988b998a6336c
+ARG DOCKER_CLI=docker:29-cli@sha256:cc8dfc3346c62e18fef4a763004e6a4a09edbe23c2796b5a531bc416fea27439
 
 FROM ${DOCKER_CLI} AS docker
 

@@ -73,6 +73,8 @@ export interface Tree {
   rootSeed: Buffer;
   /** Delegation expiry; when lapsed, `anchord` refuses signing new probe credentials. */
   notAfter?: Date;
+  /** When the link above this realm was severed, if sooner than `notAfter`. */
+  severedAt: Date | null;
 }
 
 /**
@@ -132,16 +134,8 @@ export class ConfluxPin {
    * that does not parse — which `GuardianService` reports on its own.
    */
   async tree(): Promise<Tree | null> {
-    if (await this.realms.adopted()) {
-      const root = await this.realms.root();
-
-      return {
-        genesis: await this.realms.genesis(),
-        chain: Buffer.from(root.chain, 'base64'),
-        rootSeed: this.realms.rootSeed(root),
-        notAfter: root.notAfter,
-      };
-    }
+    const adopted = await this.realms.pinTree();
+    if (adopted) return adopted;
 
     const raw = this.config.get<GuardianConfig['credential']>(
       'guardian.credential',
@@ -155,6 +149,7 @@ export class ConfluxPin {
         chain: Buffer.from(credential.chain, 'base64'),
         rootSeed: Buffer.from(credential.key, 'hex'),
         notAfter: new Date(credential.notAfter),
+        severedAt: credential.severedAt ? new Date(credential.severedAt) : null,
       };
     } catch {
       return null;

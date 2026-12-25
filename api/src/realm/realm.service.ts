@@ -131,6 +131,44 @@ export class RealmService {
     return Boolean(row);
   }
 
+  /**
+   * This guardian's root realm joined with its genesis record in one snapshot,
+   * or null before a credential has been ingested.
+   */
+  async pinTree(): Promise<{
+    genesis: string;
+    chain: Buffer;
+    rootSeed: Buffer;
+    notAfter: Date;
+    severedAt: Date | null;
+  } | null> {
+    const [row] = await this.db
+      .select({
+        root: realms,
+        genesis: guardian.genesis,
+        severedAt: guardian.severedAt,
+      })
+      .from(realms)
+      .leftJoin(guardian, sql`true`)
+      .where(isNull(realms.parentRealmId))
+      .limit(1);
+
+    if (!row) return null;
+    if (!row.genesis) {
+      throw new ServiceUnavailableException(
+        'No realm credential is installed.',
+      );
+    }
+
+    return {
+      genesis: row.genesis,
+      chain: Buffer.from(row.root.chain, 'base64'),
+      rootSeed: this.rootSeed(row.root),
+      notAfter: row.root.notAfter,
+      severedAt: row.severedAt,
+    };
+  }
+
   async findAll(status?: 'active' | 'archived'): Promise<RealmRow[]> {
     const rows = await this.db
       .select()
@@ -191,8 +229,9 @@ export class RealmService {
    * **The `pathLen` is read from a chain that was actually verified** — the
    * signed chain is what anchor enforces.
    *
-   * An expired delegation verifies, as a cut tree. That is a state this realm
-   * runs in, not a reason to refuse it.
+   * Fresh adoption requires a live (un-expired) delegation: `anchord` refuses
+   * signing the verification probe beneath an expired one, while a realm
+   * already adopted before expiry keeps running its cut subtree.
    */
   async verifyCredential(credential: GuardianCredential): Promise<Verified> {
     const verified = await this.verifyOwn({
@@ -1014,22 +1053,26 @@ export class RealmService {
     by: string,
   ): Promise<RealmRow> {
     const realm = await this.findActive(id);
+    const set: Partial<Pick<RealmRow, 'name' | 'description'>> = {};
+    if (changes.name !== undefined) set.name = changes.name;
+    if (changes.description !== undefined)
+      set.description = changes.description;
+    if (Object.keys(set).length === 0) return realm;
 
     try {
       const [row] = await this.db
         .update(realms)
         // Not `updatedAt`: that marks the chain's signing, which a name is
         // not (see `renewDelegations`).
-        .set({
-          name: changes.name ?? realm.name,
-          description: changes.description ?? realm.description,
-        })
-        .where(eq(realms.id, id))
+        .set(set)
+        .where(and(eq(realms.id, id), eq(realms.status, 'active')))
         .returning();
+      if (!row) throw new ConflictException('Realm is archived');
       this.logger.log(`Renamed realm ${realm.name} to ${row.name} for ${by}`);
 
       return row;
     } catch (error) {
+      if (error instanceof ConflictException) throw error;
       // Another active realm's name is a 409, as it is when minting.
       throw this.translate(error, changes.name ?? realm.name, realm.cidr);
     }
@@ -1182,7 +1225,7 @@ export class RealmService {
     return (await this.guardianRow()).genesis;
   }
 
-  private async guardianRow(): Promise<{
+  async guardianRow(): Promise<{
     genesis: string;
     severedAt: Date | null;
   }> {

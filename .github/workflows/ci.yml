@@ -3,7 +3,7 @@
 # configuration resolving, every image building, and the whole product working
 # with real machines (the system suite). Utility checks -- ESLint, Prettier,
 # ShellCheck, `caddy fmt`, actionlint, dependency and licence scans, the proto
-# check -- run locally, in the maintenance pass (.claude/project/workflow.md),
+# check -- run locally, in the maintenance pass (.agents/project/workflow.md),
 # not here.
 #
 # On pull requests into main (docs/ci.md, "Branches"); a merge runs nothing.
@@ -75,7 +75,7 @@ env:
   # What the API and the app build and run on, as their Dockerfiles' NODE_BASE.
   NODE_IMAGE: node:26-trixie-slim
   # Python container shared by deploy checks (`setup-otel.sh`, `setup-wizard.sh`, `deploy-bundle.sh`, `helm-check.sh`).
-  PY_IMAGE: python:3.13-slim@sha256:e123d49d13f666b842ae2b925bf30703910481c67c89edc0a6b42e09d2b2168d
+  PY_IMAGE: python:3.13-slim@sha256:8ecf205d1da0963036b80808e1d91b2a92c6eb305ecf9e663b5b4934e33d0f1f
   # Production `latest` by default; switchable via workflow_dispatch input,
   # PR label `anchor-dev`, or repository Actions variable `CONFLUX_CHANNEL`.
   CONFLUX_CHANNEL: ${{ inputs.channel || (contains(github.event.pull_request.labels.*.name, 'anchor-dev') && 'dev-latest') || vars.CONFLUX_CHANNEL || 'latest' }}
@@ -294,20 +294,26 @@ jobs:
           trap 'rm -rf "$out"' EXIT
           docker run --rm -v "$PWD:/repo:ro" -v "${out}:/export" -w /repo "$PY_IMAGE" \
             bash ci/setup-k8s.sh --export-values /export
-          HELM_IMAGE="alpine/helm:3.22.2@sha256:2dba0a1e8a094be67eeb5e816998dcf21d7ca3b717382f85a14263824bcc2cca"
-          for vf in "${out}"/*.yaml; do
-            [ -f "$vf" ] || { echo "::error::no values.yaml exported by ci/setup-k8s.sh" >&2; exit 1; }
-            base="$(basename "$vf" .yaml)"
-            rest="${base#*__}"
-            rel="${rest%%__*}"
-            ns="${rest#*__}"
-            docker run --rm -v "$PWD:/repo:ro" -v "${out}:/vals:ro" "$HELM_IMAGE" \
-              lint --strict /repo/charts/guardian -f "/vals/${base}.yaml" >/dev/null
-            docker run --rm -v "$PWD:/repo:ro" -v "${out}:/vals:ro" "$HELM_IMAGE" \
-              template "$rel" /repo/charts/guardian --namespace "$ns" -f "/vals/${base}.yaml" >/dev/null
-            echo "ok    helm lint & template passed for exported ${base}.yaml (release=${rel}, ns=${ns})"
-          done
-      - name: Publish workflow policy, deploy bundle image, and standalone compose resolve
+          HELM_IMAGE="alpine/helm:4.3.3@sha256:7a67b35df96f2ebc295072d4748a82853224c8ea70eed5aaddc107482d0589ba"
+          docker run --rm -v "$PWD:/repo:ro" -v "${out}:/vals:ro" --entrypoint sh "$HELM_IMAGE" -ec '
+            found=0
+            for vf in /vals/*.yaml; do
+              [ -f "$vf" ] || continue
+              found=1
+              base="$(basename "$vf" .yaml)"
+              rest="${base#*__}"
+              rel="${rest%%__*}"
+              ns="${rest#*__}"
+              helm lint --strict /repo/charts/guardian -f "$vf" >/dev/null
+              helm template "$rel" /repo/charts/guardian --namespace "$ns" -f "$vf" >/dev/null
+              echo "ok    helm lint & template passed for exported ${base}.yaml (release=${rel}, ns=${ns})"
+            done
+            if [ "$found" -eq 0 ]; then
+              echo "::error::no values.yaml exported by ci/setup-k8s.sh" >&2
+              exit 1
+            fi
+          '
+      - name: Deploy bundle image and standalone compose resolve
         run: bash ci/deploy-bundle.sh
       - name: Kubernetes Helm chart lints and renders across modes
         run: bash ci/helm-check.sh

@@ -16,6 +16,22 @@ import {
   mapGrpcError,
 } from '../anchor/anchor.errors';
 import { Reason } from '../anchor/gen/anchor/v1/common';
+import type { AdminNodeService } from '../observability/admin-node.service';
+
+export const CONNECT_MS = 10_000;
+
+/** Best-effort `connectPeer` so `anchor` proves realm membership before policy/JIT/control RPCs. */
+export async function connectPeerBestEffort(
+  adminNodes: Pick<AdminNodeService, 'consoleActs' | 'adminNodeFor'>,
+  realmId: string,
+  anchorId: string | null | undefined,
+): Promise<void> {
+  if (!anchorId || !adminNodes.consoleActs) return;
+  await adminNodes
+    .adminNodeFor(realmId)
+    ?.connectPeer(anchorId, CONNECT_MS)
+    .catch(() => undefined);
+}
 
 /** Rebuilds an `HttpException` with a scrubbed message while preserving its class, status, and cause. */
 export function withScrubbedMessage(

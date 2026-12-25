@@ -84,6 +84,8 @@ import { everyHour, type Hourly } from '../common/hourly';
 interface Inspected {
   /** The highest guardian role held, through composites and groups. */
   role: GuardianRole | null;
+  /** All effective grantable guardian roles held (for agent scoping). */
+  roles: GuardianRole[];
   /** The guardian roles mapped to the user directly: what a role change edits. */
   direct: KeycloakRole[];
   federated: boolean;
@@ -284,8 +286,15 @@ export class AccountsService
     }
   }
 
-  async list(caller: string): Promise<AccountsView> {
-    const users = await this.keycloak.listUsers();
+  async list(
+    caller: string,
+    only?: ReadonlySet<string>,
+  ): Promise<AccountsView> {
+    if (only && only.size === 0) {
+      return { mode: this.mode, accounts: [] };
+    }
+    const allUsers = await this.keycloak.listUsers();
+    const users = only ? allUsers.filter((u) => only.has(u.id)) : allUsers;
     return {
       mode: this.mode,
       accounts: (await this.views(users, caller)).sort((a, b) =>
@@ -555,106 +564,137 @@ export class AccountsService
         );
       }
 
-      if (body.role !== undefined && body.role !== currentRole) {
-        this.standaloneOnly('assigned roles');
-        if (inspected.role === GuardianRole.Admin && user.enabled) {
-          await this.assertAnotherAdmin(id);
-        }
-        const to = body.role;
-        await this.change(
-          actor,
-          'role-changed',
-          user,
-          { from: currentRole, to },
-          () => this.grant(id, to, inspected.direct),
-        );
-        if (
-          currentRole === GuardianRole.Manager &&
-          to !== GuardianRole.Manager
-        ) {
-          await this.clearManagerScope(id, actor);
-        }
-      }
+      let appliedRoles = inspected.roles;
+      let appliedEnabled = user.enabled;
+      let changed = false;
+      let threw = false;
 
-      if (body.realmScope !== undefined) {
-        const now = new Date();
-        const prevScope =
-          (await this.realmScopes([id])).get(id) ?? ('all' as const);
-        await this.db.transaction(async (tx) => {
-          await setAccountRealmScope(tx, id, body.realmScope!, actor, now);
-          if (body.realmScope === 'all') {
-            // Close active sub-realm allocations when promoting back to all-realms
-            // so stale rows never appear on /members or resurrect old access later.
-            await tx
-              .update(realmMembers)
-              .set({
-                removedBySubject: actor.subject,
-                removedByUsername: actor.username,
-                removedAt: now,
-              })
-              .where(
-                and(
-                  eq(realmMembers.subject, id),
-                  isNull(realmMembers.removedAt),
-                ),
-              );
+      try {
+        if (body.role !== undefined && body.role !== currentRole) {
+          this.standaloneOnly('assigned roles');
+          if (inspected.role === GuardianRole.Admin && user.enabled) {
+            await this.assertAnotherAdmin(id);
           }
-          if (prevScope !== body.realmScope) {
-            await tx.insert(accountEvents).values({
-              actorSubject: actor.subject,
-              actorUsername: actor.username,
-              sourceAddr: actor.sourceAddr,
-              action: 'role-changed',
-              targetSubject: id,
-              targetUsername: user.username,
-              details: {
-                outcome: 'done',
-                realmScopeFrom: prevScope,
-                realmScopeTo: body.realmScope,
-              },
-            });
+          const to = body.role;
+          await this.change(
+            actor,
+            'role-changed',
+            user,
+            { from: currentRole, to },
+            () =>
+              this.grant(id, to, inspected.direct, (remaining) => {
+                changed = true;
+                appliedRoles = remaining.map((r) => r.name as GuardianRole);
+              }),
+          );
+          changed = true;
+          appliedRoles = to ? [to] : [];
+          if (
+            currentRole === GuardianRole.Manager &&
+            to !== GuardianRole.Manager
+          ) {
+            await this.clearManagerScope(id, actor);
           }
-        });
-        if (prevScope !== body.realmScope) {
-          this.revocations.revoke(id);
-          this.logger.log(
-            `Manager realm scope for ${user.username} changed ${prevScope} -> ${body.realmScope} by ${actor.username ?? actor.subject}`,
+        }
+
+        // Run Keycloak enable/disable/logout BEFORE committing realmScope or
+        // realm_members DB changes so a Keycloak failure leaves DB scope intact.
+        if (body.enabled !== undefined && body.enabled !== user.enabled) {
+          // The role as it now stands: one demoted above needs no second check.
+          if (!body.enabled && nextRole === GuardianRole.Admin) {
+            await this.assertAnotherAdmin(id);
+          }
+          const enabled = body.enabled;
+          // Disabled whatever logging out does: the token is refused even if
+          // Keycloak fails to end the sessions, and the failure is recorded and
+          // still reaches the admin who asked.
+          await this.change(
+            actor,
+            enabled ? 'enabled' : 'disabled',
+            user,
+            {},
+            async () => {
+              await this.keycloak.setEnabled(id, enabled);
+              changed = true;
+              appliedEnabled = enabled;
+              if (!enabled) await this.keycloak.logout(id);
+            },
           );
         }
-      }
 
-      if (body.enabled !== undefined && body.enabled !== user.enabled) {
-        // The role as it now stands: one demoted above needs no second check.
-        if (!body.enabled && nextRole === GuardianRole.Admin) {
-          await this.assertAnotherAdmin(id);
+        if (body.realmScope !== undefined) {
+          const now = new Date();
+          const prevScope =
+            (await this.realmScopes([id])).get(id) ?? ('all' as const);
+          await this.db.transaction(async (tx) => {
+            await setAccountRealmScope(tx, id, body.realmScope!, actor, now);
+            if (body.realmScope === 'all') {
+              // Close active sub-realm allocations when promoting back to all-realms
+              // so stale rows never appear on /members or resurrect old access later.
+              await tx
+                .update(realmMembers)
+                .set({
+                  removedBySubject: actor.subject,
+                  removedByUsername: actor.username,
+                  removedAt: now,
+                })
+                .where(
+                  and(
+                    eq(realmMembers.subject, id),
+                    isNull(realmMembers.removedAt),
+                  ),
+                );
+            }
+            if (prevScope !== body.realmScope) {
+              await tx.insert(accountEvents).values({
+                actorSubject: actor.subject,
+                actorUsername: actor.username,
+                sourceAddr: actor.sourceAddr,
+                action: 'role-changed',
+                targetSubject: id,
+                targetUsername: user.username,
+                details: {
+                  outcome: 'done',
+                  realmScopeFrom: prevScope,
+                  realmScopeTo: body.realmScope,
+                },
+              });
+            }
+          });
+          if (prevScope !== body.realmScope) {
+            changed = true;
+            this.revocations.revoke(id);
+            this.logger.log(
+              `Manager realm scope for ${user.username} changed ${prevScope} -> ${body.realmScope} by ${actor.username ?? actor.subject}`,
+            );
+          }
         }
-        const enabled = body.enabled;
-        // Disabled whatever logging out does: the token is refused even if
-        // Keycloak fails to end the sessions, and the failure is recorded and
-        // still reaches the admin who asked.
-        await this.change(
-          actor,
-          enabled ? 'enabled' : 'disabled',
-          user,
-          {},
-          async () => {
-            await this.keycloak.setEnabled(id, enabled);
-            if (!enabled) await this.keycloak.logout(id);
-          },
-        );
+      } catch (error) {
+        threw = true;
+        throw error;
+      } finally {
+        // Whatever changed, the agent holds no more than the person now does:
+        // nothing once they are disabled. Keep all effective roles when role
+        // itself did not change (so dual-role Manager+Auditor keeps read).
+        const followRoles = appliedEnabled ? appliedRoles : [];
+        if (threw) {
+          if (changed) {
+            await this.follow(id, user.username, followRoles, actor).catch(
+              () => undefined,
+            );
+          }
+        } else {
+          await this.follow(id, user.username, followRoles, actor);
+        }
       }
 
       const now = { ...user, enabled: body.enabled ?? user.enabled };
-      // Whatever changed, the agent holds no more than the person now does:
-      // nothing once they are disabled. Asked again, it is asked again.
-      await this.follow(
-        id,
-        user.username,
-        now.enabled && nextRole ? [nextRole] : [],
-        actor,
-      );
-      const [scopes, signIns, disables] = await Promise.all([
-        this.realmScopes([id]),
+      const [scope, signIns, disables] = await Promise.all([
+        body.realmScope !== undefined
+          ? Promise.resolve(body.realmScope)
+          : nextRole === GuardianRole.Manager
+            ? this.realmScopes([id]).then((m) => m.get(id) ?? 'all')
+            : Promise.resolve('all' as const),
         this.signIns([id]),
         this.disables([now]),
       ]);
@@ -663,11 +703,12 @@ export class AccountsService
         {
           ...inspected,
           role: nextRole,
+          roles: appliedRoles,
         },
         actor.subject,
         signIns,
         disables,
-        scopes.get(id) ?? 'all',
+        scope,
       );
     });
   }
@@ -725,8 +766,17 @@ export class AccountsService
           await this.assertOwnsNoMachines(tx, id, user.username);
         },
       );
-      await this.clearManagerScope(id, actor);
+      let clearError: Error | undefined;
       try {
+        try {
+          await this.clearManagerScope(id, actor);
+        } catch (error) {
+          clearError =
+            error instanceof Error ? error : new Error(String(error));
+          this.logger.error(
+            `Could not clear manager scope for deleted account ${user.username}: ${String(error)}`,
+          );
+        }
         await this.follow(id, user.username, [], actor, 'account was deleted');
       } finally {
         // Its answer to "Connect your AI" goes with it, whatever the agent
@@ -741,6 +791,7 @@ export class AccountsService
             ),
           );
       }
+      if (clearError !== undefined) throw clearError;
     });
   }
 
@@ -1048,12 +1099,16 @@ export class AccountsService
       reason = `is in the Keycloak group ${groups.map((g) => g.name).join(', ')}`;
     }
 
+    const effectiveNames = effective.map((role) => role.name);
     return {
-      role: highest(effective.map((role) => role.name)),
+      role: highest(effectiveNames),
+      roles: effectiveNames.filter((name): name is GuardianRole =>
+        GRANTABLE.has(name),
+      ),
       direct: direct.filter((role) => GRANTABLE.has(role.name)),
       federated: federated.length > 0,
       protected: reason,
-      externalAuditor: effective.some((role) => role.name === EXTERNAL_AUDITOR),
+      externalAuditor: effectiveNames.includes(EXTERNAL_AUDITOR),
     };
   }
 
@@ -1062,13 +1117,15 @@ export class AccountsService
     id: string,
     role: AssignableRole | null,
     direct: KeycloakRole[],
+    onRemoved?: (remaining: KeycloakRole[]) => void,
   ): Promise<void> {
     // Keycloak's names are strings; compared as such.
     const name: string | null = role;
-    await this.keycloak.removeRealmRoles(
-      id,
-      direct.filter((held) => held.name !== name),
-    );
+    const toRemove = direct.filter((held) => held.name !== name);
+    await this.keycloak.removeRealmRoles(id, toRemove);
+    if (toRemove.length > 0) {
+      onRemoved?.(direct.filter((held) => held.name === name));
+    }
     if (!name || direct.some((held) => held.name === name)) return;
 
     // The service account cannot list the realm's roles; the ones it could map

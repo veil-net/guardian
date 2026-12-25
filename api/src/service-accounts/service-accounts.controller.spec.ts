@@ -1,6 +1,10 @@
 import { Readable } from 'node:stream';
 
-import { ForbiddenException, NotFoundException } from '@nestjs/common';
+import {
+  BadRequestException,
+  ForbiddenException,
+  NotFoundException,
+} from '@nestjs/common';
 
 import type { AccountsService } from '../accounts/accounts.service';
 import type { RealmAccessService } from '../auth/realm-access.service';
@@ -114,6 +118,8 @@ describe('ServiceAccountsController, for a manager', () => {
           serviceAccounts: accounts,
         }),
       ),
+      listBounded: jest.fn(() => Promise.resolve(accounts)),
+      validateRealmScope: jest.fn(),
       findOne: jest.fn((id: string) =>
         Promise.resolve(accounts.find((a) => a.id === id)),
       ),
@@ -215,5 +221,33 @@ describe('ServiceAccountsController, for a manager', () => {
     const { c, service } = controller();
     await c.events({}, MANAGER);
     expect(service.events).toHaveBeenCalledWith(expect.anything(), [IN]);
+  });
+
+  it('runs validateRealmScope before bound() in create() so invalid realmScope returns 400 before 403', async () => {
+    const validateRealmScope = jest.fn(() => {
+      throw new BadRequestException(
+        'realmIds must name at least one sub-realm when realmScope is "specific".',
+      );
+    });
+    const { c, service } = controller({ validateRealmScope });
+    await expect(
+      c.create(
+        {
+          name: 'bad',
+          scopes: ['nodes:read'],
+          realmScope: 'specific',
+          realmIds: [],
+          expiresInDays: 30,
+        } as never,
+        ACTOR,
+        MANAGER,
+      ),
+    ).rejects.toBeInstanceOf(BadRequestException);
+    expect(validateRealmScope).toHaveBeenCalledWith(
+      'specific',
+      [],
+      ['nodes:read'],
+    );
+    expect(service.create).not.toHaveBeenCalled();
   });
 });

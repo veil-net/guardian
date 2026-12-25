@@ -18,7 +18,7 @@ Published packages (all `linux/amd64`):
 | Channel / Ask | Dispatch command | Tags published | `api` embeds conflux's |
 |---|---|---|---|
 | Production (`latest`, default) | `gh workflow run publish.yml --ref main -f channel=latest` | `latest` and dated `YYYYMMDD-HHMMSS` (commit UTC stamp, stays) | `latest` (production genesis) |
-| Dev (`dev-latest`) | `gh workflow run publish.yml --ref main -f channel=dev-latest` | `dev-latest` (replaced by the next dev build) | `dev-latest` (dev genesis) |
+| Dev (`dev-latest`) | `gh workflow run publish.yml --ref main -f channel=dev-latest` | `dev-latest` (replaced by the next dev build) | `dev-latest` (single production genesis) |
 
 ## Preconditions
 

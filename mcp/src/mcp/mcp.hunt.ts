@@ -262,6 +262,56 @@ export function markRecord(result: unknown): unknown {
     : result;
 }
 
+/** A forensic snapshot entry's fields whose words anchor did not choose. */
+export const SNAPSHOT_ENTRY_UNTRUSTED = [
+  'service',
+  'application',
+  'group',
+  'process',
+  'unit',
+  'user',
+];
+
+/** A node forensic snapshot with untrusted entry strings and CBOM payload marked. */
+export function markSnapshot(result: unknown): unknown {
+  if (!isJson(result)) return result;
+  const out = marked(result, ['cbom']);
+  if (Array.isArray(out.entries)) {
+    out.entries = (out.entries as unknown[]).map((e) =>
+      isJson(e) ? marked(e, SNAPSHOT_ENTRY_UNTRUSTED) : e,
+    );
+  }
+  return { notice: NOTICE, ...out };
+}
+
+/** A data-operation audit row's free-form remote/host-chosen text fields. */
+export const DATA_OP_UNTRUSTED = [
+  'objectId',
+  'callerRealmPath',
+  'bucket',
+  'manifestVersion',
+  'pqcSuite',
+];
+
+function markItems(
+  result: unknown,
+  markItem: (item: unknown) => unknown,
+): unknown {
+  if (!isJson(result) || !Array.isArray(result.items)) return result;
+  return {
+    notice: NOTICE,
+    ...result,
+    items: (result.items as unknown[]).map(markItem),
+  };
+}
+
+/** A page of data-operation audit rows (`{ items, nextCursor }`) with untrusted fields marked. */
+export function markDataOps(result: unknown): unknown {
+  return markItems(result, (item) =>
+    isJson(item) ? marked(item, DATA_OP_UNTRUSTED) : item,
+  );
+}
+
 /** A summary's or a comparison's groups; the API's list names group keys, and is folded in. */
 export function markGroups(result: unknown): unknown {
   if (!isJson(result) || !Array.isArray(result.groups)) return result;
@@ -353,12 +403,7 @@ export function markInventory(result: unknown): unknown {
 
 /** A page of findings, `{ items, next }`. */
 export function markFindings(result: unknown): unknown {
-  if (!isJson(result) || !Array.isArray(result.items)) return result;
-  return {
-    notice: NOTICE,
-    ...result,
-    items: (result.items as unknown[]).map(markFinding),
-  };
+  return markItems(result, markFinding);
 }
 
 const markRun = (run: unknown): unknown =>

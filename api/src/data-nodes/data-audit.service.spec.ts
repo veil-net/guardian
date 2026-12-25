@@ -202,4 +202,164 @@ describe('DataAuditService', () => {
     await expect(service.prune()).resolves.toBe(0);
     expect(deletedOps).toHaveLength(1);
   });
+
+  it('isolates refused rows (SQLSTATE 23503) with savepoints without bumping lastKeyEpoch for rolled-back rows', async () => {
+    const POISON_NODE = '6f1c2a5e-0000-4000-8000-0000000000ff';
+    const committedOps: string[] = [];
+    const committedBuckets: unknown[] = [];
+    const bumpedBuckets: unknown[] = [];
+    let savepoints = 0;
+
+    const makePgError = (code: string) =>
+      Object.assign(new Error(`pg ${code}`), { code });
+
+    const runTx = async (
+      isOuter: boolean,
+      fn: (tx: Database) => Promise<unknown>,
+    ): Promise<unknown> => {
+      if (!isOuter) savepoints += 1;
+      const pendingOps: string[] = [];
+      const pendingBuckets: unknown[] = [];
+      const pendingBumps: unknown[] = [];
+
+      const tx = {
+        transaction: (inner: (t: Database) => Promise<unknown>) =>
+          runTx(false, inner),
+        insert: (table: unknown) => ({
+          values: (
+            rows: Array<{
+              nodeId?: string;
+              realmId?: string;
+              bucket?: string | null;
+              op?: string;
+              outcome?: string;
+              dedupeKey?: string;
+            }>,
+          ) => ({
+            onConflictDoNothing: () => {
+              if (table === dataOpRecords) {
+                return {
+                  returning: () => {
+                    if (rows.some((r) => r.nodeId === POISON_NODE)) {
+                      return Promise.reject(makePgError('23503'));
+                    }
+                    pendingOps.push(...rows.map((r) => r.dedupeKey!));
+                    return Promise.resolve(
+                      rows.map((r) => ({
+                        realmId: r.realmId,
+                        bucket: r.bucket,
+                        op: r.op,
+                        outcome: r.outcome,
+                      })),
+                    );
+                  },
+                };
+              }
+              if (table === dataBuckets) {
+                pendingBuckets.push(...rows);
+              }
+              return Promise.resolve({ rowCount: rows.length });
+            },
+            onConflictDoUpdate: () => {
+              if (table === dataBuckets) {
+                pendingBumps.push(...rows);
+              }
+              return Promise.resolve({ rowCount: rows.length });
+            },
+          }),
+        }),
+      } as unknown as Database;
+
+      const result = await fn(tx);
+      committedOps.push(...pendingOps);
+      committedBuckets.push(...pendingBuckets);
+      bumpedBuckets.push(...pendingBumps);
+      return result;
+    };
+
+    const db = {
+      transaction: (fn: (tx: Database) => Promise<unknown>) => runTx(true, fn),
+    } as unknown as Database;
+
+    const config = {
+      getOrThrow: (key: string) => {
+        if (key === 'guardian.recordRetentionDays') return 30;
+        throw new Error(key);
+      },
+    } as unknown as ConfigService;
+
+    const service = new DataAuditService(db, config);
+    const realms = new Map([
+      [NODE_ID, REALM_ID],
+      [POISON_NODE, REALM_ID],
+    ]);
+
+    const res = await service.ingest(
+      {
+        dataOps: [
+          makeOp({
+            dedupeKey: 'a'.repeat(64),
+            nodeId: NODE_ID,
+            bucket: 'good',
+            op: 'PUT',
+          }),
+          // Poison-pill KEY_ROTATE whose node vanished mid-ingest (23503).
+          makeOp({
+            dedupeKey: 'b'.repeat(64),
+            nodeId: POISON_NODE,
+            bucket: 'ghost',
+            op: 'KEY_ROTATE',
+            outcome: 'ok',
+          }),
+          makeOp({
+            dedupeKey: 'c'.repeat(64),
+            nodeId: NODE_ID,
+            bucket: 'rotated',
+            op: 'KEY_ROTATE',
+            outcome: 'ok',
+          }),
+        ],
+      },
+      realms,
+    );
+
+    expect(res).toEqual({ stored: 2, dropped: 1 });
+    expect(savepoints).toBeGreaterThanOrEqual(4); // 1 failed slice + 3 row savepoints
+    expect(committedOps).toEqual(['a'.repeat(64), 'c'.repeat(64)]);
+    expect(committedBuckets).toEqual([
+      { realmId: REALM_ID, name: 'good' },
+      { realmId: REALM_ID, name: 'rotated' },
+    ]);
+    expect(bumpedBuckets).toEqual([
+      { realmId: REALM_ID, name: 'rotated', lastKeyEpoch: 2 },
+    ]);
+  });
+
+  it('rethrows non-22/23 database errors without dropping rows', async () => {
+    const db = {
+      transaction: async (fn: (tx: Database) => Promise<unknown>) => fn(db),
+      insert: () => ({
+        values: () => ({
+          onConflictDoNothing: () => ({
+            returning: () =>
+              Promise.reject(
+                Object.assign(new Error('connection lost'), { code: '08006' }),
+              ),
+          }),
+        }),
+      }),
+    } as unknown as Database;
+
+    const config = {
+      getOrThrow: (key: string) => {
+        if (key === 'guardian.recordRetentionDays') return 30;
+        throw new Error(key);
+      },
+    } as unknown as ConfigService;
+
+    const service = new DataAuditService(db, config);
+    await expect(
+      service.ingest({ dataOps: [makeOp()] }, new Map([[NODE_ID, REALM_ID]])),
+    ).rejects.toThrow('connection lost');
+  });
 });

@@ -22,7 +22,7 @@
 # push it to your registry, and reference it by digest from api/, mcp/, and app/.
 # See docs/fips.md.
 
-ARG DEBIAN_BASE=debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
+ARG DEBIAN_BASE=debian:trixie-slim@sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b502e123d48979
 
 # ---------------------------------------------------------------------------
 # Shared build toolchain (reused by openssl-lib, openssl-fips, and node-build)
@@ -102,8 +102,8 @@ FROM toolchain AS node-build
 #
 #   curl -s https://nodejs.org/dist/index.json | jq -r 'map(select(.version | startswith("v24.")))[0].version'
 #   curl -s https://nodejs.org/dist/vX.Y.Z/SHASUMS256.txt | grep 'node-vX.Y.Z.tar.xz$'
-ARG NODE_VERSION=24.23.0
-ARG NODE_SHA256=762120ef4b869f99a4225f6b5c469a6f62e103569b4888ae0f56da82e14b404e
+ARG NODE_VERSION=24.24.0
+ARG NODE_SHA256=8ee4652b61182ed3770d20d2d2e3ac9cdab571328ebd3f0289359ae2392fbbdd
 
 RUN apt-get update \
  && apt-get install -y --no-install-recommends \

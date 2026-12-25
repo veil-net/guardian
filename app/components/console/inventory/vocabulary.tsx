@@ -32,17 +32,37 @@ export const MACHINE_STATE: Record<ApiInventoryMachine["state"], { label: string
  * the side that must change is the blocker.
  */
 
+/** The shape of a node that decides which conflux command starts it. */
+export interface ConfluxShape {
+  genesis?: boolean
+  gateway?: boolean
+  observer?: boolean
+  dataNode?: boolean
+}
+
+/** The conflux subcommand that starts a node of this shape. */
+export function confluxVerb(shape?: ConfluxShape): string {
+  if (shape?.observer) return "conflux observe"
+  if (shape?.genesis) return "conflux seed"
+  if (shape?.dataNode && !shape?.gateway) return "conflux datanode"
+  return "conflux up"
+}
+
 /**
  * What turns a node's observer on so its records reach this guardian:
  * `--observe` alone keeps a node commissioned with Observe traffic unticked
  * from sending them (its export block says flows off), and `--export`, naming
  * the collector its export block already names, turns flows on and keeps the
  * block's headers and TLS settings. On a node that already sends flows it
- * changes nothing, so it is the one command for every node.
+ * changes nothing, so it is the one command for every node. Observer-only
+ * nodes run `conflux observe` (which takes `--export` without `--observe`),
+ * and dedicated data nodes run `conflux datanode` so `conflux up` does not
+ * switch `ModeDataNode` to `ModeTUN`.
  */
-export const observeCommand = (otlpEndpoint: string, genesis = false) => {
-  const verb = genesis ? "seed" : "up"
-  return otlpEndpoint ? `sudo conflux ${verb} --observe --export ${otlpEndpoint}` : `sudo conflux ${verb} --observe`
+export const observeCommand = (otlpEndpoint: string, shape?: ConfluxShape) => {
+  const verb = confluxVerb(shape)
+  const obs = shape?.observer ? "" : " --observe"
+  return otlpEndpoint ? `sudo ${verb}${obs} --export ${otlpEndpoint}` : `sudo ${verb}${obs}`
 }
 
 /** Worst first: the order every filter reads in. */

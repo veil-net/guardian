@@ -33,6 +33,7 @@ spec:
         runAsNonRoot: true
         runAsUser: 65532
         runAsGroup: 65532
+        fsGroup: 65532
         seccompProfile:
           type: RuntimeDefault
       {{- with .Values.nodeSelector }}
@@ -80,7 +81,7 @@ spec:
         - name: token
           secret:
             secretName: {{ .Values.cloudflared.tokenExistingSecret }}
-            defaultMode: 0444
+            defaultMode: 0440
             items:
               - key: {{ .Values.cloudflared.tokenSecretKey }}
                 path: cloudflared_token

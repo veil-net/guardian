@@ -22,9 +22,7 @@ import {
   MAX_ACTIVE_DEFENSE_TTL_MS,
   sortRules,
 } from "@/lib/guardian/policies"
-
-const isRecord = (v: unknown): v is Record<string, unknown> =>
-  typeof v === "object" && v !== null && !Array.isArray(v)
+import { isRecord } from "@/lib/server/fixture-refusal"
 
 const FIXTURE_REALM_ID = `realm${"r".repeat(51)}a`
 
@@ -897,6 +895,9 @@ export function createFixturePolicies(deps: FixturePoliciesDeps) {
       }
 
       if (method === "POST" && action === "extend") {
+        if (row.kind === "redirect" && !canRedirect) {
+          throw deps.refusal(403, "Honeypot redirect policies require node-control:write permission.")
+        }
         if (row.status === "expired") {
           throw deps.refusal(409, "Expired policies cannot be modified; publish a new policy instead.")
         }

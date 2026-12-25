@@ -2,6 +2,8 @@ import { lookup } from 'node:dns/promises';
 import { request as httpsRequest } from 'node:https';
 import { isIPv4, isIPv6 } from 'node:net';
 
+import { parseIpv6Groups } from '../realm-control/realm-control.dto';
+
 /** Default outbound HTTP timeout for optional IdP and SIEM calls (10s). */
 export const IDP_HTTP_TIMEOUT_MS = 10_000;
 
@@ -64,36 +66,6 @@ function isPrivateOrReservedIpv4(ip: string): boolean {
   return false;
 }
 
-/** Parses an IPv6 literal into 8 16-bit groups, returning null if malformed. */
-function parseIpv6Groups(raw: string): number[] | null {
-  const ip = raw.toLowerCase().replace(/^\[|\]$/g, '');
-  let normalized = ip;
-  const lastColon = ip.lastIndexOf(':');
-  if (lastColon >= 0) {
-    const tail = ip.slice(lastColon + 1);
-    if (isIPv4(tail)) {
-      const oct = tail.split('.').map(Number);
-      const hi = ((oct[0] << 8) | oct[1]).toString(16);
-      const lo = ((oct[2] << 8) | oct[3]).toString(16);
-      normalized = `${ip.slice(0, lastColon + 1)}${hi}:${lo}`;
-    }
-  }
-  const halves = normalized.split('::');
-  if (halves.length > 2) return null;
-  const left = halves[0] ? halves[0].split(':') : [];
-  const right = halves.length === 2 && halves[1] ? halves[1].split(':') : [];
-  const fill = 8 - left.length - right.length;
-  if (fill < 0 || (halves.length === 1 && fill !== 0)) return null;
-  const rawGroups = [...left, ...Array<string>(fill).fill('0'), ...right];
-  if (rawGroups.length !== 8) return null;
-  const groups: number[] = [];
-  for (const g of rawGroups) {
-    if (!/^[0-9a-f]{1,4}$/.test(g)) return null;
-    groups.push(parseInt(g, 16));
-  }
-  return groups;
-}
-
 function embeddedIpv4Private(hi: number, lo: number): boolean {
   const ip = `${(hi >> 8) & 0xff}.${hi & 0xff}.${(lo >> 8) & 0xff}.${lo & 0xff}`;
   return isPrivateOrReservedIpv4(ip);
@@ -105,7 +77,7 @@ function embeddedIpv4Private(hi: number, lo: number): boolean {
  * IPv4-mapped private address.
  */
 function isPrivateOrReservedIpv6(raw: string): boolean {
-  const groups = parseIpv6Groups(raw);
+  const groups = parseIpv6Groups(raw.replace(/^\[|\]$/g, ''));
   if (!groups) return true;
   const [g0, g1, g2, g3, g4, g5, g6, g7] = groups;
   // Unspecified :: or loopback ::1

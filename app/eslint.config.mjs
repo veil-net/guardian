@@ -5,7 +5,7 @@ import nextTs from "eslint-config-next/typescript";
 const eslintConfig = defineConfig([
   ...nextVitals,
   ...nextTs,
-  // The data layer, as app/CLAUDE.md sets it out. Requests are made inline in
+  // The data layer, as app/AGENTS.md sets it out. Requests are made inline in
   // the queryFn and mutationFn of the hooks in hooks/ and nowhere else in the
   // browser, but a log's page, which lib/query.ts's recordQuery asks the same
   // for every log (its one fetch is let through where it is made); server

@@ -1,4 +1,4 @@
-import { asRole, expect, test } from "./fixtures"
+import { asRole, dialog, expect, expectRefusal, isMobile, tableRows, test } from "./fixtures"
 
 test.describe("Manage -> Integrations (PR 5)", () => {
   test("admin can view tabs, add a connector, dry-run compile a mapping, and manage SIEM forwarders", async ({
@@ -51,5 +51,40 @@ test.describe("Manage -> Integrations (PR 5)", () => {
     await asRole(page, "manager")
     await page.goto("/manage/integrations")
     await expect(page.getByText(/restricted to human administrators and auditors/i)).toBeVisible()
+  })
+
+  test("403 mutation error triggers /auth/me refetch via ApiError", async ({ page }) => {
+    expectRefusal(page, 403)
+    // In fixture mode useOperator() enables /auth/me for managers (use-console.ts),
+    // so run against a manager-accessible mutation rather than admin-only Integrations.
+    await asRole(page, "manager")
+    await page.route("**/api/guardian/realms/*/findings/*/status", async (route) => {
+      await route.fulfill({ status: 403, json: { statusCode: 403, message: "Forbidden resource" } })
+    })
+    const initialMe = page.waitForResponse((r) => new URL(r.url()).pathname === "/api/guardian/auth/me")
+    await page.goto("/protect/agent?tab=findings")
+    await initialMe
+    const title = "Port scan of the office subnet from ws-ops-02"
+    const row = isMobile(page)
+      ? page.getByRole("list", { name: "Findings" }).getByRole("button", { name: new RegExp(title) })
+      : tableRows(page).getByRole("button", { name: title })
+    await row.click()
+    const meRefetch = page.waitForRequest((r) => new URL(r.url()).pathname === "/api/guardian/auth/me")
+    await dialog(page, title).getByRole("button", { name: "Resolve" }).click()
+    await meRefetch
+  })
+
+  test("503 query response is not retried", async ({ page }) => {
+    expectRefusal(page, 503)
+    let hits = 0
+    await page.route(/\/api\/guardian\/idp\/connectors$/, async (route) => {
+      hits += 1
+      await route.fulfill({ status: 503, json: { statusCode: 503, message: "Service unavailable" } })
+    })
+    await page.goto("/manage/integrations")
+    await expect.poll(() => hits).toBe(1)
+    // Wait past the default React Query retry backoff (1s) to confirm no retry fires.
+    await page.waitForTimeout(1500)
+    expect(hits).toBe(1)
   })
 })

@@ -2937,13 +2937,11 @@ own_cert_problem() {
 # prompt_own_tls_ca -- interactively collects an optional valid enterprise CA
 # PEM (or empty Enter to skip/clear).
 prompt_own_tls_ca() {
-  local ca_in ca_abs def_ca=""
+  local ca_in ca_abs def_ca="" why
   if [ -n "${CONF[GUARDIAN_TLS_CA]:-}" ]; then
     ca_abs="$(expand_path "${CONF[GUARDIAN_TLS_CA]}")"
     case "$ca_abs" in /*) ;; *) ca_abs="${ROOT}/${ca_abs}" ;; esac
-    if [ -f "$ca_abs" ] && [ -r "$ca_abs" ] \
-       && openssl x509 -in "$ca_abs" -noout >/dev/null 2>&1 \
-       && grep -q 'CA:TRUE' < <(openssl x509 -in "$ca_abs" -noout -ext basicConstraints 2>/dev/null); then
+    if validate_ca_pem_file "$ca_abs" 2>/dev/null; then
       def_ca="$ca_abs"
     fi
   fi
@@ -2955,16 +2953,11 @@ prompt_own_tls_ca() {
     fi
     ca_abs="$(expand_path "$ca_in")"
     case "$ca_abs" in /*) ;; *) ca_abs="${ROOT}/${ca_abs}" ;; esac
-    if [ ! -f "$ca_abs" ] || [ ! -r "$ca_abs" ]; then
-      warn "cannot read CA file: ${ca_abs}"
-    elif ! openssl x509 -in "$ca_abs" -noout >/dev/null 2>&1; then
-      warn "${ca_abs} is not a PEM certificate"
-    elif ! grep -q 'CA:TRUE' < <(openssl x509 -in "$ca_abs" -noout -ext basicConstraints 2>/dev/null); then
-      warn "${ca_abs} must be a CA certificate (basicConstraints CA:TRUE)"
-    else
+    if why="$(validate_ca_pem_file "$ca_abs" 2>&1)"; then
       CONF[GUARDIAN_TLS_CA]="$ca_abs"
       return 0
     fi
+    warn "$why"
     def_ca=""
   done
 }
@@ -3446,8 +3439,7 @@ wizard_update() {
       local ca_p="${CONF[GUARDIAN_TLS_CA]}" ca_bad=0
       case "$ca_p" in /*) ;; *) ca_p="${ROOT}/${ca_p}" ;; esac
       if [ -f "$ca_p" ] && [ -r "$ca_p" ]; then
-        if ! openssl x509 -in "$ca_p" -noout >/dev/null 2>&1 \
-           || ! grep -q 'CA:TRUE' < <(openssl x509 -in "$ca_p" -noout -ext basicConstraints 2>/dev/null); then
+        if ! validate_ca_pem_file "$ca_p" 2>/dev/null; then
           ca_bad=1
         fi
       elif [ ! -s "${TLS}/ca-public/edge-ca.crt" ]; then
@@ -5028,7 +5020,7 @@ elif [ "$BUILD_IMAGES" -eq 0 ] && PG_STAGE="$(grep '/postgres:' <<<"$STACK_IMAGE
   STAGE_IMAGE="$PG_STAGE"
   STAGE_PULL=never
 else
-  STAGE_IMAGE="${DEBIAN_BASE:-debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0}"
+  STAGE_IMAGE="${DEBIAN_BASE:-debian:trixie-slim@sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b502e123d48979}"
   STAGE_PULL=missing
 fi
 # stage_volumes VOL:SRC:UID:GID ... -- populates one or more Docker TLS volumes
@@ -5103,20 +5095,6 @@ elif [ "$HAVE_EDGE_CA" -eq 0 ]; then
   rm -f "${TLS}/ca-public/edge-ca.crt"
 fi
 
-# uid 999 is postgres in the official image; 1000 is keycloak in the Keycloak
-# image; 10080 is the unprivileged user caddy/Dockerfile creates.
-# The trust bundle is staged root-owned and world-readable rather than chowned
-# to an application uid (10001 in FIPS Node vs 1000 in stock Node).
-stage_volumes \
-  "${VOLUME_PREFIX}_pgtls:${TLS}/postgres:999:999" \
-  "${VOLUME_PREFIX}_catls:${TLS}/ca-public:0:0" \
-  "${VOLUME_PREFIX}_edgetls:${TLS}/edge:10080:10080"
-
-# --------------------------------------------------------------------------
-# Keycloak image (needed before keystore generation)
-# --------------------------------------------------------------------------
-step "Keycloak image"
-
 KEYSTORES_NEEDED=1
 if [ "$FORCE" -eq 0 ] \
   && [ -s "${TLS}/keycloak/keycloak.bcfks" ] \
@@ -5128,6 +5106,25 @@ if [ "$FORCE" -eq 0 ] \
   && [ ! "${TLS}/keycloak/ca.crt" -nt "${TLS}/keycloak/truststore.p12" ]; then
   KEYSTORES_NEEDED=0
 fi
+
+# uid 999 is postgres in the official image; 1000 is keycloak in the Keycloak
+# image; 10080 is the unprivileged user caddy/Dockerfile creates.
+# The trust bundle is staged root-owned and world-readable rather than chowned
+# to an application uid (10001 in FIPS Node vs 1000 in stock Node).
+# On idempotent re-runs (KEYSTORES_NEEDED=0), stage kctls in the same container
+# to avoid a second helper container launch after the keystore step.
+stage_specs=(
+  "${VOLUME_PREFIX}_pgtls:${TLS}/postgres:999:999"
+  "${VOLUME_PREFIX}_catls:${TLS}/ca-public:0:0"
+  "${VOLUME_PREFIX}_edgetls:${TLS}/edge:10080:10080"
+)
+[ "$KEYSTORES_NEEDED" -eq 0 ] && stage_specs+=("${VOLUME_PREFIX}_kctls:${TLS}/keycloak:1000:0")
+stage_volumes "${stage_specs[@]}"
+
+# --------------------------------------------------------------------------
+# Keycloak image (needed before keystore generation)
+# --------------------------------------------------------------------------
+step "Keycloak image"
 
 # The tag compose gives it, which GUARDIAN_IMAGE_NAMESPACE names. Reuse
 # STACK_IMAGES computed above when present (first runs before .env existed
@@ -5233,8 +5230,10 @@ else
   info "generated keycloak.bcfks and truststore.bcfks"
 fi
 
-# Staged after generation so the keystores are included.
-stage_volumes "${VOLUME_PREFIX}_kctls:${TLS}/keycloak:1000:0"
+# Staged after generation when rebuilt (already staged above when current).
+if [ "$KEYSTORES_NEEDED" -eq 1 ]; then
+  stage_volumes "${VOLUME_PREFIX}_kctls:${TLS}/keycloak:1000:0"
+fi
 
 # --------------------------------------------------------------------------
 # render realm
@@ -5784,7 +5783,7 @@ service_roles() {
 KC_ADMIN_SCOPE_ID=""
 SA_TOKEN_SCOPE_ID=""
 admin_scope() {
-  local scopes have scope="$KC_ADMIN_SCOPE_ID" sid sname changed=0
+  local scopes have scope="$KC_ADMIN_SCOPE_ID" sid sname changed=0 has_admin=0
   if [ -z "$scope" ]; then
     scopes="$(kc get client-scopes -r guardian --fields id,name --format csv --noquotes)"
     while IFS=, read -r sid sname; do
@@ -5794,14 +5793,18 @@ admin_scope() {
   [ -n "$scope" ] || { echo "realm guardian has no kc-admin-api client scope, which Keycloak's admin API requires" >&2; return 1; }
   have="$(kc get "clients/$1/default-client-scopes" -r guardian --fields id,name --format csv --noquotes)"
   while IFS=, read -r sid sname; do
-    [ -n "$sid" ] && [ "$sname" != kc-admin-api ] || continue
-    kc delete "clients/$1/default-client-scopes/${sid}" -r guardian
-    changed=1
+    [ -n "$sid" ] || continue
+    if [ "$sname" = kc-admin-api ]; then
+      has_admin=1
+    else
+      kc delete "clients/$1/default-client-scopes/${sid}" -r guardian
+      changed=1
+    fi
   done <<< "$have"
-  case "$have" in *",kc-admin-api"*) ;; *)
+  if [ "$has_admin" -eq 0 ]; then
     kc update "clients/$1/default-client-scopes/${scope}" -r guardian
-    changed=1 ;;
-  esac
+    changed=1
+  fi
   [ "$changed" -eq 1 ] && echo "$2=set" || echo "$2=unchanged"
 }
 
@@ -5833,7 +5836,7 @@ step_app() {
 # roles, and kc-admin-api scope: reconcile_service_client CLIENT_ID DISPLAY_NAME
 # SECRET ROLES PREFIX [create].
 reconcile_service_client() {
-  local cid="$1" label="$2" secret="$3" roles="$4" prefix="$5" allow_create="${6:-0}" id
+  local cid="$1" label="$2" secret="$3" roles="$4" prefix="$5" allow_create="${6:-0}" id have
   if [ "$allow_create" -eq 1 ]; then
     id="$(kc get clients -r guardian -q "clientId=${cid}" --fields id --format csv --noquotes)"
   else
@@ -5844,11 +5847,14 @@ reconcile_service_client() {
       "$cid" "$label" "$secret" | kc create clients -r guardian -f - >/dev/null
     id="$(client_id "$cid")"
     echo "${prefix}_client=created"
-  elif [ "$(kc get "clients/${id}/client-secret" -r guardian --fields value --format csv --noquotes)" != "$secret" ]; then
-    printf '{"secret":"%s"}' "$secret" | kc update "clients/${id}" -r guardian --merge -f - >/dev/null
-    echo "${prefix}_client=secret"
   else
-    echo "${prefix}_client=unchanged"
+    have="$(kc get "clients/${id}/client-secret" -r guardian --fields value --format csv --noquotes)"
+    if [ "$have" != "$secret" ]; then
+      printf '{"secret":"%s"}' "$secret" | kc update "clients/${id}" -r guardian --merge -f - >/dev/null
+      echo "${prefix}_client=secret"
+    else
+      echo "${prefix}_client=unchanged"
+    fi
   fi
   service_roles "$cid" "$roles" "${prefix}_roles"
   admin_scope "$id" "${prefix}_scope"
@@ -5891,13 +5897,14 @@ step_banner() {
 # boolean, a fixed word or the password policy, none with a comma in it, so the
 # lines agree only where every value does.
 step_policy() {
-  local key want keys="" line=""
+  local key want keys="" line="" have
   while IFS='=' read -r key want; do
     [ -n "$key" ] || continue
     keys+=",${key}"
     line+=",${want}"
   done <<<"$2"
-  if [ "$(field "$1" "${keys#,}")" = "${line#,}" ]; then
+  have="$(field "$1" "${keys#,}")"
+  if [ "$have" = "${line#,}" ]; then
     echo "$1_policy=unchanged"
   else
     printf '%s' "$3" | kc update "realms/$1" --merge -f - >/dev/null
@@ -5911,7 +5918,9 @@ step_policy() {
 # bootstrap-admin, made at Keycloak's first start, and setup's sign-in as it,
 # are untouched.
 step_master_mfa() {
-  if [ "$(kc get authentication/required-actions/CONFIGURE_TOTP -r master --fields enabled,defaultAction --format csv --noquotes)" = "true,true" ]; then
+  local have
+  have="$(kc get authentication/required-actions/CONFIGURE_TOTP -r master --fields enabled,defaultAction --format csv --noquotes)"
+  if [ "$have" = "true,true" ]; then
     echo "master_mfa=unchanged"
   else
     kc update authentication/required-actions/CONFIGURE_TOTP -r master -s enabled=true -s defaultAction=true >/dev/null

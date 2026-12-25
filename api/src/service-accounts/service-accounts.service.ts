@@ -152,6 +152,31 @@ export class ServiceAccountsService {
     };
   }
 
+  /** Lightweight listing for scope filtering on events/events.csv without building full views. */
+  async listBounded(): Promise<
+    Array<{
+      id: string;
+      realmScope: ServiceAccountRealmScope;
+      realmIds: string[];
+      scopes: string[];
+    }>
+  > {
+    const rows = await this.db
+      .select({
+        id: serviceAccounts.id,
+        realmScope: serviceAccounts.realmScope,
+        scopes: serviceAccounts.scopes,
+      })
+      .from(serviceAccounts);
+    const realmMap = await this.loadRealmIds(rows.map((r) => r.id));
+    return rows.map((row) => ({
+      id: row.id,
+      realmScope: row.realmScope,
+      realmIds: realmMap.get(row.id) ?? [],
+      scopes: row.scopes,
+    }));
+  }
+
   async findOne(id: string): Promise<ServiceAccountView> {
     const row = await this.requireRow(id);
     const realmMap = await this.loadRealmIds([row.id]);
@@ -247,7 +272,7 @@ export class ServiceAccountsService {
     actor: Actor,
   ): Promise<CreatedServiceAccountView> {
     const realmIds = body.realmIds ?? [];
-    this.validateRealmScope(body.realmScope, realmIds);
+    this.validateRealmScope(body.realmScope, realmIds, body.scopes);
 
     return this.changes.run(async () => {
       if (realmIds.length > 0) {
@@ -395,17 +420,19 @@ export class ServiceAccountsService {
         );
       }
 
-      const currentRealms =
-        (await this.loadRealmIds([existing.id])).get(existing.id) ?? [];
-      const agentOwner = await this.assertWithin(
+      const [realmMap, agent] = await Promise.all([
+        this.loadRealmIds([existing.id]),
+        this.agentRecord(existing.id),
+      ]);
+      const currentRealms = realmMap.get(existing.id) ?? [];
+      const agentOwner = this.checkWithin(
         existing,
         currentRealms,
+        agent?.ownerSubject ?? null,
         options,
       );
       const record =
-        typeof change === 'function' && from === 'agent'
-          ? await this.agentRecord(existing.id)
-          : null;
+        typeof change === 'function' && from === 'agent' ? agent : null;
       const body =
         typeof change === 'function'
           ? change(
@@ -427,9 +454,10 @@ export class ServiceAccountsService {
           : nextRealmScope === 'specific'
             ? currentRealms
             : [];
+      const nextScopes = body.scopes ?? existing.scopes;
       // A body that is not valid is answered so before it is refused as a
       // person's agent's.
-      this.validateRealmScope(nextRealmScope, nextRealmIds);
+      this.validateRealmScope(nextRealmScope, nextRealmIds, nextScopes);
       if (body.realmIds !== undefined && nextRealmIds.length > 0) {
         await this.assertSubRealmsExist(nextRealmIds);
       }
@@ -438,7 +466,7 @@ export class ServiceAccountsService {
         !options.within({
           realmScope: nextRealmScope,
           realmIds: nextRealmIds,
-          scopes: body.scopes ?? existing.scopes,
+          scopes: nextScopes,
           agentOwner,
         })
       ) {
@@ -447,16 +475,17 @@ export class ServiceAccountsService {
       if (
         nextRealmScope === 'owned-nodes' &&
         existing.realmScope !== 'owned-nodes' &&
-        !(await this.agentRecord(existing.id))
+        !agent
       ) {
         throw new BadRequestException(
           'Only a person’s AI agent is bounded to its owner’s nodes.',
         );
       }
-      const agent =
+      const agentUpdate =
         from !== 'agent'
           ? await this.agentOf(
               existing,
+              agent,
               currentRealms,
               body,
               nextRealmScope,
@@ -535,7 +564,7 @@ export class ServiceAccountsService {
             // turned on undoes (`AgentAccountService.turnOn`). An admin's
             // enable or disable is theirs, which it does not.
             ...(body.enabled !== undefined &&
-            (from === 'agent' ? body.enabled !== existing.enabled : agent)
+            (from === 'agent' ? body.enabled !== existing.enabled : agentUpdate)
               ? { pausedByTasks: from === 'agent' && !body.enabled }
               : {}),
             // The end guardian gives its agent, kept with the account's in
@@ -546,7 +575,7 @@ export class ServiceAccountsService {
               : {}),
             // What the admin took off or gave it, kept so its tasks and the
             // hourly follow leave it so.
-            ...(agent?.choices ?? {}),
+            ...(agentUpdate?.choices ?? {}),
           };
           if (Object.keys(agentRecord).length > 0) {
             await tx
@@ -606,6 +635,8 @@ export class ServiceAccountsService {
   private async agentRecord(serviceAccountId: string) {
     const [agent] = await this.db
       .select({
+        ownerSubject: agentAccounts.ownerSubject,
+        ownerName: agentAccounts.ownerName,
         pausedByTasks: agentAccounts.pausedByTasks,
         withheldScopes: agentAccounts.withheldScopes,
         grantedScopes: agentAccounts.grantedScopes,
@@ -631,6 +662,7 @@ export class ServiceAccountsService {
    */
   private async agentOf(
     existing: ServiceAccountRow,
+    agent: Awaited<ReturnType<ServiceAccountsService['agentRecord']>>,
     currentRealms: readonly string[],
     body: UpdateServiceAccountDto,
     realmScope: ServiceAccountRealmScope,
@@ -652,16 +684,6 @@ export class ServiceAccountsService {
     if (!scopes && !adds && !toOwnedNodes && body.enabled === undefined) {
       return null;
     }
-    const [agent] = await this.db
-      .select({
-        ownerSubject: agentAccounts.ownerSubject,
-        ownerName: agentAccounts.ownerName,
-        withheldScopes: agentAccounts.withheldScopes,
-        grantedScopes: agentAccounts.grantedScopes,
-      })
-      .from(agentAccounts)
-      .where(eq(agentAccounts.serviceAccountId, existing.id))
-      .limit(1);
     if (!agent) return null;
     if (toOwnedNodes || enables || on.length > 0 || adds) {
       const roles = await this.ownerRolesOf(agent, existing, options);
@@ -765,37 +787,71 @@ export class ServiceAccountsService {
           'Cannot rotate secret for a revoked service account.',
         );
       }
-
-      const evtId = await this.recordPending(actor, {
-        serviceAccountId: existing.id,
-        clientId: existing.clientId,
-        name: existing.name,
-        action: 'secret-rotated',
-        detail: {},
-      });
-
-      let rotated = false;
-      try {
-        const clientSecret = await this.keycloak.rotateSecret(
-          existing.clientId,
-          existing.keycloakClientUuid,
-        );
-        rotated = true;
-        await this.settleEvent(evtId);
-        return {
-          id: existing.id,
-          clientId: existing.clientId,
-          clientSecret,
-        };
-      } catch (error) {
-        await this.failEvent(evtId, error);
-        throw error;
-      } finally {
-        // Once Keycloak has rotated the secret, drop any cached/live token
-        // for this subject even if settling the audit row threw.
-        if (rotated) this.revocations.revoke(existing.subject);
-      }
+      return this.rotateInTurn(existing, actor);
     });
+  }
+
+  /**
+   * Rotates the secret only when `onlyIf` holds for the account as this turn
+   * finds it; returns `null` without calling Keycloak or recording an event
+   * otherwise.
+   */
+  async rotateIf(
+    id: string,
+    onlyIf: (current: ServiceAccountView) => boolean,
+    actor: Actor,
+    options: Within = {},
+  ): Promise<RotatedServiceAccountView | null> {
+    return this.changes.run(async () => {
+      const existing = await this.requireRow(id);
+      const realmMap = await this.loadRealmIds([existing.id]);
+      const currentRealms = realmMap.get(existing.id) ?? [];
+      await this.assertWithin(existing, currentRealms, options);
+      if (existing.revokedAt !== null) {
+        throw new ConflictException(
+          'Cannot rotate secret for a revoked service account.',
+        );
+      }
+      if (!onlyIf(toServiceAccountView(existing, currentRealms))) {
+        return null;
+      }
+      return this.rotateInTurn(existing, actor);
+    });
+  }
+
+  private async rotateInTurn(
+    existing: ServiceAccountRow,
+    actor: Actor,
+  ): Promise<RotatedServiceAccountView> {
+    const evtId = await this.recordPending(actor, {
+      serviceAccountId: existing.id,
+      clientId: existing.clientId,
+      name: existing.name,
+      action: 'secret-rotated',
+      detail: {},
+    });
+
+    let rotated = false;
+    try {
+      const clientSecret = await this.keycloak.rotateSecret(
+        existing.clientId,
+        existing.keycloakClientUuid,
+      );
+      rotated = true;
+      await this.settleEvent(evtId);
+      return {
+        id: existing.id,
+        clientId: existing.clientId,
+        clientSecret,
+      };
+    } catch (error) {
+      await this.failEvent(evtId, error);
+      throw error;
+    } finally {
+      // Once Keycloak has rotated the secret, drop any cached/live token
+      // for this subject even if settling the audit row threw.
+      if (rotated) this.revocations.revoke(existing.subject);
+    }
   }
 
   async revoke(id: string, actor: Actor, options: Within = {}): Promise<void> {
@@ -866,22 +922,13 @@ export class ServiceAccountsService {
     );
   }
 
-  /**
-   * Refuses, as not found, an account beyond what the person changing it
-   * may reach (`within`), as this turn finds it. Answers whose agent it is.
-   */
-  private async assertWithin(
+  private checkWithin(
     existing: ServiceAccountRow,
-    currentRealms: readonly string[] | null,
+    realmIds: readonly string[],
+    agentOwner: string | null,
     { within }: Within,
-  ): Promise<string | null> {
+  ): string | null {
     if (!within) return null;
-    const realmIds =
-      currentRealms ??
-      (await this.loadRealmIds([existing.id])).get(existing.id) ??
-      [];
-    const agentOwner =
-      (await this.agentOwners([existing.id])).get(existing.id) ?? null;
     if (
       !within({
         realmScope: existing.realmScope,
@@ -895,9 +942,31 @@ export class ServiceAccountsService {
     return agentOwner;
   }
 
-  private validateRealmScope(
+  /**
+   * Refuses, as not found, an account beyond what the person changing it
+   * may reach (`within`), as this turn finds it. Answers whose agent it is.
+   */
+  private async assertWithin(
+    existing: ServiceAccountRow,
+    currentRealms: readonly string[] | null,
+    options: Within,
+  ): Promise<string | null> {
+    if (!options.within) return null;
+    const [realmMap, owners] = await Promise.all([
+      currentRealms === null
+        ? this.loadRealmIds([existing.id])
+        : Promise.resolve(null),
+      this.agentOwners([existing.id]),
+    ]);
+    const realmIds = currentRealms ?? realmMap?.get(existing.id) ?? [];
+    const agentOwner = owners.get(existing.id) ?? null;
+    return this.checkWithin(existing, realmIds, agentOwner, options);
+  }
+
+  validateRealmScope(
     scope: ServiceAccountRealmScope,
     realmIds: string[],
+    scopes?: readonly string[],
   ): void {
     if (scope === 'specific' && realmIds.length === 0) {
       throw new BadRequestException(
@@ -907,6 +976,11 @@ export class ServiceAccountsService {
     if (scope !== 'specific' && realmIds.length > 0) {
       throw new BadRequestException(
         'realmIds may only be provided when realmScope is "specific".',
+      );
+    }
+    if (scope !== 'all' && scopes && hasPermission(scopes, 'compliance:read')) {
+      throw new BadRequestException(
+        'compliance:read and compliance:write require realmScope "all".',
       );
     }
   }

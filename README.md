@@ -108,8 +108,8 @@ minutes to compile OpenSSL and Node from source) and reference it via
 `NODE_BASE` in `secrets/.env`:
 
 ```bash
-./build-node-fips.sh --tag registry.example/node-fips:24.23.0 --push
-# NODE_BASE=registry.example/node-fips:24.23.0
+./build-node-fips.sh --tag registry.example/node-fips:24.24.0 --push
+# NODE_BASE=registry.example/node-fips:24.24.0
 ```
 
 Keycloak runs in strict FIPS mode regardless of `NODE_BASE`. See
@@ -146,7 +146,8 @@ ci/run.sh node:26-trixie-slim app pnpm lint
 
 Automated suites run against `anchor`'s prebuilt `dev-latest` binaries fetched
 from `veil-net/anchor-public-releases` (zero access to `veil-net/anchor` source code)
-under an offline dev-genesis test guardian credential (`GUARDIAN_TEST_CREDENTIAL`):
+under an offline delegated test guardian credential (`GUARDIAN_TEST_CREDENTIAL`,
+pinned to the single production genesis):
 
 ```bash
 ci/anchor-pair.sh bin                              # dev-latest from veil-net/anchor-public-releases
@@ -184,10 +185,11 @@ pnpm test:e2e       # full containerized stack + conflux against an isolated net
 The API e2e suite brings up Postgres, Keycloak (strict FIPS), API (`anchord`),
 Prometheus, and the collector on a private Docker network with no published
 ports and no egress, applying all schema migrations cleanly on every run. It
-uses `GUARDIAN_TEST_CREDENTIAL` (a delegated dev-genesis credential matching the
-`dev-latest` `anchord` pair; falling back to `ci/tree/guardian.credentials` for
-unpinned/custom-pin trees) with a stubbed upstream delegation service
-(`test/support/traveller-stub.mjs`) and never reads `secrets/guardian_credential`.
+uses `GUARDIAN_TEST_CREDENTIAL` (a delegated test credential matching the
+single production genesis pinned by `dev-latest` and `latest`; falling back to
+`ci/tree/guardian.credentials` for unpinned/custom-pin trees) with a stubbed
+upstream delegation service (`test/support/traveller-stub.mjs`) and never reads
+`secrets/guardian_credential`.
 
 ## Layout
 
@@ -208,7 +210,7 @@ postgres/
   conf/                 postgresql.conf, pg_hba.conf
   init/                 Database, role, and extension bootstrap
 bin/                    Fetched dev-latest anchord + anchorctl for tests (gitignored)
-collector/              Dockerfile    OTLP collector with per-node auth; forwards observed flows, probe summaries and refusals to API
+collector/              Dockerfile    OTLP collector with per-node auth; forwards observed flows, probe summaries, refusals, and anchor.data.op records to API
 prometheus/             Dockerfile    anchor_* metrics store
 api/
   src/anchor/           anchord supervisor and gRPC client

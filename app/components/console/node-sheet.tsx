@@ -13,6 +13,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { TabsContent } from "@/components/ui/tabs"
 import { Algorithm } from "@/components/console/class-mark"
 import { CopyButton } from "@/components/console/copy-button"
+import { confluxVerb } from "@/components/console/inventory/vocabulary"
 import { NodeAccess, PlacementRows } from "@/components/console/node-controls"
 import {
   Eyebrow,
@@ -477,7 +478,7 @@ function RenewalRecordOf({ n }: { n: NodeView }) {
   if (!renewals.length) {
     return (
       <p className="text-xs text-muted-foreground">
-        No renewals yet. The node renews automatically once {n.genesis ? "conflux seed" : "conflux up"} is running.
+        No renewals yet. The node renews automatically once {confluxVerb(n)} is running.
       </p>
     )
   }

@@ -56,7 +56,7 @@ describe('Turns', () => {
 });
 
 describe('KeyedTurns', () => {
-  it('holds work on one key behind that key alone, and starts afresh once forgotten', async () => {
+  it('holds work on one key behind that key alone', async () => {
     const turns = new KeyedTurns();
     const a1 = held<void>();
     const a2 = held<void>();
@@ -72,12 +72,9 @@ describe('KeyedTurns', () => {
       true,
     ]);
 
-    turns.forget('a');
-    const a3 = held<void>();
-    void turns.run('a', a3.work);
+    a1.resolve();
     await tick();
-    expect(a3.started()).toBe(true);
-    expect(a2.started()).toBe(false);
+    expect(a2.started()).toBe(true);
   });
 
   it('evicts keys once their last turn settles without disturbing active keys', async () => {

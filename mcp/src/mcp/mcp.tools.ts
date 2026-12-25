@@ -12,7 +12,12 @@ import {
   GuardianApiClient,
   GuardianApiError,
 } from '../guardian/guardian-api.client';
-import { markInventory, registerHuntTools } from './mcp.hunt';
+import {
+  markDataOps,
+  markInventory,
+  markSnapshot,
+  registerHuntTools,
+} from './mcp.hunt';
 import { registerPlanTools } from './mcp.plan';
 import {
   INVENTORY_WINDOW,
@@ -1619,14 +1624,18 @@ export function registerGuardianTools(
           },
           annotations: READ_ONLY,
         },
-        ({ realmId, nodeId, includeCbom, maxEntries }) =>
-          api.post(
-            `/realms/${encodeURIComponent(realmId)}/nodes/${encodeURIComponent(nodeId)}/snapshot`,
-            ctx,
-            {
-              ...(canCbom && includeCbom !== undefined ? { includeCbom } : {}),
-              ...(maxEntries !== undefined ? { maxEntries } : {}),
-            },
+        async ({ realmId, nodeId, includeCbom, maxEntries }) =>
+          markSnapshot(
+            await api.post(
+              `/realms/${encodeURIComponent(realmId)}/nodes/${encodeURIComponent(nodeId)}/snapshot`,
+              ctx,
+              {
+                ...(canCbom && includeCbom !== undefined
+                  ? { includeCbom }
+                  : {}),
+                ...(maxEntries !== undefined ? { maxEntries } : {}),
+              },
+            ),
           ),
       );
     }
@@ -2401,7 +2410,7 @@ export function registerGuardianTools(
       },
       annotations: READ_ONLY,
     },
-    ({ realmId, ...filters }) => {
+    async ({ realmId, ...filters }) => {
       const path = realmId
         ? `/realms/${encodeURIComponent(realmId)}/data/audit`
         : '/data/audit';
@@ -2409,10 +2418,12 @@ export function registerGuardianTools(
       for (const [k, v] of Object.entries(filters)) {
         if (v !== undefined) query[k] = v;
       }
-      return api.get(
-        path,
-        ctx,
-        Object.keys(query).length > 0 ? query : undefined,
+      return markDataOps(
+        await api.get(
+          path,
+          ctx,
+          Object.keys(query).length > 0 ? query : undefined,
+        ),
       );
     },
   );

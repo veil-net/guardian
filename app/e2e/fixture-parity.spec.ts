@@ -3,7 +3,9 @@ import { randomUUID } from "node:crypto"
 import { expect, test } from "@playwright/test"
 
 import type { ApiAgentAccountChange, ApiServiceAccount, ApiSignIn } from "@/lib/guardian/api-types"
+import { FIXTURE_NOW } from "@/lib/guardian/format"
 import { fixtureBackendFor } from "@/lib/server/fixture-backend"
+import { fixturePage } from "@/lib/server/fixture-paging"
 
 // The fixture backend itself, not a screen: one project runs it.
 test.skip(({ isMobile }) => isMobile, "no screen")
@@ -221,4 +223,98 @@ test("whoever reads everyone's certificates may still change only what the API l
   // as the API judges the writer.
   expect(may(ADMIN, "bench-1.lab.example.gov")).toBe(true)
   expect(may({ role: "auditor" }, "bench-1.lab.example.gov")).toBe(false)
+})
+
+test("extending a honeypot redirect policy requires node-control:write (admin only)", () => {
+  const api = backend()
+  const notAfter = new Date(FIXTURE_NOW + 3_600_000).toISOString()
+  const created = api(
+    "POST",
+    "/realms/lab/policies",
+    {
+      kind: "redirect",
+      name: "Bench redirect",
+      targetNodeId: "n-bench-1",
+      notAfter,
+      spec: { honeypotNodeId: "n-bench-2", proto: 6 },
+    },
+    ADMIN
+  )
+  expect(created.status).toBe(200)
+  const id = created.body.id as string
+  const extended = new Date(FIXTURE_NOW + 7_200_000).toISOString()
+  for (const caller of [MANAGER, SCOPED]) {
+    const refused = api("POST", `/realms/lab/policies/${id}/extend`, { notAfter: extended }, caller)
+    expect(refused.status).toBe(403)
+    expect(refused.body.message).toBe("Honeypot redirect policies require node-control:write permission.")
+  }
+  expect(api("POST", `/realms/lab/policies/${id}/extend`, { notAfter: extended }, ADMIN).status).toBe(200)
+})
+
+test("data audit uses an opaque keyset cursor and rejects malformed cursors with 400", () => {
+  const api = backend()
+  const page1 = api("GET", "/data/audit", undefined, ADMIN, "limit=2")
+  expect(page1.status).toBe(200)
+  expect(page1.body.items).toHaveLength(2)
+  const cursor = page1.body.nextCursor as string
+  expect(cursor).toBeTruthy()
+  // Opaque base64url timestamp|uuid cursor, never a numeric offset.
+  expect(cursor).not.toMatch(/^\d+$/)
+  const decoded = Buffer.from(cursor, "base64url").toString("utf8")
+  expect(decoded).toContain("|")
+
+  const page2 = api("GET", "/data/audit", undefined, ADMIN, `limit=2&cursor=${encodeURIComponent(cursor)}`)
+  expect(page2.status).toBe(200)
+  expect(page2.body.items).toHaveLength(2)
+  const ids1 = new Set((page1.body.items as { id: string }[]).map((x) => x.id))
+  for (const item of page2.body.items as { id: string }[]) expect(ids1.has(item.id)).toBe(false)
+
+  // Inclusive `to` matches the exact observedAt instant of the second item.
+  const exactTo = (page1.body.items as { observedAt: string }[])[1].observedAt
+  const bounded = api("GET", "/data/audit", undefined, ADMIN, `limit=50&to=${encodeURIComponent(exactTo)}`)
+  expect(bounded.status).toBe(200)
+  expect((bounded.body.items as { id: string }[]).some((x) => x.id === (page1.body.items as { id: string }[])[1].id)).toBe(true)
+
+  for (const bad of [
+    "0",
+    "not-a-cursor",
+    "!!!",
+    "a".repeat(201),
+    Buffer.from("invalid-date|5f1c0a2e-0000-4000-8000-0000000de001").toString("base64url"),
+    Buffer.from("2026-01-01T00:00:00Z|5f1c0a2e-0000-4000-8000-0000000de001").toString("base64url"),
+    Buffer.from("2026-09-23T00:00:00.000Z|not-a-uuid").toString("base64url"),
+  ]) {
+    const refused = api("GET", "/data/audit", undefined, ADMIN, `cursor=${encodeURIComponent(bad)}`)
+    expect(refused.status, bad).toBe(400)
+    expect(refused.body.message, bad).toBe("The cursor is invalid.")
+  }
+
+  // Uppercase UUID in cursor matches lowercase row IDs at tied observedAt.
+  const tiedAt = "2026-01-01T00:00:00.000Z"
+  const upperCursor = Buffer.from(`${tiedAt}|00000000-0000-4000-8000-0000000000BB`, "utf8").toString("base64url")
+  const tied = fixturePage(
+    [
+      { id: "00000000-0000-4000-8000-0000000000bb", observedAt: tiedAt },
+      { id: "00000000-0000-4000-8000-0000000000aa", observedAt: tiedAt },
+    ],
+    new URLSearchParams(`limit=10&cursor=${encodeURIComponent(upperCursor)}`),
+    { atKey: "observedAt", strictCursor: true }
+  )
+  expect(tied.items.map((x) => x.id)).toEqual(["00000000-0000-4000-8000-0000000000aa"])
+
+  // Multi-page traversal with tied timestamps and mixed-case UUID row IDs never drops …00BB.
+  const mixedRows = [
+    { id: "00000000-0000-4000-8000-0000000000aa", observedAt: tiedAt },
+    { id: "00000000-0000-4000-8000-0000000000BB", observedAt: tiedAt },
+    { id: "00000000-0000-4000-8000-0000000000cc", observedAt: tiedAt },
+  ]
+  const mp1 = fixturePage(mixedRows, new URLSearchParams("limit=1"), { atKey: "observedAt", strictCursor: true })
+  const mp2 = fixturePage(mixedRows, new URLSearchParams(`limit=1&cursor=${encodeURIComponent(mp1.next!)}`), { atKey: "observedAt", strictCursor: true })
+  const mp3 = fixturePage(mixedRows, new URLSearchParams(`limit=1&cursor=${encodeURIComponent(mp2.next!)}`), { atKey: "observedAt", strictCursor: true })
+  expect([mp1.items[0]?.id, mp2.items[0]?.id, mp3.items[0]?.id]).toEqual([
+    "00000000-0000-4000-8000-0000000000cc",
+    "00000000-0000-4000-8000-0000000000BB",
+    "00000000-0000-4000-8000-0000000000aa",
+  ])
+  expect(mp3.next).toBeNull()
 })

@@ -14,8 +14,8 @@ To opt into the FIPS Node base, build and push it once as a separate release
 step, then set `NODE_BASE` in `secrets/.env`:
 
 ```bash
-./build-node-fips.sh --tag registry.example/node-fips:24.23.0 --push
-# NODE_BASE=registry.example/node-fips:24.23.0
+./build-node-fips.sh --tag registry.example/node-fips:24.24.0 --push
+# NODE_BASE=registry.example/node-fips:24.24.0
 ```
 
 `setup.sh` verifies that the referenced image is present locally or pullable
@@ -89,13 +89,14 @@ against an `enable-fips` OpenSSL build.
 The FIPS base tracks Node 24 LTS (while the stock base uses Node 26) so
 major-version transitions are validated against shared-OpenSSL builds before
 adoption. `build-node-fips.sh` warns when a newer patch or LTS release is
-available, and both `api` and `app` type-check against `@types/node` 24.
+available, and `api`, `app`, and `mcp` type-check against `@types/node` 24.
 
-Before pushing, `build-node-fips.sh` verifies both `crypto.getFips() === 1` and
-`process.config.variables.node_shared_openssl === true`. Checking only
-`crypto.setFips(true)` is insufficient because Node allows toggling the flag on
-stock builds without a validated provider loaded. The script aborts rather than
-pushing any image that fails this check.
+Before pushing, `build-node-fips.sh` probes `crypto.getFips() === 1` directly
+(without calling `crypto.setFips(true)`) alongside
+`process.config.variables.node_shared_openssl === true`. Calling `setFips(true)`
+would be insufficient because Node allows toggling the flag on stock builds
+without a validated provider loaded. The script aborts rather than pushing any
+image that fails this check.
 
 ## Keeping the Node cryptographic surface small
 

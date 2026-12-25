@@ -28,6 +28,9 @@ import type { AnyPgColumn } from 'drizzle-orm/pg-core';
 export const MAX_PAGE = 1000;
 export const DEFAULT_PAGE = 100;
 
+/** Valid base64url cursor token (`next` from a previous page). */
+export const CURSOR_RE = /^[A-Za-z0-9_-]{1,200}$/;
+
 /** `?from&to&limit&cursor`, as every paged record takes them. */
 export class RangeQueryDto {
   /** From this instant, inclusive. ISO 8601. */
@@ -52,7 +55,7 @@ export class RangeQueryDto {
   /** The `next` a previous page gave, unchanged. */
   @IsOptional()
   @IsString()
-  @Matches(/^[A-Za-z0-9_-]{1,200}$/)
+  @Matches(CURSOR_RE)
   cursor?: string;
 }
 
@@ -104,6 +107,7 @@ export function encodeCursor({ at, id }: Cursor): string {
 export function decodeCursor(value: string): Cursor {
   const refused = new BadRequestException('The cursor is invalid.');
   const text = Buffer.from(value, 'base64url').toString('utf8');
+  if (Buffer.from(text, 'utf8').toString('base64url') !== value) throw refused;
   const [iso, id, extra] = text.split('|');
   if (extra !== undefined || !iso || !id || !UUID.test(id)) throw refused;
   const at = new Date(iso);

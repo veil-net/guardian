@@ -1,5 +1,6 @@
 import { firstValueFrom } from 'rxjs';
 import { ChildProcess } from 'node:child_process';
+import { Logger } from '@nestjs/common';
 import {
   chmodSync,
   existsSync,
@@ -215,6 +216,39 @@ describe('AnchorDaemon', () => {
     expect(runs()).toBe(2);
   });
 
+  it('warns and continues when chmodSync returns EPERM, but rejects on EACCES', async () => {
+    const warn = jest
+      .spyOn(Logger.prototype, 'warn')
+      .mockImplementation(() => undefined);
+    const err = (code: string) =>
+      Object.assign(new Error(`chmod failed: ${code}`), { code });
+    type DaemonWithChmod = { chmod: (path: string, mode: number) => void };
+
+    try {
+      daemon = build('listens');
+      const epermSpy = jest
+        .spyOn(daemon as unknown as DaemonWithChmod, 'chmod')
+        .mockImplementationOnce(() => {
+          throw err('EPERM');
+        });
+      await expect(daemon.onModuleInit()).resolves.toBeUndefined();
+      expect(epermSpy).toHaveBeenCalledWith(dir, 0o700);
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining('EPERM'));
+      await daemon.onApplicationShutdown();
+      daemon = undefined;
+
+      daemon = build('listens');
+      jest
+        .spyOn(daemon as unknown as DaemonWithChmod, 'chmod')
+        .mockImplementationOnce(() => {
+          throw err('EACCES');
+        });
+      await expect(daemon.onModuleInit()).rejects.toThrow(/EACCES/);
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
   it('runs what its source names at each spawn, and recycles only the generation asked for', async () => {
     // Two copies of the stand-in: the daemon is moved from one to the other the
     // way a conflux release is, by naming another file before the next spawn.
@@ -311,6 +345,62 @@ describe('AnchorDaemon', () => {
       expect(sent()).toBe(1);
       expect(terms()).toBe(1);
       expect(runs()).toBe(1);
+    });
+
+    it('ignores a stale child exit without clobbering its replacement or triggering a spurious respawn', async () => {
+      daemon = build('listens');
+      await daemon.onModuleInit();
+
+      const first = Number(readFileSync(join(dir, 'anchord.pid'), 'utf8'));
+      const firstChild = (daemon as unknown as { child: ChildProcess }).child;
+      // Pretend a replacement child is now tracked while the old one's exit fires late.
+      const fakeReplacement = new ChildProcess();
+      (daemon as unknown as { child: ChildProcess }).child = fakeReplacement;
+
+      firstChild.emit('exit', 0, null);
+      await wait(400);
+
+      expect((daemon as unknown as { child: ChildProcess }).child).toBe(
+        fakeReplacement,
+      );
+      expect(runs()).toBe(1);
+
+      // Restore the real child so afterEach shuts it down cleanly.
+      (daemon as unknown as { child: ChildProcess }).child = firstChild;
+      expect(alive(first)).toBe(true);
+    });
+
+    it('does not SIGKILL a tracked stopping child when shutdown runs while waitForSocket resolves', async () => {
+      const kills = jest.spyOn(ChildProcess.prototype, 'kill');
+      daemon = build('slow');
+      // Stop as soon as the stand-in has been spawned (still inside waitForSocket).
+      let stopPromise: Promise<void> | undefined;
+      type DaemonWithWait = {
+        waitForSocket: (e: () => string | null) => Promise<void>;
+      };
+      const waitable = daemon as unknown as DaemonWithWait;
+      // Save the prototype method before spying so the mock can delegate to it.
+      const waitMethod = waitable.waitForSocket;
+      jest
+        .spyOn(waitable, 'waitForSocket')
+        .mockImplementation(async (ended) => {
+          await Reflect.apply<
+            DaemonWithWait,
+            [() => string | null],
+            Promise<void>
+          >(waitMethod, waitable, [ended]);
+          stopPromise = daemon!.onApplicationShutdown();
+          await until(() => terms() === 1);
+        });
+
+      await daemon.onModuleInit();
+      const sigkills = kills.mock.calls.filter(
+        ([signal]) => signal === 'SIGKILL',
+      ).length;
+      expect(sigkills).toBe(0);
+      goodbye();
+      await stopPromise;
+      daemon = undefined;
     });
   });
 });

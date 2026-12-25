@@ -17,7 +17,10 @@ import {
 import { AccountsService } from '../accounts/accounts.service';
 import { CurrentUser, RequirePermission } from '../auth/decorators';
 import { delegablePermissions, hasPermission } from '../auth/permissions';
-import { RealmAccessService } from '../auth/realm-access.service';
+import {
+  RealmAccessService,
+  type BoundedServiceAccount,
+} from '../auth/realm-access.service';
 import type { GuardianPrincipal } from '../auth/roles';
 import { CurrentActor, type Actor } from '../common/actor';
 import { rangeFilename, streamedAttachment } from '../common/files';
@@ -65,9 +68,6 @@ export class ServiceAccountsController {
       this.realmAccess.serviceAccountBound(user, 'read'),
     ]);
     if (!bound) return list;
-    const owners = await this.serviceAccounts.agentOwners(
-      list.serviceAccounts.map((s) => s.id),
-    );
     // A manager is offered only the privileges they may hand on.
     const held = delegablePermissions(user.roles);
     return {
@@ -75,9 +75,7 @@ export class ServiceAccountsController {
       availableScopes: list.availableScopes.filter((s) =>
         hasPermission(held, s),
       ),
-      serviceAccounts: list.serviceAccounts.filter((s) =>
-        bound({ ...s, agentOwner: owners.get(s.id) ?? null }),
-      ),
+      serviceAccounts: await this.filterVisible(bound, list.serviceAccounts),
     };
   }
 
@@ -113,11 +111,8 @@ export class ServiceAccountsController {
   ): Promise<ServiceAccountView> {
     const bound = await this.realmAccess.serviceAccountBound(user, 'read');
     const sa = await this.serviceAccounts.findOne(id);
-    if (bound) {
-      const owner = (await this.serviceAccounts.agentOwners([id])).get(id);
-      if (!bound({ ...sa, agentOwner: owner ?? null })) {
-        throw new NotFoundException('Service account not found');
-      }
+    if (bound && (await this.filterVisible(bound, [sa])).length === 0) {
+      throw new NotFoundException('Service account not found');
     }
     return sa;
   }
@@ -129,6 +124,11 @@ export class ServiceAccountsController {
     @CurrentActor() actor: Actor,
     @CurrentUser() user: GuardianPrincipal,
   ): Promise<CreatedServiceAccountView> {
+    this.serviceAccounts.validateRealmScope(
+      body.realmScope,
+      body.realmIds ?? [],
+      body.scopes,
+    );
     const bound = await this.realmAccess.serviceAccountBound(user);
     if (
       bound &&
@@ -195,16 +195,25 @@ export class ServiceAccountsController {
     });
   }
 
+  /** Filters accounts to those within `bound`, attaching agent ownership in one query. */
+  private async filterVisible<T extends BoundedServiceAccount & { id: string }>(
+    bound: (sa: BoundedServiceAccount) => boolean,
+    items: readonly T[],
+  ): Promise<T[]> {
+    if (items.length === 0) return [];
+    const owners = await this.serviceAccounts.agentOwners(
+      items.map((s) => s.id),
+    );
+    return items.filter((s) =>
+      bound({ ...s, agentOwner: owners.get(s.id) ?? null }),
+    );
+  }
+
   /** The accounts whose events a person reads: every one (`null`), or a manager's. */
   private async only(user: GuardianPrincipal): Promise<string[] | null> {
     const bound = await this.realmAccess.serviceAccountBound(user, 'read');
     if (!bound) return null;
-    const { serviceAccounts } = await this.serviceAccounts.list();
-    const owners = await this.serviceAccounts.agentOwners(
-      serviceAccounts.map((s) => s.id),
-    );
-    return serviceAccounts
-      .filter((s) => bound({ ...s, agentOwner: owners.get(s.id) ?? null }))
-      .map((s) => s.id);
+    const rows = await this.serviceAccounts.listBounded();
+    return (await this.filterVisible(bound, rows)).map((s) => s.id);
   }
 }

@@ -9,7 +9,6 @@ import { anchorReason, isServiceError } from '../anchor/anchor.errors';
 import { Reason } from '../anchor/gen/anchor/v1/common';
 import type { Actor } from '../common/actor';
 import type { ControlAction } from '../database/schema';
-import type { AdminNodeService } from '../observability/admin-node.service';
 import type { ControlEventsService } from '../realm-control/control-events.service';
 import {
   controlError,
@@ -17,23 +16,6 @@ import {
 } from '../realm-control/control.errors';
 import { parseIpv4, parseIpv6Groups } from '../realm-control/realm-control.dto';
 import { scrubBindings } from '../realm-control/realm-control.service';
-
-export { withScrubbedMessage };
-
-export const CONNECT_MS = 10_000;
-
-/** Best-effort `connectPeer` so `anchor` proves realm membership before policy/JIT RPCs. */
-export async function connectPeerBestEffort(
-  adminNodes: Pick<AdminNodeService, 'consoleActs' | 'adminNodeFor'>,
-  realmId: string,
-  anchorId: string | null | undefined,
-): Promise<void> {
-  if (!anchorId || !adminNodes.consoleActs) return;
-  await adminNodes
-    .adminNodeFor(realmId)
-    ?.connectPeer(anchorId, CONNECT_MS)
-    .catch(() => undefined);
-}
 
 /**
  * Narrow check matching only `anchor`'s absence errors for policy deletion

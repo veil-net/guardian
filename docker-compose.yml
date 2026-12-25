@@ -273,6 +273,7 @@ services:
       KEYCLOAK_AUDIT_CLIENT_SECRET_FILE: /run/secrets/keycloak_audit_client_secret
       KEYCLOAK_SERVICE_ACCOUNTS_CLIENT_ID: guardian-service-accounts
       KEYCLOAK_SERVICE_ACCOUNTS_CLIENT_SECRET_FILE: /run/secrets/keycloak_service_accounts_client_secret
+      KC_BOOTSTRAP_ADMIN_USERNAME: "${KC_BOOTSTRAP_ADMIN_USERNAME:-bootstrap-admin}"
       DATABASE_URL_FILE: /run/secrets/guardian_database_url
       NODE_EXTRA_CA_CERTS: /srv/app/tls/ca.crt
 
@@ -340,7 +341,9 @@ services:
       # Seals what this deployment holds at rest, each value for its own row and
       # column: every root seed, identity seed, bearer and node secret, the
       # telemetry secret, node compartments and the move each node holds, the
-      # CA passphrases and the evidence signing keys. Without it nothing can be
+      # CA passphrases, the evidence signing keys,
+      # idp_connectors.{sealed_client_secret,sealed_webhook_secret,sealed_scim_token},
+      # and siem_forwarders.sealed_auth_token. Without it nothing can be
       # minted, which is deliberate -- a secret stored in clear would work and
       # be quietly worthless.
       SEAL_KEY_FILE: /run/secrets/guardian_seal_key

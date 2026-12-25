@@ -115,3 +115,14 @@ test("its renewals are its own whole record, not its latest attempt alone", asyn
   await expect(sheet.locator("tbody tr")).toHaveCount(4)
   await expect(sheet.getByRole("button", { name: "Load older" })).toHaveCount(0)
 })
+
+test("an empty renewal history names the node's own conflux verb", async ({ page }) => {
+  await page.route(/\/api\/guardian\/realms\/g\/renewals\/history\?/, async (route) => {
+    await route.fulfill({ json: { items: [], next: null } })
+  })
+  await page.goto("/protect/telemetry")
+  await page.getByRole("button", { name: "Open genesis-1" }).click()
+  const sheet = nodeSheet(page, "genesis-1")
+  await sheet.getByRole("tab", { name: "Renewals" }).click()
+  await expect(sheet).toContainText("once conflux seed is running")
+})

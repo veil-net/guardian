@@ -25,7 +25,7 @@ failed=0
 ok()   { echo "ok    $*"; }
 fail() { echo "FAIL  $*" >&2; failed=1; }
 
-HELM_IMAGE="alpine/helm:3.22.2@sha256:2dba0a1e8a094be67eeb5e816998dcf21d7ca3b717382f85a14263824bcc2cca"
+HELM_IMAGE="alpine/helm:4.3.3@sha256:7a67b35df96f2ebc295072d4748a82853224c8ea70eed5aaddc107482d0589ba"
 VALID_CF_TOKEN="$(python3 -c 'import base64,json; print(base64.b64encode(json.dumps({"a":"acct","t":"tun","s":"sec"}).encode()).decode())')"
 
 # Generate a self-signed test CA PEM for private-CA OTLP / Origin CA Pool tests.

@@ -33,6 +33,7 @@ const TREE: Tree = {
   genesis: 'ab',
   chain: Buffer.from('chain'),
   rootSeed: Buffer.from('seed'),
+  severedAt: null,
 };
 
 /**
@@ -772,6 +773,25 @@ describe('ConfluxUpdater', () => {
       expect(prove).not.toHaveBeenCalled();
     });
 
+    it('defers without restarting or refusing when notAfter is future and severedAt is past', async () => {
+      const older = binary.live!;
+      tree = {
+        ...TREE,
+        notAfter: new Date(Date.now() + 86_400_000),
+        severedAt: new Date(Date.now() - 60_000),
+      };
+      publish(build(true));
+
+      const result = await updater.update();
+      expect(result.changed).toBe(false);
+      expect(result.anchordRestarted).toBe(false);
+      expect(result.status.refused).toBeNull();
+      expect(result.status.lastError).toMatch(/severed|expired/);
+      expect(prove).not.toHaveBeenCalled();
+      expect(binary.live!.release.commit).toBe(older.release.commit);
+      expect(daemon.shelf).toEqual([]);
+    });
+
     it('defers without refusing when pin proof fails with anchord 4b7da325 BadRequestException on expired delegation', async () => {
       const older = binary.live!;
       publish(build(true));
@@ -788,6 +808,37 @@ describe('ConfluxUpdater', () => {
       // Stayed on the older release and did NOT permanently refuse the new one.
       expect(binary.live!.release.commit).toBe(older.release.commit);
       expect(last.status.refused).toBeNull();
+    });
+
+    it('does not clear etag, set lastError, or warn when stopped mid-fetch', async () => {
+      // Prime the ETag with a first check.
+      await updater.update();
+      expect((updater as unknown as { etag: string | null }).etag).toBe('"1"');
+
+      const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation();
+      try {
+        github.answerAfter(
+          new Promise<void>((resolve) => {
+            setTimeout(() => {
+              updater.onModuleDestroy();
+              resolve();
+            }, 10);
+          }),
+        );
+        const result = await updater.update();
+
+        expect(result).toMatchObject({
+          changed: false,
+          anchordRestarted: false,
+        });
+        expect((updater as unknown as { etag: string | null }).etag).toBe(
+          '"1"',
+        );
+        expect(result.status.lastError).toBeNull();
+        expect(warn).not.toHaveBeenCalled();
+      } finally {
+        warn.mockRestore();
+      }
     });
   });
 });

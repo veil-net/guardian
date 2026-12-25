@@ -17,3 +17,7 @@ export class FixtureRefusal extends Error {
 
 /** An answer with no body: a 204, which the fixture backend tells apart from "no such route". */
 export const NO_CONTENT = Symbol("no content")
+
+/** Type guard for plain JSON objects in fixture handlers. */
+export const isRecord = (v: unknown): v is Record<string, unknown> =>
+  typeof v === "object" && v !== null && !Array.isArray(v)

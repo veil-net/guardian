@@ -1,5 +1,5 @@
 import { ForbiddenException, Inject, Injectable } from '@nestjs/common';
-import { eq, sql } from 'drizzle-orm';
+import { sql } from 'drizzle-orm';
 
 import { DRIZZLE, type Database } from '../database/database.module';
 import {
@@ -30,20 +30,17 @@ export class OnboardingService {
 
   async stateOf(who: GuardianPrincipal): Promise<OnboardingState> {
     if (!mayHaveAgent(who)) return 'none';
+    // One round trip, coalesced so Postgres skips agent_accounts when the
+    // person already has an onboarding row.
     const [row] = await this.db
-      .select({ outcome: accountOnboarding.outcome })
-      .from(accountOnboarding)
-      .where(eq(accountOnboarding.subject, who.subject))
-      .limit(1);
-    if (row) return row.outcome;
-    // Someone with an agent has connected one: made before the step was
-    // answered, here or on Agent.
-    const [agent] = await this.db
-      .select({ owner: agentAccounts.ownerSubject })
-      .from(agentAccounts)
-      .where(eq(agentAccounts.ownerSubject, who.subject))
-      .limit(1);
-    return agent ? 'connected' : 'due';
+      .select({
+        state: sql<OnboardingOutcome | 'due'>`coalesce(
+          (select ${accountOnboarding.outcome} from ${accountOnboarding} where ${accountOnboarding.subject} = ${who.subject} limit 1),
+          case when exists (select 1 from ${agentAccounts} where ${agentAccounts.ownerSubject} = ${who.subject}) then 'connected' else 'due' end
+        )`,
+      })
+      .from(sql`(select 1) as _`);
+    return row?.state ?? 'due';
   }
 
   async record(

@@ -67,7 +67,7 @@ if [ ! -x "${kept}/conflux" ]; then
       --volume "${SRC}:/src" --volume "${CACHE}/go:/cache" \
       --workdir /src ${GUARDIAN_CI_DOCKER_ARGS:-} \
       "golang:${go}" \
-      make build
+      make build FETCH=0
     staged="$(mktemp -d "${kept}.new.XXXXXX")"
     trap 'rm -rf "$staged"' EXIT
     install -m 0755 "${SRC}/bin/conflux" "${staged}/conflux"

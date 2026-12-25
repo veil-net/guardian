@@ -10,21 +10,20 @@ import { inArray, lt, sql } from 'drizzle-orm';
 
 import { everyHour, type Hourly } from '../common/hourly';
 import type { GuardianConfig } from '../config/guardian.config';
-import { DRIZZLE, type Database } from '../database/database.module';
+import {
+  DRIZZLE,
+  pgErrorCode,
+  type Database,
+} from '../database/database.module';
 import { dataBuckets, dataOpRecords } from '../database/schema';
+import { writeInSlicesInTx } from '../database/slices';
 import type { Batch } from '../inventory/otlp.logs';
+import { validateBucketName } from './data-nodes.dto';
 
 const ROWS_PER_STATEMENT = 1_000;
 const PRUNE_SLICE = 5_000;
 const DAY_MS = 86_400_000;
 const AHEAD_MS = 5 * 60 * 1000;
-
-/** Matches `anchor/internal/dataspec/dataspec.go:ValidateBucket`. */
-export function isValidBucketName(name: string): boolean {
-  if (name.length < 1 || name.length > 63) return false;
-  if (name.includes('..')) return false;
-  return /^[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?$/.test(name);
-}
 
 type NewDataOp = typeof dataOpRecords.$inferInsert;
 
@@ -112,38 +111,59 @@ export class DataAuditService
       { realmId: string; name: string; count: number }
     >();
 
-    await this.db.transaction(async (tx) => {
-      for (let i = 0; i < rows.length; i += ROWS_PER_STATEMENT) {
-        const slice = rows.slice(i, i + ROWS_PER_STATEMENT);
-        const inserted = await tx
-          .insert(dataOpRecords)
-          .values(slice)
-          .onConflictDoNothing({ target: dataOpRecords.dedupeKey })
-          .returning({
-            realmId: dataOpRecords.realmId,
-            bucket: dataOpRecords.bucket,
-            op: dataOpRecords.op,
-            outcome: dataOpRecords.outcome,
-          });
-
-        for (const row of inserted) {
-          if (!row.bucket || !isValidBucketName(row.bucket)) continue;
-          const key = `${row.realmId}\0${row.bucket}`;
-          if (!discovered.has(key)) {
-            discovered.set(key, { realmId: row.realmId, name: row.bucket });
-          }
-          if (row.op === 'KEY_ROTATE' && row.outcome === 'ok') {
-            const prev = rotateCounts.get(key);
-            if (prev) prev.count += 1;
-            else
-              rotateCounts.set(key, {
-                realmId: row.realmId,
-                name: row.bucket,
-                count: 1,
-              });
-          }
+    const recordInserted = (
+      inserted: Array<{
+        realmId: string;
+        bucket: string | null;
+        op: string;
+        outcome: string;
+      }>,
+    ) => {
+      for (const row of inserted) {
+        if (!row.bucket || validateBucketName(row.bucket) !== null) continue;
+        const key = `${row.realmId}\0${row.bucket}`;
+        if (!discovered.has(key)) {
+          discovered.set(key, { realmId: row.realmId, name: row.bucket });
+        }
+        if (row.op === 'KEY_ROTATE' && row.outcome === 'ok') {
+          const prev = rotateCounts.get(key);
+          if (prev) prev.count += 1;
+          else
+            rotateCounts.set(key, {
+              realmId: row.realmId,
+              name: row.bucket,
+              count: 1,
+            });
         }
       }
+    };
+
+    const insertChunk = (db: Pick<Database, 'insert'>, chunk: NewDataOp[]) =>
+      db
+        .insert(dataOpRecords)
+        .values(chunk)
+        .onConflictDoNothing({ target: dataOpRecords.dedupeKey })
+        .returning({
+          realmId: dataOpRecords.realmId,
+          bucket: dataOpRecords.bucket,
+          op: dataOpRecords.op,
+          outcome: dataOpRecords.outcome,
+        });
+
+    let refused = 0;
+
+    await this.db.transaction(async (tx) => {
+      refused = await writeInSlicesInTx(tx, rows, {
+        perStatement: ROWS_PER_STATEMENT,
+        statement: async (one, chunk) => {
+          recordInserted(await insertChunk(one, chunk));
+        },
+        dropped: (row, error) => {
+          this.logger.warn(
+            `Dropping refused data op record (${pgErrorCode(error) ?? 'unknown'}) for node ${row.nodeId}`,
+          );
+        },
+      });
 
       if (discovered.size > 0) {
         await tx
@@ -179,7 +199,7 @@ export class DataAuditService
       }
     });
 
-    return { stored: rows.length, dropped };
+    return { stored: rows.length - refused, dropped: dropped + refused };
   }
 
   async prune(): Promise<number> {

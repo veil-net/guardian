@@ -171,6 +171,8 @@ spec:
               value: {{ .Values.mode | quote }}
             - name: KEYCLOAK_INTERNAL_URL
               value: {{ printf "https://%s:8443/auth" $kcSvc | quote }}
+            - name: KC_BOOTSTRAP_ADMIN_USERNAME
+              value: {{ .Values.keycloak.bootstrapAdminUsername | quote }}
             - name: KEYCLOAK_ACCOUNTS_CLIENT_ID
               value: guardian-accounts
             - name: KEYCLOAK_ACCOUNTS_CLIENT_SECRET_FILE
@@ -353,7 +355,7 @@ spec:
         - name: secrets
           secret:
             secretName: {{ $secretName }}
-            defaultMode: 0444
+            defaultMode: 0440
             items:
               - key: guardian_database_url
                 path: guardian_database_url
@@ -370,14 +372,14 @@ spec:
         - name: collector-secrets
           secret:
             secretName: {{ $secretName }}
-            defaultMode: 0444
+            defaultMode: 0440
             items:
               - key: inventory_token
                 path: inventory_token
         - name: guardian-credential
           secret:
             secretName: {{ $credSecretName }}
-            defaultMode: 0444
+            defaultMode: 0440
             items:
               - key: {{ .Values.secrets.guardianCredentialKey }}
                 path: guardian_credential

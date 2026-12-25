@@ -6,6 +6,7 @@ import {
   mkdtempSync,
   openSync,
   readdirSync,
+  readFileSync,
   readlinkSync,
   realpathSync,
   rmSync,
@@ -218,7 +219,8 @@ describe('AnchorBinary', () => {
     const readers = () =>
       readdirSync('/proc/self/fd').filter((fd) => {
         try {
-          return readlinkSync(join('/proc/self/fd', fd)) === path;
+          const target = readlinkSync(join('/proc/self/fd', fd));
+          return target === path || target === `${path} (deleted)`;
         } catch {
           return false;
         }
@@ -235,7 +237,7 @@ describe('AnchorBinary', () => {
       // A byte ends the read under way; a reader that went on would wait for
       // the next one, holding the pipe open.
       writeSync(writer, 'x');
-      await until(() => readers() === 0);
+      await until(() => readers() <= 0);
     } finally {
       closeSync(writer);
     }
@@ -295,7 +297,7 @@ describe('AnchorBinary', () => {
       live: { source: 'image' },
     });
 
-    rmSync(join(config.confluxDir, 'current'));
+    rmSync(join(config.confluxDir, 'current'), { force: true });
     mkdirSync(join(config.confluxDir, 'current'));
     await expect(AnchorBinary.resolve(config)).resolves.toMatchObject({
       live: { source: 'image' },
@@ -374,6 +376,122 @@ describe('AnchorBinary', () => {
 
     binary.use({ dir: set, release: fetched, source: 'update' });
     expect(binary.liveAnchord.path()).toBe(join(set, 'anchord'));
+    await expect(AnchorBinary.resolve(config)).resolves.toMatchObject({
+      live: { dir: set },
+    });
+  });
+
+  it('compares publishedAt chronologically with Date.parse and rejects NaN timestamps', async () => {
+    await release(1, '2026-11-01T00:00:00Z', config.confluxSeedDir);
+    // Rewrite seeded release.json with a timezone offset that is
+    // lexicographically greater than "2026-11-01T01:00:00Z" even though
+    // chronologically it is 1h earlier (00:00Z).
+    const seededMeta = JSON.parse(
+      readFileSync(join(config.confluxSeedDir, 'release.json'), 'utf8'),
+    ) as Record<string, unknown>;
+    seededMeta.publishedAt = '2026-11-01T02:00:00+02:00';
+    writeFileSync(
+      join(config.confluxSeedDir, 'release.json'),
+      JSON.stringify(seededMeta),
+    );
+    const set = join(config.confluxDir, 'dev-latest-2');
+    await release(2, '2026-11-01T01:00:00Z', set);
+    keep(set);
+
+    const binary = await AnchorBinary.resolve(config);
+    expect(binary.live).toMatchObject({ source: 'update', dir: set });
+
+    // Unparseable timestamp must not be accepted as newer.
+    const meta = JSON.parse(
+      readFileSync(join(set, 'release.json'), 'utf8'),
+    ) as Record<string, unknown>;
+    meta.publishedAt = 'not-a-timestamp';
+    writeFileSync(join(set, 'release.json'), JSON.stringify(meta));
+    const rejected = await AnchorBinary.resolve(config);
+    expect(rejected.live?.source).toBe('image');
+  });
+
+  it('sweeps orphaned release directories at boot while keeping refused.json and the vouched release', async () => {
+    await release(1, '2026-11-01T00:00:00Z', config.confluxSeedDir);
+    const orphan = join(config.confluxDir, 'dev-latest-99');
+    mkdirSync(orphan);
+    writeFileSync(join(orphan, 'stale'), 'x');
+    writeFileSync(
+      join(config.confluxDir, 'refused.json'),
+      JSON.stringify({ ids: [99], last: null }),
+    );
+    const set = join(config.confluxDir, 'dev-latest-2');
+    await release(2, '2026-11-02T00:00:00Z', set);
+    keep(set);
+
+    const binary = await AnchorBinary.resolve(config);
+    expect(binary.live?.dir).toBe(set);
+    expect(existsSync(orphan)).toBe(false);
+    expect(existsSync(join(config.confluxDir, 'refused.json'))).toBe(true);
+    expect(existsSync(set)).toBe(true);
+
+    // When booting the image's release, unvouched kept dirs are swept too.
+    const unvouched = join(config.confluxDir, 'dev-latest-3');
+    mkdirSync(unvouched);
+    rmSync(join(config.confluxDir, 'current'));
+    const fallback = await AnchorBinary.resolve(config);
+    expect(fallback.live?.source).toBe('image');
+    expect(existsSync(unvouched)).toBe(false);
+    expect(existsSync(set)).toBe(false);
+    expect(existsSync(join(config.confluxDir, 'refused.json'))).toBe(true);
+  });
+
+  it('skips a kept release listed in refused.json and surfaces a valid last refusal', async () => {
+    await release(1, '2026-11-01T00:00:00Z', config.confluxSeedDir);
+    const set = join(config.confluxDir, 'dev-latest-2');
+    await release(2, '2026-11-02T00:00:00Z', set);
+    keep(set);
+    const last = {
+      tag: 'dev-latest',
+      commit: '2'.padEnd(40, '0'),
+      reason: 'its anchord is pinned elsewhere',
+      at: '2026-11-02T01:00:00.000Z',
+    };
+    writeFileSync(
+      join(config.confluxDir, 'refused.json'),
+      JSON.stringify({ ids: [2], last }),
+    );
+
+    const binary = await AnchorBinary.resolve(config);
+    expect(binary.live?.source).toBe('image');
+    expect(binary.status.refused).toEqual(last);
+
+    // Malformed last refusal is ignored without crashing.
+    writeFileSync(
+      join(config.confluxDir, 'refused.json'),
+      JSON.stringify({ ids: [2], last: { tag: 123 } }),
+    );
+    const badLast = await AnchorBinary.resolve(config);
+    expect(badLast.status.refused).toBeNull();
+  });
+
+  it('keeps a proven release live even if writing current fails, surfaces it in status.lastError, and retries via keep()', async () => {
+    await release(1, '2026-11-01T00:00:00Z', config.confluxSeedDir);
+    const binary = await AnchorBinary.resolve(config);
+    const set = join(config.confluxDir, 'dev-latest-2');
+    const fetched = await release(2, '2026-11-02T00:00:00Z', set);
+
+    // Block writing `current` with a directory.
+    mkdirSync(join(config.confluxDir, 'current'));
+
+    expect(() =>
+      binary.use({ dir: set, release: fetched, source: 'update' }),
+    ).not.toThrow();
+    expect(binary.live).toMatchObject({ dir: set, source: 'update' });
+    expect(binary.liveAnchord.path()).toBe(join(set, 'anchord'));
+    expect(binary.status.lastError).toMatch(
+      /could not be kept for the next boot/,
+    );
+
+    // Clear the obstacle and retry.
+    rmSync(join(config.confluxDir, 'current'), { recursive: true });
+    binary.keep();
+    expect(binary.status.lastError).toBeNull();
     await expect(AnchorBinary.resolve(config)).resolves.toMatchObject({
       live: { dir: set },
     });

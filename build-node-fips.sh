@@ -187,13 +187,15 @@ NODE_UID="$(docker run --rm --entrypoint id ${PLATFORM:+--platform "$PLATFORM"} 
 # fips.so can be loaded at all.
 SHARED_SSL="$(probe -p 'process.config.variables.node_shared_openssl')"
 OPENSSL_VERSION="$(probe -p 'process.versions.openssl')"
-FIPS_USABLE="$(probe -e 'const c=require("crypto");try{c.setFips(true);process.stdout.write(String(c.getFips()))}catch(e){process.stdout.write("0")}')"
+# Read getFips() directly without calling setFips(true), so a broken
+# default-on openssl.cnf cannot pass verification and be pushed.
+FIPS_ACTIVE="$(probe -e 'process.stdout.write(String(require("crypto").getFips()))')"
 
 info "node            ${NODE_VERSION:-?}"
 info "openssl         ${OPENSSL_VERSION:-?}"
 info "node uid        ${NODE_UID:-?}"
 info "shared openssl  ${SHARED_SSL:-?}"
-info "fips settable   ${FIPS_USABLE:-?}"
+info "fips active     ${FIPS_ACTIVE:-?}"
 
 [ -n "$NODE_UID" ] || die "${TAG} has no 'node' user -- api/Dockerfile ends on USER node"
 
@@ -206,12 +208,12 @@ if [ "$SHARED_SSL" != "true" ]; then
     than not having it. Refusing to go further; do not push this."
 fi
 
-if [ "$FIPS_USABLE" != "1" ]; then
-  die "${TAG} links shared OpenSSL but FIPS mode could not be enabled.
-    The provider is missing or openssl.cnf does not load it. Do not push this."
+if [ "$FIPS_ACTIVE" != "1" ]; then
+  die "${TAG} links shared OpenSSL but FIPS mode is not active by default.
+    The provider is missing or openssl.cnf does not enable it. Do not push this."
 fi
 
-info "${G}verified: shared OpenSSL, FIPS mode enters cleanly${N}"
+info "${G}verified: shared OpenSSL, FIPS mode active by default${N}"
 
 # --------------------------------------------------------------------------
 # publish

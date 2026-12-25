@@ -292,7 +292,7 @@ spec:
         - name: tls-src
           secret:
             secretName: {{ include "guardian.keycloakTlsSecretName" . }}
-            defaultMode: 0444
+            defaultMode: 0440
         - name: tls-staged
           emptyDir:
             medium: Memory
@@ -312,7 +312,7 @@ spec:
         - name: secrets
           secret:
             secretName: {{ $secretName }}
-            defaultMode: 0444
+            defaultMode: 0440
             items:
               - key: keycloak_db_password
                 path: keycloak_db_password

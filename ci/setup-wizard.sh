@@ -532,7 +532,7 @@ test_cli_and_standalone_guards() {
 
   # Standalone FIPS NODE_BASE must be refused even with --no-start, leaving secrets/ untouched!
   run_first_install "$dir" "fips.example.gov" || return
-  rc=0; out6="$(PATH="$WORK/bin:$PATH" NODE_BASE="registry.example/node-fips:24.23.0" bash "$dir/setup.sh" --no-start --non-interactive 2>&1)" || rc=$?
+  rc=0; out6="$(PATH="$WORK/bin:$PATH" NODE_BASE="registry.example/node-fips:24.24.0" bash "$dir/setup.sh" --no-start --non-interactive 2>&1)" || rc=$?
   [ "$rc" -ne 0 ] && grep -qF "repository checkout" <<<"$out6" || { fail "standalone did not refuse FIPS NODE_BASE under --no-start (rc=$rc): $out6"; return; }
 
   ok "standalone and CLI guards refuse --build, --conflux, --build+--skip-build, bad --tag/--namespace, and FIPS NODE_BASE"

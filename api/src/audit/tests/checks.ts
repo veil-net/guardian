@@ -1,5 +1,6 @@
 import type { AccountView } from '../../accounts/accounts.dto';
 import { GuardianRole } from '../../auth/roles';
+import { UUID } from '../../common/paging';
 import type { AuditTest, TestId } from '../catalogue';
 import type {
   AuthorityView,
@@ -78,7 +79,6 @@ export interface Gathered {
 }
 
 const DAY = 86_400_000;
-const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 const result = (
   total: number,

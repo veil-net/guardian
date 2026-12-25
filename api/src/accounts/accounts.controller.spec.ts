@@ -136,9 +136,14 @@ describe('AccountsController, for a manager', () => {
   });
 
   it('lists only the users who own a node in a realm they operate', async () => {
-    const { controller } = setup();
+    const { controller, accounts } = setup();
     expect((await controller.list(MANAGER)).accounts).toEqual([THEIRS]);
+    expect(accounts.list).toHaveBeenCalledWith(
+      MANAGER.subject,
+      new Set(MANAGED),
+    );
     expect((await controller.list(ADMIN)).accounts).toEqual(EVERYONE);
+    expect(accounts.list).toHaveBeenCalledWith(ADMIN.subject, undefined);
   });
 
   it('lists them from the list’s own roles, asking Keycloak nothing more (R2A-4)', async () => {

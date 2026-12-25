@@ -601,6 +601,9 @@ export async function verifyRelease(
   doc: ReleaseDocument,
   hashed: Promise<Map<string, string | null>> = hashRelease(dir, release),
 ): Promise<boolean> {
+  if (doc.assets.some((a) => a.name.startsWith('anchoradmin'))) {
+    return false;
+  }
   const builds = buildsOf(doc);
   if (
     doc.id !== release.id ||

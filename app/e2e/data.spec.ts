@@ -5,13 +5,13 @@ const products = (page: import("@playwright/test").Page) => (isMobile(page) ? ta
 test("data overview shows storage nodes, zones, active freezes, and scrub CLI", async ({ page }) => {
   await page.goto("/data")
   await expect(page.getByRole("heading", { level: 1, name: "Data", exact: true })).toBeVisible()
-  await expect(page.getByRole("button", { name: "ws-ops-01", exact: true })).toBeVisible()
-  await expect(page.getByRole("button", { name: "ws-ops-02", exact: true })).toBeVisible()
-  await expect(page.getByRole("button", { name: "rugged-01", exact: true })).toBeVisible()
+  await expect(page.getByRole("button", { name: "Open ws-ops-01", exact: true })).toBeVisible()
+  await expect(page.getByRole("button", { name: "Open ws-ops-02", exact: true })).toBeVisible()
+  await expect(page.getByRole("button", { name: "Open rugged-01", exact: true })).toBeVisible()
   await expect(page.getByText("Quarterly compliance hold")).toBeVisible()
   await expect(page.getByText("Indefinite hold")).toBeVisible()
 
-  await page.getByRole("button", { name: "ws-ops-01", exact: true }).click()
+  await page.getByRole("button", { name: "Open ws-ops-01", exact: true }).click()
   const sheet = page.locator("[data-slot=sheet-content]")
   await expect(sheet).toBeVisible()
   await expect(sheet).toContainText("sudo conflux datanode scrub")
@@ -57,7 +57,7 @@ test("buckets CRUD, IdP-free ACL editor, and access simulator", async ({ page })
 
 test("whole-bucket WORM hold requires typed bucket name and enforces decoy admin RBAC", async ({ page }) => {
   await page.goto("/data/buckets?realm=office")
-  await page.getByRole("button", { name: /field-telemetry/ }).click()
+  await page.getByRole("button", { name: "Open field-telemetry", exact: true }).click()
   const sheet = page.locator("[data-slot=sheet-content]")
   await sheet.getByRole("button", { name: "Lock or freeze" }).click()
 
@@ -76,12 +76,22 @@ test("whole-bucket WORM hold requires typed bucket name and enforces decoy admin
   await dialog(page, "Lift freeze on field-telemetry?").getByRole("button", { name: "Lift freeze" }).click()
   await expect(sheet).toContainText("No active holds or freezes")
 
+  // Admin sees the decoy-redirect warning sentence when lifting a decoy freeze in Buckets too.
+  await page.goto("/data/buckets?realm=office")
+  await page.getByRole("button", { name: "Open classified-intel", exact: true }).click()
+  const adminSheet = page.locator("[data-slot=sheet-content]")
+  await adminSheet.getByRole("tab", { name: /Locks & freezes/ }).click()
+  await adminSheet.getByRole("button", { name: "Lift" }).click()
+  const decoyDialog = dialog(page, "Lift freeze on classified-intel?")
+  await expect(decoyDialog).toContainText("and stops redirecting reads to decoy-trap")
+  await decoyDialog.getByRole("button", { name: "Cancel" }).click()
+
   // Manager cannot see decoy redirect option or lift a decoy freeze.
   await asRole(page, "manager")
   await page.goto("/data")
   await expect(page.getByText("Admin only")).toBeVisible()
   await page.goto("/data/buckets?realm=office")
-  await page.getByRole("button", { name: /classified-intel/ }).click()
+  await page.getByRole("button", { name: "Open classified-intel", exact: true }).click()
   await page.locator("[data-slot=sheet-content]").getByRole("button", { name: "Lock or freeze" }).click()
   const mgrLock = dialog(page, "Lock or freeze classified-intel")
   await mgrLock.getByRole("tab", { name: "Suspect caller" }).click()
@@ -92,7 +102,7 @@ test("auditor sees read-only views with redacted taints", async ({ page }) => {
   await asRole(page, "auditor")
   await page.goto("/data/buckets?realm=office")
   await expect(page.getByRole("button", { name: "Register bucket" })).toHaveCount(0)
-  await page.getByRole("button", { name: /classified-intel/ }).click()
+  await page.getByRole("button", { name: "Open classified-intel", exact: true }).click()
   const sheet = page.locator("[data-slot=sheet-content]")
   await sheet.getByRole("tab", { name: "Access rules" }).click()
   await expect(sheet).toContainText("Compartment (taint) selectors are redacted")

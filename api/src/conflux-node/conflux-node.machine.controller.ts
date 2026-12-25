@@ -28,12 +28,15 @@ import { ConfluxNodeService } from './conflux-node.service';
  * person, and — routinely — an expired credential. Putting it beside routes that
  * are session-authenticated would invite somebody to assume it was.
  *
- * It is one of three `@Public()` routes in this API that are not health
- * probes -- the others are the collector's OTLP ingestion
- * (`inventory/otlp.controller.ts`, held to its own bearer) and the certificate
- * authorities' distribution point (`pki/pki.public.controller.ts`, published
- * files only) -- and `@Public()` is **not the same as
- * unauthenticated**: the bearer presented is
+ * It is one of four non-health `@Public()` controllers in this API (five
+ * surfaces including health probes) -- the others are the collector's OTLP
+ * ingestion (`inventory/otlp.controller.ts`, held to its own bearer), the
+ * certificate authorities' distribution point (`pki/pki.public.controller.ts`,
+ * published files only), and inbound IdP webhooks/SCIM
+ * (`idp/idp-inbound.controller.ts`, inbound webhooks/SCIM held to connector
+ * secrets/tokens plus `workload/commission` and `workload/renew` held to OIDC
+ * workload JWTs) -- and
+ * `@Public()` is **not the same as unauthenticated**: the bearer presented is
  * checked in the service, in constant time, against a per-node secret sealed in
  * the database. What it is public *to* is `JwtAuthGuard`, which knows only about
  * people.

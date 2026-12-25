@@ -148,7 +148,7 @@ spec:
         - name: edge-tls
           secret:
             secretName: {{ include "guardian.edgeTlsSecretName" . }}
-            defaultMode: 0444
+            defaultMode: 0440
             items:
               - key: tls.crt
                 path: server.crt

@@ -299,6 +299,43 @@ describe('AnchorClient against a real anchord', () => {
     ).rejects.toThrow(/expired/i);
   });
 
+  /**
+   * Fresh adoption verifies a realm credential by signing a throwaway probe
+   * anchor beneath it (`RealmChainVerifier.verify`). Because `anchord` refuses
+   * to issue beneath an already-expired delegation, fresh ingestion of an
+   * expired credential is refused rather than adopted.
+   */
+  it('refuses signing the verification probe for an already-expired delegation (fresh ingestion)', async () => {
+    const expiredSub = await client.generateRealmRoot();
+    // Issue a short-lived delegation and let it lapse, matching how a stale
+    // credential arrives at fresh ingestion.
+    const expired = await client.issueRealmCred({
+      ...realm,
+      subjectPublicKey: expiredSub.publicKey,
+      pathLen: 1,
+      notBeforeUnixNanos: now(),
+      notAfterUnixNanos: BigInt(Date.now() + 1_500) * 1_000_000n,
+      caps: [],
+      maxRealms: 0,
+      maxNodes: 0,
+    });
+    await new Promise((resolve) => setTimeout(resolve, 1_700));
+    const probe = await client.generateIdentity();
+
+    await expect(
+      client.issueAnchorCred({
+        root: { source: { $case: 'inline', inline: expiredSub.seed } },
+        rootPassphrase: undefined,
+        parentChain: Buffer.from(expired.chain),
+        member: probe.id,
+        notBeforeUnixNanos: now(),
+        notAfterUnixNanos: BigInt(Date.now() + 60_000) * 1_000_000n,
+        caps: [],
+        taints: [],
+      }),
+    ).rejects.toThrow(/expired/i);
+  });
+
   /** What anchor kept when it dropped the ceiling: an expiry after the start. */
   it('still refuses a credential that expires before it starts', async () => {
     const member = await client.generateIdentity();

@@ -15,7 +15,7 @@ import type {
   UpsertIdpIdentityLinkInput,
 } from "@/lib/guardian/idp"
 import { isValidCidr } from "@/lib/guardian/control"
-import { validateKeyPrefix } from "@/lib/guardian/data"
+import { validateBucketName, validateKeyPrefix } from "@/lib/guardian/data"
 import { isValidHttpsUrlClient } from "@/lib/guardian/idp"
 
 export interface FixtureIdpDeps {
@@ -128,11 +128,6 @@ export function createFixtureIdp(deps: FixtureIdpDeps) {
   const VALID_SIEM_EVENT_TYPES = new Set(["control_event", "data_op"])
   const VALID_WORKLOAD_ROLES = new Set(["member", "gateway", "observer"])
   const VALID_DATA_OPS = new Set(["get", "put", "delete", "list", "admin"])
-  const BUCKET_RE = /^[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?$/
-
-  function isValidBucket(name: string): boolean {
-    return name.length >= 1 && name.length <= 63 && !name.includes("..") && BUCKET_RE.test(name)
-  }
 
   function checkSecret(val: unknown, label: string, minLen = 16, maxLen = 512) {
     if (val === undefined || val === null) return
@@ -185,15 +180,13 @@ export function createFixtureIdp(deps: FixtureIdpDeps) {
         throw deps.refusal(400, "specTemplate.requireJitDekWrap must be a boolean.")
       }
     } else {
+      if (tmpl.dstCidr !== undefined) {
+        throw deps.refusal(400, "specTemplate.dstCidr is not supported; use dstPrefix.")
+      }
       if (tmpl.dstPrefix !== undefined && typeof tmpl.dstPrefix !== "string") {
         throw deps.refusal(400, "specTemplate.dstPrefix must be a string.")
       }
-      if (tmpl.dstCidr !== undefined && typeof tmpl.dstCidr !== "string") {
-        throw deps.refusal(400, "specTemplate.dstCidr must be a string.")
-      }
-      const pfx = typeof tmpl.dstPrefix === "string" ? tmpl.dstPrefix.trim() : ""
-      const cidr = typeof tmpl.dstCidr === "string" ? tmpl.dstCidr.trim() : ""
-      const dst = pfx || cidr
+      const dst = typeof tmpl.dstPrefix === "string" ? tmpl.dstPrefix.trim() : ""
       if (dst !== "" && !isValidCidr(dst)) {
         throw deps.refusal(400, "specTemplate.dstPrefix must be a valid CIDR.")
       }
@@ -435,8 +428,9 @@ export function createFixtureIdp(deps: FixtureIdpDeps) {
         if (input.targetKind === "network-rules" && targetKey !== "") {
           throw deps.refusal(400, "targetKey must be empty for realm-wide network-rules mappings.")
         }
-        if (input.targetKind === "data-acl" && targetKey !== "" && !isValidBucket(targetKey)) {
-          throw deps.refusal(400, "targetKey must be a valid bucket name.")
+        if (input.targetKind === "data-acl" && targetKey !== "") {
+          const bucketErr = validateBucketName(targetKey)
+          if (bucketErr) throw deps.refusal(400, bucketErr)
         }
         const tmpl = input.specTemplate ?? {}
         checkMappingTemplate(input.targetKind, tmpl)

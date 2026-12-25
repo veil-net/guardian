@@ -173,7 +173,9 @@ export class OAuthController {
                 code: fields.code,
                 code_verifier: fields.code_verifier,
                 redirect_uri: fields.redirect_uri,
-                ...(fields.resource ? { resource: fields.resource } : {}),
+                ...(fields.resource !== undefined
+                  ? { resource: fields.resource }
+                  : {}),
               },
             )
           : await this.api.post<Issued>(
@@ -181,7 +183,9 @@ export class OAuthController {
               { accessToken: token.accessToken, sourceAddr: req.ip },
               {
                 refresh_token: fields.refresh_token,
-                ...(fields.resource ? { resource: fields.resource } : {}),
+                ...(fields.resource !== undefined
+                  ? { resource: fields.resource }
+                  : {}),
               },
             );
     } catch (error) {

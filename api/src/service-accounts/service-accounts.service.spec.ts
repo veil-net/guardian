@@ -22,15 +22,16 @@ function fakeDb(selectResults: unknown[][], writeResults: unknown[][] = []) {
   const nextWrite = () => Promise.resolve(writeResults[wIdx++] ?? []);
 
   const selectChain = (): Record<string, unknown> => {
+    const result = nextSelect();
     const obj: Record<string, unknown> = {
       from: () => obj,
       where: () => obj,
       orderBy: () => obj,
-      limit: () => nextSelect(),
+      limit: () => result,
       then: (
         onFulfilled: (v: unknown) => unknown,
         onRejected?: (e: unknown) => unknown,
-      ) => nextSelect().then(onFulfilled, onRejected),
+      ) => result.then(onFulfilled, onRejected),
     };
     return obj;
   };
@@ -312,6 +313,89 @@ describe('ServiceAccountsService & prefix fence', () => {
     await expect(svc.rotate('sa-uuid-1', actor)).rejects.toThrow(
       ConflictException,
     );
+  });
+
+  it('rotateIf skips Keycloak and event recording when predicate is false', async () => {
+    const now = new Date();
+    const row = {
+      id: 'sa-uuid-1',
+      name: 'agent-root',
+      description: '',
+      clientId: 'guardian-sa-12345678',
+      keycloakClientUuid: 'kc-client-1',
+      subject: 'kc-sa-sub-1',
+      scopes: ['realms:read'],
+      realmScope: 'all',
+      enabled: true,
+      expiresAt: new Date(now.getTime() + 86_400_000),
+      lastUsedAt: null,
+      createdBySubject: actor.subject,
+      createdByUsername: actor.username,
+      createdAt: now,
+      updatedAt: now,
+      revokedBySubject: null,
+      revokedByUsername: null,
+      revokedAt: null,
+    };
+    const db = fakeDb([[row], []]);
+    const kc = { rotateSecret: jest.fn() };
+    const revocations = { revoke: jest.fn() };
+    const svc = new ServiceAccountsService(
+      db as never,
+      kc as never,
+      revocations as never,
+      { get: () => 'https://guardian.example' } as never,
+      noRealms,
+    );
+
+    const out = await svc.rotateIf('sa-uuid-1', (c) => c.expired, actor);
+    expect(out).toBeNull();
+    expect(kc.rotateSecret).not.toHaveBeenCalled();
+    expect(revocations.revoke).not.toHaveBeenCalled();
+  });
+
+  it('rotateIf rotates when predicate is true', async () => {
+    const now = new Date();
+    const row = {
+      id: 'sa-uuid-1',
+      name: 'agent-root',
+      description: '',
+      clientId: 'guardian-sa-12345678',
+      keycloakClientUuid: 'kc-client-1',
+      subject: 'kc-sa-sub-1',
+      scopes: ['realms:read'],
+      realmScope: 'all',
+      enabled: true,
+      expiresAt: new Date(now.getTime() - 86_400_000),
+      lastUsedAt: null,
+      createdBySubject: actor.subject,
+      createdByUsername: actor.username,
+      createdAt: now,
+      updatedAt: now,
+      revokedBySubject: null,
+      revokedByUsername: null,
+      revokedAt: null,
+    };
+    const db = fakeDb([[row], []], [[{ id: 'evt-3' }], []]);
+    const kc = {
+      rotateSecret: jest.fn().mockResolvedValue('rotated-if-secret'),
+    };
+    const revocations = { revoke: jest.fn() };
+    const svc = new ServiceAccountsService(
+      db as never,
+      kc as never,
+      revocations as never,
+      { get: () => 'https://guardian.example' } as never,
+      noRealms,
+    );
+
+    const out = await svc.rotateIf('sa-uuid-1', (c) => c.expired, actor);
+    expect(out?.clientSecret).toBe('rotated-if-secret');
+    expect(kc.rotateSecret).toHaveBeenCalledWith(
+      'guardian-sa-12345678',
+      'kc-client-1',
+    );
+    expect(revocations.revoke).toHaveBeenCalledWith('kc-sa-sub-1');
   });
 
   /** A row as the table holds it, scopes and all. */
@@ -867,6 +951,79 @@ describe('ServiceAccountsService & prefix fence', () => {
         }),
       ).rejects.toThrow(
         'Could not check what alice holds, so agent-root was not changed.',
+      );
+      expect(sets).toEqual([]);
+    });
+
+    it('refuses compliance:read and compliance:write when creating or updating a service account with realmScope !== all (A3)', async () => {
+      const { db, sets } = tableDb(
+        {
+          service_accounts: [
+            [saRow(['realms:read'], { realmScope: 'specific' })],
+            [saRow(['realms:read'], { realmScope: 'specific' })],
+          ],
+          service_account_realms: [
+            [{ serviceAccountId: 'sa-uuid-1', realmId: 'lab' }],
+            [{ serviceAccountId: 'sa-uuid-1', realmId: 'lab' }],
+          ],
+          agent_accounts: [[], []],
+        },
+        [],
+      );
+      const service = new ServiceAccountsService(
+        db as never,
+        {} as never,
+        { revoke: jest.fn() } as never,
+        { get: () => 'https://guardian.example' } as never,
+        noRealms,
+      );
+
+      await expect(
+        service.create(
+          {
+            name: 'scoped-compliance',
+            scopes: ['compliance:read'],
+            realmScope: 'specific',
+            realmIds: ['lab'],
+            expiresInDays: 30,
+          },
+          actor,
+        ),
+      ).rejects.toThrow(
+        'compliance:read and compliance:write require realmScope "all".',
+      );
+
+      await expect(
+        service.update(
+          'sa-uuid-1',
+          { scopes: ['realms:read', 'compliance:read'] },
+          actor,
+        ),
+      ).rejects.toThrow(
+        'compliance:read and compliance:write require realmScope "all".',
+      );
+      await expect(
+        service.create(
+          {
+            name: 'scoped-compliance-write',
+            scopes: ['compliance:write'],
+            realmScope: 'specific',
+            realmIds: ['lab'],
+            expiresInDays: 30,
+          },
+          actor,
+        ),
+      ).rejects.toThrow(
+        'compliance:read and compliance:write require realmScope "all".',
+      );
+      await expect(
+        service.update(
+          'sa-uuid-1',
+          { scopes: ['realms:read', 'compliance:write'] },
+          actor,
+        ),
+      ).rejects.toThrow(
+        'compliance:read and compliance:write require realmScope "all".',
       );
       expect(sets).toEqual([]);
     });

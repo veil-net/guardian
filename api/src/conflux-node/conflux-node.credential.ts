@@ -111,7 +111,10 @@ const DAY_MS = 86_400_000;
  *
  * For the same reason and one more: this guardian cannot move it even by
  * renewing. It is the link between the issuer and the realm above this one. It
- * is surfaced to the operator as a reachability date and gates nothing.
+ * is surfaced to the operator as a reachability date; once the delegation
+ * above actually lapses, `anchor` (`realm.CanIssue` and `CheckChain`) freezes
+ * new issuance and renewal beneath that expired link until a fresh delegation
+ * is adopted.
  *
  * ## No subscription clamp
  *

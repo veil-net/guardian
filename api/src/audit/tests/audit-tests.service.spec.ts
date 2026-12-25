@@ -9,7 +9,10 @@ import {
   auditState,
   auditTestSettings,
   auditTestTransitions,
+  realms,
+  type InventoryFlowRow,
 } from '../../database/schema';
+import { inventoryView } from '../../inventory/inventory.view';
 import { CATALOGUE } from '../catalogue';
 import type { Gathered } from './checks';
 import { AuditTestsService } from './audit-tests.service';
@@ -231,6 +234,138 @@ describe("an audit test's owner", () => {
     expect(ownerFor.mock.calls.map(([owner]) => owner)).toEqual([
       'sub-ops',
       ...Object.keys(refusals),
+    ]);
+  });
+});
+
+describe('AuditTestsService.gather', () => {
+  it('reads uncapped service rows so a resumed TLS 1.1 pair past 1,000 high pairs fails no-weak-transport', async () => {
+    const now = new Date('2026-11-07T12:00:00Z');
+    const makeRow = (
+      i: number,
+      over: Partial<InventoryFlowRow> = {},
+    ): InventoryFlowRow => ({
+      id: String(i),
+      nodeId: 'n1',
+      source: 'interfaces',
+      role: 'client',
+      server: `10.1.${Math.floor(i / 250)}.${i % 250}`,
+      serverPort: 443,
+      transport: 'tcp',
+      protocol: 'tls',
+      application: null,
+      keyExchange: 'classical',
+      group: 'x25519',
+      lagging: null,
+      tlsVersion: 'TLS 1.3',
+      cipher: 'TLS_AES_128_GCM_SHA256',
+      flows: 1,
+      bytesToServer: 100,
+      bytesToClient: 100,
+      packetsToServer: 1,
+      packetsToClient: 1,
+      clientOfferedPq: false,
+      standing: null,
+      authentication: null,
+      peer: null,
+      unit: null,
+      evidence: {},
+      firstSeen: now,
+      lastSeen: now,
+      ...over,
+    });
+    const rows: InventoryFlowRow[] = [
+      ...Array.from({ length: 1_000 }, (_, i) => makeRow(i + 1)),
+      makeRow(1_001, {
+        server: '10.9.9.9',
+        tlsVersion: 'TLS 1.1',
+        keyExchange: 'resumed',
+        group: null,
+        cipher: 'TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256',
+      }),
+    ];
+    const scope = {
+      nodes: [],
+      rows,
+      now: now.getTime(),
+      since: now.getTime() - 7 * 86_400_000,
+      lastRecord: new Map<string, Date>(),
+      changes: [],
+      trend: [],
+    };
+    // Confirm the capped inventory view really drops the resumed TLS 1.1 pair.
+    const capped = inventoryView(scope, {
+      window: '7d',
+      source: 'interfaces',
+      policy: 'nist',
+    });
+    expect(capped.services).toHaveLength(1_000);
+    expect(capped.services.some((s) => s.server === '10.9.9.9')).toBe(false);
+    const scopeFn = jest.fn().mockResolvedValue(scope);
+    const inventoryFn = jest
+      .fn()
+      .mockImplementation(
+        (_realmId: string, q: Parameters<typeof inventoryView>[1]) =>
+          Promise.resolve(inventoryView(scope, q)),
+      );
+    const db = {
+      select: () => ({
+        from: (table: unknown) => {
+          if (table === realms) {
+            return {
+              where: () => ({
+                orderBy: () => Promise.resolve([{ id: 'r1', name: 'corp' }]),
+              }),
+            };
+          }
+          if (table === auditTestSettings) {
+            return Object.assign(Promise.resolve([]), {
+              where: () => ({ limit: () => Promise.resolve([]) }),
+            });
+          }
+          const empty = Promise.resolve([]);
+          return Object.assign(empty, {
+            where: () => empty,
+            innerJoin: () =>
+              Object.assign(empty, {
+                innerJoin: () => ({ where: () => empty }),
+              }),
+          });
+        },
+      }),
+      insert: () => ({
+        values: () => ({
+          onConflictDoUpdate: () => Promise.resolve(),
+          then: (resolve: () => unknown) => resolve(),
+        }),
+      }),
+      execute: () => Promise.resolve(),
+      transaction: <T>(fn: (tx: unknown) => Promise<T>) => fn(db),
+    };
+    const tests = new AuditTestsService(
+      db as unknown as Database,
+      { list: () => Promise.resolve({ accounts: [] }) } as never,
+      { scope: scopeFn, inventory: inventoryFn } as never,
+      {
+        certificates: () => Promise.resolve([]),
+        authorities: () => Promise.resolve([]),
+      } as never,
+      { list: () => Promise.resolve([]) } as never,
+      { blocks: () => Promise.resolve([]) } as never,
+    );
+
+    const latest = await tests.run();
+    const result = latest.results['no-weak-transport'];
+    expect(scopeFn).toHaveBeenCalledWith('r1', {
+      window: '7d',
+      source: 'interfaces',
+      policy: 'nist',
+    });
+    expect(inventoryFn).not.toHaveBeenCalled();
+    expect(result.status).toBe('failing');
+    expect(result.total).toBe(1_001);
+    expect(result.items).toEqual([
+      expect.objectContaining({ label: '10.9.9.9:443' }),
     ]);
   });
 });

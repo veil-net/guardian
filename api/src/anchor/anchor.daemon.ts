@@ -8,7 +8,13 @@ import {
 import { spawn, type ChildProcessByStdio } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { createConnection } from 'node:net';
-import { existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  rmSync,
+} from 'node:fs';
 import type { Readable } from 'node:stream';
 import { Subject } from 'rxjs';
 
@@ -156,11 +162,29 @@ export class AnchorDaemon implements OnModuleInit, OnApplicationShutdown {
 
   // --- starting ------------------------------------------------------------
 
+  private chmod(path: string, mode: number): void {
+    chmodSync(path, mode);
+  }
+
   private async bootstrap(): Promise<void> {
     await this.reclaimOrphan();
     if (this.stopping) return;
 
     mkdirSync(this.config.runtimeDir, { recursive: true, mode: 0o700 });
+    // Enforce 0700 when we own runtimeDir; on a Kubernetes emptyDir mountpoint
+    // owned by root:<fsGroup> (runAsUser=1000, capabilities.drop=[ALL]), chmod
+    // returns EPERM — leave the mountpoint alone and rely on 0600 files inside.
+    try {
+      this.chmod(this.config.runtimeDir, 0o700);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'EPERM') {
+        this.logger.warn(
+          `Could not chmod 0700 on ${this.config.runtimeDir} (EPERM); relying on 0600 file permissions`,
+        );
+      } else {
+        throw error;
+      }
+    }
     mkdirSync(this.config.credentialsDir, { recursive: true, mode: 0o700 });
 
     const binary = this.binary.path();
@@ -208,12 +232,12 @@ export class AnchorDaemon implements OnModuleInit, OnApplicationShutdown {
       // the supervisor gets. Without it a missing binary stalls the restarts.
       if (child.pid === undefined) {
         ended = `failed to spawn (${error.message})`;
-        this.onExit(null, null);
+        this.onExit(null, null, child);
       }
     });
     child.once('exit', (code, signal) => {
       ended ??= `exited (${signal ?? `code ${code}`})`;
-      this.onExit(code, signal);
+      this.onExit(code, signal, child);
     });
 
     // Best-effort: it serves only to reclaim an orphan after a crash of this
@@ -243,10 +267,15 @@ export class AnchorDaemon implements OnModuleInit, OnApplicationShutdown {
       );
     }
 
-    if (this.stopping) {
-      child.kill('SIGKILL');
-      rmSync(this.config.pidFile, { force: true });
-      rmSync(this.config.tokenFile, { force: true });
+    if (this.stopping || this.child !== child) {
+      // A shutdown that ran while we waited already signalled `this.child` via
+      // `this.stop`, recorded in `this.stops`. Any other child here (e.g.
+      // superseded before it finished listening) has nobody stopping it.
+      if (!this.stops.has(child)) child.kill('SIGKILL');
+      if (this.stopping) {
+        rmSync(this.config.pidFile, { force: true });
+        rmSync(this.config.tokenFile, { force: true });
+      }
       return;
     }
 
@@ -374,7 +403,13 @@ export class AnchorDaemon implements OnModuleInit, OnApplicationShutdown {
 
   // --- crashing ------------------------------------------------------------
 
-  private onExit(code: number | null, signal: NodeJS.Signals | null): void {
+  private onExit(
+    code: number | null,
+    signal: NodeJS.Signals | null,
+    exitedChild?: Anchord,
+  ): void {
+    if (exitedChild !== undefined && this.child !== exitedChild) return;
+
     this.child = undefined;
 
     // Nothing to supervise yet when the boot's own first spawn fails: that

@@ -763,6 +763,180 @@ describe('policies.dto', () => {
       expect(
         scrubBindings('failed taint=secret-ops here', ['secret-ops']),
       ).toBe('failed taint=… here');
+      // Valid taint chars (`:`, `;`, `'`, `"`, `)`, `]`) must not terminate `@…` scrubbing early.
+      expect(
+        scrubBindings('entry lan0@env:prod+sec:alpha invalid', [
+          'env:prod',
+          'sec:alpha',
+        ]),
+      ).not.toMatch(/prod|sec|alpha/);
+      expect(scrubBindings('entry lan0@env:prod+sec:alpha invalid')).toBe(
+        'entry lan0@… invalid',
+      );
+      // anchor ErrTaintName format: `taint name ...: "<label>"`.
+      expect(scrubBindings('taint name has whitespace: "finance-team"')).toBe(
+        'taint name has whitespace: "…"',
+      );
+      // Quoted taints containing `@` must be scrubbed cleanly without eating the closing quote.
+      expect(scrubBindings('invalid taint "secret@corp" rejected')).toBe(
+        'invalid taint "…" rejected',
+      );
+      expect(scrubBindings('taint name has whitespace: "secret@corp"')).toBe(
+        'taint name has whitespace: "…"',
+      );
+      expect(scrubBindings('allow_taints "secret@corp": refused')).toBe(
+        'allow_taints "…": refused',
+      );
+      // Closing quote on subnet binding must be preserved.
+      expect(scrubBindings('entry "lan9@finance" names no interface')).toBe(
+        'entry "lan9@…" names no interface',
+      );
+      expect(
+        scrubBindings('entry "lan9@finance" names no interface here', [
+          'finance',
+        ]),
+      ).toBe('entry "lan9@…" names no interface here');
+      // Go-escaped quotes inside quoted entry labels must not stop scrubbing early.
+      expect(scrubBindings('entry "lan0@sec\\"ops" names no interface')).toBe(
+        'entry "lan0@…" names no interface',
+      );
+      // Sensitive terms ending in `\` or containing `@` must not eat the escape
+      // before structural scrubbing runs on Go `%q`-quoted bindings.
+      expect(
+        scrubBindings('entry "lan0@sec\\"ops" names no interface', ['sec\\']),
+      ).toBe('entry "lan0@…" names no interface');
+      expect(
+        scrubBindings('entry "lan0@a@b\\"c" names no interface', ['a@b\\']),
+      ).toBe('entry "lan0@…" names no interface');
+      // Unquoted entry bindings containing a quote must still be scrubbed to the next whitespace/comma.
+      expect(scrubBindings('entry lan0@sec"ops+team invalid')).toBe(
+        'entry lan0@… invalid',
+      );
+      // Sensitive terms must match before structural passes split on `@`, `,`,
+      // whitespace, or unescaped `"`.
+      expect(scrubBindings('taint "a@b\\"c" rejected', ['a@b"c'])).toBe(
+        'taint "…" rejected',
+      );
+      expect(scrubBindings('rejected secret@corp', ['secret@corp'])).toBe(
+        'rejected …',
+      );
+      expect(scrubBindings('entry lan0@sec,ops invalid', ['sec,ops'])).toBe(
+        'entry lan0@… invalid',
+      );
+      expect(scrubBindings('entry lan0@sec ops invalid', ['sec ops'])).toBe(
+        'entry lan0@… invalid',
+      );
+      expect(scrubBindings('entry "lan0@foo"bar" invalid', ['foo"bar'])).toBe(
+        'entry "lan0@…" invalid',
+      );
+      // Unmutated-input interval-span & Go `%q` trailing-backslash edge cases.
+      expect(scrubBindings('taint "sec\\\\" rejected', ['sec\\'])).toBe(
+        'taint "…" rejected',
+      );
+      expect(scrubBindings('taint "sec\\\\\\\\" rejected', ['sec\\\\'])).toBe(
+        'taint "…" rejected',
+      );
+      expect(scrubBindings('rejected "a@b\\\\" here', ['a@b\\'])).toBe(
+        'rejected "…" here',
+      );
+      expect(
+        scrubBindings('invalid taint "taint-prod" rejected', ['taint']),
+      ).toBe('invalid … "…" rejected');
+      expect(
+        scrubBindings('allow_taints "secret-ops": refused', ['allow_taints']),
+      ).toBe('… "…": refused');
+      expect(
+        scrubBindings('taint name has whitespace: "secret ops"', ['name']),
+      ).toBe('taint … has whitespace: "…"');
+      expect(
+        scrubBindings('entry "lan0@sec ops" names no interface', ['entry']),
+      ).toBe('… "lan0@…" names no interface');
+      expect(scrubBindings('invalid taint "\\"secret" rejected', ['\\'])).toBe(
+        'invalid taint "…" rejected',
+      );
+      expect(scrubBindings('entry "\\"foo@secret" bad', ['\\'])).toBe(
+        'entry "\\"foo@…" bad',
+      );
+      // Unquoted `@<label>` after a quoted taint/entry containing `@` must still scrub,
+      // and raw sensitive terms starting/ending with `"` must preserve structural outer quotes.
+      expect(scrubBindings('invalid taint "a@b":lan0@secret')).toBe(
+        'invalid taint "…":lan0@…',
+      );
+      expect(scrubBindings('entry "lan0@a":lan1@secret')).toBe(
+        'entry "lan0@…":lan1@…',
+      );
+      expect(scrubBindings('invalid taint "sec" rejected', ['sec"'])).toBe(
+        'invalid taint "…" rejected',
+      );
+      expect(scrubBindings('invalid taint "sec" rejected', ['"sec'])).toBe(
+        'invalid taint "…" rejected',
+      );
+      expect(scrubBindings('rejected sec" here', ['sec"'])).toBe(
+        'rejected … here',
+      );
+      expect(scrubBindings('entry "lan0@sec" failed', ['sec"'])).toBe(
+        'entry "lan0@…" failed',
+      );
+      expect(scrubBindings('entry "lan0@"secret" invalid', ['"secret'])).toBe(
+        'entry "lan0@"…" invalid',
+      );
+      expect(
+        scrubBindings('invalid taint ""secret" rejected', ['"secret']),
+      ).toBe('invalid taint ""…" rejected');
+      expect(
+        scrubBindings('invalid taint "a"secret" rejected', ['"secret']),
+      ).toBe('invalid taint "…"…" rejected');
+      expect(scrubBindings('entry "lan0@a"secret" invalid', ['"secret"'])).toBe(
+        'entry "lan0@…"… invalid',
+      );
+      expect(scrubBindings('entry lan0@foo@bar')).toBe('entry lan0@…');
+      expect(scrubBindings('entry lan0@@secret')).toBe('entry lan0@…');
+      expect(scrubBindings('invalid taint ";";" rejected', ['";"'])).toBe(
+        'invalid taint "…"… rejected',
+      );
+      expect(
+        scrubBindings('invalid taint "secret"secret"secret" rejected', [
+          '"secret"',
+        ]),
+      ).toBe('invalid taint "…"… rejected');
+      expect(scrubBindings('rejected "secret"secret" here', ['"secret"'])).toBe(
+        'rejected … here',
+      );
+      expect(
+        scrubBindings('entry "lan0@"secret"secret"" bad', ['"secret"']),
+      ).toBe('entry "lan0@"…" bad');
+      expect(scrubBindings('rejected foo"bar here', ['foo"', '"bar'])).toBe(
+        'rejected … here',
+      );
+      expect(scrubBindings('rejected "X"X" here', ['X'])).toBe(
+        'rejected "…"…" here',
+      );
+      expect(scrubBindings('invalid taint "X"X" rejected', ['X'])).toBe(
+        'invalid taint "…"…" rejected',
+      );
+      expect(scrubBindings(`invalid taint "${'@'.repeat(5000)}"`)).toBe(
+        'invalid taint "…"',
+      );
+    });
+
+    it('accepts empty/omitted dstPrefix and ICMP proto 1/58 on canary rules', () => {
+      expect(
+        validatePolicySpec('canary', {
+          rules: [
+            {
+              id: 'icmp4',
+              dstPrefix: '',
+              proto: 1,
+              action: 'blackhole',
+            },
+            {
+              id: 'icmp6',
+              proto: 58,
+              action: 'blackhole',
+            },
+          ],
+        }),
+      ).toEqual([]);
     });
 
     it('rejects stringified booleans for rules[].enabled and crypto-gate.exemptDns', () => {

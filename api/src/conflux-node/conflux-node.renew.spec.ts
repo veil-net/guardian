@@ -540,4 +540,91 @@ describe('POST /nodes/:id/credential', () => {
     await post().expect(503);
     expect(recorded).toEqual([]);
   });
+
+  it('checks IdP realm settings and linked connectors in parallel and enforces posture over disabled connectors', async () => {
+    const recorded: Record<string, unknown>[] = [];
+    let selectCalls = 0;
+    let bothStarted = false;
+    let releaseSettings!: () => void;
+    let releaseLinks!: () => void;
+    const settingsGate = new Promise<void>((r) => (releaseSettings = r));
+    const linksGate = new Promise<void>((r) => (releaseLinks = r));
+    const db = {
+      select: () => {
+        const call = ++selectCalls;
+        return {
+          from: () => ({
+            // 1: node + realm join; 3: idpIdentityLinks INNER JOIN idpConnectors
+            innerJoin: () => ({
+              where: () => {
+                if (call === 1) {
+                  return {
+                    limit: () =>
+                      Promise.resolve([{ node: NODE, realm: REALM }]),
+                  };
+                }
+                bothStarted = selectCalls === 3;
+                releaseSettings();
+                return settingsGate.then(() => {
+                  releaseLinks();
+                  return [
+                    {
+                      failMode: 'fail-open-offline',
+                      lastSyncStatus: 'ok',
+                      enabled: false,
+                      postureState: 'non_compliant',
+                      userDisabled: false,
+                    },
+                  ];
+                });
+              },
+            }),
+            // 2: idpRealmSettings
+            where: () => ({
+              limit: () =>
+                linksGate.then(() => [
+                  {
+                    credentialLifetimeHours: null,
+                    requireCompliantPostureOnRenew: true,
+                  },
+                ]),
+            }),
+          }),
+        };
+      },
+      insert: () => ({
+        values: (row: Record<string, unknown>) => {
+          recorded.push(row);
+          return Promise.resolve();
+        },
+      }),
+    };
+    const realms = new RealmService(
+      db as unknown as Database,
+      {} as AnchorClient,
+      {} as RealmChainVerifier,
+      {} as SealService,
+      {} as ConfigService,
+    );
+    const service = new ConfluxNodeService(
+      db as unknown as Database,
+      {} as AnchorClient,
+      realms,
+      sealer,
+      {
+        getOrThrow: (key: string) =>
+          key === 'guardian.idpConnectors' ? true : 90,
+      } as unknown as ConfigService,
+    );
+
+    await expect(
+      service.renew(NODE.id, 'secret', NODE.anchorId, '10.0.0.9'),
+    ).rejects.toBeInstanceOf(ForbiddenException);
+    expect(selectCalls).toBe(3);
+    expect(bothStarted).toBe(true);
+    expect(recorded[0]).toMatchObject({
+      outcome: 'refused',
+      reason: 'linked IdP device posture is not compliant',
+    });
+  });
 });

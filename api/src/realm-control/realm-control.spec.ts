@@ -439,6 +439,21 @@ describe('RealmControlService', () => {
     ]);
   });
 
+  it('passes taint labels in moveTaints as sensitive so unprefixed echoes are scrubbed', async () => {
+    const words = 'cannot apply label secret-vault to node';
+    const setPeerTaints = jest.fn(() =>
+      Promise.reject(
+        refusal(status.INVALID_ARGUMENT, words, Reason.REASON_ORDER_REFUSED),
+      ),
+    );
+    const { service, recorded } = setup({ setPeerTaints });
+
+    await expect(
+      service.moveTaints('realm-1', 'node-1', ['secret-vault'], ACTOR),
+    ).rejects.toThrow(ConflictException);
+    expect(JSON.stringify(recorded)).not.toContain('secret-vault');
+  });
+
   it('neither moves nor rearranges a revoked node, and sends nothing', async () => {
     const setPeerTaints = jest.fn();
     const setPeerSubnets = jest.fn();
@@ -641,6 +656,30 @@ describe('RealmControlService', () => {
       service.setSubnets('realm-1', 'node-1', ['lan9@finance'], ACTOR),
     ).rejects.toThrow(BadRequestException);
     expect(JSON.stringify(recorded)).not.toContain('finance');
+  });
+
+  it('passes taint labels extracted from subnets as sensitive so unprefixed echoes are scrubbed', async () => {
+    const words = 'setting subnets: rejected label env:prod';
+    const setPeerSubnets = jest.fn(() =>
+      Promise.reject(
+        Object.assign(new Error(words), {
+          code: status.INVALID_ARGUMENT,
+          details: words,
+          metadata: new Metadata(),
+        }),
+      ),
+    );
+    const { service, recorded } = setup({ setPeerSubnets });
+
+    await expect(
+      service.setSubnets(
+        'realm-1',
+        'node-1',
+        ['lan0@env:prod+sec:alpha'],
+        ACTOR,
+      ),
+    ).rejects.toThrow(BadRequestException);
+    expect(JSON.stringify(recorded)).not.toContain('env:prod');
   });
 
   describe('control credentials, in CLI mode', () => {

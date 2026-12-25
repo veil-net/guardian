@@ -43,27 +43,47 @@ export async function writeInSlices<R>(
 ): Promise<number> {
   if (rows.length === 0) return 0;
   if (rows.length <= how.perStatement) return slice(db, db, rows, how);
-  return db.transaction(async (tx) => {
-    let refused = 0;
-    for (let i = 0; i < rows.length; i += how.perStatement) {
-      refused += await slice(db, tx, rows.slice(i, i + how.perStatement), how);
-    }
-    return refused;
-  });
+  return db.transaction((tx) => writeInSlicesInTx(tx, rows, how));
 }
 
 /**
- * One statement. `db` is the pool, or the transaction of a larger batch, in
- * which the statement runs under a savepoint: a refusal would otherwise end it.
+ * Writes a batch's rows inside an existing transaction (`tx`), slicing by
+ * `how.perStatement` under savepoints with row-by-row savepoint fallback for
+ * refused rows (`refusedRow`). Answers how many rows were refused.
+ */
+export async function writeInSlicesInTx<R>(
+  tx: Transaction,
+  rows: R[],
+  how: Slices<R>,
+): Promise<number> {
+  if (rows.length === 0) return 0;
+  let refused = 0;
+  for (let i = 0; i < rows.length; i += how.perStatement) {
+    refused += await slice(
+      undefined,
+      tx,
+      rows.slice(i, i + how.perStatement),
+      how,
+    );
+  }
+  return refused;
+}
+
+/**
+ * One statement. `pool` is the pool unless the caller already holds a
+ * transaction (`writeInSlicesInTx`), in which case `pool` is `undefined`.
+ * `db` is that pool or transaction; inside a transaction the statement runs
+ * under a savepoint because a refusal would otherwise abort it.
  */
 async function slice<R>(
-  pool: Database,
+  pool: Database | undefined,
   db: Database | Transaction,
   rows: R[],
   how: Slices<R>,
 ): Promise<number> {
+  const onPool = pool !== undefined && db === pool;
   try {
-    await (db === pool
+    await (onPool
       ? how.statement(db, rows)
       : db.transaction((one) => how.statement(one, rows)));
     return 0;
@@ -89,5 +109,5 @@ async function slice<R>(
     }
     return refused;
   };
-  return db === pool ? pool.transaction(each) : each(db as Transaction);
+  return onPool ? pool.transaction(each) : each(db as Transaction);
 }

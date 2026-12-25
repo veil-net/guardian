@@ -6,14 +6,8 @@ import {
   type OnApplicationBootstrap,
   type OnModuleDestroy,
 } from '@nestjs/common';
-import {
-  existsSync,
-  mkdirSync,
-  readdirSync,
-  readFileSync,
-  rmSync,
-} from 'node:fs';
-import { basename, join } from 'node:path';
+import { mkdirSync, rmSync } from 'node:fs';
+import { join } from 'node:path';
 import {
   filter,
   firstValueFrom,
@@ -42,7 +36,6 @@ import {
   NotARelease,
   ReleaseRefused,
   stageRelease,
-  writeWhole,
   type Channel,
   type ReleaseDocument,
 } from './conflux.release';
@@ -68,9 +61,6 @@ const STAGE_WITHIN_MS = 10 * 60_000;
 
 /** How long `end` waits for the shutdown to let go: the api's `stop_grace_period`. */
 const END_WITHIN_MS = 30_000;
-
-/** Refused release ids kept across restarts; dev-latest is a new id per merge. */
-const REFUSED_KEPT = 32;
 
 /**
  * Why a trial did not take: public, and for the log. `verdict` when it is the
@@ -133,7 +123,6 @@ export class ConfluxUpdater implements OnApplicationBootstrap, OnModuleDestroy {
 
   /** The release document's last ETag: at first, the one that vouched at boot. */
   private etag: string | null;
-  private readonly refused: number[];
   /** Trials that failed with no verdict, by release id, since this process began. */
   private readonly trials = new Map<number, number>();
   private timer: NodeJS.Timeout | null = null;
@@ -149,7 +138,6 @@ export class ConfluxUpdater implements OnApplicationBootstrap, OnModuleDestroy {
     private readonly guardian: GuardianService,
   ) {
     this.etag = binary.etag;
-    this.refused = this.readRefused();
   }
 
   async onApplicationBootstrap(): Promise<void> {
@@ -302,6 +290,9 @@ export class ConfluxUpdater implements OnApplicationBootstrap, OnModuleDestroy {
     };
 
     status.checkedAt = new Date().toISOString();
+    // A live release an earlier check could not keep for the next boot: kept
+    // now, or still reported in status.lastError.
+    this.binary.keep();
     let doc: ReleaseDocument;
     try {
       const fetched = await fetchReleaseDocument({
@@ -319,6 +310,8 @@ export class ConfluxUpdater implements OnApplicationBootstrap, OnModuleDestroy {
       this.etag = fetched.etag;
       doc = fetched.doc;
     } catch (error) {
+      // Shutting down is no failure of GitHub's: the next boot asks again.
+      if (this.stop.signal.aborted) return outcome(false, false);
       return failed(
         error instanceof NotARelease
           ? `GitHub answered no release this reads for conflux ${channel}`
@@ -327,7 +320,7 @@ export class ConfluxUpdater implements OnApplicationBootstrap, OnModuleDestroy {
       );
     }
 
-    if (doc.id === live.release.id || this.refused.includes(doc.id)) {
+    if (doc.id === live.release.id || this.binary.refused(doc.id)) {
       return outcome(false, false);
     }
 
@@ -358,7 +351,7 @@ export class ConfluxUpdater implements OnApplicationBootstrap, OnModuleDestroy {
           error as Error,
         );
       }
-      this.refuse(
+      this.binary.refuse(
         doc,
         `it failed verification: ${error.message}`,
         error.detail,
@@ -371,9 +364,10 @@ export class ConfluxUpdater implements OnApplicationBootstrap, OnModuleDestroy {
     // realm, and with no realm there is nothing to sign beneath.
     const same = next.release.anchordSha256 === live.release.anchordSha256;
     const tree = same ? null : await this.pin.tree().catch(() => null);
-    // Stopped while it was staged (running its build heeds no signal) or the
-    // tree was read: nothing moves and nothing restarts under a shutdown, which
-    // is no verdict on the release. The next boot asks again.
+    // Stopped while it was staged (before or during `stageRelease` honoring
+    // `options.signal`) or while the tree was read: nothing moves and nothing
+    // restarts under a shutdown, which is no verdict on the release. The next
+    // boot asks again.
     if (this.stop.signal.aborted) {
       rmSync(dir, { recursive: true, force: true });
 
@@ -394,13 +388,21 @@ export class ConfluxUpdater implements OnApplicationBootstrap, OnModuleDestroy {
         new Error('no realm credential'),
       );
     }
-    if (tree.notAfter && tree.notAfter.getTime() <= Date.now()) {
+    const now = Date.now();
+    if (
+      (tree.notAfter && tree.notAfter.getTime() <= now) ||
+      (tree.severedAt && tree.severedAt.getTime() <= now)
+    ) {
       rmSync(dir, { recursive: true, force: true });
 
+      const cut =
+        tree.severedAt && tree.severedAt.getTime() <= now
+          ? 'severed'
+          : 'expired';
       return failed(
         `conflux ${doc.tag_name} includes a new anchord, and its pin cannot ` +
-          "be verified while this guardian's realm delegation is expired",
-        new Error('realm delegation expired'),
+          `be verified while this guardian's realm delegation is ${cut}`,
+        new Error(`realm delegation ${cut}`),
       );
     }
 
@@ -417,7 +419,7 @@ export class ConfluxUpdater implements OnApplicationBootstrap, OnModuleDestroy {
         this.etag = null;
         status.lastError =
           `conflux ${doc.tag_name} deferred (${tried.reason}); ` +
-          'it will be retried once a fresh realm delegation is adopted';
+          'it will be retried at the next check';
         this.logger.warn(
           `${status.lastError}${tried.detail ? `: ${tried.detail}` : ''}`,
         );
@@ -426,7 +428,7 @@ export class ConfluxUpdater implements OnApplicationBootstrap, OnModuleDestroy {
       const failures = (this.trials.get(doc.id) ?? 0) + 1;
       if (tried.verdict || failures >= TRIALS_BEFORE_REFUSAL) {
         this.trials.delete(doc.id);
-        this.refuse(doc, tried.reason, tried.detail);
+        this.binary.refuse(doc, tried.reason, tried.detail);
       } else {
         // No verdict: refused for good on one slow call, a good release would
         // keep the deployment back until conflux published the next. Asked
@@ -577,66 +579,10 @@ export class ConfluxUpdater implements OnApplicationBootstrap, OnModuleDestroy {
 
   // --- bookkeeping ---------------------------------------------------------
 
-  /** Makes `next` live and kept, and sweeps the releases nothing runs. */
+  /** Makes `next` live and kept; `AnchorBinary.use` sweeps the releases nothing runs. */
   private take(next: LiveRelease): void {
     this.binary.use(next);
     this.binary.status.updatedAt = new Date().toISOString();
-    const keep = new Set(['current', 'refused.json', basename(next.dir)]);
-    for (const name of existsSync(this.config.confluxDir)
-      ? readdirSync(this.config.confluxDir)
-      : []) {
-      if (keep.has(name)) continue;
-      rmSync(join(this.config.confluxDir, name), {
-        recursive: true,
-        force: true,
-      });
-    }
-  }
-
-  /**
-   * Refuses `doc` until the channel moves. `reason` is shown to operators, so it
-   * never names a local path; `detail` goes to the log alone.
-   */
-  private refuse(doc: ReleaseDocument, reason: string, detail = ''): void {
-    this.refused.push(doc.id);
-    this.refused.splice(0, Math.max(0, this.refused.length - REFUSED_KEPT));
-    this.binary.status.refused = {
-      tag: doc.tag_name,
-      commit: doc.target_commitish,
-      reason,
-      at: new Date().toISOString(),
-    };
-    this.logger.error(
-      `Refused conflux ${doc.tag_name} (${doc.target_commitish.slice(0, 12)}, release ` +
-        `${doc.id}): ${reason}${detail ? ` (${detail.trim()})` : ''}. Not tried ` +
-        `again until the channel moves.`,
-    );
-    try {
-      mkdirSync(this.config.confluxDir, { recursive: true, mode: 0o700 });
-      writeWhole(
-        join(this.config.confluxDir, 'refused.json'),
-        `${JSON.stringify(this.refused)}\n`,
-      );
-    } catch (error) {
-      this.logger.warn(
-        `Could not keep the refusal: ${(error as Error).message}`,
-      );
-    }
-  }
-
-  private readRefused(): number[] {
-    const file = join(this.config.confluxDir, 'refused.json');
-    try {
-      const ids: unknown = existsSync(file)
-        ? JSON.parse(readFileSync(file, 'utf8'))
-        : [];
-
-      return Array.isArray(ids)
-        ? ids.filter((id): id is number => Number.isInteger(id))
-        : [];
-    } catch {
-      return [];
-    }
   }
 }
 

@@ -44,6 +44,7 @@ describe('ConfluxPin against a real anchord', () => {
     genesis: given.credential.genesis,
     chain: given.chain,
     rootSeed: given.key,
+    severedAt: null,
   };
 
   beforeAll(async () => {
@@ -109,6 +110,7 @@ describe('ConfluxPin refusals', () => {
     genesis,
     chain: Buffer.from('chain'),
     rootSeed: Buffer.from('seed'),
+    severedAt: null,
   };
   const pinned = (details: string) =>
     mapGrpcError(
@@ -181,28 +183,30 @@ describe('ConfluxPin.tree', () => {
   const given = givenCredential();
 
   it('is the realm held, once one has been ingested', async () => {
+    const severedAt = new Date('2026-12-01T00:00:00.000Z');
+    const notAfter = new Date('2027-01-01T00:00:00.000Z');
+    const tree = {
+      genesis: 'abcd',
+      chain: Buffer.from('chain'),
+      rootSeed: Buffer.from('seed'),
+      notAfter,
+      severedAt,
+    };
     const pin = new ConfluxPin(
       {} as AnchorClient,
       {} as RealmChainVerifier,
       {
-        adopted: () => Promise.resolve(true),
-        root: () => Promise.resolve({ chain: 'Y2hhaW4=' }),
-        genesis: () => Promise.resolve('abcd'),
-        rootSeed: () => Buffer.from('seed'),
+        pinTree: () => Promise.resolve(tree),
       } as unknown as RealmService,
       new ConfigService({}),
     );
 
-    await expect(pin.tree()).resolves.toEqual({
-      genesis: 'abcd',
-      chain: Buffer.from('chain'),
-      rootSeed: Buffer.from('seed'),
-    });
+    await expect(pin.tree()).resolves.toEqual(tree);
   });
 
   it('is the mounted credential’s before one has, and nothing without one', async () => {
     const realms = {
-      adopted: () => Promise.resolve(false),
+      pinTree: () => Promise.resolve(null),
     } as unknown as RealmService;
     const mounted = new ConfluxPin(
       {} as AnchorClient,
@@ -222,6 +226,9 @@ describe('ConfluxPin.tree', () => {
       chain: given.chain,
       rootSeed: given.key,
       notAfter: new Date(given.credential.notAfter),
+      severedAt: given.credential.severedAt
+        ? new Date(given.credential.severedAt)
+        : null,
     });
     await expect(none.tree()).resolves.toBeNull();
   });

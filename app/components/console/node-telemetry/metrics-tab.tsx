@@ -3,6 +3,7 @@
 import * as React from "react"
 import { ArrowDownIcon } from "lucide-react"
 
+import { confluxVerb } from "@/components/console/inventory/vocabulary"
 import { History } from "@/components/console/node-telemetry/history"
 import { Loading, StatusDot } from "@/components/console/primitives"
 import { NowGauges } from "@/components/console/node-telemetry/now-gauges"
@@ -84,7 +85,7 @@ function Now({ n }: { n: NodeView }) {
         />
       )
     if (t.silent && t.why === "never reported")
-      return <Silent title="No telemetry received yet" line={`The node reports once ${n.genesis ? "conflux seed" : "conflux up"} is running.`} />
+      return <Silent title="No telemetry received yet" line={`The node reports once ${confluxVerb(n)} is running.`} />
     return <Silent title="Not queried yet" line="The realm's admin node queries every node at a short interval." />
   }
 

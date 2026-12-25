@@ -1416,4 +1416,54 @@ describe('PoliciesController & PoliciesService', () => {
     ).rejects.toThrow('db write lost');
     expect(h.adminClient.deleteTarpit.mock.calls).toHaveLength(0);
   });
+
+  it('holds the policy turn lock across re-read, block, and remove in promoteToBlock so a concurrent delete prevents blocking', async () => {
+    const h = makeHarness();
+    const created = await h.controller.create(
+      REALM_ID,
+      {
+        kind: 'tarpit',
+        name: 'Race tarpit',
+        targetNodeId: NODE_A,
+        notAfter: new Date(Date.now() + 3_600_000).toISOString(),
+        spec: {
+          id: 'tp-race',
+          proto: 6,
+          portMin: 22,
+          portMax: 22,
+          delayMs: 200,
+        },
+      },
+      ADMIN,
+      ACTOR,
+    );
+    const lockKey = `${REALM_ID}:tarpit:${ANCHOR_A}`;
+    let releaseLock!: () => void;
+    const held = (
+      h.service as unknown as {
+        turns: { run: <T>(k: string, fn: () => Promise<T>) => Promise<T> };
+      }
+    ).turns.run(
+      lockKey,
+      () => new Promise<void>((resolve) => (releaseLock = resolve)),
+    );
+
+    const blockSpy = jest.spyOn(h.realmControl, 'block');
+    const promote = h.controller.promoteToBlock(
+      REALM_ID,
+      created.id,
+      { reason: 'race-promote' },
+      ADMIN,
+      ACTOR,
+    );
+    // Wait a tick for promoteToBlock to load the row and queue behind the lock.
+    await new Promise((resolve) => setImmediate(resolve));
+    // While the lock is held, mark the policy deleted (simulating a concurrent delete).
+    h.rows[0].status = 'deleted';
+    releaseLock();
+    await held;
+
+    await expect(promote).rejects.toBeInstanceOf(ConflictException);
+    expect(blockSpy).not.toHaveBeenCalled();
+  });
 });

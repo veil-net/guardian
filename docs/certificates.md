@@ -15,16 +15,16 @@ Guardian manages post-quantum X.509 certificate authorities, issues and revokes 
 
 ## Who may do what
 
-| Action | `user` | `auditor` | `manager` (all) | `admin` |
+| Action | `user` | `auditor` | `manager` | `admin` |
 |---|---|---|---|---|
-| View certificates, authorities, endpoints, and public files | | ✓ | ✓ | ✓ |
-| Read PKI audit events (`GET /pki/events`, `.csv`) | | ✓ | | ✓ |
-| Inspect CSRs, issue and renew certificates | | | ✓ | ✓ |
-| Watch, probe, and unwatch TLS endpoints | | | ✓ | ✓ |
-| Revoke certificates | | | | ✓ |
-| Create/edit authorities and publish CRLs manually | | | | ✓ |
+| View certificates, authorities, endpoints, and public files | | all | own | all |
+| Read PKI audit events (`GET /pki/events`, `.csv`) | | all | own | all |
+| Inspect CSRs, issue and renew certificates | | | own authorities | all |
+| Watch, probe, and unwatch TLS endpoints | | | own | all |
+| Revoke certificates | | | own authorities | all |
+| Create/edit authorities and publish CRLs manually | | | own | all |
 
-Issuing and renewing are available to global managers alongside node commissioning; irreversible revocations and CA lifecycle actions require `guardian-admin`.
+Any manager can create authorities, issue, renew, and revoke certificates under authorities they created, publish CRLs for their own authorities, watch/probe their own endpoints, and read their own `GET /pki/events` and `.csv`; admins act across every authority, certificate, and endpoint, and auditors read across everything.
 
 ## Storage and key handling
 
@@ -65,14 +65,14 @@ All operator routes sit under `/pki` behind the Console BFF (`app/app/api/guardi
 
 | Route | Roles |
 |---|---|
-| `GET /pki/toolkit` | auditor / manager (all) / admin |
-| `GET /pki/authorities`, `GET /pki/authorities/:id`, `GET /pki/authorities/:id/files/{chain,root,crl,root-crl}` | auditor / manager (all) / admin |
-| `POST /pki/authorities`, `PATCH /pki/authorities/:id`, `POST /pki/authorities/:id/crl` | admin |
-| `GET /pki/certificates`, `GET /pki/certificates/export.csv`, `GET /pki/certificates/:serial`, `GET /pki/certificates/:serial/files/{pem,chain,der,ca}` | auditor / manager (all) / admin |
-| `POST /pki/requests`, `POST /pki/certificates`, `POST /pki/certificates/:serial/renew` | manager (all) / admin |
-| `POST /pki/certificates/:serial/revoke` | admin |
-| `GET /pki/endpoints` | auditor / manager (all) / admin |
-| `POST /pki/endpoints`, `POST /pki/endpoints/probe`, `POST /pki/endpoints/:id/probe`, `DELETE /pki/endpoints/:id` | manager (all) / admin |
-| `GET /pki/events`, `GET /pki/events.csv` ([pagination & CSV](architecture.md#records-any-period-a-page-at-a-time)) | auditor / admin |
+| `GET /pki/toolkit` | auditor / manager / admin |
+| `GET /pki/authorities`, `GET /pki/authorities/:id`, `GET /pki/authorities/:id/files/{chain,root,crl,root-crl}` | auditor / manager (own) / admin |
+| `POST /pki/authorities`, `PATCH /pki/authorities/:id`, `POST /pki/authorities/:id/crl` | manager (own) / admin |
+| `GET /pki/certificates`, `GET /pki/certificates/export.csv`, `GET /pki/certificates/:serial`, `GET /pki/certificates/:serial/files/{pem,chain,der,ca}` | auditor / manager (own) / admin |
+| `POST /pki/requests`, `POST /pki/certificates`, `POST /pki/certificates/:serial/renew` | manager (own authorities) / admin |
+| `POST /pki/certificates/:serial/revoke` | manager (own authorities) / admin |
+| `GET /pki/endpoints` | auditor / manager (own) / admin |
+| `POST /pki/endpoints`, `POST /pki/endpoints/probe`, `POST /pki/endpoints/:id/probe`, `DELETE /pki/endpoints/:id` | manager (own) / admin |
+| `GET /pki/events`, `GET /pki/events.csv` ([pagination & CSV](architecture.md#records-any-period-a-page-at-a-time)) | auditor / manager (own) / admin |
 
 Serial numbers are accepted with or without colons. Implementation lives in `api/src/pki/` (`pki.tool.ts`, `pki.workspace.ts`, `pki.service.ts`, `pki.endpoints.ts`, `pki.controller.ts`, `pki.public.controller.ts`).
