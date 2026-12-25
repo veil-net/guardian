@@ -446,32 +446,44 @@ export class AgentAccountService {
             .clientSecret;
         }
         let renewed = false;
-        account = await this.accounts.update(
-          live.id,
-          (current, paused, admin) => {
-            renewed =
-              renewable(current) &&
-              endIsGuardians(given, current) &&
-              (!current.expired || revive);
-            return {
-              // Never more than its owner may give it, whatever it drifted to.
-              scopes: scopesAfter(
-                current.scopes.filter(ownerMay(who)),
-                before,
-                after,
-                ownerMay(who),
-                admin,
-              ),
-              ...(realms ?? {}),
-              // Guardian paused it when every task went off: on again with
-              // this one. An account an admin disabled stays as it is.
-              ...(paused && !current.enabled ? { enabled: true } : {}),
-              ...(renewed ? { expiresInDays: EXPIRES_IN_DAYS } : {}),
-            };
-          },
-          actor,
-          'agent',
-        );
+        try {
+          account = await this.accounts.update(
+            live.id,
+            (current, paused, admin) => {
+              renewed =
+                renewable(current) &&
+                endIsGuardians(given, current) &&
+                (!current.expired || revive);
+              return {
+                // Never more than its owner may give it, whatever it drifted to.
+                scopes: scopesAfter(
+                  current.scopes.filter(ownerMay(who)),
+                  before,
+                  after,
+                  ownerMay(who),
+                  admin,
+                ),
+                ...(realms ?? {}),
+                // Guardian paused it when every task went off: on again with
+                // this one. An account an admin disabled stays as it is.
+                ...(paused && !current.enabled ? { enabled: true } : {}),
+                ...(renewed ? { expiresInDays: EXPIRES_IN_DAYS } : {}),
+              };
+            },
+            actor,
+            'agent',
+          );
+        } catch (error) {
+          if (!clientSecret) throw error;
+          // With a new secret nobody was shown: say so, rather than an error
+          // that leaves the owner's clients failing with no reason.
+          this.logger.error(
+            `Gave ${live.name} a new secret for ${who.username ?? who.subject}, then could not update it: ${String(error)}`,
+          );
+          throw new ServiceUnavailableException(
+            "Your agent's account was given a new secret, but the change could not be finished: rotate its secret on Setup for one to give your AI clients, and turn the task on again.",
+          );
+        }
         // A renewal's end was kept with the account's, in its turn
         // (`ServiceAccountsService.update`).
         try {
@@ -640,46 +652,50 @@ export class AgentAccountService {
   }
 
   /** How often the person's agent is expected to run a task; recorded in its account's events. */
-  async setCadence(
+  setCadence(
     who: GuardianPrincipal,
     task: AgentTask,
     cadenceMinutes: number,
     actor: Actor,
   ): Promise<{ task: AgentTask; cadenceMinutes: number }> {
-    const now = await this.find(who.subject);
-    if (!now) throw noAgent();
-    await this.setTask(this.db, who.subject, task, { cadenceMinutes });
-    if (now.account) {
-      await this.accounts.note(now.account.id, 'updated', actor, {
-        task,
-        cadenceMinutes,
-      });
-    }
-    return { task, cadenceMinutes };
+    return this.turns.run(who.subject, async () => {
+      const now = await this.find(who.subject);
+      if (!now) throw noAgent();
+      await this.setTask(this.db, who.subject, task, { cadenceMinutes });
+      if (now.account) {
+        await this.accounts.note(now.account.id, 'updated', actor, {
+          task,
+          cadenceMinutes,
+        });
+      }
+      return { task, cadenceMinutes };
+    });
   }
 
   /**
    * Where AI clients may send the person back after they approve a link;
    * recorded in its account's events, since a code is sent only there.
    */
-  async setRedirects(
+  setRedirects(
     who: GuardianPrincipal,
     redirectUris: string[],
     actor: Actor,
   ): Promise<string[]> {
     const uris = [...new Set(redirectUris.map(checkRedirect))];
-    const now = await this.find(who.subject);
-    if (!now) throw noAgent();
-    await this.db
-      .update(agentAccounts)
-      .set({ redirectUris: uris, updatedAt: new Date() })
-      .where(eq(agentAccounts.ownerSubject, who.subject));
-    if (now.account) {
-      await this.accounts.note(now.account.id, 'updated', actor, {
-        redirectUris: uris,
-      });
-    }
-    return uris;
+    return this.turns.run(who.subject, async () => {
+      const now = await this.find(who.subject);
+      if (!now) throw noAgent();
+      await this.db
+        .update(agentAccounts)
+        .set({ redirectUris: uris, updatedAt: new Date() })
+        .where(eq(agentAccounts.ownerSubject, who.subject));
+      if (now.account) {
+        await this.accounts.note(now.account.id, 'updated', actor, {
+          redirectUris: uris,
+        });
+      }
+      return uris;
+    });
   }
 
   /**

@@ -1007,6 +1007,24 @@ describe('AgentAccountService', () => {
       "Your agent's account was given a new secret, but the change could not be finished: rotate its secret on Setup for one to give your AI clients, and turn the task on again.",
     );
     expect(applied.at(-1)!.expiresInDays).toBeUndefined();
+
+    // Rotated, then accounts.update itself throws: the owner must still be
+    // warned that a new secret was already created and directed to Setup.
+    pg.reset();
+    linked(ROOT, [...BASE, 'inventory:write'], ['quantum-safety'], {
+      expired: true,
+    });
+    accounts.rotate.mockResolvedValueOnce({
+      id: SA,
+      clientId: 'guardian-sa-0123456789ab',
+      clientSecret: 'lost-secret',
+    });
+    accounts.update.mockRejectedValueOnce(new Error('keycloak down'));
+    await expect(
+      service().turnOn(ROOT, 'hunt', {}, actorOf(ROOT)),
+    ).rejects.toThrow(
+      "Your agent's account was given a new secret, but the change could not be finished: rotate its secret on Setup for one to give your AI clients, and turn the task on again.",
+    );
   });
 
   it('renews an end guardian gave, leaving its record to the service accounts’ turn; never one an admin set', async () => {
@@ -1348,6 +1366,85 @@ describe('AgentAccountService', () => {
         { redirectUris: ['http://localhost:33418/callback'] },
       ],
     ]);
+
+    // Concurrency: setCadence and setRedirects wait behind an in-flight turnOn
+    // that replaces SA with SA_2, so accounts.note records against SA_2.
+    for (const op of ['setCadence', 'setRedirects'] as const) {
+      accounts.note.mockClear();
+      pg.reset();
+      let currentSa = SA;
+      let releaseCreate!: () => void;
+      const createStarted = new Promise<void>((res) => {
+        accounts.create.mockImplementationOnce(async () => {
+          res();
+          await new Promise<void>((r) => {
+            releaseCreate = r;
+          });
+          currentSa = SA_2;
+          return {
+            serviceAccount: account([...BASE, 'inventory:write'], false, SA_2),
+            clientSecret: 'new-secret',
+            mcpUrl: 'https://guardian.example.gov/mcp',
+            tokenUrl: 'https://guardian.example.gov/token',
+          };
+        });
+      });
+      const accountRow = () => [
+        arrayRow(schema.agentAccounts, {
+          ownerSubject: ALICE.subject,
+          ownerName: ALICE.username,
+          serviceAccountId: currentSa,
+          blockNodes: false,
+          pausedByTasks: false,
+          redirectUris: [...schema.DEFAULT_AGENT_REDIRECTS],
+          expiresAt: new Date('2027-12-13T00:00:00.000Z'),
+          withheldScopes: [],
+          grantedScopes: [],
+          updatedAt: new Date(),
+        }),
+      ];
+      // Two reads: one for turnOn, one for setCadence/setRedirects.
+      answers.push(
+        [/from "agent_accounts"/, accountRow],
+        [/from "agent_accounts"/, accountRow],
+        [/from "agent_tasks"/, []],
+        [/from "agent_tasks"/, []],
+      );
+      let turnOnReads = 0;
+      accounts.findOne.mockImplementation((id: string) => {
+        // First read (inside turnOn) sees revoked SA; subsequent reads see live account.
+        if (id === SA && turnOnReads++ === 0) {
+          return Promise.resolve(account([...BASE], true, SA));
+        }
+        return Promise.resolve(account([...BASE], false, id));
+      });
+
+      const svc = service();
+      const turningOn = svc.turnOn(ALICE, 'hunt', {}, actorOf(ALICE));
+      await Promise.race([
+        createStarted,
+        turningOn.then(() => {
+          throw new Error('turnOn finished before create started');
+        }),
+      ]);
+
+      const updating =
+        op === 'setCadence'
+          ? svc.setCadence(ALICE, 'hunt', 15, actorOf(ALICE))
+          : svc.setRedirects(
+              ALICE,
+              ['http://localhost:33418/callback'],
+              actorOf(ALICE),
+            );
+
+      await Promise.resolve();
+      await Promise.resolve();
+      releaseCreate();
+      await Promise.all([turningOn, updating]);
+
+      expect(accounts.note).toHaveBeenCalledTimes(1);
+      expect((accounts.note.mock.calls[0] as unknown[])[0]).toBe(SA_2);
+    }
   });
 
   it('reads every agent in two queries and one read of their accounts', async () => {

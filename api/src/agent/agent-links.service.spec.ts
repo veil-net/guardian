@@ -578,6 +578,8 @@ describe('AgentLinksService', () => {
         [{}, { redirect_uri: 'http://localhost:1/callback' }, /redirect_uri/],
         [{}, { code_verifier: 'short' }, /43 to 128/],
         [{}, { code_verifier: VERIFIER.replace('d', 'e') }, /does not match/],
+        [{ resource: MCP }, { resource: undefined }, /resource/],
+        [{ resource: null }, { resource: MCP }, /resource/],
       ] as const) {
         statements.length = 0;
         answers.push([/^update "agent_oauth_codes"/, [codeRow(row)]]);
@@ -611,6 +613,19 @@ describe('AgentLinksService', () => {
         ),
       ).rejects.toThrow(/resource must be/);
       expect(statements).toEqual([]);
+    });
+
+    it('accepts redeeming a code without resource when it was approved without one', async () => {
+      answers.push(
+        [/^update "agent_oauth_codes"/, [codeRow({ resource: null })]],
+        [/^insert into "agent_links"/, [linkRow()]],
+      );
+      const issued = await service().redeem(
+        AGENT,
+        { ...REDEEM, resource: undefined },
+        AGENT_ACTOR,
+      );
+      expect(issued.linkId).toBe(LINK);
     });
 
     it('refuses a code a refusal already spent, and ends nothing', async () => {
