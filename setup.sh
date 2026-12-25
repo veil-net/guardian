@@ -2937,13 +2937,11 @@ own_cert_problem() {
 # prompt_own_tls_ca -- interactively collects an optional valid enterprise CA
 # PEM (or empty Enter to skip/clear).
 prompt_own_tls_ca() {
-  local ca_in ca_abs def_ca=""
+  local ca_in ca_abs def_ca="" why
   if [ -n "${CONF[GUARDIAN_TLS_CA]:-}" ]; then
     ca_abs="$(expand_path "${CONF[GUARDIAN_TLS_CA]}")"
     case "$ca_abs" in /*) ;; *) ca_abs="${ROOT}/${ca_abs}" ;; esac
-    if [ -f "$ca_abs" ] && [ -r "$ca_abs" ] \
-       && openssl x509 -in "$ca_abs" -noout >/dev/null 2>&1 \
-       && grep -q 'CA:TRUE' < <(openssl x509 -in "$ca_abs" -noout -ext basicConstraints 2>/dev/null); then
+    if validate_ca_pem_file "$ca_abs" 2>/dev/null; then
       def_ca="$ca_abs"
     fi
   fi
@@ -2955,16 +2953,11 @@ prompt_own_tls_ca() {
     fi
     ca_abs="$(expand_path "$ca_in")"
     case "$ca_abs" in /*) ;; *) ca_abs="${ROOT}/${ca_abs}" ;; esac
-    if [ ! -f "$ca_abs" ] || [ ! -r "$ca_abs" ]; then
-      warn "cannot read CA file: ${ca_abs}"
-    elif ! openssl x509 -in "$ca_abs" -noout >/dev/null 2>&1; then
-      warn "${ca_abs} is not a PEM certificate"
-    elif ! grep -q 'CA:TRUE' < <(openssl x509 -in "$ca_abs" -noout -ext basicConstraints 2>/dev/null); then
-      warn "${ca_abs} must be a CA certificate (basicConstraints CA:TRUE)"
-    else
+    if why="$(validate_ca_pem_file "$ca_abs" 2>&1)"; then
       CONF[GUARDIAN_TLS_CA]="$ca_abs"
       return 0
     fi
+    warn "$why"
     def_ca=""
   done
 }
@@ -3446,8 +3439,7 @@ wizard_update() {
       local ca_p="${CONF[GUARDIAN_TLS_CA]}" ca_bad=0
       case "$ca_p" in /*) ;; *) ca_p="${ROOT}/${ca_p}" ;; esac
       if [ -f "$ca_p" ] && [ -r "$ca_p" ]; then
-        if ! openssl x509 -in "$ca_p" -noout >/dev/null 2>&1 \
-           || ! grep -q 'CA:TRUE' < <(openssl x509 -in "$ca_p" -noout -ext basicConstraints 2>/dev/null); then
+        if ! validate_ca_pem_file "$ca_p" 2>/dev/null; then
           ca_bad=1
         fi
       elif [ ! -s "${TLS}/ca-public/edge-ca.crt" ]; then
@@ -5103,20 +5095,6 @@ elif [ "$HAVE_EDGE_CA" -eq 0 ]; then
   rm -f "${TLS}/ca-public/edge-ca.crt"
 fi
 
-# uid 999 is postgres in the official image; 1000 is keycloak in the Keycloak
-# image; 10080 is the unprivileged user caddy/Dockerfile creates.
-# The trust bundle is staged root-owned and world-readable rather than chowned
-# to an application uid (10001 in FIPS Node vs 1000 in stock Node).
-stage_volumes \
-  "${VOLUME_PREFIX}_pgtls:${TLS}/postgres:999:999" \
-  "${VOLUME_PREFIX}_catls:${TLS}/ca-public:0:0" \
-  "${VOLUME_PREFIX}_edgetls:${TLS}/edge:10080:10080"
-
-# --------------------------------------------------------------------------
-# Keycloak image (needed before keystore generation)
-# --------------------------------------------------------------------------
-step "Keycloak image"
-
 KEYSTORES_NEEDED=1
 if [ "$FORCE" -eq 0 ] \
   && [ -s "${TLS}/keycloak/keycloak.bcfks" ] \
@@ -5128,6 +5106,25 @@ if [ "$FORCE" -eq 0 ] \
   && [ ! "${TLS}/keycloak/ca.crt" -nt "${TLS}/keycloak/truststore.p12" ]; then
   KEYSTORES_NEEDED=0
 fi
+
+# uid 999 is postgres in the official image; 1000 is keycloak in the Keycloak
+# image; 10080 is the unprivileged user caddy/Dockerfile creates.
+# The trust bundle is staged root-owned and world-readable rather than chowned
+# to an application uid (10001 in FIPS Node vs 1000 in stock Node).
+# On idempotent re-runs (KEYSTORES_NEEDED=0), stage kctls in the same container
+# to avoid a second helper container launch after the keystore step.
+stage_specs=(
+  "${VOLUME_PREFIX}_pgtls:${TLS}/postgres:999:999"
+  "${VOLUME_PREFIX}_catls:${TLS}/ca-public:0:0"
+  "${VOLUME_PREFIX}_edgetls:${TLS}/edge:10080:10080"
+)
+[ "$KEYSTORES_NEEDED" -eq 0 ] && stage_specs+=("${VOLUME_PREFIX}_kctls:${TLS}/keycloak:1000:0")
+stage_volumes "${stage_specs[@]}"
+
+# --------------------------------------------------------------------------
+# Keycloak image (needed before keystore generation)
+# --------------------------------------------------------------------------
+step "Keycloak image"
 
 # The tag compose gives it, which GUARDIAN_IMAGE_NAMESPACE names. Reuse
 # STACK_IMAGES computed above when present (first runs before .env existed
@@ -5233,8 +5230,10 @@ else
   info "generated keycloak.bcfks and truststore.bcfks"
 fi
 
-# Staged after generation so the keystores are included.
-stage_volumes "${VOLUME_PREFIX}_kctls:${TLS}/keycloak:1000:0"
+# Staged after generation when rebuilt (already staged above when current).
+if [ "$KEYSTORES_NEEDED" -eq 1 ]; then
+  stage_volumes "${VOLUME_PREFIX}_kctls:${TLS}/keycloak:1000:0"
+fi
 
 # --------------------------------------------------------------------------
 # render realm
