@@ -24,9 +24,7 @@ import {
 } from "@/lib/guardian/data"
 import { DAY, FIXTURE_NOW } from "@/lib/guardian/format"
 import { fixturePage } from "@/lib/server/fixture-paging"
-
-const isRecord = (v: unknown): v is Record<string, unknown> =>
-  typeof v === "object" && v !== null && !Array.isArray(v)
+import { isRecord } from "@/lib/server/fixture-refusal"
 
 const DATA_OPS = ["get", "put", "delete", "list", "admin"] as const
 const RFC3339 = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/

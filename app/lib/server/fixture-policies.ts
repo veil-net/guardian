@@ -22,9 +22,7 @@ import {
   MAX_ACTIVE_DEFENSE_TTL_MS,
   sortRules,
 } from "@/lib/guardian/policies"
-
-const isRecord = (v: unknown): v is Record<string, unknown> =>
-  typeof v === "object" && v !== null && !Array.isArray(v)
+import { isRecord } from "@/lib/server/fixture-refusal"
 
 const FIXTURE_REALM_ID = `realm${"r".repeat(51)}a`
 
