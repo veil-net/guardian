@@ -134,20 +134,8 @@ export class ConfluxPin {
    * that does not parse — which `GuardianService` reports on its own.
    */
   async tree(): Promise<Tree | null> {
-    if (await this.realms.adopted()) {
-      const [root, g] = await Promise.all([
-        this.realms.root(),
-        this.realms.guardianRow(),
-      ]);
-
-      return {
-        genesis: g.genesis,
-        chain: Buffer.from(root.chain, 'base64'),
-        rootSeed: this.realms.rootSeed(root),
-        notAfter: root.notAfter,
-        severedAt: g.severedAt,
-      };
-    }
+    const adopted = await this.realms.pinTree();
+    if (adopted) return adopted;
 
     const raw = this.config.get<GuardianConfig['credential']>(
       'guardian.credential',

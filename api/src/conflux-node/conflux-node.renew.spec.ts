@@ -569,10 +569,10 @@ describe('POST /nodes/:id/credential', () => {
                   releaseLinks();
                   return [
                     {
-                      failMode: 'fail-open',
+                      failMode: 'fail-open-offline',
                       lastSyncStatus: 'ok',
                       enabled: false,
-                      postureState: 'noncompliant',
+                      postureState: 'non_compliant',
                       userDisabled: false,
                     },
                   ];

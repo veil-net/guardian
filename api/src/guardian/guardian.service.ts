@@ -94,8 +94,9 @@ export interface GuardianStatus {
   renewal?: RenewalState;
   /**
    * Whether this realm is cut from the genesis tree: its delegation has passed
-   * `notAfter`, or the link above it was severed. Everything here keeps working;
-   * what it has lost is its place in the tree above, until a fresh credential.
+   * `notAfter`, or the link above it was severed. Existing nodes keep working
+   * inside the cut subtree; new issuance and renewals beneath the lapsed link
+   * are refused until a fresh credential is adopted.
    */
   cut?: boolean;
   lastRenewalAt?: string | null;
@@ -141,10 +142,10 @@ export interface RenewalOutcome {
  *    boot, leaving sub-realms, nodes and the telemetry secret alone.
  *  - **Delegation renewal.** The one outbound call this deployment makes, and
  *    only when the credential carries a renewal pair. It keeps the link to the
- *    tree above alive, and **a failure here must not stop anything else.** What
- *    a lapse costs is the issuer's bootstrap, the issuer's relays and the
- *    issuer's anchors as peers — not the operator's ability to run and renew
- *    their own tree.
+ *    tree above alive, and **existing nodes keep running through a failure
+ *    here.** A lapse cuts this subtree off from the issuer's bootstrap, relays
+ *    and outside peers, and freezes new issuance and renewal beneath the lapsed
+ *    link until a fresh delegation is adopted.
  */
 @Injectable()
 export class GuardianService

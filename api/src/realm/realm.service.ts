@@ -131,6 +131,39 @@ export class RealmService {
     return Boolean(row);
   }
 
+  /**
+   * This guardian's root realm joined with its genesis record in one snapshot,
+   * or null before a credential has been ingested.
+   */
+  async pinTree(): Promise<{
+    genesis: string;
+    chain: Buffer;
+    rootSeed: Buffer;
+    notAfter: Date;
+    severedAt: Date | null;
+  } | null> {
+    const [row] = await this.db
+      .select({
+        root: realms,
+        genesis: guardian.genesis,
+        severedAt: guardian.severedAt,
+      })
+      .from(realms)
+      .innerJoin(guardian, sql`true`)
+      .where(isNull(realms.parentRealmId))
+      .limit(1);
+
+    if (!row) return null;
+
+    return {
+      genesis: row.genesis,
+      chain: Buffer.from(row.root.chain, 'base64'),
+      rootSeed: this.rootSeed(row.root),
+      notAfter: row.root.notAfter,
+      severedAt: row.severedAt,
+    };
+  }
+
   async findAll(status?: 'active' | 'archived'): Promise<RealmRow[]> {
     const rows = await this.db
       .select()

@@ -1,5 +1,6 @@
 import { firstValueFrom } from 'rxjs';
 import { ChildProcess } from 'node:child_process';
+import { Logger } from '@nestjs/common';
 import {
   chmodSync,
   existsSync,
@@ -213,6 +214,39 @@ describe('AnchorDaemon', () => {
     expect(existsSync(join(dir, 'token'))).toBe(false);
     await wait(600);
     expect(runs()).toBe(2);
+  });
+
+  it('warns and continues when chmodSync returns EPERM, but rejects on EACCES', async () => {
+    const warn = jest
+      .spyOn(Logger.prototype, 'warn')
+      .mockImplementation(() => undefined);
+    const err = (code: string) =>
+      Object.assign(new Error(`chmod failed: ${code}`), { code });
+    type DaemonWithChmod = { chmod: (path: string, mode: number) => void };
+
+    try {
+      daemon = build('listens');
+      const epermSpy = jest
+        .spyOn(daemon as unknown as DaemonWithChmod, 'chmod')
+        .mockImplementationOnce(() => {
+          throw err('EPERM');
+        });
+      await expect(daemon.onModuleInit()).resolves.toBeUndefined();
+      expect(epermSpy).toHaveBeenCalledWith(dir, 0o700);
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining('EPERM'));
+      await daemon.onApplicationShutdown();
+      daemon = undefined;
+
+      daemon = build('listens');
+      jest
+        .spyOn(daemon as unknown as DaemonWithChmod, 'chmod')
+        .mockImplementationOnce(() => {
+          throw err('EACCES');
+        });
+      await expect(daemon.onModuleInit()).rejects.toThrow(/EACCES/);
+    } finally {
+      warn.mockRestore();
+    }
   });
 
   it('runs what its source names at each spawn, and recycles only the generation asked for', async () => {

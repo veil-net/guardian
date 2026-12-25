@@ -162,6 +162,10 @@ export class AnchorDaemon implements OnModuleInit, OnApplicationShutdown {
 
   // --- starting ------------------------------------------------------------
 
+  private chmod(path: string, mode: number): void {
+    chmodSync(path, mode);
+  }
+
   private async bootstrap(): Promise<void> {
     await this.reclaimOrphan();
     if (this.stopping) return;
@@ -171,7 +175,7 @@ export class AnchorDaemon implements OnModuleInit, OnApplicationShutdown {
     // owned by root:<fsGroup> (runAsUser=1000, capabilities.drop=[ALL]), chmod
     // returns EPERM — leave the mountpoint alone and rely on 0600 files inside.
     try {
-      chmodSync(this.config.runtimeDir, 0o700);
+      this.chmod(this.config.runtimeDir, 0o700);
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === 'EPERM') {
         this.logger.warn(

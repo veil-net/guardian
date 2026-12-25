@@ -185,30 +185,28 @@ describe('ConfluxPin.tree', () => {
   it('is the realm held, once one has been ingested', async () => {
     const severedAt = new Date('2026-12-01T00:00:00.000Z');
     const notAfter = new Date('2027-01-01T00:00:00.000Z');
-    const pin = new ConfluxPin(
-      {} as AnchorClient,
-      {} as RealmChainVerifier,
-      {
-        adopted: () => Promise.resolve(true),
-        root: () => Promise.resolve({ chain: 'Y2hhaW4=', notAfter }),
-        guardianRow: () => Promise.resolve({ genesis: 'abcd', severedAt }),
-        rootSeed: () => Buffer.from('seed'),
-      } as unknown as RealmService,
-      new ConfigService({}),
-    );
-
-    await expect(pin.tree()).resolves.toEqual({
+    const tree = {
       genesis: 'abcd',
       chain: Buffer.from('chain'),
       rootSeed: Buffer.from('seed'),
       notAfter,
       severedAt,
-    });
+    };
+    const pin = new ConfluxPin(
+      {} as AnchorClient,
+      {} as RealmChainVerifier,
+      {
+        pinTree: () => Promise.resolve(tree),
+      } as unknown as RealmService,
+      new ConfigService({}),
+    );
+
+    await expect(pin.tree()).resolves.toEqual(tree);
   });
 
   it('is the mounted credential’s before one has, and nothing without one', async () => {
     const realms = {
-      adopted: () => Promise.resolve(false),
+      pinTree: () => Promise.resolve(null),
     } as unknown as RealmService;
     const mounted = new ConfluxPin(
       {} as AnchorClient,

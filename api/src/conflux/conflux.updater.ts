@@ -419,7 +419,7 @@ export class ConfluxUpdater implements OnApplicationBootstrap, OnModuleDestroy {
         this.etag = null;
         status.lastError =
           `conflux ${doc.tag_name} deferred (${tried.reason}); ` +
-          'it will be retried once a fresh realm delegation is adopted';
+          'it will be retried at the next check';
         this.logger.warn(
           `${status.lastError}${tried.detail ? `: ${tried.detail}` : ''}`,
         );

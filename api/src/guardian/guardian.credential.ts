@@ -22,9 +22,11 @@
  * it.
  *
  * The private half of the root is handed over, and that is the whole product:
- * with it this deployment admits its own anchors and delegates its own
- * sub-realms, at whatever lifetime it chooses, without asking anybody. Which is
- * also why a lapsed delegation separates this tree rather than stopping it.
+ * while its delegation is live, this deployment admits its own anchors and
+ * delegates its own sub-realms, at whatever lifetime it chooses, without asking
+ * anybody. Once a delegation lapses, existing anchors keep running inside the
+ * cut subtree while new issuance and renewals beneath the lapsed link are
+ * refused until a fresh delegation is adopted.
  */
 
 /**
@@ -111,9 +113,9 @@ export interface GuardianCredential {
    *
    * A different date and a different remedy, which is why it is a second field.
    * Renewing does not move it: only the issuer can renew the link above ours.
-   * Past it this realm is cut off from theirs and **keeps running within
-   * itself** — so it is a reachability date, not an outage, and nothing here
-   * acts on it.
+   * Past it this realm is cut off from theirs: existing nodes keep running
+   * inside the cut subtree, while new issuance and renewals beneath the lapsed
+   * link are refused until a fresh delegation arrives.
    */
   severedAt: string | null;
 
