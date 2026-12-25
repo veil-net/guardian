@@ -7,7 +7,7 @@
  *
  * **Pinned rather than taken from $PATH**, and that is load-bearing rather than
  * tidiness. protoc-gen-ts_proto stamps the compiler version into the header of
- * every file it writes (`protoc v7.36.2` for PROTOC_VERSION 36.2), so an
+ * every file it writes (`protoc v7.37.1` for PROTOC_VERSION 37.1), so an
  * unpinned protoc makes `pnpm proto:check` fail on any machine whose protoc
  * differs from the last person's, and the diff is a version line rather than
  * anything about the contract.
@@ -116,7 +116,7 @@ export function protocPath() {
   return PROTOC;
 }
 
-/** What the compiler reports, for the lock. `protoc --version` is "libprotoc 36.2". */
+/** What the compiler reports, for the lock. `protoc --version` is "libprotoc 37.1". */
 export function protocVersion() {
   const out = execFileSync(protocPath(), ['--version'], { encoding: 'utf8' }).trim();
   return out.replace(/^libprotoc\s+/, '');
