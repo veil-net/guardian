@@ -1013,10 +1013,11 @@ export function scrubBindings(
           const checkBefore = isRawUnescaped && term.startsWith('"');
           const before = checkBefore ? '' : '(?<=^|[\\s,+@;:()\\[\\]{}"\'=`])';
           const token = new RegExp(`${before}${escaped}${after}`, 'g');
-          for (const m of message.matchAll(token)) {
-            if (m.index === undefined) continue;
-            const mStart = m.index;
-            const mEnd = mStart + m[0].length;
+          let tm: RegExpExecArray | null;
+          while ((tm = token.exec(message)) !== null) {
+            const mStart = tm.index;
+            const mEnd = mStart + tm[0].length;
+            token.lastIndex = mStart + 1;
             if (
               checkBefore &&
               mStart > 0 &&
@@ -1044,22 +1045,35 @@ export function scrubBindings(
 
   // Structural matcher 3b: unquoted `@<label>` fallback. Skip `@` only when
   // already handled by matcher 3a or covered by a quoted/sensitive span so
-  // closing quotes stay intact while a later `@secret` still gets scrubbed;
-  // advance `lastIndex` by one past a skipped `@` so `/@([^\s,]+)/g` still
-  // redacts unquoted multi-`@` tokens with a single ellipsis without skipping
-  // past a later `@secret` after a quoted label.
-  const atRe = /@([^\s,]+)/g;
+  // closing quotes stay intact while a later `@secret` still gets scrubbed.
+  // Walk sorted spans monotonically with `/@/g` so unquoted multi-`@` tokens
+  // scrub in O(n + m log m) without regex backtracking.
+  const sortedSpans = [...spans].sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+  let spanIdx = 0;
+  const atRe = /@/g;
   let m: RegExpExecArray | null;
   while ((m = atRe.exec(message)) !== null) {
     const atIndex = m.index;
+    while (spanIdx < sortedSpans.length && sortedSpans[spanIdx][1] <= atIndex) {
+      spanIdx += 1;
+    }
     if (
-      handledAt.has(atIndex) ||
-      spans.some(([s, e]) => atIndex >= s && atIndex < e)
+      spanIdx < sortedSpans.length &&
+      sortedSpans[spanIdx][0] <= atIndex &&
+      atIndex < sortedSpans[spanIdx][1]
     ) {
-      atRe.lastIndex = atIndex + 1;
+      atRe.lastIndex = sortedSpans[spanIdx][1];
       continue;
     }
-    pushSpan(atIndex + 1, atIndex + 1 + m[1].length);
+    if (handledAt.has(atIndex)) continue;
+    let end = atIndex + 1;
+    while (end < message.length && !/[\s,]/.test(message[end])) {
+      end += 1;
+    }
+    if (end > atIndex + 1) {
+      pushSpan(atIndex + 1, end);
+    }
+    atRe.lastIndex = end;
   }
 
   if (spans.length === 0) return message;

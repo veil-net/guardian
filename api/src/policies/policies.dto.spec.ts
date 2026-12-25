@@ -891,6 +891,12 @@ describe('policies.dto', () => {
       );
       expect(scrubBindings('entry lan0@foo@bar')).toBe('entry lan0@…');
       expect(scrubBindings('entry lan0@@secret')).toBe('entry lan0@…');
+      expect(scrubBindings('invalid taint ";";" rejected', ['";"'])).toBe(
+        'invalid taint "…"… rejected',
+      );
+      expect(scrubBindings(`invalid taint "${'@'.repeat(5000)}"`)).toBe(
+        'invalid taint "…"',
+      );
     });
 
     it('accepts empty/omitted dstPrefix and ICMP proto 1/58 on canary rules', () => {

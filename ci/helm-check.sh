@@ -148,6 +148,343 @@ import base64, json, re
 public_ca_vols = {"internal-ca", "otlp-ca", "origin-ca"}
 
 
+class QuotedStr(str):
+    pass
+
+
+def _strip_inline_comment(s):
+    in_single = False
+    in_double = False
+    i = 0
+    while i < len(s):
+        ch = s[i]
+        if ch == "\\" and in_double:
+            i += 2
+            continue
+        if ch == "'" and not in_double:
+            in_single = not in_single
+        elif ch == '"' and not in_single:
+            in_double = not in_double
+        elif ch == "#" and not in_single and not in_double:
+            if i == 0 or s[i - 1] in (" ", "\t"):
+                return s[:i].rstrip(" \t")
+        i += 1
+    return s.rstrip(" \t")
+
+
+def _unquote_yaml_key(raw_key):
+    assert raw_key, "empty YAML mapping key"
+    assert raw_key != "?", "explicit YAML key syntax not allowed"
+    assert raw_key != "<<", "YAML merge key '<<' not allowed"
+    assert raw_key[0] not in ("&", "*", "!", "?"), f"disallowed YAML key syntax: {raw_key!r}"
+    if raw_key[0] in ('"', "'"):
+        q = raw_key[0]
+        assert len(raw_key) >= 2 and raw_key[-1] == q, f"malformed quoted YAML key: {raw_key!r}"
+        inner = raw_key[1:-1]
+        assert "\\" not in inner, f"escape sequence not allowed in YAML key: {raw_key!r}"
+        assert q not in inner, f"unescaped quote not allowed in YAML key: {raw_key!r}"
+        assert inner, "empty quoted YAML key"
+        assert inner != "<<", "YAML merge key '<<' not allowed"
+        return inner
+    assert re.fullmatch(r"[A-Za-z0-9._/-]+", raw_key), f"disallowed YAML key characters: {raw_key!r}"
+    return raw_key
+
+
+def _split_yaml_mapping_line(text):
+    if text == "?" or text.startswith("? "):
+        raise AssertionError(f"explicit YAML key syntax not allowed: {text!r}")
+    if text[0] in ('"', "'"):
+        q = text[0]
+        i = 1
+        while i < len(text):
+            ch = text[i]
+            if ch == "\\" and q == '"':
+                raise AssertionError(f"escape sequence not allowed in YAML key: {text!r}")
+            if ch == q:
+                rest = text[i + 1:].lstrip(" \t")
+                if rest.startswith(":"):
+                    after = rest[1:]
+                    if not after or after[0] in (" ", "\t"):
+                        return text[:i + 1], after.strip()
+                    raise AssertionError(f"unexpected characters after YAML key colon: {text!r}")
+                return None
+            i += 1
+        raise AssertionError(f"unterminated quoted YAML key: {text!r}")
+    for i, ch in enumerate(text):
+        if ch == ":" and (i + 1 == len(text) or text[i + 1] in (" ", "\t")):
+            return text[:i].rstrip(" \t"), text[i + 1:].strip()
+    return None
+
+
+def _parse_yaml_scalar(raw_val):
+    assert raw_val, "empty YAML scalar"
+    assert raw_val[0] not in ("&", "*", "!", "?", "|", ">", "@", "`", "%", ","), (
+        f"disallowed YAML scalar syntax: {raw_val!r}"
+    )
+    if raw_val[0] in ('"', "'"):
+        q = raw_val[0]
+        assert len(raw_val) >= 2 and raw_val[-1] == q, f"malformed quoted YAML scalar: {raw_val!r}"
+        inner = raw_val[1:-1]
+        assert "\\" not in inner, f"escape sequence not allowed in YAML scalar: {raw_val!r}"
+        assert q not in inner, f"unescaped quote not allowed in YAML scalar: {raw_val!r}"
+        return QuotedStr(inner)
+    assert not any(c in raw_val for c in "{}[]"), f"flow YAML syntax not allowed: {raw_val!r}"
+    assert ": " not in raw_val and not raw_val.endswith(":"), (
+        f"unexpected mapping separator in YAML scalar: {raw_val!r}"
+    )
+    return raw_val
+
+
+def parse_strict_yaml_block(text):
+    lines = []
+    for raw_line in text.split("\n"):
+        assert "\r" not in raw_line, f"unexpected CR in YAML line: {raw_line!r}"
+        if not raw_line.strip():
+            continue
+        m_ws = re.match(r"^[ \t]*", raw_line)
+        ws = m_ws.group(0)
+        assert "\t" not in ws, f"tab in YAML indentation not allowed: {raw_line!r}"
+        indent = len(ws)
+        content = _strip_inline_comment(raw_line[indent:])
+        if not content:
+            continue
+        assert content not in ("---", "..."), f"unexpected YAML document marker: {content!r}"
+        lines.append((indent, content))
+    assert lines, "empty YAML document"
+
+    pos = 0
+
+    def parse_value(raw_val, parent_indent):
+        if raw_val == "[]":
+            return []
+        if raw_val:
+            return _parse_yaml_scalar(raw_val)
+        assert pos < len(lines), f"unexpected EOF after empty YAML key at indent {parent_indent}"
+        next_indent, next_text = lines[pos]
+        if next_text == "-" or next_text.startswith("- "):
+            assert next_indent >= parent_indent, (
+                f"YAML sequence at indent {next_indent} dedented below parent {parent_indent}: {next_text!r}"
+            )
+            return parse_seq(next_indent)
+        assert next_indent > parent_indent, (
+            f"YAML mapping value at indent {next_indent} not indented under parent {parent_indent}: {next_text!r}"
+        )
+        return parse_map(next_indent)
+
+    def parse_seq(seq_indent):
+        nonlocal pos
+        items = []
+        while pos < len(lines) and lines[pos][0] == seq_indent:
+            text_line = lines[pos][1]
+            if not (text_line == "-" or text_line.startswith("- ")):
+                break
+            pos += 1
+            if text_line == "-":
+                assert pos < len(lines) and lines[pos][0] > seq_indent, (
+                    f"bare YAML sequence dash missing indented body at indent {seq_indent}"
+                )
+                items.append(parse_block(lines[pos][0]))
+            else:
+                after_dash = text_line[2:]
+                rest = after_dash.lstrip(" ")
+                if not rest:
+                    assert pos < len(lines) and lines[pos][0] > seq_indent, (
+                        f"bare YAML sequence dash missing indented body at indent {seq_indent}"
+                    )
+                    items.append(parse_block(lines[pos][0]))
+                elif rest == "-" or rest.startswith("- "):
+                    raise AssertionError(f"nested inline YAML sequence not allowed: {text_line!r}")
+                else:
+                    content_indent = seq_indent + len(text_line) - len(rest)
+                    kv = _split_yaml_mapping_line(rest)
+                    if kv is not None:
+                        key = _unquote_yaml_key(kv[0])
+                        val = parse_value(kv[1], content_indent)
+                        entry = {key: val}
+                        while pos < len(lines) and lines[pos][0] == content_indent:
+                            c_text = lines[pos][1]
+                            if c_text == "-" or c_text.startswith("- "):
+                                break
+                            c_kv = _split_yaml_mapping_line(c_text)
+                            assert c_kv is not None, f"unexpected YAML line in sequence mapping: {c_text!r}"
+                            c_key = _unquote_yaml_key(c_kv[0])
+                            assert c_key not in entry, f"duplicate YAML key {c_key!r}"
+                            pos += 1
+                            entry[c_key] = parse_value(c_kv[1], content_indent)
+                        assert not (pos < len(lines) and lines[pos][0] > content_indent), (
+                            f"inconsistent YAML indentation: {lines[pos][1]!r}"
+                        )
+                        items.append(entry)
+                    else:
+                        items.append(_parse_yaml_scalar(rest))
+                        assert not (pos < len(lines) and lines[pos][0] > seq_indent), (
+                            f"unexpected indented line after YAML scalar item: {lines[pos][1]!r}"
+                        )
+        assert not (pos < len(lines) and lines[pos][0] > seq_indent), (
+            f"inconsistent YAML indentation in sequence: {lines[pos][1]!r}"
+        )
+        return items
+
+    def parse_map(map_indent):
+        nonlocal pos
+        mapping = {}
+        while pos < len(lines) and lines[pos][0] == map_indent:
+            text_line = lines[pos][1]
+            if text_line == "-" or text_line.startswith("- "):
+                break
+            kv = _split_yaml_mapping_line(text_line)
+            assert kv is not None, f"unexpected YAML mapping line: {text_line!r}"
+            key = _unquote_yaml_key(kv[0])
+            assert key not in mapping, f"duplicate YAML key {key!r}"
+            pos += 1
+            mapping[key] = parse_value(kv[1], map_indent)
+        assert not (pos < len(lines) and lines[pos][0] > map_indent), (
+            f"inconsistent YAML indentation in mapping: {lines[pos][1]!r}"
+        )
+        return mapping
+
+    def parse_block(indent):
+        text_line = lines[pos][1]
+        if text_line == "-" or text_line.startswith("- "):
+            return parse_seq(indent)
+        if _split_yaml_mapping_line(text_line) is not None:
+            return parse_map(indent)
+        raise AssertionError(f"unexpected YAML block line: {text_line!r}")
+
+    doc_obj = parse_block(lines[0][0])
+    assert pos == len(lines), f"unexpected trailing YAML line at indent {lines[pos][0]}: {lines[pos][1]!r}"
+    return doc_obj
+
+
+def check_cloudflared_networkpolicy(doc):
+    np = parse_strict_yaml_block(doc)
+    assert isinstance(np, dict), "cloudflared NetworkPolicy must parse as a mapping"
+    spec = np.get("spec")
+    assert isinstance(spec, dict), "cloudflared NetworkPolicy missing spec mapping"
+    assert set(spec.keys()) == {"podSelector", "policyTypes", "ingress", "egress"}, (
+        f"cloudflared NetworkPolicy spec has unexpected keys: {sorted(spec.keys())}"
+    )
+    policy_types = spec["policyTypes"]
+    assert isinstance(policy_types, list) and all(isinstance(x, str) for x in policy_types), (
+        "cloudflared NetworkPolicy policyTypes must be a list of strings"
+    )
+    assert {"Ingress", "Egress"}.issubset(set(policy_types)), (
+        f"cloudflared NetworkPolicy policyTypes must include Ingress and Egress, got {sorted(set(policy_types))}"
+    )
+    assert spec["ingress"] == [], "cloudflared NetworkPolicy must set ingress: []"
+    egress = spec["egress"]
+    assert isinstance(egress, list) and egress, "cloudflared NetworkPolicy has empty egress section"
+
+    req_v4_except = {
+        "10.0.0.0/8",
+        "172.16.0.0/12",
+        "192.168.0.0/16",
+        "169.254.0.0/16",
+        "100.64.0.0/10",
+        "127.0.0.0/8",
+    }
+    req_v6_except = {"fc00::/7", "fe80::/10", "::1/128"}
+    allowed_ports = {53, 443, 7844, 8444}
+    covered_ports = set()
+
+    for rule in egress:
+        assert isinstance(rule, dict), f"cloudflared NetworkPolicy egress rule must be a mapping, got {rule!r}"
+        assert set(rule.keys()) <= {"to", "ports"} and "ports" in rule, (
+            f"cloudflared NetworkPolicy egress rule has invalid keys: {sorted(rule.keys())}"
+        )
+        ports = rule["ports"]
+        assert isinstance(ports, list) and ports, "cloudflared NetworkPolicy egress rule must have non-empty ports"
+        port_nums = set()
+        for entry in ports:
+            assert isinstance(entry, dict), (
+                f"cloudflared NetworkPolicy egress rule port entry must be a mapping, got {entry!r}"
+            )
+            assert set(entry.keys()) == {"protocol", "port"}, (
+                f"cloudflared NetworkPolicy egress rule port entry must have exactly protocol and port, got {sorted(entry.keys())}"
+            )
+            proto = entry["protocol"]
+            assert isinstance(proto, str) and proto in ("TCP", "UDP"), (
+                f"cloudflared NetworkPolicy egress rule invalid protocol: {proto!r}"
+            )
+            raw_port = entry["port"]
+            assert (
+                isinstance(raw_port, str)
+                and not isinstance(raw_port, QuotedStr)
+                and re.fullmatch(r"[1-9]\d*", raw_port)
+            ), f"cloudflared NetworkPolicy egress rule port must be strict positive integer literal, got {raw_port!r}"
+            port_num = int(raw_port)
+            assert 1 <= port_num <= 65535, (
+                f"cloudflared NetworkPolicy egress rule port out of range 1..65535: {port_num}"
+            )
+            assert port_num in allowed_ports, (
+                f"cloudflared NetworkPolicy egress rule port {port_num} not in allowed set {sorted(allowed_ports)}"
+            )
+            port_nums.add(port_num)
+        covered_ports.update(port_nums)
+
+        if 8444 in port_nums:
+            assert port_nums == {8444}, (
+                f"cloudflared NetworkPolicy rule mixes port 8444 with {sorted(port_nums - {8444})}"
+            )
+            peers = rule.get("to")
+            assert isinstance(peers, list) and peers, (
+                "cloudflared NetworkPolicy port 8444 rule must specify non-empty to:"
+            )
+            for peer in peers:
+                assert isinstance(peer, dict) and set(peer.keys()) == {"podSelector"}, (
+                    f"cloudflared NetworkPolicy port 8444 rule must select podSelector only, got {peer!r}"
+                )
+                ps = peer["podSelector"]
+                assert isinstance(ps, dict) and set(ps.keys()) == {"matchLabels"}, (
+                    f"cloudflared NetworkPolicy port 8444 podSelector must use matchLabels only, got {ps!r}"
+                )
+                ml = ps["matchLabels"]
+                assert isinstance(ml, dict) and ml.get("app.kubernetes.io/component") == "caddy", (
+                    f"cloudflared NetworkPolicy port 8444 rule must select caddy only, got {ml!r}"
+                )
+        elif port_nums & {443, 7844}:
+            assert port_nums <= {443, 7844}, (
+                f"cloudflared NetworkPolicy rule mixes edge ports with {sorted(port_nums - {443, 7844})}"
+            )
+            peers = rule.get("to")
+            assert isinstance(peers, list) and peers, (
+                f"cloudflared NetworkPolicy egress on ports {sorted(port_nums)} must specify non-empty to:"
+            )
+            for peer in peers:
+                assert isinstance(peer, dict) and set(peer.keys()) == {"ipBlock"}, (
+                    f"cloudflared NetworkPolicy egress on ports {sorted(port_nums)} must use ipBlock peers exclusively, got {peer!r}"
+                )
+                block = peer["ipBlock"]
+                assert isinstance(block, dict) and set(block.keys()) == {"cidr", "except"}, (
+                    f"cloudflared NetworkPolicy ipBlock must specify exactly cidr and except, got {block!r}"
+                )
+                cidr = block["cidr"]
+                assert isinstance(cidr, str) and cidr in ("0.0.0.0/0", "::/0"), (
+                    f"cloudflared NetworkPolicy ipBlock unexpected cidr {cidr!r}"
+                )
+                excepts = block["except"]
+                assert isinstance(excepts, list) and excepts and all(isinstance(c, str) for c in excepts), (
+                    f"cloudflared NetworkPolicy ipBlock {cidr} except must be a non-empty list of strings"
+                )
+                req_except = req_v6_except if cidr == "::/0" else req_v4_except
+                missing = req_except - set(excepts)
+                assert not missing, (
+                    f"cloudflared NetworkPolicy ports {sorted(port_nums)} ipBlock {cidr} missing except CIDRs: {sorted(missing)}"
+                )
+        else:
+            assert port_nums == {53}, (
+                f"cloudflared NetworkPolicy unexpected egress ports: {sorted(port_nums)}"
+            )
+            assert "to" not in rule, (
+                "cloudflared NetworkPolicy DNS rule must not specify to:"
+            )
+
+    missing_ports = allowed_ports - covered_ports
+    assert not missing_ports, (
+        f"cloudflared NetworkPolicy missing egress rules for ports: {sorted(missing_ports)}"
+    )
+
+
 def check_security_invariants(raw, require_cloudflared=False):
     assert "defaultMode: 0400" not in raw, "Secret volume used 0400 (unreadable by non-root pods)"
     workload_components = set()
@@ -199,208 +536,7 @@ def check_security_invariants(raw, require_cloudflared=False):
                 comp = m_comp.group(1)
                 netpol_components.add(comp)
                 if comp == "cloudflared":
-                    m_pt = re.search(r"(?ms)^  policyTypes:\n(.*?)(?=^  \S|\Z)", doc)
-                    assert m_pt, "cloudflared NetworkPolicy missing policyTypes"
-                    policy_types = set(re.findall(r"(?m)^    - (\S+)\s*$", m_pt.group(1)))
-                    assert {"Ingress", "Egress"}.issubset(policy_types), (
-                        f"cloudflared NetworkPolicy policyTypes must include Ingress and Egress, got {sorted(policy_types)}"
-                    )
-                    assert re.search(r"^  ingress:\s*\[\]", doc, re.M), "cloudflared NetworkPolicy must set ingress: []"
-                    m_eg = re.search(r"(?ms)^  egress:\n(.*?)(?=^\S|\Z)", doc)
-                    assert m_eg, "cloudflared NetworkPolicy missing egress section"
-                    split_rules = re.split(r"(?m)^    -(?:[ \t]+|\n|\Z)", m_eg.group(1))
-                    preamble = split_rules[0]
-                    assert not any(
-                        line.strip() and not line.strip().startswith("#")
-                        for line in preamble.splitlines()
-                    ), f"cloudflared NetworkPolicy egress has unexpected preamble: {preamble!r}"
-                    rules = split_rules[1:]
-                    assert rules, "cloudflared NetworkPolicy has empty egress section"
-                    for r in rules:
-                        r_lines = r.splitlines()
-                        to_key_matches = []
-                        port_key_matches = []
-                        for line_idx, line in enumerate(r_lines):
-                            stripped = line.strip()
-                            if not stripped or stripped.startswith("#"):
-                                continue
-                            indent = len(line) - len(line.lstrip(" "))
-                            if indent > 6:
-                                continue
-                            if line_idx > 0 and (
-                                stripped.startswith("- ") or stripped == "-"
-                            ):
-                                continue
-                            assert not re.match(r"^\?(?:\s|$)", stripped), (
-                                f"cloudflared NetworkPolicy egress rule must not use explicit YAML key syntax: {stripped!r}"
-                            )
-                            m_key = re.match(
-                                r"^(?:\"([^\"]*)\"|'([^']*)'|([^:\s]+))[ \t]*:[ \t]*(.*?)[ \t]*$",
-                                stripped,
-                            )
-                            assert m_key, (
-                                f"cloudflared NetworkPolicy egress rule has unexpected line: {stripped!r}"
-                            )
-                            key = (
-                                m_key.group(1)
-                                if m_key.group(1) is not None
-                                else (
-                                    m_key.group(2)
-                                    if m_key.group(2) is not None
-                                    else m_key.group(3)
-                                )
-                            )
-                            assert key in ("to", "ports"), (
-                                f"cloudflared NetworkPolicy egress rule has unexpected key {key!r}: {stripped!r}"
-                            )
-                            if key == "to":
-                                to_key_matches.append((line_idx, m_key.group(4)))
-                            elif key == "ports":
-                                port_key_matches.append((line_idx, m_key.group(4)))
-                        assert len(to_key_matches) <= 1, (
-                            f"cloudflared NetworkPolicy egress rule must define at most 1 to: key, found {len(to_key_matches)}"
-                        )
-                        assert len(port_key_matches) == 1, (
-                            f"cloudflared NetworkPolicy egress rule must define exactly 1 ports: key, found {len(port_key_matches)}"
-                        )
-                        port_line_idx, raw_inline_ports = port_key_matches[0]
-                        inline_ports = raw_inline_ports.split("#", 1)[0].strip()
-                        assert not inline_ports, (
-                            f"cloudflared NetworkPolicy egress rule ports must be a non-empty YAML list, got {inline_ports!r}"
-                        )
-                        body_lines = []
-                        for line in r_lines[port_line_idx + 1:]:
-                            stripped = line.strip()
-                            if not stripped or stripped.startswith("#"):
-                                continue
-                            indent = len(line) - len(line.lstrip(" "))
-                            if indent <= 6 and not (
-                                stripped.startswith("- ") or stripped == "-"
-                            ):
-                                break
-                            body_lines.append((indent, stripped))
-                        assert body_lines, (
-                            "cloudflared NetworkPolicy egress rule has empty ports:"
-                        )
-                        first_indent, first_text = body_lines[0]
-                        assert first_indent >= 6 and (
-                            first_text.startswith("- ") or first_text == "-"
-                        ), (
-                            f"cloudflared NetworkPolicy egress rule ports must be a YAML list, got {first_text!r}"
-                        )
-                        port_entries = []
-                        cur = None
-                        for indent, text in body_lines:
-                            if indent == first_indent and (
-                                text.startswith("- ") or text == "-"
-                            ):
-                                cur = (
-                                    [text[2:].strip()]
-                                    if text.startswith("- ") and text[2:].strip()
-                                    else []
-                                )
-                                port_entries.append(cur)
-                            elif cur is not None and indent > first_indent:
-                                cur.append(text)
-                            else:
-                                raise AssertionError(
-                                    f"cloudflared NetworkPolicy egress rule has unexpected ports line: {text!r}"
-                                )
-                        assert port_entries, (
-                            "cloudflared NetworkPolicy egress rule has empty ports:"
-                        )
-                        for entry in port_entries:
-                            has_numeric_port = False
-                            for kv in entry:
-                                kv_clean = kv.split("#", 1)[0].strip()
-                                if not kv_clean:
-                                    continue
-                                assert not kv_clean.startswith("?"), (
-                                    f"cloudflared NetworkPolicy egress rule port entry must not use explicit YAML key syntax: {kv_clean!r}"
-                                )
-                                m_kv = re.match(
-                                    r"^(?:\"([^\"]*)\"|'([^']*)'|([^:\s]+))\s*:\s*(.*)$",
-                                    kv_clean,
-                                )
-                                assert m_kv, (
-                                    f"cloudflared NetworkPolicy egress rule has invalid port entry line: {kv_clean!r}"
-                                )
-                                key = (
-                                    m_kv.group(1)
-                                    if m_kv.group(1) is not None
-                                    else (
-                                        m_kv.group(2)
-                                        if m_kv.group(2) is not None
-                                        else m_kv.group(3)
-                                    )
-                                )
-                                assert key in ("protocol", "port"), (
-                                    f"cloudflared NetworkPolicy egress rule port entry key not allowed: {key!r}"
-                                )
-                                if key == "port":
-                                    val = m_kv.group(4).strip()
-                                    assert (
-                                        re.fullmatch(r"\d+", val)
-                                        and 1 <= int(val) <= 65535
-                                    ), (
-                                        f"cloudflared NetworkPolicy egress rule port must be numeric 1..65535, got {val!r}"
-                                    )
-                                    has_numeric_port = True
-                            assert has_numeric_port, (
-                                f"cloudflared NetworkPolicy egress rule port entry missing explicit numeric port: {entry!r}"
-                            )
-                    rules_8444 = [r for r in rules if re.search(r"\bport:\s*8444\b", r)]
-                    assert rules_8444, "cloudflared NetworkPolicy must allow egress to caddy on port 8444"
-                    for r in rules_8444:
-                        assert re.search(r"(?m)^(?:      )?to:", r), (
-                            "cloudflared NetworkPolicy port 8444 rule must specify to:"
-                        )
-                        assert "ipBlock:" not in r and "namespaceSelector:" not in r, (
-                            "cloudflared NetworkPolicy port 8444 rule must select caddy podSelector only"
-                        )
-                        m_to = re.search(r"(?ms)^(?:      )?to:\n(.*?)(?=^(?:      )?ports:|\Z)", r)
-                        to_peers = re.split(r"(?m)^        - ", m_to.group(1))[1:] if m_to else []
-                        assert to_peers and all(
-                            peer.startswith("podSelector:")
-                            and re.findall(r"app\.kubernetes\.io/component:\s*(\S+)", peer) == ["caddy"]
-                            for peer in to_peers
-                        ), "cloudflared NetworkPolicy port 8444 rule must select caddy only"
-                    req_v4_except = {
-                        "10.0.0.0/8",
-                        "172.16.0.0/12",
-                        "192.168.0.0/16",
-                        "169.254.0.0/16",
-                        "100.64.0.0/10",
-                        "127.0.0.0/8",
-                    }
-                    req_v6_except = {"fc00::/7", "fe80::/10", "::1/128"}
-                    for p in ("443", "7844"):
-                        port_rules = [r for r in rules if re.search(rf"\bport:\s*{p}\b", r)]
-                        assert port_rules, f"cloudflared NetworkPolicy missing egress rule for port {p}"
-                        for r in port_rules:
-                            assert re.search(r"(?m)^(?:      )?to:", r), (
-                                f"cloudflared NetworkPolicy egress on port {p} must restrict destination with to:/ipBlock"
-                            )
-                            assert "podSelector:" not in r and "namespaceSelector:" not in r, (
-                                f"cloudflared NetworkPolicy egress on port {p} must use ipBlock peers exclusively"
-                            )
-                            m_to = re.search(r"(?ms)^(?:      )?to:\n(.*?)(?=^(?:      )?ports:|\Z)", r)
-                            to_peers = re.split(r"(?m)^        - ", m_to.group(1))[1:] if m_to else []
-                            assert to_peers, f"cloudflared NetworkPolicy egress on port {p} has empty to:"
-                            for peer in to_peers:
-                                assert peer.startswith("ipBlock:"), (
-                                    f"cloudflared NetworkPolicy egress on port {p} must use ipBlock peers exclusively"
-                                )
-                                m_cidr = re.search(r"(?m)^\s+cidr:\s*(\S+)", peer)
-                                assert m_cidr, f"cloudflared NetworkPolicy ipBlock missing cidr on port {p}"
-                                cidr = m_cidr.group(1)
-                                m_ex = re.search(r"(?ms)^\s+except:\n((?:\s+- \S+\n?)*)", peer)
-                                excepts = set(re.findall(r"(?m)^\s+- (\S+)", m_ex.group(1))) if m_ex else set()
-                                req_except = req_v6_except if ":" in cidr else req_v4_except
-                                missing = req_except - excepts
-                                assert not missing, (
-                                    f"cloudflared NetworkPolicy port {p} ipBlock {cidr} missing except CIDRs: {sorted(missing)}"
-                                )
+                    check_cloudflared_networkpolicy(doc)
     if require_cloudflared:
         assert "cloudflared" in workload_components, "cloudflared Deployment missing from edge-case render"
     missing_np = workload_components - netpol_components
@@ -675,6 +811,162 @@ bad_ports_cases = [
         "      to:\n"
         "        - ipBlock:\n"
         "            cidr: 0.0.0.0/0\n",
+    ),
+    (
+        "bare-dash to peer on 8444",
+        "      ports:\n"
+        "        - protocol: TCP\n"
+        "          port: 7844\n"
+        "        - protocol: TCP\n"
+        "          port: 443\n"
+        "    - to:\n"
+        "        -\n"
+        "          podSelector: {}\n"
+        "      ports:\n"
+        "        - protocol: TCP\n"
+        "          port: 8444\n",
+    ),
+    (
+        "indent-6 to peer on 8444",
+        "      ports:\n"
+        "        - protocol: TCP\n"
+        "          port: 7844\n"
+        "        - protocol: TCP\n"
+        "          port: 443\n"
+        "    - to:\n"
+        "      - podSelector: {}\n"
+        "      ports:\n"
+        "        - protocol: TCP\n"
+        "          port: 8444\n",
+    ),
+    (
+        "bare-dash to peer on 7844/443",
+        "      ports:\n"
+        "        - protocol: TCP\n"
+        "          port: 7844\n"
+        "        - protocol: TCP\n"
+        "          port: 443\n"
+        "    - to:\n"
+        "        -\n"
+        "          ipBlock:\n"
+        "            cidr: 0.0.0.0/0\n"
+        "      ports:\n"
+        "        - protocol: TCP\n"
+        "          port: 7844\n",
+    ),
+    (
+        "indent-6 to peer on 7844/443",
+        "      ports:\n"
+        "        - protocol: TCP\n"
+        "          port: 7844\n"
+        "        - protocol: TCP\n"
+        "          port: 443\n"
+        "    - to:\n"
+        "      - ipBlock:\n"
+        "          cidr: 0.0.0.0/0\n"
+        "      ports:\n"
+        "        - protocol: TCP\n"
+        "          port: 443\n",
+    ),
+    (
+        "quoted \"port\": 443 rule with unexcepted 0.0.0.0/0",
+        "      ports:\n"
+        "        - protocol: TCP\n"
+        "          port: 7844\n"
+        "        - protocol: TCP\n"
+        "          port: 443\n"
+        "    - to:\n"
+        "        - ipBlock:\n"
+        "            cidr: 0.0.0.0/0\n"
+        "      ports:\n"
+        "        - protocol: TCP\n"
+        "          \"port\": 443\n",
+    ),
+    (
+        "single-quoted 'port': 8444 rule with 0.0.0.0/0",
+        "      ports:\n"
+        "        - protocol: TCP\n"
+        "          port: 7844\n"
+        "        - protocol: TCP\n"
+        "          port: 443\n"
+        "    - to:\n"
+        "        - ipBlock:\n"
+        "            cidr: 0.0.0.0/0\n"
+        "      ports:\n"
+        "        - protocol: TCP\n"
+        "          'port': 8444\n",
+    ),
+    (
+        "leading-zero port: 0673 rule with 0.0.0.0/0",
+        "      ports:\n"
+        "        - protocol: TCP\n"
+        "          port: 7844\n"
+        "        - protocol: TCP\n"
+        "          port: 443\n"
+        "    - to:\n"
+        "        - ipBlock:\n"
+        "            cidr: 0.0.0.0/0\n"
+        "      ports:\n"
+        "        - protocol: TCP\n"
+        "          port: 0673\n",
+    ),
+    (
+        "duplicate except: [] inside 0.0.0.0/0 ipBlock",
+        "      ports:\n"
+        "        - protocol: TCP\n"
+        "          port: 7844\n"
+        "        - protocol: TCP\n"
+        "          port: 443\n"
+        "    - to:\n"
+        "        - ipBlock:\n"
+        "            cidr: 0.0.0.0/0\n"
+        "            except:\n"
+        "              - 10.0.0.0/8\n"
+        "              - 172.16.0.0/12\n"
+        "              - 192.168.0.0/16\n"
+        "              - 169.254.0.0/16\n"
+        "              - 100.64.0.0/10\n"
+        "              - 127.0.0.0/8\n"
+        "            except: []\n"
+        "      ports:\n"
+        "        - protocol: TCP\n"
+        "          port: 443\n",
+    ),
+    (
+        "duplicate cidr: ::/0 inside 0.0.0.0/0 ipBlock",
+        "      ports:\n"
+        "        - protocol: TCP\n"
+        "          port: 7844\n"
+        "        - protocol: TCP\n"
+        "          port: 443\n"
+        "    - to:\n"
+        "        - ipBlock:\n"
+        "            cidr: 0.0.0.0/0\n"
+        "            except:\n"
+        "              - 10.0.0.0/8\n"
+        "              - 172.16.0.0/12\n"
+        "              - 192.168.0.0/16\n"
+        "              - 169.254.0.0/16\n"
+        "              - 100.64.0.0/10\n"
+        "              - 127.0.0.0/8\n"
+        "            cidr: ::/0\n"
+        "      ports:\n"
+        "        - protocol: TCP\n"
+        "          port: 443\n",
+    ),
+    (
+        "unexpected port 80 egress rule to 0.0.0.0/0",
+        "      ports:\n"
+        "        - protocol: TCP\n"
+        "          port: 7844\n"
+        "        - protocol: TCP\n"
+        "          port: 443\n"
+        "    - to:\n"
+        "        - ipBlock:\n"
+        "            cidr: 0.0.0.0/0\n"
+        "      ports:\n"
+        "        - protocol: TCP\n"
+        "          port: 80\n",
     ),
 ]
 assert edge_raw.count(target_ports_block) == 1, "expected unique cloudflared 7844/443 ports block in edge.yaml"
