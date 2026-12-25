@@ -960,11 +960,13 @@ describe('ServiceAccountsService & prefix fence', () => {
         {
           service_accounts: [
             [saRow(['realms:read'], { realmScope: 'specific' })],
+            [saRow(['realms:read'], { realmScope: 'specific' })],
           ],
           service_account_realms: [
             [{ serviceAccountId: 'sa-uuid-1', realmId: 'lab' }],
+            [{ serviceAccountId: 'sa-uuid-1', realmId: 'lab' }],
           ],
-          agent_accounts: [[]],
+          agent_accounts: [[], []],
         },
         [],
       );
@@ -993,6 +995,25 @@ describe('ServiceAccountsService & prefix fence', () => {
         service.update(
           'sa-uuid-1',
           { scopes: ['realms:read', 'compliance:read'] },
+          actor,
+        ),
+      ).rejects.toThrow(/compliance:read/);
+      await expect(
+        service.create(
+          {
+            name: 'scoped-compliance-write',
+            scopes: ['compliance:write'],
+            realmScope: 'specific',
+            realmIds: ['lab'],
+            expiresInDays: 30,
+          },
+          actor,
+        ),
+      ).rejects.toThrow(/compliance:read/);
+      await expect(
+        service.update(
+          'sa-uuid-1',
+          { scopes: ['realms:read', 'compliance:write'] },
           actor,
         ),
       ).rejects.toThrow(/compliance:read/);

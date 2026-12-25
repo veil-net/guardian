@@ -581,7 +581,11 @@ export class AccountsService
             'role-changed',
             user,
             { from: currentRole, to },
-            () => this.grant(id, to, inspected.direct),
+            () =>
+              this.grant(id, to, inspected.direct, (remaining) => {
+                changed = true;
+                appliedRoles = remaining.map((r) => r.name as GuardianRole);
+              }),
           );
           changed = true;
           appliedRoles = to ? [to] : [];
@@ -611,11 +615,11 @@ export class AccountsService
             {},
             async () => {
               await this.keycloak.setEnabled(id, enabled);
+              changed = true;
+              appliedEnabled = enabled;
               if (!enabled) await this.keycloak.logout(id);
             },
           );
-          changed = true;
-          appliedEnabled = enabled;
         }
 
         if (body.realmScope !== undefined) {
@@ -769,6 +773,9 @@ export class AccountsService
         } catch (error) {
           clearError =
             error instanceof Error ? error : new Error(String(error));
+          this.logger.error(
+            `Could not clear manager scope for deleted account ${user.username}: ${String(error)}`,
+          );
         }
         await this.follow(id, user.username, [], actor, 'account was deleted');
       } finally {
@@ -1110,13 +1117,15 @@ export class AccountsService
     id: string,
     role: AssignableRole | null,
     direct: KeycloakRole[],
+    onRemoved?: (remaining: KeycloakRole[]) => void,
   ): Promise<void> {
     // Keycloak's names are strings; compared as such.
     const name: string | null = role;
-    await this.keycloak.removeRealmRoles(
-      id,
-      direct.filter((held) => held.name !== name),
-    );
+    const toRemove = direct.filter((held) => held.name !== name);
+    await this.keycloak.removeRealmRoles(id, toRemove);
+    if (toRemove.length > 0) {
+      onRemoved?.(direct.filter((held) => held.name === name));
+    }
     if (!name || direct.some((held) => held.name === name)) return;
 
     // The service account cannot list the realm's roles; the ones it could map

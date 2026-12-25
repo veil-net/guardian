@@ -439,6 +439,21 @@ describe('RealmControlService', () => {
     ]);
   });
 
+  it('passes taint labels in moveTaints as sensitive so unprefixed echoes are scrubbed', async () => {
+    const words = 'cannot apply label secret-vault to node';
+    const setPeerTaints = jest.fn(() =>
+      Promise.reject(
+        refusal(status.INVALID_ARGUMENT, words, Reason.REASON_ORDER_REFUSED),
+      ),
+    );
+    const { service, recorded } = setup({ setPeerTaints });
+
+    await expect(
+      service.moveTaints('realm-1', 'node-1', ['secret-vault'], ACTOR),
+    ).rejects.toThrow(ConflictException);
+    expect(JSON.stringify(recorded)).not.toContain('secret-vault');
+  });
+
   it('neither moves nor rearranges a revoked node, and sends nothing', async () => {
     const setPeerTaints = jest.fn();
     const setPeerSubnets = jest.fn();

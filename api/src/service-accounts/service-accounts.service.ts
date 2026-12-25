@@ -978,7 +978,7 @@ export class ServiceAccountsService {
         'realmIds may only be provided when realmScope is "specific".',
       );
     }
-    if (scope !== 'all' && scopes?.includes('compliance:read')) {
+    if (scope !== 'all' && scopes && hasPermission(scopes, 'compliance:read')) {
       throw new BadRequestException(
         'compliance:read requires realmScope "all".',
       );

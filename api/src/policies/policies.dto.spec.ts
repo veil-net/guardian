@@ -777,6 +777,20 @@ describe('policies.dto', () => {
       expect(scrubBindings('taint name has whitespace: "finance-team"')).toBe(
         'taint name has whitespace: "…"',
       );
+      // Quoted taints containing `@` must be scrubbed cleanly without eating the closing quote.
+      expect(scrubBindings('invalid taint "secret@corp" rejected')).toBe(
+        'invalid taint "…" rejected',
+      );
+      expect(scrubBindings('taint name has whitespace: "secret@corp"')).toBe(
+        'taint name has whitespace: "…"',
+      );
+      expect(scrubBindings('allow_taints "secret@corp": refused')).toBe(
+        'allow_taints "…": refused',
+      );
+      // Closing quote on subnet binding must be preserved.
+      expect(scrubBindings('entry "lan9@finance" names no interface')).toBe(
+        'entry "lan9@…" names no interface',
+      );
     });
 
     it('accepts empty/omitted dstPrefix and ICMP proto 1/58 on canary rules', () => {

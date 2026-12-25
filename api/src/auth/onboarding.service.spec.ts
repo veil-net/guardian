@@ -39,19 +39,20 @@ describe('OnboardingService', () => {
   );
 
   it('does not ask someone who already linked an agent of their own', async () => {
-    answers.push([/from "account_onboarding"/, [[null, true]]]);
+    answers.push([/from "account_onboarding"/, [['connected']]]);
     await expect(service.stateOf(person(GuardianRole.Manager))).resolves.toBe(
       'connected',
     );
     expect(statements).toHaveLength(1);
+    expect(statements[0].text).toMatch(/coalesce\(/i);
   });
 
   it('never asks again once the person answered, on any browser: the answer is the account’s', async () => {
-    answers.push([/from "account_onboarding"/, [['skipped', false]]]);
+    answers.push([/from "account_onboarding"/, [['skipped']]]);
     await expect(service.stateOf(person(GuardianRole.User))).resolves.toBe(
       'skipped',
     );
-    answers.push([/from "account_onboarding"/, [['connected', false]]]);
+    answers.push([/from "account_onboarding"/, [['connected']]]);
     await expect(service.stateOf(person(GuardianRole.Admin))).resolves.toBe(
       'connected',
     );

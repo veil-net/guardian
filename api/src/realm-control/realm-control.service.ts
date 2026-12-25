@@ -29,9 +29,12 @@ import type { AdminNodeClient } from '../observability/admin-node.client';
 import { AdminNodeService } from '../observability/admin-node.service';
 import type { ControlPower } from '../realm/realm.chain';
 import { RealmService } from '../realm/realm.service';
-import { controlError, withScrubbedMessage } from './control.errors';
+import {
+  connectPeerBestEffort,
+  controlError,
+  withScrubbedMessage,
+} from './control.errors';
 import { ControlEventsService } from './control-events.service';
-import { connectPeerBestEffort } from '../policies/policy-wire';
 import type {
   BlockView,
   BlockedView,
@@ -508,6 +511,7 @@ export class RealmControlService {
         // Never the names: they are sealed where they are kept.
         details: { count: taints.length },
         actor,
+        sensitive: taints,
       },
       () => {
         this.assertInService(node, 'moved');
@@ -948,12 +952,12 @@ export function scrubBindings(
     }
   }
   return out
-    .replace(/@[^\s,]+/g, '@…')
     .replace(
       /(?:(?:invalid|duplicate) taint(?: name)?|taint name[^:"]*:) "(?:\\.|[^"\\])*"/gi,
       (match) => match.replace(/"(?:\\.|[^"\\])*"$/, '"…"'),
     )
-    .replace(/allow_taints "(?:\\.|[^"\\])*"/gi, 'allow_taints "…"');
+    .replace(/allow_taints "(?:\\.|[^"\\])*"/gi, 'allow_taints "…"')
+    .replace(/@[^\s,"]+/g, '@…');
 }
 
 function joinList(items: readonly string[], conjunction: 'and' | 'or'): string {

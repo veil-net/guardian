@@ -30,16 +30,17 @@ export class OnboardingService {
 
   async stateOf(who: GuardianPrincipal): Promise<OnboardingState> {
     if (!mayHaveAgent(who)) return 'none';
-    // Both PK lookups in one round trip: someone with an agent has connected
-    // one even if they have not answered the onboarding row yet.
+    // One round trip, coalesced so Postgres skips agent_accounts when the
+    // person already has an onboarding row.
     const [row] = await this.db
       .select({
-        outcome: sql<OnboardingOutcome | null>`(select ${accountOnboarding.outcome} from ${accountOnboarding} where ${accountOnboarding.subject} = ${who.subject} limit 1)`,
-        hasAgent: sql<boolean>`exists (select 1 from ${agentAccounts} where ${agentAccounts.ownerSubject} = ${who.subject})`,
+        state: sql<OnboardingOutcome | 'due'>`coalesce(
+          (select ${accountOnboarding.outcome} from ${accountOnboarding} where ${accountOnboarding.subject} = ${who.subject} limit 1),
+          case when exists (select 1 from ${agentAccounts} where ${agentAccounts.ownerSubject} = ${who.subject}) then 'connected' else 'due' end
+        )`,
       })
       .from(sql`(select 1) as _`);
-    if (row?.outcome) return row.outcome;
-    return row?.hasAgent ? 'connected' : 'due';
+    return row?.state ?? 'due';
   }
 
   async record(
