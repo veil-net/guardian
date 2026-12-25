@@ -27,7 +27,10 @@ import {
 } from '../database/schema';
 import { AdminNodeService } from '../observability/admin-node.service';
 import { ControlEventsService } from '../realm-control/control-events.service';
-import { controlError } from '../realm-control/control.errors';
+import {
+  connectPeerBestEffort,
+  controlError,
+} from '../realm-control/control.errors';
 import { parseFutureNotAfter } from '../realm-control/realm-control.controller';
 import { scrubBindings } from '../realm-control/realm-control.service';
 import { toNanos } from '../realm/realm.chain';
@@ -43,7 +46,6 @@ import {
   type RevokeJitGrantResult,
 } from './jit.dto';
 import { MAX_ACTIVE_DEFENSE_TTL_MS } from './policies.dto';
-import { connectPeerBestEffort } from '../realm-control/control.errors';
 import { isMissingWireJitError, runWireAction } from './policy-wire';
 
 const SPREAD_MS = 15_000;

@@ -211,9 +211,75 @@ def check_security_invariants(raw, require_cloudflared=False):
                     rules = re.split(r"(?m)^    - ", m_eg.group(1))[1:]
                     assert rules, "cloudflared NetworkPolicy has empty egress section"
                     for r in rules:
-                        assert re.search(r"(?m)^(?:      )?ports:", r), (
+                        m_ports = re.search(r"(?m)^(?:      )?ports:[ \t]*(.*?)[ \t]*$", r)
+                        assert m_ports, (
                             "cloudflared NetworkPolicy egress rule must define ports:"
                         )
+                        inline_ports = m_ports.group(1).split("#", 1)[0].strip()
+                        assert not inline_ports, (
+                            f"cloudflared NetworkPolicy egress rule ports must be a non-empty YAML list, got {inline_ports!r}"
+                        )
+                        body_lines = []
+                        for line in r[m_ports.end():].splitlines():
+                            stripped = line.strip()
+                            if not stripped or stripped.startswith("#"):
+                                continue
+                            indent = len(line) - len(line.lstrip(" "))
+                            if indent <= 6 and not stripped.startswith("- "):
+                                break
+                            body_lines.append((indent, stripped))
+                        assert body_lines, (
+                            "cloudflared NetworkPolicy egress rule has empty ports:"
+                        )
+                        first_indent, first_text = body_lines[0]
+                        assert first_indent >= 6 and (
+                            first_text.startswith("- ") or first_text == "-"
+                        ), (
+                            f"cloudflared NetworkPolicy egress rule ports must be a YAML list, got {first_text!r}"
+                        )
+                        port_entries = []
+                        cur = None
+                        for indent, text in body_lines:
+                            if indent == first_indent and (
+                                text.startswith("- ") or text == "-"
+                            ):
+                                cur = (
+                                    [text[2:].strip()]
+                                    if text.startswith("- ") and text[2:].strip()
+                                    else []
+                                )
+                                port_entries.append(cur)
+                            elif cur is not None and indent > first_indent:
+                                cur.append(text)
+                            else:
+                                raise AssertionError(
+                                    f"cloudflared NetworkPolicy egress rule has unexpected ports line: {text!r}"
+                                )
+                        assert port_entries, (
+                            "cloudflared NetworkPolicy egress rule has empty ports:"
+                        )
+                        for entry in port_entries:
+                            has_numeric_port = False
+                            for kv in entry:
+                                kv_clean = kv.split("#", 1)[0].strip()
+                                if not kv_clean:
+                                    continue
+                                assert not re.match(r"^endPort\s*:", kv_clean), (
+                                    "cloudflared NetworkPolicy egress rule must not set endPort:"
+                                )
+                                m_port = re.match(r"^port\s*:\s*(.*)$", kv_clean)
+                                if m_port:
+                                    val = m_port.group(1).strip()
+                                    assert (
+                                        re.fullmatch(r"\d+", val)
+                                        and 1 <= int(val) <= 65535
+                                    ), (
+                                        f"cloudflared NetworkPolicy egress rule port must be numeric 1..65535, got {val!r}"
+                                    )
+                                    has_numeric_port = True
+                            assert has_numeric_port, (
+                                f"cloudflared NetworkPolicy egress rule port entry missing explicit numeric port: {entry!r}"
+                            )
                     rules_8444 = [r for r in rules if re.search(r"\bport:\s*8444\b", r)]
                     assert rules_8444, "cloudflared NetworkPolicy must allow egress to caddy on port 8444"
                     for r in rules_8444:

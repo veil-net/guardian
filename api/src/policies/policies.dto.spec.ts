@@ -800,6 +800,14 @@ describe('policies.dto', () => {
       expect(scrubBindings('entry "lan0@sec\\"ops" names no interface')).toBe(
         'entry "lan0@…" names no interface',
       );
+      // Sensitive terms ending in `\` or containing `@` must not eat the escape
+      // before structural scrubbing runs on Go `%q`-quoted bindings.
+      expect(
+        scrubBindings('entry "lan0@sec\\"ops" names no interface', ['sec\\']),
+      ).toBe('entry "lan0@…" names no interface');
+      expect(
+        scrubBindings('entry "lan0@a@b\\"c" names no interface', ['a@b\\']),
+      ).toBe('entry "lan0@…" names no interface');
       // Unquoted entry bindings containing a quote must still be scrubbed to the next whitespace/comma.
       expect(scrubBindings('entry lan0@sec"ops+team invalid')).toBe(
         'entry lan0@… invalid',

@@ -920,15 +920,27 @@ function unbound(entry: string): string {
 
 /**
  * Scrubs compartment names from anchor error strings before logging or storing:
- * submitted sensitive taint labels first (so multi-part `@a+b` labels with
- * valid punctuation like `:`, `;`, `'`, `"`, `)`, `]` leave no suffix), then
- * `@…` subnet bindings and Go `%q`-quoted taint validation errors.
+ * Go `%q`-quoted taint validation errors, `allow_taints`, and `@…` subnet
+ * bindings first (so a trailing-`\` or `@`-containing sensitive term cannot
+ * break quote-escape parsing), then submitted sensitive taint labels (so
+ * multi-part labels with valid punctuation like `:`, `;`, `'`, `"`, `)`, `]`
+ * leave no suffix).
  */
 export function scrubBindings(
   message: string,
   sensitive?: readonly string[],
 ): string {
-  let out = message;
+  let out = message
+    .replace(
+      /(?:(?:invalid|duplicate) taint(?: name)?|taint name[^:"]*:) "(?:\\.|[^"\\])*"/gi,
+      (match) => match.replace(/"(?:\\.|[^"\\])*"$/, '"…"'),
+    )
+    .replace(/allow_taints "(?:\\.|[^"\\])*"/gi, 'allow_taints "…"')
+    .replace(
+      /(\bentry "(?:\\.|[^"\\@])*@)(?:\\.|[^"\\])*"|@[^\s,]+/gi,
+      (_match, quotedEntryPrefix?: string) =>
+        quotedEntryPrefix ? `${quotedEntryPrefix}…"` : '@…',
+    );
   if (sensitive && sensitive.length > 0) {
     const ordered = [...sensitive]
       .filter((t) => t.length >= 1)
@@ -951,17 +963,7 @@ export function scrubBindings(
       }
     }
   }
-  return out
-    .replace(
-      /(?:(?:invalid|duplicate) taint(?: name)?|taint name[^:"]*:) "(?:\\.|[^"\\])*"/gi,
-      (match) => match.replace(/"(?:\\.|[^"\\])*"$/, '"…"'),
-    )
-    .replace(/allow_taints "(?:\\.|[^"\\])*"/gi, 'allow_taints "…"')
-    .replace(
-      /(\bentry "(?:\\.|[^"\\@])*@)(?:\\.|[^"\\])*"|@[^\s,]+/gi,
-      (_match, quotedEntryPrefix?: string) =>
-        quotedEntryPrefix ? `${quotedEntryPrefix}…"` : '@…',
-    );
+  return out;
 }
 
 function joinList(items: readonly string[], conjunction: 'and' | 'or'): string {
