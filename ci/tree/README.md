@@ -6,7 +6,7 @@ used by unit tests that parse or round-trip a committed credential sample
 a live secret.
 
 **Live CI suites (`api`, `system`, and `test:e2e`) run under binaries from
-`veil-net/anchor-releases` (both `latest` and `dev-latest` pin to the single
+`veil-net/anchor-public-releases` (both `latest` and `dev-latest` pin to the single
 production genesis) and a delegated offline test guardian credential
 (`GUARDIAN_DEV_TEST_CREDENTIAL` / `GUARDIAN_TEST_CREDENTIAL`), not this
 fixture.** Production (`latest`) and dev (`dev-latest`) `anchord`/`conflux`

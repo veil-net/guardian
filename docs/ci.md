@@ -37,9 +37,9 @@ repository Actions variable). `dev-latest` is also selectable via
 - Rejects pull requests targeting any branch other than `main`.
 - Rejects fork pull requests (since `ci.yml` does not execute on untrusted forks).
 - Verifies that `api/proto/anchor.lock.json` resolves to a commit published in
-  `veil-net/anchor-releases` (`latest` by default, or `dev-latest` when the PR
-  carries the `anchor-dev` label or `vars.CONFLUX_CHANNEL=dev-latest`) via a
-  read-only GitHub App token.
+  `veil-net/anchor-public-releases` (`latest` by default, or `dev-latest` when the PR
+  carries the `anchor-dev` label or `vars.CONFLUX_CHANNEL=dev-latest`). No App
+  secret is needed (`github.token` is passed only for rate limits).
 - Requires a fresh push after changing a pull request's base branch so `ci.yml`
   runs against the new base.
 
@@ -66,7 +66,7 @@ Every job runs inside containers:
 
 | Job | Checks |
 |---|---|
-| `anchor` | Fetches the selected channel's prebuilt `anchord`/`anchorctl` for `linux/amd64` from `veil-net/anchor-releases` via `ANCHOR_ACCESS_APP_*`, verifying SHA-256 digests and lockdown mode (`ci/anchor-pair.sh`) |
+| `anchor` | Fetches the selected channel's prebuilt `anchord`/`anchorctl` for `linux/amd64` from public `veil-net/anchor-public-releases`, verifying SHA-256 digests and lockdown mode (`ci/anchor-pair.sh`) |
 | `conflux` | Builds `conflux` at the selected channel's release commit embedding that pair (`ci/conflux-build.sh`) |
 | `api` | Full TypeScript typecheck (source, unit specs, and e2e specs) and Jest unit suite against the pinned `anchord` and `GUARDIAN_DEV_TEST_CREDENTIAL` |
 | `mcp` | TypeScript typecheck and unit tests for the MCP server |
@@ -84,7 +84,7 @@ directory or a running stack.
 ## Test binaries and CI guardian credential
 
 CI never accesses `veil-net/anchor` source code. Instead, `anchor` publishes
-prebuilt binaries to `veil-net/anchor-releases` (both `latest` and `dev-latest`
+prebuilt binaries to public `veil-net/anchor-public-releases` (both `latest` and `dev-latest`
 pin to the single production genesis, whose private key stays offline).
 Automated suites run against those binaries under a delegated offline test
 guardian credential (`GUARDIAN_DEV_TEST_CREDENTIAL` repository secret,
@@ -95,10 +95,10 @@ guardian credential (`GUARDIAN_DEV_TEST_CREDENTIAL` repository secret,
 Two helper scripts stage test binaries:
 
 - **`ci/anchor-pair.sh [--channel dev-latest|latest] OUT`:** downloads `linux/amd64`
-  `anchord` and lockdown `anchorctl` from `veil-net/anchor-releases` using
-  `ANCHOR_RELEASE_TOKEN` (minted in CI from `ANCHOR_ACCESS_APP_*`, or locally
-  via `gh auth token`), verifies SHA-256 digests against `manifest.json`, and
-  proves `anchorctl` is the lockdown build.
+  `anchord` and lockdown `anchorctl` from public `veil-net/anchor-public-releases`
+  (no token required; `ANCHOR_RELEASE_TOKEN`, `GITHUB_TOKEN`, `GH_TOKEN`, or
+  `gh auth token` is used only for API rate limits), verifies SHA-256 digests
+  against `manifest.json`, and proves `anchorctl` is the lockdown build.
 - **`ci/conflux-build.sh CONFLUX_SRC PAIR OUT`:** builds `conflux` at the
   channel's release commit embedding that pair.
 
@@ -109,7 +109,7 @@ proxy.
 Local invocation:
 
 ```console
-$ ci/anchor-pair.sh bin                                        # dev-latest from veil-net/anchor-releases
+$ ci/anchor-pair.sh bin                                        # dev-latest from veil-net/anchor-public-releases
 $ ci/conflux-build.sh ../conflux bin /tmp/conflux              # conflux at release commit
 $ GUARDIAN_TEST_CREDENTIAL=/path/to/dev.credentials \
     ci/run.sh node:26-trixie-slim api pnpm test                # unit suite on bin/

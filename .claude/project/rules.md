@@ -78,7 +78,7 @@ only when the user says so.
       made only by its spec (`conflux-node.sample.spec.ts`).
     - Never mint a genesis, a pin, or a realm credential without the user's
       explicit ask. Automated suites run pinned `dev-latest` binaries fetched
-      from `veil-net/anchor-releases` (`ci/anchor-pair.sh`, zero access to
+      from public `veil-net/anchor-public-releases` (`ci/anchor-pair.sh`, zero access to
       `veil-net/anchor` source) and `conflux` built around them, under an offline
       delegated dev-genesis test credential (`GUARDIAN_DEV_TEST_CREDENTIAL`),
       never an unpinned binary and never a production key. Nothing built for
@@ -142,8 +142,9 @@ only when the user says so.
 - Every check keeps running in a container through `ci/run.sh`, so the runner
   needs only Docker.
 - Keep the fork guard and the self-hosted `[self-hosted, Linux, X64, Docker]`
-  runner. CI holds only a read-only token on `veil-net/anchor-releases`
-  (`ANCHOR_ACCESS_APP_*`, zero access to `veil-net/anchor` source) and a
+  runner. Fetching anchor binaries and `proto/anchor/v1` from public
+  `veil-net/anchor-public-releases` requires no App secret (zero access to
+  `veil-net/anchor` source); CI holds only `GUARDIAN_DEV_TEST_CREDENTIAL` and a
   delegated offline dev-genesis test credential (`GUARDIAN_DEV_TEST_CREDENTIAL`).
 - CI runs on the pull request into `main`. Validate workflow changes locally
   (`actionlint`) before pushing them, and prove every change on that pull

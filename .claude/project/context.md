@@ -182,8 +182,9 @@ forks, and no paid tier anywhere.
   - Nodes get conflux from the console (`GET /conflux/:name`), every platform
     of the release the API runs.
   - Nothing binary is committed. `anchoradmin` never enters guardian. Automated
-    suites fetch `anchor`'s prebuilt `dev-latest` pair from `veil-net/anchor-releases`
-    via `ANCHOR_ACCESS_APP_*` (zero access to `veil-net/anchor` source code),
+    suites fetch `anchor`'s prebuilt pair (`latest` or `dev-latest`) from public
+    `veil-net/anchor-public-releases` (zero access to `veil-net/anchor` source code,
+    no App secret required),
     wrap it into `conflux`, and run under an offline delegated dev-genesis test
     credential (`GUARDIAN_DEV_TEST_CREDENTIAL`), leaving `ci/tree/` for schema
     and contract fixture tests.

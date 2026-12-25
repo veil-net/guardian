@@ -30,8 +30,8 @@ builds are pinned to a genesis realm.
 ## Tests
 
 Because `anchord` only signs beneath its compiled-in genesis pin, automated test
-suites fetch `anchor`'s prebuilt `dev-latest` pair from `veil-net/anchor-releases`
-into `../bin/` (`ci/anchor-pair.sh`, requiring read access to `veil-net/anchor-releases`
+suites fetch `anchor`'s prebuilt `dev-latest` pair from public `veil-net/anchor-public-releases`
+into `../bin/` (`ci/anchor-pair.sh`, no token required)
 only — never `veil-net/anchor` source) and run under a matching offline delegated
 test guardian credential (`GUARDIAN_TEST_CREDENTIAL`). If either is missing, tests
 fail explicitly rather than skipping (`src/testing/credential.ts`).
@@ -71,7 +71,7 @@ start of the next run) and builds the test API image from there.
 `src/anchor/gen/`.
 
 ```bash
-pnpm proto:sync    # sync from ../../anchor-releases or ../../anchor (or ANCHOR_REPO) and update anchor.lock.json
+pnpm proto:sync    # sync from ../../anchor-public-releases, ../../anchor-releases, or ../../anchor (or ANCHOR_REPO) and update anchor.lock.json
 pnpm proto         # regenerate src/anchor/gen with pinned protoc
 pnpm proto:check   # verify proto files, lockfile, and generated code are in sync
 ```
