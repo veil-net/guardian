@@ -382,10 +382,7 @@ function parseRefusal(value: unknown): ConfluxRefusal | null {
   return { tag: r.tag, commit: r.commit, reason: r.reason, at: r.at };
 }
 
-/**
- * `refused.json`, accepting either `{ ids, last }` or a legacy `number[]`.
- * Anything unreadable is no refusals.
- */
+/** `refused.json` (`{ ids, last }`). Anything unreadable is no refusals. */
 function readRefusals(confluxDir: string): Refusals {
   let parsed: unknown;
   try {
@@ -393,13 +390,7 @@ function readRefusals(confluxDir: string): Refusals {
   } catch {
     return { ids: [], last: null };
   }
-  if (Array.isArray(parsed)) {
-    return {
-      ids: parsed.filter((id): id is number => Number.isInteger(id)),
-      last: null,
-    };
-  }
-  if (!parsed || typeof parsed !== 'object') {
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
     return { ids: [], last: null };
   }
   const kept = parsed as { ids?: unknown; last?: unknown };

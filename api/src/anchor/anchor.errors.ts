@@ -275,14 +275,6 @@ export function anchorReason(error: ServiceError): Reason {
  * genesis-pin mismatch).
  */
 export function isExpiredDelegationError(error: unknown): boolean {
-  const cause = error instanceof Error ? error.cause : undefined;
-  if (
-    isServiceError(cause) &&
-    anchorReason(cause) === Reason.REASON_CRED_REFUSED &&
-    /expired/i.test(cause.details)
-  ) {
-    return true;
-  }
   return (
     (error instanceof BadRequestException ||
       error instanceof ConflictException) &&

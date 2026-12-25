@@ -10,7 +10,12 @@ import {
 import { status } from '@grpc/grpc-js';
 
 import { refusal } from '../testing/anchord.errors';
-import { anchorReason, isPinnedRefusal, mapGrpcError } from './anchor.errors';
+import {
+  anchorReason,
+  isExpiredDelegationError,
+  isPinnedRefusal,
+  mapGrpcError,
+} from './anchor.errors';
 import { Reason } from './gen/anchor/v1/common';
 
 describe('anchorReason', () => {
@@ -246,6 +251,20 @@ describe('mapGrpcError', () => {
       expect(mapped).toBeInstanceOf(ForbiddenException);
       expect(mapped.message).toBe(message);
     }
+    expect(errors).toEqual([]);
+  });
+
+  it('matches expired-delegation refusals mapped from INVALID_ARGUMENT without a cause', () => {
+    const mapped = mapGrpcError(
+      refusal(
+        status.INVALID_ARGUMENT,
+        'issuing: credential expired: parent link 0 expired 5 seconds ago',
+        Reason.REASON_CRED_REFUSED,
+      ),
+    );
+    expect(mapped).toBeInstanceOf(BadRequestException);
+    expect(mapped.cause).toBeUndefined();
+    expect(isExpiredDelegationError(mapped)).toBe(true);
     expect(errors).toEqual([]);
   });
 });
