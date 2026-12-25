@@ -284,6 +284,27 @@ export function markSnapshot(result: unknown): unknown {
   return { notice: NOTICE, ...out };
 }
 
+/** A data-operation audit row's free-form remote/host-chosen text fields. */
+export const DATA_OP_UNTRUSTED = [
+  'objectId',
+  'callerRealmPath',
+  'bucket',
+  'manifestVersion',
+  'pqcSuite',
+];
+
+/** A page of data-operation audit rows (`{ items, nextCursor }`) with untrusted fields marked. */
+export function markDataOps(result: unknown): unknown {
+  if (!isJson(result) || !Array.isArray(result.items)) return result;
+  return {
+    notice: NOTICE,
+    ...result,
+    items: (result.items as unknown[]).map((item) =>
+      isJson(item) ? marked(item, DATA_OP_UNTRUSTED) : item,
+    ),
+  };
+}
+
 /** A summary's or a comparison's groups; the API's list names group keys, and is folded in. */
 export function markGroups(result: unknown): unknown {
   if (!isJson(result) || !Array.isArray(result.groups)) return result;
