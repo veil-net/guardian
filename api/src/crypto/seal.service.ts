@@ -11,7 +11,10 @@ import { seal, unseal, type Sealed, type SealKey } from './seal';
  * column (`sealedAt`): each realm's root seed, each admin node's and each node's
  * identity seed, each node's renewal secret, collector secret, compartments and
  * the move it holds, the telemetry secret and this guardian's renewal token,
- * each certificate authority's key passphrase, and the evidence signing keys.
+ * each certificate authority's key passphrase, the evidence signing keys,
+ * IdP connector secrets (`idp_connectors.sealed_client_secret`,
+ * `idp_connectors.sealed_webhook_secret`, `idp_connectors.sealed_scim_token`),
+ * and SIEM forwarder bearer tokens (`siem_forwarders.sealed_auth_token`).
  */
 @Injectable()
 export class SealService {

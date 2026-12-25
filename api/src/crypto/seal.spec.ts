@@ -4,8 +4,10 @@ import {
   adminNodes,
   certAuthorities,
   guardian,
+  idpConnectors,
   nodes,
   realms,
+  siemForwarders,
   signingKeys,
 } from '../database/schema';
 import { seal, sealedAt, toSealKey, unseal } from './seal';
@@ -127,6 +129,10 @@ describe('sealedAt', () => {
       sealedAt(adminNodes.identitySeed, 'anchorabc'),
       sealedAt(certAuthorities.passphrase, 'issuing'),
       sealedAt(signingKeys.privateKey, 'ab12'),
+      sealedAt(idpConnectors.sealedClientSecret, 'idp-1'),
+      sealedAt(idpConnectors.sealedWebhookSecret, 'idp-1'),
+      sealedAt(idpConnectors.sealedScimToken, 'idp-1'),
+      sealedAt(siemForwarders.sealedAuthToken, 'siem-1'),
     ]).toEqual([
       'guardian.renewal_token/guardian',
       'guardian.telemetry_secret/guardian',
@@ -139,6 +145,10 @@ describe('sealedAt', () => {
       'admin_nodes.identity_seed/anchorabc',
       'cert_authorities.passphrase/issuing',
       'signing_keys.private_key/ab12',
+      'idp_connectors.sealed_client_secret/idp-1',
+      'idp_connectors.sealed_webhook_secret/idp-1',
+      'idp_connectors.sealed_scim_token/idp-1',
+      'siem_forwarders.sealed_auth_token/siem-1',
     ]);
   });
 });
