@@ -249,3 +249,34 @@ test("extending a honeypot redirect policy requires node-control:write (admin on
   }
   expect(api("POST", `/realms/lab/policies/${id}/extend`, { notAfter: extended }, ADMIN).status).toBe(200)
 })
+
+test("data audit uses an opaque keyset cursor and rejects malformed cursors with 400", () => {
+  const api = backend()
+  const page1 = api("GET", "/data/audit", undefined, ADMIN, "limit=2")
+  expect(page1.status).toBe(200)
+  expect(page1.body.items).toHaveLength(2)
+  const cursor = page1.body.nextCursor as string
+  expect(cursor).toBeTruthy()
+  // Opaque base64url timestamp|uuid cursor, never a numeric offset.
+  expect(cursor).not.toMatch(/^\d+$/)
+  const decoded = Buffer.from(cursor, "base64url").toString("utf8")
+  expect(decoded).toContain("|")
+
+  const page2 = api("GET", "/data/audit", undefined, ADMIN, `limit=2&cursor=${encodeURIComponent(cursor)}`)
+  expect(page2.status).toBe(200)
+  expect(page2.body.items).toHaveLength(2)
+  const ids1 = new Set((page1.body.items as { id: string }[]).map((x) => x.id))
+  for (const item of page2.body.items as { id: string }[]) expect(ids1.has(item.id)).toBe(false)
+
+  // Inclusive `to` matches the exact observedAt instant of the second item.
+  const exactTo = (page1.body.items as { observedAt: string }[])[1].observedAt
+  const bounded = api("GET", "/data/audit", undefined, ADMIN, `limit=50&to=${encodeURIComponent(exactTo)}`)
+  expect(bounded.status).toBe(200)
+  expect((bounded.body.items as { id: string }[]).some((x) => x.id === (page1.body.items as { id: string }[])[1].id)).toBe(true)
+
+  for (const bad of ["0", "not-a-cursor", Buffer.from("invalid-date|5f1c0a2e-0000-4000-8000-0000000de001").toString("base64url"), Buffer.from("2026-09-23T00:00:00.000Z|not-a-uuid").toString("base64url")]) {
+    const refused = api("GET", "/data/audit", undefined, ADMIN, `cursor=${encodeURIComponent(bad)}`)
+    expect(refused.status, bad).toBe(400)
+    expect(refused.body.message, bad).toBe("Invalid cursor.")
+  }
+})

@@ -1,45 +1,125 @@
 /**
  * The fixtures' answer to a paged record (`?from&to&limit&cursor`), as the API
- * gives it: newest first by `(at, id)`, `from` inclusive and `to` exclusive,
- * and a cursor naming the last row of the page. The fixture's cursor is its
- * own; the console hands it back unread, as it does the API's.
+ * gives it: newest first by `(at, id)`, `from` inclusive and `to` exclusive
+ * (or inclusive when `toInclusive` is set), and a cursor naming the last row
+ * of the page. The fixture's cursor is its own; the console hands it back
+ * unread, as it does the API's.
  */
 import { csvLine, today } from "@/lib/guardian/exports"
+import { FixtureRefusal } from "@/lib/server/fixture-refusal"
 
 export interface PagedRow {
   at: string
   id: string
 }
 
-const newestFirst = (a: PagedRow, b: PagedRow) => b.at.localeCompare(a.at) || b.id.localeCompare(a.id)
+export interface FixturePageOptions<K extends string = "at"> {
+  atKey?: K
+  toInclusive?: boolean
+  defaultLimit?: number
+  maxLimit?: number
+  strictCursor?: boolean
+  onInvalidCursor?: (message: string) => Error
+}
 
-function inRange<T extends PagedRow>(rows: T[], query: URLSearchParams): T[] {
-  const from = query.get("from")
-  const to = query.get("to")
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+
+const readAt = <T>(row: T, atKey: string): string => String((row as Record<string, unknown>)[atKey] ?? "")
+
+const newestFirst =
+  (atKey: string) =>
+  <T extends { id: string }>(a: T, b: T) => {
+    const dt = Date.parse(readAt(b, atKey)) - Date.parse(readAt(a, atKey))
+    if (dt !== 0) return dt
+    return b.id < a.id ? -1 : b.id > a.id ? 1 : 0
+  }
+
+function inRange<T extends { id: string }>(
+  rows: T[],
+  query: URLSearchParams,
+  atKey = "at",
+  toInclusive = false
+): T[] {
+  const from = query.get("from")?.trim() || ""
+  const to = query.get("to")?.trim() || ""
   const fromMs = from ? new Date(from).getTime() : -Infinity
   const toMs = to ? new Date(to).getTime() : Infinity
   return rows
     .filter((r) => {
-      const t = new Date(r.at).getTime()
-      return t >= fromMs && t < toMs
+      const t = new Date(readAt(r, atKey)).getTime()
+      return t >= fromMs && (toInclusive ? t <= toMs : t < toMs)
     })
-    .sort(newestFirst)
+    .sort(newestFirst(atKey))
 }
 
-export function fixturePage<T extends PagedRow>(rows: T[], query: URLSearchParams): { items: T[]; next: string | null } {
-  const limit = Math.min(Math.max(Number(query.get("limit") ?? 100) || 100, 1), 1000)
-  const sorted = inRange(rows, query)
+function decodeCursor(cursor: string, requireUuidId: boolean): { atMs: number; atRaw: string; id: string } | null {
+  try {
+    const raw = Buffer.from(cursor, "base64url").toString("utf8")
+    const sep = raw.indexOf("|")
+    if (sep <= 0) return null
+    const atRaw = raw.slice(0, sep)
+    const d = new Date(atRaw)
+    const id = raw.slice(sep + 1)
+    if (Number.isNaN(d.getTime()) || !id) return null
+    if (requireUuidId && !UUID_RE.test(id)) return null
+    return { atMs: d.getTime(), atRaw, id }
+  } catch {
+    return null
+  }
+}
+
+export function fixturePage<T extends PagedRow>(
+  rows: T[],
+  query: URLSearchParams,
+  options?: FixturePageOptions<"at">
+): { items: T[]; next: string | null }
+export function fixturePage<K extends string, T extends { id: string } & Record<K, string>>(
+  rows: T[],
+  query: URLSearchParams,
+  options: FixturePageOptions<K> & { atKey: K }
+): { items: T[]; next: string | null }
+export function fixturePage<T extends { id: string }>(
+  rows: T[],
+  query: URLSearchParams,
+  options: FixturePageOptions<string> = {}
+): { items: T[]; next: string | null } {
+  const atKey = options.atKey ?? "at"
+  const toInclusive = options.toInclusive ?? false
+  const defaultLimit = options.defaultLimit ?? 100
+  const maxLimit = options.maxLimit ?? 1000
+  const strictCursor = options.strictCursor ?? false
+
+  const limit = Math.min(Math.max(Number(query.get("limit") ?? defaultLimit) || defaultLimit, 1), maxLimit)
+  const sorted = inRange(rows, query, atKey, toInclusive)
   const cursor = query.get("cursor")
   let start = 0
   if (cursor) {
-    const [at, id] = Buffer.from(cursor, "base64url").toString("utf8").split("|")
-    start = sorted.findIndex((r) => r.at < at || (r.at === at && r.id < id))
+    const parsed = decodeCursor(cursor, strictCursor)
+    if (!parsed) {
+      if (strictCursor) {
+        const message = "Invalid cursor."
+        throw options.onInvalidCursor ? options.onInvalidCursor(message) : new FixtureRefusal(400, message)
+      }
+      const [at, id] = Buffer.from(cursor, "base64url").toString("utf8").split("|")
+      start = sorted.findIndex((r) => {
+        const rAt = readAt(r, atKey)
+        return rAt < at || (rAt === at && r.id < id)
+      })
+    } else {
+      start = sorted.findIndex((r) => {
+        const rMs = Date.parse(readAt(r, atKey))
+        return rMs < parsed.atMs || (rMs === parsed.atMs && r.id < parsed.id)
+      })
+    }
     if (start < 0) start = sorted.length
   }
   const items = sorted.slice(start, start + limit)
   const last = items[items.length - 1]
   const more = start + limit < sorted.length
-  return { items, next: more && last ? Buffer.from(`${last.at}|${last.id}`, "utf8").toString("base64url") : null }
+  return {
+    items,
+    next: more && last ? Buffer.from(`${readAt(last, atKey)}|${last.id}`, "utf8").toString("base64url") : null,
+  }
 }
 
 /** A whole period of a record as CSV, newest first, as the API streams it. */

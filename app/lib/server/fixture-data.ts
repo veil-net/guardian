@@ -23,6 +23,7 @@ import {
   type ApiDataSimulationResult,
 } from "@/lib/guardian/data"
 import { DAY, FIXTURE_NOW } from "@/lib/guardian/format"
+import { fixturePage } from "@/lib/server/fixture-paging"
 
 const isRecord = (v: unknown): v is Record<string, unknown> =>
   typeof v === "object" && v !== null && !Array.isArray(v)
@@ -932,16 +933,12 @@ export function createFixtureData(deps: {
     const outcome = query.get("outcome")?.trim().toLowerCase() || ""
     const nodeId = query.get("nodeId")?.trim() || ""
     const callerAnchorId = query.get("callerAnchorId")?.trim() || ""
-    const from = query.get("from")?.trim() || ""
-    const to = query.get("to")?.trim() || ""
-    const limit = Math.min(200, Math.max(1, Number(query.get("limit") ?? 50) || 50))
-    const offset = Number(query.get("cursor") ?? 0) || 0
 
     if (ownedNodeIds !== null && (ownedNodeIds.size === 0 || (nodeId && !ownedNodeIds.has(nodeId)))) {
       return { items: [], nextCursor: null }
     }
 
-    let rows = ops.filter((o) => {
+    const rows = ops.filter((o) => {
       if (realmIds !== null && !realmIds.includes(o.realmId)) return false
       if (ownedNodeIds !== null && (o.nodeId === null || !ownedNodeIds.has(o.nodeId))) {
         return false
@@ -951,14 +948,17 @@ export function createFixtureData(deps: {
       if (outcome && o.outcome.toLowerCase() !== outcome) return false
       if (nodeId && o.nodeId !== nodeId) return false
       if (callerAnchorId && o.callerAnchorId !== callerAnchorId) return false
-      if (from && Date.parse(o.observedAt) < Date.parse(from)) return false
-      if (to && Date.parse(o.observedAt) > Date.parse(to)) return false
       return true
     })
-    rows = [...rows].sort((a, b) => Date.parse(b.observedAt) - Date.parse(a.observedAt))
-    const slice = rows.slice(offset, offset + limit)
-    const nextCursor = offset + limit < rows.length ? String(offset + limit) : null
-    return { items: slice, nextCursor }
+    const page = fixturePage(rows, query, {
+      atKey: "observedAt",
+      toInclusive: true,
+      defaultLimit: 50,
+      maxLimit: 200,
+      strictCursor: true,
+      onInvalidCursor: (message) => deps.refusal(400, message),
+    })
+    return { items: page.items, nextCursor: page.next }
   }
 
   return {
