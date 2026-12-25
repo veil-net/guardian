@@ -164,9 +164,11 @@ def main():
     known = secrets_in(secrets_dir) if os.path.isdir(secrets_dir) else set()
     if os.path.exists(state_path):
         try:
-            strings_in(json.load(open(state_path, encoding="utf-8")), known)
-        except ValueError:
-            pass
+            with open(state_path, encoding="utf-8") as fh:
+                strings_in(json.load(fh), known)
+        except (OSError, ValueError) as e:
+            print(f"redact: failed to read {state_path}: {e}", file=sys.stderr)
+            sys.exit(1)
     # Longest first, so a secret containing another is replaced whole.
     ordered = sorted(known, key=len, reverse=True)
 
