@@ -12,7 +12,7 @@ import {
   GuardianApiClient,
   GuardianApiError,
 } from '../guardian/guardian-api.client';
-import { markInventory, registerHuntTools } from './mcp.hunt';
+import { markInventory, markSnapshot, registerHuntTools } from './mcp.hunt';
 import { registerPlanTools } from './mcp.plan';
 import {
   INVENTORY_WINDOW,
@@ -1619,14 +1619,18 @@ export function registerGuardianTools(
           },
           annotations: READ_ONLY,
         },
-        ({ realmId, nodeId, includeCbom, maxEntries }) =>
-          api.post(
-            `/realms/${encodeURIComponent(realmId)}/nodes/${encodeURIComponent(nodeId)}/snapshot`,
-            ctx,
-            {
-              ...(canCbom && includeCbom !== undefined ? { includeCbom } : {}),
-              ...(maxEntries !== undefined ? { maxEntries } : {}),
-            },
+        async ({ realmId, nodeId, includeCbom, maxEntries }) =>
+          markSnapshot(
+            await api.post(
+              `/realms/${encodeURIComponent(realmId)}/nodes/${encodeURIComponent(nodeId)}/snapshot`,
+              ctx,
+              {
+                ...(canCbom && includeCbom !== undefined
+                  ? { includeCbom }
+                  : {}),
+                ...(maxEntries !== undefined ? { maxEntries } : {}),
+              },
+            ),
           ),
       );
     }
