@@ -26,6 +26,7 @@ import {
   type DataACLPolicySpec,
 } from '../anchor/gen/anchor/v1/node';
 import type { Actor } from '../common/actor';
+import { decodeCursor, encodeCursor } from '../common/paging';
 import { KeyedTurns } from '../common/turns';
 import {
   DRIZZLE,
@@ -322,29 +323,6 @@ export function evaluateDataAccess(input: {
     reason: 'default_deny',
     ruleId: activeAcl.id,
   };
-}
-
-function encodeCursor(observedAt: Date, id: string): string {
-  return Buffer.from(`${observedAt.toISOString()}|${id}`, 'utf8').toString(
-    'base64url',
-  );
-}
-
-const UUID_RE =
-  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-
-function decodeCursor(cursor: string): { observedAt: Date; id: string } | null {
-  try {
-    const raw = Buffer.from(cursor, 'base64url').toString('utf8');
-    const sep = raw.indexOf('|');
-    if (sep <= 0) return null;
-    const d = new Date(raw.slice(0, sep));
-    const id = raw.slice(sep + 1);
-    if (Number.isNaN(d.getTime()) || !UUID_RE.test(id)) return null;
-    return { observedAt: d, id };
-  } catch {
-    return null;
-  }
 }
 
 @Injectable()
@@ -1406,12 +1384,6 @@ export class DataNodesService {
     if (!loaded || loaded.status === 'deleted') {
       throw new NotFoundException('Data freeze not found.');
     }
-    const loadedSpec = loaded.spec as unknown as Partial<DataFreezeSpec>;
-    if (loadedSpec.decoyBucket && !canDecoy) {
-      throw new ForbiddenException(
-        'Removing a decoy-bucket redirect requires both data-nodes:write and node-control:write permissions.',
-      );
-    }
 
     return this.turns.run(
       `${realmId}:data-freeze:${loaded.targetKey}:${loaded.targetSecondary}`,
@@ -1562,12 +1534,11 @@ export class DataNodesService {
 
     if (query.cursor) {
       const cur = decodeCursor(query.cursor);
-      if (!cur) throw new BadRequestException('Invalid cursor.');
       conds.push(
         or(
-          lt(dataOpRecords.observedAt, cur.observedAt),
+          lt(dataOpRecords.observedAt, cur.at),
           and(
-            eq(dataOpRecords.observedAt, cur.observedAt),
+            eq(dataOpRecords.observedAt, cur.at),
             lt(dataOpRecords.id, cur.id),
           ),
         )!,
@@ -1587,7 +1558,9 @@ export class DataNodesService {
     return {
       items: page.map(toDataOpView),
       nextCursor:
-        hasMore && last ? encodeCursor(last.observedAt, last.id) : null,
+        hasMore && last
+          ? encodeCursor({ at: last.observedAt, id: last.id })
+          : null,
     };
   }
 
@@ -1668,62 +1641,70 @@ export class DataNodesService {
   }
 
   /** DB-truth reconciliation: only falls back to delete on lapsed expiry or BadRequestException. */
-  private async reconcileAclWireToDb(
+  private async reconcileWireToDb<S>(
     realmId: string,
-    bucket: string,
+    label: string,
+    opts: {
+      findLive: () => Promise<RealmPolicyRow | null>;
+      prepare: (
+        row: RealmPolicyRow,
+      ) => { spec: S; sensitive?: readonly string[] } | null;
+      publish: (
+        client: AdminNodeClient,
+        spec: S,
+        notAfter: Date | null,
+      ) => Promise<unknown>;
+      remove: (client: AdminNodeClient) => Promise<unknown>;
+    },
   ): Promise<void> {
     let live: RealmPolicyRow | null;
     try {
-      live = await this.findLiveAclByBucket(realmId, bucket);
+      live = await opts.findLive();
     } catch (readErr) {
       this.logger.error(
-        `Failed to read DB truth while reconciling data ACL for ${realmId}: ${scrubBindings(readErr instanceof Error ? readErr.message : String(readErr))}`,
+        `Failed to read DB truth while reconciling ${label} for ${realmId}: ${scrubBindings(readErr instanceof Error ? readErr.message : String(readErr))}`,
       );
       return;
     }
 
     if (live && live.status === 'active' && !isPast(live.notAfter)) {
-      const checked = validateDataAclSpec(live.spec);
-      if (checked.error || !checked.spec) {
+      const prepared = opts.prepare(live);
+      if (!prepared) {
         // Only delete on invalid/BadRequest spec, never on transient/403/404/409/5xx.
-        await this.deleteAclWireBestEffort(realmId, bucket);
+        await this.deleteWireBestEffort(realmId, label, opts.remove);
         return;
       }
-      const sensitive = collectDataAclTaints(checked.spec);
       try {
         await this.adminNodes.withPower(
           realmId,
           'data',
           (client: AdminNodeClient) =>
-            client.publishDataAcl(
-              toProtoDataAcl(checked.spec!),
-              toNanos(live.notAfter),
-              DATA_TIMEOUT_MS,
-            ),
+            opts.publish(client, prepared.spec, live.notAfter),
         );
       } catch (err) {
         if (controlError(err) instanceof BadRequestException) {
-          await this.deleteAclWireBestEffort(realmId, bucket);
+          await this.deleteWireBestEffort(realmId, label, opts.remove);
           return;
         }
         this.logger.error(
-          `Failed to restore data ACL wire state for ${realmId}: ${scrubBindings(err instanceof Error ? err.message : String(err), sensitive)}`,
+          `Failed to restore ${label} wire state for ${realmId}: ${scrubBindings(err instanceof Error ? err.message : String(err), prepared.sensitive)}`,
         );
       }
       return;
     }
 
-    await this.deleteAclWireBestEffort(realmId, bucket);
+    await this.deleteWireBestEffort(realmId, label, opts.remove);
   }
 
-  private async deleteAclWireBestEffort(
+  private async deleteWireBestEffort(
     realmId: string,
-    bucket: string,
+    label: string,
+    remove: (client: AdminNodeClient) => Promise<unknown>,
   ): Promise<void> {
     try {
       await this.adminNodes.withPower(realmId, 'data', async (client) => {
         try {
-          await client.deleteDataAcl(bucket, DATA_TIMEOUT_MS);
+          await remove(client);
         } catch (err) {
           if (isMissingWirePolicyError(err)) return;
           throw err;
@@ -1731,71 +1712,45 @@ export class DataNodesService {
       });
     } catch (err) {
       this.logger.error(
-        `Failed to delete stale data ACL wire state for ${realmId}: ${scrubBindings(err instanceof Error ? err.message : String(err))}`,
+        `Failed to delete stale ${label} wire state for ${realmId}: ${scrubBindings(err instanceof Error ? err.message : String(err))}`,
       );
     }
   }
 
-  /** DB-truth reconciliation: only falls back to delete on lapsed expiry or BadRequestException. */
-  private async reconcileFreezeWireToDb(
-    realmId: string,
-    bucket: string,
-    suspect: string,
-  ): Promise<void> {
-    let live: RealmPolicyRow | null;
-    try {
-      live = await this.findLiveFreeze(realmId, bucket, suspect);
-    } catch (readErr) {
-      this.logger.error(
-        `Failed to read DB truth while reconciling data freeze for ${realmId}: ${scrubBindings(readErr instanceof Error ? readErr.message : String(readErr))}`,
-      );
-      return;
-    }
-
-    if (live && live.status === 'active' && !isPast(live.notAfter)) {
-      try {
-        const spec = live.spec as unknown as DataFreezeSpec;
-        await this.adminNodes.withPower(realmId, 'data', (client) =>
-          client.publishDataFreeze(
-            spec,
-            toNanos(live.notAfter),
-            DATA_TIMEOUT_MS,
-          ),
-        );
-      } catch (err) {
-        if (controlError(err) instanceof BadRequestException) {
-          await this.deleteFreezeWireBestEffort(realmId, bucket, suspect);
-          return;
-        }
-        this.logger.error(
-          `Failed to restore data freeze wire state for ${realmId}: ${scrubBindings(err instanceof Error ? err.message : String(err))}`,
-        );
-      }
-      return;
-    }
-
-    await this.deleteFreezeWireBestEffort(realmId, bucket, suspect);
+  private reconcileAclWireToDb(realmId: string, bucket: string): Promise<void> {
+    return this.reconcileWireToDb(realmId, 'data ACL', {
+      findLive: () => this.findLiveAclByBucket(realmId, bucket),
+      prepare: (live) => {
+        const checked = validateDataAclSpec(live.spec);
+        if (checked.error || !checked.spec) return null;
+        return {
+          spec: checked.spec,
+          sensitive: collectDataAclTaints(checked.spec),
+        };
+      },
+      publish: (client, spec, notAfter) =>
+        client.publishDataAcl(
+          toProtoDataAcl(spec),
+          toNanos(notAfter),
+          DATA_TIMEOUT_MS,
+        ),
+      remove: (client) => client.deleteDataAcl(bucket, DATA_TIMEOUT_MS),
+    });
   }
 
-  private async deleteFreezeWireBestEffort(
+  private reconcileFreezeWireToDb(
     realmId: string,
     bucket: string,
     suspect: string,
   ): Promise<void> {
-    try {
-      await this.adminNodes.withPower(realmId, 'data', async (client) => {
-        try {
-          await client.deleteDataFreeze(bucket, suspect, DATA_TIMEOUT_MS);
-        } catch (err) {
-          if (isMissingWirePolicyError(err)) return;
-          throw err;
-        }
-      });
-    } catch (err) {
-      this.logger.error(
-        `Failed to delete stale data freeze wire state for ${realmId}: ${scrubBindings(err instanceof Error ? err.message : String(err))}`,
-      );
-    }
+    return this.reconcileWireToDb(realmId, 'data freeze', {
+      findLive: () => this.findLiveFreeze(realmId, bucket, suspect),
+      prepare: (live) => ({ spec: live.spec as unknown as DataFreezeSpec }),
+      publish: (client, spec, notAfter) =>
+        client.publishDataFreeze(spec, toNanos(notAfter), DATA_TIMEOUT_MS),
+      remove: (client) =>
+        client.deleteDataFreeze(bucket, suspect, DATA_TIMEOUT_MS),
+    });
   }
 }
 

@@ -1,3 +1,6 @@
+import { BadRequestException } from '@nestjs/common';
+
+import { encodeCursor } from '../common/paging';
 import type { Database } from '../database/database.module';
 import { dataOpRecords, nodes } from '../database/schema';
 import type { AdminNodeService } from '../observability/admin-node.service';
@@ -66,5 +69,78 @@ describe('DataNodesService.queryAudit scoping', () => {
     );
     expect(res).toEqual({ items: [], nextCursor: null });
     expect(queriedOps).toBe(false);
+  });
+
+  it('rejects invalid cursors with the shared paging error and returns nextCursor encoded via encodeCursor', async () => {
+    const db = {
+      select: () => ({
+        from: () => ({
+          where: () => ({
+            orderBy: () => ({
+              limit: () => Promise.resolve([]),
+            }),
+          }),
+        }),
+      }),
+    } as unknown as Database;
+    const svc = new DataNodesService(
+      db,
+      {} as AdminNodeService,
+      {} as ControlEventsService,
+      {} as PrometheusClient,
+    );
+
+    await expect(
+      svc.queryAudit([REALM_ID], { cursor: 'not-a-cursor' }, null),
+    ).rejects.toThrow(new BadRequestException('The cursor is invalid.'));
+
+    const nonCanonical = Buffer.from(
+      `2026-01-01T00:00:00Z|${OWNED_NODE}`,
+      'utf8',
+    ).toString('base64url');
+    await expect(
+      svc.queryAudit([REALM_ID], { cursor: nonCanonical }, null),
+    ).rejects.toThrow(new BadRequestException('The cursor is invalid.'));
+
+    const rowAt = new Date('2026-01-02T03:04:05.678Z');
+    const row = {
+      id: OWNED_NODE,
+      realmId: REALM_ID,
+      nodeId: OWNED_NODE,
+      op: 'GET',
+      outcome: 'ok',
+      callerAnchorId: null,
+      callerRealmPath: null,
+      bucket: 'backups',
+      objectId: 'obj',
+      manifestVersion: null,
+      shardIndex: null,
+      bytes: 10,
+      latencyMs: null,
+      ruleId: null,
+      grantId: null,
+      pqcSuite: null,
+      observedAt: rowAt,
+    };
+    const dbWithMore = {
+      select: () => ({
+        from: () => ({
+          where: () => ({
+            orderBy: () => ({
+              limit: () => Promise.resolve([row, { ...row, id: OTHER_NODE }]),
+            }),
+          }),
+        }),
+      }),
+    } as unknown as Database;
+    const svcWithMore = new DataNodesService(
+      dbWithMore,
+      {} as AdminNodeService,
+      {} as ControlEventsService,
+      {} as PrometheusClient,
+    );
+    const page = await svcWithMore.queryAudit([REALM_ID], { limit: 1 }, null);
+    expect(page.items).toHaveLength(1);
+    expect(page.nextCursor).toBe(encodeCursor({ at: rowAt, id: OWNED_NODE }));
   });
 });
