@@ -897,6 +897,9 @@ export function createFixturePolicies(deps: FixturePoliciesDeps) {
       }
 
       if (method === "POST" && action === "extend") {
+        if (row.kind === "redirect" && !canRedirect) {
+          throw deps.refusal(403, "Honeypot redirect policies require node-control:write permission.")
+        }
         if (row.status === "expired") {
           throw deps.refusal(409, "Expired policies cannot be modified; publish a new policy instead.")
         }

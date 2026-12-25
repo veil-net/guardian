@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto"
 import { expect, test } from "@playwright/test"
 
 import type { ApiAgentAccountChange, ApiServiceAccount, ApiSignIn } from "@/lib/guardian/api-types"
+import { FIXTURE_NOW } from "@/lib/guardian/format"
 import { fixtureBackendFor } from "@/lib/server/fixture-backend"
 
 // The fixture backend itself, not a screen: one project runs it.
@@ -221,4 +222,30 @@ test("whoever reads everyone's certificates may still change only what the API l
   // as the API judges the writer.
   expect(may(ADMIN, "bench-1.lab.example.gov")).toBe(true)
   expect(may({ role: "auditor" }, "bench-1.lab.example.gov")).toBe(false)
+})
+
+test("extending a honeypot redirect policy requires node-control:write (admin only)", () => {
+  const api = backend()
+  const notAfter = new Date(FIXTURE_NOW + 3_600_000).toISOString()
+  const created = api(
+    "POST",
+    "/realms/lab/policies",
+    {
+      kind: "redirect",
+      name: "Bench redirect",
+      targetNodeId: "n-bench-1",
+      notAfter,
+      spec: { honeypotNodeId: "n-bench-2", proto: 6 },
+    },
+    ADMIN
+  )
+  expect(created.status).toBe(200)
+  const id = created.body.id as string
+  const extended = new Date(FIXTURE_NOW + 7_200_000).toISOString()
+  for (const caller of [MANAGER, SCOPED]) {
+    const refused = api("POST", `/realms/lab/policies/${id}/extend`, { notAfter: extended }, caller)
+    expect(refused.status).toBe(403)
+    expect(refused.body.message).toBe("Honeypot redirect policies require node-control:write permission.")
+  }
+  expect(api("POST", `/realms/lab/policies/${id}/extend`, { notAfter: extended }, ADMIN).status).toBe(200)
 })
