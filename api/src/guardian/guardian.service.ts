@@ -467,9 +467,11 @@ export class GuardianService
   }
 
   /**
-   * Adopted with a warning, never refused for expiry alone: existing anchors
+   * Warns when a realm's delegation is expired or severed: existing anchors
    * keep communicating in their cut subtree, while new issuance and renewal
-   * beneath the expired link pause until a fresh delegation is adopted.
+   * beneath the lapsed link pause until a fresh delegation is adopted. (Fresh
+   * adoption itself requires a live delegation because `anchord` refuses
+   * signing the verification probe beneath an expired one.)
    */
   private warnIfCut(credential: GuardianCredential): void {
     const now = Date.now();
@@ -597,7 +599,8 @@ export class GuardianService
    * Asks for a fresh delegation, and records what happened either way.
    *
    * `POST <renewalUrl>` with `Authorization: Bearer <renewalToken>` and no body,
-   * answered with `{chain, link, notAfter, severedAt, bootstrap}` (traveller's
+   * answered with `{chain, link, notAfter, severedAt, bootstrap, fallbackPeers}`
+   * (traveller's
    * `GuardianDelegationResponseSchema`). The `chain` is verified exactly as an
    * ingested one is before it replaces the one held, and `bootstrap` replaces
    * the issuer's list. `link` — the renewed edge on its own, for installing on

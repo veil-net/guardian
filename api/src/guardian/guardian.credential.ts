@@ -144,9 +144,10 @@ export interface GuardianCredential {
  * provisioning into a guessing game, and the fields are all present or all absent
  * in practice: what is being read is either the right document or the wrong one.
  *
- * **An expired credential parses.** Expiry cuts this realm from the tree above
- * and stops nothing beneath it, so it is ingested with a warning
- * (`GuardianService`), never refused for that alone.
+ * **An expired credential parses.** Fresh adoption requires a live
+ * (un-expired) delegation — `anchord` refuses signing the verification probe
+ * beneath an expired one — so parsing accepts it only to let callers fail
+ * with a clear message rather than a parse error.
  */
 export function parseGuardianCredential(
   raw: string,

@@ -111,9 +111,10 @@ describe('parseGuardianCredential', () => {
     ).toThrow(/must be https/);
   });
 
-  it('parses an expired credential, which is adopted with a warning', () => {
-    // Expiry cuts this realm from the tree above and stops nothing beneath it,
-    // so it is never refused for that alone.
+  it('parses an expired credential (fresh adoption still refuses it via anchord)', () => {
+    // Parsing accepts past `notAfter` so callers can report expiry cleanly;
+    // fresh adoption requires a live delegation because anchord refuses signing
+    // the verification probe beneath an expired one.
     const parsed = parseGuardianCredential(
       encoded({ ...credential, notAfter: '2020-01-01T00:00:00.000Z' }),
       'test',

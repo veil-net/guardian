@@ -191,8 +191,9 @@ export class RealmService {
    * **The `pathLen` is read from a chain that was actually verified** — the
    * signed chain is what anchor enforces.
    *
-   * An expired delegation verifies, as a cut tree. That is a state this realm
-   * runs in, not a reason to refuse it.
+   * Fresh adoption requires a live (un-expired) delegation: `anchord` refuses
+   * signing the verification probe beneath an expired one, while a realm
+   * already adopted before expiry keeps running its cut subtree.
    */
   async verifyCredential(credential: GuardianCredential): Promise<Verified> {
     const verified = await this.verifyOwn({
