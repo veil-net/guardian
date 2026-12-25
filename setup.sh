@@ -5784,7 +5784,7 @@ service_roles() {
 KC_ADMIN_SCOPE_ID=""
 SA_TOKEN_SCOPE_ID=""
 admin_scope() {
-  local scopes have scope="$KC_ADMIN_SCOPE_ID" sid sname changed=0
+  local scopes have scope="$KC_ADMIN_SCOPE_ID" sid sname changed=0 has_admin=0
   if [ -z "$scope" ]; then
     scopes="$(kc get client-scopes -r guardian --fields id,name --format csv --noquotes)"
     while IFS=, read -r sid sname; do
@@ -5794,14 +5794,18 @@ admin_scope() {
   [ -n "$scope" ] || { echo "realm guardian has no kc-admin-api client scope, which Keycloak's admin API requires" >&2; return 1; }
   have="$(kc get "clients/$1/default-client-scopes" -r guardian --fields id,name --format csv --noquotes)"
   while IFS=, read -r sid sname; do
-    [ -n "$sid" ] && [ "$sname" != kc-admin-api ] || continue
-    kc delete "clients/$1/default-client-scopes/${sid}" -r guardian
-    changed=1
+    [ -n "$sid" ] || continue
+    if [ "$sname" = kc-admin-api ]; then
+      has_admin=1
+    else
+      kc delete "clients/$1/default-client-scopes/${sid}" -r guardian
+      changed=1
+    fi
   done <<< "$have"
-  case "$have" in *",kc-admin-api"*) ;; *)
+  if [ "$has_admin" -eq 0 ]; then
     kc update "clients/$1/default-client-scopes/${scope}" -r guardian
-    changed=1 ;;
-  esac
+    changed=1
+  fi
   [ "$changed" -eq 1 ] && echo "$2=set" || echo "$2=unchanged"
 }
 
@@ -5833,7 +5837,7 @@ step_app() {
 # roles, and kc-admin-api scope: reconcile_service_client CLIENT_ID DISPLAY_NAME
 # SECRET ROLES PREFIX [create].
 reconcile_service_client() {
-  local cid="$1" label="$2" secret="$3" roles="$4" prefix="$5" allow_create="${6:-0}" id
+  local cid="$1" label="$2" secret="$3" roles="$4" prefix="$5" allow_create="${6:-0}" id have
   if [ "$allow_create" -eq 1 ]; then
     id="$(kc get clients -r guardian -q "clientId=${cid}" --fields id --format csv --noquotes)"
   else
@@ -5844,11 +5848,14 @@ reconcile_service_client() {
       "$cid" "$label" "$secret" | kc create clients -r guardian -f - >/dev/null
     id="$(client_id "$cid")"
     echo "${prefix}_client=created"
-  elif [ "$(kc get "clients/${id}/client-secret" -r guardian --fields value --format csv --noquotes)" != "$secret" ]; then
-    printf '{"secret":"%s"}' "$secret" | kc update "clients/${id}" -r guardian --merge -f - >/dev/null
-    echo "${prefix}_client=secret"
   else
-    echo "${prefix}_client=unchanged"
+    have="$(kc get "clients/${id}/client-secret" -r guardian --fields value --format csv --noquotes)"
+    if [ "$have" != "$secret" ]; then
+      printf '{"secret":"%s"}' "$secret" | kc update "clients/${id}" -r guardian --merge -f - >/dev/null
+      echo "${prefix}_client=secret"
+    else
+      echo "${prefix}_client=unchanged"
+    fi
   fi
   service_roles "$cid" "$roles" "${prefix}_roles"
   admin_scope "$id" "${prefix}_scope"
@@ -5891,13 +5898,14 @@ step_banner() {
 # boolean, a fixed word or the password policy, none with a comma in it, so the
 # lines agree only where every value does.
 step_policy() {
-  local key want keys="" line=""
+  local key want keys="" line="" have
   while IFS='=' read -r key want; do
     [ -n "$key" ] || continue
     keys+=",${key}"
     line+=",${want}"
   done <<<"$2"
-  if [ "$(field "$1" "${keys#,}")" = "${line#,}" ]; then
+  have="$(field "$1" "${keys#,}")"
+  if [ "$have" = "${line#,}" ]; then
     echo "$1_policy=unchanged"
   else
     printf '%s' "$3" | kc update "realms/$1" --merge -f - >/dev/null
@@ -5911,7 +5919,9 @@ step_policy() {
 # bootstrap-admin, made at Keycloak's first start, and setup's sign-in as it,
 # are untouched.
 step_master_mfa() {
-  if [ "$(kc get authentication/required-actions/CONFIGURE_TOTP -r master --fields enabled,defaultAction --format csv --noquotes)" = "true,true" ]; then
+  local have
+  have="$(kc get authentication/required-actions/CONFIGURE_TOTP -r master --fields enabled,defaultAction --format csv --noquotes)"
+  if [ "$have" = "true,true" ]; then
     echo "master_mfa=unchanged"
   else
     kc update authentication/required-actions/CONFIGURE_TOTP -r master -s enabled=true -s defaultAction=true >/dev/null
