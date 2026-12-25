@@ -45,9 +45,4 @@ export class KeyedTurns {
 
     return run;
   }
-
-  /** Forgets a key that will see no more work. */
-  forget(key: string): void {
-    this.turns.delete(key);
-  }
 }

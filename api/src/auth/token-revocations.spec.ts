@@ -67,10 +67,15 @@ describe('TokenRevocations', () => {
     const revocations = new TokenRevocations(
       dbAnswering([{ subject: 'person', at: change }]),
     );
+    const prune = jest.spyOn(
+      revocations as unknown as { pruneExpired: () => void },
+      'pruneExpired',
+    );
     jest.setSystemTime(new Date((second + 60) * 1000));
 
     await revocations.onModuleInit();
 
+    expect(prune).not.toHaveBeenCalled();
     expect(revocations.refuses('person', second)).toBe(true);
     expect(revocations.refuses('person', second + 1)).toBe(false);
   });

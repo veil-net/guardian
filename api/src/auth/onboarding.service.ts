@@ -1,5 +1,5 @@
 import { ForbiddenException, Inject, Injectable } from '@nestjs/common';
-import { eq, sql } from 'drizzle-orm';
+import { sql } from 'drizzle-orm';
 
 import { DRIZZLE, type Database } from '../database/database.module';
 import {
@@ -30,20 +30,16 @@ export class OnboardingService {
 
   async stateOf(who: GuardianPrincipal): Promise<OnboardingState> {
     if (!mayHaveAgent(who)) return 'none';
+    // Both PK lookups in one round trip: someone with an agent has connected
+    // one even if they have not answered the onboarding row yet.
     const [row] = await this.db
-      .select({ outcome: accountOnboarding.outcome })
-      .from(accountOnboarding)
-      .where(eq(accountOnboarding.subject, who.subject))
-      .limit(1);
-    if (row) return row.outcome;
-    // Someone with an agent has connected one: made before the step was
-    // answered, here or on Agent.
-    const [agent] = await this.db
-      .select({ owner: agentAccounts.ownerSubject })
-      .from(agentAccounts)
-      .where(eq(agentAccounts.ownerSubject, who.subject))
-      .limit(1);
-    return agent ? 'connected' : 'due';
+      .select({
+        outcome: sql<OnboardingOutcome | null>`(select ${accountOnboarding.outcome} from ${accountOnboarding} where ${accountOnboarding.subject} = ${who.subject} limit 1)`,
+        hasAgent: sql<boolean>`exists (select 1 from ${agentAccounts} where ${agentAccounts.ownerSubject} = ${who.subject})`,
+      })
+      .from(sql`(select 1) as _`);
+    if (row?.outcome) return row.outcome;
+    return row?.hasAgent ? 'connected' : 'due';
   }
 
   async record(

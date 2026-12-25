@@ -97,11 +97,11 @@ export class TokenRevocations implements OnModuleInit {
     ]);
 
     for (const row of rows) {
-      if (row.at) this.revoke(row.subject, row.at);
+      if (row.at) this.record(row.subject, row.at);
     }
 
     for (const row of saRows) {
-      if (row.at) this.revoke(row.subject, row.at);
+      if (row.at) this.record(row.subject, row.at);
     }
 
     const total = rows.length + saRows.length;
@@ -115,6 +115,10 @@ export class TokenRevocations implements OnModuleInit {
   /** Refuses the subject's tokens issued before `at`, and in its second once that is over. */
   revoke(subject: string, at: Date = new Date()): void {
     this.pruneExpired();
+    this.record(subject, at);
+  }
+
+  private record(subject: string, at: Date): void {
     const second = Math.floor(at.getTime() / 1000);
     const line = this.settle(subject) ?? {};
     if (Date.now() >= (second + 1) * 1000) {

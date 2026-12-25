@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { normalizeIp, type ThrottlerOptions } from '@nestjs/throttler';
 import type { Request } from 'express';
 
-import { NODE_ID } from '../auth/machine.token';
+import { UUID } from './paging';
 import { sourceAddrOf } from './actor';
 
 /**
@@ -72,7 +72,7 @@ export function nodeTracker(req: Record<string, unknown>): string {
   const id = (req as unknown as Request).params?.id;
   const address = addressTracker(req);
 
-  return typeof id === 'string' && NODE_ID.test(id)
+  return typeof id === 'string' && UUID.test(id)
     ? `${address}|node:${id.toLowerCase()}`
     : address;
 }

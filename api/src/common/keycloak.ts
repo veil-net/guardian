@@ -157,7 +157,15 @@ export abstract class KeycloakServiceClient {
       return location as T;
     }
 
-    const text = await response.text();
+    let text: string;
+    try {
+      text = await response.text();
+    } catch {
+      throw new ServiceUnavailableException(
+        `Keycloak is not responding. ${this.spec.purpose} is unavailable until it ` +
+          'responds; sign-in and other functions are unaffected.',
+      );
+    }
     if (!text) return undefined as T;
     try {
       return JSON.parse(text) as T;

@@ -97,4 +97,27 @@ describe('KeycloakServiceClient', () => {
       /^Keycloak is not responding\. Other reading is unavailable/,
     );
   });
+
+  it('throws ServiceUnavailableException when reading the response body fails (timeout/abort/reset)', async () => {
+    const client = new OtherClient({ keycloakUrl: url });
+    const fakeResponse = {
+      ok: true,
+      status: 200,
+      headers: new Headers(),
+      text: () => Promise.reject(new DOMException('timed out', 'TimeoutError')),
+    } as unknown as Response;
+    const origFetch = globalThis.fetch;
+    jest
+      .spyOn(globalThis, 'fetch')
+      .mockImplementationOnce((input, init) => origFetch(input, init))
+      .mockResolvedValueOnce(fakeResponse);
+
+    try {
+      await expect(client.read('/reset')).rejects.toBeInstanceOf(
+        ServiceUnavailableException,
+      );
+    } finally {
+      jest.restoreAllMocks();
+    }
+  });
 });

@@ -31,25 +31,27 @@ describe('OnboardingService', () => {
     'asks a %s who has not answered to connect an AI, from what the database holds',
     async (role) => {
       await expect(service.stateOf(person(role))).resolves.toBe('due');
+      expect(statements).toHaveLength(1);
       expect(statements[0].text).toMatch(/from "account_onboarding"/);
+      expect(statements[0].text).toMatch(/from "agent_accounts"/);
       expect(statements[0].values).toContain('u-1');
-      expect(statements[1].text).toMatch(/from "agent_accounts"/);
     },
   );
 
   it('does not ask someone who already linked an agent of their own', async () => {
-    answers.push([/from "agent_accounts"/, [['u-1']]]);
+    answers.push([/from "account_onboarding"/, [[null, true]]]);
     await expect(service.stateOf(person(GuardianRole.Manager))).resolves.toBe(
       'connected',
     );
+    expect(statements).toHaveLength(1);
   });
 
   it('never asks again once the person answered, on any browser: the answer is the account’s', async () => {
-    answers.push([/from "account_onboarding"/, [['skipped']]]);
+    answers.push([/from "account_onboarding"/, [['skipped', false]]]);
     await expect(service.stateOf(person(GuardianRole.User))).resolves.toBe(
       'skipped',
     );
-    answers.push([/from "account_onboarding"/, [['connected']]]);
+    answers.push([/from "account_onboarding"/, [['connected', false]]]);
     await expect(service.stateOf(person(GuardianRole.Admin))).resolves.toBe(
       'connected',
     );

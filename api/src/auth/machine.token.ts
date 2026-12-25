@@ -1,6 +1,8 @@
 import { BadRequestException } from '@nestjs/common';
 import { timingSafeEqual } from 'node:crypto';
 
+import { UUID } from '../common/paging';
+
 /**
  * The `<id>.<secret>` bearer a commissioned node presents to renew its anchor
  * credential, and nothing else's. (This guardian's own renewal upward sends
@@ -13,10 +15,6 @@ import { timingSafeEqual } from 'node:crypto';
  * route public is not the same as leaving it unauthenticated, and keeping the
  * two mechanisms visibly separate is what stops somebody reading it that way.
  */
-
-/** A node's id, as Postgres keeps it: a UUID, in either case. */
-export const NODE_ID =
-  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /**
  * Splits `Authorization: Bearer <id>.<secret>` and checks the id in the token
@@ -58,7 +56,7 @@ export function parseMachineToken(
   // A node id is a UUID, and anything else is malformed here rather than a
   // query Postgres refuses with a 500.
   const id = value.slice(0, separator);
-  if (!NODE_ID.test(id)) throw malformed();
+  if (!UUID.test(id)) throw malformed();
   if (id !== pathId) {
     throw new BadRequestException('The token does not name this node');
   }
