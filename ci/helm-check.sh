@@ -236,6 +236,9 @@ def _parse_yaml_scalar(raw_val):
 
 
 def parse_strict_yaml_block(text):
+    assert not re.search(r"[\r\x0b\x0c\x1c-\x1e\x85\u2028\u2029]", text), (
+        "unexpected line-break or control character in YAML document"
+    )
     lines = []
     for raw_line in text.split("\n"):
         assert "\r" not in raw_line, f"unexpected CR in YAML line: {raw_line!r}"
@@ -372,6 +375,25 @@ def check_cloudflared_networkpolicy(doc):
         f"cloudflared NetworkPolicy policyTypes must include Ingress and Egress, got {sorted(set(policy_types))}"
     )
     assert spec["ingress"] == [], "cloudflared NetworkPolicy must set ingress: []"
+    ps = spec["podSelector"]
+    assert isinstance(ps, dict) and set(ps.keys()) == {"matchLabels"}, (
+        f"cloudflared NetworkPolicy spec.podSelector must use matchLabels only, got {ps!r}"
+    )
+    sel_ml = ps["matchLabels"]
+    assert isinstance(sel_ml, dict), (
+        f"cloudflared NetworkPolicy spec.podSelector.matchLabels must be a mapping, got {sel_ml!r}"
+    )
+    assert sel_ml.get("app.kubernetes.io/component") == "cloudflared", (
+        f"cloudflared NetworkPolicy spec.podSelector must select cloudflared, got {sel_ml!r}"
+    )
+    sel_name = sel_ml.get("app.kubernetes.io/name")
+    sel_instance = sel_ml.get("app.kubernetes.io/instance")
+    assert isinstance(sel_name, str) and sel_name, (
+        f"cloudflared NetworkPolicy spec.podSelector missing non-empty app.kubernetes.io/name: {sel_ml!r}"
+    )
+    assert isinstance(sel_instance, str) and sel_instance, (
+        f"cloudflared NetworkPolicy spec.podSelector missing non-empty app.kubernetes.io/instance: {sel_ml!r}"
+    )
     egress = spec["egress"]
     assert isinstance(egress, list) and egress, "cloudflared NetworkPolicy has empty egress section"
 
@@ -384,7 +406,8 @@ def check_cloudflared_networkpolicy(doc):
         "127.0.0.0/8",
     }
     req_v6_except = {"fc00::/7", "fe80::/10", "::1/128"}
-    allowed_ports = {53, 443, 7844, 8444}
+    allowed_protos = {53: ("TCP", "UDP"), 443: ("TCP",), 7844: ("TCP",), 8444: ("TCP",)}
+    allowed_ports = set(allowed_protos.keys())
     covered_ports = set()
 
     for rule in egress:
@@ -410,7 +433,7 @@ def check_cloudflared_networkpolicy(doc):
             assert (
                 isinstance(raw_port, str)
                 and not isinstance(raw_port, QuotedStr)
-                and re.fullmatch(r"[1-9]\d*", raw_port)
+                and re.fullmatch(r"[1-9][0-9]*", raw_port)
             ), f"cloudflared NetworkPolicy egress rule port must be strict positive integer literal, got {raw_port!r}"
             port_num = int(raw_port)
             assert 1 <= port_num <= 65535, (
@@ -418,6 +441,9 @@ def check_cloudflared_networkpolicy(doc):
             )
             assert port_num in allowed_ports, (
                 f"cloudflared NetworkPolicy egress rule port {port_num} not in allowed set {sorted(allowed_ports)}"
+            )
+            assert proto in allowed_protos[port_num], (
+                f"cloudflared NetworkPolicy egress rule port {port_num} disallows protocol {proto!r}"
             )
             port_nums.add(port_num)
         covered_ports.update(port_nums)
@@ -439,8 +465,13 @@ def check_cloudflared_networkpolicy(doc):
                     f"cloudflared NetworkPolicy port 8444 podSelector must use matchLabels only, got {ps!r}"
                 )
                 ml = ps["matchLabels"]
-                assert isinstance(ml, dict) and ml.get("app.kubernetes.io/component") == "caddy", (
-                    f"cloudflared NetworkPolicy port 8444 rule must select caddy only, got {ml!r}"
+                assert (
+                    isinstance(ml, dict)
+                    and ml.get("app.kubernetes.io/component") == "caddy"
+                    and ml.get("app.kubernetes.io/name") == sel_name
+                    and ml.get("app.kubernetes.io/instance") == sel_instance
+                ), (
+                    f"cloudflared NetworkPolicy port 8444 rule must select caddy in the same app/instance ({sel_name!r}/{sel_instance!r}), got {ml!r}"
                 )
         elif port_nums & {443, 7844}:
             assert port_nums <= {443, 7844}, (
@@ -489,7 +520,11 @@ def check_security_invariants(raw, require_cloudflared=False):
     assert "defaultMode: 0400" not in raw, "Secret volume used 0400 (unreadable by non-root pods)"
     workload_components = set()
     netpol_components = set()
-    for doc in raw.split("\n---\n"):
+    cloudflared_np_count = 0
+    docs = raw.split("\n---\n")
+    if docs and docs[0].startswith("---\n"):
+        docs[0] = docs[0][4:]
+    for doc in docs:
         m_kind = re.search(r"^kind:\s*(\S+)", doc, re.M)
         if not m_kind:
             continue
@@ -530,15 +565,31 @@ def check_security_invariants(raw, require_cloudflared=False):
                     f"{kind} {comp} mounts 0440 secret volume but fsGroup ({m_fsg and m_fsg.group(1)}) != runAsGroup ({m_rag and m_rag.group(1)})"
                 )
         elif kind == "NetworkPolicy":
-            m_sel = re.search(r"(?ms)^  podSelector:\n    matchLabels:\n(.*?)(?=^  \S|\Z)", doc)
-            m_comp = re.search(r"app\.kubernetes\.io/component:\s*(\S+)", m_sel.group(1)) if m_sel else None
-            if m_comp:
-                comp = m_comp.group(1)
-                netpol_components.add(comp)
-                if comp == "cloudflared":
-                    check_cloudflared_networkpolicy(doc)
+            np = parse_strict_yaml_block(doc)
+            assert isinstance(np, dict), "NetworkPolicy must parse as a mapping"
+            spec = np.get("spec")
+            assert isinstance(spec, dict), "NetworkPolicy missing spec mapping"
+            ps = spec.get("podSelector")
+            assert isinstance(ps, dict) and set(ps.keys()) == {"matchLabels"}, (
+                f"NetworkPolicy spec.podSelector must use matchLabels only, got {ps!r}"
+            )
+            ml = ps["matchLabels"]
+            assert isinstance(ml, dict), (
+                f"NetworkPolicy spec.podSelector.matchLabels must be a mapping, got {ml!r}"
+            )
+            comp = ml.get("app.kubernetes.io/component")
+            assert isinstance(comp, str) and comp, (
+                f"NetworkPolicy spec.podSelector.matchLabels missing non-empty app.kubernetes.io/component: {ml!r}"
+            )
+            netpol_components.add(comp)
+            if comp == "cloudflared":
+                cloudflared_np_count += 1
+                check_cloudflared_networkpolicy(doc)
     if require_cloudflared:
         assert "cloudflared" in workload_components, "cloudflared Deployment missing from edge-case render"
+        assert cloudflared_np_count == 1, (
+            f"expected exactly 1 cloudflared NetworkPolicy, got {cloudflared_np_count}"
+        )
     missing_np = workload_components - netpol_components
     assert not missing_np, f"workload components missing NetworkPolicy: {sorted(missing_np)}"
 
@@ -968,6 +1019,39 @@ bad_ports_cases = [
         "        - protocol: TCP\n"
         "          port: 80\n",
     ),
+    (
+        "\\x85 comment-injected extra egress rule",
+        "      ports:\n"
+        "        - protocol: TCP\n"
+        "          port: 7844\n"
+        "        - protocol: TCP\n"
+        "          port: 443\n"
+        "    # benign\x85    - to:\x85        - ipBlock:\x85            cidr: 0.0.0.0/0\x85      ports:\x85        - protocol: TCP\x85          port: 22\n",
+    ),
+    (
+        "\\u2028 comment-injected endPort: 65535",
+        "      ports:\n"
+        "        - protocol: TCP\n"
+        "          port: 7844\n"
+        "        - protocol: TCP\n"
+        "          port: 443 # ok\u2028          endPort: 65535\n",
+    ),
+    (
+        "Unicode digit port 4\\u0664\\u0663",
+        "      ports:\n"
+        "        - protocol: TCP\n"
+        "          port: 7844\n"
+        "        - protocol: TCP\n"
+        "          port: 4\u0664\u0663\n",
+    ),
+    (
+        "UDP on port 443",
+        "      ports:\n"
+        "        - protocol: TCP\n"
+        "          port: 7844\n"
+        "        - protocol: UDP\n"
+        "          port: 443\n",
+    ),
 ]
 assert edge_raw.count(target_ports_block) == 1, "expected unique cloudflared 7844/443 ports block in edge.yaml"
 unrejected = []
@@ -980,6 +1064,82 @@ for label, replacement in bad_ports_cases:
         pass
     else:
         unrejected.append(label)
+
+cf_sel_block = (
+    "  podSelector:\n"
+    "    matchLabels:\n"
+    "      app.kubernetes.io/name: guardian\n"
+    "      app.kubernetes.io/instance: a-long-guardian-release-name-exceeding-44-chars-123\n"
+    "      app.kubernetes.io/component: cloudflared\n"
+)
+assert edge_raw.count(cf_sel_block) == 1, "expected unique cloudflared podSelector block in edge.yaml"
+
+cf_caddy_peer_block = (
+    "    - to:\n"
+    "        - podSelector:\n"
+    "            matchLabels:\n"
+    "              app.kubernetes.io/name: guardian\n"
+    "              app.kubernetes.io/instance: a-long-guardian-release-name-exceeding-44-chars-123\n"
+    "              app.kubernetes.io/component: caddy\n"
+    "      ports:\n"
+    "        - protocol: TCP\n"
+    "          port: 8444\n"
+)
+assert edge_raw.count(cf_caddy_peer_block) == 1, "expected unique cloudflared caddy 8444 peer block in edge.yaml"
+
+bad_np_cases = [
+    (
+        "spec.podSelector.matchExpressions on cloudflared NetworkPolicy",
+        edge_raw.replace(
+            cf_sel_block,
+            cf_sel_block
+            + "    matchExpressions:\n"
+            + "      - key: app.kubernetes.io/component\n"
+            + "        operator: Exists\n",
+            1,
+        ),
+    ),
+    (
+        "unscoped caddy peer selector on port 8444",
+        edge_raw.replace(
+            cf_caddy_peer_block,
+            "    - to:\n"
+            "        - podSelector:\n"
+            "            matchLabels:\n"
+            "              app.kubernetes.io/component: caddy\n"
+            "      ports:\n"
+            "        - protocol: TCP\n"
+            "          port: 8444\n",
+            1,
+        ),
+    ),
+    (
+        "appended additive NetworkPolicy with podSelector: {} granting unrestricted egress",
+        edge_raw
+        + "\n---\n"
+        + "apiVersion: networking.k8s.io/v1\n"
+        + "kind: NetworkPolicy\n"
+        + "metadata:\n"
+        + "  name: guardian-additive\n"
+        + "spec:\n"
+        + "  podSelector: {}\n"
+        + "  policyTypes:\n"
+        + "    - Egress\n"
+        + "  egress:\n"
+        + "    - to:\n"
+        + "        - ipBlock:\n"
+        + "            cidr: 0.0.0.0/0\n",
+    ),
+]
+for label, mutated in bad_np_cases:
+    assert mutated != edge_raw
+    try:
+        check_security_invariants(mutated, require_cloudflared=True)
+    except AssertionError:
+        pass
+    else:
+        unrejected.append(label)
+
 assert not unrejected, f"ports parser failed to reject: {unrejected}"
 print("helm-check: cloudflared NetworkPolicy ports parser negative self-tests ok")
 PY

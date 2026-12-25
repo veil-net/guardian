@@ -996,36 +996,35 @@ export function scrubBindings(
         const escaped = variant.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
         if (term.length === 1) {
           const quotedOnly = new RegExp(`"(${escaped})"`, 'g');
-          for (const m of message.matchAll(quotedOnly)) {
-            if (m.index !== undefined) {
-              pushSpan(m.index + 1, m.index + 1 + m[1].length);
-            }
+          let qm: RegExpExecArray | null;
+          while ((qm = quotedOnly.exec(message)) !== null) {
+            pushSpan(qm.index + 1, qm.index + 1 + qm[1].length);
+            quotedOnly.lastIndex = qm.index + 1;
           }
         } else {
+          const isRawUnescaped = variant === term && goQuoted !== term;
           // Exclude `"` from the trailing boundary only when a raw term ends
           // with `\` so it cannot eat the backslash escaping `"` inside a Go
           // `%q` string (goQuoted already doubles trailing backslashes).
+          // When a raw unescaped term starts or ends with `"`, that quote is
+          // itself a delimiter, so omit the corresponding outer boundary check
+          // to catch overlapping quote-delimited occurrences.
           const after =
-            variant === term && term.endsWith('\\')
-              ? '(?!")(?=$|[\\s,+@;:()\\[\\]{}"\'=`])'
-              : '(?=$|[\\s,+@;:()\\[\\]{}"\'=`])';
-          const isRawUnescaped = variant === term && goQuoted !== term;
-          const checkBefore = isRawUnescaped && term.startsWith('"');
-          const before = checkBefore ? '' : '(?<=^|[\\s,+@;:()\\[\\]{}"\'=`])';
+            isRawUnescaped && term.endsWith('"')
+              ? ''
+              : variant === term && term.endsWith('\\')
+                ? '(?!")(?=$|[\\s,+@;:()\\[\\]{}"\'=`])'
+                : '(?=$|[\\s,+@;:()\\[\\]{}"\'=`])';
+          const before =
+            isRawUnescaped && term.startsWith('"')
+              ? ''
+              : '(?<=^|[\\s,+@;:()\\[\\]{}"\'=`])';
           const token = new RegExp(`${before}${escaped}${after}`, 'g');
           let tm: RegExpExecArray | null;
           while ((tm = token.exec(message)) !== null) {
             const mStart = tm.index;
             const mEnd = mStart + tm[0].length;
             token.lastIndex = mStart + 1;
-            if (
-              checkBefore &&
-              mStart > 0 &&
-              !/[\s,+@;:()[\]{}"'=`]/.test(message[mStart - 1]) &&
-              !quotedDelimiters.has(mStart)
-            ) {
-              continue;
-            }
             // Preserve structural outer `"` quotes when a raw sensitive term
             // starts or ends with `"`, trimming only the delimiter quote(s) so
             // the remainder of the match is still redacted and terms with an

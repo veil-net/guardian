@@ -894,6 +894,26 @@ describe('policies.dto', () => {
       expect(scrubBindings('invalid taint ";";" rejected', ['";"'])).toBe(
         'invalid taint "…"… rejected',
       );
+      expect(
+        scrubBindings('invalid taint "secret"secret"secret" rejected', [
+          '"secret"',
+        ]),
+      ).toBe('invalid taint "…"… rejected');
+      expect(scrubBindings('rejected "secret"secret" here', ['"secret"'])).toBe(
+        'rejected … here',
+      );
+      expect(
+        scrubBindings('entry "lan0@"secret"secret"" bad', ['"secret"']),
+      ).toBe('entry "lan0@"…" bad');
+      expect(scrubBindings('rejected foo"bar here', ['foo"', '"bar'])).toBe(
+        'rejected … here',
+      );
+      expect(scrubBindings('rejected "X"X" here', ['X'])).toBe(
+        'rejected "…"…" here',
+      );
+      expect(scrubBindings('invalid taint "X"X" rejected', ['X'])).toBe(
+        'invalid taint "…"…" rejected',
+      );
       expect(scrubBindings(`invalid taint "${'@'.repeat(5000)}"`)).toBe(
         'invalid taint "…"',
       );
