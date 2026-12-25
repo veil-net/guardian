@@ -8,6 +8,7 @@ import {
   ServiceUnavailableException,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
+import { randomUUID } from 'node:crypto';
 import { and, count, desc, eq, inArray, type SQL } from 'drizzle-orm';
 
 import type { Actor } from '../common/actor';
@@ -170,15 +171,8 @@ function validateMappingTemplate(
   if (tmpl.dstPrefix !== undefined && typeof tmpl.dstPrefix !== 'string') {
     throw new BadRequestException('specTemplate.dstPrefix must be a string.');
   }
-  if (tmpl.dstCidr !== undefined && typeof tmpl.dstCidr !== 'string') {
-    throw new BadRequestException('specTemplate.dstCidr must be a string.');
-  }
   const rawDst =
-    typeof tmpl.dstPrefix === 'string' && tmpl.dstPrefix.trim()
-      ? tmpl.dstPrefix.trim()
-      : typeof tmpl.dstCidr === 'string' && tmpl.dstCidr.trim()
-        ? tmpl.dstCidr.trim()
-        : '';
+    typeof tmpl.dstPrefix === 'string' ? tmpl.dstPrefix.trim() : '';
   if (rawDst && !isValidCidr(rawDst)) {
     throw new BadRequestException(
       'specTemplate.dstPrefix must be a valid CIDR.',
@@ -342,58 +336,49 @@ export class IdpService {
     this.validateUrls(dto);
 
     try {
-      const saved = await this.db.transaction(async (tx) => {
-        const [inserted] = await tx
-          .insert(idpConnectors)
-          .values({
-            name,
-            kind: dto.kind,
-            enabled: dto.enabled ?? true,
-            issuerUrl: dto.issuerUrl?.trim() || null,
-            tenantId: dto.tenantId?.trim() || null,
-            graphBaseUrl: dto.graphBaseUrl?.trim() || null,
-            jwksUrl: dto.jwksUrl?.trim() || null,
-            clientId: dto.clientId?.trim() || null,
-            failMode: dto.failMode ?? 'fail-open-offline',
-            autoQuarantineOnNonCompliant:
-              dto.autoQuarantineOnNonCompliant ?? true,
-            autoBlockOnRevoke: dto.autoBlockOnRevoke ?? false,
-            autoRotateKeysOnRevoke: dto.autoRotateKeysOnRevoke ?? false,
-            syncIntervalMinutes: dto.syncIntervalMinutes ?? 15,
-            createdBySubject: actor.subject,
-            createdByUsername: actor.username,
-            updatedBySubject: actor.subject,
-            updatedByUsername: actor.username,
-          })
-          .returning();
-
-        const sealedPatch: Partial<typeof idpConnectors.$inferInsert> = {};
-        if (dto.clientSecret) {
-          sealedPatch.sealedClientSecret = this.sealer.seal(
-            Buffer.from(dto.clientSecret, 'utf8'),
-            sealedAt(idpConnectors.sealedClientSecret, inserted.id),
-          );
-        }
-        if (dto.webhookSecret) {
-          sealedPatch.sealedWebhookSecret = this.sealer.seal(
-            Buffer.from(dto.webhookSecret, 'utf8'),
-            sealedAt(idpConnectors.sealedWebhookSecret, inserted.id),
-          );
-        }
-        if (dto.scimToken) {
-          sealedPatch.sealedScimToken = this.sealer.seal(
-            Buffer.from(dto.scimToken, 'utf8'),
-            sealedAt(idpConnectors.sealedScimToken, inserted.id),
-          );
-        }
-        if (Object.keys(sealedPatch).length === 0) return inserted;
-        const [updated] = await tx
-          .update(idpConnectors)
-          .set(sealedPatch)
-          .where(eq(idpConnectors.id, inserted.id))
-          .returning();
-        return updated ?? inserted;
-      });
+      const id = randomUUID();
+      const [saved] = await this.db
+        .insert(idpConnectors)
+        .values({
+          id,
+          name,
+          kind: dto.kind,
+          enabled: dto.enabled ?? true,
+          issuerUrl: dto.issuerUrl?.trim() || null,
+          tenantId: dto.tenantId?.trim() || null,
+          graphBaseUrl: dto.graphBaseUrl?.trim() || null,
+          jwksUrl: dto.jwksUrl?.trim() || null,
+          clientId: dto.clientId?.trim() || null,
+          sealedClientSecret: dto.clientSecret
+            ? this.sealer.seal(
+                Buffer.from(dto.clientSecret, 'utf8'),
+                sealedAt(idpConnectors.sealedClientSecret, id),
+              )
+            : null,
+          sealedWebhookSecret: dto.webhookSecret
+            ? this.sealer.seal(
+                Buffer.from(dto.webhookSecret, 'utf8'),
+                sealedAt(idpConnectors.sealedWebhookSecret, id),
+              )
+            : null,
+          sealedScimToken: dto.scimToken
+            ? this.sealer.seal(
+                Buffer.from(dto.scimToken, 'utf8'),
+                sealedAt(idpConnectors.sealedScimToken, id),
+              )
+            : null,
+          failMode: dto.failMode ?? 'fail-open-offline',
+          autoQuarantineOnNonCompliant:
+            dto.autoQuarantineOnNonCompliant ?? true,
+          autoBlockOnRevoke: dto.autoBlockOnRevoke ?? false,
+          autoRotateKeysOnRevoke: dto.autoRotateKeysOnRevoke ?? false,
+          syncIntervalMinutes: dto.syncIntervalMinutes ?? 15,
+          createdBySubject: actor.subject,
+          createdByUsername: actor.username,
+          updatedBySubject: actor.subject,
+          updatedByUsername: actor.username,
+        })
+        .returning();
       return toIdpConnectorView(saved);
     } catch (err) {
       if (pgErrorCode(err) === UNIQUE_VIOLATION) {

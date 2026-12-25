@@ -5,9 +5,10 @@ import {
   Logger,
   UnauthorizedException,
 } from '@nestjs/common';
-import { createHash, timingSafeEqual } from 'node:crypto';
+import { createHash } from 'node:crypto';
 import { and, eq, inArray } from 'drizzle-orm';
 
+import { secretMatches } from '../auth/machine.token';
 import type { Actor } from '../common/actor';
 import { DRIZZLE, type Database } from '../database/database.module';
 import {
@@ -39,13 +40,6 @@ const MAX_SCIM_GROUPS = 128;
 const MAX_SCIM_STR_LEN = 256;
 const WEBHOOK_REPLAY_WINDOW_MS = 5 * 60 * 1000;
 const MAX_SEEN_DELIVERIES = 2048;
-
-function constantTimeEquals(a: string, b: string): boolean {
-  const bufA = Buffer.from(a, 'utf8');
-  const bufB = Buffer.from(b, 'utf8');
-  if (bufA.length !== bufB.length) return false;
-  return timingSafeEqual(bufA, bufB);
-}
 
 /** Strips control characters and clamps reason to at most 256 UTF-8 bytes. */
 function sanitizeReason(raw: unknown, fallback: string): string {
@@ -134,7 +128,7 @@ export class IdpEventsService {
       throw new UnauthorizedException('Invalid SCIM bearer token.');
     }
     const presented = authHeader.slice('Bearer '.length).trim();
-    if (!constantTimeEquals(token, presented)) {
+    if (!secretMatches(token, presented)) {
       throw new UnauthorizedException('Invalid SCIM bearer token.');
     }
     return row;

@@ -5,6 +5,7 @@ import {
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
+import { randomUUID } from 'node:crypto';
 import { and, asc, eq, gt, inArray, ne, or, sql } from 'drizzle-orm';
 
 import type { Actor } from '../common/actor';
@@ -104,35 +105,29 @@ export class SiemExportService {
     if (urlErr) throw new BadRequestException(urlErr);
 
     try {
-      const saved = await this.db.transaction(async (tx) => {
-        const [inserted] = await tx
-          .insert(siemForwarders)
-          .values({
-            name,
-            kind: dto.kind,
-            enabled: dto.enabled ?? false,
-            endpointUrl: dto.endpointUrl.trim(),
-            enrichIdentity: dto.enrichIdentity ?? true,
-            eventTypes: dto.eventTypes ?? ['control_event', 'data_op'],
-            createdBySubject: actor.subject,
-            createdByUsername: actor.username,
-            updatedBySubject: actor.subject,
-            updatedByUsername: actor.username,
-          })
-          .returning();
-
-        if (!dto.authToken) return inserted;
-        const sealed = this.sealer.seal(
-          Buffer.from(dto.authToken, 'utf8'),
-          sealedAt(siemForwarders.sealedAuthToken, inserted.id),
-        );
-        const [updated] = await tx
-          .update(siemForwarders)
-          .set({ sealedAuthToken: sealed })
-          .where(eq(siemForwarders.id, inserted.id))
-          .returning();
-        return updated ?? inserted;
-      });
+      const id = randomUUID();
+      const [saved] = await this.db
+        .insert(siemForwarders)
+        .values({
+          id,
+          name,
+          kind: dto.kind,
+          enabled: dto.enabled ?? false,
+          endpointUrl: dto.endpointUrl.trim(),
+          sealedAuthToken: dto.authToken
+            ? this.sealer.seal(
+                Buffer.from(dto.authToken, 'utf8'),
+                sealedAt(siemForwarders.sealedAuthToken, id),
+              )
+            : null,
+          enrichIdentity: dto.enrichIdentity ?? true,
+          eventTypes: dto.eventTypes ?? ['control_event', 'data_op'],
+          createdBySubject: actor.subject,
+          createdByUsername: actor.username,
+          updatedBySubject: actor.subject,
+          updatedByUsername: actor.username,
+        })
+        .returning();
       return toSiemForwarderView(saved);
     } catch (err) {
       if (pgErrorCode(err) === UNIQUE_VIOLATION) {

@@ -19,6 +19,7 @@ import { toIdpConnectorView, toSiemForwarderView } from './idp.dto';
 import { IdpInboundController } from './idp-inbound.controller';
 import { IdpEventsService } from './idp-events.service';
 import { IdpService } from './idp.service';
+import { SiemExportService } from './siem-export.service';
 import * as idpUrl from './idp.url';
 import { tokenHostForGraph, validateHttpsEndpointUrl } from './idp.url';
 import type { WorkloadIdentityService } from './workload-identity.service';
@@ -687,5 +688,199 @@ describe('PR 5 Round 3 regressions (status, deleteMapping, Entra delta/paginatio
     expect(partial?.groups).toBeUndefined();
     expect(partial?.userDisabled).toBeUndefined();
     expect(removed?.userDisabled).toBe(true);
+  });
+});
+
+describe('IdP single-insert sealing and dstPrefix alignment', () => {
+  const actor = { subject: 'admin', username: 'admin', sourceAddr: null };
+  const config = {
+    getOrThrow: (k: string) => {
+      if (k === 'guardian.idpConnectors') return true;
+      throw new Error(k);
+    },
+  } as unknown as ConfigService;
+
+  it('writes sealed secrets in a single INSERT with a pre-generated UUID on createConnector and createForwarder', async () => {
+    const sealedAads: string[] = [];
+    const sealer = {
+      seal: (_buf: Buffer, aad: string) => {
+        sealedAads.push(aad);
+        return { v: 1, iv: 'i', tag: 't', ct: 'c' };
+      },
+    } as unknown as SealService;
+
+    let insertedConn: Record<string, unknown> | undefined;
+    const connDb = {
+      insert: () => ({
+        values: (vals: Record<string, unknown>) => {
+          insertedConn = vals;
+          return {
+            returning: () =>
+              Promise.resolve([
+                {
+                  ...vals,
+                  syncCursor: null,
+                  lastSyncAt: null,
+                  lastSyncStatus: 'never',
+                  lastSyncError: null,
+                  createdAt: new Date(),
+                  updatedAt: new Date(),
+                },
+              ]),
+          };
+        },
+      }),
+    } as unknown as Database;
+
+    const idpSvc = new IdpService(
+      connDb,
+      config,
+      sealer,
+      {} as PoliciesService,
+      {} as DataNodesService,
+      {} as ControlEventsService,
+    );
+    const connView = await idpSvc.createConnector(
+      {
+        name: 'entra',
+        kind: 'entra',
+        clientSecret: 'cs',
+        webhookSecret: 'ws',
+        scimToken: 'st',
+      },
+      actor,
+    );
+    expect(typeof insertedConn?.id).toBe('string');
+    expect(connView.id).toBe(insertedConn?.id);
+    expect(connView.hasClientSecret).toBe(true);
+    expect(connView.hasWebhookSecret).toBe(true);
+    expect(connView.hasScimToken).toBe(true);
+    expect(sealedAads).toHaveLength(3);
+    for (const aad of sealedAads) {
+      expect(aad).toContain(String(insertedConn?.id));
+    }
+
+    sealedAads.length = 0;
+    let insertedFwd: Record<string, unknown> | undefined;
+    const fwdDb = {
+      insert: () => ({
+        values: (vals: Record<string, unknown>) => {
+          insertedFwd = vals;
+          return {
+            returning: () =>
+              Promise.resolve([
+                {
+                  ...vals,
+                  lastExportAt: null,
+                  lastExportStatus: 'never',
+                  lastExportError: null,
+                  lastExportCount: 0,
+                  createdAt: new Date(),
+                  updatedAt: new Date(),
+                },
+              ]),
+          };
+        },
+      }),
+    } as unknown as Database;
+
+    const siemSvc = new SiemExportService(
+      fwdDb,
+      idpSvc,
+      sealer,
+      {} as ControlEventsService,
+    );
+    const fwdView = await siemSvc.createForwarder(
+      {
+        name: 'splunk',
+        kind: 'splunk',
+        endpointUrl: 'https://splunk.example.com/services/collector',
+        authToken: 'tok',
+      },
+      actor,
+    );
+    expect(typeof insertedFwd?.id).toBe('string');
+    expect(fwdView.id).toBe(insertedFwd?.id);
+    expect(fwdView.hasAuthToken).toBe(true);
+    expect(sealedAads).toHaveLength(1);
+    expect(sealedAads[0]).toContain(String(insertedFwd?.id));
+  });
+
+  it('aligns network-rules mapping templates on dstPrefix only and ignores legacy dstCidr', async () => {
+    let savedTemplate: Record<string, unknown> | undefined;
+    const db = {
+      select: () => ({
+        from: () => ({
+          where: () => ({
+            limit: () =>
+              Promise.resolve([{ id: '11111111-1111-4111-8111-111111111111' }]),
+          }),
+        }),
+      }),
+      insert: () => ({
+        values: (vals: { specTemplate: Record<string, unknown> }) => {
+          savedTemplate = vals.specTemplate;
+          return {
+            returning: () =>
+              Promise.resolve([
+                {
+                  id: '99999999-9999-4999-8999-999999999999',
+                  ...vals,
+                  createdAt: new Date(),
+                  updatedAt: new Date(),
+                },
+              ]),
+          };
+        },
+      }),
+    } as unknown as Database;
+    const idpSvc = new IdpService(
+      db,
+      config,
+      {} as SealService,
+      {} as PoliciesService,
+      {} as DataNodesService,
+      {} as ControlEventsService,
+    );
+
+    await idpSvc.createMapping(
+      {
+        connectorId: '11111111-1111-4111-8111-111111111111',
+        realmId: '44444444-4444-4444-8444-444444444444',
+        groupName: 'secops',
+        targetKind: 'network-rules',
+        targetKey: '',
+        specTemplate: { action: 'allow', dstCidr: 'not-a-cidr' },
+      },
+      actor,
+    );
+    expect(savedTemplate).toEqual({ action: 'allow', dstCidr: 'not-a-cidr' });
+
+    await expect(
+      idpSvc.createMapping(
+        {
+          connectorId: '11111111-1111-4111-8111-111111111111',
+          realmId: '44444444-4444-4444-8444-444444444444',
+          groupName: 'secops',
+          targetKind: 'network-rules',
+          targetKey: '',
+          specTemplate: { action: 'allow', dstPrefix: 'not-a-cidr' },
+        },
+        actor,
+      ),
+    ).rejects.toBeInstanceOf(BadRequestException);
+
+    await idpSvc.createMapping(
+      {
+        connectorId: '11111111-1111-4111-8111-111111111111',
+        realmId: '44444444-4444-4444-8444-444444444444',
+        groupName: 'secops',
+        targetKind: 'network-rules',
+        targetKey: '',
+        specTemplate: { action: 'allow', dstPrefix: '10.0.0.0/8' },
+      },
+      actor,
+    );
+    expect(savedTemplate).toEqual({ action: 'allow', dstPrefix: '10.0.0.0/8' });
   });
 });
