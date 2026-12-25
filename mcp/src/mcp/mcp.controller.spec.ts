@@ -703,11 +703,14 @@ describe('McpController (Streamable HTTP)', () => {
     ).expect(200);
     const after = Date.now();
 
-    const qCall = api.post.mock.calls.find(
+    const qCalls = api.post.mock.calls as Array<
+      [string, unknown, Record<string, unknown> | undefined]
+    >;
+    const qCall = qCalls.find(
       (c) => c[0] === `/realms/${REALM_ID}/nodes/${NODE_ID}/quarantine`,
     );
     expect(qCall).toBeDefined();
-    const qBody = qCall![2] as Record<string, unknown>;
+    const qBody = qCall![2]!;
     expect(qBody).toMatchObject({
       reason: 'contain lateral movement',
       allowPeers: [PEER],
@@ -1070,7 +1073,7 @@ describe('McpController (Streamable HTTP)', () => {
         spec: expect.objectContaining({
           prefixes: ['10.30.0.0/24'],
           ports: [22, 443],
-        }),
+        }) as unknown,
       }),
     );
 
@@ -1117,10 +1120,12 @@ describe('McpController (Streamable HTTP)', () => {
       },
       'Bearer tok-p3-full',
     ).expect(200);
-    const rdCall = api.post.mock.calls.find(
+    const policyCalls = api.post.mock.calls as Array<
+      [string, unknown, { kind?: string } | undefined]
+    >;
+    const rdCall = policyCalls.find(
       (c) =>
-        c[0] === `/realms/${REALM_ID}/policies` &&
-        (c[2] as { kind?: string } | undefined)?.kind === 'redirect',
+        c[0] === `/realms/${REALM_ID}/policies` && c[2]?.kind === 'redirect',
     );
     expect(rdCall).toBeDefined();
     expect(rdCall![2]).toMatchObject({
@@ -1134,10 +1139,8 @@ describe('McpController (Streamable HTTP)', () => {
     });
 
     // Verify tarpit default trickleIntervalMs is 0 when banner is empty
-    const tpCall = api.post.mock.calls.find(
-      (c) =>
-        c[0] === `/realms/${REALM_ID}/policies` &&
-        (c[2] as { kind?: string } | undefined)?.kind === 'tarpit',
+    const tpCall = policyCalls.find(
+      (c) => c[0] === `/realms/${REALM_ID}/policies` && c[2]?.kind === 'tarpit',
     );
     expect(tpCall![2]).toMatchObject({
       spec: { windowSize: 16, banner: '', trickleIntervalMs: 0 },
@@ -1295,7 +1298,7 @@ describe('McpController (Streamable HTTP)', () => {
       expect.anything(),
       expect.objectContaining({
         kind: 'redirect',
-        spec: expect.objectContaining({ honeypotPort: 0 }),
+        spec: expect.objectContaining({ honeypotPort: 0 }) as unknown,
       }),
     );
 
@@ -1324,7 +1327,7 @@ describe('McpController (Streamable HTTP)', () => {
       expect.anything(),
       expect.objectContaining({
         kind: 'freeze-egress',
-        spec: expect.objectContaining({ reason: 'a'.repeat(255) }),
+        spec: expect.objectContaining({ reason: 'a'.repeat(255) }) as unknown,
       }),
     );
 
@@ -1377,7 +1380,7 @@ describe('McpController (Streamable HTTP)', () => {
       expect.anything(),
       expect.objectContaining({
         kind: 'freeze-egress',
-        spec: expect.objectContaining({ reason: 'a'.repeat(256) }),
+        spec: expect.objectContaining({ reason: 'a'.repeat(256) }) as unknown,
       }),
     );
 
