@@ -932,6 +932,8 @@ export function scrubBindings(
   sensitive?: readonly string[],
 ): string {
   const spans: [number, number][] = [];
+  const quotedDelimiters = new Set<number>();
+  const handledAt = new Set<number>();
   const pushSpan = (start: number, end: number) => {
     if (start < end) spans.push([start, end]);
   };
@@ -942,7 +944,10 @@ export function scrubBindings(
   )) {
     if (m.index !== undefined) {
       const start = m.index + m[1].length;
-      pushSpan(start, start + m[2].length);
+      const end = start + m[2].length;
+      quotedDelimiters.add(start - 1);
+      quotedDelimiters.add(end);
+      pushSpan(start, end);
     }
   }
 
@@ -950,7 +955,25 @@ export function scrubBindings(
   for (const m of message.matchAll(/(allow_taints ")((?:\\.|[^"\\])*)"/gi)) {
     if (m.index !== undefined) {
       const start = m.index + m[1].length;
-      pushSpan(start, start + m[2].length);
+      const end = start + m[2].length;
+      quotedDelimiters.add(start - 1);
+      quotedDelimiters.add(end);
+      pushSpan(start, end);
+    }
+  }
+
+  // Structural matcher 3a: quoted `entry "<iface>@<label>"`. Run before the
+  // sensitive-term loop so its outer quotes and `@` position are recorded.
+  for (const m of message.matchAll(
+    /(\bentry "(?:\\.|[^"\\@])*@)((?:\\.|[^"\\])*)"/gi,
+  )) {
+    if (m.index !== undefined) {
+      const start = m.index + m[1].length;
+      const end = start + m[2].length;
+      quotedDelimiters.add(m.index + m[1].indexOf('"'));
+      quotedDelimiters.add(end);
+      handledAt.add(start - 1);
+      pushSpan(start, end);
     }
   }
 
@@ -990,32 +1013,40 @@ export function scrubBindings(
             `(?<=^|[\\s,+@;:()\\[\\]{}"'=\`])${escaped}${after}`,
             'g',
           );
+          const isRawUnescaped = variant === term && goQuoted !== term;
           for (const m of message.matchAll(token)) {
-            if (m.index !== undefined) {
-              pushSpan(m.index, m.index + m[0].length);
+            if (m.index === undefined) continue;
+            const mStart = m.index;
+            const mEnd = mStart + m[0].length;
+            // Preserve structural outer `"` quotes when a raw sensitive term
+            // starts or ends with `"`, while still allowing terms with an
+            // internal unescaped `"` (e.g. `foo"bar`) to cover past a split.
+            if (
+              isRawUnescaped &&
+              (quotedDelimiters.has(mStart) || quotedDelimiters.has(mEnd - 1))
+            ) {
+              continue;
             }
+            pushSpan(mStart, mEnd);
           }
         }
       }
     }
   }
 
-  // Structural matcher 3: quoted `entry "<iface>@<label>"` or `@<label>`.
-  // Skip the `@<label>` fallback when `@` already lies inside a quoted-label
-  // or sensitive span so closing quotes after `@` stay intact.
-  for (const m of message.matchAll(
-    /(\bentry "(?:\\.|[^"\\@])*@)((?:\\.|[^"\\])*)"|@([^\s,]+)/gi,
-  )) {
+  // Structural matcher 3b: unquoted `@<label>` fallback. Skip `@` only when
+  // already handled by matcher 3a or covered by a quoted/sensitive span so
+  // closing quotes stay intact while a later `@secret` still gets scrubbed.
+  for (const m of message.matchAll(/@([^\s,@]+)/g)) {
     if (m.index === undefined) continue;
-    if (m[1] !== undefined) {
-      const start = m.index + m[1].length;
-      pushSpan(start, start + m[2].length);
-    } else if (m[3] !== undefined) {
-      const atIndex = m.index;
-      if (!spans.some(([s, e]) => atIndex >= s && atIndex < e)) {
-        pushSpan(atIndex + 1, atIndex + 1 + m[3].length);
-      }
+    const atIndex = m.index;
+    if (
+      handledAt.has(atIndex) ||
+      spans.some(([s, e]) => atIndex >= s && atIndex < e)
+    ) {
+      continue;
     }
+    pushSpan(atIndex + 1, atIndex + 1 + m[1].length);
   }
 
   if (spans.length === 0) return message;

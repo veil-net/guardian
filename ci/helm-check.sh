@@ -231,18 +231,23 @@ def check_security_invariants(raw, require_cloudflared=False):
                                 r"^(?:\"([^\"]*)\"|'([^']*)'|([^:\s]+))[ \t]*:[ \t]*(.*?)[ \t]*$",
                                 stripped,
                             )
-                            if m_key:
-                                key = (
-                                    m_key.group(1)
-                                    if m_key.group(1) is not None
-                                    else (
-                                        m_key.group(2)
-                                        if m_key.group(2) is not None
-                                        else m_key.group(3)
-                                    )
+                            assert m_key, (
+                                f"cloudflared NetworkPolicy egress rule has unexpected line: {stripped!r}"
+                            )
+                            key = (
+                                m_key.group(1)
+                                if m_key.group(1) is not None
+                                else (
+                                    m_key.group(2)
+                                    if m_key.group(2) is not None
+                                    else m_key.group(3)
                                 )
-                                if key == "ports":
-                                    port_key_matches.append((line_idx, m_key.group(4)))
+                            )
+                            assert key in ("to", "ports"), (
+                                f"cloudflared NetworkPolicy egress rule has unexpected key {key!r}: {stripped!r}"
+                            )
+                            if key == "ports":
+                                port_key_matches.append((line_idx, m_key.group(4)))
                         assert len(port_key_matches) == 1, (
                             f"cloudflared NetworkPolicy egress rule must define exactly 1 ports: key, found {len(port_key_matches)}"
                         )
@@ -590,6 +595,51 @@ bad_ports_cases = [
         "        - protocol: TCP\n"
         "          port: 22\n"
         "          endPort: 65535\n",
+    ),
+    (
+        "escaped double-quoted ports key",
+        "      ports:\n"
+        "        - protocol: TCP\n"
+        "          port: 7844\n"
+        "        - protocol: TCP\n"
+        "          port: 443\n"
+        "      \"\\u0070orts\":\n"
+        "        - protocol: TCP\n"
+        "          port: 22\n"
+        "          endPort: 65535\n",
+    ),
+    (
+        "YAML-tagged ports key",
+        "      ports:\n"
+        "        - protocol: TCP\n"
+        "          port: 7844\n"
+        "        - protocol: TCP\n"
+        "          port: 443\n"
+        "      !!str ports:\n"
+        "        - protocol: TCP\n"
+        "          port: 22\n"
+        "          endPort: 65535\n",
+    ),
+    (
+        "anchored ports key",
+        "      ports:\n"
+        "        - protocol: TCP\n"
+        "          port: 7844\n"
+        "        - protocol: TCP\n"
+        "          port: 443\n"
+        "      &p ports:\n"
+        "        - protocol: TCP\n"
+        "          port: 22\n"
+        "          endPort: 65535\n",
+    ),
+    (
+        "YAML merge key",
+        "      ports:\n"
+        "        - protocol: TCP\n"
+        "          port: 7844\n"
+        "        - protocol: TCP\n"
+        "          port: 443\n"
+        "      <<: *open_ports\n",
     ),
 ]
 assert edge_raw.count(target_ports_block) == 1, "expected unique cloudflared 7844/443 ports block in edge.yaml"

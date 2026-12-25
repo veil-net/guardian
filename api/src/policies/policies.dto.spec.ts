@@ -857,6 +857,26 @@ describe('policies.dto', () => {
       expect(scrubBindings('entry "\\"foo@secret" bad', ['\\'])).toBe(
         'entry "\\"foo@…" bad',
       );
+      // Unquoted `@<label>` after a quoted taint/entry containing `@` must still scrub,
+      // and raw sensitive terms starting/ending with `"` must preserve structural outer quotes.
+      expect(scrubBindings('invalid taint "a@b":lan0@secret')).toBe(
+        'invalid taint "…":lan0@…',
+      );
+      expect(scrubBindings('entry "lan0@a":lan1@secret')).toBe(
+        'entry "lan0@…":lan1@…',
+      );
+      expect(scrubBindings('invalid taint "sec" rejected', ['sec"'])).toBe(
+        'invalid taint "…" rejected',
+      );
+      expect(scrubBindings('invalid taint "sec" rejected', ['"sec'])).toBe(
+        'invalid taint "…" rejected',
+      );
+      expect(scrubBindings('rejected sec" here', ['sec"'])).toBe(
+        'rejected … here',
+      );
+      expect(scrubBindings('entry "lan0@sec" failed', ['sec"'])).toBe(
+        'entry "lan0@…" failed',
+      );
     });
 
     it('accepts empty/omitted dstPrefix and ICMP proto 1/58 on canary rules', () => {
