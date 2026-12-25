@@ -69,8 +69,8 @@ export class AccountsController {
         'Global account listing requires access to all realms; use GET /accounts/owners to assign node ownership.',
       );
     }
-    const view = await this.accounts.list(user.subject);
     const owners = await this.nodeOwners(user, 'read');
+    const view = await this.accounts.list(user.subject, owners ?? undefined);
     if (!owners) return view;
     // Users alone, by the roles the list already read (as `usersAmong` judges).
     return {
