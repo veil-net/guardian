@@ -294,7 +294,7 @@ Find them with `git grep -nE 'node:2[0-9]-|(guardian|ghcr\.io/veil-net/guardian|
 | ShellCheck | this file's deployment checks (`koalaman/shellcheck:v…`) |
 | Playwright image | derived from `app/pnpm-lock.yaml` by `app/e2e/docker.sh` (`--image` prints it for the system runner), so bump `@playwright/test` |
 | corepack | `COREPACK` in `ci/run.sh`, which the system runner's image is built with (`ci/system/run.sh`) |
-| Actions & CI tool images | `actions/checkout`, `actions/upload-artifact`, `actions/download-artifact`, `actions/create-github-app-token`, `actions/attest-build-provenance` in `ci.yml`, `publish.yml`, and `branch-flow.yml`, plus `moby/buildkit` (`publish.yml`), `alpine/helm` (`ci/helm-check.sh`), and `python:3.13-slim` (`ci.yml`, `ci/caddy-check.sh`, `ci/deploy-bundle.sh`, `ci/helm-check.sh`): each pinned to its release's full commit SHA or image digest (`@<sha> # vX.Y.Z`). After a major bump, check the self-hosted runner runs the Node the action's `action.yml` names |
+| Actions & CI tool images | `actions/checkout`, `actions/upload-artifact`, `actions/download-artifact`, `actions/attest-build-provenance` in `ci.yml`, `publish.yml`, and `branch-flow.yml`, plus `moby/buildkit` (`publish.yml`), `alpine/helm` (`ci/helm-check.sh`), and `python:3.13-slim` (`ci.yml`, `ci/caddy-check.sh`, `ci/deploy-bundle.sh`, `ci/helm-check.sh`): each pinned to its release's full commit SHA or image digest (`@<sha> # vX.Y.Z`). After a major bump, check the self-hosted runner runs the Node the action's `action.yml` names |
 
 Re-resolve each `@sha256:` digest for the new tag
 (`docker buildx imagetools inspect <image>:<tag>`). Latest releases: `gh api
@@ -332,7 +332,7 @@ repo has no image scanner, so image scanning is skipped unless one is added.
 **The pair**, `dev-latest` (or `latest`) from public `veil-net/anchor-public-releases` (verified against `manifest.json` and lockdown-checked):
 
 ```bash
-ci/anchor-pair.sh bin               # fetches dev-latest via ANCHOR_RELEASE_TOKEN or gh auth token
+ci/anchor-pair.sh bin               # fetches dev-latest (no token required; optional ANCHOR_RELEASE_TOKEN/GITHUB_TOKEN/GH_TOKEN or gh auth token for rate limits)
 ```
 
 **conflux**, at the commit its `latest` release was built from (the

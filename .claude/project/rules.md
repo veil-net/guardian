@@ -144,7 +144,7 @@ only when the user says so.
 - Keep the fork guard and the self-hosted `[self-hosted, Linux, X64, Docker]`
   runner. Fetching anchor binaries and `proto/anchor/v1` from public
   `veil-net/anchor-public-releases` requires no App secret (zero access to
-  `veil-net/anchor` source); CI holds only `GUARDIAN_DEV_TEST_CREDENTIAL` and a
+  `veil-net/anchor` source); CI holds only a
   delegated offline dev-genesis test credential (`GUARDIAN_DEV_TEST_CREDENTIAL`).
 - CI runs on the pull request into `main`. Validate workflow changes locally
   (`actionlint`) before pushing them, and prove every change on that pull

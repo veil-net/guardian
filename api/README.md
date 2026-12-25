@@ -31,8 +31,7 @@ builds are pinned to a genesis realm.
 
 Because `anchord` only signs beneath its compiled-in genesis pin, automated test
 suites fetch `anchor`'s prebuilt `dev-latest` pair from public `veil-net/anchor-public-releases`
-into `../bin/` (`ci/anchor-pair.sh`, no token required)
-only — never `veil-net/anchor` source) and run under a matching offline delegated
+into `../bin/` (`ci/anchor-pair.sh`, no token required — never `veil-net/anchor` source) and run under a matching offline delegated
 test guardian credential (`GUARDIAN_TEST_CREDENTIAL`). If either is missing, tests
 fail explicitly rather than skipping (`src/testing/credential.ts`).
 

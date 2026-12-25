@@ -35,14 +35,14 @@ esac
 
 die() { echo "anchor-pair: $*" >&2; exit 1; }
 
-TOKEN="${ANCHOR_RELEASE_TOKEN:-${GITHUB_TOKEN:-${GH_TOKEN:-}}}"
-if [ -z "$TOKEN" ] && command -v gh >/dev/null 2>&1; then
-  TOKEN="$(gh auth token 2>/dev/null || true)"
-fi
-
 REPO_SLUG="${ANCHOR_RELEASES_REPO:-veil-net/anchor-public-releases}"
 API_URL="${GITHUB_API_URL:-https://api.github.com}"
 API_URL="${API_URL%/}"
+
+TOKEN="${ANCHOR_RELEASE_TOKEN:-${GITHUB_TOKEN:-${GH_TOKEN:-}}}"
+if [ -z "$TOKEN" ] && [ "$API_URL" = "https://api.github.com" ] && command -v gh >/dev/null 2>&1; then
+  TOKEN="$(gh auth token 2>/dev/null || true)"
+fi
 NODE_IMAGE="${NODE_IMAGE:-node:26-trixie-slim}"
 run_node() {
   if command -v node >/dev/null 2>&1; then
