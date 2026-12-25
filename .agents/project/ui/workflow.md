@@ -17,7 +17,7 @@ Read before starting:
   list, motion presets).
 - [editable.md](editable.md): what the API lets each role change, so a design
   offers an edit only where a route takes it.
-- `app/CLAUDE.md` and `app/AGENTS.md`: the data layer, the BFF and the theme
+- `app/AGENTS.md`: the data layer, the BFF and the theme
   rules. They still hold; this never overrides them.
 
 ## Ground rules that cost the most when broken
@@ -91,7 +91,7 @@ and every rule they serve. Stop there and wait for changes or a go-ahead.
 - Build or reuse the composites in patterns.md before touching a view, so every
   page gets the same one. Extend `components/console/primitives.tsx` rather than
   restyling a page locally.
-- Data still follows `app/CLAUDE.md`: a read or a write is a hook in `hooks/`;
+- Data still follows `app/AGENTS.md`: a read or a write is a hook in `hooks/`;
   a component never calls `useQuery`, `useMutation` or `useQueryClient`. A
   refresh button is a hook too (patterns.md, Table toolbar).
 - Copy follows rules.md, rule 6: one short visible line at most, the rest in an

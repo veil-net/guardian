@@ -173,8 +173,8 @@ forks, and no paid tier anywhere.
 - **Binaries:**
   - The API runs the pinned `anchord` and lockdown `anchorctl` (`linux-amd64`)
     out of conflux, which carries them: the newest conflux release of its
-    channel (`latest`, pinned to the production genesis, unless the owner
-    names `dev-latest`, pinned to the dev genesis), checked and staged when
+    channel (`latest` by default, or `dev-latest` when the owner names it; both
+    pin to the single production genesis), checked and staged when
     the image is built, and replaced by a newer release of the same channel by
     the hourly updater once its `anchord` has proven it signs beneath this
     realm (off with `GUARDIAN_CONFLUX_UPDATES=off`). An air-gapped install hands
@@ -185,8 +185,9 @@ forks, and no paid tier anywhere.
     suites fetch `anchor`'s prebuilt pair (`latest` or `dev-latest`) from public
     `veil-net/anchor-public-releases` (zero access to `veil-net/anchor` source code,
     no App secret required),
-    wrap it into `conflux`, and run under an offline delegated dev-genesis test
-    credential (`GUARDIAN_DEV_TEST_CREDENTIAL`), leaving `ci/tree/` for schema
+    wrap it into `conflux`, and run under an offline delegated test credential
+    (`GUARDIAN_DEV_TEST_CREDENTIAL`, pinned to the single production genesis),
+    leaving `ci/tree/` for schema
     and contract fixture tests.
 - **`secrets/` is the deployment.** `setup.sh` never overwrites anything in it
   without `--force`.

@@ -9,7 +9,7 @@ name: Publish container images
 #   ghcr.io/veil-net/guardian/<service>:<tag>
 #   oci://ghcr.io/veil-net/guardian/charts/guardian
 #
-# Manual dispatch only (CLAUDE.md: nothing publishes automatically on a merge):
+# Manual dispatch only (AGENTS.md: nothing publishes automatically on a merge):
 #   gh workflow run publish.yml --ref main
 #   gh workflow run publish.yml --ref main -f channel=dev-latest
 #

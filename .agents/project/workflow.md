@@ -10,7 +10,7 @@ suites run, updates dependencies, then audits every area and the whole tree for
 redundancy, fixes, optimizes and consolidates area by area, audits its own
 changes until clean, verifies the result, and keeps this pack accurate. It starts from an
 up-to-date `main` and ends in a pull request into `main`, green in CI, which the
-owner merges (`CLAUDE.md`; `docs/ci.md`, Branches).
+owner merges (`AGENTS.md`; `docs/ci.md`, Branches).
 
 Read every file here before step 1:
 
@@ -78,7 +78,7 @@ These cost something that can't be undone. Check each one before acting.
 ### 1. Sync
 
 Switch to `main`, fast-forward it from origin, and branch `maintenance/<date>`
-from it (`CLAUDE.md`). Then fetch `../anchor`, `../traveller` and `../conflux`,
+from it (`AGENTS.md`). Then fetch `../anchor`, `../traveller` and `../conflux`,
 and bring each to what guardian's `main` follows: traveller's `main`, conflux's
 `main`, and anchor at the commit its `latest` release was built from; a
 sibling's other branches only where the owner says so. The commands are in `siblings.md`. Record which branch each sibling was
@@ -259,6 +259,7 @@ Run everything below and fix what fails.
     port
   - `caddy fmt` and `adapt` in each TLS mode
   - `actionlint`
+  - `ci/deploy-bundle.sh --checks` (publish policy and icon parity)
   - every image build on the stock Node base (the FIPS base only if an image
     already exists)
 - **Clean slate**, if the host allows it: the CI tree's credential and
@@ -273,7 +274,7 @@ Run everything below and fix what fails.
 
 ### 8. Maintain this pack
 
-Check CLAUDE.md and every file in `.claude/project/` against guardian and
+Check `AGENTS.md` and every file in `.agents/project/` against guardian and
 its siblings as they now stand, including what this run changed:
 
 - scripts, paths, and env variables
@@ -284,7 +285,7 @@ its siblings as they now stand, including what this run changed:
 - CI job names
 - the sibling surfaces
 - the invariants and area list
-- the skills' trigger descriptions (proposed to veil-net/claude-skills by pull request)
+- the skills' trigger descriptions (proposed to `veil-net/skills` by pull request)
 
 Run every command the pack names that can run without side effects. Fix what's
 stale, add what's missing, and delete steps that no longer apply. Keep this file

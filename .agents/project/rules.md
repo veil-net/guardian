@@ -9,7 +9,7 @@ only when the user says so.
 1. Don't read commit history in any repo. Audit the code as it stands.
 2. **Scope:**
    - Changes cover the whole `guardian` repo, including CI/CD, every service
-     directory, and `.claude/project/`.
+     directory, and `.agents/project/`.
    - `anchor`, `traveller`, and `conflux` are read-only references. Never modify,
      commit to, or push them. Running anchor's `make release` and conflux's
      `make build` is allowed, but only build output may appear, and their trees
@@ -59,7 +59,7 @@ only when the user says so.
    rendered Keycloak realms, Playwright baselines (update them only through the
    test runner for intended changes). Regenerate them with their tools.
 10. Docs and comments (`README.md`, `docs/`, the per-service comments,
-    `app/CLAUDE.md`, `app/AGENTS.md`) are updated in the same change as the code
+    `app/AGENTS.md`) are updated in the same change as the code
     they describe. No end-of-run docs sweep.
 11. No audit or maintenance report files.
 12. **Licences and FIPS:**

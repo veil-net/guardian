@@ -21,7 +21,7 @@ test.skip(({ isMobile }) => isMobile, "no screen")
 
 /**
  * The fixtures refuse what the API refuses and answer what it answers
- * (app/CLAUDE.md, "The BFF"): the agent's account, its OAuth approval and the
+ * (app/AGENTS.md, "The BFF"): the agent's account, its OAuth approval and the
  * findings, held here against the API's services, since every e2e spec of the
  * Agent page runs over them.
  */
