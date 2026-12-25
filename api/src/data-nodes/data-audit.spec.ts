@@ -102,6 +102,20 @@ describe('DataNodesService.queryAudit scoping', () => {
       svc.queryAudit([REALM_ID], { cursor: nonCanonical }, null),
     ).rejects.toThrow(new BadRequestException('The cursor is invalid.'));
 
+    const valid = encodeCursor({
+      at: new Date('2026-01-02T03:04:05.678Z'),
+      id: OWNED_NODE,
+    });
+    const alphabet =
+      'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';
+    const trailingBit =
+      valid.slice(0, -1) + alphabet[alphabet.indexOf(valid.at(-1)!) ^ 1];
+    for (const bad of [`${valid}==`, `${valid}!`, trailingBit]) {
+      await expect(
+        svc.queryAudit([REALM_ID], { cursor: bad }, null),
+      ).rejects.toThrow(new BadRequestException('The cursor is invalid.'));
+    }
+
     const rowAt = new Date('2026-01-02T03:04:05.678Z');
     const row = {
       id: OWNED_NODE,

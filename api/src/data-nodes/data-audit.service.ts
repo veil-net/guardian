@@ -16,7 +16,7 @@ import {
   type Database,
 } from '../database/database.module';
 import { dataBuckets, dataOpRecords } from '../database/schema';
-import { refusedRow } from '../database/slices';
+import { writeInSlicesInTx } from '../database/slices';
 import type { Batch } from '../inventory/otlp.logs';
 import { validateBucketName } from './data-nodes.dto';
 
@@ -153,41 +153,17 @@ export class DataAuditService
     let refused = 0;
 
     await this.db.transaction(async (tx) => {
-      for (let i = 0; i < rows.length; i += ROWS_PER_STATEMENT) {
-        const slice = rows.slice(i, i + ROWS_PER_STATEMENT);
-        try {
-          const inserted = await tx.transaction((one) =>
-            insertChunk(one, slice),
+      refused = await writeInSlicesInTx(tx, rows, {
+        perStatement: ROWS_PER_STATEMENT,
+        statement: async (one, chunk) => {
+          recordInserted(await insertChunk(one, chunk));
+        },
+        dropped: (row, error) => {
+          this.logger.warn(
+            `Dropping refused data op record (${pgErrorCode(error) ?? 'unknown'}) for node ${row.nodeId}`,
           );
-          recordInserted(inserted);
-        } catch (error) {
-          if (!refusedRow(error)) throw error;
-          if (slice.length === 1) {
-            this.logger.warn(
-              `Dropping refused data op record (${pgErrorCode(error) ?? 'unknown'}) for node ${slice[0].nodeId}`,
-            );
-            refused += 1;
-            continue;
-          }
-          // Retry row by row under individual savepoints so a poison-pill row
-          // (e.g., 23503 for a node deleted mid-ingest) does not drop the slice
-          // or abort the surrounding transaction.
-          for (const row of slice) {
-            try {
-              const inserted = await tx.transaction((one) =>
-                insertChunk(one, [row]),
-              );
-              recordInserted(inserted);
-            } catch (rowError) {
-              if (!refusedRow(rowError)) throw rowError;
-              this.logger.warn(
-                `Dropping refused data op record (${pgErrorCode(rowError) ?? 'unknown'}) for node ${row.nodeId}`,
-              );
-              refused += 1;
-            }
-          }
-        }
-      }
+        },
+      });
 
       if (discovered.size > 0) {
         await tx

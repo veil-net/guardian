@@ -25,8 +25,19 @@ describe('paging', () => {
     });
 
     it('refuses anything this API did not give out', () => {
+      const valid = encodeCursor({
+        at: new Date('2026-11-07T10:15:30.123Z'),
+        id: ID,
+      });
+      const alphabet =
+        'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';
+      const lastIdx = alphabet.indexOf(valid[valid.length - 1]);
+      // Flip unused low bit on 61-byte cursor (4 trailing padding bits) so decoding matches UTF-8 identically.
+      const nonZeroTrailing = valid.slice(0, -1) + alphabet[lastIdx ^ 1];
       const bad = [
         'not-base64!',
+        `${valid}==`,
+        nonZeroTrailing,
         Buffer.from('2026-11-07T10:15:30.123Z').toString('base64url'),
         Buffer.from(`2026-11-07T10:15:30.123Z|not-a-uuid`).toString(
           'base64url',

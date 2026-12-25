@@ -665,7 +665,7 @@ export class DataAuditQueryDto {
 
   @IsOptional()
   @IsString()
-  @Length(1, 256)
+  @Matches(/^[A-Za-z0-9_-]{1,200}$/)
   cursor?: string;
 }
 

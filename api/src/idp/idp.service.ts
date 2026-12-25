@@ -168,6 +168,11 @@ function validateMappingTemplate(
     };
   }
 
+  if (tmpl.dstCidr !== undefined) {
+    throw new BadRequestException(
+      'specTemplate.dstCidr is not supported; use dstPrefix.',
+    );
+  }
   if (tmpl.dstPrefix !== undefined && typeof tmpl.dstPrefix !== 'string') {
     throw new BadRequestException('specTemplate.dstPrefix must be a string.');
   }

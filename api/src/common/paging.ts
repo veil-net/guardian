@@ -104,6 +104,7 @@ export function encodeCursor({ at, id }: Cursor): string {
 export function decodeCursor(value: string): Cursor {
   const refused = new BadRequestException('The cursor is invalid.');
   const text = Buffer.from(value, 'base64url').toString('utf8');
+  if (Buffer.from(text, 'utf8').toString('base64url') !== value) throw refused;
   const [iso, id, extra] = text.split('|');
   if (extra !== undefined || !iso || !id || !UUID.test(id)) throw refused;
   const at = new Date(iso);

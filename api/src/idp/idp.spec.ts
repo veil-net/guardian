@@ -8,7 +8,9 @@ import {
 import type { ConfigService } from '@nestjs/config';
 
 import type { Database } from '../database/database.module';
+import { sealedAt, type Sealed } from '../crypto/seal';
 import type { SealService } from '../crypto/seal.service';
+import { testSealer } from '../testing/sealer';
 import type { DataNodesService } from '../data-nodes/data-nodes.service';
 import type { PoliciesService } from '../policies/policies.service';
 import type { JitService } from '../policies/jit.service';
@@ -23,7 +25,12 @@ import { SiemExportService } from './siem-export.service';
 import * as idpUrl from './idp.url';
 import { tokenHostForGraph, validateHttpsEndpointUrl } from './idp.url';
 import type { WorkloadIdentityService } from './workload-identity.service';
-import type { IdpConnectorRow, SiemForwarderRow } from '../database/schema';
+import {
+  idpConnectors,
+  siemForwarders,
+  type IdpConnectorRow,
+  type SiemForwarderRow,
+} from '../database/schema';
 
 describe('PR 5 IdP URL validation (SSRF guards)', () => {
   it('accepts public HTTPS URLs and refuses HTTP, credentials, fragments, localhost, trailing-dot, and private/metadata/NAT64/6to4 IPs', () => {
@@ -701,13 +708,7 @@ describe('IdP single-insert sealing and dstPrefix alignment', () => {
   } as unknown as ConfigService;
 
   it('writes sealed secrets in a single INSERT with a pre-generated UUID on createConnector and createForwarder', async () => {
-    const sealedAads: string[] = [];
-    const sealer = {
-      seal: (_buf: Buffer, aad: string) => {
-        sealedAads.push(aad);
-        return { v: 1, iv: 'i', tag: 't', ct: 'c' };
-      },
-    } as unknown as SealService;
+    const sealer = testSealer();
 
     let insertedConn: Record<string, unknown> | undefined;
     const connDb = {
@@ -750,17 +751,53 @@ describe('IdP single-insert sealing and dstPrefix alignment', () => {
       },
       actor,
     );
+    const connId = String(insertedConn?.id);
     expect(typeof insertedConn?.id).toBe('string');
-    expect(connView.id).toBe(insertedConn?.id);
+    expect(connView.id).toBe(connId);
     expect(connView.hasClientSecret).toBe(true);
     expect(connView.hasWebhookSecret).toBe(true);
     expect(connView.hasScimToken).toBe(true);
-    expect(sealedAads).toHaveLength(3);
-    for (const aad of sealedAads) {
-      expect(aad).toContain(String(insertedConn?.id));
-    }
+    expect(
+      sealer
+        .open(
+          insertedConn?.sealedClientSecret as Sealed,
+          sealedAt(idpConnectors.sealedClientSecret, connId),
+        )
+        .toString('utf8'),
+    ).toBe('cs');
+    expect(
+      sealer
+        .open(
+          insertedConn?.sealedWebhookSecret as Sealed,
+          sealedAt(idpConnectors.sealedWebhookSecret, connId),
+        )
+        .toString('utf8'),
+    ).toBe('ws');
+    expect(
+      sealer
+        .open(
+          insertedConn?.sealedScimToken as Sealed,
+          sealedAt(idpConnectors.sealedScimToken, connId),
+        )
+        .toString('utf8'),
+    ).toBe('st');
+    // AAD binding rejects wrong column or wrong row id.
+    expect(() =>
+      sealer.open(
+        insertedConn?.sealedClientSecret as Sealed,
+        sealedAt(idpConnectors.sealedWebhookSecret, connId),
+      ),
+    ).toThrow();
+    expect(() =>
+      sealer.open(
+        insertedConn?.sealedClientSecret as Sealed,
+        sealedAt(
+          idpConnectors.sealedClientSecret,
+          '00000000-0000-4000-8000-000000000000',
+        ),
+      ),
+    ).toThrow();
 
-    sealedAads.length = 0;
     let insertedFwd: Record<string, unknown> | undefined;
     const fwdDb = {
       insert: () => ({
@@ -799,21 +836,49 @@ describe('IdP single-insert sealing and dstPrefix alignment', () => {
       },
       actor,
     );
+    const fwdId = String(insertedFwd?.id);
     expect(typeof insertedFwd?.id).toBe('string');
-    expect(fwdView.id).toBe(insertedFwd?.id);
+    expect(fwdView.id).toBe(fwdId);
     expect(fwdView.hasAuthToken).toBe(true);
-    expect(sealedAads).toHaveLength(1);
-    expect(sealedAads[0]).toContain(String(insertedFwd?.id));
+    expect(
+      sealer
+        .open(
+          insertedFwd?.sealedAuthToken as Sealed,
+          sealedAt(siemForwarders.sealedAuthToken, fwdId),
+        )
+        .toString('utf8'),
+    ).toBe('tok');
+    expect(() =>
+      sealer.open(
+        insertedFwd?.sealedAuthToken as Sealed,
+        sealedAt(siemForwarders.sealedAuthToken, connId),
+      ),
+    ).toThrow();
   });
 
-  it('aligns network-rules mapping templates on dstPrefix only and ignores legacy dstCidr', async () => {
+  it('rejects legacy dstCidr on createMapping and updateMapping and allows dstPrefix only', async () => {
     let savedTemplate: Record<string, unknown> | undefined;
+    const mappingRow = {
+      id: '99999999-9999-4999-8999-999999999999',
+      connectorId: '11111111-1111-4111-8111-111111111111',
+      realmId: '44444444-4444-4444-8444-444444444444',
+      groupName: 'secops',
+      targetKind: 'network-rules' as const,
+      targetKey: '',
+      enabled: true,
+      specTemplate: { action: 'allow', dstPrefix: '10.0.0.0/8' },
+      createdBySubject: actor.subject,
+      createdByUsername: actor.username,
+      updatedBySubject: actor.subject,
+      updatedByUsername: actor.username,
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    };
     const db = {
       select: () => ({
         from: () => ({
           where: () => ({
-            limit: () =>
-              Promise.resolve([{ id: '11111111-1111-4111-8111-111111111111' }]),
+            limit: () => Promise.resolve([mappingRow]),
           }),
         }),
       }),
@@ -833,6 +898,13 @@ describe('IdP single-insert sealing and dstPrefix alignment', () => {
           };
         },
       }),
+      update: () => ({
+        set: () => ({
+          where: () => ({
+            returning: () => Promise.resolve([mappingRow]),
+          }),
+        }),
+      }),
     } as unknown as Database;
     const idpSvc = new IdpService(
       db,
@@ -843,18 +915,27 @@ describe('IdP single-insert sealing and dstPrefix alignment', () => {
       {} as ControlEventsService,
     );
 
-    await idpSvc.createMapping(
-      {
-        connectorId: '11111111-1111-4111-8111-111111111111',
-        realmId: '44444444-4444-4444-8444-444444444444',
-        groupName: 'secops',
-        targetKind: 'network-rules',
-        targetKey: '',
-        specTemplate: { action: 'allow', dstCidr: 'not-a-cidr' },
-      },
-      actor,
-    );
-    expect(savedTemplate).toEqual({ action: 'allow', dstCidr: 'not-a-cidr' });
+    await expect(
+      idpSvc.createMapping(
+        {
+          connectorId: '11111111-1111-4111-8111-111111111111',
+          realmId: '44444444-4444-4444-8444-444444444444',
+          groupName: 'secops',
+          targetKind: 'network-rules',
+          targetKey: '',
+          specTemplate: { action: 'allow', dstCidr: '10.0.0.0/8' },
+        },
+        actor,
+      ),
+    ).rejects.toBeInstanceOf(BadRequestException);
+
+    await expect(
+      idpSvc.updateMapping(
+        mappingRow.id,
+        { specTemplate: { action: 'allow', dstCidr: '10.0.0.0/8' } },
+        actor,
+      ),
+    ).rejects.toBeInstanceOf(BadRequestException);
 
     await expect(
       idpSvc.createMapping(
