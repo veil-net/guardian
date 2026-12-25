@@ -1,6 +1,8 @@
 import { NotFoundException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
+import { PgDialect } from 'drizzle-orm/pg-core';
 
+import { pkiEvents } from '../../database/schema';
 import type { EndpointView } from '../../pki/pki.dto';
 import { CATALOGUE } from '../catalogue';
 import { EvidenceService } from './evidence.service';
@@ -228,6 +230,57 @@ describe('the evidence registry', () => {
       expect(cell(row, 'leaf_issuer')).toBe('');
       expect(cell(row, 'leaf_not_after')).toBe('');
     }
+  });
+
+  it('counts only completed certificate issuances in privileged-accounts', async () => {
+    const dialect = new PgDialect();
+    const wheres: { table: unknown; sql: string; params: unknown[] }[] = [];
+    const person = {
+      id: 'sub-1',
+      username: 'k.lowe',
+      firstName: 'Kai',
+      lastName: 'Lowe',
+      email: null,
+      role: 'guardian-admin',
+      enabled: true,
+      pending: [],
+      federated: false,
+      protected: null,
+      createdAt: null,
+      lastSignInAt: null,
+      lockedOut: null,
+    };
+    const db = {
+      select: () => ({
+        from: (table: unknown) => ({
+          where: (cond: Parameters<typeof dialect.sqlToQuery>[0]) => {
+            wheres.push({ table, ...dialect.sqlToQuery(cond) });
+            return { groupBy: () => Promise.resolve([]) };
+          },
+        }),
+      }),
+    };
+    const evidence = new EvidenceService(
+      db as never,
+      {
+        list: () => Promise.resolve({ mode: 'standalone', accounts: [person] }),
+      } as never,
+      { configured: true } as never,
+      none,
+      none,
+      none,
+      none,
+      none,
+      none,
+      new ConfigService({}),
+    );
+
+    await evidence.produce('privileged-accounts', { realmIds: [] });
+
+    const pkiWhere = wheres.find((w) => w.table === pkiEvents);
+    expect(pkiWhere).toBeDefined();
+    expect(pkiWhere!.sql).toContain('"outcome" =');
+    expect(pkiWhere!.params).toContain('done');
   });
 });
 

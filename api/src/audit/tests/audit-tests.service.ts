@@ -26,6 +26,7 @@ import {
   realms,
 } from '../../database/schema';
 import { InventoryService } from '../../inventory/inventory.service';
+import { serviceRows } from '../../inventory/inventory.view';
 import { EndpointsService } from '../../pki/pki.endpoints';
 import { PkiService } from '../../pki/pki.service';
 import { RealmControlService } from '../../realm-control/realm-control.service';
@@ -330,17 +331,19 @@ export class AuditTestsService
       .then((activeRealms) =>
         Promise.all(
           activeRealms.map(async (realm) => {
-            const [view, realmBlocks] = await Promise.all([
+            const q = {
+              window: '7d' as const,
+              source: 'interfaces' as const,
+              policy: 'nist' as const,
+            };
+            const [rows, realmBlocks] = await Promise.all([
               this.inventory
-                .inventory(realm.id, {
-                  window: '7d',
-                  source: 'interfaces',
-                  policy: 'nist',
-                })
+                .scope(realm.id, q)
+                .then((scope) => serviceRows(scope, q))
                 .catch(() => null),
               this.control.blocks(realm.id).catch(() => null),
             ]);
-            return { realm, view, realmBlocks };
+            return { realm, rows, realmBlocks };
           }),
         ),
       );
@@ -421,10 +424,10 @@ export class AuditTestsService
       this.endpoints.list().catch(() => null),
     ]);
 
-    const services: Gathered['services'] = perRealm.some((r) => !r.view)
+    const services: Gathered['services'] = perRealm.some((r) => !r.rows)
       ? null
-      : perRealm.flatMap(({ realm, view }) =>
-          view!.services.map((s) => ({
+      : perRealm.flatMap(({ realm, rows }) =>
+          rows!.map((s) => ({
             realm: realm.name,
             server: s.server,
             port: s.port,

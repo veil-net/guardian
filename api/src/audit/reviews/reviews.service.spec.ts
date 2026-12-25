@@ -1,7 +1,9 @@
+import { PgDialect } from 'drizzle-orm/pg-core';
+
 import type { AccountsService } from '../../accounts/accounts.service';
 import { GuardianRole } from '../../auth/roles';
 import type { Database } from '../../database/database.module';
-import { accessReviews } from '../../database/schema';
+import { accessReviews, pkiEvents } from '../../database/schema';
 import { closing, ReviewsService, refusalToDecide } from './reviews.service';
 
 const starter = { subject: 'admin-a', username: 'r.okafor' };
@@ -174,5 +176,71 @@ describe('an access review decision', () => {
       reviews.decide(REVIEW, 'user-1', { decision: 'keep' }, other),
     ).resolves.toMatchObject({ accountId: 'user-1', decision: 'keep' });
     expect(written).toEqual([{ held: true }]);
+  });
+
+  it('counts only completed certificate issuances when starting a review', async () => {
+    const dialect = new PgDialect();
+    const wheres: { table: unknown; sql: string; params: unknown[] }[] = [];
+    const person = {
+      id: 'sub-1',
+      username: 'k.lowe',
+      role: GuardianRole.Admin,
+      enabled: true,
+      pending: [],
+      federated: false,
+      protected: null,
+      lastSignInAt: null,
+    };
+    const created = {
+      id: REVIEW,
+      title: 'r',
+      status: 'open',
+      periodFrom: null,
+      periodTo: null,
+      startedBySubject: starter.subject,
+      startedByUsername: starter.username,
+      startedAt: new Date(),
+      closedBySubject: null,
+      closedByUsername: null,
+      closedAt: null,
+      noIndependentReviewer: false,
+      note: null,
+    };
+    const db = {
+      select: () => ({
+        from: (table: unknown) => {
+          const rows = table === accessReviews ? [created] : [];
+          const q = {
+            where: (cond: Parameters<typeof dialect.sqlToQuery>[0]) => {
+              wheres.push({ table, ...dialect.sqlToQuery(cond) });
+              return Object.assign(Promise.resolve(rows), {
+                groupBy: () => Promise.resolve([]),
+                orderBy: () => Promise.resolve([]),
+              });
+            },
+          };
+          return q;
+        },
+      }),
+      insert: () => ({
+        values: () => ({
+          returning: () => Promise.resolve([created]),
+        }),
+      }),
+      transaction: <T>(fn: (tx: unknown) => Promise<T>) => fn(db),
+    };
+    const reviews = new ReviewsService(
+      db as unknown as Database,
+      {
+        list: () => Promise.resolve({ mode: 'standalone', accounts: [person] }),
+      } as AccountsService,
+    );
+
+    await reviews.start({ title: 'Q4' }, starter);
+
+    const pkiWhere = wheres.find((w) => w.table === pkiEvents);
+    expect(pkiWhere).toBeDefined();
+    expect(pkiWhere!.sql).toContain('"outcome" =');
+    expect(pkiWhere!.params).toContain('done');
   });
 });

@@ -278,6 +278,7 @@ export class EvidenceService {
               and(
                 inArray(pkiEvents.actorSubject, ids),
                 eq(pkiEvents.action, 'issued'),
+                eq(pkiEvents.outcome, 'done'),
                 ...period(pkiEvents.at, q),
               ),
             )
