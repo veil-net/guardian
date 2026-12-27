@@ -1336,15 +1336,32 @@ function createFixtureBackend({ fresh = false }: FixtureStart = {}): FixtureBack
       const now = getNow()
       const at = (minsAgo: number) => new Date(now - minsAgo * 60_000).toISOString()
       const allowed = scopedRealms ? new Set(scopedRealms) : null
-      const allCatches = [
+      const allCatches: Array<{
+        id: string
+        at: string
+        nodeId: string
+        nodeName: string
+        realmId: string
+        mechanism: "canary" | "tarpit" | "mirage" | "host-defense"
+        ruleId: string | null
+        severity: "critical" | "high" | "medium"
+        sourceAddr: string
+        dst: string
+        proto: string
+        summary: string
+        detail: string
+        actionTaken: string
+        findingId: null
+      }> = [
         {
           id: "cat-101",
           at: at(6),
           nodeId: "n-gateway-1",
           nodeName: "gateway-1",
           realmId: "office",
-          mechanism: "canary" as const,
-          severity: "critical" as const,
+          mechanism: "canary",
+          ruleId: "can-gw1-smb",
+          severity: "critical",
           sourceAddr: "10.20.0.44",
           dst: "10.20.0.250:445",
           proto: "TCP",
@@ -1359,8 +1376,9 @@ function createFixtureBackend({ fresh = false }: FixtureStart = {}): FixtureBack
           nodeId: "n-gateway-1",
           nodeName: "gateway-1",
           realmId: "office",
-          mechanism: "tarpit" as const,
-          severity: "high" as const,
+          mechanism: "tarpit",
+          ruleId: "tp-gw1-ssh",
+          severity: "high",
           sourceAddr: "198.51.100.74",
           dst: "10.20.0.1:2222",
           proto: "TCP",
@@ -1375,8 +1393,9 @@ function createFixtureBackend({ fresh = false }: FixtureStart = {}): FixtureBack
           nodeId: "n-uplink-1",
           nodeName: "uplink-1",
           realmId: "field",
-          mechanism: "mirage" as const,
-          severity: "high" as const,
+          mechanism: "mirage",
+          ruleId: "mir-up1",
+          severity: "high",
           sourceAddr: "10.30.0.19",
           dst: "10.30.0.240/28",
           proto: "TCP",
@@ -1391,8 +1410,9 @@ function createFixtureBackend({ fresh = false }: FixtureStart = {}): FixtureBack
           nodeId: "n-gateway-1",
           nodeName: "gateway-1",
           realmId: "office",
-          mechanism: "host-defense" as const,
-          severity: "medium" as const,
+          mechanism: "host-defense",
+          ruleId: null,
+          severity: "medium",
           sourceAddr: "192.168.20.118",
           dst: "192.168.20.250:3389",
           proto: "TCP",
@@ -1407,8 +1427,9 @@ function createFixtureBackend({ fresh = false }: FixtureStart = {}): FixtureBack
           nodeId: "n-rugged-02",
           nodeName: "rugged-02",
           realmId: "field",
-          mechanism: "canary" as const,
-          severity: "high" as const,
+          mechanism: "canary",
+          ruleId: "can-rg2-ssh",
+          severity: "high",
           sourceAddr: "10.30.0.15",
           dst: "10.30.0.11:22022",
           proto: "TCP",
@@ -1423,8 +1444,9 @@ function createFixtureBackend({ fresh = false }: FixtureStart = {}): FixtureBack
           nodeId: "n-gateway-1",
           nodeName: "gateway-1",
           realmId: "office",
-          mechanism: "tarpit" as const,
-          severity: "medium" as const,
+          mechanism: "tarpit",
+          ruleId: "tp-gw1-ssh",
+          severity: "medium",
           sourceAddr: "203.0.113.91",
           dst: "10.20.0.1:2222",
           proto: "TCP",
@@ -1435,19 +1457,22 @@ function createFixtureBackend({ fresh = false }: FixtureStart = {}): FixtureBack
         },
       ]
       const livePolicies = policiesApi.listActiveDefense(scopedRealms ?? null)
-      const ruleOwners = new Map<string, string>()
+      const ruleOwnersByMech = new Map<string, string>()
+      const canaryOwnersByNode = new Map<string, string>()
+      const registerOwner = (p: (typeof livePolicies)[number], ruleId: string) => {
+        const mechKey = `${p.realmId}:${p.kind}:${ruleId}`
+        if (!ruleOwnersByMech.has(mechKey)) ruleOwnersByMech.set(mechKey, p.id)
+        if (p.kind === "canary") {
+          const nodeKey = `${p.realmId}:canary:${p.targetNodeId ?? ""}:${ruleId}`
+          if (!canaryOwnersByNode.has(nodeKey)) canaryOwnersByNode.set(nodeKey, p.id)
+        }
+      }
       for (const p of livePolicies) {
         const spec = p.spec as Record<string, unknown>
-        if (typeof spec.id === "string" && spec.id) {
-          const k = `${p.realmId}:${spec.id}`
-          if (!ruleOwners.has(k)) ruleOwners.set(k, p.id)
-        }
+        if (typeof spec.id === "string" && spec.id) registerOwner(p, spec.id)
         if (Array.isArray(spec.rules)) {
           for (const r of spec.rules as Record<string, unknown>[]) {
-            if (typeof r?.id === "string" && r.id) {
-              const k = `${p.realmId}:${r.id}`
-              if (!ruleOwners.has(k)) ruleOwners.set(k, p.id)
-            }
+            if (typeof r?.id === "string" && r.id) registerOwner(p, r.id)
           }
         }
       }
@@ -1457,11 +1482,16 @@ function createFixtureBackend({ fresh = false }: FixtureStart = {}): FixtureBack
       const realmCatchCountMap = new Map<string, number>()
       const catchesByNode24h: Record<string, number> = {}
       for (const c of catches) {
-        const ruleId = (c as { ruleId?: string | null }).ruleId
-        const ownerId = ruleId ? ruleOwners.get(`${c.realmId}:${ruleId}`) : undefined
+        const ownerId =
+          !c.ruleId || c.mechanism === "host-defense"
+            ? undefined
+            : c.mechanism === "canary"
+              ? (canaryOwnersByNode.get(`${c.realmId}:canary:${c.nodeId}:${c.ruleId}`) ??
+                canaryOwnersByNode.get(`${c.realmId}:canary::${c.ruleId}`))
+              : ruleOwnersByMech.get(`${c.realmId}:${c.mechanism}:${c.ruleId}`)
         if (ownerId) {
           policyCatchCountMap.set(ownerId, (policyCatchCountMap.get(ownerId) ?? 0) + 1)
-        } else {
+        } else if (c.mechanism !== "host-defense") {
           const key = `${c.nodeId}:${c.mechanism}`
           catchCountMap.set(key, (catchCountMap.get(key) ?? 0) + 1)
           const rKey = `${c.realmId}:${c.mechanism}`

@@ -1204,9 +1204,11 @@ function AddProtectionDialog({
                   placeholder={
                     kind === "tarpit"
                       ? "SSH-2.0-OpenSSH_8.9"
-                      : kind === "mirage" || kind === "canary"
-                        ? realmCidr
-                        : "Investigating anomalous egress"
+                      : kind === "mirage"
+                        ? "10.20.0.240/28"
+                        : kind === "canary"
+                          ? "10.20.0.250/32"
+                          : "Investigating anomalous egress"
                   }
                 />
               </Field>

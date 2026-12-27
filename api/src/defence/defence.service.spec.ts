@@ -221,6 +221,104 @@ describe('buildDefenceOverview', () => {
     expect(out.totalCatches24h).toBe(5);
   });
 
+  it('prevents cross-mechanism, cross-node canary, and host_defense ruleId collisions', () => {
+    const out = buildDefenceOverview(
+      [
+        {
+          id: 'p-tp-new',
+          realmId: 'r-office',
+          kind: 'tarpit',
+          name: 'New tarpit',
+          targetKey: 'a1',
+          targetNodeId: 'n-1',
+          spec: { id: 'edge-1' },
+          notAfter: null,
+          createdAt: new Date('2026-12-27T02:00:00.000Z'),
+        },
+        {
+          id: 'p-mir-old',
+          realmId: 'r-office',
+          kind: 'mirage',
+          name: 'Old mirage',
+          targetKey: 'a1',
+          targetNodeId: 'n-1',
+          spec: { id: 'edge-1' },
+          notAfter: null,
+          createdAt: new Date('2026-12-27T01:00:00.000Z'),
+        },
+        {
+          id: 'p-can-n1',
+          realmId: 'r-office',
+          kind: 'canary',
+          name: 'Canary n1',
+          targetKey: 'a1',
+          targetNodeId: 'n-1',
+          spec: { rules: [{ id: 'smb-decoy' }] },
+          notAfter: null,
+          createdAt: new Date('2026-12-27T02:00:00.000Z'),
+        },
+        {
+          id: 'p-can-n2',
+          realmId: 'r-office',
+          kind: 'canary',
+          name: 'Canary n2',
+          targetKey: 'a2',
+          targetNodeId: 'n-2',
+          spec: { rules: [{ id: 'smb-decoy' }] },
+          notAfter: null,
+          createdAt: new Date('2026-12-27T01:00:00.000Z'),
+        },
+      ],
+      [
+        { id: 'n-1', realmId: 'r-office', name: 'gw-1' },
+        { id: 'n-2', realmId: 'r-office', name: 'gw-2' },
+      ],
+      [
+        {
+          id: 201,
+          realmId: 'r-office',
+          nodeId: 'n-1',
+          stage: 'policy',
+          reason: 'mirage',
+          sourceAddress: '10.20.0.8',
+          destination: '10.20.0.99:80',
+          ruleId: 'edge-1',
+          count: 4,
+          startTime: new Date('2026-12-27T11:50:00.000Z'),
+        },
+        {
+          id: 202,
+          realmId: 'r-office',
+          nodeId: 'n-2',
+          stage: 'policy',
+          reason: 'canary',
+          sourceAddress: '10.20.0.9',
+          destination: '10.20.0.250:445',
+          ruleId: 'smb-decoy',
+          count: 3,
+          startTime: new Date('2026-12-27T11:51:00.000Z'),
+        },
+        {
+          id: 203,
+          realmId: 'r-office',
+          nodeId: 'n-1',
+          stage: 'host_defense',
+          reason: 'host-canary',
+          sourceAddress: '192.168.1.9',
+          destination: '192.168.1.250:445',
+          ruleId: 'edge-1',
+          count: 7,
+          startTime: new Date('2026-12-27T11:52:00.000Z'),
+        },
+      ],
+      now,
+    );
+    expect(out.bindings.find((b) => b.id === 'p-tp-new')?.catches24h).toBe(0);
+    expect(out.bindings.find((b) => b.id === 'p-mir-old')?.catches24h).toBe(4);
+    expect(out.bindings.find((b) => b.id === 'p-can-n1')?.catches24h).toBe(0);
+    expect(out.bindings.find((b) => b.id === 'p-can-n2')?.catches24h).toBe(3);
+  });
+
   it('scopes fallback ruleId matching per realm and keeps newest collision', () => {
     const out = buildDefenceOverview(
       [

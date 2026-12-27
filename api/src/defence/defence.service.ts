@@ -310,35 +310,52 @@ function actionOf(mechanism: DefenceMechanism, reason: string | null): string {
 
 interface RuleMaps {
   ruleKinds: Map<string, DefenceMechanism>;
-  ruleOwners: Map<string, string>;
+  ruleOwnersByMech: Map<string, string>;
+  canaryOwnersByNode: Map<string, string>;
 }
 
 function buildRuleMaps(policies: readonly PolicyInput[]): RuleMaps {
   const ruleKinds = new Map<string, DefenceMechanism>();
-  const ruleOwners = new Map<string, string>();
+  const ruleOwnersByMech = new Map<string, string>();
+  const canaryOwnersByNode = new Map<string, string>();
+  const register = (p: PolicyInput, id: string) => {
+    const kind = p.kind as DefenceMechanism;
+    const kindKey = `${p.realmId}:${id}`;
+    if (!ruleKinds.has(kindKey)) ruleKinds.set(kindKey, kind);
+    const mechKey = `${p.realmId}:${kind}:${id}`;
+    if (!ruleOwnersByMech.has(mechKey)) ruleOwnersByMech.set(mechKey, p.id);
+    if (kind === 'canary') {
+      const nodeKey = `${p.realmId}:canary:${p.targetNodeId ?? ''}:${id}`;
+      if (!canaryOwnersByNode.has(nodeKey))
+        canaryOwnersByNode.set(nodeKey, p.id);
+    }
+  };
   // `policies` arrives newest-first; keep the first entry on collision.
   for (const p of policies) {
-    const kind = p.kind as DefenceMechanism;
-    if (typeof p.spec.id === 'string' && p.spec.id) {
-      const k = `${p.realmId}:${p.spec.id}`;
-      if (!ruleKinds.has(k)) {
-        ruleKinds.set(k, kind);
-        ruleOwners.set(k, p.id);
-      }
-    }
+    if (typeof p.spec.id === 'string' && p.spec.id) register(p, p.spec.id);
     if (Array.isArray(p.spec.rules)) {
       for (const r of p.spec.rules as Record<string, unknown>[]) {
-        if (typeof r?.id === 'string' && r.id) {
-          const k = `${p.realmId}:${r.id}`;
-          if (!ruleKinds.has(k)) {
-            ruleKinds.set(k, kind);
-            ruleOwners.set(k, p.id);
-          }
-        }
+        if (typeof r?.id === 'string' && r.id) register(p, r.id);
       }
     }
   }
-  return { ruleKinds, ruleOwners };
+  return { ruleKinds, ruleOwnersByMech, canaryOwnersByNode };
+}
+
+function resolveRuleOwner(
+  row: Pick<RefusalInput, 'stage' | 'realmId' | 'nodeId' | 'ruleId'>,
+  mechanism: DefenceMechanism,
+  maps: RuleMaps,
+): string | undefined {
+  if (!row.ruleId || row.stage === 'host_defense') return undefined;
+  if (mechanism === 'canary') {
+    return (
+      maps.canaryOwnersByNode.get(
+        `${row.realmId}:canary:${row.nodeId}:${row.ruleId}`,
+      ) ?? maps.canaryOwnersByNode.get(`${row.realmId}:canary::${row.ruleId}`)
+    );
+  }
+  return maps.ruleOwnersByMech.get(`${row.realmId}:${mechanism}:${row.ruleId}`);
 }
 
 export function buildDefenceOverview(
@@ -356,7 +373,8 @@ export function buildDefenceOverview(
   precomputedMaps?: RuleMaps,
 ): DefenceOverview {
   const nodeById = new Map(nodeRows.map((n) => [n.id, n]));
-  const { ruleKinds, ruleOwners } = precomputedMaps ?? buildRuleMaps(policies);
+  const maps = precomputedMaps ?? buildRuleMaps(policies);
+  const { ruleKinds } = maps;
 
   const catches: DefenceCatch[] = refusals.map((r) => {
     const node = nodeById.get(r.nodeId);
@@ -401,12 +419,10 @@ export function buildDefenceOverview(
     let mTotal = 0;
     for (const r of refusals) {
       const mechanism = mechanismOfRefusal(r, ruleKinds);
-      const ownerId = r.ruleId
-        ? ruleOwners.get(`${r.realmId}:${r.ruleId}`)
-        : undefined;
+      const ownerId = resolveRuleOwner(r, mechanism, maps);
       if (ownerId) {
         mPolicy.set(ownerId, (mPolicy.get(ownerId) ?? 0) + r.count);
-      } else {
+      } else if (r.stage !== 'host_defense') {
         const nk = `${r.nodeId}:${mechanism}`;
         const rk = `${r.realmId}:${mechanism}`;
         mNodeAndKind.set(nk, (mNodeAndKind.get(nk) ?? 0) + r.count);
@@ -575,12 +591,10 @@ export class DefenceService {
     for (const row of countRows) {
       const mech = mechanismOfRefusal(row, maps.ruleKinds);
       const count = Number(row.total ?? 0);
-      const ownerId = row.ruleId
-        ? maps.ruleOwners.get(`${row.realmId}:${row.ruleId}`)
-        : undefined;
+      const ownerId = resolveRuleOwner(row, mech, maps);
       if (ownerId) {
         byPolicyId.set(ownerId, (byPolicyId.get(ownerId) ?? 0) + count);
-      } else {
+      } else if (row.stage !== 'host_defense') {
         const nk = `${row.nodeId}:${mech}`;
         const rk = `${row.realmId}:${mech}`;
         byNodeAndKind.set(nk, (byNodeAndKind.get(nk) ?? 0) + count);
