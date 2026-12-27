@@ -29,6 +29,7 @@ import {
 import { Field, FieldLabel } from "@/components/ui/field"
 import { Input } from "@/components/ui/input"
 import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select"
+import { Spinner } from "@/components/ui/spinner"
 import {
   Table,
   TableBody,
@@ -39,6 +40,7 @@ import {
 } from "@/components/ui/table"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
+import { ConsequenceList } from "@/components/console/consequence-list"
 import { DataPager, usePager } from "@/components/console/data-pager"
 import { DataPanel, NoMatch, SearchRefreshToolbar } from "@/components/console/data-toolbar"
 import { ProblemText } from "@/components/console/form-field"
@@ -55,6 +57,7 @@ import {
 } from "@/components/console/primitives"
 import { EmptyState, ReadError, RoleRequired } from "@/components/console/states"
 import { useConsole } from "@/hooks/use-console"
+import { useLatest } from "@/hooks/use-latest"
 import {
   idpKeys,
   useIdpConnectors,
@@ -129,7 +132,16 @@ export function ManageIntegrationsView() {
     | { kind: "forwarder"; id: string; name: string }
     | null
   >(null)
-  const [deleteError, setDeleteError] = React.useState<string | null>(null)
+  const [shownDelete, forgetDelete] = useLatest(pendingDelete)
+  const pendingDeleteRef = React.useRef(pendingDelete)
+  React.useEffect(() => {
+    pendingDeleteRef.current = pendingDelete
+  }, [pendingDelete])
+  const [deleteError, setDeleteError] = React.useState<{
+    kind: "connector" | "link" | "mapping" | "forwarder"
+    id: string
+    message: string
+  } | null>(null)
   const [formError, setFormError] = React.useState<string | null>(null)
   const [realmError, setRealmError] = React.useState<string | null>(null)
 
@@ -484,30 +496,46 @@ export function ManageIntegrationsView() {
     mut.deleteMapping.isPending ||
     mut.deleteForwarder.isPending
 
+  const shownDeleteError =
+    shownDelete &&
+    deleteError &&
+    deleteError.kind === shownDelete.kind &&
+    deleteError.id === shownDelete.id
+      ? deleteError.message
+      : null
+
   async function confirmPendingDelete() {
-    if (!pendingDelete) return
+    const target = pendingDelete
+    if (!target || deletePending) return
     setDeleteError(null)
     try {
-      if (pendingDelete.kind === "connector") {
-        await mut.deleteConnector.mutateAsync(pendingDelete.id)
-        g.flash(`Deleted ${pendingDelete.name}.`)
-      } else if (pendingDelete.kind === "link") {
-        await mut.deleteLink.mutateAsync(pendingDelete.id)
+      if (target.kind === "connector") {
+        await mut.deleteConnector.mutateAsync(target.id)
+        g.flash(`Deleted ${target.name}.`)
+      } else if (target.kind === "link") {
+        await mut.deleteLink.mutateAsync(target.id)
         g.flash("Identity link removed.")
-      } else if (pendingDelete.kind === "mapping") {
-        await mut.deleteMapping.mutateAsync(pendingDelete.id)
+      } else if (target.kind === "mapping") {
+        await mut.deleteMapping.mutateAsync(target.id)
         g.flash("Mapping deleted.")
       } else {
-        await mut.deleteForwarder.mutateAsync(pendingDelete.id)
-        g.flash(`Deleted ${pendingDelete.name}.`)
+        await mut.deleteForwarder.mutateAsync(target.id)
+        g.flash(`Deleted ${target.name}.`)
       }
-      setPendingDelete(null)
+      setPendingDelete((cur) =>
+        cur?.kind === target.kind && cur.id === target.id ? null : cur,
+      )
     } catch (err) {
-      setDeleteError(errMsg(err, "Delete failed."))
+      const msg = errMsg(err, "Delete failed.")
+      const cur = pendingDeleteRef.current
+      if (cur?.kind === target.kind && cur.id === target.id) {
+        setDeleteError({ kind: target.kind, id: target.id, message: msg })
+      }
     }
   }
 
   const renderConnectorActions = (c: IdpConnectorView) => {
+    const syncingThis = mut.syncConnector.isPending && mut.syncConnector.variables === c.id
     const disabledReason = !c.enabled
       ? "Connector is disabled"
       : mut.syncConnector.isPending
@@ -534,7 +562,15 @@ export function ManageIntegrationsView() {
                 .catch((err) => g.flash(errMsg(err, "Sync failed.")))
             }
           >
-            <RefreshCwIcon className="size-3.5" /> Sync
+            {syncingThis ? (
+              <>
+                <Spinner data-icon="inline-start" aria-hidden /> Syncing…
+              </>
+            ) : (
+              <>
+                <RefreshCwIcon className="size-3.5" /> Sync
+              </>
+            )}
           </Button>
         </Blocked>
         <Tooltip>
@@ -638,6 +674,7 @@ export function ManageIntegrationsView() {
   )
 
   const renderForwarderActions = (f: SiemForwarderView) => {
+    const exportingThis = mut.exportForwarder.isPending && mut.exportForwarder.variables === f.id
     const disabledReason = !f.enabled
       ? "Forwarder is disabled"
       : mut.exportForwarder.isPending
@@ -660,7 +697,15 @@ export function ManageIntegrationsView() {
                 .catch((err) => g.flash(errMsg(err, "Export failed.")))
             }
           >
-            <SendIcon className="size-3.5" /> Export now
+            {exportingThis ? (
+              <>
+                <Spinner data-icon="inline-start" aria-hidden /> Exporting…
+              </>
+            ) : (
+              <>
+                <SendIcon className="size-3.5" /> Export now
+              </>
+            )}
           </Button>
         </Blocked>
         <Tooltip>
@@ -1695,52 +1740,85 @@ export function ManageIntegrationsView() {
       <Dialog
         open={Boolean(pendingDelete)}
         onOpenChange={(o) => {
-          if (!o) {
+          if (!o && !deletePending) {
             setDeleteError(null)
             setPendingDelete(null)
+          }
+        }}
+        onOpenChangeComplete={(o) => {
+          if (!o) {
+            forgetDelete()
+            setDeleteError(null)
           }
         }}
       >
         <DialogContent className="sm:max-w-md">
           <DialogHeader>
             <DialogTitle>
-              {pendingDelete?.kind === "connector"
+              {shownDelete?.kind === "connector"
                 ? "Delete connector"
-                : pendingDelete?.kind === "link"
+                : shownDelete?.kind === "link"
                   ? "Remove identity link"
-                  : pendingDelete?.kind === "mapping"
+                  : shownDelete?.kind === "mapping"
                     ? "Delete policy mapping"
-                    : "Delete SIEM forwarder"}
+                    : shownDelete?.kind === "forwarder"
+                      ? "Delete SIEM forwarder"
+                      : null}
             </DialogTitle>
             <DialogDescription>
-              {pendingDelete?.kind === "connector" ? (
+              {shownDelete?.kind === "connector" ? (
                 <>
-                  This deletes <span className="font-medium text-foreground">{pendingDelete.name}</span> and removes its synced identity links and policy mappings immediately.
+                  This deletes <span className="font-medium text-foreground">{shownDelete.name}</span> and removes its synced identity links and policy mappings immediately.
                 </>
-              ) : pendingDelete?.kind === "link" ? (
+              ) : shownDelete?.kind === "link" ? (
                 <>
                   This removes the external identity link for{" "}
-                  <span className="font-medium text-foreground">{pendingDelete.name}</span> immediately.
+                  <span className="font-medium text-foreground">{shownDelete.name}</span> immediately.
                 </>
-              ) : pendingDelete?.kind === "mapping" ? (
+              ) : shownDelete?.kind === "mapping" ? (
                 <>
                   This deletes the policy mapping for{" "}
-                  <span className="font-medium text-foreground">{pendingDelete.name}</span>. Existing compiled rules remain until replaced or removed.
+                  <span className="font-medium text-foreground">{shownDelete.name}</span>.
                 </>
-              ) : (
+              ) : shownDelete?.kind === "forwarder" ? (
                 <>
                   This deletes SIEM forwarder{" "}
-                  <span className="font-medium text-foreground">{pendingDelete?.name}</span> and stops future audit exports to its endpoint.
+                  <span className="font-medium text-foreground">{shownDelete.name}</span> and stops future audit exports to its endpoint.
                 </>
-              )}
+              ) : null}
             </DialogDescription>
           </DialogHeader>
-          {deleteError ? <ProblemText>{deleteError}</ProblemText> : null}
+          {shownDelete?.kind === "mapping" ? (
+            <ConsequenceList
+              items={[
+                {
+                  key: "now",
+                  when: "Now",
+                  what: "Removes this mapping's compiled rules from its active target policy, and deletes the policy itself if no rules remain (unless paused or leaving a mixed default-deny policy empty).",
+                },
+                {
+                  key: "kept",
+                  when: "Kept",
+                  what: "Rules owned by other mappings or authored manually stay on the target policy.",
+                },
+                {
+                  key: "undo",
+                  when: "Undo",
+                  what: "Cannot be undone. Recreating the mapping requires entering its configuration again and recompiling.",
+                },
+              ]}
+            />
+          ) : null}
+          {shownDeleteError ? <ProblemText>{shownDeleteError}</ProblemText> : null}
           <DialogFooter>
             <Button
               type="button"
               variant="outline"
+              disabled={deletePending}
+              focusableWhenDisabled
+              className="data-disabled:opacity-50"
               onClick={() => {
+                if (deletePending) return
                 setDeleteError(null)
                 setPendingDelete(null)
               }}
@@ -1754,9 +1832,10 @@ export function ManageIntegrationsView() {
               className="data-disabled:opacity-50"
               onClick={() => void confirmPendingDelete()}
             >
+              {deletePending && <Spinner data-icon="inline-start" aria-hidden />}
               {deletePending
                 ? "Deleting…"
-                : pendingDelete?.kind === "link"
+                : shownDelete?.kind === "link"
                   ? "Remove link"
                   : "Delete"}
             </Button>
