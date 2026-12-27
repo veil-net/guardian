@@ -1777,7 +1777,7 @@ function createFixtureBackend({ fresh = false }: FixtureStart = {}): FixtureBack
                 bindingId: "cli-freeze-ws-ops-02",
                 cliScope: "overlay",
                 cliInspectCmd: "conflux active-defense -kind freeze-egress",
-                ...(ANCHOR_ID.test(suspectNode.anchorId)
+                ...(SAFE_BINDING_ID.test(suspectNode.anchorId)
                   ? { cliRemoveCmd: `conflux active-defense -delete -kind freeze-egress -suspect ${suspectNode.anchorId}` }
                   : {}),
                 status: "active",
