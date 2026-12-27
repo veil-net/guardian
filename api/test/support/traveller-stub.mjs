@@ -28,6 +28,7 @@ const ROUTE = /^\/guardians\/([^/?]+)\/delegation$/;
 const GUARDIAN_ID = /^[A-Za-z0-9]{20}$/;
 const MALFORMED = 'Expected `Authorization: Bearer <id>.<secret>`';
 const ANOTHER = 'The token does not name this resource';
+const SLASH_IN_PATH = 'A path segment is an id, and no id holds a slash';
 
 const reply = (res, status, body) => {
   res.writeHead(status, { 'content-type': 'application/json' });
@@ -66,7 +67,7 @@ createServer(
 
     const rawUrl = req.url ?? '';
     const pathname = rawUrl.split('?', 1)[0];
-    if (/%2f|%5c/i.test(pathname)) return badRequest(res, MALFORMED);
+    if (/%2f|%5c/i.test(pathname)) return badRequest(res, SLASH_IN_PATH);
     const route = ROUTE.exec(pathname);
     if (req.method !== 'POST' || !route) {
       return reply(res, 404, { statusCode: 404, message: 'Not Found' });
