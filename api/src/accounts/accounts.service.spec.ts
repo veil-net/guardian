@@ -376,7 +376,9 @@ function setup(
   const revocations = new TokenRevocations(db);
   /** The person's AI agent, which follows them down (`AgentAccountService`). */
   const agents = {
-    followOwner: jest.fn(() => Promise.resolve()),
+    followOwner: jest.fn<Promise<void>, [Owner, Actor]>(() =>
+      Promise.resolve(),
+    ),
     owners: jest.fn(() => Promise.resolve([] as string[])),
   };
   const service = new AccountsService(
@@ -482,6 +484,16 @@ describe('AccountsService', () => {
       const gone = randomUUID();
       const roleMappings = jest.spyOn(keycloak, 'roleMappings');
       const federated = jest.spyOn(keycloak, 'federatedIdentities');
+      const seen: {
+        subject: string;
+        roles: readonly string[];
+        actor: Actor;
+      }[] = [];
+      agents.followOwner.mockImplementation(async (owner, actor) => {
+        const roles =
+          typeof owner.roles === 'function' ? await owner.roles() : owner.roles;
+        seen.push({ subject: owner.subject, roles, actor });
+      });
       agents.owners.mockResolvedValueOnce([demoted, dual, off, gone]);
       await expect(service.followAgents()).resolves.toBe(4);
       const guardian = {
@@ -489,29 +501,23 @@ describe('AccountsService', () => {
         username: 'guardian',
         sourceAddr: null,
       };
-      expect(agents.followOwner.mock.calls).toEqual([
-        [
-          {
-            subject: demoted,
-            username: 'demoted',
-            roles: [GuardianRole.Manager, GuardianRole.User],
-          },
-          guardian,
-        ],
-        [
-          {
-            subject: dual,
-            username: 'dual',
-            roles: [
-              GuardianRole.Manager,
-              GuardianRole.User,
-              GuardianRole.Auditor,
-            ],
-          },
-          guardian,
-        ],
-        [{ subject: off, username: 'off', roles: [] }, guardian],
-        [{ subject: gone, roles: [] }, guardian],
+      expect(seen).toEqual([
+        {
+          subject: demoted,
+          roles: [GuardianRole.Manager, GuardianRole.User],
+          actor: guardian,
+        },
+        {
+          subject: dual,
+          roles: [
+            GuardianRole.Manager,
+            GuardianRole.User,
+            GuardianRole.Auditor,
+          ],
+          actor: guardian,
+        },
+        { subject: off, roles: [], actor: guardian },
+        { subject: gone, roles: [], actor: guardian },
       ]);
       // Skips inspect()'s extra roleMappings/federatedIdentities calls.
       expect(roleMappings).not.toHaveBeenCalled();
@@ -525,12 +531,31 @@ describe('AccountsService', () => {
       const getUser = keycloak.getUser;
       keycloak.getUser = (id: string) =>
         id === a ? Promise.reject(new Error('Keycloak is down')) : getUser(id);
+      const narrowed: string[] = [];
+      agents.followOwner.mockImplementation(async (owner) => {
+        if (typeof owner.roles === 'function') await owner.roles();
+        narrowed.push(owner.subject);
+      });
       agents.owners.mockResolvedValueOnce([a, b]);
       await expect(service.followAgents()).resolves.toBe(1);
-      expect(agents.followOwner).toHaveBeenCalledTimes(1);
+      expect(narrowed).toEqual([b]);
+    });
+
+    it('passes a lazy roles callback in followAgents() and never queries Keycloak for a revoked agent', async () => {
+      const { agents, keycloak, service } = setup();
+      const revokedOwner = keycloak.add('revoked', {
+        realm: [GuardianRole.Manager],
+      });
+      const getUser = jest.spyOn(keycloak, 'getUser');
+      agents.owners.mockResolvedValueOnce([revokedOwner]);
+      // Revoked agent: followOwner returns early without invoking owner.roles().
+      agents.followOwner.mockResolvedValueOnce(undefined);
+
+      await expect(service.followAgents()).resolves.toBe(1);
+      expect(getUser).not.toHaveBeenCalled();
       expect(agents.followOwner).toHaveBeenCalledWith(
-        expect.objectContaining({ subject: b }),
-        expect.anything(),
+        { subject: revokedOwner, roles: expect.any(Function) as unknown },
+        { subject: 'guardian', username: 'guardian', sourceAddr: null },
       );
     });
 
@@ -571,11 +596,11 @@ describe('AccountsService', () => {
     /** As `AgentAccountService.followOwner` does: the roles are asked for only of a person with a live agent. */
     const live = (agents: ReturnType<typeof setup>['agents']) => {
       const asked: (readonly string[])[] = [];
-      agents.followOwner.mockImplementation((async (owner: Owner) => {
+      agents.followOwner.mockImplementation(async (owner: Owner) => {
         asked.push(
           typeof owner.roles === 'function' ? await owner.roles() : owner.roles,
         );
-      }) as never);
+      });
       return asked;
     };
 
