@@ -107,6 +107,8 @@ describe('buildDefenceOverview', () => {
     expect(out.bindings[0]).toMatchObject({
       id: 'p-1',
       nodeName: 'gateway-1',
+      source: 'guardian',
+      managed: true,
       status: 'expiring',
       notAfter: '2026-12-27T12:20:00.000Z',
       ttlLabel: 'Ends in 20m',
@@ -114,6 +116,8 @@ describe('buildDefenceOverview', () => {
     });
     expect(out.bindings[1]).toMatchObject({
       id: 'p-2',
+      source: 'guardian',
+      managed: true,
       status: 'active',
       notAfter: null,
       ttlLabel: 'Persistent',
@@ -884,5 +888,257 @@ describe('buildDefenceOverview', () => {
     await expect(
       controller.overview({ subject: 'u-1', roles: [GuardianRole.User] }),
     ).rejects.toBeInstanceOf(ForbiddenException);
+    await expect(
+      controller.protections({ subject: 'u-1', roles: [GuardianRole.User] }, {}),
+    ).rejects.toBeInstanceOf(ForbiddenException);
+  });
+
+  it('discovers CLI host-defense bindings from refusal_records and derives mechanism from reason without double counting', () => {
+    const out = buildDefenceOverview(
+      [
+        {
+          id: 'p-can-n1',
+          realmId: 'r-office',
+          kind: 'canary',
+          name: 'Guardian canary',
+          targetKey: 'a1',
+          targetNodeId: 'n-1',
+          spec: { rules: [{ id: 'shared-id' }] },
+          notAfter: null,
+          createdAt: new Date('2026-12-27T01:00:00.000Z'),
+        },
+      ],
+      [
+        { id: 'n-1', realmId: 'r-office', name: 'gw-1' },
+        { id: 'n-2', realmId: 'r-office', name: 'gw-2' },
+      ],
+      [
+        {
+          id: 1,
+          realmId: 'r-office',
+          nodeId: 'n-1',
+          peer: null,
+          stage: 'host_defense',
+          reason: 'host-canary',
+          sourceAddress: '192.168.1.10',
+          destination: '192.168.1.250:445',
+          ruleId: 'shared-id',
+          count: 4,
+          startTime: new Date('2026-12-27T11:00:00.000Z'),
+        },
+        {
+          id: 2,
+          realmId: 'r-office',
+          nodeId: 'n-1',
+          peer: null,
+          stage: 'host_defense',
+          reason: 'host-tarpit',
+          sourceAddress: '192.168.1.11',
+          destination: '192.168.1.5:22',
+          ruleId: 'cli-ssh-tarpit',
+          count: 3,
+          startTime: new Date('2026-12-27T11:10:00.000Z'),
+        },
+        {
+          id: 3,
+          realmId: 'r-office',
+          nodeId: 'n-2',
+          peer: null,
+          stage: 'host_defense',
+          reason: 'host-mirage',
+          sourceAddress: '192.168.1.12',
+          destination: '192.168.1.200:80',
+          ruleId: 'cli-mirage-1',
+          count: 2,
+          startTime: new Date('2026-12-27T11:20:00.000Z'),
+        },
+        {
+          id: 4,
+          realmId: 'r-office',
+          nodeId: 'n-2',
+          peer: null,
+          stage: 'host_defense',
+          reason: 'host-redirect',
+          sourceAddress: '192.168.1.13',
+          destination: '192.168.1.50:22',
+          ruleId: 'cli-redir-1',
+          count: 1,
+          startTime: new Date('2026-12-27T11:30:00.000Z'),
+        },
+        {
+          id: 5,
+          realmId: 'r-office',
+          nodeId: 'n-2',
+          peer: null,
+          stage: 'host_defense',
+          reason: 'something-else',
+          sourceAddress: '192.168.1.14',
+          destination: '192.168.1.60:9000',
+          ruleId: 'cli-other',
+          count: 5,
+          startTime: new Date('2026-12-27T11:40:00.000Z'),
+        },
+      ],
+      now,
+    );
+
+    const guardian = out.bindings.find((b) => b.id === 'p-can-n1')!;
+    expect(guardian.source).toBe('guardian');
+    expect(guardian.managed).toBe(true);
+    expect(guardian.catches24h).toBe(0);
+
+    const cli = out.bindings.filter((b) => b.source === 'cli');
+    expect(cli).toHaveLength(5);
+    expect(cli.find((b) => b.bindingId === 'shared-id')).toMatchObject({
+      kind: 'canary',
+      managed: false,
+      target: '192.168.1.250:445',
+      catches24h: 4,
+      lastSeenAt: '2026-12-27T11:00:00.000Z',
+    });
+    expect(cli.find((b) => b.bindingId === 'cli-ssh-tarpit')?.kind).toBe('tarpit');
+    expect(cli.find((b) => b.bindingId === 'cli-mirage-1')?.kind).toBe('mirage');
+    expect(cli.find((b) => b.bindingId === 'cli-redir-1')?.kind).toBe('redirect');
+    expect(cli.find((b) => b.bindingId === 'cli-other')?.kind).toBe('host-defense');
+
+    const cliSum = cli.reduce((s, b) => s + b.catches24h, 0);
+    expect(cliSum).toBe(15);
+    expect(out.totalCatches24h).toBe(15);
+    expect(out.catchesByNode24h).toEqual({ 'n-1': 7, 'n-2': 8 });
+  });
+
+  it('surfaces live Prometheus host-defense bindings beyond observed refusal records and paginates/filters protections()', async () => {
+    const policyRows = [
+      {
+        id: 'p-1',
+        realmId: 'r-office',
+        kind: 'tarpit',
+        name: 'SSH tarpit',
+        targetKey: 'a1',
+        targetNodeId: 'n-1',
+        spec: { id: 'tp-1', dstPrefix: '10.20.0.1/32', portMin: 22 },
+        notAfter: null,
+        createdAt: new Date('2026-12-27T01:00:00.000Z'),
+      },
+    ];
+    const nodeRows = [
+      { id: 'n-1', realmId: 'r-office', name: 'gw-1' },
+      { id: 'n-2', realmId: 'r-office', name: 'gw-2' },
+    ];
+    const countRows = [
+      {
+        realmId: 'r-office',
+        nodeId: 'n-1',
+        peer: null,
+        stage: 'host_defense',
+        reason: 'host-canary',
+        ruleId: 'cli-can-1',
+        count: '6',
+        destination: '192.168.1.250:445',
+        lastSeenAt: new Date('2026-12-27T11:50:00.000Z'),
+      },
+    ];
+    const makeDb = () => {
+      const queue = [policyRows, nodeRows, countRows];
+      const chain = () => {
+        const obj = {
+          from: () => obj,
+          where: () => obj,
+          orderBy: () => obj,
+          limit: () => obj,
+          groupBy: () => obj,
+          then: (resolve: (v: unknown) => unknown) => resolve(queue.shift()),
+        };
+        return obj;
+      };
+      return { select: () => chain() };
+    };
+    const prometheus = {
+      configured: () => true,
+      instant: jest.fn().mockResolvedValue([
+        {
+          labels: {
+            __name__: 'anchor_host_defense_bindings',
+            guardian_node: 'n-1',
+          },
+          value: 3,
+        },
+        {
+          labels: {
+            __name__: 'anchor_host_defense_active_connections',
+            guardian_node: 'n-1',
+          },
+          value: 4,
+        },
+        {
+          labels: {
+            __name__: 'anchor_host_defense_bindings',
+            guardian_node: 'n-2',
+          },
+          value: 2,
+        },
+        {
+          labels: {
+            __name__: 'anchor_host_defense_hits_total',
+            guardian_node: 'n-2',
+          },
+          value: 0,
+        },
+      ]),
+    };
+
+    const newService = () =>
+      new DefenceService(makeDb() as never, prometheus as never);
+    const page1 = await newService().protections(['r-office'], {
+      page: 1,
+      pageSize: 2,
+      sort: 'catches_desc',
+    });
+
+    expect(page1.counts).toEqual({ all: 4, guardian: 1, cli: 3 });
+    expect(page1.total).toBe(4);
+    expect(page1.items).toHaveLength(2);
+    expect(page1.items[0]).toMatchObject({
+      source: 'cli',
+      bindingId: 'cli-can-1',
+      catches24h: 6,
+    });
+    expect(page1.hostDefenseByNode['n-1']).toEqual({
+      bindings: 3,
+      activeConnections: 4,
+      hitsTotal: 0,
+    });
+    expect(page1.hostDefenseByNode['n-2']).toEqual({
+      bindings: 2,
+      activeConnections: 0,
+      hitsTotal: 0,
+    });
+
+    const filteredCli = await newService().protections(['r-office'], {
+      source: 'cli',
+      node: 'n-2',
+    });
+    expect(filteredCli.total).toBe(1);
+    expect(filteredCli.items[0]).toMatchObject({
+      id: 'cli-live:n-2',
+      source: 'cli',
+      cliBindingCount: 2,
+      catches24h: 0,
+    });
+
+    const filteredQ = await newService().protections(['r-office'], {
+      q: 'additional',
+    });
+    expect(filteredQ.total).toBe(1);
+    expect(filteredQ.items[0]).toMatchObject({
+      id: 'cli-live:n-1',
+      cliBindingCount: 2,
+    });
+
+    // Degrades gracefully when Prometheus throws.
+    prometheus.instant.mockRejectedValueOnce(new Error('prometheus down'));
+    const degraded = await newService().protections(['r-office'], {});
+    expect(degraded.counts).toEqual({ all: 2, guardian: 1, cli: 1 });
+    expect(degraded.hostDefenseByNode).toEqual({});
   });
 });
