@@ -1628,11 +1628,12 @@ function DefenceNodesInner() {
                     const liveCli = hostDefenseByNode[n.id]?.bindings ?? 0
                     const nodeCatchCount = catchesByNode[n.id] ?? catches.filter((c) => c.nodeId === n.id).length
                     const silent = g.telemetryOf(n).silent
+                    const open = rowOpenProps(() => setOpenNodeId(n.id))
                     return (
                       <TableRow
                         key={n.id}
-                        className="cursor-pointer hover:bg-muted/50"
-                        {...rowOpenProps(() => setOpenNodeId(n.id))}
+                        {...open}
+                        className={cn(open.className, "hover:bg-muted/50")}
                       >
                         <TableCell className={tableCell}>
                           <RowOpenButton name={n.name} onOpen={() => setOpenNodeId(n.id)} className="font-mono font-medium">
