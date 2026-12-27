@@ -66,6 +66,10 @@ describe('RealmService admitting an admin node, against a real signer', () => {
         Capability.CAPABILITY_SUBNETS,
         Capability.CAPABILITY_POLICY,
         Capability.CAPABILITY_DATA,
+        Capability.CAPABILITY_DEFENSE,
+        Capability.CAPABILITY_DISCOVERY,
+        Capability.CAPABILITY_PROTECT,
+        Capability.CAPABILITY_DATA_NODE,
       ],
       maxRealms: 0,
       maxNodes: 0,
@@ -119,6 +123,10 @@ describe('RealmService admitting an admin node, against a real signer', () => {
     subnets: true,
     policy: true,
     data: true,
+    defense: true,
+    discovery: true,
+    protect: true,
+    dataNode: true,
   });
 
   it('admits it in a compartment of its own, holding telemetry and nothing that acts', async () => {

@@ -25,6 +25,10 @@ describe('RealmService delegation renewal', () => {
     subnets: true,
     policy: true,
     data: true,
+    defense: true,
+    discovery: true,
+    protect: true,
+    dataNode: true,
   };
 
   /** Each realm's seed sealed for its row, as the root's is opened from there. */
@@ -107,7 +111,11 @@ describe('RealmService delegation renewal', () => {
                 (1n << 18n) |
                 (1n << 19n) |
                 (1n << 20n) |
-                (1n << 21n),
+                (1n << 21n) |
+                (1n << 22n) |
+                (1n << 23n) |
+                (1n << 24n) |
+                (1n << 25n),
             },
           ],
         }),
@@ -118,6 +126,8 @@ describe('RealmService delegation renewal', () => {
           realmPath: ['genesis', root.realmId],
           pathLen: 1,
           grants: ALL,
+          maxRealms: 0,
+          maxNodes: 0,
           notBefore: new Date(),
           notAfter: signedWindow,
         }),
@@ -229,13 +239,20 @@ describe('RealmService delegation renewal', () => {
       child.updatedAt = new Date();
     }
     const FOUR_CAPS = (1n << 16n) | (1n << 17n) | (1n << 18n) | (1n << 19n);
-    const SIX_CAPS = FOUR_CAPS | (1n << 20n) | (1n << 21n);
+    const TEN_CAPS =
+      FOUR_CAPS |
+      (1n << 20n) |
+      (1n << 21n) |
+      (1n << 22n) |
+      (1n << 23n) |
+      (1n << 24n) |
+      (1n << 25n);
     const inspectCredential = jest.fn((chain: Buffer) => {
       const name = chain.toString();
       if (name === 'chain-b') {
         return Promise.reject(new Error('transient parse error'));
       }
-      const caps = name === 'chain-a' ? FOUR_CAPS : SIX_CAPS;
+      const caps = name === 'chain-a' ? FOUR_CAPS : TEN_CAPS;
       const links =
         name === 'chain-c'
           ? [
@@ -280,7 +297,11 @@ describe('RealmService delegation renewal', () => {
               (1n << 18n) |
               (1n << 19n) |
               (1n << 20n) |
-              (1n << 21n),
+              (1n << 21n) |
+              (1n << 22n) |
+              (1n << 23n) |
+              (1n << 24n) |
+              (1n << 25n),
           },
         ],
       });

@@ -300,7 +300,7 @@ export class AdminNodeService
    */
   async withPower<T>(
     realmId: string,
-    power: ControlPower,
+    power: ControlPower | readonly ControlPower[],
     fn: (client: AdminNodeClient) => Promise<T>,
   ): Promise<T> {
     if (!this.consoleControl) {
@@ -310,13 +310,18 @@ export class AdminNodeService
       );
     }
 
+    const needed: readonly ControlPower[] = Array.isArray(power)
+      ? (power as readonly ControlPower[])
+      : [power];
     const grants = await this.realms.grants();
-    if (!grants[power]) {
-      throw new ConflictException(
-        `This guardian's delegation does not grant ${power}, so no credential ` +
-          `it issues can include it. A realm credential whose delegation grants ` +
-          `${power} is required.`,
-      );
+    for (const p of needed) {
+      if (!grants[p]) {
+        throw new ConflictException(
+          `This guardian's delegation does not grant ${p}, so no credential ` +
+            `it issues can include it. A realm credential whose delegation grants ` +
+            `${p} is required.`,
+        );
+      }
     }
 
     const running = this.running.get(realmId);
@@ -327,6 +332,7 @@ export class AdminNodeService
       );
     }
 
+    const label = needed.join('+');
     return this.locks.run(realmId, async () => {
       // Re-check inside the per-realm lock: a retirement or daemon restart may
       // have raced between the pre-lock check and acquiring the lock.
@@ -341,7 +347,7 @@ export class AdminNodeService
       const credential = await this.realms.issueAdminCred(running.realm, {
         anchorId: running.row.anchorId,
         taint: running.row.taint,
-        powers: [...standing, power],
+        powers: [...new Set([...standing, ...needed])],
         days: CONTROL_MINUTES / (24 * 60),
       });
       // Installed inside the try: an install that times out after anchord
@@ -351,7 +357,7 @@ export class AdminNodeService
           Buffer.from(credential.chain, 'base64'),
         );
         this.logger.log(
-          `The admin node of ${running.realm.name} holds ${power} until ` +
+          `The admin node of ${running.realm.name} holds ${label} until ` +
             credential.notAfter.toISOString(),
         );
         return await fn(running.client);
@@ -371,7 +377,7 @@ export class AdminNodeService
               running.standingPending = true;
               this.logger.error(
                 `Could not put the standing credential back on the admin node ` +
-                  `of ${running.realm.name}: ${describe(error)}. Its ${power} ` +
+                  `of ${running.realm.name}: ${describe(error)}. Its ${label} ` +
                   `lapses at ${credential.notAfter.toISOString()} regardless, ` +
                   'and the standing one is tried again next round.',
               );

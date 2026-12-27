@@ -1,4 +1,4 @@
-import { grantsOf, pathBudget } from './realm.chain';
+import { grantsOf, pathBudget, quotaBudget } from './realm.chain';
 
 /**
  * The delegation budget, against anchor's arithmetic (`narrow` in
@@ -25,6 +25,19 @@ describe('pathBudget', () => {
   });
 });
 
+describe('quotaBudget', () => {
+  it('returns 0 (unlimited) when all links are 0 or empty', () => {
+    expect(quotaBudget([])).toBe(0);
+    expect(quotaBudget([0, 0])).toBe(0);
+  });
+
+  it('returns the minimum positive limit across delegation links', () => {
+    expect(quotaBudget([0, 50, 0])).toBe(50);
+    expect(quotaBudget([100, 25, 50])).toBe(25);
+    expect(quotaBudget([5, 0, 12])).toBe(5);
+  });
+});
+
 describe('grantsOf', () => {
   const TELEMETRY = 1n << 16n;
   const SUBNETS = 1n << 17n;
@@ -32,7 +45,24 @@ describe('grantsOf', () => {
   const TAINT = 1n << 19n;
   const POLICY = 1n << 20n;
   const DATA = 1n << 21n;
+  const DEFENSE = 1n << 22n;
+  const DISCOVERY = 1n << 23n;
+  const PROTECT = 1n << 24n;
+  const DATA_NODE = 1n << 25n;
   const ALL = 1n << 63n;
+
+  const EVERY_KEY = [
+    'telemetry',
+    'subnets',
+    'block',
+    'taint',
+    'policy',
+    'data',
+    'defense',
+    'discovery',
+    'protect',
+    'dataNode',
+  ] as const;
 
   it.each([
     ['telemetry', TELEMETRY],
@@ -41,17 +71,14 @@ describe('grantsOf', () => {
     ['taint', TAINT],
     ['policy', POLICY],
     ['data', DATA],
+    ['defense', DEFENSE],
+    ['discovery', DISCOVERY],
+    ['protect', PROTECT],
+    ['dataNode', DATA_NODE],
   ] as const)('reads the individual %s bit', (power, bit) => {
     const grants = grantsOf([bit]);
     expect(grants[power]).toBe(true);
-    for (const [other] of [
-      ['telemetry'],
-      ['subnets'],
-      ['block'],
-      ['taint'],
-      ['policy'],
-      ['data'],
-    ] as const) {
+    for (const other of EVERY_KEY) {
       if (other !== power) expect(grants[other]).toBe(false);
     }
   });
@@ -64,17 +91,25 @@ describe('grantsOf', () => {
       subnets: true,
       policy: true,
       data: true,
+      defense: true,
+      discovery: true,
+      protect: true,
+      dataNode: true,
     });
   });
 
   it('intersects powers across delegation links', () => {
-    expect(grantsOf([ALL, TELEMETRY | POLICY | DATA])).toEqual({
+    expect(grantsOf([ALL, TELEMETRY | POLICY | DATA | DEFENSE])).toEqual({
       telemetry: true,
       block: false,
       taint: false,
       subnets: false,
       policy: true,
       data: true,
+      defense: true,
+      discovery: false,
+      protect: false,
+      dataNode: false,
     });
     expect(grantsOf([POLICY | DATA, DATA])).toEqual({
       telemetry: false,
@@ -83,6 +118,10 @@ describe('grantsOf', () => {
       subnets: false,
       policy: false,
       data: true,
+      defense: false,
+      discovery: false,
+      protect: false,
+      dataNode: false,
     });
   });
 
@@ -94,10 +133,14 @@ describe('grantsOf', () => {
       subnets: false,
       policy: false,
       data: false,
+      defense: false,
+      discovery: false,
+      protect: false,
+      dataNode: false,
     };
     expect(grantsOf([])).toEqual(NONE);
     expect(grantsOf([0n])).toEqual(NONE);
     expect(grantsOf([ALL, 0n])).toEqual(NONE);
-    expect(grantsOf([1n << 22n])).toEqual(NONE);
+    expect(grantsOf([1n << 26n])).toEqual(NONE);
   });
 });

@@ -418,7 +418,7 @@ export class RealmService {
       pathLen: parent.pathLen - 1,
       notBeforeUnixNanos: toNanos(now),
       notAfterUnixNanos: toNanos(notAfter),
-      caps: SUB_REALM_CAPS,
+      caps: subRealmCaps(grants),
       maxRealms: 0,
       maxNodes: 0,
     });
@@ -831,7 +831,7 @@ export class RealmService {
           pathLen,
           notBeforeUnixNanos: toNanos(now),
           notAfterUnixNanos: toNanos(notAfter),
-          caps: SUB_REALM_CAPS,
+          caps: parentGrants ? subRealmCaps(parentGrants) : SUB_REALM_CAPS,
           maxRealms: 0,
           maxNodes: 0,
         });
@@ -1037,6 +1037,8 @@ export class RealmService {
       realmId,
       pathLen: verified.pathLen,
       grants: verified.grants,
+      maxRealms: verified.maxRealms,
+      maxNodes: verified.maxNodes,
       notBefore: verified.notBefore,
       notAfter: verified.notAfter,
     };
@@ -1285,7 +1287,18 @@ export const SUB_REALM_CAPS: Capability[] = [
   Capability.CAPABILITY_SUBNETS,
   Capability.CAPABILITY_POLICY,
   Capability.CAPABILITY_DATA,
+  Capability.CAPABILITY_DEFENSE,
+  Capability.CAPABILITY_DISCOVERY,
+  Capability.CAPABILITY_PROTECT,
+  Capability.CAPABILITY_DATA_NODE,
 ];
+
+/** Powers a sub-realm delegation may pass: only those granted by the parent chain. */
+export function subRealmCaps(grants: Grants): Capability[] {
+  return POWERS.filter((power) => grants[power]).map(
+    (power) => CAPABILITY[power],
+  );
+}
 
 /** An admin node's standing credential: renewed daily, so a week is ample. */
 export const ADMIN_NODE_DAYS = 7;

@@ -18,9 +18,12 @@ import {
 } from '../anchor/gen/anchor/v1/common';
 import {
   CanaryAction,
+  MiragePersonaMix,
   PolicyDstMatchKind,
   PolicyPeerMatchKind,
   PolicyRuleAction,
+  RedirectFallback,
+  TarpitMode,
 } from '../anchor/gen/anchor/v1/node';
 import type { Actor } from '../common/actor';
 import { everyHour, type Hourly } from '../common/hourly';
@@ -40,6 +43,7 @@ import {
 } from '../database/schema';
 import type { AdminNodeClient } from '../observability/admin-node.client';
 import { AdminNodeService } from '../observability/admin-node.service';
+import type { ControlPower } from '../realm/realm.chain';
 import { controlError } from '../realm-control/control.errors';
 import { ControlEventsService } from '../realm-control/control-events.service';
 import { parseFutureNotAfter } from '../realm-control/realm-control.controller';
@@ -189,15 +193,18 @@ export class PoliciesService
         async () => {
           await this.connectTarget(realmId, targetKey);
           await this.connectTarget(realmId, honeypotAnchorId ?? '');
-          return this.adminNodes.withPower(realmId, 'policy', (client) =>
-            this.publishOnWire(
-              client,
-              dto.kind,
-              targetKey,
-              dto.spec,
-              notAfter,
-              honeypotAnchorId,
-            ),
+          return this.adminNodes.withPower(
+            realmId,
+            policyPowers(dto.kind, dto.spec),
+            (client) =>
+              this.publishOnWire(
+                client,
+                dto.kind,
+                targetKey,
+                dto.spec,
+                notAfter,
+                honeypotAnchorId,
+              ),
           );
         },
       );
@@ -339,8 +346,11 @@ export class PoliciesService
             },
             sensitive,
             () =>
-              this.adminNodes.withPower(realmId, 'policy', (client) =>
-                this.deleteOnWire(client, kind, existing.targetKey, true),
+              this.adminNodes.withPower(
+                realmId,
+                policyPowers(kind, existing.spec),
+                (client) =>
+                  this.deleteOnWire(client, kind, existing.targetKey, true),
               ),
           );
         } else if (nextStatus === 'active') {
@@ -378,15 +388,18 @@ export class PoliciesService
             async () => {
               await this.connectTarget(realmId, existing.targetKey);
               await this.connectTarget(realmId, honeypotAnchorId ?? '');
-              return this.adminNodes.withPower(realmId, 'policy', (client) =>
-                this.publishOnWire(
-                  client,
-                  kind,
-                  existing.targetKey,
-                  nextSpec,
-                  nextNotAfter,
-                  honeypotAnchorId,
-                ),
+              return this.adminNodes.withPower(
+                realmId,
+                policyPowers(kind, nextSpec),
+                (client) =>
+                  this.publishOnWire(
+                    client,
+                    kind,
+                    existing.targetKey,
+                    nextSpec,
+                    nextNotAfter,
+                    honeypotAnchorId,
+                  ),
               );
             },
           );
@@ -518,8 +531,11 @@ export class PoliciesService
         },
         sensitive,
         () =>
-          this.adminNodes.withPower(realmId, 'policy', (client) =>
-            this.deleteOnWire(client, kind, existing.targetKey, true),
+          this.adminNodes.withPower(
+            realmId,
+            policyPowers(kind, existing.spec),
+            (client) =>
+              this.deleteOnWire(client, kind, existing.targetKey, true),
           ),
       );
     }
@@ -1022,6 +1038,17 @@ export class PoliciesService
             windowSize: Number(spec.windowSize ?? 0),
             banner: str(spec.banner),
             trickleIntervalMs: Number(spec.trickleIntervalMs ?? 0),
+            mode:
+              spec.mode === 'labrea'
+                ? TarpitMode.TARPIT_MODE_LABREA
+                : spec.mode === 'trickle'
+                  ? TarpitMode.TARPIT_MODE_TRICKLE
+                  : spec.mode === 'hybrid'
+                    ? TarpitMode.TARPIT_MODE_HYBRID
+                    : spec.mode === 'auto'
+                      ? TarpitMode.TARPIT_MODE_AUTO
+                      : TarpitMode.TARPIT_MODE_UNSPECIFIED,
+            jitterPct: Number(spec.jitterPct ?? 0),
           },
           endNanos,
           SPREAD_MS,
@@ -1041,6 +1068,19 @@ export class PoliciesService
             banners: Array.isArray(spec.banners)
               ? spec.banners.map(String)
               : [],
+            densityPct: Number(spec.densityPct ?? 0),
+            personaMix:
+              spec.personaMix === 'linux'
+                ? MiragePersonaMix.MIRAGE_PERSONA_MIX_LINUX
+                : spec.personaMix === 'windows'
+                  ? MiragePersonaMix.MIRAGE_PERSONA_MIX_WINDOWS
+                  : spec.personaMix === 'mixed'
+                    ? MiragePersonaMix.MIRAGE_PERSONA_MIX_MIXED
+                    : MiragePersonaMix.MIRAGE_PERSONA_MIX_UNSPECIFIED,
+            respondIcmp: Boolean(spec.respondIcmp),
+            simulateGateway: Boolean(spec.simulateGateway),
+            jitterRtt: Boolean(spec.jitterRtt),
+            dnsZone: str(spec.dnsZone),
           },
           endNanos,
           SPREAD_MS,
@@ -1073,12 +1113,25 @@ export class PoliciesService
           targetKey,
           {
             id: String(spec.id),
-            dstPrefix: str(spec.dstPrefix),
-            proto: Number(spec.proto ?? 0),
-            portMin: Number(spec.portMin ?? 0),
-            portMax: Number(spec.portMax ?? 0),
-            honeypotId: honeypotAnchorId,
-            honeypotPort: Number(spec.honeypotPort ?? 0),
+            rules: [
+              {
+                id: String(spec.id),
+                dstPrefix: str(spec.dstPrefix),
+                proto: Number(spec.proto ?? 0),
+                portMin: Number(spec.portMin ?? 0),
+                portMax: Number(spec.portMax ?? 0),
+                honeypotAddr: honeypotAnchorId,
+                honeypotPort: Number(spec.honeypotPort ?? 0),
+                fallback:
+                  spec.fallback === 'decoy'
+                    ? RedirectFallback.REDIRECT_FALLBACK_DECOY
+                    : spec.fallback === 'tarpit'
+                      ? RedirectFallback.REDIRECT_FALLBACK_TARPIT
+                      : spec.fallback === 'drop'
+                        ? RedirectFallback.REDIRECT_FALLBACK_DROP
+                        : RedirectFallback.REDIRECT_FALLBACK_UNSPECIFIED,
+              },
+            ],
           },
           endNanos,
           SPREAD_MS,
@@ -1123,6 +1176,9 @@ export class PoliciesService
             name: String(r.name),
             target: String(r.targetAnchorId),
             ttl: Number(r.ttl ?? 60),
+            canary: Boolean(r.canary),
+            autoQuarantine: Boolean(r.autoQuarantine),
+            autoQuarantineTtlSec: Number(r.autoQuarantineTtlSec ?? 0),
           }));
         const splitZones = (
           Array.isArray(spec.splitZones) ? spec.splitZones : []
@@ -1146,6 +1202,7 @@ export class PoliciesService
                   ? DNSSinkholeAction.DNS_SINKHOLE_ACTION_ZERO
                   : DNSSinkholeAction.DNS_SINKHOLE_ACTION_NXDOMAIN,
             redirectIp: s.action === 'redirect' ? String(s.redirectIp) : '',
+            canary: Boolean(s.canary),
           }));
         const res = await client.publishDns(
           targetKey,
@@ -1241,15 +1298,18 @@ export class PoliciesService
         try {
           await this.connectTarget(realmId, targetKey);
           await this.connectTarget(realmId, honeypotAnchorId ?? '');
-          await this.adminNodes.withPower(realmId, 'policy', (client) =>
-            this.publishOnWire(
-              client,
-              kind,
-              targetKey,
-              live.spec,
-              live.notAfter,
-              honeypotAnchorId,
-            ),
+          await this.adminNodes.withPower(
+            realmId,
+            policyPowers(kind, live.spec),
+            (client) =>
+              this.publishOnWire(
+                client,
+                kind,
+                targetKey,
+                live.spec,
+                live.notAfter,
+                honeypotAnchorId,
+              ),
           );
           return;
         } catch (publishErr) {
@@ -1265,8 +1325,10 @@ export class PoliciesService
     }
 
     try {
-      await this.adminNodes.withPower(realmId, 'policy', (client) =>
-        this.deleteOnWire(client, kind, targetKey, true),
+      await this.adminNodes.withPower(
+        realmId,
+        policyPowers(kind, undefined),
+        (client) => this.deleteOnWire(client, kind, targetKey, true),
       );
     } catch (deleteErr) {
       this.logger.error(
@@ -1482,4 +1544,34 @@ export class PoliciesService
       .returning();
     return updated ?? null;
   }
+}
+
+const DEFENSE_POLICY_KINDS = new Set<Pr3PolicyKind>([
+  'canary',
+  'tarpit',
+  'mirage',
+  'freeze-egress',
+  'redirect',
+]);
+
+/**
+ * Anchor capabilities required to publish or delete a replicated policy entry.
+ * Active-defense and deception policies require `defense` (anchor/defense.go);
+ * DNS policies carrying canary records or sinkholes require both `policy` and
+ * `defense` (anchor/dns.go).
+ */
+export function policyPowers(
+  kind: Pr3PolicyKind,
+  spec: Record<string, unknown> | undefined,
+): ControlPower | readonly ControlPower[] {
+  if (DEFENSE_POLICY_KINDS.has(kind)) return 'defense';
+  if (kind === 'dns' && spec) {
+    const records = Array.isArray(spec.records) ? spec.records : [];
+    const sinkholes = Array.isArray(spec.sinkholes) ? spec.sinkholes : [];
+    const hasCanary =
+      records.some((r) => isRecord(r) && Boolean(r.canary)) ||
+      sinkholes.some((s) => isRecord(s) && Boolean(s.canary));
+    if (hasCanary) return ['policy', 'defense'];
+  }
+  return 'policy';
 }
