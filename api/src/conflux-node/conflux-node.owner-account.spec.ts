@@ -8,7 +8,11 @@ import type { RealmAccessService } from '../auth/realm-access.service';
 import { GuardianRole, type GuardianPrincipal } from '../auth/roles';
 import type { SealService } from '../crypto/seal.service';
 import type { Database } from '../database/database.module';
-import { accountEvents, nodes as nodesTable } from '../database/schema';
+import {
+  accountEvents,
+  nodes as nodesTable,
+  realms as realmsTable,
+} from '../database/schema';
 import type { RealmService } from '../realm/realm.service';
 import type { CollectorCredentials } from './conflux-node.collector';
 import { ConfluxNodeController } from './conflux-node.controller';
@@ -89,6 +93,7 @@ describe('a node’s owner, as a manager gives it', () => {
           await guard?.((await nodes.findOne(realmId, id)) as typeof NODE);
         },
       ),
+      ownerStillKeptInTx: jest.fn().mockResolvedValue(true),
     };
     const accounts = {
       create: jest.fn().mockResolvedValue(MADE),
@@ -120,6 +125,11 @@ describe('a node’s owner, as a manager gives it', () => {
       // No one runs a node outside the manager's realms unless a test says so.
       runsNodeBesides: jest.fn().mockResolvedValue(false),
       isAdmin: (u: GuardianPrincipal) => u === ADMIN,
+      operatedRealmIds: jest.fn((u: GuardianPrincipal) =>
+        Promise.resolve(
+          u === ADMIN || u.roles.includes(GuardianRole.Admin) ? null : [REALM],
+        ),
+      ),
       // The manager answers for sub-user-1 and sub-mgr-2 (who own a node in their realms), and themselves.
       managedPeople: jest.fn((u: GuardianPrincipal) =>
         Promise.resolve(
@@ -285,6 +295,7 @@ describe('a node’s owner, as a manager gives it', () => {
       ownerUsername: 'u1',
     });
     // Without this node, sub-user-1 owns nothing in the manager's realms.
+    nodes.ownerStillKeptInTx.mockResolvedValue(false);
     realmAccess.managedPeople.mockImplementation(
       (u: GuardianPrincipal, except?: string) =>
         Promise.resolve(
@@ -304,7 +315,11 @@ describe('a node’s owner, as a manager gives it', () => {
   });
 
   /** sub-user-1 owns this node and nothing else in the manager's realms. */
-  const lastNode = (realmAccess: ReturnType<typeof setup>['realmAccess']) => {
+  const lastNode = (
+    nodes: ReturnType<typeof setup>['nodes'],
+    realmAccess: ReturnType<typeof setup>['realmAccess'],
+  ) => {
+    nodes.ownerStillKeptInTx.mockResolvedValue(false);
     realmAccess.managedPeople.mockImplementation(
       (u: GuardianPrincipal, except?: string) =>
         Promise.resolve(
@@ -325,7 +340,7 @@ describe('a node’s owner, as a manager gives it', () => {
   it('makes no new owner for the last node keeping its user among the manager’s people (R2A-1)', async () => {
     const { controller, nodes, accounts, realmAccess } = setup();
     nodes.findOne.mockResolvedValue(USERS_NODE);
-    lastNode(realmAccess);
+    lastNode(nodes, realmAccess);
     await expect(
       controller.ownerAccount(REALM, NODE_ID, BODY, MANAGER, ACTOR),
     ).rejects.toThrow(ConflictException);
@@ -333,10 +348,9 @@ describe('a node’s owner, as a manager gives it', () => {
   });
 
   it('hands on a node whose owner still runs one elsewhere (R2A-2)', async () => {
-    const { controller, nodes, realmAccess } = setup();
+    const { controller, nodes } = setup();
     nodes.findOne.mockResolvedValue(USERS_NODE);
-    lastNode(realmAccess);
-    realmAccess.runsNodeBesides.mockResolvedValue(true);
+    nodes.ownerStillKeptInTx.mockResolvedValue(true);
     await controller.update(
       REALM,
       NODE_ID,
@@ -344,9 +358,12 @@ describe('a node’s owner, as a manager gives it', () => {
       MANAGER,
       ACTOR,
     );
-    expect(realmAccess.runsNodeBesides).toHaveBeenCalledWith(
+    expect(nodes.ownerStillKeptInTx).toHaveBeenCalledWith(
+      undefined,
       'sub-user-1',
       NODE_ID,
+      REALM,
+      [REALM],
     );
     expect(nodes.updateNode).toHaveBeenCalledTimes(1);
   });
@@ -354,7 +371,7 @@ describe('a node’s owner, as a manager gives it', () => {
   it('never lets a manager delete the last node keeping its user among their people (R2C-1)', async () => {
     const { controller, nodes, realmAccess } = setup();
     nodes.findOne.mockResolvedValue({ ...USERS_NODE, status: 'revoked' });
-    lastNode(realmAccess);
+    lastNode(nodes, realmAccess);
     await expect(
       controller.remove(REALM, NODE_ID, MANAGER, ACTOR),
     ).rejects.toThrow('delete their account first');
@@ -392,6 +409,9 @@ describe('a node’s owner, as a manager gives it', () => {
               return Object.assign(Promise.resolve([]), {
                 limit: () => Promise.resolve([]),
               });
+            }
+            if (table === realmsTable) {
+              return { limit: () => Promise.resolve([{ id: REALM }]) };
             }
             return {
               limit: () => {
@@ -515,5 +535,234 @@ describe('a node’s owner, as a manager gives it', () => {
     ).rejects.toThrow('delete their account first');
     expect(keycloakCalledInTx).toBe(false);
     expect(outerPoolCalledInTx).toBe(false);
+  });
+
+  it('allows an all-realms manager to delete or reassign a node in an archived realm without deadlock', async () => {
+    let currentRow = {
+      ...USERS_NODE,
+      status: 'revoked' as 'active' | 'revoked',
+      revokedAt: new Date() as Date | null,
+      revokedBy: 'sub-mgr' as string | null,
+    };
+
+    const tx = {
+      execute: () => Promise.resolve({ rows: [] }),
+      select: () => ({
+        from: (table: unknown) => ({
+          innerJoin: () => ({
+            where: () => ({
+              limit: () => Promise.resolve([]),
+            }),
+          }),
+          where: () => {
+            if (table === accountEvents) {
+              return Object.assign(Promise.resolve([]), {
+                limit: () => Promise.resolve([]),
+              });
+            }
+            if (table === realmsTable) {
+              // Archived realm -> no active realm row matches status = 'active'
+              return { limit: () => Promise.resolve([]) };
+            }
+            return {
+              limit: () =>
+                Object.assign(Promise.resolve([]), {
+                  for: () => Promise.resolve([currentRow]),
+                }),
+            };
+          },
+        }),
+      }),
+      update: () => ({
+        set: (values: Record<string, unknown>) => ({
+          where: () => ({
+            returning: () => Promise.resolve([{ ...currentRow, ...values }]),
+          }),
+        }),
+      }),
+      insert: () => ({ values: () => Promise.resolve() }),
+      delete: () => ({ where: () => Promise.resolve() }),
+    };
+
+    const db = {
+      select: () => ({
+        from: (table: unknown) => ({
+          where: () => ({
+            limit: () =>
+              Promise.resolve(table === nodesTable ? [currentRow] : []),
+          }),
+        }),
+      }),
+      transaction: <T>(fn: (t: typeof tx) => Promise<T>): Promise<T> => fn(tx),
+    };
+
+    const realNodes = new ConfluxNodeService(
+      db as unknown as Database,
+      {} as AnchorClient,
+      {} as RealmService,
+      {} as SealService,
+      {} as ConfigService,
+    );
+    const accounts = {
+      ownerFor: jest.fn((id: string) =>
+        Promise.resolve({ subject: id, username: id }),
+      ),
+      usersAmong: jest.fn((ids: string[]) =>
+        Promise.resolve(new Set(ids.filter((id) => id === 'sub-user-1'))),
+      ),
+    };
+    const realmAccess = {
+      assertRealmAccess: jest.fn().mockResolvedValue(undefined),
+      isServiceAccount: () => false,
+      isAdmin: () => false,
+      // All-realms manager -> operatedRealmIds returns null.
+      operatedRealmIds: jest.fn().mockResolvedValue(null),
+      managedPeople: jest.fn().mockResolvedValue(['sub-user-1', 'sub-mgr']),
+    };
+
+    const controller = new ConfluxNodeController(
+      realNodes,
+      {} as RealmService,
+      {} as CollectorCredentials,
+      accounts as unknown as AccountsService,
+      realmAccess as unknown as RealmAccessService,
+    );
+
+    await expect(
+      controller.remove(REALM, NODE_ID, MANAGER, ACTOR),
+    ).resolves.toBeUndefined();
+
+    currentRow = {
+      ...USERS_NODE,
+      status: 'active',
+      revokedAt: null,
+      revokedBy: null,
+    };
+    await expect(
+      controller.update(REALM, NODE_ID, { owner: 'sub-mgr' }, MANAGER, ACTOR),
+    ).resolves.toMatchObject({ id: NODE_ID, owner: { subject: 'sub-mgr' } });
+  });
+
+  it('retries outside tx on concurrent owner change so Keycloak HTTP is never called inside tx', async () => {
+    let inTx = false;
+    let keycloakCalledInTx = false;
+    let txAttempts = 0;
+
+    const initialRow = {
+      ...NODE,
+      ownerSubject: 'sub-user-1',
+      ownerUsername: 'u1',
+      revokedAt: null,
+      revokedBy: null,
+    };
+    const changedRow = {
+      ...NODE,
+      ownerSubject: 'sub-user-2',
+      ownerUsername: 'u2',
+      revokedAt: null,
+      revokedBy: null,
+    };
+
+    const tx = {
+      execute: () => Promise.resolve({ rows: [] }),
+      select: () => ({
+        from: (table: unknown) => ({
+          innerJoin: () => ({
+            where: () => ({
+              limit: () => Promise.resolve([]),
+            }),
+          }),
+          where: () => {
+            if (table === accountEvents) {
+              return Object.assign(Promise.resolve([]), {
+                limit: () => Promise.resolve([]),
+              });
+            }
+            if (table === realmsTable) {
+              return { limit: () => Promise.resolve([{ id: REALM }]) };
+            }
+            return {
+              limit: () =>
+                Object.assign(Promise.resolve([]), {
+                  for: () => Promise.resolve([changedRow]),
+                }),
+            };
+          },
+        }),
+      }),
+      update: () => ({
+        set: (values: Record<string, unknown>) => ({
+          where: () => ({
+            returning: () => Promise.resolve([{ ...changedRow, ...values }]),
+          }),
+        }),
+      }),
+      insert: () => ({ values: () => Promise.resolve() }),
+      delete: () => ({ where: () => Promise.resolve() }),
+    };
+
+    const db = {
+      select: () => ({
+        from: (table: unknown) => ({
+          where: () => ({
+            limit: () =>
+              Promise.resolve(table === nodesTable ? [initialRow] : []),
+          }),
+        }),
+      }),
+      transaction: async <T>(fn: (t: typeof tx) => Promise<T>): Promise<T> => {
+        txAttempts += 1;
+        inTx = true;
+        try {
+          return await fn(tx);
+        } finally {
+          inTx = false;
+        }
+      },
+    };
+
+    const realNodes = new ConfluxNodeService(
+      db as unknown as Database,
+      {} as AnchorClient,
+      {} as RealmService,
+      {} as SealService,
+      {} as ConfigService,
+    );
+    const accounts = {
+      ownerFor: jest.fn((id: string) =>
+        Promise.resolve({ subject: id, username: id }),
+      ),
+      usersAmong: jest.fn((ids: string[]) => {
+        if (inTx) keycloakCalledInTx = true;
+        return Promise.resolve(
+          new Set(
+            ids.filter((id) => id === 'sub-user-1' || id === 'sub-user-2'),
+          ),
+        );
+      }),
+    };
+    const realmAccess = {
+      assertRealmAccess: jest.fn().mockResolvedValue(undefined),
+      isServiceAccount: () => false,
+      isAdmin: () => false,
+      operatedRealmIds: jest.fn().mockResolvedValue([REALM]),
+      managedPeople: jest
+        .fn()
+        .mockResolvedValue(['sub-user-1', 'sub-user-2', 'sub-mgr']),
+    };
+
+    const controller = new ConfluxNodeController(
+      realNodes,
+      {} as RealmService,
+      {} as CollectorCredentials,
+      accounts as unknown as AccountsService,
+      realmAccess as unknown as RealmAccessService,
+    );
+
+    await expect(
+      controller.update(REALM, NODE_ID, { owner: 'sub-mgr' }, MANAGER, ACTOR),
+    ).rejects.toThrow(ConflictException);
+    expect(keycloakCalledInTx).toBe(false);
+    expect(txAttempts).toBe(2);
   });
 });

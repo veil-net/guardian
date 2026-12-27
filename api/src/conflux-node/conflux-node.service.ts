@@ -1409,18 +1409,29 @@ export class ConfluxNodeService {
   // --- ownership -----------------------------------------------------------
 
   /**
-   * Checks inside an already-open transaction whether `ownerSubject` still
-   * owns another active node anywhere or another node (active or revoked) in
-   * an active realm operated by the manager, avoiding second-connection pool
-   * reads while row/advisory locks are held.
+   * Checks (inside an already-open transaction when `tx` is provided, or on
+   * the pool otherwise) whether `ownerSubject` still owns another active node
+   * anywhere or another node (active or revoked) in an active realm operated
+   * by the manager, avoiding second-connection pool reads while row/advisory
+   * locks are held. Returns `true` immediately when `realmId` is not active
+   * (e.g. archived), matching `managedPeople()`.
    */
   async ownerStillKeptInTx(
-    tx: Transaction,
+    tx: Transaction | undefined,
     ownerSubject: string,
     exceptNodeId: string,
+    realmId: string,
     operatedRealmIds: string[] | null,
   ): Promise<boolean> {
-    const [otherActive] = await tx
+    const db = tx ?? this.db;
+    const [activeRealm] = await db
+      .select({ id: realms.id })
+      .from(realms)
+      .where(and(eq(realms.id, realmId), eq(realms.status, 'active')))
+      .limit(1);
+    if (!activeRealm) return true;
+
+    const [otherActive] = await db
       .select({ id: nodes.id })
       .from(nodes)
       .where(
@@ -1436,7 +1447,7 @@ export class ConfluxNodeService {
     if (operatedRealmIds !== null && operatedRealmIds.length === 0) {
       return false;
     }
-    const [otherInOperated] = await tx
+    const [otherInOperated] = await db
       .select({ id: nodes.id })
       .from(nodes)
       .innerJoin(realms, eq(realms.id, nodes.realmId))
