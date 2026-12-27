@@ -20,7 +20,8 @@ import { RealmService } from './realm.service';
  * its own, and a standing credential carrying telemetry when the chain grants
  * it and no power otherwise — never a power that acts on members. And what
  * `mintControlAnchor` signs for an operator in CLI mode: the powers asked for
- * and no others. The pinned pair, beneath the given credential's realm
+ * plus `CAPABILITY_PROTECT` for `conflux up --no-ipv4`, and no others. The
+ * pinned pair, beneath the given credential's realm
  * (`src/testing/credential.ts`).
  */
 jest.setTimeout(60_000);
@@ -35,6 +36,7 @@ const SUBNETS = 1n << 17n;
 const BLOCK = 1n << 18n;
 const POLICY = 1n << 20n;
 const DATA = 1n << 21n;
+const PROTECT = 1n << 24n;
 
 describe('RealmService admitting an admin node, against a real signer', () => {
   /** Each realm's seed sealed for its row, and each admin node's opened from its own. */
@@ -185,7 +187,7 @@ describe('RealmService admitting an admin node, against a real signer', () => {
       (link) => link.kind === CredentialLink_Kind.KIND_ANCHOR,
     );
     expect(leaf?.subject).toBe(minted.anchorId);
-    expect(leaf?.caps).toBe(BLOCK | SUBNETS);
+    expect(leaf?.caps).toBe(BLOCK | SUBNETS | PROTECT);
     // anchor keeps whole seconds.
     expect(leaf?.notAfterUnixNanos).toBe(
       BigInt(Math.floor(minted.notAfter.getTime() / 1000)) * 1_000_000_000n,
@@ -214,7 +216,7 @@ describe('RealmService admitting an admin node, against a real signer', () => {
       (link) => link.kind === CredentialLink_Kind.KIND_ANCHOR,
     );
     expect(leaf?.subject).toBe(minted.anchorId);
-    expect(leaf?.caps).toBe(POLICY | DATA);
+    expect(leaf?.caps).toBe(POLICY | DATA | PROTECT);
   });
 
   /**

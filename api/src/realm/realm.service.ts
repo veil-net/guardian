@@ -568,8 +568,11 @@ export class RealmService {
   /**
    * Mints an anchor for an operator to act from, in CLI mode: an identity of its
    * own and a credential under the realm's root, in the compartment given and
-   * carrying the powers given. Stored nowhere — `RealmControlService` hands it
-   * over once, as a control manifest.
+   * carrying the powers given plus `CAPABILITY_PROTECT` so `conflux up
+   * --no-ipv4` can attach its local TUN interface (while the unique
+   * `guardian-cli-<hex>` compartment still prevents any data exchange with
+   * fleet nodes). Stored nowhere — `RealmControlService` hands it over once, as
+   * a control manifest.
    */
   async mintControlAnchor(
     realm: RealmRow,
@@ -582,8 +585,12 @@ export class RealmService {
     notAfter: Date;
   }> {
     const identity = await this.anchor.generateIdentity();
+    const powers: Power[] = options.powers.includes('protect')
+      ? options.powers
+      : [...options.powers, 'protect'];
     const credential = await this.issueAdminCred(realm, {
       ...options,
+      powers,
       anchorId: identity.id,
     });
 

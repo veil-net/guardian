@@ -233,7 +233,7 @@ When `GUARDIAN_CONSOLE_CONTROL=off`, `POST /realms/:id/control-credentials` issu
 | `formatVersion`, `kind` | `1`, `"anchor"` |
 | `identity` | Ephemeral hex seed generated for this request only; never stored in Guardian |
 | `genesis`, `realm`, `bootstrap`, `fallbackPeers` | Same as a machine manifest (`fallbackPeers` omitted when empty) |
-| `chain` | Credential under the realm root carrying requested capabilities (`CAPABILITY_BLOCK`, `CAPABILITY_TAINT`, `CAPABILITY_SUBNETS`, `CAPABILITY_POLICY`, `CAPABILITY_DATA`) for 1–24 hours |
+| `chain` | Credential under the realm root carrying requested capabilities (`CAPABILITY_BLOCK`, `CAPABILITY_TAINT`, `CAPABILITY_SUBNETS`, `CAPABILITY_POLICY`, `CAPABILITY_DATA`, `CAPABILITY_DEFENSE`) plus `CAPABILITY_PROTECT` for `conflux up --no-ipv4`, for 1–24 hours |
 | `notAfter`, `issuedAt` | Validity window |
 | `taints` | `["guardian-cli-<32 hex>"]` (isolated compartment that cannot exchange data with member nodes; control orders still pass) |
 | `relay`, `useExit` | `false`, `false` |
