@@ -253,7 +253,7 @@ export const KIND_SPECS = {
   },
   refusals: {
     filters: ["peer", "stage", "reason", "sourceAddress", "destination", "ruleId", "grantId", "overflow"],
-    fields: ["id", "nodeId", "stage", "reason", "sourceAddress", "peer", "destination", "ruleId", "grantId", "overflow", "count", "startTime", "endTime"],
+    fields: ["id", "nodeId", "stage", "reason", "sourceAddress", "peer", "destination", "ruleId", "grantId", "probeDetail", "payloadSample", "overflow", "count", "startTime", "endTime"],
     names: { peer: "peer", stage: "stage", reason: "reason", destination: "destination", ruleId: "ruleId", grantId: "grantId" },
     groups: {
       node: "nodeId",
@@ -266,7 +266,7 @@ export const KIND_SPECS = {
     } as Record<string, string>,
     sorts: { search: ["end"], summary: ["records", "first", "last", "refusals"] },
     size: "refusals",
-    untrustedFields: ["destination"],
+    untrustedFields: ["destination", "probeDetail", "payloadSample"],
     untrustedGroups: ["destination"],
   },
 }
