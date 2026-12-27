@@ -204,6 +204,16 @@ export function createFixturePolicies(deps: FixturePoliciesDeps) {
   const findNode = (realmId: string, nodeId: string) =>
     deps.nodes().find((n) => n.realmId === realmId && n.id === nodeId && n.status === "active") ?? null
 
+  const assertFutureWithin7d = (notAfter: string, kindLabel: string) => {
+    const end = Date.parse(notAfter)
+    if (Number.isNaN(end) || end <= now) {
+      throw deps.refusal(400, `${kindLabel} notAfter must be a future timestamp.`)
+    }
+    if (end - now > 7 * 24 * 60 * 60 * 1000) {
+      throw deps.refusal(400, `${kindLabel} notAfter cannot exceed 7 days.`)
+    }
+  }
+
   const assertOptionalFuture = (notAfter: string | null, kindLabel: string) => {
     if (!notAfter) return
     const end = Date.parse(notAfter)

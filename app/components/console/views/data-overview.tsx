@@ -24,11 +24,15 @@ import {
   TableRow,
 } from "@/components/ui/table"
 import { CopyButton } from "@/components/console/copy-button"
+import { DataPager, usePager } from "@/components/console/data-pager"
+import { DataToolbar, NoMatch, TableSearch } from "@/components/console/data-toolbar"
 import { TileStrip, type Tile } from "@/components/console/figure-tiles"
 import { RequireCredential } from "@/components/console/first-run"
 import { RequireCapability } from "@/components/console/section-disabled"
 import { ALL_REALMS } from "@/components/console/inventory/vocabulary"
 import {
+  dataPanel,
+  dataPanelBody,
   linkText,
   Loading,
   Page,
@@ -88,6 +92,7 @@ function DataOverview() {
   const cluster = useDataCluster(realmId, g.can.dataRead)
   const [selectedNode, setSelectedNode] = React.useState<ApiDataClusterNode | null>(null)
   const [lifting, setLifting] = React.useState<ApiDataFreeze | null>(null)
+  const [nodeQuery, setNodeQuery] = React.useState("")
 
   const realmLabel = (id: string) => dataRealmLabel(g.realms, g.realmLabel, id)
 
@@ -103,6 +108,14 @@ function DataOverview() {
   const freezesQuery = useRealmsDataFreezes(freezeRealmIds, g.can.dataRead)
 
   const d = cluster.data
+  const filteredNodes = React.useMemo(() => {
+    const q = nodeQuery.trim().toLowerCase()
+    const list = d?.nodes ?? []
+    if (!q) return list
+    return list.filter((n) => [n.name, n.dataZone ?? "", n.dataS3Endpoint ?? "", realmLabel(n.realmId)].join(" ").toLowerCase().includes(q))
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [d?.nodes, nodeQuery])
+  const { pageRows: nodeRows, pager: nodePager } = usePager(filteredNodes, 10, `${realmId}|${nodeQuery}`)
   const promOk = d?.prometheus === "ok"
   const tiles: Tile[] = [
     {
@@ -199,11 +212,25 @@ function DataOverview() {
         <TileStrip label="Data posture" tiles={tiles} />
       )}
 
-      <Card className="overflow-hidden p-0">
+      <Card className={cn("min-h-70 gap-0 p-0", dataPanel)}>
         <PanelHeader
           title="Storage nodes"
           meta="Nodes commissioned with the data-node role hint."
         />
+        <DataToolbar>
+          <TableSearch
+            value={nodeQuery}
+            onChange={setNodeQuery}
+            placeholder="Node, realm, zone or endpoint"
+            label="Search storage nodes"
+          />
+          {nodeQuery.trim() && (
+            <Button variant="ghost" size="sm" onClick={() => setNodeQuery("")}>
+              Clear filters
+            </Button>
+          )}
+        </DataToolbar>
+        <div className={cn("flex-1", dataPanelBody)}>
         {cluster.isPending ? (
           <div className="p-6">
             <Loading label="Loading storage nodes" />
@@ -212,8 +239,9 @@ function DataOverview() {
           <EmptyState title="No storage nodes commissioned">
             Commission a genesis, member, or gateway node with the Storage node option enabled.
           </EmptyState>
+        ) : filteredNodes.length === 0 ? (
+          <NoMatch onClear={() => setNodeQuery("")}>No storage nodes match.</NoMatch>
         ) : (
-          <div className="overflow-x-auto">
             <Table>
               <TableHeader>
                 <TableRow className={tableHeadRow}>
@@ -225,7 +253,7 @@ function DataOverview() {
                 </TableRow>
               </TableHeader>
               <TableBody>
-                {(d?.nodes ?? []).map((n) => (
+                {nodeRows.map((n) => (
                   <TableRow
                     key={n.id}
                     {...rowOpenProps(() => setSelectedNode(n))}
@@ -251,8 +279,9 @@ function DataOverview() {
                 ))}
               </TableBody>
             </Table>
-          </div>
         )}
+        </div>
+        <DataPager pager={nodePager} />
       </Card>
 
       <ActiveFreezesPanel
@@ -344,13 +373,35 @@ function ActiveFreezesPanel({
   onLift: (f: ApiDataFreeze) => void
 }) {
   const g = useConsole()
+  const [query, setQuery] = React.useState("")
+  const filtered = React.useMemo(() => {
+    const q = query.trim().toLowerCase()
+    if (!q) return freezes
+    return freezes.filter((f) => [f.bucket || "all buckets", f.reason, f.decoyBucket ?? "", realmLabel(f.realmId)].join(" ").toLowerCase().includes(q))
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [freezes, query])
+  const { pageRows, pager } = usePager(filtered, 10, query)
 
   return (
-    <Card className="overflow-hidden p-0">
+    <Card className={cn("min-h-70 gap-0 p-0", dataPanel)}>
       <PanelHeader
         title="Active holds and freezes"
         meta="Whole-bucket WORM locks and suspect-caller freezes currently enforced by storage nodes."
       />
+      <DataToolbar>
+        <TableSearch
+          value={query}
+          onChange={setQuery}
+          placeholder="Bucket, realm or reason"
+          label="Search active freezes"
+        />
+        {query.trim() && (
+          <Button variant="ghost" size="sm" onClick={() => setQuery("")}>
+            Clear filters
+          </Button>
+        )}
+      </DataToolbar>
+      <div className={cn("flex-1", dataPanelBody)}>
       {error ? (
         <div className="p-4">
           <ReadError
@@ -367,8 +418,9 @@ function ActiveFreezesPanel({
         <EmptyState title="No active holds or freezes">
           Buckets are accepting authorized writes and reads according to their ACL policies.
         </EmptyState>
+      ) : filtered.length === 0 ? (
+        <NoMatch onClear={() => setQuery("")}>No freezes match.</NoMatch>
       ) : (
-        <div className="overflow-x-auto">
           <Table>
             <TableHeader>
               <TableRow className={tableHeadRow}>
@@ -381,7 +433,7 @@ function ActiveFreezesPanel({
               </TableRow>
             </TableHeader>
             <TableBody>
-              {freezes.map((f) => {
+              {pageRows.map((f) => {
                 const canLift =
                   g.can.dataWrite &&
                   g.canOperateRealm(f.realmId) &&
@@ -427,8 +479,9 @@ function ActiveFreezesPanel({
               })}
             </TableBody>
           </Table>
-        </div>
       )}
+      </div>
+      <DataPager pager={pager} />
     </Card>
   )
 }

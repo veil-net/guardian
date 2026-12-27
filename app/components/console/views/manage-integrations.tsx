@@ -1,6 +1,7 @@
 "use client"
 
 import * as React from "react"
+import { cn } from "cn"
 import {
   AlertTriangleIcon,
   EyeIcon,
@@ -11,6 +12,7 @@ import {
   SendIcon,
   ShieldCheckIcon,
   Trash2Icon,
+  XIcon,
 } from "lucide-react"
 
 import { Badge } from "@/components/ui/badge"
@@ -37,7 +39,11 @@ import {
   TableRow,
 } from "@/components/ui/table"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
+import { DataPager, usePager } from "@/components/console/data-pager"
+import { DataToolbar, NoMatch, TableRefresh, TableSearch } from "@/components/console/data-toolbar"
 import {
+  dataPanel,
+  dataPanelBody,
   Loading,
   Page,
   PageHeader,
@@ -49,6 +55,7 @@ import {
 import { EmptyState, ReadError, RoleRequired } from "@/components/console/states"
 import { useConsole } from "@/hooks/use-console"
 import {
+  idpKeys,
   useIdpConnectors,
   useIdpLinks,
   useIdpMappings,
@@ -57,6 +64,7 @@ import {
   useIdpStatus,
   useSiemForwarders,
 } from "@/hooks/use-idp"
+import { useRefresh } from "@/hooks/use-refresh"
 import { ftime, short } from "@/lib/guardian/format"
 import {
   IDP_KIND_LABEL,
@@ -86,6 +94,10 @@ export function ManageIntegrationsView() {
   const mappings = useIdpMappings(canReadEnabled)
   const forwarders = useSiemForwarders(canReadEnabled)
   const mut = useIdpMutations()
+  const refreshConnectors = useRefresh([idpKeys.connectors])
+  const refreshLinks = useRefresh([idpKeys.links])
+  const refreshMappings = useRefresh([idpKeys.mappings])
+  const refreshForwarders = useRefresh([idpKeys.siem])
 
   const activeRealms = React.useMemo(
     () => g.realms.filter((r) => r.status === "active"),
@@ -184,6 +196,52 @@ export function ManageIntegrationsView() {
   const [siemToken, setSiemToken] = React.useState("")
   const [siemEnrich, setSiemEnrich] = React.useState(true)
 
+  // Table search & pagination state
+  const [connQuery, setConnQuery] = React.useState("")
+  const [linkQuery, setLinkQuery] = React.useState("")
+  const [mapQuery, setMapQuery] = React.useState("")
+  const [siemQuery, setSiemQuery] = React.useState("")
+
+  const realmName = (id: string) => g.realms.find((r) => r.id === id)?.name ?? short(id)
+  const nodeName = (id: string) => g.nodes.find((n) => n.id === id)?.name ?? short(id)
+  const connectorName = (id: string) => connectors.data?.find((c) => c.id === id)?.name ?? short(id)
+
+  const connNeedle = connQuery.trim().toLowerCase()
+  const filteredConnectors = (connectors.data ?? []).filter(
+    (c) =>
+      !connNeedle ||
+      `${c.name} ${IDP_KIND_LABEL[c.kind]} ${c.failMode}`.toLowerCase().includes(connNeedle),
+  )
+  const connPager = usePager(filteredConnectors, 20, connNeedle)
+
+  const linkNeedle = linkQuery.trim().toLowerCase()
+  const filteredLinks = (links.data ?? []).filter(
+    (l) =>
+      !linkNeedle ||
+      `${nodeName(l.nodeId)} ${l.anchorId} ${l.upn ?? ""} ${l.externalUserId ?? ""} ${l.externalDeviceId ?? ""} ${l.groups.join(" ")} ${connectorName(l.connectorId)}`
+        .toLowerCase()
+        .includes(linkNeedle),
+  )
+  const linkPager = usePager(filteredLinks, 20, linkNeedle)
+
+  const mapNeedle = mapQuery.trim().toLowerCase()
+  const filteredMappings = (mappings.data ?? []).filter(
+    (m) =>
+      !mapNeedle ||
+      `${m.groupName} ${connectorName(m.connectorId)} ${MAPPING_TARGET_LABEL[m.targetKind]} ${m.targetKey ?? ""} ${realmName(m.realmId)}`
+        .toLowerCase()
+        .includes(mapNeedle),
+  )
+  const mapPager = usePager(filteredMappings, 20, mapNeedle)
+
+  const siemNeedle = siemQuery.trim().toLowerCase()
+  const filteredForwarders = (forwarders.data ?? []).filter(
+    (f) =>
+      !siemNeedle ||
+      `${f.name} ${SIEM_KIND_LABEL[f.kind]} ${f.endpointUrl}`.toLowerCase().includes(siemNeedle),
+  )
+  const siemPager = usePager(filteredForwarders, 20, siemNeedle)
+
   if (!canRead) {
     return (
       <Page>
@@ -198,9 +256,6 @@ export function ManageIntegrationsView() {
     )
   }
 
-  const realmName = (id: string) => g.realms.find((r) => r.id === id)?.name ?? short(id)
-  const nodeName = (id: string) => g.nodes.find((n) => n.id === id)?.name ?? short(id)
-  const connectorName = (id: string) => connectors.data?.find((c) => c.id === id)?.name ?? short(id)
   const effectiveLinkConnectorId = connectors.data?.some((c) => c.id === linkConnectorId)
     ? linkConnectorId
     : (connectors.data?.[0]?.id ?? "")
@@ -411,7 +466,7 @@ export function ManageIntegrationsView() {
     writable && Boolean(effectiveRealmId) && !realmSettings.isLoading && !realmSettings.error
 
   return (
-    <Page>
+    <Page className="flex-1">
       <PageHeader
         title="Integrations"
         description="Optional external IdP connectors, identity-to-node links, group policy compilers, workload JWT exchange, and SIEM export. Zero PII leaves Postgres onto anchor's wire."
@@ -464,7 +519,7 @@ export function ManageIntegrationsView() {
       {status.isLoading ? (
         <Loading label="Loading integrations" />
       ) : !featureEnabled ? null : (
-        <Tabs defaultValue="connectors" className="space-y-4">
+        <Tabs defaultValue="connectors" className="flex min-h-0 flex-1 flex-col gap-4">
           <TabsList
             aria-label="Integrations sections"
             className="max-w-full justify-start gap-1 overflow-x-auto group-data-horizontal/tabs:h-auto"
@@ -477,7 +532,7 @@ export function ManageIntegrationsView() {
           </TabsList>
 
           {/* --- Connectors --- */}
-          <TabsContent value="connectors" className="space-y-4">
+          <TabsContent value="connectors" className="flex min-h-0 flex-1 flex-col gap-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <p className="text-sm text-muted-foreground">
                 Connect Microsoft Entra ID / Intune / PIM or generic OIDC / SCIM 2.0 providers. Secrets are sealed with AES-256-GCM at rest and never returned.
@@ -493,7 +548,22 @@ export function ManageIntegrationsView() {
                 Add an Entra ID or OIDC/SCIM connector to synchronize user/device posture and compile group-based access policies.
               </EmptyState>
             ) : (
-              <div className="overflow-x-auto rounded-md border">
+              <Card className={cn("min-h-70 flex-1 gap-0 py-0", dataPanel)}>
+                <DataToolbar>
+                  <TableSearch
+                    value={connQuery}
+                    onChange={setConnQuery}
+                    placeholder="Name, provider or mode"
+                    label="Search connectors"
+                  />
+                  {connNeedle && (
+                    <Button variant="ghost" size="sm" onClick={() => setConnQuery("")}>
+                      <XIcon /> Clear filters
+                    </Button>
+                  )}
+                  <TableRefresh refresh={refreshConnectors} label="Refresh connectors" />
+                </DataToolbar>
+                <div className={cn("flex-1", dataPanelBody)}>
                 <Table>
                   <TableHeader>
                     <TableRow className={tableHeadRow}>
@@ -506,7 +576,7 @@ export function ManageIntegrationsView() {
                     </TableRow>
                   </TableHeader>
                   <TableBody>
-                    {connectors.data?.map((c) => (
+                    {connPager.pageRows.map((c) => (
                       <TableRow key={c.id}>
                         <TableCell className={tableCell}>
                           <div className="flex items-center gap-2 font-medium">
@@ -583,12 +653,17 @@ export function ManageIntegrationsView() {
                     ))}
                   </TableBody>
                 </Table>
-              </div>
+                {filteredConnectors.length === 0 && (
+                  <NoMatch onClear={() => setConnQuery("")}>No connectors match.</NoMatch>
+                )}
+                </div>
+                <DataPager pager={connPager.pager} />
+              </Card>
             )}
           </TabsContent>
 
           {/* --- Identity links --- */}
-          <TabsContent value="links" className="space-y-4">
+          <TabsContent value="links" className="flex min-h-0 flex-1 flex-col gap-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <p className="text-sm text-muted-foreground">
                 Links stay strictly in Postgres to map external users, devices, and groups to local node AnchorIDs.
@@ -608,7 +683,22 @@ export function ManageIntegrationsView() {
                 Link a node to an IdP user or Intune device so posture drops and group mappings resolve cleanly.
               </EmptyState>
             ) : (
-              <div className="overflow-x-auto rounded-md border">
+              <Card className={cn("min-h-70 flex-1 gap-0 py-0", dataPanel)}>
+                <DataToolbar>
+                  <TableSearch
+                    value={linkQuery}
+                    onChange={setLinkQuery}
+                    placeholder="Node, AnchorID, identity or group"
+                    label="Search identity links"
+                  />
+                  {linkNeedle && (
+                    <Button variant="ghost" size="sm" onClick={() => setLinkQuery("")}>
+                      <XIcon /> Clear filters
+                    </Button>
+                  )}
+                  <TableRefresh refresh={refreshLinks} label="Refresh identity links" />
+                </DataToolbar>
+                <div className={cn("flex-1", dataPanelBody)}>
                 <Table>
                   <TableHeader>
                     <TableRow className={tableHeadRow}>
@@ -621,7 +711,7 @@ export function ManageIntegrationsView() {
                     </TableRow>
                   </TableHeader>
                   <TableBody>
-                    {links.data?.map((l) => (
+                    {linkPager.pageRows.map((l) => (
                       <TableRow key={l.id}>
                         <TableCell className={tableCell}>
                           <div className="font-medium">{nodeName(l.nodeId)}</div>
@@ -676,12 +766,17 @@ export function ManageIntegrationsView() {
                     ))}
                   </TableBody>
                 </Table>
-              </div>
+                {filteredLinks.length === 0 && (
+                  <NoMatch onClear={() => setLinkQuery("")}>No identity links match.</NoMatch>
+                )}
+                </div>
+                <DataPager pager={linkPager.pager} />
+              </Card>
             )}
           </TabsContent>
 
           {/* --- Policy mappings --- */}
-          <TabsContent value="mappings" className="space-y-4">
+          <TabsContent value="mappings" className="flex min-h-0 flex-1 flex-col gap-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <p className="text-sm text-muted-foreground">
                 Compile IdP group rules into standard <code className="font-mono text-xs">PolicyRules</code> or <code className="font-mono text-xs">PolicyDataACL</code> entries referencing AnchorIDs only.
@@ -701,7 +796,22 @@ export function ManageIntegrationsView() {
                 Create a mapping to translate IdP group membership into AnchorID-scoped network rules or data bucket ACLs.
               </EmptyState>
             ) : (
-              <div className="overflow-x-auto rounded-md border">
+              <Card className={cn("min-h-70 flex-1 gap-0 py-0", dataPanel)}>
+                <DataToolbar>
+                  <TableSearch
+                    value={mapQuery}
+                    onChange={setMapQuery}
+                    placeholder="Group, target, realm or connector"
+                    label="Search policy mappings"
+                  />
+                  {mapNeedle && (
+                    <Button variant="ghost" size="sm" onClick={() => setMapQuery("")}>
+                      <XIcon /> Clear filters
+                    </Button>
+                  )}
+                  <TableRefresh refresh={refreshMappings} label="Refresh policy mappings" />
+                </DataToolbar>
+                <div className={cn("flex-1", dataPanelBody)}>
                 <Table>
                   <TableHeader>
                     <TableRow className={tableHeadRow}>
@@ -713,7 +823,7 @@ export function ManageIntegrationsView() {
                     </TableRow>
                   </TableHeader>
                   <TableBody>
-                    {mappings.data?.map((m) => (
+                    {mapPager.pageRows.map((m) => (
                       <TableRow key={m.id}>
                         <TableCell className={tableCell}>
                           <div className="font-medium">{m.groupName}</div>
@@ -777,7 +887,12 @@ export function ManageIntegrationsView() {
                     ))}
                   </TableBody>
                 </Table>
-              </div>
+                {filteredMappings.length === 0 && (
+                  <NoMatch onClear={() => setMapQuery("")}>No policy mappings match.</NoMatch>
+                )}
+                </div>
+                <DataPager pager={mapPager.pager} />
+              </Card>
             )}
           </TabsContent>
 
@@ -917,7 +1032,7 @@ export function ManageIntegrationsView() {
           </TabsContent>
 
           {/* --- SIEM forwarders --- */}
-          <TabsContent value="siem" className="space-y-4">
+          <TabsContent value="siem" className="flex min-h-0 flex-1 flex-col gap-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <p className="text-sm text-muted-foreground">
                 Forward control and data audit batches to HTTPS webhooks, Microsoft Sentinel, or Splunk HEC with optional UPN &amp; PIM ticket enrichment.
@@ -933,7 +1048,22 @@ export function ManageIntegrationsView() {
                 Add a webhook, Sentinel, or Splunk HEC destination to export enriched audit events.
               </EmptyState>
             ) : (
-              <div className="overflow-x-auto rounded-md border">
+              <Card className={cn("min-h-70 flex-1 gap-0 py-0", dataPanel)}>
+                <DataToolbar>
+                  <TableSearch
+                    value={siemQuery}
+                    onChange={setSiemQuery}
+                    placeholder="Name, kind or endpoint"
+                    label="Search SIEM forwarders"
+                  />
+                  {siemNeedle && (
+                    <Button variant="ghost" size="sm" onClick={() => setSiemQuery("")}>
+                      <XIcon /> Clear filters
+                    </Button>
+                  )}
+                  <TableRefresh refresh={refreshForwarders} label="Refresh SIEM forwarders" />
+                </DataToolbar>
+                <div className={cn("flex-1", dataPanelBody)}>
                 <Table>
                   <TableHeader>
                     <TableRow className={tableHeadRow}>
@@ -945,7 +1075,7 @@ export function ManageIntegrationsView() {
                     </TableRow>
                   </TableHeader>
                   <TableBody>
-                    {forwarders.data?.map((f) => (
+                    {siemPager.pageRows.map((f) => (
                       <TableRow key={f.id}>
                         <TableCell className={tableCell}>
                           <div className="flex items-center gap-2 font-medium">
@@ -1002,7 +1132,12 @@ export function ManageIntegrationsView() {
                     ))}
                   </TableBody>
                 </Table>
-              </div>
+                {filteredForwarders.length === 0 && (
+                  <NoMatch onClear={() => setSiemQuery("")}>No SIEM forwarders match.</NoMatch>
+                )}
+                </div>
+                <DataPager pager={siemPager.pager} />
+              </Card>
             )}
           </TabsContent>
         </Tabs>

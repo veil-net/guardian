@@ -4,7 +4,7 @@ import * as React from "react"
 import { ArrowDownIcon, ArrowUpIcon, SearchIcon, XIcon } from "lucide-react"
 
 import { InfoTip } from "@/components/console/info-tip"
-import { Eyebrow, Loading, Segmented } from "@/components/console/primitives"
+import { dataPanelBody, Eyebrow, Loading, Segmented } from "@/components/console/primitives"
 import { DataPager, usePager } from "@/components/console/data-pager"
 import { TableRefresh } from "@/components/console/data-toolbar"
 import { observeCommand } from "@/components/console/inventory/vocabulary"
@@ -277,8 +277,8 @@ function FlowTable({
       </div>
 
       {rows.length ? (
-        <div className="flex flex-col">
-          <div className="min-w-0 overflow-x-auto">
+        <div className="flex flex-col border">
+          <div className={cn("max-h-120", dataPanelBody)}>
             <Table className="text-xs">
               <TableHeader>
                 <TableRow>
@@ -316,7 +316,7 @@ function FlowTable({
               </TableBody>
             </Table>
           </div>
-          <DataPager pager={pager} className="px-0" />
+          <DataPager pager={pager} />
         </div>
       ) : (
         <Note>

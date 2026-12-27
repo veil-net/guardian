@@ -45,6 +45,8 @@ import { RequireCapability } from "@/components/console/section-disabled"
 import { InfoTip } from "@/components/console/info-tip"
 import { ALL_REALMS } from "@/components/console/inventory/vocabulary"
 import {
+  dataPanel,
+  dataPanelBody,
   linkText,
   Loading,
   Page,
@@ -449,7 +451,7 @@ function PoliciesContent() {
                     )}
                   </Card>
 
-                  <Card className="gap-0 py-0">
+                  <Card className={cn("min-h-70 flex-1 gap-0 py-0", dataPanel)}>
                     <DataToolbar className="px-4 py-3">
                       <TableSearch
                         value={ruleSearch}
@@ -468,12 +470,23 @@ function PoliciesContent() {
                           { value: "paused", label: "Paused", count: rules.filter((r) => r.enabled === false).length },
                         ]}
                       />
+                      {(ruleSearch.trim() || ruleFilter !== "all") && (
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          onClick={() => {
+                            setRuleSearch("")
+                            setRuleFilter("all")
+                          }}
+                        >
+                          Clear filters
+                        </Button>
+                      )}
                       <TableRefresh refresh={refreshHandle} label="Refresh policies" />
                     </DataToolbar>
 
-                    {/* Desktop table */}
-                    <div className="hidden overflow-x-auto md:block">
-                      <Table>
+                    <div className={cn("flex-1", dataPanelBody)}>
+                      <Table className="max-md:hidden">
                         <TableHeader>
                           <TableRow className={tableHeadRow}>
                             <TableHead className={tableHead}>Order</TableHead>
@@ -613,10 +626,9 @@ function PoliciesContent() {
                           </TableRow>
                         </TableBody>
                       </Table>
-                    </div>
 
-                    {/* Mobile cards */}
-                    <ul className="divide-y md:hidden">
+                      {/* Mobile cards */}
+                      <ul className="divide-y md:hidden">
                       {rulePager.pageRows.map(({ r, order, conflict }) => {
                         const active = r.enabled !== false
                         const conflictPos = conflict ? conflict.displayIndex + 1 : null
@@ -710,7 +722,8 @@ function PoliciesContent() {
                         </li>
                       )}
                     </ul>
-                    {filteredRules.length > 0 && <DataPager pager={rulePager.pager} />}
+                    </div>
+                    <DataPager pager={rulePager.pager} />
                   </Card>
                 </>
               )}

@@ -336,6 +336,17 @@ test("GET /defence/overview omits internal ruleId/peer and preserves seeded attr
   expect(byTitle.get("SMB decoy canary")).toBe(1)
   expect(byTitle.get("Fake subnet mirage")).toBe(1)
   expect(byTitle.get("Field SSH canary")).toBe(1)
+  const protections = api("GET", "/defence/protections?page=1&pageSize=20", undefined, ADMIN)
+  expect(protections.status).toBe(200)
+  expect(protections.body.items.length).toBeGreaterThan(0)
+  expect(protections.body.counts.guardian).toBeGreaterThan(0)
+  expect(protections.body.counts.cli).toBeGreaterThan(0)
+  const cliOnly = api("GET", "/defence/protections?source=cli", undefined, ADMIN)
+  expect(cliOnly.status).toBe(200)
+  expect(cliOnly.body.items.every((b: { source: string; managed: boolean }) => b.source === "cli" && !b.managed)).toBe(true)
+  const guardianOnly = api("GET", "/defence/protections?source=guardian", undefined, ADMIN)
+  expect(guardianOnly.status).toBe(200)
+  expect(guardianOnly.body.items.every((b: { source: string; managed: boolean }) => b.source === "guardian" && b.managed)).toBe(true)
 })
 
 test("GET /defence/overview scopes non-canary ruleIds per suspect peer and ignores unmatched non-null ruleIds", () => {
