@@ -124,6 +124,37 @@ export const NODE_THROTTLE = {
 };
 
 /**
+ * Whose a request is on an unauthenticated IdP inbound route (SCIM, webhooks,
+ * or workload identity exchange): the connector id in the path when present
+ * (with its address), or the address alone otherwise. Never keys on the
+ * `Authorization` header, so forged 3-part Bearer JWTs cannot split buckets.
+ */
+export function idpInboundTracker(req: Record<string, unknown>): string {
+  const connectorId = (req as unknown as Request).params?.connectorId;
+  const address = addressTracker(req);
+
+  return typeof connectorId === 'string' && UUID.test(connectorId)
+    ? `${address}|connector:${connectorId.toLowerCase()}`
+    : address;
+}
+
+export const IDP_INBOUND_REQUESTS = 30;
+export const IDP_INBOUND_REQUESTS_PER_ADDRESS = 60;
+
+/**
+ * `@Throttle(IDP_INBOUND_THROTTLE)`: tight limits for unauthenticated IdP
+ * SCIM, webhook, and workload-identity routes.
+ */
+export const IDP_INBOUND_THROTTLE = {
+  default: {
+    limit: IDP_INBOUND_REQUESTS,
+    ttl: 60_000,
+    getTracker: idpInboundTracker,
+  },
+  address: { limit: IDP_INBOUND_REQUESTS_PER_ADDRESS },
+};
+
+/**
  * The API's two limits, each counted per route (the throttler keys on the
  * controller and the handler): `address`, the flood ceiling; and `default`,
  * per operator, which `@Throttle` tightens on the routes reachable without a

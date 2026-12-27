@@ -23,6 +23,7 @@ import {
 
 const ALLOWED_JWT_ALGS = new Set(['RS256', 'RS384', 'ES256', 'ES384']);
 const MAX_JWKS_CLIENTS = 32;
+const B64URL_PART = /^[A-Za-z0-9_-]+$/;
 
 function b64urlDecode(s: string): Buffer {
   const normalized = s.replace(/-/g, '+').replace(/_/g, '/');
@@ -120,33 +121,8 @@ export class WorkloadIdentityService {
     }
     const token = authHeader.slice('Bearer '.length).trim();
     const parts = token.split('.');
-    if (parts.length !== 3) {
+    if (parts.length !== 3 || !parts.every((p) => B64URL_PART.test(p))) {
       throw new UnauthorizedException('Malformed workload JWT.');
-    }
-
-    const [realm] = await this.db
-      .select()
-      .from(realms)
-      .where(eq(realms.id, realmId))
-      .limit(1);
-    if (!realm || realm.status !== 'active') {
-      throw new NotFoundException('Active realm not found.');
-    }
-    const [settings] = await this.db
-      .select()
-      .from(idpRealmSettings)
-      .where(eq(idpRealmSettings.realmId, realmId))
-      .limit(1);
-    if (
-      !settings ||
-      !settings.workloadIdentityEnabled ||
-      !settings.workloadIssuerUrl ||
-      !settings.workloadAudience ||
-      !settings.workloadJwksUrl
-    ) {
-      throw new ForbiddenException(
-        'Workload identity federation is not enabled for this realm.',
-      );
     }
 
     let parsedHeader: unknown;
@@ -176,6 +152,31 @@ export class WorkloadIdentityService {
       !header.kid.trim()
     ) {
       throw new UnauthorizedException('Unsupported workload JWT header.');
+    }
+
+    const [realm] = await this.db
+      .select()
+      .from(realms)
+      .where(eq(realms.id, realmId))
+      .limit(1);
+    if (!realm || realm.status !== 'active') {
+      throw new NotFoundException('Active realm not found.');
+    }
+    const [settings] = await this.db
+      .select()
+      .from(idpRealmSettings)
+      .where(eq(idpRealmSettings.realmId, realmId))
+      .limit(1);
+    if (
+      !settings ||
+      !settings.workloadIdentityEnabled ||
+      !settings.workloadIssuerUrl ||
+      !settings.workloadAudience ||
+      !settings.workloadJwksUrl
+    ) {
+      throw new ForbiddenException(
+        'Workload identity federation is not enabled for this realm.',
+      );
     }
 
     let pem: string;
@@ -331,13 +332,8 @@ export class WorkloadIdentityService {
       .from(nodes)
       .where(eq(nodes.id, body.nodeId))
       .limit(1);
-    if (!node) {
+    if (!node || node.realmId !== body.realmId) {
       throw new NotFoundException('Node not found.');
-    }
-    if (node.realmId !== body.realmId) {
-      throw new ForbiddenException(
-        'Workload JWT realm does not match target node realm.',
-      );
     }
     return this.nodes.renew(
       body.nodeId,

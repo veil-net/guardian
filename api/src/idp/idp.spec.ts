@@ -3,6 +3,7 @@ import { createHmac } from 'node:crypto';
 import {
   BadRequestException,
   ConflictException,
+  NotFoundException,
   ServiceUnavailableException,
   UnauthorizedException,
 } from '@nestjs/common';
@@ -31,7 +32,9 @@ import { SiemExportService } from './siem-export.service';
 import * as idpAdapter from './idp.adapter';
 import * as idpUrl from './idp.url';
 import { tokenHostForGraph, validateHttpsEndpointUrl } from './idp.url';
-import type { WorkloadIdentityService } from './workload-identity.service';
+import { idpInboundTracker } from '../common/throttle';
+import type { ConfluxNodeService } from '../conflux-node/conflux-node.service';
+import { WorkloadIdentityService } from './workload-identity.service';
 import {
   idpConnectors,
   siemForwarders,
@@ -1390,5 +1393,161 @@ describe('IdP compileMapping/deleteMapping optimistic concurrency', () => {
       action: 'update',
       rules: [],
     });
+  });
+});
+
+describe('IdP inbound throttling, pre-DB JWT check, sourceAddrOf, and uniform 404', () => {
+  const config = {
+    getOrThrow: (k: string) => {
+      if (k === 'guardian.idpConnectors') return true;
+      throw new Error(k);
+    },
+  } as unknown as ConfigService;
+
+  it('applies a dedicated tight @Throttle metadata on IdpInboundController', () => {
+    const keys = Reflect.getMetadataKeys(IdpInboundController);
+    const hasAddressLimit = keys.some((k) =>
+      String(k).includes('THROTTLER:LIMITaddress'),
+    );
+    const hasDefaultTracker = keys.some((k) =>
+      String(k).includes('THROTTLER:TRACKERdefault'),
+    );
+    expect(hasAddressLimit).toBe(true);
+    expect(hasDefaultTracker).toBe(true);
+    // Forged Bearer JWTs cannot split workload buckets; connectorId scopes SCIM/webhooks.
+    const t1 = idpInboundTracker({
+      ip: '203.0.113.10',
+      headers: { authorization: 'Bearer aaa.bbb.ccc' },
+      params: {},
+    });
+    const t2 = idpInboundTracker({
+      ip: '203.0.113.10',
+      headers: { authorization: 'Bearer xxx.yyy.zzz' },
+      params: {},
+    });
+    expect(t1).toBe(t2);
+    expect(
+      idpInboundTracker({
+        ip: '203.0.113.10',
+        headers: {},
+        params: { connectorId: '11111111-1111-4111-8111-111111111111' },
+      }),
+    ).toContain('|connector:11111111-1111-4111-8111-111111111111');
+  });
+
+  it('rejects malformed or unsupported-alg workload JWTs before querying Postgres', async () => {
+    const select = jest.fn();
+    const db = { select } as unknown as Database;
+    const idpSvc = new IdpService(
+      db,
+      config,
+      {} as SealService,
+      {} as PoliciesService,
+      {} as DataNodesService,
+      {} as ControlEventsService,
+    );
+    const svc = new WorkloadIdentityService(
+      db,
+      idpSvc,
+      {} as ConfluxNodeService,
+    );
+
+    const badTokens = [
+      'Bearer not-base64!.not-base64!.sig',
+      'Bearer a.b.c',
+      `Bearer ${Buffer.from(JSON.stringify({ alg: 'HS256', kid: 'k1' })).toString('base64url')}.${Buffer.from(JSON.stringify({ sub: 's' })).toString('base64url')}.sig`,
+    ];
+    for (const auth of badTokens) {
+      await expect(
+        svc.commission(auth, {
+          realmId: '22222222-2222-4222-8222-222222222222',
+          name: 'worker-1',
+        }),
+      ).rejects.toBeInstanceOf(UnauthorizedException);
+    }
+    expect(select).not.toHaveBeenCalled();
+  });
+
+  it('uses sourceAddrOf(req) on workload/renew instead of req.ip', async () => {
+    const idpSvc = new IdpService(
+      {} as Database,
+      config,
+      {} as SealService,
+      {} as PoliciesService,
+      {} as DataNodesService,
+      {} as ControlEventsService,
+    );
+    const renew = jest.fn(() => Promise.resolve({ ok: true }));
+    const inbound = new IdpInboundController(
+      idpSvc,
+      {} as IdpEventsService,
+      { renew } as unknown as WorkloadIdentityService,
+    );
+
+    const req = {
+      ip: undefined,
+      socket: { remoteAddress: '203.0.113.55' },
+    };
+    await inbound.workloadRenew('Bearer a.b.c', req as never, {
+      realmId: '22222222-2222-4222-8222-222222222222',
+      nodeId: '33333333-3333-4333-8333-333333333333',
+      secret: 'sec',
+      anchorId: `anchor${'a'.repeat(51)}q`,
+    });
+    expect(renew).toHaveBeenCalledWith(
+      'Bearer a.b.c',
+      expect.any(Object),
+      '203.0.113.55',
+    );
+  });
+
+  it('returns uniform NotFoundException (404) when workload renew targets a node in another realm', async () => {
+    const idpSvc = new IdpService(
+      {} as Database,
+      config,
+      {} as SealService,
+      {} as PoliciesService,
+      {} as DataNodesService,
+      {} as ControlEventsService,
+    );
+    const db = {
+      select: () => ({
+        from: () => ({
+          where: () => ({
+            limit: () =>
+              Promise.resolve([
+                {
+                  id: '33333333-3333-4333-8333-333333333333',
+                  realmId: '99999999-9999-4999-8999-999999999999',
+                },
+              ]),
+          }),
+        }),
+      }),
+    } as unknown as Database;
+    const svc = new WorkloadIdentityService(
+      db,
+      idpSvc,
+      {} as ConfluxNodeService,
+    );
+    jest
+      .spyOn(
+        svc as unknown as { verifyWorkloadJwt: () => Promise<unknown> },
+        'verifyWorkloadJwt',
+      )
+      .mockResolvedValue({ sub: 'wl-1', realm: {}, settings: {} });
+
+    await expect(
+      svc.renew(
+        'Bearer a.b.c',
+        {
+          realmId: '22222222-2222-4222-8222-222222222222',
+          nodeId: '33333333-3333-4333-8333-333333333333',
+          secret: 'sec',
+          anchorId: `anchor${'a'.repeat(51)}q`,
+        },
+        '203.0.113.55',
+      ),
+    ).rejects.toBeInstanceOf(NotFoundException);
   });
 });
