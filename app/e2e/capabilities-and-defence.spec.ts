@@ -41,18 +41,47 @@ test.describe("capabilities, Defence, split MCP agents, and self-sufficient dial
     await page.goto("/defence/protections")
     await expect(page.getByRole("heading", { level: 1, name: "Protections" })).toBeVisible()
     await expect(page.getByText("SSH slow-trickle tarpit")).toBeVisible()
-    const extend = page.waitForResponse((r) => r.url().includes("/policies/") && r.url().endsWith("/extend") && r.request().method() === "POST")
-    await page.getByRole("button", { name: "Extend +1h" }).first().click()
-    expect((await extend).ok()).toBe(true)
+    // Persistent protections have no Extend +1h button or TTL countdown.
+    await expect(page.getByRole("button", { name: "Extend +1h" })).toHaveCount(0)
+
+    // Add protection dialog requires no duration/TTL and submits notAfter: null.
+    await page.getByRole("button", { name: "Add protection" }).first().click()
+    const addDialog = dialog(page, "Add protection")
+    await expect(addDialog).toBeVisible()
+    await expect(addDialog.getByLabel(/duration|expiry|ttl/i)).toHaveCount(0)
+    await page.keyboard.press("Escape")
+
+    // CLI-discovered binding appears with Node CLI source badge and opens read-only drawer with CLI commands.
+    const cliRow = page.locator("tr", { hasText: "cli-rdp-decoy" })
+    if (!isMobile(page)) {
+      await expect(cliRow).toBeVisible()
+      await expect(cliRow).toContainText("Node CLI")
+      await cliRow.click()
+      const detail = page.locator("[data-slot=sheet-content]")
+      await expect(detail).toBeVisible()
+      await expect(detail).toContainText("conflux host-defense")
+      await expect(detail).toContainText("cli-rdp-decoy")
+      await page.keyboard.press("Escape")
+    }
+
+    // Delete stops & removes a Guardian-managed protection with confirmation.
+    const del = page.waitForResponse((r) => r.url().includes("/policies/") && r.request().method() === "DELETE")
+    await page.getByRole("button", { name: "Delete SSH slow-trickle tarpit" }).click()
+    const confirm = dialog(page, "Delete protection?")
+    await expect(confirm).toBeVisible()
+    await confirm.getByRole("button", { name: "Delete" }).click()
+    expect((await del).ok()).toBe(true)
   })
 
-  test("split MCP agent pages show 4-step deployment guides with zero tool lists or raw capability names", async ({ page }) => {
+  test("split MCP agent pages show 4-step deployment guides strictly scoped to each product", async ({ page }) => {
     await page.goto("/discover/agent")
     await expect(page.getByRole("heading", { level: 1, name: "PQC Agent" })).toBeVisible()
     await expect(page.getByText("Deploy the PQC Migration Agent")).toBeVisible()
     await expect(page.locator("ol[aria-label='Deployment steps'] li")).toHaveCount(4)
     await expect(page.locator("body")).not.toContainText("CAPABILITY_")
     await expect(page.locator("body")).not.toContainText(/tools offered|available tools/i)
+    await expect(page.getByRole("switch", { name: /^Intrusion hunting/ })).toHaveCount(0)
+    await expect(page.getByRole("switch", { name: /^Let it block/ })).toHaveCount(0)
 
     await page.goto("/defence/agent?tab=setup")
     await expect(page.getByRole("heading", { level: 1, name: "Intrusion Agent" })).toBeVisible()
@@ -60,6 +89,7 @@ test.describe("capabilities, Defence, split MCP agents, and self-sufficient dial
     await expect(page.locator("ol[aria-label='Deployment steps'] li")).toHaveCount(4)
     await expect(page.locator("body")).not.toContainText("CAPABILITY_")
     await expect(page.locator("body")).not.toContainText(/tools offered|available tools/i)
+    await expect(page.getByRole("switch", { name: /^Quantum-safety/ })).toHaveCount(0)
   })
 
   test("Network overview removes AI sections and keeps real node hostnames in the visualiser", async ({ page }) => {

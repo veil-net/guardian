@@ -353,9 +353,9 @@ test.describe("the Agent page", () => {
     await page.goto("/defence/agent")
     await expect(page.getByRole("tab", { name: /Setup/ })).toHaveAttribute("aria-selected", "true")
     await page.getByRole("list", { name: "Setup" }).getByRole("button", { name: "Turn on the agent" }).click()
-    const wizard = dialog(page, "Turn on the AI agent")
-    // A manager hunts; Discover's plan and blocking are an admin's.
-    await expect(wizard.getByRole("checkbox", { name: /^Quantum-safety/ })).toBeDisabled()
+    const wizard = dialog(page, "Turn on Intrusion Agent")
+    // Strictly scoped to Defence's hunt task: Discover's plan is absent; blocking is an admin's.
+    await expect(wizard.getByRole("checkbox", { name: /^Quantum-safety/ })).toHaveCount(0)
     await expect(wizard.getByRole("checkbox", { name: /^Let it block/ })).toBeDisabled()
     await wizard.getByRole("button", { name: "Next", exact: true }).click()
     await expect(wizard).toContainText("The realms you operate: lab")
@@ -380,9 +380,9 @@ test.describe("the Agent page", () => {
     await page.goto("/defence/agent")
     await expect(page.getByRole("tab", { name: /Setup/ })).toHaveAttribute("aria-selected", "true")
     await page.getByRole("list", { name: "Setup" }).getByRole("button", { name: "Turn on the agent" }).click()
-    const wizard = dialog(page, "Turn on the AI agent")
-    // A user's hunts; Discover's plan and blocking are an admin's.
-    await expect(wizard.getByRole("checkbox", { name: /^Quantum-safety/ })).toBeDisabled()
+    const wizard = dialog(page, "Turn on Intrusion Agent")
+    // Strictly scoped to Defence's hunt task: Discover's plan is absent; blocking is an admin's.
+    await expect(wizard.getByRole("checkbox", { name: /^Quantum-safety/ })).toHaveCount(0)
     await expect(wizard.getByRole("checkbox", { name: /^Let it block/ })).toBeDisabled()
     await wizard.getByRole("button", { name: "Next", exact: true }).click()
     // Its own nodes, which is no choice: no realm is offered.
@@ -409,7 +409,7 @@ test.describe("the Agent page", () => {
     await asRole(page, "user")
     await page.goto("/defence/agent?tab=setup")
     await page.getByRole("list", { name: "Setup" }).getByRole("button", { name: "Turn on the agent" }).click()
-    const wizard = dialog(page, "Turn on the AI agent")
+    const wizard = dialog(page, "Turn on Intrusion Agent")
     await wizard.getByRole("button", { name: "Next", exact: true }).click()
     await wizard.getByRole("button", { name: "Next", exact: true }).click()
     await wizard.getByRole("button", { name: "Make the account" }).click()

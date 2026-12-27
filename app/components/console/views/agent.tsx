@@ -82,7 +82,7 @@ function PqcAgent() {
   )
   const account = useAgentAccount(true)
   const tasks = useAgentTasks(true, g.live)
-  const checkIn = tasks.error ? null : agentCheckIn(tasks.data)
+  const checkIn = tasks.error ? null : agentCheckIn(tasks.data, "quantum-safety")
   const tab: "setup" | "runs" = params.tab === "runs" ? "runs" : "setup"
 
   const tabs = (
@@ -122,7 +122,7 @@ function PqcAgent() {
       <ProductPages product="discover" />
 
       {tab === "runs" ? (
-        <RunsTab />
+        <RunsTab task="quantum-safety" />
       ) : (
         <div className="flex flex-col gap-4">
           <McpDeployGuide mode="pqc" />
@@ -141,10 +141,10 @@ function IntrusionAgent() {
   // Every realm's is polled for the nav's badge already; one realm's, here.
   const summary = useAgentSummary(params.realm, true, g.live && !!params.realm)
   // A count or mark from a read that has since failed would be old: it goes, as the panels give their error.
-  const checkIn = tasks.error ? null : agentCheckIn(tasks.data)
+  const checkIn = tasks.error ? null : agentCheckIn(tasks.data, "hunt")
   const hunt = tasks.data?.find((t) => t.task === "hunt")
-  // Until the agent has checked in, the page opens on Setup.
-  const tab: AgentTab | null = params.tab || (tasks.isPending ? null : hasCheckedIn(tasks.data) ? "findings" : "setup")
+  // Until the hunt task has checked in, the page opens on Setup.
+  const tab: AgentTab | null = params.tab || (tasks.isPending ? null : hasCheckedIn(tasks.data, "hunt") ? "findings" : "setup")
   const sums = summary.read.error ? undefined : summary.read.data
   const open = sums ? severityTotal(sums.open) : undefined
 
@@ -210,7 +210,7 @@ function IntrusionAgent() {
           <AgentSetup task="hunt" asked={params.task === "hunt"} />
         </div>
       ) : tab === "runs" ? (
-        <RunsTab />
+        <RunsTab task="hunt" />
       ) : (
         <>
           <Meta params={params} />
@@ -268,8 +268,8 @@ function Meta({ params }: { params: AgentParams }) {
   const coverage = useFlowCoverage(realmIds)
   const sa = account.data?.account
   const doing = (tasks.error ? [] : (tasks.data ?? []))
-    .filter((t) => t.enabled)
-    .map((t) => `${t.task === "hunt" ? "hunting" : "plan and report"} ${cadenceWords(t.cadenceMinutes)}`)
+    .filter((t) => t.task === "hunt" && t.enabled)
+    .map((t) => `hunting ${cadenceWords(t.cadenceMinutes)}`)
   const unobserved = coverage.unobserved.map((n) => n.name)
   return (
     <p className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted-foreground">
