@@ -408,4 +408,20 @@ describe('RealmService delegation renewal', () => {
     expect(second.updates).toHaveLength(4);
     for (const u of second.updates) assertClockTimestamp(u);
   });
+
+  it('defers cleanly without issuing sub-realm credentials when reading parent grants fails transiently', async () => {
+    const { service, updates, resigned } = setup();
+    jest
+      .spyOn(service, 'grants')
+      .mockRejectedValueOnce(new Error('anchord unavailable'));
+    const issueSpy = jest.spyOn(
+      (service as unknown as { anchor: AnchorClient }).anchor,
+      'issueRealmCred',
+    );
+
+    await expect(service.renewDelegations({ all: true })).resolves.toBe(0);
+    expect(issueSpy).not.toHaveBeenCalled();
+    expect(resigned()).toEqual([]);
+    expect(updates).toEqual([]);
+  });
 });
