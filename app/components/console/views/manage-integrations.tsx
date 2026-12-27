@@ -38,9 +38,12 @@ import {
   TableRow,
 } from "@/components/ui/table"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { DataPager, usePager } from "@/components/console/data-pager"
 import { DataPanel, NoMatch, SearchRefreshToolbar } from "@/components/console/data-toolbar"
+import { ProblemText } from "@/components/console/form-field"
 import {
+  Blocked,
   dataPanelBody,
   Loading,
   Page,
@@ -72,10 +75,14 @@ import {
   SIEM_KIND_LABEL,
   type IdpCompilePreview,
   type IdpConnectorKind,
+  type IdpConnectorView,
   type IdpFailMode,
+  type IdpIdentityLinkView,
   type IdpMappingTargetKind,
+  type IdpPolicyMappingView,
   type IdpPostureState,
   type SiemForwarderKind,
+  type SiemForwarderView,
 } from "@/lib/guardian/idp"
 import { toneBadge } from "@/lib/guardian/tone"
 
@@ -115,6 +122,14 @@ export function ManageIntegrationsView() {
   const [mappingOpen, setMappingOpen] = React.useState(false)
   const [forwarderOpen, setForwarderOpen] = React.useState(false)
   const [preview, setPreview] = React.useState<IdpCompilePreview | null>(null)
+  const [pendingDelete, setPendingDelete] = React.useState<
+    | { kind: "connector"; id: string; name: string }
+    | { kind: "link"; id: string; name: string }
+    | { kind: "mapping"; id: string; name: string }
+    | { kind: "forwarder"; id: string; name: string }
+    | null
+  >(null)
+  const [deleteError, setDeleteError] = React.useState<string | null>(null)
   const [formError, setFormError] = React.useState<string | null>(null)
   const [realmError, setRealmError] = React.useState<string | null>(null)
 
@@ -250,7 +265,79 @@ export function ManageIntegrationsView() {
         <RoleRequired title="Integrations restricted">
           External IdP connectors, group policy mappings, and SIEM forwarders are restricted to human administrators and auditors.
         </RoleRequired>
-      </Page>
+        {/* --- Dialog: Confirm Delete --- */}
+      <Dialog
+        open={Boolean(pendingDelete)}
+        onOpenChange={(o) => {
+          if (!o) {
+            setDeleteError(null)
+            setPendingDelete(null)
+          }
+        }}
+      >
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle>
+              {pendingDelete?.kind === "connector"
+                ? "Delete connector"
+                : pendingDelete?.kind === "link"
+                  ? "Remove identity link"
+                  : pendingDelete?.kind === "mapping"
+                    ? "Delete policy mapping"
+                    : "Delete SIEM forwarder"}
+            </DialogTitle>
+            <DialogDescription>
+              {pendingDelete?.kind === "connector" ? (
+                <>
+                  This deletes <span className="font-medium text-foreground">{pendingDelete.name}</span> and removes its synced identity links and policy mappings immediately.
+                </>
+              ) : pendingDelete?.kind === "link" ? (
+                <>
+                  This removes the external identity link for{" "}
+                  <span className="font-medium text-foreground">{pendingDelete.name}</span> immediately.
+                </>
+              ) : pendingDelete?.kind === "mapping" ? (
+                <>
+                  This deletes the policy mapping for{" "}
+                  <span className="font-medium text-foreground">{pendingDelete.name}</span>. Existing compiled rules remain until replaced or removed.
+                </>
+              ) : (
+                <>
+                  This deletes SIEM forwarder{" "}
+                  <span className="font-medium text-foreground">{pendingDelete?.name}</span> and stops future audit exports to its endpoint.
+                </>
+              )}
+            </DialogDescription>
+          </DialogHeader>
+          {deleteError ? <ProblemText>{deleteError}</ProblemText> : null}
+          <DialogFooter>
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => {
+                setDeleteError(null)
+                setPendingDelete(null)
+              }}
+            >
+              Cancel
+            </Button>
+            <Button
+              variant="destructive"
+              disabled={deletePending}
+              focusableWhenDisabled
+              className="data-disabled:opacity-50"
+              onClick={() => void confirmPendingDelete()}
+            >
+              {deletePending
+                ? "Deleting…"
+                : pendingDelete?.kind === "link"
+                  ? "Remove link"
+                  : "Delete"}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+    </Page>
     )
   }
 
@@ -463,6 +550,214 @@ export function ManageIntegrationsView() {
   const realmFormWritable =
     writable && Boolean(effectiveRealmId) && !realmSettings.isLoading && !realmSettings.error
 
+  const deletePending =
+    mut.deleteConnector.isPending ||
+    mut.deleteLink.isPending ||
+    mut.deleteMapping.isPending ||
+    mut.deleteForwarder.isPending
+
+  async function confirmPendingDelete() {
+    if (!pendingDelete) return
+    setDeleteError(null)
+    try {
+      if (pendingDelete.kind === "connector") {
+        await mut.deleteConnector.mutateAsync(pendingDelete.id)
+        g.flash(`Deleted ${pendingDelete.name}.`)
+      } else if (pendingDelete.kind === "link") {
+        await mut.deleteLink.mutateAsync(pendingDelete.id)
+        g.flash("Identity link removed.")
+      } else if (pendingDelete.kind === "mapping") {
+        await mut.deleteMapping.mutateAsync(pendingDelete.id)
+        g.flash("Mapping deleted.")
+      } else {
+        await mut.deleteForwarder.mutateAsync(pendingDelete.id)
+        g.flash(`Deleted ${pendingDelete.name}.`)
+      }
+      setPendingDelete(null)
+    } catch (err) {
+      setDeleteError(errMsg(err, "Delete failed."))
+    }
+  }
+
+  const renderConnectorActions = (c: IdpConnectorView) => {
+    const disabledReason = !c.enabled
+      ? "Connector is disabled"
+      : mut.syncConnector.isPending
+        ? "Sync already in progress"
+        : null
+    return (
+      <div className="flex flex-wrap items-center gap-2 md:flex-nowrap md:justify-end md:gap-1">
+        <Blocked reason={disabledReason}>
+          <Button
+            size="sm"
+            variant="outline"
+            className="max-md:h-11"
+            disabled={Boolean(disabledReason)}
+            onClick={() =>
+              void mut.syncConnector
+                .mutateAsync(c.id)
+                .then((r) =>
+                  g.flash(
+                    r.error
+                      ? `Sync failed: ${r.error}`
+                      : `Synced ${r.updatedLinks} identity link(s).`,
+                  ),
+                )
+                .catch((err) => g.flash(errMsg(err, "Sync failed.")))
+            }
+          >
+            <RefreshCwIcon className="size-3.5" /> Sync
+          </Button>
+        </Blocked>
+        <Tooltip>
+          <TooltipTrigger
+            render={
+              <Button
+                size="icon-sm"
+                variant="ghost"
+                className="max-md:size-11"
+                aria-label={`Delete connector ${c.name}`}
+                onClick={() => {
+                  setDeleteError(null)
+                  setPendingDelete({ kind: "connector", id: c.id, name: c.name })
+                }}
+              />
+            }
+          >
+            <Trash2Icon className="size-3.5" />
+          </TooltipTrigger>
+          <TooltipContent>Delete connector</TooltipContent>
+        </Tooltip>
+      </div>
+    )
+  }
+
+  const renderLinkActions = (l: IdpIdentityLinkView) => {
+    const label = nodeName(l.nodeId)
+    return (
+      <div className="flex flex-wrap items-center gap-2 md:flex-nowrap md:justify-end md:gap-1">
+        <Tooltip>
+          <TooltipTrigger
+            render={
+              <Button
+                size="icon-sm"
+                variant="ghost"
+                className="max-md:size-11"
+                aria-label={`Remove link for ${label}`}
+                onClick={() => {
+                  setDeleteError(null)
+                  setPendingDelete({ kind: "link", id: l.id, name: label })
+                }}
+              />
+            }
+          >
+            <Trash2Icon className="size-3.5" />
+          </TooltipTrigger>
+          <TooltipContent>Remove identity link</TooltipContent>
+        </Tooltip>
+      </div>
+    )
+  }
+
+  const renderMappingActions = (m: IdpPolicyMappingView) => (
+    <div className="flex flex-wrap items-center gap-2 md:flex-nowrap md:justify-end md:gap-1">
+      <Button
+        size="sm"
+        variant="outline"
+        className="max-md:h-11"
+        onClick={() =>
+          void mut.compileMapping
+            .mutateAsync({ id: m.id, dryRun: true })
+            .then((res) => setPreview(res))
+            .catch((err) => g.flash(errMsg(err, "Preview failed.")))
+        }
+      >
+        <EyeIcon className="size-3.5" /> Preview
+      </Button>
+      <Button
+        size="sm"
+        variant="outline"
+        className="max-md:h-11"
+        onClick={() =>
+          void mut.compileMapping
+            .mutateAsync({ id: m.id, dryRun: false })
+            .then((res) => g.flash(`Compiled ${res.ruleCount} AnchorID rule(s).`))
+            .catch((err) => g.flash(errMsg(err, "Compile failed.")))
+        }
+      >
+        <PlayIcon className="size-3.5" /> Compile
+      </Button>
+      <Tooltip>
+        <TooltipTrigger
+          render={
+            <Button
+              size="icon-sm"
+              variant="ghost"
+              className="max-md:size-11"
+              aria-label={`Delete mapping ${m.groupName}`}
+              onClick={() => {
+                setDeleteError(null)
+                setPendingDelete({ kind: "mapping", id: m.id, name: m.groupName })
+              }}
+            />
+          }
+        >
+          <Trash2Icon className="size-3.5" />
+        </TooltipTrigger>
+        <TooltipContent>Delete mapping</TooltipContent>
+      </Tooltip>
+    </div>
+  )
+
+  const renderForwarderActions = (f: SiemForwarderView) => {
+    const disabledReason = !f.enabled
+      ? "Forwarder is disabled"
+      : mut.exportForwarder.isPending
+        ? "Export already in progress"
+        : null
+    return (
+      <div className="flex flex-wrap items-center gap-2 md:flex-nowrap md:justify-end md:gap-1">
+        <Blocked reason={disabledReason}>
+          <Button
+            size="sm"
+            variant="outline"
+            className="max-md:h-11"
+            disabled={Boolean(disabledReason)}
+            onClick={() =>
+              void mut.exportForwarder
+                .mutateAsync(f.id)
+                .then((r) =>
+                  g.flash(r.error ? `Export failed: ${r.error}` : `Exported ${r.sent} event(s).`),
+                )
+                .catch((err) => g.flash(errMsg(err, "Export failed.")))
+            }
+          >
+            <SendIcon className="size-3.5" /> Export now
+          </Button>
+        </Blocked>
+        <Tooltip>
+          <TooltipTrigger
+            render={
+              <Button
+                size="icon-sm"
+                variant="ghost"
+                className="max-md:size-11"
+                aria-label={`Delete forwarder ${f.name}`}
+                onClick={() => {
+                  setDeleteError(null)
+                  setPendingDelete({ kind: "forwarder", id: f.id, name: f.name })
+                }}
+              />
+            }
+          >
+            <Trash2Icon className="size-3.5" />
+          </TooltipTrigger>
+          <TooltipContent>Delete forwarder</TooltipContent>
+        </Tooltip>
+      </div>
+    )
+  }
+
   return (
     <Page className="flex-1">
       <PageHeader
@@ -562,9 +857,12 @@ export function ManageIntegrationsView() {
                   {connPager.pageRows.map((c) => (
                     <li key={c.id} className="space-y-2 px-4 py-3">
                       <div className="flex flex-wrap items-center justify-between gap-2">
-                        <div className="flex min-w-0 items-center gap-2 font-medium">
-                          <StatusDot tone={c.enabled ? "ok" : "muted"} />
+                        <div className="flex min-w-0 flex-wrap items-center gap-2 font-medium">
                           <span className="truncate">{c.name}</span>
+                          <span className="inline-flex items-center gap-1.5 text-xs font-normal text-muted-foreground">
+                            <StatusDot tone={c.enabled ? "ok" : "muted"} />
+                            {c.enabled ? "Enabled" : "Disabled"}
+                          </span>
                         </div>
                         <span className="text-xs text-muted-foreground">{IDP_KIND_LABEL[c.kind]}</span>
                       </div>
@@ -580,44 +878,8 @@ export function ManageIntegrationsView() {
                       <div className="text-xs text-muted-foreground">
                         Last sync: {c.lastSyncAt ? ftime(c.lastSyncAt) : "Never"}
                       </div>
-                      {c.lastSyncError ? <div className="text-xs text-destructive">{c.lastSyncError}</div> : null}
-                      {writable ? (
-                        <div className="flex flex-wrap items-center gap-2">
-                          <Button
-                            size="sm"
-                            variant="outline"
-                            disabled={!c.enabled || mut.syncConnector.isPending}
-                            onClick={() =>
-                              void mut.syncConnector
-                                .mutateAsync(c.id)
-                                .then((r) =>
-                                  g.flash(
-                                    r.error
-                                      ? `Sync failed: ${r.error}`
-                                      : `Synced ${r.updatedLinks} identity link(s).`,
-                                  ),
-                                )
-                                .catch((err) => g.flash(errMsg(err, "Sync failed.")))
-                            }
-                          >
-                            <RefreshCwIcon className="size-3.5" /> Sync
-                          </Button>
-                          <Button
-                            size="icon-sm"
-                            variant="ghost"
-                            className="max-md:size-11"
-                            aria-label={`Delete connector ${c.name}`}
-                            onClick={() =>
-                              void mut.deleteConnector
-                                .mutateAsync(c.id)
-                                .then(() => g.flash(`Deleted ${c.name}.`))
-                                .catch((err) => g.flash(errMsg(err, "Failed to delete connector.")))
-                            }
-                          >
-                            <Trash2Icon className="size-3.5" />
-                          </Button>
-                        </div>
-                      ) : null}
+                      {c.lastSyncError ? <ProblemText>{c.lastSyncError}</ProblemText> : null}
+                      {writable ? renderConnectorActions(c) : null}
                     </li>
                   ))}
                 </ul>
@@ -636,9 +898,12 @@ export function ManageIntegrationsView() {
                     {connPager.pageRows.map((c) => (
                       <TableRow key={c.id}>
                         <TableCell className={tableCell}>
-                          <div className="flex items-center gap-2 font-medium">
-                            <StatusDot tone={c.enabled ? "ok" : "muted"} />
-                            {c.name}
+                          <div className="flex flex-wrap items-center gap-2 font-medium">
+                            <span>{c.name}</span>
+                            <span className="inline-flex items-center gap-1.5 text-xs font-normal text-muted-foreground">
+                              <StatusDot tone={c.enabled ? "ok" : "muted"} />
+                              {c.enabled ? "Enabled" : "Disabled"}
+                            </span>
                           </div>
                           <div className="text-xs text-muted-foreground">{c.failMode}</div>
                         </TableCell>
@@ -664,47 +929,10 @@ export function ManageIntegrationsView() {
                           <div className="text-xs">
                             {c.lastSyncAt ? ftime(c.lastSyncAt) : "Never"}
                           </div>
-                          {c.lastSyncError ? (
-                            <div className="text-xs text-destructive">{c.lastSyncError}</div>
-                          ) : null}
+                          {c.lastSyncError ? <ProblemText className="mt-1">{c.lastSyncError}</ProblemText> : null}
                         </TableCell>
                         {writable ? (
-                          <TableCell className={tableCell}>
-                            <div className="flex justify-end gap-1">
-                              <Button
-                                size="sm"
-                                variant="outline"
-                                disabled={!c.enabled || mut.syncConnector.isPending}
-                                onClick={() =>
-                                  void mut.syncConnector
-                                    .mutateAsync(c.id)
-                                    .then((r) =>
-                                      g.flash(
-                                        r.error
-                                          ? `Sync failed: ${r.error}`
-                                          : `Synced ${r.updatedLinks} identity link(s).`,
-                                      ),
-                                    )
-                                    .catch((err) => g.flash(errMsg(err, "Sync failed.")))
-                                }
-                              >
-                                <RefreshCwIcon className="size-3.5" /> Sync
-                              </Button>
-                              <Button
-                                size="icon-sm"
-                                variant="ghost"
-                                aria-label={`Delete connector ${c.name}`}
-                                onClick={() =>
-                                  void mut.deleteConnector
-                                    .mutateAsync(c.id)
-                                    .then(() => g.flash(`Deleted ${c.name}.`))
-                                    .catch((err) => g.flash(errMsg(err, "Failed to delete connector.")))
-                                }
-                              >
-                                <Trash2Icon className="size-3.5" />
-                              </Button>
-                            </div>
-                          </TableCell>
+                          <TableCell className={tableCell}>{renderConnectorActions(c)}</TableCell>
                         ) : null}
                       </TableRow>
                     ))}
@@ -785,22 +1013,7 @@ export function ManageIntegrationsView() {
                           <Badge key={grp} variant="outline">{grp}</Badge>
                         ))}
                       </div>
-                      {writable ? (
-                        <Button
-                          size="icon-sm"
-                          variant="ghost"
-                          className="max-md:size-11"
-                          aria-label={`Remove link for ${nodeName(l.nodeId)}`}
-                          onClick={() =>
-                            void mut.deleteLink
-                              .mutateAsync(l.id)
-                              .then(() => g.flash("Identity link removed."))
-                              .catch((err) => g.flash(errMsg(err, "Failed to remove link.")))
-                          }
-                        >
-                          <Trash2Icon className="size-3.5" />
-                        </Button>
-                      ) : null}
+                      {writable ? renderLinkActions(l) : null}
                     </li>
                   ))}
                 </ul>
@@ -851,21 +1064,7 @@ export function ManageIntegrationsView() {
                         </TableCell>
                         <TableCell className={tableCell}>{connectorName(l.connectorId)}</TableCell>
                         {writable ? (
-                          <TableCell className={tableCell}>
-                            <Button
-                              size="icon-sm"
-                              variant="ghost"
-                              aria-label={`Remove link for ${nodeName(l.nodeId)}`}
-                              onClick={() =>
-                                void mut.deleteLink
-                                  .mutateAsync(l.id)
-                                  .then(() => g.flash("Identity link removed."))
-                                  .catch((err) => g.flash(errMsg(err, "Failed to remove link.")))
-                              }
-                            >
-                              <Trash2Icon className="size-3.5" />
-                            </Button>
-                          </TableCell>
+                          <TableCell className={tableCell}>{renderLinkActions(l)}</TableCell>
                         ) : null}
                       </TableRow>
                     ))}
@@ -929,47 +1128,7 @@ export function ManageIntegrationsView() {
                       <div className="text-xs text-muted-foreground">
                         Last compiled: {m.lastCompiledAt ? `${ftime(m.lastCompiledAt)} (${m.lastCompiledCount} anchors)` : "Never"}
                       </div>
-                      {writable ? (
-                        <div className="flex flex-wrap items-center gap-2">
-                          <Button
-                            size="sm"
-                            variant="outline"
-                            onClick={() =>
-                              void mut.compileMapping
-                                .mutateAsync({ id: m.id, dryRun: true })
-                                .then((res) => setPreview(res))
-                                .catch((err) => g.flash(errMsg(err, "Preview failed.")))
-                            }
-                          >
-                            <EyeIcon className="size-3.5" /> Preview
-                          </Button>
-                          <Button
-                            size="sm"
-                            onClick={() =>
-                              void mut.compileMapping
-                                .mutateAsync({ id: m.id, dryRun: false })
-                                .then((res) => g.flash(`Compiled ${res.ruleCount} AnchorID rule(s).`))
-                                .catch((err) => g.flash(errMsg(err, "Compile failed.")))
-                            }
-                          >
-                            <PlayIcon className="size-3.5" /> Compile
-                          </Button>
-                          <Button
-                            size="icon-sm"
-                            variant="ghost"
-                            className="max-md:size-11"
-                            aria-label={`Delete mapping ${m.groupName}`}
-                            onClick={() =>
-                              void mut.deleteMapping
-                                .mutateAsync(m.id)
-                                .then(() => g.flash("Mapping deleted."))
-                                .catch((err) => g.flash(errMsg(err, "Failed to delete mapping.")))
-                            }
-                          >
-                            <Trash2Icon className="size-3.5" />
-                          </Button>
-                        </div>
-                      ) : null}
+                      {writable ? renderMappingActions(m) : null}
                     </li>
                   ))}
                 </ul>
@@ -1003,46 +1162,7 @@ export function ManageIntegrationsView() {
                           </div>
                         </TableCell>
                         {writable ? (
-                          <TableCell className={tableCell}>
-                            <div className="flex justify-end gap-1">
-                              <Button
-                                size="sm"
-                                variant="outline"
-                                onClick={() =>
-                                  void mut.compileMapping
-                                    .mutateAsync({ id: m.id, dryRun: true })
-                                    .then((res) => setPreview(res))
-                                    .catch((err) => g.flash(errMsg(err, "Preview failed.")))
-                                }
-                              >
-                                <EyeIcon className="size-3.5" /> Preview
-                              </Button>
-                              <Button
-                                size="sm"
-                                onClick={() =>
-                                  void mut.compileMapping
-                                    .mutateAsync({ id: m.id, dryRun: false })
-                                    .then((res) => g.flash(`Compiled ${res.ruleCount} AnchorID rule(s).`))
-                                    .catch((err) => g.flash(errMsg(err, "Compile failed.")))
-                                }
-                              >
-                                <PlayIcon className="size-3.5" /> Compile
-                              </Button>
-                              <Button
-                                size="icon-sm"
-                                variant="ghost"
-                                aria-label={`Delete mapping ${m.groupName}`}
-                                onClick={() =>
-                                  void mut.deleteMapping
-                                    .mutateAsync(m.id)
-                                    .then(() => g.flash("Mapping deleted."))
-                                    .catch((err) => g.flash(errMsg(err, "Failed to delete mapping.")))
-                                }
-                              >
-                                <Trash2Icon className="size-3.5" />
-                              </Button>
-                            </div>
-                          </TableCell>
+                          <TableCell className={tableCell}>{renderMappingActions(m)}</TableCell>
                         ) : null}
                       </TableRow>
                     ))}
@@ -1083,7 +1203,7 @@ export function ManageIntegrationsView() {
                   </NativeSelect>
                 </div>
 
-                {realmError ? <p className="text-sm text-destructive">{realmError}</p> : null}
+                {realmError ? <ProblemText>{realmError}</ProblemText> : null}
 
                 <div className="grid gap-4 sm:grid-cols-2">
                   <Field>
@@ -1225,9 +1345,12 @@ export function ManageIntegrationsView() {
                   {siemPager.pageRows.map((f) => (
                     <li key={f.id} className="space-y-2 px-4 py-3">
                       <div className="flex flex-wrap items-center justify-between gap-2">
-                        <div className="flex min-w-0 items-center gap-2 font-medium">
-                          <StatusDot tone={f.enabled ? "ok" : "muted"} />
+                        <div className="flex min-w-0 flex-wrap items-center gap-2 font-medium">
                           <span className="truncate">{f.name}</span>
+                          <span className="inline-flex items-center gap-1.5 text-xs font-normal text-muted-foreground">
+                            <StatusDot tone={f.enabled ? "ok" : "muted"} />
+                            {f.enabled ? "Enabled" : "Disabled"}
+                          </span>
                         </div>
                         <span className="text-xs text-muted-foreground">{SIEM_KIND_LABEL[f.kind]}</span>
                       </div>
@@ -1236,40 +1359,8 @@ export function ManageIntegrationsView() {
                         {f.enrichIdentity ? <Badge variant="outline">Identity + PIM</Badge> : <span>AnchorID only</span>}
                         <span>Last export: {f.lastExportAt ? `${ftime(f.lastExportAt)} (${f.lastExportCount} events)` : "Never"}</span>
                       </div>
-                      {f.lastExportError ? <div className="text-xs text-destructive">{f.lastExportError}</div> : null}
-                      {writable ? (
-                        <div className="flex flex-wrap items-center gap-2">
-                          <Button
-                            size="sm"
-                            variant="outline"
-                            disabled={!f.enabled || mut.exportForwarder.isPending}
-                            onClick={() =>
-                              void mut.exportForwarder
-                                .mutateAsync(f.id)
-                                .then((r) =>
-                                  g.flash(r.error ? `Export failed: ${r.error}` : `Exported ${r.sent} event(s).`),
-                                )
-                                .catch((err) => g.flash(errMsg(err, "Export failed.")))
-                            }
-                          >
-                            <SendIcon className="size-3.5" /> Export now
-                          </Button>
-                          <Button
-                            size="icon-sm"
-                            variant="ghost"
-                            className="max-md:size-11"
-                            aria-label={`Delete forwarder ${f.name}`}
-                            onClick={() =>
-                              void mut.deleteForwarder
-                                .mutateAsync(f.id)
-                                .then(() => g.flash(`Deleted ${f.name}.`))
-                                .catch((err) => g.flash(errMsg(err, "Failed to delete forwarder.")))
-                            }
-                          >
-                            <Trash2Icon className="size-3.5" />
-                          </Button>
-                        </div>
-                      ) : null}
+                      {f.lastExportError ? <ProblemText>{f.lastExportError}</ProblemText> : null}
+                      {writable ? renderForwarderActions(f) : null}
                     </li>
                   ))}
                 </ul>
@@ -1287,9 +1378,12 @@ export function ManageIntegrationsView() {
                     {siemPager.pageRows.map((f) => (
                       <TableRow key={f.id}>
                         <TableCell className={tableCell}>
-                          <div className="flex items-center gap-2 font-medium">
-                            <StatusDot tone={f.enabled ? "ok" : "muted"} />
-                            {f.name}
+                          <div className="flex flex-wrap items-center gap-2 font-medium">
+                            <span>{f.name}</span>
+                            <span className="inline-flex items-center gap-1.5 text-xs font-normal text-muted-foreground">
+                              <StatusDot tone={f.enabled ? "ok" : "muted"} />
+                              {f.enabled ? "Enabled" : "Disabled"}
+                            </span>
                           </div>
                           <div className="font-mono text-xs text-muted-foreground">{f.endpointUrl}</div>
                         </TableCell>
@@ -1301,41 +1395,10 @@ export function ManageIntegrationsView() {
                           <div className="text-xs">
                             {f.lastExportAt ? `${ftime(f.lastExportAt)} (${f.lastExportCount} events)` : "Never"}
                           </div>
-                          {f.lastExportError ? <div className="text-xs text-destructive">{f.lastExportError}</div> : null}
+                          {f.lastExportError ? <ProblemText className="mt-1">{f.lastExportError}</ProblemText> : null}
                         </TableCell>
                         {writable ? (
-                          <TableCell className={tableCell}>
-                            <div className="flex justify-end gap-1">
-                              <Button
-                                size="sm"
-                                variant="outline"
-                                disabled={!f.enabled || mut.exportForwarder.isPending}
-                                onClick={() =>
-                                  void mut.exportForwarder
-                                    .mutateAsync(f.id)
-                                    .then((r) =>
-                                      g.flash(r.error ? `Export failed: ${r.error}` : `Exported ${r.sent} event(s).`),
-                                    )
-                                    .catch((err) => g.flash(errMsg(err, "Export failed.")))
-                                }
-                              >
-                                <SendIcon className="size-3.5" /> Export now
-                              </Button>
-                              <Button
-                                size="icon-sm"
-                                variant="ghost"
-                                aria-label={`Delete forwarder ${f.name}`}
-                                onClick={() =>
-                                  void mut.deleteForwarder
-                                    .mutateAsync(f.id)
-                                    .then(() => g.flash(`Deleted ${f.name}.`))
-                                    .catch((err) => g.flash(errMsg(err, "Failed to delete forwarder.")))
-                                }
-                              >
-                                <Trash2Icon className="size-3.5" />
-                              </Button>
-                            </div>
-                          </TableCell>
+                          <TableCell className={tableCell}>{renderForwarderActions(f)}</TableCell>
                         ) : null}
                       </TableRow>
                     ))}
@@ -1371,7 +1434,7 @@ export function ManageIntegrationsView() {
             <DialogDescription>Configure an external Entra ID, OIDC, or SCIM 2.0 connector. Only public HTTPS URLs are accepted.</DialogDescription>
           </DialogHeader>
           <form onSubmit={handleCreateConnector} className="space-y-3">
-            {formError ? <p className="text-sm text-destructive">{formError}</p> : null}
+            {formError ? <ProblemText>{formError}</ProblemText> : null}
             <Field>
               <FieldLabel htmlFor="conn-name">Name</FieldLabel>
               <Input id="conn-name" value={connName} onChange={(e) => setConnName(e.target.value)} placeholder="corp-entra" />
@@ -1469,7 +1532,7 @@ export function ManageIntegrationsView() {
             <DialogDescription>Associate an overlay node with an external IdP user, device, and group set. Stored strictly in Postgres.</DialogDescription>
           </DialogHeader>
           <form onSubmit={handleSaveLink} className="space-y-3">
-            {formError ? <p className="text-sm text-destructive">{formError}</p> : null}
+            {formError ? <ProblemText>{formError}</ProblemText> : null}
             <div className="grid gap-3 sm:grid-cols-2">
               <Field>
                 <FieldLabel htmlFor="link-conn">Connector</FieldLabel>
@@ -1543,7 +1606,7 @@ export function ManageIntegrationsView() {
             <DialogDescription>Translate an IdP group into AnchorID-scoped network rules or a data bucket ACL.</DialogDescription>
           </DialogHeader>
           <form onSubmit={handleCreateMapping} className="space-y-3">
-            {formError ? <p className="text-sm text-destructive">{formError}</p> : null}
+            {formError ? <ProblemText>{formError}</ProblemText> : null}
             <div className="grid gap-3 sm:grid-cols-2">
               <Field>
                 <FieldLabel htmlFor="map-conn">Connector</FieldLabel>
@@ -1656,7 +1719,7 @@ export function ManageIntegrationsView() {
             <DialogDescription>Export control and data audit events over HTTPS with optional identity enrichment.</DialogDescription>
           </DialogHeader>
           <form onSubmit={handleCreateForwarder} className="space-y-3">
-            {formError ? <p className="text-sm text-destructive">{formError}</p> : null}
+            {formError ? <ProblemText>{formError}</ProblemText> : null}
             <div className="grid gap-3 sm:grid-cols-2">
               <Field>
                 <FieldLabel htmlFor="siem-name">Name</FieldLabel>
@@ -1698,6 +1761,78 @@ export function ManageIntegrationsView() {
               <Button type="submit" disabled={mut.createForwarder.isPending}>Add forwarder</Button>
             </DialogFooter>
           </form>
+        </DialogContent>
+      </Dialog>
+      {/* --- Dialog: Confirm Delete --- */}
+      <Dialog
+        open={Boolean(pendingDelete)}
+        onOpenChange={(o) => {
+          if (!o) {
+            setDeleteError(null)
+            setPendingDelete(null)
+          }
+        }}
+      >
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle>
+              {pendingDelete?.kind === "connector"
+                ? "Delete connector"
+                : pendingDelete?.kind === "link"
+                  ? "Remove identity link"
+                  : pendingDelete?.kind === "mapping"
+                    ? "Delete policy mapping"
+                    : "Delete SIEM forwarder"}
+            </DialogTitle>
+            <DialogDescription>
+              {pendingDelete?.kind === "connector" ? (
+                <>
+                  This deletes <span className="font-medium text-foreground">{pendingDelete.name}</span> and removes its synced identity links and policy mappings immediately.
+                </>
+              ) : pendingDelete?.kind === "link" ? (
+                <>
+                  This removes the external identity link for{" "}
+                  <span className="font-medium text-foreground">{pendingDelete.name}</span> immediately.
+                </>
+              ) : pendingDelete?.kind === "mapping" ? (
+                <>
+                  This deletes the policy mapping for{" "}
+                  <span className="font-medium text-foreground">{pendingDelete.name}</span>. Existing compiled rules remain until replaced or removed.
+                </>
+              ) : (
+                <>
+                  This deletes SIEM forwarder{" "}
+                  <span className="font-medium text-foreground">{pendingDelete?.name}</span> and stops future audit exports to its endpoint.
+                </>
+              )}
+            </DialogDescription>
+          </DialogHeader>
+          {deleteError ? <ProblemText>{deleteError}</ProblemText> : null}
+          <DialogFooter>
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => {
+                setDeleteError(null)
+                setPendingDelete(null)
+              }}
+            >
+              Cancel
+            </Button>
+            <Button
+              variant="destructive"
+              disabled={deletePending}
+              focusableWhenDisabled
+              className="data-disabled:opacity-50"
+              onClick={() => void confirmPendingDelete()}
+            >
+              {deletePending
+                ? "Deleting…"
+                : pendingDelete?.kind === "link"
+                  ? "Remove link"
+                  : "Delete"}
+            </Button>
+          </DialogFooter>
         </DialogContent>
       </Dialog>
     </Page>

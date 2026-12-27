@@ -406,6 +406,22 @@ function ActiveFreezesPanel({
     ? freezes.filter((f) => [f.bucket || "all buckets", f.reason, f.decoyBucket ?? "", realmLabel(f.realmId)].join(" ").toLowerCase().includes(q))
     : freezes
   const { pageRows, pager } = usePager(filtered, 10, `${realmId}|${query.trim()}`)
+  const renderLift = (f: ApiDataFreeze) => {
+    const canLift =
+      g.can.dataWrite &&
+      g.canOperateRealm(f.realmId) &&
+      (!f.decoyBucket || g.can.dataDecoy)
+    return canLift ? (
+      <Button variant="outline" size="sm" className="max-md:h-11" onClick={() => onLift(f)}>
+        <ShieldOffIcon data-icon="inline-start" />
+        Lift
+      </Button>
+    ) : (
+      <span className="text-xs text-muted-foreground">
+        {f.decoyBucket && !g.can.dataDecoy ? "Admin only" : "Read-only"}
+      </span>
+    )
+  }
 
   return (
     <Card className={cn("min-h-70 gap-0 p-0", dataPanel)}>
@@ -448,46 +464,31 @@ function ActiveFreezesPanel({
       ) : (
         <>
           <ul aria-label="Active holds and freezes" className="divide-y md:hidden">
-            {pageRows.map((f) => {
-              const canLift =
-                g.can.dataWrite &&
-                g.canOperateRealm(f.realmId) &&
-                (!f.decoyBucket || g.can.dataDecoy)
-              return (
-                <li key={f.id} className="space-y-1.5 px-4 py-3">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="min-w-0">
-                      <div className="font-medium">{f.bucket || "All buckets"}</div>
-                      <div className="text-xs text-muted-foreground">{realmLabel(f.realmId)}</div>
-                    </div>
-                    {f.suspect ? (
-                      <Badge variant="outline" className={toneBadge.warn}>
-                        Suspect {short(f.suspect)}
-                      </Badge>
-                    ) : (
-                      <Badge variant="outline" className={toneBadge.ok}>
-                        Whole-bucket WORM
-                      </Badge>
-                    )}
+            {pageRows.map((f) => (
+              <li key={f.id} className="space-y-1.5 px-4 py-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="min-w-0">
+                    <div className="font-medium">{f.bucket || "All buckets"}</div>
+                    <div className="text-xs text-muted-foreground">{realmLabel(f.realmId)}</div>
                   </div>
-                  <p className="text-xs text-muted-foreground">
-                    {isIndefiniteFreeze(f) ? "Indefinite hold" : ftime(f.notAfter!)}
-                    {f.decoyBucket ? ` · Decoy: ${f.decoyBucket}` : ""}
-                  </p>
-                  {f.reason && <p className="text-sm">{f.reason}</p>}
-                  {canLift ? (
-                    <Button variant="outline" size="sm" onClick={() => onLift(f)}>
-                      <ShieldOffIcon data-icon="inline-start" />
-                      Lift
-                    </Button>
+                  {f.suspect ? (
+                    <Badge variant="outline" className={toneBadge.warn}>
+                      Suspect {short(f.suspect)}
+                    </Badge>
                   ) : (
-                    <span className="text-xs text-muted-foreground">
-                      {f.decoyBucket && !g.can.dataDecoy ? "Admin only" : "Read-only"}
-                    </span>
+                    <Badge variant="outline" className={toneBadge.ok}>
+                      Whole-bucket WORM
+                    </Badge>
                   )}
-                </li>
-              )
-            })}
+                </div>
+                <p className="text-xs text-muted-foreground">
+                  {isIndefiniteFreeze(f) ? "Indefinite hold" : ftime(f.notAfter!)}
+                  {f.decoyBucket ? ` · Decoy: ${f.decoyBucket}` : ""}
+                </p>
+                {f.reason && <p className="text-sm">{f.reason}</p>}
+                {renderLift(f)}
+              </li>
+            ))}
           </ul>
           <Table className="max-md:hidden">
             <TableHeader>
@@ -501,50 +502,33 @@ function ActiveFreezesPanel({
               </TableRow>
             </TableHeader>
             <TableBody>
-              {pageRows.map((f) => {
-                const canLift =
-                  g.can.dataWrite &&
-                  g.canOperateRealm(f.realmId) &&
-                  (!f.decoyBucket || g.can.dataDecoy)
-                return (
-                  <TableRow key={f.id}>
-                    <TableCell className={tableCell}>
-                      <div className="font-medium">{f.bucket || "All buckets"}</div>
-                      <div className="text-muted-foreground text-xs">{realmLabel(f.realmId)}</div>
-                    </TableCell>
-                    <TableCell className={tableCell}>
-                      {f.suspect ? (
-                        <Badge variant="outline" className={toneBadge.warn}>
-                          Suspect {short(f.suspect)}
-                        </Badge>
-                      ) : (
-                        <Badge variant="outline" className={toneBadge.ok}>
-                          Whole-bucket WORM
-                        </Badge>
-                      )}
-                    </TableCell>
-                    <TableCell className={cn(tableCell, "font-mono text-xs")}>
-                      {f.decoyBucket || "—"}
-                    </TableCell>
-                    <TableCell className={tableCell}>
-                      {isIndefiniteFreeze(f) ? "Indefinite hold" : ftime(f.notAfter!)}
-                    </TableCell>
-                    <TableCell className={cn(tableCell, "max-w-xs truncate")}>{f.reason}</TableCell>
-                    <TableCell className={cn(tableCell, "text-right")}>
-                      {canLift ? (
-                        <Button variant="outline" size="sm" onClick={() => onLift(f)}>
-                          <ShieldOffIcon data-icon="inline-start" />
-                          Lift
-                        </Button>
-                      ) : (
-                        <span className="text-muted-foreground text-xs">
-                          {f.decoyBucket && !g.can.dataDecoy ? "Admin only" : "Read-only"}
-                        </span>
-                      )}
-                    </TableCell>
-                  </TableRow>
-                )
-              })}
+              {pageRows.map((f) => (
+                <TableRow key={f.id}>
+                  <TableCell className={tableCell}>
+                    <div className="font-medium">{f.bucket || "All buckets"}</div>
+                    <div className="text-muted-foreground text-xs">{realmLabel(f.realmId)}</div>
+                  </TableCell>
+                  <TableCell className={tableCell}>
+                    {f.suspect ? (
+                      <Badge variant="outline" className={toneBadge.warn}>
+                        Suspect {short(f.suspect)}
+                      </Badge>
+                    ) : (
+                      <Badge variant="outline" className={toneBadge.ok}>
+                        Whole-bucket WORM
+                      </Badge>
+                    )}
+                  </TableCell>
+                  <TableCell className={cn(tableCell, "font-mono text-xs")}>
+                    {f.decoyBucket || "—"}
+                  </TableCell>
+                  <TableCell className={tableCell}>
+                    {isIndefiniteFreeze(f) ? "Indefinite hold" : ftime(f.notAfter!)}
+                  </TableCell>
+                  <TableCell className={cn(tableCell, "max-w-xs truncate")}>{f.reason}</TableCell>
+                  <TableCell className={cn(tableCell, "text-right")}>{renderLift(f)}</TableCell>
+                </TableRow>
+              ))}
             </TableBody>
           </Table>
         </>
