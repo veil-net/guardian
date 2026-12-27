@@ -831,6 +831,30 @@ function isGuardianOwnedDnsCanary(
   );
 }
 
+function mergeRefusalAccum(
+  existing: {
+    catches24h: number;
+    lastSeenAtMs: number;
+    reason: string | null;
+    destination: string | null;
+  },
+  row: Pick<RefusalCountRow, 'reason' | 'destination'>,
+  count: number,
+  rowTs: number,
+): void {
+  existing.catches24h += count;
+  if (rowTs >= existing.lastSeenAtMs) {
+    existing.lastSeenAtMs = rowTs;
+    if (row.reason) existing.reason = row.reason;
+    if (row.destination) existing.destination = row.destination;
+  } else {
+    if (!existing.reason && row.reason) existing.reason = row.reason;
+    if (!existing.destination && row.destination) {
+      existing.destination = row.destination;
+    }
+  }
+}
+
 function aggregateRefusalCounts(
   rows: readonly RefusalCountRow[],
   maps: RuleMaps,
@@ -860,17 +884,7 @@ function aggregateRefusalCounts(
     const rowTs = toTimestampMs(row.lastSeenAt);
     const existing = unmatchedMap.get(key);
     if (existing) {
-      existing.catches24h += count;
-      if (rowTs >= existing.lastSeenAtMs) {
-        existing.lastSeenAtMs = rowTs;
-        if (row.reason) existing.reason = row.reason;
-        if (row.destination) existing.destination = row.destination;
-      } else {
-        if (!existing.reason && row.reason) existing.reason = row.reason;
-        if (!existing.destination && row.destination) {
-          existing.destination = row.destination;
-        }
-      }
+      mergeRefusalAccum(existing, row, count, rowTs);
     } else {
       unmatchedMap.set(key, {
         realmId: row.realmId,
@@ -896,17 +910,7 @@ function aggregateRefusalCounts(
         const rowTs = toTimestampMs(row.lastSeenAt);
         const existing = cliMap.get(key);
         if (existing) {
-          existing.catches24h += count;
-          if (rowTs >= existing.lastSeenAtMs) {
-            existing.lastSeenAtMs = rowTs;
-            if (row.reason) existing.reason = row.reason;
-            if (row.destination) existing.destination = row.destination;
-          } else {
-            if (!existing.reason && row.reason) existing.reason = row.reason;
-            if (!existing.destination && row.destination) {
-              existing.destination = row.destination;
-            }
-          }
+          mergeRefusalAccum(existing, row, count, rowTs);
         } else {
           cliMap.set(key, {
             realmId: row.realmId,
@@ -1623,49 +1627,30 @@ export class DefenceService {
       );
     }
 
-    if (this.adminNodes) {
-      if (!readableRealms) {
-        wireRealmIds =
-          activeRealmRows.length > 0
-            ? activeRealmRows.map((r) => r.id)
-            : [
-                ...new Set([
-                  ...nodeRows.map((n) => n.realmId),
-                  ...policyRows.map((p) => p.realmId),
-                ]),
-              ];
-      }
-
-      const [hostDefenseByNode, rawWireEntries] = await Promise.all([
-        this.queryHostDefenseMetrics(nodeRows.map((n) => n.id)),
-        this.queryLiveWireDefense(wireRealmIds, now),
-      ]);
-      // Fail closed if Guardian DNS ownership could not be queried: suppress
-      // both wire and observed (`cli-obs`) dns-canary entries so Guardian DNS
-      // hits are never misclassified as CLI.
-      const liveWireEntries = dnsOwnershipKnown
-        ? rawWireEntries
-        : rawWireEntries.filter((e) => e.wireKind !== 'dns-canary');
-      const maps = buildRuleMaps(policyRows);
-      const aggregated = aggregateRefusalCounts(countRows, maps);
-      return {
-        now,
-        policyRows,
-        nodeRows,
-        refusalRows,
-        countRows,
-        hostDefenseByNode,
-        liveWireEntries,
-        guardianDnsKeys,
-        dnsOwnershipKnown,
-        maps,
-        aggregated,
-      };
+    if (this.adminNodes && !readableRealms) {
+      wireRealmIds =
+        activeRealmRows.length > 0
+          ? activeRealmRows.map((r) => r.id)
+          : [
+              ...new Set([
+                ...nodeRows.map((n) => n.realmId),
+                ...policyRows.map((p) => p.realmId),
+              ]),
+            ];
     }
 
-    const hostDefenseByNode = await this.queryHostDefenseMetrics(
-      nodeRows.map((n) => n.id),
-    );
+    const [hostDefenseByNode, rawWireEntries] = await Promise.all([
+      this.queryHostDefenseMetrics(nodeRows.map((n) => n.id)),
+      this.adminNodes
+        ? this.queryLiveWireDefense(wireRealmIds, now)
+        : Promise.resolve([] as LiveWireDefenseEntry[]),
+    ]);
+    // Fail closed if Guardian DNS ownership could not be queried: suppress
+    // both wire and observed (`cli-obs`) dns-canary entries so Guardian DNS
+    // hits are never misclassified as CLI.
+    const liveWireEntries = dnsOwnershipKnown
+      ? rawWireEntries
+      : rawWireEntries.filter((e) => e.wireKind !== 'dns-canary');
     const maps = buildRuleMaps(policyRows);
     const aggregated = aggregateRefusalCounts(countRows, maps);
     return {
@@ -1675,7 +1660,7 @@ export class DefenceService {
       refusalRows,
       countRows,
       hostDefenseByNode,
-      liveWireEntries: [],
+      liveWireEntries,
       guardianDnsKeys,
       dnsOwnershipKnown,
       maps,

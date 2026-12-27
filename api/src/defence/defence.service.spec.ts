@@ -14,6 +14,29 @@ import {
   DefenceService,
 } from './defence.service';
 
+function makeQueuedDb(results: readonly unknown[]) {
+  const queue = [...results];
+  return {
+    select: () => {
+      const obj = {
+        from: () => obj,
+        where: () => obj,
+        orderBy: () => obj,
+        limit: () => obj,
+        groupBy: () => obj,
+        then: (
+          resolve: (v: unknown) => unknown,
+          reject?: (e: unknown) => unknown,
+        ) => {
+          const next = queue.length > 0 ? queue.shift() : [];
+          return next instanceof Error ? reject?.(next) : resolve(next);
+        },
+      };
+      return obj;
+    },
+  };
+}
+
 describe('buildDefenceOverview', () => {
   const now = new Date('2026-12-27T12:00:00.000Z');
 
@@ -797,19 +820,7 @@ describe('buildDefenceOverview', () => {
       },
     ];
 
-    const queue = [policyRows, nodeRows, refusalRows, countRows, []];
-    const chain = () => {
-      const obj = {
-        from: () => obj,
-        where: () => obj,
-        orderBy: () => obj,
-        limit: () => obj,
-        groupBy: () => obj,
-        then: (resolve: (v: unknown) => unknown) => resolve(queue.shift()),
-      };
-      return obj;
-    };
-    const db = { select: () => chain() };
+    const db = makeQueuedDb([policyRows, nodeRows, refusalRows, countRows, []]);
     const service = new DefenceService(db as never);
     const out = await service.overview(['r-office']);
 
@@ -1058,21 +1069,7 @@ describe('buildDefenceOverview', () => {
         lastSeenAt: new Date('2026-12-27T11:50:00.000Z'),
       },
     ];
-    const makeDb = () => {
-      const queue = [policyRows, nodeRows, countRows, []];
-      const chain = () => {
-        const obj = {
-          from: () => obj,
-          where: () => obj,
-          orderBy: () => obj,
-          limit: () => obj,
-          groupBy: () => obj,
-          then: (resolve: (v: unknown) => unknown) => resolve(queue.shift()),
-        };
-        return obj;
-      };
-      return { select: () => chain() };
-    };
+    const makeDb = () => makeQueuedDb([policyRows, nodeRows, countRows, []]);
     const prometheus = {
       configured: () => true,
       instant: jest.fn().mockResolvedValue([
@@ -1164,22 +1161,7 @@ describe('buildDefenceOverview', () => {
 
   it('sums multiple Prometheus host-defense series per node', async () => {
     const nodes = [{ id: 'n-1', realmId: 'r-office', name: 'gw-1' }];
-    let call = 0;
-    const queuedDb = {
-      select: () => {
-        const idx = call++;
-        const rows = idx === 1 ? nodes : [];
-        const obj = {
-          from: () => obj,
-          where: () => obj,
-          orderBy: () => obj,
-          limit: () => obj,
-          groupBy: () => obj,
-          then: (resolve: (v: unknown[]) => void) => resolve(rows),
-        };
-        return obj;
-      },
-    };
+    const queuedDb = makeQueuedDb([[], nodes, [], []]);
     const prometheus = {
       configured: () => true,
       instant: jest.fn().mockResolvedValue([
@@ -1518,20 +1500,8 @@ describe('buildDefenceOverview', () => {
 
     // Order of DB queries when readableRealms is provided and adminNodes is set:
     // policyRows, nodeRows, countRows, dnsPolicyRows (refusalRows is resolved immediately for includeCatches=false)
-    const queue = [guardianPolicies, nodeRows, countRows, dnsPolicyRows];
-    const makeDb = () => ({
-      select: () => {
-        const obj = {
-          from: () => obj,
-          where: () => obj,
-          orderBy: () => obj,
-          limit: () => obj,
-          groupBy: () => obj,
-          then: (resolve: (v: unknown) => unknown) => resolve(queue.shift()),
-        };
-        return obj;
-      },
-    });
+    const makeDb = () =>
+      makeQueuedDb([guardianPolicies, nodeRows, countRows, dnsPolicyRows]);
 
     const svc = new DefenceService(
       makeDb() as never,
@@ -1716,20 +1686,7 @@ describe('buildDefenceOverview', () => {
         lastSeenAt: new Date(nowMs - 5_000),
       },
     ];
-    const queue = [[], nodeRows, countRows, []];
-    const makeDb = () => ({
-      select: () => {
-        const obj = {
-          from: () => obj,
-          where: () => obj,
-          orderBy: () => obj,
-          limit: () => obj,
-          groupBy: () => obj,
-          then: (resolve: (v: unknown) => unknown) => resolve(queue.shift()),
-        };
-        return obj;
-      },
-    });
+    const makeDb = () => makeQueuedDb([[], nodeRows, countRows, []]);
     const svc = new DefenceService(
       makeDb() as never,
       undefined,
@@ -1781,27 +1738,8 @@ describe('buildDefenceOverview', () => {
       }),
     };
     const adminNodes = { adminNodeFor: jest.fn(() => client) };
-    let idx = 0;
-    const makeDb = () => ({
-      select: () => {
-        const current = idx++;
-        const obj = {
-          from: () => obj,
-          where: () => obj,
-          orderBy: () => obj,
-          limit: () => obj,
-          groupBy: () => obj,
-          then: (
-            resolve: (v: unknown) => unknown,
-            reject?: (e: unknown) => unknown,
-          ) =>
-            current === 3
-              ? reject?.(new Error('dns query failed'))
-              : resolve([]),
-        };
-        return obj;
-      },
-    });
+    const makeDb = () =>
+      makeQueuedDb([[], [], [], new Error('dns query failed')]);
     const svc = new DefenceService(
       makeDb() as never,
       undefined,
@@ -1823,20 +1761,7 @@ describe('buildDefenceOverview', () => {
     const adminNodes = {
       adminNodeFor: jest.fn(() => failingClient),
     };
-    const queue = [[], [], [], []];
-    const makeDb = () => ({
-      select: () => {
-        const obj = {
-          from: () => obj,
-          where: () => obj,
-          orderBy: () => obj,
-          limit: () => obj,
-          groupBy: () => obj,
-          then: (resolve: (v: unknown) => unknown) => resolve(queue.shift()),
-        };
-        return obj;
-      },
-    });
+    const makeDb = () => makeQueuedDb([[], [], [], []]);
 
     const svc = new DefenceService(
       makeDb() as never,
@@ -1993,44 +1918,24 @@ describe('buildDefenceOverview', () => {
     ).toBe(0);
 
     // 3. cli-obs suppresses dns-canary when dnsOwnershipKnown === false.
-    let qIdx = 0;
-    const unknownOwnershipDb = {
-      select: () => {
-        const current = qIdx++;
-        const obj = {
-          from: () => obj,
-          where: () => obj,
-          orderBy: () => obj,
-          limit: () => obj,
-          groupBy: () => obj,
-          then: (
-            resolve: (v: unknown) => unknown,
-            reject?: (e: unknown) => unknown,
-          ) => {
-            if (current === 2) {
-              return resolve([
-                {
-                  realmId: 'r-office',
-                  nodeId: 'n-1',
-                  peer: ANCHOR_PEER,
-                  stage: 'policy',
-                  reason: 'dns-canary',
-                  ruleId: 'secret.corp',
-                  count: '3',
-                  destination: 'secret.corp',
-                  lastSeenAt: now,
-                },
-              ]);
-            }
-            if (current === 3) {
-              return reject?.(new Error('dns ownership query failed'));
-            }
-            return resolve([]);
-          },
-        };
-        return obj;
-      },
-    };
+    const unknownOwnershipDb = makeQueuedDb([
+      [],
+      [],
+      [
+        {
+          realmId: 'r-office',
+          nodeId: 'n-1',
+          peer: ANCHOR_PEER,
+          stage: 'policy',
+          reason: 'dns-canary',
+          ruleId: 'secret.corp',
+          count: '3',
+          destination: 'secret.corp',
+          lastSeenAt: now,
+        },
+      ],
+      new Error('dns ownership query failed'),
+    ]);
     const emptyAdminNodes = {
       adminNodeFor: jest.fn(() => ({
         listCanaries: jest.fn().mockResolvedValue({ entries: [] }),
@@ -2078,20 +1983,7 @@ describe('buildDefenceOverview', () => {
         },
       ],
     ];
-    const nonCanaryDb = {
-      select: () => {
-        const obj = {
-          from: () => obj,
-          where: () => obj,
-          orderBy: () => obj,
-          limit: () => obj,
-          groupBy: () => obj,
-          then: (resolve: (v: unknown) => unknown) =>
-            resolve(nonCanaryDnsQueue.shift() ?? []),
-        };
-        return obj;
-      },
-    };
+    const nonCanaryDb = makeQueuedDb(nonCanaryDnsQueue);
     const noAdminSvc = new DefenceService(nonCanaryDb as never);
     const noAdminOut = await noAdminSvc.protections(['r-office'], {});
     expect(noAdminOut.items.some((b) => b.bindingId === 'cli-secret.corp')).toBe(
@@ -2149,20 +2041,7 @@ describe('buildDefenceOverview', () => {
       ],
       [],
     ];
-    const dnsRuleDb = {
-      select: () => {
-        const obj = {
-          from: () => obj,
-          where: () => obj,
-          orderBy: () => obj,
-          limit: () => obj,
-          groupBy: () => obj,
-          then: (resolve: (v: unknown) => unknown) =>
-            resolve(dnsRuleQueue.shift() ?? []),
-        };
-        return obj;
-      },
-    };
+    const dnsRuleDb = makeQueuedDb(dnsRuleQueue);
     const dnsRuleSvc = new DefenceService(dnsRuleDb as never, undefined, {
       adminNodeFor: jest.fn(() => dnsWireClient),
     } as never);
@@ -2317,21 +2196,7 @@ describe('buildDefenceOverview', () => {
         createdAt: new Date('2026-12-27T11:00:00.000Z'),
       },
     ];
-    const queue = [tiedPolicies, [], [], []];
-    const db = {
-      select: () => {
-        const obj = {
-          from: () => obj,
-          where: () => obj,
-          orderBy: () => obj,
-          limit: () => obj,
-          groupBy: () => obj,
-          then: (resolve: (v: unknown) => unknown) =>
-            resolve(queue.shift() ?? []),
-        };
-        return obj;
-      },
-    };
+    const db = makeQueuedDb([tiedPolicies, [], [], []]);
     const svc = new DefenceService(db as never, undefined, {
       adminNodeFor: jest.fn(() => client),
     } as never);
