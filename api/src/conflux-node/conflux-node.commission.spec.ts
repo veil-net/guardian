@@ -476,4 +476,16 @@ describe('commissioning a node', () => {
       ).rejects.toThrow(/S3/i);
     }
   });
+
+  it('rejects invalid dataZone before calling grantsFor when defense is true', async () => {
+    const env = setup();
+    await expect(
+      env.commission({
+        defense: true,
+        dataNode: true,
+        dataZone: 'a'.repeat(65),
+      }),
+    ).rejects.toThrow(/64 bytes/i);
+    expect(env.grantsFor).not.toHaveBeenCalled();
+  });
 });

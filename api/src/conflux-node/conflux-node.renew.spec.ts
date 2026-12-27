@@ -262,6 +262,29 @@ describe('ConfluxNodeService.renew, against a revoke', () => {
     );
   });
 
+  it('re-signs an expired manifest without CAPABILITY_DEFENSE when defense is false', async () => {
+    const expired = {
+      ...NODE,
+      defense: false,
+      dataNode: false,
+      notAfter: new Date(Date.now() - 86_400_000),
+    };
+    const { service, manifest, anchor } = setup([expired], expired);
+    jest
+      .spyOn(
+        service as unknown as { manifestFor: () => Promise<string> },
+        'manifestFor',
+      )
+      .mockResolvedValue('manifest');
+
+    await expect(manifest()).resolves.toBe('manifest');
+    expect(anchor.issueAnchorCred).toHaveBeenCalledWith(
+      expect.objectContaining({
+        caps: [Capability.CAPABILITY_PROTECT, Capability.CAPABILITY_DISCOVERY],
+      }),
+    );
+  });
+
   it('includes CAPABILITY_DEFENSE on renew() only when node.defense is true', async () => {
     const envDefense = setup([{ id: NODE.id }], { ...NODE, defense: true });
     await envDefense.renew();

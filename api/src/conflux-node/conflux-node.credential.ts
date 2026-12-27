@@ -8,11 +8,12 @@ import { inline } from '../realm/realm.chain';
  * The local runtime mode capabilities a node credential carries, derived from
  * the node's commissioned flags.
  *
- * `DEFENSE` is granted only when `node.defense` is `true` so `anchord` can
- * export `conflux host-defense` metrics and `stage="host_defense"` refusal
- * records. Note: in `anchor`, `CAPABILITY_DEFENSE` also authorizes publishing
- * and deleting active-defense policies (canary, tarpit, mirage, freeze-egress,
- * redirect, and DNS canary entries). Realm control powers (`TELEMETRY`,
+ * `DEFENSE` is granted only when `node.defense` is `true`, following anchor's
+ * design so `anchord` can export `conflux host-defense` metrics and
+ * `stage="host_defense"` refusal records. In `anchor`, `CAPABILITY_DEFENSE`
+ * alone authorizes the 5 active-defense RPCs (canary, tarpit, mirage,
+ * freeze-egress, redirect), while DNS canary `PublishDNS`/`DeleteDNS` require
+ * **both** `CapPolicy` and `CapDefense`. Realm control powers (`TELEMETRY`,
  * `BLOCK`, `TAINT`, `SUBNETS`, `POLICY`, `DATA`, `ALL`) are NEVER granted to
  * node credentials.
  */
