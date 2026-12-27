@@ -519,7 +519,11 @@ function DefenceOverviewInner() {
                       return (
                         <TableRow key={c.id} {...open} className={cn(open.className, "hover:bg-muted/40")}>
                           <TableCell className={cn(tableCell, "max-w-72 whitespace-normal")}>
-                            <RowOpenButton name={c.summary} onOpen={() => openCatch(c)} className="text-left font-medium text-foreground">
+                            <RowOpenButton
+                              name={c.summary}
+                              onOpen={() => openCatch(c)}
+                              className="block whitespace-normal text-left font-medium text-foreground"
+                            >
                               {c.summary}
                             </RowOpenButton>
                             <p className="text-xs text-muted-foreground">{c.actionTaken}</p>
