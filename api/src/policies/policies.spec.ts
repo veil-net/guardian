@@ -2860,4 +2860,74 @@ describe('PoliciesService lease renewal lifecycle, mid-pass expiry, and SQL narr
     ).rejects.toThrow('Policy changed concurrently; please reload and retry.');
     expect(reconcileSpy).toHaveBeenCalledTimes(1);
   });
+
+  it('renews and reconciles pre-patch active-defense and redirect policies targeting defense: false nodes', async () => {
+    const h = makeHarness({
+      [NODE_A]: { defense: false },
+      [NODE_B]: { defense: false },
+    });
+    const stale = new Date(Date.now() - 8 * 86_400_000);
+    const redirectRow: RealmPolicyRow = {
+      id: '00000000-0000-4000-8000-000000000099',
+      realmId: REALM_ID,
+      kind: 'redirect',
+      name: 'Pre-patch redirect',
+      targetNodeId: NODE_A,
+      targetKey: ANCHOR_A,
+      targetSecondary: '',
+      spec: {
+        id: 'rd-prepatch',
+        dstPrefix: '10.0.0.0/24',
+        proto: 6,
+        portMin: 80,
+        portMax: 80,
+        honeypotNodeId: NODE_B,
+        honeypotPort: 8080,
+        fallback: 'drop',
+      },
+      status: 'active',
+      notAfter: null,
+      publishedAt: stale,
+      reached: 1,
+      createdBySubject: ACTOR.subject,
+      createdByUsername: ACTOR.username,
+      createdAt: stale,
+      updatedBySubject: ACTOR.subject,
+      updatedByUsername: ACTOR.username,
+      updatedAt: stale,
+      deletedBySubject: null,
+      deletedByUsername: null,
+      deletedAt: null,
+    };
+    h.rows.push(redirectRow);
+
+    const repo = h.service as unknown as {
+      findDueActiveDefenseLeases: () => Promise<
+        { id: string; realmId: string; kind: string; targetKey: string }[]
+      >;
+      reconcileWireToDb: (
+        realmId: string,
+        kind: string,
+        targetKey: string,
+      ) => Promise<void>;
+    };
+    jest.spyOn(repo, 'findDueActiveDefenseLeases').mockResolvedValueOnce([
+      {
+        id: redirectRow.id,
+        realmId: REALM_ID,
+        kind: 'redirect',
+        targetKey: ANCHOR_A,
+      },
+    ]);
+
+    const renewed = await h.service.renewActiveDefenseLeases();
+    expect(renewed).toBe(1);
+    expect(h.adminClient.publishRedirect).toHaveBeenCalledTimes(1);
+
+    h.adminClient.publishRedirect.mockClear();
+    h.adminClient.deleteRedirect.mockClear();
+    await repo.reconcileWireToDb(REALM_ID, 'redirect', ANCHOR_A);
+    expect(h.adminClient.publishRedirect).toHaveBeenCalledTimes(1);
+    expect(h.adminClient.deleteRedirect).not.toHaveBeenCalled();
+  });
 });

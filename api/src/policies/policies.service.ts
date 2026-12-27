@@ -272,6 +272,7 @@ export class PoliciesService
                 kind,
                 existing.targetNodeId,
                 existing.spec,
+                false,
               );
             await this.connectTarget(existing.realmId, existing.targetKey);
             await this.connectTarget(existing.realmId, honeypotAnchorId ?? '');
@@ -1159,6 +1160,7 @@ export class PoliciesService
     kind: Pr3PolicyKind,
     targetNodeId: string | null | undefined,
     spec: Record<string, unknown>,
+    enforceDefenseCap = true,
   ): Promise<{
     targetNode: NodeRef | null;
     targetKey: string;
@@ -1178,6 +1180,7 @@ export class PoliciesService
       }
     }
     if (
+      enforceDefenseCap &&
       (kind === 'canary' || isActiveDefenseKind(kind)) &&
       targetNode &&
       !targetNode.defense
@@ -1200,7 +1203,7 @@ export class PoliciesService
       if (!hpNode || hpNode.status !== 'active') {
         throw new NotFoundException('Active honeypot node not found in realm.');
       }
-      if (!hpNode.defense) {
+      if (enforceDefenseCap && !hpNode.defense) {
         throw new BadRequestException(
           `Honeypot node "${hpNode.name}" does not have the defence capability enabled.`,
         );
@@ -1616,6 +1619,7 @@ export class PoliciesService
           kind,
           live.targetNodeId,
           live.spec,
+          false,
         ));
         targetResolved = true;
       } catch (targetErr) {

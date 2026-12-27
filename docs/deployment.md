@@ -739,7 +739,9 @@ for data-plane ACL, freeze, and bucket actions.
 and unused while `GUARDIAN_IDP_CONNECTORS=off`, the default), and widens the
 `control_events` action check constraint for IdP and SIEM actions.
 `0026_add_node_defense` adds the `defense` boolean column (`DEFAULT false NOT
-NULL`) to `nodes`.
+NULL`) to `nodes`. New or updated Guardian canary and active-defence policies
+require `defense: true` on target and honeypot nodes; existing pre-upgrade
+active rows continue to renew and reconcile without being dropped off the wire.
 `0027_persistent_active_defense` strictly relaxes the
 `realm_policies_active_defense_ttl` check constraint so active-defense kinds
 (`tarpit`, `mirage`, `freeze-egress`, `redirect`) may store `not_after = NULL`
