@@ -2146,12 +2146,12 @@ describe('PoliciesService lease renewal lifecycle, mid-pass expiry, and SQL narr
     expect(Object.keys(selectArg!).sort()).toEqual([
       'id',
       'kind',
-      'notAfter',
-      'publishedAt',
       'realmId',
       'targetKey',
     ]);
     expect(selectArg).not.toHaveProperty('spec');
+    expect(selectArg).not.toHaveProperty('notAfter');
+    expect(selectArg).not.toHaveProperty('publishedAt');
     expect(innerJoin).toHaveBeenCalledTimes(2);
     expect(where).toHaveBeenCalledTimes(1);
   });

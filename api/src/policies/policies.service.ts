@@ -118,8 +118,6 @@ interface DueActiveDefenseLease {
   realmId: string;
   kind: RealmPolicyRow['kind'];
   targetKey: string;
-  notAfter: Date | null;
-  publishedAt: Date | null;
 }
 
 interface NodeRef {
@@ -1622,8 +1620,6 @@ export class PoliciesService
         realmId: realmPolicies.realmId,
         kind: realmPolicies.kind,
         targetKey: realmPolicies.targetKey,
-        notAfter: realmPolicies.notAfter,
-        publishedAt: realmPolicies.publishedAt,
       })
       .from(realmPolicies)
       .innerJoin(
