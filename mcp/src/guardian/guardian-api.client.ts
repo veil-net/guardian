@@ -12,6 +12,7 @@ export class GuardianApiError extends Error {
     readonly status: number,
     message: string,
     readonly details?: unknown,
+    readonly retryAfter?: string,
   ) {
     super(message);
     this.name = 'GuardianApiError';
@@ -176,7 +177,8 @@ export class GuardianApiClient {
 
     if (!response.ok) {
       const message = extractErrorMessage(parsed, response.status);
-      throw new GuardianApiError(response.status, message, parsed);
+      const retryAfter = response.headers.get('retry-after') ?? undefined;
+      throw new GuardianApiError(response.status, message, parsed, retryAfter);
     }
 
     return parsed as T;

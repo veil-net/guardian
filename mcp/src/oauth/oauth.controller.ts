@@ -236,6 +236,16 @@ export class OAuthController {
       error instanceof GuardianApiError
         ? HttpStatus.SERVICE_UNAVAILABLE
         : HttpStatus.INTERNAL_SERVER_ERROR;
+    if (
+      status === HttpStatus.SERVICE_UNAVAILABLE &&
+      error instanceof GuardianApiError &&
+      error.retryAfter
+    ) {
+      const retryAfter = sanitizeRetryAfter(error.retryAfter);
+      if (retryAfter !== null) {
+        res.setHeader('Retry-After', retryAfter);
+      }
+    }
     res.status(status).json({
       error: 'temporarily_unavailable',
       error_description: 'Sign-in is unavailable for a moment: try again.',
@@ -312,6 +322,22 @@ function errorOf(details: unknown): string | null {
   if (details && typeof details === 'object' && 'error' in details) {
     const e = (details as { error?: unknown }).error;
     return typeof e === 'string' ? e : null;
+  }
+  return null;
+}
+
+const RETRY_AFTER_SECONDS = /^\d{1,10}$/;
+// RFC 9110 §5.6.7 HTTP-date (IMF-fixdate / obs-date): printable date tokens only, no CRLF/control chars.
+const RETRY_AFTER_HTTP_DATE = /^[A-Za-z]{3,9},? +[0-9A-Za-z :-]{15,35}$/;
+
+function sanitizeRetryAfter(value: string): string | null {
+  const trimmed = value.trim();
+  if (RETRY_AFTER_SECONDS.test(trimmed)) return trimmed;
+  if (
+    RETRY_AFTER_HTTP_DATE.test(trimmed) &&
+    !Number.isNaN(Date.parse(trimmed))
+  ) {
+    return trimmed;
   }
   return null;
 }
