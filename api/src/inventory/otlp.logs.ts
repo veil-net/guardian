@@ -3,8 +3,8 @@ import { createHash } from 'node:crypto';
 import { isIP } from 'node:net';
 
 /**
- * anchor's `anchor.observed_flow`, `anchor.observed_probe` and `anchor.refused`
- * records, out of an OTLP/HTTP JSON `ExportLogsServiceRequest`, as the
+ * anchor's `anchor.observed_flow`, `anchor.observed_probe`, `anchor.refused`,
+ * and `anchor.data_op` records, out of an OTLP/HTTP JSON `ExportLogsServiceRequest`, as the
  * collector's `otlp_http/inventory` exporter sends them (collector/config.yaml).
  * A record's kind is told by its own key (a flow's id, a probe summary's id,
  * a refusal's stage), and one that carries several is the first of those it

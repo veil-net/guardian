@@ -151,7 +151,12 @@ export function fold(
   now: number,
 ): RowDelta[] {
   const rows = new Map<string, RowDelta>();
-  const ordered = [...flows].sort((a, b) => a.end.getTime() - b.end.getTime());
+  const ordered = [...flows].sort(
+    (a, b) =>
+      a.end.getTime() - b.end.getTime() ||
+      a.start.getTime() - b.start.getTime() ||
+      (a.endReason === 'active' ? 0 : 1) - (b.endReason === 'active' ? 0 : 1),
+  );
 
   for (const f of ordered) {
     const lastSeen = new Date(Math.min(f.end.getTime(), now));

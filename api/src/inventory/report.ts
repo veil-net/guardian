@@ -353,9 +353,9 @@ export function readinessReport(input: ReportInput): ReadinessReport {
       code,
       alsoIn:
         code === 'endpoint-classical' &&
-        [e.host, e.serverName].some((h) =>
-          classicalServers.has(`${h}:${e.port}`),
-        )
+        [e.host, e.serverName]
+          .filter((s): s is string => Boolean(s))
+          .some((h) => classicalServers.has(`${h}:${e.port}`))
           ? 'PQ-07'
           : null,
     };
@@ -397,7 +397,9 @@ export function readinessReport(input: ReportInput): ReadinessReport {
   for (const e of endpoints) {
     if (e.code !== 'endpoint-classical') continue;
     const ek = `${e.host}:${e.port}`;
-    const names = [e.host, e.serverName].map((h) => `${h}:${e.port}`);
+    const names = [e.host, e.serverName]
+      .filter((s): s is string => Boolean(s))
+      .map((h) => `${h}:${e.port}`);
     const existing = drafts.find(
       (d) => d.step.who === 'server' && names.includes(d.step.subject),
     );

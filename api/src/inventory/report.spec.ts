@@ -654,4 +654,40 @@ describe('readinessReport', () => {
       ),
     ).toBe(true);
   });
+
+  it('ignores null serverName when matching classical endpoints against classical servers', () => {
+    const report = readinessReport(
+      input({
+        realms: [
+          office([
+            ...ROWS,
+            classical({ server: 'null', serverPort: 443, flows: 1 }),
+          ]),
+        ],
+        endpoints: [
+          endpoint({
+            host: 'standalone.example.gov',
+            port: 443,
+            serverName: null,
+            outcome: 'fails',
+            report: {
+              version: 'TLS 1.3',
+              group: 'x25519',
+              groupClass: 'classical',
+              signatureClass: 'classical',
+            },
+          }),
+        ],
+      }),
+    );
+
+    const pq08 = finding(report, 'PQ-08');
+    const ep = pq08.affected.endpoints.find(
+      (e) => e.host === 'standalone.example.gov',
+    );
+    expect(ep?.alsoIn).toBeNull();
+    expect(
+      report.steps.find((s) => s.subject === 'standalone.example.gov:443'),
+    ).toBeDefined();
+  });
 });
