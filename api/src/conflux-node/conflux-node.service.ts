@@ -367,6 +367,8 @@ export class ConfluxNodeService {
     observer?: boolean;
     /** PQC RAID data-node hint (genesis, member, or gateway; refused on observers). */
     dataNode?: boolean;
+    /** Defence sensor / active-defence role flag (refused on observers). */
+    defense?: boolean;
     /** Optional failure-domain / site display label for a data node. */
     dataZone?: string;
     /** Optional read-only S3 gateway listen hint (`overlay:<port>` or `<ip>:<port>`). */
@@ -473,6 +475,7 @@ export class ConfluxNodeService {
     }
 
     const dataNode = options.dataNode === true;
+    const defense = options.defense === true;
     const dataZoneRaw =
       typeof options.dataZone === 'string'
         ? options.dataZone.trim()
@@ -485,6 +488,11 @@ export class ConfluxNodeService {
     if (dataNode && observer) {
       throw new BadRequestException(
         'An observer runs no anchor and cannot be commissioned as a dataNode.',
+      );
+    }
+    if (defense && observer) {
+      throw new BadRequestException(
+        'An observer runs no anchor and cannot be commissioned as a defence node.',
       );
     }
     if (!dataNode && (dataZoneRaw || dataS3Raw)) {
@@ -583,6 +591,7 @@ export class ConfluxNodeService {
             exit,
             observer,
             dataNode,
+            defense,
             dataZone,
             dataS3Endpoint,
             fallback,

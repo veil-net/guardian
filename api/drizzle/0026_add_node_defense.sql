@@ -1,0 +1,1 @@
+ALTER TABLE "nodes" ADD COLUMN "defense" boolean DEFAULT false NOT NULL;

@@ -275,6 +275,19 @@ describe('commissioning a node', () => {
     );
   });
 
+  it('commissions defense nodes and refuses defense with observer', async () => {
+    const node = await setup().commission({
+      name: 'sensor-01',
+      defense: true,
+    });
+    expect(node.row).toMatchObject({ defense: true });
+    expect(node.manifest).not.toHaveProperty('defense');
+
+    await expect(
+      setup().commission({ observer: true, defense: true }),
+    ).rejects.toThrow(/observer/i);
+  });
+
   it('commissions dataNode on member, gateway, and genesis nodes, refuses observer and invalid S3 hints', async () => {
     const member = await setup().commission({
       name: 'store-01',
