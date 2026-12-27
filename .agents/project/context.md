@@ -83,7 +83,7 @@ forks, and no paid tier anywhere.
     with `defense: true` (whether networking nodes with defence enabled or
     dedicated defence nodes) carry `CAPABILITY_DEFENSE`, adapting to anchor's
     intentional design (where `CAPABILITY_DEFENSE` covers `host-defense`
-    telemetry and the 5 active-defense RPCs, while DNS canary writes require
+    telemetry and the 5 active-defense RPC pairs (10 RPCs: Publish/Delete for canary, tarpit, mirage, freeze-egress, and redirect), while DNS canary writes require
     both `CAPABILITY_POLICY` and `CAPABILITY_DEFENSE`). A block covers the
     window until a revoked node's credential lapses.
   - **Realm control:** sub-realms are delegated every power. Each realm's admin
