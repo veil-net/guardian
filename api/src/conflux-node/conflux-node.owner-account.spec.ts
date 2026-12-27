@@ -549,15 +549,16 @@ describe('a node’s owner, as a manager gives it', () => {
       revokedBy: 'sub-mgr' as string | null,
     };
 
+    let keptChecks = 0;
     const tx = {
       execute: (query: unknown) => {
         const rendered = new PgDialect().sqlToQuery(
           query as Parameters<PgDialect['sqlToQuery']>[0],
         );
         if (rendered.sql.includes('END AS kept')) {
-          expect(rendered.sql).toContain('NOT EXISTS');
-          expect(rendered.sql).toContain(
-            `SELECT 1 FROM realms\n           WHERE id = $1 AND status = 'active'`,
+          keptChecks++;
+          expect(rendered.sql.replace(/\s+/g, ' ')).toMatch(
+            /NOT EXISTS\s*\(\s*SELECT 1 FROM realms WHERE id = \$1 AND status = 'active'\s*\)/,
           );
           return Promise.resolve({ rows: [{ kept: true }] });
         }
@@ -657,6 +658,7 @@ describe('a node’s owner, as a manager gives it', () => {
     await expect(
       controller.update(REALM, NODE_ID, { owner: 'sub-mgr' }, MANAGER, ACTOR),
     ).resolves.toMatchObject({ id: NODE_ID, owner: { subject: 'sub-mgr' } });
+    expect(keptChecks).toBe(2);
   });
 
   it('retries outside tx on concurrent owner change so Keycloak HTTP is never called inside tx', async () => {

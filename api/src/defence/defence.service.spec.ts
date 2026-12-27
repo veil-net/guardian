@@ -3779,41 +3779,43 @@ describe('buildDefenceOverview', () => {
     const now = new Date('2026-12-27T12:00:00.000Z');
     const ANCHOR_DELETED = `anchor${'d'.repeat(51)}q`;
     const ANCHOR_REVOKED = `anchor${'r'.repeat(51)}q`;
+    const catches = [
+      {
+        id: 950,
+        realmId: 'r-office',
+        nodeId: 'n-revoked',
+        peer: null,
+        stage: 'policy',
+        reason: 'canary',
+        sourceAddress: '10.20.0.5',
+        destination: '10.20.0.250:445',
+        ruleId: 'cn-shared',
+        count: 3,
+        startTime: now,
+      },
+    ];
+    const cliWire: Parameters<typeof buildDefenceOverview>[7] = [
+      {
+        realmId: 'r-office',
+        kind: 'canary',
+        wireKind: 'canary',
+        targetKey: ANCHOR_DELETED,
+        issuer: 'cli',
+        since: now,
+        notAfter: null,
+        spec: { rules: [{ id: 'cn-shared' }] },
+        ruleIds: ['cn-shared'],
+      },
+    ];
     const overview = buildDefenceOverview(
       [],
       [],
-      [
-        {
-          id: 950,
-          realmId: 'r-office',
-          nodeId: 'n-revoked',
-          peer: null,
-          stage: 'policy',
-          reason: 'canary',
-          sourceAddress: '10.20.0.5',
-          destination: '10.20.0.250:445',
-          ruleId: 'cn-shared',
-          count: 3,
-          startTime: now,
-        },
-      ],
+      catches,
       now,
       undefined,
       undefined,
       {},
-      [
-        {
-          realmId: 'r-office',
-          kind: 'canary',
-          wireKind: 'canary',
-          targetKey: ANCHOR_DELETED,
-          issuer: 'cli',
-          since: now,
-          notAfter: null,
-          spec: { rules: [{ id: 'cn-shared' }] },
-          ruleIds: ['cn-shared'],
-        },
-      ],
+      cliWire,
       new Set(),
       true,
       new Set(),
@@ -3823,5 +3825,25 @@ describe('buildDefenceOverview', () => {
       (b) => b.id === `cli-wire:r-office:canary:${ANCHOR_DELETED}`,
     );
     expect(unresolved?.catches24h).toBe(0);
+
+    // Live positive control: without revokedNodes, the catch is attributed to the unresolved binding.
+    const overviewWithoutRevoked = buildDefenceOverview(
+      [],
+      [],
+      catches,
+      now,
+      undefined,
+      undefined,
+      {},
+      cliWire,
+      new Set(),
+      true,
+      new Set(),
+      [],
+    );
+    const unresolvedWithoutRevoked = overviewWithoutRevoked.bindings.find(
+      (b) => b.id === `cli-wire:r-office:canary:${ANCHOR_DELETED}`,
+    );
+    expect(unresolvedWithoutRevoked?.catches24h).toBe(3);
   });
 });
