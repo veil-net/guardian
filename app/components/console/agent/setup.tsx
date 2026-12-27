@@ -371,7 +371,7 @@ function AgentRealms({
             ref={pencil}
             label="the agent's realms"
             onClick={open}
-            disabled={task ? undefined : `Turn ${productTask === "hunt" ? "Intrusion agent" : "PQC agent"} on first: its realms change with it.`}
+            disabled={task ? undefined : `Turn ${productTask === "hunt" ? "Intrusion Agent" : "PQC agent"} on first: its realms change with it.`}
           />
         </motion.span>
       )}

@@ -41,7 +41,7 @@ export interface ApiDefenceBinding {
   realmId: string
   kind: DefenceMechanism
   layer: DefenceLayer
-  scope?: "realm" | "node"
+  scope: "realm" | "node"
   title: string
   source: DefenceBindingSource
   managed: boolean

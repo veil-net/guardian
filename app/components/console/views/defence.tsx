@@ -69,6 +69,7 @@ import {
   tableHead,
   tableHeadRow,
   TableRows,
+  toPageTop,
   UnderlineTabs,
 } from "@/components/console/primitives"
 import { RealmScope, useScopedParams } from "@/components/console/realm-scope"
@@ -94,6 +95,7 @@ import { useCreatePolicy, useDeletePolicy, useExtendPolicy } from "@/hooks/use-p
 import type { ApiPolicy } from "@/lib/guardian/api-types"
 import { isValidCidr, SAFE_BINDING_ID } from "@/lib/guardian/control"
 import { ago, ftime, getNow, plural } from "@/lib/guardian/format"
+import { computeBindingTtl } from "@/lib/guardian/policies"
 import { toneBadge, type Tone } from "@/lib/guardian/tone"
 
 const MECH_LABEL: Record<DefenceMechanism, string> = {
@@ -146,49 +148,15 @@ const SEVERITY_TONE: Record<ApiDefenceCatch["severity"], Tone> = {
 }
 
 const NODE_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
-const EXPIRING_SOON_MS = 30 * 60_000
 const catchCount = (n: number) => `${n} ${n === 1 ? "catch" : "catches"}`
 const utf8Bytes = (s: string) => new TextEncoder().encode(s).length
 
 function isRealmWideBinding(b: ApiDefenceBinding): boolean {
-  return !b.nodeId && (b.scope !== undefined ? b.scope === "realm" : b.nodeName === "Realm-wide")
+  return !b.nodeId && b.scope === "realm"
 }
 
 function isUnresolvedNodeBinding(b: ApiDefenceBinding): boolean {
   return !b.nodeId && !isRealmWideBinding(b)
-}
-
-function computeBindingTtl(
-  notAfter: string | null,
-  createdAt: string | undefined,
-  nowMs: number,
-): { status: "active" | "expiring"; ttlLabel: string; ttlPct: number } {
-  if (!notAfter) {
-    return { status: "active", ttlLabel: "Persistent", ttlPct: 100 }
-  }
-  const endMs = Date.parse(notAfter)
-  if (!Number.isFinite(endMs)) {
-    return { status: "active", ttlLabel: "Persistent", ttlPct: 100 }
-  }
-  const rem = endMs - nowMs
-  if (rem <= 0) {
-    return { status: "expiring", ttlLabel: "Expired", ttlPct: 0 }
-  }
-  const startMs = createdAt ? Date.parse(createdAt) : Number.NaN
-  const total = Number.isFinite(startMs) ? Math.max(1, endMs - startMs) : Math.max(1, rem)
-  const ttlPct = Math.max(0, Math.min(100, Math.round((rem / total) * 100)))
-  const mins = Math.ceil(rem / 60_000)
-  const ttlLabel =
-    mins < 60
-      ? `Ends in ${mins}m`
-      : mins < 1440
-        ? `Ends in ${Math.floor(mins / 60)}h ${mins % 60}m`
-        : `Ends in ${Math.floor(mins / 1440)}d`
-  return {
-    status: rem <= EXPIRING_SOON_MS ? "expiring" : "active",
-    ttlLabel,
-    ttlPct,
-  }
 }
 
 function defenceNodesOf(nodes: NodeView[]): NodeView[] {
@@ -659,16 +627,10 @@ function DefenceProtectionsInner() {
   const [deleteTarget, setDeleteTarget] = React.useState<ApiDefenceBinding | null>(null)
 
   const realmScope = scope !== ALL_REALMS ? scope : undefined
-  const [prevRealmScope, setPrevRealmScope] = React.useState(realmScope)
-  if (prevRealmScope !== realmScope) {
-    setPrevRealmScope(realmScope)
-    setSelectedId(null)
-    setSelectedSnapshot(null)
-    setDeleteTarget(null)
-  }
-  const [prevTab, setPrevTab] = React.useState(params.tab)
-  if (prevTab !== params.tab) {
-    setPrevTab(params.tab)
+  const selectionResetKey = `${realmScope ?? ""}\0${params.tab}`
+  const [prevSelectionResetKey, setPrevSelectionResetKey] = React.useState(selectionResetKey)
+  if (prevSelectionResetKey !== selectionResetKey) {
+    setPrevSelectionResetKey(selectionResetKey)
     setSelectedId(null)
     setSelectedSnapshot(null)
     setDeleteTarget(null)
@@ -682,47 +644,80 @@ function DefenceProtectionsInner() {
     setSelectedSnapshot(null)
   }
   const [searchDraft, setSearchDraft] = React.useState(params.q)
+  const [lastSentQ, setLastSentQ] = React.useState<string | null>(null)
   const [prevParamQ, setPrevParamQ] = React.useState(params.q)
+  const searchTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null)
+  const lastSentQRef = React.useRef<string | null>(null)
+  const prevEffectQRef = React.useRef(params.q)
+  const cancelSearchTimer = () => {
+    if (searchTimerRef.current !== null) {
+      clearTimeout(searchTimerRef.current)
+      searchTimerRef.current = null
+    }
+  }
   if (params.q !== prevParamQ) {
     setPrevParamQ(params.q)
-    if (searchDraft.trim() !== params.q) {
+    if (lastSentQ !== null && params.q === lastSentQ) {
+      setLastSentQ(null)
+    } else {
+      setLastSentQ(null)
       setSearchDraft(params.q)
     }
   }
-  const searchTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null)
   React.useEffect(() => {
-    if (searchTimerRef.current !== null) {
-      clearTimeout(searchTimerRef.current)
-      searchTimerRef.current = null
+    const prevQ = prevEffectQRef.current
+    prevEffectQRef.current = params.q
+    if (params.q === prevQ) return
+    if (lastSentQRef.current !== null && params.q === lastSentQRef.current) {
+      lastSentQRef.current = null
+      return
     }
+    lastSentQRef.current = null
+    cancelSearchTimer()
   }, [params.q])
-  React.useEffect(
-    () => () => {
-      if (searchTimerRef.current !== null) clearTimeout(searchTimerRef.current)
-    },
-    [],
-  )
-  const flushSearch = (next: string) => {
-    if (searchTimerRef.current !== null) {
-      clearTimeout(searchTimerRef.current)
-      searchTimerRef.current = null
+  React.useEffect(() => {
+    const onPopState = () => {
+      cancelSearchTimer()
+      lastSentQRef.current = null
+      setLastSentQ(null)
+      const urlQ = new URLSearchParams(window.location.search).get("q") ?? ""
+      setSearchDraft(urlQ)
     }
+    window.addEventListener("popstate", onPopState)
+    return () => {
+      window.removeEventListener("popstate", onPopState)
+      cancelSearchTimer()
+    }
+  }, [])
+  const flushSearch = (next: string) => {
+    cancelSearchTimer()
     setSearchDraft(next)
-    if (next.trim() !== params.q.trim()) set({ q: next })
+    const trimmed = next.trim()
+    if (trimmed !== params.q.trim() || lastSentQRef.current !== null) {
+      lastSentQRef.current = trimmed
+      setLastSentQ(trimmed)
+      set({ q: next })
+    }
   }
   const handleSearchChange = (next: string) => {
     setSearchDraft(next)
-    if (searchTimerRef.current !== null) {
-      clearTimeout(searchTimerRef.current)
-      searchTimerRef.current = null
-    }
+    cancelSearchTimer()
     if (next === "") {
-      if (params.q !== "") set({ q: "" })
+      if (params.q !== "" || lastSentQRef.current !== null) {
+        lastSentQRef.current = ""
+        setLastSentQ("")
+        set({ q: "" })
+      }
       return
     }
     searchTimerRef.current = setTimeout(() => {
       searchTimerRef.current = null
-      set({ q: next })
+      const trimmed = next.trim()
+      if (trimmed !== params.q.trim() || lastSentQRef.current !== null) {
+        lastSentQRef.current = trimmed
+        setLastSentQ(trimmed)
+        set({ q: next })
+      }
     }, 250)
   }
   const nodeOptions = g.active
@@ -826,11 +821,12 @@ function DefenceProtectionsInner() {
     Boolean(validNode)
   const hasFilters = hasActiveFilters || Boolean(searchDraft.trim())
   const clearFilters = () => {
-    if (searchTimerRef.current !== null) {
-      clearTimeout(searchTimerRef.current)
-      searchTimerRef.current = null
-    }
+    cancelSearchTimer()
     setSearchDraft("")
+    if (params.q !== "" || lastSentQRef.current !== null) {
+      lastSentQRef.current = ""
+      setLastSentQ("")
+    }
     set({ q: "", kind: "", source: "all", node: "" })
     setPage(1)
   }
@@ -840,6 +836,7 @@ function DefenceProtectionsInner() {
     clearSelected()
     setDeleteTarget(null)
     setPage(1)
+    toPageTop()
     const nextMechanisms = nextTab === "host" ? HOST_MECHANISMS : ACTIVE_MECHANISMS
     const nextKind: DefenceMechanism | "" =
       params.kind && nextMechanisms.includes(params.kind) ? params.kind : ""
