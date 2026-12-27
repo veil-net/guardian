@@ -98,7 +98,7 @@ import {
   type ApiDataOpKind,
   type ApiDataSimulationResult,
 } from "@/lib/guardian/data"
-import { ftime, short } from "@/lib/guardian/format"
+import { ftime, getNow, short } from "@/lib/guardian/format"
 import { toneBadge } from "@/lib/guardian/tone"
 
 type FilterKind = "all" | "protected" | "unprotected" | "locked" | "canary"
@@ -1282,7 +1282,7 @@ function LockBucketDialog({
     const notAfter =
       mode === "worm" && indefinite
         ? null
-        : new Date(Date.now() + ttlMinutes * 60_000).toISOString()
+        : new Date(getNow() + ttlMinutes * 60_000).toISOString()
     create.mutate(
       {
         bucket: bucketName,

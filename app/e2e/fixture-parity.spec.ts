@@ -626,3 +626,43 @@ test("GET /defence/protections filters, layer split, RBAC, overlayCliBindings de
     expect(res.body.message, `POST jit extend msg ${JSON.stringify(badBody)}`).toMatch(rfc3339Msg)
   }
 })
+
+test("fixture-data uses FIXTURE_NOW consistently for bucket, ACL, and freeze timestamps and expiry", () => {
+  const api = backend()
+  const nowIso = new Date(FIXTURE_NOW).toISOString()
+  const plus1h = new Date(FIXTURE_NOW + 3_600_000).toISOString()
+
+  const bucket = api("POST", "/realms/office/data/buckets", { name: "clock-check" }, ADMIN)
+  expect(bucket.status).toBe(200)
+  expect(bucket.body.createdAt).toBe(nowIso)
+  expect(bucket.body.updatedAt).toBe(nowIso)
+
+  const acl = api(
+    "POST",
+    "/realms/office/data/acls",
+    {
+      name: "clock-check ACL",
+      notAfter: plus1h,
+      spec: { id: "acl-clock", bucket: "clock-check", defaultDeny: true, rules: [] },
+    },
+    ADMIN,
+  )
+  expect(acl.status).toBe(200)
+  expect(acl.body.createdAt).toBe(nowIso)
+  expect(acl.body.publishedAt).toBe(nowIso)
+  // Must remain active after sweepExpired runs on GET /acls.
+  const listedAcls = api("GET", "/realms/office/data/acls", undefined, ADMIN)
+  expect(listedAcls.status).toBe(200)
+  expect(listedAcls.body.some((a: { id: string }) => a.id === acl.body.id)).toBe(true)
+
+  const nodes = api("GET", "/realms/office/nodes", undefined, ADMIN).body as { anchorId: string }[]
+  const freeze = api(
+    "POST",
+    "/realms/office/data/freezes",
+    { bucket: "clock-check", suspect: nodes[0]!.anchorId, reason: "clock test", notAfter: plus1h },
+    ADMIN,
+  )
+  expect(freeze.status).toBe(200)
+  expect(freeze.body.createdAt).toBe(nowIso)
+  expect(freeze.body.publishedAt).toBe(nowIso)
+})
