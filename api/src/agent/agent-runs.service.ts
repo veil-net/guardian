@@ -295,7 +295,7 @@ export class AgentRunsService
     if (realm && readable !== null && !readable.includes(realm)) {
       throw new ForbiddenException(`Realm ${realm} is not one you may see.`);
     }
-    if (!agent) return null;
+    if (!agent?.account) return null;
     const realmsOf = (
       await this.covering(agent, readable, await this.activeRealms())
     ).filter((r) => !realm || r.id === realm);
@@ -358,7 +358,7 @@ export class AgentRunsService
         owner: agent.ownerSubject,
         ownerName: agent.ownerName,
         account: agent.account,
-        blockNodes: agent.blockNodes,
+        blockNodes: agent.account ? agent.blockNodes : false,
         tasks: await this.stateOf(agent, readable, tasks, realmsOnce),
       })),
     );
@@ -381,21 +381,23 @@ export class AgentRunsService
     activeRealms: () => Promise<ActiveRealm[]>,
   ): Promise<TaskState[]> {
     const scope = scopeOf(readable);
+    const live = agent?.account != null;
     const out: TaskState[] = [];
     // The realms the agent covers, read once for all its tasks.
     let realmsOfAgent: Promise<ActiveRealm[]> | undefined;
     for (const task of tasks) {
-      const { cadenceMinutes, enabled } = agent?.tasks[task] ?? {
+      const { cadenceMinutes, enabled: rawEnabled } = agent?.tasks[task] ?? {
         cadenceMinutes: DEFAULT_CADENCE[task],
         enabled: false,
       };
+      const enabled = live && rawEnabled;
       const lastCheckIn =
         agent && scope
           ? await this.latest(agent.ownerSubject, task, scope, readable)
           : null;
       let due: number | null = null;
       let behind: string | null = null;
-      if (agent && lastCheckIn && enabled) {
+      if (agent && live && lastCheckIn && enabled) {
         const realmsOf = await (realmsOfAgent ??= activeRealms().then(
           (active) => this.covering(agent, readable, active),
         ));
@@ -642,15 +644,16 @@ function furthestBehind(
     });
 }
 
-/** The active realms an agent covers that the caller sees: its own, every one for an agent of every realm. */
+/** The active realms an agent covers that the caller sees: its own, every one for an agent of every realm, none once revoked. */
 function covered(
   agent: Agent,
   readable: string[] | null,
   active: readonly ActiveRealm[],
 ): ActiveRealm[] {
-  const scope = agent.account?.realmScope;
-  const own = scope === 'specific' ? agent.account!.realmIds : null;
-  const creator = scope === 'own-created' ? agent.account!.subject : null;
+  if (!agent.account) return [];
+  const scope = agent.account.realmScope;
+  const own = scope === 'specific' ? agent.account.realmIds : null;
+  const creator = scope === 'own-created' ? agent.account.subject : null;
   return active.filter(
     (r) =>
       (own === null || own.includes(r.id)) &&
