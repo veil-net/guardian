@@ -101,6 +101,8 @@ export function useIdpMutations() {
           ...jsonBody(body),
         }),
       ),
+    // Request variables may carry clientSecret, webhookSecret, or scimToken; never retain in mutation cache.
+    gcTime: 0,
     onSuccess: () => invalidateKeys(idpKeys.status, idpKeys.connectors),
   })
 
@@ -112,6 +114,8 @@ export function useIdpMutations() {
           ...jsonBody(body),
         }),
       ),
+    // Request variables may carry clientSecret, webhookSecret, or scimToken; never retain in mutation cache.
+    gcTime: 0,
     onSuccess: () => invalidateKeys(idpKeys.connectors),
   })
 
@@ -203,6 +207,8 @@ export function useIdpMutations() {
           ...jsonBody(body),
         }),
       ),
+    // Request variables may carry authToken; never retain in mutation cache.
+    gcTime: 0,
     onSuccess: () => invalidateKeys(idpKeys.siem),
   })
 
