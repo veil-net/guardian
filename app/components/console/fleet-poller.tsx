@@ -7,10 +7,15 @@ import { useUiStore } from "@/stores/ui"
 
 /**
  * The pages that show what each node reports now, or the blocks in force: the
- * Overview's figures, Protect's overview, the nodes, telemetry, access, an
+ * Overview's figures, Network's overview, the nodes, telemetry, access, an
  * overlay realm.
  */
-const FLEET_PAGES = /^\/(overview|protect|protect\/nodes|protect\/telemetry|protect\/access|protect\/realms\/[^/]+)$/
+const FLEET_PAGES = /^\/(overview|network|network\/nodes|network\/telemetry|network\/access|network\/realms\/[^/]+)$/
+
+/** Whether `pathname` shows live fleet state that `FleetPoller` should poll. */
+export function isFleetPage(pathname: string): boolean {
+  return FLEET_PAGES.test(pathname)
+}
 
 /**
  * Keeps the open console current: the one place its reads are polled from, so
@@ -22,6 +27,6 @@ export function FleetPoller({ fleet = true }: { fleet?: boolean }) {
   const pathname = usePathname()
   // A node's sheet opens over any page, and shows its block.
   const sheetOpen = useUiStore((s) => s.drawer !== null)
-  useFleetPolling({ fleet: fleet && (sheetOpen || FLEET_PAGES.test(pathname)) })
+  useFleetPolling({ fleet: fleet && (sheetOpen || isFleetPage(pathname)) })
   return null
 }
