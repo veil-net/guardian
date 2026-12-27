@@ -534,6 +534,39 @@ export function ManageIntegrationsView() {
     }
   }
 
+  const renderDeleteButton = (
+    target: { kind: "connector" | "link" | "mapping" | "forwarder"; id: string; name: string },
+    ariaLabel: string,
+    tooltip: string,
+  ) => (
+    <Tooltip>
+      <TooltipTrigger
+        render={
+          <Button
+            size="icon-sm"
+            variant="ghost"
+            className="max-md:size-11"
+            aria-label={ariaLabel}
+            onClick={() => {
+              setDeleteError(null)
+              setPendingDelete(target)
+            }}
+          />
+        }
+      >
+        <Trash2Icon className="size-3.5" />
+      </TooltipTrigger>
+      <TooltipContent>{tooltip}</TooltipContent>
+    </Tooltip>
+  )
+
+  const renderEnabledStatus = (enabled: boolean) => (
+    <span className="inline-flex items-center gap-1.5 text-xs font-normal text-muted-foreground">
+      <StatusDot tone={enabled ? "ok" : "muted"} />
+      {enabled ? "Enabled" : "Disabled"}
+    </span>
+  )
+
   const renderConnectorActions = (c: IdpConnectorView) => {
     const syncingThis = mut.syncConnector.isPending && mut.syncConnector.variables === c.id
     const disabledReason = !c.enabled
@@ -573,25 +606,7 @@ export function ManageIntegrationsView() {
             )}
           </Button>
         </Blocked>
-        <Tooltip>
-          <TooltipTrigger
-            render={
-              <Button
-                size="icon-sm"
-                variant="ghost"
-                className="max-md:size-11"
-                aria-label={`Delete connector ${c.name}`}
-                onClick={() => {
-                  setDeleteError(null)
-                  setPendingDelete({ kind: "connector", id: c.id, name: c.name })
-                }}
-              />
-            }
-          >
-            <Trash2Icon className="size-3.5" />
-          </TooltipTrigger>
-          <TooltipContent>Delete connector</TooltipContent>
-        </Tooltip>
+        {renderDeleteButton({ kind: "connector", id: c.id, name: c.name }, `Delete connector ${c.name}`, "Delete connector")}
       </div>
     )
   }
@@ -600,25 +615,7 @@ export function ManageIntegrationsView() {
     const label = nodeName(l.nodeId)
     return (
       <div className="flex flex-wrap items-center gap-2 md:flex-nowrap md:justify-end md:gap-1">
-        <Tooltip>
-          <TooltipTrigger
-            render={
-              <Button
-                size="icon-sm"
-                variant="ghost"
-                className="max-md:size-11"
-                aria-label={`Remove link for ${label}`}
-                onClick={() => {
-                  setDeleteError(null)
-                  setPendingDelete({ kind: "link", id: l.id, name: label })
-                }}
-              />
-            }
-          >
-            <Trash2Icon className="size-3.5" />
-          </TooltipTrigger>
-          <TooltipContent>Remove identity link</TooltipContent>
-        </Tooltip>
+        {renderDeleteButton({ kind: "link", id: l.id, name: label }, `Remove link for ${label}`, "Remove identity link")}
       </div>
     )
   }
@@ -651,25 +648,7 @@ export function ManageIntegrationsView() {
       >
         <PlayIcon className="size-3.5" /> Compile
       </Button>
-      <Tooltip>
-        <TooltipTrigger
-          render={
-            <Button
-              size="icon-sm"
-              variant="ghost"
-              className="max-md:size-11"
-              aria-label={`Delete mapping ${m.groupName}`}
-              onClick={() => {
-                setDeleteError(null)
-                setPendingDelete({ kind: "mapping", id: m.id, name: m.groupName })
-              }}
-            />
-          }
-        >
-          <Trash2Icon className="size-3.5" />
-        </TooltipTrigger>
-        <TooltipContent>Delete mapping</TooltipContent>
-      </Tooltip>
+      {renderDeleteButton({ kind: "mapping", id: m.id, name: m.groupName }, `Delete mapping ${m.groupName}`, "Delete mapping")}
     </div>
   )
 
@@ -708,25 +687,7 @@ export function ManageIntegrationsView() {
             )}
           </Button>
         </Blocked>
-        <Tooltip>
-          <TooltipTrigger
-            render={
-              <Button
-                size="icon-sm"
-                variant="ghost"
-                className="max-md:size-11"
-                aria-label={`Delete forwarder ${f.name}`}
-                onClick={() => {
-                  setDeleteError(null)
-                  setPendingDelete({ kind: "forwarder", id: f.id, name: f.name })
-                }}
-              />
-            }
-          >
-            <Trash2Icon className="size-3.5" />
-          </TooltipTrigger>
-          <TooltipContent>Delete forwarder</TooltipContent>
-        </Tooltip>
+        {renderDeleteButton({ kind: "forwarder", id: f.id, name: f.name }, `Delete forwarder ${f.name}`, "Delete forwarder")}
       </div>
     )
   }
@@ -832,10 +793,7 @@ export function ManageIntegrationsView() {
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <div className="flex min-w-0 flex-wrap items-center gap-2 font-medium">
                           <span className="truncate">{c.name}</span>
-                          <span className="inline-flex items-center gap-1.5 text-xs font-normal text-muted-foreground">
-                            <StatusDot tone={c.enabled ? "ok" : "muted"} />
-                            {c.enabled ? "Enabled" : "Disabled"}
-                          </span>
+                          {renderEnabledStatus(c.enabled)}
                         </div>
                         <span className="text-xs text-muted-foreground">{IDP_KIND_LABEL[c.kind]}</span>
                       </div>
@@ -873,10 +831,7 @@ export function ManageIntegrationsView() {
                         <TableCell className={tableCell}>
                           <div className="flex flex-wrap items-center gap-2 font-medium">
                             <span>{c.name}</span>
-                            <span className="inline-flex items-center gap-1.5 text-xs font-normal text-muted-foreground">
-                              <StatusDot tone={c.enabled ? "ok" : "muted"} />
-                              {c.enabled ? "Enabled" : "Disabled"}
-                            </span>
+                            {renderEnabledStatus(c.enabled)}
                           </div>
                           <div className="text-xs text-muted-foreground">{c.failMode}</div>
                         </TableCell>
@@ -1320,10 +1275,7 @@ export function ManageIntegrationsView() {
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <div className="flex min-w-0 flex-wrap items-center gap-2 font-medium">
                           <span className="truncate">{f.name}</span>
-                          <span className="inline-flex items-center gap-1.5 text-xs font-normal text-muted-foreground">
-                            <StatusDot tone={f.enabled ? "ok" : "muted"} />
-                            {f.enabled ? "Enabled" : "Disabled"}
-                          </span>
+                          {renderEnabledStatus(f.enabled)}
                         </div>
                         <span className="text-xs text-muted-foreground">{SIEM_KIND_LABEL[f.kind]}</span>
                       </div>
@@ -1353,10 +1305,7 @@ export function ManageIntegrationsView() {
                         <TableCell className={tableCell}>
                           <div className="flex flex-wrap items-center gap-2 font-medium">
                             <span>{f.name}</span>
-                            <span className="inline-flex items-center gap-1.5 text-xs font-normal text-muted-foreground">
-                              <StatusDot tone={f.enabled ? "ok" : "muted"} />
-                              {f.enabled ? "Enabled" : "Disabled"}
-                            </span>
+                            {renderEnabledStatus(f.enabled)}
                           </div>
                           <div className="font-mono text-xs text-muted-foreground">{f.endpointUrl}</div>
                         </TableCell>
