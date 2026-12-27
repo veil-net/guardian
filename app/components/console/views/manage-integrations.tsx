@@ -1747,7 +1747,7 @@ export function ManageIntegrationsView() {
                 {
                   key: "now",
                   when: "Now",
-                  what: "Refused if the target policy is paused (nothing removed, mapping kept). Otherwise removes this mapping's compiled rules from the active target policy; if no rules remain, deletes the policy unless it is explicitly default-allow and was created separately (in which case the empty policy stays).",
+                  what: "Refused if the target policy is paused (nothing removed, mapping kept). Otherwise removes this mapping's compiled rules from the active target policy; if no rules remain, deletes the policy unless it is explicitly default-allow and was not created by this mapping (in which case the empty policy stays).",
                 },
                 {
                   key: "kept",

@@ -157,7 +157,7 @@ test.describe("Manage -> Integrations (PR 5)", () => {
     const mappingDialog = dialog(page, "Delete policy mapping")
     await expect(mappingDialog).toBeVisible()
     await expect(mappingDialog).toContainText("Refused if the target policy is paused (nothing removed, mapping kept).")
-    await expect(mappingDialog).toContainText("Otherwise removes this mapping's compiled rules from the active target policy; if no rules remain, deletes the policy unless it is explicitly default-allow and was created separately (in which case the empty policy stays).")
+    await expect(mappingDialog).toContainText("Otherwise removes this mapping's compiled rules from the active target policy; if no rules remain, deletes the policy unless it is explicitly default-allow and was not created by this mapping (in which case the empty policy stays).")
     await expect(mappingDialog).not.toContainText("409")
     await expect(mappingDialog).toContainText("Cannot be undone")
     await expect(mappingDialog).not.toContainText("remain until replaced or removed")
