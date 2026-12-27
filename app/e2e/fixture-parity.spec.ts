@@ -347,13 +347,60 @@ test("extending a honeypot redirect policy requires node-control:write (admin on
     ADMIN
   )
   expect(missingPolicyBogusStatus.status).toBe(400)
+  for (const invalidDto of [{ notAfter: "not-a-date" }, { name: "   " }, { spec: "bad" }]) {
+    const missingPolicyInvalidDto = api(
+      "PUT",
+      "/realms/lab/policies/00000000-0000-4000-8000-000000000099",
+      invalidDto,
+      ADMIN
+    )
+    expect(missingPolicyInvalidDto.status).toBe(400)
+    const managerInvalidDto = api("PUT", `/realms/lab/policies/${id}`, invalidDto, MANAGER)
+    expect(managerInvalidDto.status).toBe(400)
+  }
   const invalidNotAfterBeforeTargets = api(
     "PUT",
     `/realms/lab/policies/${id}`,
-    { status: "active", notAfter: "not-a-date", spec: { honeypotNodeId: "n-missing", proto: 6 } },
+    { status: "active", notAfter: "not-a-date", spec: { honeypotNodeId: "00000000-0000-4000-8000-000000000099", proto: 99 } },
     ADMIN
   )
   expect(invalidNotAfterBeforeTargets.status).toBe(400)
+  expect(String(invalidNotAfterBeforeTargets.body.message)).toContain("notAfter")
+  expect(String(invalidNotAfterBeforeTargets.body.message)).toContain("RFC 3339")
+  const pastNotAfterBeforeTargets = api(
+    "PUT",
+    `/realms/lab/policies/${id}`,
+    {
+      status: "active",
+      notAfter: new Date(FIXTURE_NOW - 60_000).toISOString(),
+      spec: { honeypotNodeId: "00000000-0000-4000-8000-000000000099", proto: 6 },
+    },
+    ADMIN
+  )
+  expect(pastNotAfterBeforeTargets.status).toBe(400)
+  expect(String(pastNotAfterBeforeTargets.body.message)).toContain("notAfter")
+  const pausedPastNotAfter = api(
+    "PUT",
+    `/realms/lab/policies/${id}`,
+    { status: "paused", notAfter: new Date(FIXTURE_NOW - 60_000).toISOString() },
+    ADMIN
+  )
+  expect(pausedPastNotAfter.status).toBe(400)
+  const pausedTooFarNotAfter = api(
+    "PUT",
+    `/realms/lab/policies/${id}`,
+    { status: "paused", notAfter: "2200-01-01T00:00:00Z" },
+    ADMIN
+  )
+  expect(pausedTooFarNotAfter.status).toBe(400)
+  const pausedValidNotAfter = api(
+    "PUT",
+    `/realms/lab/policies/${id}`,
+    { status: "paused", notAfter: new Date(FIXTURE_NOW + 3_600_000).toISOString() },
+    ADMIN
+  )
+  expect(pausedValidNotAfter.status).toBe(200)
+  expect(api("PUT", `/realms/lab/policies/${id}`, { status: "active" }, ADMIN).status).toBe(200)
   const updateNonDefenceHp = api(
     "PUT",
     `/realms/lab/policies/${id}`,

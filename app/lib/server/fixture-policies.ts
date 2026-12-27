@@ -999,15 +999,29 @@ export function createFixturePolicies(deps: FixturePoliciesDeps) {
       }
 
       if (!sub) throw deps.refusal(404, "Not found")
-      if (
-        method === "PUT" &&
-        !action &&
-        body.status !== undefined &&
-        body.status !== null &&
-        body.status !== "active" &&
-        body.status !== "paused"
-      ) {
-        throw deps.refusal(400, "status must be one of the following values: active, paused")
+      let parsedPutNotAfter: string | null = null
+      if (method === "PUT" && !action) {
+        if (
+          body.name !== undefined &&
+          body.name !== null &&
+          (typeof body.name !== "string" || body.name.length < 1 || body.name.length > 128 || !/\S/.test(body.name))
+        ) {
+          throw deps.refusal(400, "name must not be blank")
+        }
+        if (body.spec !== undefined && body.spec !== null && !isRecord(body.spec)) {
+          throw deps.refusal(400, "spec must be an object")
+        }
+        if (body.notAfter !== undefined) {
+          parsedPutNotAfter = parseOptionalRfc3339(body.notAfter, "Policy notAfter")
+        }
+        if (
+          body.status !== undefined &&
+          body.status !== null &&
+          body.status !== "active" &&
+          body.status !== "paused"
+        ) {
+          throw deps.refusal(400, "status must be one of the following values: active, paused")
+        }
       }
       const row = policies.find((p) => p.realmId === realmId && p.id === sub)
       if (!row || row.status === "deleted") throw deps.refusal(404, "Policy not found.")
@@ -1023,11 +1037,8 @@ export function createFixturePolicies(deps: FixturePoliciesDeps) {
         }
         const prev = row.status
         const nextStatus = body.status === "active" || body.status === "paused" ? body.status : row.status
-        const nextNotAfter =
-          body.notAfter !== undefined
-            ? parseOptionalRfc3339(body.notAfter, `Active defense policy ${row.kind} notAfter`)
-            : row.notAfter
-        if (nextStatus === "active") {
+        const nextNotAfter = body.notAfter !== undefined ? parsedPutNotAfter : row.notAfter
+        if (body.notAfter !== undefined) {
           assertOptionalFuture(nextNotAfter, `Active defense policy ${row.kind}`)
         }
         const nextSpec = isRecord(body.spec) ? structuredClone(body.spec) : row.spec
@@ -1037,8 +1048,11 @@ export function createFixturePolicies(deps: FixturePoliciesDeps) {
         }
         if (nextStatus === "active") {
           resolveFixtureTargets(realmId, row.kind, row.targetNodeId, nextSpec)
+          if (body.notAfter === undefined) {
+            assertOptionalFuture(nextNotAfter, `Active defense policy ${row.kind}`)
+          }
         }
-        if (typeof body.name === "string" && body.name.trim()) row.name = body.name.trim()
+        if (typeof body.name === "string") row.name = body.name.trim()
         row.spec = nextSpec
         row.notAfter = nextNotAfter
         row.status = nextStatus
