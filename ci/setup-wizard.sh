@@ -1131,8 +1131,9 @@ PY
 }
 
 # ---------------------------------------------------------------------------
-# Case 23: validate_credential_file rejects boolean formatVersion and
-# timezone-naive notAfter/severedAt timestamps cleanly (no Python TypeError).
+# Case 23: validate_credential_file rejects boolean formatVersion,
+# timezone-naive notAfter/severedAt, and truthy non-string severedAt cleanly
+# (no Python TypeError/AttributeError).
 # ---------------------------------------------------------------------------
 test_credential_rejects_bool_format_version_and_naive_timestamps() {
   local dir="$WORK/cred-validation" out="" rc=0
@@ -1152,6 +1153,7 @@ def write_cred(name, patch):
 write_cred("bool-ver", {"formatVersion": True})
 write_cred("naive-notafter", {"notAfter": "2036-11-01T00:00:00"})
 write_cred("naive-severed", {"severedAt": "2036-11-01T00:00:00"})
+write_cred("nonstring-severed", {"severedAt": 12345})
 PY
 
   local sub_fail=0
@@ -1173,8 +1175,16 @@ PY
     fi
   done
 
+  rc=0
+  out="$(PATH="$WORK/bin:$PATH" bash "$dir/setup.sh" \
+    --no-start --non-interactive --credential "$WORK/nonstring-severed.credentials" 2>&1)" || rc=$?
+  if [ "$rc" -eq 0 ] || [ "$rc" -eq 99 ] || grep -qE "Traceback|AttributeError" <<<"$out" || ! grep -qF "not a timestamp" <<<"$out"; then
+    fail "non-string severedAt=12345 was not rejected cleanly with 'not a timestamp' (rc=$rc): $(tail -n 6 <<<"$out")"
+    sub_fail=1
+  fi
+
   if [ "$sub_fail" -eq 0 ]; then
-    ok "validate_credential_file rejects boolean formatVersion and offset-naive notAfter/severedAt cleanly"
+    ok "validate_credential_file rejects boolean formatVersion, offset-naive notAfter/severedAt, and non-string severedAt cleanly"
   fi
 }
 
