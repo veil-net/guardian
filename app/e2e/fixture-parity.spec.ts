@@ -336,6 +336,21 @@ test("GET /defence/overview omits internal ruleId/peer and preserves seeded attr
   expect(byTitle.get("SMB decoy canary")).toBe(1)
   expect(byTitle.get("Fake subnet mirage")).toBe(1)
   expect(byTitle.get("Field SSH canary")).toBe(1)
+  const protections = api("GET", "/defence/protections", undefined, ADMIN, "page=1&pageSize=20")
+  expect(protections.status).toBe(200)
+  expect(protections.body.items.length).toBeGreaterThan(0)
+  expect(protections.body.counts.guardian).toBeGreaterThan(0)
+  expect(protections.body.counts.cli).toBeGreaterThan(0)
+  const cliOnly = api("GET", "/defence/protections", undefined, ADMIN, "source=cli")
+  expect(cliOnly.status).toBe(200)
+  expect(cliOnly.body.items.length).toBeGreaterThan(0)
+  expect(cliOnly.body.items.every((b: { source: string; managed: boolean }) => b.source === "cli" && !b.managed)).toBe(true)
+  expect(cliOnly.body.items.some((b: { cliScope?: string }) => b.cliScope === "host")).toBe(true)
+  expect(cliOnly.body.items.some((b: { cliScope?: string; cliInspectCmd?: string }) => b.cliScope === "overlay" && b.cliInspectCmd === "conflux active-defense -kind freeze-egress")).toBe(true)
+  const guardianOnly = api("GET", "/defence/protections", undefined, ADMIN, "source=guardian")
+  expect(guardianOnly.status).toBe(200)
+  expect(guardianOnly.body.items.length).toBeGreaterThan(0)
+  expect(guardianOnly.body.items.every((b: { source: string; managed: boolean }) => b.source === "guardian" && b.managed)).toBe(true)
 })
 
 test("GET /defence/overview scopes non-canary ruleIds per suspect peer and ignores unmatched non-null ruleIds", () => {
@@ -379,4 +394,235 @@ test("GET /defence/overview scopes non-canary ruleIds per suspect peer and ignor
   )
   expect(byTitle.get("Ops colliding tarpit")).toBe(0)
   expect(byTitle.get("Gateway unmatched tarpit")).toBe(0)
+})
+
+test("GET /defence/protections filters, layer split, RBAC, overlayCliBindings dedupe, GET /defence/catches, and extend validation", () => {
+  const api = backend()
+
+  // Layer split, required scope field, tied id sort ordering, & layerCounts
+  const all = api("GET", "/defence/protections", undefined, ADMIN, "page=1&pageSize=50")
+  expect(all.status).toBe(200)
+  expect(all.body.layerCounts.active).toBeGreaterThan(0)
+  expect(all.body.layerCounts.host).toBeGreaterThan(0)
+  expect(all.body.layerCounts.active + all.body.layerCounts.host).toBe(all.body.total)
+  for (const b of all.body.items as Array<{ nodeId: string; scope?: string }>) {
+    expect(b.scope === "realm" || b.scope === "node").toBe(true)
+    if (!b.nodeId) expect(b.scope).toBe("realm")
+    else expect(b.scope).toBe("node")
+  }
+  const allItems = all.body.items as Array<{ id: string; title: string; catches24h: number }>
+  const expectedSorted = [...allItems].sort(
+    (a, b) => b.catches24h - a.catches24h || a.title.localeCompare(b.title) || a.id.localeCompare(b.id),
+  )
+  expect(allItems.map((b) => b.id)).toEqual(expectedSorted.map((b) => b.id))
+  // Verify id ASC tie-breaking across all sort modes when catches24h and title match.
+  // Note: fixture-policies.ts appends monotonically increasing UUIDs (nextUuid), so
+  // inline tests cannot inject a reversed-order pair without editing fixture source.
+  const tiedA = api(
+    "POST",
+    "/realms/lab/policies",
+    { kind: "tarpit", name: "Tied title", targetNodeId: "n-bench-1", spec: { windowSize: 16 } },
+    ADMIN,
+  )
+  const tiedB = api(
+    "POST",
+    "/realms/lab/policies",
+    { kind: "tarpit", name: "Tied title", targetNodeId: "n-bench-2", spec: { windowSize: 16 } },
+    ADMIN,
+  )
+  expect(tiedA.status).toBe(200)
+  expect(tiedB.status).toBe(200)
+  for (const sort of ["catches_desc", "catches_asc", "title_asc", "title_desc"] as const) {
+    const tiedRes = api("GET", "/defence/protections", undefined, ADMIN, `q=Tied+title&sort=${sort}`)
+    const tiedIds = (tiedRes.body.items as Array<{ id: string }>).map((b) => b.id)
+    expect(tiedIds, sort).toEqual([tiedA.body.id, tiedB.body.id].sort((a, b) => a.localeCompare(b)))
+  }
+  expect(api("DELETE", `/realms/lab/policies/${tiedA.body.id}`, undefined, ADMIN).status).toBe(200)
+  expect(api("DELETE", `/realms/lab/policies/${tiedB.body.id}`, undefined, ADMIN).status).toBe(200)
+
+  const active = api("GET", "/defence/protections", undefined, ADMIN, "layer=active&pageSize=50")
+  expect(active.status).toBe(200)
+  expect(active.body.items.length).toBeGreaterThan(0)
+  expect(active.body.items.every((b: { layer: string }) => b.layer === "active")).toBe(true)
+  expect(active.body.items.some((b: { bindingId?: string }) => b.bindingId === "cli-freeze-ws-ops-02")).toBe(true)
+  expect(active.body.items.some((b: { bindingId?: string }) => b.bindingId === "cli-rdp-decoy")).toBe(false)
+  expect(active.body.layerCounts).toEqual(all.body.layerCounts)
+
+  const host = api("GET", "/defence/protections", undefined, ADMIN, "layer=host&pageSize=50")
+  expect(host.status).toBe(200)
+  expect(host.body.items.length).toBeGreaterThan(0)
+  expect(host.body.items.every((b: { layer: string }) => b.layer === "host")).toBe(true)
+  expect(host.body.items.some((b: { bindingId?: string }) => b.bindingId === "cli-rdp-decoy")).toBe(true)
+  expect(host.body.items.some((b: { bindingId?: string }) => b.bindingId === "cli-freeze-ws-ops-02")).toBe(false)
+  expect(host.body.layerCounts).toEqual(all.body.layerCounts)
+
+  // Filters: q, realm, kind, node, sort, out-of-range page
+  const byQ = api("GET", "/defence/protections", undefined, ADMIN, "q=tarpit")
+  expect(byQ.body.items.length).toBeGreaterThan(0)
+  expect(byQ.body.items.every((b: { title: string; kind: string }) => `${b.title} ${b.kind}`.toLowerCase().includes("tarpit"))).toBe(true)
+  const byRealm = api("GET", "/defence/protections", undefined, ADMIN, "realm=field")
+  expect(byRealm.body.items.length).toBeGreaterThan(0)
+  expect(byRealm.body.items.every((b: { realmId: string }) => b.realmId === "field")).toBe(true)
+  const byKind = api("GET", "/defence/protections", undefined, ADMIN, "kind=canary")
+  expect(byKind.body.items.length).toBeGreaterThan(0)
+  expect(byKind.body.items.every((b: { kind: string }) => b.kind === "canary")).toBe(true)
+  const byNode = api("GET", "/defence/protections", undefined, ADMIN, "node=n-gateway-1")
+  expect(byNode.body.items.length).toBeGreaterThan(0)
+  expect(byNode.body.items.every((b: { nodeId: string }) => b.nodeId === "n-gateway-1")).toBe(true)
+  const asc = api("GET", "/defence/protections", undefined, ADMIN, "sort=catches_asc")
+  const vals = (asc.body.items as Array<{ catches24h: number }>).map((b) => b.catches24h)
+  expect(vals).toEqual([...vals].sort((a, b) => a - b))
+  const oob = api("GET", "/defence/protections", undefined, ADMIN, "page=99&pageSize=20")
+  expect(oob.status).toBe(200)
+  expect(oob.body.items).toEqual([])
+  expect(oob.body.total).toBe(all.body.total)
+
+  // RBAC: scoped manager sees only lab (none of office/field), auditor is read-only, user gets 403
+  const scopedEmpty = api("GET", "/defence/protections", undefined, SCOPED)
+  expect(scopedEmpty.status).toBe(200)
+  expect(scopedEmpty.body.items).toEqual([])
+  const labPolicy = api(
+    "POST",
+    "/realms/lab/policies",
+    {
+      kind: "tarpit",
+      name: "Lab tarpit",
+      targetNodeId: "n-bench-1",
+      spec: { id: "tp-lab-1", dstPrefix: "10.30.0.1/32", portMin: 22, portMax: 22, windowSize: 16 },
+    },
+    SCOPED
+  )
+  expect(labPolicy.status).toBe(200)
+  const scoped = api("GET", "/defence/protections", undefined, SCOPED)
+  expect(scoped.status).toBe(200)
+  expect(scoped.body.items.length).toBeGreaterThan(0)
+  expect(scoped.body.items.every((b: { realmId: string }) => b.realmId === "lab")).toBe(true)
+  expect(api("GET", "/defence/protections", undefined, { role: "auditor" }).status).toBe(200)
+  expect(api("GET", "/defence/catches", undefined, { role: "auditor" }).status).toBe(200)
+  expect(api("POST", "/realms/office/policies", { kind: "tarpit", name: "x", targetNodeId: "n-gateway-1", spec: {} }, { role: "auditor" }).status).toBe(403)
+  expect(api("GET", "/defence/protections", undefined, USER).status).toBe(403)
+  expect(api("GET", "/defence/catches", undefined, USER).status).toBe(403)
+
+  // GET /defence/catches scoping & limit validation
+  const catchesAll = api("GET", "/defence/catches", undefined, ADMIN, "limit=2")
+  expect(catchesAll.status).toBe(200)
+  expect(catchesAll.body.catches).toHaveLength(2)
+  for (const badLimit of ["0", "101", "-1", "1.5", "abc", ""]) {
+    expect(api("GET", "/defence/catches", undefined, ADMIN, `limit=${badLimit}`).status, `limit=${badLimit}`).toBe(400)
+  }
+  const catchesNode = api("GET", "/defence/catches", undefined, ADMIN, "realm=office&node=n-gateway-1")
+  expect(catchesNode.status).toBe(200)
+  expect(catchesNode.body.catches.length).toBeGreaterThan(0)
+  expect(catchesNode.body.catches.every((c: { realmId: string; nodeId: string }) => c.realmId === "office" && c.nodeId === "n-gateway-1")).toBe(true)
+  const catchesScoped = api("GET", "/defence/catches", undefined, SCOPED, "realm=office")
+  expect(catchesScoped.status).toBe(200)
+  expect(catchesScoped.body.catches).toEqual([])
+
+  // overlayCliBindings omits cliRemoveCmd when fixture anchorId fails ANCHOR_ID, and dedupes when Guardian freeze-egress is created
+  const beforeDedupe = api("GET", "/defence/protections", undefined, ADMIN, "layer=active&node=n-ws-ops-02")
+  const overlayItem = (beforeDedupe.body.items as Array<{ source: string; bindingId?: string; cliRemoveCmd?: string }>).find(
+    (b) => b.source === "cli" && b.bindingId === "cli-freeze-ws-ops-02",
+  )
+  expect(overlayItem).toBeDefined()
+  expect(overlayItem?.cliRemoveCmd).toBeUndefined()
+  const freezeCreated = api(
+    "POST",
+    "/realms/office/policies",
+    {
+      kind: "freeze-egress",
+      name: "Guardian freeze ws-ops-02",
+      targetNodeId: "n-ws-ops-02",
+      notAfter: new Date(FIXTURE_NOW + 3_600_000).toISOString(),
+      spec: { reason: "contained" },
+    },
+    ADMIN
+  )
+  expect(freezeCreated.status).toBe(200)
+  const afterDedupe = api("GET", "/defence/protections", undefined, ADMIN, "layer=active&node=n-ws-ops-02")
+  expect(afterDedupe.body.items.some((b: { source: string; bindingId?: string }) => b.source === "cli" && b.bindingId === "cli-freeze-ws-ops-02")).toBe(false)
+  expect(afterDedupe.body.items.some((b: { source: string; title: string }) => b.source === "guardian" && b.title === "Guardian freeze ws-ops-02")).toBe(true)
+
+  // POST .../extend and all 4 sibling policy/JIT routes reject invalid RFC 3339, "", whitespace, and non-strings with 400
+  const canaryId = "9a000000-0000-4000-8000-000000000014"
+  const badTimestamps: unknown[] = [
+    "",
+    "   ",
+    12345,
+    {},
+    "2027-02-30T00:00:00Z",
+    "2027-04-31T00:00:00Z",
+    "2027-01-01T24:00:00Z",
+    "2027-01-01T00:00:00.1234567890Z",
+    " 2027-01-01T00:00:00Z ",
+  ]
+  for (const badBody of [{}, { notAfter: null }, { notAfter: "2200-01-01T00:00:00Z" }, ...badTimestamps.map((v) => ({ notAfter: v }))]) {
+    const res = api("POST", `/realms/field/policies/${canaryId}/extend`, badBody, ADMIN)
+    expect(res.status, `policy extend ${JSON.stringify(badBody)}`).toBe(400)
+  }
+  const futureIso = new Date(FIXTURE_NOW + 3_600_000).toISOString()
+  const rfc3339Msg = /must be a non-empty RFC 3339 timestamp\./
+  for (const bad of badTimestamps) {
+    // 1. POST /realms/:id/policies
+    expect(
+      api(
+        "POST",
+        "/realms/office/policies",
+        { kind: "tarpit", name: "bad-ts", targetNodeId: "n-gateway-1", notAfter: bad, spec: { windowSize: 16 } },
+        ADMIN,
+      ).status,
+      `POST policies ${JSON.stringify(bad)}`,
+    ).toBe(400)
+    // 2. PUT /realms/:id/policies/:pid (even when status === "paused")
+    expect(
+      api("PUT", `/realms/field/policies/${canaryId}`, { status: "paused", notAfter: bad }, ADMIN).status,
+      `PUT policies paused ${JSON.stringify(bad)}`,
+    ).toBe(400)
+    // 3. POST /realms/:id/jit-grants/requests (notAfter & notBefore)
+    const jitBadNa = api(
+      "POST",
+      "/realms/office/jit-grants/requests",
+      { targetNodeId: "n-ws-ops-02", clientNodeId: "n-gateway-1", reason: "bad-ts", notAfter: bad },
+      ADMIN,
+    )
+    expect(jitBadNa.status, `POST jit notAfter ${JSON.stringify(bad)}`).toBe(400)
+    expect(jitBadNa.body.message, `POST jit notAfter msg ${JSON.stringify(bad)}`).toMatch(rfc3339Msg)
+    const jitBadNb = api(
+      "POST",
+      "/realms/office/jit-grants/requests",
+      { targetNodeId: "n-ws-ops-02", clientNodeId: "n-gateway-1", reason: "bad-nb", notBefore: bad, notAfter: futureIso },
+      ADMIN,
+    )
+    expect(jitBadNb.status, `POST jit notBefore ${JSON.stringify(bad)}`).toBe(400)
+    expect(jitBadNb.body.message, `POST jit notBefore msg ${JSON.stringify(bad)}`).toMatch(rfc3339Msg)
+  }
+  for (const badBody of [
+    { targetNodeId: "n-ws-ops-02", clientNodeId: "n-gateway-1", reason: "null-na", notAfter: null },
+    { targetNodeId: "n-ws-ops-02", clientNodeId: "n-gateway-1", reason: "omit-na" },
+  ]) {
+    const res = api("POST", "/realms/office/jit-grants/requests", badBody, ADMIN)
+    expect(res.status, `POST jit ${JSON.stringify(badBody)}`).toBe(400)
+    expect(res.body.message, `POST jit msg ${JSON.stringify(badBody)}`).toMatch(rfc3339Msg)
+  }
+  // Positive control: { notBefore: null } is accepted on POST /realms/:id/jit-grants/requests.
+  const nullNotBefore = api(
+    "POST",
+    "/realms/office/jit-grants/requests",
+    { targetNodeId: "n-ws-ops-02", clientNodeId: "n-gateway-1", reason: "null-nb-ok", notBefore: null, notAfter: futureIso },
+    ADMIN,
+  )
+  expect(nullNotBefore.status).toBe(200)
+  // 4. POST /realms/:id/jit-grants/:id/extend
+  const createdJit = api(
+    "POST",
+    "/realms/lab/jit-grants/requests",
+    { targetNodeId: "n-bench-1", clientNodeId: "n-bench-2", reason: "valid-jit", notAfter: futureIso },
+    SCOPED,
+  )
+  expect(createdJit.status).toBe(200)
+  expect(api("POST", `/realms/lab/jit-grants/${createdJit.body.id}/approve`, {}, ADMIN).status).toBe(200)
+  for (const badBody of [{}, { notAfter: null }, ...badTimestamps.map((notAfter) => ({ notAfter }))]) {
+    const res = api("POST", `/realms/lab/jit-grants/${createdJit.body.id}/extend`, badBody, ADMIN)
+    expect(res.status, `POST jit extend ${JSON.stringify(badBody)}`).toBe(400)
+    expect(res.body.message, `POST jit extend msg ${JSON.stringify(badBody)}`).toMatch(rfc3339Msg)
+  }
 })

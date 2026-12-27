@@ -1,5 +1,4 @@
 import {
-  BadRequestException,
   ConflictException,
   ForbiddenException,
   InternalServerErrorException,
@@ -12,19 +11,30 @@ import {
   type ServiceError,
 } from '@grpc/grpc-js';
 import { BinaryWriter } from '@bufbuild/protobuf/wire';
+import type { SQL } from 'drizzle-orm';
+import { PgDialect } from 'drizzle-orm/pg-core';
 
 import type { Actor } from '../common/actor';
 import { Reason, reasonToJSON } from '../anchor/gen/anchor/v1/common';
 import { GuardianRole, type GuardianPrincipal } from '../auth/roles';
 import type { Database } from '../database/database.module';
-import type { RealmPolicyRow, RealmPolicyStatus } from '../database/schema';
+import {
+  nodes,
+  realms,
+  type RealmPolicyRow,
+  type RealmPolicyStatus,
+} from '../database/schema';
 import type { AdminNodeClient } from '../observability/admin-node.client';
 import type { AdminNodeService } from '../observability/admin-node.service';
 import type { ControlEventsService } from '../realm-control/control-events.service';
 import type { RealmControlService } from '../realm-control/realm-control.service';
 import { PoliciesController } from './policies.controller';
-import { validatePolicySpec } from './policies.dto';
-import { PoliciesService } from './policies.service';
+import { ACTIVE_DEFENSE_KINDS, validatePolicySpec } from './policies.dto';
+import {
+  ACTIVE_DEFENSE_RENEW_AFTER_MS,
+  ACTIVE_DEFENSE_WIRE_LEASE_MS,
+  PoliciesService,
+} from './policies.service';
 import type { RealmAccessService } from '../auth/realm-access.service';
 
 const REALM_ID = '0b6c1a5e-0000-4000-8000-0000000000aa';
@@ -394,53 +404,82 @@ describe('PoliciesController & PoliciesService', () => {
     expect(JSON.stringify(asAdmin[0].spec)).toContain('alpha-compartment');
   });
 
-  it('enforces mandatory <= 7d TTL for active defense and allows manager tarpit but blocks manager redirect', async () => {
+  it('persists active defense policies with notAfter: null using a rolling wire lease and allows manager tarpit but blocks manager redirect', async () => {
     const h = makeHarness();
     const soon = new Date(Date.now() + 30 * 60_000).toISOString();
-    const tooLate = new Date(Date.now() + 8 * 86_400_000).toISOString();
+    const farFuture = new Date(Date.now() + 30 * 86_400_000).toISOString();
 
-    await expect(
-      h.controller.create(
-        REALM_ID,
-        {
-          kind: 'tarpit',
-          name: 'No TTL',
-          targetNodeId: NODE_A,
-          spec: {
-            id: 't1',
-            reason: 'scan',
-            windowSize: 0,
-            banner: '',
-            trickleIntervalMs: 0,
-          },
+    const persistentTarpit = await h.controller.create(
+      REALM_ID,
+      {
+        kind: 'tarpit',
+        name: 'Persistent tarpit',
+        targetNodeId: NODE_A,
+        notAfter: null,
+        spec: {
+          id: 't-persist',
+          reason: 'scan',
+          windowSize: 0,
+          banner: '',
+          trickleIntervalMs: 0,
         },
-        MANAGER,
-        ACTOR,
-      ),
-    ).rejects.toThrow(BadRequestException);
+      },
+      MANAGER,
+      ACTOR,
+    );
+    expect(persistentTarpit.notAfter).toBeNull();
+    const firstLease = h.adminClient.publishTarpit.mock.calls[0]?.[2];
+    const nowNs = BigInt(Date.now()) * 1_000_000n;
+    expect(firstLease).toBeGreaterThan(nowNs);
+    expect(firstLease).toBeLessThanOrEqual(
+      nowNs + BigInt(7 * 86_400_000) * 1_000_000n,
+    );
 
-    await expect(
-      h.controller.create(
-        REALM_ID,
-        {
-          kind: 'tarpit',
-          name: 'Too long',
-          targetNodeId: NODE_A,
-          notAfter: tooLate,
-          spec: {
-            id: 't1',
-            reason: 'scan',
-            windowSize: 0,
-            banner: '',
-            trickleIntervalMs: 0,
-          },
+    const longMirage = await h.controller.create(
+      REALM_ID,
+      {
+        kind: 'mirage',
+        name: 'Long mirage',
+        targetNodeId: NODE_A,
+        notAfter: farFuture,
+        spec: { id: 'm-long', prefixes: ['10.20.0.240/28'] },
+      },
+      MANAGER,
+      ACTOR,
+    );
+    expect(longMirage.notAfter).toBe(farFuture);
+    const mirageLease = h.adminClient.publishMirage.mock.calls[0]?.[2];
+    expect(mirageLease).toBeLessThanOrEqual(
+      nowNs + BigInt(7 * 86_400_000) * 1_000_000n,
+    );
+
+    // Canary supports persistent notAfterUnixNanos = 0n natively on the wire.
+    const persistentCanary = await h.controller.create(
+      REALM_ID,
+      {
+        kind: 'canary',
+        name: 'Persistent canary',
+        notAfter: null,
+        spec: {
+          rules: [
+            {
+              id: 'c-persist',
+              dstPrefix: '10.20.0.250/32',
+              proto: 6,
+              portMin: 445,
+              portMax: 445,
+              action: 'blackhole',
+            },
+          ],
         },
-        MANAGER,
-        ACTOR,
-      ),
-    ).rejects.toThrow(BadRequestException);
+      },
+      MANAGER,
+      ACTOR,
+    );
+    expect(persistentCanary.notAfter).toBeNull();
+    expect(h.adminClient.publishCanary.mock.calls[0]?.[2]).toBe(0n);
 
-    // Manager allowed for tarpit
+    // Manager allowed for tarpit with explicit finite TTL too
     const tp = await h.controller.create(
       REALM_ID,
       {
@@ -460,7 +499,11 @@ describe('PoliciesController & PoliciesService', () => {
       ACTOR,
     );
     expect(tp.kind).toBe('tarpit');
-    expect(h.adminClient.publishTarpit.mock.calls).toHaveLength(1);
+    expect(h.adminClient.publishTarpit.mock.calls).toHaveLength(2);
+
+    // Deleting a persistent protection stops it on the wire immediately.
+    await h.controller.remove(REALM_ID, persistentTarpit.id, MANAGER, ACTOR);
+    expect(h.adminClient.deleteTarpit.mock.calls).toHaveLength(1);
 
     // Manager forbidden for redirect
     await expect(
@@ -1783,5 +1826,486 @@ describe('PoliciesController & PoliciesService', () => {
       ['policy', 'defense'],
       expect.any(Function),
     );
+  });
+
+  it('renews rolling wire leases for stale persistent active-defense policies and skips deleted or fresh rows', async () => {
+    const h = makeHarness();
+    const now = new Date();
+    const stalePublishedAt = new Date(
+      now.getTime() - ACTIVE_DEFENSE_RENEW_AFTER_MS - 60_000,
+    );
+    const freshPublishedAt = new Date(now.getTime() - 60_000);
+
+    const staleTarpit = await h.controller.create(
+      REALM_ID,
+      {
+        kind: 'tarpit',
+        name: 'Stale persistent tarpit',
+        targetNodeId: NODE_A,
+        notAfter: null,
+        spec: {
+          id: 'tp-stale',
+          reason: 'scan',
+          windowSize: 0,
+          banner: '',
+          trickleIntervalMs: 0,
+        },
+      },
+      ADMIN,
+      ACTOR,
+    );
+    const staleRow = h.rows.find((r) => r.id === staleTarpit.id)!;
+    staleRow.publishedAt = stalePublishedAt;
+
+    const freshMirage = await h.controller.create(
+      REALM_ID,
+      {
+        kind: 'mirage',
+        name: 'Fresh persistent mirage',
+        targetNodeId: NODE_A,
+        notAfter: null,
+        spec: { id: 'mir-fresh', prefixes: ['10.20.0.240/28'] },
+      },
+      ADMIN,
+      ACTOR,
+    );
+    h.rows.find((r) => r.id === freshMirage.id)!.publishedAt = freshPublishedAt;
+
+    const deletedFreeze = await h.controller.create(
+      REALM_ID,
+      {
+        kind: 'freeze-egress',
+        name: 'Deleted freeze',
+        targetNodeId: NODE_A,
+        notAfter: null,
+        spec: { id: 'fe-del', reason: 'investigating' },
+      },
+      ADMIN,
+      ACTOR,
+    );
+    const deletedRow = h.rows.find((r) => r.id === deletedFreeze.id)!;
+    deletedRow.publishedAt = stalePublishedAt;
+    deletedRow.status = 'deleted';
+
+    h.adminClient.publishTarpit.mockClear();
+    h.adminClient.publishMirage.mockClear();
+    h.adminClient.publishFreezeEgress.mockClear();
+
+    const repo = h.service as unknown as {
+      findDueActiveDefenseLeases: (at: Date) => Promise<RealmPolicyRow[]>;
+    };
+    jest
+      .spyOn(repo, 'findDueActiveDefenseLeases')
+      .mockImplementation((at) =>
+        Promise.resolve(
+          h.rows.filter(
+            (r) =>
+              r.status === 'active' &&
+              (r.notAfter === null || r.notAfter.getTime() > at.getTime()) &&
+              (!r.publishedAt ||
+                r.publishedAt.getTime() <=
+                  at.getTime() - ACTIVE_DEFENSE_RENEW_AFTER_MS),
+          ),
+        ),
+      );
+
+    const count = await h.service.renewActiveDefenseLeases(now);
+    expect(count).toBe(1);
+    expect(h.adminClient.publishTarpit.mock.calls).toHaveLength(1);
+    const renewedLease = h.adminClient.publishTarpit.mock.calls[0]?.[2];
+    expect(renewedLease).toBeGreaterThanOrEqual(
+      BigInt(
+        Math.floor(Date.now() / 1000) * 1000 +
+          ACTIVE_DEFENSE_WIRE_LEASE_MS -
+          5000,
+      ) * 1_000_000n,
+    );
+    expect(h.adminClient.publishMirage.mock.calls).toHaveLength(0);
+    expect(h.adminClient.publishFreezeEgress.mock.calls).toHaveLength(0);
+    expect(
+      h.rows.find((r) => r.id === staleTarpit.id)!.publishedAt!.getTime(),
+    ).toBeGreaterThan(stalePublishedAt.getTime());
+
+    // Overlapping renewal calls share one in-flight pass and never double-publish.
+    h.rows.find((r) => r.id === staleTarpit.id)!.publishedAt = stalePublishedAt;
+    h.adminClient.publishTarpit.mockClear();
+    const [r1, r2] = await Promise.all([
+      h.service.renewActiveDefenseLeases(now),
+      h.service.renewActiveDefenseLeases(now),
+    ]);
+    expect(r1).toBe(1);
+    expect(r2).toBe(1);
+    expect(h.adminClient.publishTarpit.mock.calls).toHaveLength(1);
+  });
+});
+
+describe('PoliciesService lease renewal lifecycle, mid-pass expiry, and SQL narrowing', () => {
+  const makeLifecycleHarness = (options?: {
+    firstRound?: Promise<void>;
+    consoleActs?: boolean;
+    db?: Database;
+  }) => {
+    const adminClient = {
+      publishTarpit: jest.fn().mockResolvedValue({ reached: 1 }),
+      publishMirage: jest.fn().mockResolvedValue({ reached: 1 }),
+      publishFreezeEgress: jest.fn().mockResolvedValue({ reached: 1 }),
+      publishRedirect: jest.fn().mockResolvedValue({ reached: 1 }),
+    } as unknown as jest.Mocked<AdminNodeClient>;
+    const withPower = jest.fn(
+      async (
+        _realmId: string,
+        _power: unknown,
+        fn: (c: AdminNodeClient) => Promise<unknown>,
+      ) => fn(adminClient),
+    );
+    const adminNodes = {
+      consoleActs: options?.consoleActs ?? true,
+      firstRound: options?.firstRound,
+      adminNodeFor: jest.fn(() => ({
+        connectPeer: jest.fn().mockResolvedValue({}),
+      })),
+      withPower,
+    } as unknown as AdminNodeService;
+    const events = {
+      record: jest.fn().mockResolvedValue(undefined),
+    } as unknown as ControlEventsService;
+    const service = new PoliciesService(
+      options?.db ?? ({} as Database),
+      adminNodes,
+      events,
+      {} as RealmControlService,
+    );
+    return { service, adminClient, withPower, adminNodes };
+  };
+
+  it('waits for adminNodes.firstRound before running startup lease renewal', async () => {
+    let resolveFirstRound!: () => void;
+    const firstRound = new Promise<void>((resolve) => {
+      resolveFirstRound = resolve;
+    });
+    const staleRow: RealmPolicyRow = {
+      id: POLICY_ID,
+      realmId: REALM_ID,
+      kind: 'tarpit',
+      name: 'Persistent tarpit',
+      targetKey: ANCHOR_A,
+      targetSecondary: '',
+      targetNodeId: NODE_A,
+      spec: { id: 'tp-1', mode: 'slow', ports: [22] },
+      status: 'active',
+      notAfter: null,
+      publishedAt: new Date(
+        Date.now() - ACTIVE_DEFENSE_RENEW_AFTER_MS - 60_000,
+      ),
+      reached: 1,
+      sourceIdpRuleId: null,
+      createdBySubject: 'sub',
+      createdByUsername: 'admin',
+      createdAt: new Date(),
+      updatedBySubject: 'sub',
+      updatedByUsername: 'admin',
+      updatedAt: new Date(),
+      deletedBySubject: null,
+      deletedByUsername: null,
+      deletedAt: null,
+    };
+    const h = makeLifecycleHarness({ firstRound });
+    const repo = h.service as unknown as {
+      sweepExpiredInDb: () => Promise<number>;
+      findDueActiveDefenseLeases: () => Promise<RealmPolicyRow[]>;
+      findNode: () => Promise<unknown>;
+      findRow: () => Promise<RealmPolicyRow | null>;
+      updateRow: () => Promise<RealmPolicyRow | null>;
+    };
+    const sweepSpy = jest.spyOn(repo, 'sweepExpiredInDb').mockResolvedValue(0);
+    jest.spyOn(repo, 'findNode').mockResolvedValue({
+      id: NODE_A,
+      realmId: REALM_ID,
+      name: 'ws-1',
+      anchorId: ANCHOR_A,
+      address: '10.20.0.10',
+      status: 'active',
+    });
+    jest
+      .spyOn(repo, 'findDueActiveDefenseLeases')
+      .mockResolvedValue([staleRow]);
+    jest.spyOn(repo, 'findRow').mockResolvedValue(staleRow);
+    jest.spyOn(repo, 'updateRow').mockResolvedValue(staleRow);
+
+    h.service.onApplicationBootstrap();
+    // Wait for any premature immediate everyHour renewal to settle.
+    await new Promise((r) => setImmediate(r));
+    expect(sweepSpy).toHaveBeenCalledTimes(1);
+    expect(h.withPower).not.toHaveBeenCalled();
+
+    resolveFirstRound();
+    await firstRound;
+    // Wait for the .then renewal continuation.
+    await new Promise((r) => setImmediate(r));
+    expect(h.withPower).toHaveBeenCalledTimes(1);
+
+    await h.service.onApplicationShutdown();
+  });
+
+  it('onApplicationShutdown awaits an in-flight lease renewal', async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const h = makeLifecycleHarness();
+    const repo = h.service as unknown as {
+      findDueActiveDefenseLeases: () => Promise<RealmPolicyRow[]>;
+    };
+    jest
+      .spyOn(repo, 'findDueActiveDefenseLeases')
+      .mockImplementation(async () => {
+        await gate;
+        return [];
+      });
+
+    const renewal = h.service.renewActiveDefenseLeases(new Date());
+    let shutdownDone = false;
+    const shutdownPromise = Promise.resolve(
+      h.service.onApplicationShutdown(),
+    ).then(() => {
+      shutdownDone = true;
+    });
+    await Promise.resolve();
+    expect(shutdownDone).toBe(false);
+
+    release();
+    await renewal;
+    await shutdownPromise;
+    expect(shutdownDone).toBe(true);
+  });
+
+  it('skips renewing a policy that expires mid-pass before its lock turn', async () => {
+    const passStart = new Date(Date.now() - 10_000);
+    const expiredMidPass: RealmPolicyRow = {
+      id: POLICY_ID,
+      realmId: REALM_ID,
+      kind: 'tarpit',
+      name: 'Expires mid-pass',
+      targetKey: ANCHOR_A,
+      targetSecondary: '',
+      targetNodeId: NODE_A,
+      spec: { id: 'tp-mid', mode: 'slow', ports: [22] },
+      status: 'active',
+      // Future relative to passStart (T-10s), already past relative to Date.now().
+      notAfter: new Date(Date.now() - 1_000),
+      // Older than ACTIVE_DEFENSE_WIRE_LEASE_MS so it passes the short-TTL guard.
+      publishedAt: new Date(Date.now() - 8 * 86_400_000),
+      reached: 1,
+      sourceIdpRuleId: null,
+      createdBySubject: 'sub',
+      createdByUsername: 'admin',
+      createdAt: new Date(),
+      updatedBySubject: 'sub',
+      updatedByUsername: 'admin',
+      updatedAt: new Date(),
+      deletedBySubject: null,
+      deletedByUsername: null,
+      deletedAt: null,
+    };
+    const h = makeLifecycleHarness();
+    const repo = h.service as unknown as {
+      findDueActiveDefenseLeases: () => Promise<RealmPolicyRow[]>;
+      findNode: () => Promise<unknown>;
+      findRow: () => Promise<RealmPolicyRow | null>;
+      updateRow: () => Promise<RealmPolicyRow | null>;
+    };
+    jest.spyOn(repo, 'findNode').mockResolvedValue({
+      id: NODE_A,
+      realmId: REALM_ID,
+      name: 'ws-1',
+      anchorId: ANCHOR_A,
+      address: '10.20.0.10',
+      status: 'active',
+    });
+    jest
+      .spyOn(repo, 'findDueActiveDefenseLeases')
+      .mockResolvedValue([expiredMidPass]);
+    jest.spyOn(repo, 'findRow').mockResolvedValue(expiredMidPass);
+    jest.spyOn(repo, 'updateRow').mockResolvedValue(expiredMidPass);
+
+    const renewed = await h.service.renewActiveDefenseLeases(passStart);
+    expect(renewed).toBe(0);
+    expect(h.withPower).not.toHaveBeenCalled();
+  });
+
+  it('findDueActiveDefenseLeases narrows select columns (omits spec) and joins active realms and nodes', async () => {
+    const innerJoin = jest.fn().mockReturnThis();
+    const where = jest.fn().mockResolvedValue([]);
+    const from = jest.fn().mockReturnValue({ innerJoin, where });
+    const select = jest.fn().mockReturnValue({ from });
+    const db = { select } as unknown as Database;
+
+    const now = new Date('2026-12-27T12:00:00.000Z');
+    const h = makeLifecycleHarness({ db });
+    const repo = h.service as unknown as {
+      findDueActiveDefenseLeases: (now: Date) => Promise<unknown[]>;
+    };
+    await repo.findDueActiveDefenseLeases(now);
+
+    expect(select).toHaveBeenCalledTimes(1);
+    const selectArg = (select.mock.calls as unknown[][])[0]?.[0] as
+      Record<string, unknown> | undefined;
+    expect(selectArg).toBeDefined();
+    expect(Object.keys(selectArg!).sort()).toEqual([
+      'id',
+      'kind',
+      'realmId',
+      'targetKey',
+    ]);
+    expect(selectArg).not.toHaveProperty('spec');
+    expect(selectArg).not.toHaveProperty('notAfter');
+    expect(selectArg).not.toHaveProperty('publishedAt');
+    expect(innerJoin).toHaveBeenCalledTimes(2);
+    expect(where).toHaveBeenCalledTimes(1);
+
+    const dialect = new PgDialect();
+    const joinCalls = innerJoin.mock.calls as unknown[][];
+    expect(joinCalls[0]?.[0]).toBe(realms);
+    const join1 = dialect.sqlToQuery(joinCalls[0]?.[1] as SQL);
+    expect(join1.sql).toBe(
+      '("realms"."id" = "realm_policies"."realm_id" and "realms"."status" = $1)',
+    );
+    expect(join1.params).toEqual(['active']);
+
+    expect(joinCalls[1]?.[0]).toBe(nodes);
+    const join2 = dialect.sqlToQuery(joinCalls[1]?.[1] as SQL);
+    expect(join2.sql).toBe(
+      '("nodes"."id" = "realm_policies"."target_node_id" and "nodes"."status" = $1)',
+    );
+    expect(join2.params).toEqual(['active']);
+
+    const whereQuery = dialect.sqlToQuery(
+      (where.mock.calls as unknown[][])[0]?.[0] as SQL,
+    );
+    const kindPlaceholders = ACTIVE_DEFENSE_KINDS.map(
+      (_, i) => `$${i + 2}`,
+    ).join(', ');
+    const nowIdx = ACTIVE_DEFENSE_KINDS.length + 2;
+    const staleIdx = nowIdx + 1;
+    const leaseIdx = nowIdx + 2;
+    const staleBefore = new Date(now.getTime() - ACTIVE_DEFENSE_RENEW_AFTER_MS);
+    expect(whereQuery.sql).toBe(
+      `("realm_policies"."status" = $1 and "realm_policies"."kind" in (${kindPlaceholders}) and ("realm_policies"."not_after" is null or "realm_policies"."not_after" > $${nowIdx}) and ("realm_policies"."published_at" is null or "realm_policies"."published_at" <= $${staleIdx}) and ("realm_policies"."not_after" is null or "realm_policies"."published_at" is null or "realm_policies"."not_after" > "realm_policies"."published_at" + ($${leaseIdx} * interval '1 millisecond')))`,
+    );
+    expect(whereQuery.params).toEqual([
+      'active',
+      ...ACTIVE_DEFENSE_KINDS,
+      now.toISOString(),
+      staleBefore.toISOString(),
+      ACTIVE_DEFENSE_WIRE_LEASE_MS,
+    ]);
+  });
+
+  it('handles legacy short-TTL skip, publishedAt null, per-row isolation, !consoleActs, stopping, and PUT clearing notAfter', async () => {
+    const h = makeHarness();
+    const now = new Date();
+    const stalePublishedAt = new Date(
+      now.getTime() - ACTIVE_DEFENSE_RENEW_AFTER_MS - 60_000,
+    );
+
+    const shortTtl = await h.controller.create(
+      REALM_ID,
+      {
+        kind: 'tarpit',
+        name: 'Legacy short TTL',
+        targetNodeId: NODE_A,
+        notAfter: new Date(now.getTime() + 2 * 24 * 3_600_000).toISOString(),
+        spec: { id: 'tp-short', mode: 'labrea', ports: [22] },
+      },
+      ADMIN,
+      ACTOR,
+    );
+    const shortRow = h.rows.find((r) => r.id === shortTtl.id)!;
+    shortRow.publishedAt = stalePublishedAt;
+    shortRow.notAfter = new Date(
+      stalePublishedAt.getTime() + ACTIVE_DEFENSE_WIRE_LEASE_MS - 60_000,
+    );
+
+    const nullPub = await h.controller.create(
+      REALM_ID,
+      {
+        kind: 'mirage',
+        name: 'Never published',
+        targetNodeId: NODE_A,
+        notAfter: null,
+        spec: { id: 'mir-null', prefixes: ['10.20.0.240/28'] },
+      },
+      ADMIN,
+      ACTOR,
+    );
+    h.rows.find((r) => r.id === nullPub.id)!.publishedAt = null;
+
+    const brokenRedirect = await h.controller.create(
+      REALM_ID,
+      {
+        kind: 'redirect',
+        name: 'Broken redirect',
+        targetNodeId: NODE_A,
+        notAfter: null,
+        spec: {
+          id: 'rd-broken',
+          honeypotNodeId: NODE_B,
+          proto: 6,
+          ports: [22],
+          fallback: 'drop',
+        },
+      },
+      ADMIN,
+      ACTOR,
+    );
+    const brokenRow = h.rows.find((r) => r.id === brokenRedirect.id)!;
+    brokenRow.publishedAt = stalePublishedAt;
+    brokenRow.spec = {
+      id: 'rd-broken',
+      honeypotNodeId: '00000000-0000-4000-8000-000000000099',
+      proto: 6,
+      ports: [22],
+      fallback: 'drop',
+    };
+
+    h.adminClient.publishTarpit.mockClear();
+    h.adminClient.publishMirage.mockClear();
+    h.adminClient.publishRedirect.mockClear();
+
+    const repo = h.service as unknown as {
+      findDueActiveDefenseLeases: () => Promise<RealmPolicyRow[]>;
+    };
+    jest
+      .spyOn(repo, 'findDueActiveDefenseLeases')
+      .mockResolvedValue([
+        brokenRow,
+        shortRow,
+        h.rows.find((r) => r.id === nullPub.id)!,
+      ]);
+
+    const renewed = await h.service.renewActiveDefenseLeases(now);
+    expect(renewed).toBe(1);
+    expect(h.adminClient.publishMirage.mock.calls).toHaveLength(1);
+    expect(h.adminClient.publishTarpit.mock.calls).toHaveLength(0);
+    expect(h.adminClient.publishRedirect.mock.calls).toHaveLength(0);
+
+    // PUT clearing notAfter sets notAfter: null (persistent).
+    const cleared = await h.controller.update(
+      REALM_ID,
+      shortTtl.id,
+      { notAfter: null },
+      ADMIN,
+      ACTOR,
+    );
+    expect(cleared.notAfter).toBeNull();
+
+    // !consoleActs returns 0 immediately.
+    const disabled = makeLifecycleHarness({ consoleActs: false });
+    expect(await disabled.service.renewActiveDefenseLeases(now)).toBe(0);
+    expect(disabled.withPower).not.toHaveBeenCalled();
+
+    // stopping returns 0 immediately.
+    await h.service.onApplicationShutdown();
+    expect(await h.service.renewActiveDefenseLeases(now)).toBe(0);
   });
 });

@@ -6,7 +6,6 @@ import {
   PencilIcon,
   PlayIcon,
   PlusIcon,
-  RefreshCwIcon,
   ShieldOffIcon,
   Trash2Icon,
 } from "lucide-react"
@@ -14,7 +13,6 @@ import { cn } from "cn"
 
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
-import { Card } from "@/components/ui/card"
 import { Checkbox } from "@/components/ui/checkbox"
 import {
   Dialog,
@@ -44,12 +42,14 @@ import {
 } from "@/components/ui/table"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { CopyButton } from "@/components/console/copy-button"
-import { DataToolbar } from "@/components/console/data-toolbar"
+import { DataPager, usePager } from "@/components/console/data-pager"
+import { DataPanel, NoMatch, SearchRefreshToolbar } from "@/components/console/data-toolbar"
 import { useFallbackRealm } from "@/components/console/discover/scope"
 import { RequireCredential } from "@/components/console/first-run"
 import { RequireCapability } from "@/components/console/section-disabled"
 import { ALL_REALMS } from "@/components/console/inventory/vocabulary"
 import {
+  dataPanelBody,
   linkText,
   Loading,
   Page,
@@ -67,6 +67,7 @@ import { EmptyState, ReadError, RoleRequired } from "@/components/console/states
 import { dataRealmLabel, LiftFreezeDialog } from "@/components/console/views/data-shared"
 import { useConsole } from "@/hooks/use-console"
 import {
+  dataKeys,
   useCreateDataAcl,
   useCreateDataBucket,
   useCreateDataFreeze,
@@ -79,6 +80,7 @@ import {
   useUpdateDataAcl,
   useUpdateDataBucket,
 } from "@/hooks/use-data"
+import { useRefresh } from "@/hooks/use-refresh"
 import {
   cliCreateBucket,
   cliRotateBucketKey,
@@ -190,9 +192,14 @@ function DataBuckets() {
     : []
 
   const realmLabel = (id: string) => dataRealmLabel(g.realms, g.realmLabel, id)
+  const { pageRows, pager } = usePager(filtered, 20, `${realmId}|${params.filter}|${params.q.trim()}`)
+  const hasFilters = Boolean(params.q.trim()) || params.filter !== "all"
+  const bucketRefresh = useRefresh(
+    realmId ? [dataKeys.buckets(realmId), dataKeys.acls(realmId), dataKeys.freezes(realmId)] : [],
+  )
 
   return (
-    <Page>
+    <Page className="flex-1">
       <PageHeader
         title="Buckets"
         description={
@@ -202,18 +209,6 @@ function DataBuckets() {
         }
         scope={<RealmScope place="page" />}
       >
-        <Button
-          variant="outline"
-          onClick={() => {
-            void buckets.refetch()
-            void acls.refetch()
-            void freezes.refetch()
-          }}
-          disabled={buckets.isFetching}
-        >
-          <RefreshCwIcon data-icon="inline-start" className={cn(buckets.isFetching && "animate-spin")} />
-          Refresh
-        </Button>
         {g.can.dataRead && realmId && (
           <Button variant="outline" onClick={() => setSimulateOpen(true)}>
             <PlayIcon data-icon="inline-start" />
@@ -228,31 +223,32 @@ function DataBuckets() {
         )}
       </PageHeader>
 
-      <Card className="overflow-hidden p-0">
-        <div className="border-b p-3">
-          <DataToolbar>
-            <Input
-              aria-label="Search buckets"
-              placeholder="Search buckets"
-              value={params.q}
-              onChange={(e) => set({ q: e.target.value })}
-              className="h-8 w-full sm:w-56"
-            />
-            <Segmented
-              label="Filter buckets"
-              value={params.filter}
-              onValueChange={(v) => set({ filter: v as FilterKind })}
-              items={[
-                { value: "all", label: "All" },
-                { value: "protected", label: "Protected" },
-                { value: "unprotected", label: "Unprotected" },
-                { value: "locked", label: "Locked" },
-                { value: "canary", label: "Canary" },
-              ]}
-            />
-          </DataToolbar>
-        </div>
+      <DataPanel>
+        <SearchRefreshToolbar
+          searchValue={params.q}
+          onSearchChange={(q) => set({ q })}
+          searchPlaceholder="Bucket name or description"
+          searchLabel="Search buckets"
+          hasFilters={hasFilters}
+          onClearFilters={() => set({ q: "", filter: "all" })}
+          refresh={bucketRefresh}
+          refreshLabel="Refresh buckets"
+        >
+          <Segmented
+            label="Filter buckets"
+            value={params.filter}
+            onValueChange={(v) => set({ filter: v as FilterKind })}
+            items={[
+              { value: "all", label: "All" },
+              { value: "protected", label: "Protected" },
+              { value: "unprotected", label: "Unprotected" },
+              { value: "locked", label: "Locked" },
+              { value: "canary", label: "Canary" },
+            ]}
+          />
+        </SearchRefreshToolbar>
 
+        <div className={cn("flex-1", dataPanelBody)}>
         {!realmId ? (
           <EmptyState title="No realm available">
             Create or request access to a realm to manage buckets and ACL policies.
@@ -273,12 +269,31 @@ function DataBuckets() {
             <Loading label="Loading buckets" />
           </div>
         ) : filtered.length === 0 ? (
-          <EmptyState title="No buckets match">
-            Register a bucket metadata record or adjust your search filter.
-          </EmptyState>
+          <NoMatch onClear={hasFilters ? () => set({ q: "", filter: "all" }) : undefined}>
+            {hasFilters ? "No buckets match these filters." : "No buckets registered yet."}
+          </NoMatch>
         ) : (
-          <div className="overflow-x-auto">
-            <Table>
+          <>
+            <ul aria-label="Buckets" className="divide-y md:hidden">
+              {pageRows.map((b) => (
+                <li key={b.id}>
+                  <button
+                    type="button"
+                    onClick={() => setSelectedName(b.name)}
+                    className="flex min-h-14 w-full flex-col gap-1 px-4 py-3 text-left outline-none active:bg-muted focus-visible:bg-muted"
+                  >
+                    <span className="font-medium">
+                      <span className="sr-only">Open </span>
+                      {b.name}
+                    </span>
+                    <span className="font-mono text-xs text-muted-foreground">
+                      {b.ops24h} ops · {b.refused24h} refused · epoch {b.lastKeyEpoch}
+                    </span>
+                  </button>
+                </li>
+              ))}
+            </ul>
+            <Table className="max-md:hidden">
               <TableHeader>
                 <TableRow className={tableHeadRow}>
                   <TableHead className={tableHead}>Bucket</TableHead>
@@ -290,7 +305,7 @@ function DataBuckets() {
                 </TableRow>
               </TableHeader>
               <TableBody>
-                {filtered.map((b) => (
+                {pageRows.map((b) => (
                   <TableRow
                     key={b.id}
                     {...rowOpenProps(() => setSelectedName(b.name))}
@@ -353,9 +368,13 @@ function DataBuckets() {
                 ))}
               </TableBody>
             </Table>
-          </div>
+          </>
         )}
-      </Card>
+        </div>
+        {Boolean(realmId) && !buckets.error && !acls.error && !freezes.error && !buckets.isPending && filtered.length > 0 && (
+          <DataPager pager={pager} />
+        )}
+      </DataPanel>
 
       {registerOpen && realmId && (
         <RegisterBucketDialog

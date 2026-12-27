@@ -95,6 +95,14 @@ export class RealmService {
     info: Promise<{ grants: Grants; maxRealms: number; maxNodes: number }>;
   };
 
+  /** Parsed sub-realm capability hints, keyed by `realm.id` (replaced on rotation, evicted on archive). */
+  private readonly childGrantsCache = new Map<
+    string,
+    { chain: string; grants: Promise<Grants> }
+  >();
+  /** Bumped on archive() so an in-flight grantsFor() never re-inserts a just-evicted sub-realm. */
+  private childCacheEpoch = 0;
+
   constructor(
     @Inject(DRIZZLE) private readonly db: Database,
     private readonly anchor: AnchorClient,
@@ -728,6 +736,44 @@ export class RealmService {
   }
 
   /**
+   * Effective capability grants for a target realm's delegation chain: the
+   * guardian root's verified grants intersected with the sub-realm's own chain
+   * links (when `realm` is a sub-realm).
+   */
+  async grantsFor(realm: RealmRow): Promise<Grants> {
+    if (realm.parentRealmId === null) {
+      return this.grants(realm);
+    }
+    const epoch = this.childCacheEpoch;
+    const rootGrants = await this.grants();
+    let entry = this.childGrantsCache.get(realm.id);
+    if (!entry || entry.chain !== realm.chain) {
+      const childPromise = this.anchor
+        .inspectCredential(Buffer.from(realm.chain, 'base64'))
+        .then((read) => {
+          const realmLinks = read.links.filter(
+            (link) => link.kind === CredentialLink_Kind.KIND_REALM,
+          );
+          return grantsOf(realmLinks.map((link) => link.caps));
+        });
+      entry = { chain: realm.chain, grants: childPromise };
+      if (epoch === this.childCacheEpoch) {
+        this.childGrantsCache.set(realm.id, entry);
+        childPromise.catch(() => {
+          if (this.childGrantsCache.get(realm.id)?.grants === childPromise) {
+            this.childGrantsCache.delete(realm.id);
+          }
+        });
+      }
+    }
+    const childGrants = await entry.grants;
+    return POWERS.reduce((acc, power) => {
+      acc[power] = rootGrants[power] && childGrants[power];
+      return acc;
+    }, {} as Grants);
+  }
+
+  /**
    * Re-signs the sub-realm delegations that are coming up, and returns how many.
    *
    * **This is guardian's own key doing it**, which is why a lapsed delegation
@@ -1119,6 +1165,8 @@ export class RealmService {
 
       return this.archiveLocked(tx, realm);
     });
+    this.childCacheEpoch += 1;
+    this.childGrantsCache.delete(row.id);
     this.logger.log(`Archived realm ${row.name} for ${by}`);
 
     return row;
@@ -1298,10 +1346,12 @@ export class RealmService {
  *
  * The ceiling is not who holds a power. Fleet nodes carry only their
  * commissioned runtime mode bits (`CAPABILITY_PROTECT`, `CAPABILITY_DISCOVERY`,
- * `CAPABILITY_DATA_NODE`) via `nodeCapabilities`, never cross-node realm
- * control powers (`CAPABILITY_DEFENSE` included). An admin node holds a power
- * that acts on members or policy for at most ten minutes after an action. The
- * root seed that could sign more is sealed here, as it always was.
+ * `CAPABILITY_DATA_NODE`, and `CAPABILITY_DEFENSE` when `defense` is enabled —
+ * note `anchor` also checks `CAPABILITY_DEFENSE` on active-defense policy RPCs)
+ * via `nodeCapabilities`, never realm control powers (`TELEMETRY`, `BLOCK`,
+ * `TAINT`, `SUBNETS`, `POLICY`, `DATA`, `ALL`). An admin node
+ * holds a power that acts on members or policy for at most ten minutes after an
+ * action. The root seed that could sign more is sealed here, as it always was.
  */
 export const SUB_REALM_CAPS: Capability[] = [
   Capability.CAPABILITY_TELEMETRY,

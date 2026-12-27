@@ -18,6 +18,8 @@ import { InfoTip } from "@/components/console/info-tip"
 import { pendingWord, roleWord } from "@/components/console/manage/vocabulary"
 import {
   Blocked,
+  dataPanel,
+  dataPanelBody,
   Loading,
   Meter,
   MixBar,
@@ -125,12 +127,13 @@ function AllReviews({
   const id = React.useId()
 
   return (
-    <Card className="gap-0 py-0" aria-labelledby={id}>
+    <Card className={cn("gap-0 py-0", dataPanel)} aria-labelledby={id}>
       <PanelHeader title={<span id={id}>All reviews</span>} meta="Newest first · select one to open it above" />
       <DataToolbar>
         <TableSearch value={query} onChange={setQuery} placeholder="Title or admin" label="Search reviews" />
         <TableRefresh refresh={refresh} label="Refresh access reviews" />
       </DataToolbar>
+      <div className={dataPanelBody}>
       <ul aria-label="Reviews" className="divide-y md:hidden">
         {pageRows.map((r) => (
           <li key={r.id}>
@@ -244,6 +247,7 @@ function AllReviews({
             No access reviews match.
           </NoMatch>
         ))}
+      </div>
       {all.length > 0 && <DataPager pager={pager} />}
     </Card>
   )
@@ -352,7 +356,7 @@ function ReviewCard({ r }: { r: ApiReviewDetail }) {
   const independence = !open && r.noIndependentReviewer ? independenceOf(r) : null
 
   return (
-    <Card className="gap-0 py-0" aria-labelledby={titleId}>
+    <Card className={cn("gap-0 py-0", dataPanel)} aria-labelledby={titleId}>
       <div className="flex flex-wrap items-start gap-x-4 gap-y-3 p-4">
         <div className="flex min-w-0 grow basis-105 flex-col gap-1">
           <h2 id={titleId} className="flex flex-wrap items-center gap-x-3 gap-y-1 text-base font-semibold">
@@ -401,6 +405,7 @@ function ReviewCard({ r }: { r: ApiReviewDetail }) {
         <TableRefresh refresh={refresh} label="Refresh review" />
       </DataToolbar>
 
+      <div className={dataPanelBody}>
       <ul aria-label="Accounts in this review" className="divide-y md:hidden">
         {pageRows.map((x) => (
           <li key={x.accountId} className="flex flex-col gap-1.5 px-4 py-3">
@@ -477,6 +482,7 @@ function ReviewCard({ r }: { r: ApiReviewDetail }) {
           {narrowed ? "No accounts match." : "This review contains no accounts."}
         </NoMatch>
       )}
+      </div>
       <DataPager pager={pager} />
       {admin && open && <CloseReviewDialog review={r} admins={admins} open={closeOpen} onOpenChange={setCloseOpen} />}
     </Card>

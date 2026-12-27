@@ -1,0 +1,2 @@
+ALTER TABLE "realm_policies" DROP CONSTRAINT "realm_policies_active_defense_ttl";--> statement-breakpoint
+ALTER TABLE "realm_policies" ADD CONSTRAINT "realm_policies_active_defense_ttl" CHECK (NOT ("realm_policies"."kind" = 'data-freeze' AND ("realm_policies"."target_secondary" <> '' OR coalesce("realm_policies"."spec"->>'decoyBucket', '') <> '' OR coalesce("realm_policies"."spec"->>'decoy_bucket', '') <> '')) OR "realm_policies"."not_after" IS NOT NULL);

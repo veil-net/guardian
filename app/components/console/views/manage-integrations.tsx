@@ -1,6 +1,7 @@
 "use client"
 
 import * as React from "react"
+import { cn } from "cn"
 import {
   AlertTriangleIcon,
   EyeIcon,
@@ -28,6 +29,7 @@ import {
 import { Field, FieldLabel } from "@/components/ui/field"
 import { Input } from "@/components/ui/input"
 import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select"
+import { Spinner } from "@/components/ui/spinner"
 import {
   Table,
   TableBody,
@@ -37,7 +39,14 @@ import {
   TableRow,
 } from "@/components/ui/table"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
+import { ConsequenceList } from "@/components/console/consequence-list"
+import { DataPager, usePager } from "@/components/console/data-pager"
+import { DataPanel, NoMatch, SearchRefreshToolbar } from "@/components/console/data-toolbar"
+import { ProblemText } from "@/components/console/form-field"
 import {
+  Blocked,
+  dataPanelBody,
   Loading,
   Page,
   PageHeader,
@@ -48,7 +57,9 @@ import {
 } from "@/components/console/primitives"
 import { EmptyState, ReadError, RoleRequired } from "@/components/console/states"
 import { useConsole } from "@/hooks/use-console"
+import { useLatest } from "@/hooks/use-latest"
 import {
+  idpKeys,
   useIdpConnectors,
   useIdpLinks,
   useIdpMappings,
@@ -57,6 +68,7 @@ import {
   useIdpStatus,
   useSiemForwarders,
 } from "@/hooks/use-idp"
+import { useRefresh } from "@/hooks/use-refresh"
 import { ftime, short } from "@/lib/guardian/format"
 import {
   IDP_KIND_LABEL,
@@ -66,10 +78,14 @@ import {
   SIEM_KIND_LABEL,
   type IdpCompilePreview,
   type IdpConnectorKind,
+  type IdpConnectorView,
   type IdpFailMode,
+  type IdpIdentityLinkView,
   type IdpMappingTargetKind,
+  type IdpPolicyMappingView,
   type IdpPostureState,
   type SiemForwarderKind,
+  type SiemForwarderView,
 } from "@/lib/guardian/idp"
 import { toneBadge } from "@/lib/guardian/tone"
 
@@ -86,6 +102,10 @@ export function ManageIntegrationsView() {
   const mappings = useIdpMappings(canReadEnabled)
   const forwarders = useSiemForwarders(canReadEnabled)
   const mut = useIdpMutations()
+  const refreshConnectors = useRefresh([idpKeys.connectors])
+  const refreshLinks = useRefresh([idpKeys.links])
+  const refreshMappings = useRefresh([idpKeys.mappings])
+  const refreshForwarders = useRefresh([idpKeys.siem])
 
   const activeRealms = React.useMemo(
     () => g.realms.filter((r) => r.status === "active"),
@@ -105,6 +125,24 @@ export function ManageIntegrationsView() {
   const [mappingOpen, setMappingOpen] = React.useState(false)
   const [forwarderOpen, setForwarderOpen] = React.useState(false)
   const [preview, setPreview] = React.useState<IdpCompilePreview | null>(null)
+  const [pendingDelete, setPendingDelete] = React.useState<
+    | { kind: "connector"; id: string; name: string }
+    | { kind: "link"; id: string; name: string }
+    | { kind: "mapping"; id: string; name: string }
+    | { kind: "forwarder"; id: string; name: string }
+    | null
+  >(null)
+  const [shownDelete, forgetDelete] = useLatest(pendingDelete)
+  const pendingDeleteRef = React.useRef(pendingDelete)
+  React.useEffect(() => {
+    pendingDeleteRef.current = pendingDelete
+  }, [pendingDelete])
+  const deleteInFlightRef = React.useRef(false)
+  const [deleteError, setDeleteError] = React.useState<{
+    kind: "connector" | "link" | "mapping" | "forwarder"
+    id: string
+    message: string
+  } | null>(null)
   const [formError, setFormError] = React.useState<string | null>(null)
   const [realmError, setRealmError] = React.useState<string | null>(null)
 
@@ -184,6 +222,52 @@ export function ManageIntegrationsView() {
   const [siemToken, setSiemToken] = React.useState("")
   const [siemEnrich, setSiemEnrich] = React.useState(true)
 
+  // Table search & pagination state
+  const [connQuery, setConnQuery] = React.useState("")
+  const [linkQuery, setLinkQuery] = React.useState("")
+  const [mapQuery, setMapQuery] = React.useState("")
+  const [siemQuery, setSiemQuery] = React.useState("")
+
+  const realmName = (id: string) => g.realms.find((r) => r.id === id)?.name ?? short(id)
+  const nodeName = (id: string) => g.nodes.find((n) => n.id === id)?.name ?? short(id)
+  const connectorName = (id: string) => connectors.data?.find((c) => c.id === id)?.name ?? short(id)
+
+  const connNeedle = connQuery.trim().toLowerCase()
+  const filteredConnectors = (connectors.data ?? []).filter(
+    (c) =>
+      !connNeedle ||
+      `${c.name} ${IDP_KIND_LABEL[c.kind]} ${c.failMode}`.toLowerCase().includes(connNeedle),
+  )
+  const connPager = usePager(filteredConnectors, 20, connNeedle)
+
+  const linkNeedle = linkQuery.trim().toLowerCase()
+  const filteredLinks = (links.data ?? []).filter(
+    (l) =>
+      !linkNeedle ||
+      `${nodeName(l.nodeId)} ${l.anchorId} ${l.upn ?? ""} ${l.externalUserId ?? ""} ${l.externalDeviceId ?? ""} ${l.groups.join(" ")} ${connectorName(l.connectorId)}`
+        .toLowerCase()
+        .includes(linkNeedle),
+  )
+  const linkPager = usePager(filteredLinks, 20, linkNeedle)
+
+  const mapNeedle = mapQuery.trim().toLowerCase()
+  const filteredMappings = (mappings.data ?? []).filter(
+    (m) =>
+      !mapNeedle ||
+      `${m.groupName} ${connectorName(m.connectorId)} ${MAPPING_TARGET_LABEL[m.targetKind]} ${m.targetKey ?? ""} ${realmName(m.realmId)}`
+        .toLowerCase()
+        .includes(mapNeedle),
+  )
+  const mapPager = usePager(filteredMappings, 20, mapNeedle)
+
+  const siemNeedle = siemQuery.trim().toLowerCase()
+  const filteredForwarders = (forwarders.data ?? []).filter(
+    (f) =>
+      !siemNeedle ||
+      `${f.name} ${SIEM_KIND_LABEL[f.kind]} ${f.endpointUrl}`.toLowerCase().includes(siemNeedle),
+  )
+  const siemPager = usePager(filteredForwarders, 20, siemNeedle)
+
   if (!canRead) {
     return (
       <Page>
@@ -198,9 +282,6 @@ export function ManageIntegrationsView() {
     )
   }
 
-  const realmName = (id: string) => g.realms.find((r) => r.id === id)?.name ?? short(id)
-  const nodeName = (id: string) => g.nodes.find((n) => n.id === id)?.name ?? short(id)
-  const connectorName = (id: string) => connectors.data?.find((c) => c.id === id)?.name ?? short(id)
   const effectiveLinkConnectorId = connectors.data?.some((c) => c.id === linkConnectorId)
     ? linkConnectorId
     : (connectors.data?.[0]?.id ?? "")
@@ -410,8 +491,213 @@ export function ManageIntegrationsView() {
   const realmFormWritable =
     writable && Boolean(effectiveRealmId) && !realmSettings.isLoading && !realmSettings.error
 
+  const deletePending =
+    mut.deleteConnector.isPending ||
+    mut.deleteLink.isPending ||
+    mut.deleteMapping.isPending ||
+    mut.deleteForwarder.isPending
+
+  const shownDeleteError =
+    shownDelete &&
+    deleteError &&
+    deleteError.kind === shownDelete.kind &&
+    deleteError.id === shownDelete.id
+      ? deleteError.message
+      : null
+
+  async function confirmPendingDelete() {
+    const target = pendingDelete
+    if (!target || deletePending || deleteInFlightRef.current) return
+    deleteInFlightRef.current = true
+    setDeleteError(null)
+    try {
+      if (target.kind === "connector") {
+        await mut.deleteConnector.mutateAsync(target.id)
+        g.flash(`Deleted ${target.name}.`)
+      } else if (target.kind === "link") {
+        await mut.deleteLink.mutateAsync(target.id)
+        g.flash("Identity link removed.")
+      } else if (target.kind === "mapping") {
+        await mut.deleteMapping.mutateAsync(target.id)
+        g.flash("Mapping deleted.")
+      } else {
+        await mut.deleteForwarder.mutateAsync(target.id)
+        g.flash(`Deleted ${target.name}.`)
+      }
+      setPendingDelete((cur) =>
+        cur?.kind === target.kind && cur.id === target.id ? null : cur,
+      )
+    } catch (err) {
+      const msg = errMsg(err, "Delete failed.")
+      const cur = pendingDeleteRef.current
+      if (cur?.kind === target.kind && cur.id === target.id) {
+        setDeleteError({ kind: target.kind, id: target.id, message: msg })
+      }
+    } finally {
+      deleteInFlightRef.current = false
+    }
+  }
+
+  const renderDeleteButton = (
+    target: { kind: "connector" | "link" | "mapping" | "forwarder"; id: string; name: string },
+    ariaLabel: string,
+    tooltip: string,
+  ) => (
+    <Tooltip>
+      <TooltipTrigger
+        render={
+          <Button
+            size="icon-sm"
+            variant="ghost"
+            className="max-md:size-11"
+            aria-label={ariaLabel}
+            onClick={() => {
+              setDeleteError(null)
+              setPendingDelete(target)
+            }}
+          />
+        }
+      >
+        <Trash2Icon className="size-3.5" />
+      </TooltipTrigger>
+      <TooltipContent>{tooltip}</TooltipContent>
+    </Tooltip>
+  )
+
+  const renderEnabledStatus = (enabled: boolean) => (
+    <span className="inline-flex items-center gap-1.5 text-xs font-normal text-muted-foreground">
+      <StatusDot tone={enabled ? "ok" : "muted"} />
+      {enabled ? "Enabled" : "Disabled"}
+    </span>
+  )
+
+  const renderConnectorActions = (c: IdpConnectorView) => {
+    const syncingThis = mut.syncConnector.isPending && mut.syncConnector.variables === c.id
+    const disabledReason = !c.enabled
+      ? "Connector is disabled"
+      : mut.syncConnector.isPending
+        ? "Sync already in progress"
+        : null
+    return (
+      <div className="flex flex-wrap items-center gap-2 md:flex-nowrap md:justify-end md:gap-1">
+        <Blocked reason={disabledReason}>
+          <Button
+            size="sm"
+            variant="outline"
+            className="max-md:h-11"
+            disabled={Boolean(disabledReason)}
+            onClick={() =>
+              void mut.syncConnector
+                .mutateAsync(c.id)
+                .then((r) =>
+                  g.flash(
+                    r.error
+                      ? `Sync failed: ${r.error}`
+                      : `Synced ${r.updatedLinks} identity link(s).`,
+                  ),
+                )
+                .catch((err) => g.flash(errMsg(err, "Sync failed.")))
+            }
+          >
+            {syncingThis ? (
+              <>
+                <Spinner data-icon="inline-start" aria-hidden /> Syncing…
+              </>
+            ) : (
+              <>
+                <RefreshCwIcon className="size-3.5" /> Sync
+              </>
+            )}
+          </Button>
+        </Blocked>
+        {renderDeleteButton({ kind: "connector", id: c.id, name: c.name }, `Delete connector ${c.name}`, "Delete connector")}
+      </div>
+    )
+  }
+
+  const renderLinkActions = (l: IdpIdentityLinkView) => {
+    const label = nodeName(l.nodeId)
+    return (
+      <div className="flex flex-wrap items-center gap-2 md:flex-nowrap md:justify-end md:gap-1">
+        {renderDeleteButton({ kind: "link", id: l.id, name: label }, `Remove link for ${label}`, "Remove identity link")}
+      </div>
+    )
+  }
+
+  const renderMappingActions = (m: IdpPolicyMappingView) => (
+    <div className="flex flex-wrap items-center gap-2 md:flex-nowrap md:justify-end md:gap-1">
+      <Button
+        size="sm"
+        variant="outline"
+        className="max-md:h-11"
+        onClick={() =>
+          void mut.compileMapping
+            .mutateAsync({ id: m.id, dryRun: true })
+            .then((res) => setPreview(res))
+            .catch((err) => g.flash(errMsg(err, "Preview failed.")))
+        }
+      >
+        <EyeIcon className="size-3.5" /> Preview
+      </Button>
+      <Button
+        size="sm"
+        variant="outline"
+        className="max-md:h-11"
+        onClick={() =>
+          void mut.compileMapping
+            .mutateAsync({ id: m.id, dryRun: false })
+            .then((res) => g.flash(`Compiled ${res.ruleCount} AnchorID rule(s).`))
+            .catch((err) => g.flash(errMsg(err, "Compile failed.")))
+        }
+      >
+        <PlayIcon className="size-3.5" /> Compile
+      </Button>
+      {renderDeleteButton({ kind: "mapping", id: m.id, name: m.groupName }, `Delete mapping ${m.groupName}`, "Delete mapping")}
+    </div>
+  )
+
+  const renderForwarderActions = (f: SiemForwarderView) => {
+    const exportingThis = mut.exportForwarder.isPending && mut.exportForwarder.variables === f.id
+    const disabledReason = !f.enabled
+      ? "Forwarder is disabled"
+      : mut.exportForwarder.isPending
+        ? "Export already in progress"
+        : null
+    return (
+      <div className="flex flex-wrap items-center gap-2 md:flex-nowrap md:justify-end md:gap-1">
+        <Blocked reason={disabledReason}>
+          <Button
+            size="sm"
+            variant="outline"
+            className="max-md:h-11"
+            disabled={Boolean(disabledReason)}
+            onClick={() =>
+              void mut.exportForwarder
+                .mutateAsync(f.id)
+                .then((r) =>
+                  g.flash(r.error ? `Export failed: ${r.error}` : `Exported ${r.sent} event(s).`),
+                )
+                .catch((err) => g.flash(errMsg(err, "Export failed.")))
+            }
+          >
+            {exportingThis ? (
+              <>
+                <Spinner data-icon="inline-start" aria-hidden /> Exporting…
+              </>
+            ) : (
+              <>
+                <SendIcon className="size-3.5" /> Export now
+              </>
+            )}
+          </Button>
+        </Blocked>
+        {renderDeleteButton({ kind: "forwarder", id: f.id, name: f.name }, `Delete forwarder ${f.name}`, "Delete forwarder")}
+      </div>
+    )
+  }
+
   return (
-    <Page>
+    <Page className="flex-1">
       <PageHeader
         title="Integrations"
         description="Optional external IdP connectors, identity-to-node links, group policy compilers, workload JWT exchange, and SIEM export. Zero PII leaves Postgres onto anchor's wire."
@@ -464,7 +750,7 @@ export function ManageIntegrationsView() {
       {status.isLoading ? (
         <Loading label="Loading integrations" />
       ) : !featureEnabled ? null : (
-        <Tabs defaultValue="connectors" className="space-y-4">
+        <Tabs defaultValue="connectors" className="flex min-h-0 flex-1 flex-col gap-4">
           <TabsList
             aria-label="Integrations sections"
             className="max-w-full justify-start gap-1 overflow-x-auto group-data-horizontal/tabs:h-auto"
@@ -477,7 +763,7 @@ export function ManageIntegrationsView() {
           </TabsList>
 
           {/* --- Connectors --- */}
-          <TabsContent value="connectors" className="space-y-4">
+          <TabsContent value="connectors" className="flex min-h-0 flex-1 flex-col gap-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <p className="text-sm text-muted-foreground">
                 Connect Microsoft Entra ID / Intune / PIM or generic OIDC / SCIM 2.0 providers. Secrets are sealed with AES-256-GCM at rest and never returned.
@@ -493,8 +779,46 @@ export function ManageIntegrationsView() {
                 Add an Entra ID or OIDC/SCIM connector to synchronize user/device posture and compile group-based access policies.
               </EmptyState>
             ) : (
-              <div className="overflow-x-auto rounded-md border">
-                <Table>
+              <DataPanel>
+                <SearchRefreshToolbar
+                  searchValue={connQuery}
+                  onSearchChange={setConnQuery}
+                  searchPlaceholder="Name, provider or mode"
+                  searchLabel="Search connectors"
+                  hasFilters={Boolean(connNeedle)}
+                  onClearFilters={() => setConnQuery("")}
+                  refresh={refreshConnectors}
+                  refreshLabel="Refresh connectors"
+                />
+                <div className={cn("flex-1", dataPanelBody)}>
+                <ul aria-label="IdP connectors" className="divide-y md:hidden">
+                  {connPager.pageRows.map((c) => (
+                    <li key={c.id} className="space-y-2 px-4 py-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex min-w-0 flex-wrap items-center gap-2 font-medium">
+                          <span className="truncate">{c.name}</span>
+                          {renderEnabledStatus(c.enabled)}
+                        </div>
+                        <span className="text-xs text-muted-foreground">{IDP_KIND_LABEL[c.kind]}</span>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
+                        <span>{c.failMode}</span>
+                        {c.autoQuarantineOnNonCompliant ? <Badge variant="outline">Auto-quarantine</Badge> : null}
+                        {c.autoBlockOnRevoke ? <Badge variant="outline">Auto-block</Badge> : null}
+                        {c.autoRotateKeysOnRevoke ? <Badge variant="outline">Key rotation alert</Badge> : null}
+                        {c.hasClientSecret ? <Badge variant="secondary">Client</Badge> : null}
+                        {c.hasWebhookSecret ? <Badge variant="secondary">HMAC</Badge> : null}
+                        {c.hasScimToken ? <Badge variant="secondary">SCIM</Badge> : null}
+                      </div>
+                      <div className="text-xs text-muted-foreground">
+                        Last sync: {c.lastSyncAt ? ftime(c.lastSyncAt) : "Never"}
+                      </div>
+                      {c.lastSyncError ? <ProblemText>{c.lastSyncError}</ProblemText> : null}
+                      {writable ? renderConnectorActions(c) : null}
+                    </li>
+                  ))}
+                </ul>
+                <Table className="max-md:hidden">
                   <TableHeader>
                     <TableRow className={tableHeadRow}>
                       <TableHead className={tableHead}>Name</TableHead>
@@ -506,12 +830,12 @@ export function ManageIntegrationsView() {
                     </TableRow>
                   </TableHeader>
                   <TableBody>
-                    {connectors.data?.map((c) => (
+                    {connPager.pageRows.map((c) => (
                       <TableRow key={c.id}>
                         <TableCell className={tableCell}>
-                          <div className="flex items-center gap-2 font-medium">
-                            <StatusDot tone={c.enabled ? "ok" : "muted"} />
-                            {c.name}
+                          <div className="flex flex-wrap items-center gap-2 font-medium">
+                            <span>{c.name}</span>
+                            {renderEnabledStatus(c.enabled)}
                           </div>
                           <div className="text-xs text-muted-foreground">{c.failMode}</div>
                         </TableCell>
@@ -537,58 +861,26 @@ export function ManageIntegrationsView() {
                           <div className="text-xs">
                             {c.lastSyncAt ? ftime(c.lastSyncAt) : "Never"}
                           </div>
-                          {c.lastSyncError ? (
-                            <div className="text-xs text-destructive">{c.lastSyncError}</div>
-                          ) : null}
+                          {c.lastSyncError ? <ProblemText className="mt-1">{c.lastSyncError}</ProblemText> : null}
                         </TableCell>
                         {writable ? (
-                          <TableCell className={tableCell}>
-                            <div className="flex justify-end gap-1">
-                              <Button
-                                size="sm"
-                                variant="outline"
-                                disabled={!c.enabled || mut.syncConnector.isPending}
-                                onClick={() =>
-                                  void mut.syncConnector
-                                    .mutateAsync(c.id)
-                                    .then((r) =>
-                                      g.flash(
-                                        r.error
-                                          ? `Sync failed: ${r.error}`
-                                          : `Synced ${r.updatedLinks} identity link(s).`,
-                                      ),
-                                    )
-                                    .catch((err) => g.flash(errMsg(err, "Sync failed.")))
-                                }
-                              >
-                                <RefreshCwIcon className="size-3.5" /> Sync
-                              </Button>
-                              <Button
-                                size="icon-sm"
-                                variant="ghost"
-                                aria-label={`Delete connector ${c.name}`}
-                                onClick={() =>
-                                  void mut.deleteConnector
-                                    .mutateAsync(c.id)
-                                    .then(() => g.flash(`Deleted ${c.name}.`))
-                                    .catch((err) => g.flash(errMsg(err, "Failed to delete connector.")))
-                                }
-                              >
-                                <Trash2Icon className="size-3.5" />
-                              </Button>
-                            </div>
-                          </TableCell>
+                          <TableCell className={tableCell}>{renderConnectorActions(c)}</TableCell>
                         ) : null}
                       </TableRow>
                     ))}
                   </TableBody>
                 </Table>
-              </div>
+                {filteredConnectors.length === 0 && (
+                  <NoMatch onClear={() => setConnQuery("")}>No connectors match.</NoMatch>
+                )}
+                </div>
+                {filteredConnectors.length > 0 && <DataPager pager={connPager.pager} />}
+              </DataPanel>
             )}
           </TabsContent>
 
           {/* --- Identity links --- */}
-          <TabsContent value="links" className="space-y-4">
+          <TabsContent value="links" className="flex min-h-0 flex-1 flex-col gap-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <p className="text-sm text-muted-foreground">
                 Links stay strictly in Postgres to map external users, devices, and groups to local node AnchorIDs.
@@ -608,8 +900,56 @@ export function ManageIntegrationsView() {
                 Link a node to an IdP user or Intune device so posture drops and group mappings resolve cleanly.
               </EmptyState>
             ) : (
-              <div className="overflow-x-auto rounded-md border">
-                <Table>
+              <DataPanel>
+                <SearchRefreshToolbar
+                  searchValue={linkQuery}
+                  onSearchChange={setLinkQuery}
+                  searchPlaceholder="Node, AnchorID, identity or group"
+                  searchLabel="Search identity links"
+                  hasFilters={Boolean(linkNeedle)}
+                  onClearFilters={() => setLinkQuery("")}
+                  refresh={refreshLinks}
+                  refreshLabel="Refresh identity links"
+                />
+                <div className={cn("flex-1", dataPanelBody)}>
+                <ul aria-label="Identity links" className="divide-y md:hidden">
+                  {linkPager.pageRows.map((l) => (
+                    <li key={l.id} className="space-y-1.5 px-4 py-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="min-w-0">
+                          <div className="font-medium">{nodeName(l.nodeId)}</div>
+                          <div className="font-mono text-xs text-muted-foreground">{short(l.anchorId)}</div>
+                        </div>
+                        <Badge
+                          variant="outline"
+                          className={
+                            toneBadge[
+                              l.userDisabled || l.postureState === "non_compliant"
+                                ? "bad"
+                                : l.postureState === "compliant"
+                                  ? "ok"
+                                  : "muted"
+                            ]
+                          }
+                        >
+                          {l.userDisabled ? "Disabled" : POSTURE_LABEL[l.postureState]}
+                        </Badge>
+                      </div>
+                      <div className="text-xs">
+                        {l.upn ?? l.externalUserId ?? "—"}
+                        {l.externalDeviceId ? ` · Device: ${l.externalDeviceId}` : ""}
+                      </div>
+                      <div className="flex flex-wrap items-center gap-1 text-xs text-muted-foreground">
+                        <span>{connectorName(l.connectorId)}</span>
+                        {l.groups.map((grp) => (
+                          <Badge key={grp} variant="outline">{grp}</Badge>
+                        ))}
+                      </div>
+                      {writable ? renderLinkActions(l) : null}
+                    </li>
+                  ))}
+                </ul>
+                <Table className="max-md:hidden">
                   <TableHeader>
                     <TableRow className={tableHeadRow}>
                       <TableHead className={tableHead}>Node / AnchorID</TableHead>
@@ -621,7 +961,7 @@ export function ManageIntegrationsView() {
                     </TableRow>
                   </TableHeader>
                   <TableBody>
-                    {links.data?.map((l) => (
+                    {linkPager.pageRows.map((l) => (
                       <TableRow key={l.id}>
                         <TableCell className={tableCell}>
                           <div className="font-medium">{nodeName(l.nodeId)}</div>
@@ -656,32 +996,23 @@ export function ManageIntegrationsView() {
                         </TableCell>
                         <TableCell className={tableCell}>{connectorName(l.connectorId)}</TableCell>
                         {writable ? (
-                          <TableCell className={tableCell}>
-                            <Button
-                              size="icon-sm"
-                              variant="ghost"
-                              aria-label={`Remove link for ${nodeName(l.nodeId)}`}
-                              onClick={() =>
-                                void mut.deleteLink
-                                  .mutateAsync(l.id)
-                                  .then(() => g.flash("Identity link removed."))
-                                  .catch((err) => g.flash(errMsg(err, "Failed to remove link.")))
-                              }
-                            >
-                              <Trash2Icon className="size-3.5" />
-                            </Button>
-                          </TableCell>
+                          <TableCell className={tableCell}>{renderLinkActions(l)}</TableCell>
                         ) : null}
                       </TableRow>
                     ))}
                   </TableBody>
                 </Table>
-              </div>
+                {filteredLinks.length === 0 && (
+                  <NoMatch onClear={() => setLinkQuery("")}>No identity links match.</NoMatch>
+                )}
+                </div>
+                {filteredLinks.length > 0 && <DataPager pager={linkPager.pager} />}
+              </DataPanel>
             )}
           </TabsContent>
 
           {/* --- Policy mappings --- */}
-          <TabsContent value="mappings" className="space-y-4">
+          <TabsContent value="mappings" className="flex min-h-0 flex-1 flex-col gap-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <p className="text-sm text-muted-foreground">
                 Compile IdP group rules into standard <code className="font-mono text-xs">PolicyRules</code> or <code className="font-mono text-xs">PolicyDataACL</code> entries referencing AnchorIDs only.
@@ -701,8 +1032,39 @@ export function ManageIntegrationsView() {
                 Create a mapping to translate IdP group membership into AnchorID-scoped network rules or data bucket ACLs.
               </EmptyState>
             ) : (
-              <div className="overflow-x-auto rounded-md border">
-                <Table>
+              <DataPanel>
+                <SearchRefreshToolbar
+                  searchValue={mapQuery}
+                  onSearchChange={setMapQuery}
+                  searchPlaceholder="Group, target, realm or connector"
+                  searchLabel="Search policy mappings"
+                  hasFilters={Boolean(mapNeedle)}
+                  onClearFilters={() => setMapQuery("")}
+                  refresh={refreshMappings}
+                  refreshLabel="Refresh policy mappings"
+                />
+                <div className={cn("flex-1", dataPanelBody)}>
+                <ul aria-label="Policy mappings" className="divide-y md:hidden">
+                  {mapPager.pageRows.map((m) => (
+                    <li key={m.id} className="space-y-2 px-4 py-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="min-w-0">
+                          <div className="font-medium">{m.groupName}</div>
+                          <div className="text-xs text-muted-foreground">
+                            {connectorName(m.connectorId)} · {realmName(m.realmId)}
+                          </div>
+                        </div>
+                        <Badge variant="outline">{MAPPING_TARGET_LABEL[m.targetKind]}</Badge>
+                      </div>
+                      {m.targetKey ? <div className="font-mono text-xs text-muted-foreground">{m.targetKey}</div> : null}
+                      <div className="text-xs text-muted-foreground">
+                        Last compiled: {m.lastCompiledAt ? `${ftime(m.lastCompiledAt)} (${m.lastCompiledCount} anchors)` : "Never"}
+                      </div>
+                      {writable ? renderMappingActions(m) : null}
+                    </li>
+                  ))}
+                </ul>
+                <Table className="max-md:hidden">
                   <TableHeader>
                     <TableRow className={tableHeadRow}>
                       <TableHead className={tableHead}>Group</TableHead>
@@ -713,7 +1075,7 @@ export function ManageIntegrationsView() {
                     </TableRow>
                   </TableHeader>
                   <TableBody>
-                    {mappings.data?.map((m) => (
+                    {mapPager.pageRows.map((m) => (
                       <TableRow key={m.id}>
                         <TableCell className={tableCell}>
                           <div className="font-medium">{m.groupName}</div>
@@ -732,52 +1094,18 @@ export function ManageIntegrationsView() {
                           </div>
                         </TableCell>
                         {writable ? (
-                          <TableCell className={tableCell}>
-                            <div className="flex justify-end gap-1">
-                              <Button
-                                size="sm"
-                                variant="outline"
-                                onClick={() =>
-                                  void mut.compileMapping
-                                    .mutateAsync({ id: m.id, dryRun: true })
-                                    .then((res) => setPreview(res))
-                                    .catch((err) => g.flash(errMsg(err, "Preview failed.")))
-                                }
-                              >
-                                <EyeIcon className="size-3.5" /> Preview
-                              </Button>
-                              <Button
-                                size="sm"
-                                onClick={() =>
-                                  void mut.compileMapping
-                                    .mutateAsync({ id: m.id, dryRun: false })
-                                    .then((res) => g.flash(`Compiled ${res.ruleCount} AnchorID rule(s).`))
-                                    .catch((err) => g.flash(errMsg(err, "Compile failed.")))
-                                }
-                              >
-                                <PlayIcon className="size-3.5" /> Compile
-                              </Button>
-                              <Button
-                                size="icon-sm"
-                                variant="ghost"
-                                aria-label={`Delete mapping ${m.groupName}`}
-                                onClick={() =>
-                                  void mut.deleteMapping
-                                    .mutateAsync(m.id)
-                                    .then(() => g.flash("Mapping deleted."))
-                                    .catch((err) => g.flash(errMsg(err, "Failed to delete mapping.")))
-                                }
-                              >
-                                <Trash2Icon className="size-3.5" />
-                              </Button>
-                            </div>
-                          </TableCell>
+                          <TableCell className={tableCell}>{renderMappingActions(m)}</TableCell>
                         ) : null}
                       </TableRow>
                     ))}
                   </TableBody>
                 </Table>
-              </div>
+                {filteredMappings.length === 0 && (
+                  <NoMatch onClear={() => setMapQuery("")}>No policy mappings match.</NoMatch>
+                )}
+                </div>
+                {filteredMappings.length > 0 && <DataPager pager={mapPager.pager} />}
+              </DataPanel>
             )}
           </TabsContent>
 
@@ -807,7 +1135,7 @@ export function ManageIntegrationsView() {
                   </NativeSelect>
                 </div>
 
-                {realmError ? <p className="text-sm text-destructive">{realmError}</p> : null}
+                {realmError ? <ProblemText>{realmError}</ProblemText> : null}
 
                 <div className="grid gap-4 sm:grid-cols-2">
                   <Field>
@@ -917,7 +1245,7 @@ export function ManageIntegrationsView() {
           </TabsContent>
 
           {/* --- SIEM forwarders --- */}
-          <TabsContent value="siem" className="space-y-4">
+          <TabsContent value="siem" className="flex min-h-0 flex-1 flex-col gap-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <p className="text-sm text-muted-foreground">
                 Forward control and data audit batches to HTTPS webhooks, Microsoft Sentinel, or Splunk HEC with optional UPN &amp; PIM ticket enrichment.
@@ -933,8 +1261,39 @@ export function ManageIntegrationsView() {
                 Add a webhook, Sentinel, or Splunk HEC destination to export enriched audit events.
               </EmptyState>
             ) : (
-              <div className="overflow-x-auto rounded-md border">
-                <Table>
+              <DataPanel>
+                <SearchRefreshToolbar
+                  searchValue={siemQuery}
+                  onSearchChange={setSiemQuery}
+                  searchPlaceholder="Name, kind or endpoint"
+                  searchLabel="Search SIEM forwarders"
+                  hasFilters={Boolean(siemNeedle)}
+                  onClearFilters={() => setSiemQuery("")}
+                  refresh={refreshForwarders}
+                  refreshLabel="Refresh SIEM forwarders"
+                />
+                <div className={cn("flex-1", dataPanelBody)}>
+                <ul aria-label="SIEM forwarders" className="divide-y md:hidden">
+                  {siemPager.pageRows.map((f) => (
+                    <li key={f.id} className="space-y-2 px-4 py-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex min-w-0 flex-wrap items-center gap-2 font-medium">
+                          <span className="truncate">{f.name}</span>
+                          {renderEnabledStatus(f.enabled)}
+                        </div>
+                        <span className="text-xs text-muted-foreground">{SIEM_KIND_LABEL[f.kind]}</span>
+                      </div>
+                      <div className="truncate font-mono text-xs text-muted-foreground">{f.endpointUrl}</div>
+                      <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+                        {f.enrichIdentity ? <Badge variant="outline">Identity + PIM</Badge> : <span>AnchorID only</span>}
+                        <span>Last export: {f.lastExportAt ? `${ftime(f.lastExportAt)} (${f.lastExportCount} events)` : "Never"}</span>
+                      </div>
+                      {f.lastExportError ? <ProblemText>{f.lastExportError}</ProblemText> : null}
+                      {writable ? renderForwarderActions(f) : null}
+                    </li>
+                  ))}
+                </ul>
+                <Table className="max-md:hidden">
                   <TableHeader>
                     <TableRow className={tableHeadRow}>
                       <TableHead className={tableHead}>Name</TableHead>
@@ -945,12 +1304,12 @@ export function ManageIntegrationsView() {
                     </TableRow>
                   </TableHeader>
                   <TableBody>
-                    {forwarders.data?.map((f) => (
+                    {siemPager.pageRows.map((f) => (
                       <TableRow key={f.id}>
                         <TableCell className={tableCell}>
-                          <div className="flex items-center gap-2 font-medium">
-                            <StatusDot tone={f.enabled ? "ok" : "muted"} />
-                            {f.name}
+                          <div className="flex flex-wrap items-center gap-2 font-medium">
+                            <span>{f.name}</span>
+                            {renderEnabledStatus(f.enabled)}
                           </div>
                           <div className="font-mono text-xs text-muted-foreground">{f.endpointUrl}</div>
                         </TableCell>
@@ -962,47 +1321,21 @@ export function ManageIntegrationsView() {
                           <div className="text-xs">
                             {f.lastExportAt ? `${ftime(f.lastExportAt)} (${f.lastExportCount} events)` : "Never"}
                           </div>
-                          {f.lastExportError ? <div className="text-xs text-destructive">{f.lastExportError}</div> : null}
+                          {f.lastExportError ? <ProblemText className="mt-1">{f.lastExportError}</ProblemText> : null}
                         </TableCell>
                         {writable ? (
-                          <TableCell className={tableCell}>
-                            <div className="flex justify-end gap-1">
-                              <Button
-                                size="sm"
-                                variant="outline"
-                                disabled={!f.enabled || mut.exportForwarder.isPending}
-                                onClick={() =>
-                                  void mut.exportForwarder
-                                    .mutateAsync(f.id)
-                                    .then((r) =>
-                                      g.flash(r.error ? `Export failed: ${r.error}` : `Exported ${r.sent} event(s).`),
-                                    )
-                                    .catch((err) => g.flash(errMsg(err, "Export failed.")))
-                                }
-                              >
-                                <SendIcon className="size-3.5" /> Export now
-                              </Button>
-                              <Button
-                                size="icon-sm"
-                                variant="ghost"
-                                aria-label={`Delete forwarder ${f.name}`}
-                                onClick={() =>
-                                  void mut.deleteForwarder
-                                    .mutateAsync(f.id)
-                                    .then(() => g.flash(`Deleted ${f.name}.`))
-                                    .catch((err) => g.flash(errMsg(err, "Failed to delete forwarder.")))
-                                }
-                              >
-                                <Trash2Icon className="size-3.5" />
-                              </Button>
-                            </div>
-                          </TableCell>
+                          <TableCell className={tableCell}>{renderForwarderActions(f)}</TableCell>
                         ) : null}
                       </TableRow>
                     ))}
                   </TableBody>
                 </Table>
-              </div>
+                {filteredForwarders.length === 0 && (
+                  <NoMatch onClear={() => setSiemQuery("")}>No SIEM forwarders match.</NoMatch>
+                )}
+                </div>
+                {filteredForwarders.length > 0 && <DataPager pager={siemPager.pager} />}
+              </DataPanel>
             )}
           </TabsContent>
         </Tabs>
@@ -1027,7 +1360,7 @@ export function ManageIntegrationsView() {
             <DialogDescription>Configure an external Entra ID, OIDC, or SCIM 2.0 connector. Only public HTTPS URLs are accepted.</DialogDescription>
           </DialogHeader>
           <form onSubmit={handleCreateConnector} className="space-y-3">
-            {formError ? <p className="text-sm text-destructive">{formError}</p> : null}
+            {formError ? <ProblemText>{formError}</ProblemText> : null}
             <Field>
               <FieldLabel htmlFor="conn-name">Name</FieldLabel>
               <Input id="conn-name" value={connName} onChange={(e) => setConnName(e.target.value)} placeholder="corp-entra" />
@@ -1125,7 +1458,7 @@ export function ManageIntegrationsView() {
             <DialogDescription>Associate an overlay node with an external IdP user, device, and group set. Stored strictly in Postgres.</DialogDescription>
           </DialogHeader>
           <form onSubmit={handleSaveLink} className="space-y-3">
-            {formError ? <p className="text-sm text-destructive">{formError}</p> : null}
+            {formError ? <ProblemText>{formError}</ProblemText> : null}
             <div className="grid gap-3 sm:grid-cols-2">
               <Field>
                 <FieldLabel htmlFor="link-conn">Connector</FieldLabel>
@@ -1199,7 +1532,7 @@ export function ManageIntegrationsView() {
             <DialogDescription>Translate an IdP group into AnchorID-scoped network rules or a data bucket ACL.</DialogDescription>
           </DialogHeader>
           <form onSubmit={handleCreateMapping} className="space-y-3">
-            {formError ? <p className="text-sm text-destructive">{formError}</p> : null}
+            {formError ? <ProblemText>{formError}</ProblemText> : null}
             <div className="grid gap-3 sm:grid-cols-2">
               <Field>
                 <FieldLabel htmlFor="map-conn">Connector</FieldLabel>
@@ -1312,7 +1645,7 @@ export function ManageIntegrationsView() {
             <DialogDescription>Export control and data audit events over HTTPS with optional identity enrichment.</DialogDescription>
           </DialogHeader>
           <form onSubmit={handleCreateForwarder} className="space-y-3">
-            {formError ? <p className="text-sm text-destructive">{formError}</p> : null}
+            {formError ? <ProblemText>{formError}</ProblemText> : null}
             <div className="grid gap-3 sm:grid-cols-2">
               <Field>
                 <FieldLabel htmlFor="siem-name">Name</FieldLabel>
@@ -1354,6 +1687,114 @@ export function ManageIntegrationsView() {
               <Button type="submit" disabled={mut.createForwarder.isPending}>Add forwarder</Button>
             </DialogFooter>
           </form>
+        </DialogContent>
+      </Dialog>
+      {/* --- Dialog: Confirm Delete --- */}
+      <Dialog
+        open={Boolean(pendingDelete)}
+        onOpenChange={(o) => {
+          if (!o && !deletePending && !deleteInFlightRef.current) {
+            setDeleteError(null)
+            setPendingDelete(null)
+          }
+        }}
+        onOpenChangeComplete={(o) => {
+          if (!o) {
+            forgetDelete()
+            setDeleteError(null)
+          }
+        }}
+      >
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle>
+              {shownDelete?.kind === "connector"
+                ? "Delete connector"
+                : shownDelete?.kind === "link"
+                  ? "Remove identity link"
+                  : shownDelete?.kind === "mapping"
+                    ? "Delete policy mapping"
+                    : shownDelete?.kind === "forwarder"
+                      ? "Delete SIEM forwarder"
+                      : null}
+            </DialogTitle>
+            <DialogDescription>
+              {shownDelete?.kind === "connector" ? (
+                <>
+                  This deletes <span className="font-medium text-foreground">{shownDelete.name}</span> and removes its synced identity links and policy mappings immediately.
+                </>
+              ) : shownDelete?.kind === "link" ? (
+                <>
+                  This removes the external identity link for{" "}
+                  <span className="font-medium text-foreground">{shownDelete.name}</span> immediately.
+                </>
+              ) : shownDelete?.kind === "mapping" ? (
+                <>
+                  This deletes the policy mapping for{" "}
+                  <span className="font-medium text-foreground">{shownDelete.name}</span>.
+                </>
+              ) : shownDelete?.kind === "forwarder" ? (
+                <>
+                  This deletes SIEM forwarder{" "}
+                  <span className="font-medium text-foreground">{shownDelete.name}</span> and stops future audit exports to its endpoint.
+                </>
+              ) : null}
+            </DialogDescription>
+          </DialogHeader>
+          {shownDelete?.kind === "mapping" ? (
+            <ConsequenceList
+              items={[
+                {
+                  key: "now",
+                  when: "Now",
+                  what: "Refused if the target policy is paused (nothing removed, mapping kept). Otherwise removes this mapping's compiled rules from the active target policy; if no rules remain, deletes the policy unless it is explicitly default-allow and was not created by this mapping (in which case the empty policy stays).",
+                },
+                {
+                  key: "kept",
+                  when: "Kept",
+                  what: "Rules owned by other mappings or authored manually stay on the target policy.",
+                },
+                {
+                  key: "undo",
+                  when: "Undo",
+                  what: "Cannot be undone. Recreating the mapping requires entering its configuration again and recompiling.",
+                },
+              ]}
+            />
+          ) : null}
+          {shownDeleteError ? <ProblemText>{shownDeleteError}</ProblemText> : null}
+          <DialogFooter>
+            <Button
+              type="button"
+              variant="outline"
+              disabled={deletePending}
+              focusableWhenDisabled
+              className="data-disabled:opacity-50"
+              onClick={() => {
+                if (deletePending || deleteInFlightRef.current) return
+                setDeleteError(null)
+                setPendingDelete(null)
+              }}
+            >
+              Cancel
+            </Button>
+            <Button
+              variant="destructive"
+              disabled={deletePending}
+              focusableWhenDisabled
+              className="data-disabled:opacity-50"
+              onClick={() => void confirmPendingDelete()}
+            >
+              {deletePending && <Spinner data-icon="inline-start" aria-hidden />}
+              {deletePending
+                ? shownDelete?.kind === "link"
+                  ? "Removing…"
+                  : "Deleting…"
+                : shownDelete?.kind === "link"
+                  ? "Remove link"
+                  : "Delete"}
+            </Button>
+          </DialogFooter>
         </DialogContent>
       </Dialog>
     </Page>

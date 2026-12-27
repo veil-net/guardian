@@ -10,9 +10,17 @@ import { createFixtureData } from "@/lib/server/fixture-data"
 import { createFixtureIdp } from "@/lib/server/fixture-idp"
 import { createFixturePolicies } from "@/lib/server/fixture-policies"
 import { FIXTURE_NOW } from "@/lib/guardian/format"
-import { ANCHOR_ID, GRANT_ID_PRINTABLE, isValidCidr, MAX_WIRE_TIME_MS } from "@/lib/guardian/control"
+import { ANCHOR_ID, GRANT_ID_PRINTABLE, isValidCidr, MAX_WIRE_TIME_MS, SAFE_BINDING_ID } from "@/lib/guardian/control"
+import { computeBindingTtl } from "@/lib/guardian/policies"
 import { TAINT } from "@/lib/guardian/taints"
-import type { ApiDefenceOverviewData, DefenceMechanism } from "@/hooks/use-defence"
+import type {
+  ApiDefenceBinding,
+  ApiDefenceCatchesData,
+  ApiDefenceOverviewData,
+  ApiDefenceProtectionsData,
+  DefenceMechanism,
+  NodeHostDefenseMetrics,
+} from "@/hooks/use-defence"
 import type {
   ApiAccount,
   ApiAccountEvent,
@@ -243,6 +251,8 @@ const ALLOWED: [method: string, path: RegExp, roles: readonly Role[]][] = [
   ["GET", pathOf("guardian"), ["user", "auditor"]],
   ["POST", pathOf("guardian/renew"), ["admin"]],
   ["GET", pathOf("defence/overview"), ["auditor", "manager"]],
+  ["GET", pathOf("defence/protections"), ["auditor", "manager"]],
+  ["GET", pathOf("defence/catches"), ["auditor", "manager"]],
   ["GET", pathOf("guardian/checklist"), ["admin"]],
   ["POST", pathOf("guardian/checklist/bootstrap-admin/replace"), ["admin"]],
   ["POST", pathOf("guardian/checklist/:id/attest"), ["admin"]],
@@ -968,7 +978,7 @@ function createFixtureBackend({ fresh = false }: FixtureStart = {}): FixtureBack
         (a === "audit" && method === "GET") ||
         ((a === "control-events" || a === "control-events.csv") && method === "GET") ||
         (a === "data" && (id === "cluster" || id === "audit") && method === "GET") ||
-        (a === "defence" && id === "overview" && method === "GET")
+        (a === "defence" && (id === "overview" || id === "protections" || id === "catches") && method === "GET")
       if (!allowedGlobal) {
         if (a !== "realms") throw new Refusal(403, "Forbidden resource")
         if (!id) {
@@ -1332,10 +1342,11 @@ function createFixtureBackend({ fresh = false }: FixtureStart = {}): FixtureBack
       }
     }
 
-    if (method === "GET" && a === "defence" && id === "overview") {
+    if (method === "GET" && a === "defence" && (id === "overview" || id === "protections" || id === "catches")) {
       if (isUserOnly) throw new Refusal(403, "Forbidden resource")
       const now = getNow()
       const at = (minsAgo: number) => new Date(now - minsAgo * 60_000).toISOString()
+      const realmFilter = id === "protections" || id === "catches" ? query.get("realm") : null
       const allowed = scopedRealms ? new Set(scopedRealms) : null
       const anchorOf = (nodeId: string) => nodes.find((n) => n.id === nodeId)?.anchorId ?? null
       const allCatches: Array<{
@@ -1418,7 +1429,7 @@ function createFixtureBackend({ fresh = false }: FixtureStart = {}): FixtureBack
           realmId: "office",
           mechanism: "host-defense",
           peer: null,
-          ruleId: null,
+          ruleId: "cli-rdp-decoy",
           severity: "medium",
           sourceAddr: "192.168.20.118",
           dst: "192.168.20.250:3389",
@@ -1465,7 +1476,15 @@ function createFixtureBackend({ fresh = false }: FixtureStart = {}): FixtureBack
           findingId: null,
         },
       ]
-      const livePolicies = policiesApi.listActiveDefense(scopedRealms ?? null)
+      const scopedIds =
+        realmFilter && realmFilter !== "all"
+          ? allowed
+            ? allowed.has(realmFilter)
+              ? [realmFilter]
+              : []
+            : [realmFilter]
+          : scopedRealms ?? null
+      const livePolicies = policiesApi.listActiveDefense(scopedIds)
       const ruleOwners = new Map<string, string>()
       const registerOwner = (p: (typeof livePolicies)[number], ruleId: string) => {
         let ownerKey: string
@@ -1488,12 +1507,60 @@ function createFixtureBackend({ fresh = false }: FixtureStart = {}): FixtureBack
           }
         }
       }
-      const catches = allowed ? allCatches.filter((c) => allowed.has(c.realmId)) : allCatches
+      const catchesSet = scopedIds ? new Set(scopedIds) : null
+      const catches = catchesSet ? allCatches.filter((c) => catchesSet.has(c.realmId)) : allCatches
+      const stripCatch = ({ ruleId: _ruleId, peer: _peer, ...c }: (typeof allCatches)[number]) => {
+        void _ruleId
+        void _peer
+        return c
+      }
+      if (id === "catches") {
+        const nodeFilter = query.get("node") ?? ""
+        const rawLimitParam = query.get("limit")
+        let limit = 50
+        if (rawLimitParam !== null) {
+          const parsed = rawLimitParam.trim() === "" ? Number.NaN : Number(rawLimitParam)
+          if (!Number.isInteger(parsed) || parsed < 1 || parsed > 100) {
+            throw new Refusal(400, "limit must be an integer between 1 and 100.")
+          }
+          limit = parsed
+        }
+        const filtered = nodeFilter ? catches.filter((c) => c.nodeId === nodeFilter) : catches
+        return {
+          catches: filtered.slice(0, limit).map(stripCatch),
+        } satisfies ApiDefenceCatchesData
+      }
       const policyCatchCountMap = new Map<string, number>()
       const scopeCatchCountMap = new Map<string, number>()
       const catchesByNode24h: Record<string, number> = {}
+      const cliMap = new Map<
+        string,
+        { realmId: string; nodeId: string; nodeName: string; ruleId: string; dst: string; lastSeenAt: string; catches24h: number }
+      >()
       for (const c of catches) {
-        if (c.mechanism !== "host-defense") {
+        if (c.mechanism === "host-defense") {
+          if (c.ruleId) {
+            const key = `${c.realmId}:${c.nodeId}:${c.ruleId}`
+            const existing = cliMap.get(key)
+            if (existing) {
+              existing.catches24h += 1
+              if (c.at > existing.lastSeenAt) {
+                existing.lastSeenAt = c.at
+                existing.dst = c.dst
+              }
+            } else {
+              cliMap.set(key, {
+                realmId: c.realmId,
+                nodeId: c.nodeId,
+                nodeName: c.nodeName,
+                ruleId: c.ruleId,
+                dst: c.dst,
+                lastSeenAt: c.at,
+                catches24h: 1,
+              })
+            }
+          }
+        } else {
           if (c.ruleId) {
             const ownerId =
               c.mechanism === "canary"
@@ -1517,7 +1584,12 @@ function createFixtureBackend({ fresh = false }: FixtureStart = {}): FixtureBack
         }
         catchesByNode24h[c.nodeId] = (catchesByNode24h[c.nodeId] ?? 0) + 1
       }
-      const bindings = livePolicies.map((p) => {
+      const hostDefenseByNode: Record<string, NodeHostDefenseMetrics> = {}
+      const gw1 = nodes.find((n) => n.id === "n-gateway-1")
+      if (gw1 && (!catchesSet || catchesSet.has(gw1.realmId))) {
+        hostDefenseByNode[gw1.id] = { bindings: 2, activeConnections: 1, hitsTotal: 14 }
+      }
+      const guardianBindings: ApiDefenceBinding[] = livePolicies.map((p) => {
         const node = p.targetNodeId ? nodes.find((n) => n.id === p.targetNodeId) : undefined
         const spec = p.spec as Record<string, unknown>
         const asStr = (v: unknown, fb = "") => (typeof v === "string" && v.trim() ? v.trim() : fb)
@@ -1553,11 +1625,11 @@ function createFixtureBackend({ fresh = false }: FixtureStart = {}): FixtureBack
             })
           }
         } else if (p.kind === "freeze-egress") {
-          const allowed = Array.isArray(spec.allowPrefixes) ? spec.allowPrefixes.map(String) : []
+          const allowedPrefixes = Array.isArray(spec.allowPrefixes) ? spec.allowPrefixes.map(String) : []
           target = "Egress frozen"
           config.push({ k: "Reason", v: asStr(spec.reason, "Containment") })
           config.push({ k: "ICMP reply", v: spec.sendIcmp ? "Enabled" : "Silent drop" })
-          config.push({ k: "Allowlist", v: allowed.length ? allowed.join(", ") : "None" })
+          config.push({ k: "Allowlist", v: allowedPrefixes.length ? allowedPrefixes.join(", ") : "None" })
         } else if (p.kind === "redirect") {
           const rules = Array.isArray(spec.rules) ? (spec.rules as Record<string, unknown>[]) : []
           const first = rules[0]
@@ -1565,23 +1637,7 @@ function createFixtureBackend({ fresh = false }: FixtureStart = {}): FixtureBack
           config.push({ k: "Honeypot port", v: asNumStr(first?.honeypotPort ?? spec.honeypotPort, "—") })
           config.push({ k: "Fallback", v: asStr(first?.fallback ?? spec.fallback, "drop") })
         }
-        let ttlLabel = "Persistent"
-        let ttlPct = 100
-        let expiring = false
-        if (p.notAfter) {
-          const rem = Date.parse(p.notAfter) - now
-          if (rem <= 0) {
-            ttlLabel = "Expired"
-            ttlPct = 0
-            expiring = true
-          } else {
-            const total = Math.max(1, Date.parse(p.notAfter) - Date.parse(p.createdAt))
-            ttlPct = Math.max(0, Math.min(100, Math.round((rem / total) * 100)))
-            const mins = Math.ceil(rem / 60_000)
-            ttlLabel = mins < 60 ? `Ends in ${mins}m` : mins < 1440 ? `Ends in ${Math.floor(mins / 60)}h ${mins % 60}m` : `Ends in ${Math.floor(mins / 1440)}d`
-            expiring = rem <= 30 * 60_000
-          }
-        }
+        const { status: ttlStatus, ttlLabel, ttlPct } = computeBindingTtl(p.notAfter ?? null, p.createdAt, now)
         const fallbackKey =
           p.kind === "canary"
             ? !p.targetKey
@@ -1598,8 +1654,12 @@ function createFixtureBackend({ fresh = false }: FixtureStart = {}): FixtureBack
           nodeName: node?.name ?? (p.targetKey ? p.targetKey.slice(0, 12) : "Realm-wide"),
           realmId: p.realmId,
           kind: p.kind as DefenceMechanism,
+          layer: "active",
+          scope: p.targetKey ? "node" : "realm",
           title: p.name,
-          status: (expiring ? "expiring" : "active") as "expiring" | "active",
+          source: "guardian",
+          managed: true,
+          status: ttlStatus,
           target,
           config,
           notAfter: p.notAfter ?? null,
@@ -1610,15 +1670,180 @@ function createFixtureBackend({ fresh = false }: FixtureStart = {}): FixtureBack
             (fallbackKey ? (scopeCatchCountMap.get(fallbackKey) ?? 0) : 0),
         }
       })
+      const observedByNode = new Map<string, number>()
+      const cliBindings: ApiDefenceBinding[] = [...cliMap.values()].map((cb) => {
+        observedByNode.set(cb.nodeId, (observedByNode.get(cb.nodeId) ?? 0) + 1)
+        const m = hostDefenseByNode[cb.nodeId]
+        return {
+          id: `cli:${cb.nodeId}:${cb.ruleId}`,
+          nodeId: cb.nodeId,
+          nodeName: cb.nodeName,
+          realmId: cb.realmId,
+          kind: "host-defense",
+          layer: "host",
+          scope: "node",
+          title: cb.ruleId,
+          source: "cli",
+          managed: false,
+          bindingId: cb.ruleId,
+          cliScope: "host",
+          cliInspectCmd: "conflux host-defense",
+          ...(SAFE_BINDING_ID.test(cb.ruleId) ? { cliRemoveCmd: `conflux host-defense -remove ${cb.ruleId}` } : {}),
+          status: "active",
+          target: cb.dst,
+          config: [
+            { k: "Binding ID", v: cb.ruleId },
+            { k: "Source", v: "Node CLI" },
+            ...(m ? [{ k: "Node active connections", v: String(m.activeConnections) }] : []),
+          ],
+          notAfter: null,
+          ttlLabel: "CLI-managed",
+          ttlPct: 100,
+          catches24h: cb.catches24h,
+          lastSeenAt: cb.lastSeenAt,
+          ...(m ? { activeConnections: m.activeConnections } : {}),
+        }
+      })
+      for (const [nodeId, m] of Object.entries(hostDefenseByNode)) {
+        const obs = observedByNode.get(nodeId) ?? 0
+        const unobserved = Math.max(0, m.bindings - obs)
+        if (unobserved <= 0) continue
+        const n = nodes.find((x) => x.id === nodeId)
+        if (!n) continue
+        cliBindings.push({
+          id: `cli-live:${nodeId}`,
+          nodeId,
+          nodeName: n.name,
+          realmId: n.realmId,
+          kind: "host-defense",
+          layer: "host",
+          scope: "node",
+          title: obs > 0
+            ? `${unobserved} additional CLI host-defence ${unobserved === 1 ? "binding" : "bindings"}`
+            : `${unobserved} active CLI host-defence ${unobserved === 1 ? "binding" : "bindings"}`,
+          source: "cli",
+          managed: false,
+          cliScope: "host",
+          cliInspectCmd: "conflux host-defense",
+          status: "active",
+          target: "Host underlay",
+          config: [
+            { k: "Live bindings", v: String(m.bindings) },
+            { k: "Observed via hits", v: String(obs) },
+            { k: "Active connections", v: String(m.activeConnections) },
+            { k: "Lifetime hits", v: String(m.hitsTotal) },
+          ],
+          notAfter: null,
+          ttlLabel: "CLI-managed",
+          ttlPct: 100,
+          catches24h: 0,
+          lastSeenAt: null,
+          activeConnections: m.activeConnections,
+          cliBindingCount: unobserved,
+        })
+      }
+      const suspectNode = nodes.find((x) => x.id === "n-ws-ops-02")
+      const suspectHasGuardianFreeze =
+        suspectNode !== undefined &&
+        livePolicies.some(
+          (p) =>
+            p.realmId === suspectNode.realmId &&
+            p.kind === "freeze-egress" &&
+            (p.targetNodeId === suspectNode.id ||
+              (p.targetKey && p.targetKey.toLowerCase() === suspectNode.anchorId.toLowerCase())),
+        )
+      const overlayCliBindings: ApiDefenceBinding[] =
+        suspectNode &&
+        !suspectHasGuardianFreeze &&
+        (!allowed || allowed.has(suspectNode.realmId)) &&
+        (!realmFilter || realmFilter === "all" || realmFilter === suspectNode.realmId)
+          ? [
+              {
+                id: `cli-wire:${suspectNode.realmId}:freeze-egress:${suspectNode.anchorId}`,
+                nodeId: suspectNode.id,
+                nodeName: suspectNode.name,
+                realmId: suspectNode.realmId,
+                kind: "freeze-egress",
+                layer: "active",
+                scope: "node",
+                title: "CLI freeze egress (cli-freeze-ws-ops-02)",
+                source: "cli",
+                managed: false,
+                bindingId: "cli-freeze-ws-ops-02",
+                cliScope: "overlay",
+                cliInspectCmd: "conflux active-defense -kind freeze-egress",
+                ...(ANCHOR_ID.test(suspectNode.anchorId)
+                  ? { cliRemoveCmd: `conflux active-defense -delete -kind freeze-egress -suspect ${suspectNode.anchorId}` }
+                  : {}),
+                status: "active",
+                target: "Egress frozen",
+                config: [
+                  { k: "Reason", v: "incident-42" },
+                  { k: "ICMP reply", v: "Silent drop" },
+                  { k: "Allowlist", v: "None" },
+                  { k: "Source", v: "Overlay CLI" },
+                ],
+                notAfter: new Date(now + 120 * 60_000).toISOString(),
+                ttlLabel: "Ends in 2h 0m",
+                ttlPct: 65,
+                catches24h: 0,
+                lastSeenAt: null,
+              },
+            ]
+          : []
+      const bindings = [...guardianBindings, ...overlayCliBindings, ...cliBindings]
+
+      if (id === "protections") {
+        const q = (query.get("q") ?? "").trim().toLowerCase()
+        const rawLayer = query.get("layer") ?? "all"
+        const layer = rawLayer === "active" || rawLayer === "host" ? rawLayer : "all"
+        const kind = query.get("kind") ?? ""
+        const source = query.get("source") ?? "all"
+        const nodeFilter = query.get("node") ?? ""
+        const sort = query.get("sort") ?? "catches_desc"
+        const page = Math.max(1, Number(query.get("page") ?? 1) || 1)
+        const pageSize = Math.min(100, Math.max(1, Number(query.get("pageSize") ?? 20) || 20))
+        const layerCounts = {
+          active: bindings.filter((b) => b.layer === "active").length,
+          host: bindings.filter((b) => b.layer === "host").length,
+        }
+        const baseFiltered = bindings.filter((b) => {
+          if (layer !== "all" && b.layer !== layer) return false
+          if (kind && b.kind !== kind) return false
+          if (nodeFilter && b.nodeId !== nodeFilter) return false
+          if (q && ![b.title, b.bindingId ?? "", b.nodeName, b.target, b.kind].join(" ").toLowerCase().includes(q)) return false
+          return true
+        })
+        const counts = {
+          all: baseFiltered.length,
+          guardian: baseFiltered.filter((b) => b.source === "guardian").length,
+          cli: baseFiltered.filter((b) => b.source === "cli").length,
+        }
+        const sourceFiltered = source !== "all" ? baseFiltered.filter((b) => b.source === source) : baseFiltered
+        const sorted = [...sourceFiltered].sort((x, y) => {
+          if (sort === "catches_asc") return x.catches24h - y.catches24h || x.title.localeCompare(y.title) || x.id.localeCompare(y.id)
+          if (sort === "title_asc") return x.title.localeCompare(y.title) || x.id.localeCompare(y.id)
+          if (sort === "title_desc") return y.title.localeCompare(x.title) || x.id.localeCompare(y.id)
+          return y.catches24h - x.catches24h || x.title.localeCompare(y.title) || x.id.localeCompare(y.id)
+        })
+        const start = (page - 1) * pageSize
+        return {
+          items: sorted.slice(start, start + pageSize),
+          total: sorted.length,
+          page,
+          pageSize,
+          counts,
+          layerCounts,
+          hostDefenseByNode,
+        } satisfies ApiDefenceProtectionsData
+      }
+
       return {
         bindings,
-        catches: catches.map(({ ruleId: _ruleId, peer: _peer, ...c }) => {
-          void _ruleId
-          void _peer
-          return c
-        }),
+        catches: catches.map(stripCatch),
         totalCatches24h: catches.length,
         catchesByNode24h,
+        hostDefenseByNode,
       } satisfies ApiDefenceOverviewData
     }
 

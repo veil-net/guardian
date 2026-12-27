@@ -35,7 +35,7 @@ import { useAgentAccount, useRotateAgentSecret, useTurnOnTask, useUnlinkClient }
 import { useConsole } from "@/hooks/use-console"
 import { useLatest } from "@/hooks/use-latest"
 import { TASK_WORD } from "@/lib/guardian/agent-clients"
-import { AGENT_TASKS, agentNeeds, mayDo, mayNotDo } from "@/lib/guardian/agent-link"
+import { agentNeeds, mayDo, mayNotDo } from "@/lib/guardian/agent-link"
 import type { AgentTask } from "@/lib/guardian/api-types"
 import { listWords } from "@/lib/guardian/format"
 
@@ -76,10 +76,8 @@ function TurnOnForm({ first }: { first: AgentTask }) {
   const g = useConsole()
   const steps = useSteps(STEPS.length)
   const turnOn = useTurnOnTask()
-  const [tasks, setTasks] = React.useState<Record<AgentTask, boolean>>({
-    hunt: first === "hunt",
-    "quantum-safety": first === "quantum-safety",
-  })
+  const isHunt = first === "hunt"
+  const [enabled, setEnabled] = React.useState(true)
   const [block, setBlock] = React.useState(false)
   const [scope, setScope] = React.useState<"all" | "specific">("all")
   const [realmIds, setRealmIds] = React.useState<string[]>([])
@@ -91,11 +89,11 @@ function TurnOnForm({ first }: { first: AgentTask }) {
   // choice; anyone else chooses sub-realms.
   const options = agentRealmOptions(g)
   const fixed = g.scopedManager || g.isUserOnly
-  // Only what the role may turn on counts, whatever was ticked or asked for: a role can change while this is open.
-  const chosen = AGENT_TASKS.filter((t) => tasks[t] && roleMayTurnOn(g.isAdmin, t))
-  const blocks = block && g.isAdmin
+  // Strictly scoped to this product's task (`first`); never displays or clobbers the other task.
+  const chosen = enabled && roleMayTurnOn(g.isAdmin, first) ? [first] : []
+  const blocks = isHunt && block && g.isAdmin
   const name = agentAccountName(g.session.username)
-  // What the account will hold, said from the scopes the API gives the chosen tasks, as the approval page says it.
+  // What the account will hold for this task, as the approval page says it.
   const scopes = agentNeeds(chosen, blocks, g.isUserOnly)
   const holds = mayDo(scopes)
   const realmWords = g.isUserOnly
@@ -106,7 +104,7 @@ function TurnOnForm({ first }: { first: AgentTask }) {
         ? "All realms, and realms made later"
         : listWords(realmIds.map((id) => options.find((r) => r.id === id)?.name ?? id))
 
-  const doesProblem = (): string | null => (chosen.length ? null : "Choose at least one thing for it to do.")
+  const doesProblem = (): string | null => (chosen.length ? null : `Enable ${TASK_WORD[first].toLowerCase()} to continue.`)
   const realmsProblem = (): FieldProblem | null =>
     g.isUserOnly
       ? null
@@ -128,22 +126,12 @@ function TurnOnForm({ first }: { first: AgentTask }) {
     setError("")
     setPending(true)
     try {
-      // The first task makes the account and answers its secret; any other widens it. A role that may not
-      // block sends false: an old account's switch, left on, is not carried into a role that may not hold it.
-      const [head, ...rest] = chosen
+      // Only send blockNodes for the Intrusion Detection (`hunt`) task so PQC setup never clobbers it.
       const made = await turnOn.mutateAsync({
-        task: head,
+        task: first,
         ...(fixed ? {} : { realmScope: scope, ...(scope === "specific" ? { realmIds } : {}) }),
-        blockNodes: blocks,
+        ...(isHunt ? { blockNodes: blocks } : {}),
       })
-      // The secret is answered once: a later task that fails must not lose it. It is said, and Setup's switch turns it on.
-      const failed: string[] = []
-      for (const task of rest)
-        try {
-          await turnOn.mutateAsync({ task })
-        } catch (err) {
-          failed.push(`${TASK_WORD[task]} did not turn on: ${err instanceof Error ? err.message : String(err)}`)
-        }
       const sa = made.account
       if (sa && made.clientSecret) {
         if (
@@ -157,12 +145,9 @@ function TurnOnForm({ first }: { first: AgentTask }) {
           })
         )
           g.flash(`${sa.name} made. Rotate its secret on Setup to see a new one.`)
-        for (const f of failed) g.flash(`${f} Turn it on from Setup.`)
-      } else if (failed.length) {
-        setError(failed.join(" "))
       } else {
         g.closeModalIf(asked)
-        g.flash(`${listWords(chosen.map((t) => TASK_WORD[t]))} turned on.`)
+        g.flash(`${TASK_WORD[first]} turned on.`)
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err))
@@ -173,8 +158,12 @@ function TurnOnForm({ first }: { first: AgentTask }) {
 
   return (
     <StepsForm
-      title="Turn on the AI agent"
-      description="One account for every task, so your AI client links once."
+      title={isHunt ? "Turn on Intrusion Agent" : "Turn on PQC agent"}
+      description={
+        isHunt
+          ? "Connect an AI client scoped strictly to intrusion hunting in Defence."
+          : "Connect an AI client scoped strictly to PQC migration planning in Discovery."
+      }
       steps={g.isUserOnly ? USER_STEPS : STEPS}
       flow={steps}
       check={(at) => (at === 0 ? doesProblem() : at === 1 ? realmsProblem() : null)}
@@ -189,29 +178,34 @@ function TurnOnForm({ first }: { first: AgentTask }) {
       {steps.at === 0 && (
         <fieldset className="flex flex-col gap-2">
           <legend className="mb-3 text-sm font-medium">What should it do?</legend>
-          <TaskBox
-            id="agent-does-hunt"
-            title={TASK_WORD.hunt}
-            detail={TASK_LINE.hunt}
-            checked={tasks.hunt}
-            onChange={(v) => setTasks((t) => ({ ...t, hunt: v }))}
-          />
-          <TaskBox
-            id="agent-does-quantum"
-            title={TASK_WORD["quantum-safety"]}
-            detail={TASK_LINE["quantum-safety"]}
-            checked={tasks["quantum-safety"]}
-            onChange={(v) => setTasks((t) => ({ ...t, "quantum-safety": v }))}
-            blocked={g.isAdmin ? undefined : ADMIN_ONLY["quantum-safety"]}
-          />
-          <TaskBox
-            id="agent-does-block"
-            title={BLOCK_TITLE}
-            detail={blockLine(block)}
-            checked={block}
-            onChange={setBlock}
-            blocked={g.isAdmin ? undefined : ADMIN_ONLY.block}
-          />
+          {isHunt ? (
+            <>
+              <TaskBox
+                id="agent-does-hunt"
+                title={TASK_WORD.hunt}
+                detail={TASK_LINE.hunt}
+                checked={enabled}
+                onChange={setEnabled}
+              />
+              <TaskBox
+                id="agent-does-block"
+                title={BLOCK_TITLE}
+                detail={blockLine(block)}
+                checked={block}
+                onChange={setBlock}
+                blocked={g.isAdmin ? undefined : ADMIN_ONLY.block}
+              />
+            </>
+          ) : (
+            <TaskBox
+              id="agent-does-quantum"
+              title={TASK_WORD["quantum-safety"]}
+              detail={TASK_LINE["quantum-safety"]}
+              checked={enabled}
+              onChange={setEnabled}
+              blocked={g.isAdmin ? undefined : ADMIN_ONLY["quantum-safety"]}
+            />
+          )}
         </fieldset>
       )}
 
@@ -273,7 +267,7 @@ function TurnOnForm({ first }: { first: AgentTask }) {
             [g.isUserOnly ? "Nodes" : "Realms", realmWords, 1],
             ["It may read", listWords(holds.read), 0],
             ["It may write", listWords(holds.write), 0],
-            ["It may not", listWords(mayNotDo(scopes)), 0],
+            ["It may not", listWords(mayNotDo(scopes, first)), 0],
           ]}
         >
           <p className="bg-muted px-3 py-2.5 text-xs/relaxed text-foreground/60">

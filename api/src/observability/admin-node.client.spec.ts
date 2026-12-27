@@ -1005,3 +1005,62 @@ describe('AdminNodeClient against real anchord', () => {
     expect((await admin.client.listDataFreezes()).entries).toEqual([]);
   });
 });
+
+describe('AdminNodeClient list* timeout overrides', () => {
+  it('forwards explicit timeoutMs over callTimeoutMs on all six list* methods', async () => {
+    const nowSpy = jest.spyOn(Date, 'now').mockReturnValue(1_000_000);
+    try {
+      const seen: { method: string; deadline?: unknown }[] = [];
+      const makeStub = (method: string) =>
+        jest.fn(
+          (
+            _req: unknown,
+            _md: unknown,
+            opts: { deadline?: unknown },
+            cb: (err: null, res: { entries: [] }) => void,
+          ) => {
+            seen.push({ method, deadline: opts.deadline });
+            cb(null, { entries: [] });
+          },
+        );
+      const client = new AdminNodeClient({} as AnchorDaemon, {
+        ...loadAnchorConfig({}),
+        callTimeoutMs: 15_000,
+      });
+      (client as unknown as { node: Record<string, unknown> }).node = {
+        listCanaries: makeStub('listCanaries'),
+        listTarpits: makeStub('listTarpits'),
+        listMirages: makeStub('listMirages'),
+        listFreezeEgresses: makeStub('listFreezeEgresses'),
+        listRedirects: makeStub('listRedirects'),
+        listDnsPolicies: makeStub('listDnsPolicies'),
+      };
+
+      const methods = [
+        'listCanaries',
+        'listTarpits',
+        'listMirages',
+        'listFreezeEgresses',
+        'listRedirects',
+        'listDnsPolicies',
+      ] as const;
+
+      for (const method of methods) {
+        await client[method](3_000);
+      }
+      expect(seen).toEqual(
+        methods.map((method) => ({ method, deadline: 1_003_000 })),
+      );
+
+      seen.length = 0;
+      for (const method of methods) {
+        await client[method]();
+      }
+      expect(seen).toEqual(
+        methods.map((method) => ({ method, deadline: 1_015_000 })),
+      );
+    } finally {
+      nowSpy.mockRestore();
+    }
+  });
+});

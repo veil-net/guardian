@@ -241,16 +241,16 @@ export function mayDo(scopes: readonly ServiceAccountScope[]): {
 }
 
 /** What an agent is never or not now given, that a person might expect it to do. */
-export function mayNotDo(scopes: readonly ServiceAccountScope[]): string[] {
+export function mayNotDo(scopes: readonly ServiceAccountScope[], onlyTask?: AgentTask): string[] {
   const held = new Set<string>(scopes)
   return [
-    !held.has("node-control:write") && "block or unblock nodes",
+    onlyTask !== "quantum-safety" && !held.has("node-control:write") && "block or unblock nodes",
     !held.has("nodes:write") && "commission or remove nodes",
     !held.has("realms:write") && "change realms",
     !held.has("policies:write") && "change overlay policies",
     !held.has("jit-grants:write") && "approve or revoke JIT grants",
     !held.has("data-nodes:write") && "change data-bucket policies",
-    !held.has("inventory:write") && "publish Discover's plan and report",
+    onlyTask !== "hunt" && !held.has("inventory:write") && "publish Discover's plan and report",
     "change people or service accounts",
   ].filter((x): x is string => !!x)
 }

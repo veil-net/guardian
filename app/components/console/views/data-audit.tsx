@@ -2,13 +2,9 @@
 
 import * as React from "react"
 import { useSearchParams } from "next/navigation"
-import { RefreshCwIcon } from "lucide-react"
 import { cn } from "cn"
 
 import { Badge } from "@/components/ui/badge"
-import { Button } from "@/components/ui/button"
-import { Card } from "@/components/ui/card"
-import { Input } from "@/components/ui/input"
 import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select"
 import {
   Sheet,
@@ -26,12 +22,15 @@ import {
   TableRow,
 } from "@/components/ui/table"
 import { CopyButton } from "@/components/console/copy-button"
-import { DataToolbar } from "@/components/console/data-toolbar"
+import { DataPager, usePager } from "@/components/console/data-pager"
+import { DataPanel, NoMatch, SearchRefreshToolbar } from "@/components/console/data-toolbar"
 import { RequireCredential } from "@/components/console/first-run"
 import { RequireCapability } from "@/components/console/section-disabled"
 import { ALL_REALMS } from "@/components/console/inventory/vocabulary"
 import {
+  dataPanelBody,
   Loading,
+  LoadOlder,
   Page,
   PageHeader,
   RowOpenButton,
@@ -42,10 +41,11 @@ import {
   tableHeadRow,
 } from "@/components/console/primitives"
 import { RealmScope, useScopedParams } from "@/components/console/realm-scope"
-import { EmptyState, ReadError } from "@/components/console/states"
+import { ReadError } from "@/components/console/states"
 import { dataRealmLabel } from "@/components/console/views/data-shared"
 import { useConsole } from "@/hooks/use-console"
-import { useDataAudit } from "@/hooks/use-data"
+import { dataKeys, useDataAudit, useInvalidateDataAudit } from "@/hooks/use-data"
+import { useRefresh } from "@/hooks/use-refresh"
 import {
   DATA_AUDIT_OPS,
   DATA_AUDIT_OUTCOMES,
@@ -179,9 +179,44 @@ function DataAudit() {
   }, [g.nodes])
 
   const realmLabel = (id: string) => dataRealmLabel(g.realms, g.realmLabel, id)
+  const { pageRows, pager } = usePager(rows, 20, filterKey)
+  const hasFilters =
+    Boolean(params.bucket) ||
+    Boolean(bucketInput.trim()) ||
+    Boolean(params.op) ||
+    Boolean(params.outcome) ||
+    params.window !== "7d"
+  const clearFilters = () => {
+    resetPaging()
+    setBucketInput("")
+    set({ bucket: "", op: "", outcome: "", window: "7d" })
+  }
+  const invalidateDataAudit = useInvalidateDataAudit()
+  const refreshBase = useRefresh([dataKeys.audit(realmId, effectiveFilters)])
+  const auditRefresh = {
+    lastUpdated: refreshBase.lastUpdated,
+    pending: query.isFetching || refreshBase.pending,
+    refresh: async () => {
+      const nextNow = Date.now()
+      const advancingAnchor = g.live && nextNow !== anchorNow
+      const hadCursor = cursor !== undefined
+      resetPaging()
+      if (advancingAnchor) {
+        setAnchorNow(nextNow)
+        return
+      }
+      if (hadCursor) {
+        const { cursor: _omit, ...pageOneFilters } = effectiveFilters
+        void _omit
+        await invalidateDataAudit(realmId, pageOneFilters)
+        return
+      }
+      await refreshBase.refresh()
+    },
+  }
 
   return (
-    <Page>
+    <Page className="flex-1">
       <PageHeader
         title="Activity"
         description={
@@ -190,93 +225,85 @@ function DataAudit() {
             : "Signed object-storage operations, canary triggers, repairs, and key rotations."
         }
         scope={!g.isUserOnly ? <RealmScope place="page" /> : undefined}
-      >
-        <Button
-          variant="outline"
-          onClick={() => {
-            resetPaging()
-            setAnchorNow(Date.now())
-            void query.refetch()
+      />
+
+      <DataPanel>
+        <SearchRefreshToolbar
+          searchValue={bucketInput}
+          onSearchChange={(val) => {
+            setBucketInput(val)
+            if (val === "" && params.bucket !== "") {
+              resetPaging()
+              set({ bucket: "" })
+            }
           }}
-          disabled={query.isFetching}
+          onSearchKeyDown={(e) => {
+            if (e.key === "Enter") {
+              e.preventDefault()
+              const next = bucketInput.trim()
+              if (next !== params.bucket) {
+                resetPaging()
+                set({ bucket: next })
+              }
+            }
+          }}
+          searchPlaceholder="Exact bucket (Enter)"
+          searchLabel="Filter by bucket"
+          hasFilters={hasFilters}
+          onClearFilters={clearFilters}
+          refresh={auditRefresh}
+          refreshLabel="Refresh data activity"
         >
-          <RefreshCwIcon data-icon="inline-start" className={cn(query.isFetching && "animate-spin")} />
-          Refresh
-        </Button>
-      </PageHeader>
+          <NativeSelect
+            size="sm"
+            aria-label="Filter by operation"
+            value={params.op}
+            onChange={(e) => {
+              resetPaging()
+              set({ op: e.target.value })
+            }}
+          >
+            <NativeSelectOption value="">All ops</NativeSelectOption>
+            {DATA_AUDIT_OPS.map((op) => (
+              <NativeSelectOption key={op} value={op}>
+                {op}
+              </NativeSelectOption>
+            ))}
+          </NativeSelect>
+          <NativeSelect
+            size="sm"
+            aria-label="Filter by outcome"
+            value={params.outcome}
+            onChange={(e) => {
+              resetPaging()
+              set({ outcome: e.target.value })
+            }}
+          >
+            <NativeSelectOption value="">All outcomes</NativeSelectOption>
+            {DATA_AUDIT_OUTCOMES.map((o) => (
+              <NativeSelectOption key={o} value={o}>
+                {o}
+              </NativeSelectOption>
+            ))}
+          </NativeSelect>
+          <NativeSelect
+            size="sm"
+            aria-label="Time window"
+            value={params.window}
+            onChange={(e) => {
+              resetPaging()
+              set({ window: e.target.value })
+            }}
+          >
+            {WINDOWS.map((w) => (
+              <NativeSelectOption key={w.key} value={w.key}>
+                {w.label}
+              </NativeSelectOption>
+            ))}
+          </NativeSelect>
+        </SearchRefreshToolbar>
 
-      <Card className="overflow-hidden p-0">
-        <div className="border-b p-3">
-          <DataToolbar>
-            <Input
-              aria-label="Filter by bucket"
-              placeholder="Filter bucket name"
-              value={bucketInput}
-              onChange={(e) => {
-                setBucketInput(e.target.value)
-                if (!e.target.value) {
-                  resetPaging()
-                  set({ bucket: "" })
-                }
-              }}
-              onKeyDown={(e) => {
-                if (e.key === "Enter") {
-                  resetPaging()
-                  set({ bucket: bucketInput.trim() })
-                }
-              }}
-              className="h-8 w-full sm:w-48"
-            />
-            <NativeSelect
-              aria-label="Filter by operation"
-              value={params.op}
-              onChange={(e) => {
-                resetPaging()
-                set({ op: e.target.value })
-              }}
-              className="h-8"
-            >
-              <NativeSelectOption value="">All ops</NativeSelectOption>
-              {DATA_AUDIT_OPS.map((op) => (
-                <NativeSelectOption key={op} value={op}>
-                  {op}
-                </NativeSelectOption>
-              ))}
-            </NativeSelect>
-            <NativeSelect
-              aria-label="Filter by outcome"
-              value={params.outcome}
-              onChange={(e) => {
-                resetPaging()
-                set({ outcome: e.target.value })
-              }}
-              className="h-8"
-            >
-              <NativeSelectOption value="">All outcomes</NativeSelectOption>
-              {DATA_AUDIT_OUTCOMES.map((o) => (
-                <NativeSelectOption key={o} value={o}>
-                  {o}
-                </NativeSelectOption>
-              ))}
-            </NativeSelect>
-            <NativeSelect
-              aria-label="Time window"
-              value={params.window}
-              onChange={(e) => {
-                resetPaging()
-                set({ window: e.target.value })
-              }}
-              className="h-8"
-            >
-              {WINDOWS.map((w) => (
-                <NativeSelectOption key={w.key} value={w.key}>
-                  {w.label}
-                </NativeSelectOption>
-              ))}
-            </NativeSelect>
-          </DataToolbar>
-        </div>
-
+        <div className={cn("flex-1", dataPanelBody)}>
         {query.error ? (
           <div className="p-4">
             <ReadError title="Could not load data activity" error={query.error} retry={query} />
@@ -286,26 +313,49 @@ function DataAudit() {
             <Loading label="Loading data activity" />
           </div>
         ) : rows.length === 0 ? (
-          <EmptyState title="No data operations match">
-            Adjust the bucket, operation, outcome, or time window filters.
-          </EmptyState>
+          <NoMatch onClear={hasFilters ? clearFilters : undefined}>
+            No data operations match.
+          </NoMatch>
         ) : (
           <>
-            <div className="overflow-x-auto">
-              <Table>
-                <TableHeader>
-                  <TableRow className={tableHeadRow}>
-                    <TableHead className={tableHead}>Time</TableHead>
-                    <TableHead className={tableHead}>Bucket / Object</TableHead>
-                    <TableHead className={tableHead}>Op</TableHead>
-                    <TableHead className={tableHead}>Outcome</TableHead>
-                    <TableHead className={tableHead}>Caller</TableHead>
-                    <TableHead className={cn(tableHead, "text-right")}>Bytes</TableHead>
-                    <TableHead className={cn(tableHead, "text-right")}>Latency</TableHead>
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
-                  {rows.map((op) => {
+            <ul aria-label="Data activity" className="divide-y md:hidden">
+              {pageRows.map((op) => (
+                <li key={op.id}>
+                  <button
+                    type="button"
+                    onClick={() => setSelected(op)}
+                    className="flex min-h-14 w-full flex-col gap-1 px-4 py-3 text-left outline-none active:bg-muted focus-visible:bg-muted"
+                  >
+                    <span className="flex items-center gap-2">
+                      <Badge variant="outline" className="font-mono text-xs">{op.op}</Badge>
+                      <span className="inline-flex items-center gap-1.5 text-xs">
+                        <StatusDot tone={outcomeTone(op.outcome)} />
+                        {op.outcome}
+                      </span>
+                      <span className="ml-auto text-xs text-muted-foreground tabular-nums">{ftime(op.observedAt)}</span>
+                    </span>
+                    <span className="truncate font-mono text-xs text-muted-foreground">
+                      <span className="sr-only">Open </span>
+                      {op.bucket ?? "—"}{op.objectId ? ` / ${op.objectId}` : ""}
+                    </span>
+                  </button>
+                </li>
+              ))}
+            </ul>
+            <Table className="max-md:hidden">
+              <TableHeader>
+                <TableRow className={tableHeadRow}>
+                  <TableHead className={tableHead}>Time</TableHead>
+                  <TableHead className={tableHead}>Bucket / Object</TableHead>
+                  <TableHead className={tableHead}>Op</TableHead>
+                  <TableHead className={tableHead}>Outcome</TableHead>
+                  <TableHead className={tableHead}>Caller</TableHead>
+                  <TableHead className={cn(tableHead, "text-right")}>Bytes</TableHead>
+                  <TableHead className={cn(tableHead, "text-right")}>Latency</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {pageRows.map((op) => {
                     const callerLabel = op.callerAnchorId
                       ? (nodeNameByAnchor.get(op.callerAnchorId) ?? short(op.callerAnchorId))
                       : "—"
@@ -351,25 +401,22 @@ function DataAudit() {
                   })}
                 </TableBody>
               </Table>
-            </div>
-            {query.data?.nextCursor && (
-              <div className="flex justify-center border-t p-3">
-                <Button
-                  variant="outline"
-                  size="sm"
-                  disabled={query.isFetching}
-                  onClick={() => {
-                    setExtraItems(rows)
-                    setCursor(query.data!.nextCursor!)
-                  }}
-                >
-                  Load more
-                </Button>
-              </div>
-            )}
           </>
         )}
-      </Card>
+        </div>
+        {!query.error && !(query.isPending && rows.length === 0) && rows.length > 0 && <DataPager pager={pager} />}
+        {query.data?.nextCursor && (
+          <LoadOlder
+            what="operations"
+            framed
+            reading={query.isFetching}
+            onLoad={() => {
+              setExtraItems(rows)
+              setCursor(query.data!.nextCursor!)
+            }}
+          />
+        )}
+      </DataPanel>
 
       <Sheet open={!!selected} onOpenChange={(o) => !o && setSelected(null)}>
         <SheetContent className="sm:max-w-md">

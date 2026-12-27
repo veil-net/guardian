@@ -21,6 +21,8 @@ import { InlineEdit } from "@/components/console/inline-edit"
 import { currentTaints } from "@/components/console/node-controls"
 import { NodeListItem } from "@/components/console/node-list"
 import {
+  dataPanel,
+  dataPanelBody,
   FactList,
   HeaderFold,
   linkText,
@@ -325,7 +327,7 @@ function RealmNodes({ r, all, className }: { r: OverlayRealmView; all: NodeView[
   const cell = tableCell
 
   return (
-    <Card className={cn("min-h-70 gap-0 py-0", className)}>
+    <Card className={cn("min-h-70 gap-0 py-0", dataPanel, className)}>
       <PanelHeader
         title={
           <span className="flex items-center gap-1.5">
@@ -369,9 +371,14 @@ function RealmNodes({ r, all, className }: { r: OverlayRealmView; all: NodeView[
         <>
           <DataToolbar>
             <TableSearch value={query} onChange={setQuery} placeholder="Name, address or owner" label={`Search nodes in ${r.label}`} />
+            {q && (
+              <Button variant="ghost" size="sm" onClick={() => setQuery("")}>
+                Clear filters
+              </Button>
+            )}
             <TableRefresh refresh={refresh} label="Refresh nodes" />
           </DataToolbar>
-          <div className="flex-1">
+          <div className={cn("flex-1", dataPanelBody)}>
             <ul aria-label={`Nodes in ${r.label}`} className="divide-y md:hidden">
               {pageRows.map((n) => (
                 <li key={n.id}>

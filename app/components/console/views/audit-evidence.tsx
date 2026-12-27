@@ -38,6 +38,8 @@ import { InfoTip } from "@/components/console/info-tip"
 import { ALL_REALMS } from "@/components/console/inventory/vocabulary"
 import {
   Blocked,
+  dataPanel,
+  dataPanelBody,
   Loading,
   Page,
   PageHeader,
@@ -236,7 +238,7 @@ function Library({ params, set }: { params: EvidenceParams; set: (p: Partial<Evi
   const words = periodWords(period)
 
   return (
-    <Card className="gap-0 py-0">
+    <Card className={cn("min-h-70 gap-0 py-0", dataPanel)}>
       <PanelHeader title="Evidence items" meta={`Downloads cover ${words.charAt(0).toLowerCase()}${words.slice(1)}, ${realmName}`} />
       <DataToolbar>
         <TableSearch value={query} onChange={setQuery} placeholder="Evidence item or requirement" label="Search evidence" />
@@ -265,7 +267,7 @@ function Library({ params, set }: { params: EvidenceParams; set: (p: Partial<Evi
         <TableRefresh refresh={refreshItems} label="Refresh evidence items" className="ml-0" />
       </DataToolbar>
 
-      <div>
+      <div className={cn("flex-1", dataPanelBody)}>
         {/* A phone lists the items with their download; nothing opens from them. */}
         <ul aria-label="Evidence" className="divide-y md:hidden">
           {pageRows.map((e) => (
@@ -389,12 +391,18 @@ function Packs({ className }: { className?: string }) {
   }
 
   return (
-    <Card id="packs" className={cn("gap-0 py-0", className)}>
+    <Card id="packs" className={cn("min-h-70 gap-0 py-0", dataPanel, className)}>
       <PanelHeader title="Evidence packs" meta="Newest first · each built as it downloads" />
       <DataToolbar>
         <TableSearch value={query} onChange={setQuery} placeholder="User, framework or status" label="Search packs" />
+        {q && (
+          <Button variant="ghost" size="sm" onClick={() => setQuery("")}>
+            Clear filters
+          </Button>
+        )}
         <TableRefresh refresh={refresh} label="Refresh evidence packs" />
       </DataToolbar>
+      <div className={cn("flex-1", dataPanelBody)}>
       <ul aria-label="Evidence packs" className="divide-y md:hidden">
         {pageRows.map((p) => (
           <li key={p.id} className="flex flex-col gap-1.5 px-4 py-3">
@@ -448,6 +456,7 @@ function Packs({ className }: { className?: string }) {
       {!packs.isPending && !packs.error && rows.length === 0 && (
         <NoMatch onClear={q ? () => setQuery("") : undefined}>{q ? "No evidence packs match." : "No evidence packs built."}</NoMatch>
       )}
+      </div>
       {all.length > 0 && <DataPager pager={pager} />}
     </Card>
   )

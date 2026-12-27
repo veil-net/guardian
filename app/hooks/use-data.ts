@@ -213,6 +213,12 @@ export function useCreateDataFreeze(realmId: string) {
   })
 }
 
+export function useInvalidateDataAudit() {
+  const client = useQueryClient()
+  return (realmId: string | "all", filters: DataAuditFilters) =>
+    client.invalidateQueries({ queryKey: dataKeys.audit(realmId, filters), exact: true })
+}
+
 export function useDeleteDataFreeze(realmId: string) {
   const client = useQueryClient()
   return useMutation({

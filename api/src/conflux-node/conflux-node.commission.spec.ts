@@ -27,7 +27,10 @@ describe('commissioning a node', () => {
   const OWNER = { subject: 'sub-mgr', username: 'mo' };
 
   /** A deployment with a collector, unless `endpoint` is empty. */
-  const setup = (endpoint = 'guardian.example.gov:443') => {
+  const setup = (
+    endpoint = 'guardian.example.gov:443',
+    defenseGranted = true,
+  ) => {
     const inserted: Record<string, unknown>[] = [];
     const tx = {
       // The owner's lock, and the read for a deletion of their account.
@@ -59,21 +62,38 @@ describe('commissioning a node', () => {
       'guardian.metricIntervalSeconds': 60,
       'guardian.apiUrl': 'https://guardian.example.gov',
     };
+    const generateIdentity = jest.fn(() =>
+      Promise.resolve({ id: 'anchornew', identity: Buffer.alloc(64, 7) }),
+    );
     const issueAnchorCred = jest.fn(() =>
       Promise.resolve({ chain: Buffer.from('chain') }),
+    );
+    const grantsFor = jest.fn(() =>
+      Promise.resolve({
+        telemetry: true,
+        block: true,
+        taint: true,
+        subnets: true,
+        policy: true,
+        data: true,
+        defense: defenseGranted,
+        discovery: true,
+        protect: true,
+        dataNode: true,
+      }),
     );
     const service = new ConfluxNodeService(
       {
         transaction: (run: (t: typeof tx) => unknown) => run(tx),
       } as unknown as Database,
       {
-        generateIdentity: () =>
-          Promise.resolve({ id: 'anchornew', identity: Buffer.alloc(64, 7) }),
+        generateIdentity,
         issueAnchorCred,
       } as unknown as AnchorClient,
       {
         rootSeed: () => Buffer.alloc(32),
         resignable: () => Promise.resolve(true),
+        grantsFor,
         lockForAllocation: () =>
           Promise.resolve({ id: OFFICE.id, cidr: OFFICE.cidr }),
       } as unknown as RealmService,
@@ -117,7 +137,7 @@ describe('commissioning a node', () => {
       };
     };
 
-    return { commission, issueAnchorCred };
+    return { commission, generateIdentity, grantsFor, issueAnchorCred };
   };
 
   it('writes the export block with flow records on, and off where the operator turned them off', async () => {
@@ -279,7 +299,7 @@ describe('commissioning a node', () => {
     );
   });
 
-  it('commissions defense nodes without CAPABILITY_DEFENSE and refuses defense with observer', async () => {
+  it('commissions defense nodes with CAPABILITY_DEFENSE and refuses when delegation lacks defense or node is observer', async () => {
     const env = setup();
     const node = await env.commission({
       name: 'sensor-01',
@@ -287,11 +307,35 @@ describe('commissioning a node', () => {
     });
     expect(node.row).toMatchObject({ defense: true });
     expect(node.manifest).not.toHaveProperty('defense');
+    expect(env.grantsFor).toHaveBeenCalledWith(OFFICE);
     expect(env.issueAnchorCred).toHaveBeenCalledWith(
       expect.objectContaining({
-        caps: [Capability.CAPABILITY_PROTECT, Capability.CAPABILITY_DISCOVERY],
+        caps: [
+          Capability.CAPABILITY_PROTECT,
+          Capability.CAPABILITY_DISCOVERY,
+          Capability.CAPABILITY_DEFENSE,
+        ],
       }),
     );
+
+    const noGrantSub = setup('guardian.example.gov:443', false);
+    await expect(
+      noGrantSub.commission({ name: 'sensor-denied', defense: true }),
+    ).rejects.toThrow(/delegation chain does not grant defense/i);
+    expect(noGrantSub.generateIdentity).not.toHaveBeenCalled();
+    expect(noGrantSub.issueAnchorCred).not.toHaveBeenCalled();
+
+    const noGrantRoot = setup('guardian.example.gov:443', false);
+    await expect(
+      noGrantRoot.commission({
+        realm: { ...OFFICE, parentRealmId: null } as unknown as RealmRow,
+        publicAddr: 'g.example.gov:4700',
+        name: 'genesis-denied',
+        defense: true,
+      }),
+    ).rejects.toThrow(/guardian's delegation does not grant defense/i);
+    expect(noGrantRoot.generateIdentity).not.toHaveBeenCalled();
+    expect(noGrantRoot.issueAnchorCred).not.toHaveBeenCalled();
 
     await expect(
       setup().commission({ observer: true, defense: true }),
@@ -329,6 +373,15 @@ describe('commissioning a node', () => {
       {
         label: 'defense member',
         options: { defense: true, flows: true },
+        caps: [
+          Capability.CAPABILITY_PROTECT,
+          Capability.CAPABILITY_DISCOVERY,
+          Capability.CAPABILITY_DEFENSE,
+        ],
+      },
+      {
+        label: 'non-defense member',
+        options: { defense: false, flows: true },
         caps: [Capability.CAPABILITY_PROTECT, Capability.CAPABILITY_DISCOVERY],
       },
       {
@@ -422,5 +475,17 @@ describe('commissioning a node', () => {
         setup().commission({ dataNode: true, dataS3Endpoint: bad }),
       ).rejects.toThrow(/S3/i);
     }
+  });
+
+  it('rejects invalid dataZone before calling grantsFor when defense is true', async () => {
+    const env = setup();
+    await expect(
+      env.commission({
+        defense: true,
+        dataNode: true,
+        dataZone: 'a'.repeat(65),
+      }),
+    ).rejects.toThrow(/64 bytes/i);
+    expect(env.grantsFor).not.toHaveBeenCalled();
   });
 });

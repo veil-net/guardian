@@ -13,16 +13,29 @@ import type {
   ApiPolicyStatus,
   ApiSimulationResult,
 } from "@/lib/guardian/api-types"
-import { isValidCidr } from "@/lib/guardian/control"
+import { isValidCidr, MAX_WIRE_TIME_MS } from "@/lib/guardian/control"
 import { FIXTURE_NOW } from "@/lib/guardian/format"
 import {
   ACTIVE_DEFENSE_KINDS,
+  MAX_ACTIVE_DEFENSE_TTL_MS,
   detectShadowed,
   ipInCidr,
-  MAX_ACTIVE_DEFENSE_TTL_MS,
   sortRules,
 } from "@/lib/guardian/policies"
 import { isRecord } from "@/lib/server/fixture-refusal"
+
+const RFC3339_RE =
+  /^(\d{4})-(\d{2})-(\d{2})T([01]\d|2[0-3]):[0-5]\d:[0-5]\d(\.\d{1,9})?(Z|[+-]([01]\d|2[0-3]):[0-5]\d)$/
+
+function isStrictRfc3339(value: unknown): value is string {
+  if (typeof value !== "string") return false
+  const m = RFC3339_RE.exec(value)
+  if (!m) return false
+  const [year, month, day] = [Number(m[1]), Number(m[2]), Number(m[3])]
+  const date = new Date(0)
+  date.setUTCFullYear(year, month - 1, day)
+  return date.getUTCMonth() === month - 1 && date.getUTCDate() === day
+}
 
 const FIXTURE_REALM_ID = `realm${"r".repeat(51)}a`
 
@@ -205,13 +218,34 @@ export function createFixturePolicies(deps: FixturePoliciesDeps) {
   const findNode = (realmId: string, nodeId: string) =>
     deps.nodes().find((n) => n.realmId === realmId && n.id === nodeId && n.status === "active") ?? null
 
+  const requireStrictRfc3339 = (value: unknown, label: string): string => {
+    if (!isStrictRfc3339(value)) {
+      throw deps.refusal(400, `${label} must be a non-empty RFC 3339 timestamp.`)
+    }
+    return value
+  }
+
+  const parseOptionalRfc3339 = (value: unknown, label: string): string | null =>
+    value === null ? null : requireStrictRfc3339(value, label)
+
   const assertFutureWithin7d = (notAfter: string, kindLabel: string) => {
     const end = Date.parse(notAfter)
-    if (!notAfter || Number.isNaN(end) || end <= now) {
-      throw deps.refusal(400, `${kindLabel} requires a future notAfter within 7 days.`)
+    if (!Number.isFinite(end) || end <= now) {
+      throw deps.refusal(400, `${kindLabel} notAfter must be a future timestamp.`)
     }
     if (end - now > MAX_ACTIVE_DEFENSE_TTL_MS) {
-      throw deps.refusal(400, `${kindLabel} TTL must not exceed 7 days.`)
+      throw deps.refusal(400, `${kindLabel} notAfter cannot exceed 7 days.`)
+    }
+  }
+
+  const assertOptionalFuture = (notAfter: string | null, kindLabel: string) => {
+    if (!notAfter) return
+    const end = Date.parse(notAfter)
+    if (!Number.isFinite(end) || end <= now) {
+      throw deps.refusal(400, `${kindLabel} notAfter must be a future timestamp.`)
+    }
+    if (end > MAX_WIRE_TIME_MS) {
+      throw deps.refusal(400, `${kindLabel} notAfter exceeds the maximum supported timestamp.`)
     }
   }
 
@@ -309,7 +343,7 @@ export function createFixturePolicies(deps: FixturePoliciesDeps) {
         banner: "SSH-2.0-OpenSSH_9.6",
       },
       status: "active",
-      notAfter: iso(45),
+      notAfter: null,
       publishedAt: iso(-15),
       reached: 6,
       taintsRedacted: false,
@@ -371,7 +405,7 @@ export function createFixturePolicies(deps: FixturePoliciesDeps) {
         jitterPct: 25,
       },
       status: "active",
-      notAfter: iso(280),
+      notAfter: null,
       publishedAt: iso(-80),
       reached: 6,
       taintsRedacted: false,
@@ -428,7 +462,7 @@ export function createFixturePolicies(deps: FixturePoliciesDeps) {
         densityPct: 60,
       },
       status: "active",
-      notAfter: iso(840),
+      notAfter: null,
       publishedAt: iso(-600),
       reached: 4,
       taintsRedacted: false,
@@ -903,10 +937,11 @@ export function createFixturePolicies(deps: FixturePoliciesDeps) {
             throw deps.refusal(400, "redirect requires a different active honeypotNodeId in this realm.")
           }
         }
-        const notAfter = typeof body.notAfter === "string" && body.notAfter ? body.notAfter : null
-        if (ACTIVE_DEFENSE_KINDS.has(kind)) {
-          assertFutureWithin7d(notAfter ?? "", `Active defense policy ${kind}`)
-        }
+        const notAfter =
+          body.notAfter !== undefined
+            ? parseOptionalRfc3339(body.notAfter, `Active defense policy ${kind} notAfter`)
+            : null
+        assertOptionalFuture(notAfter, `Active defense policy ${kind}`)
         const targetKey = targetNode?.anchorId ?? ""
         const existingIdx = policies.findIndex(
           (p) =>
@@ -988,12 +1023,10 @@ export function createFixturePolicies(deps: FixturePoliciesDeps) {
         }
         const nextNotAfter =
           body.notAfter !== undefined
-            ? typeof body.notAfter === "string" && body.notAfter
-              ? body.notAfter
-              : null
+            ? parseOptionalRfc3339(body.notAfter, `Active defense policy ${row.kind} notAfter`)
             : row.notAfter
-        if (ACTIVE_DEFENSE_KINDS.has(row.kind) && (body.status ?? row.status) === "active") {
-          assertFutureWithin7d(nextNotAfter ?? "", `Active defense policy ${row.kind}`)
+        if ((body.status ?? row.status) === "active") {
+          assertOptionalFuture(nextNotAfter, `Active defense policy ${row.kind}`)
         }
         if (typeof body.name === "string" && body.name.trim()) row.name = body.name.trim()
         row.spec = nextSpec
@@ -1031,13 +1064,13 @@ export function createFixturePolicies(deps: FixturePoliciesDeps) {
         if (row.status === "expired") {
           throw deps.refusal(409, "Expired policies cannot be modified; publish a new policy instead.")
         }
-        const nextEnd = String(body.notAfter ?? "")
-        assertFutureWithin7d(nextEnd, `Active defense policy ${row.kind}`)
-        row.notAfter = nextEnd
+        const rawEnd = requireStrictRfc3339(body.notAfter, `Active defense policy ${row.kind} notAfter`)
+        assertOptionalFuture(rawEnd, `Active defense policy ${row.kind}`)
+        row.notAfter = rawEnd
         row.status = "active"
         row.updatedAt = nowIso()
         row.updatedBy = actor.username
-        deps.recordEvent(realmId, row.targetNodeId, "policy-updated", { policyId: row.id, notAfter: nextEnd })
+        deps.recordEvent(realmId, row.targetNodeId, "policy-updated", { policyId: row.id, notAfter: rawEnd })
         return toPolicyView(row, canWrite)
       }
 
@@ -1116,7 +1149,6 @@ export function createFixturePolicies(deps: FixturePoliciesDeps) {
         const targetNodeId = String(body.targetNodeId ?? "")
         const clientNodeId = String(body.clientNodeId ?? "")
         const reason = String(body.reason ?? "").trim()
-        const notAfter = String(body.notAfter ?? "")
         if (!reason) throw deps.refusal(400, "A reason is required.")
         if (targetNodeId === clientNodeId) {
           throw deps.refusal(400, "targetNodeId and clientNodeId must be different nodes.")
@@ -1131,8 +1163,13 @@ export function createFixturePolicies(deps: FixturePoliciesDeps) {
         ) {
           throw deps.refusal(403, "You may only request temporary access involving a node you own.")
         }
+        const notAfter = requireStrictRfc3339(body.notAfter, "JIT grant notAfter")
         assertFutureWithin7d(notAfter, "JIT grant")
         const ts = nowIso()
+        const notBefore =
+          body.notBefore !== undefined && body.notBefore !== null
+            ? requireStrictRfc3339(body.notBefore, "JIT grant notBefore")
+            : ts
         const id = nextUuid("9b000000")
         const created: ApiJitGrant = {
           id,
@@ -1158,7 +1195,7 @@ export function createFixturePolicies(deps: FixturePoliciesDeps) {
           proto: typeof body.proto === "string" && body.proto.trim() ? body.proto.trim() : "tcp",
           portStart: typeof body.portStart === "number" ? body.portStart : null,
           portEnd: typeof body.portEnd === "number" ? body.portEnd : null,
-          notBefore: typeof body.notBefore === "string" && body.notBefore ? body.notBefore : ts,
+          notBefore,
           notAfter,
           reached: null,
           revokedBySubject: null,
@@ -1211,7 +1248,7 @@ export function createFixturePolicies(deps: FixturePoliciesDeps) {
         if (row.requesterSubject === actor.subject) {
           throw deps.refusal(403, "A requester cannot extend their own JIT access grant.")
         }
-        const nextEnd = String(body.notAfter ?? "")
+        const nextEnd = requireStrictRfc3339(body.notAfter, "JIT grant notAfter")
         assertFutureWithin7d(nextEnd, "JIT grant")
         if (Date.parse(nextEnd) <= Date.parse(row.notAfter)) {
           throw deps.refusal(409, "Extended notAfter must be later than the current expiry.")

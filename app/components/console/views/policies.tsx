@@ -38,13 +38,14 @@ import {
 } from "@/components/ui/table"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { DataPager, usePager } from "@/components/console/data-pager"
-import { DataToolbar, NoMatch, TableRefresh, TableSearch } from "@/components/console/data-toolbar"
+import { DataPanel, NoMatch, SearchRefreshToolbar } from "@/components/console/data-toolbar"
 import { useFallbackRealm } from "@/components/console/discover/scope"
 import { RequireCredential } from "@/components/console/first-run"
 import { RequireCapability } from "@/components/console/section-disabled"
 import { InfoTip } from "@/components/console/info-tip"
 import { ALL_REALMS } from "@/components/console/inventory/vocabulary"
 import {
+  dataPanelBody,
   linkText,
   Loading,
   Page,
@@ -449,14 +450,20 @@ function PoliciesContent() {
                     )}
                   </Card>
 
-                  <Card className="gap-0 py-0">
-                    <DataToolbar className="px-4 py-3">
-                      <TableSearch
-                        value={ruleSearch}
-                        onChange={setRuleSearch}
-                        label="Search rules"
-                        placeholder="Search rules…"
-                      />
+                  <DataPanel>
+                    <SearchRefreshToolbar
+                      searchValue={ruleSearch}
+                      onSearchChange={setRuleSearch}
+                      searchLabel="Search rules"
+                      searchPlaceholder="Search rules…"
+                      hasFilters={Boolean(ruleSearch.trim()) || ruleFilter !== "all"}
+                      onClearFilters={() => {
+                        setRuleSearch("")
+                        setRuleFilter("all")
+                      }}
+                      refresh={refreshHandle}
+                      refreshLabel="Refresh policies"
+                    >
                       <Segmented<RuleFilter>
                         value={ruleFilter}
                         onValueChange={setRuleFilter}
@@ -468,12 +475,10 @@ function PoliciesContent() {
                           { value: "paused", label: "Paused", count: rules.filter((r) => r.enabled === false).length },
                         ]}
                       />
-                      <TableRefresh refresh={refreshHandle} label="Refresh policies" />
-                    </DataToolbar>
+                    </SearchRefreshToolbar>
 
-                    {/* Desktop table */}
-                    <div className="hidden overflow-x-auto md:block">
-                      <Table>
+                    <div className={cn("flex-1", dataPanelBody)}>
+                      <Table className="max-md:hidden">
                         <TableHeader>
                           <TableRow className={tableHeadRow}>
                             <TableHead className={tableHead}>Order</TableHead>
@@ -613,10 +618,9 @@ function PoliciesContent() {
                           </TableRow>
                         </TableBody>
                       </Table>
-                    </div>
 
-                    {/* Mobile cards */}
-                    <ul className="divide-y md:hidden">
+                      {/* Mobile cards */}
+                      <ul className="divide-y md:hidden">
                       {rulePager.pageRows.map(({ r, order, conflict }) => {
                         const active = r.enabled !== false
                         const conflictPos = conflict ? conflict.displayIndex + 1 : null
@@ -710,8 +714,9 @@ function PoliciesContent() {
                         </li>
                       )}
                     </ul>
+                    </div>
                     {filteredRules.length > 0 && <DataPager pager={rulePager.pager} />}
-                  </Card>
+                  </DataPanel>
                 </>
               )}
 

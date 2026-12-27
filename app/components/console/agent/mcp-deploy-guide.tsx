@@ -100,7 +100,10 @@ export function McpDeployGuide({ mode, className }: { mode: McpAgentMode; classN
       title: "Verify check-in and review results",
       summary: copy.verifyHint,
       icon: <CheckCircle2Icon aria-hidden className="size-4" />,
-      note: "Every recommendation requires human approval — the agent never executes blocking or policy changes on its own.",
+      note:
+        mode === "pqc"
+          ? "Every recommendation requires human approval — the agent never modifies configuration or applies changes on its own."
+          : "Every recommendation requires human approval — the agent never executes blocking or policy changes on its own.",
     },
   ]
 

@@ -24,11 +24,15 @@ import {
   TableRow,
 } from "@/components/ui/table"
 import { CopyButton } from "@/components/console/copy-button"
+import { DataPager, usePager } from "@/components/console/data-pager"
+import { DataToolbar, NoMatch, TableSearch } from "@/components/console/data-toolbar"
 import { TileStrip, type Tile } from "@/components/console/figure-tiles"
 import { RequireCredential } from "@/components/console/first-run"
 import { RequireCapability } from "@/components/console/section-disabled"
 import { ALL_REALMS } from "@/components/console/inventory/vocabulary"
 import {
+  dataPanel,
+  dataPanelBody,
   linkText,
   Loading,
   Page,
@@ -88,6 +92,7 @@ function DataOverview() {
   const cluster = useDataCluster(realmId, g.can.dataRead)
   const [selectedNode, setSelectedNode] = React.useState<ApiDataClusterNode | null>(null)
   const [lifting, setLifting] = React.useState<ApiDataFreeze | null>(null)
+  const [nodeQuery, setNodeQuery] = React.useState("")
 
   const realmLabel = (id: string) => dataRealmLabel(g.realms, g.realmLabel, id)
 
@@ -103,6 +108,12 @@ function DataOverview() {
   const freezesQuery = useRealmsDataFreezes(freezeRealmIds, g.can.dataRead)
 
   const d = cluster.data
+  const q = nodeQuery.trim().toLowerCase()
+  const list = d?.nodes ?? []
+  const filteredNodes = q
+    ? list.filter((n) => [n.name, n.dataZone ?? "", n.dataS3Endpoint ?? "", realmLabel(n.realmId)].join(" ").toLowerCase().includes(q))
+    : list
+  const { pageRows: nodeRows, pager: nodePager } = usePager(filteredNodes, 10, `${realmId}|${nodeQuery.trim()}`)
   const promOk = d?.prometheus === "ok"
   const tiles: Tile[] = [
     {
@@ -199,11 +210,25 @@ function DataOverview() {
         <TileStrip label="Data posture" tiles={tiles} />
       )}
 
-      <Card className="overflow-hidden p-0">
+      <Card className={cn("min-h-70 gap-0 p-0", dataPanel)}>
         <PanelHeader
           title="Storage nodes"
           meta="Nodes commissioned with the data-node role hint."
         />
+        <DataToolbar>
+          <TableSearch
+            value={nodeQuery}
+            onChange={setNodeQuery}
+            placeholder="Node, realm, zone or endpoint"
+            label="Search storage nodes"
+          />
+          {nodeQuery.trim() && (
+            <Button variant="ghost" size="sm" onClick={() => setNodeQuery("")}>
+              Clear filters
+            </Button>
+          )}
+        </DataToolbar>
+        <div className={cn("flex-1", dataPanelBody)}>
         {cluster.isPending ? (
           <div className="p-6">
             <Loading label="Loading storage nodes" />
@@ -212,9 +237,35 @@ function DataOverview() {
           <EmptyState title="No storage nodes commissioned">
             Commission a genesis, member, or gateway node with the Storage node option enabled.
           </EmptyState>
+        ) : filteredNodes.length === 0 ? (
+          <NoMatch onClear={() => setNodeQuery("")}>No storage nodes match.</NoMatch>
         ) : (
-          <div className="overflow-x-auto">
-            <Table>
+          <>
+            <ul aria-label="Storage nodes" className="divide-y md:hidden">
+              {nodeRows.map((n) => (
+                <li key={n.id}>
+                  <button
+                    type="button"
+                    onClick={() => setSelectedNode(n)}
+                    className="flex min-h-14 w-full flex-col gap-1 px-4 py-3 text-left outline-none active:bg-muted focus-visible:bg-muted"
+                  >
+                    <span className="flex items-center gap-2">
+                      <StatusDot tone={n.status === "active" ? "ok" : "muted"} />
+                      <span className="truncate font-medium">
+                        <span className="sr-only">Open </span>
+                        {n.name}
+                      </span>
+                      <span className="ml-auto text-xs text-muted-foreground capitalize">{n.status}</span>
+                    </span>
+                    <span className="truncate font-mono text-xs text-muted-foreground">
+                      {realmLabel(n.realmId)} · {n.dataZone ?? "Unassigned"}
+                      {n.dataS3Endpoint ? ` · ${n.dataS3Endpoint}` : ""}
+                    </span>
+                  </button>
+                </li>
+              ))}
+            </ul>
+            <Table className="max-md:hidden">
               <TableHeader>
                 <TableRow className={tableHeadRow}>
                   <TableHead className={tableHead}>Node</TableHead>
@@ -225,7 +276,7 @@ function DataOverview() {
                 </TableRow>
               </TableHeader>
               <TableBody>
-                {(d?.nodes ?? []).map((n) => (
+                {nodeRows.map((n) => (
                   <TableRow
                     key={n.id}
                     {...rowOpenProps(() => setSelectedNode(n))}
@@ -251,11 +302,14 @@ function DataOverview() {
                 ))}
               </TableBody>
             </Table>
-          </div>
+          </>
         )}
+        </div>
+        {!cluster.error && !cluster.isPending && filteredNodes.length > 0 && <DataPager pager={nodePager} />}
       </Card>
 
       <ActiveFreezesPanel
+        realmId={realmId}
         freezes={freezesQuery.freezes}
         pending={freezesQuery.isPending}
         error={freezesQuery.error}
@@ -329,6 +383,7 @@ function DataOverview() {
 }
 
 function ActiveFreezesPanel({
+  realmId,
   freezes,
   pending,
   error,
@@ -336,6 +391,7 @@ function ActiveFreezesPanel({
   realmLabel,
   onLift,
 }: {
+  realmId: string
   freezes: ApiDataFreeze[]
   pending: boolean
   error: Error | null
@@ -344,13 +400,49 @@ function ActiveFreezesPanel({
   onLift: (f: ApiDataFreeze) => void
 }) {
   const g = useConsole()
+  const [query, setQuery] = React.useState("")
+  const q = query.trim().toLowerCase()
+  const filtered = q
+    ? freezes.filter((f) => [f.bucket || "all buckets", f.reason, f.decoyBucket ?? "", realmLabel(f.realmId)].join(" ").toLowerCase().includes(q))
+    : freezes
+  const { pageRows, pager } = usePager(filtered, 10, `${realmId}|${query.trim()}`)
+  const renderLift = (f: ApiDataFreeze) => {
+    const canLift =
+      g.can.dataWrite &&
+      g.canOperateRealm(f.realmId) &&
+      (!f.decoyBucket || g.can.dataDecoy)
+    return canLift ? (
+      <Button variant="outline" size="sm" className="max-md:h-11" onClick={() => onLift(f)}>
+        <ShieldOffIcon data-icon="inline-start" />
+        Lift
+      </Button>
+    ) : (
+      <span className="text-xs text-muted-foreground">
+        {f.decoyBucket && !g.can.dataDecoy ? "Admin only" : "Read-only"}
+      </span>
+    )
+  }
 
   return (
-    <Card className="overflow-hidden p-0">
+    <Card className={cn("min-h-70 gap-0 p-0", dataPanel)}>
       <PanelHeader
         title="Active holds and freezes"
         meta="Whole-bucket WORM locks and suspect-caller freezes currently enforced by storage nodes."
       />
+      <DataToolbar>
+        <TableSearch
+          value={query}
+          onChange={setQuery}
+          placeholder="Bucket, realm or reason"
+          label="Search active freezes"
+        />
+        {query.trim() && (
+          <Button variant="ghost" size="sm" onClick={() => setQuery("")}>
+            Clear filters
+          </Button>
+        )}
+      </DataToolbar>
+      <div className={cn("flex-1", dataPanelBody)}>
       {error ? (
         <div className="p-4">
           <ReadError
@@ -367,9 +459,38 @@ function ActiveFreezesPanel({
         <EmptyState title="No active holds or freezes">
           Buckets are accepting authorized writes and reads according to their ACL policies.
         </EmptyState>
+      ) : filtered.length === 0 ? (
+        <NoMatch onClear={() => setQuery("")}>No freezes match.</NoMatch>
       ) : (
-        <div className="overflow-x-auto">
-          <Table>
+        <>
+          <ul aria-label="Active holds and freezes" className="divide-y md:hidden">
+            {pageRows.map((f) => (
+              <li key={f.id} className="space-y-1.5 px-4 py-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="min-w-0">
+                    <div className="font-medium">{f.bucket || "All buckets"}</div>
+                    <div className="text-xs text-muted-foreground">{realmLabel(f.realmId)}</div>
+                  </div>
+                  {f.suspect ? (
+                    <Badge variant="outline" className={toneBadge.warn}>
+                      Suspect {short(f.suspect)}
+                    </Badge>
+                  ) : (
+                    <Badge variant="outline" className={toneBadge.ok}>
+                      Whole-bucket WORM
+                    </Badge>
+                  )}
+                </div>
+                <p className="text-xs text-muted-foreground">
+                  {isIndefiniteFreeze(f) ? "Indefinite hold" : ftime(f.notAfter!)}
+                  {f.decoyBucket ? ` · Decoy: ${f.decoyBucket}` : ""}
+                </p>
+                {f.reason && <p className="text-sm">{f.reason}</p>}
+                {renderLift(f)}
+              </li>
+            ))}
+          </ul>
+          <Table className="max-md:hidden">
             <TableHeader>
               <TableRow className={tableHeadRow}>
                 <TableHead className={tableHead}>Bucket</TableHead>
@@ -381,54 +502,39 @@ function ActiveFreezesPanel({
               </TableRow>
             </TableHeader>
             <TableBody>
-              {freezes.map((f) => {
-                const canLift =
-                  g.can.dataWrite &&
-                  g.canOperateRealm(f.realmId) &&
-                  (!f.decoyBucket || g.can.dataDecoy)
-                return (
-                  <TableRow key={f.id}>
-                    <TableCell className={tableCell}>
-                      <div className="font-medium">{f.bucket || "All buckets"}</div>
-                      <div className="text-muted-foreground text-xs">{realmLabel(f.realmId)}</div>
-                    </TableCell>
-                    <TableCell className={tableCell}>
-                      {f.suspect ? (
-                        <Badge variant="outline" className={toneBadge.warn}>
-                          Suspect {short(f.suspect)}
-                        </Badge>
-                      ) : (
-                        <Badge variant="outline" className={toneBadge.ok}>
-                          Whole-bucket WORM
-                        </Badge>
-                      )}
-                    </TableCell>
-                    <TableCell className={cn(tableCell, "font-mono text-xs")}>
-                      {f.decoyBucket || "—"}
-                    </TableCell>
-                    <TableCell className={tableCell}>
-                      {isIndefiniteFreeze(f) ? "Indefinite hold" : ftime(f.notAfter!)}
-                    </TableCell>
-                    <TableCell className={cn(tableCell, "max-w-xs truncate")}>{f.reason}</TableCell>
-                    <TableCell className={cn(tableCell, "text-right")}>
-                      {canLift ? (
-                        <Button variant="outline" size="sm" onClick={() => onLift(f)}>
-                          <ShieldOffIcon data-icon="inline-start" />
-                          Lift
-                        </Button>
-                      ) : (
-                        <span className="text-muted-foreground text-xs">
-                          {f.decoyBucket && !g.can.dataDecoy ? "Admin only" : "Read-only"}
-                        </span>
-                      )}
-                    </TableCell>
-                  </TableRow>
-                )
-              })}
+              {pageRows.map((f) => (
+                <TableRow key={f.id}>
+                  <TableCell className={tableCell}>
+                    <div className="font-medium">{f.bucket || "All buckets"}</div>
+                    <div className="text-muted-foreground text-xs">{realmLabel(f.realmId)}</div>
+                  </TableCell>
+                  <TableCell className={tableCell}>
+                    {f.suspect ? (
+                      <Badge variant="outline" className={toneBadge.warn}>
+                        Suspect {short(f.suspect)}
+                      </Badge>
+                    ) : (
+                      <Badge variant="outline" className={toneBadge.ok}>
+                        Whole-bucket WORM
+                      </Badge>
+                    )}
+                  </TableCell>
+                  <TableCell className={cn(tableCell, "font-mono text-xs")}>
+                    {f.decoyBucket || "—"}
+                  </TableCell>
+                  <TableCell className={tableCell}>
+                    {isIndefiniteFreeze(f) ? "Indefinite hold" : ftime(f.notAfter!)}
+                  </TableCell>
+                  <TableCell className={cn(tableCell, "max-w-xs truncate")}>{f.reason}</TableCell>
+                  <TableCell className={cn(tableCell, "text-right")}>{renderLift(f)}</TableCell>
+                </TableRow>
+              ))}
             </TableBody>
           </Table>
-        </div>
+        </>
       )}
+      </div>
+      {!error && !pending && filtered.length > 0 && <DataPager pager={pager} />}
     </Card>
   )
 }

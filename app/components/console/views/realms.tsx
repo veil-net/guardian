@@ -1,5 +1,6 @@
 "use client"
 
+import * as React from "react"
 import Link from "next/link"
 import { useRouter } from "next/navigation"
 import { ChevronRightIcon, PlusIcon } from "lucide-react"
@@ -9,12 +10,16 @@ import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Card } from "@/components/ui/card"
 import { Table, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
+import { DataPager, usePager } from "@/components/console/data-pager"
+import { DataToolbar, NoMatch, TableSearch } from "@/components/console/data-toolbar"
 import { TileStrip, type Tile } from "@/components/console/figure-tiles"
 import { RequireCredential } from "@/components/console/first-run"
 import { RequireCapability } from "@/components/console/section-disabled"
 import { InfoTip } from "@/components/console/info-tip"
 import {
   Blocked,
+  dataPanel,
+  dataPanelBody,
   Eyebrow,
   FactList,
   Meter,
@@ -277,11 +282,14 @@ function RealmTree({
 }) {
   const g = useConsole()
   const router = useRouter()
+  const [query, setQuery] = React.useState("")
+  const q = query.trim().toLowerCase()
   const rows = treeRows(
     views,
     (r) => r.id,
     (r) => r.parent
-  )
+  ).filter((row) => !q || [row.item.name, row.item.title, row.item.cidr, row.item.desc].join(" ").toLowerCase().includes(q))
+  const { pageRows, pager } = usePager(rows, 20, q)
   const subs = views.filter((r) => !r.isRoot).length
   const facts = (r: RealmView) => {
     const of = activeIn(r).length
@@ -301,16 +309,29 @@ function RealmTree({
 
   return (
     <section aria-labelledby="realm-tree" className={className}>
-      <Card className="gap-0 py-0">
+      <Card className={cn("min-h-70 gap-0 py-0", dataPanel)}>
         <PanelHeader
           title={<span id="realm-tree">Realm tree</span>}
           meta={g.rootRealm ? `1 guardian realm · ${plural(subs, "sub-realm")}` : plural(subs, "sub-realm")}
           action={<span className="text-xs text-muted-foreground max-lg:hidden">Sub-realm nodes exchange data only with each other</span>}
         />
+        <DataToolbar>
+          <TableSearch value={query} onChange={setQuery} placeholder="Realm name or CIDR range" label="Search realms" />
+          {q && (
+            <Button variant="ghost" size="sm" onClick={() => setQuery("")}>
+              Clear filters
+            </Button>
+          )}
+        </DataToolbar>
 
+        <div className={cn("flex-1", dataPanelBody)}>
+        {rows.length === 0 ? (
+          <NoMatch onClear={q ? () => setQuery("") : undefined}>No realms match.</NoMatch>
+        ) : (
+        <>
         {/* A phone: each realm a whole-row link, indented under its parent. */}
         <ul aria-label="Realm tree" className="divide-y md:hidden">
-          {rows.map(({ item: r, depth }) => {
+          {pageRows.map(({ item: r, depth }) => {
             const f = facts(r)
             return (
               <li key={r.id}>
@@ -353,8 +374,8 @@ function RealmTree({
               </TableHead>
             </TableRow>
           </TableHeader>
-          <TableRows animateKey="realms">
-            {rows.map((row) => {
+          <TableRows animateKey={`${pager.page}|${pager.size}`}>
+            {pageRows.map((row) => {
               const r = row.item
               const f = facts(r)
               const open = rowOpenProps(() => router.push(realmHref(r.id)))
@@ -417,6 +438,10 @@ function RealmTree({
             })}
           </TableRows>
         </Table>
+        </>
+        )}
+        </div>
+        {rows.length > 0 && <DataPager pager={pager} />}
 
         <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 border-t px-4 py-2.5 text-xs text-foreground/60">
           <span>The guardian realm renews with {g.renewal.with}; each sub-realm renews here, with the root key held on this guardian.</span>

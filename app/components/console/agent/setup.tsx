@@ -59,7 +59,6 @@ import {
   type ClientId,
   type ScheduleId,
 } from "@/lib/guardian/agent-clients"
-import { AGENT_TASKS } from "@/lib/guardian/agent-link"
 import type {
   AgentTask,
   ApiAgentAccount,
@@ -100,9 +99,9 @@ export function AgentSetup({ task = "hunt", asked = false }: { task?: AgentTask;
   const sa = a.account
   // Made, working, and doing something: a disabled or expired account, or one with every task off, is not done.
   const made = !!sa
-  const working = !!sa && serviceAccountStatus(sa).active && AGENT_TASKS.some((t) => a.tasks[t])
+  const working = !!sa && serviceAccountStatus(sa).active && !!a.tasks[task]
   const linked = (links.data?.length ?? 0) > 0
-  const checkedIn = hasCheckedIn(tasks.data)
+  const checkedIn = hasCheckedIn(tasks.data, task)
   // A failed read replaces the prompts and the schedule only while there are none:
   // a refetch that fails keeps what was read.
   const tasksError = tasks.data ? null : tasks.error
@@ -119,6 +118,7 @@ export function AgentSetup({ task = "hunt", asked = false }: { task?: AgentTask;
           {made && (
             <HowOften
               account={a}
+              task={task}
               tasks={tasks.data ?? []}
               pending={tasks.isPending}
               error={tasksError}
@@ -129,7 +129,14 @@ export function AgentSetup({ task = "hunt", asked = false }: { task?: AgentTask;
         </SetupStep>
         <SetupStep n={4} done={checkedIn} title="Have your AI schedule it" off={!made}>
           {made && (
-            <Schedule account={a} tasks={tasks.data ?? []} pending={tasks.isPending} error={tasksError} retry={tasks} />
+            <Schedule
+              account={a}
+              task={task}
+              tasks={tasks.data ?? []}
+              pending={tasks.isPending}
+              error={tasksError}
+              retry={tasks}
+            />
           )}
         </SetupStep>
       </ol>
@@ -177,9 +184,9 @@ function SetupStep({
 }
 
 /**
- * Step 1: the account and how it stands, each task on or off, whether it may
- * block nodes, and its secret. A task a link asked for that is still off is
- * offered first.
+ * Step 1: the account and how it stands, this product's task on or off (and
+ * whether it may block nodes for `hunt`), and its secret. A task a link asked
+ * for that is still off is offered first.
  */
 function TurnOn({ account: a, task, asked }: { account: ApiAgentAccount; task: AgentTask; asked: boolean }) {
   const g = useConsole()
@@ -188,29 +195,33 @@ function TurnOn({ account: a, task, asked }: { account: ApiAgentAccount; task: A
     return (
       <div className="flex flex-col gap-3">
         <p className="text-sm text-muted-foreground">
-          Your agent gets an account of its own, holding no more than you do. Every task uses it, so your AI client
-          links once.
+          {task === "quantum-safety"
+            ? "Your PQC agent gets a scoped service account holding no more than you do."
+            : "Your Intrusion Agent gets a scoped service account holding no more than you do."}
         </p>
         <div>
-          <Button onClick={() => g.openModal({ kind: "agent-turn-on", task })}>Turn on the agent</Button>
+          <Button onClick={() => g.openModal({ kind: "agent-turn-on", task })}>
+            {task === "quantum-safety" ? "Turn on PQC agent" : "Turn on the agent"}
+          </Button>
         </div>
       </div>
     )
   const state = serviceAccountStatus(sa)
-  // A task already on that this role may turn on: turning it on again is how the API re-scopes and renews the account.
-  const again = AGENT_TASKS.find((t) => a.tasks[t] && roleMayTurnOn(g.isAdmin, t))
+  // This product's task when already on and allowed: turning it on again is how the API re-scopes and renews the account.
+  const again = a.tasks[task] && roleMayTurnOn(g.isAdmin, task) ? task : undefined
   const withheld = withheldWords(
     a.withheld,
-    AGENT_TASKS.filter((t) => a.tasks[t]),
-    a.blockNodes,
-    a.mayHold
+    a.tasks[task] ? [task] : [],
+    task === "hunt" ? a.blockNodes : false,
+    a.mayHold,
+    task
   )
   return (
     <div className="flex flex-col gap-3">
       <div className="flex flex-wrap items-center gap-x-1.5 gap-y-1 text-xs text-muted-foreground">
         <span className="font-mono text-foreground">{sa.name}</span>
         {" · "}
-        <AgentRealms sa={sa} task={again} />
+        <AgentRealms sa={sa} task={again} productTask={task} />
         {" · "}
         <span className="inline-flex items-center gap-1.5 text-foreground">
           <StatusDot tone={state.tone} className="size-2" />
@@ -228,10 +239,8 @@ function TurnOn({ account: a, task, asked }: { account: ApiAgentAccount; task: A
       )}
       {asked && !a.tasks[task] && roleMayTurnOn(g.isAdmin, task) && <AddTask task={task} />}
       <ul aria-label="What it does" className="flex flex-col divide-y border">
-        {AGENT_TASKS.map((t) => (
-          <TaskSwitch key={t} task={t} on={a.tasks[t]} />
-        ))}
-        <BlockSwitch on={a.blockNodes} />
+        <TaskSwitch task={task} on={a.tasks[task]} />
+        {task === "hunt" && <BlockSwitch on={a.blockNodes} />}
       </ul>
       <div className="flex flex-wrap gap-2">
         <Button variant="outline" size="sm" onClick={() => g.openServiceAccount(sa.id, true)}>
@@ -337,7 +346,15 @@ function AccountNotice({
  * re-scopes the account when a task is turned on with realms, so the save
  * turns on again one it already does; with none on, the pencil says so.
  */
-function AgentRealms({ sa, task }: { sa: ApiServiceAccount; task: AgentTask | undefined }) {
+function AgentRealms({
+  sa,
+  task,
+  productTask,
+}: {
+  sa: ApiServiceAccount
+  task: AgentTask | undefined
+  productTask: AgentTask
+}) {
   const g = useConsole()
   const { editing, pencil, open, close } = useEditing()
   // A user's agent sees their own nodes, which nothing here changes.
@@ -354,7 +371,7 @@ function AgentRealms({ sa, task }: { sa: ApiServiceAccount; task: AgentTask | un
             ref={pencil}
             label="the agent's realms"
             onClick={open}
-            disabled={task ? undefined : "Turn a task on first: its realms change with it."}
+            disabled={task ? undefined : `Turn ${productTask === "hunt" ? "Intrusion Agent" : "PQC agent"} on first: its realms change with it.`}
           />
         </motion.span>
       )}
@@ -725,6 +742,7 @@ function LinkedClients({ links, owner }: { links: ReturnType<typeof useAgentLink
 /** Step 3: how often each task that is on is expected to run; overdue is judged against it, and step 4 schedules it so. */
 function HowOften({
   account: a,
+  task,
   tasks,
   pending,
   error,
@@ -732,6 +750,7 @@ function HowOften({
   retry,
 }: {
   account: ApiAgentAccount
+  task: AgentTask
   tasks: ApiAgentTask[]
   pending: boolean
   error: Error | null
@@ -741,10 +760,9 @@ function HowOften({
 }) {
   if (pending) return <Loading label="Loading the schedule…" lines={2} />
   if (error) return <ReadError title="The schedule could not be loaded" error={error} retry={retry} />
-  // Which tasks are on is the account's to say, as step 4 reads it; each one's schedule is its task's.
-  const on = tasks.filter((t) => a.tasks[t.task])
+  const on = tasks.filter((t) => t.task === task && a.tasks[t.task])
   if (!on.length)
-    return <p className="text-xs text-muted-foreground">Turn a task on in step 1 to choose how often it runs.</p>
+    return <p className="text-xs text-muted-foreground">Turn {TASK_WORD[task].toLowerCase()} on in step 1 to choose how often it runs.</p>
   return (
     <div className="flex flex-col gap-2">
       <ul aria-label="How often" className="flex flex-col divide-y border">
@@ -770,12 +788,14 @@ type Way = "ai" | ScheduleId
  */
 function Schedule({
   account: a,
+  task,
   tasks,
   pending,
   error,
   retry,
 }: {
   account: ApiAgentAccount
+  task: AgentTask
   tasks: ApiAgentTask[]
   pending: boolean
   error: Error | null
@@ -784,9 +804,8 @@ function Schedule({
   const [way, setWay] = React.useState<Way>("ai")
   if (pending) return <Loading label="Loading the prompts…" lines={2} />
   if (error) return <ReadError title="The prompts could not be loaded" error={error} retry={retry} />
-  // Which tasks are on is the account's to say, as step 3 reads it; each one's cadence is its task's.
-  const on = tasks.filter((t) => a.tasks[t.task])
-  if (!on.length) return <p className="text-xs text-muted-foreground">Turn a task on in step 1 to schedule it.</p>
+  const on = tasks.filter((t) => t.task === task && a.tasks[t.task])
+  if (!on.length) return <p className="text-xs text-muted-foreground">Turn {TASK_WORD[task].toLowerCase()} on in step 1 to schedule it.</p>
   const w = way === "ai" ? null : (SCHEDULES.find((x) => x.id === way) ?? SCHEDULES[0])
   const text = w?.text(on.map((t) => ({ task: t.task, minutes: t.cadenceMinutes })))
   return (

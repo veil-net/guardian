@@ -135,7 +135,7 @@ describe('credentialWindow', () => {
 });
 
 describe('nodeCapabilities', () => {
-  it('grants only the commissioned runtime mode bits, never cross-node control powers', () => {
+  it('grants only the commissioned runtime mode bits, including DEFENSE when defense is true, never cross-node control powers', () => {
     expect(
       nodeCapabilities({
         observer: false,
@@ -176,11 +176,48 @@ describe('nodeCapabilities', () => {
       }),
     ).toEqual([Capability.CAPABILITY_PROTECT, Capability.CAPABILITY_DATA_NODE]);
 
+    expect(
+      nodeCapabilities({
+        observer: false,
+        flows: true,
+        dataNode: false,
+        defense: true,
+      }),
+    ).toEqual([
+      Capability.CAPABILITY_PROTECT,
+      Capability.CAPABILITY_DISCOVERY,
+      Capability.CAPABILITY_DEFENSE,
+    ]);
+
+    expect(
+      nodeCapabilities({
+        observer: false,
+        flows: false,
+        dataNode: true,
+        defense: true,
+      }),
+    ).toEqual([
+      Capability.CAPABILITY_PROTECT,
+      Capability.CAPABILITY_DATA_NODE,
+      Capability.CAPABILITY_DEFENSE,
+    ]);
+
+    expect(
+      nodeCapabilities({
+        observer: false,
+        flows: true,
+        dataNode: false,
+        defense: false,
+      }),
+    ).toEqual([Capability.CAPABILITY_PROTECT, Capability.CAPABILITY_DISCOVERY]);
+
     const all = nodeCapabilities({
       observer: false,
       flows: true,
       dataNode: true,
+      defense: true,
     });
+    expect(all).toContain(Capability.CAPABILITY_DEFENSE);
     for (const forbidden of [
       Capability.CAPABILITY_TELEMETRY,
       Capability.CAPABILITY_BLOCK,
@@ -188,7 +225,6 @@ describe('nodeCapabilities', () => {
       Capability.CAPABILITY_SUBNETS,
       Capability.CAPABILITY_POLICY,
       Capability.CAPABILITY_DATA,
-      Capability.CAPABILITY_DEFENSE,
       Capability.CAPABILITY_ALL,
     ]) {
       expect(all).not.toContain(forbidden);

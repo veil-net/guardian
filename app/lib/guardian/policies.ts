@@ -10,6 +10,41 @@ export const ACTIVE_DEFENSE_KINDS = new Set<ApiPolicyKind>([
 ])
 
 export const MAX_ACTIVE_DEFENSE_TTL_MS = 7 * 86_400_000
+export const EXPIRING_SOON_MS = 30 * 60_000
+
+/** Status, human label, and remaining percentage for a defence binding TTL. */
+export function computeBindingTtl(
+  notAfter: string | null,
+  createdAt: string | undefined,
+  nowMs: number,
+): { status: "active" | "expiring"; ttlLabel: string; ttlPct: number } {
+  if (!notAfter) {
+    return { status: "active", ttlLabel: "Persistent", ttlPct: 100 }
+  }
+  const endMs = Date.parse(notAfter)
+  if (!Number.isFinite(endMs)) {
+    return { status: "active", ttlLabel: "Persistent", ttlPct: 100 }
+  }
+  const rem = endMs - nowMs
+  if (rem <= 0) {
+    return { status: "expiring", ttlLabel: "Expired", ttlPct: 0 }
+  }
+  const startMs = createdAt ? Date.parse(createdAt) : Number.NaN
+  const total = Number.isFinite(startMs) ? Math.max(1, endMs - startMs) : Math.max(1, rem)
+  const ttlPct = Math.max(0, Math.min(100, Math.round((rem / total) * 100)))
+  const mins = Math.ceil(rem / 60_000)
+  const ttlLabel =
+    mins < 60
+      ? `Ends in ${mins}m`
+      : mins < 1440
+        ? `Ends in ${Math.floor(mins / 60)}h ${mins % 60}m`
+        : `Ends in ${Math.floor(mins / 1440)}d`
+  return {
+    status: rem <= EXPIRING_SOON_MS ? "expiring" : "active",
+    ttlLabel,
+    ttlPct,
+  }
+}
 
 export const TTL_PRESETS = [
   { label: "15m", minutes: 15 },

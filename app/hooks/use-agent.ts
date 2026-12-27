@@ -280,9 +280,9 @@ function useUnlinkClient() {
   })
 }
 
-/** The Runs tab's refresh: both tasks' runs and their state. */
-function useRefreshRuns() {
-  return useRefresh([agentKeys.runs("hunt"), agentKeys.runs("quantum-safety"), agentKeys.tasks])
+/** The Runs tab's refresh: the active product's runs and task state. */
+function useRefreshRuns(task: AgentTask) {
+  return useRefresh([agentKeys.runs(task), agentKeys.tasks])
 }
 
 /**

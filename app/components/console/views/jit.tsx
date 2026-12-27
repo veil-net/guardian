@@ -6,7 +6,6 @@ import { cn } from "cn"
 
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
-import { Card } from "@/components/ui/card"
 import {
   Dialog,
   DialogContent,
@@ -27,13 +26,14 @@ import {
   TableRow,
 } from "@/components/ui/table"
 import { DataPager, usePager } from "@/components/console/data-pager"
-import { TableRefresh } from "@/components/console/data-toolbar"
+import { DataPanel, NoMatch, SearchRefreshToolbar } from "@/components/console/data-toolbar"
 import { useFallbackRealm } from "@/components/console/discover/scope"
 import { RequireCredential } from "@/components/console/first-run"
 import { RequireCapability } from "@/components/console/section-disabled"
 import { ALL_REALMS } from "@/components/console/inventory/vocabulary"
 import {
   Blocked,
+  dataPanelBody,
   Loading,
   Meter,
   Page,
@@ -120,6 +120,7 @@ function JitContent() {
   const realmId = params.realm || fallback
   const realm = g.realms.find((r) => r.id === realmId)
   const [filter, setFilter] = React.useState<JitFilter>("pending")
+  const [query, setQuery] = React.useState("")
   const [requestRealm, setRequestRealm] = React.useState<{ realmId: string } | null>(null)
   const [revokeTarget, setRevokeTarget] = React.useState<ApiJitGrant | null>(null)
   const [pendingId, setPendingId] = React.useState<string | null>(null)
@@ -133,16 +134,28 @@ function JitContent() {
   const revokeJit = useRevokeJitGrant(realmId)
 
   const all = React.useMemo(() => grants.data ?? [], [grants.data])
-  const visible = React.useMemo(
-    () =>
-      all.filter((x) => {
-        if (filter === "all") return true
-        if (filter === "history") return x.status === "expired" || x.status === "revoked" || x.status === "denied"
-        return x.status === filter
-      }),
-    [all, filter]
+  const realmNodes = React.useMemo(
+    () => g.nodes.filter((n) => realm && n.realm === realm.id && n.status === "active" && !n.observer),
+    [g.nodes, realm],
   )
-  const pager = usePager(visible, 10, `${realmId}:${filter}`)
+  const visible = React.useMemo(() => {
+    const q = query.trim().toLowerCase()
+    return all.filter((x) => {
+      if (filter === "history") {
+        if (x.status !== "expired" && x.status !== "revoked" && x.status !== "denied") return false
+      } else if (filter !== "all" && x.status !== filter) {
+        return false
+      }
+      if (q) {
+        const cn = realmNodes.find((n) => n.id === x.clientNodeId)?.name ?? ""
+        const tn = realmNodes.find((n) => n.id === x.targetNodeId)?.name ?? ""
+        const hay = [x.requesterUsername ?? "", cn, tn, x.reason, x.externalTicketId ?? ""].join(" ").toLowerCase()
+        if (!hay.includes(q)) return false
+      }
+      return true
+    })
+  }, [all, filter, query, realmNodes])
+  const pager = usePager(visible, 10, `${realmId}:${filter}:${query.trim()}`)
 
   if (!realm) {
     return (
@@ -163,7 +176,6 @@ function JitContent() {
   const canOperate = g.can.jitWrite && g.canOperateRealm(realm.id)
   const currentSubject = me.data?.subject ?? g.session.subject
   const currentUsername = me.data?.username ?? g.session.username
-  const realmNodes = g.nodes.filter((n) => n.realm === realm.id && n.status === "active" && !n.observer)
   const ownedRealmNodes = realmNodes.filter((n) => n.owner.subject === currentSubject)
   const isScopedToOwned = g.isUserOnly || (!g.isAuditorOnly && !canOperate)
   const canRequest = !g.isAuditorOnly
@@ -357,8 +369,20 @@ function JitContent() {
           retry={grants}
         />
       ) : (
-        <Card className="gap-0 py-0">
-          <div className="flex flex-wrap items-center justify-between gap-2 border-b px-4 py-3">
+        <DataPanel>
+          <SearchRefreshToolbar
+            searchValue={query}
+            onSearchChange={setQuery}
+            searchPlaceholder="Person, node, reason or ticket"
+            searchLabel="Search temporary access"
+            hasFilters={Boolean(query.trim()) || filter !== "all"}
+            onClearFilters={() => {
+              setQuery("")
+              setFilter("all")
+            }}
+            refresh={refreshHandle}
+            refreshLabel="Refresh temporary access"
+          >
             <Segmented<JitFilter>
               value={filter}
               onValueChange={setFilter}
@@ -370,15 +394,10 @@ function JitContent() {
                 { value: "all", label: "All", count: counts.all },
               ]}
             />
-            <div className="flex items-center gap-2">
-              <span className="font-mono text-xs text-muted-foreground">{visible.length} shown</span>
-              <TableRefresh refresh={refreshHandle} label="Refresh temporary access" />
-            </div>
-          </div>
+          </SearchRefreshToolbar>
 
-          {/* Desktop table */}
-          <div className="hidden overflow-x-auto md:block">
-            <Table>
+          <div className={cn("flex-1", dataPanelBody)}>
+            <Table className="max-md:hidden">
               <TableHeader>
                 <TableRow className={tableHeadRow}>
                   <TableHead className={tableHead}>Person</TableHead>
@@ -431,17 +450,27 @@ function JitContent() {
                 })}
                 {visible.length === 0 && (
                   <TableRow>
-                    <TableCell colSpan={5} className="py-8 text-center text-xs text-muted-foreground">
-                      No requests in this view.
+                    <TableCell colSpan={5} className="p-0">
+                      <NoMatch
+                        onClear={
+                          query.trim() || filter !== "all"
+                            ? () => {
+                                setQuery("")
+                                setFilter("all")
+                              }
+                            : undefined
+                        }
+                      >
+                        No requests in this view.
+                      </NoMatch>
                     </TableCell>
                   </TableRow>
                 )}
               </TableBody>
             </Table>
-          </div>
 
-          {/* Mobile cards */}
-          <ul className="divide-y md:hidden">
+            {/* Mobile cards */}
+            <ul className="divide-y md:hidden">
             {pager.pageRows.map((x) => {
               const total = durationMinutes(x.notBefore, x.notAfter)
               const left = minutesLeft(x.notAfter)
@@ -469,11 +498,25 @@ function JitContent() {
               )
             })}
             {visible.length === 0 && (
-              <li className="p-6 text-center text-xs text-muted-foreground">No requests in this view.</li>
+              <li className="p-4">
+                <NoMatch
+                  onClear={
+                    query.trim() || filter !== "all"
+                      ? () => {
+                          setQuery("")
+                          setFilter("all")
+                        }
+                      : undefined
+                  }
+                >
+                  No requests in this view.
+                </NoMatch>
+              </li>
             )}
           </ul>
+          </div>
           {visible.length > 0 && <DataPager pager={pager.pager} />}
-        </Card>
+        </DataPanel>
       )}
 
       <RequestJitDialog

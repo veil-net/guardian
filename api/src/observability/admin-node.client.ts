@@ -595,10 +595,11 @@ export class AdminNodeClient {
   }
 
   /** Every replicated canary policy on this node. Needs no power. */
-  listCanaries(): Promise<ListCanariesResponse> {
-    return unary<ListCanariesResponse>(
-      this.config.callTimeoutMs,
-      (md, opts, cb) => this.node.listCanaries({}, md, opts, cb),
+  listCanaries(
+    timeoutMs = this.config.callTimeoutMs,
+  ): Promise<ListCanariesResponse> {
+    return unary<ListCanariesResponse>(timeoutMs, (md, opts, cb) =>
+      this.node.listCanaries({}, md, opts, cb),
     );
   }
 
@@ -630,10 +631,11 @@ export class AdminNodeClient {
   }
 
   /** Every replicated tarpit policy on this node. Needs no power. */
-  listTarpits(): Promise<ListTarpitsResponse> {
-    return unary<ListTarpitsResponse>(
-      this.config.callTimeoutMs,
-      (md, opts, cb) => this.node.listTarpits({}, md, opts, cb),
+  listTarpits(
+    timeoutMs = this.config.callTimeoutMs,
+  ): Promise<ListTarpitsResponse> {
+    return unary<ListTarpitsResponse>(timeoutMs, (md, opts, cb) =>
+      this.node.listTarpits({}, md, opts, cb),
     );
   }
 
@@ -665,10 +667,11 @@ export class AdminNodeClient {
   }
 
   /** Every replicated mirage policy on this node. Needs no power. */
-  listMirages(): Promise<ListMiragesResponse> {
-    return unary<ListMiragesResponse>(
-      this.config.callTimeoutMs,
-      (md, opts, cb) => this.node.listMirages({}, md, opts, cb),
+  listMirages(
+    timeoutMs = this.config.callTimeoutMs,
+  ): Promise<ListMiragesResponse> {
+    return unary<ListMiragesResponse>(timeoutMs, (md, opts, cb) =>
+      this.node.listMirages({}, md, opts, cb),
     );
   }
 
@@ -700,10 +703,11 @@ export class AdminNodeClient {
   }
 
   /** Every replicated egress-freeze policy on this node. Needs no power. */
-  listFreezeEgresses(): Promise<ListFreezeEgressesResponse> {
-    return unary<ListFreezeEgressesResponse>(
-      this.config.callTimeoutMs,
-      (md, opts, cb) => this.node.listFreezeEgresses({}, md, opts, cb),
+  listFreezeEgresses(
+    timeoutMs = this.config.callTimeoutMs,
+  ): Promise<ListFreezeEgressesResponse> {
+    return unary<ListFreezeEgressesResponse>(timeoutMs, (md, opts, cb) =>
+      this.node.listFreezeEgresses({}, md, opts, cb),
     );
   }
 
@@ -735,10 +739,11 @@ export class AdminNodeClient {
   }
 
   /** Every replicated honeypot redirect policy on this node. Needs no power. */
-  listRedirects(): Promise<ListRedirectsResponse> {
-    return unary<ListRedirectsResponse>(
-      this.config.callTimeoutMs,
-      (md, opts, cb) => this.node.listRedirects({}, md, opts, cb),
+  listRedirects(
+    timeoutMs = this.config.callTimeoutMs,
+  ): Promise<ListRedirectsResponse> {
+    return unary<ListRedirectsResponse>(timeoutMs, (md, opts, cb) =>
+      this.node.listRedirects({}, md, opts, cb),
     );
   }
 
@@ -797,10 +802,11 @@ export class AdminNodeClient {
   }
 
   /** Every replicated DNS policy on this node. Needs no power. */
-  listDnsPolicies(): Promise<ListDNSPoliciesResponse> {
-    return unary<ListDNSPoliciesResponse>(
-      this.config.callTimeoutMs,
-      (md, opts, cb) => this.node.listDnsPolicies({}, md, opts, cb),
+  listDnsPolicies(
+    timeoutMs = this.config.callTimeoutMs,
+  ): Promise<ListDNSPoliciesResponse> {
+    return unary<ListDNSPoliciesResponse>(timeoutMs, (md, opts, cb) =>
+      this.node.listDnsPolicies({}, md, opts, cb),
     );
   }
 

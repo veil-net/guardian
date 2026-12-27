@@ -13,6 +13,7 @@ import {
   toast,
 } from "./fixtures"
 import { setupPromptOf } from "@/lib/guardian/agent-clients"
+import type { ApiAgentAccount } from "@/lib/guardian/api-types"
 
 /** The fixtures' agent's hunt with `change` laid over it, as `GET /agent/tasks` answers it. Call it before the navigation. */
 const huntIs = (page: Page, change: Record<string, unknown>) =>
@@ -353,9 +354,9 @@ test.describe("the Agent page", () => {
     await page.goto("/defence/agent")
     await expect(page.getByRole("tab", { name: /Setup/ })).toHaveAttribute("aria-selected", "true")
     await page.getByRole("list", { name: "Setup" }).getByRole("button", { name: "Turn on the agent" }).click()
-    const wizard = dialog(page, "Turn on the AI agent")
-    // A manager hunts; Discover's plan and blocking are an admin's.
-    await expect(wizard.getByRole("checkbox", { name: /^Quantum-safety/ })).toBeDisabled()
+    const wizard = dialog(page, "Turn on Intrusion Agent")
+    // Strictly scoped to Defence's hunt task: Discover's plan is absent; blocking is an admin's.
+    await expect(wizard.getByRole("checkbox", { name: /^Quantum-safety/ })).toHaveCount(0)
     await expect(wizard.getByRole("checkbox", { name: /^Let it block/ })).toBeDisabled()
     await wizard.getByRole("button", { name: "Next", exact: true }).click()
     await expect(wizard).toContainText("The realms you operate: lab")
@@ -380,9 +381,9 @@ test.describe("the Agent page", () => {
     await page.goto("/defence/agent")
     await expect(page.getByRole("tab", { name: /Setup/ })).toHaveAttribute("aria-selected", "true")
     await page.getByRole("list", { name: "Setup" }).getByRole("button", { name: "Turn on the agent" }).click()
-    const wizard = dialog(page, "Turn on the AI agent")
-    // A user's hunts; Discover's plan and blocking are an admin's.
-    await expect(wizard.getByRole("checkbox", { name: /^Quantum-safety/ })).toBeDisabled()
+    const wizard = dialog(page, "Turn on Intrusion Agent")
+    // Strictly scoped to Defence's hunt task: Discover's plan is absent; blocking is an admin's.
+    await expect(wizard.getByRole("checkbox", { name: /^Quantum-safety/ })).toHaveCount(0)
     await expect(wizard.getByRole("checkbox", { name: /^Let it block/ })).toBeDisabled()
     await wizard.getByRole("button", { name: "Next", exact: true }).click()
     // Its own nodes, which is no choice: no realm is offered.
@@ -409,7 +410,7 @@ test.describe("the Agent page", () => {
     await asRole(page, "user")
     await page.goto("/defence/agent?tab=setup")
     await page.getByRole("list", { name: "Setup" }).getByRole("button", { name: "Turn on the agent" }).click()
-    const wizard = dialog(page, "Turn on the AI agent")
+    const wizard = dialog(page, "Turn on Intrusion Agent")
     await wizard.getByRole("button", { name: "Next", exact: true }).click()
     await wizard.getByRole("button", { name: "Next", exact: true }).click()
     await wizard.getByRole("button", { name: "Make the account" }).click()
@@ -1199,5 +1200,45 @@ test.describe("Network overview and Defence Intrusion Agent status", () => {
     await huntIs(page, { state: "overdue" })
     await page.goto("/defence/agent?tab=findings")
     await expect(page.getByText("Overdue: expected hourly")).toBeVisible()
+  })
+
+  test("PQC agent shows a single Turn on PQC agent button, omits hunt/blockNodes, and Defence runs exclude quantum-safety", async ({ page }) => {
+    await page.route("**/api/guardian/agent/account", (route) =>
+      route.request().method() === "GET"
+        ? route.fulfill({
+            json: {
+              account: null,
+              tasks: { hunt: false, "quantum-safety": false },
+              blockNodes: false,
+              pausedByTasks: false,
+              expiryByAdmin: false,
+              withheld: [],
+              mayHold: [],
+              redirectUris: [],
+            } satisfies ApiAgentAccount,
+          })
+        : route.fallback()
+    )
+    await page.goto("/discover/agent")
+    const turnOnButtons = page.getByRole("button", { name: "Turn on PQC agent" })
+    await expect(turnOnButtons).toHaveCount(1)
+    await turnOnButtons.click()
+    const wizard = dialog(page, "Turn on PQC Agent")
+    await expect(wizard).toBeVisible()
+    await expect(wizard.getByRole("checkbox", { name: /^Intrusion hunting/ })).toHaveCount(0)
+    await expect(wizard.getByRole("checkbox", { name: /^Let it block/ })).toHaveCount(0)
+    await wizard.getByRole("button", { name: "Next", exact: true }).click()
+    await wizard.getByRole("button", { name: "Next", exact: true }).click()
+    const onReq = page.waitForRequest(
+      (r) => r.method() === "POST" && new URL(r.url()).pathname === "/api/guardian/agent/tasks/quantum-safety/on"
+    )
+    await wizard.getByRole("button", { name: "Make the account" }).click()
+    const body = (await onReq).postDataJSON() as Record<string, unknown>
+    expect("blockNodes" in body).toBe(false)
+
+    await page.goto("/defence/agent?tab=runs")
+    const runs = isMobile(page) ? page.getByRole("list", { name: "Runs" }) : page.locator("table")
+    await expect(runs).toContainText("Scan from ws-ops-02 continues")
+    await expect(runs).not.toContainText("Inventory,")
   })
 })

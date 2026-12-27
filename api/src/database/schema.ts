@@ -3269,11 +3269,13 @@ export type EvidencePackRow = typeof evidencePacks.$inferSelect;
 
 /**
  * Policy kinds replicated over `anchor/policy/1`.
- * Active Defense kinds (`tarpit`, `mirage`, `freeze-egress`, `redirect`) — as
- * well as `data-freeze` entries targeting a suspect (`targetSecondary <> ''`)
- * or decoy bucket (`spec->>'decoyBucket'`) — require a non-null `notAfter` TTL
- * at the database boundary so automated or operator deception/isolation rules
- * always expire on their own.
+ * Active Defense kinds (`tarpit`, `mirage`, `freeze-egress`, `redirect`) allow
+ * `notAfter = NULL` (persistent protections, migrated in `0027`) because
+ * `PoliciesService` maintains a rolling 7-day wire lease on `anchord`.
+ * `data-freeze` entries targeting a suspect (`targetSecondary <> ''`) or decoy
+ * bucket (`spec->>'decoyBucket'`) still require a non-null `notAfter` TTL at
+ * the database boundary so automated or operator data freezes always expire on
+ * their own.
  */
 export type RealmPolicyKind =
   | 'rules'
@@ -3366,7 +3368,7 @@ export const realmPolicies = pgTable(
     ),
     check(
       'realm_policies_active_defense_ttl',
-      sql`(${table.kind} NOT IN ('tarpit', 'mirage', 'freeze-egress', 'redirect') AND NOT (${table.kind} = 'data-freeze' AND (${table.targetSecondary} <> '' OR coalesce(${table.spec}->>'decoyBucket', '') <> '' OR coalesce(${table.spec}->>'decoy_bucket', '') <> ''))) OR ${table.notAfter} IS NOT NULL`,
+      sql`NOT (${table.kind} = 'data-freeze' AND (${table.targetSecondary} <> '' OR coalesce(${table.spec}->>'decoyBucket', '') <> '' OR coalesce(${table.spec}->>'decoy_bucket', '') <> '')) OR ${table.notAfter} IS NOT NULL`,
     ),
     uniqueIndex('realm_policies_live_target')
       .on(table.realmId, table.kind, table.targetKey, table.targetSecondary)
