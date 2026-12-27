@@ -612,7 +612,11 @@ function BucketSheet({
                   <FieldLabel htmlFor="edit-res">Resilience note</FieldLabel>
                   <Input id="edit-res" value={resNote} onChange={(e) => setResNote(e.target.value)} />
                 </Field>
-                {update.error && <p className="text-destructive text-sm">{update.error.message}</p>}
+                {update.error && (
+                  <p role="alert" className="text-destructive text-sm">
+                    {update.error.message}
+                  </p>
+                )}
                 <div className="flex gap-2">
                   <Button type="submit" size="sm" disabled={update.isPending}>
                     Save
