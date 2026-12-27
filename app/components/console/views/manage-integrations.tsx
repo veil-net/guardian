@@ -1693,7 +1693,7 @@ export function ManageIntegrationsView() {
       <Dialog
         open={Boolean(pendingDelete)}
         onOpenChange={(o) => {
-          if (!o && !deletePending) {
+          if (!o && !deletePending && !deleteInFlightRef.current) {
             setDeleteError(null)
             setPendingDelete(null)
           }
@@ -1747,7 +1747,7 @@ export function ManageIntegrationsView() {
                 {
                   key: "now",
                   when: "Now",
-                  what: "Refused with 409 if the target policy is paused (nothing removed, mapping kept). Otherwise removes this mapping's compiled rules from the active target policy; if no rules remain, deletes the policy when default-deny or created by this mapping (otherwise leaves an empty non-default-deny policy).",
+                  what: "Refused if the target policy is paused (nothing removed, mapping kept). Otherwise removes this mapping's compiled rules from the active target policy; if no rules remain, deletes the policy unless it is explicitly default-allow and was created separately (in which case the empty policy stays).",
                 },
                 {
                   key: "kept",
@@ -1771,7 +1771,7 @@ export function ManageIntegrationsView() {
               focusableWhenDisabled
               className="data-disabled:opacity-50"
               onClick={() => {
-                if (deletePending) return
+                if (deletePending || deleteInFlightRef.current) return
                 setDeleteError(null)
                 setPendingDelete(null)
               }}
