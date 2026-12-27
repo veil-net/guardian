@@ -2363,4 +2363,97 @@ describe('buildDefenceOverview', () => {
       ),
     ).rejects.toThrow();
   });
+
+  it('keeps CLI per-peer DNS canary catches with disjoint ruleIds when a Guardian realm-wide DNS canary coexists', async () => {
+    const now = new Date('2026-12-27T12:00:00.000Z');
+    const ANCHOR_CALLER = `anchor${'d'.repeat(51)}a`;
+    const ANCHOR_WS2 = `anchor${'f'.repeat(51)}q`;
+
+    const dnsWireClient = {
+      listCanaries: jest.fn().mockResolvedValue({ entries: [] }),
+      listTarpits: jest.fn().mockResolvedValue({ entries: [] }),
+      listMirages: jest.fn().mockResolvedValue({ entries: [] }),
+      listFreezeEgresses: jest.fn().mockResolvedValue({ entries: [] }),
+      listRedirects: jest.fn().mockResolvedValue({ entries: [] }),
+      listDnsPolicies: jest.fn().mockResolvedValue({
+        entries: [
+          {
+            target: ANCHOR_WS2,
+            issuer: 'cli-op',
+            sinceUnixNanos: BigInt(now.getTime() - 10_000) * 1_000_000n,
+            notAfterUnixNanos: 0n,
+            policy: {
+              id: 'cli-dns-ws2',
+              records: [
+                {
+                  name: 'cli-trap.internal',
+                  target: ANCHOR_CALLER,
+                  ttl: 60,
+                  canary: true,
+                  autoQuarantine: false,
+                  autoQuarantineTtlSec: 0,
+                },
+              ],
+              splitZones: [],
+              sinkholes: [],
+            },
+          },
+        ],
+      }),
+    };
+
+    const db = makeQueuedDb([
+      [],
+      [{ id: 'n-ws2', realmId: 'r-office', name: 'ws-2', anchorId: ANCHOR_WS2 }],
+      [
+        {
+          realmId: 'r-office',
+          nodeId: 'n-ws2',
+          peer: ANCHOR_WS2,
+          stage: 'policy',
+          reason: 'dns-canary',
+          ruleId: 'cli-trap.internal',
+          count: '5',
+          destination: 'cli-trap.internal',
+          lastSeenAt: now,
+        },
+        {
+          realmId: 'r-office',
+          nodeId: 'n-ws2',
+          peer: ANCHOR_WS2,
+          stage: 'policy',
+          reason: 'dns-canary',
+          ruleId: 'g-trap.internal',
+          count: '3',
+          destination: 'g-trap.internal',
+          lastSeenAt: now,
+        },
+      ],
+      [
+        {
+          realmId: 'r-office',
+          targetKey: '',
+          spec: {
+            records: [{ name: 'g-trap.internal', canary: true }],
+            sinkholes: [],
+          },
+        },
+      ],
+    ]);
+
+    const svc = new DefenceService(db as never, undefined, {
+      adminNodeFor: jest.fn(() => dnsWireClient),
+    } as never);
+    const out = await svc.protections(['r-office'], {});
+
+    const cliWire = out.items.find(
+      (b) => b.id === `cli-wire:r-office:dns-canary:${ANCHOR_WS2}`,
+    );
+    expect(cliWire?.catches24h).toBe(5);
+    expect(
+      out.items.some(
+        (b) => b.id.startsWith('cli-obs:') && b.bindingId === 'g-trap.internal',
+      ),
+    ).toBe(false);
+  });
 });
