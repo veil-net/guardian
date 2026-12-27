@@ -149,7 +149,7 @@ test.describe("capabilities, Defence, split MCP agents, and self-sufficient dial
     await page.getByRole("tab", { name: /^Host defence/ }).click()
     await expect(page).toHaveURL(/tab=host/)
     const hostList = isMobile(page) ? page.getByRole("list", { name: "Host defence bindings" }) : page.locator("table")
-    await expect(hostList.getByText("cli-rdp-decoy")).toBeVisible()
+    await expect(hostList.getByRole("button", { name: /cli-rdp-decoy/ })).toBeVisible()
     await expect(hostList.getByText("SSH slow-trickle tarpit")).toHaveCount(0)
     await expect(hostList.getByText("cli-freeze-ws-ops-02")).toHaveCount(0)
     await expect(hostList.getByRole("button", { name: /Delete/ })).toHaveCount(0)
