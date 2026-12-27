@@ -78,6 +78,7 @@ import { EmptyState, ReadError, RoleRequired } from "@/components/console/states
 import { ProductPages } from "@/components/product-pages"
 import { useConsole, type NodeView } from "@/hooks/use-console"
 import {
+  useDefenceCatches,
   useDefenceOverview,
   useDefenceProtections,
   type ApiDefenceBinding,
@@ -125,6 +126,7 @@ const SEVERITY_TONE: Record<ApiDefenceCatch["severity"], Tone> = {
   medium: "default",
 }
 
+const SAFE_BINDING_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/
 const catchCount = (n: number) => `${n} ${n === 1 ? "catch" : "catches"}`
 const utf8Bytes = (s: string) => new TextEncoder().encode(s).length
 
@@ -595,10 +597,26 @@ function DefenceProtectionsInner() {
   const [page, setPage] = React.useState(1)
   const [pageSize, setPageSize] = React.useState(20)
   const [addOpen, setAddOpen] = React.useState(false)
-  const [selected, setSelected] = React.useState<ApiDefenceBinding | null>(null)
+  const [selectedId, setSelectedId] = React.useState<string | null>(null)
+  const [selectedSnapshot, setSelectedSnapshot] = React.useState<ApiDefenceBinding | null>(null)
   const [deleteTarget, setDeleteTarget] = React.useState<ApiDefenceBinding | null>(null)
 
   const realmScope = scope !== ALL_REALMS ? scope : undefined
+  const [prevRealmScope, setPrevRealmScope] = React.useState(realmScope)
+  if (prevRealmScope !== realmScope) {
+    setPrevRealmScope(realmScope)
+    setSelectedId(null)
+    setSelectedSnapshot(null)
+    setDeleteTarget(null)
+  }
+  const selectBinding = (b: ApiDefenceBinding) => {
+    setSelectedId(b.id)
+    setSelectedSnapshot(b)
+  }
+  const clearSelected = () => {
+    setSelectedId(null)
+    setSelectedSnapshot(null)
+  }
   const nodeOptions = g.active
     .filter((n) => !realmScope || n.realm === realmScope)
     .sort((a, b) => a.name.localeCompare(b.name))
@@ -627,7 +645,15 @@ function DefenceProtectionsInner() {
     },
     g.can.defenseRead,
   )
-  const overview = useDefenceOverview(g.can.defenseRead && selected !== null)
+  const items = query.data?.items ?? []
+  const openBinding =
+    selectedId !== null
+      ? (items.find((b) => b.id === selectedId) ?? (selectedSnapshot?.id === selectedId ? selectedSnapshot : null))
+      : null
+  const catchesQuery = useDefenceCatches(
+    { realm: openBinding?.realmId, node: openBinding?.nodeId || undefined },
+    g.can.defenseRead && openBinding !== null,
+  )
   const realmId = defaultDefenceRealmId(g)
 
   const loadedTotal = query.data?.total
@@ -647,7 +673,6 @@ function DefenceProtectionsInner() {
     )
   }
 
-  const items = query.data?.items ?? []
   const total = query.data?.total ?? 0
   const counts = query.data?.counts ?? { all: total, guardian: 0, cli: 0 }
   const pages = Math.max(1, Math.ceil(total / pageSize))
@@ -790,7 +815,7 @@ function DefenceProtectionsInner() {
                     <li key={b.id} className="flex items-center gap-2 px-4 py-3">
                       <button
                         type="button"
-                        onClick={() => setSelected(b)}
+                        onClick={() => selectBinding(b)}
                         className="flex min-h-11 min-w-0 flex-1 flex-col gap-1 text-left outline-none focus-visible:underline"
                       >
                         <span className="flex flex-wrap items-center gap-1.5">
@@ -867,10 +892,10 @@ function DefenceProtectionsInner() {
                     const deletable = canDeleteBinding(b)
                     const hasExpiry = b.notAfter !== null
                     return (
-                      <TableRow key={b.id} {...rowOpenProps(() => setSelected(b))}>
+                      <TableRow key={b.id} {...rowOpenProps(() => selectBinding(b))}>
                         <TableCell className={tableCell}>
                           <div className="flex flex-wrap items-center gap-2">
-                            <RowOpenButton name={b.title} onOpen={() => setSelected(b)} className="font-medium">
+                            <RowOpenButton name={b.title} onOpen={() => selectBinding(b)} className="font-medium">
                               {b.title}
                             </RowOpenButton>
                             <Badge variant="outline" className={toneBadge.muted}>
@@ -933,7 +958,7 @@ function DefenceProtectionsInner() {
                                     size="sm"
                                     onClick={(e) => {
                                       e.stopPropagation()
-                                      setSelected(b)
+                                      selectBinding(b)
                                     }}
                                   />
                                 }
@@ -959,14 +984,17 @@ function DefenceProtectionsInner() {
         <DataPager pager={pager} />
       </Card>
 
-      {selected && (
+      {openBinding && (
         <ProtectionDetailSheet
-          binding={selected}
-          realmName={realmNameOf(selected.realmId)}
-          catches={(overview.data?.catches ?? []).filter((c) => c.nodeId === selected.nodeId)}
-          canDelete={canDeleteBinding(selected)}
-          onDelete={() => setDeleteTarget(selected)}
-          onClose={() => setSelected(null)}
+          binding={openBinding}
+          realmName={realmNameOf(openBinding.realmId)}
+          catches={catchesQuery.data?.catches ?? []}
+          catchesPending={catchesQuery.isPending}
+          catchesError={catchesQuery.error}
+          onRetryCatches={() => void catchesQuery.refetch()}
+          canDelete={canDeleteBinding(openBinding)}
+          onDelete={() => setDeleteTarget(openBinding)}
+          onClose={clearSelected}
         />
       )}
 
@@ -974,7 +1002,7 @@ function DefenceProtectionsInner() {
         <DeleteProtectionDialog
           binding={deleteTarget}
           onDeleted={() => {
-            if (selected?.id === deleteTarget.id) setSelected(null)
+            if (selectedId === deleteTarget.id) clearSelected()
             setDeleteTarget(null)
           }}
           onClose={() => setDeleteTarget(null)}
@@ -999,14 +1027,16 @@ function DeleteProtectionDialog({
 }) {
   const g = useConsole()
   const remove = useDeletePolicy(binding.realmId)
+  const [error, setError] = React.useState("")
 
   async function onConfirm() {
+    setError("")
     try {
       await remove.mutateAsync(binding.id)
       g.flash(`Deleted ${binding.title}.`)
       onDeleted()
     } catch (err) {
-      g.flash(err instanceof Error ? err.message : "Could not delete protection.")
+      setError(err instanceof Error ? err.message : "Could not delete protection.")
     }
   }
 
@@ -1020,11 +1050,18 @@ function DeleteProtectionDialog({
             <span className="font-mono text-foreground">{binding.nodeName}</span> immediately.
           </DialogDescription>
         </DialogHeader>
+        {error && <ProblemText>{error}</ProblemText>}
         <DialogFooter>
           <Button type="button" variant="outline" onClick={onClose}>
             Cancel
           </Button>
-          <Button variant="destructive" onClick={() => void onConfirm()} disabled={remove.isPending}>
+          <Button
+            variant="destructive"
+            onClick={() => void onConfirm()}
+            disabled={remove.isPending}
+            focusableWhenDisabled
+            className="data-disabled:opacity-50"
+          >
             {remove.isPending ? "Deleting…" : "Delete protection"}
           </Button>
         </DialogFooter>
@@ -1037,6 +1074,9 @@ function ProtectionDetailSheet({
   binding,
   realmName,
   catches,
+  catchesPending,
+  catchesError,
+  onRetryCatches,
   canDelete,
   onDelete,
   onClose,
@@ -1044,29 +1084,42 @@ function ProtectionDetailSheet({
   binding: ApiDefenceBinding
   realmName: string
   catches: ApiDefenceCatch[]
+  catchesPending: boolean
+  catchesError: Error | null
+  onRetryCatches: () => void
   canDelete: boolean
   onDelete: () => void
   onClose: () => void
 }) {
   const g = useConsole()
   const extend = useExtendPolicy(binding.realmId)
+  const [extendError, setExtendError] = React.useState("")
   const isCli = binding.source === "cli"
   const isOverlayCli = isCli && binding.cliScope === "overlay"
+  const isRealmWide = !binding.nodeId
   const inspectCmd = binding.cliInspectCmd ?? "conflux host-defense"
   const removeCmd =
     binding.cliRemoveCmd ??
-    (!isOverlayCli && binding.bindingId ? `conflux host-defense -remove ${binding.bindingId}` : null)
+    (!isOverlayCli && binding.bindingId && SAFE_BINDING_ID.test(binding.bindingId)
+      ? `conflux host-defense -remove ${binding.bindingId}`
+      : null)
   const hasExpiry = binding.notAfter !== null
   const canExtend = canDelete && !isCli && hasExpiry
 
   async function onExtend() {
     if (!binding.notAfter) return
+    setExtendError("")
+    const parsed = Date.parse(binding.notAfter)
+    if (!Number.isFinite(parsed)) {
+      setExtendError("Current expiry timestamp is invalid.")
+      return
+    }
     try {
-      const next = new Date(Math.max(getNow(), Date.parse(binding.notAfter)) + 3_600_000).toISOString()
+      const next = new Date(Math.max(getNow(), parsed) + 3_600_000).toISOString()
       await extend.mutateAsync({ policyId: binding.id, notAfter: next })
       g.flash(`Extended ${binding.title} by 1 hour.`)
     } catch (err) {
-      g.flash(err instanceof Error ? err.message : "Could not extend protection.")
+      setExtendError(err instanceof Error ? err.message : "Could not extend protection.")
     }
   }
 
@@ -1157,11 +1210,22 @@ function ProtectionDetailSheet({
 
           <div className="space-y-2.5">
             <h3 className="text-xs font-semibold tracking-wide text-muted-foreground uppercase">
-              Recent catches on node ({catches.length})
+              {isRealmWide ? "Recent catches in realm" : "Recent catches on node"}
+              {!catchesPending && !catchesError ? ` (${catches.length})` : ""}
             </h3>
-            {catches.length === 0 ? (
+            {catchesError ? (
+              <ReadError
+                title="Could not load catches"
+                error={catchesError}
+                retry={{ refetch: onRetryCatches, isFetching: catchesPending }}
+              />
+            ) : catchesPending ? (
+              <Loading label="Loading catches…" shape="rows" lines={2} />
+            ) : catches.length === 0 ? (
               <p className="border bg-muted/20 p-3 text-xs text-muted-foreground">
-                No recent probe catches recorded for this node in the last 24 hours.
+                {isRealmWide
+                  ? "No recent probe catches recorded in this realm in the last 24 hours."
+                  : "No recent probe catches recorded for this node in the last 24 hours."}
               </p>
             ) : (
               catches.map((c) => (
@@ -1186,16 +1250,25 @@ function ProtectionDetailSheet({
         </div>
 
         {canDelete && (
-          <SheetFooter className="flex-row justify-end gap-2 border-t pt-3">
-            {canExtend && (
-              <Button variant="outline" onClick={() => void onExtend()} disabled={extend.isPending}>
-                {extend.isPending ? "Extending…" : "Extend +1h"}
+          <SheetFooter className="flex-col gap-2 border-t pt-3">
+            {extendError && <ProblemText>{extendError}</ProblemText>}
+            <div className="flex w-full justify-end gap-2">
+              {canExtend && (
+                <Button
+                  variant="outline"
+                  onClick={() => void onExtend()}
+                  disabled={extend.isPending}
+                  focusableWhenDisabled
+                  className="data-disabled:opacity-50"
+                >
+                  {extend.isPending ? "Extending…" : "Extend +1h"}
+                </Button>
+              )}
+              <Button variant="destructive" onClick={onDelete}>
+                <Trash2Icon data-icon="inline-start" />
+                Delete protection
               </Button>
-            )}
-            <Button variant="destructive" onClick={onDelete}>
-              <Trash2Icon data-icon="inline-start" />
-              Delete protection
-            </Button>
+            </div>
           </SheetFooter>
         )}
       </SheetContent>

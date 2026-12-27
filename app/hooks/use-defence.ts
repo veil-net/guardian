@@ -90,10 +90,21 @@ export interface ApiDefenceProtectionsData {
   hostDefenseByNode: Record<string, NodeHostDefenseMetrics>
 }
 
+export interface DefenceCatchesParams {
+  realm?: string
+  node?: string
+  limit?: number
+}
+
+export interface ApiDefenceCatchesData {
+  catches: ApiDefenceCatch[]
+}
+
 const defenceKeys = {
   all: ["defence"] as const,
   overview: ["defence", "overview"] as const,
   protections: (params: DefenceProtectionsParams) => ["defence", "protections", params] as const,
+  catches: (params: DefenceCatchesParams) => ["defence", "catches", params] as const,
 }
 
 const defenceOverviewQuery = () =>
@@ -102,6 +113,20 @@ const defenceOverviewQuery = () =>
     queryFn: async () => read<ApiDefenceOverviewData>(await fetch("/api/guardian/defence/overview")),
     retry: retryUnlessAnswered,
   })
+
+const defenceCatchesQuery = (params: DefenceCatchesParams) => {
+  const qs = new URLSearchParams()
+  if (params.realm && params.realm !== "all") qs.set("realm", params.realm)
+  if (params.node) qs.set("node", params.node)
+  if (params.limit) qs.set("limit", String(params.limit))
+  const suffix = qs.toString() ? `?${qs.toString()}` : ""
+  return queryOptions({
+    queryKey: defenceKeys.catches(params),
+    queryFn: async ({ signal }) =>
+      read<ApiDefenceCatchesData>(await fetch(`/api/guardian/defence/catches${suffix}`, { signal })),
+    retry: retryUnlessAnswered,
+  })
+}
 
 const defenceProtectionsQuery = (params: DefenceProtectionsParams) => {
   const qs = new URLSearchParams()
@@ -128,6 +153,10 @@ export function useDefenceOverview(enabled = true) {
 
 export function useDefenceProtections(params: DefenceProtectionsParams, enabled = true) {
   return useQuery({ ...defenceProtectionsQuery(params), enabled })
+}
+
+export function useDefenceCatches(params: DefenceCatchesParams, enabled = true) {
+  return useQuery({ ...defenceCatchesQuery(params), enabled })
 }
 
 export { defenceKeys }

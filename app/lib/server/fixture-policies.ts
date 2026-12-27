@@ -13,15 +13,18 @@ import type {
   ApiPolicyStatus,
   ApiSimulationResult,
 } from "@/lib/guardian/api-types"
-import { isValidCidr } from "@/lib/guardian/control"
+import { isValidCidr, MAX_WIRE_TIME_MS } from "@/lib/guardian/control"
 import { FIXTURE_NOW } from "@/lib/guardian/format"
 import {
   ACTIVE_DEFENSE_KINDS,
+  MAX_ACTIVE_DEFENSE_TTL_MS,
   detectShadowed,
   ipInCidr,
   sortRules,
 } from "@/lib/guardian/policies"
 import { isRecord } from "@/lib/server/fixture-refusal"
+
+const RFC3339_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/
 
 const FIXTURE_REALM_ID = `realm${"r".repeat(51)}a`
 
@@ -206,10 +209,10 @@ export function createFixturePolicies(deps: FixturePoliciesDeps) {
 
   const assertFutureWithin7d = (notAfter: string, kindLabel: string) => {
     const end = Date.parse(notAfter)
-    if (Number.isNaN(end) || end <= now) {
+    if (!Number.isFinite(end) || end <= now) {
       throw deps.refusal(400, `${kindLabel} notAfter must be a future timestamp.`)
     }
-    if (end - now > 7 * 24 * 60 * 60 * 1000) {
+    if (end - now > MAX_ACTIVE_DEFENSE_TTL_MS) {
       throw deps.refusal(400, `${kindLabel} notAfter cannot exceed 7 days.`)
     }
   }
@@ -217,8 +220,11 @@ export function createFixturePolicies(deps: FixturePoliciesDeps) {
   const assertOptionalFuture = (notAfter: string | null, kindLabel: string) => {
     if (!notAfter) return
     const end = Date.parse(notAfter)
-    if (Number.isNaN(end) || end <= now) {
+    if (!Number.isFinite(end) || end <= now) {
       throw deps.refusal(400, `${kindLabel} notAfter must be a future timestamp.`)
+    }
+    if (end > MAX_WIRE_TIME_MS) {
+      throw deps.refusal(400, `${kindLabel} notAfter exceeds the maximum supported timestamp.`)
     }
   }
 
@@ -1036,13 +1042,16 @@ export function createFixturePolicies(deps: FixturePoliciesDeps) {
         if (row.status === "expired") {
           throw deps.refusal(409, "Expired policies cannot be modified; publish a new policy instead.")
         }
-        const nextEnd = typeof body.notAfter === "string" && body.notAfter ? body.notAfter : null
-        assertOptionalFuture(nextEnd, `Active defense policy ${row.kind}`)
-        row.notAfter = nextEnd
+        const rawEnd = typeof body.notAfter === "string" ? body.notAfter.trim() : ""
+        if (!rawEnd || !RFC3339_RE.test(rawEnd)) {
+          throw deps.refusal(400, `Active defense policy ${row.kind} notAfter must be a non-empty RFC 3339 timestamp.`)
+        }
+        assertOptionalFuture(rawEnd, `Active defense policy ${row.kind}`)
+        row.notAfter = rawEnd
         row.status = "active"
         row.updatedAt = nowIso()
         row.updatedBy = actor.username
-        deps.recordEvent(realmId, row.targetNodeId, "policy-updated", { policyId: row.id, notAfter: nextEnd })
+        deps.recordEvent(realmId, row.targetNodeId, "policy-updated", { policyId: row.id, notAfter: rawEnd })
         return toPolicyView(row, canWrite)
       }
 
