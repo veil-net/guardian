@@ -203,7 +203,7 @@ export class ConfluxNodeController {
       ? await this.accounts.ownerFor(body.owner)
       : undefined;
 
-    if (who && owner && currentOwner) {
+    if (who && owner && currentOwner && !this.realmAccess.isAdmin(who)) {
       return toNodeView(
         await this.withPreparedKeepsOwner(
           who,

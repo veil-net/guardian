@@ -924,4 +924,17 @@ describe('a node’s owner, as a manager gives it', () => {
     expect(accounts.usersAmong).toHaveBeenCalledTimes(0);
     expect(txAttempts).toBe(1);
   });
+
+  it('skips withPreparedKeepsOwner and guard for admin node hand-overs', async () => {
+    const { controller, nodes } = setup();
+    await controller.update(
+      REALM,
+      NODE_ID,
+      { owner: 'sub-mgr-2' },
+      ADMIN,
+      ACTOR,
+    );
+    expect(nodes.updateNode).toHaveBeenCalledTimes(1);
+    expect(nodes.updateNode.mock.calls[0]?.[4]).toBeUndefined();
+  });
 });
