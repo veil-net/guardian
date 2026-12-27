@@ -1977,3 +1977,123 @@ describe('IdP WorkloadCommissionDto and UpdateIdpRealmSettingsDto validation', (
     expect(await validate(goodSettings)).toHaveLength(0);
   });
 });
+
+describe('SIEM Splunk HEC NDJSON export format', () => {
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  it('serializes Splunk HEC batches as newline-delimited JSON objects rather than a JSON array', async () => {
+    const fwd = {
+      id: '22222222-2222-4222-8222-222222222222',
+      name: 'splunk-hec',
+      kind: 'splunk',
+      enabled: true,
+      endpointUrl: 'https://splunk.example.com/services/collector',
+      sealedAuthToken: null,
+      enrichIdentity: false,
+      eventTypes: ['control_event'],
+      lastExportAt: null,
+      lastControlEventAt: null,
+      lastControlEventId: null,
+      lastDataOpAt: null,
+      lastDataOpId: null,
+      lastExportStatus: 'never',
+      lastExportError: null,
+      lastExportCount: 0,
+      createdBySubject: 'admin',
+      createdByUsername: 'admin',
+      createdAt: new Date(),
+      updatedBySubject: 'admin',
+      updatedByUsername: 'admin',
+      updatedAt: new Date(),
+    } as unknown as SiemForwarderRow;
+
+    const ceRows = [
+      {
+        id: '11111111-1111-4111-8111-111111111111',
+        at: new Date('2026-01-01T00:00:01.000Z'),
+        realmId: '44444444-4444-4444-8444-444444444444',
+        nodeId: null,
+        action: 'node-quarantined',
+        outcome: 'done',
+        details: {},
+      },
+      {
+        id: '11111111-1111-4111-8111-111111111112',
+        at: new Date('2026-01-01T00:00:02.000Z'),
+        realmId: '44444444-4444-4444-8444-444444444444',
+        nodeId: null,
+        action: 'node-rekeyed',
+        outcome: 'done',
+        details: {},
+      },
+    ];
+
+    let capturedBody = '';
+    jest.spyOn(idpUrl, 'safeHttpsFetch').mockImplementation((_url, init) => {
+      capturedBody = init?.body ?? '';
+      return Promise.resolve({
+        ok: true,
+        status: 200,
+        text: () => Promise.resolve('{"text":"Success","code":0}'),
+        json: () => Promise.resolve({ text: 'Success', code: 0 }),
+      });
+    });
+
+    const db = {
+      select: () => ({
+        from: (table: unknown) => ({
+          where: () => {
+            if (table === siemForwarders) {
+              return { limit: () => Promise.resolve([fwd]) };
+            }
+            return {
+              orderBy: () => ({
+                limit: () => Promise.resolve(ceRows),
+              }),
+            };
+          },
+        }),
+      }),
+      update: () => ({
+        set: () => ({
+          where: () => ({
+            returning: () => Promise.resolve([fwd]),
+          }),
+        }),
+      }),
+    } as unknown as Database;
+
+    const siem = new SiemExportService(
+      db,
+      { assertEnabled: () => undefined } as unknown as IdpService,
+      {} as SealService,
+      {
+        record: jest.fn(() => Promise.resolve()),
+      } as unknown as ControlEventsService,
+    );
+
+    await siem.exportNow(fwd.id, {
+      subject: 'admin',
+      username: 'admin',
+      sourceAddr: null,
+    });
+
+    expect(capturedBody.startsWith('[')).toBe(false);
+    const lines = capturedBody.split('\n');
+    expect(lines).toHaveLength(2);
+    const first = JSON.parse(lines[0]) as {
+      time: number;
+      event: { action: string };
+    };
+    const second = JSON.parse(lines[1]) as {
+      time: number;
+      event: { action: string };
+    };
+    expect(first.time).toBe(Date.parse('2026-01-01T00:00:01.000Z') / 1000);
+    expect(first.event.action).toBe('node-quarantined');
+    expect(second.time).toBe(Date.parse('2026-01-01T00:00:02.000Z') / 1000);
+    expect(second.event.action).toBe('node-rekeyed');
+  });
+});
