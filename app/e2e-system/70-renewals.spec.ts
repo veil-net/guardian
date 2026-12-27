@@ -65,7 +65,7 @@ test("a machine renews, and the auditor's renewal record says so", async ({ as }
   expect(lines[0]).toBe("at,node_id,node,outcome,reason,source_addr,presented_anchor_id")
   expect(lines.length - 1).toBe(seen.length)
 
-  // Loaded afresh in Network UI as manager (Network is hidden from auditor).
+  // Loaded afresh in Network UI as manager (/network/renewals is hidden from auditor).
   const mgr = await as("mgr")
   await mgr.goto("/network/renewals")
   const record = mgr.locator("table tbody tr").filter({ has: mgr.getByRole("button", { name: "Open client", exact: true }) })

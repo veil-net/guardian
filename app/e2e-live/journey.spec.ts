@@ -166,7 +166,8 @@ test("an administrator runs the overlay realm tree end to end", async ({ page })
 
 test("an auditor reads auditing, discovery and management records and acts on nothing", async ({ page }) => {
   await signIn(page, "auditor")
-  await expect(rail(page).getByRole("link", { name: "Network" })).toHaveCount(0)
+  // Auditor reaches Network only for Policies and Temporary access (no fleet or renewals pages).
+  await expect(rail(page).getByRole("link", { name: /^Network( \(not enabled\))?$/ })).toHaveAttribute("href", "/network/policies")
   await expect(rail(page).getByRole("link", { name: "Overview" })).toHaveCount(0)
   await expect(page.getByRole("button", { name: "Commission node" })).toHaveCount(0)
   // Manage: its overview and the record, read; nobody made or changed from here.

@@ -773,6 +773,26 @@ describe('AdminNodeClient against real anchord', () => {
     expect((await admin.client.listFreezeEgresses()).entries).toEqual([]);
     expect((await admin.client.listRedirects()).entries).toEqual([]);
 
+    // Standing credential lacks CAPABILITY_DEFENSE and must be refused.
+    await expect(
+      admin.client.publishTarpit(
+        peer,
+        {
+          id: 'tp-standing',
+          dstPrefix: '10.20.0.0/24',
+          portMin: 22,
+          portMax: 22,
+          windowSize: 0,
+          banner: '',
+          trickleIntervalMs: 0,
+          mode: 0,
+          jitterPct: 0,
+        },
+        notAfter,
+        30_000,
+      ),
+    ).rejects.toThrow();
+
     await holding(Capability.CAPABILITY_DEFENSE);
 
     await admin.client.publishTarpit(
