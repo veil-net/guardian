@@ -1338,9 +1338,10 @@ export class ConfluxNodeService {
    * Permanently deletes a revoked (retired) node record.
    *
    * Active nodes must be revoked first (409). Deleting cascades the node's
-   * `node_renewals`, `inventory_flows`, `flow_records`, `probe_records` and
-   * `refusal_records` rows (the flow store's records of it; a finding's copied
-   * evidence stays), leaves prior
+   * `node_renewals`, `inventory_flows`, and `idp_identity_links` rows, nulls
+   * `realm_policies.target_node_id` and `jit_grants.{target,client}_node_id`,
+   * preserves `flow_records`, `probe_records`, and `refusal_records` until
+   * retention prunes them (and a finding's copied evidence stays), leaves prior
    * `control_events` on the realm with `node_id = NULL`, and writes a
    * `node-deleted` control event naming the deleted node in the same
    * transaction.

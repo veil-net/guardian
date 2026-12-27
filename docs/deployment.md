@@ -752,6 +752,16 @@ minute-bucket cardinality are unchanged).
 to `idp_identity_links` for IdP enforcement retry tracking (instant
 metadata-only DDL; no backfill required). Pending rows are retried on
 subsequent connector syncs even when the sync delta returns no identities.
+`0030_preserve_telemetry_on_node_delete` drops the `ON DELETE CASCADE` foreign
+keys from `flow_records`, `probe_records`, and `refusal_records` to `realms`
+and `nodes` (preserving forensic telemetry until `FlowRecordsService.prune()`
+expires it past `GUARDIAN_RECORD_RETENTION_DAYS` and eliminating node-delete
+timeouts; `DROP CONSTRAINT` is a fast metadata-only lock while `node_id` and
+`realm_id` remain `NOT NULL` and all unique/query indexes stay intact) and adds
+four leading FK btree indexes on the remaining small tables referencing
+`nodes(id)`: `idp_identity_links_node`, `jit_grants_target_node`,
+`jit_grants_client_node`, and `realm_policies_target_node` (the three nullable
+FKs use partial `WHERE <col> IS NOT NULL` predicates).
 
 If you intentionally need to reset Guardian's database while preserving
 Keycloak and `secrets/guardian_credential`, export audit CSVs and dump audit

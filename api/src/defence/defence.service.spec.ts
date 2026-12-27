@@ -3695,4 +3695,83 @@ describe('buildDefenceOverview', () => {
       'ruleIds' in byId.get(`cli-wire:r-office:dns-canary:${ANCHOR_SUSPECT}`)!,
     ).toBe(false);
   });
+
+  it('returns retained refusals for deleted nodes cleanly with short nodeId fallback in overview and catches', async () => {
+    const now = new Date('2026-12-27T12:00:00.000Z');
+    const deletedNodeId = 'deadbeef-1234-4000-8000-000000000001';
+    const realmId = '00000000-0000-4000-8000-0000000000aa';
+
+    const overview = buildDefenceOverview(
+      [],
+      [],
+      [
+        {
+          id: 901,
+          realmId,
+          nodeId: deletedNodeId,
+          peer: null,
+          stage: 'policy',
+          reason: 'tarpit',
+          sourceAddress: '198.51.100.9',
+          destination: '10.20.0.1:22',
+          ruleId: 'tp-deleted',
+          count: 4,
+          startTime: now,
+        },
+      ],
+      now,
+    );
+    expect(overview.catches).toHaveLength(1);
+    expect(overview.catches[0]).toMatchObject({
+      id: 'cat-901',
+      nodeId: deletedNodeId,
+      nodeName: deletedNodeId.slice(0, 8),
+      detail: 'Observed on node targeting 10.20.0.1:22 (rule tp-deleted).',
+    });
+    expect(overview.bindings).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          id: `cli-obs:${realmId}:tarpit:${deletedNodeId}:tp-deleted`,
+          nodeId: '',
+          nodeName: deletedNodeId.slice(0, 8),
+        }),
+      ]),
+    );
+
+    const leftJoin = jest.fn().mockReturnThis();
+    const where = jest.fn().mockReturnThis();
+    const orderBy = jest.fn().mockReturnThis();
+    const limit = jest.fn().mockResolvedValue([
+      {
+        id: 902,
+        realmId,
+        nodeId: deletedNodeId,
+        nodeName: null,
+        peer: null,
+        stage: 'host_defense',
+        reason: 'drop',
+        sourceAddress: '203.0.113.5',
+        destination: null,
+        ruleId: 'hd-1',
+        count: 2,
+        startTime: now,
+      },
+    ]);
+    const from = jest.fn().mockReturnValue({ leftJoin, where, orderBy, limit });
+    const select = jest.fn().mockReturnValue({ from });
+    const svc = new DefenceService({ select } as never);
+    const catchesRes = await svc.catches([realmId], {
+      realm: realmId,
+      node: deletedNodeId,
+    });
+    expect(leftJoin).toHaveBeenCalledTimes(1);
+    expect(catchesRes.catches).toHaveLength(1);
+    expect(catchesRes.catches[0]).toMatchObject({
+      id: 'cat-902',
+      nodeId: deletedNodeId,
+      nodeName: deletedNodeId.slice(0, 8),
+      dst: '—',
+      detail: 'Observed on node targeting — (rule hd-1).',
+    });
+  });
 });

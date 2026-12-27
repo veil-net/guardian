@@ -211,6 +211,13 @@
       "when": 1798384004868,
       "tag": "0029_idp_enforcement_retry",
       "breakpoints": true
+    },
+    {
+      "idx": 30,
+      "version": "7",
+      "when": 1798387823069,
+      "tag": "0030_preserve_telemetry_on_node_delete",
+      "breakpoints": true
     }
   ]
 }
