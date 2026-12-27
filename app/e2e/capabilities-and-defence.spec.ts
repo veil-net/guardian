@@ -1398,6 +1398,7 @@ test.describe("capabilities, Defence, split MCP agents, and self-sufficient dial
 
     // 6. Add active protection in lab only offers lab-sensor-01.
     await openPage(page, "Defence", "Protections")
+    await expect(page.getByRole("heading", { level: 1, name: "Protections", exact: true })).toBeVisible()
     await page.getByRole("button", { name: "Add protection" }).first().click()
     const addDialog = dialog(page, "Add active protection")
     await addDialog.getByLabel("Realm").selectOption("lab")
