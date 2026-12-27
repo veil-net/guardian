@@ -7,8 +7,8 @@ import { isIP } from 'node:net';
  * and `anchor.data_op` records, out of an OTLP/HTTP JSON `ExportLogsServiceRequest`, as the
  * collector's `otlp_http/inventory` exporter sends them (collector/config.yaml).
  * A record's kind is told by its own key (a flow's id, a probe summary's id,
- * a refusal's stage), and one that carries several is the first of those it
- * is whole as.
+ * a refusal's stage, a data op's op), and one that carries several is the first
+ * of those it is whole as.
  *
  * **What each value means is anchor's** (`otelbridge/records.go`,
  * `docs/observe.md`, and `internal/inspect/facts.go` for the verdict); this reads
@@ -20,8 +20,8 @@ import { isIP } from 'node:net';
  *
  * A record missing what makes it one — the node it came from; a flow's id
  * (a whole number), server and verdict; a probe summary's id, direction and
- * source; a refusal's stage and count — is counted and skipped rather than
- * failing the batch:
+ * source; a refusal's stage and count; a data op's op, outcome and timestamp —
+ * is counted and skipped rather than failing the batch:
  * the rest of a batch is worth keeping, and a 400 would only make the
  * collector drop all of it.
  */
