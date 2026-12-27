@@ -2,11 +2,10 @@
 
 import * as React from "react"
 import { useSearchParams } from "next/navigation"
+import { useQueryClient } from "@tanstack/react-query"
 import { cn } from "cn"
 
 import { Badge } from "@/components/ui/badge"
-import { Button } from "@/components/ui/button"
-import { Card } from "@/components/ui/card"
 import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select"
 import {
   Sheet,
@@ -25,12 +24,11 @@ import {
 } from "@/components/ui/table"
 import { CopyButton } from "@/components/console/copy-button"
 import { DataPager, usePager } from "@/components/console/data-pager"
-import { DataToolbar, NoMatch, TableRefresh, TableSearch } from "@/components/console/data-toolbar"
+import { DataPanel, NoMatch, SearchRefreshToolbar } from "@/components/console/data-toolbar"
 import { RequireCredential } from "@/components/console/first-run"
 import { RequireCapability } from "@/components/console/section-disabled"
 import { ALL_REALMS } from "@/components/console/inventory/vocabulary"
 import {
-  dataPanel,
   dataPanelBody,
   Loading,
   LoadOlder,
@@ -183,24 +181,41 @@ function DataAudit() {
 
   const realmLabel = (id: string) => dataRealmLabel(g.realms, g.realmLabel, id)
   const { pageRows, pager } = usePager(rows, 20, filterKey)
-  const hasFilters = Boolean(params.bucket) || Boolean(params.op) || Boolean(params.outcome) || params.window !== "7d"
+  const hasFilters =
+    Boolean(params.bucket) ||
+    Boolean(bucketInput.trim()) ||
+    Boolean(params.op) ||
+    Boolean(params.outcome) ||
+    params.window !== "7d"
   const clearFilters = () => {
     resetPaging()
     setBucketInput("")
     set({ bucket: "", op: "", outcome: "", window: "7d" })
   }
+  const queryClient = useQueryClient()
   const refreshBase = useRefresh([dataKeys.audit(realmId, effectiveFilters)])
   const auditRefresh = {
     lastUpdated: refreshBase.lastUpdated,
     pending: query.isFetching || refreshBase.pending,
     refresh: async () => {
       const nextNow = Date.now()
-      const keyChanged = cursor !== undefined || (g.live && nextNow !== anchorNow)
+      const advancingAnchor = g.live && nextNow !== anchorNow
+      const hadCursor = cursor !== undefined
       resetPaging()
-      if (g.live) setAnchorNow(nextNow)
-      if (!keyChanged) {
-        await refreshBase.refresh()
+      if (advancingAnchor) {
+        setAnchorNow(nextNow)
+        return
       }
+      if (hadCursor) {
+        const { cursor: _omit, ...pageOneFilters } = effectiveFilters
+        void _omit
+        await queryClient.invalidateQueries({
+          queryKey: dataKeys.audit(realmId, pageOneFilters),
+          exact: true,
+        })
+        return
+      }
+      await refreshBase.refresh()
     },
   }
 
@@ -216,30 +231,33 @@ function DataAudit() {
         scope={!g.isUserOnly ? <RealmScope place="page" /> : undefined}
       />
 
-      <Card className={cn("min-h-70 flex-1 gap-0 py-0", dataPanel)}>
-        <DataToolbar>
-          <TableSearch
-            value={bucketInput}
-            onChange={(val) => {
-              setBucketInput(val)
-              if (val === "" && params.bucket !== "") {
+      <DataPanel>
+        <SearchRefreshToolbar
+          searchValue={bucketInput}
+          onSearchChange={(val) => {
+            setBucketInput(val)
+            if (val === "" && params.bucket !== "") {
+              resetPaging()
+              set({ bucket: "" })
+            }
+          }}
+          onSearchKeyDown={(e) => {
+            if (e.key === "Enter") {
+              e.preventDefault()
+              const next = bucketInput.trim()
+              if (next !== params.bucket) {
                 resetPaging()
-                set({ bucket: "" })
+                set({ bucket: next })
               }
-            }}
-            onKeyDown={(e) => {
-              if (e.key === "Enter") {
-                e.preventDefault()
-                const next = bucketInput.trim()
-                if (next !== params.bucket) {
-                  resetPaging()
-                  set({ bucket: next })
-                }
-              }
-            }}
-            placeholder="Exact bucket name"
-            label="Filter by bucket"
-          />
+            }
+          }}
+          searchPlaceholder="Exact bucket (Enter)"
+          searchLabel="Filter by bucket"
+          hasFilters={hasFilters}
+          onClearFilters={clearFilters}
+          refresh={auditRefresh}
+          refreshLabel="Refresh data activity"
+        >
           <NativeSelect
             size="sm"
             aria-label="Filter by operation"
@@ -287,13 +305,7 @@ function DataAudit() {
               </NativeSelectOption>
             ))}
           </NativeSelect>
-          {hasFilters && (
-            <Button variant="ghost" size="sm" onClick={clearFilters}>
-              Clear filters
-            </Button>
-          )}
-          <TableRefresh refresh={auditRefresh} label="Refresh data activity" />
-        </DataToolbar>
+        </SearchRefreshToolbar>
 
         <div className={cn("flex-1", dataPanelBody)}>
         {query.error ? (
@@ -408,7 +420,7 @@ function DataAudit() {
             }}
           />
         )}
-      </Card>
+      </DataPanel>
 
       <Sheet open={!!selected} onOpenChange={(o) => !o && setSelected(null)}>
         <SheetContent className="sm:max-w-md">
