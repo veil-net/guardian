@@ -6,6 +6,25 @@ test.describe("Manage -> Integrations (PR 5)", () => {
   }) => {
     const viewOf = (listName: string) =>
       isMobile(page) ? page.getByRole("list", { name: listName }) : page.locator("table")
+    const assertSameTickDeleteGuards = async (targetDialog: ReturnType<typeof dialog>, confirmLabel: string) => {
+      const syncCheck = await targetDialog.evaluate((dialogEl, label) => {
+        const buttons = Array.from(dialogEl.querySelectorAll<HTMLButtonElement>("button"))
+        const confirmBtn = buttons.find((btn) => btn.textContent?.trim() === label)
+        const cancelBtn = buttons.find((btn) => btn.textContent?.trim() === "Cancel")
+        const closeBtn = dialogEl.querySelector<HTMLButtonElement>('[data-slot="dialog-close"]')
+        if (!confirmBtn) throw new Error(`Missing confirm button '${label}'`)
+        if (!cancelBtn) throw new Error("Missing cancel button 'Cancel'")
+        if (!closeBtn) throw new Error("Missing close button '[data-slot=\"dialog-close\"]'")
+        confirmBtn.click()
+        confirmBtn.click()
+        const cancelWasEnabled = !cancelBtn.disabled
+        cancelBtn.click()
+        closeBtn.click()
+        confirmBtn.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }))
+        return { cancelWasEnabled }
+      }, confirmLabel)
+      expect(syncCheck.cancelWasEnabled).toBe(true)
+    }
     await page.goto("/manage/integrations")
     await expect(page.getByRole("heading", { name: "Integrations" })).toBeVisible()
     await expect(viewOf("IdP connectors").getByText("contoso-entra")).toBeVisible()
@@ -111,23 +130,7 @@ test.describe("Manage -> Integrations (PR 5)", () => {
     await confirmDelete.getByRole("button", { name: "Delete" }).click()
     await expect(confirmDelete.getByRole("alert")).toContainText("Connector delete conflict")
     await expect(confirmDelete).toBeVisible()
-    const connectorSyncCheck = await confirmDelete.evaluate((dialogEl) => {
-      const buttons = Array.from(dialogEl.querySelectorAll<HTMLButtonElement>("button"))
-      const confirmBtn = buttons.find((btn) => btn.textContent?.trim() === "Delete")
-      const cancelBtn = buttons.find((btn) => btn.textContent?.trim() === "Cancel")
-      const closeBtn = dialogEl.querySelector<HTMLButtonElement>('[data-slot="dialog-close"]')
-      if (!confirmBtn) throw new Error("Missing confirm button 'Delete'")
-      if (!cancelBtn) throw new Error("Missing cancel button 'Cancel'")
-      if (!closeBtn) throw new Error("Missing close button '[data-slot=\"dialog-close\"]'")
-      confirmBtn.click()
-      confirmBtn.click()
-      const cancelWasEnabled = !cancelBtn.disabled
-      cancelBtn.click()
-      closeBtn.click()
-      confirmBtn.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }))
-      return { cancelWasEnabled }
-    })
-    expect(connectorSyncCheck.cancelWasEnabled).toBe(true)
+    await assertSameTickDeleteGuards(confirmDelete, "Delete")
     await expect(confirmDelete.getByRole("button", { name: "Deleting…" })).toBeDisabled()
     await expect(confirmDelete.getByRole("button", { name: "Cancel" })).toBeDisabled()
     await expect.poll(() => releaseDelete).not.toBeNull()
@@ -195,23 +198,7 @@ test.describe("Manage -> Integrations (PR 5)", () => {
     const linkDialog = dialog(page, "Remove identity link")
     await expect(linkDialog).toBeVisible()
     await expect(linkDialog.getByRole("button", { name: "Remove link" })).toBeVisible()
-    const linkSyncCheck = await linkDialog.evaluate((dialogEl) => {
-      const buttons = Array.from(dialogEl.querySelectorAll<HTMLButtonElement>("button"))
-      const confirmBtn = buttons.find((btn) => btn.textContent?.trim() === "Remove link")
-      const cancelBtn = buttons.find((btn) => btn.textContent?.trim() === "Cancel")
-      const closeBtn = dialogEl.querySelector<HTMLButtonElement>('[data-slot="dialog-close"]')
-      if (!confirmBtn) throw new Error("Missing confirm button 'Remove link'")
-      if (!cancelBtn) throw new Error("Missing cancel button 'Cancel'")
-      if (!closeBtn) throw new Error("Missing close button '[data-slot=\"dialog-close\"]'")
-      confirmBtn.click()
-      confirmBtn.click()
-      const cancelWasEnabled = !cancelBtn.disabled
-      cancelBtn.click()
-      closeBtn.click()
-      confirmBtn.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }))
-      return { cancelWasEnabled }
-    })
-    expect(linkSyncCheck.cancelWasEnabled).toBe(true)
+    await assertSameTickDeleteGuards(linkDialog, "Remove link")
     await expect(linkDialog.getByRole("button", { name: "Removing…" })).toBeDisabled()
     await expect(linkDialog.getByRole("button", { name: "Deleting…" })).toHaveCount(0)
     await expect(linkDialog.getByRole("button", { name: "Cancel" })).toBeDisabled()
