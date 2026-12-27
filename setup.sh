@@ -1033,9 +1033,6 @@ mapping = {
     "brokered.groupManager": ("brokered", "groupManager"),
     "brokered.groupAuditor": ("brokered", "groupAuditor"),
     "brokered.groupUser": ("brokered", "groupUser"),
-    "console.protect": ("console", "protect"),
-    "console.audit": ("console", "audit"),
-    "console.data": ("console", "data"),
     "overlay.nodeCredentialDays": ("overlay", "nodeCredentialDays"),
     "overlay.delegationDays": ("overlay", "delegationDays"),
     "overlay.renewalLeadDays": ("overlay", "renewalLeadDays"),
@@ -1108,7 +1105,7 @@ import json, re, sys
 
 src, dst, patch_path = sys.argv[1:4]
 bool_keys = {
-    "tls.embedEdgeCaForOtlp", "console.protect", "console.audit", "console.data",
+    "tls.embedEdgeCaForOtlp",
     "overlay.consoleControl", "overlay.confluxUpdates", "overlay.idpConnectors",
     "ingress.enabled", "ingress.annotateIssuer",
     "cloudflared.enabled", "networkPolicy.enabled",
@@ -1372,11 +1369,6 @@ if kv.get("mode", "standalone") == "brokered":
     ]
 
 lines += [
-    "",
-    "console:",
-    f'  protect: {b("console.protect", True)}',
-    f'  audit: {b("console.audit", True)}',
-    f'  data: {b("console.data", True)}',
     "",
     "overlay:",
     f'  nodeCredentialDays: {num("overlay.nodeCredentialDays", 90)}',
@@ -1902,24 +1894,7 @@ run_k8s_setup() {
       esac
     done
 
-    # 9. Console products (Protect, Audit)
-    local p_key p_name p_desc
-    for p_spec in \
-      "console.protect|Protect|the overlay, its nodes, realms and access" \
-      "console.audit|Audit|compliance tests, evidence and outside audits" \
-      "console.data|Data|encrypted storage cluster, buckets, ACLs and activity"; do
-      IFS='|' read -r p_key p_name p_desc <<<"$p_spec"
-      while true; do
-        prompt_line val "${p_name} in the console: ${p_desc} (on | off)" "on"
-        case "$val" in
-          on)  KV[$p_key]="true"; break ;;
-          off) KV[$p_key]="false"; break ;;
-          *)   warn "${p_name} must be on or off" ;;
-        esac
-      done
-    done
-
-    # 10. Optional storage, pull secret, Reloader & advanced settings
+    # 9. Optional storage, pull secret, Reloader & advanced settings
     local adv=""
     prompt_line adv "Configure storage class, image pull secret, or advanced settings? (y/N)" "n"
     case "$adv" in
@@ -2168,9 +2143,6 @@ run_k8s_setup() {
   fi
   [ -n "${KV[tls.issuerRef.kind]:-}" ] || KV[tls.issuerRef.kind]="ClusterIssuer"
   [ -n "${KV[edge.service.type]:-}" ] || KV[edge.service.type]="LoadBalancer"
-  [ -n "${KV[console.protect]:-}" ] || KV[console.protect]="true"
-  [ -n "${KV[console.audit]:-}" ] || KV[console.audit]="true"
-  [ -n "${KV[console.data]:-}" ] || KV[console.data]="true"
   [ -n "${KV[overlay.nodeCredentialDays]:-}" ] || KV[overlay.nodeCredentialDays]="90"
   [ -n "${KV[overlay.delegationDays]:-}" ] || KV[overlay.delegationDays]="180"
   [ -n "${KV[overlay.renewalLeadDays]:-}" ] || KV[overlay.renewalLeadDays]="14"
@@ -3143,27 +3115,6 @@ prompt_brokered_settings() {
   done
 }
 
-# prompt_product <GUARDIAN_PROTECT|GUARDIAN_AUDIT|GUARDIAN_DATA> [new] -- asks
-# whether the console shows that product, on or off, until it is one of them;
-# `new` says first that an update found it unset.
-prompt_product() {
-  local key="$1" name label val
-  case "$key" in
-    GUARDIAN_PROTECT) name=Protect label="the overlay, its nodes, realms and access" ;;
-    GUARDIAN_AUDIT) name=Audit label="compliance tests, evidence and outside audits" ;;
-    GUARDIAN_DATA) name=Data label="encrypted storage cluster, buckets, ACLs and activity" ;;
-  esac
-  [ "${2:-}" != new ] || info "new setting: whether the console shows ${name}"
-  label="${name} in the console: ${label} (on | off)"
-  while true; do
-    prompt_line val "$label" "${CONF[$key]:-on}"
-    case "$val" in
-      on|off) CONF[$key]="$val"; break ;;
-      *) warn "${key} must be on or off" ;;
-    esac
-  done
-}
-
 # wizard_first_install -- guided interactive installer for first setup (or --force).
 wizard_first_install() {
   step "Guided first-time installation"
@@ -3268,14 +3219,6 @@ wizard_first_install() {
       on|off) CONF[GUARDIAN_CONFLUX_UPDATES]="$val"; break ;;
       *) warn "GUARDIAN_CONFLUX_UPDATES must be on or off" ;;
     esac
-  done
-
-  # 6b. What the console shows. Discover is always there; Protect and Audit are
-  # on unless turned off, for a stack that only discovers. Off hides the screens
-  # alone: the API answers the same either way.
-  local product
-  for product in GUARDIAN_PROTECT GUARDIAN_AUDIT GUARDIAN_DATA; do
-    prompt_product "$product"
   done
 
   # 7. Optional advanced settings
@@ -3653,16 +3596,7 @@ wizard_update() {
       warn "must be a whole number between 5 and 3600"
     done
   fi
-  # An install from before the console's products has neither: ask them by
-  # name, as the first install does.
-  for key in GUARDIAN_PROTECT GUARDIAN_AUDIT GUARDIAN_DATA; do
-    if [ -z "${CONF[$key]:-}" ]; then
-      prompted=1
-      prompt_product "$key" new
-      UPDATED_KEYS+=("$key")
-    fi
-  done
-  for key in GUARDIAN_CONSOLE_CONTROL GUARDIAN_CONFLUX_UPDATES GUARDIAN_IDP_CONNECTORS GUARDIAN_PROTECT GUARDIAN_AUDIT GUARDIAN_DATA; do
+  for key in GUARDIAN_CONSOLE_CONTROL GUARDIAN_CONFLUX_UPDATES GUARDIAN_IDP_CONNECTORS; do
     if [ -n "${CONF[$key]:-}" ]; then
       case "${CONF[$key]}" in
         on|off) ;;
@@ -4062,15 +3996,6 @@ case "${CONF[GUARDIAN_IDP_CONNECTORS]:-off}" in
   on | off) ;;
   *) problem "GUARDIAN_IDP_CONNECTORS=${CONF[GUARDIAN_IDP_CONNECTORS]} must be on or off" ;;
 esac
-
-# Whether the console shows Protect and Audit, each on unless turned off. The
-# app reads them; the API never does.
-for key in GUARDIAN_PROTECT GUARDIAN_AUDIT GUARDIAN_DATA; do
-  case "${CONF[$key]:-on}" in
-    on | off) ;;
-    *) problem "${key}=${CONF[$key]} must be on or off" ;;
-  esac
-done
 
 # Optional readiness-report marking, validated against the API's boot rule
 # (/^[^\p{C}<"\\]{1,64}$/u after trimming).
@@ -6503,7 +6428,7 @@ ${B}$([ "$START" -eq 1 ] && echo "Guardian is running." || echo "Setup complete.
   certificate ${TLS_MODE}
   conflux     $([ "$CONFLUX_CHANNEL" = local ] && echo "local, the one given; never replaced" || echo "${CONFLUX_CHANNEL}, $([ "${CONF[GUARDIAN_CONFLUX_UPDATES]:-on}" = on ] && echo "kept current hourly" || echo "the image's; updates off")"), pinned to ${GUARDIAN_PIN}
   telemetry   ${OTLP_ENDPOINT}, flows on unless turned off per node
-  console     Discover$([ "${CONF[GUARDIAN_PROTECT]:-on}" = on ] && echo ", Protect")$([ "${CONF[GUARDIAN_DATA]:-on}" = on ] && echo ", Data"), Manage$([ "${CONF[GUARDIAN_AUDIT]:-on}" = on ] && echo ", Audit")
+  console     Discovery, Defence, Network, Data, Manage, Audit (capability-gated)
   secrets     ./secrets/ -- the settings (secrets/.env), the credential, every
               generated secret and the PKI. Back it up, apart from the database.
   operators   ${OPERATORS}

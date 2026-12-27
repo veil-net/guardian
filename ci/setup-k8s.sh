@@ -182,9 +182,6 @@ au-ism
 OFFICIAL: Sensitive
 standalone
 off
-off
-on
-on
 n
 ANSWERS
   )" || rc=$?
@@ -215,10 +212,7 @@ ANSWERS
      || ! grep -qF 'kind: "ClusterIssuer"' "$dir/secrets/values.yaml" \
      || ! grep -qF 'profile: "au-ism"' "$dir/secrets/values.yaml" \
      || ! grep -qF 'guardianCredentialExistingSecret: "guardian-hq-credential"' "$dir/secrets/values.yaml" \
-     || ! grep -qF 'existingSecret: "guardian-hq-secrets"' "$dir/secrets/values.yaml" \
-     || ! grep -qF 'protect: false' "$dir/secrets/values.yaml" \
-     || ! grep -qF 'audit: true' "$dir/secrets/values.yaml" \
-     || ! grep -qF 'data: true' "$dir/secrets/values.yaml"; then
+     || ! grep -qF 'existingSecret: "guardian-hq-secrets"' "$dir/secrets/values.yaml"; then
     fail "values.yaml missing expected LB/ClusterIssuer fields: $(cat "$dir/secrets/values.yaml")"
     return
   fi
@@ -275,9 +269,6 @@ https://idp.example.gov
 /users
 /auditors
 off
-on
-on
-on
 y
 gp3-encrypted
 ghcr-pull-creds

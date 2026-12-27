@@ -177,12 +177,13 @@ place. The header row is sentence case, muted, on the card.
 - The page header's primary action stays reachable at the top, the full width,
   pinned there as the page scrolls; the description folds away once it does.
   Toolbars wrap. Grids fall to one column.
-- The tab bar moves between the products the role may use: Overview,
-  Discover, Protect, Manage and Audit (Overview and Protect for a user; less
-  Protect or Audit where `GUARDIAN_PROTECT` or `GUARDIAN_AUDIT` is off). Each
-  leads to its product's overview, which lists the product's own pages at its
-  top (`ProductPages`); Stack & compliance and Settings are in the account
-  menu. Nothing sits under it: the page ends clear of it.
+- The tab bar moves between the six sections: Discovery, Defence, Network, Data,
+  Manage and Audit (Overview reachable from the header mark). Sections lacking
+  their credential capability stay visible with a lock icon and render the
+  capability-disabled page with the animated `VeilnetMark` background. Each
+  leads to its section's overview, which lists its own pages at its top
+  (`ProductPages`); Stack & compliance and Settings are in the account menu.
+  Nothing sits under it: the page ends clear of it.
 - A sheet comes from the bottom, under the thumb, up to just below the top.
 - Dialogs keep a `max-h` with the body scrolling and the footer pinned.
 - Touch targets: a whole list row is the target; standalone touch actions use
