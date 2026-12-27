@@ -17,7 +17,10 @@ test.describe("Manage -> Integrations (PR 5)", () => {
         if (!closeBtn) throw new Error("Missing close button '[data-slot=\"dialog-close\"]'")
         confirmBtn.click()
         confirmBtn.click()
-        const cancelWasEnabled = !cancelBtn.disabled
+        const cancelWasEnabled =
+          !cancelBtn.disabled &&
+          cancelBtn.getAttribute("aria-disabled") !== "true" &&
+          !cancelBtn.hasAttribute("data-disabled")
         cancelBtn.click()
         closeBtn.click()
         confirmBtn.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }))
@@ -133,6 +136,7 @@ test.describe("Manage -> Integrations (PR 5)", () => {
     await assertSameTickDeleteGuards(confirmDelete, "Delete")
     await expect(confirmDelete.getByRole("button", { name: "Deleting…" })).toBeDisabled()
     await expect(confirmDelete.getByRole("button", { name: "Cancel" })).toBeDisabled()
+    await expect(confirmDelete.getByRole("button", { name: "Cancel" })).toHaveAttribute("aria-disabled", "true")
     await expect.poll(() => releaseDelete).not.toBeNull()
     expect(connectorRetryDeleteHits).toBe(1)
     await page.keyboard.press("Escape")
@@ -202,6 +206,7 @@ test.describe("Manage -> Integrations (PR 5)", () => {
     await expect(linkDialog.getByRole("button", { name: "Removing…" })).toBeDisabled()
     await expect(linkDialog.getByRole("button", { name: "Deleting…" })).toHaveCount(0)
     await expect(linkDialog.getByRole("button", { name: "Cancel" })).toBeDisabled()
+    await expect(linkDialog.getByRole("button", { name: "Cancel" })).toHaveAttribute("aria-disabled", "true")
     await expect.poll(() => releaseLinkDelete).not.toBeNull()
     expect(linkDeleteHits).toBe(1)
     await page.waitForTimeout(150)
