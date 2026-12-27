@@ -10,13 +10,64 @@ import { RefreshCwIcon, SearchIcon } from "lucide-react"
 import { cn } from "cn"
 
 import { Button } from "@/components/ui/button"
+import { Card } from "@/components/ui/card"
 import { InputGroup, InputGroupAddon, InputGroupInput } from "@/components/ui/input-group"
 import { Spinner } from "@/components/ui/spinner"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
+import { dataPanel } from "@/components/console/primitives"
 import type { Refresh } from "@/hooks/use-refresh"
+
+export function DataPanel({ className, ...props }: React.ComponentProps<typeof Card>) {
+  return <Card className={cn("min-h-70 flex-1 gap-0 py-0", dataPanel, className)} {...props} />
+}
 
 export function DataToolbar({ className, ...props }: React.ComponentProps<"div">) {
   return <div className={cn("flex flex-wrap items-center gap-2 border-b px-4 py-3", className)} {...props} />
+}
+
+export function SearchRefreshToolbar({
+  searchValue,
+  onSearchChange,
+  onSearchKeyDown,
+  searchPlaceholder,
+  searchLabel,
+  hasFilters,
+  onClearFilters,
+  refresh,
+  refreshLabel = "Refresh",
+  children,
+  className,
+}: {
+  searchValue: string
+  onSearchChange: (value: string) => void
+  onSearchKeyDown?: React.KeyboardEventHandler<HTMLInputElement>
+  searchPlaceholder: string
+  searchLabel: string
+  hasFilters: boolean
+  onClearFilters: () => void
+  refresh: Refresh
+  refreshLabel?: string
+  children?: React.ReactNode
+  className?: string
+}) {
+  return (
+    <DataToolbar className={className}>
+      <TableSearch
+        value={searchValue}
+        onChange={onSearchChange}
+        onKeyDown={onSearchKeyDown}
+        placeholder={searchPlaceholder}
+        label={searchLabel}
+      />
+      {children}
+      {hasFilters && (
+        <Button variant="ghost" size="sm" onClick={onClearFilters}>
+          Clear filters
+        </Button>
+      )}
+      <TableRefresh refresh={refresh} label={refreshLabel} />
+    </DataToolbar>
+  )
 }
 
 export function TableSearch({

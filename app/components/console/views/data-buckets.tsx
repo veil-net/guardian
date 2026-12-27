@@ -13,7 +13,6 @@ import { cn } from "cn"
 
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
-import { Card } from "@/components/ui/card"
 import { Checkbox } from "@/components/ui/checkbox"
 import {
   Dialog,
@@ -44,13 +43,12 @@ import {
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { CopyButton } from "@/components/console/copy-button"
 import { DataPager, usePager } from "@/components/console/data-pager"
-import { DataToolbar, NoMatch, TableRefresh, TableSearch } from "@/components/console/data-toolbar"
+import { DataPanel, NoMatch, SearchRefreshToolbar } from "@/components/console/data-toolbar"
 import { useFallbackRealm } from "@/components/console/discover/scope"
 import { RequireCredential } from "@/components/console/first-run"
 import { RequireCapability } from "@/components/console/section-disabled"
 import { ALL_REALMS } from "@/components/console/inventory/vocabulary"
 import {
-  dataPanel,
   dataPanelBody,
   linkText,
   Loading,
@@ -225,14 +223,17 @@ function DataBuckets() {
         )}
       </PageHeader>
 
-      <Card className={cn("min-h-70 flex-1 gap-0 py-0", dataPanel)}>
-        <DataToolbar>
-          <TableSearch
-            value={params.q}
-            onChange={(q) => set({ q })}
-            placeholder="Bucket name or description"
-            label="Search buckets"
-          />
+      <DataPanel>
+        <SearchRefreshToolbar
+          searchValue={params.q}
+          onSearchChange={(q) => set({ q })}
+          searchPlaceholder="Bucket name or description"
+          searchLabel="Search buckets"
+          hasFilters={hasFilters}
+          onClearFilters={() => set({ q: "", filter: "all" })}
+          refresh={bucketRefresh}
+          refreshLabel="Refresh buckets"
+        >
           <Segmented
             label="Filter buckets"
             value={params.filter}
@@ -245,13 +246,7 @@ function DataBuckets() {
               { value: "canary", label: "Canary" },
             ]}
           />
-          {hasFilters && (
-            <Button variant="ghost" size="sm" onClick={() => set({ q: "", filter: "all" })}>
-              Clear filters
-            </Button>
-          )}
-          <TableRefresh refresh={bucketRefresh} label="Refresh buckets" />
-        </DataToolbar>
+        </SearchRefreshToolbar>
 
         <div className={cn("flex-1", dataPanelBody)}>
         {!realmId ? (
@@ -379,7 +374,7 @@ function DataBuckets() {
         {Boolean(realmId) && !buckets.error && !acls.error && !freezes.error && !buckets.isPending && filtered.length > 0 && (
           <DataPager pager={pager} />
         )}
-      </Card>
+      </DataPanel>
 
       {registerOpen && realmId && (
         <RegisterBucketDialog

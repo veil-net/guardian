@@ -39,9 +39,8 @@ import {
 } from "@/components/ui/table"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { DataPager, usePager } from "@/components/console/data-pager"
-import { DataToolbar, NoMatch, TableRefresh, TableSearch } from "@/components/console/data-toolbar"
+import { DataPanel, NoMatch, SearchRefreshToolbar } from "@/components/console/data-toolbar"
 import {
-  dataPanel,
   dataPanelBody,
   Loading,
   Page,
@@ -547,21 +546,17 @@ export function ManageIntegrationsView() {
                 Add an Entra ID or OIDC/SCIM connector to synchronize user/device posture and compile group-based access policies.
               </EmptyState>
             ) : (
-              <Card className={cn("min-h-70 flex-1 gap-0 py-0", dataPanel)}>
-                <DataToolbar>
-                  <TableSearch
-                    value={connQuery}
-                    onChange={setConnQuery}
-                    placeholder="Name, provider or mode"
-                    label="Search connectors"
-                  />
-                  {connNeedle && (
-                    <Button variant="ghost" size="sm" onClick={() => setConnQuery("")}>
-                      Clear filters
-                    </Button>
-                  )}
-                  <TableRefresh refresh={refreshConnectors} label="Refresh connectors" />
-                </DataToolbar>
+              <DataPanel>
+                <SearchRefreshToolbar
+                  searchValue={connQuery}
+                  onSearchChange={setConnQuery}
+                  searchPlaceholder="Name, provider or mode"
+                  searchLabel="Search connectors"
+                  hasFilters={Boolean(connNeedle)}
+                  onClearFilters={() => setConnQuery("")}
+                  refresh={refreshConnectors}
+                  refreshLabel="Refresh connectors"
+                />
                 <div className={cn("flex-1", dataPanelBody)}>
                 <ul aria-label="IdP connectors" className="divide-y md:hidden">
                   {connPager.pageRows.map((c) => (
@@ -720,7 +715,7 @@ export function ManageIntegrationsView() {
                 )}
                 </div>
                 {filteredConnectors.length > 0 && <DataPager pager={connPager.pager} />}
-              </Card>
+              </DataPanel>
             )}
           </TabsContent>
 
@@ -745,21 +740,17 @@ export function ManageIntegrationsView() {
                 Link a node to an IdP user or Intune device so posture drops and group mappings resolve cleanly.
               </EmptyState>
             ) : (
-              <Card className={cn("min-h-70 flex-1 gap-0 py-0", dataPanel)}>
-                <DataToolbar>
-                  <TableSearch
-                    value={linkQuery}
-                    onChange={setLinkQuery}
-                    placeholder="Node, AnchorID, identity or group"
-                    label="Search identity links"
-                  />
-                  {linkNeedle && (
-                    <Button variant="ghost" size="sm" onClick={() => setLinkQuery("")}>
-                      Clear filters
-                    </Button>
-                  )}
-                  <TableRefresh refresh={refreshLinks} label="Refresh identity links" />
-                </DataToolbar>
+              <DataPanel>
+                <SearchRefreshToolbar
+                  searchValue={linkQuery}
+                  onSearchChange={setLinkQuery}
+                  searchPlaceholder="Node, AnchorID, identity or group"
+                  searchLabel="Search identity links"
+                  hasFilters={Boolean(linkNeedle)}
+                  onClearFilters={() => setLinkQuery("")}
+                  refresh={refreshLinks}
+                  refreshLabel="Refresh identity links"
+                />
                 <div className={cn("flex-1", dataPanelBody)}>
                 <ul aria-label="Identity links" className="divide-y md:hidden">
                   {linkPager.pageRows.map((l) => (
@@ -885,7 +876,7 @@ export function ManageIntegrationsView() {
                 )}
                 </div>
                 {filteredLinks.length > 0 && <DataPager pager={linkPager.pager} />}
-              </Card>
+              </DataPanel>
             )}
           </TabsContent>
 
@@ -910,21 +901,17 @@ export function ManageIntegrationsView() {
                 Create a mapping to translate IdP group membership into AnchorID-scoped network rules or data bucket ACLs.
               </EmptyState>
             ) : (
-              <Card className={cn("min-h-70 flex-1 gap-0 py-0", dataPanel)}>
-                <DataToolbar>
-                  <TableSearch
-                    value={mapQuery}
-                    onChange={setMapQuery}
-                    placeholder="Group, target, realm or connector"
-                    label="Search policy mappings"
-                  />
-                  {mapNeedle && (
-                    <Button variant="ghost" size="sm" onClick={() => setMapQuery("")}>
-                      Clear filters
-                    </Button>
-                  )}
-                  <TableRefresh refresh={refreshMappings} label="Refresh policy mappings" />
-                </DataToolbar>
+              <DataPanel>
+                <SearchRefreshToolbar
+                  searchValue={mapQuery}
+                  onSearchChange={setMapQuery}
+                  searchPlaceholder="Group, target, realm or connector"
+                  searchLabel="Search policy mappings"
+                  hasFilters={Boolean(mapNeedle)}
+                  onClearFilters={() => setMapQuery("")}
+                  refresh={refreshMappings}
+                  refreshLabel="Refresh policy mappings"
+                />
                 <div className={cn("flex-1", dataPanelBody)}>
                 <ul aria-label="Policy mappings" className="divide-y md:hidden">
                   {mapPager.pageRows.map((m) => (
@@ -1066,7 +1053,7 @@ export function ManageIntegrationsView() {
                 )}
                 </div>
                 {filteredMappings.length > 0 && <DataPager pager={mapPager.pager} />}
-              </Card>
+              </DataPanel>
             )}
           </TabsContent>
 
@@ -1222,21 +1209,17 @@ export function ManageIntegrationsView() {
                 Add a webhook, Sentinel, or Splunk HEC destination to export enriched audit events.
               </EmptyState>
             ) : (
-              <Card className={cn("min-h-70 flex-1 gap-0 py-0", dataPanel)}>
-                <DataToolbar>
-                  <TableSearch
-                    value={siemQuery}
-                    onChange={setSiemQuery}
-                    placeholder="Name, kind or endpoint"
-                    label="Search SIEM forwarders"
-                  />
-                  {siemNeedle && (
-                    <Button variant="ghost" size="sm" onClick={() => setSiemQuery("")}>
-                      Clear filters
-                    </Button>
-                  )}
-                  <TableRefresh refresh={refreshForwarders} label="Refresh SIEM forwarders" />
-                </DataToolbar>
+              <DataPanel>
+                <SearchRefreshToolbar
+                  searchValue={siemQuery}
+                  onSearchChange={setSiemQuery}
+                  searchPlaceholder="Name, kind or endpoint"
+                  searchLabel="Search SIEM forwarders"
+                  hasFilters={Boolean(siemNeedle)}
+                  onClearFilters={() => setSiemQuery("")}
+                  refresh={refreshForwarders}
+                  refreshLabel="Refresh SIEM forwarders"
+                />
                 <div className={cn("flex-1", dataPanelBody)}>
                 <ul aria-label="SIEM forwarders" className="divide-y md:hidden">
                   {siemPager.pageRows.map((f) => (
@@ -1363,7 +1346,7 @@ export function ManageIntegrationsView() {
                 )}
                 </div>
                 {filteredForwarders.length > 0 && <DataPager pager={siemPager.pager} />}
-              </Card>
+              </DataPanel>
             )}
           </TabsContent>
         </Tabs>

@@ -6,7 +6,6 @@ import { cn } from "cn"
 
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
-import { Card } from "@/components/ui/card"
 import {
   Dialog,
   DialogContent,
@@ -27,14 +26,13 @@ import {
   TableRow,
 } from "@/components/ui/table"
 import { DataPager, usePager } from "@/components/console/data-pager"
-import { DataToolbar, NoMatch, TableRefresh, TableSearch } from "@/components/console/data-toolbar"
+import { DataPanel, NoMatch, SearchRefreshToolbar } from "@/components/console/data-toolbar"
 import { useFallbackRealm } from "@/components/console/discover/scope"
 import { RequireCredential } from "@/components/console/first-run"
 import { RequireCapability } from "@/components/console/section-disabled"
 import { ALL_REALMS } from "@/components/console/inventory/vocabulary"
 import {
   Blocked,
-  dataPanel,
   dataPanelBody,
   Loading,
   Meter,
@@ -371,14 +369,20 @@ function JitContent() {
           retry={grants}
         />
       ) : (
-        <Card className={cn("min-h-70 flex-1 gap-0 py-0", dataPanel)}>
-          <DataToolbar>
-            <TableSearch
-              value={query}
-              onChange={setQuery}
-              placeholder="Person, node, reason or ticket"
-              label="Search temporary access"
-            />
+        <DataPanel>
+          <SearchRefreshToolbar
+            searchValue={query}
+            onSearchChange={setQuery}
+            searchPlaceholder="Person, node, reason or ticket"
+            searchLabel="Search temporary access"
+            hasFilters={Boolean(query.trim()) || filter !== "all"}
+            onClearFilters={() => {
+              setQuery("")
+              setFilter("all")
+            }}
+            refresh={refreshHandle}
+            refreshLabel="Refresh temporary access"
+          >
             <Segmented<JitFilter>
               value={filter}
               onValueChange={setFilter}
@@ -390,20 +394,7 @@ function JitContent() {
                 { value: "all", label: "All", count: counts.all },
               ]}
             />
-            {(query.trim() || filter !== "all") && (
-              <Button
-                variant="ghost"
-                size="sm"
-                onClick={() => {
-                  setQuery("")
-                  setFilter("all")
-                }}
-              >
-                Clear filters
-              </Button>
-            )}
-            <TableRefresh refresh={refreshHandle} label="Refresh temporary access" />
-          </DataToolbar>
+          </SearchRefreshToolbar>
 
           <div className={cn("flex-1", dataPanelBody)}>
             <Table className="max-md:hidden">
@@ -525,7 +516,7 @@ function JitContent() {
           </ul>
           </div>
           {visible.length > 0 && <DataPager pager={pager.pager} />}
-        </Card>
+        </DataPanel>
       )}
 
       <RequestJitDialog

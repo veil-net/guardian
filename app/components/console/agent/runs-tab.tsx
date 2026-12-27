@@ -3,13 +3,11 @@
 import * as React from "react"
 import { cn } from "cn"
 
-import { Card } from "@/components/ui/card"
 import { Table, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 import { spanWords } from "@/components/console/agent/vocabulary"
 import { DataPager, usePager } from "@/components/console/data-pager"
-import { DataToolbar, NoMatch, TableRefresh, TableSearch } from "@/components/console/data-toolbar"
+import { DataPanel, NoMatch, SearchRefreshToolbar } from "@/components/console/data-toolbar"
 import {
-  dataPanel,
   dataPanelBody,
   Loading,
   LoadOlder,
@@ -19,7 +17,6 @@ import {
   tableHeadRow,
 } from "@/components/console/primitives"
 import { EmptyState, ReadError } from "@/components/console/states"
-import { Button } from "@/components/ui/button"
 import { useAgentRuns, useRefreshRuns } from "@/hooks/use-agent"
 import { useConsole } from "@/hooks/use-console"
 import type { AgentTask, ApiAgentRun } from "@/lib/guardian/api-types"
@@ -86,21 +83,17 @@ export function RunsTab({ task }: { task: AgentTask }) {
 
   return (
     <section aria-label="Runs" className="flex min-h-0 flex-1 flex-col">
-      <Card className={cn("min-h-70 flex-1 gap-0 py-0", dataPanel)}>
-        <DataToolbar>
-          <TableSearch
-            value={query}
-            onChange={setQuery}
-            placeholder={isHunt ? "Summary, window or time" : "Summary, realm or time"}
-            label="Search runs"
-          />
-          {needle && (
-            <Button variant="ghost" size="sm" onClick={() => setQuery("")}>
-              Clear filters
-            </Button>
-          )}
-          <TableRefresh refresh={refresh} label="Refresh runs" />
-        </DataToolbar>
+      <DataPanel>
+        <SearchRefreshToolbar
+          searchValue={query}
+          onSearchChange={setQuery}
+          searchPlaceholder={isHunt ? "Summary, window or time" : "Summary, realm or time"}
+          searchLabel="Search runs"
+          hasFilters={Boolean(needle)}
+          onClearFilters={() => setQuery("")}
+          refresh={refresh}
+          refreshLabel="Refresh runs"
+        />
         {/* Nothing in a run opens: the body itself takes focus, so a keyboard can scroll it. */}
         <div
           tabIndex={0}
@@ -192,7 +185,7 @@ export function RunsTab({ task }: { task: AgentTask }) {
             onLoad={() => void runsQuery.fetchNextPage()}
           />
         )}
-      </Card>
+      </DataPanel>
     </section>
   )
 }
