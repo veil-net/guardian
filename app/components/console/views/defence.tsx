@@ -18,7 +18,6 @@ import { cn } from "cn"
 
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
-import { Card } from "@/components/ui/card"
 import {
   Dialog,
   DialogContent,
@@ -50,13 +49,12 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import { CodeBlock } from "@/components/console/code-block"
 import { CopyButton } from "@/components/console/copy-button"
 import { DataPager, usePager, type Pager } from "@/components/console/data-pager"
-import { DataToolbar, narrowedBy, NoMatch, TableRefresh, TableSearch } from "@/components/console/data-toolbar"
+import { DataPanel, narrowedBy, NoMatch, SearchRefreshToolbar } from "@/components/console/data-toolbar"
 import { TileStrip, type Tile } from "@/components/console/figure-tiles"
 import { RequireCredential } from "@/components/console/first-run"
 import { ProblemText } from "@/components/console/form-field"
 import { ALL_REALMS } from "@/components/console/inventory/vocabulary"
 import {
-  dataPanel,
   dataPanelBody,
   linkText,
   Loading,
@@ -71,6 +69,7 @@ import {
   tableHead,
   tableHeadRow,
   TableRows,
+  UnderlineTabs,
 } from "@/components/console/primitives"
 import { RealmScope, useScopedParams } from "@/components/console/realm-scope"
 import { RequireCapability } from "@/components/console/section-disabled"
@@ -429,7 +428,7 @@ function DefenceOverviewInner() {
       <TileStrip label="Defence posture" tiles={tiles} />
 
       <div className="flex min-h-0 flex-1 flex-wrap items-start gap-4">
-        <Card className={cn("min-h-70 min-w-0 grow-999 basis-140 gap-0 py-0", dataPanel)}>
+        <DataPanel className="min-w-0 grow-999 basis-140">
           <PanelHeader
             title="Recent catches"
             meta={totalCatches ? `${catchCount(totalCatches)} in the last 24 h` : "No probes caught"}
@@ -440,13 +439,16 @@ function DefenceOverviewInner() {
               </Link>
             }
           />
-          <DataToolbar>
-            <TableSearch
-              value={catchQuery}
-              onChange={setCatchQuery}
-              placeholder="Summary, node, source or target"
-              label="Search catches"
-            />
+          <SearchRefreshToolbar
+            searchValue={catchQuery}
+            onSearchChange={setCatchQuery}
+            searchPlaceholder="Summary, node, source or target"
+            searchLabel="Search catches"
+            hasFilters={hasCatchFilters}
+            onClearFilters={clearCatchFilters}
+            refresh={overviewRefresh}
+            refreshLabel="Refresh catches"
+          >
             <NativeSelect
               size="sm"
               aria-label="Filter by severity"
@@ -471,13 +473,7 @@ function DefenceOverviewInner() {
                 </NativeSelectOption>
               ))}
             </NativeSelect>
-            {hasCatchFilters && (
-              <Button variant="ghost" size="sm" onClick={clearCatchFilters}>
-                Clear filters
-              </Button>
-            )}
-            <TableRefresh refresh={overviewRefresh} label="Refresh catches" />
-          </DataToolbar>
+          </SearchRefreshToolbar>
           <div className={cn("flex-1", dataPanelBody)}>
             {overview.error ? (
               <div className="p-4">
@@ -564,9 +560,9 @@ function DefenceOverviewInner() {
             )}
           </div>
           {!overview.error && !overview.isPending && filteredCatches.length > 0 && <DataPager pager={catchPager} />}
-        </Card>
+        </DataPanel>
 
-        <Card className={cn("min-h-70 min-w-0 grow basis-80 gap-0 py-0", dataPanel)}>
+        <DataPanel className="min-w-0 grow basis-80">
           <PanelHeader
             title="Defence nodes"
             meta={`${sensors.length} active`}
@@ -618,7 +614,7 @@ function DefenceOverviewInner() {
               </ul>
             )}
           </div>
-        </Card>
+        </DataPanel>
       </div>
 
       {openNode && (
@@ -807,10 +803,7 @@ function DefenceProtectionsInner() {
 
   const total = query.data?.total ?? 0
   const counts = query.data?.counts ?? { all: total, guardian: 0, cli: 0 }
-  const layerCounts = query.data?.layerCounts ?? {
-    active: isHostTab ? 0 : total,
-    host: isHostTab ? total : 0,
-  }
+  const layerCounts = query.data?.layerCounts
   const pages = Math.max(1, Math.ceil(total / pageSize))
   const currentPage = Math.min(effectivePage, pages)
   const pager: Pager = {
@@ -870,31 +863,23 @@ function DefenceProtectionsInner() {
   const realmNameOf = (id: string) => g.realms.find((r) => r.id === id)?.name ?? id
 
   const panel = (
-    <Card className={cn("min-h-70 flex-1 gap-0 py-0", dataPanel)}>
-      <div className="border-b px-4 py-2.5 text-xs text-muted-foreground">
-        {isHostTab ? (
-          <>
-            Node-local underlay listeners configured via <span className="font-mono text-foreground">conflux host-defense</span> — read-only in Guardian and not replicated realm policies.
-          </>
-        ) : (
-          <>
-            Replicated overlay policies managed by Guardian or published via CLI (<span className="font-mono text-foreground">conflux active-defense</span>, <span className="font-mono text-foreground">canary</span>, <span className="font-mono text-foreground">dns</span>).
-          </>
-        )}
-      </div>
-      <DataToolbar>
-        <TableSearch
-          value={searchDraft}
-          onChange={handleSearchChange}
-          onKeyDown={(e) => {
-            if (e.key === "Enter") {
-              e.preventDefault()
-              flushSearch(searchDraft)
-            }
-          }}
-          placeholder={isHostTab ? "Binding ID, node or listener" : "Policy, binding ID, node or target"}
-          label={isHostTab ? "Search host defence bindings" : "Search active defence policies"}
-        />
+    <DataPanel>
+      <SearchRefreshToolbar
+        searchValue={searchDraft}
+        onSearchChange={handleSearchChange}
+        onSearchKeyDown={(e) => {
+          if (e.key === "Enter") {
+            e.preventDefault()
+            flushSearch(searchDraft)
+          }
+        }}
+        searchPlaceholder={isHostTab ? "Binding ID, node or listener" : "Policy, binding ID, node or target"}
+        searchLabel={isHostTab ? "Search host defence bindings" : "Search active defence policies"}
+        hasFilters={hasFilters}
+        onClearFilters={clearFilters}
+        refresh={refresh}
+        refreshLabel={isHostTab ? "Refresh host defence" : "Refresh active defence"}
+      >
         {!isHostTab && (
           <Segmented
             label="Filter by source"
@@ -933,13 +918,7 @@ function DefenceProtectionsInner() {
             </NativeSelectOption>
           ))}
         </NativeSelect>
-        {hasFilters && (
-          <Button variant="ghost" size="sm" onClick={clearFilters}>
-            Clear filters
-          </Button>
-        )}
-        <TableRefresh refresh={refresh} label={isHostTab ? "Refresh host defence" : "Refresh active defence"} />
-      </DataToolbar>
+      </SearchRefreshToolbar>
 
       <div className={cn("flex-1", dataPanelBody)}>
         {query.error ? (
@@ -1162,7 +1141,19 @@ function DefenceProtectionsInner() {
       </div>
 
       {!query.error && !query.isPending && items.length > 0 && <DataPager pager={pager} />}
-    </Card>
+    </DataPanel>
+  )
+
+  const tabs = (
+    <UnderlineTabs
+      label="Defence layer"
+      value={tab}
+      onValueChange={switchTab}
+      items={[
+        { value: "active", label: "Active defence", count: layerCounts?.active },
+        { value: "host", label: "Host defence", count: layerCounts?.host },
+      ]}
+    />
   )
 
   return (
@@ -1170,7 +1161,20 @@ function DefenceProtectionsInner() {
       <PageHeader
         title="Protections"
         description="Replicated active-defence policies and node-local host-defence listeners."
+        info={{
+          label: "About defence layers",
+          text: isHostTab ? (
+            <>
+              Node-local underlay listeners configured via <span className="font-mono">conflux host-defense</span> — read-only in Guardian and not replicated realm policies.
+            </>
+          ) : (
+            <>
+              Replicated overlay policies managed by Guardian or published via CLI (<span className="font-mono">conflux active-defense</span>, <span className="font-mono">canary</span>, <span className="font-mono">dns</span>).
+            </>
+          ),
+        }}
         scope={<RealmScope place="page" />}
+        below={tabs}
       >
         {g.can.defenseWrite && realmId && (
           <Button onClick={() => setAddOpen(true)}>
@@ -1182,28 +1186,7 @@ function DefenceProtectionsInner() {
 
       <ProductPages product="defence" />
 
-      <Tabs value={tab} onValueChange={switchTab} className="flex min-h-0 flex-1 flex-col gap-3">
-        <TabsList className="w-fit max-w-full">
-          <TabsTrigger value="active">
-            Active defence
-            <Badge variant="outline" className="ml-1.5 font-mono text-xs tabular-nums">
-              {layerCounts.active}
-            </Badge>
-          </TabsTrigger>
-          <TabsTrigger value="host">
-            Host defence
-            <Badge variant="outline" className="ml-1.5 font-mono text-xs tabular-nums">
-              {layerCounts.host}
-            </Badge>
-          </TabsTrigger>
-        </TabsList>
-        <TabsContent value="active" className="mt-0 flex min-h-0 flex-1 flex-col">
-          {panel}
-        </TabsContent>
-        <TabsContent value="host" className="mt-0 flex min-h-0 flex-1 flex-col">
-          {panel}
-        </TabsContent>
-      </Tabs>
+      {panel}
 
       {openBinding && (
         <ProtectionDetailSheet
@@ -1611,14 +1594,17 @@ function DefenceNodesInner() {
 
       <ProductPages product="defence" />
 
-      <Card className={cn("min-h-70 flex-1 gap-0 py-0", dataPanel)}>
-        <DataToolbar>
-          <TableSearch
-            value={params.q}
-            onChange={(q) => set({ q })}
-            placeholder="Node name or realm"
-            label="Search defence nodes"
-          />
+      <DataPanel>
+        <SearchRefreshToolbar
+          searchValue={params.q}
+          onSearchChange={(q) => set({ q })}
+          searchPlaceholder="Node name or realm"
+          searchLabel="Search defence nodes"
+          hasFilters={hasFilters}
+          onClearFilters={clearFilters}
+          refresh={refresh}
+          refreshLabel="Refresh defence nodes"
+        >
           <Segmented
             label="Filter by telemetry status"
             value={params.status}
@@ -1637,13 +1623,7 @@ function DefenceNodesInner() {
               },
             ]}
           />
-          {hasFilters && (
-            <Button variant="ghost" size="sm" onClick={clearFilters}>
-              Clear filters
-            </Button>
-          )}
-          <TableRefresh refresh={refresh} label="Refresh defence nodes" />
-        </DataToolbar>
+        </SearchRefreshToolbar>
 
         <div className={cn("flex-1", dataPanelBody)}>
           {sensors.length === 0 ? (
@@ -1762,7 +1742,7 @@ function DefenceNodesInner() {
           )}
         </div>
         {filteredSensors.length > 0 && <DataPager pager={pager} />}
-      </Card>
+      </DataPanel>
 
       {openNode && (
         <DefenceNodeSheet
