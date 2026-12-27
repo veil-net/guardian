@@ -127,14 +127,14 @@ spec:
               drop: ["ALL"]
           readinessProbe:
             httpGet:
-              path: /
+              path: /login
               port: http
             periodSeconds: 15
             timeoutSeconds: 5
             failureThreshold: 3
           livenessProbe:
             httpGet:
-              path: /
+              path: /login
               port: http
             periodSeconds: 15
             timeoutSeconds: 5

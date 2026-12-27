@@ -713,6 +713,9 @@ assert len(app_docs) == 1, f"expected 1 workload for app, got {len(app_docs)}"
 assert re.search(r'name: NODE_BASE\n\s+value: "node:26-trixie-slim"', app_docs[0]), (
     "app Deployment missing default NODE_BASE=node:26-trixie-slim"
 )
+assert app_docs[0].count("path: /login") == 2, (
+    "app Deployment readinessProbe and livenessProbe must target /login directly"
+)
 app_fips = open("/out/app-fips.yaml", encoding="utf-8").read()
 assert re.search(r'name: NODE_BASE\n\s+value: "guardian/node-fips:24\.24\.0"', app_fips), (
     "app Deployment did not render overridden NODE_BASE=guardian/node-fips:24.24.0"
