@@ -11,6 +11,7 @@ import { createFixtureIdp } from "@/lib/server/fixture-idp"
 import { createFixturePolicies } from "@/lib/server/fixture-policies"
 import { FIXTURE_NOW } from "@/lib/guardian/format"
 import { ANCHOR_ID, GRANT_ID_PRINTABLE, isValidCidr, MAX_WIRE_TIME_MS, SAFE_BINDING_ID } from "@/lib/guardian/control"
+import { computeBindingTtl } from "@/lib/guardian/policies"
 import { TAINT } from "@/lib/guardian/taints"
 import type {
   ApiDefenceBinding,
@@ -1636,23 +1637,7 @@ function createFixtureBackend({ fresh = false }: FixtureStart = {}): FixtureBack
           config.push({ k: "Honeypot port", v: asNumStr(first?.honeypotPort ?? spec.honeypotPort, "—") })
           config.push({ k: "Fallback", v: asStr(first?.fallback ?? spec.fallback, "drop") })
         }
-        let ttlLabel = "Persistent"
-        let ttlPct = 100
-        let expiring = false
-        if (p.notAfter) {
-          const rem = Date.parse(p.notAfter) - now
-          if (rem <= 0) {
-            ttlLabel = "Expired"
-            ttlPct = 0
-            expiring = true
-          } else {
-            const total = Math.max(1, Date.parse(p.notAfter) - Date.parse(p.createdAt))
-            ttlPct = Math.max(0, Math.min(100, Math.round((rem / total) * 100)))
-            const mins = Math.ceil(rem / 60_000)
-            ttlLabel = mins < 60 ? `Ends in ${mins}m` : mins < 1440 ? `Ends in ${Math.floor(mins / 60)}h ${mins % 60}m` : `Ends in ${Math.floor(mins / 1440)}d`
-            expiring = rem <= 30 * 60_000
-          }
-        }
+        const { status: ttlStatus, ttlLabel, ttlPct } = computeBindingTtl(p.notAfter ?? null, p.createdAt, now)
         const fallbackKey =
           p.kind === "canary"
             ? !p.targetKey
@@ -1674,7 +1659,7 @@ function createFixtureBackend({ fresh = false }: FixtureStart = {}): FixtureBack
           title: p.name,
           source: "guardian",
           managed: true,
-          status: (expiring ? "expiring" : "active") as "expiring" | "active",
+          status: ttlStatus,
           target,
           config,
           notAfter: p.notAfter ?? null,
@@ -1787,7 +1772,7 @@ function createFixtureBackend({ fresh = false }: FixtureStart = {}): FixtureBack
                 bindingId: "cli-freeze-ws-ops-02",
                 cliScope: "overlay",
                 cliInspectCmd: "conflux active-defense -kind freeze-egress",
-                ...(ANCHOR_ID.test(suspectNode.anchorId) || nodes.some((n) => n.anchorId === suspectNode.anchorId)
+                ...(ANCHOR_ID.test(suspectNode.anchorId)
                   ? { cliRemoveCmd: `conflux active-defense -delete -kind freeze-egress -suspect ${suspectNode.anchorId}` }
                   : {}),
                 status: "active",
