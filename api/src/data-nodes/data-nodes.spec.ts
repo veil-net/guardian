@@ -3,6 +3,8 @@ import {
   ConflictException,
   ForbiddenException,
 } from '@nestjs/common';
+import type { SQL } from 'drizzle-orm';
+import { PgDialect } from 'drizzle-orm/pg-core';
 
 import type { Actor } from '../common/actor';
 import type { Database } from '../database/database.module';
@@ -569,5 +571,116 @@ describe('DataNodesService freeze RBAC and TTL rules', () => {
     expect(deleteDataAcl).toHaveBeenCalledTimes(1);
     expect(deleteDataAcl).toHaveBeenCalledWith('backups', expect.any(Number));
     expect(aclRow.status).toBe('deleted');
+  });
+
+  it('reconciles wire via publishDataAcl and throws ConflictException when deleteAcl loses post-wire CAS', async () => {
+    const t0 = new Date('2026-12-27T12:00:00.000Z');
+    const tConcurrent = new Date('2026-12-27T12:05:00.000Z');
+    const aclRow = {
+      id: '33333333-3333-4333-8333-333333333334',
+      realmId: REALM_ID,
+      kind: 'data-acl' as const,
+      name: 'backups-acl',
+      targetNodeId: null,
+      targetKey: 'backups',
+      targetSecondary: '',
+      spec: {
+        id: 'acl-backups',
+        bucket: 'backups',
+        defaultDeny: true,
+        rules: [],
+        residencyTaints: [],
+        residencyRealms: [],
+        canaryBucket: false,
+        canaryPrefixes: [],
+        requireJitDekWrap: false,
+        opsPerSec: 0,
+        maxConcurrentStreams: 0,
+      },
+      status: 'active',
+      notAfter: null,
+      publishedAt: t0,
+      reached: 2,
+      sourceIdpRuleId: null,
+      createdBySubject: ACTOR.subject,
+      createdByUsername: ACTOR.username,
+      createdAt: t0,
+      updatedBySubject: ACTOR.subject,
+      updatedByUsername: ACTOR.username,
+      updatedAt: t0,
+      deletedBySubject: null,
+      deletedByUsername: null,
+      deletedAt: null,
+    };
+    const deleteDataAcl = jest.fn(() => {
+      // Concurrent writer bumps updatedAt while wire delete is in flight.
+      aclRow.updatedAt = tConcurrent;
+      return Promise.resolve({ reached: 2 });
+    });
+    const publishDataAcl = jest.fn().mockResolvedValue({ reached: 2 });
+    const adminNodes = {
+      withPower: jest.fn(
+        (
+          _realmId: string,
+          _power: string,
+          fn: (client: {
+            deleteDataAcl: typeof deleteDataAcl;
+            publishDataAcl: typeof publishDataAcl;
+          }) => unknown,
+        ) => fn({ deleteDataAcl, publishDataAcl }),
+      ),
+    } as unknown as AdminNodeService;
+    const events = {
+      record: jest.fn(() => Promise.resolve()),
+    } as unknown as ControlEventsService;
+    const dialect = new PgDialect();
+    const db = {
+      select: () => ({
+        from: () => ({
+          where: () => ({
+            limit: () => Promise.resolve([{ ...aclRow }]),
+          }),
+        }),
+      }),
+      update: () => ({
+        set: (patch: Record<string, unknown>) => ({
+          where: (whereExpr: SQL) => ({
+            returning: () => {
+              const rendered = dialect.sqlToQuery(whereExpr);
+              expect(rendered.sql).toContain('"realm_policies"."updated_at" =');
+              const expectedTs = rendered.params[2];
+              const expectedIso =
+                expectedTs instanceof Date
+                  ? expectedTs.toISOString()
+                  : String(expectedTs);
+              if (aclRow.updatedAt.toISOString() !== expectedIso) {
+                return Promise.resolve([]);
+              }
+              Object.assign(aclRow, patch);
+              return Promise.resolve([{ ...aclRow }]);
+            },
+          }),
+        }),
+      }),
+    } as unknown as Database;
+
+    const svc = new DataNodesService(
+      db,
+      adminNodes,
+      events,
+      {} as PrometheusClient,
+    );
+
+    await expect(
+      svc.deleteAcl(REALM_ID, aclRow.id, ACTOR, t0),
+    ).rejects.toThrow(
+      new ConflictException(
+        'Data ACL changed concurrently; please refresh and retry.',
+      ),
+    );
+    expect(deleteDataAcl).toHaveBeenCalledTimes(1);
+    expect(publishDataAcl).toHaveBeenCalledTimes(1);
+    expect(aclRow.status).toBe('active');
+    expect(aclRow.updatedAt).toEqual(tConcurrent);
   });
 });

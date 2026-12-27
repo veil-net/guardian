@@ -3774,4 +3774,54 @@ describe('buildDefenceOverview', () => {
       detail: 'Observed on node targeting — (rule hd-1).',
     });
   });
+
+  it('prevents an unresolved cli-wire canary from stealing catches reported by a revoked node sharing ruleId', () => {
+    const now = new Date('2026-12-27T12:00:00.000Z');
+    const ANCHOR_DELETED = `anchor${'d'.repeat(51)}q`;
+    const ANCHOR_REVOKED = `anchor${'r'.repeat(51)}q`;
+    const overview = buildDefenceOverview(
+      [],
+      [],
+      [
+        {
+          id: 950,
+          realmId: 'r-office',
+          nodeId: 'n-revoked',
+          peer: null,
+          stage: 'policy',
+          reason: 'canary',
+          sourceAddress: '10.20.0.5',
+          destination: '10.20.0.250:445',
+          ruleId: 'cn-shared',
+          count: 3,
+          startTime: now,
+        },
+      ],
+      now,
+      undefined,
+      undefined,
+      {},
+      [
+        {
+          realmId: 'r-office',
+          kind: 'canary',
+          wireKind: 'canary',
+          targetKey: ANCHOR_DELETED,
+          issuer: 'cli',
+          since: now,
+          notAfter: null,
+          spec: { rules: [{ id: 'cn-shared' }] },
+          ruleIds: ['cn-shared'],
+        },
+      ],
+      new Set(),
+      true,
+      new Set(),
+      [{ id: 'n-revoked', anchorId: ANCHOR_REVOKED }],
+    );
+    const unresolved = overview.bindings.find(
+      (b) => b.id === `cli-wire:r-office:canary:${ANCHOR_DELETED}`,
+    );
+    expect(unresolved?.catches24h).toBe(0);
+  });
 });

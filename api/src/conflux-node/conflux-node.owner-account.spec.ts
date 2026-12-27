@@ -555,6 +555,10 @@ describe('a node’s owner, as a manager gives it', () => {
           query as Parameters<PgDialect['sqlToQuery']>[0],
         );
         if (rendered.sql.includes('END AS kept')) {
+          expect(rendered.sql).toContain('NOT EXISTS');
+          expect(rendered.sql).toContain(
+            `SELECT 1 FROM realms\n           WHERE id = $1 AND status = 'active'`,
+          );
           return Promise.resolve({ rows: [{ kept: true }] });
         }
         return Promise.resolve({ rows: [] });
@@ -1160,6 +1164,13 @@ describe('a node’s owner, as a manager gives it', () => {
       realmAccess as unknown as RealmAccessService,
     );
 
+    await controller.remove(REALM, NODE_ID, MANAGER, ACTOR);
+    expect(accounts.usersAmong).toHaveBeenCalledTimes(0);
+    expect(txAttempts).toBe(1);
+
+    // Non-empty operatedRealmIds excluding REALM also skips usersAmong and OwnerChangedInTx retry.
+    txAttempts = 0;
+    realmAccess.operatedRealmIds.mockResolvedValueOnce(['other-realm']);
     await controller.remove(REALM, NODE_ID, MANAGER, ACTOR);
     expect(accounts.usersAmong).toHaveBeenCalledTimes(0);
     expect(txAttempts).toBe(1);

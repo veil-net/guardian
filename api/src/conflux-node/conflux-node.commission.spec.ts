@@ -495,6 +495,8 @@ describe('commissioning a node', () => {
     await expect(
       noGrantSub.commission({ name: 'store-denied', dataNode: true }),
     ).rejects.toThrow(/delegation chain does not grant data-node/i);
+    expect(noGrantSub.generateIdentity).not.toHaveBeenCalled();
+    expect(noGrantSub.issueAnchorCred).not.toHaveBeenCalled();
 
     const noGrantRoot = setup('guardian.example.gov:443', true, false);
     await expect(
@@ -505,5 +507,19 @@ describe('commissioning a node', () => {
         dataNode: true,
       }),
     ).rejects.toThrow(/guardian's delegation does not grant data-node/i);
+    expect(noGrantRoot.generateIdentity).not.toHaveBeenCalled();
+    expect(noGrantRoot.issueAnchorCred).not.toHaveBeenCalled();
+
+    const combined = setup('guardian.example.gov:443', true, false);
+    await expect(
+      combined.commission({
+        name: 'def-and-store-denied',
+        defense: true,
+        dataNode: true,
+      }),
+    ).rejects.toThrow(/delegation chain does not grant data-node/i);
+    expect(combined.grantsFor).toHaveBeenCalledTimes(1);
+    expect(combined.generateIdentity).not.toHaveBeenCalled();
+    expect(combined.issueAnchorCred).not.toHaveBeenCalled();
   });
 });
