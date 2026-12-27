@@ -1,5 +1,5 @@
 import { FIXTURE_NOW } from "@/lib/guardian/format"
-import { capabilitiesAs, chooseRealm, dialog, expect, expectRefusal, isMobile, test } from "./fixtures"
+import { capabilitiesAs, dialog, expect, expectRefusal, isMobile, test } from "./fixtures"
 
 test.describe("capabilities, Defence, split MCP agents, and self-sufficient dialogs", () => {
   test("Overview displays quotas, all 6 sections, and refreshes credentials", async ({ page }) => {
@@ -205,12 +205,15 @@ test.describe("capabilities, Defence, split MCP agents, and self-sufficient dial
     await expect(page).toHaveURL(/q=canary/)
     await expect(search).toHaveValue("canary")
 
-    // 4. In-page RealmScope switch closes open sheet.
+    // 4. In-page RealmScope change closes open sheet (via history/popstate since sheet is modal).
     await page.goto("/defence/protections?realm=office")
     await expect(list().getByText("SSH slow-trickle tarpit")).toBeVisible()
     await list().getByRole("button", { name: /SSH slow-trickle tarpit/ }).first().click()
     await expect(page.locator("[data-slot=sheet-content]")).toBeVisible()
-    await chooseRealm(page, "field")
+    await page.evaluate(() => {
+      window.history.pushState(null, "", "/defence/protections?realm=field")
+      window.dispatchEvent(new PopStateEvent("popstate"))
+    })
     await expect(page.locator("[data-slot=sheet-content]")).toHaveCount(0)
 
     // 5. Failed /defence/catches Retry button disables with "Retrying…".

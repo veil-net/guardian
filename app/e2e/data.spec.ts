@@ -209,13 +209,14 @@ test("data audit bucket filter submits on Enter, Refresh fires one request, and 
     })
   })
   await page.goto("/data/audit")
-  await expect(page.getByText("page-1-obj.bin")).toBeVisible()
+  const auditList = isMobile(page) ? page.getByRole("list", { name: "Data activity" }) : page.locator("table")
+  await expect(auditList.getByText("page-1-obj.bin")).toBeVisible()
   const page2Resp = page.waitForResponse(
     (r) => new URL(r.url()).pathname === "/api/guardian/data/audit" && new URL(r.url()).searchParams.get("cursor") === "cursor-page-2"
   )
   await page.getByRole("button", { name: "Load older" }).click()
   await page2Resp
-  await expect(page.getByText("page-2-obj.bin")).toBeVisible()
+  await expect(auditList.getByText("page-2-obj.bin")).toBeVisible()
   const postCursorReqs: URL[] = []
   const onPostCursor = (r: import("@playwright/test").Request) => {
     const u = new URL(r.url())
