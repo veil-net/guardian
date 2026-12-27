@@ -327,6 +327,50 @@ describe('McpController (Streamable HTTP)', () => {
     expect(promptNames).not.toContain('provision_scoped_realm');
   });
 
+  it('hides get_deployment_status when scopes is empty and exposes it for realmScope=all with any permission', async () => {
+    auth.authenticate.mockResolvedValue({
+      accessToken: 'tok-empty',
+      subject: 'sub-empty',
+      username: 'service-account-guardian-sa-empty',
+      clientId: 'guardian-sa-empty',
+      serviceAccountId: '00000000-0000-4000-8000-000000000006',
+      scopes: new Set(),
+      realmScope: 'all',
+    });
+
+    const emptyRes = await rpc(
+      { jsonrpc: '2.0', id: 22, method: 'tools/list' },
+      'Bearer tok-empty',
+    ).expect(200);
+    const emptyNames = parseRpc<{ tools: Array<{ name: string }> }>(
+      emptyRes.text,
+    ).result.tools.map((t) => t.name);
+    expect(emptyNames).toContain('get_caller_identity');
+    expect(emptyNames).not.toContain('get_deployment_status');
+
+    auth.authenticate.mockResolvedValue({
+      accessToken: 'tok-one',
+      subject: 'sub-one',
+      username: 'service-account-guardian-sa-one',
+      clientId: 'guardian-sa-one',
+      serviceAccountId: '00000000-0000-4000-8000-000000000007',
+      scopes: new Set(['realms:read']),
+      realmScope: 'all',
+    });
+
+    const permittedRes = await rpc(
+      { jsonrpc: '2.0', id: 23, method: 'tools/list' },
+      'Bearer tok-one',
+    ).expect(200);
+    const statusTool = parseRpc<{
+      tools: Array<{ name: string; description?: string }>;
+    }>(permittedRes.text).result.tools.find(
+      (t) => t.name === 'get_deployment_status',
+    );
+    expect(statusTool).toBeDefined();
+    expect(statusTool?.description).not.toMatch(/\bprofile\b/i);
+  });
+
   it('forwards exact Guardian API query params and colon-formatted PKI serials', async () => {
     auth.authenticate.mockResolvedValue({
       accessToken: 'tok-all',
