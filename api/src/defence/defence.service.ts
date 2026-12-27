@@ -36,6 +36,7 @@ import type { AdminNodeClient } from '../observability/admin-node.client';
 import { AdminNodeService } from '../observability/admin-node.service';
 import { PrometheusClient } from '../observability/prometheus.client';
 import { nodesMatcher } from '../observability/promql';
+import { ANCHOR_ID } from '../conflux-node/conflux-node.manifest';
 import { DEFENSE_POLICY_KINDS } from '../policies/policy-wire';
 import type { ListDefenceProtectionsQueryDto } from './defence.dto';
 
@@ -565,32 +566,40 @@ function redirectFallbackName(fallback: RedirectFallback): string {
   }
 }
 
+/** Matches `anchor`'s `hostdefensespec.ValidateID`. */
+const HOST_DEFENSE_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
+
 function overlayCliCommands(
   wireKind: OverlayWireKind,
   kind: DefenceMechanism,
   targetKey: string,
 ): { inspect: string; remove?: string } {
   const key = targetKey.trim();
+  const validKey = key && ANCHOR_ID.test(key) ? key : '';
   if (wireKind === 'canary') {
     return {
       inspect: 'conflux canary',
-      remove: key
-        ? `conflux canary -delete -target ${key}`
-        : 'conflux canary -delete',
+      remove: !key
+        ? 'conflux canary -delete'
+        : validKey
+          ? `conflux canary -delete -target ${validKey}`
+          : undefined,
     };
   }
   if (wireKind === 'dns-canary') {
     return {
       inspect: 'conflux dns',
-      remove: key
-        ? `conflux dns -delete -target ${key}`
-        : 'conflux dns -delete',
+      remove: !key
+        ? 'conflux dns -delete'
+        : validKey
+          ? `conflux dns -delete -target ${validKey}`
+          : undefined,
     };
   }
   return {
     inspect: `conflux active-defense -kind ${kind}`,
-    remove: key
-      ? `conflux active-defense -delete -kind ${kind} -suspect ${key}`
+    remove: validKey
+      ? `conflux active-defense -delete -kind ${kind} -suspect ${validKey}`
       : undefined,
   };
 }
@@ -1190,7 +1199,7 @@ export function buildDefenceBindings(
       bindingId: cb.ruleId,
       cliScope: 'host',
       cliInspectCmd: 'conflux host-defense',
-      cliRemoveCmd: cb.ruleId
+      cliRemoveCmd: HOST_DEFENSE_ID.test(cb.ruleId)
         ? `conflux host-defense -remove ${cb.ruleId}`
         : undefined,
       status: 'active',

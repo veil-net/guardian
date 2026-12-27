@@ -1218,6 +1218,9 @@ describe('buildDefenceOverview', () => {
     const futureNanos = BigInt(nowMs + 2 * 3_600_000) * 1_000_000n;
     const pastNanos = BigInt(nowMs - 60_000) * 1_000_000n;
     const sinceNanos = BigInt(nowMs - 3_600_000) * 1_000_000n;
+    const ANCHOR_GW1 = `anchor${'a'.repeat(51)}a`;
+    const ANCHOR_WS2 = `anchor${'b'.repeat(51)}q`;
+    const ANCHOR_OFFLINE = `anchor${'c'.repeat(51)}a`;
 
     const guardianPolicies = [
       {
@@ -1237,20 +1240,20 @@ describe('buildDefenceOverview', () => {
         id: 'n-1',
         realmId: 'r-office',
         name: 'gw-1',
-        anchorId: 'anchor-gw-1',
+        anchorId: ANCHOR_GW1,
       },
       {
         id: 'n-2',
         realmId: 'r-office',
         name: 'ws-ops-02',
-        anchorId: 'anchor-ws-2',
+        anchorId: ANCHOR_WS2,
       },
     ];
     const countRows = [
       {
         realmId: 'r-office',
         nodeId: 'n-1',
-        peer: 'anchor-ws-2',
+        peer: ANCHOR_WS2,
         stage: 'policy',
         reason: 'tarpit',
         ruleId: 'cli-tp-1',
@@ -1261,7 +1264,7 @@ describe('buildDefenceOverview', () => {
       {
         realmId: 'r-office',
         nodeId: 'n-1',
-        peer: 'anchor-ws-2',
+        peer: ANCHOR_WS2,
         stage: 'policy',
         reason: 'dns-canary',
         ruleId: 'secret.corp.internal',
@@ -1284,7 +1287,7 @@ describe('buildDefenceOverview', () => {
       {
         realmId: 'r-office',
         nodeId: 'n-1',
-        peer: 'anchor-offline-peer',
+        peer: ANCHOR_OFFLINE,
         stage: 'policy',
         reason: 'freeze-egress',
         ruleId: 'obs-freeze',
@@ -1301,7 +1304,7 @@ describe('buildDefenceOverview', () => {
       listCanaries: jest.fn().mockResolvedValue({
         entries: [
           {
-            target: 'anchor-gw-1',
+            target: ANCHOR_GW1,
             issuer: 'cli-issuer-1',
             sinceUnixNanos: sinceNanos,
             notAfterUnixNanos: 0n,
@@ -1345,7 +1348,7 @@ describe('buildDefenceOverview', () => {
           },
           // CLI-published tarpit — must be discovered.
           {
-            suspect: 'anchor-ws-2',
+            suspect: ANCHOR_WS2,
             issuer: 'cli-op-1',
             sinceUnixNanos: sinceNanos,
             notAfterUnixNanos: futureNanos,
@@ -1384,7 +1387,7 @@ describe('buildDefenceOverview', () => {
       listMirages: jest.fn().mockResolvedValue({
         entries: [
           {
-            suspect: 'anchor-ws-2',
+            suspect: ANCHOR_WS2,
             issuer: 'cli-op-1',
             sinceUnixNanos: sinceNanos,
             notAfterUnixNanos: futureNanos,
@@ -1406,7 +1409,7 @@ describe('buildDefenceOverview', () => {
       listFreezeEgresses: jest.fn().mockResolvedValue({
         entries: [
           {
-            suspect: 'anchor-ws-2',
+            suspect: ANCHOR_WS2,
             issuer: 'cli-op-1',
             sinceUnixNanos: sinceNanos,
             notAfterUnixNanos: futureNanos,
@@ -1422,7 +1425,7 @@ describe('buildDefenceOverview', () => {
       listRedirects: jest.fn().mockResolvedValue({
         entries: [
           {
-            suspect: 'anchor-ws-2',
+            suspect: ANCHOR_WS2,
             issuer: 'cli-op-1',
             sinceUnixNanos: sinceNanos,
             notAfterUnixNanos: futureNanos,
@@ -1457,7 +1460,7 @@ describe('buildDefenceOverview', () => {
               records: [
                 {
                   name: 'g.internal',
-                  target: 'anchor-gw-1',
+                  target: ANCHOR_GW1,
                   ttl: 60,
                   canary: true,
                   autoQuarantine: false,
@@ -1468,9 +1471,9 @@ describe('buildDefenceOverview', () => {
               sinkholes: [],
             },
           },
-          // CLI DNS canary targeting caller anchor-ws-2 (answered by n-1) — discovered.
+          // CLI DNS canary targeting caller ANCHOR_WS2 (answered by n-1) — discovered.
           {
-            target: 'anchor-ws-2',
+            target: ANCHOR_WS2,
             issuer: 'cli-op-1',
             sinceUnixNanos: sinceNanos,
             notAfterUnixNanos: 0n,
@@ -1479,7 +1482,7 @@ describe('buildDefenceOverview', () => {
               records: [
                 {
                   name: 'secret.corp.internal',
-                  target: 'anchor-gw-1',
+                  target: ANCHOR_GW1,
                   ttl: 60,
                   canary: true,
                   autoQuarantine: true,
@@ -1543,52 +1546,50 @@ describe('buildDefenceOverview', () => {
     expect(byId.has('cli-wire:r-office:tarpit:anchor-expired')).toBe(false);
 
     // Discovered CLI tarpit resolved nodeId/nodeName, exact CLI commands, finite TTL, and catches.
-    expect(byId.get('cli-wire:r-office:tarpit:anchor-ws-2')).toMatchObject({
+    expect(byId.get(`cli-wire:r-office:tarpit:${ANCHOR_WS2}`)).toMatchObject({
       source: 'cli',
       managed: false,
       cliScope: 'overlay',
       nodeId: 'n-2',
       nodeName: 'ws-ops-02',
       cliInspectCmd: 'conflux active-defense -kind tarpit',
-      cliRemoveCmd:
-        'conflux active-defense -delete -kind tarpit -suspect anchor-ws-2',
+      cliRemoveCmd: `conflux active-defense -delete -kind tarpit -suspect ${ANCHOR_WS2}`,
       catches24h: 3,
     });
     expect(
-      byId.get('cli-wire:r-office:tarpit:anchor-ws-2')?.notAfter,
+      byId.get(`cli-wire:r-office:tarpit:${ANCHOR_WS2}`)?.notAfter,
     ).toBeTruthy();
 
     // Discovered CLI canary, mirage, freeze-egress, redirect, and DNS canary.
-    expect(byId.get('cli-wire:r-office:canary:anchor-gw-1')).toMatchObject({
+    expect(byId.get(`cli-wire:r-office:canary:${ANCHOR_GW1}`)).toMatchObject({
       cliScope: 'overlay',
       cliInspectCmd: 'conflux canary',
-      cliRemoveCmd: 'conflux canary -delete -target anchor-gw-1',
+      cliRemoveCmd: `conflux canary -delete -target ${ANCHOR_GW1}`,
       notAfter: null,
     });
-    expect(byId.get('cli-wire:r-office:mirage:anchor-ws-2')).toMatchObject({
+    expect(byId.get(`cli-wire:r-office:mirage:${ANCHOR_WS2}`)).toMatchObject({
       cliInspectCmd: 'conflux active-defense -kind mirage',
-      cliRemoveCmd:
-        'conflux active-defense -delete -kind mirage -suspect anchor-ws-2',
+      cliRemoveCmd: `conflux active-defense -delete -kind mirage -suspect ${ANCHOR_WS2}`,
     });
     expect(
-      byId.get('cli-wire:r-office:freeze-egress:anchor-ws-2'),
+      byId.get(`cli-wire:r-office:freeze-egress:${ANCHOR_WS2}`),
     ).toMatchObject({
       cliInspectCmd: 'conflux active-defense -kind freeze-egress',
-      cliRemoveCmd:
-        'conflux active-defense -delete -kind freeze-egress -suspect anchor-ws-2',
+      cliRemoveCmd: `conflux active-defense -delete -kind freeze-egress -suspect ${ANCHOR_WS2}`,
     });
-    expect(byId.get('cli-wire:r-office:redirect:anchor-ws-2')).toMatchObject({
+    expect(byId.get(`cli-wire:r-office:redirect:${ANCHOR_WS2}`)).toMatchObject({
       cliInspectCmd: 'conflux active-defense -kind redirect',
-      cliRemoveCmd:
-        'conflux active-defense -delete -kind redirect -suspect anchor-ws-2',
+      cliRemoveCmd: `conflux active-defense -delete -kind redirect -suspect ${ANCHOR_WS2}`,
     });
-    expect(byId.get('cli-wire:r-office:dns-canary:anchor-ws-2')).toMatchObject({
+    expect(
+      byId.get(`cli-wire:r-office:dns-canary:${ANCHOR_WS2}`),
+    ).toMatchObject({
       kind: 'canary',
       cliScope: 'overlay',
       nodeId: 'n-2',
       nodeName: 'ws-ops-02',
       cliInspectCmd: 'conflux dns',
-      cliRemoveCmd: 'conflux dns -delete -target anchor-ws-2',
+      cliRemoveCmd: `conflux dns -delete -target ${ANCHOR_WS2}`,
       target: 'secret.corp.internal',
       catches24h: 2,
     });
@@ -1609,8 +1610,7 @@ describe('buildDefenceOverview', () => {
       catches24h: 4,
       ttlLabel: 'Observed via CLI',
       cliInspectCmd: 'conflux active-defense -kind freeze-egress',
-      cliRemoveCmd:
-        'conflux active-defense -delete -kind freeze-egress -suspect anchor-offline-peer',
+      cliRemoveCmd: `conflux active-defense -delete -kind freeze-egress -suspect ${ANCHOR_OFFLINE}`,
     });
 
     // Zero double-counting across CLI bindings: 3 (tarpit) + 2 (dns-canary) + 4 (obs-freeze) = 9.
@@ -1833,5 +1833,51 @@ describe('buildDefenceOverview', () => {
     const out = await svc.protections(['r-office'], {});
     expect(out.items).toEqual([]);
     expect(out.total).toBe(0);
+  });
+
+  it('omits cliRemoveCmd when untrusted ruleId or targetKey fails validation', () => {
+    const out = buildDefenceOverview(
+      [],
+      [{ id: 'n-1', realmId: 'r-office', name: 'gw-1' }],
+      [
+        {
+          id: 1,
+          realmId: 'r-office',
+          nodeId: 'n-1',
+          peer: null,
+          stage: 'host_defense',
+          reason: 'host-canary',
+          sourceAddress: '10.0.0.1',
+          destination: '10.0.0.2:22',
+          ruleId: 'bad; id',
+          count: 1,
+          startTime: new Date('2026-12-27T11:55:00.000Z'),
+        },
+        {
+          id: 2,
+          realmId: 'r-office',
+          nodeId: 'n-1',
+          peer: 'bad$(whoami)',
+          stage: 'policy',
+          reason: 'tarpit',
+          sourceAddress: '10.0.0.1',
+          destination: '10.0.0.2:22',
+          ruleId: 'tp-cli',
+          count: 1,
+          startTime: new Date('2026-12-27T11:56:00.000Z'),
+        },
+      ],
+      new Date('2026-12-27T12:00:00.000Z'),
+    );
+
+    const hostBinding = out.bindings.find((b) => b.cliScope === 'host');
+    expect(hostBinding?.cliInspectCmd).toBe('conflux host-defense');
+    expect(hostBinding?.cliRemoveCmd).toBeUndefined();
+
+    const overlayBinding = out.bindings.find((b) => b.cliScope === 'overlay');
+    expect(overlayBinding?.cliInspectCmd).toBe(
+      'conflux active-defense -kind tarpit',
+    );
+    expect(overlayBinding?.cliRemoveCmd).toBeUndefined();
   });
 });
