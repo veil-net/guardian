@@ -162,13 +162,6 @@ function mappingLockKey(
   return `${realmId}:${mappingPolicyKind(targetKind)}:${targetKey}`;
 }
 
-function isConcurrentPolicyConflict(err: unknown): boolean {
-  return (
-    err instanceof ConflictException &&
-    err.message.includes('changed concurrently')
-  );
-}
-
 export interface IdpCompilePreview {
   mappingId: string;
   realmId: string;
@@ -1028,10 +1021,12 @@ export class IdpService {
       try {
         return await fn();
       } catch (err) {
-        if (
-          attempt >= MAX_POLICY_OPTIMISTIC_RETRIES ||
-          !isConcurrentPolicyConflict(err)
-        ) {
+        const isConcurrentConflict =
+          err instanceof ConflictException &&
+          (err.message.includes('changed concurrently') ||
+            err.message.includes('published concurrently') ||
+            err.message.includes('already exists'));
+        if (attempt >= MAX_POLICY_OPTIMISTIC_RETRIES || !isConcurrentConflict) {
           throw err;
         }
       }
@@ -1142,6 +1137,7 @@ export class IdpService {
                 mapping.realmId,
                 current.id,
                 actor,
+                expectedUpdatedAt,
               );
               return { existing: current, removedPolicy: true };
             }
@@ -1173,6 +1169,7 @@ export class IdpService {
                 current.id,
                 actor,
                 true,
+                expectedUpdatedAt,
               );
               return { existing: current, removedPolicy: true };
             }
@@ -1343,11 +1340,16 @@ export class IdpService {
               mappingId: mapping.id,
               policyLabel: 'data ACL',
             });
+            const expectedUpdatedAt =
+              existing.updatedAt instanceof Date
+                ? existing.updatedAt
+                : undefined;
             if (plan.action === 'delete') {
               await this.dataNodes.deleteAcl(
                 mapping.realmId,
                 existing.id,
                 actor,
+                expectedUpdatedAt,
               );
             } else {
               const mergedSpec: DataAclSpec = {
@@ -1362,9 +1364,7 @@ export class IdpService {
                 { spec: mergedSpec },
                 actor,
                 true,
-                existing.updatedAt instanceof Date
-                  ? existing.updatedAt
-                  : undefined,
+                expectedUpdatedAt,
               );
             }
           } else if (compiledRules.length === 0) {
@@ -1446,12 +1446,17 @@ export class IdpService {
               mappingId: mapping.id,
               policyLabel: 'network rules policy',
             });
+            const expectedUpdatedAt =
+              existing.updatedAt instanceof Date
+                ? existing.updatedAt
+                : undefined;
             if (plan.action === 'delete') {
               await this.policies.remove(
                 mapping.realmId,
                 existing.id,
                 actor,
                 true,
+                expectedUpdatedAt,
               );
             } else {
               const mergedSpec = {
@@ -1465,9 +1470,7 @@ export class IdpService {
                 actor,
                 true,
                 false,
-                existing.updatedAt instanceof Date
-                  ? existing.updatedAt
-                  : undefined,
+                expectedUpdatedAt,
               );
             }
           } else if (compiledRules.length === 0) {
@@ -1487,6 +1490,7 @@ export class IdpService {
               actor,
               true,
               false,
+              true,
             );
             await this.db
               .update(realmPolicies)

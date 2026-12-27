@@ -1513,6 +1513,343 @@ describe('IdP compileMapping/deleteMapping optimistic concurrency', () => {
     ]);
   });
 
+  it('passes expectedUpdatedAt on deleteMapping delete branches and retries on concurrent conflict instead of deleting a concurrently edited policy', async () => {
+    const mapping = {
+      id: '33333333-3333-4333-8333-333333333333',
+      connectorId: '11111111-1111-4111-8111-111111111111',
+      realmId: '22222222-2222-4222-8222-222222222222',
+      groupName: 'secops',
+      targetKind: 'data-acl' as const,
+      targetKey: 'bucket-1',
+      enabled: true,
+      specTemplate: { actions: ['get'] },
+    };
+    const t1 = new Date('2026-01-01T00:00:01.000Z');
+    const t2 = new Date('2026-01-01T00:00:02.000Z');
+    const policyRow = {
+      id: '44444444-4444-4444-8444-444444444444',
+      realmId: mapping.realmId,
+      kind: 'data-acl',
+      targetKey: 'bucket-1',
+      status: 'active',
+      sourceIdpRuleId: mapping.id,
+      updatedAt: t1,
+      spec: {
+        bucket: 'bucket-1',
+        defaultDeny: true,
+        rules: [{ id: 'idp-33333333-1', actions: ['get'] }],
+      },
+    };
+
+    let selects = 0;
+    const db = {
+      select: () => ({
+        from: () => ({
+          where: () => ({
+            limit: () => {
+              selects++;
+              if (selects === 1) return Promise.resolve([mapping]);
+              return Promise.resolve([
+                {
+                  ...policyRow,
+                  spec: { ...policyRow.spec, rules: [...policyRow.spec.rules] },
+                },
+              ]);
+            },
+          }),
+        }),
+      }),
+      update: () => ({
+        set: () => ({ where: () => Promise.resolve(undefined) }),
+      }),
+      delete: () => ({
+        where: () => ({
+          returning: () => Promise.resolve([{ id: mapping.id }]),
+        }),
+      }),
+    } as unknown as Database;
+
+    const deleteAcl = jest.fn(
+      (
+        _realmId: string,
+        _aclId: string,
+        _actor: unknown,
+        expectedUpdatedAt?: Date,
+      ) => {
+        // Concurrent operator added a manual rule before delete ran.
+        policyRow.spec.rules.push({ id: 'manual-keep', actions: ['put'] });
+        policyRow.updatedAt = t2;
+        if (
+          expectedUpdatedAt &&
+          expectedUpdatedAt.getTime() !== policyRow.updatedAt.getTime()
+        ) {
+          return Promise.reject(
+            new ConflictException(
+              'Data ACL changed concurrently; please reload and retry.',
+            ),
+          );
+        }
+        return Promise.resolve({ id: policyRow.id, status: 'deleted' });
+      },
+    );
+    const updateAcl = jest.fn(
+      (
+        _realmId: string,
+        _aclId: string,
+        dto: { spec: { rules: Array<{ id: string }> } },
+      ) => {
+        policyRow.spec.rules = dto.spec.rules as typeof policyRow.spec.rules;
+        return Promise.resolve({ id: policyRow.id });
+      },
+    );
+
+    const svc = new IdpService(
+      db,
+      config,
+      {} as SealService,
+      {} as PoliciesService,
+      { deleteAcl, updateAcl } as unknown as DataNodesService,
+      {
+        record: jest.fn(() => Promise.resolve()),
+      } as unknown as ControlEventsService,
+    );
+
+    await svc.deleteMapping(mapping.id, actor);
+    expect(deleteAcl).toHaveBeenCalledTimes(1);
+    expect(deleteAcl.mock.calls[0][3]).toEqual(t1);
+    expect(updateAcl).toHaveBeenCalledTimes(1);
+    expect(policyRow.spec.rules.map((r) => r.id)).toEqual(['manual-keep']);
+  });
+
+  it('passes createOnly=true on network-rules create branch and retries on concurrent conflict instead of overwriting', async () => {
+    const mapping = {
+      id: '33333333-3333-4333-8333-333333333333',
+      connectorId: '11111111-1111-4111-8111-111111111111',
+      realmId: '22222222-2222-4222-8222-222222222222',
+      groupName: 'secops',
+      targetKind: 'network-rules' as const,
+      targetKey: '',
+      enabled: true,
+      specTemplate: { action: 'allow', priority: 100 },
+    };
+    const link = {
+      id: '66666666-6666-4666-8666-666666666666',
+      connectorId: mapping.connectorId,
+      realmId: mapping.realmId,
+      nodeId: '77777777-7777-4777-8777-777777777777',
+      anchorId: `anchor${'a'.repeat(51)}q`,
+      groups: ['secops'],
+      postureState: 'compliant',
+      userDisabled: false,
+    };
+
+    const t2 = new Date('2026-01-01T00:00:02.000Z');
+    let concurrentPolicy: {
+      id: string;
+      realmId: string;
+      kind: string;
+      targetKey: string;
+      status: string;
+      sourceIdpRuleId: null;
+      updatedAt: Date;
+      spec: { defaultDeny: boolean; rules: Array<{ id: string }> };
+    } | null = null;
+
+    let selects = 0;
+    const db = {
+      select: () => ({
+        from: () => ({
+          where: () => {
+            const p = Promise.resolve([link]);
+            return Object.assign(p, {
+              limit: () => {
+                selects++;
+                if (selects <= 2) return Promise.resolve([mapping]);
+                return Promise.resolve(
+                  concurrentPolicy ? [concurrentPolicy] : [],
+                );
+              },
+            });
+          },
+        }),
+      }),
+      update: () => ({
+        set: () => ({ where: () => Promise.resolve(undefined) }),
+      }),
+    } as unknown as Database;
+
+    const policiesCreate = jest.fn(
+      (
+        _realmId: string,
+        _dto: unknown,
+        _actor: unknown,
+        _includeTaints: boolean,
+        _canRedirect: boolean,
+        createOnly?: boolean,
+      ) => {
+        // Simulate concurrent operator creating a live rules policy right before create ran.
+        concurrentPolicy = {
+          id: '44444444-4444-4444-8444-444444444444',
+          realmId: mapping.realmId,
+          kind: 'rules',
+          targetKey: '',
+          status: 'active',
+          sourceIdpRuleId: null,
+          updatedAt: t2,
+          spec: { defaultDeny: true, rules: [{ id: 'manual-created' }] },
+        };
+        if (createOnly) {
+          return Promise.reject(
+            new ConflictException(
+              'Policy changed concurrently; please reload and retry.',
+            ),
+          );
+        }
+        return Promise.resolve({ id: 'overwritten-id' });
+      },
+    );
+    const policiesUpdate = jest.fn(
+      (
+        _realmId: string,
+        _policyId: string,
+        dto: { spec: { rules: Array<{ id: string }> } },
+      ) => {
+        concurrentPolicy!.spec.rules = dto.spec.rules;
+        return Promise.resolve({ id: concurrentPolicy!.id });
+      },
+    );
+
+    const svc = new IdpService(
+      db,
+      config,
+      {} as SealService,
+      {
+        create: policiesCreate,
+        update: policiesUpdate,
+      } as unknown as PoliciesService,
+      {} as DataNodesService,
+      {
+        record: jest.fn(() => Promise.resolve()),
+      } as unknown as ControlEventsService,
+    );
+
+    await svc.compileMapping(mapping.id, actor, false);
+    expect(policiesCreate).toHaveBeenCalledTimes(1);
+    expect(policiesCreate.mock.calls[0][5]).toBe(true);
+    expect(policiesUpdate).toHaveBeenCalledTimes(1);
+    expect(concurrentPolicy!.spec.rules.map((r) => r.id)).toEqual([
+      'manual-created',
+      'idp-33333333-1',
+    ]);
+  });
+
+  it('retries data-acl create branch when createAcl throws published concurrently', async () => {
+    const mapping = {
+      id: '33333333-3333-4333-8333-333333333333',
+      connectorId: '11111111-1111-4111-8111-111111111111',
+      realmId: '22222222-2222-4222-8222-222222222222',
+      groupName: 'secops',
+      targetKind: 'data-acl' as const,
+      targetKey: 'bucket-1',
+      enabled: true,
+      specTemplate: { action: 'allow', ops: ['get'] },
+    };
+    const link = {
+      id: '66666666-6666-4666-8666-666666666666',
+      connectorId: mapping.connectorId,
+      realmId: mapping.realmId,
+      nodeId: '77777777-7777-4777-8777-777777777777',
+      anchorId: `anchor${'a'.repeat(51)}q`,
+      groups: ['secops'],
+      postureState: 'compliant',
+      userDisabled: false,
+    };
+
+    const t2 = new Date('2026-01-01T00:00:02.000Z');
+    let concurrentAcl: {
+      id: string;
+      realmId: string;
+      kind: string;
+      targetKey: string;
+      status: string;
+      sourceIdpRuleId: null;
+      updatedAt: Date;
+      spec: { bucket: string; defaultDeny: boolean; rules: Array<{ id: string }> };
+    } | null = null;
+
+    let selects = 0;
+    const db = {
+      select: () => ({
+        from: () => ({
+          where: () => {
+            const p = Promise.resolve([link]);
+            return Object.assign(p, {
+              limit: () => {
+                selects++;
+                if (selects <= 2) return Promise.resolve([mapping]);
+                return Promise.resolve(concurrentAcl ? [concurrentAcl] : []);
+              },
+            });
+          },
+        }),
+      }),
+      update: () => ({
+        set: () => ({ where: () => Promise.resolve(undefined) }),
+      }),
+    } as unknown as Database;
+
+    const createAcl = jest.fn(() => {
+      concurrentAcl = {
+        id: '44444444-4444-4444-8444-444444444444',
+        realmId: mapping.realmId,
+        kind: 'data-acl',
+        targetKey: 'bucket-1',
+        status: 'active',
+        sourceIdpRuleId: null,
+        updatedAt: t2,
+        spec: {
+          bucket: 'bucket-1',
+          defaultDeny: true,
+          rules: [{ id: 'manual-acl-1' }],
+        },
+      };
+      return Promise.reject(
+        new ConflictException(
+          'A live data ACL for this bucket was published concurrently; please refresh and retry.',
+        ),
+      );
+    });
+    const updateAcl = jest.fn(
+      (
+        _realmId: string,
+        _aclId: string,
+        dto: { spec: { rules: Array<{ id: string }> } },
+      ) => {
+        concurrentAcl!.spec.rules = dto.spec.rules;
+        return Promise.resolve({ id: concurrentAcl!.id });
+      },
+    );
+
+    const svc = new IdpService(
+      db,
+      config,
+      {} as SealService,
+      {} as PoliciesService,
+      { createAcl, updateAcl } as unknown as DataNodesService,
+      {
+        record: jest.fn(() => Promise.resolve()),
+      } as unknown as ControlEventsService,
+    );
+
+    await svc.compileMapping(mapping.id, actor, false);
+    expect(createAcl).toHaveBeenCalledTimes(1);
+    expect(updateAcl).toHaveBeenCalledTimes(1);
+    expect(concurrentAcl!.spec.rules.map((r) => r.id)).toEqual([
+      'manual-acl-1',
+      'idp-33333333-1',
+    ]);
+  });
+
   it('preserves deleteMapping vs compileMapping defaultDeny=false semantics in pure rule planners', () => {
     const base = {
       origRules: [{ id: 'idp-33333333-1' }],

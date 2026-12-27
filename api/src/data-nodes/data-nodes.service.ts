@@ -1029,6 +1029,7 @@ export class DataNodesService {
     realmId: string,
     aclId: string,
     actor: Actor,
+    expectedUpdatedAt?: Date,
   ): Promise<{ id: string; status: 'deleted'; reached: number }> {
     const loaded = await this.findPolicy(realmId, aclId, 'data-acl');
     if (!loaded || loaded.status === 'deleted') {
@@ -1041,6 +1042,15 @@ export class DataNodesService {
         const existing = await this.findPolicy(realmId, aclId, 'data-acl');
         if (!existing || existing.status === 'deleted') {
           throw new NotFoundException('Data ACL not found.');
+        }
+        if (
+          expectedUpdatedAt &&
+          existing.updatedAt instanceof Date &&
+          existing.updatedAt.getTime() !== expectedUpdatedAt.getTime()
+        ) {
+          throw new ConflictException(
+            'Data ACL changed concurrently; please reload and retry.',
+          );
         }
         const sensitive = collectPolicySpecTaints('data-acl', existing.spec);
         let reached = 0;

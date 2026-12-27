@@ -355,6 +355,7 @@ export class PoliciesService
     actor: Actor,
     includeTaints: boolean,
     canRedirect: boolean,
+    createOnly = false,
   ): Promise<PolicyView> {
     if (dto.kind === 'redirect' && !canRedirect) {
       throw new ForbiddenException(
@@ -374,6 +375,27 @@ export class PoliciesService
 
     return this.turns.run(`${realmId}:${dto.kind}:${targetKey}`, async () => {
       await this.sweepExpiredInDb(new Date(), realmId);
+
+      if (createOnly) {
+        const [live] = await this.db
+          .select({ id: realmPolicies.id })
+          .from(realmPolicies)
+          .where(
+            and(
+              eq(realmPolicies.realmId, realmId),
+              eq(realmPolicies.kind, dto.kind),
+              eq(realmPolicies.targetKey, targetKey),
+              eq(realmPolicies.targetSecondary, ''),
+              inArray(realmPolicies.status, ['active', 'paused']),
+            ),
+          )
+          .limit(1);
+        if (live) {
+          throw new ConflictException(
+            'Policy changed concurrently; please reload and retry.',
+          );
+        }
+      }
 
       let publishStart = new Date();
       const reached = await this.runPolicyAction(
@@ -406,22 +428,25 @@ export class PoliciesService
 
       let saved: RealmPolicyRow;
       try {
-        saved = await this.upsertActiveRow({
-          realmId,
-          kind: dto.kind,
-          name: dto.name.trim(),
-          targetKey,
-          targetSecondary: '',
-          targetNodeId: targetNode?.id ?? null,
-          spec: dto.spec,
-          notAfter,
-          publishedAt: publishStart,
-          reached,
-          createdBySubject: actor.subject,
-          createdByUsername: actor.username,
-          updatedBySubject: actor.subject,
-          updatedByUsername: actor.username,
-        });
+        saved = await this.upsertActiveRow(
+          {
+            realmId,
+            kind: dto.kind,
+            name: dto.name.trim(),
+            targetKey,
+            targetSecondary: '',
+            targetNodeId: targetNode?.id ?? null,
+            spec: dto.spec,
+            notAfter,
+            publishedAt: publishStart,
+            reached,
+            createdBySubject: actor.subject,
+            createdByUsername: actor.username,
+            updatedBySubject: actor.subject,
+            updatedByUsername: actor.username,
+          },
+          createOnly,
+        );
       } catch (dbError) {
         await this.reconcileWireToDb(realmId, dto.kind, targetKey, dto.spec);
         if (pgErrorCode(dbError) === UNIQUE_VIOLATION) {
@@ -692,6 +717,7 @@ export class PoliciesService
     policyId: string,
     actor: Actor,
     canRedirect: boolean,
+    expectedUpdatedAt?: Date,
   ): Promise<{ id: string; status: RealmPolicyStatus; reached: number }> {
     const existing = await this.findRow(realmId, policyId);
     if (!existing || existing.status === 'deleted') {
@@ -702,6 +728,7 @@ export class PoliciesService
       existing,
       actor,
       canRedirect,
+      expectedUpdatedAt,
     );
     return { id: policyId, status: 'deleted', reached };
   }
@@ -711,6 +738,7 @@ export class PoliciesService
     loaded: RealmPolicyRow,
     actor: Actor,
     canRedirect: boolean,
+    expectedUpdatedAt?: Date,
   ): Promise<{ row: RealmPolicyRow; reached: number }> {
     if (loaded.kind === 'redirect' && !canRedirect) {
       throw new ForbiddenException(
@@ -725,7 +753,16 @@ export class PoliciesService
         if (!existing) {
           throw new NotFoundException('Policy not found.');
         }
-        return this.removeUnlocked(realmId, existing, actor);
+        if (
+          expectedUpdatedAt &&
+          existing.updatedAt instanceof Date &&
+          existing.updatedAt.getTime() !== expectedUpdatedAt.getTime()
+        ) {
+          throw new ConflictException(
+            'Policy changed concurrently; please reload and retry.',
+          );
+        }
+        return this.removeUnlocked(realmId, existing, actor, expectedUpdatedAt);
       },
     );
   }
@@ -734,6 +771,7 @@ export class PoliciesService
     realmId: string,
     existing: RealmPolicyRow,
     actor: Actor,
+    expectedUpdatedAt?: Date,
   ): Promise<{ row: RealmPolicyRow; reached: number }> {
     if (existing.status === 'deleted') {
       throw new ConflictException('Policy has already been deleted.');
@@ -778,8 +816,21 @@ export class PoliciesService
         updatedByUsername: actor.username,
       },
       ['active', 'paused', 'expired'],
+      expectedUpdatedAt ??
+        (existing.updatedAt instanceof Date ? existing.updatedAt : undefined),
     );
     if (!updated) {
+      if (expectedUpdatedAt) {
+        await this.reconcileWireToDb(
+          realmId,
+          kind,
+          existing.targetKey,
+          existing.spec,
+        );
+        throw new ConflictException(
+          'Policy changed concurrently; please reload and retry.',
+        );
+      }
       throw new ConflictException('Policy has already been deleted.');
     }
 
@@ -1761,6 +1812,7 @@ export class PoliciesService
 
   private async upsertActiveRow(
     values: typeof realmPolicies.$inferInsert,
+    createOnly = false,
   ): Promise<RealmPolicyRow> {
     const now = new Date();
     const publishedAt = values.publishedAt ?? now;
@@ -1783,6 +1835,11 @@ export class PoliciesService
         .limit(1);
 
       if (existing) {
+        if (createOnly) {
+          throw new ConflictException(
+            'Policy changed concurrently; please reload and retry.',
+          );
+        }
         const [updated] = await tx
           .update(realmPolicies)
           .set({
