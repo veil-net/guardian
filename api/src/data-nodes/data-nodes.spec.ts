@@ -671,9 +671,7 @@ describe('DataNodesService freeze RBAC and TTL rules', () => {
       {} as PrometheusClient,
     );
 
-    await expect(
-      svc.deleteAcl(REALM_ID, aclRow.id, ACTOR, t0),
-    ).rejects.toThrow(
+    await expect(svc.deleteAcl(REALM_ID, aclRow.id, ACTOR, t0)).rejects.toThrow(
       new ConflictException(
         'Data ACL changed concurrently; please refresh and retry.',
       ),

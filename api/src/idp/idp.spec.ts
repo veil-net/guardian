@@ -2844,7 +2844,9 @@ describe('IdP upsertIdentityLink pending flags and cae_revoked re-enforcement', 
     const dialect = new PgDialect();
     const state: { stored: Record<string, unknown> | null } = { stored: null };
     let selectCount = 0;
-    let lastConflictSet: Record<string, unknown> | null = null;
+    const conflictState: { lastSet: Record<string, unknown> | null } = {
+      lastSet: null,
+    };
     const evalPending = (
       val: unknown,
       row: Record<string, unknown>,
@@ -2886,7 +2888,7 @@ describe('IdP upsertIdentityLink pending flags and cae_revoked re-enforcement', 
         values: (vals: Record<string, unknown>) => ({
           onConflictDoUpdate: (args: { set: Record<string, unknown> }) => ({
             returning: () => {
-              lastConflictSet = args.set;
+              conflictState.lastSet = args.set;
               if (!state.stored) {
                 state.stored = { id: 'link-1', ...vals };
               } else {
@@ -2937,8 +2939,12 @@ describe('IdP upsertIdentityLink pending flags and cae_revoked re-enforcement', 
     expect(selectCount).toBe(2);
     expect(state.stored?.revocationEnforcementPending).toBe(true);
     expect(state.stored?.postureEnforcementPending).toBe(true);
-    expect(is(lastConflictSet?.revocationEnforcementPending, SQL)).toBe(true);
-    expect(is(lastConflictSet?.postureEnforcementPending, SQL)).toBe(true);
+    expect(is(conflictState.lastSet?.revocationEnforcementPending, SQL)).toBe(
+      true,
+    );
+    expect(is(conflictState.lastSet?.postureEnforcementPending, SQL)).toBe(
+      true,
+    );
 
     // 2. Once enforced (flags cleared), updating metadata or re-sending same states keeps flags false.
     state.stored!.revocationEnforcementPending = false;
@@ -3846,7 +3852,9 @@ describe('IdP upsertIdentityLink pending flags and cae_revoked re-enforcement', 
     const dialect = new PgDialect();
     const state: { stored: Record<string, unknown> | null } = { stored: null };
     let selectCount = 0;
-    let lastConflictSet: Record<string, unknown> | null = null;
+    const conflictState: { lastSet: Record<string, unknown> | null } = {
+      lastSet: null,
+    };
     const db = {
       select: () => ({
         from: (table: unknown) => ({
@@ -3863,7 +3871,7 @@ describe('IdP upsertIdentityLink pending flags and cae_revoked re-enforcement', 
         values: (vals: Record<string, unknown>) => ({
           onConflictDoUpdate: (args: { set: Record<string, unknown> }) => ({
             returning: () => {
-              lastConflictSet = args.set;
+              conflictState.lastSet = args.set;
               if (!state.stored) {
                 state.stored = { id: 'link-1', ...vals };
               } else {
@@ -3934,8 +3942,12 @@ describe('IdP upsertIdentityLink pending flags and cae_revoked re-enforcement', 
       upn: 'updated@example.com',
     });
     expect(selectCount).toBe(2);
-    expect(lastConflictSet).not.toHaveProperty('revocationEnforcementPending');
-    expect(lastConflictSet).not.toHaveProperty('postureEnforcementPending');
+    expect(conflictState.lastSet).not.toHaveProperty(
+      'revocationEnforcementPending',
+    );
+    expect(conflictState.lastSet).not.toHaveProperty(
+      'postureEnforcementPending',
+    );
     expect(state.stored?.revocationEnforcementPending).toBe(true);
     expect(state.stored?.postureEnforcementPending).toBe(true);
 
@@ -3947,7 +3959,7 @@ describe('IdP upsertIdentityLink pending flags and cae_revoked re-enforcement', 
       postureState: 'non_compliant',
     });
     expect(selectCount).toBe(2);
-    expect(lastConflictSet?.postureEnforcementPending).toBe(false);
+    expect(conflictState.lastSet?.postureEnforcementPending).toBe(false);
     expect(state.stored?.postureEnforcementPending).toBe(false);
     expect(state.stored?.revocationEnforcementPending).toBe(true);
   });
@@ -4150,7 +4162,8 @@ describe('IdP upsertIdentityLink pending flags and cae_revoked re-enforcement', 
             }
             if (table === idpIdentityLinks) {
               pendingReadIdx++;
-              if (pendingReadIdx === 1) return Promise.resolve([{ ...links[3] }]);
+              if (pendingReadIdx === 1)
+                return Promise.resolve([{ ...links[3] }]);
               return Promise.resolve([]);
             }
             return Promise.resolve([]);
@@ -4444,7 +4457,11 @@ describe('IdP upsertIdentityLink pending flags and cae_revoked re-enforcement', 
         record: jest.fn(() => Promise.resolve()),
       } as unknown as ControlEventsService,
     );
-    const enforce = jest.fn(() => Promise.resolve(true));
+    const seenTransitions: unknown[] = [];
+    const enforce = jest.fn((tr: unknown) => {
+      seenTransitions.push(tr);
+      return Promise.resolve(true);
+    });
 
     await svc.syncConnector(
       connector.id,
@@ -4453,7 +4470,7 @@ describe('IdP upsertIdentityLink pending flags and cae_revoked re-enforcement', 
     );
 
     expect(enforce).toHaveBeenCalledTimes(2);
-    expect(enforce.mock.calls.map((c) => c[0])).toEqual([
+    expect(seenTransitions).toEqual([
       { realmId: 'r-1', nodeId: 'n-matched', kind: 'non_compliant' },
       { realmId: 'r-1', nodeId: 'n-unmatched', kind: 'non_compliant' },
     ]);

@@ -363,7 +363,9 @@ function makeHarness(
               (row.status === expectedStatus && rowTs === expectedTsStr);
             if (!ok) return Promise.resolve(null);
           } else {
-            throw new Error(`Unhandled extraWhere SQL in harness: ${query.sql}`);
+            throw new Error(
+              `Unhandled extraWhere SQL in harness: ${query.sql}`,
+            );
           }
         }
         rows[idx] = { ...rows[idx], ...patch, updatedAt: new Date() };
@@ -2889,6 +2891,7 @@ describe('PoliciesService lease renewal lifecycle, mid-pass expiry, and SQL narr
       notAfter: null,
       publishedAt: stale,
       reached: 1,
+      sourceIdpRuleId: null,
       createdBySubject: ACTOR.subject,
       createdByUsername: ACTOR.username,
       createdAt: stale,
@@ -2922,13 +2925,13 @@ describe('PoliciesService lease renewal lifecycle, mid-pass expiry, and SQL narr
 
     const renewed = await h.service.renewActiveDefenseLeases();
     expect(renewed).toBe(1);
-    expect(h.adminClient.publishRedirect).toHaveBeenCalledTimes(1);
+    expect(h.adminClient.publishRedirect.mock.calls).toHaveLength(1);
 
     h.adminClient.publishRedirect.mockClear();
     h.adminClient.deleteRedirect.mockClear();
     await repo.reconcileWireToDb(REALM_ID, 'redirect', ANCHOR_A);
-    expect(h.adminClient.publishRedirect).toHaveBeenCalledTimes(1);
-    expect(h.adminClient.deleteRedirect).not.toHaveBeenCalled();
+    expect(h.adminClient.publishRedirect.mock.calls).toHaveLength(1);
+    expect(h.adminClient.deleteRedirect.mock.calls).toHaveLength(0);
   });
 
   it('guards paused and unswept-expired deletes via CAS, tolerates mid-delete sweepExpiredInDb, reconciles with publish counts on updateRow throw, and rejects real upsertActiveRow(createOnly=true)', async () => {
@@ -2982,7 +2985,7 @@ describe('PoliciesService lease renewal lifecycle, mid-pass expiry, and SQL narr
     await expect(
       h.service.remove(REALM_ID, paused.id, ACTOR, true),
     ).rejects.toThrow('Policy changed concurrently; please reload and retry.');
-    expect(h.adminClient.deleteTarpit).not.toHaveBeenCalled();
+    expect(h.adminClient.deleteTarpit.mock.calls).toHaveLength(0);
     expect(pausedRow.status).toBe('active');
 
     // 2. Unswept-expired row concurrently upserted to active loses CAS with ConflictException.
@@ -2999,7 +3002,7 @@ describe('PoliciesService lease renewal lifecycle, mid-pass expiry, and SQL narr
     await expect(
       h.service.remove(REALM_ID, paused.id, ACTOR, true),
     ).rejects.toThrow('Policy changed concurrently; please reload and retry.');
-    expect(h.adminClient.deleteTarpit).not.toHaveBeenCalled();
+    expect(h.adminClient.deleteTarpit.mock.calls).toHaveLength(0);
     expect(pausedRow.status).toBe('active');
 
     // 3. Mid-deleteOnWire sweepExpiredInDb sets status='expired' and bumps updatedAt -> resolves deleted with 0 redundant delete.
@@ -3026,7 +3029,7 @@ describe('PoliciesService lease renewal lifecycle, mid-pass expiry, and SQL narr
     await expect(
       h.service.remove(REALM_ID, live.id, ACTOR, true),
     ).resolves.toMatchObject({ id: live.id, status: 'deleted', reached: 2 });
-    expect(h.adminClient.deletePolicyRules).toHaveBeenCalledTimes(1);
+    expect(h.adminClient.deletePolicyRules.mock.calls).toHaveLength(1);
 
     // 4. updateRow throwing after wireDeleted runs real reconcileWireToDb and re-publishes live active policy on wire.
     const tarpit = await h.service.create(
@@ -3053,8 +3056,8 @@ describe('PoliciesService lease renewal lifecycle, mid-pass expiry, and SQL narr
     await expect(
       h.service.remove(REALM_ID, tarpit.id, ACTOR, true),
     ).rejects.toThrow('db write boom');
-    expect(h.adminClient.deleteTarpit).toHaveBeenCalledTimes(1);
-    expect(h.adminClient.publishTarpit).toHaveBeenCalledTimes(1);
+    expect(h.adminClient.deleteTarpit.mock.calls).toHaveLength(1);
+    expect(h.adminClient.publishTarpit.mock.calls).toHaveLength(1);
 
     const rules = await h.service.create(
       REALM_ID,
@@ -3075,8 +3078,8 @@ describe('PoliciesService lease renewal lifecycle, mid-pass expiry, and SQL narr
     await expect(
       h.service.remove(REALM_ID, rules.id, ACTOR, true),
     ).rejects.toThrow('db rules boom');
-    expect(h.adminClient.deletePolicyRules).toHaveBeenCalledTimes(1);
-    expect(h.adminClient.publishPolicyRules).toHaveBeenCalledTimes(1);
+    expect(h.adminClient.deletePolicyRules.mock.calls).toHaveLength(1);
+    expect(h.adminClient.publishPolicyRules.mock.calls).toHaveLength(1);
 
     // 5. Real upsertActiveRow(..., true) throws ConflictException against an existing live row.
     const realSvc = new PoliciesService(
