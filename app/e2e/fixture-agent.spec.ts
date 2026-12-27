@@ -651,7 +651,7 @@ test.describe("the agent's findings", () => {
     expect(page.records.map((r: { id: string }) => r.id)).toEqual(["refusal:9303"])
     const probeIds = api("POST", "/realms/office/flow-records/search", { kind: "probes", limit: 2 }).body.records
     expect(probeIds.map((r: { id: string }) => r.id)).toEqual(["probe:9101", "probe:9102"])
-    expect(page.untrusted).toEqual(["destination"])
+    expect(page.untrusted).toEqual(["destination", "probeDetail", "payloadSample"])
     // Flows answer their kind too.
     expect(api("POST", "/realms/office/flow-records/search", { process: ["python3"] }).body.kind).toBe("flows")
     // Another kind's filter, grouping or sort is refused, naming what the kind takes, and so is a kind on a comparison.
