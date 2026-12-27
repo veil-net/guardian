@@ -287,6 +287,33 @@ test("extending a honeypot redirect policy requires node-control:write (admin on
   )
   expect(refusedMissingHoneypot.status).toBe(404)
   expect(refusedMissingHoneypot.body.message).toBe("Active honeypot node not found in realm.")
+  const refusedMissingTarget = api(
+    "POST",
+    "/realms/lab/policies",
+    {
+      kind: "redirect",
+      name: "Bench missing target",
+      targetNodeId: "n-missing",
+      notAfter,
+      spec: { honeypotNodeId: def2Id, proto: 6 },
+    },
+    ADMIN
+  )
+  expect(refusedMissingTarget.status).toBe(404)
+  expect(refusedMissingTarget.body.message).toBe("Active target node not found in realm.")
+  const refusedNoTarget = api(
+    "POST",
+    "/realms/lab/policies",
+    {
+      kind: "redirect",
+      name: "Bench no target",
+      targetNodeId: undefined,
+      notAfter,
+      spec: { honeypotNodeId: def2Id, proto: 6 },
+    },
+    ADMIN
+  )
+  expect(refusedNoTarget.status).toBe(400)
   const created = api(
     "POST",
     "/realms/lab/policies",
@@ -301,6 +328,14 @@ test("extending a honeypot redirect policy requires node-control:write (admin on
   )
   expect(created.status).toBe(200)
   const id = created.body.id as string
+  const updateBogusStatus = api(
+    "PUT",
+    `/realms/lab/policies/${id}`,
+    { status: "bogus", spec: { honeypotNodeId: "n-missing", proto: 6 } },
+    ADMIN
+  )
+  expect(updateBogusStatus.status).toBe(400)
+  expect(api("GET", `/realms/lab/policies/${id}`, undefined, ADMIN).body.spec.honeypotNodeId).toBe(def2Id)
   const updateNonDefenceHp = api(
     "PUT",
     `/realms/lab/policies/${id}`,
@@ -327,6 +362,10 @@ test("extending a honeypot redirect policy requires node-control:write (admin on
   const resumeMissingHp = api("PUT", `/realms/lab/policies/${id}`, { status: "active" }, ADMIN)
   expect(resumeMissingHp.status).toBe(404)
   expect(resumeMissingHp.body.message).toBe("Active honeypot node not found in realm.")
+  const extended = new Date(FIXTURE_NOW + 7_200_000).toISOString()
+  const extendMissingHp = api("POST", `/realms/lab/policies/${id}/extend`, { notAfter: extended }, ADMIN)
+  expect(extendMissingHp.status).toBe(404)
+  expect(extendMissingHp.body.message).toBe("Active honeypot node not found in realm.")
   const restoreHp = api(
     "PUT",
     `/realms/lab/policies/${id}`,
@@ -334,7 +373,6 @@ test("extending a honeypot redirect policy requires node-control:write (admin on
     ADMIN
   )
   expect(restoreHp.status).toBe(200)
-  const extended = new Date(FIXTURE_NOW + 7_200_000).toISOString()
   for (const caller of [MANAGER, SCOPED]) {
     const refused = api("POST", `/realms/lab/policies/${id}/extend`, { notAfter: extended }, caller)
     expect(refused.status).toBe(403)
