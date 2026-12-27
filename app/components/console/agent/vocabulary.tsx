@@ -169,12 +169,11 @@ export function checkInState(task: ApiAgentTask): { tone: Tone; word: string } {
 }
 
 /**
- * The page's one check-in state across the tasks that are on (or one product's
- * task when `onlyTask` is given): overdue if any is, else the latest check-in;
- * none when nothing is on.
+ * The page's one check-in state for `onlyTask` when it is on: overdue if so,
+ * else its latest check-in; null when it is off.
  */
-export function agentCheckIn(tasks: ApiAgentTask[] | undefined, onlyTask?: AgentTask) {
-  const on = (tasks ?? []).filter((t) => (!onlyTask || t.task === onlyTask) && t.enabled)
+export function agentCheckIn(tasks: ApiAgentTask[] | undefined, onlyTask: AgentTask) {
+  const on = (tasks ?? []).filter((t) => t.task === onlyTask && t.enabled)
   if (!on.length) return null
   const overdue = on.find((t) => t.state === "overdue")
   if (overdue) return checkInState(overdue)
@@ -184,9 +183,9 @@ export function agentCheckIn(tasks: ApiAgentTask[] | undefined, onlyTask?: Agent
   return checkInState(latest ?? on[0])
 }
 
-/** Whether any task (or `onlyTask` when given) has checked in: until then the page opens on Setup. */
-export const hasCheckedIn = (tasks: ApiAgentTask[] | undefined, onlyTask?: AgentTask) =>
-  (tasks ?? []).some((t) => (!onlyTask || t.task === onlyTask) && !!t.lastCheckIn)
+/** Whether `onlyTask` has checked in: until then the page opens on Setup. */
+export const hasCheckedIn = (tasks: ApiAgentTask[] | undefined, onlyTask: AgentTask) =>
+  (tasks ?? []).some((t) => t.task === onlyTask && !!t.lastCheckIn)
 
 /** What each task does, as Setup and the turn-on dialog say it. */
 export const TASK_LINE: Record<AgentTask, string> = {
@@ -311,18 +310,14 @@ export function withheldWords(
   on: readonly AgentTask[],
   block: boolean,
   mayHold: readonly string[],
-  onlyTask?: AgentTask
+  onlyTask: AgentTask
 ): string | null {
-  const otherExclusive: Set<string> | null = onlyTask
-    ? (() => {
-        const own = new Set<string>(agentNeeds([onlyTask], onlyTask === "hunt"))
-        const otherTask: AgentTask = onlyTask === "hunt" ? "quantum-safety" : "hunt"
-        return new Set<string>(
-          agentNeeds([otherTask], otherTask === "hunt").filter((s) => !own.has(s))
-        )
-      })()
-    : null
-  const scopedWithheld = otherExclusive ? withheld.filter((s) => !otherExclusive.has(s)) : withheld
+  const own = new Set<string>(agentNeeds([onlyTask], onlyTask === "hunt"))
+  const otherTask: AgentTask = onlyTask === "hunt" ? "quantum-safety" : "hunt"
+  const otherExclusive = new Set<string>(
+    agentNeeds([otherTask], otherTask === "hunt").filter((s) => !own.has(s))
+  )
+  const scopedWithheld = withheld.filter((s) => !otherExclusive.has(s))
   const doing: string[] = []
   for (const r of SERVICE_ACCOUNT_RESOURCE_CATALOGUE) {
     if (scopedWithheld.includes(`${r.id}:read`)) doing.push(`reads ${inSentence(r.label)}`)
@@ -331,8 +326,8 @@ export function withheldWords(
   if (doing.length === 0) return null
   const stops = (needs: readonly string[]) => needs.some((s) => scopedWithheld.includes(s))
   const stopped = [
-    ...on.filter((t) => (!onlyTask || t === onlyTask) && stops(agentNeeds([t], false))).map((t) => inSentence(TASK_WORD[t])),
-    ...(block && (!onlyTask || onlyTask === "hunt") && stops([AGENT_BLOCK_SCOPE]) ? ["blocking nodes"] : []),
+    ...on.filter((t) => t === onlyTask && stops(agentNeeds([t], false))).map((t) => inSentence(TASK_WORD[t])),
+    ...(block && onlyTask === "hunt" && stops([AGENT_BLOCK_SCOPE]) ? ["blocking nodes"] : []),
   ]
   const back = scopedWithheld.some((s) => mayHold.includes(s)) ? ": change its privileges under Manage account." : "."
   return stopped.length > 0
