@@ -4,21 +4,23 @@ test.describe("Manage -> Integrations (PR 5)", () => {
   test("admin can view tabs, add a connector, dry-run compile a mapping, and manage SIEM forwarders", async ({
     page,
   }) => {
+    const viewOf = (listName: string) =>
+      isMobile(page) ? page.getByRole("list", { name: listName }) : page.locator("table")
     await page.goto("/manage/integrations")
     await expect(page.getByRole("heading", { name: "Integrations" })).toBeVisible()
-    await expect(page.getByText("contoso-entra")).toBeVisible()
+    await expect(viewOf("IdP connectors").getByText("contoso-entra")).toBeVisible()
 
     // Dry-run compile preview resolves AnchorIDs without PII.
     await page.getByRole("tab", { name: "Policy mappings" }).click()
-    await expect(page.getByText("finance-readers")).toBeVisible()
-    await page.getByRole("button", { name: "Preview" }).first().click()
+    await expect(viewOf("Policy mappings").getByText("finance-readers")).toBeVisible()
+    await viewOf("Policy mappings").getByRole("button", { name: "Preview" }).first().click()
     await expect(page.getByRole("heading", { name: "Dry-run compile preview" })).toBeVisible()
     await expect(page.getByText(/zero UPNs or group names are published to anchor/i)).toBeVisible()
     await page.getByRole("button", { name: "Close" }).first().click()
 
     // Identity links tab.
     await page.getByRole("tab", { name: "Identity links" }).click()
-    await expect(page.getByText("alice@contoso.example")).toBeVisible()
+    await expect(viewOf("Identity links").getByText("alice@contoso.example")).toBeVisible()
 
     // Realm & workload settings tab.
     await page.getByRole("tab", { name: /Realm/i }).click()
@@ -26,7 +28,7 @@ test.describe("Manage -> Integrations (PR 5)", () => {
 
     // SIEM forwarders tab.
     await page.getByRole("tab", { name: "SIEM forwarders" }).click()
-    await expect(page.getByText("sentinel-primary")).toBeVisible()
+    await expect(viewOf("SIEM forwarders").getByText("sentinel-primary")).toBeVisible()
 
     // Add a new connector.
     await page.getByRole("tab", { name: "Connectors" }).click()
@@ -35,14 +37,15 @@ test.describe("Manage -> Integrations (PR 5)", () => {
     await page.getByLabel("Provider").selectOption("scim")
     await page.getByLabel("Issuer URL").fill("https://example.okta.com/oauth2/default")
     await page.getByRole("dialog").getByRole("button", { name: /Add connector/i }).click()
-    await expect(page.getByText("okta-scim")).toBeVisible()
+    await expect(viewOf("IdP connectors").getByText("okta-scim")).toBeVisible()
   })
 
   test("auditor has read-only access without mutation buttons", async ({ page }) => {
     await asRole(page, "auditor")
     await page.goto("/manage/integrations")
     await expect(page.getByRole("heading", { name: "Integrations" })).toBeVisible()
-    await expect(page.getByText("contoso-entra")).toBeVisible()
+    const connectors = isMobile(page) ? page.getByRole("list", { name: "IdP connectors" }) : page.locator("table")
+    await expect(connectors.getByText("contoso-entra")).toBeVisible()
     await expect(page.getByRole("button", { name: /Add connector/i })).toHaveCount(0)
     await expect(page.getByRole("button", { name: "Sync" })).toHaveCount(0)
   })

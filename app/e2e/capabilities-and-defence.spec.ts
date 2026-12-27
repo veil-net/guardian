@@ -46,7 +46,7 @@ test.describe("capabilities, Defence, split MCP agents, and self-sufficient dial
     const list = isMobile(page) ? page.getByRole("list", { name: "Active defence policies" }) : page.locator("table")
     await expect(list.getByText("SSH slow-trickle tarpit")).toBeVisible()
     // Active defence tab shows overlay CLI policies and excludes local host-defence bindings.
-    await expect(list.getByText("cli-freeze-ws-ops-02")).toBeVisible()
+    await expect(list.getByRole("button", { name: /cli-freeze-ws-ops-02/ })).toBeVisible()
     await expect(list.getByText("cli-rdp-decoy")).toHaveCount(0)
     await expect(list.getByRole("button", { name: /Delete.*cli-freeze-ws-ops-02/ })).toHaveCount(0)
     // Persistent protections have no Extend +1h button or TTL countdown.
