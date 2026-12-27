@@ -2334,7 +2334,7 @@ describe('PoliciesService lease renewal lifecycle, mid-pass expiry, and SQL narr
                   storedRow = {
                     id: POLICY_ID,
                     realmId: String(vals.realmId),
-                    kind: String(vals.kind),
+                    kind: vals.kind as RealmPolicyRow['kind'],
                     name: String(vals.name),
                     targetKey: String(vals.targetKey),
                     targetSecondary:

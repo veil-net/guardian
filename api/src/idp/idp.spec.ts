@@ -388,7 +388,7 @@ describe('PR 5 feature flag & webhook enforcement', () => {
       rekey,
       block,
     } as unknown as RealmControlService;
-    const record = jest.fn(() => Promise.resolve());
+    const record = jest.fn<Promise<void>, [unknown]>(() => Promise.resolve());
     const events = {
       record,
     } as unknown as ControlEventsService;
@@ -1133,6 +1133,7 @@ describe('IdP enforcement retry after transient failure', () => {
     ];
 
     jest.spyOn(idpAdapter, 'createIdpAdapter').mockReturnValue({
+      kind: 'entra',
       syncIdentities: () =>
         Promise.resolve({
           identities: [
@@ -1560,7 +1561,7 @@ describe('IdP localReason recording and code-point-safe sanitizeReason', () => {
     const quarantine = jest.fn(() => Promise.resolve());
     const killFlows = jest.fn(() => Promise.resolve());
     const rekey = jest.fn(() => Promise.resolve());
-    const record = jest.fn(() => Promise.resolve());
+    const record = jest.fn<Promise<void>, [unknown]>(() => Promise.resolve());
     const svc = new IdpEventsService(
       {} as Database,
       {} as IdpService,
@@ -1635,7 +1636,7 @@ describe('IdP localReason recording and code-point-safe sanitizeReason', () => {
       nodeId: '55555555-5555-4555-8555-555555555555',
       externalDeviceId: 'd-1',
     };
-    const record = jest.fn(() => Promise.resolve());
+    const record = jest.fn<Promise<void>, [unknown]>(() => Promise.resolve());
     const svc = new IdpEventsService(
       {
         select: () => ({
@@ -1674,11 +1675,10 @@ describe('IdP localReason recording and code-point-safe sanitizeReason', () => {
         .digest('hex');
 
     await svc.handleWebhook(connector.id, raw, sig, payload, { timestamp: ts });
-    const recorded = record.mock.calls[0]?.[0] as {
-      details?: { reason?: string };
-    };
+    const recorded = record.mock.calls[0]?.[0] as
+      { details?: { reason?: string } } | undefined;
     expect(typeof recorded?.details?.reason).toBe('string');
-    const reason = recorded.details!.reason!;
+    const reason = recorded!.details!.reason!;
     expect(Buffer.byteLength(reason, 'utf8')).toBeLessThanOrEqual(256);
     expect(/[\uD800-\uDFFF]/.test(reason)).toBe(false);
     expect(reason).toBe('a'.repeat(253));
@@ -1748,6 +1748,7 @@ describe('IdP syncConnector externalDeviceId update', () => {
       externalDeviceId: 'dev-new',
     };
     jest.spyOn(idpAdapter, 'createIdpAdapter').mockReturnValue({
+      kind: 'entra',
       syncIdentities: () =>
         Promise.resolve({
           identities: [
