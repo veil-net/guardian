@@ -427,6 +427,8 @@ function refusals(realmId: string): ApiFlowRecord[] {
     overflow: false,
     count: 1,
     stage: "knock",
+    probeDetail: null,
+    payloadSample: null,
     ...rest,
   })
   return [

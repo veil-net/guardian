@@ -273,6 +273,20 @@ test("extending a honeypot redirect policy requires node-control:write (admin on
     ADMIN
   )
   expect(refusedNonDefenceCanary.status).toBe(400)
+  const refusedMissingHoneypot = api(
+    "POST",
+    "/realms/lab/policies",
+    {
+      kind: "redirect",
+      name: "Bench missing honeypot",
+      targetNodeId: def1Id,
+      notAfter,
+      spec: { honeypotNodeId: "n-missing", proto: 6 },
+    },
+    ADMIN
+  )
+  expect(refusedMissingHoneypot.status).toBe(404)
+  expect(refusedMissingHoneypot.body.message).toBe("Active honeypot node not found in realm.")
   const created = api(
     "POST",
     "/realms/lab/policies",
@@ -294,6 +308,7 @@ test("extending a honeypot redirect policy requires node-control:write (admin on
     ADMIN
   )
   expect(updateNonDefenceHp.status).toBe(400)
+  expect(String(updateNonDefenceHp.body.message)).toContain("does not have the defence capability enabled")
   const updateMissingHp = api(
     "PUT",
     `/realms/lab/policies/${id}`,
@@ -301,6 +316,24 @@ test("extending a honeypot redirect policy requires node-control:write (admin on
     ADMIN
   )
   expect(updateMissingHp.status).toBe(404)
+  expect(updateMissingHp.body.message).toBe("Active honeypot node not found in realm.")
+  const pauseMissingHp = api(
+    "PUT",
+    `/realms/lab/policies/${id}`,
+    { status: "paused", spec: { honeypotNodeId: "n-missing", proto: 6 } },
+    ADMIN
+  )
+  expect(pauseMissingHp.status).toBe(200)
+  const resumeMissingHp = api("PUT", `/realms/lab/policies/${id}`, { status: "active" }, ADMIN)
+  expect(resumeMissingHp.status).toBe(404)
+  expect(resumeMissingHp.body.message).toBe("Active honeypot node not found in realm.")
+  const restoreHp = api(
+    "PUT",
+    `/realms/lab/policies/${id}`,
+    { status: "active", spec: { honeypotNodeId: def2Id, proto: 6 } },
+    ADMIN
+  )
+  expect(restoreHp.status).toBe(200)
   const extended = new Date(FIXTURE_NOW + 7_200_000).toISOString()
   for (const caller of [MANAGER, SCOPED]) {
     const refused = api("POST", `/realms/lab/policies/${id}/extend`, { notAfter: extended }, caller)

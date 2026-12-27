@@ -909,9 +909,12 @@ export function createFixturePolicies(deps: FixturePoliciesDeps) {
         if (specErr) throw deps.refusal(400, specErr)
         if (kind === "redirect") {
           const hpId = String(spec.honeypotNodeId ?? "")
-          const hpNode = hpId ? findNode(realmId, hpId) : null
-          if (!hpId || hpId.toLowerCase() === targetNodeId?.toLowerCase() || !hpNode) {
+          if (!hpId || hpId.toLowerCase() === targetNodeId?.toLowerCase()) {
             throw deps.refusal(400, "redirect requires a different active honeypotNodeId in this realm.")
+          }
+          const hpNode = findNode(realmId, hpId)
+          if (!hpNode) {
+            throw deps.refusal(404, "Active honeypot node not found in realm.")
           }
           if (!hpNode.defense) {
             throw deps.refusal(400, `Honeypot node "${hpNode.name}" does not have the defence capability enabled.`)
@@ -1001,17 +1004,28 @@ export function createFixturePolicies(deps: FixturePoliciesDeps) {
           const specErr = validateFixtureSpec(row.kind, nextSpec, row.targetNodeId)
           if (specErr) throw deps.refusal(400, specErr)
         }
-        if (row.kind === "redirect" && (isRecord(body.spec) || (body.status ?? row.status) === "active")) {
-          const hpId = typeof nextSpec.honeypotNodeId === "string" ? nextSpec.honeypotNodeId : ""
-          const hpNode = hpId ? findNode(realmId, hpId) : null
-          if (!hpId || (row.targetNodeId && hpId.toLowerCase() === row.targetNodeId.toLowerCase())) {
-            throw deps.refusal(400, "honeypotNodeId must differ from targetNodeId.")
+        if ((body.status ?? row.status) === "active") {
+          if (row.targetNodeId) {
+            const targetNode = findNode(realmId, row.targetNodeId)
+            if (!targetNode) {
+              throw deps.refusal(404, "Active target node not found in realm.")
+            }
+            if ((row.kind === "canary" || ACTIVE_DEFENSE_KINDS.has(row.kind)) && !targetNode.defense) {
+              throw deps.refusal(400, `Target node "${targetNode.name}" does not have the defence capability enabled.`)
+            }
           }
-          if (!hpNode) {
-            throw deps.refusal(404, "Active honeypot node not found in realm.")
-          }
-          if (!hpNode.defense) {
-            throw deps.refusal(400, `Honeypot node "${hpNode.name}" does not have the defence capability enabled.`)
+          if (row.kind === "redirect") {
+            const hpId = typeof nextSpec.honeypotNodeId === "string" ? nextSpec.honeypotNodeId : ""
+            const hpNode = hpId ? findNode(realmId, hpId) : null
+            if (!hpId || (row.targetNodeId && hpId.toLowerCase() === row.targetNodeId.toLowerCase())) {
+              throw deps.refusal(400, "honeypotNodeId must differ from targetNodeId.")
+            }
+            if (!hpNode) {
+              throw deps.refusal(404, "Active honeypot node not found in realm.")
+            }
+            if (!hpNode.defense) {
+              throw deps.refusal(400, `Honeypot node "${hpNode.name}" does not have the defence capability enabled.`)
+            }
           }
         }
         const nextNotAfter =
