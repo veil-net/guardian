@@ -220,7 +220,7 @@ Guardian must never:
 - **Expose an unauthenticated enrolment route.** Nodes are commissioned by operators and installed via `conflux enrol`.
 - **Require `conflux` to understand a new manifest field without a coordinated release** (§1).
 - **Expose identity seeds, renewal secrets, or collector secrets outside manifest endpoints** (commissioning response, `GET /realms/:id/nodes/:id/manifest`, and the single response creating a CLI control manifest).
-- **Grant overlay control capabilities (`BLOCK`, `TAINT`, `SUBNETS`, `TELEMETRY`, `POLICY`, `DATA`) to fleet node manifests.**
+- **Grant realm control capabilities (`BLOCK`, `TAINT`, `SUBNETS`, `TELEMETRY`, `POLICY`, `DATA`, `ALL`) to fleet node manifests.** (`CAPABILITY_DEFENSE` is granted only to nodes commissioned with `defense: true`, following `anchor`'s design.)
 
 ---
 

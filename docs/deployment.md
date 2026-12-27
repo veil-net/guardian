@@ -738,6 +738,11 @@ for data-plane ACL, freeze, and bucket actions.
 `idp_policy_mappings`, `idp_realm_settings`, and `siem_forwarders` (all empty
 and unused while `GUARDIAN_IDP_CONNECTORS=off`, the default), and widens the
 `control_events` action check constraint for IdP and SIEM actions.
+`0027_persistent_active_defense` strictly relaxes the
+`realm_policies_active_defense_ttl` check constraint so active-defense kinds
+(`tarpit`, `mirage`, `freeze-egress`, `redirect`) may store `not_after = NULL`
+for persistent protections (no data backfill required; `PoliciesService` renews
+their rolling 7-day wire lease automatically).
 
 If you intentionally need to reset Guardian's database while preserving
 Keycloak and `secrets/guardian_credential`, export audit CSVs and dump audit

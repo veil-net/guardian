@@ -3269,11 +3269,13 @@ export type EvidencePackRow = typeof evidencePacks.$inferSelect;
 
 /**
  * Policy kinds replicated over `anchor/policy/1`.
- * Active Defense kinds (`tarpit`, `mirage`, `freeze-egress`, `redirect`) — as
- * well as `data-freeze` entries targeting a suspect (`targetSecondary <> ''`)
- * or decoy bucket (`spec->>'decoyBucket'`) — require a non-null `notAfter` TTL
- * at the database boundary so automated or operator deception/isolation rules
- * always expire on their own.
+ * Active Defense kinds (`tarpit`, `mirage`, `freeze-egress`, `redirect`) allow
+ * `notAfter = NULL` (persistent protections, migrated in `0027`) because
+ * `PoliciesService` maintains a rolling 7-day wire lease on `anchord`.
+ * `data-freeze` entries targeting a suspect (`targetSecondary <> ''`) or decoy
+ * bucket (`spec->>'decoyBucket'`) still require a non-null `notAfter` TTL at
+ * the database boundary so automated or operator data freezes always expire on
+ * their own.
  */
 export type RealmPolicyKind =
   | 'rules'

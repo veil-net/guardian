@@ -78,8 +78,14 @@ forks, and no paid tier anywhere.
   - A node credential is clamped to its **sub-realm's** delegation, never to
     guardian's delegation from above.
   - Revocation is refusing to renew. Guardian never issues `CapAdmin` or a
-    stop-order capability, and no node credential carries any power. A block
-    covers the window until a revoked node's credential lapses.
+    stop-order capability, and no fleet node credential carries `TELEMETRY`,
+    `BLOCK`, `TAINT`, `SUBNETS`, `POLICY`, `DATA`, or `ALL`. Nodes commissioned
+    with `defense: true` (whether networking nodes with defence enabled or
+    dedicated defence nodes) carry `CAPABILITY_DEFENSE`, adapting to anchor's
+    intentional design (where `CAPABILITY_DEFENSE` covers `host-defense`
+    telemetry and the 5 active-defense RPCs, while DNS canary writes require
+    both `CAPABILITY_POLICY` and `CAPABILITY_DEFENSE`). A block covers the
+    window until a revoked node's credential lapses.
   - **Realm control:** sub-realms are delegated every power. Each realm's admin
     node (once the observer) is made with the realm, starts with the API and
     holds telemetry standing; block, taint and subnets are given to it for ten
