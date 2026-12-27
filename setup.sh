@@ -2642,13 +2642,11 @@ info "openssl $(openssl version | awk '{print $2}')"
 # the API's own anchord comes out of and what GET /conflux hands to every machine
 # this guardian commissions. The channel is `latest`, the production release
 # (conflux's, with anchor's `latest`), unless a run names the other: --channel
-# dev-latest is conflux's dev build, with anchor's `dev-latest`, pinned to the
-# dev genesis. A channel once named stays, as a conflux once given does: a
-# later run that names neither builds for the channel the deployment already
-# runs, rather than putting a stack whose credential descends from one genesis
-# on an anchord pinned to the other, which the API refuses to boot on. The
-# image keeps the channel, and the API's updater follows it from then on
-# (GUARDIAN_CONFLUX_UPDATES).
+# dev-latest is conflux's dev build, with anchor's `dev-latest` (both channels
+# pin to the single production genesis). A channel once named stays, as a
+# conflux once given does: a later run that names neither builds for the
+# channel the deployment already runs. The image keeps the channel, and the
+# API's updater follows it from then on (GUARDIAN_CONFLUX_UPDATES).
 #
 # Or --conflux: a conflux given, for CI -- which builds one around a pair pinned
 # to its own tree (ci/tree/) -- and for an install with no way out to GitHub.

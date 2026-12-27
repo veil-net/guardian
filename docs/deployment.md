@@ -738,6 +738,8 @@ for data-plane ACL, freeze, and bucket actions.
 `idp_policy_mappings`, `idp_realm_settings`, and `siem_forwarders` (all empty
 and unused while `GUARDIAN_IDP_CONNECTORS=off`, the default), and widens the
 `control_events` action check constraint for IdP and SIEM actions.
+`0026_add_node_defense` adds the `defense` boolean column (`DEFAULT false NOT
+NULL`) to `nodes`.
 `0027_persistent_active_defense` strictly relaxes the
 `realm_policies_active_defense_ttl` check constraint so active-defense kinds
 (`tarpit`, `mirage`, `freeze-egress`, `redirect`) may store `not_after = NULL`
@@ -752,11 +754,11 @@ tables first, then recreate the `guardian` database:
 # Optional: archive audit tables before resetting
 docker compose exec -T postgres pg_dump -U postgres -d guardian --data-only \
   -t account_events -t service_account_events -t control_events -t pki_events -t node_renewals \
-  -t keycloak_events -t audit_state \
+  -t keycloak_events -t audit_state -t signing_keys -t data_op_records \
   -t evidence_packs -t evidence_downloads -t access_reviews -t access_review_items \
   -t audit_test_transitions -t audit_test_settings \
   -t audits -t audit_members -t audit_requests -t audit_request_comments \
-  -t agent_narratives \
+  -t finding_events -t agent_narratives \
   | gzip > guardian-records-$(date -u +%F).sql.gz
 
 docker compose stop api

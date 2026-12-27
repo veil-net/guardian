@@ -297,9 +297,12 @@ services:
       # every manifest issued.
       GUARDIAN_OTLP_ENDPOINT: "${GUARDIAN_OTLP_ENDPOINT:-}"
       # The CA every export block then carries for nodes to verify caddy with,
-      # so a machine needs nothing installed to export. Derived by setup.sh: the
-      # stack's own under GUARDIAN_TLS=internal, empty for a certificate the
-      # system roots verify.
+      # so a machine needs nothing installed to export. Derived by setup.sh:
+      # the stack's own CA under GUARDIAN_TLS=internal, the supplied enterprise
+      # CA under GUARDIAN_TLS=own with GUARDIAN_TLS_CA, and empty under
+      # GUARDIAN_TLS=acme, publicly trusted GUARDIAN_TLS=own without
+      # GUARDIAN_TLS_CA, or GUARDIAN_INGRESS=cloudflare (where Cloudflare's
+      # public edge certificate is verified by OS roots).
       GUARDIAN_OTLP_CA_FILE: "${GUARDIAN_OTLP_CA_FILE:-}"
 
       GUARDIAN_COLLECTOR_TOKENS: /srv/app/collector/nodes.tokens
