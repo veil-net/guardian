@@ -781,7 +781,9 @@ export class PoliciesService
     const sensitive = collectPolicySpecTaints(kind, existing.spec);
     let reached = 0;
 
-    if (existing.status === 'active' && !isPast(existing.notAfter)) {
+    const wireDeleted =
+      existing.status === 'active' && !isPast(existing.notAfter);
+    if (wireDeleted) {
       reached = await this.runPolicyAction(
         realmId,
         existing.targetNodeId,
@@ -805,6 +807,11 @@ export class PoliciesService
     }
 
     const deletedAt = new Date();
+    const casUpdatedAt =
+      expectedUpdatedAt ??
+      (wireDeleted && existing.updatedAt instanceof Date
+        ? existing.updatedAt
+        : undefined);
     const updated = await this.updateRow(
       existing.id,
       {
@@ -816,17 +823,18 @@ export class PoliciesService
         updatedByUsername: actor.username,
       },
       ['active', 'paused', 'expired'],
-      expectedUpdatedAt ??
-        (existing.updatedAt instanceof Date ? existing.updatedAt : undefined),
+      casUpdatedAt,
     );
     if (!updated) {
-      if (expectedUpdatedAt) {
-        await this.reconcileWireToDb(
-          realmId,
-          kind,
-          existing.targetKey,
-          existing.spec,
-        );
+      if (wireDeleted || expectedUpdatedAt) {
+        if (wireDeleted) {
+          await this.reconcileWireToDb(
+            realmId,
+            kind,
+            existing.targetKey,
+            existing.spec,
+          );
+        }
         throw new ConflictException(
           'Policy changed concurrently; please reload and retry.',
         );

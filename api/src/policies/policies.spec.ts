@@ -2446,4 +2446,61 @@ describe('PoliciesService lease renewal lifecycle, mid-pass expiry, and SQL narr
       jest.useRealTimers();
     }
   });
+
+  it('reconciles wire and reports concurrent change when removeUnlocked loses CAS after deleteOnWire, and tolerates sweepExpiredInDb when wireDeleted is false', async () => {
+    const h = makeHarness();
+    const created = await h.service.create(
+      REALM_ID,
+      {
+        kind: 'tarpit',
+        name: 'Race delete tarpit',
+        targetNodeId: NODE_A,
+        notAfter: new Date(Date.now() + 3_600_000).toISOString(),
+        spec: {
+          id: 'tp-del-race',
+          windowSize: 16,
+          banner: '',
+          trickleIntervalMs: 0,
+        },
+      },
+      ACTOR,
+      true,
+      true,
+    );
+
+    const repo = h.service as unknown as {
+      updateRow: (
+        policyId: string,
+        patch: Partial<RealmPolicyRow>,
+        allowedStatuses?: readonly RealmPolicyStatus[],
+        expectedUpdatedAt?: Date,
+      ) => Promise<RealmPolicyRow | null>;
+    };
+    const reconcileSpy = jest.spyOn(
+      h.service as unknown as { reconcileWireToDb: () => Promise<void> },
+      'reconcileWireToDb',
+    );
+    const baseUpdate = repo.updateRow;
+    const updateSpy = jest.spyOn(repo, 'updateRow');
+    updateSpy.mockResolvedValueOnce(null);
+
+    await expect(
+      h.service.remove(REALM_ID, created.id, ACTOR, true),
+    ).rejects.toThrow('Policy changed concurrently; please reload and retry.');
+    expect(reconcileSpy).toHaveBeenCalledTimes(1);
+    expect(updateSpy.mock.calls[0]?.[3]).toBeInstanceOf(Date);
+
+    // Expired row (wireDeleted === false) with no expectedUpdatedAt: sweepExpiredInDb
+    // bumps updatedAt and sets status='expired', which must NOT fail remove().
+    const row = h.rows.find((r) => r.id === created.id)!;
+    const expiredAt = new Date(Date.now() - 60_000);
+    row.notAfter = expiredAt;
+    row.status = 'expired';
+    row.updatedAt = new Date(row.updatedAt.getTime() + 5_000);
+    updateSpy.mockImplementationOnce(baseUpdate);
+    await expect(
+      h.service.remove(REALM_ID, created.id, ACTOR, true),
+    ).resolves.toMatchObject({ id: created.id, status: 'deleted', reached: 0 });
+    expect(updateSpy.mock.calls[1]?.[3]).toBeUndefined();
+  });
 });
