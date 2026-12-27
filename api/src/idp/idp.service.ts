@@ -900,18 +900,14 @@ export class IdpService {
               ...(revChanged
                 ? {
                     revocationEnforcementPending: revDispatched
-                      ? nextRevocationPending
-                        ? idpIdentityLinks.userDisabled
-                        : false
+                      ? false
                       : staleRevClear,
                   }
                 : {}),
               ...(postureChanged
                 ? {
                     postureEnforcementPending: postureDispatched
-                      ? nextPosturePending
-                        ? postureFailGuard
-                        : false
+                      ? false
                       : link.postureState === 'non_compliant' &&
                           row.autoQuarantineOnNonCompliant &&
                           link.userDisabled
