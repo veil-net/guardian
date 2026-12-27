@@ -8,7 +8,9 @@ import type { SealService } from '../crypto/seal.service';
 import type { Database } from '../database/database.module';
 import * as schema from '../database/schema';
 import { certificatesCsv } from './pki.controller';
-import type { CertificateView } from './pki.dto';
+import { plainToInstance } from 'class-transformer';
+import { validate } from 'class-validator';
+import { IssueDto, WatchEndpointDto, type CertificateView } from './pki.dto';
 import { EndpointsService } from './pki.endpoints';
 import {
   algorithmOf,
@@ -587,5 +589,305 @@ describe('csrOverrideArgs', () => {
         'DNS:old.example.gov',
       ]),
     ).toEqual(['--subject', 'CN=override.example.gov,O=Ops']);
+  });
+});
+
+describe('PKI regressions: replacedBy, republishDue stopping, slug retry, and DTO validation', () => {
+  it('picks the newest issuedAt for replacedBy in certificates() even when an earlier replacement has a later notAfter', async () => {
+    const authId = '11111111-1111-4111-8111-111111111111';
+    const baseCert = {
+      authorityId: authId,
+      commonName: 'svc.example.gov',
+      subject: 'CN=svc.example.gov',
+      names: ['svc.example.gov'],
+      profile: 'server' as const,
+      keyAlgorithm: 'ML-DSA-65',
+      keyClass: 'pqc' as const,
+      signature: 'ML-DSA-65',
+      authentication: 'pqc' as const,
+      notBefore: new Date('2026-01-01T00:00:00Z'),
+      revokedAt: null,
+      revocationReason: null,
+      keyOrigin: 'generated' as const,
+      issuedBySubject: 'sub-1',
+      issuedByUsername: 'alice',
+      pem: 'PEM',
+    };
+    // Returned ordered by notAfter asc (matching SQL):
+    // - original expires 2026-06-01
+    // - NEWER replacement (issued May 1) has shorter lifetime -> expires 2026-07-01 (comes BEFORE older replacement!)
+    // - OLDER replacement (issued Apr 1) has longer lifetime -> expires 2026-09-01 (comes LAST!)
+    const certRows = [
+      {
+        ...baseCert,
+        serial: '01',
+        replaces: null,
+        issuedAt: new Date('2026-01-01T00:00:00Z'),
+        notAfter: new Date('2026-06-01T00:00:00Z'),
+      },
+      {
+        ...baseCert,
+        serial: '03-newer',
+        replaces: '01',
+        issuedAt: new Date('2026-05-01T00:00:00Z'),
+        notAfter: new Date('2026-07-01T00:00:00Z'),
+      },
+      {
+        ...baseCert,
+        serial: '02-older',
+        replaces: '01',
+        issuedAt: new Date('2026-04-01T00:00:00Z'),
+        notAfter: new Date('2026-09-01T00:00:00Z'),
+      },
+    ];
+    let selectIdx = 0;
+    const db = {
+      select: () => ({
+        from: () => {
+          const idx = ++selectIdx;
+          if (idx === 1) {
+            return {
+              where: () => ({
+                orderBy: () => Promise.resolve(certRows),
+              }),
+            };
+          }
+          if (idx === 2) {
+            return Promise.resolve([
+              {
+                id: authId,
+                name: 'Ops',
+                intermediate: false,
+                by: 'sub-1',
+              },
+            ]);
+          }
+          return { where: () => Promise.resolve([]) };
+        },
+      }),
+    } as unknown as Database;
+
+    const svc = new PkiService(
+      db,
+      {} as SealService,
+      {} as CertTool,
+      {} as ConfigService,
+      {} as AnchorBinary,
+      {} as EndpointsService,
+    );
+    const list = await svc.certificates();
+    expect(list.find((c) => c.serial === '01')?.replacedBy).toBe('03-newer');
+  });
+
+  it('stops republishDue() loop immediately when onApplicationShutdown sets stopping', async () => {
+    const past = new Date(Date.now() - 86_400_000);
+    const dueRows = [
+      {
+        id: '11111111-1111-4111-8111-111111111111',
+        name: 'CA One',
+        crlPublishedAt: past,
+        crlNextUpdate: past,
+      },
+      {
+        id: '22222222-2222-4222-8222-222222222222',
+        name: 'CA Two',
+        crlPublishedAt: past,
+        crlNextUpdate: past,
+      },
+    ];
+    const db = {
+      select: () => ({
+        from: () => Promise.resolve(dueRows),
+      }),
+    } as unknown as Database;
+    const tool = {
+      unavailable: jest.fn(() => Promise.resolve(null)),
+    } as unknown as CertTool;
+    const svc = new PkiService(
+      db,
+      {} as SealService,
+      tool,
+      {} as ConfigService,
+      {} as AnchorBinary,
+      {} as EndpointsService,
+    );
+    const published: string[] = [];
+    jest.spyOn(svc, 'publishCrl').mockImplementation(async (id: string) => {
+      published.push(id);
+      await svc.onApplicationShutdown();
+      return {} as never;
+    });
+
+    await svc.republishDue();
+    expect(published).toEqual(['11111111-1111-4111-8111-111111111111']);
+  });
+
+  it('retries freeSlug on cert_authorities_slug_unique 23505 instead of failing with duplicate name', async () => {
+    const takenSlugs = new Set<string>();
+    let insertAttempt = 0;
+    const fakeRow = {
+      id: '11111111-1111-4111-8111-111111111111',
+      name: 'Ops CA',
+      slug: 'ops-ca-2',
+      organization: null,
+      purpose: null,
+      intermediate: false,
+      leafDays: 90,
+      crlDays: 7,
+      tiers: [],
+      crlNumber: 1,
+      crlPublishedAt: new Date(),
+      crlNextUpdate: new Date(Date.now() + 7 * 86_400_000),
+      createdAt: new Date(),
+      createdBySubject: 'sub-1',
+      createdByUsername: 'alice',
+    };
+    const db = {
+      select: () => ({
+        from: () => ({
+          where: () => Promise.resolve([]),
+        }),
+      }),
+      transaction: async <T>(fn: (tx: unknown) => Promise<T>): Promise<T> => {
+        insertAttempt++;
+        const tx = {
+          insert: () => ({
+            values: (vals: { slug?: string }) => ({
+              returning: () => {
+                if (insertAttempt === 1) {
+                  takenSlugs.add(vals.slug ?? 'ops-ca');
+                  const pgErr = Object.assign(new Error('duplicate slug'), {
+                    code: '23505',
+                    constraint: 'cert_authorities_slug_unique',
+                  });
+                  return Promise.reject(pgErr);
+                }
+                return Promise.resolve([{ ...fakeRow, slug: vals.slug }]);
+              },
+            }),
+          }),
+        };
+        return fn(tx);
+      },
+    } as unknown as Database;
+
+    const svc = new PkiService(
+      db,
+      {
+        seal: () => ({ v: 1, iv: 'a', tag: 'b', ct: 'c' }),
+      } as unknown as SealService,
+      {
+        unavailable: () => Promise.resolve(null),
+        run: jest.fn().mockResolvedValue(''),
+      } as unknown as CertTool,
+      {
+        getOrThrow: () => 'https://guardian.example',
+      } as unknown as ConfigService,
+      {} as AnchorBinary,
+      {} as EndpointsService,
+    );
+    jest
+      .spyOn(
+        svc as unknown as { freeSlug: (n: string) => Promise<string> },
+        'freeSlug',
+      )
+      .mockImplementation(() =>
+        Promise.resolve(takenSlugs.has('ops-ca') ? 'ops-ca-2' : 'ops-ca'),
+      );
+    jest
+      .spyOn(
+        svc as unknown as {
+          refusals: (
+            _m: unknown,
+            fn: () => Promise<unknown>,
+          ) => Promise<unknown>;
+        },
+        'refusals',
+      )
+      .mockResolvedValue({
+        files: {
+          rootPem: 'ROOT',
+          rootKey: 'KEY',
+          intermediatePem: null,
+          intermediateKey: null,
+          settings: '{}',
+          indexJson: '[]',
+          crlPem: 'CRL',
+          rootCrlPem: null,
+        },
+        tiers: [],
+        crl: {
+          number: 1,
+          publishedAt: new Date(),
+          nextUpdate: new Date(Date.now() + 7 * 86_400_000),
+        },
+      });
+    jest
+      .spyOn(
+        svc as unknown as { authorityView: (r: unknown) => unknown },
+        'authorityView',
+      )
+      .mockImplementation((r) => r);
+
+    const view = (await svc.createAuthority(
+      { name: 'Ops CA', intermediate: false, leafDays: 90, crlDays: 7 },
+      { subject: 'sub-1', username: 'alice', sourceAddr: null },
+    )) as unknown as { slug: string };
+    expect(insertAttempt).toBe(2);
+    expect(view.slug).toBe('ops-ca-2');
+  });
+
+  it('rejects empty IssueDto.names and validates IP literals via isIP (rejecting ports, zone IDs, and malformed IPs)', async () => {
+    const baseIssue = {
+      authorityId: '11111111-1111-4111-8111-111111111111',
+      algorithm: 'ml-dsa-65',
+      passphrase: 'long-enough-passphrase',
+      commonName: 'svc.example.gov',
+      profile: 'server',
+    };
+
+    // names: [] must be rejected by @ArrayMinSize(1)
+    const emptyNames = plainToInstance(IssueDto, { ...baseIssue, names: [] });
+    expect((await validate(emptyNames)).length).toBeGreaterThan(0);
+
+    // Malformed IPs / ports / zone IDs must be rejected on IssueDto.names and WatchEndpointDto
+    for (const bad of [
+      '1.2.3.4:443',
+      ':::',
+      'fe80::1%eth0',
+      '999.999.999.999',
+      '1.2.3',
+    ]) {
+      const badIssue = plainToInstance(IssueDto, {
+        ...baseIssue,
+        names: [bad],
+      });
+      expect((await validate(badIssue)).length).toBeGreaterThan(0);
+
+      const badHost = plainToInstance(WatchEndpointDto, {
+        host: bad,
+        port: 443,
+      });
+      expect((await validate(badHost)).length).toBeGreaterThan(0);
+
+      const badSni = plainToInstance(WatchEndpointDto, {
+        host: 'example.gov',
+        port: 443,
+        serverName: bad,
+      });
+      expect((await validate(badSni)).length).toBeGreaterThan(0);
+    }
+
+    // Valid DNS, wildcard DNS (IssueDto only), IPv4, IPv6 must pass
+    const validIssue = plainToInstance(IssueDto, {
+      ...baseIssue,
+      names: ['svc.example.gov', '*.example.gov', '192.0.2.1', '2001:db8::1'],
+    });
+    expect(await validate(validIssue)).toHaveLength(0);
+
+    for (const good of ['svc.example.gov', '192.0.2.1', '2001:db8::1']) {
+      const ok = plainToInstance(WatchEndpointDto, { host: good, port: 443 });
+      expect(await validate(ok)).toHaveLength(0);
+    }
   });
 });
