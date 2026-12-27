@@ -275,4 +275,36 @@ describe('GuardianScheduler', () => {
     await destroying2;
     expect(renewDelegation2).not.toHaveBeenCalled();
   });
+
+  it('skips outbound renewal when stopped while realms.root() is pending', async () => {
+    let finishRoot!: (v: { notAfter: Date }) => void;
+    const root = jest.fn(
+      () => new Promise<{ notAfter: Date }>((resolve) => (finishRoot = resolve)),
+    );
+    const renewDelegation = jest.fn(() =>
+      Promise.resolve<RenewalOutcome>({ renewed: true }),
+    );
+    const scheduler = new GuardianScheduler(
+      {
+        renewDelegation,
+        checking: false,
+        exclusively: <T>(work: () => Promise<T>) => new Turns().run(work),
+      } as unknown as GuardianService,
+      {
+        adopted: jest.fn(() => Promise.resolve(true)),
+        renewDelegations: jest.fn(() => Promise.resolve(0)),
+        root,
+      } as unknown as RealmService,
+      { getOrThrow: () => 0 } as unknown as ConfigService,
+    );
+
+    const ticking = scheduler.tick();
+    await new Promise((resolve) => setImmediate(resolve));
+    const destroying = scheduler.onModuleDestroy();
+    finishRoot({ notAfter: new Date(Date.now() - HOUR) });
+    expect(await ticking).toBe(TICK);
+    await destroying;
+    expect(root).toHaveBeenCalledTimes(1);
+    expect(renewDelegation).not.toHaveBeenCalled();
+  });
 });
