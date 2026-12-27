@@ -612,4 +612,55 @@ test.describe("capabilities, Defence, split MCP agents, and self-sufficient dial
     await expect(page.getByRole("button", { name: "Acquire new credentials" })).toBeVisible()
     await expect(page.locator("body")).not.toContainText("CAPABILITY_")
   })
+
+  test("Defence nodes table groups repeated bindings by (kind, source) with ×N count", async ({ page }) => {
+    test.skip(isMobile(page), "desktop table badges")
+    const mkBinding = (id: string, kind: "canary" | "tarpit" | "host-defense", source: "cli" | "guardian") => ({
+      id,
+      nodeId: "n-gateway-1",
+      nodeName: "gateway-1",
+      realmId: "office",
+      kind,
+      layer: source === "cli" ? "host" : "active",
+      scope: "node",
+      title: id,
+      source,
+      managed: source === "guardian",
+      status: "active",
+      target: "10.20.0.1:445",
+      config: [],
+      notAfter: null,
+      ttlLabel: source === "cli" ? "CLI-managed" : "Persistent",
+      ttlPct: 100,
+      catches24h: 0,
+    })
+    await page.route(/\/api\/guardian\/defence\/overview(\?.*)?$/, (route) =>
+      route.fulfill({
+        json: {
+          bindings: [
+            mkBinding("c-1", "canary", "cli"),
+            mkBinding("c-2", "canary", "cli"),
+            mkBinding("c-3", "canary", "cli"),
+            mkBinding("t-1", "tarpit", "cli"),
+            mkBinding("t-2", "tarpit", "cli"),
+            mkBinding("h-1", "host-defense", "cli"),
+            mkBinding("g-1", "canary", "guardian"),
+          ],
+          catches: [],
+          totalCatches24h: 0,
+          catchesByNode24h: {},
+          hostDefenseByNode: {},
+        },
+      }),
+    )
+    await page.goto("/defence/nodes")
+    const row = page.locator("tbody tr", { hasText: "gateway-1" })
+    await expect(row).toBeVisible()
+    const badges = row.locator("[data-slot=badge]")
+    await expect(badges).toHaveCount(4)
+    await expect(badges.nth(0)).toHaveText("Canary · CLI ×3")
+    await expect(badges.nth(1)).toHaveText("Tarpit · CLI ×2")
+    await expect(badges.nth(2)).toHaveText("Host defence · CLI")
+    await expect(badges.nth(3)).toHaveText("Canary")
+  })
 })

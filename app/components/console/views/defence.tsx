@@ -1739,6 +1739,25 @@ export function DefenceNodesView() {
   )
 }
 
+function groupNodeBindings(
+  nodeBindings: ApiDefenceBinding[],
+): { key: string; kind: DefenceMechanism; source: ApiDefenceBinding["source"]; count: number }[] {
+  const groups = new Map<
+    string,
+    { key: string; kind: DefenceMechanism; source: ApiDefenceBinding["source"]; count: number }
+  >()
+  for (const b of nodeBindings) {
+    const key = `${b.kind}:${b.source}`
+    const existing = groups.get(key)
+    if (existing) {
+      existing.count += 1
+    } else {
+      groups.set(key, { key, kind: b.kind, source: b.source, count: 1 })
+    }
+  }
+  return [...groups.values()]
+}
+
 function DefenceNodesInner() {
   const g = useConsole()
   const [params, set, scope] = useScopedParams(parseDefenceNodesParams, defenceNodesHref)
@@ -1909,10 +1928,11 @@ function DefenceNodesInner() {
                         <TableCell className={tableCell}>
                           {nodeBindings.length || liveCli > 0 ? (
                             <div className="flex flex-wrap gap-1.5">
-                              {nodeBindings.map((b) => (
-                                <Badge key={b.id} variant="outline" className={toneBadge.muted}>
-                                  {MECH_LABEL[b.kind]}
-                                  {b.source === "cli" ? " · CLI" : ""}
+                              {groupNodeBindings(nodeBindings).map((gItem) => (
+                                <Badge key={gItem.key} variant="outline" className={toneBadge.muted}>
+                                  {MECH_LABEL[gItem.kind]}
+                                  {gItem.source === "cli" ? " · CLI" : ""}
+                                  {gItem.count > 1 && <span className="tabular-nums"> ×{gItem.count}</span>}
                                 </Badge>
                               ))}
                               {liveCli > 0 && !nodeBindings.some((b) => b.source === "cli") && (
