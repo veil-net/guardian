@@ -3013,4 +3013,139 @@ describe('buildDefenceOverview', () => {
     expect(perPeer?.catches24h).toBe(0);
     expect(realmWide?.catches24h).toBe(5);
   });
+
+  it('requires matching ruleId for non-dns CLI wire entries when refusal carries a ruleId', async () => {
+    const now = new Date('2026-12-27T12:00:00.000Z');
+    const ANCHOR_WS2 = `anchor${'b'.repeat(51)}q`;
+    const ANCHOR_SUSPECT = `anchor${'c'.repeat(51)}q`;
+    const sinceNanos = BigInt(now.getTime() - 3_600_000) * 1_000_000n;
+    const client = {
+      listCanaries: jest.fn().mockResolvedValue({
+        entries: [
+          {
+            target: ANCHOR_WS2,
+            issuer: 'cli-op-1',
+            sinceUnixNanos: sinceNanos,
+            notAfterUnixNanos: 0n,
+            policy: {
+              rules: [
+                {
+                  id: '',
+                  dstPrefix: '10.0.0.2/32',
+                  proto: 6,
+                  portMin: 445,
+                  portMax: 445,
+                  action: 1,
+                  banner: '',
+                  autoQuarantine: false,
+                  autoQuarantineTtlSec: 0,
+                },
+              ],
+            },
+          },
+          {
+            target: '',
+            issuer: 'cli-op-2',
+            sinceUnixNanos: sinceNanos,
+            notAfterUnixNanos: 0n,
+            policy: {
+              rules: [
+                {
+                  id: 'realm-canary',
+                  dstPrefix: '10.0.0.2/32',
+                  proto: 6,
+                  portMin: 445,
+                  portMax: 445,
+                  action: 1,
+                  banner: '',
+                  autoQuarantine: false,
+                  autoQuarantineTtlSec: 0,
+                },
+              ],
+            },
+          },
+        ],
+      }),
+      listTarpits: jest.fn().mockResolvedValue({
+        entries: [
+          {
+            suspect: ANCHOR_SUSPECT,
+            issuer: 'cli-op-3',
+            sinceUnixNanos: sinceNanos,
+            notAfterUnixNanos: 0n,
+            policy: {
+              id: '',
+              dstPrefix: '10.0.0.3/32',
+              portMin: 22,
+              portMax: 22,
+              windowSize: 16,
+              banner: '',
+              trickleIntervalMs: 1000,
+              mode: 3,
+              jitterPct: 0,
+            },
+          },
+        ],
+      }),
+      listMirages: jest.fn().mockResolvedValue({ entries: [] }),
+      listFreezeEgresses: jest.fn().mockResolvedValue({ entries: [] }),
+      listRedirects: jest.fn().mockResolvedValue({ entries: [] }),
+      listDnsPolicies: jest.fn().mockResolvedValue({ entries: [] }),
+    };
+    const adminNodes = {
+      adminNodeFor: jest.fn((realmId: string) =>
+        realmId === 'r-office' ? client : null,
+      ),
+    };
+    const db = makeQueuedDb([
+      [],
+      [
+        {
+          id: 'n-ws2',
+          realmId: 'r-office',
+          name: 'ws-2',
+          anchorId: ANCHOR_WS2,
+        },
+      ],
+      [
+        {
+          realmId: 'r-office',
+          nodeId: 'n-ws2',
+          peer: ANCHOR_SUSPECT,
+          stage: 'policy',
+          reason: 'canary',
+          ruleId: 'realm-canary',
+          count: '5',
+          destination: '10.0.0.2:445',
+          lastSeenAt: now,
+        },
+        {
+          realmId: 'r-office',
+          nodeId: 'n-ws2',
+          peer: ANCHOR_SUSPECT,
+          stage: 'policy',
+          reason: 'tarpit',
+          ruleId: 'old-tp',
+          count: '4',
+          destination: '10.0.0.3:22',
+          lastSeenAt: now,
+        },
+      ],
+      [],
+    ]);
+    const svc = new DefenceService(db as never, undefined, adminNodes as never);
+    const out = await svc.protections(['r-office'], {});
+    const perPeer = out.items.find(
+      (b) => b.id === `cli-wire:r-office:canary:${ANCHOR_WS2}`,
+    );
+    const realmWide = out.items.find(
+      (b) => b.id === 'cli-wire:r-office:canary:realm',
+    );
+    const tarpit = out.items.find(
+      (b) => b.id === `cli-wire:r-office:tarpit:${ANCHOR_SUSPECT}`,
+    );
+    expect(perPeer?.catches24h).toBe(0);
+    expect(realmWide?.catches24h).toBe(5);
+    expect(tarpit?.catches24h).toBe(0);
+  });
 });
