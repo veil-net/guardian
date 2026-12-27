@@ -985,7 +985,7 @@ describe('IdP enforcement retry after transient failure', () => {
     },
   } as unknown as ConfigService;
 
-  it('does not commit userDisabled on transient SCIM revocation failure so a retry still enforces', async () => {
+  it('commits userDisabled immediately with revocationEnforcementPending=true on transient SCIM failure and retries until wire succeeds', async () => {
     const connector = {
       id: '11111111-1111-4111-8111-111111111111',
       kind: 'entra',
@@ -1004,6 +1004,8 @@ describe('IdP enforcement retry after transient failure', () => {
       externalDeviceId: 'd-scim',
       postureState: 'compliant' as const,
       userDisabled: false,
+      revocationEnforcementPending: false,
+      postureEnforcementPending: false,
       groups: [] as string[],
       upn: 'u@example.com',
     };
@@ -1058,7 +1060,8 @@ describe('IdP enforcement retry after transient failure', () => {
       { id: 'u-scim', active: false },
     );
     expect(first.triggeredActions).toBe(0);
-    expect(link.userDisabled).toBe(false);
+    expect(link.userDisabled).toBe(true);
+    expect(link.revocationEnforcementPending).toBe(true);
     expect(quarantine).toHaveBeenCalledTimes(1);
 
     failQuarantine = false;
@@ -1069,10 +1072,11 @@ describe('IdP enforcement retry after transient failure', () => {
     );
     expect(second.triggeredActions).toBe(1);
     expect(link.userDisabled).toBe(true);
+    expect(link.revocationEnforcementPending).toBe(false);
     expect(quarantine).toHaveBeenCalledTimes(2);
   });
 
-  it('does not commit userDisabled or non_compliant on transient sync enforcement failure so next sync retries', async () => {
+  it('commits userDisabled and non_compliant immediately with *EnforcementPending=true on transient sync failure and retries on next sync', async () => {
     const connector = {
       id: '11111111-1111-4111-8111-111111111111',
       name: 'corp-entra',
@@ -1116,6 +1120,8 @@ describe('IdP enforcement retry after transient failure', () => {
         groups: [] as string[],
         postureState: 'compliant' as const,
         userDisabled: false,
+        revocationEnforcementPending: false,
+        postureEnforcementPending: false,
       },
       {
         id: '33333333-3333-4333-8333-333333333332',
@@ -1129,6 +1135,8 @@ describe('IdP enforcement retry after transient failure', () => {
         groups: [] as string[],
         postureState: 'compliant' as const,
         userDisabled: false,
+        revocationEnforcementPending: false,
+        postureEnforcementPending: false,
       },
     ];
 
@@ -1227,8 +1235,10 @@ describe('IdP enforcement retry after transient failure', () => {
     const ctrl = new IdpController(idpSvc, idpEvents, {} as SiemExportService);
 
     const first = await ctrl.syncConnector(connector.id, actor);
-    expect(links[0].userDisabled).toBe(false);
-    expect(links[1].postureState).toBe('compliant');
+    expect(links[0].userDisabled).toBe(true);
+    expect(links[0].revocationEnforcementPending).toBe(true);
+    expect(links[1].postureState).toBe('non_compliant');
+    expect(links[1].postureEnforcementPending).toBe(true);
     expect(connector.syncCursor).toBe('cursor-1');
     expect(first.connector.lastSyncStatus).toBe('degraded');
     expect(quarantine).toHaveBeenCalledTimes(2);
@@ -1236,10 +1246,130 @@ describe('IdP enforcement retry after transient failure', () => {
     failQuarantine = false;
     const second = await ctrl.syncConnector(connector.id, actor);
     expect(links[0].userDisabled).toBe(true);
+    expect(links[0].revocationEnforcementPending).toBe(false);
     expect(links[1].postureState).toBe('non_compliant');
+    expect(links[1].postureEnforcementPending).toBe(false);
     expect(connector.syncCursor).toBe('cursor-2');
     expect(second.connector.lastSyncStatus).toBe('ok');
     expect(quarantine).toHaveBeenCalledTimes(4);
+  });
+
+  it('commits userDisabled and non_compliant immediately with *EnforcementPending=true on webhook wire failure and clears pending on retry', async () => {
+    const connector = {
+      id: '11111111-1111-4111-8111-111111111111',
+      kind: 'entra',
+      enabled: true,
+      autoQuarantineOnNonCompliant: true,
+      autoBlockOnRevoke: true,
+      autoRotateKeysOnRevoke: false,
+    } as IdpConnectorRow;
+    const link = {
+      id: '33333333-3333-4333-8333-333333333333',
+      connectorId: connector.id,
+      realmId: '44444444-4444-4444-8444-444444444444',
+      nodeId: '55555555-5555-4555-8555-555555555555',
+      anchorId: `anchor${'a'.repeat(51)}q`,
+      externalUserId: 'u-wh',
+      externalDeviceId: 'd-wh',
+      postureState: 'compliant' as 'compliant' | 'non_compliant' | 'unknown',
+      userDisabled: false,
+      revocationEnforcementPending: false,
+      postureEnforcementPending: false,
+      groups: [] as string[],
+      upn: 'wh@example.com',
+    };
+    const db = {
+      select: () => ({
+        from: () => ({
+          where: () => Promise.resolve([{ ...link }]),
+        }),
+      }),
+      update: () => ({
+        set: (patch: Record<string, unknown>) => {
+          Object.assign(link, patch);
+          return { where: () => Promise.resolve(undefined) };
+        },
+      }),
+    } as unknown as Database;
+
+    let failWire = true;
+    const block = jest.fn(() =>
+      failWire
+        ? Promise.reject(new Error('console control off'))
+        : Promise.resolve(),
+    );
+    const quarantine = jest.fn(() =>
+      failWire
+        ? Promise.reject(new Error('console control off'))
+        : Promise.resolve(),
+    );
+    const killFlows = jest.fn(() => Promise.resolve());
+    const svc = new IdpEventsService(
+      db,
+      {
+        assertEnabled: () => undefined,
+        getConnectorRow: () => Promise.resolve(connector),
+        openSecret: () => 'wh-secret-long-enough',
+      } as unknown as IdpService,
+      {
+        block,
+        quarantine,
+        killFlows,
+        rekey: jest.fn(() => Promise.resolve()),
+      } as unknown as RealmControlService,
+      {} as JitService,
+      { record: jest.fn(() => Promise.resolve()) } as unknown as ControlEventsService,
+    );
+
+    const signAndSend = (payload: Record<string, unknown>) => {
+      const raw = Buffer.from(JSON.stringify(payload));
+      const ts = String(Math.floor(Date.now() / 1000));
+      const sig =
+        'sha256=' +
+        createHmac('sha256', 'wh-secret-long-enough')
+          .update(Buffer.concat([Buffer.from(`${ts}.`, 'utf8'), raw]))
+          .digest('hex');
+      return svc.handleWebhook(connector.id, raw, sig, payload, {
+        timestamp: ts,
+      });
+    };
+
+    await signAndSend({
+      kind: 'user_disabled',
+      externalUserId: 'u-wh',
+      reason: 'attempt 1',
+    });
+    expect(link.userDisabled).toBe(true);
+    expect(link.revocationEnforcementPending).toBe(true);
+
+    await signAndSend({
+      kind: 'posture_changed',
+      externalDeviceId: 'd-wh',
+      postureState: 'non_compliant',
+      reason: 'attempt 1',
+    });
+    expect(link.postureState).toBe('non_compliant');
+    expect(link.postureEnforcementPending).toBe(true);
+
+    failWire = false;
+    await signAndSend({
+      kind: 'user_disabled',
+      externalUserId: 'u-wh',
+      reason: 'attempt 2',
+    });
+    expect(link.userDisabled).toBe(true);
+    expect(link.revocationEnforcementPending).toBe(false);
+
+    await signAndSend({
+      kind: 'posture_changed',
+      externalDeviceId: 'd-wh',
+      postureState: 'non_compliant',
+      reason: 'attempt 2',
+    });
+    expect(link.postureState).toBe('non_compliant');
+    expect(link.postureEnforcementPending).toBe(false);
+    expect(block).toHaveBeenCalledTimes(2);
+    expect(quarantine).toHaveBeenCalledTimes(2);
   });
 });
 

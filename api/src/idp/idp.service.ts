@@ -702,10 +702,18 @@ export class IdpService {
           const nextGroups = ident.groups ?? link.groups;
           const nextDisabled = ident.userDisabled ?? link.userDisabled;
 
-          let commitDisabled = nextDisabled;
-          let commitPosture = nextPosture;
+          let nextRevocationPending = nextDisabled
+            ? link.revocationEnforcementPending
+            : false;
+          let nextPosturePending =
+            nextPosture === 'non_compliant' && row.autoQuarantineOnNonCompliant
+              ? link.postureEnforcementPending
+              : false;
 
-          if (nextDisabled && !link.userDisabled) {
+          if (
+            nextDisabled &&
+            (!link.userDisabled || link.revocationEnforcementPending)
+          ) {
             const tr: IdpSyncTransition = {
               realmId: link.realmId,
               nodeId: link.nodeId,
@@ -714,37 +722,40 @@ export class IdpService {
             transitions.push(tr);
             if (enforce) {
               const ok = await enforce(tr, row);
+              nextRevocationPending = !ok;
               if (!ok) {
-                commitDisabled = link.userDisabled;
-                if (
-                  !result.degraded &&
-                  nextPosture === 'non_compliant' &&
-                  link.postureState !== 'non_compliant' &&
-                  row.autoQuarantineOnNonCompliant
-                ) {
-                  commitPosture = link.postureState;
-                }
                 enforcementFailed = true;
               }
+            } else {
+              nextRevocationPending = false;
             }
-          } else if (
+          }
+
+          if (
             !result.degraded &&
             nextPosture === 'non_compliant' &&
-            link.postureState !== 'non_compliant' &&
-            row.autoQuarantineOnNonCompliant
+            row.autoQuarantineOnNonCompliant &&
+            (link.postureState !== 'non_compliant' ||
+              link.postureEnforcementPending)
           ) {
-            const tr: IdpSyncTransition = {
-              realmId: link.realmId,
-              nodeId: link.nodeId,
-              kind: 'non_compliant',
-            };
-            transitions.push(tr);
-            if (enforce) {
-              const ok = await enforce(tr, row);
-              if (!ok) {
-                commitPosture = link.postureState;
-                enforcementFailed = true;
+            if (!nextDisabled) {
+              const tr: IdpSyncTransition = {
+                realmId: link.realmId,
+                nodeId: link.nodeId,
+                kind: 'non_compliant',
+              };
+              transitions.push(tr);
+              if (enforce) {
+                const ok = await enforce(tr, row);
+                nextPosturePending = !ok;
+                if (!ok) {
+                  enforcementFailed = true;
+                }
+              } else {
+                nextPosturePending = false;
               }
+            } else {
+              nextPosturePending = nextRevocationPending;
             }
           }
 
@@ -754,8 +765,10 @@ export class IdpService {
               upn: ident.upn ?? link.upn,
               externalDeviceId: nextDeviceId,
               groups: nextGroups,
-              postureState: commitPosture,
-              userDisabled: commitDisabled,
+              postureState: nextPosture,
+              userDisabled: nextDisabled,
+              revocationEnforcementPending: nextRevocationPending,
+              postureEnforcementPending: nextPosturePending,
               lastVerifiedAt: now,
               updatedAt: now,
             })

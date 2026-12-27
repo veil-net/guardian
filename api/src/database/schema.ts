@@ -3717,6 +3717,12 @@ export const idpIdentityLinks = pgTable(
       .notNull()
       .default('unknown'),
     userDisabled: boolean('user_disabled').notNull().default(false),
+    revocationEnforcementPending: boolean('revocation_enforcement_pending')
+      .notNull()
+      .default(false),
+    postureEnforcementPending: boolean('posture_enforcement_pending')
+      .notNull()
+      .default(false),
     lastVerifiedAt: timestamp('last_verified_at', {
       withTimezone: true,
       precision: 3,

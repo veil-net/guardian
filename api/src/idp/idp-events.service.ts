@@ -198,17 +198,26 @@ export class IdpEventsService {
     const now = new Date();
     let triggeredActions = 0;
     for (const link of matched) {
-      let revoked = false;
-      if (hasActive && disabled && !link.userDisabled) {
-        const doneSteps = await this.applyRevocation(
-          connector,
-          link.realmId,
-          link.nodeId,
-          'SCIM user deactivated',
-        );
-        const required = connector.autoBlockOnRevoke ? 'block' : 'quarantine';
-        revoked = doneSteps.includes(required);
-        if (revoked) triggeredActions++;
+      let nextRevocationPending = link.revocationEnforcementPending;
+      if (hasActive) {
+        if (disabled) {
+          if (!link.userDisabled || link.revocationEnforcementPending) {
+            const doneSteps = await this.applyRevocation(
+              connector,
+              link.realmId,
+              link.nodeId,
+              'SCIM user deactivated',
+            );
+            const required = connector.autoBlockOnRevoke
+              ? 'block'
+              : 'quarantine';
+            const revoked = doneSteps.includes(required);
+            nextRevocationPending = !revoked;
+            if (revoked) triggeredActions++;
+          }
+        } else {
+          nextRevocationPending = false;
+        }
       }
 
       const updatePatch: Partial<typeof idpIdentityLinks.$inferInsert> = {
@@ -217,8 +226,9 @@ export class IdpEventsService {
       };
       if (upn !== null) updatePatch.upn = upn;
       if (groups !== undefined) updatePatch.groups = groups;
-      if (hasActive && (!disabled || link.userDisabled || revoked)) {
+      if (hasActive) {
         updatePatch.userDisabled = disabled;
+        updatePatch.revocationEnforcementPending = nextRevocationPending;
       }
 
       await this.db
@@ -311,25 +321,31 @@ export class IdpEventsService {
           'IdP device posture non-compliant',
         );
         for (const link of links) {
-          let commitPosture = true;
+          let nextPosturePending = false;
           if (
             posture === 'non_compliant' &&
             connector.autoQuarantineOnNonCompliant
           ) {
-            const doneSteps = await this.applyPostureQuarantine(
-              link.realmId,
-              link.nodeId,
-              reason,
-            );
-            if (doneSteps.length > 0) {
-              actions.push(`${doneSteps.join('+')}:${link.nodeId}`);
+            if (
+              link.postureState !== 'non_compliant' ||
+              link.postureEnforcementPending
+            ) {
+              const doneSteps = await this.applyPostureQuarantine(
+                link.realmId,
+                link.nodeId,
+                reason,
+              );
+              if (doneSteps.length > 0) {
+                actions.push(`${doneSteps.join('+')}:${link.nodeId}`);
+              }
+              nextPosturePending = !doneSteps.includes('quarantine');
             }
-            commitPosture = doneSteps.includes('quarantine');
           }
           await this.db
             .update(idpIdentityLinks)
             .set({
-              ...(commitPosture ? { postureState: posture } : {}),
+              postureState: posture,
+              postureEnforcementPending: nextPosturePending,
               lastVerifiedAt: now,
               updatedAt: now,
             })
@@ -346,19 +362,24 @@ export class IdpEventsService {
         const reason = sanitizeReason(evt.reason, `IdP ${evt.kind}`);
         const required = connector.autoBlockOnRevoke ? 'block' : 'quarantine';
         for (const link of links) {
-          const doneSteps = await this.applyRevocation(
-            connector,
-            link.realmId,
-            link.nodeId,
-            reason,
-          );
-          if (doneSteps.length > 0) {
-            actions.push(`${doneSteps.join('+')}:${link.nodeId}`);
+          let nextRevocationPending = false;
+          if (!link.userDisabled || link.revocationEnforcementPending) {
+            const doneSteps = await this.applyRevocation(
+              connector,
+              link.realmId,
+              link.nodeId,
+              reason,
+            );
+            if (doneSteps.length > 0) {
+              actions.push(`${doneSteps.join('+')}:${link.nodeId}`);
+            }
+            nextRevocationPending = !doneSteps.includes(required);
           }
           await this.db
             .update(idpIdentityLinks)
             .set({
-              ...(doneSteps.includes(required) ? { userDisabled: true } : {}),
+              userDisabled: true,
+              revocationEnforcementPending: nextRevocationPending,
               lastVerifiedAt: now,
               updatedAt: now,
             })
