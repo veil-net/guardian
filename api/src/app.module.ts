@@ -24,6 +24,7 @@ import { InventoryModule } from './inventory/inventory.module';
 import { ConfluxModule } from './conflux/conflux.module';
 import { ConfluxNodeModule } from './conflux-node/conflux-node.module';
 import { DataNodesModule } from './data-nodes/data-nodes.module';
+import { DefenceModule } from './defence/defence.module';
 import { GuardianModule } from './guardian/guardian.module';
 import { IdpModule } from './idp/idp.module';
 import { ObservabilityModule } from './observability/observability.module';
@@ -123,6 +124,9 @@ import { ServiceAccountsModule } from './service-accounts/service-accounts.modul
     // PQC RAID data nodes, bucket registry, PolicyDataACL/PolicyDataFreeze,
     // simulator, and Data Audit query API.
     DataNodesModule,
+
+    // Aggregated Defence overview across active-defense policies and 24h catches.
+    DefenceModule,
 
     // Optional external IdP, SCIM, posture, PIM, CAE, workload identity JWT,
     // and enriched SIEM forwarders (gated off by GUARDIAN_IDP_CONNECTORS=off).
