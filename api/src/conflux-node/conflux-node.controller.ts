@@ -435,13 +435,6 @@ export class ConfluxNodeController {
     const previous = node.ownerSubject;
     if (previous === next || previous === who.subject) return;
 
-    if (
-      prepared.operated !== null &&
-      (prepared.operated.length === 0 ||
-        !prepared.operated.includes(node.realmId))
-    ) {
-      return;
-    }
     if (!prepared.isUserBySubject.has(previous)) {
       throw new OwnerChangedInTx(previous);
     }
