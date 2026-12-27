@@ -11,8 +11,9 @@ import { inline } from '../realm/realm.chain';
  * `DEFENSE` is granted only when `node.defense` is `true`, following anchor's
  * design so `anchord` can export `conflux host-defense` metrics and
  * `stage="host_defense"` refusal records. In `anchor`, `CAPABILITY_DEFENSE`
- * alone authorizes the 5 active-defense RPCs (canary, tarpit, mirage,
- * freeze-egress, redirect), while DNS canary `PublishDNS`/`DeleteDNS` require
+ * alone authorizes the 5 active-defense RPC pairs (10 RPCs: Publish/Delete
+ * for canary, tarpit, mirage, freeze-egress, and redirect), while DNS canary
+ * `PublishDNS`/`DeleteDNS` require
  * **both** `CapPolicy` and `CapDefense`. Realm control powers (`TELEMETRY`,
  * `BLOCK`, `TAINT`, `SUBNETS`, `POLICY`, `DATA`, `ALL`) are NEVER granted to
  * node credentials.
@@ -237,7 +238,9 @@ export async function issueNodeCredential(options: {
      * Only the node's commissioned runtime mode bits (`CAPABILITY_PROTECT`,
      * `CAPABILITY_DISCOVERY`, `CAPABILITY_DATA_NODE`, and `CAPABILITY_DEFENSE`
      * when `defense` is enabled — note `anchor` overloads `CAPABILITY_DEFENSE`
-     * to also authorize the 5 active-defense RPCs, while DNS canary
+     * to also authorize the 5 active-defense RPC pairs (10 RPCs:
+     * Publish/Delete for canary, tarpit, mirage, freeze-egress, and redirect),
+     * while DNS canary
      * `PublishDNS`/`DeleteDNS` require both `CAPABILITY_POLICY` and
      * `CAPABILITY_DEFENSE`). Realm control powers (`TELEMETRY`, `BLOCK`,
      * `TAINT`, `SUBNETS`, `POLICY`, `DATA`, `ALL`) are strictly withheld from
