@@ -137,3 +137,65 @@ test("missing data capability shows disabled section page while keeping Data vis
   await expect(page.getByRole("button", { name: "Acquire new credentials" })).toBeVisible()
   await expect(page.locator("body")).not.toContainText("CAPABILITY_")
 })
+
+test("data audit bucket filter submits on Enter, Refresh fires one request, and DataOverview freezes reset page on realm change", async ({ page }) => {
+  await page.goto("/data/audit")
+  await expect(page.getByRole("heading", { level: 1, name: "Activity", exact: true })).toBeVisible()
+  await expect(page.getByRole("button", { name: "Refresh", exact: true })).toHaveCount(0)
+
+  const bucketInput = page.getByRole("searchbox", { name: "Filter by bucket" })
+  await expect(bucketInput).toHaveAttribute("placeholder", "Exact bucket name")
+  let bucketRequests = 0
+  const onBucket = (r: import("@playwright/test").Request) => {
+    if (new URL(r.url()).pathname === "/api/guardian/data/audit" && new URL(r.url()).searchParams.has("bucket")) {
+      bucketRequests++
+    }
+  }
+  page.on("request", onBucket)
+  await bucketInput.fill("classified-intel")
+  await page.waitForTimeout(200)
+  expect(bucketRequests).toBe(0)
+  const submitted = page.waitForRequest(
+    (r) => new URL(r.url()).pathname === "/api/guardian/data/audit" && new URL(r.url()).searchParams.get("bucket") === "classified-intel"
+  )
+  await bucketInput.press("Enter")
+  await submitted
+  expect(bucketRequests).toBe(1)
+  page.off("request", onBucket)
+
+  // Refresh fires exactly one audit request.
+  let refreshRequests = 0
+  const onRefresh = (r: import("@playwright/test").Request) => {
+    if (new URL(r.url()).pathname === "/api/guardian/data/audit") refreshRequests++
+  }
+  page.on("request", onRefresh)
+  const refreshed = page.waitForResponse((r) => new URL(r.url()).pathname === "/api/guardian/data/audit")
+  await page.getByRole("button", { name: "Refresh data activity" }).click()
+  await refreshed
+  await page.waitForTimeout(150)
+  expect(refreshRequests).toBe(1)
+  page.off("request", onRefresh)
+
+  // ActiveFreezesPanel resets page when realm scope changes.
+  await page.route("**/api/guardian/realms/*/data/freezes", (route) => {
+    const isOffice = route.request().url().includes("/office/")
+    const items = Array.from({ length: isOffice ? 12 : 2 }, (_, i) => ({
+      id: `frz-${isOffice ? "office" : "field"}-${i}`,
+      realmId: isOffice ? "office" : "field",
+      bucket: `b-${i}`,
+      suspect: null,
+      decoyBucket: null,
+      reason: `Hold ${isOffice ? "office" : "field"} ${i}`,
+      notAfter: null,
+      createdAt: "2026-09-23T00:00:00.000Z",
+    }))
+    return route.fulfill({ json: items })
+  })
+  await page.goto("/data?realm=office")
+  const freezesCard = page.locator("[data-slot=card]").filter({ hasText: "Active holds and freezes" })
+  await expect(freezesCard.getByText("Hold office 0")).toBeVisible()
+  await freezesCard.getByRole("button", { name: "Next page" }).click()
+  await expect(freezesCard.getByText("Hold office 10")).toBeVisible()
+  await page.goto("/data?realm=field")
+  await expect(freezesCard.getByText("Hold field 0")).toBeVisible()
+})

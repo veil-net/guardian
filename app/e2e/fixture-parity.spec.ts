@@ -393,3 +393,94 @@ test("GET /defence/overview scopes non-canary ruleIds per suspect peer and ignor
   expect(byTitle.get("Ops colliding tarpit")).toBe(0)
   expect(byTitle.get("Gateway unmatched tarpit")).toBe(0)
 })
+
+test("GET /defence/protections filters, layer split, RBAC, overlayCliBindings dedupe, GET /defence/catches, and extend validation", () => {
+  const api = backend()
+
+  // Layer split & layerCounts
+  const all = api("GET", "/defence/protections", undefined, ADMIN, "page=1&pageSize=50")
+  expect(all.status).toBe(200)
+  expect(all.body.layerCounts.active).toBeGreaterThan(0)
+  expect(all.body.layerCounts.host).toBeGreaterThan(0)
+  expect(all.body.layerCounts.active + all.body.layerCounts.host).toBe(all.body.total)
+
+  const active = api("GET", "/defence/protections", undefined, ADMIN, "layer=active&pageSize=50")
+  expect(active.status).toBe(200)
+  expect(active.body.items.every((b: { layer: string }) => b.layer === "active")).toBe(true)
+  expect(active.body.items.some((b: { bindingId?: string }) => b.bindingId === "cli-freeze-ws-ops-02")).toBe(true)
+  expect(active.body.items.some((b: { bindingId?: string }) => b.bindingId === "cli-rdp-decoy")).toBe(false)
+  expect(active.body.layerCounts).toEqual(all.body.layerCounts)
+
+  const host = api("GET", "/defence/protections", undefined, ADMIN, "layer=host&pageSize=50")
+  expect(host.status).toBe(200)
+  expect(host.body.items.every((b: { layer: string }) => b.layer === "host")).toBe(true)
+  expect(host.body.items.some((b: { bindingId?: string }) => b.bindingId === "cli-rdp-decoy")).toBe(true)
+  expect(host.body.items.some((b: { bindingId?: string }) => b.bindingId === "cli-freeze-ws-ops-02")).toBe(false)
+  expect(host.body.layerCounts).toEqual(all.body.layerCounts)
+
+  // Filters: q, realm, kind, node, sort, out-of-range page
+  const byQ = api("GET", "/defence/protections", undefined, ADMIN, "q=tarpit")
+  expect(byQ.body.items.length).toBeGreaterThan(0)
+  expect(byQ.body.items.every((b: { title: string; kind: string }) => `${b.title} ${b.kind}`.toLowerCase().includes("tarpit"))).toBe(true)
+  const byRealm = api("GET", "/defence/protections", undefined, ADMIN, "realm=field")
+  expect(byRealm.body.items.every((b: { realmId: string }) => b.realmId === "field")).toBe(true)
+  const byKind = api("GET", "/defence/protections", undefined, ADMIN, "kind=canary")
+  expect(byKind.body.items.every((b: { kind: string }) => b.kind === "canary")).toBe(true)
+  const byNode = api("GET", "/defence/protections", undefined, ADMIN, "node=n-gateway-1")
+  expect(byNode.body.items.every((b: { nodeId: string }) => b.nodeId === "n-gateway-1")).toBe(true)
+  const asc = api("GET", "/defence/protections", undefined, ADMIN, "sort=catches_asc")
+  const vals = (asc.body.items as Array<{ catches24h: number }>).map((b) => b.catches24h)
+  expect(vals).toEqual([...vals].sort((a, b) => a - b))
+  const oob = api("GET", "/defence/protections", undefined, ADMIN, "page=99&pageSize=20")
+  expect(oob.status).toBe(200)
+  expect(oob.body.items).toEqual([])
+  expect(oob.body.total).toBe(all.body.total)
+
+  // RBAC: scoped manager sees only lab (none of office/field), auditor is read-only, user gets 403
+  const scoped = api("GET", "/defence/protections", undefined, SCOPED)
+  expect(scoped.status).toBe(200)
+  expect(scoped.body.items.every((b: { realmId: string }) => b.realmId === "lab")).toBe(true)
+  expect(api("GET", "/defence/protections", undefined, { role: "auditor" }).status).toBe(200)
+  expect(api("GET", "/defence/catches", undefined, { role: "auditor" }).status).toBe(200)
+  expect(api("POST", "/realms/office/policies", { kind: "tarpit", name: "x", targetNodeId: "n-gateway-1", spec: {} }, { role: "auditor" }).status).toBe(403)
+  expect(api("GET", "/defence/protections", undefined, USER).status).toBe(403)
+  expect(api("GET", "/defence/catches", undefined, USER).status).toBe(403)
+
+  // GET /defence/catches scoping & limit
+  const catchesAll = api("GET", "/defence/catches", undefined, ADMIN, "limit=2")
+  expect(catchesAll.status).toBe(200)
+  expect(catchesAll.body.catches).toHaveLength(2)
+  const catchesNode = api("GET", "/defence/catches", undefined, ADMIN, "realm=office&node=n-gateway-1")
+  expect(catchesNode.status).toBe(200)
+  expect(catchesNode.body.catches.every((c: { realmId: string; nodeId: string }) => c.realmId === "office" && c.nodeId === "n-gateway-1")).toBe(true)
+  const catchesScoped = api("GET", "/defence/catches", undefined, SCOPED, "realm=office")
+  expect(catchesScoped.status).toBe(200)
+  expect(catchesScoped.body.catches).toEqual([])
+
+  // overlayCliBindings dedupe when creating Guardian freeze-egress on n-ws-ops-02
+  const beforeDedupe = api("GET", "/defence/protections", undefined, ADMIN, "layer=active&node=n-ws-ops-02")
+  expect(beforeDedupe.body.items.some((b: { source: string; bindingId?: string }) => b.source === "cli" && b.bindingId === "cli-freeze-ws-ops-02")).toBe(true)
+  const freezeCreated = api(
+    "POST",
+    "/realms/office/policies",
+    {
+      kind: "freeze-egress",
+      name: "Guardian freeze ws-ops-02",
+      targetNodeId: "n-ws-ops-02",
+      notAfter: new Date(FIXTURE_NOW + 3_600_000).toISOString(),
+      spec: { reason: "contained" },
+    },
+    ADMIN
+  )
+  expect(freezeCreated.status).toBe(200)
+  const afterDedupe = api("GET", "/defence/protections", undefined, ADMIN, "layer=active&node=n-ws-ops-02")
+  expect(afterDedupe.body.items.some((b: { source: string; bindingId?: string }) => b.source === "cli" && b.bindingId === "cli-freeze-ws-ops-02")).toBe(false)
+  expect(afterDedupe.body.items.some((b: { source: string; title: string }) => b.source === "guardian" && b.title === "Guardian freeze ws-ops-02")).toBe(true)
+
+  // POST .../extend rejects {}, null, "", and timestamps beyond MAX_WIRE_TIME_MS with 400
+  const canaryId = "9a000000-0000-4000-8000-000000000014"
+  for (const badBody of [{}, { notAfter: null }, { notAfter: "" }, { notAfter: "2200-01-01T00:00:00Z" }]) {
+    const res = api("POST", `/realms/field/policies/${canaryId}/extend`, badBody, ADMIN)
+    expect(res.status, JSON.stringify(badBody)).toBe(400)
+  }
+})

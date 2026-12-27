@@ -41,10 +41,75 @@ test.describe("capabilities, Defence, split MCP agents, and self-sufficient dial
 
     await page.goto("/defence/protections")
     await expect(page.getByRole("heading", { level: 1, name: "Protections" })).toBeVisible()
-    const list = isMobile(page) ? page.getByRole("list", { name: "Protections" }) : page.locator("table")
+    await expect(page.getByRole("tab", { name: /^Active defence/ })).toHaveAttribute("aria-selected", "true")
+    await expect(page.getByRole("tab", { name: /^Host defence/ })).toBeVisible()
+    const list = isMobile(page) ? page.getByRole("list", { name: "Active defence policies" }) : page.locator("table")
     await expect(list.getByText("SSH slow-trickle tarpit")).toBeVisible()
+    // Active defence tab shows overlay CLI policies and excludes local host-defence bindings.
+    await expect(list.getByText("cli-freeze-ws-ops-02")).toBeVisible()
+    await expect(list.getByText("cli-rdp-decoy")).toHaveCount(0)
+    await expect(list.getByRole("button", { name: /Delete.*cli-freeze-ws-ops-02/ })).toHaveCount(0)
     // Persistent protections have no Extend +1h button or TTL countdown.
     await expect(page.getByRole("button", { name: "Extend +1h" })).toHaveCount(0)
+
+    if (!isMobile(page)) {
+      const actionsHeader = page.getByRole("columnheader", { name: "Actions" })
+      await expect(actionsHeader).not.toHaveAttribute("aria-sort", /.*/)
+      const catchesHeader = page.getByRole("columnheader", { name: "Catches (24h)" })
+      await expect(catchesHeader).toHaveAttribute("aria-sort", "descending")
+      await catchesHeader.getByRole("button").click()
+      await expect(catchesHeader).toHaveAttribute("aria-sort", "ascending")
+      await catchesHeader.getByRole("button").click()
+      await expect(catchesHeader).toHaveAttribute("aria-sort", "descending")
+    } else {
+      const mobileDel = list.getByRole("button", { name: "Delete SSH slow-trickle tarpit" })
+      await expect(mobileDel).toBeVisible()
+      const box = await mobileDel.boundingBox()
+      expect(box).not.toBeNull()
+      expect(box!.width).toBeGreaterThanOrEqual(44)
+      expect(box!.height).toBeGreaterThanOrEqual(44)
+    }
+
+    // Opening a persistent protection calls GET /defence/catches (not /defence/overview) and shows no Extend +1h.
+    let overviewCalls = 0
+    const onReq = (r: import("@playwright/test").Request) => {
+      if (new URL(r.url()).pathname === "/api/guardian/defence/overview") overviewCalls++
+    }
+    page.on("request", onReq)
+    const catchesReq = page.waitForRequest((r) => new URL(r.url()).pathname === "/api/guardian/defence/catches")
+    await list.getByRole("button", { name: /SSH slow-trickle tarpit/ }).first().click()
+    await catchesReq
+    expect(overviewCalls).toBe(0)
+    const persistentSheet = page.locator("[data-slot=sheet-content]")
+    await expect(persistentSheet).toBeVisible()
+    await expect(persistentSheet).toContainText("Active defence policy")
+    await expect(persistentSheet.getByRole("button", { name: "Extend +1h" })).toHaveCount(0)
+    await page.keyboard.press("Escape")
+    page.off("request", onReq)
+
+    // Timed Field SSH canary sheet supports Extend +1h twice sequentially (+1h then +2h).
+    await list.getByRole("button", { name: /Field SSH canary/ }).first().click()
+    const canarySheet = page.locator("[data-slot=sheet-content]")
+    await expect(canarySheet).toBeVisible()
+    const extReq1 = page.waitForRequest((r) => r.url().endsWith("/extend") && r.method() === "POST")
+    await canarySheet.getByRole("button", { name: "Extend +1h" }).click()
+    const extMs1 = Date.parse((await extReq1).postDataJSON().notAfter)
+    await expect(canarySheet).toContainText(/Ends in 1h/)
+    const extReq2 = page.waitForRequest((r) => r.url().endsWith("/extend") && r.method() === "POST")
+    await canarySheet.getByRole("button", { name: "Extend +1h" }).click()
+    const extMs2 = Date.parse((await extReq2).postDataJSON().notAfter)
+    expect(extMs2 - extMs1).toBe(3_600_000)
+    await page.keyboard.press("Escape")
+
+    // Overlay CLI active-defence policy opens read-only sheet with CLI commands (both desktop and mobile).
+    await list.getByRole("button", { name: /cli-freeze-ws-ops-02/ }).first().click()
+    const overlayDetail = page.locator("[data-slot=sheet-content]")
+    await expect(overlayDetail).toBeVisible()
+    await expect(overlayDetail).toContainText("Active defence policy")
+    await expect(overlayDetail).toContainText("conflux active-defense -kind freeze-egress")
+    await expect(overlayDetail).toContainText("conflux active-defense -delete -kind freeze-egress -suspect")
+    await expect(overlayDetail.getByRole("button", { name: "Delete protection" })).toHaveCount(0)
+    await page.keyboard.press("Escape")
 
     // Add protection dialog defaults to permanent (notAfter: null) while still supporting an optional TTL.
     await page.getByRole("button", { name: "Add protection" }).first().click()
@@ -72,29 +137,6 @@ test.describe("capabilities, Defence, split MCP agents, and self-sufficient dial
     expect(Date.parse(timedSent.postDataJSON().notAfter)).toBeGreaterThan(FIXTURE_NOW)
     await expect(addDialog).toHaveCount(0)
 
-    // CLI-discovered bindings (both host-defense and overlay active-defense) appear with Node CLI badge and exact CLI commands.
-    if (!isMobile(page)) {
-      const cliRow = list.locator("tr", { hasText: "cli-rdp-decoy" })
-      await expect(cliRow).toBeVisible()
-      await expect(cliRow).toContainText("Node CLI")
-      await cliRow.click()
-      const detail = page.locator("[data-slot=sheet-content]")
-      await expect(detail).toBeVisible()
-      await expect(detail).toContainText("conflux host-defense")
-      await expect(detail).toContainText("cli-rdp-decoy")
-      await page.keyboard.press("Escape")
-
-      const overlayRow = list.locator("tr", { hasText: "cli-freeze-ws-ops-02" })
-      await expect(overlayRow).toBeVisible()
-      await expect(overlayRow).toContainText("Node CLI")
-      await overlayRow.click()
-      const overlayDetail = page.locator("[data-slot=sheet-content]")
-      await expect(overlayDetail).toBeVisible()
-      await expect(overlayDetail).toContainText("conflux active-defense -kind freeze-egress")
-      await expect(overlayDetail).toContainText("conflux active-defense -delete -kind freeze-egress -suspect")
-      await page.keyboard.press("Escape")
-    }
-
     // Delete stops & removes a Guardian-managed protection with confirmation.
     const del = page.waitForResponse((r) => r.url().includes("/policies/") && r.request().method() === "DELETE")
     await list.getByRole("button", { name: "Delete Tarpit — SSH-2.0-Timed" }).click()
@@ -102,6 +144,30 @@ test.describe("capabilities, Defence, split MCP agents, and self-sufficient dial
     await expect(confirm).toBeVisible()
     await confirm.getByRole("button", { name: "Delete protection" }).click()
     expect((await del).ok()).toBe(true)
+
+    // Host defence tab separates local underlay bindings from replicated Active defence policies.
+    await page.getByRole("tab", { name: /^Host defence/ }).click()
+    await expect(page).toHaveURL(/tab=host/)
+    const hostList = isMobile(page) ? page.getByRole("list", { name: "Host defence bindings" }) : page.locator("table")
+    await expect(hostList.getByText("cli-rdp-decoy")).toBeVisible()
+    await expect(hostList.getByText("SSH slow-trickle tarpit")).toHaveCount(0)
+    await expect(hostList.getByText("cli-freeze-ws-ops-02")).toHaveCount(0)
+    await expect(hostList.getByRole("button", { name: /Delete/ })).toHaveCount(0)
+    await hostList.getByRole("button", { name: /cli-rdp-decoy/ }).first().click()
+    const hostDetail = page.locator("[data-slot=sheet-content]")
+    await expect(hostDetail).toBeVisible()
+    await expect(hostDetail).toContainText("Local host defence")
+    await expect(hostDetail).toContainText("conflux host-defense")
+    await expect(hostDetail).toContainText("cli-rdp-decoy")
+    await expect(hostDetail.getByRole("button", { name: "Delete protection" })).toHaveCount(0)
+    await page.keyboard.press("Escape")
+
+    // Switching realm with ?node= clears the invalidated node filter.
+    await page.goto("/defence/protections?realm=office&node=n-gateway-1")
+    await expect(page.getByRole("combobox", { name: "Filter by node" })).toHaveValue("n-gateway-1")
+    await page.goto("/defence/protections?realm=field&node=n-gateway-1")
+    await expect(page.getByRole("combobox", { name: "Filter by node" })).toHaveValue("")
+    await expect(page).not.toHaveURL(/node=n-gateway-1/)
   })
 
   test("split MCP agent pages show 4-step deployment guides strictly scoped to each product", async ({ page }) => {

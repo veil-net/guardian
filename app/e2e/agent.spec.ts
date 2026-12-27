@@ -1200,4 +1200,44 @@ test.describe("Network overview and Defence Intrusion Agent status", () => {
     await page.goto("/defence/agent?tab=findings")
     await expect(page.getByText("Overdue: expected hourly")).toBeVisible()
   })
+
+  test("PQC agent shows a single Turn on PQC agent button, omits hunt/blockNodes, and Defence runs exclude quantum-safety", async ({ page }) => {
+    await page.route("**/api/guardian/agent/account", (route) =>
+      route.request().method() === "GET"
+        ? route.fulfill({
+            json: {
+              account: null,
+              tasks: { hunt: false, "quantum-safety": false },
+              blockNodes: false,
+              pausedByTasks: false,
+              expiryByAdmin: false,
+              withheld: [],
+              mayHold: [],
+              redirects: [],
+            },
+          })
+        : route.fallback()
+    )
+    await page.goto("/discover/agent")
+    const turnOnButtons = page.getByRole("button", { name: "Turn on PQC agent" })
+    await expect(turnOnButtons).toHaveCount(1)
+    await turnOnButtons.click()
+    const wizard = dialog(page, "Turn on PQC Agent")
+    await expect(wizard).toBeVisible()
+    await expect(wizard.getByRole("checkbox", { name: /^Intrusion hunting/ })).toHaveCount(0)
+    await expect(wizard.getByRole("checkbox", { name: /^Let it block/ })).toHaveCount(0)
+    await wizard.getByRole("button", { name: "Next", exact: true }).click()
+    await wizard.getByRole("button", { name: "Next", exact: true }).click()
+    const onReq = page.waitForRequest(
+      (r) => r.method() === "POST" && new URL(r.url()).pathname === "/api/guardian/agent/tasks/quantum-safety/on"
+    )
+    await wizard.getByRole("button", { name: "Make the account" }).click()
+    const body = (await onReq).postDataJSON() as Record<string, unknown>
+    expect("blockNodes" in body).toBe(false)
+
+    await page.goto("/defence/agent?tab=runs")
+    const runs = isMobile(page) ? page.getByRole("list", { name: "Runs" }) : page.locator("table")
+    await expect(runs).toContainText("Scan from ws-ops-02 continues")
+    await expect(runs).not.toContainText("Inventory,")
+  })
 })
