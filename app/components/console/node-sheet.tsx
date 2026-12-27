@@ -38,7 +38,7 @@ import { machineState, REACH_SAID, realmHref, StateMark } from "@/components/con
 import { ACTION, ControlOutcome, detailOf } from "@/components/console/realm-control"
 import { useCertificates } from "@/hooks/use-certificates"
 import { useNodeControlEvents } from "@/hooks/use-control"
-import { useDefenceOverview } from "@/hooks/use-defence"
+import { useDefenceCatches, useDefenceOverview } from "@/hooks/use-defence"
 import { useLatest } from "@/hooks/use-latest"
 import { useIsMobile } from "@/hooks/use-mobile"
 import { useNode } from "@/hooks/use-nodes"
@@ -376,7 +376,9 @@ function OverviewTab({ n }: { n: NodeView }) {
 /** Active protections, host-defence CLI metrics, caught probes, and host CLI inspection for a defence node. */
 function DefenceTab({ n }: { n: NodeView }) {
   const g = useConsole()
-  const overview = useDefenceOverview(g.can.defenseRead && g.hasCap("defense"))
+  const enabled = g.can.defenseRead && g.hasCap("defense")
+  const overview = useDefenceOverview(enabled)
+  const catchesQ = useDefenceCatches({ realm: n.realm, node: n.id }, enabled)
 
   if (overview.isPending) return <Loading label="Loading defence details…" lines={4} />
   if (overview.error) {
@@ -384,7 +386,7 @@ function DefenceTab({ n }: { n: NodeView }) {
   }
 
   const nodeBindings = (overview.data?.bindings ?? []).filter((b) => b.nodeId === n.id)
-  const nodeCatches = (overview.data?.catches ?? []).filter((c) => c.nodeId === n.id)
+  const nodeCatches = catchesQ.data?.catches ?? []
   const hostDefenseMetrics = overview.data?.hostDefenseByNode?.[n.id]
   const cliCmd = "conflux host-defense"
 
@@ -436,8 +438,16 @@ function DefenceTab({ n }: { n: NodeView }) {
         )}
       </SheetSection>
 
-      <SheetSection id={`${n.id}-caught`} title="Caught" meta={plural(nodeCatches.length, "catch", "catches")}>
-        {nodeCatches.length === 0 ? (
+      <SheetSection
+        id={`${n.id}-caught`}
+        title="Caught"
+        meta={catchesQ.isPending || catchesQ.error ? undefined : plural(nodeCatches.length, "catch", "catches")}
+      >
+        {catchesQ.isPending ? (
+          <Loading label="Loading node catches…" lines={3} />
+        ) : catchesQ.error ? (
+          <ReadError title="Catches could not be loaded" error={catchesQ.error} retry={catchesQ} className="p-0" />
+        ) : nodeCatches.length === 0 ? (
           <EmptyState icon={<ShieldCheckIcon />} title="Nothing caught on this node" className="py-8">
             Probes hitting bound decoys, tarpits, or host-defence listeners will appear here.
           </EmptyState>

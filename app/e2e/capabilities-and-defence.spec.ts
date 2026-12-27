@@ -936,4 +936,61 @@ test.describe("capabilities, Defence, split MCP agents, and self-sufficient dial
     await expect(ruggedRow.locator("[data-slot=badge]").nth(0)).toHaveText("Freeze egress · CLI")
     await expect(ruggedRow.locator("[data-slot=badge]").nth(1)).toHaveText("2 CLI bindings")
   })
+
+  test("NodeSheet Defence tab loads per-node catches via /defence/catches even when fleet overview catches are empty", async ({
+    page,
+  }) => {
+    const nowIso = new Date(FIXTURE_NOW - 10 * 60_000).toISOString()
+    await page.route(/\/api\/guardian\/defence\/overview(\?.*)?$/, (route) =>
+      route.fulfill({
+        json: {
+          bindings: [],
+          catches: [],
+          totalCatches24h: 0,
+          catchesByNode24h: {},
+          hostDefenseByNode: {},
+        },
+      }),
+    )
+    const catchesReq = page.waitForRequest((r) => {
+      const u = new URL(r.url())
+      return (
+        u.pathname === "/api/guardian/defence/catches" &&
+        u.searchParams.get("realm") === "office" &&
+        u.searchParams.get("node") === "n-gateway-1"
+      )
+    })
+    await page.route(/\/api\/guardian\/defence\/catches(\?.*)?$/, (route) =>
+      route.fulfill({
+        json: {
+          catches: [
+            {
+              id: "cat-per-node-1",
+              at: nowIso,
+              nodeId: "n-gateway-1",
+              nodeName: "gateway-1",
+              realmId: "office",
+              mechanism: "canary",
+              severity: "high",
+              sourceAddr: "10.20.0.88",
+              dst: "10.20.0.250:22",
+              proto: "TCP",
+              summary: "Per-node SSH probe beyond fleet overview window",
+              detail: "Caught on gateway-1 outside the top-50 fleet catches slice.",
+              actionTaken: "Alert raised",
+            },
+          ],
+        },
+      }),
+    )
+
+    await page.goto("/defence/nodes")
+    await page.getByRole("button", { name: /gateway-1/ }).first().click()
+    await catchesReq
+    const sheet = page.locator("[data-slot=sheet-content]")
+    await expect(sheet).toBeVisible()
+    await expect(sheet.getByRole("tab", { name: "Defence" })).toHaveAttribute("aria-selected", "true")
+    await expect(sheet.getByText("Per-node SSH probe beyond fleet overview window")).toBeVisible()
+    await expect(sheet.getByText("1 catch")).toBeVisible()
+  })
 })
