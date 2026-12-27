@@ -126,6 +126,8 @@ export class GuardianScheduler
 
   /** `tick`'s pass, run in turn with the readings of the mounted credential. */
   private async pass(): Promise<number> {
+    if (this.stopped) return TICK_MS;
+
     try {
       // A credential still being read is adopted at the signer's next answer,
       // and renewed then rather than six hours on.
@@ -136,6 +138,8 @@ export class GuardianScheduler
       this.logger.warn(`Could not read the realm: ${(error as Error).message}`);
       return TICK_MS;
     }
+
+    if (this.stopped) return TICK_MS;
 
     // First, and in its own try. This is the half that cannot be stopped from
     // outside, so nothing above it is allowed to prevent it running.
@@ -150,6 +154,8 @@ export class GuardianScheduler
       );
     }
 
+    if (this.stopped) return TICK_MS;
+
     try {
       const lead = this.config.getOrThrow<GuardianConfig['renewalLeadDays']>(
         'guardian.renewalLeadDays',
@@ -161,6 +167,8 @@ export class GuardianScheduler
         this.failures = 0;
         return Math.min(TICK_MS, due - now);
       }
+
+      if (this.stopped) return TICK_MS;
 
       const outcome = await this.guardian.renewDelegation();
       if (outcome.reason === 'offline') return TICK_MS;
