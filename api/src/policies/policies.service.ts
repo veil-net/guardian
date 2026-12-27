@@ -55,6 +55,7 @@ import {
 } from '../realm-control/realm-control.service';
 import { toNanos as dateToNanos } from '../realm/realm.chain';
 import {
+  ACTIVE_DEFENSE_KINDS,
   collectPolicySpecTaints,
   isActiveDefenseKind,
   isRecord,
@@ -93,13 +94,6 @@ export const ACTIVE_DEFENSE_WIRE_LEASE_MS =
   MAX_ACTIVE_DEFENSE_TTL_MS - 5 * 60_000;
 /** Re-publish active persistent protections once their last publish is at least this old. */
 export const ACTIVE_DEFENSE_RENEW_AFTER_MS = 12 * 3_600_000;
-
-const LEASED_ACTIVE_DEFENSE_KINDS = [
-  'tarpit',
-  'mirage',
-  'freeze-egress',
-  'redirect',
-] as const;
 
 const SYSTEM_ACTOR: Actor = {
   subject: 'system:expiry-reaper',
@@ -361,7 +355,7 @@ export class PoliciesService
       throw new BadRequestException(specErrors.join('; '));
     }
 
-    const notAfter = this.parsePolicyExpiry(dto.kind, dto.notAfter);
+    const notAfter = parseFutureNotAfter(dto.notAfter, dto.kind);
     const { targetNode, targetKey, honeypotAnchorId, honeypotAddr } =
       await this.resolveTargets(realmId, dto.kind, dto.targetNodeId, dto.spec);
     const sensitive = collectPolicySpecTaints(dto.kind, dto.spec);
@@ -501,7 +495,7 @@ export class PoliciesService
           dto.status ?? (existing.status === 'paused' ? 'paused' : 'active');
         const nextNotAfter =
           dto.notAfter !== undefined
-            ? this.parsePolicyExpiry(kind, dto.notAfter)
+            ? parseFutureNotAfter(dto.notAfter, kind)
             : existing.notAfter;
 
         if (dto.spec !== undefined) {
@@ -1026,16 +1020,6 @@ export class PoliciesService
       trace,
       shadowedRules,
     };
-  }
-
-  private parsePolicyExpiry(
-    kind: Pr3PolicyKind,
-    raw: string | null | undefined,
-  ): Date | null {
-    // Active-defense kinds are persistent when notAfter is null/omitted; wire
-    // calls cap at anchord's 7-day MaxActiveDefenseTTL via `wireNotAfter()` and
-    // renew periodically in `renewActiveDefenseLeases()`.
-    return parseFutureNotAfter(raw, kind);
   }
 
   private wireNotAfter(
@@ -1644,7 +1628,7 @@ export class PoliciesService
       .where(
         and(
           eq(realmPolicies.status, 'active'),
-          inArray(realmPolicies.kind, [...LEASED_ACTIVE_DEFENSE_KINDS]),
+          inArray(realmPolicies.kind, [...ACTIVE_DEFENSE_KINDS]),
           or(isNull(realmPolicies.notAfter), gt(realmPolicies.notAfter, now)),
           or(
             isNull(realmPolicies.publishedAt),
