@@ -328,6 +328,41 @@ describe('FlowQueryService', () => {
       expect(values).toEqual(expect.arrayContaining(['300', 7]));
     });
 
+    it('preserves exact 64-bit bigint byte totals past MAX_SAFE_INTEGER in sort: bytes cursors and rejects overflow past PG bigint', async () => {
+      const big = '9007199254740993'; // Number.MAX_SAFE_INTEGER + 2 (rounds under Number())
+      answer = [
+        [7, iso(NOW - 60_000), big],
+        [6, iso(NOW - 120_000), '100'],
+      ];
+      const page = await service().search(REALM, AGENT, {
+        fields: [],
+        sort: 'bytes',
+        order: 'desc',
+        limit: 1,
+      });
+      expect(selects()[0].text).toContain('::text');
+      expect(page.next).not.toBeNull();
+
+      statements = [];
+      await service().search(REALM, AGENT, {
+        sort: 'bytes',
+        order: 'desc',
+        cursor: page.next!,
+      });
+      expect(selects()[0].values).toEqual(expect.arrayContaining([big, 7]));
+
+      // Overflow past signed 64-bit PG bigint (2^63) must still be refused with 400.
+      const from = iso(NOW - HOUR);
+      const to = iso(NOW);
+      await expect(
+        service().search(REALM, AGENT, {
+          sort: 'bytes',
+          order: 'desc',
+          cursor: cursor(['bytes', 'desc', from, to, '9223372036854775808', 7]),
+        }),
+      ).rejects.toThrow(BadRequestException);
+    });
+
     it('refuses a cursor Postgres could not read, or one for another window or order, before querying', async () => {
       const from = iso(NOW - HOUR);
       const to = iso(NOW);

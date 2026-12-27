@@ -356,7 +356,7 @@ export class FlowQueryService {
             endTime: C.endTime,
             ...Object.fromEntries(asked.map((f) => [f, C[f]])),
             ...(sort === 'bytes'
-              ? { sortBytes: sql<number>`${key}`.mapWith(Number) }
+              ? { sortBytes: sql<string>`(${key})::text` }
               : {}),
           })
           .from(C)
@@ -1130,6 +1130,8 @@ function instant(value: unknown): Date | null {
  * error from the database. The window it carries is the query's: one named
  * again must be the same.
  */
+const MAX_PG_BIGINT = 9_223_372_036_854_775_807n;
+
 function readCursor(
   cursor: string,
   tag: string,
@@ -1155,7 +1157,7 @@ function readCursor(
       same(q.to, window.to) &&
       typeof value === 'string' &&
       (sort === 'bytes'
-        ? /^\d{1,16}$/.test(value) && Number.isSafeInteger(Number(value))
+        ? /^(?:0|[1-9]\d{0,18})$/.test(value) && BigInt(value) <= MAX_PG_BIGINT
         : instant(value) !== null) &&
       typeof id === 'number' &&
       Number.isSafeInteger(id) &&
