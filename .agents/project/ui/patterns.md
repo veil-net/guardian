@@ -92,7 +92,7 @@ the code is the reference, and this page says when to reach for which.
 | The auditor workspace | `NewAuditDialog`, `AuditMembers` (removing one confirmed with a `ConsequenceList`), `RequestItem` (its activity a `Thread`), `RaiseRequestDialog`, `AuditEvidence`, `CloseAudit` (an admin's `EndSection`, its confirm a `ConsequenceList`), `auditorOf`, `closedReason` | `audit/workspace.tsx` |
 | Who the operator is, without reading the fleet | `useOperator` (role, `can`, `externalAuditor`, `flash`) | `hooks/use-console.ts` |
 | An outside auditor's whole console | `OutsideShell` | `components/outside-shell.tsx` |
-| Motion | `enter`, `stagger`/`staggerItem`, `slide`, `rowsIn`, `lift`, `collapse`, `fill`, `swap`, `stepMotion`, `ConsoleMotion` | `motion.tsx` |
+| Motion | `enter`, `stagger`/`staggerItem`, `slide`, `rowsIn`, `collapse`, `fill`, `swap`, `stepMotion`, `ConsoleMotion` | `motion.tsx` |
 
 ## Wording
 
