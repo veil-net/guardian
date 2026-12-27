@@ -805,7 +805,6 @@ function mapWireEntries(
       targetOverride: names.join(', ') || 'DNS canary',
       configOverride,
       ruleIds: [
-        p.id,
         ...canaryRecords.map((r) => r.name),
         ...canarySinkholes.map((s) => s.id),
       ].filter(Boolean),
@@ -813,6 +812,34 @@ function mapWireEntries(
   }
 
   return out;
+}
+
+function hasCanaryDnsEntry(spec: unknown): boolean {
+  if (!spec || typeof spec !== 'object') return false;
+  const s = spec as Record<string, unknown>;
+  const records = Array.isArray(s.records) ? s.records : [];
+  const sinkholes = Array.isArray(s.sinkholes) ? s.sinkholes : [];
+  return (
+    records.some(
+      (r) => r && typeof r === 'object' && (r as Record<string, unknown>).canary === true,
+    ) ||
+    sinkholes.some(
+      (sh) =>
+        sh && typeof sh === 'object' && (sh as Record<string, unknown>).canary === true,
+    )
+  );
+}
+
+function isGuardianOwnedDnsCanary(
+  u: Pick<UnmatchedPolicyAccum, 'realmId' | 'peer' | 'reason'>,
+  guardianDnsKeys: ReadonlySet<string>,
+): boolean {
+  if (u.reason !== 'dns-canary') return false;
+  const peerKey = u.peer?.toLowerCase() ?? '';
+  return (
+    guardianDnsKeys.has(`${u.realmId}:dns-canary:`) ||
+    (Boolean(peerKey) && guardianDnsKeys.has(`${u.realmId}:dns-canary:${peerKey}`))
+  );
 }
 
 function aggregateRefusalCounts(
@@ -909,21 +936,23 @@ function aggregateRefusalCounts(
         : mechanism;
       if (row.ruleId) {
         const ownerId =
-          ownerMech === 'canary'
-            ? (maps.ruleOwners.get(
-                `${row.realmId}:canary:${row.nodeId}:${row.ruleId}`,
-              ) ?? maps.ruleOwners.get(`${row.realmId}:canary::${row.ruleId}`))
-            : row.peer
-              ? maps.ruleOwners.get(
-                  `${row.realmId}:${ownerMech}:${row.peer.toLowerCase()}:${row.ruleId}`,
-                )
-              : undefined;
+          row.reason === 'dns-canary'
+            ? undefined
+            : ownerMech === 'canary'
+              ? (maps.ruleOwners.get(
+                  `${row.realmId}:canary:${row.nodeId}:${row.ruleId}`,
+                ) ?? maps.ruleOwners.get(`${row.realmId}:canary::${row.ruleId}`))
+              : row.peer
+                ? maps.ruleOwners.get(
+                    `${row.realmId}:${ownerMech}:${row.peer.toLowerCase()}:${row.ruleId}`,
+                  )
+                : undefined;
         if (ownerId) {
           byPolicyId.set(ownerId, (byPolicyId.get(ownerId) ?? 0) + count);
         } else {
           recordUnmatched(row, ownerMech, count);
         }
-      } else if (ownerMech === 'canary') {
+      } else if (ownerMech === 'canary' && row.reason !== 'dns-canary') {
         const nk = `${row.realmId}:canary:${row.nodeId}`;
         const rk = `${row.realmId}:canary:`;
         const matchedGuardian =
@@ -963,6 +992,7 @@ export function buildDefenceBindings(
   hostDefenseByNode: Record<string, NodeHostDefenseMetrics> = {},
   liveWireEntries: readonly LiveWireDefenseEntry[] = [],
   guardianDnsKeys: ReadonlySet<string> = new Set(),
+  dnsOwnershipKnown = true,
 ): DefenceBinding[] {
   const nodeById = new Map(nodeRows.map((n) => [n.id, n]));
   const nodeByAnchorId = new Map<string, NodeInput>();
@@ -1039,6 +1069,7 @@ export function buildDefenceBindings(
       if (u.realmId !== e.realmId) return;
       if (e.wireKind === 'dns-canary') {
         if (u.reason !== 'dns-canary') return;
+        if (isGuardianOwnedDnsCanary(u, guardianDnsKeys)) return;
         const targetMatches =
           !targetKeyLower || u.peer?.toLowerCase() === targetKeyLower;
         if (!targetMatches) return;
@@ -1092,15 +1123,13 @@ export function buildDefenceBindings(
   // Fallback: surface unmatched stage='policy' catches when the admin node was offline or the CLI rule expired within 24h.
   unmatched.forEach((u, idx) => {
     if (consumedUnmatched.has(idx)) return;
-    // Never misclassify hits from a Guardian-owned `kind = 'dns'` policy as CLI DNS canaries.
-    if (u.reason === 'dns-canary') {
-      const peerKey = u.peer?.toLowerCase() ?? '';
-      if (
-        guardianDnsKeys.has(`${u.realmId}:dns-canary:`) ||
-        (peerKey && guardianDnsKeys.has(`${u.realmId}:dns-canary:${peerKey}`))
-      ) {
-        return;
-      }
+    // Fail closed if Guardian DNS ownership could not be queried, and never
+    // misclassify hits from a Guardian-owned `kind = 'dns'` canary policy as CLI.
+    if (
+      u.reason === 'dns-canary' &&
+      (!dnsOwnershipKnown || isGuardianOwnedDnsCanary(u, guardianDnsKeys))
+    ) {
+      return;
     }
     const wireKind: OverlayWireKind =
       u.reason === 'dns-canary'
@@ -1136,9 +1165,11 @@ export function buildDefenceBindings(
         targetNode?.id ?? (kind === 'canary' && !isDnsCanary ? u.nodeId : ''),
       nodeName:
         targetNode?.name ??
-        (u.peer
-          ? u.peer.slice(0, 12)
-          : (nodeById.get(u.nodeId)?.name ?? u.nodeId.slice(0, 8))),
+        (kind === 'canary' && !isDnsCanary
+          ? u.nodeId.slice(0, 12)
+          : u.peer
+            ? u.peer.slice(0, 12)
+            : (nodeById.get(u.nodeId)?.name ?? u.nodeId.slice(0, 8))),
       realmId: u.realmId,
       kind,
       title: isDnsCanary
@@ -1275,6 +1306,7 @@ export function buildDefenceOverview(
   hostDefenseByNode: Record<string, NodeHostDefenseMetrics> = {},
   liveWireEntries: readonly LiveWireDefenseEntry[] = [],
   guardianDnsKeys: ReadonlySet<string> = new Set(),
+  dnsOwnershipKnown = true,
 ): DefenceOverview {
   const nodeById = new Map(nodeRows.map((n) => [n.id, n]));
   const maps = precomputedMaps ?? buildRuleMaps(policies);
@@ -1324,6 +1356,7 @@ export function buildDefenceOverview(
     hostDefenseByNode,
     liveWireEntries,
     guardianDnsKeys,
+    dnsOwnershipKnown,
   );
 
   return {
@@ -1436,6 +1469,7 @@ export class DefenceService {
     hostDefenseByNode: Record<string, NodeHostDefenseMetrics>;
     liveWireEntries: LiveWireDefenseEntry[];
     guardianDnsKeys: Set<string>;
+    dnsOwnershipKnown: boolean;
     maps: RuleMaps;
     aggregated: AggregatedRefusalCounts;
   }> {
@@ -1538,37 +1572,45 @@ export class DefenceService {
         ),
     ]);
 
-    let wireRealmIds: string[] = [];
+    const dnsCond: SQL[] = [
+      eq(realmPolicies.status, 'active'),
+      eq(realmPolicies.kind, 'dns'),
+      or(isNull(realmPolicies.notAfter), gt(realmPolicies.notAfter, now))!,
+    ];
+    if (readableRealms) {
+      dnsCond.push(inArray(realmPolicies.realmId, readableRealms));
+    }
+
+    let wireRealmIds: string[] = readableRealms ? [...readableRealms] : [];
     const guardianDnsKeys = new Set<string>();
+    const [activeRealmResult, dnsPolicyResult] = await Promise.allSettled([
+      this.adminNodes && !readableRealms
+        ? this.db
+            .select({ id: realms.id })
+            .from(realms)
+            .where(eq(realms.status, 'active'))
+        : Promise.resolve([] as { id: string }[]),
+      this.db
+        .select({
+          realmId: realmPolicies.realmId,
+          targetKey: realmPolicies.targetKey,
+          spec: realmPolicies.spec,
+        })
+        .from(realmPolicies)
+        .where(and(...dnsCond)),
+    ]);
+    const activeRealmRows =
+      activeRealmResult.status === 'fulfilled' ? activeRealmResult.value : [];
+    const dnsOwnershipKnown = dnsPolicyResult.status === 'fulfilled';
+    const dnsPolicyRows = dnsOwnershipKnown ? dnsPolicyResult.value : [];
+    for (const dp of dnsPolicyRows) {
+      if (!hasCanaryDnsEntry(dp.spec)) continue;
+      guardianDnsKeys.add(
+        `${dp.realmId}:dns-canary:${dp.targetKey.toLowerCase()}`,
+      );
+    }
+
     if (this.adminNodes) {
-      const dnsCond: SQL[] = [
-        eq(realmPolicies.status, 'active'),
-        eq(realmPolicies.kind, 'dns'),
-        or(isNull(realmPolicies.notAfter), gt(realmPolicies.notAfter, now))!,
-      ];
-      if (readableRealms) {
-        dnsCond.push(inArray(realmPolicies.realmId, readableRealms));
-        wireRealmIds = [...readableRealms];
-      }
-      const [activeRealmResult, dnsPolicyResult] = await Promise.allSettled([
-        readableRealms
-          ? Promise.resolve([] as { id: string }[])
-          : this.db
-              .select({ id: realms.id })
-              .from(realms)
-              .where(eq(realms.status, 'active')),
-        this.db
-          .select({
-            realmId: realmPolicies.realmId,
-            targetKey: realmPolicies.targetKey,
-          })
-          .from(realmPolicies)
-          .where(and(...dnsCond)),
-      ]);
-      const activeRealmRows =
-        activeRealmResult.status === 'fulfilled' ? activeRealmResult.value : [];
-      const dnsOwnershipKnown = dnsPolicyResult.status === 'fulfilled';
-      const dnsPolicyRows = dnsOwnershipKnown ? dnsPolicyResult.value : [];
       if (!readableRealms) {
         wireRealmIds =
           activeRealmRows.length > 0
@@ -1580,17 +1622,14 @@ export class DefenceService {
                 ]),
               ];
       }
-      for (const dp of dnsPolicyRows) {
-        guardianDnsKeys.add(
-          `${dp.realmId}:dns-canary:${dp.targetKey.toLowerCase()}`,
-        );
-      }
 
       const [hostDefenseByNode, rawWireEntries] = await Promise.all([
         this.queryHostDefenseMetrics(nodeRows.map((n) => n.id)),
         this.queryLiveWireDefense(wireRealmIds, now),
       ]);
-      // Fail closed if Guardian DNS ownership could not be queried: do not misclassify DNS entries as CLI.
+      // Fail closed if Guardian DNS ownership could not be queried: suppress
+      // both wire and observed (`cli-obs`) dns-canary entries so Guardian DNS
+      // hits are never misclassified as CLI.
       const liveWireEntries = dnsOwnershipKnown
         ? rawWireEntries
         : rawWireEntries.filter((e) => e.wireKind !== 'dns-canary');
@@ -1605,6 +1644,7 @@ export class DefenceService {
         hostDefenseByNode,
         liveWireEntries,
         guardianDnsKeys,
+        dnsOwnershipKnown,
         maps,
         aggregated,
       };
@@ -1624,6 +1664,7 @@ export class DefenceService {
       hostDefenseByNode,
       liveWireEntries: [],
       guardianDnsKeys,
+      dnsOwnershipKnown,
       maps,
       aggregated,
     };
@@ -1651,6 +1692,7 @@ export class DefenceService {
       state.hostDefenseByNode,
       state.liveWireEntries,
       state.guardianDnsKeys,
+      state.dnsOwnershipKnown,
     );
   }
 
@@ -1687,6 +1729,7 @@ export class DefenceService {
       state.hostDefenseByNode,
       state.liveWireEntries,
       state.guardianDnsKeys,
+      state.dnsOwnershipKnown,
     );
 
     const q = query.q?.trim().toLowerCase() ?? '';

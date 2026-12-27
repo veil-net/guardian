@@ -3,7 +3,11 @@ import { ForbiddenException } from '@nestjs/common';
 import type { RealmAccessService } from '../auth/realm-access.service';
 import { GuardianRole } from '../auth/roles';
 import { DefenceController } from './defence.controller';
-import { buildDefenceOverview, DefenceService } from './defence.service';
+import {
+  buildDefenceBindings,
+  buildDefenceOverview,
+  DefenceService,
+} from './defence.service';
 
 describe('buildDefenceOverview', () => {
   const now = new Date('2026-12-27T12:00:00.000Z');
@@ -79,7 +83,7 @@ describe('buildDefenceOverview', () => {
           nodeId: 'n-1',
           peer: null,
           stage: 'policy',
-          reason: 'dns-canary',
+          reason: 'canary',
           sourceAddress: '10.20.0.9',
           destination: '10.20.0.250:53',
           ruleId: 'cn-1',
@@ -788,7 +792,7 @@ describe('buildDefenceOverview', () => {
       },
     ];
 
-    const queue = [policyRows, nodeRows, refusalRows, countRows];
+    const queue = [policyRows, nodeRows, refusalRows, countRows, []];
     const chain = () => {
       const obj = {
         from: () => obj,
@@ -1050,7 +1054,7 @@ describe('buildDefenceOverview', () => {
       },
     ];
     const makeDb = () => {
-      const queue = [policyRows, nodeRows, countRows];
+      const queue = [policyRows, nodeRows, countRows, []];
       const chain = () => {
         const obj = {
           from: () => obj,
@@ -1297,7 +1301,11 @@ describe('buildDefenceOverview', () => {
       },
     ];
     const dnsPolicyRows = [
-      { realmId: 'r-office', targetKey: 'anchor-guardian-dns' },
+      {
+        realmId: 'r-office',
+        targetKey: 'anchor-guardian-dns',
+        spec: { records: [{ name: 'g.internal', canary: true }] },
+      },
     ];
 
     const client = {
@@ -1879,5 +1887,311 @@ describe('buildDefenceOverview', () => {
       'conflux active-defense -kind tarpit',
     );
     expect(overlayBinding?.cliRemoveCmd).toBeUndefined();
+  });
+
+  it('fixes dns-canary attribution, realm-wide wire stealing, fail-closed cli-obs, non-canary DNS specs, p.id in ruleIds, and inactive canary nodeName', async () => {
+    const now = new Date('2026-12-27T12:00:00.000Z');
+    const ANCHOR_CALLER = `anchor${'d'.repeat(51)}a`;
+    const ANCHOR_PEER = `anchor${'e'.repeat(51)}q`;
+
+    // 1. dns-canary must NOT attribute to an L3/L4 kind:'canary' policy (with or without ruleId).
+    const l3CanaryPolicy = {
+      id: 'p-l3-canary',
+      realmId: 'r-office',
+      kind: 'canary' as const,
+      name: 'L3 canary',
+      targetKey: '',
+      targetNodeId: null,
+      spec: { rules: [{ id: 'cn-1', dstPrefix: '10.20.0.250/32' }] },
+      notAfter: null,
+      createdAt: new Date('2026-12-27T11:00:00.000Z'),
+    };
+    const dnsVsL3 = buildDefenceOverview(
+      [l3CanaryPolicy],
+      [{ id: 'n-1', realmId: 'r-office', name: 'gw-1', anchorId: ANCHOR_CALLER }],
+      [
+        {
+          id: 10,
+          realmId: 'r-office',
+          nodeId: 'n-1',
+          peer: ANCHOR_PEER,
+          stage: 'policy',
+          reason: 'dns-canary',
+          sourceAddress: '10.20.0.9',
+          destination: 'secret.corp',
+          ruleId: 'cn-1',
+          count: 4,
+          startTime: now,
+        },
+        {
+          id: 11,
+          realmId: 'r-office',
+          nodeId: 'n-1',
+          peer: ANCHOR_PEER,
+          stage: 'policy',
+          reason: 'dns-canary',
+          sourceAddress: '10.20.0.9',
+          destination: 'secret2.corp',
+          ruleId: null,
+          count: 2,
+          startTime: now,
+        },
+      ],
+      now,
+    );
+    expect(dnsVsL3.bindings.find((b) => b.id === 'p-l3-canary')?.catches24h).toBe(0);
+
+    // 2. Realm-wide CLI dns-canary wire entry must NOT steal hits from a Guardian-owned DNS policy.
+    const stealCheck = buildDefenceBindings(
+      [],
+      [{ id: 'n-1', realmId: 'r-office', name: 'gw-1', anchorId: ANCHOR_CALLER }],
+      {
+        byPolicyId: new Map(),
+        byScopeAndKind: new Map(),
+        byNode: new Map([['n-1', 5]]),
+        cliBindings: [],
+        unmatchedPolicyCatches: [
+          {
+            realmId: 'r-office',
+            mechanism: 'canary',
+            nodeId: 'n-1',
+            peer: ANCHOR_PEER,
+            ruleId: 'g.internal',
+            reason: 'dns-canary',
+            destination: 'g.internal',
+            lastSeenAtMs: now.getTime(),
+            catches24h: 5,
+          },
+        ],
+        total: 5,
+      },
+      now,
+      {},
+      [
+        {
+          realmId: 'r-office',
+          kind: 'canary',
+          wireKind: 'dns-canary',
+          targetKey: '',
+          issuer: 'cli-op',
+          since: now,
+          notAfter: null,
+          spec: { id: 'cli-dns' },
+          ruleIds: [],
+        },
+      ],
+      new Set([`r-office:dns-canary:${ANCHOR_PEER.toLowerCase()}`]),
+    );
+    expect(
+      stealCheck.find((b) => b.id === 'cli-wire:r-office:dns-canary:realm')
+        ?.catches24h,
+    ).toBe(0);
+
+    // 3. cli-obs suppresses dns-canary when dnsOwnershipKnown === false.
+    let qIdx = 0;
+    const unknownOwnershipDb = {
+      select: () => {
+        const current = qIdx++;
+        const obj = {
+          from: () => obj,
+          where: () => obj,
+          orderBy: () => obj,
+          limit: () => obj,
+          groupBy: () => obj,
+          then: (
+            resolve: (v: unknown) => unknown,
+            reject?: (e: unknown) => unknown,
+          ) => {
+            if (current === 2) {
+              return resolve([
+                {
+                  realmId: 'r-office',
+                  nodeId: 'n-1',
+                  peer: ANCHOR_PEER,
+                  stage: 'policy',
+                  reason: 'dns-canary',
+                  ruleId: 'secret.corp',
+                  count: '3',
+                  destination: 'secret.corp',
+                  lastSeenAt: now,
+                },
+              ]);
+            }
+            if (current === 3) {
+              return reject?.(new Error('dns ownership query failed'));
+            }
+            return resolve([]);
+          },
+        };
+        return obj;
+      },
+    };
+    const emptyAdminNodes = {
+      adminNodeFor: jest.fn(() => ({
+        listCanaries: jest.fn().mockResolvedValue({ entries: [] }),
+        listTarpits: jest.fn().mockResolvedValue({ entries: [] }),
+        listMirages: jest.fn().mockResolvedValue({ entries: [] }),
+        listFreezeEgresses: jest.fn().mockResolvedValue({ entries: [] }),
+        listRedirects: jest.fn().mockResolvedValue({ entries: [] }),
+        listDnsPolicies: jest.fn().mockResolvedValue({ entries: [] }),
+      })),
+    };
+    const unknownSvc = new DefenceService(
+      unknownOwnershipDb as never,
+      undefined,
+      emptyAdminNodes as never,
+    );
+    const unknownOut = await unknownSvc.protections(['r-office'], {});
+    expect(unknownOut.items).toEqual([]);
+
+    // 4. Non-canary Guardian DNS policy (no canary records/sinkholes) does NOT suppress CLI dns-canary,
+    //    and dnsPolicyRows are queried even when !adminNodes.
+    const nonCanaryDnsQueue = [
+      [],
+      [],
+      [
+        {
+          realmId: 'r-office',
+          nodeId: 'n-1',
+          peer: ANCHOR_PEER,
+          stage: 'policy',
+          reason: 'dns-canary',
+          ruleId: 'cli-secret.corp',
+          count: '2',
+          destination: 'cli-secret.corp',
+          lastSeenAt: now,
+        },
+      ],
+      [
+        {
+          realmId: 'r-office',
+          targetKey: ANCHOR_PEER,
+          spec: {
+            records: [{ name: 'plain.internal', canary: false }],
+            sinkholes: [{ id: 'sh-1', domain: 'ads.test', canary: false }],
+          },
+        },
+      ],
+    ];
+    const nonCanaryDb = {
+      select: () => {
+        const obj = {
+          from: () => obj,
+          where: () => obj,
+          orderBy: () => obj,
+          limit: () => obj,
+          groupBy: () => obj,
+          then: (resolve: (v: unknown) => unknown) =>
+            resolve(nonCanaryDnsQueue.shift() ?? []),
+        };
+        return obj;
+      },
+    };
+    const noAdminSvc = new DefenceService(nonCanaryDb as never);
+    const noAdminOut = await noAdminSvc.protections(['r-office'], {});
+    expect(noAdminOut.items.some((b) => b.bindingId === 'cli-secret.corp')).toBe(
+      true,
+    );
+
+    // 5. mapWireEntries dns-canary ruleIds must NOT include p.id (matching a non-canary policy id must not steal its hit).
+    const dnsWireClient = {
+      listCanaries: jest.fn().mockResolvedValue({ entries: [] }),
+      listTarpits: jest.fn().mockResolvedValue({ entries: [] }),
+      listMirages: jest.fn().mockResolvedValue({ entries: [] }),
+      listFreezeEgresses: jest.fn().mockResolvedValue({ entries: [] }),
+      listRedirects: jest.fn().mockResolvedValue({ entries: [] }),
+      listDnsPolicies: jest.fn().mockResolvedValue({
+        entries: [
+          {
+            target: ANCHOR_PEER,
+            issuer: 'cli-op',
+            sinceUnixNanos: BigInt(now.getTime() - 10_000) * 1_000_000n,
+            notAfterUnixNanos: 0n,
+            policy: {
+              id: 'shared-policy-id',
+              records: [
+                {
+                  name: 'trap.internal',
+                  target: ANCHOR_CALLER,
+                  ttl: 60,
+                  canary: true,
+                  autoQuarantine: false,
+                  autoQuarantineTtlSec: 0,
+                },
+              ],
+              splitZones: [],
+              sinkholes: [],
+            },
+          },
+        ],
+      }),
+    };
+    const dnsRuleQueue = [
+      [],
+      [],
+      [
+        {
+          realmId: 'r-office',
+          nodeId: 'n-1',
+          peer: ANCHOR_PEER,
+          stage: 'policy',
+          reason: 'dns-canary',
+          ruleId: 'shared-policy-id',
+          count: '7',
+          destination: 'shared-policy-id',
+          lastSeenAt: now,
+        },
+      ],
+      [],
+    ];
+    const dnsRuleDb = {
+      select: () => {
+        const obj = {
+          from: () => obj,
+          where: () => obj,
+          orderBy: () => obj,
+          limit: () => obj,
+          groupBy: () => obj,
+          then: (resolve: (v: unknown) => unknown) =>
+            resolve(dnsRuleQueue.shift() ?? []),
+        };
+        return obj;
+      },
+    };
+    const dnsRuleSvc = new DefenceService(dnsRuleDb as never, undefined, {
+      adminNodeFor: jest.fn(() => dnsWireClient),
+    } as never);
+    const dnsRuleOut = await dnsRuleSvc.protections(['r-office'], {});
+    expect(
+      dnsRuleOut.items.find(
+        (b) => b.id === `cli-wire:r-office:dns-canary:${ANCHOR_PEER}`,
+      )?.catches24h,
+    ).toBe(0);
+
+    // 6. cli-obs non-DNS canary falls back nodeName to u.nodeId.slice(0, 12) when targetNode is inactive/missing.
+    const inactiveCanary = buildDefenceOverview(
+      [],
+      [],
+      [
+        {
+          id: 99,
+          realmId: 'r-office',
+          nodeId: 'deleted-node-abcdef',
+          peer: ANCHOR_PEER,
+          stage: 'policy',
+          reason: 'canary',
+          sourceAddress: '10.20.0.5',
+          destination: '10.20.0.250:445',
+          ruleId: 'cn-dead',
+          count: 1,
+          startTime: now,
+        },
+      ],
+      now,
+    );
+    const deadCanaryBinding = inactiveCanary.bindings.find(
+      (b) => b.bindingId === 'cn-dead',
+    );
+    expect(deadCanaryBinding?.nodeName).toBe('deleted-node');
   });
 });
