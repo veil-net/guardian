@@ -2,7 +2,12 @@ import { ForbiddenException } from '@nestjs/common';
 
 import type { RealmAccessService } from '../auth/realm-access.service';
 import { GuardianRole } from '../auth/roles';
+import { requestPipe } from '../common/dto';
 import { DefenceController } from './defence.controller';
+import {
+  ListDefenceCatchesQueryDto,
+  ListDefenceProtectionsQueryDto,
+} from './defence.dto';
 import {
   buildDefenceBindings,
   buildDefenceOverview,
@@ -2193,5 +2198,182 @@ describe('buildDefenceOverview', () => {
       (b) => b.bindingId === 'cn-dead',
     );
     expect(deadCanaryBinding?.nodeName).toBe('deleted-node');
+  });
+
+  it('serves lightweight GET /defence/catches with RBAC, realm/node filters, and zero Prometheus or gRPC calls', async () => {
+    const now = new Date('2026-12-27T12:00:00.000Z');
+    const row = {
+      id: 77,
+      realmId: '00000000-0000-4000-8000-0000000000aa',
+      nodeId: '00000000-0000-4000-8000-000000000001',
+      nodeName: 'gw-1',
+      peer: null,
+      stage: 'policy',
+      reason: 'tarpit',
+      sourceAddress: '198.51.100.5',
+      destination: '10.20.0.1:22',
+      ruleId: 'tp-1',
+      count: 3,
+      startTime: now,
+    };
+    const leftJoin = jest.fn().mockReturnThis();
+    const where = jest.fn().mockReturnThis();
+    const orderBy = jest.fn().mockReturnThis();
+    const limit = jest.fn().mockResolvedValue([row]);
+    const from = jest.fn().mockReturnValue({ leftJoin, where, orderBy, limit });
+    const select = jest.fn().mockReturnValue({ from });
+    const prometheus = {
+      configured: jest.fn(() => true),
+      instant: jest.fn(),
+    };
+    const adminNodes = {
+      adminNodeFor: jest.fn(),
+    };
+    const svc = new DefenceService(
+      { select } as never,
+      prometheus as never,
+      adminNodes as never,
+    );
+
+    const out = await svc.catches(['00000000-0000-4000-8000-0000000000aa'], {
+      realm: '00000000-0000-4000-8000-0000000000aa',
+      node: '00000000-0000-4000-8000-000000000001',
+      limit: 25,
+    });
+    expect(out.catches).toHaveLength(1);
+    expect(out.catches[0]).toMatchObject({
+      id: 'cat-77',
+      nodeName: 'gw-1',
+      mechanism: 'tarpit',
+      severity: 'high',
+      sourceAddr: '198.51.100.5',
+      dst: '10.20.0.1:22',
+    });
+    expect(leftJoin).toHaveBeenCalledTimes(1);
+    expect(limit).toHaveBeenCalledWith(25);
+    expect(prometheus.instant).not.toHaveBeenCalled();
+    expect(adminNodes.adminNodeFor).not.toHaveBeenCalled();
+
+    // Unreadable realm filter short-circuits with empty catches and zero DB queries.
+    select.mockClear();
+    const emptyOut = await svc.catches(
+      ['00000000-0000-4000-8000-0000000000aa'],
+      { realm: '00000000-0000-4000-8000-0000000000bb' },
+    );
+    expect(emptyOut).toEqual({ catches: [] });
+    expect(select).not.toHaveBeenCalled();
+
+    // Controller refuses guardian-user with 403.
+    const realmAccess = {
+      isUserOnly: jest.fn(() => true),
+      readableRealmIds: jest.fn(),
+    } as unknown as RealmAccessService;
+    const ctrl = new DefenceController(svc, realmAccess);
+    await expect(
+      ctrl.catches(
+        {
+          subject: 'u-1',
+          username: 'alice',
+          roles: [GuardianRole.User],
+          clientId: 'guardian-console',
+          scopes: [],
+          realmScope: 'specific',
+        },
+        {},
+      ),
+    ).rejects.toThrow(ForbiddenException);
+  });
+
+  it('forwards WIRE_LIST_TIMEOUT_MS to admin list* RPCs, sorts ties deterministically by id, validates DTOs, and scopes unreadable realm on protections()', async () => {
+    const client = {
+      listCanaries: jest.fn().mockResolvedValue({ entries: [] }),
+      listTarpits: jest.fn().mockResolvedValue({ entries: [] }),
+      listMirages: jest.fn().mockResolvedValue({ entries: [] }),
+      listFreezeEgresses: jest.fn().mockResolvedValue({ entries: [] }),
+      listRedirects: jest.fn().mockResolvedValue({ entries: [] }),
+      listDnsPolicies: jest.fn().mockResolvedValue({ entries: [] }),
+    };
+    const tiedPolicies = [
+      {
+        id: 'p-b',
+        realmId: 'r-office',
+        kind: 'tarpit',
+        name: 'Same title',
+        targetKey: `anchor${'b'.repeat(51)}q`,
+        targetNodeId: 'n-1',
+        spec: { id: 'tp-b' },
+        notAfter: null,
+        createdAt: new Date('2026-12-27T11:00:00.000Z'),
+      },
+      {
+        id: 'p-a',
+        realmId: 'r-office',
+        kind: 'tarpit',
+        name: 'Same title',
+        targetKey: `anchor${'a'.repeat(51)}a`,
+        targetNodeId: 'n-1',
+        spec: { id: 'tp-a' },
+        notAfter: null,
+        createdAt: new Date('2026-12-27T11:00:00.000Z'),
+      },
+    ];
+    const queue = [tiedPolicies, [], [], []];
+    const db = {
+      select: () => {
+        const obj = {
+          from: () => obj,
+          where: () => obj,
+          orderBy: () => obj,
+          limit: () => obj,
+          groupBy: () => obj,
+          then: (resolve: (v: unknown) => unknown) =>
+            resolve(queue.shift() ?? []),
+        };
+        return obj;
+      },
+    };
+    const svc = new DefenceService(db as never, undefined, {
+      adminNodeFor: jest.fn(() => client),
+    } as never);
+
+    const out = await svc.protections(['r-office'], { sort: 'catches_desc' });
+    expect(out.items.map((i) => i.id)).toEqual(['p-a', 'p-b']);
+    for (const fn of Object.values(client)) {
+      expect(fn).toHaveBeenCalledWith(3_000);
+    }
+
+    // Scoped manager asking for an unreadable realm receives empty page.
+    const unreadable = await svc.protections(['r-office'], {
+      realm: 'r-other',
+    });
+    expect(unreadable.items).toEqual([]);
+    expect(unreadable.total).toBe(0);
+
+    // DTO validation via requestPipe().
+    const pipe = requestPipe();
+    await expect(
+      pipe.transform(
+        { realm: 'all', page: '1', pageSize: '20', sort: 'catches_desc' },
+        { type: 'query', metatype: ListDefenceProtectionsQueryDto },
+      ),
+    ).resolves.toMatchObject({ realm: 'all', page: 1, pageSize: 20 });
+    await expect(
+      pipe.transform(
+        { pageSize: '500' },
+        { type: 'query', metatype: ListDefenceProtectionsQueryDto },
+      ),
+    ).rejects.toThrow();
+    await expect(
+      pipe.transform(
+        { limit: '50', realm: 'all' },
+        { type: 'query', metatype: ListDefenceCatchesQueryDto },
+      ),
+    ).resolves.toMatchObject({ limit: 50, realm: 'all' });
+    await expect(
+      pipe.transform(
+        { limit: '0' },
+        { type: 'query', metatype: ListDefenceCatchesQueryDto },
+      ),
+    ).rejects.toThrow();
   });
 });

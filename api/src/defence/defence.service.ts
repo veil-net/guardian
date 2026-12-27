@@ -1,6 +1,7 @@
 import { Inject, Injectable, Optional } from '@nestjs/common';
 import {
   and,
+  asc,
   desc,
   eq,
   gt,
@@ -38,7 +39,10 @@ import { PrometheusClient } from '../observability/prometheus.client';
 import { nodesMatcher } from '../observability/promql';
 import { ANCHOR_ID } from '../conflux-node/conflux-node.manifest';
 import { DEFENSE_POLICY_KINDS } from '../policies/policy-wire';
-import type { ListDefenceProtectionsQueryDto } from './defence.dto';
+import type {
+  ListDefenceCatchesQueryDto,
+  ListDefenceProtectionsQueryDto,
+} from './defence.dto';
 
 export type DefenceMechanism =
   | 'canary'
@@ -107,6 +111,10 @@ export interface DefenceOverview {
   hostDefenseByNode: Record<string, NodeHostDefenseMetrics>;
 }
 
+export interface DefenceCatchesResponse {
+  catches: DefenceCatch[];
+}
+
 export interface DefenceProtectionsPage {
   items: DefenceBinding[];
   total: number;
@@ -146,6 +154,7 @@ export const ACTIVE_DEFENSE_POLICY_REASONS = [
 const DAY_MS = 86_400_000;
 const EXPIRING_SOON_MS = 30 * 60_000;
 const MAX_CATCHES = 100;
+const DEFAULT_CATCHES_LIMIT = 50;
 const WIRE_LIST_TIMEOUT_MS = 3_000;
 
 type OverlayWireKind =
@@ -602,26 +611,6 @@ function overlayCliCommands(
       ? `conflux active-defense -delete -kind ${kind} -suspect ${validKey}`
       : undefined,
   };
-}
-
-function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
-  return new Promise<T>((resolve, reject) => {
-    const timer = setTimeout(
-      () => reject(new Error(`wire list timed out after ${ms}ms`)),
-      ms,
-    );
-    timer.unref();
-    promise.then(
-      (value) => {
-        clearTimeout(timer);
-        resolve(value);
-      },
-      (error: unknown) => {
-        clearTimeout(timer);
-        reject(error instanceof Error ? error : new Error(String(error)));
-      },
-    );
-  });
 }
 
 function mapWireEntries(
@@ -1296,6 +1285,33 @@ export function buildDefenceBindings(
   return [...guardianBindings, ...overlayBindings, ...cliBindings];
 }
 
+function toDefenceCatch(
+  r: RefusalInput,
+  nodeName: string | undefined,
+  ruleKinds: Map<string, DefenceMechanism>,
+): DefenceCatch {
+  const mechanism = mechanismOfRefusal(r, ruleKinds);
+  const countNote = r.count > 1 ? ` (${r.count} hits)` : '';
+  const dst = r.destination ?? '—';
+  const name = nodeName ?? r.nodeId.slice(0, 8);
+  return {
+    id: `cat-${r.id}`,
+    at: r.startTime.toISOString(),
+    nodeId: r.nodeId,
+    nodeName: name,
+    realmId: r.realmId,
+    mechanism,
+    severity: severityOf(mechanism),
+    sourceAddr: r.sourceAddress ?? 'unknown',
+    dst,
+    proto: '—',
+    summary: `${mechanism.replace('-', ' ')} event${r.reason ? `: ${r.reason}` : ''}${countNote}`,
+    detail: `Observed on ${nodeName ?? 'node'} targeting ${dst}${r.ruleId ? ` (rule ${r.ruleId})` : ''}.`,
+    actionTaken: actionOf(mechanism, r.reason),
+    findingId: null,
+  };
+}
+
 export function buildDefenceOverview(
   policies: readonly PolicyInput[],
   nodeRows: readonly NodeInput[],
@@ -1312,28 +1328,9 @@ export function buildDefenceOverview(
   const maps = precomputedMaps ?? buildRuleMaps(policies);
   const { ruleKinds } = maps;
 
-  const catches: DefenceCatch[] = refusals.map((r) => {
-    const node = nodeById.get(r.nodeId);
-    const mechanism = mechanismOfRefusal(r, ruleKinds);
-    const countNote = r.count > 1 ? ` (${r.count} hits)` : '';
-    const dst = r.destination ?? '—';
-    return {
-      id: `cat-${r.id}`,
-      at: r.startTime.toISOString(),
-      nodeId: r.nodeId,
-      nodeName: node?.name ?? r.nodeId.slice(0, 8),
-      realmId: r.realmId,
-      mechanism,
-      severity: severityOf(mechanism),
-      sourceAddr: r.sourceAddress ?? 'unknown',
-      dst,
-      proto: '—',
-      summary: `${mechanism.replace('-', ' ')} event${r.reason ? `: ${r.reason}` : ''}${countNote}`,
-      detail: `Observed on ${node?.name ?? 'node'} targeting ${dst}${r.ruleId ? ` (rule ${r.ruleId})` : ''}.`,
-      actionTaken: actionOf(mechanism, r.reason),
-      findingId: null,
-    };
-  });
+  const catches: DefenceCatch[] = refusals.map((r) =>
+    toDefenceCatch(r, nodeById.get(r.nodeId)?.name, ruleKinds),
+  );
 
   const counts =
     aggregatedCounts ??
@@ -1382,12 +1379,12 @@ export class DefenceService {
     now: Date,
   ): Promise<LiveWireDefenseEntry[]> {
     const settled = await Promise.allSettled([
-      withTimeout(client.listCanaries(), WIRE_LIST_TIMEOUT_MS),
-      withTimeout(client.listTarpits(), WIRE_LIST_TIMEOUT_MS),
-      withTimeout(client.listMirages(), WIRE_LIST_TIMEOUT_MS),
-      withTimeout(client.listFreezeEgresses(), WIRE_LIST_TIMEOUT_MS),
-      withTimeout(client.listRedirects(), WIRE_LIST_TIMEOUT_MS),
-      withTimeout(client.listDnsPolicies(), WIRE_LIST_TIMEOUT_MS),
+      client.listCanaries(WIRE_LIST_TIMEOUT_MS),
+      client.listTarpits(WIRE_LIST_TIMEOUT_MS),
+      client.listMirages(WIRE_LIST_TIMEOUT_MS),
+      client.listFreezeEgresses(WIRE_LIST_TIMEOUT_MS),
+      client.listRedirects(WIRE_LIST_TIMEOUT_MS),
+      client.listDnsPolicies(WIRE_LIST_TIMEOUT_MS),
     ]);
     const entries = <T>(idx: number): T[] => {
       const r = settled[idx];
@@ -1501,7 +1498,23 @@ export class DefenceService {
       refusalCond.push(inArray(refusalRecords.realmId, readableRealms));
     }
 
-    const [policyRows, nodeRows, refusalRows, countRows] = await Promise.all([
+    const dnsCond: SQL[] = [
+      eq(realmPolicies.status, 'active'),
+      eq(realmPolicies.kind, 'dns'),
+      or(isNull(realmPolicies.notAfter), gt(realmPolicies.notAfter, now))!,
+    ];
+    if (readableRealms) {
+      dnsCond.push(inArray(realmPolicies.realmId, readableRealms));
+    }
+
+    const [
+      policyResult,
+      nodeResult,
+      refusalResult,
+      countResult,
+      activeRealmResult,
+      dnsPolicyResult,
+    ] = await Promise.allSettled([
       this.db
         .select({
           id: realmPolicies.id,
@@ -1525,7 +1538,8 @@ export class DefenceService {
           anchorId: nodes.anchorId,
         })
         .from(nodes)
-        .where(and(...nodeCond)),
+        .where(and(...nodeCond))
+        .orderBy(asc(nodes.id)),
       includeCatches
         ? this.db
             .select({
@@ -1557,7 +1571,7 @@ export class DefenceService {
           count: sql<number>`coalesce(sum(${refusalRecords.count}), 0)::bigint`,
           destination: sql<
             string | null
-          >`(array_agg(${refusalRecords.destination} order by ${refusalRecords.startTime} desc) filter (where (${refusalRecords.stage} = 'host_defense' or ${refusalRecords.stage} = 'policy') and ${refusalRecords.destination} is not null))[1]`,
+          >`(array_agg(${refusalRecords.destination} order by ${refusalRecords.startTime} desc) filter (where ${refusalRecords.destination} is not null))[1]`,
           lastSeenAt: sql<Date | null>`max(${refusalRecords.startTime})`,
         })
         .from(refusalRecords)
@@ -1570,20 +1584,6 @@ export class DefenceService {
           refusalRecords.reason,
           refusalRecords.ruleId,
         ),
-    ]);
-
-    const dnsCond: SQL[] = [
-      eq(realmPolicies.status, 'active'),
-      eq(realmPolicies.kind, 'dns'),
-      or(isNull(realmPolicies.notAfter), gt(realmPolicies.notAfter, now))!,
-    ];
-    if (readableRealms) {
-      dnsCond.push(inArray(realmPolicies.realmId, readableRealms));
-    }
-
-    let wireRealmIds: string[] = readableRealms ? [...readableRealms] : [];
-    const guardianDnsKeys = new Set<string>();
-    const [activeRealmResult, dnsPolicyResult] = await Promise.allSettled([
       this.adminNodes && !readableRealms
         ? this.db
             .select({ id: realms.id })
@@ -1599,6 +1599,19 @@ export class DefenceService {
         .from(realmPolicies)
         .where(and(...dnsCond)),
     ]);
+
+    if (policyResult.status === 'rejected') throw policyResult.reason;
+    if (nodeResult.status === 'rejected') throw nodeResult.reason;
+    if (refusalResult.status === 'rejected') throw refusalResult.reason;
+    if (countResult.status === 'rejected') throw countResult.reason;
+
+    const policyRows = policyResult.value;
+    const nodeRows = nodeResult.value;
+    const refusalRows = refusalResult.value;
+    const countRows = countResult.value;
+
+    let wireRealmIds: string[] = readableRealms ? [...readableRealms] : [];
+    const guardianDnsKeys = new Set<string>();
     const activeRealmRows =
       activeRealmResult.status === 'fulfilled' ? activeRealmResult.value : [];
     const dnsOwnershipKnown = dnsPolicyResult.status === 'fulfilled';
@@ -1696,6 +1709,69 @@ export class DefenceService {
     );
   }
 
+  async catches(
+    readableRealms: string[] | null,
+    query: ListDefenceCatchesQueryDto,
+  ): Promise<DefenceCatchesResponse> {
+    const scopedRealms =
+      query.realm && query.realm !== 'all'
+        ? readableRealms === null
+          ? [query.realm]
+          : readableRealms.filter((id) => id === query.realm)
+        : readableRealms;
+
+    if (scopedRealms && scopedRealms.length === 0) {
+      return { catches: [] };
+    }
+
+    const limit = query.limit ?? DEFAULT_CATCHES_LIMIT;
+    const since = new Date(Date.now() - DAY_MS);
+    const conds: SQL[] = [
+      gte(refusalRecords.startTime, since),
+      or(
+        eq(refusalRecords.stage, 'host_defense'),
+        and(
+          eq(refusalRecords.stage, 'policy'),
+          inArray(refusalRecords.reason, [...ACTIVE_DEFENSE_POLICY_REASONS]),
+        ),
+      )!,
+    ];
+    if (scopedRealms) {
+      conds.push(inArray(refusalRecords.realmId, scopedRealms));
+    }
+    if (query.node) {
+      conds.push(eq(refusalRecords.nodeId, query.node));
+    }
+
+    const rows = await this.db
+      .select({
+        id: refusalRecords.id,
+        realmId: refusalRecords.realmId,
+        nodeId: refusalRecords.nodeId,
+        nodeName: nodes.name,
+        peer: refusalRecords.peer,
+        stage: refusalRecords.stage,
+        reason: refusalRecords.reason,
+        sourceAddress: refusalRecords.sourceAddress,
+        destination: refusalRecords.destination,
+        ruleId: refusalRecords.ruleId,
+        count: refusalRecords.count,
+        startTime: refusalRecords.startTime,
+      })
+      .from(refusalRecords)
+      .leftJoin(nodes, eq(nodes.id, refusalRecords.nodeId))
+      .where(and(...conds))
+      .orderBy(desc(refusalRecords.startTime))
+      .limit(limit);
+
+    const emptyRuleKinds = new Map<string, DefenceMechanism>();
+    return {
+      catches: rows.map((r) =>
+        toDefenceCatch(r, r.nodeName ?? undefined, emptyRuleKinds),
+      ),
+    };
+  }
+
   async protections(
     readableRealms: string[] | null,
     query: ListDefenceProtectionsQueryDto,
@@ -1759,15 +1835,23 @@ export class DefenceService {
     const sort = query.sort ?? 'catches_desc';
     const sorted = [...sourceFiltered].sort((a, b) => {
       if (sort === 'catches_asc') {
-        return a.catches24h - b.catches24h || a.title.localeCompare(b.title);
+        return (
+          a.catches24h - b.catches24h ||
+          a.title.localeCompare(b.title) ||
+          a.id.localeCompare(b.id)
+        );
       }
       if (sort === 'title_asc') {
-        return a.title.localeCompare(b.title);
+        return a.title.localeCompare(b.title) || a.id.localeCompare(b.id);
       }
       if (sort === 'title_desc') {
-        return b.title.localeCompare(a.title);
+        return b.title.localeCompare(a.title) || a.id.localeCompare(b.id);
       }
-      return b.catches24h - a.catches24h || a.title.localeCompare(b.title);
+      return (
+        b.catches24h - a.catches24h ||
+        a.title.localeCompare(b.title) ||
+        a.id.localeCompare(b.id)
+      );
     });
 
     const total = sorted.length;

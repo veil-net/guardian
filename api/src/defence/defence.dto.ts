@@ -73,3 +73,21 @@ export class ListDefenceProtectionsQueryDto {
   @Max(100)
   pageSize?: number;
 }
+
+export class ListDefenceCatchesQueryDto {
+  @IsOptional()
+  @ValidateIf((_, v) => v !== 'all')
+  @IsUUID('4')
+  realm?: string;
+
+  @IsOptional()
+  @IsUUID('4')
+  node?: string;
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  @Max(100)
+  limit?: number;
+}
