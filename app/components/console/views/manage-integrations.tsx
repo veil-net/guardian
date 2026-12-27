@@ -337,6 +337,8 @@ export function ManageIntegrationsView() {
       g.flash("IdP connector added.")
     } catch (err) {
       setFormError(errMsg(err, "Failed to create connector."))
+    } finally {
+      mut.createConnector.reset()
     }
   }
 
@@ -478,6 +480,8 @@ export function ManageIntegrationsView() {
       g.flash("SIEM forwarder added.")
     } catch (err) {
       setFormError(errMsg(err, "Failed to create SIEM forwarder."))
+    } finally {
+      mut.createForwarder.reset()
     }
   }
 
@@ -1351,6 +1355,7 @@ export function ManageIntegrationsView() {
             setConnSecret("")
             setConnWebhookSecret("")
             setConnScimToken("")
+            mut.createConnector.reset()
           }
         }}
       >
@@ -1433,6 +1438,7 @@ export function ManageIntegrationsView() {
                   setConnSecret("")
                   setConnWebhookSecret("")
                   setConnScimToken("")
+                  mut.createConnector.reset()
                   setConnectorOpen(false)
                 }}
               >
@@ -1636,6 +1642,7 @@ export function ManageIntegrationsView() {
           if (!o) {
             setFormError(null)
             setSiemToken("")
+            mut.createForwarder.reset()
           }
         }}
       >
@@ -1679,6 +1686,7 @@ export function ManageIntegrationsView() {
                 onClick={() => {
                   setFormError(null)
                   setSiemToken("")
+                  mut.createForwarder.reset()
                   setForwarderOpen(false)
                 }}
               >

@@ -187,7 +187,15 @@ export function useIdpMutations() {
       read<{ id: string; deleted: true }>(
         await fetch(`/api/guardian/idp/mappings/${encodeURIComponent(id)}`, { method: "DELETE" }),
       ),
-    onSuccess: () => invalidateKeys(idpKeys.status, idpKeys.mappings),
+    onSuccess: () =>
+      invalidateKeys(
+        idpKeys.status,
+        idpKeys.mappings,
+        dataKeys.root,
+        realmKeys.realms,
+        controlKeys.all,
+        defenceKeys.all,
+      ),
   })
 
   const compileMapping = useMutation({

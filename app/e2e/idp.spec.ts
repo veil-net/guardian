@@ -1,4 +1,4 @@
-import { asRole, dialog, expect, expectRefusal, isMobile, tableRows, test } from "./fixtures"
+import { asRole, dialog, expect, expectRefusal, isMobile, openPage, tableRows, test } from "./fixtures"
 
 test.describe("Manage -> Integrations (PR 5)", () => {
   test("admin can view tabs, add a connector, dry-run compile a mapping, and manage SIEM forwarders", async ({
@@ -324,5 +324,57 @@ test.describe("Manage -> Integrations (PR 5)", () => {
     // Wait past the default React Query retry backoff (1s) to confirm no retry fires.
     await page.waitForTimeout(1500)
     expect(hits).toBe(1)
+  })
+
+  test("deleting a compiled policy mapping invalidates cached /data and /policies queries", async ({ page }) => {
+    const viewOf = (listName: string) =>
+      isMobile(page) ? page.getByRole("list", { name: listName }) : page.locator("table")
+
+    // Compile the seeded mapping first, then prime both /data and /network/policies caches (staleTime = 60s).
+    await page.goto("/manage/integrations")
+    await expect(page.getByRole("heading", { name: "Integrations" })).toBeVisible()
+    await page.getByRole("tab", { name: "Policy mappings" }).click()
+    const compileResp = page.waitForResponse(
+      (r) => /\/api\/guardian\/idp\/mappings\/[^/]+\/compile$/.test(new URL(r.url()).pathname) && r.ok(),
+    )
+    await viewOf("Policy mappings").getByRole("button", { name: "Compile" }).first().click()
+    await compileResp
+
+    const primeData = page.waitForResponse((r) => new URL(r.url()).pathname === "/api/guardian/data/cluster")
+    await openPage(page, "Data")
+    await primeData
+    await expect(page.getByRole("heading", { level: 1, name: "Data" })).toBeVisible()
+
+    const primePolicies = page.waitForResponse((r) => /\/api\/guardian\/realms\/[^/]+\/policies$/.test(new URL(r.url()).pathname))
+    await openPage(page, "Network", "Policies")
+    await primePolicies
+    await expect(page.getByRole("heading", { level: 1, name: "Policies" })).toBeVisible()
+
+    // Navigate back via SPA (preserving QueryClient cache) and delete the compiled mapping.
+    await openPage(page, "Manage", "Integrations")
+    await page.getByRole("tab", { name: "Policy mappings" }).click()
+    await viewOf("Policy mappings").getByRole("button", { name: /Delete mapping / }).first().click()
+    const confirm = dialog(page, "Delete policy mapping")
+    await expect(confirm).toBeVisible()
+    const delResp = page.waitForResponse(
+      (r) =>
+        /\/api\/guardian\/idp\/mappings\/[^/]+$/.test(new URL(r.url()).pathname) &&
+        r.request().method() === "DELETE" &&
+        r.ok(),
+    )
+    await confirm.getByRole("button", { name: "Delete" }).click()
+    await delResp
+    await expect(confirm).toHaveCount(0)
+
+    // Returning to /data and /network/policies within staleTime must refetch invalidated queries.
+    const dataRefetch = page.waitForRequest((r) => new URL(r.url()).pathname === "/api/guardian/data/cluster")
+    await openPage(page, "Data")
+    await dataRefetch
+
+    const policiesRefetch = page.waitForRequest((r) =>
+      /\/api\/guardian\/realms\/[^/]+\/policies$/.test(new URL(r.url()).pathname),
+    )
+    await openPage(page, "Network", "Policies")
+    await policiesRefetch
   })
 })
