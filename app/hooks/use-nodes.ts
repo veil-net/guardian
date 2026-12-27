@@ -232,6 +232,7 @@ function useDeleteNode() {
         client.invalidateQueries({ queryKey: defenceKeys.all }),
         client.invalidateQueries({ queryKey: dataKeys.cluster("all"), exact: true }),
         client.invalidateQueries({ queryKey: dataKeys.cluster(node.realm), exact: true }),
+        client.invalidateQueries({ queryKey: dataKeys.auditAll }),
         settleControl(client, node.realm),
       ]),
   })
