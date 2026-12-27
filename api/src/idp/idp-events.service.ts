@@ -14,7 +14,6 @@ import { DRIZZLE, type Database } from '../database/database.module';
 import {
   dataBuckets,
   idpIdentityLinks,
-  idpPolicyMappings,
   jitGrants,
   type IdpConnectorRow,
   type IdpPostureState,
@@ -230,20 +229,6 @@ export class IdpEventsService {
     return { updatedLinks: matched.length, triggeredActions };
   }
 
-  private async connectorRealmIds(connectorId: string): Promise<string[]> {
-    const [links, maps] = await Promise.all([
-      this.db
-        .select({ realmId: idpIdentityLinks.realmId })
-        .from(idpIdentityLinks)
-        .where(eq(idpIdentityLinks.connectorId, connectorId)),
-      this.db
-        .select({ realmId: idpPolicyMappings.realmId })
-        .from(idpPolicyMappings)
-        .where(eq(idpPolicyMappings.connectorId, connectorId)),
-    ]);
-    return [...new Set([...links, ...maps].map((r) => r.realmId))];
-  }
-
   async handleWebhook(
     connectorId: string,
     rawBody: Buffer,
@@ -385,7 +370,7 @@ export class IdpEventsService {
         evt.ticketId.trim()
       ) {
         const ticketId = evt.ticketId.trim();
-        const allowedRealms = await this.connectorRealmIds(connector.id);
+        const allowedRealms = await this.idp.affectedRealmIds(connector.id);
         const scopedRealms =
           typeof evt.realmId === 'string' && evt.realmId.trim()
             ? allowedRealms.filter((r) => r === evt.realmId!.trim())

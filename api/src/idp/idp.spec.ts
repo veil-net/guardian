@@ -474,10 +474,14 @@ describe('PR 5 feature flag & webhook enforcement', () => {
       autoBlockOnRevoke: false,
       autoRotateKeysOnRevoke: false,
     } as IdpConnectorRow;
+    const affectedRealmIds = jest.fn(() =>
+      Promise.resolve(['22222222-2222-4222-8222-222222222222']),
+    );
     const idpMock = {
       assertEnabled: () => undefined,
       getConnectorRow: () => Promise.resolve(connector),
       openSecret: () => 'wh-secret-long-enough',
+      affectedRealmIds,
     } as unknown as IdpService;
     const revoke = jest.fn(() => Promise.resolve());
     const jit = { revoke } as unknown as JitService;
@@ -492,16 +496,6 @@ describe('PR 5 feature flag & webhook enforcement', () => {
           where: () => {
             selectCall++;
             if (selectCall === 1) {
-              // connectorRealmIds -> idpIdentityLinks
-              return Promise.resolve([
-                { realmId: '22222222-2222-4222-8222-222222222222' },
-              ]);
-            }
-            if (selectCall === 2) {
-              // connectorRealmIds -> idpPolicyMappings
-              return Promise.resolve([]);
-            }
-            if (selectCall === 3) {
               // connLinks for connector.id
               return Promise.resolve([
                 { nodeId: 'aaaa1111-1111-4111-8111-111111111111' },

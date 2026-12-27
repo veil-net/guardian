@@ -359,10 +359,6 @@ export class IdpService {
     }
   }
 
-  status(): { enabled: boolean; connectorCount: number } {
-    return { enabled: this.isEnabled(), connectorCount: 0 };
-  }
-
   async getStatus(): Promise<{
     enabled: boolean;
     connectorCount: number;
@@ -819,7 +815,7 @@ export class IdpService {
     });
   }
 
-  private async affectedRealmIds(connectorId: string): Promise<string[]> {
+  async affectedRealmIds(connectorId: string): Promise<string[]> {
     const [links, maps] = await Promise.all([
       this.db
         .select({ realmId: idpIdentityLinks.realmId })
