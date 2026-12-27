@@ -57,7 +57,7 @@ test("buckets CRUD, IdP-free ACL editor, and access simulator", async ({ page })
 
 test("whole-bucket WORM hold requires typed bucket name and enforces decoy admin RBAC", async ({ page }) => {
   await page.goto("/data/buckets?realm=office")
-  await page.getByRole("button", { name: "Open field-telemetry", exact: true }).click()
+  await page.getByRole("button", { name: /^Open field-telemetry\b/ }).click()
   const sheet = page.locator("[data-slot=sheet-content]")
   await sheet.getByRole("button", { name: "Lock or freeze" }).click()
 
@@ -78,7 +78,7 @@ test("whole-bucket WORM hold requires typed bucket name and enforces decoy admin
 
   // Admin sees the decoy-redirect warning sentence when lifting a decoy freeze in Buckets too.
   await page.goto("/data/buckets?realm=office")
-  await page.getByRole("button", { name: "Open classified-intel", exact: true }).click()
+  await page.getByRole("button", { name: /^Open classified-intel\b/ }).click()
   const adminSheet = page.locator("[data-slot=sheet-content]")
   await adminSheet.getByRole("tab", { name: /Locks & freezes/ }).click()
   await adminSheet.getByRole("button", { name: "Lift" }).click()
@@ -91,7 +91,7 @@ test("whole-bucket WORM hold requires typed bucket name and enforces decoy admin
   await page.goto("/data")
   await expect(page.getByText("Admin only")).toBeVisible()
   await page.goto("/data/buckets?realm=office")
-  await page.getByRole("button", { name: "Open classified-intel", exact: true }).click()
+  await page.getByRole("button", { name: /^Open classified-intel\b/ }).click()
   await page.locator("[data-slot=sheet-content]").getByRole("button", { name: "Lock or freeze" }).click()
   const mgrLock = dialog(page, "Lock or freeze classified-intel")
   await mgrLock.getByRole("tab", { name: "Suspect caller" }).click()
@@ -102,7 +102,7 @@ test("auditor sees read-only views with redacted taints", async ({ page }) => {
   await asRole(page, "auditor")
   await page.goto("/data/buckets?realm=office")
   await expect(page.getByRole("button", { name: "Register bucket" })).toHaveCount(0)
-  await page.getByRole("button", { name: "Open classified-intel", exact: true }).click()
+  await page.getByRole("button", { name: /^Open classified-intel\b/ }).click()
   const sheet = page.locator("[data-slot=sheet-content]")
   await sheet.getByRole("tab", { name: "Access rules" }).click()
   await expect(sheet).toContainText("Compartment (taint) selectors are redacted")

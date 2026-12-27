@@ -311,7 +311,6 @@ function DataAudit() {
                 <li key={op.id}>
                   <button
                     type="button"
-                    aria-label={op.bucket ? `Open ${op.bucket}` : `Open ${op.op}`}
                     onClick={() => setSelected(op)}
                     className="flex min-h-14 w-full flex-col gap-1 px-4 py-3 text-left outline-none active:bg-muted focus-visible:bg-muted"
                   >
@@ -324,6 +323,7 @@ function DataAudit() {
                       <span className="ml-auto text-xs text-muted-foreground tabular-nums">{ftime(op.observedAt)}</span>
                     </span>
                     <span className="truncate font-mono text-xs text-muted-foreground">
+                      <span className="sr-only">Open </span>
                       {op.bucket ?? "—"}{op.objectId ? ` / ${op.objectId}` : ""}
                     </span>
                   </button>
