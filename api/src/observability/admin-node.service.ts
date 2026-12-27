@@ -310,9 +310,8 @@ export class AdminNodeService
       );
     }
 
-    const needed: readonly ControlPower[] = Array.isArray(power)
-      ? (power as readonly ControlPower[])
-      : [power];
+    const needed: readonly ControlPower[] =
+      typeof power === 'string' ? [power] : power;
     const grants = await this.realms.grants();
     for (const p of needed) {
       if (!grants[p]) {
