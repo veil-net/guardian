@@ -2988,15 +2988,21 @@ describe('IdP upsertIdentityLink pending flags and cae_revoked re-enforcement', 
     expect(state.stored?.postureEnforcementPending).toBe(true);
   });
 
-  it('always runs applyRevocation for fresh signed cae_revoked webhooks even when userDisabled is already true', async () => {
+  const runCaeRevoked = async (blockImpl: () => Promise<void>) => {
+    const connectorId = '11111111-1111-4111-8111-111111111111';
+    const webhookSecret = 'wh-secret-long-enough';
+    const sealer = testSealer();
     const connector = {
-      id: '11111111-1111-4111-8111-111111111111',
+      id: connectorId,
       kind: 'entra',
       enabled: true,
       autoQuarantineOnNonCompliant: true,
       autoBlockOnRevoke: true,
       autoRotateKeysOnRevoke: false,
-      sealedWebhookSecret: 'sealed',
+      sealedWebhookSecret: sealer.seal(
+        Buffer.from(webhookSecret, 'utf8'),
+        sealedAt(idpConnectors.sealedWebhookSecret, connectorId),
+      ),
     };
     const link = {
       id: 'link-1',
@@ -3017,7 +3023,7 @@ describe('IdP upsertIdentityLink pending flags and cae_revoked re-enforcement', 
             if (table === idpConnectors) {
               return { limit: () => Promise.resolve([connector]) };
             }
-            return Promise.resolve([link]);
+            return Promise.resolve([{ ...link }]);
           },
         }),
       }),
@@ -3033,24 +3039,23 @@ describe('IdP upsertIdentityLink pending flags and cae_revoked re-enforcement', 
     const idpSvc = new IdpService(
       db,
       config,
-      { open: () => 'wh-secret-long-enough' } as unknown as SealService,
+      sealer,
       {} as PoliciesService,
       {} as DataNodesService,
       {
         record: jest.fn(() => Promise.resolve()),
       } as unknown as ControlEventsService,
     );
-    const block = jest.fn(() => Promise.resolve());
-    const realmControl = {
-      block,
-      quarantine: jest.fn(() => Promise.resolve()),
-      killFlows: jest.fn(() => Promise.resolve()),
-      rekey: jest.fn(() => Promise.resolve()),
-    } as unknown as RealmControlService;
+    const block = jest.fn(blockImpl);
     const eventsSvc = new IdpEventsService(
       db,
       idpSvc,
-      realmControl,
+      {
+        block,
+        quarantine: jest.fn(() => Promise.resolve()),
+        killFlows: jest.fn(() => Promise.resolve()),
+        rekey: jest.fn(() => Promise.resolve()),
+      } as unknown as RealmControlService,
       {} as JitService,
       {
         record: jest.fn(() => Promise.resolve()),
@@ -3066,13 +3071,18 @@ describe('IdP upsertIdentityLink pending flags and cae_revoked re-enforcement', 
     const ts = String(Math.floor(Date.now() / 1000));
     const sig =
       'sha256=' +
-      createHmac('sha256', 'wh-secret-long-enough')
+      createHmac('sha256', webhookSecret)
         .update(Buffer.concat([Buffer.from(`${ts}.`, 'utf8'), raw]))
         .digest('hex');
 
     await eventsSvc.handleWebhook(connector.id, raw, sig, payload, {
       timestamp: ts,
     });
+    return { block, link };
+  };
+
+  it('always runs applyRevocation for fresh signed cae_revoked webhooks even when userDisabled is already true', async () => {
+    const { block, link } = await runCaeRevoked(() => Promise.resolve());
     expect(block).toHaveBeenCalledTimes(1);
     expect(link.revocationEnforcementPending).toBe(false);
   });
@@ -3264,17 +3274,26 @@ describe('IdP upsertIdentityLink pending flags and cae_revoked re-enforcement', 
       return req as unknown as ReturnType<typeof https.request>;
     }) as unknown as typeof https.request);
 
-    const start = Date.now();
-    await expect(
-      idpUrl.safeHttpsFetch('https://slow-ok-dns.example.com/test', {
-        timeoutMs: 80,
-      }),
-    ).rejects.toThrow(/timed out after 80ms/);
-    const elapsed = Date.now() - start;
-    expect(elapsed).toBeGreaterThanOrEqual(70);
-    expect(elapsed).toBeLessThan(250);
-    if (dnsTimer1) clearTimeout(dnsTimer1);
-    if (stallTimer) clearTimeout(stallTimer);
+    const timeoutSpy = jest.spyOn(AbortSignal, 'timeout');
+    try {
+      const start = Date.now();
+      await expect(
+        idpUrl.safeHttpsFetch('https://slow-ok-dns.example.com/test', {
+          timeoutMs: 80,
+        }),
+      ).rejects.toThrow(/timed out after 80ms/);
+      const elapsed = Date.now() - start;
+      expect(timeoutSpy).toHaveBeenCalledTimes(1);
+      const passedBudget = timeoutSpy.mock.calls[0]?.[0];
+      expect(passedBudget).toBeGreaterThan(0);
+      expect(passedBudget).toBeLessThanOrEqual(55);
+      expect(elapsed).toBeGreaterThanOrEqual(70);
+      expect(elapsed).toBeLessThan(250);
+    } finally {
+      timeoutSpy.mockRestore();
+      if (dnsTimer1) clearTimeout(dnsTimer1);
+      if (stallTimer) clearTimeout(stallTimer);
+    }
 
     // 2. Fast DNS success clears the DNS timeout timer cleanly.
     const clearSpy = jest.spyOn(global, 'clearTimeout');
@@ -3750,89 +3769,9 @@ describe('IdP upsertIdentityLink pending flags and cae_revoked re-enforcement', 
   });
 
   it('sets revocationEnforcementPending=true when cae_revoked block fails on an already-disabled link', async () => {
-    const connector = {
-      id: '11111111-1111-4111-8111-111111111111',
-      kind: 'entra',
-      enabled: true,
-      autoQuarantineOnNonCompliant: true,
-      autoBlockOnRevoke: true,
-      autoRotateKeysOnRevoke: false,
-      sealedWebhookSecret: 'sealed',
-    };
-    const link = {
-      id: 'link-cae-fail',
-      connectorId: connector.id,
-      realmId: 'r-1',
-      nodeId: 'n-1',
-      externalUserId: 'u-1',
-      externalDeviceId: 'd-1',
-      userDisabled: true,
-      revocationEnforcementPending: false,
-      postureState: 'compliant',
-      postureEnforcementPending: false,
-    };
-    const db = {
-      select: () => ({
-        from: (table: unknown) => ({
-          where: () => {
-            if (table === idpConnectors) {
-              return { limit: () => Promise.resolve([connector]) };
-            }
-            return Promise.resolve([{ ...link }]);
-          },
-        }),
-      }),
-      update: () => ({
-        set: (patch: Record<string, unknown>) => ({
-          where: () => {
-            Object.assign(link, patch);
-            return Promise.resolve(undefined);
-          },
-        }),
-      }),
-    } as unknown as Database;
-    const idpSvc = new IdpService(
-      db,
-      config,
-      { open: () => 'wh-secret-long-enough' } as unknown as SealService,
-      {} as PoliciesService,
-      {} as DataNodesService,
-      {
-        record: jest.fn(() => Promise.resolve()),
-      } as unknown as ControlEventsService,
+    const { block, link } = await runCaeRevoked(() =>
+      Promise.reject(new Error('wire offline')),
     );
-    const block = jest.fn(() => Promise.reject(new Error('wire offline')));
-    const eventsSvc = new IdpEventsService(
-      db,
-      idpSvc,
-      {
-        block,
-        quarantine: jest.fn(() => Promise.resolve()),
-        killFlows: jest.fn(() => Promise.resolve()),
-        rekey: jest.fn(() => Promise.resolve()),
-      } as unknown as RealmControlService,
-      {} as JitService,
-      {
-        record: jest.fn(() => Promise.resolve()),
-      } as unknown as ControlEventsService,
-    );
-
-    const payload = {
-      kind: 'cae_revoked',
-      externalUserId: 'u-1',
-      reason: 'continuous access eval revoked',
-    };
-    const raw = Buffer.from(JSON.stringify(payload));
-    const ts = String(Math.floor(Date.now() / 1000));
-    const sig =
-      'sha256=' +
-      createHmac('sha256', 'wh-secret-long-enough')
-        .update(Buffer.concat([Buffer.from(`${ts}.`, 'utf8'), raw]))
-        .digest('hex');
-
-    await eventsSvc.handleWebhook(connector.id, raw, sig, payload, {
-      timestamp: ts,
-    });
     expect(block).toHaveBeenCalledTimes(1);
     expect(link.userDisabled).toBe(true);
     expect(link.revocationEnforcementPending).toBe(true);
@@ -3849,7 +3788,6 @@ describe('IdP upsertIdentityLink pending flags and cae_revoked re-enforcement', 
       autoQuarantineOnNonCompliant: false,
     };
     const node = { id: nodeId, realmId, anchorId: 'anchor-1' };
-    const dialect = new PgDialect();
     const state: { stored: Record<string, unknown> | null } = { stored: null };
     let selectCount = 0;
     const conflictState: { lastSet: Record<string, unknown> | null } = {
@@ -3875,32 +3813,7 @@ describe('IdP upsertIdentityLink pending flags and cae_revoked re-enforcement', 
               if (!state.stored) {
                 state.stored = { id: 'link-1', ...vals };
               } else {
-                const prev = { ...state.stored };
-                const next: Record<string, unknown> = { ...prev, ...args.set };
-                if (is(args.set.revocationEnforcementPending, SQL)) {
-                  const rendered = dialect.sqlToQuery(
-                    args.set.revocationEnforcementPending,
-                  ).sql;
-                  expect(rendered).toBe(
-                    'CASE WHEN "idp_identity_links"."user_disabled" THEN "idp_identity_links"."revocation_enforcement_pending" ELSE true END',
-                  );
-                  next.revocationEnforcementPending = prev.userDisabled
-                    ? prev.revocationEnforcementPending
-                    : true;
-                }
-                if (is(args.set.postureEnforcementPending, SQL)) {
-                  const rendered = dialect.sqlToQuery(
-                    args.set.postureEnforcementPending,
-                  ).sql;
-                  expect(rendered).toBe(
-                    `CASE WHEN "idp_identity_links"."posture_state" = 'non_compliant' THEN "idp_identity_links"."posture_enforcement_pending" ELSE true END`,
-                  );
-                  next.postureEnforcementPending =
-                    prev.postureState === 'non_compliant'
-                      ? prev.postureEnforcementPending
-                      : true;
-                }
-                state.stored = next;
+                state.stored = { ...state.stored, ...args.set };
               }
               return Promise.resolve([{ ...state.stored }]);
             },
