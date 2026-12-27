@@ -1188,10 +1188,10 @@ describe('IdP enforcement retry after transient failure', () => {
             if (table === idpConnectors) {
               return { limit: () => Promise.resolve([{ ...connector }]) };
             }
-            // Alternates matching link 0, link 1, then affectedRealmIds queries.
+            // Alternates matching link 0, link 1, pendingLinks, then affectedRealmIds queries.
             const idx = linkIdx++;
-            if (idx % 4 === 0) return Promise.resolve([{ ...links[0] }]);
-            if (idx % 4 === 1) return Promise.resolve([{ ...links[1] }]);
+            if (idx % 5 === 0) return Promise.resolve([{ ...links[0] }]);
+            if (idx % 5 === 1) return Promise.resolve([{ ...links[1] }]);
             return Promise.resolve([]);
           },
         }),
@@ -2966,5 +2966,143 @@ describe('IdP upsertIdentityLink pending flags and cae_revoked re-enforcement', 
     });
     expect(block).toHaveBeenCalledTimes(1);
     expect(link.revocationEnforcementPending).toBe(false);
+  });
+
+  it('retries pending revocation and posture links during syncConnector even when delta identities is empty, holding back cursor on failure or throw', async () => {
+    const connector = {
+      id: '11111111-1111-4111-8111-111111111111',
+      kind: 'scim',
+      enabled: true,
+      issuerUrl: null,
+      tenantId: null,
+      graphBaseUrl: null,
+      clientId: null,
+      sealedClientSecret: null,
+      sealedWebhookSecret: null,
+      sealedScimToken: null,
+      syncCursor: 'cursor-1',
+      autoQuarantineOnNonCompliant: true,
+      autoBlockOnRevoke: true,
+      autoRotateKeysOnRevoke: false,
+      lastSyncAt: null,
+      lastSyncStatus: 'ok',
+      lastSyncError: null,
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    };
+    const links = [
+      {
+        id: 'link-rev',
+        connectorId: connector.id,
+        realmId: 'r-1',
+        nodeId: 'n-1',
+        anchorId: 'a-1',
+        externalUserId: 'u-1',
+        upn: 'u1@example.com',
+        externalDeviceId: null,
+        groups: [],
+        postureState: 'compliant',
+        userDisabled: true,
+        revocationEnforcementPending: true,
+        postureEnforcementPending: false,
+      },
+      {
+        id: 'link-pos',
+        connectorId: connector.id,
+        realmId: 'r-1',
+        nodeId: 'n-2',
+        anchorId: 'a-2',
+        externalUserId: 'u-2',
+        upn: 'u2@example.com',
+        externalDeviceId: 'd-2',
+        groups: [],
+        postureState: 'non_compliant',
+        userDisabled: false,
+        revocationEnforcementPending: false,
+        postureEnforcementPending: true,
+      },
+    ];
+    jest.spyOn(idpAdapter, 'createIdpAdapter').mockReturnValue({
+      syncIdentities: jest.fn(() =>
+        Promise.resolve({
+          identities: [],
+          nextCursor: 'cursor-2',
+          degraded: false,
+          error: null,
+        }),
+      ),
+    } as unknown as ReturnType<typeof idpAdapter.createIdpAdapter>);
+
+    let updateIdx = 0;
+    const db = {
+      select: () => ({
+        from: (table: unknown) => ({
+          where: () => {
+            if (table === idpConnectors) {
+              return { limit: () => Promise.resolve([{ ...connector }]) };
+            }
+            if (table === idpIdentityLinks) {
+              return Promise.resolve(
+                links
+                  .filter(
+                    (l) =>
+                      l.revocationEnforcementPending ||
+                      l.postureEnforcementPending,
+                  )
+                  .map((l) => ({ ...l })),
+              );
+            }
+            return Promise.resolve([]);
+          },
+        }),
+      }),
+      update: (table: unknown) => ({
+        set: (patch: Record<string, unknown>) => ({
+          where: () => {
+            if (table === idpConnectors) {
+              Object.assign(connector, patch);
+              return { returning: () => Promise.resolve([{ ...connector }]) };
+            }
+            const target = links[updateIdx++];
+            if (target) Object.assign(target, patch);
+            return Promise.resolve(undefined);
+          },
+        }),
+      }),
+    } as unknown as Database;
+
+    const svc = new IdpService(
+      db,
+      config,
+      {} as SealService,
+      {} as PoliciesService,
+      {} as DataNodesService,
+      { record: jest.fn(() => Promise.resolve()) } as unknown as ControlEventsService,
+    );
+
+    // 1. First sync: enforce throws for link-rev and returns false for link-pos -> stays degraded, cursor held back.
+    const enforce1 = jest
+      .fn<Promise<boolean>, [unknown, unknown]>()
+      .mockRejectedValueOnce(new Error('wire boom'))
+      .mockResolvedValueOnce(false);
+    const first = await svc.syncConnector(connector.id, undefined, enforce1);
+    expect(enforce1).toHaveBeenCalledTimes(2);
+    expect(first.connector.lastSyncStatus).toBe('degraded');
+    expect(connector.syncCursor).toBe('cursor-1');
+    expect(first.error).toContain('wire boom');
+    expect(links[0].revocationEnforcementPending).toBe(true);
+    expect(links[1].postureEnforcementPending).toBe(true);
+
+    // 2. Second sync: enforce succeeds for both -> clears both flags, status ok, cursor advances.
+    updateIdx = 0;
+    const enforce2 = jest
+      .fn<Promise<boolean>, [unknown, unknown]>()
+      .mockResolvedValue(true);
+    const second = await svc.syncConnector(connector.id, undefined, enforce2);
+    expect(enforce2).toHaveBeenCalledTimes(2);
+    expect(second.connector.lastSyncStatus).toBe('ok');
+    expect(connector.syncCursor).toBe('cursor-2');
+    expect(links[0].revocationEnforcementPending).toBe(false);
+    expect(links[1].postureEnforcementPending).toBe(false);
   });
 });

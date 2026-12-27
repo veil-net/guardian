@@ -9,7 +9,7 @@ import {
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { randomUUID } from 'node:crypto';
-import { and, count, desc, eq, inArray, type SQL } from 'drizzle-orm';
+import { and, count, desc, eq, inArray, or, type SQL } from 'drizzle-orm';
 
 import type { Actor } from '../common/actor';
 import { KeyedTurns } from '../common/turns';
@@ -667,8 +667,23 @@ export class IdpService {
 
       let updatedLinks = 0;
       let enforcementFailed = false;
+      const enforcementErrors: string[] = [];
+      const attemptedLinkIds = new Set<string>();
       const transitions: IdpSyncTransition[] = [];
       const now = new Date();
+      const runEnforce = async (tr: IdpSyncTransition): Promise<boolean> => {
+        if (!enforce) return true;
+        try {
+          return await enforce(tr, row);
+        } catch (err) {
+          const msg = scrubExternalError(err);
+          enforcementErrors.push(`${tr.nodeId}: ${msg}`);
+          this.logger.warn(
+            `IdP sync enforcement failed for ${tr.nodeId} (${tr.kind}): ${msg}`,
+          );
+          return false;
+        }
+      };
       for (const ident of result.identities) {
         if (!ident.externalUserId && !ident.externalDeviceId) continue;
         const matchConds = [eq(idpIdentityLinks.connectorId, row.id)];
@@ -686,6 +701,7 @@ export class IdpService {
           .from(idpIdentityLinks)
           .where(and(...matchConds));
         for (const link of matched) {
+          attemptedLinkIds.add(link.id);
           const nextPosture = result.degraded
             ? link.postureState
             : ident.postureState;
@@ -714,7 +730,7 @@ export class IdpService {
             };
             transitions.push(tr);
             if (enforce) {
-              const ok = await enforce(tr, row);
+              const ok = await runEnforce(tr);
               nextRevocationPending = !ok;
               if (!ok) {
                 enforcementFailed = true;
@@ -739,7 +755,7 @@ export class IdpService {
               };
               transitions.push(tr);
               if (enforce) {
-                const ok = await enforce(tr, row);
+                const ok = await runEnforce(tr);
                 nextPosturePending = !ok;
                 if (!ok) {
                   enforcementFailed = true;
@@ -770,11 +786,93 @@ export class IdpService {
         }
       }
 
+      // Retry any links left pending by earlier webhook/SCIM/upsert/sync passes
+      // even when this sync delta contains no matching identities (e.g. SCIM or
+      // empty delta).
+      const pendingLinks = await this.db
+        .select()
+        .from(idpIdentityLinks)
+        .where(
+          and(
+            eq(idpIdentityLinks.connectorId, row.id),
+            or(
+              eq(idpIdentityLinks.revocationEnforcementPending, true),
+              eq(idpIdentityLinks.postureEnforcementPending, true),
+            ),
+          ),
+        );
+      for (const link of pendingLinks) {
+        if (attemptedLinkIds.has(link.id)) continue;
+        let nextRevocationPending = link.revocationEnforcementPending;
+        let nextPosturePending = link.postureEnforcementPending;
+        let changed = false;
+
+        if (link.revocationEnforcementPending && link.userDisabled) {
+          const tr: IdpSyncTransition = {
+            realmId: link.realmId,
+            nodeId: link.nodeId,
+            kind: 'user_disabled',
+          };
+          transitions.push(tr);
+          if (enforce) {
+            const ok = await runEnforce(tr);
+            nextRevocationPending = !ok;
+            if (!ok) enforcementFailed = true;
+          } else {
+            nextRevocationPending = false;
+          }
+          if (nextRevocationPending !== link.revocationEnforcementPending) {
+            changed = true;
+          }
+        }
+
+        if (
+          link.postureEnforcementPending &&
+          link.postureState === 'non_compliant' &&
+          row.autoQuarantineOnNonCompliant
+        ) {
+          if (!link.userDisabled) {
+            const tr: IdpSyncTransition = {
+              realmId: link.realmId,
+              nodeId: link.nodeId,
+              kind: 'non_compliant',
+            };
+            transitions.push(tr);
+            if (enforce) {
+              const ok = await runEnforce(tr);
+              nextPosturePending = !ok;
+              if (!ok) enforcementFailed = true;
+            } else {
+              nextPosturePending = false;
+            }
+          } else {
+            nextPosturePending = nextRevocationPending;
+          }
+          if (nextPosturePending !== link.postureEnforcementPending) {
+            changed = true;
+          }
+        }
+
+        if (changed) {
+          await this.db
+            .update(idpIdentityLinks)
+            .set({
+              revocationEnforcementPending: nextRevocationPending,
+              postureEnforcementPending: nextPosturePending,
+              updatedAt: now,
+            })
+            .where(eq(idpIdentityLinks.id, link.id));
+          updatedLinks++;
+        }
+      }
+
       const syncError =
         result.error ??
-        (enforcementFailed
-          ? 'One or more revocation or posture enforcement actions failed; will retry on next sync.'
-          : null);
+        (enforcementErrors.length > 0
+          ? `One or more revocation or posture enforcement actions failed; will retry on next sync (${enforcementErrors.join('; ')}).`
+          : enforcementFailed
+            ? 'One or more revocation or posture enforcement actions failed; will retry on next sync.'
+            : null);
       const status =
         result.error && !result.degraded
           ? 'error'

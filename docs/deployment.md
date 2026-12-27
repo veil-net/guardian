@@ -750,7 +750,8 @@ text columns to `refusal_records` (instant metadata-only DDL; unique index and
 minute-bucket cardinality are unchanged).
 `0029_idp_enforcement_retry` adds two `boolean NOT NULL DEFAULT false` columns
 to `idp_identity_links` for IdP enforcement retry tracking (instant
-metadata-only DDL; no backfill required).
+metadata-only DDL; no backfill required). Pending rows are retried on
+subsequent connector syncs even when the sync delta returns no identities.
 
 If you intentionally need to reset Guardian's database while preserving
 Keycloak and `secrets/guardian_credential`, export audit CSVs and dump audit
