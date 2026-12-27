@@ -951,6 +951,7 @@ test("flow search name filters never match stringified null or undefined values"
   const officeControl = api("POST", "/realms/office/flow-records/search", { process: ["python3"] }, ADMIN)
   expect(officeControl.status).toBe(200)
   expect(officeControl.body.records.length).toBeGreaterThan(0)
+  expect((officeControl.body.records as Array<Record<string, unknown>>).some((r) => r.ruleId === undefined)).toBe(true)
 
   const officeUndefinedRule = api("POST", "/realms/office/flow-records/search", { ruleId: ["undefined"] }, ADMIN)
   expect(officeUndefinedRule.status).toBe(200)
