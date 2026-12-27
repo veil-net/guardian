@@ -671,18 +671,29 @@ export class IdpService {
       const attemptedLinkIds = new Set<string>();
       const transitions: IdpSyncTransition[] = [];
       const now = new Date();
-      const runEnforce = async (tr: IdpSyncTransition): Promise<boolean> => {
-        if (!enforce) return true;
+      const dispatchTransition = async (
+        link: { realmId: string; nodeId: string },
+        kind: IdpSyncTransition['kind'],
+      ): Promise<boolean> => {
+        const tr: IdpSyncTransition = {
+          realmId: link.realmId,
+          nodeId: link.nodeId,
+          kind,
+        };
+        transitions.push(tr);
+        if (!enforce) return false;
+        let ok = false;
         try {
-          return await enforce(tr, row);
+          ok = await enforce(tr, row);
         } catch (err) {
           const msg = scrubExternalError(err);
           enforcementErrors.push(`${tr.nodeId}: ${msg}`);
           this.logger.warn(
             `IdP sync enforcement failed for ${tr.nodeId} (${tr.kind}): ${msg}`,
           );
-          return false;
         }
+        if (!ok) enforcementFailed = true;
+        return !ok;
       };
       for (const ident of result.identities) {
         if (!ident.externalUserId && !ident.externalDeviceId) continue;
@@ -723,49 +734,21 @@ export class IdpService {
             nextDisabled &&
             (!link.userDisabled || link.revocationEnforcementPending)
           ) {
-            const tr: IdpSyncTransition = {
-              realmId: link.realmId,
-              nodeId: link.nodeId,
-              kind: 'user_disabled',
-            };
-            transitions.push(tr);
-            if (enforce) {
-              const ok = await runEnforce(tr);
-              nextRevocationPending = !ok;
-              if (!ok) {
-                enforcementFailed = true;
-              }
-            } else {
-              nextRevocationPending = false;
-            }
+            nextRevocationPending = await dispatchTransition(
+              link,
+              'user_disabled',
+            );
           }
 
           if (
-            !result.degraded &&
             nextPosture === 'non_compliant' &&
             row.autoQuarantineOnNonCompliant &&
             (link.postureState !== 'non_compliant' ||
               link.postureEnforcementPending)
           ) {
-            if (!nextDisabled) {
-              const tr: IdpSyncTransition = {
-                realmId: link.realmId,
-                nodeId: link.nodeId,
-                kind: 'non_compliant',
-              };
-              transitions.push(tr);
-              if (enforce) {
-                const ok = await runEnforce(tr);
-                nextPosturePending = !ok;
-                if (!ok) {
-                  enforcementFailed = true;
-                }
-              } else {
-                nextPosturePending = false;
-              }
-            } else {
-              nextPosturePending = nextRevocationPending;
-            }
+            nextPosturePending = nextDisabled
+              ? nextRevocationPending
+              : await dispatchTransition(link, 'non_compliant');
           }
 
           await this.db
@@ -805,60 +788,37 @@ export class IdpService {
         if (attemptedLinkIds.has(link.id)) continue;
         let nextRevocationPending = link.revocationEnforcementPending;
         let nextPosturePending = link.postureEnforcementPending;
-        let changed = false;
 
-        if (link.revocationEnforcementPending && link.userDisabled) {
-          const tr: IdpSyncTransition = {
-            realmId: link.realmId,
-            nodeId: link.nodeId,
-            kind: 'user_disabled',
-          };
-          transitions.push(tr);
-          if (enforce) {
-            const ok = await runEnforce(tr);
-            nextRevocationPending = !ok;
-            if (!ok) enforcementFailed = true;
-          } else {
-            nextRevocationPending = false;
-          }
-          if (nextRevocationPending !== link.revocationEnforcementPending) {
-            changed = true;
-          }
+        if (link.revocationEnforcementPending) {
+          nextRevocationPending = link.userDisabled
+            ? await dispatchTransition(link, 'user_disabled')
+            : false;
         }
 
-        if (
-          link.postureEnforcementPending &&
-          link.postureState === 'non_compliant' &&
-          row.autoQuarantineOnNonCompliant
-        ) {
-          if (!link.userDisabled) {
-            const tr: IdpSyncTransition = {
-              realmId: link.realmId,
-              nodeId: link.nodeId,
-              kind: 'non_compliant',
-            };
-            transitions.push(tr);
-            if (enforce) {
-              const ok = await runEnforce(tr);
-              nextPosturePending = !ok;
-              if (!ok) enforcementFailed = true;
-            } else {
-              nextPosturePending = false;
-            }
-          } else {
-            nextPosturePending = nextRevocationPending;
-          }
-          if (nextPosturePending !== link.postureEnforcementPending) {
-            changed = true;
-          }
+        if (link.postureEnforcementPending) {
+          nextPosturePending =
+            link.postureState === 'non_compliant' &&
+            row.autoQuarantineOnNonCompliant
+              ? link.userDisabled
+                ? nextRevocationPending
+                : await dispatchTransition(link, 'non_compliant')
+              : false;
         }
 
-        if (changed) {
+        const revChanged =
+          nextRevocationPending !== link.revocationEnforcementPending;
+        const postureChanged =
+          nextPosturePending !== link.postureEnforcementPending;
+        if (revChanged || postureChanged) {
           await this.db
             .update(idpIdentityLinks)
             .set({
-              revocationEnforcementPending: nextRevocationPending,
-              postureEnforcementPending: nextPosturePending,
+              ...(revChanged
+                ? { revocationEnforcementPending: nextRevocationPending }
+                : {}),
+              ...(postureChanged
+                ? { postureEnforcementPending: nextPosturePending }
+                : {}),
               updatedAt: now,
             })
             .where(eq(idpIdentityLinks.id, link.id));
