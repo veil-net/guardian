@@ -17,6 +17,11 @@ import type {
   UpdateIdpRealmSettingsInput,
   UpsertIdpIdentityLinkInput,
 } from "@/lib/guardian/idp"
+import { controlKeys } from "@/hooks/use-control"
+import { dataKeys } from "@/hooks/use-data"
+import { defenceKeys } from "@/hooks/use-defence"
+import { policyKeys } from "@/hooks/use-policies"
+import { realmKeys } from "@/hooks/use-realms"
 import { jsonBody, read, retryUnlessAnswered } from "@/lib/query"
 
 const KEY_BASE = ["idp"] as const
@@ -134,7 +139,17 @@ export function useIdpMutations() {
           method: "POST",
         }),
       ),
-    onSuccess: () => invalidateKeys(idpKeys.status, idpKeys.connectors, idpKeys.links),
+    onSuccess: () =>
+      invalidateKeys(
+        idpKeys.status,
+        idpKeys.connectors,
+        idpKeys.links,
+        // Sync can quarantine, block, or rotate keys on linked nodes across realms;
+        // every realm's nodes, blocks, quarantines, and control events sit under realmKeys.realms.
+        realmKeys.realms,
+        controlKeys.all,
+        defenceKeys.all,
+      ),
   })
 
   const upsertLink = useMutation({
@@ -183,8 +198,17 @@ export function useIdpMutations() {
           { method: "POST" },
         ),
       ),
-    onSuccess: (_data, vars) => {
-      if (!vars.dryRun) return invalidateKeys(idpKeys.mappings)
+    onSuccess: (data, vars) => {
+      if (!vars.dryRun) {
+        return invalidateKeys(
+          idpKeys.mappings,
+          dataKeys.root,
+          policyKeys.all(data.realmId),
+          controlKeys.events(data.realmId),
+          controlKeys.all,
+          defenceKeys.all,
+        )
+      }
     },
   })
 
