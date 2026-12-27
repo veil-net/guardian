@@ -226,8 +226,9 @@ export class IssueDto {
    * `names: []` throws `400 Bad Request` if the CSR carries DNS/IP SANs and
    * otherwise emits no `--san` flags (preserving any email/URI SANs; `conflux`
    * `sansFromCN` fills from CN when all SANs are empty on `server` /
-   * `server+client` CSRs, and unconditionally in `conflux cert req` for
-   * generated keys of any profile).
+   * `server+client` CSRs, and regardless of profile in `conflux cert req` for
+   * generated keys — in both paths only when all SANs are empty and CN is an IP
+   * address or contains `.`).
    */
   @IsOptional()
   @IsArray()
