@@ -9,7 +9,10 @@ import { inline, toNanos } from '../realm/realm.chain';
 import { SUB_REALM_CAPS } from '../realm/realm.service';
 import { givenCredential, ROOT } from '../testing/credential';
 import { startSigner } from '../testing/signer';
-import { issueNodeCredential } from './conflux-node.credential';
+import {
+  issueNodeCredential,
+  nodeCapabilities,
+} from './conflux-node.credential';
 import {
   buildManifest,
   encodeManifest,
@@ -198,6 +201,11 @@ describe('the sample node manifest', () => {
       rootSeed: sub.seed,
       anchorId: identity.id,
       taints: [REALM_NAME],
+      caps: nodeCapabilities({
+        observer: false,
+        flows: true,
+        dataNode: false,
+      }),
       days: 36_500,
       resignable: true,
     });

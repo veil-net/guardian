@@ -212,9 +212,10 @@ describe('AnchorClient against a real anchord', () => {
   });
 
   /**
-   * A node credential commits to its taints and grants no power, which is what
-   * `issueNodeCredential` asks for: the link carries a taint digest that is all
-   * zero for the default compartment and not otherwise, and caps of 0.
+   * With `caps: []`, the link commits to its taints (all zero digest for the
+   * default compartment, non-zero otherwise) and grants no capability. Fleet
+   * nodes separately pass only their local runtime mode bits via
+   * `nodeCapabilities`, never cross-node control powers.
    */
   it('commits a credential to its taints, with no capability', async () => {
     const issue = async (taints: string[]) => {

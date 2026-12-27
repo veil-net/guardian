@@ -1289,10 +1289,12 @@ export class RealmService {
  * node cannot act on a sub-realm's nodes: each realm needs its own, and its own
  * ceiling.
  *
- * The ceiling is not who holds a power. Nodes are still issued with none (see
- * `issueNodeCredential`), and an admin node holds a power that acts on members
- * or policy for at most ten minutes after an action. The root seed that could
- * sign more is sealed here, as it always was.
+ * The ceiling is not who holds a power. Fleet nodes carry only their
+ * commissioned runtime mode bits (`CAPABILITY_PROTECT`, `CAPABILITY_DISCOVERY`,
+ * `CAPABILITY_DATA_NODE`) via `nodeCapabilities`, never cross-node realm
+ * control powers (`CAPABILITY_DEFENSE` included). An admin node holds a power
+ * that acts on members or policy for at most ten minutes after an action. The
+ * root seed that could sign more is sealed here, as it always was.
  */
 export const SUB_REALM_CAPS: Capability[] = [
   Capability.CAPABILITY_TELEMETRY,

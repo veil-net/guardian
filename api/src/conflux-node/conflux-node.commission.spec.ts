@@ -1,6 +1,7 @@
 import type { ConfigService } from '@nestjs/config';
 
 import type { AnchorClient } from '../anchor/anchor.client';
+import { Capability } from '../anchor/gen/anchor/v1/credentials';
 import type { Database } from '../database/database.module';
 import type { RealmRow } from '../database/schema';
 import type { RealmService } from '../realm/realm.service';
@@ -58,6 +59,9 @@ describe('commissioning a node', () => {
       'guardian.metricIntervalSeconds': 60,
       'guardian.apiUrl': 'https://guardian.example.gov',
     };
+    const issueAnchorCred = jest.fn(() =>
+      Promise.resolve({ chain: Buffer.from('chain') }),
+    );
     const service = new ConfluxNodeService(
       {
         transaction: (run: (t: typeof tx) => unknown) => run(tx),
@@ -65,7 +69,7 @@ describe('commissioning a node', () => {
       {
         generateIdentity: () =>
           Promise.resolve({ id: 'anchornew', identity: Buffer.alloc(64, 7) }),
-        issueAnchorCred: () => Promise.resolve({ chain: Buffer.from('chain') }),
+        issueAnchorCred,
       } as unknown as AnchorClient,
       {
         rootSeed: () => Buffer.alloc(32),
@@ -113,7 +117,7 @@ describe('commissioning a node', () => {
       };
     };
 
-    return { commission };
+    return { commission, issueAnchorCred };
   };
 
   it('writes the export block with flow records on, and off where the operator turned them off', async () => {
@@ -275,17 +279,86 @@ describe('commissioning a node', () => {
     );
   });
 
-  it('commissions defense nodes and refuses defense with observer', async () => {
-    const node = await setup().commission({
+  it('commissions defense nodes without CAPABILITY_DEFENSE and refuses defense with observer', async () => {
+    const env = setup();
+    const node = await env.commission({
       name: 'sensor-01',
       defense: true,
     });
     expect(node.row).toMatchObject({ defense: true });
     expect(node.manifest).not.toHaveProperty('defense');
+    expect(env.issueAnchorCred).toHaveBeenCalledWith(
+      expect.objectContaining({
+        caps: [Capability.CAPABILITY_PROTECT, Capability.CAPABILITY_DISCOVERY],
+      }),
+    );
 
     await expect(
       setup().commission({ observer: true, defense: true }),
     ).rejects.toThrow(/observer/i);
+  });
+
+  it('passes only runtime mode capabilities for each commissioned role', async () => {
+    const cases: Array<{
+      label: string;
+      endpoint?: string;
+      options: Partial<Parameters<ConfluxNodeService['commission']>[0]>;
+      caps: Capability[];
+    }> = [
+      {
+        label: 'member with flows',
+        options: { flows: true },
+        caps: [Capability.CAPABILITY_PROTECT, Capability.CAPABILITY_DISCOVERY],
+      },
+      {
+        label: 'member without flows',
+        options: { flows: false },
+        caps: [Capability.CAPABILITY_PROTECT],
+      },
+      {
+        label: 'member without collector',
+        endpoint: '',
+        options: { flows: true },
+        caps: [Capability.CAPABILITY_PROTECT],
+      },
+      {
+        label: 'observer',
+        options: { observer: true },
+        caps: [Capability.CAPABILITY_DISCOVERY],
+      },
+      {
+        label: 'defense member',
+        options: { defense: true, flows: true },
+        caps: [Capability.CAPABILITY_PROTECT, Capability.CAPABILITY_DISCOVERY],
+      },
+      {
+        label: 'data node',
+        options: { dataNode: true, flows: false },
+        caps: [Capability.CAPABILITY_PROTECT, Capability.CAPABILITY_DATA_NODE],
+      },
+      {
+        label: 'genesis',
+        options: {
+          realm: { ...OFFICE, parentRealmId: null },
+          publicAddr: 'g.example.gov:4700',
+          flows: true,
+        },
+        caps: [Capability.CAPABILITY_PROTECT, Capability.CAPABILITY_DISCOVERY],
+      },
+    ];
+
+    for (const c of cases) {
+      const env = setup(c.endpoint);
+      await env.commission({ name: 'node-caps', ...c.options });
+      expect([
+        c.label,
+        (
+          env.issueAnchorCred.mock.calls.at(-1) as unknown as [
+            { caps: Capability[] },
+          ]
+        )[0].caps,
+      ]).toEqual([c.label, c.caps]);
+    }
   });
 
   it('commissions dataNode on member, gateway, and genesis nodes, refuses observer and invalid S3 hints', async () => {

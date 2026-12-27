@@ -1,4 +1,5 @@
-import { credentialWindow } from './conflux-node.credential';
+import { Capability } from '../anchor/gen/anchor/v1/credentials';
+import { credentialWindow, nodeCapabilities } from './conflux-node.credential';
 
 const DAY = 86_400_000;
 const inDays = (n: number) => new Date(Date.now() + n * DAY);
@@ -130,5 +131,67 @@ describe('credentialWindow', () => {
     });
 
     expect(daysOf(lapsed)).toBeCloseTo(90, 1);
+  });
+});
+
+describe('nodeCapabilities', () => {
+  it('grants only the commissioned runtime mode bits, never cross-node control powers', () => {
+    expect(
+      nodeCapabilities({
+        observer: false,
+        flows: true,
+        dataNode: false,
+      }),
+    ).toEqual([Capability.CAPABILITY_PROTECT, Capability.CAPABILITY_DISCOVERY]);
+
+    expect(
+      nodeCapabilities({
+        observer: false,
+        flows: false,
+        dataNode: false,
+      }),
+    ).toEqual([Capability.CAPABILITY_PROTECT]);
+
+    expect(
+      nodeCapabilities({
+        observer: true,
+        flows: true,
+        dataNode: false,
+      }),
+    ).toEqual([Capability.CAPABILITY_DISCOVERY]);
+
+    expect(
+      nodeCapabilities({
+        observer: true,
+        flows: false,
+        dataNode: false,
+      }),
+    ).toEqual([]);
+
+    expect(
+      nodeCapabilities({
+        observer: false,
+        flows: false,
+        dataNode: true,
+      }),
+    ).toEqual([Capability.CAPABILITY_PROTECT, Capability.CAPABILITY_DATA_NODE]);
+
+    const all = nodeCapabilities({
+      observer: false,
+      flows: true,
+      dataNode: true,
+    });
+    for (const forbidden of [
+      Capability.CAPABILITY_TELEMETRY,
+      Capability.CAPABILITY_BLOCK,
+      Capability.CAPABILITY_TAINT,
+      Capability.CAPABILITY_SUBNETS,
+      Capability.CAPABILITY_POLICY,
+      Capability.CAPABILITY_DATA,
+      Capability.CAPABILITY_DEFENSE,
+      Capability.CAPABILITY_ALL,
+    ]) {
+      expect(all).not.toContain(forbidden);
+    }
   });
 });

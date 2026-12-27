@@ -150,15 +150,15 @@ Permanent revocation works by refusing future renewals, so access ends at creden
 
 ### Realm control
 
-`anchor` provides six same-realm control capabilities: `telemetry` (read status), `block` (exclude/unblock a peer), `taint` (move a peer's compartments dynamically), `subnets` (update advertised routes), `policy` (replicated realm policies, quarantines, and JIT grants), and `data` (data-node bucket ACLs and write freezes).
+`anchor` provides seven same-realm control capabilities: `telemetry` (read status), `block` (exclude/unblock a peer), `taint` (move a peer's compartments dynamically), `subnets` (update advertised routes), `policy` (replicated realm policies, quarantines, and JIT grants), `data` (data-node bucket ACLs and write freezes), and `defense` (active-defense policies such as canaries, tarpits, mirages, egress freezes, and redirects).
 
-With console control enabled (the default), only Guardian's per-realm admin nodes ever receive capabilities:
+With console control enabled (the default), only Guardian's per-realm admin nodes ever receive control capabilities:
 
 - **Standing read capability:** `CAPABILITY_TELEMETRY` on a 7-day credential renewed daily.
 - **Short-lived write capabilities:** `AdminNodeService.withPower` mints a 10-minute credential adding the single required capability, executes the operator's action, and immediately restores the standing read-only credential. Because peers validate blocks and taint records as of their signing timestamp, actions persist after the temporary credential expires.
-- **No capabilities on fleet nodes:** Compromising a fleet node never grants control over other realm members.
+- **No control capabilities on fleet nodes:** Fleet nodes carry only their local runtime mode bits (`CAPABILITY_PROTECT`, `CAPABILITY_DISCOVERY`, `CAPABILITY_DATA_NODE`), never cross-node control capabilities (`CAPABILITY_DEFENSE` included). Compromising a fleet node never grants control over other realm members.
 
-Sub-realms are delegated all six capabilities from the guardian realm (subject to what Guardian's own upstream delegation grants).
+Sub-realms are delegated the capabilities Guardian holds (subject to what Guardian's own upstream delegation grants).
 
 | Action | Location | Role | Behaviour |
 |---|---|---|---|
