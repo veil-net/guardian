@@ -150,25 +150,51 @@ spec:
                 printf '%s' "$s"
               }
 
-              REALM_FILE="{{ .Values.mode }}.json"
-              content="$(cat "/realm-template/${REALM_FILE}")"
-              for pair in \
-                '${KC_APP_CLIENT_SECRET}:keycloak_app_client_secret' \
-                '${KC_ACCOUNTS_CLIENT_SECRET}:keycloak_accounts_client_secret' \
-                '${KC_AUDIT_CLIENT_SECRET}:keycloak_audit_client_secret' \
-                '${KC_SERVICE_ACCOUNTS_CLIENT_SECRET}:keycloak_service_accounts_client_secret'
-              do
-                placeholder="${pair%%:*}"
-                file="${pair#*:}"
-                val="$(json_escape "$(cat "/run/secrets/${file}")")"
-                content="${content//"$placeholder"/$val}"
-              done
+              app_sec="$(json_escape "$(cat /run/secrets/keycloak_app_client_secret)")"
+              accounts_sec="$(json_escape "$(cat /run/secrets/keycloak_accounts_client_secret)")"
+              audit_sec="$(json_escape "$(cat /run/secrets/keycloak_audit_client_secret)")"
+              sa_sec="$(json_escape "$(cat /run/secrets/keycloak_service_accounts_client_secret)")"
+              idp_sec=""
+              has_idp_sec=0
               if [ -r /run/secrets/agency_idp_client_secret ]; then
-                val="$(json_escape "$(cat /run/secrets/agency_idp_client_secret)")"
-                content="${content//'${AGENCY_IDP_CLIENT_SECRET}'/$val}"
+                idp_sec="$(json_escape "$(cat /run/secrets/agency_idp_client_secret)")"
+                has_idp_sec=1
               fi
-              printf '%s\n' "$content" > "/opt/keycloak/data/import-available/${REALM_FILE}"
-              chmod 0400 "/opt/keycloak/data/import-available/${REALM_FILE}"
+
+              # Single-pass line-scoped substitution: only exact `"secret"` /
+              # `"clientSecret"` JSON property lines with known placeholders are
+              # replaced, preventing user-controlled fields or secret values
+              # from triggering placeholder expansion.
+              REALM_FILE="{{ .Values.mode }}.json"
+              out_file="/opt/keycloak/data/import-available/${REALM_FILE}"
+              while IFS= read -r line || [ -n "$line" ]; do
+                trimmed="${line#"${line%%[![:space:]]*}"}"
+                lead="${line%"$trimmed"}"
+                comma=""
+                if [[ "$trimmed" == *, ]]; then
+                  comma=","
+                  trimmed="${trimmed%,}"
+                fi
+                case "$trimmed" in
+                  '"secret": "${KC_APP_CLIENT_SECRET}"')
+                    printf '%s"secret": "%s"%s\n' "$lead" "$app_sec" "$comma" ;;
+                  '"secret": "${KC_ACCOUNTS_CLIENT_SECRET}"')
+                    printf '%s"secret": "%s"%s\n' "$lead" "$accounts_sec" "$comma" ;;
+                  '"secret": "${KC_AUDIT_CLIENT_SECRET}"')
+                    printf '%s"secret": "%s"%s\n' "$lead" "$audit_sec" "$comma" ;;
+                  '"secret": "${KC_SERVICE_ACCOUNTS_CLIENT_SECRET}"')
+                    printf '%s"secret": "%s"%s\n' "$lead" "$sa_sec" "$comma" ;;
+                  '"clientSecret": "${AGENCY_IDP_CLIENT_SECRET}"')
+                    if [ "$has_idp_sec" -eq 1 ]; then
+                      printf '%s"clientSecret": "%s"%s\n' "$lead" "$idp_sec" "$comma"
+                    else
+                      printf '%s\n' "$line"
+                    fi ;;
+                  *)
+                    printf '%s\n' "$line" ;;
+                esac
+              done < "/realm-template/${REALM_FILE}" > "$out_file"
+              chmod 0400 "$out_file"
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true

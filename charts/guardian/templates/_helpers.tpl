@@ -101,6 +101,17 @@ Validate required chart values early with actionable errors.
 {{- if not .Values.hostname }}
 {{- fail "guardian: `hostname` is required (e.g. --set hostname=guardian.example.gov)" }}
 {{- end }}
+{{- if regexMatch "\\$\\{[^}]*\\}" (toString .Values.hostname) }}
+{{- fail "guardian: `hostname` must not contain `${...}` placeholder syntax" }}
+{{- end }}
+{{- $hostRaw := trimPrefix "[" (trimSuffix "]" .Values.hostname) }}
+{{- $hostIsIp := or (regexMatch "^([0-9]{1,3}\\.){3}[0-9]{1,3}$" $hostRaw) (contains ":" $hostRaw) }}
+{{- if and $hostIsIp .Values.ingress.enabled }}
+{{- fail (printf "guardian: `ingress.enabled` requires a DNS `hostname`, not an IP literal (%q)" .Values.hostname) }}
+{{- end }}
+{{- if and $hostIsIp .Values.cloudflared.enabled }}
+{{- fail (printf "guardian: `cloudflared.enabled` requires a DNS `hostname`, not an IP literal (%q)" .Values.hostname) }}
+{{- end }}
 {{- if and (not .Values.tls.existingSecret) (not .Values.tls.issuerRef.name) }}
 {{- fail "guardian: `tls.issuerRef.name` is required (point it at your existing cert-manager ClusterIssuer or Issuer, or set `tls.existingSecret`)" }}
 {{- end }}
@@ -113,13 +124,32 @@ Validate required chart values early with actionable errors.
 {{- if not (has .Values.mode (list "standalone" "brokered")) }}
 {{- fail (printf "guardian: `mode` must be standalone or brokered, got %q" .Values.mode) }}
 {{- end }}
+{{- $lbRaw := .Values.loginBanner.enabled }}
+{{- if not (or (kindIs "invalid" $lbRaw) (kindIs "bool" $lbRaw) (and (kindIs "string" $lbRaw) (has $lbRaw (list "" "true" "false")))) }}
+{{- fail (printf "guardian: `loginBanner.enabled` must be unset, true, or false, got %v" $lbRaw) }}
+{{- end }}
+{{- range $lk := list "title" "text" }}
+{{- $lv := index $.Values.loginBanner $lk }}
+{{- if and (not (kindIs "invalid" $lv)) (ne (toString $lv) "") }}
+{{- if regexMatch "\\$\\{[^}]*\\}" (toString $lv) }}
+{{- fail (printf "guardian: `loginBanner.%s` must not contain `${...}` placeholder syntax" $lk) }}
+{{- end }}
+{{- if and (eq (include "guardian.loginBannerEnabled" $) "true") (eq (trim (toString $lv)) "") }}
+{{- fail (printf "guardian: `loginBanner.%s` must not be whitespace-only when `loginBanner.enabled` is true" $lk) }}
+{{- end }}
+{{- end }}
+{{- end }}
 {{- if and (not .Values.secrets.guardianCredentialExistingSecret) (not .Values.secrets.guardianCredential) }}
 {{- fail "guardian: supply your Guardian realm credential via `secrets.guardianCredentialExistingSecret` (recommended) or `--set-file secrets.guardianCredential=PATH`" }}
 {{- end }}
 {{- if eq .Values.mode "brokered" }}
-{{- range $k := list "idpIssuer" "idpAuthUrl" "idpTokenUrl" "idpJwksUrl" "idpClientId" }}
-{{- if not (index $.Values.brokered $k) }}
+{{- range $k := list "idpDisplayName" "idpIssuer" "idpAuthUrl" "idpTokenUrl" "idpJwksUrl" "idpClientId" "groupAdmin" "groupManager" "groupAuditor" "groupUser" }}
+{{- $v := index $.Values.brokered $k }}
+{{- if or (kindIs "invalid" $v) (eq (trim (toString $v)) "") }}
 {{- fail (printf "guardian: `brokered.%s` is required when `mode` is brokered" $k) }}
+{{- end }}
+{{- if regexMatch "\\$\\{[^}]*\\}" (toString $v) }}
+{{- fail (printf "guardian: `brokered.%s` must not contain `${...}` placeholder syntax" $k) }}
 {{- end }}
 {{- end }}
 {{- if and (not .Values.secrets.existingSecret) (not .Values.brokered.idpClientSecret) }}

@@ -2087,7 +2087,7 @@ run_k8s_setup() {
       brokered)
         KV[mode]="brokered"
         local req_bk
-        for req_bk in brokered.idpIssuer brokered.idpAuthUrl brokered.idpTokenUrl brokered.idpJwksUrl brokered.idpClientId; do
+        for req_bk in brokered.idpDisplayName brokered.idpIssuer brokered.idpAuthUrl brokered.idpTokenUrl brokered.idpJwksUrl brokered.idpClientId brokered.groupAdmin brokered.groupManager brokered.groupAuditor brokered.groupUser; do
           if [ -z "${KV[$req_bk]:-}" ]; then
             if [ "$INTERACTIVE" -eq 1 ]; then
               while true; do
