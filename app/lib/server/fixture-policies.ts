@@ -1001,6 +1001,19 @@ export function createFixturePolicies(deps: FixturePoliciesDeps) {
           const specErr = validateFixtureSpec(row.kind, nextSpec, row.targetNodeId)
           if (specErr) throw deps.refusal(400, specErr)
         }
+        if (row.kind === "redirect" && (isRecord(body.spec) || (body.status ?? row.status) === "active")) {
+          const hpId = typeof nextSpec.honeypotNodeId === "string" ? nextSpec.honeypotNodeId : ""
+          const hpNode = hpId ? findNode(realmId, hpId) : null
+          if (!hpId || (row.targetNodeId && hpId.toLowerCase() === row.targetNodeId.toLowerCase())) {
+            throw deps.refusal(400, "honeypotNodeId must differ from targetNodeId.")
+          }
+          if (!hpNode) {
+            throw deps.refusal(404, "Active honeypot node not found in realm.")
+          }
+          if (!hpNode.defense) {
+            throw deps.refusal(400, `Honeypot node "${hpNode.name}" does not have the defence capability enabled.`)
+          }
+        }
         const nextNotAfter =
           body.notAfter !== undefined
             ? parseOptionalRfc3339(body.notAfter, `Active defense policy ${row.kind} notAfter`)

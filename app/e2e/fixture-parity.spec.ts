@@ -247,6 +247,32 @@ test("extending a honeypot redirect policy requires node-control:write (admin on
     ADMIN
   )
   expect(refusedNonDefence.status).toBe(400)
+  const refusedNonDefenceHoneypot = api(
+    "POST",
+    "/realms/lab/policies",
+    {
+      kind: "redirect",
+      name: "Bench non-defence honeypot",
+      targetNodeId: def1Id,
+      notAfter,
+      spec: { honeypotNodeId: "n-bench-1", proto: 6 },
+    },
+    ADMIN
+  )
+  expect(refusedNonDefenceHoneypot.status).toBe(400)
+  const refusedNonDefenceCanary = api(
+    "POST",
+    "/realms/lab/policies",
+    {
+      kind: "canary",
+      name: "Bench non-defence canary",
+      targetNodeId: "n-bench-1",
+      notAfter,
+      spec: { rules: [] },
+    },
+    ADMIN
+  )
+  expect(refusedNonDefenceCanary.status).toBe(400)
   const created = api(
     "POST",
     "/realms/lab/policies",
@@ -261,6 +287,20 @@ test("extending a honeypot redirect policy requires node-control:write (admin on
   )
   expect(created.status).toBe(200)
   const id = created.body.id as string
+  const updateNonDefenceHp = api(
+    "PUT",
+    `/realms/lab/policies/${id}`,
+    { spec: { honeypotNodeId: "n-bench-1", proto: 6 } },
+    ADMIN
+  )
+  expect(updateNonDefenceHp.status).toBe(400)
+  const updateMissingHp = api(
+    "PUT",
+    `/realms/lab/policies/${id}`,
+    { spec: { honeypotNodeId: "n-missing", proto: 6 } },
+    ADMIN
+  )
+  expect(updateMissingHp.status).toBe(404)
   const extended = new Date(FIXTURE_NOW + 7_200_000).toISOString()
   for (const caller of [MANAGER, SCOPED]) {
     const refused = api("POST", `/realms/lab/policies/${id}/extend`, { notAfter: extended }, caller)
