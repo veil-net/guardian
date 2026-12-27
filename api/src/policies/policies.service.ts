@@ -273,6 +273,7 @@ export class PoliciesService
               );
             await this.connectTarget(existing.realmId, existing.targetKey);
             await this.connectTarget(existing.realmId, honeypotAnchorId ?? '');
+            const publishStart = new Date();
             const reached = await this.adminNodes.withPower(
               existing.realmId,
               policyPowers(kind, existing.spec),
@@ -284,11 +285,12 @@ export class PoliciesService
                   existing.spec,
                   existing.notAfter,
                   honeypotAddr,
+                  publishStart.getTime(),
                 ),
             );
             await this.updateRow(
               existing.id,
-              { publishedAt: new Date(), reached },
+              { publishedAt: publishStart, reached },
               ['active'],
             );
             return true;
@@ -373,6 +375,7 @@ export class PoliciesService
     return this.turns.run(`${realmId}:${dto.kind}:${targetKey}`, async () => {
       await this.sweepExpiredInDb(new Date(), realmId);
 
+      let publishStart = new Date();
       const reached = await this.runPolicyAction(
         realmId,
         targetNode?.id ?? null,
@@ -383,6 +386,7 @@ export class PoliciesService
         async () => {
           await this.connectTarget(realmId, targetKey);
           await this.connectTarget(realmId, honeypotAnchorId ?? '');
+          publishStart = new Date();
           return this.adminNodes.withPower(
             realmId,
             policyPowers(dto.kind, dto.spec),
@@ -394,6 +398,7 @@ export class PoliciesService
                 dto.spec,
                 notAfter,
                 honeypotAddr,
+                publishStart.getTime(),
               ),
           );
         },
@@ -410,6 +415,7 @@ export class PoliciesService
           targetNodeId: targetNode?.id ?? null,
           spec: dto.spec,
           notAfter,
+          publishedAt: publishStart,
           reached,
           createdBySubject: actor.subject,
           createdByUsername: actor.username,
@@ -531,6 +537,7 @@ export class PoliciesService
 
         const sensitive = collectPolicySpecTaints(kind, nextSpec);
         let reached = existing.reached;
+        let publishStart: Date | null = null;
         let action: ControlAction = 'policy-updated';
 
         if (nextStatus === 'paused' && existing.status !== 'paused') {
@@ -584,6 +591,7 @@ export class PoliciesService
             async () => {
               await this.connectTarget(realmId, existing.targetKey);
               await this.connectTarget(realmId, honeypotAnchorId ?? '');
+              publishStart = new Date();
               return this.adminNodes.withPower(
                 realmId,
                 mergePowers(
@@ -598,6 +606,7 @@ export class PoliciesService
                     nextSpec,
                     nextNotAfter,
                     honeypotAddr,
+                    publishStart!.getTime(),
                   ),
               );
             },
@@ -618,7 +627,9 @@ export class PoliciesService
               notAfter: nextNotAfter,
               reached,
               publishedAt:
-                nextStatus === 'active' ? new Date() : existing.publishedAt,
+                nextStatus === 'active'
+                  ? (publishStart ?? new Date())
+                  : existing.publishedAt,
               updatedBySubject: actor.subject,
               updatedByUsername: actor.username,
             },
@@ -1122,8 +1133,9 @@ export class PoliciesService
     spec: Record<string, unknown>,
     notAfter: Date | null,
     honeypotAddr: string | null,
+    publishStartMs?: number,
   ): Promise<number> {
-    const endNanos = toNanos(this.wireNotAfter(kind, notAfter));
+    const endNanos = toNanos(this.wireNotAfter(kind, notAfter, publishStartMs));
     switch (kind) {
       case 'rules': {
         const rules = (Array.isArray(spec.rules) ? spec.rules : [])
@@ -1751,6 +1763,7 @@ export class PoliciesService
     values: typeof realmPolicies.$inferInsert,
   ): Promise<RealmPolicyRow> {
     const now = new Date();
+    const publishedAt = values.publishedAt ?? now;
     const targetKey = values.targetKey ?? '';
     const targetSecondary = values.targetSecondary ?? '';
     return this.db.transaction(async (tx) => {
@@ -1778,7 +1791,7 @@ export class PoliciesService
             spec: values.spec,
             status: 'active',
             notAfter: values.notAfter ?? null,
-            publishedAt: now,
+            publishedAt,
             reached: values.reached ?? 0,
             updatedBySubject: values.updatedBySubject,
             updatedByUsername: values.updatedByUsername,
@@ -1791,7 +1804,7 @@ export class PoliciesService
 
       const [inserted] = await tx
         .insert(realmPolicies)
-        .values({ ...values, status: 'active', publishedAt: now })
+        .values({ ...values, status: 'active', publishedAt })
         .returning();
       return inserted;
     });

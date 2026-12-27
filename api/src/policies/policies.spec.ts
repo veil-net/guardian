@@ -2308,4 +2308,142 @@ describe('PoliciesService lease renewal lifecycle, mid-pass expiry, and SQL narr
     await h.service.onApplicationShutdown();
     expect(await h.service.renewActiveDefenseLeases(now)).toBe(0);
   });
+
+  it('captures publishedAt BEFORE wireNotAfter/RPC so finite windows just over ACTIVE_DEFENSE_WIRE_LEASE_MS still renew', async () => {
+    jest.useFakeTimers();
+    try {
+      const t0 = new Date('2026-06-01T00:00:00.000Z');
+      jest.setSystemTime(t0);
+
+      let storedRow: RealmPolicyRow | null = null;
+      const db = {
+        transaction: async <T>(fn: (tx: unknown) => Promise<T>): Promise<T> => {
+          const tx = {
+            select: () => ({
+              from: () => ({
+                where: () => ({
+                  for: () => ({
+                    limit: () => Promise.resolve([]),
+                  }),
+                }),
+              }),
+            }),
+            insert: () => ({
+              values: (vals: Record<string, unknown>) => ({
+                returning: () => {
+                  storedRow = {
+                    id: POLICY_ID,
+                    realmId: String(vals.realmId),
+                    kind: String(vals.kind),
+                    name: String(vals.name),
+                    targetKey: String(vals.targetKey),
+                    targetSecondary:
+                      typeof vals.targetSecondary === 'string'
+                        ? vals.targetSecondary
+                        : '',
+                    targetNodeId: (vals.targetNodeId as string | null) ?? null,
+                    spec: vals.spec as Record<string, unknown>,
+                    status: 'active',
+                    notAfter: (vals.notAfter as Date | null) ?? null,
+                    publishedAt: (vals.publishedAt as Date | null) ?? null,
+                    reached: Number(vals.reached ?? 0),
+                    sourceIdpRuleId: null,
+                    createdBySubject: String(vals.createdBySubject),
+                    createdByUsername:
+                      (vals.createdByUsername as string | null) ?? null,
+                    createdAt: new Date(),
+                    updatedBySubject: String(vals.updatedBySubject),
+                    updatedByUsername:
+                      (vals.updatedByUsername as string | null) ?? null,
+                    updatedAt: new Date(),
+                    deletedBySubject: null,
+                    deletedByUsername: null,
+                    deletedAt: null,
+                  };
+                  return Promise.resolve([storedRow]);
+                },
+              }),
+            }),
+          };
+          return fn(tx);
+        },
+      } as unknown as Database;
+
+      const h = makeLifecycleHarness({ db });
+      const repo = h.service as unknown as {
+        sweepExpiredInDb: () => Promise<number>;
+        findNode: () => Promise<unknown>;
+        findRow: () => Promise<RealmPolicyRow | null>;
+        findDueActiveDefenseLeases: () => Promise<RealmPolicyRow[]>;
+        updateRow: (
+          id: string,
+          patch: Partial<RealmPolicyRow>,
+        ) => Promise<RealmPolicyRow | null>;
+      };
+      jest.spyOn(repo, 'sweepExpiredInDb').mockResolvedValue(0);
+      jest.spyOn(repo, 'findNode').mockResolvedValue({
+        id: NODE_A,
+        realmId: REALM_ID,
+        name: 'ws-1',
+        anchorId: ANCHOR_A,
+        address: '10.20.0.10',
+        status: 'active',
+      });
+
+      // Simulate a 20s RPC round trip during publishTarpit.
+      h.adminClient.publishTarpit.mockImplementation(() => {
+        jest.advanceTimersByTime(20_000);
+        return Promise.resolve({ reached: 1 });
+      });
+
+      // Finite window 10s past ACTIVE_DEFENSE_WIRE_LEASE_MS (inside SPREAD_MS).
+      const notAfter = new Date(
+        t0.getTime() + ACTIVE_DEFENSE_WIRE_LEASE_MS + 10_000,
+      );
+      await h.service.create(
+        REALM_ID,
+        {
+          kind: 'tarpit',
+          name: 'Borderline window',
+          targetNodeId: NODE_A,
+          notAfter: notAfter.toISOString(),
+          spec: {
+            id: 'tp-border',
+            reason: 'scan',
+            windowSize: 0,
+            banner: '',
+            trickleIntervalMs: 0,
+          },
+        },
+        ACTOR,
+        true,
+        true,
+      );
+
+      expect(storedRow).not.toBeNull();
+      expect(storedRow!.publishedAt?.getTime()).toBe(t0.getTime());
+
+      // Advance past ACTIVE_DEFENSE_RENEW_AFTER_MS and confirm lease renews.
+      jest.advanceTimersByTime(ACTIVE_DEFENSE_RENEW_AFTER_MS + 60_000);
+      jest
+        .spyOn(repo, 'findRow')
+        .mockImplementation(() => Promise.resolve(storedRow));
+      jest
+        .spyOn(repo, 'findDueActiveDefenseLeases')
+        .mockImplementation(() =>
+          Promise.resolve(storedRow ? [storedRow] : []),
+        );
+      jest.spyOn(repo, 'updateRow').mockImplementation((_id, patch) => {
+        if (storedRow) Object.assign(storedRow, patch);
+        return Promise.resolve(storedRow);
+      });
+
+      const renewStart = Date.now();
+      const renewed = await h.service.renewActiveDefenseLeases(new Date());
+      expect(renewed).toBe(1);
+      expect(storedRow!.publishedAt?.getTime()).toBe(renewStart);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
 });
