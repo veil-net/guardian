@@ -1122,8 +1122,6 @@ files holding the full pair list, and terms.
   (filters, the sheet's tabs) and the palette's highlight are built so. The
   mark sits outside anything that clips (`overflow-hidden`), or it cannot
   travel; one `layoutId` per instance (`React.useId()`).
-- Something that opens lifts 2 px under the pointer and settles when pressed:
-  `lift`.
 - Rows the operator's own filter or page replaced fade in: `TableRows`.
 - A section that opens or closes in place: `collapse`, inside
   `AnimatePresence initial={false}` (the bootstrap-admin banner); a pinned

@@ -8,8 +8,9 @@
 #
 #   --conflux FILE    the conflux the stack and its machines run: a linux/amd64 build
 #                     whose anchord is pinned to the credential's genesis. CI builds it
-#                     around the selected channel's pair (`latest` by default, or `dev-latest`)
-#                     from veil-net/anchor-public-releases (ci/conflux-build.sh)
+#                     around the selected channel's pair (`ci.yml` selects `latest` by default;
+#                     `ci/anchor-pair.sh` defaults to `dev-latest`, pass `--channel latest` for
+#                     production) from veil-net/anchor-public-releases (ci/conflux-build.sh)
 #   --credential FILE the realm credential, one that can delegate (default
 #                     $GUARDIAN_TEST_CREDENTIAL if set, else ci/tree/guardian.credentials)
 #   --artifacts DIR   where the report and the logs go, both redacted (default ./system-report)

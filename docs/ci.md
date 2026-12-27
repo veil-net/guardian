@@ -74,7 +74,7 @@ Every job runs inside containers:
 | `api` | Full TypeScript typecheck (source, unit specs, and e2e specs) and Jest unit suite against the pinned `anchord` and `GUARDIAN_DEV_TEST_CREDENTIAL` |
 | `mcp` | TypeScript typecheck and unit tests for the MCP server |
 | `app`, `app-e2e` | Console typecheck and Playwright browser suite inside Playwright's pinned image (`desktop`, `mobile`, `dark`, axe accessibility, visual baselines; flaky retries fail the run) |
-| `deploy` | `setup.sh` syntax/help, channel selection (`ci/setup-channel.sh`), OTLP/TLS derivation and the Cloudflare gRPC check (`ci/setup-otel.sh`), standalone installer & wizard (`ci/setup-wizard.sh`), Kubernetes wizard & Helm chart checks (`ci/setup-k8s.sh`, `ci/helm-check.sh` — batched into one `alpine/helm:4.3.3` container and one `python:3.13-slim` container), `deploy` bundle image build & compose resolve (`ci/deploy-bundle.sh`; run `ci/deploy-bundle.sh --checks` locally for `publish.yml` policy and console/Keycloak icon parity), Compose resolution, and sealed system compose check |
+| `deploy` | `setup.sh` syntax/help, channel selection (`ci/setup-channel.sh`), OTLP/TLS derivation and the Cloudflare gRPC check (`ci/setup-otel.sh`), standalone installer & wizard (`ci/setup-wizard.sh`), Kubernetes wizard & Helm chart checks (`ci/setup-k8s.sh`, `ci/helm-check.sh` — batched into one `alpine/helm:4.3.3` container and one `python:3.13-slim` container), `deploy` bundle image build & compose resolve (`ci/deploy-bundle.sh`; run `ci/deploy-bundle.sh --checks` locally for `publish.yml` policy, console/Keycloak icon parity, and `redact.py` fail-closed self-tests), Compose resolution, and sealed system compose check |
 | `image-api` | Builds the API container image from the selected channel's real `conflux` release and verifies checksums and `anchorctl` lockdown mode |
 | `images` | Builds all remaining container images (`postgres`, `keycloak`, `collector`, `prometheus`, `app`, `mcp`, `caddy`), runs `ci/caddy-check.sh` against the built `caddy` image (Caddyfile adaptation across TLS modes, HSTS/header stripping, `:8443`/`:8444` client-IP trust boundary, `/oauth/authorize` method gating, TLS 1.2+ enforcement, and `/auth` rate limits), and runs `ci/collector-check.sh` against the built `collector` image (config validation, identity overwrite/scrub, Prometheus label allowlist, flow role byte swap, and `logs/inventory` DoS bounds) |
 | `system` | Runs the sealed full-stack system suite (`ci/system/run.sh --evidence`) with real `conflux` nodes across two sub-realms and all operator roles, uploading redacted logs and screenshots as artifacts |
@@ -99,9 +99,11 @@ Two helper scripts stage test binaries:
 
 - **`ci/anchor-pair.sh [--channel dev-latest|latest] OUT`:** downloads `linux/amd64`
   `anchord` and lockdown `anchorctl` from public `veil-net/anchor-public-releases`
-  (no token required; `ANCHOR_RELEASE_TOKEN`, `GITHUB_TOKEN`, `GH_TOKEN`, or
-  `gh auth token` is used only for API rate limits), verifies SHA-256 digests
-  against `manifest.json`, and proves `anchorctl` is the lockdown build.
+  (defaults to `dev-latest`; pass `--channel latest` for production, as `ci.yml`
+  does by default; no token required — `ANCHOR_RELEASE_TOKEN`, `GITHUB_TOKEN`,
+  `GH_TOKEN`, or `gh auth token` is used only for API rate limits), verifies
+  SHA-256 digests against `manifest.json`, and proves `anchorctl` is the
+  lockdown build.
 - **`ci/conflux-build.sh CONFLUX_SRC PAIR OUT`:** builds `conflux` at the
   channel's release commit embedding that pair.
 
@@ -112,7 +114,7 @@ proxy.
 Local invocation:
 
 ```console
-$ ci/anchor-pair.sh bin                                        # selected channel (default latest, or --channel dev-latest)
+$ ci/anchor-pair.sh bin                                        # defaults to dev-latest (pass --channel latest for production, as ci.yml does)
 $ ci/conflux-build.sh ../conflux bin conflux-ci/conflux        # conflux at the channel's release commit
 $ GUARDIAN_TEST_CREDENTIAL=/path/to/dev.credentials \
     ci/run.sh node:26-trixie-slim api pnpm test                # unit suite on bin/

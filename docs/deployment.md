@@ -748,6 +748,9 @@ their rolling 7-day wire lease automatically).
 `0028_refusal_probe_payload` adds nullable `probe_detail` and `payload_sample`
 text columns to `refusal_records` (instant metadata-only DDL; unique index and
 minute-bucket cardinality are unchanged).
+`0029_idp_enforcement_retry` adds two `boolean NOT NULL DEFAULT false` columns
+to `idp_identity_links` for IdP enforcement retry tracking (instant
+metadata-only DDL; no backfill required).
 
 If you intentionally need to reset Guardian's database while preserving
 Keycloak and `secrets/guardian_credential`, export audit CSVs and dump audit
@@ -761,7 +764,7 @@ docker compose exec -T postgres pg_dump -U postgres -d guardian --data-only \
   -t evidence_packs -t evidence_downloads -t access_reviews -t access_review_items \
   -t audit_test_transitions -t audit_test_settings \
   -t audits -t audit_members -t audit_requests -t audit_request_comments \
-  -t finding_events -t agent_narratives \
+  -t findings -t finding_events -t agent_narratives \
   | gzip > guardian-records-$(date -u +%F).sql.gz
 
 docker compose stop api

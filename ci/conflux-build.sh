@@ -7,8 +7,9 @@
 #                                                    exit 3, writing nothing, when none is kept
 #
 # The conflux the system suite runs, on its machines and in the API image (setup.sh's local
-# conflux), around the selected channel's anchor pair (`latest` by default, or `dev-latest`)
-# fetched by ci/anchor-pair.sh from veil-net/anchor-public-releases: this builds conflux at the
+# conflux), around the selected channel's anchor pair (`ci/anchor-pair.sh` defaults to
+# `dev-latest`; pass `--channel latest` for production, as `ci.yml` does by default) fetched
+# from veil-net/anchor-public-releases: this builds conflux at the
 # commit its release for the channel was built from, embedding that exact verified pair so unit,
 # e2e, and system suites exercise the exact anchord and lockdown anchorctl without rebuilding
 # anchor from source.
