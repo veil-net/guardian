@@ -889,7 +889,10 @@ describe('buildDefenceOverview', () => {
       controller.overview({ subject: 'u-1', roles: [GuardianRole.User] }),
     ).rejects.toBeInstanceOf(ForbiddenException);
     await expect(
-      controller.protections({ subject: 'u-1', roles: [GuardianRole.User] }, {}),
+      controller.protections(
+        { subject: 'u-1', roles: [GuardianRole.User] },
+        {},
+      ),
     ).rejects.toBeInstanceOf(ForbiddenException);
   });
 
@@ -996,10 +999,18 @@ describe('buildDefenceOverview', () => {
       catches24h: 4,
       lastSeenAt: '2026-12-27T11:00:00.000Z',
     });
-    expect(cli.find((b) => b.bindingId === 'cli-ssh-tarpit')?.kind).toBe('tarpit');
-    expect(cli.find((b) => b.bindingId === 'cli-mirage-1')?.kind).toBe('mirage');
-    expect(cli.find((b) => b.bindingId === 'cli-redir-1')?.kind).toBe('redirect');
-    expect(cli.find((b) => b.bindingId === 'cli-other')?.kind).toBe('host-defense');
+    expect(cli.find((b) => b.bindingId === 'cli-ssh-tarpit')?.kind).toBe(
+      'tarpit',
+    );
+    expect(cli.find((b) => b.bindingId === 'cli-mirage-1')?.kind).toBe(
+      'mirage',
+    );
+    expect(cli.find((b) => b.bindingId === 'cli-redir-1')?.kind).toBe(
+      'redirect',
+    );
+    expect(cli.find((b) => b.bindingId === 'cli-other')?.kind).toBe(
+      'host-defense',
+    );
 
     const cliSum = cli.reduce((s, b) => s + b.catches24h, 0);
     expect(cliSum).toBe(15);

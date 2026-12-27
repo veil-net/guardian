@@ -290,9 +290,7 @@ function buildConfigRows(
   }
 }
 
-function mechanismOfHostDefenseReason(
-  reason: string | null,
-): DefenceMechanism {
+function mechanismOfHostDefenseReason(reason: string | null): DefenceMechanism {
   switch (reason) {
     case 'host-canary':
       return 'canary';
@@ -605,7 +603,9 @@ export function buildDefenceBindings(
       ttlLabel: 'CLI-managed',
       ttlPct: 100,
       catches24h: cb.catches24h,
-      lastSeenAt: cb.lastSeenAtMs ? new Date(cb.lastSeenAtMs).toISOString() : null,
+      lastSeenAt: cb.lastSeenAtMs
+        ? new Date(cb.lastSeenAtMs).toISOString()
+        : null,
       ...(nodeMetrics
         ? { activeConnections: Math.round(nodeMetrics.activeConnections) }
         : {}),
@@ -954,13 +954,7 @@ export class DefenceService {
       if (query.kind && b.kind !== query.kind) return false;
       if (query.node && b.nodeId !== query.node) return false;
       if (q) {
-        const hay = [
-          b.title,
-          b.bindingId ?? '',
-          b.nodeName,
-          b.target,
-          b.kind,
-        ]
+        const hay = [b.title, b.bindingId ?? '', b.nodeName, b.target, b.kind]
           .join(' ')
           .toLowerCase();
         if (!hay.includes(q)) return false;

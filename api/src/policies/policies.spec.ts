@@ -1,5 +1,4 @@
 import {
-  BadRequestException,
   ConflictException,
   ForbiddenException,
   InternalServerErrorException,
@@ -497,7 +496,7 @@ describe('PoliciesController & PoliciesService', () => {
 
     // Deleting a persistent protection stops it on the wire immediately.
     await h.controller.remove(REALM_ID, persistentTarpit.id, MANAGER, ACTOR);
-    expect(h.adminClient.deleteTarpit).toHaveBeenCalledTimes(1);
+    expect(h.adminClient.deleteTarpit.mock.calls).toHaveLength(1);
 
     // Manager forbidden for redirect
     await expect(
@@ -1905,14 +1904,17 @@ describe('PoliciesController & PoliciesService', () => {
 
     const count = await h.service.renewActiveDefenseLeases(now);
     expect(count).toBe(1);
-    expect(h.adminClient.publishTarpit).toHaveBeenCalledTimes(1);
+    expect(h.adminClient.publishTarpit.mock.calls).toHaveLength(1);
     const renewedLease = h.adminClient.publishTarpit.mock.calls[0]?.[2];
     expect(renewedLease).toBeGreaterThanOrEqual(
-      BigInt(Math.floor(Date.now() / 1000) * 1000 + ACTIVE_DEFENSE_WIRE_LEASE_MS - 5000) *
-        1_000_000n,
+      BigInt(
+        Math.floor(Date.now() / 1000) * 1000 +
+          ACTIVE_DEFENSE_WIRE_LEASE_MS -
+          5000,
+      ) * 1_000_000n,
     );
-    expect(h.adminClient.publishMirage).not.toHaveBeenCalled();
-    expect(h.adminClient.publishFreezeEgress).not.toHaveBeenCalled();
+    expect(h.adminClient.publishMirage.mock.calls).toHaveLength(0);
+    expect(h.adminClient.publishFreezeEgress.mock.calls).toHaveLength(0);
     expect(
       h.rows.find((r) => r.id === staleTarpit.id)!.publishedAt!.getTime(),
     ).toBeGreaterThan(stalePublishedAt.getTime());

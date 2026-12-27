@@ -175,9 +175,7 @@ describe('RealmService.grantsFor', () => {
   const makeService = (rootDefense: boolean, childCaps: bigint) => {
     const inspectCredential = jest.fn(() =>
       Promise.resolve({
-        links: [
-          { kind: CredentialLink_Kind.KIND_REALM, caps: childCaps },
-        ],
+        links: [{ kind: CredentialLink_Kind.KIND_REALM, caps: childCaps }],
       }),
     );
     const service = new RealmService(
@@ -214,8 +212,12 @@ describe('RealmService.grantsFor', () => {
     } as RealmRow;
 
     const granted = makeService(true, DEFENSE);
-    expect((await granted.service.grantsFor(subWithDefense)).defense).toBe(true);
-    expect((await granted.service.grantsFor(subWithDefense)).defense).toBe(true);
+    expect((await granted.service.grantsFor(subWithDefense)).defense).toBe(
+      true,
+    );
+    expect((await granted.service.grantsFor(subWithDefense)).defense).toBe(
+      true,
+    );
     expect(granted.inspectCredential).toHaveBeenCalledTimes(1);
 
     const childMissing = makeService(true, 1n << 24n);
@@ -224,8 +226,8 @@ describe('RealmService.grantsFor', () => {
     ).toBe(false);
 
     const rootMissing = makeService(false, DEFENSE);
-    expect(
-      (await rootMissing.service.grantsFor(subWithDefense)).defense,
-    ).toBe(false);
+    expect((await rootMissing.service.grantsFor(subWithDefense)).defense).toBe(
+      false,
+    );
   });
 });
