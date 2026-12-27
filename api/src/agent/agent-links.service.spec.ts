@@ -189,6 +189,12 @@ describe('AgentLinksService', () => {
       /from "service_accounts" inner join "agent_accounts"/,
       [[id, 'root-sub']],
     ]);
+  /** The live joined agent_accounts + service_accounts row returned by liveHolder(). */
+  const liveHolder = (id = SA, owner = 'root-sub') =>
+    answers.push([
+      /from "agent_accounts" inner join "service_accounts"/,
+      [[owner, id, CLIENT_ID, 'agent-root']],
+    ]);
   /** The agent's service account, as a record of a link reads its name. */
   const named = () =>
     answers.push([
@@ -465,6 +471,7 @@ describe('AgentLinksService', () => {
     });
 
     it('links the client once, keeping only the refresh token’s hash, and records the link under the agent’s own account', async () => {
+      liveHolder();
       answers.push(
         [/^update "agent_oauth_codes"/, [codeRow()]],
         [/^insert into "agent_links"/, [linkRow()]],
@@ -499,20 +506,35 @@ describe('AgentLinksService', () => {
       expect(events()[0].values).not.toContain('root-sub');
     });
 
-    it('asks which agent the account is before it holds the code, never while', async () => {
+    it('asks which agent the account is in 1 joined SELECT before it holds the code, never querying tasks or realms', async () => {
+      liveHolder();
       answers.push(
         [/^update "agent_oauth_codes"/, [codeRow()]],
         [/^insert into "agent_links"/, [linkRow()]],
       );
       await service().redeem(AGENT, REDEEM, AGENT_ACTOR);
-      expect(texts().indexOf('agent lookup')).toBeLessThan(
+      const selects = statements.filter((s) => /^select /i.test(s.text));
+      expect(selects).toHaveLength(1);
+      expect(selects[0].text).toMatch(
+        /from "agent_accounts" inner join "service_accounts"/,
+      );
+      expect(selects[0].text).toMatch(
+        /"service_accounts"\."revoked_at" is null/,
+      );
+      expect(
+        statements.filter((s) =>
+          /agent_tasks|service_account_realms/.test(s.text),
+        ),
+      ).toHaveLength(0);
+      expect(texts().indexOf(selects[0].text)).toBeLessThan(
         texts().indexOf('begin'),
       );
-      expect(texts().filter((t) => t === 'agent lookup')).toHaveLength(1);
       expect(agents.find).not.toHaveBeenCalled();
+      expect(agents.findByServiceAccount).not.toHaveBeenCalled();
     });
 
     it('holds the code from the moment it is used until its link is written on it, so a replay racing it finds the link', async () => {
+      liveHolder();
       answers.push(
         [/^update "agent_oauth_codes"/, [codeRow()]],
         [/^insert into "agent_links"/, [linkRow()]],
@@ -582,6 +604,7 @@ describe('AgentLinksService', () => {
         [{ resource: null }, { resource: MCP }, /resource/],
       ] as const) {
         statements.length = 0;
+        liveHolder();
         answers.push([/^update "agent_oauth_codes"/, [codeRow(row)]]);
         named();
         await expect(
@@ -616,6 +639,7 @@ describe('AgentLinksService', () => {
     });
 
     it('accepts redeeming a code without resource when it was approved without one', async () => {
+      liveHolder();
       answers.push(
         [/^update "agent_oauth_codes"/, [codeRow({ resource: null })]],
         [/^insert into "agent_links"/, [linkRow()]],
@@ -641,7 +665,7 @@ describe('AgentLinksService', () => {
     });
 
     it('refuses a code once its agent links another account', async () => {
-      agent = rootsAgent({ id: '9c1b2a5e-0000-4000-8000-0000000000cc' });
+      liveHolder('9c1b2a5e-0000-4000-8000-0000000000cc');
       answers.push([/^update "agent_oauth_codes"/, [codeRow()]]);
       named();
       await expect(
@@ -659,6 +683,8 @@ describe('AgentLinksService', () => {
         [/^update "agent_links"/, [linkRow()]],
         [/^update "agent_links"/, [linkRow()]],
       );
+      liveHolder();
+      liveHolder();
       const [one, two] = await Promise.all([
         service().refresh(AGENT, { refresh_token: 'old-token', resource: MCP }),
         service().refresh(AGENT, { refresh_token: 'old-token', resource: MCP }),
@@ -674,6 +700,29 @@ describe('AgentLinksService', () => {
         expect.arrayContaining([sha256('old-token'), SA]),
       );
       expect(touch.text).toMatch(/"revoked_at" is null/);
+    });
+
+    it('verifies the live linked account in 1 joined SELECT on refresh(), never querying tasks or realms', async () => {
+      answers.push([/^update "agent_links"/, [linkRow()]]);
+      liveHolder();
+      await expect(
+        service().refresh(AGENT, { refresh_token: 'old-token', resource: MCP }),
+      ).resolves.toEqual({ linkId: LINK });
+      const selects = statements.filter((s) => /^select /i.test(s.text));
+      expect(selects).toHaveLength(1);
+      expect(selects[0].text).toMatch(
+        /from "agent_accounts" inner join "service_accounts"/,
+      );
+      expect(selects[0].text).toMatch(
+        /"service_accounts"\."revoked_at" is null/,
+      );
+      expect(
+        statements.filter((s) =>
+          /agent_tasks|service_account_realms/.test(s.text),
+        ),
+      ).toHaveLength(0);
+      expect(agents.find).not.toHaveBeenCalled();
+      expect(agents.findByServiceAccount).not.toHaveBeenCalled();
     });
 
     it('refuses a link idle for 90 days', async () => {
@@ -699,7 +748,7 @@ describe('AgentLinksService', () => {
     });
 
     it('ends the link, and records it, once its agent links another account', async () => {
-      agent = rootsAgent({ id: '9c1b2a5e-0000-4000-8000-0000000000cc' });
+      liveHolder('9c1b2a5e-0000-4000-8000-0000000000cc');
       answers.push(
         [/^update "agent_links"/, [linkRow()]],
         [/^update "agent_links"/, [linkRow()]],
