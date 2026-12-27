@@ -106,6 +106,29 @@ test.describe("Manage -> Integrations (PR 5)", () => {
     await expect(confirmDelete).toHaveCount(0)
     await expect(viewOf("IdP connectors").getByText("okta-scim")).toBeVisible()
 
+    // Idle positive controls for assertSameTickDeleteGuards: confirm the exact
+    // closeBtn.click() and synthetic Escape keydown triggers dismiss an idle dialog.
+    await viewOf("IdP connectors").getByRole("button", { name: "Delete connector okta-scim" }).click()
+    await expect(confirmDelete).toBeVisible()
+    await confirmDelete.evaluate((dialogEl) => {
+      const closeBtn = dialogEl.querySelector<HTMLButtonElement>('[data-slot="dialog-close"]')
+      if (!closeBtn) throw new Error("Missing close button '[data-slot=\"dialog-close\"]'")
+      closeBtn.click()
+    })
+    await expect(confirmDelete).toHaveCount(0)
+    await expect(viewOf("IdP connectors").getByText("okta-scim")).toBeVisible()
+
+    await viewOf("IdP connectors").getByRole("button", { name: "Delete connector okta-scim" }).click()
+    await expect(confirmDelete).toBeVisible()
+    await confirmDelete.evaluate((dialogEl) => {
+      const buttons = Array.from(dialogEl.querySelectorAll<HTMLButtonElement>("button"))
+      const confirmBtn = buttons.find((btn) => btn.textContent?.trim() === "Delete")
+      if (!confirmBtn) throw new Error("Missing confirm button 'Delete'")
+      confirmBtn.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }))
+    })
+    await expect(confirmDelete).toHaveCount(0)
+    await expect(viewOf("IdP connectors").getByText("okta-scim")).toBeVisible()
+
     // Failed DELETE shows role="alert" and keeps dialog open; retry succeeds,
     // and dismissal is guarded while delete is in flight without flashing "Delete SIEM forwarder".
     expectRefusal(page, 409)
