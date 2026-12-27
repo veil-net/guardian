@@ -27,18 +27,6 @@ export const DEFAULT_GENESIS_FALLBACK: NodeFallback = {
 };
 
 /**
- * Backfill value for pre-existing genesis rows migrated from before stream
- * fallback existed: disabled until an operator turns it on and restarts the
- * genesis node.
- */
-export const DISABLED_GENESIS_FALLBACK: NodeFallback = {
-  carriers: 'none',
-  listenPort: 443,
-  tls: 'self-signed',
-  path: '/anchor',
-};
-
-/**
  * Extracts the host portion from a validated genesis `publicAddr` (`host:port`).
  * `parseDialAddr` forbids IPv6 literals and colons in the host, so the last `:` is
  * always the port separator.

@@ -1078,10 +1078,8 @@ export function validatePolicySpec(
 }
 
 /** Collects every sensitive taint label referenced in a policy spec (for `scrubBindings`). */
-export function collectPolicySpecTaints(
-  kind: string,
-  spec: Record<string, unknown>,
-): string[] {
+export function collectPolicySpecTaints(kind: string, spec: unknown): string[] {
+  if (!isRecord(spec)) return [];
   const out = new Set<string>();
   const add = (v: unknown) => {
     if (typeof v === 'string' && v.length > 0) out.add(v);
@@ -1115,6 +1113,20 @@ export function collectPolicySpecTaints(
   return [...out];
 }
 
+function redactPeerTaintRules(rules: unknown[]): unknown[] {
+  return rules.map((r: unknown): unknown => {
+    if (!isRecord(r)) return r;
+    const hadTaint = typeof r.taint === 'string' && r.taint.length > 0;
+    if (r.peerKind !== 'taint' && !hadTaint && !('taint' in r)) return r;
+    const rule: Record<string, unknown> = { ...r };
+    delete rule.taint;
+    if (r.peerKind === 'taint' || hadTaint) {
+      rule.taintRedacted = true;
+    }
+    return rule;
+  });
+}
+
 /** Redacts sensitive taint labels from a policy spec for callers without `policies:write`. */
 export function redactPolicySpecTaints(
   kind: string,
@@ -1130,34 +1142,14 @@ export function redactPolicySpecTaints(
       residencyTaintCount: list.length,
     };
     if (Array.isArray(spec.rules)) {
-      next.rules = spec.rules.map((r: unknown): unknown => {
-        if (!isRecord(r)) return r;
-        const hadTaint = typeof r.taint === 'string' && r.taint.length > 0;
-        if (r.peerKind !== 'taint' && !hadTaint && !('taint' in r)) return r;
-        const rule: Record<string, unknown> = { ...r };
-        delete rule.taint;
-        if (r.peerKind === 'taint' || hadTaint) {
-          rule.taintRedacted = true;
-        }
-        return rule;
-      });
+      next.rules = redactPeerTaintRules(spec.rules);
     }
     return next;
   }
   if (kind === 'rules' && Array.isArray(spec.rules)) {
     return {
       ...spec,
-      rules: spec.rules.map((r: unknown): unknown => {
-        if (!isRecord(r)) return r;
-        const hadTaint = typeof r.taint === 'string' && r.taint.length > 0;
-        if (r.peerKind !== 'taint' && !hadTaint && !('taint' in r)) return r;
-        const rule: Record<string, unknown> = { ...r };
-        delete rule.taint;
-        if (r.peerKind === 'taint' || hadTaint) {
-          rule.taintRedacted = true;
-        }
-        return rule;
-      }),
+      rules: redactPeerTaintRules(spec.rules),
     };
   }
   if (kind === 'residency' && Array.isArray(spec.rules)) {

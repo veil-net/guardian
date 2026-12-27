@@ -459,31 +459,6 @@ export function validateDataAclSpec(raw: unknown): {
   return { spec };
 }
 
-/** Collects all taint strings carried in a `DataAclSpec` for redaction and log scrubbing. */
-export function collectDataAclTaints(spec: unknown): string[] {
-  if (!spec || typeof spec !== 'object') return [];
-  const s = spec as Partial<DataAclSpec>;
-  const out = new Set<string>();
-  if (Array.isArray(s.residencyTaints)) {
-    for (const t of s.residencyTaints) {
-      if (typeof t === 'string' && t) out.add(t);
-    }
-  }
-  if (Array.isArray(s.rules)) {
-    for (const r of s.rules) {
-      if (
-        r &&
-        typeof r === 'object' &&
-        typeof r.taint === 'string' &&
-        r.taint
-      ) {
-        out.add(r.taint);
-      }
-    }
-  }
-  return [...out];
-}
-
 export class CreateDataBucketDto {
   @IsString()
   @Length(1, MAX_DATA_BUCKET_LEN)
@@ -805,7 +780,10 @@ export function toDataAclView(
     (Array.isArray(raw.residencyTaints) && raw.residencyTaints.length > 0) ||
     (Array.isArray(raw.rules) &&
       raw.rules.some(
-        (r) => isObj(r) && (r.peerKind === 'taint' || 'taint' in r),
+        (r) =>
+          isObj(r) &&
+          (r.peerKind === 'taint' ||
+            (typeof r.taint === 'string' && r.taint.length > 0)),
       ));
   const redact = hasTaints && !includeTaints;
   const spec: DataAclSpec = redact
@@ -813,8 +791,13 @@ export function toDataAclView(
         ...raw,
         residencyTaints: [],
         rules: (raw.rules ?? []).map((r) => {
-          if (!isObj(r) || (r.peerKind !== 'taint' && !('taint' in r)))
+          if (
+            !isObj(r) ||
+            (r.peerKind !== 'taint' &&
+              !(typeof r.taint === 'string' && r.taint.length > 0))
+          ) {
             return r;
+          }
           const copy = { ...r };
           delete copy.taint;
           return copy;

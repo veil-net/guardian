@@ -27,8 +27,6 @@ export const JIT_STATUSES = [
   'expired',
 ] as const;
 
-export const JIT_PROTOS = ['any', 'tcp', 'udp', 'icmp', 'icmpv6'] as const;
-
 const PROTO_MAP: Readonly<Record<string, number>> = {
   any: 0,
   tcp: 6,

@@ -48,6 +48,7 @@ import {
   PrometheusClient,
 } from '../observability/prometheus.client';
 import { nodesMatcher } from '../observability/promql';
+import { collectPolicySpecTaints } from '../policies/policies.dto';
 import {
   isMissingWirePolicyError,
   runWireAction,
@@ -61,7 +62,6 @@ import { parseFutureNotAfter } from '../realm-control/realm-control.controller';
 import { scrubBindings } from '../realm-control/realm-control.service';
 import { toNanos as dateToNanos } from '../realm/realm.chain';
 import {
-  collectDataAclTaints,
   DATA_OP_MASK,
   MAX_DATA_FREEZE_TTL_MS,
   toDataAclView,
@@ -780,7 +780,7 @@ export class DataNodesService {
       throw new BadRequestException(checked.error ?? 'Invalid ACL spec.');
     }
     const spec = checked.spec;
-    const sensitive = collectDataAclTaints(spec);
+    const sensitive = collectPolicySpecTaints('data-acl', spec);
     const notAfter = parseFutureNotAfter(dto.notAfter, 'data ACL');
     const targetKey = spec.bucket;
 
@@ -937,8 +937,8 @@ export class DataNodesService {
 
         const sensitive = [
           ...new Set([
-            ...collectDataAclTaints(existing.spec),
-            ...collectDataAclTaints(nextSpec),
+            ...collectPolicySpecTaints('data-acl', existing.spec),
+            ...collectPolicySpecTaints('data-acl', nextSpec),
           ]),
         ];
 
@@ -1042,7 +1042,7 @@ export class DataNodesService {
         if (!existing || existing.status === 'deleted') {
           throw new NotFoundException('Data ACL not found.');
         }
-        const sensitive = collectDataAclTaints(existing.spec);
+        const sensitive = collectPolicySpecTaints('data-acl', existing.spec);
         let reached = 0;
         if (existing.status === 'active' && !isPast(existing.notAfter)) {
           reached = await runWireAction({
@@ -1172,7 +1172,10 @@ export class DataNodesService {
       acls.find((a) => a.bucket === '');
     const hasTaintInput =
       (dto.callerTaints?.length ?? 0) > 0 ||
-      Boolean(effectiveAcl && collectDataAclTaints(effectiveAcl).length > 0);
+      Boolean(
+        effectiveAcl &&
+        collectPolicySpecTaints('data-acl', effectiveAcl).length > 0,
+      );
     if (hasTaintInput && !includeTaints) {
       throw new ForbiddenException(
         'Simulating taint-bearing data ACLs requires data-nodes:write operator access.',
@@ -1730,7 +1733,7 @@ export class DataNodesService {
         if (checked.error || !checked.spec) return null;
         return {
           spec: checked.spec,
-          sensitive: collectDataAclTaints(checked.spec),
+          sensitive: collectPolicySpecTaints('data-acl', checked.spec),
         };
       },
       publish: (client, spec, notAfter) =>
