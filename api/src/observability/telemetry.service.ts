@@ -119,6 +119,9 @@ export class TelemetryService {
     ]);
 
     const out = new Map<string, NodeTelemetry>();
+    const maxSeenByNode = new Map<string, number>();
+    const seenBySeries = new Map<string, number>();
+    const fieldTs = new Map<string, number>();
 
     const at = (sample: Sample) => sample.labels[NODE_LABEL];
 
@@ -126,17 +129,34 @@ export class TelemetryService {
       const node = at(sample);
       if (!node) continue;
 
-      out.set(node, {
-        ...empty(),
-        reporting: true,
-        lastSeen: new Date(sample.value * 1000).toISOString(),
-      });
+      const sk = `${node}\0${seriesKey(sample.labels)}`;
+      const prevSeriesTs = seenBySeries.get(sk);
+      if (prevSeriesTs === undefined || sample.value > prevSeriesTs) {
+        seenBySeries.set(sk, sample.value);
+      }
+
+      const prevNodeTs = maxSeenByNode.get(node);
+      if (prevNodeTs === undefined || sample.value > prevNodeTs) {
+        maxSeenByNode.set(node, sample.value);
+        out.set(node, {
+          ...empty(),
+          reporting: true,
+          lastSeen: new Date(sample.value * 1000).toISOString(),
+        });
+      }
     }
 
     for (const sample of gauges) {
       const node = at(sample);
       const field = FIELDS.get(sample.labels.__name__);
       if (!node || !field) continue;
+
+      const sampleTs =
+        seenBySeries.get(`${node}\0${seriesKey(sample.labels)}`) ?? -Infinity;
+      const fk = `${node}\0${field}`;
+      const prevTs = fieldTs.get(fk);
+      if (prevTs !== undefined && sampleTs <= prevTs) continue;
+      fieldTs.set(fk, sampleTs);
 
       const entry = out.get(node) ?? { ...empty(), reporting: true };
       // The gauge counts from 0, the field from 1: see `reachability`.
@@ -146,6 +166,14 @@ export class TelemetryService {
 
     return out;
   }
+}
+
+function seriesKey(labels: Record<string, string>): string {
+  return Object.keys(labels)
+    .filter((k) => k !== '__name__')
+    .sort()
+    .map((k) => `${k}=${labels[k]}`)
+    .join('\0');
 }
 
 const empty = (): NodeTelemetry => ({

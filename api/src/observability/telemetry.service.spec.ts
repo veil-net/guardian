@@ -49,6 +49,67 @@ describe('TelemetryService', () => {
     ).toBe(1);
     expect((await service({}).forNode(node)).reachability).toBeNull();
   });
+
+  it('keeps the newest lastSeen and gauge values when multiple series exist for one guardian_node', async () => {
+    const newerTs = 1_900_000_500;
+    const olderTs = 1_900_000_100;
+    const svc = new TelemetryService({
+      instant: (query: string): Promise<Sample[]> => {
+        if (query.startsWith('timestamp(')) {
+          // Newer series first, stale pre-rename series second.
+          return Promise.resolve([
+            {
+              labels: { guardian_node: node, host: 'new-host' },
+              value: newerTs,
+            },
+            {
+              labels: { guardian_node: node, host: 'old-host' },
+              value: olderTs,
+            },
+          ]);
+        }
+        return Promise.resolve([
+          {
+            labels: {
+              __name__: 'anchor_connections',
+              guardian_node: node,
+              host: 'new-host',
+            },
+            value: 12,
+          },
+          {
+            labels: {
+              __name__: 'anchor_connections',
+              guardian_node: node,
+              host: 'old-host',
+            },
+            value: 0,
+          },
+          {
+            labels: {
+              __name__: 'anchor_reachability',
+              guardian_node: node,
+              host: 'new-host',
+            },
+            value: 1,
+          },
+          {
+            labels: {
+              __name__: 'anchor_reachability',
+              guardian_node: node,
+              host: 'old-host',
+            },
+            value: 0,
+          },
+        ]);
+      },
+    } as unknown as PrometheusClient);
+
+    const reading = await svc.forNode(node);
+    expect(reading.lastSeen).toBe(new Date(newerTs * 1000).toISOString());
+    expect(reading.connections).toBe(12);
+    expect(reading.reachability).toBe(2);
+  });
 });
 
 /**
