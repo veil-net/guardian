@@ -305,6 +305,55 @@ if run_checks:
     else:
         ok("Keycloak login theme declares cache-busted favicons matching app/app/{icon.svg,favicon.ico}")
 
+    # Fail-closed self-tests for ci/system/redact.py: unreadable secret files
+    # in secrets_in() and failed os.remove() on an unredactable artifact must
+    # both fail non-zero rather than silently skipping.
+    import importlib.util, subprocess, tempfile
+    from unittest import mock
+
+    spec = importlib.util.spec_from_file_location("redact_sut", "/repo/ci/system/redact.py")
+    redact_mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(redact_mod)
+    redact_errors = []
+    with tempfile.TemporaryDirectory() as td:
+        sec_dir = os.path.join(td, "secrets")
+        os.makedirs(sec_dir)
+        os.symlink("/nonexistent-secret-target", os.path.join(sec_dir, "unreadable_secret"))
+        art = os.path.join(td, "log.txt")
+        open(art, "w", encoding="utf-8").write("plain log\n")
+        res = subprocess.run(
+            [sys.executable, "/repo/ci/system/redact.py", sec_dir, os.path.join(td, "state.json"), art],
+            capture_output=True,
+            text=True,
+        )
+        if res.returncode == 0:
+            redact_errors.append("secrets_in did not fail closed on unreadable secret file (rc=0)")
+
+    with tempfile.TemporaryDirectory() as td:
+        sec_dir = os.path.join(td, "secrets")
+        os.makedirs(sec_dir)
+        open(os.path.join(sec_dir, "tok"), "w", encoding="utf-8").write("super-secret-token-value\n")
+        corrupt = os.path.join(td, "index.html")
+        open(corrupt, "w", encoding="utf-8").write(
+            '<template id="playwrightReportBase64">data:application/zip;base64,bm90YXppcA==</template>'
+        )
+        exited = None
+        with mock.patch.object(sys, "argv", ["redact.py", sec_dir, os.path.join(td, "missing.json"), corrupt]), \
+             mock.patch.object(redact_mod.os, "remove", side_effect=PermissionError("denied")):
+            try:
+                redact_mod.main()
+            except SystemExit as exc:
+                exited = exc.code
+        if not exited:
+            redact_errors.append(f"main() did not fail closed when os.remove failed on unredactable file (exit={exited!r})")
+
+    if redact_errors:
+        for e in redact_errors:
+            print(e, file=sys.stderr)
+        fail("ci/system/redact.py fail-closed self-test failed")
+    else:
+        ok("ci/system/redact.py fails closed on unreadable secrets and unremovable artifacts")
+
 if failed:
     sys.exit(1)
 PY

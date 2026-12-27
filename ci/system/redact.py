@@ -72,10 +72,8 @@ def secrets_in(directory):
             continue
         for name in files:
             path = os.path.join(root, name)
-            try:
-                text = open(path, encoding="utf-8", errors="ignore").read()
-            except OSError:
-                continue
+            with open(path, encoding="utf-8", errors="ignore") as fh:
+                text = fh.read()
             text = text.strip()
             if name == ".env":
                 for line in text.splitlines():
@@ -161,7 +159,11 @@ def main():
         sys.exit(__doc__)
     secrets_dir, state_path, paths = sys.argv[1], sys.argv[2], sys.argv[3:]
 
-    known = secrets_in(secrets_dir) if os.path.isdir(secrets_dir) else set()
+    try:
+        known = secrets_in(secrets_dir) if os.path.isdir(secrets_dir) else set()
+    except OSError as e:
+        print(f"redact: failed to read secrets under {secrets_dir}: {e}", file=sys.stderr)
+        sys.exit(1)
     if os.path.exists(state_path):
         try:
             with open(state_path, encoding="utf-8") as fh:
@@ -182,8 +184,9 @@ def main():
                 print(f"redact: removing {file}, which could not be redacted: {e}", file=sys.stderr)
                 try:
                     os.remove(file)
-                except OSError:
-                    pass
+                except OSError as rm_err:
+                    print(f"redact: fatal: failed to remove unredactable {file}: {rm_err}", file=sys.stderr)
+                    sys.exit(1)
 
 
 if __name__ == "__main__":
