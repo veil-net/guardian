@@ -95,8 +95,11 @@ export class RealmService {
     info: Promise<{ grants: Grants; maxRealms: number; maxNodes: number }>;
   };
 
-  /** Parsed sub-realm capability hints, keyed by `realm.chain` (evicted when rotated). */
-  private readonly childGrantsCache = new Map<string, Promise<Grants>>();
+  /** Parsed sub-realm capability hints, keyed by `realm.id` (replaced on rotation, evicted on archive). */
+  private readonly childGrantsCache = new Map<
+    string,
+    { chain: string; grants: Promise<Grants> }
+  >();
 
   constructor(
     @Inject(DRIZZLE) private readonly db: Database,
@@ -740,9 +743,9 @@ export class RealmService {
       return this.grants(realm);
     }
     const rootGrants = await this.grants();
-    let childPromise = this.childGrantsCache.get(realm.chain);
-    if (!childPromise) {
-      childPromise = this.anchor
+    let entry = this.childGrantsCache.get(realm.id);
+    if (!entry || entry.chain !== realm.chain) {
+      const childPromise = this.anchor
         .inspectCredential(Buffer.from(realm.chain, 'base64'))
         .then((read) => {
           const realmLinks = read.links.filter(
@@ -750,19 +753,15 @@ export class RealmService {
           );
           return grantsOf(realmLinks.map((link) => link.caps));
         });
-      // Bound cache size cleanly in case sub-realms rotate frequently.
-      if (this.childGrantsCache.size >= 128) {
-        const oldest = this.childGrantsCache.keys().next().value;
-        if (oldest !== undefined) this.childGrantsCache.delete(oldest);
-      }
-      this.childGrantsCache.set(realm.chain, childPromise);
+      entry = { chain: realm.chain, grants: childPromise };
+      this.childGrantsCache.set(realm.id, entry);
       childPromise.catch(() => {
-        if (this.childGrantsCache.get(realm.chain) === childPromise) {
-          this.childGrantsCache.delete(realm.chain);
+        if (this.childGrantsCache.get(realm.id)?.grants === childPromise) {
+          this.childGrantsCache.delete(realm.id);
         }
       });
     }
-    const childGrants = await childPromise;
+    const childGrants = await entry.grants;
     return POWERS.reduce((acc, power) => {
       acc[power] = rootGrants[power] && childGrants[power];
       return acc;
@@ -1161,6 +1160,7 @@ export class RealmService {
 
       return this.archiveLocked(tx, realm);
     });
+    this.childGrantsCache.delete(row.id);
     this.logger.log(`Archived realm ${row.name} for ${by}`);
 
     return row;
