@@ -29,14 +29,40 @@ test.describe("capabilities, Defence, split MCP agents, and self-sufficient dial
     await expect(dialog(page, "Commission defence node")).toBeVisible()
     await page.keyboard.press("Escape")
 
+    // Clicking a node in the Defence overview "Defence nodes" card opens the full NodeSheet on its Defence tab.
+    await page.getByRole("button", { name: /gateway-1/ }).first().click()
+    const overviewSheet = page.locator("[data-slot=sheet-content]")
+    await expect(overviewSheet).toBeVisible()
+    await expect(overviewSheet.getByRole("tab", { name: "Defence" })).toHaveAttribute("aria-selected", "true")
+    for (const tabName of ["Overview", "Defence", "Telemetry", "Flows", "Access", "Renewals"]) {
+      await expect(overviewSheet.getByRole("tab", { name: new RegExp(`^${tabName}`) })).toBeVisible()
+    }
+    await expect(overviewSheet.getByText("Active protections")).toBeVisible()
+    await expect(overviewSheet.getByText("conflux host-defense")).toBeVisible()
+    await expect(overviewSheet.getByRole("button", { name: "Revoke node" })).toBeVisible()
+    await expect(overviewSheet.getByRole("button", { name: "Download manifest again" })).toBeVisible()
+    await overviewSheet.getByRole("tab", { name: "Overview" }).click()
+    await expect(overviewSheet.getByRole("heading", { name: "Credential" })).toBeVisible()
+    await expect(overviewSheet.getByText("AnchorID", { exact: true })).toBeVisible()
+    await page.keyboard.press("Escape")
+
     await page.goto("/defence/nodes")
     await expect(page.getByRole("heading", { level: 1, name: "Defence nodes" })).toBeVisible()
     await page.getByRole("button", { name: /gateway-1/ }).first().click()
     const sheet = page.locator("[data-slot=sheet-content]")
     await expect(sheet).toBeVisible()
-    await expect(sheet.getByRole("tab", { name: "Config" })).toBeVisible()
-    await expect(sheet.getByRole("tab", { name: /^Caught/ })).toBeVisible()
-    await expect(sheet.getByRole("tab", { name: "Setup & CLI" })).toBeVisible()
+    await expect(sheet.getByRole("tab", { name: "Defence" })).toHaveAttribute("aria-selected", "true")
+    for (const tabName of ["Overview", "Defence", "Telemetry", "Flows", "Access", "Renewals"]) {
+      await expect(sheet.getByRole("tab", { name: new RegExp(`^${tabName}`) })).toBeVisible()
+    }
+    await expect(sheet.getByText("Active protections")).toBeVisible()
+    await expect(sheet.getByText("Caught", { exact: true })).toBeVisible()
+    await expect(sheet.getByText("conflux host-defense")).toBeVisible()
+    await expect(sheet.getByRole("button", { name: "Revoke node" })).toBeVisible()
+    await expect(sheet.getByRole("button", { name: "Download manifest again" })).toBeVisible()
+    await sheet.getByRole("tab", { name: "Overview" }).click()
+    await expect(sheet.getByRole("heading", { name: "Credential" })).toBeVisible()
+    await expect(sheet.getByText("AnchorID", { exact: true })).toBeVisible()
     await page.keyboard.press("Escape")
 
     await page.goto("/defence/protections")

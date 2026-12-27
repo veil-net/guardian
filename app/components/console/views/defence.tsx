@@ -44,12 +44,12 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table"
-import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { CodeBlock } from "@/components/console/code-block"
 import { CopyButton } from "@/components/console/copy-button"
 import { DataPager, usePager, type Pager } from "@/components/console/data-pager"
 import { DataPanel, narrowedBy, NoMatch, SearchRefreshToolbar } from "@/components/console/data-toolbar"
+import { MECH_LABEL } from "@/components/console/defence-vocabulary"
 import { TileStrip, type Tile } from "@/components/console/figure-tiles"
 import { RequireCredential } from "@/components/console/first-run"
 import { ProblemText } from "@/components/console/form-field"
@@ -88,7 +88,6 @@ import {
   type DefenceMechanism,
   type DefenceProtectionSort,
   type DefenceSourceFilter,
-  type NodeHostDefenseMetrics,
 } from "@/hooks/use-defence"
 import { useRefresh } from "@/hooks/use-refresh"
 import { useCreatePolicy, useDeletePolicy, useExtendPolicy } from "@/hooks/use-policies"
@@ -96,16 +95,7 @@ import type { ApiPolicy } from "@/lib/guardian/api-types"
 import { isValidCidr, SAFE_BINDING_ID } from "@/lib/guardian/control"
 import { ago, ftime, getNow, plural } from "@/lib/guardian/format"
 import { computeBindingTtl } from "@/lib/guardian/policies"
-import { toneBadge, type Tone } from "@/lib/guardian/tone"
-
-const MECH_LABEL: Record<DefenceMechanism, string> = {
-  tarpit: "Tarpit",
-  mirage: "Mirage",
-  canary: "Canary",
-  "host-defense": "Host defence",
-  redirect: "Redirect",
-  "freeze-egress": "Freeze egress",
-}
+import { riskTone, toneBadge } from "@/lib/guardian/tone"
 
 const MECH_DESC: Record<DefenceMechanism, string> = {
   tarpit: "Holds scanners in slow TCP banner trickles",
@@ -141,14 +131,7 @@ const HOST_MECHANISMS: DefenceMechanism[] = [
   "host-defense",
 ]
 
-const SEVERITY_TONE: Record<ApiDefenceCatch["severity"], Tone> = {
-  critical: "bad",
-  high: "warn",
-  medium: "default",
-}
-
 const NODE_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
-const catchCount = (n: number) => `${n} ${n === 1 ? "catch" : "catches"}`
 const utf8Bytes = (s: string) => new TextEncoder().encode(s).length
 
 function isRealmWideBinding(b: ApiDefenceBinding): boolean {
@@ -257,7 +240,6 @@ function DefenceOverviewInner() {
   const g = useConsole()
   const overview = useDefenceOverview(g.can.defenseRead)
   const [addOpen, setAddOpen] = React.useState(false)
-  const [openNodeId, setOpenNodeId] = React.useState<string | null>(null)
   const [catchQuery, setCatchQuery] = React.useState("")
   const [catchSeverity, setCatchSeverity] = React.useState<"all" | ApiDefenceCatch["severity"]>("all")
   const [catchMech, setCatchMech] = React.useState<"all" | DefenceMechanism>("all")
@@ -368,8 +350,6 @@ function DefenceOverviewInner() {
     },
   ]
 
-  const openNode = openNodeId ? sensors.find((n) => n.id === openNodeId) ?? null : null
-
   return (
     <Page className="flex-1">
       <PageHeader
@@ -398,7 +378,7 @@ function DefenceOverviewInner() {
         <DataPanel className="min-w-0 grow-999 basis-140">
           <PanelHeader
             title="Recent catches"
-            meta={totalCatches ? `${catchCount(totalCatches)} in the last 24 h` : "No probes caught"}
+            meta={totalCatches ? `${plural(totalCatches, "catch", "catches")} in the last 24 h` : "No probes caught"}
             action={
               <Link href="/defence/agent" className={cn(linkText, "inline-flex items-center gap-1 text-xs font-medium")}>
                 <BotIcon aria-hidden className="size-3.5" />
@@ -468,7 +448,7 @@ function DefenceOverviewInner() {
                   {catchRows.map((c) => (
                     <li key={c.id} className="flex flex-col gap-1.5 px-4 py-3">
                       <div className="flex flex-wrap items-center gap-2">
-                        <Badge variant="outline" className={toneBadge[SEVERITY_TONE[c.severity]]}>
+                        <Badge variant="outline" className={toneBadge[riskTone[c.severity]]}>
                           <span className="capitalize">{c.severity}</span>
                         </Badge>
                         <Badge variant="outline" className={toneBadge.muted}>
@@ -503,7 +483,7 @@ function DefenceOverviewInner() {
                           <p className="text-xs text-muted-foreground">{c.actionTaken}</p>
                         </TableCell>
                         <TableCell className={tableCell}>
-                          <Badge variant="outline" className={toneBadge[SEVERITY_TONE[c.severity]]}>
+                          <Badge variant="outline" className={toneBadge[riskTone[c.severity]]}>
                             <span className="capitalize">{c.severity}</span>
                           </Badge>
                         </TableCell>
@@ -555,7 +535,7 @@ function DefenceOverviewInner() {
                     <li key={n.id}>
                       <button
                         type="button"
-                        onClick={() => setOpenNodeId(n.id)}
+                        onClick={() => g.openNode(n.id, "defence")}
                         className="flex w-full items-center justify-between gap-3 px-4 py-3 text-left transition-colors hover:bg-muted/50 focus-visible:bg-muted focus-visible:outline-none"
                       >
                         <div className="min-w-0 space-y-0.5">
@@ -572,7 +552,7 @@ function DefenceOverviewInner() {
                           </p>
                         </div>
                         <Badge variant="outline" className={cn("shrink-0 tabular-nums", toneBadge[nodeCatchCount ? "warn" : "muted"])}>
-                          {catchCount(nodeCatchCount)}
+                          {plural(nodeCatchCount, "catch", "catches")}
                         </Badge>
                       </button>
                     </li>
@@ -583,16 +563,6 @@ function DefenceOverviewInner() {
           </div>
         </DataPanel>
       </div>
-
-      {openNode && (
-        <DefenceNodeSheet
-          node={openNode}
-          bindings={bindings.filter((b) => b.nodeId === openNode.id)}
-          catches={catches.filter((c) => c.nodeId === openNode.id)}
-          hostDefenseMetrics={hostDefenseByNode[openNode.id]}
-          onClose={() => setOpenNodeId(null)}
-        />
-      )}
 
       {addOpen && realmId && (
         <AddProtectionDialog open={addOpen} defaultRealmId={realmId} onClose={() => setAddOpen(false)} />
@@ -981,7 +951,7 @@ function DefenceProtectionsInner() {
                         <span>·</span>
                         <span className="truncate">{b.target}</span>
                         <span>·</span>
-                        <span className="tabular-nums">{catchCount(b.catches24h)}</span>
+                        <span className="tabular-nums">{plural(b.catches24h, "catch", "catches")}</span>
                       </span>
                     </button>
                     {deletable && (
@@ -1376,7 +1346,7 @@ function ProtectionDetailSheet({
             )}
           </SheetTitle>
           <SheetDescription>
-            <span className="font-mono">{binding.nodeName}</span> · {realmName} · {catchCount(binding.catches24h)} (24 h)
+            <span className="font-mono">{binding.nodeName}</span> · {realmName} · {plural(binding.catches24h, "catch", "catches")} (24 h)
           </SheetDescription>
         </SheetHeader>
 
@@ -1481,7 +1451,7 @@ function ProtectionDetailSheet({
                 <div key={c.id} className="space-y-1 border p-3 text-xs">
                   <div className="flex items-center justify-between gap-2">
                     <div className="flex items-center gap-2">
-                      <Badge variant="outline" className={toneBadge[SEVERITY_TONE[c.severity]]}>
+                      <Badge variant="outline" className={toneBadge[riskTone[c.severity]]}>
                         <span className="capitalize">{c.severity}</span>
                       </Badge>
                       <span className="text-muted-foreground">{MECH_LABEL[c.mechanism]}</span>
@@ -1543,7 +1513,6 @@ function DefenceNodesInner() {
   const g = useConsole()
   const [params, set, scope] = useScopedParams(parseDefenceNodesParams, defenceNodesHref)
   const overview = useDefenceOverview(g.can.defenseRead)
-  const [openNodeId, setOpenNodeId] = React.useState<string | null>(null)
   const realmId = defaultDefenceRealmId(g)
 
   const realmFilter = scope !== ALL_REALMS ? scope : undefined
@@ -1578,8 +1547,6 @@ function DefenceNodesInner() {
       </Page>
     )
   }
-
-  const openNode = openNodeId ? sensors.find((n) => n.id === openNodeId) ?? null : null
 
   return (
     <Page className="flex-1">
@@ -1653,7 +1620,7 @@ function DefenceNodesInner() {
                     <li key={n.id}>
                       <button
                         type="button"
-                        onClick={() => setOpenNodeId(n.id)}
+                        onClick={() => g.openNode(n.id, "defence")}
                         className="flex min-h-14 w-full items-center gap-3 px-4 py-3 text-left outline-none active:bg-muted focus-visible:bg-muted"
                       >
                         <StatusDot tone={silent ? "muted" : "ok"} className="size-2 shrink-0" />
@@ -1672,7 +1639,7 @@ function DefenceNodesInner() {
                           </span>
                         </span>
                         <Badge variant="outline" className={cn("shrink-0 tabular-nums", toneBadge[nodeCatchCount ? "warn" : "muted"])}>
-                          {catchCount(nodeCatchCount)}
+                          {plural(nodeCatchCount, "catch", "catches")}
                         </Badge>
                         <ChevronRightIcon aria-hidden className="size-4 shrink-0 text-muted-foreground" />
                       </button>
@@ -1696,7 +1663,7 @@ function DefenceNodesInner() {
                     const liveCli = hostDefenseByNode[n.id]?.bindings ?? 0
                     const nodeCatchCount = catchesByNode[n.id] ?? catches.filter((c) => c.nodeId === n.id).length
                     const silent = g.telemetryOf(n).silent
-                    const open = rowOpenProps(() => setOpenNodeId(n.id))
+                    const open = rowOpenProps(() => g.openNode(n.id, "defence"))
                     return (
                       <TableRow
                         key={n.id}
@@ -1704,7 +1671,7 @@ function DefenceNodesInner() {
                         className={cn(open.className, "hover:bg-muted/50")}
                       >
                         <TableCell className={tableCell}>
-                          <RowOpenButton name={n.name} onOpen={() => setOpenNodeId(n.id)} className="font-mono font-medium">
+                          <RowOpenButton name={n.name} onOpen={() => g.openNode(n.id, "defence")} className="font-mono font-medium">
                             {n.name}
                           </RowOpenButton>
                         </TableCell>
@@ -1747,168 +1714,7 @@ function DefenceNodesInner() {
         </div>
         {filteredSensors.length > 0 && <DataPager pager={pager} />}
       </DataPanel>
-
-      {openNode && (
-        <DefenceNodeSheet
-          node={openNode}
-          bindings={bindings.filter((b) => b.nodeId === openNode.id)}
-          catches={catches.filter((c) => c.nodeId === openNode.id)}
-          hostDefenseMetrics={hostDefenseByNode[openNode.id]}
-          onClose={() => setOpenNodeId(null)}
-        />
-      )}
     </Page>
-  )
-}
-
-function DefenceNodeSheet({
-  node,
-  bindings,
-  catches,
-  hostDefenseMetrics,
-  onClose,
-}: {
-  node: NodeView
-  bindings: ApiDefenceBinding[]
-  catches: ApiDefenceCatch[]
-  hostDefenseMetrics?: NodeHostDefenseMetrics
-  onClose: () => void
-}) {
-  const g = useConsole()
-  const silent = g.telemetryOf(node).silent
-  const cliCmd = "conflux host-defense"
-
-  return (
-    <Sheet open onOpenChange={(open) => !open && onClose()}>
-      <SheetContent className="w-full overflow-y-auto sm:max-w-xl">
-        <SheetHeader>
-          <SheetTitle className="flex items-center gap-2 font-mono">
-            <StatusDot tone={silent ? "muted" : "ok"} className="size-2.5" />
-            {node.name}
-          </SheetTitle>
-          <SheetDescription>
-            Defence node in {node.realmName} · {bindings.length} active {bindings.length === 1 ? "protection" : "protections"} · {catchCount(catches.length)}
-          </SheetDescription>
-        </SheetHeader>
-
-        <Tabs defaultValue="config" className="px-4 pb-6">
-          <TabsList className="w-full">
-            <TabsTrigger value="config" className="flex-1">Config</TabsTrigger>
-            <TabsTrigger value="caught" className="flex-1">Caught ({catches.length})</TabsTrigger>
-            <TabsTrigger value="cli" className="flex-1">Setup &amp; CLI</TabsTrigger>
-          </TabsList>
-
-          <TabsContent value="config" className="mt-4 flex flex-col gap-4">
-            <dl className="grid grid-cols-1 gap-x-4 gap-y-3 border bg-muted/20 p-3 text-xs sm:grid-cols-2">
-              <div>
-                <dt className="text-muted-foreground">Realm</dt>
-                <dd className="font-medium">{node.realmName}</dd>
-              </div>
-              <div>
-                <dt className="text-muted-foreground">Role</dt>
-                <dd className="capitalize">{node.role}</dd>
-              </div>
-              <div>
-                <dt className="text-muted-foreground">Telemetry</dt>
-                <dd>{node.exports ? "OTLP enabled" : "OTLP disabled"}</dd>
-              </div>
-              <div>
-                <dt className="text-muted-foreground">Credential</dt>
-                <dd className="tabular-nums">{node.credLabel}</dd>
-              </div>
-              {hostDefenseMetrics && (
-                <>
-                  <div>
-                    <dt className="text-muted-foreground">Live CLI bindings</dt>
-                    <dd className="font-mono tabular-nums">{hostDefenseMetrics.bindings}</dd>
-                  </div>
-                  <div>
-                    <dt className="text-muted-foreground">Active CLI connections</dt>
-                    <dd className="font-mono tabular-nums">{hostDefenseMetrics.activeConnections}</dd>
-                  </div>
-                </>
-              )}
-            </dl>
-
-            <div className="space-y-3">
-              <h3 className="text-xs font-semibold tracking-wide text-muted-foreground uppercase">
-                Active protections
-              </h3>
-              {bindings.length === 0 ? (
-                <p className="border bg-muted/20 p-3 text-xs text-muted-foreground">
-                  No protections are currently bound to this node.
-                </p>
-              ) : (
-                bindings.map((b) => (
-                  <div key={b.id} className="space-y-2 border p-3">
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-sm font-medium">{b.title}</span>
-                      <div className="flex items-center gap-1.5">
-                        <Badge variant="outline" className={toneBadge[b.source === "guardian" ? "ok" : "muted"]}>
-                          {b.source === "guardian" ? "Guardian" : "Node CLI"}
-                        </Badge>
-                        <Badge variant="outline" className={toneBadge.muted}>
-                          {MECH_LABEL[b.kind]}
-                        </Badge>
-                      </div>
-                    </div>
-                    <p className="font-mono text-xs text-muted-foreground">{b.target}</p>
-                    <dl className="grid grid-cols-1 gap-x-4 gap-y-2 border-t pt-2 text-xs sm:grid-cols-2">
-                      {b.config.map((c) => (
-                        <div key={c.k} className="min-w-0">
-                          <dt className="text-muted-foreground">{c.k}</dt>
-                          <dd className="truncate font-mono">{c.v}</dd>
-                        </div>
-                      ))}
-                    </dl>
-                  </div>
-                ))
-              )}
-            </div>
-          </TabsContent>
-
-          <TabsContent value="caught" className="mt-4 flex flex-col gap-3">
-            {catches.length === 0 ? (
-              <EmptyState icon={<ShieldCheckIcon />} title="Nothing caught on this node" className="py-8">
-                Probes hitting bound decoys, tarpits, or host-defence listeners will appear here.
-              </EmptyState>
-            ) : (
-              catches.map((c) => (
-                <div key={c.id} className="space-y-1.5 border p-3">
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="flex items-center gap-2">
-                      <Badge variant="outline" className={toneBadge[SEVERITY_TONE[c.severity]]}>
-                        <span className="capitalize">{c.severity}</span>
-                      </Badge>
-                      <span className="text-xs text-muted-foreground">{MECH_LABEL[c.mechanism]}</span>
-                    </div>
-                    <span className="text-xs text-muted-foreground">{ftime(c.at)}</span>
-                  </div>
-                  <p className="text-sm font-medium">{c.summary}</p>
-                  <p className="text-xs text-muted-foreground">{c.detail}</p>
-                  <p className="font-mono text-xs text-muted-foreground">
-                    {c.sourceAddr} → {c.dst} ({c.proto}) · {c.actionTaken}
-                  </p>
-                </div>
-              ))
-            )}
-          </TabsContent>
-
-          <TabsContent value="cli" className="mt-4 flex flex-col gap-3">
-            <p className="text-xs/relaxed text-muted-foreground">
-              Inspect active host-defence listeners and local catch counters directly on the node host.
-            </p>
-            <div className="relative">
-              <CodeBlock lines={[cliCmd]} className="pr-10 text-xs" />
-              <CopyButton value={cliCmd} label="Copy status command" className="absolute top-1.5 right-1.5 dark" />
-            </div>
-            <Button variant="outline" size="sm" onClick={() => { onClose(); g.openNode(node.id) }}>
-              Open full node details
-            </Button>
-          </TabsContent>
-        </Tabs>
-      </SheetContent>
-    </Sheet>
   )
 }
 

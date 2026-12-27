@@ -3,7 +3,7 @@
 import * as React from "react"
 import dynamic from "next/dynamic"
 import Link from "next/link"
-import { DownloadIcon } from "lucide-react"
+import { DownloadIcon, ShieldCheckIcon } from "lucide-react"
 import { cn } from "cn"
 
 import { Badge } from "@/components/ui/badge"
@@ -12,7 +12,9 @@ import { Sheet, SheetContent, SheetDescription, SheetFooter, SheetHeader, SheetT
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 import { TabsContent } from "@/components/ui/tabs"
 import { Algorithm } from "@/components/console/class-mark"
+import { CodeBlock } from "@/components/console/code-block"
 import { CopyButton } from "@/components/console/copy-button"
+import { MECH_LABEL } from "@/components/console/defence-vocabulary"
 import { confluxVerb } from "@/components/console/inventory/vocabulary"
 import { NodeAccess, PlacementRows } from "@/components/console/node-controls"
 import {
@@ -36,16 +38,17 @@ import { machineState, REACH_SAID, realmHref, StateMark } from "@/components/con
 import { ACTION, ControlOutcome, detailOf } from "@/components/console/realm-control"
 import { useCertificates } from "@/hooks/use-certificates"
 import { useNodeControlEvents } from "@/hooks/use-control"
+import { useDefenceOverview } from "@/hooks/use-defence"
 import { useLatest } from "@/hooks/use-latest"
 import { useIsMobile } from "@/hooks/use-mobile"
 import { useNode } from "@/hooks/use-nodes"
 import { RENEWAL_COUNT_CAP, renewalsCsvHref, useRenewalHistory } from "@/hooks/use-renewals"
 import { daysLeft, fdate, ftime, plural } from "@/lib/guardian/format"
-import { meterTone, toneBadge } from "@/lib/guardian/tone"
+import { meterTone, riskTone, toneBadge } from "@/lib/guardian/tone"
 import { useConsole, type NodeView } from "@/hooks/use-console"
 import type { NodeTelemetry, RenewalRecord } from "@/lib/guardian/types"
 import type { NodeTab } from "@/stores/ui"
-import { ReadError } from "@/components/console/states"
+import { EmptyState, ReadError } from "@/components/console/states"
 
 /**
  * Its history is charted with recharts, which nothing else on most pages
@@ -122,6 +125,9 @@ function NodeSheetBody({ n, tabRef }: { n: NodeView; tabRef: React.Ref<HTMLButto
 
   const tabs: { value: NodeTab; label: string; count?: number | string; body: React.ReactNode }[] = [
     { value: "overview", label: "Overview", body: <OverviewTab n={n} /> },
+    ...(g.can.defenseRead && g.hasCap("defense") && n.defense
+      ? [{ value: "defence" as const, label: "Defence", body: <DefenceTab n={n} /> }]
+      : []),
     { value: "telemetry", label: "Telemetry", body: <MetricsTab n={n} /> },
     // Who it talks to, what was done to it, and its renewal record: managers (for their realms) and admins.
     ...(g.can.realmAudit
@@ -168,6 +174,11 @@ function NodeSheetBody({ n, tabRef }: { n: NodeView; tabRef: React.Ref<HTMLButto
           {n.observer && (
             <Badge variant="secondary" className={softBadge}>
               Observer only
+            </Badge>
+          )}
+          {n.defense && (
+            <Badge variant="secondary" className={softBadge}>
+              Defence
             </Badge>
           )}
           {/* Revoked outranks blocked in the word; a block still in force is said beside it. */}
@@ -358,6 +369,131 @@ function OverviewTab({ n }: { n: NodeView }) {
       </SheetSection>
 
       {g.can.manage && <ClientCertificate n={n} />}
+    </div>
+  )
+}
+
+/** Active protections, host-defence CLI metrics, caught probes, and host CLI inspection for a defence node. */
+function DefenceTab({ n }: { n: NodeView }) {
+  const g = useConsole()
+  const overview = useDefenceOverview(g.can.defenseRead && g.hasCap("defense"))
+
+  if (overview.isPending) return <Loading label="Loading defence details…" lines={4} />
+  if (overview.error) {
+    return <ReadError title="Defence details could not be loaded" error={overview.error} retry={overview} className="p-0" />
+  }
+
+  const nodeBindings = (overview.data?.bindings ?? []).filter((b) => b.nodeId === n.id)
+  const nodeCatches = (overview.data?.catches ?? []).filter((c) => c.nodeId === n.id)
+  const hostDefenseMetrics = overview.data?.hostDefenseByNode?.[n.id]
+  const cliCmd = "conflux host-defense"
+
+  return (
+    <div className="flex flex-col gap-7">
+      {hostDefenseMetrics && (
+        <SheetSection id={`${n.id}-host-defense`} title="Host defence metrics" meta="Live node CLI counters">
+          <FactGrid
+            className="grid-cols-1 sm:grid-cols-3 lg:grid-cols-3"
+            facts={[
+              { k: "Live CLI bindings", v: String(hostDefenseMetrics.bindings) },
+              { k: "Active CLI connections", v: String(hostDefenseMetrics.activeConnections) },
+              { k: "Host defence hits", v: String(hostDefenseMetrics.hitsTotal) },
+            ]}
+          />
+        </SheetSection>
+      )}
+
+      <SheetSection id={`${n.id}-protections`} title="Active protections" meta={plural(nodeBindings.length, "protection")}>
+        {nodeBindings.length === 0 ? (
+          <p className="border border-dashed px-4 py-5 text-center text-xs text-muted-foreground">
+            No protections are currently bound to {n.name}.
+          </p>
+        ) : (
+          <div className="flex flex-col gap-3">
+            {nodeBindings.map((b) => (
+              <div key={b.id} className="space-y-2 border p-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-sm font-medium">{b.title}</span>
+                  <div className="flex items-center gap-1.5">
+                    <Badge variant="outline" className={toneBadge[b.source === "guardian" ? "ok" : "muted"]}>
+                      {b.source === "guardian" ? "Guardian" : "Node CLI"}
+                    </Badge>
+                    <Badge variant="outline" className={toneBadge.muted}>
+                      {MECH_LABEL[b.kind]}
+                    </Badge>
+                  </div>
+                </div>
+                <p className="font-mono text-xs text-muted-foreground">{b.target}</p>
+                {b.config.length > 0 && (
+                  <FactGrid
+                    className="grid-cols-1 border-t pt-2 sm:grid-cols-2 lg:grid-cols-2"
+                    facts={b.config.map((item) => ({ k: item.k, v: item.v }))}
+                  />
+                )}
+              </div>
+            ))}
+          </div>
+        )}
+      </SheetSection>
+
+      <SheetSection id={`${n.id}-caught`} title="Caught" meta={plural(nodeCatches.length, "catch", "catches")}>
+        {nodeCatches.length === 0 ? (
+          <EmptyState icon={<ShieldCheckIcon />} title="Nothing caught on this node" className="py-8">
+            Probes hitting bound decoys, tarpits, or host-defence listeners will appear here.
+          </EmptyState>
+        ) : (
+          <div className="flex flex-col gap-3">
+            {nodeCatches.map((c) => (
+              <div key={c.id} className="space-y-1.5 border p-3 text-xs">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5">
+                    <Badge variant="outline" className={toneBadge[riskTone[c.severity]]}>
+                      <span className="capitalize">{c.severity}</span>
+                    </Badge>
+                    <Badge variant="outline" className={toneBadge.muted}>
+                      {MECH_LABEL[c.mechanism]}
+                    </Badge>
+                  </div>
+                  <span className="text-muted-foreground tabular-nums">{ftime(c.at)}</span>
+                </div>
+                <p className="text-sm font-medium">{c.summary}</p>
+                <p className="text-muted-foreground">{c.detail}</p>
+                <p className="font-mono text-muted-foreground">
+                  {c.sourceAddr} → {c.dst} ({c.proto}) · {c.actionTaken}
+                </p>
+                {(c.probeDetail || c.payloadSample) && (
+                  <div className="space-y-1 border-t pt-2">
+                    {c.probeDetail && (
+                      <p className="wrap-anywhere">
+                        <span className="font-medium text-muted-foreground">Tried: </span>
+                        <span className="font-mono text-foreground">{c.probeDetail}</span>
+                      </p>
+                    )}
+                    {c.payloadSample && (
+                      <div className="space-y-0.5">
+                        <span className="font-medium text-muted-foreground">Sent:</span>
+                        <pre className="max-h-28 overflow-auto whitespace-pre-wrap break-all bg-muted/40 px-2 py-1.5 font-mono text-xs text-foreground">
+                          {c.payloadSample}
+                        </pre>
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+            ))}
+          </div>
+        )}
+      </SheetSection>
+
+      <SheetSection id={`${n.id}-cli`} title="Setup & CLI" meta="Run on the node host">
+        <p className="text-xs/relaxed text-muted-foreground">
+          Inspect active host-defence listeners and local catch counters directly on the node host.
+        </p>
+        <div className="relative">
+          <CodeBlock lines={[cliCmd]} className="pr-10 text-xs" />
+          <CopyButton value={cliCmd} label="Copy status command" className="absolute top-1.5 right-1.5 dark" />
+        </div>
+      </SheetSection>
     </div>
   )
 }

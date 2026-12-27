@@ -32,6 +32,8 @@ export interface ApiDefenceCatch {
   detail: string
   actionTaken: string
   findingId?: string | null
+  probeDetail?: string | null
+  payloadSample?: string | null
 }
 
 export interface ApiDefenceBinding {
