@@ -595,4 +595,86 @@ describe('AdminNodeService.sync, on a fresh root chain', () => {
     await service.sync();
     await service.onApplicationShutdown();
   });
+
+  it('allows observing() on expired-root cold start when grants is null and avoids N redundant grants() calls in bringUp()', async () => {
+    const { service, realms, running } = setup();
+
+    // Simulate cold start with lapsed root delegation: grants() fails once.
+    realms.grants.mockRejectedValue(new Error('root delegation expired'));
+    await service.sync();
+
+    // Running admin nodes loaded before/during lapsed cold start must still be observable.
+    expect(service.observing().map((o) => o.realm.id)).toEqual(
+      expect.arrayContaining(['guardian', 'office']),
+    );
+
+    // Clear running map so bringUp() runs for multiple realms on lapsed cold start;
+    // bringUp() must NOT repeat realms.grants() per realm (total = 1 per round, not N+1).
+    realms.grants.mockClear();
+    running.clear();
+    // Stub bringUp's DB query so bringUp enters its refreshStanding step.
+    const db = (service as unknown as { db: Record<string, unknown> }).db;
+    db.select = () => ({
+      from: () => ({
+        where: () => ({
+          limit: () => Promise.resolve([]),
+        }),
+      }),
+    });
+    // Spy on refreshStanding to verify bringUp skips it when roundGrantsFailed is true.
+    const refreshSpy = jest.spyOn(
+      service as unknown as { refreshStanding: () => Promise<void> },
+      'refreshStanding',
+    );
+    // Provide admin_nodes rows but fail connect fast so bringUp executes up to refreshStanding.
+    db.select = () => ({
+      from: () => ({
+        where: () => ({
+          limit: () =>
+            Promise.resolve([
+              {
+                id: 'an-1',
+                realmId: 'office',
+                anchorId: 'anchoradmin',
+                taint: 'guardian-admin-x',
+                chain: Buffer.from('standing').toString('base64'),
+                notAfter: new Date(Date.now() + 7 * 86_400_000),
+              },
+            ]),
+        }),
+      }),
+    });
+    await service.sync();
+    expect(realms.grants).toHaveBeenCalledTimes(1);
+    expect(refreshSpy).not.toHaveBeenCalled();
+  });
+
+  it('re-checks standingPending inside the per-realm lock and clears it when withPower restores standing', async () => {
+    const { service, running } = setup();
+    const office = running.get('office') as {
+      state: string;
+      standingPending?: boolean;
+      client: { setRealmCred: jest.Mock };
+    };
+    office.standingPending = true;
+
+    // Run a sync after withPower restores standing while holding the lock:
+    // withPower's finally clears standingPending, so reconcileOne's queued lock turn
+    // must NOT redundantly call setRealmCred again.
+    let releaseAction!: () => void;
+    const actionGate = new Promise<void>((r) => (releaseAction = r));
+    const powerCall = service.withPower('office', 'block', () => actionGate);
+    await new Promise((r) => setImmediate(r));
+
+    const syncCall = service.sync();
+    await new Promise((r) => setImmediate(r));
+
+    releaseAction();
+    await Promise.all([powerCall, syncCall]);
+
+    expect(office.standingPending).toBe(false);
+    // 1 call for elevated power cred + 1 call for standing restore in finally;
+    // reconcileOne must NOT issue a 3rd setRealmCred after withPower already restored it!
+    expect(office.client.setRealmCred).toHaveBeenCalledTimes(2);
+  });
 });
