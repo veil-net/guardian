@@ -16,11 +16,23 @@ import {
 } from '../realm-control/control.errors';
 import { parseIpv4, parseIpv6Groups } from '../realm-control/realm-control.dto';
 import { scrubBindings } from '../realm-control/realm-control.service';
+import { isRecord } from './policies.dto';
 
 /** Active-defense and deception policy kinds requiring `CAPABILITY_DEFENSE`. */
 export const DEFENSE_POLICY_KINDS = new Set<
   'canary' | 'tarpit' | 'mirage' | 'freeze-egress' | 'redirect'
 >(['canary', 'tarpit', 'mirage', 'freeze-egress', 'redirect']);
+
+/** Returns true when a DNS policy spec carries any canary record or sinkhole. */
+export function hasCanaryDnsEntry(spec: unknown): boolean {
+  if (!isRecord(spec)) return false;
+  const records = Array.isArray(spec.records) ? spec.records : [];
+  const sinkholes = Array.isArray(spec.sinkholes) ? spec.sinkholes : [];
+  return (
+    records.some((r) => isRecord(r) && r.canary === true) ||
+    sinkholes.some((s) => isRecord(s) && s.canary === true)
+  );
+}
 
 /**
  * Narrow check matching only `anchor`'s absence errors for policy deletion

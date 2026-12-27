@@ -38,7 +38,10 @@ import { AdminNodeService } from '../observability/admin-node.service';
 import { PrometheusClient } from '../observability/prometheus.client';
 import { nodesMatcher } from '../observability/promql';
 import { ANCHOR_ID } from '../conflux-node/conflux-node.manifest';
-import { DEFENSE_POLICY_KINDS } from '../policies/policy-wire';
+import {
+  DEFENSE_POLICY_KINDS,
+  hasCanaryDnsEntry,
+} from '../policies/policy-wire';
 import type {
   ListDefenceCatchesQueryDto,
   ListDefenceProtectionsQueryDto,
@@ -807,27 +810,6 @@ function mapWireEntries(
   }
 
   return out;
-}
-
-function hasCanaryDnsEntry(spec: unknown): boolean {
-  if (!spec || typeof spec !== 'object') return false;
-  const s = spec as Record<string, unknown>;
-  const records = Array.isArray(s.records) ? s.records : [];
-  const sinkholes = Array.isArray(s.sinkholes) ? s.sinkholes : [];
-  return (
-    records.some(
-      (r) =>
-        r &&
-        typeof r === 'object' &&
-        (r as Record<string, unknown>).canary === true,
-    ) ||
-    sinkholes.some(
-      (sh) =>
-        sh &&
-        typeof sh === 'object' &&
-        (sh as Record<string, unknown>).canary === true,
-    )
-  );
 }
 
 function canaryDnsRuleIds(spec: unknown): string[] {

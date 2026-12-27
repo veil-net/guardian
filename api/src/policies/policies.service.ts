@@ -89,6 +89,7 @@ import { connectPeerBestEffort } from '../realm-control/control.errors';
 import {
   cidrContains,
   DEFENSE_POLICY_KINDS,
+  hasCanaryDnsEntry,
   ipInCidr,
   isMissingWirePolicyError,
   runWireAction,
@@ -1827,13 +1828,8 @@ export function policyPowers(
     )
   )
     return 'defense';
-  if (kind === 'dns' && spec) {
-    const records = Array.isArray(spec.records) ? spec.records : [];
-    const sinkholes = Array.isArray(spec.sinkholes) ? spec.sinkholes : [];
-    const hasCanary =
-      records.some((r) => isRecord(r) && r.canary === true) ||
-      sinkholes.some((s) => isRecord(s) && s.canary === true);
-    if (hasCanary) return ['policy', 'defense'];
+  if (kind === 'dns' && hasCanaryDnsEntry(spec)) {
+    return ['policy', 'defense'];
   }
   return 'policy';
 }
