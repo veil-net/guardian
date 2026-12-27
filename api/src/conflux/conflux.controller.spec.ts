@@ -1,5 +1,6 @@
 import type { INestApplication } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
+import type { NextFunction, Request, Response } from 'express';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -46,6 +47,10 @@ describe('ConfluxController', () => {
     }).compile();
 
     app = module.createNestApplication();
+    app.use((_req: Request, res: Response, next: NextFunction) => {
+      res.setHeader('Cache-Control', 'no-store');
+      next();
+    });
     await app.init();
   });
 
@@ -54,7 +59,7 @@ describe('ConfluxController', () => {
     rmSync(dir, { recursive: true, force: true });
   });
 
-  it('serves the bytes as an attachment, with the digest as the ETag', async () => {
+  it('serves the bytes as an attachment, with the digest as the ETag and global no-store Cache-Control', async () => {
     const res = await supertest(app.getHttpServer())
       .get('/conflux/conflux-linux-amd64')
       .buffer(true)
@@ -66,9 +71,7 @@ describe('ConfluxController', () => {
 
     expect(res.status).toBe(200);
     expect(res.headers.etag).toBe(`"${sha256}"`);
-    expect(res.headers['cache-control']).toBe(
-      'private, no-transform, must-revalidate',
-    );
+    expect(res.headers['cache-control']).toBe('no-store');
     expect(res.headers['content-type']).toBe('application/octet-stream');
     expect(res.headers['content-length']).toBe('7');
     expect(res.headers['content-disposition']).toBe(
@@ -77,15 +80,13 @@ describe('ConfluxController', () => {
     expect(res.body).toBe('conflux');
   });
 
-  it('answers a client holding those bytes with a 304 and nothing else', async () => {
+  it('answers a client holding those bytes with a 304 and keeps Cache-Control: no-store', async () => {
     const res = await supertest(app.getHttpServer())
       .get('/conflux/conflux-linux-amd64')
       .set('If-None-Match', `"${sha256}"`);
 
     expect(res.status).toBe(304);
-    expect(res.headers['cache-control']).toBe(
-      'private, no-transform, must-revalidate',
-    );
+    expect(res.headers['cache-control']).toBe('no-store');
     expect(res.headers['content-length']).toBeUndefined();
   });
 
