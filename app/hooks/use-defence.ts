@@ -5,6 +5,7 @@ import { queryOptions, useQuery } from "@tanstack/react-query"
 import { read, retryUnlessAnswered } from "@/lib/query"
 
 export type DefenceMechanism = "canary" | "tarpit" | "mirage" | "host-defense" | "redirect" | "freeze-egress"
+export type DefenceLayer = "active" | "host"
 export type DefenceBindingSource = "guardian" | "cli"
 export type DefenceCliScope = "host" | "overlay"
 export type DefenceSourceFilter = "all" | DefenceBindingSource
@@ -39,6 +40,7 @@ export interface ApiDefenceBinding {
   nodeName: string
   realmId: string
   kind: DefenceMechanism
+  layer: DefenceLayer
   title: string
   source: DefenceBindingSource
   managed: boolean
@@ -69,6 +71,7 @@ export interface ApiDefenceOverviewData {
 export interface DefenceProtectionsParams {
   q?: string
   realm?: string
+  layer?: "all" | DefenceLayer
   kind?: DefenceMechanism | ""
   source?: DefenceSourceFilter
   node?: string
@@ -86,6 +89,10 @@ export interface ApiDefenceProtectionsData {
     all: number
     guardian: number
     cli: number
+  }
+  layerCounts: {
+    active: number
+    host: number
   }
   hostDefenseByNode: Record<string, NodeHostDefenseMetrics>
 }
@@ -132,6 +139,7 @@ const defenceProtectionsQuery = (params: DefenceProtectionsParams) => {
   const qs = new URLSearchParams()
   if (params.q?.trim()) qs.set("q", params.q.trim())
   if (params.realm && params.realm !== "all") qs.set("realm", params.realm)
+  if (params.layer && params.layer !== "all") qs.set("layer", params.layer)
   if (params.kind) qs.set("kind", params.kind)
   if (params.source && params.source !== "all") qs.set("source", params.source)
   if (params.node) qs.set("node", params.node)

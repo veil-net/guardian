@@ -84,6 +84,7 @@ import {
   useDefenceProtections,
   type ApiDefenceBinding,
   type ApiDefenceCatch,
+  type DefenceLayer,
   type DefenceMechanism,
   type DefenceProtectionSort,
   type DefenceSourceFilter,
@@ -122,6 +123,22 @@ const ALL_MECHANISMS: DefenceMechanism[] = [
   "host-defense",
 ]
 
+const ACTIVE_MECHANISMS: DefenceMechanism[] = [
+  "tarpit",
+  "mirage",
+  "canary",
+  "redirect",
+  "freeze-egress",
+]
+
+const HOST_MECHANISMS: DefenceMechanism[] = [
+  "canary",
+  "tarpit",
+  "mirage",
+  "redirect",
+  "host-defense",
+]
+
 const SEVERITY_TONE: Record<ApiDefenceCatch["severity"], Tone> = {
   critical: "bad",
   high: "warn",
@@ -147,6 +164,8 @@ function defaultDefenceRealmId(g: ReturnType<typeof useConsole>): string {
 }
 
 function parseProtectionsParams(sp: URLSearchParams, realm: string) {
+  const rawTab = sp.get("tab") ?? "active"
+  const tab: DefenceLayer = rawTab === "host" ? "host" : "active"
   const rawKind = sp.get("kind") ?? ""
   const kind: DefenceMechanism | "" = ALL_MECHANISMS.includes(rawKind as DefenceMechanism)
     ? (rawKind as DefenceMechanism)
@@ -161,6 +180,7 @@ function parseProtectionsParams(sp: URLSearchParams, realm: string) {
       : "catches_desc"
   return {
     realm: sp.get("realm") ?? realm,
+    tab,
     q: sp.get("q") ?? "",
     kind,
     source,
@@ -171,6 +191,7 @@ function parseProtectionsParams(sp: URLSearchParams, realm: string) {
 
 function protectionsHref(p: {
   realm: string
+  tab: DefenceLayer
   q: string
   kind: DefenceMechanism | ""
   source: DefenceSourceFilter
@@ -179,9 +200,10 @@ function protectionsHref(p: {
 }) {
   const qs = new URLSearchParams()
   if (p.realm && p.realm !== ALL_REALMS) qs.set("realm", p.realm)
+  if (p.tab === "host") qs.set("tab", "host")
   if (p.q.trim()) qs.set("q", p.q.trim())
   if (p.kind) qs.set("kind", p.kind)
-  if (p.source && p.source !== "all") qs.set("source", p.source)
+  if (p.tab !== "host" && p.source && p.source !== "all") qs.set("source", p.source)
   if (p.node) qs.set("node", p.node)
   if (p.sort && p.sort !== "catches_desc") qs.set("sort", p.sort)
   const s = qs.toString()
@@ -662,13 +684,20 @@ function DefenceProtectionsInner() {
       : nodeOptions.some((n) => n.id === params.node)
         ? params.node
         : ""
+  const tab = params.tab
+  const isHostTab = tab === "host"
+  const tabMechanisms = isHostTab ? HOST_MECHANISMS : ACTIVE_MECHANISMS
+  const effectiveKind: DefenceMechanism | "" =
+    params.kind && tabMechanisms.includes(params.kind) ? params.kind : ""
+  const effectiveSource: DefenceSourceFilter = isHostTab ? "all" : params.source
+
   React.useEffect(() => {
     if (g.active.length > 0 && params.node && validNode === "") {
       set({ node: "" })
     }
   }, [g.active.length, params.node, validNode, set])
-  const resetKey = `${realmScope ?? "all"}|${params.q}|${params.kind}|${params.source}|${validNode}|${params.sort}`
-  const animateKey = `${realmScope ?? "all"}|${params.kind}|${params.source}|${validNode}|${params.sort}`
+  const resetKey = `${realmScope ?? "all"}|${tab}|${params.q}|${effectiveKind}|${effectiveSource}|${validNode}|${params.sort}`
+  const animateKey = `${realmScope ?? "all"}|${tab}|${effectiveKind}|${effectiveSource}|${validNode}|${params.sort}`
   const [prevResetKey, setPrevResetKey] = React.useState(resetKey)
   if (prevResetKey !== resetKey) {
     setPrevResetKey(resetKey)
@@ -679,8 +708,9 @@ function DefenceProtectionsInner() {
   const queryParams = {
     q: params.q,
     realm: realmScope,
-    kind: params.kind,
-    source: params.source,
+    layer: tab,
+    kind: effectiveKind,
+    source: effectiveSource,
     node: validNode,
     sort: params.sort,
     page: effectivePage,
@@ -718,6 +748,10 @@ function DefenceProtectionsInner() {
 
   const total = query.data?.total ?? 0
   const counts = query.data?.counts ?? { all: total, guardian: 0, cli: 0 }
+  const layerCounts = query.data?.layerCounts ?? {
+    active: isHostTab ? 0 : total,
+    host: isHostTab ? total : 0,
+  }
   const pages = Math.max(1, Math.ceil(total / pageSize))
   const currentPage = Math.min(effectivePage, pages)
   const pager: Pager = {
@@ -737,8 +771,8 @@ function DefenceProtectionsInner() {
   const hasFilters =
     Boolean(params.q.trim()) ||
     Boolean(searchDraft.trim()) ||
-    Boolean(params.kind) ||
-    params.source !== "all" ||
+    Boolean(effectiveKind) ||
+    (!isHostTab && effectiveSource !== "all") ||
     Boolean(validNode)
   const clearFilters = () => {
     if (searchTimerRef.current !== null) {
@@ -748,6 +782,21 @@ function DefenceProtectionsInner() {
     setSearchDraft("")
     set({ q: "", kind: "", source: "all", node: "" })
     setPage(1)
+  }
+  const switchTab = (next: string) => {
+    const nextTab: DefenceLayer = next === "host" ? "host" : "active"
+    if (nextTab === tab) return
+    clearSelected()
+    setDeleteTarget(null)
+    setPage(1)
+    const nextMechanisms = nextTab === "host" ? HOST_MECHANISMS : ACTIVE_MECHANISMS
+    const nextKind: DefenceMechanism | "" =
+      params.kind && nextMechanisms.includes(params.kind) ? params.kind : ""
+    set({
+      tab: nextTab,
+      kind: nextKind,
+      source: nextTab === "host" ? "all" : params.source,
+    })
   }
   const toggleCatchesSort = () => {
     set({ sort: params.sort === "catches_desc" ? "catches_asc" : "catches_desc" })
@@ -761,11 +810,307 @@ function DefenceProtectionsInner() {
     (b.kind !== "redirect" || g.can.redirect)
   const realmNameOf = (id: string) => g.realms.find((r) => r.id === id)?.name ?? id
 
+  const panel = (
+    <Card className={cn("min-h-70 flex-1 gap-0 py-0", dataPanel)}>
+      <div className="border-b px-4 py-2.5 text-xs text-muted-foreground">
+        {isHostTab ? (
+          <>
+            Node-local underlay listeners configured via <span className="font-mono text-foreground">conflux host-defense</span> — read-only in Guardian and not replicated realm policies.
+          </>
+        ) : (
+          <>
+            Replicated overlay policies managed by Guardian or published via CLI (<span className="font-mono text-foreground">conflux active-defense</span>, <span className="font-mono text-foreground">canary</span>, <span className="font-mono text-foreground">dns</span>).
+          </>
+        )}
+      </div>
+      <DataToolbar>
+        <TableSearch
+          value={searchDraft}
+          onChange={handleSearchChange}
+          onKeyDown={(e) => {
+            if (e.key === "Enter") {
+              e.preventDefault()
+              flushSearch(searchDraft)
+            }
+          }}
+          placeholder={isHostTab ? "Binding ID, node or listener" : "Policy, binding ID, node or target"}
+          label={isHostTab ? "Search host defence bindings" : "Search active defence policies"}
+        />
+        {!isHostTab && (
+          <Segmented
+            label="Filter by source"
+            value={effectiveSource}
+            onValueChange={(source) => set({ source })}
+            items={[
+              { value: "all", label: "All", count: counts.all },
+              { value: "guardian", label: "Guardian", count: counts.guardian },
+              { value: "cli", label: "Node CLI", count: counts.cli },
+            ]}
+          />
+        )}
+        <NativeSelect
+          size="sm"
+          aria-label="Filter by mechanism"
+          value={effectiveKind}
+          onChange={(e) => set({ kind: e.target.value as DefenceMechanism | "" })}
+        >
+          <NativeSelectOption value="">All mechanisms</NativeSelectOption>
+          {tabMechanisms.map((k) => (
+            <NativeSelectOption key={k} value={k}>
+              {MECH_LABEL[k]}
+            </NativeSelectOption>
+          ))}
+        </NativeSelect>
+        <NativeSelect
+          size="sm"
+          aria-label="Filter by node"
+          value={validNode}
+          onChange={(e) => set({ node: e.target.value })}
+        >
+          <NativeSelectOption value="">All nodes</NativeSelectOption>
+          {nodeOptions.map((n) => (
+            <NativeSelectOption key={n.id} value={n.id}>
+              {n.name}
+            </NativeSelectOption>
+          ))}
+        </NativeSelect>
+        {hasFilters && (
+          <Button variant="ghost" size="sm" onClick={clearFilters}>
+            Clear filters
+          </Button>
+        )}
+        <TableRefresh refresh={refresh} label={isHostTab ? "Refresh host defence" : "Refresh active defence"} />
+      </DataToolbar>
+
+      <div className={cn("flex-1", dataPanelBody)}>
+        {query.error ? (
+          <div className="p-4">
+            <ReadError
+              title={isHostTab ? "Could not load host defence bindings" : "Could not load active defence policies"}
+              error={query.error}
+              retry={query}
+            />
+          </div>
+        ) : query.isPending ? (
+          <Loading label={isHostTab ? "Loading host defence…" : "Loading active defence…"} shape="rows" lines={5} />
+        ) : items.length === 0 && !hasFilters ? (
+          isHostTab ? (
+            <EmptyState icon={<TerminalIcon />} title="No local host-defence bindings" className="py-12">
+              Run <span className="font-mono text-foreground">conflux host-defense</span> on a node host to configure underlay listeners. Bindings are discovered automatically as read-only entries here.
+            </EmptyState>
+          ) : (
+            <EmptyState icon={<ShieldAlertIcon />} title="No active defence policies" className="py-12">
+              Add a tarpit, mirage, canary, redirect, or freeze-egress policy to start catching and slowing probes.
+            </EmptyState>
+          )
+        ) : items.length === 0 ? (
+          <NoMatch
+            onClear={clearFilters}
+            detail={narrowedBy(params.q, [
+              !isHostTab && effectiveSource !== "all" && (effectiveSource === "cli" ? "Node CLI" : "Guardian"),
+              effectiveKind && MECH_LABEL[effectiveKind],
+              validNode && (nodeOptions.find((n) => n.id === validNode)?.name ?? validNode),
+            ])}
+          >
+            {isHostTab
+              ? "No host-defence bindings match these filters."
+              : "No active-defence policies match these filters."}
+          </NoMatch>
+        ) : (
+          <>
+            <ul aria-label={isHostTab ? "Host defence bindings" : "Active defence policies"} className="divide-y md:hidden">
+              {items.map((b) => {
+                const deletable = canDeleteBinding(b)
+                return (
+                  <li key={b.id} className="flex items-center gap-2 px-4 py-3">
+                    <button
+                      type="button"
+                      onClick={() => selectBinding(b)}
+                      className="flex min-h-11 min-w-0 flex-1 flex-col gap-1 text-left outline-none focus-visible:underline"
+                    >
+                      <span className="flex flex-wrap items-center gap-1.5">
+                        <span className="truncate text-sm font-medium">
+                          <span className="sr-only">Open </span>
+                          {b.title}
+                        </span>
+                        <Badge variant="outline" className={toneBadge.muted}>
+                          {MECH_LABEL[b.kind]}
+                        </Badge>
+                        {!isHostTab && (
+                          <Badge variant="outline" className={toneBadge[b.source === "guardian" ? "ok" : "muted"]}>
+                            {b.source === "guardian" ? "Guardian" : "Node CLI"}
+                          </Badge>
+                        )}
+                      </span>
+                      <span className="flex flex-wrap items-center gap-x-2 gap-y-0.5 font-mono text-xs text-muted-foreground">
+                        <span>{b.nodeName}</span>
+                        <span>·</span>
+                        <span className="truncate">{b.target}</span>
+                        <span>·</span>
+                        <span className="tabular-nums">{catchCount(b.catches24h)}</span>
+                      </span>
+                    </button>
+                    {deletable && (
+                      <Tooltip>
+                        <TooltipTrigger
+                          render={
+                            <Button
+                              variant="ghost"
+                              size="icon-lg"
+                              className="size-11"
+                              aria-label={`Delete ${b.title}`}
+                              onClick={() => setDeleteTarget(b)}
+                            />
+                          }
+                        >
+                          <Trash2Icon />
+                        </TooltipTrigger>
+                        <TooltipContent>Delete protection</TooltipContent>
+                      </Tooltip>
+                    )}
+                  </li>
+                )
+              })}
+            </ul>
+            <Table className="min-w-240 max-md:hidden">
+              <TableHeader>
+                <TableRow className={tableHeadRow}>
+                  <TableHead className={tableHead}>{isHostTab ? "Binding" : "Policy"}</TableHead>
+                  {!isHostTab && <TableHead className={tableHead}>Source</TableHead>}
+                  <TableHead className={tableHead}>Node</TableHead>
+                  <TableHead className={tableHead}>{isHostTab ? "Listen / Target" : "Target"}</TableHead>
+                  <TableHead className={tableHead}>Status</TableHead>
+                  <TableHead
+                    className={cn(tableHead, "text-right")}
+                    aria-sort={
+                      params.sort === "catches_asc"
+                        ? "ascending"
+                        : params.sort === "catches_desc"
+                          ? "descending"
+                          : undefined
+                    }
+                  >
+                    <button
+                      type="button"
+                      onClick={toggleCatchesSort}
+                      className="inline-flex items-center gap-1 hover:text-foreground focus-visible:underline focus-visible:outline-none"
+                    >
+                      Catches (24h)
+                      {params.sort === "catches_asc" ? (
+                        <ArrowUpIcon aria-hidden className="size-3" />
+                      ) : (
+                        <ArrowDownIcon aria-hidden className="size-3" />
+                      )}
+                    </button>
+                  </TableHead>
+                  <TableHead className={cn(tableHead, "text-right")}>Actions</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableRows animateKey={`${currentPage}|${pageSize}|${animateKey}`}>
+                {items.map((b) => {
+                  const deletable = canDeleteBinding(b)
+                  const hasExpiry = b.notAfter !== null
+                  return (
+                    <TableRow key={b.id} {...rowOpenProps(() => selectBinding(b))}>
+                      <TableCell className={tableCell}>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <RowOpenButton name={b.title} onOpen={() => selectBinding(b)} className="font-medium">
+                            {b.title}
+                          </RowOpenButton>
+                          <Badge variant="outline" className={toneBadge.muted}>
+                            {MECH_LABEL[b.kind]}
+                          </Badge>
+                        </div>
+                        {b.bindingId && (
+                          <p className="font-mono text-xs text-muted-foreground">{b.bindingId}</p>
+                        )}
+                      </TableCell>
+                      {!isHostTab && (
+                        <TableCell className={tableCell}>
+                          <Badge variant="outline" className={toneBadge[b.source === "guardian" ? "ok" : "muted"]}>
+                            {b.source === "guardian" ? "Guardian" : "Node CLI"}
+                          </Badge>
+                        </TableCell>
+                      )}
+                      <TableCell className={tableCell}>
+                        <div className="font-mono text-xs font-medium">{b.nodeName}</div>
+                        <div className="text-xs text-muted-foreground">{realmNameOf(b.realmId)}</div>
+                      </TableCell>
+                      <TableCell className={cn(tableCell, "font-mono text-xs")}>{b.target}</TableCell>
+                      <TableCell className={tableCell}>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <Badge variant="outline" className={toneBadge[hasExpiry && b.status === "expiring" ? "warn" : "ok"]}>
+                            {hasExpiry && b.status === "expiring" ? "Expiring" : "Active"}
+                          </Badge>
+                          {hasExpiry && (
+                            <span className="text-xs text-muted-foreground">{b.ttlLabel}</span>
+                          )}
+                        </div>
+                      </TableCell>
+                      <TableCell className={cn(tableCell, "text-right font-mono tabular-nums")}>
+                        {b.catches24h}
+                      </TableCell>
+                      <TableCell className={cn(tableCell, "text-right")}>
+                        {deletable ? (
+                          <Tooltip>
+                            <TooltipTrigger
+                              render={
+                                <Button
+                                  variant="ghost"
+                                  size="icon-sm"
+                                  aria-label={`Delete ${b.title}`}
+                                  onClick={(e) => {
+                                    e.stopPropagation()
+                                    setDeleteTarget(b)
+                                  }}
+                                />
+                              }
+                            >
+                              <Trash2Icon />
+                            </TooltipTrigger>
+                            <TooltipContent>Delete protection</TooltipContent>
+                          </Tooltip>
+                        ) : b.source === "cli" ? (
+                          <Tooltip>
+                            <TooltipTrigger
+                              render={
+                                <Button
+                                  variant="ghost"
+                                  size="sm"
+                                  onClick={(e) => {
+                                    e.stopPropagation()
+                                    selectBinding(b)
+                                  }}
+                                />
+                              }
+                            >
+                              <TerminalIcon data-icon="inline-start" />
+                              CLI
+                            </TooltipTrigger>
+                            <TooltipContent>View CLI inspect and remove commands</TooltipContent>
+                          </Tooltip>
+                        ) : (
+                          <span className="text-xs text-muted-foreground">Read-only</span>
+                        )}
+                      </TableCell>
+                    </TableRow>
+                  )
+                })}
+              </TableRows>
+            </Table>
+          </>
+        )}
+      </div>
+
+      {!query.error && !query.isPending && items.length > 0 && <DataPager pager={pager} />}
+    </Card>
+  )
+
   return (
     <Page className="flex-1">
       <PageHeader
         title="Protections"
-        description="Manage Guardian protections and inspect discovered CLI defence rules."
+        description="Replicated active-defence policies and node-local host-defence listeners."
         scope={<RealmScope place="page" />}
       >
         {g.can.defenseWrite && realmId && (
@@ -778,270 +1123,28 @@ function DefenceProtectionsInner() {
 
       <ProductPages product="defence" />
 
-      <Card className={cn("min-h-70 flex-1 gap-0 py-0", dataPanel)}>
-        <DataToolbar>
-          <TableSearch
-            value={searchDraft}
-            onChange={handleSearchChange}
-            onKeyDown={(e) => {
-              if (e.key === "Enter") {
-                e.preventDefault()
-                flushSearch(searchDraft)
-              }
-            }}
-            placeholder="Title, binding ID, node or target"
-            label="Search protections"
-          />
-          <Segmented
-            label="Filter by source"
-            value={params.source}
-            onValueChange={(source) => set({ source })}
-            items={[
-              { value: "all", label: "All", count: counts.all },
-              { value: "guardian", label: "Guardian", count: counts.guardian },
-              { value: "cli", label: "Node CLI", count: counts.cli },
-            ]}
-          />
-          <NativeSelect
-            size="sm"
-            aria-label="Filter by mechanism"
-            value={params.kind}
-            onChange={(e) => set({ kind: e.target.value as DefenceMechanism | "" })}
-          >
-            <NativeSelectOption value="">All mechanisms</NativeSelectOption>
-            {ALL_MECHANISMS.map((k) => (
-              <NativeSelectOption key={k} value={k}>
-                {MECH_LABEL[k]}
-              </NativeSelectOption>
-            ))}
-          </NativeSelect>
-          <NativeSelect
-            size="sm"
-            aria-label="Filter by node"
-            value={validNode}
-            onChange={(e) => set({ node: e.target.value })}
-          >
-            <NativeSelectOption value="">All nodes</NativeSelectOption>
-            {nodeOptions.map((n) => (
-              <NativeSelectOption key={n.id} value={n.id}>
-                {n.name}
-              </NativeSelectOption>
-            ))}
-          </NativeSelect>
-          {hasFilters && (
-            <Button variant="ghost" size="sm" onClick={clearFilters}>
-              Clear filters
-            </Button>
-          )}
-          <TableRefresh refresh={refresh} label="Refresh protections" />
-        </DataToolbar>
-
-        <div className={cn("flex-1", dataPanelBody)}>
-          {query.error ? (
-            <div className="p-4">
-              <ReadError title="Could not load protections" error={query.error} retry={query} />
-            </div>
-          ) : query.isPending ? (
-            <Loading label="Loading protections…" shape="rows" lines={5} />
-          ) : items.length === 0 && !hasFilters ? (
-            <EmptyState icon={<ShieldAlertIcon />} title="No active protections" className="py-12">
-              Add a tarpit, mirage, canary, redirect, or freeze-egress rule to start catching and slowing probes.
-            </EmptyState>
-          ) : items.length === 0 ? (
-            <NoMatch
-              onClear={clearFilters}
-              detail={narrowedBy(params.q, [
-                params.source !== "all" && (params.source === "cli" ? "Node CLI" : "Guardian"),
-                params.kind && MECH_LABEL[params.kind],
-                validNode && (nodeOptions.find((n) => n.id === validNode)?.name ?? validNode),
-              ])}
-            >
-              No protections match these filters.
-            </NoMatch>
-          ) : (
-            <>
-              <ul aria-label="Protections" className="divide-y md:hidden">
-                {items.map((b) => {
-                  const deletable = canDeleteBinding(b)
-                  return (
-                    <li key={b.id} className="flex items-center gap-2 px-4 py-3">
-                      <button
-                        type="button"
-                        onClick={() => selectBinding(b)}
-                        className="flex min-h-11 min-w-0 flex-1 flex-col gap-1 text-left outline-none focus-visible:underline"
-                      >
-                        <span className="flex flex-wrap items-center gap-1.5">
-                          <span className="truncate text-sm font-medium">
-                            <span className="sr-only">Open </span>
-                            {b.title}
-                          </span>
-                          <Badge variant="outline" className={toneBadge.muted}>
-                            {MECH_LABEL[b.kind]}
-                          </Badge>
-                          <Badge variant="outline" className={toneBadge[b.source === "guardian" ? "ok" : "muted"]}>
-                            {b.source === "guardian" ? "Guardian" : "Node CLI"}
-                          </Badge>
-                        </span>
-                        <span className="flex flex-wrap items-center gap-x-2 gap-y-0.5 font-mono text-xs text-muted-foreground">
-                          <span>{b.nodeName}</span>
-                          <span>·</span>
-                          <span className="truncate">{b.target}</span>
-                          <span>·</span>
-                          <span className="tabular-nums">{catchCount(b.catches24h)}</span>
-                        </span>
-                      </button>
-                      {deletable && (
-                        <Tooltip>
-                          <TooltipTrigger
-                            render={
-                              <Button
-                                variant="ghost"
-                                size="icon-lg"
-                                className="size-11"
-                                aria-label={`Delete ${b.title}`}
-                                onClick={() => setDeleteTarget(b)}
-                              />
-                            }
-                          >
-                            <Trash2Icon />
-                          </TooltipTrigger>
-                          <TooltipContent>Delete protection</TooltipContent>
-                        </Tooltip>
-                      )}
-                    </li>
-                  )
-                })}
-              </ul>
-              <Table className="min-w-240 max-md:hidden">
-                <TableHeader>
-                  <TableRow className={tableHeadRow}>
-                    <TableHead className={tableHead}>Protection / Binding</TableHead>
-                    <TableHead className={tableHead}>Source</TableHead>
-                    <TableHead className={tableHead}>Node</TableHead>
-                    <TableHead className={tableHead}>Target</TableHead>
-                    <TableHead className={tableHead}>Status</TableHead>
-                    <TableHead
-                      className={cn(tableHead, "text-right")}
-                      aria-sort={
-                        params.sort === "catches_asc"
-                          ? "ascending"
-                          : params.sort === "catches_desc"
-                            ? "descending"
-                            : undefined
-                      }
-                    >
-                      <button
-                        type="button"
-                        onClick={toggleCatchesSort}
-                        className="inline-flex items-center gap-1 hover:text-foreground focus-visible:underline focus-visible:outline-none"
-                      >
-                        Catches (24h)
-                        {params.sort === "catches_asc" ? (
-                          <ArrowUpIcon aria-hidden className="size-3" />
-                        ) : (
-                          <ArrowDownIcon aria-hidden className="size-3" />
-                        )}
-                      </button>
-                    </TableHead>
-                    <TableHead className={cn(tableHead, "text-right")}>Actions</TableHead>
-                  </TableRow>
-                </TableHeader>
-                <TableRows animateKey={`${currentPage}|${pageSize}|${animateKey}`}>
-                  {items.map((b) => {
-                    const deletable = canDeleteBinding(b)
-                    const hasExpiry = b.notAfter !== null
-                    return (
-                      <TableRow key={b.id} {...rowOpenProps(() => selectBinding(b))}>
-                        <TableCell className={tableCell}>
-                          <div className="flex flex-wrap items-center gap-2">
-                            <RowOpenButton name={b.title} onOpen={() => selectBinding(b)} className="font-medium">
-                              {b.title}
-                            </RowOpenButton>
-                            <Badge variant="outline" className={toneBadge.muted}>
-                              {MECH_LABEL[b.kind]}
-                            </Badge>
-                          </div>
-                          {b.bindingId && (
-                            <p className="font-mono text-xs text-muted-foreground">{b.bindingId}</p>
-                          )}
-                        </TableCell>
-                        <TableCell className={tableCell}>
-                          <Badge variant="outline" className={toneBadge[b.source === "guardian" ? "ok" : "muted"]}>
-                            {b.source === "guardian" ? "Guardian" : "Node CLI"}
-                          </Badge>
-                        </TableCell>
-                        <TableCell className={tableCell}>
-                          <div className="font-mono text-xs font-medium">{b.nodeName}</div>
-                          <div className="text-xs text-muted-foreground">{realmNameOf(b.realmId)}</div>
-                        </TableCell>
-                        <TableCell className={cn(tableCell, "font-mono text-xs")}>{b.target}</TableCell>
-                        <TableCell className={tableCell}>
-                          <div className="flex flex-wrap items-center gap-2">
-                            <Badge variant="outline" className={toneBadge[hasExpiry && b.status === "expiring" ? "warn" : "ok"]}>
-                              {hasExpiry && b.status === "expiring" ? "Expiring" : "Active"}
-                            </Badge>
-                            {hasExpiry && (
-                              <span className="text-xs text-muted-foreground">{b.ttlLabel}</span>
-                            )}
-                          </div>
-                        </TableCell>
-                        <TableCell className={cn(tableCell, "text-right font-mono tabular-nums")}>
-                          {b.catches24h}
-                        </TableCell>
-                        <TableCell className={cn(tableCell, "text-right")}>
-                          {deletable ? (
-                            <Tooltip>
-                              <TooltipTrigger
-                                render={
-                                  <Button
-                                    variant="ghost"
-                                    size="icon-sm"
-                                    aria-label={`Delete ${b.title}`}
-                                    onClick={(e) => {
-                                      e.stopPropagation()
-                                      setDeleteTarget(b)
-                                    }}
-                                  />
-                                }
-                              >
-                                <Trash2Icon />
-                              </TooltipTrigger>
-                              <TooltipContent>Delete protection</TooltipContent>
-                            </Tooltip>
-                          ) : b.source === "cli" ? (
-                            <Tooltip>
-                              <TooltipTrigger
-                                render={
-                                  <Button
-                                    variant="ghost"
-                                    size="sm"
-                                    onClick={(e) => {
-                                      e.stopPropagation()
-                                      selectBinding(b)
-                                    }}
-                                  />
-                                }
-                              >
-                                <TerminalIcon data-icon="inline-start" />
-                                CLI
-                              </TooltipTrigger>
-                              <TooltipContent>View CLI inspect and remove commands</TooltipContent>
-                            </Tooltip>
-                          ) : (
-                            <span className="text-xs text-muted-foreground">Read-only</span>
-                          )}
-                        </TableCell>
-                      </TableRow>
-                    )
-                  })}
-                </TableRows>
-              </Table>
-            </>
-          )}
-        </div>
-
-        {!query.error && !query.isPending && items.length > 0 && <DataPager pager={pager} />}
-      </Card>
+      <Tabs value={tab} onValueChange={switchTab} className="flex min-h-0 flex-1 flex-col gap-3">
+        <TabsList className="w-fit max-w-full">
+          <TabsTrigger value="active">
+            Active defence
+            <Badge variant="outline" className="ml-1.5 font-mono text-xs tabular-nums">
+              {layerCounts.active}
+            </Badge>
+          </TabsTrigger>
+          <TabsTrigger value="host">
+            Host defence
+            <Badge variant="outline" className="ml-1.5 font-mono text-xs tabular-nums">
+              {layerCounts.host}
+            </Badge>
+          </TabsTrigger>
+        </TabsList>
+        <TabsContent value="active" className="mt-0 flex min-h-0 flex-1 flex-col">
+          {panel}
+        </TabsContent>
+        <TabsContent value="host" className="mt-0 flex min-h-0 flex-1 flex-col">
+          {panel}
+        </TabsContent>
+      </Tabs>
 
       {openBinding && (
         <ProtectionDetailSheet
@@ -1191,9 +1294,19 @@ function ProtectionDetailSheet({
             <Badge variant="outline" className={toneBadge.muted}>
               {MECH_LABEL[binding.kind]}
             </Badge>
-            <Badge variant="outline" className={toneBadge[isCli ? "muted" : "ok"]}>
-              {isCli ? "Node CLI" : "Guardian"}
+            <Badge variant="outline" className={toneBadge[binding.layer === "host" ? "muted" : "ok"]}>
+              {binding.layer === "host" ? "Local host defence" : "Active defence policy"}
             </Badge>
+            {!isCli && (
+              <Badge variant="outline" className={toneBadge.ok}>
+                Guardian
+              </Badge>
+            )}
+            {isCli && (
+              <Badge variant="outline" className={toneBadge.muted}>
+                Node CLI
+              </Badge>
+            )}
           </SheetTitle>
           <SheetDescription>
             <span className="font-mono">{binding.nodeName}</span> · {realmName} · {catchCount(binding.catches24h)} (24 h)
@@ -1202,6 +1315,12 @@ function ProtectionDetailSheet({
 
         <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto px-4 pb-6">
           <dl className="grid grid-cols-1 gap-x-4 gap-y-3 border bg-muted/20 p-3 text-xs sm:grid-cols-2">
+            <div>
+              <dt className="text-muted-foreground">Layer</dt>
+              <dd className="mt-0.5 font-medium">
+                {binding.layer === "host" ? "Local host defence" : "Active defence policy"}
+              </dd>
+            </div>
             <div>
               <dt className="text-muted-foreground">Status</dt>
               <dd className="mt-0.5 flex items-center gap-2">

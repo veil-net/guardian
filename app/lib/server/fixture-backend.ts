@@ -1662,6 +1662,7 @@ function createFixtureBackend({ fresh = false }: FixtureStart = {}): FixtureBack
           nodeName: node?.name ?? (p.targetKey ? p.targetKey.slice(0, 12) : "Realm-wide"),
           realmId: p.realmId,
           kind: p.kind as DefenceMechanism,
+          layer: "active",
           title: p.name,
           source: "guardian",
           managed: true,
@@ -1687,6 +1688,7 @@ function createFixtureBackend({ fresh = false }: FixtureStart = {}): FixtureBack
           nodeName: cb.nodeName,
           realmId: cb.realmId,
           kind: "host-defense",
+          layer: "host",
           title: cb.ruleId,
           source: "cli",
           managed: false,
@@ -1721,6 +1723,7 @@ function createFixtureBackend({ fresh = false }: FixtureStart = {}): FixtureBack
           nodeName: n.name,
           realmId: n.realmId,
           kind: "host-defense",
+          layer: "host",
           title: obs > 0
             ? `${unobserved} additional CLI host-defence ${unobserved === 1 ? "binding" : "bindings"}`
             : `${unobserved} active CLI host-defence ${unobserved === 1 ? "binding" : "bindings"}`,
@@ -1767,6 +1770,7 @@ function createFixtureBackend({ fresh = false }: FixtureStart = {}): FixtureBack
                 nodeName: suspectNode.name,
                 realmId: suspectNode.realmId,
                 kind: "freeze-egress",
+                layer: "active",
                 title: "CLI freeze egress (cli-freeze-ws-ops-02)",
                 source: "cli",
                 managed: false,
@@ -1796,13 +1800,20 @@ function createFixtureBackend({ fresh = false }: FixtureStart = {}): FixtureBack
 
       if (id === "protections") {
         const q = (query.get("q") ?? "").trim().toLowerCase()
+        const rawLayer = query.get("layer") ?? "all"
+        const layer = rawLayer === "active" || rawLayer === "host" ? rawLayer : "all"
         const kind = query.get("kind") ?? ""
         const source = query.get("source") ?? "all"
         const nodeFilter = query.get("node") ?? ""
         const sort = query.get("sort") ?? "catches_desc"
         const page = Math.max(1, Number(query.get("page") ?? 1) || 1)
         const pageSize = Math.min(100, Math.max(1, Number(query.get("pageSize") ?? 20) || 20))
+        const layerCounts = {
+          active: bindings.filter((b) => b.layer === "active").length,
+          host: bindings.filter((b) => b.layer === "host").length,
+        }
         const baseFiltered = bindings.filter((b) => {
+          if (layer !== "all" && b.layer !== layer) return false
           if (kind && b.kind !== kind) return false
           if (nodeFilter && b.nodeId !== nodeFilter) return false
           if (q && ![b.title, b.bindingId ?? "", b.nodeName, b.target, b.kind].join(" ").toLowerCase().includes(q)) return false
@@ -1827,6 +1838,7 @@ function createFixtureBackend({ fresh = false }: FixtureStart = {}): FixtureBack
           page,
           pageSize,
           counts,
+          layerCounts,
           hostDefenseByNode,
         } satisfies ApiDefenceProtectionsData
       }
