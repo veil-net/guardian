@@ -120,7 +120,8 @@ function useCommissionNode() {
       Promise.all([
         client.invalidateQueries({ queryKey: telemetryKeys.telemetry(realmId), exact: true }),
         client.invalidateQueries({ queryKey: defenceKeys.all }),
-        client.invalidateQueries({ queryKey: dataKeys.root }),
+        client.invalidateQueries({ queryKey: dataKeys.cluster("all"), exact: true }),
+        client.invalidateQueries({ queryKey: dataKeys.cluster(realmId), exact: true }),
       ]),
   })
 }
@@ -140,7 +141,8 @@ function useRevokeNode() {
       Promise.all([
         client.invalidateQueries({ queryKey: telemetryKeys.telemetry(node.realm), exact: true }),
         client.invalidateQueries({ queryKey: defenceKeys.all }),
-        client.invalidateQueries({ queryKey: dataKeys.root }),
+        client.invalidateQueries({ queryKey: dataKeys.cluster("all"), exact: true }),
+        client.invalidateQueries({ queryKey: dataKeys.cluster(node.realm), exact: true }),
       ]),
   })
 }
@@ -228,7 +230,8 @@ function useDeleteNode() {
       Promise.all([
         client.invalidateQueries({ queryKey: telemetryKeys.telemetry(node.realm), exact: true }),
         client.invalidateQueries({ queryKey: defenceKeys.all }),
-        client.invalidateQueries({ queryKey: dataKeys.root }),
+        client.invalidateQueries({ queryKey: dataKeys.cluster("all"), exact: true }),
+        client.invalidateQueries({ queryKey: dataKeys.cluster(node.realm), exact: true }),
         settleControl(client, node.realm),
       ]),
   })

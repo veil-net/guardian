@@ -1266,10 +1266,41 @@ test.describe("capabilities, Defence, split MCP agents, and self-sufficient dial
       await page.keyboard.press("Escape")
     }
 
-    // 1. Prime /data cache first so we verify invalidation within staleTime.
+    // 1. Prime /data, /data/buckets, and /data/audit caches first (staleTime = 60s)
+    //    so we verify commission/revoke/delete only invalidate /data/cluster.
     await page.goto("/data")
     await expect(page.getByRole("heading", { level: 1, name: "Data", exact: true })).toBeVisible()
     await expect(page.getByRole("button", { name: /^Open ws-ops-01\b/ })).toBeVisible()
+    await Promise.all([
+      page.waitForResponse((r) => {
+        const p = new URL(r.url()).pathname
+        return p.startsWith("/api/guardian/") && p.includes("/data/buckets")
+      }),
+      openPage(page, "Data", "Buckets & policies"),
+    ])
+    await expect(page.getByRole("heading", { level: 1, name: "Buckets", exact: true })).toBeVisible()
+    await Promise.all([
+      page.waitForResponse((r) => {
+        const p = new URL(r.url()).pathname
+        return p.startsWith("/api/guardian/") && p.includes("/data/audit")
+      }),
+      openPage(page, "Data", "Activity"),
+    ])
+    await expect(page.getByRole("heading", { level: 1, name: "Activity", exact: true })).toBeVisible()
+
+    const watchDataGets = () => {
+      const seen: string[] = []
+      const listener = (req: { url(): string; method(): string }) => {
+        if (req.method() !== "GET") return
+        const p = new URL(req.url()).pathname
+        if (p.startsWith("/api/guardian/") && p.includes("/data/")) seen.push(p)
+      }
+      page.on("request", listener)
+      return () => {
+        page.off("request", listener)
+        return seen
+      }
+    }
 
     // 2. Commission a node WITH Defence sensor in lab and one WITHOUT.
     await commissionFromNetwork("lab", "lab-sensor-01", { defense: true })
@@ -1278,9 +1309,20 @@ test.describe("capabilities, Defence, split MCP agents, and self-sufficient dial
     // 3. Commission a node WITH Storage node (PQC RAID) in office.
     await commissionFromNetwork("office", "store-net-01", { dataNode: true })
 
-    // 4. /data immediately shows store-net-01 within staleTime.
+    // 4. Returning to /data, /data/buckets, and /data/audit within staleTime:
+    //    only /data/cluster refetches (and /data shows store-net-01); buckets and audit stay cached.
+    const stopCommissionWatch = watchDataGets()
     await openPage(page, "Data", "Overview")
     await expect(page.getByRole("button", { name: /^Open store-net-01\b/ })).toBeVisible()
+    await openPage(page, "Data", "Buckets & policies")
+    await expect(page.getByRole("heading", { level: 1, name: "Buckets", exact: true })).toBeVisible()
+    await openPage(page, "Data", "Activity")
+    await expect(page.getByRole("heading", { level: 1, name: "Activity", exact: true })).toBeVisible()
+    await page.waitForTimeout(100)
+    const commissionGets = stopCommissionWatch()
+    expect(commissionGets.some((p) => p.endsWith("/data/cluster"))).toBe(true)
+    expect(commissionGets.some((p) => p.includes("/data/buckets"))).toBe(false)
+    expect(commissionGets.some((p) => p.includes("/data/audit"))).toBe(false)
 
     // NodeSheet on /network/nodes shows the Storage node badge for store-net-01.
     await openPage(page, "Network", "Nodes")
@@ -1288,6 +1330,61 @@ test.describe("capabilities, Defence, split MCP agents, and self-sufficient dial
     const storeSheet = page.locator("[data-slot=sheet-content]")
     await expect(storeSheet.getByText("Storage node", { exact: true })).toBeVisible()
     await page.keyboard.press("Escape")
+
+    // Revoking store-net-01 invalidates /data/cluster (not buckets/audit) and updates /data.
+    await page.getByRole("button", { name: /^Open store-net-01\b/ }).click()
+    await storeSheet.getByRole("button", { name: "Revoke" }).click()
+    const revokeConfirm = dialog(page, "Revoke store-net-01?")
+    await revokeConfirm.getByLabel(/to confirm/).fill("store-net-01")
+    const [revoked] = await Promise.all([
+      page.waitForResponse((r) => r.request().method() === "DELETE" && r.url().includes("/nodes/")),
+      revokeConfirm.getByRole("button", { name: "Revoke node" }).click(),
+    ])
+    expect(revoked.ok()).toBe(true)
+    await expect(revokeConfirm).toBeHidden()
+    await expect(storeSheet.getByText("Revoked", { exact: true })).toBeVisible()
+    await page.keyboard.press("Escape")
+    await expect(storeSheet).toBeHidden()
+    const stopRevokeWatch = watchDataGets()
+    await openPage(page, "Data", "Overview")
+    await expect(page.getByRole("button", { name: /^Open store-net-01\b/ })).toHaveCount(0)
+    await openPage(page, "Data", "Buckets & policies")
+    await expect(page.getByRole("heading", { level: 1, name: "Buckets", exact: true })).toBeVisible()
+    await openPage(page, "Data", "Activity")
+    await expect(page.getByRole("heading", { level: 1, name: "Activity", exact: true })).toBeVisible()
+    await page.waitForTimeout(100)
+    const revokeGets = stopRevokeWatch()
+    expect(revokeGets.some((p) => p.endsWith("/data/cluster"))).toBe(true)
+    expect(revokeGets.some((p) => p.includes("/data/buckets"))).toBe(false)
+    expect(revokeGets.some((p) => p.includes("/data/audit"))).toBe(false)
+
+    // Permanently deleting store-net-01 invalidates /data/cluster (not buckets/audit).
+    await openPage(page, "Network", "Nodes")
+    await page.getByRole("tab", { name: /^Revoked/ }).click()
+    await page.getByRole("button", { name: /^Open store-net-01\b/ }).click()
+    const revokedStoreSheet = page.locator("[data-slot=sheet-content]")
+    await revokedStoreSheet.getByRole("button", { name: "Delete node" }).click()
+    const deleteConfirm = dialog(page, "Delete store-net-01?")
+    await deleteConfirm.getByLabel(/to confirm/).fill("store-net-01")
+    const [deleted] = await Promise.all([
+      page.waitForResponse((r) => r.request().method() === "DELETE" && r.url().endsWith("/permanent")),
+      deleteConfirm.getByRole("button", { name: "Delete node" }).click(),
+    ])
+    expect(deleted.ok()).toBe(true)
+    await expect(deleteConfirm).toBeHidden()
+    await expect(revokedStoreSheet).toBeHidden()
+    const stopDeleteWatch = watchDataGets()
+    await openPage(page, "Data", "Overview")
+    await expect(page.getByRole("heading", { level: 1, name: "Data", exact: true })).toBeVisible()
+    await openPage(page, "Data", "Buckets & policies")
+    await expect(page.getByRole("heading", { level: 1, name: "Buckets", exact: true })).toBeVisible()
+    await openPage(page, "Data", "Activity")
+    await expect(page.getByRole("heading", { level: 1, name: "Activity", exact: true })).toBeVisible()
+    await page.waitForTimeout(100)
+    const deleteGets = stopDeleteWatch()
+    expect(deleteGets.some((p) => p.endsWith("/data/cluster"))).toBe(true)
+    expect(deleteGets.some((p) => p.includes("/data/buckets"))).toBe(false)
+    expect(deleteGets.some((p) => p.includes("/data/audit"))).toBe(false)
 
     // 5. /defence and /defence/nodes immediately include lab-sensor-01 and exclude lab-plain-01.
     await openPage(page, "Defence", "Overview")
