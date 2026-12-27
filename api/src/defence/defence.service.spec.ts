@@ -2241,4 +2241,110 @@ describe('buildDefenceOverview', () => {
       ),
     ).rejects.toThrow();
   });
+
+  it('separates active and host defence layers with layerCounts computed before filters and counts scoped to the requested layer', async () => {
+    const now = new Date('2026-12-27T12:00:00.000Z');
+    const policies = [
+      {
+        id: 'p-tp',
+        realmId: 'r-office',
+        kind: 'tarpit' as const,
+        name: 'Guardian tarpit',
+        targetKey: `anchor${'a'.repeat(51)}a`,
+        targetNodeId: 'n-1',
+        spec: { id: 'tp-g', dstPrefix: '10.20.0.1/32', portMin: 22 },
+        notAfter: null,
+        createdAt: new Date('2026-12-27T11:00:00.000Z'),
+      },
+    ];
+    const nodeRows = [
+      {
+        id: 'n-1',
+        realmId: 'r-office',
+        name: 'gw-1',
+        anchorId: `anchor${'a'.repeat(51)}a`,
+      },
+    ];
+    const countRows = [
+      {
+        realmId: 'r-office',
+        nodeId: 'n-1',
+        peer: `anchor${'b'.repeat(51)}q`,
+        stage: 'policy',
+        reason: 'freeze-egress',
+        ruleId: 'cli-frz',
+        count: '2',
+        destination: 'Egress frozen',
+        lastSeenAt: now,
+      },
+      {
+        realmId: 'r-office',
+        nodeId: 'n-1',
+        peer: null,
+        stage: 'host_defense',
+        reason: 'host-canary',
+        ruleId: 'hd-1',
+        count: '5',
+        destination: '192.168.1.250:445',
+        lastSeenAt: now,
+      },
+    ];
+    const prometheus = {
+      configured: () => true,
+      instant: jest.fn().mockResolvedValue([
+        {
+          labels: {
+            __name__: 'anchor_host_defense_bindings',
+            guardian_node: 'n-1',
+          },
+          value: 2,
+        },
+      ]),
+    };
+
+    const makeSvc = () =>
+      new DefenceService(
+        makeQueuedDb([policies, nodeRows, countRows, []]) as never,
+        prometheus as never,
+      );
+
+    // Filter to host layer + narrow search query; layerCounts stays across all realm bindings.
+    const hostPage = await makeSvc().protections(['r-office'], {
+      layer: 'host',
+      q: 'hd-1',
+    });
+    expect(hostPage.layerCounts).toEqual({ active: 2, host: 2 });
+    expect(hostPage.counts).toEqual({ all: 1, guardian: 0, cli: 1 });
+    expect(hostPage.items.map((i) => i.id)).toEqual(['cli:n-1:hd-1']);
+    expect(hostPage.items[0]?.layer).toBe('host');
+
+    // Filter to active layer; counts reflect active layer only (1 guardian + 1 cli overlay).
+    const activePage = await makeSvc().protections(['r-office'], {
+      layer: 'active',
+    });
+    expect(activePage.layerCounts).toEqual({ active: 2, host: 2 });
+    expect(activePage.counts).toEqual({ all: 2, guardian: 1, cli: 1 });
+    expect(activePage.items.every((i) => i.layer === 'active')).toBe(true);
+
+    // Empty scoped realms returns zeroed layerCounts.
+    const emptyPage = await makeSvc().protections(['r-office'], {
+      realm: 'r-other',
+    });
+    expect(emptyPage.layerCounts).toEqual({ active: 0, host: 0 });
+
+    // DTO rejects invalid layer value.
+    const pipe = requestPipe();
+    await expect(
+      pipe.transform(
+        { layer: 'active' },
+        { type: 'query', metatype: ListDefenceProtectionsQueryDto },
+      ),
+    ).resolves.toMatchObject({ layer: 'active' });
+    await expect(
+      pipe.transform(
+        { layer: 'invalid-layer' },
+        { type: 'query', metatype: ListDefenceProtectionsQueryDto },
+      ),
+    ).rejects.toThrow();
+  });
 });

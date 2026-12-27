@@ -25,6 +25,9 @@ export const DEFENCE_MECHANISMS: readonly DefenceMechanism[] = [
 export const DEFENCE_SOURCES = ['all', 'guardian', 'cli'] as const;
 export type DefenceSourceFilter = (typeof DEFENCE_SOURCES)[number];
 
+export const DEFENCE_LAYERS = ['all', 'active', 'host'] as const;
+export type DefenceLayerFilter = (typeof DEFENCE_LAYERS)[number];
+
 export const DEFENCE_PROTECTION_SORTS = [
   'catches_desc',
   'catches_asc',
@@ -47,6 +50,10 @@ export class ListDefenceProtectionsQueryDto {
   @IsOptional()
   @IsIn(DEFENCE_MECHANISMS)
   kind?: DefenceMechanism;
+
+  @IsOptional()
+  @IsIn(DEFENCE_LAYERS)
+  layer?: DefenceLayerFilter;
 
   @IsOptional()
   @IsIn(DEFENCE_SOURCES)

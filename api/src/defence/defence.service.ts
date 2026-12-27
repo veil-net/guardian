@@ -54,6 +54,7 @@ export type DefenceMechanism =
 
 export type DefenceBindingSource = 'guardian' | 'cli';
 export type DefenceCliScope = 'host' | 'overlay';
+export type DefenceLayer = 'active' | 'host';
 
 export interface NodeHostDefenseMetrics {
   bindings: number;
@@ -86,6 +87,7 @@ export interface DefenceBinding {
   kind: DefenceMechanism;
   title: string;
   source: DefenceBindingSource;
+  layer: DefenceLayer;
   managed: boolean;
   bindingId?: string;
   cliScope?: DefenceCliScope;
@@ -124,6 +126,10 @@ export interface DefenceProtectionsPage {
     all: number;
     guardian: number;
     cli: number;
+  };
+  layerCounts: {
+    active: number;
+    host: number;
   };
   hostDefenseByNode: Record<string, NodeHostDefenseMetrics>;
 }
@@ -1025,6 +1031,7 @@ export function buildDefenceBindings(
       kind,
       title: p.name,
       source: 'guardian',
+      layer: 'active',
       managed: true,
       status: ttl.expiring ? 'expiring' : 'active',
       target,
@@ -1097,6 +1104,7 @@ export function buildDefenceBindings(
       kind: e.kind,
       title,
       source: 'cli',
+      layer: 'active',
       managed: false,
       bindingId: e.ruleIds[0] || e.targetKey || undefined,
       cliScope: 'overlay',
@@ -1169,6 +1177,7 @@ export function buildDefenceBindings(
         ? `CLI DNS canary (${ruleLabel})`
         : `CLI ${kind.replace('-', ' ')} (${ruleLabel})`,
       source: 'cli',
+      layer: 'active',
       managed: false,
       bindingId: u.ruleId ?? (targetKey || undefined),
       cliScope: 'overlay',
@@ -1219,6 +1228,7 @@ export function buildDefenceBindings(
       kind,
       title: cb.ruleId,
       source: 'cli',
+      layer: 'host',
       managed: false,
       bindingId: cb.ruleId,
       cliScope: 'host',
@@ -1262,6 +1272,7 @@ export function buildDefenceBindings(
           ? `${unobserved} additional CLI host-defence ${noun}`
           : `${unobserved} active CLI host-defence ${noun}`,
       source: 'cli',
+      layer: 'host',
       managed: false,
       cliScope: 'host',
       cliInspectCmd: 'conflux host-defense',
@@ -1777,6 +1788,7 @@ export class DefenceService {
         page,
         pageSize,
         counts: { all: 0, guardian: 0, cli: 0 },
+        layerCounts: { active: 0, host: 0 },
         hostDefenseByNode: {},
       };
     }
@@ -1793,8 +1805,18 @@ export class DefenceService {
       state.dnsOwnershipKnown,
     );
 
+    const layerCounts = {
+      active: allBindings.filter((b) => b.layer === 'active').length,
+      host: allBindings.filter((b) => b.layer === 'host').length,
+    };
+
+    const layerFiltered =
+      query.layer && query.layer !== 'all'
+        ? allBindings.filter((b) => b.layer === query.layer)
+        : allBindings;
+
     const q = query.q?.trim().toLowerCase() ?? '';
-    const baseFiltered = allBindings.filter((b) => {
+    const baseFiltered = layerFiltered.filter((b) => {
       if (query.kind && b.kind !== query.kind) return false;
       if (query.node && b.nodeId !== query.node) return false;
       if (q) {
@@ -1849,6 +1871,7 @@ export class DefenceService {
       page,
       pageSize,
       counts,
+      layerCounts,
       hostDefenseByNode: state.hostDefenseByNode,
     };
   }
