@@ -202,7 +202,7 @@ $ sudo conflux uninstall --yes
 
 ### Replicated policies, active defense, and temporary access (JIT)
 
-On top of `CAPABILITY_POLICY`, Guardian manages replicated realm policies and time-bounded JIT grants under `/realms/:realmId/policies` and `/realms/:realmId/jit-grants` (Console: **Protect › Policies** and **Protect › Temporary access**):
+On top of `CAPABILITY_POLICY`, Guardian manages replicated realm policies and time-bounded JIT grants under `/realms/:realmId/policies` and `/realms/:realmId/jit-grants` (Console: **Network › Policies** and **Network › Temporary access**, with active deception and traps under **Defence**):
 
 | Kind / Endpoint | Role & scope | Behaviour |
 |---|---|---|
