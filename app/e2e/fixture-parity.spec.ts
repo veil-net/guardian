@@ -872,3 +872,22 @@ test("POST /realms/office/flow-records/search refusals include null ruleId/grant
   expect(nullFilter.status).toBe(200)
   expect(nullFilter.body.records).toEqual([])
 })
+
+test("flow search name filters never match stringified null or undefined values", () => {
+  const api = backend()
+  const fieldAll = api("POST", "/realms/field/flow-records/search", {}, ADMIN)
+  expect(fieldAll.status).toBe(200)
+  expect((fieldAll.body.records as Array<Record<string, unknown>>).some((r) => r.process === null)).toBe(true)
+
+  const fieldNullProcess = api("POST", "/realms/field/flow-records/search", { process: ["null"] }, ADMIN)
+  expect(fieldNullProcess.status).toBe(200)
+  expect(fieldNullProcess.body.records).toEqual([])
+
+  const officeControl = api("POST", "/realms/office/flow-records/search", { process: ["python3"] }, ADMIN)
+  expect(officeControl.status).toBe(200)
+  expect(officeControl.body.records.length).toBeGreaterThan(0)
+
+  const officeUndefinedRule = api("POST", "/realms/office/flow-records/search", { ruleId: ["undefined"] }, ADMIN)
+  expect(officeUndefinedRule.status).toBe(200)
+  expect(officeUndefinedRule.body.records).toEqual([])
+})

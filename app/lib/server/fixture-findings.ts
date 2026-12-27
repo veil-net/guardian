@@ -1319,7 +1319,7 @@ export function createFixtureFindings(
       (q.jitElevated === undefined || Boolean(r.jitElevated) === q.jitElevated) &&
       Object.entries(NAMES).every(([name, field]) => {
         const want = q[name] as string[] | undefined
-        return !want?.length || want.includes(String(r[field]))
+        return !want?.length || (r[field] !== null && r[field] !== undefined && want.includes(String(r[field])))
       })
   }
 
