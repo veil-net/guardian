@@ -69,6 +69,101 @@ const SYSTEM_ACTOR: Actor = {
   sourceAddr: null,
 };
 
+const MAX_POLICY_OPTIMISTIC_RETRIES = 3;
+
+type PolicyRulePlan<R> =
+  { action: 'noop' } | { action: 'delete' } | { action: 'update'; rules: R[] };
+
+function isAllIdpOwned(
+  sourceIdpRuleId: string | null,
+  mappingId: string,
+  origRules: readonly { id?: unknown }[],
+): boolean {
+  return (
+    sourceIdpRuleId === mappingId ||
+    origRules.every((r) => typeof r.id === 'string' && r.id.startsWith('idp-'))
+  );
+}
+
+/** Pure planner for removing a mapping's prefixed rules from an existing policy. */
+export function planMappingRuleRemoval<R extends { id?: unknown }>(input: {
+  origRules: readonly R[];
+  rulePrefix: string;
+  defaultDeny: boolean;
+  sourceIdpRuleId: string | null;
+  mappingId: string;
+  policyLabel: string;
+}): PolicyRulePlan<R> {
+  const retained = input.origRules.filter(
+    (r) => typeof r.id !== 'string' || !r.id.startsWith(input.rulePrefix),
+  );
+  if (retained.length === input.origRules.length) {
+    return { action: 'noop' };
+  }
+  if (retained.length === 0 && input.defaultDeny) {
+    if (
+      !isAllIdpOwned(input.sourceIdpRuleId, input.mappingId, input.origRules)
+    ) {
+      throw new ConflictException(
+        `Cannot delete mapping: target default-deny ${input.policyLabel} would be left empty.`,
+      );
+    }
+    return { action: 'delete' };
+  }
+  if (retained.length === 0 && input.sourceIdpRuleId === input.mappingId) {
+    return { action: 'delete' };
+  }
+  return { action: 'update', rules: retained };
+}
+
+/** Pure planner for merging newly compiled mapping rules into an existing policy. */
+export function planMappingRuleMerge<R extends { id?: unknown }>(input: {
+  origRules: readonly R[];
+  compiledRules: readonly R[];
+  rulePrefix: string;
+  defaultDeny: boolean;
+  sourceIdpRuleId: string | null;
+  mappingId: string;
+  policyLabel: string;
+}): Exclude<PolicyRulePlan<R>, { action: 'noop' }> {
+  const retained = input.origRules.filter(
+    (r) => typeof r.id !== 'string' || !r.id.startsWith(input.rulePrefix),
+  );
+  const merged = [...retained, ...input.compiledRules];
+  if (merged.length === 0 && input.defaultDeny) {
+    if (
+      !isAllIdpOwned(input.sourceIdpRuleId, input.mappingId, input.origRules)
+    ) {
+      throw new ConflictException(
+        `Cannot compile mapping: target default-deny ${input.policyLabel} would be left empty.`,
+      );
+    }
+    return { action: 'delete' };
+  }
+  return { action: 'update', rules: merged };
+}
+
+function mappingPolicyKind(
+  targetKind: 'network-rules' | 'data-acl',
+): 'data-acl' | 'rules' {
+  return targetKind === 'data-acl' ? 'data-acl' : 'rules';
+}
+
+function mappingLockKey(
+  realmId: string,
+  targetKind: 'network-rules' | 'data-acl',
+  targetKey: string,
+): string {
+  return `${realmId}:${mappingPolicyKind(targetKind)}:${targetKey}`;
+}
+
+function isConcurrentPolicyConflict(err: unknown): boolean {
+  return (
+    err instanceof ConflictException &&
+    err.message.includes('changed concurrently')
+  );
+}
+
 export interface IdpCompilePreview {
   mappingId: string;
   realmId: string;
@@ -886,6 +981,21 @@ export class IdpService {
     }
   }
 
+  private async withOptimisticPolicyRetry<T>(fn: () => Promise<T>): Promise<T> {
+    for (let attempt = 1; ; attempt++) {
+      try {
+        return await fn();
+      } catch (err) {
+        if (
+          attempt >= MAX_POLICY_OPTIMISTIC_RETRIES ||
+          !isConcurrentPolicyConflict(err)
+        ) {
+          throw err;
+        }
+      }
+    }
+  }
+
   async updateMapping(
     id: string,
     dto: UpdateIdpPolicyMappingDto,
@@ -898,7 +1008,11 @@ export class IdpService {
       .where(eq(idpPolicyMappings.id, id))
       .limit(1);
     if (!peek) throw new NotFoundException('Policy mapping not found.');
-    const lockKey = `${peek.realmId}:${peek.targetKind}:${peek.targetKey}`;
+    const lockKey = mappingLockKey(
+      peek.realmId,
+      peek.targetKind,
+      peek.targetKey,
+    );
     return this.turns.run(lockKey, async () => {
       const [existing] = await this.db
         .select()
@@ -939,124 +1053,102 @@ export class IdpService {
     if (!mapping) throw new NotFoundException('Policy mapping not found.');
 
     const rulePrefix = `idp-${mapping.id.slice(0, 8)}-`;
-    const lockKey = `${mapping.realmId}:${mapping.targetKind}:${mapping.targetKey}`;
+    const policyKind = mappingPolicyKind(mapping.targetKind);
+    const lockKey = mappingLockKey(
+      mapping.realmId,
+      mapping.targetKind,
+      mapping.targetKey,
+    );
     return this.turns.run(lockKey, async () => {
-      const policyKind =
-        mapping.targetKind === 'data-acl' ? 'data-acl' : 'rules';
-      const [existing] = await this.db
-        .select()
-        .from(realmPolicies)
-        .where(
-          and(
-            eq(realmPolicies.realmId, mapping.realmId),
-            eq(realmPolicies.kind, policyKind),
-            eq(realmPolicies.targetKey, mapping.targetKey),
-            inArray(realmPolicies.status, ['active', 'paused']),
-          ),
-        )
-        .limit(1);
-
-      let removedPolicy = false;
-      if (existing) {
-        if (existing.status === 'paused') {
-          throw new ConflictException(
-            'Cannot delete mapping while its target policy is paused; resume or remove the policy first.',
-          );
-        }
-        if (mapping.targetKind === 'data-acl') {
-          const spec = existing.spec as unknown as DataAclSpec;
-          const orig = Array.isArray(spec.rules) ? spec.rules : [];
-          const retained = orig.filter(
-            (r) => typeof r.id !== 'string' || !r.id.startsWith(rulePrefix),
-          );
-          if (retained.length !== orig.length) {
-            const allIdpOwned =
-              existing.sourceIdpRuleId === mapping.id ||
-              orig.every(
-                (r) => typeof r.id === 'string' && r.id.startsWith('idp-'),
-              );
-            if (retained.length === 0 && spec.defaultDeny !== false) {
-              if (!allIdpOwned) {
-                throw new ConflictException(
-                  'Cannot delete mapping: target default-deny data ACL would be left empty.',
-                );
-              }
+      const { existing, removedPolicy } = await this.withOptimisticPolicyRetry(
+        async () => {
+          const [current] = await this.db
+            .select()
+            .from(realmPolicies)
+            .where(
+              and(
+                eq(realmPolicies.realmId, mapping.realmId),
+                eq(realmPolicies.kind, policyKind),
+                eq(realmPolicies.targetKey, mapping.targetKey),
+                inArray(realmPolicies.status, ['active', 'paused']),
+              ),
+            )
+            .limit(1);
+          if (!current) {
+            return { existing: undefined, removedPolicy: false };
+          }
+          if (current.status === 'paused') {
+            throw new ConflictException(
+              'Cannot delete mapping while its target policy is paused; resume or remove the policy first.',
+            );
+          }
+          const expectedUpdatedAt =
+            current.updatedAt instanceof Date ? current.updatedAt : undefined;
+          if (mapping.targetKind === 'data-acl') {
+            const spec = current.spec as unknown as DataAclSpec;
+            const orig = Array.isArray(spec.rules) ? spec.rules : [];
+            const plan = planMappingRuleRemoval({
+              origRules: orig,
+              rulePrefix,
+              defaultDeny: spec.defaultDeny !== false,
+              sourceIdpRuleId: current.sourceIdpRuleId,
+              mappingId: mapping.id,
+              policyLabel: 'data ACL',
+            });
+            if (plan.action === 'delete') {
               await this.dataNodes.deleteAcl(
                 mapping.realmId,
-                existing.id,
+                current.id,
                 actor,
               );
-              removedPolicy = true;
-            } else if (
-              retained.length === 0 &&
-              existing.sourceIdpRuleId === mapping.id
-            ) {
-              await this.dataNodes.deleteAcl(
-                mapping.realmId,
-                existing.id,
-                actor,
-              );
-              removedPolicy = true;
-            } else {
+              return { existing: current, removedPolicy: true };
+            }
+            if (plan.action === 'update') {
               await this.dataNodes.updateAcl(
                 mapping.realmId,
-                existing.id,
-                { spec: { ...spec, rules: retained } },
+                current.id,
+                { spec: { ...spec, rules: plan.rules } },
                 actor,
                 true,
+                expectedUpdatedAt,
               );
             }
-          }
-        } else {
-          const orig = Array.isArray(existing.spec.rules)
-            ? (existing.spec.rules as Array<Record<string, unknown>>)
-            : [];
-          const retained = orig.filter(
-            (r) => typeof r.id !== 'string' || !r.id.startsWith(rulePrefix),
-          );
-          if (retained.length !== orig.length) {
-            const allIdpOwned =
-              existing.sourceIdpRuleId === mapping.id ||
-              orig.every(
-                (r) => typeof r.id === 'string' && r.id.startsWith('idp-'),
-              );
-            if (retained.length === 0 && existing.spec.defaultDeny !== false) {
-              if (!allIdpOwned) {
-                throw new ConflictException(
-                  'Cannot delete mapping: target default-deny network rules policy would be left empty.',
-                );
-              }
+          } else {
+            const orig = Array.isArray(current.spec.rules)
+              ? (current.spec.rules as Array<Record<string, unknown>>)
+              : [];
+            const plan = planMappingRuleRemoval({
+              origRules: orig,
+              rulePrefix,
+              defaultDeny: current.spec.defaultDeny !== false,
+              sourceIdpRuleId: current.sourceIdpRuleId,
+              mappingId: mapping.id,
+              policyLabel: 'network rules policy',
+            });
+            if (plan.action === 'delete') {
               await this.policies.remove(
                 mapping.realmId,
-                existing.id,
+                current.id,
                 actor,
                 true,
               );
-              removedPolicy = true;
-            } else if (
-              retained.length === 0 &&
-              existing.sourceIdpRuleId === mapping.id
-            ) {
-              await this.policies.remove(
-                mapping.realmId,
-                existing.id,
-                actor,
-                true,
-              );
-              removedPolicy = true;
-            } else {
+              return { existing: current, removedPolicy: true };
+            }
+            if (plan.action === 'update') {
               await this.policies.update(
                 mapping.realmId,
-                existing.id,
-                { spec: { ...existing.spec, rules: retained } },
+                current.id,
+                { spec: { ...current.spec, rules: plan.rules } },
                 actor,
                 true,
                 false,
+                expectedUpdatedAt,
               );
             }
           }
-        }
-      }
+          return { existing: current, removedPolicy: false };
+        },
+      );
 
       if (
         existing &&
@@ -1137,7 +1229,11 @@ export class IdpService {
       };
     }
 
-    const lockKey = `${peek.realmId}:${peek.targetKind}:${peek.targetKey}`;
+    const lockKey = mappingLockKey(
+      peek.realmId,
+      peek.targetKind,
+      peek.targetKey,
+    );
     return this.turns.run(lockKey, async () => {
       const [mapping] = await this.db
         .select()
@@ -1172,87 +1268,94 @@ export class IdpService {
           }),
         );
 
-        const [existing] = await this.db
-          .select()
-          .from(realmPolicies)
-          .where(
-            and(
-              eq(realmPolicies.realmId, mapping.realmId),
-              eq(realmPolicies.kind, 'data-acl'),
-              eq(realmPolicies.targetKey, mapping.targetKey),
-              inArray(realmPolicies.status, ['active', 'paused']),
-            ),
-          )
-          .limit(1);
+        await this.withOptimisticPolicyRetry(async () => {
+          const [existing] = await this.db
+            .select()
+            .from(realmPolicies)
+            .where(
+              and(
+                eq(realmPolicies.realmId, mapping.realmId),
+                eq(realmPolicies.kind, 'data-acl'),
+                eq(realmPolicies.targetKey, mapping.targetKey),
+                inArray(realmPolicies.status, ['active', 'paused']),
+              ),
+            )
+            .limit(1);
 
-        if (existing) {
-          if (existing.status === 'paused') {
-            throw new ConflictException(
-              'Target data ACL is paused; resume it before compiling.',
-            );
-          }
-          const existingSpec = existing.spec as unknown as DataAclSpec;
-          const origRules = Array.isArray(existingSpec.rules)
-            ? existingSpec.rules
-            : [];
-          const retainedRules = origRules.filter(
-            (r) => typeof r.id !== 'string' || !r.id.startsWith(rulePrefix),
-          );
-          const mergedRules = [...retainedRules, ...compiledRules];
-          if (mergedRules.length === 0 && existingSpec.defaultDeny !== false) {
-            const allIdpOwned =
-              existing.sourceIdpRuleId === mapping.id ||
-              origRules.every(
-                (r) => typeof r.id === 'string' && r.id.startsWith('idp-'),
-              );
-            if (!allIdpOwned) {
+          if (existing) {
+            if (existing.status === 'paused') {
               throw new ConflictException(
-                'Cannot compile mapping: target default-deny data ACL would be left empty.',
+                'Target data ACL is paused; resume it before compiling.',
               );
             }
-            await this.dataNodes.deleteAcl(mapping.realmId, existing.id, actor);
+            const existingSpec = existing.spec as unknown as DataAclSpec;
+            const origRules = Array.isArray(existingSpec.rules)
+              ? existingSpec.rules
+              : [];
+            const plan = planMappingRuleMerge({
+              origRules,
+              compiledRules,
+              rulePrefix,
+              defaultDeny: existingSpec.defaultDeny !== false,
+              sourceIdpRuleId: existing.sourceIdpRuleId,
+              mappingId: mapping.id,
+              policyLabel: 'data ACL',
+            });
+            if (plan.action === 'delete') {
+              await this.dataNodes.deleteAcl(
+                mapping.realmId,
+                existing.id,
+                actor,
+              );
+            } else {
+              const mergedSpec: DataAclSpec = {
+                ...existingSpec,
+                id: existingSpec.id || baseId,
+                bucket: mapping.targetKey,
+                rules: plan.rules,
+              };
+              await this.dataNodes.updateAcl(
+                mapping.realmId,
+                existing.id,
+                { spec: mergedSpec },
+                actor,
+                true,
+                existing.updatedAt instanceof Date
+                  ? existing.updatedAt
+                  : undefined,
+              );
+            }
+          } else if (compiledRules.length === 0) {
+            // Do not create an empty defaultDeny=true ACL that could cause an outage.
           } else {
-            const mergedSpec: DataAclSpec = {
-              ...existingSpec,
-              id: existingSpec.id || baseId,
+            const spec: DataAclSpec = {
+              id: baseId,
               bucket: mapping.targetKey,
-              rules: mergedRules,
+              defaultDeny: validated.defaultDeny,
+              rules: compiledRules,
+              residencyTaints: [],
+              residencyRealms: [],
+              canaryBucket: false,
+              canaryPrefixes: [],
+              requireJitDekWrap: validated.requireJitDekWrap,
+              opsPerSec: 0,
+              maxConcurrentStreams: 0,
             };
-            await this.dataNodes.updateAcl(
+            const created = await this.dataNodes.createAcl(
               mapping.realmId,
-              existing.id,
-              { spec: mergedSpec },
+              {
+                name: `IdP mapped ${mapping.targetKey || 'default'} ACL`,
+                spec,
+              },
               actor,
               true,
             );
+            await this.db
+              .update(realmPolicies)
+              .set({ sourceIdpRuleId: mapping.id })
+              .where(eq(realmPolicies.id, created.id));
           }
-        } else if (compiledRules.length === 0) {
-          // Do not create an empty defaultDeny=true ACL that could cause an outage.
-        } else {
-          const spec: DataAclSpec = {
-            id: baseId,
-            bucket: mapping.targetKey,
-            defaultDeny: validated.defaultDeny,
-            rules: compiledRules,
-            residencyTaints: [],
-            residencyRealms: [],
-            canaryBucket: false,
-            canaryPrefixes: [],
-            requireJitDekWrap: validated.requireJitDekWrap,
-            opsPerSec: 0,
-            maxConcurrentStreams: 0,
-          };
-          const created = await this.dataNodes.createAcl(
-            mapping.realmId,
-            { name: `IdP mapped ${mapping.targetKey || 'default'} ACL`, spec },
-            actor,
-            true,
-          );
-          await this.db
-            .update(realmPolicies)
-            .set({ sourceIdpRuleId: mapping.id })
-            .where(eq(realmPolicies.id, created.id));
-        }
+        });
       } else {
         const dstPrefix = validated.dstPrefix ?? '';
         const dstKind: 'prefix' | 'any' = dstPrefix ? 'prefix' : 'any';
@@ -1269,86 +1372,86 @@ export class IdpService {
           priority: validated.priority,
         }));
 
-        const [existing] = await this.db
-          .select()
-          .from(realmPolicies)
-          .where(
-            and(
-              eq(realmPolicies.realmId, mapping.realmId),
-              eq(realmPolicies.kind, 'rules'),
-              eq(realmPolicies.targetKey, mapping.targetKey),
-              inArray(realmPolicies.status, ['active', 'paused']),
-            ),
-          )
-          .limit(1);
+        await this.withOptimisticPolicyRetry(async () => {
+          const [existing] = await this.db
+            .select()
+            .from(realmPolicies)
+            .where(
+              and(
+                eq(realmPolicies.realmId, mapping.realmId),
+                eq(realmPolicies.kind, 'rules'),
+                eq(realmPolicies.targetKey, mapping.targetKey),
+                inArray(realmPolicies.status, ['active', 'paused']),
+              ),
+            )
+            .limit(1);
 
-        if (existing) {
-          if (existing.status === 'paused') {
-            throw new ConflictException(
-              'Target network rules policy is paused; resume it before compiling.',
-            );
-          }
-          const existingRules = Array.isArray(existing.spec.rules)
-            ? (existing.spec.rules as Array<Record<string, unknown>>)
-            : [];
-          const retainedRules = existingRules.filter(
-            (r) => typeof r.id !== 'string' || !r.id.startsWith(rulePrefix),
-          );
-          const mergedRules = [...retainedRules, ...compiledRules];
-          if (mergedRules.length === 0 && existing.spec.defaultDeny !== false) {
-            const allIdpOwned =
-              existing.sourceIdpRuleId === mapping.id ||
-              existingRules.every(
-                (r) => typeof r.id === 'string' && r.id.startsWith('idp-'),
-              );
-            if (!allIdpOwned) {
+          if (existing) {
+            if (existing.status === 'paused') {
               throw new ConflictException(
-                'Cannot compile mapping: target default-deny network rules policy would be left empty.',
+                'Target network rules policy is paused; resume it before compiling.',
               );
             }
-            await this.policies.remove(
-              mapping.realmId,
-              existing.id,
-              actor,
-              true,
-            );
+            const existingRules = Array.isArray(existing.spec.rules)
+              ? (existing.spec.rules as Array<Record<string, unknown>>)
+              : [];
+            const plan = planMappingRuleMerge({
+              origRules: existingRules,
+              compiledRules,
+              rulePrefix,
+              defaultDeny: existing.spec.defaultDeny !== false,
+              sourceIdpRuleId: existing.sourceIdpRuleId,
+              mappingId: mapping.id,
+              policyLabel: 'network rules policy',
+            });
+            if (plan.action === 'delete') {
+              await this.policies.remove(
+                mapping.realmId,
+                existing.id,
+                actor,
+                true,
+              );
+            } else {
+              const mergedSpec = {
+                ...existing.spec,
+                rules: plan.rules,
+              };
+              await this.policies.update(
+                mapping.realmId,
+                existing.id,
+                { spec: mergedSpec },
+                actor,
+                true,
+                false,
+                existing.updatedAt instanceof Date
+                  ? existing.updatedAt
+                  : undefined,
+              );
+            }
+          } else if (compiledRules.length === 0) {
+            // Do not create an empty defaultDeny=true ruleset that could cause an outage.
           } else {
-            const mergedSpec = {
-              ...existing.spec,
-              rules: mergedRules,
+            const spec = {
+              defaultDeny: validated.defaultDeny,
+              rules: compiledRules,
             };
-            await this.policies.update(
+            const created = await this.policies.create(
               mapping.realmId,
-              existing.id,
-              { spec: mergedSpec },
+              {
+                kind: 'rules',
+                name: `IdP rules (${baseId})`,
+                spec,
+              },
               actor,
               true,
               false,
             );
+            await this.db
+              .update(realmPolicies)
+              .set({ sourceIdpRuleId: mapping.id })
+              .where(eq(realmPolicies.id, created.id));
           }
-        } else if (compiledRules.length === 0) {
-          // Do not create an empty defaultDeny=true ruleset that could cause an outage.
-        } else {
-          const spec = {
-            defaultDeny: validated.defaultDeny,
-            rules: compiledRules,
-          };
-          const created = await this.policies.create(
-            mapping.realmId,
-            {
-              kind: 'rules',
-              name: `IdP rules (${baseId})`,
-              spec,
-            },
-            actor,
-            true,
-            false,
-          );
-          await this.db
-            .update(realmPolicies)
-            .set({ sourceIdpRuleId: mapping.id })
-            .where(eq(realmPolicies.id, created.id));
-        }
+        });
       }
 
       await this.db

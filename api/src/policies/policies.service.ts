@@ -453,6 +453,7 @@ export class PoliciesService
     actor: Actor,
     includeTaints: boolean,
     canRedirect: boolean,
+    expectedUpdatedAt?: Date,
   ): Promise<PolicyView> {
     const existing = await this.findRow(realmId, policyId);
     if (!existing || existing.status === 'deleted') {
@@ -465,6 +466,7 @@ export class PoliciesService
       actor,
       includeTaints,
       canRedirect,
+      expectedUpdatedAt,
     );
   }
 
@@ -475,6 +477,7 @@ export class PoliciesService
     actor: Actor,
     includeTaints: boolean,
     canRedirect: boolean,
+    expectedUpdatedAt?: Date,
   ): Promise<PolicyView> {
     if (loaded.kind === 'redirect' && !canRedirect) {
       throw new ForbiddenException(
@@ -488,6 +491,15 @@ export class PoliciesService
         const existing = await this.findRow(realmId, loaded.id);
         if (!existing || existing.status === 'deleted') {
           throw new NotFoundException('Policy not found.');
+        }
+        if (
+          expectedUpdatedAt &&
+          existing.updatedAt instanceof Date &&
+          existing.updatedAt.getTime() !== expectedUpdatedAt.getTime()
+        ) {
+          throw new ConflictException(
+            'Policy changed concurrently; please refresh and retry.',
+          );
         }
         if (
           existing.status === 'expired' ||
@@ -611,6 +623,10 @@ export class PoliciesService
               updatedByUsername: actor.username,
             },
             ['active', 'paused'],
+            expectedUpdatedAt ??
+              (existing.updatedAt instanceof Date
+                ? existing.updatedAt
+                : undefined),
           );
         } catch (dbError) {
           if (wireChanged) {
@@ -1785,14 +1801,19 @@ export class PoliciesService
     policyId: string,
     patch: Partial<typeof realmPolicies.$inferInsert>,
     allowedStatuses?: readonly RealmPolicyStatus[],
+    expectedUpdatedAt?: Date,
   ): Promise<RealmPolicyRow | null> {
     const statusCond = allowedStatuses
       ? inArray(realmPolicies.status, [...allowedStatuses])
       : ne(realmPolicies.status, 'deleted');
+    const conds = [eq(realmPolicies.id, policyId), statusCond];
+    if (expectedUpdatedAt) {
+      conds.push(eq(realmPolicies.updatedAt, expectedUpdatedAt));
+    }
     const [updated] = await this.db
       .update(realmPolicies)
       .set({ ...patch, updatedAt: new Date() })
-      .where(and(eq(realmPolicies.id, policyId), statusCond))
+      .where(and(...conds))
       .returning();
     return updated ?? null;
   }

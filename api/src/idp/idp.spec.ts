@@ -2,6 +2,7 @@ import { createHmac } from 'node:crypto';
 
 import {
   BadRequestException,
+  ConflictException,
   ServiceUnavailableException,
   UnauthorizedException,
 } from '@nestjs/common';
@@ -21,7 +22,11 @@ import { toIdpConnectorView, toSiemForwarderView } from './idp.dto';
 import { IdpController } from './idp.controller';
 import { IdpInboundController } from './idp-inbound.controller';
 import { IdpEventsService } from './idp-events.service';
-import { IdpService } from './idp.service';
+import {
+  IdpService,
+  planMappingRuleMerge,
+  planMappingRuleRemoval,
+} from './idp.service';
 import { SiemExportService } from './siem-export.service';
 import * as idpAdapter from './idp.adapter';
 import * as idpUrl from './idp.url';
@@ -1228,5 +1233,162 @@ describe('IdP enforcement retry after transient failure', () => {
     expect(connector.syncCursor).toBe('cursor-2');
     expect(second.connector.lastSyncStatus).toBe('ok');
     expect(quarantine).toHaveBeenCalledTimes(4);
+  });
+});
+
+describe('IdP compileMapping/deleteMapping optimistic concurrency', () => {
+  const actor = { subject: 'admin', username: 'admin', sourceAddr: null };
+  const config = {
+    getOrThrow: (k: string) => {
+      if (k === 'guardian.idpConnectors') return true;
+      throw new Error(k);
+    },
+  } as unknown as ConfigService;
+
+  it('passes expectedUpdatedAt and retries on concurrent operator update instead of silently overwriting manual rules', async () => {
+    const mapping = {
+      id: '33333333-3333-4333-8333-333333333333',
+      connectorId: '11111111-1111-4111-8111-111111111111',
+      realmId: '22222222-2222-4222-8222-222222222222',
+      groupName: 'secops',
+      targetKind: 'network-rules' as const,
+      targetKey: '',
+      enabled: true,
+      specTemplate: { action: 'allow', priority: 100 },
+    };
+    const link = {
+      id: '66666666-6666-4666-8666-666666666666',
+      connectorId: mapping.connectorId,
+      realmId: mapping.realmId,
+      nodeId: '77777777-7777-4777-8777-777777777777',
+      anchorId: `anchor${'a'.repeat(51)}q`,
+      groups: ['secops'],
+      postureState: 'compliant',
+      userDisabled: false,
+    };
+
+    const t1 = new Date('2026-01-01T00:00:01.000Z');
+    const t2 = new Date('2026-01-01T00:00:02.000Z');
+    const policyRow = {
+      id: '44444444-4444-4444-8444-444444444444',
+      realmId: mapping.realmId,
+      kind: 'rules',
+      targetKey: '',
+      status: 'active',
+      sourceIdpRuleId: null,
+      updatedAt: t1,
+      spec: {
+        defaultDeny: true,
+        rules: [{ id: 'manual-1', action: 'allow' }],
+      },
+    };
+
+    let policySelects = 0;
+    const db = {
+      select: () => ({
+        from: () => ({
+          where: () => {
+            // resolveMappingAnchors has no .limit(); mapping & realmPolicies have .limit(1)
+            const p = Promise.resolve([link]);
+            return Object.assign(p, {
+              limit: () => {
+                policySelects++;
+                // Calls 1 & 2 are mapping peek & mapping load inside turns; call 3+ is realmPolicies
+                if (policySelects <= 2) return Promise.resolve([mapping]);
+                return Promise.resolve([
+                  {
+                    ...policyRow,
+                    spec: {
+                      ...policyRow.spec,
+                      rules: [...policyRow.spec.rules],
+                    },
+                  },
+                ]);
+              },
+            });
+          },
+        }),
+      }),
+      update: () => ({
+        set: () => ({
+          where: () => Promise.resolve(undefined),
+        }),
+      }),
+    } as unknown as Database;
+
+    let firstUpdate = true;
+    const policiesUpdate = jest.fn(
+      (
+        _realmId: string,
+        _policyId: string,
+        dto: { spec?: { rules?: Array<{ id: string }> } },
+        _actor: unknown,
+        _includeTaints: boolean,
+        _canRedirect: boolean,
+        expectedUpdatedAt?: Date,
+      ) => {
+        // Simulate a concurrent operator update that landed right after IdP read t1.
+        if (firstUpdate) {
+          firstUpdate = false;
+          policyRow.spec.rules.push({
+            id: 'manual-concurrent',
+            action: 'allow',
+          });
+          policyRow.updatedAt = t2;
+        }
+        if (
+          expectedUpdatedAt &&
+          expectedUpdatedAt.getTime() !== policyRow.updatedAt.getTime()
+        ) {
+          return Promise.reject(
+            new ConflictException(
+              'Policy changed concurrently; please refresh and retry.',
+            ),
+          );
+        }
+        policyRow.spec = dto.spec as typeof policyRow.spec;
+        return Promise.resolve({ id: policyRow.id });
+      },
+    );
+
+    const svc = new IdpService(
+      db,
+      config,
+      {} as SealService,
+      { update: policiesUpdate } as unknown as PoliciesService,
+      {} as DataNodesService,
+      {
+        record: jest.fn(() => Promise.resolve()),
+      } as unknown as ControlEventsService,
+    );
+
+    await svc.compileMapping(mapping.id, actor, false);
+
+    // Must have passed expectedUpdatedAt, retried after the concurrent conflict,
+    // and preserved manual-concurrent alongside manual-1 and the compiled idp rule.
+    expect(policiesUpdate).toHaveBeenCalledTimes(2);
+    expect(policiesUpdate.mock.calls[0][6]).toEqual(t1);
+    expect(policiesUpdate.mock.calls[1][6]).toEqual(t2);
+    expect(policyRow.spec.rules.map((r) => r.id)).toEqual([
+      'manual-1',
+      'manual-concurrent',
+      'idp-33333333-1',
+    ]);
+  });
+
+  it('preserves deleteMapping vs compileMapping defaultDeny=false semantics in pure rule planners', () => {
+    const base = {
+      origRules: [{ id: 'idp-33333333-1' }],
+      rulePrefix: 'idp-33333333-',
+      defaultDeny: false,
+      sourceIdpRuleId: '33333333-3333-4333-8333-333333333333',
+      mappingId: '33333333-3333-4333-8333-333333333333',
+      policyLabel: 'data ACL',
+    };
+    expect(planMappingRuleRemoval(base)).toEqual({ action: 'delete' });
+    expect(planMappingRuleMerge({ ...base, compiledRules: [] })).toEqual({
+      action: 'update',
+      rules: [],
+    });
   });
 });
