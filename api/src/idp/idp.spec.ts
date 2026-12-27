@@ -3964,6 +3964,75 @@ describe('IdP upsertIdentityLink pending flags and cae_revoked re-enforcement', 
     expect(state.stored?.revocationEnforcementPending).toBe(true);
   });
 
+  const pgDialect = new PgDialect();
+  type MockLinkRow = {
+    id: string;
+    postureState: string;
+    userDisabled: boolean;
+    revocationEnforcementPending: boolean;
+    postureEnforcementPending: boolean;
+    [key: string]: unknown;
+  };
+  const evalLinkSqlExpr = (expr: SQL, row: MockLinkRow): unknown => {
+    const { sql: raw, params } = pgDialect.sqlToQuery(expr);
+    if (params.length > 0) {
+      throw new Error(`Unexpected SQL params in link patch: ${raw}`);
+    }
+    const normalized = raw.replace(/\s+/g, ' ').trim();
+    switch (normalized) {
+      case 'CASE WHEN "idp_identity_links"."user_disabled" THEN "idp_identity_links"."revocation_enforcement_pending" ELSE false END':
+        return row.userDisabled ? row.revocationEnforcementPending : false;
+      case 'CASE WHEN "idp_identity_links"."posture_state" = \'non_compliant\' THEN "idp_identity_links"."posture_enforcement_pending" ELSE false END':
+        return row.postureState === 'non_compliant'
+          ? row.postureEnforcementPending
+          : false;
+      case 'CASE WHEN "idp_identity_links"."user_disabled" THEN false ELSE "idp_identity_links"."posture_enforcement_pending" END':
+        return row.userDisabled ? false : row.postureEnforcementPending;
+      case 'CASE WHEN "idp_identity_links"."user_disabled" AND NOT "idp_identity_links"."revocation_enforcement_pending" THEN false ELSE "idp_identity_links"."posture_enforcement_pending" END':
+        return row.userDisabled && !row.revocationEnforcementPending
+          ? false
+          : row.postureEnforcementPending;
+      case 'CASE WHEN "idp_identity_links"."user_disabled" AND NOT "idp_identity_links"."revocation_enforcement_pending" THEN false ELSE true END':
+        return row.userDisabled && !row.revocationEnforcementPending
+          ? false
+          : true;
+      default:
+        throw new Error(`Unrecognized SQL expression in link patch: ${raw}`);
+    }
+  };
+  const applyLinkUpdate = (
+    rows: MockLinkRow[],
+    patch: Record<string, unknown>,
+    cond: SQL,
+    onApplied?: (
+      target: MockLinkRow,
+      evaluated: Record<string, unknown>,
+    ) => void,
+  ): MockLinkRow => {
+    const { sql: whereSql, params } = pgDialect.sqlToQuery(cond);
+    const normalizedWhere = whereSql.replace(/\s+/g, ' ').trim();
+    if (
+      normalizedWhere !== '"idp_identity_links"."id" = $1' ||
+      params.length !== 1 ||
+      typeof params[0] !== 'string'
+    ) {
+      throw new Error(
+        `Unrecognized WHERE clause in link update: ${whereSql} (params=${JSON.stringify(params)})`,
+      );
+    }
+    const target = rows.find((r) => r.id === params[0]);
+    if (!target) {
+      throw new Error(`No mock link row found for id=${params[0]}`);
+    }
+    const evaluated: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(patch)) {
+      evaluated[k] = is(v, SQL) ? evalLinkSqlExpr(v, target) : v;
+    }
+    Object.assign(target, evaluated);
+    onApplied?.(target, evaluated);
+    return target;
+  };
+
   it('clears stale pending flags and handles mirror/clear branch in pendingLinks during syncConnector', async () => {
     const connector = {
       id: '11111111-1111-4111-8111-111111111111',
@@ -4088,24 +4157,21 @@ describe('IdP upsertIdentityLink pending flags and cae_revoked re-enforcement', 
         }),
       }),
       update: (table: unknown) => ({
-        set: (patch: Record<string, unknown>) => {
-          const idx = Object.keys(updatePatches).length;
-          if (table === idpIdentityLinks) {
-            const target = links[idx];
-            if (target) {
-              updatePatches[target.id] = patch;
-              Object.assign(target, patch);
+        set: (patch: Record<string, unknown>) => ({
+          where: (cond: SQL) => {
+            if (table === idpIdentityLinks) {
+              applyLinkUpdate(links, patch, cond, (target, evaluated) => {
+                updatePatches[target.id] = evaluated;
+              });
             }
-          }
-          return {
-            where: () => ({
+            return {
               returning: () =>
                 Promise.resolve([
                   { ...connector, syncCursor: patch.syncCursor },
                 ]),
-            }),
-          };
-        },
+            };
+          },
+        }),
       }),
     } as unknown as Database;
 
@@ -4171,20 +4237,21 @@ describe('IdP upsertIdentityLink pending flags and cae_revoked re-enforcement', 
         }),
       }),
       update: (table: unknown) => ({
-        set: (patch: Record<string, unknown>) => {
-          if (table === idpIdentityLinks) {
-            mirrorPatches.push(patch);
-            Object.assign(links[3], patch);
-          }
-          return {
-            where: () => ({
+        set: (patch: Record<string, unknown>) => ({
+          where: (cond: SQL) => {
+            if (table === idpIdentityLinks) {
+              applyLinkUpdate([links[3]], patch, cond, (_target, evaluated) => {
+                mirrorPatches.push(evaluated);
+              });
+            }
+            return {
               returning: () =>
                 Promise.resolve([
                   { ...connector, syncCursor: patch.syncCursor },
                 ]),
-            }),
-          };
-        },
+            };
+          },
+        }),
       }),
     } as unknown as Database;
     const svc2 = new IdpService(
@@ -4275,19 +4342,19 @@ describe('IdP upsertIdentityLink pending flags and cae_revoked re-enforcement', 
         }),
       }),
       update: (table: unknown) => ({
-        set: (patch: Record<string, unknown>) => {
-          if (table === idpIdentityLinks) {
-            Object.assign(stored, patch);
-          }
-          return {
-            where: () => ({
+        set: (patch: Record<string, unknown>) => ({
+          where: (cond: SQL) => {
+            if (table === idpIdentityLinks) {
+              applyLinkUpdate([stored], patch, cond);
+            }
+            return {
               returning: () =>
                 Promise.resolve([
                   { ...connector, syncCursor: patch.syncCursor },
                 ]),
-            }),
-          };
-        },
+            };
+          },
+        }),
       }),
     } as unknown as Database;
 
@@ -4406,7 +4473,6 @@ describe('IdP upsertIdentityLink pending flags and cae_revoked re-enforcement', 
     } as unknown as ReturnType<typeof idpAdapter.createIdpAdapter>);
 
     let linkSelectIdx = 0;
-    let linkUpdateIdx = 0;
     const db = {
       select: () => ({
         from: (table: unknown) => ({
@@ -4432,18 +4498,16 @@ describe('IdP upsertIdentityLink pending flags and cae_revoked re-enforcement', 
         }),
       }),
       update: (table: unknown) => ({
-        set: (patch: Record<string, unknown>) => {
-          if (table === idpIdentityLinks) {
-            const target = linkUpdateIdx === 0 ? matchedLink : unmatchedLink;
-            linkUpdateIdx++;
-            Object.assign(target, patch);
-          }
-          return {
-            where: () => ({
+        set: (patch: Record<string, unknown>) => ({
+          where: (cond: SQL) => {
+            if (table === idpIdentityLinks) {
+              applyLinkUpdate([matchedLink, unmatchedLink], patch, cond);
+            }
+            return {
               returning: () => Promise.resolve([{ ...connector }]),
-            }),
-          };
-        },
+            };
+          },
+        }),
       }),
     } as unknown as Database;
 
@@ -4477,5 +4541,419 @@ describe('IdP upsertIdentityLink pending flags and cae_revoked re-enforcement', 
     expect(matchedLink.postureState).toBe('non_compliant');
     expect(matchedLink.postureEnforcementPending).toBe(false);
     expect(unmatchedLink.postureEnforcementPending).toBe(false);
+  });
+
+  it('preserves concurrent revocation write while matched loop awaits non_compliant enforcement under degraded sync', async () => {
+    const connector = {
+      id: '11111111-1111-4111-8111-111111111111',
+      kind: 'entra',
+      enabled: true,
+      issuerUrl: null,
+      tenantId: 'tenant-1',
+      graphBaseUrl: 'https://graph.microsoft.com',
+      clientId: 'client-1',
+      sealedClientSecret: null,
+      sealedWebhookSecret: null,
+      sealedScimToken: null,
+      syncCursor: 'cursor-1',
+      autoQuarantineOnNonCompliant: true,
+      autoBlockOnRevoke: true,
+      autoRotateKeysOnRevoke: false,
+      lastSyncAt: null,
+      lastSyncStatus: 'ok',
+      lastSyncError: null,
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    };
+    const stored: MockLinkRow = {
+      id: 'link-matched-degraded-race',
+      connectorId: connector.id,
+      realmId: 'r-1',
+      nodeId: 'n-1',
+      anchorId: 'a-1',
+      externalUserId: 'u-1',
+      upn: 'u1@example.com',
+      externalDeviceId: 'd-1',
+      groups: [],
+      postureState: 'non_compliant',
+      userDisabled: false,
+      revocationEnforcementPending: false,
+      postureEnforcementPending: true,
+    };
+    jest.spyOn(idpAdapter, 'createIdpAdapter').mockReturnValue({
+      syncIdentities: jest.fn(() =>
+        Promise.resolve({
+          identities: [
+            {
+              externalUserId: 'u-1',
+              upn: 'u1@example.com',
+              externalDeviceId: 'd-1',
+              groups: [],
+              postureState: 'compliant',
+              userDisabled: false,
+            },
+          ],
+          nextCursor: 'cursor-1',
+          degraded: true,
+          error: 'partial graph failure',
+        }),
+      ),
+    } as unknown as ReturnType<typeof idpAdapter.createIdpAdapter>);
+
+    let selectIdx = 0;
+    const db = {
+      select: () => ({
+        from: (table: unknown) => ({
+          where: () => {
+            if (table === idpConnectors) {
+              return { limit: () => Promise.resolve([{ ...connector }]) };
+            }
+            if (table === idpIdentityLinks) {
+              selectIdx++;
+              if (selectIdx === 1) return Promise.resolve([{ ...stored }]);
+              return Promise.resolve([]);
+            }
+            return Promise.resolve([]);
+          },
+        }),
+      }),
+      update: (table: unknown) => ({
+        set: (patch: Record<string, unknown>) => ({
+          where: (cond: SQL) => {
+            if (table === idpIdentityLinks) {
+              applyLinkUpdate([stored], patch, cond);
+            }
+            return {
+              returning: () => Promise.resolve([{ ...connector }]),
+            };
+          },
+        }),
+      }),
+    } as unknown as Database;
+
+    const svc = new IdpService(
+      db,
+      config,
+      { open: () => 'secret' } as unknown as SealService,
+      {} as PoliciesService,
+      {} as DataNodesService,
+      {
+        record: jest.fn(() => Promise.resolve()),
+      } as unknown as ControlEventsService,
+    );
+
+    const enforce = jest.fn(() => {
+      // Concurrent webhook disables user and fails revocation enforcement.
+      stored.userDisabled = true;
+      stored.revocationEnforcementPending = true;
+      return Promise.resolve(true);
+    });
+
+    await svc.syncConnector(
+      connector.id,
+      { subject: 'admin', username: 'admin', sourceAddr: null },
+      enforce,
+    );
+
+    expect(enforce).toHaveBeenCalledTimes(1);
+    expect(enforce).toHaveBeenCalledWith(
+      { realmId: 'r-1', nodeId: 'n-1', kind: 'non_compliant' },
+      expect.objectContaining({ id: connector.id }),
+    );
+    expect(stored.postureEnforcementPending).toBe(false);
+    expect(stored.userDisabled).toBe(true);
+    expect(stored.revocationEnforcementPending).toBe(true);
+  });
+
+  it('preserves concurrent posture write while matched loop awaits user_disabled enforcement', async () => {
+    const connector = {
+      id: '11111111-1111-4111-8111-111111111111',
+      kind: 'entra',
+      enabled: true,
+      issuerUrl: null,
+      tenantId: 'tenant-1',
+      graphBaseUrl: 'https://graph.microsoft.com',
+      clientId: 'client-1',
+      sealedClientSecret: null,
+      sealedWebhookSecret: null,
+      sealedScimToken: null,
+      syncCursor: 'cursor-1',
+      autoQuarantineOnNonCompliant: true,
+      autoBlockOnRevoke: true,
+      autoRotateKeysOnRevoke: false,
+      lastSyncAt: null,
+      lastSyncStatus: 'ok',
+      lastSyncError: null,
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    };
+    const stored: MockLinkRow = {
+      id: 'link-matched-rev-race',
+      connectorId: connector.id,
+      realmId: 'r-1',
+      nodeId: 'n-1',
+      anchorId: 'a-1',
+      externalUserId: 'u-1',
+      upn: 'u1@example.com',
+      externalDeviceId: 'd-1',
+      groups: [],
+      postureState: 'compliant',
+      userDisabled: false,
+      revocationEnforcementPending: false,
+      postureEnforcementPending: false,
+    };
+    jest.spyOn(idpAdapter, 'createIdpAdapter').mockReturnValue({
+      syncIdentities: jest.fn(() =>
+        Promise.resolve({
+          identities: [
+            {
+              externalUserId: 'u-1',
+              upn: 'u1@example.com',
+              externalDeviceId: 'd-1',
+              groups: [],
+              postureState: 'compliant',
+              userDisabled: true,
+            },
+          ],
+          nextCursor: 'cursor-2',
+          degraded: false,
+          error: null,
+        }),
+      ),
+    } as unknown as ReturnType<typeof idpAdapter.createIdpAdapter>);
+
+    let selectIdx = 0;
+    const db = {
+      select: () => ({
+        from: (table: unknown) => ({
+          where: () => {
+            if (table === idpConnectors) {
+              return { limit: () => Promise.resolve([{ ...connector }]) };
+            }
+            if (table === idpIdentityLinks) {
+              selectIdx++;
+              if (selectIdx === 1) return Promise.resolve([{ ...stored }]);
+              return Promise.resolve([]);
+            }
+            return Promise.resolve([]);
+          },
+        }),
+      }),
+      update: (table: unknown) => ({
+        set: (patch: Record<string, unknown>) => ({
+          where: (cond: SQL) => {
+            if (table === idpIdentityLinks) {
+              applyLinkUpdate([stored], patch, cond);
+            }
+            return {
+              returning: () => Promise.resolve([{ ...connector }]),
+            };
+          },
+        }),
+      }),
+    } as unknown as Database;
+
+    const svc = new IdpService(
+      db,
+      config,
+      { open: () => 'secret' } as unknown as SealService,
+      {} as PoliciesService,
+      {} as DataNodesService,
+      {
+        record: jest.fn(() => Promise.resolve()),
+      } as unknown as ControlEventsService,
+    );
+
+    const enforce = jest.fn(() => {
+      // Concurrent webhook marks device non-compliant with posture enforcement pending.
+      stored.postureState = 'non_compliant';
+      stored.postureEnforcementPending = true;
+      return Promise.resolve(true);
+    });
+
+    await svc.syncConnector(
+      connector.id,
+      { subject: 'admin', username: 'admin', sourceAddr: null },
+      enforce,
+    );
+
+    expect(enforce).toHaveBeenCalledTimes(1);
+    expect(enforce).toHaveBeenCalledWith(
+      { realmId: 'r-1', nodeId: 'n-1', kind: 'user_disabled' },
+      expect.objectContaining({ id: connector.id }),
+    );
+    expect(stored.userDisabled).toBe(true);
+    expect(stored.revocationEnforcementPending).toBe(false);
+    expect(stored.postureState).toBe('non_compliant');
+    expect(stored.postureEnforcementPending).toBe(true);
+  });
+
+  it('preserves concurrently flipped flags on pendingLinks stale-clear and mirror-clear updates', async () => {
+    const connector = {
+      id: '11111111-1111-4111-8111-111111111111',
+      kind: 'scim',
+      enabled: true,
+      issuerUrl: null,
+      tenantId: null,
+      graphBaseUrl: null,
+      clientId: null,
+      sealedClientSecret: null,
+      sealedWebhookSecret: null,
+      sealedScimToken: null,
+      syncCursor: 'cursor-1',
+      autoQuarantineOnNonCompliant: true,
+      autoBlockOnRevoke: true,
+      autoRotateKeysOnRevoke: false,
+      lastSyncAt: null,
+      lastSyncStatus: 'ok',
+      lastSyncError: null,
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    };
+    const links: MockLinkRow[] = [
+      {
+        id: 'link-race-stale-rev',
+        connectorId: connector.id,
+        realmId: 'r-1',
+        nodeId: 'n-1',
+        anchorId: 'a-1',
+        externalUserId: 'u-1',
+        upn: 'u1@example.com',
+        externalDeviceId: null,
+        groups: [],
+        postureState: 'compliant',
+        userDisabled: false,
+        revocationEnforcementPending: true,
+        postureEnforcementPending: false,
+      },
+      {
+        id: 'link-race-stale-posture',
+        connectorId: connector.id,
+        realmId: 'r-1',
+        nodeId: 'n-2',
+        anchorId: 'a-2',
+        externalUserId: 'u-2',
+        upn: 'u2@example.com',
+        externalDeviceId: 'd-2',
+        groups: [],
+        postureState: 'compliant',
+        userDisabled: false,
+        revocationEnforcementPending: false,
+        postureEnforcementPending: true,
+      },
+      {
+        id: 'link-race-mirror-reenabled',
+        connectorId: connector.id,
+        realmId: 'r-1',
+        nodeId: 'n-3',
+        anchorId: 'a-3',
+        externalUserId: 'u-3',
+        upn: 'u3@example.com',
+        externalDeviceId: 'd-3',
+        groups: [],
+        postureState: 'non_compliant',
+        userDisabled: true,
+        revocationEnforcementPending: false,
+        postureEnforcementPending: true,
+      },
+      {
+        id: 'link-race-mirror-rev-pending',
+        connectorId: connector.id,
+        realmId: 'r-1',
+        nodeId: 'n-4',
+        anchorId: 'a-4',
+        externalUserId: 'u-4',
+        upn: 'u4@example.com',
+        externalDeviceId: 'd-4',
+        groups: [],
+        postureState: 'non_compliant',
+        userDisabled: true,
+        revocationEnforcementPending: false,
+        postureEnforcementPending: true,
+      },
+    ];
+    jest.spyOn(idpAdapter, 'createIdpAdapter').mockReturnValue({
+      syncIdentities: jest.fn(() =>
+        Promise.resolve({
+          identities: [],
+          nextCursor: 'cursor-2',
+          degraded: false,
+          error: null,
+        }),
+      ),
+    } as unknown as ReturnType<typeof idpAdapter.createIdpAdapter>);
+
+    let pendingReadIdx = 0;
+    const db = {
+      select: () => ({
+        from: (table: unknown) => ({
+          where: () => {
+            if (table === idpConnectors) {
+              return { limit: () => Promise.resolve([{ ...connector }]) };
+            }
+            if (table === idpIdentityLinks) {
+              pendingReadIdx++;
+              if (pendingReadIdx === 1) {
+                return Promise.resolve(links.map((l) => ({ ...l })));
+              }
+              return Promise.resolve([]);
+            }
+            return Promise.resolve([]);
+          },
+        }),
+      }),
+      update: (table: unknown) => ({
+        set: (patch: Record<string, unknown>) => ({
+          where: (cond: SQL) => {
+            if (table === idpIdentityLinks) {
+              // Simulate concurrent writes landing between SELECT and UPDATE.
+              const { params } = pgDialect.sqlToQuery(cond);
+              if (params[0] === 'link-race-stale-rev') {
+                links[0].userDisabled = true;
+                links[0].revocationEnforcementPending = true;
+              } else if (params[0] === 'link-race-stale-posture') {
+                links[1].postureState = 'non_compliant';
+                links[1].postureEnforcementPending = true;
+              } else if (params[0] === 'link-race-mirror-reenabled') {
+                links[2].userDisabled = false;
+              } else if (params[0] === 'link-race-mirror-rev-pending') {
+                links[3].revocationEnforcementPending = true;
+              }
+              applyLinkUpdate(links, patch, cond);
+            }
+            return {
+              returning: () =>
+                Promise.resolve([
+                  { ...connector, syncCursor: patch.syncCursor },
+                ]),
+            };
+          },
+        }),
+      }),
+    } as unknown as Database;
+
+    const svc = new IdpService(
+      db,
+      config,
+      { open: () => 'secret' } as unknown as SealService,
+      {} as PoliciesService,
+      {} as DataNodesService,
+      {
+        record: jest.fn(() => Promise.resolve()),
+      } as unknown as ControlEventsService,
+    );
+    const enforce = jest.fn(() => Promise.resolve(true));
+
+    await svc.syncConnector(
+      connector.id,
+      { subject: 'admin', username: 'admin', sourceAddr: null },
+      enforce,
+    );
+
+    expect(enforce).not.toHaveBeenCalled();
+    expect(links[0].revocationEnforcementPending).toBe(true);
+    expect(links[1].postureEnforcementPending).toBe(true);
+    expect(links[2].postureEnforcementPending).toBe(true);
+    expect(links[3].postureEnforcementPending).toBe(true);
   });
 });

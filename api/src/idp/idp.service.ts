@@ -695,6 +695,12 @@ export class IdpService {
         if (!ok) enforcementFailed = true;
         return !ok;
       };
+      const staleRevClear = sql<boolean>`CASE WHEN ${idpIdentityLinks.userDisabled} THEN ${idpIdentityLinks.revocationEnforcementPending} ELSE false END`;
+      const stalePostureClear = sql<boolean>`CASE WHEN ${idpIdentityLinks.postureState} = 'non_compliant' THEN ${idpIdentityLinks.postureEnforcementPending} ELSE false END`;
+      const mirrorPostureClearAfterRev = sql<boolean>`CASE WHEN ${idpIdentityLinks.userDisabled} THEN false ELSE ${idpIdentityLinks.postureEnforcementPending} END`;
+      const mirrorPostureClearFromSnapshot = sql<boolean>`CASE WHEN ${idpIdentityLinks.userDisabled} AND NOT ${idpIdentityLinks.revocationEnforcementPending} THEN false ELSE ${idpIdentityLinks.postureEnforcementPending} END`;
+      const mirrorPostureSetFromSnapshot = sql<boolean>`CASE WHEN ${idpIdentityLinks.userDisabled} AND NOT ${idpIdentityLinks.revocationEnforcementPending} THEN false ELSE true END`;
+
       for (const ident of result.identities) {
         if (!ident.externalUserId && !ident.externalDeviceId) continue;
         const matchConds = [eq(idpIdentityLinks.connectorId, row.id)];
@@ -730,26 +736,81 @@ export class IdpService {
               ? link.postureEnforcementPending
               : false;
 
-          if (
+          const revDispatched =
             nextDisabled &&
-            (!link.userDisabled || link.revocationEnforcementPending)
-          ) {
+            (!link.userDisabled || link.revocationEnforcementPending);
+          if (revDispatched) {
             nextRevocationPending = await dispatchTransition(
               link,
               'user_disabled',
             );
           }
 
-          if (
+          const postureTransitionNeeded =
             nextPosture === 'non_compliant' &&
             row.autoQuarantineOnNonCompliant &&
             (link.postureState !== 'non_compliant' ||
-              link.postureEnforcementPending)
-          ) {
+              link.postureEnforcementPending);
+          const postureDispatched = postureTransitionNeeded && !nextDisabled;
+          if (postureTransitionNeeded) {
             nextPosturePending = nextDisabled
               ? nextRevocationPending
               : await dispatchTransition(link, 'non_compliant');
           }
+
+          const revPatch: {
+            userDisabled?: boolean;
+            revocationEnforcementPending?: boolean | SQL<boolean>;
+          } =
+            ident.userDisabled !== undefined &&
+            ident.userDisabled !== link.userDisabled
+              ? {
+                  userDisabled: nextDisabled,
+                  revocationEnforcementPending: nextRevocationPending,
+                }
+              : revDispatched
+                ? { revocationEnforcementPending: nextRevocationPending }
+                : link.revocationEnforcementPending && !nextDisabled
+                  ? { revocationEnforcementPending: staleRevClear }
+                  : {};
+
+          const posturePatch: {
+            postureState?: typeof nextPosture;
+            postureEnforcementPending?: boolean | SQL<boolean>;
+          } =
+            !result.degraded && ident.postureState !== link.postureState
+              ? {
+                  postureState: nextPosture,
+                  postureEnforcementPending:
+                    nextPosture === 'non_compliant' &&
+                    row.autoQuarantineOnNonCompliant &&
+                    nextDisabled &&
+                    !revDispatched
+                      ? mirrorPostureSetFromSnapshot
+                      : nextPosture === 'non_compliant' &&
+                          row.autoQuarantineOnNonCompliant &&
+                          nextDisabled &&
+                          revDispatched &&
+                          !nextRevocationPending
+                        ? mirrorPostureClearAfterRev
+                        : nextPosturePending,
+                }
+              : postureDispatched
+                ? { postureEnforcementPending: nextPosturePending }
+                : link.postureEnforcementPending && !nextPosturePending
+                  ? {
+                      postureEnforcementPending:
+                        nextPosture === 'non_compliant' &&
+                        row.autoQuarantineOnNonCompliant &&
+                        nextDisabled
+                          ? revDispatched
+                            ? mirrorPostureClearAfterRev
+                            : mirrorPostureClearFromSnapshot
+                          : !row.autoQuarantineOnNonCompliant
+                            ? false
+                            : stalePostureClear,
+                    }
+                  : {};
 
           await this.db
             .update(idpIdentityLinks)
@@ -757,10 +818,8 @@ export class IdpService {
               upn: ident.upn ?? link.upn,
               externalDeviceId: nextDeviceId,
               groups: nextGroups,
-              postureState: nextPosture,
-              userDisabled: nextDisabled,
-              revocationEnforcementPending: nextRevocationPending,
-              postureEnforcementPending: nextPosturePending,
+              ...revPatch,
+              ...posturePatch,
               lastVerifiedAt: now,
               updatedAt: now,
             })
@@ -788,6 +847,13 @@ export class IdpService {
         if (attemptedLinkIds.has(link.id)) continue;
         let nextRevocationPending = link.revocationEnforcementPending;
         let nextPosturePending = link.postureEnforcementPending;
+        const revDispatched =
+          link.revocationEnforcementPending && link.userDisabled;
+        const postureDispatched =
+          link.postureEnforcementPending &&
+          link.postureState === 'non_compliant' &&
+          row.autoQuarantineOnNonCompliant &&
+          !link.userDisabled;
 
         if (link.revocationEnforcementPending) {
           nextRevocationPending = link.userDisabled
@@ -814,10 +880,26 @@ export class IdpService {
             .update(idpIdentityLinks)
             .set({
               ...(revChanged
-                ? { revocationEnforcementPending: nextRevocationPending }
+                ? {
+                    revocationEnforcementPending: revDispatched
+                      ? nextRevocationPending
+                      : staleRevClear,
+                  }
                 : {}),
               ...(postureChanged
-                ? { postureEnforcementPending: nextPosturePending }
+                ? {
+                    postureEnforcementPending: postureDispatched
+                      ? nextPosturePending
+                      : link.postureState === 'non_compliant' &&
+                          row.autoQuarantineOnNonCompliant &&
+                          link.userDisabled
+                        ? revDispatched
+                          ? mirrorPostureClearAfterRev
+                          : mirrorPostureClearFromSnapshot
+                        : !row.autoQuarantineOnNonCompliant
+                          ? false
+                          : stalePostureClear,
+                  }
                 : {}),
               updatedAt: now,
             })
