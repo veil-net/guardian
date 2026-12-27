@@ -452,6 +452,8 @@ export enum CanaryAction {
   CANARY_ACTION_UNSPECIFIED = 0,
   CANARY_ACTION_BLACKHOLE = 1,
   CANARY_ACTION_BANNER = 2,
+  CANARY_ACTION_INTERACTIVE = 3,
+  CANARY_ACTION_TARPIT = 4,
   UNRECOGNIZED = -1,
 }
 
@@ -466,6 +468,12 @@ export function canaryActionFromJSON(object: any): CanaryAction {
     case 2:
     case "CANARY_ACTION_BANNER":
       return CanaryAction.CANARY_ACTION_BANNER;
+    case 3:
+    case "CANARY_ACTION_INTERACTIVE":
+      return CanaryAction.CANARY_ACTION_INTERACTIVE;
+    case 4:
+    case "CANARY_ACTION_TARPIT":
+      return CanaryAction.CANARY_ACTION_TARPIT;
     case -1:
     case "UNRECOGNIZED":
     default:
@@ -481,7 +489,152 @@ export function canaryActionToJSON(object: CanaryAction): string {
       return "CANARY_ACTION_BLACKHOLE";
     case CanaryAction.CANARY_ACTION_BANNER:
       return "CANARY_ACTION_BANNER";
+    case CanaryAction.CANARY_ACTION_INTERACTIVE:
+      return "CANARY_ACTION_INTERACTIVE";
+    case CanaryAction.CANARY_ACTION_TARPIT:
+      return "CANARY_ACTION_TARPIT";
     case CanaryAction.UNRECOGNIZED:
+    default:
+      return "UNRECOGNIZED";
+  }
+}
+
+export enum TarpitMode {
+  TARPIT_MODE_UNSPECIFIED = 0,
+  TARPIT_MODE_AUTO = 1,
+  TARPIT_MODE_LABREA = 2,
+  TARPIT_MODE_TRICKLE = 3,
+  TARPIT_MODE_HYBRID = 4,
+  UNRECOGNIZED = -1,
+}
+
+export function tarpitModeFromJSON(object: any): TarpitMode {
+  switch (object) {
+    case 0:
+    case "TARPIT_MODE_UNSPECIFIED":
+      return TarpitMode.TARPIT_MODE_UNSPECIFIED;
+    case 1:
+    case "TARPIT_MODE_AUTO":
+      return TarpitMode.TARPIT_MODE_AUTO;
+    case 2:
+    case "TARPIT_MODE_LABREA":
+      return TarpitMode.TARPIT_MODE_LABREA;
+    case 3:
+    case "TARPIT_MODE_TRICKLE":
+      return TarpitMode.TARPIT_MODE_TRICKLE;
+    case 4:
+    case "TARPIT_MODE_HYBRID":
+      return TarpitMode.TARPIT_MODE_HYBRID;
+    case -1:
+    case "UNRECOGNIZED":
+    default:
+      return TarpitMode.UNRECOGNIZED;
+  }
+}
+
+export function tarpitModeToJSON(object: TarpitMode): string {
+  switch (object) {
+    case TarpitMode.TARPIT_MODE_UNSPECIFIED:
+      return "TARPIT_MODE_UNSPECIFIED";
+    case TarpitMode.TARPIT_MODE_AUTO:
+      return "TARPIT_MODE_AUTO";
+    case TarpitMode.TARPIT_MODE_LABREA:
+      return "TARPIT_MODE_LABREA";
+    case TarpitMode.TARPIT_MODE_TRICKLE:
+      return "TARPIT_MODE_TRICKLE";
+    case TarpitMode.TARPIT_MODE_HYBRID:
+      return "TARPIT_MODE_HYBRID";
+    case TarpitMode.UNRECOGNIZED:
+    default:
+      return "UNRECOGNIZED";
+  }
+}
+
+export enum MiragePersonaMix {
+  MIRAGE_PERSONA_MIX_UNSPECIFIED = 0,
+  MIRAGE_PERSONA_MIX_MIXED = 1,
+  MIRAGE_PERSONA_MIX_LINUX = 2,
+  MIRAGE_PERSONA_MIX_WINDOWS = 3,
+  UNRECOGNIZED = -1,
+}
+
+export function miragePersonaMixFromJSON(object: any): MiragePersonaMix {
+  switch (object) {
+    case 0:
+    case "MIRAGE_PERSONA_MIX_UNSPECIFIED":
+      return MiragePersonaMix.MIRAGE_PERSONA_MIX_UNSPECIFIED;
+    case 1:
+    case "MIRAGE_PERSONA_MIX_MIXED":
+      return MiragePersonaMix.MIRAGE_PERSONA_MIX_MIXED;
+    case 2:
+    case "MIRAGE_PERSONA_MIX_LINUX":
+      return MiragePersonaMix.MIRAGE_PERSONA_MIX_LINUX;
+    case 3:
+    case "MIRAGE_PERSONA_MIX_WINDOWS":
+      return MiragePersonaMix.MIRAGE_PERSONA_MIX_WINDOWS;
+    case -1:
+    case "UNRECOGNIZED":
+    default:
+      return MiragePersonaMix.UNRECOGNIZED;
+  }
+}
+
+export function miragePersonaMixToJSON(object: MiragePersonaMix): string {
+  switch (object) {
+    case MiragePersonaMix.MIRAGE_PERSONA_MIX_UNSPECIFIED:
+      return "MIRAGE_PERSONA_MIX_UNSPECIFIED";
+    case MiragePersonaMix.MIRAGE_PERSONA_MIX_MIXED:
+      return "MIRAGE_PERSONA_MIX_MIXED";
+    case MiragePersonaMix.MIRAGE_PERSONA_MIX_LINUX:
+      return "MIRAGE_PERSONA_MIX_LINUX";
+    case MiragePersonaMix.MIRAGE_PERSONA_MIX_WINDOWS:
+      return "MIRAGE_PERSONA_MIX_WINDOWS";
+    case MiragePersonaMix.UNRECOGNIZED:
+    default:
+      return "UNRECOGNIZED";
+  }
+}
+
+export enum RedirectFallback {
+  REDIRECT_FALLBACK_UNSPECIFIED = 0,
+  REDIRECT_FALLBACK_DROP = 1,
+  REDIRECT_FALLBACK_DECOY = 2,
+  REDIRECT_FALLBACK_TARPIT = 3,
+  UNRECOGNIZED = -1,
+}
+
+export function redirectFallbackFromJSON(object: any): RedirectFallback {
+  switch (object) {
+    case 0:
+    case "REDIRECT_FALLBACK_UNSPECIFIED":
+      return RedirectFallback.REDIRECT_FALLBACK_UNSPECIFIED;
+    case 1:
+    case "REDIRECT_FALLBACK_DROP":
+      return RedirectFallback.REDIRECT_FALLBACK_DROP;
+    case 2:
+    case "REDIRECT_FALLBACK_DECOY":
+      return RedirectFallback.REDIRECT_FALLBACK_DECOY;
+    case 3:
+    case "REDIRECT_FALLBACK_TARPIT":
+      return RedirectFallback.REDIRECT_FALLBACK_TARPIT;
+    case -1:
+    case "UNRECOGNIZED":
+    default:
+      return RedirectFallback.UNRECOGNIZED;
+  }
+}
+
+export function redirectFallbackToJSON(object: RedirectFallback): string {
+  switch (object) {
+    case RedirectFallback.REDIRECT_FALLBACK_UNSPECIFIED:
+      return "REDIRECT_FALLBACK_UNSPECIFIED";
+    case RedirectFallback.REDIRECT_FALLBACK_DROP:
+      return "REDIRECT_FALLBACK_DROP";
+    case RedirectFallback.REDIRECT_FALLBACK_DECOY:
+      return "REDIRECT_FALLBACK_DECOY";
+    case RedirectFallback.REDIRECT_FALLBACK_TARPIT:
+      return "REDIRECT_FALLBACK_TARPIT";
+    case RedirectFallback.UNRECOGNIZED:
     default:
       return "UNRECOGNIZED";
   }
@@ -678,6 +831,12 @@ export interface RefusalRecord {
   /** RuleId and GrantId name the L4 policy rule or JIT grant behind a policy refusal, if any. */
   ruleId: string;
   grantId: string;
+  /**
+   * ProbeDetail and PayloadSample hold the first-seen bounded forensic summary (<=128 B)
+   * and sanitized payload excerpt (<=512 B) for active-defense and canary refusals.
+   */
+  probeDetail: string;
+  payloadSample: string;
 }
 
 export interface CollectTelemetryRequest {
@@ -1270,6 +1429,8 @@ export interface TarpitPolicySpec {
   windowSize: number;
   banner: string;
   trickleIntervalMs: number;
+  mode: TarpitMode;
+  jitterPct: number;
 }
 
 export interface TarpitPolicyEntry {
@@ -1310,6 +1471,12 @@ export interface MiragePolicySpec {
   prefixes: string[];
   ports: number[];
   banners: string[];
+  densityPct: number;
+  personaMix: MiragePersonaMix;
+  respondIcmp: boolean;
+  simulateGateway: boolean;
+  jitterRtt: boolean;
+  dnsZone: string;
 }
 
 export interface MiragePolicyEntry {
@@ -1385,14 +1552,20 @@ export interface ListFreezeEgressesResponse {
   entries: FreezeEgressPolicyEntry[];
 }
 
-export interface RedirectPolicySpec {
+export interface RedirectRuleSpec {
   id: string;
   dstPrefix: string;
   proto: number;
   portMin: number;
   portMax: number;
-  honeypotId: string;
+  honeypotAddr: string;
   honeypotPort: number;
+  fallback: RedirectFallback;
+}
+
+export interface RedirectPolicySpec {
+  id: string;
+  rules: RedirectRuleSpec[];
 }
 
 export interface RedirectPolicyEntry {
@@ -3273,6 +3446,8 @@ function createBaseRefusalRecord(): RefusalRecord {
     endUnixNanos: 0n,
     ruleId: "",
     grantId: "",
+    probeDetail: "",
+    payloadSample: "",
   };
 }
 
@@ -3319,6 +3494,12 @@ export const RefusalRecord: MessageFns<RefusalRecord> = {
     }
     if (message.grantId !== "") {
       writer.uint32(90).string(message.grantId);
+    }
+    if (message.probeDetail !== "") {
+      writer.uint32(98).string(message.probeDetail);
+    }
+    if (message.payloadSample !== "") {
+      writer.uint32(106).string(message.payloadSample);
     }
     return writer;
   },
@@ -3424,6 +3605,22 @@ export const RefusalRecord: MessageFns<RefusalRecord> = {
             message.grantId = reader.string();
             continue;
           }
+          case 12: {
+            if (tag !== 98) {
+              break;
+            }
+
+            message.probeDetail = reader.string();
+            continue;
+          }
+          case 13: {
+            if (tag !== 106) {
+              break;
+            }
+
+            message.payloadSample = reader.string();
+            continue;
+          }
         }
         if ((tag & 7) === 4 || tag === 0) {
           break;
@@ -3465,6 +3662,16 @@ export const RefusalRecord: MessageFns<RefusalRecord> = {
         : isSet(object.grant_id)
         ? globalThis.String(object.grant_id)
         : "",
+      probeDetail: isSet(object.probeDetail)
+        ? globalThis.String(object.probeDetail)
+        : isSet(object.probe_detail)
+        ? globalThis.String(object.probe_detail)
+        : "",
+      payloadSample: isSet(object.payloadSample)
+        ? globalThis.String(object.payloadSample)
+        : isSet(object.payload_sample)
+        ? globalThis.String(object.payload_sample)
+        : "",
     };
   },
 
@@ -3503,6 +3710,12 @@ export const RefusalRecord: MessageFns<RefusalRecord> = {
     if (message.grantId !== "") {
       obj.grantId = message.grantId;
     }
+    if (message.probeDetail !== "") {
+      obj.probeDetail = message.probeDetail;
+    }
+    if (message.payloadSample !== "") {
+      obj.payloadSample = message.payloadSample;
+    }
     return obj;
   },
 
@@ -3526,6 +3739,8 @@ export const RefusalRecord: MessageFns<RefusalRecord> = {
       : 0n;
     message.ruleId = object.ruleId ?? "";
     message.grantId = object.grantId ?? "";
+    message.probeDetail = object.probeDetail ?? "";
+    message.payloadSample = object.payloadSample ?? "";
     return message;
   },
 };
@@ -11759,7 +11974,17 @@ export const ListCanariesResponse: MessageFns<ListCanariesResponse> = {
 };
 
 function createBaseTarpitPolicySpec(): TarpitPolicySpec {
-  return { id: "", dstPrefix: "", portMin: 0, portMax: 0, windowSize: 0, banner: "", trickleIntervalMs: 0 };
+  return {
+    id: "",
+    dstPrefix: "",
+    portMin: 0,
+    portMax: 0,
+    windowSize: 0,
+    banner: "",
+    trickleIntervalMs: 0,
+    mode: 0,
+    jitterPct: 0,
+  };
 }
 
 export const TarpitPolicySpec: MessageFns<TarpitPolicySpec> = {
@@ -11784,6 +12009,12 @@ export const TarpitPolicySpec: MessageFns<TarpitPolicySpec> = {
     }
     if (message.trickleIntervalMs !== 0) {
       writer.uint32(56).uint32(message.trickleIntervalMs);
+    }
+    if (message.mode !== 0) {
+      writer.uint32(64).int32(message.mode);
+    }
+    if (message.jitterPct !== 0) {
+      writer.uint32(72).uint32(message.jitterPct);
     }
     return writer;
   },
@@ -11857,6 +12088,22 @@ export const TarpitPolicySpec: MessageFns<TarpitPolicySpec> = {
             message.trickleIntervalMs = reader.uint32();
             continue;
           }
+          case 8: {
+            if (tag !== 64) {
+              break;
+            }
+
+            message.mode = reader.int32() as any;
+            continue;
+          }
+          case 9: {
+            if (tag !== 72) {
+              break;
+            }
+
+            message.jitterPct = reader.uint32();
+            continue;
+          }
         }
         if ((tag & 7) === 4 || tag === 0) {
           break;
@@ -11898,6 +12145,12 @@ export const TarpitPolicySpec: MessageFns<TarpitPolicySpec> = {
         : isSet(object.trickle_interval_ms)
         ? globalThis.Number(object.trickle_interval_ms)
         : 0,
+      mode: isSet(object.mode) ? tarpitModeFromJSON(object.mode) : 0,
+      jitterPct: isSet(object.jitterPct)
+        ? globalThis.Number(object.jitterPct)
+        : isSet(object.jitter_pct)
+        ? globalThis.Number(object.jitter_pct)
+        : 0,
     };
   },
 
@@ -11924,6 +12177,12 @@ export const TarpitPolicySpec: MessageFns<TarpitPolicySpec> = {
     if (message.trickleIntervalMs !== 0) {
       obj.trickleIntervalMs = Math.round(message.trickleIntervalMs);
     }
+    if (message.mode !== 0) {
+      obj.mode = tarpitModeToJSON(message.mode);
+    }
+    if (message.jitterPct !== 0) {
+      obj.jitterPct = Math.round(message.jitterPct);
+    }
     return obj;
   },
 
@@ -11939,6 +12198,8 @@ export const TarpitPolicySpec: MessageFns<TarpitPolicySpec> = {
     message.windowSize = object.windowSize ?? 0;
     message.banner = object.banner ?? "";
     message.trickleIntervalMs = object.trickleIntervalMs ?? 0;
+    message.mode = object.mode ?? 0;
+    message.jitterPct = object.jitterPct ?? 0;
     return message;
   },
 };
@@ -12533,7 +12794,18 @@ export const ListTarpitsResponse: MessageFns<ListTarpitsResponse> = {
 };
 
 function createBaseMiragePolicySpec(): MiragePolicySpec {
-  return { id: "", prefixes: [], ports: [], banners: [] };
+  return {
+    id: "",
+    prefixes: [],
+    ports: [],
+    banners: [],
+    densityPct: 0,
+    personaMix: 0,
+    respondIcmp: false,
+    simulateGateway: false,
+    jitterRtt: false,
+    dnsZone: "",
+  };
 }
 
 export const MiragePolicySpec: MessageFns<MiragePolicySpec> = {
@@ -12553,6 +12825,24 @@ export const MiragePolicySpec: MessageFns<MiragePolicySpec> = {
     }
     for (const v of message.banners) {
       writer.uint32(34).string(v!);
+    }
+    if (message.densityPct !== 0) {
+      writer.uint32(40).uint32(message.densityPct);
+    }
+    if (message.personaMix !== 0) {
+      writer.uint32(48).int32(message.personaMix);
+    }
+    if (message.respondIcmp !== false) {
+      writer.uint32(56).bool(message.respondIcmp);
+    }
+    if (message.simulateGateway !== false) {
+      writer.uint32(64).bool(message.simulateGateway);
+    }
+    if (message.jitterRtt !== false) {
+      writer.uint32(72).bool(message.jitterRtt);
+    }
+    if (message.dnsZone !== "") {
+      writer.uint32(82).string(message.dnsZone);
     }
     return writer;
   },
@@ -12612,6 +12902,54 @@ export const MiragePolicySpec: MessageFns<MiragePolicySpec> = {
             message.banners.push(reader.string());
             continue;
           }
+          case 5: {
+            if (tag !== 40) {
+              break;
+            }
+
+            message.densityPct = reader.uint32();
+            continue;
+          }
+          case 6: {
+            if (tag !== 48) {
+              break;
+            }
+
+            message.personaMix = reader.int32() as any;
+            continue;
+          }
+          case 7: {
+            if (tag !== 56) {
+              break;
+            }
+
+            message.respondIcmp = reader.bool();
+            continue;
+          }
+          case 8: {
+            if (tag !== 64) {
+              break;
+            }
+
+            message.simulateGateway = reader.bool();
+            continue;
+          }
+          case 9: {
+            if (tag !== 72) {
+              break;
+            }
+
+            message.jitterRtt = reader.bool();
+            continue;
+          }
+          case 10: {
+            if (tag !== 82) {
+              break;
+            }
+
+            message.dnsZone = reader.string();
+            continue;
+          }
         }
         if ((tag & 7) === 4 || tag === 0) {
           break;
@@ -12630,6 +12968,36 @@ export const MiragePolicySpec: MessageFns<MiragePolicySpec> = {
       prefixes: globalThis.Array.isArray(object?.prefixes) ? object.prefixes.map((e: any) => globalThis.String(e)) : [],
       ports: globalThis.Array.isArray(object?.ports) ? object.ports.map((e: any) => globalThis.Number(e)) : [],
       banners: globalThis.Array.isArray(object?.banners) ? object.banners.map((e: any) => globalThis.String(e)) : [],
+      densityPct: isSet(object.densityPct)
+        ? globalThis.Number(object.densityPct)
+        : isSet(object.density_pct)
+        ? globalThis.Number(object.density_pct)
+        : 0,
+      personaMix: isSet(object.personaMix)
+        ? miragePersonaMixFromJSON(object.personaMix)
+        : isSet(object.persona_mix)
+        ? miragePersonaMixFromJSON(object.persona_mix)
+        : 0,
+      respondIcmp: isSet(object.respondIcmp)
+        ? globalThis.Boolean(object.respondIcmp)
+        : isSet(object.respond_icmp)
+        ? globalThis.Boolean(object.respond_icmp)
+        : false,
+      simulateGateway: isSet(object.simulateGateway)
+        ? globalThis.Boolean(object.simulateGateway)
+        : isSet(object.simulate_gateway)
+        ? globalThis.Boolean(object.simulate_gateway)
+        : false,
+      jitterRtt: isSet(object.jitterRtt)
+        ? globalThis.Boolean(object.jitterRtt)
+        : isSet(object.jitter_rtt)
+        ? globalThis.Boolean(object.jitter_rtt)
+        : false,
+      dnsZone: isSet(object.dnsZone)
+        ? globalThis.String(object.dnsZone)
+        : isSet(object.dns_zone)
+        ? globalThis.String(object.dns_zone)
+        : "",
     };
   },
 
@@ -12647,6 +13015,24 @@ export const MiragePolicySpec: MessageFns<MiragePolicySpec> = {
     if (message.banners?.length) {
       obj.banners = message.banners;
     }
+    if (message.densityPct !== 0) {
+      obj.densityPct = Math.round(message.densityPct);
+    }
+    if (message.personaMix !== 0) {
+      obj.personaMix = miragePersonaMixToJSON(message.personaMix);
+    }
+    if (message.respondIcmp !== false) {
+      obj.respondIcmp = message.respondIcmp;
+    }
+    if (message.simulateGateway !== false) {
+      obj.simulateGateway = message.simulateGateway;
+    }
+    if (message.jitterRtt !== false) {
+      obj.jitterRtt = message.jitterRtt;
+    }
+    if (message.dnsZone !== "") {
+      obj.dnsZone = message.dnsZone;
+    }
     return obj;
   },
 
@@ -12659,6 +13045,12 @@ export const MiragePolicySpec: MessageFns<MiragePolicySpec> = {
     message.prefixes = object.prefixes?.map((e) => e) || [];
     message.ports = object.ports?.map((e) => e) || [];
     message.banners = object.banners?.map((e) => e) || [];
+    message.densityPct = object.densityPct ?? 0;
+    message.personaMix = object.personaMix ?? 0;
+    message.respondIcmp = object.respondIcmp ?? false;
+    message.simulateGateway = object.simulateGateway ?? false;
+    message.jitterRtt = object.jitterRtt ?? false;
+    message.dnsZone = object.dnsZone ?? "";
     return message;
   },
 };
@@ -13966,12 +14358,12 @@ export const ListFreezeEgressesResponse: MessageFns<ListFreezeEgressesResponse> 
   },
 };
 
-function createBaseRedirectPolicySpec(): RedirectPolicySpec {
-  return { id: "", dstPrefix: "", proto: 0, portMin: 0, portMax: 0, honeypotId: "", honeypotPort: 0 };
+function createBaseRedirectRuleSpec(): RedirectRuleSpec {
+  return { id: "", dstPrefix: "", proto: 0, portMin: 0, portMax: 0, honeypotAddr: "", honeypotPort: 0, fallback: 0 };
 }
 
-export const RedirectPolicySpec: MessageFns<RedirectPolicySpec> = {
-  encode(message: RedirectPolicySpec, writer: BinaryWriter = new BinaryWriter()): BinaryWriter {
+export const RedirectRuleSpec: MessageFns<RedirectRuleSpec> = {
+  encode(message: RedirectRuleSpec, writer: BinaryWriter = new BinaryWriter()): BinaryWriter {
     if (message.id !== "") {
       writer.uint32(10).string(message.id);
     }
@@ -13987,16 +14379,19 @@ export const RedirectPolicySpec: MessageFns<RedirectPolicySpec> = {
     if (message.portMax !== 0) {
       writer.uint32(40).uint32(message.portMax);
     }
-    if (message.honeypotId !== "") {
-      writer.uint32(50).string(message.honeypotId);
+    if (message.honeypotAddr !== "") {
+      writer.uint32(50).string(message.honeypotAddr);
     }
     if (message.honeypotPort !== 0) {
       writer.uint32(56).uint32(message.honeypotPort);
     }
+    if (message.fallback !== 0) {
+      writer.uint32(64).int32(message.fallback);
+    }
     return writer;
   },
 
-  decode(input: BinaryReader | Uint8Array, length?: number): RedirectPolicySpec {
+  decode(input: BinaryReader | Uint8Array, length?: number): RedirectRuleSpec {
     const reader = input instanceof BinaryReader ? input : new BinaryReader(input);
     const previousRecursionDepth = (reader as any).__tsProtoDecodeDepth ?? 0;
     if (previousRecursionDepth >= 100) {
@@ -14005,7 +14400,7 @@ export const RedirectPolicySpec: MessageFns<RedirectPolicySpec> = {
     (reader as any).__tsProtoDecodeDepth = previousRecursionDepth + 1;
     try {
       const end = length === undefined ? reader.len : reader.pos + length;
-      const message = createBaseRedirectPolicySpec();
+      const message = createBaseRedirectRuleSpec();
       while (reader.pos < end) {
         const tag = reader.uint32();
         switch (tag >>> 3) {
@@ -14054,7 +14449,7 @@ export const RedirectPolicySpec: MessageFns<RedirectPolicySpec> = {
               break;
             }
 
-            message.honeypotId = reader.string();
+            message.honeypotAddr = reader.string();
             continue;
           }
           case 7: {
@@ -14063,6 +14458,14 @@ export const RedirectPolicySpec: MessageFns<RedirectPolicySpec> = {
             }
 
             message.honeypotPort = reader.uint32();
+            continue;
+          }
+          case 8: {
+            if (tag !== 64) {
+              break;
+            }
+
+            message.fallback = reader.int32() as any;
             continue;
           }
         }
@@ -14077,7 +14480,7 @@ export const RedirectPolicySpec: MessageFns<RedirectPolicySpec> = {
     }
   },
 
-  fromJSON(object: any): RedirectPolicySpec {
+  fromJSON(object: any): RedirectRuleSpec {
     return {
       id: isSet(object.id) ? globalThis.String(object.id) : "",
       dstPrefix: isSet(object.dstPrefix)
@@ -14096,20 +14499,21 @@ export const RedirectPolicySpec: MessageFns<RedirectPolicySpec> = {
         : isSet(object.port_max)
         ? globalThis.Number(object.port_max)
         : 0,
-      honeypotId: isSet(object.honeypotId)
-        ? globalThis.String(object.honeypotId)
-        : isSet(object.honeypot_id)
-        ? globalThis.String(object.honeypot_id)
+      honeypotAddr: isSet(object.honeypotAddr)
+        ? globalThis.String(object.honeypotAddr)
+        : isSet(object.honeypot_addr)
+        ? globalThis.String(object.honeypot_addr)
         : "",
       honeypotPort: isSet(object.honeypotPort)
         ? globalThis.Number(object.honeypotPort)
         : isSet(object.honeypot_port)
         ? globalThis.Number(object.honeypot_port)
         : 0,
+      fallback: isSet(object.fallback) ? redirectFallbackFromJSON(object.fallback) : 0,
     };
   },
 
-  toJSON(message: RedirectPolicySpec): unknown {
+  toJSON(message: RedirectRuleSpec): unknown {
     const obj: any = {};
     if (message.id !== "") {
       obj.id = message.id;
@@ -14126,11 +14530,105 @@ export const RedirectPolicySpec: MessageFns<RedirectPolicySpec> = {
     if (message.portMax !== 0) {
       obj.portMax = Math.round(message.portMax);
     }
-    if (message.honeypotId !== "") {
-      obj.honeypotId = message.honeypotId;
+    if (message.honeypotAddr !== "") {
+      obj.honeypotAddr = message.honeypotAddr;
     }
     if (message.honeypotPort !== 0) {
       obj.honeypotPort = Math.round(message.honeypotPort);
+    }
+    if (message.fallback !== 0) {
+      obj.fallback = redirectFallbackToJSON(message.fallback);
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<RedirectRuleSpec>, I>>(base?: I): RedirectRuleSpec {
+    return RedirectRuleSpec.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<RedirectRuleSpec>, I>>(object: I): RedirectRuleSpec {
+    const message = createBaseRedirectRuleSpec();
+    message.id = object.id ?? "";
+    message.dstPrefix = object.dstPrefix ?? "";
+    message.proto = object.proto ?? 0;
+    message.portMin = object.portMin ?? 0;
+    message.portMax = object.portMax ?? 0;
+    message.honeypotAddr = object.honeypotAddr ?? "";
+    message.honeypotPort = object.honeypotPort ?? 0;
+    message.fallback = object.fallback ?? 0;
+    return message;
+  },
+};
+
+function createBaseRedirectPolicySpec(): RedirectPolicySpec {
+  return { id: "", rules: [] };
+}
+
+export const RedirectPolicySpec: MessageFns<RedirectPolicySpec> = {
+  encode(message: RedirectPolicySpec, writer: BinaryWriter = new BinaryWriter()): BinaryWriter {
+    if (message.id !== "") {
+      writer.uint32(10).string(message.id);
+    }
+    for (const v of message.rules) {
+      RedirectRuleSpec.encode(v!, writer.uint32(18).fork()).join();
+    }
+    return writer;
+  },
+
+  decode(input: BinaryReader | Uint8Array, length?: number): RedirectPolicySpec {
+    const reader = input instanceof BinaryReader ? input : new BinaryReader(input);
+    const previousRecursionDepth = (reader as any).__tsProtoDecodeDepth ?? 0;
+    if (previousRecursionDepth >= 100) {
+      throw new globalThis.Error("protobuf decode recursion limit exceeded");
+    }
+    (reader as any).__tsProtoDecodeDepth = previousRecursionDepth + 1;
+    try {
+      const end = length === undefined ? reader.len : reader.pos + length;
+      const message = createBaseRedirectPolicySpec();
+      while (reader.pos < end) {
+        const tag = reader.uint32();
+        switch (tag >>> 3) {
+          case 1: {
+            if (tag !== 10) {
+              break;
+            }
+
+            message.id = reader.string();
+            continue;
+          }
+          case 2: {
+            if (tag !== 18) {
+              break;
+            }
+
+            message.rules.push(RedirectRuleSpec.decode(reader, reader.uint32()));
+            continue;
+          }
+        }
+        if ((tag & 7) === 4 || tag === 0) {
+          break;
+        }
+        reader.skip(tag & 7);
+      }
+      return message;
+    } finally {
+      (reader as any).__tsProtoDecodeDepth = previousRecursionDepth;
+    }
+  },
+
+  fromJSON(object: any): RedirectPolicySpec {
+    return {
+      id: isSet(object.id) ? globalThis.String(object.id) : "",
+      rules: globalThis.Array.isArray(object?.rules) ? object.rules.map((e: any) => RedirectRuleSpec.fromJSON(e)) : [],
+    };
+  },
+
+  toJSON(message: RedirectPolicySpec): unknown {
+    const obj: any = {};
+    if (message.id !== "") {
+      obj.id = message.id;
+    }
+    if (message.rules?.length) {
+      obj.rules = message.rules.map((e) => RedirectRuleSpec.toJSON(e));
     }
     return obj;
   },
@@ -14141,12 +14639,7 @@ export const RedirectPolicySpec: MessageFns<RedirectPolicySpec> = {
   fromPartial<I extends Exact<DeepPartial<RedirectPolicySpec>, I>>(object: I): RedirectPolicySpec {
     const message = createBaseRedirectPolicySpec();
     message.id = object.id ?? "";
-    message.dstPrefix = object.dstPrefix ?? "";
-    message.proto = object.proto ?? 0;
-    message.portMin = object.portMin ?? 0;
-    message.portMax = object.portMax ?? 0;
-    message.honeypotId = object.honeypotId ?? "";
-    message.honeypotPort = object.honeypotPort ?? 0;
+    message.rules = object.rules?.map((e) => RedirectRuleSpec.fromPartial(e)) || [];
     return message;
   },
 };
@@ -18341,7 +18834,7 @@ export const NodeService = {
   },
   /**
    * PublishCanary publishes a signed PolicyCanary entry (target empty for realm-wide, or a
-   * member's AnchorID) over anchor/policy/1. Requires CapPolicy.
+   * member's AnchorID) over anchor/policy/1. Requires CAPABILITY_DEFENSE.
    */
   publishCanary: {
     path: "/anchor.v1.Node/PublishCanary" as const,
@@ -18353,6 +18846,7 @@ export const NodeService = {
       Buffer.from(PublishCanaryResponse.encode(value).finish()),
     responseDeserialize: (value: Buffer): PublishCanaryResponse => PublishCanaryResponse.decode(value),
   },
+  /** DeleteCanary deletes the active PolicyCanary entry for target. Requires CAPABILITY_DEFENSE. */
   deleteCanary: {
     path: "/anchor.v1.Node/DeleteCanary" as const,
     requestStream: false as const,
@@ -18373,7 +18867,7 @@ export const NodeService = {
       Buffer.from(ListCanariesResponse.encode(value).finish()),
     responseDeserialize: (value: Buffer): ListCanariesResponse => ListCanariesResponse.decode(value),
   },
-  /** PublishTarpit publishes a TTL-bounded PolicyTarpit entry for a suspect AnchorID. Requires CapPolicy. */
+  /** PublishTarpit publishes a TTL-bounded PolicyTarpit entry for a suspect AnchorID. Requires CAPABILITY_DEFENSE. */
   publishTarpit: {
     path: "/anchor.v1.Node/PublishTarpit" as const,
     requestStream: false as const,
@@ -18384,6 +18878,7 @@ export const NodeService = {
       Buffer.from(PublishTarpitResponse.encode(value).finish()),
     responseDeserialize: (value: Buffer): PublishTarpitResponse => PublishTarpitResponse.decode(value),
   },
+  /** DeleteTarpit deletes the active PolicyTarpit entry for a suspect AnchorID. Requires CAPABILITY_DEFENSE. */
   deleteTarpit: {
     path: "/anchor.v1.Node/DeleteTarpit" as const,
     requestStream: false as const,
@@ -18403,7 +18898,7 @@ export const NodeService = {
     responseSerialize: (value: ListTarpitsResponse): Buffer => Buffer.from(ListTarpitsResponse.encode(value).finish()),
     responseDeserialize: (value: Buffer): ListTarpitsResponse => ListTarpitsResponse.decode(value),
   },
-  /** PublishMirage publishes a TTL-bounded PolicyMirage entry for a suspect AnchorID. Requires CapPolicy. */
+  /** PublishMirage publishes a TTL-bounded PolicyMirage entry for a suspect AnchorID. Requires CAPABILITY_DEFENSE. */
   publishMirage: {
     path: "/anchor.v1.Node/PublishMirage" as const,
     requestStream: false as const,
@@ -18414,6 +18909,7 @@ export const NodeService = {
       Buffer.from(PublishMirageResponse.encode(value).finish()),
     responseDeserialize: (value: Buffer): PublishMirageResponse => PublishMirageResponse.decode(value),
   },
+  /** DeleteMirage deletes the active PolicyMirage entry for a suspect AnchorID. Requires CAPABILITY_DEFENSE. */
   deleteMirage: {
     path: "/anchor.v1.Node/DeleteMirage" as const,
     requestStream: false as const,
@@ -18433,7 +18929,7 @@ export const NodeService = {
     responseSerialize: (value: ListMiragesResponse): Buffer => Buffer.from(ListMiragesResponse.encode(value).finish()),
     responseDeserialize: (value: Buffer): ListMiragesResponse => ListMiragesResponse.decode(value),
   },
-  /** PublishFreezeEgress publishes a TTL-bounded PolicyFreezeEgress entry for a suspect AnchorID. Requires CapPolicy. */
+  /** PublishFreezeEgress publishes a TTL-bounded PolicyFreezeEgress entry for a suspect AnchorID. Requires CAPABILITY_DEFENSE. */
   publishFreezeEgress: {
     path: "/anchor.v1.Node/PublishFreezeEgress" as const,
     requestStream: false as const,
@@ -18445,6 +18941,7 @@ export const NodeService = {
       Buffer.from(PublishFreezeEgressResponse.encode(value).finish()),
     responseDeserialize: (value: Buffer): PublishFreezeEgressResponse => PublishFreezeEgressResponse.decode(value),
   },
+  /** DeleteFreezeEgress deletes the active PolicyFreezeEgress entry for a suspect AnchorID. Requires CAPABILITY_DEFENSE. */
   deleteFreezeEgress: {
     path: "/anchor.v1.Node/DeleteFreezeEgress" as const,
     requestStream: false as const,
@@ -18467,7 +18964,7 @@ export const NodeService = {
       Buffer.from(ListFreezeEgressesResponse.encode(value).finish()),
     responseDeserialize: (value: Buffer): ListFreezeEgressesResponse => ListFreezeEgressesResponse.decode(value),
   },
-  /** PublishRedirect publishes a TTL-bounded PolicyRedirect entry for a suspect AnchorID. Requires CapPolicy. */
+  /** PublishRedirect publishes a TTL-bounded PolicyRedirect entry for a suspect AnchorID. Requires CAPABILITY_DEFENSE. */
   publishRedirect: {
     path: "/anchor.v1.Node/PublishRedirect" as const,
     requestStream: false as const,
@@ -18479,6 +18976,7 @@ export const NodeService = {
       Buffer.from(PublishRedirectResponse.encode(value).finish()),
     responseDeserialize: (value: Buffer): PublishRedirectResponse => PublishRedirectResponse.decode(value),
   },
+  /** DeleteRedirect deletes the active PolicyRedirect entry for a suspect AnchorID. Requires CAPABILITY_DEFENSE. */
   deleteRedirect: {
     path: "/anchor.v1.Node/DeleteRedirect" as const,
     requestStream: false as const,
@@ -18502,7 +19000,7 @@ export const NodeService = {
   },
   /**
    * PublishCryptoGate publishes a signed PolicyCryptoGate entry (target empty for realm-wide,
-   * or a member's AnchorID) over anchor/policy/1. Requires CapPolicy.
+   * or a member's AnchorID) over anchor/policy/1. Requires CAPABILITY_POLICY.
    */
   publishCryptoGate: {
     path: "/anchor.v1.Node/PublishCryptoGate" as const,
@@ -18539,7 +19037,8 @@ export const NodeService = {
   },
   /**
    * PublishDNS publishes a signed PolicyDNS entry (target empty for realm-wide, or a member's
-   * AnchorID for a per-peer override) over anchor/policy/1. Requires CapPolicy.
+   * AnchorID for a per-peer override) over anchor/policy/1. Requires CAPABILITY_POLICY (and
+   * CAPABILITY_DEFENSE when any record or sinkhole sets canary).
    */
   publishDns: {
     path: "/anchor.v1.Node/PublishDNS" as const,
@@ -18923,37 +19422,43 @@ export interface NodeServer extends UntypedServiceImplementation {
   listResidencies: handleUnaryCall<ListResidenciesRequest, ListResidenciesResponse>;
   /**
    * PublishCanary publishes a signed PolicyCanary entry (target empty for realm-wide, or a
-   * member's AnchorID) over anchor/policy/1. Requires CapPolicy.
+   * member's AnchorID) over anchor/policy/1. Requires CAPABILITY_DEFENSE.
    */
   publishCanary: handleUnaryCall<PublishCanaryRequest, PublishCanaryResponse>;
+  /** DeleteCanary deletes the active PolicyCanary entry for target. Requires CAPABILITY_DEFENSE. */
   deleteCanary: handleUnaryCall<DeleteCanaryRequest, DeleteCanaryResponse>;
   listCanaries: handleUnaryCall<ListCanariesRequest, ListCanariesResponse>;
-  /** PublishTarpit publishes a TTL-bounded PolicyTarpit entry for a suspect AnchorID. Requires CapPolicy. */
+  /** PublishTarpit publishes a TTL-bounded PolicyTarpit entry for a suspect AnchorID. Requires CAPABILITY_DEFENSE. */
   publishTarpit: handleUnaryCall<PublishTarpitRequest, PublishTarpitResponse>;
+  /** DeleteTarpit deletes the active PolicyTarpit entry for a suspect AnchorID. Requires CAPABILITY_DEFENSE. */
   deleteTarpit: handleUnaryCall<DeleteTarpitRequest, DeleteTarpitResponse>;
   listTarpits: handleUnaryCall<ListTarpitsRequest, ListTarpitsResponse>;
-  /** PublishMirage publishes a TTL-bounded PolicyMirage entry for a suspect AnchorID. Requires CapPolicy. */
+  /** PublishMirage publishes a TTL-bounded PolicyMirage entry for a suspect AnchorID. Requires CAPABILITY_DEFENSE. */
   publishMirage: handleUnaryCall<PublishMirageRequest, PublishMirageResponse>;
+  /** DeleteMirage deletes the active PolicyMirage entry for a suspect AnchorID. Requires CAPABILITY_DEFENSE. */
   deleteMirage: handleUnaryCall<DeleteMirageRequest, DeleteMirageResponse>;
   listMirages: handleUnaryCall<ListMiragesRequest, ListMiragesResponse>;
-  /** PublishFreezeEgress publishes a TTL-bounded PolicyFreezeEgress entry for a suspect AnchorID. Requires CapPolicy. */
+  /** PublishFreezeEgress publishes a TTL-bounded PolicyFreezeEgress entry for a suspect AnchorID. Requires CAPABILITY_DEFENSE. */
   publishFreezeEgress: handleUnaryCall<PublishFreezeEgressRequest, PublishFreezeEgressResponse>;
+  /** DeleteFreezeEgress deletes the active PolicyFreezeEgress entry for a suspect AnchorID. Requires CAPABILITY_DEFENSE. */
   deleteFreezeEgress: handleUnaryCall<DeleteFreezeEgressRequest, DeleteFreezeEgressResponse>;
   listFreezeEgresses: handleUnaryCall<ListFreezeEgressesRequest, ListFreezeEgressesResponse>;
-  /** PublishRedirect publishes a TTL-bounded PolicyRedirect entry for a suspect AnchorID. Requires CapPolicy. */
+  /** PublishRedirect publishes a TTL-bounded PolicyRedirect entry for a suspect AnchorID. Requires CAPABILITY_DEFENSE. */
   publishRedirect: handleUnaryCall<PublishRedirectRequest, PublishRedirectResponse>;
+  /** DeleteRedirect deletes the active PolicyRedirect entry for a suspect AnchorID. Requires CAPABILITY_DEFENSE. */
   deleteRedirect: handleUnaryCall<DeleteRedirectRequest, DeleteRedirectResponse>;
   listRedirects: handleUnaryCall<ListRedirectsRequest, ListRedirectsResponse>;
   /**
    * PublishCryptoGate publishes a signed PolicyCryptoGate entry (target empty for realm-wide,
-   * or a member's AnchorID) over anchor/policy/1. Requires CapPolicy.
+   * or a member's AnchorID) over anchor/policy/1. Requires CAPABILITY_POLICY.
    */
   publishCryptoGate: handleUnaryCall<PublishCryptoGateRequest, PublishCryptoGateResponse>;
   deleteCryptoGate: handleUnaryCall<DeleteCryptoGateRequest, DeleteCryptoGateResponse>;
   listCryptoGates: handleUnaryCall<ListCryptoGatesRequest, ListCryptoGatesResponse>;
   /**
    * PublishDNS publishes a signed PolicyDNS entry (target empty for realm-wide, or a member's
-   * AnchorID for a per-peer override) over anchor/policy/1. Requires CapPolicy.
+   * AnchorID for a per-peer override) over anchor/policy/1. Requires CAPABILITY_POLICY (and
+   * CAPABILITY_DEFENSE when any record or sinkhole sets canary).
    */
   publishDns: handleUnaryCall<PublishDNSRequest, PublishDNSResponse>;
   deleteDns: handleUnaryCall<DeleteDNSRequest, DeleteDNSResponse>;
@@ -19776,7 +20281,7 @@ export interface NodeClient extends Client {
   ): ClientUnaryCall;
   /**
    * PublishCanary publishes a signed PolicyCanary entry (target empty for realm-wide, or a
-   * member's AnchorID) over anchor/policy/1. Requires CapPolicy.
+   * member's AnchorID) over anchor/policy/1. Requires CAPABILITY_DEFENSE.
    */
   publishCanary(
     request: PublishCanaryRequest,
@@ -19793,6 +20298,7 @@ export interface NodeClient extends Client {
     options: Partial<CallOptions>,
     callback: (error: ServiceError | null, response: PublishCanaryResponse) => void,
   ): ClientUnaryCall;
+  /** DeleteCanary deletes the active PolicyCanary entry for target. Requires CAPABILITY_DEFENSE. */
   deleteCanary(
     request: DeleteCanaryRequest,
     callback: (error: ServiceError | null, response: DeleteCanaryResponse) => void,
@@ -19823,7 +20329,7 @@ export interface NodeClient extends Client {
     options: Partial<CallOptions>,
     callback: (error: ServiceError | null, response: ListCanariesResponse) => void,
   ): ClientUnaryCall;
-  /** PublishTarpit publishes a TTL-bounded PolicyTarpit entry for a suspect AnchorID. Requires CapPolicy. */
+  /** PublishTarpit publishes a TTL-bounded PolicyTarpit entry for a suspect AnchorID. Requires CAPABILITY_DEFENSE. */
   publishTarpit(
     request: PublishTarpitRequest,
     callback: (error: ServiceError | null, response: PublishTarpitResponse) => void,
@@ -19839,6 +20345,7 @@ export interface NodeClient extends Client {
     options: Partial<CallOptions>,
     callback: (error: ServiceError | null, response: PublishTarpitResponse) => void,
   ): ClientUnaryCall;
+  /** DeleteTarpit deletes the active PolicyTarpit entry for a suspect AnchorID. Requires CAPABILITY_DEFENSE. */
   deleteTarpit(
     request: DeleteTarpitRequest,
     callback: (error: ServiceError | null, response: DeleteTarpitResponse) => void,
@@ -19869,7 +20376,7 @@ export interface NodeClient extends Client {
     options: Partial<CallOptions>,
     callback: (error: ServiceError | null, response: ListTarpitsResponse) => void,
   ): ClientUnaryCall;
-  /** PublishMirage publishes a TTL-bounded PolicyMirage entry for a suspect AnchorID. Requires CapPolicy. */
+  /** PublishMirage publishes a TTL-bounded PolicyMirage entry for a suspect AnchorID. Requires CAPABILITY_DEFENSE. */
   publishMirage(
     request: PublishMirageRequest,
     callback: (error: ServiceError | null, response: PublishMirageResponse) => void,
@@ -19885,6 +20392,7 @@ export interface NodeClient extends Client {
     options: Partial<CallOptions>,
     callback: (error: ServiceError | null, response: PublishMirageResponse) => void,
   ): ClientUnaryCall;
+  /** DeleteMirage deletes the active PolicyMirage entry for a suspect AnchorID. Requires CAPABILITY_DEFENSE. */
   deleteMirage(
     request: DeleteMirageRequest,
     callback: (error: ServiceError | null, response: DeleteMirageResponse) => void,
@@ -19915,7 +20423,7 @@ export interface NodeClient extends Client {
     options: Partial<CallOptions>,
     callback: (error: ServiceError | null, response: ListMiragesResponse) => void,
   ): ClientUnaryCall;
-  /** PublishFreezeEgress publishes a TTL-bounded PolicyFreezeEgress entry for a suspect AnchorID. Requires CapPolicy. */
+  /** PublishFreezeEgress publishes a TTL-bounded PolicyFreezeEgress entry for a suspect AnchorID. Requires CAPABILITY_DEFENSE. */
   publishFreezeEgress(
     request: PublishFreezeEgressRequest,
     callback: (error: ServiceError | null, response: PublishFreezeEgressResponse) => void,
@@ -19931,6 +20439,7 @@ export interface NodeClient extends Client {
     options: Partial<CallOptions>,
     callback: (error: ServiceError | null, response: PublishFreezeEgressResponse) => void,
   ): ClientUnaryCall;
+  /** DeleteFreezeEgress deletes the active PolicyFreezeEgress entry for a suspect AnchorID. Requires CAPABILITY_DEFENSE. */
   deleteFreezeEgress(
     request: DeleteFreezeEgressRequest,
     callback: (error: ServiceError | null, response: DeleteFreezeEgressResponse) => void,
@@ -19961,7 +20470,7 @@ export interface NodeClient extends Client {
     options: Partial<CallOptions>,
     callback: (error: ServiceError | null, response: ListFreezeEgressesResponse) => void,
   ): ClientUnaryCall;
-  /** PublishRedirect publishes a TTL-bounded PolicyRedirect entry for a suspect AnchorID. Requires CapPolicy. */
+  /** PublishRedirect publishes a TTL-bounded PolicyRedirect entry for a suspect AnchorID. Requires CAPABILITY_DEFENSE. */
   publishRedirect(
     request: PublishRedirectRequest,
     callback: (error: ServiceError | null, response: PublishRedirectResponse) => void,
@@ -19977,6 +20486,7 @@ export interface NodeClient extends Client {
     options: Partial<CallOptions>,
     callback: (error: ServiceError | null, response: PublishRedirectResponse) => void,
   ): ClientUnaryCall;
+  /** DeleteRedirect deletes the active PolicyRedirect entry for a suspect AnchorID. Requires CAPABILITY_DEFENSE. */
   deleteRedirect(
     request: DeleteRedirectRequest,
     callback: (error: ServiceError | null, response: DeleteRedirectResponse) => void,
@@ -20009,7 +20519,7 @@ export interface NodeClient extends Client {
   ): ClientUnaryCall;
   /**
    * PublishCryptoGate publishes a signed PolicyCryptoGate entry (target empty for realm-wide,
-   * or a member's AnchorID) over anchor/policy/1. Requires CapPolicy.
+   * or a member's AnchorID) over anchor/policy/1. Requires CAPABILITY_POLICY.
    */
   publishCryptoGate(
     request: PublishCryptoGateRequest,
@@ -20058,7 +20568,8 @@ export interface NodeClient extends Client {
   ): ClientUnaryCall;
   /**
    * PublishDNS publishes a signed PolicyDNS entry (target empty for realm-wide, or a member's
-   * AnchorID for a per-peer override) over anchor/policy/1. Requires CapPolicy.
+   * AnchorID for a per-peer override) over anchor/policy/1. Requires CAPABILITY_POLICY (and
+   * CAPABILITY_DEFENSE when any record or sinkhole sets canary).
    */
   publishDns(
     request: PublishDNSRequest,

@@ -588,6 +588,9 @@ message DNSRecordSpec {
   string name = 1;
   string target = 2;
   uint32 ttl = 3;
+  bool canary = 4;
+  bool auto_quarantine = 5;
+  uint32 auto_quarantine_ttl_sec = 6;
 }
 
 // DNSSplitZoneSpec forwards queries for zone (and its subdomains) to one or more ip:port upstreams.
@@ -603,6 +606,7 @@ message DNSSinkholeSpec {
   string domain = 2;
   DNSSinkholeAction action = 3;
   string redirect_ip = 4;
+  bool canary = 5;
 }
 
 // DNSPolicySpec configures split-DNS zones, signed internal naming records, and domain sinkholes.

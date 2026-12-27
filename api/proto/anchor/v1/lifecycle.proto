@@ -4,6 +4,7 @@ syntax = "proto3";
 package anchor.v1;
 
 import "anchor/v1/common.proto";
+import "anchor/v1/hostdefense.proto";
 import "anchor/v1/observer.proto";
 
 option go_package = "github.com/veil-net/anchor/api/anchor/v1;anchorv1";
@@ -526,6 +527,10 @@ message StatusResponse {
   // DnsListenAddr is the bound host UDP address of the local DNS stub listener when
   // dns_listen is configured, or empty otherwise.
   string dns_listen_addr = 23;
+
+  // HostDefense summarizes host-side active defense across the daemon, whether an anchor
+  // runs or not.
+  HostDefenseState host_defense = 24;
 }
 
 

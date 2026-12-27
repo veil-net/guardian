@@ -1121,6 +1121,9 @@ export interface DNSRecordSpec {
   name: string;
   target: string;
   ttl: number;
+  canary: boolean;
+  autoQuarantine: boolean;
+  autoQuarantineTtlSec: number;
 }
 
 /** DNSSplitZoneSpec forwards queries for zone (and its subdomains) to one or more ip:port upstreams. */
@@ -1138,6 +1141,7 @@ export interface DNSSinkholeSpec {
   domain: string;
   action: DNSSinkholeAction;
   redirectIp: string;
+  canary: boolean;
 }
 
 /** DNSPolicySpec configures split-DNS zones, signed internal naming records, and domain sinkholes. */
@@ -3214,7 +3218,7 @@ export const CryptoGatePolicySpec: MessageFns<CryptoGatePolicySpec> = {
 };
 
 function createBaseDNSRecordSpec(): DNSRecordSpec {
-  return { name: "", target: "", ttl: 0 };
+  return { name: "", target: "", ttl: 0, canary: false, autoQuarantine: false, autoQuarantineTtlSec: 0 };
 }
 
 export const DNSRecordSpec: MessageFns<DNSRecordSpec> = {
@@ -3227,6 +3231,15 @@ export const DNSRecordSpec: MessageFns<DNSRecordSpec> = {
     }
     if (message.ttl !== 0) {
       writer.uint32(24).uint32(message.ttl);
+    }
+    if (message.canary !== false) {
+      writer.uint32(32).bool(message.canary);
+    }
+    if (message.autoQuarantine !== false) {
+      writer.uint32(40).bool(message.autoQuarantine);
+    }
+    if (message.autoQuarantineTtlSec !== 0) {
+      writer.uint32(48).uint32(message.autoQuarantineTtlSec);
     }
     return writer;
   },
@@ -3268,6 +3281,30 @@ export const DNSRecordSpec: MessageFns<DNSRecordSpec> = {
             message.ttl = reader.uint32();
             continue;
           }
+          case 4: {
+            if (tag !== 32) {
+              break;
+            }
+
+            message.canary = reader.bool();
+            continue;
+          }
+          case 5: {
+            if (tag !== 40) {
+              break;
+            }
+
+            message.autoQuarantine = reader.bool();
+            continue;
+          }
+          case 6: {
+            if (tag !== 48) {
+              break;
+            }
+
+            message.autoQuarantineTtlSec = reader.uint32();
+            continue;
+          }
         }
         if ((tag & 7) === 4 || tag === 0) {
           break;
@@ -3285,6 +3322,17 @@ export const DNSRecordSpec: MessageFns<DNSRecordSpec> = {
       name: isSet(object.name) ? globalThis.String(object.name) : "",
       target: isSet(object.target) ? globalThis.String(object.target) : "",
       ttl: isSet(object.ttl) ? globalThis.Number(object.ttl) : 0,
+      canary: isSet(object.canary) ? globalThis.Boolean(object.canary) : false,
+      autoQuarantine: isSet(object.autoQuarantine)
+        ? globalThis.Boolean(object.autoQuarantine)
+        : isSet(object.auto_quarantine)
+        ? globalThis.Boolean(object.auto_quarantine)
+        : false,
+      autoQuarantineTtlSec: isSet(object.autoQuarantineTtlSec)
+        ? globalThis.Number(object.autoQuarantineTtlSec)
+        : isSet(object.auto_quarantine_ttl_sec)
+        ? globalThis.Number(object.auto_quarantine_ttl_sec)
+        : 0,
     };
   },
 
@@ -3299,6 +3347,15 @@ export const DNSRecordSpec: MessageFns<DNSRecordSpec> = {
     if (message.ttl !== 0) {
       obj.ttl = Math.round(message.ttl);
     }
+    if (message.canary !== false) {
+      obj.canary = message.canary;
+    }
+    if (message.autoQuarantine !== false) {
+      obj.autoQuarantine = message.autoQuarantine;
+    }
+    if (message.autoQuarantineTtlSec !== 0) {
+      obj.autoQuarantineTtlSec = Math.round(message.autoQuarantineTtlSec);
+    }
     return obj;
   },
 
@@ -3310,6 +3367,9 @@ export const DNSRecordSpec: MessageFns<DNSRecordSpec> = {
     message.name = object.name ?? "";
     message.target = object.target ?? "";
     message.ttl = object.ttl ?? 0;
+    message.canary = object.canary ?? false;
+    message.autoQuarantine = object.autoQuarantine ?? false;
+    message.autoQuarantineTtlSec = object.autoQuarantineTtlSec ?? 0;
     return message;
   },
 };
@@ -3402,7 +3462,7 @@ export const DNSSplitZoneSpec: MessageFns<DNSSplitZoneSpec> = {
 };
 
 function createBaseDNSSinkholeSpec(): DNSSinkholeSpec {
-  return { id: "", domain: "", action: 0, redirectIp: "" };
+  return { id: "", domain: "", action: 0, redirectIp: "", canary: false };
 }
 
 export const DNSSinkholeSpec: MessageFns<DNSSinkholeSpec> = {
@@ -3418,6 +3478,9 @@ export const DNSSinkholeSpec: MessageFns<DNSSinkholeSpec> = {
     }
     if (message.redirectIp !== "") {
       writer.uint32(34).string(message.redirectIp);
+    }
+    if (message.canary !== false) {
+      writer.uint32(40).bool(message.canary);
     }
     return writer;
   },
@@ -3467,6 +3530,14 @@ export const DNSSinkholeSpec: MessageFns<DNSSinkholeSpec> = {
             message.redirectIp = reader.string();
             continue;
           }
+          case 5: {
+            if (tag !== 40) {
+              break;
+            }
+
+            message.canary = reader.bool();
+            continue;
+          }
         }
         if ((tag & 7) === 4 || tag === 0) {
           break;
@@ -3489,6 +3560,7 @@ export const DNSSinkholeSpec: MessageFns<DNSSinkholeSpec> = {
         : isSet(object.redirect_ip)
         ? globalThis.String(object.redirect_ip)
         : "",
+      canary: isSet(object.canary) ? globalThis.Boolean(object.canary) : false,
     };
   },
 
@@ -3506,6 +3578,9 @@ export const DNSSinkholeSpec: MessageFns<DNSSinkholeSpec> = {
     if (message.redirectIp !== "") {
       obj.redirectIp = message.redirectIp;
     }
+    if (message.canary !== false) {
+      obj.canary = message.canary;
+    }
     return obj;
   },
 
@@ -3518,6 +3593,7 @@ export const DNSSinkholeSpec: MessageFns<DNSSinkholeSpec> = {
     message.domain = object.domain ?? "";
     message.action = object.action ?? 0;
     message.redirectIp = object.redirectIp ?? "";
+    message.canary = object.canary ?? false;
     return message;
   },
 };
