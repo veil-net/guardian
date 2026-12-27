@@ -192,9 +192,6 @@ $prof
 
 standalone
 off
-
-
-
 n
 ANSWERS
     fail "helper run_first_install failed in $dir; output: $(tail -n 25 <<<"$out")"
@@ -224,9 +221,6 @@ au-ism
 OFFICIAL: Sensitive
 standalone
 off
-off
-on
-on
 n
 ANSWERS
     fail "standalone first install did not reach volume boundary (expected rc=99); output: $(tail -n 25 <<<"$out")"
@@ -270,16 +264,6 @@ ANSWERS
   else
     fail "standalone first install wrote wrong settings: host='$host' prof='$prof' mode='$mode' tls='$tls' upd='$upd' mark='$mark'"
   fi
-  # Protect off, Audit on, and Data on, as answered.
-  local protect audit data
-  protect="$(env_val "$dir/secrets/.env" GUARDIAN_PROTECT)"
-  audit="$(env_val "$dir/secrets/.env" GUARDIAN_AUDIT)"
-  data="$(env_val "$dir/secrets/.env" GUARDIAN_DATA)"
-  if [ "$protect" = off ] && [ "$audit" = on ] && [ "$data" = on ]; then
-    ok "the wizard asks whether the console shows Protect, Audit and Data, and writes the answers"
-  else
-    fail "the console's products were not written as answered: GUARDIAN_PROTECT='$protect' GUARDIAN_AUDIT='$audit' GUARDIAN_DATA='$data'"
-  fi
 }
 
 # ---------------------------------------------------------------------------
@@ -312,9 +296,6 @@ uk-mod
 
 standalone
 off
-
-
-
 n
 ANSWERS
     fail "wizard did not recover from invalid inputs; output: $(tail -n 30 <<<"$out")"
@@ -361,9 +342,6 @@ MANAGERS
 USERS
 AUDITORS
 off
-
-
-
 n
 ANSWERS
     fail "brokered wizard failed; output: $(tail -n 30 <<<"$out")"
@@ -414,9 +392,6 @@ us-dod
 
 standalone
 off
-
-
-
 n
 ANSWERS
     fail "cloudflare with the stack's own CA failed; output: $(tail -n 30 <<<"$out")"
@@ -474,9 +449,6 @@ us-dod
 
 standalone
 off
-
-
-
 y
 1
 1
@@ -582,9 +554,6 @@ us-dod
 
 standalone
 off
-
-
-
 n
 ANSWERS
     fail "repo checkout first install failed; output: $(tail -n 25 <<<"$out")"
@@ -853,9 +822,6 @@ us-dod
 
 standalone
 off
-
-
-
 n
 ANSWERS
     fail "own TLS initial install failed; output: $(tail -n 20 <<<"$out")"
@@ -887,41 +853,6 @@ ANSWERS
     ok "update mode prompts to repair mismatched GUARDIAN_TLS_CERT/KEY even when an older edge cert exists"
   else
     fail "expected repaired GUARDIAN_TLS_KEY=$WORK/certs/server.key"
-  fi
-}
-
-# ---------------------------------------------------------------------------
-# Case 16: an install from before the console's products asks for Protect and
-# Audit by name, as the first install does, and asks again on a wrong answer
-# ---------------------------------------------------------------------------
-test_update_asks_missing_products() {
-  local dir="$WORK/upd-products" out=""
-  run_first_install "$dir" "products.example.gov" || return
-  sed -i '/^GUARDIAN_PROTECT=/d; /^GUARDIAN_AUDIT=/d; /^GUARDIAN_DATA=/d' "$dir/secrets/.env"
-
-  if ! run_setup_expect_99 out "$dir" --no-start --interactive <<'ANSWERS'; then
-maybe
-off
-
-
-ANSWERS
-    fail "update mode did not ask for the missing Protect, Audit and Data; output: $(tail -n 25 <<<"$out")"
-    return
-  fi
-  if grep -qF "Protect in the console" <<<"$out" && grep -qF "Audit in the console" <<<"$out" && grep -qF "Data in the console" <<<"$out" \
-     && grep -qF "GUARDIAN_PROTECT must be on or off" <<<"$out" \
-     && [ "$(env_val "$dir/secrets/.env" GUARDIAN_PROTECT)" = off ] \
-     && [ "$(env_val "$dir/secrets/.env" GUARDIAN_AUDIT)" = on ] \
-     && [ "$(env_val "$dir/secrets/.env" GUARDIAN_DATA)" = on ]; then
-    ok "update mode asks a missing Protect, Audit and Data by name, on or off only"
-  else
-    fail "update mode wrote GUARDIAN_PROTECT='$(env_val "$dir/secrets/.env" GUARDIAN_PROTECT)' GUARDIAN_AUDIT='$(env_val "$dir/secrets/.env" GUARDIAN_AUDIT)' GUARDIAN_DATA='$(env_val "$dir/secrets/.env" GUARDIAN_DATA)'; output: $(tail -n 25 <<<"$out")"
-  fi
-  if grep -qF "whether the console shows Protect" <<<"$out" \
-     && ! grep -qF "shows PROTECT" <<<"$out"; then
-    ok "update mode names the new setting as the console does"
-  else
-    fail "update mode named the new setting '$(grep -F 'new setting' <<<"$out" | head -n1)'"
   fi
 }
 
@@ -977,9 +908,6 @@ us-dod
 
 standalone
 off
-
-
-
 n
 ANSWERS
     fail "own TLS install for the tunnel failed; output: $(tail -n 20 <<<"$out")"
@@ -1027,9 +955,6 @@ us-dod
 
 standalone
 off
-
-
-
 n
 ANSWERS
     fail "install with a second IPv4 failed; output: $(tail -n 20 <<<"$out")"
@@ -1077,9 +1002,6 @@ us-dod
 
 standalone
 off
-
-
-
 n
 ANSWERS
     fail "own TLS install for the tunnel failed; output: $(tail -n 20 <<<"$out")"
@@ -1135,38 +1057,6 @@ ANSWERS
 }
 
 # ---------------------------------------------------------------------------
-# Case 20: without a terminal, an install from before the console's products
-# keeps both on, and a value other than on or off stops preflight
-# ---------------------------------------------------------------------------
-test_non_interactive_products() {
-  local dir="$WORK/nonint-products" out="" rc=0
-  run_first_install "$dir" "nonintprod.example.gov" || return
-  sed -i '/^GUARDIAN_PROTECT=/d; /^GUARDIAN_AUDIT=/d; /^GUARDIAN_DATA=/d' "$dir/secrets/.env"
-  if ! run_setup_expect_99 out "$dir" --no-start --non-interactive; then
-    fail "a non-interactive update without Protect, Audit and Data failed; output: $(tail -n 25 <<<"$out")"
-    return
-  fi
-  local protect audit data
-  protect="$(env_val "$dir/secrets/.env" GUARDIAN_PROTECT)"
-  audit="$(env_val "$dir/secrets/.env" GUARDIAN_AUDIT)"
-  data="$(env_val "$dir/secrets/.env" GUARDIAN_DATA)"
-  if [ "${protect:-on}" = on ] && [ "${audit:-on}" = on ] && [ "${data:-on}" = on ]; then
-    ok "a non-interactive update keeps a missing Protect, Audit and Data on"
-  else
-    fail "a non-interactive update wrote GUARDIAN_PROTECT='$protect' GUARDIAN_AUDIT='$audit' GUARDIAN_DATA='$data'"
-  fi
-
-  sed -i 's/^GUARDIAN_PROTECT=.*//' "$dir/secrets/.env"
-  printf 'GUARDIAN_PROTECT=maybe\n' >> "$dir/secrets/.env"
-  out="$(PATH="$WORK/bin:$PATH" bash "$dir/setup.sh" --no-start --non-interactive 2>&1)" || rc=$?
-  if [ "$rc" -ne 0 ] && [ "$rc" -ne 99 ] && grep -qF "GUARDIAN_PROTECT=maybe must be on or off" <<<"$out"; then
-    ok "preflight refuses a Protect other than on or off"
-  else
-    fail "preflight let GUARDIAN_PROTECT=maybe through (rc=$rc): $(tail -n 15 <<<"$out")"
-  fi
-}
-
-# ---------------------------------------------------------------------------
 # Case 21: Legacy credential carrying "tier" ingests cleanly (printing pathLen,
 # never tier) and --no-start upgrade from a pre-admin-cli realm warns with
 # ADMIN_CLI_BY_HAND once (and stays quiet once updated).
@@ -1197,9 +1087,6 @@ us-dod
 
 standalone
 off
-
-
-
 n
 ANSWERS
   )" || rc=$?
@@ -1265,11 +1152,9 @@ test_channel_and_tag_precedence
 test_standalone_skip_build
 test_non_interactive_fails_fast
 test_update_own_tls_mismatch_prompts
-test_update_asks_missing_products
 test_update_cloudflare_steps_before_token
 test_cloudflare_steps_name_private_ca
 test_acme_says_host_ip_dropped
-test_non_interactive_products
 test_update_cloudflare_steps_after_tls_repair
 test_host_ip_dropped_names_dns_host
 test_legacy_tier_credential_and_admin_cli_upgrade

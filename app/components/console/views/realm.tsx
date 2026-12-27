@@ -15,6 +15,7 @@ import { DataToolbar, NoMatch, TableRefresh, TableSearch } from "@/components/co
 import { EndSection } from "@/components/console/end-section"
 import { TileStrip, type Tile } from "@/components/console/figure-tiles"
 import { RequireCredential } from "@/components/console/first-run"
+import { RequireCapability } from "@/components/console/section-disabled"
 import { InfoTip } from "@/components/console/info-tip"
 import { InlineEdit } from "@/components/console/inline-edit"
 import { currentTaints } from "@/components/console/node-controls"
@@ -53,26 +54,26 @@ import { EmptyState, ReadError, RoleRequired } from "@/components/console/states
 /** One overlay realm: its nodes and its delegation. `realmId` is the decoded route segment. */
 export function RealmView({ realmId }: { realmId: string }) {
   const g = useConsole()
-  if (!g.can.protect)
-    return (
-      <Page>
-        <PageHeader title="Realm" description="Overlay realm details and nodes." />
-        <RoleRequired title="Manager or User role required">
-          Protect fleet operations are not part of the Auditor role.
-        </RoleRequired>
-      </Page>
-    )
-  if (g.isUserOnly)
-    return (
-      <Page>
-        <PageHeader title="Realm" description="Overlay realm details and nodes." />
-        <RoleRequired title="Manager role required">Your nodes are under Nodes.</RoleRequired>
-      </Page>
-    )
   return (
-    <RequireCredential>
-      <Realm realmId={realmId} />
-    </RequireCredential>
+    <RequireCapability capability="network">
+      {!g.can.protect ? (
+        <Page>
+          <PageHeader title="Realm" description="Overlay realm details and nodes." />
+          <RoleRequired title="Manager or User role required">
+            Network fleet operations are not part of the Auditor role.
+          </RoleRequired>
+        </Page>
+      ) : g.isUserOnly ? (
+        <Page>
+          <PageHeader title="Realm" description="Overlay realm details and nodes." />
+          <RoleRequired title="Manager role required">Your nodes are under Nodes.</RoleRequired>
+        </Page>
+      ) : (
+        <RequireCredential>
+          <Realm realmId={realmId} />
+        </RequireCredential>
+      )}
+    </RequireCapability>
   )
 }
 
@@ -91,7 +92,7 @@ function RealmMissing() {
         title="Realm not found"
         heading={1}
         action={
-          <Link href="/protect/realms" className={buttonVariants({ variant: "outline" })}>
+          <Link href="/network/realms" className={buttonVariants({ variant: "outline" })}>
             <ChevronLeftIcon data-icon="inline-start" />
             Realms
           </Link>
@@ -133,7 +134,7 @@ function RealmDetail({ r }: { r: OverlayRealmView }) {
       key: "connected",
       area: "Nodes",
       label: "Connected",
-      action: { href: `/protect/telemetry?realm=${encodeURIComponent(r.id)}`, label: "Telemetry" },
+      action: { href: `/network/telemetry?realm=${encodeURIComponent(r.id)}`, label: "Telemetry" },
       figure: heard,
       context: `of ${plural(active.length, "node")} reporting`,
       bar: {
@@ -173,7 +174,7 @@ function RealmDetail({ r }: { r: OverlayRealmView }) {
       key: "delegation",
       area: "Delegation",
       label: "Left",
-      action: { href: "/protect/realms", label: "Realms" },
+      action: { href: "/network/realms", label: "Realms" },
       figure: delegation < 0 ? "Expired" : `${delegation} d`,
       context: `until ${delegationUntil}`,
       bar: {
@@ -196,7 +197,7 @@ function RealmDetail({ r }: { r: OverlayRealmView }) {
             key: "renewals",
             area: "Renewals",
             label: "Last 24 h",
-            action: { href: `/protect/renewals?realm=${encodeURIComponent(r.id)}`, label: "Renewals" },
+            action: { href: `/network/renewals?realm=${encodeURIComponent(r.id)}`, label: "Renewals" },
             figure: renewed,
             context: `renewed · ${refused} refused`,
             bar: {
@@ -516,7 +517,7 @@ function CompartmentsPanel({ r }: { r: OverlayRealmView }) {
         title="Compartments"
         meta={q.data ? `${plural(names.length + (defaults ? 1 : 0), "compartment")} · ${plural(rows.length, "node")}` : undefined}
         action={
-          <Link href={`/protect/access?realm=${encodeURIComponent(r.id)}`} className={cn(linkText, "text-xs font-medium")}>
+          <Link href={`/network/access?realm=${encodeURIComponent(r.id)}`} className={cn(linkText, "text-xs font-medium")}>
             {g.cliControl ? "View on Access" : "Edit on Access"}
           </Link>
         }
@@ -564,7 +565,7 @@ function RecentRenewals({ r, renewed, refused, className }: { r: OverlayRealmVie
         title="Renewals"
         meta="Newest first"
         action={
-          <Link href={`/protect/renewals?realm=${encodeURIComponent(r.id)}`} className={cn(linkText, "text-xs font-medium")}>
+          <Link href={`/network/renewals?realm=${encodeURIComponent(r.id)}`} className={cn(linkText, "text-xs font-medium")}>
             All renewals
           </Link>
         }
@@ -617,7 +618,7 @@ function LatestRealmControl({ r }: { r: OverlayRealmView }) {
         title="Control activity"
         meta="Newest first, including refusals"
         action={
-          <Link href={`/protect/access?realm=${encodeURIComponent(r.id)}`} className={cn(linkText, "text-xs font-medium")}>
+          <Link href={`/network/access?realm=${encodeURIComponent(r.id)}`} className={cn(linkText, "text-xs font-medium")}>
             Access
           </Link>
         }

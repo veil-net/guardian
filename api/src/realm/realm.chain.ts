@@ -14,15 +14,27 @@ export const inline = (value: Buffer) => ({
 export const toNanos = (at: Date): bigint => BigInt(at.getTime()) * 1_000_000n;
 
 /**
- * anchor's powers over the members of a realm, by the name guardian uses for
- * each: `telemetry` reads a member's own report; `block`, `taint`, `subnets`,
- * `policy` and `data` act on members, realm policy, or PQC data buckets.
+ * anchor's capability bits over a realm and its subtree, by the name guardian
+ * uses for each:
+ * - `telemetry`: read a member's own report
+ * - `block`, `taint`, `subnets`, `policy`, `data`, `defense`: control & policy powers
+ * - `discovery`, `protect`, `dataNode`: guardian subscription / section gates
  */
 export type Power =
-  'telemetry' | 'block' | 'taint' | 'subnets' | 'policy' | 'data';
+  | 'telemetry'
+  | 'block'
+  | 'taint'
+  | 'subnets'
+  | 'policy'
+  | 'data'
+  | 'defense'
+  | 'discovery'
+  | 'protect'
+  | 'dataNode';
 
-/** The powers that act on another member, realm policy, or data policy, which an operator asks for. */
-export type ControlPower = Exclude<Power, 'telemetry'>;
+/** The powers an admin node or CLI control credential can hold for actions. */
+export type ControlPower =
+  'block' | 'taint' | 'subnets' | 'policy' | 'data' | 'defense';
 
 export const POWERS: readonly Power[] = [
   'telemetry',
@@ -31,6 +43,10 @@ export const POWERS: readonly Power[] = [
   'subnets',
   'policy',
   'data',
+  'defense',
+  'discovery',
+  'protect',
+  'dataNode',
 ];
 
 /** Each power as a credential request names it. */
@@ -41,6 +57,10 @@ export const CAPABILITY: Record<Power, Capability> = {
   subnets: Capability.CAPABILITY_SUBNETS,
   policy: Capability.CAPABILITY_POLICY,
   data: Capability.CAPABILITY_DATA,
+  defense: Capability.CAPABILITY_DEFENSE,
+  discovery: Capability.CAPABILITY_DISCOVERY,
+  protect: Capability.CAPABILITY_PROTECT,
+  dataNode: Capability.CAPABILITY_DATA_NODE,
 };
 
 /** Which powers a chain grants. */
@@ -64,6 +84,10 @@ export interface VerifiedChain {
    * one link withholding it withholds it from everything beneath.
    */
   grants: Grants;
+
+  /** Effective subtree limits narrowed across delegation links (0 = unlimited). */
+  maxRealms: number;
+  maxNodes: number;
 
   /** The last delegation's window, as it is signed rather than as a document says. */
   notBefore: Date;
@@ -190,6 +214,8 @@ export class RealmChainVerifier {
       realmPath: read.realmPath,
       pathLen: pathBudget(delegations.map((link) => link.pathLen)),
       grants: grantsOf(delegations.map((link) => link.caps)),
+      maxRealms: quotaBudget(delegations.map((link) => link.maxRealms)),
+      maxNodes: quotaBudget(delegations.map((link) => link.maxNodes)),
       notBefore: fromNanos(last.notBeforeUnixNanos),
       notAfter: fromNanos(last.notAfterUnixNanos),
     };
@@ -210,8 +236,24 @@ const BIT: Record<Power, bigint> = {
   taint: 1n << 19n,
   policy: 1n << 20n,
   data: 1n << 21n,
+  defense: 1n << 22n,
+  discovery: 1n << 23n,
+  protect: 1n << 24n,
+  dataNode: 1n << 25n,
 };
 const ALL = 1n << 63n;
+
+/**
+ * Effective subtree limit across delegation links: the minimum positive value,
+ * or 0 (unlimited) when every link leaves it unbounded.
+ */
+export function quotaBudget(limits: number[]): number {
+  let effective = 0;
+  for (const n of limits) {
+    if (n > 0 && (effective === 0 || n < effective)) effective = n;
+  }
+  return effective;
+}
 
 /**
  * The levels a chain's delegations leave beneath its last realm, as anchor
@@ -246,5 +288,9 @@ export function grantsOf(links: bigint[]): Grants {
     subnets: every(BIT.subnets),
     policy: every(BIT.policy),
     data: every(BIT.data),
+    defense: every(BIT.defense),
+    discovery: every(BIT.discovery),
+    protect: every(BIT.protect),
+    dataNode: every(BIT.dataNode),
   };
 }

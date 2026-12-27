@@ -122,7 +122,7 @@ test("ownership: each person's nodes, those needing attention, and what they iss
     await expect(rows(who).filter({ hasText: "Rhea Okafor" }).getByRole("cell")).toHaveText([/Rhea Okafor\s*Admin · you\s*3 nodes need attention/, "13", "17"])
     // What needs attention leads to their nodes in Protect.
     await hale.getByRole("link", { name: "1 node needs attention" }).click()
-    await expect(page).toHaveURL(/\/protect\/nodes\?owner=0b0f1c55-1a51-4d7e-9a0b-5f3e1d2c0002$/)
+    await expect(page).toHaveURL(/\/network\/nodes\?owner=0b0f1c55-1a51-4d7e-9a0b-5f3e1d2c0002$/)
     await page.goBack()
     await who.getByRole("link", { name: "Morgan Hale", exact: true }).click()
   }

@@ -78,7 +78,7 @@ test("the certificates CSV is the API's: named for the day, every column, each c
 
 test("every realm: the API's one CBOM, and a CSV for each realm", async ({ page }) => {
   await page.goto("/overview")
-  await openPage(page, "Discover", "Reports")
+  await openPage(page, "Discovery", "Reports")
   await expect(page).toHaveURL(/\/discover\/reports$/)
   await expect(card(page).getByRole("combobox", { name: "Realm of the report" })).toHaveValue("all")
   await expect(card(page).getByRole("link", { name: "Open report" })).toHaveAttribute("href", "/discover/reports/readiness?realm=all")

@@ -10,7 +10,7 @@
 # capability scopes and realm limits.
 
 ARG NODE_BASE=node:26-trixie-slim
-ARG PNPM_VERSION=12.30.1
+ARG PNPM_VERSION=12.31.0
 
 FROM ${NODE_BASE} AS deps
 ARG PNPM_VERSION

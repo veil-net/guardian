@@ -13,7 +13,7 @@ const card = (page: Page, title: string) =>
 const grid = (page: Page, realm: string) => page.getByRole("table", { name: `Nodes in ${realm} that can exchange data` })
 
 test("opens on the first sub-realm, with every active machine's compartments in the grid", async ({ page }) => {
-  await page.goto("/protect/access")
+  await page.goto("/network/access")
   // The top bar's scope is every realm: Access reads one, the first sub-realm, and its line says which.
   await expectScope(page, "all")
   await expect(page.getByText("Compartments, blocks, quarantines and control orders for nodes in office.")).toBeVisible()
@@ -30,7 +30,7 @@ test("opens on the first sub-realm, with every active machine's compartments in 
 })
 
 test("an admin moves a machine in place, and the grid follows", async ({ page }) => {
-  await page.goto("/protect/access?realm=office")
+  await page.goto("/network/access?realm=office")
   const compartments = card(page, "Compartments and reachability")
   await compartments.getByRole("button", { name: "Edit compartments of ws-ops-02" }).click()
   const form = compartments.getByRole("form", { name: "Edit compartments of ws-ops-02" })
@@ -54,7 +54,7 @@ test("an admin moves a machine in place, and the grid follows", async ({ page })
 })
 
 test("the blocks in force, lifted from here by an admin", async ({ page }) => {
-  await page.goto("/protect/access?realm=field")
+  await page.goto("/network/access?realm=field")
   const blocks = page.locator("[data-slot=card]").filter({ has: page.getByRole("heading", { name: /^Blocks( in force)?$/ }) })
   await expect(blocks).toContainText("rugged-05")
   await expect(blocks).toContainText("“Revoked rugged-05”")
@@ -65,7 +65,7 @@ test("the blocks in force, lifted from here by an admin", async ({ page }) => {
 })
 
 test("the control record narrows by kind, searches, and exports whole as the API's CSV", async ({ page }) => {
-  await page.goto("/protect/access?realm=field")
+  await page.goto("/network/access?realm=field")
   const activity = card(page, "Control activity")
   await expect(activity.locator("tbody tr")).toHaveCount(1)
   await expect(activity.getByRole("link", { name: "Export CSV" })).toHaveAttribute("href", "/api/guardian/realms/field/control-events.csv?")
@@ -79,7 +79,7 @@ test("the control record narrows by kind, searches, and exports whole as the API
 })
 
 test("what a machine was last told to serve from here, from the record", async ({ page }) => {
-  await page.goto("/protect/nodes")
+  await page.goto("/network/nodes")
   await page.getByRole("button", { name: "Open gateway-1" }).click()
   const sheet = page.locator("[data-slot=sheet-content]")
   await sheet.getByRole("button", { name: "Edit networks" }).click()
@@ -88,7 +88,7 @@ test("what a machine was last told to serve from here, from the record", async (
   await expect(toast(page, "gateway-1 serves 192.168.20.0/24 to office.")).toBeVisible()
   await page.keyboard.press("Escape")
 
-  await page.goto("/protect/access?realm=office")
+  await page.goto("/network/access?realm=office")
   const served = card(page, "Networks served")
   await expect(served.getByRole("listitem").filter({ hasText: "gateway-1" })).toContainText("192.168.20.0/24")
   await expect(served).toContainText("r.okafor")
@@ -96,7 +96,7 @@ test("what a machine was last told to serve from here, from the record", async (
 
 test("a manager sees no compartments: they are an admin's to read", async ({ page }) => {
   await asRole(page, "manager")
-  await page.goto("/protect/access?realm=office")
+  await page.goto("/network/access?realm=office")
   await expect(page.getByRole("heading", { level: 1, name: "Access" })).toBeVisible()
   await expect(card(page, "Compartments and reachability")).toHaveCount(0)
   await expect(page.getByRole("region", { name: "Access in office at a glance" }).getByRole("group", { name: "Compartments" })).toHaveCount(0)
@@ -107,7 +107,7 @@ test("a user has no Access page: its blocks and controls are their realm operato
   const asked: string[] = []
   page.on("request", (r) => asked.push(new URL(r.url()).pathname))
   await asRole(page, "user")
-  await page.goto("/protect/access?realm=field")
+  await page.goto("/network/access?realm=field")
   await expect(page.getByText("Manager role required")).toBeVisible()
   expect(asked.filter((p) => p.startsWith("/api/guardian/") && /\/(control-events|compartments)$/.test(p))).toEqual([])
 })
@@ -116,7 +116,7 @@ test.describe("with console control off", () => {
   test.beforeEach(async ({ page }) => cliMode(page))
 
   test("the credential to act from the CLI is offered here, and nothing moves in place", async ({ page }) => {
-    await page.goto("/protect/access?realm=office")
+    await page.goto("/network/access?realm=office")
     await expect(page.getByText("Control from the CLI", { exact: true }).first()).toBeVisible()
     await expect(page.getByRole("button", { name: /^Edit compartments of/ })).toHaveCount(0)
     await page.getByRole("button", { name: "Issue control credential" }).click()

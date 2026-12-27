@@ -29,7 +29,7 @@ Key properties of admin nodes:
 
 A background poller queries all active nodes every `GUARDIAN_INBAND_INTERVAL_SECONDS` (default 30 s, range 5–300 s; 10 s order timeout) and caches the latest response per node so API reads never fan out per request. Unreachable nodes trigger a connect attempt for the next round. Cached in-band readings remain authoritative for three intervals before falling back to OTLP. Node OTLP export intervals default to 60 s (`GUARDIAN_METRIC_INTERVAL_SECONDS`, range 5–3600 s).
 
-Because `anchor` intersects capabilities down the delegation chain, Guardian can grant `CAPABILITY_TELEMETRY` only when its own upstream delegation includes it. Sub-realms receive all four capabilities (`telemetry`, `block`, `taint`, `subnets`) for their admin nodes; fleet nodes receive none. If the upstream delegation withholds telemetry, admin nodes run without it and the Console falls back to OTLP. Once issued, in-band telemetry continues working even if the upstream delegation above Guardian expires.
+Because `anchor` intersects capabilities down the delegation chain, Guardian can grant `CAPABILITY_TELEMETRY` only when its own upstream delegation includes it. Sub-realms receive the realm capabilities Guardian holds for their admin nodes (`telemetry`, `block`, `taint`, `subnets`, `policy`, `data`, `defense`) and runtime mode bits (`protect`, `discovery`, `data_node`); fleet nodes carry only their commissioned runtime mode bits, never cross-node control powers (`CAPABILITY_DEFENSE` included). If the upstream delegation withholds telemetry, admin nodes run without it and the Console falls back to OTLP. Once issued, in-band telemetry continues working even if the upstream delegation above Guardian expires.
 
 ### OTLP export alongside renewal
 
@@ -263,7 +263,7 @@ When storage nodes (`dataNode: true`) emit encrypted object-storage audit record
 
 - **PostgreSQL store (`data_op_records`):** Deduplicated deterministically on `dedupe_key` (SHA-256 of the record identity) so retries after `503` are idempotent. Valid bucket names auto-register in `data_buckets`; `KEY_ROTATE` records with `outcome = "ok"` increment `last_key_epoch` only on newly inserted rows. Pruned hourly in bounded 5,000-row slices.
 - **Native Prometheus metrics:** Guardian charts 4 `Policy` series (`anchor_policy_*`) and 12 `Data` series (`anchor_data_*`) directly from Prometheus under `node-metrics.catalogue.ts` and `metric-format.ts`.
-- **Console toggle:** `GUARDIAN_DATA=on|off` (default `on`) controls visibility of the **Data** product (`/data`, `/data/buckets`, `/data/audit`) without changing API behavior. See [deployment.md](deployment.md#console-products-protect-audit-and-data).
+- **Section gating:** Access to **Data** (`/data`, `/data/buckets`, `/data/audit`) follows the guardian credential's capabilities rather than an installation flag. See [deployment.md](deployment.md#console-sections-and-capabilities).
 - **Access scoping:** `guardian-admin`, `guardian-manager` (permitted realms), and `guardian-auditor` read cluster health and bucket metadata; `guardian-user` sees only **Data › Activity** (`/data/audit`), strictly scoped to nodes they own.
 
 ---

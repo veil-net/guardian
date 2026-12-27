@@ -21,6 +21,7 @@ import { NarrativeSections } from "@/components/console/discover/agent-analysis"
 import { ExportMatrix, type ExportRow } from "@/components/console/export-matrix"
 import { TileCounts } from "@/components/console/figure-tiles"
 import { RequireCredential } from "@/components/console/first-run"
+import { RequireCapability } from "@/components/console/section-disabled"
 import { InfoTip } from "@/components/console/info-tip"
 import { useRealmChoice, useScopedParams } from "@/components/console/realm-scope"
 import {
@@ -58,9 +59,11 @@ import { ReadError } from "@/components/console/states"
  */
 export function ReportsView() {
   return (
-    <RequireCredential>
-      <Reports />
-    </RequireCredential>
+    <RequireCapability capability="discovery">
+      <RequireCredential>
+        <Reports />
+      </RequireCredential>
+    </RequireCapability>
   )
 }
 

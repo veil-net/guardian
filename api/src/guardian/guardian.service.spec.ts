@@ -6,6 +6,7 @@ import {
   ServiceUnavailableException,
 } from '@nestjs/common';
 import type { ConfigService } from '@nestjs/config';
+import { PgDialect } from 'drizzle-orm/pg-core';
 
 import { sealedAt } from '../crypto/seal';
 import type { SealService } from '../crypto/seal.service';
@@ -13,7 +14,7 @@ import type { Database } from '../database/database.module';
 import { guardian } from '../database/schema';
 import type { RealmService } from '../realm/realm.service';
 import { testSealer } from '../testing/sealer';
-import { GuardianService } from './guardian.service';
+import { GuardianService, usableNodeQuota } from './guardian.service';
 
 /**
  * The one outbound call, against a stub built from traveller's contract.
@@ -427,7 +428,10 @@ describe('GuardianService, booting with another realm’s credential', () => {
     };
     const db = {
       select: () => ({
-        from: () => ({ limit: () => Promise.resolve([held]) }),
+        from: () => ({
+          limit: () => Promise.resolve([held]),
+          where: () => Promise.resolve([{ n: 3 }]),
+        }),
       }),
     } as unknown as Database;
     const realms = {
@@ -439,7 +443,23 @@ describe('GuardianService, booting with another realm’s credential', () => {
           pathLen: 1,
           notAfter: new Date('2027-01-01T00:00:00.000Z'),
         }),
-      grants: () => Promise.resolve(null),
+      chainInfo: () =>
+        Promise.resolve({
+          grants: {
+            telemetry: true,
+            block: true,
+            taint: true,
+            subnets: true,
+            policy: true,
+            data: false,
+            defense: true,
+            discovery: true,
+            protect: true,
+            dataNode: false,
+          },
+          maxRealms: 5,
+          maxNodes: 56,
+        }),
     } as unknown as RealmService;
     const settings: Record<string, unknown> = {
       'guardian.credential': mounted,
@@ -708,5 +728,126 @@ describe('GuardianService, booting when the credential cannot be checked', () =>
 
     expect(guardian.checking).toBe(false);
     expect(await hasSettled(guardian)).toBe(true);
+  });
+});
+
+describe('usableNodeQuota and GuardianService.renewNow', () => {
+  it('subtracts Traveller admin-node overhead (1 + maxRealms) for finite limits', () => {
+    expect(usableNodeQuota(0, 5)).toBe(0);
+    expect(usableNodeQuota(56, 5)).toBe(50);
+    expect(usableNodeQuota(4, 10)).toBe(0);
+    expect(usableNodeQuota(2, 0)).toBe(1);
+  });
+
+  it('excludes observer nodes when counting activeNodes toward anchor quota', async () => {
+    const capturedWheres: unknown[] = [];
+    let selectCall = 0;
+    const db = {
+      select: () => ({
+        from: () => {
+          selectCall += 1;
+          if (selectCall === 1) {
+            return {
+              limit: () =>
+                Promise.resolve([
+                  {
+                    id: 'g',
+                    guardianId: 'grd_1',
+                    guardianName: 'North',
+                    genesis: false,
+                    parent: 'root',
+                    renewalUrl: null,
+                    renewalToken: null,
+                    lastRenewalAt: null,
+                    lastRenewalError: null,
+                    issuedAt: new Date('2026-01-01T00:00:00Z'),
+                    severedAt: null,
+                  },
+                ]),
+            };
+          }
+          return {
+            where: (cond: unknown) => {
+              capturedWheres.push(cond);
+              return Promise.resolve([{ n: selectCall === 2 ? 4 : 1 }]);
+            },
+          };
+        },
+      }),
+    } as unknown as Database;
+    const realms = {
+      root: () =>
+        Promise.resolve({
+          id: 'r0',
+          realmId: 'realm0',
+          depth: 0,
+          pathLen: 1,
+          notAfter: new Date('2027-01-01T00:00:00Z'),
+        }),
+      chainInfo: () => Promise.resolve({ maxNodes: 20, maxRealms: 3 }),
+      rootCapabilities: () => Promise.resolve(null),
+    } as unknown as RealmService;
+    const cfg = {
+      get: () => undefined,
+      getOrThrow: () => 0,
+    } as unknown as ConfigService;
+    const svc = new GuardianService(db, realms, {} as SealService, cfg);
+    Object.assign(svc, {
+      nodeDays: 90,
+      delegationDays: 180,
+      renewalLeadDays: 14,
+      recordRetentionDays: 14,
+      control: 'console',
+      refused: null,
+      unchecked: null,
+    });
+    const out = await svc.status();
+    expect(out.quotas?.activeNodes).toBe(4);
+    expect(out.quotas?.maxNodes).toBe(16);
+    expect(capturedWheres[0]).toBeDefined();
+    const compiled = new PgDialect().sqlToQuery(capturedWheres[0] as never);
+    expect(compiled.sql).toContain('"status"');
+    expect(compiled.sql).toContain('"observer"');
+    expect(compiled.params).toEqual(['active', false]);
+  });
+
+  it('refuses manual renewal with 409 Conflict when offline', async () => {
+    const db = {
+      select: () => ({
+        from: () => ({
+          limit: () =>
+            Promise.resolve([
+              { id: 'g', renewalUrl: null, renewalToken: null },
+            ]),
+        }),
+      }),
+    } as unknown as Database;
+    const svc = new GuardianService(
+      db,
+      {} as RealmService,
+      {} as SealService,
+      {} as ConfigService,
+    );
+    await expect(svc.renewNow()).rejects.toThrow(/offline/i);
+  });
+
+  it('throws 503 when upstream renewal fails and returns status on success', async () => {
+    const svc = new GuardianService(
+      {} as Database,
+      {} as RealmService,
+      {} as SealService,
+      {} as ConfigService,
+    );
+    jest
+      .spyOn(svc, 'renewDelegation')
+      .mockResolvedValueOnce({ renewed: false, reason: '502 upstream down' });
+    await expect(svc.renewNow()).rejects.toBeInstanceOf(
+      ServiceUnavailableException,
+    );
+
+    const refreshed = { adopted: true, guardianName: 'Northern' };
+    jest.spyOn(svc, 'renewDelegation').mockResolvedValueOnce({ renewed: true });
+    jest.spyOn(svc, 'status').mockResolvedValueOnce(refreshed as never);
+    await expect(svc.renewNow()).resolves.toEqual(refreshed);
   });
 });

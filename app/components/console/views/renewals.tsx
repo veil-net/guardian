@@ -19,6 +19,7 @@ import { CompactStrip, HourBars } from "@/components/console/compact-strip"
 import { DataPager, usePager } from "@/components/console/data-pager"
 import { DataToolbar, narrowedBy, NoMatch, TableRefresh, TableSearch } from "@/components/console/data-toolbar"
 import { RequireCredential } from "@/components/console/first-run"
+import { RequireCapability } from "@/components/console/section-disabled"
 import { ALL_REALMS } from "@/components/console/inventory/vocabulary"
 import {
   dataPanel,
@@ -75,7 +76,7 @@ const renewalsHref = ({ outcome, realm }: RenewalsParams) => {
   if (outcome !== "all") q.set("outcome", outcome)
   if (realm) q.set("realm", realm)
   const s = q.toString()
-  return `/protect/renewals${s ? `?${s}` : ""}`
+  return `/network/renewals${s ? `?${s}` : ""}`
 }
 
 const headRow = tableHeadRow
@@ -97,19 +98,21 @@ interface RealmLog {
 
 export function RenewalsView() {
   const g = useConsole()
-  if (!g.can.protect)
-    return (
-      <Page>
-        <PageHeader title="Renewals" description="Every node credential renewal attempt, renewed or refused." />
-        <RoleRequired title="Manager role required">
-          Protect fleet operations are not part of the Auditor role.
-        </RoleRequired>
-      </Page>
-    )
   return (
-    <RequireCredential>
-      <Renewals />
-    </RequireCredential>
+    <RequireCapability capability="network">
+      {!g.can.protect ? (
+        <Page>
+          <PageHeader title="Renewals" description="Every node credential renewal attempt, renewed or refused." />
+          <RoleRequired title="Manager role required">
+            Network fleet operations are not part of the Auditor role.
+          </RoleRequired>
+        </Page>
+      ) : (
+        <RequireCredential>
+          <Renewals />
+        </RequireCredential>
+      )}
+    </RequireCapability>
   )
 }
 

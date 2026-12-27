@@ -132,7 +132,7 @@ test.describe("unified resource scoping", () => {
     page,
     expectAccessible,
   }) => {
-    await page.goto("/protect/realms/lab")
+    await page.goto("/network/realms/lab")
     await expect(page.getByRole("heading", { level: 1, name: "lab" })).toBeVisible()
     await expect(page.getByText("t.chen")).toBeVisible()
     await expectAccessible()
@@ -187,7 +187,7 @@ test.describe("unified resource scoping", () => {
     await expectAccessible()
 
     // Realms page shows ONLY allocated sub-realm (`lab`) — never `office`, `field`, or `guardian`.
-    await page.goto("/protect/realms")
+    await page.goto("/network/realms")
     await expect(page.getByRole("heading", { level: 1, name: "Realms" })).toBeVisible()
     await expect(page.getByRole("link", { name: /^lab\b/ }).first()).toBeVisible()
     await expect(page.getByRole("link", { name: /^office\b/ })).toHaveCount(0)
@@ -195,11 +195,11 @@ test.describe("unified resource scoping", () => {
     await expectAccessible()
 
     // Visiting another sub-realm directly does not reveal it.
-    await page.goto("/protect/realms/office")
+    await page.goto("/network/realms/office")
     await expect(page.getByText("office")).toHaveCount(0)
 
     // Allocated sub-realm page shows standard Guardian UI and Commission node button (no Members admin panel).
-    await page.goto("/protect/realms/lab")
+    await page.goto("/network/realms/lab")
     await expect(page.getByRole("heading", { level: 1, name: "lab" })).toBeVisible()
     await expect(page.getByRole("button", { name: "Commission node" })).toBeVisible()
     await expect(page.getByText("Sub-realm members")).toHaveCount(0)
@@ -249,21 +249,21 @@ test.describe("unified resource scoping", () => {
     for (const forbidden of ["Stack & compliance", "Settings"]) {
       await expect(page.getByRole("link", { name: forbidden, exact: true })).toHaveCount(0)
     }
-    await page.goto("/protect")
+    await page.goto("/network")
     await expect(page.getByText("Manager or User role required")).toBeVisible()
-    await page.goto("/protect/nodes")
+    await page.goto("/network/nodes")
     await expect(page.getByText("Manager or User role required")).toBeVisible()
-    await page.goto("/protect/policies")
+    await page.goto("/network/policies")
     await expect(page.getByRole("heading", { level: 1, name: "Policies" })).toBeVisible()
     await expect(page.getByRole("button", { name: "New access rule" })).toHaveCount(0)
-    await page.goto("/protect/jit")
+    await page.goto("/network/jit")
     await expect(page.getByRole("heading", { level: 1, name: "Temporary access" })).toBeVisible()
     await expect(page.getByRole("button", { name: /^(Grant|Request) temporary access$/ })).toHaveCount(0)
   })
 
   test("restricts guardian-user to owned nodes only and allows enrolment manifest download", async ({ page }) => {
     await asRole(page, "user")
-    await page.goto("/protect/nodes")
+    await page.goto("/network/nodes")
     await expect(page.getByRole("heading", { level: 1, name: "Nodes" })).toBeVisible()
     // Owns gateway-1 (r.okafor); does NOT own gateway-2 (m.hale) or bench-1 (lab/m.hale).
     await expect(page.getByRole("button", { name: "Open gateway-1" })).toBeVisible()
@@ -274,7 +274,7 @@ test.describe("unified resource scoping", () => {
     await expect(page.getByRole("button", { name: "Download manifest" })).toBeVisible()
     await expect(page.getByRole("button", { name: "Revoke node" })).toHaveCount(0)
     // Realms are not a user's: their nodes are under Nodes.
-    await page.goto("/protect/realms/lab")
+    await page.goto("/network/realms/lab")
     await expect(page.getByText("Manager role required")).toBeVisible()
   })
 })

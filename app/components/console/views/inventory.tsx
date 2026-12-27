@@ -3,6 +3,7 @@
 import * as React from "react"
 
 import { RequireCredential } from "@/components/console/first-run"
+import { RequireCapability } from "@/components/console/section-disabled"
 import {
   ExportMenu,
   NeedsAuditor,
@@ -37,9 +38,11 @@ import { EmptyState, ReadError } from "@/components/console/states"
  */
 export function InventoryView() {
   return (
-    <RequireCredential>
-      <Inventory />
-    </RequireCredential>
+    <RequireCapability capability="discovery">
+      <RequireCredential>
+        <Inventory />
+      </RequireCredential>
+    </RequireCapability>
   )
 }
 

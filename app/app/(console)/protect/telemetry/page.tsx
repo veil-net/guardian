@@ -1,9 +1,5 @@
-import type { Metadata } from "next"
+import { redirectWithQuery, type RedirectSearchParams } from "@/lib/server/redirect"
 
-import { TelemetryView } from "@/components/console/views/telemetry"
-
-export const metadata: Metadata = { title: "Telemetry" }
-
-export default function TelemetryPage() {
-  return <TelemetryView />
+export default async function ProtectTelemetryRedirectPage({ searchParams }: { searchParams: RedirectSearchParams }) {
+  await redirectWithQuery("/network/telemetry", searchParams)
 }

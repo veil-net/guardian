@@ -2,6 +2,7 @@
 
 import * as React from "react"
 import Link from "next/link"
+import { LockIcon } from "lucide-react"
 import { motion } from "motion/react"
 import { cn } from "cn"
 
@@ -52,8 +53,15 @@ function NavBadge({ badge }: { badge: NonNullable<NavItem["badge"]> }) {
 
 /** The current product's pages, its overview first; `current` is the page open, or the one it sits under. */
 export function ProductNav({ product, current }: { product: NavProduct; current: NavItem | undefined }) {
-  // On a phone the sidebar is a slide-over; picking a page should reveal it.
   const { setOpenMobile } = useSidebar()
+  if (product.locked) {
+    return (
+      <div className="mx-2 flex items-start gap-2 border border-sidebar-border bg-sidebar-accent/40 p-2.5 text-xs text-sidebar-foreground/75">
+        <LockIcon aria-hidden className="mt-0.5 size-3.5 shrink-0" />
+        <span>Not included in this guardian&apos;s current plan. Update your subscription and refresh credentials from Overview.</span>
+      </div>
+    )
+  }
   return (
     <nav aria-label={product.title}>
       <SidebarMenu className="gap-0.5">
@@ -105,8 +113,13 @@ export function HomeNav({ products, current }: { products: NavProduct[]; current
               onClick={() => setOpenMobile(false)}
               className="h-auto flex-col items-start gap-0 py-2"
             >
-              <span className="font-medium">{p.title}</span>
-              <span className="text-xs text-sidebar-foreground/70">{p.tagline}</span>
+              <span className="flex w-full items-center justify-between gap-2 font-medium">
+                <span>{p.title}</span>
+                {p.locked && <LockIcon aria-hidden className="size-3.5 shrink-0 text-sidebar-foreground/60" />}
+              </span>
+              <span className="text-xs text-sidebar-foreground/70">
+                {p.locked ? "Not enabled" : p.tagline}
+              </span>
             </SidebarMenuButton>
           </SidebarMenuItem>
         ))}

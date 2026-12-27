@@ -1,6 +1,6 @@
 import type { Page } from "@playwright/test"
 
-import { asRole, brokered, expect, expectRefusal, freshAccount, isMobile, productsOff, rail, tabBar, test } from "./fixtures"
+import { asRole, brokered, capabilitiesAs, expect, expectRefusal, freshAccount, isMobile, rail, tabBar, test } from "./fixtures"
 
 /** The console's shell: the rail on a wide screen, the tab bar on a phone. */
 const shell = (page: Page) => (isMobile(page) ? tabBar(page) : rail(page))
@@ -68,10 +68,10 @@ test("skipping is kept: the step never comes back, and Agent still has its steps
   await expect(page).toHaveURL(/\/overview$/)
   // Another tab of the same browser: the answer is the account's, not the page's.
   const other = await context.newPage()
-  await expectNotAsked(other, "/protect")
+  await expectNotAsked(other, "/network")
   await other.close()
-  // Skipped made nothing: Agent offers to turn the agent on, as it did before.
-  await page.goto("/protect/agent")
+  // Skipped made nothing: Intrusion Agent offers to turn the agent on, as it did before.
+  await page.goto("/defence/agent")
   await expect(page.getByRole("button", { name: "Turn on the agent" }).first()).toBeVisible()
 })
 
@@ -103,11 +103,11 @@ test("an outside auditor is never asked", async ({ page }) => {
   await expect(welcome(page)).toHaveCount(0)
 })
 
-test("with Protect off, a user has no agent, so is never asked", async ({ page }) => {
+test("with network disabled on credential, a user can still be prompted for onboarding", async ({ page }) => {
   await asRole(page, "user")
-  await productsOff(page, "protect")
+  await capabilitiesAs(page, { protect: false })
   await freshAccount(page)
-  await expectNotAsked(page, "/overview")
+  await expectSentToWelcome(page, "/overview")
 })
 
 test("an account that already answered is never asked (control)", async ({ page }) => {

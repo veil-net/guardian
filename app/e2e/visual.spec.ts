@@ -40,20 +40,24 @@ test.describe("screens @visual", () => {
     ["login", "/login"],
     ["overview", "/overview"],
     ["discover", "/discover"],
-    ["protect", "/protect"],
-    ["realms", "/protect/realms"],
-    ["realm-office", "/protect/realms/office"],
-    ["realm-field", "/protect/realms/field"],
-    ["nodes", "/protect/nodes"],
-    ["renewals", "/protect/renewals"],
-    ["agent", "/protect/agent"],
-    ["agent-runs", "/protect/agent?tab=runs"],
-    ["agent-setup", "/protect/agent?tab=setup"],
-    ["telemetry", "/protect/telemetry"],
-    ["telemetry-office", "/protect/telemetry?realm=office"],
-    ["access", "/protect/access"],
-    ["policies", "/protect/policies"],
-    ["jit", "/protect/jit"],
+    ["discover-agent", "/discover/agent"],
+    ["defence", "/defence"],
+    ["defence-protections", "/defence/protections"],
+    ["defence-nodes", "/defence/nodes"],
+    ["protect", "/network"],
+    ["realms", "/network/realms"],
+    ["realm-office", "/network/realms/office"],
+    ["realm-field", "/network/realms/field"],
+    ["nodes", "/network/nodes"],
+    ["renewals", "/network/renewals"],
+    ["agent", "/defence/agent"],
+    ["agent-runs", "/defence/agent?tab=runs"],
+    ["agent-setup", "/defence/agent?tab=setup"],
+    ["telemetry", "/network/telemetry"],
+    ["telemetry-office", "/network/telemetry?realm=office"],
+    ["access", "/network/access"],
+    ["policies", "/network/policies"],
+    ["jit", "/network/jit"],
     ["data", "/data"],
     ["data-buckets", "/data/buckets"],
     ["data-audit", "/data/audit"],
@@ -109,7 +113,7 @@ test.describe("screens @visual", () => {
   })
 
   test("finding sheet", async ({ page }) => {
-    await page.goto("/protect/agent?finding=office%3A7a1c2a5e-0000-4000-8000-000000000001")
+    await page.goto("/defence/agent?finding=office%3A7a1c2a5e-0000-4000-8000-000000000001")
     const sheet = dialog(page, "Port scan of the office subnet from ws-ops-02")
     await expect(sheet).toBeVisible()
     await settle(page)
@@ -117,7 +121,7 @@ test.describe("screens @visual", () => {
   })
 
   test("node sheet", async ({ page }) => {
-    await page.goto("/protect/nodes?filter=expiring")
+    await page.goto("/network/nodes?filter=expiring")
     await page.getByRole("button", { name: "Open rugged-04" }).click()
     const sheet = nodeSheet(page, "rugged-04")
     await expect(sheet).toBeVisible()
@@ -134,7 +138,7 @@ test.describe("screens @visual", () => {
     ["Renewals", "renewals"],
   ] as const) {
     test(`node sheet · ${tab}`, async ({ page }) => {
-      await page.goto("/protect/telemetry")
+      await page.goto("/network/telemetry")
       await page.getByRole("button", { name: "Open genesis-1" }).click()
       const sheet = nodeSheet(page, "genesis-1")
       // At rest before the tab is pressed: a press on a sheet still sliding in
@@ -282,7 +286,7 @@ test.describe("screens @visual", () => {
   })
 
   test("commission and manifest", async ({ page }) => {
-    await page.goto("/protect/nodes")
+    await page.goto("/network/nodes")
     await page.getByRole("button", { name: "Commission node" }).click()
     const form = dialog(page, "Commission node")
     await settle(page)
@@ -305,7 +309,7 @@ test.describe("screens @visual", () => {
   })
 
   test("block", async ({ page }) => {
-    await page.goto("/protect/nodes")
+    await page.goto("/network/nodes")
     await page.getByRole("button", { name: "Open ws-ops-02" }).click()
     await nodeSheet(page, "ws-ops-02").getByRole("tab", { name: "Access" }).click()
     await nodeSheet(page, "ws-ops-02").getByRole("button", { name: "Block node", exact: true }).click()
@@ -316,7 +320,7 @@ test.describe("screens @visual", () => {
   })
 
   test("compartments", async ({ page }) => {
-    await page.goto("/protect/nodes")
+    await page.goto("/network/nodes")
     await page.getByRole("button", { name: "Open ws-ops-02" }).click()
     const sheet = nodeSheet(page, "ws-ops-02")
     await sheet.getByRole("button", { name: "Edit compartments" }).click()
@@ -328,7 +332,7 @@ test.describe("screens @visual", () => {
   })
 
   test("networks", async ({ page }) => {
-    await page.goto("/protect/nodes")
+    await page.goto("/network/nodes")
     await page.getByRole("button", { name: "Open gateway-1" }).click()
     const sheet = nodeSheet(page, "gateway-1")
     await sheet.getByRole("button", { name: "Edit networks" }).click()
@@ -342,7 +346,7 @@ test.describe("screens @visual", () => {
 
   test("control credential", async ({ page }) => {
     await cliMode(page)
-    await page.goto("/protect/realms/office")
+    await page.goto("/network/realms/office")
     const cli = page.locator("[data-slot=card]").filter({ has: page.getByText("Control from the CLI", { exact: true }) })
     await settle(page)
     await expect(cli).toHaveScreenshot("control-from-cli.png")
@@ -363,7 +367,7 @@ test.describe("screens @visual", () => {
   })
 
   test("revoke", async ({ page }) => {
-    await page.goto("/protect/nodes")
+    await page.goto("/network/nodes")
     await page.getByRole("button", { name: "Open ws-ops-03" }).click()
     const sheet = nodeSheet(page, "ws-ops-03")
     await expect(sheet).not.toHaveAttribute("data-starting-style")
@@ -380,7 +384,7 @@ test.describe("screens @visual", () => {
   })
 
   test("new sub-realm", async ({ page }) => {
-    await page.goto("/protect/realms")
+    await page.goto("/network/realms")
     await page.getByRole("button", { name: "New sub-realm" }).click()
     const form = dialog(page, "New sub-realm")
     await form.getByLabel("Name", { exact: true }).fill("depot")
@@ -424,7 +428,7 @@ test.describe("screens @visual", () => {
 
   test("collapsed sidebar @desktop", async ({ page }) => {
     test.skip(isMobile(page), "a phone has no pinned sidebar")
-    await page.goto("/protect")
+    await page.goto("/network")
     await page.locator("[data-slot=sidebar-trigger]").click()
     await expect(page.locator("[data-slot=sidebar][data-state]")).toHaveAttribute("data-state", "collapsed")
     const mask = await sceneMask(page)

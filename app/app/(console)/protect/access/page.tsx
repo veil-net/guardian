@@ -1,9 +1,5 @@
-import type { Metadata } from "next"
+import { redirectWithQuery, type RedirectSearchParams } from "@/lib/server/redirect"
 
-import { AccessView } from "@/components/console/views/access"
-
-export const metadata: Metadata = { title: "Access" }
-
-export default function AccessPage() {
-  return <AccessView />
+export default async function ProtectAccessRedirectPage({ searchParams }: { searchParams: RedirectSearchParams }) {
+  await redirectWithQuery("/network/access", searchParams)
 }

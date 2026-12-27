@@ -1,9 +1,5 @@
-import type { Metadata } from "next"
+import { redirectWithQuery, type RedirectSearchParams } from "@/lib/server/redirect"
 
-import { PoliciesView } from "@/components/console/views/policies"
-
-export const metadata: Metadata = { title: "Policies" }
-
-export default function PoliciesPage() {
-  return <PoliciesView />
+export default async function ProtectPoliciesRedirectPage({ searchParams }: { searchParams: RedirectSearchParams }) {
+  await redirectWithQuery("/network/policies", searchParams)
 }

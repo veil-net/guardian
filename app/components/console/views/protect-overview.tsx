@@ -6,7 +6,6 @@ import { LayersIcon, PlusIcon } from "lucide-react"
 import { cn } from "cn"
 
 import { Button } from "@/components/ui/button"
-import { AgentOverview, OverviewSection, useNodeFindings } from "@/components/console/agent/overview-section"
 import { TileStrip, type Tile } from "@/components/console/figure-tiles"
 import { RequireCredential } from "@/components/console/first-run"
 import { linkText, Page, PageHeader } from "@/components/console/primitives"
@@ -19,6 +18,7 @@ import {
 } from "@/components/console/protect/overview-panels"
 import { Sparkline } from "@/components/console/sparkline"
 import { machinesHref } from "@/components/console/protect/vocabulary"
+import { RequireCapability } from "@/components/console/section-disabled"
 import { RoleRequired } from "@/components/console/states"
 import { ProductPages } from "@/components/product-pages"
 import { useConsole } from "@/hooks/use-console"
@@ -26,35 +26,32 @@ import { useRealmHours } from "@/hooks/use-telemetry"
 import { plural } from "@/lib/guardian/format"
 
 /**
- * Protect's overview. The network visualiser is the main view and first
- * section for every Protect role (realms and their nodes on a map with how
- * they are reached, a node with an open finding marked on it). For an admin
- * or a manager, AI agent intrusion detection sits below it (its figures,
- * findings per day, suggested actions and latest findings, or the way to link
- * one), followed by the fleet & overlay sections (figure tiles, nodes needing
- * attention beside this guardian's realm credential, the last hour and the
- * latest control activity); a user sees the network visualiser and fleet
- * panels alone. What runs the fleet is on Stack & compliance.
+ * Network's overview: live 3D overlay topology (node hostnames and operational
+ * state only — no AI intrusion sections here, which live under Defence),
+ * fleet tiles, nodes needing attention, credential/quota summary, last hour
+ * traffic, and latest control activity.
  */
-export function ProtectOverviewView() {
+export function NetworkOverviewView() {
   const g = useConsole()
-  if (!g.can.protect)
-    return (
-      <Page>
-        <PageHeader title="Protect" description="Overlay, nodes and telemetry." />
-        <RoleRequired title="Manager or User role required">
-          Protect fleet operations are not part of the Auditor role. Use Audit, Discover, and Manage to inspect records.
-        </RoleRequired>
-      </Page>
-    )
   return (
-    <RequireCredential>
-      <ProtectOverview />
-    </RequireCredential>
+    <RequireCapability capability="network">
+      {!g.can.protect ? (
+        <Page>
+          <PageHeader title="Network" description="Overlay, nodes and telemetry." />
+          <RoleRequired title="Manager or User role required">
+            Network fleet operations are not part of the Auditor role. Use Audit, Discover, Defence, and Manage to inspect records.
+          </RoleRequired>
+        </Page>
+      ) : (
+        <RequireCredential>
+          <NetworkOverview />
+        </RequireCredential>
+      )}
+    </RequireCapability>
   )
 }
 
-function ProtectOverview() {
+function NetworkOverview() {
   const g = useConsole()
   const hours = useRealmHours(
     g.realms.map((r) => r.id),
@@ -116,14 +113,13 @@ function ProtectOverview() {
         { key: "soon", tone: "warn", n: soon, word: soon === 1 ? "expires within 7 days" : "expire within 7 days" },
       ],
     },
-    // The renewal record is an auditor's (and scoped sub-realm members' for their own realms): a user sees no figure from it.
     ...(g.can.realmAudit
       ? [
           {
             key: "renewals",
             area: "Renewals",
             label: "Last 24 h",
-            action: { href: "/protect/renewals", label: "Renewals" },
+            action: { href: "/network/renewals", label: "Renewals" },
             figure: g.refused24,
             context: `refused of ${plural(attempts, "attempt")}`,
             bar: {
@@ -144,7 +140,7 @@ function ProtectOverview() {
       key: "traffic",
       area: "Overlay",
       label: "Traffic now",
-      action: { href: "/protect/telemetry", label: "Telemetry" },
+      action: { href: "/network/telemetry", label: "Telemetry" },
       figure: connections,
       context: connections === 1 ? "connection" : "connections",
       picture: points.length > 1 && (
@@ -157,22 +153,17 @@ function ProtectOverview() {
     },
   ]
 
-  // The agent's findings are an admin's and a manager's: a user sees the secure network alone, as before.
-  const agent = g.isManager
-  // The page's one read of the open findings, polled here: the map's marks and Nodes needing attention.
-  const { marks, open } = useNodeFindings(agent, g.live)
-
   const commissionRealm = g.realms.find((r) => r.depth > 0 && g.canOperateRealm(r.id)) ?? g.realms.find((r) => g.canOperateRealm(r.id))
   const openCommission = () => commissionRealm && g.openModal({ kind: "commission", realmId: commissionRealm.id })
 
   return (
     <Page>
       <PageHeader
-        title="Protect"
+        title="Network"
         description={
           g.realms.length === 0
             ? "Nodes, realms and overlay traffic for your account."
-            : `Realms, nodes, overlay traffic${agent ? " and intrusion detection" : ""} across ${g.realms.length === 1 ? g.realmLabel(g.realms[0]) : `all ${g.realms.length} realms`}.`
+            : `Realms, nodes and overlay traffic across ${g.realms.length === 1 ? g.realmLabel(g.realms[0]) : `all ${g.realms.length} realms`}.`
         }
       >
         {g.can.commission && commissionRealm && (
@@ -183,37 +174,21 @@ function ProtectOverview() {
         )}
       </PageHeader>
 
-      <ProductPages product="protect" />
+      <ProductPages product="network" />
 
-      <NetworkMap marks={marks} />
+      <NetworkMap />
 
-      {agent && (
-        <OverviewSection
-          title="AI agent intrusion detection"
-          action={
-            <Link href="/protect/agent" className={cn(linkText, "text-xs font-medium")}>
-              Agent page
-            </Link>
-          }
-        >
-          <AgentOverview open={open} />
-        </OverviewSection>
-      )}
+      <TileStrip label="Fleet at a glance" tiles={tiles} />
 
-      <FleetSections agent={agent}>
-        <TileStrip label="Fleet at a glance" tiles={tiles} />
+      <div className="flex flex-wrap items-start gap-4">
+        <NodesNeedingAttention className="min-w-0 grow-999 basis-140" />
+        {g.can.readsEveryone && <CredentialCard className="min-w-0 grow basis-80" />}
+      </div>
 
-        <div className="flex flex-wrap items-start gap-4">
-          <NodesNeedingAttention className="min-w-0 grow-999 basis-140" findings={marks} />
-          {/* Only the stack's full status carries the delegation's dates: an admin's (an auditor has no Protect). */}
-          {g.can.readsEveryone && <CredentialCard className="min-w-0 grow basis-80" />}
-        </div>
-
-        <div className="flex flex-wrap items-stretch gap-4">
-          <HourCard className="grow-999 basis-140" hour={hours.data} pending={hours.pending} meta="Sum across all nodes" href="/protect/telemetry" />
-          {g.can.manage && <LatestControlCard className="grow basis-80" />}
-        </div>
-      </FleetSections>
+      <div className="flex flex-wrap items-stretch gap-4">
+        <HourCard className="grow-999 basis-140" hour={hours.data} pending={hours.pending} meta="Sum across all nodes" href="/network/telemetry" />
+        {g.can.manage && <LatestControlCard className="grow basis-80" />}
+      </div>
 
       {g.can.realm && (
         <p className="flex items-center gap-2 text-xs text-muted-foreground">
@@ -229,10 +204,4 @@ function ProtectOverview() {
       )}
     </Page>
   )
-}
-
-/** Fleet and overlay panels: their own section below AI agent intrusion detection, or bare for a role with no agent section. */
-function FleetSections({ agent, children }: { agent: boolean; children: React.ReactNode }) {
-  if (!agent) return <>{children}</>
-  return <OverviewSection title="Fleet & overlay">{children}</OverviewSection>
 }

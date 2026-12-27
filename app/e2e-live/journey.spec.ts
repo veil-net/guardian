@@ -36,12 +36,12 @@ test("an administrator runs the overlay realm tree end to end", async ({ page })
   }[]
   expect(held.pathLen, "a credential with pathLen 0 can mint no sub-realm, which this journey does").toBeGreaterThan(0)
   await expect(page.getByText(held.guardianName).first()).toBeVisible()
-  // The realm credential is Protect's: the overlay and what it rests on.
-  await openPage(page, "Protect")
-  await expect(page.getByText(`${held.pathLen} · from the verified chain`)).toBeVisible()
+  // The realm credential is Network's: the overlay and what it rests on.
+  await openPage(page, "Network")
+  await expect(page.getByText(`pathLen ${held.pathLen}`)).toBeVisible()
   await shot(page, "01-dashboard")
 
-  await openPage(page, "Protect", "Realms")
+  await openPage(page, "Network", "Realms")
   await expect(page.getByRole("heading", { level: 1, name: "Realms" })).toBeVisible()
   const guardianCidr = realms.find((r) => r.parentRealmId === null)!.cidr
   await expect(page.locator("main").getByText(guardianCidr).first()).toBeVisible()
@@ -56,7 +56,7 @@ test("an administrator runs the overlay realm tree end to end", async ({ page })
   await mint.getByLabel("Address range", { exact: true }).fill(cidr)
   await mint.getByRole("button", { name: "Next" }).click()
   await mint.getByRole("button", { name: "Create sub-realm" }).click()
-  await page.waitForURL(/\/protect\/realms\/[0-9a-f-]{36}$/)
+  await page.waitForURL(/\/network\/realms\/[0-9a-f-]{36}$/)
   await expect(page.getByRole("heading", { level: 1, name: realmName })).toBeVisible()
   await expect(page.getByText("No nodes commissioned")).toBeVisible()
   await shot(page, "03-sub-realm")
@@ -121,16 +121,16 @@ test("an administrator runs the overlay realm tree end to end", async ({ page })
   await shot(page, "07-revoked")
 
   // The same node on the fleet-wide list, and in the renewal record's empty state.
-  await openPage(page, "Protect", "Nodes")
+  await openPage(page, "Network", "Nodes")
   await page.getByRole("searchbox", { name: "Search nodes" }).fill(nodeName)
   await expect(page.locator("table tbody tr")).toContainText("Revoked")
   await shot(page, "08-nodes")
 
-  await openPage(page, "Protect", "Renewals")
+  await openPage(page, "Network", "Renewals")
   await expect(page.getByRole("heading", { level: 1, name: "Renewals" })).toBeVisible()
   await shot(page, "09-renewals")
 
-  await openPage(page, "Protect", "Telemetry")
+  await openPage(page, "Network", "Telemetry")
   await expect(page.getByRole("heading", { level: 1, name: "Telemetry" })).toBeVisible()
   await shot(page, "10-telemetry")
 
@@ -143,11 +143,11 @@ test("an administrator runs the overlay realm tree end to end", async ({ page })
   await shot(page, "10-your-page")
 
   // Archive the sub-realm; its record stays, listed as archived.
-  await page.goto("/protect/realms")
+  await page.goto("/network/realms")
   await page.locator("main").getByRole("link", { name: new RegExp(`^${realmName}`) }).click()
   await page.getByRole("button", { name: "Archive realm" }).click()
   await page.getByRole("dialog", { name: `Archive ${realmName}?` }).getByRole("button", { name: "Archive realm" }).click()
-  await page.waitForURL(/\/protect\/realms$/)
+  await page.waitForURL(/\/network\/realms$/)
   await expect(page.getByText(realmName).first()).toBeVisible()
   await shot(page, "11-archived")
 
@@ -166,7 +166,8 @@ test("an administrator runs the overlay realm tree end to end", async ({ page })
 
 test("an auditor reads auditing, discovery and management records and acts on nothing", async ({ page }) => {
   await signIn(page, "auditor")
-  await expect(rail(page).getByRole("link", { name: "Protect" })).toHaveCount(0)
+  // Auditor reaches Network only for Policies and Temporary access (no fleet or renewals pages).
+  await expect(rail(page).getByRole("link", { name: /^Network( \(not enabled\))?$/ })).toHaveAttribute("href", "/network/policies")
   await expect(rail(page).getByRole("link", { name: "Overview" })).toHaveCount(0)
   await expect(page.getByRole("button", { name: "Commission node" })).toHaveCount(0)
   // Manage: its overview and the record, read; nobody made or changed from here.
@@ -181,10 +182,10 @@ test("an auditor reads auditing, discovery and management records and acts on no
   await expect(page.getByRole("button", { name: "Issue certificate" })).toHaveCount(0)
   await shot(page, "14-auditor")
   // Discover: every realm's inventory summed, and the TLS endpoints, watched by a manager only.
-  await openPage(page, "Discover")
+  await openPage(page, "Discovery")
   await expect(page.getByRole("heading", { level: 1, name: "Discover", exact: true })).toBeVisible()
   await expect(page.getByRole("link", { name: "Export CBOM" })).toHaveAttribute("href", /^\/api\/guardian\/(realms\/[^/]+\/)?inventory\/cbom\?/)
-  await openPage(page, "Discover", "TLS endpoints")
+  await openPage(page, "Discovery", "TLS endpoints")
   await expect(page.getByRole("heading", { level: 1, name: "TLS endpoints" })).toBeVisible()
   await expect(page.getByRole("button", { name: "Watch endpoint" })).toHaveCount(0)
   await shot(page, "14-auditor-discover")
@@ -204,10 +205,10 @@ test("an auditor reads auditing, discovery and management records and acts on no
 
 test("a user sees only their owned nodes and is refused audit, discovery, management and renewals", async ({ page }) => {
   await signIn(page, "user")
-  await expect(rail(page).getByRole("link", { name: "Discover" })).toHaveCount(0)
+  await expect(rail(page).getByRole("link", { name: "Discovery" })).toHaveCount(0)
   await expect(rail(page).getByRole("link", { name: "Manage" })).toHaveCount(0)
   await expect(rail(page).getByRole("link", { name: "Audit" })).toHaveCount(0)
-  await page.goto("/protect/renewals")
+  await page.goto("/network/renewals")
   await expect(page.getByText("Manager role required")).toBeVisible()
   await page.goto("/manage/certificates")
   await expect(page.getByText("Auditor or Manager role required")).toBeVisible()

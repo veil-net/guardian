@@ -1,9 +1,5 @@
-import type { Metadata } from "next"
+import { redirectWithQuery, type RedirectSearchParams } from "@/lib/server/redirect"
 
-import { AgentView } from "@/components/console/views/agent"
-
-export const metadata: Metadata = { title: "Agent" }
-
-export default function AgentPage() {
-  return <AgentView />
+export default async function ProtectAgentRedirectPage({ searchParams }: { searchParams: RedirectSearchParams }) {
+  await redirectWithQuery("/defence/agent", searchParams)
 }

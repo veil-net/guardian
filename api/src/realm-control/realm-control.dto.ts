@@ -411,6 +411,7 @@ const CONTROL_POWERS: ControlPower[] = [
   'subnets',
   'policy',
   'data',
+  'defense',
 ];
 
 /**

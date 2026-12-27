@@ -1,12 +1,13 @@
 {
   "repo": "https://github.com/veil-net/anchor.git",
-  "commit": "4e22371e0c0691ac3dfa0e6057c38060750c91b9",
+  "commit": "793c136603fd142c853e5635a4e0f5d4feade22c",
   "generatedBy": "ts-proto@2.25.7 protoc@37.1",
   "files": {
-    "anchor/v1/common.proto": "efeb0acffab5508a25b3c6c438769796e1482eba5efa5a4bec44f6dec8bc9fde",
-    "anchor/v1/credentials.proto": "84ac7bd9a450fef746e176d361960ab17815b54d22848452246dd531462a0d15",
-    "anchor/v1/lifecycle.proto": "28e82980be43cf93b97ecfa5395ac62f3571593eb6f4a47e9433404d44ef3fe9",
-    "anchor/v1/node.proto": "440aefd98988634f24658441bb2cb07897ee7b0193cfa57b46382f980bc189e7",
+    "anchor/v1/common.proto": "1875dac070138f15932483e212d1ce175cd0034b85c41129b8b3955d94bd175a",
+    "anchor/v1/credentials.proto": "72e84957c857adf22eef8d7d1b376eb2962a6813552406cae8da86ce56e6511b",
+    "anchor/v1/hostdefense.proto": "a2474fe4eb6f5588c578af51ce7413e2d45506c868ed9fa2e541d4fedfe3b652",
+    "anchor/v1/lifecycle.proto": "37ec2230a5d4c33212324ed86dbaeb0eff1ba78f325d5f8e04f2ee8e0900cbfc",
+    "anchor/v1/node.proto": "64c3cb85181c6f606cb66653bd873e2317f0f0102f81910d45d22d4e4b4529eb",
     "anchor/v1/observer.proto": "905eacba052f0cae91fe48e82a6544ef86626af3b5e9772185cc56be2628de00"
   }
 }

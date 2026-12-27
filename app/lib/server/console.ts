@@ -5,7 +5,7 @@ import { connection } from "next/server"
 import type { SessionInit } from "@/components/console/session-hydrator"
 import { DEPLOYMENT, fixtureRole, OUTSIDE_AUDITOR, SCOPED_MANAGER_SESSION, SESSION } from "@/lib/guardian/fixtures"
 import { highestRole } from "@/lib/guardian/map"
-import { EXTERNAL_AUDITOR, type Products } from "@/lib/guardian/types"
+import { EXTERNAL_AUDITOR } from "@/lib/guardian/types"
 import type { ApiMe } from "@/lib/guardian/api-types"
 import { apiFetch, currentSession, KeycloakUnreachable } from "./api"
 import { dataMode, liveConfig } from "./config"
@@ -17,11 +17,6 @@ export const FIXTURE_ROLE = "guardian_fixture_role"
 const FIXTURE_OUTSIDER = "external-auditor"
 /** The fixture console as a sub-realm-scoped manager sees it: allocated sub-realms alone. */
 const FIXTURE_SCOPED_MANAGER = "scoped-manager"
-/**
- * The products a fixture console turns off, as GUARDIAN_PROTECT, GUARDIAN_AUDIT
- * and GUARDIAN_DATA would: `protect`, `audit`, `data`, comma-separated. Never read live.
- */
-const FIXTURE_OFF = "guardian_fixture_off"
 /** The fixture console's own backend, one per browser (`app/api/guardian/[...path]/route.ts`). */
 export const FIXTURE_COOKIE = "guardian_fixture"
 /**
@@ -31,14 +26,6 @@ export const FIXTURE_COOKIE = "guardian_fixture"
 export const FIXTURE_FRESH = "guardian_fixture_fresh"
 /** A fixture session as a brokered stack's (`e2e/fixtures.ts`, `brokered`). Never read live. */
 const FIXTURE_BROKERED = "guardian_fixture_brokered"
-
-/** Which products the console shows: the environment's, or with fixtures the cookie's. */
-export async function consoleProducts(): Promise<Products> {
-  await connection()
-  if (dataMode() === "live") return liveConfig().products
-  const off = ((await cookies()).get(FIXTURE_OFF)?.value ?? "").split(",")
-  return { protect: !off.includes("protect"), audit: !off.includes("audit"), data: !off.includes("data") }
-}
 
 const initials = (name: string) =>
   name
@@ -86,7 +73,6 @@ export async function consoleInit(): Promise<SessionInit | { noRole: SessionUser
         tls: DEPLOYMENT.tls,
         nodeBase: DEPLOYMENT.nodeBase,
         ingress: DEPLOYMENT.ingress,
-        products: await consoleProducts(),
       },
     }
   }
@@ -149,7 +135,6 @@ export async function consoleInit(): Promise<SessionInit | { noRole: SessionUser
       tls: c.tls,
       nodeBase: c.nodeBase,
       ingress: c.ingress,
-      products: c.products,
     },
   }
 }
@@ -158,15 +143,13 @@ export async function consoleInit(): Promise<SessionInit | { noRole: SessionUser
  * Whether the signed-in person is still to answer "Connect your AI": `GET
  * /auth/me`'s `onboarding`, asked at each full load until it says the person
  * answered, which the session then keeps for the rest of the sign-in. Only for
- * a role with an Agent page to come back to: an auditor has none, and a user's
- * is under Protect, so with Protect off neither is asked. Anything that stops
+ * a role with an Agent page to come back to (an auditor has none). Anything that stops
  * the read, or an answer the welcome step could not keep (`ONBOARDING_LATER`),
  * leaves the console as it is: the step is an offer, never a gate.
  */
 export async function onboardingDue(init: SessionInit): Promise<boolean> {
-  const { session, settings } = init
+  const { session } = init
   if (session.externalAuditor || !session.role || session.role === "auditor") return false
-  if (session.role === "user" && !settings.products.protect) return false
   const jar = await cookies()
   // Theirs alone: another account's, left in this browser, hides nothing. Next hands the value back decoded.
   if (jar.get(ONBOARDING_LATER)?.value === session.subject) return false

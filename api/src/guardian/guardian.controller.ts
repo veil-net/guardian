@@ -111,7 +111,19 @@ export class GuardianController {
       issuedAt: '',
       control: full.control,
       powers: full.powers,
+      quotas: this.realmAccess.isUserOnly(user) ? null : full.quotas,
     };
+  }
+
+  /**
+   * Acquires a fresh delegation credential immediately from the configured
+   * upstream renewal URL and returns the updated guardian status.
+   */
+  @Post('renew')
+  @RequirePermission('stack:write')
+  @HttpCode(HttpStatus.OK)
+  renew(): Promise<GuardianStatus> {
+    return this.guardian.renewNow();
   }
 
   /**

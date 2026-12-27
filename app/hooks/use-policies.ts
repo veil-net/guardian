@@ -7,13 +7,13 @@ import type {
   ApiPolicy,
   ApiPolicyKind,
   ApiPolicyStatus,
-  ApiPromoteToBlockResult,
   ApiSimulateRulesBody,
   ApiSimulationResult,
   ApiUpdatePolicyBody,
 } from "@/lib/guardian/api-types"
 import { jsonBody, read, retryUnlessAnswered } from "@/lib/query"
-import { controlKeys, settleRecord } from "@/hooks/use-control"
+import { settleRecord } from "@/hooks/use-control"
+import { defenceKeys } from "@/hooks/use-defence"
 import { realmKeys } from "@/hooks/use-realms"
 
 const enc = encodeURIComponent
@@ -50,6 +50,7 @@ export function useCreatePolicy(realmId: string) {
     onSettled: () =>
       Promise.all([
         client.invalidateQueries({ queryKey: policyKeys.all(realmId) }),
+        client.invalidateQueries({ queryKey: defenceKeys.all }),
         settleRecord(client, realmId),
       ]),
   })
@@ -65,6 +66,7 @@ export function useUpdatePolicy(realmId: string) {
     onSettled: () =>
       Promise.all([
         client.invalidateQueries({ queryKey: policyKeys.all(realmId) }),
+        client.invalidateQueries({ queryKey: defenceKeys.all }),
         settleRecord(client, realmId),
       ]),
   })
@@ -80,6 +82,7 @@ export function useDeletePolicy(realmId: string) {
     onSettled: () =>
       Promise.all([
         client.invalidateQueries({ queryKey: policyKeys.all(realmId) }),
+        client.invalidateQueries({ queryKey: defenceKeys.all }),
         settleRecord(client, realmId),
       ]),
   })
@@ -98,25 +101,7 @@ export function useExtendPolicy(realmId: string) {
     onSettled: () =>
       Promise.all([
         client.invalidateQueries({ queryKey: policyKeys.all(realmId) }),
-        settleRecord(client, realmId),
-      ]),
-  })
-}
-
-export function usePromotePolicyToBlock(realmId: string) {
-  const client = useQueryClient()
-  return useMutation({
-    mutationFn: async ({ policyId, reason }: { policyId: string; reason: string }) =>
-      read<ApiPromoteToBlockResult>(
-        await fetch(`${base(realmId)}/${enc(policyId)}/promote-to-block`, {
-          method: "POST",
-          ...jsonBody({ reason }),
-        })
-      ),
-    onSettled: () =>
-      Promise.all([
-        client.invalidateQueries({ queryKey: policyKeys.all(realmId) }),
-        client.invalidateQueries({ queryKey: controlKeys.blocks(realmId) }),
+        client.invalidateQueries({ queryKey: defenceKeys.all }),
         settleRecord(client, realmId),
       ]),
   })

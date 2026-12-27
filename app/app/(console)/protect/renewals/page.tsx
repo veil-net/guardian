@@ -1,9 +1,5 @@
-import type { Metadata } from "next"
+import { redirectWithQuery, type RedirectSearchParams } from "@/lib/server/redirect"
 
-import { RenewalsView } from "@/components/console/views/renewals"
-
-export const metadata: Metadata = { title: "Renewals" }
-
-export default function RenewalsPage() {
-  return <RenewalsView />
+export default async function ProtectRenewalsRedirectPage({ searchParams }: { searchParams: RedirectSearchParams }) {
+  await redirectWithQuery("/network/renewals", searchParams)
 }

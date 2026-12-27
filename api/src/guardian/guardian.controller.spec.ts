@@ -27,6 +27,14 @@ const full = {
   issuedAt: '2026-01-01T00:00:00.000Z',
   control: 'active',
   powers: [],
+  quotas: {
+    maxNodes: 50,
+    maxRealms: 5,
+    nodesUnlimited: false,
+    realmsUnlimited: false,
+    activeNodes: 11,
+    activeSubRealms: 3,
+  },
 } as unknown as GuardianStatus;
 
 /** `GET /guardian`, by who asks. */
@@ -41,8 +49,12 @@ describe('GuardianController.status', () => {
       (u.roles.includes(GuardianRole.Admin) ||
         u.roles.includes(GuardianRole.Auditor)),
   };
+  const renewNow = jest.fn(() => Promise.resolve(full));
   const controller = new GuardianController(
-    { status: () => Promise.resolve(full) } as unknown as GuardianService,
+    {
+      status: () => Promise.resolve(full),
+      renewNow,
+    } as unknown as GuardianService,
     {} as GuardianChecklistService,
     realmAccess as unknown as RealmAccessService,
   );
@@ -69,10 +81,11 @@ describe('GuardianController.status', () => {
     expect(seen).not.toHaveProperty('tier');
   });
 
-  it('answers a user the same', async () => {
+  it('answers a user the same with quotas redacted', async () => {
     expect(await as(GuardianRole.User)).toMatchObject({
       guardianId: '',
       realmId: '',
+      quotas: null,
     });
   });
 
@@ -104,5 +117,16 @@ describe('GuardianController.status', () => {
       scopes: ['audit-logs:read'],
     });
     expect(seen).toEqual(full);
+  });
+
+  it('includes quotas in scoped responses without leaking delegation identifiers', async () => {
+    const seen = await as(GuardianRole.Manager);
+    expect(seen.quotas).toEqual(full.quotas);
+    expect(seen.guardianId).toBe('');
+  });
+
+  it('delegates POST /guardian/renew to guardian.renewNow', async () => {
+    expect(await controller.renew()).toEqual(full);
+    expect(renewNow).toHaveBeenCalledTimes(1);
   });
 });

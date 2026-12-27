@@ -17,6 +17,7 @@ import supertest from 'supertest';
 import type { App } from 'supertest/types';
 
 import type { AnchorClient } from '../anchor/anchor.client';
+import { Capability } from '../anchor/gen/anchor/v1/credentials';
 import { requestPipe } from '../common/dto';
 import { sealedAt } from '../crypto/seal';
 import type { SealService } from '../crypto/seal.service';
@@ -69,6 +70,10 @@ const NODE = {
     sealedAt(nodes.renewalSecret, ANCHOR),
   ),
   taints: null,
+  observer: false,
+  flows: true,
+  defense: false,
+  dataNode: false,
   notAfter: new Date(Date.now() + 86_400_000),
 };
 const REALM = {
@@ -229,6 +234,33 @@ describe('ConfluxNodeService.renew, against a revoke', () => {
     expect(recorded).toEqual([]);
   });
 
+  it('re-signs an expired manifest with runtime mode capabilities and without CAPABILITY_DEFENSE', async () => {
+    const expired = {
+      ...NODE,
+      defense: true,
+      dataNode: true,
+      notAfter: new Date(Date.now() - 86_400_000),
+    };
+    const { service, manifest, anchor } = setup([expired], expired);
+    jest
+      .spyOn(
+        service as unknown as { manifestFor: () => Promise<string> },
+        'manifestFor',
+      )
+      .mockResolvedValue('manifest');
+
+    await expect(manifest()).resolves.toBe('manifest');
+    expect(anchor.issueAnchorCred).toHaveBeenCalledWith(
+      expect.objectContaining({
+        caps: [
+          Capability.CAPABILITY_PROTECT,
+          Capability.CAPABILITY_DISCOVERY,
+          Capability.CAPABILITY_DATA_NODE,
+        ],
+      }),
+    );
+  });
+
   it('signs nothing, and records why, for a node whose compartments will not unseal', async () => {
     const { renew, anchor, recorded, where } = setup(
       [{ id: NODE.id }],
@@ -365,9 +397,13 @@ describe('POST /nodes/:id/credential', () => {
     await post({
       body: { anchorId: NODE.anchorId, taints: ['finance', 'field'] },
     }).expect(200);
-    // The renewed credential commits to the set the node was commissioned with.
+    // The renewed credential commits to the set the node was commissioned with
+    // and carries its runtime mode capabilities, never cross-node control powers.
     expect(anchor.issueAnchorCred).toHaveBeenCalledWith(
-      expect.objectContaining({ taints: [] }),
+      expect.objectContaining({
+        taints: [],
+        caps: [Capability.CAPABILITY_PROTECT, Capability.CAPABILITY_DISCOVERY],
+      }),
     );
   });
 

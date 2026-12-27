@@ -89,8 +89,11 @@ type AdminNodeAdmission = Pick<
 export class RealmService {
   private readonly logger = new Logger(RealmService.name);
 
-  /** What the guardian realm's chain grants, kept for as long as the chain is. */
-  private granted?: { chain: string; grants: Promise<Grants> };
+  /** What the guardian realm's chain grants and caps, kept for as long as the chain is. */
+  private granted?: {
+    chain: string;
+    info: Promise<{ grants: Grants; maxRealms: number; maxNodes: number }>;
+  };
 
   constructor(
     @Inject(DRIZZLE) private readonly db: Database,
@@ -418,7 +421,7 @@ export class RealmService {
       pathLen: parent.pathLen - 1,
       notBeforeUnixNanos: toNanos(now),
       notAfterUnixNanos: toNanos(notAfter),
-      caps: SUB_REALM_CAPS,
+      caps: subRealmCaps(grants),
       maxRealms: 0,
       maxNodes: 0,
     });
@@ -565,8 +568,11 @@ export class RealmService {
   /**
    * Mints an anchor for an operator to act from, in CLI mode: an identity of its
    * own and a credential under the realm's root, in the compartment given and
-   * carrying the powers given. Stored nowhere — `RealmControlService` hands it
-   * over once, as a control manifest.
+   * carrying the powers given plus `CAPABILITY_PROTECT` so `conflux up
+   * --no-ipv4` can attach its local TUN interface (while the unique
+   * `guardian-cli-<hex>` compartment still prevents any data exchange with
+   * fleet nodes). Stored nowhere — `RealmControlService` hands it over once, as
+   * a control manifest.
    */
   async mintControlAnchor(
     realm: RealmRow,
@@ -579,8 +585,12 @@ export class RealmService {
     notAfter: Date;
   }> {
     const identity = await this.anchor.generateIdentity();
+    const powers: Power[] = options.powers.includes('protect')
+      ? options.powers
+      : [...options.powers, 'protect'];
     const credential = await this.issueAdminCred(realm, {
       ...options,
+      powers,
       anchorId: identity.id,
     });
 
@@ -643,22 +653,18 @@ export class RealmService {
   // --- renewal -------------------------------------------------------------
 
   /**
-   * What the guardian realm's own chain grants: which powers the delegation
-   * from above passes down, without which no credential this guardian issues
-   * can carry them — its admin nodes' included. Traveller delegates every
-   * power; a credential handed over for an offline deployment carries whatever
-   * its minter chose.
-   *
-   * Verified once per chain and kept: a verification is a signature, and the
-   * answer changes only when the chain does.
+   * Verified capability grants and effective subtree quotas for the guardian
+   * realm's chain. Verified once per chain and cached until the chain changes.
    */
-  async grants(root?: RealmRow): Promise<Grants> {
+  async chainInfo(
+    root?: RealmRow,
+  ): Promise<{ grants: Grants; maxRealms: number; maxNodes: number }> {
     const held = root ?? (await this.root());
     if (this.granted?.chain !== held.chain) {
       // The promise, not its answer, so callers that miss at once -- the admin
       // nodes' first round and a status route at boot -- verify once between
       // them. Forgotten if it fails, so the next caller asks again.
-      const grants = this.guardianRow()
+      const info = this.guardianRow()
         .then(async (guardianRow) => {
           const heldBuf = Buffer.from(held.chain, 'base64');
           try {
@@ -697,15 +703,28 @@ export class RealmService {
             }
           }
         })
-        .then((verified) => verified.grants);
-      const entry = { chain: held.chain, grants };
+        .then((verified) => ({
+          grants: verified.grants,
+          maxRealms: verified.maxRealms,
+          maxNodes: verified.maxNodes,
+        }));
+      const entry = { chain: held.chain, info };
       this.granted = entry;
-      grants.catch(() => {
+      info.catch(() => {
         if (this.granted === entry) this.granted = undefined;
       });
     }
 
-    return this.granted.grants;
+    return this.granted.info;
+  }
+
+  /**
+   * What the guardian realm's own chain grants: which powers the delegation
+   * from above passes down, without which no credential this guardian issues
+   * can carry them — its admin nodes' included.
+   */
+  async grants(root?: RealmRow): Promise<Grants> {
+    return (await this.chainInfo(root)).grants;
   }
 
   /**
@@ -831,7 +850,7 @@ export class RealmService {
           pathLen,
           notBeforeUnixNanos: toNanos(now),
           notAfterUnixNanos: toNanos(notAfter),
-          caps: SUB_REALM_CAPS,
+          caps: parentGrants ? subRealmCaps(parentGrants) : SUB_REALM_CAPS,
           maxRealms: 0,
           maxNodes: 0,
         });
@@ -906,7 +925,7 @@ export class RealmService {
     // replaces an expired one.
     const [guardianRow, held] = await Promise.all([
       this.guardianRow(),
-      this.grants(root).catch(() => null),
+      this.chainInfo(root).catch(() => null),
     ]);
     const verified = await this.verifyOwn({
       chain,
@@ -927,7 +946,9 @@ export class RealmService {
       held === null ||
       verified.notAfter.getTime() !== root.notAfter.getTime() ||
       verified.pathLen !== root.pathLen ||
-      POWERS.some((power) => verified.grants[power] !== held[power]) ||
+      verified.maxRealms !== held.maxRealms ||
+      verified.maxNodes !== held.maxNodes ||
+      POWERS.some((power) => verified.grants[power] !== held.grants[power]) ||
       (severedAt?.getTime() ?? null) !==
         (guardianRow.severedAt?.getTime() ?? null);
     if (!material) {
@@ -1037,6 +1058,8 @@ export class RealmService {
       realmId,
       pathLen: verified.pathLen,
       grants: verified.grants,
+      maxRealms: verified.maxRealms,
+      maxNodes: verified.maxNodes,
       notBefore: verified.notBefore,
       notAfter: verified.notAfter,
     };
@@ -1262,7 +1285,7 @@ export class RealmService {
 }
 
 /**
- * The powers a sub-realm may grant its members: all six.
+ * The powers a sub-realm may grant its members: all ten.
  *
  * What a delegation leaves out is withheld from the whole subtree, so this is
  * the ceiling on every credential beneath, and every power is in it for one
@@ -1273,10 +1296,12 @@ export class RealmService {
  * node cannot act on a sub-realm's nodes: each realm needs its own, and its own
  * ceiling.
  *
- * The ceiling is not who holds a power. Nodes are still issued with none (see
- * `issueNodeCredential`), and an admin node holds a power that acts on members
- * or policy for at most ten minutes after an action. The root seed that could
- * sign more is sealed here, as it always was.
+ * The ceiling is not who holds a power. Fleet nodes carry only their
+ * commissioned runtime mode bits (`CAPABILITY_PROTECT`, `CAPABILITY_DISCOVERY`,
+ * `CAPABILITY_DATA_NODE`) via `nodeCapabilities`, never cross-node realm
+ * control powers (`CAPABILITY_DEFENSE` included). An admin node holds a power
+ * that acts on members or policy for at most ten minutes after an action. The
+ * root seed that could sign more is sealed here, as it always was.
  */
 export const SUB_REALM_CAPS: Capability[] = [
   Capability.CAPABILITY_TELEMETRY,
@@ -1285,7 +1310,18 @@ export const SUB_REALM_CAPS: Capability[] = [
   Capability.CAPABILITY_SUBNETS,
   Capability.CAPABILITY_POLICY,
   Capability.CAPABILITY_DATA,
+  Capability.CAPABILITY_DEFENSE,
+  Capability.CAPABILITY_DISCOVERY,
+  Capability.CAPABILITY_PROTECT,
+  Capability.CAPABILITY_DATA_NODE,
 ];
+
+/** Powers a sub-realm delegation may pass: only those granted by the parent chain. */
+export function subRealmCaps(grants: Grants): Capability[] {
+  return POWERS.filter((power) => grants[power]).map(
+    (power) => CAPABILITY[power],
+  );
+}
 
 /** An admin node's standing credential: renewed daily, so a week is ample. */
 export const ADMIN_NODE_DAYS = 7;

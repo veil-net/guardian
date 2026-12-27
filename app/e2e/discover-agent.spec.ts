@@ -2,7 +2,7 @@ import type { Page } from "@playwright/test"
 
 import type { ApiAgentPlan } from "@/lib/guardian/api-types"
 
-import { asRole, dialog, expect, expectRefusal, test } from "./fixtures"
+import { asRole, expect, expectRefusal, test } from "./fixtures"
 
 /**
  * Discover's plan and report with an AI agent's analysis. In the fixtures
@@ -15,7 +15,7 @@ const banner = (page: Page) => page.getByRole("note", { name: "The AI agent's an
 const steps = (page: Page) => page.getByRole("region", { name: "Steps" })
 const ordered = (page: Page) => steps(page).getByRole("list", { name: "In the agent's order" })
 const card = (page: Page) => page.getByRole("region", { name: "Readiness report", exact: true })
-const SETUP = "/protect/agent?tab=setup&task=quantum-safety"
+const SETUP = "/discover/agent?tab=setup&task=quantum-safety"
 
 /**
  * Answers office's agent plan, which the fixtures have none of, as one naming
@@ -252,8 +252,8 @@ test.describe("the plan with the agent's analysis", () => {
     await expect(page.getByRole("heading", { name: "Keep this plan current with an AI agent" })).toBeVisible()
     await page.getByRole("link", { name: "Set up the agent" }).click()
     // The realm scope goes along, as every link in the console takes it.
-    await expect(page).toHaveURL(/\/protect\/agent\?tab=setup&realm=office&task=quantum-safety$/)
-    await expect(page.getByRole("tab", { name: "Setup" })).toHaveAttribute("aria-selected", "true")
+    await expect(page).toHaveURL(/\/discover\/agent\?tab=setup&realm=office&task=quantum-safety$/)
+    await expect(page.getByRole("tab", { name: /Setup/ })).toHaveAttribute("aria-selected", "true")
 
     for (const role of ["auditor", "manager"] as const) {
       await asRole(page, role)
@@ -263,14 +263,11 @@ test.describe("the plan with the agent's analysis", () => {
     }
   })
 
-  test("a manager sent to set it up from Discover is still offered hunting alone", async ({ page }) => {
+  test("a manager on PQC Agent sees Admin role required instead of agent setup", async ({ page }) => {
     await asRole(page, "scoped-manager")
     await page.goto(SETUP)
-    await page.getByRole("list", { name: "Setup" }).getByRole("button", { name: "Turn on the agent" }).click()
-    const wizard = dialog(page, "Turn on the AI agent")
-    await expect(wizard.getByRole("checkbox", { name: /^Intrusion hunting/ })).toBeChecked()
-    await expect(wizard.getByRole("checkbox", { name: /^Quantum-safety/ })).not.toBeChecked()
-    await expect(wizard.getByRole("checkbox", { name: /^Quantum-safety/ })).toBeDisabled()
+    await expect(page.getByText("Admin role required")).toBeVisible()
+    await expect(page.getByRole("button", { name: "Turn on the agent" })).toHaveCount(0)
   })
 })
 

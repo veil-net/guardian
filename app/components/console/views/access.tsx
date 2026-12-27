@@ -10,6 +10,7 @@ import { ControlCredentialCard } from "@/components/console/control-credential"
 import { useFallbackRealm } from "@/components/console/discover/scope"
 import { TileStrip, type Tile } from "@/components/console/figure-tiles"
 import { RequireCredential } from "@/components/console/first-run"
+import { RequireCapability } from "@/components/console/section-disabled"
 import { InfoTip } from "@/components/console/info-tip"
 import { ALL_REALMS } from "@/components/console/inventory/vocabulary"
 import { currentTaints } from "@/components/console/node-controls"
@@ -31,26 +32,26 @@ import { emptyCard, EmptyState, ReadError, RoleRequired } from "@/components/con
  */
 export function AccessView() {
   const g = useConsole()
-  if (!g.can.protect)
-    return (
-      <Page>
-        <PageHeader title="Access" description="Compartments, blocks and control orders." />
-        <RoleRequired title="Manager or User role required">
-          Protect fleet operations are not part of the Auditor role.
-        </RoleRequired>
-      </Page>
-    )
-  if (g.isUserOnly)
-    return (
-      <Page>
-        <PageHeader title="Access" description="Compartments, blocks and control orders." />
-        <RoleRequired title="Manager role required">Your nodes are under Nodes.</RoleRequired>
-      </Page>
-    )
   return (
-    <RequireCredential>
-      <Access />
-    </RequireCredential>
+    <RequireCapability capability="network">
+      {!g.can.protect ? (
+        <Page>
+          <PageHeader title="Access" description="Compartments, blocks and control orders." />
+          <RoleRequired title="Manager or User role required">
+            Network fleet operations are not part of the Auditor role.
+          </RoleRequired>
+        </Page>
+      ) : g.isUserOnly ? (
+        <Page>
+          <PageHeader title="Access" description="Compartments, blocks and control orders." />
+          <RoleRequired title="Manager role required">Your nodes are under Nodes.</RoleRequired>
+        </Page>
+      ) : (
+        <RequireCredential>
+          <Access />
+        </RequireCredential>
+      )}
+    </RequireCapability>
   )
 }
 
@@ -60,7 +61,7 @@ function Access() {
   const fallback = useFallbackRealm()
   const [params] = useScopedParams(
     (_, realm) => ({ realm: realm === ALL_REALMS ? "" : realm }),
-    (p) => `/protect/access${p.realm ? `?realm=${encodeURIComponent(p.realm)}` : ""}`
+    (p) => `/network/access${p.realm ? `?realm=${encodeURIComponent(p.realm)}` : ""}`
   )
   const realmId = params.realm || fallback
   const realm = g.realms.find((r) => r.id === realmId)
@@ -278,7 +279,7 @@ function NetworksServed({ r, className }: { r: RealmView; className?: string }) 
           </p>
           <p className="pl-4 text-xs text-muted-foreground">
             Nodes report the networks in their own configuration on{" "}
-            <Link href={`/protect/telemetry?realm=${encodeURIComponent(r.id)}`} className={cn(linkText, "text-xs font-medium")}>
+            <Link href={`/network/telemetry?realm=${encodeURIComponent(r.id)}`} className={cn(linkText, "text-xs font-medium")}>
               Telemetry
             </Link>
             .

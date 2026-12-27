@@ -1,7 +1,27 @@
 import { ConflictException } from '@nestjs/common';
 import { AnchorClient } from '../anchor/anchor.client';
+import { Capability } from '../anchor/gen/anchor/v1/credentials';
 import type { RealmRow } from '../database/schema';
 import { inline } from '../realm/realm.chain';
+
+/**
+ * The local runtime mode capabilities a node credential carries, derived from
+ * the node's commissioned flags.
+ *
+ * Cross-node realm control powers (`TELEMETRY`, `BLOCK`, `TAINT`, `SUBNETS`,
+ * `POLICY`, `DATA`, `DEFENSE`, `ALL`) are NEVER granted to node credentials.
+ */
+export function nodeCapabilities(node: {
+  observer: boolean;
+  flows: boolean;
+  dataNode: boolean;
+}): Capability[] {
+  const caps: Capability[] = [];
+  if (!node.observer) caps.push(Capability.CAPABILITY_PROTECT);
+  if (node.flows) caps.push(Capability.CAPABILITY_DISCOVERY);
+  if (node.dataNode) caps.push(Capability.CAPABILITY_DATA_NODE);
+  return caps;
+}
 
 /** What one issuance produced. */
 export interface IssuedCredential {
@@ -185,6 +205,8 @@ export async function issueNodeCredential(options: {
   anchorId: string;
   /** The compartments the node runs in. The credential commits to them. */
   taints: string[];
+  /** Runtime mode capabilities (`nodeCapabilities`), never cross-node realm control powers. */
+  caps: Capability[];
   days: number;
   /** Whether the realm's delegation can still be re-signed (`credentialWindow`). */
   resignable: boolean;
@@ -204,23 +226,12 @@ export async function issueNodeCredential(options: {
     notAfterUnixNanos: window.notAfter,
 
     /**
-     * No capabilities, and this one is not a decision deferred.
-     *
-     * Every power anchor defines acts on the other members of the holder's
-     * realm: `CAPABILITY_BLOCK` makes one an outsider to all of them,
-     * `CAPABILITY_TAINT` and `CAPABILITY_SUBNETS` rewrite what they run,
-     * `CAPABILITY_POLICY` and `CAPABILITY_DATA` publish realm or data-bucket
-     * policies and incident-response orders, and `CAPABILITY_ALL` is every
-     * power including those a later build adds. Revocation is by expiry and
-     * lifetimes are not bounded, so one stolen credential carrying any of them
-     * could act on every machine in its realm for as long as it was signed.
-     * This is guardian's "never `CapAdmin`, never a stop order", in anchor's
-     * current vocabulary.
-     *
-     * Nothing on this side needs a power either. Removing a node is refusing to
-     * renew it, which is what the window above is for.
+     * Only the node's commissioned runtime mode bits (`CAPABILITY_PROTECT`,
+     * `CAPABILITY_DISCOVERY`, `CAPABILITY_DATA_NODE`). Cross-node realm
+     * control powers (`TELEMETRY`, `BLOCK`, `TAINT`, `SUBNETS`, `POLICY`,
+     * `DATA`, `DEFENSE`, `ALL`) are strictly withheld from node credentials.
      */
-    caps: [],
+    caps: options.caps,
 
     /**
      * Committed to, so the node must start under exactly these names and may

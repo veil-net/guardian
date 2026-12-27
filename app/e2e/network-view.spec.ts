@@ -23,7 +23,7 @@ const picture = (page: Page) => map(page).getByRole("img", { name: /^The network
  * so any open-finding marks on the map are settled.
  */
 async function overview(page: Page) {
-  await page.goto("/protect")
+  await page.goto("/network")
   await expect(map(page)).toBeVisible()
   const agent = page.getByRole("region", { name: "AI agent intrusion detection", exact: true })
   await expect(agent.getByRole("status")).toHaveCount(0)
@@ -179,10 +179,9 @@ test("each node's block shows its light, and each genesis node is a lit beacon",
   await expect(node("gateway-1")).toHaveAttribute("data-light", "online")
   await expect(node("rugged-03")).toHaveAttribute("data-light", "expiring")
   await expect(node("rugged-04")).toHaveAttribute("data-light", "expired")
-  // Not reporting and within 3 days of expiring: unlit, since it cannot renew, and its tag says both, then its open
-  // finding (the fixtures' seed 13, low): the light's words first.
+  // Not reporting and within 3 days of expiring: unlit, since it cannot renew, and its tag stays operational only.
   await expect(node("ws-ops-03")).toHaveAttribute("data-light", "silent")
-  await expect(card.locator('[data-tag="n-ws-ops-03"]')).toHaveText(/^silent · \d d left · low finding$/)
+  await expect(card.locator('[data-tag="n-ws-ops-03"]')).toHaveText(/^silent · \d d left$/)
   await expect(card.locator("[data-beacon]")).toHaveCount(3)
   for (const g of ["genesis-1", "genesis-2", "genesis-3"]) await expect(node(g)).toHaveAttribute("data-beacon", "lit")
   // Relayed is said in words, not drawn.
@@ -233,7 +232,7 @@ test("hovering a block lifts it, says what it is and lights its flows", async ({
   await expect(card).not.toHaveAttribute("data-focus", /./)
 })
 
-test("a node with an open finding says it in the inspector, its level and its title", async ({ page }) => {
+test("a node's inspector keeps operational facts and omits finding severities", async ({ page }) => {
   test.skip(isMobile(page), "a phone taps: its own test")
   await overview(page)
   const card = map(page)
@@ -241,9 +240,7 @@ test("a node with an open finding says it in the inspector, its level and its ti
   const b = (await card.locator('[data-node="n-ws-ops-02"]').boundingBox())!
   await page.mouse.click(b.x, b.y + 8)
   await expect(card).toHaveAttribute("data-selected", "n-ws-ops-02")
-  await expect(card.getByRole("region", { name: "ws-ops-02" })).toContainText(
-    /Finding\s*Critical · Port scan of the office subnet from ws-ops-02/
-  )
+  await expect(card.getByRole("region", { name: "ws-ops-02" })).not.toContainText(/Finding/)
 })
 
 test("a click on a block selects its node, and the inspector says its path and peers and opens it", async ({ page }) => {
@@ -587,27 +584,22 @@ async function overBlocks(page: Page) {
 
 test("zoomed out, a tag for a node that needs someone always shows, and a plain name gives way rather than cover another block", async ({ page }) => {
   test.skip(isMobile(page), "a phone opens flown in")
-  // With the agent's open findings, and without: a node with one needs someone, so its name is a tag that always
-  // shows, and the fixtures' findings leave no plain name in the way of a block. Drawn without them, as for a user,
-  // some plain names are, and give way.
-  for (const findings of [true, false]) {
-    if (!findings) await page.route(/\/api\/guardian\/findings(\?|$)/, (r) => r.fulfill({ json: { items: [], next: null } }))
-    for (const width of [1440, 1024]) {
-      const at = `at ${width}, ${findings ? "with" : "without"} findings`
-      await page.setViewportSize({ width, height: 900 })
-      await overview(page)
-      const card = map(page)
-      await expect(card).toHaveAttribute("data-state", "ready")
-      await expect(card).toHaveAttribute("data-camera", "all")
-      await picture(page).scrollIntoViewIfNeeded()
-      await page.mouse.move(0, 0)
-      const tags = card.locator('[data-label^="tag:"]')
-      await expect(tags.first()).toBeVisible()
-      const shown = await tags.evaluateAll((els) => els.map((el) => [(el as HTMLElement).dataset.kind, getComputedStyle(el).visibility] as const))
-      expect(shown.filter(([kind, v]) => kind === "tag" && v !== "visible"), `${at}: every tag that needs someone`).toEqual([])
-      if (!findings) expect(shown.some(([kind, v]) => kind === "name" && v === "hidden"), `${at}: a name gave way`).toBe(true)
-      expect((await overBlocks(page)).filter((hit) => / under tag:/.test(hit)), `${at}: no tag over another block`).toEqual([])
-    }
+  // Plain names give way rather than cover another block.
+  for (const width of [1440, 1024]) {
+    const at = `at ${width}`
+    await page.setViewportSize({ width, height: 900 })
+    await overview(page)
+    const card = map(page)
+    await expect(card).toHaveAttribute("data-state", "ready")
+    await expect(card).toHaveAttribute("data-camera", "all")
+    await picture(page).scrollIntoViewIfNeeded()
+    await page.mouse.move(0, 0)
+    const tags = card.locator('[data-label^="tag:"]')
+    await expect(tags.first()).toBeVisible()
+    const shown = await tags.evaluateAll((els) => els.map((el) => [(el as HTMLElement).dataset.kind, getComputedStyle(el).visibility] as const))
+    expect(shown.filter(([kind, v]) => kind === "tag" && v !== "visible"), `${at}: every tag that needs someone`).toEqual([])
+    expect(shown.some(([kind, v]) => kind === "name" && v === "hidden"), `${at}: a name gave way`).toBe(true)
+    expect((await overBlocks(page)).filter((hit) => / under tag:/.test(hit)), `${at}: no tag over another block`).toEqual([])
   }
 })
 
@@ -931,11 +923,9 @@ test("the map says what it shows: a card by each realm, a tag over each node tha
   await expect(field).toContainText("1 revoked")
   await expect(card.locator('[data-tag="n-rugged-04"]')).toHaveText(/^expired/)
   await expect(card.locator('[data-tag="n-rugged-03"]')).toHaveText(/^\d+ d left$/)
-  // A node with an open finding needs someone too: its tag says the finding (the fixtures' admin reads them).
-  await expect(card.locator('[data-tag="n-gateway-1"]')).toHaveText("high finding")
-  // A medium finding on a node online is marked too, in the page's colour: a lesser one is never marked more.
-  await expect(card.locator('[data-tag="n-rugged-01"]')).toHaveText("medium finding")
-  await expect(card.locator('[data-tag="n-rugged-01"] > span')).toHaveCount(1)
+  // Operational tags only: findings never replace or append to a node's label on the Network map.
+  await expect(card.locator('[data-tag="n-gateway-1"]')).toHaveCount(0)
+  await expect(card.locator('[data-tag="n-rugged-01"]')).toHaveCount(0)
   await expect(card.locator('[data-tag="n-ws-ops-01"]')).toHaveCount(0)
 
   if (!isMobile(page)) {
@@ -1127,13 +1117,13 @@ test("leaving the overview and coming back draws again each time, and lets each 
     await expect(map(page)).toHaveAttribute("data-state", "ready")
     // The probe's is gone, and only the one drawing now is held.
     expect(await live()).toBe(1)
-    await productPages(page, "Protect").getByRole("link", { name: /^Nodes/ }).click()
+    await productPages(page, "Network").getByRole("link", { name: /^Nodes/ }).click()
     // Leaving tears the map down before the next page draws: a second here, and
     // past an expectation's 5 s on a loaded runner. What is held is the release.
-    await expect(page).toHaveURL(/\/protect\/nodes$/, { timeout: 20_000 })
+    await expect(page).toHaveURL(/\/network\/nodes$/, { timeout: 20_000 })
     await expect.poll(live, "released on leaving").toBe(0)
     await page.goBack()
-    await expect(page).toHaveURL(/\/protect$/, { timeout: 20_000 })
+    await expect(page).toHaveURL(/\/network$/, { timeout: 20_000 })
   }
   await expect(map(page)).toHaveAttribute("data-state", "ready")
 })
@@ -1264,7 +1254,7 @@ test("control: no other page fetches three", async ({ page }) => {
     const body = await r.text().catch(() => "")
     if (body.includes("THREE.WebGLRenderer")) three++
   })
-  await page.goto("/protect/nodes")
+  await page.goto("/network/nodes")
   await expect(page.getByRole("heading", { level: 1 })).toBeVisible()
   await page.goto("/discover")
   await expect(page.getByRole("heading", { level: 1 })).toBeVisible()

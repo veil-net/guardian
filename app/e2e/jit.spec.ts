@@ -3,7 +3,7 @@ import { asRole, dialog, expect, test, toast } from "./fixtures"
 test("admin uses Request temporary access, sees self-approval blocked, and can approve, deny, extend, and revoke peer grants @desktop", async ({
   page,
 }) => {
-  await page.goto("/protect/jit")
+  await page.goto("/network/jit")
   await expect(page.getByRole("heading", { level: 1, name: "Temporary access" })).toBeVisible()
 
   // Direct grant path is removed; even admin submits a request requiring peer approval
@@ -51,12 +51,12 @@ test("admin uses Request temporary access, sees self-approval blocked, and can a
 
 test("user sees self-service request button and auditor is read-only @desktop", async ({ page }) => {
   await asRole(page, "user")
-  await page.goto("/protect/jit")
+  await page.goto("/network/jit")
   await expect(page.getByRole("heading", { level: 1, name: "Temporary access" })).toBeVisible()
   await expect(page.getByRole("button", { name: "Request temporary access" })).toBeVisible()
 
   await asRole(page, "auditor")
-  await page.goto("/protect/jit")
+  await page.goto("/network/jit")
   await expect(page.getByRole("heading", { level: 1, name: "Temporary access" })).toBeVisible()
   await expect(page.getByRole("button", { name: /^(Grant|Request) temporary access$/ })).toHaveCount(0)
   await expect(page.getByRole("button", { name: /^(Approve|Deny|Revoke now|Extend \+30m)$/ })).toHaveCount(0)
@@ -64,7 +64,7 @@ test("user sees self-service request button and auditor is read-only @desktop", 
 
 test("requester cannot extend their own active temporary access grant @desktop", async ({ page }) => {
   await asRole(page, "scoped-manager")
-  await page.goto("/protect/jit?realm=lab")
+  await page.goto("/network/jit?realm=lab")
   await page.getByRole("button", { name: "Request temporary access" }).click()
   const req = dialog(page, "Request temporary access")
   await req.getByLabel("Reason").fill("Self-extend check")
@@ -72,7 +72,7 @@ test("requester cannot extend their own active temporary access grant @desktop",
   await expect(toast(page, "Temporary access requested")).toBeVisible()
 
   await asRole(page, "admin")
-  await page.goto("/protect/jit?realm=lab")
+  await page.goto("/network/jit?realm=lab")
   const pendingRow = page.getByRole("row", { name: /Self-extend check/ })
   await pendingRow.getByRole("button", { name: "Approve" }).click()
   await expect(toast(page, "Temporary access approved")).toBeVisible()
@@ -83,7 +83,7 @@ test("requester cannot extend their own active temporary access grant @desktop",
   await expect(peerActive.getByRole("button", { name: "Extend +30m" })).toBeEnabled()
 
   await asRole(page, "scoped-manager")
-  await page.goto("/protect/jit?realm=lab")
+  await page.goto("/network/jit?realm=lab")
   await page.getByRole("tab", { name: /Active/ }).click()
   const ownActive = page.getByRole("row", { name: /Self-extend check/ })
   await expect(ownActive).toBeVisible()

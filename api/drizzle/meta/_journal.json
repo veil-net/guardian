@@ -183,6 +183,13 @@
       "when": 1798076649358,
       "tag": "0025_idp_integrations_and_siem",
       "breakpoints": true
+    },
+    {
+      "idx": 26,
+      "version": "7",
+      "when": 1798332262844,
+      "tag": "0026_add_node_defense",
+      "breakpoints": true
     }
   ]
 }

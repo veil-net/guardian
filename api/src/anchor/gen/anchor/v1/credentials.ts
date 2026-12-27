@@ -49,6 +49,20 @@ export enum Capability {
    * WORM/decoy freezes (PolicyDataFreeze) on anchor/policy/1.
    */
   CAPABILITY_DATA = 7,
+  /**
+   * CAPABILITY_DEFENSE - Defense: publish replicated active-defense and deception policies (canary, tarpit,
+   * mirage, freeze-egress, redirect, and DNS canary rules) on anchor/policy/1.
+   */
+  CAPABILITY_DEFENSE = 8,
+  /** CAPABILITY_DISCOVERY - Discovery: stream Observer OTLP telemetry (host, overlay, and mobile). */
+  CAPABILITY_DISCOVERY = 9,
+  /** CAPABILITY_PROTECT - Protect: run TUN / mobile VPN HostDevice, reverse proxy, and uplink modes. */
+  CAPABILITY_PROTECT = 10,
+  /**
+   * CAPABILITY_DATA_NODE - DataNode: join the overlay data-node cluster, serve anchor/data/1, bind S3 on an
+   * overlay IP, and export DataNode OTLP telemetry.
+   */
+  CAPABILITY_DATA_NODE = 11,
   UNRECOGNIZED = -1,
 }
 
@@ -78,6 +92,18 @@ export function capabilityFromJSON(object: any): Capability {
     case 7:
     case "CAPABILITY_DATA":
       return Capability.CAPABILITY_DATA;
+    case 8:
+    case "CAPABILITY_DEFENSE":
+      return Capability.CAPABILITY_DEFENSE;
+    case 9:
+    case "CAPABILITY_DISCOVERY":
+      return Capability.CAPABILITY_DISCOVERY;
+    case 10:
+    case "CAPABILITY_PROTECT":
+      return Capability.CAPABILITY_PROTECT;
+    case 11:
+    case "CAPABILITY_DATA_NODE":
+      return Capability.CAPABILITY_DATA_NODE;
     case -1:
     case "UNRECOGNIZED":
     default:
@@ -103,6 +129,14 @@ export function capabilityToJSON(object: Capability): string {
       return "CAPABILITY_POLICY";
     case Capability.CAPABILITY_DATA:
       return "CAPABILITY_DATA";
+    case Capability.CAPABILITY_DEFENSE:
+      return "CAPABILITY_DEFENSE";
+    case Capability.CAPABILITY_DISCOVERY:
+      return "CAPABILITY_DISCOVERY";
+    case Capability.CAPABILITY_PROTECT:
+      return "CAPABILITY_PROTECT";
+    case Capability.CAPABILITY_DATA_NODE:
+      return "CAPABILITY_DATA_NODE";
     case Capability.UNRECOGNIZED:
     default:
       return "UNRECOGNIZED";
@@ -330,8 +364,9 @@ export interface CredentialLink {
   notAfterUnixNanos: bigint;
   /**
    * Caps is the link's capability bits: 0 for an ordinary member, 1<<16 telemetry, 1<<17
-   * subnets, 1<<18 block, 1<<19 taint, 1<<20 policy, 1<<21 data, and 1<<63 every power for
-   * a delegation that narrowed nothing. The low sixteen bits are unused.
+   * subnets, 1<<18 block, 1<<19 taint, 1<<20 policy, 1<<21 data, 1<<22 defense, 1<<23
+   * discovery, 1<<24 protect, 1<<25 datanode, and 1<<63 every power for a delegation that
+   * narrowed nothing. The low sixteen bits are unused.
    */
   caps: bigint;
   /**

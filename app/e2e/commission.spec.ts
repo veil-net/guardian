@@ -16,7 +16,7 @@ import {
 test.use({ permissions: ["clipboard-read", "clipboard-write"] })
 
 test.beforeEach(async ({ page }) => {
-  await page.goto("/protect/nodes")
+  await page.goto("/network/nodes")
   await page.getByRole("button", { name: "Commission node" }).click()
 })
 

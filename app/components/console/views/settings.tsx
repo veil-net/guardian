@@ -126,22 +126,19 @@ function SettingsAdminView() {
       src: "GUARDIAN_INGRESS · secrets/.env",
     },
     {
-      k: "Protect",
-      d: "The overlay: nodes that carry traffic, realms, access and renewals. Off, machines are commissioned as observers only, from Discover.",
-      v: g.products.protect ? "On" : "Off",
-      src: "GUARDIAN_PROTECT · secrets/.env",
-    },
-    {
-      k: "Audit",
-      d: "Compliance tests, controls, evidence packs and audits for outside auditors.",
-      v: g.products.audit ? "On" : "Off",
-      src: "GUARDIAN_AUDIT · secrets/.env",
-    },
-    {
-      k: "Data",
-      d: "Encrypted object storage: cluster health, buckets, ACL policies, WORM locks and operation audit.",
-      v: g.products.data ? "On" : "Off",
-      src: "GUARDIAN_DATA · secrets/.env",
+      k: "Section availability",
+      d: "Discovery, Defence, Network, and Data are gated dynamically by this guardian's credential from Traveller. Manage and Audit are always enabled.",
+      v: [
+        g.caps.discovery ? "Discovery" : null,
+        g.caps.defense ? "Defence" : null,
+        g.caps.network ? "Network" : null,
+        g.caps.data ? "Data" : null,
+        "Manage",
+        "Audit",
+      ]
+        .filter(Boolean)
+        .join(" · "),
+      src: "Traveller credential",
     },
     {
       k: "Node.js base image",

@@ -29,6 +29,8 @@ const ALLOWED = new Set([
   "findings",
   "agent",
   "agents",
+  // Aggregated Defence overview across active-defense policies and 24h catches.
+  "defence",
   // Cross-realm data cluster health and data operation audit.
   "data",
   // Optional external IdP, policy mappings, realm settings, and SIEM forwarders (human-only).

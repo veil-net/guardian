@@ -3,16 +3,16 @@
 import * as React from "react"
 import { KeyRoundIcon } from "lucide-react"
 
-import { Badge } from "@/components/ui/badge"
 import { Dialog, DialogContent } from "@/components/ui/dialog"
 import { Checkbox } from "@/components/ui/checkbox"
 import { Field, FieldContent, FieldDescription, FieldGroup, FieldLabel } from "@/components/ui/field"
 import { Input } from "@/components/ui/input"
 import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select"
 import { ChoiceList } from "@/components/console/choice-list"
+import { COMMISSION_NAME, CommissionRealmStep, storageFieldsProblem } from "@/components/console/commission-shared"
 import { FormField, problemOf, type FieldProblem } from "@/components/console/form-field"
 import { LabelWithInfo } from "@/components/console/info-tip"
-import { softBadge, StatusDot } from "@/components/console/primitives"
+import { StatusDot } from "@/components/console/primitives"
 import { SIGNER_DOWN } from "@/components/console/protect/vocabulary"
 import { StepsForm, StepsReview, stepsDialog, useSteps, type Step } from "@/components/console/steps"
 import { useLatest } from "@/hooks/use-latest"
@@ -30,13 +30,11 @@ import {
 } from "@/lib/guardian/fallback"
 import { daysLeft, fdate, plural } from "@/lib/guardian/format"
 import { splitList, taintsProblem } from "@/lib/guardian/taints"
-import { timeLeftTone, toneBadge } from "@/lib/guardian/tone"
-import type { FallbackCarriers, FallbackTls, NodeFallback, OverlayRealm } from "@/lib/guardian/types"
+import { timeLeftTone } from "@/lib/guardian/tone"
+import type { FallbackCarriers, FallbackTls, NodeFallback } from "@/lib/guardian/types"
 import type { Overlay } from "@/stores/ui"
 
 type CommissionOverlay = Extract<Overlay, { kind: "commission" }>
-
-const NAME = /^[A-Za-z0-9 _-]{1,64}$/
 
 const toInt = (ip: string) => ip.split(".").reduce((a, o) => a * 256 + Number(o), 0)
 
@@ -50,7 +48,7 @@ function inRange(ip: string, cidr: string) {
 const MEMBER_STEPS: Step[] = [
   { id: "realm", label: "Realm" },
   { id: "identity", label: "Identity" },
-  { id: "options", label: "Options" },
+  { id: "options", label: "Purposes" },
   { id: "review", label: "Review" },
 ]
 
@@ -58,7 +56,7 @@ const GENESIS_STEPS: Step[] = [
   { id: "realm", label: "Realm" },
   { id: "identity", label: "Identity" },
   { id: "fallback", label: "Stream fallback" },
-  { id: "options", label: "Options" },
+  { id: "options", label: "Purposes" },
   { id: "review", label: "Review" },
 ]
 
@@ -118,11 +116,10 @@ function CommissionForm({ overlay }: { overlay: CommissionOverlay }) {
     domain: "",
     path: DEFAULT_GENESIS_FALLBACK.path,
   })
-  // On by default: every node guardian commissions observes its traffic — its
-  // flow records and the PQC inventory, the API's `flows` — unless the operator
-  // says otherwise here. The block is seeded at enrolment, so this is the one
-  // place it is decided without editing the machine.
-  const [flows, setFlows] = React.useState(true)
+  // On by default when Discovery is held: every node guardian commissions observes
+  // its traffic unless turned off here or Discovery is not enabled.
+  const [flows, setFlows] = React.useState(g.caps.discovery || g.caps.defense || g.caps.data)
+  const [defense, setDefense] = React.useState(false)
   const [dataNode, setDataNode] = React.useState(false)
   const [dataZone, setDataZone] = React.useState("")
   const [dataS3Endpoint, setDataS3Endpoint] = React.useState("")
@@ -162,7 +159,7 @@ function CommissionForm({ overlay }: { overlay: CommissionOverlay }) {
     const sameRealm = g.nodes.filter((n) => n.realm === cr.id && n.status === "active")
     const at = (field: string, message: string) => ({ field, message })
     if (!name) return at("c-name", "Enter a name for the node.")
-    if (!NAME.test(name)) return at("c-name", "Use letters, numbers, spaces, hyphens and underscores (up to 64 characters).")
+    if (!COMMISSION_NAME.test(name)) return at("c-name", "Use letters, numbers, spaces, hyphens and underscores (up to 64 characters).")
     if (sameRealm.some((n) => n.name.toLowerCase() === name.toLowerCase())) return at("c-name", `An active node named ${name} already exists in this realm.`)
     if (genesis && !f.pub.trim()) return at("c-pub", "Enter the public address the genesis node will listen on.")
     if (!genesis) {
@@ -178,26 +175,7 @@ function CommissionForm({ overlay }: { overlay: CommissionOverlay }) {
 
   function optionsProblem(): FieldProblem | null {
     if (!dataNode) return null
-    const zone = dataZone.trim()
-    if (zone && (/[\x00-\x1f\x7f]/.test(zone) || new TextEncoder().encode(zone).length > 64)) {
-      return { field: "c-data-zone", message: "Use up to 64 bytes with no control characters." }
-    }
-    const s3 = dataS3Endpoint.trim()
-    if (s3) {
-      if (
-        s3.length > 128 ||
-        /[\x00-\x1f\x7f\s/@?#]/.test(s3) ||
-        (!/^overlay:([1-9]\d{0,4})$/i.test(s3) &&
-          !/^(\d{1,3}(\.\d{1,3}){3}|\[[0-9a-fA-F:]+\]):([1-9]\d{0,4})$/.test(s3))
-      ) {
-        return { field: "c-data-s3", message: "Use overlay:<port> or <ip>:<port> without URLs, credentials, or paths." }
-      }
-      const port = Number(s3.slice(s3.lastIndexOf(":") + 1))
-      if (port < 1 || port > 65535) {
-        return { field: "c-data-s3", message: "Port must be between 1 and 65535." }
-      }
-    }
-    return null
+    return storageFieldsProblem(dataZone, dataS3Endpoint, { zone: "c-data-zone", s3: "c-data-s3" })
   }
 
   function stepProblem(atIndex: number): FieldProblem | null {
@@ -239,8 +217,9 @@ function CommissionForm({ overlay }: { overlay: CommissionOverlay }) {
           publicAddr: genesis ? f.pub.trim() : undefined,
           address: !genesis && !gateway ? f.addr.trim() || undefined : undefined,
           taints: genesis || !taints.length ? undefined : taints,
-          flows,
-          ...(dataNode
+          flows: g.caps.discovery || defense || dataNode ? flows : false,
+          ...(defense && g.caps.defense ? { defense: true } : {}),
+          ...(dataNode && g.caps.data
             ? {
                 dataNode: true,
                 ...(dataZone.trim() ? { dataZone: dataZone.trim() } : {}),
@@ -285,11 +264,18 @@ function CommissionForm({ overlay }: { overlay: CommissionOverlay }) {
       setProblem={setProblem}
     >
       {stepId === "realm" && (
-        <RealmStep
+        <CommissionRealmStep
+          name="c-realm"
           realms={g.realms.filter((r) => g.canOperateRealm(r.id))}
           value={f.realm}
           onChange={set("realm")}
           label={g.realmLabel}
+          info={{
+            label: "About realms and roles",
+            text: "The guardian realm holds genesis nodes: publicly reachable, relaying for every sub-realm, carrying no user data. A sub-realm holds member nodes, which exchange data only within it.",
+          }}
+          note="Moving a node to another realm later requires commissioning it again."
+          showDaysPrefix
         />
       )}
 
@@ -531,46 +517,65 @@ function CommissionForm({ overlay }: { overlay: CommissionOverlay }) {
             </FieldLabel>
             <Input id="c-desc" {...field("desc")} placeholder="Location and responsible team" autoFocus />
           </Field>
-          <Field orientation="horizontal">
-            <Checkbox id="c-flows" checked={flows} onCheckedChange={(v) => setFlows(v === true)} />
-            <FieldContent>
-              <LabelWithInfo
-                htmlFor="c-flows"
-                infoLabel="About observing traffic"
-                info={`The node starts with conflux ${genesis ? "seed" : "up"} --observe. It records which services and applications the node reaches, on the host network and the overlay, never their content: flow records and the PQC inventory. To turn it off later, run conflux ${genesis ? "seed" : "up"} --no-observe on the node; to turn it on later, use the command the PQC inventory shows.`}
-              >
-                Observe traffic
-              </LabelWithInfo>
-              <FieldDescription>Auditors see its connections, traffic volume and quantum risk, never the content.</FieldDescription>
-            </FieldContent>
-          </Field>
-          <Field orientation="horizontal">
-            <Checkbox
-              id="c-datanode"
-              checked={dataNode}
-              onCheckedChange={(v) => {
-                const next = v === true
-                setDataNode(next)
-                if (!next) {
-                  setDataZone("")
-                  setDataS3Endpoint("")
-                }
-                setError("")
-                setProblem(null)
-              }}
-            />
-            <FieldContent>
-              <LabelWithInfo
-                htmlFor="c-datanode"
-                infoLabel="About storage nodes"
-                info={`Adds dataNode: true to the manifest so conflux enrol prints the ${genesis || gateway ? "--data" : "conflux datanode"} start command. S3 credentials stay on the node and are never stored by Guardian.`}
-              >
-                Storage node (PQC RAID)
-              </LabelWithInfo>
-              <FieldDescription>Contributes erasure-coded encrypted shard storage to the realm.</FieldDescription>
-            </FieldContent>
-          </Field>
-          {dataNode && (
+          {(g.caps.discovery || defense || dataNode) && (
+            <Field orientation="horizontal">
+              <Checkbox id="c-flows" checked={flows} onCheckedChange={(v) => setFlows(v === true)} />
+              <FieldContent>
+                <LabelWithInfo
+                  htmlFor="c-flows"
+                  infoLabel="About observing traffic"
+                  info={`The node starts with conflux ${genesis ? "seed" : "up"} --observe. It records which services and applications the node reaches, on the host network and the overlay, never their content: flow records and the PQC inventory. To turn it off later, run conflux ${genesis ? "seed" : "up"} --no-observe on the node; to turn it on later, use the command the PQC inventory shows.`}
+                >
+                  Observe traffic
+                </LabelWithInfo>
+                <FieldDescription>Auditors see its connections, traffic volume and quantum risk, never the content.</FieldDescription>
+              </FieldContent>
+            </Field>
+          )}
+          {g.caps.defense && (
+            <Field orientation="horizontal">
+              <Checkbox id="c-defense" checked={defense} onCheckedChange={(v) => setDefense(v === true)} />
+              <FieldContent>
+                <LabelWithInfo
+                  htmlFor="c-defense"
+                  infoLabel="About defence sensors"
+                  info="Enables active deception, canary monitoring, and host-defence policy binding for this node under Defence."
+                >
+                  Defence sensor
+                </LabelWithInfo>
+                <FieldDescription>Managed under Defence for tarpit, mirage, canary, and host-defence protections.</FieldDescription>
+              </FieldContent>
+            </Field>
+          )}
+          {g.caps.data && (
+            <Field orientation="horizontal">
+              <Checkbox
+                id="c-datanode"
+                checked={dataNode}
+                onCheckedChange={(v) => {
+                  const next = v === true
+                  setDataNode(next)
+                  if (!next) {
+                    setDataZone("")
+                    setDataS3Endpoint("")
+                  }
+                  setError("")
+                  setProblem(null)
+                }}
+              />
+              <FieldContent>
+                <LabelWithInfo
+                  htmlFor="c-datanode"
+                  infoLabel="About storage nodes"
+                  info={`Adds dataNode: true to the manifest so conflux enrol prints the ${genesis || gateway ? "--data" : "conflux datanode"} start command. S3 credentials stay on the node and are never stored by Guardian.`}
+                >
+                  Storage node (PQC RAID)
+                </LabelWithInfo>
+                <FieldDescription>Contributes erasure-coded encrypted shard storage to the realm.</FieldDescription>
+              </FieldContent>
+            </Field>
+          )}
+          {g.caps.data && dataNode && (
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
               <FormField
                 id="c-data-zone"
@@ -650,11 +655,16 @@ function CommissionForm({ overlay }: { overlay: CommissionOverlay }) {
                 ] as [string, string, number][])),
             ["Description", f.desc.trim() || "—", optionsStepIndex],
             ["Observe traffic", flows ? "On · flow records and PQC inventory" : "Off", optionsStepIndex],
-            [
-              "Storage node",
-              dataNode ? (dataZone.trim() ? `On · ${dataZone.trim()}` : "On · PQC RAID data node") : "Off",
-              optionsStepIndex,
-            ],
+            ...(g.caps.defense ? ([["Defence sensor", defense ? "On · Active deception enabled" : "Off", optionsStepIndex]] as [string, string, number][]) : []),
+            ...(g.caps.data
+              ? ([
+                  [
+                    "Storage node",
+                    dataNode ? (dataZone.trim() ? `On · ${dataZone.trim()}` : "On · PQC RAID data node") : "Off",
+                    optionsStepIndex,
+                  ],
+                ] as [string, string, number][])
+              : []),
             ...(dataNode && dataS3Endpoint.trim()
               ? ([["S3 endpoint hint", dataS3Endpoint.trim(), optionsStepIndex]] as [string, string, number][])
               : []),
@@ -675,67 +685,5 @@ function CommissionForm({ overlay }: { overlay: CommissionOverlay }) {
         </StepsReview>
       )}
     </StepsForm>
-  )
-}
-
-/** Where the node goes, as one choice among the realms the chain allows. Its role follows from the pick. */
-function RealmStep({
-  realms,
-  value,
-  onChange,
-  label,
-}: {
-  realms: OverlayRealm[]
-  value: string
-  onChange: (id: string) => void
-  label: (r: OverlayRealm) => string
-}) {
-  const g = useConsole()
-  return (
-    <ChoiceList
-      name="c-realm"
-      legend="Realm"
-      info={{
-        label: "About realms and roles",
-        text: "The guardian realm holds genesis nodes: publicly reachable, relaying for every sub-realm, carrying no user data. A sub-realm holds member nodes, which exchange data only within it.",
-      }}
-      value={value}
-      onChange={onChange}
-      choices={realms.map((r) => {
-        const count = g.nodeCount(r.id)
-        // The guardian realm's genesis nodes renew under the realm credential; a sub-realm's under its delegation.
-        // A manager is not told the guardian realm's credential: its row says no time then.
-        const days = r.depth === 0 ? (g.credential.notAfter ? g.credential.days : null) : daysLeft(r.notAfter)
-        return {
-          value: r.id,
-          title: label(r),
-          detail: (
-            <span className="font-mono">
-              {r.cidr} · {count} {count === 1 ? "node" : "nodes"}
-            </span>
-          ),
-          aside: (
-            <span className="flex flex-col items-end gap-1">
-              {r.depth === 0 ? (
-                <Badge variant="secondary" className={softBadge}>
-                  Genesis
-                </Badge>
-              ) : (
-                <Badge variant="outline" className={toneBadge.muted}>
-                  Member
-                </Badge>
-              )}
-              {days !== null && (
-                <span className="flex items-center gap-1.5 text-xs text-muted-foreground tabular-nums">
-                  <StatusDot tone={timeLeftTone(days)} className="size-2" />
-                  {r.depth === 0 ? "Credential" : "Delegation"} {days < 0 ? "expired" : `${days} d`}
-                </span>
-              )}
-            </span>
-          ),
-        }
-      })}
-      note="Moving a node to another realm later requires commissioning it again."
-    />
   )
 }

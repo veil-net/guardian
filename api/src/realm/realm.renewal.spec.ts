@@ -25,6 +25,10 @@ describe('RealmService delegation renewal', () => {
     subnets: true,
     policy: true,
     data: true,
+    defense: true,
+    discovery: true,
+    protect: true,
+    dataNode: true,
   };
 
   /** Each realm's seed sealed for its row, as the root's is opened from there. */
@@ -107,7 +111,11 @@ describe('RealmService delegation renewal', () => {
                 (1n << 18n) |
                 (1n << 19n) |
                 (1n << 20n) |
-                (1n << 21n),
+                (1n << 21n) |
+                (1n << 22n) |
+                (1n << 23n) |
+                (1n << 24n) |
+                (1n << 25n),
             },
           ],
         }),
@@ -118,6 +126,8 @@ describe('RealmService delegation renewal', () => {
           realmPath: ['genesis', root.realmId],
           pathLen: 1,
           grants: ALL,
+          maxRealms: 0,
+          maxNodes: 0,
           notBefore: new Date(),
           notAfter: signedWindow,
         }),
@@ -213,7 +223,7 @@ describe('RealmService delegation renewal', () => {
     const later = new Date(root.notAfter.getTime() + 30 * DAY);
     signs(later);
     jest
-      .spyOn(service, 'grants')
+      .spyOn(service, 'chainInfo')
       .mockRejectedValueOnce(new Error('credential expired'));
 
     await expect(service.adoptRenewedChain('bmV3', later, null)).resolves.toBe(
@@ -229,13 +239,20 @@ describe('RealmService delegation renewal', () => {
       child.updatedAt = new Date();
     }
     const FOUR_CAPS = (1n << 16n) | (1n << 17n) | (1n << 18n) | (1n << 19n);
-    const SIX_CAPS = FOUR_CAPS | (1n << 20n) | (1n << 21n);
+    const TEN_CAPS =
+      FOUR_CAPS |
+      (1n << 20n) |
+      (1n << 21n) |
+      (1n << 22n) |
+      (1n << 23n) |
+      (1n << 24n) |
+      (1n << 25n);
     const inspectCredential = jest.fn((chain: Buffer) => {
       const name = chain.toString();
       if (name === 'chain-b') {
         return Promise.reject(new Error('transient parse error'));
       }
-      const caps = name === 'chain-a' ? FOUR_CAPS : SIX_CAPS;
+      const caps = name === 'chain-a' ? FOUR_CAPS : TEN_CAPS;
       const links =
         name === 'chain-c'
           ? [
@@ -280,7 +297,11 @@ describe('RealmService delegation renewal', () => {
               (1n << 18n) |
               (1n << 19n) |
               (1n << 20n) |
-              (1n << 21n),
+              (1n << 21n) |
+              (1n << 22n) |
+              (1n << 23n) |
+              (1n << 24n) |
+              (1n << 25n),
           },
         ],
       });
@@ -293,5 +314,63 @@ describe('RealmService delegation renewal', () => {
 
     await expect(service.renewDelegations()).resolves.toBe(2);
     expect(resigned().sort()).toEqual(['a', 'b']);
+  });
+
+  it('adopts a renewed chain when only maxNodes or maxRealms changed', async () => {
+    const { service, root, resigned, signs } = setup();
+    signs(root.notAfter);
+    jest.spyOn(service, 'chainInfo').mockResolvedValueOnce({
+      grants: {
+        telemetry: true,
+        subnets: true,
+        block: true,
+        taint: true,
+        policy: true,
+        data: true,
+        defense: true,
+        discovery: true,
+        protect: true,
+        dataNode: true,
+      },
+      maxRealms: 2,
+      maxNodes: 20,
+    });
+    const verifyOwnSpy = jest
+      .spyOn(
+        service as unknown as {
+          verifyOwn: () => Promise<{
+            notAfter: Date;
+            pathLen: number;
+            maxRealms: number;
+            maxNodes: number;
+            grants: Record<string, boolean>;
+          }>;
+        },
+        'verifyOwn',
+      )
+      .mockResolvedValueOnce({
+        notAfter: root.notAfter,
+        pathLen: root.pathLen,
+        maxRealms: 5,
+        maxNodes: 50,
+        grants: {
+          telemetry: true,
+          subnets: true,
+          block: true,
+          taint: true,
+          policy: true,
+          data: true,
+          defense: true,
+          discovery: true,
+          protect: true,
+          dataNode: true,
+        },
+      });
+
+    await expect(
+      service.adoptRenewedChain('bmV3', root.notAfter, null),
+    ).resolves.toBe(true);
+    expect(verifyOwnSpy).toHaveBeenCalledTimes(1);
+    expect(resigned().sort()).toEqual(['a', 'b', 'c']);
   });
 });

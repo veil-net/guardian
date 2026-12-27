@@ -1,9 +1,5 @@
-import type { Metadata } from "next"
+import { redirectWithQuery, type RedirectSearchParams } from "@/lib/server/redirect"
 
-import { RealmsView } from "@/components/console/views/realms"
-
-export const metadata: Metadata = { title: "Realms" }
-
-export default function RealmsPage() {
-  return <RealmsView />
+export default async function ProtectRealmsRedirectPage({ searchParams }: { searchParams: RedirectSearchParams }) {
+  await redirectWithQuery("/network/realms", searchParams)
 }

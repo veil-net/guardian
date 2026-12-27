@@ -32,6 +32,10 @@ describe('AdminNodeService.withPower', () => {
     subnets: true,
     policy: true,
     data: true,
+    defense: true,
+    discovery: true,
+    protect: true,
+    dataNode: true,
   };
 
   const setup = (
@@ -260,6 +264,10 @@ describe('AdminNodeService.sync, on a fresh root chain', () => {
     subnets: true,
     policy: true,
     data: true,
+    defense: true,
+    discovery: true,
+    protect: true,
+    dataNode: true,
   };
   const WEEK = 7 * 86_400_000;
 

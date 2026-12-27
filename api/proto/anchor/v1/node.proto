@@ -264,39 +264,45 @@ service Node {
   rpc ListResidencies(ListResidenciesRequest) returns (ListResidenciesResponse);
 
   // PublishCanary publishes a signed PolicyCanary entry (target empty for realm-wide, or a
-  // member's AnchorID) over anchor/policy/1. Requires CapPolicy.
+  // member's AnchorID) over anchor/policy/1. Requires CAPABILITY_DEFENSE.
   rpc PublishCanary(PublishCanaryRequest) returns (PublishCanaryResponse);
+  // DeleteCanary deletes the active PolicyCanary entry for target. Requires CAPABILITY_DEFENSE.
   rpc DeleteCanary(DeleteCanaryRequest) returns (DeleteCanaryResponse);
   rpc ListCanaries(ListCanariesRequest) returns (ListCanariesResponse);
 
-  // PublishTarpit publishes a TTL-bounded PolicyTarpit entry for a suspect AnchorID. Requires CapPolicy.
+  // PublishTarpit publishes a TTL-bounded PolicyTarpit entry for a suspect AnchorID. Requires CAPABILITY_DEFENSE.
   rpc PublishTarpit(PublishTarpitRequest) returns (PublishTarpitResponse);
+  // DeleteTarpit deletes the active PolicyTarpit entry for a suspect AnchorID. Requires CAPABILITY_DEFENSE.
   rpc DeleteTarpit(DeleteTarpitRequest) returns (DeleteTarpitResponse);
   rpc ListTarpits(ListTarpitsRequest) returns (ListTarpitsResponse);
 
-  // PublishMirage publishes a TTL-bounded PolicyMirage entry for a suspect AnchorID. Requires CapPolicy.
+  // PublishMirage publishes a TTL-bounded PolicyMirage entry for a suspect AnchorID. Requires CAPABILITY_DEFENSE.
   rpc PublishMirage(PublishMirageRequest) returns (PublishMirageResponse);
+  // DeleteMirage deletes the active PolicyMirage entry for a suspect AnchorID. Requires CAPABILITY_DEFENSE.
   rpc DeleteMirage(DeleteMirageRequest) returns (DeleteMirageResponse);
   rpc ListMirages(ListMiragesRequest) returns (ListMiragesResponse);
 
-  // PublishFreezeEgress publishes a TTL-bounded PolicyFreezeEgress entry for a suspect AnchorID. Requires CapPolicy.
+  // PublishFreezeEgress publishes a TTL-bounded PolicyFreezeEgress entry for a suspect AnchorID. Requires CAPABILITY_DEFENSE.
   rpc PublishFreezeEgress(PublishFreezeEgressRequest) returns (PublishFreezeEgressResponse);
+  // DeleteFreezeEgress deletes the active PolicyFreezeEgress entry for a suspect AnchorID. Requires CAPABILITY_DEFENSE.
   rpc DeleteFreezeEgress(DeleteFreezeEgressRequest) returns (DeleteFreezeEgressResponse);
   rpc ListFreezeEgresses(ListFreezeEgressesRequest) returns (ListFreezeEgressesResponse);
 
-  // PublishRedirect publishes a TTL-bounded PolicyRedirect entry for a suspect AnchorID. Requires CapPolicy.
+  // PublishRedirect publishes a TTL-bounded PolicyRedirect entry for a suspect AnchorID. Requires CAPABILITY_DEFENSE.
   rpc PublishRedirect(PublishRedirectRequest) returns (PublishRedirectResponse);
+  // DeleteRedirect deletes the active PolicyRedirect entry for a suspect AnchorID. Requires CAPABILITY_DEFENSE.
   rpc DeleteRedirect(DeleteRedirectRequest) returns (DeleteRedirectResponse);
   rpc ListRedirects(ListRedirectsRequest) returns (ListRedirectsResponse);
 
   // PublishCryptoGate publishes a signed PolicyCryptoGate entry (target empty for realm-wide,
-  // or a member's AnchorID) over anchor/policy/1. Requires CapPolicy.
+  // or a member's AnchorID) over anchor/policy/1. Requires CAPABILITY_POLICY.
   rpc PublishCryptoGate(PublishCryptoGateRequest) returns (PublishCryptoGateResponse);
   rpc DeleteCryptoGate(DeleteCryptoGateRequest) returns (DeleteCryptoGateResponse);
   rpc ListCryptoGates(ListCryptoGatesRequest) returns (ListCryptoGatesResponse);
 
   // PublishDNS publishes a signed PolicyDNS entry (target empty for realm-wide, or a member's
-  // AnchorID for a per-peer override) over anchor/policy/1. Requires CapPolicy.
+  // AnchorID for a per-peer override) over anchor/policy/1. Requires CAPABILITY_POLICY (and
+  // CAPABILITY_DEFENSE when any record or sinkhole sets canary).
   rpc PublishDNS(PublishDNSRequest) returns (PublishDNSResponse);
   rpc DeleteDNS(DeleteDNSRequest) returns (DeleteDNSResponse);
   rpc ListDNSPolicies(ListDNSPoliciesRequest) returns (ListDNSPoliciesResponse);
@@ -587,6 +593,11 @@ message RefusalRecord {
   // RuleId and GrantId name the L4 policy rule or JIT grant behind a policy refusal, if any.
   string rule_id = 10;
   string grant_id = 11;
+
+  // ProbeDetail and PayloadSample hold the first-seen bounded forensic summary (<=128 B)
+  // and sanitized payload excerpt (<=512 B) for active-defense and canary refusals.
+  string probe_detail = 12;
+  string payload_sample = 13;
 }
 
 message CollectTelemetryRequest {
@@ -1131,6 +1142,8 @@ enum CanaryAction {
   CANARY_ACTION_UNSPECIFIED = 0;
   CANARY_ACTION_BLACKHOLE = 1;
   CANARY_ACTION_BANNER = 2;
+  CANARY_ACTION_INTERACTIVE = 3;
+  CANARY_ACTION_TARPIT = 4;
 }
 
 message CanaryRuleSpec {
@@ -1181,6 +1194,14 @@ message ListCanariesResponse {
   repeated CanaryPolicyEntry entries = 1;
 }
 
+enum TarpitMode {
+  TARPIT_MODE_UNSPECIFIED = 0;
+  TARPIT_MODE_AUTO = 1;
+  TARPIT_MODE_LABREA = 2;
+  TARPIT_MODE_TRICKLE = 3;
+  TARPIT_MODE_HYBRID = 4;
+}
+
 message TarpitPolicySpec {
   string id = 1;
   string dst_prefix = 2;
@@ -1189,6 +1210,8 @@ message TarpitPolicySpec {
   uint32 window_size = 5;
   string banner = 6;
   uint32 trickle_interval_ms = 7;
+  TarpitMode mode = 8;
+  uint32 jitter_pct = 9;
 }
 
 message TarpitPolicyEntry {
@@ -1223,11 +1246,24 @@ message ListTarpitsResponse {
   repeated TarpitPolicyEntry entries = 1;
 }
 
+enum MiragePersonaMix {
+  MIRAGE_PERSONA_MIX_UNSPECIFIED = 0;
+  MIRAGE_PERSONA_MIX_MIXED = 1;
+  MIRAGE_PERSONA_MIX_LINUX = 2;
+  MIRAGE_PERSONA_MIX_WINDOWS = 3;
+}
+
 message MiragePolicySpec {
   string id = 1;
   repeated string prefixes = 2;
   repeated uint32 ports = 3;
   repeated string banners = 4;
+  uint32 density_pct = 5;
+  MiragePersonaMix persona_mix = 6;
+  bool respond_icmp = 7;
+  bool simulate_gateway = 8;
+  bool jitter_rtt = 9;
+  string dns_zone = 10;
 }
 
 message MiragePolicyEntry {
@@ -1301,14 +1337,27 @@ message ListFreezeEgressesResponse {
   repeated FreezeEgressPolicyEntry entries = 1;
 }
 
-message RedirectPolicySpec {
+enum RedirectFallback {
+  REDIRECT_FALLBACK_UNSPECIFIED = 0;
+  REDIRECT_FALLBACK_DROP = 1;
+  REDIRECT_FALLBACK_DECOY = 2;
+  REDIRECT_FALLBACK_TARPIT = 3;
+}
+
+message RedirectRuleSpec {
   string id = 1;
   string dst_prefix = 2;
   uint32 proto = 3;
   uint32 port_min = 4;
   uint32 port_max = 5;
-  string honeypot_id = 6;
+  string honeypot_addr = 6;
   uint32 honeypot_port = 7;
+  RedirectFallback fallback = 8;
+}
+
+message RedirectPolicySpec {
+  string id = 1;
+  repeated RedirectRuleSpec rules = 2;
 }
 
 message RedirectPolicyEntry {

@@ -1,6 +1,6 @@
 import { DEPLOYMENT } from "@/lib/guardian/fixtures"
 
-import { asRole, dialog, expect, productsOff, test } from "./fixtures"
+import { asRole, capabilitiesAs, dialog, expect, test } from "./fixtures"
 
 test.describe("settings", () => {
   test.beforeEach(async ({ page }) => {
@@ -59,18 +59,20 @@ test.describe("settings", () => {
   })
 })
 
-test("General says which products the console shows, as the host set them, and changes none", async ({ page }) => {
-  await productsOff(page, "protect")
+test("General displays credential-driven section availability and changes none", async ({ page }) => {
+  await capabilitiesAs(page, { protect: false })
   await page.goto("/settings?section=general")
-  await expect(page.getByRole("row", { name: /^Protect/ })).toContainText("Off")
-  await expect(page.getByRole("row", { name: /^Protect/ })).toContainText("GUARDIAN_PROTECT · secrets/.env")
-  await expect(page.getByRole("row", { name: /^Audit/ })).toContainText("On")
-  await expect(page.getByRole("row", { name: /^Audit/ })).toContainText("GUARDIAN_AUDIT · secrets/.env")
-  await expect(page.getByRole("row", { name: /^Data/ })).toContainText("On")
-  await expect(page.getByRole("row", { name: /^Data/ })).toContainText("GUARDIAN_DATA · secrets/.env")
+  const sectionsRow = page.getByRole("row", { name: /^Section availability/ })
+  await expect(sectionsRow).toContainText("Discovery")
+  await expect(sectionsRow).toContainText("Defence")
+  await expect(sectionsRow).toContainText("Data")
+  await expect(sectionsRow).toContainText("Manage")
+  await expect(sectionsRow).toContainText("Audit")
+  await expect(sectionsRow).not.toContainText("Network")
+  await expect(sectionsRow).toContainText("Traveller credential")
+  await expect(page.locator("body")).not.toContainText("CAPABILITY_")
   await expect(page.getByRole("row", { name: /^Ingress/ })).toContainText("Direct")
-  // Read-only: set on the host and applied by setup.sh, so nothing here edits them.
-  for (const k of ["Protect", "Audit", "Data", "Ingress"])
+  for (const k of ["Section availability", "Ingress"])
     await expect(page.getByRole("row", { name: new RegExp(`^${k}`) }).getByRole("button", { name: /^(Edit|Change)/ })).toHaveCount(0)
 })
 

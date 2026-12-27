@@ -50,7 +50,10 @@ import {
   type RealmRow,
 } from '../database/schema';
 import { RealmService } from '../realm/realm.service';
-import { issueNodeCredential } from './conflux-node.credential';
+import {
+  issueNodeCredential,
+  nodeCapabilities,
+} from './conflux-node.credential';
 import {
   nodeViewColumns,
   RENEWAL_COUNT_CAP,
@@ -367,6 +370,8 @@ export class ConfluxNodeService {
     observer?: boolean;
     /** PQC RAID data-node hint (genesis, member, or gateway; refused on observers). */
     dataNode?: boolean;
+    /** Defence sensor / active-defence role flag (refused on observers). */
+    defense?: boolean;
     /** Optional failure-domain / site display label for a data node. */
     dataZone?: string;
     /** Optional read-only S3 gateway listen hint (`overlay:<port>` or `<ip>:<port>`). */
@@ -473,6 +478,7 @@ export class ConfluxNodeService {
     }
 
     const dataNode = options.dataNode === true;
+    const defense = options.defense === true;
     const dataZoneRaw =
       typeof options.dataZone === 'string'
         ? options.dataZone.trim()
@@ -485,6 +491,11 @@ export class ConfluxNodeService {
     if (dataNode && observer) {
       throw new BadRequestException(
         'An observer runs no anchor and cannot be commissioned as a dataNode.',
+      );
+    }
+    if (defense && observer) {
+      throw new BadRequestException(
+        'An observer runs no anchor and cannot be commissioned as a defence node.',
       );
     }
     if (!dataNode && (dataZoneRaw || dataS3Raw)) {
@@ -521,6 +532,15 @@ export class ConfluxNodeService {
         ? Math.min(maxDays, options.credentialDays)
         : maxDays;
 
+    // Whether a collector is configured at all, which is what the column
+    // records. The block itself is built per node, once the row exists.
+    const exports = Boolean(
+      this.config.getOrThrow<GuardianConfig['otlpEndpoint']>(
+        'guardian.otlpEndpoint',
+      ),
+    );
+    const flows = exports && options.flows !== false;
+
     // A closed window is a 409 of its own, and the signer's failures keep
     // theirs (503, 504): neither is repainted as something it is not.
     const credential = await issueNodeCredential({
@@ -529,6 +549,7 @@ export class ConfluxNodeService {
       rootSeed: this.realms.rootSeed(options.realm),
       anchorId: identity.id,
       taints: options.taints ?? [],
+      caps: nodeCapabilities({ observer, flows, dataNode }),
       days,
       resignable: await this.realms.resignable(options.realm),
     });
@@ -540,14 +561,6 @@ export class ConfluxNodeService {
     // compromise yields chain-minting authority.
     const renewalSecret = randomBytes(32).toString('base64url');
     const collectorSecret = randomBytes(32).toString('base64url');
-
-    // Whether a collector is configured at all, which is what the column
-    // records. The block itself is built per node, once the row exists.
-    const exports = Boolean(
-      this.config.getOrThrow<GuardianConfig['otlpEndpoint']>(
-        'guardian.otlpEndpoint',
-      ),
-    );
 
     const row = await this.db.transaction(async (tx) => {
       // The commissioner owns it: not an account being deleted meanwhile.
@@ -583,6 +596,7 @@ export class ConfluxNodeService {
             exit,
             observer,
             dataNode,
+            defense,
             dataZone,
             dataS3Endpoint,
             fallback,
@@ -597,7 +611,7 @@ export class ConfluxNodeService {
               sealedAt(nodes.collectorSecret, identity.id),
             ),
             exports,
-            flows: exports && options.flows !== false,
+            flows,
             // Sealed on the way in, once. An empty list is stored as null
             // rather than as a sealed empty array: "this guardian did not
             // decide" and "this guardian decided on nothing" are the same
@@ -737,6 +751,7 @@ export class ConfluxNodeService {
         rootSeed: this.realms.rootSeed(realm),
         anchorId: node.anchorId,
         taints: this.taintsOf(node),
+        caps: nodeCapabilities(node),
         days: this.config.getOrThrow<GuardianConfig['nodeCredentialDays']>(
           'guardian.nodeCredentialDays',
         ),
@@ -954,6 +969,7 @@ export class ConfluxNodeService {
             rootSeed: this.realms.rootSeed(realm),
             anchorId: row.anchorId,
             taints,
+            caps: nodeCapabilities(row),
             days,
             resignable,
           }),

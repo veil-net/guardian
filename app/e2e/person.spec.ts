@@ -61,7 +61,7 @@ test("a person's account, their nodes, their certificates and what they did", as
   const machines = region(page, "Nodes")
   await expect(machines).toContainText("4 owned · 3 commissioned")
   for (const name of ["bench-1", "bench-2", "bench-3", "gateway-2"]) await expect(opener(machines, name)).toBeVisible()
-  await expect(machines.getByRole("link", { name: "Open in Protect" })).toHaveAttribute("href", `/protect/nodes?owner=${HALE}`)
+  await expect(machines.getByRole("link", { name: "Open in Network" })).toHaveAttribute("href", `/network/nodes?owner=${HALE}`)
   await opener(machines, "bench-1").click()
   await expect(nodeSheet(page, "bench-1")).toBeVisible()
   await page.keyboard.press("Escape")
@@ -203,7 +203,7 @@ test("the account menu leads to one's own page without reading the people, on a 
   page.on("request", (r) => {
     if (new URL(r.url()).pathname === "/api/guardian/accounts") asked.push(r.url())
   })
-  await page.goto("/protect/realms")
+  await page.goto("/network/realms")
   await expect(page.getByRole("heading", { level: 1, name: "Realms", exact: true })).toBeVisible()
   const yours = (await accountMenu(page)).getByRole("menuitem", { name: "Your profile" })
   await expect(yours).toHaveAttribute("href", `/manage/people/${RHEA}`)

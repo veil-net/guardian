@@ -509,27 +509,14 @@ node blocks, compartment moves, and subnet updates:
 All actions and issued control credentials are logged in `control_events`. Edit
 `secrets/.env` and re-run `./setup.sh` to toggle this setting.
 
-### Console products: Protect, Audit, and Data
+### Console sections and capabilities
 
-The console always shows Discover and Manage. `GUARDIAN_PROTECT`,
-`GUARDIAN_AUDIT`, and `GUARDIAN_DATA` (each `on` by default, asked by the
-wizard) show or hide the other three:
-
-- **`GUARDIAN_PROTECT=off`:** no Protect in the rail, sidebar, tab bar, jump list
-  or Overview, and its addresses answer not found. Machines are commissioned as
-  observers from Discover's Observers page (`conflux observe`: no anchor, no
-  overlay address), and People's **Create user** commissions the user's node as
-  an observer too. The Agent page sits under Discover, and a user is not asked
-  to connect an AI, since a user's agent lives under Protect.
-- **`GUARDIAN_AUDIT=off`:** no Audit, the same way, for a manager who reads it
-  too. An auditor lands in Discover.
-- **`GUARDIAN_DATA=off`:** no Data (storage cluster, buckets, ACLs, WORM locks
-  and data activity) in the rail, sidebar, tab bar or Overview, and `/data*`
-  addresses answer not found.
-
-They hide screens alone: the app reads them, the API never does, and every route
-answers as it would with all three on. Settings shows which are on. Edit
-`secrets/.env` and re-run `./setup.sh` to change them.
+The console always shows all six sections: **Discovery**, **Defence**,
+**Network**, **Data**, **Manage**, and **Audit** (plus **Overview**).
+**Manage** and **Audit** are always enabled; the other four unlock from the
+guardian credential's capabilities. Sections whose capability is absent display
+a disabled view with a direct **Acquire new credentials** action for online
+deployments.
 
 ### Optional enterprise IdP & SIEM connectors
 

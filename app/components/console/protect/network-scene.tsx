@@ -41,7 +41,7 @@
  * its flows, dimming the rest. Each realm has a card beside its zone, joined
  * to it by a leader line, with how many of its nodes are online and how many
  * were revoked, which opens to list its nodes while the pointer is on it, its
- * zone or a block of it; each node a tag over its block, what needs someone (an open finding too)
+ * zone or a block of it; each node a tag over its block, what needs someone
  * where something does and its name where nothing does; no label is laid
  * over another, and no tag over another block, and they are laid again only when the view
  * or what lies over it changes. A realm can be folded into one tower, a
@@ -106,7 +106,6 @@ import {
   type NetworkModel,
   type Zone,
   trailLines,
-  worseTone,
 } from "@/components/console/protect/network-layout"
 import { cssRgb, mixRgb, realmCss, surfaceRgb, toneRgb, type Rgb } from "@/lib/guardian/canvas-colour"
 import { plural } from "@/lib/guardian/format"
@@ -157,8 +156,6 @@ export interface NodeFacts {
   /** Its connections and peers now, while it reports. */
   conn: number | null
   peers: number | null
-  /** Its worst open finding, "High · Port scan from …", for a role that reads findings. */
-  finding: string | null
 }
 
 interface SceneProps {
@@ -1766,8 +1763,8 @@ export function NetworkScene({ model, focus, summary, read, facts, phone, onOpen
           const words = b.tag || b.node?.name
           if (!words) return null
           const tag = cn(label, "flex touch-pan-x touch-pan-y items-center gap-1.5 border bg-card px-1.5 font-mono text-xs select-none")
-          // Its light's tone, or its finding's where that is worse: a medium finding's is the page's colour, still a mark.
-          const mark = <StatusDot tone={worseTone(LIGHT_TONE[b.light], b.finding)} className="size-2 align-middle" />
+          // Its light's tone.
+          const mark = <StatusDot tone={LIGHT_TONE[b.light]} className="size-2 align-middle" />
           // The map is a picture to a screen reader, and its list the way to each node: a tag is for the pointer alone,
           // and the engine takes a press on it as one on its block (`data-select`).
           return b.node ? (
@@ -2039,7 +2036,6 @@ function Inspector({
   const known = state === "read"
   const rows: [string, React.ReactNode, boolean?][] = [
     ["State", n.genesis ? `Genesis · ${n.word}` : n.word],
-    ...(f?.finding ? ([["Finding", f.finding]] as [string, React.ReactNode][]) : []),
     [
       "Credential",
       <>

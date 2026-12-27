@@ -6,6 +6,7 @@ import { CopyIcon } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { FindingSheet } from "@/components/console/agent/finding-sheet"
 import { FindingsTab } from "@/components/console/agent/findings-tab"
+import { McpDeployGuide } from "@/components/console/agent/mcp-deploy-guide"
 import { agentHref, parseAgent, type AgentParams, type AgentTab } from "@/components/console/agent/params"
 import { RunsTab } from "@/components/console/agent/runs-tab"
 import { AgentSetup } from "@/components/console/agent/setup"
@@ -14,47 +15,127 @@ import { RequireCredential } from "@/components/console/first-run"
 import { Loading, Page, PageHeader, toPageTop, UnderlineTabs } from "@/components/console/primitives"
 import { StateMark } from "@/components/console/protect/vocabulary"
 import { RealmScope, useScopedParams } from "@/components/console/realm-scope"
+import { RequireCapability } from "@/components/console/section-disabled"
 import { RoleRequired } from "@/components/console/states"
 import { useAgentAccount, useAgentTasks } from "@/hooks/use-agent"
 import { useConsole } from "@/hooks/use-console"
 import { useAgentSummary, useFlowCoverage } from "@/hooks/use-findings"
 import { AI_SCHEDULE, setupPromptOf } from "@/lib/guardian/agent-clients"
 import { listWords } from "@/lib/guardian/format"
+import { ProductPages } from "@/components/product-pages"
 
-const TITLE = "Agent"
-const DESCRIPTION = "Your AI agent hunts the flow records for intrusions and reports what it finds here."
+const INTRUSION_TITLE = "Intrusion Agent"
+const INTRUSION_DESC = "Connect an AI client to hunt overlay flow records and surface intrusion findings inside Defence."
 
-/**
- * The agent's page: Protect's, or Discover's while Protect is off, where a
- * user, whose agent lives under Protect, has none (`can.agent`).
- */
-export function AgentView() {
+const PQC_TITLE = "PQC Agent"
+const PQC_DESC = "Connect an AI client to review cryptographic inventories and draft post-quantum migration plans inside Discovery."
+
+/** Intrusion Detection Agent view under Defence (`/defence/agent`). */
+export function DefenceAgentView() {
   const g = useConsole()
-  if (!g.can.agent)
-    return (
-      <Page>
-        <PageHeader title={TITLE} description={DESCRIPTION} />
-        {g.products.protect ? (
-          <RoleRequired title="Manager or User role required">
-            Each admin, manager and user links an AI agent of their own.
-          </RoleRequired>
-        ) : (
-          <RoleRequired title="Admin or Manager role required">
-            In Discover, each admin and manager links an AI agent of their own.
-          </RoleRequired>
-        )}
-      </Page>
-    )
   return (
-    <RequireCredential>
-      <Agent />
-    </RequireCredential>
+    <RequireCapability capability="defense">
+      {!g.can.agent ? (
+        <Page>
+          <PageHeader title={INTRUSION_TITLE} description={INTRUSION_DESC} />
+          <ProductPages product="defence" />
+          <RoleRequired title="Manager or User role required">
+            Each admin, manager, and user links an Intrusion Detection Agent scoped to the realms and nodes they can access.
+          </RoleRequired>
+        </Page>
+      ) : (
+        <RequireCredential>
+          <IntrusionAgent />
+        </RequireCredential>
+      )}
+    </RequireCapability>
   )
 }
 
-function Agent() {
+/** PQC Migration Agent view under Discovery (`/discover/agent`). */
+export function DiscoverAgentView() {
   const g = useConsole()
-  const [params, set] = useScopedParams(parseAgent, agentHref)
+  return (
+    <RequireCapability capability="discovery">
+      {!g.can.pqcAgent ? (
+        <Page>
+          <PageHeader title={PQC_TITLE} description={PQC_DESC} />
+          <ProductPages product="discover" />
+          <RoleRequired title="Admin role required">
+            Enabling and managing the PQC Migration Agent requires the Admin role.
+          </RoleRequired>
+        </Page>
+      ) : (
+        <RequireCredential>
+          <PqcAgent />
+        </RequireCredential>
+      )}
+    </RequireCapability>
+  )
+}
+
+function PqcAgent() {
+  const g = useConsole()
+  const [params, set] = useScopedParams(
+    parseAgent,
+    (p) => agentHref(p, "pqc")
+  )
+  const account = useAgentAccount(true)
+  const tasks = useAgentTasks(true, g.live)
+  const checkIn = tasks.error ? null : agentCheckIn(tasks.data)
+  const tab: "setup" | "runs" = params.tab === "runs" ? "runs" : "setup"
+
+  const tabs = (
+    <UnderlineTabs
+      label="View"
+      value={tab}
+      onValueChange={(next: "setup" | "runs") => {
+        set({ tab: next })
+        toPageTop()
+      }}
+      items={[
+        { value: "setup", label: "Deploy & Setup" },
+        { value: "runs", label: "Runs" },
+      ]}
+    />
+  )
+
+  return (
+    <Page className="flex-1">
+      <PageHeader
+        title={PQC_TITLE}
+        description={PQC_DESC}
+        info={{
+          label: "About the PQC Migration Agent",
+          text: "An AI client of your choosing connects over MCP using a scoped service account to read cryptographic inventories and draft migration plans. It suggests; operators approve.",
+        }}
+        status={checkIn && <StateMark state={checkIn} />}
+        below={tabs}
+      >
+        {account.data && !account.data.account && (
+          <Button onClick={() => g.openModal({ kind: "agent-turn-on", task: "quantum-safety" })}>
+            Turn on PQC agent
+          </Button>
+        )}
+      </PageHeader>
+
+      <ProductPages product="discover" />
+
+      {tab === "runs" ? (
+        <RunsTab />
+      ) : (
+        <div className="flex flex-col gap-4">
+          <McpDeployGuide mode="pqc" />
+          <AgentSetup task="quantum-safety" asked={params.task === "quantum-safety"} />
+        </div>
+      )}
+    </Page>
+  )
+}
+
+function IntrusionAgent() {
+  const g = useConsole()
+  const [params, set] = useScopedParams(parseAgent, (p) => agentHref(p, "intrusion"))
   const account = useAgentAccount(true)
   const tasks = useAgentTasks(true, g.live)
   // Every realm's is polled for the nav's badge already; one realm's, here.
@@ -64,8 +145,6 @@ function Agent() {
   const hunt = tasks.data?.find((t) => t.task === "hunt")
   // Until the agent has checked in, the page opens on Setup.
   const tab: AgentTab | null = params.tab || (tasks.isPending ? null : hasCheckedIn(tasks.data) ? "findings" : "setup")
-  // Discover's setup card asks for the plan's task; only an admin's agent does it.
-  const first = g.isAdmin && params.task ? params.task : "hunt"
   const sums = summary.read.error ? undefined : summary.read.data
   const open = sums ? severityTotal(sums.open) : undefined
 
@@ -80,7 +159,7 @@ function Agent() {
       items={[
         { value: "findings", label: "Findings", count: open },
         { value: "runs", label: "Runs" },
-        { value: "setup", label: "Setup" },
+        { value: "setup", label: "Deploy & Setup" },
       ]}
     />
   )
@@ -88,10 +167,10 @@ function Agent() {
   return (
     <Page className="flex-1">
       <PageHeader
-        title={TITLE}
-        description={DESCRIPTION}
+        title={INTRUSION_TITLE}
+        description={INTRUSION_DESC}
         info={{
-          label: "About the agent",
+          label: "About the Intrusion Detection Agent",
           text: "An AI client of your choosing reads guardian's flow records over MCP, as an account of yours, and writes findings here. It suggests; a person decides, and nothing it suggests runs by itself.",
         }}
         status={checkIn && <StateMark state={checkIn} />}
@@ -103,7 +182,7 @@ function Agent() {
         {/* Setup's first step has the same button: one is enough. */}
         {account.data && !account.data.account
           ? tab !== "setup" && (
-              <Button onClick={() => g.openModal({ kind: "agent-turn-on", task: first })}>Turn on the agent</Button>
+              <Button onClick={() => g.openModal({ kind: "agent-turn-on", task: "hunt" })}>Turn on the agent</Button>
             )
           : // Written for the hunt's cadence, so only once the tasks have said it.
             account.data?.tasks.hunt &&
@@ -122,10 +201,14 @@ function Agent() {
               />
             )}
       </PageHeader>
+      <ProductPages product="defence" />
       {tab === null ? (
         <Loading label="Loading your agent…" lines={4} />
       ) : tab === "setup" ? (
-        <AgentSetup task={first} asked={!!params.task && params.task === first} />
+        <div className="flex flex-col gap-4">
+          <McpDeployGuide mode="intrusion" />
+          <AgentSetup task="hunt" asked={params.task === "hunt"} />
+        </div>
       ) : tab === "runs" ? (
         <RunsTab />
       ) : (

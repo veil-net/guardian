@@ -491,6 +491,12 @@ export const nodes = pgTable(
      */
     dataNode: boolean('data_node').notNull().default(false),
 
+    /**
+     * Whether this node is commissioned as a Defence sensor / active-defence
+     * node managed under the Defence section. Refused on observer-only nodes.
+     */
+    defense: boolean('defense').notNull().default(false),
+
     /** Optional operator-supplied failure-domain / site display label for a data node. */
     dataZone: text('data_zone'),
 

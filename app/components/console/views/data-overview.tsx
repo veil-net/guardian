@@ -26,6 +26,7 @@ import {
 import { CopyButton } from "@/components/console/copy-button"
 import { TileStrip, type Tile } from "@/components/console/figure-tiles"
 import { RequireCredential } from "@/components/console/first-run"
+import { RequireCapability } from "@/components/console/section-disabled"
 import { ALL_REALMS } from "@/components/console/inventory/vocabulary"
 import {
   linkText,
@@ -67,13 +68,16 @@ export function DataOverviewView() {
   const g = useConsole()
   const router = useRouter()
   React.useEffect(() => {
-    if (g.isUserOnly) router.replace("/data/audit")
-  }, [g.isUserOnly, router])
-  if (g.isUserOnly) return null
+    if (g.isUserOnly && g.caps.data) router.replace("/data/audit")
+  }, [g.isUserOnly, g.caps.data, router])
   return (
-    <RequireCredential>
-      <DataOverview />
-    </RequireCredential>
+    <RequireCapability capability="data">
+      {g.isUserOnly ? null : (
+        <RequireCredential>
+          <DataOverview />
+        </RequireCredential>
+      )}
+    </RequireCapability>
   )
 }
 
@@ -180,7 +184,7 @@ function DataOverview() {
           Refresh
         </Button>
         {g.can.commission && commissionRealm && (
-          <Button onClick={() => g.openModal({ kind: "commission", realmId: commissionRealm.id })}>
+          <Button onClick={() => g.openModal({ kind: "commission-data", realmId: commissionRealm.id })}>
             <PlusIcon data-icon="inline-start" />
             Commission storage node
           </Button>
@@ -298,14 +302,16 @@ function DataOverview() {
                   </div>
                 </div>
 
-                <div className="flex items-center gap-2 border-t pt-4">
-                  <Link
-                    href={`/protect/telemetry?realm=${encodeURIComponent(selectedNode.realmId)}`}
-                    className={cn(linkText, "text-sm")}
-                  >
-                    Open node telemetry
-                  </Link>
-                </div>
+                {g.caps.network && (
+                  <div className="flex items-center gap-2 border-t pt-4">
+                    <Link
+                      href={`/network/telemetry?realm=${encodeURIComponent(selectedNode.realmId)}`}
+                      className={cn(linkText, "text-sm")}
+                    >
+                      Open node telemetry
+                    </Link>
+                  </div>
+                )}
               </div>
             </>
           )}

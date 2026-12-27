@@ -228,7 +228,7 @@ test("an auditor reads the accounts and changes none; a user does not see them",
 
   const usr = await as("usr")
   // Manage is an auditor's product: a user's rail leaves it out.
-  await expect(rail(usr).getByRole("link", { name: "Protect", exact: true })).toBeVisible()
+  await expect(rail(usr).getByRole("link", { name: "Network", exact: true })).toBeVisible()
   await expect(rail(usr).getByRole("link", { name: "Manage", exact: true })).toHaveCount(0)
   await usr.goto("/manage/people")
   await expect(usr.getByText(/Auditor or Manager role required|Auditor role required/)).toBeVisible()

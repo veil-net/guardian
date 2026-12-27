@@ -354,6 +354,11 @@ export class CommissionNodeDto {
   @IsBoolean()
   dataNode?: boolean;
 
+  /** Defence sensor / active-defence role flag (refused on observers). */
+  @AbsentOrSet()
+  @IsBoolean()
+  defense?: boolean;
+
   /** Optional failure-domain / site display label for a data node (requires `dataNode: true`). */
   @AbsentOrSet()
   @IsString()
@@ -465,6 +470,8 @@ export interface NodeView {
   observer: boolean;
   /** Commissioned as a PQC RAID data node (`dataNode: true` hint in manifest). */
   dataNode: boolean;
+  /** Commissioned as a Defence sensor / active-defence node. */
+  defense: boolean;
   /** Optional site / failure-domain display label for a data node. */
   dataZone: string | null;
   /** Optional read-only S3 gateway listen hint (never credentials). */
@@ -501,6 +508,7 @@ export const nodeViewColumns = {
   exit: nodes.exit,
   observer: nodes.observer,
   dataNode: nodes.dataNode,
+  defense: nodes.defense,
   dataZone: nodes.dataZone,
   dataS3Endpoint: nodes.dataS3Endpoint,
   fallback: nodes.fallback,
@@ -534,6 +542,7 @@ export function toNodeView(row: NodeViewRow): NodeView {
     exit: row.exit ?? false,
     observer: row.observer ?? false,
     dataNode: row.dataNode ?? false,
+    defense: row.defense ?? false,
     dataZone: row.dataZone ?? null,
     dataS3Endpoint: row.dataS3Endpoint ?? null,
     fallback: row.fallback ?? null,

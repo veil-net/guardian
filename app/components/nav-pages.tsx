@@ -6,13 +6,15 @@ import {
   DatabaseIcon,
   LayersIcon,
   LayoutDashboardIcon,
+  NetworkIcon,
   RadarIcon,
   SettingsIcon,
-  ShieldIcon,
+  ShieldAlertIcon,
   UsersIcon,
 } from "lucide-react"
 
 import type { Tone } from "@/lib/guardian/tone"
+import type { SectionCapability } from "@/lib/guardian/types"
 import { useConsole } from "@/hooks/use-console"
 import { useAgentSummary } from "@/hooks/use-findings"
 
@@ -23,18 +25,25 @@ export interface NavItem {
   badge?: { text: string; tone: Tone; label: string }
 }
 
-export type ProductId = "overview" | "discover" | "protect" | "data" | "manage" | "audit" | "deployment"
+export type ProductId =
+  | "overview"
+  | "discover"
+  | "defence"
+  | "network"
+  | "data"
+  | "manage"
+  | "audit"
+  | "deployment"
 
 export interface NavProduct {
   id: ProductId
   title: string
-  /** What it is for, in a few words: under its name in the sidebar. */
   tagline: string
-  /** Its home: its overview. */
   href: string
   icon: React.ReactNode
-  /** The pages it links to, its overview first. */
   pages: NavItem[]
+  capability?: SectionCapability
+  locked?: boolean
 }
 
 export interface Located {
@@ -42,7 +51,6 @@ export interface Located {
   page: NavItem | undefined
 }
 
-/** The page a path is, or sits under: a realm's own page is under Realms, an audit under Audits. */
 function locateIn(products: NavProduct[], pathname: string): Located {
   for (const product of products) {
     const page =
@@ -54,101 +62,123 @@ function locateIn(products: NavProduct[], pathname: string): Located {
 }
 
 /**
- * The console's products and their pages, as the rail, the sidebar, the
- * phone's tab bar and the jump palette list them: one list, so the four agree
- * on names, icons, counts and who may see what. A role sees only the products
- * it may use; the rest are absent, not disabled.
+ * The console's six sections (Discovery, Defence, Network, Data, Manage, Audit)
+ * plus Overview. Sections without their credential capability stay visible and
+ * clickable as `locked: true`, opening their capability-disabled view with the
+ * animated VeilNet global mark background. Manage and Audit are always enabled.
  */
 export function useNavPages(): {
-  /** The products this role may use, in the rail's order. */
   products: NavProduct[]
-  /** Stack & compliance and Settings: Admin-only, at the rail's foot and phone account menu. */
   deployment: NavProduct | null
-  /** Where a path sits among the products this role may use. */
   locate: (pathname: string) => Located
-  /** Where a path sits among every product, for its name: the header's breadcrumb. */
   name: (pathname: string) => Located
 } {
   const g = useConsole()
-  // Open critical and high findings in every realm the person sees: the entry the Agent page reads while it shows every
-  // realm, polled from `useFleetPolling`.
-  const agent = g.can.agent
+  const agent = g.can.agent && g.caps.defense
   const findings = useAgentSummary("", agent).read.data
   const urgent = findings ? findings.open.critical + findings.open.high : 0
-  const agentPage = (href: string) => ({
-    title: "Agent",
-    href,
-    badge: urgent ? { text: String(urgent), tone: "bad" as const, label: "critical or high findings open" } : undefined,
-  })
+
   const overview: NavProduct = {
     id: "overview",
     title: "Overview",
-    tagline: "Security posture summary",
+    tagline: "Capabilities and posture",
     href: "/overview",
     icon: <LayoutDashboardIcon />,
     pages: [{ title: "Overview", href: "/overview" }],
   }
+
   const discover: NavProduct = {
     id: "discover",
-    title: "Discover",
-    tagline: "PQC discovery and reporting",
+    title: "Discovery",
+    tagline: "PQC discovery and migration",
     href: "/discover",
     icon: <RadarIcon />,
+    capability: "discovery",
+    locked: !g.caps.discovery,
     pages: [
       { title: "Overview", href: "/discover" },
       { title: "Inventory", href: "/discover/inventory" },
       { title: "Migration plan", href: "/discover/plan" },
       { title: "TLS endpoints", href: "/discover/endpoints" },
       { title: "Reports", href: "/discover/reports" },
-      // Discover commissions its own machines: observers, whatever else this guardian runs. An auditor reads them.
       { title: "Observers", href: "/discover/observers" },
-      // With Protect off, the agent comes to Discover, where its quantum-safety work is.
-      ...(!g.products.protect && g.isManager ? [agentPage("/discover/agent")] : []),
+      ...(g.can.pqcAgent ? [{ title: "PQC Agent", href: "/discover/agent" }] : []),
     ],
   }
-  const protect: NavProduct = {
-    id: "protect",
-    title: "Protect",
-    tagline: "Overlay, nodes and telemetry",
-    href: "/protect",
-    icon: <ShieldIcon />,
+
+  const defence: NavProduct = {
+    id: "defence",
+    title: "Defence",
+    tagline: "Deception and intrusion",
+    href: "/defence",
+    icon: <ShieldAlertIcon />,
+    capability: "defense",
+    locked: !g.caps.defense,
     pages: [
-      { title: "Overview", href: "/protect" },
+      { title: "Overview", href: "/defence" },
+      { title: "Protections & traps", href: "/defence/protections" },
+      { title: "Defence nodes", href: "/defence/nodes" },
+      ...(g.can.agent
+        ? [
+            {
+              title: "Intrusion Agent",
+              href: "/defence/agent",
+              badge: urgent
+                ? { text: String(urgent), tone: "bad" as const, label: "critical or high findings open" }
+                : undefined,
+            },
+          ]
+        : []),
+    ],
+  }
+
+  const network: NavProduct = {
+    id: "network",
+    title: "Network",
+    tagline: "Overlay, nodes and telemetry",
+    href: "/network",
+    icon: <NetworkIcon />,
+    capability: "network",
+    locked: !g.caps.network,
+    pages: [
+      { title: "Overview", href: "/network" },
       {
         title: "Nodes",
-        href: "/protect/nodes",
+        href: "/network/nodes",
         badge: g.expiring.length ? { text: String(g.expiring.length), tone: "warn", label: "expiring" } : undefined,
       },
-      { title: "Realms", href: "/protect/realms" },
-      { title: "Policies", href: "/protect/policies" },
-      { title: "Temporary access", href: "/protect/jit" },
-      { title: "Telemetry", href: "/protect/telemetry" },
-      { title: "Access", href: "/protect/access" },
+      { title: "Realms", href: "/network/realms" },
+      { title: "Policies", href: "/network/policies" },
+      { title: "Temporary access", href: "/network/jit" },
+      { title: "Telemetry", href: "/network/telemetry" },
+      { title: "Access", href: "/network/access" },
       {
         title: "Renewals",
-        href: "/protect/renewals",
+        href: "/network/renewals",
         badge: g.can.realmAudit && g.refused24 ? { text: String(g.refused24), tone: "bad", label: "refused" } : undefined,
       },
-      // A user's agent hunts on their own nodes.
-      ...(agent ? [agentPage("/protect/agent")] : []),
     ],
   }
+
   const data: NavProduct = {
     id: "data",
     title: "Data",
     tagline: "Encrypted storage and ACLs",
     href: "/data",
     icon: <DatabaseIcon />,
+    capability: "data",
+    locked: !g.caps.data,
     pages: [
       { title: "Overview", href: "/data" },
-      { title: "Buckets", href: "/data/buckets" },
+      { title: "Buckets & policies", href: "/data/buckets" },
       { title: "Activity", href: "/data/audit" },
     ],
   }
+
   const manage: NavProduct = {
     id: "manage",
     title: "Manage",
-    tagline: "Accounts and certificates",
+    tagline: "Accounts, IdP and certificates",
     href: "/manage",
     icon: <UsersIcon />,
     pages: [
@@ -161,10 +191,11 @@ export function useNavPages(): {
       { title: "Activity", href: "/manage/activity" },
     ],
   }
+
   const audit: NavProduct = {
     id: "audit",
     title: "Audit",
-    tagline: "Compliance evidence and testing",
+    tagline: "Compliance and evidence",
     href: "/audit",
     icon: <ClipboardCheckIcon />,
     pages: [
@@ -176,6 +207,7 @@ export function useNavPages(): {
       { title: "Audits", href: "/audit/audits" },
     ],
   }
+
   const deployment: NavProduct = {
     id: "deployment",
     title: "Deployment",
@@ -188,29 +220,42 @@ export function useNavPages(): {
     ],
   }
 
-  const every = [overview, discover, protect, data, manage, audit, deployment]
-  // Each role sees ONLY the products and pages it may access — absent, never disabled:
-  // - Admin: Overview, Discover, Protect, Data, Manage, Audit + Stack & compliance / Settings
-  // - Manager (any realms): Overview, Discover, Protect, Data, Manage (for the realms they operate), Audit (read-only)
-  // - Auditor: Audit (landing), Discover (read-only), Protect (Policies & Temporary access read-only), Data (read-only), Manage (read-only) — no Stack
-  // - User: Overview, Protect (owned nodes, telemetry, temporary access, agent), Data (owned-node Activity only)
-  // With GUARDIAN_PROTECT, GUARDIAN_AUDIT, or GUARDIAN_DATA off, that product is absent for every role (`can`).
+  const every = [overview, discover, defence, network, data, manage, audit, deployment]
+
   const discoverForRole: NavProduct = g.can.manage
     ? discover
     : { ...discover, pages: discover.pages.filter((p) => p.href !== "/discover/endpoints") }
-  // A user sees what their nodes need: their nodes, their telemetry, temporary access, their agent.
-  const hiddenFromUser = ["/protect/renewals", "/protect/realms", "/protect/access", "/protect/policies"]
-  const protectForRole: NavProduct = g.can.realmAudit
-    ? protect
-    : { ...protect, pages: protect.pages.filter((p) => !(g.isUserOnly ? hiddenFromUser : ["/protect/renewals"]).includes(p.href)) }
-  const protectForAuditor: NavProduct = {
-    ...protect,
-    href: "/protect/policies",
+  const hiddenFromUser = ["/network/renewals", "/network/realms", "/network/access", "/network/policies"]
+  const networkForRole: NavProduct = g.can.realmAudit
+    ? network
+    : {
+        ...network,
+        pages: network.pages.filter((p) => !(g.isUserOnly ? hiddenFromUser : ["/network/renewals"]).includes(p.href)),
+      }
+  const networkForAuditor: NavProduct = {
+    ...network,
+    href: "/network/policies",
     pages: [
-      { title: "Policies", href: "/protect/policies" },
-      { title: "Temporary access", href: "/protect/jit" },
+      { title: "Policies", href: "/network/policies" },
+      { title: "Temporary access", href: "/network/jit" },
     ],
   }
+  const defenceForRole: NavProduct = g.isUserOnly
+    ? {
+        ...defence,
+        href: "/defence/agent",
+        pages: [{ title: "Intrusion Agent", href: "/defence/agent" }],
+      }
+    : g.isAuditorOnly
+      ? {
+          ...defence,
+          href: "/defence/protections",
+          pages: [
+            { title: "Protections & traps", href: "/defence/protections" },
+            { title: "Defence nodes", href: "/defence/nodes" },
+          ],
+        }
+      : defence
   const dataForRole: NavProduct = g.isUserOnly
     ? {
         ...data,
@@ -218,23 +263,17 @@ export function useNavPages(): {
         pages: [{ title: "Activity", href: "/data/audit" }],
       }
     : data
-
   const manageForRole: NavProduct = g.can.idpRead
     ? manage
     : { ...manage, pages: manage.pages.filter((p) => p.href !== "/manage/integrations") }
 
   const products: NavProduct[] = g.isAuditorOnly
-    ? [
-        ...(g.can.audit ? [audit] : []),
-        discoverForRole,
-        ...(g.products.protect ? [protectForAuditor] : []),
-        ...(g.can.dataRead ? [data] : []),
-        manageForRole,
-      ]
+    ? [audit, discoverForRole, defenceForRole, networkForAuditor, data, manageForRole]
     : [
         overview,
         ...(g.can.discover ? [discoverForRole] : []),
-        ...(g.can.protect ? [protectForRole] : []),
+        ...(g.can.defense ? [defenceForRole] : []),
+        ...(g.can.protect ? [networkForRole] : []),
         ...(g.can.data ? [dataForRole] : []),
         ...(g.can.manage ? [manageForRole] : []),
         ...(g.can.audit ? [audit] : []),
@@ -248,5 +287,4 @@ export function useNavPages(): {
   }
 }
 
-/** The pages a product links to past its overview: the phone's list on that overview. */
 export const pagesBeyondOverview = (product: NavProduct) => product.pages.filter((p) => p.href !== product.href)

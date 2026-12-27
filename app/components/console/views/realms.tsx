@@ -11,6 +11,7 @@ import { Card } from "@/components/ui/card"
 import { Table, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 import { TileStrip, type Tile } from "@/components/console/figure-tiles"
 import { RequireCredential } from "@/components/console/first-run"
+import { RequireCapability } from "@/components/console/section-disabled"
 import { InfoTip } from "@/components/console/info-tip"
 import {
   Blocked,
@@ -38,26 +39,26 @@ import { meterTone, timeLeftTone, toneBadge, type Tone } from "@/lib/guardian/to
 
 export function RealmsView() {
   const g = useConsole()
-  if (!g.can.protect)
-    return (
-      <Page>
-        <PageHeader title="Realms" description="Overlay realms and delegated sub-realms." />
-        <RoleRequired title="Manager or User role required">
-          Protect fleet operations are not part of the Auditor role.
-        </RoleRequired>
-      </Page>
-    )
-  if (g.isUserOnly)
-    return (
-      <Page>
-        <PageHeader title="Realms" description="Overlay realms and delegated sub-realms." />
-        <RoleRequired title="Manager role required">Your nodes are under Nodes.</RoleRequired>
-      </Page>
-    )
   return (
-    <RequireCredential>
-      <Realms />
-    </RequireCredential>
+    <RequireCapability capability="network">
+      {!g.can.protect ? (
+        <Page>
+          <PageHeader title="Realms" description="Overlay realms and delegated sub-realms." />
+          <RoleRequired title="Manager or User role required">
+            Network fleet operations are not part of the Auditor role.
+          </RoleRequired>
+        </Page>
+      ) : g.isUserOnly ? (
+        <Page>
+          <PageHeader title="Realms" description="Overlay realms and delegated sub-realms." />
+          <RoleRequired title="Manager role required">Your nodes are under Nodes.</RoleRequired>
+        </Page>
+      ) : (
+        <RequireCredential>
+          <Realms />
+        </RequireCredential>
+      )}
+    </RequireCapability>
   )
 }
 
@@ -101,7 +102,7 @@ function Realms() {
       key: "connected",
       area: "Nodes",
       label: "Connected",
-      action: { href: "/protect/nodes", label: "Nodes" },
+      action: { href: "/network/nodes", label: "Nodes" },
       figure: heard,
       context: `of ${plural(g.active.length, "node")} reporting`,
       bar: {

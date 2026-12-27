@@ -726,7 +726,7 @@ test.describe("roles", () => {
   test("auditors and up find it under Discover and in the jump list", async ({ page }) => {
     await asRole(page, "auditor")
     await page.goto("/overview")
-    await openPage(page, "Discover", "Inventory")
+    await openPage(page, "Discovery", "Inventory")
     await expect(page).toHaveURL(/\/discover\/inventory$/)
     // The top bar's scope opens on every realm.
     await expectRealm(page, "all")
@@ -747,8 +747,8 @@ test.describe("roles", () => {
     await page.goto("/overview")
     // Discover is an auditor's product: a user's rail and tab bar leave it out.
     const products = isMobile(page) ? tabBar(page) : rail(page)
-    await expect(products.getByRole("link", { name: "Protect", exact: true })).toBeVisible()
-    await expect(products.getByRole("link", { name: "Discover", exact: true })).toHaveCount(0)
+    await expect(products.getByRole("link", { name: "Network", exact: true })).toBeVisible()
+    await expect(products.getByRole("link", { name: "Discovery", exact: true })).toHaveCount(0)
 
     await page.goto("/discover/inventory")
     await expect(page.getByText("Auditor role required")).toBeVisible()

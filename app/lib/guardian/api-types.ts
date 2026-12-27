@@ -17,6 +17,15 @@ import type {
   ServiceAccountScope,
 } from "./types"
 
+export interface ApiQuotas {
+  maxNodes: number
+  maxRealms: number
+  nodesUnlimited?: boolean
+  realmsUnlimited?: boolean
+  activeNodes: number
+  activeSubRealms: number
+}
+
 export interface ApiGuardian {
   adopted: boolean
   /** How long a node credential is signed for: `GUARDIAN_NODE_CREDENTIAL_DAYS`. */
@@ -50,6 +59,8 @@ export interface ApiGuardian {
   control?: "console" | "cli"
   /** Which powers this guardian's own delegation grants. Null when the chain could not be read just now. */
   powers?: Powers | null
+  /** Customer-usable subtree quotas and live usage counts. */
+  quotas?: ApiQuotas | null
 }
 
 /** Active sub-realm allocation returned for scoped `guardian-manager` principals on `GET /auth/me`. */
@@ -317,7 +328,7 @@ export interface ApiControlCredential {
   realmId: string
   /** The anchor guardian minted for it, as `conflux status` prints it. */
   anchorId: string
-  powers: ("block" | "taint" | "subnets" | "policy" | "data")[]
+  powers: ("block" | "taint" | "subnets" | "policy" | "data" | "defense")[]
   /** The compartment it is issued in, which nobody else's contains. */
   taint: string
   notAfter: string
@@ -430,6 +441,8 @@ export interface ApiNode {
   observer: boolean
   /** Commissioned as a PQC RAID data node (`dataNode: true` hint in manifest). */
   dataNode: boolean
+  /** Commissioned as a Defence sensor / active-defence node. */
+  defense?: boolean
   /** Optional site / failure-domain display label for a data node. */
   dataZone: string | null
   /** Optional read-only S3 gateway listen hint (never credentials). */
@@ -530,6 +543,8 @@ export interface CommissionBody {
   observer?: boolean
   /** PQC RAID data-node hint (genesis, member, or gateway; refused on observers). */
   dataNode?: boolean
+  /** Defence sensor / active-defence role flag (refused on observers). */
+  defense?: boolean
   /** Optional site / failure-domain display label (requires `dataNode: true`). */
   dataZone?: string
   /** Optional read-only S3 gateway listen hint (requires `dataNode: true`). */
@@ -2059,11 +2074,6 @@ export interface ApiSimulationResult {
   reason: string
   trace: ApiSimulationTraceEntry[]
   shadowedRules: ApiShadowedRule[]
-}
-
-export interface ApiPromoteToBlockResult {
-  blocked: ApiBlocked
-  policy: ApiPolicy
 }
 
 export type ApiJitGrantStatus = "pending" | "active" | "denied" | "revoked" | "expired"

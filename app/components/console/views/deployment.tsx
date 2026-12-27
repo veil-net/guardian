@@ -131,10 +131,9 @@ function DeploymentAdminView() {
       note: "Publicly reachable nodes in the guardian realm, listed as bootstrap peers in every manifest.",
       done: g.adopted && genesisUp,
       by: "api",
-      ...(g.rootRealm && g.can.protect
-        ? { link: { label: "Open guardian realm", href: `/protect/realms/${encodeURIComponent(g.rootRealm.id)}` } }
-        : // With Protect off, its realm page is not there: the genesis node is commissioned from here.
-          root && g.adopted && !genesisUp && g.can.commission
+      ...(g.rootRealm && g.can.protect && g.caps.network
+        ? { link: { label: "Open guardian realm", href: `/network/realms/${encodeURIComponent(g.rootRealm.id)}` } }
+        : root && g.adopted && !genesisUp && g.can.commission && g.caps.network
           ? { action: { label: "Commission genesis node", onClick: () => g.openModal({ kind: "commission", realmId: root.id }) } }
           : {}),
     },

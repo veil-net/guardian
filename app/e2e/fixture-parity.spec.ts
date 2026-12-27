@@ -318,3 +318,65 @@ test("data audit uses an opaque keyset cursor and rejects malformed cursors with
   ])
   expect(mp3.next).toBeNull()
 })
+
+test("GET /defence/overview omits internal ruleId/peer and preserves seeded attribution", () => {
+  const api = backend()
+  const res = api("GET", "/defence/overview", undefined, ADMIN)
+  expect(res.status).toBe(200)
+  expect(Array.isArray(res.body.catches)).toBe(true)
+  expect(res.body.catches.length).toBeGreaterThan(0)
+  for (const c of res.body.catches) {
+    expect("ruleId" in c).toBe(false)
+    expect("peer" in c).toBe(false)
+  }
+  const byTitle = new Map<string, number>(
+    (res.body.bindings as Array<{ title: string; catches24h: number }>).map((b) => [b.title, b.catches24h])
+  )
+  expect(byTitle.get("SSH slow-trickle tarpit")).toBe(2)
+  expect(byTitle.get("SMB decoy canary")).toBe(1)
+  expect(byTitle.get("Fake subnet mirage")).toBe(1)
+  expect(byTitle.get("Field SSH canary")).toBe(1)
+})
+
+test("GET /defence/overview scopes non-canary ruleIds per suspect peer and ignores unmatched non-null ruleIds", () => {
+  const api = backend()
+  const officeTarpit = "9a000000-0000-4000-8000-000000000011"
+  expect(api("DELETE", `/realms/office/policies/${officeTarpit}`, undefined, ADMIN).status).toBe(200)
+
+  const notAfter = new Date(FIXTURE_NOW + 3600_000).toISOString()
+  const createdOther = api(
+    "POST",
+    "/realms/office/policies",
+    {
+      kind: "tarpit",
+      name: "Ops colliding tarpit",
+      targetNodeId: "n-ws-ops-02",
+      notAfter,
+      spec: { id: "tp-gw1-ssh", dstPrefix: "10.20.0.2/32", portMin: 22, portMax: 22, mode: "ssh-slow" },
+    },
+    ADMIN
+  )
+  expect(createdOther.status).toBe(200)
+
+  const createdGw = api(
+    "POST",
+    "/realms/office/policies",
+    {
+      kind: "tarpit",
+      name: "Gateway unmatched tarpit",
+      targetNodeId: "n-gateway-1",
+      notAfter,
+      spec: { id: "tp-other", dstPrefix: "10.20.0.1/32", portMin: 2222, portMax: 2222, mode: "ssh-slow" },
+    },
+    ADMIN
+  )
+  expect(createdGw.status).toBe(200)
+
+  const res = api("GET", "/defence/overview", undefined, ADMIN)
+  expect(res.status).toBe(200)
+  const byTitle = new Map<string, number>(
+    (res.body.bindings as Array<{ title: string; catches24h: number }>).map((b) => [b.title, b.catches24h])
+  )
+  expect(byTitle.get("Ops colliding tarpit")).toBe(0)
+  expect(byTitle.get("Gateway unmatched tarpit")).toBe(0)
+})

@@ -40,7 +40,7 @@ the code is the reference, and this page says when to reach for which.
 | A certificate authority as a card | `AuthorityCard` (its class, its files, what it is for and its default validity in place, its hierarchy as a `TrustChain` down to what it issued, its revocation list with Publish), `AuthorityCards` | `certificates/authority-card.tsx` |
 | A page's headline figures in one ruled card | `FigureStrip` (`href` makes the name a link stretched over its cell; `children` a sparkline; columns past two by `className`) | `primitives.tsx` |
 | A product's or a page's posture: figure tiles side by side, their lines aligned | `TileStrip` with `Tile` (area · label, or the area alone as its name; the label's `info`; a link, a file's link (`download`) or a toggle; the figure and its context, the bar or a `picture` such as a sparkline or a line of its own, the counts, each with or without a mark, and a `foot` under them); five to a row, `narrow`; more, each its least width from `md` up, `min` (six frameworks: "11rem"); a tile's counts alone, `TileCounts` | `figure-tiles.tsx` |
-| What needs someone, grouped by severity | `AttentionList` with `AttentionItem` (level, area, title, line, time left, one action or none); one kind of thing with a column of its own (a node's credential), `column` + `aside`; columns of its own (an account's role and last sign-in), `columns` + `cells`; groups other than the levels (expired, within 30 days, classical key; a test failing, needing attention), `bands`, each with its word for many in the header's badge (`many`); a title that opens the item, `open`; a link at the header's end, `action`; Protect's, `NodesNeedingAttention` | `attention-list.tsx`, `protect/overview-panels.tsx` |
+| What needs someone, grouped by severity | `AttentionList` with `AttentionItem` (level, area, title, line, time left, one action or none); one kind of thing with a column of its own (a node's credential), `column` + `aside`; columns of its own (an account's role and last sign-in), `columns` + `cells`; groups other than the levels (expired, within 30 days, classical key; a test failing, needing attention), `bands`, each with its word for many in the header's badge (`many`); a title that opens the item, `open`; a link at the header's end, `action`; Network's, `NodesNeedingAttention` | `attention-list.tsx`, `protect/overview-panels.tsx` |
 | Files to hand over, by scope, in one matrix | `ExportMatrix` (`ExportFormat` once over the rows, `ExportRow` with its figures and an `ExportFile` per column) | `export-matrix.tsx` |
 | A finding's verdict, first in its sheet | `FindingCallout` (the level's tint, the verdict in bold, what it means after it) | `finding-callout.tsx` |
 | Views of one page, or of a sheet | `UnderlineTabs` (each with its count; `end` holds the page's scope-like choices; `panels` and `activeRef` make it the sheet's tabs with their panels; `frame` wraps its row where the panels follow, as Settings' pinned header does) | `primitives.tsx` |
@@ -338,20 +338,19 @@ line names (a person, a certificate) is the link or button in it. A table inside
   state when it has not answered, then history), Flows and Access (an
   auditor's and up: block and the record of what was done to it), Renewals
   (with the node's CSV). Revoke node and the manifest are in its footer.
-- Protect's overview opens, for an admin or manager, with the Agent section
-  (the agent at a glance, its findings per day, the steps its open findings
-  suggest by level, a step the fleet shows taken left out, and its latest
-  findings; with no agent, the way to link one), then the Secure network: the
-  network map, the content's width and 720 px tall from the card's `@4xl`
+- Network's overview opens with the Secure network: the
+  network map (always labelling nodes with their real hostnames, never finding
+  counts), the content's width and 720 px tall from the card's `@4xl`
   (Network view), a `TileStrip` (fleet, node credentials, renewals for an
   auditor and up, traffic now), the nodes needing attention beside the realm
-  credential, and the last hour beside the latest control activity. A node
-  with an open or acknowledged finding is in Nodes needing attention once, at
-  the worse of its own level and its finding's, and its map tag says the
-  finding ("critical finding"). A user sees the Secure network alone; an auditor has no Protect.
-  What runs the fleet (conflux, in-band telemetry, the store, health) is on
-  Stack & compliance, one link away.
-- The Agent page (`/protect/agent`) is an admin's or manager's own agent:
+  credential, and the last hour beside the latest control activity. AI agent
+  deployment guides live under Discovery (`/discover/agent`) and Defence
+  (`/defence/agent`). A node with an open or acknowledged finding is in Nodes
+  needing attention once, at the worse of its own level and its finding's. A
+  user sees the Secure network alone; an auditor has no Network. What runs the
+  fleet (conflux, in-band telemetry, the store, health) is on Stack &
+  compliance, one link away.
+- The Agent page (`/defence/agent`) is an admin's or manager's own agent:
   Findings (figures, findings per day in the reader's days, open findings by
   category, the list filtered by the API, the realm scope choosing them),
   Runs and Setup, the scope on every tab as the top bar's is (Runs and Setup
@@ -382,7 +381,7 @@ line names (a person, a certificate) is the link or button in it. A table inside
 
 ## Network view
 
-Protect's network map draws the realm tree on an endless grid floor with
+Network's network map draws the realm tree on an endless grid floor with
 plain three.js (`protect/network-scene.tsx`), loaded with `next/dynamic` once a
 WebGL2 probe has answered (its context let go at once), so three is a chunk
 only the overview fetches. It is dark in both console themes: the view sits in

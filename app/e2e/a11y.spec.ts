@@ -7,7 +7,7 @@ import { accountMenu, asRole, cliMode, commissionToReview, dialog, expect, expec
  */
 test.describe("overlays @a11y", () => {
   test("the node sheet, tab by tab", async ({ page, expectAccessible }) => {
-    await page.goto("/protect/nodes?filter=expiring")
+    await page.goto("/network/nodes?filter=expiring")
     await page.getByRole("button", { name: "Open rugged-04" }).click()
     const sheet = nodeSheet(page, "rugged-04")
     await expect(sheet).toBeVisible()
@@ -20,7 +20,7 @@ test.describe("overlays @a11y", () => {
   })
 
   test("handing a node on, in the sheet", async ({ page, expectAccessible }) => {
-    await page.goto("/protect/nodes")
+    await page.goto("/network/nodes")
     await page.getByRole("button", { name: "Open gateway-1" }).click()
     const sheet = nodeSheet(page, "gateway-1")
     // The pencil as a person reaches it: the sheet in place, its owner read and
@@ -40,7 +40,7 @@ test.describe("overlays @a11y", () => {
   })
 
   test("commissioning and its manifest", async ({ page, expectAccessible }) => {
-    await page.goto("/protect/nodes")
+    await page.goto("/network/nodes")
     await page.getByRole("button", { name: "Commission node" }).click()
     const form = dialog(page, "Commission node")
     await expectAccessible("[data-slot=dialog-content]")
@@ -58,7 +58,7 @@ test.describe("overlays @a11y", () => {
   })
 
   test("revoking", async ({ page, expectAccessible }) => {
-    await page.goto("/protect/nodes")
+    await page.goto("/network/nodes")
     await page.getByRole("button", { name: "Open gateway-1" }).click()
     await nodeSheet(page, "gateway-1").getByRole("button", { name: "Revoke" }).click()
     await expect(dialog(page, "Revoke gateway-1?")).toBeVisible()
@@ -66,7 +66,7 @@ test.describe("overlays @a11y", () => {
   })
 
   test("blocking and unblocking", async ({ page, expectAccessible }) => {
-    await page.goto("/protect/nodes")
+    await page.goto("/network/nodes")
     await page.getByRole("button", { name: "Open gateway-1" }).click()
     await nodeSheet(page, "gateway-1").getByRole("tab", { name: "Access" }).click()
     await nodeSheet(page, "gateway-1").getByRole("button", { name: "Block node", exact: true }).click()
@@ -76,14 +76,14 @@ test.describe("overlays @a11y", () => {
     await expectAccessible("[data-slot=dialog-content]")
     await page.keyboard.press("Escape")
 
-    await page.goto("/protect/realms/field")
+    await page.goto("/network/realms/field")
     await page.getByRole("button", { name: "Unblock" }).click()
     await expect(dialog(page, "Unblock rugged-05?")).toBeVisible()
     await expectAccessible("[data-slot=dialog-content]")
   })
 
   test("moving compartments and setting networks, in the sheet", async ({ page, expectAccessible }) => {
-    await page.goto("/protect/nodes")
+    await page.goto("/network/nodes")
     await page.getByRole("button", { name: "Open gateway-1" }).click()
     const sheet = nodeSheet(page, "gateway-1")
     await sheet.getByRole("button", { name: "Edit compartments" }).click()
@@ -105,7 +105,7 @@ test.describe("overlays @a11y", () => {
 
   test("issuing a control credential, with console control off", async ({ page, expectAccessible }) => {
     await cliMode(page)
-    await page.goto("/protect/realms/office")
+    await page.goto("/network/realms/office")
     await page.getByRole("button", { name: "Issue control credential" }).click()
     const form = dialog(page, "Control credential for office")
     await form.getByRole("button", { name: "Next" }).click()
@@ -142,7 +142,7 @@ test.describe("overlays @a11y", () => {
   })
 
   test("minting, renaming and archiving", async ({ page, expectAccessible }) => {
-    await page.goto("/protect/realms")
+    await page.goto("/network/realms")
     await page.getByRole("button", { name: "New sub-realm" }).click()
     const mint = dialog(page, "New sub-realm")
     await expect(mint).toBeVisible()
@@ -161,7 +161,7 @@ test.describe("overlays @a11y", () => {
     await page.keyboard.press("Escape")
 
     // A realm with active nodes: archiving is disabled, with the reason beside it.
-    await page.goto("/protect/realms/lab")
+    await page.goto("/network/realms/lab")
     await page.getByRole("button", { name: "Edit name" }).click()
     await expect(page.getByRole("form", { name: "Edit name" })).toBeVisible()
     await expect(page.getByRole("button", { name: "Archive realm" })).toBeDisabled()
@@ -169,14 +169,14 @@ test.describe("overlays @a11y", () => {
     await page.keyboard.press("Escape")
 
     // One with none: its confirmation.
-    await page.goto("/protect/realms")
+    await page.goto("/network/realms")
     await page.getByRole("button", { name: "New sub-realm" }).click()
     await mint.getByLabel("Name", { exact: true }).fill("depot")
     await mint.getByRole("button", { name: "Next" }).click()
     await mint.getByLabel("Address range", { exact: true }).fill("10.40.0.0/24")
     await mint.getByRole("button", { name: "Next" }).click()
     await mint.getByRole("button", { name: "Create sub-realm" }).click()
-    await expect(page).toHaveURL(/\/protect\/realms\/depot$/)
+    await expect(page).toHaveURL(/\/network\/realms\/depot$/)
     await page.getByRole("button", { name: "Archive realm" }).click()
     await expect(dialog(page, "Archive depot?")).toBeVisible()
     await expectAccessible("[data-slot=dialog-content]")
@@ -350,10 +350,10 @@ test.describe("overlays @a11y", () => {
  */
 test("rows that open a node keep their role, and open from their name @a11y", async ({ page }) => {
   for (const [path, node] of [
-    ["/protect/nodes", "gateway-1"],
-    ["/protect/realms/office", "gateway-1"],
-    ["/protect/telemetry", "genesis-1"],
-    ["/protect/access?realm=office", "gateway-1"],
+    ["/network/nodes", "gateway-1"],
+    ["/network/realms/office", "gateway-1"],
+    ["/network/telemetry", "genesis-1"],
+    ["/network/access?realm=office", "gateway-1"],
     ["/discover/inventory?tab=observers", "gateway-1"],
     ["/discover/inventory?q=10.20.0.12", "10.20.0.12:5432"],
     ["/discover?realm=office", "10.20.0.9:6514"],

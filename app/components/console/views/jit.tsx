@@ -30,6 +30,7 @@ import { DataPager, usePager } from "@/components/console/data-pager"
 import { TableRefresh } from "@/components/console/data-toolbar"
 import { useFallbackRealm } from "@/components/console/discover/scope"
 import { RequireCredential } from "@/components/console/first-run"
+import { RequireCapability } from "@/components/console/section-disabled"
 import { ALL_REALMS } from "@/components/console/inventory/vocabulary"
 import {
   Blocked,
@@ -78,7 +79,7 @@ function formatGrantWhat(g: ApiJitGrant): string {
 }
 
 /**
- * Protect · Temporary access (offline JIT workflow):
+ * Network · Temporary access (offline JIT workflow):
  * - All eligible non-auditors submit requests; a peer must approve (strict
  *   separation of duties — self-approval and self-extension are blocked for
  *   every role, and there is no direct self-grant path).
@@ -88,23 +89,24 @@ function formatGrantWhat(g: ApiJitGrant): string {
  */
 export function JitView() {
   const g = useConsole()
-  if (!g.can.jitRead) {
-    return (
-      <Page>
-        <PageHeader
-          title="Temporary access"
-          description="Review requests and approve time-bounded access with separation of duties."
-        />
-        <RoleRequired title="Protect access required">
-          Temporary access is unavailable when Protect is disabled.
-        </RoleRequired>
-      </Page>
-    )
-  }
   return (
-    <RequireCredential>
-      <JitContent />
-    </RequireCredential>
+    <RequireCapability capability="network">
+      {!g.can.jitRead ? (
+        <Page>
+          <PageHeader
+            title="Temporary access"
+            description="Review requests and approve time-bounded access with separation of duties."
+          />
+          <RoleRequired title="Network access required">
+            Temporary access is unavailable without Network access.
+          </RoleRequired>
+        </Page>
+      ) : (
+        <RequireCredential>
+          <JitContent />
+        </RequireCredential>
+      )}
+    </RequireCapability>
   )
 }
 
@@ -113,7 +115,7 @@ function JitContent() {
   const fallback = useFallbackRealm()
   const [params] = useScopedParams(
     (_, realm) => ({ realm: realm === ALL_REALMS ? "" : realm }),
-    (p) => `/protect/jit${p.realm ? `?realm=${encodeURIComponent(p.realm)}` : ""}`
+    (p) => `/network/jit${p.realm ? `?realm=${encodeURIComponent(p.realm)}` : ""}`
   )
   const realmId = params.realm || fallback
   const realm = g.realms.find((r) => r.id === realmId)

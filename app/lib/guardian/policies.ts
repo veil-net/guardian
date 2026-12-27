@@ -26,12 +26,6 @@ export const PROTO_LABEL: Readonly<Record<number, string>> = {
   58: "ICMPv6",
 }
 
-export function remainingMinutes(notAfter: string | null, nowMs: number): number | null {
-  if (!notAfter) return null
-  const diff = Date.parse(notAfter) - nowMs
-  return Math.max(0, Math.round(diff / 60_000))
-}
-
 /** Canonical evaluation order matching `anchor/internal/netstack/policy.go` `SortCompiledRules`. */
 export function sortRules<T extends { priority: number; action: "allow" | "deny"; id: string }>(
   rules: readonly T[]

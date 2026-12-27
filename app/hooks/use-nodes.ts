@@ -15,6 +15,7 @@ import { nodeFromApi } from "@/lib/guardian/map"
 import type { ConfluxNode, NodeFallback } from "@/lib/guardian/types"
 import { byId, type ById, jsonBody, putEntry, read, readOnce, retryUnlessAnswered } from "@/lib/query"
 import { accountKeys } from "@/hooks/use-accounts"
+import { defenceKeys } from "@/hooks/use-defence"
 import { realmKeys } from "@/hooks/use-realms"
 import { telemetryKeys } from "@/hooks/use-telemetry"
 
@@ -113,9 +114,12 @@ function useCommissionNode() {
     gcTime: 0,
     onSuccess: ({ node }, _vars, _result, { client }) =>
       putEntry(client, nodeKeys.nodes(node.realm), nodeKeys.node(node.realm, node.id), node),
-    // It joins its realm's telemetry, which only the API can say.
+    // It joins its realm's telemetry and defence fleet, which only the API can say.
     onSettled: (_res, _error, { realmId }, _result, { client }) =>
-      client.invalidateQueries({ queryKey: telemetryKeys.telemetry(realmId), exact: true }),
+      Promise.all([
+        client.invalidateQueries({ queryKey: telemetryKeys.telemetry(realmId), exact: true }),
+        client.invalidateQueries({ queryKey: defenceKeys.all }),
+      ]),
   })
 }
 
@@ -129,9 +133,12 @@ function useRevokeNode() {
       nodeFromApi(await read<ApiNode>(await fetch(`${nodesPath(node.realm)}/${enc(node.id)}`, { method: "DELETE" }))),
     onSuccess: (node, _vars, _result, { client }) =>
       putEntry(client, nodeKeys.nodes(node.realm), nodeKeys.node(node.realm, node.id), node),
-    // Its collector credential is removed at once, so it leaves telemetry.
+    // Its collector credential is removed at once, so it leaves telemetry and defence.
     onSettled: (_res, _error, node, _result, { client }) =>
-      client.invalidateQueries({ queryKey: telemetryKeys.telemetry(node.realm), exact: true }),
+      Promise.all([
+        client.invalidateQueries({ queryKey: telemetryKeys.telemetry(node.realm), exact: true }),
+        client.invalidateQueries({ queryKey: defenceKeys.all }),
+      ]),
   })
 }
 
@@ -217,6 +224,7 @@ function useDeleteNode() {
     onSettled: (_res, _error, node, _result, { client }) =>
       Promise.all([
         client.invalidateQueries({ queryKey: telemetryKeys.telemetry(node.realm), exact: true }),
+        client.invalidateQueries({ queryKey: defenceKeys.all }),
         settleControl(client, node.realm),
       ]),
   })

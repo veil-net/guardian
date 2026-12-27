@@ -33,6 +33,7 @@ import {
   tristateFromJSON,
   tristateToJSON,
 } from "./common";
+import { HostDefenseState } from "./hostdefense";
 import { ObserverState } from "./observer";
 
 export const protobufPackage = "anchor.v1";
@@ -570,6 +571,11 @@ export interface StatusResponse {
    * dns_listen is configured, or empty otherwise.
    */
   dnsListenAddr: string;
+  /**
+   * HostDefense summarizes host-side active defense across the daemon, whether an anchor
+   * runs or not.
+   */
+  hostDefense?: HostDefenseState | undefined;
 }
 
 function createBaseConfig(): Config {
@@ -2648,6 +2654,7 @@ function createBaseStatusResponse(): StatusResponse {
     tunName: "",
     fallbackListenAddr: "",
     dnsListenAddr: "",
+    hostDefense: undefined,
   };
 }
 
@@ -2732,6 +2739,9 @@ export const StatusResponse: MessageFns<StatusResponse> = {
     }
     if (message.dnsListenAddr !== "") {
       writer.uint32(186).string(message.dnsListenAddr);
+    }
+    if (message.hostDefense !== undefined) {
+      HostDefenseState.encode(message.hostDefense, writer.uint32(194).fork()).join();
     }
     return writer;
   },
@@ -2933,6 +2943,14 @@ export const StatusResponse: MessageFns<StatusResponse> = {
             message.dnsListenAddr = reader.string();
             continue;
           }
+          case 24: {
+            if (tag !== 194) {
+              break;
+            }
+
+            message.hostDefense = HostDefenseState.decode(reader, reader.uint32());
+            continue;
+          }
         }
         if ((tag & 7) === 4 || tag === 0) {
           break;
@@ -3034,6 +3052,11 @@ export const StatusResponse: MessageFns<StatusResponse> = {
         : isSet(object.dns_listen_addr)
         ? globalThis.String(object.dns_listen_addr)
         : "",
+      hostDefense: isSet(object.hostDefense)
+        ? HostDefenseState.fromJSON(object.hostDefense)
+        : isSet(object.host_defense)
+        ? HostDefenseState.fromJSON(object.host_defense)
+        : undefined,
     };
   },
 
@@ -3108,6 +3131,9 @@ export const StatusResponse: MessageFns<StatusResponse> = {
     if (message.dnsListenAddr !== "") {
       obj.dnsListenAddr = message.dnsListenAddr;
     }
+    if (message.hostDefense !== undefined) {
+      obj.hostDefense = HostDefenseState.toJSON(message.hostDefense);
+    }
     return obj;
   },
 
@@ -3148,6 +3174,9 @@ export const StatusResponse: MessageFns<StatusResponse> = {
     message.tunName = object.tunName ?? "";
     message.fallbackListenAddr = object.fallbackListenAddr ?? "";
     message.dnsListenAddr = object.dnsListenAddr ?? "";
+    message.hostDefense = (object.hostDefense !== undefined && object.hostDefense !== null)
+      ? HostDefenseState.fromPartial(object.hostDefense)
+      : undefined;
     return message;
   },
 };

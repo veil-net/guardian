@@ -31,7 +31,7 @@ import { useRenewals } from "@/hooks/use-renewals"
 import { telemetryKeys, useRealmTelemetry, type SeriesRange } from "@/hooks/use-telemetry"
 import { FIXTURE_HOURS } from "@/lib/guardian/fixture-hours"
 import { ago, barPct, daysLeft, fdate, ftime, plural, short } from "@/lib/guardian/format"
-import { deploymentFrom, highestRole } from "@/lib/guardian/map"
+import { deploymentFrom, highestRole, sectionCapsOf } from "@/lib/guardian/map"
 import { toneForDays, type Tone } from "@/lib/guardian/tone"
 import type { ApiBlock, ApiGuardian, ApiQuarantine } from "@/lib/guardian/api-types"
 import {
@@ -119,8 +119,8 @@ const activeIdsOf = (realms: OverlayRealm[]) => realms.filter((r) => r.status !=
  * else -- is asked nothing else of.
  */
 export function useOperator(options?: { poll?: boolean; includeOutsider?: boolean }) {
-  const { mode, session, products } = useSessionStore(
-    useShallow((s) => ({ mode: s.mode, session: s.session, products: s.settings.products }))
+  const { mode, session } = useSessionStore(
+    useShallow((s) => ({ mode: s.mode, session: s.session }))
   )
   const live = mode === "live"
   const askMe = options?.includeOutsider ? live : !session.externalAuditor && (live || session.role === "manager")
@@ -158,29 +158,34 @@ export function useOperator(options?: { poll?: boolean; includeOutsider?: boolea
     isUserOnly,
     scopedManager,
     can: {
-      /** Internal auditing & compliance product (Admin; Auditor and every Manager read it), unless GUARDIAN_AUDIT is off. */
-      audit: products.audit && (isAdmin || isAuditorOnly || role === "manager"),
-      /** An AI agent of their own, on Protect's Agent page or, with Protect off, Discover's (Admin + Manager); a user's, bounded to their nodes, only where Protect is. */
-      agent: isManager || (isUserOnly && products.protect),
+      /** Internal auditing & compliance product (Admin; Auditor and every Manager read it). Always enabled. */
+      audit: isAdmin || isAuditorOnly || role === "manager",
+      /** Intrusion detection AI agent under Defence (Admin + Manager + User). */
+      agent: isManager || isUserOnly,
+      /** PQC migration AI agent under Discovery (Admin only — quantum-safety requires admin). */
+      pqcAgent: isAdmin,
       /**
-       * Manage product (Admin + Auditor read-only + every Manager, for the realms they operate), and with it
-       * Manage's record (activity, a person's, an account's or a certificate's history, in their reach, whether
-       * the Audit product is shown or not) and Discover's TLS endpoints (every one to Admin and Auditor, a
-       * Manager's own to them).
+       * Manage product (Admin + Auditor read-only + every Manager, for the realms they operate). Always enabled.
        */
       manage: isAdmin || isAuditorOnly || role === "manager",
       /** Reads every account, service account and record whole (Admin + Auditor); a Manager reads their own reach. */
       readsEveryone: isAdmin || isAuditorOnly,
       /** Creates and changes people and service accounts: Admin everywhere, a Manager in the realms they operate. */
       people: isAdmin || (role === "manager" && canOperateAnyRealm),
-      /** Discover product (Admin + Auditor + Manager). */
+      /** Discovery product (Admin + Auditor + Manager). */
       discover: isAdmin || isAuditorOnly || isManager,
       /** Cross-realm reports (Admin + Auditor + all-realms Manager). */
       discoverGlobal: isAdmin || isAuditorOnly || (role === "manager" && !scopedManager),
-      /** Protect fleet operations product (Admin + Manager + node-scoped User), unless GUARDIAN_PROTECT is off. Hidden from Auditor. */
-      protect: products.protect && (isAdmin || isManager || isUserOnly),
-      /** A realm's own pages in Protect (Admin + Manager), unless GUARDIAN_PROTECT is off: a user sees their nodes, not their realms. */
-      realmPages: products.protect && isManager,
+      /** Defence product (Admin + Auditor read-only + Manager + User for Intrusion Agent). */
+      defense: isAdmin || isAuditorOnly || isManager || isUserOnly,
+      /** Defence protections/nodes read access (Admin + Auditor + Manager). */
+      defenseRead: isAdmin || isAuditorOnly || isManager,
+      /** Defence node commissioning & protection writes (Admin + Manager operating a realm). */
+      defenseWrite: isAdmin || (role === "manager" && canOperateAnyRealm),
+      /** Network fleet operations product (Admin + Manager + node-scoped User). */
+      protect: isAdmin || isManager || isUserOnly,
+      /** A realm's own pages in Network (Admin + Manager): a user sees their nodes, not their realms. */
+      realmPages: isManager,
       /** Per-realm renewals, flows, and per-realm control events (Admin + Auditor + Manager). Hidden from User. */
       realmAudit: isAdmin || isAuditorOnly || isManager,
       /** May commission/revoke/delete nodes and assign node owners in at least one accessible realm. */
@@ -194,32 +199,30 @@ export function useOperator(options?: { poll?: boolean; includeOutsider?: boolea
       /** On-demand forensic snapshot via standing telemetry (Auditor and above, never User-only). */
       snapshot: isAdmin || isAuditorOnly || role === "manager",
       /** Replicated policy reads (Admin + Auditor read-only + Manager). */
-      policiesRead: products.protect && (isAdmin || isAuditorOnly || isManager),
+      policiesRead: isAdmin || isAuditorOnly || isManager,
       /** Replicated policy writes (Admin + Manager operating a realm). */
-      policiesWrite: products.protect && (isAdmin || (role === "manager" && canOperateAnyRealm)),
+      policiesWrite: isAdmin || (role === "manager" && canOperateAnyRealm),
       /** Temporary access (JIT) reads (Admin + Auditor read-only + Manager + User for own/owned nodes). */
-      jitRead: products.protect && (isAdmin || isAuditorOnly || isManager || isUserOnly),
+      jitRead: isAdmin || isAuditorOnly || isManager || isUserOnly,
       /** Temporary access (JIT) approvals and direct grants (Admin + Manager operating a realm). */
-      jitWrite: products.protect && (isAdmin || (role === "manager" && canOperateAnyRealm)),
-      /** Admin-only honeypot redirect and promote-to-block (`node-control:write`). */
-      redirect: products.protect && isAdmin,
-      /** Data product nav visibility (Admin, Auditor, Manager, and owned-node-scoped User), unless GUARDIAN_DATA is off. */
-      data: products.data && (isAdmin || isAuditorOnly || isManager || isUserOnly),
+      jitWrite: isAdmin || (role === "manager" && canOperateAnyRealm),
+      /** Admin-only honeypot redirect (`node-control:write`). */
+      redirect: isAdmin,
+      /** Data product nav visibility (Admin, Auditor, Manager, and owned-node-scoped User). */
+      data: isAdmin || isAuditorOnly || isManager || isUserOnly,
       /** Data cluster, buckets, ACLs, and freezes reads (Admin + Auditor read-only + Manager). */
-      dataRead: products.data && (isAdmin || isAuditorOnly || isManager),
+      dataRead: isAdmin || isAuditorOnly || isManager,
       /** Data bucket, ACL, and freeze writes (Admin + Manager operating a realm). */
-      dataWrite: products.data && (isAdmin || (role === "manager" && canOperateAnyRealm)),
+      dataWrite: isAdmin || (role === "manager" && canOperateAnyRealm),
       /** Admin-only decoy bucket redirection on suspect freezes (`data-nodes:write` + `node-control:write`). */
-      dataDecoy: products.data && isAdmin,
+      dataDecoy: isAdmin,
       /** Data operation audit reads (Admin + Auditor + Manager + User scoped to owned nodes). */
-      dataAudit: products.data && (isAdmin || isAuditorOnly || isManager || isUserOnly),
+      dataAudit: isAdmin || isAuditorOnly || isManager || isUserOnly,
       /** Optional enterprise IdP, mapping, and SIEM reads (human Admin + Auditor only; never Manager or User). */
       idpRead: isAdmin || isAuditorOnly,
       /** Optional enterprise IdP, mapping, and SIEM writes (human Admin only). */
       idpWrite: isAdmin,
     },
-    /** Which products this deployment's console shows beside Discover and Manage. */
-    products,
     /** Holds guardian-external-auditor: raises and decides requests in the audits it is a member of. */
     externalAuditor: live && me.data ? me.data.roles.includes(EXTERNAL_AUDITOR) : !!session.externalAuditor,
     /** Active sub-realm allocations from `/auth/me` for scoped managers. */
@@ -273,7 +276,6 @@ export function useConsole() {
     isUserOnly,
     scopedManager,
     can,
-    products,
     externalAuditor,
     memberships,
     canOperateRealm,
@@ -384,6 +386,9 @@ export function useConsole() {
   const credLeft = credNotAfter ? daysLeft(credNotAfter) : 0
   const renewalsByHour = live ? renewalsQ.byHour : FIXTURE_HOURS
 
+  const adopted = deployment.credential === "adopted"
+  const caps = sectionCapsOf(deployment.powers, adopted)
+
   return {
     live,
     deployment,
@@ -398,7 +403,8 @@ export function useConsole() {
     isUserOnly,
     scopedManager,
     can,
-    products,
+    caps,
+    hasCap: (section: "discovery" | "defense" | "network" | "data") => caps[section],
     roleId: ROLE_LADDER.find((r) => r.role === role)?.id ?? "no role",
     /** Signed in, and holding no guardian role any more: an admin took it away. */
     noRole: role === null,

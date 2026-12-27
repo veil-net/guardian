@@ -47,6 +47,7 @@ import { CopyButton } from "@/components/console/copy-button"
 import { DataToolbar } from "@/components/console/data-toolbar"
 import { useFallbackRealm } from "@/components/console/discover/scope"
 import { RequireCredential } from "@/components/console/first-run"
+import { RequireCapability } from "@/components/console/section-disabled"
 import { ALL_REALMS } from "@/components/console/inventory/vocabulary"
 import {
   linkText,
@@ -117,20 +118,21 @@ const hrefOf = (p: { realm: string; filter: FilterKind; q: string }) => {
 
 export function DataBucketsView() {
   const g = useConsole()
-  if (g.isUserOnly) {
-    return (
-      <Page>
-        <PageHeader title="Buckets" description="Bucket management requires auditor access or higher." />
-        <RoleRequired title="Auditor access required">
-          Data buckets and ACL policies require auditor access or higher.
-        </RoleRequired>
-      </Page>
-    )
-  }
   return (
-    <RequireCredential>
-      <DataBuckets />
-    </RequireCredential>
+    <RequireCapability capability="data">
+      {g.isUserOnly ? (
+        <Page>
+          <PageHeader title="Buckets" description="Bucket management requires auditor access or higher." />
+          <RoleRequired title="Auditor access required">
+            Data buckets and ACL policies require auditor access or higher.
+          </RoleRequired>
+        </Page>
+      ) : (
+        <RequireCredential>
+          <DataBuckets />
+        </RequireCredential>
+      )}
+    </RequireCapability>
   )
 }
 

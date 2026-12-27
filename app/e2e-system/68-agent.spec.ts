@@ -455,7 +455,7 @@ test("the console shows the three findings, and the block it suggested has not r
   // A suggested step is never carried out: a person decides.
   expect((await call(admin, "GET", `/realms/${realmId}/blocks`)).body).toEqual([])
 
-  await admin.goto(`/protect/agent?tab=findings&realm=${realmId}`)
+  await admin.goto(`/defence/agent?tab=findings&realm=${realmId}`)
   for (const title of TITLES) await expect(admin.getByRole("button", { name: `Open ${title}` })).toBeVisible()
   await expect(admin.getByText(/^Checked in/)).toBeVisible()
   await evidence(admin, "68-agent-findings")

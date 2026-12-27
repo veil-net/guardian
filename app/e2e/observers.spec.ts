@@ -75,7 +75,7 @@ test("the observers list every machine whose flows feed the inventory, and nothi
 })
 
 test("Protect's dialog is unchanged: it never commissions an observer", async ({ page }) => {
-  await page.goto("/protect/nodes")
+  await page.goto("/network/nodes")
   await page.getByRole("button", { name: "Commission node" }).click()
   const form = dialog(page, "Commission node")
   await expect(form.getByText("Step 1 of 4")).toBeVisible()

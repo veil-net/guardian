@@ -65,6 +65,7 @@ const EVERY_POWER = [
   Capability.CAPABILITY_SUBNETS,
   Capability.CAPABILITY_POLICY,
   Capability.CAPABILITY_DATA,
+  Capability.CAPABILITY_DEFENSE,
 ];
 
 describe('AdminNodeClient against real anchord', () => {
@@ -655,6 +656,7 @@ describe('AdminNodeClient against real anchord', () => {
       30_000,
     );
 
+    await holding(Capability.CAPABILITY_DEFENSE);
     await admin.client.publishCanary(
       peer,
       {
@@ -675,6 +677,7 @@ describe('AdminNodeClient against real anchord', () => {
       notAfter,
       30_000,
     );
+    await holding(Capability.CAPABILITY_POLICY);
 
     await admin.client.publishCryptoGate(
       peer,
@@ -697,7 +700,16 @@ describe('AdminNodeClient against real anchord', () => {
       peer,
       {
         id: 'dns-corp',
-        records: [{ name: 'api.internal', target: peer, ttl: 60 }],
+        records: [
+          {
+            name: 'api.internal',
+            target: peer,
+            ttl: 60,
+            canary: false,
+            autoQuarantine: false,
+            autoQuarantineTtlSec: 0,
+          },
+        ],
         splitZones: [],
         sinkholes: [
           {
@@ -705,6 +717,7 @@ describe('AdminNodeClient against real anchord', () => {
             domain: 'c2.example',
             action: DNSSinkholeAction.DNS_SINKHOLE_ACTION_NXDOMAIN,
             redirectIp: '',
+            canary: false,
           },
         ],
       },
@@ -734,9 +747,10 @@ describe('AdminNodeClient against real anchord', () => {
     await admin.client.revokeJit(peer, 'jit-test-1', 30_000);
     await admin.client.deleteRateLimit(peer, 30_000);
     await admin.client.deleteResidency(peer, 30_000);
-    await admin.client.deleteCanary(peer, 30_000);
     await admin.client.deleteCryptoGate(peer, 30_000);
     await admin.client.deleteDns(peer, 30_000);
+    await holding(Capability.CAPABILITY_DEFENSE);
+    await admin.client.deleteCanary(peer, 30_000);
     await standing();
 
     expect((await admin.client.listPolicyRules()).entries).toEqual([]);
@@ -759,7 +773,27 @@ describe('AdminNodeClient against real anchord', () => {
     expect((await admin.client.listFreezeEgresses()).entries).toEqual([]);
     expect((await admin.client.listRedirects()).entries).toEqual([]);
 
-    await holding(Capability.CAPABILITY_POLICY);
+    // Standing credential lacks CAPABILITY_DEFENSE and must be refused.
+    await expect(
+      admin.client.publishTarpit(
+        peer,
+        {
+          id: 'tp-standing',
+          dstPrefix: '10.20.0.0/24',
+          portMin: 22,
+          portMax: 22,
+          windowSize: 0,
+          banner: '',
+          trickleIntervalMs: 0,
+          mode: 0,
+          jitterPct: 0,
+        },
+        notAfter,
+        30_000,
+      ),
+    ).rejects.toThrow();
+
+    await holding(Capability.CAPABILITY_DEFENSE);
 
     await admin.client.publishTarpit(
       peer,
@@ -771,6 +805,8 @@ describe('AdminNodeClient against real anchord', () => {
         windowSize: 0,
         banner: '',
         trickleIntervalMs: 0,
+        mode: 0,
+        jitterPct: 0,
       },
       notAfter,
       30_000,
@@ -783,6 +819,12 @@ describe('AdminNodeClient against real anchord', () => {
         prefixes: ['10.30.0.0/24'],
         ports: [22, 443],
         banners: ['SSH-2.0-OpenSSH_9.0'],
+        densityPct: 0,
+        personaMix: 0,
+        respondIcmp: false,
+        simulateGateway: false,
+        jitterRtt: false,
+        dnsZone: '',
       },
       notAfter,
       30_000,
@@ -804,12 +846,18 @@ describe('AdminNodeClient against real anchord', () => {
       peer,
       {
         id: 'rd-1',
-        dstPrefix: '10.40.0.0/24',
-        proto: 6,
-        portMin: 443,
-        portMax: 443,
-        honeypotId: admin.started.id,
-        honeypotPort: 8443,
+        rules: [
+          {
+            id: 'rd-1',
+            dstPrefix: '10.40.0.0/24',
+            proto: 6,
+            portMin: 443,
+            portMax: 443,
+            honeypotAddr: '10.40.0.99',
+            honeypotPort: 8443,
+            fallback: 0,
+          },
+        ],
       },
       notAfter,
       30_000,
@@ -830,9 +878,9 @@ describe('AdminNodeClient against real anchord', () => {
     expect(freezes[0].policy?.sendIcmp).toBe(true);
     const redirects = (await admin.client.listRedirects()).entries;
     expect(redirects).toHaveLength(1);
-    expect(redirects[0].policy?.honeypotPort).toBe(8443);
+    expect(redirects[0].policy?.rules[0]?.honeypotPort).toBe(8443);
 
-    await holding(Capability.CAPABILITY_POLICY);
+    await holding(Capability.CAPABILITY_DEFENSE);
     await admin.client.deleteTarpit(peer, 30_000);
     await admin.client.deleteMirage(peer, 30_000);
     await admin.client.deleteFreezeEgress(peer, 30_000);

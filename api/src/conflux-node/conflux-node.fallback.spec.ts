@@ -413,6 +413,7 @@ describe('node fallback DTOs and PATCH updates', () => {
     const view = toNodeView({
       ...GENESIS_NODE,
       dataNode: false,
+      defense: false,
       dataZone: null,
       dataS3Endpoint: null,
       description: '',

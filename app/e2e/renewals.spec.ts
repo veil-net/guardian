@@ -3,7 +3,7 @@ import { readFile } from "node:fs/promises"
 import { asRole, chooseRealm, expect, nodeSheet, tableRows, test } from "./fixtures"
 
 test.beforeEach(async ({ page }) => {
-  await page.goto("/protect/renewals")
+  await page.goto("/network/renewals")
 })
 
 test("lists the record newest first, twenty to a page", async ({ page }) => {
@@ -20,10 +20,10 @@ test("filters by outcome and realm, kept in the address", async ({ page }) => {
   await page.getByRole("tab", { name: "Refused" }).click()
   await expect(tableRows(page)).toHaveCount(4)
   await expect(tableRows(page).filter({ hasText: "token belongs to this node but names anchor" })).toHaveCount(1)
-  await expect(page).toHaveURL(/\/protect\/renewals\?outcome=refused$/)
+  await expect(page).toHaveURL(/\/network\/renewals\?outcome=refused$/)
 
   await chooseRealm(page, "field")
-  await expect(page).toHaveURL(/\/protect\/renewals\?outcome=refused&realm=field$/)
+  await expect(page).toHaveURL(/\/network\/renewals\?outcome=refused&realm=field$/)
   await expect(tableRows(page)).toHaveCount(3)
   await page.reload()
   await expect(page.getByRole("tab", { name: "Refused" })).toHaveAttribute("aria-selected", "true")
@@ -86,7 +86,7 @@ test("reads older entries a page at a time, merging every realm's in order", asy
     url.searchParams.set("limit", "10")
     await route.continue({ url: url.toString() })
   })
-  await page.goto("/protect/renewals")
+  await page.goto("/network/renewals")
 
   const older = page.getByRole("button", { name: "Load older" })
   const entries = async () => Number((await page.getByText(/^Showing \d+–\d+ of \d+$/).textContent())!.split(" ").at(-1))
@@ -112,7 +112,7 @@ test("a realm in scope reads that realm's record alone", async ({ page }) => {
     const path = new URL(r.url()).pathname
     if (path.endsWith("/renewals/history")) asked.push(path)
   })
-  await page.goto("/protect/renewals?realm=office")
+  await page.goto("/network/renewals?realm=office")
   await expect(page.getByText(/^Showing \d+–\d+ of \d+$/)).toBeVisible()
   expect([...new Set(asked)]).toEqual(["/api/guardian/realms/office/renewals/history"])
 })
@@ -124,7 +124,7 @@ test("Load older reads the next page of the realm the record stops at, and no ot
     url.searchParams.set("limit", "10")
     await route.continue({ url: url.toString() })
   })
-  await page.goto("/protect/renewals")
+  await page.goto("/network/renewals")
   const older = page.getByRole("button", { name: "Load older" })
   await expect(older).toBeVisible()
   const pages: string[] = []
@@ -155,7 +155,7 @@ test("the last day at a glance, and each outcome as a dot and its word", async (
   await expect(tableRows(page).first().locator("td").nth(2)).toHaveText("Refused")
   // The refused figure leads to them.
   await day.getByRole("button", { name: "Show refused" }).click()
-  await expect(page).toHaveURL(/\/protect\/renewals\?outcome=refused$/)
+  await expect(page).toHaveURL(/\/network\/renewals\?outcome=refused$/)
   await expect(tableRows(page)).toHaveCount(4)
 })
 
@@ -165,7 +165,7 @@ test("a user is told the record is an auditor's, with no figures from it", async
   await page.goto("about:blank")
   const asked: string[] = []
   page.on("request", (r) => asked.push(new URL(r.url()).pathname))
-  await page.goto("/protect/renewals")
+  await page.goto("/network/renewals")
   await expect(page.getByText("Manager role required")).toBeVisible()
   await expect(page.getByRole("region", { name: "Last 24 hours" })).toHaveCount(0)
   expect(asked.filter((p) => p.startsWith("/api/guardian/") && p.includes("/renewals"))).toEqual([])

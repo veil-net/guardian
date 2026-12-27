@@ -6,13 +6,13 @@ import { Card } from "@/components/ui/card"
 import { agentHref } from "@/components/console/agent/params"
 
 /** The Agent page's Setup, open at the plan and report's task. */
-export const planTaskSetup = () => agentHref({ tab: "setup", task: "quantum-safety" })
+export const planTaskSetup = () => agentHref({ tab: "setup", task: "quantum-safety" }, "pqc")
 
 /**
  * A way to set the agent up where it would add something: a title, one line
  * and "Set up the agent", as a card of its own or a row inside a panel
  * (`inset`). Discover's plan and reports send an admin to the plan's task
- * (the default); Protect's overview to Setup, as its one action (`primary`).
+ * (the default); secondary links may point to Setup directly (`primary`).
  */
 export function AgentSetupCard({
   title,
