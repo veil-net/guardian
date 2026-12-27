@@ -239,6 +239,55 @@ test.describe("unified resource scoping", () => {
     await expect(page.getByText("Admin role required")).toBeVisible()
   })
 
+  test("dual-role scoped manager + auditor gets read-all-realms while keeping writes scoped to memberships", async ({
+    page,
+  }) => {
+    await asRole(page, "scoped-manager")
+    let memberships: { realmId: string; realmName: string; access: "operator" | "viewer" }[] = [
+      { realmId: "lab", realmName: "lab", access: "operator" },
+    ]
+    await page.route("**/api/guardian/auth/me", async (route) => {
+      const base = await (await route.fetch()).json()
+      await route.fulfill({
+        json: {
+          ...base,
+          roles: ["guardian-manager", "guardian-auditor"],
+          realmScope: "specific",
+          memberships,
+        },
+      })
+    })
+
+    // can.readsEveryone is true -> CredentialCard ("Guardian credential & quota") renders on /overview.
+    await page.goto("/overview")
+    await expect(page.getByRole("heading", { level: 1, name: "Overview" })).toBeVisible()
+    await expect(page.getByText("Guardian credential & quota")).toBeVisible()
+
+    // can.discoverGlobal is true -> Export menu offers all-realms CycloneDX CBOM.
+    await page.goto("/discover/inventory")
+    await expect(page.getByRole("heading", { level: 1, name: "Inventory" })).toBeVisible()
+    await page.getByRole("button", { name: "Export" }).click()
+    await expect(page.getByRole("menuitem", { name: /CycloneDX CBOM.*all realms/ })).toBeVisible()
+    await page.keyboard.press("Escape")
+
+    // Writes stay scoped to memberships: operator on lab can commission there.
+    await page.goto("/network/realms/lab")
+    await expect(page.getByRole("heading", { level: 1, name: "lab" })).toBeVisible()
+    await expect(page.getByRole("button", { name: "Commission node" })).toBeVisible()
+
+    // Operator on another realm only -> canOperateAnyRealm is true, but canOperateRealm("lab") is false.
+    memberships = [{ realmId: "other-realm", realmName: "other-realm", access: "operator" }]
+    await page.goto("/network/realms/lab")
+    await expect(page.getByRole("heading", { level: 1, name: "lab" })).toBeVisible()
+    await expect(page.getByRole("button", { name: "Commission node" })).toHaveCount(0)
+
+    // Viewer-only membership revokes write ability globally while keeping readsEveryone.
+    memberships = [{ realmId: "lab", realmName: "lab", access: "viewer" }]
+    await page.goto("/overview")
+    await expect(page.getByText("Guardian credential & quota")).toBeVisible()
+    await expect(page.getByRole("button", { name: "Commission node" })).toHaveCount(0)
+  })
+
   test("restricts guardian-auditor to Audit, Discover, Manage, and Policies/JIT read-only without Protect ops or Stack", async ({
     page,
   }) => {

@@ -131,6 +131,7 @@ export function useOperator(options?: { poll?: boolean; includeOutsider?: boolea
   const isManager = role === "admin" || role === "manager"
   const isAuditorOnly = role === "auditor"
   const isUserOnly = role === "user"
+  const hasAuditorRole = me.data ? me.data.roles.includes("guardian-auditor") : isAuditorOnly
   const realmScope: HumanRealmScope =
     me.data?.realmScope && me.data.realmScope !== "own-created"
       ? (me.data.realmScope as HumanRealmScope)
@@ -168,14 +169,14 @@ export function useOperator(options?: { poll?: boolean; includeOutsider?: boolea
        * Manage product (Admin + Auditor read-only + every Manager, for the realms they operate). Always enabled.
        */
       manage: isAdmin || isAuditorOnly || role === "manager",
-      /** Reads every account, service account and record whole (Admin + Auditor); a Manager reads their own reach. */
-      readsEveryone: isAdmin || isAuditorOnly,
+      /** Reads every account, service account and record whole (Admin + Auditor, including dual-role Manager + Auditor); a Manager reads their own reach. */
+      readsEveryone: isAdmin || hasAuditorRole,
       /** Creates and changes people and service accounts: Admin everywhere, a Manager in the realms they operate. */
       people: isAdmin || (role === "manager" && canOperateAnyRealm),
       /** Discovery product (Admin + Auditor + Manager). */
       discover: isAdmin || isAuditorOnly || isManager,
-      /** Cross-realm reports (Admin + Auditor + all-realms Manager). */
-      discoverGlobal: isAdmin || isAuditorOnly || (role === "manager" && !scopedManager),
+      /** Cross-realm reports (Admin + Auditor + all-realms Manager, including dual-role scoped Manager + Auditor). */
+      discoverGlobal: isAdmin || hasAuditorRole || (role === "manager" && !scopedManager),
       /** Defence product (Admin + Auditor read-only + Manager + User for Intrusion Agent). */
       defense: isAdmin || isAuditorOnly || isManager || isUserOnly,
       /** Defence protections/nodes read access (Admin + Auditor + Manager). */
