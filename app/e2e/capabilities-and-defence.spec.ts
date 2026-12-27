@@ -824,6 +824,31 @@ test.describe("capabilities, Defence, split MCP agents, and self-sufficient dial
               ttlPct: 100,
               catches24h: 0,
             },
+            {
+              id: "cli-wire:office:dns-canary:unlabeled",
+              nodeId: "",
+              nodeName: "Realm-wide",
+              realmId: "office",
+              kind: "canary",
+              layer: "active",
+              scope: "realm",
+              title: "Unlabeled realm-wide CLI DNS canary",
+              source: "cli",
+              managed: false,
+              cliScope: "overlay",
+              cliInspectCmd: "conflux dns",
+              status: "active",
+              target: "cli-unlabeled.internal",
+              config: [
+                { k: "Policy ID", v: "realm-dns" },
+                { k: "Reason", v: "dns-canary" },
+                { k: "Source", v: "Overlay CLI" },
+              ],
+              notAfter: null,
+              ttlLabel: "Persistent",
+              ttlPct: 100,
+              catches24h: 0,
+            },
           ],
           catches: [
             {
@@ -999,11 +1024,12 @@ test.describe("capabilities, Defence, split MCP agents, and self-sufficient dial
     await expect(dnsPolicyIdSheet).not.toContainText("Realm-wide CLI DNS canary")
     await page.keyboard.press("Escape")
 
-    // (f) unmatched dns-canary catch does NOT fall back to realm-wide cli-wire binding with its own ruleIds.
+    // (f) unmatched dns-canary catch does NOT fall back to realm-wide cli-wire bindings (labeled or unlabeled).
     await catchesBox.getByRole("button", { name: /Unmatched DNS canary catch/ }).click()
     const dnsUnmatchedSheet = page.locator("[data-slot=sheet-content]")
     await expect(dnsUnmatchedSheet).toBeVisible()
     await expect(dnsUnmatchedSheet).not.toContainText("Realm-wide CLI DNS canary")
+    await expect(dnsUnmatchedSheet).not.toContainText("Unlabeled realm-wide CLI DNS canary")
     await expect(dnsUnmatchedSheet).not.toContainText("DNS canary (corp-dns)")
     await page.keyboard.press("Escape")
   })
