@@ -91,6 +91,7 @@ export class ConfluxController {
     const file = this.conflux.find(name);
 
     res.setHeader('ETag', `"${file.sha256}"`);
+    res.setHeader('Cache-Control', 'private, no-transform, must-revalidate');
     // Express compares `If-None-Match` with the ETag just set; Nest pipes a
     // `StreamableFile` without asking, so the 304 has to be answered here.
     if (req.fresh) {

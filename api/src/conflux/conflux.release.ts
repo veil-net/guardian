@@ -55,9 +55,10 @@ export const CONFLUX_DOWNLOADS =
 
 /**
  * The two channels: `latest` is conflux's release (built from its `main`, with
- * anchor's `latest` embedded), `dev-latest` its dev build (from its `dev`, with
- * anchor's `dev-latest`). A deployment runs the first, the production release, unless
- * `setup.sh` was told the second (`--channel dev-latest`).
+ * anchor's `latest` embedded), `dev-latest` its dev build (built from its `main`
+ * or another branch, with anchor's `dev-latest` embedded). A deployment runs the
+ * first, the production release, unless `setup.sh` was told the second
+ * (`--channel dev-latest`).
  */
 export const CHANNELS = ['latest', 'dev-latest'] as const;
 export type Channel = (typeof CHANNELS)[number];
@@ -605,11 +606,13 @@ export async function verifyRelease(
     return false;
   }
   const builds = buildsOf(doc);
+  const sums = doc.assets.filter((a) => a.name === SUMS);
   if (
     doc.id !== release.id ||
     doc.tag_name !== release.tag ||
     doc.target_commitish !== release.commit ||
     doc.published_at !== release.publishedAt ||
+    sums.length === 0 ||
     !builds.some((a) => a.name === HOST_BUILD) ||
     !Array.isArray(release.assets) ||
     builds.length !== release.assets.length
@@ -617,10 +620,7 @@ export async function verifyRelease(
     return false;
   }
   const hashes = await hashed;
-  for (const listed of [
-    ...doc.assets.filter((a) => a.name === SUMS),
-    ...builds,
-  ]) {
+  for (const listed of [...sums, ...builds]) {
     const digest = digestOf(listed);
     if (!digest || hashes.get(listed.name) !== digest) return false;
     if (listed.name === SUMS) continue;

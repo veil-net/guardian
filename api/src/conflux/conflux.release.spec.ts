@@ -589,6 +589,21 @@ describe('conflux releases', () => {
       ).resolves.toBe(false);
     });
 
+    it('is not, when the release document omits SHA256SUMS', async () => {
+      publish();
+      const release = await stage();
+      writeFileSync(join(dir, 'set', 'SHA256SUMS'), 'tampered\n');
+      const listed = await doc();
+      const withoutSums: ReleaseDocument = {
+        ...listed,
+        assets: listed.assets.filter((a) => a.name !== 'SHA256SUMS'),
+      };
+
+      await expect(
+        verifyRelease(join(dir, 'set'), release, withoutSums),
+      ).resolves.toBe(false);
+    });
+
     it('is not, once the channel has moved to another release', async () => {
       publish();
       const release = await stage();

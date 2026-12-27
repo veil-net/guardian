@@ -66,6 +66,9 @@ describe('ConfluxController', () => {
 
     expect(res.status).toBe(200);
     expect(res.headers.etag).toBe(`"${sha256}"`);
+    expect(res.headers['cache-control']).toBe(
+      'private, no-transform, must-revalidate',
+    );
     expect(res.headers['content-type']).toBe('application/octet-stream');
     expect(res.headers['content-length']).toBe('7');
     expect(res.headers['content-disposition']).toBe(
@@ -80,6 +83,9 @@ describe('ConfluxController', () => {
       .set('If-None-Match', `"${sha256}"`);
 
     expect(res.status).toBe(304);
+    expect(res.headers['cache-control']).toBe(
+      'private, no-transform, must-revalidate',
+    );
     expect(res.headers['content-length']).toBeUndefined();
   });
 
