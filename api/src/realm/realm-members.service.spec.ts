@@ -61,9 +61,13 @@ describe('RealmMembersService', () => {
     sourceAddr: '127.0.0.1',
   };
 
+  const withAccountTurn = jest.fn(<T>(_subject: string, fn: () => Promise<T>) =>
+    fn(),
+  );
+
   it('refuses assigning scoped managers to the depth-0 root guardian realm', async () => {
     const db = fakeDb([[{ id: 'root-id', depth: 0, status: 'active' }]]);
-    const accounts = { one: jest.fn() };
+    const accounts = { one: jest.fn(), withAccountTurn };
     const svc = new RealmMembersService(db as never, accounts as never);
 
     await expect(
@@ -75,6 +79,7 @@ describe('RealmMembersService', () => {
   it('refuses allocating a non-manager account to a sub-realm', async () => {
     const db = fakeDb([[{ id: 'sub-1', depth: 1, status: 'active' }]]);
     const accounts = {
+      withAccountTurn,
       one: jest.fn().mockResolvedValue({
         id: 'u-aud',
         username: 'ops-aud',
@@ -168,18 +173,28 @@ describe('RealmMembersService', () => {
         },
       ],
     ]);
-    const accounts = { one: jest.fn(), remove: jest.fn() };
+    const deleted = jest.fn();
+    const accounts = {
+      one: jest.fn(),
+      remove: jest.fn(
+        async (_id: string, _actor: Actor, within?: () => Promise<void>) => {
+          await within?.();
+          deleted();
+        },
+      ),
+    };
     const svc = new RealmMembersService(db as never, accounts as never);
 
     await expect(
       svc.deleteScopedAccount('sub-1', 'u-shared', actor),
     ).rejects.toThrow(ConflictException);
-    expect(accounts.remove).not.toHaveBeenCalled();
+    expect(deleted).not.toHaveBeenCalled();
   });
 
   describe('a member’s AI agent', () => {
     /** Accounts, which bring a member's agent down to what they now hold. */
     const accountsWith = (one?: Record<string, unknown>) => ({
+      withAccountTurn,
       one: jest.fn().mockResolvedValue(one),
       followAgent: jest.fn(() => Promise.resolve()),
     });
@@ -278,14 +293,22 @@ describe('RealmMembersService', () => {
         externalAuditor: false,
         protected: null,
       }),
-      remove: jest.fn().mockResolvedValue(undefined),
+      remove: jest.fn(
+        async (_id: string, _actor: Actor, within?: () => Promise<void>) => {
+          await within?.();
+        },
+      ),
     };
     const svc = new RealmMembersService(db as never, accounts as never);
 
     await expect(
       svc.deleteScopedAccount('sub-1', 'u-only', actor),
     ).resolves.toBeUndefined();
-    expect(accounts.remove).toHaveBeenCalledWith('u-only', actor);
+    expect(accounts.remove).toHaveBeenCalledWith(
+      'u-only',
+      actor,
+      expect.any(Function),
+    );
   });
 
   it('provisionAccount rolls back via rollbackCreatedUser (direct Keycloak delete) when DB transaction fails', async () => {
@@ -330,5 +353,186 @@ describe('RealmMembersService', () => {
 
     expect(accounts.rollbackCreatedUser).toHaveBeenCalledWith('u-orphan');
     expect(accounts.remove).not.toHaveBeenCalled();
+  });
+
+  describe('serialization against concurrent AccountsService changes', () => {
+    it('re-checks exclusive scoped membership inside AccountsService turn for resetPassword, update, and remove', async () => {
+      let role: GuardianRole = GuardianRole.Manager;
+      let realmScope: 'specific' | 'all' = 'specific';
+      const mutated = jest.fn();
+      const db = fakeDb([
+        [{ id: 'sub-1', depth: 1, status: 'active' }],
+        [
+          {
+            id: 'mem-1',
+            realmId: 'sub-1',
+            subject: 'u-scoped',
+            username: 'scoped',
+            access: 'operator',
+          },
+        ],
+        [{ id: 'sub-1', depth: 1, status: 'active' }],
+        [
+          {
+            id: 'mem-1',
+            realmId: 'sub-1',
+            subject: 'u-scoped',
+            username: 'scoped',
+            access: 'operator',
+          },
+        ],
+        [{ id: 'sub-1', depth: 1, status: 'active' }],
+        [
+          {
+            id: 'mem-1',
+            realmId: 'sub-1',
+            subject: 'u-scoped',
+            username: 'scoped',
+            access: 'operator',
+          },
+        ],
+      ]);
+
+      // Simulate an in-flight AccountsService turn promoting the user before
+      // each accounts.* mutation gets its turn.
+      const runInsideTurn = async <T>(
+        within: (() => Promise<void>) | undefined,
+        onPromote: () => void,
+        mutate: () => T,
+      ): Promise<T> => {
+        onPromote();
+        await within?.();
+        mutated();
+        return mutate();
+      };
+
+      const accounts = {
+        one: jest.fn().mockImplementation(() =>
+          Promise.resolve({
+            id: 'u-scoped',
+            username: 'scoped',
+            role,
+            realmScope,
+            externalAuditor: false,
+            protected: null,
+          }),
+        ),
+        resetPassword: jest.fn(
+          (_id: string, _actor: Actor, within?: () => Promise<void>) =>
+            runInsideTurn(
+              within,
+              () => {
+                role = GuardianRole.Admin;
+              },
+              () => ({ temporaryPassword: 'pw' }),
+            ),
+        ),
+        update: jest.fn(
+          (
+            _id: string,
+            _body: unknown,
+            _actor: Actor,
+            within?: () => Promise<void>,
+          ) =>
+            runInsideTurn(
+              within,
+              () => {
+                realmScope = 'all';
+              },
+              () => ({ id: 'u-scoped', enabled: false }),
+            ),
+        ),
+        remove: jest.fn(
+          (_id: string, _actor: Actor, within?: () => Promise<void>) =>
+            runInsideTurn(
+              within,
+              () => {
+                role = GuardianRole.Admin;
+              },
+              () => undefined,
+            ),
+        ),
+      };
+
+      const svc = new RealmMembersService(db as never, accounts as never);
+
+      await expect(
+        svc.resetScopedAccountPassword('sub-1', 'u-scoped', actor),
+      ).rejects.toThrow(ConflictException);
+
+      role = GuardianRole.Manager;
+      realmScope = 'specific';
+      await expect(
+        svc.setScopedAccountEnabled('sub-1', 'u-scoped', false, actor),
+      ).rejects.toThrow(ConflictException);
+
+      role = GuardianRole.Manager;
+      realmScope = 'specific';
+      await expect(
+        svc.deleteScopedAccount('sub-1', 'u-scoped', actor),
+      ).rejects.toThrow(ConflictException);
+
+      expect(mutated).not.toHaveBeenCalled();
+    });
+
+    it('serializes add() inside AccountsService.withAccountTurn so a concurrent role promotion is observed before insert', async () => {
+      let role: GuardianRole = GuardianRole.Manager;
+      const inserted = jest.fn();
+      const db = {
+        select: () => ({
+          from: () => ({
+            where: () => ({
+              limit: () =>
+                Promise.resolve([{ id: 'sub-1', depth: 1, status: 'active' }]),
+            }),
+          }),
+        }),
+        transaction: () => {
+          inserted();
+          return Promise.resolve({
+            id: 'mem-1',
+            realmId: 'sub-1',
+            subject: 'u-1',
+            username: 'mo',
+            access: 'operator',
+            addedBySubject: actor.subject,
+            addedByUsername: actor.username,
+            addedAt: new Date(),
+            removedAt: null,
+          });
+        },
+      };
+      const accounts = {
+        withAccountTurn: jest.fn(
+          async <T>(_subject: string, fn: () => Promise<T>): Promise<T> => {
+            // In-flight AccountsService.update promotes u-1 to Admin before this turn runs.
+            role = GuardianRole.Admin;
+            return fn();
+          },
+        ),
+        one: jest.fn().mockImplementation(() =>
+          Promise.resolve({
+            id: 'u-1',
+            username: 'mo',
+            role,
+            realmScope: 'all',
+            externalAuditor: false,
+            protected: null,
+          }),
+        ),
+        followAgent: jest.fn().mockResolvedValue(undefined),
+      };
+
+      const svc = new RealmMembersService(db as never, accounts as never);
+
+      await expect(
+        svc.add('sub-1', { subject: 'u-1', access: 'operator' }, actor),
+      ).rejects.toThrow(ConflictException);
+      expect(accounts.withAccountTurn).toHaveBeenCalledWith(
+        'u-1',
+        expect.any(Function),
+      );
+      expect(inserted).not.toHaveBeenCalled();
+    });
   });
 });

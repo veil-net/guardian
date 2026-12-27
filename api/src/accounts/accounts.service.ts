@@ -445,6 +445,15 @@ export class AccountsService
   }
 
   /**
+   * Serializes a caller's check-and-mutate sequence on `subject` inside
+   * `AccountsService`'s change turn so a concurrent role or scope change
+   * (`update`, `remove`, etc.) cannot race between the check and the write.
+   */
+  withAccountTurn<T>(_subject: string, fn: () => Promise<T>): Promise<T> {
+    return this.changes.run(fn);
+  }
+
+  /**
    * Direct Keycloak cleanup used when a downstream Postgres transaction fails
    * immediately after `create()` (so rollback never depends on Postgres being
    * reachable). Never throws; logs loudly if Keycloak deletion also fails.
