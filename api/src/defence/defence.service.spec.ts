@@ -11,6 +11,7 @@ import {
   ListDefenceProtectionsQueryDto,
 } from './defence.dto';
 import {
+  ACTIVE_DEFENSE_POLICY_REASONS,
   buildDefenceBindings,
   buildDefenceOverview,
   DefenceService,
@@ -2182,11 +2183,13 @@ describe('buildDefenceOverview', () => {
       adminNodes as never,
     );
 
+    const beforeMs = Date.now();
     const out = await svc.catches(['00000000-0000-4000-8000-0000000000aa'], {
       realm: '00000000-0000-4000-8000-0000000000aa',
       node: '00000000-0000-4000-8000-000000000001',
       limit: 25,
     });
+    const afterMs = Date.now();
     expect(out.catches).toHaveLength(1);
     expect(out.catches[0]).toMatchObject({
       id: 'cat-77',
@@ -2205,17 +2208,25 @@ describe('buildDefenceOverview', () => {
     const whereQuery = dialect.sqlToQuery(
       (where.mock.calls as unknown[][])[0]?.[0] as SQL,
     );
-    expect(whereQuery.sql).toContain('"refusal_records"."realm_id" in');
-    expect(whereQuery.params).toContain('00000000-0000-4000-8000-0000000000aa');
-    expect(whereQuery.sql).toContain('"refusal_records"."node_id" =');
-    expect(whereQuery.params).toContain('00000000-0000-4000-8000-000000000001');
-    expect(whereQuery.sql).toContain('"refusal_records"."start_time" >=');
-    expect(whereQuery.sql).toContain('"refusal_records"."stage" =');
-    expect(whereQuery.params).toContain('host_defense');
-    expect(whereQuery.params).toContain('policy');
-    expect(whereQuery.sql).toContain('"refusal_records"."reason" in');
-    expect(whereQuery.params).toContain('tarpit');
-    expect(whereQuery.params).toContain('dns-canary');
+    const reasonPlaceholders = ACTIVE_DEFENSE_POLICY_REASONS.map(
+      (_, i) => `$${i + 4}`,
+    ).join(', ');
+    const realmParamIdx = ACTIVE_DEFENSE_POLICY_REASONS.length + 4;
+    const nodeParamIdx = realmParamIdx + 1;
+    expect(whereQuery.sql).toBe(
+      `("refusal_records"."start_time" >= $1 and ("refusal_records"."stage" = $2 or ("refusal_records"."stage" = $3 and "refusal_records"."reason" in (${reasonPlaceholders}))) and "refusal_records"."realm_id" in ($${realmParamIdx}) and "refusal_records"."node_id" = $${nodeParamIdx})`,
+    );
+    const sinceMs = Date.parse(whereQuery.params[0] as string);
+    expect(sinceMs).toBeGreaterThanOrEqual(beforeMs - 86_400_000);
+    expect(sinceMs).toBeLessThanOrEqual(afterMs - 86_400_000);
+    expect(whereQuery.params).toEqual([
+      whereQuery.params[0],
+      'host_defense',
+      'policy',
+      ...ACTIVE_DEFENSE_POLICY_REASONS,
+      '00000000-0000-4000-8000-0000000000aa',
+      '00000000-0000-4000-8000-000000000001',
+    ]);
 
     // Empty readableRealms short-circuits with zero DB queries.
     select.mockClear();
@@ -2751,6 +2762,13 @@ describe('buildDefenceOverview', () => {
     expect(orderBy).toHaveBeenCalledTimes(1);
     const orderArgs = (orderBy.mock.calls as unknown[][])[0] ?? [];
     expect(orderArgs).toHaveLength(2);
+    const dialect = new PgDialect();
+    expect(dialect.sqlToQuery(orderArgs[0] as SQL).sql).toBe(
+      '"refusal_records"."start_time" desc',
+    );
+    expect(dialect.sqlToQuery(orderArgs[1] as SQL).sql).toBe(
+      '"refusal_records"."id" desc',
+    );
 
     // 2. stage: 'host_defense' with reason: null and ruleId colliding with overlay tarpit stays 'host-defense'.
     const out = buildDefenceOverview(

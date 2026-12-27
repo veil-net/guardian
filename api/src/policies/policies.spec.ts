@@ -18,7 +18,12 @@ import type { Actor } from '../common/actor';
 import { Reason, reasonToJSON } from '../anchor/gen/anchor/v1/common';
 import { GuardianRole, type GuardianPrincipal } from '../auth/roles';
 import type { Database } from '../database/database.module';
-import type { RealmPolicyRow, RealmPolicyStatus } from '../database/schema';
+import {
+  nodes,
+  realms,
+  type RealmPolicyRow,
+  type RealmPolicyStatus,
+} from '../database/schema';
 import type { AdminNodeClient } from '../observability/admin-node.client';
 import type { AdminNodeService } from '../observability/admin-node.service';
 import type { ControlEventsService } from '../realm-control/control-events.service';
@@ -2159,33 +2164,41 @@ describe('PoliciesService lease renewal lifecycle, mid-pass expiry, and SQL narr
     expect(where).toHaveBeenCalledTimes(1);
 
     const dialect = new PgDialect();
-    const join1 = dialect.sqlToQuery(
-      (innerJoin.mock.calls as unknown[][])[0]?.[1] as SQL,
+    const joinCalls = innerJoin.mock.calls as unknown[][];
+    expect(joinCalls[0]?.[0]).toBe(realms);
+    const join1 = dialect.sqlToQuery(joinCalls[0]?.[1] as SQL);
+    expect(join1.sql).toBe(
+      '("realms"."id" = "realm_policies"."realm_id" and "realms"."status" = $1)',
     );
-    expect(join1.sql).toContain('"realms"."status" =');
-    expect(join1.params).toContain('active');
+    expect(join1.params).toEqual(['active']);
 
-    const join2 = dialect.sqlToQuery(
-      (innerJoin.mock.calls as unknown[][])[1]?.[1] as SQL,
+    expect(joinCalls[1]?.[0]).toBe(nodes);
+    const join2 = dialect.sqlToQuery(joinCalls[1]?.[1] as SQL);
+    expect(join2.sql).toBe(
+      '("nodes"."id" = "realm_policies"."target_node_id" and "nodes"."status" = $1)',
     );
-    expect(join2.sql).toContain('"nodes"."status" =');
-    expect(join2.params).toContain('active');
+    expect(join2.params).toEqual(['active']);
 
     const whereQuery = dialect.sqlToQuery(
       (where.mock.calls as unknown[][])[0]?.[0] as SQL,
     );
-    expect(whereQuery.sql).toContain('"realm_policies"."status" =');
-    expect(whereQuery.sql).toContain('"realm_policies"."kind" in');
-    for (const kind of ACTIVE_DEFENSE_KINDS) {
-      expect(whereQuery.params).toContain(kind);
-    }
-    expect(whereQuery.sql).toContain('"realm_policies"."not_after" is null');
-    expect(whereQuery.sql).toContain('"realm_policies"."published_at" is null');
-    expect(whereQuery.sql).toContain('"realm_policies"."published_at" <=');
-    expect(whereQuery.sql).toMatch(
-      /"realm_policies"\."not_after" > "realm_policies"\."published_at" \+ \(\$\d+ \* interval '1 millisecond'\)/,
+    const kindPlaceholders = ACTIVE_DEFENSE_KINDS.map(
+      (_, i) => `$${i + 2}`,
+    ).join(', ');
+    const nowIdx = ACTIVE_DEFENSE_KINDS.length + 2;
+    const staleIdx = nowIdx + 1;
+    const leaseIdx = nowIdx + 2;
+    const staleBefore = new Date(now.getTime() - ACTIVE_DEFENSE_RENEW_AFTER_MS);
+    expect(whereQuery.sql).toBe(
+      `("realm_policies"."status" = $1 and "realm_policies"."kind" in (${kindPlaceholders}) and ("realm_policies"."not_after" is null or "realm_policies"."not_after" > $${nowIdx}) and ("realm_policies"."published_at" is null or "realm_policies"."published_at" <= $${staleIdx}) and ("realm_policies"."not_after" is null or "realm_policies"."published_at" is null or "realm_policies"."not_after" > "realm_policies"."published_at" + ($${leaseIdx} * interval '1 millisecond')))`,
     );
-    expect(whereQuery.params).toContain(ACTIVE_DEFENSE_WIRE_LEASE_MS);
+    expect(whereQuery.params).toEqual([
+      'active',
+      ...ACTIVE_DEFENSE_KINDS,
+      now.toISOString(),
+      staleBefore.toISOString(),
+      ACTIVE_DEFENSE_WIRE_LEASE_MS,
+    ]);
   });
 
   it('handles legacy short-TTL skip, publishedAt null, per-row isolation, !consoleActs, stopping, and PUT clearing notAfter', async () => {
