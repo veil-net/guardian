@@ -12,7 +12,7 @@ import {
   type ServiceError,
 } from '@grpc/grpc-js';
 import { BinaryWriter } from '@bufbuild/protobuf/wire';
-import type { SQL } from 'drizzle-orm';
+import { is, SQL } from 'drizzle-orm';
 import { PgDialect } from 'drizzle-orm/pg-core';
 
 import type { Actor } from '../common/actor';
@@ -232,6 +232,7 @@ function makeHarness(
       patch: Partial<RealmPolicyRow>,
       allowedStatuses?: readonly RealmPolicyStatus[],
       expectedUpdatedAt?: Date,
+      extraWhere?: SQL,
     ) => Promise<RealmPolicyRow | null>;
   };
   jest.spyOn(repo, 'sweepExpiredInDb').mockResolvedValue(0);
@@ -324,10 +325,11 @@ function makeHarness(
       else rows.push(row);
       return Promise.resolve(row);
     });
+  const dialect = new PgDialect();
   jest
     .spyOn(repo, 'updateRow')
     .mockImplementation(
-      (policyId, patch, allowedStatuses, expectedUpdatedAt) => {
+      (policyId, patch, allowedStatuses, expectedUpdatedAt, extraWhere) => {
         const idx = rows.findIndex((r) => r.id === policyId);
         if (idx < 0) return Promise.resolve(null);
         const allowed = allowedStatuses ?? ['active', 'paused', 'expired'];
@@ -338,6 +340,31 @@ function makeHarness(
           rows[idx].updatedAt.getTime() !== expectedUpdatedAt.getTime()
         ) {
           return Promise.resolve(null);
+        }
+        if (extraWhere) {
+          const query = dialect.sqlToQuery(extraWhere);
+          // Match removeUnlocked's CAS predicate: status = 'expired' OR (status = $2 AND updated_at = $3)
+          if (
+            query.sql ===
+            '("realm_policies"."status" = $1 or ("realm_policies"."status" = $2 and "realm_policies"."updated_at" = $3))'
+          ) {
+            const [expiredStatus, expectedStatus, expectedTs] = query.params;
+            const row = rows[idx];
+            const rowTs =
+              row.updatedAt instanceof Date
+                ? row.updatedAt.toISOString()
+                : String(row.updatedAt);
+            const expectedTsStr =
+              expectedTs instanceof Date
+                ? expectedTs.toISOString()
+                : String(expectedTs);
+            const ok =
+              row.status === expiredStatus ||
+              (row.status === expectedStatus && rowTs === expectedTsStr);
+            if (!ok) return Promise.resolve(null);
+          } else {
+            throw new Error(`Unhandled extraWhere SQL in harness: ${query.sql}`);
+          }
         }
         rows[idx] = { ...rows[idx], ...patch, updatedAt: new Date() };
         return Promise.resolve(rows[idx]);
@@ -2625,8 +2652,10 @@ describe('PoliciesService lease renewal lifecycle, mid-pass expiry, and SQL narr
         patch: Partial<RealmPolicyRow>,
         allowedStatuses?: readonly RealmPolicyStatus[],
         expectedUpdatedAt?: Date,
+        extraWhere?: SQL,
       ) => Promise<RealmPolicyRow | null>;
     };
+    const dialect = new PgDialect();
     const reconcileSpy = jest.spyOn(
       h.service as unknown as { reconcileWireToDb: () => Promise<void> },
       'reconcileWireToDb',
@@ -2639,7 +2668,20 @@ describe('PoliciesService lease renewal lifecycle, mid-pass expiry, and SQL narr
       h.service.remove(REALM_ID, created.id, ACTOR, true),
     ).rejects.toThrow('Policy changed concurrently; please reload and retry.');
     expect(reconcileSpy).toHaveBeenCalledTimes(1);
-    expect(updateSpy.mock.calls[0]?.[3]).toBeInstanceOf(Date);
+    expect(updateSpy.mock.calls[0]?.[3]).toBeUndefined();
+    const casWhere = updateSpy.mock.calls[0]?.[4];
+    expect(is(casWhere, SQL)).toBe(true);
+    expect(dialect.sqlToQuery(casWhere!).sql).toBe(
+      `("realm_policies"."status" = $1 or ("realm_policies"."status" = $2 and "realm_policies"."updated_at" = $3))`,
+    );
+
+    // updateRow throwing after wireDeleted must reconcile wire before rethrowing.
+    reconcileSpy.mockClear();
+    updateSpy.mockRejectedValueOnce(new Error('db write failed'));
+    await expect(
+      h.service.remove(REALM_ID, created.id, ACTOR, true),
+    ).rejects.toThrow('db write failed');
+    expect(reconcileSpy).toHaveBeenCalledTimes(1);
 
     // Expired row (wireDeleted === false) with no expectedUpdatedAt: sweepExpiredInDb
     // bumps updatedAt and sets status='expired', which must NOT fail remove().
@@ -2652,7 +2694,8 @@ describe('PoliciesService lease renewal lifecycle, mid-pass expiry, and SQL narr
     await expect(
       h.service.remove(REALM_ID, created.id, ACTOR, true),
     ).resolves.toMatchObject({ id: created.id, status: 'deleted', reached: 0 });
-    expect(updateSpy.mock.calls[1]?.[3]).toBeUndefined();
+    expect(updateSpy.mock.calls[2]?.[3]).toBeUndefined();
+    expect(is(updateSpy.mock.calls[2]?.[4], SQL)).toBe(true);
   });
 
   it('enforces createOnly pre-check/upsertActiveRow race, remove expectedUpdatedAt mismatch/CAS failure, and promoteToBlock concurrent-edit reconcileWireToDb', async () => {

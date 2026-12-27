@@ -20,6 +20,7 @@ import {
   ne,
   or,
   sql,
+  type SQL,
 } from 'drizzle-orm';
 
 import {
@@ -808,26 +809,48 @@ export class PoliciesService
     }
 
     const deletedAt = new Date();
-    const casUpdatedAt =
-      expectedUpdatedAt ??
-      (wireDeleted && existing.updatedAt instanceof Date
-        ? existing.updatedAt
-        : undefined);
-    const updated = await this.updateRow(
-      existing.id,
-      {
-        status: 'deleted',
-        deletedAt,
-        deletedBySubject: actor.subject,
-        deletedByUsername: actor.username,
-        updatedBySubject: actor.subject,
-        updatedByUsername: actor.username,
-      },
-      ['active', 'paused', 'expired'],
-      casUpdatedAt,
-    );
+    // When expectedUpdatedAt is omitted, guard against concurrent edits/resumes
+    // on active, paused, and unswept-expired rows while still tolerating
+    // sweepExpiredInDb transitioning an active row to 'expired' mid-deleteOnWire.
+    const casWhere =
+      !expectedUpdatedAt && existing.updatedAt instanceof Date
+        ? or(
+            eq(realmPolicies.status, 'expired'),
+            and(
+              eq(realmPolicies.status, existing.status),
+              eq(realmPolicies.updatedAt, existing.updatedAt),
+            ),
+          )
+        : undefined;
+    let updated: RealmPolicyRow | null;
+    try {
+      updated = await this.updateRow(
+        existing.id,
+        {
+          status: 'deleted',
+          deletedAt,
+          deletedBySubject: actor.subject,
+          deletedByUsername: actor.username,
+          updatedBySubject: actor.subject,
+          updatedByUsername: actor.username,
+        },
+        ['active', 'paused', 'expired'],
+        expectedUpdatedAt,
+        casWhere,
+      );
+    } catch (dbError) {
+      if (wireDeleted) {
+        await this.reconcileWireToDb(
+          realmId,
+          kind,
+          existing.targetKey,
+          existing.spec,
+        );
+      }
+      throw dbError;
+    }
     if (!updated) {
-      if (wireDeleted || expectedUpdatedAt) {
+      if (wireDeleted || expectedUpdatedAt || casWhere) {
         if (wireDeleted) {
           await this.reconcileWireToDb(
             realmId,
@@ -1896,6 +1919,7 @@ export class PoliciesService
     patch: Partial<typeof realmPolicies.$inferInsert>,
     allowedStatuses?: readonly RealmPolicyStatus[],
     expectedUpdatedAt?: Date,
+    extraWhere?: SQL,
   ): Promise<RealmPolicyRow | null> {
     const statusCond = allowedStatuses
       ? inArray(realmPolicies.status, [...allowedStatuses])
@@ -1903,6 +1927,9 @@ export class PoliciesService
     const conds = [eq(realmPolicies.id, policyId), statusCond];
     if (expectedUpdatedAt) {
       conds.push(eq(realmPolicies.updatedAt, expectedUpdatedAt));
+    }
+    if (extraWhere) {
+      conds.push(extraWhere);
     }
     const [updated] = await this.db
       .update(realmPolicies)
