@@ -2520,7 +2520,14 @@ describe('buildDefenceOverview', () => {
 
     const db = makeQueuedDb([
       [],
-      [{ id: 'n-ws2', realmId: 'r-office', name: 'ws-2', anchorId: ANCHOR_WS2 }],
+      [
+        {
+          id: 'n-ws2',
+          realmId: 'r-office',
+          name: 'ws-2',
+          anchorId: ANCHOR_WS2,
+        },
+      ],
       [
         {
           realmId: 'r-office',

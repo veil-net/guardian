@@ -24,10 +24,7 @@ import type { AdminNodeService } from '../observability/admin-node.service';
 import type { ControlEventsService } from '../realm-control/control-events.service';
 import type { RealmControlService } from '../realm-control/realm-control.service';
 import { PoliciesController } from './policies.controller';
-import {
-  ACTIVE_DEFENSE_KINDS,
-  validatePolicySpec,
-} from './policies.dto';
+import { ACTIVE_DEFENSE_KINDS, validatePolicySpec } from './policies.dto';
 import {
   ACTIVE_DEFENSE_RENEW_AFTER_MS,
   ACTIVE_DEFENSE_WIRE_LEASE_MS,
