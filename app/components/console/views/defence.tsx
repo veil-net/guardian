@@ -92,6 +92,7 @@ import {
 } from "@/hooks/use-defence"
 import { useRefresh } from "@/hooks/use-refresh"
 import { useCreatePolicy, useDeletePolicy, useExtendPolicy } from "@/hooks/use-policies"
+import type { ApiPolicy } from "@/lib/guardian/api-types"
 import { isValidCidr } from "@/lib/guardian/control"
 import { ago, ftime, getNow, plural } from "@/lib/guardian/format"
 import { toneBadge, type Tone } from "@/lib/guardian/tone"
@@ -146,9 +147,51 @@ const SEVERITY_TONE: Record<ApiDefenceCatch["severity"], Tone> = {
 }
 
 const SAFE_BINDING_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/
-const NODE_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+const NODE_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
+const EXPIRING_SOON_MS = 30 * 60_000
 const catchCount = (n: number) => `${n} ${n === 1 ? "catch" : "catches"}`
 const utf8Bytes = (s: string) => new TextEncoder().encode(s).length
+
+function isRealmWideBinding(b: ApiDefenceBinding): boolean {
+  return !b.nodeId && (b.scope !== undefined ? b.scope === "realm" : b.nodeName === "Realm-wide")
+}
+
+function isUnresolvedNodeBinding(b: ApiDefenceBinding): boolean {
+  return !b.nodeId && !isRealmWideBinding(b)
+}
+
+function computeBindingTtl(
+  notAfter: string | null,
+  createdAt: string | undefined,
+  nowMs: number,
+): { status: "active" | "expiring"; ttlLabel: string; ttlPct: number } {
+  if (!notAfter) {
+    return { status: "active", ttlLabel: "Persistent", ttlPct: 100 }
+  }
+  const endMs = Date.parse(notAfter)
+  if (!Number.isFinite(endMs)) {
+    return { status: "active", ttlLabel: "Persistent", ttlPct: 100 }
+  }
+  const rem = endMs - nowMs
+  if (rem <= 0) {
+    return { status: "expiring", ttlLabel: "Expired", ttlPct: 0 }
+  }
+  const startMs = createdAt ? Date.parse(createdAt) : Number.NaN
+  const total = Number.isFinite(startMs) ? Math.max(1, endMs - startMs) : Math.max(1, rem)
+  const ttlPct = Math.max(0, Math.min(100, Math.round((rem / total) * 100)))
+  const mins = Math.ceil(rem / 60_000)
+  const ttlLabel =
+    mins < 60
+      ? `Ends in ${mins}m`
+      : mins < 1440
+        ? `Ends in ${Math.floor(mins / 60)}h ${mins % 60}m`
+        : `Ends in ${Math.floor(mins / 1440)}d`
+  return {
+    status: rem <= EXPIRING_SOON_MS ? "expiring" : "active",
+    ttlLabel,
+    ttlPct,
+  }
+}
 
 function defenceNodesOf(nodes: NodeView[]): NodeView[] {
   return nodes.filter((n) => n.defense && !n.revoked)
@@ -628,6 +671,13 @@ function DefenceProtectionsInner() {
     setSelectedSnapshot(null)
     setDeleteTarget(null)
   }
+  const [prevTab, setPrevTab] = React.useState(params.tab)
+  if (prevTab !== params.tab) {
+    setPrevTab(params.tab)
+    setSelectedId(null)
+    setSelectedSnapshot(null)
+    setDeleteTarget(null)
+  }
   const selectBinding = (b: ApiDefenceBinding) => {
     setSelectedId(b.id)
     setSelectedSnapshot(b)
@@ -640,9 +690,17 @@ function DefenceProtectionsInner() {
   const [prevParamQ, setPrevParamQ] = React.useState(params.q)
   if (params.q !== prevParamQ) {
     setPrevParamQ(params.q)
-    setSearchDraft(params.q)
+    if (searchDraft.trim() !== params.q) {
+      setSearchDraft(params.q)
+    }
   }
   const searchTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null)
+  React.useEffect(() => {
+    if (searchTimerRef.current !== null) {
+      clearTimeout(searchTimerRef.current)
+      searchTimerRef.current = null
+    }
+  }, [params.q])
   React.useEffect(
     () => () => {
       if (searchTimerRef.current !== null) clearTimeout(searchTimerRef.current)
@@ -655,7 +713,7 @@ function DefenceProtectionsInner() {
       searchTimerRef.current = null
     }
     setSearchDraft(next)
-    if (next !== params.q) set({ q: next })
+    if (next.trim() !== params.q.trim()) set({ q: next })
   }
   const handleSearchChange = (next: string) => {
     setSearchDraft(next)
@@ -723,9 +781,10 @@ function DefenceProtectionsInner() {
     selectedId !== null
       ? (items.find((b) => b.id === selectedId) ?? (selectedSnapshot?.id === selectedId ? selectedSnapshot : null))
       : null
+  const openUnresolvedNode = openBinding !== null && isUnresolvedNodeBinding(openBinding)
   const catchesQuery = useDefenceCatches(
     { realm: openBinding?.realmId, node: openBinding?.nodeId || undefined },
-    g.can.defenseRead && openBinding !== null,
+    g.can.defenseRead && openBinding !== null && !openUnresolvedNode,
   )
   const realmId = defaultDefenceRealmId(g)
 
@@ -768,12 +827,12 @@ function DefenceProtectionsInner() {
     },
   }
 
-  const hasFilters =
+  const hasActiveFilters =
     Boolean(params.q.trim()) ||
-    Boolean(searchDraft.trim()) ||
     Boolean(effectiveKind) ||
     (!isHostTab && effectiveSource !== "all") ||
     Boolean(validNode)
+  const hasFilters = hasActiveFilters || Boolean(searchDraft.trim())
   const clearFilters = () => {
     if (searchTimerRef.current !== null) {
       clearTimeout(searchTimerRef.current)
@@ -893,7 +952,7 @@ function DefenceProtectionsInner() {
           </div>
         ) : query.isPending ? (
           <Loading label={isHostTab ? "Loading host defence…" : "Loading active defence…"} shape="rows" lines={5} />
-        ) : items.length === 0 && !hasFilters ? (
+        ) : items.length === 0 && !hasActiveFilters ? (
           isHostTab ? (
             <EmptyState icon={<TerminalIcon />} title="No local host-defence bindings" className="py-12">
               Run <span className="font-mono text-foreground">conflux host-defense</span> on a node host to configure underlay listeners. Bindings are discovered automatically as read-only entries here.
@@ -987,7 +1046,7 @@ function DefenceProtectionsInner() {
                         ? "ascending"
                         : params.sort === "catches_desc"
                           ? "descending"
-                          : undefined
+                          : "none"
                     }
                   >
                     <button
@@ -998,9 +1057,9 @@ function DefenceProtectionsInner() {
                       Catches (24h)
                       {params.sort === "catches_asc" ? (
                         <ArrowUpIcon aria-hidden className="size-3" />
-                      ) : (
+                      ) : params.sort === "catches_desc" ? (
                         <ArrowDownIcon aria-hidden className="size-3" />
-                      )}
+                      ) : null}
                     </button>
                   </TableHead>
                   <TableHead className={cn(tableHead, "text-right")}>Actions</TableHead>
@@ -1152,8 +1211,23 @@ function DefenceProtectionsInner() {
           realmName={realmNameOf(openBinding.realmId)}
           catches={catchesQuery.data?.catches ?? []}
           catchesPending={catchesQuery.isPending}
+          catchesFetching={catchesQuery.isFetching}
           catchesError={catchesQuery.error}
           onRetryCatches={() => void catchesQuery.refetch()}
+          onExtended={(policy) => {
+            const ttl = computeBindingTtl(policy.notAfter, policy.createdAt, getNow())
+            setSelectedSnapshot((prev) =>
+              prev && prev.id === policy.id
+                ? {
+                    ...prev,
+                    notAfter: policy.notAfter,
+                    status: ttl.status,
+                    ttlLabel: ttl.ttlLabel,
+                    ttlPct: ttl.ttlPct,
+                  }
+                : prev,
+            )
+          }}
           canDelete={canDeleteBinding(openBinding)}
           onDelete={() => setDeleteTarget(openBinding)}
           onClose={clearSelected}
@@ -1237,8 +1311,10 @@ function ProtectionDetailSheet({
   realmName,
   catches,
   catchesPending,
+  catchesFetching,
   catchesError,
   onRetryCatches,
+  onExtended,
   canDelete,
   onDelete,
   onClose,
@@ -1247,8 +1323,10 @@ function ProtectionDetailSheet({
   realmName: string
   catches: ApiDefenceCatch[]
   catchesPending: boolean
+  catchesFetching: boolean
   catchesError: Error | null
   onRetryCatches: () => void
+  onExtended: (policy: ApiPolicy) => void
   canDelete: boolean
   onDelete: () => void
   onClose: () => void
@@ -1258,7 +1336,8 @@ function ProtectionDetailSheet({
   const [extendError, setExtendError] = React.useState("")
   const isCli = binding.source === "cli"
   const isOverlayCli = isCli && binding.cliScope === "overlay"
-  const isRealmWide = !binding.nodeId
+  const isRealmWide = isRealmWideBinding(binding)
+  const isUnresolvedNode = isUnresolvedNodeBinding(binding)
   const inspectCmd = binding.cliInspectCmd ?? "conflux host-defense"
   const removeCmd =
     binding.cliRemoveCmd ??
@@ -1278,7 +1357,8 @@ function ProtectionDetailSheet({
     }
     try {
       const next = new Date(Math.max(getNow(), parsed) + 3_600_000).toISOString()
-      await extend.mutateAsync({ policyId: binding.id, notAfter: next })
+      const updated = await extend.mutateAsync({ policyId: binding.id, notAfter: next })
+      onExtended(updated)
       g.flash(`Extended ${binding.title} by 1 hour.`)
     } catch (err) {
       setExtendError(err instanceof Error ? err.message : "Could not extend protection.")
@@ -1389,13 +1469,17 @@ function ProtectionDetailSheet({
           <div className="space-y-2.5">
             <h3 className="text-xs font-semibold tracking-wide text-muted-foreground uppercase">
               {isRealmWide ? "Recent catches in realm" : "Recent catches on node"}
-              {!catchesPending && !catchesError ? ` (${catches.length})` : ""}
+              {!isUnresolvedNode && !catchesPending && !catchesError ? ` (${catches.length})` : ""}
             </h3>
-            {catchesError ? (
+            {isUnresolvedNode ? (
+              <p className="border bg-muted/20 p-3 text-xs text-muted-foreground">
+                Node is no longer active; per-node catches are unavailable.
+              </p>
+            ) : catchesError ? (
               <ReadError
                 title="Could not load catches"
                 error={catchesError}
-                retry={{ refetch: onRetryCatches, isFetching: catchesPending }}
+                retry={{ refetch: onRetryCatches, isFetching: catchesFetching }}
               />
             ) : catchesPending ? (
               <Loading label="Loading catches…" shape="rows" lines={2} />
