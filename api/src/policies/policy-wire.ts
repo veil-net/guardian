@@ -17,6 +17,11 @@ import {
 import { parseIpv4, parseIpv6Groups } from '../realm-control/realm-control.dto';
 import { scrubBindings } from '../realm-control/realm-control.service';
 
+/** Active-defense and deception policy kinds requiring `CAPABILITY_DEFENSE`. */
+export const DEFENSE_POLICY_KINDS = new Set<
+  'canary' | 'tarpit' | 'mirage' | 'freeze-egress' | 'redirect'
+>(['canary', 'tarpit', 'mirage', 'freeze-egress', 'redirect']);
+
 /**
  * Narrow check matching only `anchor`'s absence errors for policy deletion
  * (`no live ... policy for ...` / `no policy rules held for ...`).

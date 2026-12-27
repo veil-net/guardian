@@ -223,7 +223,7 @@ describe('RealmService delegation renewal', () => {
     const later = new Date(root.notAfter.getTime() + 30 * DAY);
     signs(later);
     jest
-      .spyOn(service, 'grants')
+      .spyOn(service, 'chainInfo')
       .mockRejectedValueOnce(new Error('credential expired'));
 
     await expect(service.adoptRenewedChain('bmV3', later, null)).resolves.toBe(
@@ -314,5 +314,63 @@ describe('RealmService delegation renewal', () => {
 
     await expect(service.renewDelegations()).resolves.toBe(2);
     expect(resigned().sort()).toEqual(['a', 'b']);
+  });
+
+  it('adopts a renewed chain when only maxNodes or maxRealms changed', async () => {
+    const { service, root, resigned, signs } = setup();
+    signs(root.notAfter);
+    jest.spyOn(service, 'chainInfo').mockResolvedValueOnce({
+      grants: {
+        telemetry: true,
+        subnets: true,
+        block: true,
+        taint: true,
+        policy: true,
+        data: true,
+        defense: true,
+        discovery: true,
+        protect: true,
+        dataNode: true,
+      },
+      maxRealms: 2,
+      maxNodes: 20,
+    });
+    const verifyOwnSpy = jest
+      .spyOn(
+        service as unknown as {
+          verifyOwn: () => Promise<{
+            notAfter: Date;
+            pathLen: number;
+            maxRealms: number;
+            maxNodes: number;
+            grants: Record<string, boolean>;
+          }>;
+        },
+        'verifyOwn',
+      )
+      .mockResolvedValueOnce({
+        notAfter: root.notAfter,
+        pathLen: root.pathLen,
+        maxRealms: 5,
+        maxNodes: 50,
+        grants: {
+          telemetry: true,
+          subnets: true,
+          block: true,
+          taint: true,
+          policy: true,
+          data: true,
+          defense: true,
+          discovery: true,
+          protect: true,
+          dataNode: true,
+        },
+      });
+
+    await expect(
+      service.adoptRenewedChain('bmV3', root.notAfter, null),
+    ).resolves.toBe(true);
+    expect(verifyOwnSpy).toHaveBeenCalledTimes(1);
+    expect(resigned().sort()).toEqual(['a', 'b', 'c']);
   });
 });

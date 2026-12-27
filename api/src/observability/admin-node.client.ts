@@ -567,7 +567,7 @@ export class AdminNodeClient {
     );
   }
 
-  /** Publishes an L3/L4 canary policy. Empty `target` is realm-wide. Requires `CAPABILITY_POLICY`. */
+  /** Publishes an L3/L4 canary policy. Empty `target` is realm-wide. Requires `CAPABILITY_DEFENSE`. */
   publishCanary(
     target: string,
     policy: CanaryPolicySpec,
@@ -584,7 +584,7 @@ export class AdminNodeClient {
     );
   }
 
-  /** Deletes an L3/L4 canary policy. Requires `CAPABILITY_POLICY`. */
+  /** Deletes an L3/L4 canary policy. Requires `CAPABILITY_DEFENSE`. */
   deleteCanary(
     target: string,
     timeoutMs: number,
@@ -602,7 +602,7 @@ export class AdminNodeClient {
     );
   }
 
-  /** Publishes a TTL-bounded tarpit policy against `suspect`. Requires `CAPABILITY_POLICY`. */
+  /** Publishes a TTL-bounded tarpit policy against `suspect`. Requires `CAPABILITY_DEFENSE`. */
   publishTarpit(
     suspect: string,
     policy: TarpitPolicySpec,
@@ -619,7 +619,7 @@ export class AdminNodeClient {
     );
   }
 
-  /** Deletes a tarpit policy for `suspect`. Requires `CAPABILITY_POLICY`. */
+  /** Deletes a tarpit policy for `suspect`. Requires `CAPABILITY_DEFENSE`. */
   deleteTarpit(
     suspect: string,
     timeoutMs: number,
@@ -637,7 +637,7 @@ export class AdminNodeClient {
     );
   }
 
-  /** Publishes a TTL-bounded mirage policy against `suspect`. Requires `CAPABILITY_POLICY`. */
+  /** Publishes a TTL-bounded mirage policy against `suspect`. Requires `CAPABILITY_DEFENSE`. */
   publishMirage(
     suspect: string,
     policy: MiragePolicySpec,
@@ -654,7 +654,7 @@ export class AdminNodeClient {
     );
   }
 
-  /** Deletes a mirage policy for `suspect`. Requires `CAPABILITY_POLICY`. */
+  /** Deletes a mirage policy for `suspect`. Requires `CAPABILITY_DEFENSE`. */
   deleteMirage(
     suspect: string,
     timeoutMs: number,
@@ -672,7 +672,7 @@ export class AdminNodeClient {
     );
   }
 
-  /** Publishes a TTL-bounded egress-freeze policy against `suspect`. Requires `CAPABILITY_POLICY`. */
+  /** Publishes a TTL-bounded egress-freeze policy against `suspect`. Requires `CAPABILITY_DEFENSE`. */
   publishFreezeEgress(
     suspect: string,
     policy: FreezeEgressPolicySpec,
@@ -689,7 +689,7 @@ export class AdminNodeClient {
     );
   }
 
-  /** Deletes an egress-freeze policy for `suspect`. Requires `CAPABILITY_POLICY`. */
+  /** Deletes an egress-freeze policy for `suspect`. Requires `CAPABILITY_DEFENSE`. */
   deleteFreezeEgress(
     suspect: string,
     timeoutMs: number,
@@ -707,7 +707,7 @@ export class AdminNodeClient {
     );
   }
 
-  /** Publishes a TTL-bounded honeypot redirect policy against `suspect`. Requires `CAPABILITY_POLICY`. */
+  /** Publishes a TTL-bounded honeypot redirect policy against `suspect`. Requires `CAPABILITY_DEFENSE`. */
   publishRedirect(
     suspect: string,
     policy: RedirectPolicySpec,
@@ -724,7 +724,7 @@ export class AdminNodeClient {
     );
   }
 
-  /** Deletes a honeypot redirect policy for `suspect`. Requires `CAPABILITY_POLICY`. */
+  /** Deletes a honeypot redirect policy for `suspect`. Requires `CAPABILITY_DEFENSE`. */
   deleteRedirect(
     suspect: string,
     timeoutMs: number,
@@ -777,7 +777,7 @@ export class AdminNodeClient {
     );
   }
 
-  /** Publishes a split-DNS / naming / sinkhole policy. Empty `target` is realm-wide. Requires `CAPABILITY_POLICY`. */
+  /** Publishes a split-DNS / naming / sinkhole policy. Empty `target` is realm-wide. Requires `CAPABILITY_POLICY`, plus `CAPABILITY_DEFENSE` for canary entries. */
   publishDns(
     target: string,
     policy: DNSPolicySpec,
@@ -789,7 +789,7 @@ export class AdminNodeClient {
     );
   }
 
-  /** Deletes a DNS policy. Requires `CAPABILITY_POLICY`. */
+  /** Deletes a DNS policy. Requires `CAPABILITY_POLICY`, plus `CAPABILITY_DEFENSE` if live canary entries exist. */
   deleteDns(target: string, timeoutMs: number): Promise<DeleteDNSResponse> {
     return unary<DeleteDNSResponse>(timeoutMs, (md, opts, cb) =>
       this.node.deleteDns({ target }, md, opts, cb),

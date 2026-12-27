@@ -74,6 +74,7 @@ import {
 import { connectPeerBestEffort } from '../realm-control/control.errors';
 import {
   cidrContains,
+  DEFENSE_POLICY_KINDS,
   ipInCidr,
   isMissingWirePolicyError,
   runWireAction,
@@ -227,7 +228,7 @@ export class PoliciesService
           updatedByUsername: actor.username,
         });
       } catch (dbError) {
-        await this.reconcileWireToDb(realmId, dto.kind, targetKey);
+        await this.reconcileWireToDb(realmId, dto.kind, targetKey, dto.spec);
         if (pgErrorCode(dbError) === UNIQUE_VIOLATION) {
           throw new ConflictException(
             'A live policy for this target was published concurrently; please refresh and retry.',
@@ -390,7 +391,10 @@ export class PoliciesService
               await this.connectTarget(realmId, honeypotAnchorId ?? '');
               return this.adminNodes.withPower(
                 realmId,
-                policyPowers(kind, nextSpec),
+                mergePowers(
+                  policyPowers(kind, existing.spec),
+                  policyPowers(kind, nextSpec),
+                ),
                 (client) =>
                   this.publishOnWire(
                     client,
@@ -427,13 +431,23 @@ export class PoliciesService
           );
         } catch (dbError) {
           if (wireChanged) {
-            await this.reconcileWireToDb(realmId, kind, existing.targetKey);
+            await this.reconcileWireToDb(
+              realmId,
+              kind,
+              existing.targetKey,
+              nextSpec,
+            );
           }
           throw dbError;
         }
         if (!updated) {
           if (wireChanged) {
-            await this.reconcileWireToDb(realmId, kind, existing.targetKey);
+            await this.reconcileWireToDb(
+              realmId,
+              kind,
+              existing.targetKey,
+              nextSpec,
+            );
           }
           throw new ConflictException(
             'Policy state changed concurrently; please refresh and retry.',
@@ -1261,6 +1275,7 @@ export class PoliciesService
     realmId: string,
     kind: Pr3PolicyKind,
     targetKey: string,
+    attemptedSpec?: Record<string, unknown>,
   ): Promise<void> {
     let live: RealmPolicyRow | null;
     try {
@@ -1300,7 +1315,10 @@ export class PoliciesService
           await this.connectTarget(realmId, honeypotAnchorId ?? '');
           await this.adminNodes.withPower(
             realmId,
-            policyPowers(kind, live.spec),
+            mergePowers(
+              policyPowers(kind, live.spec),
+              policyPowers(kind, attemptedSpec),
+            ),
             (client) =>
               this.publishOnWire(
                 client,
@@ -1327,7 +1345,10 @@ export class PoliciesService
     try {
       await this.adminNodes.withPower(
         realmId,
-        policyPowers(kind, undefined),
+        mergePowers(
+          policyPowers(kind, live?.spec),
+          policyPowers(kind, attemptedSpec),
+        ),
         (client) => this.deleteOnWire(client, kind, targetKey, true),
       );
     } catch (deleteErr) {
@@ -1546,13 +1567,15 @@ export class PoliciesService
   }
 }
 
-const DEFENSE_POLICY_KINDS = new Set<Pr3PolicyKind>([
-  'canary',
-  'tarpit',
-  'mirage',
-  'freeze-egress',
-  'redirect',
-]);
+function mergePowers(
+  a: ControlPower | readonly ControlPower[],
+  b: ControlPower | readonly ControlPower[],
+): ControlPower | readonly ControlPower[] {
+  const listA = typeof a === 'string' ? [a] : a;
+  const listB = typeof b === 'string' ? [b] : b;
+  const merged = [...new Set([...listA, ...listB])];
+  return merged.length === 1 ? merged[0] : merged;
+}
 
 /**
  * Anchor capabilities required to publish or delete a replicated policy entry.
@@ -1564,13 +1587,18 @@ export function policyPowers(
   kind: Pr3PolicyKind,
   spec: Record<string, unknown> | undefined,
 ): ControlPower | readonly ControlPower[] {
-  if (DEFENSE_POLICY_KINDS.has(kind)) return 'defense';
+  if (
+    DEFENSE_POLICY_KINDS.has(
+      kind as 'canary' | 'tarpit' | 'mirage' | 'freeze-egress' | 'redirect',
+    )
+  )
+    return 'defense';
   if (kind === 'dns' && spec) {
     const records = Array.isArray(spec.records) ? spec.records : [];
     const sinkholes = Array.isArray(spec.sinkholes) ? spec.sinkholes : [];
     const hasCanary =
-      records.some((r) => isRecord(r) && Boolean(r.canary)) ||
-      sinkholes.some((s) => isRecord(s) && Boolean(s.canary));
+      records.some((r) => isRecord(r) && r.canary === true) ||
+      sinkholes.some((s) => isRecord(s) && s.canary === true);
     if (hasCanary) return ['policy', 'defense'];
   }
   return 'policy';

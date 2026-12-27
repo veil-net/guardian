@@ -1,5 +1,16 @@
 import { Inject, Injectable } from '@nestjs/common';
-import { and, desc, eq, gte, inArray, or, type SQL } from 'drizzle-orm';
+import {
+  and,
+  desc,
+  eq,
+  gt,
+  gte,
+  inArray,
+  isNull,
+  or,
+  sql,
+  type SQL,
+} from 'drizzle-orm';
 
 import { DRIZZLE, type Database } from '../database/database.module';
 import {
@@ -8,6 +19,7 @@ import {
   refusalRecords,
   type RealmPolicyKind,
 } from '../database/schema';
+import { DEFENSE_POLICY_KINDS } from '../policies/policy-wire';
 
 export type DefenceMechanism =
   | 'canary'
@@ -44,6 +56,7 @@ export interface DefenceBinding {
   status: 'active' | 'expiring';
   target: string;
   config: { k: string; v: string }[];
+  notAfter: string | null;
   ttlLabel: string;
   ttlPct: number;
   catches24h: number;
@@ -54,21 +67,20 @@ export interface DefenceOverview {
   catches: DefenceCatch[];
 }
 
-const DEFENSE_POLICY_KINDS: readonly RealmPolicyKind[] = [
+/**
+ * Active-defense refusal reasons emitted under `stage = 'policy'` in
+ * `anchor/refusals.go` (`IsActiveDefenseRefusal`).
+ */
+export const ACTIVE_DEFENSE_POLICY_REASONS = [
   'canary',
   'tarpit',
   'mirage',
   'freeze-egress',
   'redirect',
-];
-
-const DEFENSE_STAGES = [
-  'host_defense',
-  'canary',
-  'tarpit',
-  'mirage',
-  'redirect',
-  'freeze_egress',
+  'redirect-fallback-drop',
+  'redirect-fallback-decoy',
+  'redirect-fallback-tarpit',
+  'dns-canary',
 ] as const;
 
 const DAY_MS = 86_400_000;
@@ -240,26 +252,34 @@ function buildConfigRows(
 }
 
 function mechanismOfRefusal(
-  row: RefusalInput,
+  row: Pick<RefusalInput, 'stage' | 'reason' | 'ruleId' | 'realmId'>,
   ruleKinds: Map<string, DefenceMechanism>,
 ): DefenceMechanism {
-  if (row.ruleId && ruleKinds.has(row.ruleId)) {
-    return ruleKinds.get(row.ruleId)!;
-  }
-  switch (row.stage) {
+  switch (row.reason) {
     case 'canary':
+    case 'dns-canary':
+    case 'host-canary':
       return 'canary';
     case 'tarpit':
+    case 'host-tarpit':
+    case 'redirect-fallback-tarpit':
       return 'tarpit';
     case 'mirage':
+    case 'host-mirage':
       return 'mirage';
-    case 'redirect':
-      return 'redirect';
-    case 'freeze_egress':
+    case 'freeze-egress':
       return 'freeze-egress';
-    default:
-      return 'host-defense';
+    case 'redirect':
+    case 'host-redirect':
+    case 'redirect-fallback-drop':
+    case 'redirect-fallback-decoy':
+      return 'redirect';
   }
+  if (row.ruleId) {
+    const match = ruleKinds.get(`${row.realmId}:${row.ruleId}`);
+    if (match) return match;
+  }
+  return 'host-defense';
 }
 
 function severityOf(mechanism: DefenceMechanism): DefenceCatch['severity'] {
@@ -293,18 +313,24 @@ export function buildDefenceOverview(
   nodeRows: readonly NodeInput[],
   refusals: readonly RefusalInput[],
   now = new Date(),
+  aggregatedCounts?: ReadonlyMap<string, number>,
 ): DefenceOverview {
   const nodeById = new Map(nodeRows.map((n) => [n.id, n]));
   const ruleKinds = new Map<string, DefenceMechanism>();
 
+  // `policies` arrives newest-first; keep the first entry on collision.
   for (const p of policies) {
     const kind = p.kind as DefenceMechanism;
     if (typeof p.spec.id === 'string' && p.spec.id) {
-      ruleKinds.set(p.spec.id, kind);
+      const k = `${p.realmId}:${p.spec.id}`;
+      if (!ruleKinds.has(k)) ruleKinds.set(k, kind);
     }
     if (Array.isArray(p.spec.rules)) {
       for (const r of p.spec.rules as Record<string, unknown>[]) {
-        if (typeof r?.id === 'string' && r.id) ruleKinds.set(r.id, kind);
+        if (typeof r?.id === 'string' && r.id) {
+          const k = `${p.realmId}:${r.id}`;
+          if (!ruleKinds.has(k)) ruleKinds.set(k, kind);
+        }
       }
     }
   }
@@ -333,9 +359,16 @@ export function buildDefenceOverview(
   });
 
   const catchByNodeAndKind = new Map<string, number>();
-  for (const c of catches) {
-    const key = `${c.nodeId}:${c.mechanism}`;
-    catchByNodeAndKind.set(key, (catchByNodeAndKind.get(key) ?? 0) + 1);
+  if (aggregatedCounts) {
+    for (const [key, total] of aggregatedCounts) {
+      catchByNodeAndKind.set(key, total);
+    }
+  } else {
+    for (const r of refusals) {
+      const mechanism = mechanismOfRefusal(r, ruleKinds);
+      const key = `${r.nodeId}:${mechanism}`;
+      catchByNodeAndKind.set(key, (catchByNodeAndKind.get(key) ?? 0) + r.count);
+    }
   }
 
   const bindings: DefenceBinding[] = policies.map((p) => {
@@ -357,6 +390,7 @@ export function buildDefenceOverview(
       status: ttl.expiring ? 'expiring' : 'active',
       target,
       config,
+      notAfter: p.notAfter ? p.notAfter.toISOString() : null,
       ttlLabel: ttl.label,
       ttlPct: ttl.pct,
       catches24h,
@@ -375,9 +409,11 @@ export class DefenceService {
       return { bindings: [], catches: [] };
     }
 
+    const now = new Date();
     const policyCond: SQL[] = [
       eq(realmPolicies.status, 'active'),
       inArray(realmPolicies.kind, [...DEFENSE_POLICY_KINDS]),
+      or(isNull(realmPolicies.notAfter), gt(realmPolicies.notAfter, now))!,
     ];
     const nodeCond: SQL[] = [eq(nodes.status, 'active')];
     if (readableRealms) {
@@ -413,49 +449,92 @@ export class DefenceService {
         .where(and(...nodeCond)),
     ]);
 
-    const ruleIds: string[] = [];
-    for (const p of policyRows) {
-      if (typeof p.spec.id === 'string' && p.spec.id) ruleIds.push(p.spec.id);
-      if (Array.isArray(p.spec.rules)) {
-        for (const r of p.spec.rules as Record<string, unknown>[]) {
-          if (typeof r?.id === 'string' && r.id) ruleIds.push(r.id);
-        }
-      }
-    }
-
-    const since = new Date(Date.now() - DAY_MS);
-    const matchCond = ruleIds.length
-      ? or(
-          inArray(refusalRecords.stage, [...DEFENSE_STAGES]),
-          inArray(refusalRecords.ruleId, ruleIds),
-        )
-      : inArray(refusalRecords.stage, [...DEFENSE_STAGES]);
+    const since = new Date(now.getTime() - DAY_MS);
+    const activeDefenseMatch = or(
+      eq(refusalRecords.stage, 'host_defense'),
+      and(
+        eq(refusalRecords.stage, 'policy'),
+        inArray(refusalRecords.reason, [...ACTIVE_DEFENSE_POLICY_REASONS]),
+      ),
+    )!;
     const refusalCond: SQL[] = [
       gte(refusalRecords.startTime, since),
-      matchCond!,
+      activeDefenseMatch,
     ];
     if (readableRealms) {
       refusalCond.push(inArray(refusalRecords.realmId, readableRealms));
     }
 
-    const refusalRows = await this.db
-      .select({
-        id: refusalRecords.id,
-        realmId: refusalRecords.realmId,
-        nodeId: refusalRecords.nodeId,
-        stage: refusalRecords.stage,
-        reason: refusalRecords.reason,
-        sourceAddress: refusalRecords.sourceAddress,
-        destination: refusalRecords.destination,
-        ruleId: refusalRecords.ruleId,
-        count: refusalRecords.count,
-        startTime: refusalRecords.startTime,
-      })
-      .from(refusalRecords)
-      .where(and(...refusalCond))
-      .orderBy(desc(refusalRecords.startTime))
-      .limit(MAX_CATCHES);
+    const [refusalRows, countRows] = await Promise.all([
+      this.db
+        .select({
+          id: refusalRecords.id,
+          realmId: refusalRecords.realmId,
+          nodeId: refusalRecords.nodeId,
+          stage: refusalRecords.stage,
+          reason: refusalRecords.reason,
+          sourceAddress: refusalRecords.sourceAddress,
+          destination: refusalRecords.destination,
+          ruleId: refusalRecords.ruleId,
+          count: refusalRecords.count,
+          startTime: refusalRecords.startTime,
+        })
+        .from(refusalRecords)
+        .where(and(...refusalCond))
+        .orderBy(desc(refusalRecords.startTime))
+        .limit(MAX_CATCHES),
+      this.db
+        .select({
+          realmId: refusalRecords.realmId,
+          nodeId: refusalRecords.nodeId,
+          stage: refusalRecords.stage,
+          reason: refusalRecords.reason,
+          ruleId: refusalRecords.ruleId,
+          total: sql<number>`coalesce(sum(${refusalRecords.count}), 0)::bigint`,
+        })
+        .from(refusalRecords)
+        .where(and(...refusalCond))
+        .groupBy(
+          refusalRecords.realmId,
+          refusalRecords.nodeId,
+          refusalRecords.stage,
+          refusalRecords.reason,
+          refusalRecords.ruleId,
+        ),
+    ]);
 
-    return buildDefenceOverview(policyRows, nodeRows, refusalRows);
+    const ruleKinds = new Map<string, DefenceMechanism>();
+    for (const p of policyRows) {
+      const kind = p.kind as DefenceMechanism;
+      if (typeof p.spec.id === 'string' && p.spec.id) {
+        const k = `${p.realmId}:${p.spec.id}`;
+        if (!ruleKinds.has(k)) ruleKinds.set(k, kind);
+      }
+      if (Array.isArray(p.spec.rules)) {
+        for (const r of p.spec.rules as Record<string, unknown>[]) {
+          if (typeof r?.id === 'string' && r.id) {
+            const k = `${p.realmId}:${r.id}`;
+            if (!ruleKinds.has(k)) ruleKinds.set(k, kind);
+          }
+        }
+      }
+    }
+    const aggregatedCounts = new Map<string, number>();
+    for (const row of countRows) {
+      const mech = mechanismOfRefusal(row, ruleKinds);
+      const key = `${row.nodeId}:${mech}`;
+      aggregatedCounts.set(
+        key,
+        (aggregatedCounts.get(key) ?? 0) + Number(row.total ?? 0),
+      );
+    }
+
+    return buildDefenceOverview(
+      policyRows,
+      nodeRows,
+      refusalRows,
+      now,
+      aggregatedCounts,
+    );
   }
 }

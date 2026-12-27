@@ -27,7 +27,14 @@ const full = {
   issuedAt: '2026-01-01T00:00:00.000Z',
   control: 'active',
   powers: [],
-  quotas: { maxNodes: 50, maxRealms: 5, activeNodes: 11, activeSubRealms: 3 },
+  quotas: {
+    maxNodes: 50,
+    maxRealms: 5,
+    nodesUnlimited: false,
+    realmsUnlimited: false,
+    activeNodes: 11,
+    activeSubRealms: 3,
+  },
 } as unknown as GuardianStatus;
 
 /** `GET /guardian`, by who asks. */
@@ -74,10 +81,11 @@ describe('GuardianController.status', () => {
     expect(seen).not.toHaveProperty('tier');
   });
 
-  it('answers a user the same', async () => {
+  it('answers a user the same with quotas redacted', async () => {
     expect(await as(GuardianRole.User)).toMatchObject({
       guardianId: '',
       realmId: '',
+      quotas: null,
     });
   });
 

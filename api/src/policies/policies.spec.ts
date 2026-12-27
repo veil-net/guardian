@@ -1466,4 +1466,91 @@ describe('PoliciesController & PoliciesService', () => {
     await expect(promote).rejects.toBeInstanceOf(ConflictException);
     expect(blockSpy).not.toHaveBeenCalled();
   });
+
+  it('requests policy+defense powers when clearing canary DNS or rolling back a canary DNS create', async () => {
+    const h = makeHarness();
+    const withPower = jest.spyOn(
+      (h.service as unknown as { adminNodes: { withPower: jest.Mock } })
+        .adminNodes,
+      'withPower',
+    );
+    const created = await h.controller.create(
+      REALM_ID,
+      {
+        kind: 'dns',
+        name: 'Canary DNS',
+        spec: {
+          id: 'dns-canary-1',
+          records: [
+            { name: 'trap.internal', targetAnchorId: ANCHOR_A, canary: true },
+          ],
+        },
+      },
+      ADMIN,
+      ACTOR,
+    );
+    expect(withPower).toHaveBeenLastCalledWith(
+      REALM_ID,
+      ['policy', 'defense'],
+      expect.any(Function),
+    );
+
+    // Clearing canary still requires defense because the live wire entry carries canary: true.
+    withPower.mockClear();
+    await h.controller.update(
+      REALM_ID,
+      created.id,
+      {
+        spec: {
+          id: 'dns-canary-1',
+          records: [
+            { name: 'trap.internal', targetAnchorId: ANCHOR_A, canary: false },
+          ],
+        },
+      },
+      ADMIN,
+      ACTOR,
+    );
+    expect(withPower).toHaveBeenCalledWith(
+      REALM_ID,
+      ['policy', 'defense'],
+      expect.any(Function),
+    );
+
+    // Create rollback of a canary DNS entry also requires defense to delete the orphaned wire policy.
+    withPower.mockClear();
+    h.rows.length = 0;
+    jest
+      .spyOn(
+        h.service as unknown as { upsertActiveRow: () => Promise<unknown> },
+        'upsertActiveRow',
+      )
+      .mockRejectedValueOnce(new Error('db unavailable'));
+    await expect(
+      h.controller.create(
+        REALM_ID,
+        {
+          kind: 'dns',
+          name: 'Rollback Canary DNS',
+          spec: {
+            id: 'dns-canary-2',
+            records: [
+              {
+                name: 'trap2.internal',
+                targetAnchorId: ANCHOR_A,
+                canary: true,
+              },
+            ],
+          },
+        },
+        ADMIN,
+        ACTOR,
+      ),
+    ).rejects.toThrow('db unavailable');
+    expect(withPower).toHaveBeenLastCalledWith(
+      REALM_ID,
+      ['policy', 'defense'],
+      expect.any(Function),
+    );
+  });
 });

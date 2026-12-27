@@ -84,7 +84,7 @@ export class OAuthController {
       authorization_servers: [this.config.publicUrl],
       bearer_methods_supported: ['header'],
       resource_name: 'Guardian',
-      resource_documentation: `${this.config.publicUrl}/protect/agent`,
+      resource_documentation: `${this.config.publicUrl}/defence/agent`,
     };
   }
 
@@ -104,7 +104,7 @@ export class OAuthController {
         'client_secret_post',
       ],
       authorization_response_iss_parameter_supported: true,
-      service_documentation: `${base}/protect/agent`,
+      service_documentation: `${base}/defence/agent`,
     };
   }
 

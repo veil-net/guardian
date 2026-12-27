@@ -111,7 +111,7 @@ export class GuardianController {
       issuedAt: '',
       control: full.control,
       powers: full.powers,
-      quotas: full.quotas,
+      quotas: this.realmAccess.isUserOnly(user) ? null : full.quotas,
     };
   }
 

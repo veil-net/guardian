@@ -59,6 +59,8 @@ export interface CredentialRefusal {
 export interface GuardianQuotas {
   maxNodes: number;
   maxRealms: number;
+  nodesUnlimited: boolean;
+  realmsUnlimited: boolean;
   activeNodes: number;
   activeSubRealms: number;
 }
@@ -602,6 +604,8 @@ export class GuardianService
       ? {
           maxNodes: usableNodeQuota(chain.maxNodes, chain.maxRealms),
           maxRealms: chain.maxRealms,
+          nodesUnlimited: chain.maxNodes <= 0,
+          realmsUnlimited: chain.maxRealms <= 0,
           activeNodes: Number(nodeCount?.n ?? 0),
           activeSubRealms: Number(subRealmCount?.n ?? 0),
         }

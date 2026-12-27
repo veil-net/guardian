@@ -918,7 +918,7 @@ export class RealmService {
     // replaces an expired one.
     const [guardianRow, held] = await Promise.all([
       this.guardianRow(),
-      this.grants(root).catch(() => null),
+      this.chainInfo(root).catch(() => null),
     ]);
     const verified = await this.verifyOwn({
       chain,
@@ -939,7 +939,9 @@ export class RealmService {
       held === null ||
       verified.notAfter.getTime() !== root.notAfter.getTime() ||
       verified.pathLen !== root.pathLen ||
-      POWERS.some((power) => verified.grants[power] !== held[power]) ||
+      verified.maxRealms !== held.maxRealms ||
+      verified.maxNodes !== held.maxNodes ||
+      POWERS.some((power) => verified.grants[power] !== held.grants[power]) ||
       (severedAt?.getTime() ?? null) !==
         (guardianRow.severedAt?.getTime() ?? null);
     if (!material) {
@@ -1276,7 +1278,7 @@ export class RealmService {
 }
 
 /**
- * The powers a sub-realm may grant its members: all six.
+ * The powers a sub-realm may grant its members: all ten.
  *
  * What a delegation leaves out is withheld from the whole subtree, so this is
  * the ceiling on every credential beneath, and every power is in it for one
