@@ -1551,3 +1551,133 @@ describe('IdP inbound throttling, pre-DB JWT check, sourceAddrOf, and uniform 40
     ).rejects.toBeInstanceOf(NotFoundException);
   });
 });
+
+describe('IdP localReason recording and code-point-safe sanitizeReason', () => {
+  it('records localReason in control_events while keeping wireReason PII-free on anchor wire', async () => {
+    const quarantine = jest.fn(() => Promise.resolve());
+    const killFlows = jest.fn(() => Promise.resolve());
+    const rekey = jest.fn(() => Promise.resolve());
+    const record = jest.fn(() => Promise.resolve());
+    const svc = new IdpEventsService(
+      {} as Database,
+      {} as IdpService,
+      { quarantine, killFlows, rekey } as unknown as RealmControlService,
+      {} as JitService,
+      { record } as unknown as ControlEventsService,
+    );
+
+    const realmId = '44444444-4444-4444-8444-444444444444';
+    const nodeId = '55555555-5555-4555-8555-555555555555';
+    await svc.applyPostureQuarantine(
+      realmId,
+      nodeId,
+      'Intune: BitLocker disabled for alice@contoso.example',
+    );
+    expect(quarantine).toHaveBeenCalledWith(
+      realmId,
+      nodeId,
+      { reason: 'IdP device posture non-compliant', notAfter: null },
+      expect.any(Object),
+    );
+    expect(record).toHaveBeenCalledWith(
+      expect.objectContaining({
+        action: 'idp-posture-action',
+        details: {
+          reason: 'Intune: BitLocker disabled for alice@contoso.example',
+        },
+      }),
+    );
+
+    record.mockClear();
+    quarantine.mockClear();
+    const connector = {
+      id: '11111111-1111-4111-8111-111111111111',
+      autoBlockOnRevoke: false,
+      autoRotateKeysOnRevoke: false,
+    } as IdpConnectorRow;
+    await svc.applyRevocation(
+      connector,
+      realmId,
+      nodeId,
+      'CAE session revoked for alice@contoso.example',
+    );
+    expect(quarantine).toHaveBeenCalledWith(
+      realmId,
+      nodeId,
+      { reason: 'IdP access revoked', notAfter: null },
+      expect.any(Object),
+    );
+    expect(record).toHaveBeenCalledWith(
+      expect.objectContaining({
+        action: 'idp-cae-action',
+        details: {
+          reason: 'CAE session revoked for alice@contoso.example',
+        },
+      }),
+    );
+  });
+
+  it('clamps webhook reasons on code-point boundaries without splitting UTF-16 surrogate pairs', async () => {
+    const connector = {
+      id: '11111111-1111-4111-8111-111111111111',
+      enabled: true,
+      autoQuarantineOnNonCompliant: true,
+      autoBlockOnRevoke: false,
+      autoRotateKeysOnRevoke: false,
+    } as IdpConnectorRow;
+    const link = {
+      id: '33333333-3333-4333-8333-333333333333',
+      connectorId: connector.id,
+      realmId: '44444444-4444-4444-8444-444444444444',
+      nodeId: '55555555-5555-4555-8555-555555555555',
+      externalDeviceId: 'd-1',
+    };
+    const record = jest.fn(() => Promise.resolve());
+    const svc = new IdpEventsService(
+      {
+        select: () => ({
+          from: () => ({ where: () => Promise.resolve([link]) }),
+        }),
+        update: () => ({
+          set: () => ({ where: () => Promise.resolve(undefined) }),
+        }),
+      } as unknown as Database,
+      {
+        assertEnabled: () => undefined,
+        getConnectorRow: () => Promise.resolve(connector),
+        openSecret: () => 'wh-secret-long-enough',
+      } as unknown as IdpService,
+      {
+        quarantine: jest.fn(() => Promise.resolve()),
+        killFlows: jest.fn(() => Promise.resolve()),
+      } as unknown as RealmControlService,
+      {} as JitService,
+      { record } as unknown as ControlEventsService,
+    );
+
+    const emojiBoundaryReason = `${'a'.repeat(253)}😀`;
+    const payload = {
+      kind: 'posture_changed',
+      externalDeviceId: 'd-1',
+      postureState: 'non_compliant',
+      reason: emojiBoundaryReason,
+    };
+    const raw = Buffer.from(JSON.stringify(payload));
+    const ts = String(Math.floor(Date.now() / 1000));
+    const sig =
+      'sha256=' +
+      createHmac('sha256', 'wh-secret-long-enough')
+        .update(Buffer.concat([Buffer.from(`${ts}.`, 'utf8'), raw]))
+        .digest('hex');
+
+    await svc.handleWebhook(connector.id, raw, sig, payload, { timestamp: ts });
+    const recorded = record.mock.calls[0]?.[0] as {
+      details?: { reason?: string };
+    };
+    expect(typeof recorded?.details?.reason).toBe('string');
+    const reason = recorded.details!.reason!;
+    expect(Buffer.byteLength(reason, 'utf8')).toBeLessThanOrEqual(256);
+    expect(/[\uD800-\uDFFF]/.test(reason)).toBe(false);
+    expect(reason).toBe('a'.repeat(253));
+  });
+});

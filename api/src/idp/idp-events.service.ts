@@ -41,7 +41,7 @@ const MAX_SCIM_STR_LEN = 256;
 const WEBHOOK_REPLAY_WINDOW_MS = 5 * 60 * 1000;
 const MAX_SEEN_DELIVERIES = 2048;
 
-/** Strips control characters and clamps reason to at most 256 UTF-8 bytes. */
+/** Strips control characters and clamps reason to at most 256 UTF-8 bytes on code-point boundaries. */
 function sanitizeReason(raw: unknown, fallback: string): string {
   const base =
     typeof raw === 'string' && raw.trim()
@@ -50,9 +50,11 @@ function sanitizeReason(raw: unknown, fallback: string): string {
           .replace(/[\x00-\x1f\x7f]+/g, ' ')
           .trim()
       : fallback;
+  const chars = Array.from(base);
   let out = base;
   while (Buffer.byteLength(out, 'utf8') > 256) {
-    out = out.slice(0, -1);
+    chars.pop();
+    out = chars.join('');
   }
   return out || fallback;
 }
@@ -444,6 +446,7 @@ export class IdpEventsService {
             g.clientNodeId,
             'idp-pim-action',
             () => this.jit.revoke(g.realmId, g.id, { reason }, WEBHOOK_ACTOR),
+            reason,
           );
           if (ok) actions.push(`pim-revoke:${g.id}`);
         }
@@ -489,22 +492,33 @@ export class IdpEventsService {
   ): Promise<string[]> {
     const doneSteps: string[] = [];
     const wireReason = 'IdP device posture non-compliant';
-    void localReason;
+    const recordedReason = localReason
+      ? sanitizeReason(localReason, wireReason)
+      : undefined;
     if (
-      await this.safeExecute(realmId, nodeId, 'idp-posture-action', () =>
-        this.realmControl.quarantine(
-          realmId,
-          nodeId,
-          { reason: wireReason, notAfter: null },
-          WEBHOOK_ACTOR,
-        ),
+      await this.safeExecute(
+        realmId,
+        nodeId,
+        'idp-posture-action',
+        () =>
+          this.realmControl.quarantine(
+            realmId,
+            nodeId,
+            { reason: wireReason, notAfter: null },
+            WEBHOOK_ACTOR,
+          ),
+        recordedReason,
       )
     ) {
       doneSteps.push('quarantine');
     }
     if (
-      await this.safeExecute(realmId, nodeId, 'idp-posture-action', () =>
-        this.realmControl.killFlows(realmId, nodeId, {}, WEBHOOK_ACTOR),
+      await this.safeExecute(
+        realmId,
+        nodeId,
+        'idp-posture-action',
+        () => this.realmControl.killFlows(realmId, nodeId, {}, WEBHOOK_ACTOR),
+        recordedReason,
       )
     ) {
       doneSteps.push('kill');
@@ -521,45 +535,65 @@ export class IdpEventsService {
   ): Promise<string[]> {
     const doneSteps: string[] = [];
     const wireReason = 'IdP access revoked';
-    void localReason;
+    const recordedReason = localReason
+      ? sanitizeReason(localReason, wireReason)
+      : undefined;
 
     if (connector.autoBlockOnRevoke) {
       if (
-        await this.safeExecute(realmId, nodeId, 'idp-cae-action', () =>
-          this.realmControl.block(
-            realmId,
-            nodeId,
-            { reason: wireReason, notAfter: null },
-            WEBHOOK_ACTOR,
-          ),
+        await this.safeExecute(
+          realmId,
+          nodeId,
+          'idp-cae-action',
+          () =>
+            this.realmControl.block(
+              realmId,
+              nodeId,
+              { reason: wireReason, notAfter: null },
+              WEBHOOK_ACTOR,
+            ),
+          recordedReason,
         )
       ) {
         doneSteps.push('block');
       }
     } else if (
-      await this.safeExecute(realmId, nodeId, 'idp-cae-action', () =>
-        this.realmControl.quarantine(
-          realmId,
-          nodeId,
-          { reason: wireReason, notAfter: null },
-          WEBHOOK_ACTOR,
-        ),
+      await this.safeExecute(
+        realmId,
+        nodeId,
+        'idp-cae-action',
+        () =>
+          this.realmControl.quarantine(
+            realmId,
+            nodeId,
+            { reason: wireReason, notAfter: null },
+            WEBHOOK_ACTOR,
+          ),
+        recordedReason,
       )
     ) {
       doneSteps.push('quarantine');
     }
 
     if (
-      await this.safeExecute(realmId, nodeId, 'idp-cae-action', () =>
-        this.realmControl.killFlows(realmId, nodeId, {}, WEBHOOK_ACTOR),
+      await this.safeExecute(
+        realmId,
+        nodeId,
+        'idp-cae-action',
+        () => this.realmControl.killFlows(realmId, nodeId, {}, WEBHOOK_ACTOR),
+        recordedReason,
       )
     ) {
       doneSteps.push('kill');
     }
 
     if (
-      await this.safeExecute(realmId, nodeId, 'idp-cae-action', () =>
-        this.realmControl.rekey(realmId, nodeId, {}, WEBHOOK_ACTOR),
+      await this.safeExecute(
+        realmId,
+        nodeId,
+        'idp-cae-action',
+        () => this.realmControl.rekey(realmId, nodeId, {}, WEBHOOK_ACTOR),
+        recordedReason,
       )
     ) {
       doneSteps.push('rekey');
@@ -597,7 +631,9 @@ export class IdpEventsService {
     nodeId: string | null,
     action: 'idp-posture-action' | 'idp-cae-action' | 'idp-pim-action',
     fn: () => Promise<unknown>,
+    localReason?: string,
   ): Promise<boolean> {
+    const details = localReason ? { reason: localReason } : {};
     try {
       await fn();
       await this.events.record({
@@ -606,7 +642,8 @@ export class IdpEventsService {
         nodeId,
         action,
         outcome: 'done',
-        details: {},
+        details,
+        ...(localReason ? { message: localReason } : {}),
       });
       return true;
     } catch (err) {
@@ -618,7 +655,7 @@ export class IdpEventsService {
         nodeId,
         action,
         outcome: 'failed',
-        details: {},
+        details,
         message: msg,
       });
       return false;
