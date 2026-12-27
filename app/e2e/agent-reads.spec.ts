@@ -7,6 +7,14 @@ import { capabilitiesAs, expect, test } from "./fixtures"
 
 const PORT_SCAN = "office%3A7a1c2a5e-0000-4000-8000-000000000001"
 
+test("reads /findings/summary on /overview when defence capability is enabled", async ({ page }) => {
+  await capabilitiesAs(page, { defense: true })
+  const summary = page.waitForResponse((r) => new URL(r.url()).pathname === "/api/guardian/findings/summary")
+  await page.goto("/overview")
+  await expect(page.getByRole("heading", { name: "Overview", level: 1 })).toBeVisible()
+  expect((await summary).status()).toBe(200)
+})
+
 test("skips /findings/summary when defence capability is disabled on the credential", async ({ page }) => {
   await capabilitiesAs(page, { defense: false })
   const summaryRequests: string[] = []
@@ -15,9 +23,11 @@ test("skips /findings/summary when defence capability is disabled on the credent
       summaryRequests.push(req.url())
     }
   })
+  const guardian = page.waitForResponse((r) => new URL(r.url()).pathname === "/api/guardian/guardian")
+  const realms = page.waitForResponse((r) => new URL(r.url()).pathname === "/api/guardian/realms")
   await page.goto("/overview")
+  await Promise.all([guardian, realms])
   await expect(page.getByRole("heading", { name: "Overview", level: 1 })).toBeVisible()
-  await page.waitForTimeout(300)
   expect(summaryRequests).toEqual([])
 })
 
