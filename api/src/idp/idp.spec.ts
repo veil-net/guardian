@@ -5067,96 +5067,9 @@ describe('IdP upsertIdentityLink pending flags and cae_revoked re-enforcement', 
     expect(
       matchedPostureRetryStayNonCompliant.stored.postureEnforcementPending,
     ).toBe(true);
-
-    const mirrorAfterRevSteady = await runMatchedSyncRace({
-      stored: {
-        userDisabled: true,
-        revocationEnforcementPending: true,
-        postureState: 'compliant',
-        postureEnforcementPending: false,
-      },
-      identities: [
-        {
-          externalUserId: 'u-1',
-          upn: 'u1@example.com',
-          externalDeviceId: 'd-1',
-          groups: [],
-          postureState: 'non_compliant',
-          userDisabled: true,
-        },
-      ],
-      enforce: () => Promise.resolve(true),
-    });
-    expect(mirrorAfterRevSteady.enforce).toHaveBeenCalledTimes(1);
-    expect(mirrorAfterRevSteady.stored.postureEnforcementPending).toBe(false);
-
-    const mirrorAfterRevConcurrentNonCompliantClear = await runMatchedSyncRace({
-      stored: {
-        userDisabled: true,
-        revocationEnforcementPending: true,
-        postureState: 'compliant',
-        postureEnforcementPending: false,
-      },
-      identities: [
-        {
-          externalUserId: 'u-1',
-          upn: 'u1@example.com',
-          externalDeviceId: 'd-1',
-          groups: [],
-          postureState: 'non_compliant',
-          userDisabled: true,
-        },
-      ],
-      enforce: (target) => {
-        target.userDisabled = false;
-        target.postureState = 'non_compliant';
-        target.postureEnforcementPending = false;
-        return Promise.resolve(true);
-      },
-    });
-    expect(
-      mirrorAfterRevConcurrentNonCompliantClear.enforce,
-    ).toHaveBeenCalledTimes(1);
-    expect(
-      mirrorAfterRevConcurrentNonCompliantClear.stored
-        .postureEnforcementPending,
-    ).toBe(false);
-
-    const mirrorAfterRevConcurrentNonCompliantPending =
-      await runMatchedSyncRace({
-        stored: {
-          userDisabled: true,
-          revocationEnforcementPending: true,
-          postureState: 'compliant',
-          postureEnforcementPending: false,
-        },
-        identities: [
-          {
-            externalUserId: 'u-1',
-            upn: 'u1@example.com',
-            externalDeviceId: 'd-1',
-            groups: [],
-            postureState: 'non_compliant',
-            userDisabled: true,
-          },
-        ],
-        enforce: (target) => {
-          target.userDisabled = false;
-          target.postureState = 'non_compliant';
-          target.postureEnforcementPending = true;
-          return Promise.resolve(true);
-        },
-      });
-    expect(
-      mirrorAfterRevConcurrentNonCompliantPending.enforce,
-    ).toHaveBeenCalledTimes(1);
-    expect(
-      mirrorAfterRevConcurrentNonCompliantPending.stored
-        .postureEnforcementPending,
-    ).toBe(true);
   });
 
-  it('covers mirrorPostureSetFromSnapshot, pendingLinks mirrorPostureClearAfterRev, matched stale clears, and disabled autoQuarantine', async () => {
+  it('covers mirrorPostureSetFromSnapshot, mirrorPostureSetAfterRev, pendingLinks mirrorPostureClearAfterRev, matched stale clears, and disabled autoQuarantine', async () => {
     const snapshotCases: Array<{
       liveDisabled: boolean;
       liveRevPending: boolean;
@@ -5190,6 +5103,55 @@ describe('IdP upsertIdentityLink pending flags and cae_revoked re-enforcement', 
         },
       });
       expect(enforce).not.toHaveBeenCalled();
+      expect(stored.postureEnforcementPending).toBe(c.expected);
+    }
+
+    const mirrorCases: Array<{
+      mutate: Partial<MockLinkRow>;
+      expected: boolean;
+    }> = [
+      { mutate: {}, expected: false },
+      {
+        mutate: {
+          userDisabled: false,
+          postureState: 'non_compliant',
+          postureEnforcementPending: false,
+        },
+        expected: false,
+      },
+      {
+        mutate: {
+          userDisabled: false,
+          postureState: 'non_compliant',
+          postureEnforcementPending: true,
+        },
+        expected: true,
+      },
+    ];
+    for (const c of mirrorCases) {
+      const { stored, enforce } = await runMatchedSyncRace({
+        stored: {
+          userDisabled: true,
+          revocationEnforcementPending: true,
+          postureState: 'compliant',
+          postureEnforcementPending: false,
+        },
+        identities: [
+          {
+            externalUserId: 'u-1',
+            upn: 'u1@example.com',
+            externalDeviceId: 'd-1',
+            groups: [],
+            postureState: 'non_compliant',
+            userDisabled: true,
+          },
+        ],
+        enforce: (target) => {
+          Object.assign(target, c.mutate);
+          return Promise.resolve(true);
+        },
+      });
+      expect(enforce).toHaveBeenCalledTimes(1);
       expect(stored.postureEnforcementPending).toBe(c.expected);
     }
 
