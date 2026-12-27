@@ -1,6 +1,8 @@
 import { ConflictException, ForbiddenException } from '@nestjs/common';
 import type { ConfigService } from '@nestjs/config';
 
+import { PgDialect } from 'drizzle-orm/pg-core';
+
 import type { AccountsService } from '../accounts/accounts.service';
 import type { AnchorClient } from '../anchor/anchor.client';
 import { HUMAN_ONLY_KEY, REQUIRED_PERMISSIONS_KEY } from '../auth/decorators';
@@ -395,7 +397,15 @@ describe('a node’s owner, as a manager gives it', () => {
     let currentRow = makeRow('active');
 
     const tx = {
-      execute: () => Promise.resolve({ rows: [] }),
+      execute: (query: unknown) => {
+        const rendered = new PgDialect().sqlToQuery(
+          query as Parameters<PgDialect['sqlToQuery']>[0],
+        );
+        if (rendered.sql.includes('END AS kept')) {
+          return Promise.resolve({ rows: [{ kept: hasOtherActiveNode }] });
+        }
+        return Promise.resolve({ rows: [] });
+      },
       select: () => ({
         from: (table: unknown) => ({
           innerJoin: () => ({
@@ -546,7 +556,15 @@ describe('a node’s owner, as a manager gives it', () => {
     };
 
     const tx = {
-      execute: () => Promise.resolve({ rows: [] }),
+      execute: (query: unknown) => {
+        const rendered = new PgDialect().sqlToQuery(
+          query as Parameters<PgDialect['sqlToQuery']>[0],
+        );
+        if (rendered.sql.includes('END AS kept')) {
+          return Promise.resolve({ rows: [{ kept: true }] });
+        }
+        return Promise.resolve({ rows: [] });
+      },
       select: () => ({
         from: (table: unknown) => ({
           innerJoin: () => ({
@@ -764,5 +782,63 @@ describe('a node’s owner, as a manager gives it', () => {
     ).rejects.toThrow(ConflictException);
     expect(keycloakCalledInTx).toBe(false);
     expect(txAttempts).toBe(2);
+  });
+
+  it('issues a single SELECT CASE query in ownerStillKeptInTx across all operatedRealmIds shapes', async () => {
+    const executed: { sql: string; params: unknown[] }[] = [];
+    let nextKept = false;
+    const execute = jest.fn((query: unknown) => {
+      const rendered = new PgDialect().sqlToQuery(
+        query as Parameters<PgDialect['sqlToQuery']>[0],
+      );
+      executed.push({ sql: rendered.sql, params: rendered.params });
+      return Promise.resolve({ rows: [{ kept: nextKept }] });
+    });
+    const realNodes = new ConfluxNodeService(
+      { execute } as unknown as Database,
+      {} as AnchorClient,
+      {} as RealmService,
+      {} as SealService,
+      {} as ConfigService,
+    );
+
+    expect(
+      await realNodes.ownerStillKeptInTx(
+        undefined,
+        'sub-user-1',
+        NODE_ID,
+        REALM,
+        [],
+      ),
+    ).toBe(false);
+    expect(execute).toHaveBeenCalledTimes(1);
+    expect(executed[0].sql).toContain('NOT EXISTS');
+    expect(executed[0].sql).toContain('AND FALSE');
+
+    expect(
+      await realNodes.ownerStillKeptInTx(
+        undefined,
+        'sub-user-1',
+        NODE_ID,
+        REALM,
+        null,
+      ),
+    ).toBe(false);
+    expect(execute).toHaveBeenCalledTimes(2);
+    expect(executed[1].sql).toContain('AND TRUE');
+
+    nextKept = true;
+    expect(
+      await realNodes.ownerStillKeptInTx(
+        undefined,
+        'sub-user-1',
+        NODE_ID,
+        REALM,
+        [REALM, 'r-2'],
+      ),
+    ).toBe(true);
+    expect(execute).toHaveBeenCalledTimes(3);
+    expect(executed[2].sql).toContain('nodes.realm_id IN ($6, $7)');
+    expect(executed[2].params).toContain('r-2');
   });
 });

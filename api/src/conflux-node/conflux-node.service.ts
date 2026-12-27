@@ -1424,45 +1424,38 @@ export class ConfluxNodeService {
     operatedRealmIds: string[] | null,
   ): Promise<boolean> {
     const db = tx ?? this.db;
-    const [activeRealm] = await db
-      .select({ id: realms.id })
-      .from(realms)
-      .where(and(eq(realms.id, realmId), eq(realms.status, 'active')))
-      .limit(1);
-    if (!activeRealm) return true;
-
-    const [otherActive] = await db
-      .select({ id: nodes.id })
-      .from(nodes)
-      .where(
-        and(
-          eq(nodes.ownerSubject, ownerSubject),
-          eq(nodes.status, 'active'),
-          ne(nodes.id, exceptNodeId),
-        ),
-      )
-      .limit(1);
-    if (otherActive) return true;
-
-    if (operatedRealmIds !== null && operatedRealmIds.length === 0) {
-      return false;
-    }
-    const [otherInOperated] = await db
-      .select({ id: nodes.id })
-      .from(nodes)
-      .innerJoin(realms, eq(realms.id, nodes.realmId))
-      .where(
-        and(
-          eq(nodes.ownerSubject, ownerSubject),
-          ne(nodes.id, exceptNodeId),
-          eq(realms.status, 'active'),
-          operatedRealmIds === null
-            ? undefined
-            : inArray(nodes.realmId, operatedRealmIds),
-        ),
-      )
-      .limit(1);
-    return !!otherInOperated;
+    const operatedFilter =
+      operatedRealmIds === null
+        ? sql`TRUE`
+        : operatedRealmIds.length === 0
+          ? sql`FALSE`
+          : sql`nodes.realm_id IN (${sql.join(
+              operatedRealmIds.map((id) => sql`${id}`),
+              sql`, `,
+            )})`;
+    const result = await db.execute<{ kept: boolean }>(sql`
+      SELECT CASE
+        WHEN NOT EXISTS (
+          SELECT 1 FROM realms
+           WHERE id = ${realmId} AND status = 'active'
+        ) THEN TRUE
+        WHEN EXISTS (
+          SELECT 1 FROM nodes
+           WHERE owner_subject = ${ownerSubject}
+             AND status = 'active'
+             AND id <> ${exceptNodeId}
+        ) THEN TRUE
+        ELSE EXISTS (
+          SELECT 1 FROM nodes
+            INNER JOIN realms ON realms.id = nodes.realm_id
+           WHERE nodes.owner_subject = ${ownerSubject}
+             AND nodes.id <> ${exceptNodeId}
+             AND realms.status = 'active'
+             AND ${operatedFilter}
+        )
+      END AS kept
+    `);
+    return Boolean(result.rows[0]?.kept);
   }
 
   /**
