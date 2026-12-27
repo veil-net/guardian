@@ -1,4 +1,4 @@
-import { ConflictException } from '@nestjs/common';
+import { ConflictException, NotFoundException } from '@nestjs/common';
 import type { SQL } from 'drizzle-orm';
 import { PgDialect, QueryBuilder } from 'drizzle-orm/pg-core';
 
@@ -6,6 +6,7 @@ import type { AccountsService } from '../../accounts/accounts.service';
 import { EXTERNAL_AUDITOR, GuardianRole } from '../../auth/roles';
 import type { Database } from '../../database/database.module';
 import {
+  auditMembers,
   auditRequests,
   audits,
   type AuditRequestRow,
@@ -301,5 +302,123 @@ describe('WorkspaceService writes', () => {
     await expect(service.detail(AUDIT, manager)).resolves.toMatchObject({
       id: AUDIT,
     });
+  });
+
+  describe('concurrent removeMember() serialization', () => {
+    const outsiderWrites: [
+      string,
+      (s: WorkspaceService) => Promise<unknown>,
+    ][] = [
+      [
+        'raising a request',
+        (s) => s.raise(AUDIT, { title: 'Logs', body: 'Show them.' }, outsider),
+      ],
+      [
+        'commenting',
+        (s) => s.comment(AUDIT, REQUEST, 'Follow-up question.', outsider),
+      ],
+      ['deciding', (s) => s.decide(AUDIT, REQUEST, 'accepted', outsider)],
+    ];
+
+    /**
+     * Simulates an external auditor who is still a member when `writable()`
+     * runs outside the transaction, then is removed by `removeMember()` before
+     * `whileOpen()` runs its transaction.
+     */
+    function removingMemberDb() {
+      const written: string[] = [];
+      const memberLocks: {
+        strength: string;
+        sql: string;
+        params: unknown[];
+      }[] = [];
+      const dialect = new PgDialect();
+      const builder = new QueryBuilder();
+
+      const makeHandle = (inTransaction: boolean) => {
+        const handle = {
+          select: (fields: Record<string, never> = {}) => ({
+            from: (table: never) => {
+              const query = builder.select(fields).from(table);
+              const wrapped = Object.assign(query, {
+                for: (strength: string) => {
+                  if (inTransaction && table === auditMembers) {
+                    const compiled = dialect.sqlToQuery(query.getSQL());
+                    memberLocks.push({ strength, ...compiled });
+                  }
+                  return wrapped;
+                },
+                then: settles(() => {
+                  if (table === audits) return [audit];
+                  if (table === auditRequests) return [answered];
+                  // Inside the transaction, the member row has been soft-removed.
+                  if (table === auditMembers && inTransaction) return [];
+                  return Object.keys(fields).join() === 'id'
+                    ? [{ id: 'member-1' }]
+                    : [];
+                }),
+              });
+              return wrapped;
+            },
+          }),
+          update: () => ({
+            set: (values: object) => ({
+              where: () => ({
+                returning: () => ({
+                  then: settles(() => {
+                    written.push('update');
+                    return [{ ...answered, ...values }];
+                  }),
+                }),
+              }),
+            }),
+          }),
+          insert: () => ({
+            values: (value: object) => ({
+              returning: () => ({
+                then: settles(() => {
+                  written.push('insert');
+                  return [{ ...answered, ...value }];
+                }),
+              }),
+              then: settles(() => {
+                written.push('insert');
+                return [{ ...answered, ...value }];
+              }),
+            }),
+          }),
+          transaction: <T>(fn: (tx: unknown) => Promise<T>) =>
+            fn(makeHandle(true)),
+        };
+        return handle;
+      };
+      return {
+        db: makeHandle(false) as unknown as Database,
+        written,
+        memberLocks,
+      };
+    }
+
+    it.each(outsiderWrites)(
+      'locks active audit_members FOR SHARE inside whileOpen and refuses %s if concurrently removed',
+      async (_what, write) => {
+        const { db, written, memberLocks } = removingMemberDb();
+        const service = new WorkspaceService(
+          db,
+          accounts,
+          {} as EvidenceService,
+          {} as PackService,
+        );
+
+        await expect(write(service)).rejects.toThrow(NotFoundException);
+        expect(written).toEqual([]);
+        expect(memberLocks).toHaveLength(1);
+        expect(memberLocks[0].strength).toBe('share');
+        expect(memberLocks[0].sql).toContain(
+          '"audit_members"."removed_at" is null',
+        );
+        expect(memberLocks[0].params).toEqual([AUDIT, outsider.subject]);
+      },
+    );
   });
 });
