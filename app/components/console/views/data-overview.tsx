@@ -108,14 +108,12 @@ function DataOverview() {
   const freezesQuery = useRealmsDataFreezes(freezeRealmIds, g.can.dataRead)
 
   const d = cluster.data
-  const filteredNodes = React.useMemo(() => {
-    const q = nodeQuery.trim().toLowerCase()
-    const list = d?.nodes ?? []
-    if (!q) return list
-    return list.filter((n) => [n.name, n.dataZone ?? "", n.dataS3Endpoint ?? "", realmLabel(n.realmId)].join(" ").toLowerCase().includes(q))
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [d?.nodes, nodeQuery])
-  const { pageRows: nodeRows, pager: nodePager } = usePager(filteredNodes, 10, `${realmId}|${nodeQuery}`)
+  const q = nodeQuery.trim().toLowerCase()
+  const list = d?.nodes ?? []
+  const filteredNodes = q
+    ? list.filter((n) => [n.name, n.dataZone ?? "", n.dataS3Endpoint ?? "", realmLabel(n.realmId)].join(" ").toLowerCase().includes(q))
+    : list
+  const { pageRows: nodeRows, pager: nodePager } = usePager(filteredNodes, 10, `${realmId}|${nodeQuery.trim()}`)
   const promOk = d?.prometheus === "ok"
   const tiles: Tile[] = [
     {
@@ -242,7 +240,32 @@ function DataOverview() {
         ) : filteredNodes.length === 0 ? (
           <NoMatch onClear={() => setNodeQuery("")}>No storage nodes match.</NoMatch>
         ) : (
-            <Table>
+          <>
+            <ul aria-label="Storage nodes" className="divide-y md:hidden">
+              {nodeRows.map((n) => (
+                <li key={n.id}>
+                  <button
+                    type="button"
+                    onClick={() => setSelectedNode(n)}
+                    className="flex min-h-14 w-full flex-col gap-1 px-4 py-3 text-left outline-none active:bg-muted focus-visible:bg-muted"
+                  >
+                    <span className="flex items-center gap-2">
+                      <StatusDot tone={n.status === "active" ? "ok" : "muted"} />
+                      <span className="truncate font-medium">
+                        <span className="sr-only">Open </span>
+                        {n.name}
+                      </span>
+                      <span className="ml-auto text-xs text-muted-foreground capitalize">{n.status}</span>
+                    </span>
+                    <span className="truncate font-mono text-xs text-muted-foreground">
+                      {realmLabel(n.realmId)} · {n.dataZone ?? "Unassigned"}
+                      {n.dataS3Endpoint ? ` · ${n.dataS3Endpoint}` : ""}
+                    </span>
+                  </button>
+                </li>
+              ))}
+            </ul>
+            <Table className="max-md:hidden">
               <TableHeader>
                 <TableRow className={tableHeadRow}>
                   <TableHead className={tableHead}>Node</TableHead>
@@ -279,12 +302,14 @@ function DataOverview() {
                 ))}
               </TableBody>
             </Table>
+          </>
         )}
         </div>
-        <DataPager pager={nodePager} />
+        {!cluster.error && !cluster.isPending && filteredNodes.length > 0 && <DataPager pager={nodePager} />}
       </Card>
 
       <ActiveFreezesPanel
+        realmId={realmId}
         freezes={freezesQuery.freezes}
         pending={freezesQuery.isPending}
         error={freezesQuery.error}
@@ -358,6 +383,7 @@ function DataOverview() {
 }
 
 function ActiveFreezesPanel({
+  realmId,
   freezes,
   pending,
   error,
@@ -365,6 +391,7 @@ function ActiveFreezesPanel({
   realmLabel,
   onLift,
 }: {
+  realmId: string
   freezes: ApiDataFreeze[]
   pending: boolean
   error: Error | null
@@ -374,13 +401,11 @@ function ActiveFreezesPanel({
 }) {
   const g = useConsole()
   const [query, setQuery] = React.useState("")
-  const filtered = React.useMemo(() => {
-    const q = query.trim().toLowerCase()
-    if (!q) return freezes
-    return freezes.filter((f) => [f.bucket || "all buckets", f.reason, f.decoyBucket ?? "", realmLabel(f.realmId)].join(" ").toLowerCase().includes(q))
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [freezes, query])
-  const { pageRows, pager } = usePager(filtered, 10, query)
+  const q = query.trim().toLowerCase()
+  const filtered = q
+    ? freezes.filter((f) => [f.bucket || "all buckets", f.reason, f.decoyBucket ?? "", realmLabel(f.realmId)].join(" ").toLowerCase().includes(q))
+    : freezes
+  const { pageRows, pager } = usePager(filtered, 10, `${realmId}|${query.trim()}`)
 
   return (
     <Card className={cn("min-h-70 gap-0 p-0", dataPanel)}>
@@ -421,7 +446,50 @@ function ActiveFreezesPanel({
       ) : filtered.length === 0 ? (
         <NoMatch onClear={() => setQuery("")}>No freezes match.</NoMatch>
       ) : (
-          <Table>
+        <>
+          <ul aria-label="Active holds and freezes" className="divide-y md:hidden">
+            {pageRows.map((f) => {
+              const canLift =
+                g.can.dataWrite &&
+                g.canOperateRealm(f.realmId) &&
+                (!f.decoyBucket || g.can.dataDecoy)
+              return (
+                <li key={f.id} className="space-y-1.5 px-4 py-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="font-medium">{f.bucket || "All buckets"}</div>
+                      <div className="text-xs text-muted-foreground">{realmLabel(f.realmId)}</div>
+                    </div>
+                    {f.suspect ? (
+                      <Badge variant="outline" className={toneBadge.warn}>
+                        Suspect {short(f.suspect)}
+                      </Badge>
+                    ) : (
+                      <Badge variant="outline" className={toneBadge.ok}>
+                        Whole-bucket WORM
+                      </Badge>
+                    )}
+                  </div>
+                  <p className="text-xs text-muted-foreground">
+                    {isIndefiniteFreeze(f) ? "Indefinite hold" : ftime(f.notAfter!)}
+                    {f.decoyBucket ? ` · Decoy: ${f.decoyBucket}` : ""}
+                  </p>
+                  {f.reason && <p className="text-sm">{f.reason}</p>}
+                  {canLift ? (
+                    <Button variant="outline" size="sm" onClick={() => onLift(f)}>
+                      <ShieldOffIcon data-icon="inline-start" />
+                      Lift
+                    </Button>
+                  ) : (
+                    <span className="text-xs text-muted-foreground">
+                      {f.decoyBucket && !g.can.dataDecoy ? "Admin only" : "Read-only"}
+                    </span>
+                  )}
+                </li>
+              )
+            })}
+          </ul>
+          <Table className="max-md:hidden">
             <TableHeader>
               <TableRow className={tableHeadRow}>
                 <TableHead className={tableHead}>Bucket</TableHead>
@@ -479,9 +547,10 @@ function ActiveFreezesPanel({
               })}
             </TableBody>
           </Table>
+        </>
       )}
       </div>
-      <DataPager pager={pager} />
+      {!error && !pending && filtered.length > 0 && <DataPager pager={pager} />}
     </Card>
   )
 }

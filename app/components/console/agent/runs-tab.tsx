@@ -24,7 +24,6 @@ import { useAgentRuns, useRefreshRuns } from "@/hooks/use-agent"
 import { useConsole } from "@/hooks/use-console"
 import type { AgentTask, ApiAgentRun } from "@/lib/guardian/api-types"
 import { ftime, listWords, ms, plural } from "@/lib/guardian/format"
-import { XIcon } from "lucide-react"
 
 /** A run, or the gap before one where a check-in was missed. */
 type Line = { kind: "run"; run: ApiAgentRun } | { kind: "gap"; key: string; from: string | null; to: string }
@@ -97,7 +96,7 @@ export function RunsTab({ task }: { task: AgentTask }) {
           />
           {needle && (
             <Button variant="ghost" size="sm" onClick={() => setQuery("")}>
-              <XIcon /> Clear filters
+              Clear filters
             </Button>
           )}
           <TableRefresh refresh={refresh} label="Refresh runs" />

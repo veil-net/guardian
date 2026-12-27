@@ -157,7 +157,7 @@ function JitContent() {
       return true
     })
   }, [all, filter, query, realmNodes])
-  const pager = usePager(visible, 10, `${realmId}:${filter}:${query}`)
+  const pager = usePager(visible, 10, `${realmId}:${filter}:${query.trim()}`)
 
   if (!realm) {
     return (
@@ -524,7 +524,7 @@ function JitContent() {
             )}
           </ul>
           </div>
-          <DataPager pager={pager.pager} />
+          {visible.length > 0 && <DataPager pager={pager.pager} />}
         </Card>
       )}
 

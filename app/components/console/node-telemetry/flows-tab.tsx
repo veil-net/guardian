@@ -278,7 +278,7 @@ function FlowTable({
 
       {rows.length ? (
         <div className="flex flex-col border">
-          <div className={cn("max-h-120", dataPanelBody)}>
+          <div className={cn("md:max-h-120", dataPanelBody)}>
             <Table className="text-xs">
               <TableHeader>
                 <TableRow>

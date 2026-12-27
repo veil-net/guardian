@@ -6,7 +6,6 @@ import {
   PencilIcon,
   PlayIcon,
   PlusIcon,
-  RefreshCwIcon,
   ShieldOffIcon,
   Trash2Icon,
 } from "lucide-react"
@@ -70,6 +69,7 @@ import { EmptyState, ReadError, RoleRequired } from "@/components/console/states
 import { dataRealmLabel, LiftFreezeDialog } from "@/components/console/views/data-shared"
 import { useConsole } from "@/hooks/use-console"
 import {
+  dataKeys,
   useCreateDataAcl,
   useCreateDataBucket,
   useCreateDataFreeze,
@@ -82,6 +82,7 @@ import {
   useUpdateDataAcl,
   useUpdateDataBucket,
 } from "@/hooks/use-data"
+import { useRefresh } from "@/hooks/use-refresh"
 import {
   cliCreateBucket,
   cliRotateBucketKey,
@@ -193,15 +194,11 @@ function DataBuckets() {
     : []
 
   const realmLabel = (id: string) => dataRealmLabel(g.realms, g.realmLabel, id)
-  const { pageRows, pager } = usePager(filtered, 20, `${realmId}|${params.filter}|${params.q}`)
+  const { pageRows, pager } = usePager(filtered, 20, `${realmId}|${params.filter}|${params.q.trim()}`)
   const hasFilters = Boolean(params.q.trim()) || params.filter !== "all"
-  const bucketRefresh = {
-    lastUpdated: () => buckets.dataUpdatedAt,
-    pending: buckets.isFetching || acls.isFetching || freezes.isFetching,
-    refresh: async () => {
-      await Promise.all([buckets.refetch(), acls.refetch(), freezes.refetch()])
-    },
-  }
+  const bucketRefresh = useRefresh(
+    realmId ? [dataKeys.buckets(realmId), dataKeys.acls(realmId), dataKeys.freezes(realmId)] : [],
+  )
 
   return (
     <Page className="flex-1">
@@ -214,18 +211,6 @@ function DataBuckets() {
         }
         scope={<RealmScope place="page" />}
       >
-        <Button
-          variant="outline"
-          onClick={() => {
-            void buckets.refetch()
-            void acls.refetch()
-            void freezes.refetch()
-          }}
-          disabled={buckets.isFetching}
-        >
-          <RefreshCwIcon data-icon="inline-start" className={cn(buckets.isFetching && "animate-spin")} />
-          Refresh
-        </Button>
         {g.can.dataRead && realmId && (
           <Button variant="outline" onClick={() => setSimulateOpen(true)}>
             <PlayIcon data-icon="inline-start" />
@@ -391,7 +376,9 @@ function DataBuckets() {
           </>
         )}
         </div>
-        <DataPager pager={pager} />
+        {Boolean(realmId) && !buckets.error && !acls.error && !freezes.error && !buckets.isPending && filtered.length > 0 && (
+          <DataPager pager={pager} />
+        )}
       </Card>
 
       {registerOpen && realmId && (

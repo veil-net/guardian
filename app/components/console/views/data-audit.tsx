@@ -2,7 +2,6 @@
 
 import * as React from "react"
 import { useSearchParams } from "next/navigation"
-import { RefreshCwIcon } from "lucide-react"
 import { cn } from "cn"
 
 import { Badge } from "@/components/ui/badge"
@@ -48,7 +47,8 @@ import { RealmScope, useScopedParams } from "@/components/console/realm-scope"
 import { ReadError } from "@/components/console/states"
 import { dataRealmLabel } from "@/components/console/views/data-shared"
 import { useConsole } from "@/hooks/use-console"
-import { useDataAudit } from "@/hooks/use-data"
+import { dataKeys, useDataAudit } from "@/hooks/use-data"
+import { useRefresh } from "@/hooks/use-refresh"
 import {
   DATA_AUDIT_OPS,
   DATA_AUDIT_OUTCOMES,
@@ -189,13 +189,18 @@ function DataAudit() {
     setBucketInput("")
     set({ bucket: "", op: "", outcome: "", window: "7d" })
   }
+  const refreshBase = useRefresh([dataKeys.audit(realmId, effectiveFilters)])
   const auditRefresh = {
-    lastUpdated: () => query.dataUpdatedAt,
-    pending: query.isFetching,
+    lastUpdated: refreshBase.lastUpdated,
+    pending: query.isFetching || refreshBase.pending,
     refresh: async () => {
+      const nextNow = Date.now()
+      const keyChanged = cursor !== undefined || (g.live && nextNow !== anchorNow)
       resetPaging()
-      setAnchorNow(Date.now())
-      await query.refetch()
+      if (g.live) setAnchorNow(nextNow)
+      if (!keyChanged) {
+        await refreshBase.refresh()
+      }
     },
   }
 
@@ -209,20 +214,7 @@ function DataAudit() {
             : "Signed object-storage operations, canary triggers, repairs, and key rotations."
         }
         scope={!g.isUserOnly ? <RealmScope place="page" /> : undefined}
-      >
-        <Button
-          variant="outline"
-          onClick={() => {
-            resetPaging()
-            setAnchorNow(Date.now())
-            void query.refetch()
-          }}
-          disabled={query.isFetching}
-        >
-          <RefreshCwIcon data-icon="inline-start" className={cn(query.isFetching && "animate-spin")} />
-          Refresh
-        </Button>
-      </PageHeader>
+      />
 
       <Card className={cn("min-h-70 flex-1 gap-0 py-0", dataPanel)}>
         <DataToolbar>
@@ -230,10 +222,22 @@ function DataAudit() {
             value={bucketInput}
             onChange={(val) => {
               setBucketInput(val)
-              resetPaging()
-              set({ bucket: val.trim() })
+              if (val === "" && params.bucket !== "") {
+                resetPaging()
+                set({ bucket: "" })
+              }
             }}
-            placeholder="Filter bucket name"
+            onKeyDown={(e) => {
+              if (e.key === "Enter") {
+                e.preventDefault()
+                const next = bucketInput.trim()
+                if (next !== params.bucket) {
+                  resetPaging()
+                  set({ bucket: next })
+                }
+              }
+            }}
+            placeholder="Exact bucket name"
             label="Filter by bucket"
           />
           <NativeSelect
@@ -392,7 +396,7 @@ function DataAudit() {
           </>
         )}
         </div>
-        <DataPager pager={pager} />
+        {!query.error && !(query.isPending && rows.length === 0) && rows.length > 0 && <DataPager pager={pager} />}
         {query.data?.nextCursor && (
           <LoadOlder
             what="operations"

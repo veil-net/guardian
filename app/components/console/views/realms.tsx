@@ -374,7 +374,7 @@ function RealmTree({
               </TableHead>
             </TableRow>
           </TableHeader>
-          <TableRows animateKey={`${pager.page}|${pager.size}|${q}`}>
+          <TableRows animateKey={`${pager.page}|${pager.size}`}>
             {pageRows.map((row) => {
               const r = row.item
               const f = facts(r)
@@ -441,7 +441,7 @@ function RealmTree({
         </>
         )}
         </div>
-        <DataPager pager={pager} />
+        {rows.length > 0 && <DataPager pager={pager} />}
 
         <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 border-t px-4 py-2.5 text-xs text-foreground/60">
           <span>The guardian realm renews with {g.renewal.with}; each sub-realm renews here, with the root key held on this guardian.</span>

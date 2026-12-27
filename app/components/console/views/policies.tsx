@@ -723,7 +723,7 @@ function PoliciesContent() {
                       )}
                     </ul>
                     </div>
-                    <DataPager pager={rulePager.pager} />
+                    {filteredRules.length > 0 && <DataPager pager={rulePager.pager} />}
                   </Card>
                 </>
               )}
