@@ -1092,12 +1092,16 @@ export function buildDefenceBindings(
   });
 
   // Deduplicate live wire entries against active Guardian policies, and consume matching unmatched catches.
-  // Specific-target entries (`targetKey !== ''`) consume catches ahead of realm-wide (`targetKey === ''`).
+  // Active-node entries (0) consume catches ahead of unresolved-node (1) and realm-wide (2).
   const unmatched = counts.unmatchedPolicyCatches;
   const consumedUnmatched = new Set<number>();
   const overlayBindings: DefenceBinding[] = [];
+  const wirePriority = (e: LiveWireDefenseEntry): number => {
+    if (!e.targetKey) return 2;
+    return nodeByAnchorId.has(e.targetKey.toLowerCase()) ? 0 : 1;
+  };
   const orderedWire = [...liveWireEntries].sort(
-    (a, b) => (a.targetKey ? 0 : 1) - (b.targetKey ? 0 : 1),
+    (a, b) => wirePriority(a) - wirePriority(b),
   );
   for (const e of orderedWire) {
     const dedupeKey = `${e.realmId}:${e.wireKind}:${e.targetKey.toLowerCase()}`;
@@ -1131,7 +1135,8 @@ export function buildDefenceBindings(
           !targetKeyLower ||
           (node
             ? u.nodeId === node.id
-            : Boolean(u.ruleId && ruleIdSet.has(u.ruleId)));
+            : !nodeById.has(u.nodeId) &&
+              Boolean(u.ruleId && ruleIdSet.has(u.ruleId)));
         if (!targetMatches) return;
       } else {
         if (u.mechanism !== e.kind) return;

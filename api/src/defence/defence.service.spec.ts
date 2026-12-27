@@ -3303,4 +3303,127 @@ describe('buildDefenceOverview', () => {
     expect(wire?.catches24h).toBe(7);
     expect(dupObs).toHaveLength(0);
   });
+
+  it('never lets a revoked-node cli-wire canary steal catches from an active node sharing the same ruleId', async () => {
+    const now = new Date('2026-12-27T12:00:00.000Z');
+    const ANCHOR_REVOKED = `anchor${'r'.repeat(51)}q`;
+    const ANCHOR_ACTIVE = `anchor${'a'.repeat(51)}q`;
+    const client = {
+      listCanaries: jest.fn().mockResolvedValue({
+        entries: [
+          // Revoked node appears first in wire order, sharing ruleId 'shared-decoy'.
+          {
+            target: ANCHOR_REVOKED,
+            issuer: 'cli-op',
+            sinceUnixNanos: BigInt(now.getTime() - 3_600_000) * 1_000_000n,
+            notAfterUnixNanos: 0n,
+            policy: {
+              rules: [
+                {
+                  id: 'shared-decoy',
+                  dstPrefix: '10.20.0.250/32',
+                  proto: 6,
+                  portMin: 445,
+                  portMax: 445,
+                  action: 1,
+                },
+              ],
+            },
+          },
+          {
+            target: ANCHOR_ACTIVE,
+            issuer: 'cli-op',
+            sinceUnixNanos: BigInt(now.getTime() - 3_600_000) * 1_000_000n,
+            notAfterUnixNanos: 0n,
+            policy: {
+              rules: [
+                {
+                  id: 'shared-decoy',
+                  dstPrefix: '10.20.0.250/32',
+                  proto: 6,
+                  portMin: 445,
+                  portMax: 445,
+                  action: 1,
+                },
+              ],
+            },
+          },
+        ],
+      }),
+      listTarpits: jest.fn().mockResolvedValue({ entries: [] }),
+      listMirages: jest.fn().mockResolvedValue({ entries: [] }),
+      listFreezeEgresses: jest.fn().mockResolvedValue({ entries: [] }),
+      listRedirects: jest.fn().mockResolvedValue({ entries: [] }),
+      listDnsPolicies: jest.fn().mockResolvedValue({ entries: [] }),
+    };
+    const adminNodes = {
+      adminNodeFor: jest.fn((realmId: string) =>
+        realmId === 'r-office' ? client : null,
+      ),
+    };
+    const db = makeQueuedDb([
+      [],
+      // Active nodes list contains n-active (ANCHOR_ACTIVE) and n-other-active, NOT n-revoked.
+      [
+        {
+          id: 'n-active',
+          realmId: 'r-office',
+          name: 'gw-active',
+          anchorId: ANCHOR_ACTIVE,
+        },
+        {
+          id: 'n-other-active',
+          realmId: 'r-office',
+          name: 'gw-other',
+          anchorId: `anchor${'b'.repeat(51)}q`,
+        },
+      ],
+      [
+        {
+          realmId: 'r-office',
+          nodeId: 'n-active',
+          peer: null,
+          stage: 'policy',
+          reason: 'canary',
+          ruleId: 'shared-decoy',
+          count: '5',
+          destination: '10.20.0.250:445',
+          lastSeenAt: now,
+        },
+        {
+          realmId: 'r-office',
+          nodeId: 'n-other-active',
+          peer: null,
+          stage: 'policy',
+          reason: 'canary',
+          ruleId: 'shared-decoy',
+          count: '3',
+          destination: '10.20.0.250:445',
+          lastSeenAt: now,
+        },
+        {
+          realmId: 'r-office',
+          nodeId: 'n-revoked',
+          peer: null,
+          stage: 'policy',
+          reason: 'canary',
+          ruleId: 'shared-decoy',
+          count: '2',
+          destination: '10.20.0.250:445',
+          lastSeenAt: now,
+        },
+      ],
+      [],
+    ]);
+    const svc = new DefenceService(db as never, undefined, adminNodes as never);
+    const out = await svc.protections(['r-office'], {});
+    const activeWire = out.items.find(
+      (b) => b.id === `cli-wire:r-office:canary:${ANCHOR_ACTIVE}`,
+    );
+    const revokedWire = out.items.find(
+      (b) => b.id === `cli-wire:r-office:canary:${ANCHOR_REVOKED}`,
+    );
+    expect(activeWire?.catches24h).toBe(5);
+    expect(revokedWire?.catches24h).toBe(2);
+  });
 });
