@@ -102,12 +102,13 @@ test.describe("capabilities, Defence, split MCP agents, and self-sufficient dial
     await page.keyboard.press("Escape")
 
     // Overlay CLI active-defence policy opens read-only sheet with CLI commands (both desktop and mobile).
+    // The fixture node's synthetic 45-char anchor1... ID fails ANCHOR_ID, so cliRemoveCmd is omitted for parity.
     await list.getByRole("button", { name: /cli-freeze-ws-ops-02/ }).first().click()
     const overlayDetail = page.locator("[data-slot=sheet-content]")
     await expect(overlayDetail).toBeVisible()
     await expect(overlayDetail).toContainText("Active defence policy")
     await expect(overlayDetail).toContainText("conflux active-defense -kind freeze-egress")
-    await expect(overlayDetail).toContainText("conflux active-defense -delete -kind freeze-egress -suspect")
+    await expect(overlayDetail).not.toContainText("conflux active-defense -delete -kind freeze-egress -suspect")
     await expect(overlayDetail.getByRole("button", { name: "Delete protection" })).toHaveCount(0)
     await page.keyboard.press("Escape")
 
@@ -189,10 +190,31 @@ test.describe("capabilities, Defence, split MCP agents, and self-sufficient dial
     await search.fill("SSH ")
     await page.waitForTimeout(350)
     await expect(search).toHaveValue("SSH ")
+    await expect(page).toHaveURL(/q=SSH/)
     await search.pressSequentially("slow")
     await page.waitForTimeout(350)
     await expect(search).toHaveValue("SSH slow")
+    await expect(page).toHaveURL(/q=SSH(\+|%20)slow/)
     await expect(list().getByText("SSH slow-trickle tarpit")).toBeVisible()
+    await expect(list().getByText("SMB decoy canary")).toHaveCount(0)
+
+    // 2b. Fast typing after Enter (flushSearch) is not reverted by the earlier async URL commit,
+    // and same-q popstate cancels a pending debounce timer and resets the draft to the URL's q.
+    await search.fill("")
+    await expect(page).not.toHaveURL(/q=/)
+    await search.fill("SSH")
+    await search.press("Enter")
+    await search.pressSequentially(" slow")
+    await page.waitForTimeout(350)
+    await expect(search).toHaveValue("SSH slow")
+    await expect(page).toHaveURL(/q=SSH(\+|%20)slow/)
+    await search.fill("zzz-same-q-draft")
+    await page.evaluate(() => {
+      window.dispatchEvent(new PopStateEvent("popstate"))
+    })
+    await expect(search).toHaveValue("SSH slow")
+    await page.waitForTimeout(350)
+    await expect(page).toHaveURL(/q=SSH(\+|%20)slow/)
 
     // 3. External URL q change cancels stale 250ms debounce timer (cannot be clobbered).
     await search.fill("zzz-stale-draft")
@@ -215,6 +237,106 @@ test.describe("capabilities, Defence, split MCP agents, and self-sufficient dial
       window.dispatchEvent(new PopStateEvent("popstate"))
     })
     await expect(page.locator("[data-slot=sheet-content]")).toHaveCount(0)
+
+    // 4b. popstate tab=active -> tab=host closes an open sheet.
+    await page.goto("/defence/protections?realm=office&tab=active")
+    await expect(list().getByText("SSH slow-trickle tarpit")).toBeVisible()
+    await list().getByRole("button", { name: /SSH slow-trickle tarpit/ }).first().click()
+    await expect(page.locator("[data-slot=sheet-content]")).toBeVisible()
+    await page.evaluate(() => {
+      window.history.pushState(null, "", "/defence/protections?realm=office&tab=host")
+      window.dispatchEvent(new PopStateEvent("popstate"))
+    })
+    await expect(page.locator("[data-slot=sheet-content]")).toHaveCount(0)
+
+    // 4c. Mobile switchTab scrolls back to top (window.scrollY === 0).
+    if (isMobile(page)) {
+      await page.goto("/defence/protections?realm=office&tab=active")
+      await expect(list().getByText("SSH slow-trickle tarpit")).toBeVisible()
+      await page.evaluate(() => window.scrollTo(0, 400))
+      await page.waitForFunction(() => window.scrollY > 0)
+      await page.getByRole("tab", { name: /Host defence/ }).click()
+      await expect.poll(() => page.evaluate(() => window.scrollY)).toBe(0)
+    }
+
+    // 4d. Unresolved node binding (nodeId: "", scope: "node") skips /defence/catches and explains unavailability.
+    let unresolvedCatchesReqs = 0
+    const onUnresolvedCatches = (r: import("@playwright/test").Request) => {
+      if (new URL(r.url()).pathname === "/api/guardian/defence/catches") unresolvedCatchesReqs += 1
+    }
+    page.on("request", onUnresolvedCatches)
+    const validAnchorId = `anchor${"a".repeat(51)}a`
+    await page.route(/\/api\/guardian\/defence\/protections(\?.*)?$/, (route) =>
+      route.fulfill({
+        json: {
+          items: [
+            {
+              id: "9a000000-0000-4000-8000-000000000099",
+              nodeId: "",
+              nodeName: "decommissioned-01",
+              realmId: "office",
+              kind: "tarpit",
+              layer: "active",
+              scope: "node",
+              title: "Orphaned node tarpit",
+              source: "guardian",
+              managed: true,
+              status: "active",
+              target: "10.20.0.99/32:22",
+              config: [],
+              notAfter: null,
+              ttlLabel: "Persistent",
+              ttlPct: 100,
+              catches24h: 0,
+            },
+            {
+              id: `cli-wire:office:freeze-egress:${validAnchorId}`,
+              nodeId: "n-ws-ops-02",
+              nodeName: "ws-ops-02",
+              realmId: "office",
+              kind: "freeze-egress",
+              layer: "active",
+              scope: "node",
+              title: "CLI freeze valid anchor",
+              source: "cli",
+              managed: false,
+              bindingId: "cli-freeze-valid",
+              cliScope: "overlay",
+              cliInspectCmd: "conflux active-defense -kind freeze-egress",
+              cliRemoveCmd: `conflux active-defense -delete -kind freeze-egress -suspect ${validAnchorId}`,
+              status: "active",
+              target: "Egress frozen",
+              config: [],
+              notAfter: null,
+              ttlLabel: "CLI-managed",
+              ttlPct: 100,
+              catches24h: 0,
+            },
+          ],
+          total: 2,
+          page: 1,
+          pageSize: 20,
+          counts: { all: 2, guardian: 1, cli: 1 },
+          layerCounts: { active: 2, host: 0 },
+          hostDefenseByNode: {},
+        },
+      }),
+    )
+    await page.goto("/defence/protections?realm=office&tab=active")
+    await list().getByRole("button", { name: /Orphaned node tarpit/ }).first().click()
+    const orphanSheet = page.locator("[data-slot=sheet-content]")
+    await expect(orphanSheet.getByText("Node is no longer active; per-node catches are unavailable.")).toBeVisible()
+    await page.waitForTimeout(150)
+    expect(unresolvedCatchesReqs).toBe(0)
+    await page.keyboard.press("Escape")
+    // Verify valid 58-char ANCHOR_ID overlay CLI binding renders its cliRemoveCmd.
+    await list().getByRole("button", { name: /CLI freeze valid anchor/ }).first().click()
+    await expect(page.locator("[data-slot=sheet-content]")).toContainText(
+      `conflux active-defense -delete -kind freeze-egress -suspect ${validAnchorId}`,
+    )
+    await page.keyboard.press("Escape")
+    page.off("request", onUnresolvedCatches)
+    await page.unroute(/\/api\/guardian\/defence\/protections(\?.*)?$/)
 
     // 5. Failed /defence/catches Retry button disables with "Retrying…".
     expectRefusal(page, 503)
@@ -239,6 +361,7 @@ test.describe("capabilities, Defence, split MCP agents, and self-sufficient dial
     await retryBtn.click()
     const retryingBtn = failSheet.getByRole("button", { name: "Retrying…" })
     await expect(retryingBtn).toBeDisabled()
+    await expect.poll(() => releaseRetry).not.toBeNull()
     releaseRetry!()
     await expect(failSheet.getByText(/No recent probe catches/)).toBeVisible()
     await page.unroute(/\/api\/guardian\/defence\/catches(\?.*)?$/)

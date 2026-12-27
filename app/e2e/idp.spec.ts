@@ -52,8 +52,86 @@ test.describe("Manage -> Integrations (PR 5)", () => {
     await viewOf("IdP connectors").getByRole("button", { name: "Delete connector okta-scim" }).click()
     const confirmDelete = dialog(page, "Delete connector")
     await expect(confirmDelete).toBeVisible()
+    // Cancel negative control keeps okta-scim.
+    await confirmDelete.getByRole("button", { name: "Cancel" }).click()
+    await expect(confirmDelete).toHaveCount(0)
+    await expect(viewOf("IdP connectors").getByText("okta-scim")).toBeVisible()
+
+    // Failed DELETE shows role="alert" and keeps dialog open; retry succeeds,
+    // and dismissal is guarded while delete is in flight without flashing "Delete SIEM forwarder".
+    expectRefusal(page, 409)
+    let failOnce = true
+    let releaseDelete: (() => void) | null = null
+    await page.route(/\/api\/guardian\/idp\/connectors\/[^/]+$/, async (route) => {
+      if (route.request().method() !== "DELETE") {
+        await route.continue()
+        return
+      }
+      if (failOnce) {
+        failOnce = false
+        await route.fulfill({ status: 409, json: { statusCode: 409, message: "Connector delete conflict" } })
+        return
+      }
+      await new Promise<void>((resolve) => {
+        releaseDelete = resolve
+      })
+      await route.continue()
+    })
+    await viewOf("IdP connectors").getByRole("button", { name: "Delete connector okta-scim" }).click()
+    await expect(confirmDelete).toBeVisible()
     await confirmDelete.getByRole("button", { name: "Delete" }).click()
+    await expect(confirmDelete.getByRole("alert")).toContainText("Connector delete conflict")
+    await expect(confirmDelete).toBeVisible()
+    await confirmDelete.getByRole("button", { name: "Delete" }).click()
+    await expect(confirmDelete.getByRole("button", { name: "Deleting…" })).toBeDisabled()
+    await expect(confirmDelete.getByRole("button", { name: "Cancel" })).toBeDisabled()
+    await page.keyboard.press("Escape")
+    await expect(confirmDelete).toBeVisible()
+    const watchNoForwarderFlash = async (action: () => Promise<void>) => {
+      await page.evaluate(() => {
+        const w = window as unknown as { __sawForwarderFlash?: boolean; __flashObs?: MutationObserver }
+        w.__sawForwarderFlash = false
+        w.__flashObs?.disconnect()
+        const obs = new MutationObserver(() => {
+          const el = document.querySelector("[data-slot=dialog-content]")
+          if (el?.textContent?.includes("Delete SIEM forwarder")) w.__sawForwarderFlash = true
+        })
+        obs.observe(document.body, { childList: true, subtree: true, characterData: true })
+        w.__flashObs = obs
+      })
+      await action()
+      await expect(page.locator("[data-slot=dialog-content]")).toHaveCount(0)
+      const saw = await page.evaluate(() => {
+        const w = window as unknown as { __sawForwarderFlash?: boolean; __flashObs?: MutationObserver }
+        w.__flashObs?.disconnect()
+        return Boolean(w.__sawForwarderFlash)
+      })
+      expect(saw).toBe(false)
+    }
+    await expect.poll(() => releaseDelete).not.toBeNull()
+    await watchNoForwarderFlash(async () => {
+      releaseDelete!()
+    })
     await expect(viewOf("IdP connectors").getByText("okta-scim")).toHaveCount(0)
+    await page.unroute(/\/api\/guardian\/idp\/connectors\/[^/]+$/)
+
+    // Policy mapping delete dialog reflects rule removal + reversibility using ConsequenceList.
+    await page.getByRole("tab", { name: "Policy mappings" }).click()
+    await viewOf("Policy mappings").getByRole("button", { name: /Delete mapping / }).first().click()
+    const mappingDialog = dialog(page, "Delete policy mapping")
+    await expect(mappingDialog).toBeVisible()
+    await expect(mappingDialog).toContainText("Removes this mapping's compiled rules from its active target policy")
+    await expect(mappingDialog).toContainText("Cannot be undone")
+    await expect(mappingDialog).not.toContainText("remain until replaced or removed")
+    await watchNoForwarderFlash(() => mappingDialog.getByRole("button", { name: "Cancel" }).click())
+
+    // Identity link delete dialog uses "Remove link" action label.
+    await page.getByRole("tab", { name: "Identity links" }).click()
+    await viewOf("Identity links").getByRole("button", { name: /Remove link for / }).first().click()
+    const linkDialog = dialog(page, "Remove identity link")
+    await expect(linkDialog).toBeVisible()
+    await expect(linkDialog.getByRole("button", { name: "Remove link" })).toBeVisible()
+    await watchNoForwarderFlash(() => linkDialog.getByRole("button", { name: "Cancel" }).click())
   })
 
   test("auditor has read-only access without mutation buttons", async ({ page }) => {

@@ -228,6 +228,8 @@ test("data audit bucket filter submits on Enter, Refresh fires one request, and 
   )
   await page.getByRole("button", { name: "Refresh data activity" }).click()
   await postRefreshResp
+  await expect(auditList.getByText("page-1-obj.bin")).toBeVisible()
+  await expect(auditList.getByText("page-2-obj.bin")).toHaveCount(0)
   await page.waitForTimeout(150)
   expect(postCursorReqs).toHaveLength(1)
   expect(postCursorReqs[0]!.searchParams.has("cursor")).toBe(false)
