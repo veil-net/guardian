@@ -98,17 +98,19 @@ else
   echo "    copied from 'browser'"
 fi
 
-# The flow's x509 execution, and the config it carries if any: id,config.
+# The flow's x509 execution, its config id (if any), and its requirement:
+# id,config,requirement.
 x509_execution() {
-  local rows id provider config
+  local rows id provider config requirement
   rows="$(kc get "authentication/flows/${FLOW// /%20}/executions" -r "$REALM" \
-    --fields id,providerId,authenticationConfig --format csv --noquotes)"
-  while IFS=, read -r id provider config; do
-    [ "$provider" != auth-x509-client-username-form ] || { echo "${id},${config}"; return 0; }
+    --fields id,providerId,authenticationConfig,requirement --format csv --noquotes)"
+  while IFS=, read -r id provider config requirement; do
+    [ "$provider" != auth-x509-client-username-form ] || { echo "${id},${config},${requirement}"; return 0; }
   done <<< "$rows"
 }
 
 echo "==> Adding x509 execution"
+EXEC_CREATED=0
 EXECUTION="$(x509_execution)"
 if [ -n "$EXECUTION" ]; then
   echo "    execution already present"
@@ -117,20 +119,29 @@ else
     -r "$REALM" \
     -s "provider=auth-x509-client-username-form" >/dev/null
   echo "    added auth-x509-client-username-form"
+  EXEC_CREATED=1
   EXECUTION="$(x509_execution)"
 fi
 
 echo "==> Enabling and configuring certificate-to-user mapping (${IDENTITY_SOURCE})"
-EXEC_ID="${EXECUTION%%,*}"
-CONFIG_ID="${EXECUTION#*,}"
+IFS=, read -r EXEC_ID CONFIG_ID EXEC_REQUIREMENT <<<"$EXECUTION"
 [ -n "$EXEC_ID" ] || { echo "fatal: could not locate the x509 execution" >&2; exit 1; }
 
-# Newly added executions default to DISABLED in Keycloak; set ALTERNATIVE so a
-# valid client certificate authenticates directly while preserving the forms
-# (password + OTP) fallback underneath until the operator disables it.
-kc update "authentication/flows/${FLOW// /%20}/executions" -r "$REALM" \
-  -s "id=${EXEC_ID}" -s "requirement=ALTERNATIVE" >/dev/null
-echo "    set requirement=ALTERNATIVE"
+# Newly added executions default to DISABLED in Keycloak; promote only newly
+# created or DISABLED executions to ALTERNATIVE so a valid client certificate
+# authenticates directly while preserving the forms (password + OTP) fallback
+# underneath, without downgrading an operator's hardened REQUIRED setting on
+# re-run. Pass -n (--no-merge) because GET .../executions returns a JSON array
+# rather than a single execution object.
+if [ "$EXEC_CREATED" -eq 1 ] || [ -z "$EXEC_REQUIREMENT" ] || [ "$EXEC_REQUIREMENT" = "DISABLED" ]; then
+  kc update "authentication/flows/${FLOW// /%20}/executions" -r "$REALM" \
+    -s "id=${EXEC_ID}" -s "requirement=ALTERNATIVE" -n >/dev/null
+  EFFECTIVE_REQUIREMENT="ALTERNATIVE"
+  echo "    set requirement=ALTERNATIVE"
+else
+  EFFECTIVE_REQUIREMENT="$EXEC_REQUIREMENT"
+  echo "    keeping existing requirement=${EFFECTIVE_REQUIREMENT}"
+fi
 
 # canonicalDnEnabled and timestampValidationEnabled matter: without the former,
 # DN comparison is string-literal and brittle across issuers; without the
@@ -159,13 +170,19 @@ fi
 echo "==> Binding '${FLOW}' as the realm browser flow"
 kc update "realms/${REALM}" -s "browserFlow=${FLOW}" >/dev/null
 
+if [ "$EFFECTIVE_REQUIREMENT" = "ALTERNATIVE" ]; then
+  REQUIREMENT_NOTE="ALTERNATIVE (smartcard with password/OTP fallback)"
+else
+  REQUIREMENT_NOTE="${EFFECTIVE_REQUIREMENT} (existing requirement preserved)"
+fi
+
 cat <<EOF
 
 x509 authentication configured.
 
   realm            ${REALM}
   flow             ${FLOW}
-  requirement      ALTERNATIVE (smartcard with password/OTP fallback)
+  requirement      ${REQUIREMENT_NOTE}
   identity source  ${IDENTITY_SOURCE}
   revocation       CRL + CRLDP + OCSP enabled
 
