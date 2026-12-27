@@ -19,7 +19,14 @@ import type { JitService } from '../policies/jit.service';
 import type { ControlEventsService } from '../realm-control/control-events.service';
 import type { RealmControlService } from '../realm-control/realm-control.service';
 import { EntraIdpAdapter, verifyHmacWebhookSignature } from './idp.adapter';
-import { toIdpConnectorView, toSiemForwarderView } from './idp.dto';
+import { plainToInstance } from 'class-transformer';
+import { validate } from 'class-validator';
+import {
+  toIdpConnectorView,
+  toSiemForwarderView,
+  UpdateIdpRealmSettingsDto,
+  WorkloadCommissionDto,
+} from './idp.dto';
 import { IdpController } from './idp.controller';
 import { IdpInboundController } from './idp-inbound.controller';
 import { IdpEventsService } from './idp-events.service';
@@ -1895,5 +1902,78 @@ describe('IdP write-time Entra graphBaseUrl and OIDC discovery length validation
     await expect(
       svc.updateConnector(oidcRow.id, { issuerUrl: longIssuer }, actor),
     ).rejects.toBeInstanceOf(BadRequestException);
+  });
+});
+
+describe('IdP WorkloadCommissionDto and UpdateIdpRealmSettingsDto validation', () => {
+  it('enforces NAME, TAINT, ArrayUnique, ArrayMaxSize(32), and Length(1, 64) matching CommissionNodeDto', async () => {
+    const realmId = '22222222-2222-4222-8222-222222222222';
+
+    // Invalid name characters (e.g. comma/control/semicolon)
+    const badName = plainToInstance(WorkloadCommissionDto, {
+      realmId,
+      name: 'bad;name!',
+    });
+    expect((await validate(badName)).length).toBeGreaterThan(0);
+
+    // Invalid taint character (comma/space/+/@)
+    const badTaint = plainToInstance(WorkloadCommissionDto, {
+      realmId,
+      name: 'worker-1',
+      taints: ['bad,taint'],
+    });
+    expect((await validate(badTaint)).length).toBeGreaterThan(0);
+
+    // Duplicate taints & > 32 taints & empty taint string
+    const dupTaint = plainToInstance(WorkloadCommissionDto, {
+      realmId,
+      name: 'worker-1',
+      taints: ['prod', 'prod'],
+    });
+    expect((await validate(dupTaint)).length).toBeGreaterThan(0);
+
+    const tooMany = plainToInstance(WorkloadCommissionDto, {
+      realmId,
+      name: 'worker-1',
+      taints: Array.from({ length: 33 }, (_, i) => `t${i}`),
+    });
+    expect((await validate(tooMany)).length).toBeGreaterThan(0);
+
+    const emptyTaint = plainToInstance(WorkloadCommissionDto, {
+      realmId,
+      name: 'worker-1',
+      taints: [''],
+    });
+    expect((await validate(emptyTaint)).length).toBeGreaterThan(0);
+
+    // UpdateIdpRealmSettingsDto.workloadAllowedTaints enforces the same rules
+    const badSettings = plainToInstance(UpdateIdpRealmSettingsDto, {
+      workloadAllowedTaints: ['bad+taint'],
+    });
+    expect((await validate(badSettings)).length).toBeGreaterThan(0);
+
+    const dupSettings = plainToInstance(UpdateIdpRealmSettingsDto, {
+      workloadAllowedTaints: ['prod', 'prod'],
+    });
+    expect((await validate(dupSettings)).length).toBeGreaterThan(0);
+
+    const tooManySettings = plainToInstance(UpdateIdpRealmSettingsDto, {
+      workloadAllowedTaints: Array.from({ length: 33 }, (_, i) => `t${i}`),
+    });
+    expect((await validate(tooManySettings)).length).toBeGreaterThan(0);
+
+    // Valid payloads pass cleanly
+    const goodCommission = plainToInstance(WorkloadCommissionDto, {
+      realmId,
+      name: '  worker-1  ',
+      taints: ['prod', 'eu-west'],
+    });
+    expect(await validate(goodCommission)).toHaveLength(0);
+    expect(goodCommission.name).toBe('worker-1');
+
+    const goodSettings = plainToInstance(UpdateIdpRealmSettingsDto, {
+      workloadAllowedTaints: ['prod', 'eu-west'],
+    });
+    expect(await validate(goodSettings)).toHaveLength(0);
   });
 });
