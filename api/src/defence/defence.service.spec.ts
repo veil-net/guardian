@@ -868,7 +868,7 @@ describe('buildDefenceOverview', () => {
           realmId: 'r-a',
           nodeId: 'n-a',
           peer: null,
-          stage: 'host_defense',
+          stage: 'policy',
           reason: null,
           sourceAddress: '10.0.0.1',
           destination: '10.0.0.2',
@@ -881,7 +881,7 @@ describe('buildDefenceOverview', () => {
           realmId: 'r-b',
           nodeId: 'n-b',
           peer: null,
-          stage: 'host_defense',
+          stage: 'policy',
           reason: null,
           sourceAddress: '10.1.0.1',
           destination: '10.1.0.2',
@@ -2455,5 +2455,103 @@ describe('buildDefenceOverview', () => {
         (b) => b.id.startsWith('cli-obs:') && b.bindingId === 'g-trap.internal',
       ),
     ).toBe(false);
+  });
+
+  it('adds id tie-breaker to catches(), short-circuits host_defense in mechanismOfRefusal(), and distinguishes realm vs unresolved node scope', async () => {
+    const now = new Date('2026-12-27T12:00:00.000Z');
+
+    // 1. catches() orderBy includes desc(refusalRecords.id) after desc(refusalRecords.startTime).
+    const leftJoin = jest.fn().mockReturnThis();
+    const where = jest.fn().mockReturnThis();
+    const orderBy = jest.fn().mockReturnThis();
+    const limit = jest.fn().mockResolvedValue([]);
+    const from = jest.fn().mockReturnValue({ leftJoin, where, orderBy, limit });
+    const select = jest.fn().mockReturnValue({ from });
+    const svc = new DefenceService({ select } as never);
+    await svc.catches(null, { limit: 10 });
+    expect(orderBy).toHaveBeenCalledTimes(1);
+    const orderArgs = (orderBy.mock.calls as unknown[][])[0] ?? [];
+    expect(orderArgs).toHaveLength(2);
+
+    // 2. stage: 'host_defense' with reason: null and ruleId colliding with overlay tarpit stays 'host-defense'.
+    const out = buildDefenceOverview(
+      [
+        {
+          id: 'p-tp',
+          realmId: 'r-office',
+          kind: 'tarpit',
+          name: 'Overlay tarpit',
+          targetKey: 'dead-anchor-1234',
+          targetNodeId: null,
+          spec: { id: 'shared-id' },
+          notAfter: null,
+          createdAt: now,
+        },
+        {
+          id: 'p-rw',
+          realmId: 'r-office',
+          kind: 'canary',
+          name: 'Realm canary',
+          targetKey: '',
+          targetNodeId: null,
+          spec: { rules: [{ id: 'cn-rw' }] },
+          notAfter: null,
+          createdAt: now,
+        },
+      ],
+      [],
+      [
+        {
+          id: 1,
+          realmId: 'r-office',
+          nodeId: 'n-1',
+          peer: null,
+          stage: 'host_defense',
+          reason: null,
+          sourceAddress: '10.0.0.1',
+          destination: '10.0.0.2:22',
+          ruleId: 'shared-id',
+          count: 1,
+          startTime: now,
+        },
+      ],
+      now,
+      undefined,
+      undefined,
+      {},
+      [
+        {
+          realmId: 'r-office',
+          kind: 'tarpit',
+          wireKind: 'tarpit',
+          targetKey: 'missing-wire-anchor',
+          issuer: 'cli-op',
+          since: now,
+          notAfter: null,
+          spec: { id: 'tp-cli' },
+          ruleIds: ['tp-cli'],
+        },
+      ],
+    );
+
+    expect(out.catches[0]?.mechanism).toBe('host-defense');
+
+    // 3. scope distinguishes genuinely realm-wide vs per-node (even when target node is deleted/unresolved).
+    const unresolvedGuardian = out.bindings.find((b) => b.id === 'p-tp');
+    expect(unresolvedGuardian?.nodeId).toBe('');
+    expect(unresolvedGuardian?.scope).toBe('node');
+
+    const realmCanary = out.bindings.find((b) => b.id === 'p-rw');
+    expect(realmCanary?.nodeId).toBe('');
+    expect(realmCanary?.scope).toBe('realm');
+
+    const unresolvedWire = out.bindings.find(
+      (b) => b.id === 'cli-wire:r-office:tarpit:missing-wire-anchor',
+    );
+    expect(unresolvedWire?.nodeId).toBe('');
+    expect(unresolvedWire?.scope).toBe('node');
+
+    const hostBinding = out.bindings.find((b) => b.cliScope === 'host');
+    expect(hostBinding?.scope).toBe('node');
   });
 });

@@ -91,6 +91,7 @@ export interface DefenceBinding {
   title: string;
   source: DefenceBindingSource;
   layer: DefenceLayer;
+  scope: 'realm' | 'node';
   managed: boolean;
   bindingId?: string;
   cliScope?: DefenceCliScope;
@@ -367,6 +368,9 @@ function mechanismOfRefusal(
   row: Pick<RefusalInput, 'stage' | 'reason' | 'ruleId' | 'realmId'>,
   ruleKinds: Map<string, DefenceMechanism>,
 ): DefenceMechanism {
+  if (row.stage === 'host_defense') {
+    return mechanismOfHostDefenseReason(row.reason);
+  }
   switch (row.reason) {
     case 'canary':
     case 'dns-canary':
@@ -1068,6 +1072,7 @@ export function buildDefenceBindings(
       title: p.name,
       source: 'guardian',
       layer: 'active',
+      scope: p.targetKey ? 'node' : 'realm',
       managed: true,
       status: ttl.expiring ? 'expiring' : 'active',
       target,
@@ -1152,6 +1157,7 @@ export function buildDefenceBindings(
       title,
       source: 'cli',
       layer: 'active',
+      scope: e.targetKey ? 'node' : 'realm',
       managed: false,
       bindingId: e.ruleIds[0] || e.targetKey || undefined,
       cliScope: 'overlay',
@@ -1225,6 +1231,8 @@ export function buildDefenceBindings(
         : `CLI ${kind.replace('-', ' ')} (${ruleLabel})`,
       source: 'cli',
       layer: 'active',
+      scope:
+        targetKey || (kind === 'canary' && !isDnsCanary) ? 'node' : 'realm',
       managed: false,
       bindingId: u.ruleId ?? (targetKey || undefined),
       cliScope: 'overlay',
@@ -1276,6 +1284,7 @@ export function buildDefenceBindings(
       title: cb.ruleId,
       source: 'cli',
       layer: 'host',
+      scope: 'node',
       managed: false,
       bindingId: cb.ruleId,
       cliScope: 'host',
@@ -1320,6 +1329,7 @@ export function buildDefenceBindings(
           : `${unobserved} active CLI host-defence ${noun}`,
       source: 'cli',
       layer: 'host',
+      scope: 'node',
       managed: false,
       cliScope: 'host',
       cliInspectCmd: 'conflux host-defense',
@@ -1812,7 +1822,7 @@ export class DefenceService {
       .from(refusalRecords)
       .leftJoin(nodes, eq(nodes.id, refusalRecords.nodeId))
       .where(and(...conds))
-      .orderBy(desc(refusalRecords.startTime))
+      .orderBy(desc(refusalRecords.startTime), desc(refusalRecords.id))
       .limit(limit);
 
     const emptyRuleKinds = new Map<string, DefenceMechanism>();
