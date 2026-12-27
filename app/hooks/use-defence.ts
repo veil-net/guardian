@@ -112,7 +112,8 @@ const defenceProtectionsQuery = (params: DefenceProtectionsParams) => {
   const suffix = qs.toString() ? `?${qs.toString()}` : ""
   return queryOptions({
     queryKey: defenceKeys.protections(params),
-    queryFn: async () => read<ApiDefenceProtectionsData>(await fetch(`/api/guardian/defence/protections${suffix}`)),
+    queryFn: async ({ signal }) =>
+      read<ApiDefenceProtectionsData>(await fetch(`/api/guardian/defence/protections${suffix}`, { signal })),
     retry: retryUnlessAnswered,
   })
 }

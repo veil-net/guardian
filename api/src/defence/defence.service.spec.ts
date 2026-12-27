@@ -1152,4 +1152,64 @@ describe('buildDefenceOverview', () => {
     expect(degraded.counts).toEqual({ all: 2, guardian: 1, cli: 1 });
     expect(degraded.hostDefenseByNode).toEqual({});
   });
+
+  it('sums multiple Prometheus host-defense series per node', async () => {
+    const nodes = [{ id: 'n-1', realmId: 'r-office', name: 'gw-1' }];
+    let call = 0;
+    const queuedDb = {
+      select: () => {
+        const idx = call++;
+        const rows = idx === 1 ? nodes : [];
+        const obj = {
+          from: () => obj,
+          where: () => obj,
+          orderBy: () => obj,
+          limit: () => obj,
+          groupBy: () => obj,
+          then: (resolve: (v: unknown[]) => void) => resolve(rows),
+        };
+        return obj;
+      },
+    };
+    const prometheus = {
+      configured: () => true,
+      instant: jest.fn().mockResolvedValue([
+        {
+          labels: {
+            __name__: 'anchor_host_defense_bindings',
+            guardian_node: 'n-1',
+          },
+          value: 1,
+        },
+        {
+          labels: {
+            __name__: 'anchor_host_defense_bindings',
+            guardian_node: 'n-1',
+          },
+          value: 2,
+        },
+        {
+          labels: {
+            __name__: 'anchor_host_defense_active_connections',
+            guardian_node: 'n-1',
+          },
+          value: 3,
+        },
+        {
+          labels: {
+            __name__: 'anchor_host_defense_active_connections',
+            guardian_node: 'n-1',
+          },
+          value: 4,
+        },
+      ]),
+    };
+    const svc = new DefenceService(queuedDb as never, prometheus as never);
+    const out = await svc.protections(['r-office'], {});
+    expect(out.hostDefenseByNode['n-1']).toEqual({
+      bindings: 3,
+      activeConnections: 7,
+      hitsTotal: 0,
+    });
+  });
 });

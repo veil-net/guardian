@@ -1340,8 +1340,10 @@ export class RealmService {
  *
  * The ceiling is not who holds a power. Fleet nodes carry only their
  * commissioned runtime mode bits (`CAPABILITY_PROTECT`, `CAPABILITY_DISCOVERY`,
- * `CAPABILITY_DATA_NODE`, and `CAPABILITY_DEFENSE` when `defense` is enabled)
- * via `nodeCapabilities`, never cross-node realm control powers. An admin node
+ * `CAPABILITY_DATA_NODE`, and `CAPABILITY_DEFENSE` when `defense` is enabled —
+ * note `anchor` also checks `CAPABILITY_DEFENSE` on active-defense policy RPCs)
+ * via `nodeCapabilities`, never realm control powers (`TELEMETRY`, `BLOCK`,
+ * `TAINT`, `SUBNETS`, `POLICY`, `DATA`, `ALL`). An admin node
  * holds a power that acts on members or policy for at most ten minutes after an
  * action. The root seed that could sign more is sealed here, as it always was.
  */

@@ -313,10 +313,16 @@ export function withheldWords(
   mayHold: readonly string[],
   onlyTask?: AgentTask
 ): string | null {
-  const relevant: Set<string> | null = onlyTask
-    ? new Set<string>(agentNeeds([onlyTask], onlyTask === "hunt"))
+  const otherExclusive: Set<string> | null = onlyTask
+    ? (() => {
+        const own = new Set<string>(agentNeeds([onlyTask], onlyTask === "hunt"))
+        const otherTask: AgentTask = onlyTask === "hunt" ? "quantum-safety" : "hunt"
+        return new Set<string>(
+          agentNeeds([otherTask], otherTask === "hunt").filter((s) => !own.has(s))
+        )
+      })()
     : null
-  const scopedWithheld = relevant ? withheld.filter((s) => relevant.has(s)) : withheld
+  const scopedWithheld = otherExclusive ? withheld.filter((s) => !otherExclusive.has(s)) : withheld
   const doing: string[] = []
   for (const r of SERVICE_ACCOUNT_RESOURCE_CATALOGUE) {
     if (scopedWithheld.includes(`${r.id}:read`)) doing.push(`reads ${inSentence(r.label)}`)

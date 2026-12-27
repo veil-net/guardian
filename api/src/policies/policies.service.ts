@@ -132,6 +132,7 @@ export class PoliciesService
   private readonly turns = new KeyedTurns();
   private hourly?: Hourly;
   private stopping = false;
+  private renewalInFlight: Promise<number> | null = null;
 
   constructor(
     @Inject(DRIZZLE) private readonly db: Database,
@@ -169,8 +170,22 @@ export class PoliciesService
    * older than `ACTIVE_DEFENSE_RENEW_AFTER_MS`, because `anchord` caps their
    * wire `NotAfter` at 7 days (`MaxActiveDefenseTTL`).
    */
-  async renewActiveDefenseLeases(now = new Date()): Promise<number> {
-    if (this.stopping || !this.adminNodes.consoleActs) return 0;
+  renewActiveDefenseLeases(now = new Date()): Promise<number> {
+    if (this.stopping || !this.adminNodes.consoleActs) {
+      return Promise.resolve(0);
+    }
+    if (this.renewalInFlight) {
+      return this.renewalInFlight;
+    }
+    const run = this.doRenewActiveDefenseLeases(now).finally(() => {
+      if (this.renewalInFlight === run) this.renewalInFlight = null;
+    });
+    this.renewalInFlight = run;
+    return run;
+  }
+
+  private async doRenewActiveDefenseLeases(now: Date): Promise<number> {
+    const staleBefore = now.getTime() - ACTIVE_DEFENSE_RENEW_AFTER_MS;
     let due: RealmPolicyRow[];
     try {
       due = await this.findDueActiveDefenseLeases(now);
@@ -186,7 +201,7 @@ export class PoliciesService
       if (this.stopping) break;
       const kind = row.kind as Pr3PolicyKind;
       if (!isActiveDefenseKind(kind)) continue;
-      const sensitive = collectPolicySpecTaints(kind, row.spec);
+      let sensitive = collectPolicySpecTaints(kind, row.spec);
       try {
         const didRenew = await this.turns.run(
           `${row.realmId}:${kind}:${row.targetKey}`,
@@ -196,10 +211,25 @@ export class PoliciesService
             if (
               !existing ||
               existing.status !== 'active' ||
-              isPast(existing.notAfter)
+              isPast(existing.notAfter, now.getTime())
             ) {
               return false;
             }
+            if (
+              existing.publishedAt &&
+              existing.publishedAt.getTime() > staleBefore
+            ) {
+              return false;
+            }
+            if (
+              existing.notAfter &&
+              existing.publishedAt &&
+              existing.notAfter.getTime() <=
+                existing.publishedAt.getTime() + ACTIVE_DEFENSE_WIRE_LEASE_MS
+            ) {
+              return false;
+            }
+            sensitive = collectPolicySpecTaints(kind, existing.spec);
             const { honeypotAnchorId, honeypotAddr } =
               await this.resolveTargets(
                 existing.realmId,

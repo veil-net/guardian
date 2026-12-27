@@ -975,7 +975,7 @@ function createFixtureBackend({ fresh = false }: FixtureStart = {}): FixtureBack
         (a === "audit" && method === "GET") ||
         ((a === "control-events" || a === "control-events.csv") && method === "GET") ||
         (a === "data" && (id === "cluster" || id === "audit") && method === "GET") ||
-        (a === "defence" && id === "overview" && method === "GET")
+        (a === "defence" && (id === "overview" || id === "protections") && method === "GET")
       if (!allowedGlobal) {
         if (a !== "realms") throw new Refusal(403, "Forbidden resource")
         if (!id) {

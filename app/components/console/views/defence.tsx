@@ -87,7 +87,7 @@ import {
   type DefenceSourceFilter,
   type NodeHostDefenseMetrics,
 } from "@/hooks/use-defence"
-import { useCreatePolicy, useDeletePolicy } from "@/hooks/use-policies"
+import { useCreatePolicy, useDeletePolicy, useExtendPolicy } from "@/hooks/use-policies"
 import { isValidCidr } from "@/lib/guardian/control"
 import { ago, ftime, getNow, plural } from "@/lib/guardian/format"
 import { toneBadge, type Tone } from "@/lib/guardian/tone"
@@ -599,7 +599,14 @@ function DefenceProtectionsInner() {
   const [deleteTarget, setDeleteTarget] = React.useState<ApiDefenceBinding | null>(null)
 
   const realmScope = scope !== ALL_REALMS ? scope : undefined
-  const resetKey = `${realmScope ?? "all"}|${params.q}|${params.kind}|${params.source}|${params.node}|${params.sort}`
+  const nodeOptions = g.active
+    .filter((n) => !realmScope || n.realm === realmScope)
+    .sort((a, b) => a.name.localeCompare(b.name))
+  const validNode =
+    !params.node || g.active.length === 0 || nodeOptions.some((n) => n.id === params.node)
+      ? params.node
+      : ""
+  const resetKey = `${realmScope ?? "all"}|${params.q}|${params.kind}|${params.source}|${validNode}|${params.sort}`
   const [prevResetKey, setPrevResetKey] = React.useState(resetKey)
   if (prevResetKey !== resetKey) {
     setPrevResetKey(resetKey)
@@ -613,7 +620,7 @@ function DefenceProtectionsInner() {
       realm: realmScope,
       kind: params.kind,
       source: params.source,
-      node: params.node,
+      node: validNode,
       sort: params.sort,
       page: effectivePage,
       pageSize,
@@ -622,6 +629,12 @@ function DefenceProtectionsInner() {
   )
   const overview = useDefenceOverview(g.can.defenseRead && selected !== null)
   const realmId = defaultDefenceRealmId(g)
+
+  const loadedTotal = query.data?.total
+  const loadedPages = loadedTotal !== undefined ? Math.max(1, Math.ceil(loadedTotal / pageSize)) : null
+  if (loadedPages !== null && effectivePage > loadedPages) {
+    setPage(loadedPages)
+  }
 
   if (!g.can.defenseRead) {
     return (
@@ -653,10 +666,7 @@ function DefenceProtectionsInner() {
     },
   }
 
-  const nodeOptions = g.active
-    .filter((n) => !realmScope || n.realm === realmScope)
-    .sort((a, b) => a.name.localeCompare(b.name))
-  const hasFilters = Boolean(params.q.trim()) || Boolean(params.kind) || params.source !== "all" || Boolean(params.node)
+  const hasFilters = Boolean(params.q.trim()) || Boolean(params.kind) || params.source !== "all" || Boolean(validNode)
   const clearFilters = () => {
     set({ q: "", kind: "", source: "all", node: "" })
     setPage(1)
@@ -684,7 +694,7 @@ function DefenceProtectionsInner() {
     <Page className="flex-1">
       <PageHeader
         title="Protections"
-        description="Manage persistent Guardian protections and view discovered CLI host-defence bindings."
+        description="Manage persistent or time-bounded Guardian protections and view discovered CLI host-defence bindings."
         scope={<RealmScope place="page" />}
       >
         {g.can.defenseWrite && realmId && (
@@ -801,14 +811,21 @@ function DefenceProtectionsInner() {
                         </span>
                       </button>
                       {deletable && (
-                        <Button
-                          variant="ghost"
-                          size="icon-lg"
-                          aria-label={`Delete ${b.title}`}
-                          onClick={() => setDeleteTarget(b)}
-                        >
-                          <Trash2Icon />
-                        </Button>
+                        <Tooltip>
+                          <TooltipTrigger
+                            render={
+                              <Button
+                                variant="ghost"
+                                size="icon-lg"
+                                aria-label={`Delete ${b.title}`}
+                                onClick={() => setDeleteTarget(b)}
+                              />
+                            }
+                          >
+                            <Trash2Icon />
+                          </TooltipTrigger>
+                          <TooltipContent>Delete protection</TooltipContent>
+                        </Tooltip>
                       )}
                     </li>
                   )
@@ -822,7 +839,10 @@ function DefenceProtectionsInner() {
                     <TableHead className={tableHead}>Node</TableHead>
                     <TableHead className={tableHead}>Target</TableHead>
                     <TableHead className={tableHead}>Status</TableHead>
-                    <TableHead className={cn(tableHead, "text-right")}>
+                    <TableHead
+                      className={cn(tableHead, "text-right")}
+                      aria-sort={params.sort === "catches_asc" ? "ascending" : "descending"}
+                    >
                       <button
                         type="button"
                         onClick={toggleCatchesSort}
@@ -836,7 +856,10 @@ function DefenceProtectionsInner() {
                         )}
                       </button>
                     </TableHead>
-                    <TableHead className={cn(tableHead, "text-right")}>Actions</TableHead>
+                    <TableHead
+                      className={cn(tableHead, "text-right")}
+                      aria-sort={params.sort === "catches_asc" ? "ascending" : "descending"}
+                    >Actions</TableHead>
                   </TableRow>
                 </TableHeader>
                 <TableRows animateKey={`${currentPage}|${pageSize}|${resetKey}`}>
@@ -1025,10 +1048,23 @@ function ProtectionDetailSheet({
   onDelete: () => void
   onClose: () => void
 }) {
+  const g = useConsole()
+  const extend = useExtendPolicy(binding.realmId)
   const isCli = binding.source === "cli"
   const inspectCmd = "conflux host-defense"
   const removeCmd = binding.bindingId ? `conflux host-defense -remove ${binding.bindingId}` : null
   const legacyTimed = !isCli && binding.notAfter !== null
+
+  async function onExtend() {
+    if (!binding.notAfter) return
+    try {
+      const next = new Date(Math.max(getNow(), Date.parse(binding.notAfter)) + 3_600_000).toISOString()
+      await extend.mutateAsync({ policyId: binding.id, notAfter: next })
+      g.flash(`Extended ${binding.title} by 1 hour.`)
+    } catch (err) {
+      g.flash(err instanceof Error ? err.message : "Could not extend protection.")
+    }
+  }
 
   return (
     <Sheet open onOpenChange={(o) => !o && onClose()}>
@@ -1133,7 +1169,12 @@ function ProtectionDetailSheet({
         </div>
 
         {canDelete && (
-          <SheetFooter className="border-t pt-3">
+          <SheetFooter className="flex-row justify-end gap-2 border-t pt-3">
+            {legacyTimed && (
+              <Button variant="outline" onClick={() => void onExtend()} disabled={extend.isPending}>
+                {extend.isPending ? "Extending…" : "Extend +1h"}
+              </Button>
+            )}
             <Button variant="destructive" onClick={onDelete}>
               <Trash2Icon data-icon="inline-start" />
               Delete protection
@@ -1561,7 +1602,14 @@ function AddProtectionDialog({
   const [dstPrefix, setDstPrefix] = React.useState("")
   const [port, setPort] = React.useState("")
   const [detail, setDetail] = React.useState("")
+  const [duration, setDuration] = React.useState("permanent")
   const [error, setError] = React.useState("")
+
+  const closeDialog = () => {
+    setDuration("permanent")
+    setError("")
+    onClose()
+  }
 
   const create = useCreatePolicy(realmId)
   const selectedRealm = realms.find((r) => r.id === realmId)
@@ -1672,16 +1720,20 @@ function AddProtectionDialog({
         : value
           ? `${label} — ${value.slice(0, 48)}`
           : `${label} protection`
+    const notAfter =
+      duration === "permanent"
+        ? null
+        : new Date(getNow() + Number(duration) * 60_000).toISOString()
     try {
       await create.mutateAsync({
         kind,
         name: policyName,
         targetNodeId: effectiveNodeId || undefined,
-        notAfter: null,
+        notAfter,
         spec,
       })
       g.flash(`${label} protection added.`)
-      onClose()
+      closeDialog()
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not add protection.")
     }
@@ -1697,12 +1749,12 @@ function AddProtectionDialog({
           : "Decoy CIDR prefix"
 
   return (
-    <Dialog open={open} onOpenChange={(o) => !o && onClose()}>
+    <Dialog open={open} onOpenChange={(o) => !o && closeDialog()}>
       <DialogContent className="sm:max-w-lg">
         <DialogHeader>
           <DialogTitle>Add active protection</DialogTitle>
           <DialogDescription>
-            Creates a persistent protection rule enforced until you delete it.
+            Active until deleted by default. Optionally set a duration to expire automatically.
           </DialogDescription>
         </DialogHeader>
         <form onSubmit={(e) => void submit(e)} className="flex flex-col gap-4">
@@ -1894,9 +1946,28 @@ function AddProtectionDialog({
               </Field>
             </>
           )}
+          <Field>
+            <FieldLabel htmlFor="dp-duration">Duration</FieldLabel>
+            <NativeSelect
+              id="dp-duration"
+              value={duration}
+              onChange={(e) => {
+                setDuration(e.target.value)
+                setError("")
+              }}
+              className="w-full"
+            >
+              <NativeSelectOption value="permanent">Permanent (until deleted)</NativeSelectOption>
+              <NativeSelectOption value="60">1 hour</NativeSelectOption>
+              <NativeSelectOption value="240">4 hours</NativeSelectOption>
+              <NativeSelectOption value="1440">24 hours</NativeSelectOption>
+              <NativeSelectOption value="10080">7 days</NativeSelectOption>
+              <NativeSelectOption value="43200">30 days</NativeSelectOption>
+            </NativeSelect>
+          </Field>
           {error && <ProblemText>{error}</ProblemText>}
           <DialogFooter>
-            <Button type="button" variant="outline" onClick={onClose}>
+            <Button type="button" variant="outline" onClick={closeDialog}>
               Cancel
             </Button>
             <Button type="submit" disabled={create.isPending}>

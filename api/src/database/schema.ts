@@ -3366,7 +3366,7 @@ export const realmPolicies = pgTable(
     ),
     check(
       'realm_policies_active_defense_ttl',
-      sql`(${table.kind} NOT IN ('tarpit', 'mirage', 'freeze-egress', 'redirect') AND NOT (${table.kind} = 'data-freeze' AND (${table.targetSecondary} <> '' OR coalesce(${table.spec}->>'decoyBucket', '') <> '' OR coalesce(${table.spec}->>'decoy_bucket', '') <> ''))) OR ${table.notAfter} IS NOT NULL`,
+      sql`NOT (${table.kind} = 'data-freeze' AND (${table.targetSecondary} <> '' OR coalesce(${table.spec}->>'decoyBucket', '') <> '' OR coalesce(${table.spec}->>'decoy_bucket', '') <> '')) OR ${table.notAfter} IS NOT NULL`,
     ),
     uniqueIndex('realm_policies_live_target')
       .on(table.realmId, table.kind, table.targetKey, table.targetSecondary)

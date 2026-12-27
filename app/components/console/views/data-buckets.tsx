@@ -299,6 +299,7 @@ function DataBuckets() {
                 <li key={b.id}>
                   <button
                     type="button"
+                    aria-label={`Open ${b.name}`}
                     onClick={() => setSelectedName(b.name)}
                     className="flex min-h-14 w-full flex-col gap-1 px-4 py-3 text-left outline-none active:bg-muted focus-visible:bg-muted"
                   >

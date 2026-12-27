@@ -113,8 +113,9 @@ test("activity log filters operations and scopes guardian-user to owned nodes", 
   await page.goto("/data/audit")
   await expect(page.getByRole("heading", { level: 1, name: "Activity", exact: true })).toBeVisible()
   await page.getByLabel("Filter by operation").selectOption("CANARY_HIT")
-  await expect(page.getByText("canary/keys-export-2026.tar")).toBeVisible()
-  await page.getByText("canary/keys-export-2026.tar").click()
+  const log = isMobile(page) ? page.getByRole("list", { name: "Data activity" }) : page.locator("table")
+  await expect(log.getByText("canary/keys-export-2026.tar")).toBeVisible()
+  await log.getByText("canary/keys-export-2026.tar").click()
   await expect(page.locator("[data-slot=sheet-content]")).toContainText("ML-KEM-1024/ML-DSA-87")
   await page.keyboard.press("Escape")
 

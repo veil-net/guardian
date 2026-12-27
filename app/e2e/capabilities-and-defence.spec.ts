@@ -1,3 +1,4 @@
+import { FIXTURE_NOW } from "@/lib/guardian/format"
 import { capabilitiesAs, dialog, expect, isMobile, test } from "./fixtures"
 
 test.describe("capabilities, Defence, split MCP agents, and self-sufficient dialogs", () => {
@@ -40,20 +41,40 @@ test.describe("capabilities, Defence, split MCP agents, and self-sufficient dial
 
     await page.goto("/defence/protections")
     await expect(page.getByRole("heading", { level: 1, name: "Protections" })).toBeVisible()
-    await expect(page.getByText("SSH slow-trickle tarpit")).toBeVisible()
+    const list = isMobile(page) ? page.getByRole("list", { name: "Protections" }) : page.locator("table")
+    await expect(list.getByText("SSH slow-trickle tarpit")).toBeVisible()
     // Persistent protections have no Extend +1h button or TTL countdown.
     await expect(page.getByRole("button", { name: "Extend +1h" })).toHaveCount(0)
 
-    // Add protection dialog requires no duration/TTL and submits notAfter: null.
+    // Add protection dialog defaults to permanent (notAfter: null) while still supporting an optional TTL.
     await page.getByRole("button", { name: "Add protection" }).first().click()
-    const addDialog = dialog(page, "Add protection")
+    const addDialog = dialog(page, "Add active protection")
     await expect(addDialog).toBeVisible()
-    await expect(addDialog.getByLabel(/duration|expiry|ttl/i)).toHaveCount(0)
-    await page.keyboard.press("Escape")
+    await expect(addDialog.getByLabel("Duration")).toHaveValue("permanent")
+    await addDialog.getByLabel("Banner text").fill("SSH-2.0-OpenSSH_8.9")
+    const createReq = page.waitForRequest((r) => r.url().includes("/policies") && r.method() === "POST")
+    await addDialog.getByRole("button", { name: "Add protection" }).click()
+    const sent = await createReq
+    expect(sent.postDataJSON().notAfter).toBeNull()
+    await expect(addDialog).toHaveCount(0)
+
+    // Optional finite duration submits a non-null future ISO notAfter.
+    await page.getByRole("button", { name: "Add protection" }).first().click()
+    await expect(addDialog).toBeVisible()
+    await expect(addDialog.getByLabel("Duration")).toHaveValue("permanent")
+    await addDialog.getByLabel("Duration").selectOption("60")
+    await addDialog.getByLabel("Port (optional)").fill("2223")
+    await addDialog.getByLabel("Banner text").fill("SSH-2.0-Timed")
+    const timedReq = page.waitForRequest((r) => r.url().includes("/policies") && r.method() === "POST")
+    await addDialog.getByRole("button", { name: "Add protection" }).click()
+    const timedSent = await timedReq
+    expect(typeof timedSent.postDataJSON().notAfter).toBe("string")
+    expect(Date.parse(timedSent.postDataJSON().notAfter)).toBeGreaterThan(FIXTURE_NOW)
+    await expect(addDialog).toHaveCount(0)
 
     // CLI-discovered binding appears with Node CLI source badge and opens read-only drawer with CLI commands.
-    const cliRow = page.locator("tr", { hasText: "cli-rdp-decoy" })
     if (!isMobile(page)) {
+      const cliRow = list.locator("tr", { hasText: "cli-rdp-decoy" })
       await expect(cliRow).toBeVisible()
       await expect(cliRow).toContainText("Node CLI")
       await cliRow.click()
@@ -66,10 +87,10 @@ test.describe("capabilities, Defence, split MCP agents, and self-sufficient dial
 
     // Delete stops & removes a Guardian-managed protection with confirmation.
     const del = page.waitForResponse((r) => r.url().includes("/policies/") && r.request().method() === "DELETE")
-    await page.getByRole("button", { name: "Delete SSH slow-trickle tarpit" }).click()
-    const confirm = dialog(page, "Delete protection?")
+    await list.getByRole("button", { name: "Delete Tarpit — SSH-2.0-Timed" }).click()
+    const confirm = dialog(page, "Delete protection")
     await expect(confirm).toBeVisible()
-    await confirm.getByRole("button", { name: "Delete" }).click()
+    await confirm.getByRole("button", { name: "Delete protection" }).click()
     expect((await del).ok()).toBe(true)
   })
 
@@ -82,6 +103,10 @@ test.describe("capabilities, Defence, split MCP agents, and self-sufficient dial
     await expect(page.locator("body")).not.toContainText(/tools offered|available tools/i)
     await expect(page.getByRole("switch", { name: /^Intrusion hunting/ })).toHaveCount(0)
     await expect(page.getByRole("switch", { name: /^Let it block/ })).toHaveCount(0)
+    await page.getByRole("tab", { name: "Runs" }).click()
+    await expect(page.locator("body")).not.toContainText("Intrusion hunting")
+    await expect(page.locator("body")).not.toContainText("Scan from ws-ops-02 continues")
+    await expect(page.getByRole("columnheader", { name: "Findings" })).toHaveCount(0)
 
     await page.goto("/defence/agent?tab=setup")
     await expect(page.getByRole("heading", { level: 1, name: "Intrusion Agent" })).toBeVisible()

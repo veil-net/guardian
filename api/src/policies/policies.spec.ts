@@ -1918,5 +1918,16 @@ describe('PoliciesController & PoliciesService', () => {
     expect(
       h.rows.find((r) => r.id === staleTarpit.id)!.publishedAt!.getTime(),
     ).toBeGreaterThan(stalePublishedAt.getTime());
+
+    // Overlapping renewal calls share one in-flight pass and never double-publish.
+    h.rows.find((r) => r.id === staleTarpit.id)!.publishedAt = stalePublishedAt;
+    h.adminClient.publishTarpit.mockClear();
+    const [r1, r2] = await Promise.all([
+      h.service.renewActiveDefenseLeases(now),
+      h.service.renewActiveDefenseLeases(now),
+    ]);
+    expect(r1).toBe(1);
+    expect(r2).toBe(1);
+    expect(h.adminClient.publishTarpit.mock.calls).toHaveLength(1);
   });
 });

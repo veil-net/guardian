@@ -582,7 +582,7 @@ export function buildDefenceBindings(
     if (cb.reason) config.push({ k: 'Reason', v: cb.reason });
     if (nodeMetrics) {
       config.push({
-        k: 'Active connections',
+        k: 'Node active connections',
         v: String(Math.round(nodeMetrics.activeConnections)),
       });
     }
@@ -751,11 +751,11 @@ export class DefenceService {
           hitsTotal: 0,
         });
         if (name === HOST_DEFENSE_METRICS.bindings) {
-          entry.bindings = sample.value;
+          entry.bindings += sample.value;
         } else if (name === HOST_DEFENSE_METRICS.activeConnections) {
-          entry.activeConnections = sample.value;
+          entry.activeConnections += sample.value;
         } else if (name === HOST_DEFENSE_METRICS.hitsTotal) {
-          entry.hitsTotal = sample.value;
+          entry.hitsTotal += sample.value;
         }
       }
       return out;
@@ -861,7 +861,7 @@ export class DefenceService {
           count: sql<number>`coalesce(sum(${refusalRecords.count}), 0)::bigint`,
           destination: sql<
             string | null
-          >`(array_agg(${refusalRecords.destination} order by ${refusalRecords.startTime} desc) filter (where ${refusalRecords.destination} is not null))[1]`,
+          >`(array_agg(${refusalRecords.destination} order by ${refusalRecords.startTime} desc) filter (where ${refusalRecords.stage} = 'host_defense' and ${refusalRecords.destination} is not null))[1]`,
           lastSeenAt: sql<Date | null>`max(${refusalRecords.startTime})`,
         })
         .from(refusalRecords)

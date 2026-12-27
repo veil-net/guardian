@@ -267,7 +267,7 @@ function TurnOnForm({ first }: { first: AgentTask }) {
             [g.isUserOnly ? "Nodes" : "Realms", realmWords, 1],
             ["It may read", listWords(holds.read), 0],
             ["It may write", listWords(holds.write), 0],
-            ["It may not", listWords(mayNotDo(scopes)), 0],
+            ["It may not", listWords(mayNotDo(scopes, first)), 0],
           ]}
         >
           <p className="bg-muted px-3 py-2.5 text-xs/relaxed text-foreground/60">

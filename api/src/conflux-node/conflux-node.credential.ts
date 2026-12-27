@@ -10,8 +10,11 @@ import { inline } from '../realm/realm.chain';
  *
  * `DEFENSE` is granted only when `node.defense` is `true` so `anchord` can
  * export `conflux host-defense` metrics and `stage="host_defense"` refusal
- * records. Cross-node realm control powers (`TELEMETRY`, `BLOCK`, `TAINT`,
- * `SUBNETS`, `POLICY`, `DATA`, `ALL`) are NEVER granted to node credentials.
+ * records. Note: in `anchor`, `CAPABILITY_DEFENSE` also authorizes publishing
+ * and deleting active-defense policies (canary, tarpit, mirage, freeze-egress,
+ * redirect, and DNS canary entries). Realm control powers (`TELEMETRY`,
+ * `BLOCK`, `TAINT`, `SUBNETS`, `POLICY`, `DATA`, `ALL`) are NEVER granted to
+ * node credentials.
  */
 export function nodeCapabilities(node: {
   observer: boolean;
@@ -232,9 +235,10 @@ export async function issueNodeCredential(options: {
     /**
      * Only the node's commissioned runtime mode bits (`CAPABILITY_PROTECT`,
      * `CAPABILITY_DISCOVERY`, `CAPABILITY_DATA_NODE`, and `CAPABILITY_DEFENSE`
-     * when `defense` is enabled). Cross-node realm control powers (`TELEMETRY`,
-     * `BLOCK`, `TAINT`, `SUBNETS`, `POLICY`, `DATA`, `ALL`) are strictly
-     * withheld from node credentials.
+     * when `defense` is enabled — note `anchor` overloads `CAPABILITY_DEFENSE`
+     * to also authorize active-defense policy RPCs). Realm control powers
+     * (`TELEMETRY`, `BLOCK`, `TAINT`, `SUBNETS`, `POLICY`, `DATA`, `ALL`) are
+     * strictly withheld from node credentials.
      */
     caps: options.caps,
 

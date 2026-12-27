@@ -390,13 +390,13 @@ function JitContent() {
                 { value: "all", label: "All", count: counts.all },
               ]}
             />
-            {(query.trim() || filter !== "pending") && (
+            {(query.trim() || filter !== "all") && (
               <Button
                 variant="ghost"
                 size="sm"
                 onClick={() => {
                   setQuery("")
-                  setFilter("pending")
+                  setFilter("all")
                 }}
               >
                 Clear filters
