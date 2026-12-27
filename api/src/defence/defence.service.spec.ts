@@ -657,7 +657,7 @@ describe('buildDefenceOverview', () => {
     expect(out.totalCatches24h).toBe(5);
   });
 
-  it('routes null-ruleId canary policy refusals to realm-wide and node bindings, skipping deleted-node rows', () => {
+  it('routes null-ruleId canary policy refusals to node binding first and realm-wide only when no node binding exists, skipping deleted-node rows', () => {
     const out = buildDefenceOverview(
       [
         {
@@ -694,7 +694,10 @@ describe('buildDefenceOverview', () => {
           createdAt: new Date('2026-12-27T01:00:00.000Z'),
         },
       ],
-      [{ id: 'n-1', realmId: 'r-office', name: 'gw-1' }],
+      [
+        { id: 'n-1', realmId: 'r-office', name: 'gw-1' },
+        { id: 'n-2', realmId: 'r-office', name: 'gw-2' },
+      ],
       [
         {
           id: 650,
@@ -709,13 +712,26 @@ describe('buildDefenceOverview', () => {
           count: 3,
           startTime: new Date('2026-12-27T11:55:00.000Z'),
         },
+        {
+          id: 651,
+          realmId: 'r-office',
+          nodeId: 'n-2',
+          peer: null,
+          stage: 'policy',
+          reason: 'canary',
+          sourceAddress: '10.20.0.31',
+          destination: '10.20.0.251:445',
+          ruleId: null,
+          count: 2,
+          startTime: new Date('2026-12-27T11:56:00.000Z'),
+        },
       ],
       now,
     );
     expect(out.bindings.find((b) => b.id === 'p-can-dead')?.catches24h).toBe(0);
-    expect(out.bindings.find((b) => b.id === 'p-can-rw')?.catches24h).toBe(3);
     expect(out.bindings.find((b) => b.id === 'p-can-n1')?.catches24h).toBe(3);
-    expect(out.totalCatches24h).toBe(3);
+    expect(out.bindings.find((b) => b.id === 'p-can-rw')?.catches24h).toBe(2);
+    expect(out.totalCatches24h).toBe(5);
   });
 
   it('aggregates SQL count rows in DefenceService.overview', async () => {
@@ -3147,5 +3163,130 @@ describe('buildDefenceOverview', () => {
     expect(perPeer?.catches24h).toBe(0);
     expect(realmWide?.catches24h).toBe(5);
     expect(tarpit?.catches24h).toBe(0);
+  });
+
+  it('does not double-count ruleId:null canary refusals into both node-specific and realm-wide bindings', () => {
+    const now = new Date('2026-12-27T12:00:00.000Z');
+    const out = buildDefenceOverview(
+      [
+        {
+          id: 'p-node',
+          realmId: 'r-office',
+          kind: 'canary',
+          name: 'Node canary',
+          targetKey: 'anchor-n1',
+          targetNodeId: 'n-1',
+          spec: { rules: [{ id: 'cn-node', dstPrefix: '10.20.0.250/32' }] },
+          notAfter: null,
+          createdAt: new Date('2026-12-26T00:00:00.000Z'),
+        },
+        {
+          id: 'p-realm',
+          realmId: 'r-office',
+          kind: 'canary',
+          name: 'Realm canary',
+          targetKey: '',
+          targetNodeId: null,
+          spec: { rules: [{ id: 'cn-realm', dstPrefix: '10.20.0.251/32' }] },
+          notAfter: null,
+          createdAt: new Date('2026-12-26T00:00:00.000Z'),
+        },
+      ],
+      [
+        {
+          id: 'n-1',
+          realmId: 'r-office',
+          name: 'gateway-1',
+          anchorId: 'anchor-n1',
+        },
+      ],
+      [
+        {
+          id: 101,
+          realmId: 'r-office',
+          nodeId: 'n-1',
+          peer: null,
+          stage: 'policy',
+          reason: 'canary',
+          sourceAddress: '10.20.0.9',
+          destination: '10.20.0.250:445',
+          ruleId: null,
+          count: 4,
+          startTime: new Date('2026-12-27T11:58:00.000Z'),
+        },
+      ],
+      now,
+    );
+
+    const nodeBinding = out.bindings.find((b) => b.id === 'p-node');
+    const realmBinding = out.bindings.find((b) => b.id === 'p-realm');
+    expect(nodeBinding?.catches24h).toBe(4);
+    expect(realmBinding?.catches24h).toBe(0);
+  });
+
+  it('consumes unmatched cli-obs canary refusals for a live cli-wire canary targeting a revoked node', async () => {
+    const now = new Date('2026-12-27T12:00:00.000Z');
+    const ANCHOR_REVOKED = `anchor${'r'.repeat(51)}q`;
+    const client = {
+      listCanaries: jest.fn().mockResolvedValue({
+        entries: [
+          {
+            target: ANCHOR_REVOKED,
+            issuer: 'cli-op',
+            sinceUnixNanos: BigInt(now.getTime() - 3_600_000) * 1_000_000n,
+            notAfterUnixNanos: 0n,
+            policy: {
+              rules: [
+                {
+                  id: 'cli-revoked-canary',
+                  dstPrefix: '10.20.0.250/32',
+                  proto: 6,
+                  portMin: 445,
+                  portMax: 445,
+                  action: 1,
+                },
+              ],
+            },
+          },
+        ],
+      }),
+      listTarpits: jest.fn().mockResolvedValue({ entries: [] }),
+      listMirages: jest.fn().mockResolvedValue({ entries: [] }),
+      listFreezeEgresses: jest.fn().mockResolvedValue({ entries: [] }),
+      listRedirects: jest.fn().mockResolvedValue({ entries: [] }),
+      listDnsPolicies: jest.fn().mockResolvedValue({ entries: [] }),
+    };
+    const adminNodes = {
+      adminNodeFor: jest.fn((realmId: string) =>
+        realmId === 'r-office' ? client : null,
+      ),
+    };
+    const db = makeQueuedDb([
+      [],
+      // Active nodes list does NOT contain the revoked node.
+      [],
+      [
+        {
+          realmId: 'r-office',
+          nodeId: 'n-revoked',
+          peer: null,
+          stage: 'policy',
+          reason: 'canary',
+          ruleId: 'cli-revoked-canary',
+          count: '7',
+          destination: '10.20.0.250:445',
+          lastSeenAt: now,
+        },
+      ],
+      [],
+    ]);
+    const svc = new DefenceService(db as never, undefined, adminNodes as never);
+    const out = await svc.protections(['r-office'], {});
+    const wire = out.items.find(
+      (b) => b.id === `cli-wire:r-office:canary:${ANCHOR_REVOKED}`,
+    );
+    const dupObs = out.items.filter((b) => b.id.startsWith('cli-obs:'));
+    expect(wire?.catches24h).toBe(7);
+    expect(dupObs).toHaveLength(0);
   });
 });

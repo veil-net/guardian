@@ -993,12 +993,11 @@ function aggregateRefusalCounts(
       } else if (ownerMech === 'canary' && row.reason !== 'dns-canary') {
         const nk = `${row.realmId}:canary:${row.nodeId}`;
         const rk = `${row.realmId}:canary:`;
-        const matchedGuardian =
-          maps.guardianFallbackKeys.has(nk) ||
-          maps.guardianFallbackKeys.has(rk);
-        byScopeAndKind.set(nk, (byScopeAndKind.get(nk) ?? 0) + count);
-        byScopeAndKind.set(rk, (byScopeAndKind.get(rk) ?? 0) + count);
-        if (!matchedGuardian) {
+        if (maps.guardianFallbackKeys.has(nk)) {
+          byScopeAndKind.set(nk, (byScopeAndKind.get(nk) ?? 0) + count);
+        } else if (maps.guardianFallbackKeys.has(rk)) {
+          byScopeAndKind.set(rk, (byScopeAndKind.get(rk) ?? 0) + count);
+        } else {
           recordUnmatched(row, ownerMech, count);
         }
       } else if (row.peer) {
@@ -1120,7 +1119,11 @@ export function buildDefenceBindings(
         if (!targetMatches) return;
       } else if (e.kind === 'canary') {
         if (u.mechanism !== 'canary' || u.reason === 'dns-canary') return;
-        const targetMatches = !targetKeyLower || (node && u.nodeId === node.id);
+        const targetMatches =
+          !targetKeyLower ||
+          (node
+            ? u.nodeId === node.id
+            : Boolean(u.ruleId && ruleIdSet.has(u.ruleId)));
         if (!targetMatches) return;
       } else {
         if (u.mechanism !== e.kind) return;
