@@ -474,18 +474,20 @@ export function createFixtureAgents(opts: {
     const from = Math.min(...of.map((x) => x.to ?? oneCadenceBack))
     return { task, from: new Date(from).toISOString(), behind: of[0].realm.id, run: of[0].last }
   }
-  const taskStates = (s: AgentState | null, readable: string[] | null): ApiAgentTask[] =>
-    AGENT_TASKS.map((task) => {
-      const last = seenRuns(s, task, readable)[0] ?? null
-      const cadence = s?.tasks[task].cadenceMinutes ?? DEFAULT_CADENCE[task]
-      const enabled = s?.tasks[task].enabled ?? false
+  const taskStates = (s: AgentState | null, readable: string[] | null): ApiAgentTask[] => {
+    // A revoked agent has no live service account, so mask its tasks as inactive/never run (matching AgentRunsService).
+    const active = s && accountOf(s) ? s : null
+    return AGENT_TASKS.map((task) => {
+      const last = seenRuns(active, task, readable)[0] ?? null
+      const cadence = active?.tasks[task].cadenceMinutes ?? DEFAULT_CADENCE[task]
+      const enabled = active?.tasks[task].enabled ?? false
       // A task that is off is never overdue: nothing is due of it. One that is on is due twice its cadence after
       // the earliest of when each covered realm was last checked in, a realm never named counting from when it was
       // made.
       let due: number | null = null
       let behind: string | null = null
-      if (s && last && enabled) {
-        const of = standing(s, task, readable)
+      if (active && last && enabled) {
+        const of = standing(active, task, readable)
         due = Date.parse(last.at)
         if (of.length > 0) {
           behind = of[0].realm.id
@@ -503,6 +505,7 @@ export function createFixtureAgents(opts: {
         behind,
       }
     })
+  }
   /** Refuses an agent holding anything its owner's role does not (the API's `capped`). */
   const capped = (caller: AgentCaller, tasks: readonly AgentTask[], block: boolean) => {
     if (caller.admin) return

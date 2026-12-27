@@ -429,6 +429,10 @@ test.describe("the agent's account", () => {
     expect(view.account).toBeNull()
     expect(view.tasks).toEqual({ hunt: false, "quantum-safety": false })
     expect(view.blockNodes).toBe(false)
+    const tasks = api("GET", "/agent/tasks").body as ApiAgentTask[]
+    for (const t of tasks) {
+      expect(t).toMatchObject({ enabled: false, lastCheckIn: null, state: "never", dueBy: null, behind: null })
+    }
     const off = api("POST", "/agent/tasks/hunt/off", {})
     expect(off.status).toBe(200)
     expect(off.body.tasks).toEqual({ hunt: false, "quantum-safety": false })
