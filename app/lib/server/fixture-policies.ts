@@ -737,7 +737,12 @@ export function createFixturePolicies(deps: FixturePoliciesDeps) {
       sweepExpired()
       const allowed = realmIds ? new Set(realmIds) : null
       return policies
-        .filter((p) => p.status === "active" && ACTIVE_DEFENSE_KINDS.has(p.kind) && (!allowed || allowed.has(p.realmId)))
+        .filter(
+          (p) =>
+            p.status === "active" &&
+            (p.kind === "canary" || ACTIVE_DEFENSE_KINDS.has(p.kind)) &&
+            (!allowed || allowed.has(p.realmId)),
+        )
         .map((p) => ({ ...p }))
     },
 

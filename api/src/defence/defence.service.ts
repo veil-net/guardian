@@ -111,6 +111,7 @@ interface RefusalInput {
   id: number;
   realmId: string;
   nodeId: string;
+  peer: string | null;
   stage: string;
   reason: string | null;
   sourceAddress: string | null;
@@ -260,6 +261,7 @@ function mechanismOfRefusal(
     case 'dns-canary':
     case 'host-canary':
       return 'canary';
+    // `redirect-fallback-tarpit` displays the active tarpit fallback while hit attribution maps redirect-fallback-* back to 'redirect'.
     case 'tarpit':
     case 'host-tarpit':
     case 'redirect-fallback-tarpit':
@@ -320,11 +322,19 @@ function buildRuleMaps(policies: readonly PolicyInput[]): RuleMaps {
     const kind = p.kind as DefenceMechanism;
     const kindKey = `${p.realmId}:${id}`;
     if (!ruleKinds.has(kindKey)) ruleKinds.set(kindKey, kind);
-    // Deleted-node rows keep a non-empty targetKey with targetNodeId = null
-    // (ON DELETE SET NULL); skip them so they never shadow realm-wide policies.
-    const scope = !p.targetKey ? '' : p.targetNodeId;
-    if (scope === null) return;
-    const ownerKey = `${p.realmId}:${kind}:${scope}:${id}`;
+    // Canary runs on the reporting node (deleted-node rows keep targetKey with
+    // targetNodeId = null via ON DELETE SET NULL; skip them so they never shadow
+    // realm-wide canaries). Non-canary active-defense runs on peers keyed by the
+    // suspect AnchorID (targetKey).
+    let ownerKey: string;
+    if (kind === 'canary') {
+      const scope = !p.targetKey ? '' : p.targetNodeId;
+      if (scope === null) return;
+      ownerKey = `${p.realmId}:canary:${scope}:${id}`;
+    } else {
+      if (!p.targetKey) return;
+      ownerKey = `${p.realmId}:${kind}:${p.targetKey.toLowerCase()}:${id}`;
+    }
     if (!ruleOwners.has(ownerKey)) ruleOwners.set(ownerKey, p.id);
   };
   // `policies` arrives newest-first; keep the first entry on collision.
@@ -339,28 +349,9 @@ function buildRuleMaps(policies: readonly PolicyInput[]): RuleMaps {
   return { ruleKinds, ruleOwners };
 }
 
-function resolveRuleOwner(
-  row: Pick<RefusalInput, 'stage' | 'reason' | 'realmId' | 'nodeId' | 'ruleId'>,
-  mechanism: DefenceMechanism,
-  maps: RuleMaps,
-): string | undefined {
-  if (!row.ruleId || row.stage === 'host_defense') {
-    return undefined;
-  }
-  const ownerMech = row.reason?.startsWith('redirect-fallback-')
-    ? 'redirect'
-    : mechanism;
-  return (
-    maps.ruleOwners.get(
-      `${row.realmId}:${ownerMech}:${row.nodeId}:${row.ruleId}`,
-    ) ?? maps.ruleOwners.get(`${row.realmId}:${ownerMech}::${row.ruleId}`)
-  );
-}
-
 interface AggregatedRefusalCounts {
   byPolicyId: ReadonlyMap<string, number>;
-  byNodeAndKind: ReadonlyMap<string, number>;
-  byRealmAndKind: ReadonlyMap<string, number>;
+  byScopeAndKind: ReadonlyMap<string, number>;
   byNode: ReadonlyMap<string, number>;
   total: number;
 }
@@ -368,31 +359,49 @@ interface AggregatedRefusalCounts {
 function aggregateRefusalCounts(
   rows: readonly Pick<
     RefusalInput,
-    'realmId' | 'nodeId' | 'stage' | 'reason' | 'ruleId' | 'count'
+    'realmId' | 'nodeId' | 'peer' | 'stage' | 'reason' | 'ruleId' | 'count'
   >[],
   maps: RuleMaps,
 ): AggregatedRefusalCounts {
   const byPolicyId = new Map<string, number>();
-  const byNodeAndKind = new Map<string, number>();
-  const byRealmAndKind = new Map<string, number>();
+  const byScopeAndKind = new Map<string, number>();
   const byNode = new Map<string, number>();
   let total = 0;
   for (const row of rows) {
     const mechanism = mechanismOfRefusal(row, maps.ruleKinds);
     const count = Number(row.count ?? 0);
-    const ownerId = resolveRuleOwner(row, mechanism, maps);
-    if (ownerId) {
-      byPolicyId.set(ownerId, (byPolicyId.get(ownerId) ?? 0) + count);
-    } else if (!row.ruleId && row.stage !== 'host_defense') {
-      const nk = `${row.nodeId}:${mechanism}`;
-      const rk = `${row.realmId}:${mechanism}`;
-      byNodeAndKind.set(nk, (byNodeAndKind.get(nk) ?? 0) + count);
-      byRealmAndKind.set(rk, (byRealmAndKind.get(rk) ?? 0) + count);
+    if (row.stage !== 'host_defense') {
+      const ownerMech = row.reason?.startsWith('redirect-fallback-')
+        ? 'redirect'
+        : mechanism;
+      if (row.ruleId) {
+        const ownerId =
+          ownerMech === 'canary'
+            ? (maps.ruleOwners.get(
+                `${row.realmId}:canary:${row.nodeId}:${row.ruleId}`,
+              ) ?? maps.ruleOwners.get(`${row.realmId}:canary::${row.ruleId}`))
+            : row.peer
+              ? maps.ruleOwners.get(
+                  `${row.realmId}:${ownerMech}:${row.peer.toLowerCase()}:${row.ruleId}`,
+                )
+              : undefined;
+        if (ownerId) {
+          byPolicyId.set(ownerId, (byPolicyId.get(ownerId) ?? 0) + count);
+        }
+      } else if (ownerMech === 'canary') {
+        const nk = `${row.realmId}:canary:${row.nodeId}`;
+        const rk = `${row.realmId}:canary:`;
+        byScopeAndKind.set(nk, (byScopeAndKind.get(nk) ?? 0) + count);
+        byScopeAndKind.set(rk, (byScopeAndKind.get(rk) ?? 0) + count);
+      } else if (row.peer) {
+        const pk = `${row.realmId}:${ownerMech}:${row.peer.toLowerCase()}`;
+        byScopeAndKind.set(pk, (byScopeAndKind.get(pk) ?? 0) + count);
+      }
     }
     byNode.set(row.nodeId, (byNode.get(row.nodeId) ?? 0) + count);
     total += count;
   }
-  return { byPolicyId, byNodeAndKind, byRealmAndKind, byNode, total };
+  return { byPolicyId, byScopeAndKind, byNode, total };
 }
 
 export function buildDefenceOverview(
@@ -443,13 +452,19 @@ export function buildDefenceOverview(
     const node = p.targetNodeId ? nodeById.get(p.targetNodeId) : undefined;
     const ttl = formatTtl(p.notAfter, p.createdAt, now);
     const { target, config } = buildConfigRows(kind, p.spec);
+    const fallbackKey =
+      kind === 'canary'
+        ? !p.targetKey
+          ? `${p.realmId}:canary:`
+          : node
+            ? `${p.realmId}:canary:${node.id}`
+            : null
+        : p.targetKey
+          ? `${p.realmId}:${kind}:${p.targetKey.toLowerCase()}`
+          : null;
     const catches24h =
       (counts.byPolicyId.get(p.id) ?? 0) +
-      (node
-        ? (counts.byNodeAndKind.get(`${node.id}:${kind}`) ?? 0)
-        : !p.targetKey
-          ? (counts.byRealmAndKind.get(`${p.realmId}:${kind}`) ?? 0)
-          : 0);
+      (fallbackKey ? (counts.byScopeAndKind.get(fallbackKey) ?? 0) : 0);
     return {
       id: p.id,
       nodeId: node?.id ?? '',
@@ -545,6 +560,7 @@ export class DefenceService {
           id: refusalRecords.id,
           realmId: refusalRecords.realmId,
           nodeId: refusalRecords.nodeId,
+          peer: refusalRecords.peer,
           stage: refusalRecords.stage,
           reason: refusalRecords.reason,
           sourceAddress: refusalRecords.sourceAddress,
@@ -561,6 +577,7 @@ export class DefenceService {
         .select({
           realmId: refusalRecords.realmId,
           nodeId: refusalRecords.nodeId,
+          peer: refusalRecords.peer,
           stage: refusalRecords.stage,
           reason: refusalRecords.reason,
           ruleId: refusalRecords.ruleId,
@@ -571,6 +588,7 @@ export class DefenceService {
         .groupBy(
           refusalRecords.realmId,
           refusalRecords.nodeId,
+          refusalRecords.peer,
           refusalRecords.stage,
           refusalRecords.reason,
           refusalRecords.ruleId,

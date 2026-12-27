@@ -1337,6 +1337,7 @@ function createFixtureBackend({ fresh = false }: FixtureStart = {}): FixtureBack
       const now = getNow()
       const at = (minsAgo: number) => new Date(now - minsAgo * 60_000).toISOString()
       const allowed = scopedRealms ? new Set(scopedRealms) : null
+      const anchorOf = (nodeId: string) => nodes.find((n) => n.id === nodeId)?.anchorId ?? null
       const allCatches: Array<{
         id: string
         at: string
@@ -1344,6 +1345,7 @@ function createFixtureBackend({ fresh = false }: FixtureStart = {}): FixtureBack
         nodeName: string
         realmId: string
         mechanism: "canary" | "tarpit" | "mirage" | "host-defense"
+        peer: string | null
         ruleId: string | null
         severity: "critical" | "high" | "medium"
         sourceAddr: string
@@ -1361,6 +1363,7 @@ function createFixtureBackend({ fresh = false }: FixtureStart = {}): FixtureBack
           nodeName: "gateway-1",
           realmId: "office",
           mechanism: "canary",
+          peer: null,
           ruleId: "can-gw1-smb",
           severity: "critical",
           sourceAddr: "10.20.0.44",
@@ -1378,6 +1381,7 @@ function createFixtureBackend({ fresh = false }: FixtureStart = {}): FixtureBack
           nodeName: "gateway-1",
           realmId: "office",
           mechanism: "tarpit",
+          peer: anchorOf("n-gateway-1"),
           ruleId: "tp-gw1-ssh",
           severity: "high",
           sourceAddr: "198.51.100.74",
@@ -1395,6 +1399,7 @@ function createFixtureBackend({ fresh = false }: FixtureStart = {}): FixtureBack
           nodeName: "uplink-1",
           realmId: "field",
           mechanism: "mirage",
+          peer: anchorOf("n-uplink-1"),
           ruleId: "mir-up1",
           severity: "high",
           sourceAddr: "10.30.0.19",
@@ -1412,6 +1417,7 @@ function createFixtureBackend({ fresh = false }: FixtureStart = {}): FixtureBack
           nodeName: "gateway-1",
           realmId: "office",
           mechanism: "host-defense",
+          peer: null,
           ruleId: null,
           severity: "medium",
           sourceAddr: "192.168.20.118",
@@ -1429,6 +1435,7 @@ function createFixtureBackend({ fresh = false }: FixtureStart = {}): FixtureBack
           nodeName: "rugged-02",
           realmId: "field",
           mechanism: "canary",
+          peer: null,
           ruleId: "can-rg2-ssh",
           severity: "high",
           sourceAddr: "10.30.0.15",
@@ -1446,6 +1453,7 @@ function createFixtureBackend({ fresh = false }: FixtureStart = {}): FixtureBack
           nodeName: "gateway-1",
           realmId: "office",
           mechanism: "tarpit",
+          peer: anchorOf("n-gateway-1"),
           ruleId: "tp-gw1-ssh",
           severity: "medium",
           sourceAddr: "203.0.113.91",
@@ -1460,9 +1468,15 @@ function createFixtureBackend({ fresh = false }: FixtureStart = {}): FixtureBack
       const livePolicies = policiesApi.listActiveDefense(scopedRealms ?? null)
       const ruleOwners = new Map<string, string>()
       const registerOwner = (p: (typeof livePolicies)[number], ruleId: string) => {
-        const scope = !p.targetKey ? "" : p.targetNodeId
-        if (scope === null) return
-        const ownerKey = `${p.realmId}:${p.kind}:${scope}:${ruleId}`
+        let ownerKey: string
+        if (p.kind === "canary") {
+          const scope = !p.targetKey ? "" : p.targetNodeId
+          if (scope === null) return
+          ownerKey = `${p.realmId}:canary:${scope}:${ruleId}`
+        } else {
+          if (!p.targetKey) return
+          ownerKey = `${p.realmId}:${p.kind}:${p.targetKey.toLowerCase()}:${ruleId}`
+        }
         if (!ruleOwners.has(ownerKey)) ruleOwners.set(ownerKey, p.id)
       }
       for (const p of livePolicies) {
@@ -1476,22 +1490,30 @@ function createFixtureBackend({ fresh = false }: FixtureStart = {}): FixtureBack
       }
       const catches = allowed ? allCatches.filter((c) => allowed.has(c.realmId)) : allCatches
       const policyCatchCountMap = new Map<string, number>()
-      const catchCountMap = new Map<string, number>()
-      const realmCatchCountMap = new Map<string, number>()
+      const scopeCatchCountMap = new Map<string, number>()
       const catchesByNode24h: Record<string, number> = {}
       for (const c of catches) {
-        const ownerId =
-          !c.ruleId || c.mechanism === "host-defense"
-            ? undefined
-            : (ruleOwners.get(`${c.realmId}:${c.mechanism}:${c.nodeId}:${c.ruleId}`) ??
-              ruleOwners.get(`${c.realmId}:${c.mechanism}::${c.ruleId}`))
-        if (ownerId) {
-          policyCatchCountMap.set(ownerId, (policyCatchCountMap.get(ownerId) ?? 0) + 1)
-        } else if (!c.ruleId && c.mechanism !== "host-defense") {
-          const key = `${c.nodeId}:${c.mechanism}`
-          catchCountMap.set(key, (catchCountMap.get(key) ?? 0) + 1)
-          const rKey = `${c.realmId}:${c.mechanism}`
-          realmCatchCountMap.set(rKey, (realmCatchCountMap.get(rKey) ?? 0) + 1)
+        if (c.mechanism !== "host-defense") {
+          if (c.ruleId) {
+            const ownerId =
+              c.mechanism === "canary"
+                ? (ruleOwners.get(`${c.realmId}:canary:${c.nodeId}:${c.ruleId}`) ??
+                  ruleOwners.get(`${c.realmId}:canary::${c.ruleId}`))
+                : c.peer
+                  ? ruleOwners.get(`${c.realmId}:${c.mechanism}:${c.peer.toLowerCase()}:${c.ruleId}`)
+                  : undefined
+            if (ownerId) {
+              policyCatchCountMap.set(ownerId, (policyCatchCountMap.get(ownerId) ?? 0) + 1)
+            }
+          } else if (c.mechanism === "canary") {
+            const nk = `${c.realmId}:canary:${c.nodeId}`
+            const rk = `${c.realmId}:canary:`
+            scopeCatchCountMap.set(nk, (scopeCatchCountMap.get(nk) ?? 0) + 1)
+            scopeCatchCountMap.set(rk, (scopeCatchCountMap.get(rk) ?? 0) + 1)
+          } else if (c.peer) {
+            const pk = `${c.realmId}:${c.mechanism}:${c.peer.toLowerCase()}`
+            scopeCatchCountMap.set(pk, (scopeCatchCountMap.get(pk) ?? 0) + 1)
+          }
         }
         catchesByNode24h[c.nodeId] = (catchesByNode24h[c.nodeId] ?? 0) + 1
       }
@@ -1560,6 +1582,16 @@ function createFixtureBackend({ fresh = false }: FixtureStart = {}): FixtureBack
             expiring = rem <= 30 * 60_000
           }
         }
+        const fallbackKey =
+          p.kind === "canary"
+            ? !p.targetKey
+              ? `${p.realmId}:canary:`
+              : node
+                ? `${p.realmId}:canary:${node.id}`
+                : null
+            : p.targetKey
+              ? `${p.realmId}:${p.kind}:${p.targetKey.toLowerCase()}`
+              : null
         return {
           id: p.id,
           nodeId: node?.id ?? "",
@@ -1575,17 +1607,14 @@ function createFixtureBackend({ fresh = false }: FixtureStart = {}): FixtureBack
           ttlPct,
           catches24h:
             (policyCatchCountMap.get(p.id) ?? 0) +
-            (node
-              ? (catchCountMap.get(`${node.id}:${p.kind}`) ?? 0)
-              : !p.targetKey
-                ? (realmCatchCountMap.get(`${p.realmId}:${p.kind}`) ?? 0)
-                : 0),
+            (fallbackKey ? (scopeCatchCountMap.get(fallbackKey) ?? 0) : 0),
         }
       })
       return {
         bindings,
-        catches: catches.map(({ ruleId: _ruleId, ...c }) => {
+        catches: catches.map(({ ruleId: _ruleId, peer: _peer, ...c }) => {
           void _ruleId
+          void _peer
           return c
         }),
         totalCatches24h: catches.length,
