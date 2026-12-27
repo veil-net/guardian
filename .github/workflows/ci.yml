@@ -448,6 +448,9 @@ jobs:
       - name: Verify Caddyfile, headers, TLS 1.2+, and auth rate limits
         if: matrix.service == 'caddy'
         run: bash ci/caddy-check.sh "$TAG"
+      - name: Verify OTel collector config, identity overwrite, allowlists, and DoS bounds
+        if: matrix.service == 'collector'
+        run: bash ci/collector-check.sh "$TAG"
       - name: Remove
         if: always()
         run: docker image rm --force "$TAG" >/dev/null 2>&1 || true
