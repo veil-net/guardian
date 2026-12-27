@@ -22,12 +22,14 @@ export function DataToolbar({ className, ...props }: React.ComponentProps<"div">
 export function TableSearch({
   value,
   onChange,
+  onKeyDown,
   placeholder,
   label,
   className,
 }: {
   value: string
   onChange: (value: string) => void
+  onKeyDown?: React.KeyboardEventHandler<HTMLInputElement>
   /** What it searches, in a few words: "Name, address or AnchorID". */
   placeholder: string
   label: string
@@ -42,6 +44,7 @@ export function TableSearch({
         type="search"
         value={value}
         onChange={(e) => onChange(e.target.value)}
+        onKeyDown={onKeyDown}
         placeholder={placeholder}
         aria-label={label}
       />

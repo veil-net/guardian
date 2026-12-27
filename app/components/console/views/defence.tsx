@@ -78,6 +78,7 @@ import { EmptyState, ReadError, RoleRequired } from "@/components/console/states
 import { ProductPages } from "@/components/product-pages"
 import { useConsole, type NodeView } from "@/hooks/use-console"
 import {
+  defenceKeys,
   useDefenceCatches,
   useDefenceOverview,
   useDefenceProtections,
@@ -88,6 +89,7 @@ import {
   type DefenceSourceFilter,
   type NodeHostDefenseMetrics,
 } from "@/hooks/use-defence"
+import { useRefresh } from "@/hooks/use-refresh"
 import { useCreatePolicy, useDeletePolicy, useExtendPolicy } from "@/hooks/use-policies"
 import { isValidCidr } from "@/lib/guardian/control"
 import { ago, ftime, getNow, plural } from "@/lib/guardian/format"
@@ -127,6 +129,7 @@ const SEVERITY_TONE: Record<ApiDefenceCatch["severity"], Tone> = {
 }
 
 const SAFE_BINDING_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/
+const NODE_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 const catchCount = (n: number) => `${n} ${n === 1 ? "catch" : "catches"}`
 const utf8Bytes = (s: string) => new TextEncoder().encode(s).length
 
@@ -268,13 +271,7 @@ function DefenceOverviewInner() {
     20,
     `${catchQuery}|${catchSeverity}|${catchMech}`,
   )
-  const overviewRefresh = {
-    lastUpdated: () => overview.dataUpdatedAt,
-    pending: overview.isFetching,
-    refresh: async () => {
-      await overview.refetch()
-    },
-  }
+  const overviewRefresh = useRefresh([defenceKeys.overview])
 
   if (!g.can.defenseRead) {
     return (
@@ -470,7 +467,7 @@ function DefenceOverviewInner() {
                       <TableHead className={cn(tableHead, "text-right")}>When</TableHead>
                     </TableRow>
                   </TableHeader>
-                  <TableRows animateKey={`${catchPager.page}|${catchPager.size}|${catchQuery}|${catchSeverity}|${catchMech}`}>
+                  <TableRows animateKey={`${catchPager.page}|${catchPager.size}|${catchSeverity}|${catchMech}`}>
                     {catchRows.map((c) => (
                       <TableRow key={c.id} className="hover:bg-muted/40">
                         <TableCell className={cn(tableCell, "max-w-72 whitespace-normal")}>
@@ -501,7 +498,7 @@ function DefenceOverviewInner() {
               </>
             )}
           </div>
-          {filteredCatches.length > 0 && <DataPager pager={catchPager} />}
+          {!overview.error && !overview.isPending && filteredCatches.length > 0 && <DataPager pager={catchPager} />}
         </Card>
 
         <Card className={cn("min-h-70 min-w-0 grow basis-80 gap-0 py-0", dataPanel)}>
@@ -578,8 +575,8 @@ function DefenceOverviewInner() {
 
 /**
  * Protections & traps table backed by `GET /defence/protections`, combining
- * persistent Guardian-managed realm policies and auto-discovered CLI
- * `conflux host-defense` bindings.
+ * persistent Guardian-managed realm policies and auto-discovered CLI rules
+ * (`host-defense`, `active-defense`, `canary`, and `dns`).
  */
 export function DefenceProtectionsView() {
   return (
@@ -617,14 +614,61 @@ function DefenceProtectionsInner() {
     setSelectedId(null)
     setSelectedSnapshot(null)
   }
+  const [searchDraft, setSearchDraft] = React.useState(params.q)
+  const [prevParamQ, setPrevParamQ] = React.useState(params.q)
+  if (params.q !== prevParamQ) {
+    setPrevParamQ(params.q)
+    setSearchDraft(params.q)
+  }
+  const searchTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null)
+  React.useEffect(
+    () => () => {
+      if (searchTimerRef.current !== null) clearTimeout(searchTimerRef.current)
+    },
+    [],
+  )
+  const flushSearch = (next: string) => {
+    if (searchTimerRef.current !== null) {
+      clearTimeout(searchTimerRef.current)
+      searchTimerRef.current = null
+    }
+    setSearchDraft(next)
+    if (next !== params.q) set({ q: next })
+  }
+  const handleSearchChange = (next: string) => {
+    setSearchDraft(next)
+    if (searchTimerRef.current !== null) {
+      clearTimeout(searchTimerRef.current)
+      searchTimerRef.current = null
+    }
+    if (next === "") {
+      if (params.q !== "") set({ q: "" })
+      return
+    }
+    searchTimerRef.current = setTimeout(() => {
+      searchTimerRef.current = null
+      set({ q: next })
+    }, 250)
+  }
   const nodeOptions = g.active
     .filter((n) => !realmScope || n.realm === realmScope)
     .sort((a, b) => a.name.localeCompare(b.name))
-  const validNode =
-    !params.node || g.active.length === 0 || nodeOptions.some((n) => n.id === params.node)
-      ? params.node
-      : ""
+  const validNode = !params.node
+    ? ""
+    : g.active.length === 0
+      ? NODE_UUID_RE.test(params.node)
+        ? params.node
+        : ""
+      : nodeOptions.some((n) => n.id === params.node)
+        ? params.node
+        : ""
+  React.useEffect(() => {
+    if (g.active.length > 0 && params.node && validNode === "") {
+      set({ node: "" })
+    }
+  }, [g.active.length, params.node, validNode, set])
   const resetKey = `${realmScope ?? "all"}|${params.q}|${params.kind}|${params.source}|${validNode}|${params.sort}`
+  const animateKey = `${realmScope ?? "all"}|${params.kind}|${params.source}|${validNode}|${params.sort}`
   const [prevResetKey, setPrevResetKey] = React.useState(resetKey)
   if (prevResetKey !== resetKey) {
     setPrevResetKey(resetKey)
@@ -632,19 +676,18 @@ function DefenceProtectionsInner() {
   }
 
   const effectivePage = prevResetKey !== resetKey ? 1 : page
-  const query = useDefenceProtections(
-    {
-      q: params.q,
-      realm: realmScope,
-      kind: params.kind,
-      source: params.source,
-      node: validNode,
-      sort: params.sort,
-      page: effectivePage,
-      pageSize,
-    },
-    g.can.defenseRead,
-  )
+  const queryParams = {
+    q: params.q,
+    realm: realmScope,
+    kind: params.kind,
+    source: params.source,
+    node: validNode,
+    sort: params.sort,
+    page: effectivePage,
+    pageSize,
+  }
+  const query = useDefenceProtections(queryParams, g.can.defenseRead)
+  const refresh = useRefresh([defenceKeys.protections(queryParams)])
   const items = query.data?.items ?? []
   const openBinding =
     selectedId !== null
@@ -691,21 +734,24 @@ function DefenceProtectionsInner() {
     },
   }
 
-  const hasFilters = Boolean(params.q.trim()) || Boolean(params.kind) || params.source !== "all" || Boolean(validNode)
+  const hasFilters =
+    Boolean(params.q.trim()) ||
+    Boolean(searchDraft.trim()) ||
+    Boolean(params.kind) ||
+    params.source !== "all" ||
+    Boolean(validNode)
   const clearFilters = () => {
+    if (searchTimerRef.current !== null) {
+      clearTimeout(searchTimerRef.current)
+      searchTimerRef.current = null
+    }
+    setSearchDraft("")
     set({ q: "", kind: "", source: "all", node: "" })
     setPage(1)
   }
   const toggleCatchesSort = () => {
     set({ sort: params.sort === "catches_desc" ? "catches_asc" : "catches_desc" })
     setPage(1)
-  }
-  const refresh = {
-    lastUpdated: () => query.dataUpdatedAt,
-    pending: query.isFetching,
-    refresh: async () => {
-      await query.refetch()
-    },
   }
   const canDeleteBinding = (b: ApiDefenceBinding) =>
     b.source === "guardian" &&
@@ -719,7 +765,7 @@ function DefenceProtectionsInner() {
     <Page className="flex-1">
       <PageHeader
         title="Protections"
-        description="Manage persistent or time-bounded Guardian protections and view auto-discovered host and active-defence CLI rules."
+        description="Manage Guardian protections and inspect discovered CLI defence rules."
         scope={<RealmScope place="page" />}
       >
         {g.can.defenseWrite && realmId && (
@@ -735,8 +781,14 @@ function DefenceProtectionsInner() {
       <Card className={cn("min-h-70 flex-1 gap-0 py-0", dataPanel)}>
         <DataToolbar>
           <TableSearch
-            value={params.q}
-            onChange={(q) => set({ q })}
+            value={searchDraft}
+            onChange={handleSearchChange}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") {
+                e.preventDefault()
+                flushSearch(searchDraft)
+              }
+            }}
             placeholder="Title, binding ID, node or target"
             label="Search protections"
           />
@@ -766,7 +818,7 @@ function DefenceProtectionsInner() {
           <NativeSelect
             size="sm"
             aria-label="Filter by node"
-            value={params.node}
+            value={validNode}
             onChange={(e) => set({ node: e.target.value })}
           >
             <NativeSelectOption value="">All nodes</NativeSelectOption>
@@ -801,7 +853,7 @@ function DefenceProtectionsInner() {
               detail={narrowedBy(params.q, [
                 params.source !== "all" && (params.source === "cli" ? "Node CLI" : "Guardian"),
                 params.kind && MECH_LABEL[params.kind],
-                params.node && (nodeOptions.find((n) => n.id === params.node)?.name ?? params.node),
+                validNode && (nodeOptions.find((n) => n.id === validNode)?.name ?? validNode),
               ])}
             >
               No protections match these filters.
@@ -819,7 +871,10 @@ function DefenceProtectionsInner() {
                         className="flex min-h-11 min-w-0 flex-1 flex-col gap-1 text-left outline-none focus-visible:underline"
                       >
                         <span className="flex flex-wrap items-center gap-1.5">
-                          <span className="truncate text-sm font-medium">{b.title}</span>
+                          <span className="truncate text-sm font-medium">
+                            <span className="sr-only">Open </span>
+                            {b.title}
+                          </span>
                           <Badge variant="outline" className={toneBadge.muted}>
                             {MECH_LABEL[b.kind]}
                           </Badge>
@@ -842,6 +897,7 @@ function DefenceProtectionsInner() {
                               <Button
                                 variant="ghost"
                                 size="icon-lg"
+                                className="size-11"
                                 aria-label={`Delete ${b.title}`}
                                 onClick={() => setDeleteTarget(b)}
                               />
@@ -866,7 +922,13 @@ function DefenceProtectionsInner() {
                     <TableHead className={tableHead}>Status</TableHead>
                     <TableHead
                       className={cn(tableHead, "text-right")}
-                      aria-sort={params.sort === "catches_asc" ? "ascending" : "descending"}
+                      aria-sort={
+                        params.sort === "catches_asc"
+                          ? "ascending"
+                          : params.sort === "catches_desc"
+                            ? "descending"
+                            : undefined
+                      }
                     >
                       <button
                         type="button"
@@ -881,13 +943,10 @@ function DefenceProtectionsInner() {
                         )}
                       </button>
                     </TableHead>
-                    <TableHead
-                      className={cn(tableHead, "text-right")}
-                      aria-sort={params.sort === "catches_asc" ? "ascending" : "descending"}
-                    >Actions</TableHead>
+                    <TableHead className={cn(tableHead, "text-right")}>Actions</TableHead>
                   </TableRow>
                 </TableHeader>
-                <TableRows animateKey={`${currentPage}|${pageSize}|${resetKey}`}>
+                <TableRows animateKey={`${currentPage}|${pageSize}|${animateKey}`}>
                   {items.map((b) => {
                     const deletable = canDeleteBinding(b)
                     const hasExpiry = b.notAfter !== null
@@ -981,7 +1040,7 @@ function DefenceProtectionsInner() {
           )}
         </div>
 
-        <DataPager pager={pager} />
+        {!query.error && !query.isPending && items.length > 0 && <DataPager pager={pager} />}
       </Card>
 
       {openBinding && (
@@ -1125,7 +1184,7 @@ function ProtectionDetailSheet({
 
   return (
     <Sheet open onOpenChange={(o) => !o && onClose()}>
-      <SheetContent className="flex w-full flex-col sm:max-w-xl">
+      <SheetContent className="flex w-full flex-col sm:max-w-2xl">
         <SheetHeader>
           <SheetTitle className="flex flex-wrap items-center gap-2">
             <span>{binding.title}</span>
@@ -1305,28 +1364,19 @@ function DefenceNodesInner() {
   const sensors = defenceNodesOf(g.active.map(g.nodeView)).filter(
     (n) => !realmFilter || n.realm === realmFilter,
   )
-  const filteredSensors = React.useMemo(() => {
-    const q = params.q.trim().toLowerCase()
-    return sensors.filter((n) => {
-      const silent = g.telemetryOf(n).silent
-      if (params.status === "reporting" && silent) return false
-      if (params.status === "silent" && !silent) return false
-      if (q && ![n.name, n.realmName].join(" ").toLowerCase().includes(q)) return false
-      return true
-    })
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [sensors, params.q, params.status])
+  const q = params.q.trim().toLowerCase()
+  const filteredSensors = sensors.filter((n) => {
+    const silent = g.telemetryOf(n).silent
+    if (params.status === "reporting" && silent) return false
+    if (params.status === "silent" && !silent) return false
+    if (q && ![n.name, n.realmName].join(" ").toLowerCase().includes(q)) return false
+    return true
+  })
 
   const hasFilters = Boolean(params.q.trim()) || params.status !== "all"
   const clearFilters = () => set({ q: "", status: "all" })
-  const { pageRows, pager } = usePager(filteredSensors, 20, `${realmFilter ?? "all"}|${params.q}|${params.status}`)
-  const refresh = {
-    lastUpdated: () => overview.dataUpdatedAt,
-    pending: overview.isFetching,
-    refresh: async () => {
-      await overview.refetch()
-    },
-  }
+  const { pageRows, pager } = usePager(filteredSensors, 20, `${realmFilter ?? "all"}|${params.q.trim()}|${params.status}`)
+  const refresh = useRefresh([defenceKeys.overview])
 
   if (!g.can.defenseRead) {
     return (
@@ -1421,7 +1471,10 @@ function DefenceNodesInner() {
                       >
                         <StatusDot tone={silent ? "muted" : "ok"} className="size-2 shrink-0" />
                         <span className="min-w-0 flex-1 space-y-0.5">
-                          <span className="block truncate font-mono text-sm font-medium">{n.name}</span>
+                          <span className="block truncate font-mono text-sm font-medium">
+                            <span className="sr-only">Open </span>
+                            {n.name}
+                          </span>
                           <span className="block truncate text-xs text-muted-foreground">
                             {n.realmName} ·{" "}
                             {nodeBindings.length
@@ -1450,7 +1503,7 @@ function DefenceNodesInner() {
                     <TableHead className={cn(tableHead, "text-right")}>Caught (24 h)</TableHead>
                   </TableRow>
                 </TableHeader>
-                <TableRows animateKey={`${pager.page}|${pager.size}|${params.q}|${params.status}`}>
+                <TableRows animateKey={`${pager.page}|${pager.size}|${params.status}`}>
                   {pageRows.map((n) => {
                     const nodeBindings = bindings.filter((b) => b.nodeId === n.id)
                     const liveCli = hostDefenseByNode[n.id]?.bindings ?? 0
@@ -1459,8 +1512,8 @@ function DefenceNodesInner() {
                     return (
                       <TableRow
                         key={n.id}
-                        {...rowOpenProps(() => setOpenNodeId(n.id))}
                         className="cursor-pointer hover:bg-muted/50"
+                        {...rowOpenProps(() => setOpenNodeId(n.id))}
                       >
                         <TableCell className={tableCell}>
                           <RowOpenButton name={n.name} onOpen={() => setOpenNodeId(n.id)} className="font-mono font-medium">
@@ -1504,7 +1557,7 @@ function DefenceNodesInner() {
             </>
           )}
         </div>
-        <DataPager pager={pager} />
+        {filteredSensors.length > 0 && <DataPager pager={pager} />}
       </Card>
 
       {openNode && (
