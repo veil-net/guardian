@@ -1,4 +1,5 @@
 import {
+  BadRequestException,
   ConflictException,
   ForbiddenException,
   InternalServerErrorException,
@@ -74,7 +75,18 @@ const ACTOR: Actor = {
   sourceAddr: '127.0.0.1',
 };
 
-function makeHarness() {
+function makeHarness(
+  nodeOverrides: Partial<
+    Record<
+      string,
+      Partial<{
+        defense: boolean;
+        address: string | null;
+        status: string;
+      }>
+    >
+  > = {},
+) {
   let nextRowSeq = 0;
   const rows: RealmPolicyRow[] = [];
   const recorded: Array<Record<string, unknown>> = [];
@@ -87,6 +99,7 @@ function makeHarness() {
       anchorId: string;
       address: string | null;
       status: string;
+      defense: boolean;
     }
   >([
     [
@@ -98,6 +111,8 @@ function makeHarness() {
         anchorId: ANCHOR_A,
         address: '10.20.0.10',
         status: 'active',
+        defense: true,
+        ...nodeOverrides[NODE_A],
       },
     ],
     [
@@ -109,6 +124,8 @@ function makeHarness() {
         anchorId: ANCHOR_B,
         address: '10.20.0.99/24',
         status: 'active',
+        defense: true,
+        ...nodeOverrides[NODE_B],
       },
     ],
   ]);
@@ -191,6 +208,7 @@ function makeHarness() {
       anchorId: string;
       address: string | null;
       status: string;
+      defense: boolean;
     } | null>;
     listRows: (
       realmId: string,
@@ -588,6 +606,7 @@ describe('PoliciesController & PoliciesService', () => {
         anchorId: string;
         address: string | null;
         status: string;
+        defense: boolean;
       } | null>;
     };
     jest.spyOn(repo, 'findNode').mockImplementation((realmId, nodeId) => {
@@ -599,6 +618,7 @@ describe('PoliciesController & PoliciesService', () => {
           anchorId: ANCHOR_A,
           address: '10.20.0.10',
           status: 'active',
+          defense: true,
         });
       }
       if (nodeId === NODE_B) {
@@ -609,6 +629,7 @@ describe('PoliciesController & PoliciesService', () => {
           anchorId: ANCHOR_B,
           address: null,
           status: 'active',
+          defense: true,
         });
       }
       return Promise.resolve(null);
@@ -634,6 +655,115 @@ describe('PoliciesController & PoliciesService', () => {
         ACTOR,
       ),
     ).rejects.toThrow(/overlay IP address/);
+  });
+
+  it('rejects tarpit, canary, and redirect targeting or redirecting to nodes without defence capability', async () => {
+    const soon = new Date(Date.now() + 30 * 60_000).toISOString();
+    const noTargetDefense = makeHarness({ [NODE_A]: { defense: false } });
+    await expect(
+      noTargetDefense.controller.create(
+        REALM_ID,
+        {
+          kind: 'tarpit',
+          name: 'No-def tarpit',
+          targetNodeId: NODE_A,
+          notAfter: soon,
+          spec: {
+            id: 'tp-no-def',
+            dstPrefix: '10.20.0.10/32',
+            portMin: 22,
+            portMax: 22,
+          },
+        },
+        ADMIN,
+        ACTOR,
+      ),
+    ).rejects.toThrow(
+      new BadRequestException(
+        'Target node "ws-1" does not have the defence capability enabled.',
+      ),
+    );
+    await expect(
+      noTargetDefense.controller.create(
+        REALM_ID,
+        {
+          kind: 'canary',
+          name: 'No-def canary',
+          targetNodeId: NODE_A,
+          notAfter: null,
+          spec: {
+            rules: [
+              {
+                id: 'c-1',
+                dstPrefix: '10.20.0.250/32',
+                proto: 6,
+                portMin: 445,
+                portMax: 445,
+                action: 'banner',
+              },
+            ],
+          },
+        },
+        ADMIN,
+        ACTOR,
+      ),
+    ).rejects.toThrow(
+      new BadRequestException(
+        'Target node "ws-1" does not have the defence capability enabled.',
+      ),
+    );
+    await expect(
+      noTargetDefense.controller.create(
+        REALM_ID,
+        {
+          kind: 'redirect',
+          name: 'No-def redirect target',
+          targetNodeId: NODE_A,
+          notAfter: soon,
+          spec: {
+            id: 'rd-no-def-tgt',
+            proto: 6,
+            portMin: 443,
+            portMax: 443,
+            honeypotNodeId: NODE_B,
+            honeypotPort: 8443,
+          },
+        },
+        ADMIN,
+        ACTOR,
+      ),
+    ).rejects.toThrow(
+      new BadRequestException(
+        'Target node "ws-1" does not have the defence capability enabled.',
+      ),
+    );
+
+    const noHoneypotDefense = makeHarness({ [NODE_B]: { defense: false } });
+    await expect(
+      noHoneypotDefense.controller.create(
+        REALM_ID,
+        {
+          kind: 'redirect',
+          name: 'No-def redirect honeypot',
+          targetNodeId: NODE_A,
+          notAfter: soon,
+          spec: {
+            id: 'rd-no-def-hp',
+            proto: 6,
+            portMin: 443,
+            portMax: 443,
+            honeypotNodeId: NODE_B,
+            honeypotPort: 8443,
+          },
+        },
+        ADMIN,
+        ACTOR,
+      ),
+    ).rejects.toThrow(
+      new BadRequestException(
+        'Honeypot node "honeypot-1" does not have the defence capability enabled.',
+      ),
+    );
   });
 
   it('rejects invalid active-defense and DNS canary spec fields at DTO validation', () => {
@@ -2043,6 +2173,7 @@ describe('PoliciesService lease renewal lifecycle, mid-pass expiry, and SQL narr
       anchorId: ANCHOR_A,
       address: '10.20.0.10',
       status: 'active',
+      defense: true,
     });
     jest
       .spyOn(repo, 'findDueActiveDefenseLeases')
@@ -2139,6 +2270,7 @@ describe('PoliciesService lease renewal lifecycle, mid-pass expiry, and SQL narr
       anchorId: ANCHOR_A,
       address: '10.20.0.10',
       status: 'active',
+      defense: true,
     });
     jest
       .spyOn(repo, 'findDueActiveDefenseLeases')
@@ -2406,6 +2538,7 @@ describe('PoliciesService lease renewal lifecycle, mid-pass expiry, and SQL narr
         anchorId: ANCHOR_A,
         address: '10.20.0.10',
         status: 'active',
+        defense: true,
       });
 
       // Simulate a 20s RPC round trip during publishTarpit.

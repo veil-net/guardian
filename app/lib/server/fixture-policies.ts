@@ -928,13 +928,20 @@ export function createFixturePolicies(deps: FixturePoliciesDeps) {
         if (ACTIVE_DEFENSE_KINDS.has(kind) && !targetNode) {
           throw deps.refusal(400, `Active defense policy ${kind} requires an active targetNodeId.`)
         }
+        if ((kind === "canary" || ACTIVE_DEFENSE_KINDS.has(kind)) && targetNode && !targetNode.defense) {
+          throw deps.refusal(400, `Target node "${targetNode.name}" does not have the defence capability enabled.`)
+        }
         const spec = isRecord(body.spec) ? structuredClone(body.spec) : {}
         const specErr = validateFixtureSpec(kind, spec, targetNodeId)
         if (specErr) throw deps.refusal(400, specErr)
         if (kind === "redirect") {
           const hpId = String(spec.honeypotNodeId ?? "")
-          if (!hpId || hpId.toLowerCase() === targetNodeId?.toLowerCase() || !findNode(realmId, hpId)) {
+          const hpNode = hpId ? findNode(realmId, hpId) : null
+          if (!hpId || hpId.toLowerCase() === targetNodeId?.toLowerCase() || !hpNode) {
             throw deps.refusal(400, "redirect requires a different active honeypotNodeId in this realm.")
+          }
+          if (!hpNode.defense) {
+            throw deps.refusal(400, `Honeypot node "${hpNode.name}" does not have the defence capability enabled.`)
           }
         }
         const notAfter =

@@ -127,6 +127,7 @@ interface NodeRef {
   anchorId: string;
   address: string | null;
   status: string;
+  defense: boolean;
 }
 
 const str = (v: unknown, fallback = ''): string =>
@@ -1153,6 +1154,15 @@ export class PoliciesService
         throw new NotFoundException('Active target node not found in realm.');
       }
     }
+    if (
+      (kind === 'canary' || isActiveDefenseKind(kind)) &&
+      targetNode &&
+      !targetNode.defense
+    ) {
+      throw new BadRequestException(
+        `Target node "${targetNode.name}" does not have the defence capability enabled.`,
+      );
+    }
 
     let honeypotAnchorId: string | null = null;
     let honeypotAddr: string | null = null;
@@ -1166,6 +1176,11 @@ export class PoliciesService
       const hpNode = await this.findNode(realmId, hpId);
       if (!hpNode || hpNode.status !== 'active') {
         throw new NotFoundException('Active honeypot node not found in realm.');
+      }
+      if (!hpNode.defense) {
+        throw new BadRequestException(
+          `Honeypot node "${hpNode.name}" does not have the defence capability enabled.`,
+        );
       }
       const rawIp = hpNode.address?.split('/')[0]?.trim() ?? '';
       if (!isValidUnicastIp(rawIp)) {
@@ -1751,6 +1766,7 @@ export class PoliciesService
         anchorId: nodes.anchorId,
         address: nodes.address,
         status: nodes.status,
+        defense: nodes.defense,
       })
       .from(nodes)
       .where(and(eq(nodes.id, nodeId), eq(nodes.realmId, realmId)))

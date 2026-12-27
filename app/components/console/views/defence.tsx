@@ -989,7 +989,7 @@ function DefenceProtectionsInner() {
     }, 250)
   }
   const nodeOptions = g.active
-    .filter((n) => !realmScope || n.realm === realmScope)
+    .filter((n) => n.defense && (!realmScope || n.realm === realmScope))
     .sort((a, b) => a.name.localeCompare(b.name))
   const validNode = !params.node
     ? ""
@@ -2070,7 +2070,7 @@ function AddProtectionDialog({
   const create = useCreatePolicy(realmId)
   const selectedRealm = realms.find((r) => r.id === realmId)
   const realmCidr = selectedRealm?.cidr ?? ""
-  const realmNodes = g.active.filter((n) => n.realm === realmId && !n.observer)
+  const realmNodes = g.active.filter((n) => n.realm === realmId && !n.observer && n.defense)
   const effectiveNodeId = kind === "canary" ? targetNodeId : targetNodeId || realmNodes[0]?.id || ""
   const honeypotOptions = realmNodes.filter((n) => n.id !== effectiveNodeId)
   const effectiveHoneypotId = honeypotOptions.some((n) => n.id === honeypotNodeId)
@@ -2089,6 +2089,9 @@ function AddProtectionDialog({
     const parsedPort = port.trim() ? Number(port.trim()) : 0
     const parsedHpPort = Number(honeypotPort.trim())
 
+    if (kind !== "canary" && realmNodes.length === 0) {
+      return setError("Commission a node with the defence capability in this realm first.")
+    }
     if (kind !== "canary" && !effectiveNodeId) {
       return setError("Select a target node for this protection.")
     }
@@ -2266,7 +2269,11 @@ function AddProtectionDialog({
               }}
               className="w-full"
             >
-              {kind === "canary" && <NativeSelectOption value="">All nodes in realm</NativeSelectOption>}
+              {kind === "canary" ? (
+                <NativeSelectOption value="">All nodes in realm</NativeSelectOption>
+              ) : realmNodes.length === 0 ? (
+                <NativeSelectOption value="">No defence nodes in this realm</NativeSelectOption>
+              ) : null}
               {realmNodes.map((n) => (
                 <NativeSelectOption key={n.id} value={n.id}>
                   {n.name}
@@ -2289,7 +2296,7 @@ function AddProtectionDialog({
                     className="w-full"
                   >
                     {honeypotOptions.length === 0 ? (
-                      <NativeSelectOption value="">No other node in realm</NativeSelectOption>
+                      <NativeSelectOption value="">No other defence node in realm</NativeSelectOption>
                     ) : (
                       honeypotOptions.map((n) => (
                         <NativeSelectOption key={n.id} value={n.id}>
