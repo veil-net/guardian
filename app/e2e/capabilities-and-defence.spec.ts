@@ -797,6 +797,33 @@ test.describe("capabilities, Defence, split MCP agents, and self-sufficient dial
               ttlPct: 100,
               catches24h: 1,
             },
+            {
+              id: "cli-wire:office:dns-canary:realm",
+              nodeId: "",
+              nodeName: "Realm-wide",
+              realmId: "office",
+              kind: "canary",
+              layer: "active",
+              scope: "realm",
+              title: "Realm-wide CLI DNS canary",
+              source: "cli",
+              managed: false,
+              bindingId: "cli-trap.internal",
+              ruleIds: ["cli-trap.internal"],
+              cliScope: "overlay",
+              cliInspectCmd: "conflux dns",
+              status: "active",
+              target: "cli-trap.internal",
+              config: [
+                { k: "Policy ID", v: "realm-dns" },
+                { k: "Reason", v: "dns-canary" },
+                { k: "Source", v: "Overlay CLI" },
+              ],
+              notAfter: null,
+              ttlLabel: "Persistent",
+              ttlPct: 100,
+              catches24h: 0,
+            },
           ],
           catches: [
             {
@@ -875,9 +902,47 @@ test.describe("capabilities, Defence, split MCP agents, and self-sufficient dial
               ruleId: "trap.internal",
               count: 1,
             },
+            {
+              id: "cat-dns-policy-id",
+              at: nowIso,
+              nodeId: "n-gateway-1",
+              nodeName: "gateway-1",
+              realmId: "office",
+              mechanism: "canary",
+              severity: "critical",
+              sourceAddr: "10.20.0.9",
+              dst: "other.internal",
+              proto: "UDP",
+              summary: "DNS canary ruleId matches Policy ID only",
+              detail: "Catch ruleId happens to equal binding Policy ID config value.",
+              actionTaken: "dns-canary",
+              stage: "policy",
+              reason: "dns-canary",
+              ruleId: "corp-dns",
+              count: 1,
+            },
+            {
+              id: "cat-dns-unmatched",
+              at: nowIso,
+              nodeId: "n-gateway-1",
+              nodeName: "gateway-1",
+              realmId: "office",
+              mechanism: "canary",
+              severity: "critical",
+              sourceAddr: "10.20.0.10",
+              dst: "g-trap.internal",
+              proto: "UDP",
+              summary: "Unmatched DNS canary catch",
+              detail: "Lookup hit a different DNS canary ruleId than any binding.",
+              actionTaken: "dns-canary",
+              stage: "policy",
+              reason: "dns-canary",
+              ruleId: "g-trap.internal",
+              count: 1,
+            },
           ],
-          totalCatches24h: 4,
-          catchesByNode24h: { "n-gateway-1": 4 },
+          totalCatches24h: 6,
+          catchesByNode24h: { "n-gateway-1": 6 },
           hostDefenseByNode: {},
         },
       }),
@@ -923,6 +988,23 @@ test.describe("capabilities, Defence, split MCP agents, and self-sufficient dial
     await expect(dnsSheet).toContainText("DNS canary (corp-dns)")
     await expect(dnsSheet).not.toContainText("Gateway L3/L4 decoy canary")
     await expect(dnsSheet).not.toContainText("Office realm-wide decoy canary")
+    await expect(dnsSheet).not.toContainText("Realm-wide CLI DNS canary")
+    await page.keyboard.press("Escape")
+
+    // (e) dns-canary catch with ruleId matching only { k: "Policy ID", v: "corp-dns" } does NOT match.
+    await catchesBox.getByRole("button", { name: /DNS canary ruleId matches Policy ID only/ }).click()
+    const dnsPolicyIdSheet = page.locator("[data-slot=sheet-content]")
+    await expect(dnsPolicyIdSheet).toBeVisible()
+    await expect(dnsPolicyIdSheet).not.toContainText("DNS canary (corp-dns)")
+    await expect(dnsPolicyIdSheet).not.toContainText("Realm-wide CLI DNS canary")
+    await page.keyboard.press("Escape")
+
+    // (f) unmatched dns-canary catch does NOT fall back to realm-wide cli-wire binding with its own ruleIds.
+    await catchesBox.getByRole("button", { name: /Unmatched DNS canary catch/ }).click()
+    const dnsUnmatchedSheet = page.locator("[data-slot=sheet-content]")
+    await expect(dnsUnmatchedSheet).toBeVisible()
+    await expect(dnsUnmatchedSheet).not.toContainText("Realm-wide CLI DNS canary")
+    await expect(dnsUnmatchedSheet).not.toContainText("DNS canary (corp-dns)")
     await page.keyboard.press("Escape")
   })
 
@@ -1130,7 +1212,8 @@ test.describe("capabilities, Defence, split MCP agents, and self-sufficient dial
     await addDialog.getByLabel("Mechanism").selectOption("canary")
     await expect(nodeSelect.locator("option")).toHaveText(["All nodes in realm"])
 
-    // Protections node filter dropdown also lists only defence-enabled nodes.
+    // Protections node filter dropdown keeps non-defence nodes filterable so Host defence
+    // and CLI-published rules remain reachable, and ?node= deep links are preserved.
     await page.keyboard.press("Escape")
     const filterOptions = await page
       .getByRole("combobox", { name: "Filter by node" })
@@ -1139,10 +1222,14 @@ test.describe("capabilities, Defence, split MCP agents, and self-sufficient dial
     expect(filterOptions).toContain("gateway-1")
     expect(filterOptions).toContain("uplink-1")
     expect(filterOptions).toContain("rugged-02")
-    expect(filterOptions).not.toContain("ws-ops-01")
-    expect(filterOptions).not.toContain("ws-ops-02")
-    expect(filterOptions).not.toContain("ws-ops-03")
-    expect(filterOptions).not.toContain("ws-ops-04")
+    expect(filterOptions).toContain("ws-ops-01")
+    expect(filterOptions).toContain("ws-ops-02")
+    expect(filterOptions).toContain("ws-ops-03")
+    expect(filterOptions).toContain("ws-ops-04")
+
+    await page.goto("/defence/protections?node=n-ws-ops-02")
+    await expect(page).toHaveURL(/[?&]node=n-ws-ops-02\b/)
+    await expect(page.getByRole("combobox", { name: "Filter by node" })).toHaveValue("n-ws-ops-02")
   })
 
   test("commissioning network nodes with Defence sensor or Storage node updates Defence and cached Data views immediately", async ({

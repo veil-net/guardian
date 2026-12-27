@@ -636,9 +636,7 @@ function bindingMatchesRuleId(b: ApiDefenceBinding, ruleId: string): boolean {
     b.bindingId === ruleId ||
     b.ruleIds?.includes(ruleId) === true ||
     b.config.some(
-      (kv) =>
-        (kv.k === "Rule ID" || kv.k === "Binding ID" || kv.k === "Policy ID") &&
-        kv.v === ruleId,
+      (kv) => (kv.k === "Rule ID" || kv.k === "Binding ID") && kv.v === ruleId,
     )
   )
 }
@@ -673,7 +671,11 @@ function relatedBindingsForCatch(
     if (byRule.length > 0) return byRule
     return sameKindAndRealm.filter(
       (b) =>
-        isRealmWideBinding(b) ||
+        (isRealmWideBinding(b) &&
+          !b.bindingId &&
+          !b.ruleIds?.length &&
+          b.source !== "guardian" &&
+          !b.id.startsWith("cli-wire:")) ||
         (b.nodeId === c.nodeId &&
           !b.bindingId &&
           !b.ruleIds?.length &&
@@ -989,7 +991,7 @@ function DefenceProtectionsInner() {
     }, 250)
   }
   const nodeOptions = g.active
-    .filter((n) => n.defense && (!realmScope || n.realm === realmScope))
+    .filter((n) => !realmScope || n.realm === realmScope)
     .sort((a, b) => a.name.localeCompare(b.name))
   const validNode = !params.node
     ? ""
