@@ -9,6 +9,7 @@ import {
   type OnApplicationBootstrap,
   type OnApplicationShutdown,
 } from '@nestjs/common';
+import { isIP } from 'node:net';
 import { and, desc, eq, inArray, lte, ne } from 'drizzle-orm';
 
 import {
@@ -93,6 +94,7 @@ interface NodeRef {
   realmId: string;
   name: string;
   anchorId: string;
+  address: string | null;
   status: string;
 }
 
@@ -177,7 +179,7 @@ export class PoliciesService
     }
 
     const notAfter = this.parsePolicyExpiry(dto.kind, dto.notAfter);
-    const { targetNode, targetKey, honeypotAnchorId } =
+    const { targetNode, targetKey, honeypotAnchorId, honeypotAddr } =
       await this.resolveTargets(realmId, dto.kind, dto.targetNodeId, dto.spec);
     const sensitive = collectPolicySpecTaints(dto.kind, dto.spec);
 
@@ -204,7 +206,7 @@ export class PoliciesService
                 targetKey,
                 dto.spec,
                 notAfter,
-                honeypotAnchorId,
+                honeypotAddr,
               ),
           );
         },
@@ -357,7 +359,7 @@ export class PoliciesService
         } else if (nextStatus === 'active') {
           action =
             existing.status === 'paused' ? 'policy-resumed' : 'policy-updated';
-          const { honeypotAnchorId } = await this.resolveTargets(
+          const { honeypotAnchorId, honeypotAddr } = await this.resolveTargets(
             realmId,
             kind,
             existing.targetNodeId,
@@ -402,7 +404,7 @@ export class PoliciesService
                     existing.targetKey,
                     nextSpec,
                     nextNotAfter,
-                    honeypotAnchorId,
+                    honeypotAddr,
                   ),
               );
             },
@@ -436,6 +438,7 @@ export class PoliciesService
               kind,
               existing.targetKey,
               nextSpec,
+              existing.spec,
             );
           }
           throw dbError;
@@ -447,6 +450,7 @@ export class PoliciesService
               kind,
               existing.targetKey,
               nextSpec,
+              existing.spec,
             );
           }
           throw new ConflictException(
@@ -877,6 +881,7 @@ export class PoliciesService
     targetNode: NodeRef | null;
     targetKey: string;
     honeypotAnchorId: string | null;
+    honeypotAddr: string | null;
   }> {
     let targetNode: NodeRef | null = null;
     if (isActiveDefenseKind(kind) && !targetNodeId) {
@@ -892,6 +897,7 @@ export class PoliciesService
     }
 
     let honeypotAnchorId: string | null = null;
+    let honeypotAddr: string | null = null;
     if (kind === 'redirect') {
       const hpId = str(spec.honeypotNodeId);
       if (hpId === targetNode?.id) {
@@ -903,13 +909,21 @@ export class PoliciesService
       if (!hpNode || hpNode.status !== 'active') {
         throw new NotFoundException('Active honeypot node not found in realm.');
       }
+      const rawIp = hpNode.address?.split('/')[0]?.trim() ?? '';
+      if (!rawIp || isIP(rawIp) === 0) {
+        throw new BadRequestException(
+          'Honeypot node must have an overlay IP address.',
+        );
+      }
       honeypotAnchorId = hpNode.anchorId;
+      honeypotAddr = rawIp;
     }
 
     return {
       targetNode,
       targetKey: targetNode?.anchorId ?? '',
       honeypotAnchorId,
+      honeypotAddr,
     };
   }
 
@@ -919,7 +933,7 @@ export class PoliciesService
     targetKey: string,
     spec: Record<string, unknown>,
     notAfter: Date | null,
-    honeypotAnchorId: string | null,
+    honeypotAddr: string | null,
   ): Promise<number> {
     const endNanos = toNanos(notAfter);
     switch (kind) {
@@ -1120,8 +1134,10 @@ export class PoliciesService
       }
 
       case 'redirect': {
-        if (!honeypotAnchorId) {
-          throw new BadRequestException('Missing resolved honeypot AnchorID.');
+        if (!honeypotAddr) {
+          throw new BadRequestException(
+            'Missing resolved honeypot IP address.',
+          );
         }
         const res = await client.publishRedirect(
           targetKey,
@@ -1134,7 +1150,7 @@ export class PoliciesService
                 proto: Number(spec.proto ?? 0),
                 portMin: Number(spec.portMin ?? 0),
                 portMax: Number(spec.portMax ?? 0),
-                honeypotAddr: honeypotAnchorId,
+                honeypotAddr,
                 honeypotPort: Number(spec.honeypotPort ?? 0),
                 fallback:
                   spec.fallback === 'decoy'
@@ -1190,8 +1206,8 @@ export class PoliciesService
             name: String(r.name),
             target: String(r.targetAnchorId),
             ttl: Number(r.ttl ?? 60),
-            canary: Boolean(r.canary),
-            autoQuarantine: Boolean(r.autoQuarantine),
+            canary: r.canary === true,
+            autoQuarantine: r.autoQuarantine === true,
             autoQuarantineTtlSec: Number(r.autoQuarantineTtlSec ?? 0),
           }));
         const splitZones = (
@@ -1216,7 +1232,7 @@ export class PoliciesService
                   ? DNSSinkholeAction.DNS_SINKHOLE_ACTION_ZERO
                   : DNSSinkholeAction.DNS_SINKHOLE_ACTION_NXDOMAIN,
             redirectIp: s.action === 'redirect' ? String(s.redirectIp) : '',
-            canary: Boolean(s.canary),
+            canary: s.canary === true,
           }));
         const res = await client.publishDns(
           targetKey,
@@ -1276,6 +1292,7 @@ export class PoliciesService
     kind: Pr3PolicyKind,
     targetKey: string,
     attemptedSpec?: Record<string, unknown>,
+    previousSpec?: Record<string, unknown>,
   ): Promise<void> {
     let live: RealmPolicyRow | null;
     try {
@@ -1288,11 +1305,16 @@ export class PoliciesService
     }
 
     const sensitive = live ? collectPolicySpecTaints(kind, live.spec) : [];
+    const fallbackPowers = mergePowers(
+      policyPowers(kind, previousSpec),
+      policyPowers(kind, attemptedSpec),
+    );
     if (live && live.status === 'active' && !isPast(live.notAfter)) {
       let honeypotAnchorId: string | null = null;
+      let honeypotAddr: string | null = null;
       let targetResolved = false;
       try {
-        ({ honeypotAnchorId } = await this.resolveTargets(
+        ({ honeypotAnchorId, honeypotAddr } = await this.resolveTargets(
           realmId,
           kind,
           live.targetNodeId,
@@ -1315,10 +1337,7 @@ export class PoliciesService
           await this.connectTarget(realmId, honeypotAnchorId ?? '');
           await this.adminNodes.withPower(
             realmId,
-            mergePowers(
-              policyPowers(kind, live.spec),
-              policyPowers(kind, attemptedSpec),
-            ),
+            mergePowers(policyPowers(kind, live.spec), fallbackPowers),
             (client) =>
               this.publishOnWire(
                 client,
@@ -1326,7 +1345,7 @@ export class PoliciesService
                 targetKey,
                 live.spec,
                 live.notAfter,
-                honeypotAnchorId,
+                honeypotAddr,
               ),
           );
           return;
@@ -1345,10 +1364,7 @@ export class PoliciesService
     try {
       await this.adminNodes.withPower(
         realmId,
-        mergePowers(
-          policyPowers(kind, live?.spec),
-          policyPowers(kind, attemptedSpec),
-        ),
+        mergePowers(policyPowers(kind, live?.spec), fallbackPowers),
         (client) => this.deleteOnWire(client, kind, targetKey, true),
       );
     } catch (deleteErr) {
@@ -1432,6 +1448,7 @@ export class PoliciesService
         realmId: nodes.realmId,
         name: nodes.name,
         anchorId: nodes.anchorId,
+        address: nodes.address,
         status: nodes.status,
       })
       .from(nodes)

@@ -6,6 +6,7 @@ import {
   ServiceUnavailableException,
 } from '@nestjs/common';
 import type { ConfigService } from '@nestjs/config';
+import { PgDialect } from 'drizzle-orm/pg-core';
 
 import { sealedAt } from '../crypto/seal';
 import type { SealService } from '../crypto/seal.service';
@@ -736,6 +737,76 @@ describe('usableNodeQuota and GuardianService.renewNow', () => {
     expect(usableNodeQuota(56, 5)).toBe(50);
     expect(usableNodeQuota(4, 10)).toBe(0);
     expect(usableNodeQuota(2, 0)).toBe(1);
+  });
+
+  it('excludes observer nodes when counting activeNodes toward anchor quota', async () => {
+    const capturedWheres: unknown[] = [];
+    let selectCall = 0;
+    const db = {
+      select: () => ({
+        from: () => {
+          selectCall += 1;
+          if (selectCall === 1) {
+            return {
+              limit: () =>
+                Promise.resolve([
+                  {
+                    id: 'g',
+                    guardianId: 'grd_1',
+                    guardianName: 'North',
+                    genesis: false,
+                    parent: 'root',
+                    renewalUrl: null,
+                    renewalToken: null,
+                    lastRenewalAt: null,
+                    lastRenewalError: null,
+                    issuedAt: new Date('2026-01-01T00:00:00Z'),
+                    severedAt: null,
+                  },
+                ]),
+            };
+          }
+          return {
+            where: (cond: unknown) => {
+              capturedWheres.push(cond);
+              return Promise.resolve([{ n: selectCall === 2 ? 4 : 1 }]);
+            },
+          };
+        },
+      }),
+    } as unknown as Database;
+    const realms = {
+      root: () =>
+        Promise.resolve({
+          id: 'r0',
+          realmId: 'realm0',
+          depth: 0,
+          pathLen: 1,
+          notAfter: new Date('2027-01-01T00:00:00Z'),
+        }),
+      chainInfo: () => Promise.resolve({ maxNodes: 20, maxRealms: 3 }),
+      rootCapabilities: () => Promise.resolve(null),
+    } as unknown as RealmService;
+    const cfg = {
+      get: () => undefined,
+      getOrThrow: () => 0,
+    } as unknown as ConfigService;
+    const svc = new GuardianService(db, realms, {} as SealService, cfg);
+    Object.assign(svc, {
+      nodeDays: 90,
+      delegationDays: 180,
+      renewalLeadDays: 14,
+      recordRetentionDays: 14,
+      control: 'console',
+      refused: null,
+      unchecked: null,
+    });
+    const out = await svc.status();
+    expect(out.quotas?.activeNodes).toBe(4);
+    expect(out.quotas?.maxNodes).toBe(16);
+    expect(capturedWheres[0]).toBeDefined();
+    const sqlText = new PgDialect().sqlToQuery(capturedWheres[0] as never).sql;
+    expect(sqlText).toContain('"observer"');
   });
 
   it('refuses manual renewal with 409 Conflict when offline', async () => {

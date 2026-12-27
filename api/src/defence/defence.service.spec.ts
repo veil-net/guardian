@@ -57,8 +57,6 @@ describe('buildDefenceOverview', () => {
           id: 'n-1',
           realmId: 'r-office',
           name: 'gateway-1',
-          address: '10.20.0.1',
-          defense: true,
         },
       ],
       [
@@ -131,7 +129,48 @@ describe('buildDefenceOverview', () => {
     expect(out.catches[2]).toMatchObject({
       mechanism: 'mirage',
       severity: 'high',
+      proto: '—',
     });
+    expect(out.totalCatches24h).toBe(6);
+    expect(out.catchesByNode24h).toEqual({ 'n-1': 6 });
+  });
+
+  it('aggregates catches24h for realm-wide bindings and sums rolled-up hit counts', () => {
+    const out = buildDefenceOverview(
+      [
+        {
+          id: 'p-rw',
+          realmId: 'r-office',
+          kind: 'canary',
+          name: 'Realm canary',
+          targetKey: '',
+          targetNodeId: null,
+          spec: { rules: [{ id: 'c1', dstPrefix: '10.20.0.250/32' }] },
+          notAfter: null,
+          createdAt: new Date('2026-12-26T00:00:00.000Z'),
+        },
+      ],
+      [{ id: 'n-1', realmId: 'r-office', name: 'gateway-1' }],
+      [
+        {
+          id: 99,
+          realmId: 'r-office',
+          nodeId: 'n-1',
+          stage: 'policy',
+          reason: 'canary',
+          sourceAddress: '10.20.0.8',
+          destination: '10.20.0.250:445',
+          ruleId: 'c1',
+          count: 15,
+          startTime: new Date('2026-12-27T11:55:00.000Z'),
+        },
+      ],
+      now,
+    );
+    expect(out.bindings[0]?.catches24h).toBe(15);
+    expect(out.totalCatches24h).toBe(15);
+    expect(out.catchesByNode24h).toEqual({ 'n-1': 15 });
+    expect(out.catches[0]?.proto).toBe('—');
   });
 
   it('scopes fallback ruleId matching per realm and keeps newest collision', () => {
@@ -161,8 +200,8 @@ describe('buildDefenceOverview', () => {
         },
       ],
       [
-        { id: 'n-a', realmId: 'r-a', name: 'a', address: null, defense: true },
-        { id: 'n-b', realmId: 'r-b', name: 'b', address: null, defense: true },
+        { id: 'n-a', realmId: 'r-a', name: 'a' },
+        { id: 'n-b', realmId: 'r-b', name: 'b' },
       ],
       [
         {

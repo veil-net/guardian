@@ -65,7 +65,11 @@ export interface GuardianQuotas {
   activeSubRealms: number;
 }
 
-/** Converts a signed `maxNodes` chain limit into customer-usable node capacity. */
+/**
+ * Converts a signed `maxNodes` chain limit into customer-usable node capacity.
+ * Note: Traveller issues `maxNodes > 0` paired with a finite `maxRealms` so
+ * each sub-realm's admin node overhead is budgeted up front (`rawMaxNodes - 1 - maxRealms`).
+ */
 export function usableNodeQuota(
   rawMaxNodes: number,
   rawMaxRealms: number,
@@ -593,7 +597,7 @@ export class GuardianService
       this.db
         .select({ n: count() })
         .from(nodes)
-        .where(eq(nodes.status, 'active')),
+        .where(and(eq(nodes.status, 'active'), eq(nodes.observer, false))),
       this.db
         .select({ n: count() })
         .from(realms)

@@ -23,6 +23,7 @@ import type { AdminNodeService } from '../observability/admin-node.service';
 import type { ControlEventsService } from '../realm-control/control-events.service';
 import type { RealmControlService } from '../realm-control/realm-control.service';
 import { PoliciesController } from './policies.controller';
+import { validatePolicySpec } from './policies.dto';
 import { PoliciesService } from './policies.service';
 import type { RealmAccessService } from '../auth/realm-access.service';
 
@@ -74,6 +75,7 @@ function makeHarness() {
       realmId: string;
       name: string;
       anchorId: string;
+      address: string | null;
       status: string;
     }
   >([
@@ -84,6 +86,7 @@ function makeHarness() {
         realmId: REALM_ID,
         name: 'ws-1',
         anchorId: ANCHOR_A,
+        address: '10.20.0.10',
         status: 'active',
       },
     ],
@@ -94,6 +97,7 @@ function makeHarness() {
         realmId: REALM_ID,
         name: 'honeypot-1',
         anchorId: ANCHOR_B,
+        address: '10.20.0.99/24',
         status: 'active',
       },
     ],
@@ -175,6 +179,7 @@ function makeHarness() {
       realmId: string;
       name: string;
       anchorId: string;
+      address: string | null;
       status: string;
     } | null>;
     listRows: (
@@ -504,6 +509,188 @@ describe('PoliciesController & PoliciesService', () => {
     );
     expect(rd.kind).toBe('redirect');
     expect(h.adminClient.publishRedirect.mock.calls).toHaveLength(1);
+    const sentRule = h.adminClient.publishRedirect.mock.calls[0]?.[1].rules[0];
+    expect(sentRule?.honeypotAddr).toBe('10.20.0.99');
+  });
+
+  it('rejects redirect when honeypot node has no overlay IP address', async () => {
+    const h = makeHarness();
+    const soon = new Date(Date.now() + 30 * 60_000).toISOString();
+    const repo = h.service as unknown as {
+      findNode: (
+        realmId: string,
+        nodeId: string,
+      ) => Promise<{
+        id: string;
+        realmId: string;
+        name: string;
+        anchorId: string;
+        address: string | null;
+        status: string;
+      } | null>;
+    };
+    jest.spyOn(repo, 'findNode').mockImplementation((realmId, nodeId) => {
+      if (nodeId === NODE_A) {
+        return Promise.resolve({
+          id: NODE_A,
+          realmId,
+          name: 'ws-1',
+          anchorId: ANCHOR_A,
+          address: '10.20.0.10',
+          status: 'active',
+        });
+      }
+      if (nodeId === NODE_B) {
+        return Promise.resolve({
+          id: NODE_B,
+          realmId,
+          name: 'gateway-no-ip',
+          anchorId: ANCHOR_B,
+          address: null,
+          status: 'active',
+        });
+      }
+      return Promise.resolve(null);
+    });
+    await expect(
+      h.controller.create(
+        REALM_ID,
+        {
+          kind: 'redirect',
+          name: 'Bad honeypot',
+          targetNodeId: NODE_A,
+          notAfter: soon,
+          spec: {
+            id: 'rd-bad',
+            proto: 6,
+            portMin: 443,
+            portMax: 443,
+            honeypotNodeId: NODE_B,
+            honeypotPort: 8443,
+          },
+        },
+        ADMIN,
+        ACTOR,
+      ),
+    ).rejects.toThrow(/overlay IP address/);
+  });
+
+  it('rejects invalid active-defense and DNS canary spec fields at DTO validation', () => {
+    expect(
+      validatePolicySpec('tarpit', { id: 'tp1', jitterPct: 101 }).length,
+    ).toBeGreaterThan(0);
+    expect(
+      validatePolicySpec('tarpit', { id: 'tp1', mode: 'bogus' }).length,
+    ).toBeGreaterThan(0);
+    expect(
+      validatePolicySpec('mirage', {
+        id: 'mg1',
+        prefixes: ['10.20.99.0/24'],
+        densityPct: 101,
+      }).length,
+    ).toBeGreaterThan(0);
+    expect(
+      validatePolicySpec('mirage', {
+        id: 'mg1',
+        prefixes: ['10.20.99.0/24'],
+        personaMix: 'solaris',
+      }).length,
+    ).toBeGreaterThan(0);
+    expect(
+      validatePolicySpec('redirect', {
+        id: 'rd1',
+        proto: 6,
+        honeypotNodeId: NODE_B,
+        honeypotPort: 2222,
+        fallback: 'reset',
+      }).length,
+    ).toBeGreaterThan(0);
+    expect(
+      validatePolicySpec('dns', {
+        id: 'dns1',
+        records: [
+          {
+            name: 'canary.internal',
+            targetAnchorId: ANCHOR_A,
+            ttl: 60,
+            canary: 'true',
+          },
+        ],
+      }).length,
+    ).toBeGreaterThan(0);
+    expect(
+      validatePolicySpec('dns', {
+        id: 'dns1',
+        records: [
+          {
+            name: 'canary.internal',
+            targetAnchorId: ANCHOR_A,
+            ttl: 60,
+            autoQuarantineTtlSec: -1,
+          },
+        ],
+      }).length,
+    ).toBeGreaterThan(0);
+  });
+
+  it('retains existing canary defense power during failed update reconciliation', async () => {
+    const h = makeHarness();
+    const created = await h.controller.create(
+      REALM_ID,
+      {
+        kind: 'dns',
+        name: 'DNS canary',
+        spec: {
+          id: 'dns-rec',
+          records: [
+            {
+              name: 'canary.internal',
+              targetAnchorId: ANCHOR_A,
+              ttl: 60,
+              canary: true,
+            },
+          ],
+        },
+      },
+      ADMIN,
+      ACTOR,
+    );
+    h.withPower.mockClear();
+    const repo = h.service as unknown as {
+      updateRow: () => Promise<RealmPolicyRow | null>;
+      findLiveRowByTarget: () => Promise<RealmPolicyRow | null>;
+    };
+    jest
+      .spyOn(repo, 'updateRow')
+      .mockRejectedValueOnce(new Error('db write failed'));
+    jest.spyOn(repo, 'findLiveRowByTarget').mockResolvedValueOnce(null);
+
+    await expect(
+      h.controller.update(
+        REALM_ID,
+        created.id,
+        {
+          spec: {
+            id: 'dns-rec',
+            records: [
+              {
+                name: 'canary.internal',
+                targetAnchorId: ANCHOR_A,
+                ttl: 60,
+                canary: false,
+              },
+            ],
+          },
+        },
+        ADMIN,
+        ACTOR,
+      ),
+    ).rejects.toThrow('db write failed');
+
+    const lastCallPowers = h.withPower.mock.calls.at(-1)?.[1];
+    expect(lastCallPowers).toEqual(
+      expect.arrayContaining(['policy', 'defense']),
+    );
   });
 
   it('scrubs sensitive taint names from anchor errors before logging', async () => {

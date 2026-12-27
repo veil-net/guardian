@@ -131,6 +131,7 @@ describe('RealmControlService', () => {
             subnets: true,
             policy: true,
             data: true,
+            defense: true,
             ...options.grants,
           }),
         ),
@@ -921,6 +922,31 @@ describe('RealmControlService', () => {
         "This guardian's delegation does not grant block, policy or data.",
       );
       expect(mintControlAnchor).not.toHaveBeenCalled();
+    });
+
+    it('lets an admin mint defense control credentials and refuses managers', async () => {
+      const { service, mintControlAnchor } = setup({}, { consoleActs: false });
+
+      const issued = await service.issueCredential(
+        'realm-1',
+        { powers: ['defense'], hours: 2 },
+        ACTOR,
+        ADMIN,
+      );
+      expect(issued.powers).toEqual(['defense']);
+      expect(mintControlAnchor).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.objectContaining({ powers: ['defense'], days: 2 / 24 }),
+      );
+
+      await expect(
+        service.issueCredential(
+          'realm-1',
+          { powers: ['defense'] },
+          ACTOR,
+          MANAGER,
+        ),
+      ).rejects.toThrow('Only an admin can grant the defense power.');
     });
   });
 

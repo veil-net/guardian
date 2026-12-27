@@ -679,6 +679,19 @@ export function validatePolicySpec(
       } else if (typeof trickle !== 'number' || trickle !== 0) {
         errors.push('trickleIntervalMs must be 0 when banner is empty');
       }
+      if (
+        spec.mode !== undefined &&
+        spec.mode !== '' &&
+        spec.mode !== 'labrea' &&
+        spec.mode !== 'trickle' &&
+        spec.mode !== 'hybrid' &&
+        spec.mode !== 'auto'
+      ) {
+        errors.push('tarpit mode must be labrea, trickle, hybrid, or auto');
+      }
+      if (spec.jitterPct !== undefined && !nonNegInt(spec.jitterPct, 100)) {
+        errors.push('tarpit jitterPct must be an integer 0..100');
+      }
       break;
     }
 
@@ -741,6 +754,36 @@ export function validatePolicySpec(
           false,
         ),
       );
+      if (spec.densityPct !== undefined && !nonNegInt(spec.densityPct, 100)) {
+        errors.push('mirage densityPct must be an integer 0..100');
+      }
+      if (
+        spec.personaMix !== undefined &&
+        spec.personaMix !== '' &&
+        spec.personaMix !== 'linux' &&
+        spec.personaMix !== 'windows' &&
+        spec.personaMix !== 'mixed'
+      ) {
+        errors.push('mirage personaMix must be linux, windows, or mixed');
+      }
+      for (const flag of ['respondIcmp', 'simulateGateway', 'jitterRtt']) {
+        if (spec[flag] !== undefined && typeof spec[flag] !== 'boolean') {
+          errors.push(`mirage ${flag} must be a boolean`);
+        }
+      }
+      if (
+        spec.dnsZone !== undefined &&
+        (typeof spec.dnsZone !== 'string' ||
+          utf8Len(spec.dnsZone) > 253 ||
+          [...spec.dnsZone].some((ch) => {
+            const code = ch.charCodeAt(0);
+            return code <= 0x1f || code === 0x7f;
+          }))
+      ) {
+        errors.push(
+          'mirage dnsZone must be at most 253 UTF-8 bytes without control characters',
+        );
+      }
       break;
     }
 
@@ -796,6 +839,15 @@ export function validatePolicySpec(
       }
       if (!nonNegInt(spec.honeypotPort ?? 0, 65_535)) {
         errors.push('honeypotPort must be 0..65535');
+      }
+      if (
+        spec.fallback !== undefined &&
+        spec.fallback !== '' &&
+        spec.fallback !== 'drop' &&
+        spec.fallback !== 'decoy' &&
+        spec.fallback !== 'tarpit'
+      ) {
+        errors.push('redirect fallback must be drop, decoy, or tarpit');
       }
       break;
     }
@@ -927,6 +979,21 @@ export function validatePolicySpec(
         if (!nonNegInt(r.ttl ?? 60, MAX_DNS_TTL_SEC)) {
           errors.push(`dns record ttl must be 0..${MAX_DNS_TTL_SEC}`);
         }
+        if (r.canary !== undefined && typeof r.canary !== 'boolean') {
+          errors.push('dns record canary must be a boolean');
+        }
+        if (
+          r.autoQuarantine !== undefined &&
+          typeof r.autoQuarantine !== 'boolean'
+        ) {
+          errors.push('dns record autoQuarantine must be a boolean');
+        }
+        if (
+          r.autoQuarantineTtlSec !== undefined &&
+          !nonNegInt(r.autoQuarantineTtlSec, 604_800)
+        ) {
+          errors.push('dns record autoQuarantineTtlSec must be 0..604800');
+        }
       }
       if (splitZones.length > MAX_DNS_SPLIT_ZONES) {
         errors.push(
@@ -989,6 +1056,9 @@ export function validatePolicySpec(
           }
         } else {
           errors.push('sinkhole action must be nxdomain, zero, or redirect');
+        }
+        if (s.canary !== undefined && typeof s.canary !== 'boolean') {
+          errors.push('sinkhole canary must be a boolean');
         }
       }
       break;
