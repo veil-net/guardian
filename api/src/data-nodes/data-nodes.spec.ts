@@ -563,9 +563,9 @@ describe('DataNodesService freeze RBAC and TTL rules', () => {
     expect(aclRow.status).toBe('active');
 
     // Matching expectedUpdatedAt -> deletes on wire and marks row deleted.
-    await expect(svc.deleteAcl(REALM_ID, aclRow.id, ACTOR, t0)).resolves.toEqual(
-      { id: aclRow.id, status: 'deleted', reached: 2 },
-    );
+    await expect(
+      svc.deleteAcl(REALM_ID, aclRow.id, ACTOR, t0),
+    ).resolves.toEqual({ id: aclRow.id, status: 'deleted', reached: 2 });
     expect(deleteDataAcl).toHaveBeenCalledTimes(1);
     expect(deleteDataAcl).toHaveBeenCalledWith('backups', expect.any(Number));
     expect(aclRow.status).toBe('deleted');

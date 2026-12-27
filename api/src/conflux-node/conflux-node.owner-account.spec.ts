@@ -853,7 +853,9 @@ describe('a node’s owner, as a manager gives it', () => {
             }),
           }),
         }),
-        transaction: async <T>(fn: (t: typeof tx) => Promise<T>): Promise<T> => {
+        transaction: async <T>(
+          fn: (t: typeof tx) => Promise<T>,
+        ): Promise<T> => {
           txAttempts += 1;
           return fn(tx);
         },
@@ -919,9 +921,7 @@ describe('a node’s owner, as a manager gives it', () => {
         ownerFor: jest.fn((id: string) =>
           Promise.resolve({ subject: id, username: id }),
         ),
-        usersAmong: jest.fn((ids: string[]) =>
-          Promise.resolve(new Set(ids)),
-        ),
+        usersAmong: jest.fn((ids: string[]) => Promise.resolve(new Set(ids))),
       };
       const realmAccess = {
         assertRealmAccess: jest.fn().mockResolvedValue(undefined),

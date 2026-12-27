@@ -279,7 +279,8 @@ describe('GuardianScheduler', () => {
   it('skips outbound renewal when stopped while realms.root() is pending', async () => {
     let finishRoot!: (v: { notAfter: Date }) => void;
     const root = jest.fn(
-      () => new Promise<{ notAfter: Date }>((resolve) => (finishRoot = resolve)),
+      () =>
+        new Promise<{ notAfter: Date }>((resolve) => (finishRoot = resolve)),
     );
     const renewDelegation = jest.fn(() =>
       Promise.resolve<RenewalOutcome>({ renewed: true }),
@@ -311,8 +312,7 @@ describe('GuardianScheduler', () => {
   it('skips post-renewal realms.root() reload when stopped during renewDelegation()', async () => {
     let finishRenewal!: (v: RenewalOutcome) => void;
     const renewDelegation = jest.fn(
-      () =>
-        new Promise<RenewalOutcome>((resolve) => (finishRenewal = resolve)),
+      () => new Promise<RenewalOutcome>((resolve) => (finishRenewal = resolve)),
     );
     const root = jest.fn(() =>
       Promise.resolve({ notAfter: new Date(Date.now() - HOUR) }),

@@ -2834,7 +2834,7 @@ describe('IdP upsertIdentityLink pending flags and cae_revoked re-enforcement', 
     const realmId = '33333333-3333-4333-8333-333333333333';
     const connector = { id: connectorId, kind: 'entra', enabled: true };
     const node = { id: nodeId, realmId, anchorId: 'anchor-1' };
-    let stored: Record<string, unknown> | null = null;
+    const state: { stored: Record<string, unknown> | null } = { stored: null };
     const db = {
       select: () => ({
         from: (table: unknown) => ({
@@ -2842,7 +2842,9 @@ describe('IdP upsertIdentityLink pending flags and cae_revoked re-enforcement', 
             limit: () => {
               if (table === idpConnectors) return Promise.resolve([connector]);
               if (table === idpIdentityLinks) {
-                return Promise.resolve(stored ? [{ ...stored }] : []);
+                return Promise.resolve(
+                  state.stored ? [{ ...state.stored }] : [],
+                );
               }
               return Promise.resolve([node]);
             },
@@ -2853,10 +2855,10 @@ describe('IdP upsertIdentityLink pending flags and cae_revoked re-enforcement', 
         values: (vals: Record<string, unknown>) => ({
           onConflictDoUpdate: (args: { set: Record<string, unknown> }) => ({
             returning: () => {
-              stored = stored
-                ? { ...stored, ...args.set }
+              state.stored = state.stored
+                ? { ...state.stored, ...args.set }
                 : { id: 'link-1', ...vals };
-              return Promise.resolve([{ ...stored }]);
+              return Promise.resolve([{ ...state.stored }]);
             },
           }),
         }),
@@ -2869,7 +2871,9 @@ describe('IdP upsertIdentityLink pending flags and cae_revoked re-enforcement', 
       {} as SealService,
       {} as PoliciesService,
       {} as DataNodesService,
-      { record: jest.fn(() => Promise.resolve()) } as unknown as ControlEventsService,
+      {
+        record: jest.fn(() => Promise.resolve()),
+      } as unknown as ControlEventsService,
     );
 
     // 1. Insert new link already disabled + non_compliant -> both pending flags true.
@@ -2879,12 +2883,12 @@ describe('IdP upsertIdentityLink pending flags and cae_revoked re-enforcement', 
       userDisabled: true,
       postureState: 'non_compliant',
     });
-    expect(stored?.revocationEnforcementPending).toBe(true);
-    expect(stored?.postureEnforcementPending).toBe(true);
+    expect(state.stored?.revocationEnforcementPending).toBe(true);
+    expect(state.stored?.postureEnforcementPending).toBe(true);
 
     // 2. Once enforced (flags cleared), updating metadata or re-sending same states keeps flags false.
-    stored!.revocationEnforcementPending = false;
-    stored!.postureEnforcementPending = false;
+    state.stored!.revocationEnforcementPending = false;
+    state.stored!.postureEnforcementPending = false;
     await svc.upsertIdentityLink({
       connectorId,
       nodeId,
@@ -2892,20 +2896,20 @@ describe('IdP upsertIdentityLink pending flags and cae_revoked re-enforcement', 
       userDisabled: true,
       postureState: 'non_compliant',
     });
-    expect(stored?.revocationEnforcementPending).toBe(false);
-    expect(stored?.postureEnforcementPending).toBe(false);
+    expect(state.stored?.revocationEnforcementPending).toBe(false);
+    expect(state.stored?.postureEnforcementPending).toBe(false);
 
     // 3. Re-enabling and restoring posture clears pending flags.
-    stored!.revocationEnforcementPending = true;
-    stored!.postureEnforcementPending = true;
+    state.stored!.revocationEnforcementPending = true;
+    state.stored!.postureEnforcementPending = true;
     await svc.upsertIdentityLink({
       connectorId,
       nodeId,
       userDisabled: false,
       postureState: 'compliant',
     });
-    expect(stored?.revocationEnforcementPending).toBe(false);
-    expect(stored?.postureEnforcementPending).toBe(false);
+    expect(state.stored?.revocationEnforcementPending).toBe(false);
+    expect(state.stored?.postureEnforcementPending).toBe(false);
 
     // 4. Transitioning from false/compliant to true/non_compliant sets pending flags true.
     await svc.upsertIdentityLink({
@@ -2914,8 +2918,8 @@ describe('IdP upsertIdentityLink pending flags and cae_revoked re-enforcement', 
       userDisabled: true,
       postureState: 'non_compliant',
     });
-    expect(stored?.revocationEnforcementPending).toBe(true);
-    expect(stored?.postureEnforcementPending).toBe(true);
+    expect(state.stored?.revocationEnforcementPending).toBe(true);
+    expect(state.stored?.postureEnforcementPending).toBe(true);
   });
 
   it('always runs applyRevocation for fresh signed cae_revoked webhooks even when userDisabled is already true', async () => {
@@ -2966,7 +2970,9 @@ describe('IdP upsertIdentityLink pending flags and cae_revoked re-enforcement', 
       { open: () => 'wh-secret-long-enough' } as unknown as SealService,
       {} as PoliciesService,
       {} as DataNodesService,
-      { record: jest.fn(() => Promise.resolve()) } as unknown as ControlEventsService,
+      {
+        record: jest.fn(() => Promise.resolve()),
+      } as unknown as ControlEventsService,
     );
     const block = jest.fn(() => Promise.resolve());
     const realmControl = {
@@ -2980,7 +2986,9 @@ describe('IdP upsertIdentityLink pending flags and cae_revoked re-enforcement', 
       idpSvc,
       realmControl,
       {} as JitService,
-      { record: jest.fn(() => Promise.resolve()) } as unknown as ControlEventsService,
+      {
+        record: jest.fn(() => Promise.resolve()),
+      } as unknown as ControlEventsService,
     );
 
     const payload = {
@@ -3112,7 +3120,9 @@ describe('IdP upsertIdentityLink pending flags and cae_revoked re-enforcement', 
       {} as SealService,
       {} as PoliciesService,
       {} as DataNodesService,
-      { record: jest.fn(() => Promise.resolve()) } as unknown as ControlEventsService,
+      {
+        record: jest.fn(() => Promise.resolve()),
+      } as unknown as ControlEventsService,
     );
 
     // 1. First sync: enforce throws for link-rev and returns false for link-pos -> stays degraded, cursor held back.
@@ -3207,7 +3217,12 @@ describe('IdP upsertIdentityLink pending flags and cae_revoked re-enforcement', 
       .mockResolvedValueOnce([{ address: '1.1.1.1', family: 4 }] as never);
     jest.spyOn(https, 'request').mockImplementationOnce(((
       _opts: https.RequestOptions,
-      cb?: (res: EventEmitter & { statusCode?: number; headers?: Record<string, string> }) => void,
+      cb?: (
+        res: EventEmitter & {
+          statusCode?: number;
+          headers?: Record<string, string>;
+        },
+      ) => void,
     ) => {
       const req = Object.assign(new EventEmitter(), {
         destroy() {},
@@ -3329,7 +3344,9 @@ describe('IdP upsertIdentityLink pending flags and cae_revoked re-enforcement', 
       {} as SealService,
       {} as PoliciesService,
       {} as DataNodesService,
-      { record: jest.fn(() => Promise.resolve()) } as unknown as ControlEventsService,
+      {
+        record: jest.fn(() => Promise.resolve()),
+      } as unknown as ControlEventsService,
     );
     const enforce = jest.fn(() => Promise.resolve(false));
     const res = await svc.syncConnector(connector.id, undefined, enforce);
@@ -3416,7 +3433,10 @@ describe('IdP upsertIdentityLink pending flags and cae_revoked re-enforcement', 
         updatedAt: t1,
       };
       const remove = jest
-        .fn()
+        .fn<
+          Promise<{ id: string; status: string }>,
+          [string, string, unknown, boolean, Date?]
+        >()
         .mockRejectedValueOnce(new ConflictException('changed concurrently'))
         .mockResolvedValueOnce({ id: policy.id, status: 'deleted' });
       const svc = new IdpService(
@@ -3425,7 +3445,9 @@ describe('IdP upsertIdentityLink pending flags and cae_revoked re-enforcement', 
         {} as SealService,
         { remove } as unknown as PoliciesService,
         {} as DataNodesService,
-        { record: jest.fn(() => Promise.resolve()) } as unknown as ControlEventsService,
+        {
+          record: jest.fn(() => Promise.resolve()),
+        } as unknown as ControlEventsService,
       );
       await svc.deleteMapping(mapId, actor);
       expect(remove).toHaveBeenCalledTimes(2);
@@ -3466,16 +3488,20 @@ describe('IdP upsertIdentityLink pending flags and cae_revoked re-enforcement', 
         },
         updatedAt: t1,
       };
-      const deleteAcl = jest.fn().mockResolvedValue({ id: policy.id });
+      const deleteAcl = jest
+        .fn<Promise<{ id: string }>, [string, string, unknown, Date?]>()
+        .mockResolvedValue({ id: policy.id });
       const svc = new IdpService(
         makeDb(mapping, [policy]),
         config,
         {} as SealService,
         {} as PoliciesService,
         { deleteAcl } as unknown as DataNodesService,
-        { record: jest.fn(() => Promise.resolve()) } as unknown as ControlEventsService,
+        {
+          record: jest.fn(() => Promise.resolve()),
+        } as unknown as ControlEventsService,
       );
-      await svc.compileMapping(mapId, actor);
+      await svc.compileMapping(mapId, actor, false);
       expect(deleteAcl).toHaveBeenCalledTimes(1);
       expect(deleteAcl.mock.calls[0]?.[3]).toEqual(t1);
     }
@@ -3508,7 +3534,10 @@ describe('IdP upsertIdentityLink pending flags and cae_revoked re-enforcement', 
         updatedAt: t1,
       };
       const remove = jest
-        .fn()
+        .fn<
+          Promise<{ id: string }>,
+          [string, string, unknown, boolean, Date?]
+        >()
         .mockRejectedValueOnce(
           new ConflictException('Policy for target already exists.'),
         )
@@ -3519,9 +3548,11 @@ describe('IdP upsertIdentityLink pending flags and cae_revoked re-enforcement', 
         {} as SealService,
         { remove } as unknown as PoliciesService,
         {} as DataNodesService,
-        { record: jest.fn(() => Promise.resolve()) } as unknown as ControlEventsService,
+        {
+          record: jest.fn(() => Promise.resolve()),
+        } as unknown as ControlEventsService,
       );
-      await svc.compileMapping(mapId, actor);
+      await svc.compileMapping(mapId, actor, false);
       expect(remove).toHaveBeenCalledTimes(2);
       expect(remove.mock.calls[0]?.[4]).toEqual(t1);
       expect(remove.mock.calls[1]?.[4]).toEqual(t2);
@@ -3577,7 +3608,9 @@ describe('IdP upsertIdentityLink pending flags and cae_revoked re-enforcement', 
       { open: () => 'scim-secret-long-enough' } as unknown as SealService,
       {} as PoliciesService,
       {} as DataNodesService,
-      { record: jest.fn(() => Promise.resolve()) } as unknown as ControlEventsService,
+      {
+        record: jest.fn(() => Promise.resolve()),
+      } as unknown as ControlEventsService,
     );
     const block = jest.fn(() => Promise.resolve());
     const quarantine = jest.fn(() => Promise.resolve());
@@ -3591,14 +3624,20 @@ describe('IdP upsertIdentityLink pending flags and cae_revoked re-enforcement', 
         rekey: jest.fn(() => Promise.resolve()),
       } as unknown as RealmControlService,
       {} as JitService,
-      { record: jest.fn(() => Promise.resolve()) } as unknown as ControlEventsService,
+      {
+        record: jest.fn(() => Promise.resolve()),
+      } as unknown as ControlEventsService,
     );
 
     // 1. SCIM active=true recovery clears revocationEnforcementPending without running revocation.
-    await eventsSvc.ingestScimUser(connector.id, 'Bearer scim-secret-long-enough', {
-      externalId: 'u-scim',
-      active: true,
-    });
+    await eventsSvc.ingestScimUser(
+      connector.id,
+      'Bearer scim-secret-long-enough',
+      {
+        externalId: 'u-scim',
+        active: true,
+      },
+    );
     expect(link.userDisabled).toBe(false);
     expect(link.revocationEnforcementPending).toBe(false);
     expect(block).not.toHaveBeenCalled();

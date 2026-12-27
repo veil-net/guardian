@@ -273,56 +273,58 @@ function makeHarness() {
           Object.assign(new Error('duplicate key'), { code: '23505' }),
         );
       }
-    const row: RealmPolicyRow = {
-      id:
-        existingIdx >= 0
-          ? rows[existingIdx].id
-          : nextRowSeq++ === 0
-            ? POLICY_ID
-            : `00000000-0000-4000-8000-0000000000${String(10 + nextRowSeq).padStart(2, '0')}`,
-      realmId: values.realmId!,
-      kind: values.kind!,
-      name: values.name!,
-      targetKey: values.targetKey ?? '',
-      targetSecondary: values.targetSecondary ?? '',
-      targetNodeId: values.targetNodeId ?? null,
-      spec: values.spec!,
-      status: 'active',
-      notAfter: values.notAfter ?? null,
-      publishedAt: now,
-      reached: values.reached ?? 0,
-      sourceIdpRuleId: null,
-      createdBySubject: values.createdBySubject ?? ACTOR.subject,
-      createdByUsername: values.createdByUsername ?? ACTOR.username,
-      createdAt: existingIdx >= 0 ? rows[existingIdx].createdAt : now,
-      updatedBySubject: values.updatedBySubject ?? ACTOR.subject,
-      updatedByUsername: values.updatedByUsername ?? ACTOR.username,
-      updatedAt: now,
-      deletedBySubject: null,
-      deletedByUsername: null,
-      deletedAt: null,
-    };
-    if (existingIdx >= 0) rows[existingIdx] = row;
-    else rows.push(row);
-    return Promise.resolve(row);
-  });
+      const row: RealmPolicyRow = {
+        id:
+          existingIdx >= 0
+            ? rows[existingIdx].id
+            : nextRowSeq++ === 0
+              ? POLICY_ID
+              : `00000000-0000-4000-8000-0000000000${String(10 + nextRowSeq).padStart(2, '0')}`,
+        realmId: values.realmId!,
+        kind: values.kind!,
+        name: values.name!,
+        targetKey: values.targetKey ?? '',
+        targetSecondary: values.targetSecondary ?? '',
+        targetNodeId: values.targetNodeId ?? null,
+        spec: values.spec!,
+        status: 'active',
+        notAfter: values.notAfter ?? null,
+        publishedAt: now,
+        reached: values.reached ?? 0,
+        sourceIdpRuleId: null,
+        createdBySubject: values.createdBySubject ?? ACTOR.subject,
+        createdByUsername: values.createdByUsername ?? ACTOR.username,
+        createdAt: existingIdx >= 0 ? rows[existingIdx].createdAt : now,
+        updatedBySubject: values.updatedBySubject ?? ACTOR.subject,
+        updatedByUsername: values.updatedByUsername ?? ACTOR.username,
+        updatedAt: now,
+        deletedBySubject: null,
+        deletedByUsername: null,
+        deletedAt: null,
+      };
+      if (existingIdx >= 0) rows[existingIdx] = row;
+      else rows.push(row);
+      return Promise.resolve(row);
+    });
   jest
     .spyOn(repo, 'updateRow')
-    .mockImplementation((policyId, patch, allowedStatuses, expectedUpdatedAt) => {
-      const idx = rows.findIndex((r) => r.id === policyId);
-      if (idx < 0) return Promise.resolve(null);
-      const allowed = allowedStatuses ?? ['active', 'paused', 'expired'];
-      if (!allowed.includes(rows[idx].status)) return Promise.resolve(null);
-      if (
-        expectedUpdatedAt &&
-        rows[idx].updatedAt instanceof Date &&
-        rows[idx].updatedAt.getTime() !== expectedUpdatedAt.getTime()
-      ) {
-        return Promise.resolve(null);
-      }
-      rows[idx] = { ...rows[idx], ...patch, updatedAt: new Date() };
-      return Promise.resolve(rows[idx]);
-    });
+    .mockImplementation(
+      (policyId, patch, allowedStatuses, expectedUpdatedAt) => {
+        const idx = rows.findIndex((r) => r.id === policyId);
+        if (idx < 0) return Promise.resolve(null);
+        const allowed = allowedStatuses ?? ['active', 'paused', 'expired'];
+        if (!allowed.includes(rows[idx].status)) return Promise.resolve(null);
+        if (
+          expectedUpdatedAt &&
+          rows[idx].updatedAt instanceof Date &&
+          rows[idx].updatedAt.getTime() !== expectedUpdatedAt.getTime()
+        ) {
+          return Promise.resolve(null);
+        }
+        rows[idx] = { ...rows[idx], ...patch, updatedAt: new Date() };
+        return Promise.resolve(rows[idx]);
+      },
+    );
 
   const controller = new PoliciesController(service, realmAccess);
   return {
@@ -2594,7 +2596,7 @@ describe('PoliciesService lease renewal lifecycle, mid-pass expiry, and SQL narr
         true,
       ),
     ).rejects.toThrow(ConflictException);
-    expect(h.adminClient.publishPolicyRules).not.toHaveBeenCalled();
+    expect(h.adminClient.publishPolicyRules.mock.calls).toHaveLength(0);
 
     // 2. create(..., createOnly=true) race: pre-check misses, concurrent writer inserts before upsertActiveRow -> 23505 triggers reconcileWireToDb.
     const reconcileSpy = jest.spyOn(
@@ -2626,16 +2628,16 @@ describe('PoliciesService lease renewal lifecycle, mid-pass expiry, and SQL narr
     await expect(
       h.service.remove(REALM_ID, first.id, ACTOR, true, stale),
     ).rejects.toThrow('Policy changed concurrently; please reload and retry.');
-    expect(h.adminClient.deletePolicyRules).not.toHaveBeenCalled();
+    expect(h.adminClient.deletePolicyRules.mock.calls).toHaveLength(0);
 
     // 4. remove(..., expectedUpdatedAt) CAS miss after deleteOnWire reconciles wire and throws conflict.
     reconcileSpy.mockClear();
     const row = h.rows.find((r) => r.id === first.id)!;
     const expectedTs = new Date(row.updatedAt.getTime());
-    h.adminClient.deletePolicyRules.mockImplementationOnce(async () => {
+    h.adminClient.deletePolicyRules.mockImplementationOnce(() => {
       // Simulate concurrent edit bumping updatedAt while deleteOnWire is in flight.
       row.updatedAt = new Date(row.updatedAt.getTime() + 5_000);
-      return { reached: 1 };
+      return Promise.resolve({ reached: 1 });
     });
     await expect(
       h.service.remove(REALM_ID, first.id, ACTOR, true, expectedTs),
@@ -2663,13 +2665,13 @@ describe('PoliciesService lease renewal lifecycle, mid-pass expiry, and SQL narr
     );
     reconcileSpy.mockClear();
     const tarpitIdx = h.rows.findIndex((r) => r.id === tarpit.id);
-    h.adminClient.deleteTarpit.mockImplementationOnce(async () => {
+    h.adminClient.deleteTarpit.mockImplementationOnce(() => {
       const cur = h.rows[tarpitIdx];
       h.rows[tarpitIdx] = {
         ...cur,
         updatedAt: new Date(cur.updatedAt.getTime() + 5_000),
       };
-      return { reached: 1 };
+      return Promise.resolve({ reached: 1 });
     });
     await expect(
       h.service.promoteToBlock(

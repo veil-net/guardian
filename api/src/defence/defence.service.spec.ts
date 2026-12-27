@@ -3586,7 +3586,8 @@ describe('buildDefenceOverview', () => {
     expect(r2Wire?.catches24h).toBe(4);
     expect(realmWire?.catches24h).toBe(3);
     // Revoked nodes must NOT be passed to Prometheus host-defense metric queries.
-    const promQuery = (prometheus.instant as jest.Mock).mock.calls[0]?.[0] as string;
+    const promCalls = prometheus.instant.mock.calls as [string][];
+    const promQuery = promCalls[0]?.[0];
     expect(promQuery).toContain('n-active-other');
     expect(promQuery).not.toContain('n-revoked-1');
     expect(promQuery).not.toContain('n-revoked-2');
