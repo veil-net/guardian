@@ -645,7 +645,7 @@ export class RealmControlService {
             `Only an admin can grant the ${joinList(adminOnly, 'and')} ${adminOnly.length > 1 ? 'powers' : 'power'}.`,
           );
         }
-        const grants = await this.realms.grants();
+        const grants = await this.realms.grantsFor(realm);
         const withheld = powers.filter((p) => !grants[p]);
         if (withheld.length) {
           throw new ConflictException(

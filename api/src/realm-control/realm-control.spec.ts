@@ -66,6 +66,7 @@ describe('RealmControlService', () => {
       status?: string;
       consoleActs?: boolean;
       grants?: Partial<Record<string, boolean>>;
+      realmGrants?: Partial<Record<string, boolean>>;
       realmStatus?: string;
     } = {},
   ) => {
@@ -113,6 +114,19 @@ describe('RealmControlService', () => {
             )
           : fn(client),
     );
+    const grantsFor = jest.fn(() =>
+      Promise.resolve({
+        telemetry: true,
+        block: true,
+        taint: true,
+        subnets: true,
+        policy: true,
+        data: true,
+        defense: true,
+        ...options.grants,
+        ...options.realmGrants,
+      }),
+    );
     const service = new RealmControlService(
       {
         findOne: jest.fn(() =>
@@ -135,6 +149,7 @@ describe('RealmControlService', () => {
             ...options.grants,
           }),
         ),
+        grantsFor,
         genesis: jest.fn(() => Promise.resolve('ab'.repeat(32))),
         mintControlAnchor,
       } as unknown as RealmService,
@@ -825,6 +840,22 @@ describe('RealmControlService', () => {
       const { service, mintControlAnchor } = setup(
         {},
         { consoleActs: false, grants: { block: false } },
+      );
+
+      await expect(
+        service.issueCredential('realm-1', ASK, ACTOR, ADMIN),
+      ).rejects.toThrow(/does not grant block/);
+      expect(mintControlAnchor).not.toHaveBeenCalled();
+    });
+
+    it('refuses a power withheld from the target sub-realm even when root grants it', async () => {
+      const { service, mintControlAnchor } = setup(
+        {},
+        {
+          consoleActs: false,
+          grants: { block: true },
+          realmGrants: { block: false },
+        },
       );
 
       await expect(

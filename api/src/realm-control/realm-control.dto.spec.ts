@@ -31,12 +31,14 @@ describe('the control DTOs hold what anchor holds', () => {
     expect(await entries('*')).toEqual([]);
   });
 
-  it('takes a block reason of 256 bytes and refuses one past it', async () => {
+  it('takes a block reason of 256 bytes and refuses one past it or blank whitespace', async () => {
     const reason = (r: string) =>
       problems(plainToInstance(BlockNodeDto, { reason: r }));
 
     expect(await reason('a'.repeat(256))).toEqual([]);
     expect(await reason('é'.repeat(129))).not.toEqual([]);
+    expect(await reason('   ')).not.toEqual([]);
+    expect(await reason('\t\n')).not.toEqual([]);
   });
 
   it('accepts policy, data, and all five control powers and rejects invalid ones', async () => {

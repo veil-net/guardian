@@ -126,6 +126,7 @@ export class BlockNodeDto {
    */
   @IsString()
   @MinLength(1)
+  @Matches(/\S/, { message: 'reason must not be blank' })
   @Validate(Utf8Bytes, [256])
   reason!: string;
 
