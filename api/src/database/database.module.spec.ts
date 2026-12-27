@@ -1,7 +1,7 @@
 import { EventEmitter } from 'node:events';
 import { Client, Pool } from 'pg';
 
-import { guardPool } from './database.module';
+import { DatabaseModule, guardPool, PG_POOL } from './database.module';
 
 /**
  * A connection that fails while it is lent out, with no query on it, is heard
@@ -47,5 +47,25 @@ describe('the database pool', () => {
     expect(() =>
       pool.emit('error', new Error('Connection terminated'), new Client()),
     ).not.toThrow();
+  });
+
+  it('ends the pool in onApplicationShutdown() rather than onModuleDestroy()', async () => {
+    const end = jest.fn().mockResolvedValue(undefined);
+    const moduleRef = {
+      get: (token: unknown) => (token === PG_POOL ? { end } : undefined),
+    };
+    const mod = new DatabaseModule(moduleRef as never);
+
+    await (
+      mod as unknown as { onModuleDestroy?: () => Promise<void> }
+    ).onModuleDestroy?.();
+    expect(end).not.toHaveBeenCalled();
+
+    const shutdown = (
+      mod as unknown as { onApplicationShutdown?: () => Promise<void> }
+    ).onApplicationShutdown;
+    expect(typeof shutdown).toBe('function');
+    await shutdown!.call(mod);
+    expect(end).toHaveBeenCalledTimes(1);
   });
 });

@@ -153,4 +153,35 @@ describe('GuardianScheduler', () => {
     expect(await scheduler.tick()).toBe(TICK);
     expect(renewDelegations).toHaveBeenCalled();
   });
+
+  it('stops timers and awaits any in-flight tick in onModuleDestroy()', async () => {
+    let finishTick!: () => void;
+    let tickFinished = false;
+    const { scheduler } = setup({
+      heldFor: -HOUR,
+      upstream: () =>
+        new Promise<RenewalOutcome>((resolve) => {
+          finishTick = () => {
+            tickFinished = true;
+            resolve({ renewed: false, reason: 'offline' });
+          };
+        }),
+    });
+
+    const inFlight = scheduler.tick();
+    await new Promise((resolve) => setImmediate(resolve));
+
+    let destroyDone = false;
+    const destroying = scheduler.onModuleDestroy().then(() => {
+      destroyDone = true;
+    });
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(destroyDone).toBe(false);
+
+    finishTick();
+    await destroying;
+    await inFlight;
+    expect(tickFinished).toBe(true);
+    expect(destroyDone).toBe(true);
+  });
 });

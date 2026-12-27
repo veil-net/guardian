@@ -577,7 +577,7 @@ describe('GuardianService, booting when the credential cannot be checked', () =>
           at: expect.any(String) as unknown,
         },
       });
-      guardian.onModuleDestroy();
+      await guardian.onModuleDestroy();
     },
   );
 
@@ -627,7 +627,7 @@ describe('GuardianService, booting when the credential cannot be checked', () =>
       return Promise.reject(new ServiceUnavailableException('down'));
     });
 
-    guardian.onModuleDestroy();
+    await guardian.onModuleDestroy();
     await jest.advanceTimersByTimeAsync(60_000);
 
     expect(asked).toBe(1);
@@ -698,13 +698,67 @@ describe('GuardianService, booting when the credential cannot be checked', () =>
   it('says nothing of a reading the API stopped under, the database going with it', async () => {
     const { guardian, fail } = await heldReading();
 
-    guardian.onModuleDestroy();
+    const destroying = guardian.onModuleDestroy();
     fail(new Error('Cannot use a pool after calling end on the pool'));
     await jest.advanceTimersByTimeAsync(0);
+    await destroying;
 
     await expect(said(guardian)).resolves.toMatchObject({
       credentialRefused: null,
     });
+  });
+
+  it('awaits in-flight turns in onModuleDestroy() and aborts DB writes if stopped during verifyCredential()', async () => {
+    let resolveVerify!: (v: unknown) => void;
+    const transaction = jest.fn();
+    const prepareAdminNode = jest.fn();
+    const db = {
+      select: () => ({ from: () => ({ limit: () => Promise.resolve([]) }) }),
+      transaction,
+    } as unknown as Database;
+    const realms = {
+      adopted: () => Promise.resolve(false),
+      verifyCredential: () =>
+        new Promise((resolve) => {
+          resolveVerify = resolve;
+        }),
+      prepareAdminNode,
+      root: () => Promise.reject(new ServiceUnavailableException('none')),
+    } as unknown as RealmService;
+    const settings: Record<string, unknown> = {
+      'guardian.credential': mounted,
+      'guardian.nodeCredentialDays': 90,
+      'guardian.delegationDays': 180,
+      'guardian.renewalLeadDays': 14,
+    };
+    const config = {
+      get: (key: string) => settings[key],
+      getOrThrow: (key: string) => settings[key],
+    } as unknown as ConfigService;
+
+    const guardian = new GuardianService(db, realms, {} as SealService, config);
+    const booting = guardian.ready();
+    await new Promise((resolve) => setImmediate(resolve));
+
+    let destroyResolved = false;
+    const destroying = Promise.resolve(guardian.onModuleDestroy()).then(() => {
+      destroyResolved = true;
+    });
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(destroyResolved).toBe(false);
+
+    resolveVerify({
+      realmId: 'realmfirst',
+      notAfter: new Date('2027-01-01T00:00:00.000Z'),
+      pathLen: 1,
+      grants: {},
+    });
+    await destroying;
+    await booting;
+
+    expect(destroyResolved).toBe(true);
+    expect(prepareAdminNode).not.toHaveBeenCalled();
+    expect(transaction).not.toHaveBeenCalled();
   });
 
   it('refuses a credential whose chain does not verify', async () => {

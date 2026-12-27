@@ -3,6 +3,7 @@ import {
   Logger,
   OnApplicationBootstrap,
   OnApplicationShutdown,
+  OnModuleDestroy,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 
@@ -57,10 +58,11 @@ const REFUSED_RETRY_MS = 5 * 60 * 1000;
  */
 @Injectable()
 export class GuardianScheduler
-  implements OnApplicationBootstrap, OnApplicationShutdown
+  implements OnApplicationBootstrap, OnModuleDestroy, OnApplicationShutdown
 {
   private readonly logger = new Logger(GuardianScheduler.name);
   private timer?: NodeJS.Timeout;
+  private inFlight?: Promise<void>;
   private stopped = false;
   private failures = 0;
 
@@ -77,9 +79,19 @@ export class GuardianScheduler
     void this.guardian.ready().then(() => this.run());
   }
 
-  onApplicationShutdown(): void {
+  /**
+   * Stops the timer and drains any in-flight tick during module destruction,
+   * before `DatabaseModule.onApplicationShutdown()` closes the pool.
+   */
+  async onModuleDestroy(): Promise<void> {
     this.stopped = true;
     if (this.timer) clearTimeout(this.timer);
+    this.timer = undefined;
+    await this.inFlight;
+  }
+
+  onApplicationShutdown(): Promise<void> {
+    return this.onModuleDestroy();
   }
 
   private async run(): Promise<void> {
@@ -99,7 +111,17 @@ export class GuardianScheduler
    * allowed to fail.
    */
   tick(): Promise<number> {
-    return this.guardian.exclusively(() => this.pass());
+    const work = this.guardian.exclusively(() => this.pass());
+    const settled = work.then(
+      () => undefined,
+      () => undefined,
+    );
+    const tracked = this.inFlight ? this.inFlight.then(() => settled) : settled;
+    this.inFlight = tracked;
+    void tracked.finally(() => {
+      if (this.inFlight === tracked) this.inFlight = undefined;
+    });
+    return work;
   }
 
   /** `tick`'s pass, run in turn with the readings of the mounted credential. */

@@ -218,13 +218,15 @@ export class GuardianService
   }
 
   /**
-   * The readings stop before the database does: Nest destroys modules in the
-   * reverse of their start, and the global DatabaseModule started first. A
-   * reading under way meanwhile ends saying nothing (`checkMounted`).
+   * Stops pending rechecks and waits for any in-flight reading or scheduler
+   * turn to settle before `DatabaseModule.onApplicationShutdown()` drains the
+   * pool. A reading under way exits before touching the database once stopped.
    */
-  onModuleDestroy(): void {
+  async onModuleDestroy(): Promise<void> {
     this.stopped = true;
     clearTimeout(this.recheck);
+    this.recheck = undefined;
+    await this.turns.idle();
   }
 
   /**
@@ -314,10 +316,13 @@ export class GuardianService
       );
 
       if (await this.realms.adopted()) {
+        if (this.stopped) return;
         await this.readopt(credential);
       } else {
+        if (this.stopped) return;
         await this.ingest(credential);
       }
+      if (this.stopped) return;
       this.unchecked = null;
       this.settle();
     } catch (error) {
@@ -362,8 +367,9 @@ export class GuardianService
    * credential whose chain does not verify — a guardian row with no realm would
    * refuse every later ingestion on the single-row rule.
    */
-  async ingest(credential: GuardianCredential): Promise<GuardianRow> {
+  async ingest(credential: GuardianCredential): Promise<GuardianRow | null> {
     const verified = await this.realms.verifyCredential(credential);
+    if (this.stopped) return null;
 
     // Generated here, once, and never again: the single-row rule on this table
     // is what makes "once" a fact the database holds rather than a comment.
@@ -387,6 +393,7 @@ export class GuardianService
       },
       verified.grants,
     );
+    if (this.stopped) return null;
 
     const { row, realm } = await this.db.transaction(async (tx) => {
       const [inserted] = await tx
@@ -456,6 +463,7 @@ export class GuardianService
     }
 
     const verified = await this.realms.verifyCredential(credential);
+    if (this.stopped) return false;
     await this.realms.readopt(credential, verified, root, async (tx) => {
       await tx
         .update(guardian)
