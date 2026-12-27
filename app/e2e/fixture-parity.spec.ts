@@ -833,3 +833,42 @@ test("fixture-data uses FIXTURE_NOW consistently for bucket, ACL, and freeze tim
   expect(freeze.body.createdAt).toBe(nowIso)
   expect(freeze.body.publishedAt).toBe(nowIso)
 })
+
+test("POST /realms/office/flow-records/search refusals include null ruleId/grantId fields and never match string \"null\"", () => {
+  const api = backend()
+  const all = api("POST", "/realms/office/flow-records/search", { kind: "refusals" }, ADMIN)
+  expect(all.status).toBe(200)
+  expect(all.body.records.length).toBeGreaterThan(0)
+  for (const r of all.body.records as Array<Record<string, unknown>>) {
+    expect("ruleId" in r).toBe(true)
+    expect(r.ruleId).toBeNull()
+    expect("grantId" in r).toBe(true)
+    expect(r.grantId).toBeNull()
+    expect("probeDetail" in r).toBe(true)
+    expect(r.probeDetail).toBeNull()
+    expect("payloadSample" in r).toBe(true)
+    expect(r.payloadSample).toBeNull()
+  }
+  const projected = api(
+    "POST",
+    "/realms/office/flow-records/search",
+    { kind: "refusals", fields: ["ruleId", "grantId"] },
+    ADMIN,
+  )
+  expect(projected.status).toBe(200)
+  expect(projected.body.records.length).toBeGreaterThan(0)
+  for (const r of projected.body.records as Array<Record<string, unknown>>) {
+    expect("ruleId" in r).toBe(true)
+    expect(r.ruleId).toBeNull()
+    expect("grantId" in r).toBe(true)
+    expect(r.grantId).toBeNull()
+  }
+  const nullFilter = api(
+    "POST",
+    "/realms/office/flow-records/search",
+    { kind: "refusals", ruleId: ["null"] },
+    ADMIN,
+  )
+  expect(nullFilter.status).toBe(200)
+  expect(nullFilter.body.records).toEqual([])
+})
