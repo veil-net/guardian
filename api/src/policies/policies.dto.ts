@@ -689,8 +689,8 @@ export function validatePolicySpec(
       ) {
         errors.push('tarpit mode must be labrea, trickle, hybrid, or auto');
       }
-      if (spec.jitterPct !== undefined && !nonNegInt(spec.jitterPct, 100)) {
-        errors.push('tarpit jitterPct must be an integer 0..100');
+      if (spec.jitterPct !== undefined && !nonNegInt(spec.jitterPct, 75)) {
+        errors.push('tarpit jitterPct must be an integer 0..75');
       }
       break;
     }
@@ -773,16 +773,10 @@ export function validatePolicySpec(
       }
       if (
         spec.dnsZone !== undefined &&
-        (typeof spec.dnsZone !== 'string' ||
-          utf8Len(spec.dnsZone) > 253 ||
-          [...spec.dnsZone].some((ch) => {
-            const code = ch.charCodeAt(0);
-            return code <= 0x1f || code === 0x7f;
-          }))
+        spec.dnsZone !== '' &&
+        !isValidDnsName(spec.dnsZone)
       ) {
-        errors.push(
-          'mirage dnsZone must be at most 253 UTF-8 bytes without control characters',
-        );
+        errors.push('mirage dnsZone must be a canonical lowercase DNS name');
       }
       break;
     }
@@ -988,11 +982,26 @@ export function validatePolicySpec(
         ) {
           errors.push('dns record autoQuarantine must be a boolean');
         }
-        if (
-          r.autoQuarantineTtlSec !== undefined &&
-          !nonNegInt(r.autoQuarantineTtlSec, 604_800)
-        ) {
-          errors.push('dns record autoQuarantineTtlSec must be 0..604800');
+        const recAutoQ = r.autoQuarantine === true;
+        const recTtl = r.autoQuarantineTtlSec ?? 0;
+        if (recAutoQ) {
+          if (r.canary !== true) {
+            errors.push('dns record autoQuarantine requires canary=true');
+          }
+          if (
+            typeof recTtl !== 'number' ||
+            !Number.isInteger(recTtl) ||
+            recTtl < 1 ||
+            recTtl > MAX_AUTO_QUARANTINE_TTL_SEC
+          ) {
+            errors.push(
+              `dns record autoQuarantineTtlSec must be 1..${MAX_AUTO_QUARANTINE_TTL_SEC} when autoQuarantine=true`,
+            );
+          }
+        } else if (typeof recTtl !== 'number' || recTtl !== 0) {
+          errors.push(
+            'dns record autoQuarantineTtlSec must be 0 when autoQuarantine=false',
+          );
         }
       }
       if (splitZones.length > MAX_DNS_SPLIT_ZONES) {

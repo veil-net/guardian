@@ -1434,18 +1434,41 @@ function createFixtureBackend({ fresh = false }: FixtureStart = {}): FixtureBack
           findingId: null,
         },
       ]
+      const livePolicies = policiesApi.listActiveDefense(scopedRealms ?? null)
+      const ruleOwners = new Map<string, string>()
+      for (const p of livePolicies) {
+        const spec = p.spec as Record<string, unknown>
+        if (typeof spec.id === "string" && spec.id) {
+          const k = `${p.realmId}:${spec.id}`
+          if (!ruleOwners.has(k)) ruleOwners.set(k, p.id)
+        }
+        if (Array.isArray(spec.rules)) {
+          for (const r of spec.rules as Record<string, unknown>[]) {
+            if (typeof r?.id === "string" && r.id) {
+              const k = `${p.realmId}:${r.id}`
+              if (!ruleOwners.has(k)) ruleOwners.set(k, p.id)
+            }
+          }
+        }
+      }
       const catches = allowed ? allCatches.filter((c) => allowed.has(c.realmId)) : allCatches
+      const policyCatchCountMap = new Map<string, number>()
       const catchCountMap = new Map<string, number>()
       const realmCatchCountMap = new Map<string, number>()
       const catchesByNode24h: Record<string, number> = {}
       for (const c of catches) {
-        const key = `${c.nodeId}:${c.mechanism}`
-        catchCountMap.set(key, (catchCountMap.get(key) ?? 0) + 1)
-        const rKey = `${c.realmId}:${c.mechanism}`
-        realmCatchCountMap.set(rKey, (realmCatchCountMap.get(rKey) ?? 0) + 1)
+        const ruleId = (c as { ruleId?: string | null }).ruleId
+        const ownerId = ruleId ? ruleOwners.get(`${c.realmId}:${ruleId}`) : undefined
+        if (ownerId) {
+          policyCatchCountMap.set(ownerId, (policyCatchCountMap.get(ownerId) ?? 0) + 1)
+        } else {
+          const key = `${c.nodeId}:${c.mechanism}`
+          catchCountMap.set(key, (catchCountMap.get(key) ?? 0) + 1)
+          const rKey = `${c.realmId}:${c.mechanism}`
+          realmCatchCountMap.set(rKey, (realmCatchCountMap.get(rKey) ?? 0) + 1)
+        }
         catchesByNode24h[c.nodeId] = (catchesByNode24h[c.nodeId] ?? 0) + 1
       }
-      const livePolicies = policiesApi.listActiveDefense(scopedRealms ?? null)
       const bindings = livePolicies.map((p) => {
         const node = p.targetNodeId ? nodes.find((n) => n.id === p.targetNodeId) : undefined
         const spec = p.spec as Record<string, unknown>
@@ -1524,11 +1547,13 @@ function createFixtureBackend({ fresh = false }: FixtureStart = {}): FixtureBack
           notAfter: p.notAfter ?? null,
           ttlLabel,
           ttlPct,
-          catches24h: node
-            ? (catchCountMap.get(`${node.id}:${p.kind}`) ?? 0)
-            : p.targetNodeId === null
-              ? (realmCatchCountMap.get(`${p.realmId}:${p.kind}`) ?? 0)
-              : 0,
+          catches24h:
+            (policyCatchCountMap.get(p.id) ?? 0) +
+            (node
+              ? (catchCountMap.get(`${node.id}:${p.kind}`) ?? 0)
+              : p.targetNodeId === null
+                ? (realmCatchCountMap.get(`${p.realmId}:${p.kind}`) ?? 0)
+                : 0),
         }
       })
       return { bindings, catches, totalCatches24h: catches.length, catchesByNode24h }

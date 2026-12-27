@@ -173,6 +173,54 @@ describe('buildDefenceOverview', () => {
     expect(out.catches[0]?.proto).toBe('—');
   });
 
+  it('attributes matched ruleId refusals only to their owning binding without double-counting realm-wide', () => {
+    const out = buildDefenceOverview(
+      [
+        {
+          id: 'p-realm',
+          realmId: 'r-office',
+          kind: 'canary',
+          name: 'Realm canary',
+          targetKey: '',
+          targetNodeId: null,
+          spec: { rules: [{ id: 'c-realm', dstPrefix: '10.20.0.250/32' }] },
+          notAfter: null,
+          createdAt: new Date('2026-12-26T00:00:00.000Z'),
+        },
+        {
+          id: 'p-node',
+          realmId: 'r-office',
+          kind: 'canary',
+          name: 'Node canary',
+          targetKey: 'anchor1',
+          targetNodeId: 'n-1',
+          spec: { rules: [{ id: 'c-node', dstPrefix: '10.20.0.251/32' }] },
+          notAfter: null,
+          createdAt: new Date('2026-12-26T01:00:00.000Z'),
+        },
+      ],
+      [{ id: 'n-1', realmId: 'r-office', name: 'gateway-1' }],
+      [
+        {
+          id: 100,
+          realmId: 'r-office',
+          nodeId: 'n-1',
+          stage: 'policy',
+          reason: 'canary',
+          sourceAddress: '10.20.0.8',
+          destination: '10.20.0.251:445',
+          ruleId: 'c-node',
+          count: 5,
+          startTime: new Date('2026-12-27T11:55:00.000Z'),
+        },
+      ],
+      now,
+    );
+    expect(out.bindings.find((b) => b.id === 'p-realm')?.catches24h).toBe(0);
+    expect(out.bindings.find((b) => b.id === 'p-node')?.catches24h).toBe(5);
+    expect(out.totalCatches24h).toBe(5);
+  });
+
   it('scopes fallback ruleId matching per realm and keeps newest collision', () => {
     const out = buildDefenceOverview(
       [

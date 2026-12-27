@@ -903,12 +903,10 @@ function AddProtectionDialog({
       return setError("Freeze reason must be at most 256 bytes of UTF-8.")
     }
     if (kind === "mirage") {
-      const cidr = value || realmCidr
-      if (!cidr || !isValidCidr(cidr)) return setError("Enter a valid decoy CIDR prefix.")
+      if (!value || !isValidCidr(value)) return setError("Enter an explicit decoy CIDR prefix (e.g. 10.20.0.240/28).")
     }
     if (kind === "canary") {
-      const cidr = value || realmCidr
-      if (!cidr || !isValidCidr(cidr)) return setError("Enter a valid decoy CIDR prefix.")
+      if (!value || !isValidCidr(value)) return setError("Enter an explicit decoy CIDR prefix (e.g. 10.20.0.250/32).")
       if (port.trim() && (!Number.isInteger(parsedPort) || parsedPort < 1 || parsedPort > 65_535)) {
         return setError("Port must be between 1 and 65535.")
       }
@@ -940,7 +938,7 @@ function AddProtectionDialog({
             banner: value || "SSH-2.0-OpenSSH_8.9",
           }
         : kind === "mirage"
-          ? { id: ruleId, prefixes: [value || realmCidr] }
+          ? { id: ruleId, prefixes: [value] }
           : kind === "freeze-egress"
             ? {
                 id: ruleId,
@@ -962,7 +960,7 @@ function AddProtectionDialog({
                   rules: [
                     {
                       id: ruleId,
-                      dstPrefix: value || realmCidr,
+                      dstPrefix: value,
                       proto: 6,
                       portMin: parsedPort || 445,
                       portMax: parsedPort || 445,

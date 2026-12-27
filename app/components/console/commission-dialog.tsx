@@ -118,7 +118,7 @@ function CommissionForm({ overlay }: { overlay: CommissionOverlay }) {
   })
   // On by default when Discovery is held: every node guardian commissions observes
   // its traffic unless turned off here or Discovery is not enabled.
-  const [flows, setFlows] = React.useState(g.caps.discovery)
+  const [flows, setFlows] = React.useState(g.caps.discovery || g.caps.defense || g.caps.data)
   const [defense, setDefense] = React.useState(false)
   const [dataNode, setDataNode] = React.useState(false)
   const [dataZone, setDataZone] = React.useState("")
@@ -217,7 +217,7 @@ function CommissionForm({ overlay }: { overlay: CommissionOverlay }) {
           publicAddr: genesis ? f.pub.trim() : undefined,
           address: !genesis && !gateway ? f.addr.trim() || undefined : undefined,
           taints: genesis || !taints.length ? undefined : taints,
-          flows: g.caps.discovery ? flows : false,
+          flows: g.caps.discovery || defense || dataNode ? flows : false,
           ...(defense && g.caps.defense ? { defense: true } : {}),
           ...(dataNode && g.caps.data
             ? {
@@ -517,7 +517,7 @@ function CommissionForm({ overlay }: { overlay: CommissionOverlay }) {
             </FieldLabel>
             <Input id="c-desc" {...field("desc")} placeholder="Location and responsible team" autoFocus />
           </Field>
-          {g.caps.discovery && (
+          {(g.caps.discovery || defense || dataNode) && (
             <Field orientation="horizontal">
               <Checkbox id="c-flows" checked={flows} onCheckedChange={(v) => setFlows(v === true)} />
               <FieldContent>

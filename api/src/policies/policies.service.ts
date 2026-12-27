@@ -9,7 +9,6 @@ import {
   type OnApplicationBootstrap,
   type OnApplicationShutdown,
 } from '@nestjs/common';
-import { isIP } from 'node:net';
 import { and, desc, eq, inArray, lte, ne } from 'drizzle-orm';
 
 import {
@@ -58,6 +57,7 @@ import {
   collectPolicySpecTaints,
   isActiveDefenseKind,
   isRecord,
+  isValidUnicastIp,
   MAX_ACTIVE_DEFENSE_TTL_MS,
   PR3_POLICY_KINDS,
   toPolicyView,
@@ -910,9 +910,9 @@ export class PoliciesService
         throw new NotFoundException('Active honeypot node not found in realm.');
       }
       const rawIp = hpNode.address?.split('/')[0]?.trim() ?? '';
-      if (!rawIp || isIP(rawIp) === 0) {
+      if (!isValidUnicastIp(rawIp)) {
         throw new BadRequestException(
-          'Honeypot node must have an overlay IP address.',
+          'Honeypot node must have a valid unicast overlay IP address.',
         );
       }
       honeypotAnchorId = hpNode.anchorId;

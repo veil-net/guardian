@@ -83,9 +83,10 @@ function Overview() {
       : defenceFallback
         ? "Commission defence node"
         : "Commission storage node"
-  const commissionRealm = g.caps.network
-    ? (g.realms.find((r) => r.depth > 0 && g.canOperateRealm(r.id)) ?? g.realms.find((r) => g.canOperateRealm(r.id)))
-    : g.realms.find((r) => r.depth > 0 && g.canOperateRealm(r.id)) ?? g.realms.find((r) => g.canOperateRealm(r.id))
+  const subRealm = g.realms.find((r) => r.depth > 0 && g.canOperateRealm(r.id))
+  const commissionRealm = observing
+    ? subRealm
+    : (subRealm ?? g.realms.find((r) => g.canOperateRealm(r.id)))
   const openCommission = () =>
     commissionRealm && commissionKind && g.openModal({ kind: commissionKind, realmId: commissionRealm.id })
 

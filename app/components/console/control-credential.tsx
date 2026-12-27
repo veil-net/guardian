@@ -40,7 +40,7 @@ const POWER_META: Record<ControlPower, { label: string; what: string; admin: boo
   subnets: { label: "Networks", what: "conflux subnets", admin: false },
   policy: { label: "Policy", what: "conflux policy-rules, quarantine, jit, kill-flows, rekey, …", admin: true },
   data: { label: "Data", what: "conflux data-acl and data-freeze", admin: true },
-  defense: { label: "Defence", what: "conflux active-defense, host-defense, and canary", admin: true },
+  defense: { label: "Defence", what: "conflux active-defense and canary", admin: true },
 }
 
 const POWERS: { power: ControlPower; label: string; what: string; admin: boolean }[] = (
@@ -257,6 +257,9 @@ function Issued({ c, realmName }: { c: ApiControlCredential; realmName: string }
       : []),
     ...(c.powers.includes("data")
       ? ["sudo conflux data-acl", `sudo conflux data-freeze -publish -bucket <bucket> -reason 'why'`]
+      : []),
+    ...(c.powers.includes("defense")
+      ? [`sudo conflux active-defense -kind tarpit -suspect ${target} -ttl 1h`, "sudo conflux canary"]
       : []),
   ]
 

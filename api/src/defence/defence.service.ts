@@ -308,27 +308,37 @@ function actionOf(mechanism: DefenceMechanism, reason: string | null): string {
   }
 }
 
-function buildRuleKinds(
-  policies: readonly PolicyInput[],
-): Map<string, DefenceMechanism> {
+interface RuleMaps {
+  ruleKinds: Map<string, DefenceMechanism>;
+  ruleOwners: Map<string, string>;
+}
+
+function buildRuleMaps(policies: readonly PolicyInput[]): RuleMaps {
   const ruleKinds = new Map<string, DefenceMechanism>();
+  const ruleOwners = new Map<string, string>();
   // `policies` arrives newest-first; keep the first entry on collision.
   for (const p of policies) {
     const kind = p.kind as DefenceMechanism;
     if (typeof p.spec.id === 'string' && p.spec.id) {
       const k = `${p.realmId}:${p.spec.id}`;
-      if (!ruleKinds.has(k)) ruleKinds.set(k, kind);
+      if (!ruleKinds.has(k)) {
+        ruleKinds.set(k, kind);
+        ruleOwners.set(k, p.id);
+      }
     }
     if (Array.isArray(p.spec.rules)) {
       for (const r of p.spec.rules as Record<string, unknown>[]) {
         if (typeof r?.id === 'string' && r.id) {
           const k = `${p.realmId}:${r.id}`;
-          if (!ruleKinds.has(k)) ruleKinds.set(k, kind);
+          if (!ruleKinds.has(k)) {
+            ruleKinds.set(k, kind);
+            ruleOwners.set(k, p.id);
+          }
         }
       }
     }
   }
-  return ruleKinds;
+  return { ruleKinds, ruleOwners };
 }
 
 export function buildDefenceOverview(
@@ -337,15 +347,16 @@ export function buildDefenceOverview(
   refusals: readonly RefusalInput[],
   now = new Date(),
   aggregatedCounts?: {
+    byPolicyId: ReadonlyMap<string, number>;
     byNodeAndKind: ReadonlyMap<string, number>;
     byRealmAndKind: ReadonlyMap<string, number>;
     byNode: ReadonlyMap<string, number>;
     total: number;
   },
-  precomputedRuleKinds?: Map<string, DefenceMechanism>,
+  precomputedMaps?: RuleMaps,
 ): DefenceOverview {
   const nodeById = new Map(nodeRows.map((n) => [n.id, n]));
-  const ruleKinds = precomputedRuleKinds ?? buildRuleKinds(policies);
+  const { ruleKinds, ruleOwners } = precomputedMaps ?? buildRuleMaps(policies);
 
   const catches: DefenceCatch[] = refusals.map((r) => {
     const node = nodeById.get(r.nodeId);
@@ -370,30 +381,41 @@ export function buildDefenceOverview(
     };
   });
 
+  let byPolicyId: ReadonlyMap<string, number>;
   let byNodeAndKind: ReadonlyMap<string, number>;
   let byRealmAndKind: ReadonlyMap<string, number>;
   let byNode: ReadonlyMap<string, number>;
   let totalCatches24h: number;
 
   if (aggregatedCounts) {
+    byPolicyId = aggregatedCounts.byPolicyId;
     byNodeAndKind = aggregatedCounts.byNodeAndKind;
     byRealmAndKind = aggregatedCounts.byRealmAndKind;
     byNode = aggregatedCounts.byNode;
     totalCatches24h = aggregatedCounts.total;
   } else {
+    const mPolicy = new Map<string, number>();
     const mNodeAndKind = new Map<string, number>();
     const mRealmAndKind = new Map<string, number>();
     const mNode = new Map<string, number>();
     let mTotal = 0;
     for (const r of refusals) {
       const mechanism = mechanismOfRefusal(r, ruleKinds);
-      const nk = `${r.nodeId}:${mechanism}`;
-      const rk = `${r.realmId}:${mechanism}`;
-      mNodeAndKind.set(nk, (mNodeAndKind.get(nk) ?? 0) + r.count);
-      mRealmAndKind.set(rk, (mRealmAndKind.get(rk) ?? 0) + r.count);
+      const ownerId = r.ruleId
+        ? ruleOwners.get(`${r.realmId}:${r.ruleId}`)
+        : undefined;
+      if (ownerId) {
+        mPolicy.set(ownerId, (mPolicy.get(ownerId) ?? 0) + r.count);
+      } else {
+        const nk = `${r.nodeId}:${mechanism}`;
+        const rk = `${r.realmId}:${mechanism}`;
+        mNodeAndKind.set(nk, (mNodeAndKind.get(nk) ?? 0) + r.count);
+        mRealmAndKind.set(rk, (mRealmAndKind.get(rk) ?? 0) + r.count);
+      }
       mNode.set(r.nodeId, (mNode.get(r.nodeId) ?? 0) + r.count);
       mTotal += r.count;
     }
+    byPolicyId = mPolicy;
     byNodeAndKind = mNodeAndKind;
     byRealmAndKind = mRealmAndKind;
     byNode = mNode;
@@ -410,11 +432,13 @@ export function buildDefenceOverview(
     const node = p.targetNodeId ? nodeById.get(p.targetNodeId) : undefined;
     const ttl = formatTtl(p.notAfter, p.createdAt, now);
     const { target, config } = buildConfigRows(kind, p.spec);
-    const catches24h = node
-      ? (byNodeAndKind.get(`${node.id}:${kind}`) ?? 0)
-      : p.targetNodeId === null
-        ? (byRealmAndKind.get(`${p.realmId}:${kind}`) ?? 0)
-        : 0;
+    const catches24h =
+      (byPolicyId.get(p.id) ?? 0) +
+      (node
+        ? (byNodeAndKind.get(`${node.id}:${kind}`) ?? 0)
+        : p.targetNodeId === null
+          ? (byRealmAndKind.get(`${p.realmId}:${kind}`) ?? 0)
+          : 0);
     return {
       id: p.id,
       nodeId: node?.id ?? '',
@@ -542,18 +566,26 @@ export class DefenceService {
         ),
     ]);
 
-    const ruleKinds = buildRuleKinds(policyRows);
+    const maps = buildRuleMaps(policyRows);
+    const byPolicyId = new Map<string, number>();
     const byNodeAndKind = new Map<string, number>();
     const byRealmAndKind = new Map<string, number>();
     const byNode = new Map<string, number>();
     let total = 0;
     for (const row of countRows) {
-      const mech = mechanismOfRefusal(row, ruleKinds);
+      const mech = mechanismOfRefusal(row, maps.ruleKinds);
       const count = Number(row.total ?? 0);
-      const nk = `${row.nodeId}:${mech}`;
-      const rk = `${row.realmId}:${mech}`;
-      byNodeAndKind.set(nk, (byNodeAndKind.get(nk) ?? 0) + count);
-      byRealmAndKind.set(rk, (byRealmAndKind.get(rk) ?? 0) + count);
+      const ownerId = row.ruleId
+        ? maps.ruleOwners.get(`${row.realmId}:${row.ruleId}`)
+        : undefined;
+      if (ownerId) {
+        byPolicyId.set(ownerId, (byPolicyId.get(ownerId) ?? 0) + count);
+      } else {
+        const nk = `${row.nodeId}:${mech}`;
+        const rk = `${row.realmId}:${mech}`;
+        byNodeAndKind.set(nk, (byNodeAndKind.get(nk) ?? 0) + count);
+        byRealmAndKind.set(rk, (byRealmAndKind.get(rk) ?? 0) + count);
+      }
       byNode.set(row.nodeId, (byNode.get(row.nodeId) ?? 0) + count);
       total += count;
     }
@@ -563,8 +595,8 @@ export class DefenceService {
       nodeRows,
       refusalRows,
       now,
-      { byNodeAndKind, byRealmAndKind, byNode, total },
-      ruleKinds,
+      { byPolicyId, byNodeAndKind, byRealmAndKind, byNode, total },
+      maps,
     );
   }
 }

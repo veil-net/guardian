@@ -11,7 +11,7 @@ import { readerDay, readerZone } from "@/hooks/use-findings"
 
 /**
  * The findings' figures as the Intrusion Agent page shows them:
- * them: the open tile, the new tile and the chart of each day's findings by
+ * the open tile, the new tile and the chart of each day's findings by
  * severity, said once.
  */
 

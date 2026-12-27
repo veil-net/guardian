@@ -577,7 +577,7 @@ describe('PoliciesController & PoliciesService', () => {
 
   it('rejects invalid active-defense and DNS canary spec fields at DTO validation', () => {
     expect(
-      validatePolicySpec('tarpit', { id: 'tp1', jitterPct: 101 }).length,
+      validatePolicySpec('tarpit', { id: 'tp1', jitterPct: 76 }).length,
     ).toBeGreaterThan(0);
     expect(
       validatePolicySpec('tarpit', { id: 'tp1', mode: 'bogus' }).length,
@@ -594,6 +594,20 @@ describe('PoliciesController & PoliciesService', () => {
         id: 'mg1',
         prefixes: ['10.20.99.0/24'],
         personaMix: 'solaris',
+      }).length,
+    ).toBeGreaterThan(0);
+    expect(
+      validatePolicySpec('mirage', {
+        id: 'mg1',
+        prefixes: ['10.20.99.0/24'],
+        dnsZone: 'bad zone',
+      }).length,
+    ).toBeGreaterThan(0);
+    expect(
+      validatePolicySpec('mirage', {
+        id: 'mg1',
+        prefixes: ['10.20.99.0/24'],
+        dnsZone: 'CORP.INTERNAL.',
       }).length,
     ).toBeGreaterThan(0);
     expect(
@@ -626,7 +640,37 @@ describe('PoliciesController & PoliciesService', () => {
             name: 'canary.internal',
             targetAnchorId: ANCHOR_A,
             ttl: 60,
-            autoQuarantineTtlSec: -1,
+            autoQuarantine: true,
+            autoQuarantineTtlSec: 604_800,
+          },
+        ],
+      }).length,
+    ).toBeGreaterThan(0);
+    expect(
+      validatePolicySpec('dns', {
+        id: 'dns1',
+        records: [
+          {
+            name: 'canary.internal',
+            targetAnchorId: ANCHOR_A,
+            ttl: 60,
+            canary: false,
+            autoQuarantine: true,
+            autoQuarantineTtlSec: 60,
+          },
+        ],
+      }).length,
+    ).toBeGreaterThan(0);
+    expect(
+      validatePolicySpec('dns', {
+        id: 'dns1',
+        records: [
+          {
+            name: 'canary.internal',
+            targetAnchorId: ANCHOR_A,
+            ttl: 60,
+            autoQuarantine: false,
+            autoQuarantineTtlSec: 60,
           },
         ],
       }).length,

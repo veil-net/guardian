@@ -805,8 +805,10 @@ describe('usableNodeQuota and GuardianService.renewNow', () => {
     expect(out.quotas?.activeNodes).toBe(4);
     expect(out.quotas?.maxNodes).toBe(16);
     expect(capturedWheres[0]).toBeDefined();
-    const sqlText = new PgDialect().sqlToQuery(capturedWheres[0] as never).sql;
-    expect(sqlText).toContain('"observer"');
+    const compiled = new PgDialect().sqlToQuery(capturedWheres[0] as never);
+    expect(compiled.sql).toContain('"status"');
+    expect(compiled.sql).toContain('"observer"');
+    expect(compiled.params).toEqual(['active', false]);
   });
 
   it('refuses manual renewal with 409 Conflict when offline', async () => {
