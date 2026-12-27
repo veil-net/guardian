@@ -1,4 +1,8 @@
-import { BadRequestException, ForbiddenException } from '@nestjs/common';
+import {
+  BadRequestException,
+  ConflictException,
+  ForbiddenException,
+} from '@nestjs/common';
 
 import type { Actor } from '../common/actor';
 import type { Database } from '../database/database.module';
@@ -466,5 +470,104 @@ describe('DataNodesService freeze RBAC and TTL rules', () => {
         null,
       ),
     ).rejects.toBeInstanceOf(BadRequestException);
+  });
+
+  it('enforces expectedUpdatedAt in deleteAcl (zero wire delete on mismatch, deletes on match)', async () => {
+    const t0 = new Date('2026-12-27T10:00:00.000Z');
+    const tStale = new Date('2026-12-27T09:00:00.000Z');
+    const aclRow = {
+      id: '33333333-3333-4333-8333-333333333333',
+      realmId: REALM_ID,
+      kind: 'data-acl',
+      name: 'Backups ACL',
+      targetKey: 'backups',
+      targetSecondary: '',
+      targetNodeId: null,
+      spec: {
+        id: 'acl-backups',
+        bucket: 'backups',
+        defaultDeny: false,
+        rules: [],
+        residencyTaints: [],
+        residencyRealms: [],
+        canaryBucket: false,
+        canaryPrefixes: [],
+        requireJitDekWrap: false,
+        opsPerSec: 0,
+        maxConcurrentStreams: 0,
+      },
+      status: 'active',
+      notAfter: null,
+      publishedAt: t0,
+      reached: 2,
+      sourceIdpRuleId: null,
+      createdBySubject: ACTOR.subject,
+      createdByUsername: ACTOR.username,
+      createdAt: t0,
+      updatedBySubject: ACTOR.subject,
+      updatedByUsername: ACTOR.username,
+      updatedAt: t0,
+      deletedBySubject: null,
+      deletedByUsername: null,
+      deletedAt: null,
+    };
+    const deleteDataAcl = jest.fn().mockResolvedValue({ reached: 2 });
+    const adminNodes = {
+      withPower: jest.fn(
+        (
+          _realmId: string,
+          _power: string,
+          fn: (client: { deleteDataAcl: typeof deleteDataAcl }) => unknown,
+        ) => fn({ deleteDataAcl }),
+      ),
+    } as unknown as AdminNodeService;
+    const events = {
+      record: jest.fn(() => Promise.resolve()),
+    } as unknown as ControlEventsService;
+    const db = {
+      select: () => ({
+        from: () => ({
+          where: () => ({
+            limit: () => Promise.resolve([{ ...aclRow }]),
+          }),
+        }),
+      }),
+      update: () => ({
+        set: (patch: Record<string, unknown>) => ({
+          where: () => ({
+            returning: () => {
+              Object.assign(aclRow, patch);
+              return Promise.resolve([{ ...aclRow }]);
+            },
+          }),
+        }),
+      }),
+    } as unknown as Database;
+
+    const svc = new DataNodesService(
+      db,
+      adminNodes,
+      events,
+      {} as PrometheusClient,
+    );
+
+    // Mismatched expectedUpdatedAt -> ConflictException with zero wire delete.
+    await expect(
+      svc.deleteAcl(REALM_ID, aclRow.id, ACTOR, tStale),
+    ).rejects.toThrow(
+      new ConflictException(
+        'Data ACL changed concurrently; please reload and retry.',
+      ),
+    );
+    expect(deleteDataAcl).not.toHaveBeenCalled();
+    expect(aclRow.status).toBe('active');
+
+    // Matching expectedUpdatedAt -> deletes on wire and marks row deleted.
+    await expect(svc.deleteAcl(REALM_ID, aclRow.id, ACTOR, t0)).resolves.toEqual(
+      { id: aclRow.id, status: 'deleted', reached: 2 },
+    );
+    expect(deleteDataAcl).toHaveBeenCalledTimes(1);
+    expect(deleteDataAcl).toHaveBeenCalledWith('backups', expect.any(Number));
+    expect(aclRow.status).toBe('deleted');
   });
 });

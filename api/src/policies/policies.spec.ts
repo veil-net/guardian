@@ -207,11 +207,13 @@ function makeHarness() {
     ) => Promise<RealmPolicyRow | null>;
     upsertActiveRow: (
       values: Partial<RealmPolicyRow>,
+      createOnly?: boolean,
     ) => Promise<RealmPolicyRow>;
     updateRow: (
       policyId: string,
       patch: Partial<RealmPolicyRow>,
       allowedStatuses?: readonly RealmPolicyStatus[],
+      expectedUpdatedAt?: Date,
     ) => Promise<RealmPolicyRow | null>;
   };
   jest.spyOn(repo, 'sweepExpiredInDb').mockResolvedValue(0);
@@ -254,16 +256,23 @@ function makeHarness() {
         ) ?? null,
       ),
     );
-  jest.spyOn(repo, 'upsertActiveRow').mockImplementation((values) => {
-    const now = new Date();
-    const existingIdx = rows.findIndex(
-      (r) =>
-        r.realmId === values.realmId &&
-        r.kind === values.kind &&
-        r.targetKey === values.targetKey &&
-        r.targetSecondary === (values.targetSecondary ?? '') &&
-        (r.status === 'active' || r.status === 'paused'),
-    );
+  jest
+    .spyOn(repo, 'upsertActiveRow')
+    .mockImplementation((values, createOnly) => {
+      const now = new Date();
+      const existingIdx = rows.findIndex(
+        (r) =>
+          r.realmId === values.realmId &&
+          r.kind === values.kind &&
+          r.targetKey === values.targetKey &&
+          r.targetSecondary === (values.targetSecondary ?? '') &&
+          (r.status === 'active' || r.status === 'paused'),
+      );
+      if (createOnly && existingIdx >= 0) {
+        return Promise.reject(
+          Object.assign(new Error('duplicate key'), { code: '23505' }),
+        );
+      }
     const row: RealmPolicyRow = {
       id:
         existingIdx >= 0
@@ -299,11 +308,18 @@ function makeHarness() {
   });
   jest
     .spyOn(repo, 'updateRow')
-    .mockImplementation((policyId, patch, allowedStatuses) => {
+    .mockImplementation((policyId, patch, allowedStatuses, expectedUpdatedAt) => {
       const idx = rows.findIndex((r) => r.id === policyId);
       if (idx < 0) return Promise.resolve(null);
       const allowed = allowedStatuses ?? ['active', 'paused', 'expired'];
       if (!allowed.includes(rows[idx].status)) return Promise.resolve(null);
+      if (
+        expectedUpdatedAt &&
+        rows[idx].updatedAt instanceof Date &&
+        rows[idx].updatedAt.getTime() !== expectedUpdatedAt.getTime()
+      ) {
+        return Promise.resolve(null);
+      }
       rows[idx] = { ...rows[idx], ...patch, updatedAt: new Date() };
       return Promise.resolve(rows[idx]);
     });
@@ -2502,5 +2518,168 @@ describe('PoliciesService lease renewal lifecycle, mid-pass expiry, and SQL narr
       h.service.remove(REALM_ID, created.id, ACTOR, true),
     ).resolves.toMatchObject({ id: created.id, status: 'deleted', reached: 0 });
     expect(updateSpy.mock.calls[1]?.[3]).toBeUndefined();
+  });
+
+  it('enforces createOnly pre-check/upsertActiveRow race, remove expectedUpdatedAt mismatch/CAS failure, and promoteToBlock concurrent-edit reconcileWireToDb', async () => {
+    const h = makeHarness();
+    const first = await h.service.create(
+      REALM_ID,
+      {
+        kind: 'rules',
+        name: 'Initial rules',
+        targetNodeId: null,
+        notAfter: null,
+        spec: {
+          defaultDeny: false,
+          rules: [],
+        },
+      },
+      ACTOR,
+      true,
+      true,
+    );
+
+    // 1. create(..., createOnly=true) pre-check rejects existing live row with zero extra wire publish.
+    // Wire a tiny db.select stub backed by h.rows for create()'s direct pre-check query.
+    let precheckMiss = false;
+    (
+      h.service as unknown as {
+        db: {
+          select: () => {
+            from: () => {
+              where: () => {
+                limit: () => Promise<RealmPolicyRow[]>;
+              };
+            };
+          };
+        };
+      }
+    ).db = {
+      select: () => ({
+        from: () => ({
+          where: () => ({
+            limit: () => {
+              if (precheckMiss) {
+                precheckMiss = false;
+                return Promise.resolve([]);
+              }
+              return Promise.resolve(
+                h.rows.filter(
+                  (r) =>
+                    r.realmId === REALM_ID &&
+                    r.kind === 'rules' &&
+                    r.targetKey === '' &&
+                    (r.status === 'active' || r.status === 'paused'),
+                ),
+              );
+            },
+          }),
+        }),
+      }),
+    };
+    h.adminClient.publishPolicyRules.mockClear();
+    await expect(
+      h.service.create(
+        REALM_ID,
+        {
+          kind: 'rules',
+          name: 'Duplicate rules',
+          targetNodeId: null,
+          notAfter: null,
+          spec: { defaultDeny: false, rules: [] },
+        },
+        ACTOR,
+        true,
+        true,
+        true,
+      ),
+    ).rejects.toThrow(ConflictException);
+    expect(h.adminClient.publishPolicyRules).not.toHaveBeenCalled();
+
+    // 2. create(..., createOnly=true) race: pre-check misses, concurrent writer inserts before upsertActiveRow -> 23505 triggers reconcileWireToDb.
+    const reconcileSpy = jest.spyOn(
+      h.service as unknown as { reconcileWireToDb: () => Promise<void> },
+      'reconcileWireToDb',
+    );
+    precheckMiss = true;
+    await expect(
+      h.service.create(
+        REALM_ID,
+        {
+          kind: 'rules',
+          name: 'Racing rules',
+          targetNodeId: null,
+          notAfter: null,
+          spec: { defaultDeny: false, rules: [] },
+        },
+        ACTOR,
+        true,
+        true,
+        true,
+      ),
+    ).rejects.toThrow(ConflictException);
+    expect(reconcileSpy).toHaveBeenCalledTimes(1);
+
+    // 3. remove(..., expectedUpdatedAt) mismatch rejects with zero wire delete.
+    h.adminClient.deletePolicyRules.mockClear();
+    const stale = new Date(new Date(first.updatedAt).getTime() - 10_000);
+    await expect(
+      h.service.remove(REALM_ID, first.id, ACTOR, true, stale),
+    ).rejects.toThrow('Policy changed concurrently; please reload and retry.');
+    expect(h.adminClient.deletePolicyRules).not.toHaveBeenCalled();
+
+    // 4. remove(..., expectedUpdatedAt) CAS miss after deleteOnWire reconciles wire and throws conflict.
+    reconcileSpy.mockClear();
+    const row = h.rows.find((r) => r.id === first.id)!;
+    const expectedTs = new Date(row.updatedAt.getTime());
+    h.adminClient.deletePolicyRules.mockImplementationOnce(async () => {
+      // Simulate concurrent edit bumping updatedAt while deleteOnWire is in flight.
+      row.updatedAt = new Date(row.updatedAt.getTime() + 5_000);
+      return { reached: 1 };
+    });
+    await expect(
+      h.service.remove(REALM_ID, first.id, ACTOR, true, expectedTs),
+    ).rejects.toThrow('Policy changed concurrently; please reload and retry.');
+    expect(reconcileSpy).toHaveBeenCalledTimes(1);
+
+    // 5. promoteToBlock concurrent edit during deleteOnWire reconciles wire and throws conflict.
+    const tarpit = await h.service.create(
+      REALM_ID,
+      {
+        kind: 'tarpit',
+        name: 'Promote race tarpit',
+        targetNodeId: NODE_A,
+        notAfter: new Date(Date.now() + 3_600_000).toISOString(),
+        spec: {
+          id: 'tp-promote-race',
+          windowSize: 16,
+          banner: '',
+          trickleIntervalMs: 0,
+        },
+      },
+      ACTOR,
+      true,
+      true,
+    );
+    reconcileSpy.mockClear();
+    const tarpitIdx = h.rows.findIndex((r) => r.id === tarpit.id);
+    h.adminClient.deleteTarpit.mockImplementationOnce(async () => {
+      const cur = h.rows[tarpitIdx];
+      h.rows[tarpitIdx] = {
+        ...cur,
+        updatedAt: new Date(cur.updatedAt.getTime() + 5_000),
+      };
+      return { reached: 1 };
+    });
+    await expect(
+      h.service.promoteToBlock(
+        REALM_ID,
+        tarpit.id,
+        { reason: 'lateral scan' },
+        ACTOR,
+        true,
+      ),
+    ).rejects.toThrow('Policy changed concurrently; please reload and retry.');
+    expect(reconcileSpy).toHaveBeenCalledTimes(1);
   });
 });

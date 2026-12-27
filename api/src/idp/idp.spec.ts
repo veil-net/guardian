@@ -58,6 +58,8 @@ import { WorkloadIdentityService } from './workload-identity.service';
 import {
   idpConnectors,
   idpIdentityLinks,
+  idpPolicyMappings,
+  realmPolicies,
   siemForwarders,
   type IdpConnectorRow,
   type SiemForwarderRow,
@@ -3137,5 +3139,508 @@ describe('IdP upsertIdentityLink pending flags and cae_revoked re-enforcement', 
     expect(connector.syncCursor).toBe('cursor-2');
     expect(links[0].revocationEnforcementPending).toBe(false);
     expect(links[1].postureEnforcementPending).toBe(false);
+  });
+
+  it('bounds HTTPS request with remaining wall-clock budget after slow DNS and clears DNS timer on fast success', async () => {
+    // 1. Slow-but-succeeding DNS (40ms into timeoutMs=80) -> HTTPS stalls -> aborts near ~80ms, not ~120ms.
+    let dnsTimer1: NodeJS.Timeout | undefined;
+    jest.spyOn(dns.promises, 'lookup').mockImplementationOnce(
+      (() =>
+        new Promise((resolve) => {
+          dnsTimer1 = setTimeout(
+            () => resolve([{ address: '1.1.1.1', family: 4 }]),
+            40,
+          );
+          dnsTimer1.unref();
+        })) as unknown as typeof dns.promises.lookup,
+    );
+    let capturedSignal: AbortSignal | undefined;
+    let stallTimer: NodeJS.Timeout | undefined;
+    jest.spyOn(https, 'request').mockImplementationOnce(((
+      opts: https.RequestOptions,
+    ) => {
+      capturedSignal = opts.signal;
+      const req = Object.assign(new EventEmitter(), {
+        destroy(err?: Error) {
+          if (err) req.emit('error', err);
+        },
+        end() {
+          stallTimer = setTimeout(() => {
+            req.emit('error', new Error('should have aborted before 150ms'));
+          }, 150);
+          stallTimer.unref();
+          if (capturedSignal) {
+            capturedSignal.addEventListener(
+              'abort',
+              () => {
+                req.destroy(
+                  capturedSignal?.reason instanceof Error
+                    ? capturedSignal.reason
+                    : new Error('Aborted'),
+                );
+              },
+              { once: true },
+            );
+          }
+          return req;
+        },
+      });
+      return req as unknown as ReturnType<typeof https.request>;
+    }) as unknown as typeof https.request);
+
+    const start = Date.now();
+    await expect(
+      idpUrl.safeHttpsFetch('https://slow-ok-dns.example.com/test', {
+        timeoutMs: 80,
+      }),
+    ).rejects.toThrow(/timed out after 80ms/);
+    const elapsed = Date.now() - start;
+    expect(elapsed).toBeGreaterThanOrEqual(70);
+    expect(elapsed).toBeLessThan(150);
+    if (dnsTimer1) clearTimeout(dnsTimer1);
+    if (stallTimer) clearTimeout(stallTimer);
+
+    // 2. Fast DNS success clears the DNS timeout timer cleanly.
+    const clearSpy = jest.spyOn(global, 'clearTimeout');
+    jest
+      .spyOn(dns.promises, 'lookup')
+      .mockResolvedValueOnce([{ address: '1.1.1.1', family: 4 }] as never);
+    jest.spyOn(https, 'request').mockImplementationOnce(((
+      _opts: https.RequestOptions,
+      cb?: (res: EventEmitter & { statusCode?: number; headers?: Record<string, string> }) => void,
+    ) => {
+      const req = Object.assign(new EventEmitter(), {
+        destroy() {},
+        end() {
+          const res = Object.assign(new EventEmitter(), {
+            statusCode: 200,
+            headers: {},
+          });
+          cb?.(res);
+          res.emit('data', Buffer.from('ok'));
+          res.emit('end');
+          return req;
+        },
+      });
+      return req as unknown as ReturnType<typeof https.request>;
+    }) as unknown as typeof https.request);
+    try {
+      const res = await idpUrl.safeHttpsFetch(
+        'https://fast-dns.example.com/ok',
+        { timeoutMs: 200 },
+      );
+      expect(await res.text()).toBe('ok');
+      expect(clearSpy).toHaveBeenCalled();
+    } finally {
+      clearSpy.mockRestore();
+    }
+  });
+
+  it('handles combined userDisabled + non_compliant transition in syncConnector by running revocation once and mirroring postureEnforcementPending', async () => {
+    const connector = {
+      id: '11111111-1111-4111-8111-111111111111',
+      kind: 'entra',
+      enabled: true,
+      issuerUrl: null,
+      tenantId: 'tenant-1',
+      graphBaseUrl: null,
+      clientId: 'client-1',
+      sealedClientSecret: null,
+      sealedWebhookSecret: null,
+      sealedScimToken: null,
+      syncCursor: 'c-0',
+      autoQuarantineOnNonCompliant: true,
+      autoBlockOnRevoke: true,
+      autoRotateKeysOnRevoke: false,
+      lastSyncAt: null,
+      lastSyncStatus: 'ok',
+      lastSyncError: null,
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    };
+    const link = {
+      id: 'link-combo',
+      connectorId: connector.id,
+      realmId: 'r-1',
+      nodeId: 'n-1',
+      anchorId: 'a-1',
+      externalUserId: 'u-combo',
+      upn: 'combo@example.com',
+      externalDeviceId: 'd-combo',
+      groups: [],
+      postureState: 'compliant',
+      userDisabled: false,
+      revocationEnforcementPending: false,
+      postureEnforcementPending: false,
+    };
+    jest.spyOn(idpAdapter, 'createIdpAdapter').mockReturnValue({
+      syncIdentities: jest.fn(() =>
+        Promise.resolve({
+          identities: [
+            {
+              externalUserId: 'u-combo',
+              externalDeviceId: 'd-combo',
+              userDisabled: true,
+              postureState: 'non_compliant',
+            },
+          ],
+          nextCursor: 'c-1',
+          degraded: false,
+          error: null,
+        }),
+      ),
+    } as unknown as ReturnType<typeof idpAdapter.createIdpAdapter>);
+    let firstQuery = true;
+    const db = {
+      select: () => ({
+        from: (table: unknown) => ({
+          where: () => {
+            if (table === idpConnectors) {
+              return { limit: () => Promise.resolve([{ ...connector }]) };
+            }
+            if (table === idpIdentityLinks) {
+              if (firstQuery) {
+                firstQuery = false;
+                return Promise.resolve([{ ...link }]);
+              }
+              return Promise.resolve([]);
+            }
+            return Promise.resolve([]);
+          },
+        }),
+      }),
+      update: (table: unknown) => ({
+        set: (patch: Record<string, unknown>) => ({
+          where: () => {
+            if (table === idpConnectors) {
+              Object.assign(connector, patch);
+              return { returning: () => Promise.resolve([{ ...connector }]) };
+            }
+            Object.assign(link, patch);
+            return Promise.resolve(undefined);
+          },
+        }),
+      }),
+    } as unknown as Database;
+
+    const svc = new IdpService(
+      db,
+      config,
+      {} as SealService,
+      {} as PoliciesService,
+      {} as DataNodesService,
+      { record: jest.fn(() => Promise.resolve()) } as unknown as ControlEventsService,
+    );
+    const enforce = jest.fn(() => Promise.resolve(false));
+    const res = await svc.syncConnector(connector.id, undefined, enforce);
+    expect(enforce).toHaveBeenCalledTimes(1);
+    expect(enforce).toHaveBeenCalledWith(
+      { realmId: 'r-1', nodeId: 'n-1', kind: 'user_disabled' },
+      expect.anything(),
+    );
+    expect(link.revocationEnforcementPending).toBe(true);
+    expect(link.postureEnforcementPending).toBe(true);
+    expect(res.connector.lastSyncStatus).toBe('degraded');
+    expect(connector.syncCursor).toBe('c-0');
+  });
+
+  it('retries withOptimisticPolicyRetry on "already exists" and covers remaining expectedUpdatedAt delete branches', async () => {
+    const t1 = new Date('2026-12-27T10:00:00.000Z');
+    const t2 = new Date('2026-12-27T11:00:00.000Z');
+    const makeDb = (
+      mapping: Record<string, unknown>,
+      policiesQueue: Array<Record<string, unknown> | null>,
+    ) => {
+      let policyIdx = 0;
+      return {
+        select: () => ({
+          from: (table: unknown) => ({
+            where: () => {
+              if (table === idpIdentityLinks) {
+                return Promise.resolve([]);
+              }
+              return {
+                limit: () => {
+                  if (table === idpPolicyMappings) {
+                    return Promise.resolve([{ ...mapping }]);
+                  }
+                  if (table === realmPolicies) {
+                    const next =
+                      policiesQueue[
+                        Math.min(policyIdx++, policiesQueue.length - 1)
+                      ];
+                    return Promise.resolve(next ? [{ ...next }] : []);
+                  }
+                  return Promise.resolve([]);
+                },
+              };
+            },
+          }),
+        }),
+        update: () => ({
+          set: () => ({ where: () => Promise.resolve(undefined) }),
+        }),
+        delete: () => ({
+          where: () => ({
+            returning: () => Promise.resolve([{ id: mapping.id }]),
+          }),
+        }),
+      } as unknown as Database;
+    };
+
+    const actor = { subject: 'admin', username: 'admin', sourceAddr: null };
+
+    // 1. deleteMapping network-rules delete branch passes expectedUpdatedAt and retries on conflict.
+    {
+      const mapId = '44444444-4444-4444-8444-444444444444';
+      const mapping = {
+        id: mapId,
+        connectorId: '11111111-1111-4111-8111-111111111111',
+        realmId: 'r-1',
+        targetKind: 'network-rules',
+        targetKey: '',
+        groupName: 'eng',
+        specTemplate: { action: 'allow', defaultDeny: true, priority: 10 },
+      };
+      const policy = {
+        id: 'pol-net-1',
+        realmId: 'r-1',
+        kind: 'rules',
+        targetKey: '',
+        status: 'active',
+        sourceIdpRuleId: mapId,
+        spec: {
+          defaultDeny: true,
+          rules: [{ id: `idp-${mapId.slice(0, 8)}-1` }],
+        },
+        updatedAt: t1,
+      };
+      const remove = jest
+        .fn()
+        .mockRejectedValueOnce(new ConflictException('changed concurrently'))
+        .mockResolvedValueOnce({ id: policy.id, status: 'deleted' });
+      const svc = new IdpService(
+        makeDb(mapping, [policy, { ...policy, updatedAt: t2 }]),
+        config,
+        {} as SealService,
+        { remove } as unknown as PoliciesService,
+        {} as DataNodesService,
+        { record: jest.fn(() => Promise.resolve()) } as unknown as ControlEventsService,
+      );
+      await svc.deleteMapping(mapId, actor);
+      expect(remove).toHaveBeenCalledTimes(2);
+      expect(remove.mock.calls[0]?.[4]).toEqual(t1);
+      expect(remove.mock.calls[1]?.[4]).toEqual(t2);
+    }
+
+    // 2. compileMapping data-acl delete branch passes expectedUpdatedAt.
+    {
+      const mapId = '55555555-5555-4555-8555-555555555555';
+      const mapping = {
+        id: mapId,
+        connectorId: '11111111-1111-4111-8111-111111111111',
+        realmId: 'r-1',
+        enabled: true,
+        targetKind: 'data-acl',
+        targetKey: 'backups',
+        groupName: 'eng',
+        specTemplate: {
+          action: 'allow',
+          defaultDeny: true,
+          priority: 10,
+          ops: ['get'],
+        },
+      };
+      const policy = {
+        id: 'pol-acl-1',
+        realmId: 'r-1',
+        kind: 'data-acl',
+        targetKey: 'backups',
+        status: 'active',
+        sourceIdpRuleId: mapId,
+        spec: {
+          id: 'acl-1',
+          bucket: 'backups',
+          defaultDeny: true,
+          rules: [{ id: `idp-${mapId.slice(0, 8)}-1` }],
+        },
+        updatedAt: t1,
+      };
+      const deleteAcl = jest.fn().mockResolvedValue({ id: policy.id });
+      const svc = new IdpService(
+        makeDb(mapping, [policy]),
+        config,
+        {} as SealService,
+        {} as PoliciesService,
+        { deleteAcl } as unknown as DataNodesService,
+        { record: jest.fn(() => Promise.resolve()) } as unknown as ControlEventsService,
+      );
+      await svc.compileMapping(mapId, actor);
+      expect(deleteAcl).toHaveBeenCalledTimes(1);
+      expect(deleteAcl.mock.calls[0]?.[3]).toEqual(t1);
+    }
+
+    // 3. compileMapping network-rules delete branch passes expectedUpdatedAt AND
+    // retries on "already exists" ConflictException message.
+    {
+      const mapId = '66666666-6666-4666-8666-666666666666';
+      const mapping = {
+        id: mapId,
+        connectorId: '11111111-1111-4111-8111-111111111111',
+        realmId: 'r-1',
+        enabled: true,
+        targetKind: 'network-rules',
+        targetKey: '',
+        groupName: 'eng',
+        specTemplate: { action: 'allow', defaultDeny: true, priority: 10 },
+      };
+      const policy = {
+        id: 'pol-net-2',
+        realmId: 'r-1',
+        kind: 'rules',
+        targetKey: '',
+        status: 'active',
+        sourceIdpRuleId: mapId,
+        spec: {
+          defaultDeny: true,
+          rules: [{ id: `idp-${mapId.slice(0, 8)}-1` }],
+        },
+        updatedAt: t1,
+      };
+      const remove = jest
+        .fn()
+        .mockRejectedValueOnce(
+          new ConflictException('Policy for target already exists.'),
+        )
+        .mockResolvedValueOnce({ id: policy.id });
+      const svc = new IdpService(
+        makeDb(mapping, [policy, { ...policy, updatedAt: t2 }]),
+        config,
+        {} as SealService,
+        { remove } as unknown as PoliciesService,
+        {} as DataNodesService,
+        { record: jest.fn(() => Promise.resolve()) } as unknown as ControlEventsService,
+      );
+      await svc.compileMapping(mapId, actor);
+      expect(remove).toHaveBeenCalledTimes(2);
+      expect(remove.mock.calls[0]?.[4]).toEqual(t1);
+      expect(remove.mock.calls[1]?.[4]).toEqual(t2);
+    }
+  });
+
+  it('clears *EnforcementPending on recovery and skips wire actions in steady state for ingestScimUser and handleWebhook', async () => {
+    const connector = {
+      id: '11111111-1111-4111-8111-111111111111',
+      kind: 'scim',
+      enabled: true,
+      autoQuarantineOnNonCompliant: true,
+      autoBlockOnRevoke: true,
+      autoRotateKeysOnRevoke: false,
+      sealedWebhookSecret: 'sealed',
+      sealedScimToken: 'sealed',
+    };
+    const link = {
+      id: 'link-scim',
+      connectorId: connector.id,
+      realmId: 'r-1',
+      nodeId: 'n-1',
+      externalUserId: 'u-scim',
+      externalDeviceId: 'd-scim',
+      userDisabled: true,
+      revocationEnforcementPending: true,
+      postureState: 'non_compliant',
+      postureEnforcementPending: true,
+    };
+    const db = {
+      select: () => ({
+        from: (table: unknown) => ({
+          where: () => {
+            if (table === idpConnectors) {
+              return { limit: () => Promise.resolve([connector]) };
+            }
+            return Promise.resolve([{ ...link }]);
+          },
+        }),
+      }),
+      update: () => ({
+        set: (patch: Record<string, unknown>) => ({
+          where: () => {
+            Object.assign(link, patch);
+            return Promise.resolve(undefined);
+          },
+        }),
+      }),
+    } as unknown as Database;
+    const idpSvc = new IdpService(
+      db,
+      config,
+      { open: () => 'scim-secret-long-enough' } as unknown as SealService,
+      {} as PoliciesService,
+      {} as DataNodesService,
+      { record: jest.fn(() => Promise.resolve()) } as unknown as ControlEventsService,
+    );
+    const block = jest.fn(() => Promise.resolve());
+    const quarantine = jest.fn(() => Promise.resolve());
+    const eventsSvc = new IdpEventsService(
+      db,
+      idpSvc,
+      {
+        block,
+        quarantine,
+        killFlows: jest.fn(() => Promise.resolve()),
+        rekey: jest.fn(() => Promise.resolve()),
+      } as unknown as RealmControlService,
+      {} as JitService,
+      { record: jest.fn(() => Promise.resolve()) } as unknown as ControlEventsService,
+    );
+
+    // 1. SCIM active=true recovery clears revocationEnforcementPending without running revocation.
+    await eventsSvc.ingestScimUser(connector.id, 'Bearer scim-secret-long-enough', {
+      externalId: 'u-scim',
+      active: true,
+    });
+    expect(link.userDisabled).toBe(false);
+    expect(link.revocationEnforcementPending).toBe(false);
+    expect(block).not.toHaveBeenCalled();
+
+    // 2. Webhook posture compliant recovery clears postureEnforcementPending without running quarantine.
+    const ts = String(Math.floor(Date.now() / 1000));
+    const sendWh = async (payload: Record<string, unknown>) => {
+      const raw = Buffer.from(JSON.stringify(payload));
+      const sig =
+        'sha256=' +
+        createHmac('sha256', 'scim-secret-long-enough')
+          .update(Buffer.concat([Buffer.from(`${ts}.`, 'utf8'), raw]))
+          .digest('hex');
+      await eventsSvc.handleWebhook(connector.id, raw, sig, payload, {
+        timestamp: ts,
+      });
+    };
+    await sendWh({
+      kind: 'posture_changed',
+      externalDeviceId: 'd-scim',
+      postureState: 'compliant',
+    });
+    expect(link.postureState).toBe('compliant');
+    expect(link.postureEnforcementPending).toBe(false);
+    expect(quarantine).not.toHaveBeenCalled();
+
+    // 3. Steady-state duplicate non_compliant / user_disabled skip wire actions once pending=false.
+    link.postureState = 'non_compliant';
+    link.postureEnforcementPending = false;
+    await sendWh({
+      kind: 'posture_changed',
+      externalDeviceId: 'd-scim',
+      postureState: 'non_compliant',
+    });
+    expect(quarantine).not.toHaveBeenCalled();
+
+    link.userDisabled = true;
+    link.revocationEnforcementPending = false;
+    await sendWh({
+      kind: 'user_disabled',
+      externalUserId: 'u-scim',
+    });
+    expect(block).not.toHaveBeenCalled();
   });
 });
