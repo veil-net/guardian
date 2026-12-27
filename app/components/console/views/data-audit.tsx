@@ -2,7 +2,6 @@
 
 import * as React from "react"
 import { useSearchParams } from "next/navigation"
-import { useQueryClient } from "@tanstack/react-query"
 import { cn } from "cn"
 
 import { Badge } from "@/components/ui/badge"
@@ -45,7 +44,7 @@ import { RealmScope, useScopedParams } from "@/components/console/realm-scope"
 import { ReadError } from "@/components/console/states"
 import { dataRealmLabel } from "@/components/console/views/data-shared"
 import { useConsole } from "@/hooks/use-console"
-import { dataKeys, useDataAudit } from "@/hooks/use-data"
+import { dataKeys, useDataAudit, useInvalidateDataAudit } from "@/hooks/use-data"
 import { useRefresh } from "@/hooks/use-refresh"
 import {
   DATA_AUDIT_OPS,
@@ -192,7 +191,7 @@ function DataAudit() {
     setBucketInput("")
     set({ bucket: "", op: "", outcome: "", window: "7d" })
   }
-  const queryClient = useQueryClient()
+  const invalidateDataAudit = useInvalidateDataAudit()
   const refreshBase = useRefresh([dataKeys.audit(realmId, effectiveFilters)])
   const auditRefresh = {
     lastUpdated: refreshBase.lastUpdated,
@@ -209,10 +208,7 @@ function DataAudit() {
       if (hadCursor) {
         const { cursor: _omit, ...pageOneFilters } = effectiveFilters
         void _omit
-        await queryClient.invalidateQueries({
-          queryKey: dataKeys.audit(realmId, pageOneFilters),
-          exact: true,
-        })
+        await invalidateDataAudit(realmId, pageOneFilters)
         return
       }
       await refreshBase.refresh()
