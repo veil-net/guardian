@@ -1,7 +1,6 @@
 import { isIP } from 'node:net';
 import {
   ArrayMaxSize,
-  ArrayMinSize,
   ArrayUnique,
   IsArray,
   IsBoolean,
@@ -224,7 +223,6 @@ export class IssueDto {
   /** Its alternative names; with a request, they replace the request's. */
   @IsOptional()
   @IsArray()
-  @ArrayMinSize(1)
   @ArrayMaxSize(32)
   @ArrayUnique()
   @IsString({ each: true })

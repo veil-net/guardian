@@ -1,4 +1,4 @@
-import { Logger } from '@nestjs/common';
+import { BadRequestException, Logger } from '@nestjs/common';
 import type { ConfigService } from '@nestjs/config';
 import { drizzle } from 'drizzle-orm/node-postgres';
 import { PgDialect } from 'drizzle-orm/pg-core';
@@ -590,6 +590,26 @@ describe('csrOverrideArgs', () => {
       ]),
     ).toEqual(['--subject', 'CN=override.example.gov,O=Ops']);
   });
+
+  it('refuses names: [] when the CSR carries SANs, while accepting names: [] on a CSR with no SANs', () => {
+    const csrWithSans = {
+      subject: 'CN=app.example.gov',
+      dnsNames: ['app.example.gov'],
+      ipAddresses: [],
+    };
+    expect(() => csrOverrideArgs({}, csrWithSans, [])).toThrow(
+      new BadRequestException(
+        'Cannot clear a certificate request’s subject alternative names; provide at least one name or omit names.',
+      ),
+    );
+
+    const csrWithoutSans = {
+      subject: 'CN=client-1',
+      dnsNames: [],
+      ipAddresses: [],
+    };
+    expect(csrOverrideArgs({}, csrWithoutSans, [])).toEqual([]);
+  });
 });
 
 describe('PKI regressions: replacedBy, republishDue stopping, slug retry, and DTO validation', () => {
@@ -837,7 +857,7 @@ describe('PKI regressions: replacedBy, republishDue stopping, slug retry, and DT
     expect(view.slug).toBe('ops-ca-2');
   });
 
-  it('rejects empty IssueDto.names and validates IP literals via isIP (rejecting ports, zone IDs, and malformed IPs)', async () => {
+  it('accepts empty IssueDto.names for client and CN server issuance and validates IP literals via isIP (rejecting ports, zone IDs, and malformed IPs)', async () => {
     const baseIssue = {
       authorityId: '11111111-1111-4111-8111-111111111111',
       algorithm: 'ml-dsa-65',
@@ -846,9 +866,20 @@ describe('PKI regressions: replacedBy, republishDue stopping, slug retry, and DT
       profile: 'server',
     };
 
-    // names: [] must be rejected by @ArrayMinSize(1)
-    const emptyNames = plainToInstance(IssueDto, { ...baseIssue, names: [] });
-    expect((await validate(emptyNames)).length).toBeGreaterThan(0);
+    // names: [] must be accepted for client certs and server certs relying on CN
+    const emptyServerNames = plainToInstance(IssueDto, {
+      ...baseIssue,
+      names: [],
+    });
+    expect(await validate(emptyServerNames)).toHaveLength(0);
+
+    const emptyClientNames = plainToInstance(IssueDto, {
+      ...baseIssue,
+      commonName: 'alice@example.gov',
+      profile: 'client',
+      names: [],
+    });
+    expect(await validate(emptyClientNames)).toHaveLength(0);
 
     // Malformed IPs / ports / zone IDs must be rejected on IssueDto.names and WatchEndpointDto
     for (const bad of [

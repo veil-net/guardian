@@ -1600,6 +1600,11 @@ export function csrOverrideArgs(
       ...(csr?.dnsNames ?? []),
       ...(csr?.ipAddresses ?? []),
     ].map(typedName);
+    if (names.length === 0 && csrNames.length > 0) {
+      throw new BadRequestException(
+        'Cannot clear a certificate request’s subject alternative names; provide at least one name or omit names.',
+      );
+    }
     const sameNames =
       names.length === csrNames.length &&
       names.every((n, i) => n === csrNames[i]);
