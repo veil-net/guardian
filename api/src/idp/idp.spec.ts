@@ -1,4 +1,6 @@
 import { createHmac } from 'node:crypto';
+import { EventEmitter } from 'node:events';
+import https from 'node:https';
 
 import {
   BadRequestException,
@@ -2095,5 +2097,71 @@ describe('SIEM Splunk HEC NDJSON export format', () => {
     expect(first.event.action).toBe('node-quarantined');
     expect(second.time).toBe(Date.parse('2026-01-01T00:00:02.000Z') / 1000);
     expect(second.event.action).toBe('node-rekeyed');
+  });
+});
+
+describe('IdP safeHttpsFetch total wall-clock deadline', () => {
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  it('passes AbortSignal.timeout and aborts slow-drip responses that exceed timeoutMs', async () => {
+    let capturedSignal: AbortSignal | undefined;
+    let dripTimer: NodeJS.Timeout | undefined;
+    jest.spyOn(https, 'request').mockImplementation(((
+      options: https.RequestOptions,
+      cb?: (res: unknown) => void,
+    ) => {
+      capturedSignal = options.signal;
+      const req = Object.assign(new EventEmitter(), {
+        setTimeout: () => req,
+        write: () => true,
+        destroy: (err?: Error) => {
+          if (dripTimer) clearInterval(dripTimer);
+          if (err) req.emit('error', err);
+          return req;
+        },
+        end: () => {
+          const res = Object.assign(new EventEmitter(), {
+            statusCode: 200,
+            resume: () => res,
+            destroy: () => res,
+          });
+          if (capturedSignal) {
+            capturedSignal.addEventListener(
+              'abort',
+              () => {
+                req.destroy(
+                  capturedSignal?.reason instanceof Error
+                    ? capturedSignal.reason
+                    : new Error('Aborted'),
+                );
+              },
+              { once: true },
+            );
+          }
+          cb?.(res);
+          // Drip 1 byte every 25ms for 150ms (exceeds 60ms wall-clock timeout
+          // without ever triggering a 60ms idle socket timeout).
+          let ticks = 0;
+          dripTimer = setInterval(() => {
+            ticks++;
+            res.emit('data', Buffer.from('x'));
+            if (ticks >= 6) {
+              clearInterval(dripTimer);
+              res.emit('end');
+            }
+          }, 25);
+          return req;
+        },
+      });
+      return req as unknown as ReturnType<typeof https.request>;
+    }) as unknown as typeof https.request);
+
+    await expect(
+      idpUrl.safeHttpsFetch('https://1.1.1.1/slow-drip', { timeoutMs: 60 }),
+    ).rejects.toThrow();
+    expect(capturedSignal).toBeInstanceOf(AbortSignal);
+    if (dripTimer) clearInterval(dripTimer);
   });
 });
