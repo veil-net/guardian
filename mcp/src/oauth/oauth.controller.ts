@@ -19,6 +19,7 @@ import {
   decodeBasic,
   McpAuthService,
   PROTECTED_RESOURCE_METADATA,
+  splitAuthorization,
 } from '../auth/mcp-auth.service';
 import { OAUTH_TOKEN_THROTTLE } from '../common/throttle';
 import { mcpConfig } from '../config/mcp.config';
@@ -272,7 +273,11 @@ function clientOf(
   header: string | undefined,
   form: Record<string, string>,
 ): { id: string; secret: string; basic: boolean } | { error: string } {
-  const basic = header?.trim().match(/^basic\s+(\S+)$/i);
+  const split = splitAuthorization(header);
+  const basic =
+    split?.scheme === 'basic' && split.credential.length > 0
+      ? split.credential
+      : null;
   if (header && !basic) {
     return { error: 'Authenticate the client with Basic or in the form.' };
   }
@@ -283,7 +288,7 @@ function clientOf(
     let id: string;
     let secret: string;
     try {
-      ({ clientId: id, clientSecret: secret } = decodeBasic(basic[1], {
+      ({ clientId: id, clientSecret: secret } = decodeBasic(basic, {
         formEncoded: true,
       }));
     } catch {

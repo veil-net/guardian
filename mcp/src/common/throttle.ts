@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { normalizeIp, type ThrottlerOptions } from '@nestjs/throttler';
 import type { Request } from 'express';
 
-import { decodeBasic } from '../auth/mcp-auth.service';
+import { decodeBasic, splitAuthorization } from '../auth/mcp-auth.service';
 
 /**
  * Per-address flood ceiling tracker, collapsing IPv6 addresses to /64 via
@@ -17,15 +17,35 @@ export function addressTracker(req: Record<string, unknown>): string {
 /**
  * Per-credential tracker so multiple service accounts behind a shared corporate
  * NAT do not starve one another, while unauthenticated callers fall back to
- * `addressTracker`.
+ * `addressTracker`. Normalises `Bearer` and `Basic` headers with the same
+ * parser as `McpAuthService.authenticate` (`formEncoded: false`) so scheme
+ * casing or extra whitespace cannot split a credential across buckets.
  */
 export function credentialTracker(req: Record<string, unknown>): string {
   const request = req as unknown as Request;
   const auth = request.headers?.authorization;
-  if (typeof auth !== 'string' || auth.trim().length === 0) {
+  if (typeof auth !== 'string') {
     return addressTracker(req);
   }
-  return `cred:${createHash('sha256').update(auth.trim()).digest('base64url')}`;
+  const trimmed = auth.trim();
+  if (trimmed.length === 0) {
+    return addressTracker(req);
+  }
+  const split = splitAuthorization(trimmed);
+  if (split && split.credential.length > 0) {
+    if (split.scheme === 'bearer') {
+      return `cred:${createHash('sha256').update(`bearer:${split.credential}`).digest('base64url')}`;
+    }
+    if (split.scheme === 'basic') {
+      try {
+        const { clientId, clientSecret } = decodeBasic(split.credential);
+        return hashClientCredential(clientId, clientSecret);
+      } catch {
+        return `cred:${createHash('sha256').update(`basic:${split.credential}`).digest('base64url')}`;
+      }
+    }
+  }
+  return `cred:${createHash('sha256').update(`auth:${trimmed}`).digest('base64url')}`;
 }
 
 function hashClientCredential(clientId: string, clientSecret: string): string {
@@ -48,15 +68,15 @@ export function oauthTokenTracker(req: Record<string, unknown>): string {
   if (typeof auth === 'string') {
     const trimmed = auth.trim();
     if (trimmed.length > 0) {
-      const basic = trimmed.match(/^basic\s+(\S+)$/i);
-      if (basic) {
+      const split = splitAuthorization(trimmed);
+      if (split?.scheme === 'basic' && split.credential.length > 0) {
         try {
-          const { clientId, clientSecret } = decodeBasic(basic[1], {
+          const { clientId, clientSecret } = decodeBasic(split.credential, {
             formEncoded: true,
           });
           return hashClientCredential(clientId, clientSecret);
         } catch {
-          return `cred:${createHash('sha256').update(`basic:${basic[1]}`).digest('base64url')}`;
+          return `cred:${createHash('sha256').update(`basic:${split.credential}`).digest('base64url')}`;
         }
       }
       return `cred:${createHash('sha256').update(`auth:${trimmed}`).digest('base64url')}`;
