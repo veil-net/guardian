@@ -9,7 +9,7 @@ import {
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { randomUUID } from 'node:crypto';
-import { and, count, desc, eq, inArray, or, type SQL } from 'drizzle-orm';
+import { and, count, desc, eq, inArray, or, sql, type SQL } from 'drizzle-orm';
 
 import type { Actor } from '../common/actor';
 import { KeyedTurns } from '../common/turns';
@@ -965,7 +965,7 @@ export class IdpService {
     dto: UpsertIdpIdentityLinkDto,
   ): Promise<IdpIdentityLinkView> {
     this.assertEnabled();
-    await this.getConnectorRow(dto.connectorId);
+    const connector = await this.getConnectorRow(dto.connectorId);
     const [node] = await this.db
       .select()
       .from(nodes)
@@ -977,36 +977,25 @@ export class IdpService {
     const groups = [
       ...new Set((dto.groups ?? []).map((g) => g.trim()).filter(Boolean)),
     ];
-    const [existing] = await this.db
-      .select()
-      .from(idpIdentityLinks)
-      .where(
-        and(
-          eq(idpIdentityLinks.connectorId, dto.connectorId),
-          eq(idpIdentityLinks.nodeId, node.id),
-        ),
-      )
-      .limit(1);
     const insertPosture = dto.postureState ?? 'unknown';
     const insertDisabled = dto.userDisabled ?? false;
-    // Flag pending enforcement whenever a link is created or transitioned into
-    // userDisabled/non_compliant without wire enforcement running; preserve an
-    // existing false flag when the state did not change, and clear on recovery.
+    // Compute pending flags atomically in onConflictDoUpdate against the
+    // row-locked target tuple: set true on transition into disabled or
+    // non_compliant (when autoQuarantineOnNonCompliant is enabled), preserve
+    // the existing flag when the state is unchanged, and clear on recovery.
     const nextRevocationPending =
       dto.userDisabled === undefined
-        ? (existing?.revocationEnforcementPending ?? false)
+        ? undefined
         : dto.userDisabled
-          ? existing?.userDisabled
-            ? existing.revocationEnforcementPending
-            : true
+          ? sql<boolean>`CASE WHEN ${idpIdentityLinks.userDisabled} THEN ${idpIdentityLinks.revocationEnforcementPending} ELSE true END`
           : false;
     const nextPosturePending =
       dto.postureState === undefined
-        ? (existing?.postureEnforcementPending ?? false)
+        ? undefined
         : dto.postureState === 'non_compliant'
-          ? existing?.postureState === 'non_compliant'
-            ? existing.postureEnforcementPending
-            : true
+          ? connector.autoQuarantineOnNonCompliant
+            ? sql<boolean>`CASE WHEN ${idpIdentityLinks.postureState} = 'non_compliant' THEN ${idpIdentityLinks.postureEnforcementPending} ELSE true END`
+            : false
           : false;
     const [row] = await this.db
       .insert(idpIdentityLinks)
@@ -1022,7 +1011,9 @@ export class IdpService {
         postureState: insertPosture,
         userDisabled: insertDisabled,
         revocationEnforcementPending: insertDisabled,
-        postureEnforcementPending: insertPosture === 'non_compliant',
+        postureEnforcementPending:
+          insertPosture === 'non_compliant' &&
+          connector.autoQuarantineOnNonCompliant,
         lastVerifiedAt: now,
         updatedAt: now,
       })

@@ -15,6 +15,8 @@ import { APP_GUARD } from '@nestjs/core';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import { Test } from '@nestjs/testing';
 import { ThrottlerGuard, ThrottlerModule } from '@nestjs/throttler';
+import { is, SQL } from 'drizzle-orm';
+import { PgDialect } from 'drizzle-orm/pg-core';
 import supertest from 'supertest';
 
 import type { Database } from '../database/database.module';
@@ -2832,14 +2834,43 @@ describe('IdP upsertIdentityLink pending flags and cae_revoked re-enforcement', 
     const connectorId = '11111111-1111-4111-8111-111111111111';
     const nodeId = '22222222-2222-4222-8222-222222222222';
     const realmId = '33333333-3333-4333-8333-333333333333';
-    const connector = { id: connectorId, kind: 'entra', enabled: true };
+    const connector = {
+      id: connectorId,
+      kind: 'entra',
+      enabled: true,
+      autoQuarantineOnNonCompliant: true,
+    };
     const node = { id: nodeId, realmId, anchorId: 'anchor-1' };
+    const dialect = new PgDialect();
     const state: { stored: Record<string, unknown> | null } = { stored: null };
+    let selectCount = 0;
+    let lastConflictSet: Record<string, unknown> | null = null;
+    const evalPending = (
+      val: unknown,
+      row: Record<string, unknown>,
+      field: 'revocation' | 'posture',
+    ): unknown => {
+      if (!is(val, SQL)) return val;
+      const rendered = dialect.sqlToQuery(val).sql;
+      if (field === 'revocation') {
+        expect(rendered).toBe(
+          'CASE WHEN "idp_identity_links"."user_disabled" THEN "idp_identity_links"."revocation_enforcement_pending" ELSE true END',
+        );
+        return row.userDisabled ? row.revocationEnforcementPending : true;
+      }
+      expect(rendered).toBe(
+        `CASE WHEN "idp_identity_links"."posture_state" = 'non_compliant' THEN "idp_identity_links"."posture_enforcement_pending" ELSE true END`,
+      );
+      return row.postureState === 'non_compliant'
+        ? row.postureEnforcementPending
+        : true;
+    };
     const db = {
       select: () => ({
         from: (table: unknown) => ({
           where: () => ({
             limit: () => {
+              selectCount++;
               if (table === idpConnectors) return Promise.resolve([connector]);
               if (table === idpIdentityLinks) {
                 return Promise.resolve(
@@ -2855,9 +2886,28 @@ describe('IdP upsertIdentityLink pending flags and cae_revoked re-enforcement', 
         values: (vals: Record<string, unknown>) => ({
           onConflictDoUpdate: (args: { set: Record<string, unknown> }) => ({
             returning: () => {
-              state.stored = state.stored
-                ? { ...state.stored, ...args.set }
-                : { id: 'link-1', ...vals };
+              lastConflictSet = args.set;
+              if (!state.stored) {
+                state.stored = { id: 'link-1', ...vals };
+              } else {
+                const prev = { ...state.stored };
+                const next: Record<string, unknown> = { ...prev, ...args.set };
+                if ('revocationEnforcementPending' in args.set) {
+                  next.revocationEnforcementPending = evalPending(
+                    args.set.revocationEnforcementPending,
+                    prev,
+                    'revocation',
+                  );
+                }
+                if ('postureEnforcementPending' in args.set) {
+                  next.postureEnforcementPending = evalPending(
+                    args.set.postureEnforcementPending,
+                    prev,
+                    'posture',
+                  );
+                }
+                state.stored = next;
+              }
               return Promise.resolve([{ ...state.stored }]);
             },
           }),
@@ -2876,19 +2926,24 @@ describe('IdP upsertIdentityLink pending flags and cae_revoked re-enforcement', 
       } as unknown as ControlEventsService,
     );
 
-    // 1. Insert new link already disabled + non_compliant -> both pending flags true.
+    // 1. Insert new link already disabled + non_compliant -> both pending flags true, 2 SELECTs only.
+    selectCount = 0;
     await svc.upsertIdentityLink({
       connectorId,
       nodeId,
       userDisabled: true,
       postureState: 'non_compliant',
     });
+    expect(selectCount).toBe(2);
     expect(state.stored?.revocationEnforcementPending).toBe(true);
     expect(state.stored?.postureEnforcementPending).toBe(true);
+    expect(is(lastConflictSet?.revocationEnforcementPending, SQL)).toBe(true);
+    expect(is(lastConflictSet?.postureEnforcementPending, SQL)).toBe(true);
 
     // 2. Once enforced (flags cleared), updating metadata or re-sending same states keeps flags false.
     state.stored!.revocationEnforcementPending = false;
     state.stored!.postureEnforcementPending = false;
+    selectCount = 0;
     await svc.upsertIdentityLink({
       connectorId,
       nodeId,
@@ -2896,28 +2951,33 @@ describe('IdP upsertIdentityLink pending flags and cae_revoked re-enforcement', 
       userDisabled: true,
       postureState: 'non_compliant',
     });
+    expect(selectCount).toBe(2);
     expect(state.stored?.revocationEnforcementPending).toBe(false);
     expect(state.stored?.postureEnforcementPending).toBe(false);
 
     // 3. Re-enabling and restoring posture clears pending flags.
     state.stored!.revocationEnforcementPending = true;
     state.stored!.postureEnforcementPending = true;
+    selectCount = 0;
     await svc.upsertIdentityLink({
       connectorId,
       nodeId,
       userDisabled: false,
       postureState: 'compliant',
     });
+    expect(selectCount).toBe(2);
     expect(state.stored?.revocationEnforcementPending).toBe(false);
     expect(state.stored?.postureEnforcementPending).toBe(false);
 
     // 4. Transitioning from false/compliant to true/non_compliant sets pending flags true.
+    selectCount = 0;
     await svc.upsertIdentityLink({
       connectorId,
       nodeId,
       userDisabled: true,
       postureState: 'non_compliant',
     });
+    expect(selectCount).toBe(2);
     expect(state.stored?.revocationEnforcementPending).toBe(true);
     expect(state.stored?.postureEnforcementPending).toBe(true);
   });
