@@ -415,7 +415,9 @@ test("GET /defence/protections filters, layer split, RBAC, overlayCliBindings de
     (a, b) => b.catches24h - a.catches24h || a.title.localeCompare(b.title) || a.id.localeCompare(b.id),
   )
   expect(allItems.map((b) => b.id)).toEqual(expectedSorted.map((b) => b.id))
-  // Explicitly verify id ASC tie-breaking when catches24h and title match.
+  // Verify id ASC tie-breaking across all sort modes when catches24h and title match.
+  // Note: fixture-policies.ts appends monotonically increasing UUIDs (nextUuid), so
+  // inline tests cannot inject a reversed-order pair without editing fixture source.
   const tiedA = api(
     "POST",
     "/realms/lab/policies",
@@ -430,9 +432,11 @@ test("GET /defence/protections filters, layer split, RBAC, overlayCliBindings de
   )
   expect(tiedA.status).toBe(200)
   expect(tiedB.status).toBe(200)
-  const tiedRes = api("GET", "/defence/protections", undefined, ADMIN, "q=Tied+title&sort=catches_desc")
-  const tiedIds = (tiedRes.body.items as Array<{ id: string }>).map((b) => b.id)
-  expect(tiedIds).toEqual([tiedA.body.id, tiedB.body.id].sort((a, b) => a.localeCompare(b)))
+  for (const sort of ["catches_desc", "catches_asc", "title_asc", "title_desc"] as const) {
+    const tiedRes = api("GET", "/defence/protections", undefined, ADMIN, `q=Tied+title&sort=${sort}`)
+    const tiedIds = (tiedRes.body.items as Array<{ id: string }>).map((b) => b.id)
+    expect(tiedIds, sort).toEqual([tiedA.body.id, tiedB.body.id].sort((a, b) => a.localeCompare(b)))
+  }
   expect(api("DELETE", `/realms/lab/policies/${tiedA.body.id}`, undefined, ADMIN).status).toBe(200)
   expect(api("DELETE", `/realms/lab/policies/${tiedB.body.id}`, undefined, ADMIN).status).toBe(200)
 
@@ -556,6 +560,7 @@ test("GET /defence/protections filters, layer split, RBAC, overlayCliBindings de
     expect(res.status, `policy extend ${JSON.stringify(badBody)}`).toBe(400)
   }
   const futureIso = new Date(FIXTURE_NOW + 3_600_000).toISOString()
+  const rfc3339Msg = /must be a non-empty RFC 3339 timestamp\./
   for (const bad of badTimestamps) {
     // 1. POST /realms/:id/policies
     expect(
@@ -573,25 +578,39 @@ test("GET /defence/protections filters, layer split, RBAC, overlayCliBindings de
       `PUT policies paused ${JSON.stringify(bad)}`,
     ).toBe(400)
     // 3. POST /realms/:id/jit-grants/requests (notAfter & notBefore)
-    expect(
-      api(
-        "POST",
-        "/realms/office/jit-grants/requests",
-        { targetNodeId: "n-ws-ops-02", clientNodeId: "n-gateway-1", reason: "bad-ts", notAfter: bad },
-        ADMIN,
-      ).status,
-      `POST jit notAfter ${JSON.stringify(bad)}`,
-    ).toBe(400)
-    expect(
-      api(
-        "POST",
-        "/realms/office/jit-grants/requests",
-        { targetNodeId: "n-ws-ops-02", clientNodeId: "n-gateway-1", reason: "bad-nb", notBefore: bad, notAfter: futureIso },
-        ADMIN,
-      ).status,
-      `POST jit notBefore ${JSON.stringify(bad)}`,
-    ).toBe(400)
+    const jitBadNa = api(
+      "POST",
+      "/realms/office/jit-grants/requests",
+      { targetNodeId: "n-ws-ops-02", clientNodeId: "n-gateway-1", reason: "bad-ts", notAfter: bad },
+      ADMIN,
+    )
+    expect(jitBadNa.status, `POST jit notAfter ${JSON.stringify(bad)}`).toBe(400)
+    expect(jitBadNa.body.message, `POST jit notAfter msg ${JSON.stringify(bad)}`).toMatch(rfc3339Msg)
+    const jitBadNb = api(
+      "POST",
+      "/realms/office/jit-grants/requests",
+      { targetNodeId: "n-ws-ops-02", clientNodeId: "n-gateway-1", reason: "bad-nb", notBefore: bad, notAfter: futureIso },
+      ADMIN,
+    )
+    expect(jitBadNb.status, `POST jit notBefore ${JSON.stringify(bad)}`).toBe(400)
+    expect(jitBadNb.body.message, `POST jit notBefore msg ${JSON.stringify(bad)}`).toMatch(rfc3339Msg)
   }
+  for (const badBody of [
+    { targetNodeId: "n-ws-ops-02", clientNodeId: "n-gateway-1", reason: "null-na", notAfter: null },
+    { targetNodeId: "n-ws-ops-02", clientNodeId: "n-gateway-1", reason: "omit-na" },
+  ]) {
+    const res = api("POST", "/realms/office/jit-grants/requests", badBody, ADMIN)
+    expect(res.status, `POST jit ${JSON.stringify(badBody)}`).toBe(400)
+    expect(res.body.message, `POST jit msg ${JSON.stringify(badBody)}`).toMatch(rfc3339Msg)
+  }
+  // Positive control: { notBefore: null } is accepted on POST /realms/:id/jit-grants/requests.
+  const nullNotBefore = api(
+    "POST",
+    "/realms/office/jit-grants/requests",
+    { targetNodeId: "n-ws-ops-02", clientNodeId: "n-gateway-1", reason: "null-nb-ok", notBefore: null, notAfter: futureIso },
+    ADMIN,
+  )
+  expect(nullNotBefore.status).toBe(200)
   // 4. POST /realms/:id/jit-grants/:id/extend
   const createdJit = api(
     "POST",
@@ -601,10 +620,9 @@ test("GET /defence/protections filters, layer split, RBAC, overlayCliBindings de
   )
   expect(createdJit.status).toBe(200)
   expect(api("POST", `/realms/lab/jit-grants/${createdJit.body.id}/approve`, {}, ADMIN).status).toBe(200)
-  for (const bad of badTimestamps) {
-    expect(
-      api("POST", `/realms/lab/jit-grants/${createdJit.body.id}/extend`, { notAfter: bad }, ADMIN).status,
-      `POST jit extend ${JSON.stringify(bad)}`,
-    ).toBe(400)
+  for (const badBody of [{}, { notAfter: null }, ...badTimestamps.map((notAfter) => ({ notAfter }))]) {
+    const res = api("POST", `/realms/lab/jit-grants/${createdJit.body.id}/extend`, badBody, ADMIN)
+    expect(res.status, `POST jit extend ${JSON.stringify(badBody)}`).toBe(400)
+    expect(res.body.message, `POST jit extend msg ${JSON.stringify(badBody)}`).toMatch(rfc3339Msg)
   }
 })

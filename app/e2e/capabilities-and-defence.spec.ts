@@ -290,6 +290,25 @@ test.describe("capabilities, Defence, split MCP agents, and self-sufficient dial
               catches24h: 0,
             },
             {
+              id: "9a000000-0000-4000-8000-000000000098",
+              nodeId: "",
+              nodeName: "Realm-wide",
+              realmId: "office",
+              kind: "canary",
+              layer: "active",
+              scope: "realm",
+              title: "Realm-wide canary",
+              source: "guardian",
+              managed: true,
+              status: "active",
+              target: "Realm-wide",
+              config: [],
+              notAfter: null,
+              ttlLabel: "Persistent",
+              ttlPct: 100,
+              catches24h: 0,
+            },
+            {
               id: `cli-wire:office:freeze-egress:${validAnchorId}`,
               nodeId: "n-ws-ops-02",
               nodeName: "ws-ops-02",
@@ -313,11 +332,11 @@ test.describe("capabilities, Defence, split MCP agents, and self-sufficient dial
               catches24h: 0,
             },
           ],
-          total: 2,
+          total: 3,
           page: 1,
           pageSize: 20,
-          counts: { all: 2, guardian: 1, cli: 1 },
-          layerCounts: { active: 2, host: 0 },
+          counts: { all: 3, guardian: 2, cli: 1 },
+          layerCounts: { active: 3, host: 0 },
           hostDefenseByNode: {},
         },
       }),
@@ -328,6 +347,16 @@ test.describe("capabilities, Defence, split MCP agents, and self-sufficient dial
     await expect(orphanSheet.getByText("Node is no longer active; per-node catches are unavailable.")).toBeVisible()
     await page.waitForTimeout(150)
     expect(unresolvedCatchesReqs).toBe(0)
+    await page.keyboard.press("Escape")
+    // Positive control: realm-wide binding (nodeId: "", scope: "realm") requests /defence/catches with realm and no node.
+    const realmCatchesReq = page.waitForRequest((r) => {
+      const u = new URL(r.url())
+      return u.pathname === "/api/guardian/defence/catches" && u.searchParams.get("realm") === "office" && !u.searchParams.has("node")
+    })
+    await list().getByRole("button", { name: /Realm-wide canary/ }).first().click()
+    await realmCatchesReq
+    const realmSheet = page.locator("[data-slot=sheet-content]")
+    await expect(realmSheet.getByText("Recent catches in realm")).toBeVisible()
     await page.keyboard.press("Escape")
     // Verify valid 58-char ANCHOR_ID overlay CLI binding renders its cliRemoveCmd.
     await list().getByRole("button", { name: /CLI freeze valid anchor/ }).first().click()

@@ -39,6 +39,33 @@ test.describe("Manage -> Integrations (PR 5)", () => {
     await page.getByRole("dialog").getByRole("button", { name: /Add connector/i }).click()
     await expect(viewOf("IdP connectors").getByText("okta-scim")).toBeVisible()
 
+    // syncConnector holds "Syncing…" only on the clicked row while the sibling row stays "Sync" & disabled.
+    const itemOf = (listName: string, name: string) =>
+      isMobile(page)
+        ? page.getByRole("list", { name: listName }).getByRole("listitem").filter({ hasText: name })
+        : page.locator("tbody tr").filter({ hasText: name })
+    let releaseSync: (() => void) | null = null
+    await page.route(/\/api\/guardian\/idp\/connectors\/[^/]+\/sync$/, async (route) => {
+      if (route.request().method() !== "POST") {
+        await route.continue()
+        return
+      }
+      await new Promise<void>((resolve) => {
+        releaseSync = resolve
+      })
+      await route.continue()
+    })
+    const contosoRow = itemOf("IdP connectors", "contoso-entra")
+    const oktaRow = itemOf("IdP connectors", "okta-scim")
+    await contosoRow.getByRole("button", { name: "Sync" }).click()
+    await expect(contosoRow.getByRole("button", { name: "Syncing…" })).toBeDisabled()
+    await expect(oktaRow.getByRole("button", { name: "Sync" })).toBeDisabled()
+    await expect(oktaRow.getByRole("button", { name: "Syncing…" })).toHaveCount(0)
+    await expect.poll(() => releaseSync).not.toBeNull()
+    releaseSync!()
+    await expect(contosoRow.getByRole("button", { name: "Sync" })).toBeEnabled()
+    await page.unroute(/\/api\/guardian\/idp\/connectors\/[^/]+\/sync$/)
+
     // Mobile card action buttons meet >= 44 px touch targets, and delete requires confirmation.
     if (isMobile(page)) {
       const syncBtn = viewOf("IdP connectors").getByRole("button", { name: "Sync" }).first()
@@ -86,7 +113,9 @@ test.describe("Manage -> Integrations (PR 5)", () => {
     await expect(confirmDelete.getByRole("button", { name: "Deleting…" })).toBeDisabled()
     await expect(confirmDelete.getByRole("button", { name: "Cancel" })).toBeDisabled()
     await page.keyboard.press("Escape")
+    await page.waitForTimeout(150)
     await expect(confirmDelete).toBeVisible()
+    await expect(confirmDelete).toHaveAttribute("data-open", "")
     const watchNoForwarderFlash = async (action: () => Promise<void>) => {
       await page.evaluate(() => {
         const w = window as unknown as { __sawForwarderFlash?: boolean; __flashObs?: MutationObserver }
@@ -120,7 +149,8 @@ test.describe("Manage -> Integrations (PR 5)", () => {
     await viewOf("Policy mappings").getByRole("button", { name: /Delete mapping / }).first().click()
     const mappingDialog = dialog(page, "Delete policy mapping")
     await expect(mappingDialog).toBeVisible()
-    await expect(mappingDialog).toContainText("Removes this mapping's compiled rules from its active target policy")
+    await expect(mappingDialog).toContainText("Refused with 409 if the target policy is paused (nothing removed, mapping kept).")
+    await expect(mappingDialog).toContainText("Otherwise removes this mapping's compiled rules from the active target policy; if no rules remain, deletes the policy when default-deny or created by this mapping (otherwise leaves an empty non-default-deny policy).")
     await expect(mappingDialog).toContainText("Cannot be undone")
     await expect(mappingDialog).not.toContainText("remain until replaced or removed")
     await watchNoForwarderFlash(() => mappingDialog.getByRole("button", { name: "Cancel" }).click())
@@ -132,6 +162,36 @@ test.describe("Manage -> Integrations (PR 5)", () => {
     await expect(linkDialog).toBeVisible()
     await expect(linkDialog.getByRole("button", { name: "Remove link" })).toBeVisible()
     await watchNoForwarderFlash(() => linkDialog.getByRole("button", { name: "Cancel" }).click())
+
+    // SIEM forwarders: export holds "Exporting…" while in flight, and delete opens/cancels cleanly.
+    await page.getByRole("tab", { name: "SIEM forwarders" }).click()
+    const sentinelRow = itemOf("SIEM forwarders", "sentinel-primary")
+    await expect(sentinelRow).toBeVisible()
+    let releaseExport: (() => void) | null = null
+    await page.route(/\/api\/guardian\/idp\/siem\/[^/]+\/export$/, async (route) => {
+      if (route.request().method() !== "POST") {
+        await route.continue()
+        return
+      }
+      await new Promise<void>((resolve) => {
+        releaseExport = resolve
+      })
+      await route.continue()
+    })
+    await sentinelRow.getByRole("button", { name: "Export now" }).click()
+    await expect(sentinelRow.getByRole("button", { name: "Exporting…" })).toBeDisabled()
+    await expect.poll(() => releaseExport).not.toBeNull()
+    releaseExport!()
+    await expect(sentinelRow.getByRole("button", { name: "Export now" })).toBeEnabled()
+    await page.unroute(/\/api\/guardian\/idp\/siem\/[^/]+\/export$/)
+
+    await sentinelRow.getByRole("button", { name: "Delete forwarder sentinel-primary" }).click()
+    const forwarderDialog = dialog(page, "Delete SIEM forwarder")
+    await expect(forwarderDialog).toBeVisible()
+    await expect(forwarderDialog).toContainText("sentinel-primary")
+    await forwarderDialog.getByRole("button", { name: "Cancel" }).click()
+    await expect(forwarderDialog).toHaveCount(0)
+    await expect(sentinelRow).toBeVisible()
   })
 
   test("auditor has read-only access without mutation buttons", async ({ page }) => {
