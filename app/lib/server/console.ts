@@ -143,8 +143,7 @@ export async function consoleInit(): Promise<SessionInit | { noRole: SessionUser
  * Whether the signed-in person is still to answer "Connect your AI": `GET
  * /auth/me`'s `onboarding`, asked at each full load until it says the person
  * answered, which the session then keeps for the rest of the sign-in. Only for
- * a role with an Agent page to come back to: an auditor has none, and a user's
- * is under Protect, so with Protect off neither is asked. Anything that stops
+ * a role with an Agent page to come back to (an auditor has none). Anything that stops
  * the read, or an answer the welcome step could not keep (`ONBOARDING_LATER`),
  * leaves the console as it is: the step is an offer, never a gate.
  */

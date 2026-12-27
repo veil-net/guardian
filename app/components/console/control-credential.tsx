@@ -31,19 +31,20 @@ import { useConsole, type RealmView } from "@/hooks/use-console"
 import type { ApiControlCredential } from "@/lib/guardian/api-types"
 import { ftime } from "@/lib/guardian/format"
 
-type ControlPower = "block" | "taint" | "subnets" | "policy" | "data"
+type ControlPower = "block" | "taint" | "subnets" | "policy" | "data" | "defense"
 
-/** Each permission as the console names it, and who may grant it: block, taint, policy and data an admin, subnets a manager. */
+/** Each permission as the console names it, and who may grant it: block, taint, policy, data and defense an admin, subnets a manager. */
 const POWER_META: Record<ControlPower, { label: string; what: string; admin: boolean }> = {
   block: { label: "Block", what: "conflux block and unblock", admin: true },
   taint: { label: "Compartments", what: "conflux taints", admin: true },
   subnets: { label: "Networks", what: "conflux subnets", admin: false },
   policy: { label: "Policy", what: "conflux policy-rules, quarantine, jit, kill-flows, rekey, …", admin: true },
   data: { label: "Data", what: "conflux data-acl and data-freeze", admin: true },
+  defense: { label: "Defence", what: "conflux active-defense, host-defense, and canary", admin: true },
 }
 
 const POWERS: { power: ControlPower; label: string; what: string; admin: boolean }[] = (
-  ["block", "taint", "subnets", "policy", "data"] as const
+  ["block", "taint", "subnets", "policy", "data", "defense"] as const
 ).map((power) => ({ power, ...POWER_META[power] }))
 
 const HOURS = [1, 4, 8, 24] as const
@@ -75,7 +76,7 @@ export function ControlCredentialCard({ r, issue = true, className }: { r: Realm
         ) : (
           <dl className="grid grid-cols-[7rem_minmax(0,1fr)] gap-x-3 gap-y-1.5 text-foreground">
             <dt className="text-muted-foreground">Permissions</dt>
-            <dd>Block, Compartments, Policy and Data (Admin) · Networks (Manager)</dd>
+            <dd>Block, Compartments, Policy, Data and Defence (Admin) · Networks (Manager)</dd>
             <dt className="text-muted-foreground">Validity</dt>
             <dd>1, 4, 8 or 24 hours</dd>
           </dl>

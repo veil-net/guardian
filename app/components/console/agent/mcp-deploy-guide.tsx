@@ -31,11 +31,9 @@ const MODE_COPY: Record<
     subtitle: string
     badge: string
     taskLabel: string
-    outputLabel: string
     outputHref: string
     outputCta: string
     schedule: string
-    clientSnippet: (mcpUrl: string) => string
     verifyHint: string
   }
 > = {
@@ -45,12 +43,9 @@ const MODE_COPY: Record<
       "Run an AI client over MCP to inspect cryptographic inventories, prioritize classical-to-PQC upgrades, and draft migration plans inside Discovery.",
     badge: "Discovery · PQC migration",
     taskLabel: "quantum-safety",
-    outputLabel: "Open Migration plan",
     outputHref: "/discover/plan",
     outputCta: "Migration plan",
     schedule: "Daily or weekly review",
-    clientSnippet: (mcpUrl) =>
-      `# Copy the authenticated client command from Setup below\n# Endpoint: ${mcpUrl}`,
     verifyHint:
       "After your client completes its first run, the check-in badge turns healthy and drafted recommendations appear in Discovery's plan and readiness reports.",
   },
@@ -60,12 +55,9 @@ const MODE_COPY: Record<
       "Connect an AI client over MCP to hunt overlay flow records, correlate canary and deception hits, and file prioritized findings inside Defence.",
     badge: "Defence · Intrusion detection",
     taskLabel: "hunt",
-    outputLabel: "Review Findings",
     outputHref: "/defence/agent?tab=findings",
     outputCta: "Findings",
     schedule: "Every 15–60 minutes",
-    clientSnippet: (mcpUrl) =>
-      `# Copy the authenticated client command from Setup below\n# Endpoint: ${mcpUrl}`,
     verifyHint:
       "Once the client checks in, run history populates under Runs and any anomalous sessions appear in Findings for operator review.",
   },
@@ -79,7 +71,6 @@ const MODE_COPY: Record<
 export function McpDeployGuide({ mode, className }: { mode: McpAgentMode; className?: string }) {
   const mcpUrl = useMcpUrl()
   const copy = MODE_COPY[mode]
-  const resolvedUrl = mcpUrl || "https://guardian.example.gov/mcp"
 
   const steps: GuideStep[] = [
     {
@@ -94,14 +85,15 @@ export function McpDeployGuide({ mode, className }: { mode: McpAgentMode; classN
       title: "Copy the MCP endpoint URL",
       summary: "Configure your client to connect over Streamable HTTP using this Guardian's MCP endpoint and OAuth or bearer credentials.",
       icon: <PlugIcon aria-hidden className="size-4" />,
-      command: resolvedUrl,
+      command: mcpUrl || undefined,
+      note: mcpUrl ? undefined : "Available once the Guardian URL is configured.",
     },
     {
       num: "03",
       title: "Connect and schedule your AI client",
       summary: `Register Guardian in Claude, Claude Code, ChatGPT, or any Streamable HTTP MCP client and schedule runs (${copy.schedule}).`,
       icon: <TerminalIcon aria-hidden className="size-4" />,
-      command: copy.clientSnippet(resolvedUrl),
+      note: "Use the client tabs in Setup below to copy the ready-to-run authenticated command for your client.",
     },
     {
       num: "04",

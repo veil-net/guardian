@@ -63,13 +63,31 @@ function Overview() {
   const { tiles, attention } = useOverview()
   const realms = g.realms.length
 
-  // With Network disabled, a machine joins as an observer from a sub-realm via Discover's dialog.
-  const observing = !g.caps.network
-  const commissionRealm = observing
-    ? g.realms.find((r) => r.depth > 0 && g.canOperateRealm(r.id))
-    : (g.realms.find((r) => r.depth > 0 && g.canOperateRealm(r.id)) ?? g.realms.find((r) => g.canOperateRealm(r.id)))
+  // With Network disabled, fall back to the next held section's commissioning action.
+  const observing = !g.caps.network && g.caps.discovery
+  const defenceFallback = !g.caps.network && !g.caps.discovery && g.caps.defense
+  const dataFallback = !g.caps.network && !g.caps.discovery && !g.caps.defense && g.caps.data
+  const commissionKind = g.caps.network
+    ? ("commission" as const)
+    : observing
+      ? ("commission-observer" as const)
+      : defenceFallback
+        ? ("commission-defence" as const)
+        : dataFallback
+          ? ("commission-data" as const)
+          : null
+  const commissionLabel = g.caps.network
+    ? "Commission node"
+    : observing
+      ? "Commission observer"
+      : defenceFallback
+        ? "Commission defence node"
+        : "Commission storage node"
+  const commissionRealm = g.caps.network
+    ? (g.realms.find((r) => r.depth > 0 && g.canOperateRealm(r.id)) ?? g.realms.find((r) => g.canOperateRealm(r.id)))
+    : g.realms.find((r) => r.depth > 0 && g.canOperateRealm(r.id)) ?? g.realms.find((r) => g.canOperateRealm(r.id))
   const openCommission = () =>
-    commissionRealm && g.openModal({ kind: observing ? "commission-observer" : "commission", realmId: commissionRealm.id })
+    commissionRealm && commissionKind && g.openModal({ kind: commissionKind, realmId: commissionRealm.id })
 
   return (
     <Page>
@@ -83,17 +101,17 @@ function Overview() {
               : `Security posture across ${realms === 1 ? "1 realm" : `all ${realms} realms`}.`
         }
       >
-        {g.can.discoverGlobal && (
+        {g.can.discoverGlobal && g.caps.discovery && (
           // The whole fleet's CBOM: a link, the browser saves what the API names. The phone keeps the one main action.
           <a href={allRealmsCbomHref(INVENTORY)} download className={cn(buttonVariants({ variant: "outline" }), "max-md:hidden")}>
             <DownloadIcon data-icon="inline-start" />
             Export CBOM
           </a>
         )}
-        {g.can.commission && commissionRealm && (
+        {g.can.commission && commissionRealm && commissionKind && (
           <Button onClick={openCommission}>
             <PlusIcon data-icon="inline-start" />
-            {observing ? "Commission observer" : "Commission node"}
+            {commissionLabel}
           </Button>
         )}
       </PageHeader>
@@ -123,9 +141,9 @@ function Overview() {
 const PRODUCT_ORDER: Record<string, number> = { Network: 0, Defence: 1, Data: 2, Discover: 3, Manage: 4, Audit: 5 }
 
 /**
- * A fleet item as a console with no Protect says it: a machine is an observer, opened in place or from Discover's
+ * A fleet item when Network is disabled: a machine is an observer, opened in place or from Discover's
  * list; a sub-realm's delegation leads to the observers it carries; the stack's own credential to Settings, an
- * admin's; refused renewals, whose record is Protect's, are read, not opened.
+ * admin's; refused renewals, whose record is Network's, are read, not opened.
  */
 const observed =
   (admin: boolean) =>
@@ -228,6 +246,7 @@ function useOverview(): { tiles: Tile[]; attention: AttentionItem[] } {
   if (defenceProduct) {
     const bindings = defence.data?.bindings ?? []
     const catches = defence.data?.catches ?? []
+    const totalCatches = defence.data?.totalCatches24h ?? catches.length
     const sensors = g.active.filter((n) => n.defense).length
     const criticalCatches = catches.filter((c) => c.severity === "critical").length
     tiles.push({
@@ -243,7 +262,7 @@ function useOverview(): { tiles: Tile[]; attention: AttentionItem[] } {
       context: !g.caps.defense
         ? "Not enabled on credential"
         : g.can.defenseRead
-          ? `${plural(bindings.length, "protection")} · ${catches.length} ${catches.length === 1 ? "catch" : "catches"} (24 h)`
+          ? `${plural(bindings.length, "protection")} · ${totalCatches} ${totalCatches === 1 ? "catch" : "catches"} (24 h)`
           : "Intrusion agent available",
       counts: g.caps.defense && g.can.defenseRead
         ? [

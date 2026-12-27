@@ -42,6 +42,8 @@ export interface ApiDefenceBinding {
 export interface ApiDefenceOverviewData {
   catches: ApiDefenceCatch[]
   bindings: ApiDefenceBinding[]
+  totalCatches24h: number
+  catchesByNode24h: Record<string, number>
 }
 
 const defenceKeys = {

@@ -1436,9 +1436,14 @@ function createFixtureBackend({ fresh = false }: FixtureStart = {}): FixtureBack
       ]
       const catches = allowed ? allCatches.filter((c) => allowed.has(c.realmId)) : allCatches
       const catchCountMap = new Map<string, number>()
+      const realmCatchCountMap = new Map<string, number>()
+      const catchesByNode24h: Record<string, number> = {}
       for (const c of catches) {
         const key = `${c.nodeId}:${c.mechanism}`
         catchCountMap.set(key, (catchCountMap.get(key) ?? 0) + 1)
+        const rKey = `${c.realmId}:${c.mechanism}`
+        realmCatchCountMap.set(rKey, (realmCatchCountMap.get(rKey) ?? 0) + 1)
+        catchesByNode24h[c.nodeId] = (catchesByNode24h[c.nodeId] ?? 0) + 1
       }
       const livePolicies = policiesApi.listActiveDefense(scopedRealms ?? null)
       const bindings = livePolicies.map((p) => {
@@ -1519,10 +1524,14 @@ function createFixtureBackend({ fresh = false }: FixtureStart = {}): FixtureBack
           notAfter: p.notAfter ?? null,
           ttlLabel,
           ttlPct,
-          catches24h: node ? (catchCountMap.get(`${node.id}:${p.kind}`) ?? 0) : 0,
+          catches24h: node
+            ? (catchCountMap.get(`${node.id}:${p.kind}`) ?? 0)
+            : p.targetNodeId === null
+              ? (realmCatchCountMap.get(`${p.realmId}:${p.kind}`) ?? 0)
+              : 0,
         }
       })
-      return { bindings, catches }
+      return { bindings, catches, totalCatches24h: catches.length, catchesByNode24h }
     }
 
     // Not ready is 503 with the same body, as the API answers it, so the console
@@ -1866,9 +1875,9 @@ function createFixtureBackend({ fresh = false }: FixtureStart = {}): FixtureBack
         !Array.isArray(powers) ||
         !powers.length ||
         new Set(powers).size !== powers.length ||
-        powers.some((p) => !["block", "taint", "subnets", "policy", "data"].includes(p as string))
+        powers.some((p) => !["block", "taint", "subnets", "policy", "data", "defense"].includes(p as string))
       )
-        throw new Refusal(400, "each value in powers must be one of the following values: block, taint, subnets, policy, data")
+        throw new Refusal(400, "each value in powers must be one of the following values: block, taint, subnets, policy, data, defense")
       const effectiveRole = caller.role === "scoped-manager" ? "manager" : fixtureRole(caller.role)
       const adminOnly = powers.filter((p) => p !== "subnets")
       if (effectiveRole !== "admin" && adminOnly.length) {

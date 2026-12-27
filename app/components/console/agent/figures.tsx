@@ -10,7 +10,7 @@ import { fday, plural } from "@/lib/guardian/format"
 import { readerDay, readerZone } from "@/hooks/use-findings"
 
 /**
- * The findings' figures as the Agent page and Protect's overview both show
+ * The findings' figures as the Intrusion Agent page shows them:
  * them: the open tile, the new tile and the chart of each day's findings by
  * severity, said once.
  */

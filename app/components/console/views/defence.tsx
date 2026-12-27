@@ -152,6 +152,8 @@ function DefenceOverviewInner() {
 
   const bindings = overview.data?.bindings ?? []
   const catches = overview.data?.catches ?? []
+  const totalCatches = overview.data?.totalCatches24h ?? catches.length
+  const catchesByNode = overview.data?.catchesByNode24h ?? {}
   const sensors = defenceNodesOf(g.active.map(g.nodeView))
   const criticalCatches = catches.filter((c) => c.severity === "critical").length
   const expiring = bindings.filter((b) => b.status === "expiring").length
@@ -188,7 +190,7 @@ function DefenceOverviewInner() {
       area: "24 h",
       label: "Caught probes",
       state: overview.error ? { error: overview.error.message } : overview.isPending ? "loading" : "ready",
-      figure: catches.length,
+      figure: totalCatches,
       context: criticalCatches ? `${plural(criticalCatches, "critical event")} caught` : "All probes contained",
       counts: [
         { key: "critical", tone: criticalCatches ? "bad" : "muted", n: criticalCatches, word: "critical" },
@@ -240,7 +242,7 @@ function DefenceOverviewInner() {
         <Card className="min-w-0 grow-999 basis-140 gap-0 py-0">
           <PanelHeader
             title="Recent catches"
-            meta={catches.length ? `${catchCount(catches.length)} in the last 24 h` : "No probes caught"}
+            meta={totalCatches ? `${catchCount(totalCatches)} in the last 24 h` : "No probes caught"}
             action={
               <Link href="/defence/agent" className={cn(linkText, "inline-flex items-center gap-1 text-xs font-medium")}>
                 <BotIcon aria-hidden className="size-3.5" />
@@ -302,7 +304,7 @@ function DefenceOverviewInner() {
             <ul className="divide-y">
               {sensors.map((n) => {
                 const nodeBindings = bindings.filter((b) => b.nodeId === n.id)
-                const nodeCatches = catches.filter((c) => c.nodeId === n.id)
+                const nodeCatchCount = catchesByNode[n.id] ?? catches.filter((c) => c.nodeId === n.id).length
                 const silent = g.telemetryOf(n).silent
                 return (
                   <li key={n.id}>
@@ -322,8 +324,8 @@ function DefenceOverviewInner() {
                             : "No active protections bound"}
                         </p>
                       </div>
-                      <Badge variant="outline" className={cn("shrink-0 tabular-nums", toneBadge[nodeCatches.length ? "warn" : "muted"])}>
-                        {catchCount(nodeCatches.length)}
+                      <Badge variant="outline" className={cn("shrink-0 tabular-nums", toneBadge[nodeCatchCount ? "warn" : "muted"])}>
+                        {catchCount(nodeCatchCount)}
                       </Badge>
                     </button>
                   </li>
@@ -582,6 +584,7 @@ function DefenceNodesInner() {
   const sensors = defenceNodesOf(g.active.map(g.nodeView))
   const bindings = overview.data?.bindings ?? []
   const catches = overview.data?.catches ?? []
+  const catchesByNode = overview.data?.catchesByNode24h ?? {}
   const openNode = openNodeId ? sensors.find((n) => n.id === openNodeId) ?? null : null
 
   return (
@@ -609,7 +612,7 @@ function DefenceNodesInner() {
           <ul aria-label="Defence nodes" className="divide-y md:hidden">
             {sensors.map((n) => {
               const nodeBindings = bindings.filter((b) => b.nodeId === n.id)
-              const nodeCatches = catches.filter((c) => c.nodeId === n.id)
+              const nodeCatchCount = catchesByNode[n.id] ?? catches.filter((c) => c.nodeId === n.id).length
               const silent = g.telemetryOf(n).silent
               return (
                 <li key={n.id}>
@@ -628,8 +631,8 @@ function DefenceNodesInner() {
                           : "Standby"}
                       </span>
                     </span>
-                    <Badge variant="outline" className={cn("shrink-0 tabular-nums", toneBadge[nodeCatches.length ? "warn" : "muted"])}>
-                      {catchCount(nodeCatches.length)}
+                    <Badge variant="outline" className={cn("shrink-0 tabular-nums", toneBadge[nodeCatchCount ? "warn" : "muted"])}>
+                      {catchCount(nodeCatchCount)}
                     </Badge>
                     <ChevronRightIcon aria-hidden className="size-4 shrink-0 text-muted-foreground" />
                   </button>
@@ -651,7 +654,7 @@ function DefenceNodesInner() {
               <TableBody>
                 {sensors.map((n) => {
                   const nodeBindings = bindings.filter((b) => b.nodeId === n.id)
-                  const nodeCatches = catches.filter((c) => c.nodeId === n.id)
+                  const nodeCatchCount = catchesByNode[n.id] ?? catches.filter((c) => c.nodeId === n.id).length
                   const silent = g.telemetryOf(n).silent
                   return (
                     <TableRow
@@ -685,7 +688,7 @@ function DefenceNodesInner() {
                         </span>
                       </TableCell>
                       <TableCell className={cn(tableCell, "text-right tabular-nums")}>
-                        {nodeCatches.length}
+                        {nodeCatchCount}
                       </TableCell>
                     </TableRow>
                   )
@@ -721,7 +724,7 @@ function DefenceNodeSheet({
 }) {
   const g = useConsole()
   const silent = g.telemetryOf(node).silent
-  const cliCmd = `conflux defense status --node ${node.name}`
+  const cliCmd = "conflux host-defense"
 
   return (
     <Sheet open onOpenChange={(open) => !open && onClose()}>
@@ -857,11 +860,16 @@ function AddProtectionDialog({
   const [kind, setKind] = React.useState<ProtectionKind>("tarpit")
   const [targetNodeId, setTargetNodeId] = React.useState("")
   const [honeypotNodeId, setHoneypotNodeId] = React.useState("")
+  const [honeypotPort, setHoneypotPort] = React.useState("2222")
+  const [dstPrefix, setDstPrefix] = React.useState("")
+  const [port, setPort] = React.useState("")
   const [ttlMinutes, setTtlMinutes] = React.useState(String(TTL_PRESETS[1]?.minutes ?? 240))
   const [detail, setDetail] = React.useState("")
   const [error, setError] = React.useState("")
 
   const create = useCreatePolicy(realmId)
+  const selectedRealm = realms.find((r) => r.id === realmId)
+  const realmCidr = selectedRealm?.cidr ?? ""
   const realmNodes = g.active.filter((n) => n.realm === realmId && !n.observer)
   const effectiveNodeId = kind === "canary" ? targetNodeId : targetNodeId || realmNodes[0]?.id || ""
   const honeypotOptions = realmNodes.filter((n) => n.id !== effectiveNodeId)
@@ -877,27 +885,44 @@ function AddProtectionDialog({
     e.preventDefault()
     setError("")
     const value = detail.trim()
+    const prefix = dstPrefix.trim()
+    const parsedPort = port.trim() ? Number(port.trim()) : 0
+    const parsedHpPort = Number(honeypotPort.trim())
 
     if (kind !== "canary" && !effectiveNodeId) {
       return setError("Select a target node for this protection.")
     }
-    if (kind === "tarpit" && value && utf8Bytes(value) > 256) {
-      return setError("Tarpit banner must be at most 256 bytes of UTF-8.")
+    if (kind === "tarpit") {
+      if (prefix && !isValidCidr(prefix)) return setError("Enter a valid destination CIDR prefix.")
+      if (port.trim() && (!Number.isInteger(parsedPort) || parsedPort < 1 || parsedPort > 65_535)) {
+        return setError("Port must be between 1 and 65535.")
+      }
+      if (value && utf8Bytes(value) > 256) return setError("Tarpit banner must be at most 256 bytes of UTF-8.")
     }
     if (kind === "freeze-egress" && value && utf8Bytes(value) > 256) {
       return setError("Freeze reason must be at most 256 bytes of UTF-8.")
     }
     if (kind === "mirage") {
-      const cidr = value || "10.20.0.240/28"
-      if (!isValidCidr(cidr)) return setError("Enter a valid decoy CIDR prefix (e.g. 10.20.0.240/28).")
+      const cidr = value || realmCidr
+      if (!cidr || !isValidCidr(cidr)) return setError("Enter a valid decoy CIDR prefix.")
     }
     if (kind === "canary") {
-      const cidr = value || "10.20.0.250/32"
-      if (!isValidCidr(cidr)) return setError("Enter a valid decoy CIDR prefix (e.g. 10.20.0.250/32).")
+      const cidr = value || realmCidr
+      if (!cidr || !isValidCidr(cidr)) return setError("Enter a valid decoy CIDR prefix.")
+      if (port.trim() && (!Number.isInteger(parsedPort) || parsedPort < 1 || parsedPort > 65_535)) {
+        return setError("Port must be between 1 and 65535.")
+      }
     }
     if (kind === "redirect") {
       if (!effectiveHoneypotId) return setError("Select a separate honeypot node in this realm.")
       if (effectiveHoneypotId === effectiveNodeId) return setError("Honeypot node must differ from the target node.")
+      if (!Number.isInteger(parsedHpPort) || parsedHpPort < 1 || parsedHpPort > 65_535) {
+        return setError("Honeypot port must be between 1 and 65535.")
+      }
+      if (prefix && !isValidCidr(prefix)) return setError("Enter a valid destination CIDR prefix.")
+      if (port.trim() && (!Number.isInteger(parsedPort) || parsedPort < 1 || parsedPort > 65_535)) {
+        return setError("Port must be between 1 and 65535.")
+      }
     }
 
     const mins = Number(ttlMinutes) || 240
@@ -907,15 +932,15 @@ function AddProtectionDialog({
       kind === "tarpit"
         ? {
             id: ruleId,
-            dstPrefix: "10.20.0.0/24",
-            portMin: 22,
-            portMax: 22,
+            dstPrefix: prefix || realmCidr,
+            portMin: parsedPort || 22,
+            portMax: parsedPort || 22,
             windowSize: 16,
             trickleIntervalMs: 2500,
             banner: value || "SSH-2.0-OpenSSH_8.9",
           }
         : kind === "mirage"
-          ? { id: ruleId, prefixes: [value || "10.20.0.240/28"] }
+          ? { id: ruleId, prefixes: [value || realmCidr] }
           : kind === "freeze-egress"
             ? {
                 id: ruleId,
@@ -924,15 +949,23 @@ function AddProtectionDialog({
                 allowPrefixes: [],
               }
             : kind === "redirect"
-              ? { id: ruleId, honeypotNodeId: effectiveHoneypotId, proto: 6 }
+              ? {
+                  id: ruleId,
+                  honeypotNodeId: effectiveHoneypotId,
+                  honeypotPort: parsedHpPort,
+                  dstPrefix: prefix,
+                  proto: 6,
+                  portMin: parsedPort,
+                  portMax: parsedPort,
+                }
               : {
                   rules: [
                     {
                       id: ruleId,
-                      dstPrefix: value || "10.20.0.250/32",
+                      dstPrefix: value || realmCidr,
                       proto: 6,
-                      portMin: 445,
-                      portMax: 445,
+                      portMin: parsedPort || 445,
+                      portMax: parsedPort || 445,
                       action: "banner",
                       banner: "SMB decoy",
                       autoQuarantine: true,
@@ -1056,50 +1089,130 @@ function AddProtectionDialog({
             )}
           </div>
           {kind === "redirect" ? (
-            <Field>
-              <FieldLabel htmlFor="dp-honeypot">Honeypot node</FieldLabel>
-              <NativeSelect
-                id="dp-honeypot"
-                value={effectiveHoneypotId}
-                onChange={(e) => {
-                  setHoneypotNodeId(e.target.value)
-                  setError("")
-                }}
-                className="w-full"
-              >
-                {honeypotOptions.length === 0 ? (
-                  <NativeSelectOption value="">No other node in realm</NativeSelectOption>
-                ) : (
-                  honeypotOptions.map((n) => (
-                    <NativeSelectOption key={n.id} value={n.id}>
-                      {n.name}
-                    </NativeSelectOption>
-                  ))
-                )}
-              </NativeSelect>
-            </Field>
+            <>
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                <Field>
+                  <FieldLabel htmlFor="dp-honeypot">Honeypot node</FieldLabel>
+                  <NativeSelect
+                    id="dp-honeypot"
+                    value={effectiveHoneypotId}
+                    onChange={(e) => {
+                      setHoneypotNodeId(e.target.value)
+                      setError("")
+                    }}
+                    className="w-full"
+                  >
+                    {honeypotOptions.length === 0 ? (
+                      <NativeSelectOption value="">No other node in realm</NativeSelectOption>
+                    ) : (
+                      honeypotOptions.map((n) => (
+                        <NativeSelectOption key={n.id} value={n.id}>
+                          {n.name}
+                        </NativeSelectOption>
+                      ))
+                    )}
+                  </NativeSelect>
+                </Field>
+                <Field>
+                  <FieldLabel htmlFor="dp-hp-port">Honeypot port</FieldLabel>
+                  <Input
+                    id="dp-hp-port"
+                    className="font-mono"
+                    inputMode="numeric"
+                    value={honeypotPort}
+                    onChange={(e) => {
+                      setHoneypotPort(e.target.value)
+                      setError("")
+                    }}
+                    placeholder="2222"
+                  />
+                </Field>
+              </div>
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                <Field>
+                  <FieldLabel htmlFor="dp-prefix">Destination CIDR (optional)</FieldLabel>
+                  <Input
+                    id="dp-prefix"
+                    className="font-mono"
+                    value={dstPrefix}
+                    onChange={(e) => {
+                      setDstPrefix(e.target.value)
+                      setError("")
+                    }}
+                    placeholder={realmCidr || "Any"}
+                  />
+                </Field>
+                <Field>
+                  <FieldLabel htmlFor="dp-port">Match port (optional)</FieldLabel>
+                  <Input
+                    id="dp-port"
+                    className="font-mono"
+                    inputMode="numeric"
+                    value={port}
+                    onChange={(e) => {
+                      setPort(e.target.value)
+                      setError("")
+                    }}
+                    placeholder="Any"
+                  />
+                </Field>
+              </div>
+            </>
           ) : (
-            <Field>
-              <FieldLabel htmlFor="dp-detail">{detailLabel}</FieldLabel>
-              <Input
-                id="dp-detail"
-                className="font-mono"
-                value={detail}
-                onChange={(e) => {
-                  setDetail(e.target.value)
-                  setError("")
-                }}
-                placeholder={
-                  kind === "tarpit"
-                    ? "SSH-2.0-OpenSSH_8.9"
-                    : kind === "mirage"
-                      ? "10.20.0.240/28"
-                      : kind === "freeze-egress"
-                        ? "Investigating anomalous egress"
-                        : "10.20.0.250/32"
-                }
-              />
-            </Field>
+            <>
+              {(kind === "tarpit" || kind === "canary") && (
+                <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                  {kind === "tarpit" && (
+                    <Field>
+                      <FieldLabel htmlFor="dp-prefix">Target CIDR (optional)</FieldLabel>
+                      <Input
+                        id="dp-prefix"
+                        className="font-mono"
+                        value={dstPrefix}
+                        onChange={(e) => {
+                          setDstPrefix(e.target.value)
+                          setError("")
+                        }}
+                        placeholder={realmCidr}
+                      />
+                    </Field>
+                  )}
+                  <Field>
+                    <FieldLabel htmlFor="dp-port">Port (optional)</FieldLabel>
+                    <Input
+                      id="dp-port"
+                      className="font-mono"
+                      inputMode="numeric"
+                      value={port}
+                      onChange={(e) => {
+                        setPort(e.target.value)
+                        setError("")
+                      }}
+                      placeholder={kind === "tarpit" ? "22" : "445"}
+                    />
+                  </Field>
+                </div>
+              )}
+              <Field>
+                <FieldLabel htmlFor="dp-detail">{detailLabel}</FieldLabel>
+                <Input
+                  id="dp-detail"
+                  className="font-mono"
+                  value={detail}
+                  onChange={(e) => {
+                    setDetail(e.target.value)
+                    setError("")
+                  }}
+                  placeholder={
+                    kind === "tarpit"
+                      ? "SSH-2.0-OpenSSH_8.9"
+                      : kind === "mirage" || kind === "canary"
+                        ? realmCidr
+                        : "Investigating anomalous egress"
+                  }
+                />
+              </Field>
+            </>
           )}
           {error && <ProblemText>{error}</ProblemText>}
           <DialogFooter>

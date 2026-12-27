@@ -133,7 +133,7 @@ function DeploymentAdminView() {
       by: "api",
       ...(g.rootRealm && g.can.protect && g.caps.network
         ? { link: { label: "Open guardian realm", href: `/network/realms/${encodeURIComponent(g.rootRealm.id)}` } }
-        : root && g.adopted && !genesisUp && g.can.commission
+        : root && g.adopted && !genesisUp && g.can.commission && g.caps.network
           ? { action: { label: "Commission genesis node", onClick: () => g.openModal({ kind: "commission", realmId: root.id }) } }
           : {}),
     },

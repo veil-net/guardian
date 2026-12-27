@@ -525,7 +525,7 @@ function AccountActions({ a, may, className }: { a: ApiAccount; may: Changeable;
 
 /**
  * The nodes in service they own, then those they commissioned that someone
- * else now owns. A revoked one is Protect's to list, and its revocation is in
+ * else now owns. A revoked one is Network's to list, and its revocation is in
  * their activity.
  */
 function Machines({ a }: { a: ApiAccount }) {

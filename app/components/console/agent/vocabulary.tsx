@@ -22,7 +22,7 @@ import { riskTone, type Tone } from "@/lib/guardian/tone"
 type Console = ReturnType<typeof useConsole>
 
 /**
- * How the Agent page, its finding sheet and Protect's overview say a finding:
+ * How the Intrusion Agent page and its finding sheet say a finding:
  * its severity, category, confidence and status in words and tones, and how a
  * task's check-ins stand.
  */

@@ -61,7 +61,6 @@ export function DiscoverAgentView() {
         <Page>
           <PageHeader title={PQC_TITLE} description={PQC_DESC} />
           <ProductPages product="discover" />
-          <McpDeployGuide mode="pqc" />
           <RoleRequired title="Admin role required">
             Enabling and managing the PQC Migration Agent requires the Admin role.
           </RoleRequired>

@@ -79,7 +79,7 @@ function formatGrantWhat(g: ApiJitGrant): string {
 }
 
 /**
- * Protect · Temporary access (offline JIT workflow):
+ * Network · Temporary access (offline JIT workflow):
  * - All eligible non-auditors submit requests; a peer must approve (strict
  *   separation of duties — self-approval and self-extension are blocked for
  *   every role, and there is no direct self-grant path).

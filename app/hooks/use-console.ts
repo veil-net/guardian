@@ -206,7 +206,7 @@ export function useOperator(options?: { poll?: boolean; includeOutsider?: boolea
       jitRead: isAdmin || isAuditorOnly || isManager || isUserOnly,
       /** Temporary access (JIT) approvals and direct grants (Admin + Manager operating a realm). */
       jitWrite: isAdmin || (role === "manager" && canOperateAnyRealm),
-      /** Admin-only honeypot redirect and promote-to-block (`node-control:write`). */
+      /** Admin-only honeypot redirect (`node-control:write`). */
       redirect: isAdmin,
       /** Data product nav visibility (Admin, Auditor, Manager, and owned-node-scoped User). */
       data: isAdmin || isAuditorOnly || isManager || isUserOnly,

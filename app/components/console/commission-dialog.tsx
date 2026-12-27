@@ -116,11 +116,9 @@ function CommissionForm({ overlay }: { overlay: CommissionOverlay }) {
     domain: "",
     path: DEFAULT_GENESIS_FALLBACK.path,
   })
-  // On by default: every node guardian commissions observes its traffic — its
-  // flow records and the PQC inventory, the API's `flows` — unless the operator
-  // says otherwise here. The block is seeded at enrolment, so this is the one
-  // place it is decided without editing the machine.
-  const [flows, setFlows] = React.useState(true)
+  // On by default when Discovery is held: every node guardian commissions observes
+  // its traffic unless turned off here or Discovery is not enabled.
+  const [flows, setFlows] = React.useState(g.caps.discovery)
   const [defense, setDefense] = React.useState(false)
   const [dataNode, setDataNode] = React.useState(false)
   const [dataZone, setDataZone] = React.useState("")
@@ -219,7 +217,7 @@ function CommissionForm({ overlay }: { overlay: CommissionOverlay }) {
           publicAddr: genesis ? f.pub.trim() : undefined,
           address: !genesis && !gateway ? f.addr.trim() || undefined : undefined,
           taints: genesis || !taints.length ? undefined : taints,
-          flows,
+          flows: g.caps.discovery ? flows : false,
           ...(defense && g.caps.defense ? { defense: true } : {}),
           ...(dataNode && g.caps.data
             ? {
@@ -519,19 +517,21 @@ function CommissionForm({ overlay }: { overlay: CommissionOverlay }) {
             </FieldLabel>
             <Input id="c-desc" {...field("desc")} placeholder="Location and responsible team" autoFocus />
           </Field>
-          <Field orientation="horizontal">
-            <Checkbox id="c-flows" checked={flows} onCheckedChange={(v) => setFlows(v === true)} />
-            <FieldContent>
-              <LabelWithInfo
-                htmlFor="c-flows"
-                infoLabel="About observing traffic"
-                info={`The node starts with conflux ${genesis ? "seed" : "up"} --observe. It records which services and applications the node reaches, on the host network and the overlay, never their content: flow records and the PQC inventory. To turn it off later, run conflux ${genesis ? "seed" : "up"} --no-observe on the node; to turn it on later, use the command the PQC inventory shows.`}
-              >
-                Observe traffic
-              </LabelWithInfo>
-              <FieldDescription>Auditors see its connections, traffic volume and quantum risk, never the content.</FieldDescription>
-            </FieldContent>
-          </Field>
+          {g.caps.discovery && (
+            <Field orientation="horizontal">
+              <Checkbox id="c-flows" checked={flows} onCheckedChange={(v) => setFlows(v === true)} />
+              <FieldContent>
+                <LabelWithInfo
+                  htmlFor="c-flows"
+                  infoLabel="About observing traffic"
+                  info={`The node starts with conflux ${genesis ? "seed" : "up"} --observe. It records which services and applications the node reaches, on the host network and the overlay, never their content: flow records and the PQC inventory. To turn it off later, run conflux ${genesis ? "seed" : "up"} --no-observe on the node; to turn it on later, use the command the PQC inventory shows.`}
+                >
+                  Observe traffic
+                </LabelWithInfo>
+                <FieldDescription>Auditors see its connections, traffic volume and quantum risk, never the content.</FieldDescription>
+              </FieldContent>
+            </Field>
+          )}
           {g.caps.defense && (
             <Field orientation="horizontal">
               <Checkbox id="c-defense" checked={defense} onCheckedChange={(v) => setDefense(v === true)} />

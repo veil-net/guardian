@@ -158,7 +158,7 @@ function Observers() {
             Commission observer
           </Button>
         ) : (
-          // An observer joins a sub-realm: an admin makes the first here, where Protect's Realms page may not be.
+          // An observer joins a sub-realm: an admin makes the first here, where Network's Realms page may be disabled.
           firstRealm && (
             <Button onClick={() => g.openModal({ kind: "new-realm" })}>
               <PlusIcon data-icon="inline-start" />

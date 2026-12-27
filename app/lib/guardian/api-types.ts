@@ -328,7 +328,7 @@ export interface ApiControlCredential {
   realmId: string
   /** The anchor guardian minted for it, as `conflux status` prints it. */
   anchorId: string
-  powers: ("block" | "taint" | "subnets" | "policy" | "data")[]
+  powers: ("block" | "taint" | "subnets" | "policy" | "data" | "defense")[]
   /** The compartment it is issued in, which nobody else's contains. */
   taint: string
   notAfter: string
@@ -2074,11 +2074,6 @@ export interface ApiSimulationResult {
   reason: string
   trace: ApiSimulationTraceEntry[]
   shadowedRules: ApiShadowedRule[]
-}
-
-export interface ApiPromoteToBlockResult {
-  blocked: ApiBlocked
-  policy: ApiPolicy
 }
 
 export type ApiJitGrantStatus = "pending" | "active" | "denied" | "revoked" | "expired"
