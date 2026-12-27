@@ -12,7 +12,9 @@ import { OTLP_BODY_LIMIT } from './otlp.body';
 import {
   MAX_ADDRESS_SAMPLE,
   MAX_OFFERED,
+  MAX_PAYLOAD_SAMPLE,
   MAX_PORT_SAMPLE,
+  MAX_PROBE_DETAIL,
   OFFERED_COUNT,
   OFFERED_LISTS,
   TCP_FLAGS,
@@ -686,6 +688,8 @@ describe('the collector’s batches to the API', () => {
       'anchor.refused.destination': quoted,
       'anchor.refused.rule_id': quoted,
       'anchor.refused.grant_id': quoted,
+      'anchor.refused.probe_detail': QUOTED(MAX_PROBE_DETAIL),
+      'anchor.refused.payload_sample': QUOTED(MAX_PAYLOAD_SAMPLE),
     });
     expect(
       exporterBytes(

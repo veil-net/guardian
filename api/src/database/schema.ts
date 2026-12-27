@@ -1590,6 +1590,10 @@ export const refusalRecords = pgTable(
     /** Policy and JIT attribution from `anchor.refused.{rule_id,grant_id}`. */
     ruleId: text('rule_id'),
     grantId: text('grant_id'),
+    /** First-seen bounded forensic summary (<= 128 B) of what the attacker tried (`anchor.refused.probe_detail`). */
+    probeDetail: text('probe_detail'),
+    /** First-seen bounded sanitized attacker payload (<= 512 B) of what the attacker sent (`anchor.refused.payload_sample`). */
+    payloadSample: text('payload_sample'),
     /** The stage's overflow row: what found no room among the minute's 4,096 keys. */
     overflow: boolean('overflow').notNull().default(false),
     /** How many over the minute. */

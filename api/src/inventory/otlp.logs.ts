@@ -256,6 +256,10 @@ export interface Refusal {
   /** Policy and JIT attribution (`anchor.refused.{rule_id,grant_id}`). */
   ruleId: string | null;
   grantId: string | null;
+  /** First-seen bounded forensic summary (`anchor.refused.probe_detail`, <= 128 B). */
+  probeDetail: string | null;
+  /** First-seen bounded sanitized attacker payload (`anchor.refused.payload_sample`, <= 512 B). */
+  payloadSample: string | null;
   overflow: boolean;
   count: number;
   start: Date;
@@ -305,6 +309,9 @@ const KEY_EXCHANGES = new Set([
 const MAX_TEXT = 1024;
 const MAX_NAME = 255;
 const MAX_SHAPE = 128;
+/** Bounded refusal forensic fields (`anchor.refused.{probe_detail,payload_sample}`). */
+export const MAX_PROBE_DETAIL = 128;
+export const MAX_PAYLOAD_SAMPLE = 512;
 /** The most relays an overlay record's path is kept with. */
 const MAX_LIST = 128;
 /**
@@ -539,6 +546,8 @@ function refused(
     destination: text(`${R}destination`),
     ruleId: text(`${R}rule_id`),
     grantId: text(`${R}grant_id`),
+    probeDetail: bounded(a.get(`${R}probe_detail`), MAX_PROBE_DETAIL),
+    payloadSample: bounded(a.get(`${R}payload_sample`), MAX_PAYLOAD_SAMPLE),
     overflow: a.get(`${R}overflow`) === true,
     count: n,
     start: start <= end ? start : end,

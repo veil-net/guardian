@@ -316,6 +316,8 @@ function refusalRow(r: Refusal, realmId: string): NewRefusal {
     destination: r.destination,
     ruleId: r.ruleId,
     grantId: r.grantId,
+    probeDetail: r.probeDetail,
+    payloadSample: r.payloadSample,
     overflow: r.overflow,
     count: r.count,
     startTime: r.start,

@@ -1009,7 +1009,9 @@ describe('MCP: hunting intrusions', () => {
     for (const f of ['process', 'userName', 'unit']) {
       expect(row(probes, f)).toContain('*untrusted*');
     }
-    expect(row(refusals, 'destination')).toContain('*untrusted*');
+    for (const f of ['destination', 'probeDetail', 'payloadSample']) {
+      expect(row(refusals, f)).toContain('*untrusted*');
+    }
     // A finding cites them by a saved query: its records are flow records.
     expect(guide).toMatch(/cite[sd]? .*by a saved query/i);
   });

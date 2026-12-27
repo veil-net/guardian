@@ -745,6 +745,9 @@ NULL`) to `nodes`.
 (`tarpit`, `mirage`, `freeze-egress`, `redirect`) may store `not_after = NULL`
 for persistent protections (no data backfill required; `PoliciesService` renews
 their rolling 7-day wire lease automatically).
+`0028_refusal_probe_payload` adds nullable `probe_detail` and `payload_sample`
+text columns to `refusal_records` (instant metadata-only DDL; unique index and
+minute-bucket cardinality are unchanged).
 
 If you intentionally need to reset Guardian's database while preserving
 Keycloak and `secrets/guardian_credential`, export audit CSVs and dump audit

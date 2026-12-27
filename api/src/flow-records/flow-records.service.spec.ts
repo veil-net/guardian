@@ -711,6 +711,8 @@ describe('FlowRecordsService', () => {
         destination: null,
         rule_id: null,
         grant_id: null,
+        probe_detail: null,
+        payload_sample: null,
         overflow: false,
         count: 40,
         start_time: new Date(end - 60_000).toISOString(),
@@ -724,12 +726,14 @@ describe('FlowRecordsService', () => {
         destination: '[fd00:77::20]:22',
         rule_id: null,
         grant_id: null,
+        probe_detail: null,
+        payload_sample: null,
         overflow: false,
         count: 3,
       });
     });
 
-    it('keeps host_defense refusals with rule_id and grant_id attribution', async () => {
+    it('keeps host_defense refusals with rule_id, grant_id, probe_detail, and payload_sample', async () => {
       await ingest(
         batch([
           refusedRecord({
@@ -737,6 +741,8 @@ describe('FlowRecordsService', () => {
             'anchor.refused.reason': 'host-canary',
             'anchor.refused.rule_id': 'decoy-smb',
             'anchor.refused.grant_id': 'jit-99',
+            'anchor.refused.probe_detail': 'SMB tree connect \\\\IPC$ probe',
+            'anchor.refused.payload_sample': 'SMB2 NEGOTIATE 0x0311',
           }),
         ]),
       );
@@ -745,6 +751,8 @@ describe('FlowRecordsService', () => {
         reason: 'host-canary',
         rule_id: 'decoy-smb',
         grant_id: 'jit-99',
+        probe_detail: 'SMB tree connect \\\\IPC$ probe',
+        payload_sample: 'SMB2 NEGOTIATE 0x0311',
       });
     });
 

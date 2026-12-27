@@ -506,7 +506,16 @@ describe('FlowQueryService', () => {
     });
 
     it('searches the realm’s refusals, every refusal filter as SQL, and answers the fields asked for', async () => {
-      answer = [[11, '2026-12-13 11:59:00+00', 'knock', 40]];
+      answer = [
+        [
+          11,
+          '2026-12-13 11:59:00+00',
+          'knock',
+          40,
+          'GET /v2/keys/admin HTTP/1.1',
+          'GET /v2/keys/admin HTTP/1.1 Host: decoy',
+        ],
+      ];
       const page = await service().search(REALM, AGENT, {
         kind: 'refusals',
         stage: ['knock'],
@@ -515,12 +524,12 @@ describe('FlowQueryService', () => {
         peer: ['zvukrxk67n'],
         destination: ['[fd00:77::20]:22'],
         overflow: false,
-        fields: ['stage', 'count'],
+        fields: ['stage', 'count', 'probeDetail', 'payloadSample'],
       });
 
       const [{ text }] = selects();
       for (const part of [
-        'select "id", "end_time", "stage", "count" from "refusal_records"',
+        'select "id", "end_time", "stage", "count", "probe_detail", "payload_sample" from "refusal_records"',
         '"refusal_records"."realm_id" = $',
         '"refusal_records"."stage" in ($',
         '"refusal_records"."reason" in ($',
@@ -541,10 +550,12 @@ describe('FlowQueryService', () => {
             endTime: '2026-12-13T11:59:00.000Z',
             stage: 'knock',
             count: 40,
+            probeDetail: 'GET /v2/keys/admin HTTP/1.1',
+            payloadSample: 'GET /v2/keys/admin HTTP/1.1 Host: decoy',
           },
         ],
         next: null,
-        untrusted: ['destination'],
+        untrusted: ['destination', 'probeDetail', 'payloadSample'],
       });
     });
 

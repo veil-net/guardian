@@ -57,6 +57,8 @@ export const RECORD_UNTRUSTED = [
   'group',
   'details',
   'destination',
+  'probeDetail',
+  'payloadSample',
 ];
 /** A summary group's keys whose words anchor did not choose, of every kind. */
 export const GROUP_UNTRUSTED = [
@@ -171,6 +173,8 @@ export const REFUSAL_FIELDS = [
   'destination',
   'ruleId',
   'grantId',
+  'probeDetail',
+  'payloadSample',
   'overflow',
   'count',
   'startTime',
@@ -1114,6 +1118,8 @@ Ask \`search_flow_records\` or \`summarize_flow_records\` for \`kind: "refusals"
 | \`destination\` | *untrusted*: what it was for: an overlay address and port, an IPv4 address, what an order asked for |
 | \`ruleId\` | The policy rule ID that triggered the refusal, when attributed |
 | \`grantId\` | The JIT grant ID associated with the refusal, when attributed |
+| \`probeDetail\` | *untrusted*: first-seen bounded forensic summary (<= 128 B) of what the attacker tried |
+| \`payloadSample\` | *untrusted*: first-seen bounded sanitized attacker payload (<= 512 B) of what the attacker sent |
 | \`overflow\` | A stage's overflow row, past 4,096 keys a minute: it names only its stage |
 | \`count\` | How many were refused in the minute |
 | \`startTime\`, \`endTime\` | The minute; windows filter by \`endTime\` |

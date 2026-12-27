@@ -80,6 +80,12 @@ export interface DefenceCatch {
   detail: string;
   actionTaken: string;
   findingId: string | null;
+  stage: string;
+  reason: string | null;
+  ruleId: string | null;
+  count: number;
+  probeDetail: string | null;
+  payloadSample: string | null;
 }
 
 export interface DefenceBinding {
@@ -214,6 +220,8 @@ interface RefusalInput {
   sourceAddress: string | null;
   destination: string | null;
   ruleId: string | null;
+  probeDetail?: string | null;
+  payloadSample?: string | null;
   count: number;
   startTime: Date;
 }
@@ -1376,6 +1384,12 @@ function toDefenceCatch(
     detail: `Observed on ${nodeName ?? 'node'} targeting ${dst}${r.ruleId ? ` (rule ${r.ruleId})` : ''}.`,
     actionTaken: actionOf(mechanism, r.reason),
     findingId: null,
+    stage: r.stage,
+    reason: r.reason,
+    ruleId: r.ruleId,
+    count: r.count,
+    probeDetail: r.probeDetail ?? null,
+    payloadSample: r.payloadSample ?? null,
   };
 }
 
@@ -1622,6 +1636,8 @@ export class DefenceService {
               sourceAddress: refusalRecords.sourceAddress,
               destination: refusalRecords.destination,
               ruleId: refusalRecords.ruleId,
+              probeDetail: refusalRecords.probeDetail,
+              payloadSample: refusalRecords.payloadSample,
               count: refusalRecords.count,
               startTime: refusalRecords.startTime,
             })
@@ -1811,6 +1827,8 @@ export class DefenceService {
         sourceAddress: refusalRecords.sourceAddress,
         destination: refusalRecords.destination,
         ruleId: refusalRecords.ruleId,
+        probeDetail: refusalRecords.probeDetail,
+        payloadSample: refusalRecords.payloadSample,
         count: refusalRecords.count,
         startTime: refusalRecords.startTime,
       })

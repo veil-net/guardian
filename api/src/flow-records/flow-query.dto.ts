@@ -158,6 +158,8 @@ export const REFUSAL_FIELDS = [
   'destination',
   'ruleId',
   'grantId',
+  'probeDetail',
+  'payloadSample',
   'overflow',
   'count',
   'startTime',
@@ -216,11 +218,14 @@ export const PROBE_UNTRUSTED_FIELDS = [
 ] as const satisfies readonly ProbeField[];
 
 /**
- * A refusal's field whose words anchor may not have chosen: what it was for,
- * which for an order is what the order asked for.
+ * A refusal's fields whose words anchor may not have chosen: what it was for
+ * (for an order, what the order asked for) and the attacker-supplied probe
+ * summary and payload sample.
  */
 export const REFUSAL_UNTRUSTED_FIELDS = [
   'destination',
+  'probeDetail',
+  'payloadSample',
 ] as const satisfies readonly RefusalField[];
 
 /** What a summary of probe summaries groups by. */
