@@ -1681,3 +1681,137 @@ describe('IdP localReason recording and code-point-safe sanitizeReason', () => {
     expect(reason).toBe('a'.repeat(253));
   });
 });
+
+describe('IdP syncConnector externalDeviceId update', () => {
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  const actor = { subject: 'admin', username: 'admin', sourceAddr: null };
+  const config = {
+    getOrThrow: (k: string) => {
+      if (k === 'guardian.idpConnectors') return true;
+      throw new Error(k);
+    },
+  } as unknown as ConfigService;
+
+  it('updates externalDeviceId when non-degraded and non-null, keeping previous value when null or degraded', async () => {
+    const connector = {
+      id: '11111111-1111-4111-8111-111111111111',
+      name: 'corp-entra',
+      kind: 'entra',
+      enabled: true,
+      issuerUrl: null,
+      tenantId: 'tenant-1',
+      graphBaseUrl: 'https://graph.microsoft.com',
+      jwksUrl: null,
+      clientId: 'client-1',
+      sealedClientSecret: null,
+      sealedWebhookSecret: null,
+      sealedScimToken: null,
+      failMode: 'fail-open-offline',
+      autoQuarantineOnNonCompliant: true,
+      autoBlockOnRevoke: false,
+      autoRotateKeysOnRevoke: false,
+      syncIntervalMinutes: 15,
+      syncCursor: null,
+      lastSyncAt: null,
+      lastSyncStatus: 'never',
+      lastSyncError: null,
+      createdBySubject: 'admin',
+      createdByUsername: 'admin',
+      createdAt: new Date(),
+      updatedBySubject: 'admin',
+      updatedByUsername: 'admin',
+      updatedAt: new Date(),
+    } as unknown as IdpConnectorRow;
+
+    const link = {
+      id: '33333333-3333-4333-8333-333333333331',
+      connectorId: connector.id,
+      realmId: '44444444-4444-4444-8444-444444444444',
+      nodeId: '55555555-5555-4555-8555-555555555551',
+      anchorId: `anchor${'a'.repeat(51)}q`,
+      externalUserId: 'u-1',
+      externalDeviceId: 'dev-old',
+      upn: 'u1@example.com',
+      groups: [] as string[],
+      postureState: 'compliant' as const,
+      userDisabled: false,
+    };
+
+    let syncPayload: { degraded: boolean; externalDeviceId: string | null } = {
+      degraded: false,
+      externalDeviceId: 'dev-new',
+    };
+    jest.spyOn(idpAdapter, 'createIdpAdapter').mockReturnValue({
+      syncIdentities: () =>
+        Promise.resolve({
+          identities: [
+            {
+              externalUserId: 'u-1',
+              upn: 'u1@example.com',
+              externalDeviceId: syncPayload.externalDeviceId,
+              groups: [],
+              postureState: 'compliant',
+              userDisabled: false,
+            },
+          ],
+          nextCursor: null,
+          degraded: syncPayload.degraded,
+          error: syncPayload.degraded ? 'partial' : null,
+        }),
+    });
+
+    let call = 0;
+    const db = {
+      select: () => ({
+        from: (table: unknown) => ({
+          where: () => {
+            if (table === idpConnectors) {
+              return { limit: () => Promise.resolve([{ ...connector }]) };
+            }
+            const idx = call++;
+            if (idx % 3 === 0) return Promise.resolve([{ ...link }]);
+            return Promise.resolve([]);
+          },
+        }),
+      }),
+      update: (table: unknown) => ({
+        set: (patch: Record<string, unknown>) => ({
+          where: () => {
+            if (table === idpConnectors) {
+              return { returning: () => Promise.resolve([{ ...connector }]) };
+            }
+            Object.assign(link, patch);
+            return Promise.resolve(undefined);
+          },
+        }),
+      }),
+    } as unknown as Database;
+
+    const svc = new IdpService(
+      db,
+      config,
+      {} as SealService,
+      {} as PoliciesService,
+      {} as DataNodesService,
+      {
+        record: jest.fn(() => Promise.resolve()),
+      } as unknown as ControlEventsService,
+    );
+
+    await svc.syncConnector(connector.id, actor);
+    expect(link.externalDeviceId).toBe('dev-new');
+
+    // Non-degraded with null externalDeviceId keeps existing value.
+    syncPayload = { degraded: false, externalDeviceId: null };
+    await svc.syncConnector(connector.id, actor);
+    expect(link.externalDeviceId).toBe('dev-new');
+
+    // Degraded sync keeps existing value even if a device id is reported.
+    syncPayload = { degraded: true, externalDeviceId: 'dev-degraded' };
+    await svc.syncConnector(connector.id, actor);
+    expect(link.externalDeviceId).toBe('dev-new');
+  });
+});

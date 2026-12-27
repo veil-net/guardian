@@ -669,7 +669,7 @@ export class IdpService {
             : ident.postureState;
           const nextDeviceId = result.degraded
             ? link.externalDeviceId
-            : (link.externalDeviceId ?? ident.externalDeviceId);
+            : (ident.externalDeviceId ?? link.externalDeviceId);
           const nextGroups = ident.groups ?? link.groups;
           const nextDisabled = ident.userDisabled ?? link.userDisabled;
 
