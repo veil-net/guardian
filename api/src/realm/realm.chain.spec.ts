@@ -341,6 +341,80 @@ describe('RealmService.grantsFor', () => {
     expect(cache.has(activeRow.id)).toBe(false);
   });
 
+  it('does not re-insert into childGrantsCache if archive() completes while grants() is awaiting', async () => {
+    const DEFENSE = 1n << 22n;
+    const archivedRow = {
+      id: 'sub-race',
+      name: 'office-race',
+      parentRealmId: 'root-id',
+      status: 'archived',
+      archivedAt: new Date(),
+      chain: Buffer.from('chain-race').toString('base64'),
+    } as RealmRow;
+    const activeRow = {
+      ...archivedRow,
+      status: 'active',
+      archivedAt: null,
+    } as RealmRow;
+
+    const tx = {
+      select: jest
+        .fn()
+        .mockReturnValueOnce({
+          from: () => ({
+            where: () => ({
+              for: () => Promise.resolve([activeRow]),
+            }),
+          }),
+        })
+        .mockReturnValueOnce({
+          from: () => ({
+            where: () => Promise.resolve([{ count: 0 }]),
+          }),
+        }),
+      update: () => ({
+        set: () => ({
+          where: () => ({
+            returning: () => Promise.resolve([archivedRow]),
+          }),
+        }),
+      }),
+    };
+    const db = {
+      transaction: (run: (t: typeof tx) => unknown) => run(tx),
+    } as unknown as Database;
+    const inspectCredential = jest.fn(() =>
+      Promise.resolve({
+        links: [{ kind: CredentialLink_Kind.KIND_REALM, caps: DEFENSE }],
+      }),
+    );
+    const service = new RealmService(
+      db,
+      { inspectCredential } as unknown as AnchorClient,
+      {} as RealmChainVerifier,
+      {} as SealService,
+      {} as ConfigService,
+    );
+
+    let resolveGrants!: (g: Grants) => void;
+    jest.spyOn(service, 'grants').mockImplementation(
+      () =>
+        new Promise<Grants>((resolve) => {
+          resolveGrants = resolve;
+        }),
+    );
+
+    const pendingGrants = service.grantsFor(activeRow);
+    await service.archive(activeRow.id, 'admin');
+    resolveGrants(makeGrants(true));
+    await pendingGrants;
+
+    const cache = (
+      service as unknown as { childGrantsCache: Map<string, unknown> }
+    ).childGrantsCache;
+    expect(cache.has(activeRow.id)).toBe(false);
+  });
+
   it('evicts a rejected inspectCredential entry and retries cleanly on the next call', async () => {
     const DEFENSE = 1n << 22n;
     const inspectCredential = jest

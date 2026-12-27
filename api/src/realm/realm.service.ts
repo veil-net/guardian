@@ -100,6 +100,8 @@ export class RealmService {
     string,
     { chain: string; grants: Promise<Grants> }
   >();
+  /** Bumped on archive() so an in-flight grantsFor() never re-inserts a just-evicted sub-realm. */
+  private childCacheEpoch = 0;
 
   constructor(
     @Inject(DRIZZLE) private readonly db: Database,
@@ -742,6 +744,7 @@ export class RealmService {
     if (realm.parentRealmId === null) {
       return this.grants(realm);
     }
+    const epoch = this.childCacheEpoch;
     const rootGrants = await this.grants();
     let entry = this.childGrantsCache.get(realm.id);
     if (!entry || entry.chain !== realm.chain) {
@@ -754,12 +757,14 @@ export class RealmService {
           return grantsOf(realmLinks.map((link) => link.caps));
         });
       entry = { chain: realm.chain, grants: childPromise };
-      this.childGrantsCache.set(realm.id, entry);
-      childPromise.catch(() => {
-        if (this.childGrantsCache.get(realm.id)?.grants === childPromise) {
-          this.childGrantsCache.delete(realm.id);
-        }
-      });
+      if (epoch === this.childCacheEpoch) {
+        this.childGrantsCache.set(realm.id, entry);
+        childPromise.catch(() => {
+          if (this.childGrantsCache.get(realm.id)?.grants === childPromise) {
+            this.childGrantsCache.delete(realm.id);
+          }
+        });
+      }
     }
     const childGrants = await entry.grants;
     return POWERS.reduce((acc, power) => {
@@ -1160,6 +1165,7 @@ export class RealmService {
 
       return this.archiveLocked(tx, realm);
     });
+    this.childCacheEpoch += 1;
     this.childGrantsCache.delete(row.id);
     this.logger.log(`Archived realm ${row.name} for ${by}`);
 
