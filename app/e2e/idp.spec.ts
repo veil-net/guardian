@@ -88,6 +88,7 @@ test.describe("Manage -> Integrations (PR 5)", () => {
     // and dismissal is guarded while delete is in flight without flashing "Delete SIEM forwarder".
     expectRefusal(page, 409)
     let failOnce = true
+    let connectorRetryDeleteHits = 0
     let releaseDelete: (() => void) | null = null
     await page.route(/\/api\/guardian\/idp\/connectors\/[^/]+$/, async (route) => {
       if (route.request().method() !== "DELETE") {
@@ -99,6 +100,7 @@ test.describe("Manage -> Integrations (PR 5)", () => {
         await route.fulfill({ status: 409, json: { statusCode: 409, message: "Connector delete conflict" } })
         return
       }
+      connectorRetryDeleteHits += 1
       await new Promise<void>((resolve) => {
         releaseDelete = resolve
       })
@@ -109,9 +111,14 @@ test.describe("Manage -> Integrations (PR 5)", () => {
     await confirmDelete.getByRole("button", { name: "Delete" }).click()
     await expect(confirmDelete.getByRole("alert")).toContainText("Connector delete conflict")
     await expect(confirmDelete).toBeVisible()
-    await confirmDelete.getByRole("button", { name: "Delete" }).click()
+    await confirmDelete.getByRole("button", { name: "Delete" }).evaluate((el: HTMLButtonElement) => {
+      el.click()
+      el.click()
+    })
     await expect(confirmDelete.getByRole("button", { name: "Deleting…" })).toBeDisabled()
     await expect(confirmDelete.getByRole("button", { name: "Cancel" })).toBeDisabled()
+    await expect.poll(() => releaseDelete).not.toBeNull()
+    expect(connectorRetryDeleteHits).toBe(1)
     await page.keyboard.press("Escape")
     await page.waitForTimeout(150)
     await expect(confirmDelete).toBeVisible()
@@ -149,19 +156,46 @@ test.describe("Manage -> Integrations (PR 5)", () => {
     await viewOf("Policy mappings").getByRole("button", { name: /Delete mapping / }).first().click()
     const mappingDialog = dialog(page, "Delete policy mapping")
     await expect(mappingDialog).toBeVisible()
-    await expect(mappingDialog).toContainText("Refused with 409 if the target policy is paused (nothing removed, mapping kept).")
-    await expect(mappingDialog).toContainText("Otherwise removes this mapping's compiled rules from the active target policy; if no rules remain, deletes the policy when default-deny or created by this mapping (otherwise leaves an empty non-default-deny policy).")
+    await expect(mappingDialog).toContainText("Refused if the target policy is paused (nothing removed, mapping kept).")
+    await expect(mappingDialog).toContainText("Otherwise removes this mapping's compiled rules from the active target policy; if no rules remain, deletes the policy unless it is explicitly default-allow and was created separately (in which case the empty policy stays).")
+    await expect(mappingDialog).not.toContainText("409")
     await expect(mappingDialog).toContainText("Cannot be undone")
     await expect(mappingDialog).not.toContainText("remain until replaced or removed")
     await watchNoForwarderFlash(() => mappingDialog.getByRole("button", { name: "Cancel" }).click())
 
-    // Identity link delete dialog uses "Remove link" action label.
+    // Identity link delete dialog uses "Remove link" / "Removing…" and guards double-click.
     await page.getByRole("tab", { name: "Identity links" }).click()
+    let linkDeleteHits = 0
+    let releaseLinkDelete: (() => void) | null = null
+    await page.route(/\/api\/guardian\/idp\/links\/[^/]+$/, async (route) => {
+      if (route.request().method() !== "DELETE") {
+        await route.continue()
+        return
+      }
+      linkDeleteHits += 1
+      await new Promise<void>((resolve) => {
+        releaseLinkDelete = resolve
+      })
+      await route.continue()
+    })
     await viewOf("Identity links").getByRole("button", { name: /Remove link for / }).first().click()
     const linkDialog = dialog(page, "Remove identity link")
     await expect(linkDialog).toBeVisible()
     await expect(linkDialog.getByRole("button", { name: "Remove link" })).toBeVisible()
-    await watchNoForwarderFlash(() => linkDialog.getByRole("button", { name: "Cancel" }).click())
+    await linkDialog.getByRole("button", { name: "Remove link" }).evaluate((el: HTMLButtonElement) => {
+      el.click()
+      el.click()
+    })
+    await expect(linkDialog.getByRole("button", { name: "Removing…" })).toBeDisabled()
+    await expect(linkDialog.getByRole("button", { name: "Deleting…" })).toHaveCount(0)
+    await expect.poll(() => releaseLinkDelete).not.toBeNull()
+    expect(linkDeleteHits).toBe(1)
+    await watchNoForwarderFlash(async () => {
+      releaseLinkDelete!()
+    })
+    await expect(viewOf("Identity links").getByText("alice@contoso.example")).toHaveCount(0)
+    expect(linkDeleteHits).toBe(1)
+    await page.unroute(/\/api\/guardian\/idp\/links\/[^/]+$/)
 
     // SIEM forwarders: export holds "Exporting…" while in flight, and delete opens/cancels cleanly.
     await page.getByRole("tab", { name: "SIEM forwarders" }).click()
