@@ -112,6 +112,8 @@ spec:
               value: own
             - name: GUARDIAN_INGRESS
               value: {{ if .Values.cloudflared.enabled }}"cloudflare"{{ else }}"direct"{{ end }}
+            - name: NODE_BASE
+              value: {{ .Values.image.nodeBase | default "node:26-trixie-slim" | quote }}
             - name: OIDC_CLIENT_ID
               value: guardian-app
             - name: OIDC_CLIENT_SECRET_FILE

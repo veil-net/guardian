@@ -140,6 +140,13 @@ docker run --rm -v "${REPO}:/repo:ro" -v "${WORK}:/out" -w /repo --entrypoint sh
     --set tls.issuerRef.name=internal-ca \
     --set secrets.guardianCredentialExistingSecret=guardian-credential \
     -s templates/cert-manager.yaml > /out/ip-v6.yaml
+
+  helm template guardian charts/guardian \
+    --set hostname=guardian.example.gov \
+    --set tls.issuerRef.name=letsencrypt-prod \
+    --set image.nodeBase=guardian/node-fips:24.24.0 \
+    --set secrets.guardianCredentialExistingSecret=guardian-credential \
+    -s templates/app.yaml > /out/app-fips.yaml
 '
 
 docker run --rm -i -v "${WORK}:/out:ro" "$PY_IMAGE" python3 - <<'PY'
@@ -623,6 +630,21 @@ for comp in ("keycloak", "api"):
     assert re.search(r"name: KC_BOOTSTRAP_ADMIN_USERNAME\n\s+value: \"custom-kc-admin\"", comp_docs[0]), (
         f"{comp} missing KC_BOOTSTRAP_ADMIN_USERNAME=custom-kc-admin"
     )
+
+# app Deployment renders NODE_BASE (default and overridden via image.nodeBase).
+app_docs = [
+    d for d in raw.split("\n---\n")
+    if re.search(r"^kind:\s*Deployment", d, re.M)
+    and re.search(r"  name: guardian-app$", d, re.M)
+]
+assert len(app_docs) == 1, f"expected 1 workload for app, got {len(app_docs)}"
+assert re.search(r'name: NODE_BASE\n\s+value: "node:26-trixie-slim"', app_docs[0]), (
+    "app Deployment missing default NODE_BASE=node:26-trixie-slim"
+)
+app_fips = open("/out/app-fips.yaml", encoding="utf-8").read()
+assert re.search(r'name: NODE_BASE\n\s+value: "guardian/node-fips:24\.24\.0"', app_fips), (
+    "app Deployment did not render overridden NODE_BASE=guardian/node-fips:24.24.0"
+)
 
 # guardian_seal_key must decode to exact 32-byte AES-256-GCM key.
 m_key = re.search(r"  guardian_seal_key: \"([^\"]+)\"", raw)
