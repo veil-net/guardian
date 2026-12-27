@@ -12,6 +12,7 @@ import { downloadCsv } from "@/components/console/csv"
 import { DataPager, usePager } from "@/components/console/data-pager"
 import { DataToolbar, narrowedBy, NoMatch, TableRefresh, TableSearch } from "@/components/console/data-toolbar"
 import { RequireCredential } from "@/components/console/first-run"
+import { RequireCapability } from "@/components/console/section-disabled"
 import { ALL_REALMS } from "@/components/console/inventory/vocabulary"
 import { NodeListItem } from "@/components/console/node-list"
 import {
@@ -72,19 +73,21 @@ const cell = tableCell
 
 export function NodesView() {
   const g = useConsole()
-  if (!g.can.protect)
-    return (
-      <Page>
-        <PageHeader title="Nodes" description="Commissioned nodes across your realms." />
-        <RoleRequired title="Manager or User role required">
-          Protect fleet operations are not part of the Auditor role.
-        </RoleRequired>
-      </Page>
-    )
   return (
-    <RequireCredential>
-      <Machines />
-    </RequireCredential>
+    <RequireCapability capability="network">
+      {!g.can.protect ? (
+        <Page>
+          <PageHeader title="Nodes" description="Commissioned nodes across your realms." />
+          <RoleRequired title="Manager or User role required">
+            Network fleet operations are not part of the Auditor role.
+          </RoleRequired>
+        </Page>
+      ) : (
+        <RequireCredential>
+          <Machines />
+        </RequireCredential>
+      )}
+    </RequireCapability>
   )
 }
 

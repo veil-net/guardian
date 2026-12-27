@@ -305,7 +305,7 @@ function NeedsAttention({ a, may }: { a: ApiAccount; may: Changeable }) {
     items.push({
       key: n.id,
       level: LEVEL[care.tone],
-      area: "Protect",
+      area: "Network",
       title: (
         <>
           <span className="font-mono font-medium">{n.name}</span>: {care.why.charAt(0).toLowerCase() + care.why.slice(1)}
@@ -558,7 +558,7 @@ function Machines({ a }: { a: ApiAccount }) {
         action={
           g.can.protect ? (
             <Link href={machinesHref({ owner: a.id })} className={cn(linkText, "text-xs font-medium")}>
-              Open in Protect
+              Open in Network
             </Link>
           ) : undefined
         }

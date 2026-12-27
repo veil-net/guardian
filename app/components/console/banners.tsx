@@ -32,7 +32,7 @@ export function ConsoleBanners() {
   const g = useConsole()
   const pathname = usePathname()
   const onHome = pathname === "/overview"
-  const onTree = onHome || pathname === "/protect" || pathname === "/protect/realms"
+  const onTree = onHome || pathname === "/network" || pathname === "/network/realms"
   const days = g.credential.days
   const checklist = useStackChecklist(onHome && g.can.realm)
   const bootstrapReplaced = !!checklist.data?.["bootstrap-admin"]

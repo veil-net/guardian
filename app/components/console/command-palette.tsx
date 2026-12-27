@@ -107,8 +107,8 @@ function Palette({ input, close }: { input: React.Ref<HTMLInputElement>; close: 
     close()
     fn()
   }
-  // With Protect off, a machine joins as an observer, in a sub-realm, from Discover's dialog.
-  const observing = !g.products.protect
+  // With Network disabled, a machine joins as an observer, in a sub-realm, from Discover's dialog.
+  const observing = !g.caps.network
   const commissionRealm = (
     observing
       ? g.realms.find((r) => r.depth > 0 && g.canOperateRealm(r.id))
@@ -149,7 +149,7 @@ function Palette({ input, close }: { input: React.Ref<HTMLInputElement>; close: 
           meta: plural(g.realmView(r).nodeCount, "node"),
           sub: r.cidr,
           group: "Realms" as const,
-          run: go(`/protect/realms/${encodeURIComponent(r.id)}`),
+          run: go(`/network/realms/${encodeURIComponent(r.id)}`),
         }))
       : []),
     ...(g.can.protect

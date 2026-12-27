@@ -3,7 +3,6 @@ import { CATEGORIES, SEVERITIES } from "@/components/console/agent/vocabulary"
 import { ACTIVE } from "@/hooks/use-findings"
 import { AGENT_TASKS } from "@/lib/guardian/agent-link"
 import type { AgentTask, FindingCategory, FindingSeverity, FindingStatus } from "@/lib/guardian/api-types"
-import { useSessionStore } from "@/stores/session"
 
 /** The tabs of the Agent page. */
 export type AgentTab = "findings" | "runs" | "setup"
@@ -52,7 +51,7 @@ export const parseAgent = (sp: URLSearchParams, realm: string): AgentParams => (
   task: AGENT_TASKS.find((t) => t === sp.get("task")) ?? "",
 })
 
-export const agentHref = (p: Partial<AgentParams>) => {
+export const agentHref = (p: Partial<AgentParams>, kind?: "pqc" | "intrusion") => {
   const q = new URLSearchParams()
   if (p.tab) q.set("tab", p.tab)
   if (p.status && p.status !== "active") q.set("status", p.status)
@@ -62,15 +61,16 @@ export const agentHref = (p: Partial<AgentParams>) => {
   if (p.finding) q.set("finding", p.finding)
   if (p.task) q.set("task", p.task)
   const s = q.toString()
-  return `${agentPath()}${s ? `?${s}` : ""}`
+  const resolved = kind ?? (p.task === "quantum-safety" ? "pqc" : "intrusion")
+  return `${agentPath(resolved)}${s ? `?${s}` : ""}`
 }
 
 /**
- * Where the Agent page is: in Protect, or in Discover when this deployment's
- * console shows no Protect. The settings are hydrated before any page draws,
- * and do not change while it runs.
+ * Where each split MCP agent page lives: PQC migration under Discovery, and
+ * intrusion detection under Defence.
  */
-export const agentPath = () => (useSessionStore.getState().settings.products.protect ? "/protect/agent" : "/discover/agent")
+export const agentPath = (kind: "pqc" | "intrusion" = "intrusion") =>
+  kind === "pqc" ? "/discover/agent" : "/defence/agent"
 
 /** A finding as the address names it: `realmId:id`. */
 export const findingRef = (realmId: string, id: string) => `${realmId}:${id}`

@@ -19,7 +19,6 @@ import dynamic from "next/dynamic"
 import { ListIcon, LocateFixedIcon, ZoomInIcon, ZoomOutIcon } from "lucide-react"
 import { cn } from "cn"
 
-import { findingTag, findingWords, SEVERITY_TONE, type FindingMark } from "@/components/console/agent/vocabulary"
 import { Segmented } from "@/components/console/primitives"
 import { Button } from "@/components/ui/button"
 import { Skeleton } from "@/components/ui/skeleton"
@@ -165,7 +164,6 @@ export function NetworkView({
   readings,
   controls,
   focus,
-  marks,
   className,
 }: {
   view: NetworkViewState
@@ -174,8 +172,6 @@ export function NetworkView({
   /** What the map's buttons turn and zoom. */
   controls: React.Ref<SceneControls>
   focus: string | null
-  /** Each node's worst open finding, where the role reads findings: its tag over its block and its panel say it. */
-  marks?: ReadonlyMap<string, FindingMark>
   className?: string
 }) {
   const g = useConsole()
@@ -210,24 +206,22 @@ export function NetworkView({
       .filter(({ n }) => !n.revoked)
       .map(({ n, t }) => {
         const light = nodeLight(n, t)
-        const m = marks?.get(n.id)
         return {
-        id: n.id,
-        realm: n.realm,
-        name: n.name,
-        anchor: n.anchor,
-        genesis: n.genesis,
-        ...light,
-        // A node with an open finding needs someone: its tag says so beside what its light says.
-        tag: [light.tag, m ? findingTag(m) : ""].filter(Boolean).join(" · "),
-        finding: m ? SEVERITY_TONE[m.severity] : null,
-        live: !t.silent,
-        cred: credShort(n),
-        credTone: n.credTone,
-        word: machineState(n, t).word,
-        meta: [t.silent ? "" : t.reach === "symmetric NAT" ? "relayed" : reachedText(t), credShort(n)].filter(Boolean).join(" · "),
-        relayed: !t.silent && t.reach === "symmetric NAT",
-        relay: t.silent ? 0 : t.relay,
+          id: n.id,
+          realm: n.realm,
+          name: n.name,
+          anchor: n.anchor,
+          genesis: n.genesis,
+          ...light,
+          // Keep node labels strictly operational — never overwrite with finding severities.
+          tag: light.tag,
+          live: !t.silent,
+          cred: credShort(n),
+          credTone: n.credTone,
+          word: machineState(n, t).word,
+          meta: [t.silent ? "" : t.reach === "symmetric NAT" ? "relayed" : reachedText(t), credShort(n)].filter(Boolean).join(" · "),
+          relayed: !t.silent && t.reach === "symmetric NAT",
+          relay: t.silent ? 0 : t.relay,
         }
       }),
     flows: flows.flows.map((f) => ({ node: f.node, peer: f.peer, bytes: f.bytes, client: f.client })),
@@ -256,7 +250,6 @@ export function NetworkView({
           uptime: t.silent ? null : t.uptime,
           conn: t.silent ? null : t.conn,
           peers: t.silent ? null : t.peers,
-          finding: findingWords(marks?.get(n.id)),
         },
       ])
   )

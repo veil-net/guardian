@@ -14,6 +14,7 @@ import { TileStrip, type Tile } from "@/components/console/figure-tiles"
 import { ALL_REALMS } from "@/components/console/inventory/vocabulary"
 import { RealmScope, useScopedParams } from "@/components/console/realm-scope"
 import { RequireCredential } from "@/components/console/first-run"
+import { RequireCapability } from "@/components/console/section-disabled"
 import { InfoTip } from "@/components/console/info-tip"
 import {
   dataPanel,
@@ -63,19 +64,21 @@ const cell = tableCell
 
 export function TelemetryView() {
   const g = useConsole()
-  if (!g.can.protect)
-    return (
-      <Page>
-        <PageHeader title="Telemetry" description="Live node connectivity and overlay traffic." />
-        <RoleRequired title="Manager or User role required">
-          Protect fleet operations are not part of the Auditor role.
-        </RoleRequired>
-      </Page>
-    )
   return (
-    <RequireCredential>
-      <Telemetry />
-    </RequireCredential>
+    <RequireCapability capability="network">
+      {!g.can.protect ? (
+        <Page>
+          <PageHeader title="Telemetry" description="Live node connectivity and overlay traffic." />
+          <RoleRequired title="Manager or User role required">
+            Network fleet operations are not part of the Auditor role.
+          </RoleRequired>
+        </Page>
+      ) : (
+        <RequireCredential>
+          <Telemetry />
+        </RequireCredential>
+      )}
+    </RequireCapability>
   )
 }
 
@@ -94,7 +97,7 @@ function Telemetry() {
       if (p.window !== "1h") q.set("window", p.window)
       if (p.top !== 25) q.set("top", String(p.top))
       const s = q.toString()
-      return `/protect/telemetry${s ? `?${s}` : ""}`
+      return `/network/telemetry${s ? `?${s}` : ""}`
     }
   )
   const realmId = params.realm || (g.rootRealm?.id ?? g.realms[0]?.id ?? "")
@@ -236,7 +239,7 @@ function Telemetry() {
           title={inBand.state === "withheld" ? "In-band telemetry is not permitted for this guardian" : "This realm's admin node did not start"}
         >
           {inBand.state === "withheld"
-            ? "This guardian's delegation does not grant CAPABILITY_TELEMETRY, so admin nodes cannot request telemetry. Nodes are read over OTLP only; a credential that grants telemetry enables it."
+            ? "This guardian's credential does not allow admin nodes to request telemetry directly. Nodes are read over OTLP only; refresh with a credential that grants telemetry access to enable direct polling."
             : `${inBand.reason ?? "No reason was given"}. It is retried on the next cycle.`}
         </Callout>
       )}

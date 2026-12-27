@@ -6,7 +6,7 @@ import { Card } from "@/components/ui/card"
 import { agentHref } from "@/components/console/agent/params"
 
 /** The Agent page's Setup, open at the plan and report's task. */
-export const planTaskSetup = () => agentHref({ tab: "setup", task: "quantum-safety" })
+export const planTaskSetup = () => agentHref({ tab: "setup", task: "quantum-safety" }, "pqc")
 
 /**
  * A way to set the agent up where it would add something: a title, one line

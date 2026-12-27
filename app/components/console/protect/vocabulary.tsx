@@ -152,7 +152,7 @@ export interface MachinesParams {
 }
 
 /** A realm's page. */
-export const realmHref = (id: string) => `/protect/realms/${encodeURIComponent(id)}`
+export const realmHref = (id: string) => `/network/realms/${encodeURIComponent(id)}`
 
 /** The Nodes page with these choices: what a link to it says. */
 export function machinesHref(p: Partial<MachinesParams>) {
@@ -161,5 +161,5 @@ export function machinesHref(p: Partial<MachinesParams>) {
   if (p.realm) q.set("realm", p.realm)
   if (p.owner) q.set("owner", p.owner)
   const s = q.toString()
-  return `/protect/nodes${s ? `?${s}` : ""}`
+  return `/network/nodes${s ? `?${s}` : ""}`
 }

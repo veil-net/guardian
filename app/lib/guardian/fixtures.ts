@@ -75,9 +75,27 @@ export const DEPLOYMENT: Deployment = {
   tls: "internal",
   nodeBase: "node:26-trixie-slim",
   ingress: "direct",
-  products: { protect: true, audit: true, data: true },
   control: "console",
-  powers: { telemetry: true, block: true, taint: true, subnets: true, policy: true, data: true },
+  powers: {
+    telemetry: true,
+    block: true,
+    taint: true,
+    subnets: true,
+    policy: true,
+    data: true,
+    defense: true,
+    discovery: true,
+    protect: true,
+    dataNode: true,
+  },
+  quotas: {
+    maxNodes: 50,
+    maxRealms: 5,
+    nodesUnlimited: false,
+    realmsUnlimited: false,
+    activeNodes: 11,
+    activeSubRealms: 3,
+  },
 }
 
 export const SESSION: Session = {
@@ -248,6 +266,8 @@ interface NodeOpts {
   dataZone?: string
   /** Optional read-only S3 gateway listen hint (never credentials). */
   dataS3Endpoint?: string
+  /** Commissioned with Defence sensor / active-defence purpose. */
+  defense?: boolean
   /** Stream-fallback listener settings for genesis nodes. */
   fb?: NodeFallback
 }
@@ -270,6 +290,7 @@ export function makeNode(realm: string, name: string, address: string | null, o:
     exit: o.exit ?? false,
     observer: o.obs ?? false,
     dataNode: o.dataNode ?? false,
+    defense: o.defense ?? false,
     dataZone: o.dataZone ?? null,
     dataS3Endpoint: o.dataS3Endpoint ?? null,
     fallback: realm === GUARDIAN_REALM_ID ? (o.fb ?? DEFAULT_GENESIS_FALLBACK) : null,
@@ -296,15 +317,15 @@ export const NODES: ConfluxNode[] = [
   N("g", "genesis-1", "10.0.0.1", { pub: "guardian.example.gov:4700", na: "2026-10-21T00:00:00Z", lr: "2026-09-21T02:10:00Z", ia: "2026-06-02T09:40:00Z", desc: "Primary bootstrap, colocated with the stack host." }),
   N("g", "genesis-2", "10.0.0.2", { pub: "gen2.example.gov:4700", na: "2026-10-21T00:00:00Z", lr: "2026-09-21T02:12:00Z", ia: "2026-06-02T09:44:00Z", desc: "Second site, separate uplink." }),
   N("g", "genesis-3", "10.0.0.3", { pub: "203.0.113.40:4700", na: "2026-10-20T00:00:00Z", lr: "2026-09-20T03:02:00Z", ia: "2026-06-03T11:00:00Z", desc: "Cloud relay for field units." }),
-  N("office", "gateway-1", "10.20.0.1", { na: "2026-10-20T00:00:00Z", desc: "conflux up --subnet 192.168.20.0/24" }),
+  N("office", "gateway-1", "10.20.0.1", { na: "2026-10-20T00:00:00Z", desc: "conflux up --subnet 192.168.20.0/24", defense: true }),
   N("office", "gateway-2", "10.20.0.50", { na: "2026-10-19T00:00:00Z", desc: "Pinned address — written into the site firewall.", ow: "m.hale" }),
   N("office", "ws-ops-01", "10.20.0.5", { na: "2026-10-18T00:00:00Z", lr: "2026-09-18T08:00:00Z", dataNode: true, dataZone: "site-a", dataS3Endpoint: "overlay:9000" }),
   N("office", "ws-ops-02", "10.20.0.6", { na: "2026-10-18T00:00:00Z", lr: "2026-09-18T08:03:00Z", dataNode: true, dataZone: "site-b", dataS3Endpoint: "overlay:9000" }),
   N("office", "ws-ops-03", "10.20.0.7", { na: "2026-09-27T00:00:00Z", lr: "2026-08-28T07:50:00Z", desc: "Has not renewed on its timer for 26 days." }),
   N("office", "ws-ops-04", "10.20.0.8", { na: "2026-10-17T00:00:00Z", lr: "2026-09-17T09:31:00Z", fl: false }),
-  N("field", "uplink-1", "10.30.0.1", { na: "2026-10-21T00:00:00Z", lr: "2026-09-21T12:00:00Z", desc: "Vehicle uplink over --uplink /dev/ttyUSB0:115200." }),
+  N("field", "uplink-1", "10.30.0.1", { na: "2026-10-21T00:00:00Z", lr: "2026-09-21T12:00:00Z", desc: "Vehicle uplink over --uplink /dev/ttyUSB0:115200.", defense: true }),
   N("field", "rugged-01", "10.30.0.10", { na: "2026-10-16T00:00:00Z", lr: "2026-09-16T06:20:00Z", dataNode: true, dataZone: "field-east", dataS3Endpoint: "overlay:9000" }),
-  N("field", "rugged-02", "10.30.0.11", { na: "2026-10-12T00:00:00Z", lr: "2026-09-12T15:45:00Z" }),
+  N("field", "rugged-02", "10.30.0.11", { na: "2026-10-12T00:00:00Z", lr: "2026-09-12T15:45:00Z", defense: true }),
   N("field", "rugged-03", "10.30.0.12", { na: "2026-09-29T00:00:00Z", lr: "2026-08-30T10:00:00Z" }),
   N("field", "rugged-04", "10.30.0.13", { na: "2026-09-12T00:00:00Z", lr: "2026-08-13T09:00:00Z", desc: "On a shelf since August. Will renew on its next start and keep its address." }),
   N("field", "rugged-05", "10.30.0.14", { na: "2026-09-30T00:00:00Z", lr: "2026-08-31T10:00:00Z", st: "revoked", ra: "2026-09-10T13:22:00Z", rb: "m.hale", desc: "Reported lost in transit." }),

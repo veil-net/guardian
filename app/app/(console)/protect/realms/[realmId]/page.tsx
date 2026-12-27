@@ -1,11 +1,12 @@
-import type { Metadata } from "next"
+import { redirectWithQuery, type RedirectSearchParams } from "@/lib/server/redirect"
 
-import { RealmView } from "@/components/console/views/realm"
-import { decodeSegment } from "@/lib/guardian/format"
-
-export const metadata: Metadata = { title: "Realm" }
-
-export default async function RealmPage({ params }: { params: Promise<{ realmId: string }> }) {
+export default async function ProtectRealmRedirectPage({
+  params,
+  searchParams,
+}: {
+  params: Promise<{ realmId: string }>
+  searchParams: RedirectSearchParams
+}) {
   const { realmId } = await params
-  return <RealmView realmId={decodeSegment(realmId)} />
+  await redirectWithQuery(`/network/realms/${encodeURIComponent(realmId)}`, searchParams)
 }

@@ -130,6 +130,7 @@ function toApiNode(n: ConfluxNode, realms: ApiRealm[]): ApiNode {
     exit: n.exit,
     observer: n.observer,
     dataNode: n.dataNode ?? false,
+    defense: n.defense ?? false,
     dataZone: n.dataZone ?? null,
     dataS3Endpoint: n.dataS3Endpoint ?? null,
     fallback: n.fallback,
@@ -172,6 +173,7 @@ const asConflux = (n: ApiNode): ConfluxNode => ({
   exit: n.exit,
   observer: n.observer,
   dataNode: n.dataNode ?? false,
+  defense: n.defense ?? false,
   dataZone: n.dataZone ?? null,
   dataS3Endpoint: n.dataS3Endpoint ?? null,
   fallback: n.fallback,
@@ -238,6 +240,8 @@ const EFFECTIVE_ROLES: Record<Role, readonly Role[]> = {
  */
 const ALLOWED: [method: string, path: RegExp, roles: readonly Role[]][] = [
   ["GET", pathOf("guardian"), ["user", "auditor"]],
+  ["POST", pathOf("guardian/renew"), ["admin"]],
+  ["GET", pathOf("defence/overview"), ["auditor", "manager"]],
   ["GET", pathOf("guardian/checklist"), ["admin"]],
   ["POST", pathOf("guardian/checklist/bootstrap-admin/replace"), ["admin"]],
   ["POST", pathOf("guardian/checklist/:id/attest"), ["admin"]],
@@ -962,7 +966,8 @@ function createFixtureBackend({ fresh = false }: FixtureStart = {}): FixtureBack
         (a === "agents" && method === "GET") ||
         (a === "audit" && method === "GET") ||
         ((a === "control-events" || a === "control-events.csv") && method === "GET") ||
-        (a === "data" && (id === "cluster" || id === "audit") && method === "GET")
+        (a === "data" && (id === "cluster" || id === "audit") && method === "GET") ||
+        (a === "defence" && id === "overview" && method === "GET")
       if (!allowedGlobal) {
         if (a !== "realms") throw new Refusal(403, "Forbidden resource")
         if (!id) {
@@ -1240,44 +1245,7 @@ function createFixtureBackend({ fresh = false }: FixtureStart = {}): FixtureBack
     }
 
     if (method === "GET" && a === "guardian" && !id) {
-      // The delegation above is an admin's to run and an auditor's to read: every manager gets the summary.
-      const scoped = isUserOnly || caller.role === "scoped-manager" || caller.role === "manager"
-      if (scoped) {
-        if (DEPLOYMENT.credential !== "adopted") {
-          return {
-            adopted: false,
-            nodeCredentialDays: DEPLOYMENT.nodeCredentialDays,
-            delegationDays: DEPLOYMENT.delegationDays,
-            renewalLeadDays: DEPLOYMENT.renewalLeadDays,
-            recordRetentionDays: DEPLOYMENT.recordRetentionDays,
-            credentialRefused: null,
-            credentialUnchecked: null,
-          }
-        }
-        return {
-          adopted: true,
-          nodeCredentialDays: DEPLOYMENT.nodeCredentialDays,
-          delegationDays: DEPLOYMENT.delegationDays,
-          renewalLeadDays: DEPLOYMENT.renewalLeadDays,
-          recordRetentionDays: DEPLOYMENT.recordRetentionDays,
-          credentialRefused: null,
-          credentialUnchecked: null,
-          guardianId: "",
-          guardianName: DEPLOYMENT.name,
-          realmId: "",
-          parent: "",
-          pathLen: 0,
-          notAfter: "",
-          severedAt: null,
-          renewal: "offline",
-          cut: DEPLOYMENT.cut,
-          lastRenewalAt: null,
-          lastRenewalError: null,
-          control: DEPLOYMENT.control,
-          powers: DEPLOYMENT.powers,
-        }
-      }
-      return {
+      const guardianStatus = (overrides: Record<string, unknown> = {}) => ({
         adopted: DEPLOYMENT.credential === "adopted",
         nodeCredentialDays: DEPLOYMENT.nodeCredentialDays,
         delegationDays: DEPLOYMENT.delegationDays,
@@ -1298,7 +1266,263 @@ function createFixtureBackend({ fresh = false }: FixtureStart = {}): FixtureBack
         lastRenewalError: DEPLOYMENT.lastRenewalError,
         control: DEPLOYMENT.control,
         powers: DEPLOYMENT.powers,
+        quotas: isUserOnly ? null : DEPLOYMENT.quotas,
+        ...overrides,
+      })
+
+      // The delegation above is an admin's to run and an auditor's to read: every manager gets the summary.
+      const scoped = isUserOnly || caller.role === "scoped-manager" || caller.role === "manager"
+      if (scoped) {
+        if (DEPLOYMENT.credential !== "adopted") {
+          return {
+            adopted: false,
+            nodeCredentialDays: DEPLOYMENT.nodeCredentialDays,
+            delegationDays: DEPLOYMENT.delegationDays,
+            renewalLeadDays: DEPLOYMENT.renewalLeadDays,
+            recordRetentionDays: DEPLOYMENT.recordRetentionDays,
+            credentialRefused: null,
+            credentialUnchecked: null,
+          }
+        }
+        return guardianStatus({
+          adopted: true,
+          credentialRefused: null,
+          credentialUnchecked: null,
+          guardianId: "",
+          realmId: "",
+          parent: "",
+          pathLen: 0,
+          notAfter: "",
+          severedAt: null,
+          renewal: "offline",
+          lastRenewalAt: null,
+          lastRenewalError: null,
+        })
       }
+      return guardianStatus()
+    }
+
+    if (method === "POST" && a === "guardian" && id === "renew") {
+      if (DEPLOYMENT.upstream === "offline") {
+        throw new Refusal(409, "Offline deployment: replace secrets/guardian_credential and restart the API.")
+      }
+      return {
+        adopted: true,
+        nodeCredentialDays: DEPLOYMENT.nodeCredentialDays,
+        delegationDays: DEPLOYMENT.delegationDays,
+        renewalLeadDays: DEPLOYMENT.renewalLeadDays,
+        recordRetentionDays: DEPLOYMENT.recordRetentionDays,
+        credentialRefused: null,
+        credentialUnchecked: null,
+        guardianId: DEPLOYMENT.guardianId,
+        guardianName: DEPLOYMENT.name,
+        realmId: realms.find((r) => r.depth === 0)?.realmId,
+        parent: DEPLOYMENT.parent,
+        pathLen: DEPLOYMENT.pathLen,
+        notAfter: DEPLOYMENT.credentialNotAfter ?? undefined,
+        severedAt: DEPLOYMENT.severedAt,
+        renewal: "online",
+        cut: false,
+        lastRenewalAt: new Date(getNow()).toISOString(),
+        lastRenewalError: null,
+        control: DEPLOYMENT.control,
+        powers: DEPLOYMENT.powers,
+        quotas: DEPLOYMENT.quotas,
+      }
+    }
+
+    if (method === "GET" && a === "defence" && id === "overview") {
+      if (isUserOnly) throw new Refusal(403, "Forbidden resource")
+      const now = getNow()
+      const at = (minsAgo: number) => new Date(now - minsAgo * 60_000).toISOString()
+      const allowed = scopedRealms ? new Set(scopedRealms) : null
+      const allCatches = [
+        {
+          id: "cat-101",
+          at: at(6),
+          nodeId: "n-gateway-1",
+          nodeName: "gateway-1",
+          realmId: "office",
+          mechanism: "canary" as const,
+          severity: "critical" as const,
+          sourceAddr: "10.20.0.44",
+          dst: "10.20.0.250:445",
+          proto: "TCP",
+          summary: "SMB NTLM negotiate probe hit decoy canary",
+          detail: "Peer attempted unauthenticated SMB2 negotiate against decoy share. Auto-quarantine triggered for 60 min.",
+          actionTaken: "Quarantined (60m)",
+          findingId: null,
+        },
+        {
+          id: "cat-102",
+          at: at(19),
+          nodeId: "n-gateway-1",
+          nodeName: "gateway-1",
+          realmId: "office",
+          mechanism: "tarpit" as const,
+          severity: "high" as const,
+          sourceAddr: "198.51.100.74",
+          dst: "10.20.0.1:2222",
+          proto: "TCP",
+          summary: "SSH credential scanner stalled in tarpit for 4m 18s",
+          detail: "OpenSSH-like banner trickled 142 bytes before remote scanner dropped TCP session.",
+          actionTaken: "Held & stalled",
+          findingId: null,
+        },
+        {
+          id: "cat-103",
+          at: at(42),
+          nodeId: "n-uplink-1",
+          nodeName: "uplink-1",
+          realmId: "field",
+          mechanism: "mirage" as const,
+          severity: "high" as const,
+          sourceAddr: "10.30.0.19",
+          dst: "10.30.0.240/28",
+          proto: "TCP",
+          summary: "Sequential port sweep probed 14 mirage hosts",
+          detail: "SYN scan swept ports 22, 80, 443, 3306, and 5432 across decoy range 10.30.0.240/28.",
+          actionTaken: "Captured & logged",
+          findingId: null,
+        },
+        {
+          id: "cat-104",
+          at: at(88),
+          nodeId: "n-gateway-1",
+          nodeName: "gateway-1",
+          realmId: "office",
+          mechanism: "host-defense" as const,
+          severity: "medium" as const,
+          sourceAddr: "192.168.20.118",
+          dst: "192.168.20.250:3389",
+          proto: "TCP",
+          summary: "Underlay RDP probe on host-defence decoy",
+          detail: "Internal subnet workstation sent RDP X.224 connection request to unassigned underlay decoy IP.",
+          actionTaken: "Blackholed + alert",
+          findingId: null,
+        },
+        {
+          id: "cat-105",
+          at: at(154),
+          nodeId: "n-rugged-02",
+          nodeName: "rugged-02",
+          realmId: "field",
+          mechanism: "canary" as const,
+          severity: "high" as const,
+          sourceAddr: "10.30.0.15",
+          dst: "10.30.0.11:22022",
+          proto: "TCP",
+          summary: "Unexpected SSH handshake to field canary port",
+          detail: "Single SSH client greeting recorded from field node; no valid key offered.",
+          actionTaken: "Alert raised",
+          findingId: null,
+        },
+        {
+          id: "cat-106",
+          at: at(235),
+          nodeId: "n-gateway-1",
+          nodeName: "gateway-1",
+          realmId: "office",
+          mechanism: "tarpit" as const,
+          severity: "medium" as const,
+          sourceAddr: "203.0.113.91",
+          dst: "10.20.0.1:2222",
+          proto: "TCP",
+          summary: "Automated banner grabber stalled for 1m 52s",
+          detail: "Remote scanner timed out after receiving 48 bytes from ssh-slow tarpit.",
+          actionTaken: "Held & stalled",
+          findingId: null,
+        },
+      ]
+      const catches = allowed ? allCatches.filter((c) => allowed.has(c.realmId)) : allCatches
+      const catchCountMap = new Map<string, number>()
+      for (const c of catches) {
+        const key = `${c.nodeId}:${c.mechanism}`
+        catchCountMap.set(key, (catchCountMap.get(key) ?? 0) + 1)
+      }
+      const livePolicies = policiesApi.listActiveDefense(scopedRealms ?? null)
+      const bindings = livePolicies.map((p) => {
+        const node = p.targetNodeId ? nodes.find((n) => n.id === p.targetNodeId) : undefined
+        const spec = p.spec as Record<string, unknown>
+        const asStr = (v: unknown, fb = "") => (typeof v === "string" && v.trim() ? v.trim() : fb)
+        const asNumStr = (v: unknown, fb = "") => (typeof v === "number" && Number.isFinite(v) ? String(v) : asStr(v, fb))
+        let target = "Realm-wide"
+        const config: { k: string; v: string }[] = []
+        if (p.kind === "tarpit") {
+          const pMin = asNumStr(spec.portMin)
+          const pMax = asNumStr(spec.portMax)
+          target = `${asStr(spec.dstPrefix, "0.0.0.0/0")}:${pMin && pMax && pMin !== pMax ? `${pMin}-${pMax}` : pMin || "any"}`
+          if (spec.mode) config.push({ k: "Mode", v: asStr(spec.mode) })
+          if (spec.banner) config.push({ k: "Banner", v: asStr(spec.banner) })
+          if (spec.trickleIntervalMs) config.push({ k: "Trickle", v: `${asNumStr(spec.trickleIntervalMs)} ms` })
+          if (spec.windowSize) config.push({ k: "Window", v: `${asNumStr(spec.windowSize)} bytes` })
+          if (spec.jitterPct) config.push({ k: "Jitter", v: `${asNumStr(spec.jitterPct)}%` })
+        } else if (p.kind === "mirage") {
+          const prefixes = Array.isArray(spec.prefixes) ? spec.prefixes.map(String) : []
+          target = prefixes.join(", ") || "Realm-wide"
+          if (spec.personaMix) config.push({ k: "Personas", v: asStr(spec.personaMix) })
+          if (spec.densityPct) config.push({ k: "Density", v: `${asNumStr(spec.densityPct)}%` })
+          if (Array.isArray(spec.ports) && spec.ports.length) config.push({ k: "Open ports", v: spec.ports.map(String).join(", ") })
+          if (spec.dnsZone) config.push({ k: "DNS zone", v: asStr(spec.dnsZone) })
+        } else if (p.kind === "canary") {
+          const rules = Array.isArray(spec.rules) ? (spec.rules as Record<string, unknown>[]) : []
+          const first = rules[0]
+          target = first ? `${asStr(first.dstPrefix, "decoy")}:${asNumStr(first.portMin, "any")}` : "Canary rule set"
+          config.push({ k: "Rules", v: String(rules.length) })
+          if (first?.action) config.push({ k: "Action", v: asStr(first.action) })
+          if (first?.autoQuarantine !== undefined) {
+            config.push({
+              k: "Auto-quarantine",
+              v: first.autoQuarantine ? `Yes · ${asNumStr(first.autoQuarantineTtlSec, "3600")} s` : "Alert only",
+            })
+          }
+        } else if (p.kind === "freeze-egress") {
+          const allowed = Array.isArray(spec.allowPrefixes) ? spec.allowPrefixes.map(String) : []
+          target = "Egress frozen"
+          config.push({ k: "Reason", v: asStr(spec.reason, "Containment") })
+          config.push({ k: "ICMP reply", v: spec.sendIcmp ? "Enabled" : "Silent drop" })
+          config.push({ k: "Allowlist", v: allowed.length ? allowed.join(", ") : "None" })
+        } else if (p.kind === "redirect") {
+          const rules = Array.isArray(spec.rules) ? (spec.rules as Record<string, unknown>[]) : []
+          const first = rules[0]
+          target = first ? asStr(first.dstPrefix, "Redirect rule") : asStr(spec.dstPrefix, "Redirect rule")
+          config.push({ k: "Honeypot port", v: asNumStr(first?.honeypotPort ?? spec.honeypotPort, "—") })
+          config.push({ k: "Fallback", v: asStr(first?.fallback ?? spec.fallback, "drop") })
+        }
+        let ttlLabel = "Persistent"
+        let ttlPct = 100
+        let expiring = false
+        if (p.notAfter) {
+          const rem = Date.parse(p.notAfter) - now
+          if (rem <= 0) {
+            ttlLabel = "Expired"
+            ttlPct = 0
+            expiring = true
+          } else {
+            const total = Math.max(1, Date.parse(p.notAfter) - Date.parse(p.createdAt))
+            ttlPct = Math.max(0, Math.min(100, Math.round((rem / total) * 100)))
+            const mins = Math.ceil(rem / 60_000)
+            ttlLabel = mins < 60 ? `Ends in ${mins}m` : mins < 1440 ? `Ends in ${Math.floor(mins / 60)}h ${mins % 60}m` : `Ends in ${Math.floor(mins / 1440)}d`
+            expiring = rem <= 30 * 60_000
+          }
+        }
+        return {
+          id: p.id,
+          nodeId: node?.id ?? "",
+          nodeName: node?.name ?? (p.targetKey ? p.targetKey.slice(0, 12) : "Realm-wide"),
+          realmId: p.realmId,
+          kind: p.kind,
+          title: p.name,
+          status: expiring ? "expiring" : "active",
+          target,
+          config,
+          notAfter: p.notAfter ?? null,
+          ttlLabel,
+          ttlPct,
+          catches24h: node ? (catchCountMap.get(`${node.id}:${p.kind}`) ?? 0) : 0,
+        }
+      })
+      return { bindings, catches }
     }
 
     // Not ready is 503 with the same body, as the API answers it, so the console
@@ -1976,10 +2200,13 @@ function createFixtureBackend({ fresh = false }: FixtureStart = {}): FixtureBack
           throw new Refusal(400, "An observer runs no anchor: it takes no gateway, exit or overlay IPv4 address.")
         if (observer && input.flows === false) throw new Refusal(400, "An observer records flows: they cannot be turned off for one.")
         const dataNode = input.dataNode === true
+        const defense = input.defense === true
         const dataZone = input.dataZone?.trim() || undefined
         const dataS3Endpoint = input.dataS3Endpoint?.trim() || undefined
         if (dataNode && observer)
           throw new Refusal(400, "An observer runs no anchor and cannot be commissioned as a dataNode.")
+        if (defense && observer)
+          throw new Refusal(400, "An observer runs no anchor and cannot be commissioned as a defence node.")
         if (!dataNode && (dataZone || dataS3Endpoint))
           throw new Refusal(400, "dataZone and dataS3Endpoint require dataNode: true.")
         if (dataZone) {
@@ -2084,6 +2311,7 @@ function createFixtureBackend({ fresh = false }: FixtureStart = {}): FixtureBack
             exit,
             obs: observer,
             dataNode,
+            defense,
             dataZone,
             dataS3Endpoint,
             fb: genesis ? (input.fallback ?? DEFAULT_GENESIS_FALLBACK) : undefined,

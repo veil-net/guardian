@@ -28,6 +28,7 @@ import {
 import { CopyButton } from "@/components/console/copy-button"
 import { DataToolbar } from "@/components/console/data-toolbar"
 import { RequireCredential } from "@/components/console/first-run"
+import { RequireCapability } from "@/components/console/section-disabled"
 import { ALL_REALMS } from "@/components/console/inventory/vocabulary"
 import {
   Loading,
@@ -97,9 +98,11 @@ function outcomeTone(outcome: string): Tone {
 
 export function DataAuditView() {
   return (
-    <RequireCredential>
-      <DataAudit />
-    </RequireCredential>
+    <RequireCapability capability="data">
+      <RequireCredential>
+        <DataAudit />
+      </RequireCredential>
+    </RequireCapability>
   )
 }
 

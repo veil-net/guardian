@@ -1,9 +1,5 @@
-import type { Metadata } from "next"
+import { redirectWithQuery, type RedirectSearchParams } from "@/lib/server/redirect"
 
-import { JitView } from "@/components/console/views/jit"
-
-export const metadata: Metadata = { title: "Temporary access" }
-
-export default function JitPage() {
-  return <JitView />
+export default async function ProtectJitRedirectPage({ searchParams }: { searchParams: RedirectSearchParams }) {
+  await redirectWithQuery("/network/jit", searchParams)
 }

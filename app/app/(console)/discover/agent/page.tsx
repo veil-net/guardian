@@ -1,13 +1,9 @@
 import type { Metadata } from "next"
-import { notFound } from "next/navigation"
 
-import { AgentView } from "@/components/console/views/agent"
-import { consoleProducts } from "@/lib/server/console"
+import { DiscoverAgentView } from "@/components/console/views/agent"
 
-export const metadata: Metadata = { title: "Agent" }
+export const metadata: Metadata = { title: "PQC Agent" }
 
-/** The Agent page comes to Discover only when the console shows no Protect, where it otherwise is. */
-export default async function DiscoverAgentPage() {
-  if ((await consoleProducts()).protect) notFound()
-  return <AgentView />
+export default function DiscoverAgentPage() {
+  return <DiscoverAgentView />
 }

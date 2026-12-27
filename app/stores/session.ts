@@ -36,7 +36,6 @@ const nobody: Pick<SessionState, "ready" | "mode" | "session" | "settings"> = {
     tls: "internal",
     nodeBase: "",
     ingress: "direct",
-    products: { protect: true, audit: true, data: true },
   },
 }
 

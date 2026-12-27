@@ -22,6 +22,7 @@ import { useAuditTests } from "@/hooks/use-audit"
 import { useCertificates } from "@/hooks/use-certificates"
 import { useConsole } from "@/hooks/use-console"
 import { useDataCluster } from "@/hooks/use-data"
+import { useDefenceOverview } from "@/hooks/use-defence"
 import { allRealmsCbomHref, useRealmInventories, type InventoryFilters } from "@/hooks/use-inventory"
 import { daysLeft, fdate, pct, plural } from "@/lib/guardian/format"
 import type { Tone } from "@/lib/guardian/tone"
@@ -62,8 +63,8 @@ function Overview() {
   const { tiles, attention } = useOverview()
   const realms = g.realms.length
 
-  // With Protect off, a machine joins as an observer, from a sub-realm: Discover's dialog.
-  const observing = !g.products.protect
+  // With Network disabled, a machine joins as an observer from a sub-realm via Discover's dialog.
+  const observing = !g.caps.network
   const commissionRealm = observing
     ? g.realms.find((r) => r.depth > 0 && g.canOperateRealm(r.id))
     : (g.realms.find((r) => r.depth > 0 && g.canOperateRealm(r.id)) ?? g.realms.find((r) => g.canOperateRealm(r.id)))
@@ -99,13 +100,17 @@ function Overview() {
 
       <TileStrip label="Posture" tiles={tiles} />
 
+      {!g.isUserOnly && g.can.readsEveryone && (
+        <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
+          <CredentialCard />
+          <PlatformCard />
+        </div>
+      )}
+
       <div className="flex flex-wrap items-start gap-4">
         <AttentionList items={attention} className="min-w-0 grow-999 basis-140" />
-        {/* A user sees what their nodes need: the platform is managers' and admins'; the realm credential, whose
-            dates only the stack's full status carries, an admin's and an auditor's. */}
-        {!g.isUserOnly && (
+        {!g.isUserOnly && !g.can.readsEveryone && (
           <div className="flex min-w-0 grow basis-80 flex-col gap-4">
-            {g.can.readsEveryone && <CredentialCard />}
             <PlatformCard />
           </div>
         )}
@@ -115,7 +120,7 @@ function Overview() {
 }
 
 /** Within a level, the fleet first: a node is what an operator acts on soonest. */
-const PRODUCT_ORDER: Record<string, number> = { Protect: 0, Data: 1, Discover: 2, Manage: 3, Audit: 4 }
+const PRODUCT_ORDER: Record<string, number> = { Network: 0, Defence: 1, Data: 2, Discover: 3, Manage: 4, Audit: 5 }
 
 /**
  * A fleet item as a console with no Protect says it: a machine is an observer, opened in place or from Discover's
@@ -125,7 +130,7 @@ const PRODUCT_ORDER: Record<string, number> = { Protect: 0, Data: 1, Discover: 2
 const observed =
   (admin: boolean) =>
   (x: AttentionItem): AttentionItem => {
-    if (x.area !== "Protect") return x
+    if (x.area !== "Network") return x
     if (x.onOpen) return { ...x, area: "Discover", action: "Open observer" }
     if (x.key === "credential")
       return admin ? { ...x, area: "Settings", action: "Open settings", href: "/settings" } : { ...x, area: "Settings", action: undefined, href: undefined }
@@ -148,8 +153,9 @@ function useOverview(): { tiles: Tile[]; attention: AttentionItem[] } {
   const product = (id: ProductId) => products.find((p) => p.id === id)
   const realmIds = g.realms.map((r) => r.id)
 
-  const inventory = useRealmInventories(realmIds, INVENTORY, { enabled: g.can.discover })
-  const dataCluster = useDataCluster("all", g.can.dataRead)
+  const inventory = useRealmInventories(realmIds, INVENTORY, { enabled: g.can.discover && g.caps.discovery })
+  const defence = useDefenceOverview(g.can.defenseRead && g.caps.defense)
+  const dataCluster = useDataCluster("all", g.can.dataRead && g.caps.data)
   const accounts = useAccounts(g.can.manage)
   const certificates = useCertificates({ enabled: g.can.manage, poll: false })
   const tests = useAuditTests(g.can.audit)
@@ -206,44 +212,80 @@ function useOverview(): { tiles: Tile[]; attention: AttentionItem[] } {
       key: "discover",
       area: discover.title,
       label: "Quantum readiness",
-      state: state(inventory.pending, inventory.error),
-      figure: cryptographic ? `${pct(s.safe, cryptographic)}%` : "—",
-      context: s.pairs ? `${s.safe} of ${cryptographic} cryptographic pairs` : "No traffic observed",
-      bar: s.pairs
+      state: !g.caps.discovery ? "ready" : state(inventory.pending, inventory.error),
+      figure: !g.caps.discovery ? "Off" : cryptographic ? `${pct(s.safe, cryptographic)}%` : "—",
+      context: !g.caps.discovery ? "Not enabled on credential" : s.pairs ? `${s.safe} of ${cryptographic} cryptographic pairs` : "No traffic observed",
+      bar: g.caps.discovery && s.pairs
         ? { label: `Risk mix: ${mix.map((m) => `${s[m.key]} ${m.word}`).join(", ")}`, parts: mix.map((m) => ({ key: m.key, value: s[m.key], tone: m.tone })) }
         : undefined,
-      counts: mix.slice(0, 3).map((m) => ({ key: m.key, tone: m.tone, n: s[m.key], word: m.word })),
+      counts: g.caps.discovery ? mix.slice(0, 3).map((m) => ({ key: m.key, tone: m.tone, n: s[m.key], word: m.word })) : [],
       action: { href: discover.href, label: "Open", name: discover.title },
     })
   }
 
-  // Protect: the fleet the console already holds, and what each node reports.
-  const protect = product("protect")
+  // Defence: active protections, defence sensors, and recent catches.
+  const defenceProduct = product("defence")
+  if (defenceProduct) {
+    const bindings = defence.data?.bindings ?? []
+    const catches = defence.data?.catches ?? []
+    const sensors = g.active.filter((n) => n.defense).length
+    const criticalCatches = catches.filter((c) => c.severity === "critical").length
+    tiles.push({
+      key: "defence",
+      area: defenceProduct.title,
+      label: "Active defence",
+      state: !g.caps.defense
+        ? "ready"
+        : !g.can.defenseRead
+          ? "ready"
+          : state(defence.isPending, defence.error),
+      figure: !g.caps.defense ? "Off" : g.can.defenseRead ? sensors : "—",
+      context: !g.caps.defense
+        ? "Not enabled on credential"
+        : g.can.defenseRead
+          ? `${plural(bindings.length, "protection")} · ${catches.length} ${catches.length === 1 ? "catch" : "catches"} (24 h)`
+          : "Intrusion agent available",
+      counts: g.caps.defense && g.can.defenseRead
+        ? [
+            { key: "critical", tone: criticalCatches ? "bad" : "muted", n: criticalCatches, word: "critical" },
+            { key: "bindings", tone: bindings.length ? "ok" : "muted", n: bindings.length, word: "active rules" },
+          ]
+        : [],
+      action: { href: defenceProduct.href, label: "Open", name: defenceProduct.title },
+    })
+  }
+
+  // Network: the fleet the console already holds, and what each node reports.
+  const network = product("network")
   const views = g.active.map(g.nodeView).sort((a, b) => a.days - b.days)
   const expired = views.filter((n) => n.days < 0)
   const expiring = views.filter((n) => n.days >= 0 && n.days <= 7)
-  if (protect) {
+  if (network) {
     const reporting = g.active.filter((n) => !g.telemetryOf(n).silent).length
     const blocks = g.realms.reduce((sum, r) => sum + g.blocksOf(r.id).blocks.length, 0)
     tiles.push({
-      key: "protect",
-      area: protect.title,
+      key: "network",
+      area: network.title,
       label: "Fleet",
-      figure: reporting,
-      context: `of ${plural(g.active.length, "node")} reporting`,
-      bar: {
-        label: `${reporting} reporting, ${g.active.length - reporting} not reporting`,
-        parts: [
-          { key: "reporting", value: reporting, tone: "ok" },
-          { key: "silent", value: g.active.length - reporting, tone: "muted" },
-        ],
-      },
-      counts: [
-        { key: "expired", tone: "bad", n: expired.length, word: "expired" },
-        { key: "expiring", tone: "warn", n: expiring.length, word: expiring.length === 1 ? "expires within 7 days" : "expire within 7 days" },
-        { key: "blocked", tone: "muted", n: blocks, word: "blocked" },
-      ],
-      action: { href: protect.href, label: "Open", name: protect.title },
+      figure: !g.caps.network ? "Off" : reporting,
+      context: !g.caps.network ? "Not enabled on credential" : `of ${plural(g.active.length, "node")} reporting`,
+      bar: g.caps.network
+        ? {
+            label: `${reporting} reporting, ${g.active.length - reporting} not reporting`,
+            parts: [
+              { key: "reporting", value: reporting, tone: "ok" },
+              { key: "silent", value: g.active.length - reporting, tone: "muted" },
+            ],
+          }
+        : undefined,
+      counts: g.caps.network
+        ? [
+            { key: "expired", tone: "bad", n: expired.length, word: "expired" },
+            { key: "expiring", tone: "warn", n: expiring.length, word: expiring.length === 1 ? "expires within 7 days" : "expire within 7 days" },
+            { key: "blocked", tone: "muted", n: blocks, word: "blocked" },
+          ]
+        : [],
+      action: { href: network.href, label: "Open", name: network.title },
     })
   }
 
@@ -252,10 +294,10 @@ function useOverview(): { tiles: Tile[]; attention: AttentionItem[] } {
       attention.push({
         key: `machines:${level}`,
         level,
-        area: "Protect",
+        area: "Network",
         title: many,
         action: "View nodes",
-        href: "/protect/nodes?filter=expiring",
+        href: "/network/nodes?filter=expiring",
       })
     else list.forEach((n) => attention.push(one(n)))
   }
@@ -265,7 +307,7 @@ function useOverview(): { tiles: Tile[]; attention: AttentionItem[] } {
     (n) => ({
       key: `node:${n.id}`,
       level: "critical",
-      area: "Protect",
+      area: "Network",
       title: (
         <>
           <b className="font-mono font-medium">{n.name}</b>: credential expired {plural(-n.days, "day")} ago
@@ -285,7 +327,7 @@ function useOverview(): { tiles: Tile[]; attention: AttentionItem[] } {
     (n) => ({
       key: `node:${n.id}`,
       level: "high",
-      area: "Protect",
+      area: "Network",
       title: (
         <>
           <b className="font-mono font-medium">{n.name}</b>: credential expires in {plural(n.days, "day")}
@@ -305,15 +347,15 @@ function useOverview(): { tiles: Tile[]; attention: AttentionItem[] } {
     attention.push({
       key: "credential",
       level: clockLevel(g.credential.days),
-      area: "Protect",
+      area: "Network",
       title:
         g.credential.days < 0
           ? `Guardian realm credential expired ${plural(-g.credential.days, "day")} ago`
           : `Guardian realm credential expires in ${plural(g.credential.days, "day")}`,
       sub: g.renewal.said,
       due: dueIn(g.credential.days),
-      action: "Open Protect",
-      href: "/protect",
+      action: "Open Network",
+      href: "/network",
     })
   // A realm's delegation is its managers' to watch: a user's overview has their nodes alone.
   for (const r of g.isUserOnly ? [] : g.realms) {
@@ -323,7 +365,7 @@ function useOverview(): { tiles: Tile[]; attention: AttentionItem[] } {
     attention.push({
       key: `realm:${r.id}`,
       level: clockLevel(v.days),
-      area: "Protect",
+      area: "Network",
       title: (
         <>
           <b className="font-mono font-medium">{r.name}</b>:{" "}
@@ -334,7 +376,7 @@ function useOverview(): { tiles: Tile[]; attention: AttentionItem[] } {
       due: dueIn(v.days),
       action: "Open realm",
       name: r.name,
-      href: `/protect/realms/${encodeURIComponent(r.id)}`,
+      href: `/network/realms/${encodeURIComponent(r.id)}`,
     })
   }
 
@@ -342,11 +384,11 @@ function useOverview(): { tiles: Tile[]; attention: AttentionItem[] } {
     attention.push({
       key: "refused",
       level: "high",
-      area: "Protect",
+      area: "Network",
       title: `${plural(g.refused24, "renewal")} refused in the last 24 h`,
       sub: "Reasons are in the renewal record.",
       action: "View renewals",
-      href: "/protect/renewals?outcome=refused",
+      href: "/network/renewals?outcome=refused",
     })
 
   // Manage: what this guardian certified, and the people still to finish setting up.
@@ -489,14 +531,16 @@ function useOverview(): { tiles: Tile[]; attention: AttentionItem[] } {
       key: "data",
       area: data.title,
       label: "Storage",
-      state: state(dataCluster.isPending, dataCluster.error),
-      figure: nodeCount,
-      context: `${plural(bucketCount, "bucket")} · ${plural(freezeCount, "active freeze")}`,
-      counts: [
-        { key: "worm", tone: wormCount > 0 ? "ok" : "muted", n: wormCount, word: "WORM locked" },
-        { key: "canary", tone: canaryHits > 0 ? "bad" : "muted", n: canaryHits, word: canaryHits === 1 ? "canary hit" : "canary hits" },
-        { key: "refused", tone: refused > 0 ? "warn" : "muted", n: refused, word: "refused 24h" },
-      ],
+      state: !g.caps.data ? "ready" : state(dataCluster.isPending, dataCluster.error),
+      figure: !g.caps.data ? "Off" : nodeCount,
+      context: !g.caps.data ? "Not enabled on credential" : `${plural(bucketCount, "bucket")} · ${plural(freezeCount, "active freeze")}`,
+      counts: g.caps.data
+        ? [
+            { key: "worm", tone: wormCount > 0 ? "ok" : "muted", n: wormCount, word: "WORM locked" },
+            { key: "canary", tone: canaryHits > 0 ? "bad" : "muted", n: canaryHits, word: canaryHits === 1 ? "canary hit" : "canary hits" },
+            { key: "refused", tone: refused > 0 ? "warn" : "muted", n: refused, word: "refused 24h" },
+          ]
+        : [],
       action: { href: data.href, label: "Open", name: data.title },
     })
     if (canaryHits > 0) {
@@ -570,8 +614,8 @@ function useOverview(): { tiles: Tile[]; attention: AttentionItem[] } {
   }
 
   // Grouped by level in the list; within one, the fleet first. The sort is stable, so each product's own order stays.
-  attention.sort((a, b) => PRODUCT_ORDER[a.area] - PRODUCT_ORDER[b.area])
-  // With Protect off, the fleet's machines are observers, and lead to Discover's list of them.
-  if (!g.products.protect) return { tiles, attention: attention.map(observed(g.can.realm)) }
+  attention.sort((a, b) => (PRODUCT_ORDER[a.area] ?? 99) - (PRODUCT_ORDER[b.area] ?? 99))
+  // With Network disabled on credential, the fleet's machines lead to Discover's observers list.
+  if (!g.caps.network) return { tiles, attention: attention.map(observed(g.can.realm)) }
   return { tiles, attention }
 }

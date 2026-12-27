@@ -3,7 +3,7 @@
 import * as React from "react"
 import Link from "next/link"
 import { usePathname } from "next/navigation"
-import { ShieldIcon } from "lucide-react"
+import { LockIcon, ShieldIcon } from "lucide-react"
 import { cn } from "cn"
 
 import { HomeNav, NavMark, ProductNav } from "@/components/nav-main"
@@ -45,7 +45,15 @@ export function AppSidebar({ ...props }: React.ComponentProps<typeof Sidebar>) {
           </Rail>
           <nav aria-label="Products" className="flex flex-1 flex-col items-center gap-1">
             {products.map((p) => (
-              <Rail key={p.id} label={p.title} href={p.href} mark={mark} current={here.product?.id === p.id} exact={pathname === p.href}>
+              <Rail
+                key={p.id}
+                label={p.locked ? `${p.title} (not enabled)` : p.title}
+                href={p.href}
+                mark={mark}
+                current={here.product?.id === p.id}
+                exact={pathname === p.href}
+                locked={p.locked}
+              >
                 {p.icon}
               </Rail>
             ))}
@@ -61,7 +69,10 @@ export function AppSidebar({ ...props }: React.ComponentProps<typeof Sidebar>) {
 
         <div className="flex min-w-0 flex-1 flex-col group-data-[collapsible=icon]:hidden">
           <div className="px-2 pt-1 pb-3">
-            <div className="text-base/tight font-semibold">{product.title}</div>
+            <div className="flex items-center gap-1.5 text-base/tight font-semibold">
+              <span>{product.title}</span>
+              {product.locked && <LockIcon aria-hidden className="size-3.5 text-sidebar-foreground/60" />}
+            </div>
             <div className="text-xs text-sidebar-foreground/70">{product.tagline}</div>
           </div>
           <SidebarContent className="px-0">
@@ -96,16 +107,16 @@ function Rail({
   current = false,
   exact = false,
   logo = false,
+  locked = false,
   children,
 }: {
   label: string
   href: string
-  /** The rail's own `layoutId` for its mark. */
   mark: string
   current?: boolean
-  /** The product's own page, rather than one beneath it. */
   exact?: boolean
   logo?: boolean
+  locked?: boolean
   children: React.ReactNode
 }) {
   const { isMobile, setOpenMobile } = useSidebar()
@@ -117,6 +128,7 @@ function Rail({
     className: cn(
       "relative flex size-10 shrink-0 items-center justify-center text-sidebar-foreground/70 outline-none transition-colors hover:text-sidebar-accent-foreground focus-visible:ring-2 focus-visible:ring-sidebar-ring [&_svg]:relative [&_svg]:size-5",
       logo ? "mb-1" : "hover:bg-sidebar-accent",
+      locked && !current && "opacity-55",
       current && "text-sidebar-accent-foreground hover:bg-transparent [&_svg]:text-primary dark:[&_svg]:text-sidebar-primary"
     ),
   }

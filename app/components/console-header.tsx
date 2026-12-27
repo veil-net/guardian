@@ -42,7 +42,7 @@ export function ConsoleHeader() {
   const canVisitProduct = !!allowedProduct
 
   // An overlay realm's own page sits beneath Realms, a person's beneath People, an audit beneath Audits.
-  const rawRealmId = pathname.match(/^\/protect\/realms\/([^/]+)$/)?.[1]
+  const rawRealmId = pathname.match(/^\/network\/realms\/([^/]+)$/)?.[1]
   const realmId = rawRealmId ? decodeSegment(rawRealmId) : undefined
   const realm = realmId ? g.realmById(realmId) : undefined
   const rawPersonId = pathname.match(/^\/manage\/people\/([^/]+)$/)?.[1]

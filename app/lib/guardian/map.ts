@@ -12,8 +12,11 @@ import {
   type MetricsStore,
   type NodeTelemetry,
   type OverlayRealm,
+  type Powers,
   type RenewalRecord,
   type Role,
+  type SectionCapabilities,
+  type SectionCapability,
 } from "./types"
 
 /** What the server knows about this deployment that no API route reports. */
@@ -29,7 +32,28 @@ export interface DeploymentSettings {
   tls: Deployment["tls"]
   nodeBase: string
   ingress: Deployment["ingress"]
-  products: Deployment["products"]
+}
+
+/** Whether a single section capability is enabled by a delegation's powers. */
+export function sectionCapEnabled(powers: Powers | null | undefined, cap: SectionCapability): boolean {
+  if (!powers) return true
+  if (cap === "discovery") return Boolean(powers.discovery)
+  if (cap === "defense") return Boolean(powers.defense)
+  if (cap === "network") return Boolean(powers.protect)
+  return Boolean(powers.data || powers.dataNode)
+}
+
+/** Derives all four capability-gated section states from a delegation's powers. */
+export function sectionCapsOf(powers: Powers | null | undefined, adopted = true): SectionCapabilities {
+  if (!adopted || !powers) {
+    return { discovery: true, defense: true, network: true, data: true }
+  }
+  return {
+    discovery: sectionCapEnabled(powers, "discovery"),
+    defense: sectionCapEnabled(powers, "defense"),
+    network: sectionCapEnabled(powers, "network"),
+    data: sectionCapEnabled(powers, "data"),
+  }
 }
 
 /** The highest Keycloak realm role a token carries; the roles are cumulative. */
@@ -66,6 +90,7 @@ export function nodeFromApi(n: ApiNode): ConfluxNode {
     exit: n.exit ?? false,
     observer: n.observer ?? false,
     dataNode: n.dataNode ?? false,
+    defense: n.defense ?? false,
     dataZone: n.dataZone ?? null,
     dataS3Endpoint: n.dataS3Endpoint ?? null,
     fallback: n.fallback ?? null,
@@ -151,5 +176,6 @@ export function deploymentFrom(
     lastRenewalError: g.lastRenewalError ?? null,
     control: g.control ?? "console",
     powers: g.powers ?? null,
+    quotas: g.quotas ?? null,
   }
 }

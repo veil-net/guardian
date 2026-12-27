@@ -31,6 +31,7 @@ import {
   WindowChoice,
 } from "@/components/console/discover/scope"
 import { RequireCredential } from "@/components/console/first-run"
+import { RequireCapability } from "@/components/console/section-disabled"
 import { useScopedParams } from "@/components/console/realm-scope"
 import { InfoTip } from "@/components/console/info-tip"
 import { Deadlines, safePct, TrendChart } from "@/components/console/inventory/charts"
@@ -79,9 +80,11 @@ import { NoMatch } from "@/components/console/data-toolbar"
  */
 export function PlanView() {
   return (
-    <RequireCredential>
-      <Plan />
-    </RequireCredential>
+    <RequireCapability capability="discovery">
+      <RequireCredential>
+        <Plan />
+      </RequireCredential>
+    </RequireCapability>
   )
 }
 

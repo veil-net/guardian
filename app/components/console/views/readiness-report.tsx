@@ -10,6 +10,7 @@ import { ReportDocument, scopeName, shortId } from "@/components/console/discove
 import { PrintStyles, usePrintLight } from "@/components/console/discover/report/print"
 import { NeedsAuditor } from "@/components/console/discover/scope"
 import { RequireCredential } from "@/components/console/first-run"
+import { RequireCapability } from "@/components/console/section-disabled"
 import { ALL_REALMS, discoverHref, POLICY_LABEL, scopeFrom, SOURCE_LABEL, WINDOW_WORDS, type DiscoverScope } from "@/components/console/inventory/vocabulary"
 import { Blocked, Loading, Page, PageHeader } from "@/components/console/primitives"
 import { useRealmChoice } from "@/components/console/realm-scope"
@@ -26,9 +27,11 @@ import { useReadinessReport } from "@/hooks/use-inventory"
  */
 export function ReadinessReportView() {
   return (
-    <RequireCredential>
-      <ReadinessReport />
-    </RequireCredential>
+    <RequireCapability capability="discovery">
+      <RequireCredential>
+        <ReadinessReport />
+      </RequireCredential>
+    </RequireCapability>
   )
 }
 

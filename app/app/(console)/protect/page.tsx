@@ -1,9 +1,5 @@
-import type { Metadata } from "next"
+import { redirectWithQuery, type RedirectSearchParams } from "@/lib/server/redirect"
 
-import { ProtectOverviewView } from "@/components/console/views/protect-overview"
-
-export const metadata: Metadata = { title: "Protect" }
-
-export default function ProtectPage() {
-  return <ProtectOverviewView />
+export default async function ProtectRedirectPage({ searchParams }: { searchParams: RedirectSearchParams }) {
+  await redirectWithQuery("/network", searchParams)
 }

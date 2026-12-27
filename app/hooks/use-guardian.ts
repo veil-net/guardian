@@ -1,13 +1,13 @@
 "use client"
 
-import { queryOptions, useQuery } from "@tanstack/react-query"
+import { queryOptions, useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 
 import type { ApiGuardian } from "@/lib/guardian/api-types"
 import { read, retryUnlessAnswered } from "@/lib/query"
 
 /**
  * This deployment's own realm credential: whether one is adopted, its signed
- * pathLen, and how renewal with Traveller is going.
+ * pathLen, quotas, capabilities, and how renewal with Traveller is going.
  */
 const guardianKeys = {
   guardian: ["guardian"] as const,
@@ -32,4 +32,21 @@ function useGuardian({ poll, enabled = true }: { poll: boolean; enabled?: boolea
   return useQuery({ ...guardianQuery(poll), enabled })
 }
 
-export { guardianKeys, guardianQuery, useGuardian }
+/** Acquires a fresh guardian credential immediately (`POST /guardian/renew`). */
+function useRenewGuardian() {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: async () =>
+      read<ApiGuardian>(
+        await fetch("/api/guardian/guardian/renew", {
+          method: "POST",
+        })
+      ),
+    onSuccess: (next) => {
+      qc.setQueryData(guardianKeys.guardian, next)
+    },
+    onSettled: () => qc.invalidateQueries({ queryKey: guardianKeys.guardian }),
+  })
+}
+
+export { guardianKeys, guardianQuery, useGuardian, useRenewGuardian }

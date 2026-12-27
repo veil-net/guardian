@@ -6,21 +6,16 @@ import { KeyRoundIcon, ScanEyeIcon } from "lucide-react"
 import { Dialog, DialogContent } from "@/components/ui/dialog"
 import { FieldGroup } from "@/components/ui/field"
 import { Input } from "@/components/ui/input"
-import { ChoiceList } from "@/components/console/choice-list"
+import { COMMISSION_NAME, CommissionRealmStep } from "@/components/console/commission-shared"
 import { FormField, problemOf, type FieldProblem } from "@/components/console/form-field"
-import { StatusDot } from "@/components/console/primitives"
 import { SIGNER_DOWN } from "@/components/console/protect/vocabulary"
 import { StepsForm, StepsReview, stepsDialog, useSteps, type Step } from "@/components/console/steps"
 import { useLatest } from "@/hooks/use-latest"
 import { useCommissionNode } from "@/hooks/use-nodes"
 import { useConsole } from "@/hooks/use-console"
-import { daysLeft } from "@/lib/guardian/format"
-import { timeLeftTone } from "@/lib/guardian/tone"
 import type { Overlay } from "@/stores/ui"
 
 type ObserverOverlay = Extract<Overlay, { kind: "commission-observer" }>
-
-const NAME = /^[A-Za-z0-9 _-]{1,64}$/
 
 const STEPS: Step[] = [
   { id: "realm", label: "Realm" },
@@ -72,7 +67,7 @@ function ObserverForm({ overlay }: { overlay: ObserverOverlay }) {
   function identityProblem(): FieldProblem | null {
     const name = f.name.trim()
     if (!name) return { field: "o-name", message: "Enter a name for the observer." }
-    if (!NAME.test(name)) return { field: "o-name", message: "Use letters, numbers, spaces, hyphens and underscores (up to 64 characters)." }
+    if (!COMMISSION_NAME.test(name)) return { field: "o-name", message: "Use letters, numbers, spaces, hyphens and underscores (up to 64 characters)." }
     const taken = g.nodes.some((n) => n.realm === f.realm && n.status === "active" && n.name.toLowerCase() === name.toLowerCase())
     if (taken) return { field: "o-name", message: `An active node named ${name} already exists in this realm.` }
     return null
@@ -116,31 +111,16 @@ function ObserverForm({ overlay }: { overlay: ObserverOverlay }) {
       setProblem={setProblem}
     >
       {steps.at === 0 && (
-        <ChoiceList
+        <CommissionRealmStep
           name="o-realm"
-          legend="Realm"
-          info={{ label: "About realms", text: "Its flow records, and the PQC inventory they make, are read in this realm." }}
+          realms={realms}
           value={f.realm}
           onChange={set("realm")}
-          choices={realms.map((r) => {
-            const days = daysLeft(r.notAfter)
-            const count = g.nodeCount(r.id)
-            return {
-              value: r.id,
-              title: g.realmLabel(r),
-              detail: (
-                <span className="font-mono">
-                  {count} {count === 1 ? "node" : "nodes"}
-                </span>
-              ),
-              aside: (
-                <span className="flex items-center gap-1.5 text-xs text-muted-foreground tabular-nums">
-                  <StatusDot tone={timeLeftTone(days)} className="size-2" />
-                  Delegation {days < 0 ? "expired" : `${days} d`}
-                </span>
-              ),
-            }
-          })}
+          label={g.realmLabel}
+          info={{ label: "About realms", text: "Its flow records, and the PQC inventory they make, are read in this realm." }}
+          showCidr={false}
+          showRoleBadge={false}
+          showDaysPrefix
         />
       )}
       {steps.at === 1 && (

@@ -23,6 +23,8 @@ import {
   RevokeCertificateDialog,
   WatchEndpointDialog,
 } from "@/components/console/certificates/dialogs"
+import { CommissionDataNodeDialog } from "@/components/console/commission-data-dialog"
+import { CommissionDefenceDialog } from "@/components/console/commission-defence-dialog"
 import { CommissionDialog } from "@/components/console/commission-dialog"
 import { CommissionObserverDialog } from "@/components/console/commission-observer-dialog"
 import { ControlCredentialDialog } from "@/components/console/control-credential"
@@ -53,6 +55,8 @@ const CLOSE_MS = 300
 
 const MODAL_COMPONENTS: Record<Overlay["kind"], React.ComponentType> = {
   commission: CommissionDialog,
+  "commission-defence": CommissionDefenceDialog,
+  "commission-data": CommissionDataNodeDialog,
   "commission-observer": CommissionObserverDialog,
   manifest: ManifestDialog,
   "new-realm": NewRealmDialog,

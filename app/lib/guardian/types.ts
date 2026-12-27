@@ -373,11 +373,39 @@ export type Profile = "us-dod" | "au-ism" | "uk-mod"
 export type MetricsStore = "ok" | "down" | "none"
 
 /** What `GET /guardian` and the deployment say about this stack. */
-/** anchor's powers over the members of a realm, as guardian names them. */
-export type Power = "telemetry" | "block" | "taint" | "subnets" | "policy" | "data"
+/** anchor's capability bits over a realm and its subtree, as guardian names them. */
+export type Power =
+  | "telemetry"
+  | "block"
+  | "taint"
+  | "subnets"
+  | "policy"
+  | "data"
+  | "defense"
+  | "discovery"
+  | "protect"
+  | "dataNode"
 
 /** Which powers a delegation grants. */
 export type Powers = Record<Power, boolean>
+
+/** Console sections gated by the guardian credential's capabilities. */
+export type SectionCapability = "discovery" | "defense" | "network" | "data"
+
+/** Whether each capability-gated section is unlocked on this guardian. */
+export type SectionCapabilities = Record<SectionCapability, boolean>
+
+/** Customer-usable subtree quota and live usage reported by `GET /guardian`. */
+export interface GuardianQuotas {
+  /** Finite usable capacity excluding guardian-admin node overhead (or 0 when unlimited). */
+  maxNodes: number
+  /** Finite sub-realm limit (or 0 when unlimited, unless pathLen === 0). */
+  maxRealms: number
+  nodesUnlimited?: boolean
+  realmsUnlimited?: boolean
+  activeNodes: number
+  activeSubRealms: number
+}
 
 /** Why the API refused the mounted realm credential at its last start, or could not check it yet, in the API's words, and when. */
 export interface CredentialRefusal {
@@ -442,12 +470,12 @@ export interface Deployment {
   nodeBase: string
   /** `GUARDIAN_INGRESS`: whether browsers and nodes reach the stack directly or through a Cloudflare tunnel. */
   ingress: "direct" | "cloudflare"
-  /** `GUARDIAN_PROTECT` and `GUARDIAN_AUDIT`: which products the console shows beside Discover and Manage. */
-  products: Products
   /** `GUARDIAN_CONSOLE_CONTROL`: whether operators act on nodes from the console or with the CLI. */
   control: "console" | "cli"
   /** What this guardian's own delegation grants; null when it could not be read. */
   powers: Powers | null
+  /** Customer-usable subtree quotas and live usage counts. */
+  quotas?: GuardianQuotas | null
 }
 
 /** The signed-in person, as the token says. */
@@ -507,16 +535,6 @@ export interface NodeFallback {
   path: string
 }
 
-/**
- * The products this deployment's console shows beside Discover and Manage, which
- * are always there. Off hides a product's screens alone: the API answers the same.
- */
-export interface Products {
-  protect: boolean
-  audit: boolean
-  data: boolean
-}
-
 /** A commissioned machine. Its role follows from the overlay realm it sits in. */
 export interface ConfluxNode {
   id: string
@@ -532,6 +550,8 @@ export interface ConfluxNode {
   observer: boolean
   /** Commissioned as a PQC RAID data node (`dataNode: true` hint in manifest). */
   dataNode: boolean
+  /** Commissioned as a Defence sensor / active-defence node. */
+  defense?: boolean
   /** Optional site / failure-domain display label for a data node. */
   dataZone: string | null
   /** Optional read-only S3 gateway listen hint (never credentials). */

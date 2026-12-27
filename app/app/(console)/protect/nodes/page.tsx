@@ -1,10 +1,5 @@
-import type { Metadata } from "next"
+import { redirectWithQuery, type RedirectSearchParams } from "@/lib/server/redirect"
 
-import { NodesView } from "@/components/console/views/nodes"
-
-export const metadata: Metadata = { title: "Nodes" }
-
-/** The filter, the realm and the owner are the address's (`?filter=expiring&owner=…`), read by the view. */
-export default function MachinesPage() {
-  return <NodesView />
+export default async function ProtectNodesRedirectPage({ searchParams }: { searchParams: RedirectSearchParams }) {
+  await redirectWithQuery("/network/nodes", searchParams)
 }

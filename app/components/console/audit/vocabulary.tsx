@@ -67,8 +67,8 @@ export const CONTROL_SAID: Record<ApiCatalogueControl["status"], Said> = {
 export const COVERAGE_WORD: Record<ApiCatalogueControl["coverage"], string> = { evidence: "Full", partial: "Partial" }
 
 /** Where a test's finding is dealt with, and the product's page. */
-export const AREA_WORD: Record<ApiAuditTest["area"], string> = { discover: "Discover", protect: "Protect", manage: "Manage" }
-export const AREA_HREF: Record<ApiAuditTest["area"], string> = { discover: "/discover", protect: "/protect", manage: "/manage" }
+export const AREA_WORD: Record<ApiAuditTest["area"], string> = { discover: "Discover", protect: "Network", manage: "Manage" }
+export const AREA_HREF: Record<ApiAuditTest["area"], string> = { discover: "/discover", protect: "/network", manage: "/manage" }
 
 /** The frameworks guardian maps, in the catalogue's order. */
 export const FRAMEWORK_IDS = ["soc2", "iso27001", "cps234", "cps230", "ism", "nist-800-53"] as const

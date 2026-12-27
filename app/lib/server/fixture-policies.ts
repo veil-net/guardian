@@ -353,6 +353,123 @@ export function createFixturePolicies(deps: FixturePoliciesDeps) {
       deletedAt: null,
     },
     {
+      id: "9a000000-0000-4000-8000-000000000011",
+      realmId: "office",
+      kind: "tarpit",
+      name: "SSH slow-trickle tarpit",
+      targetKey: findNode("office", "n-gateway-1")?.anchorId ?? "",
+      targetNodeId: "n-gateway-1",
+      spec: {
+        id: "tp-gw1-ssh",
+        dstPrefix: "10.20.0.1/32",
+        portMin: 2222,
+        portMax: 2222,
+        mode: "ssh-slow",
+        banner: "SSH-2.0-OpenSSH_8.9",
+        trickleIntervalMs: 2500,
+        windowSize: 16,
+        jitterPct: 25,
+      },
+      status: "active",
+      notAfter: iso(280),
+      publishedAt: iso(-80),
+      reached: 6,
+      taintsRedacted: false,
+      createdBy: "r.okafor",
+      createdAt: iso(-80),
+      updatedBy: "r.okafor",
+      updatedAt: iso(-80),
+      deletedAt: null,
+    },
+    {
+      id: "9a000000-0000-4000-8000-000000000012",
+      realmId: "office",
+      kind: "canary",
+      name: "SMB decoy canary",
+      targetKey: findNode("office", "n-gateway-1")?.anchorId ?? "",
+      targetNodeId: "n-gateway-1",
+      spec: {
+        rules: [
+          {
+            id: "can-gw1-smb",
+            dstPrefix: "10.20.0.250/32",
+            proto: 6,
+            portMin: 445,
+            portMax: 445,
+            action: "banner",
+            autoQuarantine: true,
+            autoQuarantineTtlSec: 3600,
+          },
+        ],
+      },
+      status: "active",
+      notAfter: null,
+      publishedAt: iso(-360),
+      reached: 6,
+      taintsRedacted: false,
+      createdBy: "r.okafor",
+      createdAt: iso(-360),
+      updatedBy: "r.okafor",
+      updatedAt: iso(-360),
+      deletedAt: null,
+    },
+    {
+      id: "9a000000-0000-4000-8000-000000000013",
+      realmId: "field",
+      kind: "mirage",
+      name: "Fake subnet mirage",
+      targetKey: findNode("field", "n-uplink-1")?.anchorId ?? "",
+      targetNodeId: "n-uplink-1",
+      spec: {
+        id: "mir-up1",
+        prefixes: ["10.30.0.240/28"],
+        personaMix: "mixed",
+        ports: [22, 80, 443, 3306, 5432],
+        densityPct: 60,
+      },
+      status: "active",
+      notAfter: iso(840),
+      publishedAt: iso(-600),
+      reached: 4,
+      taintsRedacted: false,
+      createdBy: "r.okafor",
+      createdAt: iso(-600),
+      updatedBy: "r.okafor",
+      updatedAt: iso(-600),
+      deletedAt: null,
+    },
+    {
+      id: "9a000000-0000-4000-8000-000000000014",
+      realmId: "field",
+      kind: "canary",
+      name: "Field SSH canary",
+      targetKey: findNode("field", "n-rugged-02")?.anchorId ?? "",
+      targetNodeId: "n-rugged-02",
+      spec: {
+        rules: [
+          {
+            id: "can-rg2-ssh",
+            dstPrefix: "10.30.0.11/32",
+            proto: 6,
+            portMin: 22022,
+            portMax: 22022,
+            action: "banner",
+            autoQuarantine: false,
+          },
+        ],
+      },
+      status: "active",
+      notAfter: iso(12),
+      publishedAt: iso(-60),
+      reached: 4,
+      taintsRedacted: false,
+      createdBy: "r.okafor",
+      createdAt: iso(-60),
+      updatedBy: "r.okafor",
+      updatedAt: iso(-60),
+      deletedAt: null,
+    },
+    {
       id: "9a000000-0000-4000-8000-000000000004",
       realmId: "office",
       kind: "crypto-gate",
@@ -616,6 +733,14 @@ export function createFixturePolicies(deps: FixturePoliciesDeps) {
   }
 
   return {
+    listActiveDefense(realmIds: string[] | null): ApiPolicy[] {
+      sweepExpired()
+      const allowed = realmIds ? new Set(realmIds) : null
+      return policies
+        .filter((p) => p.status === "active" && ACTIVE_DEFENSE_KINDS.has(p.kind) && (!allowed || allowed.has(p.realmId)))
+        .map((p) => ({ ...p }))
+    },
+
     handlePolicies(args: {
       realmId: string
       method: string

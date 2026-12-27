@@ -18,6 +18,7 @@ import {
 import { NeedsAuditor, useAddressParams } from "@/components/console/discover/scope"
 import { TileStrip, type Tile } from "@/components/console/figure-tiles"
 import { Blocked, Loading, Note, Page, PageHeader } from "@/components/console/primitives"
+import { RequireCapability } from "@/components/console/section-disabled"
 import { usePeople } from "@/components/console/protect/owner"
 import { safeClass } from "@/components/console/class-mark"
 import { useCertificates, useCertToolkit, useEndpoints, useProbeAll } from "@/hooks/use-certificates"
@@ -43,6 +44,14 @@ const endpointsHref = ({ filter }: { filter: EndpointFilter }) =>
   filter === "all" ? "/discover/endpoints" : `/discover/endpoints?filter=${encodeURIComponent(filter)}`
 
 export function EndpointsView() {
+  return (
+    <RequireCapability capability="discovery">
+      <EndpointsInner />
+    </RequireCapability>
+  )
+}
+
+function EndpointsInner() {
   const g = useConsole()
   // A link may open it narrowed: the certificates' "Endpoints failing post-quantum" does.
   const [{ filter }, setParams] = useAddressParams(parseEndpointParams, endpointsHref)

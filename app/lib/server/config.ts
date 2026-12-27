@@ -34,8 +34,6 @@ export interface LiveConfig {
   tls: "internal" | "own" | "acme"
   nodeBase: string
   ingress: "direct" | "cloudflare"
-  /** `GUARDIAN_PROTECT`, `GUARDIAN_AUDIT` and `GUARDIAN_DATA`: each on unless `off`. They hide screens; the API never reads them. */
-  products: { protect: boolean; audit: boolean; data: boolean }
 }
 
 function secret(name: string): string | undefined {
@@ -86,11 +84,6 @@ export function liveConfig(): LiveConfig {
     tls: tls === "own" || tls === "acme" ? tls : "internal",
     nodeBase: process.env.NODE_BASE?.trim() || "node:26-trixie-slim",
     ingress: process.env.GUARDIAN_INGRESS?.trim() === "cloudflare" ? "cloudflare" : "direct",
-    products: {
-      protect: process.env.GUARDIAN_PROTECT?.trim() !== "off",
-      audit: process.env.GUARDIAN_AUDIT?.trim() !== "off",
-      data: process.env.GUARDIAN_DATA?.trim() !== "off",
-    },
   }
   return cached
 }

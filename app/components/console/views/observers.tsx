@@ -11,6 +11,7 @@ import { Table, TableCell, TableHead, TableHeader, TableRow } from "@/components
 import { DataPager, usePager } from "@/components/console/data-pager"
 import { DataToolbar, narrowedBy, NoMatch, TableRefresh, TableSearch } from "@/components/console/data-toolbar"
 import { RequireCredential } from "@/components/console/first-run"
+import { RequireCapability } from "@/components/console/section-disabled"
 import { ALL_REALMS } from "@/components/console/inventory/vocabulary"
 import { NodeListItem } from "@/components/console/node-list"
 import {
@@ -90,17 +91,19 @@ const cell = tableCell
  */
 export function ObserversView() {
   const g = useConsole()
-  if (!g.can.discover)
-    return (
-      <Page>
-        <PageHeader title="Observers" description="Machines that record which services they reach, for the PQC inventory." />
-        <RoleRequired title="Auditor or Manager role required">Observers are available to the Auditor, Manager and Admin roles.</RoleRequired>
-      </Page>
-    )
   return (
-    <RequireCredential>
-      <Observers />
-    </RequireCredential>
+    <RequireCapability capability="discovery">
+      {!g.can.discover ? (
+        <Page>
+          <PageHeader title="Observers" description="Machines that record which services they reach, for the PQC inventory." />
+          <RoleRequired title="Auditor or Manager role required">Observers are available to the Auditor, Manager and Admin roles.</RoleRequired>
+        </Page>
+      ) : (
+        <RequireCredential>
+          <Observers />
+        </RequireCredential>
+      )}
+    </RequireCapability>
   )
 }
 

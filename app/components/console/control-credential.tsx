@@ -29,10 +29,9 @@ import { useOnce } from "@/hooks/use-latest"
 import { useIssueControlCredential } from "@/hooks/use-control"
 import { useConsole, type RealmView } from "@/hooks/use-console"
 import type { ApiControlCredential } from "@/lib/guardian/api-types"
-import type { Power as AnchorPower } from "@/lib/guardian/types"
 import { ftime } from "@/lib/guardian/format"
 
-type ControlPower = Exclude<AnchorPower, "telemetry">
+type ControlPower = "block" | "taint" | "subnets" | "policy" | "data"
 
 /** Each permission as the console names it, and who may grant it: block, taint, policy and data an admin, subnets a manager. */
 const POWER_META: Record<ControlPower, { label: string; what: string; admin: boolean }> = {

@@ -1,11 +1,11 @@
 "use client"
 
 import * as React from "react"
-import { DownloadIcon } from "lucide-react"
+import { DownloadIcon, PlusIcon } from "lucide-react"
 import { motion } from "motion/react"
 import { cn } from "cn"
 
-import { buttonVariants } from "@/components/ui/button"
+import { Button, buttonVariants } from "@/components/ui/button"
 import {
   ByProtocolCard,
   CertificatesCard,
@@ -28,6 +28,7 @@ import {
   WindowChoice,
 } from "@/components/console/discover/scope"
 import { RequireCredential } from "@/components/console/first-run"
+import { RequireCapability } from "@/components/console/section-disabled"
 import { NothingAssessed } from "@/components/console/inventory/empty"
 import { ServiceSheet, type OpenPair } from "@/components/console/inventory/service-sheet"
 import { ALL_REALMS, discoverHref, inventoryHref, scopeFrom } from "@/components/console/inventory/vocabulary"
@@ -47,9 +48,11 @@ import { EmptyState, ReadError } from "@/components/console/states"
  */
 export function DiscoverView() {
   return (
-    <RequireCredential>
-      <Discover />
-    </RequireCredential>
+    <RequireCapability capability="discovery">
+      <RequireCredential>
+        <Discover />
+      </RequireCredential>
+    </RequireCapability>
   )
 }
 
@@ -77,6 +80,7 @@ function Discover() {
           : null
       : inventoryExportHref(scope.realm, "cbom", filters)
 
+  const observerRealm = g.realms.find((r) => r.depth > 0 && g.canOperateRealm(r.id))
   const header = (
     <PageHeader
       title="Discover"
@@ -94,6 +98,15 @@ function Discover() {
             <PolicyChoice value={scope.policy} onChange={(policy) => set({ policy })} />
             <WindowChoice value={scope.window} onChange={(window) => set({ window })} />
           </ScopeControls>
+          {g.can.commission && observerRealm && (
+            <Button
+              variant="outline"
+              onClick={() => g.openModal({ kind: "commission-observer", realmId: observerRealm.id })}
+            >
+              <PlusIcon data-icon="inline-start" />
+              Commission observer
+            </Button>
+          )}
           {/* A link: the browser saves the CycloneDX file the API names. */}
           {cbom && (
             <a href={cbom} download className={cn(buttonVariants())}>

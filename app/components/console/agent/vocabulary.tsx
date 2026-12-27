@@ -1,6 +1,5 @@
 "use client"
 
-import type { AttentionLevel } from "@/components/console/attention-list"
 import { LevelBadge } from "@/components/console/level-badge"
 import type { SubRealmOption } from "@/components/console/sub-realm-multi-select"
 import type { NodeView, useConsole } from "@/hooks/use-console"
@@ -47,40 +46,12 @@ export const SEVERITY_TONE: Record<FindingSeverity, Tone> = {
   info: riskTone.unassessed,
 }
 
-/** A finding's level on an attention list: info sits with low. */
-export const FINDING_LEVEL: Record<FindingSeverity, AttentionLevel> = {
-  critical: "critical",
-  high: "high",
-  medium: "medium",
-  low: "low",
-  info: "low",
-}
-
 /** How many in all, over every severity. */
 export const severityTotal = (counts: Record<FindingSeverity, number>) => SEVERITIES.reduce((n, s) => n + counts[s], 0)
 
 export function SeverityBadge({ severity }: { severity: FindingSeverity }) {
   return <LevelBadge tone={SEVERITY_TONE[severity]}>{SEVERITY_WORD[severity]}</LevelBadge>
 }
-
-/** A node's worst open or acknowledged finding, as the network map and Nodes needing attention say it. */
-export interface FindingMark {
-  severity: FindingSeverity
-  title: string
-  status: FindingStatus
-  /** Its sheet on the Agent page. */
-  href: string
-}
-
-/** "Open finding: Port scan …", or "Acknowledged finding: …" once a person has it. */
-export const findingLine = (m: FindingMark) =>
-  `${m.status === "acknowledged" ? "Acknowledged" : "Open"} finding: ${m.title}`
-
-/** "High · Port scan from …", or null for a node with no open finding. */
-export const findingWords = (m: FindingMark | undefined) => (m ? `${SEVERITY_WORD[m.severity]} · ${m.title}` : null)
-
-/** What a node's tag on the map says of its finding: "critical finding". */
-export const findingTag = (m: FindingMark) => `${SEVERITY_WORD[m.severity].toLowerCase()} finding`
 
 export const CATEGORIES: FindingCategory[] = [
   "scanning",
@@ -217,7 +188,7 @@ export const hasCheckedIn = (tasks: ApiAgentTask[] | undefined) => (tasks ?? [])
 
 /** What each task does, as Setup and the turn-on dialog say it. */
 export const TASK_LINE: Record<AgentTask, string> = {
-  hunt: "Reads flow records and writes findings to Protect.",
+  hunt: "Reads flow records and writes findings to Defence.",
   "quantum-safety": "Reads the inventory and writes its analysis to Discover's plan and report.",
 }
 

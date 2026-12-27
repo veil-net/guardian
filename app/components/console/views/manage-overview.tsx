@@ -2,7 +2,7 @@
 
 import type * as React from "react"
 import Link from "next/link"
-import { ChevronRightIcon, PlusIcon } from "lucide-react"
+import { ArrowRightIcon, ChevronRightIcon, PlusIcon, ShieldCheckIcon } from "lucide-react"
 import { cn } from "cn"
 
 import { Button } from "@/components/ui/button"
@@ -106,7 +106,44 @@ function ManageOverview({ header }: { header: React.ReactNode }) {
         <CertificatesToRenew certs={certList} pending={certs.isPending} error={certs.error?.message} className="min-w-0 grow-999 basis-140" />
         <OwnershipCard people={people} certs={certList} pending={accounts.isPending} error={accounts.error?.message} className="min-w-0 grow basis-80" />
       </div>
+
+      {g.can.idpRead && <IdpSummaryCard />}
     </Page>
+  )
+}
+
+function IdpSummaryCard() {
+  const g = useConsole()
+  const brokered = g.deployment.identityMode === "brokered"
+  return (
+    <Card className="gap-0 py-0">
+      <PanelHeader
+        title="Identity provider & integrations"
+        meta={brokered ? "Brokered enterprise SSO" : "Local Keycloak directory"}
+        action={
+          <Link href="/manage/integrations" className={cn(linkText, "inline-flex items-center gap-1 text-xs font-medium")}>
+            Open Integrations
+            <ArrowRightIcon aria-hidden className="size-3" />
+          </Link>
+        }
+      />
+      <div className="flex flex-col gap-3 p-4 sm:flex-row sm:items-center sm:justify-between">
+        <div className="flex items-start gap-3">
+          <ShieldCheckIcon aria-hidden className="mt-0.5 size-4 shrink-0 text-primary dark:text-sidebar-primary" />
+          <div className="space-y-0.5">
+            <p className="text-sm font-medium">
+              {brokered ? "External IdP federation active" : "Manage IdP connectors, SCIM/group mapping, and SIEM export"}
+            </p>
+            <p className="text-xs text-muted-foreground">
+              Configure Entra ID, Okta, or Keycloak group mappings, posture enforcement, and outbound SIEM connectors directly under Manage.
+            </p>
+          </div>
+        </div>
+        <Link href="/manage/integrations" className={cn(linkText, "shrink-0 text-xs font-medium")}>
+          Configure IdP
+        </Link>
+      </div>
+    </Card>
   )
 }
 
