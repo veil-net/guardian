@@ -1799,11 +1799,12 @@ function groupNodeBindings(
   >()
   for (const b of nodeBindings) {
     const key = `${b.kind}:${b.source}`
+    const weight = b.cliBindingCount && b.cliBindingCount > 0 ? b.cliBindingCount : 1
     const existing = groups.get(key)
     if (existing) {
-      existing.count += 1
+      existing.count += weight
     } else {
-      groups.set(key, { key, kind: b.kind, source: b.source, count: 1 })
+      groups.set(key, { key, kind: b.kind, source: b.source, count: weight })
     }
   }
   return [...groups.values()]
@@ -1986,7 +1987,7 @@ function DefenceNodesInner() {
                                   {gItem.count > 1 && <span className="tabular-nums"> ×{gItem.count}</span>}
                                 </Badge>
                               ))}
-                              {liveCli > 0 && !nodeBindings.some((b) => b.source === "cli") && (
+                              {liveCli > 0 && !nodeBindings.some((b) => b.source === "cli" && b.layer === "host") && (
                                 <Badge variant="outline" className={toneBadge.muted}>
                                   {plural(liveCli, "CLI binding")}
                                 </Badge>

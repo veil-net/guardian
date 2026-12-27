@@ -821,4 +821,119 @@ test.describe("capabilities, Defence, split MCP agents, and self-sufficient dial
     await expect(redirectSheet).not.toContainText("Unrelated gateway redirect")
     await page.keyboard.press("Escape")
   })
+
+  test("Defence nodes table weights cliBindingCount and keeps unobserved live host CLI badge alongside overlay CLI bindings", async ({
+    page,
+  }) => {
+    test.skip(isMobile(page), "desktop table badges")
+    await page.route(/\/api\/guardian\/defence\/overview(\?.*)?$/, (route) =>
+      route.fulfill({
+        json: {
+          bindings: [
+            {
+              id: "cli:n-gateway-1:rdp-decoy",
+              nodeId: "n-gateway-1",
+              nodeName: "gateway-1",
+              realmId: "office",
+              kind: "host-defense",
+              layer: "host",
+              scope: "node",
+              title: "rdp-decoy",
+              source: "cli",
+              managed: false,
+              status: "active",
+              target: "192.168.20.250:3389",
+              config: [],
+              notAfter: null,
+              ttlLabel: "CLI-managed",
+              ttlPct: 100,
+              catches24h: 1,
+            },
+            {
+              id: "cli-live:n-gateway-1",
+              nodeId: "n-gateway-1",
+              nodeName: "gateway-1",
+              realmId: "office",
+              kind: "host-defense",
+              layer: "host",
+              scope: "node",
+              title: "3 live host-defence CLI bindings",
+              source: "cli",
+              managed: false,
+              status: "active",
+              target: "Local host defence",
+              config: [],
+              notAfter: null,
+              ttlLabel: "CLI-managed",
+              ttlPct: 100,
+              catches24h: 0,
+              cliBindingCount: 3,
+            },
+            {
+              id: "cli-live:n-uplink-1",
+              nodeId: "n-uplink-1",
+              nodeName: "uplink-1",
+              realmId: "field",
+              kind: "host-defense",
+              layer: "host",
+              scope: "node",
+              title: "5 live host-defence CLI bindings",
+              source: "cli",
+              managed: false,
+              status: "active",
+              target: "Local host defence",
+              config: [],
+              notAfter: null,
+              ttlLabel: "CLI-managed",
+              ttlPct: 100,
+              catches24h: 0,
+              cliBindingCount: 5,
+            },
+            {
+              id: "cli-wire:field:freeze-egress:rugged",
+              nodeId: "n-rugged-02",
+              nodeName: "rugged-02",
+              realmId: "field",
+              kind: "freeze-egress",
+              layer: "active",
+              scope: "node",
+              title: "cli-freeze-rugged-02",
+              source: "cli",
+              managed: false,
+              cliScope: "overlay",
+              status: "active",
+              target: "Egress frozen",
+              config: [],
+              notAfter: null,
+              ttlLabel: "CLI-managed",
+              ttlPct: 100,
+              catches24h: 0,
+            },
+          ],
+          catches: [],
+          totalCatches24h: 0,
+          catchesByNode24h: {},
+          hostDefenseByNode: {
+            "n-gateway-1": { bindings: 4, activeConnections: 1, hitsTotal: 10 },
+            "n-uplink-1": { bindings: 5, activeConnections: 0, hitsTotal: 0 },
+            "n-rugged-02": { bindings: 2, activeConnections: 0, hitsTotal: 0 },
+          },
+        },
+      }),
+    )
+
+    await page.goto("/defence/nodes")
+    const gwRow = page.locator("tbody tr", { hasText: "gateway-1" })
+    await expect(gwRow.locator("[data-slot=badge]")).toHaveCount(1)
+    await expect(gwRow.locator("[data-slot=badge]").first()).toHaveText("Host defence · CLI ×4")
+
+    const uplinkRow = page.locator("tbody tr", { hasText: "uplink-1" })
+    await expect(uplinkRow.locator("[data-slot=badge]")).toHaveCount(1)
+    await expect(uplinkRow.locator("[data-slot=badge]").first()).toHaveText("Host defence · CLI ×5")
+
+    const ruggedRow = page.locator("tbody tr", { hasText: "rugged-02" })
+    await expect(ruggedRow.locator("[data-slot=badge]")).toHaveCount(2)
+    await expect(ruggedRow.locator("[data-slot=badge]").nth(0)).toHaveText("Freeze egress · CLI")
+    await expect(ruggedRow.locator("[data-slot=badge]").nth(1)).toHaveText("2 CLI bindings")
+  })
 })
