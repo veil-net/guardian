@@ -53,28 +53,21 @@ export function RunsTab({ task }: { task: AgentTask }) {
   const needle = query.trim().toLowerCase()
   const isHunt = task === "hunt"
 
-  const allRuns = React.useMemo(
-    () => [...(runsQuery.data ?? [])].sort((a, b) => b.at.localeCompare(a.at)),
-    [runsQuery.data]
-  )
+  const allRuns = [...(runsQuery.data ?? [])].sort((a, b) => b.at.localeCompare(a.at))
   const realmNames = (ids: string[]) => listWords(ids.map((id) => g.realmById(id)?.name ?? id))
   const covered = (r: ApiAgentRun) =>
     r.task === "hunt" ? spanWords(r.from, r.to) : `Inventory, ${r.realms.length ? realmNames(r.realms) : "all realms"}`
 
-  const lines = React.useMemo(() => {
-    const out: Line[] = []
-    allRuns.forEach((run, i) => {
-      const cov = covered(run)
-      if (needle && !`${run.summary} ${cov} ${ftime(run.at)}`.toLowerCase().includes(needle)) return
-      out.push({ kind: "run", run })
-      if (run.gapBefore && !needle) {
-        const before = allRuns[i + 1]
-        out.push({ kind: "gap", key: `gap-${run.id}`, from: before?.at ?? null, to: run.at })
-      }
-    })
-    return out
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [allRuns, needle, g.realms])
+  const lines: Line[] = []
+  allRuns.forEach((run, i) => {
+    const cov = covered(run)
+    if (needle && !`${run.summary} ${cov} ${ftime(run.at)}`.toLowerCase().includes(needle)) return
+    lines.push({ kind: "run", run })
+    if (run.gapBefore && !needle) {
+      const before = allRuns[i + 1]
+      lines.push({ kind: "gap", key: `gap-${run.id}`, from: before?.at ?? null, to: run.at })
+    }
+  })
 
   const { pageRows, pager } = usePager(lines, 20, `${task}|${needle}`)
   const hasMore = !!runsQuery.hasNextPage
@@ -176,7 +169,7 @@ export function RunsTab({ task }: { task: AgentTask }) {
             )
           )}
         </div>
-        <DataPager pager={pager} />
+        {!pending && !error && lines.length > 0 && <DataPager pager={pager} />}
         {hasMore && (
           <LoadOlder
             what="runs"

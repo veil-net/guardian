@@ -184,9 +184,9 @@ function SetupStep({
 }
 
 /**
- * Step 1: the account and how it stands, each task on or off, whether it may
- * block nodes, and its secret. A task a link asked for that is still off is
- * offered first.
+ * Step 1: the account and how it stands, this product's task on or off (and
+ * whether it may block nodes for `hunt`), and its secret. A task a link asked
+ * for that is still off is offered first.
  */
 function TurnOn({ account: a, task, asked }: { account: ApiAgentAccount; task: AgentTask; asked: boolean }) {
   const g = useConsole()
@@ -221,7 +221,7 @@ function TurnOn({ account: a, task, asked }: { account: ApiAgentAccount; task: A
       <div className="flex flex-wrap items-center gap-x-1.5 gap-y-1 text-xs text-muted-foreground">
         <span className="font-mono text-foreground">{sa.name}</span>
         {" · "}
-        <AgentRealms sa={sa} task={again} />
+        <AgentRealms sa={sa} task={again} productTask={task} />
         {" · "}
         <span className="inline-flex items-center gap-1.5 text-foreground">
           <StatusDot tone={state.tone} className="size-2" />
@@ -346,7 +346,15 @@ function AccountNotice({
  * re-scopes the account when a task is turned on with realms, so the save
  * turns on again one it already does; with none on, the pencil says so.
  */
-function AgentRealms({ sa, task }: { sa: ApiServiceAccount; task: AgentTask | undefined }) {
+function AgentRealms({
+  sa,
+  task,
+  productTask,
+}: {
+  sa: ApiServiceAccount
+  task: AgentTask | undefined
+  productTask: AgentTask
+}) {
   const g = useConsole()
   const { editing, pencil, open, close } = useEditing()
   // A user's agent sees their own nodes, which nothing here changes.
@@ -363,7 +371,7 @@ function AgentRealms({ sa, task }: { sa: ApiServiceAccount; task: AgentTask | un
             ref={pencil}
             label="the agent's realms"
             onClick={open}
-            disabled={task ? undefined : "Turn a task on first: its realms change with it."}
+            disabled={task ? undefined : `Turn ${TASK_WORD[productTask].toLowerCase()} on first: its realms change with it.`}
           />
         </motion.span>
       )}

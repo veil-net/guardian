@@ -112,7 +112,7 @@ function PqcAgent() {
         status={checkIn && <StateMark state={checkIn} />}
         below={tabs}
       >
-        {account.data && !account.data.account && (
+        {account.data && !account.data.account && tab !== "setup" && (
           <Button onClick={() => g.openModal({ kind: "agent-turn-on", task: "quantum-safety" })}>
             Turn on PQC agent
           </Button>
