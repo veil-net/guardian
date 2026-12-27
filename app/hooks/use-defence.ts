@@ -52,6 +52,7 @@ export interface ApiDefenceBinding {
   source: DefenceBindingSource
   managed: boolean
   bindingId?: string
+  ruleIds?: string[]
   cliScope?: DefenceCliScope
   cliInspectCmd?: string
   cliRemoveCmd?: string

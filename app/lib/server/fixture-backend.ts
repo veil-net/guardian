@@ -1682,6 +1682,14 @@ function createFixtureBackend({ fresh = false }: FixtureStart = {}): FixtureBack
             : p.targetKey
               ? `${p.realmId}:${p.kind}:${p.targetKey.toLowerCase()}`
               : null
+        const ruleIdSet = new Set<string>()
+        if (typeof spec.id === "string" && spec.id) ruleIdSet.add(spec.id)
+        if (Array.isArray(spec.rules)) {
+          for (const r of spec.rules as Record<string, unknown>[]) {
+            if (typeof r?.id === "string" && r.id) ruleIdSet.add(r.id)
+          }
+        }
+        const ruleIds = [...ruleIdSet]
         return {
           id: p.id,
           nodeId: node?.id ?? "",
@@ -1693,6 +1701,7 @@ function createFixtureBackend({ fresh = false }: FixtureStart = {}): FixtureBack
           title: p.name,
           source: "guardian",
           managed: true,
+          ...(ruleIds.length > 0 ? { ruleIds } : {}),
           status: ttlStatus,
           target,
           config,
@@ -1804,6 +1813,7 @@ function createFixtureBackend({ fresh = false }: FixtureStart = {}): FixtureBack
                 source: "cli",
                 managed: false,
                 bindingId: "cli-freeze-ws-ops-02",
+                ruleIds: ["cli-freeze-ws-ops-02"],
                 cliScope: "overlay",
                 cliInspectCmd: "conflux active-defense -kind freeze-egress",
                 ...(ANCHOR_ID.test(suspectNode.anchorId)

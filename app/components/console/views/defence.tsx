@@ -622,11 +622,24 @@ function DefenceOverviewInner() {
   )
 }
 
+function isDnsCanaryBinding(b: ApiDefenceBinding): boolean {
+  return (
+    b.id.includes(":dns-canary:") ||
+    b.cliInspectCmd === "conflux dns" ||
+    b.config.some((kv) => kv.k === "Reason" && kv.v === "dns-canary")
+  )
+}
+
 function bindingMatchesRuleId(b: ApiDefenceBinding, ruleId: string): boolean {
   return (
     b.id === ruleId ||
     b.bindingId === ruleId ||
-    b.config.some((kv) => kv.v === ruleId)
+    b.ruleIds?.includes(ruleId) === true ||
+    b.config.some(
+      (kv) =>
+        (kv.k === "Rule ID" || kv.k === "Binding ID" || kv.k === "Policy ID") &&
+        kv.v === ruleId,
+    )
   )
 }
 
@@ -634,38 +647,42 @@ function relatedBindingsForCatch(
   c: ApiDefenceCatch,
   bindings: ApiDefenceBinding[],
 ): ApiDefenceBinding[] {
+  const isDnsCanary = c.reason === "dns-canary"
   const targetMech: DefenceMechanism = c.reason?.startsWith("redirect-fallback-")
     ? "redirect"
     : c.mechanism
   const sameKindAndRealm = bindings.filter(
-    (b) => b.kind === targetMech && b.realmId === c.realmId,
+    (b) =>
+      b.kind === targetMech &&
+      b.realmId === c.realmId &&
+      (isDnsCanary ? isDnsCanaryBinding(b) : !isDnsCanaryBinding(b)),
   )
-  const realmWide = sameKindAndRealm.filter(isRealmWideBinding)
 
-  // Canary and host-defense catches are keyed by reporting node.
-  if (targetMech === "canary" || targetMech === "host-defense") {
+  // Non-DNS canary and host-defense catches are keyed by reporting node.
+  if ((targetMech === "canary" && !isDnsCanary) || targetMech === "host-defense") {
     return sameKindAndRealm.filter(
       (b) => isRealmWideBinding(b) || b.nodeId === c.nodeId,
     )
   }
 
-  // Non-canary overlay active-defense catches (tarpit, mirage, redirect, freeze-egress)
-  // are keyed by suspect peer rather than reporting node: match by ruleId first when
-  // present so unrelated policies on the reporting node are never stolen.
+  // DNS canary and non-canary overlay active-defense catches (tarpit, mirage, redirect,
+  // freeze-egress) are keyed by suspect peer rather than reporting node: match by ruleId
+  // first when present so unrelated policies on the reporting node are never stolen.
   if (c.ruleId) {
     const byRule = sameKindAndRealm.filter((b) => bindingMatchesRuleId(b, c.ruleId!))
-    if (byRule.length > 0) {
-      const seen = new Set(byRule.map((b) => b.id))
-      return [...byRule, ...realmWide.filter((b) => !seen.has(b.id))]
-    }
+    if (byRule.length > 0) return byRule
+    return sameKindAndRealm.filter(
+      (b) =>
+        isRealmWideBinding(b) ||
+        (b.nodeId === c.nodeId &&
+          !b.bindingId &&
+          !b.ruleIds?.length &&
+          b.source !== "guardian"),
+    )
   }
 
-  // Fallback for single-node/self-attributed cases without stealing unrelated policies
-  // that carry a distinct bindingId.
   return sameKindAndRealm.filter(
-    (b) =>
-      isRealmWideBinding(b) ||
-      (b.nodeId === c.nodeId && (!c.ruleId || !b.bindingId)),
+    (b) => isRealmWideBinding(b) || b.nodeId === c.nodeId,
   )
 }
 

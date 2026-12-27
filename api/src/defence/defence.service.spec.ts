@@ -3592,4 +3592,107 @@ describe('buildDefenceOverview', () => {
     expect(promQuery).not.toContain('n-revoked-1');
     expect(promQuery).not.toContain('n-revoked-2');
   });
+
+  it('exposes deduplicated ruleIds on Guardian policies and multi-rule cli-wire bindings, omitting when empty', () => {
+    const now = new Date('2026-12-27T12:00:00.000Z');
+    const ANCHOR_SUSPECT = `anchor${'f'.repeat(51)}q`;
+    const ANCHOR_OTHER = `anchor${'g'.repeat(51)}q`;
+    const bindings = buildDefenceBindings(
+      [
+        {
+          id: 'p-redirect',
+          realmId: 'r-office',
+          kind: 'redirect',
+          name: 'Redirect set',
+          targetKey: ANCHOR_SUSPECT,
+          targetNodeId: 'n-ws-ops-02',
+          spec: {
+            id: 'pol-red',
+            rules: [
+              { id: 'red-1', dstPrefix: '10.20.0.10/32', honeypotPort: 2222 },
+              { id: 'red-1', dstPrefix: '10.20.0.11/32', honeypotPort: 2222 },
+              { id: 'red-2', dstPrefix: '10.20.0.12/32', honeypotPort: 2222 },
+              { id: '', dstPrefix: '10.20.0.13/32', honeypotPort: 2222 },
+            ],
+          },
+          notAfter: null,
+          createdAt: now,
+        },
+        {
+          id: 'p-empty',
+          realmId: 'r-office',
+          kind: 'canary',
+          name: 'Untagged canary',
+          targetKey: '',
+          targetNodeId: null,
+          spec: { rules: [{ dstPrefix: '10.20.0.250/32' }] },
+          notAfter: null,
+          createdAt: now,
+        },
+      ],
+      [
+        {
+          id: 'n-ws-ops-02',
+          realmId: 'r-office',
+          name: 'ws-ops-02',
+          anchorId: ANCHOR_SUSPECT,
+        },
+      ],
+      {
+        byPolicyId: new Map(),
+        byScopeAndKind: new Map(),
+        byNode: new Map(),
+        cliBindings: [],
+        unmatchedPolicyCatches: [],
+        total: 0,
+      },
+      now,
+      {},
+      [
+        {
+          realmId: 'r-office',
+          kind: 'canary',
+          wireKind: 'canary',
+          targetKey: ANCHOR_OTHER,
+          issuer: 'cli-op',
+          since: now,
+          notAfter: null,
+          spec: { rules: [] },
+          ruleIds: ['cn-a', 'cn-b', 'cn-a'],
+        },
+        {
+          realmId: 'r-office',
+          kind: 'canary',
+          wireKind: 'dns-canary',
+          targetKey: ANCHOR_SUSPECT,
+          issuer: 'cli-op',
+          since: now,
+          notAfter: null,
+          spec: { id: 'dns-empty' },
+          ruleIds: [],
+        },
+      ],
+      new Set(),
+      true,
+      new Set(),
+    );
+
+    const byId = new Map(bindings.map((b) => [b.id, b]));
+    expect(byId.get('p-redirect')?.ruleIds).toEqual([
+      'pol-red',
+      'red-1',
+      'red-2',
+    ]);
+    expect(byId.get('p-empty')?.ruleIds).toBeUndefined();
+    expect('ruleIds' in byId.get('p-empty')!).toBe(false);
+    expect(
+      byId.get(`cli-wire:r-office:canary:${ANCHOR_OTHER}`)?.ruleIds,
+    ).toEqual(['cn-a', 'cn-b']);
+    expect(
+      byId.get(`cli-wire:r-office:dns-canary:${ANCHOR_SUSPECT}`)?.ruleIds,
+    ).toBeUndefined();
+    expect(
+      'ruleIds' in byId.get(`cli-wire:r-office:dns-canary:${ANCHOR_SUSPECT}`)!,
+    ).toBe(false);
+  });
 });

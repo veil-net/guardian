@@ -100,6 +100,7 @@ export interface DefenceBinding {
   scope: 'realm' | 'node';
   managed: boolean;
   bindingId?: string;
+  ruleIds?: string[];
   cliScope?: DefenceCliScope;
   cliInspectCmd?: string;
   cliRemoveCmd?: string;
@@ -444,6 +445,17 @@ interface RuleMaps {
   ruleKinds: Map<string, DefenceMechanism>;
   ruleOwners: Map<string, string>;
   guardianFallbackKeys: Set<string>;
+}
+
+function collectPolicyRuleIds(spec: Record<string, unknown>): string[] {
+  const ids = new Set<string>();
+  if (typeof spec.id === 'string' && spec.id) ids.add(spec.id);
+  if (Array.isArray(spec.rules)) {
+    for (const r of spec.rules as Record<string, unknown>[]) {
+      if (typeof r?.id === 'string' && r.id) ids.add(r.id);
+    }
+  }
+  return [...ids];
 }
 
 function buildRuleMaps(policies: readonly PolicyInput[]): RuleMaps {
@@ -1091,6 +1103,7 @@ export function buildDefenceBindings(
     const catches24h =
       (counts.byPolicyId.get(p.id) ?? 0) +
       (fallbackKey ? (counts.byScopeAndKind.get(fallbackKey) ?? 0) : 0);
+    const ruleIds = collectPolicyRuleIds(p.spec);
     return {
       id: p.id,
       nodeId: node?.id ?? '',
@@ -1103,6 +1116,7 @@ export function buildDefenceBindings(
       layer: 'active',
       scope: p.targetKey ? 'node' : 'realm',
       managed: true,
+      ...(ruleIds.length > 0 ? { ruleIds } : {}),
       status: ttl.expiring ? 'expiring' : 'active',
       target,
       config,
@@ -1194,6 +1208,7 @@ export function buildDefenceBindings(
       scope: e.targetKey ? 'node' : 'realm',
       managed: false,
       bindingId: e.ruleIds[0] || e.targetKey || undefined,
+      ...(e.ruleIds.length > 0 ? { ruleIds: [...new Set(e.ruleIds)] } : {}),
       cliScope: 'overlay',
       cliInspectCmd: cmds.inspect,
       ...(cmds.remove ? { cliRemoveCmd: cmds.remove } : {}),

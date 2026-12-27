@@ -702,7 +702,7 @@ test.describe("capabilities, Defence, split MCP agents, and self-sufficient dial
               title: "Honeypot redirect for ws-ops-02",
               source: "guardian",
               managed: true,
-              bindingId: "red-ws-02",
+              ruleIds: ["red-ws-02"],
               status: "active",
               target: "10.20.0.0/24 -> honeypot:2222",
               config: [{ k: "Fallback", v: "tarpit" }],
@@ -722,7 +722,7 @@ test.describe("capabilities, Defence, split MCP agents, and self-sufficient dial
               title: "Unrelated gateway redirect",
               source: "guardian",
               managed: true,
-              bindingId: "red-gw-unrelated",
+              ruleIds: ["red-gw-unrelated"],
               status: "active",
               target: "10.20.0.99/32 -> honeypot:2222",
               config: [{ k: "Fallback", v: "drop" }],
@@ -749,6 +749,53 @@ test.describe("capabilities, Defence, split MCP agents, and self-sufficient dial
               ttlLabel: "Persistent",
               ttlPct: 100,
               catches24h: 0,
+            },
+            {
+              id: "9a000000-0000-4000-8000-000000000105",
+              nodeId: "n-gateway-1",
+              nodeName: "gateway-1",
+              realmId: "office",
+              kind: "canary",
+              layer: "active",
+              scope: "node",
+              title: "Gateway L3/L4 decoy canary",
+              source: "guardian",
+              managed: true,
+              ruleIds: ["gw-l3-canary"],
+              status: "active",
+              target: "10.20.0.251/32:3389",
+              config: [{ k: "Rules", v: "1" }],
+              notAfter: null,
+              ttlLabel: "Persistent",
+              ttlPct: 100,
+              catches24h: 0,
+            },
+            {
+              id: "cli-wire:office:dns-canary:anchor-ws-ops-02",
+              nodeId: "n-ws-ops-02",
+              nodeName: "ws-ops-02",
+              realmId: "office",
+              kind: "canary",
+              layer: "active",
+              scope: "node",
+              title: "DNS canary (corp-dns)",
+              source: "cli",
+              managed: false,
+              bindingId: "trap.internal",
+              ruleIds: ["trap.internal"],
+              cliScope: "overlay",
+              cliInspectCmd: "conflux dns",
+              status: "active",
+              target: "trap.internal",
+              config: [
+                { k: "Policy ID", v: "corp-dns" },
+                { k: "Canary records", v: "1" },
+                { k: "Source", v: "Overlay CLI" },
+              ],
+              notAfter: null,
+              ttlLabel: "Persistent",
+              ttlPct: 100,
+              catches24h: 1,
             },
           ],
           catches: [
@@ -790,9 +837,47 @@ test.describe("capabilities, Defence, split MCP agents, and self-sufficient dial
               ruleId: "red-ws-02",
               count: 2,
             },
+            {
+              id: "cat-red-non-id",
+              at: nowIso,
+              nodeId: "n-gateway-1",
+              nodeName: "gateway-1",
+              realmId: "office",
+              mechanism: "redirect",
+              severity: "high",
+              sourceAddr: "10.20.0.7",
+              dst: "10.20.0.21:22",
+              proto: "TCP",
+              summary: "Redirect rule matching non-ID config value",
+              detail: "Rule ID happens to equal another binding's Fallback value.",
+              actionTaken: "Redirected",
+              stage: "policy",
+              reason: "redirect",
+              ruleId: "tarpit",
+              count: 1,
+            },
+            {
+              id: "cat-dns-canary",
+              at: nowIso,
+              nodeId: "n-gateway-1",
+              nodeName: "gateway-1",
+              realmId: "office",
+              mechanism: "canary",
+              severity: "critical",
+              sourceAddr: "10.20.0.8",
+              dst: "trap.internal",
+              proto: "UDP",
+              summary: "DNS canary trap queried",
+              detail: "Lookup hit DNS canary record.",
+              actionTaken: "dns-canary",
+              stage: "policy",
+              reason: "dns-canary",
+              ruleId: "trap.internal",
+              count: 1,
+            },
           ],
-          totalCatches24h: 2,
-          catchesByNode24h: { "n-gateway-1": 2 },
+          totalCatches24h: 4,
+          catchesByNode24h: { "n-gateway-1": 4 },
           hostDefenseByNode: {},
         },
       }),
@@ -803,15 +888,16 @@ test.describe("capabilities, Defence, split MCP agents, and self-sufficient dial
       ? page.getByRole("list", { name: "Recent catches" })
       : page.locator("table").first()
 
-    // (a) Realm-wide canary binding is shown in "Related active protections".
+    // (a) Realm-wide canary binding is shown in "Related active protections" (not DNS canary).
     await catchesBox.getByRole("button", { name: /Realm-wide canary triggered on gateway-1/ }).click()
     const canarySheet = page.locator("[data-slot=sheet-content]")
     await expect(canarySheet).toBeVisible()
     await expect(canarySheet.getByRole("heading", { name: "Related active protections" })).toBeVisible()
     await expect(canarySheet).toContainText("Office realm-wide decoy canary")
+    await expect(canarySheet).not.toContainText("DNS canary (corp-dns)")
     await page.keyboard.press("Escape")
 
-    // (b) redirect-fallback-tarpit resolves to the redirect binding matched by ruleId (not unrelated tarpit or redirect).
+    // (b) redirect-fallback-tarpit resolves to the redirect binding matched by ruleIds (not unrelated tarpit or redirect).
     await catchesBox.getByRole("button", { name: /Redirect fallback stalled suspect in tarpit/ }).click()
     const redirectSheet = page.locator("[data-slot=sheet-content]")
     await expect(redirectSheet).toBeVisible()
@@ -819,6 +905,24 @@ test.describe("capabilities, Defence, split MCP agents, and self-sufficient dial
     await expect(redirectSheet).toContainText("Honeypot redirect for ws-ops-02")
     await expect(redirectSheet).not.toContainText("Unrelated gateway tarpit")
     await expect(redirectSheet).not.toContainText("Unrelated gateway redirect")
+    await page.keyboard.press("Escape")
+
+    // (c) Non-ID config key ({ k: "Fallback", v: "tarpit" }) does NOT false-match catch ruleId "tarpit".
+    await catchesBox.getByRole("button", { name: /Redirect rule matching non-ID config value/ }).click()
+    const nonIdSheet = page.locator("[data-slot=sheet-content]")
+    await expect(nonIdSheet).toBeVisible()
+    await expect(nonIdSheet).not.toContainText("Honeypot redirect for ws-ops-02")
+    await expect(nonIdSheet).not.toContainText("Unrelated gateway redirect")
+    await page.keyboard.press("Escape")
+
+    // (d) dns-canary catch reported by gateway-1 matches ONLY the dns-canary binding, never gateway-1's L3/L4 canary.
+    await catchesBox.getByRole("button", { name: /DNS canary trap queried/ }).click()
+    const dnsSheet = page.locator("[data-slot=sheet-content]")
+    await expect(dnsSheet).toBeVisible()
+    await expect(dnsSheet.getByRole("heading", { name: "Related active protections" })).toBeVisible()
+    await expect(dnsSheet).toContainText("DNS canary (corp-dns)")
+    await expect(dnsSheet).not.toContainText("Gateway L3/L4 decoy canary")
+    await expect(dnsSheet).not.toContainText("Office realm-wide decoy canary")
     await page.keyboard.press("Escape")
   })
 
