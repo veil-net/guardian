@@ -65,6 +65,7 @@ const EVERY_POWER = [
   Capability.CAPABILITY_SUBNETS,
   Capability.CAPABILITY_POLICY,
   Capability.CAPABILITY_DATA,
+  Capability.CAPABILITY_DEFENSE,
 ];
 
 describe('AdminNodeClient against real anchord', () => {
@@ -832,7 +833,7 @@ describe('AdminNodeClient against real anchord', () => {
             proto: 6,
             portMin: 443,
             portMax: 443,
-            honeypotAddr: admin.started.id,
+            honeypotAddr: '10.40.0.99',
             honeypotPort: 8443,
             fallback: 0,
           },

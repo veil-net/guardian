@@ -18,7 +18,7 @@ const REALMS = [
 
 test("an admin mints two sub-realms, and the form refuses what the API would", async ({ as }) => {
   const page = await as("sysadmin")
-  await openPage(page, "Protect", "Realms")
+  await openPage(page, "Network", "Realms")
 
   await page.getByRole("button", { name: "New sub-realm" }).click()
   const form = page.getByRole("dialog", { name: "New sub-realm" })
