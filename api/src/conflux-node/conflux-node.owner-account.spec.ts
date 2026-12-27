@@ -841,4 +841,87 @@ describe('a node’s owner, as a manager gives it', () => {
     expect(executed[2].sql).toContain('nodes.realm_id IN ($6, $7)');
     expect(executed[2].params).toContain('r-2');
   });
+
+  it('skips Keycloak usersAmong and OwnerChangedInTx retry when operatedRealmIds excludes the realm', async () => {
+    let txAttempts = 0;
+    const initialRow = {
+      ...NODE,
+      status: 'revoked',
+      ownerSubject: 'sub-user-1',
+      ownerUsername: 'u1',
+      revokedAt: new Date(),
+      revokedBy: 'sub-mgr',
+    };
+    const changedRow = {
+      ...NODE,
+      status: 'revoked',
+      ownerSubject: 'sub-user-2',
+      ownerUsername: 'u2',
+      revokedAt: new Date(),
+      revokedBy: 'sub-mgr',
+    };
+    const tx = {
+      execute: () => Promise.resolve({ rows: [] }),
+      select: () => ({
+        from: (table: unknown) => ({
+          where: () => {
+            if (table === accountEvents) {
+              return Object.assign(Promise.resolve([]), {
+                limit: () => Promise.resolve([]),
+              });
+            }
+            return {
+              limit: () =>
+                Object.assign(Promise.resolve([]), {
+                  for: () => Promise.resolve([changedRow]),
+                }),
+            };
+          },
+        }),
+      }),
+      insert: () => ({ values: () => Promise.resolve() }),
+      delete: () => ({ where: () => Promise.resolve() }),
+    };
+    const db = {
+      select: () => ({
+        from: (table: unknown) => ({
+          where: () => ({
+            limit: () =>
+              Promise.resolve(table === nodesTable ? [initialRow] : []),
+          }),
+        }),
+      }),
+      transaction: async <T>(fn: (t: typeof tx) => Promise<T>): Promise<T> => {
+        txAttempts += 1;
+        return fn(tx);
+      },
+    };
+    const realNodes = new ConfluxNodeService(
+      db as unknown as Database,
+      {} as AnchorClient,
+      {} as RealmService,
+      {} as SealService,
+      {} as ConfigService,
+    );
+    const accounts = {
+      usersAmong: jest.fn().mockResolvedValue(new Set(['sub-user-2'])),
+    };
+    const realmAccess = {
+      assertRealmAccess: jest.fn().mockResolvedValue(undefined),
+      isServiceAccount: () => false,
+      isAdmin: () => false,
+      operatedRealmIds: jest.fn().mockResolvedValue([]),
+    };
+    const controller = new ConfluxNodeController(
+      realNodes,
+      {} as RealmService,
+      {} as CollectorCredentials,
+      accounts as unknown as AccountsService,
+      realmAccess as unknown as RealmAccessService,
+    );
+
+    await controller.remove(REALM, NODE_ID, MANAGER, ACTOR);
+    expect(accounts.usersAmong).toHaveBeenCalledTimes(0);
+    expect(txAttempts).toBe(1);
+  });
 });

@@ -351,11 +351,18 @@ export class ConfluxNodeController {
    */
   private async prepareKeepsOwner(
     who: GuardianPrincipal,
-    node: { id: string; ownerSubject: string },
+    node: { id: string; realmId: string; ownerSubject: string },
     next: string | null,
   ): Promise<PreparedKeepsOwner> {
     if (this.realmAccess.isAdmin(who)) {
       return { skip: true, isUserBySubject: new Map(), operated: null };
+    }
+    const operated = await this.realmAccess.operatedRealmIds(who);
+    if (
+      operated !== null &&
+      (operated.length === 0 || !operated.includes(node.realmId))
+    ) {
+      return { skip: true, isUserBySubject: new Map(), operated };
     }
     const isUserBySubject = new Map<string, boolean>();
     const previous = node.ownerSubject;
@@ -363,7 +370,6 @@ export class ConfluxNodeController {
       const users = await this.accounts.usersAmong([previous]);
       isUserBySubject.set(previous, users.has(previous));
     }
-    const operated = await this.realmAccess.operatedRealmIds(who);
     return { skip: false, isUserBySubject, operated };
   }
 
@@ -374,7 +380,7 @@ export class ConfluxNodeController {
    */
   private async withPreparedKeepsOwner<T>(
     who: GuardianPrincipal,
-    initial: { id: string; ownerSubject: string },
+    initial: { id: string; realmId: string; ownerSubject: string },
     next: string | null,
     work: (prepared: PreparedKeepsOwner) => Promise<T>,
     precomputed?: PreparedKeepsOwner,
@@ -388,7 +394,11 @@ export class ConfluxNodeController {
         if (error instanceof OwnerChangedInTx && attempt === 0) {
           prepared = await this.prepareKeepsOwner(
             who,
-            { id: initial.id, ownerSubject: error.ownerSubject },
+            {
+              id: initial.id,
+              realmId: initial.realmId,
+              ownerSubject: error.ownerSubject,
+            },
             next,
           );
           continue;
@@ -425,11 +435,6 @@ export class ConfluxNodeController {
     const previous = node.ownerSubject;
     if (previous === next || previous === who.subject) return;
 
-    if (!prepared.isUserBySubject.has(previous)) {
-      throw new OwnerChangedInTx(previous);
-    }
-    if (!prepared.isUserBySubject.get(previous)) return;
-
     if (
       prepared.operated !== null &&
       (prepared.operated.length === 0 ||
@@ -437,6 +442,10 @@ export class ConfluxNodeController {
     ) {
       return;
     }
+    if (!prepared.isUserBySubject.has(previous)) {
+      throw new OwnerChangedInTx(previous);
+    }
+    if (!prepared.isUserBySubject.get(previous)) return;
     if (
       await this.nodes.ownerStillKeptInTx(
         tx,
