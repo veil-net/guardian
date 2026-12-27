@@ -2580,6 +2580,162 @@ describe('buildDefenceOverview', () => {
     ).toBe(false);
   });
 
+  it('trims DNS sinkhole IDs in canaryDnsRuleIds and mapWireEntries so padded IDs match recordUnmatched', async () => {
+    const now = new Date('2026-12-27T12:00:00.000Z');
+    const ANCHOR_WS2 = `anchor${'f'.repeat(51)}q`;
+
+    const dnsWireClient = {
+      listCanaries: jest.fn().mockResolvedValue({ entries: [] }),
+      listTarpits: jest.fn().mockResolvedValue({ entries: [] }),
+      listMirages: jest.fn().mockResolvedValue({ entries: [] }),
+      listFreezeEgresses: jest.fn().mockResolvedValue({ entries: [] }),
+      listRedirects: jest.fn().mockResolvedValue({ entries: [] }),
+      listDnsPolicies: jest.fn().mockResolvedValue({
+        entries: [
+          {
+            target: ANCHOR_WS2,
+            issuer: 'cli-op',
+            sinceUnixNanos: BigInt(now.getTime() - 10_000) * 1_000_000n,
+            notAfterUnixNanos: 0n,
+            policy: {
+              id: 'cli-dns-ws2',
+              records: [],
+              splitZones: [],
+              sinkholes: [
+                {
+                  id: 'trap-1',
+                  domain: 'cli.internal',
+                  action: 'nxdomain',
+                  canary: true,
+                },
+              ],
+            },
+          },
+        ],
+      }),
+    };
+
+    const db = makeQueuedDb([
+      [],
+      [
+        {
+          id: 'n-ws2',
+          realmId: 'r-office',
+          name: 'ws-2',
+          anchorId: ANCHOR_WS2,
+        },
+      ],
+      [
+        {
+          realmId: 'r-office',
+          nodeId: 'n-ws2',
+          peer: ANCHOR_WS2,
+          stage: 'policy',
+          reason: 'dns-canary',
+          ruleId: ' trap-1 ',
+          count: '4',
+          destination: 'g.internal',
+          lastSeenAt: now,
+        },
+      ],
+      [
+        {
+          realmId: 'r-office',
+          targetKey: '',
+          spec: {
+            records: [],
+            sinkholes: [
+              {
+                id: ' trap-1 ',
+                domain: 'g.internal',
+                action: 'nxdomain',
+                canary: true,
+              },
+            ],
+          },
+        },
+      ],
+    ]);
+
+    const svc = new DefenceService(db as never, undefined, {
+      adminNodeFor: jest.fn(() => dnsWireClient),
+    } as never);
+    const out = await svc.protections(['r-office'], {});
+
+    const cliWire = out.items.find(
+      (b) => b.id === `cli-wire:r-office:dns-canary:${ANCHOR_WS2}`,
+    );
+    expect(cliWire?.catches24h).toBe(0);
+
+    // Also verify mapWireEntries trims padded sinkhole IDs and drops whitespace-only IDs.
+    const paddedWireClient = {
+      ...dnsWireClient,
+      listDnsPolicies: jest.fn().mockResolvedValue({
+        entries: [
+          {
+            target: ANCHOR_WS2,
+            issuer: 'cli-op',
+            sinceUnixNanos: BigInt(now.getTime() - 10_000) * 1_000_000n,
+            notAfterUnixNanos: 0n,
+            policy: {
+              id: 'cli-dns-padded',
+              records: [],
+              splitZones: [],
+              sinkholes: [
+                {
+                  id: '   ',
+                  domain: 'blank.internal',
+                  action: 'nxdomain',
+                  canary: true,
+                },
+                {
+                  id: ' cli-sh ',
+                  domain: 'cli-padded.internal',
+                  action: 'nxdomain',
+                  canary: true,
+                },
+              ],
+            },
+          },
+        ],
+      }),
+    };
+    const dbPadded = makeQueuedDb([
+      [],
+      [
+        {
+          id: 'n-ws2',
+          realmId: 'r-office',
+          name: 'ws-2',
+          anchorId: ANCHOR_WS2,
+        },
+      ],
+      [
+        {
+          realmId: 'r-office',
+          nodeId: 'n-ws2',
+          peer: ANCHOR_WS2,
+          stage: 'policy',
+          reason: 'dns-canary',
+          ruleId: 'cli-sh',
+          count: '2',
+          destination: 'cli-padded.internal',
+          lastSeenAt: now,
+        },
+      ],
+      [],
+    ]);
+    const svcPadded = new DefenceService(dbPadded as never, undefined, {
+      adminNodeFor: jest.fn(() => paddedWireClient),
+    } as never);
+    const outPadded = await svcPadded.protections(['r-office'], {});
+    const paddedWire = outPadded.items.find(
+      (b) => b.id === `cli-wire:r-office:dns-canary:${ANCHOR_WS2}`,
+    );
+    expect(paddedWire?.bindingId).toBe('cli-sh');
+    expect(paddedWire?.catches24h).toBe(2);
+  });
+
   it('adds id tie-breaker to catches(), short-circuits host_defense in mechanismOfRefusal(), and distinguishes realm vs unresolved node scope', async () => {
     const now = new Date('2026-12-27T12:00:00.000Z');
 

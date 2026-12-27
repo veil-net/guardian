@@ -808,7 +808,7 @@ function mapWireEntries(
       configOverride,
       ruleIds: [
         ...canaryRecords.map((r) => r.name),
-        ...canarySinkholes.map((s) => s.id),
+        ...canarySinkholes.map((s) => s.id.trim()),
       ].filter(Boolean),
     });
   }
@@ -840,7 +840,7 @@ function canaryDnsRuleIds(spec: unknown): string[] {
       (sh as Record<string, unknown>).canary === true &&
       typeof (sh as Record<string, unknown>).id === 'string'
     ) {
-      const id = (sh as Record<string, unknown>).id as string;
+      const id = ((sh as Record<string, unknown>).id as string).trim();
       if (id) ids.push(id);
     }
   }
