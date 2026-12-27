@@ -2169,7 +2169,7 @@ describe('IdP localReason recording and code-point-safe sanitizeReason', () => {
     expect(reason).toBe('a'.repeat(253));
 
     // Large 100 KB payload with multi-byte emoji boundary must clamp in O(n + 256)
-    // with bounded Buffer.byteLength calls (<= 258), never O(n^2) pop/join loops.
+    // with bounded Buffer.byteLength calls (<= 2), never per-code-point calls.
     const largeReason = `${'a'.repeat(253)}😀${'x'.repeat(100_000)}`;
     const largePayload = {
       kind: 'posture_changed',
@@ -2189,13 +2189,46 @@ describe('IdP localReason recording and code-point-safe sanitizeReason', () => {
       await svc.handleWebhook(connector.id, largeRaw, largeSig, largePayload, {
         timestamp: ts,
       });
-      expect(byteLengthSpy.mock.calls.length).toBeLessThanOrEqual(258);
+      expect(byteLengthSpy.mock.calls.length).toBeLessThanOrEqual(2);
     } finally {
       byteLengthSpy.mockRestore();
     }
     const largeRecorded = record.mock.calls[1]?.[0] as
       { details?: { reason?: string } } | undefined;
     expect(largeRecorded?.details?.reason).toBe('a'.repeat(253));
+
+    // Verify exact UTF-8 byte boundary clamping across ASCII (1B), 2B (é), 3B (€),
+    // lone surrogate (U+D800 -> 3B replacement char), and 4B emoji (😀).
+    const cases: [string, string][] = [
+      ['a'.repeat(256) + 'b', 'a'.repeat(256)],
+      ['a'.repeat(255) + 'é' + 'x', 'a'.repeat(255)],
+      ['a'.repeat(254) + 'é' + 'x', 'a'.repeat(254) + 'é'],
+      ['a'.repeat(254) + '€' + 'x', 'a'.repeat(254)],
+      ['a'.repeat(253) + '€' + 'x', 'a'.repeat(253) + '€'],
+      ['a'.repeat(254) + '\ud800' + 'x', 'a'.repeat(254)],
+      ['a'.repeat(253) + '\ud800' + 'x', 'a'.repeat(253) + '\ud800'],
+      ['a'.repeat(253) + '😀' + 'x', 'a'.repeat(253)],
+      ['a'.repeat(252) + '😀' + 'x', 'a'.repeat(252) + '😀'],
+    ];
+    for (const [input, expected] of cases) {
+      const p = {
+        kind: 'posture_changed',
+        externalDeviceId: 'd-1',
+        postureState: 'non_compliant',
+        reason: input,
+      };
+      const r = Buffer.from(JSON.stringify(p));
+      const s =
+        'sha256=' +
+        createHmac('sha256', 'wh-secret-long-enough')
+          .update(Buffer.concat([Buffer.from(`${ts}.`, 'utf8'), r]))
+          .digest('hex');
+      const before = record.mock.calls.length;
+      await svc.handleWebhook(connector.id, r, s, p, { timestamp: ts });
+      const rec = record.mock.calls[before]?.[0] as
+        { details?: { reason?: string } } | undefined;
+      expect(rec?.details?.reason).toBe(expected);
+    }
   });
 });
 

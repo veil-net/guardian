@@ -53,7 +53,8 @@ function sanitizeReason(raw: unknown, fallback: string): string {
   let bytes = 0;
   let out = '';
   for (const ch of base) {
-    const chBytes = Buffer.byteLength(ch, 'utf8');
+    const cp = ch.codePointAt(0)!;
+    const chBytes = cp <= 0x7f ? 1 : cp <= 0x7ff ? 2 : cp <= 0xffff ? 3 : 4;
     if (bytes + chBytes > 256) break;
     out += ch;
     bytes += chBytes;
