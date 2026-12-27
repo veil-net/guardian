@@ -450,7 +450,7 @@ if run_checks:
         open(corrupt, "w", encoding="utf-8").write(
             '<template id="playwrightReportBase64">data:application/zip;base64,bm90YXppcA==</template>'
         )
-        os.chmod(corrupt, 0o644)
+        os.chmod(corrupt, 0o666)
         os.chmod(art_dir, 0o555)
         try:
             res = subprocess.run(
@@ -461,9 +461,13 @@ if run_checks:
             )
         finally:
             os.chmod(art_dir, 0o700)
-        if res.returncode != 1 or "failed to remove unredactable" not in res.stderr:
+        if (
+            res.returncode != 1
+            or "not a zip" not in res.stderr
+            or "failed to remove unredactable" not in res.stderr
+        ):
             redact_errors.append(
-                f"corrupt artifact when os.remove fails did not exit 1 with 'failed to remove unredactable' "
+                f"corrupt artifact when os.remove fails did not exit 1 with 'not a zip' and 'failed to remove unredactable' "
                 f"(rc={res.returncode}, stderr={res.stderr!r})"
             )
 
