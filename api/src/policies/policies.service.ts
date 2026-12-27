@@ -1642,7 +1642,7 @@ export class PoliciesService
             isNull(realmPolicies.publishedAt),
             lte(realmPolicies.publishedAt, staleBefore),
           ),
-          // Skip legacy short-TTL rows whose finite window already fits in a single wire lease.
+          // Skip legacy and new finite active-defense rows whose window (<= 7d - 5m) already fits in a single wire lease.
           or(
             isNull(realmPolicies.notAfter),
             isNull(realmPolicies.publishedAt),

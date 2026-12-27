@@ -237,9 +237,11 @@ export async function issueNodeCredential(options: {
      * Only the node's commissioned runtime mode bits (`CAPABILITY_PROTECT`,
      * `CAPABILITY_DISCOVERY`, `CAPABILITY_DATA_NODE`, and `CAPABILITY_DEFENSE`
      * when `defense` is enabled — note `anchor` overloads `CAPABILITY_DEFENSE`
-     * to also authorize active-defense policy RPCs). Realm control powers
-     * (`TELEMETRY`, `BLOCK`, `TAINT`, `SUBNETS`, `POLICY`, `DATA`, `ALL`) are
-     * strictly withheld from node credentials.
+     * to also authorize the 5 active-defense RPCs, while DNS canary
+     * `PublishDNS`/`DeleteDNS` require both `CAPABILITY_POLICY` and
+     * `CAPABILITY_DEFENSE`). Realm control powers (`TELEMETRY`, `BLOCK`,
+     * `TAINT`, `SUBNETS`, `POLICY`, `DATA`, `ALL`) are strictly withheld from
+     * node credentials.
      */
     caps: options.caps,
 
