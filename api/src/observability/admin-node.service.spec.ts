@@ -677,4 +677,28 @@ describe('AdminNodeService.sync, on a fresh root chain', () => {
     // reconcileOne must NOT issue a 3rd setRealmCred after withPower already restored it!
     expect(office.client.setRealmCred).toHaveBeenCalledTimes(2);
   });
+
+  it('skips refreshStanding when grants() fails after a root chain rotation even if stale grants are cached', async () => {
+    const { service, realms, signed, running, renew } = setup();
+    const guardian = running.get('guardian') as {
+      row: { notAfter: Date };
+      standingPending?: boolean;
+    };
+    jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+    jest.spyOn(Logger.prototype, 'error').mockImplementation(() => undefined);
+
+    // Warm sync populates this.grants for root-1.
+    await service.sync();
+    expect(signed).toEqual([]);
+
+    // Root rotates to root-2, guardian's standing cred is due for renewal,
+    // and grants() fails on this round.
+    renew('root-2');
+    guardian.row.notAfter = new Date(Date.now() + 60_000);
+    realms.grants.mockRejectedValueOnce(new Error('root chain unreadable'));
+    await service.sync();
+
+    expect(realms.issueAdminCred).not.toHaveBeenCalled();
+    expect(guardian.standingPending).toBeFalsy();
+  });
 });

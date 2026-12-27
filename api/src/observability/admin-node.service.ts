@@ -729,7 +729,7 @@ export class AdminNodeService
     running: Running,
     grantsFailed = false,
   ): Promise<void> {
-    if (grantsFailed && !this.grants) return;
+    if (grantsFailed) return;
     await this.locks.run(running.realm.id, async () => {
       if (this.stopping || this.running.get(running.realm.id) !== running) {
         return;
