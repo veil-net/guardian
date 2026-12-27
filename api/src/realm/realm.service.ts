@@ -913,7 +913,7 @@ export class RealmService {
             chain: Buffer.from(chain).toString('base64'),
             notAfter,
             pathLen,
-            updatedAt: new Date(),
+            updatedAt: sql`clock_timestamp()`,
           })
           .where(eq(realms.id, child.id));
 
@@ -1049,14 +1049,14 @@ export class RealmService {
       await this.db.transaction(async (tx) => {
         await tx
           .update(realms)
-          .set({ chain, notAfter, pathLen, updatedAt: new Date() })
+          .set({ chain, notAfter, pathLen, updatedAt: sql`clock_timestamp()` })
           .where(eq(realms.id, root.id));
         await onWrite(tx);
       });
     } else {
       await this.db
         .update(realms)
-        .set({ chain, notAfter, pathLen, updatedAt: new Date() })
+        .set({ chain, notAfter, pathLen, updatedAt: sql`clock_timestamp()` })
         .where(eq(realms.id, root.id));
     }
 
