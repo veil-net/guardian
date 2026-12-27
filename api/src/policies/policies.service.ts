@@ -9,7 +9,7 @@ import {
   type OnApplicationBootstrap,
   type OnApplicationShutdown,
 } from '@nestjs/common';
-import { and, desc, eq, inArray, lte, ne } from 'drizzle-orm';
+import { and, desc, eq, gt, inArray, isNull, lte, ne, or } from 'drizzle-orm';
 
 import {
   CryptoGateMode,
@@ -82,6 +82,23 @@ import {
 } from './policy-wire';
 
 const SPREAD_MS = 60_000;
+/**
+ * Rolling wire lease sent to `anchord` for active-defense kinds whose RPCs
+ * enforce `MaxActiveDefenseTTL = 7d` (`tarpit`, `mirage`, `freeze-egress`,
+ * `redirect`). Keeps a 5-minute safety margin for clock skew and RPC latency
+ * while Postgres stores `not_after = NULL` for persistent protections.
+ */
+export const ACTIVE_DEFENSE_WIRE_LEASE_MS =
+  MAX_ACTIVE_DEFENSE_TTL_MS - 5 * 60_000;
+/** Re-publish active persistent protections once their last publish is at least this old. */
+export const ACTIVE_DEFENSE_RENEW_AFTER_MS = 12 * 3_600_000;
+
+const LEASED_ACTIVE_DEFENSE_KINDS = [
+  'tarpit',
+  'mirage',
+  'freeze-egress',
+  'redirect',
+] as const;
 
 const SYSTEM_ACTOR: Actor = {
   subject: 'system:expiry-reaper',
@@ -114,6 +131,7 @@ export class PoliciesService
   private readonly logger = new Logger(PoliciesService.name);
   private readonly turns = new KeyedTurns();
   private hourly?: Hourly;
+  private stopping = false;
 
   constructor(
     @Inject(DRIZZLE) private readonly db: Database,
@@ -123,11 +141,103 @@ export class PoliciesService
   ) {}
 
   onApplicationBootstrap(): void {
-    this.hourly = everyHour(() => this.sweepExpired());
+    this.stopping = false;
+    this.hourly = everyHour(async () => {
+      await this.sweepExpired();
+      await this.renewActiveDefenseLeases();
+    });
+    void this.adminNodes.firstRound
+      ?.then(() => {
+        if (!this.stopping) return this.renewActiveDefenseLeases();
+        return 0;
+      })
+      .catch((err: unknown) => {
+        this.logger.warn(
+          `Startup active-defense lease renewal failed: ${String(err)}`,
+        );
+      });
   }
 
   onApplicationShutdown(): void {
+    this.stopping = true;
     this.hourly?.stop();
+  }
+
+  /**
+   * Re-publishes active persistent (or long-dated) active-defense policies
+   * (`tarpit`, `mirage`, `freeze-egress`, `redirect`) whose wire lease is
+   * older than `ACTIVE_DEFENSE_RENEW_AFTER_MS`, because `anchord` caps their
+   * wire `NotAfter` at 7 days (`MaxActiveDefenseTTL`).
+   */
+  async renewActiveDefenseLeases(now = new Date()): Promise<number> {
+    if (this.stopping || !this.adminNodes.consoleActs) return 0;
+    let due: RealmPolicyRow[];
+    try {
+      due = await this.findDueActiveDefenseLeases(now);
+    } catch (error) {
+      this.logger.error(
+        `Could not query active-defense leases for renewal: ${String(error)}`,
+      );
+      return 0;
+    }
+
+    let renewed = 0;
+    for (const row of due) {
+      if (this.stopping) break;
+      const kind = row.kind as Pr3PolicyKind;
+      if (!isActiveDefenseKind(kind)) continue;
+      const sensitive = collectPolicySpecTaints(kind, row.spec);
+      try {
+        const didRenew = await this.turns.run(
+          `${row.realmId}:${kind}:${row.targetKey}`,
+          async () => {
+            if (this.stopping) return false;
+            const existing = await this.findRow(row.realmId, row.id);
+            if (
+              !existing ||
+              existing.status !== 'active' ||
+              isPast(existing.notAfter)
+            ) {
+              return false;
+            }
+            const { honeypotAnchorId, honeypotAddr } =
+              await this.resolveTargets(
+                existing.realmId,
+                kind,
+                existing.targetNodeId,
+                existing.spec,
+              );
+            await this.connectTarget(existing.realmId, existing.targetKey);
+            await this.connectTarget(existing.realmId, honeypotAnchorId ?? '');
+            const reached = await this.adminNodes.withPower(
+              existing.realmId,
+              policyPowers(kind, existing.spec),
+              (client) =>
+                this.publishOnWire(
+                  client,
+                  kind,
+                  existing.targetKey,
+                  existing.spec,
+                  existing.notAfter,
+                  honeypotAddr,
+                ),
+            );
+            await this.updateRow(
+              existing.id,
+              { publishedAt: new Date(), reached },
+              ['active'],
+            );
+            return true;
+          },
+        );
+        if (didRenew) renewed++;
+      } catch (error) {
+        this.logger.warn(
+          `Could not renew rolling lease for ${kind} policy ${row.id} in realm ${row.realmId}: ${scrubBindings(error instanceof Error ? error.message : String(error), sensitive)}`,
+        );
+      }
+    }
+    return renewed;
   }
 
   async sweepExpired(): Promise<number> {
@@ -365,13 +475,7 @@ export class PoliciesService
             existing.targetNodeId,
             nextSpec,
           );
-          if (isActiveDefenseKind(kind)) {
-            if (!nextNotAfter || isPast(nextNotAfter)) {
-              throw new BadRequestException(
-                `Active defense policy ${kind} requires a future notAfter within 7 days`,
-              );
-            }
-          } else if (isPast(nextNotAfter)) {
+          if (isPast(nextNotAfter)) {
             throw new BadRequestException(
               `Policy ${kind} notAfter has already passed; set a future notAfter or clear it before resuming.`,
             );
@@ -855,21 +959,22 @@ export class PoliciesService
     kind: Pr3PolicyKind,
     raw: string | null | undefined,
   ): Date | null {
-    if (isActiveDefenseKind(kind)) {
-      if (!raw) {
-        throw new BadRequestException(
-          `Active defense policy ${kind} requires notAfter (max 7 days).`,
-        );
-      }
-      const notAfter = parseFutureNotAfter(raw, kind)!;
-      if (notAfter.getTime() - Date.now() > MAX_ACTIVE_DEFENSE_TTL_MS) {
-        throw new BadRequestException(
-          `Active defense policy ${kind} TTL must not exceed 7 days.`,
-        );
-      }
-      return notAfter;
-    }
+    // Active-defense kinds are persistent when notAfter is null/omitted; wire
+    // calls cap at anchord's 7-day MaxActiveDefenseTTL via `wireNotAfter()` and
+    // renew periodically in `renewActiveDefenseLeases()`.
     return parseFutureNotAfter(raw, kind);
+  }
+
+  private wireNotAfter(
+    kind: Pr3PolicyKind,
+    notAfter: Date | null,
+    nowMs = Date.now(),
+  ): Date | null {
+    if (!isActiveDefenseKind(kind)) return notAfter;
+    const maxWire = new Date(nowMs + ACTIVE_DEFENSE_WIRE_LEASE_MS);
+    return !notAfter || notAfter.getTime() > maxWire.getTime()
+      ? maxWire
+      : notAfter;
   }
 
   private async resolveTargets(
@@ -935,7 +1040,7 @@ export class PoliciesService
     notAfter: Date | null,
     honeypotAddr: string | null,
   ): Promise<number> {
-    const endNanos = toNanos(notAfter);
+    const endNanos = toNanos(this.wireNotAfter(kind, notAfter));
     switch (kind) {
       case 'rules': {
         const rules = (Array.isArray(spec.rules) ? spec.rules : [])
@@ -1436,6 +1541,34 @@ export class PoliciesService
       }
     }
     return expired.length;
+  }
+
+  private async findDueActiveDefenseLeases(
+    now: Date,
+  ): Promise<RealmPolicyRow[]> {
+    const staleBefore = new Date(now.getTime() - ACTIVE_DEFENSE_RENEW_AFTER_MS);
+    const rows = await this.db
+      .select()
+      .from(realmPolicies)
+      .where(
+        and(
+          eq(realmPolicies.status, 'active'),
+          inArray(realmPolicies.kind, [...LEASED_ACTIVE_DEFENSE_KINDS]),
+          or(isNull(realmPolicies.notAfter), gt(realmPolicies.notAfter, now)),
+          or(
+            isNull(realmPolicies.publishedAt),
+            lte(realmPolicies.publishedAt, staleBefore),
+          ),
+        ),
+      );
+    // Skip legacy short-TTL rows whose remaining finite window already fits in a single wire lease.
+    return rows.filter((row) => {
+      if (!row.notAfter || !row.publishedAt) return true;
+      return (
+        row.notAfter.getTime() >
+        row.publishedAt.getTime() + ACTIVE_DEFENSE_WIRE_LEASE_MS
+      );
+    });
   }
 
   private async findNode(

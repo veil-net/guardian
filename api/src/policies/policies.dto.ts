@@ -1208,7 +1208,7 @@ export class CreatePolicyDto {
   @IsObject()
   spec!: Record<string, unknown>;
 
-  /** Expiry timezone-explicit RFC 3339 timestamp (mandatory & <= 7d for active defense). */
+  /** Optional expiry timezone-explicit RFC 3339 timestamp; omit or null for persistent rules. */
   @IsOptional()
   @ValidateIf((_, v) => v !== null)
   @Validate(Rfc3339Instant)

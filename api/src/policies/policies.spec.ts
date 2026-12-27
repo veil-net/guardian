@@ -24,7 +24,11 @@ import type { ControlEventsService } from '../realm-control/control-events.servi
 import type { RealmControlService } from '../realm-control/realm-control.service';
 import { PoliciesController } from './policies.controller';
 import { validatePolicySpec } from './policies.dto';
-import { PoliciesService } from './policies.service';
+import {
+  ACTIVE_DEFENSE_RENEW_AFTER_MS,
+  ACTIVE_DEFENSE_WIRE_LEASE_MS,
+  PoliciesService,
+} from './policies.service';
 import type { RealmAccessService } from '../auth/realm-access.service';
 
 const REALM_ID = '0b6c1a5e-0000-4000-8000-0000000000aa';
@@ -394,53 +398,82 @@ describe('PoliciesController & PoliciesService', () => {
     expect(JSON.stringify(asAdmin[0].spec)).toContain('alpha-compartment');
   });
 
-  it('enforces mandatory <= 7d TTL for active defense and allows manager tarpit but blocks manager redirect', async () => {
+  it('persists active defense policies with notAfter: null using a rolling wire lease and allows manager tarpit but blocks manager redirect', async () => {
     const h = makeHarness();
     const soon = new Date(Date.now() + 30 * 60_000).toISOString();
-    const tooLate = new Date(Date.now() + 8 * 86_400_000).toISOString();
+    const farFuture = new Date(Date.now() + 30 * 86_400_000).toISOString();
 
-    await expect(
-      h.controller.create(
-        REALM_ID,
-        {
-          kind: 'tarpit',
-          name: 'No TTL',
-          targetNodeId: NODE_A,
-          spec: {
-            id: 't1',
-            reason: 'scan',
-            windowSize: 0,
-            banner: '',
-            trickleIntervalMs: 0,
-          },
+    const persistentTarpit = await h.controller.create(
+      REALM_ID,
+      {
+        kind: 'tarpit',
+        name: 'Persistent tarpit',
+        targetNodeId: NODE_A,
+        notAfter: null,
+        spec: {
+          id: 't-persist',
+          reason: 'scan',
+          windowSize: 0,
+          banner: '',
+          trickleIntervalMs: 0,
         },
-        MANAGER,
-        ACTOR,
-      ),
-    ).rejects.toThrow(BadRequestException);
+      },
+      MANAGER,
+      ACTOR,
+    );
+    expect(persistentTarpit.notAfter).toBeNull();
+    const firstLease = h.adminClient.publishTarpit.mock.calls[0]?.[2];
+    const nowNs = BigInt(Date.now()) * 1_000_000n;
+    expect(firstLease).toBeGreaterThan(nowNs);
+    expect(firstLease).toBeLessThanOrEqual(
+      nowNs + BigInt(7 * 86_400_000) * 1_000_000n,
+    );
 
-    await expect(
-      h.controller.create(
-        REALM_ID,
-        {
-          kind: 'tarpit',
-          name: 'Too long',
-          targetNodeId: NODE_A,
-          notAfter: tooLate,
-          spec: {
-            id: 't1',
-            reason: 'scan',
-            windowSize: 0,
-            banner: '',
-            trickleIntervalMs: 0,
-          },
+    const longMirage = await h.controller.create(
+      REALM_ID,
+      {
+        kind: 'mirage',
+        name: 'Long mirage',
+        targetNodeId: NODE_A,
+        notAfter: farFuture,
+        spec: { id: 'm-long', prefixes: ['10.20.0.240/28'] },
+      },
+      MANAGER,
+      ACTOR,
+    );
+    expect(longMirage.notAfter).toBe(farFuture);
+    const mirageLease = h.adminClient.publishMirage.mock.calls[0]?.[2];
+    expect(mirageLease).toBeLessThanOrEqual(
+      nowNs + BigInt(7 * 86_400_000) * 1_000_000n,
+    );
+
+    // Canary supports persistent notAfterUnixNanos = 0n natively on the wire.
+    const persistentCanary = await h.controller.create(
+      REALM_ID,
+      {
+        kind: 'canary',
+        name: 'Persistent canary',
+        notAfter: null,
+        spec: {
+          rules: [
+            {
+              id: 'c-persist',
+              dstPrefix: '10.20.0.250/32',
+              proto: 6,
+              portMin: 445,
+              portMax: 445,
+              action: 'blackhole',
+            },
+          ],
         },
-        MANAGER,
-        ACTOR,
-      ),
-    ).rejects.toThrow(BadRequestException);
+      },
+      MANAGER,
+      ACTOR,
+    );
+    expect(persistentCanary.notAfter).toBeNull();
+    expect(h.adminClient.publishCanary.mock.calls[0]?.[2]).toBe(0n);
 
-    // Manager allowed for tarpit
+    // Manager allowed for tarpit with explicit finite TTL too
     const tp = await h.controller.create(
       REALM_ID,
       {
@@ -460,7 +493,11 @@ describe('PoliciesController & PoliciesService', () => {
       ACTOR,
     );
     expect(tp.kind).toBe('tarpit');
-    expect(h.adminClient.publishTarpit.mock.calls).toHaveLength(1);
+    expect(h.adminClient.publishTarpit.mock.calls).toHaveLength(2);
+
+    // Deleting a persistent protection stops it on the wire immediately.
+    await h.controller.remove(REALM_ID, persistentTarpit.id, MANAGER, ACTOR);
+    expect(h.adminClient.deleteTarpit).toHaveBeenCalledTimes(1);
 
     // Manager forbidden for redirect
     await expect(
@@ -1783,5 +1820,101 @@ describe('PoliciesController & PoliciesService', () => {
       ['policy', 'defense'],
       expect.any(Function),
     );
+  });
+
+  it('renews rolling wire leases for stale persistent active-defense policies and skips deleted or fresh rows', async () => {
+    const h = makeHarness();
+    const now = new Date();
+    const stalePublishedAt = new Date(
+      now.getTime() - ACTIVE_DEFENSE_RENEW_AFTER_MS - 60_000,
+    );
+    const freshPublishedAt = new Date(now.getTime() - 60_000);
+
+    const staleTarpit = await h.controller.create(
+      REALM_ID,
+      {
+        kind: 'tarpit',
+        name: 'Stale persistent tarpit',
+        targetNodeId: NODE_A,
+        notAfter: null,
+        spec: {
+          id: 'tp-stale',
+          reason: 'scan',
+          windowSize: 0,
+          banner: '',
+          trickleIntervalMs: 0,
+        },
+      },
+      ADMIN,
+      ACTOR,
+    );
+    const staleRow = h.rows.find((r) => r.id === staleTarpit.id)!;
+    staleRow.publishedAt = stalePublishedAt;
+
+    const freshMirage = await h.controller.create(
+      REALM_ID,
+      {
+        kind: 'mirage',
+        name: 'Fresh persistent mirage',
+        targetNodeId: NODE_A,
+        notAfter: null,
+        spec: { id: 'mir-fresh', prefixes: ['10.20.0.240/28'] },
+      },
+      ADMIN,
+      ACTOR,
+    );
+    h.rows.find((r) => r.id === freshMirage.id)!.publishedAt = freshPublishedAt;
+
+    const deletedFreeze = await h.controller.create(
+      REALM_ID,
+      {
+        kind: 'freeze-egress',
+        name: 'Deleted freeze',
+        targetNodeId: NODE_A,
+        notAfter: null,
+        spec: { id: 'fe-del', reason: 'investigating' },
+      },
+      ADMIN,
+      ACTOR,
+    );
+    const deletedRow = h.rows.find((r) => r.id === deletedFreeze.id)!;
+    deletedRow.publishedAt = stalePublishedAt;
+    deletedRow.status = 'deleted';
+
+    h.adminClient.publishTarpit.mockClear();
+    h.adminClient.publishMirage.mockClear();
+    h.adminClient.publishFreezeEgress.mockClear();
+
+    const repo = h.service as unknown as {
+      findDueActiveDefenseLeases: (at: Date) => Promise<RealmPolicyRow[]>;
+    };
+    jest
+      .spyOn(repo, 'findDueActiveDefenseLeases')
+      .mockImplementation((at) =>
+        Promise.resolve(
+          h.rows.filter(
+            (r) =>
+              r.status === 'active' &&
+              (r.notAfter === null || r.notAfter.getTime() > at.getTime()) &&
+              (!r.publishedAt ||
+                r.publishedAt.getTime() <=
+                  at.getTime() - ACTIVE_DEFENSE_RENEW_AFTER_MS),
+          ),
+        ),
+      );
+
+    const count = await h.service.renewActiveDefenseLeases(now);
+    expect(count).toBe(1);
+    expect(h.adminClient.publishTarpit).toHaveBeenCalledTimes(1);
+    const renewedLease = h.adminClient.publishTarpit.mock.calls[0]?.[2];
+    expect(renewedLease).toBeGreaterThanOrEqual(
+      BigInt(Math.floor(Date.now() / 1000) * 1000 + ACTIVE_DEFENSE_WIRE_LEASE_MS - 5000) *
+        1_000_000n,
+    );
+    expect(h.adminClient.publishMirage).not.toHaveBeenCalled();
+    expect(h.adminClient.publishFreezeEgress).not.toHaveBeenCalled();
+    expect(
+      h.rows.find((r) => r.id === staleTarpit.id)!.publishedAt!.getTime(),
+    ).toBeGreaterThan(stalePublishedAt.getTime());
   });
 });

@@ -19,7 +19,6 @@ import {
   ACTIVE_DEFENSE_KINDS,
   detectShadowed,
   ipInCidr,
-  MAX_ACTIVE_DEFENSE_TTL_MS,
   sortRules,
 } from "@/lib/guardian/policies"
 import { isRecord } from "@/lib/server/fixture-refusal"
@@ -205,13 +204,11 @@ export function createFixturePolicies(deps: FixturePoliciesDeps) {
   const findNode = (realmId: string, nodeId: string) =>
     deps.nodes().find((n) => n.realmId === realmId && n.id === nodeId && n.status === "active") ?? null
 
-  const assertFutureWithin7d = (notAfter: string, kindLabel: string) => {
+  const assertOptionalFuture = (notAfter: string | null, kindLabel: string) => {
+    if (!notAfter) return
     const end = Date.parse(notAfter)
-    if (!notAfter || Number.isNaN(end) || end <= now) {
-      throw deps.refusal(400, `${kindLabel} requires a future notAfter within 7 days.`)
-    }
-    if (end - now > MAX_ACTIVE_DEFENSE_TTL_MS) {
-      throw deps.refusal(400, `${kindLabel} TTL must not exceed 7 days.`)
+    if (Number.isNaN(end) || end <= now) {
+      throw deps.refusal(400, `${kindLabel} notAfter must be a future timestamp.`)
     }
   }
 
@@ -309,7 +306,7 @@ export function createFixturePolicies(deps: FixturePoliciesDeps) {
         banner: "SSH-2.0-OpenSSH_9.6",
       },
       status: "active",
-      notAfter: iso(45),
+      notAfter: null,
       publishedAt: iso(-15),
       reached: 6,
       taintsRedacted: false,
@@ -371,7 +368,7 @@ export function createFixturePolicies(deps: FixturePoliciesDeps) {
         jitterPct: 25,
       },
       status: "active",
-      notAfter: iso(280),
+      notAfter: null,
       publishedAt: iso(-80),
       reached: 6,
       taintsRedacted: false,
@@ -428,7 +425,7 @@ export function createFixturePolicies(deps: FixturePoliciesDeps) {
         densityPct: 60,
       },
       status: "active",
-      notAfter: iso(840),
+      notAfter: null,
       publishedAt: iso(-600),
       reached: 4,
       taintsRedacted: false,
@@ -904,9 +901,7 @@ export function createFixturePolicies(deps: FixturePoliciesDeps) {
           }
         }
         const notAfter = typeof body.notAfter === "string" && body.notAfter ? body.notAfter : null
-        if (ACTIVE_DEFENSE_KINDS.has(kind)) {
-          assertFutureWithin7d(notAfter ?? "", `Active defense policy ${kind}`)
-        }
+        assertOptionalFuture(notAfter, `Active defense policy ${kind}`)
         const targetKey = targetNode?.anchorId ?? ""
         const existingIdx = policies.findIndex(
           (p) =>
@@ -992,8 +987,8 @@ export function createFixturePolicies(deps: FixturePoliciesDeps) {
               ? body.notAfter
               : null
             : row.notAfter
-        if (ACTIVE_DEFENSE_KINDS.has(row.kind) && (body.status ?? row.status) === "active") {
-          assertFutureWithin7d(nextNotAfter ?? "", `Active defense policy ${row.kind}`)
+        if ((body.status ?? row.status) === "active") {
+          assertOptionalFuture(nextNotAfter, `Active defense policy ${row.kind}`)
         }
         if (typeof body.name === "string" && body.name.trim()) row.name = body.name.trim()
         row.spec = nextSpec
@@ -1031,8 +1026,8 @@ export function createFixturePolicies(deps: FixturePoliciesDeps) {
         if (row.status === "expired") {
           throw deps.refusal(409, "Expired policies cannot be modified; publish a new policy instead.")
         }
-        const nextEnd = String(body.notAfter ?? "")
-        assertFutureWithin7d(nextEnd, `Active defense policy ${row.kind}`)
+        const nextEnd = typeof body.notAfter === "string" && body.notAfter ? body.notAfter : null
+        assertOptionalFuture(nextEnd, `Active defense policy ${row.kind}`)
         row.notAfter = nextEnd
         row.status = "active"
         row.updatedAt = nowIso()
