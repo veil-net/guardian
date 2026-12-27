@@ -1,4 +1,6 @@
 import { ForbiddenException } from '@nestjs/common';
+import type { SQL } from 'drizzle-orm';
+import { PgDialect } from 'drizzle-orm/pg-core';
 
 import type { RealmAccessService } from '../auth/realm-access.service';
 import { GuardianRole } from '../auth/roles';
@@ -1817,6 +1819,56 @@ describe('buildDefenceOverview', () => {
       'conflux active-defense -kind tarpit',
     );
     expect(overlayBinding?.cliRemoveCmd).toBeUndefined();
+
+    // canary and dns-canary wire entries with invalid non-empty targetKey never fall back to realm-wide -delete.
+    const invalidTargetBindings = buildDefenceBindings(
+      [],
+      [],
+      {
+        byPolicyId: new Map(),
+        byScopeAndKind: new Map(),
+        byNode: new Map(),
+        cliBindings: [],
+        unmatchedPolicyCatches: [],
+        total: 0,
+      },
+      new Date('2026-12-27T12:00:00.000Z'),
+      {},
+      [
+        {
+          realmId: 'r-office',
+          kind: 'canary',
+          wireKind: 'canary',
+          targetKey: 'bad; id',
+          issuer: 'cli-op',
+          since: new Date('2026-12-27T12:00:00.000Z'),
+          notAfter: null,
+          spec: { rules: [] },
+          ruleIds: ['cn-bad'],
+        },
+        {
+          realmId: 'r-office',
+          kind: 'canary',
+          wireKind: 'dns-canary',
+          targetKey: 'bad; id',
+          issuer: 'cli-op',
+          since: new Date('2026-12-27T12:00:00.000Z'),
+          notAfter: null,
+          spec: { id: 'dns-bad' },
+          ruleIds: ['trap.internal'],
+        },
+      ],
+    );
+    const badCanary = invalidTargetBindings.find(
+      (b) => b.id === 'cli-wire:r-office:canary:bad; id',
+    );
+    expect(badCanary?.cliInspectCmd).toBe('conflux canary');
+    expect(badCanary?.cliRemoveCmd).toBeUndefined();
+    const badDnsCanary = invalidTargetBindings.find(
+      (b) => b.id === 'cli-wire:r-office:dns-canary:bad; id',
+    );
+    expect(badDnsCanary?.cliInspectCmd).toBe('conflux dns');
+    expect(badDnsCanary?.cliRemoveCmd).toBeUndefined();
   });
 
   it('fixes dns-canary attribution, realm-wide wire stealing, fail-closed cli-obs, non-canary DNS specs, p.id in ruleIds, and inactive canary nodeName', async () => {
@@ -2149,6 +2201,27 @@ describe('buildDefenceOverview', () => {
     expect(prometheus.instant).not.toHaveBeenCalled();
     expect(adminNodes.adminNodeFor).not.toHaveBeenCalled();
 
+    const dialect = new PgDialect();
+    const whereQuery = dialect.sqlToQuery(
+      (where.mock.calls as unknown[][])[0]?.[0] as SQL,
+    );
+    expect(whereQuery.sql).toContain('"refusal_records"."realm_id" in');
+    expect(whereQuery.params).toContain('00000000-0000-4000-8000-0000000000aa');
+    expect(whereQuery.sql).toContain('"refusal_records"."node_id" =');
+    expect(whereQuery.params).toContain('00000000-0000-4000-8000-000000000001');
+    expect(whereQuery.sql).toContain('"refusal_records"."start_time" >=');
+    expect(whereQuery.sql).toContain('"refusal_records"."stage" =');
+    expect(whereQuery.params).toContain('host_defense');
+    expect(whereQuery.params).toContain('policy');
+    expect(whereQuery.sql).toContain('"refusal_records"."reason" in');
+    expect(whereQuery.params).toContain('tarpit');
+    expect(whereQuery.params).toContain('dns-canary');
+
+    // Empty readableRealms short-circuits with zero DB queries.
+    select.mockClear();
+    expect(await svc.catches([], {})).toEqual({ catches: [] });
+    expect(select).not.toHaveBeenCalled();
+
     // Unreadable realm filter short-circuits with empty catches and zero DB queries.
     select.mockClear();
     const emptyOut = await svc.catches(
@@ -2177,6 +2250,49 @@ describe('buildDefenceOverview', () => {
         {},
       ),
     ).rejects.toThrow(ForbiddenException);
+
+    // Positive control: Manager and Auditor forward readableRealmIds to svc.catches().
+    const catchesSpy = jest
+      .spyOn(svc, 'catches')
+      .mockResolvedValue({ catches: [] });
+    const managerAccess = {
+      isUserOnly: jest.fn(() => false),
+      readableRealmIds: jest
+        .fn()
+        .mockResolvedValue(['00000000-0000-4000-8000-0000000000aa']),
+    } as unknown as RealmAccessService;
+    const mgrCtrl = new DefenceController(svc, managerAccess);
+    await mgrCtrl.catches(
+      {
+        subject: 'u-mgr',
+        username: 'mgr',
+        roles: [GuardianRole.Manager],
+        clientId: 'guardian-console',
+        scopes: [],
+        realmScope: 'specific',
+      },
+      { limit: 15 },
+    );
+    expect(catchesSpy).toHaveBeenLastCalledWith(
+      ['00000000-0000-4000-8000-0000000000aa'],
+      { limit: 15 },
+    );
+    await mgrCtrl.catches(
+      {
+        subject: 'u-aud',
+        username: 'aud',
+        roles: [GuardianRole.Auditor],
+        clientId: 'guardian-console',
+        scopes: [],
+        realmScope: 'all',
+      },
+      { limit: 20 },
+    );
+    expect(catchesSpy).toHaveBeenLastCalledWith(
+      ['00000000-0000-4000-8000-0000000000aa'],
+      { limit: 20 },
+    );
+    catchesSpy.mockRestore();
   });
 
   it('forwards WIRE_LIST_TIMEOUT_MS to admin list* RPCs, sorts ties deterministically by id, validates DTOs, and scopes unreadable realm on protections()', async () => {

@@ -11,6 +11,8 @@ import {
   type ServiceError,
 } from '@grpc/grpc-js';
 import { BinaryWriter } from '@bufbuild/protobuf/wire';
+import type { SQL } from 'drizzle-orm';
+import { PgDialect } from 'drizzle-orm/pg-core';
 
 import type { Actor } from '../common/actor';
 import { Reason, reasonToJSON } from '../anchor/gen/anchor/v1/common';
@@ -22,7 +24,10 @@ import type { AdminNodeService } from '../observability/admin-node.service';
 import type { ControlEventsService } from '../realm-control/control-events.service';
 import type { RealmControlService } from '../realm-control/realm-control.service';
 import { PoliciesController } from './policies.controller';
-import { validatePolicySpec } from './policies.dto';
+import {
+  ACTIVE_DEFENSE_KINDS,
+  validatePolicySpec,
+} from './policies.dto';
 import {
   ACTIVE_DEFENSE_RENEW_AFTER_MS,
   ACTIVE_DEFENSE_WIRE_LEASE_MS,
@@ -2133,11 +2138,12 @@ describe('PoliciesService lease renewal lifecycle, mid-pass expiry, and SQL narr
     const select = jest.fn().mockReturnValue({ from });
     const db = { select } as unknown as Database;
 
+    const now = new Date('2026-12-27T12:00:00.000Z');
     const h = makeLifecycleHarness({ db });
     const repo = h.service as unknown as {
       findDueActiveDefenseLeases: (now: Date) => Promise<unknown[]>;
     };
-    await repo.findDueActiveDefenseLeases(new Date());
+    await repo.findDueActiveDefenseLeases(now);
 
     expect(select).toHaveBeenCalledTimes(1);
     const selectArg = (select.mock.calls as unknown[][])[0]?.[0] as
@@ -2154,6 +2160,35 @@ describe('PoliciesService lease renewal lifecycle, mid-pass expiry, and SQL narr
     expect(selectArg).not.toHaveProperty('publishedAt');
     expect(innerJoin).toHaveBeenCalledTimes(2);
     expect(where).toHaveBeenCalledTimes(1);
+
+    const dialect = new PgDialect();
+    const join1 = dialect.sqlToQuery(
+      (innerJoin.mock.calls as unknown[][])[0]?.[1] as SQL,
+    );
+    expect(join1.sql).toContain('"realms"."status" =');
+    expect(join1.params).toContain('active');
+
+    const join2 = dialect.sqlToQuery(
+      (innerJoin.mock.calls as unknown[][])[1]?.[1] as SQL,
+    );
+    expect(join2.sql).toContain('"nodes"."status" =');
+    expect(join2.params).toContain('active');
+
+    const whereQuery = dialect.sqlToQuery(
+      (where.mock.calls as unknown[][])[0]?.[0] as SQL,
+    );
+    expect(whereQuery.sql).toContain('"realm_policies"."status" =');
+    expect(whereQuery.sql).toContain('"realm_policies"."kind" in');
+    for (const kind of ACTIVE_DEFENSE_KINDS) {
+      expect(whereQuery.params).toContain(kind);
+    }
+    expect(whereQuery.sql).toContain('"realm_policies"."not_after" is null');
+    expect(whereQuery.sql).toContain('"realm_policies"."published_at" is null');
+    expect(whereQuery.sql).toContain('"realm_policies"."published_at" <=');
+    expect(whereQuery.sql).toMatch(
+      /"realm_policies"\."not_after" > "realm_policies"\."published_at" \+ \(\$\d+ \* interval '1 millisecond'\)/,
+    );
+    expect(whereQuery.params).toContain(ACTIVE_DEFENSE_WIRE_LEASE_MS);
   });
 
   it('handles legacy short-TTL skip, publishedAt null, per-row isolation, !consoleActs, stopping, and PUT clearing notAfter', async () => {
