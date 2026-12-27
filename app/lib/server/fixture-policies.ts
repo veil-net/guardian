@@ -24,7 +24,18 @@ import {
 } from "@/lib/guardian/policies"
 import { isRecord } from "@/lib/server/fixture-refusal"
 
-const RFC3339_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/
+const RFC3339_RE =
+  /^(\d{4})-(\d{2})-(\d{2})T([01]\d|2[0-3]):[0-5]\d:[0-5]\d(\.\d{1,9})?(Z|[+-]([01]\d|2[0-3]):[0-5]\d)$/
+
+function isStrictRfc3339(value: unknown): value is string {
+  if (typeof value !== "string") return false
+  const m = RFC3339_RE.exec(value)
+  if (!m) return false
+  const [year, month, day] = [Number(m[1]), Number(m[2]), Number(m[3])]
+  const date = new Date(0)
+  date.setUTCFullYear(year, month - 1, day)
+  return date.getUTCMonth() === month - 1 && date.getUTCDate() === day
+}
 
 const FIXTURE_REALM_ID = `realm${"r".repeat(51)}a`
 
@@ -1042,8 +1053,8 @@ export function createFixturePolicies(deps: FixturePoliciesDeps) {
         if (row.status === "expired") {
           throw deps.refusal(409, "Expired policies cannot be modified; publish a new policy instead.")
         }
-        const rawEnd = typeof body.notAfter === "string" ? body.notAfter.trim() : ""
-        if (!rawEnd || !RFC3339_RE.test(rawEnd)) {
+        const rawEnd = typeof body.notAfter === "string" ? body.notAfter : ""
+        if (!isStrictRfc3339(rawEnd)) {
           throw deps.refusal(400, `Active defense policy ${row.kind} notAfter must be a non-empty RFC 3339 timestamp.`)
         }
         assertOptionalFuture(rawEnd, `Active defense policy ${row.kind}`)

@@ -1515,8 +1515,15 @@ function createFixtureBackend({ fresh = false }: FixtureStart = {}): FixtureBack
       }
       if (id === "catches") {
         const nodeFilter = query.get("node") ?? ""
-        const rawLimit = Number(query.get("limit"))
-        const limit = Number.isFinite(rawLimit) && rawLimit > 0 ? Math.min(100, Math.floor(rawLimit)) : 50
+        const rawLimitParam = query.get("limit")
+        let limit = 50
+        if (rawLimitParam !== null) {
+          const parsed = rawLimitParam.trim() === "" ? Number.NaN : Number(rawLimitParam)
+          if (!Number.isInteger(parsed) || parsed < 1 || parsed > 100) {
+            throw new Refusal(400, "limit must be an integer between 1 and 100.")
+          }
+          limit = parsed
+        }
         const filtered = nodeFilter ? catches.filter((c) => c.nodeId === nodeFilter) : catches
         return {
           catches: filtered.slice(0, limit).map(stripCatch),
@@ -1663,6 +1670,7 @@ function createFixtureBackend({ fresh = false }: FixtureStart = {}): FixtureBack
           realmId: p.realmId,
           kind: p.kind as DefenceMechanism,
           layer: "active",
+          scope: p.targetKey ? "node" : "realm",
           title: p.name,
           source: "guardian",
           managed: true,
@@ -1688,6 +1696,7 @@ function createFixtureBackend({ fresh = false }: FixtureStart = {}): FixtureBack
           realmId: cb.realmId,
           kind: "host-defense",
           layer: "host",
+          scope: "node",
           title: cb.ruleId,
           source: "cli",
           managed: false,
@@ -1723,6 +1732,7 @@ function createFixtureBackend({ fresh = false }: FixtureStart = {}): FixtureBack
           realmId: n.realmId,
           kind: "host-defense",
           layer: "host",
+          scope: "node",
           title: obs > 0
             ? `${unobserved} additional CLI host-defence ${unobserved === 1 ? "binding" : "bindings"}`
             : `${unobserved} active CLI host-defence ${unobserved === 1 ? "binding" : "bindings"}`,
@@ -1770,13 +1780,14 @@ function createFixtureBackend({ fresh = false }: FixtureStart = {}): FixtureBack
                 realmId: suspectNode.realmId,
                 kind: "freeze-egress",
                 layer: "active",
+                scope: "node",
                 title: "CLI freeze egress (cli-freeze-ws-ops-02)",
                 source: "cli",
                 managed: false,
                 bindingId: "cli-freeze-ws-ops-02",
                 cliScope: "overlay",
                 cliInspectCmd: "conflux active-defense -kind freeze-egress",
-                ...(SAFE_BINDING_ID.test(suspectNode.anchorId)
+                ...(ANCHOR_ID.test(suspectNode.anchorId) || nodes.some((n) => n.anchorId === suspectNode.anchorId)
                   ? { cliRemoveCmd: `conflux active-defense -delete -kind freeze-egress -suspect ${suspectNode.anchorId}` }
                   : {}),
                 status: "active",
@@ -1825,10 +1836,10 @@ function createFixtureBackend({ fresh = false }: FixtureStart = {}): FixtureBack
         }
         const sourceFiltered = source !== "all" ? baseFiltered.filter((b) => b.source === source) : baseFiltered
         const sorted = [...sourceFiltered].sort((x, y) => {
-          if (sort === "catches_asc") return x.catches24h - y.catches24h || x.title.localeCompare(y.title)
-          if (sort === "title_asc") return x.title.localeCompare(y.title)
-          if (sort === "title_desc") return y.title.localeCompare(x.title)
-          return y.catches24h - x.catches24h || x.title.localeCompare(y.title)
+          if (sort === "catches_asc") return x.catches24h - y.catches24h || x.title.localeCompare(y.title) || x.id.localeCompare(y.id)
+          if (sort === "title_asc") return x.title.localeCompare(y.title) || x.id.localeCompare(y.id)
+          if (sort === "title_desc") return y.title.localeCompare(x.title) || x.id.localeCompare(y.id)
+          return y.catches24h - x.catches24h || x.title.localeCompare(y.title) || x.id.localeCompare(y.id)
         })
         const start = (page - 1) * pageSize
         return {
