@@ -746,7 +746,7 @@ export function createFixturePolicies(deps: FixturePoliciesDeps) {
     spec: Record<string, unknown>,
   ): ApiNode | null => {
     if (ACTIVE_DEFENSE_KINDS.has(kind) && !targetNodeId) {
-      throw deps.refusal(400, `Active defense policy ${kind} requires an active targetNodeId.`)
+      throw deps.refusal(400, `Active defense policy ${kind} requires targetNodeId.`)
     }
     const targetNode = targetNodeId ? findNode(realmId, targetNodeId) : null
     if (targetNodeId && !targetNode) {
@@ -999,6 +999,16 @@ export function createFixturePolicies(deps: FixturePoliciesDeps) {
       }
 
       if (!sub) throw deps.refusal(404, "Not found")
+      if (
+        method === "PUT" &&
+        !action &&
+        body.status !== undefined &&
+        body.status !== null &&
+        body.status !== "active" &&
+        body.status !== "paused"
+      ) {
+        throw deps.refusal(400, "status must be one of the following values: active, paused")
+      }
       const row = policies.find((p) => p.realmId === realmId && p.id === sub)
       if (!row || row.status === "deleted") throw deps.refusal(404, "Policy not found.")
 
@@ -1011,11 +1021,15 @@ export function createFixturePolicies(deps: FixturePoliciesDeps) {
         if (row.status === "expired") {
           throw deps.refusal(409, "Expired policies cannot be modified; publish a new policy instead.")
         }
-        if (body.status !== undefined && body.status !== null && body.status !== "active" && body.status !== "paused") {
-          throw deps.refusal(400, "status must be one of the following values: active, paused")
-        }
         const prev = row.status
         const nextStatus = body.status === "active" || body.status === "paused" ? body.status : row.status
+        const nextNotAfter =
+          body.notAfter !== undefined
+            ? parseOptionalRfc3339(body.notAfter, `Active defense policy ${row.kind} notAfter`)
+            : row.notAfter
+        if (nextStatus === "active") {
+          assertOptionalFuture(nextNotAfter, `Active defense policy ${row.kind}`)
+        }
         const nextSpec = isRecord(body.spec) ? structuredClone(body.spec) : row.spec
         if (isRecord(body.spec)) {
           const specErr = validateFixtureSpec(row.kind, nextSpec, row.targetNodeId)
@@ -1023,13 +1037,6 @@ export function createFixturePolicies(deps: FixturePoliciesDeps) {
         }
         if (nextStatus === "active") {
           resolveFixtureTargets(realmId, row.kind, row.targetNodeId, nextSpec)
-        }
-        const nextNotAfter =
-          body.notAfter !== undefined
-            ? parseOptionalRfc3339(body.notAfter, `Active defense policy ${row.kind} notAfter`)
-            : row.notAfter
-        if (nextStatus === "active") {
-          assertOptionalFuture(nextNotAfter, `Active defense policy ${row.kind}`)
         }
         if (typeof body.name === "string" && body.name.trim()) row.name = body.name.trim()
         row.spec = nextSpec

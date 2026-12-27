@@ -314,6 +314,7 @@ test("extending a honeypot redirect policy requires node-control:write (admin on
     ADMIN
   )
   expect(refusedNoTarget.status).toBe(400)
+  expect(refusedNoTarget.body.message).toBe("Active defense policy redirect requires targetNodeId.")
   const created = api(
     "POST",
     "/realms/lab/policies",
@@ -336,6 +337,23 @@ test("extending a honeypot redirect policy requires node-control:write (admin on
   )
   expect(updateBogusStatus.status).toBe(400)
   expect(api("GET", `/realms/lab/policies/${id}`, undefined, ADMIN).body.spec.honeypotNodeId).toBe(def2Id)
+  const managerBogusStatus = api("PUT", `/realms/lab/policies/${id}`, { status: "bogus" }, MANAGER)
+  expect(managerBogusStatus.status).toBe(400)
+  expect(managerBogusStatus.body.message).toBe("status must be one of the following values: active, paused")
+  const missingPolicyBogusStatus = api(
+    "PUT",
+    "/realms/lab/policies/00000000-0000-4000-8000-000000000099",
+    { status: "bogus" },
+    ADMIN
+  )
+  expect(missingPolicyBogusStatus.status).toBe(400)
+  const invalidNotAfterBeforeTargets = api(
+    "PUT",
+    `/realms/lab/policies/${id}`,
+    { status: "active", notAfter: "not-a-date", spec: { honeypotNodeId: "n-missing", proto: 6 } },
+    ADMIN
+  )
+  expect(invalidNotAfterBeforeTargets.status).toBe(400)
   const updateNonDefenceHp = api(
     "PUT",
     `/realms/lab/policies/${id}`,
