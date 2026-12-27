@@ -32,6 +32,10 @@ export interface ApiDefenceCatch {
   detail: string
   actionTaken: string
   findingId?: string | null
+  stage?: string
+  reason?: string | null
+  ruleId?: string | null
+  count?: number
   probeDetail?: string | null
   payloadSample?: string | null
 }

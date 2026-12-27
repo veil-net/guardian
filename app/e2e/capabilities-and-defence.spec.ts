@@ -29,8 +29,34 @@ test.describe("capabilities, Defence, split MCP agents, and self-sufficient dial
     await expect(dialog(page, "Commission defence node")).toBeVisible()
     await page.keyboard.press("Escape")
 
+    // Clicking a Recent catches row opens CatchDetailSheet with structured attacker activity table and node transition.
+    const catchesBox = isMobile(page)
+      ? page.getByRole("list", { name: "Recent catches" })
+      : page.locator("table").first()
+    await catchesBox.getByRole("button", { name: /SMB NTLM negotiate probe hit decoy canary/ }).click()
+    const catchSheet = page.locator("[data-slot=sheet-content]")
+    await expect(catchSheet).toBeVisible()
+    await expect(catchSheet.getByRole("heading", { name: "Attacker activity" })).toBeVisible()
+    const detailTable = catchSheet.locator("table")
+    await expect(detailTable).toBeVisible()
+    await expect(detailTable).toContainText("What they tried to do")
+    await expect(detailTable).toContainText("SMB tree connect")
+    await expect(detailTable).toContainText("What they sent")
+    await expect(detailTable.getByRole("button", { name: "Copy attacker payload" })).toBeVisible()
+    await catchSheet.getByRole("button", { name: "Open node details" }).click()
+    const nodeFromCatch = page.locator("[data-slot=sheet-content]")
+    await expect(nodeFromCatch.getByRole("tab", { name: "Defence" })).toHaveAttribute("aria-selected", "true")
+    await page.keyboard.press("Escape")
+
+    // Clicking a catch without probeDetail/payloadSample renders clean fallback copy.
+    await catchesBox.getByRole("button", { name: /Automated banner grabber stalled/ }).click()
+    const fallbackSheet = page.locator("[data-slot=sheet-content]")
+    await expect(fallbackSheet.locator("table")).toContainText("No probe detail captured")
+    await expect(fallbackSheet.locator("table")).toContainText("No payload captured")
+    await page.keyboard.press("Escape")
+
     // Clicking a node in the Defence overview "Defence nodes" card opens the full NodeSheet on its Defence tab.
-    await page.getByRole("button", { name: /gateway-1/ }).first().click()
+    await page.getByRole("list", { name: "Defence nodes" }).getByRole("button", { name: /gateway-1/ }).first().click()
     const overviewSheet = page.locator("[data-slot=sheet-content]")
     await expect(overviewSheet).toBeVisible()
     await expect(overviewSheet.getByRole("tab", { name: "Defence" })).toHaveAttribute("aria-selected", "true")

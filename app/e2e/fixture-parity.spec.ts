@@ -319,16 +319,31 @@ test("data audit uses an opaque keyset cursor and rejects malformed cursors with
   expect(mp3.next).toBeNull()
 })
 
-test("GET /defence/overview omits internal ruleId/peer and preserves seeded attribution", () => {
+test("GET /defence/overview omits internal peer, exposes forensic refusal fields, and preserves seeded attribution", () => {
   const api = backend()
   const res = api("GET", "/defence/overview", undefined, ADMIN)
   expect(res.status).toBe(200)
   expect(Array.isArray(res.body.catches)).toBe(true)
   expect(res.body.catches.length).toBeGreaterThan(0)
   for (const c of res.body.catches) {
-    expect("ruleId" in c).toBe(false)
     expect("peer" in c).toBe(false)
+    expect(typeof c.stage).toBe("string")
+    expect("reason" in c).toBe(true)
+    expect("ruleId" in c).toBe(true)
+    expect(typeof c.count).toBe("number")
+    expect("probeDetail" in c).toBe(true)
+    expect("payloadSample" in c).toBe(true)
   }
+  expect(
+    (res.body.catches as Array<{ probeDetail: string | null; payloadSample: string | null }>).some(
+      (c) => Boolean(c.probeDetail) && Boolean(c.payloadSample),
+    ),
+  ).toBe(true)
+  expect(
+    (res.body.catches as Array<{ probeDetail: string | null; payloadSample: string | null }>).some(
+      (c) => c.probeDetail === null && c.payloadSample === null,
+    ),
+  ).toBe(true)
   const byTitle = new Map<string, number>(
     (res.body.bindings as Array<{ title: string; catches24h: number }>).map((b) => [b.title, b.catches24h])
   )

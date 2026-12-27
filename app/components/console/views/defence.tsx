@@ -39,6 +39,7 @@ import {
 } from "@/components/ui/sheet"
 import {
   Table,
+  TableBody,
   TableCell,
   TableHead,
   TableHeader,
@@ -64,6 +65,7 @@ import {
   RowOpenButton,
   rowOpenProps,
   Segmented,
+  SheetSection,
   StatusDot,
   tableCell,
   tableHead,
@@ -72,11 +74,12 @@ import {
   toPageTop,
   UnderlineTabs,
 } from "@/components/console/primitives"
-import { RealmScope, useScopedParams } from "@/components/console/realm-scope"
+import { RealmScope, useRealmChoice, useScopedParams } from "@/components/console/realm-scope"
 import { RequireCapability } from "@/components/console/section-disabled"
 import { EmptyState, ReadError, RoleRequired } from "@/components/console/states"
 import { ProductPages } from "@/components/product-pages"
 import { useConsole, type NodeView } from "@/hooks/use-console"
+import { useIsMobile } from "@/hooks/use-mobile"
 import {
   defenceKeys,
   useDefenceCatches,
@@ -238,8 +241,25 @@ export function DefenceOverviewView() {
 
 function DefenceOverviewInner() {
   const g = useConsole()
+  const { realm: scopeRealm } = useRealmChoice()
   const overview = useDefenceOverview(g.can.defenseRead)
   const [addOpen, setAddOpen] = React.useState(false)
+  const [selectedCatchId, setSelectedCatchId] = React.useState<string | null>(null)
+  const [selectedCatchSnapshot, setSelectedCatchSnapshot] = React.useState<ApiDefenceCatch | null>(null)
+  const [prevScopeRealm, setPrevScopeRealm] = React.useState(scopeRealm)
+  if (prevScopeRealm !== scopeRealm) {
+    setPrevScopeRealm(scopeRealm)
+    setSelectedCatchId(null)
+    setSelectedCatchSnapshot(null)
+  }
+  const openCatch = (c: ApiDefenceCatch) => {
+    setSelectedCatchId(c.id)
+    setSelectedCatchSnapshot(c)
+  }
+  const closeCatch = () => {
+    setSelectedCatchId(null)
+    setSelectedCatchSnapshot(null)
+  }
   const [catchQuery, setCatchQuery] = React.useState("")
   const [catchSeverity, setCatchSeverity] = React.useState<"all" | ApiDefenceCatch["severity"]>("all")
   const [catchMech, setCatchMech] = React.useState<"all" | DefenceMechanism>("all")
@@ -350,6 +370,12 @@ function DefenceOverviewInner() {
     },
   ]
 
+  const openCatchItem =
+    selectedCatchId !== null
+      ? (catches.find((c) => c.id === selectedCatchId) ??
+        (selectedCatchSnapshot?.id === selectedCatchId ? selectedCatchSnapshot : null))
+      : null
+
   return (
     <Page className="flex-1">
       <PageHeader
@@ -446,21 +472,33 @@ function DefenceOverviewInner() {
               <>
                 <ul aria-label="Recent catches" className="divide-y md:hidden">
                   {catchRows.map((c) => (
-                    <li key={c.id} className="flex flex-col gap-1.5 px-4 py-3">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <Badge variant="outline" className={toneBadge[riskTone[c.severity]]}>
-                          <span className="capitalize">{c.severity}</span>
-                        </Badge>
-                        <Badge variant="outline" className={toneBadge.muted}>
-                          {MECH_LABEL[c.mechanism]}
-                        </Badge>
-                        <span className="font-mono text-xs text-muted-foreground">{c.nodeName}</span>
-                        <span className="ml-auto text-xs text-muted-foreground tabular-nums">{ago(c.at)}</span>
-                      </div>
-                      <p className="text-sm font-medium">{c.summary}</p>
-                      <p className="font-mono text-xs text-muted-foreground">
-                        {c.sourceAddr} → {c.dst} ({c.proto}) · {c.actionTaken}
-                      </p>
+                    <li key={c.id}>
+                      <button
+                        type="button"
+                        onClick={() => openCatch(c)}
+                        className="flex min-h-14 w-full items-center gap-3 px-4 py-3 text-left outline-none active:bg-muted focus-visible:bg-muted"
+                      >
+                        <span className="flex min-w-0 flex-1 flex-col gap-1.5">
+                          <span className="flex flex-wrap items-center gap-2">
+                            <Badge variant="outline" className={toneBadge[riskTone[c.severity]]}>
+                              <span className="capitalize">{c.severity}</span>
+                            </Badge>
+                            <Badge variant="outline" className={toneBadge.muted}>
+                              {MECH_LABEL[c.mechanism]}
+                            </Badge>
+                            <span className="font-mono text-xs text-muted-foreground">{c.nodeName}</span>
+                            <span className="ml-auto text-xs text-muted-foreground tabular-nums">{ago(c.at)}</span>
+                          </span>
+                          <span className="text-sm font-medium">
+                            <span className="sr-only">Open </span>
+                            {c.summary}
+                          </span>
+                          <span className="font-mono text-xs text-muted-foreground">
+                            {c.sourceAddr} → {c.dst} ({c.proto}) · {c.actionTaken}
+                          </span>
+                        </span>
+                        <ChevronRightIcon aria-hidden className="size-4 shrink-0 text-muted-foreground" />
+                      </button>
                     </li>
                   ))}
                 </ul>
@@ -476,31 +514,36 @@ function DefenceOverviewInner() {
                     </TableRow>
                   </TableHeader>
                   <TableRows animateKey={`${catchPager.page}|${catchPager.size}|${catchSeverity}|${catchMech}`}>
-                    {catchRows.map((c) => (
-                      <TableRow key={c.id} className="hover:bg-muted/40">
-                        <TableCell className={cn(tableCell, "max-w-72 whitespace-normal")}>
-                          <p className="font-medium text-foreground">{c.summary}</p>
-                          <p className="text-xs text-muted-foreground">{c.actionTaken}</p>
-                        </TableCell>
-                        <TableCell className={tableCell}>
-                          <Badge variant="outline" className={toneBadge[riskTone[c.severity]]}>
-                            <span className="capitalize">{c.severity}</span>
-                          </Badge>
-                        </TableCell>
-                        <TableCell className={tableCell}>
-                          <Badge variant="outline" className={toneBadge.muted}>
-                            {MECH_LABEL[c.mechanism]}
-                          </Badge>
-                        </TableCell>
-                        <TableCell className={cn(tableCell, "font-mono")}>{c.nodeName}</TableCell>
-                        <TableCell className={cn(tableCell, "font-mono text-muted-foreground")}>
-                          {c.sourceAddr} → {c.dst}
-                        </TableCell>
-                        <TableCell className={cn(tableCell, "text-right text-muted-foreground tabular-nums")}>
-                          {ago(c.at)}
-                        </TableCell>
-                      </TableRow>
-                    ))}
+                    {catchRows.map((c) => {
+                      const open = rowOpenProps(() => openCatch(c))
+                      return (
+                        <TableRow key={c.id} {...open} className={cn(open.className, "hover:bg-muted/40")}>
+                          <TableCell className={cn(tableCell, "max-w-72 whitespace-normal")}>
+                            <RowOpenButton name={c.summary} onOpen={() => openCatch(c)} className="text-left font-medium text-foreground">
+                              {c.summary}
+                            </RowOpenButton>
+                            <p className="text-xs text-muted-foreground">{c.actionTaken}</p>
+                          </TableCell>
+                          <TableCell className={tableCell}>
+                            <Badge variant="outline" className={toneBadge[riskTone[c.severity]]}>
+                              <span className="capitalize">{c.severity}</span>
+                            </Badge>
+                          </TableCell>
+                          <TableCell className={tableCell}>
+                            <Badge variant="outline" className={toneBadge.muted}>
+                              {MECH_LABEL[c.mechanism]}
+                            </Badge>
+                          </TableCell>
+                          <TableCell className={cn(tableCell, "font-mono")}>{c.nodeName}</TableCell>
+                          <TableCell className={cn(tableCell, "font-mono text-muted-foreground")}>
+                            {c.sourceAddr} → {c.dst}
+                          </TableCell>
+                          <TableCell className={cn(tableCell, "text-right text-muted-foreground tabular-nums")}>
+                            {ago(c.at)}
+                          </TableCell>
+                        </TableRow>
+                      )
+                    })}
                   </TableRows>
                 </Table>
               </>
@@ -525,7 +568,7 @@ function DefenceOverviewInner() {
                 Commission a defence node to deploy host-defence and deception policies.
               </EmptyState>
             ) : (
-              <ul className="divide-y">
+              <ul aria-label="Defence nodes" className="divide-y">
                 {sensors.map((n) => {
                   const nodeBindings = bindings.filter((b) => b.nodeId === n.id)
                   const liveCli = hostDefenseByNode[n.id]?.bindings ?? 0
@@ -564,10 +607,197 @@ function DefenceOverviewInner() {
         </DataPanel>
       </div>
 
+      {openCatchItem && (
+        <CatchDetailSheet catchItem={openCatchItem} bindings={bindings} onClose={closeCatch} />
+      )}
+
       {addOpen && realmId && (
         <AddProtectionDialog open={addOpen} defaultRealmId={realmId} onClose={() => setAddOpen(false)} />
       )}
     </Page>
+  )
+}
+
+function CatchDetailSheet({
+  catchItem: c,
+  bindings,
+  onClose,
+}: {
+  catchItem: ApiDefenceCatch
+  bindings: ApiDefenceBinding[]
+  onClose: () => void
+}) {
+  const g = useConsole()
+  const phone = useIsMobile()
+  const relatedBindings = bindings.filter((b) => b.nodeId === c.nodeId && b.kind === c.mechanism)
+  const stageReason = [c.stage, c.reason].filter(Boolean).join(" · ")
+  const realmName = g.realmById(c.realmId)?.name ?? c.realmId
+  const canOpenNode = Boolean(g.nodeById(c.nodeId))
+  const copyableSource = Boolean(c.sourceAddr && c.sourceAddr !== "unknown" && c.sourceAddr !== "—")
+  const copyableDst = Boolean(c.dst && c.dst !== "—")
+
+  const rows: { k: string; v: React.ReactNode }[] = [
+    {
+      k: "What they tried to do",
+      v: c.probeDetail ? (
+        <span className="font-mono font-medium text-foreground">{c.probeDetail}</span>
+      ) : (
+        <span className="text-muted-foreground">No probe detail captured — {c.actionTaken}</span>
+      ),
+    },
+    {
+      k: "What they sent",
+      v: c.payloadSample ? (
+        <div className="relative flex items-start gap-2">
+          <pre className="max-h-48 min-w-0 flex-1 overflow-auto whitespace-pre-wrap break-all bg-muted/40 px-2.5 py-2 font-mono text-xs text-foreground">
+            {c.payloadSample}
+          </pre>
+          <CopyButton value={c.payloadSample} label="Copy attacker payload" className="shrink-0" />
+        </div>
+      ) : (
+        <span className="text-muted-foreground">No payload captured</span>
+      ),
+    },
+    {
+      k: "Source",
+      v: (
+        <span className="inline-flex items-center gap-1 font-mono">
+          <span>{c.sourceAddr}</span>
+          {copyableSource && <CopyButton value={c.sourceAddr} label="Copy source address" />}
+        </span>
+      ),
+    },
+    {
+      k: "Target",
+      v: (
+        <span className="inline-flex items-center gap-1 font-mono">
+          <span>{c.dst}</span>
+          {copyableDst && <CopyButton value={c.dst} label="Copy target" />}
+        </span>
+      ),
+    },
+    { k: "Protocol", v: <span className="font-mono">{c.proto}</span> },
+    { k: "Mechanism", v: MECH_LABEL[c.mechanism] },
+    {
+      k: "Severity",
+      v: (
+        <Badge variant="outline" className={toneBadge[riskTone[c.severity]]}>
+          <span className="capitalize">{c.severity}</span>
+        </Badge>
+      ),
+    },
+    { k: "Action taken", v: c.actionTaken },
+    ...(stageReason ? [{ k: "Stage / Reason", v: <span className="font-mono">{stageReason}</span> }] : []),
+    ...(c.count !== undefined
+      ? [{ k: "Hits", v: <span className="font-mono tabular-nums">{c.count}</span> }]
+      : []),
+    ...(c.ruleId ? [{ k: "Rule / Binding", v: <span className="font-mono">{c.ruleId}</span> }] : []),
+    { k: "Node", v: <span className="font-mono">{c.nodeName}</span> },
+    { k: "Realm", v: realmName },
+    {
+      k: "Observed at",
+      v: (
+        <span className="tabular-nums">
+          {ftime(c.at)} · {ago(c.at)}
+        </span>
+      ),
+    },
+  ]
+
+  return (
+    <Sheet open onOpenChange={(o) => !o && onClose()}>
+      <SheetContent
+        side={phone ? "bottom" : "right"}
+        className="flex flex-col gap-0 data-[side=bottom]:top-10 data-[side=right]:w-full data-[side=right]:sm:max-w-2xl"
+      >
+        {phone && <span aria-hidden className="mx-auto mt-2 h-1 w-9 shrink-0 bg-border" />}
+        <SheetHeader className="gap-1.5 border-b px-4 py-3.5 pr-12 sm:px-5">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <Badge variant="outline" className={toneBadge[riskTone[c.severity]]}>
+              <span className="capitalize">{c.severity}</span>
+            </Badge>
+            <Badge variant="outline" className={toneBadge.muted}>
+              {MECH_LABEL[c.mechanism]}
+            </Badge>
+          </div>
+          <SheetTitle className="text-lg font-semibold">{c.summary}</SheetTitle>
+          <SheetDescription>
+            <span className="font-mono">{c.nodeName}</span> · {ftime(c.at)} ({ago(c.at)})
+          </SheetDescription>
+        </SheetHeader>
+
+        <div className="flex min-h-0 flex-1 flex-col gap-6 overflow-y-auto px-4 pt-5 pb-6 sm:px-5">
+          <SheetSection id={`${c.id}-activity`} title="Attacker activity" meta={c.detail}>
+            <Table className="text-xs ring-1 ring-foreground/10">
+              <TableHeader>
+                <TableRow className={tableHeadRow}>
+                  <TableHead className={cn(tableHead, "w-44")}>Field</TableHead>
+                  <TableHead className={tableHead}>Observed value</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {rows.map((r) => (
+                  <TableRow key={r.k} className="hover:bg-transparent">
+                    <TableCell className={cn(tableCell, "align-top font-medium whitespace-normal text-muted-foreground")}>
+                      {r.k}
+                    </TableCell>
+                    <TableCell className={cn(tableCell, "align-top whitespace-normal wrap-anywhere")}>
+                      {r.v}
+                    </TableCell>
+                  </TableRow>
+                ))}
+              </TableBody>
+            </Table>
+          </SheetSection>
+
+          {relatedBindings.length > 0 && (
+            <SheetSection
+              id={`${c.id}-bindings`}
+              title="Related active protections"
+              meta={plural(relatedBindings.length, "protection")}
+            >
+              <div className="flex flex-col gap-2">
+                {relatedBindings.map((b) => (
+                  <div key={b.id} className="flex flex-wrap items-center justify-between gap-2 border px-3 py-2 text-xs">
+                    <div className="min-w-0 space-y-0.5">
+                      <p className="font-medium text-foreground">{b.title}</p>
+                      <p className="font-mono text-muted-foreground">{b.target}</p>
+                    </div>
+                    <Badge variant="outline" className={toneBadge[b.source === "guardian" ? "ok" : "muted"]}>
+                      {b.source === "guardian" ? "Guardian" : "Node CLI"}
+                    </Badge>
+                  </div>
+                ))}
+              </div>
+            </SheetSection>
+          )}
+
+          {c.findingId && (
+            <div className="flex items-center justify-between border px-3 py-2.5 text-xs">
+              <span className="text-muted-foreground">Correlated with an Intrusion Agent finding</span>
+              <Link href="/defence/agent" onClick={onClose} className={cn(linkText, "inline-flex items-center gap-1 font-medium")}>
+                <BotIcon aria-hidden className="size-3.5" />
+                Open Intrusion Agent
+              </Link>
+            </div>
+          )}
+        </div>
+
+        {canOpenNode && (
+          <SheetFooter className="mt-0 flex-row justify-end border-t bg-muted/50 px-4 py-3 sm:px-5">
+            <Button
+              variant="outline"
+              onClick={() => {
+                onClose()
+                g.openNode(c.nodeId, "defence")
+              }}
+            >
+              Open node details
+            </Button>
+          </SheetFooter>
+        )}
+      </SheetContent>
+    </Sheet>
   )
 }
 

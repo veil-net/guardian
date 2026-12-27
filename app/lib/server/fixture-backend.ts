@@ -1357,7 +1357,12 @@ function createFixtureBackend({ fresh = false }: FixtureStart = {}): FixtureBack
         realmId: string
         mechanism: "canary" | "tarpit" | "mirage" | "host-defense"
         peer: string | null
+        stage: string
+        reason: string | null
         ruleId: string | null
+        count: number
+        probeDetail: string | null
+        payloadSample: string | null
         severity: "critical" | "high" | "medium"
         sourceAddr: string
         dst: string
@@ -1375,7 +1380,12 @@ function createFixtureBackend({ fresh = false }: FixtureStart = {}): FixtureBack
           realmId: "office",
           mechanism: "canary",
           peer: null,
+          stage: "policy",
+          reason: "canary",
           ruleId: "can-gw1-smb",
+          count: 1,
+          probeDetail: "SMB tree connect \\\\IPC$ share probe",
+          payloadSample: "SMB2 NEGOTIATE dialect=0x0311 host=decoy-fileshare\\r\\nTREE_CONNECT \\\\10.20.0.250\\IPC$",
           severity: "critical",
           sourceAddr: "10.20.0.44",
           dst: "10.20.0.250:445",
@@ -1393,7 +1403,12 @@ function createFixtureBackend({ fresh = false }: FixtureStart = {}): FixtureBack
           realmId: "office",
           mechanism: "tarpit",
           peer: anchorOf("n-gateway-1"),
+          stage: "policy",
+          reason: "tarpit",
           ruleId: "tp-gw1-ssh",
+          count: 4,
+          probeDetail: "SSH-2.0-OpenSSH_8.9 banner trickle",
+          payloadSample: "SSH-2.0-OpenSSH_8.9p1 Ubuntu-3ubuntu0.6\\r\\n",
           severity: "high",
           sourceAddr: "198.51.100.74",
           dst: "10.20.0.1:2222",
@@ -1411,7 +1426,12 @@ function createFixtureBackend({ fresh = false }: FixtureStart = {}): FixtureBack
           realmId: "field",
           mechanism: "mirage",
           peer: anchorOf("n-uplink-1"),
+          stage: "policy",
+          reason: "mirage",
           ruleId: "mir-up1",
+          count: 14,
+          probeDetail: "GET /v2/keys/admin HTTP/1.1",
+          payloadSample: "GET /v2/keys/admin HTTP/1.1\\r\\nHost: decoy\\r\\nUser-Agent: masscan/1.3\\r\\n\\r\\n",
           severity: "high",
           sourceAddr: "10.30.0.19",
           dst: "10.30.0.240/28",
@@ -1429,7 +1449,12 @@ function createFixtureBackend({ fresh = false }: FixtureStart = {}): FixtureBack
           realmId: "office",
           mechanism: "host-defense",
           peer: null,
+          stage: "host_defense",
+          reason: "host-defense",
           ruleId: "cli-rdp-decoy",
+          count: 2,
+          probeDetail: "RDP X.224 Connection Request (mstshash=admin)",
+          payloadSample: "Cookie: mstshash=admin\\r\\nRDP_NEG_REQ flags=0x00 proto=HYBRID_EX",
           severity: "medium",
           sourceAddr: "192.168.20.118",
           dst: "192.168.20.250:3389",
@@ -1447,7 +1472,12 @@ function createFixtureBackend({ fresh = false }: FixtureStart = {}): FixtureBack
           realmId: "field",
           mechanism: "canary",
           peer: null,
+          stage: "policy",
+          reason: "canary",
           ruleId: "can-rg2-ssh",
+          count: 1,
+          probeDetail: "SSH-2.0-libssh_0.10.6 client greeting",
+          payloadSample: "SSH-2.0-libssh_0.10.6\\r\\n",
           severity: "high",
           sourceAddr: "10.30.0.15",
           dst: "10.30.0.11:22022",
@@ -1465,7 +1495,12 @@ function createFixtureBackend({ fresh = false }: FixtureStart = {}): FixtureBack
           realmId: "office",
           mechanism: "tarpit",
           peer: anchorOf("n-gateway-1"),
+          stage: "policy",
+          reason: "tarpit",
           ruleId: "tp-gw1-ssh",
+          count: 1,
+          probeDetail: null,
+          payloadSample: null,
           severity: "medium",
           sourceAddr: "203.0.113.91",
           dst: "10.20.0.1:2222",
@@ -1509,8 +1544,7 @@ function createFixtureBackend({ fresh = false }: FixtureStart = {}): FixtureBack
       }
       const catchesSet = scopedIds ? new Set(scopedIds) : null
       const catches = catchesSet ? allCatches.filter((c) => catchesSet.has(c.realmId)) : allCatches
-      const stripCatch = ({ ruleId: _ruleId, peer: _peer, ...c }: (typeof allCatches)[number]) => {
-        void _ruleId
+      const stripCatch = ({ peer: _peer, ...c }: (typeof allCatches)[number]) => {
         void _peer
         return c
       }
