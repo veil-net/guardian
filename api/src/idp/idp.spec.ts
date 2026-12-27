@@ -4471,7 +4471,15 @@ describe('IdP upsertIdentityLink pending flags and cae_revoked re-enforcement', 
     expect(unmatchedLink.postureEnforcementPending).toBe(false);
   });
 
-  it('preserves concurrent revocation write while matched loop awaits non_compliant enforcement under degraded sync', async () => {
+  const runMatchedSyncRace = async (opts: {
+    connector?: Partial<Record<string, unknown>>;
+    stored: Partial<MockLinkRow>;
+    identities: Array<Record<string, unknown>>;
+    degraded?: boolean;
+    error?: string | null;
+    enforce?: (target: MockLinkRow) => Promise<boolean>;
+    beforeApply?: (target: MockLinkRow) => void;
+  }) => {
     const connector = {
       id: '11111111-1111-4111-8111-111111111111',
       kind: 'entra',
@@ -4492,131 +4500,10 @@ describe('IdP upsertIdentityLink pending flags and cae_revoked re-enforcement', 
       lastSyncError: null,
       createdAt: new Date(),
       updatedAt: new Date(),
+      ...opts.connector,
     };
     const stored: MockLinkRow = {
-      id: 'link-matched-degraded-race',
-      connectorId: connector.id,
-      realmId: 'r-1',
-      nodeId: 'n-1',
-      anchorId: 'a-1',
-      externalUserId: 'u-1',
-      upn: 'u1@example.com',
-      externalDeviceId: 'd-1',
-      groups: [],
-      postureState: 'non_compliant',
-      userDisabled: false,
-      revocationEnforcementPending: false,
-      postureEnforcementPending: true,
-    };
-    jest.spyOn(idpAdapter, 'createIdpAdapter').mockReturnValue({
-      syncIdentities: jest.fn(() =>
-        Promise.resolve({
-          identities: [
-            {
-              externalUserId: 'u-1',
-              upn: 'u1@example.com',
-              externalDeviceId: 'd-1',
-              groups: [],
-              postureState: 'compliant',
-              userDisabled: false,
-            },
-          ],
-          nextCursor: 'cursor-1',
-          degraded: true,
-          error: 'partial graph failure',
-        }),
-      ),
-    } as unknown as ReturnType<typeof idpAdapter.createIdpAdapter>);
-
-    let selectIdx = 0;
-    const db = {
-      select: () => ({
-        from: (table: unknown) => ({
-          where: () => {
-            if (table === idpConnectors) {
-              return { limit: () => Promise.resolve([{ ...connector }]) };
-            }
-            if (table === idpIdentityLinks) {
-              selectIdx++;
-              if (selectIdx === 1) return Promise.resolve([{ ...stored }]);
-              return Promise.resolve([]);
-            }
-            return Promise.resolve([]);
-          },
-        }),
-      }),
-      update: (table: unknown) => ({
-        set: (patch: Record<string, unknown>) => ({
-          where: (cond: SQL) => {
-            if (table === idpIdentityLinks) {
-              applyLinkUpdate([stored], patch, cond);
-            }
-            return {
-              returning: () => Promise.resolve([{ ...connector }]),
-            };
-          },
-        }),
-      }),
-    } as unknown as Database;
-
-    const svc = new IdpService(
-      db,
-      config,
-      { open: () => 'secret' } as unknown as SealService,
-      {} as PoliciesService,
-      {} as DataNodesService,
-      {
-        record: jest.fn(() => Promise.resolve()),
-      } as unknown as ControlEventsService,
-    );
-
-    const enforce = jest.fn(() => {
-      // Concurrent webhook disables user and fails revocation enforcement.
-      stored.userDisabled = true;
-      stored.revocationEnforcementPending = true;
-      return Promise.resolve(true);
-    });
-
-    await svc.syncConnector(
-      connector.id,
-      { subject: 'admin', username: 'admin', sourceAddr: null },
-      enforce,
-    );
-
-    expect(enforce).toHaveBeenCalledTimes(1);
-    expect(enforce).toHaveBeenCalledWith(
-      { realmId: 'r-1', nodeId: 'n-1', kind: 'non_compliant' },
-      expect.objectContaining({ id: connector.id }),
-    );
-    expect(stored.postureEnforcementPending).toBe(false);
-    expect(stored.userDisabled).toBe(true);
-    expect(stored.revocationEnforcementPending).toBe(true);
-  });
-
-  it('preserves concurrent posture write while matched loop awaits user_disabled enforcement', async () => {
-    const connector = {
-      id: '11111111-1111-4111-8111-111111111111',
-      kind: 'entra',
-      enabled: true,
-      issuerUrl: null,
-      tenantId: 'tenant-1',
-      graphBaseUrl: 'https://graph.microsoft.com',
-      clientId: 'client-1',
-      sealedClientSecret: null,
-      sealedWebhookSecret: null,
-      sealedScimToken: null,
-      syncCursor: 'cursor-1',
-      autoQuarantineOnNonCompliant: true,
-      autoBlockOnRevoke: true,
-      autoRotateKeysOnRevoke: false,
-      lastSyncAt: null,
-      lastSyncStatus: 'ok',
-      lastSyncError: null,
-      createdAt: new Date(),
-      updatedAt: new Date(),
-    };
-    const stored: MockLinkRow = {
-      id: 'link-matched-rev-race',
+      id: 'link-scenario',
       connectorId: connector.id,
       realmId: 'r-1',
       nodeId: 'n-1',
@@ -4629,23 +4516,15 @@ describe('IdP upsertIdentityLink pending flags and cae_revoked re-enforcement', 
       userDisabled: false,
       revocationEnforcementPending: false,
       postureEnforcementPending: false,
+      ...opts.stored,
     };
     jest.spyOn(idpAdapter, 'createIdpAdapter').mockReturnValue({
       syncIdentities: jest.fn(() =>
         Promise.resolve({
-          identities: [
-            {
-              externalUserId: 'u-1',
-              upn: 'u1@example.com',
-              externalDeviceId: 'd-1',
-              groups: [],
-              postureState: 'compliant',
-              userDisabled: true,
-            },
-          ],
+          identities: opts.identities,
           nextCursor: 'cursor-2',
-          degraded: false,
-          error: null,
+          degraded: opts.degraded ?? false,
+          error: opts.error ?? null,
         }),
       ),
     } as unknown as ReturnType<typeof idpAdapter.createIdpAdapter>);
@@ -4671,6 +4550,7 @@ describe('IdP upsertIdentityLink pending flags and cae_revoked re-enforcement', 
         set: (patch: Record<string, unknown>) => ({
           where: (cond: SQL) => {
             if (table === idpIdentityLinks) {
+              opts.beforeApply?.(stored);
               applyLinkUpdate([stored], patch, cond);
             }
             return {
@@ -4692,18 +4572,84 @@ describe('IdP upsertIdentityLink pending flags and cae_revoked re-enforcement', 
       } as unknown as ControlEventsService,
     );
 
-    const enforce = jest.fn(() => {
-      // Concurrent webhook marks device non-compliant with posture enforcement pending.
-      stored.postureState = 'non_compliant';
-      stored.postureEnforcementPending = true;
-      return Promise.resolve(true);
-    });
+    const enforce = jest.fn(() =>
+      opts.enforce ? opts.enforce(stored) : Promise.resolve(true),
+    );
 
     await svc.syncConnector(
       connector.id,
       { subject: 'admin', username: 'admin', sourceAddr: null },
       enforce,
     );
+
+    return { stored, enforce, connector };
+  };
+
+  it('preserves concurrent revocation write while matched loop awaits non_compliant enforcement under degraded sync', async () => {
+    const { stored, enforce, connector } = await runMatchedSyncRace({
+      stored: {
+        id: 'link-matched-degraded-race',
+        postureState: 'non_compliant',
+        userDisabled: false,
+        revocationEnforcementPending: false,
+        postureEnforcementPending: true,
+      },
+      identities: [
+        {
+          externalUserId: 'u-1',
+          upn: 'u1@example.com',
+          externalDeviceId: 'd-1',
+          groups: [],
+          postureState: 'compliant',
+          userDisabled: false,
+        },
+      ],
+      degraded: true,
+      error: 'partial graph failure',
+      enforce: (target) => {
+        // Concurrent webhook disables user and fails revocation enforcement.
+        target.userDisabled = true;
+        target.revocationEnforcementPending = true;
+        return Promise.resolve(true);
+      },
+    });
+
+    expect(enforce).toHaveBeenCalledTimes(1);
+    expect(enforce).toHaveBeenCalledWith(
+      { realmId: 'r-1', nodeId: 'n-1', kind: 'non_compliant' },
+      expect.objectContaining({ id: connector.id }),
+    );
+    expect(stored.postureEnforcementPending).toBe(false);
+    expect(stored.userDisabled).toBe(true);
+    expect(stored.revocationEnforcementPending).toBe(true);
+  });
+
+  it('preserves concurrent posture write while matched loop awaits user_disabled enforcement', async () => {
+    const { stored, enforce, connector } = await runMatchedSyncRace({
+      stored: {
+        id: 'link-matched-rev-race',
+        postureState: 'compliant',
+        userDisabled: false,
+        revocationEnforcementPending: false,
+        postureEnforcementPending: false,
+      },
+      identities: [
+        {
+          externalUserId: 'u-1',
+          upn: 'u1@example.com',
+          externalDeviceId: 'd-1',
+          groups: [],
+          postureState: 'compliant',
+          userDisabled: true,
+        },
+      ],
+      enforce: (target) => {
+        // Concurrent webhook marks device non-compliant with posture enforcement pending.
+        target.postureState = 'non_compliant';
+        target.postureEnforcementPending = true;
+        return Promise.resolve(true);
+      },
+    });
 
     expect(enforce).toHaveBeenCalledTimes(1);
     expect(enforce).toHaveBeenCalledWith(
@@ -4885,122 +4831,8 @@ describe('IdP upsertIdentityLink pending flags and cae_revoked re-enforcement', 
     expect(links[3].postureEnforcementPending).toBe(true);
   });
 
-  const runSyncConnectorScenario = async (opts: {
-    connector?: Partial<Record<string, unknown>>;
-    stored: Partial<MockLinkRow>;
-    identities: Array<Record<string, unknown>>;
-    degraded?: boolean;
-    error?: string | null;
-    enforce?: (target: MockLinkRow) => Promise<boolean>;
-    beforeApply?: (target: MockLinkRow) => void;
-  }) => {
-    const connector = {
-      id: '11111111-1111-4111-8111-111111111111',
-      kind: 'entra',
-      enabled: true,
-      issuerUrl: null,
-      tenantId: 'tenant-1',
-      graphBaseUrl: 'https://graph.microsoft.com',
-      clientId: 'client-1',
-      sealedClientSecret: null,
-      sealedWebhookSecret: null,
-      sealedScimToken: null,
-      syncCursor: 'cursor-1',
-      autoQuarantineOnNonCompliant: true,
-      autoBlockOnRevoke: true,
-      autoRotateKeysOnRevoke: false,
-      lastSyncAt: null,
-      lastSyncStatus: 'ok',
-      lastSyncError: null,
-      createdAt: new Date(),
-      updatedAt: new Date(),
-      ...opts.connector,
-    };
-    const stored: MockLinkRow = {
-      id: 'link-scenario',
-      connectorId: connector.id,
-      realmId: 'r-1',
-      nodeId: 'n-1',
-      anchorId: 'a-1',
-      externalUserId: 'u-1',
-      upn: 'u1@example.com',
-      externalDeviceId: 'd-1',
-      groups: [],
-      postureState: 'compliant',
-      userDisabled: false,
-      revocationEnforcementPending: false,
-      postureEnforcementPending: false,
-      ...opts.stored,
-    };
-    jest.spyOn(idpAdapter, 'createIdpAdapter').mockReturnValue({
-      syncIdentities: jest.fn(() =>
-        Promise.resolve({
-          identities: opts.identities,
-          nextCursor: 'cursor-2',
-          degraded: opts.degraded ?? false,
-          error: opts.error ?? null,
-        }),
-      ),
-    } as unknown as ReturnType<typeof idpAdapter.createIdpAdapter>);
-
-    let selectIdx = 0;
-    const db = {
-      select: () => ({
-        from: (table: unknown) => ({
-          where: () => {
-            if (table === idpConnectors) {
-              return { limit: () => Promise.resolve([{ ...connector }]) };
-            }
-            if (table === idpIdentityLinks) {
-              selectIdx++;
-              if (selectIdx === 1) return Promise.resolve([{ ...stored }]);
-              return Promise.resolve([]);
-            }
-            return Promise.resolve([]);
-          },
-        }),
-      }),
-      update: (table: unknown) => ({
-        set: (patch: Record<string, unknown>) => ({
-          where: (cond: SQL) => {
-            if (table === idpIdentityLinks) {
-              opts.beforeApply?.(stored);
-              applyLinkUpdate([stored], patch, cond);
-            }
-            return {
-              returning: () => Promise.resolve([{ ...connector }]),
-            };
-          },
-        }),
-      }),
-    } as unknown as Database;
-
-    const svc = new IdpService(
-      db,
-      config,
-      { open: () => 'secret' } as unknown as SealService,
-      {} as PoliciesService,
-      {} as DataNodesService,
-      {
-        record: jest.fn(() => Promise.resolve()),
-      } as unknown as ControlEventsService,
-    );
-
-    const enforce = jest.fn(() =>
-      opts.enforce ? opts.enforce(stored) : Promise.resolve(true),
-    );
-
-    await svc.syncConnector(
-      connector.id,
-      { subject: 'admin', username: 'admin', sourceAddr: null },
-      enforce,
-    );
-
-    return { stored, enforce, connector };
-  };
-
   it('clears postureEnforcementPending when syncConnector transitions userDisabled false -> true with existing non_compliant posture (zero concurrency)', async () => {
-    const { stored, enforce, connector } = await runSyncConnectorScenario({
+    const { stored, enforce, connector } = await runMatchedSyncRace({
       stored: {
         userDisabled: false,
         revocationEnforcementPending: false,
@@ -5030,7 +4862,7 @@ describe('IdP upsertIdentityLink pending flags and cae_revoked re-enforcement', 
   });
 
   it('clears postureEnforcementPending when concurrent posture failure lands during userDisabled false -> true and posture compliant -> non_compliant', async () => {
-    const { stored, enforce } = await runSyncConnectorScenario({
+    const { stored, enforce } = await runMatchedSyncRace({
       stored: {
         userDisabled: false,
         revocationEnforcementPending: false,
@@ -5062,7 +4894,7 @@ describe('IdP upsertIdentityLink pending flags and cae_revoked re-enforcement', 
   });
 
   it('keeps postureEnforcementPending true when concurrent SCIM active:true lands during revDispatched and posture compliant -> non_compliant', async () => {
-    const { stored, enforce } = await runSyncConnectorScenario({
+    const { stored, enforce } = await runMatchedSyncRace({
       stored: {
         userDisabled: true,
         revocationEnforcementPending: true,
@@ -5094,7 +4926,7 @@ describe('IdP upsertIdentityLink pending flags and cae_revoked re-enforcement', 
   });
 
   it('does not overwrite concurrent SCIM active:true or posture compliant when dispatched enforcement fails in matched or pendingLinks', async () => {
-    const matchedRev = await runSyncConnectorScenario({
+    const matchedRev = await runMatchedSyncRace({
       stored: {
         userDisabled: true,
         revocationEnforcementPending: true,
@@ -5120,7 +4952,7 @@ describe('IdP upsertIdentityLink pending flags and cae_revoked re-enforcement', 
     expect(matchedRev.stored.userDisabled).toBe(false);
     expect(matchedRev.stored.revocationEnforcementPending).toBe(false);
 
-    const matchedPosture = await runSyncConnectorScenario({
+    const matchedPosture = await runMatchedSyncRace({
       stored: {
         userDisabled: false,
         revocationEnforcementPending: false,
@@ -5146,7 +4978,7 @@ describe('IdP upsertIdentityLink pending flags and cae_revoked re-enforcement', 
     expect(matchedPosture.stored.postureState).toBe('compliant');
     expect(matchedPosture.stored.postureEnforcementPending).toBe(false);
 
-    const pendingRev = await runSyncConnectorScenario({
+    const pendingRev = await runMatchedSyncRace({
       stored: {
         userDisabled: true,
         revocationEnforcementPending: true,
@@ -5163,7 +4995,7 @@ describe('IdP upsertIdentityLink pending flags and cae_revoked re-enforcement', 
     expect(pendingRev.stored.userDisabled).toBe(false);
     expect(pendingRev.stored.revocationEnforcementPending).toBe(false);
 
-    const pendingPosture = await runSyncConnectorScenario({
+    const pendingPosture = await runMatchedSyncRace({
       stored: {
         userDisabled: false,
         revocationEnforcementPending: false,
@@ -5192,7 +5024,7 @@ describe('IdP upsertIdentityLink pending flags and cae_revoked re-enforcement', 
       { liveDisabled: true, liveRevPending: true, expected: true },
     ];
     for (const c of snapshotCases) {
-      const { stored, enforce } = await runSyncConnectorScenario({
+      const { stored, enforce } = await runMatchedSyncRace({
         stored: {
           userDisabled: true,
           revocationEnforcementPending: false,
@@ -5218,7 +5050,7 @@ describe('IdP upsertIdentityLink pending flags and cae_revoked re-enforcement', 
       expect(stored.postureEnforcementPending).toBe(c.expected);
     }
 
-    const pendingSteady = await runSyncConnectorScenario({
+    const pendingSteady = await runMatchedSyncRace({
       stored: {
         userDisabled: true,
         revocationEnforcementPending: true,
@@ -5230,7 +5062,7 @@ describe('IdP upsertIdentityLink pending flags and cae_revoked re-enforcement', 
     expect(pendingSteady.enforce).toHaveBeenCalledTimes(1);
     expect(pendingSteady.stored.postureEnforcementPending).toBe(false);
 
-    const pendingReenabled = await runSyncConnectorScenario({
+    const pendingReenabled = await runMatchedSyncRace({
       stored: {
         userDisabled: true,
         revocationEnforcementPending: true,
@@ -5247,7 +5079,7 @@ describe('IdP upsertIdentityLink pending flags and cae_revoked re-enforcement', 
     expect(pendingReenabled.enforce).toHaveBeenCalledTimes(1);
     expect(pendingReenabled.stored.postureEnforcementPending).toBe(true);
 
-    const staleRevSteady = await runSyncConnectorScenario({
+    const staleRevSteady = await runMatchedSyncRace({
       stored: {
         userDisabled: false,
         revocationEnforcementPending: true,
@@ -5267,7 +5099,7 @@ describe('IdP upsertIdentityLink pending flags and cae_revoked re-enforcement', 
     });
     expect(staleRevSteady.stored.revocationEnforcementPending).toBe(false);
 
-    const staleRevConcurrent = await runSyncConnectorScenario({
+    const staleRevConcurrent = await runMatchedSyncRace({
       stored: {
         userDisabled: false,
         revocationEnforcementPending: true,
@@ -5291,7 +5123,7 @@ describe('IdP upsertIdentityLink pending flags and cae_revoked re-enforcement', 
     });
     expect(staleRevConcurrent.stored.revocationEnforcementPending).toBe(true);
 
-    const stalePostureSteady = await runSyncConnectorScenario({
+    const stalePostureSteady = await runMatchedSyncRace({
       stored: {
         userDisabled: false,
         revocationEnforcementPending: false,
@@ -5311,7 +5143,7 @@ describe('IdP upsertIdentityLink pending flags and cae_revoked re-enforcement', 
     });
     expect(stalePostureSteady.stored.postureEnforcementPending).toBe(false);
 
-    const stalePostureConcurrent = await runSyncConnectorScenario({
+    const stalePostureConcurrent = await runMatchedSyncRace({
       stored: {
         userDisabled: false,
         revocationEnforcementPending: false,
@@ -5335,7 +5167,7 @@ describe('IdP upsertIdentityLink pending flags and cae_revoked re-enforcement', 
     });
     expect(stalePostureConcurrent.stored.postureEnforcementPending).toBe(true);
 
-    const noAutoQuarantine = await runSyncConnectorScenario({
+    const noAutoQuarantine = await runMatchedSyncRace({
       connector: { autoQuarantineOnNonCompliant: false },
       stored: {
         userDisabled: false,
