@@ -142,18 +142,22 @@ function Overview() {
 const PRODUCT_ORDER: Record<string, number> = { Network: 0, Defence: 1, Data: 2, Discover: 3, Manage: 4, Audit: 5 }
 
 /**
- * A fleet item when Network is disabled: a machine is an observer, opened in place or from Discover's
- * list; a sub-realm's delegation leads to the observers it carries; the stack's own credential to Settings, an
- * admin's; refused renewals, whose record is Network's, are read, not opened.
+ * A fleet item when Network is disabled: when Discovery is accessible, a
+ * machine is an observer (opened in place or from Discover's list) and a
+ * sub-realm's delegation leads to the observers it carries; otherwise
+ * inaccessible `/discover/observers` and `/network/*` links are omitted while
+ * in-place node sheets and an admin's Settings link stay usable. Refused
+ * renewals, whose record is Network's, are read, not opened.
  */
 const observed =
-  (admin: boolean) =>
+  (admin: boolean, canDiscover: boolean) =>
   (x: AttentionItem): AttentionItem => {
     if (x.area !== "Network") return x
-    if (x.onOpen) return { ...x, area: "Discover", action: "Open observer" }
+    if (x.onOpen) return canDiscover ? { ...x, area: "Discover", action: "Open observer" } : x
     if (x.key === "credential")
       return admin ? { ...x, area: "Settings", action: "Open settings", href: "/settings" } : { ...x, area: "Settings", action: undefined, href: undefined }
-    if (x.key === "refused") return { ...x, area: "Discover", sub: undefined, action: undefined, href: undefined }
+    if (x.key === "refused") return { ...x, area: canDiscover ? "Discover" : "Network", sub: undefined, action: undefined, href: undefined }
+    if (!canDiscover) return { ...x, action: undefined, href: undefined }
     if (x.key.startsWith("realm:"))
       return { ...x, area: "Discover", action: "View observers", href: `/discover/observers?realm=${encodeURIComponent(x.key.slice("realm:".length))}` }
     return { ...x, area: "Discover", action: "View observers", href: "/discover/observers" }
@@ -635,7 +639,7 @@ function useOverview(): { tiles: Tile[]; attention: AttentionItem[] } {
 
   // Grouped by level in the list; within one, the fleet first. The sort is stable, so each product's own order stays.
   attention.sort((a, b) => (PRODUCT_ORDER[a.area] ?? 99) - (PRODUCT_ORDER[b.area] ?? 99))
-  // With Network disabled on credential, the fleet's machines lead to Discover's observers list.
-  if (!g.caps.network) return { tiles, attention: attention.map(observed(g.can.realm)) }
+  // With Network disabled on credential, the fleet's machines lead to Discover's observers list when Discovery is accessible.
+  if (!g.caps.network) return { tiles, attention: attention.map(observed(g.can.realm, g.caps.discovery && g.can.discover)) }
   return { tiles, attention }
 }

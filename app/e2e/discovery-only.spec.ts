@@ -1,6 +1,6 @@
 import type { Page } from "@playwright/test"
 
-import { capabilitiesAs, dialog, expect, isMobile, rail, tabBar, test } from "./fixtures"
+import { asRole, capabilitiesAs, dialog, expect, isMobile, rail, tabBar, test } from "./fixtures"
 
 /** All 6 console sections stay visible in the rail (desktop) or tab bar (phone). */
 const sections = (page: Page) => (isMobile(page) ? tabBar(page) : rail(page))
@@ -63,4 +63,43 @@ test("with Network disabled, Overview items route realm delegations to observers
   await expect(page.locator('a[href^="/protect"]')).toHaveCount(0)
   await expect(expiring).toBeVisible()
   await expect(page.locator('a[href="/settings"]').filter({ visible: true }).first()).toBeVisible()
+})
+
+test("with Network and Discovery both disabled, Overview omits /discover/observers links on fleet attention items", async ({ page }) => {
+  await capabilitiesAs(page, { protect: false, discovery: false })
+  await page.goto("/overview")
+  await expect(page.getByRole("heading", { name: "Overview", level: 1 })).toBeVisible()
+  await expect(page.getByText(/realm credential expires in \d+ days?/).filter({ visible: true })).toBeVisible()
+  await expect(page.locator('a[href^="/discover/observers"]')).toHaveCount(0)
+  await expect(page.locator('a[href^="/network/realms/"]')).toHaveCount(0)
+})
+
+test("with Network disabled, a user role gets no /discover/observers link for grouped expiring nodes", async ({ page }) => {
+  await asRole(page, "user")
+  await capabilitiesAs(page, { protect: false, discovery: true })
+  await page.route("**/api/guardian/realms/*/nodes", async (route) => {
+    const response = await route.fetch()
+    const nodes = (await response.json()) as Record<string, unknown>[]
+    if (!route.request().url().includes("/realms/office/nodes") || nodes.length === 0) {
+      await route.fulfill({ response, json: nodes })
+      return
+    }
+    const base = nodes[0]!
+    const soon = "2026-09-25T12:00:00.000Z"
+    const synthetic = Array.from({ length: 4 }, (_, i) => ({
+      ...base,
+      id: `user-expiring-${i}`,
+      name: `user-expiring-${i}`,
+      anchorId: `anc${String(i).padStart(52, "a")}`,
+      status: "active",
+      credentialNotAfter: soon,
+      notAfter: soon,
+    }))
+    await route.fulfill({ response, json: synthetic })
+  })
+  await page.goto("/overview")
+  await expect(page.getByRole("heading", { name: "Overview", level: 1 })).toBeVisible()
+  await expect(page.getByText(/\d+ nodes with credentials expiring within 7 days/).filter({ visible: true })).toBeVisible()
+  await expect(page.locator('a[href^="/discover/observers"]')).toHaveCount(0)
+  await expect(page.locator('a[href^="/network/nodes"]')).toHaveCount(0)
 })
