@@ -700,6 +700,8 @@ export class IdpService {
       const mirrorPostureClearAfterRev = sql<boolean>`CASE WHEN ${idpIdentityLinks.userDisabled} THEN false ELSE ${idpIdentityLinks.postureEnforcementPending} END`;
       const mirrorPostureClearFromSnapshot = sql<boolean>`CASE WHEN ${idpIdentityLinks.userDisabled} AND NOT ${idpIdentityLinks.revocationEnforcementPending} THEN false ELSE ${idpIdentityLinks.postureEnforcementPending} END`;
       const mirrorPostureSetFromSnapshot = sql<boolean>`CASE WHEN ${idpIdentityLinks.userDisabled} AND NOT ${idpIdentityLinks.revocationEnforcementPending} THEN false ELSE true END`;
+      const mirrorPostureSetAfterRev = sql<boolean>`CASE WHEN ${idpIdentityLinks.userDisabled} THEN false WHEN ${idpIdentityLinks.postureState} = 'non_compliant' THEN ${idpIdentityLinks.postureEnforcementPending} ELSE true END`;
+      const postureFailGuard = sql<boolean>`CASE WHEN ${idpIdentityLinks.postureState} = 'non_compliant' THEN true ELSE false END`;
 
       for (const ident of result.identities) {
         if (!ident.externalUserId && !ident.externalDeviceId) continue;
@@ -758,9 +760,13 @@ export class IdpService {
               : await dispatchTransition(link, 'non_compliant');
           }
 
+          const settingDisabledTrue =
+            ident.userDisabled === true && !link.userDisabled;
+
           const revPatch: {
             userDisabled?: boolean;
-            revocationEnforcementPending?: boolean | SQL<boolean>;
+            revocationEnforcementPending?:
+              boolean | SQL<boolean> | typeof idpIdentityLinks.userDisabled;
           } =
             ident.userDisabled !== undefined &&
             ident.userDisabled !== link.userDisabled
@@ -769,7 +775,11 @@ export class IdpService {
                   revocationEnforcementPending: nextRevocationPending,
                 }
               : revDispatched
-                ? { revocationEnforcementPending: nextRevocationPending }
+                ? {
+                    revocationEnforcementPending: nextRevocationPending
+                      ? idpIdentityLinks.userDisabled
+                      : false,
+                  }
                 : link.revocationEnforcementPending && !nextDisabled
                   ? { revocationEnforcementPending: staleRevClear }
                   : {};
@@ -792,11 +802,17 @@ export class IdpService {
                           nextDisabled &&
                           revDispatched &&
                           !nextRevocationPending
-                        ? mirrorPostureClearAfterRev
+                        ? settingDisabledTrue
+                          ? false
+                          : mirrorPostureSetAfterRev
                         : nextPosturePending,
                 }
               : postureDispatched
-                ? { postureEnforcementPending: nextPosturePending }
+                ? {
+                    postureEnforcementPending: nextPosturePending
+                      ? postureFailGuard
+                      : false,
+                  }
                 : link.postureEnforcementPending && !nextPosturePending
                   ? {
                       postureEnforcementPending:
@@ -804,7 +820,9 @@ export class IdpService {
                         row.autoQuarantineOnNonCompliant &&
                         nextDisabled
                           ? revDispatched
-                            ? mirrorPostureClearAfterRev
+                            ? settingDisabledTrue
+                              ? false
+                              : mirrorPostureClearAfterRev
                             : mirrorPostureClearFromSnapshot
                           : !row.autoQuarantineOnNonCompliant
                             ? false
@@ -883,6 +901,8 @@ export class IdpService {
                 ? {
                     revocationEnforcementPending: revDispatched
                       ? nextRevocationPending
+                        ? idpIdentityLinks.userDisabled
+                        : false
                       : staleRevClear,
                   }
                 : {}),
@@ -890,6 +910,8 @@ export class IdpService {
                 ? {
                     postureEnforcementPending: postureDispatched
                       ? nextPosturePending
+                        ? postureFailGuard
+                        : false
                       : link.postureState === 'non_compliant' &&
                           row.autoQuarantineOnNonCompliant &&
                           link.userDisabled

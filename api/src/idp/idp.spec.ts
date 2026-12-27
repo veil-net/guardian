@@ -15,7 +15,7 @@ import { APP_GUARD } from '@nestjs/core';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import { Test } from '@nestjs/testing';
 import { ThrottlerGuard, ThrottlerModule } from '@nestjs/throttler';
-import { is, SQL } from 'drizzle-orm';
+import { Column, is, SQL } from 'drizzle-orm';
 import { PgDialect } from 'drizzle-orm/pg-core';
 import supertest from 'supertest';
 
@@ -3886,7 +3886,13 @@ describe('IdP upsertIdentityLink pending flags and cae_revoked re-enforcement', 
     postureEnforcementPending: boolean;
     [key: string]: unknown;
   };
-  const evalLinkSqlExpr = (expr: SQL, row: MockLinkRow): unknown => {
+  const evalLinkSqlExpr = (expr: SQL | Column, row: MockLinkRow): unknown => {
+    if (is(expr, Column)) {
+      if (expr === idpIdentityLinks.userDisabled) {
+        return row.userDisabled;
+      }
+      throw new Error(`Unrecognized column ref in link patch: ${expr.name}`);
+    }
     const { sql: raw, params } = pgDialect.sqlToQuery(expr);
     if (params.length > 0) {
       throw new Error(`Unexpected SQL params in link patch: ${raw}`);
@@ -3909,6 +3915,14 @@ describe('IdP upsertIdentityLink pending flags and cae_revoked re-enforcement', 
         return row.userDisabled && !row.revocationEnforcementPending
           ? false
           : true;
+      case 'CASE WHEN "idp_identity_links"."user_disabled" THEN false WHEN "idp_identity_links"."posture_state" = \'non_compliant\' THEN "idp_identity_links"."posture_enforcement_pending" ELSE true END':
+        return row.userDisabled
+          ? false
+          : row.postureState === 'non_compliant'
+            ? row.postureEnforcementPending
+            : true;
+      case 'CASE WHEN "idp_identity_links"."posture_state" = \'non_compliant\' THEN true ELSE false END':
+        return row.postureState === 'non_compliant' ? true : false;
       default:
         throw new Error(`Unrecognized SQL expression in link patch: ${raw}`);
     }
@@ -3939,7 +3953,8 @@ describe('IdP upsertIdentityLink pending flags and cae_revoked re-enforcement', 
     }
     const evaluated: Record<string, unknown> = {};
     for (const [k, v] of Object.entries(patch)) {
-      evaluated[k] = is(v, SQL) ? evalLinkSqlExpr(v, target) : v;
+      evaluated[k] =
+        is(v, SQL) || is(v, Column) ? evalLinkSqlExpr(v, target) : v;
     }
     Object.assign(target, evaluated);
     onApplied?.(target, evaluated);
@@ -4868,5 +4883,481 @@ describe('IdP upsertIdentityLink pending flags and cae_revoked re-enforcement', 
     expect(links[1].postureEnforcementPending).toBe(true);
     expect(links[2].postureEnforcementPending).toBe(true);
     expect(links[3].postureEnforcementPending).toBe(true);
+  });
+
+  const runSyncConnectorScenario = async (opts: {
+    connector?: Partial<Record<string, unknown>>;
+    stored: Partial<MockLinkRow>;
+    identities: Array<Record<string, unknown>>;
+    degraded?: boolean;
+    error?: string | null;
+    enforce?: (target: MockLinkRow) => Promise<boolean>;
+    beforeApply?: (target: MockLinkRow) => void;
+  }) => {
+    const connector = {
+      id: '11111111-1111-4111-8111-111111111111',
+      kind: 'entra',
+      enabled: true,
+      issuerUrl: null,
+      tenantId: 'tenant-1',
+      graphBaseUrl: 'https://graph.microsoft.com',
+      clientId: 'client-1',
+      sealedClientSecret: null,
+      sealedWebhookSecret: null,
+      sealedScimToken: null,
+      syncCursor: 'cursor-1',
+      autoQuarantineOnNonCompliant: true,
+      autoBlockOnRevoke: true,
+      autoRotateKeysOnRevoke: false,
+      lastSyncAt: null,
+      lastSyncStatus: 'ok',
+      lastSyncError: null,
+      createdAt: new Date(),
+      updatedAt: new Date(),
+      ...opts.connector,
+    };
+    const stored: MockLinkRow = {
+      id: 'link-scenario',
+      connectorId: connector.id,
+      realmId: 'r-1',
+      nodeId: 'n-1',
+      anchorId: 'a-1',
+      externalUserId: 'u-1',
+      upn: 'u1@example.com',
+      externalDeviceId: 'd-1',
+      groups: [],
+      postureState: 'compliant',
+      userDisabled: false,
+      revocationEnforcementPending: false,
+      postureEnforcementPending: false,
+      ...opts.stored,
+    };
+    jest.spyOn(idpAdapter, 'createIdpAdapter').mockReturnValue({
+      syncIdentities: jest.fn(() =>
+        Promise.resolve({
+          identities: opts.identities,
+          nextCursor: 'cursor-2',
+          degraded: opts.degraded ?? false,
+          error: opts.error ?? null,
+        }),
+      ),
+    } as unknown as ReturnType<typeof idpAdapter.createIdpAdapter>);
+
+    let selectIdx = 0;
+    const db = {
+      select: () => ({
+        from: (table: unknown) => ({
+          where: () => {
+            if (table === idpConnectors) {
+              return { limit: () => Promise.resolve([{ ...connector }]) };
+            }
+            if (table === idpIdentityLinks) {
+              selectIdx++;
+              if (selectIdx === 1) return Promise.resolve([{ ...stored }]);
+              return Promise.resolve([]);
+            }
+            return Promise.resolve([]);
+          },
+        }),
+      }),
+      update: (table: unknown) => ({
+        set: (patch: Record<string, unknown>) => ({
+          where: (cond: SQL) => {
+            if (table === idpIdentityLinks) {
+              opts.beforeApply?.(stored);
+              applyLinkUpdate([stored], patch, cond);
+            }
+            return {
+              returning: () => Promise.resolve([{ ...connector }]),
+            };
+          },
+        }),
+      }),
+    } as unknown as Database;
+
+    const svc = new IdpService(
+      db,
+      config,
+      { open: () => 'secret' } as unknown as SealService,
+      {} as PoliciesService,
+      {} as DataNodesService,
+      {
+        record: jest.fn(() => Promise.resolve()),
+      } as unknown as ControlEventsService,
+    );
+
+    const enforce = jest.fn(() =>
+      opts.enforce ? opts.enforce(stored) : Promise.resolve(true),
+    );
+
+    await svc.syncConnector(
+      connector.id,
+      { subject: 'admin', username: 'admin', sourceAddr: null },
+      enforce,
+    );
+
+    return { stored, enforce, connector };
+  };
+
+  it('clears postureEnforcementPending when syncConnector transitions userDisabled false -> true with existing non_compliant posture (zero concurrency)', async () => {
+    const { stored, enforce, connector } = await runSyncConnectorScenario({
+      stored: {
+        userDisabled: false,
+        revocationEnforcementPending: false,
+        postureState: 'non_compliant',
+        postureEnforcementPending: true,
+      },
+      identities: [
+        {
+          externalUserId: 'u-1',
+          upn: 'u1@example.com',
+          externalDeviceId: 'd-1',
+          groups: [],
+          postureState: 'non_compliant',
+          userDisabled: true,
+        },
+      ],
+    });
+
+    expect(enforce).toHaveBeenCalledTimes(1);
+    expect(enforce).toHaveBeenCalledWith(
+      { realmId: 'r-1', nodeId: 'n-1', kind: 'user_disabled' },
+      expect.objectContaining({ id: connector.id }),
+    );
+    expect(stored.userDisabled).toBe(true);
+    expect(stored.revocationEnforcementPending).toBe(false);
+    expect(stored.postureEnforcementPending).toBe(false);
+  });
+
+  it('clears postureEnforcementPending when concurrent posture failure lands during userDisabled false -> true and posture compliant -> non_compliant', async () => {
+    const { stored, enforce } = await runSyncConnectorScenario({
+      stored: {
+        userDisabled: false,
+        revocationEnforcementPending: false,
+        postureState: 'compliant',
+        postureEnforcementPending: false,
+      },
+      identities: [
+        {
+          externalUserId: 'u-1',
+          upn: 'u1@example.com',
+          externalDeviceId: 'd-1',
+          groups: [],
+          postureState: 'non_compliant',
+          userDisabled: true,
+        },
+      ],
+      enforce: (target) => {
+        target.postureState = 'non_compliant';
+        target.postureEnforcementPending = true;
+        return Promise.resolve(true);
+      },
+    });
+
+    expect(enforce).toHaveBeenCalledTimes(1);
+    expect(stored.userDisabled).toBe(true);
+    expect(stored.revocationEnforcementPending).toBe(false);
+    expect(stored.postureState).toBe('non_compliant');
+    expect(stored.postureEnforcementPending).toBe(false);
+  });
+
+  it('keeps postureEnforcementPending true when concurrent SCIM active:true lands during revDispatched and posture compliant -> non_compliant', async () => {
+    const { stored, enforce } = await runSyncConnectorScenario({
+      stored: {
+        userDisabled: true,
+        revocationEnforcementPending: true,
+        postureState: 'compliant',
+        postureEnforcementPending: false,
+      },
+      identities: [
+        {
+          externalUserId: 'u-1',
+          upn: 'u1@example.com',
+          externalDeviceId: 'd-1',
+          groups: [],
+          postureState: 'non_compliant',
+          userDisabled: true,
+        },
+      ],
+      enforce: (target) => {
+        target.userDisabled = false;
+        target.revocationEnforcementPending = false;
+        return Promise.resolve(true);
+      },
+    });
+
+    expect(enforce).toHaveBeenCalledTimes(1);
+    expect(stored.userDisabled).toBe(false);
+    expect(stored.revocationEnforcementPending).toBe(false);
+    expect(stored.postureState).toBe('non_compliant');
+    expect(stored.postureEnforcementPending).toBe(true);
+  });
+
+  it('does not overwrite concurrent SCIM active:true or posture compliant when dispatched enforcement fails in matched or pendingLinks', async () => {
+    const matchedRev = await runSyncConnectorScenario({
+      stored: {
+        userDisabled: true,
+        revocationEnforcementPending: true,
+        postureState: 'compliant',
+        postureEnforcementPending: false,
+      },
+      identities: [
+        {
+          externalUserId: 'u-1',
+          upn: 'u1@example.com',
+          externalDeviceId: 'd-1',
+          groups: [],
+          postureState: 'compliant',
+          userDisabled: true,
+        },
+      ],
+      enforce: (target) => {
+        target.userDisabled = false;
+        target.revocationEnforcementPending = false;
+        return Promise.resolve(false);
+      },
+    });
+    expect(matchedRev.stored.userDisabled).toBe(false);
+    expect(matchedRev.stored.revocationEnforcementPending).toBe(false);
+
+    const matchedPosture = await runSyncConnectorScenario({
+      stored: {
+        userDisabled: false,
+        revocationEnforcementPending: false,
+        postureState: 'non_compliant',
+        postureEnforcementPending: true,
+      },
+      identities: [
+        {
+          externalUserId: 'u-1',
+          upn: 'u1@example.com',
+          externalDeviceId: 'd-1',
+          groups: [],
+          postureState: 'non_compliant',
+          userDisabled: false,
+        },
+      ],
+      enforce: (target) => {
+        target.postureState = 'compliant';
+        target.postureEnforcementPending = false;
+        return Promise.resolve(false);
+      },
+    });
+    expect(matchedPosture.stored.postureState).toBe('compliant');
+    expect(matchedPosture.stored.postureEnforcementPending).toBe(false);
+
+    const pendingRev = await runSyncConnectorScenario({
+      stored: {
+        userDisabled: true,
+        revocationEnforcementPending: true,
+        postureState: 'compliant',
+        postureEnforcementPending: false,
+      },
+      identities: [],
+      enforce: (target) => {
+        target.userDisabled = false;
+        target.revocationEnforcementPending = false;
+        return Promise.resolve(false);
+      },
+    });
+    expect(pendingRev.stored.userDisabled).toBe(false);
+    expect(pendingRev.stored.revocationEnforcementPending).toBe(false);
+
+    const pendingPosture = await runSyncConnectorScenario({
+      stored: {
+        userDisabled: false,
+        revocationEnforcementPending: false,
+        postureState: 'non_compliant',
+        postureEnforcementPending: true,
+      },
+      identities: [],
+      enforce: (target) => {
+        target.postureState = 'compliant';
+        target.postureEnforcementPending = false;
+        return Promise.resolve(false);
+      },
+    });
+    expect(pendingPosture.stored.postureState).toBe('compliant');
+    expect(pendingPosture.stored.postureEnforcementPending).toBe(false);
+  });
+
+  it('covers mirrorPostureSetFromSnapshot, pendingLinks mirrorPostureClearAfterRev, matched stale clears, and disabled autoQuarantine', async () => {
+    const snapshotCases: Array<{
+      liveDisabled: boolean;
+      liveRevPending: boolean;
+      expected: boolean;
+    }> = [
+      { liveDisabled: true, liveRevPending: false, expected: false },
+      { liveDisabled: false, liveRevPending: false, expected: true },
+      { liveDisabled: true, liveRevPending: true, expected: true },
+    ];
+    for (const c of snapshotCases) {
+      const { stored, enforce } = await runSyncConnectorScenario({
+        stored: {
+          userDisabled: true,
+          revocationEnforcementPending: false,
+          postureState: 'compliant',
+          postureEnforcementPending: false,
+        },
+        identities: [
+          {
+            externalUserId: 'u-1',
+            upn: 'u1@example.com',
+            externalDeviceId: 'd-1',
+            groups: [],
+            postureState: 'non_compliant',
+            userDisabled: true,
+          },
+        ],
+        beforeApply: (target) => {
+          target.userDisabled = c.liveDisabled;
+          target.revocationEnforcementPending = c.liveRevPending;
+        },
+      });
+      expect(enforce).not.toHaveBeenCalled();
+      expect(stored.postureEnforcementPending).toBe(c.expected);
+    }
+
+    const pendingSteady = await runSyncConnectorScenario({
+      stored: {
+        userDisabled: true,
+        revocationEnforcementPending: true,
+        postureState: 'non_compliant',
+        postureEnforcementPending: true,
+      },
+      identities: [],
+    });
+    expect(pendingSteady.enforce).toHaveBeenCalledTimes(1);
+    expect(pendingSteady.stored.postureEnforcementPending).toBe(false);
+
+    const pendingReenabled = await runSyncConnectorScenario({
+      stored: {
+        userDisabled: true,
+        revocationEnforcementPending: true,
+        postureState: 'non_compliant',
+        postureEnforcementPending: true,
+      },
+      identities: [],
+      enforce: (target) => {
+        target.userDisabled = false;
+        target.revocationEnforcementPending = false;
+        return Promise.resolve(true);
+      },
+    });
+    expect(pendingReenabled.enforce).toHaveBeenCalledTimes(1);
+    expect(pendingReenabled.stored.postureEnforcementPending).toBe(true);
+
+    const staleRevSteady = await runSyncConnectorScenario({
+      stored: {
+        userDisabled: false,
+        revocationEnforcementPending: true,
+        postureState: 'compliant',
+        postureEnforcementPending: false,
+      },
+      identities: [
+        {
+          externalUserId: 'u-1',
+          upn: 'u1@example.com',
+          externalDeviceId: 'd-1',
+          groups: [],
+          postureState: 'compliant',
+          userDisabled: false,
+        },
+      ],
+    });
+    expect(staleRevSteady.stored.revocationEnforcementPending).toBe(false);
+
+    const staleRevConcurrent = await runSyncConnectorScenario({
+      stored: {
+        userDisabled: false,
+        revocationEnforcementPending: true,
+        postureState: 'compliant',
+        postureEnforcementPending: false,
+      },
+      identities: [
+        {
+          externalUserId: 'u-1',
+          upn: 'u1@example.com',
+          externalDeviceId: 'd-1',
+          groups: [],
+          postureState: 'compliant',
+          userDisabled: false,
+        },
+      ],
+      beforeApply: (target) => {
+        target.userDisabled = true;
+        target.revocationEnforcementPending = true;
+      },
+    });
+    expect(staleRevConcurrent.stored.revocationEnforcementPending).toBe(true);
+
+    const stalePostureSteady = await runSyncConnectorScenario({
+      stored: {
+        userDisabled: false,
+        revocationEnforcementPending: false,
+        postureState: 'compliant',
+        postureEnforcementPending: true,
+      },
+      identities: [
+        {
+          externalUserId: 'u-1',
+          upn: 'u1@example.com',
+          externalDeviceId: 'd-1',
+          groups: [],
+          postureState: 'compliant',
+          userDisabled: false,
+        },
+      ],
+    });
+    expect(stalePostureSteady.stored.postureEnforcementPending).toBe(false);
+
+    const stalePostureConcurrent = await runSyncConnectorScenario({
+      stored: {
+        userDisabled: false,
+        revocationEnforcementPending: false,
+        postureState: 'compliant',
+        postureEnforcementPending: true,
+      },
+      identities: [
+        {
+          externalUserId: 'u-1',
+          upn: 'u1@example.com',
+          externalDeviceId: 'd-1',
+          groups: [],
+          postureState: 'compliant',
+          userDisabled: false,
+        },
+      ],
+      beforeApply: (target) => {
+        target.postureState = 'non_compliant';
+        target.postureEnforcementPending = true;
+      },
+    });
+    expect(stalePostureConcurrent.stored.postureEnforcementPending).toBe(true);
+
+    const noAutoQuarantine = await runSyncConnectorScenario({
+      connector: { autoQuarantineOnNonCompliant: false },
+      stored: {
+        userDisabled: false,
+        revocationEnforcementPending: false,
+        postureState: 'non_compliant',
+        postureEnforcementPending: true,
+      },
+      identities: [
+        {
+          externalUserId: 'u-1',
+          upn: 'u1@example.com',
+          externalDeviceId: 'd-1',
+          groups: [],
+          postureState: 'non_compliant',
+          userDisabled: false,
+        },
+      ],
+      beforeApply: (target) => {
+        target.postureState = 'non_compliant';
+        target.postureEnforcementPending = true;
+      },
+    });
+    expect(noAutoQuarantine.stored.postureEnforcementPending).toBe(false);
   });
 });
