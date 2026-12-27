@@ -135,7 +135,7 @@ test("progress, against the dates it is measured by", async ({ page }) => {
 
 test("every realm's plan, and the realm each change is in", async ({ page }) => {
   await page.goto("/overview")
-  await openPage(page, "Discover", "Migration plan")
+  await openPage(page, "Discovery", "Migration plan")
   await expect(page).toHaveURL(/\/discover\/plan$/)
   await expectRealm(page, "all")
   // field's AI agent wrote its analysis (discover-agent.spec.ts): the computed plan is a click away.

@@ -1,4 +1,4 @@
-import { asRole, dialog, expect, isMobile, productsOff, rail, tabBar, test } from "./fixtures"
+import { asRole, capabilitiesAs, dialog, expect, isMobile, rail, tabBar, test } from "./fixtures"
 
 const products = (page: import("@playwright/test").Page) => (isMobile(page) ? tabBar(page) : rail(page))
 
@@ -127,10 +127,12 @@ test("activity log filters operations and scopes guardian-user to owned nodes", 
   await expect(page.getByText("field-telemetry")).toHaveCount(0)
 })
 
-test("GUARDIAN_DATA=off hides Data across console", async ({ page }) => {
-  await productsOff(page, "data")
+test("missing data capability shows disabled section page while keeping Data visible", async ({ page }) => {
+  await capabilitiesAs(page, { data: false, dataNode: false })
   await page.goto("/overview")
-  await expect(products(page).getByRole("link", { name: "Data", exact: true })).toHaveCount(0)
+  await expect(products(page).getByRole("link", { name: /^Data\b/ })).toBeVisible()
   await page.goto("/data")
-  await expect(page.getByText("This page could not be found.")).toBeVisible()
+  await expect(page.getByRole("heading", { name: "Data is not enabled on this guardian" })).toBeVisible()
+  await expect(page.getByRole("button", { name: "Acquire new credentials" })).toBeVisible()
+  await expect(page.locator("body")).not.toContainText("CAPABILITY_")
 })

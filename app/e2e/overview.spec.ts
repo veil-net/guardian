@@ -16,26 +16,23 @@ const area = (page: Page, product: string) =>
 
 test("each product the role may use is summed up, and leads to its product", async ({ page }) => {
   await page.goto("/overview")
-  for (const product of ["Discover", "Protect", "Manage", "Audit"]) await expect(area(page, product)).toBeVisible()
+  for (const product of ["Discovery", "Defence", "Network", "Data", "Manage", "Audit"]) await expect(area(page, product)).toBeVisible()
 
-  // The figure in the page's colour; the counts carry the levels, each with its mark.
-  const protect = area(page, "Protect")
-  await expect(protect).toContainText("of 17 nodes reporting")
-  for (const count of ["expired", "expire within 7 days", "blocked"]) await expect(protect.getByRole("listitem").filter({ hasText: count })).toHaveCount(1)
-  await protect.getByRole("link", { name: "Open Protect" }).click()
-  await expect(page).toHaveURL(/\/protect$/)
+  const network = area(page, "Network")
+  await expect(network).toContainText("of 17 nodes reporting")
+  for (const count of ["expired", "expire within 7 days", "blocked"]) await expect(network.getByRole("listitem").filter({ hasText: count })).toHaveCount(1)
+  await network.getByRole("link", { name: "Open Network" }).click()
+  await expect(page).toHaveURL(/\/network$/)
 })
 
-test("Discover sums every realm's inventory, its mix has words, and it leads to Discover's overview", async ({ page }) => {
+test("Discovery sums every realm's inventory, its mix has words, and it leads to Discovery's overview", async ({ page }) => {
   await page.goto("/overview")
-  const discover = area(page, "Discover")
-  // The bar in severity order: the worst first.
+  const discover = area(page, "Discovery")
   await expect(discover.getByRole("img", { name: /^Risk mix: \d+ critical, \d+ high, \d+ medium, \d+ quantum-safe, \d+ not assessed, \d+ no cryptography$/ })).toBeVisible()
   await expect(discover).toContainText(/\d+%/)
   await expect(discover).toContainText("19 of 41 cryptographic pairs")
-  await discover.getByRole("link", { name: "Open Discover" }).click()
+  await discover.getByRole("link", { name: "Open Discovery" }).click()
   await expect(page).toHaveURL(/\/discover$/)
-  // The same sum, every realm's, on Discover's own overview.
   await expect(page.getByRole("region", { name: "Readiness" })).toContainText("19 of 41 cryptographic pairs")
 })
 
@@ -76,7 +73,7 @@ test("needs attention groups by severity, worst first, and each row leads to whe
 
   // The realm the links above named is the top bar's scope now: the record opens on it, and its address keeps it.
   await rows.filter({ hasText: "refused in the last 24 h" }).getByRole("link").click()
-  await expect(page).toHaveURL(/\/protect\/renewals\?outcome=refused&realm=office$/)
+  await expect(page).toHaveURL(/\/network\/renewals\?outcome=refused&realm=office$/)
   await expectScope(page, "office")
 })
 
@@ -94,15 +91,16 @@ test("the whole fleet's CBOM downloads from the header @desktop", async ({ page 
   await expect(cbom).toHaveAttribute("download", "")
 })
 
-test("a user sees Protect alone, and nothing is asked that a user may not read", async ({ page }) => {
+test("a user sees Defence and Network, and nothing is asked that a user may not read", async ({ page }) => {
   await asRole(page, "user")
   const asked: string[] = []
   page.on("request", (r) => {
     if (/\/api\/guardian\/(accounts|pki|audit|inventory|realms\/[^/]+\/inventory)/.test(r.url())) asked.push(r.url())
   })
   await page.goto("/overview")
-  await expect(area(page, "Protect")).toBeVisible()
-  for (const product of ["Discover", "Manage", "Audit"]) await expect(area(page, product)).toHaveCount(0)
+  await expect(area(page, "Network")).toBeVisible()
+  await expect(area(page, "Defence")).toBeVisible()
+  for (const product of ["Discovery", "Manage", "Audit"]) await expect(area(page, product)).toHaveCount(0)
   await expect(page.getByRole("button", { name: "Commission node" })).toHaveCount(0)
   await expect(page.getByRole("link", { name: "Export CBOM" })).toHaveCount(0)
   await expect(attention(page).filter({ hasText: "refused" })).toHaveCount(0)

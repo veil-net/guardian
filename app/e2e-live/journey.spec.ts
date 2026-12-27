@@ -143,7 +143,7 @@ test("an administrator runs the overlay realm tree end to end", async ({ page })
   await shot(page, "10-your-page")
 
   // Archive the sub-realm; its record stays, listed as archived.
-  await page.goto("/protect/realms")
+  await page.goto("/network/realms")
   await page.locator("main").getByRole("link", { name: new RegExp(`^${realmName}`) }).click()
   await page.getByRole("button", { name: "Archive realm" }).click()
   await page.getByRole("dialog", { name: `Archive ${realmName}?` }).getByRole("button", { name: "Archive realm" }).click()
@@ -207,7 +207,7 @@ test("a user sees only their owned nodes and is refused audit, discovery, manage
   await expect(rail(page).getByRole("link", { name: "Discover" })).toHaveCount(0)
   await expect(rail(page).getByRole("link", { name: "Manage" })).toHaveCount(0)
   await expect(rail(page).getByRole("link", { name: "Audit" })).toHaveCount(0)
-  await page.goto("/protect/renewals")
+  await page.goto("/network/renewals")
   await expect(page.getByText("Manager role required")).toBeVisible()
   await page.goto("/manage/certificates")
   await expect(page.getByText("Auditor or Manager role required")).toBeVisible()

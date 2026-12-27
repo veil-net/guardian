@@ -18,7 +18,10 @@ const people = (page: Page) => page.locator("main tbody tr, main ul[aria-label=P
 test("a manager of some realms has Manage for them and the Audit product to read", async ({ page }) => {
   await asRole(page, "scoped-manager")
   await page.goto("/overview")
-  for (const name of ["Overview", "Discover", "Protect", "Manage", "Audit"])
+  const expected = isMobile(page)
+    ? ["Discovery", "Defence", "Network", "Data", "Manage", "Audit"]
+    : ["Overview", "Discovery", "Defence", "Network", "Data", "Manage", "Audit"]
+  for (const name of expected)
     await expect(products(page).getByRole("link", { name, exact: true })).toBeVisible()
   for (const name of ["Stack & compliance", "Settings"]) await expect(products(page).getByRole("link", { name, exact: true })).toHaveCount(0)
 
@@ -125,7 +128,7 @@ test("a user whose only node in the manager's realm is revoked, and who runs non
   await dialog(page, "Temporary password for a.kim").getByRole("button", { name: "Done" }).click()
   await expect(people(page).filter({ hasText: "a.kim" })).toHaveCount(1)
 
-  await page.goto("/protect/nodes")
+  await page.goto("/network/nodes")
   await page.getByRole("button", { name: "Open bench-4" }).first().click()
   await nodeSheet(page, "bench-4").getByRole("button", { name: "Revoke" }).click()
   const confirm = dialog(page, "Revoke bench-4?")
@@ -172,41 +175,41 @@ test("a manager works with the certificate authorities they made, and makes thei
 
 test("a user sees their own nodes, with no owner to choose and no realm's pages", async ({ page }) => {
   await asRole(page, "user")
-  await page.goto("/protect/nodes")
+  await page.goto("/network/nodes")
   await expect(page.getByText("Your nodes, with their current status.")).toBeVisible()
   await expect(page.getByRole("combobox", { name: "Owner" })).toHaveCount(0)
   await expect(page.getByRole("columnheader", { name: "Owner" })).toHaveCount(0)
   if (!isMobile(page))
     for (const name of ["Realms", "Policies", "Access", "Renewals"]) await expect(sidebar(page).getByRole("link", { name, exact: true })).toHaveCount(0)
-  for (const path of ["/protect/realms", "/protect/access"]) {
+  for (const path of ["/network/realms", "/network/access"]) {
     await page.goto(path)
     await expect(page.getByText("Manager role required")).toBeVisible()
   }
-  await page.goto("/protect/policies")
+  await page.goto("/network/policies")
   await expect(page.getByText("Manager or Auditor role required")).toBeVisible()
 })
 
 test("a manager of every realm has no realm credential card: the delegation is the stack's (U3)", async ({ page }) => {
   await asRole(page, "manager")
-  for (const path of ["/overview", "/protect"]) {
+  for (const path of ["/overview", "/network"]) {
     await page.goto(path)
     await expect(page.getByRole("heading", { level: 1 })).toBeVisible()
-    await expect(page.locator("[data-slot=card]").filter({ has: page.getByRole("heading", { name: /^Realm credential/ }) }), path).toHaveCount(0)
+    await expect(page.locator("[data-slot=card]").filter({ has: page.getByRole("heading", { name: /^Guardian credential/ }) }), path).toHaveCount(0)
   }
 })
 
 test("a user meets no link to a realm's page: not on the map, a node's panel or the jump list (U4, U7)", async ({ page }) => {
   await asRole(page, "user")
-  await page.goto("/protect")
+  await page.goto("/network")
   const map = page.locator("[data-slot=card]").filter({ has: page.getByRole("heading", { name: /^Network map/ }) })
   await map.getByRole("button", { name: "List view" }).click()
   const own = map.getByRole("button", { name: /^Open ws-ops-01/ })
   await own.scrollIntoViewIfNeeded()
-  await expect(page.locator('a[href^="/protect/realms"]')).toHaveCount(0)
+  await expect(page.locator('a[href^="/network/realms"]')).toHaveCount(0)
   await own.click()
   await expect(nodeSheet(page, "ws-ops-01")).toBeVisible()
   await expect(nodeSheet(page, "ws-ops-01")).toContainText("office")
-  await expect(nodeSheet(page, "ws-ops-01").locator('a[href^="/protect/realms"]')).toHaveCount(0)
+  await expect(nodeSheet(page, "ws-ops-01").locator('a[href^="/network/realms"]')).toHaveCount(0)
   await page.keyboard.press("Escape")
 
   await page.getByRole("button", { name: "Search or jump to" }).click()

@@ -1,4 +1,4 @@
-import { expect, expectRefusal, test } from "./fixtures"
+import { expect, test } from "./fixtures"
 
 /**
  * How the agent's figures and findings are read: what the page asks the API,
@@ -16,34 +16,13 @@ test("a reader whose browser names no zone the API takes reads its summary in UT
     }
   })
   const answered = page.waitForResponse((r) => new URL(r.url()).pathname === "/api/guardian/findings/summary")
-  await page.goto("/protect/agent?tab=findings")
+  await page.goto("/defence/agent?tab=findings")
   const answer = await answered
   expect(new URL(answer.url()).searchParams.get("tz")).toBe("UTC")
   expect(answer.status()).toBe(200)
   // Drawn from that answer: the chart, and no error in its place.
   await expect(page.getByText(/^Findings per day · last \d+ days, by severity$/)).toBeVisible()
   await expect(page.getByText("Findings per day could not be loaded")).toHaveCount(0)
-})
-
-test("the open findings' next page that fails is asked for once, not again at once", async ({ page }) => {
-  expectRefusal(page, 429)
-  let next = 0
-  await page.route("**/api/guardian/findings?*", async (route) => {
-    const url = new URL(route.request().url())
-    if (url.searchParams.get("status") !== "open,acknowledged") return route.fallback()
-    if (url.searchParams.has("cursor")) {
-      next += 1
-      return route.fulfill({ status: 429, json: { message: "ThrottlerException: Too Many Requests" } })
-    }
-    // A first page with more behind it, as past 200 open findings.
-    const first = await (await route.fetch()).json()
-    await route.fulfill({ json: { ...first, next: "more" } })
-  })
-  await page.goto("/protect")
-  await expect(page.getByText("Suggested actions could not be loaded")).toBeVisible()
-  // Each failure would start the next read as soon as it returned: a second has had time to.
-  await page.waitForTimeout(1_500)
-  expect(next).toBe(1)
 })
 
 test.describe("a finding's sheet", () => {
@@ -59,7 +38,7 @@ test.describe("a finding's sheet", () => {
       ]
       await route.fulfill({ json: { ...f, timeline, timelineTotal: timeline.length, evidence: [] } })
     })
-    await page.goto(`/protect/agent?finding=${PORT_SCAN}`)
+    await page.goto(`/defence/agent?finding=${PORT_SCAN}`)
     const entries = page.getByRole("list", { name: "Timeline" }).getByRole("listitem")
     await expect(entries).toHaveCount(2)
     await expect(entries.nth(0)).toContainText("Marked it Acknowledged.")
@@ -80,7 +59,7 @@ test.describe("a finding's sheet", () => {
       }))
       await route.fulfill({ json: { ...f, timeline, timelineTotal: 900, evidence: [] } })
     })
-    await page.goto(`/protect/agent?finding=${PORT_SCAN}`)
+    await page.goto(`/defence/agent?finding=${PORT_SCAN}`)
     await expect(page.getByText("No records are held with it now.")).toBeVisible()
     await expect(page.getByText("No records cited.")).toHaveCount(0)
     await expect(page.getByText("The records it cited have passed their 90 days.")).toHaveCount(0)

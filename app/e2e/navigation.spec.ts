@@ -16,18 +16,23 @@ import {
 /** Every page the shell links to, by product: its rail mark, its sidebar link, where it lands and its heading. */
 const PAGES = [
   { product: "Overview", url: /\/overview$/, heading: "Overview" },
-  { product: "Discover", url: /\/discover$/, heading: "Discover" },
-  { product: "Discover", page: "Inventory", url: /\/discover\/inventory$/, heading: "Inventory" },
-  { product: "Discover", page: "Migration plan", url: /\/discover\/plan$/, heading: "Migration plan" },
-  { product: "Discover", page: "TLS endpoints", url: /\/discover\/endpoints$/, heading: "TLS endpoints" },
-  { product: "Discover", page: "Reports", url: /\/discover\/reports$/, heading: "Reports" },
-  { product: "Protect", url: /\/protect$/, heading: "Protect" },
-  { product: "Protect", page: "Nodes", url: /\/protect\/nodes$/, heading: "Nodes" },
-  { product: "Protect", page: "Realms", url: /\/protect\/realms$/, heading: "Realms" },
-  { product: "Protect", page: "Telemetry", url: /\/protect\/telemetry$/, heading: "Telemetry" },
-  { product: "Protect", page: "Access", url: /\/protect\/access$/, heading: "Access" },
-  { product: "Protect", page: "Renewals", url: /\/protect\/renewals$/, heading: "Renewals" },
-  { product: "Protect", page: "Agent", url: /\/protect\/agent$/, heading: "Agent" },
+  { product: "Discovery", url: /\/discover$/, heading: "Discover" },
+  { product: "Discovery", page: "Inventory", url: /\/discover\/inventory$/, heading: "Inventory" },
+  { product: "Discovery", page: "Migration plan", url: /\/discover\/plan$/, heading: "Migration plan" },
+  { product: "Discovery", page: "TLS endpoints", url: /\/discover\/endpoints$/, heading: "TLS endpoints" },
+  { product: "Discovery", page: "Reports", url: /\/discover\/reports$/, heading: "Reports" },
+  { product: "Discovery", page: "PQC Agent", url: /\/discover\/agent$/, heading: "PQC Agent" },
+  { product: "Defence", url: /\/defence$/, heading: "Defence" },
+  { product: "Defence", page: "Protections & traps", url: /\/defence\/protections$/, heading: "Protections" },
+  { product: "Defence", page: "Defence nodes", url: /\/defence\/nodes$/, heading: "Defence nodes" },
+  { product: "Defence", page: "Intrusion Agent", url: /\/defence\/agent$/, heading: "Intrusion Agent" },
+  { product: "Network", url: /\/network$/, heading: "Network" },
+  { product: "Network", page: "Nodes", url: /\/network\/nodes$/, heading: "Nodes" },
+  { product: "Network", page: "Realms", url: /\/network\/realms$/, heading: "Realms" },
+  { product: "Network", page: "Policies", url: /\/network\/policies$/, heading: "Network policies" },
+  { product: "Network", page: "Telemetry", url: /\/network\/telemetry$/, heading: "Telemetry" },
+  { product: "Network", page: "Access", url: /\/network\/access$/, heading: "Access" },
+  { product: "Network", page: "Renewals", url: /\/network\/renewals$/, heading: "Renewals" },
   { product: "Data", url: /\/data$/, heading: "Data" },
   { product: "Data", page: "Buckets", url: /\/data\/buckets$/, heading: "Buckets" },
   { product: "Data", page: "Activity", url: /\/data\/audit$/, heading: "Activity" },
@@ -61,8 +66,9 @@ test("the rail switches product, the sidebar lists its pages, and both mark the 
       )
     // Only the current product's pages are listed beside the rail.
     for (const [owner, other] of [
-      ["Discover", "Inventory"],
-      ["Protect", "Nodes"],
+      ["Discovery", "Inventory"],
+      ["Defence", "Protections"],
+      ["Network", "Nodes"],
       ["Manage", "People"],
       ["Audit", "Controls"],
     ])
@@ -83,16 +89,16 @@ test("the rail switches product, the sidebar lists its pages, and both mark the 
 
 test("every product is whole: each page it lists is its own, and no placeholder is left", async ({ page }) => {
   const products = [
-    ["/discover", "Discover", ["Inventory", "Migration plan", "TLS endpoints", "Reports", "Observers"]],
-    ["/protect", "Protect", [/^Nodes/, "Realms", "Policies", "Temporary access", "Telemetry", "Access", /^Renewals/, /^Agent/]],
-    ["/data", "Data", ["Buckets", "Activity"]],
+    ["/discover", "Discovery", ["Inventory", "Migration plan", "TLS endpoints", "Reports", "Observers", "PQC Agent"]],
+    ["/defence", "Defence", ["Protections & traps", "Defence nodes", /^Intrusion Agent/]],
+    ["/network", "Network", [/^Nodes/, "Realms", "Policies", "Temporary access", "Telemetry", "Access", /^Renewals/]],
+    ["/data", "Data", ["Buckets & policies", "Activity"]],
     ["/manage", "Manage", ["People", "Service accounts", "Certificates", "Authorities", "Integrations", "Activity"]],
-    // Audit's, the last to come: Reviews and the auditors' workspace after Evidence.
     ["/audit", "Audit", ["Tests", "Controls", "Evidence", "Reviews", "Audits"]],
   ] as const
   for (const [path, product, pages] of products) {
     await page.goto(path)
-    await expect(page.getByRole("heading", { level: 1, name: product, exact: true })).toBeVisible()
+    await expect(page.getByRole("heading", { level: 1, name: product === "Discovery" ? "Discover" : product, exact: true })).toBeVisible()
     await expect(page.getByText(/arrives with/)).toHaveCount(0)
     await expect(productPages(page, product).getByRole("link")).toHaveText(isMobile(page) ? [...pages] : ["Overview", ...pages])
   }
@@ -113,28 +119,31 @@ test("a role sees only the products it may use", async ({ page }) => {
   await asRole(page, "user")
   await page.goto("/overview")
   const products = isMobile(page) ? tabBar(page) : rail(page)
-  for (const name of ["Overview", "Protect", "Data"]) await expect(products.getByRole("link", { name, exact: true })).toBeVisible()
-  for (const name of ["Discover", "Manage", "Audit", "Stack & compliance", "Settings"])
+  for (const name of ["Overview", "Defence", "Network", "Data"]) await expect(products.getByRole("link", { name, exact: true })).toBeVisible()
+  for (const name of ["Discovery", "Manage", "Audit", "Stack & compliance", "Settings"])
     await expect(products.getByRole("link", { name, exact: true })).toHaveCount(0)
 
   await asRole(page, "auditor")
   await page.goto("/audit")
-  for (const name of ["Audit", "Discover", "Protect", "Data", "Manage"])
+  for (const name of ["Audit", "Discovery", "Defence", "Network", "Data", "Manage"])
     await expect(products.getByRole("link", { name, exact: true })).toBeVisible()
   for (const name of ["Overview", "Stack & compliance", "Settings"])
     await expect(products.getByRole("link", { name, exact: true })).toHaveCount(0)
 
   await asRole(page, "manager")
   await page.goto("/overview")
-  for (const name of ["Overview", "Discover", "Protect", "Data", "Manage", "Audit"])
+  const managerExpected = isMobile(page)
+    ? ["Discovery", "Defence", "Network", "Data", "Manage", "Audit"]
+    : ["Overview", "Discovery", "Defence", "Network", "Data", "Manage", "Audit"]
+  for (const name of managerExpected)
     await expect(products.getByRole("link", { name, exact: true })).toBeVisible()
   for (const name of ["Stack & compliance", "Settings"])
     await expect(products.getByRole("link", { name, exact: true })).toHaveCount(0)
 })
 
 test("the sidebar counts what needs attention", async ({ page }) => {
-  await page.goto("/protect")
-  const pages = productPages(page, "Protect")
+  await page.goto("/network")
+  const pages = productPages(page, "Network")
   await expect(pages.locator("li", { hasText: "Nodes" }).getByText("3 expiring")).toBeAttached()
   await expect(pages.locator("li", { hasText: "Renewals" }).getByText("4 refused")).toBeAttached()
 })
@@ -150,30 +159,30 @@ test("the breadcrumb leads back from an audit", async ({ page }) => {
 })
 
 test("the breadcrumb leads back from an overlay realm", async ({ page }) => {
-  await page.goto("/protect/realms/field")
+  await page.goto("/network/realms/field")
   const crumbs = page.getByRole("navigation", { name: "breadcrumb" })
   await expect(crumbs.getByText("field", { exact: true })).toHaveAttribute("aria-current", "page")
   await crumbs.getByRole("link", { name: "Realms" }).click()
-  await expect(page).toHaveURL(/\/protect\/realms$/)
-  await crumbs.getByRole("link", { name: "Protect" }).click()
-  await expect(page).toHaveURL(/\/protect$/)
+  await expect(page).toHaveURL(/\/network\/realms$/)
+  await crumbs.getByRole("link", { name: "Network" }).click()
+  await expect(page).toHaveURL(/\/network$/)
 })
 
 test("the sidebar collapses to the rail, with tooltips, by button and by Ctrl+B @desktop", async ({ page }) => {
   test.skip(isMobile(page), "a phone has no pinned sidebar")
-  await page.goto("/protect")
+  await page.goto("/network")
   const wrapper = page.locator("[data-slot=sidebar][data-state]")
   await expect(wrapper).toHaveAttribute("data-state", "expanded")
 
   await page.locator("[data-slot=sidebar-trigger]").click()
   await expect(wrapper).toHaveAttribute("data-state", "collapsed")
-  await expect(productPages(page, "Protect")).toBeHidden()
-  await rail(page).getByRole("link", { name: "Protect", exact: true }).hover()
-  await expect(page.locator("[data-slot=tooltip-content]", { hasText: "Protect" })).toBeVisible()
+  await expect(productPages(page, "Network")).toBeHidden()
+  await rail(page).getByRole("link", { name: "Network", exact: true }).hover()
+  await expect(page.locator("[data-slot=tooltip-content]", { hasText: "Network" })).toBeVisible()
 
   await page.keyboard.press("Control+b")
   await expect(wrapper).toHaveAttribute("data-state", "expanded")
-  await expect(productPages(page, "Protect")).toBeVisible()
+  await expect(productPages(page, "Network")).toBeVisible()
 })
 
 test("the user menu names the one effective role, how long it waits idle, and signs out", async ({ page }) => {
@@ -226,7 +235,7 @@ test("Ctrl+K jumps to a page, a node or an action from anywhere", async ({ page 
   await expect(options.nth(1)).toHaveAttribute("aria-selected", "true")
   await search.fill("renewals")
   await search.press("Enter")
-  await expect(page).toHaveURL(/\/protect\/renewals$/)
+  await expect(page).toHaveURL(/\/network\/renewals$/)
 
   // An action opens the flow its page opens; nothing matched says so.
   await page.keyboard.press("Control+k")
@@ -243,7 +252,7 @@ test("the jump list offers only what the role may do, and every product's pages 
   await page.getByRole("button", { name: "Search or jump to" }).click()
   const palette = dialog(page, "Search or jump to")
   // An admin of a standalone guardian: every action, every product and page.
-  for (const name of ["Commission node", "New sub-realm", "Create account", "Discover", "Audit", "Nodes", "People"])
+  for (const name of ["Commission node", "New sub-realm", "Create account", "Discovery", "Audit", "Nodes", "People"])
     await expect(palette.getByRole("option", { name, exact: true })).toBeVisible()
   // Discover's pages and Protect's are all real now: each is listed.
   await palette.getByRole("combobox").fill("migration")
@@ -294,19 +303,18 @@ test("a phone moves between products with the tab bar, and a product's overview 
   test.skip(!isMobile(page), "the tab bar is a phone's")
   await page.goto("/overview")
   const tabs = tabBar(page)
-  await expect(tabs.getByRole("link")).toHaveText(["Overview", "Discover", "Protect", "Data", "Manage", "Audit"])
-  await expect(tabs.getByRole("link", { name: "Overview" })).toHaveAttribute("aria-current", "page")
+  await expect(tabs.getByRole("link")).toHaveText(["Discovery", "Defence", "Network", "Data", "Manage", "Audit"])
+  await expect(tabs.locator("[aria-current]")).toHaveCount(0)
 
-  await tabs.getByRole("link", { name: "Protect" }).click()
-  await expect(page).toHaveURL(/\/protect$/)
-  await expect(tabs.getByRole("link", { name: "Protect" })).toHaveAttribute("aria-current", "page")
-  await productPages(page, "Protect").getByRole("link", { name: /^Nodes 3 expiring$/ }).click()
-  await expect(page).toHaveURL(/\/protect\/nodes$/)
-  await expect(tabs.getByRole("link", { name: "Protect" })).toHaveAttribute("aria-current", "true")
+  await tabs.getByRole("link", { name: "Network" }).click()
+  await expect(page).toHaveURL(/\/network$/)
+  await expect(tabs.getByRole("link", { name: "Network" })).toHaveAttribute("aria-current", "page")
+  await productPages(page, "Network").getByRole("link", { name: /^Nodes 3 expiring$/ }).click()
+  await expect(page).toHaveURL(/\/network\/nodes$/)
+  await expect(tabs.getByRole("link", { name: "Network" })).toHaveAttribute("aria-current", "true")
 
-  // A realm's own page is under Protect.
-  await page.goto("/protect/realms/office")
-  await expect(tabs.getByRole("link", { name: "Protect" })).toHaveAttribute("aria-current", "true")
+  await page.goto("/network/realms/office")
+  await expect(tabs.getByRole("link", { name: "Network" })).toHaveAttribute("aria-current", "true")
 
   // The account menu in the header holds what the rail's foot holds on a wide screen.
   const menu = await accountMenu(page)

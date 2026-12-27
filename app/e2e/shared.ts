@@ -32,7 +32,10 @@ export async function openPage(page: Page, product: string, title?: string) {
   const products = isMobile(page) ? tabBar(page) : rail(page)
   await products.getByRole("link", { name: product, exact: true }).click()
   if (!title) return
-  if (isMobile(page)) await expect(page).toHaveURL(new RegExp(`/${product.toLowerCase()}$`))
+  if (isMobile(page)) {
+    const slug = product === "Discovery" ? "discover" : product.toLowerCase()
+    await expect(page).toHaveURL(new RegExp(`/${slug}$`))
+  }
   await productPages(page, product).getByRole("link", { name: new RegExp(`^${title}( |$)`) }).click()
 }
 

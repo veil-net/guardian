@@ -67,8 +67,8 @@ test.describe("the Agent page", () => {
     page,
     expectAccessible,
   }) => {
-    await page.goto("/protect/agent")
-    await expect(page.getByRole("heading", { level: 1, name: "Agent", exact: true })).toBeVisible()
+    await page.goto("/defence/agent")
+    await expect(page.getByRole("heading", { level: 1, name: "Intrusion Agent", exact: true })).toBeVisible()
     await expect(page.getByText(/^Checked in \d+m ago$/)).toBeVisible()
     await expect(page.getByRole("tab", { name: /^Findings/ })).toHaveAttribute("aria-selected", "true")
 
@@ -99,21 +99,21 @@ test.describe("the Agent page", () => {
   })
 
   test("filters by severity, status and category in the API, kept in the address", async ({ page }) => {
-    await page.goto("/protect/agent?tab=findings&severity=critical")
+    await page.goto("/defence/agent?tab=findings&severity=critical")
     await expect(openFinding(page, PORT_SCAN)).toBeVisible()
     await expect(openFinding(page, "Large upload to a host never seen before from rugged-01")).toHaveCount(0)
 
-    await page.goto("/protect/agent?tab=findings&status=not-a-threat")
+    await page.goto("/defence/agent?tab=findings&status=not-a-threat")
     await expect(openFinding(page, "Nightly backup to bench-1 over TLS 1.2 without forward secrecy")).toBeVisible()
     await expect(openFinding(page, PORT_SCAN)).toHaveCount(0)
 
-    await page.goto("/protect/agent?tab=findings&category=exfiltration")
+    await page.goto("/defence/agent?tab=findings&category=exfiltration")
     await expect(openFinding(page, "Large upload to a host never seen before from rugged-01")).toBeVisible()
     await expect(openFinding(page, PORT_SCAN)).toHaveCount(0)
   })
 
   test("@desktop the toolbar's filters write the address", async ({ page }) => {
-    await page.goto("/protect/agent?tab=findings")
+    await page.goto("/defence/agent?tab=findings")
     await page.getByRole("combobox", { name: "Severity" }).selectOption("medium")
     await expect(page).toHaveURL(/severity=medium/)
     // The fixtures' two open medium findings (seeds 3 and 12): the API's filter, not the first match.
@@ -126,7 +126,7 @@ test.describe("the Agent page", () => {
     page,
     expectAccessible,
   }) => {
-    await page.goto("/protect/agent?tab=findings")
+    await page.goto("/defence/agent?tab=findings")
     await openFinding(page, PORT_SCAN).click()
     const s = sheet(page)
     await expect(s).toBeVisible()
@@ -154,7 +154,7 @@ test.describe("the Agent page", () => {
       if (r.method() !== "GET" && r.url().includes("/api/guardian/"))
         sent.push(`${r.method()} ${new URL(r.url()).pathname}`)
     })
-    await page.goto("/protect/agent?tab=findings")
+    await page.goto("/defence/agent?tab=findings")
     await openFinding(page, PORT_SCAN).click()
     const s = sheet(page)
     await s.getByRole("button", { name: "Block", exact: true }).click()
@@ -163,7 +163,7 @@ test.describe("the Agent page", () => {
   })
 
   test("a step is marked done by the person who took it", async ({ page }) => {
-    await page.goto("/protect/agent?tab=findings")
+    await page.goto("/defence/agent?tab=findings")
     await openFinding(page, PORT_SCAN).click()
     const step = sheet(page)
       .getByRole("list", { name: "Suggested actions" })
@@ -174,7 +174,7 @@ test.describe("the Agent page", () => {
   })
 
   test("a saved query runs again on the operator's ask", async ({ page }) => {
-    await page.goto("/protect/agent?tab=findings")
+    await page.goto("/defence/agent?tab=findings")
     await openFinding(page, PORT_SCAN).click()
     // Two of the port scan's saved queries: a search answers records, a summary groups.
     const query = (label: string) => sheet(page).getByRole("listitem").filter({ hasText: label })
@@ -187,7 +187,7 @@ test.describe("the Agent page", () => {
   })
 
   test("a saved probe or refusal query runs again, each row in its kind's words", async ({ page }) => {
-    await page.goto("/protect/agent?tab=findings")
+    await page.goto("/defence/agent?tab=findings")
     await openFinding(page, PORT_SCAN).click()
     const query = (label: string) => sheet(page).getByRole("listitem").filter({ hasText: label })
     const scans = query("Who scanned out, the last 4 hours")
@@ -221,7 +221,7 @@ test.describe("the Agent page", () => {
 
   test("a manager decides but may not block; blocking is an admin's", async ({ page }) => {
     await asRole(page, "manager")
-    await page.goto(`/protect/agent?tab=findings`)
+    await page.goto(`/defence/agent?tab=findings`)
     await openFinding(page, PORT_SCAN).click()
     const s = sheet(page)
     await expect(s.getByRole("button", { name: "Block", exact: true })).toBeDisabled()
@@ -229,7 +229,7 @@ test.describe("the Agent page", () => {
   })
 
   test("its runs, newest first, with the hours no check-in came", async ({ page }) => {
-    await page.goto("/protect/agent?tab=runs")
+    await page.goto("/defence/agent?tab=runs")
     const runs = isMobile(page) ? page.getByRole("list", { name: "Runs" }) : page.locator("table")
     await expect(runs).toContainText("Scan from ws-ops-02 continues")
     await expect(runs).toContainText(/No check-in for 4 hours/)
@@ -239,7 +239,7 @@ test.describe("the Agent page", () => {
     page,
     expectAccessible,
   }) => {
-    await page.goto("/protect/agent?tab=setup")
+    await page.goto("/defence/agent?tab=setup")
     const setup = page.getByRole("list", { name: "Setup" })
     await expect(setup).toContainText("agent-r.okafor")
     await expect(page.getByRole("switch", { name: /^Intrusion hunting/ })).toBeChecked()
@@ -260,7 +260,7 @@ test.describe("the Agent page", () => {
     page,
     isMobile,
   }) => {
-    await page.goto("/protect/agent?tab=setup")
+    await page.goto("/defence/agent?tab=setup")
     const setup = page.getByRole("list", { name: "Setup" })
     await expect(setup.getByRole("heading", { level: 2 })).toHaveText([
       "1. Turn on what the agent does",
@@ -296,7 +296,7 @@ test.describe("the Agent page", () => {
   })
 
   test("a scheduler of the person's own gets what each run does, and the file it reads it from", async ({ page }) => {
-    await page.goto("/protect/agent?tab=setup")
+    await page.goto("/defence/agent?tab=setup")
     const setup = page.getByRole("list", { name: "Setup" })
     for (const way of ["cron", "systemd timer"]) {
       await page.getByRole("tab", { name: way }).click()
@@ -308,15 +308,15 @@ test.describe("the Agent page", () => {
 
   test("the header copies the hunt's setup prompt, and opens Setup where the AIs can't schedule it", async ({ page }) => {
     await page.context().grantPermissions(["clipboard-read", "clipboard-write"])
-    await page.goto("/protect/agent?tab=findings")
+    await page.goto("/defence/agent?tab=findings")
     await page.getByRole("button", { name: "Copy the setup prompt", exact: true }).click()
     await expect(toast(page, "Setup prompt copied.")).toBeVisible()
     expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(setupPromptOf("hunt", 60))
 
     await huntIs(page, { cadenceMinutes: 15 })
-    await page.goto("/protect/agent?tab=findings")
+    await page.goto("/defence/agent?tab=findings")
     await page.getByRole("button", { name: "Open Setup", exact: true }).click()
-    await expect(page.getByRole("tab", { name: "Setup" })).toHaveAttribute("aria-selected", "true")
+    await expect(page.getByRole("tab", { name: /Setup/ })).toHaveAttribute("aria-selected", "true")
     await expect(page.getByRole("button", { name: "Copy the setup prompt", exact: true })).toHaveCount(0)
     // On Setup it would lead nowhere: step 4 says why.
     await expect(page.getByRole("button", { name: "Open Setup", exact: true })).toHaveCount(0)
@@ -326,7 +326,7 @@ test.describe("the Agent page", () => {
     await page.addInitScript(() => {
       navigator.clipboard.writeText = () => Promise.reject(new DOMException("Denied", "NotAllowedError"))
     })
-    await page.goto("/protect/agent?tab=findings")
+    await page.goto("/defence/agent?tab=findings")
     await page.getByRole("button", { name: "Copy the setup prompt", exact: true }).click()
     await expect(toast(page, "Clipboard access was denied. Copy the setup prompt from Setup's step 4.")).toBeVisible()
   })
@@ -335,12 +335,12 @@ test.describe("the Agent page", () => {
     await page.route("**/api/guardian/agent/runs?*", (route) =>
       route.request().method() === "GET" ? route.fulfill({ json: { items: [], next: null } }) : route.fallback()
     )
-    await page.goto("/protect/agent?tab=runs")
+    await page.goto("/defence/agent?tab=runs")
     await expect(page.getByText("Setup's step 4 has your AI schedule it.", { exact: false })).toBeVisible()
   })
 
   test("unlinking a client asks first, then stops it", async ({ page }) => {
-    await page.goto("/protect/agent?tab=setup")
+    await page.goto("/defence/agent?tab=setup")
     await page.getByRole("list", { name: "Linked clients" }).getByRole("button", { name: "Unlink" }).click()
     const d = dialog(page, "Unlink ChatGPT?")
     await d.getByRole("button", { name: "Unlink" }).click()
@@ -350,8 +350,8 @@ test.describe("the Agent page", () => {
 
   test("a person with no agent starts on Setup, and turns it on in steps, the secret shown once", async ({ page }) => {
     await asRole(page, "scoped-manager")
-    await page.goto("/protect/agent")
-    await expect(page.getByRole("tab", { name: "Setup" })).toHaveAttribute("aria-selected", "true")
+    await page.goto("/defence/agent")
+    await expect(page.getByRole("tab", { name: /Setup/ })).toHaveAttribute("aria-selected", "true")
     await page.getByRole("list", { name: "Setup" }).getByRole("button", { name: "Turn on the agent" }).click()
     const wizard = dialog(page, "Turn on the AI agent")
     // A manager hunts; Discover's plan and blocking are an admin's.
@@ -377,9 +377,8 @@ test.describe("the Agent page", () => {
 
   test("a user turns on an agent that hunts on their own nodes, and nothing more", async ({ page }) => {
     await asRole(page, "user")
-    await page.goto("/protect")
-    await productPages(page, "Protect").getByRole("link", { name: /^Agent/ }).click()
-    await expect(page.getByRole("tab", { name: "Setup" })).toHaveAttribute("aria-selected", "true")
+    await page.goto("/defence/agent")
+    await expect(page.getByRole("tab", { name: /Setup/ })).toHaveAttribute("aria-selected", "true")
     await page.getByRole("list", { name: "Setup" }).getByRole("button", { name: "Turn on the agent" }).click()
     const wizard = dialog(page, "Turn on the AI agent")
     // A user's hunts; Discover's plan and blocking are an admin's.
@@ -408,7 +407,7 @@ test.describe("the Agent page", () => {
 
   test("a user's agent account is theirs to manage, and its boundary is their own nodes", async ({ page }) => {
     await asRole(page, "user")
-    await page.goto("/protect/agent?tab=setup")
+    await page.goto("/defence/agent?tab=setup")
     await page.getByRole("list", { name: "Setup" }).getByRole("button", { name: "Turn on the agent" }).click()
     const wizard = dialog(page, "Turn on the AI agent")
     await wizard.getByRole("button", { name: "Next", exact: true }).click()
@@ -422,7 +421,7 @@ test.describe("the Agent page", () => {
   })
 
   test("a user reads only the findings about their own nodes, and decides none", async ({ page, baseURL }) => {
-    await page.goto("/protect/agent")
+    await page.goto("/defence/agent")
     const every = (await (await page.request.get("/api/guardian/findings?limit=200")).json()) as {
       items: { id: string; realmId: string; nodeIds: string[] }[]
     }
@@ -449,10 +448,10 @@ test.describe("the Agent page", () => {
     expect(decided.status()).toBe(403)
   })
 
-  test("@desktop Protect lists the page with its open critical and high findings", async ({ page }) => {
-    await page.goto("/protect")
+  test("@desktop Defence lists the Intrusion Agent page with its open critical and high findings", async ({ page }) => {
+    await page.goto("/defence")
     await expect(
-      productPages(page, "Protect").locator("li", { hasText: "Agent" }).getByText("2 critical or high findings open")
+      productPages(page, "Defence").locator("li", { hasText: "Intrusion Agent" }).getByText("2 critical or high findings open")
     ).toBeAttached()
   })
 })
@@ -463,14 +462,14 @@ test.describe("the Agent page's findings, decided", () => {
       const u = new URL(r.url())
       return u.pathname === "/api/guardian/findings" && u.searchParams.get("severity") === "critical"
     })
-    await page.goto("/protect/agent?tab=findings&severity=critical")
+    await page.goto("/defence/agent?tab=findings&severity=critical")
     const q = new URL((await asked).url()).searchParams
     expect(q.get("status")).toBe("open,acknowledged")
     expect(q.has("category")).toBe(false)
   })
 
   test("a category's bar shows its open findings, whatever the status and severity were", async ({ page }) => {
-    await page.goto("/protect/agent?tab=findings&status=all&severity=critical")
+    await page.goto("/defence/agent?tab=findings&status=all&severity=critical")
     await page
       .locator("[data-slot=card]")
       .filter({ hasText: "Open findings by category" })
@@ -482,12 +481,12 @@ test.describe("the Agent page's findings, decided", () => {
   })
 
   test("a link that names no finding says so", async ({ page }) => {
-    await page.goto("/protect/agent?tab=findings&finding=abc")
+    await page.goto("/defence/agent?tab=findings&finding=abc")
     await expect(page.getByText("This link does not name a finding.")).toBeVisible()
   })
 
   test("not a threat settles it, and it can be opened again", async ({ page }) => {
-    await page.goto("/protect/agent?tab=findings")
+    await page.goto("/defence/agent?tab=findings")
     await openFinding(page, PORT_SCAN).click()
     const s = sheet(page)
     await s.getByRole("button", { name: "Not a threat" }).click()
@@ -504,7 +503,7 @@ test.describe("the Agent page's findings, decided", () => {
     await page.route("**/api/guardian/realms/*/findings/*/status", (r) =>
       r.fulfill({ status: 403, json: { message: "Deciding this finding is for an operator of its realm." } })
     )
-    await page.goto("/protect/agent?tab=findings")
+    await page.goto("/defence/agent?tab=findings")
     await openFinding(page, PORT_SCAN).click()
     const s = sheet(page)
     await s.getByRole("button", { name: "Resolve" }).click()
@@ -514,7 +513,7 @@ test.describe("the Agent page's findings, decided", () => {
 
   test("with console control off, a suggested block says it is set from conflux", async ({ page }) => {
     await cliMode(page)
-    await page.goto("/protect/agent?tab=findings")
+    await page.goto("/defence/agent?tab=findings")
     await openFinding(page, PORT_SCAN).click()
     const block = sheet(page).getByRole("button", { name: "Block", exact: true })
     await expect(block).toBeDisabled()
@@ -530,7 +529,7 @@ test.describe("the Agent page's findings, decided", () => {
       const f = (await res.json()) as { title: string; previousId: string | null }
       await route.fulfill({ response: res, json: f.title === PORT_SCAN ? { ...f, previousId: "earlier" } : f })
     })
-    await page.goto("/protect/agent?tab=findings")
+    await page.goto("/defence/agent?tab=findings")
     await openFinding(page, PORT_SCAN).click()
     await expect(sheet(page).getByRole("link", { name: "Follows a resolved finding" })).toHaveAttribute(
       "href",
@@ -544,7 +543,7 @@ test.describe("the Agent page's findings, decided", () => {
     await page.route("**/api/guardian/findings/summary*", (r) =>
       r.fulfill({ status: 503, json: { message: "The findings could not be counted." } })
     )
-    await page.goto("/protect/agent?tab=findings")
+    await page.goto("/defence/agent?tab=findings")
     await expect(page.getByText("Findings per day could not be loaded")).toBeVisible()
     await expect(page.getByText("Categories could not be loaded")).toBeVisible()
   })
@@ -560,7 +559,7 @@ test.describe("the Agent page's findings, decided", () => {
         ? route.fallback()
         : route.fulfill({ status: 503, json: { message: "The findings could not be counted." } })
     })
-    await page.goto("/protect/agent?tab=findings")
+    await page.goto("/defence/agent?tab=findings")
     const figures = page.getByRole("region", { name: "The agent's figures" })
     const open = figures.getByRole("group", { name: "Findings · Open" })
     await expect(open.getByText("6", { exact: true })).toBeVisible()
@@ -593,11 +592,11 @@ test.describe("the Agent page's findings, decided", () => {
         ? route.fallback()
         : route.fulfill({ status: 503, json: { message: "The API cannot be reached. Try again in a moment." } })
     })
-    await page.goto("/protect/agent?tab=findings")
+    await page.goto("/defence/agent?tab=findings")
     // The findings' line of what the agent does, from the same read.
     const doing = page.getByText(/ · hunting /)
     await expect(doing).toBeVisible()
-    await page.getByRole("tab", { name: "Setup" }).click()
+    await page.getByRole("tab", { name: /Setup/ }).click()
     await expect(page.getByRole("button", { name: "Copy the intrusion hunting setup prompt" })).toBeVisible()
     // The header's mark, and Setup's own for the task while Setup is open.
     const mark = page.getByText(/^Checked in \d+m ago$/)
@@ -625,7 +624,7 @@ test.describe("the Agent page's findings, decided", () => {
 
   test("the summary's days are the reader's: the browser's zone goes with it", async ({ page }) => {
     const asked = page.waitForRequest((r) => new URL(r.url()).pathname === "/api/guardian/findings/summary")
-    await page.goto("/protect/agent?tab=findings")
+    await page.goto("/defence/agent?tab=findings")
     const q = new URL((await asked).url()).searchParams
     expect(q.get("tz")).toBe(await page.evaluate(() => Intl.DateTimeFormat().resolvedOptions().timeZone))
     expect(q.get("days")).toBe("30")
@@ -647,7 +646,7 @@ test.describe("the Agent page's setup, changed", () => {
     })
 
   test("rotating the secret asks first, then shows the new one once with the MCP endpoint", async ({ page }) => {
-    await page.goto("/protect/agent?tab=setup")
+    await page.goto("/defence/agent?tab=setup")
     await page.getByRole("button", { name: "Rotate secret" }).click()
     const ask = dialog(page, "Rotate the agent's secret?")
     await expect(ask).toContainText("The old secret stops working, and so does every token made with it.")
@@ -658,14 +657,14 @@ test.describe("the Agent page's setup, changed", () => {
   })
 
   test("Discover's link offers to add the plan's task to an admin's agent", async ({ page }) => {
-    await page.goto("/protect/agent?tab=setup&task=quantum-safety")
+    await page.goto("/discover/agent?tab=setup&task=quantum-safety")
     await page.getByRole("button", { name: "Add quantum-safety plan and report" }).click()
     await expect(toast(page, "Quantum-safety plan and report turned on.")).toBeVisible()
     await expect(page.getByRole("switch", { name: /^Quantum-safety/ })).toBeChecked()
   })
 
   test("a task turned off stops, and its switch says so", async ({ page }) => {
-    await page.goto("/protect/agent?tab=setup")
+    await page.goto("/defence/agent?tab=setup")
     const hunt = page.getByRole("switch", { name: /^Intrusion hunting/ })
     await hunt.click()
     await expect(hunt).not.toBeChecked()
@@ -677,7 +676,7 @@ test.describe("the Agent page's setup, changed", () => {
   })
 
   test("the block switch turns on for an admin", async ({ page }) => {
-    await page.goto("/protect/agent?tab=setup")
+    await page.goto("/defence/agent?tab=setup")
     const block = page.getByRole("switch", { name: /^Let it block/ })
     await expect(block).not.toBeChecked()
     await block.click()
@@ -688,7 +687,7 @@ test.describe("the Agent page's setup, changed", () => {
   })
 
   test("each client's setup names guardian's MCP address and the agent's client", async ({ page }) => {
-    await page.goto("/protect/agent?tab=setup")
+    await page.goto("/defence/agent?tab=setup")
     const setup = page.getByRole("list", { name: "Setup" })
     for (const label of ["Claude Code", "claude.ai and Claude Desktop", "ChatGPT", "Other MCP client"]) {
       await page.getByRole("tab", { name: label, exact: true }).click()
@@ -702,7 +701,7 @@ test.describe("the Agent page's setup, changed", () => {
   })
 
   test("the redirect addresses are edited in place, and one is always kept", async ({ page }) => {
-    await page.goto("/protect/agent?tab=setup")
+    await page.goto("/defence/agent?tab=setup")
     await page.getByRole("button", { name: "Edit allowed redirect addresses" }).click()
     const field = page.getByRole("textbox", { name: "Allowed redirect addresses" })
     await field.fill("")
@@ -716,7 +715,7 @@ test.describe("the Agent page's setup, changed", () => {
   })
 
   test("the agent's realms are changed in place, by turning its task on again with them", async ({ page }) => {
-    await page.goto("/protect/agent?tab=setup")
+    await page.goto("/defence/agent?tab=setup")
     const setup = page.getByRole("list", { name: "Setup" })
     await expect(setup).toContainText("agent-r.okafor · all realms")
     await setup.getByRole("button", { name: "Edit the agent's realms" }).click()
@@ -752,7 +751,7 @@ test.describe("the Agent page's setup, changed", () => {
     expect((await saved).status()).toBe(200)
 
     // Its owner is told what it no longer does, and that turning a task on will not give it back.
-    await page.goto("/protect/agent?tab=setup")
+    await page.goto("/defence/agent?tab=setup")
     const notice = page.getByRole("status").filter({ hasText: "Your agent no longer" })
     await expect(notice).toHaveText(
       "Your agent no longer reads flow records, so intrusion hunting can't run. Turning a task on won't give that back: change its privileges under Manage account."
@@ -761,7 +760,7 @@ test.describe("the Agent page's setup, changed", () => {
 
   test("a privilege an admin took off that no task needs is named without a task", async ({ page }) => {
     await accountIs(page, {}, { withheld: ["audit-logs:read"] })
-    await page.goto("/protect/agent?tab=setup")
+    await page.goto("/defence/agent?tab=setup")
     await expect(page.getByRole("status").filter({ hasText: "Your agent no longer" })).toHaveText(
       "Your agent no longer reads audit logs. Turning a task on won't give that back."
     )
@@ -770,7 +769,7 @@ test.describe("the Agent page's setup, changed", () => {
   test("its owner manages the agent's account from Setup in a side panel, offered only what they hold", async ({
     page,
   }) => {
-    await page.goto("/protect/agent?tab=setup")
+    await page.goto("/defence/agent?tab=setup")
     await page.getByRole("button", { name: "Manage account" }).click()
     const panel = page.getByRole("dialog", { name: "agent-r.okafor", exact: true })
     await expect(panel.getByRole("button", { name: "Disable" })).toBeVisible()
@@ -789,7 +788,7 @@ test.describe("the Agent page's setup, changed", () => {
 
   test("a manager's agent offers only what a manager holds", async ({ page }) => {
     await accountIs(page, {}, { mayHold: ["realms:read", "nodes:read", "telemetry:read", "flow-records:read", "findings:read", "findings:write"] })
-    await page.goto("/protect/agent?tab=setup")
+    await page.goto("/defence/agent?tab=setup")
     await page.getByRole("button", { name: "Manage account" }).click()
     const panel = page.getByRole("dialog", { name: "agent-r.okafor", exact: true })
     await expect(panel.getByRole("switch", { name: "Flow records read" })).toBeVisible()
@@ -799,7 +798,7 @@ test.describe("the Agent page's setup, changed", () => {
   })
 
   test("its owner disables the agent with every task on or off, and enables it again", async ({ page }) => {
-    await page.goto("/protect/agent?tab=setup")
+    await page.goto("/defence/agent?tab=setup")
     await page.getByRole("switch", { name: /^Intrusion hunting/ }).click()
     await page.getByRole("button", { name: "Manage account" }).click()
     const panel = page.getByRole("dialog", { name: "agent-r.okafor", exact: true })
@@ -810,7 +809,7 @@ test.describe("the Agent page's setup, changed", () => {
   })
 
   test("an agent revoked on Service accounts is gone from its owner's Setup, without a reload (U14)", async ({ page }) => {
-    await page.goto("/protect/agent?tab=setup")
+    await page.goto("/defence/agent?tab=setup")
     await expect(page.getByRole("list", { name: "Setup" })).toContainText("agent-r.okafor")
     // In the page, as a person moves about the console: what the Agent page read stays cached.
     await page.getByRole("button", { name: "Search or jump to" }).click()
@@ -824,12 +823,12 @@ test.describe("the Agent page's setup, changed", () => {
     await expect(toast(page, /Revoked/)).toBeVisible()
     await page.keyboard.press("Escape")
     await page.goBack()
-    await expect(page).toHaveURL(/\/protect\/agent/)
+    await expect(page).toHaveURL(/\/defence\/agent/)
     await expect(page.getByRole("button", { name: "Turn on the agent" }).first()).toBeVisible()
   })
 
   test("an agent's secret rotated on Service accounts has its owner's agent read again on the way back (U14)", async ({ page }) => {
-    await page.goto("/protect/agent?tab=setup")
+    await page.goto("/defence/agent?tab=setup")
     await expect(page.getByRole("list", { name: "Setup" })).toContainText("agent-r.okafor")
     await page.getByRole("button", { name: "Search or jump to" }).click()
     await dialog(page, "Search or jump to").getByRole("combobox", { name: "Search or jump to" }).fill("Service accounts")
@@ -846,12 +845,12 @@ test.describe("the Agent page's setup, changed", () => {
       timeout: 5_000,
     })
     await page.goBack()
-    await expect(page).toHaveURL(/\/protect\/agent/)
+    await expect(page).toHaveURL(/\/defence\/agent/)
     await reread
   })
 
   test("its owner revokes the agent's account, asked first; its tasks go off with it", async ({ page }) => {
-    await page.goto("/protect/agent?tab=setup")
+    await page.goto("/defence/agent?tab=setup")
     await page.getByRole("button", { name: "Manage account" }).click()
     await page.getByRole("dialog", { name: "agent-r.okafor", exact: true }).getByRole("button", { name: "Revoke" }).click()
     const ask = dialog(page, "Revoke agent-r.okafor?")
@@ -866,7 +865,7 @@ test.describe("the Agent page's setup, changed", () => {
 
   test("an expired account says so, and is renewed from Setup by turning its task on again", async ({ page }) => {
     await accountIs(page, { expired: true, expiresAt: "2026-01-01T00:00:00Z" })
-    await page.goto("/protect/agent?tab=setup")
+    await page.goto("/defence/agent?tab=setup")
     const notice = page.getByRole("status").filter({ hasText: "has expired" })
     // Said before the press: an expired account comes back only with a new secret.
     await expect(notice).toContainText("Renew it for another year, with a new secret for your AI clients.")
@@ -886,7 +885,7 @@ test.describe("the Agent page's setup, changed", () => {
       const a = (await res.json()) as { account: Record<string, unknown> | null }
       await route.fulfill({ response: res, json: { ...a, clientSecret: "gsec_renewed_secret" } })
     })
-    await page.goto("/protect/agent?tab=setup")
+    await page.goto("/defence/agent?tab=setup")
     await page.getByRole("status").filter({ hasText: "has expired" }).getByRole("button", { name: "Renew" }).click()
     const secret = dialog(page, /^Secret rotated for agent-r\.okafor/)
     await expect(secret).toContainText("Shown once")
@@ -895,7 +894,7 @@ test.describe("the Agent page's setup, changed", () => {
 
   test("an end an admin set is theirs: no renewal is offered, and the notice says who moves it", async ({ page }) => {
     await accountIs(page, { expiresAt: "2026-10-03T00:00:00Z" }, { expiryByAdmin: true })
-    await page.goto("/protect/agent?tab=setup")
+    await page.goto("/defence/agent?tab=setup")
     const notice = page.getByRole("status").filter({ hasText: "expires on 3 Oct 2026" })
     await expect(notice).toContainText("An admin set its end: extend it under Manage account.")
     await expect(notice.getByRole("button", { name: "Renew" })).toHaveCount(0)
@@ -934,7 +933,7 @@ test.describe("the Agent page's setup, changed", () => {
         },
       })
     })
-    await page.goto("/protect/agent?tab=setup")
+    await page.goto("/defence/agent?tab=setup")
     const notice = page.getByRole("status").filter({ hasText: "expires on 3 Oct 2026" })
     await notice.getByRole("button", { name: "Renew" }).click()
     await expect(notice).toContainText("An admin set its end: extend it under Manage account.")
@@ -945,7 +944,7 @@ test.describe("the Agent page's setup, changed", () => {
   test("an account within a month of its end offers to renew it", async ({ page }) => {
     // Ten days after the fixtures' fixed now (23 Sep 2026).
     await accountIs(page, { expiresAt: "2026-10-03T00:00:00Z" })
-    await page.goto("/protect/agent?tab=setup")
+    await page.goto("/defence/agent?tab=setup")
     const notice = page.getByRole("status").filter({ hasText: "expires on 3 Oct 2026" })
     await expect(notice).toContainText("Renew it for another year.")
     await expect(notice.getByRole("button", { name: "Renew" })).toBeVisible()
@@ -953,7 +952,7 @@ test.describe("the Agent page's setup, changed", () => {
 
   test("a disabled account says where its owner enables it again", async ({ page }) => {
     await accountIs(page, { enabled: false })
-    await page.goto("/protect/agent?tab=setup")
+    await page.goto("/defence/agent?tab=setup")
     await expect(page.getByRole("status").filter({ hasText: "is disabled" })).toHaveText(
       "Its account is disabled: no AI client can reach guardian as it. Enable it again under Manage account."
     )
@@ -963,14 +962,14 @@ test.describe("the Agent page's setup, changed", () => {
     // The API's `pausedByTasks` tells the two apart: false where an admin disabled it, whatever its tasks. That a
     // task turned on leaves it disabled is the fixture's, held in fixture-agent.spec.ts.
     await accountIs(page, { enabled: false }, { tasks: { hunt: false, "quantum-safety": false }, pausedByTasks: false })
-    await page.goto("/protect/agent?tab=setup")
+    await page.goto("/defence/agent?tab=setup")
     await expect(page.getByRole("status").filter({ hasText: "is disabled" })).toContainText("Enable it again under Manage account.")
     await expect(page.getByText("paused while every task is off")).toHaveCount(0)
   })
 
   test("an account paused by its tasks says a task turned on enables it again", async ({ page }) => {
     await accountIs(page, { enabled: false }, { tasks: { hunt: false, "quantum-safety": false }, pausedByTasks: true })
-    await page.goto("/protect/agent?tab=setup")
+    await page.goto("/defence/agent?tab=setup")
     await expect(page.getByRole("status").filter({ hasText: "paused while every task is off" })).toContainText(
       "turn one on to enable it again."
     )
@@ -981,7 +980,7 @@ test.describe("the Agent page's setup, changed", () => {
   }) => {
     // 30 days and 12 hours after the fixtures' fixed now (23 Sep 2026, 05:48): 30 whole days, but past the API's 30 days.
     await accountIs(page, { expiresAt: "2026-10-23T17:48:00Z" })
-    await page.goto("/protect/agent?tab=setup")
+    await page.goto("/defence/agent?tab=setup")
     await expect(page.getByRole("switch", { name: /^Intrusion hunting/ })).toBeChecked()
     await expect(page.getByRole("status").filter({ hasText: "expires on" })).toHaveCount(0)
     await expect(page.getByRole("button", { name: "Renew" })).toHaveCount(0)
@@ -998,7 +997,7 @@ test.describe("the Agent page's setup, changed", () => {
         json: { ...a, account: a.account && { ...a.account, expiresAt: "2026-10-03T00:00:00Z" } },
       })
     })
-    await page.goto("/protect/agent?tab=setup")
+    await page.goto("/defence/agent?tab=setup")
     const notice = page.getByRole("status").filter({ hasText: "expires on 3 Oct 2026" })
     await notice.getByRole("button", { name: "Renew" }).click()
     await expect(notice).toContainText("Its account was not renewed")
@@ -1008,7 +1007,7 @@ test.describe("the Agent page's setup, changed", () => {
   test("the realms form sends only the realms it shows: one no longer there is let go", async ({ page }) => {
     // The agent still names a realm since archived ("gone"): the form neither shows it nor sends it.
     await accountIs(page, { realmScope: "specific", realmIds: ["lab", "gone"] })
-    await page.goto("/protect/agent?tab=setup")
+    await page.goto("/defence/agent?tab=setup")
     const setup = page.getByRole("list", { name: "Setup" })
     await setup.getByRole("button", { name: "Edit the agent's realms" }).click()
     const form = setup.getByRole("form", { name: "Edit the agent's realms" })
@@ -1045,7 +1044,7 @@ test.describe("the Agent page's setup, changed", () => {
             },
           })
     )
-    await page.goto("/protect/agent?tab=setup")
+    await page.goto("/defence/agent?tab=setup")
     const setup = page.getByRole("list", { name: "Setup" })
     await setup.getByRole("button", { name: "Edit the agent's realms" }).click()
     const form = setup.getByRole("form", { name: "Edit the agent's realms" })
@@ -1057,7 +1056,7 @@ test.describe("the Agent page's setup, changed", () => {
     // The plan's task is an admin's: a manager's Setup offers neither it nor hunting in its place.
     await asRole(page, "manager")
     await accountIs(page, {}, { tasks: { hunt: false, "quantum-safety": false } })
-    await page.goto("/protect/agent?tab=setup&task=quantum-safety")
+    await page.goto("/defence/agent?tab=setup&task=quantum-safety")
     await expect(page.getByRole("list", { name: "What it does" })).toBeVisible()
     await expect(page.getByText(/^Add .* to your agent$/)).toHaveCount(0)
   })
@@ -1070,7 +1069,7 @@ test.describe("the Agent page's setup, changed", () => {
       await held
       await route.fallback()
     })
-    await page.goto("/protect/agent?tab=setup")
+    await page.goto("/defence/agent?tab=setup")
     await expect(page.getByRole("status").filter({ hasText: "Loading the prompts…" })).toBeVisible()
     await expect(page.getByRole("button", { name: "Copy the intrusion hunting setup prompt" })).toHaveCount(0)
     await expect(page.getByRole("button", { name: "Copy the setup prompt", exact: true })).toHaveCount(0)
@@ -1086,7 +1085,7 @@ test.describe("the Agent page's setup, changed", () => {
         ? route.fulfill({ status: 503, json: { message: "The API cannot be reached. Try again in a moment." } })
         : route.fallback()
     )
-    await page.goto("/protect/agent?tab=setup")
+    await page.goto("/defence/agent?tab=setup")
     const failed = page.getByRole("alert").filter({ hasText: "The prompts could not be loaded" })
     await expect(failed).toBeVisible()
     await expect(failed.getByRole("button", { name: "Retry" })).toBeVisible()
@@ -1104,7 +1103,7 @@ test.describe("the Agent page's setup, changed", () => {
         ? route.fallback()
         : route.fulfill({ status: 503, json: { message: "The API cannot be reached. Try again in a moment." } })
     })
-    await page.goto("/protect/agent?tab=setup")
+    await page.goto("/defence/agent?tab=setup")
     const copy = page.getByRole("button", { name: "Copy the intrusion hunting setup prompt" })
     await expect(copy).toBeVisible()
     // A cadence change reads the tasks again, which fails: what was read, with the change, stays.
@@ -1136,7 +1135,7 @@ test.describe("the Agent page's setup, changed", () => {
       page,
     }) => {
       await huntIs(page, { cadenceMinutes })
-      await page.goto("/protect/agent?tab=setup")
+      await page.goto("/defence/agent?tab=setup")
       // The run's own prompt, which a scheduler of the person's own reads.
       await page.getByRole("tab", { name: "cron" }).click()
       await expect(page.getByText(`start the last ${span} before now`)).toBeVisible()
@@ -1147,7 +1146,7 @@ test.describe("the Agent page's setup, changed", () => {
     page,
   }) => {
     await huntIs(page, { cadenceMinutes: 15 })
-    await page.goto("/protect/agent?tab=setup")
+    await page.goto("/defence/agent?tab=setup")
     const setup = page.getByRole("list", { name: "Setup" })
     await expect(setup).toContainText(
       "Intrusion hunting is set to every 15 minutes, and scheduled tasks in Claude and ChatGPT run hourly at most. Set it to Every hour in step 3, or run it with cron or a systemd timer."
@@ -1165,142 +1164,40 @@ test.describe("the Agent page's setup, changed", () => {
   }) => {
     test.skip(!isMobile(page), "the page's own scope is a phone's; wide, the top bar holds it")
     for (const tab of ["findings", "runs", "setup"]) {
-      await page.goto(`/protect/agent?tab=${tab}`)
+      await page.goto(`/defence/agent?tab=${tab}`)
       await expect(page.getByRole("button", { name: /All realms/ })).toBeVisible()
     }
   })
 })
 
-test.describe("Protect's overview", () => {
-  /** One of the overview's sections below the network visualiser, by its heading. */
-  const section = (page: Page, name: string) => page.getByRole("region", { name, exact: true })
-  const agentSection = (page: Page) => section(page, "AI agent intrusion detection")
-
-  test("the network visualiser comes first, followed by AI agent intrusion detection and fleet sections", async ({
-    page,
-  }) => {
-    await page.goto("/protect")
+test.describe("Network overview and Defence Intrusion Agent status", () => {
+  test("Network overview omits AI agent intrusion detection and finding labels", async ({ page }) => {
+    await page.goto("/network")
     const map = page.locator("[data-slot=card]").filter({ has: page.getByRole("heading", { name: "Network map" }) })
-    const agent = agentSection(page)
-    const fleet = section(page, "Fleet & overlay")
     await expect(map).toBeVisible()
-    await expect(agent).toBeVisible()
-    await expect(fleet).toBeVisible()
-    expect((await map.boundingBox())!.y, "the network visualiser comes first").toBeLessThan((await agent.boundingBox())!.y)
-    expect((await agent.boundingBox())!.y, "intrusion detection sits above fleet panels").toBeLessThan((await fleet.boundingBox())!.y)
-
-    const glance = agent.getByRole("region", { name: "The agent at a glance" })
-    // The fixtures' six open and acknowledged findings, as on the Agent page.
-    await expect(glance.getByRole("group", { name: "Findings · Open" }).getByText("6", { exact: true })).toBeVisible()
-    await expect(glance.getByRole("group", { name: "Agent · Last check-in" })).toContainText("On time")
-
-    const steps = agent.getByRole("region", { name: "Suggested actions" })
-    await expect(steps.getByRole("heading", { level: 3 })).toHaveText(["Critical3", "High1", "Medium1"])
-    await expect(steps.getByRole("listitem")).toHaveCount(5)
-    await expect(steps.getByRole("listitem").first()).toContainText("Block ws-ops-02")
-    await expect(steps.getByRole("listitem").first()).toContainText("Scanning")
-    // A suggested block is the console's own dialog, asked from here; nothing runs by itself.
-    await steps
-      .getByRole("listitem")
-      .first()
-      .getByRole("button", { name: /^Block/ })
-      .first()
-      .click()
-    await expect(dialog(page, /^Block ws-ops-02/)).toBeVisible()
-    await page.keyboard.press("Escape")
-
-    // The latest finding opens its sheet on the Agent page.
-    await agent.getByRole("link", { name: new RegExp(`^Critical ${PORT_SCAN}`) }).click()
-    await expect(page).toHaveURL(/\/protect\/agent\?.*finding=office%3A/)
-    await expect(sheet(page)).toBeVisible()
-  })
-
-  test("a node with an open finding needs attention at the finding's severity, and is marked on the map's list", async ({
-    page,
-  }) => {
-    await page.goto("/protect")
-    const care = page.getByRole("region", { name: "Nodes needing attention" })
-    const scan = care.getByRole("listitem").filter({ hasText: "ws-ops-02" })
-    await expect(scan).toContainText("Open finding: Port scan of the office subnet from ws-ops-02")
-    // Wide, its Open finding; on a phone, the row.
-    await scan.getByRole("link").first().click()
-    await expect(sheet(page)).toBeVisible()
-
-    await page.goto("/protect")
-    const map = page.locator("[data-slot=card]").filter({ has: page.getByRole("heading", { name: "Network map" }) })
+    await expect(page.getByRole("region", { name: "AI agent intrusion detection" })).toHaveCount(0)
     await map.getByRole("button", { name: "List view" }).click()
     const office = map.getByRole("list", { name: "Nodes in office" })
-    await expect(office.getByRole("button", { name: /^Open ws-ops-02 · Critical finding/ })).toBeVisible()
-    await expect(office.getByRole("button", { name: /^Open gateway-1 · High finding/ })).toBeVisible()
-    await expect(office.getByRole("button", { name: /^Open ws-ops-01/ })).not.toContainText("finding")
+    await expect(office.getByRole("button", { name: /^Open ws-ops-02/ })).toBeVisible()
+    await expect(office).not.toContainText(/finding/i)
   })
 
-  test("a manager is offered the finding, not the block", async ({ page }) => {
-    await asRole(page, "manager")
-    await page.goto("/protect")
-    const first = agentSection(page)
-      .getByRole("region", { name: "Suggested actions" })
-      .getByRole("listitem")
-      .first()
-    await expect(first).toContainText("Block ws-ops-02")
-    await expect(first.getByRole("button", { name: /^Block/ })).toHaveCount(0)
-    await expect(first.getByRole("link").first()).toHaveAttribute("href", /\/protect\/agent\?.*finding=office%3A/)
-  })
-
-  test("a person with no agent is shown the way to link one", async ({ page }) => {
-    await asRole(page, "scoped-manager")
-    await page.goto("/protect")
-    const agent = agentSection(page)
-    await expect(agent).toContainText("Link an AI agent")
-    await agent.getByRole("link", { name: "Set up the agent" }).click()
-    await expect(page).toHaveURL(/\/protect\/agent\?.*tab=setup/)
-  })
-
-  test("a user sees the network visualiser and fleet panels alone, and asks only for their agent's open findings, for the nav", async ({
-    page,
-  }) => {
+  test("a user sees Network overview without agent or fleet-admin requests", async ({ page }) => {
     await asRole(page, "user")
     await page.goto("about:blank")
     const asked: string[] = []
     page.on("request", (r) => asked.push(new URL(r.url()).pathname))
-    await page.goto("/protect")
-    await expect(page.getByRole("heading", { level: 1, name: "Protect" })).toBeVisible()
+    await page.goto("/network")
+    await expect(page.getByRole("heading", { level: 1, name: "Network" })).toBeVisible()
     await expect(page.getByRole("heading", { name: "Network map" })).toBeVisible()
-    await expect(agentSection(page)).toHaveCount(0)
-    await expect(section(page, "Fleet & overlay")).toHaveCount(0)
-    // The nav's badge: the open findings about their own nodes, and nothing else of the agent's,
-    // read from the API (the nav's link to their Agent page is a page, which a build prefetches).
     expect(
       asked.filter((p) => p.startsWith("/api/") && /\/(findings|agent)\b/.test(p) && !p.endsWith("/findings/summary"))
     ).toEqual([])
   })
 
-  test("a hunt that missed its check-in is overdue, here and on the Agent page", async ({ page }) => {
+  test("a hunt that missed its check-in is overdue on Intrusion Agent", async ({ page }) => {
     await huntIs(page, { state: "overdue" })
-    await page.goto("/protect")
-    const glance = agentSection(page).getByRole("region", { name: "The agent at a glance" })
-    await expect(glance.getByRole("group", { name: "Agent · Last check-in" })).toContainText("Overdue")
-    await page.goto("/protect/agent?tab=findings")
+    await page.goto("/defence/agent?tab=findings")
     await expect(page.getByText("Overdue: expected hourly")).toBeVisible()
-  })
-
-  test("a hunt turned off says Off, not on time", async ({ page }) => {
-    await huntIs(page, { enabled: false })
-    await page.goto("/protect")
-    const tile = agentSection(page)
-      .getByRole("region", { name: "The agent at a glance" })
-      .getByRole("group", { name: "Agent · Last check-in" })
-    await expect(tile).toContainText("Off")
-    await expect(tile).toContainText("hunting is off")
-    await expect(tile).not.toContainText("On time")
-  })
-
-  test("its chart says each day's count in words", async ({ page }) => {
-    await page.goto("/protect")
-    await expect(
-      agentSection(page).getByRole("img", {
-        name: /^\d+ findings? reported over the last 7 days: \d+ [A-Z][a-z]{2} \d+, /,
-      })
-    ).toBeVisible()
   })
 })

@@ -76,7 +76,7 @@ test("the tests needing attention, worst first, each opened from its row", async
   await expect(look.nth(3)).toContainText("Admin accounts are kept to a minimum")
   await expect(look.last()).toContainText("Watched TLS endpoints use post-quantum key exchange")
   if (!isMobile(page)) {
-    await expect(look.first()).toContainText("Protect")
+    await expect(look.first()).toContainText("Network")
     await expect(look.first()).toContainText("27 Oct 2026")
   }
   await expect(attention.getByRole("link", { name: "All tests" })).toHaveAttribute("href", "/audit/tests")

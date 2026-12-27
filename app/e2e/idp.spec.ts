@@ -62,7 +62,7 @@ test.describe("Manage -> Integrations (PR 5)", () => {
       await route.fulfill({ status: 403, json: { statusCode: 403, message: "Forbidden resource" } })
     })
     const initialMe = page.waitForResponse((r) => new URL(r.url()).pathname === "/api/guardian/auth/me")
-    await page.goto("/protect/agent?tab=findings")
+    await page.goto("/defence/agent?tab=findings")
     await initialMe
     const title = "Port scan of the office subnet from ws-ops-02"
     const row = isMobile(page)

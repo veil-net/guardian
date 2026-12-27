@@ -50,7 +50,7 @@ test("non-admin roles cannot access Stack & compliance", async ({ page }) => {
 })
 
 test("the commissioned dialog offers the machine's build, and the commands follow it", async ({ page }) => {
-  await page.goto("/protect/nodes")
+  await page.goto("/network/nodes")
   await page.getByRole("button", { name: "Commission node" }).click()
   const form = dialog(page, "Commission node")
   await commissionToReview(form, "gateway-3")

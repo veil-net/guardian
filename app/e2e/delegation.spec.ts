@@ -15,17 +15,17 @@ const destructive = (page: Page) => page.locator("[data-slot=alert][data-variant
 /** A condition of the deployment under the page's header: a status, as nothing here blocks. */
 const banner = (page: Page, text: string) => page.getByRole("status").filter({ hasText: text })
 const credentialCard = (page: Page) =>
-  page.locator("[data-slot=card]").filter({ has: page.getByRole("heading", { name: /^Realm credential/ }) })
+  page.locator("[data-slot=card]").filter({ has: page.getByRole("heading", { name: /^Guardian credential/ }) })
 
 test("offline: a credential with no renewal pair is a fact, not an alarm", async ({ page }) => {
   await guardianAs(page, { renewal: "offline", lastRenewalAt: null, lastRenewalError: null })
-  await page.goto("/protect")
+  await page.goto("/network")
   const card = credentialCard(page)
   await expect(card).toContainText("Offline · the credential has no renewal endpoint")
   await expect(card).toContainText("Re-issued credential")
   await expect(destructive(page)).toHaveCount(0)
 
-  await page.goto("/protect/realms")
+  await page.goto("/network/realms")
   await expect(page.getByRole("heading", { level: 1, name: "Realms" })).toBeVisible()
   await expect(destructive(page)).toHaveCount(0)
 })
@@ -35,9 +35,9 @@ test("offline: what renews the realm credential is a re-issued credential, never
   await guardianAs(page, { renewal: "offline", notAfter: "2026-10-01T00:00:00Z", lastRenewalAt: null, lastRenewalError: null })
   for (const [path, said] of [
     ["/overview", "Renews with a re-issued credential, put in place on the host."],
-    ["/protect", "Re-issued credential"],
-    ["/protect/realms", "The guardian realm renews with a re-issued credential;"],
-    ["/protect/realms/g", "Renews with a re-issued credential"],
+    ["/network", "Re-issued credential"],
+    ["/network/realms", "The guardian realm renews with a re-issued credential;"],
+    ["/network/realms/g", "Renews with a re-issued credential"],
   ]) {
     await page.goto(path)
     await expect(page.getByRole("main"), path).toContainText(said)
@@ -51,13 +51,13 @@ test("offline: what renews the realm credential is a re-issued credential, never
 
 test("the windows are the API's: a node credential's, a sub-realm delegation's and the renewal lead", async ({ page }) => {
   await guardianAs(page, { nodeCredentialDays: 30, delegationDays: 170, renewalLeadDays: 7, lastRenewalAt: null })
-  await page.goto("/protect")
+  await page.goto("/network")
   await expect(credentialCard(page)).toContainText("Not yet due · renews in its last 7 days")
   await page.goto("/settings")
   await expect(page.getByRole("row", { name: /^Last renewal/ })).toContainText("Not yet due · renews in its last 7 days")
 
   // office has 85 days left: half of a 170-day delegation, on the table a wide screen shows.
-  await page.goto("/protect/realms")
+  await page.goto("/network/realms")
   if (!isMobile(page))
     await expect(page.getByRole("progressbar", { name: "office delegation remaining" })).toHaveAttribute("aria-valuenow", "50")
 
@@ -109,7 +109,7 @@ test("failing: said where the tree is shown, and commissioning goes on", async (
     lastRenewalAt: "2026-09-12T23:10:00Z",
     lastRenewalError: "renewal with Traveller failed: dial tcp: i/o timeout",
   })
-  for (const path of ["/overview", "/protect", "/protect/realms"]) {
+  for (const path of ["/overview", "/network", "/network/realms"]) {
     await page.goto(path)
     const alert = banner(page, "Renewal with Traveller is failing.")
     await expect(alert, path).toBeVisible()
@@ -117,14 +117,14 @@ test("failing: said where the tree is shown, and commissioning goes on", async (
     await expect(alert, path).toContainText("dial tcp: i/o timeout")
     await expect(alert.getByRole("link", { name: "View realm credential" }), path).toHaveAttribute("href", "/settings")
   }
-  await page.goto("/protect")
+  await page.goto("/network")
   await expect(credentialCard(page)).toContainText("Failing · last succeeded 12 Sep 23:10")
   await page.goto("/settings")
   await expect(page.getByRole("row", { name: /^Last renewal/ })).toContainText(
     "Failing · last succeeded 12 Sep 23:10 · renewal with Traveller failed: dial tcp: i/o timeout"
   )
 
-  await page.goto("/protect/nodes")
+  await page.goto("/network/nodes")
   await expect(page.getByRole("heading", { level: 1, name: "Nodes" })).toBeVisible()
   await expect(banner(page, "Renewal with Traveller is failing.")).toHaveCount(0)
   // Signed with the root key this host holds, whatever Traveller says.
@@ -145,7 +145,7 @@ test("cut: said plainly rather than as a failure, and counted in days since it e
     lastRenewalAt: null,
     lastRenewalError: null,
   })
-  await page.goto("/protect")
+  await page.goto("/network")
   const alert = banner(page, "This realm tree is disconnected from the genesis tree.")
   await expect(alert).toBeVisible()
   await expect(alert).not.toHaveAttribute("data-variant", "destructive")

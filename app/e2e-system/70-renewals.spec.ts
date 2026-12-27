@@ -67,7 +67,7 @@ test("a machine renews, and the auditor's renewal record says so", async ({ as }
 
   // Loaded afresh in Protect UI as manager (Protect is hidden from auditor).
   const mgr = await as("mgr")
-  await mgr.goto("/protect/renewals")
+  await mgr.goto("/network/renewals")
   const record = mgr.locator("table tbody tr").filter({ has: mgr.getByRole("button", { name: "Open client", exact: true }) })
   await expect(record.first()).toContainText("Renewed")
   await evidence(mgr, "26-renewals")
@@ -84,7 +84,7 @@ test("a machine renews, and the auditor's renewal record says so", async ({ as }
 test("a user sees their owned fleet but not the renewal record", async ({ as }) => {
   const client = node("client")
   const usr = await as("usr")
-  await usr.goto("/protect/renewals")
+  await usr.goto("/network/renewals")
   await expect(usr.getByText("Manager role required")).toBeVisible()
   await evidence(usr, "27-renewals-user-locked")
   expect((await call(usr, "GET", `/realms/${client.realmId}/renewals/history?node=${client.id}`)).status).toBe(403)

@@ -33,14 +33,49 @@ export async function asRole(
 }
 
 /**
- * The fixture console with products turned off, as GUARDIAN_PROTECT=off,
- * GUARDIAN_AUDIT=off and GUARDIAN_DATA=off turn them off: the
- * `guardian_fixture_off` cookie, which only the fixture mode reads. Call it
- * before the first navigation.
+ * The fixture console with specific guardian credential capabilities disabled.
+ * Useful for verifying that all 6 sections stay visible while disabled ones
+ * render the animated VeilnetMark card with zero raw capability bit names.
  */
-export async function productsOff(page: Page, ...off: ("protect" | "audit" | "data")[]) {
-  const url = base.info().project.use.baseURL ?? "http://localhost:3210"
-  await page.context().addCookies([{ name: "guardian_fixture_off", value: off.join(","), url }])
+export async function capabilitiesAs(
+  page: Page,
+  powers: Partial<{
+    discovery: boolean
+    defense: boolean
+    protect: boolean
+    data: boolean
+    dataNode: boolean
+    telemetry: boolean
+    subnets: boolean
+    block: boolean
+    taint: boolean
+    policy: boolean
+  }>
+) {
+  await page.route("**/api/guardian/guardian", async (route) => {
+    const response = await route.fetch()
+    const body = (await response.json()) as { powers?: Record<string, boolean> }
+    await route.fulfill({
+      response,
+      json: {
+        ...body,
+        powers: {
+          telemetry: true,
+          subnets: true,
+          block: true,
+          taint: true,
+          policy: true,
+          data: true,
+          defense: true,
+          discovery: true,
+          protect: true,
+          dataNode: true,
+          ...body.powers,
+          ...powers,
+        },
+      },
+    })
+  })
 }
 
 /**

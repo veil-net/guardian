@@ -7,7 +7,7 @@ import { expect, nodeSheet, tabsThatScrollVertically, test } from "./fixtures"
  * the Telemetry page.
  */
 test.beforeEach(async ({ page }) => {
-  await page.goto("/protect/telemetry")
+  await page.goto("/network/telemetry")
   await page.getByRole("button", { name: "Open genesis-1" }).click()
 })
 
@@ -95,7 +95,7 @@ test("filters and sorts its flows", async ({ page }) => {
 })
 
 test("its access and the record of it, and its renewals, each on a tab", async ({ page }) => {
-  await page.goto("/protect/telemetry?realm=field")
+  await page.goto("/network/telemetry?realm=field")
   await page.getByRole("button", { name: "Open rugged-04" }).click()
   const sheet = nodeSheet(page, "rugged-04")
   await sheet.getByRole("tab", { name: "Access" }).click()
@@ -107,7 +107,7 @@ test("its access and the record of it, and its renewals, each on a tab", async (
 })
 
 test("its renewals are its own whole record, not its latest attempt alone", async ({ page }) => {
-  await page.goto("/protect/telemetry")
+  await page.goto("/network/telemetry")
   await page.getByRole("button", { name: "Open genesis-1" }).click()
   const sheet = nodeSheet(page, "genesis-1")
   await sheet.getByRole("tab", { name: "Renewals" }).click()
@@ -120,7 +120,7 @@ test("an empty renewal history names the node's own conflux verb", async ({ page
   await page.route(/\/api\/guardian\/realms\/g\/renewals\/history\?/, async (route) => {
     await route.fulfill({ json: { items: [], next: null } })
   })
-  await page.goto("/protect/telemetry")
+  await page.goto("/network/telemetry")
   await page.getByRole("button", { name: "Open genesis-1" }).click()
   const sheet = nodeSheet(page, "genesis-1")
   await sheet.getByRole("tab", { name: "Renewals" }).click()

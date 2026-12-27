@@ -20,7 +20,7 @@ const sheet = (page: Page, name: string) =>
 
 /** A machine's sheet from the Telemetry page, open on its Telemetry tab. */
 async function openNode(page: Page, realm: "root" | "office" | "lab", name: string) {
-  await page.goto(`/protect/telemetry?realm=${load().realms[realm]}`)
+  await page.goto(`/network/telemetry?realm=${load().realms[realm]}`)
   await page.getByRole("button", { name: `Open ${name}` }).click()
   const panel = sheet(page, name)
   await expect(panel).toBeVisible()
@@ -40,7 +40,7 @@ test("every node answers in-band through its realm's admin node, then over OTLP"
     await eventually(`${name} exports over OTLP`, async () => (await call(aud, "GET", path)).body.telemetry.otlpLastSeen, 90_000)
   }
 
-  await mgr.goto("/protect/telemetry")
+  await mgr.goto("/network/telemetry")
   await mgr.getByRole("combobox", { name: /^Realm/ }).selectOption(load().realms.office)
   await expect(mgr.getByRole("region", { name: "office now" })).toBeVisible()
   await evidence(mgr, "17-telemetry-overview")
@@ -121,7 +121,7 @@ test("its flows: who it talks to, on what, filtered on real traffic", async ({ a
 
   // The realm's largest flows, across its members, on the Telemetry page.
   await mgr.keyboard.press("Escape")
-  await mgr.goto(`/protect/telemetry?realm=${client.realmId}&window=15m`)
+  await mgr.goto(`/network/telemetry?realm=${client.realmId}&window=15m`)
   const largest = mgr.locator("[data-slot=card]").filter({ has: mgr.getByRole("heading", { name: /^Largest flows/ }) })
   await expect(largest.locator("tbody tr").filter({ hasText: "client" }).filter({ hasText: "web" }).first()).toBeVisible()
   await evidence(mgr, "22-realm-flows")

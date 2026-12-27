@@ -21,7 +21,7 @@ test("the console reports the credential's verified chain, and whether the tree 
   const lapsed = Date.parse(body.notAfter) <= Date.now()
   expect(body.cut).toBe(lapsed)
 
-  await page.goto("/protect")
+  await page.goto("/network")
   await expect(page.getByText(`${REALM_PATH_LEN} · from the verified chain`)).toBeVisible()
   const banner = page.getByText("This realm tree is disconnected from the genesis tree. Realms and nodes in it are unaffected.")
   if (lapsed) await expect(banner).toBeVisible()

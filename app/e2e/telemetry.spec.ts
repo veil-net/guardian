@@ -2,7 +2,7 @@ import { asRole, chooseRealm, expect, expectScope, isMobile, nodeSheet, test } f
 
 /** A realm's telemetry: what each machine reports now and its line over the window, and its largest flows. */
 test.beforeEach(async ({ page }) => {
-  await page.goto("/protect/telemetry")
+  await page.goto("/network/telemetry")
 })
 
 /** The rows of each machine's readings, apart from the flows table below them. */
@@ -34,7 +34,7 @@ test("opens on the guardian realm, its figures, and each node's line over the wi
 
 test("switching realm re-joins what its machines report, and the address keeps it", async ({ page }) => {
   await chooseRealm(page, "office")
-  await expect(page).toHaveURL(/\/protect\/telemetry\?realm=office$/)
+  await expect(page).toHaveURL(/\/network\/telemetry\?realm=office$/)
   await expect(page.getByRole("region", { name: "office now" })).toContainText("5of 6")
   await expect(page.getByRole("heading", { level: 1, name: "Telemetry" })).toBeVisible()
   await expect(page.getByText("Readings now, and traffic over the window, for nodes in office.")).toBeVisible()
@@ -91,7 +91,7 @@ test("the realm's largest flows, over the page's window and a count both in the 
 })
 
 test("a phone lists the largest flows, each with its size", async ({ page }) => {
-  await page.goto("/protect/telemetry?realm=office&top=10")
+  await page.goto("/network/telemetry?realm=office&top=10")
   const list = page.getByRole("list", { name: "Largest flows" })
   // One of the two renders per width: the list on a phone, the table on a wide screen.
   const shown = isMobile(page) ? list.getByRole("listitem") : flows(page).locator("tbody tr")
@@ -105,7 +105,7 @@ test("a user reads the realm's telemetry, and never its flows", async ({ page })
   await page.goto("about:blank")
   const asked: string[] = []
   page.on("request", (r) => asked.push(new URL(r.url()).pathname))
-  await page.goto("/protect/telemetry")
+  await page.goto("/network/telemetry")
   await expect(page.getByRole("region", { name: "guardian realm now" })).toBeVisible()
   await expect(flows(page)).toHaveCount(0)
   expect(asked.filter((p) => p.endsWith("/flows"))).toEqual([])

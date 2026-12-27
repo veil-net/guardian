@@ -8,7 +8,6 @@ import {
   networkLayout,
   trailLines,
   realmHue,
-  worseTone,
   type LayoutInput,
   type LayoutNode,
   type LayoutRealm,
@@ -45,7 +44,6 @@ const node = (realmId: string, name: string, extra: Partial<LayoutNode> = {}): L
   word: "Connected",
   meta: "",
   tag: "",
-  finding: null,
   cred: "27 d",
   credTone: "default",
   silent: false,
@@ -254,29 +252,6 @@ test("a tower stacks its nodes calmest first and is tagged worst first, and its 
   expect(tower.storeys).toEqual(["online", "online", "expiring", "silent", "expired", "blocked"])
   expect(tower.light).toBe("blocked")
   expect(tower.tag).toBe("blocked · expired · silent · expiring")
-})
-
-test("a node with an open finding keeps its tag and its finding's tone on its block, and its realm's tower says it too", () => {
-  const input = fleet()
-  const found: Record<string, Partial<LayoutNode>> = {
-    "ws-ops-02": { tag: "critical finding", finding: "bad" },
-    "gateway-1": { light: "expiring", tag: "3 d left · medium finding", finding: "default" },
-  }
-  input.nodes = input.nodes.map((n) => ({ ...n, ...found[n.name] }))
-  const open = networkLayout(input)
-  const block = (id: string) => open.blocks.find((b) => b.id === id)!
-  expect(block("n-ws-ops-02")).toMatchObject({ light: "online", tag: "critical finding", finding: "bad" })
-  expect(block("n-gateway-1")).toMatchObject({ light: "expiring", tag: "3 d left · medium finding", finding: "default" })
-  expect(block("n-ws-ops-01").finding).toBeNull()
-  // The mark beside a tag is the worse of its light's tone and its finding's.
-  expect(worseTone(LIGHT_TONE.online, "bad")).toBe("bad")
-  expect(worseTone(LIGHT_TONE.expiring, "default")).toBe("warn")
-  // A medium finding on an online node is the page's colour, which the tag still draws as a mark (network-view.spec).
-  expect(worseTone(LIGHT_TONE.online, "default")).toBe("default")
-  expect(worseTone(LIGHT_TONE.online, null)).toBe("ok")
-  const tower = networkLayout({ ...input, folded: ["office"] }).blocks.find((b) => b.id === "realm:office")!
-  expect(tower.tag).toBe("expiring · 2 with findings")
-  expect(tower.finding).toBe("bad")
 })
 
 test("a node with telemetry off puts no silent on its realm's tower", () => {

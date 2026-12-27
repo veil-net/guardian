@@ -104,7 +104,7 @@ test("a manager probes one now, probes all, and stops watching one @desktop", as
 test("an auditor reads them from Discover and acts on nothing", async ({ page }) => {
   await asRole(page, "auditor")
   await page.goto("/overview")
-  await openPage(page, "Discover", "TLS endpoints")
+  await openPage(page, "Discovery", "TLS endpoints")
   await expect(page).toHaveURL(/\/discover\/endpoints$/)
   await expect(filter(page).getByRole("tab", { name: "All 6" })).toBeVisible()
   for (const name of ["Watch endpoint", "Probe all", /^Probe .* now$/, /^More actions for /])
