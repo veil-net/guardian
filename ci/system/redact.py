@@ -61,9 +61,13 @@ def _decode_credential_fields(blob, found):
             found.add(val)
 
 
+def _raise(err: OSError) -> None:
+    raise err
+
+
 def secrets_in(directory):
     found = set()
-    for root, _dirs, files in os.walk(directory):
+    for root, _dirs, files in os.walk(directory, onerror=_raise):
         rel_root = os.path.relpath(root, directory)
         # Rendered realm JSONs hold non-secret config alongside client secrets
         # that already live in secrets/keycloak_*_client_secret; skip them so
@@ -135,10 +139,8 @@ def redact_zip(data, ordered):
 
 
 def redact_file(path, ordered, found):
-    try:
-        raw = open(path, "rb").read()
-    except OSError:
-        return
+    with open(path, "rb") as fh:
+        raw = fh.read()
     if found and binary(raw):
         return
     text = raw.decode("utf-8", errors="replace")
