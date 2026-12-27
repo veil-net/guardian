@@ -1316,6 +1316,14 @@ function ProtectionDetailSheet({
   const g = useConsole()
   const extend = useExtendPolicy(binding.realmId)
   const [extendError, setExtendError] = React.useState("")
+  const [prevCatchesError, setPrevCatchesError] = React.useState<{ bindingId: string; error: Error } | null>(null)
+  if (catchesError && (prevCatchesError?.bindingId !== binding.id || prevCatchesError.error !== catchesError)) {
+    setPrevCatchesError({ bindingId: binding.id, error: catchesError })
+  } else if (!catchesFetching && !catchesError && prevCatchesError !== null) {
+    setPrevCatchesError(null)
+  }
+  const displayedCatchesError =
+    catchesError ?? (catchesFetching && prevCatchesError?.bindingId === binding.id ? prevCatchesError.error : null)
   const isCli = binding.source === "cli"
   const isOverlayCli = isCli && binding.cliScope === "overlay"
   const isRealmWide = isRealmWideBinding(binding)
@@ -1451,16 +1459,16 @@ function ProtectionDetailSheet({
           <div className="space-y-2.5">
             <h3 className="text-xs font-semibold tracking-wide text-muted-foreground uppercase">
               {isRealmWide ? "Recent catches in realm" : "Recent catches on node"}
-              {!isUnresolvedNode && !catchesPending && !catchesError ? ` (${catches.length})` : ""}
+              {!isUnresolvedNode && !catchesPending && !displayedCatchesError ? ` (${catches.length})` : ""}
             </h3>
             {isUnresolvedNode ? (
               <p className="border bg-muted/20 p-3 text-xs text-muted-foreground">
                 Node is no longer active; per-node catches are unavailable.
               </p>
-            ) : catchesError ? (
+            ) : displayedCatchesError ? (
               <ReadError
                 title="Could not load catches"
-                error={catchesError}
+                error={displayedCatchesError}
                 retry={{ refetch: onRetryCatches, isFetching: catchesFetching }}
               />
             ) : catchesPending ? (
