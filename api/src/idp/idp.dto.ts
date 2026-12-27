@@ -18,7 +18,7 @@ import {
   MinLength,
 } from 'class-validator';
 
-import { NAME, trim } from '../common/dto';
+import { AbsentOrSet, NAME, trim } from '../common/dto';
 import { TAINT } from '../conflux-node/conflux-node.dto';
 
 import type {
@@ -306,7 +306,7 @@ export class UpdateIdpRealmSettingsDto {
   @MaxLength(512)
   workloadJwksUrl?: string | null;
 
-  @IsOptional()
+  @AbsentOrSet()
   @IsArray()
   @ArrayMaxSize(32)
   @ArrayUnique()

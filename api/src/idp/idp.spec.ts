@@ -2455,6 +2455,16 @@ describe('IdP WorkloadCommissionDto and UpdateIdpRealmSettingsDto validation', (
     });
     expect((await validate(tooManySettings)).length).toBeGreaterThan(0);
 
+    // Explicit null must be rejected (@AbsentOrSet, not @IsOptional)
+    const nullSettings = plainToInstance(UpdateIdpRealmSettingsDto, {
+      workloadAllowedTaints: null,
+    });
+    expect((await validate(nullSettings)).length).toBeGreaterThan(0);
+
+    // Omitted (undefined) remains valid
+    const omittedSettings = plainToInstance(UpdateIdpRealmSettingsDto, {});
+    expect(await validate(omittedSettings)).toHaveLength(0);
+
     // Valid payloads pass cleanly
     const goodCommission = plainToInstance(WorkloadCommissionDto, {
       realmId,
