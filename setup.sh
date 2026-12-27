@@ -391,7 +391,7 @@ try:
 except Exception as exc:
     sys.exit(f'{path} is not a JSON document: {exc}')
 
-if doc.get('formatVersion') != 1:
+if isinstance(doc.get('formatVersion'), bool) or doc.get('formatVersion') != 1:
     sys.exit(
         f"{path} is format version {doc.get('formatVersion')!r} and this guardian "
         'understands 1. The two sides change together: download the credential '
@@ -419,10 +419,15 @@ def when(field):
     value = doc.get(field)
     if not value:
         return None
+    if not isinstance(value, str):
+        sys.exit(f'{path} has a {field} that is not a timestamp: {value!r}')
     try:
-        return datetime.fromisoformat(value.replace('Z', '+00:00'))
+        dt = datetime.fromisoformat(value.replace('Z', '+00:00'))
     except ValueError:
         sys.exit(f'{path} has a {field} that is not a timestamp: {value!r}')
+    if dt.tzinfo is None:
+        sys.exit(f'{path} has a {field} timestamp without a timezone offset: {value!r}')
+    return dt
 
 max_del = doc.get('maxDelegationLevel')
 if max_del is not None and (isinstance(max_del, bool) or not isinstance(max_del, int) or not 0 <= max_del <= 5):
