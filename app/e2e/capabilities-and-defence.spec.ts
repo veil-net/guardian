@@ -1305,22 +1305,18 @@ test.describe("capabilities, Defence, split MCP agents, and self-sufficient dial
     }
     const flush = () =>
       page.evaluate(() => new Promise<void>((r) => requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(r, 0)))))
-    const waitForBucketsContent = async () => {
-      await expect(page.getByRole("heading", { level: 1, name: "Buckets", exact: true })).toBeVisible()
-      await expect(page.getByRole("list", { name: "Buckets" }).or(page.getByRole("table")).first()).toBeVisible()
-    }
-    const waitForActivityContent = async () => {
-      await expect(page.getByRole("heading", { level: 1, name: "Activity", exact: true })).toBeVisible()
-      await expect(page.getByRole("list", { name: "Data activity" }).or(page.getByRole("table")).first()).toBeVisible()
+    const waitForDataContent = async (heading: string, listName: string) => {
+      await expect(page.getByRole("heading", { level: 1, name: heading, exact: true })).toBeVisible()
+      await expect(page.getByRole("list", { name: listName }).or(page.getByRole("table")).first()).toBeVisible()
     }
 
     await page.goto("/data")
     await expect(page.getByRole("heading", { level: 1, name: "Data", exact: true })).toBeVisible()
     await expect(page.getByRole("button", { name: /^Open ws-ops-01\b/ })).toBeVisible()
     await openDataAndWait("Buckets & policies", "/data/buckets")
-    await waitForBucketsContent()
+    await waitForDataContent("Buckets", "Buckets")
     await openDataAndWait("Activity", "/data/audit")
-    await waitForActivityContent()
+    await waitForDataContent("Activity", "Data activity")
 
     const watchDataGets = () => {
       const seen: string[] = []
@@ -1349,10 +1345,10 @@ test.describe("capabilities, Defence, split MCP agents, and self-sufficient dial
     await openDataAndWait("Overview", "/data/cluster")
     await expect(page.getByRole("button", { name: /^Open store-net-01\b/ })).toBeVisible()
     await openPage(page, "Data", "Buckets & policies")
-    await waitForBucketsContent()
+    await waitForDataContent("Buckets", "Buckets")
     await flush()
     await openPage(page, "Data", "Activity")
-    await waitForActivityContent()
+    await waitForDataContent("Activity", "Data activity")
     await flush()
     const commissionGets = stopCommissionWatch()
     expect(commissionGets.some((p) => p.endsWith("/data/cluster"))).toBe(true)
@@ -1384,10 +1380,10 @@ test.describe("capabilities, Defence, split MCP agents, and self-sufficient dial
     await openDataAndWait("Overview", "/data/cluster")
     await expect(page.getByRole("button", { name: /^Open store-net-01\b/ })).toHaveCount(0)
     await openPage(page, "Data", "Buckets & policies")
-    await waitForBucketsContent()
+    await waitForDataContent("Buckets", "Buckets")
     await flush()
     await openPage(page, "Data", "Activity")
-    await waitForActivityContent()
+    await waitForDataContent("Activity", "Data activity")
     await flush()
     const revokeGets = stopRevokeWatch()
     expect(revokeGets.some((p) => p.endsWith("/data/cluster"))).toBe(true)
@@ -1413,10 +1409,10 @@ test.describe("capabilities, Defence, split MCP agents, and self-sufficient dial
     await openDataAndWait("Overview", "/data/cluster")
     await expect(page.getByRole("heading", { level: 1, name: "Data", exact: true })).toBeVisible()
     await openPage(page, "Data", "Buckets & policies")
-    await waitForBucketsContent()
+    await waitForDataContent("Buckets", "Buckets")
     await flush()
     await openDataAndWait("Activity", "/data/audit")
-    await waitForActivityContent()
+    await waitForDataContent("Activity", "Data activity")
     const deleteGets = stopDeleteWatch()
     expect(deleteGets.some((p) => p.endsWith("/data/cluster"))).toBe(true)
     expect(deleteGets.some((p) => p.includes("/data/buckets"))).toBe(false)
