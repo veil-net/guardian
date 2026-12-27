@@ -509,7 +509,9 @@ export function useConsole() {
         telemetryQ.pending ||
         (role === "manager" &&
           (session.realmScope === undefined ||
-            (session.realmScope === "specific" && !hasAuditorRole)) &&
+            (session.realmScope === "specific" &&
+              session.roles === undefined &&
+              !hasAuditorRole)) &&
           me.isPending),
       // Not health's: an API that is not ready answers 503 with what is down,
       // which the console shows rather than going away.
