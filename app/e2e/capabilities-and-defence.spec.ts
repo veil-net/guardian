@@ -663,4 +663,162 @@ test.describe("capabilities, Defence, split MCP agents, and self-sufficient dial
     await expect(badges.nth(2)).toHaveText("Host defence · CLI")
     await expect(badges.nth(3)).toHaveText("Canary")
   })
+
+  test("CatchDetailSheet matches realm-wide canary bindings and resolves redirect-fallback-tarpit catches to redirect bindings", async ({
+    page,
+  }) => {
+    const nowIso = new Date(FIXTURE_NOW - 5 * 60_000).toISOString()
+    await page.route(/\/api\/guardian\/defence\/overview(\?.*)?$/, (route) =>
+      route.fulfill({
+        json: {
+          bindings: [
+            {
+              id: "9a000000-0000-4000-8000-000000000101",
+              nodeId: "",
+              nodeName: "Realm-wide",
+              realmId: "office",
+              kind: "canary",
+              layer: "active",
+              scope: "realm",
+              title: "Office realm-wide decoy canary",
+              source: "guardian",
+              managed: true,
+              status: "active",
+              target: "10.20.0.250/32:445",
+              config: [{ k: "Rules", v: "1" }],
+              notAfter: null,
+              ttlLabel: "Persistent",
+              ttlPct: 100,
+              catches24h: 1,
+            },
+            {
+              id: "9a000000-0000-4000-8000-000000000102",
+              nodeId: "n-ws-ops-02",
+              nodeName: "ws-ops-02",
+              realmId: "office",
+              kind: "redirect",
+              layer: "active",
+              scope: "node",
+              title: "Honeypot redirect for ws-ops-02",
+              source: "guardian",
+              managed: true,
+              bindingId: "red-ws-02",
+              status: "active",
+              target: "10.20.0.0/24 -> honeypot:2222",
+              config: [{ k: "Fallback", v: "tarpit" }],
+              notAfter: null,
+              ttlLabel: "Persistent",
+              ttlPct: 100,
+              catches24h: 1,
+            },
+            {
+              id: "9a000000-0000-4000-8000-000000000103",
+              nodeId: "n-gateway-1",
+              nodeName: "gateway-1",
+              realmId: "office",
+              kind: "redirect",
+              layer: "active",
+              scope: "node",
+              title: "Unrelated gateway redirect",
+              source: "guardian",
+              managed: true,
+              bindingId: "red-gw-unrelated",
+              status: "active",
+              target: "10.20.0.99/32 -> honeypot:2222",
+              config: [{ k: "Fallback", v: "drop" }],
+              notAfter: null,
+              ttlLabel: "Persistent",
+              ttlPct: 100,
+              catches24h: 0,
+            },
+            {
+              id: "9a000000-0000-4000-8000-000000000104",
+              nodeId: "n-gateway-1",
+              nodeName: "gateway-1",
+              realmId: "office",
+              kind: "tarpit",
+              layer: "active",
+              scope: "node",
+              title: "Unrelated gateway tarpit",
+              source: "guardian",
+              managed: true,
+              status: "active",
+              target: "10.20.0.1/32:2222",
+              config: [],
+              notAfter: null,
+              ttlLabel: "Persistent",
+              ttlPct: 100,
+              catches24h: 0,
+            },
+          ],
+          catches: [
+            {
+              id: "cat-rw-canary",
+              at: nowIso,
+              nodeId: "n-gateway-1",
+              nodeName: "gateway-1",
+              realmId: "office",
+              mechanism: "canary",
+              severity: "critical",
+              sourceAddr: "10.20.0.44",
+              dst: "10.20.0.250:445",
+              proto: "TCP",
+              summary: "Realm-wide canary triggered on gateway-1",
+              detail: "Probe hit realm-wide canary.",
+              actionTaken: "Alert raised",
+              stage: "policy",
+              reason: "canary",
+              ruleId: "can-rw-1",
+              count: 1,
+            },
+            {
+              id: "cat-red-fallback",
+              at: nowIso,
+              nodeId: "n-gateway-1",
+              nodeName: "gateway-1",
+              realmId: "office",
+              mechanism: "tarpit",
+              severity: "high",
+              sourceAddr: "10.20.0.6",
+              dst: "10.20.0.20:22",
+              proto: "TCP",
+              summary: "Redirect fallback stalled suspect in tarpit",
+              detail: "Honeypot unreachable; fell back to tarpit.",
+              actionTaken: "Held & stalled",
+              stage: "policy",
+              reason: "redirect-fallback-tarpit",
+              ruleId: "red-ws-02",
+              count: 2,
+            },
+          ],
+          totalCatches24h: 2,
+          catchesByNode24h: { "n-gateway-1": 2 },
+          hostDefenseByNode: {},
+        },
+      }),
+    )
+
+    await page.goto("/defence")
+    const catchesBox = isMobile(page)
+      ? page.getByRole("list", { name: "Recent catches" })
+      : page.locator("table").first()
+
+    // (a) Realm-wide canary binding is shown in "Related active protections".
+    await catchesBox.getByRole("button", { name: /Realm-wide canary triggered on gateway-1/ }).click()
+    const canarySheet = page.locator("[data-slot=sheet-content]")
+    await expect(canarySheet).toBeVisible()
+    await expect(canarySheet.getByRole("heading", { name: "Related active protections" })).toBeVisible()
+    await expect(canarySheet).toContainText("Office realm-wide decoy canary")
+    await page.keyboard.press("Escape")
+
+    // (b) redirect-fallback-tarpit resolves to the redirect binding matched by ruleId (not unrelated tarpit or redirect).
+    await catchesBox.getByRole("button", { name: /Redirect fallback stalled suspect in tarpit/ }).click()
+    const redirectSheet = page.locator("[data-slot=sheet-content]")
+    await expect(redirectSheet).toBeVisible()
+    await expect(redirectSheet.getByRole("heading", { name: "Related active protections" })).toBeVisible()
+    await expect(redirectSheet).toContainText("Honeypot redirect for ws-ops-02")
+    await expect(redirectSheet).not.toContainText("Unrelated gateway tarpit")
+    await expect(redirectSheet).not.toContainText("Unrelated gateway redirect")
+    await page.keyboard.press("Escape")
+  })
 })

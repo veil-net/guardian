@@ -622,6 +622,53 @@ function DefenceOverviewInner() {
   )
 }
 
+function bindingMatchesRuleId(b: ApiDefenceBinding, ruleId: string): boolean {
+  return (
+    b.id === ruleId ||
+    b.bindingId === ruleId ||
+    b.config.some((kv) => kv.v === ruleId)
+  )
+}
+
+function relatedBindingsForCatch(
+  c: ApiDefenceCatch,
+  bindings: ApiDefenceBinding[],
+): ApiDefenceBinding[] {
+  const targetMech: DefenceMechanism = c.reason?.startsWith("redirect-fallback-")
+    ? "redirect"
+    : c.mechanism
+  const sameKindAndRealm = bindings.filter(
+    (b) => b.kind === targetMech && b.realmId === c.realmId,
+  )
+  const realmWide = sameKindAndRealm.filter(isRealmWideBinding)
+
+  // Canary and host-defense catches are keyed by reporting node.
+  if (targetMech === "canary" || targetMech === "host-defense") {
+    return sameKindAndRealm.filter(
+      (b) => isRealmWideBinding(b) || b.nodeId === c.nodeId,
+    )
+  }
+
+  // Non-canary overlay active-defense catches (tarpit, mirage, redirect, freeze-egress)
+  // are keyed by suspect peer rather than reporting node: match by ruleId first when
+  // present so unrelated policies on the reporting node are never stolen.
+  if (c.ruleId) {
+    const byRule = sameKindAndRealm.filter((b) => bindingMatchesRuleId(b, c.ruleId!))
+    if (byRule.length > 0) {
+      const seen = new Set(byRule.map((b) => b.id))
+      return [...byRule, ...realmWide.filter((b) => !seen.has(b.id))]
+    }
+  }
+
+  // Fallback for single-node/self-attributed cases without stealing unrelated policies
+  // that carry a distinct bindingId.
+  return sameKindAndRealm.filter(
+    (b) =>
+      isRealmWideBinding(b) ||
+      (b.nodeId === c.nodeId && (!c.ruleId || !b.bindingId)),
+  )
+}
+
 function CatchDetailSheet({
   catchItem: c,
   bindings,
@@ -633,7 +680,7 @@ function CatchDetailSheet({
 }) {
   const g = useConsole()
   const phone = useIsMobile()
-  const relatedBindings = bindings.filter((b) => b.nodeId === c.nodeId && b.kind === c.mechanism)
+  const relatedBindings = relatedBindingsForCatch(c, bindings)
   const stageReason = [c.stage, c.reason].filter(Boolean).join(" · ")
   const realmName = g.realmById(c.realmId)?.name ?? c.realmId
   const canOpenNode = Boolean(g.nodeById(c.nodeId))
