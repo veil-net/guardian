@@ -165,11 +165,15 @@ export class DataAuditService
         },
       });
 
-      if (discovered.size > 0) {
+      const discoveredOnly = [...discovered.entries()]
+        .filter(([key]) => !rotateCounts.has(key))
+        .map(([, b]) => b);
+
+      if (discoveredOnly.length > 0) {
         await tx
           .insert(dataBuckets)
           .values(
-            [...discovered.values()].map((b) => ({
+            discoveredOnly.map((b) => ({
               realmId: b.realmId,
               name: b.name,
             })),
@@ -179,21 +183,22 @@ export class DataAuditService
           });
       }
 
-      for (const rot of rotateCounts.values()) {
+      if (rotateCounts.size > 0) {
+        const now = new Date();
         await tx
           .insert(dataBuckets)
-          .values([
-            {
+          .values(
+            [...rotateCounts.values()].map((rot) => ({
               realmId: rot.realmId,
               name: rot.name,
               lastKeyEpoch: 1 + rot.count,
-            },
-          ])
+            })),
+          )
           .onConflictDoUpdate({
             target: [dataBuckets.realmId, dataBuckets.name],
             set: {
-              lastKeyEpoch: sql`${dataBuckets.lastKeyEpoch} + ${rot.count}`,
-              updatedAt: new Date(),
+              lastKeyEpoch: sql`${dataBuckets.lastKeyEpoch} + (excluded.last_key_epoch - 1)`,
+              updatedAt: now,
             },
           });
       }

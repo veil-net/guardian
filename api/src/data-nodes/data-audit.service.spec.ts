@@ -35,6 +35,7 @@ function makeDb() {
   const insertedOps: Array<{ dedupeKey: string; bucket: string | null }> = [];
   const insertedBuckets: unknown[] = [];
   const updatedBuckets: unknown[] = [];
+  let bucketUpdateStatements = 0;
   const deletedOps: number[] = [];
 
   const db = {
@@ -81,6 +82,7 @@ function makeDb() {
         },
         onConflictDoUpdate: () => {
           if (table === dataBuckets) {
+            bucketUpdateStatements += 1;
             updatedBuckets.push(...rows);
           }
           return Promise.resolve({ rowCount: rows.length });
@@ -114,6 +116,7 @@ function makeDb() {
     insertedOps,
     insertedBuckets,
     updatedBuckets,
+    getBucketUpdateStatements: () => bucketUpdateStatements,
     deletedOps,
   };
 }
@@ -151,7 +154,8 @@ describe('DataAuditService', () => {
 
     expect(res).toEqual({ stored: 2, dropped: 3 });
     expect(insertedOps).toHaveLength(2);
-    expect(insertedBuckets).toHaveLength(1);
+    // 'backups' had a KEY_ROTATE so it is registered + bumped via onConflictDoUpdate alone.
+    expect(insertedBuckets).toHaveLength(0);
     expect(updatedBuckets).toHaveLength(1);
 
     // Replaying the same KEY_ROTATE must not double-bump the bucket epoch.
@@ -326,10 +330,7 @@ describe('DataAuditService', () => {
     expect(res).toEqual({ stored: 2, dropped: 1 });
     expect(savepoints).toBeGreaterThanOrEqual(4); // 1 failed slice + 3 row savepoints
     expect(committedOps).toEqual(['a'.repeat(64), 'c'.repeat(64)]);
-    expect(committedBuckets).toEqual([
-      { realmId: REALM_ID, name: 'good' },
-      { realmId: REALM_ID, name: 'rotated' },
-    ]);
+    expect(committedBuckets).toEqual([{ realmId: REALM_ID, name: 'good' }]);
     expect(bumpedBuckets).toEqual([
       { realmId: REALM_ID, name: 'rotated', lastKeyEpoch: 2 },
     ]);
@@ -361,5 +362,47 @@ describe('DataAuditService', () => {
     await expect(
       service.ingest({ dataOps: [makeOp()] }, new Map([[NODE_ID, REALM_ID]])),
     ).rejects.toThrow('connection lost');
+  });
+
+  it('excludes rotated buckets from discovered insert and batches all rotateCounts upserts into one statement', async () => {
+    const realms = new Map([[NODE_ID, REALM_ID]]);
+
+    // Large (K=10 rotated buckets + 2 plain buckets): must execute O(1) upsert statement
+    const large = makeDb();
+    const ops: DataOp[] = [];
+    for (let i = 0; i < 10; i++) {
+      ops.push(
+        makeOp({
+          dedupeKey: `${String(i).padStart(2, '0')}${'a'.repeat(62)}`,
+          bucket: `rot-bucket-${i}`,
+          op: 'KEY_ROTATE',
+          outcome: 'ok',
+        }),
+      );
+    }
+    ops.push(
+      makeOp({
+        dedupeKey: `${'f'.repeat(63)}1`,
+        bucket: 'plain-1',
+        op: 'PUT',
+        outcome: 'ok',
+      }),
+      makeOp({
+        dedupeKey: `${'f'.repeat(63)}2`,
+        bucket: 'plain-2',
+        op: 'GET',
+        outcome: 'ok',
+      }),
+    );
+
+    const res = await large.service.ingest({ dataOps: ops }, realms);
+    expect(res).toEqual({ stored: 12, dropped: 0 });
+    expect(large.getBucketUpdateStatements()).toBe(1);
+    expect(large.updatedBuckets).toHaveLength(10);
+    // Rotated buckets must NOT be redundantly inserted via discovered's ON CONFLICT DO NOTHING.
+    expect(large.insertedBuckets).toEqual([
+      { realmId: REALM_ID, name: 'plain-1' },
+      { realmId: REALM_ID, name: 'plain-2' },
+    ]);
   });
 });

@@ -372,4 +372,92 @@ describe('DataNodesService freeze RBAC and TTL rules', () => {
       ),
     ).rejects.toBeInstanceOf(ForbiddenException);
   });
+
+  it('rejects notAfter past MAX_WIRE_TIME_MS on createAcl, updateAcl, and createFreeze and rejects backwards queryAudit periods', async () => {
+    const beyondWire = '2200-01-01T00:00:00.000Z';
+    const existingAcl = {
+      id: '44444444-4444-4444-8444-444444444444',
+      realmId: REALM_ID,
+      kind: 'data-acl',
+      targetKey: 'backups',
+      targetSecondary: '',
+      name: 'backups ACL',
+      status: 'active',
+      notAfter: null,
+      updatedAt: new Date(),
+      spec: {
+        id: 'acl-b',
+        bucket: 'backups',
+        defaultDeny: true,
+        rules: [],
+        residencyTaints: [],
+        residencyRealms: [],
+        canaryBucket: false,
+        canaryPrefixes: [],
+        requireJitDekWrap: false,
+        opsPerSec: 0,
+        maxConcurrentStreams: 0,
+      },
+    };
+    const svc = makeService(existingAcl);
+
+    await expect(
+      svc.createAcl(
+        REALM_ID,
+        {
+          name: 'Too far ACL',
+          notAfter: beyondWire,
+          spec: {
+            id: 'acl-far',
+            bucket: 'backups',
+            defaultDeny: false,
+            rules: [],
+          },
+        },
+        ACTOR,
+        true,
+      ),
+    ).rejects.toBeInstanceOf(BadRequestException);
+
+    await expect(
+      svc.updateAcl(
+        REALM_ID,
+        existingAcl.id,
+        { notAfter: beyondWire },
+        ACTOR,
+        true,
+      ),
+    ).rejects.toBeInstanceOf(BadRequestException);
+
+    await expect(
+      svc.createFreeze(
+        REALM_ID,
+        { bucket: 'backups', notAfter: beyondWire },
+        ACTOR,
+        { canDecoy: false, requireBoundedTtl: false },
+      ),
+    ).rejects.toBeInstanceOf(BadRequestException);
+
+    await expect(
+      svc.queryAudit(
+        [REALM_ID],
+        {
+          from: '2026-12-27T12:00:00.000Z',
+          to: '2026-12-27T11:00:00.000Z',
+        },
+        null,
+      ),
+    ).rejects.toBeInstanceOf(BadRequestException);
+
+    await expect(
+      svc.queryAudit(
+        [REALM_ID],
+        {
+          from: '2026-12-27T12:00:00.000Z',
+          to: '2026-12-27T12:00:00.000Z',
+        },
+        null,
+      ),
+    ).rejects.toBeInstanceOf(BadRequestException);
+  });
 });

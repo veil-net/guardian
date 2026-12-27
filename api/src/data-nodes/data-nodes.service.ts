@@ -26,7 +26,7 @@ import {
   type DataACLPolicySpec,
 } from '../anchor/gen/anchor/v1/node';
 import type { Actor } from '../common/actor';
-import { decodeCursor, encodeCursor } from '../common/paging';
+import { checkPeriod, decodeCursor, encodeCursor } from '../common/paging';
 import { KeyedTurns } from '../common/turns';
 import {
   DRIZZLE,
@@ -57,6 +57,7 @@ import {
   controlError,
 } from '../realm-control/control.errors';
 import { ControlEventsService } from '../realm-control/control-events.service';
+import { parseFutureNotAfter } from '../realm-control/realm-control.controller';
 import { scrubBindings } from '../realm-control/realm-control.service';
 import { toNanos as dateToNanos } from '../realm/realm.chain';
 import {
@@ -780,10 +781,7 @@ export class DataNodesService {
     }
     const spec = checked.spec;
     const sensitive = collectDataAclTaints(spec);
-    const notAfter = dto.notAfter ? new Date(dto.notAfter) : null;
-    if (notAfter && notAfter.getTime() <= Date.now()) {
-      throw new BadRequestException('notAfter must be in the future.');
-    }
+    const notAfter = parseFutureNotAfter(dto.notAfter, 'data ACL');
     const targetKey = spec.bucket;
 
     return this.turns.run(`${realmId}:data-acl:${targetKey}`, async () => {
@@ -935,12 +933,7 @@ export class DataNodesService {
         const nextNotAfter =
           dto.notAfter === undefined
             ? existing.notAfter
-            : dto.notAfter === null
-              ? null
-              : new Date(dto.notAfter);
-        if (nextNotAfter && nextNotAfter.getTime() <= Date.now()) {
-          throw new BadRequestException('notAfter must be in the future.');
-        }
+            : parseFutureNotAfter(dto.notAfter, 'data ACL');
 
         const sensitive = [
           ...new Set([
@@ -1269,7 +1262,7 @@ export class DataNodesService {
       }
     }
 
-    const notAfter = dto.notAfter ? new Date(dto.notAfter) : null;
+    const notAfter = parseFutureNotAfter(dto.notAfter, 'data freeze');
     const mustBound =
       Boolean(suspect) || Boolean(decoyBucket) || opts.requireBoundedTtl;
     if (mustBound && !notAfter) {
@@ -1277,14 +1270,12 @@ export class DataNodesService {
         'A bounded future notAfter is required for suspect freezes, decoy redirects, and service-account calls.',
       );
     }
-    if (notAfter) {
-      const delta = notAfter.getTime() - Date.now();
-      if (delta <= 0) {
-        throw new BadRequestException('notAfter must be in the future.');
-      }
-      if (mustBound && delta > MAX_DATA_FREEZE_TTL_MS) {
-        throw new BadRequestException('Freeze TTL must not exceed 7 days.');
-      }
+    if (
+      notAfter &&
+      mustBound &&
+      notAfter.getTime() - Date.now() > MAX_DATA_FREEZE_TTL_MS
+    ) {
+      throw new BadRequestException('Freeze TTL must not exceed 7 days.');
     }
 
     const spec: DataFreezeSpec = { id, bucket, suspect, reason, decoyBucket };
@@ -1540,9 +1531,11 @@ export class DataNodesService {
     if (query.callerAnchorId) {
       conds.push(eq(dataOpRecords.callerAnchorId, query.callerAnchorId));
     }
-    if (query.from)
-      conds.push(gte(dataOpRecords.observedAt, new Date(query.from)));
-    if (query.to) conds.push(lte(dataOpRecords.observedAt, new Date(query.to)));
+    const from = query.from ? new Date(query.from) : undefined;
+    const to = query.to ? new Date(query.to) : undefined;
+    checkPeriod({ from, to });
+    if (from) conds.push(gte(dataOpRecords.observedAt, from));
+    if (to) conds.push(lte(dataOpRecords.observedAt, to));
 
     if (query.cursor) {
       const cur = decodeCursor(query.cursor);
