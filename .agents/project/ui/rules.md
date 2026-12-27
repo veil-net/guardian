@@ -98,8 +98,8 @@ spinner, table, tabs, textarea, toast, tooltip.
   a node's state is always the dot plus word, a credential is always the meter,
   "Commission node" is always the primary action at the page header's end.
 - Build from `components/console/primitives.tsx` (`Page`, `PageHeader`,
-  `PanelHeader`, `FigureStrip`, `KeyFigure`, `FactList`, `Meter`, `StatusDot`, `Segmented`,
-  table classes) and the composites in patterns.md. A one-off style for one page
+  `PanelHeader`, `KeyFigure`, `ToneMark`, `FactList`, `Meter`, `StatusDot`, `Segmented`,
+  table classes) and the composites in patterns.md (`TileStrip`, `Mark`). A one-off style for one page
   is a sign the primitive needs extending instead.
 - Every control maps to a hook in `hooks/` that calls a real route
   (editable.md). No control for a route that does not exist; no disabled
