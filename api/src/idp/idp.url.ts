@@ -255,8 +255,28 @@ export async function safeHttpsFetch(
   if (err) throw new Error(err);
 
   const parsed = new URL(url.trim());
-  const pinned = await resolvePinnedPublicAddress(parsed.hostname);
   const timeoutMs = init.timeoutMs ?? IDP_HTTP_TIMEOUT_MS;
+  const deadline = Date.now() + timeoutMs;
+
+  let dnsTimer: NodeJS.Timeout | undefined;
+  let pinned: { address: string; family: 4 | 6 };
+  try {
+    pinned = await Promise.race([
+      resolvePinnedPublicAddress(parsed.hostname),
+      new Promise<never>((_, reject) => {
+        dnsTimer = setTimeout(() => {
+          reject(
+            new Error(`Outbound HTTPS request timed out after ${timeoutMs}ms.`),
+          );
+        }, timeoutMs);
+        dnsTimer.unref();
+      }),
+    ]);
+  } finally {
+    if (dnsTimer) clearTimeout(dnsTimer);
+  }
+
+  const remaining = Math.max(1, deadline - Date.now());
   const maxBytes = init.maxResponseBytes ?? IDP_MAX_RESPONSE_BYTES;
   const method = init.method ?? 'GET';
   const headers: Record<string, string> = { ...(init.headers ?? {}) };
@@ -270,8 +290,9 @@ export async function safeHttpsFetch(
   const isIpHost = isIPv4(rawServername) || isIPv6(rawServername);
 
   return new Promise<SafeHttpResponse>((resolve, reject) => {
-    const signal = AbortSignal.timeout(timeoutMs);
+    const signal = AbortSignal.timeout(remaining);
     let settled = false;
+    let req: ReturnType<typeof httpsRequest> | undefined = undefined;
     const finishResolve = (value: SafeHttpResponse) => {
       if (settled) return;
       settled = true;
@@ -288,12 +309,12 @@ export async function safeHttpsFetch(
       const timeoutErr = new Error(
         `Outbound HTTPS request timed out after ${timeoutMs}ms.`,
       );
-      req.destroy(timeoutErr);
+      req?.destroy(timeoutErr);
       finishReject(timeoutErr);
     };
     signal.addEventListener('abort', onAbort, { once: true });
 
-    const req = httpsRequest(
+    req = httpsRequest(
       {
         protocol: 'https:',
         hostname: rawServername,
@@ -347,11 +368,6 @@ export async function safeHttpsFetch(
       },
     );
 
-    req.setTimeout(timeoutMs, () => {
-      req.destroy(
-        new Error(`Outbound HTTPS request timed out after ${timeoutMs}ms.`),
-      );
-    });
     req.on('error', finishReject);
     if (init.body !== undefined) {
       req.write(init.body);

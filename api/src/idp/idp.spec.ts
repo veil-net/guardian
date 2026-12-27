@@ -1,4 +1,5 @@
 import { createHmac } from 'node:crypto';
+import dns from 'node:dns';
 import { EventEmitter } from 'node:events';
 import https from 'node:https';
 
@@ -10,6 +11,11 @@ import {
   UnauthorizedException,
 } from '@nestjs/common';
 import type { ConfigService } from '@nestjs/config';
+import { APP_GUARD } from '@nestjs/core';
+import type { NestExpressApplication } from '@nestjs/platform-express';
+import { Test } from '@nestjs/testing';
+import { ThrottlerGuard, ThrottlerModule } from '@nestjs/throttler';
+import supertest from 'supertest';
 
 import type { Database } from '../database/database.module';
 import { sealedAt, type Sealed } from '../crypto/seal';
@@ -41,7 +47,12 @@ import { SiemExportService } from './siem-export.service';
 import * as idpAdapter from './idp.adapter';
 import * as idpUrl from './idp.url';
 import { tokenHostForGraph, validateHttpsEndpointUrl } from './idp.url';
-import { idpInboundTracker } from '../common/throttle';
+import {
+  IDP_INBOUND_REQUESTS,
+  IDP_INBOUND_REQUESTS_PER_ADDRESS,
+  idpInboundTracker,
+  throttlers,
+} from '../common/throttle';
 import type { ConfluxNodeService } from '../conflux-node/conflux-node.service';
 import { WorkloadIdentityService } from './workload-identity.service';
 import {
@@ -1318,7 +1329,9 @@ describe('IdP enforcement retry after transient failure', () => {
         rekey: jest.fn(() => Promise.resolve()),
       } as unknown as RealmControlService,
       {} as JitService,
-      { record: jest.fn(() => Promise.resolve()) } as unknown as ControlEventsService,
+      {
+        record: jest.fn(() => Promise.resolve()),
+      } as unknown as ControlEventsService,
     );
 
     const signAndSend = (payload: Record<string, unknown>) => {
@@ -1774,7 +1787,11 @@ describe('IdP compileMapping/deleteMapping optimistic concurrency', () => {
       status: string;
       sourceIdpRuleId: null;
       updatedAt: Date;
-      spec: { bucket: string; defaultDeny: boolean; rules: Array<{ id: string }> };
+      spec: {
+        bucket: string;
+        defaultDeny: boolean;
+        rules: Array<{ id: string }>;
+      };
     } | null = null;
 
     let selects = 0;
@@ -2661,8 +2678,104 @@ describe('IdP safeHttpsFetch total wall-clock deadline', () => {
 
     await expect(
       idpUrl.safeHttpsFetch('https://1.1.1.1/slow-drip', { timeoutMs: 60 }),
-    ).rejects.toThrow();
+    ).rejects.toThrow(/timed out after 60ms/);
     expect(capturedSignal).toBeInstanceOf(AbortSignal);
     if (dripTimer) clearInterval(dripTimer);
+  });
+
+  it('bounds stalled DNS lookup within timeoutMs and cleans up the timer', async () => {
+    let dnsTimer: NodeJS.Timeout | undefined;
+    jest.spyOn(dns.promises, 'lookup').mockImplementation(
+      (() =>
+        new Promise((resolve) => {
+          dnsTimer = setTimeout(
+            () => resolve([{ address: '1.1.1.1', family: 4 }]),
+            300,
+          );
+          dnsTimer.unref();
+        })) as unknown as typeof dns.promises.lookup,
+    );
+    const httpsSpy = jest.spyOn(https, 'request').mockImplementation(() => {
+      throw new Error('should not issue HTTPS request after DNS timeout');
+    });
+
+    const start = Date.now();
+    await expect(
+      idpUrl.safeHttpsFetch('https://slow-dns.example.com/test', {
+        timeoutMs: 50,
+      }),
+    ).rejects.toThrow(/timed out after 50ms/);
+    expect(Date.now() - start).toBeLessThan(200);
+    expect(httpsSpy).not.toHaveBeenCalled();
+    if (dnsTimer) clearTimeout(dnsTimer);
+  });
+});
+
+describe('IdpInboundController ThrottlerGuard enforcement over HTTP', () => {
+  it('enforces 30/min per (address, connectorId), 60/min address ceiling, and zero bucket splitting on forged Bearer JWTs', async () => {
+    const moduleRef = await Test.createTestingModule({
+      imports: [ThrottlerModule.forRoot(throttlers())],
+      controllers: [IdpInboundController],
+      providers: [
+        { provide: APP_GUARD, useClass: ThrottlerGuard },
+        { provide: IdpService, useValue: { assertEnabled: () => undefined } },
+        {
+          provide: IdpEventsService,
+          useValue: {
+            ingestScimUser: () =>
+              Promise.resolve({ updatedLinks: 0, triggeredActions: 0 }),
+            handleWebhook: () => Promise.resolve({ handled: 0, actions: [] }),
+          },
+        },
+        {
+          provide: WorkloadIdentityService,
+          useValue: {
+            commission: () => Promise.resolve({}),
+            renew: () => Promise.resolve({}),
+          },
+        },
+      ],
+    }).compile();
+
+    const app = moduleRef.createNestApplication<NestExpressApplication>();
+    app.set('trust proxy', 1);
+    await app.init();
+
+    try {
+      const connA = '11111111-1111-4111-8111-111111111111';
+      const connB = '22222222-2222-4222-8222-222222222222';
+      const connC = '33333333-3333-4333-8333-333333333333';
+      const forgedJwt = (n: number) =>
+        `Bearer eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiJm${n}In0.sig${n}`;
+      const postScim = (connId: string, ip: string, n: number) =>
+        supertest(app.getHttpServer())
+          .post(`/idp/scim/${connId}/Users`)
+          .set('X-Forwarded-For', ip)
+          .set('Authorization', forgedJwt(n))
+          .send({ id: `u-${n}`, active: true });
+
+      // 30 requests with 30 distinct forged Bearer JWTs on connA exhaust connA's 30/min bucket (zero bucket splitting).
+      for (let i = 0; i < IDP_INBOUND_REQUESTS; i++) {
+        expect((await postScim(connA, '203.0.113.50', i)).status).not.toBe(429);
+      }
+      const overConnector = await postScim(connA, '203.0.113.50', 999);
+      expect(overConnector.status).toBe(429);
+      expect(overConnector.headers['retry-after']).toBeDefined();
+
+      // Another connector from the same address has its own 30/min bucket up to the 60/min address ceiling.
+      // Note: overConnector already counted 1 against the address ceiling (total 31 so far).
+      const remainingToCeiling =
+        IDP_INBOUND_REQUESTS_PER_ADDRESS - (IDP_INBOUND_REQUESTS + 1);
+      for (let i = 0; i < remainingToCeiling; i++) {
+        expect((await postScim(connB, '203.0.113.50', i)).status).not.toBe(429);
+      }
+      // 61st request from this address (even to a brand-new connectorId connC) hits the 60/min address ceiling!
+      const overAddress = await postScim(connC, '203.0.113.50', 1000);
+      expect(overAddress.status).toBe(429);
+      expect(overAddress.headers['retry-after-address']).toBeDefined();
+      expect(overAddress.headers['retry-after']).toBeUndefined();
+    } finally {
+      await app.close();
+    }
   });
 });
