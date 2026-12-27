@@ -526,22 +526,6 @@ export class RealmAccessService {
     return [...running, ...revokedOnly.filter((s) => !elsewhere.has(s))];
   }
 
-  /** Whether this person runs an active node other than `except`, in any realm. */
-  async runsNodeBesides(owner: string, except: string): Promise<boolean> {
-    const [row] = await this.db
-      .select({ id: nodes.id })
-      .from(nodes)
-      .where(
-        and(
-          eq(nodes.ownerSubject, owner),
-          eq(nodes.status, 'active'),
-          ne(nodes.id, except),
-        ),
-      )
-      .limit(1);
-    return !!row;
-  }
-
   /** Who made a service account, whose rule its hand-overs follow; null when it is gone. */
   async serviceAccountCreator(user: GuardianPrincipal): Promise<string | null> {
     if (!user.serviceAccountId) return null;

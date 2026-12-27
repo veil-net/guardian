@@ -124,8 +124,6 @@ describe('a node’s owner, as a manager gives it', () => {
       assertRealmAccess: jest.fn().mockResolvedValue(undefined),
       isServiceAccount: (u: GuardianPrincipal) => u.kind === 'service',
       serviceAccountCreator: jest.fn().mockResolvedValue('sub-mgr'),
-      // No one runs a node outside the manager's realms unless a test says so.
-      runsNodeBesides: jest.fn().mockResolvedValue(false),
       isAdmin: (u: GuardianPrincipal) => u === ADMIN,
       operatedRealmIds: jest.fn((u: GuardianPrincipal) =>
         Promise.resolve(
@@ -503,10 +501,6 @@ describe('a node’s owner, as a manager gives it', () => {
         return Promise.resolve(
           except === NODE_ID ? ['sub-mgr'] : ['sub-user-1', 'sub-mgr'],
         );
-      }),
-      runsNodeBesides: jest.fn(() => {
-        if (inTx) outerPoolCalledInTx = true;
-        return Promise.resolve(hasOtherActiveNode);
       }),
     };
 

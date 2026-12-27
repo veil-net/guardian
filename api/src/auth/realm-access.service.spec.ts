@@ -517,18 +517,6 @@ describe('RealmAccessService, its reads of nodes', () => {
     expect(nodesRead()[0].text).not.toMatch(/"nodes"."id" <>/);
   });
 
-  it('asks whether someone runs an active node besides one, in any realm', async () => {
-    await svc().runsNodeBesides('u-user-1', 'node-1');
-    const [read] = nodesRead();
-    expect(read.text).toMatch(/"nodes"."owner_subject" = \$\d+/);
-    expect(read.text).toMatch(/"nodes"."status" = \$\d+/);
-    expect(read.text).toMatch(/"nodes"."id" <> \$\d+/);
-    expect(read.text).not.toMatch(/"realms"/);
-    expect(read.values).toEqual(
-      expect.arrayContaining(['u-user-1', 'active', 'node-1']),
-    );
-  });
-
   it('reads the realms of someone’s running nodes for their agent, and of any for them', async () => {
     await svc().realmsOfNodesOwnedBy('u-user-1', true);
     expect(nodesRead()[0].text).toMatch(/"nodes"."status" = \$\d+/);
