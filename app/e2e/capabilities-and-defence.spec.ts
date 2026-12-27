@@ -72,7 +72,7 @@ test.describe("capabilities, Defence, split MCP agents, and self-sufficient dial
     expect(Date.parse(timedSent.postDataJSON().notAfter)).toBeGreaterThan(FIXTURE_NOW)
     await expect(addDialog).toHaveCount(0)
 
-    // CLI-discovered binding appears with Node CLI source badge and opens read-only drawer with CLI commands.
+    // CLI-discovered bindings (both host-defense and overlay active-defense) appear with Node CLI badge and exact CLI commands.
     if (!isMobile(page)) {
       const cliRow = list.locator("tr", { hasText: "cli-rdp-decoy" })
       await expect(cliRow).toBeVisible()
@@ -82,6 +82,16 @@ test.describe("capabilities, Defence, split MCP agents, and self-sufficient dial
       await expect(detail).toBeVisible()
       await expect(detail).toContainText("conflux host-defense")
       await expect(detail).toContainText("cli-rdp-decoy")
+      await page.keyboard.press("Escape")
+
+      const overlayRow = list.locator("tr", { hasText: "cli-freeze-ws-ops-02" })
+      await expect(overlayRow).toBeVisible()
+      await expect(overlayRow).toContainText("Node CLI")
+      await overlayRow.click()
+      const overlayDetail = page.locator("[data-slot=sheet-content]")
+      await expect(overlayDetail).toBeVisible()
+      await expect(overlayDetail).toContainText("conflux active-defense -kind freeze-egress")
+      await expect(overlayDetail).toContainText("conflux active-defense -delete -kind freeze-egress -suspect")
       await page.keyboard.press("Escape")
     }
 

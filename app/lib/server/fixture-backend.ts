@@ -1674,12 +1674,15 @@ function createFixtureBackend({ fresh = false }: FixtureStart = {}): FixtureBack
           source: "cli",
           managed: false,
           bindingId: cb.ruleId,
+          cliScope: "host",
+          cliInspectCmd: "conflux host-defense",
+          cliRemoveCmd: `conflux host-defense -remove ${cb.ruleId}`,
           status: "active",
           target: cb.dst,
           config: [
             { k: "Binding ID", v: cb.ruleId },
             { k: "Source", v: "Node CLI" },
-            ...(m ? [{ k: "Active connections", v: String(m.activeConnections) }] : []),
+            ...(m ? [{ k: "Node active connections", v: String(m.activeConnections) }] : []),
           ],
           notAfter: null,
           ttlLabel: "CLI-managed",
@@ -1706,6 +1709,8 @@ function createFixtureBackend({ fresh = false }: FixtureStart = {}): FixtureBack
             : `${unobserved} active CLI host-defence ${unobserved === 1 ? "binding" : "bindings"}`,
           source: "cli",
           managed: false,
+          cliScope: "host",
+          cliInspectCmd: "conflux host-defense",
           status: "active",
           target: "Host underlay",
           config: [
@@ -1723,7 +1728,40 @@ function createFixtureBackend({ fresh = false }: FixtureStart = {}): FixtureBack
           cliBindingCount: unobserved,
         })
       }
-      const bindings = [...guardianBindings, ...cliBindings]
+      const suspectNode = nodes.find((x) => x.id === "n-ws-ops-02")
+      const overlayCliBindings: ApiDefenceBinding[] =
+        suspectNode && (!allowed || allowed.has(suspectNode.realmId)) && (!realmFilter || realmFilter === "all" || realmFilter === suspectNode.realmId)
+          ? [
+              {
+                id: `cli-wire:${suspectNode.realmId}:freeze-egress:${suspectNode.anchorId}`,
+                nodeId: suspectNode.id,
+                nodeName: suspectNode.name,
+                realmId: suspectNode.realmId,
+                kind: "freeze-egress",
+                title: "CLI freeze egress (cli-freeze-ws-ops-02)",
+                source: "cli",
+                managed: false,
+                bindingId: "cli-freeze-ws-ops-02",
+                cliScope: "overlay",
+                cliInspectCmd: "conflux active-defense -kind freeze-egress",
+                cliRemoveCmd: `conflux active-defense -delete -kind freeze-egress -suspect ${suspectNode.anchorId}`,
+                status: "active",
+                target: "Egress frozen",
+                config: [
+                  { k: "Reason", v: "incident-42" },
+                  { k: "ICMP reply", v: "Silent drop" },
+                  { k: "Allowlist", v: "None" },
+                  { k: "Source", v: "Overlay CLI" },
+                ],
+                notAfter: new Date(now + 120 * 60_000).toISOString(),
+                ttlLabel: "Ends in 2h 0m",
+                ttlPct: 65,
+                catches24h: 0,
+                lastSeenAt: null,
+              },
+            ]
+          : []
+      const bindings = [...guardianBindings, ...overlayCliBindings, ...cliBindings]
 
       if (id === "protections") {
         const q = (query.get("q") ?? "").trim().toLowerCase()

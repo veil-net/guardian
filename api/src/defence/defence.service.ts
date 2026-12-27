@@ -16,9 +16,24 @@ import { DRIZZLE, type Database } from '../database/database.module';
 import {
   nodes,
   realmPolicies,
+  realms,
   refusalRecords,
   type RealmPolicyKind,
 } from '../database/schema';
+import {
+  CanaryAction,
+  MiragePersonaMix,
+  RedirectFallback,
+  TarpitMode,
+  type CanaryPolicyEntry,
+  type DNSPolicyEntry,
+  type FreezeEgressPolicyEntry,
+  type MiragePolicyEntry,
+  type RedirectPolicyEntry,
+  type TarpitPolicyEntry,
+} from '../anchor/gen/anchor/v1/node';
+import type { AdminNodeClient } from '../observability/admin-node.client';
+import { AdminNodeService } from '../observability/admin-node.service';
 import { PrometheusClient } from '../observability/prometheus.client';
 import { nodesMatcher } from '../observability/promql';
 import { DEFENSE_POLICY_KINDS } from '../policies/policy-wire';
@@ -33,6 +48,7 @@ export type DefenceMechanism =
   | 'freeze-egress';
 
 export type DefenceBindingSource = 'guardian' | 'cli';
+export type DefenceCliScope = 'host' | 'overlay';
 
 export interface NodeHostDefenseMetrics {
   bindings: number;
@@ -67,6 +83,9 @@ export interface DefenceBinding {
   source: DefenceBindingSource;
   managed: boolean;
   bindingId?: string;
+  cliScope?: DefenceCliScope;
+  cliInspectCmd?: string;
+  cliRemoveCmd?: string;
   status: 'active' | 'expiring';
   target: string;
   config: { k: string; v: string }[];
@@ -126,6 +145,25 @@ export const ACTIVE_DEFENSE_POLICY_REASONS = [
 const DAY_MS = 86_400_000;
 const EXPIRING_SOON_MS = 30 * 60_000;
 const MAX_CATCHES = 100;
+const WIRE_LIST_TIMEOUT_MS = 3_000;
+
+type OverlayWireKind =
+  'canary' | 'tarpit' | 'mirage' | 'freeze-egress' | 'redirect' | 'dns-canary';
+
+export interface LiveWireDefenseEntry {
+  realmId: string;
+  kind: Exclude<DefenceMechanism, 'host-defense'>;
+  wireKind: OverlayWireKind;
+  targetKey: string;
+  issuer: string;
+  since: Date | null;
+  notAfter: Date | null;
+  spec: Record<string, unknown>;
+  title?: string;
+  targetOverride?: string;
+  configOverride?: { k: string; v: string }[];
+  ruleIds: string[];
+}
 
 interface PolicyInput {
   id: string;
@@ -143,6 +181,7 @@ interface NodeInput {
   id: string;
   realmId: string;
   name: string;
+  anchorId?: string;
 }
 
 interface RefusalInput {
@@ -366,11 +405,13 @@ function actionOf(mechanism: DefenceMechanism, reason: string | null): string {
 interface RuleMaps {
   ruleKinds: Map<string, DefenceMechanism>;
   ruleOwners: Map<string, string>;
+  guardianFallbackKeys: Set<string>;
 }
 
 function buildRuleMaps(policies: readonly PolicyInput[]): RuleMaps {
   const ruleKinds = new Map<string, DefenceMechanism>();
   const ruleOwners = new Map<string, string>();
+  const guardianFallbackKeys = new Set<string>();
   const register = (p: PolicyInput, id: string) => {
     const kind = p.kind as DefenceMechanism;
     const kindKey = `${p.realmId}:${id}`;
@@ -392,6 +433,17 @@ function buildRuleMaps(policies: readonly PolicyInput[]): RuleMaps {
   };
   // `policies` arrives newest-first; keep the first entry on collision.
   for (const p of policies) {
+    if (p.kind === 'canary') {
+      if (!p.targetKey) {
+        guardianFallbackKeys.add(`${p.realmId}:canary:`);
+      } else if (p.targetNodeId) {
+        guardianFallbackKeys.add(`${p.realmId}:canary:${p.targetNodeId}`);
+      }
+    } else if (p.targetKey) {
+      guardianFallbackKeys.add(
+        `${p.realmId}:${p.kind}:${p.targetKey.toLowerCase()}`,
+      );
+    }
     if (typeof p.spec.id === 'string' && p.spec.id) register(p, p.spec.id);
     if (Array.isArray(p.spec.rules)) {
       for (const r of p.spec.rules as Record<string, unknown>[]) {
@@ -399,7 +451,7 @@ function buildRuleMaps(policies: readonly PolicyInput[]): RuleMaps {
       }
     }
   }
-  return { ruleKinds, ruleOwners };
+  return { ruleKinds, ruleOwners, guardianFallbackKeys };
 }
 
 interface RefusalCountRow {
@@ -424,17 +476,334 @@ interface CliBindingAccum {
   catches24h: number;
 }
 
+interface UnmatchedPolicyAccum {
+  realmId: string;
+  mechanism: DefenceMechanism;
+  nodeId: string;
+  peer: string | null;
+  ruleId: string | null;
+  reason: string | null;
+  destination: string | null;
+  lastSeenAtMs: number;
+  catches24h: number;
+}
+
 interface AggregatedRefusalCounts {
   byPolicyId: ReadonlyMap<string, number>;
   byScopeAndKind: ReadonlyMap<string, number>;
   byNode: ReadonlyMap<string, number>;
   cliBindings: readonly CliBindingAccum[];
+  unmatchedPolicyCatches: readonly UnmatchedPolicyAccum[];
   total: number;
 }
 
 function toTimestampMs(value: Date | string | null | undefined): number {
   if (!value) return 0;
   return value instanceof Date ? value.getTime() : Date.parse(value) || 0;
+}
+
+function nanosToDate(nanos: bigint | number | null | undefined): Date | null {
+  if (nanos === null || nanos === undefined) return null;
+  const big = typeof nanos === 'bigint' ? nanos : BigInt(Math.trunc(nanos));
+  if (big <= 0n) return null;
+  return new Date(Number(big / 1_000_000n));
+}
+
+function canaryActionName(action: CanaryAction): string {
+  switch (action) {
+    case CanaryAction.CANARY_ACTION_BLACKHOLE:
+      return 'blackhole';
+    case CanaryAction.CANARY_ACTION_BANNER:
+      return 'banner';
+    case CanaryAction.CANARY_ACTION_INTERACTIVE:
+      return 'interactive';
+    case CanaryAction.CANARY_ACTION_TARPIT:
+      return 'tarpit';
+    default:
+      return 'unspecified';
+  }
+}
+
+function tarpitModeName(mode: TarpitMode): string {
+  switch (mode) {
+    case TarpitMode.TARPIT_MODE_AUTO:
+      return 'auto';
+    case TarpitMode.TARPIT_MODE_LABREA:
+      return 'labrea';
+    case TarpitMode.TARPIT_MODE_TRICKLE:
+      return 'trickle';
+    case TarpitMode.TARPIT_MODE_HYBRID:
+      return 'hybrid';
+    default:
+      return '';
+  }
+}
+
+function miragePersonaName(mix: MiragePersonaMix): string {
+  switch (mix) {
+    case MiragePersonaMix.MIRAGE_PERSONA_MIX_MIXED:
+      return 'mixed';
+    case MiragePersonaMix.MIRAGE_PERSONA_MIX_LINUX:
+      return 'linux';
+    case MiragePersonaMix.MIRAGE_PERSONA_MIX_WINDOWS:
+      return 'windows';
+    default:
+      return '';
+  }
+}
+
+function redirectFallbackName(fallback: RedirectFallback): string {
+  switch (fallback) {
+    case RedirectFallback.REDIRECT_FALLBACK_DROP:
+      return 'drop';
+    case RedirectFallback.REDIRECT_FALLBACK_DECOY:
+      return 'decoy';
+    case RedirectFallback.REDIRECT_FALLBACK_TARPIT:
+      return 'tarpit';
+    default:
+      return 'drop';
+  }
+}
+
+function overlayCliCommands(
+  wireKind: OverlayWireKind,
+  kind: DefenceMechanism,
+  targetKey: string,
+): { inspect: string; remove?: string } {
+  const key = targetKey.trim();
+  if (wireKind === 'canary') {
+    return {
+      inspect: 'conflux canary',
+      remove: key
+        ? `conflux canary -delete -target ${key}`
+        : 'conflux canary -delete',
+    };
+  }
+  if (wireKind === 'dns-canary') {
+    return {
+      inspect: 'conflux dns',
+      remove: key
+        ? `conflux dns -delete -target ${key}`
+        : 'conflux dns -delete',
+    };
+  }
+  return {
+    inspect: `conflux active-defense -kind ${kind}`,
+    remove: key
+      ? `conflux active-defense -delete -kind ${kind} -suspect ${key}`
+      : undefined,
+  };
+}
+
+function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(
+      () => reject(new Error(`wire list timed out after ${ms}ms`)),
+      ms,
+    );
+    timer.unref();
+    promise.then(
+      (value) => {
+        clearTimeout(timer);
+        resolve(value);
+      },
+      (error: unknown) => {
+        clearTimeout(timer);
+        reject(error instanceof Error ? error : new Error(String(error)));
+      },
+    );
+  });
+}
+
+function mapWireEntries(
+  realmId: string,
+  now: Date,
+  canaries: readonly CanaryPolicyEntry[],
+  tarpits: readonly TarpitPolicyEntry[],
+  mirages: readonly MiragePolicyEntry[],
+  freezes: readonly FreezeEgressPolicyEntry[],
+  redirects: readonly RedirectPolicyEntry[],
+  dnsPolicies: readonly DNSPolicyEntry[],
+): LiveWireDefenseEntry[] {
+  const out: LiveWireDefenseEntry[] = [];
+  const live = (notAfter: Date | null) =>
+    !notAfter || notAfter.getTime() > now.getTime();
+
+  for (const e of canaries) {
+    const notAfter = nanosToDate(e.notAfterUnixNanos);
+    if (!live(notAfter)) continue;
+    const rules = (e.policy?.rules ?? []).map((r) => ({
+      id: r.id,
+      dstPrefix: r.dstPrefix,
+      proto: r.proto,
+      portMin: r.portMin,
+      portMax: r.portMax,
+      action: canaryActionName(r.action),
+      banner: r.banner,
+      autoQuarantine: r.autoQuarantine,
+      autoQuarantineTtlSec: r.autoQuarantineTtlSec,
+    }));
+    out.push({
+      realmId,
+      kind: 'canary',
+      wireKind: 'canary',
+      targetKey: e.target.trim(),
+      issuer: e.issuer.trim(),
+      since: nanosToDate(e.sinceUnixNanos),
+      notAfter,
+      spec: { rules },
+      ruleIds: rules.map((r) => r.id).filter(Boolean),
+    });
+  }
+
+  for (const e of tarpits) {
+    const notAfter = nanosToDate(e.notAfterUnixNanos);
+    if (!live(notAfter)) continue;
+    const p = e.policy;
+    const spec: Record<string, unknown> = p
+      ? {
+          id: p.id,
+          dstPrefix: p.dstPrefix,
+          portMin: p.portMin,
+          portMax: p.portMax,
+          windowSize: p.windowSize,
+          banner: p.banner,
+          trickleIntervalMs: p.trickleIntervalMs,
+          mode: tarpitModeName(p.mode),
+          jitterPct: p.jitterPct,
+        }
+      : {};
+    out.push({
+      realmId,
+      kind: 'tarpit',
+      wireKind: 'tarpit',
+      targetKey: e.suspect.trim(),
+      issuer: e.issuer.trim(),
+      since: nanosToDate(e.sinceUnixNanos),
+      notAfter,
+      spec,
+      ruleIds: p?.id ? [p.id] : [],
+    });
+  }
+
+  for (const e of mirages) {
+    const notAfter = nanosToDate(e.notAfterUnixNanos);
+    if (!live(notAfter)) continue;
+    const p = e.policy;
+    const spec: Record<string, unknown> = p
+      ? {
+          id: p.id,
+          prefixes: p.prefixes,
+          ports: p.ports,
+          banners: p.banners,
+          densityPct: p.densityPct,
+          personaMix: miragePersonaName(p.personaMix),
+          dnsZone: p.dnsZone,
+        }
+      : {};
+    out.push({
+      realmId,
+      kind: 'mirage',
+      wireKind: 'mirage',
+      targetKey: e.suspect.trim(),
+      issuer: e.issuer.trim(),
+      since: nanosToDate(e.sinceUnixNanos),
+      notAfter,
+      spec,
+      ruleIds: p?.id ? [p.id] : [],
+    });
+  }
+
+  for (const e of freezes) {
+    const notAfter = nanosToDate(e.notAfterUnixNanos);
+    if (!live(notAfter)) continue;
+    const p = e.policy;
+    const spec: Record<string, unknown> = p
+      ? {
+          id: p.id,
+          reason: p.reason,
+          sendIcmp: p.sendIcmp,
+          allowPrefixes: p.allowPrefixes,
+        }
+      : {};
+    out.push({
+      realmId,
+      kind: 'freeze-egress',
+      wireKind: 'freeze-egress',
+      targetKey: e.suspect.trim(),
+      issuer: e.issuer.trim(),
+      since: nanosToDate(e.sinceUnixNanos),
+      notAfter,
+      spec,
+      ruleIds: p?.id ? [p.id] : [],
+    });
+  }
+
+  for (const e of redirects) {
+    const notAfter = nanosToDate(e.notAfterUnixNanos);
+    if (!live(notAfter)) continue;
+    const p = e.policy;
+    const rules = (p?.rules ?? []).map((r) => ({
+      id: r.id,
+      dstPrefix: r.dstPrefix,
+      proto: r.proto,
+      portMin: r.portMin,
+      portMax: r.portMax,
+      honeypotAddr: r.honeypotAddr,
+      honeypotPort: r.honeypotPort,
+      fallback: redirectFallbackName(r.fallback),
+    }));
+    out.push({
+      realmId,
+      kind: 'redirect',
+      wireKind: 'redirect',
+      targetKey: e.suspect.trim(),
+      issuer: e.issuer.trim(),
+      since: nanosToDate(e.sinceUnixNanos),
+      notAfter,
+      spec: { id: p?.id ?? '', rules },
+      ruleIds: [p?.id ?? '', ...rules.map((r) => r.id)].filter(Boolean),
+    });
+  }
+
+  for (const e of dnsPolicies) {
+    const notAfter = nanosToDate(e.notAfterUnixNanos);
+    if (!live(notAfter)) continue;
+    const p = e.policy;
+    if (!p) continue;
+    const canaryRecords = p.records.filter((r) => r.canary);
+    const canarySinkholes = p.sinkholes.filter((s) => s.canary);
+    if (canaryRecords.length === 0 && canarySinkholes.length === 0) continue;
+    const names = [
+      ...canaryRecords.map((r) => r.name),
+      ...canarySinkholes.map((s) => s.domain),
+    ].filter(Boolean);
+    const configOverride: { k: string; v: string }[] = [
+      { k: 'Policy ID', v: p.id || 'dns' },
+      { k: 'Canary records', v: String(canaryRecords.length) },
+      { k: 'Canary sinkholes', v: String(canarySinkholes.length) },
+    ];
+    out.push({
+      realmId,
+      kind: 'canary',
+      wireKind: 'dns-canary',
+      targetKey: e.target.trim(),
+      issuer: e.issuer.trim(),
+      since: nanosToDate(e.sinceUnixNanos),
+      notAfter,
+      spec: { id: p.id },
+      title: p.id ? `DNS canary (${p.id})` : 'DNS canary',
+      targetOverride: names.join(', ') || 'DNS canary',
+      configOverride,
+      ruleIds: [
+        p.id,
+        ...canaryRecords.map((r) => r.name),
+        ...canarySinkholes.map((s) => s.id),
+      ].filter(Boolean),
+    });
+  }
+
+  return out;
 }
 
 function aggregateRefusalCounts(
@@ -445,7 +814,53 @@ function aggregateRefusalCounts(
   const byScopeAndKind = new Map<string, number>();
   const byNode = new Map<string, number>();
   const cliMap = new Map<string, CliBindingAccum>();
+  const unmatchedMap = new Map<string, UnmatchedPolicyAccum>();
   let total = 0;
+
+  const recordUnmatched = (
+    row: RefusalCountRow,
+    mech: DefenceMechanism,
+    count: number,
+  ) => {
+    const ruleId = row.ruleId?.trim() || null;
+    const peer = row.peer?.trim() || null;
+    const isDnsCanary = row.reason === 'dns-canary';
+    const bucketKind = isDnsCanary ? 'dns-canary' : mech;
+    const targetKey = isDnsCanary
+      ? (peer?.toLowerCase() ?? row.nodeId)
+      : mech === 'canary'
+        ? row.nodeId
+        : (peer?.toLowerCase() ?? row.nodeId);
+    const key = `${row.realmId}:${bucketKind}:${targetKey}:${ruleId ?? ''}`;
+    const rowTs = toTimestampMs(row.lastSeenAt);
+    const existing = unmatchedMap.get(key);
+    if (existing) {
+      existing.catches24h += count;
+      if (rowTs >= existing.lastSeenAtMs) {
+        existing.lastSeenAtMs = rowTs;
+        if (row.reason) existing.reason = row.reason;
+        if (row.destination) existing.destination = row.destination;
+      } else {
+        if (!existing.reason && row.reason) existing.reason = row.reason;
+        if (!existing.destination && row.destination) {
+          existing.destination = row.destination;
+        }
+      }
+    } else {
+      unmatchedMap.set(key, {
+        realmId: row.realmId,
+        mechanism: mech,
+        nodeId: row.nodeId,
+        peer,
+        ruleId,
+        reason: row.reason ?? null,
+        destination: row.destination ?? null,
+        lastSeenAtMs: rowTs,
+        catches24h: count,
+      });
+    }
+  };
+
   for (const row of rows) {
     const mechanism = mechanismOfRefusal(row, maps.ruleKinds);
     const count = Number(row.count ?? 0);
@@ -496,15 +911,26 @@ function aggregateRefusalCounts(
               : undefined;
         if (ownerId) {
           byPolicyId.set(ownerId, (byPolicyId.get(ownerId) ?? 0) + count);
+        } else {
+          recordUnmatched(row, ownerMech, count);
         }
       } else if (ownerMech === 'canary') {
         const nk = `${row.realmId}:canary:${row.nodeId}`;
         const rk = `${row.realmId}:canary:`;
+        const matchedGuardian =
+          maps.guardianFallbackKeys.has(nk) ||
+          maps.guardianFallbackKeys.has(rk);
         byScopeAndKind.set(nk, (byScopeAndKind.get(nk) ?? 0) + count);
         byScopeAndKind.set(rk, (byScopeAndKind.get(rk) ?? 0) + count);
+        if (!matchedGuardian) {
+          recordUnmatched(row, ownerMech, count);
+        }
       } else if (row.peer) {
         const pk = `${row.realmId}:${ownerMech}:${row.peer.toLowerCase()}`;
         byScopeAndKind.set(pk, (byScopeAndKind.get(pk) ?? 0) + count);
+        if (!maps.guardianFallbackKeys.has(pk)) {
+          recordUnmatched(row, ownerMech, count);
+        }
       }
     }
     byNode.set(row.nodeId, (byNode.get(row.nodeId) ?? 0) + count);
@@ -515,6 +941,7 @@ function aggregateRefusalCounts(
     byScopeAndKind,
     byNode,
     cliBindings: [...cliMap.values()],
+    unmatchedPolicyCatches: [...unmatchedMap.values()],
     total,
   };
 }
@@ -525,8 +952,19 @@ export function buildDefenceBindings(
   counts: AggregatedRefusalCounts,
   now = new Date(),
   hostDefenseByNode: Record<string, NodeHostDefenseMetrics> = {},
+  liveWireEntries: readonly LiveWireDefenseEntry[] = [],
+  guardianDnsKeys: ReadonlySet<string> = new Set(),
 ): DefenceBinding[] {
   const nodeById = new Map(nodeRows.map((n) => [n.id, n]));
+  const nodeByAnchorId = new Map<string, NodeInput>();
+  for (const n of nodeRows) {
+    if (n.anchorId) nodeByAnchorId.set(n.anchorId.toLowerCase(), n);
+  }
+
+  const guardianKeys = new Set<string>(guardianDnsKeys);
+  for (const p of policies) {
+    guardianKeys.add(`${p.realmId}:${p.kind}:${p.targetKey.toLowerCase()}`);
+  }
 
   const guardianBindings: DefenceBinding[] = policies.map((p) => {
     const kind = p.kind as DefenceMechanism;
@@ -566,6 +1004,160 @@ export function buildDefenceBindings(
     };
   });
 
+  // Deduplicate live wire entries against active Guardian policies, and consume matching unmatched catches.
+  // Specific-target entries (`targetKey !== ''`) consume catches ahead of realm-wide (`targetKey === ''`).
+  const unmatched = counts.unmatchedPolicyCatches;
+  const consumedUnmatched = new Set<number>();
+  const overlayBindings: DefenceBinding[] = [];
+  const orderedWire = [...liveWireEntries].sort(
+    (a, b) => (a.targetKey ? 0 : 1) - (b.targetKey ? 0 : 1),
+  );
+  for (const e of orderedWire) {
+    const dedupeKey = `${e.realmId}:${e.wireKind}:${e.targetKey.toLowerCase()}`;
+    if (guardianKeys.has(dedupeKey)) continue;
+    const node = e.targetKey
+      ? nodeByAnchorId.get(e.targetKey.toLowerCase())
+      : undefined;
+    const ttl = formatTtl(e.notAfter, e.since ?? now, now);
+    const built = buildConfigRows(e.kind, e.spec);
+    const cmds = overlayCliCommands(e.wireKind, e.kind, e.targetKey);
+    const targetKeyLower = e.targetKey.toLowerCase();
+    const ruleIdSet = new Set(e.ruleIds);
+    let catches24h = 0;
+    let lastSeenAtMs = 0;
+    unmatched.forEach((u, idx) => {
+      if (consumedUnmatched.has(idx)) return;
+      if (u.realmId !== e.realmId) return;
+      if (e.wireKind === 'dns-canary') {
+        if (u.reason !== 'dns-canary') return;
+        const targetMatches =
+          !targetKeyLower || u.peer?.toLowerCase() === targetKeyLower;
+        if (!targetMatches) return;
+      } else if (e.kind === 'canary') {
+        if (u.mechanism !== 'canary' || u.reason === 'dns-canary') return;
+        const targetMatches = !targetKeyLower || (node && u.nodeId === node.id);
+        if (!targetMatches) return;
+      } else {
+        if (u.mechanism !== e.kind) return;
+        if (!targetKeyLower || u.peer?.toLowerCase() !== targetKeyLower) {
+          return;
+        }
+      }
+      if (u.ruleId && ruleIdSet.size > 0 && !ruleIdSet.has(u.ruleId)) return;
+      consumedUnmatched.add(idx);
+      catches24h += u.catches24h;
+      if (u.lastSeenAtMs > lastSeenAtMs) lastSeenAtMs = u.lastSeenAtMs;
+    });
+    const config: { k: string; v: string }[] = [
+      ...(e.configOverride ?? built.config),
+      { k: 'Source', v: 'Overlay CLI' },
+    ];
+    if (e.issuer) config.push({ k: 'Issuer', v: e.issuer.slice(0, 16) });
+    const ruleLabel = e.ruleIds[0] || e.targetKey.slice(0, 12) || 'realm-wide';
+    const title = e.title ?? `CLI ${e.kind.replace('-', ' ')} (${ruleLabel})`;
+    overlayBindings.push({
+      id: `cli-wire:${e.realmId}:${e.wireKind}:${e.targetKey || 'realm'}`,
+      nodeId: node?.id ?? '',
+      nodeName:
+        node?.name ?? (e.targetKey ? e.targetKey.slice(0, 12) : 'Realm-wide'),
+      realmId: e.realmId,
+      kind: e.kind,
+      title,
+      source: 'cli',
+      managed: false,
+      bindingId: e.ruleIds[0] || e.targetKey || undefined,
+      cliScope: 'overlay',
+      cliInspectCmd: cmds.inspect,
+      ...(cmds.remove ? { cliRemoveCmd: cmds.remove } : {}),
+      status: ttl.expiring ? 'expiring' : 'active',
+      target: e.targetOverride ?? built.target,
+      config,
+      notAfter: e.notAfter ? e.notAfter.toISOString() : null,
+      ttlLabel: ttl.label,
+      ttlPct: ttl.pct,
+      catches24h,
+      lastSeenAt: lastSeenAtMs ? new Date(lastSeenAtMs).toISOString() : null,
+    });
+  }
+
+  // Fallback: surface unmatched stage='policy' catches when the admin node was offline or the CLI rule expired within 24h.
+  unmatched.forEach((u, idx) => {
+    if (consumedUnmatched.has(idx)) return;
+    // Never misclassify hits from a Guardian-owned `kind = 'dns'` policy as CLI DNS canaries.
+    if (u.reason === 'dns-canary') {
+      const peerKey = u.peer?.toLowerCase() ?? '';
+      if (
+        guardianDnsKeys.has(`${u.realmId}:dns-canary:`) ||
+        (peerKey && guardianDnsKeys.has(`${u.realmId}:dns-canary:${peerKey}`))
+      ) {
+        return;
+      }
+    }
+    const wireKind: OverlayWireKind =
+      u.reason === 'dns-canary'
+        ? 'dns-canary'
+        : u.mechanism === 'host-defense'
+          ? 'canary'
+          : u.mechanism;
+    const kind: DefenceMechanism =
+      u.mechanism === 'host-defense' ? 'canary' : u.mechanism;
+    const isDnsCanary = u.reason === 'dns-canary';
+    const targetNode =
+      isDnsCanary || kind !== 'canary'
+        ? u.peer
+          ? nodeByAnchorId.get(u.peer.toLowerCase())
+          : undefined
+        : nodeById.get(u.nodeId);
+    const targetKey =
+      isDnsCanary || kind !== 'canary'
+        ? (u.peer ?? '')
+        : (targetNode?.anchorId ?? '');
+    const cmds = overlayCliCommands(wireKind, kind, targetKey);
+    // For observed-only canary/dns-canary hits, refusal_records cannot distinguish realm-wide vs
+    // per-target policies, so omit the delete command and keep inspect-only.
+    const safeRemoveCmd =
+      wireKind === 'canary' || wireKind === 'dns-canary'
+        ? undefined
+        : cmds.remove;
+    const ruleLabel =
+      u.ruleId || u.peer?.slice(0, 12) || targetNode?.name || 'rule';
+    overlayBindings.push({
+      id: `cli-obs:${u.realmId}:${wireKind}:${targetKey || u.nodeId}:${u.ruleId ?? ''}`,
+      nodeId:
+        targetNode?.id ?? (kind === 'canary' && !isDnsCanary ? u.nodeId : ''),
+      nodeName:
+        targetNode?.name ??
+        (u.peer
+          ? u.peer.slice(0, 12)
+          : (nodeById.get(u.nodeId)?.name ?? u.nodeId.slice(0, 8))),
+      realmId: u.realmId,
+      kind,
+      title: isDnsCanary
+        ? `CLI DNS canary (${ruleLabel})`
+        : `CLI ${kind.replace('-', ' ')} (${ruleLabel})`,
+      source: 'cli',
+      managed: false,
+      bindingId: u.ruleId ?? (targetKey || undefined),
+      cliScope: 'overlay',
+      cliInspectCmd: cmds.inspect,
+      ...(safeRemoveCmd ? { cliRemoveCmd: safeRemoveCmd } : {}),
+      status: 'active',
+      target: u.destination ?? 'Overlay policy',
+      config: [
+        ...(u.ruleId ? [{ k: 'Rule ID', v: u.ruleId }] : []),
+        ...(u.reason ? [{ k: 'Reason', v: u.reason }] : []),
+        { k: 'Source', v: 'Observed via CLI' },
+      ],
+      notAfter: null,
+      ttlLabel: 'Observed via CLI',
+      ttlPct: 100,
+      catches24h: u.catches24h,
+      lastSeenAt: u.lastSeenAtMs
+        ? new Date(u.lastSeenAtMs).toISOString()
+        : null,
+    });
+  });
+
   const observedCountByNode = new Map<string, number>();
   const cliBindings: DefenceBinding[] = counts.cliBindings.map((cb) => {
     const node = nodeById.get(cb.nodeId);
@@ -596,6 +1188,11 @@ export function buildDefenceBindings(
       source: 'cli',
       managed: false,
       bindingId: cb.ruleId,
+      cliScope: 'host',
+      cliInspectCmd: 'conflux host-defense',
+      cliRemoveCmd: cb.ruleId
+        ? `conflux host-defense -remove ${cb.ruleId}`
+        : undefined,
       status: 'active',
       target: cb.destination ?? 'Host underlay',
       config,
@@ -633,6 +1230,8 @@ export function buildDefenceBindings(
           : `${unobserved} active CLI host-defence ${noun}`,
       source: 'cli',
       managed: false,
+      cliScope: 'host',
+      cliInspectCmd: 'conflux host-defense',
       status: 'active',
       target: 'Host underlay',
       config: [
@@ -654,7 +1253,7 @@ export function buildDefenceBindings(
     });
   }
 
-  return [...guardianBindings, ...cliBindings];
+  return [...guardianBindings, ...overlayBindings, ...cliBindings];
 }
 
 export function buildDefenceOverview(
@@ -665,6 +1264,8 @@ export function buildDefenceOverview(
   aggregatedCounts?: AggregatedRefusalCounts,
   precomputedMaps?: RuleMaps,
   hostDefenseByNode: Record<string, NodeHostDefenseMetrics> = {},
+  liveWireEntries: readonly LiveWireDefenseEntry[] = [],
+  guardianDnsKeys: ReadonlySet<string> = new Set(),
 ): DefenceOverview {
   const nodeById = new Map(nodeRows.map((n) => [n.id, n]));
   const maps = precomputedMaps ?? buildRuleMaps(policies);
@@ -712,6 +1313,8 @@ export function buildDefenceOverview(
     counts,
     now,
     hostDefenseByNode,
+    liveWireEntries,
+    guardianDnsKeys,
   );
 
   return {
@@ -728,7 +1331,54 @@ export class DefenceService {
   constructor(
     @Inject(DRIZZLE) private readonly db: Database,
     @Optional() private readonly prometheus?: PrometheusClient,
+    @Optional() private readonly adminNodes?: AdminNodeService,
   ) {}
+
+  private async queryLiveWireDefenseForRealm(
+    realmId: string,
+    client: AdminNodeClient,
+    now: Date,
+  ): Promise<LiveWireDefenseEntry[]> {
+    const settled = await Promise.allSettled([
+      withTimeout(client.listCanaries(), WIRE_LIST_TIMEOUT_MS),
+      withTimeout(client.listTarpits(), WIRE_LIST_TIMEOUT_MS),
+      withTimeout(client.listMirages(), WIRE_LIST_TIMEOUT_MS),
+      withTimeout(client.listFreezeEgresses(), WIRE_LIST_TIMEOUT_MS),
+      withTimeout(client.listRedirects(), WIRE_LIST_TIMEOUT_MS),
+      withTimeout(client.listDnsPolicies(), WIRE_LIST_TIMEOUT_MS),
+    ]);
+    const entries = <T>(idx: number): T[] => {
+      const r = settled[idx];
+      return r?.status === 'fulfilled'
+        ? ((r.value as { entries?: T[] })?.entries ?? [])
+        : [];
+    };
+    return mapWireEntries(
+      realmId,
+      now,
+      entries<CanaryPolicyEntry>(0),
+      entries<TarpitPolicyEntry>(1),
+      entries<MiragePolicyEntry>(2),
+      entries<FreezeEgressPolicyEntry>(3),
+      entries<RedirectPolicyEntry>(4),
+      entries<DNSPolicyEntry>(5),
+    );
+  }
+
+  private async queryLiveWireDefense(
+    realmIds: readonly string[],
+    now: Date,
+  ): Promise<LiveWireDefenseEntry[]> {
+    if (!this.adminNodes || realmIds.length === 0) return [];
+    const results = await Promise.allSettled(
+      realmIds.map(async (realmId) => {
+        const client = this.adminNodes!.adminNodeFor(realmId);
+        if (!client) return [];
+        return this.queryLiveWireDefenseForRealm(realmId, client, now);
+      }),
+    );
+    return results.flatMap((r) => (r.status === 'fulfilled' ? r.value : []));
+  }
 
   private async queryHostDefenseMetrics(
     nodeIds: readonly string[],
@@ -775,6 +1425,8 @@ export class DefenceService {
     refusalRows: RefusalInput[];
     countRows: RefusalCountRow[];
     hostDefenseByNode: Record<string, NodeHostDefenseMetrics>;
+    liveWireEntries: LiveWireDefenseEntry[];
+    guardianDnsKeys: Set<string>;
     maps: RuleMaps;
     aggregated: AggregatedRefusalCounts;
   }> {
@@ -827,6 +1479,7 @@ export class DefenceService {
           id: nodes.id,
           realmId: nodes.realmId,
           name: nodes.name,
+          anchorId: nodes.anchorId,
         })
         .from(nodes)
         .where(and(...nodeCond)),
@@ -861,7 +1514,7 @@ export class DefenceService {
           count: sql<number>`coalesce(sum(${refusalRecords.count}), 0)::bigint`,
           destination: sql<
             string | null
-          >`(array_agg(${refusalRecords.destination} order by ${refusalRecords.startTime} desc) filter (where ${refusalRecords.stage} = 'host_defense' and ${refusalRecords.destination} is not null))[1]`,
+          >`(array_agg(${refusalRecords.destination} order by ${refusalRecords.startTime} desc) filter (where (${refusalRecords.stage} = 'host_defense' or ${refusalRecords.stage} = 'policy') and ${refusalRecords.destination} is not null))[1]`,
           lastSeenAt: sql<Date | null>`max(${refusalRecords.startTime})`,
         })
         .from(refusalRecords)
@@ -876,6 +1529,78 @@ export class DefenceService {
         ),
     ]);
 
+    let wireRealmIds: string[] = [];
+    const guardianDnsKeys = new Set<string>();
+    if (this.adminNodes) {
+      const dnsCond: SQL[] = [
+        eq(realmPolicies.status, 'active'),
+        eq(realmPolicies.kind, 'dns'),
+        or(isNull(realmPolicies.notAfter), gt(realmPolicies.notAfter, now))!,
+      ];
+      if (readableRealms) {
+        dnsCond.push(inArray(realmPolicies.realmId, readableRealms));
+        wireRealmIds = [...readableRealms];
+      }
+      const [activeRealmResult, dnsPolicyResult] = await Promise.allSettled([
+        readableRealms
+          ? Promise.resolve([] as { id: string }[])
+          : this.db
+              .select({ id: realms.id })
+              .from(realms)
+              .where(eq(realms.status, 'active')),
+        this.db
+          .select({
+            realmId: realmPolicies.realmId,
+            targetKey: realmPolicies.targetKey,
+          })
+          .from(realmPolicies)
+          .where(and(...dnsCond)),
+      ]);
+      const activeRealmRows =
+        activeRealmResult.status === 'fulfilled' ? activeRealmResult.value : [];
+      const dnsOwnershipKnown = dnsPolicyResult.status === 'fulfilled';
+      const dnsPolicyRows = dnsOwnershipKnown ? dnsPolicyResult.value : [];
+      if (!readableRealms) {
+        wireRealmIds =
+          activeRealmRows.length > 0
+            ? activeRealmRows.map((r) => r.id)
+            : [
+                ...new Set([
+                  ...nodeRows.map((n) => n.realmId),
+                  ...policyRows.map((p) => p.realmId),
+                ]),
+              ];
+      }
+      for (const dp of dnsPolicyRows) {
+        guardianDnsKeys.add(
+          `${dp.realmId}:dns-canary:${dp.targetKey.toLowerCase()}`,
+        );
+      }
+
+      const [hostDefenseByNode, rawWireEntries] = await Promise.all([
+        this.queryHostDefenseMetrics(nodeRows.map((n) => n.id)),
+        this.queryLiveWireDefense(wireRealmIds, now),
+      ]);
+      // Fail closed if Guardian DNS ownership could not be queried: do not misclassify DNS entries as CLI.
+      const liveWireEntries = dnsOwnershipKnown
+        ? rawWireEntries
+        : rawWireEntries.filter((e) => e.wireKind !== 'dns-canary');
+      const maps = buildRuleMaps(policyRows);
+      const aggregated = aggregateRefusalCounts(countRows, maps);
+      return {
+        now,
+        policyRows,
+        nodeRows,
+        refusalRows,
+        countRows,
+        hostDefenseByNode,
+        liveWireEntries,
+        guardianDnsKeys,
+        maps,
+        aggregated,
+      };
+    }
+
     const hostDefenseByNode = await this.queryHostDefenseMetrics(
       nodeRows.map((n) => n.id),
     );
@@ -888,6 +1613,8 @@ export class DefenceService {
       refusalRows,
       countRows,
       hostDefenseByNode,
+      liveWireEntries: [],
+      guardianDnsKeys,
       maps,
       aggregated,
     };
@@ -913,6 +1640,8 @@ export class DefenceService {
       state.aggregated,
       state.maps,
       state.hostDefenseByNode,
+      state.liveWireEntries,
+      state.guardianDnsKeys,
     );
   }
 
@@ -947,6 +1676,8 @@ export class DefenceService {
       state.aggregated,
       state.now,
       state.hostDefenseByNode,
+      state.liveWireEntries,
+      state.guardianDnsKeys,
     );
 
     const q = query.q?.trim().toLowerCase() ?? '';

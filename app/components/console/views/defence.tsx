@@ -694,7 +694,7 @@ function DefenceProtectionsInner() {
     <Page className="flex-1">
       <PageHeader
         title="Protections"
-        description="Manage persistent or time-bounded Guardian protections and view discovered CLI host-defence bindings."
+        description="Manage persistent or time-bounded Guardian protections and view auto-discovered host and active-defence CLI rules."
         scope={<RealmScope place="page" />}
       >
         {g.can.defenseWrite && realmId && (
@@ -865,7 +865,7 @@ function DefenceProtectionsInner() {
                 <TableRows animateKey={`${currentPage}|${pageSize}|${resetKey}`}>
                   {items.map((b) => {
                     const deletable = canDeleteBinding(b)
-                    const legacyTimed = b.source === "guardian" && b.notAfter !== null
+                    const hasExpiry = b.notAfter !== null
                     return (
                       <TableRow key={b.id} {...rowOpenProps(() => setSelected(b))}>
                         <TableCell className={tableCell}>
@@ -893,10 +893,10 @@ function DefenceProtectionsInner() {
                         <TableCell className={cn(tableCell, "font-mono text-xs")}>{b.target}</TableCell>
                         <TableCell className={tableCell}>
                           <div className="flex flex-wrap items-center gap-2">
-                            <Badge variant="outline" className={toneBadge[legacyTimed && b.status === "expiring" ? "warn" : "ok"]}>
-                              {legacyTimed && b.status === "expiring" ? "Expiring" : "Active"}
+                            <Badge variant="outline" className={toneBadge[hasExpiry && b.status === "expiring" ? "warn" : "ok"]}>
+                              {hasExpiry && b.status === "expiring" ? "Expiring" : "Active"}
                             </Badge>
-                            {legacyTimed && (
+                            {hasExpiry && (
                               <span className="text-xs text-muted-foreground">{b.ttlLabel}</span>
                             )}
                           </div>
@@ -1051,9 +1051,13 @@ function ProtectionDetailSheet({
   const g = useConsole()
   const extend = useExtendPolicy(binding.realmId)
   const isCli = binding.source === "cli"
-  const inspectCmd = "conflux host-defense"
-  const removeCmd = binding.bindingId ? `conflux host-defense -remove ${binding.bindingId}` : null
-  const legacyTimed = !isCli && binding.notAfter !== null
+  const isOverlayCli = isCli && binding.cliScope === "overlay"
+  const inspectCmd = binding.cliInspectCmd ?? "conflux host-defense"
+  const removeCmd =
+    binding.cliRemoveCmd ??
+    (!isOverlayCli && binding.bindingId ? `conflux host-defense -remove ${binding.bindingId}` : null)
+  const hasExpiry = binding.notAfter !== null
+  const canExtend = canDelete && !isCli && hasExpiry
 
   async function onExtend() {
     if (!binding.notAfter) return
@@ -1089,10 +1093,10 @@ function ProtectionDetailSheet({
             <div>
               <dt className="text-muted-foreground">Status</dt>
               <dd className="mt-0.5 flex items-center gap-2">
-                <Badge variant="outline" className={toneBadge[legacyTimed && binding.status === "expiring" ? "warn" : "ok"]}>
-                  {legacyTimed && binding.status === "expiring" ? "Expiring" : "Active"}
+                <Badge variant="outline" className={toneBadge[hasExpiry && binding.status === "expiring" ? "warn" : "ok"]}>
+                  {hasExpiry && binding.status === "expiring" ? "Expiring" : "Active"}
                 </Badge>
-                {legacyTimed && <span className="text-muted-foreground">{binding.ttlLabel}</span>}
+                {hasExpiry && <span className="text-muted-foreground">{binding.ttlLabel}</span>}
               </dd>
             </div>
             <div>
@@ -1116,11 +1120,22 @@ function ProtectionDetailSheet({
           {isCli && (
             <div className="flex flex-col gap-2.5 border p-3">
               <p className="text-xs/relaxed text-muted-foreground">
-                This binding is configured directly on the node host via CLI and is read-only in Guardian. Run these commands on{" "}
-                <span className="font-mono text-foreground">{binding.nodeName}</span> to inspect or remove it.
+                {isOverlayCli ? (
+                  <>
+                    This active-defence policy was published directly on the overlay via CLI and is read-only in Guardian.
+                    Run these commands with a control credential to inspect or remove it.
+                  </>
+                ) : (
+                  <>
+                    This binding is configured directly on the node host via CLI and is read-only in Guardian. Run these commands on{" "}
+                    <span className="font-mono text-foreground">{binding.nodeName}</span> to inspect or remove it.
+                  </>
+                )}
               </p>
               <div className="space-y-1">
-                <span className="text-xs font-medium text-muted-foreground">Inspect bindings</span>
+                <span className="text-xs font-medium text-muted-foreground">
+                  {isOverlayCli ? "Inspect policy" : "Inspect bindings"}
+                </span>
                 <div className="relative">
                   <CodeBlock lines={[inspectCmd]} className="pr-10 text-xs" />
                   <CopyButton value={inspectCmd} label="Copy inspect command" className="absolute top-1.5 right-1.5 dark" />
@@ -1128,7 +1143,9 @@ function ProtectionDetailSheet({
               </div>
               {removeCmd && (
                 <div className="space-y-1">
-                  <span className="text-xs font-medium text-muted-foreground">Remove binding</span>
+                  <span className="text-xs font-medium text-muted-foreground">
+                    {isOverlayCli ? "Delete policy" : "Remove binding"}
+                  </span>
                   <div className="relative">
                     <CodeBlock lines={[removeCmd]} className="pr-10 text-xs" />
                     <CopyButton value={removeCmd} label="Copy remove command" className="absolute top-1.5 right-1.5 dark" />
@@ -1170,7 +1187,7 @@ function ProtectionDetailSheet({
 
         {canDelete && (
           <SheetFooter className="flex-row justify-end gap-2 border-t pt-3">
-            {legacyTimed && (
+            {canExtend && (
               <Button variant="outline" onClick={() => void onExtend()} disabled={extend.isPending}>
                 {extend.isPending ? "Extending…" : "Extend +1h"}
               </Button>

@@ -344,6 +344,8 @@ test("GET /defence/overview omits internal ruleId/peer and preserves seeded attr
   const cliOnly = api("GET", "/defence/protections", undefined, ADMIN, "source=cli")
   expect(cliOnly.status).toBe(200)
   expect(cliOnly.body.items.every((b: { source: string; managed: boolean }) => b.source === "cli" && !b.managed)).toBe(true)
+  expect(cliOnly.body.items.some((b: { cliScope?: string }) => b.cliScope === "host")).toBe(true)
+  expect(cliOnly.body.items.some((b: { cliScope?: string; cliInspectCmd?: string }) => b.cliScope === "overlay" && b.cliInspectCmd === "conflux active-defense -kind freeze-egress")).toBe(true)
   const guardianOnly = api("GET", "/defence/protections", undefined, ADMIN, "source=guardian")
   expect(guardianOnly.status).toBe(200)
   expect(guardianOnly.body.items.every((b: { source: string; managed: boolean }) => b.source === "guardian" && b.managed)).toBe(true)

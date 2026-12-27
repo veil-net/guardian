@@ -6,6 +6,7 @@ import { read, retryUnlessAnswered } from "@/lib/query"
 
 export type DefenceMechanism = "canary" | "tarpit" | "mirage" | "host-defense" | "redirect" | "freeze-egress"
 export type DefenceBindingSource = "guardian" | "cli"
+export type DefenceCliScope = "host" | "overlay"
 export type DefenceSourceFilter = "all" | DefenceBindingSource
 export type DefenceProtectionSort = "catches_desc" | "catches_asc" | "title_asc" | "title_desc"
 
@@ -42,6 +43,9 @@ export interface ApiDefenceBinding {
   source: DefenceBindingSource
   managed: boolean
   bindingId?: string
+  cliScope?: DefenceCliScope
+  cliInspectCmd?: string
+  cliRemoveCmd?: string
   status: "active" | "expiring"
   target: string
   config: { k: string; v: string }[]

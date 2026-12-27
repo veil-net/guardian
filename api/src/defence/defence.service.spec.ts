@@ -1212,4 +1212,626 @@ describe('buildDefenceOverview', () => {
       hitsTotal: 0,
     });
   });
+
+  it('auto-discovers CLI overlay active-defense, canary, and DNS canary policies, deduplicates Guardian rows, attributes catches once, and scopes by realm', async () => {
+    const nowMs = Date.now();
+    const futureNanos = BigInt(nowMs + 2 * 3_600_000) * 1_000_000n;
+    const pastNanos = BigInt(nowMs - 60_000) * 1_000_000n;
+    const sinceNanos = BigInt(nowMs - 3_600_000) * 1_000_000n;
+
+    const guardianPolicies = [
+      {
+        id: 'p-guardian-tp',
+        realmId: 'r-office',
+        kind: 'tarpit',
+        name: 'Guardian tarpit',
+        targetKey: 'anchor-guardian-dup',
+        targetNodeId: 'n-1',
+        spec: { id: 'g-tp', dstPrefix: '10.20.0.1/32', portMin: 22 },
+        notAfter: null,
+        createdAt: new Date(nowMs - 3_600_000),
+      },
+    ];
+    const nodeRows = [
+      {
+        id: 'n-1',
+        realmId: 'r-office',
+        name: 'gw-1',
+        anchorId: 'anchor-gw-1',
+      },
+      {
+        id: 'n-2',
+        realmId: 'r-office',
+        name: 'ws-ops-02',
+        anchorId: 'anchor-ws-2',
+      },
+    ];
+    const countRows = [
+      {
+        realmId: 'r-office',
+        nodeId: 'n-1',
+        peer: 'anchor-ws-2',
+        stage: 'policy',
+        reason: 'tarpit',
+        ruleId: 'cli-tp-1',
+        count: '3',
+        destination: '10.20.0.2:22',
+        lastSeenAt: new Date(nowMs - 10_000),
+      },
+      {
+        realmId: 'r-office',
+        nodeId: 'n-1',
+        peer: 'anchor-ws-2',
+        stage: 'policy',
+        reason: 'dns-canary',
+        ruleId: 'secret.corp.internal',
+        count: '2',
+        destination: 'secret.corp.internal',
+        lastSeenAt: new Date(nowMs - 5_000),
+      },
+      // Hit on Guardian-owned DNS canary policy — must NOT create a spurious cli-obs row.
+      {
+        realmId: 'r-office',
+        nodeId: 'n-1',
+        peer: 'anchor-guardian-dns',
+        stage: 'policy',
+        reason: 'dns-canary',
+        ruleId: 'g.internal',
+        count: '5',
+        destination: 'g.internal',
+        lastSeenAt: new Date(nowMs - 4_000),
+      },
+      {
+        realmId: 'r-office',
+        nodeId: 'n-1',
+        peer: 'anchor-offline-peer',
+        stage: 'policy',
+        reason: 'freeze-egress',
+        ruleId: 'obs-freeze',
+        count: '4',
+        destination: 'Egress frozen',
+        lastSeenAt: new Date(nowMs - 30_000),
+      },
+    ];
+    const dnsPolicyRows = [
+      { realmId: 'r-office', targetKey: 'anchor-guardian-dns' },
+    ];
+
+    const client = {
+      listCanaries: jest.fn().mockResolvedValue({
+        entries: [
+          {
+            target: 'anchor-gw-1',
+            issuer: 'cli-issuer-1',
+            sinceUnixNanos: sinceNanos,
+            notAfterUnixNanos: 0n,
+            policy: {
+              rules: [
+                {
+                  id: 'cli-can-1',
+                  dstPrefix: '10.20.0.9/32',
+                  proto: 6,
+                  portMin: 445,
+                  portMax: 445,
+                  action: 1,
+                  banner: '',
+                  autoQuarantine: true,
+                  autoQuarantineTtlSec: 1800,
+                },
+              ],
+            },
+          },
+        ],
+      }),
+      listTarpits: jest.fn().mockResolvedValue({
+        entries: [
+          // Duplicate of Guardian policy — must be skipped.
+          {
+            suspect: 'anchor-guardian-dup',
+            issuer: 'guardian-admin',
+            sinceUnixNanos: sinceNanos,
+            notAfterUnixNanos: futureNanos,
+            policy: {
+              id: 'g-tp',
+              dstPrefix: '10.20.0.1/32',
+              portMin: 22,
+              portMax: 22,
+              windowSize: 16,
+              banner: '',
+              trickleIntervalMs: 1000,
+              mode: 3,
+              jitterPct: 10,
+            },
+          },
+          // CLI-published tarpit — must be discovered.
+          {
+            suspect: 'anchor-ws-2',
+            issuer: 'cli-op-1',
+            sinceUnixNanos: sinceNanos,
+            notAfterUnixNanos: futureNanos,
+            policy: {
+              id: 'cli-tp-1',
+              dstPrefix: '10.20.0.2/32',
+              portMin: 22,
+              portMax: 22,
+              windowSize: 16,
+              banner: 'SSH-2.0',
+              trickleIntervalMs: 2000,
+              mode: 3,
+              jitterPct: 0,
+            },
+          },
+          // Expired wire entry — must be ignored.
+          {
+            suspect: 'anchor-expired',
+            issuer: 'cli-op-1',
+            sinceUnixNanos: sinceNanos,
+            notAfterUnixNanos: pastNanos,
+            policy: {
+              id: 'exp-1',
+              dstPrefix: '10.20.0.3/32',
+              portMin: 22,
+              portMax: 22,
+              windowSize: 16,
+              banner: '',
+              trickleIntervalMs: 1000,
+              mode: 1,
+              jitterPct: 0,
+            },
+          },
+        ],
+      }),
+      listMirages: jest.fn().mockResolvedValue({
+        entries: [
+          {
+            suspect: 'anchor-ws-2',
+            issuer: 'cli-op-1',
+            sinceUnixNanos: sinceNanos,
+            notAfterUnixNanos: futureNanos,
+            policy: {
+              id: 'cli-mir-1',
+              prefixes: ['10.20.9.0/24'],
+              ports: [22, 443],
+              banners: [],
+              densityPct: 50,
+              personaMix: 1,
+              respondIcmp: false,
+              simulateGateway: false,
+              jitterRtt: false,
+              dnsZone: '',
+            },
+          },
+        ],
+      }),
+      listFreezeEgresses: jest.fn().mockResolvedValue({
+        entries: [
+          {
+            suspect: 'anchor-ws-2',
+            issuer: 'cli-op-1',
+            sinceUnixNanos: sinceNanos,
+            notAfterUnixNanos: futureNanos,
+            policy: {
+              id: 'cli-frz-1',
+              reason: 'incident-99',
+              sendIcmp: true,
+              allowPrefixes: [],
+            },
+          },
+        ],
+      }),
+      listRedirects: jest.fn().mockResolvedValue({
+        entries: [
+          {
+            suspect: 'anchor-ws-2',
+            issuer: 'cli-op-1',
+            sinceUnixNanos: sinceNanos,
+            notAfterUnixNanos: futureNanos,
+            policy: {
+              id: 'cli-red-1',
+              rules: [
+                {
+                  id: 'r-1',
+                  dstPrefix: '10.20.0.0/24',
+                  proto: 6,
+                  portMin: 80,
+                  portMax: 80,
+                  honeypotAddr: '10.20.0.99',
+                  honeypotPort: 8080,
+                  fallback: 1,
+                },
+              ],
+            },
+          },
+        ],
+      }),
+      listDnsPolicies: jest.fn().mockResolvedValue({
+        entries: [
+          // Guardian DNS policy — deduplicated.
+          {
+            target: 'anchor-guardian-dns',
+            issuer: 'guardian-admin',
+            sinceUnixNanos: sinceNanos,
+            notAfterUnixNanos: 0n,
+            policy: {
+              id: 'g-dns',
+              records: [
+                {
+                  name: 'g.internal',
+                  target: 'anchor-gw-1',
+                  ttl: 60,
+                  canary: true,
+                  autoQuarantine: false,
+                  autoQuarantineTtlSec: 0,
+                },
+              ],
+              splitZones: [],
+              sinkholes: [],
+            },
+          },
+          // CLI DNS canary targeting caller anchor-ws-2 (answered by n-1) — discovered.
+          {
+            target: 'anchor-ws-2',
+            issuer: 'cli-op-1',
+            sinceUnixNanos: sinceNanos,
+            notAfterUnixNanos: 0n,
+            policy: {
+              id: 'dns-c-1',
+              records: [
+                {
+                  name: 'secret.corp.internal',
+                  target: 'anchor-gw-1',
+                  ttl: 60,
+                  canary: true,
+                  autoQuarantine: true,
+                  autoQuarantineTtlSec: 600,
+                },
+              ],
+              splitZones: [],
+              sinkholes: [],
+            },
+          },
+        ],
+      }),
+    };
+
+    const adminNodes = {
+      adminNodeFor: jest.fn((realmId: string) =>
+        realmId === 'r-office' ? client : null,
+      ),
+    };
+
+    // Order of DB queries when readableRealms is provided and adminNodes is set:
+    // policyRows, nodeRows, countRows, dnsPolicyRows (refusalRows is resolved immediately for includeCatches=false)
+    const queue = [guardianPolicies, nodeRows, countRows, dnsPolicyRows];
+    const makeDb = () => ({
+      select: () => {
+        const obj = {
+          from: () => obj,
+          where: () => obj,
+          orderBy: () => obj,
+          limit: () => obj,
+          groupBy: () => obj,
+          then: (resolve: (v: unknown) => unknown) => resolve(queue.shift()),
+        };
+        return obj;
+      },
+    });
+
+    const svc = new DefenceService(
+      makeDb() as never,
+      undefined,
+      adminNodes as never,
+    );
+    const out = await svc.protections(['r-office'], { pageSize: 50 });
+
+    // RBAC: only queried readable realm.
+    expect(adminNodes.adminNodeFor).toHaveBeenCalledTimes(1);
+    expect(adminNodes.adminNodeFor).toHaveBeenCalledWith('r-office');
+
+    // 1 Guardian + 6 live CLI wire + 1 unmatched offline observation = 8 total.
+    expect(out.counts).toEqual({ all: 8, guardian: 1, cli: 7 });
+
+    const byId = new Map(out.items.map((b) => [b.id, b]));
+    // Guardian row kept; duplicate wire tarpit & Guardian DNS skipped; expired skipped.
+    expect(byId.has('p-guardian-tp')).toBe(true);
+    expect(byId.has('cli-wire:r-office:tarpit:anchor-guardian-dup')).toBe(
+      false,
+    );
+    expect(byId.has('cli-wire:r-office:dns-canary:anchor-guardian-dns')).toBe(
+      false,
+    );
+    expect(byId.has('cli-wire:r-office:tarpit:anchor-expired')).toBe(false);
+
+    // Discovered CLI tarpit resolved nodeId/nodeName, exact CLI commands, finite TTL, and catches.
+    expect(byId.get('cli-wire:r-office:tarpit:anchor-ws-2')).toMatchObject({
+      source: 'cli',
+      managed: false,
+      cliScope: 'overlay',
+      nodeId: 'n-2',
+      nodeName: 'ws-ops-02',
+      cliInspectCmd: 'conflux active-defense -kind tarpit',
+      cliRemoveCmd:
+        'conflux active-defense -delete -kind tarpit -suspect anchor-ws-2',
+      catches24h: 3,
+    });
+    expect(
+      byId.get('cli-wire:r-office:tarpit:anchor-ws-2')?.notAfter,
+    ).toBeTruthy();
+
+    // Discovered CLI canary, mirage, freeze-egress, redirect, and DNS canary.
+    expect(byId.get('cli-wire:r-office:canary:anchor-gw-1')).toMatchObject({
+      cliScope: 'overlay',
+      cliInspectCmd: 'conflux canary',
+      cliRemoveCmd: 'conflux canary -delete -target anchor-gw-1',
+      notAfter: null,
+    });
+    expect(byId.get('cli-wire:r-office:mirage:anchor-ws-2')).toMatchObject({
+      cliInspectCmd: 'conflux active-defense -kind mirage',
+      cliRemoveCmd:
+        'conflux active-defense -delete -kind mirage -suspect anchor-ws-2',
+    });
+    expect(
+      byId.get('cli-wire:r-office:freeze-egress:anchor-ws-2'),
+    ).toMatchObject({
+      cliInspectCmd: 'conflux active-defense -kind freeze-egress',
+      cliRemoveCmd:
+        'conflux active-defense -delete -kind freeze-egress -suspect anchor-ws-2',
+    });
+    expect(byId.get('cli-wire:r-office:redirect:anchor-ws-2')).toMatchObject({
+      cliInspectCmd: 'conflux active-defense -kind redirect',
+      cliRemoveCmd:
+        'conflux active-defense -delete -kind redirect -suspect anchor-ws-2',
+    });
+    expect(byId.get('cli-wire:r-office:dns-canary:anchor-ws-2')).toMatchObject({
+      kind: 'canary',
+      cliScope: 'overlay',
+      nodeId: 'n-2',
+      nodeName: 'ws-ops-02',
+      cliInspectCmd: 'conflux dns',
+      cliRemoveCmd: 'conflux dns -delete -target anchor-ws-2',
+      target: 'secret.corp.internal',
+      catches24h: 2,
+    });
+    // Guardian-owned DNS canary hit must NOT produce a cli-obs row.
+    expect(
+      out.items.some(
+        (b) => b.id.startsWith('cli-obs:') && b.bindingId === 'g.internal',
+      ),
+    ).toBe(false);
+
+    // Offline/unmatched stage='policy' hit surfaced as CLI fallback binding.
+    const obsFreeze = out.items.find(
+      (b) => b.bindingId === 'obs-freeze' && b.source === 'cli',
+    );
+    expect(obsFreeze).toMatchObject({
+      cliScope: 'overlay',
+      kind: 'freeze-egress',
+      catches24h: 4,
+      ttlLabel: 'Observed via CLI',
+      cliInspectCmd: 'conflux active-defense -kind freeze-egress',
+      cliRemoveCmd:
+        'conflux active-defense -delete -kind freeze-egress -suspect anchor-offline-peer',
+    });
+
+    // Zero double-counting across CLI bindings: 3 (tarpit) + 2 (dns-canary) + 4 (obs-freeze) = 9.
+    const totalBindingCatches = out.items.reduce((s, b) => s + b.catches24h, 0);
+    expect(totalBindingCatches).toBe(9);
+  });
+
+  it('orders specific wire targets ahead of realm-wide entries and omits delete cmd on observed-only canary rows', async () => {
+    const nowMs = Date.now();
+    const client = {
+      listCanaries: jest.fn().mockResolvedValue({
+        entries: [
+          // Realm-wide comes first from anchord store ordering.
+          {
+            target: '',
+            issuer: 'cli-op-1',
+            sinceUnixNanos: BigInt(nowMs - 3_600_000) * 1_000_000n,
+            notAfterUnixNanos: 0n,
+            policy: {
+              rules: [
+                {
+                  id: 'smb-decoy',
+                  dstPrefix: '10.20.0.1/32',
+                  proto: 6,
+                  portMin: 445,
+                  portMax: 445,
+                  action: 1,
+                  banner: '',
+                  autoQuarantine: false,
+                  autoQuarantineTtlSec: 0,
+                },
+              ],
+            },
+          },
+          // Node-specific entry must win n-1's hit over realm-wide.
+          {
+            target: 'anchor-gw-1',
+            issuer: 'cli-op-1',
+            sinceUnixNanos: BigInt(nowMs - 3_600_000) * 1_000_000n,
+            notAfterUnixNanos: 0n,
+            policy: {
+              rules: [
+                {
+                  id: 'smb-decoy',
+                  dstPrefix: '10.20.0.1/32',
+                  proto: 6,
+                  portMin: 445,
+                  portMax: 445,
+                  action: 1,
+                  banner: '',
+                  autoQuarantine: false,
+                  autoQuarantineTtlSec: 0,
+                },
+              ],
+            },
+          },
+        ],
+      }),
+      listTarpits: jest.fn().mockResolvedValue({ entries: [] }),
+      listMirages: jest.fn().mockResolvedValue({ entries: [] }),
+      listFreezeEgresses: jest.fn().mockResolvedValue({ entries: [] }),
+      listRedirects: jest.fn().mockResolvedValue({ entries: [] }),
+      listDnsPolicies: jest.fn().mockResolvedValue({ entries: [] }),
+    };
+    const adminNodes = { adminNodeFor: jest.fn(() => client) };
+    const nodeRows = [
+      { id: 'n-1', realmId: 'r-office', name: 'gw-1', anchorId: 'anchor-gw-1' },
+    ];
+    const countRows = [
+      {
+        realmId: 'r-office',
+        nodeId: 'n-1',
+        peer: 'anchor-attacker',
+        stage: 'policy',
+        reason: 'canary',
+        ruleId: 'smb-decoy',
+        count: '2',
+        destination: '10.20.0.1:445',
+        lastSeenAt: new Date(nowMs - 10_000),
+      },
+      {
+        realmId: 'r-office',
+        nodeId: 'n-1',
+        peer: 'anchor-caller-1',
+        stage: 'policy',
+        reason: 'dns-canary',
+        ruleId: 'unmatched-dns',
+        count: '3',
+        destination: 'trap.internal',
+        lastSeenAt: new Date(nowMs - 5_000),
+      },
+    ];
+    const queue = [[], nodeRows, countRows, []];
+    const makeDb = () => ({
+      select: () => {
+        const obj = {
+          from: () => obj,
+          where: () => obj,
+          orderBy: () => obj,
+          limit: () => obj,
+          groupBy: () => obj,
+          then: (resolve: (v: unknown) => unknown) => resolve(queue.shift()),
+        };
+        return obj;
+      },
+    });
+    const svc = new DefenceService(
+      makeDb() as never,
+      undefined,
+      adminNodes as never,
+    );
+    const out = await svc.protections(['r-office'], {});
+    const byId = new Map(out.items.map((b) => [b.id, b]));
+    expect(byId.get('cli-wire:r-office:canary:anchor-gw-1')?.catches24h).toBe(
+      2,
+    );
+    expect(byId.get('cli-wire:r-office:canary:realm')?.catches24h).toBe(0);
+    const obsDns = out.items.find((b) => b.bindingId === 'unmatched-dns');
+    expect(obsDns?.cliInspectCmd).toBe('conflux dns');
+    expect(obsDns?.cliRemoveCmd).toBeUndefined();
+  });
+
+  it('fails closed on wire dns-canary entries when Guardian DNS ownership query fails', async () => {
+    const nowMs = Date.now();
+    const client = {
+      listCanaries: jest.fn().mockResolvedValue({ entries: [] }),
+      listTarpits: jest.fn().mockResolvedValue({ entries: [] }),
+      listMirages: jest.fn().mockResolvedValue({ entries: [] }),
+      listFreezeEgresses: jest.fn().mockResolvedValue({ entries: [] }),
+      listRedirects: jest.fn().mockResolvedValue({ entries: [] }),
+      listDnsPolicies: jest.fn().mockResolvedValue({
+        entries: [
+          {
+            target: 'anchor-gw-1',
+            issuer: 'guardian-admin',
+            sinceUnixNanos: BigInt(nowMs - 3_600_000) * 1_000_000n,
+            notAfterUnixNanos: 0n,
+            policy: {
+              id: 'g-dns',
+              records: [
+                {
+                  name: 'g.internal',
+                  target: 'anchor-gw-1',
+                  ttl: 60,
+                  canary: true,
+                  autoQuarantine: false,
+                  autoQuarantineTtlSec: 0,
+                },
+              ],
+              splitZones: [],
+              sinkholes: [],
+            },
+          },
+        ],
+      }),
+    };
+    const adminNodes = { adminNodeFor: jest.fn(() => client) };
+    let idx = 0;
+    const makeDb = () => ({
+      select: () => {
+        const current = idx++;
+        const obj = {
+          from: () => obj,
+          where: () => obj,
+          orderBy: () => obj,
+          limit: () => obj,
+          groupBy: () => obj,
+          then: (
+            resolve: (v: unknown) => unknown,
+            reject?: (e: unknown) => unknown,
+          ) =>
+            current === 3
+              ? reject?.(new Error('dns query failed'))
+              : resolve([]),
+        };
+        return obj;
+      },
+    });
+    const svc = new DefenceService(
+      makeDb() as never,
+      undefined,
+      adminNodes as never,
+    );
+    const out = await svc.protections(['r-office'], {});
+    expect(out.items).toEqual([]);
+  });
+
+  it('degrades gracefully when admin node wire RPCs reject', async () => {
+    const failingClient = {
+      listCanaries: jest.fn().mockRejectedValue(new Error('rpc down')),
+      listTarpits: jest.fn().mockRejectedValue(new Error('rpc down')),
+      listMirages: jest.fn().mockRejectedValue(new Error('rpc down')),
+      listFreezeEgresses: jest.fn().mockRejectedValue(new Error('rpc down')),
+      listRedirects: jest.fn().mockRejectedValue(new Error('rpc down')),
+      listDnsPolicies: jest.fn().mockRejectedValue(new Error('rpc down')),
+    };
+    const adminNodes = {
+      adminNodeFor: jest.fn(() => failingClient),
+    };
+    const queue = [[], [], [], []];
+    const makeDb = () => ({
+      select: () => {
+        const obj = {
+          from: () => obj,
+          where: () => obj,
+          orderBy: () => obj,
+          limit: () => obj,
+          groupBy: () => obj,
+          then: (resolve: (v: unknown) => unknown) => resolve(queue.shift()),
+        };
+        return obj;
+      },
+    });
+
+    const svc = new DefenceService(
+      makeDb() as never,
+      undefined,
+      adminNodes as never,
+    );
+    const out = await svc.protections(['r-office'], {});
+    expect(out.items).toEqual([]);
+    expect(out.total).toBe(0);
+  });
 });
