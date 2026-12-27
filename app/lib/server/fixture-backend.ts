@@ -10,7 +10,7 @@ import { createFixtureData } from "@/lib/server/fixture-data"
 import { createFixtureIdp } from "@/lib/server/fixture-idp"
 import { createFixturePolicies } from "@/lib/server/fixture-policies"
 import { FIXTURE_NOW } from "@/lib/guardian/format"
-import { ANCHOR_ID, GRANT_ID_PRINTABLE, isValidCidr, MAX_WIRE_TIME_MS } from "@/lib/guardian/control"
+import { ANCHOR_ID, GRANT_ID_PRINTABLE, isValidCidr, MAX_WIRE_TIME_MS, SAFE_BINDING_ID } from "@/lib/guardian/control"
 import { TAINT } from "@/lib/guardian/taints"
 import type {
   ApiDefenceBinding,
@@ -1678,7 +1678,6 @@ function createFixtureBackend({ fresh = false }: FixtureStart = {}): FixtureBack
         }
       })
       const observedByNode = new Map<string, number>()
-      const SAFE_BINDING_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/
       const cliBindings: ApiDefenceBinding[] = [...cliMap.values()].map((cb) => {
         observedByNode.set(cb.nodeId, (observedByNode.get(cb.nodeId) ?? 0) + 1)
         const m = hostDefenseByNode[cb.nodeId]

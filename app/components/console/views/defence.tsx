@@ -92,7 +92,7 @@ import {
 import { useRefresh } from "@/hooks/use-refresh"
 import { useCreatePolicy, useDeletePolicy, useExtendPolicy } from "@/hooks/use-policies"
 import type { ApiPolicy } from "@/lib/guardian/api-types"
-import { isValidCidr } from "@/lib/guardian/control"
+import { isValidCidr, SAFE_BINDING_ID } from "@/lib/guardian/control"
 import { ago, ftime, getNow, plural } from "@/lib/guardian/format"
 import { toneBadge, type Tone } from "@/lib/guardian/tone"
 
@@ -145,7 +145,6 @@ const SEVERITY_TONE: Record<ApiDefenceCatch["severity"], Tone> = {
   medium: "default",
 }
 
-const SAFE_BINDING_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/
 const NODE_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
 const EXPIRING_SOON_MS = 30 * 60_000
 const catchCount = (n: number) => `${n} ${n === 1 ? "catch" : "catches"}`

@@ -2,6 +2,7 @@
 import { plural } from "@/lib/guardian/format"
 
 export const ANCHOR_ID = /^anchor[a-z2-7]{51}[aq]$/
+export const SAFE_BINDING_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/
 export const GRANT_ID_PRINTABLE = /^[\x21-\x7e]*$/
 /** `anchor`'s `proto.MaxWireTime` (`1<<62 - 1` ns) in ms: `2116-02-20T23:53:38.427Z`. */
 export const MAX_WIRE_TIME_MS = 4_611_686_018_427

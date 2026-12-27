@@ -169,18 +169,11 @@ export function checkInState(task: ApiAgentTask): { tone: Tone; word: string } {
 }
 
 /**
- * The page's one check-in state for `onlyTask` when it is on: overdue if so,
- * else its latest check-in; null when it is off.
+ * The page's one check-in state for `onlyTask` when it is on, or null when it is off.
  */
 export function agentCheckIn(tasks: ApiAgentTask[] | undefined, onlyTask: AgentTask) {
-  const on = (tasks ?? []).filter((t) => t.task === onlyTask && t.enabled)
-  if (!on.length) return null
-  const overdue = on.find((t) => t.state === "overdue")
-  if (overdue) return checkInState(overdue)
-  const latest = on
-    .filter((t) => t.lastCheckIn)
-    .sort((a, b) => (b.lastCheckIn?.at ?? "").localeCompare(a.lastCheckIn?.at ?? ""))[0]
-  return checkInState(latest ?? on[0])
+  const task = tasks?.find((t) => t.task === onlyTask && t.enabled)
+  return task ? checkInState(task) : null
 }
 
 /** Whether `onlyTask` has checked in: until then the page opens on Setup. */
