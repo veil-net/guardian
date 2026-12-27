@@ -1579,6 +1579,10 @@ export function commonNameOf(subject: string): string {
  * emitted only when the requested subject or names differ from the CSR itself,
  * so renewing a CSR-origin certificate preserves OID subject attributes and
  * non-DNS/IP SANs (such as email or URI) without breaking or stripping them.
+ * Passing `names: []` throws `400 Bad Request` when the CSR carries DNS/IP
+ * SANs; when the CSR has no DNS/IP SANs it emits no `--san` flags (preserving
+ * email/URI SANs) and relies on `conflux` `sansFromCN` for generated server
+ * keys.
  */
 export function csrOverrideArgs(
   what: { subject?: string; commonName?: string },

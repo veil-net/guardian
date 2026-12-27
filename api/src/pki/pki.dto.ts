@@ -220,7 +220,13 @@ export class IssueDto {
   })
   commonName?: string;
 
-  /** Its alternative names; with a request, they replace the request's. */
+  /**
+   * Its alternative names; with a request, they replace the request's DNS/IP
+   * SANs. Passing `names: []` throws `400 Bad Request` on CSRs that carry
+   * DNS/IP SANs; when the CSR has none it emits no `--san` flags (preserving
+   * any email/URI SANs); for generated server keys it relies on `conflux`
+   * `sansFromCN`.
+   */
   @IsOptional()
   @IsArray()
   @ArrayMaxSize(32)
