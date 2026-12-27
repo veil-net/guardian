@@ -1878,17 +1878,28 @@ export class ConfluxNodeService {
       .from(nodes)
       .where(and(eq(nodes.status, 'active'), eq(nodes.exports, true)));
 
-    return rows.map((row) =>
-      collectorToken(
-        row.id,
-        this.sealer
-          .open(
-            row.collectorSecret,
-            sealedAt(nodes.collectorSecret, row.anchorId),
-          )
-          .toString('utf8'),
-      ),
-    );
+    const tokens: string[] = [];
+    for (const row of rows) {
+      try {
+        tokens.push(
+          collectorToken(
+            row.id,
+            this.sealer
+              .open(
+                row.collectorSecret,
+                sealedAt(nodes.collectorSecret, row.anchorId),
+              )
+              .toString('utf8'),
+          ),
+        );
+      } catch (err) {
+        this.logger.error(
+          `Could not unseal collector secret for node ${row.id} (${row.anchorId}): ` +
+            `${err instanceof Error ? err.message : String(err)}. Skipping row so other nodes still refresh.`,
+        );
+      }
+    }
+    return tokens;
   }
 
   // --- helpers -------------------------------------------------------------
