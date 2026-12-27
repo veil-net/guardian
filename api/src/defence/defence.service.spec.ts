@@ -2833,4 +2833,71 @@ describe('buildDefenceOverview', () => {
     const hostBinding = out.bindings.find((b) => b.cliScope === 'host');
     expect(hostBinding?.scope).toBe('node');
   });
+
+  it('adds id tie-breakers to loadState refusal queries and marks non-canary peerless cli-obs rows as node scope', async () => {
+    const now = new Date('2026-12-27T12:00:00.000Z');
+    const dialect = new PgDialect();
+
+    const selectCalls: unknown[] = [];
+    const orderByCalls: unknown[][] = [];
+    const select = jest.fn((projection?: unknown) => {
+      selectCalls.push(projection);
+      const chain = {
+        from: () => chain,
+        where: () => chain,
+        orderBy: (...args: unknown[]) => {
+          orderByCalls.push(args);
+          return chain;
+        },
+        limit: () => chain,
+        groupBy: () => chain,
+        then: (resolve: (v: unknown) => unknown) => resolve([]),
+      };
+      return chain;
+    });
+
+    const svc = new DefenceService({ select } as never);
+    await svc.overview(['r-office']);
+
+    // Query index 2 is refusalResult (.orderBy(startTime desc, id desc)).
+    const refusalOrderArgs = orderByCalls[2] ?? [];
+    expect(refusalOrderArgs).toHaveLength(2);
+    expect(dialect.sqlToQuery(refusalOrderArgs[0] as SQL).sql).toBe(
+      '"refusal_records"."start_time" desc',
+    );
+    expect(dialect.sqlToQuery(refusalOrderArgs[1] as SQL).sql).toBe(
+      '"refusal_records"."id" desc',
+    );
+
+    // Query index 3 is countResult (array_agg destination ordered by start_time desc, id desc).
+    const countProjection = selectCalls[3] as Record<string, SQL>;
+    const destinationSql = dialect.sqlToQuery(countProjection.destination).sql;
+    expect(destinationSql).toContain(
+      'order by "refusal_records"."start_time" desc, "refusal_records"."id" desc',
+    );
+
+    // Non-canary cli-obs row with peer: null reports scope: 'node'.
+    const db = makeQueuedDb([
+      [],
+      [{ id: 'n-1', realmId: 'r-office', name: 'gw-1', anchorId: 'anchor-1' }],
+      [
+        {
+          realmId: 'r-office',
+          nodeId: 'n-1',
+          peer: null,
+          stage: 'policy',
+          reason: 'tarpit',
+          ruleId: 'tp-cli',
+          count: '2',
+          destination: '10.0.0.2:22',
+          lastSeenAt: now,
+        },
+      ],
+      [],
+    ]);
+    const protSvc = new DefenceService(db as never);
+    const out = await protSvc.protections(['r-office'], {});
+    const cliObs = out.items.find((b) => b.id.startsWith('cli-obs:'));
+    expect(cliObs?.scope).toBe('node');
+  });
 });

@@ -1231,8 +1231,7 @@ export function buildDefenceBindings(
         : `CLI ${kind.replace('-', ' ')} (${ruleLabel})`,
       source: 'cli',
       layer: 'active',
-      scope:
-        targetKey || (kind === 'canary' && !isDnsCanary) ? 'node' : 'realm',
+      scope: isDnsCanary ? (targetKey ? 'node' : 'realm') : 'node',
       managed: false,
       bindingId: u.ruleId ?? (targetKey || undefined),
       cliScope: 'overlay',
@@ -1632,7 +1631,7 @@ export class DefenceService {
             })
             .from(refusalRecords)
             .where(and(...refusalCond))
-            .orderBy(desc(refusalRecords.startTime))
+            .orderBy(desc(refusalRecords.startTime), desc(refusalRecords.id))
             .limit(MAX_CATCHES)
         : Promise.resolve([] as RefusalInput[]),
       this.db
@@ -1646,7 +1645,7 @@ export class DefenceService {
           count: sql<number>`coalesce(sum(${refusalRecords.count}), 0)::bigint`,
           destination: sql<
             string | null
-          >`(array_agg(${refusalRecords.destination} order by ${refusalRecords.startTime} desc) filter (where ${refusalRecords.destination} is not null))[1]`,
+          >`(array_agg(${refusalRecords.destination} order by ${refusalRecords.startTime} desc, ${refusalRecords.id} desc) filter (where ${refusalRecords.destination} is not null))[1]`,
           lastSeenAt: sql<Date | null>`max(${refusalRecords.startTime})`,
         })
         .from(refusalRecords)
