@@ -171,6 +171,7 @@ export class GuardianScheduler
       if (this.stopped) return TICK_MS;
 
       const outcome = await this.guardian.renewDelegation();
+      if (this.stopped) return TICK_MS;
       if (outcome.reason === 'offline') return TICK_MS;
 
       if (outcome.renewed) {
