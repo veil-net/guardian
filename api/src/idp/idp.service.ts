@@ -507,6 +507,10 @@ export class IdpService {
   async syncConnector(
     id: string,
     actor: Actor = SYSTEM_ACTOR,
+    enforce?: (
+      transition: IdpSyncTransition,
+      connector: IdpConnectorRow,
+    ) => Promise<boolean>,
   ): Promise<{
     connector: IdpConnectorView;
     updatedLinks: number;
@@ -545,6 +549,7 @@ export class IdpService {
           });
 
       let updatedLinks = 0;
+      let enforcementFailed = false;
       const transitions: IdpSyncTransition[] = [];
       const now = new Date();
       for (const ident of result.identities) {
@@ -572,54 +577,87 @@ export class IdpService {
             : (link.externalDeviceId ?? ident.externalDeviceId);
           const nextGroups = ident.groups ?? link.groups;
           const nextDisabled = ident.userDisabled ?? link.userDisabled;
-          await this.db
-            .update(idpIdentityLinks)
-            .set({
-              upn: ident.upn ?? link.upn,
-              externalDeviceId: nextDeviceId,
-              groups: nextGroups,
-              postureState: nextPosture,
-              userDisabled: nextDisabled,
-              lastVerifiedAt: now,
-              updatedAt: now,
-            })
-            .where(eq(idpIdentityLinks.id, link.id));
-          updatedLinks++;
+
+          let commitDisabled = nextDisabled;
+          let commitPosture = nextPosture;
 
           if (nextDisabled && !link.userDisabled) {
-            transitions.push({
+            const tr: IdpSyncTransition = {
               realmId: link.realmId,
               nodeId: link.nodeId,
               kind: 'user_disabled',
-            });
+            };
+            transitions.push(tr);
+            if (enforce) {
+              const ok = await enforce(tr, row);
+              if (!ok) {
+                commitDisabled = link.userDisabled;
+                if (
+                  !result.degraded &&
+                  nextPosture === 'non_compliant' &&
+                  link.postureState !== 'non_compliant' &&
+                  row.autoQuarantineOnNonCompliant
+                ) {
+                  commitPosture = link.postureState;
+                }
+                enforcementFailed = true;
+              }
+            }
           } else if (
             !result.degraded &&
             nextPosture === 'non_compliant' &&
             link.postureState !== 'non_compliant' &&
             row.autoQuarantineOnNonCompliant
           ) {
-            transitions.push({
+            const tr: IdpSyncTransition = {
               realmId: link.realmId,
               nodeId: link.nodeId,
               kind: 'non_compliant',
-            });
+            };
+            transitions.push(tr);
+            if (enforce) {
+              const ok = await enforce(tr, row);
+              if (!ok) {
+                commitPosture = link.postureState;
+                enforcementFailed = true;
+              }
+            }
           }
+
+          await this.db
+            .update(idpIdentityLinks)
+            .set({
+              upn: ident.upn ?? link.upn,
+              externalDeviceId: nextDeviceId,
+              groups: nextGroups,
+              postureState: commitPosture,
+              userDisabled: commitDisabled,
+              lastVerifiedAt: now,
+              updatedAt: now,
+            })
+            .where(eq(idpIdentityLinks.id, link.id));
+          updatedLinks++;
         }
       }
 
+      const syncError =
+        result.error ??
+        (enforcementFailed
+          ? 'One or more revocation or posture enforcement actions failed; will retry on next sync.'
+          : null);
       const status =
         result.error && !result.degraded
           ? 'error'
-          : result.degraded
+          : result.degraded || enforcementFailed
             ? 'degraded'
             : 'ok';
       const [updated] = await this.db
         .update(idpConnectors)
         .set({
-          syncCursor: result.nextCursor,
+          syncCursor: enforcementFailed ? row.syncCursor : result.nextCursor,
           lastSyncAt: now,
           lastSyncStatus: status,
-          lastSyncError: result.error ? scrubExternalError(result.error) : null,
+          lastSyncError: syncError ? scrubExternalError(syncError) : null,
           updatedAt: now,
         })
         .where(eq(idpConnectors.id, row.id))
@@ -639,14 +677,14 @@ export class IdpService {
             updatedLinks,
             status,
           },
-          message: result.error,
+          message: syncError,
         });
       }
 
       return {
         connector: toIdpConnectorView(updated ?? row),
         updatedLinks,
-        error: result.error,
+        error: syncError,
         transitions,
         connectorRow: updated ?? row,
       };

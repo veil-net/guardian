@@ -197,28 +197,33 @@ export class IdpEventsService {
     const now = new Date();
     let triggeredActions = 0;
     for (const link of matched) {
+      let revoked = false;
+      if (hasActive && disabled && !link.userDisabled) {
+        const doneSteps = await this.applyRevocation(
+          connector,
+          link.realmId,
+          link.nodeId,
+          'SCIM user deactivated',
+        );
+        const required = connector.autoBlockOnRevoke ? 'block' : 'quarantine';
+        revoked = doneSteps.includes(required);
+        if (revoked) triggeredActions++;
+      }
+
       const updatePatch: Partial<typeof idpIdentityLinks.$inferInsert> = {
         lastVerifiedAt: now,
         updatedAt: now,
       };
       if (upn !== null) updatePatch.upn = upn;
       if (groups !== undefined) updatePatch.groups = groups;
-      if (hasActive) updatePatch.userDisabled = disabled;
+      if (hasActive && (!disabled || link.userDisabled || revoked)) {
+        updatePatch.userDisabled = disabled;
+      }
 
       await this.db
         .update(idpIdentityLinks)
         .set(updatePatch)
         .where(eq(idpIdentityLinks.id, link.id));
-
-      if (hasActive && disabled && !link.userDisabled) {
-        await this.applyRevocation(
-          connector,
-          link.realmId,
-          link.nodeId,
-          'SCIM user deactivated',
-        );
-        triggeredActions++;
-      }
     }
     return { updatedLinks: matched.length, triggeredActions };
   }
@@ -319,11 +324,7 @@ export class IdpEventsService {
           'IdP device posture non-compliant',
         );
         for (const link of links) {
-          await this.db
-            .update(idpIdentityLinks)
-            .set({ postureState: posture, lastVerifiedAt: now, updatedAt: now })
-            .where(eq(idpIdentityLinks.id, link.id));
-
+          let commitPosture = true;
           if (
             posture === 'non_compliant' &&
             connector.autoQuarantineOnNonCompliant
@@ -336,7 +337,16 @@ export class IdpEventsService {
             if (doneSteps.length > 0) {
               actions.push(`${doneSteps.join('+')}:${link.nodeId}`);
             }
+            commitPosture = doneSteps.includes('quarantine');
           }
+          await this.db
+            .update(idpIdentityLinks)
+            .set({
+              ...(commitPosture ? { postureState: posture } : {}),
+              lastVerifiedAt: now,
+              updatedAt: now,
+            })
+            .where(eq(idpIdentityLinks.id, link.id));
         }
       } else if (evt.kind === 'user_disabled' || evt.kind === 'cae_revoked') {
         const links = await this.findTargetLinks(
@@ -347,11 +357,8 @@ export class IdpEventsService {
         );
         const now = new Date();
         const reason = sanitizeReason(evt.reason, `IdP ${evt.kind}`);
+        const required = connector.autoBlockOnRevoke ? 'block' : 'quarantine';
         for (const link of links) {
-          await this.db
-            .update(idpIdentityLinks)
-            .set({ userDisabled: true, lastVerifiedAt: now, updatedAt: now })
-            .where(eq(idpIdentityLinks.id, link.id));
           const doneSteps = await this.applyRevocation(
             connector,
             link.realmId,
@@ -361,6 +368,14 @@ export class IdpEventsService {
           if (doneSteps.length > 0) {
             actions.push(`${doneSteps.join('+')}:${link.nodeId}`);
           }
+          await this.db
+            .update(idpIdentityLinks)
+            .set({
+              ...(doneSteps.includes(required) ? { userDisabled: true } : {}),
+              lastVerifiedAt: now,
+              updatedAt: now,
+            })
+            .where(eq(idpIdentityLinks.id, link.id));
         }
       } else if (
         evt.kind === 'pim_revoked' &&

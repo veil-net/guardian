@@ -18,10 +18,12 @@ import type { ControlEventsService } from '../realm-control/control-events.servi
 import type { RealmControlService } from '../realm-control/realm-control.service';
 import { EntraIdpAdapter, verifyHmacWebhookSignature } from './idp.adapter';
 import { toIdpConnectorView, toSiemForwarderView } from './idp.dto';
+import { IdpController } from './idp.controller';
 import { IdpInboundController } from './idp-inbound.controller';
 import { IdpEventsService } from './idp-events.service';
 import { IdpService } from './idp.service';
 import { SiemExportService } from './siem-export.service';
+import * as idpAdapter from './idp.adapter';
 import * as idpUrl from './idp.url';
 import { tokenHostForGraph, validateHttpsEndpointUrl } from './idp.url';
 import type { WorkloadIdentityService } from './workload-identity.service';
@@ -956,5 +958,275 @@ describe('IdP single-insert sealing and dstPrefix alignment', () => {
       actor,
     );
     expect(savedTemplate).toEqual({ action: 'allow', dstPrefix: '10.0.0.0/8' });
+  });
+});
+
+describe('IdP enforcement retry after transient failure', () => {
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  const actor = { subject: 'admin', username: 'admin', sourceAddr: null };
+  const config = {
+    getOrThrow: (k: string) => {
+      if (k === 'guardian.idpConnectors') return true;
+      throw new Error(k);
+    },
+  } as unknown as ConfigService;
+
+  it('does not commit userDisabled on transient SCIM revocation failure so a retry still enforces', async () => {
+    const connector = {
+      id: '11111111-1111-4111-8111-111111111111',
+      kind: 'entra',
+      enabled: true,
+      autoQuarantineOnNonCompliant: true,
+      autoBlockOnRevoke: false,
+      autoRotateKeysOnRevoke: false,
+    } as IdpConnectorRow;
+    const link = {
+      id: '33333333-3333-4333-8333-333333333333',
+      connectorId: connector.id,
+      realmId: '44444444-4444-4444-8444-444444444444',
+      nodeId: '55555555-5555-4555-8555-555555555555',
+      anchorId: `anchor${'a'.repeat(51)}q`,
+      externalUserId: 'u-scim',
+      externalDeviceId: 'd-scim',
+      postureState: 'compliant' as const,
+      userDisabled: false,
+      groups: [] as string[],
+      upn: 'u@example.com',
+    };
+
+    const idpMock = {
+      assertEnabled: () => undefined,
+      getConnectorRow: () => Promise.resolve(connector),
+      openSecret: () => 'scim-secret-token',
+    } as unknown as IdpService;
+
+    let failQuarantine = true;
+    const quarantine = jest.fn(() =>
+      failQuarantine
+        ? Promise.reject(new Error('anchord transient timeout'))
+        : Promise.resolve(),
+    );
+    const killFlows = jest.fn(() => Promise.resolve());
+    const rekey = jest.fn(() => Promise.resolve());
+    const realmControl = {
+      quarantine,
+      killFlows,
+      rekey,
+    } as unknown as RealmControlService;
+    const events = {
+      record: jest.fn(() => Promise.resolve()),
+    } as unknown as ControlEventsService;
+    const db = {
+      select: () => ({
+        from: () => ({
+          where: () => Promise.resolve([{ ...link }]),
+        }),
+      }),
+      update: () => ({
+        set: (patch: Record<string, unknown>) => {
+          Object.assign(link, patch);
+          return { where: () => Promise.resolve(undefined) };
+        },
+      }),
+    } as unknown as Database;
+
+    const svc = new IdpEventsService(
+      db,
+      idpMock,
+      realmControl,
+      {} as JitService,
+      events,
+    );
+
+    const first = await svc.ingestScimUser(
+      connector.id,
+      'Bearer scim-secret-token',
+      { id: 'u-scim', active: false },
+    );
+    expect(first.triggeredActions).toBe(0);
+    expect(link.userDisabled).toBe(false);
+    expect(quarantine).toHaveBeenCalledTimes(1);
+
+    failQuarantine = false;
+    const second = await svc.ingestScimUser(
+      connector.id,
+      'Bearer scim-secret-token',
+      { id: 'u-scim', active: false },
+    );
+    expect(second.triggeredActions).toBe(1);
+    expect(link.userDisabled).toBe(true);
+    expect(quarantine).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not commit userDisabled or non_compliant on transient sync enforcement failure so next sync retries', async () => {
+    const connector = {
+      id: '11111111-1111-4111-8111-111111111111',
+      name: 'corp-entra',
+      kind: 'entra',
+      enabled: true,
+      issuerUrl: null,
+      tenantId: 'tenant-1',
+      graphBaseUrl: 'https://graph.microsoft.com',
+      jwksUrl: null,
+      clientId: 'client-1',
+      sealedClientSecret: null,
+      sealedWebhookSecret: null,
+      sealedScimToken: null,
+      failMode: 'fail-open-offline',
+      autoQuarantineOnNonCompliant: true,
+      autoBlockOnRevoke: false,
+      autoRotateKeysOnRevoke: false,
+      syncIntervalMinutes: 15,
+      syncCursor: 'cursor-1',
+      lastSyncAt: null,
+      lastSyncStatus: 'never',
+      lastSyncError: null,
+      createdBySubject: 'admin',
+      createdByUsername: 'admin',
+      createdAt: new Date(),
+      updatedBySubject: 'admin',
+      updatedByUsername: 'admin',
+      updatedAt: new Date(),
+    } as unknown as IdpConnectorRow;
+
+    const links = [
+      {
+        id: '33333333-3333-4333-8333-333333333331',
+        connectorId: connector.id,
+        realmId: '44444444-4444-4444-8444-444444444444',
+        nodeId: '55555555-5555-4555-8555-555555555551',
+        anchorId: `anchor${'a'.repeat(51)}q`,
+        externalUserId: 'u-disabled',
+        externalDeviceId: 'd-1',
+        upn: 'u1@example.com',
+        groups: [] as string[],
+        postureState: 'compliant' as const,
+        userDisabled: false,
+      },
+      {
+        id: '33333333-3333-4333-8333-333333333332',
+        connectorId: connector.id,
+        realmId: '44444444-4444-4444-8444-444444444444',
+        nodeId: '55555555-5555-4555-8555-555555555552',
+        anchorId: `anchor${'b'.repeat(51)}q`,
+        externalUserId: 'u-posture',
+        externalDeviceId: 'd-2',
+        upn: 'u2@example.com',
+        groups: [] as string[],
+        postureState: 'compliant' as const,
+        userDisabled: false,
+      },
+    ];
+
+    jest.spyOn(idpAdapter, 'createIdpAdapter').mockReturnValue({
+      syncIdentities: () =>
+        Promise.resolve({
+          identities: [
+            {
+              externalUserId: 'u-disabled',
+              upn: 'u1@example.com',
+              externalDeviceId: 'd-1',
+              groups: [],
+              postureState: 'compliant',
+              userDisabled: true,
+            },
+            {
+              externalUserId: 'u-posture',
+              upn: 'u2@example.com',
+              externalDeviceId: 'd-2',
+              groups: [],
+              postureState: 'non_compliant',
+              userDisabled: false,
+            },
+          ],
+          nextCursor: 'cursor-2',
+          degraded: false,
+          error: null,
+        }),
+    });
+
+    let linkIdx = 0;
+    const db = {
+      select: () => ({
+        from: (table: unknown) => ({
+          where: () => {
+            if (table === idpConnectors) {
+              return { limit: () => Promise.resolve([{ ...connector }]) };
+            }
+            // Alternates matching link 0, link 1, then affectedRealmIds queries.
+            const idx = linkIdx++;
+            if (idx % 4 === 0) return Promise.resolve([{ ...links[0] }]);
+            if (idx % 4 === 1) return Promise.resolve([{ ...links[1] }]);
+            return Promise.resolve([]);
+          },
+        }),
+      }),
+      update: (table: unknown) => ({
+        set: (patch: Record<string, unknown>) => ({
+          where: () => {
+            if (table === idpConnectors) {
+              Object.assign(connector, patch);
+              return { returning: () => Promise.resolve([{ ...connector }]) };
+            }
+            // Update the corresponding link in order.
+            const target = patch.upn === 'u1@example.com' ? links[0] : links[1];
+            Object.assign(target, patch);
+            return Promise.resolve(undefined);
+          },
+        }),
+      }),
+    } as unknown as Database;
+
+    let failQuarantine = true;
+    const quarantine = jest.fn(() =>
+      failQuarantine
+        ? Promise.reject(new Error('anchord transient timeout'))
+        : Promise.resolve(),
+    );
+    const killFlows = jest.fn(() => Promise.resolve());
+    const rekey = jest.fn(() => Promise.resolve());
+    const realmControl = {
+      quarantine,
+      killFlows,
+      rekey,
+    } as unknown as RealmControlService;
+    const events = {
+      record: jest.fn(() => Promise.resolve()),
+    } as unknown as ControlEventsService;
+
+    const idpSvc = new IdpService(
+      db,
+      config,
+      {} as SealService,
+      {} as PoliciesService,
+      {} as DataNodesService,
+      events,
+    );
+    const idpEvents = new IdpEventsService(
+      db,
+      idpSvc,
+      realmControl,
+      {} as JitService,
+      events,
+    );
+    const ctrl = new IdpController(idpSvc, idpEvents, {} as SiemExportService);
+
+    const first = await ctrl.syncConnector(connector.id, actor);
+    expect(links[0].userDisabled).toBe(false);
+    expect(links[1].postureState).toBe('compliant');
+    expect(connector.syncCursor).toBe('cursor-1');
+    expect(first.connector.lastSyncStatus).toBe('degraded');
+    expect(quarantine).toHaveBeenCalledTimes(2);
+
+    failQuarantine = false;
+    const second = await ctrl.syncConnector(connector.id, actor);
+    expect(links[0].userDisabled).toBe(true);
+    expect(links[1].postureState).toBe('non_compliant');
+    expect(connector.syncCursor).toBe('cursor-2');
+    expect(second.connector.lastSyncStatus).toBe('ok');
+    expect(quarantine).toHaveBeenCalledTimes(4);
   });
 });
