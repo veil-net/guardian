@@ -290,6 +290,30 @@ describe('RealmAccessService', () => {
     await expect(svc.serviceAccountBound(both, 'read')).resolves.toBeNull();
   });
 
+  it('gives a dual-role scoped manager + auditor all-realms read scope while keeping write scope scoped', async () => {
+    const both: GuardianPrincipal = {
+      subject: 'u-both',
+      roles: [GuardianRole.Manager, GuardianRole.Auditor, GuardianRole.User],
+    };
+    const svc = new RealmAccessService(
+      fakeDb([
+        [{ realmScope: 'specific' }],
+        [{ realmScope: 'specific' }],
+        [],
+      ]) as never,
+    );
+
+    await expect(svc.humanRealmScope(both)).resolves.toBe('all');
+    await expect(svc.assertAllRealms(both)).resolves.toBeUndefined();
+    // Write-level deployment-wide and per-realm access still respect the manager's scoped allocation.
+    await expect(svc.assertAllRealms(both, undefined, 'write')).rejects.toThrow(
+      ForbiddenException,
+    );
+    await expect(
+      svc.assertRealmAccess('sub-other', both, 'operator'),
+    ).rejects.toThrow(NotFoundException);
+  });
+
   it('lets every person who reads the Audit product read it whole, a scoped manager too; a service account needs every realm', async () => {
     const svc = new RealmAccessService(fakeDb([]) as never);
     await expect(svc.assertStackReader(manager)).resolves.toBeUndefined();

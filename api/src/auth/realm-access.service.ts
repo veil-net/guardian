@@ -120,7 +120,7 @@ export class RealmAccessService {
 
   /** Effective realm-scope descriptor for `/auth/me` on human accounts. */
   async humanRealmScope(user: GuardianPrincipal): Promise<HumanRealmScope> {
-    if (this.isAdmin(user) || this.isAuditorOnly(user)) return 'all';
+    if (this.readsEveryone(user)) return 'all';
     if (isManagerRole(user.roles)) return this.managerRealmScope(user);
     if (this.isUserOnly(user)) return 'owned-nodes';
     return 'none';
@@ -156,13 +156,23 @@ export class RealmAccessService {
    * Ensures deployment-wide routes (cross-realm reports, the compliance
    * writes) are reachable only by principals with all-realms access
    * (`admin`, `auditor`, `all`-realms `manager`, or `realmScope === 'all'` SA).
+   *
+   * When `purpose === 'read'` (the default), a dual-role scoped `manager` +
+   * `auditor` is allowed (`readsEveryone`), matching `readableRealmIds` and
+   * `assertRealmAccess(..., 'viewer')`. Write routes pass `purpose = 'write'`
+   * so a scoped `manager` + `auditor` stays blocked from deployment-wide writes.
    */
   async assertAllRealms(
     user: GuardianPrincipal,
     message = 'Deployment-wide access requires access to all realms.',
+    purpose: 'read' | 'write' = 'read',
   ): Promise<void> {
     await this.assertStackReader(user, message);
-    if (!this.isServiceAccount(user) && (await this.isScopedManager(user))) {
+    if (
+      !this.isServiceAccount(user) &&
+      !(purpose === 'read' && this.readsEveryone(user)) &&
+      (await this.isScopedManager(user))
+    ) {
       throw new ForbiddenException(message);
     }
   }

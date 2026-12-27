@@ -60,6 +60,7 @@ export class RealmMembersController {
     await this.realmAccess.assertAllRealms(
       user,
       'Attaching an existing account by subject requires realmScope "all"; use /members/provision for scoped service accounts.',
+      'write',
     );
     return this.members.add(
       realmId,
