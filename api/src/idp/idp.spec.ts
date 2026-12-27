@@ -1815,3 +1815,85 @@ describe('IdP syncConnector externalDeviceId update', () => {
     expect(link.externalDeviceId).toBe('dev-new');
   });
 });
+
+describe('IdP write-time Entra graphBaseUrl and OIDC discovery length validation', () => {
+  const actor = { subject: 'admin', username: 'admin', sourceAddr: null };
+  const config = {
+    getOrThrow: (k: string) => {
+      if (k === 'guardian.idpConnectors') return true;
+      throw new Error(k);
+    },
+  } as unknown as ConfigService;
+
+  it('rejects non-allowlisted Entra graphBaseUrl and overlong OIDC discovery issuerUrl on create and update', async () => {
+    const entraRow = {
+      id: '11111111-1111-4111-8111-111111111111',
+      name: 'entra-conn',
+      kind: 'entra',
+    };
+    const oidcRow = {
+      id: '22222222-2222-4222-8222-222222222222',
+      name: 'oidc-conn',
+      kind: 'oidc',
+    };
+    let nextExisting: unknown = entraRow;
+    const db = {
+      select: () => ({
+        from: () => ({
+          where: () => ({
+            limit: () => Promise.resolve([nextExisting]),
+          }),
+        }),
+      }),
+    } as unknown as Database;
+
+    const svc = new IdpService(
+      db,
+      config,
+      {} as SealService,
+      {} as PoliciesService,
+      {} as DataNodesService,
+      {} as ControlEventsService,
+    );
+
+    // Entra create & update with non-allowlisted graphBaseUrl
+    await expect(
+      svc.createConnector(
+        {
+          name: 'entra-bad',
+          kind: 'entra',
+          graphBaseUrl: 'https://evil.example.com',
+        },
+        actor,
+      ),
+    ).rejects.toBeInstanceOf(BadRequestException);
+
+    nextExisting = entraRow;
+    await expect(
+      svc.updateConnector(
+        entraRow.id,
+        { graphBaseUrl: 'https://graph.microsoft.com/evil' },
+        actor,
+      ),
+    ).rejects.toBeInstanceOf(BadRequestException);
+
+    // OIDC create & update where issuerUrl <= 512 but issuerUrl + '/.well-known/openid-configuration' > 512
+    const longIssuer = `https://idp.example.com/${'a'.repeat(470)}`;
+    expect(longIssuer.length).toBeLessThanOrEqual(512);
+    expect(
+      `${longIssuer}/.well-known/openid-configuration`.length,
+    ).toBeGreaterThan(512);
+
+    await expect(
+      svc.createConnector(
+        { name: 'oidc-long', kind: 'oidc', issuerUrl: longIssuer },
+        actor,
+      ),
+    ).rejects.toBeInstanceOf(BadRequestException);
+
+    nextExisting = oidcRow;
+    await expect(
+      svc.updateConnector(oidcRow.id, { issuerUrl: longIssuer }, actor),
+    ).rejects.toBeInstanceOf(BadRequestException);
+  });
+});

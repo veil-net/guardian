@@ -30,6 +30,7 @@ import {
   nodes,
   realmPolicies,
   realms,
+  type IdpConnectorKind,
   type IdpConnectorRow,
   type IdpPolicyMappingRow,
 } from '../database/schema';
@@ -61,7 +62,11 @@ import {
   type UpdateIdpRealmSettingsDto,
   type UpsertIdpIdentityLinkDto,
 } from './idp.dto';
-import { scrubExternalError, validateHttpsEndpointUrl } from './idp.url';
+import {
+  normalizeGraphBaseUrl,
+  scrubExternalError,
+  validateHttpsEndpointUrl,
+} from './idp.url';
 
 const SYSTEM_ACTOR: Actor = {
   subject: 'system:idp',
@@ -388,11 +393,14 @@ export class IdpService {
     };
   }
 
-  private validateUrls(input: {
-    issuerUrl?: string | null;
-    graphBaseUrl?: string | null;
-    jwksUrl?: string | null;
-  }): void {
+  private validateUrls(
+    kind: IdpConnectorKind,
+    input: {
+      issuerUrl?: string | null;
+      graphBaseUrl?: string | null;
+      jwksUrl?: string | null;
+    },
+  ): void {
     for (const [label, val] of [
       ['issuerUrl', input.issuerUrl],
       ['graphBaseUrl', input.graphBaseUrl],
@@ -401,6 +409,31 @@ export class IdpService {
       if (val !== undefined && val !== null && val.trim() !== '') {
         const err = validateHttpsEndpointUrl(val, label);
         if (err) throw new BadRequestException(err);
+      }
+    }
+    if (
+      kind === 'entra' &&
+      input.graphBaseUrl !== undefined &&
+      input.graphBaseUrl !== null &&
+      input.graphBaseUrl.trim() !== ''
+    ) {
+      if (!normalizeGraphBaseUrl(input.graphBaseUrl)) {
+        throw new BadRequestException(
+          'Entra graphBaseUrl must be an allowlisted Microsoft Graph origin.',
+        );
+      }
+    }
+    if (
+      kind === 'oidc' &&
+      input.issuerUrl !== undefined &&
+      input.issuerUrl !== null &&
+      input.issuerUrl.trim() !== ''
+    ) {
+      const wellKnown = `${input.issuerUrl.trim().replace(/\/+$/, '')}/.well-known/openid-configuration`;
+      if (wellKnown.length > 512) {
+        throw new BadRequestException(
+          'OIDC issuerUrl discovery endpoint exceeds 512 characters.',
+        );
       }
     }
   }
@@ -433,7 +466,7 @@ export class IdpService {
     this.assertEnabled();
     const name = dto.name.trim();
     if (!name) throw new BadRequestException('Connector name is required.');
-    this.validateUrls(dto);
+    this.validateUrls(dto.kind, dto);
 
     try {
       const id = randomUUID();
@@ -495,7 +528,7 @@ export class IdpService {
   ): Promise<IdpConnectorView> {
     this.assertEnabled();
     const existing = await this.getConnectorRow(id);
-    this.validateUrls(dto);
+    this.validateUrls(existing.kind, dto);
 
     const patch: Partial<typeof idpConnectors.$inferInsert> = {
       updatedBySubject: actor.subject,
