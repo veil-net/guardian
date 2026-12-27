@@ -779,9 +779,255 @@ describe('a node’s owner, as a manager gives it', () => {
 
     await expect(
       controller.update(REALM, NODE_ID, { owner: 'sub-mgr' }, MANAGER, ACTOR),
-    ).rejects.toThrow(ConflictException);
+    ).rejects.toThrow('revoke it instead, then delete their account');
     expect(keycloakCalledInTx).toBe(false);
     expect(txAttempts).toBe(2);
+    expect(accounts.usersAmong).toHaveBeenNthCalledWith(1, ['sub-user-1']);
+    expect(accounts.usersAmong).toHaveBeenNthCalledWith(2, ['sub-user-2']);
+  });
+
+  it('retries to success on concurrent owner change, fails after retry exhaustion, rolls back ownerAccount on retry failure, and checks operatedRealmIds: null on active realms', async () => {
+    const makeTxDb = (
+      initialOwner: string,
+      lockedOwners: string[],
+      keptForOwner: (owner: string, renderedSql: string) => boolean,
+    ) => {
+      let txAttempts = 0;
+      const baseRow = (owner: string) => ({
+        ...NODE,
+        ownerSubject: owner,
+        ownerUsername: owner,
+        revokedAt: null,
+        revokedBy: null,
+      });
+      const tx = {
+        execute: (query: unknown) => {
+          const rendered = new PgDialect().sqlToQuery(
+            query as Parameters<PgDialect['sqlToQuery']>[0],
+          );
+          if (rendered.sql.includes('END AS kept')) {
+            const owner =
+              lockedOwners[Math.min(txAttempts - 1, lockedOwners.length - 1)];
+            return Promise.resolve({
+              rows: [{ kept: keptForOwner(owner, rendered.sql) }],
+            });
+          }
+          return Promise.resolve({ rows: [] });
+        },
+        select: () => ({
+          from: (table: unknown) => ({
+            where: () => {
+              if (table === accountEvents) {
+                return Object.assign(Promise.resolve([]), {
+                  limit: () => Promise.resolve([]),
+                });
+              }
+              return {
+                limit: () =>
+                  Object.assign(Promise.resolve([]), {
+                    for: () => {
+                      const owner =
+                        lockedOwners[
+                          Math.min(txAttempts - 1, lockedOwners.length - 1)
+                        ];
+                      return Promise.resolve([baseRow(owner)]);
+                    },
+                  }),
+              };
+            },
+          }),
+        }),
+        update: () => ({
+          set: (values: Record<string, unknown>) => ({
+            where: () => ({
+              returning: () =>
+                Promise.resolve([{ ...baseRow(initialOwner), ...values }]),
+            }),
+          }),
+        }),
+        insert: () => ({ values: () => Promise.resolve() }),
+        delete: () => ({ where: () => Promise.resolve() }),
+      };
+      const db = {
+        select: () => ({
+          from: (table: unknown) => ({
+            where: () => ({
+              limit: () =>
+                Promise.resolve(
+                  table === nodesTable ? [baseRow(initialOwner)] : [],
+                ),
+            }),
+          }),
+        }),
+        transaction: async <T>(fn: (t: typeof tx) => Promise<T>): Promise<T> => {
+          txAttempts += 1;
+          return fn(tx);
+        },
+      };
+      return {
+        realNodes: new ConfluxNodeService(
+          db as unknown as Database,
+          {} as AnchorClient,
+          {} as RealmService,
+          {} as SealService,
+          {} as ConfigService,
+        ),
+        attempts: () => txAttempts,
+      };
+    };
+
+    // (a) Retry-to-success when the concurrently changed owner is allowed (e.g. non-user sub-mgr-2).
+    {
+      const { realNodes, attempts } = makeTxDb(
+        'sub-user-1',
+        ['sub-mgr-2'],
+        () => false,
+      );
+      const accounts = {
+        ownerFor: jest.fn((id: string) =>
+          Promise.resolve({ subject: id, username: id }),
+        ),
+        usersAmong: jest.fn((ids: string[]) =>
+          Promise.resolve(new Set(ids.filter((id) => id === 'sub-user-1'))),
+        ),
+      };
+      const realmAccess = {
+        assertRealmAccess: jest.fn().mockResolvedValue(undefined),
+        isServiceAccount: () => false,
+        isAdmin: () => false,
+        operatedRealmIds: jest.fn().mockResolvedValue([REALM]),
+        managedPeople: jest
+          .fn()
+          .mockResolvedValue(['sub-user-1', 'sub-mgr-2', 'sub-mgr']),
+      };
+      const controller = new ConfluxNodeController(
+        realNodes,
+        {} as RealmService,
+        {} as CollectorCredentials,
+        accounts as unknown as AccountsService,
+        realmAccess as unknown as RealmAccessService,
+      );
+      await expect(
+        controller.update(REALM, NODE_ID, { owner: 'sub-mgr' }, MANAGER, ACTOR),
+      ).resolves.toMatchObject({ id: NODE_ID, owner: { subject: 'sub-mgr' } });
+      expect(attempts()).toBe(2);
+      expect(accounts.usersAmong).toHaveBeenNthCalledWith(2, ['sub-mgr-2']);
+    }
+
+    // (b) Retry exhaustion after owner changes again inside retry tx.
+    {
+      const { realNodes, attempts } = makeTxDb(
+        'sub-user-1',
+        ['sub-user-2', 'sub-user-3'],
+        () => false,
+      );
+      const accounts = {
+        ownerFor: jest.fn((id: string) =>
+          Promise.resolve({ subject: id, username: id }),
+        ),
+        usersAmong: jest.fn((ids: string[]) =>
+          Promise.resolve(new Set(ids)),
+        ),
+      };
+      const realmAccess = {
+        assertRealmAccess: jest.fn().mockResolvedValue(undefined),
+        isServiceAccount: () => false,
+        isAdmin: () => false,
+        operatedRealmIds: jest.fn().mockResolvedValue([REALM]),
+        managedPeople: jest
+          .fn()
+          .mockResolvedValue(['sub-user-1', 'sub-user-2', 'sub-mgr']),
+      };
+      const controller = new ConfluxNodeController(
+        realNodes,
+        {} as RealmService,
+        {} as CollectorCredentials,
+        accounts as unknown as AccountsService,
+        realmAccess as unknown as RealmAccessService,
+      );
+      await expect(
+        controller.update(REALM, NODE_ID, { owner: 'sub-mgr' }, MANAGER, ACTOR),
+      ).rejects.toThrow('Node owner changed concurrently; please retry.');
+      expect(attempts()).toBe(2);
+    }
+
+    // (c) ownerAccount retry + rollbackCreatedUser when retry fails.
+    {
+      const { realNodes, attempts } = makeTxDb(
+        'sub-mgr',
+        ['sub-user-2'],
+        () => false,
+      );
+      const accounts = {
+        create: jest.fn().mockResolvedValue(MADE),
+        rollbackCreatedUser: jest.fn().mockResolvedValue(undefined),
+        usersAmong: jest.fn((ids: string[]) =>
+          Promise.resolve(new Set(ids.filter((id) => id === 'sub-user-2'))),
+        ),
+      };
+      const realmAccess = {
+        assertRealmAccess: jest.fn().mockResolvedValue(undefined),
+        isServiceAccount: () => false,
+        isAdmin: () => false,
+        operatedRealmIds: jest.fn().mockResolvedValue([REALM]),
+      };
+      const controller = new ConfluxNodeController(
+        realNodes,
+        {} as RealmService,
+        {} as CollectorCredentials,
+        accounts as unknown as AccountsService,
+        realmAccess as unknown as RealmAccessService,
+      );
+      await expect(
+        controller.ownerAccount(REALM, NODE_ID, BODY, MANAGER, ACTOR),
+      ).rejects.toThrow('revoke it instead, then delete their account');
+      expect(attempts()).toBe(2);
+      expect(accounts.usersAmong).toHaveBeenCalledWith(['sub-user-2']);
+      expect(accounts.rollbackCreatedUser).toHaveBeenCalledWith('sub-new');
+    }
+
+    // (d) operatedRealmIds: null against an active realm rejects with no other node and allows with a revoked node elsewhere.
+    {
+      let hasRevokedInOtherActiveRealm = false;
+      const executedSql: string[] = [];
+      const { realNodes } = makeTxDb(
+        'sub-user-1',
+        ['sub-user-1'],
+        (_owner, renderedSql) => {
+          executedSql.push(renderedSql);
+          return hasRevokedInOtherActiveRealm;
+        },
+      );
+      const accounts = {
+        ownerFor: jest.fn((id: string) =>
+          Promise.resolve({ subject: id, username: id }),
+        ),
+        usersAmong: jest.fn().mockResolvedValue(new Set(['sub-user-1'])),
+      };
+      const realmAccess = {
+        assertRealmAccess: jest.fn().mockResolvedValue(undefined),
+        isServiceAccount: () => false,
+        isAdmin: () => false,
+        operatedRealmIds: jest.fn().mockResolvedValue(null),
+        managedPeople: jest.fn().mockResolvedValue(['sub-user-1', 'sub-mgr']),
+      };
+      const controller = new ConfluxNodeController(
+        realNodes,
+        {} as RealmService,
+        {} as CollectorCredentials,
+        accounts as unknown as AccountsService,
+        realmAccess as unknown as RealmAccessService,
+      );
+      await expect(
+        controller.update(REALM, NODE_ID, { owner: 'sub-mgr' }, MANAGER, ACTOR),
+      ).rejects.toThrow('revoke it instead, then delete their account');
+      expect(executedSql[0]).toContain('AND TRUE');
+
+      hasRevokedInOtherActiveRealm = true;
+      await expect(
+        controller.update(REALM, NODE_ID, { owner: 'sub-mgr' }, MANAGER, ACTOR),
+      ).resolves.toMatchObject({ id: NODE_ID, owner: { subject: 'sub-mgr' } });
+    }
   });
 
   it('issues a single SELECT CASE query in ownerStillKeptInTx across all operatedRealmIds shapes', async () => {
