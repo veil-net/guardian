@@ -228,15 +228,34 @@ test("whoever reads everyone's certificates may still change only what the API l
 test("extending a honeypot redirect policy requires node-control:write (admin only)", () => {
   const api = backend()
   const notAfter = new Date(FIXTURE_NOW + 3_600_000).toISOString()
+  const def1 = api("POST", "/realms/lab/nodes", { name: "bench-def-1", defense: true }, ADMIN)
+  const def2 = api("POST", "/realms/lab/nodes", { name: "bench-def-2", defense: true }, ADMIN)
+  expect(def1.status).toBe(200)
+  expect(def2.status).toBe(200)
+  const def1Id = (def1.body.node as { id: string }).id
+  const def2Id = (def2.body.node as { id: string }).id
+  const refusedNonDefence = api(
+    "POST",
+    "/realms/lab/policies",
+    {
+      kind: "redirect",
+      name: "Bench non-defence redirect",
+      targetNodeId: "n-bench-1",
+      notAfter,
+      spec: { honeypotNodeId: def2Id, proto: 6 },
+    },
+    ADMIN
+  )
+  expect(refusedNonDefence.status).toBe(400)
   const created = api(
     "POST",
     "/realms/lab/policies",
     {
       kind: "redirect",
       name: "Bench redirect",
-      targetNodeId: "n-bench-1",
+      targetNodeId: def1Id,
       notAfter,
-      spec: { honeypotNodeId: "n-bench-2", proto: 6 },
+      spec: { honeypotNodeId: def2Id, proto: 6 },
     },
     ADMIN
   )
@@ -374,13 +393,29 @@ test("GET /defence/overview scopes non-canary ruleIds per suspect peer and ignor
   expect(api("DELETE", `/realms/office/policies/${officeTarpit}`, undefined, ADMIN).status).toBe(200)
 
   const notAfter = new Date(FIXTURE_NOW + 3600_000).toISOString()
+  const opsDef = api("POST", "/realms/office/nodes", { name: "ops-def-2", defense: true }, ADMIN)
+  expect(opsDef.status).toBe(200)
+  const opsDefId = (opsDef.body.node as { id: string }).id
+  const refusedNonDefence = api(
+    "POST",
+    "/realms/office/policies",
+    {
+      kind: "tarpit",
+      name: "Ops non-defence tarpit",
+      targetNodeId: "n-ws-ops-02",
+      notAfter,
+      spec: { id: "tp-gw1-ssh", dstPrefix: "10.20.0.2/32", portMin: 22, portMax: 22, mode: "ssh-slow" },
+    },
+    ADMIN
+  )
+  expect(refusedNonDefence.status).toBe(400)
   const createdOther = api(
     "POST",
     "/realms/office/policies",
     {
       kind: "tarpit",
       name: "Ops colliding tarpit",
-      targetNodeId: "n-ws-ops-02",
+      targetNodeId: opsDefId,
       notAfter,
       spec: { id: "tp-gw1-ssh", dstPrefix: "10.20.0.2/32", portMin: 22, portMax: 22, mode: "ssh-slow" },
     },
@@ -433,16 +468,22 @@ test("GET /defence/protections filters, layer split, RBAC, overlayCliBindings de
   // Verify id ASC tie-breaking across all sort modes when catches24h and title match.
   // Note: fixture-policies.ts appends monotonically increasing UUIDs (nextUuid), so
   // inline tests cannot inject a reversed-order pair without editing fixture source.
+  const labDef1 = api("POST", "/realms/lab/nodes", { name: "bench-def-1", defense: true }, ADMIN)
+  const labDef2 = api("POST", "/realms/lab/nodes", { name: "bench-def-2", defense: true }, ADMIN)
+  expect(labDef1.status).toBe(200)
+  expect(labDef2.status).toBe(200)
+  const labDef1Id = (labDef1.body.node as { id: string }).id
+  const labDef2Id = (labDef2.body.node as { id: string }).id
   const tiedA = api(
     "POST",
     "/realms/lab/policies",
-    { kind: "tarpit", name: "Tied title", targetNodeId: "n-bench-1", spec: { windowSize: 16 } },
+    { kind: "tarpit", name: "Tied title", targetNodeId: labDef1Id, spec: { windowSize: 16 } },
     ADMIN,
   )
   const tiedB = api(
     "POST",
     "/realms/lab/policies",
-    { kind: "tarpit", name: "Tied title", targetNodeId: "n-bench-2", spec: { windowSize: 16 } },
+    { kind: "tarpit", name: "Tied title", targetNodeId: labDef2Id, spec: { windowSize: 16 } },
     ADMIN,
   )
   expect(tiedA.status).toBe(200)
@@ -459,7 +500,7 @@ test("GET /defence/protections filters, layer split, RBAC, overlayCliBindings de
   expect(active.status).toBe(200)
   expect(active.body.items.length).toBeGreaterThan(0)
   expect(active.body.items.every((b: { layer: string }) => b.layer === "active")).toBe(true)
-  expect(active.body.items.some((b: { bindingId?: string }) => b.bindingId === "cli-freeze-ws-ops-02")).toBe(true)
+  expect(active.body.items.some((b: { bindingId?: string }) => b.bindingId === "cli-freeze-gateway-1")).toBe(true)
   expect(active.body.items.some((b: { bindingId?: string }) => b.bindingId === "cli-rdp-decoy")).toBe(false)
   expect(active.body.layerCounts).toEqual(all.body.layerCounts)
 
@@ -468,7 +509,7 @@ test("GET /defence/protections filters, layer split, RBAC, overlayCliBindings de
   expect(host.body.items.length).toBeGreaterThan(0)
   expect(host.body.items.every((b: { layer: string }) => b.layer === "host")).toBe(true)
   expect(host.body.items.some((b: { bindingId?: string }) => b.bindingId === "cli-rdp-decoy")).toBe(true)
-  expect(host.body.items.some((b: { bindingId?: string }) => b.bindingId === "cli-freeze-ws-ops-02")).toBe(false)
+  expect(host.body.items.some((b: { bindingId?: string }) => b.bindingId === "cli-freeze-gateway-1")).toBe(false)
   expect(host.body.layerCounts).toEqual(all.body.layerCounts)
 
   // Filters: q, realm, kind, node, sort, out-of-range page
@@ -502,7 +543,7 @@ test("GET /defence/protections filters, layer split, RBAC, overlayCliBindings de
     {
       kind: "tarpit",
       name: "Lab tarpit",
-      targetNodeId: "n-bench-1",
+      targetNodeId: labDef1Id,
       spec: { id: "tp-lab-1", dstPrefix: "10.30.0.1/32", portMin: 22, portMax: 22, windowSize: 16 },
     },
     SCOPED
@@ -534,9 +575,9 @@ test("GET /defence/protections filters, layer split, RBAC, overlayCliBindings de
   expect(catchesScoped.body.catches).toEqual([])
 
   // overlayCliBindings omits cliRemoveCmd when fixture anchorId fails ANCHOR_ID, and dedupes when Guardian freeze-egress is created
-  const beforeDedupe = api("GET", "/defence/protections", undefined, ADMIN, "layer=active&node=n-ws-ops-02")
+  const beforeDedupe = api("GET", "/defence/protections", undefined, ADMIN, "layer=active&node=n-gateway-1")
   const overlayItem = (beforeDedupe.body.items as Array<{ source: string; bindingId?: string; cliRemoveCmd?: string }>).find(
-    (b) => b.source === "cli" && b.bindingId === "cli-freeze-ws-ops-02",
+    (b) => b.source === "cli" && b.bindingId === "cli-freeze-gateway-1",
   )
   expect(overlayItem).toBeDefined()
   expect(overlayItem?.cliRemoveCmd).toBeUndefined()
@@ -545,17 +586,17 @@ test("GET /defence/protections filters, layer split, RBAC, overlayCliBindings de
     "/realms/office/policies",
     {
       kind: "freeze-egress",
-      name: "Guardian freeze ws-ops-02",
-      targetNodeId: "n-ws-ops-02",
+      name: "Guardian freeze gateway-1",
+      targetNodeId: "n-gateway-1",
       notAfter: new Date(FIXTURE_NOW + 3_600_000).toISOString(),
       spec: { reason: "contained" },
     },
     ADMIN
   )
   expect(freezeCreated.status).toBe(200)
-  const afterDedupe = api("GET", "/defence/protections", undefined, ADMIN, "layer=active&node=n-ws-ops-02")
-  expect(afterDedupe.body.items.some((b: { source: string; bindingId?: string }) => b.source === "cli" && b.bindingId === "cli-freeze-ws-ops-02")).toBe(false)
-  expect(afterDedupe.body.items.some((b: { source: string; title: string }) => b.source === "guardian" && b.title === "Guardian freeze ws-ops-02")).toBe(true)
+  const afterDedupe = api("GET", "/defence/protections", undefined, ADMIN, "layer=active&node=n-gateway-1")
+  expect(afterDedupe.body.items.some((b: { source: string; bindingId?: string }) => b.source === "cli" && b.bindingId === "cli-freeze-gateway-1")).toBe(false)
+  expect(afterDedupe.body.items.some((b: { source: string; title: string }) => b.source === "guardian" && b.title === "Guardian freeze gateway-1")).toBe(true)
 
   // POST .../extend and all 4 sibling policy/JIT routes reject invalid RFC 3339, "", whitespace, and non-strings with 400
   const canaryId = "9a000000-0000-4000-8000-000000000014"

@@ -98,9 +98,9 @@ test.describe("capabilities, Defence, split MCP agents, and self-sufficient dial
     const list = isMobile(page) ? page.getByRole("list", { name: "Active defence policies" }) : page.locator("table")
     await expect(list.getByText("SSH slow-trickle tarpit")).toBeVisible()
     // Active defence tab shows overlay CLI policies and excludes local host-defence bindings.
-    await expect(list.getByRole("button", { name: /cli-freeze-ws-ops-02/ })).toBeVisible()
+    await expect(list.getByRole("button", { name: /cli-freeze-gateway-1/ })).toBeVisible()
     await expect(list.getByText("cli-rdp-decoy")).toHaveCount(0)
-    await expect(list.getByRole("button", { name: /Delete.*cli-freeze-ws-ops-02/ })).toHaveCount(0)
+    await expect(list.getByRole("button", { name: /Delete.*cli-freeze-gateway-1/ })).toHaveCount(0)
     // Persistent protections have no Extend +1h button or TTL countdown.
     await expect(page.getByRole("button", { name: "Extend +1h" })).toHaveCount(0)
 
@@ -155,7 +155,7 @@ test.describe("capabilities, Defence, split MCP agents, and self-sufficient dial
 
     // Overlay CLI active-defence policy opens read-only sheet with CLI commands (both desktop and mobile).
     // The fixture node's synthetic 45-char anchor1... ID fails ANCHOR_ID, so cliRemoveCmd is omitted for parity.
-    await list.getByRole("button", { name: /cli-freeze-ws-ops-02/ }).first().click()
+    await list.getByRole("button", { name: /cli-freeze-gateway-1/ }).first().click()
     const overlayDetail = page.locator("[data-slot=sheet-content]")
     await expect(overlayDetail).toBeVisible()
     await expect(overlayDetail).toContainText("Active defence policy")
@@ -204,7 +204,7 @@ test.describe("capabilities, Defence, split MCP agents, and self-sufficient dial
     const hostList = isMobile(page) ? page.getByRole("list", { name: "Host defence bindings" }) : page.locator("table")
     await expect(hostList.getByRole("button", { name: /cli-rdp-decoy/ })).toBeVisible()
     await expect(hostList.getByText("SSH slow-trickle tarpit")).toHaveCount(0)
-    await expect(hostList.getByText("cli-freeze-ws-ops-02")).toHaveCount(0)
+    await expect(hostList.getByText("cli-freeze-gateway-1")).toHaveCount(0)
     await expect(hostList.getByRole("button", { name: /Delete/ })).toHaveCount(0)
     await hostList.getByRole("button", { name: /cli-rdp-decoy/ }).first().click()
     const hostDetail = page.locator("[data-slot=sheet-content]")

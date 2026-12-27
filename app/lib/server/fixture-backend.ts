@@ -1785,7 +1785,7 @@ function createFixtureBackend({ fresh = false }: FixtureStart = {}): FixtureBack
           cliBindingCount: unobserved,
         })
       }
-      const suspectNode = nodes.find((x) => x.id === "n-ws-ops-02")
+      const suspectNode = nodes.find((x) => x.id === "n-gateway-1")
       const suspectHasGuardianFreeze =
         suspectNode !== undefined &&
         livePolicies.some(
@@ -1809,11 +1809,11 @@ function createFixtureBackend({ fresh = false }: FixtureStart = {}): FixtureBack
                 kind: "freeze-egress",
                 layer: "active",
                 scope: "node",
-                title: "CLI freeze egress (cli-freeze-ws-ops-02)",
+                title: "CLI freeze egress (cli-freeze-gateway-1)",
                 source: "cli",
                 managed: false,
-                bindingId: "cli-freeze-ws-ops-02",
-                ruleIds: ["cli-freeze-ws-ops-02"],
+                bindingId: "cli-freeze-gateway-1",
+                ruleIds: ["cli-freeze-gateway-1"],
                 cliScope: "overlay",
                 cliInspectCmd: "conflux active-defense -kind freeze-egress",
                 ...(ANCHOR_ID.test(suspectNode.anchorId)
