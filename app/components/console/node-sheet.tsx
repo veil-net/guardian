@@ -181,6 +181,11 @@ function NodeSheetBody({ n, tabRef }: { n: NodeView; tabRef: React.Ref<HTMLButto
               Defence
             </Badge>
           )}
+          {n.dataNode && (
+            <Badge variant="secondary" className={softBadge}>
+              Storage node
+            </Badge>
+          )}
           {/* Revoked outranks blocked in the word; a block still in force is said beside it. */}
           {n.revoked && n.block && (
             <Badge variant="outline" className={toneBadge.bad}>

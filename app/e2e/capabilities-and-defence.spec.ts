@@ -1,5 +1,5 @@
 import { FIXTURE_NOW } from "@/lib/guardian/format"
-import { capabilitiesAs, dialog, expect, expectRefusal, isMobile, test } from "./fixtures"
+import { capabilitiesAs, dialog, expect, expectRefusal, isMobile, openPage, test } from "./fixtures"
 
 test.describe("capabilities, Defence, split MCP agents, and self-sufficient dialogs", () => {
   test("Overview displays quotas, all 6 sections, and refreshes credentials", async ({ page }) => {
@@ -1096,5 +1096,127 @@ test.describe("capabilities, Defence, split MCP agents, and self-sufficient dial
     await expect(sheet.getByRole("tab", { name: "Defence" })).toHaveAttribute("aria-selected", "true")
     await expect(sheet.getByText("Per-node SSH probe beyond fleet overview window")).toBeVisible()
     await expect(sheet.getByText("1 catch")).toBeVisible()
+  })
+
+  test("Add active protection only lists defence-enabled nodes and handles realms with none", async ({
+    page,
+  }) => {
+    await page.goto("/defence/protections")
+    await page.getByRole("button", { name: "Add protection" }).first().click()
+    const addDialog = dialog(page, "Add active protection")
+    await expect(addDialog).toBeVisible()
+
+    // Office has only gateway-1 with defense: true.
+    await addDialog.getByLabel("Realm").selectOption("office")
+    const nodeSelect = addDialog.locator("#dp-node")
+    await expect(nodeSelect.locator("option")).toHaveText(["gateway-1"])
+
+    // Redirect honeypot options also require defense: true, so office shows none other.
+    await addDialog.getByLabel("Mechanism").selectOption("redirect")
+    await expect(addDialog.locator("#dp-honeypot option")).toHaveText([
+      "No other defence node in realm",
+    ])
+
+    // Lab has no defence nodes at all: tarpit shows placeholder and refuses submit.
+    await addDialog.getByLabel("Mechanism").selectOption("tarpit")
+    await addDialog.getByLabel("Realm").selectOption("lab")
+    await expect(nodeSelect.locator("option")).toHaveText(["No defence nodes in this realm"])
+    await addDialog.getByRole("button", { name: "Add protection" }).click()
+    await expect(addDialog.getByRole("alert")).toContainText(
+      "Commission a node with the defence capability in this realm first.",
+    )
+
+    // Canary keeps realm-wide option selectable when realm has no defence nodes.
+    await addDialog.getByLabel("Mechanism").selectOption("canary")
+    await expect(nodeSelect.locator("option")).toHaveText(["All nodes in realm"])
+
+    // Protections node filter dropdown also lists only defence-enabled nodes.
+    await page.keyboard.press("Escape")
+    const filterOptions = await page
+      .getByRole("combobox", { name: "Filter by node" })
+      .locator("option")
+      .allTextContents()
+    expect(filterOptions).toContain("gateway-1")
+    expect(filterOptions).toContain("uplink-1")
+    expect(filterOptions).toContain("rugged-02")
+    expect(filterOptions).not.toContain("ws-ops-01")
+    expect(filterOptions).not.toContain("ws-ops-02")
+    expect(filterOptions).not.toContain("ws-ops-03")
+    expect(filterOptions).not.toContain("ws-ops-04")
+  })
+
+  test("commissioning network nodes with Defence sensor or Storage node updates Defence and cached Data views immediately", async ({
+    page,
+  }) => {
+    test.skip(isMobile(page), "uses desktop sidebar rail to preserve React Query cache")
+
+    const commissionFromNetwork = async (
+      realmName: string,
+      nodeName: string,
+      opts: { defense?: boolean; dataNode?: boolean },
+    ) => {
+      await openPage(page, "Network", "Nodes")
+      await page.getByRole("button", { name: "Commission node" }).click()
+      const form = dialog(page, "Commission node")
+      await form.getByRole("radio", { name: new RegExp(`^${realmName}`) }).check()
+      await form.getByRole("button", { name: "Next" }).click()
+      await form.getByLabel("Name", { exact: true }).fill(nodeName)
+      await form.getByRole("button", { name: "Next" }).click()
+      if (opts.defense) {
+        await form.getByRole("checkbox", { name: "Defence sensor" }).click()
+      }
+      if (opts.dataNode) {
+        await form.getByRole("checkbox", { name: "Storage node (PQC RAID)" }).click()
+      }
+      await form.getByRole("button", { name: "Next" }).click()
+      const [created] = await Promise.all([
+        page.waitForResponse((r) => r.url().endsWith("/nodes") && r.request().method() === "POST"),
+        form.getByRole("button", { name: "Commission and sign" }).click(),
+      ])
+      expect(created.ok()).toBe(true)
+      const manifest = dialog(page, `${nodeName} commissioned`)
+      await expect(manifest).toBeVisible()
+      await page.keyboard.press("Escape")
+    }
+
+    // 1. Prime /data cache first so we verify invalidation within staleTime.
+    await page.goto("/data")
+    await expect(page.getByRole("heading", { level: 1, name: "Data", exact: true })).toBeVisible()
+    await expect(page.getByRole("button", { name: /^Open ws-ops-01\b/ })).toBeVisible()
+
+    // 2. Commission a node WITH Defence sensor in lab and one WITHOUT.
+    await commissionFromNetwork("lab", "lab-sensor-01", { defense: true })
+    await commissionFromNetwork("lab", "lab-plain-01", {})
+
+    // 3. Commission a node WITH Storage node (PQC RAID) in office.
+    await commissionFromNetwork("office", "store-net-01", { dataNode: true })
+
+    // 4. /data immediately shows store-net-01 within staleTime.
+    await openPage(page, "Data", "Overview")
+    await expect(page.getByRole("button", { name: /^Open store-net-01\b/ })).toBeVisible()
+
+    // NodeSheet on /network/nodes shows the Storage node badge for store-net-01.
+    await openPage(page, "Network", "Nodes")
+    await page.getByRole("button", { name: /^Open store-net-01\b/ }).click()
+    const storeSheet = page.locator("[data-slot=sheet-content]")
+    await expect(storeSheet.getByText("Storage node", { exact: true })).toBeVisible()
+    await page.keyboard.press("Escape")
+
+    // 5. /defence and /defence/nodes immediately include lab-sensor-01 and exclude lab-plain-01.
+    await openPage(page, "Defence", "Overview")
+    const defList = page.getByRole("list", { name: "Defence nodes" })
+    await expect(defList.getByRole("button", { name: /lab-sensor-01/ })).toBeVisible()
+    await expect(defList.getByRole("button", { name: /lab-plain-01/ })).toHaveCount(0)
+
+    await openPage(page, "Defence", "Defence nodes")
+    await expect(page.getByRole("button", { name: /lab-sensor-01/ }).first()).toBeVisible()
+    await expect(page.getByRole("button", { name: /lab-plain-01/ })).toHaveCount(0)
+
+    // 6. Add active protection in lab only offers lab-sensor-01.
+    await openPage(page, "Defence", "Protections")
+    await page.getByRole("button", { name: "Add protection" }).first().click()
+    const addDialog = dialog(page, "Add active protection")
+    await addDialog.getByLabel("Realm").selectOption("lab")
+    await expect(addDialog.locator("#dp-node option")).toHaveText(["lab-sensor-01"])
   })
 })

@@ -515,13 +515,20 @@ export class ConfluxNodeService {
       if (s3Err) throw new BadRequestException(s3Err);
       dataS3Endpoint = dataS3Raw;
     }
-    if (defense) {
+    if (defense || dataNode) {
       const grants = await this.realms.grantsFor(options.realm);
-      if (!grants.defense) {
+      if (defense && !grants.defense) {
         throw new ConflictException(
           options.realm.parentRealmId === null
             ? "This guardian's delegation does not grant defense, so no defence node credential can be issued. A realm credential whose delegation grants defense is required."
             : `Realm "${options.realm.name}" delegation chain does not grant defense, so no defence node credential can be issued.`,
+        );
+      }
+      if (dataNode && !grants.dataNode) {
+        throw new ConflictException(
+          options.realm.parentRealmId === null
+            ? "This guardian's delegation does not grant data-node, so no storage node credential can be issued. A realm credential whose delegation grants data-node is required."
+            : `Realm "${options.realm.name}" delegation chain does not grant data-node, so no storage node credential can be issued.`,
         );
       }
     }

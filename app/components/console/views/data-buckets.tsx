@@ -1265,7 +1265,7 @@ function LockBucketDialog({
   const [confirmName, setConfirmName] = React.useState("")
   const [localError, setLocalError] = React.useState<string | null>(null)
 
-  const realmNodes = g.nodes.filter((n) => n.realm === realmId && n.status === "active")
+  const realmNodes = g.nodes.filter((n) => n.realm === realmId && n.status === "active" && !n.observer)
   const decoyOptions = allBuckets.filter((b) => b.name !== bucketName)
 
   const submit = (e: React.FormEvent) => {
@@ -1442,7 +1442,7 @@ function SimulateAccessDialog({
 }) {
   const g = useConsole()
   const sim = useSimulateDataAcl(realmId)
-  const realmNodes = g.nodes.filter((n) => n.realm === realmId)
+  const realmNodes = g.nodes.filter((n) => n.realm === realmId && !n.observer)
   const [bucket, setBucket] = React.useState(initialBucket)
   const effectiveBucket = bucket || initialBucket || buckets[0]?.name || ""
   const [callerAnchorId, setCallerAnchorId] = React.useState(realmNodes[0]?.anchor ?? "")
