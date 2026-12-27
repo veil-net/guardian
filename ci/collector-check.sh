@@ -62,7 +62,7 @@ mkdir -p "$WORK/creds" "$WORK/secrets" "$WORK/out"
 printf '%s\n' "$BASIC_B64" > "$WORK/creds/nodes.tokens"
 printf '%s' "$INVENTORY_TOKEN" > "$WORK/secrets/inventory_token"
 chmod 0644 "$WORK/creds/nodes.tokens" "$WORK/secrets/inventory_token"
-chmod 0777 "$WORK/out"
+chmod 0755 "$WORK/out"
 
 # 1. Config validation via `otelcol-contrib validate`.
 docker run --rm \
@@ -289,11 +289,13 @@ res_attrs = {
 m_req = pb_export_metrics(res_attrs, "anchor_connections", 7, now_ns)
 grpc_export("/opentelemetry.proto.collector.metrics.v1.MetricsService/Export", m_req, auth)
 
-# Send 4 log records:
+# Send 6 log records:
 #   1. overlay flow, role=client, huge body, 25 relays (cap to 16), forged unknown attr, valid process/user attrs
 #   2. overlay flow, role=server (swaps out/in bytes & packets), oversized relays JSON > 1024B (dropped)
 #   3. interfaces flow (must NOT produce anchor_flow_* in Prometheus, MUST reach logs/inventory)
 #   4. data_op record (must reach logs/inventory)
+#   5. observed_probe summary (must reach logs/inventory with address/port samples bounded)
+#   6. refused record with probe_detail & payload_sample (must reach logs/inventory)
 rec_client = pb_log_record(now_ns, "B" * 8192, {
     "anchor.observed_flow.id": 101,
     "anchor.observed_flow.source": "overlay",
@@ -360,7 +362,23 @@ rec_dataop = pb_log_record(now_ns, "D" * 2048, {
     "custom.junk": "drop-me",
 })
 
-l_req = pb_export_logs(res_attrs, [rec_client, rec_server, rec_iface, rec_dataop])
+rec_probe = pb_log_record(now_ns, "P" * 2048, {
+    "anchor.observed_probe.id": 201,
+    "anchor.observed_probe.direction": "inbound",
+    "anchor.observed_probe.targets.address_sample": [f"10.0.0.{i}" for i in range(20)],
+    "anchor.observed_probe.targets.port_sample": list(range(1000, 1040)),
+    "attacker.forged_key": "drop-probe-junk",
+})
+
+rec_refused = pb_log_record(now_ns, "R" * 2048, {
+    "anchor.refused.stage": "handshake",
+    "anchor.refused.reason": "invalid-probe",
+    "anchor.refused.probe_detail": "tls-client-hello",
+    "anchor.refused.payload_sample": "16030100",
+    "attacker.forged_key": "drop-refusal-junk",
+})
+
+l_req = pb_export_logs(res_attrs, [rec_client, rec_server, rec_iface, rec_dataop, rec_probe, rec_refused])
 grpc_export("/opentelemetry.proto.collector.logs.v1.LogsService/Export", l_req, auth)
 
 # Scrape Prometheus /metrics and verify metrics + flows invariants.
@@ -380,7 +398,7 @@ assert "host_name=" not in prom_text, "non-allowlisted host.name leaked into Pro
 for allowed in ('guardian_node_name="edge-1"', 'guardian_realm="realm-test"', 'guardian_realm_name="hq"', 'guardian_role="member"', 'service_name="anchord"'):
     assert allowed in prom_text, f"allowlisted resource label {allowed} missing from Prometheus"
 
-# Verify role=client vs role=server byte swap & interfaces exclusion on anchor_flow_*.
+# Verify role=client vs role=server byte & packet swap & interfaces exclusion on anchor_flow_*.
 lines = prom_text.splitlines()
 def find_val(metric, substr):
     for ln in lines:
@@ -393,7 +411,12 @@ assert find_val("anchor_flow_in_bytes_total", 'anchor_peer="peer-client"') == 22
 assert find_val("anchor_flow_out_bytes_total", 'anchor_peer="peer-server"') == 4444.0, "server out bytes not swapped"
 assert find_val("anchor_flow_in_bytes_total", 'anchor_peer="peer-server"') == 3333.0, "server in bytes not swapped"
 assert find_val("anchor_flow_out_bytes_total", 'anchor_peer="peer-iface"') is None, "interfaces flow leaked into anchor_flow_*"
-print("ok    Prometheus metrics: identity overwrite, scrub, allowlist, role byte swap, and interfaces exclusion")
+assert find_val("anchor_flow_out_packets_total", 'anchor_peer="peer-client"') == 11.0, "client out packets wrong"
+assert find_val("anchor_flow_in_packets_total", 'anchor_peer="peer-client"') == 22.0, "client in packets wrong"
+assert find_val("anchor_flow_out_packets_total", 'anchor_peer="peer-server"') == 44.0, "server out packets not swapped"
+assert find_val("anchor_flow_in_packets_total", 'anchor_peer="peer-server"') == 33.0, "server in packets not swapped"
+assert find_val("anchor_flow_out_packets_total", 'anchor_peer="peer-iface"') is None, "interfaces flow packets leaked into anchor_flow_*"
+print("ok    Prometheus metrics: identity overwrite, scrub, allowlist, role byte/packet swap, and interfaces exclusion")
 
 # Wait for batch/inventory (5s timeout) to flush to mock API /otlp/v1/logs.
 received = []
@@ -422,7 +445,7 @@ for batch in received:
             for lr in sl.get("logRecords", []):
                 all_records.append(lr)
 
-assert len(all_records) == 4, f"expected 4 records in logs/inventory, got {len(all_records)}"
+assert len(all_records) == 6, f"expected 6 records in logs/inventory, got {len(all_records)}"
 
 def attrs_of(lr):
     return {kv["key"]: kv["value"] for kv in lr.get("attributes", [])}
@@ -437,15 +460,30 @@ for lr in all_records:
 
 by_id = {}
 data_ops = []
+probes = []
+refusals = []
 for lr in all_records:
     a = attrs_of(lr)
     if "anchor.observed_flow.id" in a:
         by_id[str(a["anchor.observed_flow.id"]["intValue"])] = a
     elif "anchor.data.op" in a:
         data_ops.append(a)
+    elif "anchor.observed_probe.id" in a:
+        probes.append(a)
+    elif "anchor.refused.stage" in a:
+        refusals.append(a)
 
 assert set(by_id.keys()) == {"101", "102", "103"}, f"unexpected flow ids: {by_id.keys()}"
 assert len(data_ops) == 1 and data_ops[0]["anchor.data.op"]["stringValue"] == "put_shard"
+assert len(probes) == 1 and str(probes[0]["anchor.observed_probe.id"]["intValue"]) == "201", f"unexpected probe records: {probes!r}"
+p_addrs = [x["stringValue"] for x in probes[0]["anchor.observed_probe.targets.address_sample"]["arrayValue"]["values"]]
+p_ports = [str(x["intValue"]) for x in probes[0]["anchor.observed_probe.targets.port_sample"]["arrayValue"]["values"]]
+assert len(p_addrs) == 16 and p_addrs == [f"10.0.0.{i}" for i in range(16)], f"probe address_sample not capped to 16: {len(p_addrs)}"
+assert len(p_ports) == 32 and p_ports == [str(p) for p in range(1000, 1032)], f"probe port_sample not capped to 32: {len(p_ports)}"
+assert len(refusals) == 1, f"unexpected refusal records: {refusals!r}"
+assert refusals[0]["anchor.refused.stage"]["stringValue"] == "handshake", f"unexpected refusal stage: {refusals[0]!r}"
+assert refusals[0]["anchor.refused.probe_detail"]["stringValue"] == "tls-client-hello", "anchor.refused.probe_detail missing or altered"
+assert refusals[0]["anchor.refused.payload_sample"]["stringValue"] == "16030100", "anchor.refused.payload_sample missing or altered"
 
 c_attrs = by_id["101"]
 c_relays = [x["stringValue"] for x in c_attrs["anchor.observed_flow.relays"]["arrayValue"]["values"]]
