@@ -1812,6 +1812,35 @@ describe('IdP localReason recording and code-point-safe sanitizeReason', () => {
     expect(Buffer.byteLength(reason, 'utf8')).toBeLessThanOrEqual(256);
     expect(/[\uD800-\uDFFF]/.test(reason)).toBe(false);
     expect(reason).toBe('a'.repeat(253));
+
+    // Large 100 KB payload with multi-byte emoji boundary must clamp in O(n + 256)
+    // with bounded Buffer.byteLength calls (<= 258), never O(n^2) pop/join loops.
+    const largeReason = `${'a'.repeat(253)}😀${'x'.repeat(100_000)}`;
+    const largePayload = {
+      kind: 'posture_changed',
+      externalDeviceId: 'd-1',
+      postureState: 'non_compliant',
+      reason: largeReason,
+    };
+    const largeRaw = Buffer.from(JSON.stringify(largePayload));
+    const largeSig =
+      'sha256=' +
+      createHmac('sha256', 'wh-secret-long-enough')
+        .update(Buffer.concat([Buffer.from(`${ts}.`, 'utf8'), largeRaw]))
+        .digest('hex');
+
+    const byteLengthSpy = jest.spyOn(Buffer, 'byteLength');
+    try {
+      await svc.handleWebhook(connector.id, largeRaw, largeSig, largePayload, {
+        timestamp: ts,
+      });
+      expect(byteLengthSpy.mock.calls.length).toBeLessThanOrEqual(258);
+    } finally {
+      byteLengthSpy.mockRestore();
+    }
+    const largeRecorded = record.mock.calls[1]?.[0] as
+      { details?: { reason?: string } } | undefined;
+    expect(largeRecorded?.details?.reason).toBe('a'.repeat(253));
   });
 });
 

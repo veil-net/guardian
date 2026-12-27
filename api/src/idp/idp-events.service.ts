@@ -49,11 +49,14 @@ function sanitizeReason(raw: unknown, fallback: string): string {
           .replace(/[\x00-\x1f\x7f]+/g, ' ')
           .trim()
       : fallback;
-  const chars = Array.from(base);
-  let out = base;
-  while (Buffer.byteLength(out, 'utf8') > 256) {
-    chars.pop();
-    out = chars.join('');
+  if (Buffer.byteLength(base, 'utf8') <= 256) return base || fallback;
+  let bytes = 0;
+  let out = '';
+  for (const ch of base) {
+    const chBytes = Buffer.byteLength(ch, 'utf8');
+    if (bytes + chBytes > 256) break;
+    out += ch;
+    bytes += chBytes;
   }
   return out || fallback;
 }
