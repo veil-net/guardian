@@ -1,4 +1,8 @@
-import { ForbiddenException, UnauthorizedException } from '@nestjs/common';
+import {
+  ForbiddenException,
+  ServiceUnavailableException,
+  UnauthorizedException,
+} from '@nestjs/common';
 import {
   GuardianApiClient,
   GuardianApiError,
@@ -264,5 +268,32 @@ describe('McpAuthService', () => {
       );
     }
     expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('maps upstream 429, 408, and JSON-array 200 responses from Keycloak to 503 ServiceUnavailableException', async () => {
+    const { service } = makeService();
+
+    for (const status of [429, 408]) {
+      global.fetch = jest
+        .fn()
+        .mockResolvedValueOnce(
+          new Response('upstream busy', { status }),
+        ) as typeof fetch;
+      await expect(
+        service.clientToken('guardian-sa-agent', 'secret'),
+      ).rejects.toThrow(ServiceUnavailableException);
+    }
+
+    global.fetch = jest.fn().mockResolvedValueOnce(
+      new Response('[]', {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      }),
+    ) as typeof fetch;
+    await expect(
+      service.clientToken('guardian-sa-agent', 'secret'),
+    ).rejects.toThrow(
+      new ServiceUnavailableException('Invalid identity provider response'),
+    );
   });
 });

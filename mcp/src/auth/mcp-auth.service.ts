@@ -297,7 +297,11 @@ export class McpAuthService {
 
     if (!response.ok) {
       await response.body?.cancel();
-      if (response.status >= 500) {
+      if (
+        response.status >= 500 ||
+        response.status === 429 ||
+        response.status === 408
+      ) {
         this.logger.warn(
           `Keycloak token endpoint returned ${response.status} for ${clientId}`,
         );
@@ -322,7 +326,7 @@ export class McpAuthService {
         'Invalid identity provider response',
       );
     }
-    if (!body || typeof body !== 'object') {
+    if (!body || typeof body !== 'object' || Array.isArray(body)) {
       this.logger.warn(
         `Keycloak returned non-object token response for ${clientId}`,
       );
