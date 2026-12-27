@@ -137,6 +137,7 @@ export function ManageIntegrationsView() {
   React.useEffect(() => {
     pendingDeleteRef.current = pendingDelete
   }, [pendingDelete])
+  const deleteInFlightRef = React.useRef(false)
   const [deleteError, setDeleteError] = React.useState<{
     kind: "connector" | "link" | "mapping" | "forwarder"
     id: string
@@ -506,7 +507,8 @@ export function ManageIntegrationsView() {
 
   async function confirmPendingDelete() {
     const target = pendingDelete
-    if (!target || deletePending) return
+    if (!target || deletePending || deleteInFlightRef.current) return
+    deleteInFlightRef.current = true
     setDeleteError(null)
     try {
       if (target.kind === "connector") {
@@ -531,6 +533,8 @@ export function ManageIntegrationsView() {
       if (cur?.kind === target.kind && cur.id === target.id) {
         setDeleteError({ kind: target.kind, id: target.id, message: msg })
       }
+    } finally {
+      deleteInFlightRef.current = false
     }
   }
 
@@ -1743,7 +1747,7 @@ export function ManageIntegrationsView() {
                 {
                   key: "now",
                   when: "Now",
-                  what: "Removes this mapping's compiled rules from its active target policy, and deletes the policy itself if no rules remain (unless paused or leaving a mixed default-deny policy empty).",
+                  what: "Refused with 409 if the target policy is paused (nothing removed, mapping kept). Otherwise removes this mapping's compiled rules from the active target policy; if no rules remain, deletes the policy when default-deny or created by this mapping (otherwise leaves an empty non-default-deny policy).",
                 },
                 {
                   key: "kept",
@@ -1783,7 +1787,9 @@ export function ManageIntegrationsView() {
             >
               {deletePending && <Spinner data-icon="inline-start" aria-hidden />}
               {deletePending
-                ? "Deleting…"
+                ? shownDelete?.kind === "link"
+                  ? "Removing…"
+                  : "Deleting…"
                 : shownDelete?.kind === "link"
                   ? "Remove link"
                   : "Delete"}
