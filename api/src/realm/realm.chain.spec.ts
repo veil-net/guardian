@@ -1,4 +1,17 @@
-import { grantsOf, pathBudget, quotaBudget } from './realm.chain';
+import type { ConfigService } from '@nestjs/config';
+import type { AnchorClient } from '../anchor/anchor.client';
+import { CredentialLink_Kind } from '../anchor/gen/anchor/v1/credentials';
+import type { SealService } from '../crypto/seal.service';
+import type { Database } from '../database/database.module';
+import type { RealmRow } from '../database/schema';
+import {
+  grantsOf,
+  pathBudget,
+  quotaBudget,
+  type Grants,
+  type RealmChainVerifier,
+} from './realm.chain';
+import { RealmService } from './realm.service';
 
 /**
  * The delegation budget, against anchor's arithmetic (`narrow` in
@@ -142,5 +155,77 @@ describe('grantsOf', () => {
     expect(grantsOf([0n])).toEqual(NONE);
     expect(grantsOf([ALL, 0n])).toEqual(NONE);
     expect(grantsOf([1n << 26n])).toEqual(NONE);
+  });
+});
+
+describe('RealmService.grantsFor', () => {
+  const makeGrants = (defense: boolean): Grants => ({
+    telemetry: true,
+    block: true,
+    taint: true,
+    subnets: true,
+    policy: true,
+    data: true,
+    defense,
+    discovery: true,
+    protect: true,
+    dataNode: true,
+  });
+
+  const makeService = (rootDefense: boolean, childCaps: bigint) => {
+    const inspectCredential = jest.fn(() =>
+      Promise.resolve({
+        links: [
+          { kind: CredentialLink_Kind.KIND_REALM, caps: childCaps },
+        ],
+      }),
+    );
+    const service = new RealmService(
+      {} as Database,
+      { inspectCredential } as unknown as AnchorClient,
+      {} as RealmChainVerifier,
+      {} as SealService,
+      {} as ConfigService,
+    );
+    jest.spyOn(service, 'grants').mockResolvedValue(makeGrants(rootDefense));
+    return { service, inspectCredential };
+  };
+
+  it('returns root grants directly for the root realm', async () => {
+    const { service, inspectCredential } = makeService(true, 0n);
+    const root = {
+      parentRealmId: null,
+      chain: Buffer.from('root').toString('base64'),
+    } as RealmRow;
+    const grants = await service.grantsFor(root);
+    expect(grants.defense).toBe(true);
+    expect(inspectCredential).not.toHaveBeenCalled();
+  });
+
+  it('intersects root grants with inspected sub-realm chain links and caches per chain', async () => {
+    const DEFENSE = 1n << 22n;
+    const subWithDefense = {
+      parentRealmId: 'root-id',
+      chain: Buffer.from('sub-defense').toString('base64'),
+    } as RealmRow;
+    const subWithoutDefense = {
+      parentRealmId: 'root-id',
+      chain: Buffer.from('sub-no-defense').toString('base64'),
+    } as RealmRow;
+
+    const granted = makeService(true, DEFENSE);
+    expect((await granted.service.grantsFor(subWithDefense)).defense).toBe(true);
+    expect((await granted.service.grantsFor(subWithDefense)).defense).toBe(true);
+    expect(granted.inspectCredential).toHaveBeenCalledTimes(1);
+
+    const childMissing = makeService(true, 1n << 24n);
+    expect(
+      (await childMissing.service.grantsFor(subWithoutDefense)).defense,
+    ).toBe(false);
+
+    const rootMissing = makeService(false, DEFENSE);
+    expect(
+      (await rootMissing.service.grantsFor(subWithDefense)).defense,
+    ).toBe(false);
   });
 });

@@ -8,18 +8,22 @@ import { inline } from '../realm/realm.chain';
  * The local runtime mode capabilities a node credential carries, derived from
  * the node's commissioned flags.
  *
- * Cross-node realm control powers (`TELEMETRY`, `BLOCK`, `TAINT`, `SUBNETS`,
- * `POLICY`, `DATA`, `DEFENSE`, `ALL`) are NEVER granted to node credentials.
+ * `DEFENSE` is granted only when `node.defense` is `true` so `anchord` can
+ * export `conflux host-defense` metrics and `stage="host_defense"` refusal
+ * records. Cross-node realm control powers (`TELEMETRY`, `BLOCK`, `TAINT`,
+ * `SUBNETS`, `POLICY`, `DATA`, `ALL`) are NEVER granted to node credentials.
  */
 export function nodeCapabilities(node: {
   observer: boolean;
   flows: boolean;
   dataNode: boolean;
+  defense?: boolean;
 }): Capability[] {
   const caps: Capability[] = [];
   if (!node.observer) caps.push(Capability.CAPABILITY_PROTECT);
   if (node.flows) caps.push(Capability.CAPABILITY_DISCOVERY);
   if (node.dataNode) caps.push(Capability.CAPABILITY_DATA_NODE);
+  if (node.defense) caps.push(Capability.CAPABILITY_DEFENSE);
   return caps;
 }
 
@@ -227,9 +231,10 @@ export async function issueNodeCredential(options: {
 
     /**
      * Only the node's commissioned runtime mode bits (`CAPABILITY_PROTECT`,
-     * `CAPABILITY_DISCOVERY`, `CAPABILITY_DATA_NODE`). Cross-node realm
-     * control powers (`TELEMETRY`, `BLOCK`, `TAINT`, `SUBNETS`, `POLICY`,
-     * `DATA`, `DEFENSE`, `ALL`) are strictly withheld from node credentials.
+     * `CAPABILITY_DISCOVERY`, `CAPABILITY_DATA_NODE`, and `CAPABILITY_DEFENSE`
+     * when `defense` is enabled). Cross-node realm control powers (`TELEMETRY`,
+     * `BLOCK`, `TAINT`, `SUBNETS`, `POLICY`, `DATA`, `ALL`) are strictly
+     * withheld from node credentials.
      */
     caps: options.caps,
 

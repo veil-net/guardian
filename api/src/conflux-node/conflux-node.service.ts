@@ -498,6 +498,16 @@ export class ConfluxNodeService {
         'An observer runs no anchor and cannot be commissioned as a defence node.',
       );
     }
+    if (defense) {
+      const grants = await this.realms.grantsFor(options.realm);
+      if (!grants.defense) {
+        throw new ConflictException(
+          options.realm.parentRealmId === null
+            ? "This guardian's delegation does not grant defense, so no defence node credential can be issued. A realm credential whose delegation grants defense is required."
+            : `Realm "${options.realm.name}" delegation chain does not grant defense, so no defence node credential can be issued.`,
+        );
+      }
+    }
     if (!dataNode && (dataZoneRaw || dataS3Raw)) {
       throw new BadRequestException(
         'dataZone and dataS3Endpoint require dataNode: true.',
@@ -549,7 +559,7 @@ export class ConfluxNodeService {
       rootSeed: this.realms.rootSeed(options.realm),
       anchorId: identity.id,
       taints: options.taints ?? [],
-      caps: nodeCapabilities({ observer, flows, dataNode }),
+      caps: nodeCapabilities({ observer, flows, dataNode, defense }),
       days,
       resignable: await this.realms.resignable(options.realm),
     });

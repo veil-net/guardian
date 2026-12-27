@@ -234,7 +234,7 @@ describe('ConfluxNodeService.renew, against a revoke', () => {
     expect(recorded).toEqual([]);
   });
 
-  it('re-signs an expired manifest with runtime mode capabilities and without CAPABILITY_DEFENSE', async () => {
+  it('re-signs an expired manifest with runtime mode capabilities including CAPABILITY_DEFENSE when defense is true', async () => {
     const expired = {
       ...NODE,
       defense: true,
@@ -256,7 +256,30 @@ describe('ConfluxNodeService.renew, against a revoke', () => {
           Capability.CAPABILITY_PROTECT,
           Capability.CAPABILITY_DISCOVERY,
           Capability.CAPABILITY_DATA_NODE,
+          Capability.CAPABILITY_DEFENSE,
         ],
+      }),
+    );
+  });
+
+  it('includes CAPABILITY_DEFENSE on renew() only when node.defense is true', async () => {
+    const envDefense = setup([{ id: NODE.id }], { ...NODE, defense: true });
+    await envDefense.renew();
+    expect(envDefense.anchor.issueAnchorCred).toHaveBeenCalledWith(
+      expect.objectContaining({
+        caps: [
+          Capability.CAPABILITY_PROTECT,
+          Capability.CAPABILITY_DISCOVERY,
+          Capability.CAPABILITY_DEFENSE,
+        ],
+      }),
+    );
+
+    const envPlain = setup([{ id: NODE.id }], { ...NODE, defense: false });
+    await envPlain.renew();
+    expect(envPlain.anchor.issueAnchorCred).toHaveBeenCalledWith(
+      expect.objectContaining({
+        caps: [Capability.CAPABILITY_PROTECT, Capability.CAPABILITY_DISCOVERY],
       }),
     );
   });
