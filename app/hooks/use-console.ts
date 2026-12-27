@@ -566,8 +566,8 @@ export function useFleetPolling({ fleet }: { fleet: boolean }) {
   useRealmBlocks(activeIds, { enabled: adopted, poll: live && fleet })
   useRealmQuarantines(activeIds, { enabled: adopted, poll: live && fleet })
   // The nav's badge: an admin's, manager's or user's open findings in every realm they see (a user's: about their own
-  // nodes), the same entry the Agent page reads; none where there is no Agent page for them.
-  useAgentSummary("", op.can.agent, live)
+  // nodes), the same entry the Agent page reads; none where there is no Agent page for them or Defence is disabled.
+  useAgentSummary("", op.can.agent && sectionCapsOf(guardian.data?.powers, adopted).defense, live)
 }
 
 /**
