@@ -9,7 +9,18 @@ import {
   type OnApplicationBootstrap,
   type OnApplicationShutdown,
 } from '@nestjs/common';
-import { and, desc, eq, gt, inArray, isNull, lte, ne, or, sql } from 'drizzle-orm';
+import {
+  and,
+  desc,
+  eq,
+  gt,
+  inArray,
+  isNull,
+  lte,
+  ne,
+  or,
+  sql,
+} from 'drizzle-orm';
 
 import {
   CryptoGateMode,
@@ -148,8 +159,8 @@ export class PoliciesService
 
   onApplicationBootstrap(): void {
     this.stopping = false;
-    const firstRound = this.adminNodes.firstRound;
-    this.firstRoundSettled = !firstRound;
+    const firstRound = this.adminNodes.firstRound as Promise<void> | undefined;
+    this.firstRoundSettled = firstRound === undefined;
     this.hourly = everyHour(async () => {
       await this.sweepExpired();
       if (this.firstRoundSettled) {

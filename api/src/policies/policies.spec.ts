@@ -1987,7 +1987,9 @@ describe('PoliciesService lease renewal lifecycle, mid-pass expiry, and SQL narr
       spec: { id: 'tp-1', mode: 'slow', ports: [22] },
       status: 'active',
       notAfter: null,
-      publishedAt: new Date(Date.now() - ACTIVE_DEFENSE_RENEW_AFTER_MS - 60_000),
+      publishedAt: new Date(
+        Date.now() - ACTIVE_DEFENSE_RENEW_AFTER_MS - 60_000,
+      ),
       reached: 1,
       sourceIdpRuleId: null,
       createdBySubject: 'sub',
@@ -2017,7 +2019,9 @@ describe('PoliciesService lease renewal lifecycle, mid-pass expiry, and SQL narr
       address: '10.20.0.10',
       status: 'active',
     });
-    jest.spyOn(repo, 'findDueActiveDefenseLeases').mockResolvedValue([staleRow]);
+    jest
+      .spyOn(repo, 'findDueActiveDefenseLeases')
+      .mockResolvedValue([staleRow]);
     jest.spyOn(repo, 'findRow').mockResolvedValue(staleRow);
     jest.spyOn(repo, 'updateRow').mockResolvedValue(staleRow);
 
@@ -2136,9 +2140,8 @@ describe('PoliciesService lease renewal lifecycle, mid-pass expiry, and SQL narr
     await repo.findDueActiveDefenseLeases(new Date());
 
     expect(select).toHaveBeenCalledTimes(1);
-    const selectArg = select.mock.calls[0]?.[0] as
-      | Record<string, unknown>
-      | undefined;
+    const selectArg = (select.mock.calls as unknown[][])[0]?.[0] as
+      Record<string, unknown> | undefined;
     expect(selectArg).toBeDefined();
     expect(Object.keys(selectArg!).sort()).toEqual([
       'id',
@@ -2166,9 +2169,7 @@ describe('PoliciesService lease renewal lifecycle, mid-pass expiry, and SQL narr
         kind: 'tarpit',
         name: 'Legacy short TTL',
         targetNodeId: NODE_A,
-        notAfter: new Date(
-          now.getTime() + 2 * 24 * 3_600_000,
-        ).toISOString(),
+        notAfter: new Date(now.getTime() + 2 * 24 * 3_600_000).toISOString(),
         spec: { id: 'tp-short', mode: 'labrea', ports: [22] },
       },
       ADMIN,
@@ -2231,13 +2232,17 @@ describe('PoliciesService lease renewal lifecycle, mid-pass expiry, and SQL narr
     };
     jest
       .spyOn(repo, 'findDueActiveDefenseLeases')
-      .mockResolvedValue([brokenRow, shortRow, h.rows.find((r) => r.id === nullPub.id)!]);
+      .mockResolvedValue([
+        brokenRow,
+        shortRow,
+        h.rows.find((r) => r.id === nullPub.id)!,
+      ]);
 
     const renewed = await h.service.renewActiveDefenseLeases(now);
     expect(renewed).toBe(1);
-    expect(h.adminClient.publishMirage).toHaveBeenCalledTimes(1);
-    expect(h.adminClient.publishTarpit).not.toHaveBeenCalled();
-    expect(h.adminClient.publishRedirect).not.toHaveBeenCalled();
+    expect(h.adminClient.publishMirage.mock.calls).toHaveLength(1);
+    expect(h.adminClient.publishTarpit.mock.calls).toHaveLength(0);
+    expect(h.adminClient.publishRedirect.mock.calls).toHaveLength(0);
 
     // PUT clearing notAfter sets notAfter: null (persistent).
     const cleared = await h.controller.update(

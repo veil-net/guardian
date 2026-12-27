@@ -816,11 +816,16 @@ function hasCanaryDnsEntry(spec: unknown): boolean {
   const sinkholes = Array.isArray(s.sinkholes) ? s.sinkholes : [];
   return (
     records.some(
-      (r) => r && typeof r === 'object' && (r as Record<string, unknown>).canary === true,
+      (r) =>
+        r &&
+        typeof r === 'object' &&
+        (r as Record<string, unknown>).canary === true,
     ) ||
     sinkholes.some(
       (sh) =>
-        sh && typeof sh === 'object' && (sh as Record<string, unknown>).canary === true,
+        sh &&
+        typeof sh === 'object' &&
+        (sh as Record<string, unknown>).canary === true,
     )
   );
 }
@@ -833,7 +838,8 @@ function isGuardianOwnedDnsCanary(
   const peerKey = u.peer?.toLowerCase() ?? '';
   return (
     guardianDnsKeys.has(`${u.realmId}:dns-canary:`) ||
-    (Boolean(peerKey) && guardianDnsKeys.has(`${u.realmId}:dns-canary:${peerKey}`))
+    (Boolean(peerKey) &&
+      guardianDnsKeys.has(`${u.realmId}:dns-canary:${peerKey}`))
   );
 }
 
@@ -940,7 +946,8 @@ function aggregateRefusalCounts(
             : ownerMech === 'canary'
               ? (maps.ruleOwners.get(
                   `${row.realmId}:canary:${row.nodeId}:${row.ruleId}`,
-                ) ?? maps.ruleOwners.get(`${row.realmId}:canary::${row.ruleId}`))
+                ) ??
+                maps.ruleOwners.get(`${row.realmId}:canary::${row.ruleId}`))
               : row.peer
                 ? maps.ruleOwners.get(
                     `${row.realmId}:${ownerMech}:${row.peer.toLowerCase()}:${row.ruleId}`,

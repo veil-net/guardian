@@ -1838,7 +1838,14 @@ describe('buildDefenceOverview', () => {
     };
     const dnsVsL3 = buildDefenceOverview(
       [l3CanaryPolicy],
-      [{ id: 'n-1', realmId: 'r-office', name: 'gw-1', anchorId: ANCHOR_CALLER }],
+      [
+        {
+          id: 'n-1',
+          realmId: 'r-office',
+          name: 'gw-1',
+          anchorId: ANCHOR_CALLER,
+        },
+      ],
       [
         {
           id: 10,
@@ -1869,12 +1876,21 @@ describe('buildDefenceOverview', () => {
       ],
       now,
     );
-    expect(dnsVsL3.bindings.find((b) => b.id === 'p-l3-canary')?.catches24h).toBe(0);
+    expect(
+      dnsVsL3.bindings.find((b) => b.id === 'p-l3-canary')?.catches24h,
+    ).toBe(0);
 
     // 2. Realm-wide CLI dns-canary wire entry must NOT steal hits from a Guardian-owned DNS policy.
     const stealCheck = buildDefenceBindings(
       [],
-      [{ id: 'n-1', realmId: 'r-office', name: 'gw-1', anchorId: ANCHOR_CALLER }],
+      [
+        {
+          id: 'n-1',
+          realmId: 'r-office',
+          name: 'gw-1',
+          anchorId: ANCHOR_CALLER,
+        },
+      ],
       {
         byPolicyId: new Map(),
         byScopeAndKind: new Map(),
@@ -1986,9 +2002,9 @@ describe('buildDefenceOverview', () => {
     const nonCanaryDb = makeQueuedDb(nonCanaryDnsQueue);
     const noAdminSvc = new DefenceService(nonCanaryDb as never);
     const noAdminOut = await noAdminSvc.protections(['r-office'], {});
-    expect(noAdminOut.items.some((b) => b.bindingId === 'cli-secret.corp')).toBe(
-      true,
-    );
+    expect(
+      noAdminOut.items.some((b) => b.bindingId === 'cli-secret.corp'),
+    ).toBe(true);
 
     // 5. mapWireEntries dns-canary ruleIds must NOT include p.id (matching a non-canary policy id must not steal its hit).
     const dnsWireClient = {
