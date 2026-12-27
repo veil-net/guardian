@@ -214,7 +214,6 @@ interface NodeInput {
 
 interface KnownNodeRef {
   id: string;
-  realmId: string;
   anchorId?: string;
 }
 
@@ -445,17 +444,6 @@ interface RuleMaps {
   ruleKinds: Map<string, DefenceMechanism>;
   ruleOwners: Map<string, string>;
   guardianFallbackKeys: Set<string>;
-}
-
-function collectPolicyRuleIds(spec: Record<string, unknown>): string[] {
-  const ids = new Set<string>();
-  if (typeof spec.id === 'string' && spec.id) ids.add(spec.id);
-  if (Array.isArray(spec.rules)) {
-    for (const r of spec.rules as Record<string, unknown>[]) {
-      if (typeof r?.id === 'string' && r.id) ids.add(r.id);
-    }
-  }
-  return [...ids];
 }
 
 function buildRuleMaps(policies: readonly PolicyInput[]): RuleMaps {
@@ -1062,10 +1050,10 @@ export function buildDefenceBindings(
 ): DefenceBinding[] {
   const nodeById = new Map(nodeRows.map((n) => [n.id, n]));
   const nodeByAnchorId = new Map<string, NodeInput>();
-  const allNodeById = new Map<string, KnownNodeRef>();
+  const allNodeIds = new Set<string>();
   const allNodeByAnchorId = new Map<string, KnownNodeRef>();
   for (const n of nodeRows) {
-    allNodeById.set(n.id, n);
+    allNodeIds.add(n.id);
     if (n.anchorId) {
       const key = n.anchorId.toLowerCase();
       nodeByAnchorId.set(key, n);
@@ -1073,7 +1061,7 @@ export function buildDefenceBindings(
     }
   }
   for (const n of revokedNodes) {
-    if (!allNodeById.has(n.id)) allNodeById.set(n.id, n);
+    allNodeIds.add(n.id);
     if (n.anchorId) {
       const key = n.anchorId.toLowerCase();
       if (!allNodeByAnchorId.has(key)) allNodeByAnchorId.set(key, n);
@@ -1103,7 +1091,14 @@ export function buildDefenceBindings(
     const catches24h =
       (counts.byPolicyId.get(p.id) ?? 0) +
       (fallbackKey ? (counts.byScopeAndKind.get(fallbackKey) ?? 0) : 0);
-    const ruleIds = collectPolicyRuleIds(p.spec);
+    const ruleIdSet = new Set<string>();
+    if (typeof p.spec.id === 'string' && p.spec.id) ruleIdSet.add(p.spec.id);
+    if (Array.isArray(p.spec.rules)) {
+      for (const r of p.spec.rules as Record<string, unknown>[]) {
+        if (typeof r?.id === 'string' && r.id) ruleIdSet.add(r.id);
+      }
+    }
+    const ruleIds = [...ruleIdSet];
     return {
       id: p.id,
       nodeId: node?.id ?? '',
@@ -1174,7 +1169,7 @@ export function buildDefenceBindings(
           !targetKeyLower ||
           (knownNode
             ? u.nodeId === knownNode.id
-            : !allNodeById.has(u.nodeId) &&
+            : !allNodeIds.has(u.nodeId) &&
               Boolean(u.ruleId && ruleIdSet.has(u.ruleId)));
         if (!targetMatches) return;
       } else {
@@ -1747,7 +1742,7 @@ export class DefenceService {
     const nodeRows = allNodeRows.filter((n) => n.status !== 'revoked');
     const revokedNodes: KnownNodeRef[] = allNodeRows
       .filter((n) => n.status === 'revoked')
-      .map(({ id, realmId, anchorId }) => ({ id, realmId, anchorId }));
+      .map(({ id, anchorId }) => ({ id, anchorId }));
     const refusalRows = refusalResult.value;
     const countRows = countResult.value;
 
