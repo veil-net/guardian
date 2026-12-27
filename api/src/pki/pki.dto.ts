@@ -221,11 +221,13 @@ export class IssueDto {
   commonName?: string;
 
   /**
-   * Its alternative names; with a request, they replace the request's DNS/IP
-   * SANs. Passing `names: []` throws `400 Bad Request` on CSRs that carry
-   * DNS/IP SANs; when the CSR has none it emits no `--san` flags (preserving
-   * any email/URI SANs); for generated server keys it relies on `conflux`
-   * `sansFromCN`.
+   * Its alternative names; with a request, non-empty names that differ from the
+   * CSR replace ALL CSR SANs (including email and URI SANs). Passing
+   * `names: []` throws `400 Bad Request` if the CSR carries DNS/IP SANs and
+   * otherwise emits no `--san` flags (preserving any email/URI SANs; `conflux`
+   * `sansFromCN` fills from CN when all SANs are empty on `server` /
+   * `server+client` CSRs, and unconditionally in `conflux cert req` for
+   * generated keys of any profile).
    */
   @IsOptional()
   @IsArray()

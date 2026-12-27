@@ -1581,8 +1581,7 @@ export function commonNameOf(subject: string): string {
  * non-DNS/IP SANs (such as email or URI) without breaking or stripping them.
  * Passing `names: []` throws `400 Bad Request` when the CSR carries DNS/IP
  * SANs; when the CSR has no DNS/IP SANs it emits no `--san` flags (preserving
- * email/URI SANs) and relies on `conflux` `sansFromCN` for generated server
- * keys.
+ * email/URI SANs).
  */
 export function csrOverrideArgs(
   what: { subject?: string; commonName?: string },
