@@ -3,7 +3,7 @@ import { ForbiddenException } from '@nestjs/common';
 import type { RealmAccessService } from '../auth/realm-access.service';
 import { GuardianRole } from '../auth/roles';
 import { DefenceController } from './defence.controller';
-import { buildDefenceOverview, type DefenceService } from './defence.service';
+import { buildDefenceOverview, DefenceService } from './defence.service';
 
 describe('buildDefenceOverview', () => {
   const now = new Date('2026-12-27T12:00:00.000Z');
@@ -306,7 +306,7 @@ describe('buildDefenceOverview', () => {
           reason: 'host-canary',
           sourceAddress: '192.168.1.9',
           destination: '192.168.1.250:445',
-          ruleId: 'edge-1',
+          ruleId: 'smb-decoy',
           count: 7,
           startTime: new Date('2026-12-27T11:52:00.000Z'),
         },
@@ -317,6 +317,393 @@ describe('buildDefenceOverview', () => {
     expect(out.bindings.find((b) => b.id === 'p-mir-old')?.catches24h).toBe(4);
     expect(out.bindings.find((b) => b.id === 'p-can-n1')?.catches24h).toBe(0);
     expect(out.bindings.find((b) => b.id === 'p-can-n2')?.catches24h).toBe(3);
+    expect(out.catchesByNode24h['n-1']).toBe(11);
+    expect(out.totalCatches24h).toBe(14);
+  });
+
+  it('attributes redirect-fallback-tarpit to redirect policy, not tarpit', () => {
+    const out = buildDefenceOverview(
+      [
+        {
+          id: 'p-red',
+          realmId: 'r-office',
+          kind: 'redirect',
+          name: 'SSH redirect',
+          targetKey: 'a1',
+          targetNodeId: 'n-1',
+          spec: { id: 'red-1', fallback: 'tarpit' },
+          notAfter: null,
+          createdAt: new Date('2026-12-27T02:00:00.000Z'),
+        },
+        {
+          id: 'p-tp',
+          realmId: 'r-office',
+          kind: 'tarpit',
+          name: 'Unrelated tarpit',
+          targetKey: 'a1',
+          targetNodeId: 'n-1',
+          spec: { id: 'tp-1' },
+          notAfter: null,
+          createdAt: new Date('2026-12-27T01:00:00.000Z'),
+        },
+      ],
+      [{ id: 'n-1', realmId: 'r-office', name: 'gw-1' }],
+      [
+        {
+          id: 301,
+          realmId: 'r-office',
+          nodeId: 'n-1',
+          stage: 'policy',
+          reason: 'redirect-fallback-tarpit',
+          sourceAddress: '10.20.0.12',
+          destination: '10.20.0.1:22',
+          ruleId: 'red-1',
+          count: 5,
+          startTime: new Date('2026-12-27T11:55:00.000Z'),
+        },
+      ],
+      now,
+    );
+    expect(out.bindings.find((b) => b.id === 'p-red')?.catches24h).toBe(5);
+    expect(out.bindings.find((b) => b.id === 'p-tp')?.catches24h).toBe(0);
+    expect(out.totalCatches24h).toBe(5);
+  });
+
+  it('scopes non-canary active-defense ruleIds per node', () => {
+    const out = buildDefenceOverview(
+      [
+        {
+          id: 'p-tp-n2',
+          realmId: 'r-office',
+          kind: 'tarpit',
+          name: 'Tarpit n2',
+          targetKey: 'a2',
+          targetNodeId: 'n-2',
+          spec: { id: 'edge-1' },
+          notAfter: null,
+          createdAt: new Date('2026-12-27T02:00:00.000Z'),
+        },
+        {
+          id: 'p-tp-n1',
+          realmId: 'r-office',
+          kind: 'tarpit',
+          name: 'Tarpit n1',
+          targetKey: 'a1',
+          targetNodeId: 'n-1',
+          spec: { id: 'edge-1' },
+          notAfter: null,
+          createdAt: new Date('2026-12-27T01:00:00.000Z'),
+        },
+      ],
+      [
+        { id: 'n-1', realmId: 'r-office', name: 'gw-1' },
+        { id: 'n-2', realmId: 'r-office', name: 'gw-2' },
+        { id: 'n-3', realmId: 'r-office', name: 'gw-3' },
+      ],
+      [
+        {
+          id: 401,
+          realmId: 'r-office',
+          nodeId: 'n-1',
+          stage: 'policy',
+          reason: 'tarpit',
+          sourceAddress: '10.20.0.15',
+          destination: '10.20.0.1:22',
+          ruleId: 'edge-1',
+          count: 4,
+          startTime: new Date('2026-12-27T11:55:00.000Z'),
+        },
+        {
+          id: 402,
+          realmId: 'r-office',
+          nodeId: 'n-3',
+          stage: 'policy',
+          reason: 'tarpit',
+          sourceAddress: '10.20.0.16',
+          destination: '10.20.0.3:22',
+          ruleId: 'edge-1',
+          count: 2,
+          startTime: new Date('2026-12-27T11:56:00.000Z'),
+        },
+      ],
+      now,
+    );
+    expect(out.bindings.find((b) => b.id === 'p-tp-n1')?.catches24h).toBe(4);
+    expect(out.bindings.find((b) => b.id === 'p-tp-n2')?.catches24h).toBe(0);
+    expect(out.totalCatches24h).toBe(6);
+  });
+
+  it('prevents deleted-node canary from shadowing realm-wide canary and covers fallback/override', () => {
+    const out = buildDefenceOverview(
+      [
+        {
+          id: 'p-can-dead',
+          realmId: 'r-office',
+          kind: 'canary',
+          name: 'Orphaned node canary',
+          targetKey: 'dead-anchor',
+          targetNodeId: null,
+          spec: { rules: [{ id: 'smb-decoy' }] },
+          notAfter: null,
+          createdAt: new Date('2026-12-27T03:00:00.000Z'),
+        },
+        {
+          id: 'p-can-rw',
+          realmId: 'r-office',
+          kind: 'canary',
+          name: 'Realm-wide canary',
+          targetKey: '',
+          targetNodeId: null,
+          spec: { rules: [{ id: 'smb-decoy' }] },
+          notAfter: null,
+          createdAt: new Date('2026-12-27T02:00:00.000Z'),
+        },
+        {
+          id: 'p-can-n1',
+          realmId: 'r-office',
+          kind: 'canary',
+          name: 'Node override canary',
+          targetKey: 'a1',
+          targetNodeId: 'n-1',
+          spec: { rules: [{ id: 'smb-decoy' }] },
+          notAfter: null,
+          createdAt: new Date('2026-12-27T01:00:00.000Z'),
+        },
+      ],
+      [
+        { id: 'n-1', realmId: 'r-office', name: 'gw-1' },
+        { id: 'n-2', realmId: 'r-office', name: 'gw-2' },
+      ],
+      [
+        {
+          id: 501,
+          realmId: 'r-office',
+          nodeId: 'n-2',
+          stage: 'policy',
+          reason: 'canary',
+          sourceAddress: '10.20.0.19',
+          destination: '10.20.0.250:445',
+          ruleId: 'smb-decoy',
+          count: 3,
+          startTime: new Date('2026-12-27T11:55:00.000Z'),
+        },
+        {
+          id: 502,
+          realmId: 'r-office',
+          nodeId: 'n-1',
+          stage: 'policy',
+          reason: 'canary',
+          sourceAddress: '10.20.0.20',
+          destination: '10.20.0.250:445',
+          ruleId: 'smb-decoy',
+          count: 6,
+          startTime: new Date('2026-12-27T11:56:00.000Z'),
+        },
+      ],
+      now,
+    );
+    expect(out.bindings.find((b) => b.id === 'p-can-dead')?.catches24h).toBe(0);
+    expect(out.bindings.find((b) => b.id === 'p-can-rw')?.catches24h).toBe(3);
+    expect(out.bindings.find((b) => b.id === 'p-can-n1')?.catches24h).toBe(6);
+  });
+
+  it('does not leak unmatched non-null ruleIds into unrelated fallback buckets', () => {
+    const out = buildDefenceOverview(
+      [
+        {
+          id: 'p-can-n2',
+          realmId: 'r-office',
+          kind: 'canary',
+          name: 'Canary n2',
+          targetKey: 'a2',
+          targetNodeId: 'n-2',
+          spec: { rules: [{ id: 'smb-decoy' }] },
+          notAfter: null,
+          createdAt: new Date('2026-12-27T02:00:00.000Z'),
+        },
+        {
+          id: 'p-can-n1',
+          realmId: 'r-office',
+          kind: 'canary',
+          name: 'Canary n1',
+          targetKey: 'a1',
+          targetNodeId: 'n-1',
+          spec: { rules: [{ id: 'http-decoy' }] },
+          notAfter: null,
+          createdAt: new Date('2026-12-27T02:00:00.000Z'),
+        },
+        {
+          id: 'p-can-rw',
+          realmId: 'r-office',
+          kind: 'canary',
+          name: 'Realm canary',
+          targetKey: '',
+          targetNodeId: null,
+          spec: { rules: [{ id: 'db-decoy' }] },
+          notAfter: null,
+          createdAt: new Date('2026-12-27T01:00:00.000Z'),
+        },
+      ],
+      [
+        { id: 'n-1', realmId: 'r-office', name: 'gw-1' },
+        { id: 'n-2', realmId: 'r-office', name: 'gw-2' },
+      ],
+      [
+        {
+          id: 601,
+          realmId: 'r-office',
+          nodeId: 'n-1',
+          stage: 'policy',
+          reason: 'canary',
+          sourceAddress: '10.20.0.25',
+          destination: '10.20.0.250:445',
+          ruleId: 'smb-decoy',
+          count: 3,
+          startTime: new Date('2026-12-27T11:55:00.000Z'),
+        },
+        {
+          id: 602,
+          realmId: 'r-office',
+          nodeId: 'n-1',
+          stage: 'policy',
+          reason: 'canary',
+          sourceAddress: '10.20.0.26',
+          destination: '10.20.0.250:3306',
+          ruleId: 'unknown-rule',
+          count: 2,
+          startTime: new Date('2026-12-27T11:56:00.000Z'),
+        },
+      ],
+      now,
+    );
+    expect(out.bindings.find((b) => b.id === 'p-can-n2')?.catches24h).toBe(0);
+    expect(out.bindings.find((b) => b.id === 'p-can-n1')?.catches24h).toBe(0);
+    expect(out.bindings.find((b) => b.id === 'p-can-rw')?.catches24h).toBe(0);
+    expect(out.totalCatches24h).toBe(5);
+  });
+
+  it('aggregates SQL count rows in DefenceService.overview', async () => {
+    const policyRows = [
+      {
+        id: 'p-red',
+        realmId: 'r-office',
+        kind: 'redirect',
+        name: 'SSH redirect',
+        targetKey: 'a1',
+        targetNodeId: 'n-1',
+        spec: { id: 'red-1', fallback: 'tarpit' },
+        notAfter: null,
+        createdAt: new Date('2026-12-27T02:00:00.000Z'),
+      },
+      {
+        id: 'p-tp-n2',
+        realmId: 'r-office',
+        kind: 'tarpit',
+        name: 'Tarpit n2',
+        targetKey: 'a2',
+        targetNodeId: 'n-2',
+        spec: { id: 'edge-1' },
+        notAfter: null,
+        createdAt: new Date('2026-12-27T02:00:00.000Z'),
+      },
+      {
+        id: 'p-tp-n1',
+        realmId: 'r-office',
+        kind: 'tarpit',
+        name: 'Tarpit n1',
+        targetKey: 'a1',
+        targetNodeId: 'n-1',
+        spec: { id: 'edge-1' },
+        notAfter: null,
+        createdAt: new Date('2026-12-27T01:00:00.000Z'),
+      },
+      {
+        id: 'p-can-rw',
+        realmId: 'r-office',
+        kind: 'canary',
+        name: 'Realm canary',
+        targetKey: '',
+        targetNodeId: null,
+        spec: { rules: [{ id: 'smb-decoy' }] },
+        notAfter: null,
+        createdAt: new Date('2026-12-27T01:00:00.000Z'),
+      },
+    ];
+    const nodeRows = [
+      { id: 'n-1', realmId: 'r-office', name: 'gw-1' },
+      { id: 'n-2', realmId: 'r-office', name: 'gw-2' },
+    ];
+    const refusalRows = [
+      {
+        id: 701,
+        realmId: 'r-office',
+        nodeId: 'n-1',
+        stage: 'policy',
+        reason: 'redirect-fallback-tarpit',
+        sourceAddress: '10.20.0.10',
+        destination: '10.20.0.1:22',
+        ruleId: 'red-1',
+        count: 4,
+        startTime: new Date('2026-12-27T11:50:00.000Z'),
+      },
+    ];
+    const countRows = [
+      {
+        realmId: 'r-office',
+        nodeId: 'n-1',
+        stage: 'policy',
+        reason: 'redirect-fallback-tarpit',
+        ruleId: 'red-1',
+        count: '4',
+      },
+      {
+        realmId: 'r-office',
+        nodeId: 'n-1',
+        stage: 'policy',
+        reason: 'tarpit',
+        ruleId: 'edge-1',
+        count: '3',
+      },
+      {
+        realmId: 'r-office',
+        nodeId: 'n-2',
+        stage: 'policy',
+        reason: 'canary',
+        ruleId: 'smb-decoy',
+        count: '2',
+      },
+      {
+        realmId: 'r-office',
+        nodeId: 'n-1',
+        stage: 'host_defense',
+        reason: 'host-canary',
+        ruleId: 'smb-decoy',
+        count: '5',
+      },
+    ];
+
+    const queue = [policyRows, nodeRows, refusalRows, countRows];
+    const chain = () => {
+      const obj = {
+        from: () => obj,
+        where: () => obj,
+        orderBy: () => obj,
+        limit: () => obj,
+        groupBy: () => obj,
+        then: (resolve: (v: unknown) => unknown) => resolve(queue.shift()),
+      };
+      return obj;
+    };
+    const db = { select: () => chain() };
+    const service = new DefenceService(db as never);
+    const out = await service.overview(['r-office']);
+
+    expect(out.bindings.find((b) => b.id === 'p-red')?.catches24h).toBe(4);
+    expect(out.bindings.find((b) => b.id === 'p-tp-n1')?.catches24h).toBe(3);
+    expect(out.bindings.find((b) => b.id === 'p-tp-n2')?.catches24h).toBe(0);
+    expect(out.bindings.find((b) => b.id === 'p-can-rw')?.catches24h).toBe(2);
+    expect(out.catchesByNode24h).toEqual({ 'n-1': 12, 'n-2': 2 });
+    expect(out.totalCatches24h).toBe(14);
   });
 
   it('scopes fallback ruleId matching per realm and keeps newest collision', () => {

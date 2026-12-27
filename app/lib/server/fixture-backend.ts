@@ -12,6 +12,7 @@ import { createFixturePolicies } from "@/lib/server/fixture-policies"
 import { FIXTURE_NOW } from "@/lib/guardian/format"
 import { ANCHOR_ID, GRANT_ID_PRINTABLE, isValidCidr, MAX_WIRE_TIME_MS } from "@/lib/guardian/control"
 import { TAINT } from "@/lib/guardian/taints"
+import type { ApiDefenceOverviewData, DefenceMechanism } from "@/hooks/use-defence"
 import type {
   ApiAccount,
   ApiAccountEvent,
@@ -1457,15 +1458,12 @@ function createFixtureBackend({ fresh = false }: FixtureStart = {}): FixtureBack
         },
       ]
       const livePolicies = policiesApi.listActiveDefense(scopedRealms ?? null)
-      const ruleOwnersByMech = new Map<string, string>()
-      const canaryOwnersByNode = new Map<string, string>()
+      const ruleOwners = new Map<string, string>()
       const registerOwner = (p: (typeof livePolicies)[number], ruleId: string) => {
-        const mechKey = `${p.realmId}:${p.kind}:${ruleId}`
-        if (!ruleOwnersByMech.has(mechKey)) ruleOwnersByMech.set(mechKey, p.id)
-        if (p.kind === "canary") {
-          const nodeKey = `${p.realmId}:canary:${p.targetNodeId ?? ""}:${ruleId}`
-          if (!canaryOwnersByNode.has(nodeKey)) canaryOwnersByNode.set(nodeKey, p.id)
-        }
+        const scope = !p.targetKey ? "" : p.targetNodeId
+        if (scope === null) return
+        const ownerKey = `${p.realmId}:${p.kind}:${scope}:${ruleId}`
+        if (!ruleOwners.has(ownerKey)) ruleOwners.set(ownerKey, p.id)
       }
       for (const p of livePolicies) {
         const spec = p.spec as Record<string, unknown>
@@ -1485,13 +1483,11 @@ function createFixtureBackend({ fresh = false }: FixtureStart = {}): FixtureBack
         const ownerId =
           !c.ruleId || c.mechanism === "host-defense"
             ? undefined
-            : c.mechanism === "canary"
-              ? (canaryOwnersByNode.get(`${c.realmId}:canary:${c.nodeId}:${c.ruleId}`) ??
-                canaryOwnersByNode.get(`${c.realmId}:canary::${c.ruleId}`))
-              : ruleOwnersByMech.get(`${c.realmId}:${c.mechanism}:${c.ruleId}`)
+            : (ruleOwners.get(`${c.realmId}:${c.mechanism}:${c.nodeId}:${c.ruleId}`) ??
+              ruleOwners.get(`${c.realmId}:${c.mechanism}::${c.ruleId}`))
         if (ownerId) {
           policyCatchCountMap.set(ownerId, (policyCatchCountMap.get(ownerId) ?? 0) + 1)
-        } else if (c.mechanism !== "host-defense") {
+        } else if (!c.ruleId && c.mechanism !== "host-defense") {
           const key = `${c.nodeId}:${c.mechanism}`
           catchCountMap.set(key, (catchCountMap.get(key) ?? 0) + 1)
           const rKey = `${c.realmId}:${c.mechanism}`
@@ -1569,9 +1565,9 @@ function createFixtureBackend({ fresh = false }: FixtureStart = {}): FixtureBack
           nodeId: node?.id ?? "",
           nodeName: node?.name ?? (p.targetKey ? p.targetKey.slice(0, 12) : "Realm-wide"),
           realmId: p.realmId,
-          kind: p.kind,
+          kind: p.kind as DefenceMechanism,
           title: p.name,
-          status: expiring ? "expiring" : "active",
+          status: (expiring ? "expiring" : "active") as "expiring" | "active",
           target,
           config,
           notAfter: p.notAfter ?? null,
@@ -1581,12 +1577,20 @@ function createFixtureBackend({ fresh = false }: FixtureStart = {}): FixtureBack
             (policyCatchCountMap.get(p.id) ?? 0) +
             (node
               ? (catchCountMap.get(`${node.id}:${p.kind}`) ?? 0)
-              : p.targetNodeId === null
+              : !p.targetKey
                 ? (realmCatchCountMap.get(`${p.realmId}:${p.kind}`) ?? 0)
                 : 0),
         }
       })
-      return { bindings, catches, totalCatches24h: catches.length, catchesByNode24h }
+      return {
+        bindings,
+        catches: catches.map(({ ruleId: _ruleId, ...c }) => {
+          void _ruleId
+          return c
+        }),
+        totalCatches24h: catches.length,
+        catchesByNode24h,
+      } satisfies ApiDefenceOverviewData
     }
 
     // Not ready is 503 with the same body, as the API answers it, so the console

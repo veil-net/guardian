@@ -318,3 +318,14 @@ test("data audit uses an opaque keyset cursor and rejects malformed cursors with
   ])
   expect(mp3.next).toBeNull()
 })
+
+test("GET /defence/overview omits internal ruleId from catches response", () => {
+  const api = backend()
+  const res = api("GET", "/defence/overview", undefined, ADMIN)
+  expect(res.status).toBe(200)
+  expect(Array.isArray(res.body.catches)).toBe(true)
+  expect(res.body.catches.length).toBeGreaterThan(0)
+  for (const c of res.body.catches) {
+    expect("ruleId" in c).toBe(false)
+  }
+})
