@@ -131,7 +131,11 @@ export function useOperator(options?: { poll?: boolean; includeOutsider?: boolea
   const isManager = role === "admin" || role === "manager"
   const isAuditorOnly = role === "auditor"
   const isUserOnly = role === "user"
-  const hasAuditorRole = me.data ? me.data.roles.includes("guardian-auditor") : isAuditorOnly
+  const hasAuditorRole = me.data
+    ? me.data.roles.includes("guardian-auditor")
+    : isAuditorOnly ||
+      Boolean(session.roles?.includes("guardian-auditor")) ||
+      Boolean(!isAdmin && session.permissions?.includes("idp-integrations:read"))
   const realmScope: HumanRealmScope =
     me.data?.realmScope && me.data.realmScope !== "own-created"
       ? (me.data.realmScope as HumanRealmScope)
@@ -156,6 +160,7 @@ export function useOperator(options?: { poll?: boolean; includeOutsider?: boolea
     isAdmin,
     isManager,
     isAuditorOnly,
+    hasAuditorRole,
     isUserOnly,
     scopedManager,
     can: {
@@ -219,8 +224,8 @@ export function useOperator(options?: { poll?: boolean; includeOutsider?: boolea
       dataDecoy: isAdmin,
       /** Data operation audit reads (Admin + Auditor + Manager + User scoped to owned nodes). */
       dataAudit: isAdmin || isAuditorOnly || isManager || isUserOnly,
-      /** Optional enterprise IdP, mapping, and SIEM reads (human Admin + Auditor only; never Manager or User). */
-      idpRead: isAdmin || isAuditorOnly,
+      /** Optional enterprise IdP, mapping, and SIEM reads (human Admin + Auditor, including dual-role Manager + Auditor; never Manager-only or User). */
+      idpRead: isAdmin || hasAuditorRole,
       /** Optional enterprise IdP, mapping, and SIEM writes (human Admin only). */
       idpWrite: isAdmin,
     },
@@ -274,6 +279,7 @@ export function useConsole() {
     isAdmin,
     isManager,
     isAuditorOnly,
+    hasAuditorRole,
     isUserOnly,
     scopedManager,
     can,
@@ -401,6 +407,7 @@ export function useConsole() {
     isAdmin,
     isManager,
     isAuditorOnly,
+    hasAuditorRole,
     isUserOnly,
     scopedManager,
     can,
@@ -500,7 +507,10 @@ export function useConsole() {
         nodesQ.pending ||
         renewalsQ.pending ||
         telemetryQ.pending ||
-        (role === "manager" && session.realmScope === undefined && me.isPending),
+        (role === "manager" &&
+          (session.realmScope === undefined ||
+            (session.realmScope === "specific" && !hasAuditorRole)) &&
+          me.isPending),
       // Not health's: an API that is not ready answers 503 with what is down,
       // which the console shows rather than going away.
       error:
