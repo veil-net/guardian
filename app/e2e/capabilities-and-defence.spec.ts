@@ -1293,26 +1293,34 @@ test.describe("capabilities, Defence, split MCP agents, and self-sufficient dial
     }
 
     // 1. Prime /data, /data/buckets, and /data/audit caches first (staleTime = 60s)
-    //    so we verify commission/revoke/delete only invalidate /data/cluster.
+    //    so we verify commission/revoke only invalidate /data/cluster, and delete also invalidates /data/audit.
+    const openDataAndWait = async (title: string, suffix: string) => {
+      await Promise.all([
+        page.waitForResponse((r) => {
+          const p = new URL(r.url()).pathname
+          return p.startsWith("/api/guardian/") && p.endsWith(suffix)
+        }),
+        openPage(page, "Data", title),
+      ])
+    }
+    const flush = () =>
+      page.evaluate(() => new Promise<void>((r) => requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(r, 0)))))
+    const waitForBucketsContent = async () => {
+      await expect(page.getByRole("heading", { level: 1, name: "Buckets", exact: true })).toBeVisible()
+      await expect(page.getByRole("list", { name: "Buckets" }).or(page.getByRole("table")).first()).toBeVisible()
+    }
+    const waitForActivityContent = async () => {
+      await expect(page.getByRole("heading", { level: 1, name: "Activity", exact: true })).toBeVisible()
+      await expect(page.getByRole("list", { name: "Data activity" }).or(page.getByRole("table")).first()).toBeVisible()
+    }
+
     await page.goto("/data")
     await expect(page.getByRole("heading", { level: 1, name: "Data", exact: true })).toBeVisible()
     await expect(page.getByRole("button", { name: /^Open ws-ops-01\b/ })).toBeVisible()
-    await Promise.all([
-      page.waitForResponse((r) => {
-        const p = new URL(r.url()).pathname
-        return p.startsWith("/api/guardian/") && p.includes("/data/buckets")
-      }),
-      openPage(page, "Data", "Buckets & policies"),
-    ])
-    await expect(page.getByRole("heading", { level: 1, name: "Buckets", exact: true })).toBeVisible()
-    await Promise.all([
-      page.waitForResponse((r) => {
-        const p = new URL(r.url()).pathname
-        return p.startsWith("/api/guardian/") && p.includes("/data/audit")
-      }),
-      openPage(page, "Data", "Activity"),
-    ])
-    await expect(page.getByRole("heading", { level: 1, name: "Activity", exact: true })).toBeVisible()
+    await openDataAndWait("Buckets & policies", "/data/buckets")
+    await waitForBucketsContent()
+    await openDataAndWait("Activity", "/data/audit")
+    await waitForActivityContent()
 
     const watchDataGets = () => {
       const seen: string[] = []
@@ -1338,20 +1346,14 @@ test.describe("capabilities, Defence, split MCP agents, and self-sufficient dial
     // 4. Returning to /data, /data/buckets, and /data/audit within staleTime:
     //    only /data/cluster refetches (and /data shows store-net-01); buckets and audit stay cached.
     const stopCommissionWatch = watchDataGets()
-    await Promise.all([
-      page.waitForResponse((r) => {
-        const p = new URL(r.url()).pathname
-        return p.startsWith("/api/guardian/") && p.endsWith("/data/cluster")
-      }),
-      openPage(page, "Data", "Overview"),
-    ])
+    await openDataAndWait("Overview", "/data/cluster")
     await expect(page.getByRole("button", { name: /^Open store-net-01\b/ })).toBeVisible()
     await openPage(page, "Data", "Buckets & policies")
-    await expect(page.getByRole("heading", { level: 1, name: "Buckets", exact: true })).toBeVisible()
-    await page.waitForLoadState("networkidle")
+    await waitForBucketsContent()
+    await flush()
     await openPage(page, "Data", "Activity")
-    await expect(page.getByRole("heading", { level: 1, name: "Activity", exact: true })).toBeVisible()
-    await page.waitForLoadState("networkidle")
+    await waitForActivityContent()
+    await flush()
     const commissionGets = stopCommissionWatch()
     expect(commissionGets.some((p) => p.endsWith("/data/cluster"))).toBe(true)
     expect(commissionGets.some((p) => p.includes("/data/buckets"))).toBe(false)
@@ -1379,20 +1381,14 @@ test.describe("capabilities, Defence, split MCP agents, and self-sufficient dial
     await page.keyboard.press("Escape")
     await expect(storeSheet).toBeHidden()
     const stopRevokeWatch = watchDataGets()
-    await Promise.all([
-      page.waitForResponse((r) => {
-        const p = new URL(r.url()).pathname
-        return p.startsWith("/api/guardian/") && p.endsWith("/data/cluster")
-      }),
-      openPage(page, "Data", "Overview"),
-    ])
+    await openDataAndWait("Overview", "/data/cluster")
     await expect(page.getByRole("button", { name: /^Open store-net-01\b/ })).toHaveCount(0)
     await openPage(page, "Data", "Buckets & policies")
-    await expect(page.getByRole("heading", { level: 1, name: "Buckets", exact: true })).toBeVisible()
-    await page.waitForLoadState("networkidle")
+    await waitForBucketsContent()
+    await flush()
     await openPage(page, "Data", "Activity")
-    await expect(page.getByRole("heading", { level: 1, name: "Activity", exact: true })).toBeVisible()
-    await page.waitForLoadState("networkidle")
+    await waitForActivityContent()
+    await flush()
     const revokeGets = stopRevokeWatch()
     expect(revokeGets.some((p) => p.endsWith("/data/cluster"))).toBe(true)
     expect(revokeGets.some((p) => p.includes("/data/buckets"))).toBe(false)
@@ -1414,25 +1410,13 @@ test.describe("capabilities, Defence, split MCP agents, and self-sufficient dial
     await expect(deleteConfirm).toBeHidden()
     await expect(revokedStoreSheet).toBeHidden()
     const stopDeleteWatch = watchDataGets()
-    await Promise.all([
-      page.waitForResponse((r) => {
-        const p = new URL(r.url()).pathname
-        return p.startsWith("/api/guardian/") && p.endsWith("/data/cluster")
-      }),
-      openPage(page, "Data", "Overview"),
-    ])
+    await openDataAndWait("Overview", "/data/cluster")
     await expect(page.getByRole("heading", { level: 1, name: "Data", exact: true })).toBeVisible()
     await openPage(page, "Data", "Buckets & policies")
-    await expect(page.getByRole("heading", { level: 1, name: "Buckets", exact: true })).toBeVisible()
-    await page.waitForLoadState("networkidle")
-    await Promise.all([
-      page.waitForResponse((r) => {
-        const p = new URL(r.url()).pathname
-        return p.startsWith("/api/guardian/") && p.includes("/data/audit")
-      }),
-      openPage(page, "Data", "Activity"),
-    ])
-    await expect(page.getByRole("heading", { level: 1, name: "Activity", exact: true })).toBeVisible()
+    await waitForBucketsContent()
+    await flush()
+    await openDataAndWait("Activity", "/data/audit")
+    await waitForActivityContent()
     const deleteGets = stopDeleteWatch()
     expect(deleteGets.some((p) => p.endsWith("/data/cluster"))).toBe(true)
     expect(deleteGets.some((p) => p.includes("/data/buckets"))).toBe(false)
