@@ -2918,4 +2918,99 @@ describe('buildDefenceOverview', () => {
     const cliObs = out.items.find((b) => b.id.startsWith('cli-obs:'));
     expect(cliObs?.scope).toBe('node');
   });
+
+  it('prevents an empty dns-canary ruleIdSet from stealing non-null ruleId catches from another CLI entry', async () => {
+    const now = new Date('2026-12-27T12:00:00.000Z');
+    const ANCHOR_WS2 = `anchor${'b'.repeat(51)}q`;
+    const sinceNanos = BigInt(now.getTime() - 3_600_000) * 1_000_000n;
+    const client = {
+      listCanaries: jest.fn().mockResolvedValue({ entries: [] }),
+      listTarpits: jest.fn().mockResolvedValue({ entries: [] }),
+      listMirages: jest.fn().mockResolvedValue({ entries: [] }),
+      listFreezeEgresses: jest.fn().mockResolvedValue({ entries: [] }),
+      listRedirects: jest.fn().mockResolvedValue({ entries: [] }),
+      listDnsPolicies: jest.fn().mockResolvedValue({
+        entries: [
+          {
+            target: ANCHOR_WS2,
+            issuer: 'cli-op-1',
+            sinceUnixNanos: sinceNanos,
+            notAfterUnixNanos: 0n,
+            policy: {
+              id: 'dns-per-peer',
+              records: [],
+              splitZones: [],
+              sinkholes: [
+                {
+                  id: '   ',
+                  domain: 'blank.internal',
+                  action: 'nxdomain',
+                  canary: true,
+                },
+              ],
+            },
+          },
+          {
+            target: '',
+            issuer: 'cli-op-2',
+            sinceUnixNanos: sinceNanos,
+            notAfterUnixNanos: 0n,
+            policy: {
+              id: 'dns-realm',
+              records: [],
+              splitZones: [],
+              sinkholes: [
+                {
+                  id: 'realm-sink',
+                  domain: 'realm.internal',
+                  action: 'nxdomain',
+                  canary: true,
+                },
+              ],
+            },
+          },
+        ],
+      }),
+    };
+    const adminNodes = {
+      adminNodeFor: jest.fn((realmId: string) =>
+        realmId === 'r-office' ? client : null,
+      ),
+    };
+    const db = makeQueuedDb([
+      [],
+      [
+        {
+          id: 'n-ws2',
+          realmId: 'r-office',
+          name: 'ws-2',
+          anchorId: ANCHOR_WS2,
+        },
+      ],
+      [
+        {
+          realmId: 'r-office',
+          nodeId: 'n-ws2',
+          peer: ANCHOR_WS2,
+          stage: 'policy',
+          reason: 'dns-canary',
+          ruleId: 'realm-sink',
+          count: '5',
+          destination: 'realm.internal',
+          lastSeenAt: now,
+        },
+      ],
+      [],
+    ]);
+    const svc = new DefenceService(db as never, undefined, adminNodes as never);
+    const out = await svc.protections(['r-office'], {});
+    const perPeer = out.items.find(
+      (b) => b.id === `cli-wire:r-office:dns-canary:${ANCHOR_WS2}`,
+    );
+    const realmWide = out.items.find(
+      (b) => b.id === 'cli-wire:r-office:dns-canary:realm',
+    );
+    expect(perPeer?.catches24h).toBe(0);
+    expect(realmWide?.catches24h).toBe(5);
+  });
 });

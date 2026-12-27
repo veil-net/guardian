@@ -1115,13 +1115,6 @@ export function buildDefenceBindings(
         ) {
           return;
         }
-        if (
-          u.ruleId &&
-          ruleIdSet.size === 0 &&
-          isGuardianOwnedDnsCanary(u, guardianDnsKeys)
-        ) {
-          return;
-        }
         const targetMatches =
           !targetKeyLower || u.peer?.toLowerCase() === targetKeyLower;
         if (!targetMatches) return;
@@ -1135,7 +1128,13 @@ export function buildDefenceBindings(
           return;
         }
       }
-      if (u.ruleId && ruleIdSet.size > 0 && !ruleIdSet.has(u.ruleId)) return;
+      if (
+        u.ruleId &&
+        (e.wireKind === 'dns-canary' || ruleIdSet.size > 0) &&
+        !ruleIdSet.has(u.ruleId)
+      ) {
+        return;
+      }
       consumedUnmatched.add(idx);
       catches24h += u.catches24h;
       if (u.lastSeenAtMs > lastSeenAtMs) lastSeenAtMs = u.lastSeenAtMs;
