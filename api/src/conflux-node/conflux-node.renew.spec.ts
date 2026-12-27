@@ -709,4 +709,129 @@ describe('POST /nodes/:id/credential', () => {
       reason: 'linked IdP device posture is not compliant',
     });
   });
+
+  it('enforces IdP posture and credentialLifetimeHours when manifest() re-signs an expired credential', async () => {
+    const expiredNode = {
+      ...NODE,
+      notAfter: new Date(Date.now() - 60_000),
+      address: '10.0.0.2',
+      role: 'member',
+      exports: false,
+      chain: Buffer.from('old').toString('base64'),
+    };
+    const recorded: Record<string, unknown>[] = [];
+    let postureState: 'non_compliant' | 'compliant' = 'non_compliant';
+    let selectCall = 0;
+    const db = {
+      select: () => {
+        const call = ++selectCall;
+        return {
+          from: () => ({
+            innerJoin: () => ({
+              where: () =>
+                Promise.resolve([
+                  {
+                    failMode: 'fail-open-offline',
+                    lastSyncStatus: 'ok',
+                    enabled: true,
+                    postureState,
+                    userDisabled: false,
+                  },
+                ]),
+            }),
+            where: () => ({
+              limit: () => {
+                // Call 1 (and 4 on 2nd run) is findOne(nodes); call 2 (and 5) is idpRealmSettings
+                if (call === 1 || call === 4) {
+                  return Promise.resolve([expiredNode]);
+                }
+                return Promise.resolve([
+                  {
+                    credentialLifetimeHours: 24,
+                    requireCompliantPostureOnRenew: true,
+                  },
+                ]);
+              },
+            }),
+          }),
+        };
+      },
+      update: () => ({
+        set: (values: Record<string, unknown>) => ({
+          where: () => ({
+            returning: () => Promise.resolve([{ ...expiredNode, ...values }]),
+          }),
+        }),
+      }),
+      insert: () => ({
+        values: (row: Record<string, unknown>) => {
+          recorded.push(row);
+          return Promise.resolve();
+        },
+      }),
+    };
+    const issueAnchorCred = jest.fn(() =>
+      Promise.resolve({ chain: Buffer.from('fresh-chain') }),
+    );
+    const realms = new RealmService(
+      db as unknown as Database,
+      {} as AnchorClient,
+      {} as RealmChainVerifier,
+      {} as SealService,
+      {} as ConfigService,
+    );
+    jest.spyOn(realms, 'findActive').mockResolvedValue(REALM as RealmRow);
+    jest.spyOn(realms, 'rootSeed').mockReturnValue(Buffer.alloc(32));
+    jest.spyOn(realms, 'root').mockResolvedValue({ pathLen: 1 } as RealmRow);
+    const service = new ConfluxNodeService(
+      db as unknown as Database,
+      { issueAnchorCred } as unknown as AnchorClient,
+      realms,
+      sealer,
+      {
+        getOrThrow: (key: string) => {
+          if (key === 'guardian.idpConnectors') return true;
+          if (key === 'guardian.nodeCredentialDays') return 90;
+          if (key === 'guardian.apiUrl') return 'https://guardian.example';
+          return 90;
+        },
+      } as unknown as ConfigService,
+    );
+    jest
+      .spyOn(
+        service as unknown as { manifestFor: () => Promise<string> },
+        'manifestFor',
+      )
+      .mockResolvedValue('manifest-doc');
+
+    // Non-compliant posture must be refused without calling anchor.issueAnchorCred
+    await expect(service.manifest(REALM.id, NODE.id)).rejects.toBeInstanceOf(
+      ForbiddenException,
+    );
+    expect(issueAnchorCred).not.toHaveBeenCalled();
+    expect(recorded[0]).toMatchObject({
+      outcome: 'refused',
+      reason: 'linked IdP device posture is not compliant',
+    });
+
+    // Compliant posture signs with credentialLifetimeHours (24h = 1 day), not 90 days
+    postureState = 'compliant';
+    await expect(service.manifest(REALM.id, NODE.id)).resolves.toBe(
+      'manifest-doc',
+    );
+    expect(issueAnchorCred).toHaveBeenCalledTimes(1);
+    const signedReq = (
+      issueAnchorCred.mock.calls as unknown as Array<
+        [{ notBeforeUnixNanos?: bigint; notAfterUnixNanos?: bigint }]
+      >
+    )[0][0];
+    const windowHours =
+      Number(
+        (signedReq.notAfterUnixNanos ?? 0n) -
+          (signedReq.notBeforeUnixNanos ?? 0n),
+      ) /
+      1e9 /
+      3600;
+    expect(windowHours).toBeCloseTo(24, 0);
+  });
 });

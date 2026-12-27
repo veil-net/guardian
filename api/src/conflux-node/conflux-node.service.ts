@@ -755,6 +755,20 @@ export class ConfluxNodeService {
     // stuck with a document it cannot install. The same identity, the same
     // realm, a fresh window -- a renewal the operator asked for.
     if (node.notAfter <= new Date()) {
+      const defaultDays = this.config.getOrThrow<
+        GuardianConfig['nodeCredentialDays']
+      >('guardian.nodeCredentialDays');
+      const idpCheck = await this.enforceIdpRenewalPolicy(
+        realm.id,
+        node.id,
+        defaultDays,
+      );
+      if (idpCheck.refusal) {
+        await this.record(node, 'refused', idpCheck.refusal, null, null);
+        throw new ForbiddenException(
+          `Manifest credential cannot be re-signed: ${idpCheck.refusal}.`,
+        );
+      }
       const credential = await issueNodeCredential({
         client: this.anchor,
         realm,
@@ -762,9 +776,7 @@ export class ConfluxNodeService {
         anchorId: node.anchorId,
         taints: this.taintsOf(node),
         caps: nodeCapabilities(node),
-        days: this.config.getOrThrow<GuardianConfig['nodeCredentialDays']>(
-          'guardian.nodeCredentialDays',
-        ),
+        days: idpCheck.days,
         resignable: await this.realms.resignable(realm),
       });
       // Only while it is still active, as a renewal is: a revoke that
@@ -792,6 +804,82 @@ export class ConfluxNodeService {
   }
 
   // --- renewal -------------------------------------------------------------
+
+  /**
+   * Enforces optional external IdP posture, disabled-user, fail-closed
+   * connector, and credential lifetime rules for both `renew()` and expired
+   * `manifest()` re-signing when `GUARDIAN_IDP_CONNECTORS=on`.
+   */
+  private async enforceIdpRenewalPolicy(
+    realmId: string,
+    nodeId: string,
+    defaultDays: number,
+  ): Promise<{ days: number; refusal: string | null }> {
+    let days = defaultDays;
+    if (
+      this.config.getOrThrow<GuardianConfig['idpConnectors']>(
+        'guardian.idpConnectors',
+      ) !== true
+    ) {
+      return { days, refusal: null };
+    }
+
+    const [[idpSettings], linkedConnectors] = await Promise.all([
+      this.db
+        .select()
+        .from(idpRealmSettings)
+        .where(eq(idpRealmSettings.realmId, realmId))
+        .limit(1),
+      this.db
+        .select({
+          failMode: idpConnectors.failMode,
+          lastSyncStatus: idpConnectors.lastSyncStatus,
+          enabled: idpConnectors.enabled,
+          postureState: idpIdentityLinks.postureState,
+          userDisabled: idpIdentityLinks.userDisabled,
+        })
+        .from(idpIdentityLinks)
+        .innerJoin(
+          idpConnectors,
+          eq(idpIdentityLinks.connectorId, idpConnectors.id),
+        )
+        .where(eq(idpIdentityLinks.nodeId, nodeId)),
+    ]);
+
+    if (idpSettings?.credentialLifetimeHours) {
+      days = Math.min(days, idpSettings.credentialLifetimeHours / 24);
+    }
+    if (idpSettings?.requireCompliantPostureOnRenew) {
+      // Evaluated over all returned links (including disabled connectors)
+      // before the fail-closed connector loop below.
+      if (linkedConnectors.some((l) => l.userDisabled)) {
+        return { days, refusal: 'linked IdP user is disabled' };
+      }
+      if (linkedConnectors.some((l) => l.postureState !== 'compliant')) {
+        return { days, refusal: 'linked IdP device posture is not compliant' };
+      }
+    }
+    // Enforce failMode='fail-closed' on any connector linked to this node.
+    for (const lc of linkedConnectors) {
+      if (!lc.enabled || lc.failMode !== 'fail-closed') continue;
+      if (lc.userDisabled) {
+        return { days, refusal: 'fail-closed IdP link is disabled' };
+      }
+      if (lc.lastSyncStatus !== 'ok') {
+        return {
+          days,
+          refusal: `fail-closed IdP connector sync status is ${lc.lastSyncStatus}`,
+        };
+      }
+      if (lc.postureState !== 'compliant') {
+        return {
+          days,
+          refusal: 'fail-closed IdP link posture is not compliant',
+        };
+      }
+    }
+    return { days, refusal: null };
+  }
 
   /**
    * Signs a fresh chain for a machine that already exists.
@@ -892,65 +980,16 @@ export class ConfluxNodeService {
       throw await refuse(`realm "${realm.name}" is archived`);
     }
 
-    let days = this.config.getOrThrow<GuardianConfig['nodeCredentialDays']>(
-      'guardian.nodeCredentialDays',
+    const defaultDays = this.config.getOrThrow<
+      GuardianConfig['nodeCredentialDays']
+    >('guardian.nodeCredentialDays');
+    const idpCheck = await this.enforceIdpRenewalPolicy(
+      realm.id,
+      row.id,
+      defaultDays,
     );
-
-    if (
-      this.config.getOrThrow<GuardianConfig['idpConnectors']>(
-        'guardian.idpConnectors',
-      ) === true
-    ) {
-      const [[idpSettings], linkedConnectors] = await Promise.all([
-        this.db
-          .select()
-          .from(idpRealmSettings)
-          .where(eq(idpRealmSettings.realmId, realm.id))
-          .limit(1),
-        this.db
-          .select({
-            failMode: idpConnectors.failMode,
-            lastSyncStatus: idpConnectors.lastSyncStatus,
-            enabled: idpConnectors.enabled,
-            postureState: idpIdentityLinks.postureState,
-            userDisabled: idpIdentityLinks.userDisabled,
-          })
-          .from(idpIdentityLinks)
-          .innerJoin(
-            idpConnectors,
-            eq(idpIdentityLinks.connectorId, idpConnectors.id),
-          )
-          .where(eq(idpIdentityLinks.nodeId, row.id)),
-      ]);
-      if (idpSettings?.credentialLifetimeHours) {
-        days = Math.min(days, idpSettings.credentialLifetimeHours / 24);
-      }
-      if (idpSettings?.requireCompliantPostureOnRenew) {
-        // Evaluated over all returned links (including disabled connectors)
-        // before the fail-closed connector loop below.
-        if (linkedConnectors.some((l) => l.userDisabled)) {
-          throw await refuse('linked IdP user is disabled');
-        }
-        if (linkedConnectors.some((l) => l.postureState !== 'compliant')) {
-          throw await refuse('linked IdP device posture is not compliant');
-        }
-      }
-      // Enforce failMode='fail-closed' on any connector linked to this node.
-      for (const lc of linkedConnectors) {
-        if (!lc.enabled || lc.failMode !== 'fail-closed') continue;
-        if (lc.userDisabled) {
-          throw await refuse('fail-closed IdP link is disabled');
-        }
-        if (lc.lastSyncStatus !== 'ok') {
-          throw await refuse(
-            `fail-closed IdP connector sync status is ${lc.lastSyncStatus}`,
-          );
-        }
-        if (lc.postureState !== 'compliant') {
-          throw await refuse('fail-closed IdP link posture is not compliant');
-        }
-      }
-    }
+    if (idpCheck.refusal) throw await refuse(idpCheck.refusal);
+    const days = idpCheck.days;
 
     // Read before anything is signed: a node whose compartments will not
     // unseal is refused, never handed a credential for some other set.
