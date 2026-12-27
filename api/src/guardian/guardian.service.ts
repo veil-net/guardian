@@ -1,4 +1,5 @@
 import {
+  ConflictException,
   GatewayTimeoutException,
   Inject,
   Injectable,
@@ -9,7 +10,7 @@ import {
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { randomBytes } from 'node:crypto';
-import { eq } from 'drizzle-orm';
+import { and, count, eq, gt } from 'drizzle-orm';
 
 import { backoff } from '../common/backoff';
 import { Turns } from '../common/turns';
@@ -17,7 +18,7 @@ import type { GuardianConfig } from '../config/guardian.config';
 import { sealedAt } from '../crypto/seal';
 import { SealService } from '../crypto/seal.service';
 import { DRIZZLE, type Database } from '../database/database.module';
-import { guardian, realms, type GuardianRow } from '../database/schema';
+import { guardian, nodes, realms, type GuardianRow } from '../database/schema';
 import type { Grants } from '../realm/realm.chain';
 import { RealmService } from '../realm/realm.service';
 import {
@@ -48,6 +49,27 @@ export type RenewalState = 'online' | 'offline' | 'failed';
 export interface CredentialRefusal {
   message: string;
   at: string;
+}
+
+/**
+ * Customer-usable subtree quotas for this guardian. `maxNodes` subtracts
+ * Traveller's guardian-admin node allowance (`1 + maxRealms`) when the signed
+ * limit is finite so operators see commissioned-node capacity (`0` = unlimited).
+ */
+export interface GuardianQuotas {
+  maxNodes: number;
+  maxRealms: number;
+  activeNodes: number;
+  activeSubRealms: number;
+}
+
+/** Converts a signed `maxNodes` chain limit into customer-usable node capacity. */
+export function usableNodeQuota(
+  rawMaxNodes: number,
+  rawMaxRealms: number,
+): number {
+  if (rawMaxNodes <= 0) return 0;
+  return Math.max(0, rawMaxNodes - 1 - Math.max(0, rawMaxRealms));
 }
 
 /** What the operator-facing status route returns. Sealed values are absent. */
@@ -113,6 +135,8 @@ export interface GuardianStatus {
    * now — the signer is restarting — rather than a status route that fails.
    */
   powers?: Grants | null;
+  /** Customer-usable subtree limits and live usage counts. */
+  quotas?: GuardianQuotas | null;
 }
 
 /** What one renewal attempt came to, for the scheduler to pace the next. */
@@ -560,6 +584,28 @@ export class GuardianService
     if (!found || !realm) return { adopted: false, ...always };
 
     const now = new Date();
+    const [chain, [nodeCount], [subRealmCount]] = await Promise.all([
+      // Verified once per chain and kept (`RealmService.chainInfo`), so this is a
+      // signature at the first status after a boot or a renewal, and none after.
+      this.realms.chainInfo(realm).catch(() => null),
+      this.db
+        .select({ n: count() })
+        .from(nodes)
+        .where(eq(nodes.status, 'active')),
+      this.db
+        .select({ n: count() })
+        .from(realms)
+        .where(and(eq(realms.status, 'active'), gt(realms.depth, 0))),
+    ]);
+
+    const quotas: GuardianQuotas | null = chain
+      ? {
+          maxNodes: usableNodeQuota(chain.maxNodes, chain.maxRealms),
+          maxRealms: chain.maxRealms,
+          activeNodes: Number(nodeCount?.n ?? 0),
+          activeSubRealms: Number(subRealmCount?.n ?? 0),
+        }
+      : null;
 
     return {
       adopted: true,
@@ -588,10 +634,28 @@ export class GuardianService
       )
         ? 'console'
         : 'cli',
-      // Verified once per chain and kept (`RealmService.grants`), so this is a
-      // signature at the first status after a boot or a renewal, and none after.
-      powers: await this.realms.grants(realm).catch(() => null),
+      powers: chain?.grants ?? null,
+      quotas,
     };
+  }
+
+  /**
+   * Triggers an immediate delegation renewal so admins can pick up updated
+   * capabilities and quotas right after changing their subscription.
+   */
+  async renewNow(): Promise<GuardianStatus> {
+    const outcome = await this.turns.run(() => this.renewDelegation());
+    if (!outcome.renewed) {
+      if (outcome.reason === 'offline') {
+        throw new ConflictException(
+          'Offline deployment: replace secrets/guardian_credential and restart the API.',
+        );
+      }
+      throw new ServiceUnavailableException(
+        outcome.reason ?? 'Could not acquire updated credentials.',
+      );
+    }
+    return this.status();
   }
 
   // --- the one outbound call ----------------------------------------------
