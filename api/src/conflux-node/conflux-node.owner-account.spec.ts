@@ -1,13 +1,18 @@
 import { ConflictException, ForbiddenException } from '@nestjs/common';
+import type { ConfigService } from '@nestjs/config';
 
 import type { AccountsService } from '../accounts/accounts.service';
+import type { AnchorClient } from '../anchor/anchor.client';
 import { HUMAN_ONLY_KEY, REQUIRED_PERMISSIONS_KEY } from '../auth/decorators';
 import type { RealmAccessService } from '../auth/realm-access.service';
 import { GuardianRole, type GuardianPrincipal } from '../auth/roles';
+import type { SealService } from '../crypto/seal.service';
+import type { Database } from '../database/database.module';
+import { accountEvents, nodes as nodesTable } from '../database/schema';
 import type { RealmService } from '../realm/realm.service';
 import type { CollectorCredentials } from './conflux-node.collector';
 import { ConfluxNodeController } from './conflux-node.controller';
-import type { ConfluxNodeService } from './conflux-node.service';
+import { ConfluxNodeService } from './conflux-node.service';
 
 /**
  * A manager makes a user together with the node they will own, and hands a
@@ -356,5 +361,159 @@ describe('a node’s owner, as a manager gives it', () => {
     // An admin may.
     await controller.remove(REALM, NODE_ID, ADMIN, ACTOR);
     expect(nodes.remove).toHaveBeenCalledTimes(2);
+  });
+
+  it('never calls Keycloak HTTP or outer-pool DB queries while holding the transaction in update/remove', async () => {
+    let inTx = false;
+    let keycloakCalledInTx = false;
+    let outerPoolCalledInTx = false;
+    let hasOtherActiveNode = false;
+
+    const makeRow = (status: 'active' | 'revoked') => ({
+      ...USERS_NODE,
+      status,
+      revokedAt: status === 'revoked' ? new Date() : null,
+      revokedBy: status === 'revoked' ? 'sub-mgr' : null,
+    });
+    let currentRow = makeRow('active');
+
+    const tx = {
+      execute: () => Promise.resolve({ rows: [] }),
+      select: () => ({
+        from: (table: unknown) => ({
+          innerJoin: () => ({
+            where: () => ({
+              limit: () =>
+                Promise.resolve(hasOtherActiveNode ? [{ id: 'other-1' }] : []),
+            }),
+          }),
+          where: () => {
+            if (table === accountEvents) {
+              return Object.assign(Promise.resolve([]), {
+                limit: () => Promise.resolve([]),
+              });
+            }
+            return {
+              limit: () => {
+                // `for('update')` returns the locked node row; plain `.limit(1)` checks other nodes on tx
+                const result = Promise.resolve(
+                  hasOtherActiveNode ? [{ id: 'other-1' }] : [],
+                );
+                return Object.assign(result, {
+                  for: () => Promise.resolve([currentRow]),
+                });
+              },
+            };
+          },
+        }),
+      }),
+      update: () => ({
+        set: (values: Record<string, unknown>) => ({
+          where: () => ({
+            returning: () => Promise.resolve([{ ...currentRow, ...values }]),
+          }),
+        }),
+      }),
+      insert: () => ({
+        values: () => Promise.resolve(),
+      }),
+      delete: () => ({
+        where: () => Promise.resolve(),
+      }),
+    };
+
+    const db = {
+      select: () => ({
+        from: (table: unknown) => ({
+          where: () => ({
+            limit: () =>
+              Promise.resolve(table === nodesTable ? [currentRow] : []),
+          }),
+        }),
+      }),
+      transaction: async <T>(fn: (t: typeof tx) => Promise<T>): Promise<T> => {
+        inTx = true;
+        try {
+          return await fn(tx);
+        } finally {
+          inTx = false;
+        }
+      },
+    };
+
+    const realNodes = new ConfluxNodeService(
+      db as unknown as Database,
+      {} as AnchorClient,
+      {} as RealmService,
+      {} as SealService,
+      {} as ConfigService,
+    );
+
+    const accounts = {
+      ownerFor: jest.fn((id: string) =>
+        Promise.resolve({ subject: id, username: id }),
+      ),
+      usersAmong: jest.fn((ids: string[]) => {
+        if (inTx) keycloakCalledInTx = true;
+        return Promise.resolve(
+          new Set(ids.filter((id) => id === 'sub-user-1')),
+        );
+      }),
+    };
+    const realmAccess = {
+      assertRealmAccess: jest.fn().mockResolvedValue(undefined),
+      isServiceAccount: () => false,
+      isAdmin: (u: GuardianPrincipal) => u === ADMIN,
+      operatedRealmIds: jest.fn(() => {
+        if (inTx) outerPoolCalledInTx = true;
+        return Promise.resolve([REALM]);
+      }),
+      managedPeople: jest.fn((_u: GuardianPrincipal, except?: string) => {
+        if (inTx) outerPoolCalledInTx = true;
+        return Promise.resolve(
+          except === NODE_ID ? ['sub-mgr'] : ['sub-user-1', 'sub-mgr'],
+        );
+      }),
+      runsNodeBesides: jest.fn(() => {
+        if (inTx) outerPoolCalledInTx = true;
+        return Promise.resolve(hasOtherActiveNode);
+      }),
+    };
+
+    const controller = new ConfluxNodeController(
+      realNodes,
+      {} as RealmService,
+      {} as CollectorCredentials,
+      accounts as unknown as AccountsService,
+      realmAccess as unknown as RealmAccessService,
+    );
+
+    // 1. Hand-over refused when no other node exists on tx — without in-tx Keycloak/outer-pool calls.
+    await expect(
+      controller.update(REALM, NODE_ID, { owner: 'sub-mgr' }, MANAGER, ACTOR),
+    ).rejects.toThrow(ConflictException);
+    expect(keycloakCalledInTx).toBe(false);
+    expect(outerPoolCalledInTx).toBe(false);
+
+    // 2. Hand-over allowed when another active node exists on tx — without in-tx Keycloak/outer-pool calls.
+    hasOtherActiveNode = true;
+    await controller.update(
+      REALM,
+      NODE_ID,
+      { owner: 'sub-mgr' },
+      MANAGER,
+      ACTOR,
+    );
+    expect(keycloakCalledInTx).toBe(false);
+    expect(outerPoolCalledInTx).toBe(false);
+
+    // 3. Permanent delete refused when no other node exists on tx — without in-tx Keycloak/outer-pool calls.
+    hasOtherActiveNode = false;
+    currentRow = makeRow('revoked');
+    await expect(
+      controller.remove(REALM, NODE_ID, MANAGER, ACTOR),
+    ).rejects.toThrow('delete their account first');
+    expect(keycloakCalledInTx).toBe(false);
+    expect(outerPoolCalledInTx).toBe(false);
   });
 });

@@ -11,13 +11,22 @@ import {
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { randomBytes } from 'node:crypto';
-import { and, desc, eq, getTableColumns, gte, inArray, sql } from 'drizzle-orm';
+import {
+  and,
+  desc,
+  eq,
+  getTableColumns,
+  gte,
+  inArray,
+  ne,
+  sql,
+} from 'drizzle-orm';
 import type { Readable } from 'node:stream';
 
 import { holdAccount, holdOwner } from '../accounts/accounts.service';
 import { AnchorClient } from '../anchor/anchor.client';
 import type { Actor } from '../common/actor';
-import { streamCsv } from '../common/csv';
+import { streamCsv, type Transaction } from '../common/csv';
 import {
   newestFirst,
   rangeWhere,
@@ -1350,7 +1359,7 @@ export class ConfluxNodeService {
     id: string,
     actor: Actor,
     /** The caller's check of the node, its owner's account held, as `updateNode`'s. */
-    guard?: (row: NodeRow) => Promise<void>,
+    guard?: (row: NodeRow, tx: Transaction) => Promise<void>,
   ): Promise<void> {
     await this.db.transaction(async (tx) => {
       const [row] = await tx
@@ -1368,7 +1377,7 @@ export class ConfluxNodeService {
       }
       if (guard) {
         await holdAccount(tx, row.ownerSubject);
-        await guard(row);
+        await guard(row, tx);
       }
 
       await tx.insert(controlEvents).values({
@@ -1400,6 +1409,52 @@ export class ConfluxNodeService {
   // --- ownership -----------------------------------------------------------
 
   /**
+   * Checks inside an already-open transaction whether `ownerSubject` still
+   * owns another active node anywhere or another node (active or revoked) in
+   * an active realm operated by the manager, avoiding second-connection pool
+   * reads while row/advisory locks are held.
+   */
+  async ownerStillKeptInTx(
+    tx: Transaction,
+    ownerSubject: string,
+    exceptNodeId: string,
+    operatedRealmIds: string[] | null,
+  ): Promise<boolean> {
+    const [otherActive] = await tx
+      .select({ id: nodes.id })
+      .from(nodes)
+      .where(
+        and(
+          eq(nodes.ownerSubject, ownerSubject),
+          eq(nodes.status, 'active'),
+          ne(nodes.id, exceptNodeId),
+        ),
+      )
+      .limit(1);
+    if (otherActive) return true;
+
+    if (operatedRealmIds !== null && operatedRealmIds.length === 0) {
+      return false;
+    }
+    const [otherInOperated] = await tx
+      .select({ id: nodes.id })
+      .from(nodes)
+      .innerJoin(realms, eq(realms.id, nodes.realmId))
+      .where(
+        and(
+          eq(nodes.ownerSubject, ownerSubject),
+          ne(nodes.id, exceptNodeId),
+          eq(realms.status, 'active'),
+          operatedRealmIds === null
+            ? undefined
+            : inArray(nodes.realmId, operatedRealmIds),
+        ),
+      )
+      .limit(1);
+    return !!otherInOperated;
+  }
+
+  /**
    * Atomically applies owner and/or stream-fallback updates to an active node
    * in one transaction with the row locked, emitting both audit events and log
    * lines for every field that changed.
@@ -1416,7 +1471,7 @@ export class ConfluxNodeService {
      * nodes check one after the other, each seeing what the first wrote. A
      * revoked node is refused before it is asked.
      */
-    guard?: (row: NodeRow) => Promise<void>,
+    guard?: (row: NodeRow, tx: Transaction) => Promise<void>,
   ): Promise<NodeRow> {
     const nextOwner = changes.owner;
     if (!nextOwner && !changes.fallback) {
@@ -1468,7 +1523,7 @@ export class ConfluxNodeService {
           guard && handedOn ? row.ownerSubject : undefined,
         );
       }
-      if (guard) await guard(row);
+      if (guard) await guard(row, tx);
 
       const ownerChanged =
         nextOwner !== undefined && row.ownerSubject !== nextOwner.subject;
