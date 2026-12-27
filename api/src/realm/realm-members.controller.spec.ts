@@ -33,4 +33,32 @@ describe('RealmMembersController', () => {
       actor,
     );
   });
+
+  it('requires all-realms write access when attaching an existing account by subject', async () => {
+    const members = { add: jest.fn().mockResolvedValue({}) };
+    const realmAccess = {
+      assertAllRealms: jest.fn().mockResolvedValue(undefined),
+    };
+    const controller = new RealmMembersController(
+      members as unknown as RealmMembersService,
+      realmAccess as unknown as RealmAccessService,
+    );
+    const user = { subject: 'mgr-1' } as GuardianPrincipal;
+    const actor: Actor = {
+      subject: 'mgr-1',
+      username: 'mgr',
+      sourceAddr: null,
+    };
+    await controller.add(
+      '00000000-0000-4000-8000-000000000001',
+      { subject: '00000000-0000-4000-8000-000000000002' },
+      user,
+      actor,
+    );
+    expect(realmAccess.assertAllRealms).toHaveBeenCalledWith(
+      user,
+      expect.any(String),
+      'write',
+    );
+  });
 });

@@ -120,7 +120,7 @@ export class RealmAccessService {
 
   /** Effective realm-scope descriptor for `/auth/me` on human accounts. */
   async humanRealmScope(user: GuardianPrincipal): Promise<HumanRealmScope> {
-    if (this.readsEveryone(user)) return 'all';
+    if (this.isAdmin(user) || this.isAuditorOnly(user)) return 'all';
     if (isManagerRole(user.roles)) return this.managerRealmScope(user);
     if (this.isUserOnly(user)) return 'owned-nodes';
     return 'none';
