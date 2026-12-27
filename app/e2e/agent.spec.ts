@@ -13,6 +13,7 @@ import {
   toast,
 } from "./fixtures"
 import { setupPromptOf } from "@/lib/guardian/agent-clients"
+import type { ApiAgentAccount } from "@/lib/guardian/api-types"
 
 /** The fixtures' agent's hunt with `change` laid over it, as `GET /agent/tasks` answers it. Call it before the navigation. */
 const huntIs = (page: Page, change: Record<string, unknown>) =>
@@ -1213,8 +1214,8 @@ test.describe("Network overview and Defence Intrusion Agent status", () => {
               expiryByAdmin: false,
               withheld: [],
               mayHold: [],
-              redirects: [],
-            },
+              redirectUris: [],
+            } satisfies ApiAgentAccount,
           })
         : route.fallback()
     )

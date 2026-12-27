@@ -1,4 +1,4 @@
-import { asRole, capabilitiesAs, dialog, expect, isMobile, rail, tabBar, test } from "./fixtures"
+import { asRole, capabilitiesAs, chooseRealm, dialog, expect, isMobile, rail, tabBar, test } from "./fixtures"
 
 const products = (page: import("@playwright/test").Page) => (isMobile(page) ? tabBar(page) : rail(page))
 
@@ -146,7 +146,7 @@ test("data audit bucket filter submits on Enter, Refresh fires one request, and 
   await expect(page.getByRole("button", { name: "Refresh", exact: true })).toHaveCount(0)
 
   const bucketInput = page.getByRole("searchbox", { name: "Filter by bucket" })
-  await expect(bucketInput).toHaveAttribute("placeholder", "Exact bucket name")
+  await expect(bucketInput).toHaveAttribute("placeholder", "Exact bucket (Enter)")
   let bucketRequests = 0
   const onBucket = (r: import("@playwright/test").Request) => {
     if (new URL(r.url()).pathname === "/api/guardian/data/audit" && new URL(r.url()).searchParams.has("bucket")) {
@@ -178,10 +178,64 @@ test("data audit bucket filter submits on Enter, Refresh fires one request, and 
   expect(refreshRequests).toBe(1)
   page.off("request", onRefresh)
 
-  // ActiveFreezesPanel resets page when realm scope changes.
+  // Load older -> Refresh data activity sends exactly one page-1 request (no cursor).
+  await page.route(/\/api\/guardian\/data\/audit(\?.*)?$/, (route) => {
+    const url = new URL(route.request().url())
+    const isPage2 = url.searchParams.get("cursor") === "cursor-page-2"
+    return route.fulfill({
+      json: {
+        items: [
+          {
+            id: isPage2 ? "5f1c0a2e-0000-4000-8000-0000000de902" : "5f1c0a2e-0000-4000-8000-0000000de901",
+            realmId: "office",
+            nodeId: "n-gateway-1",
+            bucket: "classified-intel",
+            objectId: isPage2 ? "page-2-obj.bin" : "page-1-obj.bin",
+            op: "GET",
+            outcome: "ok",
+            callerAnchorId: null,
+            manifestVersion: 1,
+            shardIndex: 0,
+            bytes: 128,
+            latencyMs: 2.5,
+            ruleId: null,
+            grantId: null,
+            pqcSuite: "ML-KEM-1024/ML-DSA-87",
+            observedAt: isPage2 ? "2026-09-22T00:00:00.000Z" : "2026-09-23T00:00:00.000Z",
+          },
+        ],
+        nextCursor: isPage2 ? null : "cursor-page-2",
+      },
+    })
+  })
+  await page.goto("/data/audit")
+  await expect(page.getByText("page-1-obj.bin")).toBeVisible()
+  const page2Resp = page.waitForResponse(
+    (r) => new URL(r.url()).pathname === "/api/guardian/data/audit" && new URL(r.url()).searchParams.get("cursor") === "cursor-page-2"
+  )
+  await page.getByRole("button", { name: "Load older" }).click()
+  await page2Resp
+  await expect(page.getByText("page-2-obj.bin")).toBeVisible()
+  const postCursorReqs: URL[] = []
+  const onPostCursor = (r: import("@playwright/test").Request) => {
+    const u = new URL(r.url())
+    if (u.pathname === "/api/guardian/data/audit") postCursorReqs.push(u)
+  }
+  page.on("request", onPostCursor)
+  const postRefreshResp = page.waitForResponse(
+    (r) => new URL(r.url()).pathname === "/api/guardian/data/audit" && !new URL(r.url()).searchParams.has("cursor")
+  )
+  await page.getByRole("button", { name: "Refresh data activity" }).click()
+  await postRefreshResp
+  await page.waitForTimeout(150)
+  expect(postCursorReqs).toHaveLength(1)
+  expect(postCursorReqs[0]!.searchParams.has("cursor")).toBe(false)
+  page.off("request", onPostCursor)
+
+  // ActiveFreezesPanel resets page when realm scope changes in-page (both realms have >= 12 items).
   await page.route("**/api/guardian/realms/*/data/freezes", (route) => {
     const isOffice = route.request().url().includes("/office/")
-    const items = Array.from({ length: isOffice ? 12 : 2 }, (_, i) => ({
+    const items = Array.from({ length: 12 }, (_, i) => ({
       id: `frz-${isOffice ? "office" : "field"}-${i}`,
       realmId: isOffice ? "office" : "field",
       bucket: `b-${i}`,
@@ -199,6 +253,7 @@ test("data audit bucket filter submits on Enter, Refresh fires one request, and 
   await expect(freezesList.getByText("Hold office 0")).toBeVisible()
   await freezesCard.getByRole("button", { name: "Next page" }).click()
   await expect(freezesList.getByText("Hold office 10")).toBeVisible()
-  await page.goto("/data?realm=field")
+  await chooseRealm(page, "field")
   await expect(freezesList.getByText("Hold field 0")).toBeVisible()
+  await expect(freezesList.getByText("Hold field 10")).toHaveCount(0)
 })

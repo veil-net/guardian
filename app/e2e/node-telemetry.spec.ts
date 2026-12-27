@@ -130,6 +130,25 @@ test("an empty renewal history names the node's own conflux verb", async ({ page
 test("mobile FlowTable does not overlap DataPager", async ({ page, isMobile }) => {
   test.skip(!isMobile, "mobile overflow regression check")
   await page.setViewportSize({ width: 390, height: 844 })
+  await page.route(/\/api\/guardian\/realms\/[^/]+\/nodes\/[^/]+\/flows\?/, async (route) => {
+    const flows = Array.from({ length: 16 }, (_, i) => ({
+      peer: `anchor${"p".repeat(50)}${String(i).padStart(2, "a")}`,
+      peerName: `peer-${i + 1}`,
+      transport: "tcp",
+      source: "fd7a:115c:a1e0::1",
+      destination: `fd7a:115c:a1e0::${(i + 2).toString(16)}`,
+      port: String(443 + i),
+      sourceIpv4: null,
+      destinationIpv4: `10.20.0.${i + 10}`,
+      outBytes: 1024 * (i + 1),
+      inBytes: 2048 * (i + 1),
+      outPackets: 10 + i,
+      inPackets: 20 + i,
+    }))
+    await route.fulfill({
+      json: { prometheus: "ok", exportsFlows: true, window: "1h", flows, total: flows.length },
+    })
+  })
   const sheet = nodeSheet(page, "genesis-1")
   await sheet.getByRole("tab", { name: "Flows" }).click()
   const flows = sheet.getByRole("region", { name: "Flows" })
@@ -141,5 +160,6 @@ test("mobile FlowTable does not overlap DataPager", async ({ page, isMobile }) =
   const pagerBox = await pager.boundingBox()
   expect(tableBox).not.toBeNull()
   expect(pagerBox).not.toBeNull()
+  expect(tableBox!.height).toBeGreaterThan(480)
   expect(tableBox!.y + tableBox!.height).toBeLessThanOrEqual(pagerBox!.y + 1)
 })

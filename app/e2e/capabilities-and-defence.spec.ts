@@ -1,5 +1,5 @@
 import { FIXTURE_NOW } from "@/lib/guardian/format"
-import { capabilitiesAs, dialog, expect, isMobile, test } from "./fixtures"
+import { capabilitiesAs, chooseRealm, dialog, expect, expectRefusal, isMobile, test } from "./fixtures"
 
 test.describe("capabilities, Defence, split MCP agents, and self-sufficient dialogs", () => {
   test("Overview displays quotas, all 6 sections, and refreshes credentials", async ({ page }) => {
@@ -168,6 +168,184 @@ test.describe("capabilities, Defence, split MCP agents, and self-sufficient dial
     await page.goto("/defence/protections?realm=field&node=n-gateway-1")
     await expect(page.getByRole("combobox", { name: "Filter by node" })).toHaveValue("")
     await expect(page).not.toHaveURL(/node=n-gateway-1/)
+  })
+
+  test("Defence protections Round 2 regressions: retry state, search debounce, sort indicator, viewport scroll, realm switch, non-v4 node, and stale snapshot extend", async ({ page }) => {
+    const list = () => (isMobile(page) ? page.getByRole("list", { name: "Active defence policies" }) : page.locator("table"))
+
+    // 1. Desktop zero outer page scroll & ?sort=title_asc renders aria-sort="none" with no descending arrow.
+    await page.goto("/defence/protections?sort=title_asc")
+    await expect(list().getByText("SSH slow-trickle tarpit")).toBeVisible()
+    if (!isMobile(page)) {
+      const catchesHeader = page.getByRole("columnheader", { name: "Catches (24h)" })
+      await expect(catchesHeader).toHaveAttribute("aria-sort", "none")
+      await expect(catchesHeader.locator("svg")).toHaveCount(0)
+      const overflow = await page.evaluate(() => document.documentElement.scrollHeight - window.innerHeight)
+      expect(overflow).toBeLessThanOrEqual(0)
+    }
+
+    // 2. Debounced search preserves trailing space ("SSH " + "slow").
+    const search = page.getByRole("searchbox", { name: "Search active defence policies" })
+    await search.fill("SSH ")
+    await page.waitForTimeout(350)
+    await expect(search).toHaveValue("SSH ")
+    await search.pressSequentially("slow")
+    await page.waitForTimeout(350)
+    await expect(search).toHaveValue("SSH slow")
+    await expect(list().getByText("SSH slow-trickle tarpit")).toBeVisible()
+
+    // 3. External URL q change cancels stale 250ms debounce timer (cannot be clobbered).
+    await search.fill("zzz-stale-draft")
+    await page.evaluate(() => {
+      window.history.pushState(null, "", "/defence/protections?q=canary")
+      window.dispatchEvent(new PopStateEvent("popstate"))
+    })
+    await expect(page).toHaveURL(/q=canary/)
+    await page.waitForTimeout(350)
+    await expect(page).toHaveURL(/q=canary/)
+    await expect(search).toHaveValue("canary")
+
+    // 4. In-page RealmScope switch closes open sheet.
+    await page.goto("/defence/protections?realm=office")
+    await expect(list().getByText("SSH slow-trickle tarpit")).toBeVisible()
+    await list().getByRole("button", { name: /SSH slow-trickle tarpit/ }).first().click()
+    await expect(page.locator("[data-slot=sheet-content]")).toBeVisible()
+    await chooseRealm(page, "field")
+    await expect(page.locator("[data-slot=sheet-content]")).toHaveCount(0)
+
+    // 5. Failed /defence/catches Retry button disables with "Retrying…".
+    expectRefusal(page, 503)
+    let releaseRetry: (() => void) | null = null
+    let catchesHits = 0
+    await page.route(/\/api\/guardian\/defence\/catches(\?.*)?$/, async (route) => {
+      catchesHits += 1
+      if (catchesHits === 1) {
+        await route.fulfill({ status: 503, json: { statusCode: 503, message: "Catches unavailable" } })
+        return
+      }
+      await new Promise<void>((resolve) => {
+        releaseRetry = resolve
+      })
+      await route.fulfill({ json: { catches: [] } })
+    })
+    await page.goto("/defence/protections?realm=office")
+    await list().getByRole("button", { name: /SSH slow-trickle tarpit/ }).first().click()
+    const failSheet = page.locator("[data-slot=sheet-content]")
+    const retryBtn = failSheet.getByRole("button", { name: "Retry" })
+    await expect(retryBtn).toBeVisible()
+    await retryBtn.click()
+    const retryingBtn = failSheet.getByRole("button", { name: "Retrying…" })
+    await expect(retryingBtn).toBeDisabled()
+    releaseRetry!()
+    await expect(failSheet.getByText(/No recent probe catches/)).toBeVisible()
+    await page.unroute(/\/api\/guardian\/defence\/catches(\?.*)?$/)
+
+    // 6. Sequential Extend +1h on filtered-out item advances selectedSnapshot by +2h.
+    let canaryNotAfter = new Date(FIXTURE_NOW + 3_600_000).toISOString()
+    await page.route(/\/api\/guardian\/defence\/protections(\?.*)?$/, async (route) => {
+      const url = new URL(route.request().url())
+      const isFiltered = url.searchParams.get("q") === "no-match-xyz"
+      await route.fulfill({
+        json: {
+          items: isFiltered
+            ? []
+            : [
+                {
+                  id: "9a000000-0000-4000-8000-000000000014",
+                  nodeId: "n-gateway-1",
+                  nodeName: "gateway-1",
+                  realmId: "field",
+                  kind: "canary",
+                  layer: "active",
+                  scope: "node",
+                  title: "Field SSH canary",
+                  source: "guardian",
+                  managed: true,
+                  status: "active",
+                  target: "10.20.0.250/32:22",
+                  config: [],
+                  notAfter: canaryNotAfter,
+                  ttlLabel: "Ends in 1h 0m",
+                  ttlPct: 50,
+                  catches24h: 1,
+                },
+              ],
+          total: isFiltered ? 0 : 1,
+          page: 1,
+          pageSize: 20,
+          counts: { all: isFiltered ? 0 : 1, guardian: isFiltered ? 0 : 1, cli: 0 },
+          layerCounts: { active: isFiltered ? 0 : 1, host: 0 },
+          hostDefenseByNode: {},
+        },
+      })
+    })
+    await page.route(/\/api\/guardian\/realms\/field\/policies\/[^/]+\/extend$/, async (route) => {
+      const body = route.request().postDataJSON() as { notAfter: string }
+      canaryNotAfter = body.notAfter
+      await route.fulfill({
+        json: {
+          id: "9a000000-0000-4000-8000-000000000014",
+          realmId: "field",
+          kind: "canary",
+          name: "Field SSH canary",
+          targetKey: "anchor",
+          targetNodeId: "n-gateway-1",
+          spec: {},
+          status: "active",
+          notAfter: body.notAfter,
+          publishedAt: null,
+          reached: 1,
+          taintsRedacted: false,
+          createdBy: "admin",
+          createdAt: new Date(FIXTURE_NOW - 3_600_000).toISOString(),
+          updatedBy: "admin",
+          updatedAt: new Date(FIXTURE_NOW).toISOString(),
+          deletedAt: null,
+        },
+      })
+    })
+    await page.goto("/defence/protections?realm=field")
+    await list().getByRole("button", { name: /Field SSH canary/ }).first().click()
+    const snapSheet = page.locator("[data-slot=sheet-content]")
+    await expect(snapSheet).toBeVisible()
+    // Filter out the open item from the table so the sheet renders selectedSnapshot.
+    await page.evaluate(() => {
+      window.history.pushState(null, "", "/defence/protections?realm=field&q=no-match-xyz")
+      window.dispatchEvent(new PopStateEvent("popstate"))
+    })
+    await expect(page.getByText("No active-defence policies match these filters.")).toBeVisible()
+    const sReq1 = page.waitForRequest((r) => r.url().endsWith("/extend") && r.method() === "POST")
+    await snapSheet.getByRole("button", { name: "Extend +1h" }).click()
+    const sMs1 = Date.parse((await sReq1).postDataJSON().notAfter)
+    await expect(snapSheet.getByRole("button", { name: "Extend +1h" })).toBeEnabled()
+    const sReq2 = page.waitForRequest((r) => r.url().endsWith("/extend") && r.method() === "POST")
+    await snapSheet.getByRole("button", { name: "Extend +1h" }).click()
+    const sMs2 = Date.parse((await sReq2).postDataJSON().notAfter)
+    expect(sMs2 - sMs1).toBe(3_600_000)
+    await page.unroute(/\/api\/guardian\/defence\/protections(\?.*)?$/)
+    await page.unroute(/\/api\/guardian\/realms\/field\/policies\/[^/]+\/extend$/)
+
+    // 7. Non-v4 ?node= is not sent when GET /nodes is empty.
+    const sentNodes: Array<string | null> = []
+    await page.route(/\/api\/guardian\/realms\/[^/]+\/nodes(\?.*)?$/, (route) => route.fulfill({ json: [] }))
+    await page.route(/\/api\/guardian\/defence\/protections(\?.*)?$/, (route) => {
+      sentNodes.push(new URL(route.request().url()).searchParams.get("node"))
+      return route.fulfill({
+        json: {
+          items: [],
+          total: 0,
+          page: 1,
+          pageSize: 20,
+          counts: { all: 0, guardian: 0, cli: 0 },
+          layerCounts: { active: 0, host: 0 },
+          hostDefenseByNode: {},
+        },
+      })
+    })
+    await page.goto("/defence/protections?node=11111111-1111-1111-1111-111111111111")
+    await expect(page.getByText("No active defence policies")).toBeVisible()
+    expect(sentNodes.length).toBeGreaterThan(0)
+    expect(sentNodes.every((n) => n === null)).toBe(true)
   })
 
   test("split MCP agent pages show 4-step deployment guides strictly scoped to each product", async ({ page }) => {

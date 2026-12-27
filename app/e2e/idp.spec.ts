@@ -38,6 +38,22 @@ test.describe("Manage -> Integrations (PR 5)", () => {
     await page.getByLabel("Issuer URL").fill("https://example.okta.com/oauth2/default")
     await page.getByRole("dialog").getByRole("button", { name: /Add connector/i }).click()
     await expect(viewOf("IdP connectors").getByText("okta-scim")).toBeVisible()
+
+    // Mobile card action buttons meet >= 44 px touch targets, and delete requires confirmation.
+    if (isMobile(page)) {
+      const syncBtn = viewOf("IdP connectors").getByRole("button", { name: "Sync" }).first()
+      const delBtn = viewOf("IdP connectors").getByRole("button", { name: "Delete connector okta-scim" })
+      const syncBox = await syncBtn.boundingBox()
+      const delBox = await delBtn.boundingBox()
+      expect(syncBox!.height).toBeGreaterThanOrEqual(44)
+      expect(delBox!.width).toBeGreaterThanOrEqual(44)
+      expect(delBox!.height).toBeGreaterThanOrEqual(44)
+    }
+    await viewOf("IdP connectors").getByRole("button", { name: "Delete connector okta-scim" }).click()
+    const confirmDelete = dialog(page, "Delete connector")
+    await expect(confirmDelete).toBeVisible()
+    await confirmDelete.getByRole("button", { name: "Delete" }).click()
+    await expect(viewOf("IdP connectors").getByText("okta-scim")).toHaveCount(0)
   })
 
   test("auditor has read-only access without mutation buttons", async ({ page }) => {
