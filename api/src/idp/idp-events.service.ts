@@ -366,7 +366,11 @@ export class IdpEventsService {
         const required = connector.autoBlockOnRevoke ? 'block' : 'quarantine';
         for (const link of links) {
           let nextRevocationPending = false;
-          if (!link.userDisabled || link.revocationEnforcementPending) {
+          if (
+            evt.kind === 'cae_revoked' ||
+            !link.userDisabled ||
+            link.revocationEnforcementPending
+          ) {
             const doneSteps = await this.applyRevocation(
               connector,
               link.realmId,

@@ -57,6 +57,7 @@ import type { ConfluxNodeService } from '../conflux-node/conflux-node.service';
 import { WorkloadIdentityService } from './workload-identity.service';
 import {
   idpConnectors,
+  idpIdentityLinks,
   siemForwarders,
   type IdpConnectorRow,
   type SiemForwarderRow,
@@ -2777,5 +2778,193 @@ describe('IdpInboundController ThrottlerGuard enforcement over HTTP', () => {
     } finally {
       await app.close();
     }
+  });
+});
+
+describe('IdP upsertIdentityLink pending flags and cae_revoked re-enforcement', () => {
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  const config = {
+    get: jest.fn((key: string) =>
+      key === 'guardian.idpConnectors' ? true : undefined,
+    ),
+    getOrThrow: jest.fn((key: string) => key === 'guardian.idpConnectors'),
+  } as unknown as ConfigService;
+
+  it('sets *EnforcementPending=true on upsertIdentityLink transitions to userDisabled/non_compliant, preserves false when unchanged, and clears on recovery', async () => {
+    const connectorId = '11111111-1111-4111-8111-111111111111';
+    const nodeId = '22222222-2222-4222-8222-222222222222';
+    const realmId = '33333333-3333-4333-8333-333333333333';
+    const connector = { id: connectorId, kind: 'entra', enabled: true };
+    const node = { id: nodeId, realmId, anchorId: 'anchor-1' };
+    let stored: Record<string, unknown> | null = null;
+    const db = {
+      select: () => ({
+        from: (table: unknown) => ({
+          where: () => ({
+            limit: () => {
+              if (table === idpConnectors) return Promise.resolve([connector]);
+              if (table === idpIdentityLinks) {
+                return Promise.resolve(stored ? [{ ...stored }] : []);
+              }
+              return Promise.resolve([node]);
+            },
+          }),
+        }),
+      }),
+      insert: () => ({
+        values: (vals: Record<string, unknown>) => ({
+          onConflictDoUpdate: (args: { set: Record<string, unknown> }) => ({
+            returning: () => {
+              stored = stored
+                ? { ...stored, ...args.set }
+                : { id: 'link-1', ...vals };
+              return Promise.resolve([{ ...stored }]);
+            },
+          }),
+        }),
+      }),
+    } as unknown as Database;
+
+    const svc = new IdpService(
+      db,
+      config,
+      {} as SealService,
+      {} as PoliciesService,
+      {} as DataNodesService,
+      { record: jest.fn(() => Promise.resolve()) } as unknown as ControlEventsService,
+    );
+
+    // 1. Insert new link already disabled + non_compliant -> both pending flags true.
+    await svc.upsertIdentityLink({
+      connectorId,
+      nodeId,
+      userDisabled: true,
+      postureState: 'non_compliant',
+    });
+    expect(stored?.revocationEnforcementPending).toBe(true);
+    expect(stored?.postureEnforcementPending).toBe(true);
+
+    // 2. Once enforced (flags cleared), updating metadata or re-sending same states keeps flags false.
+    stored!.revocationEnforcementPending = false;
+    stored!.postureEnforcementPending = false;
+    await svc.upsertIdentityLink({
+      connectorId,
+      nodeId,
+      upn: 'user@example.com',
+      userDisabled: true,
+      postureState: 'non_compliant',
+    });
+    expect(stored?.revocationEnforcementPending).toBe(false);
+    expect(stored?.postureEnforcementPending).toBe(false);
+
+    // 3. Re-enabling and restoring posture clears pending flags.
+    stored!.revocationEnforcementPending = true;
+    stored!.postureEnforcementPending = true;
+    await svc.upsertIdentityLink({
+      connectorId,
+      nodeId,
+      userDisabled: false,
+      postureState: 'compliant',
+    });
+    expect(stored?.revocationEnforcementPending).toBe(false);
+    expect(stored?.postureEnforcementPending).toBe(false);
+
+    // 4. Transitioning from false/compliant to true/non_compliant sets pending flags true.
+    await svc.upsertIdentityLink({
+      connectorId,
+      nodeId,
+      userDisabled: true,
+      postureState: 'non_compliant',
+    });
+    expect(stored?.revocationEnforcementPending).toBe(true);
+    expect(stored?.postureEnforcementPending).toBe(true);
+  });
+
+  it('always runs applyRevocation for fresh signed cae_revoked webhooks even when userDisabled is already true', async () => {
+    const connector = {
+      id: '11111111-1111-4111-8111-111111111111',
+      kind: 'entra',
+      enabled: true,
+      autoQuarantineOnNonCompliant: true,
+      autoBlockOnRevoke: true,
+      autoRotateKeysOnRevoke: false,
+      sealedWebhookSecret: 'sealed',
+    };
+    const link = {
+      id: 'link-1',
+      connectorId: connector.id,
+      realmId: 'r-1',
+      nodeId: 'n-1',
+      externalUserId: 'u-1',
+      externalDeviceId: 'd-1',
+      userDisabled: true,
+      revocationEnforcementPending: false,
+      postureState: 'compliant',
+      postureEnforcementPending: false,
+    };
+    const db = {
+      select: () => ({
+        from: (table: unknown) => ({
+          where: () => {
+            if (table === idpConnectors) {
+              return { limit: () => Promise.resolve([connector]) };
+            }
+            return Promise.resolve([link]);
+          },
+        }),
+      }),
+      update: () => ({
+        set: (patch: Record<string, unknown>) => ({
+          where: () => {
+            Object.assign(link, patch);
+            return Promise.resolve(undefined);
+          },
+        }),
+      }),
+    } as unknown as Database;
+    const idpSvc = new IdpService(
+      db,
+      config,
+      { open: () => 'wh-secret-long-enough' } as unknown as SealService,
+      {} as PoliciesService,
+      {} as DataNodesService,
+      { record: jest.fn(() => Promise.resolve()) } as unknown as ControlEventsService,
+    );
+    const block = jest.fn(() => Promise.resolve());
+    const realmControl = {
+      block,
+      quarantine: jest.fn(() => Promise.resolve()),
+      killFlows: jest.fn(() => Promise.resolve()),
+      rekey: jest.fn(() => Promise.resolve()),
+    } as unknown as RealmControlService;
+    const eventsSvc = new IdpEventsService(
+      db,
+      idpSvc,
+      realmControl,
+      {} as JitService,
+      { record: jest.fn(() => Promise.resolve()) } as unknown as ControlEventsService,
+    );
+
+    const payload = {
+      kind: 'cae_revoked',
+      externalUserId: 'u-1',
+      reason: 'continuous access eval revoked',
+    };
+    const raw = Buffer.from(JSON.stringify(payload));
+    const ts = String(Math.floor(Date.now() / 1000));
+    const sig =
+      'sha256=' +
+      createHmac('sha256', 'wh-secret-long-enough')
+        .update(Buffer.concat([Buffer.from(`${ts}.`, 'utf8'), raw]))
+        .digest('hex');
+
+    await eventsSvc.handleWebhook(connector.id, raw, sig, payload, {
+      timestamp: ts,
+    });
+    expect(block).toHaveBeenCalledTimes(1);
+    expect(link.revocationEnforcementPending).toBe(false);
   });
 });

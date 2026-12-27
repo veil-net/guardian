@@ -879,6 +879,37 @@ export class IdpService {
     const groups = [
       ...new Set((dto.groups ?? []).map((g) => g.trim()).filter(Boolean)),
     ];
+    const [existing] = await this.db
+      .select()
+      .from(idpIdentityLinks)
+      .where(
+        and(
+          eq(idpIdentityLinks.connectorId, dto.connectorId),
+          eq(idpIdentityLinks.nodeId, node.id),
+        ),
+      )
+      .limit(1);
+    const insertPosture = dto.postureState ?? 'unknown';
+    const insertDisabled = dto.userDisabled ?? false;
+    // Flag pending enforcement whenever a link is created or transitioned into
+    // userDisabled/non_compliant without wire enforcement running; preserve an
+    // existing false flag when the state did not change, and clear on recovery.
+    const nextRevocationPending =
+      dto.userDisabled === undefined
+        ? (existing?.revocationEnforcementPending ?? false)
+        : dto.userDisabled
+          ? existing?.userDisabled
+            ? existing.revocationEnforcementPending
+            : true
+          : false;
+    const nextPosturePending =
+      dto.postureState === undefined
+        ? (existing?.postureEnforcementPending ?? false)
+        : dto.postureState === 'non_compliant'
+          ? existing?.postureState === 'non_compliant'
+            ? existing.postureEnforcementPending
+            : true
+          : false;
     const [row] = await this.db
       .insert(idpIdentityLinks)
       .values({
@@ -890,8 +921,10 @@ export class IdpService {
         upn: dto.upn?.trim() || null,
         externalDeviceId: dto.externalDeviceId?.trim() || null,
         groups,
-        postureState: dto.postureState ?? 'unknown',
-        userDisabled: dto.userDisabled ?? false,
+        postureState: insertPosture,
+        userDisabled: insertDisabled,
+        revocationEnforcementPending: insertDisabled,
+        postureEnforcementPending: insertPosture === 'non_compliant',
         lastVerifiedAt: now,
         updatedAt: now,
       })
@@ -909,10 +942,16 @@ export class IdpService {
             : {}),
           ...(dto.groups !== undefined ? { groups } : {}),
           ...(dto.postureState !== undefined
-            ? { postureState: dto.postureState }
+            ? {
+                postureState: dto.postureState,
+                postureEnforcementPending: nextPosturePending,
+              }
             : {}),
           ...(dto.userDisabled !== undefined
-            ? { userDisabled: dto.userDisabled }
+            ? {
+                userDisabled: dto.userDisabled,
+                revocationEnforcementPending: nextRevocationPending,
+              }
             : {}),
           lastVerifiedAt: now,
           updatedAt: now,
