@@ -208,6 +208,13 @@ interface NodeInput {
   realmId: string;
   name: string;
   anchorId?: string;
+  status?: string;
+}
+
+interface KnownNodeRef {
+  id: string;
+  realmId: string;
+  anchorId?: string;
 }
 
 interface RefusalInput {
@@ -1039,11 +1046,26 @@ export function buildDefenceBindings(
   guardianDnsKeys: ReadonlySet<string> = new Set(),
   dnsOwnershipKnown = true,
   guardianDnsRuleIds: ReadonlySet<string> = new Set(),
+  revokedNodes: readonly KnownNodeRef[] = [],
 ): DefenceBinding[] {
   const nodeById = new Map(nodeRows.map((n) => [n.id, n]));
   const nodeByAnchorId = new Map<string, NodeInput>();
+  const allNodeById = new Map<string, KnownNodeRef>();
+  const allNodeByAnchorId = new Map<string, KnownNodeRef>();
   for (const n of nodeRows) {
-    if (n.anchorId) nodeByAnchorId.set(n.anchorId.toLowerCase(), n);
+    allNodeById.set(n.id, n);
+    if (n.anchorId) {
+      const key = n.anchorId.toLowerCase();
+      nodeByAnchorId.set(key, n);
+      allNodeByAnchorId.set(key, n);
+    }
+  }
+  for (const n of revokedNodes) {
+    if (!allNodeById.has(n.id)) allNodeById.set(n.id, n);
+    if (n.anchorId) {
+      const key = n.anchorId.toLowerCase();
+      if (!allNodeByAnchorId.has(key)) allNodeByAnchorId.set(key, n);
+    }
   }
 
   const guardianKeys = new Set<string>(guardianDnsKeys);
@@ -1092,13 +1114,13 @@ export function buildDefenceBindings(
   });
 
   // Deduplicate live wire entries against active Guardian policies, and consume matching unmatched catches.
-  // Active-node entries (0) consume catches ahead of unresolved-node (1) and realm-wide (2).
+  // Known-node entries (active or revoked) (0) consume catches ahead of unresolved-target (1) and realm-wide (2).
   const unmatched = counts.unmatchedPolicyCatches;
   const consumedUnmatched = new Set<number>();
   const overlayBindings: DefenceBinding[] = [];
   const wirePriority = (e: LiveWireDefenseEntry): number => {
     if (!e.targetKey) return 2;
-    return nodeByAnchorId.has(e.targetKey.toLowerCase()) ? 0 : 1;
+    return allNodeByAnchorId.has(e.targetKey.toLowerCase()) ? 0 : 1;
   };
   const orderedWire = [...liveWireEntries].sort(
     (a, b) => wirePriority(a) - wirePriority(b),
@@ -1108,6 +1130,9 @@ export function buildDefenceBindings(
     if (guardianKeys.has(dedupeKey)) continue;
     const node = e.targetKey
       ? nodeByAnchorId.get(e.targetKey.toLowerCase())
+      : undefined;
+    const knownNode = e.targetKey
+      ? allNodeByAnchorId.get(e.targetKey.toLowerCase())
       : undefined;
     const ttl = formatTtl(e.notAfter, e.since ?? now, now);
     const built = buildConfigRows(e.kind, e.spec);
@@ -1133,9 +1158,9 @@ export function buildDefenceBindings(
         if (u.mechanism !== 'canary' || u.reason === 'dns-canary') return;
         const targetMatches =
           !targetKeyLower ||
-          (node
-            ? u.nodeId === node.id
-            : !nodeById.has(u.nodeId) &&
+          (knownNode
+            ? u.nodeId === knownNode.id
+            : !allNodeById.has(u.nodeId) &&
               Boolean(u.ruleId && ruleIdSet.has(u.ruleId)));
         if (!targetMatches) return;
       } else {
@@ -1410,6 +1435,7 @@ export function buildDefenceOverview(
   guardianDnsKeys: ReadonlySet<string> = new Set(),
   dnsOwnershipKnown = true,
   guardianDnsRuleIds: ReadonlySet<string> = new Set(),
+  revokedNodes: readonly KnownNodeRef[] = [],
 ): DefenceOverview {
   const nodeById = new Map(nodeRows.map((n) => [n.id, n]));
   const maps = precomputedMaps ?? buildRuleMaps(policies);
@@ -1442,6 +1468,7 @@ export function buildDefenceOverview(
     guardianDnsKeys,
     dnsOwnershipKnown,
     guardianDnsRuleIds,
+    revokedNodes,
   );
 
   return {
@@ -1549,6 +1576,7 @@ export class DefenceService {
     now: Date;
     policyRows: PolicyInput[];
     nodeRows: NodeInput[];
+    revokedNodes: KnownNodeRef[];
     refusalRows: RefusalInput[];
     countRows: RefusalCountRow[];
     hostDefenseByNode: Record<string, NodeHostDefenseMetrics>;
@@ -1565,7 +1593,7 @@ export class DefenceService {
       inArray(realmPolicies.kind, [...DEFENSE_POLICY_KINDS]),
       or(isNull(realmPolicies.notAfter), gt(realmPolicies.notAfter, now))!,
     ];
-    const nodeCond: SQL[] = [eq(nodes.status, 'active')];
+    const nodeCond: SQL[] = [];
     if (readableRealms) {
       policyCond.push(inArray(realmPolicies.realmId, readableRealms));
       nodeCond.push(inArray(nodes.realmId, readableRealms));
@@ -1625,9 +1653,10 @@ export class DefenceService {
           realmId: nodes.realmId,
           name: nodes.name,
           anchorId: nodes.anchorId,
+          status: nodes.status,
         })
         .from(nodes)
-        .where(and(...nodeCond))
+        .where(nodeCond.length > 0 ? and(...nodeCond) : undefined)
         .orderBy(asc(nodes.id)),
       includeCatches
         ? this.db
@@ -1697,7 +1726,13 @@ export class DefenceService {
     if (countResult.status === 'rejected') throw countResult.reason;
 
     const policyRows = policyResult.value;
-    const nodeRows = nodeResult.value;
+    const allNodeRows = nodeResult.value;
+    // Keep revoked nodes out of active nodeRows (Prometheus host-defense metrics & cli-live),
+    // while passing their identity metadata separately so wire canary matching stays isolated.
+    const nodeRows = allNodeRows.filter((n) => n.status !== 'revoked');
+    const revokedNodes: KnownNodeRef[] = allNodeRows
+      .filter((n) => n.status === 'revoked')
+      .map(({ id, realmId, anchorId }) => ({ id, realmId, anchorId }));
     const refusalRows = refusalResult.value;
     const countRows = countResult.value;
 
@@ -1747,6 +1782,7 @@ export class DefenceService {
       now,
       policyRows,
       nodeRows,
+      revokedNodes,
       refusalRows,
       countRows,
       hostDefenseByNode,
@@ -1783,6 +1819,7 @@ export class DefenceService {
       state.guardianDnsKeys,
       state.dnsOwnershipKnown,
       state.guardianDnsRuleIds,
+      state.revokedNodes,
     );
   }
 
@@ -1887,6 +1924,7 @@ export class DefenceService {
       state.guardianDnsKeys,
       state.dnsOwnershipKnown,
       state.guardianDnsRuleIds,
+      state.revokedNodes,
     );
 
     const layerCounts = {
