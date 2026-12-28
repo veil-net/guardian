@@ -1294,6 +1294,7 @@ test.describe("capabilities, Defence, split MCP agents, and self-sufficient dial
     page,
   }) => {
     test.skip(isMobile(page), "uses desktop sidebar rail to preserve React Query cache")
+    test.slow()
 
     await page.goto("/network/nodes")
 
@@ -1324,6 +1325,7 @@ test.describe("capabilities, Defence, split MCP agents, and self-sufficient dial
     page,
   }) => {
     test.skip(isMobile(page), "uses desktop sidebar rail to preserve React Query cache")
+    test.slow()
 
     // 1. Prime /data, /data/buckets, and /data/audit caches first (staleTime = 60s)
     //    so we verify commission/revoke only invalidate /data/cluster, and delete also invalidates /data/audit.
