@@ -137,6 +137,7 @@ export const OUTSIDE_AUDITOR: Session = {
  */
 export const SCOPED_MANAGER_SESSION: Session = {
   role: "manager",
+  roles: ["guardian-manager", "guardian-user"],
   realmScope: "specific",
   subject: "0b0f1c55-1a51-4d7e-9a0b-5f3e1d2c0008",
   name: "Toby Chen",

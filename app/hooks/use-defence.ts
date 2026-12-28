@@ -32,6 +32,12 @@ export interface ApiDefenceCatch {
   detail: string
   actionTaken: string
   findingId?: string | null
+  stage?: string
+  reason?: string | null
+  ruleId?: string | null
+  count?: number
+  probeDetail?: string | null
+  payloadSample?: string | null
 }
 
 export interface ApiDefenceBinding {
@@ -46,6 +52,7 @@ export interface ApiDefenceBinding {
   source: DefenceBindingSource
   managed: boolean
   bindingId?: string
+  ruleIds?: string[]
   cliScope?: DefenceCliScope
   cliInspectCmd?: string
   cliRemoveCmd?: string

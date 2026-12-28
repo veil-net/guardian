@@ -820,9 +820,8 @@ export function createFixtureData(deps: {
         f.status = "expired"
       }
     }
-    const aclNow = Date.now()
     for (const a of acls) {
-      if (a.realmId === realmId && a.status === "active" && a.notAfter && Date.parse(a.notAfter) <= aclNow) {
+      if (a.realmId === realmId && a.status === "active" && a.notAfter && Date.parse(a.notAfter) <= now) {
         a.status = "expired"
       }
     }
@@ -993,7 +992,7 @@ export function createFixtureData(deps: {
           if (buckets.some((b) => b.realmId === realmId && b.name === name)) {
             throw deps.refusal(409, `Bucket ${name} is already registered in this realm.`)
           }
-          const now = iso(Date.now())
+          const now = iso(FIXTURE_NOW)
           const made: StoredBucket = {
             id: nextId("db"),
             realmId,
@@ -1020,7 +1019,7 @@ export function createFixtureData(deps: {
             row.resilienceNote =
               typeof body.resilienceNote === "string" ? body.resilienceNote.trim() || null : null
           }
-          row.updatedAt = iso(Date.now())
+          row.updatedAt = iso(FIXTURE_NOW)
           deps.recordEvent(realmId, null, "data-bucket-updated", { bucket: row.name })
           return bucketViews(realmId).find((b) => b.id === row.id)!
         }
@@ -1111,7 +1110,7 @@ export function createFixtureData(deps: {
           if (typeof raw !== "string" || !RFC3339.test(raw)) {
             throw deps.refusal(400, "notAfter must be an RFC3339 timestamp.")
           }
-          if (Date.parse(raw) <= Date.now()) {
+          if (Date.parse(raw) <= FIXTURE_NOW) {
             throw deps.refusal(400, "notAfter must be in the future.")
           }
           return raw
@@ -1128,7 +1127,7 @@ export function createFixtureData(deps: {
             throw deps.refusal(409, `An ACL already exists for bucket ${spec.bucket || "(default)"}.`)
           }
           const notAfter = parseAclNotAfter(body.notAfter)
-          const now = iso(Date.now())
+          const now = iso(FIXTURE_NOW)
           const made: StoredAcl = {
             id: nextId("da"),
             realmId,
@@ -1167,7 +1166,7 @@ export function createFixtureData(deps: {
           if (body.notAfter !== undefined) {
             row.notAfter = parseAclNotAfter(body.notAfter)
           }
-          row.updatedAt = iso(Date.now())
+          row.updatedAt = iso(FIXTURE_NOW)
           deps.recordEvent(realmId, null, "data-acl-published", {
             bucket: row.bucket,
             rules: row.spec.rules.length,
@@ -1179,7 +1178,7 @@ export function createFixtureData(deps: {
           const row = acls.find((a) => a.realmId === realmId && a.id === itemId && a.status === "active")
           if (!row) throw deps.refusal(404, "ACL not found.")
           row.status = "deleted"
-          row.updatedAt = iso(Date.now())
+          row.updatedAt = iso(FIXTURE_NOW)
           deps.recordEvent(realmId, null, "data-acl-deleted", { bucket: row.bucket })
           return { id: itemId, status: "deleted" as const, reached: row.reached }
         }
@@ -1251,14 +1250,14 @@ export function createFixtureData(deps: {
               throw deps.refusal(400, "notAfter must be an RFC3339 timestamp.")
             }
             const expMs = Date.parse(rawNotAfter)
-            const nowMs = Date.now()
+            const nowMs = FIXTURE_NOW
             if (expMs <= nowMs) throw deps.refusal(400, "notAfter must be in the future.")
             if ((suspect || decoyBucket) && expMs - nowMs > MAX_DATA_FREEZE_TTL_MS) {
               throw deps.refusal(400, "Suspect and decoy freezes must expire within 7 days.")
             }
             notAfter = rawNotAfter
           }
-          const now = iso(Date.now())
+          const now = iso(FIXTURE_NOW)
           const made: StoredFreeze = {
             id: nextId("df"),
             realmId,
@@ -1290,7 +1289,7 @@ export function createFixtureData(deps: {
             throw deps.refusal(403, "Lifting a decoy-redirect freeze requires admin access (node-control:write).")
           }
           row.status = "deleted"
-          row.updatedAt = iso(Date.now())
+          row.updatedAt = iso(FIXTURE_NOW)
           deps.recordEvent(realmId, null, "data-freeze-deleted", {
             bucket: row.bucket,
             suspect: row.suspect || undefined,

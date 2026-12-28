@@ -111,7 +111,17 @@ describe('AgentRunsService', () => {
   ): Agent => ({
     ownerSubject,
     ownerName: ownerSubject.replace(/-sub$/, ''),
-    account: null,
+    account: {
+      id: `sa-${ownerSubject}`,
+      subject: `service-account-agent-${ownerSubject}`,
+      name: `agent-${ownerSubject.replace(/-sub$/, '')}`,
+      clientId: `guardian-sa-agent-${ownerSubject.replace(/-sub$/, '')}`,
+      realmScope: 'all',
+      realmIds: [],
+      scopes: ['findings:write', 'flow-records:read'],
+      enabled: true,
+      revoked: false,
+    } as unknown as Agent['account'],
     blockNodes: false,
     admin: { withheld: [], granted: [] },
     redirectUris: [],
@@ -624,7 +634,6 @@ describe('AgentRunsService', () => {
     });
 
     it('names the same realm furthest behind as the overdue state', async () => {
-      people[0] = { ...people[0], account: null };
       for (const named of [
         [
           [REALM, NOW - 10 * MINUTE],
@@ -848,6 +857,46 @@ describe('AgentRunsService', () => {
       readable = [REALM];
       await service().everyone(ADMIN);
       expect(readableRealmIds).toHaveBeenCalledTimes(1);
+    });
+
+    it('reports a revoked agent (account === null) as disabled, not blocking, not overdue, and with last() === null', async () => {
+      people = [
+        {
+          ...agentOf('alice-sub', 30),
+          account: null,
+          blockNodes: true,
+        },
+      ];
+      answers.push(
+        [/from "realms"/, [[REALM, new Date(NOW - 300 * MINUTE), null]]],
+        [/from "agent_runs"/, [runRow(NOW - 300 * MINUTE)]],
+        [/from "agent_runs"/, []],
+      );
+
+      await expect(
+        service().last(ADMIN, 'hunt', 'alice-sub'),
+      ).resolves.toBeNull();
+
+      reset();
+      answers.push(
+        [/from "realms"/, [[REALM, new Date(NOW - 300 * MINUTE), null]]],
+        [/from "agent_runs"/, [runRow(NOW - 300 * MINUTE)]],
+        [/from "agent_runs"/, []],
+      );
+      const [summary] = await service().everyone(ADMIN);
+      expect(summary.account).toBeNull();
+      expect(summary.blockNodes).toBe(false);
+      expect(summary.tasks[0]).toMatchObject({
+        task: 'hunt',
+        enabled: false,
+        state: 'on-time',
+        dueBy: null,
+        behind: null,
+      });
+      expect(summary.tasks[0].lastCheckIn).not.toBeNull();
+      expect(
+        statements.filter((s) => /from "realms"/.test(s.text)),
+      ).toHaveLength(0);
     });
   });
 

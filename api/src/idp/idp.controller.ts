@@ -87,23 +87,24 @@ export class IdpController {
     @Param('id', new ParseUUIDPipe({ version: '4' })) id: string,
     @CurrentActor() actor: Actor,
   ) {
-    const res = await this.idp.syncConnector(id, actor);
-    for (const tr of res.transitions) {
+    const res = await this.idp.syncConnector(id, actor, async (tr, conn) => {
       if (tr.kind === 'user_disabled') {
-        await this.idpEvents.applyRevocation(
-          res.connectorRow,
+        const steps = await this.idpEvents.applyRevocation(
+          conn,
           tr.realmId,
           tr.nodeId,
           'IdP sync detected disabled user',
         );
-      } else {
-        await this.idpEvents.applyPostureQuarantine(
-          tr.realmId,
-          tr.nodeId,
-          'IdP sync detected non-compliant device posture',
-        );
+        const required = conn.autoBlockOnRevoke ? 'block' : 'quarantine';
+        return steps.includes(required);
       }
-    }
+      const steps = await this.idpEvents.applyPostureQuarantine(
+        tr.realmId,
+        tr.nodeId,
+        'IdP sync detected non-compliant device posture',
+      );
+      return steps.includes('quarantine');
+    });
     return {
       connector: res.connector,
       updatedLinks: res.updatedLinks,

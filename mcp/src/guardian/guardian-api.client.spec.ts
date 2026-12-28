@@ -122,4 +122,39 @@ describe('GuardianApiClient', () => {
       status: 503,
     });
   });
+
+  it('captures Retry-After on upstream error responses in GuardianApiError', async () => {
+    global.fetch = jest
+      .fn()
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ message: 'Too many requests' }), {
+          status: 429,
+          headers: {
+            'content-type': 'application/json',
+            'retry-after': '45',
+          },
+        }),
+      )
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ message: 'Too many requests' }), {
+          status: 429,
+          headers: { 'content-type': 'application/json' },
+        }),
+      );
+
+    await expect(
+      client.post('/agent/oauth/refresh', { accessToken: 'tok' }, {}),
+    ).rejects.toMatchObject({
+      status: 429,
+      message: 'Too many requests',
+      retryAfter: '45',
+    });
+
+    await expect(
+      client.post('/agent/oauth/refresh', { accessToken: 'tok' }, {}),
+    ).rejects.toMatchObject({
+      status: 429,
+      retryAfter: undefined,
+    });
+  });
 });

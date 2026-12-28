@@ -391,7 +391,7 @@ try:
 except Exception as exc:
     sys.exit(f'{path} is not a JSON document: {exc}')
 
-if doc.get('formatVersion') != 1:
+if isinstance(doc.get('formatVersion'), bool) or doc.get('formatVersion') != 1:
     sys.exit(
         f"{path} is format version {doc.get('formatVersion')!r} and this guardian "
         'understands 1. The two sides change together: download the credential '
@@ -419,10 +419,15 @@ def when(field):
     value = doc.get(field)
     if not value:
         return None
+    if not isinstance(value, str):
+        sys.exit(f'{path} has a {field} that is not a timestamp: {value!r}')
     try:
-        return datetime.fromisoformat(value.replace('Z', '+00:00'))
+        dt = datetime.fromisoformat(value.replace('Z', '+00:00'))
     except ValueError:
         sys.exit(f'{path} has a {field} that is not a timestamp: {value!r}')
+    if dt.tzinfo is None:
+        sys.exit(f'{path} has a {field} timestamp without a timezone offset: {value!r}')
+    return dt
 
 max_del = doc.get('maxDelegationLevel')
 if max_del is not None and (isinstance(max_del, bool) or not isinstance(max_del, int) or not 0 <= max_del <= 5):
@@ -579,6 +584,36 @@ stage_credential_from() {
   summary="$(validate_credential_file "$src" "$src")" || return 1
   PENDING_CREDENTIAL_SRC="$src"
   SUMMARY="$summary"
+}
+
+# prompt_credential <prompt> [default] -- interactively prompts until a valid
+# Guardian realm credential file is staged via stage_credential_from.
+prompt_credential() {
+  local label="$1" def="${2:-}" val=""
+  while true; do
+    prompt_line val "$label" "$def"
+    [ -n "$val" ] || { warn "a Guardian realm credential file is required"; def=""; continue; }
+    if stage_credential_from "$val"; then
+      return 0
+    fi
+    def=""
+  done
+}
+
+# prompt_bounded_int <out_var> <prompt> <default> <min> <max> -- interactively
+# prompts for a positive integer in [min, max] and assigns it to <out_var>.
+prompt_bounded_int() {
+  local -n _pbi_out="$1"
+  local _pbi_label="$2" _pbi_def="$3" _pbi_min="$4" _pbi_max="$5" _pbi_val=""
+  while true; do
+    prompt_line _pbi_val "$_pbi_label" "$_pbi_def"
+    if [[ "$_pbi_val" =~ ^[1-9][0-9]*$ ]] && [ "$_pbi_val" -ge "$_pbi_min" ] && [ "$_pbi_val" -le "$_pbi_max" ]; then
+      # shellcheck disable=SC2034
+      _pbi_out="$_pbi_val"
+      return 0
+    fi
+    warn "must be a whole number between ${_pbi_min} and ${_pbi_max}"
+  done
 }
 
 # prompt_cf_token -- interactively reads and validates a Cloudflare tunnel
@@ -1623,14 +1658,7 @@ run_k8s_setup() {
         elif [ -f "${ROOT}/guardian_credential" ] && [ -r "${ROOT}/guardian_credential" ]; then
           def_cred="${ROOT}/guardian_credential"
         fi
-        while true; do
-          prompt_line val "Path to Guardian realm credential file" "$def_cred"
-          [ -n "$val" ] || { warn "a Guardian realm credential file is required"; continue; }
-          if stage_credential_from "$val"; then
-            break
-          fi
-          def_cred=""
-        done
+        prompt_credential "Path to Guardian realm credential file" "$def_cred"
       fi
     fi
 
@@ -1920,35 +1948,20 @@ run_k8s_setup() {
         prompt_line val "Enable Kubernetes NetworkPolicies? (Y/n)" "y"
         case "$val" in n|N|no|NO) KV[networkPolicy.enabled]="false" ;; *) KV[networkPolicy.enabled]="true" ;; esac
         local min_deleg max_lead def_deleg def_lead
-        while true; do
-          prompt_line val "Node credential lifetime in days (1-90)" "${KV[overlay.nodeCredentialDays]:-90}"
-          if [[ "$val" =~ ^[1-9][0-9]*$ ]] && [ "$val" -ge 1 ] && [ "$val" -le 90 ]; then
-            KV[overlay.nodeCredentialDays]="$val"; break
-          fi
-          warn "must be a whole number between 1 and 90"
-        done
+        prompt_bounded_int val "Node credential lifetime in days (1-90)" "${KV[overlay.nodeCredentialDays]:-90}" 1 90
+        KV[overlay.nodeCredentialDays]="$val"
         min_deleg="${KV[overlay.nodeCredentialDays]}"
         [ "$min_deleg" -lt 2 ] && min_deleg=2
         def_deleg="${KV[overlay.delegationDays]:-180}"
         [ "$def_deleg" -lt "$min_deleg" ] && def_deleg="$min_deleg"
-        while true; do
-          prompt_line val "Sub-realm delegation lifetime in days (${min_deleg}-3650)" "$def_deleg"
-          if [[ "$val" =~ ^[1-9][0-9]*$ ]] && [ "$val" -ge "$min_deleg" ] && [ "$val" -le 3650 ]; then
-            KV[overlay.delegationDays]="$val"; break
-          fi
-          warn "must be a whole number between ${min_deleg} and 3650"
-        done
+        prompt_bounded_int val "Sub-realm delegation lifetime in days (${min_deleg}-3650)" "$def_deleg" "$min_deleg" 3650
+        KV[overlay.delegationDays]="$val"
         max_lead=$(( ${KV[overlay.delegationDays]} - 1 ))
         [ "$max_lead" -gt 365 ] && max_lead=365
         def_lead="${KV[overlay.renewalLeadDays]:-14}"
         [ "$def_lead" -gt "$max_lead" ] && def_lead="$max_lead"
-        while true; do
-          prompt_line val "Renewal lead time in days (1-${max_lead})" "$def_lead"
-          if [[ "$val" =~ ^[1-9][0-9]*$ ]] && [ "$val" -ge 1 ] && [ "$val" -le "$max_lead" ]; then
-            KV[overlay.renewalLeadDays]="$val"; break
-          fi
-          warn "must be a whole number between 1 and ${max_lead}"
-        done
+        prompt_bounded_int val "Renewal lead time in days (1-${max_lead})" "$def_lead" 1 "$max_lead"
+        KV[overlay.renewalLeadDays]="$val"
         while true; do
           prompt_line val "Console node control (on | off)" "on"
           case "$val" in
@@ -1978,22 +1991,14 @@ run_k8s_setup() {
         if ! SUMMARY="$(validate_credential_file "$CREDENTIAL" 2>&1)"; then
           if [ "$INTERACTIVE" -eq 1 ]; then
             warn "secrets/guardian_credential is invalid: ${SUMMARY}"
-            while true; do
-              prompt_line val "Path to a valid Guardian realm credential file" ""
-              [ -n "$val" ] || { warn "a Guardian realm credential file is required"; continue; }
-              if stage_credential_from "$val"; then break; fi
-            done
+            prompt_credential "Path to a valid Guardian realm credential file"
           else
             problems+=("secrets/guardian_credential is invalid: ${SUMMARY}")
           fi
         fi
       elif [ "$INTERACTIVE" -eq 1 ]; then
         warn "secrets/guardian_credential is missing"
-        while true; do
-          prompt_line val "Path to Guardian realm credential file" ""
-          [ -n "$val" ] || { warn "a Guardian realm credential file is required"; continue; }
-          if stage_credential_from "$val"; then break; fi
-        done
+        prompt_credential "Path to Guardian realm credential file"
       else
         problems+=("missing Guardian realm credential (place at secrets/guardian_credential or pass --credential PATH)")
       fi
@@ -2082,7 +2087,7 @@ run_k8s_setup() {
       brokered)
         KV[mode]="brokered"
         local req_bk
-        for req_bk in brokered.idpIssuer brokered.idpAuthUrl brokered.idpTokenUrl brokered.idpJwksUrl brokered.idpClientId; do
+        for req_bk in brokered.idpDisplayName brokered.idpIssuer brokered.idpAuthUrl brokered.idpTokenUrl brokered.idpJwksUrl brokered.idpClientId brokered.groupAdmin brokered.groupManager brokered.groupAuditor brokered.groupUser; do
           if [ -z "${KV[$req_bk]:-}" ]; then
             if [ "$INTERACTIVE" -eq 1 ]; then
               while true; do
@@ -2637,13 +2642,11 @@ info "openssl $(openssl version | awk '{print $2}')"
 # the API's own anchord comes out of and what GET /conflux hands to every machine
 # this guardian commissions. The channel is `latest`, the production release
 # (conflux's, with anchor's `latest`), unless a run names the other: --channel
-# dev-latest is conflux's dev build, with anchor's `dev-latest`, pinned to the
-# dev genesis. A channel once named stays, as a conflux once given does: a
-# later run that names neither builds for the channel the deployment already
-# runs, rather than putting a stack whose credential descends from one genesis
-# on an anchord pinned to the other, which the API refuses to boot on. The
-# image keeps the channel, and the API's updater follows it from then on
-# (GUARDIAN_CONFLUX_UPDATES).
+# dev-latest is conflux's dev build, with anchor's `dev-latest` (both channels
+# pin to the single production genesis). A channel once named stays, as a
+# conflux once given does: a later run that names neither builds for the
+# channel the deployment already runs. The image keeps the channel, and the
+# API's updater follows it from then on (GUARDIAN_CONFLUX_UPDATES).
 #
 # Or --conflux: a conflux given, for CI -- which builds one around a pair pinned
 # to its own tree (ci/tree/) -- and for an install with no way out to GitHub.
@@ -3131,14 +3134,7 @@ wizard_first_install() {
       elif [ -f "${ROOT}/guardian_credential" ] && [ -r "${ROOT}/guardian_credential" ]; then
         def_cred="${ROOT}/guardian_credential"
       fi
-      while true; do
-        prompt_line val "Path to Guardian realm credential file" "$def_cred"
-        [ -n "$val" ] || { warn "a Guardian realm credential file is required"; continue; }
-        if stage_credential_from "$val"; then
-          break
-        fi
-        def_cred=""
-      done
+      prompt_credential "Path to Guardian realm credential file" "$def_cred"
     fi
   fi
 
@@ -3226,38 +3222,23 @@ wizard_first_install() {
   prompt_line adv "Configure advanced settings (lifetimes, console control, bootstrap user)? (y/N)" "n"
   case "$adv" in
     y|Y|yes|YES)
-      while true; do
-        prompt_line val "Node credential lifetime in days (1-90)" "${CONF[GUARDIAN_NODE_CREDENTIAL_DAYS]:-90}"
-        if [[ "$val" =~ ^[1-9][0-9]*$ ]] && [ "$val" -ge 1 ] && [ "$val" -le 90 ]; then
-          CONF[GUARDIAN_NODE_CREDENTIAL_DAYS]="$val"; break
-        fi
-        warn "must be a whole number between 1 and 90"
-      done
+      prompt_bounded_int val "Node credential lifetime in days (1-90)" "${CONF[GUARDIAN_NODE_CREDENTIAL_DAYS]:-90}" 1 90
+      CONF[GUARDIAN_NODE_CREDENTIAL_DAYS]="$val"
       min_deleg="${CONF[GUARDIAN_NODE_CREDENTIAL_DAYS]}"
       [ "$min_deleg" -lt 2 ] && min_deleg=2
       def_deleg="${CONF[GUARDIAN_DELEGATION_DAYS]:-180}"
       [[ "$def_deleg" =~ ^[1-9][0-9]*$ ]] || def_deleg=180
       [ "$def_deleg" -lt "$min_deleg" ] && def_deleg="$min_deleg"
       [ "$def_deleg" -gt 3650 ] && def_deleg=3650
-      while true; do
-        prompt_line val "Sub-realm delegation lifetime in days (${min_deleg}-3650)" "$def_deleg"
-        if [[ "$val" =~ ^[1-9][0-9]*$ ]] && [ "$val" -ge "$min_deleg" ] && [ "$val" -le 3650 ]; then
-          CONF[GUARDIAN_DELEGATION_DAYS]="$val"; break
-        fi
-        warn "must be a whole number between ${min_deleg} and 3650"
-      done
+      prompt_bounded_int val "Sub-realm delegation lifetime in days (${min_deleg}-3650)" "$def_deleg" "$min_deleg" 3650
+      CONF[GUARDIAN_DELEGATION_DAYS]="$val"
       max_lead=$((CONF[GUARDIAN_DELEGATION_DAYS] - 1))
       [ "$max_lead" -gt 365 ] && max_lead=365
       def_lead="${CONF[GUARDIAN_RENEWAL_LEAD_DAYS]:-14}"
       [[ "$def_lead" =~ ^[1-9][0-9]*$ ]] || def_lead=14
       [ "$def_lead" -gt "$max_lead" ] && def_lead="$max_lead"
-      while true; do
-        prompt_line val "Renewal lead time in days (1-${max_lead})" "$def_lead"
-        if [[ "$val" =~ ^[1-9][0-9]*$ ]] && [ "$val" -ge 1 ] && [ "$val" -le "$max_lead" ]; then
-          CONF[GUARDIAN_RENEWAL_LEAD_DAYS]="$val"; break
-        fi
-        warn "must be a whole number between 1 and ${max_lead}"
-      done
+      prompt_bounded_int val "Renewal lead time in days (1-${max_lead})" "$def_lead" 1 "$max_lead"
+      CONF[GUARDIAN_RENEWAL_LEAD_DAYS]="$val"
       while true; do
         prompt_line val "Console node control (on | off)" "${CONF[GUARDIAN_CONSOLE_CONTROL]:-on}"
         case "$val" in
@@ -3286,19 +3267,11 @@ wizard_update() {
     if [ ! -f "$CREDENTIAL" ] || [ ! -s "$CREDENTIAL" ]; then
       prompted=1
       warn "secrets/guardian_credential is missing"
-      while true; do
-        prompt_line val "Path to Guardian realm credential file" ""
-        [ -n "$val" ] || { warn "a Guardian realm credential file is required"; continue; }
-        if stage_credential_from "$val"; then break; fi
-      done
+      prompt_credential "Path to Guardian realm credential file"
     elif [ -z "$SUMMARY" ] && ! SUMMARY="$(validate_credential_file "$CREDENTIAL")"; then
       prompted=1
       warn "secrets/guardian_credential is invalid (see above)"
-      while true; do
-        prompt_line val "Path to a valid Guardian realm credential file" ""
-        [ -n "$val" ] || { warn "a Guardian realm credential file is required"; continue; }
-        if stage_credential_from "$val"; then break; fi
-      done
+      prompt_credential "Path to a valid Guardian realm credential file"
     fi
   fi
 
@@ -3497,15 +3470,9 @@ wizard_update() {
   if ! [[ "$n_val" =~ ^[1-9][0-9]*$ ]] || [ "$n_val" -lt 1 ] || [ "$n_val" -gt 90 ]; then
     prompted=1
     warn "GUARDIAN_NODE_CREDENTIAL_DAYS=${n_val:-<empty>} is missing or invalid (must be 1-90)"
-    while true; do
-      prompt_line val "Node credential lifetime in days (1-90)" "${TPL_CONF[GUARDIAN_NODE_CREDENTIAL_DAYS]:-90}"
-      if [[ "$val" =~ ^[1-9][0-9]*$ ]] && [ "$val" -ge 1 ] && [ "$val" -le 90 ]; then
-        CONF[GUARDIAN_NODE_CREDENTIAL_DAYS]="$val"
-        UPDATED_KEYS+=(GUARDIAN_NODE_CREDENTIAL_DAYS)
-        break
-      fi
-      warn "must be a whole number between 1 and 90"
-    done
+    prompt_bounded_int val "Node credential lifetime in days (1-90)" "${TPL_CONF[GUARDIAN_NODE_CREDENTIAL_DAYS]:-90}" 1 90
+    CONF[GUARDIAN_NODE_CREDENTIAL_DAYS]="$val"
+    UPDATED_KEYS+=(GUARDIAN_NODE_CREDENTIAL_DAYS)
   fi
   local min_deleg="${CONF[GUARDIAN_NODE_CREDENTIAL_DAYS]}"
   [ "$min_deleg" -lt 2 ] && min_deleg=2
@@ -3517,15 +3484,9 @@ wizard_update() {
     [[ "$def_deleg" =~ ^[1-9][0-9]*$ ]] || def_deleg=180
     [ "$def_deleg" -lt "$min_deleg" ] && def_deleg="$min_deleg"
     [ "$def_deleg" -gt 3650 ] && def_deleg=3650
-    while true; do
-      prompt_line val "Sub-realm delegation lifetime in days (${min_deleg}-3650)" "$def_deleg"
-      if [[ "$val" =~ ^[1-9][0-9]*$ ]] && [ "$val" -ge "$min_deleg" ] && [ "$val" -le 3650 ]; then
-        CONF[GUARDIAN_DELEGATION_DAYS]="$val"
-        UPDATED_KEYS+=(GUARDIAN_DELEGATION_DAYS)
-        break
-      fi
-      warn "must be a whole number between ${min_deleg} and 3650"
-    done
+    prompt_bounded_int val "Sub-realm delegation lifetime in days (${min_deleg}-3650)" "$def_deleg" "$min_deleg" 3650
+    CONF[GUARDIAN_DELEGATION_DAYS]="$val"
+    UPDATED_KEYS+=(GUARDIAN_DELEGATION_DAYS)
   fi
   local max_lead=$((CONF[GUARDIAN_DELEGATION_DAYS] - 1))
   [ "$max_lead" -gt 365 ] && max_lead=365
@@ -3536,15 +3497,9 @@ wizard_update() {
     local def_lead="${TPL_CONF[GUARDIAN_RENEWAL_LEAD_DAYS]:-14}"
     [[ "$def_lead" =~ ^[1-9][0-9]*$ ]] || def_lead=14
     [ "$def_lead" -gt "$max_lead" ] && def_lead="$max_lead"
-    while true; do
-      prompt_line val "Renewal lead time in days (1-${max_lead})" "$def_lead"
-      if [[ "$val" =~ ^[1-9][0-9]*$ ]] && [ "$val" -ge 1 ] && [ "$val" -le "$max_lead" ]; then
-        CONF[GUARDIAN_RENEWAL_LEAD_DAYS]="$val"
-        UPDATED_KEYS+=(GUARDIAN_RENEWAL_LEAD_DAYS)
-        break
-      fi
-      warn "must be a whole number between 1 and ${max_lead}"
-    done
+    prompt_bounded_int val "Renewal lead time in days (1-${max_lead})" "$def_lead" 1 "$max_lead"
+    CONF[GUARDIAN_RENEWAL_LEAD_DAYS]="$val"
+    UPDATED_KEYS+=(GUARDIAN_RENEWAL_LEAD_DAYS)
   fi
 
   # Repair any optional non-empty settings that hold invalid values
@@ -3554,15 +3509,9 @@ wizard_update() {
           || [ "${CONF[GUARDIAN_RECORD_RETENTION_DAYS]}" -gt 90 ]; }; then
     prompted=1
     warn "GUARDIAN_RECORD_RETENTION_DAYS=${CONF[GUARDIAN_RECORD_RETENTION_DAYS]} is invalid (must be 1-90)"
-    while true; do
-      prompt_line val "Flow record retention in days (1-90)" "14"
-      if [[ "$val" =~ ^[1-9][0-9]*$ ]] && [ "$val" -ge 1 ] && [ "$val" -le 90 ]; then
-        CONF[GUARDIAN_RECORD_RETENTION_DAYS]="$val"
-        UPDATED_KEYS+=(GUARDIAN_RECORD_RETENTION_DAYS)
-        break
-      fi
-      warn "must be a whole number between 1 and 90"
-    done
+    prompt_bounded_int val "Flow record retention in days (1-90)" "14" 1 90
+    CONF[GUARDIAN_RECORD_RETENTION_DAYS]="$val"
+    UPDATED_KEYS+=(GUARDIAN_RECORD_RETENTION_DAYS)
   fi
   if [ -n "${CONF[GUARDIAN_INBAND_INTERVAL_SECONDS]:-}" ] \
      && { ! [[ "${CONF[GUARDIAN_INBAND_INTERVAL_SECONDS]}" =~ ^[1-9][0-9]*$ ]] \
@@ -3570,15 +3519,9 @@ wizard_update() {
           || [ "${CONF[GUARDIAN_INBAND_INTERVAL_SECONDS]}" -gt 300 ]; }; then
     prompted=1
     warn "GUARDIAN_INBAND_INTERVAL_SECONDS=${CONF[GUARDIAN_INBAND_INTERVAL_SECONDS]} is invalid (must be 5-300)"
-    while true; do
-      prompt_line val "In-band telemetry interval in seconds (5-300)" "30"
-      if [[ "$val" =~ ^[1-9][0-9]*$ ]] && [ "$val" -ge 5 ] && [ "$val" -le 300 ]; then
-        CONF[GUARDIAN_INBAND_INTERVAL_SECONDS]="$val"
-        UPDATED_KEYS+=(GUARDIAN_INBAND_INTERVAL_SECONDS)
-        break
-      fi
-      warn "must be a whole number between 5 and 300"
-    done
+    prompt_bounded_int val "In-band telemetry interval in seconds (5-300)" "30" 5 300
+    CONF[GUARDIAN_INBAND_INTERVAL_SECONDS]="$val"
+    UPDATED_KEYS+=(GUARDIAN_INBAND_INTERVAL_SECONDS)
   fi
   if [ -n "${CONF[GUARDIAN_METRIC_INTERVAL_SECONDS]:-}" ] \
      && { ! [[ "${CONF[GUARDIAN_METRIC_INTERVAL_SECONDS]}" =~ ^[1-9][0-9]*$ ]] \
@@ -3586,15 +3529,9 @@ wizard_update() {
           || [ "${CONF[GUARDIAN_METRIC_INTERVAL_SECONDS]}" -gt 3600 ]; }; then
     prompted=1
     warn "GUARDIAN_METRIC_INTERVAL_SECONDS=${CONF[GUARDIAN_METRIC_INTERVAL_SECONDS]} is invalid (must be 5-3600)"
-    while true; do
-      prompt_line val "OTLP metric export interval in seconds (5-3600)" "60"
-      if [[ "$val" =~ ^[1-9][0-9]*$ ]] && [ "$val" -ge 5 ] && [ "$val" -le 3600 ]; then
-        CONF[GUARDIAN_METRIC_INTERVAL_SECONDS]="$val"
-        UPDATED_KEYS+=(GUARDIAN_METRIC_INTERVAL_SECONDS)
-        break
-      fi
-      warn "must be a whole number between 5 and 3600"
-    done
+    prompt_bounded_int val "OTLP metric export interval in seconds (5-3600)" "60" 5 3600
+    CONF[GUARDIAN_METRIC_INTERVAL_SECONDS]="$val"
+    UPDATED_KEYS+=(GUARDIAN_METRIC_INTERVAL_SECONDS)
   fi
   for key in GUARDIAN_CONSOLE_CONTROL GUARDIAN_CONFLUX_UPDATES GUARDIAN_IDP_CONNECTORS; do
     if [ -n "${CONF[$key]:-}" ]; then

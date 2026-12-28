@@ -230,14 +230,14 @@ export function registerGuardianTools(
       }),
   );
 
-  if (caller.realmScope === 'all') {
+  if (caller.realmScope === 'all' && caller.scopes.size > 0) {
     register(
       'get_deployment_status',
       [],
       {
         title: 'Get Deployment Status',
         description:
-          'Returns Guardian deployment status, profile, and active capabilities (requires realmScope="all"; upstream delegation details require audit-logs:read).',
+          'Returns Guardian deployment status, credential lifetime/retention windows, and active capabilities (requires realmScope="all" and at least one permission; upstream delegation details require audit-logs:read).',
         annotations: READ_ONLY,
       },
       () => api.get('/guardian', ctx),

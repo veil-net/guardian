@@ -295,17 +295,20 @@ export class WorkspaceService {
     user: GuardianPrincipal,
   ): Promise<RequestView> {
     await this.writable(id, user, { memberOnly: true });
-    const [row] = await this.whileOpen(id, (tx) =>
-      tx
-        .insert(auditRequests)
-        .values({
-          auditId: id,
-          title: body.title,
-          body: body.body,
-          raisedBySubject: user.subject,
-          raisedByUsername: user.username ?? null,
-        })
-        .returning(),
+    const [row] = await this.whileOpen(
+      id,
+      (tx) =>
+        tx
+          .insert(auditRequests)
+          .values({
+            auditId: id,
+            title: body.title,
+            body: body.body,
+            raisedBySubject: user.subject,
+            raisedByUsername: user.username ?? null,
+          })
+          .returning(),
+      user.subject,
     );
     return toRequestView(row, []);
   }
@@ -319,13 +322,16 @@ export class WorkspaceService {
     await this.writable(id, user);
     // A comment changes nothing of the request: answered as it was read.
     const request = await this.request(id, requestId);
-    await this.whileOpen(id, (tx) =>
-      tx.insert(auditRequestComments).values({
-        requestId,
-        authorSubject: user.subject,
-        authorUsername: user.username ?? null,
-        body,
-      }),
+    await this.whileOpen(
+      id,
+      (tx) =>
+        tx.insert(auditRequestComments).values({
+          requestId,
+          authorSubject: user.subject,
+          authorUsername: user.username ?? null,
+          body,
+        }),
+      internal(user) ? undefined : user.subject,
     );
     return this.commented(request);
   }
@@ -351,41 +357,45 @@ export class WorkspaceService {
     // The request as it was read, and nothing since: a second answer or a
     // decision landing between the read and this write refuses this one.
     // What it replaces is kept in the request's comments, which only grow.
-    const replaced = await this.whileOpen(id, async (tx) => {
-      const [row] = await tx
-        .update(auditRequests)
-        .set({
-          status: 'answered',
-          answer: body.answer,
-          evidence: body.evidence,
-          answeredAt: new Date(),
-          answeredBySubject: user.subject,
-          answeredByUsername: user.username ?? null,
-          decidedAt: null,
-          decidedBySubject: null,
-          decidedByUsername: null,
-        })
-        .where(
-          and(
-            eq(auditRequests.id, requestId),
-            eq(auditRequests.status, request.status),
-            request.answeredAt
-              ? eq(auditRequests.answeredAt, request.answeredAt)
-              : isNull(auditRequests.answeredAt),
-          ),
-        )
-        .returning();
-      if (!row) return null;
-      if (request.answer !== null) {
-        await tx.insert(auditRequestComments).values({
-          requestId,
-          authorSubject: user.subject,
-          authorUsername: user.username ?? null,
-          body: superseded(request),
-        });
-      }
-      return row;
-    });
+    const replaced = await this.whileOpen(
+      id,
+      async (tx) => {
+        const [row] = await tx
+          .update(auditRequests)
+          .set({
+            status: 'answered',
+            answer: body.answer,
+            evidence: body.evidence,
+            answeredAt: new Date(),
+            answeredBySubject: user.subject,
+            answeredByUsername: user.username ?? null,
+            decidedAt: null,
+            decidedBySubject: null,
+            decidedByUsername: null,
+          })
+          .where(
+            and(
+              eq(auditRequests.id, requestId),
+              eq(auditRequests.status, request.status),
+              request.answeredAt
+                ? eq(auditRequests.answeredAt, request.answeredAt)
+                : isNull(auditRequests.answeredAt),
+            ),
+          )
+          .returning();
+        if (!row) return null;
+        if (request.answer !== null) {
+          await tx.insert(auditRequestComments).values({
+            requestId,
+            authorSubject: user.subject,
+            authorUsername: user.username ?? null,
+            body: superseded(request),
+          });
+        }
+        return row;
+      },
+      internal(user) ? undefined : user.subject,
+    );
     if (!replaced)
       throw new ConflictException(
         'This request has changed since it was loaded. Reload it and try again.',
@@ -410,23 +420,26 @@ export class WorkspaceService {
         'You answered this request. Another auditor on the audit must accept or reject it.',
       );
     // The answer that was read, not one that replaced it since.
-    const [row] = await this.whileOpen(id, (tx) =>
-      tx
-        .update(auditRequests)
-        .set({
-          status: decision,
-          decidedAt: new Date(),
-          decidedBySubject: user.subject,
-          decidedByUsername: user.username ?? null,
-        })
-        .where(
-          and(
-            eq(auditRequests.id, requestId),
-            eq(auditRequests.status, 'answered'),
-            eq(auditRequests.answeredAt, request.answeredAt!),
-          ),
-        )
-        .returning(),
+    const [row] = await this.whileOpen(
+      id,
+      (tx) =>
+        tx
+          .update(auditRequests)
+          .set({
+            status: decision,
+            decidedAt: new Date(),
+            decidedBySubject: user.subject,
+            decidedByUsername: user.username ?? null,
+          })
+          .where(
+            and(
+              eq(auditRequests.id, requestId),
+              eq(auditRequests.status, 'answered'),
+              eq(auditRequests.answeredAt, request.answeredAt!),
+            ),
+          )
+          .returning(),
+      user.subject,
     );
     if (!row)
       throw new ConflictException(
@@ -557,17 +570,35 @@ export class WorkspaceService {
    * A write to an open audit, in a transaction that holds the audit open
    * (`FOR SHARE`) until it commits: a close that came first refuses it, and
    * one that lands while it is under way waits for it, since closing takes
-   * the audit's row for update. `writable` read it open; a close landing
-   * since is seen here. Every statement `write` makes is in it, so nothing of
-   * a write lands after the audit closed.
+   * the audit's row for update. When `memberSubject` is given (an external
+   * auditor or a member-only write), also locks that caller's active
+   * `audit_members` row `FOR SHARE` and refuses if removed, serializing
+   * against `removeMember()`. `writable` read it open; a close or removal
+   * landing since is seen here. Every statement `write` makes is in it, so
+   * nothing of a write lands after the audit closed or the member was removed.
    */
   private whileOpen<T>(
     id: string,
     write: (tx: Transaction) => Promise<T>,
+    memberSubject?: string,
   ): Promise<T> {
     return this.db.transaction(async (tx) => {
       if (!(await heldOpen(tx, audits, id)))
         throw new ConflictException(CLOSED);
+      if (memberSubject) {
+        const [member] = await tx
+          .select({ id: auditMembers.id })
+          .from(auditMembers)
+          .where(
+            and(
+              eq(auditMembers.auditId, id),
+              eq(auditMembers.subject, memberSubject),
+              isNull(auditMembers.removedAt),
+            ),
+          )
+          .for('share');
+        if (!member) throw new NotFoundException('Audit not found.');
+      }
       return write(tx);
     });
   }

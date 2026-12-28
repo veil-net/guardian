@@ -488,6 +488,8 @@ export interface Session {
   realmScope?: HumanRealmScope
   /** Initial sub-realm memberships from SSR `GET /auth/me`. */
   memberships?: { realmId: string; realmName: string; access: "viewer" | "operator" }[]
+  /** Initial realm roles from SSR `GET /auth/me`. */
+  roles?: string[]
   /** Initial resolved permissions from SSR `GET /auth/me`. */
   permissions?: string[]
   /** Their Keycloak id, as `GET /auth/me` names it: their page in Manage is under it. */

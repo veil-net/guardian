@@ -22,8 +22,9 @@ FROM ${COLLECTOR_IMAGE}
 # in the image that was reviewed.
 COPY config.yaml /etc/otelcol-contrib/config.yaml
 
-# 4317 OTLP/gRPC -- what anchord dials. 8889 is the Prometheus scrape surface,
-# on the internal network only.
+# 4317 OTLP/gRPC -- what anchord dials via Caddy. 8889 is the Prometheus scrape
+# surface (bound to 0.0.0.0 inside the container, never published on the host
+# or forwarded by Caddy, and scraped by Prometheus over guardian-internal).
 EXPOSE 4317 8889
 
 CMD ["--config", "/etc/otelcol-contrib/config.yaml"]

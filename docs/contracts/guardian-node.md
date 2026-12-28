@@ -43,7 +43,7 @@ Unrecognised fields are preserved verbatim across renewals: `enrol.Manifest` sto
 | `useExit` | Yes | Always `false`; `conflux` only enables exit routing via explicit CLI flags |
 | `relay` | Genesis (`true`) / CLI control (`false`) | `true` on genesis nodes (`conflux seed`), `false` on CLI control manifests |
 | `listenPort` | Genesis nodes only | Public listen port from `publicAddr` (overridable via `--port`) |
-| `fallbackListen`, `fallbackDomain`, `fallbackPath`, `fallbackAfter` | Genesis nodes with fallback enabled | TCP fallback listener (`:<port>`), optional ACME domain (`tls: "acme"`), HTTPS path when HTTPS carrier is enabled, and optional `fallbackAfter` duration (`seedFallback` in `conflux/internal/cli/enrol.go`); imported once at `conflux enrol` |
+| `fallbackListen`, `fallbackDomain`, `fallbackPath`, `fallbackAfter` | Genesis nodes with fallback enabled | TCP fallback listener (`:<port>`), optional ACME domain (`tls: "acme"`), HTTPS path when HTTPS carrier is enabled, and optional `fallbackAfter` duration (`seedFallback` in `conflux/internal/cli/enrol.go`, supported by `conflux` at `enrol` and currently omitted by Guardian); imported once at `conflux enrol` |
 | `gateway`, `exit` | Gateway members only | `gateway: true` (and `exit: true` for internet exit). Used by `conflux enrol` strictly to print the matching `Next:` command hint (`conflux up --serve-exit --gateway` or `conflux up --gateway --subnet SUBNET`); never applied automatically |
 | `dataNode`, `outboundOnly` | Optional boolean hints | `dataNode: true` (commissioned as a PQC RAID data node; `conflux`-only) and `outboundOnly: true` (commissioned as outbound-only; also read directly by `anchorctl start -manifest`). Used by `conflux enrol` strictly to print the matching `Next:` command hint (`conflux datanode`, `--data`, or `--outbound-only`); never applied automatically by `conflux enrol`. When both `outboundOnly: true` and `dataNode: true` are set (without `exit`/`gateway`), `conflux enrol` prints `conflux up --outbound-only --data` rather than `conflux datanode` because `conflux datanode` has no outbound-only mode hint |
 
@@ -134,7 +134,7 @@ Response:
 
 ### Client retry behaviour and rate limits
 
-`conflux` enforces HTTPS, same-host checks (max 2 same-host redirects), a 30-second timeout, and a 1 MiB response cap. It renews at two-thirds of `issuedAt..notAfter` (or earlier when `anchorctl events` emits `cred-renewal-due`, configured via `--cred-renewal-lead` on `up`/`proxy`; or on startup if due or if clock skew previously exceeded 10 minutes). Running nodes retry failures once per minute; nodes starting on an expired credential retry with exponential backoff from 1 s to 30 s. Any non-2xx status is treated as a failure.
+`conflux` enforces HTTPS, same-host checks (max 2 same-host redirects), a 30-second timeout, and a 1 MiB response cap. It renews at two-thirds of `issuedAt..notAfter` (or earlier when `anchorctl events` emits `cred-renewal-due`, configured via `--cred-renewal-lead` on `up`/`proxy`/`seed`/`datanode`; or on startup if due or if clock skew previously exceeded 10 minutes). Running nodes retry failures once per minute; nodes starting on an expired credential retry with exponential backoff from 1 s to 30 s. Any non-2xx status is treated as a failure.
 
 Guardian's rate limiter accommodates normal retries while capping abuse:
 
@@ -165,7 +165,7 @@ Compartment labels within a realm, decided exclusively by Guardian and committed
 
 An empty list (`[]`) places the node in the realm's default flat compartment; `conflux` writes the imported list into `conflux.json` with no CLI override.
 
-Validation rules (matched across Guardian and `conflux`'s `ValidateTaint`): non-empty printable ASCII, max 64 bytes, no commas, `+`, `@`, whitespace, or control characters, max 32 labels per node, and no duplicates.
+Validation rules: Guardian enforces non-empty printable ASCII, max 64 bytes, no commas, `+`, `@`, whitespace, or control characters, max 32 labels per node, and uniqueness (no duplicates); `conflux`'s `ValidateTaint` accepts printable non-space UTF-8 (with the same delimiters and byte/count limits) and collapses duplicate labels.
 
 Guardian seals `taints` in PostgreSQL and returns them only to `guardian-admin` on the per-node compartments endpoint (never in fleet list responses).
 

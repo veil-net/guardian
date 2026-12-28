@@ -1,7 +1,7 @@
 import { AuthController } from './auth.controller';
 import { OnboardingDto } from './onboarding.dto';
 import type { OnboardingService } from './onboarding.service';
-import type { RealmAccessService } from './realm-access.service';
+import { RealmAccessService } from './realm-access.service';
 import {
   GuardianRole,
   SERVICE_ACCOUNT_ROLE,
@@ -80,6 +80,40 @@ describe('AuthController', () => {
       controller.answerOnboarding(who, { outcome: 'skipped' }),
     ).resolves.toEqual({ onboarding: 'skipped' });
     expect(record).toHaveBeenCalledWith(who, 'skipped');
+  });
+
+  it('returns realmScope specific and memberships on GET /auth/me for a dual-role scoped manager + auditor', async () => {
+    const results: unknown[][] = [
+      [{ realmScope: 'specific' }],
+      [{ realmId: 'sub-1', realmName: 'lab', access: 'operator' }],
+    ];
+    let idx = 0;
+    const next = () => Promise.resolve(results[idx++] ?? []);
+    const chain = (): Record<string, unknown> => {
+      const obj: Record<string, unknown> = {
+        from: () => obj,
+        innerJoin: () => obj,
+        where: () => obj,
+        limit: () => next(),
+        orderBy: () => next(),
+      };
+      return obj;
+    };
+    const realAccess = new RealmAccessService({
+      select: () => chain(),
+    } as never);
+    const ctrl = new AuthController(realAccess, onboarding);
+    const res = await ctrl.me({
+      subject: 'u-both',
+      username: 'both',
+      roles: [GuardianRole.Manager, GuardianRole.Auditor, GuardianRole.User],
+      kind: 'human',
+    });
+    expect(res).toMatchObject({
+      kind: 'human',
+      realmScope: 'specific',
+      memberships: [{ realmId: 'sub-1', realmName: 'lab', access: 'operator' }],
+    });
   });
 
   it('takes connected or skipped, and nothing else', async () => {

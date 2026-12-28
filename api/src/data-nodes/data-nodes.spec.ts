@@ -1,4 +1,10 @@
-import { BadRequestException, ForbiddenException } from '@nestjs/common';
+import {
+  BadRequestException,
+  ConflictException,
+  ForbiddenException,
+} from '@nestjs/common';
+import type { SQL } from 'drizzle-orm';
+import { PgDialect } from 'drizzle-orm/pg-core';
 
 import type { Actor } from '../common/actor';
 import type { Database } from '../database/database.module';
@@ -371,5 +377,308 @@ describe('DataNodesService freeze RBAC and TTL rules', () => {
         false,
       ),
     ).rejects.toBeInstanceOf(ForbiddenException);
+  });
+
+  it('rejects notAfter past MAX_WIRE_TIME_MS on createAcl, updateAcl, and createFreeze and rejects backwards queryAudit periods', async () => {
+    const beyondWire = '2200-01-01T00:00:00.000Z';
+    const existingAcl = {
+      id: '44444444-4444-4444-8444-444444444444',
+      realmId: REALM_ID,
+      kind: 'data-acl',
+      targetKey: 'backups',
+      targetSecondary: '',
+      name: 'backups ACL',
+      status: 'active',
+      notAfter: null,
+      updatedAt: new Date(),
+      spec: {
+        id: 'acl-b',
+        bucket: 'backups',
+        defaultDeny: true,
+        rules: [],
+        residencyTaints: [],
+        residencyRealms: [],
+        canaryBucket: false,
+        canaryPrefixes: [],
+        requireJitDekWrap: false,
+        opsPerSec: 0,
+        maxConcurrentStreams: 0,
+      },
+    };
+    const svc = makeService(existingAcl);
+
+    await expect(
+      svc.createAcl(
+        REALM_ID,
+        {
+          name: 'Too far ACL',
+          notAfter: beyondWire,
+          spec: {
+            id: 'acl-far',
+            bucket: 'backups',
+            defaultDeny: false,
+            rules: [],
+            residencyTaints: [],
+            residencyRealms: [],
+            canaryBucket: false,
+            canaryPrefixes: [],
+            requireJitDekWrap: false,
+            opsPerSec: 0,
+            maxConcurrentStreams: 0,
+          },
+        },
+        ACTOR,
+        true,
+      ),
+    ).rejects.toBeInstanceOf(BadRequestException);
+
+    await expect(
+      svc.updateAcl(
+        REALM_ID,
+        existingAcl.id,
+        { notAfter: beyondWire },
+        ACTOR,
+        true,
+      ),
+    ).rejects.toBeInstanceOf(BadRequestException);
+
+    await expect(
+      svc.createFreeze(
+        REALM_ID,
+        { bucket: 'backups', notAfter: beyondWire },
+        ACTOR,
+        { canDecoy: false, requireBoundedTtl: false },
+      ),
+    ).rejects.toBeInstanceOf(BadRequestException);
+
+    await expect(
+      svc.queryAudit(
+        [REALM_ID],
+        {
+          from: '2026-12-27T12:00:00.000Z',
+          to: '2026-12-27T11:00:00.000Z',
+        },
+        null,
+      ),
+    ).rejects.toBeInstanceOf(BadRequestException);
+
+    await expect(
+      svc.queryAudit(
+        [REALM_ID],
+        {
+          from: '2026-12-27T12:00:00.000Z',
+          to: '2026-12-27T12:00:00.000Z',
+        },
+        null,
+      ),
+    ).rejects.toBeInstanceOf(BadRequestException);
+  });
+
+  it('enforces expectedUpdatedAt in deleteAcl (zero wire delete on mismatch, deletes on match)', async () => {
+    const t0 = new Date('2026-12-27T10:00:00.000Z');
+    const tStale = new Date('2026-12-27T09:00:00.000Z');
+    const aclRow = {
+      id: '33333333-3333-4333-8333-333333333333',
+      realmId: REALM_ID,
+      kind: 'data-acl',
+      name: 'Backups ACL',
+      targetKey: 'backups',
+      targetSecondary: '',
+      targetNodeId: null,
+      spec: {
+        id: 'acl-backups',
+        bucket: 'backups',
+        defaultDeny: false,
+        rules: [],
+        residencyTaints: [],
+        residencyRealms: [],
+        canaryBucket: false,
+        canaryPrefixes: [],
+        requireJitDekWrap: false,
+        opsPerSec: 0,
+        maxConcurrentStreams: 0,
+      },
+      status: 'active',
+      notAfter: null,
+      publishedAt: t0,
+      reached: 2,
+      sourceIdpRuleId: null,
+      createdBySubject: ACTOR.subject,
+      createdByUsername: ACTOR.username,
+      createdAt: t0,
+      updatedBySubject: ACTOR.subject,
+      updatedByUsername: ACTOR.username,
+      updatedAt: t0,
+      deletedBySubject: null,
+      deletedByUsername: null,
+      deletedAt: null,
+    };
+    const deleteDataAcl = jest.fn().mockResolvedValue({ reached: 2 });
+    const adminNodes = {
+      withPower: jest.fn(
+        (
+          _realmId: string,
+          _power: string,
+          fn: (client: { deleteDataAcl: typeof deleteDataAcl }) => unknown,
+        ) => fn({ deleteDataAcl }),
+      ),
+    } as unknown as AdminNodeService;
+    const events = {
+      record: jest.fn(() => Promise.resolve()),
+    } as unknown as ControlEventsService;
+    const db = {
+      select: () => ({
+        from: () => ({
+          where: () => ({
+            limit: () => Promise.resolve([{ ...aclRow }]),
+          }),
+        }),
+      }),
+      update: () => ({
+        set: (patch: Record<string, unknown>) => ({
+          where: () => ({
+            returning: () => {
+              Object.assign(aclRow, patch);
+              return Promise.resolve([{ ...aclRow }]);
+            },
+          }),
+        }),
+      }),
+    } as unknown as Database;
+
+    const svc = new DataNodesService(
+      db,
+      adminNodes,
+      events,
+      {} as PrometheusClient,
+    );
+
+    // Mismatched expectedUpdatedAt -> ConflictException with zero wire delete.
+    await expect(
+      svc.deleteAcl(REALM_ID, aclRow.id, ACTOR, tStale),
+    ).rejects.toThrow(
+      new ConflictException(
+        'Data ACL changed concurrently; please reload and retry.',
+      ),
+    );
+    expect(deleteDataAcl).not.toHaveBeenCalled();
+    expect(aclRow.status).toBe('active');
+
+    // Matching expectedUpdatedAt -> deletes on wire and marks row deleted.
+    await expect(
+      svc.deleteAcl(REALM_ID, aclRow.id, ACTOR, t0),
+    ).resolves.toEqual({ id: aclRow.id, status: 'deleted', reached: 2 });
+    expect(deleteDataAcl).toHaveBeenCalledTimes(1);
+    expect(deleteDataAcl).toHaveBeenCalledWith('backups', expect.any(Number));
+    expect(aclRow.status).toBe('deleted');
+  });
+
+  it('reconciles wire via publishDataAcl and throws ConflictException when deleteAcl loses post-wire CAS', async () => {
+    const t0 = new Date('2026-12-27T12:00:00.000Z');
+    const tConcurrent = new Date('2026-12-27T12:05:00.000Z');
+    const aclRow = {
+      id: '33333333-3333-4333-8333-333333333334',
+      realmId: REALM_ID,
+      kind: 'data-acl' as const,
+      name: 'backups-acl',
+      targetNodeId: null,
+      targetKey: 'backups',
+      targetSecondary: '',
+      spec: {
+        id: 'acl-backups',
+        bucket: 'backups',
+        defaultDeny: true,
+        rules: [],
+        residencyTaints: [],
+        residencyRealms: [],
+        canaryBucket: false,
+        canaryPrefixes: [],
+        requireJitDekWrap: false,
+        opsPerSec: 0,
+        maxConcurrentStreams: 0,
+      },
+      status: 'active',
+      notAfter: null,
+      publishedAt: t0,
+      reached: 2,
+      sourceIdpRuleId: null,
+      createdBySubject: ACTOR.subject,
+      createdByUsername: ACTOR.username,
+      createdAt: t0,
+      updatedBySubject: ACTOR.subject,
+      updatedByUsername: ACTOR.username,
+      updatedAt: t0,
+      deletedBySubject: null,
+      deletedByUsername: null,
+      deletedAt: null,
+    };
+    const deleteDataAcl = jest.fn(() => {
+      // Concurrent writer bumps updatedAt while wire delete is in flight.
+      aclRow.updatedAt = tConcurrent;
+      return Promise.resolve({ reached: 2 });
+    });
+    const publishDataAcl = jest.fn().mockResolvedValue({ reached: 2 });
+    const adminNodes = {
+      withPower: jest.fn(
+        (
+          _realmId: string,
+          _power: string,
+          fn: (client: {
+            deleteDataAcl: typeof deleteDataAcl;
+            publishDataAcl: typeof publishDataAcl;
+          }) => unknown,
+        ) => fn({ deleteDataAcl, publishDataAcl }),
+      ),
+    } as unknown as AdminNodeService;
+    const events = {
+      record: jest.fn(() => Promise.resolve()),
+    } as unknown as ControlEventsService;
+    const dialect = new PgDialect();
+    const db = {
+      select: () => ({
+        from: () => ({
+          where: () => ({
+            limit: () => Promise.resolve([{ ...aclRow }]),
+          }),
+        }),
+      }),
+      update: () => ({
+        set: (patch: Record<string, unknown>) => ({
+          where: (whereExpr: SQL) => ({
+            returning: () => {
+              const rendered = dialect.sqlToQuery(whereExpr);
+              expect(rendered.sql).toContain('"realm_policies"."updated_at" =');
+              const expectedTs = rendered.params[2];
+              const expectedIso =
+                expectedTs instanceof Date
+                  ? expectedTs.toISOString()
+                  : String(expectedTs);
+              if (aclRow.updatedAt.toISOString() !== expectedIso) {
+                return Promise.resolve([]);
+              }
+              Object.assign(aclRow, patch);
+              return Promise.resolve([{ ...aclRow }]);
+            },
+          }),
+        }),
+      }),
+    } as unknown as Database;
+
+    const svc = new DataNodesService(
+      db,
+      adminNodes,
+      events,
+      {} as PrometheusClient,
+    );
+
+    await expect(svc.deleteAcl(REALM_ID, aclRow.id, ACTOR, t0)).rejects.toThrow(
+      new ConflictException(
+        'Data ACL changed concurrently; please refresh and retry.',
+      ),
+    );
+    expect(deleteDataAcl).toHaveBeenCalledTimes(1);
+    expect(publishDataAcl).toHaveBeenCalledTimes(1);
+    expect(aclRow.status).toBe('active');
+    expect(aclRow.updatedAt).toEqual(tConcurrent);
   });
 });

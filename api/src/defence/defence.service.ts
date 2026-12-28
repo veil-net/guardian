@@ -80,6 +80,12 @@ export interface DefenceCatch {
   detail: string;
   actionTaken: string;
   findingId: string | null;
+  stage: string;
+  reason: string | null;
+  ruleId: string | null;
+  count: number;
+  probeDetail: string | null;
+  payloadSample: string | null;
 }
 
 export interface DefenceBinding {
@@ -94,6 +100,7 @@ export interface DefenceBinding {
   scope: 'realm' | 'node';
   managed: boolean;
   bindingId?: string;
+  ruleIds?: string[];
   cliScope?: DefenceCliScope;
   cliInspectCmd?: string;
   cliRemoveCmd?: string;
@@ -202,6 +209,12 @@ interface NodeInput {
   realmId: string;
   name: string;
   anchorId?: string;
+  status?: string;
+}
+
+interface KnownNodeRef {
+  id: string;
+  anchorId?: string;
 }
 
 interface RefusalInput {
@@ -214,6 +227,8 @@ interface RefusalInput {
   sourceAddress: string | null;
   destination: string | null;
   ruleId: string | null;
+  probeDetail?: string | null;
+  payloadSample?: string | null;
   count: number;
   startTime: Date;
 }
@@ -993,12 +1008,11 @@ function aggregateRefusalCounts(
       } else if (ownerMech === 'canary' && row.reason !== 'dns-canary') {
         const nk = `${row.realmId}:canary:${row.nodeId}`;
         const rk = `${row.realmId}:canary:`;
-        const matchedGuardian =
-          maps.guardianFallbackKeys.has(nk) ||
-          maps.guardianFallbackKeys.has(rk);
-        byScopeAndKind.set(nk, (byScopeAndKind.get(nk) ?? 0) + count);
-        byScopeAndKind.set(rk, (byScopeAndKind.get(rk) ?? 0) + count);
-        if (!matchedGuardian) {
+        if (maps.guardianFallbackKeys.has(nk)) {
+          byScopeAndKind.set(nk, (byScopeAndKind.get(nk) ?? 0) + count);
+        } else if (maps.guardianFallbackKeys.has(rk)) {
+          byScopeAndKind.set(rk, (byScopeAndKind.get(rk) ?? 0) + count);
+        } else {
           recordUnmatched(row, ownerMech, count);
         }
       } else if (row.peer) {
@@ -1032,11 +1046,26 @@ export function buildDefenceBindings(
   guardianDnsKeys: ReadonlySet<string> = new Set(),
   dnsOwnershipKnown = true,
   guardianDnsRuleIds: ReadonlySet<string> = new Set(),
+  revokedNodes: readonly KnownNodeRef[] = [],
 ): DefenceBinding[] {
   const nodeById = new Map(nodeRows.map((n) => [n.id, n]));
   const nodeByAnchorId = new Map<string, NodeInput>();
+  const allNodeIds = new Set<string>();
+  const allNodeByAnchorId = new Map<string, KnownNodeRef>();
   for (const n of nodeRows) {
-    if (n.anchorId) nodeByAnchorId.set(n.anchorId.toLowerCase(), n);
+    allNodeIds.add(n.id);
+    if (n.anchorId) {
+      const key = n.anchorId.toLowerCase();
+      nodeByAnchorId.set(key, n);
+      allNodeByAnchorId.set(key, n);
+    }
+  }
+  for (const n of revokedNodes) {
+    allNodeIds.add(n.id);
+    if (n.anchorId) {
+      const key = n.anchorId.toLowerCase();
+      if (!allNodeByAnchorId.has(key)) allNodeByAnchorId.set(key, n);
+    }
   }
 
   const guardianKeys = new Set<string>(guardianDnsKeys);
@@ -1062,6 +1091,14 @@ export function buildDefenceBindings(
     const catches24h =
       (counts.byPolicyId.get(p.id) ?? 0) +
       (fallbackKey ? (counts.byScopeAndKind.get(fallbackKey) ?? 0) : 0);
+    const ruleIdSet = new Set<string>();
+    if (typeof p.spec.id === 'string' && p.spec.id) ruleIdSet.add(p.spec.id);
+    if (Array.isArray(p.spec.rules)) {
+      for (const r of p.spec.rules as Record<string, unknown>[]) {
+        if (typeof r?.id === 'string' && r.id) ruleIdSet.add(r.id);
+      }
+    }
+    const ruleIds = [...ruleIdSet];
     return {
       id: p.id,
       nodeId: node?.id ?? '',
@@ -1074,6 +1111,7 @@ export function buildDefenceBindings(
       layer: 'active',
       scope: p.targetKey ? 'node' : 'realm',
       managed: true,
+      ...(ruleIds.length > 0 ? { ruleIds } : {}),
       status: ttl.expiring ? 'expiring' : 'active',
       target,
       config,
@@ -1085,18 +1123,25 @@ export function buildDefenceBindings(
   });
 
   // Deduplicate live wire entries against active Guardian policies, and consume matching unmatched catches.
-  // Specific-target entries (`targetKey !== ''`) consume catches ahead of realm-wide (`targetKey === ''`).
+  // Known-node entries (active or revoked) (0) consume catches ahead of unresolved-target (1) and realm-wide (2).
   const unmatched = counts.unmatchedPolicyCatches;
   const consumedUnmatched = new Set<number>();
   const overlayBindings: DefenceBinding[] = [];
+  const wirePriority = (e: LiveWireDefenseEntry): number => {
+    if (!e.targetKey) return 2;
+    return allNodeByAnchorId.has(e.targetKey.toLowerCase()) ? 0 : 1;
+  };
   const orderedWire = [...liveWireEntries].sort(
-    (a, b) => (a.targetKey ? 0 : 1) - (b.targetKey ? 0 : 1),
+    (a, b) => wirePriority(a) - wirePriority(b),
   );
   for (const e of orderedWire) {
     const dedupeKey = `${e.realmId}:${e.wireKind}:${e.targetKey.toLowerCase()}`;
     if (guardianKeys.has(dedupeKey)) continue;
     const node = e.targetKey
       ? nodeByAnchorId.get(e.targetKey.toLowerCase())
+      : undefined;
+    const knownNode = e.targetKey
+      ? allNodeByAnchorId.get(e.targetKey.toLowerCase())
       : undefined;
     const ttl = formatTtl(e.notAfter, e.since ?? now, now);
     const built = buildConfigRows(e.kind, e.spec);
@@ -1120,7 +1165,12 @@ export function buildDefenceBindings(
         if (!targetMatches) return;
       } else if (e.kind === 'canary') {
         if (u.mechanism !== 'canary' || u.reason === 'dns-canary') return;
-        const targetMatches = !targetKeyLower || (node && u.nodeId === node.id);
+        const targetMatches =
+          !targetKeyLower ||
+          (knownNode
+            ? u.nodeId === knownNode.id
+            : !allNodeIds.has(u.nodeId) &&
+              Boolean(u.ruleId && ruleIdSet.has(u.ruleId)));
         if (!targetMatches) return;
       } else {
         if (u.mechanism !== e.kind) return;
@@ -1153,6 +1203,7 @@ export function buildDefenceBindings(
       scope: e.targetKey ? 'node' : 'realm',
       managed: false,
       bindingId: e.ruleIds[0] || e.targetKey || undefined,
+      ...(e.ruleIds.length > 0 ? { ruleIds: [...new Set(e.ruleIds)] } : {}),
       cliScope: 'overlay',
       cliInspectCmd: cmds.inspect,
       ...(cmds.remove ? { cliRemoveCmd: cmds.remove } : {}),
@@ -1373,6 +1424,12 @@ function toDefenceCatch(
     detail: `Observed on ${nodeName ?? 'node'} targeting ${dst}${r.ruleId ? ` (rule ${r.ruleId})` : ''}.`,
     actionTaken: actionOf(mechanism, r.reason),
     findingId: null,
+    stage: r.stage,
+    reason: r.reason,
+    ruleId: r.ruleId,
+    count: r.count,
+    probeDetail: r.probeDetail ?? null,
+    payloadSample: r.payloadSample ?? null,
   };
 }
 
@@ -1388,6 +1445,7 @@ export function buildDefenceOverview(
   guardianDnsKeys: ReadonlySet<string> = new Set(),
   dnsOwnershipKnown = true,
   guardianDnsRuleIds: ReadonlySet<string> = new Set(),
+  revokedNodes: readonly KnownNodeRef[] = [],
 ): DefenceOverview {
   const nodeById = new Map(nodeRows.map((n) => [n.id, n]));
   const maps = precomputedMaps ?? buildRuleMaps(policies);
@@ -1420,6 +1478,7 @@ export function buildDefenceOverview(
     guardianDnsKeys,
     dnsOwnershipKnown,
     guardianDnsRuleIds,
+    revokedNodes,
   );
 
   return {
@@ -1527,6 +1586,7 @@ export class DefenceService {
     now: Date;
     policyRows: PolicyInput[];
     nodeRows: NodeInput[];
+    revokedNodes: KnownNodeRef[];
     refusalRows: RefusalInput[];
     countRows: RefusalCountRow[];
     hostDefenseByNode: Record<string, NodeHostDefenseMetrics>;
@@ -1543,7 +1603,7 @@ export class DefenceService {
       inArray(realmPolicies.kind, [...DEFENSE_POLICY_KINDS]),
       or(isNull(realmPolicies.notAfter), gt(realmPolicies.notAfter, now))!,
     ];
-    const nodeCond: SQL[] = [eq(nodes.status, 'active')];
+    const nodeCond: SQL[] = [];
     if (readableRealms) {
       policyCond.push(inArray(realmPolicies.realmId, readableRealms));
       nodeCond.push(inArray(nodes.realmId, readableRealms));
@@ -1603,9 +1663,10 @@ export class DefenceService {
           realmId: nodes.realmId,
           name: nodes.name,
           anchorId: nodes.anchorId,
+          status: nodes.status,
         })
         .from(nodes)
-        .where(and(...nodeCond))
+        .where(nodeCond.length > 0 ? and(...nodeCond) : undefined)
         .orderBy(asc(nodes.id)),
       includeCatches
         ? this.db
@@ -1619,6 +1680,8 @@ export class DefenceService {
               sourceAddress: refusalRecords.sourceAddress,
               destination: refusalRecords.destination,
               ruleId: refusalRecords.ruleId,
+              probeDetail: refusalRecords.probeDetail,
+              payloadSample: refusalRecords.payloadSample,
               count: refusalRecords.count,
               startTime: refusalRecords.startTime,
             })
@@ -1673,7 +1736,13 @@ export class DefenceService {
     if (countResult.status === 'rejected') throw countResult.reason;
 
     const policyRows = policyResult.value;
-    const nodeRows = nodeResult.value;
+    const allNodeRows = nodeResult.value;
+    // Keep revoked nodes out of active nodeRows (Prometheus host-defense metrics & cli-live),
+    // while passing their identity metadata separately so wire canary matching stays isolated.
+    const nodeRows = allNodeRows.filter((n) => n.status !== 'revoked');
+    const revokedNodes: KnownNodeRef[] = allNodeRows
+      .filter((n) => n.status === 'revoked')
+      .map(({ id, anchorId }) => ({ id, anchorId }));
     const refusalRows = refusalResult.value;
     const countRows = countResult.value;
 
@@ -1723,6 +1792,7 @@ export class DefenceService {
       now,
       policyRows,
       nodeRows,
+      revokedNodes,
       refusalRows,
       countRows,
       hostDefenseByNode,
@@ -1759,6 +1829,7 @@ export class DefenceService {
       state.guardianDnsKeys,
       state.dnsOwnershipKnown,
       state.guardianDnsRuleIds,
+      state.revokedNodes,
     );
   }
 
@@ -1808,6 +1879,8 @@ export class DefenceService {
         sourceAddress: refusalRecords.sourceAddress,
         destination: refusalRecords.destination,
         ruleId: refusalRecords.ruleId,
+        probeDetail: refusalRecords.probeDetail,
+        payloadSample: refusalRecords.payloadSample,
         count: refusalRecords.count,
         startTime: refusalRecords.startTime,
       })
@@ -1861,6 +1934,7 @@ export class DefenceService {
       state.guardianDnsKeys,
       state.dnsOwnershipKnown,
       state.guardianDnsRuleIds,
+      state.revokedNodes,
     );
 
     const layerCounts = {

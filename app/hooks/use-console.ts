@@ -131,6 +131,11 @@ export function useOperator(options?: { poll?: boolean; includeOutsider?: boolea
   const isManager = role === "admin" || role === "manager"
   const isAuditorOnly = role === "auditor"
   const isUserOnly = role === "user"
+  const hasAuditorRole = me.data
+    ? me.data.roles.includes("guardian-auditor")
+    : isAuditorOnly ||
+      Boolean(session.roles?.includes("guardian-auditor")) ||
+      Boolean(!isAdmin && session.permissions?.includes("idp-integrations:read"))
   const realmScope: HumanRealmScope =
     me.data?.realmScope && me.data.realmScope !== "own-created"
       ? (me.data.realmScope as HumanRealmScope)
@@ -155,6 +160,7 @@ export function useOperator(options?: { poll?: boolean; includeOutsider?: boolea
     isAdmin,
     isManager,
     isAuditorOnly,
+    hasAuditorRole,
     isUserOnly,
     scopedManager,
     can: {
@@ -168,14 +174,14 @@ export function useOperator(options?: { poll?: boolean; includeOutsider?: boolea
        * Manage product (Admin + Auditor read-only + every Manager, for the realms they operate). Always enabled.
        */
       manage: isAdmin || isAuditorOnly || role === "manager",
-      /** Reads every account, service account and record whole (Admin + Auditor); a Manager reads their own reach. */
-      readsEveryone: isAdmin || isAuditorOnly,
+      /** Reads every account, service account and record whole (Admin + Auditor, including dual-role Manager + Auditor); a Manager reads their own reach. */
+      readsEveryone: isAdmin || hasAuditorRole,
       /** Creates and changes people and service accounts: Admin everywhere, a Manager in the realms they operate. */
       people: isAdmin || (role === "manager" && canOperateAnyRealm),
       /** Discovery product (Admin + Auditor + Manager). */
       discover: isAdmin || isAuditorOnly || isManager,
-      /** Cross-realm reports (Admin + Auditor + all-realms Manager). */
-      discoverGlobal: isAdmin || isAuditorOnly || (role === "manager" && !scopedManager),
+      /** Cross-realm reports (Admin + Auditor + all-realms Manager, including dual-role scoped Manager + Auditor). */
+      discoverGlobal: isAdmin || hasAuditorRole || (role === "manager" && !scopedManager),
       /** Defence product (Admin + Auditor read-only + Manager + User for Intrusion Agent). */
       defense: isAdmin || isAuditorOnly || isManager || isUserOnly,
       /** Defence protections/nodes read access (Admin + Auditor + Manager). */
@@ -218,8 +224,8 @@ export function useOperator(options?: { poll?: boolean; includeOutsider?: boolea
       dataDecoy: isAdmin,
       /** Data operation audit reads (Admin + Auditor + Manager + User scoped to owned nodes). */
       dataAudit: isAdmin || isAuditorOnly || isManager || isUserOnly,
-      /** Optional enterprise IdP, mapping, and SIEM reads (human Admin + Auditor only; never Manager or User). */
-      idpRead: isAdmin || isAuditorOnly,
+      /** Optional enterprise IdP, mapping, and SIEM reads (human Admin + Auditor, including dual-role Manager + Auditor; never Manager-only or User). */
+      idpRead: isAdmin || hasAuditorRole,
       /** Optional enterprise IdP, mapping, and SIEM writes (human Admin only). */
       idpWrite: isAdmin,
     },
@@ -273,6 +279,7 @@ export function useConsole() {
     isAdmin,
     isManager,
     isAuditorOnly,
+    hasAuditorRole,
     isUserOnly,
     scopedManager,
     can,
@@ -400,6 +407,7 @@ export function useConsole() {
     isAdmin,
     isManager,
     isAuditorOnly,
+    hasAuditorRole,
     isUserOnly,
     scopedManager,
     can,
@@ -499,7 +507,10 @@ export function useConsole() {
         nodesQ.pending ||
         renewalsQ.pending ||
         telemetryQ.pending ||
-        (role === "manager" && session.realmScope === undefined && me.isPending),
+        (role === "manager" &&
+          (session.realmScope === undefined ||
+            (session.realmScope === "specific" && !hasAuditorRole)) &&
+          me.isPending),
       // Not health's: an API that is not ready answers 503 with what is down,
       // which the console shows rather than going away.
       error:
@@ -566,8 +577,8 @@ export function useFleetPolling({ fleet }: { fleet: boolean }) {
   useRealmBlocks(activeIds, { enabled: adopted, poll: live && fleet })
   useRealmQuarantines(activeIds, { enabled: adopted, poll: live && fleet })
   // The nav's badge: an admin's, manager's or user's open findings in every realm they see (a user's: about their own
-  // nodes), the same entry the Agent page reads; none where there is no Agent page for them.
-  useAgentSummary("", op.can.agent, live)
+  // nodes), the same entry the Agent page reads; none where there is no Agent page for them or Defence is disabled.
+  useAgentSummary("", op.can.agent && sectionCapsOf(guardian.data?.powers, adopted).defense, live)
 }
 
 /**

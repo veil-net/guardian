@@ -197,6 +197,27 @@
       "when": 1798354692716,
       "tag": "0027_persistent_active_defense",
       "breakpoints": true
+    },
+    {
+      "idx": 28,
+      "version": "7",
+      "when": 1798380958941,
+      "tag": "0028_refusal_probe_payload",
+      "breakpoints": true
+    },
+    {
+      "idx": 29,
+      "version": "7",
+      "when": 1798384004868,
+      "tag": "0029_idp_enforcement_retry",
+      "breakpoints": true
+    },
+    {
+      "idx": 30,
+      "version": "7",
+      "when": 1798387823069,
+      "tag": "0030_preserve_telemetry_on_node_delete",
+      "breakpoints": true
     }
   ]
 }

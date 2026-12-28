@@ -22,10 +22,11 @@
 #    agent queries, and folds it into the post-quantum inventory
 #    (api/src/inventory/), both in Postgres. A probe summary
 #    (`anchor.observed_probe`: a scan, folded per prober) goes the same way
-#    into its own store (`probe_records`), and so does what a node's anchor
-#    turned away (`anchor.refused`, a minute's count of each kind, into
-#    `refusal_records`); neither goes into the inventory. Nothing else
-#    reaches it: `filter/inventory` drops every other record --
+#    into its own store (`probe_records`), what a node's anchor turned away
+#    (`anchor.refused`, a minute's count of each kind) goes into
+#    `refusal_records`, and PQC RAID data-node audit events (`anchor.data_op`)
+#    go into `data_op_records`; none of those three goes into the inventory.
+#    Nothing else reaches it: `filter/inventory` drops every other record --
 #    circuits, and any daemon log line -- first.
 
 extensions:
@@ -282,6 +283,13 @@ processors:
   # sample, or one past 1 KB of JSON (16 IPv6 addresses with zones are about
   # 950 bytes) or 256 bytes (32 ports are 193), is a forged sender's, cut to
   # anchor's number and dropped past the length.
+  #
+  # **Overlay relays, unknown attributes, bodies, and extra resource fields.**
+  # An overlay flow names at most `proto.MaxRelayHops` (5) relays; `relays` is
+  # capped to 16 entries and dropped past 1 KB of JSON. Any attribute outside
+  # the API's allowlisted prefixes is stripped, `log.body` is cleared (the API
+  # never reads it), and resource attributes are reduced to `guardian_node`
+  # alone so a compromised node cannot inflate batches with junk fields.
   transform/records:
     error_mode: silent
     log_statements:
@@ -320,6 +328,13 @@ processors:
           - delete_key(attributes, "anchor.observed_probe.targets.address_sample") where Len(String(attributes["anchor.observed_probe.targets.address_sample"])) > 1024
           - delete_index(attributes["anchor.observed_probe.targets.port_sample"], 32, Len(attributes["anchor.observed_probe.targets.port_sample"])) where Len(attributes["anchor.observed_probe.targets.port_sample"]) > 32
           - delete_key(attributes, "anchor.observed_probe.targets.port_sample") where Len(String(attributes["anchor.observed_probe.targets.port_sample"])) > 256
+          - delete_index(attributes["anchor.observed_flow.relays"], 16, Len(attributes["anchor.observed_flow.relays"])) where Len(attributes["anchor.observed_flow.relays"]) > 16
+          - delete_key(attributes, "anchor.observed_flow.relays") where Len(String(attributes["anchor.observed_flow.relays"])) > 1024
+          - keep_matching_keys(attributes, "^(anchor\\.|tls\\.|network\\.|client\\.|server\\.|source\\.|destination\\.|process\\.|user\\.|guardian\\.offered\\.)")
+          - set(body, nil)
+      - context: resource
+        statements:
+          - keep_keys(attributes, ["guardian_node"])
 
   # No string longer than the API keeps (1024 bytes; less in a row's shape),
   # and none with a control character, which the API drops anyway. Some are
@@ -389,12 +404,17 @@ exporters:
     # and their `_total`, so no suffix is needed; histograms keep their
     # `_bucket`, `_sum` and `_count`, which are structure rather than suffix.
     translation_strategy: UnderscoreEscapingWithoutSuffixes
-    # The resource attributes a node was commissioned with -- its realm and its
-    # name -- become labels, which is what makes a fleet readable. Every
-    # attribute, as `resource_to_telemetry_conversion` did before it was
-    # deprecated: guardian queries the guardian_* ones.
+    # Only the allowlisted commissioning resource attributes become Prometheus
+    # labels so a compromised node cannot inject arbitrary high-cardinality
+    # resource attributes into every series.
     resource_constant_labels:
-      included: ["*"]
+      included:
+        - guardian_node
+        - guardian_node_name
+        - guardian_realm
+        - guardian_realm_name
+        - guardian_role
+        - service.name
 
   # Observed flows to the API, which keeps the flow store and the inventory.
   # OTLP over HTTP, as JSON, on the compose network: `/otlp/v1/logs` (the

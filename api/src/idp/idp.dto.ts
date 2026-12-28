@@ -1,6 +1,7 @@
 import {
   ArrayMaxSize,
   ArrayMinSize,
+  ArrayUnique,
   IsArray,
   IsBoolean,
   IsIn,
@@ -9,11 +10,16 @@ import {
   IsOptional,
   IsString,
   IsUUID,
+  Length,
+  Matches,
   Max,
   MaxLength,
   Min,
   MinLength,
 } from 'class-validator';
+
+import { AbsentOrSet, NAME, trim } from '../common/dto';
+import { TAINT } from '../conflux-node/conflux-node.dto';
 
 import type {
   IdpConnectorKind,
@@ -300,11 +306,13 @@ export class UpdateIdpRealmSettingsDto {
   @MaxLength(512)
   workloadJwksUrl?: string | null;
 
-  @IsOptional()
+  @AbsentOrSet()
   @IsArray()
-  @ArrayMaxSize(64)
+  @ArrayMaxSize(32)
+  @ArrayUnique()
   @IsString({ each: true })
-  @MaxLength(64, { each: true })
+  @Length(1, 64, { each: true })
+  @Matches(TAINT, { each: true })
   workloadAllowedTaints?: string[];
 
   @IsOptional()
@@ -317,8 +325,9 @@ export class WorkloadCommissionDto {
   realmId!: string;
 
   @IsString()
-  @MinLength(1)
-  @MaxLength(63)
+  @Length(1, 64)
+  @Matches(NAME)
+  @trim()
   name!: string;
 
   @IsOptional()
@@ -328,9 +337,11 @@ export class WorkloadCommissionDto {
 
   @IsOptional()
   @IsArray()
-  @ArrayMaxSize(64)
+  @ArrayMaxSize(32)
+  @ArrayUnique()
   @IsString({ each: true })
-  @MaxLength(64, { each: true })
+  @Length(1, 64, { each: true })
+  @Matches(TAINT, { each: true })
   taints?: string[];
 }
 

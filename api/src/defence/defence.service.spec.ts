@@ -105,6 +105,8 @@ describe('buildDefenceOverview', () => {
           sourceAddress: '198.51.100.7',
           destination: '10.20.0.1:2222',
           ruleId: 'tp-1',
+          probeDetail: 'SSH-2.0-OpenSSH_8.9 banner trickle',
+          payloadSample: 'SSH-2.0-OpenSSH_8.9p1 Ubuntu-3ubuntu0.6',
           count: 3,
           startTime: new Date('2026-12-27T11:55:00.000Z'),
         },
@@ -163,10 +165,22 @@ describe('buildDefenceOverview', () => {
       mechanism: 'tarpit',
       severity: 'high',
       sourceAddr: '198.51.100.7',
+      stage: 'policy',
+      reason: 'tarpit',
+      ruleId: 'tp-1',
+      count: 3,
+      probeDetail: 'SSH-2.0-OpenSSH_8.9 banner trickle',
+      payloadSample: 'SSH-2.0-OpenSSH_8.9p1 Ubuntu-3ubuntu0.6',
     });
     expect(out.catches[1]).toMatchObject({
       mechanism: 'canary',
       severity: 'critical',
+      stage: 'policy',
+      reason: 'canary',
+      ruleId: 'cn-1',
+      count: 2,
+      probeDetail: null,
+      payloadSample: null,
     });
     expect(out.catches[2]).toMatchObject({
       mechanism: 'mirage',
@@ -657,7 +671,7 @@ describe('buildDefenceOverview', () => {
     expect(out.totalCatches24h).toBe(5);
   });
 
-  it('routes null-ruleId canary policy refusals to realm-wide and node bindings, skipping deleted-node rows', () => {
+  it('routes null-ruleId canary policy refusals to node binding first and realm-wide only when no node binding exists, skipping deleted-node rows', () => {
     const out = buildDefenceOverview(
       [
         {
@@ -694,7 +708,10 @@ describe('buildDefenceOverview', () => {
           createdAt: new Date('2026-12-27T01:00:00.000Z'),
         },
       ],
-      [{ id: 'n-1', realmId: 'r-office', name: 'gw-1' }],
+      [
+        { id: 'n-1', realmId: 'r-office', name: 'gw-1' },
+        { id: 'n-2', realmId: 'r-office', name: 'gw-2' },
+      ],
       [
         {
           id: 650,
@@ -709,13 +726,26 @@ describe('buildDefenceOverview', () => {
           count: 3,
           startTime: new Date('2026-12-27T11:55:00.000Z'),
         },
+        {
+          id: 651,
+          realmId: 'r-office',
+          nodeId: 'n-2',
+          peer: null,
+          stage: 'policy',
+          reason: 'canary',
+          sourceAddress: '10.20.0.31',
+          destination: '10.20.0.251:445',
+          ruleId: null,
+          count: 2,
+          startTime: new Date('2026-12-27T11:56:00.000Z'),
+        },
       ],
       now,
     );
     expect(out.bindings.find((b) => b.id === 'p-can-dead')?.catches24h).toBe(0);
-    expect(out.bindings.find((b) => b.id === 'p-can-rw')?.catches24h).toBe(3);
     expect(out.bindings.find((b) => b.id === 'p-can-n1')?.catches24h).toBe(3);
-    expect(out.totalCatches24h).toBe(3);
+    expect(out.bindings.find((b) => b.id === 'p-can-rw')?.catches24h).toBe(2);
+    expect(out.totalCatches24h).toBe(5);
   });
 
   it('aggregates SQL count rows in DefenceService.overview', async () => {
@@ -3147,5 +3177,673 @@ describe('buildDefenceOverview', () => {
     expect(perPeer?.catches24h).toBe(0);
     expect(realmWide?.catches24h).toBe(5);
     expect(tarpit?.catches24h).toBe(0);
+  });
+
+  it('does not double-count ruleId:null canary refusals into both node-specific and realm-wide bindings', () => {
+    const now = new Date('2026-12-27T12:00:00.000Z');
+    const out = buildDefenceOverview(
+      [
+        {
+          id: 'p-node',
+          realmId: 'r-office',
+          kind: 'canary',
+          name: 'Node canary',
+          targetKey: 'anchor-n1',
+          targetNodeId: 'n-1',
+          spec: { rules: [{ id: 'cn-node', dstPrefix: '10.20.0.250/32' }] },
+          notAfter: null,
+          createdAt: new Date('2026-12-26T00:00:00.000Z'),
+        },
+        {
+          id: 'p-realm',
+          realmId: 'r-office',
+          kind: 'canary',
+          name: 'Realm canary',
+          targetKey: '',
+          targetNodeId: null,
+          spec: { rules: [{ id: 'cn-realm', dstPrefix: '10.20.0.251/32' }] },
+          notAfter: null,
+          createdAt: new Date('2026-12-26T00:00:00.000Z'),
+        },
+      ],
+      [
+        {
+          id: 'n-1',
+          realmId: 'r-office',
+          name: 'gateway-1',
+          anchorId: 'anchor-n1',
+        },
+      ],
+      [
+        {
+          id: 101,
+          realmId: 'r-office',
+          nodeId: 'n-1',
+          peer: null,
+          stage: 'policy',
+          reason: 'canary',
+          sourceAddress: '10.20.0.9',
+          destination: '10.20.0.250:445',
+          ruleId: null,
+          count: 4,
+          startTime: new Date('2026-12-27T11:58:00.000Z'),
+        },
+      ],
+      now,
+    );
+
+    const nodeBinding = out.bindings.find((b) => b.id === 'p-node');
+    const realmBinding = out.bindings.find((b) => b.id === 'p-realm');
+    expect(nodeBinding?.catches24h).toBe(4);
+    expect(realmBinding?.catches24h).toBe(0);
+  });
+
+  it('consumes unmatched cli-obs canary refusals for a live cli-wire canary targeting a revoked node', async () => {
+    const now = new Date('2026-12-27T12:00:00.000Z');
+    const ANCHOR_REVOKED = `anchor${'r'.repeat(51)}q`;
+    const client = {
+      listCanaries: jest.fn().mockResolvedValue({
+        entries: [
+          {
+            target: ANCHOR_REVOKED,
+            issuer: 'cli-op',
+            sinceUnixNanos: BigInt(now.getTime() - 3_600_000) * 1_000_000n,
+            notAfterUnixNanos: 0n,
+            policy: {
+              rules: [
+                {
+                  id: 'cli-revoked-canary',
+                  dstPrefix: '10.20.0.250/32',
+                  proto: 6,
+                  portMin: 445,
+                  portMax: 445,
+                  action: 1,
+                },
+              ],
+            },
+          },
+        ],
+      }),
+      listTarpits: jest.fn().mockResolvedValue({ entries: [] }),
+      listMirages: jest.fn().mockResolvedValue({ entries: [] }),
+      listFreezeEgresses: jest.fn().mockResolvedValue({ entries: [] }),
+      listRedirects: jest.fn().mockResolvedValue({ entries: [] }),
+      listDnsPolicies: jest.fn().mockResolvedValue({ entries: [] }),
+    };
+    const adminNodes = {
+      adminNodeFor: jest.fn((realmId: string) =>
+        realmId === 'r-office' ? client : null,
+      ),
+    };
+    const db = makeQueuedDb([
+      [],
+      // Active nodes list does NOT contain the revoked node.
+      [],
+      [
+        {
+          realmId: 'r-office',
+          nodeId: 'n-revoked',
+          peer: null,
+          stage: 'policy',
+          reason: 'canary',
+          ruleId: 'cli-revoked-canary',
+          count: '7',
+          destination: '10.20.0.250:445',
+          lastSeenAt: now,
+        },
+      ],
+      [],
+    ]);
+    const svc = new DefenceService(db as never, undefined, adminNodes as never);
+    const out = await svc.protections(['r-office'], {});
+    const wire = out.items.find(
+      (b) => b.id === `cli-wire:r-office:canary:${ANCHOR_REVOKED}`,
+    );
+    const dupObs = out.items.filter((b) => b.id.startsWith('cli-obs:'));
+    expect(wire?.catches24h).toBe(7);
+    expect(dupObs).toHaveLength(0);
+  });
+
+  it('never lets a revoked-node cli-wire canary steal catches from an active node sharing the same ruleId', async () => {
+    const now = new Date('2026-12-27T12:00:00.000Z');
+    const ANCHOR_REVOKED = `anchor${'r'.repeat(51)}q`;
+    const ANCHOR_ACTIVE = `anchor${'a'.repeat(51)}q`;
+    const client = {
+      listCanaries: jest.fn().mockResolvedValue({
+        entries: [
+          // Revoked node appears first in wire order, sharing ruleId 'shared-decoy'.
+          {
+            target: ANCHOR_REVOKED,
+            issuer: 'cli-op',
+            sinceUnixNanos: BigInt(now.getTime() - 3_600_000) * 1_000_000n,
+            notAfterUnixNanos: 0n,
+            policy: {
+              rules: [
+                {
+                  id: 'shared-decoy',
+                  dstPrefix: '10.20.0.250/32',
+                  proto: 6,
+                  portMin: 445,
+                  portMax: 445,
+                  action: 1,
+                },
+              ],
+            },
+          },
+          {
+            target: ANCHOR_ACTIVE,
+            issuer: 'cli-op',
+            sinceUnixNanos: BigInt(now.getTime() - 3_600_000) * 1_000_000n,
+            notAfterUnixNanos: 0n,
+            policy: {
+              rules: [
+                {
+                  id: 'shared-decoy',
+                  dstPrefix: '10.20.0.250/32',
+                  proto: 6,
+                  portMin: 445,
+                  portMax: 445,
+                  action: 1,
+                },
+              ],
+            },
+          },
+        ],
+      }),
+      listTarpits: jest.fn().mockResolvedValue({ entries: [] }),
+      listMirages: jest.fn().mockResolvedValue({ entries: [] }),
+      listFreezeEgresses: jest.fn().mockResolvedValue({ entries: [] }),
+      listRedirects: jest.fn().mockResolvedValue({ entries: [] }),
+      listDnsPolicies: jest.fn().mockResolvedValue({ entries: [] }),
+    };
+    const adminNodes = {
+      adminNodeFor: jest.fn((realmId: string) =>
+        realmId === 'r-office' ? client : null,
+      ),
+    };
+    const db = makeQueuedDb([
+      [],
+      // Active nodes list contains n-active (ANCHOR_ACTIVE) and n-other-active, NOT n-revoked.
+      [
+        {
+          id: 'n-active',
+          realmId: 'r-office',
+          name: 'gw-active',
+          anchorId: ANCHOR_ACTIVE,
+        },
+        {
+          id: 'n-other-active',
+          realmId: 'r-office',
+          name: 'gw-other',
+          anchorId: `anchor${'b'.repeat(51)}q`,
+        },
+      ],
+      [
+        {
+          realmId: 'r-office',
+          nodeId: 'n-active',
+          peer: null,
+          stage: 'policy',
+          reason: 'canary',
+          ruleId: 'shared-decoy',
+          count: '5',
+          destination: '10.20.0.250:445',
+          lastSeenAt: now,
+        },
+        {
+          realmId: 'r-office',
+          nodeId: 'n-other-active',
+          peer: null,
+          stage: 'policy',
+          reason: 'canary',
+          ruleId: 'shared-decoy',
+          count: '3',
+          destination: '10.20.0.250:445',
+          lastSeenAt: now,
+        },
+        {
+          realmId: 'r-office',
+          nodeId: 'n-revoked',
+          peer: null,
+          stage: 'policy',
+          reason: 'canary',
+          ruleId: 'shared-decoy',
+          count: '2',
+          destination: '10.20.0.250:445',
+          lastSeenAt: now,
+        },
+      ],
+      [],
+    ]);
+    const svc = new DefenceService(db as never, undefined, adminNodes as never);
+    const out = await svc.protections(['r-office'], {});
+    const activeWire = out.items.find(
+      (b) => b.id === `cli-wire:r-office:canary:${ANCHOR_ACTIVE}`,
+    );
+    const revokedWire = out.items.find(
+      (b) => b.id === `cli-wire:r-office:canary:${ANCHOR_REVOKED}`,
+    );
+    const otherActiveObs = out.items.find(
+      (b) =>
+        b.id ===
+        `cli-obs:r-office:canary:anchor${'b'.repeat(51)}q:shared-decoy`,
+    );
+    expect(activeWire?.catches24h).toBe(5);
+    expect(revokedWire?.catches24h).toBe(2);
+    expect(otherActiveObs).toMatchObject({
+      nodeId: 'n-other-active',
+      catches24h: 3,
+    });
+  });
+
+  it('isolates catches between revoked nodes sharing a ruleId and prevents realm-wide-before-revoked stealing', async () => {
+    const now = new Date('2026-12-27T12:00:00.000Z');
+    const ANCHOR_R1 = `anchor${'1'.repeat(51)}q`;
+    const ANCHOR_R2 = `anchor${'2'.repeat(51)}q`;
+    const client = {
+      listCanaries: jest.fn().mockResolvedValue({
+        entries: [
+          // Realm-wide canary appears BEFORE revoked nodes sharing 'shared-decoy'.
+          {
+            target: '',
+            issuer: 'cli-op',
+            sinceUnixNanos: BigInt(now.getTime() - 3_600_000) * 1_000_000n,
+            notAfterUnixNanos: 0n,
+            policy: {
+              rules: [
+                {
+                  id: 'shared-decoy',
+                  dstPrefix: '10.20.0.250/32',
+                  proto: 6,
+                  portMin: 445,
+                  portMax: 445,
+                  action: 1,
+                },
+              ],
+            },
+          },
+          // Revoked node 1 appears before revoked node 2, has 0 hits.
+          {
+            target: ANCHOR_R1,
+            issuer: 'cli-op',
+            sinceUnixNanos: BigInt(now.getTime() - 3_600_000) * 1_000_000n,
+            notAfterUnixNanos: 0n,
+            policy: {
+              rules: [
+                {
+                  id: 'shared-decoy',
+                  dstPrefix: '10.20.0.250/32',
+                  proto: 6,
+                  portMin: 445,
+                  portMax: 445,
+                  action: 1,
+                },
+              ],
+            },
+          },
+          {
+            target: ANCHOR_R2,
+            issuer: 'cli-op',
+            sinceUnixNanos: BigInt(now.getTime() - 3_600_000) * 1_000_000n,
+            notAfterUnixNanos: 0n,
+            policy: {
+              rules: [
+                {
+                  id: 'shared-decoy',
+                  dstPrefix: '10.20.0.250/32',
+                  proto: 6,
+                  portMin: 445,
+                  portMax: 445,
+                  action: 1,
+                },
+              ],
+            },
+          },
+        ],
+      }),
+      listTarpits: jest.fn().mockResolvedValue({ entries: [] }),
+      listMirages: jest.fn().mockResolvedValue({ entries: [] }),
+      listFreezeEgresses: jest.fn().mockResolvedValue({ entries: [] }),
+      listRedirects: jest.fn().mockResolvedValue({ entries: [] }),
+      listDnsPolicies: jest.fn().mockResolvedValue({ entries: [] }),
+    };
+    const adminNodes = {
+      adminNodeFor: jest.fn((realmId: string) =>
+        realmId === 'r-office' ? client : null,
+      ),
+    };
+    const db = makeQueuedDb([
+      [],
+      [
+        {
+          id: 'n-revoked-1',
+          realmId: 'r-office',
+          name: 'gw-r1',
+          anchorId: ANCHOR_R1,
+          status: 'revoked',
+        },
+        {
+          id: 'n-revoked-2',
+          realmId: 'r-office',
+          name: 'gw-r2',
+          anchorId: ANCHOR_R2,
+          status: 'revoked',
+        },
+        {
+          id: 'n-active-other',
+          realmId: 'r-office',
+          name: 'gw-active-other',
+          anchorId: `anchor${'3'.repeat(51)}q`,
+          status: 'active',
+        },
+      ],
+      [
+        {
+          realmId: 'r-office',
+          nodeId: 'n-revoked-2',
+          peer: null,
+          stage: 'policy',
+          reason: 'canary',
+          ruleId: 'shared-decoy',
+          count: '4',
+          destination: '10.20.0.250:445',
+          lastSeenAt: now,
+        },
+        {
+          realmId: 'r-office',
+          nodeId: 'n-active-other',
+          peer: null,
+          stage: 'policy',
+          reason: 'canary',
+          ruleId: 'shared-decoy',
+          count: '3',
+          destination: '10.20.0.250:445',
+          lastSeenAt: now,
+        },
+      ],
+      [],
+    ]);
+    const prometheus = {
+      configured: () => true,
+      instant: jest.fn().mockResolvedValue([]),
+    };
+    const svc = new DefenceService(
+      db as never,
+      prometheus as never,
+      adminNodes as never,
+    );
+    const out = await svc.protections(['r-office'], {});
+    const r1Wire = out.items.find(
+      (b) => b.id === `cli-wire:r-office:canary:${ANCHOR_R1}`,
+    );
+    const r2Wire = out.items.find(
+      (b) => b.id === `cli-wire:r-office:canary:${ANCHOR_R2}`,
+    );
+    const realmWire = out.items.find(
+      (b) => b.id === 'cli-wire:r-office:canary:realm',
+    );
+    expect(r1Wire?.catches24h).toBe(0);
+    expect(r2Wire?.catches24h).toBe(4);
+    expect(realmWire?.catches24h).toBe(3);
+    // Revoked nodes must NOT be passed to Prometheus host-defense metric queries.
+    const promCalls = prometheus.instant.mock.calls as [string][];
+    const promQuery = promCalls[0]?.[0];
+    expect(promQuery).toContain('n-active-other');
+    expect(promQuery).not.toContain('n-revoked-1');
+    expect(promQuery).not.toContain('n-revoked-2');
+  });
+
+  it('exposes deduplicated ruleIds on Guardian policies and multi-rule cli-wire bindings, omitting when empty', () => {
+    const now = new Date('2026-12-27T12:00:00.000Z');
+    const ANCHOR_SUSPECT = `anchor${'f'.repeat(51)}q`;
+    const ANCHOR_OTHER = `anchor${'g'.repeat(51)}q`;
+    const bindings = buildDefenceBindings(
+      [
+        {
+          id: 'p-redirect',
+          realmId: 'r-office',
+          kind: 'redirect',
+          name: 'Redirect set',
+          targetKey: ANCHOR_SUSPECT,
+          targetNodeId: 'n-ws-ops-02',
+          spec: {
+            id: 'pol-red',
+            rules: [
+              { id: 'red-1', dstPrefix: '10.20.0.10/32', honeypotPort: 2222 },
+              { id: 'red-1', dstPrefix: '10.20.0.11/32', honeypotPort: 2222 },
+              { id: 'red-2', dstPrefix: '10.20.0.12/32', honeypotPort: 2222 },
+              { id: '', dstPrefix: '10.20.0.13/32', honeypotPort: 2222 },
+            ],
+          },
+          notAfter: null,
+          createdAt: now,
+        },
+        {
+          id: 'p-empty',
+          realmId: 'r-office',
+          kind: 'canary',
+          name: 'Untagged canary',
+          targetKey: '',
+          targetNodeId: null,
+          spec: { rules: [{ dstPrefix: '10.20.0.250/32' }] },
+          notAfter: null,
+          createdAt: now,
+        },
+      ],
+      [
+        {
+          id: 'n-ws-ops-02',
+          realmId: 'r-office',
+          name: 'ws-ops-02',
+          anchorId: ANCHOR_SUSPECT,
+        },
+      ],
+      {
+        byPolicyId: new Map(),
+        byScopeAndKind: new Map(),
+        byNode: new Map(),
+        cliBindings: [],
+        unmatchedPolicyCatches: [],
+        total: 0,
+      },
+      now,
+      {},
+      [
+        {
+          realmId: 'r-office',
+          kind: 'canary',
+          wireKind: 'canary',
+          targetKey: ANCHOR_OTHER,
+          issuer: 'cli-op',
+          since: now,
+          notAfter: null,
+          spec: { rules: [] },
+          ruleIds: ['cn-a', 'cn-b', 'cn-a'],
+        },
+        {
+          realmId: 'r-office',
+          kind: 'canary',
+          wireKind: 'dns-canary',
+          targetKey: ANCHOR_SUSPECT,
+          issuer: 'cli-op',
+          since: now,
+          notAfter: null,
+          spec: { id: 'dns-empty' },
+          ruleIds: [],
+        },
+      ],
+      new Set(),
+      true,
+      new Set(),
+    );
+
+    const byId = new Map(bindings.map((b) => [b.id, b]));
+    expect(byId.get('p-redirect')?.ruleIds).toEqual([
+      'pol-red',
+      'red-1',
+      'red-2',
+    ]);
+    expect(byId.get('p-empty')?.ruleIds).toBeUndefined();
+    expect('ruleIds' in byId.get('p-empty')!).toBe(false);
+    expect(
+      byId.get(`cli-wire:r-office:canary:${ANCHOR_OTHER}`)?.ruleIds,
+    ).toEqual(['cn-a', 'cn-b']);
+    expect(
+      byId.get(`cli-wire:r-office:dns-canary:${ANCHOR_SUSPECT}`)?.ruleIds,
+    ).toBeUndefined();
+    expect(
+      'ruleIds' in byId.get(`cli-wire:r-office:dns-canary:${ANCHOR_SUSPECT}`)!,
+    ).toBe(false);
+  });
+
+  it('returns retained refusals for deleted nodes cleanly with short nodeId fallback in overview and catches', async () => {
+    const now = new Date('2026-12-27T12:00:00.000Z');
+    const deletedNodeId = 'deadbeef-1234-4000-8000-000000000001';
+    const realmId = '00000000-0000-4000-8000-0000000000aa';
+
+    const overview = buildDefenceOverview(
+      [],
+      [],
+      [
+        {
+          id: 901,
+          realmId,
+          nodeId: deletedNodeId,
+          peer: null,
+          stage: 'policy',
+          reason: 'tarpit',
+          sourceAddress: '198.51.100.9',
+          destination: '10.20.0.1:22',
+          ruleId: 'tp-deleted',
+          count: 4,
+          startTime: now,
+        },
+      ],
+      now,
+    );
+    expect(overview.catches).toHaveLength(1);
+    expect(overview.catches[0]).toMatchObject({
+      id: 'cat-901',
+      nodeId: deletedNodeId,
+      nodeName: deletedNodeId.slice(0, 8),
+      detail: 'Observed on node targeting 10.20.0.1:22 (rule tp-deleted).',
+    });
+    expect(overview.bindings).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          id: `cli-obs:${realmId}:tarpit:${deletedNodeId}:tp-deleted`,
+          nodeId: '',
+          nodeName: deletedNodeId.slice(0, 8),
+        }),
+      ]),
+    );
+
+    const leftJoin = jest.fn().mockReturnThis();
+    const where = jest.fn().mockReturnThis();
+    const orderBy = jest.fn().mockReturnThis();
+    const limit = jest.fn().mockResolvedValue([
+      {
+        id: 902,
+        realmId,
+        nodeId: deletedNodeId,
+        nodeName: null,
+        peer: null,
+        stage: 'host_defense',
+        reason: 'drop',
+        sourceAddress: '203.0.113.5',
+        destination: null,
+        ruleId: 'hd-1',
+        count: 2,
+        startTime: now,
+      },
+    ]);
+    const from = jest.fn().mockReturnValue({ leftJoin, where, orderBy, limit });
+    const select = jest.fn().mockReturnValue({ from });
+    const svc = new DefenceService({ select } as never);
+    const catchesRes = await svc.catches([realmId], {
+      realm: realmId,
+      node: deletedNodeId,
+    });
+    expect(leftJoin).toHaveBeenCalledTimes(1);
+    expect(catchesRes.catches).toHaveLength(1);
+    expect(catchesRes.catches[0]).toMatchObject({
+      id: 'cat-902',
+      nodeId: deletedNodeId,
+      nodeName: deletedNodeId.slice(0, 8),
+      dst: '—',
+      detail: 'Observed on node targeting — (rule hd-1).',
+    });
+  });
+
+  it('prevents an unresolved cli-wire canary from stealing catches reported by a revoked node sharing ruleId', () => {
+    const now = new Date('2026-12-27T12:00:00.000Z');
+    const ANCHOR_DELETED = `anchor${'d'.repeat(51)}q`;
+    const ANCHOR_REVOKED = `anchor${'r'.repeat(51)}q`;
+    const catches = [
+      {
+        id: 950,
+        realmId: 'r-office',
+        nodeId: 'n-revoked',
+        peer: null,
+        stage: 'policy',
+        reason: 'canary',
+        sourceAddress: '10.20.0.5',
+        destination: '10.20.0.250:445',
+        ruleId: 'cn-shared',
+        count: 3,
+        startTime: now,
+      },
+    ];
+    const cliWire: Parameters<typeof buildDefenceOverview>[7] = [
+      {
+        realmId: 'r-office',
+        kind: 'canary',
+        wireKind: 'canary',
+        targetKey: ANCHOR_DELETED,
+        issuer: 'cli',
+        since: now,
+        notAfter: null,
+        spec: { rules: [{ id: 'cn-shared' }] },
+        ruleIds: ['cn-shared'],
+      },
+    ];
+    const overview = buildDefenceOverview(
+      [],
+      [],
+      catches,
+      now,
+      undefined,
+      undefined,
+      {},
+      cliWire,
+      new Set(),
+      true,
+      new Set(),
+      [{ id: 'n-revoked', anchorId: ANCHOR_REVOKED }],
+    );
+    const unresolved = overview.bindings.find(
+      (b) => b.id === `cli-wire:r-office:canary:${ANCHOR_DELETED}`,
+    );
+    expect(unresolved?.catches24h).toBe(0);
+
+    // Live positive control: without revokedNodes, the catch is attributed to the unresolved binding.
+    const overviewWithoutRevoked = buildDefenceOverview(
+      [],
+      [],
+      catches,
+      now,
+      undefined,
+      undefined,
+      {},
+      cliWire,
+      new Set(),
+      true,
+      new Set(),
+      [],
+    );
+    const unresolvedWithoutRevoked = overviewWithoutRevoked.bindings.find(
+      (b) => b.id === `cli-wire:r-office:canary:${ANCHOR_DELETED}`,
+    );
+    expect(unresolvedWithoutRevoked?.catches24h).toBe(3);
   });
 });

@@ -826,13 +826,28 @@ export class RealmService {
       return 0;
     }
 
+    if (children.length === 0) return 0;
+
     // Due: coming up, signed under a chain of ours that has since been
     // replaced (every sub-realm's stored chain embeds the guardian realm's, so
     // one re-signed before the last replacement still carries the old link),
     // or missing any capability our current root chain grants (e.g. an upgraded
     // stack whose pre-existing sub-realms still hold the old 4-cap chain
     // without `CAPABILITY_POLICY` / `CAPABILITY_DATA`).
-    const parentGrants = await this.grants(parent).catch(() => null);
+    // Fail closed when parent grants cannot be read: never fall back to
+    // `SUB_REALM_CAPS` (all capabilities), which would over-delegate on a
+    // transient anchord error. Defer cleanly until the next pass.
+    let parentGrants: Grants;
+    try {
+      parentGrants = await this.grants(parent);
+    } catch (error) {
+      this.logger.warn(
+        `Could not read this guardian's granted capabilities; deferring ` +
+          `sub-realm delegation renewal until the next pass: ` +
+          `${(error as Error)?.message ?? String(error)}`,
+      );
+      return 0;
+    }
     const stale: RealmRow[] = [];
     for (const child of children) {
       if (
@@ -843,27 +858,25 @@ export class RealmService {
         stale.push(child);
         continue;
       }
-      if (parentGrants) {
-        try {
-          // Parsed from our own DB row strictly as a staleness hint (a
-          // realm-only chain does not end in an anchor credential so anchord
-          // does not verify signatures here; every re-sign is verified below).
-          const read = await this.anchor.inspectCredential(
-            Buffer.from(child.chain, 'base64'),
-          );
-          const realmLinks = read.links.filter(
-            (link) => link.kind === CredentialLink_Kind.KIND_REALM,
-          );
-          const childGrants = grantsOf(realmLinks.map((link) => link.caps));
-          if (POWERS.some((p) => parentGrants[p] && !childGrants[p])) {
-            stale.push(child);
-          }
-        } catch (error) {
-          this.logger.warn(
-            `Could not inspect sub-realm ${child.name} for missing capabilities: ` +
-              `${(error as Error)?.message ?? String(error)}`,
-          );
+      try {
+        // Parsed from our own DB row strictly as a staleness hint (a
+        // realm-only chain does not end in an anchor credential so anchord
+        // does not verify signatures here; every re-sign is verified below).
+        const read = await this.anchor.inspectCredential(
+          Buffer.from(child.chain, 'base64'),
+        );
+        const realmLinks = read.links.filter(
+          (link) => link.kind === CredentialLink_Kind.KIND_REALM,
+        );
+        const childGrants = grantsOf(realmLinks.map((link) => link.caps));
+        if (POWERS.some((p) => parentGrants[p] && !childGrants[p])) {
+          stale.push(child);
         }
+      } catch (error) {
+        this.logger.warn(
+          `Could not inspect sub-realm ${child.name} for missing capabilities: ` +
+            `${(error as Error)?.message ?? String(error)}`,
+        );
       }
     }
     const rootSeed = this.rootSeed(parent);
@@ -896,7 +909,7 @@ export class RealmService {
           pathLen,
           notBeforeUnixNanos: toNanos(now),
           notAfterUnixNanos: toNanos(notAfter),
-          caps: parentGrants ? subRealmCaps(parentGrants) : SUB_REALM_CAPS,
+          caps: subRealmCaps(parentGrants),
           maxRealms: 0,
           maxNodes: 0,
         });
@@ -913,7 +926,7 @@ export class RealmService {
             chain: Buffer.from(chain).toString('base64'),
             notAfter,
             pathLen,
-            updatedAt: new Date(),
+            updatedAt: sql`clock_timestamp()`,
           })
           .where(eq(realms.id, child.id));
 
@@ -1049,14 +1062,14 @@ export class RealmService {
       await this.db.transaction(async (tx) => {
         await tx
           .update(realms)
-          .set({ chain, notAfter, pathLen, updatedAt: new Date() })
+          .set({ chain, notAfter, pathLen, updatedAt: sql`clock_timestamp()` })
           .where(eq(realms.id, root.id));
         await onWrite(tx);
       });
     } else {
       await this.db
         .update(realms)
-        .set({ chain, notAfter, pathLen, updatedAt: new Date() })
+        .set({ chain, notAfter, pathLen, updatedAt: sql`clock_timestamp()` })
         .where(eq(realms.id, root.id));
     }
 

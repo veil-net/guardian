@@ -125,6 +125,78 @@ docker run --rm -v "${REPO}:/repo:ro" -v "${WORK}:/out" -w /repo --entrypoint sh
     echo "FAIL: chart rendered without guardian credential" >&2
     exit 1
   fi
+  if helm template guardian charts/guardian \
+    --set hostname=guardian.example.gov \
+    --set tls.issuerRef.name=letsencrypt-prod \
+    --set secrets.guardianCredentialExistingSecret=guardian-credential \
+    --set loginBanner.enabled=yes >/dev/null 2>&1; then
+    echo "FAIL: chart rendered with invalid loginBanner.enabled=yes" >&2
+    exit 1
+  fi
+  if helm template guardian charts/guardian \
+    --set hostname=guardian.example.gov \
+    --set tls.issuerRef.name=letsencrypt-prod \
+    --set secrets.guardianCredentialExistingSecret=guardian-credential \
+    --set loginBanner.enabled=true \
+    --set "loginBanner.title=   " >/dev/null 2>&1; then
+    echo "FAIL: chart rendered with whitespace-only loginBanner.title" >&2
+    exit 1
+  fi
+  if helm template guardian charts/guardian \
+    --set hostname=guardian.example.gov \
+    --set tls.issuerRef.name=letsencrypt-prod \
+    --set secrets.guardianCredentialExistingSecret=guardian-credential \
+    --set mode=brokered \
+    --set brokered.idpIssuer=https://idp.example.gov \
+    --set brokered.idpAuthUrl=https://idp.example.gov/auth \
+    --set brokered.idpTokenUrl=https://idp.example.gov/token \
+    --set brokered.idpJwksUrl=https://idp.example.gov/jwks \
+    --set brokered.idpClientId=guardian \
+    --set brokered.idpClientSecret=secret \
+    --set brokered.groupAdmin="" >/dev/null 2>&1; then
+    echo "FAIL: chart rendered with empty brokered.groupAdmin" >&2
+    exit 1
+  fi
+  if helm template guardian charts/guardian \
+    --set hostname=203.0.113.10 \
+    --set tls.issuerRef.name=internal-ca \
+    --set secrets.guardianCredentialExistingSecret=guardian-credential \
+    --set ingress.enabled=true >/dev/null 2>&1; then
+    echo "FAIL: chart rendered with IP-literal hostname and ingress.enabled=true" >&2
+    exit 1
+  fi
+  if helm template guardian charts/guardian \
+    --set hostname=203.0.113.10 \
+    --set tls.issuerRef.name=internal-ca \
+    --set secrets.guardianCredentialExistingSecret=guardian-credential \
+    --set cloudflared.enabled=true \
+    --set cloudflared.tokenExistingSecret=cf-token >/dev/null 2>&1; then
+    echo "FAIL: chart rendered with IP-literal hostname and cloudflared.enabled=true" >&2
+    exit 1
+  fi
+  if helm template guardian charts/guardian \
+    --set hostname=guardian.example.gov \
+    --set tls.issuerRef.name=letsencrypt-prod \
+    --set secrets.guardianCredentialExistingSecret=guardian-credential \
+    --set mode=brokered \
+    --set brokered.idpIssuer=https://idp.example.gov \
+    --set brokered.idpAuthUrl=https://idp.example.gov/auth \
+    --set brokered.idpTokenUrl=https://idp.example.gov/token \
+    --set brokered.idpJwksUrl=https://idp.example.gov/jwks \
+    --set brokered.idpClientId=guardian \
+    --set brokered.idpClientSecret=secret \
+    --set-string "brokered.idpDisplayName=\${AGENCY_IDP_CLIENT_SECRET}" >/dev/null 2>&1; then
+    echo "FAIL: chart rendered with \${AGENCY_IDP_CLIENT_SECRET} in brokered.idpDisplayName" >&2
+    exit 1
+  fi
+  if helm template guardian charts/guardian \
+    --set hostname=guardian.example.gov \
+    --set tls.issuerRef.name=letsencrypt-prod \
+    --set secrets.guardianCredentialExistingSecret=guardian-credential \
+    --set-string "loginBanner.title=\${KC_APP_CLIENT_SECRET}" >/dev/null 2>&1; then
+    echo "FAIL: chart rendered with \${KC_APP_CLIENT_SECRET} in loginBanner.title" >&2
+    exit 1
+  fi
   echo "helm-check: required-value guards ok"
 
   helm template guardian charts/guardian \
@@ -140,9 +212,16 @@ docker run --rm -v "${REPO}:/repo:ro" -v "${WORK}:/out" -w /repo --entrypoint sh
     --set tls.issuerRef.name=internal-ca \
     --set secrets.guardianCredentialExistingSecret=guardian-credential \
     -s templates/cert-manager.yaml > /out/ip-v6.yaml
+
+  helm template guardian charts/guardian \
+    --set hostname=guardian.example.gov \
+    --set tls.issuerRef.name=letsencrypt-prod \
+    --set image.nodeBase=guardian/node-fips:24.24.0 \
+    --set secrets.guardianCredentialExistingSecret=guardian-credential \
+    -s templates/app.yaml > /out/app-fips.yaml
 '
 
-docker run --rm -i -v "${WORK}:/out:ro" "$PY_IMAGE" python3 - <<'PY'
+docker run --rm -i -v "${WORK}:/out:ro" -v "${REPO}:/repo:ro" "$PY_IMAGE" python3 - <<'PY'
 import base64, json, re
 
 public_ca_vols = {"internal-ca", "otlp-ca", "origin-ca"}
@@ -623,6 +702,24 @@ for comp in ("keycloak", "api"):
     assert re.search(r"name: KC_BOOTSTRAP_ADMIN_USERNAME\n\s+value: \"custom-kc-admin\"", comp_docs[0]), (
         f"{comp} missing KC_BOOTSTRAP_ADMIN_USERNAME=custom-kc-admin"
     )
+
+# app Deployment renders NODE_BASE (default and overridden via image.nodeBase).
+app_docs = [
+    d for d in raw.split("\n---\n")
+    if re.search(r"^kind:\s*Deployment", d, re.M)
+    and re.search(r"  name: guardian-app$", d, re.M)
+]
+assert len(app_docs) == 1, f"expected 1 workload for app, got {len(app_docs)}"
+assert re.search(r'name: NODE_BASE\n\s+value: "node:26-trixie-slim"', app_docs[0]), (
+    "app Deployment missing default NODE_BASE=node:26-trixie-slim"
+)
+assert app_docs[0].count("path: /login") == 2, (
+    "app Deployment readinessProbe and livenessProbe must target /login directly"
+)
+app_fips = open("/out/app-fips.yaml", encoding="utf-8").read()
+assert re.search(r'name: NODE_BASE\n\s+value: "guardian/node-fips:24\.24\.0"', app_fips), (
+    "app Deployment did not render overridden NODE_BASE=guardian/node-fips:24.24.0"
+)
 
 # guardian_seal_key must decode to exact 32-byte AES-256-GCM key.
 m_key = re.search(r"  guardian_seal_key: \"([^\"]+)\"", raw)
@@ -1142,4 +1239,108 @@ for label, mutated in bad_np_cases:
 
 assert not unrejected, f"ports parser failed to reject: {unrejected}"
 print("helm-check: cloudflared NetworkPolicy ports parser negative self-tests ok")
+
+# 7. Verify guardian.profileDefaults in _helpers.tpl matches profiles/*.env exactly.
+helpers_text = open("/repo/charts/guardian/templates/_helpers.tpl", encoding="utf-8").read()
+m_prof = re.search(
+    r'\{\{- define "guardian\.profileDefaults" -\}\}(.*?)\{\{- end \}\}',
+    helpers_text,
+    re.S,
+)
+assert m_prof, "guardian.profileDefaults not found in _helpers.tpl"
+prof_body = m_prof.group(1)
+parts = re.split(r'\{\{- (?:if eq \.Values\.profile "([^"]+)"|else if eq \.Values\.profile "([^"]+)"|else) -\}\}', prof_body)
+# parts: [preamble, 'us-dod', None, block1, None, 'au-ism', block2, None, None, block3]
+profile_blocks = {}
+idx = 1
+while idx < len(parts):
+    name = parts[idx] or parts[idx + 1] or "uk-mod"
+    block = parts[idx + 2]
+    kv = {}
+    for line in block.splitlines():
+        line = line.strip()
+        if not line or line.startswith("{{-"):
+            continue
+        k, v = line.split(": ", 1)
+        assert v.startswith('"') and v.endswith('"'), f"expected quoted value in profileDefaults: {line!r}"
+        kv[k] = json.loads(v)
+    profile_blocks[name] = kv
+    idx += 3
+
+assert set(profile_blocks.keys()) == {"us-dod", "au-ism", "uk-mod"}, f"unexpected profiles: {profile_blocks.keys()}"
+env_to_tpl = {
+    "KC_SSO_IDLE_TIMEOUT": "ssoIdleTimeout",
+    "KC_SSO_MAX_LIFESPAN": "ssoMaxLifespan",
+    "KC_PASSWORD_MIN_LENGTH": "passwordMinLength",
+    "KC_PASSWORD_HISTORY": "passwordHistory",
+    "KC_PASSWORD_MAX_AGE_DAYS": "passwordMaxAgeDays",
+    "KC_LOGIN_FAILURE_FACTOR": "loginFailureFactor",
+    "KC_EVENTS_EXPIRATION": "eventsExpiration",
+    "GUARDIAN_LOGIN_BANNER_ENABLED": "bannerEnabled",
+    "GUARDIAN_LOGIN_BANNER_TITLE": "bannerTitle",
+    "GUARDIAN_LOGIN_BANNER_TEXT": "bannerText",
+}
+for prof_name in ("us-dod", "au-ism", "uk-mod"):
+    env_map = {}
+    for raw_line in open(f"/repo/profiles/{prof_name}.env", encoding="utf-8").read().splitlines():
+        s = raw_line.strip()
+        if not s or s.startswith("#"):
+            continue
+        k, v = s.split("=", 1)
+        if v.startswith('"') and v.endswith('"'):
+            v = v[1:-1]
+        env_map[k] = v
+    for env_k, tpl_k in env_to_tpl.items():
+        assert env_k in env_map, f"profiles/{prof_name}.env missing {env_k}"
+        got = profile_blocks[prof_name].get(tpl_k)
+        assert got == env_map[env_k], (
+            f"profile {prof_name} mismatch for {env_k}/{tpl_k}: _helpers.tpl={got!r} != env={env_map[env_k]!r}"
+        )
+print("helm-check: guardian.profileDefaults parity with profiles/*.env ok")
+
+# 8. Extract and verify prepare-tls-and-realm secret substitution from brokered.yaml.
+import os, subprocess, tempfile
+brokered_raw = open("/out/brokered.yaml", encoding="utf-8").read()
+m_init = re.search(
+    r"              json_escape\(\) \{\n(.*?)              chmod 0400 \"\$out_file\"",
+    brokered_raw,
+    re.S,
+)
+assert m_init, "prepare-tls-and-realm substitution block not found in brokered.yaml"
+sub_script = "\n".join(line[14:] for line in m_init.group(0).splitlines())
+with tempfile.TemporaryDirectory() as td:
+    os.makedirs(f"{td}/secrets")
+    os.makedirs(f"{td}/realm-template")
+    os.makedirs(f"{td}/import-available")
+    open(f"{td}/secrets/keycloak_app_client_secret", "w").write('app-"${KC_ACCOUNTS_CLIENT_SECRET}"')
+    open(f"{td}/secrets/keycloak_accounts_client_secret", "w").write("acct-secret")
+    open(f"{td}/secrets/keycloak_audit_client_secret", "w").write("audit-secret")
+    open(f"{td}/secrets/keycloak_service_accounts_client_secret", "w").write("sa-secret")
+    open(f"{td}/secrets/agency_idp_client_secret", "w").write("idp-secret")
+    open(f"{td}/realm-template/brokered.json", "w").write(json.dumps({
+        "displayName": "${AGENCY_IDP_CLIENT_SECRET}",
+        "clientSecret": "${AGENCY_IDP_CLIENT_SECRET}",
+        "clients": [
+            {"id": "app", "secret": "${KC_APP_CLIENT_SECRET}"},
+            {"id": "accounts", "secret": "${KC_ACCOUNTS_CLIENT_SECRET}"},
+            {"id": "audit", "secret": "${KC_AUDIT_CLIENT_SECRET}"},
+            {"id": "sa", "secret": "${KC_SERVICE_ACCOUNTS_CLIENT_SECRET}"},
+        ],
+    }, indent=2) + "\n")
+    patched = (
+        sub_script
+        .replace("/run/secrets", f"{td}/secrets")
+        .replace("/realm-template", f"{td}/realm-template")
+        .replace("/opt/keycloak/data/import-available", f"{td}/import-available")
+    )
+    res = subprocess.run(["bash", "-euo", "pipefail", "-c", patched], capture_output=True, text=True)
+    assert res.returncode == 0, f"prepare-tls-and-realm substitution failed: {res.stderr}"
+    rendered_realm = json.load(open(f"{td}/import-available/brokered.json", encoding="utf-8"))
+    assert rendered_realm["displayName"] == "${AGENCY_IDP_CLIENT_SECRET}", "non-secret field expanded secret placeholder!"
+    assert rendered_realm["clientSecret"] == "idp-secret"
+    assert rendered_realm["clients"][0]["secret"] == 'app-"${KC_ACCOUNTS_CLIENT_SECRET}"', "cross-secret expansion occurred!"
+    assert rendered_realm["clients"][1]["secret"] == "acct-secret"
+    assert rendered_realm["clients"][2]["secret"] == "audit-secret"
+    assert rendered_realm["clients"][3]["secret"] == "sa-secret"
+print("helm-check: prepare-tls-and-realm single-pass secret substitution ok")
 PY

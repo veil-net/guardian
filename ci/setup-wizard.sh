@@ -1130,6 +1130,64 @@ PY
   ok "--no-start upgrade from a pre-admin-cli realm warns with ADMIN_CLI_BY_HAND once and stays quiet on re-run"
 }
 
+# ---------------------------------------------------------------------------
+# Case 23: validate_credential_file rejects boolean formatVersion,
+# timezone-naive notAfter/severedAt, and truthy non-string severedAt cleanly
+# (no Python TypeError/AttributeError).
+# ---------------------------------------------------------------------------
+test_credential_rejects_bool_format_version_and_naive_timestamps() {
+  local dir="$WORK/cred-validation" out="" rc=0
+  run_first_install "$dir" "credval.example.gov" || return
+
+  python3 - "$ROOT/ci/tree/guardian.credentials" "$WORK" <<'PY'
+import base64, json, sys
+raw = open(sys.argv[1], "r", encoding="utf-8").read().strip()
+base = json.loads(raw if raw.startswith("{") else base64.b64decode("".join(raw.split())).decode("utf-8"))
+
+def write_cred(name, patch):
+    doc = dict(base)
+    doc.update(patch)
+    b64 = base64.b64encode(json.dumps(doc).encode("utf-8")).decode("ascii")
+    open(f"{sys.argv[2]}/{name}.credentials", "w", encoding="utf-8").write(b64)
+
+write_cred("bool-ver", {"formatVersion": True})
+write_cred("naive-notafter", {"notAfter": "2036-11-01T00:00:00"})
+write_cred("naive-severed", {"severedAt": "2036-11-01T00:00:00"})
+write_cred("nonstring-severed", {"severedAt": 12345})
+PY
+
+  local sub_fail=0
+  rc=0
+  out="$(PATH="$WORK/bin:$PATH" bash "$dir/setup.sh" \
+    --no-start --non-interactive --credential "$WORK/bool-ver.credentials" 2>&1)" || rc=$?
+  if [ "$rc" -eq 0 ] || [ "$rc" -eq 99 ] || ! grep -qF "format version True" <<<"$out"; then
+    fail "boolean formatVersion=true was not rejected cleanly (rc=$rc): $(tail -n 5 <<<"$out")"
+    sub_fail=1
+  fi
+
+  for name in naive-notafter naive-severed; do
+    rc=0
+    out="$(PATH="$WORK/bin:$PATH" bash "$dir/setup.sh" \
+      --no-start --non-interactive --credential "$WORK/${name}.credentials" 2>&1)" || rc=$?
+    if [ "$rc" -eq 0 ] || [ "$rc" -eq 99 ] || grep -qE "Traceback|TypeError" <<<"$out" || ! grep -qi "timezone" <<<"$out"; then
+      fail "${name} was not rejected cleanly with a timezone error (rc=$rc): $(tail -n 6 <<<"$out")"
+      sub_fail=1
+    fi
+  done
+
+  rc=0
+  out="$(PATH="$WORK/bin:$PATH" bash "$dir/setup.sh" \
+    --no-start --non-interactive --credential "$WORK/nonstring-severed.credentials" 2>&1)" || rc=$?
+  if [ "$rc" -eq 0 ] || [ "$rc" -eq 99 ] || grep -qE "Traceback|AttributeError" <<<"$out" || ! grep -qF "not a timestamp" <<<"$out"; then
+    fail "non-string severedAt=12345 was not rejected cleanly with 'not a timestamp' (rc=$rc): $(tail -n 6 <<<"$out")"
+    sub_fail=1
+  fi
+
+  if [ "$sub_fail" -eq 0 ]; then
+    ok "validate_credential_file rejects boolean formatVersion, offset-naive notAfter/severedAt, and non-string severedAt cleanly"
+  fi
+}
+
 if [ "$#" -gt 0 ]; then
   for t in "$@"; do "$t"; done
   [ "$failed" -eq 0 ] || { echo "setup-wizard: FAILED" >&2; exit 1; }
@@ -1158,6 +1216,7 @@ test_acme_says_host_ip_dropped
 test_update_cloudflare_steps_after_tls_repair
 test_host_ip_dropped_names_dns_host
 test_legacy_tier_credential_and_admin_cli_upgrade
+test_credential_rejects_bool_format_version_and_naive_timestamps
 
 [ "$failed" -eq 0 ] || { echo "setup-wizard: FAILED" >&2; exit 1; }
 echo "setup-wizard: all standalone installer, wizard, and update-mode checks passed"

@@ -26,7 +26,7 @@ import {
   type DataACLPolicySpec,
 } from '../anchor/gen/anchor/v1/node';
 import type { Actor } from '../common/actor';
-import { decodeCursor, encodeCursor } from '../common/paging';
+import { checkPeriod, decodeCursor, encodeCursor } from '../common/paging';
 import { KeyedTurns } from '../common/turns';
 import {
   DRIZZLE,
@@ -48,6 +48,7 @@ import {
   PrometheusClient,
 } from '../observability/prometheus.client';
 import { nodesMatcher } from '../observability/promql';
+import { collectPolicySpecTaints } from '../policies/policies.dto';
 import {
   isMissingWirePolicyError,
   runWireAction,
@@ -57,10 +58,10 @@ import {
   controlError,
 } from '../realm-control/control.errors';
 import { ControlEventsService } from '../realm-control/control-events.service';
+import { parseFutureNotAfter } from '../realm-control/realm-control.controller';
 import { scrubBindings } from '../realm-control/realm-control.service';
 import { toNanos as dateToNanos } from '../realm/realm.chain';
 import {
-  collectDataAclTaints,
   DATA_OP_MASK,
   MAX_DATA_FREEZE_TTL_MS,
   toDataAclView,
@@ -779,11 +780,8 @@ export class DataNodesService {
       throw new BadRequestException(checked.error ?? 'Invalid ACL spec.');
     }
     const spec = checked.spec;
-    const sensitive = collectDataAclTaints(spec);
-    const notAfter = dto.notAfter ? new Date(dto.notAfter) : null;
-    if (notAfter && notAfter.getTime() <= Date.now()) {
-      throw new BadRequestException('notAfter must be in the future.');
-    }
+    const sensitive = collectPolicySpecTaints('data-acl', spec);
+    const notAfter = parseFutureNotAfter(dto.notAfter, 'data ACL');
     const targetKey = spec.bucket;
 
     return this.turns.run(`${realmId}:data-acl:${targetKey}`, async () => {
@@ -880,6 +878,7 @@ export class DataNodesService {
     dto: UpdateDataAclDto,
     actor: Actor,
     includeTaints: boolean,
+    expectedUpdatedAt?: Date,
   ): Promise<DataAclView> {
     const loaded = await this.findPolicy(realmId, aclId, 'data-acl');
     if (!loaded || loaded.status === 'deleted') {
@@ -893,6 +892,15 @@ export class DataNodesService {
         const existing = await this.findPolicy(realmId, aclId, 'data-acl');
         if (!existing || existing.status === 'deleted') {
           throw new NotFoundException('Data ACL not found.');
+        }
+        if (
+          expectedUpdatedAt &&
+          existing.updatedAt instanceof Date &&
+          existing.updatedAt.getTime() !== expectedUpdatedAt.getTime()
+        ) {
+          throw new ConflictException(
+            'Data ACL changed concurrently; please refresh and retry.',
+          );
         }
         if (
           existing.status === 'expired' ||
@@ -925,17 +933,12 @@ export class DataNodesService {
         const nextNotAfter =
           dto.notAfter === undefined
             ? existing.notAfter
-            : dto.notAfter === null
-              ? null
-              : new Date(dto.notAfter);
-        if (nextNotAfter && nextNotAfter.getTime() <= Date.now()) {
-          throw new BadRequestException('notAfter must be in the future.');
-        }
+            : parseFutureNotAfter(dto.notAfter, 'data ACL');
 
         const sensitive = [
           ...new Set([
-            ...collectDataAclTaints(existing.spec),
-            ...collectDataAclTaints(nextSpec),
+            ...collectPolicySpecTaints('data-acl', existing.spec),
+            ...collectPolicySpecTaints('data-acl', nextSpec),
           ]),
         ];
 
@@ -1026,6 +1029,7 @@ export class DataNodesService {
     realmId: string,
     aclId: string,
     actor: Actor,
+    expectedUpdatedAt?: Date,
   ): Promise<{ id: string; status: 'deleted'; reached: number }> {
     const loaded = await this.findPolicy(realmId, aclId, 'data-acl');
     if (!loaded || loaded.status === 'deleted') {
@@ -1039,7 +1043,16 @@ export class DataNodesService {
         if (!existing || existing.status === 'deleted') {
           throw new NotFoundException('Data ACL not found.');
         }
-        const sensitive = collectDataAclTaints(existing.spec);
+        if (
+          expectedUpdatedAt &&
+          existing.updatedAt instanceof Date &&
+          existing.updatedAt.getTime() !== expectedUpdatedAt.getTime()
+        ) {
+          throw new ConflictException(
+            'Data ACL changed concurrently; please reload and retry.',
+          );
+        }
+        const sensitive = collectPolicySpecTaints('data-acl', existing.spec);
         let reached = 0;
         if (existing.status === 'active' && !isPast(existing.notAfter)) {
           reached = await runWireAction({
@@ -1169,7 +1182,10 @@ export class DataNodesService {
       acls.find((a) => a.bucket === '');
     const hasTaintInput =
       (dto.callerTaints?.length ?? 0) > 0 ||
-      Boolean(effectiveAcl && collectDataAclTaints(effectiveAcl).length > 0);
+      Boolean(
+        effectiveAcl &&
+        collectPolicySpecTaints('data-acl', effectiveAcl).length > 0,
+      );
     if (hasTaintInput && !includeTaints) {
       throw new ForbiddenException(
         'Simulating taint-bearing data ACLs requires data-nodes:write operator access.',
@@ -1259,7 +1275,7 @@ export class DataNodesService {
       }
     }
 
-    const notAfter = dto.notAfter ? new Date(dto.notAfter) : null;
+    const notAfter = parseFutureNotAfter(dto.notAfter, 'data freeze');
     const mustBound =
       Boolean(suspect) || Boolean(decoyBucket) || opts.requireBoundedTtl;
     if (mustBound && !notAfter) {
@@ -1267,14 +1283,12 @@ export class DataNodesService {
         'A bounded future notAfter is required for suspect freezes, decoy redirects, and service-account calls.',
       );
     }
-    if (notAfter) {
-      const delta = notAfter.getTime() - Date.now();
-      if (delta <= 0) {
-        throw new BadRequestException('notAfter must be in the future.');
-      }
-      if (mustBound && delta > MAX_DATA_FREEZE_TTL_MS) {
-        throw new BadRequestException('Freeze TTL must not exceed 7 days.');
-      }
+    if (
+      notAfter &&
+      mustBound &&
+      notAfter.getTime() - Date.now() > MAX_DATA_FREEZE_TTL_MS
+    ) {
+      throw new BadRequestException('Freeze TTL must not exceed 7 days.');
     }
 
     const spec: DataFreezeSpec = { id, bucket, suspect, reason, decoyBucket };
@@ -1530,9 +1544,11 @@ export class DataNodesService {
     if (query.callerAnchorId) {
       conds.push(eq(dataOpRecords.callerAnchorId, query.callerAnchorId));
     }
-    if (query.from)
-      conds.push(gte(dataOpRecords.observedAt, new Date(query.from)));
-    if (query.to) conds.push(lte(dataOpRecords.observedAt, new Date(query.to)));
+    const from = query.from ? new Date(query.from) : undefined;
+    const to = query.to ? new Date(query.to) : undefined;
+    checkPeriod({ from, to });
+    if (from) conds.push(gte(dataOpRecords.observedAt, from));
+    if (to) conds.push(lte(dataOpRecords.observedAt, to));
 
     if (query.cursor) {
       const cur = decodeCursor(query.cursor);
@@ -1727,7 +1743,7 @@ export class DataNodesService {
         if (checked.error || !checked.spec) return null;
         return {
           spec: checked.spec,
-          sensitive: collectDataAclTaints(checked.spec),
+          sensitive: collectPolicySpecTaints('data-acl', checked.spec),
         };
       },
       publish: (client, spec, notAfter) =>

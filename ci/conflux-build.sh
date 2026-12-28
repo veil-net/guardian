@@ -7,10 +7,12 @@
 #                                                    exit 3, writing nothing, when none is kept
 #
 # The conflux the system suite runs, on its machines and in the API image (setup.sh's local
-# conflux), around the dev-latest anchor pair ci/anchor-pair.sh fetched from
-# veil-net/anchor-public-releases: this builds conflux at the commit its release for the channel was
-# built from, embedding that exact verified pair so unit, e2e, and system suites exercise the
-# exact dev-latest anchord and lockdown anchorctl without rebuilding anchor from source.
+# conflux), around the selected channel's anchor pair (`ci/anchor-pair.sh` defaults to
+# `dev-latest`; pass `--channel latest` for production, as `ci.yml` does by default) fetched
+# from veil-net/anchor-public-releases: this builds conflux at the
+# commit its release for the channel was built from, embedding that exact verified pair so unit,
+# e2e, and system suites exercise the exact anchord and lockdown anchorctl without rebuilding
+# anchor from source.
 #
 # Built with conflux's own `make build`, in Go's image at the version conflux's go.mod names,
 # into CONFLUX_SRC's anchor/bin and bin/, both gitignored there: bin/conflux is where the API's

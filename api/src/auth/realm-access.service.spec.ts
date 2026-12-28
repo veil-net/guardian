@@ -290,6 +290,32 @@ describe('RealmAccessService', () => {
     await expect(svc.serviceAccountBound(both, 'read')).resolves.toBeNull();
   });
 
+  it('gives a dual-role scoped manager + auditor all-realms read scope while keeping humanRealmScope and write scope scoped', async () => {
+    const both: GuardianPrincipal = {
+      subject: 'u-both',
+      roles: [GuardianRole.Manager, GuardianRole.Auditor, GuardianRole.User],
+    };
+    const svc = new RealmAccessService(
+      fakeDb([
+        [{ realmScope: 'specific' }], // humanRealmScope -> managerRealmScope
+        [{ realmScope: 'specific' }], // assertAllRealms(write) -> isScopedManager
+        [{ realmScope: 'specific' }], // assertRealmAccess(operator) -> managerRealmScope
+        [], // assertRealmAccess(operator) -> realmMembers lookup
+      ]) as never,
+    );
+
+    await expect(svc.humanRealmScope(both)).resolves.toBe('specific');
+    await expect(svc.readableRealmIds(both)).resolves.toBeNull();
+    await expect(svc.assertAllRealms(both)).resolves.toBeUndefined();
+    // Write-level deployment-wide and per-realm access still respect the manager's scoped allocation.
+    await expect(svc.assertAllRealms(both, undefined, 'write')).rejects.toThrow(
+      ForbiddenException,
+    );
+    await expect(
+      svc.assertRealmAccess('sub-other', both, 'operator'),
+    ).rejects.toThrow(NotFoundException);
+  });
+
   it('lets every person who reads the Audit product read it whole, a scoped manager too; a service account needs every realm', async () => {
     const svc = new RealmAccessService(fakeDb([]) as never);
     await expect(svc.assertStackReader(manager)).resolves.toBeUndefined();
@@ -489,18 +515,6 @@ describe('RealmAccessService, its reads of nodes', () => {
     pg.reset();
     await svc().managedPeople(manager);
     expect(nodesRead()[0].text).not.toMatch(/"nodes"."id" <>/);
-  });
-
-  it('asks whether someone runs an active node besides one, in any realm', async () => {
-    await svc().runsNodeBesides('u-user-1', 'node-1');
-    const [read] = nodesRead();
-    expect(read.text).toMatch(/"nodes"."owner_subject" = \$\d+/);
-    expect(read.text).toMatch(/"nodes"."status" = \$\d+/);
-    expect(read.text).toMatch(/"nodes"."id" <> \$\d+/);
-    expect(read.text).not.toMatch(/"realms"/);
-    expect(read.values).toEqual(
-      expect.arrayContaining(['u-user-1', 'active', 'node-1']),
-    );
   });
 
   it('reads the realms of someone’s running nodes for their agent, and of any for them', async () => {

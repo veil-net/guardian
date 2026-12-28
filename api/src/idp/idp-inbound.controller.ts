@@ -10,9 +10,12 @@ import {
   Req,
   UnauthorizedException,
 } from '@nestjs/common';
+import { Throttle } from '@nestjs/throttler';
 import type { Request } from 'express';
 
 import { Public } from '../auth/decorators';
+import { sourceAddrOf } from '../common/actor';
+import { IDP_INBOUND_THROTTLE } from '../common/throttle';
 import { WorkloadCommissionDto, WorkloadRenewDto } from './idp.dto';
 import { IdpEventsService } from './idp-events.service';
 import { IdpService } from './idp.service';
@@ -31,6 +34,7 @@ function assertPlainObject(body: unknown): Record<string, unknown> {
  * handler refuses with 503 when `GUARDIAN_IDP_CONNECTORS=off`.
  */
 @Public()
+@Throttle(IDP_INBOUND_THROTTLE)
 @Controller()
 export class IdpInboundController {
   constructor(
@@ -117,6 +121,6 @@ export class IdpInboundController {
     @Body() body: WorkloadRenewDto,
   ) {
     this.idp.assertEnabled();
-    return this.workload.renew(authHeader, body, req.ip ?? null);
+    return this.workload.renew(authHeader, body, sourceAddrOf(req));
   }
 }

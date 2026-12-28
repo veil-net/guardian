@@ -2,7 +2,7 @@ import {
   Global,
   Logger,
   Module,
-  type OnModuleDestroy,
+  type OnApplicationShutdown,
   type OnModuleInit,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
@@ -174,7 +174,7 @@ export function guardPool(pool: Pool, logger: Pick<Logger, 'error'>): Pool {
   ],
   exports: [PG_POOL, DRIZZLE],
 })
-export class DatabaseModule implements OnModuleInit, OnModuleDestroy {
+export class DatabaseModule implements OnModuleInit, OnApplicationShutdown {
   private readonly logger = new Logger(DatabaseModule.name);
 
   constructor(private readonly moduleRef: ModuleRef) {}
@@ -206,8 +206,12 @@ export class DatabaseModule implements OnModuleInit, OnModuleDestroy {
     this.logger.log('Schema is up to date');
   }
 
-  /** Drains the pool on shutdown so in-flight queries finish cleanly. */
-  async onModuleDestroy() {
+  /**
+   * Drains the pool on application shutdown — after every module's
+   * `onModuleDestroy` hook and HTTP `dispose()` have completed — so in-flight
+   * requests and background turns finish cleanly before the pool closes.
+   */
+  async onApplicationShutdown() {
     const pool = this.moduleRef.get<Pool>(PG_POOL, { strict: false });
     await pool?.end();
   }

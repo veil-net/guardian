@@ -7,8 +7,9 @@ import {
 } from '../guardian/guardian.credential';
 
 /**
- * What every test that needs a real `anchord` runs on: the `dev-latest` anchor
- * pair fetched from `veil-net/anchor-public-releases` (`ci/anchor-pair.sh`), and a
+ * What every test that needs a real `anchord` runs on: the selected channel's
+ * anchor pair (`latest` or `dev-latest`) fetched from
+ * `veil-net/anchor-public-releases` (`ci/anchor-pair.sh`), and a
  * delegated offline guardian realm credential (`GUARDIAN_TEST_CREDENTIAL` in
  * CI via `GUARDIAN_DEV_TEST_CREDENTIAL`, falling back to the committed
  * `ci/tree/guardian.credentials` fixture for custom-pin local builds).
@@ -27,8 +28,8 @@ export const ROOT = join(__dirname, '..', '..', '..');
 
 /**
  * The pinned pair the specs run, fetched by CI from `veil-net/anchor-public-releases`
- * (`dev-latest`, `ci/anchor-pair.sh`). Not what a deployment runs: its API
- * image takes the pair out of conflux (`src/conflux/`).
+ * (for the selected channel, via `ci/anchor-pair.sh`). Not what a deployment runs:
+ * its API image takes the pair out of conflux (`src/conflux/`).
  */
 export const PINNED_BIN = join(ROOT, 'bin');
 export const PINNED_ANCHORD = join(PINNED_BIN, 'anchord-linux-amd64');
@@ -58,8 +59,9 @@ export function givenCredential(): GivenCredential {
 
   if (!existsSync(PINNED_ANCHORD)) {
     throw new Error(
-      `No pinned anchord at ${PINNED_ANCHORD}. Fetch anchor's dev-latest pair ` +
-        'from veil-net/anchor-public-releases: ci/anchor-pair.sh bin (docs/ci.md).',
+      `No pinned anchord at ${PINNED_ANCHORD}. Fetch the selected channel's ` +
+        'anchor pair from veil-net/anchor-public-releases: ' +
+        'ci/anchor-pair.sh --channel <latest|dev-latest> bin (docs/ci.md).',
     );
   }
   if (!existsSync(CREDENTIAL_PATH)) {

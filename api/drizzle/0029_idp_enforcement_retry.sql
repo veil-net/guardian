@@ -1,0 +1,2 @@
+ALTER TABLE "idp_identity_links" ADD COLUMN "revocation_enforcement_pending" boolean DEFAULT false NOT NULL;--> statement-breakpoint
+ALTER TABLE "idp_identity_links" ADD COLUMN "posture_enforcement_pending" boolean DEFAULT false NOT NULL;

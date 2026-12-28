@@ -98,7 +98,7 @@ import {
   type ApiDataOpKind,
   type ApiDataSimulationResult,
 } from "@/lib/guardian/data"
-import { ftime, short } from "@/lib/guardian/format"
+import { ftime, getNow, short } from "@/lib/guardian/format"
 import { toneBadge } from "@/lib/guardian/tone"
 
 type FilterKind = "all" | "protected" | "unprotected" | "locked" | "canary"
@@ -612,7 +612,11 @@ function BucketSheet({
                   <FieldLabel htmlFor="edit-res">Resilience note</FieldLabel>
                   <Input id="edit-res" value={resNote} onChange={(e) => setResNote(e.target.value)} />
                 </Field>
-                {update.error && <p className="text-destructive text-sm">{update.error.message}</p>}
+                {update.error && (
+                  <p role="alert" className="text-destructive text-sm">
+                    {update.error.message}
+                  </p>
+                )}
                 <div className="flex gap-2">
                   <Button type="submit" size="sm" disabled={update.isPending}>
                     Save
@@ -1261,7 +1265,7 @@ function LockBucketDialog({
   const [confirmName, setConfirmName] = React.useState("")
   const [localError, setLocalError] = React.useState<string | null>(null)
 
-  const realmNodes = g.nodes.filter((n) => n.realm === realmId && n.status === "active")
+  const realmNodes = g.nodes.filter((n) => n.realm === realmId && n.status === "active" && !n.observer)
   const decoyOptions = allBuckets.filter((b) => b.name !== bucketName)
 
   const submit = (e: React.FormEvent) => {
@@ -1282,7 +1286,7 @@ function LockBucketDialog({
     const notAfter =
       mode === "worm" && indefinite
         ? null
-        : new Date(Date.now() + ttlMinutes * 60_000).toISOString()
+        : new Date(getNow() + ttlMinutes * 60_000).toISOString()
     create.mutate(
       {
         bucket: bucketName,
@@ -1438,7 +1442,7 @@ function SimulateAccessDialog({
 }) {
   const g = useConsole()
   const sim = useSimulateDataAcl(realmId)
-  const realmNodes = g.nodes.filter((n) => n.realm === realmId)
+  const realmNodes = g.nodes.filter((n) => n.realm === realmId && !n.observer)
   const [bucket, setBucket] = React.useState(initialBucket)
   const effectiveBucket = bucket || initialBucket || buckets[0]?.name || ""
   const [callerAnchorId, setCallerAnchorId] = React.useState(realmNodes[0]?.anchor ?? "")

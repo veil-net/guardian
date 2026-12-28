@@ -14,7 +14,6 @@ import { DRIZZLE, type Database } from '../database/database.module';
 import {
   dataBuckets,
   idpIdentityLinks,
-  idpPolicyMappings,
   jitGrants,
   type IdpConnectorRow,
   type IdpPostureState,
@@ -41,7 +40,7 @@ const MAX_SCIM_STR_LEN = 256;
 const WEBHOOK_REPLAY_WINDOW_MS = 5 * 60 * 1000;
 const MAX_SEEN_DELIVERIES = 2048;
 
-/** Strips control characters and clamps reason to at most 256 UTF-8 bytes. */
+/** Strips control characters and clamps reason to at most 256 UTF-8 bytes on code-point boundaries. */
 function sanitizeReason(raw: unknown, fallback: string): string {
   const base =
     typeof raw === 'string' && raw.trim()
@@ -50,9 +49,15 @@ function sanitizeReason(raw: unknown, fallback: string): string {
           .replace(/[\x00-\x1f\x7f]+/g, ' ')
           .trim()
       : fallback;
-  let out = base;
-  while (Buffer.byteLength(out, 'utf8') > 256) {
-    out = out.slice(0, -1);
+  if (Buffer.byteLength(base, 'utf8') <= 256) return base || fallback;
+  let bytes = 0;
+  let out = '';
+  for (const ch of base) {
+    const cp = ch.codePointAt(0)!;
+    const chBytes = cp <= 0x7f ? 1 : cp <= 0x7ff ? 2 : cp <= 0xffff ? 3 : 4;
+    if (bytes + chBytes > 256) break;
+    out += ch;
+    bytes += chBytes;
   }
   return out || fallback;
 }
@@ -197,44 +202,45 @@ export class IdpEventsService {
     const now = new Date();
     let triggeredActions = 0;
     for (const link of matched) {
+      let nextRevocationPending = link.revocationEnforcementPending;
+      if (hasActive) {
+        if (disabled) {
+          if (!link.userDisabled || link.revocationEnforcementPending) {
+            const doneSteps = await this.applyRevocation(
+              connector,
+              link.realmId,
+              link.nodeId,
+              'SCIM user deactivated',
+            );
+            const required = connector.autoBlockOnRevoke
+              ? 'block'
+              : 'quarantine';
+            const revoked = doneSteps.includes(required);
+            nextRevocationPending = !revoked;
+            if (revoked) triggeredActions++;
+          }
+        } else {
+          nextRevocationPending = false;
+        }
+      }
+
       const updatePatch: Partial<typeof idpIdentityLinks.$inferInsert> = {
         lastVerifiedAt: now,
         updatedAt: now,
       };
       if (upn !== null) updatePatch.upn = upn;
       if (groups !== undefined) updatePatch.groups = groups;
-      if (hasActive) updatePatch.userDisabled = disabled;
+      if (hasActive) {
+        updatePatch.userDisabled = disabled;
+        updatePatch.revocationEnforcementPending = nextRevocationPending;
+      }
 
       await this.db
         .update(idpIdentityLinks)
         .set(updatePatch)
         .where(eq(idpIdentityLinks.id, link.id));
-
-      if (hasActive && disabled && !link.userDisabled) {
-        await this.applyRevocation(
-          connector,
-          link.realmId,
-          link.nodeId,
-          'SCIM user deactivated',
-        );
-        triggeredActions++;
-      }
     }
     return { updatedLinks: matched.length, triggeredActions };
-  }
-
-  private async connectorRealmIds(connectorId: string): Promise<string[]> {
-    const [links, maps] = await Promise.all([
-      this.db
-        .select({ realmId: idpIdentityLinks.realmId })
-        .from(idpIdentityLinks)
-        .where(eq(idpIdentityLinks.connectorId, connectorId)),
-      this.db
-        .select({ realmId: idpPolicyMappings.realmId })
-        .from(idpPolicyMappings)
-        .where(eq(idpPolicyMappings.connectorId, connectorId)),
-    ]);
-    return [...new Set([...links, ...maps].map((r) => r.realmId))];
   }
 
   async handleWebhook(
@@ -319,24 +325,35 @@ export class IdpEventsService {
           'IdP device posture non-compliant',
         );
         for (const link of links) {
-          await this.db
-            .update(idpIdentityLinks)
-            .set({ postureState: posture, lastVerifiedAt: now, updatedAt: now })
-            .where(eq(idpIdentityLinks.id, link.id));
-
+          let nextPosturePending = false;
           if (
             posture === 'non_compliant' &&
             connector.autoQuarantineOnNonCompliant
           ) {
-            const doneSteps = await this.applyPostureQuarantine(
-              link.realmId,
-              link.nodeId,
-              reason,
-            );
-            if (doneSteps.length > 0) {
-              actions.push(`${doneSteps.join('+')}:${link.nodeId}`);
+            if (
+              link.postureState !== 'non_compliant' ||
+              link.postureEnforcementPending
+            ) {
+              const doneSteps = await this.applyPostureQuarantine(
+                link.realmId,
+                link.nodeId,
+                reason,
+              );
+              if (doneSteps.length > 0) {
+                actions.push(`${doneSteps.join('+')}:${link.nodeId}`);
+              }
+              nextPosturePending = !doneSteps.includes('quarantine');
             }
           }
+          await this.db
+            .update(idpIdentityLinks)
+            .set({
+              postureState: posture,
+              postureEnforcementPending: nextPosturePending,
+              lastVerifiedAt: now,
+              updatedAt: now,
+            })
+            .where(eq(idpIdentityLinks.id, link.id));
         }
       } else if (evt.kind === 'user_disabled' || evt.kind === 'cae_revoked') {
         const links = await this.findTargetLinks(
@@ -347,20 +364,34 @@ export class IdpEventsService {
         );
         const now = new Date();
         const reason = sanitizeReason(evt.reason, `IdP ${evt.kind}`);
+        const required = connector.autoBlockOnRevoke ? 'block' : 'quarantine';
         for (const link of links) {
+          let nextRevocationPending = false;
+          if (
+            evt.kind === 'cae_revoked' ||
+            !link.userDisabled ||
+            link.revocationEnforcementPending
+          ) {
+            const doneSteps = await this.applyRevocation(
+              connector,
+              link.realmId,
+              link.nodeId,
+              reason,
+            );
+            if (doneSteps.length > 0) {
+              actions.push(`${doneSteps.join('+')}:${link.nodeId}`);
+            }
+            nextRevocationPending = !doneSteps.includes(required);
+          }
           await this.db
             .update(idpIdentityLinks)
-            .set({ userDisabled: true, lastVerifiedAt: now, updatedAt: now })
+            .set({
+              userDisabled: true,
+              revocationEnforcementPending: nextRevocationPending,
+              lastVerifiedAt: now,
+              updatedAt: now,
+            })
             .where(eq(idpIdentityLinks.id, link.id));
-          const doneSteps = await this.applyRevocation(
-            connector,
-            link.realmId,
-            link.nodeId,
-            reason,
-          );
-          if (doneSteps.length > 0) {
-            actions.push(`${doneSteps.join('+')}:${link.nodeId}`);
-          }
         }
       } else if (
         evt.kind === 'pim_revoked' &&
@@ -368,7 +399,7 @@ export class IdpEventsService {
         evt.ticketId.trim()
       ) {
         const ticketId = evt.ticketId.trim();
-        const allowedRealms = await this.connectorRealmIds(connector.id);
+        const allowedRealms = await this.idp.affectedRealmIds(connector.id);
         const scopedRealms =
           typeof evt.realmId === 'string' && evt.realmId.trim()
             ? allowedRealms.filter((r) => r === evt.realmId!.trim())
@@ -429,6 +460,7 @@ export class IdpEventsService {
             g.clientNodeId,
             'idp-pim-action',
             () => this.jit.revoke(g.realmId, g.id, { reason }, WEBHOOK_ACTOR),
+            reason,
           );
           if (ok) actions.push(`pim-revoke:${g.id}`);
         }
@@ -474,22 +506,33 @@ export class IdpEventsService {
   ): Promise<string[]> {
     const doneSteps: string[] = [];
     const wireReason = 'IdP device posture non-compliant';
-    void localReason;
+    const recordedReason = localReason
+      ? sanitizeReason(localReason, wireReason)
+      : undefined;
     if (
-      await this.safeExecute(realmId, nodeId, 'idp-posture-action', () =>
-        this.realmControl.quarantine(
-          realmId,
-          nodeId,
-          { reason: wireReason, notAfter: null },
-          WEBHOOK_ACTOR,
-        ),
+      await this.safeExecute(
+        realmId,
+        nodeId,
+        'idp-posture-action',
+        () =>
+          this.realmControl.quarantine(
+            realmId,
+            nodeId,
+            { reason: wireReason, notAfter: null },
+            WEBHOOK_ACTOR,
+          ),
+        recordedReason,
       )
     ) {
       doneSteps.push('quarantine');
     }
     if (
-      await this.safeExecute(realmId, nodeId, 'idp-posture-action', () =>
-        this.realmControl.killFlows(realmId, nodeId, {}, WEBHOOK_ACTOR),
+      await this.safeExecute(
+        realmId,
+        nodeId,
+        'idp-posture-action',
+        () => this.realmControl.killFlows(realmId, nodeId, {}, WEBHOOK_ACTOR),
+        recordedReason,
       )
     ) {
       doneSteps.push('kill');
@@ -506,45 +549,65 @@ export class IdpEventsService {
   ): Promise<string[]> {
     const doneSteps: string[] = [];
     const wireReason = 'IdP access revoked';
-    void localReason;
+    const recordedReason = localReason
+      ? sanitizeReason(localReason, wireReason)
+      : undefined;
 
     if (connector.autoBlockOnRevoke) {
       if (
-        await this.safeExecute(realmId, nodeId, 'idp-cae-action', () =>
-          this.realmControl.block(
-            realmId,
-            nodeId,
-            { reason: wireReason, notAfter: null },
-            WEBHOOK_ACTOR,
-          ),
+        await this.safeExecute(
+          realmId,
+          nodeId,
+          'idp-cae-action',
+          () =>
+            this.realmControl.block(
+              realmId,
+              nodeId,
+              { reason: wireReason, notAfter: null },
+              WEBHOOK_ACTOR,
+            ),
+          recordedReason,
         )
       ) {
         doneSteps.push('block');
       }
     } else if (
-      await this.safeExecute(realmId, nodeId, 'idp-cae-action', () =>
-        this.realmControl.quarantine(
-          realmId,
-          nodeId,
-          { reason: wireReason, notAfter: null },
-          WEBHOOK_ACTOR,
-        ),
+      await this.safeExecute(
+        realmId,
+        nodeId,
+        'idp-cae-action',
+        () =>
+          this.realmControl.quarantine(
+            realmId,
+            nodeId,
+            { reason: wireReason, notAfter: null },
+            WEBHOOK_ACTOR,
+          ),
+        recordedReason,
       )
     ) {
       doneSteps.push('quarantine');
     }
 
     if (
-      await this.safeExecute(realmId, nodeId, 'idp-cae-action', () =>
-        this.realmControl.killFlows(realmId, nodeId, {}, WEBHOOK_ACTOR),
+      await this.safeExecute(
+        realmId,
+        nodeId,
+        'idp-cae-action',
+        () => this.realmControl.killFlows(realmId, nodeId, {}, WEBHOOK_ACTOR),
+        recordedReason,
       )
     ) {
       doneSteps.push('kill');
     }
 
     if (
-      await this.safeExecute(realmId, nodeId, 'idp-cae-action', () =>
-        this.realmControl.rekey(realmId, nodeId, {}, WEBHOOK_ACTOR),
+      await this.safeExecute(
+        realmId,
+        nodeId,
+        'idp-cae-action',
+        () => this.realmControl.rekey(realmId, nodeId, {}, WEBHOOK_ACTOR),
+        recordedReason,
       )
     ) {
       doneSteps.push('rekey');
@@ -582,7 +645,9 @@ export class IdpEventsService {
     nodeId: string | null,
     action: 'idp-posture-action' | 'idp-cae-action' | 'idp-pim-action',
     fn: () => Promise<unknown>,
+    localReason?: string,
   ): Promise<boolean> {
+    const details = localReason ? { reason: localReason } : {};
     try {
       await fn();
       await this.events.record({
@@ -591,7 +656,8 @@ export class IdpEventsService {
         nodeId,
         action,
         outcome: 'done',
-        details: {},
+        details,
+        ...(localReason ? { message: localReason } : {}),
       });
       return true;
     } catch (err) {
@@ -603,7 +669,7 @@ export class IdpEventsService {
         nodeId,
         action,
         outcome: 'failed',
-        details: {},
+        details,
         message: msg,
       });
       return false;

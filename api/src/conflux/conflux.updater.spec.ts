@@ -840,5 +840,70 @@ describe('ConfluxUpdater', () => {
         warn.mockRestore();
       }
     });
+
+    it('lets all five default RETRY attempts complete without ASK_WITHIN_MS aborting attempt 5', async () => {
+      jest.useFakeTimers();
+      const timeoutSpy = jest
+        .spyOn(AbortSignal, 'timeout')
+        .mockImplementation((ms: number) => {
+          const controller = new AbortController();
+          setTimeout(
+            () =>
+              controller.abort(
+                new DOMException(
+                  'The operation was aborted due to timeout',
+                  'TimeoutError',
+                ),
+              ),
+            ms,
+          );
+          return controller.signal;
+        });
+      let attempts = 0;
+      const fetchSpy = jest
+        .spyOn(globalThis, 'fetch')
+        .mockImplementation((_url, init) => {
+          attempts += 1;
+          const attempt = attempts;
+          const signal = init?.signal;
+          return new Promise<Response>((resolve, reject) => {
+            if (signal?.aborted) {
+              reject(signal.reason as Error);
+              return;
+            }
+            const onAbort = () => {
+              clearTimeout(timer);
+              reject(signal!.reason as Error);
+            };
+            const timer = setTimeout(() => {
+              signal?.removeEventListener('abort', onAbort);
+              resolve(
+                attempt < 5
+                  ? new Response(null, {
+                      status: 503,
+                      statusText: 'Service Unavailable',
+                    })
+                  : new Response(null, { status: 304 }),
+              );
+            }, 100);
+            signal?.addEventListener('abort', onAbort, { once: true });
+          });
+        });
+
+      const retryingUpdater = make({ confluxRetry: undefined });
+      try {
+        const pending = retryingUpdater.update();
+        await jest.advanceTimersByTimeAsync(35_000);
+        const result = await pending;
+
+        expect(attempts).toBe(5);
+        expect(result.status.lastError).toBeNull();
+      } finally {
+        retryingUpdater.onModuleDestroy();
+        fetchSpy.mockRestore();
+        timeoutSpy.mockRestore();
+        jest.useRealTimers();
+      }
+    });
   });
 });

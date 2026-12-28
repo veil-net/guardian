@@ -413,16 +413,20 @@ export class SiemExportService {
           headers.authorization =
             row.kind === 'splunk' ? `Splunk ${token}` : `Bearer ${token}`;
         }
-        const payload =
+        const body =
           row.kind === 'splunk'
-            ? batch.map((e) => ({ time: Date.parse(e.at) / 1000, event: e }))
-            : { events: batch };
+            ? batch
+                .map((e) =>
+                  JSON.stringify({ time: Date.parse(e.at) / 1000, event: e }),
+                )
+                .join('\n')
+            : JSON.stringify({ events: batch });
 
         try {
           const res = await safeHttpsFetch(row.endpointUrl, {
             method: 'POST',
             headers,
-            body: JSON.stringify(payload),
+            body,
           });
           if (!res.ok) {
             exportError = `SIEM endpoint returned HTTP ${res.status}.`;

@@ -30,6 +30,7 @@ export const dataKeys = {
   buckets: (realmId: string) => ["data", "buckets", realmId] as const,
   acls: (realmId: string) => ["data", "acls", realmId] as const,
   freezes: (realmId: string) => ["data", "freezes", realmId] as const,
+  auditAll: ["data", "audit"] as const,
   audit: (realmId: string | "all", filters: DataAuditFilters) =>
     ["data", "audit", realmId, filters] as const,
 }

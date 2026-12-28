@@ -779,6 +779,8 @@ describe('observedFlows', () => {
           destination: null,
           ruleId: null,
           grantId: null,
+          probeDetail: null,
+          payloadSample: null,
           overflow: false,
           count: 40,
           start: new Date(end - 60_000),
@@ -807,6 +809,8 @@ describe('observedFlows', () => {
             [`${R}reason`]: 'host-canary',
             [`${R}rule_id`]: 'canary-1',
             [`${R}grant_id`]: 'jit-7',
+            [`${R}probe_detail`]: 'SSH-2.0-OpenSSH_8.9 banner trickle',
+            [`${R}payload_sample`]: 'SSH-2.0-OpenSSH_8.9p1 Ubuntu-3ubuntu0.6',
           }),
         ]),
       );
@@ -817,6 +821,29 @@ describe('observedFlows', () => {
       expect(parsed.refusals[0].reason).toBe('host-canary');
       expect(parsed.refusals[0].ruleId).toBe('canary-1');
       expect(parsed.refusals[0].grantId).toBe('jit-7');
+      expect(parsed.refusals[0].probeDetail).toBe(
+        'SSH-2.0-OpenSSH_8.9 banner trickle',
+      );
+      expect(parsed.refusals[0].payloadSample).toBe(
+        'SSH-2.0-OpenSSH_8.9p1 Ubuntu-3ubuntu0.6',
+      );
+    });
+
+    it('bounds and strips control chars from refusal probe_detail (128 B) and payload_sample (512 B)', () => {
+      const [r] = observedFlows(
+        exportLogs(NODE, [
+          refusedRecord({
+            [`${R}stage`]: 'host_defense',
+            [`${R}reason`]: 'host-canary',
+            [`${R}probe_detail`]: `p\u0000\n${'a'.repeat(300)}`,
+            [`${R}payload_sample`]: `s\u0007\r${'b'.repeat(900)}`,
+          }),
+        ]),
+      ).refusals;
+      expect(r.probeDetail).toBe(`p${'a'.repeat(127)}`);
+      expect(Buffer.byteLength(r.probeDetail!)).toBe(128);
+      expect(r.payloadSample).toBe(`s${'b'.repeat(511)}`);
+      expect(Buffer.byteLength(r.payloadSample!)).toBe(512);
     });
 
     it('truncates, strips control chars, and coerces non-boolean jit_elevated on attribution fields', () => {

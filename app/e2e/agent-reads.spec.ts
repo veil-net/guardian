@@ -1,4 +1,4 @@
-import { expect, test } from "./fixtures"
+import { capabilitiesAs, expect, test } from "./fixtures"
 
 /**
  * How the agent's figures and findings are read: what the page asks the API,
@@ -6,6 +6,30 @@ import { expect, test } from "./fixtures"
  */
 
 const PORT_SCAN = "office%3A7a1c2a5e-0000-4000-8000-000000000001"
+
+test("reads /findings/summary on /overview when defence capability is enabled", async ({ page }) => {
+  await capabilitiesAs(page, { defense: true })
+  const summary = page.waitForResponse((r) => new URL(r.url()).pathname === "/api/guardian/findings/summary")
+  await page.goto("/overview")
+  await expect(page.getByRole("heading", { name: "Overview", level: 1 })).toBeVisible()
+  expect((await summary).status()).toBe(200)
+})
+
+test("skips /findings/summary when defence capability is disabled on the credential", async ({ page }) => {
+  await capabilitiesAs(page, { defense: false })
+  const summaryRequests: string[] = []
+  page.on("request", (req) => {
+    if (new URL(req.url()).pathname === "/api/guardian/findings/summary") {
+      summaryRequests.push(req.url())
+    }
+  })
+  const guardian = page.waitForResponse((r) => new URL(r.url()).pathname === "/api/guardian/guardian")
+  const realms = page.waitForResponse((r) => new URL(r.url()).pathname === "/api/guardian/realms")
+  await page.goto("/overview")
+  await Promise.all([guardian, realms])
+  await expect(page.getByRole("heading", { name: "Overview", level: 1 })).toBeVisible()
+  expect(summaryRequests).toEqual([])
+})
 
 test("a reader whose browser names no zone the API takes reads its summary in UTC", async ({ page }) => {
   // ICU's placeholder on a host with no zone set: the API, and the fixtures, refuse it.

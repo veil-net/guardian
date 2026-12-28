@@ -177,22 +177,18 @@ export class AccountsService
       return 0;
     }
     for (const subject of owners) {
-      let owner: { subject: string; username?: string; roles: GuardianRole[] };
       try {
-        const { username, roles } = await this.holds(subject);
-        owner = { subject, username, roles };
-      } catch (error) {
-        this.logger.warn(
-          `Could not ask Keycloak about ${subject}, whose AI agent waits for the next hour: ${String(error)}`,
+        await this.agents.followOwner(
+          {
+            subject,
+            roles: async () => (await this.holds(subject)).roles,
+          },
+          GUARDIAN_ACTOR,
         );
-        continue;
-      }
-      try {
-        await this.agents.followOwner(owner, GUARDIAN_ACTOR);
         followed++;
       } catch (error) {
-        this.logger.error(
-          `${owner.username ?? subject}'s AI agent could not follow them: ${String(error)}`,
+        this.logger.warn(
+          `${subject}'s AI agent could not follow them and waits for the next hour: ${String(error)}`,
         );
       }
     }
@@ -442,6 +438,15 @@ export class AccountsService
     }
 
     return { subject: user.id, username: user.username };
+  }
+
+  /**
+   * Serializes a caller's check-and-mutate sequence on `subject` inside
+   * `AccountsService`'s change turn so a concurrent role or scope change
+   * (`update`, `remove`, etc.) cannot race between the check and the write.
+   */
+  withAccountTurn<T>(_subject: string, fn: () => Promise<T>): Promise<T> {
+    return this.changes.run(fn);
   }
 
   /**

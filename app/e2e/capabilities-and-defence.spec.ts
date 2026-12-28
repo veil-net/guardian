@@ -1,5 +1,6 @@
+import type { Page } from "@playwright/test"
 import { FIXTURE_NOW } from "@/lib/guardian/format"
-import { capabilitiesAs, dialog, expect, expectRefusal, isMobile, test } from "./fixtures"
+import { capabilitiesAs, dialog, expect, expectRefusal, isMobile, openPage, test } from "./fixtures"
 
 test.describe("capabilities, Defence, split MCP agents, and self-sufficient dialogs", () => {
   test("Overview displays quotas, all 6 sections, and refreshes credentials", async ({ page }) => {
@@ -29,14 +30,66 @@ test.describe("capabilities, Defence, split MCP agents, and self-sufficient dial
     await expect(dialog(page, "Commission defence node")).toBeVisible()
     await page.keyboard.press("Escape")
 
+    // Clicking a Recent catches row opens CatchDetailSheet with structured attacker activity table and node transition.
+    const catchesBox = isMobile(page)
+      ? page.getByRole("list", { name: "Recent catches" })
+      : page.locator("table").first()
+    await catchesBox.getByRole("button", { name: /SMB NTLM negotiate probe hit decoy canary/ }).click()
+    const catchSheet = page.locator("[data-slot=sheet-content]")
+    await expect(catchSheet).toBeVisible()
+    await expect(catchSheet.getByRole("heading", { name: "Attacker activity" })).toBeVisible()
+    const detailTable = catchSheet.locator("table")
+    await expect(detailTable).toBeVisible()
+    await expect(detailTable).toContainText("What they tried to do")
+    await expect(detailTable).toContainText("SMB tree connect")
+    await expect(detailTable).toContainText("What they sent")
+    await expect(detailTable.getByRole("button", { name: "Copy attacker payload" })).toBeVisible()
+    await catchSheet.getByRole("button", { name: "Open node details" }).click()
+    const nodeFromCatch = page.locator("[data-slot=sheet-content]")
+    await expect(nodeFromCatch.getByRole("tab", { name: "Defence" })).toHaveAttribute("aria-selected", "true")
+    await page.keyboard.press("Escape")
+
+    // Clicking a catch without probeDetail/payloadSample renders clean fallback copy.
+    await catchesBox.getByRole("button", { name: /Automated banner grabber stalled/ }).click()
+    const fallbackSheet = page.locator("[data-slot=sheet-content]")
+    await expect(fallbackSheet.locator("table")).toContainText("No probe detail captured")
+    await expect(fallbackSheet.locator("table")).toContainText("No payload captured")
+    await page.keyboard.press("Escape")
+
+    // Clicking a node in the Defence overview "Defence nodes" card opens the full NodeSheet on its Defence tab.
+    await page.getByRole("list", { name: "Defence nodes" }).getByRole("button", { name: /gateway-1/ }).first().click()
+    const overviewSheet = page.locator("[data-slot=sheet-content]")
+    await expect(overviewSheet).toBeVisible()
+    await expect(overviewSheet.getByRole("tab", { name: "Defence" })).toHaveAttribute("aria-selected", "true")
+    for (const tabName of ["Overview", "Defence", "Telemetry", "Flows", "Access", "Renewals"]) {
+      await expect(overviewSheet.getByRole("tab", { name: new RegExp(`^${tabName}`) })).toBeVisible()
+    }
+    await expect(overviewSheet.getByText("Active protections")).toBeVisible()
+    await expect(overviewSheet.getByText("conflux host-defense")).toBeVisible()
+    await expect(overviewSheet.getByRole("button", { name: "Revoke node" })).toBeVisible()
+    await expect(overviewSheet.getByRole("button", { name: "Download manifest again" })).toBeVisible()
+    await overviewSheet.getByRole("tab", { name: "Overview" }).click()
+    await expect(overviewSheet.getByRole("heading", { name: "Credential" })).toBeVisible()
+    await expect(overviewSheet.getByText("AnchorID", { exact: true })).toBeVisible()
+    await page.keyboard.press("Escape")
+
     await page.goto("/defence/nodes")
     await expect(page.getByRole("heading", { level: 1, name: "Defence nodes" })).toBeVisible()
     await page.getByRole("button", { name: /gateway-1/ }).first().click()
     const sheet = page.locator("[data-slot=sheet-content]")
     await expect(sheet).toBeVisible()
-    await expect(sheet.getByRole("tab", { name: "Config" })).toBeVisible()
-    await expect(sheet.getByRole("tab", { name: /^Caught/ })).toBeVisible()
-    await expect(sheet.getByRole("tab", { name: "Setup & CLI" })).toBeVisible()
+    await expect(sheet.getByRole("tab", { name: "Defence" })).toHaveAttribute("aria-selected", "true")
+    for (const tabName of ["Overview", "Defence", "Telemetry", "Flows", "Access", "Renewals"]) {
+      await expect(sheet.getByRole("tab", { name: new RegExp(`^${tabName}`) })).toBeVisible()
+    }
+    await expect(sheet.getByText("Active protections")).toBeVisible()
+    await expect(sheet.getByText("Caught", { exact: true })).toBeVisible()
+    await expect(sheet.getByText("conflux host-defense")).toBeVisible()
+    await expect(sheet.getByRole("button", { name: "Revoke node" })).toBeVisible()
+    await expect(sheet.getByRole("button", { name: "Download manifest again" })).toBeVisible()
+    await sheet.getByRole("tab", { name: "Overview" }).click()
+    await expect(sheet.getByRole("heading", { name: "Credential" })).toBeVisible()
+    await expect(sheet.getByText("AnchorID", { exact: true })).toBeVisible()
     await page.keyboard.press("Escape")
 
     await page.goto("/defence/protections")
@@ -46,9 +99,9 @@ test.describe("capabilities, Defence, split MCP agents, and self-sufficient dial
     const list = isMobile(page) ? page.getByRole("list", { name: "Active defence policies" }) : page.locator("table")
     await expect(list.getByText("SSH slow-trickle tarpit")).toBeVisible()
     // Active defence tab shows overlay CLI policies and excludes local host-defence bindings.
-    await expect(list.getByRole("button", { name: /cli-freeze-ws-ops-02/ })).toBeVisible()
+    await expect(list.getByRole("button", { name: /cli-freeze-gateway-1/ })).toBeVisible()
     await expect(list.getByText("cli-rdp-decoy")).toHaveCount(0)
-    await expect(list.getByRole("button", { name: /Delete.*cli-freeze-ws-ops-02/ })).toHaveCount(0)
+    await expect(list.getByRole("button", { name: /Delete.*cli-freeze-gateway-1/ })).toHaveCount(0)
     // Persistent protections have no Extend +1h button or TTL countdown.
     await expect(page.getByRole("button", { name: "Extend +1h" })).toHaveCount(0)
 
@@ -103,7 +156,7 @@ test.describe("capabilities, Defence, split MCP agents, and self-sufficient dial
 
     // Overlay CLI active-defence policy opens read-only sheet with CLI commands (both desktop and mobile).
     // The fixture node's synthetic 45-char anchor1... ID fails ANCHOR_ID, so cliRemoveCmd is omitted for parity.
-    await list.getByRole("button", { name: /cli-freeze-ws-ops-02/ }).first().click()
+    await list.getByRole("button", { name: /cli-freeze-gateway-1/ }).first().click()
     const overlayDetail = page.locator("[data-slot=sheet-content]")
     await expect(overlayDetail).toBeVisible()
     await expect(overlayDetail).toContainText("Active defence policy")
@@ -152,7 +205,7 @@ test.describe("capabilities, Defence, split MCP agents, and self-sufficient dial
     const hostList = isMobile(page) ? page.getByRole("list", { name: "Host defence bindings" }) : page.locator("table")
     await expect(hostList.getByRole("button", { name: /cli-rdp-decoy/ })).toBeVisible()
     await expect(hostList.getByText("SSH slow-trickle tarpit")).toHaveCount(0)
-    await expect(hostList.getByText("cli-freeze-ws-ops-02")).toHaveCount(0)
+    await expect(hostList.getByText("cli-freeze-gateway-1")).toHaveCount(0)
     await expect(hostList.getByRole("button", { name: /Delete/ })).toHaveCount(0)
     await hostList.getByRole("button", { name: /cli-rdp-decoy/ }).first().click()
     const hostDetail = page.locator("[data-slot=sheet-content]")
@@ -559,5 +612,841 @@ test.describe("capabilities, Defence, split MCP agents, and self-sufficient dial
     await expect(page.getByRole("heading", { name: "Defence is not enabled on this guardian" })).toBeVisible()
     await expect(page.getByRole("button", { name: "Acquire new credentials" })).toBeVisible()
     await expect(page.locator("body")).not.toContainText("CAPABILITY_")
+  })
+
+  test("Defence nodes table groups repeated bindings by (kind, source) with ×N count", async ({ page }) => {
+    test.skip(isMobile(page), "desktop table badges")
+    const mkBinding = (id: string, kind: "canary" | "tarpit" | "host-defense", source: "cli" | "guardian") => ({
+      id,
+      nodeId: "n-gateway-1",
+      nodeName: "gateway-1",
+      realmId: "office",
+      kind,
+      layer: source === "cli" ? "host" : "active",
+      scope: "node",
+      title: id,
+      source,
+      managed: source === "guardian",
+      status: "active",
+      target: "10.20.0.1:445",
+      config: [],
+      notAfter: null,
+      ttlLabel: source === "cli" ? "CLI-managed" : "Persistent",
+      ttlPct: 100,
+      catches24h: 0,
+    })
+    await page.route(/\/api\/guardian\/defence\/overview(\?.*)?$/, (route) =>
+      route.fulfill({
+        json: {
+          bindings: [
+            mkBinding("c-1", "canary", "cli"),
+            mkBinding("c-2", "canary", "cli"),
+            mkBinding("c-3", "canary", "cli"),
+            mkBinding("t-1", "tarpit", "cli"),
+            mkBinding("t-2", "tarpit", "cli"),
+            mkBinding("h-1", "host-defense", "cli"),
+            mkBinding("g-1", "canary", "guardian"),
+          ],
+          catches: [],
+          totalCatches24h: 0,
+          catchesByNode24h: {},
+          hostDefenseByNode: {},
+        },
+      }),
+    )
+    await page.goto("/defence/nodes")
+    const row = page.locator("tbody tr", { hasText: "gateway-1" })
+    await expect(row).toBeVisible()
+    const badges = row.locator("[data-slot=badge]")
+    await expect(badges).toHaveCount(4)
+    await expect(badges.nth(0)).toHaveText("Canary · CLI ×3")
+    await expect(badges.nth(1)).toHaveText("Tarpit · CLI ×2")
+    await expect(badges.nth(2)).toHaveText("Host defence · CLI")
+    await expect(badges.nth(3)).toHaveText("Canary")
+  })
+
+  test("CatchDetailSheet matches realm-wide canary bindings and resolves redirect-fallback-tarpit catches to redirect bindings", async ({
+    page,
+  }) => {
+    const nowIso = new Date(FIXTURE_NOW - 5 * 60_000).toISOString()
+    await page.route(/\/api\/guardian\/defence\/overview(\?.*)?$/, (route) =>
+      route.fulfill({
+        json: {
+          bindings: [
+            {
+              id: "9a000000-0000-4000-8000-000000000101",
+              nodeId: "",
+              nodeName: "Realm-wide",
+              realmId: "office",
+              kind: "canary",
+              layer: "active",
+              scope: "realm",
+              title: "Office realm-wide decoy canary",
+              source: "guardian",
+              managed: true,
+              status: "active",
+              target: "10.20.0.250/32:445",
+              config: [{ k: "Rules", v: "1" }],
+              notAfter: null,
+              ttlLabel: "Persistent",
+              ttlPct: 100,
+              catches24h: 1,
+            },
+            {
+              id: "9a000000-0000-4000-8000-000000000102",
+              nodeId: "n-ws-ops-02",
+              nodeName: "ws-ops-02",
+              realmId: "office",
+              kind: "redirect",
+              layer: "active",
+              scope: "node",
+              title: "Honeypot redirect for ws-ops-02",
+              source: "guardian",
+              managed: true,
+              ruleIds: ["red-ws-02"],
+              status: "active",
+              target: "10.20.0.0/24 -> honeypot:2222",
+              config: [{ k: "Fallback", v: "tarpit" }],
+              notAfter: null,
+              ttlLabel: "Persistent",
+              ttlPct: 100,
+              catches24h: 1,
+            },
+            {
+              id: "9a000000-0000-4000-8000-000000000103",
+              nodeId: "n-gateway-1",
+              nodeName: "gateway-1",
+              realmId: "office",
+              kind: "redirect",
+              layer: "active",
+              scope: "node",
+              title: "Unrelated gateway redirect",
+              source: "guardian",
+              managed: true,
+              ruleIds: ["red-gw-unrelated"],
+              status: "active",
+              target: "10.20.0.99/32 -> honeypot:2222",
+              config: [{ k: "Fallback", v: "drop" }],
+              notAfter: null,
+              ttlLabel: "Persistent",
+              ttlPct: 100,
+              catches24h: 0,
+            },
+            {
+              id: "9a000000-0000-4000-8000-000000000104",
+              nodeId: "n-gateway-1",
+              nodeName: "gateway-1",
+              realmId: "office",
+              kind: "tarpit",
+              layer: "active",
+              scope: "node",
+              title: "Unrelated gateway tarpit",
+              source: "guardian",
+              managed: true,
+              status: "active",
+              target: "10.20.0.1/32:2222",
+              config: [],
+              notAfter: null,
+              ttlLabel: "Persistent",
+              ttlPct: 100,
+              catches24h: 0,
+            },
+            {
+              id: "9a000000-0000-4000-8000-000000000105",
+              nodeId: "n-gateway-1",
+              nodeName: "gateway-1",
+              realmId: "office",
+              kind: "canary",
+              layer: "active",
+              scope: "node",
+              title: "Gateway L3/L4 decoy canary",
+              source: "guardian",
+              managed: true,
+              ruleIds: ["gw-l3-canary"],
+              status: "active",
+              target: "10.20.0.251/32:3389",
+              config: [{ k: "Rules", v: "1" }],
+              notAfter: null,
+              ttlLabel: "Persistent",
+              ttlPct: 100,
+              catches24h: 0,
+            },
+            {
+              id: "cli-wire:office:dns-canary:anchor-ws-ops-02",
+              nodeId: "n-ws-ops-02",
+              nodeName: "ws-ops-02",
+              realmId: "office",
+              kind: "canary",
+              layer: "active",
+              scope: "node",
+              title: "DNS canary (corp-dns)",
+              source: "cli",
+              managed: false,
+              bindingId: "trap.internal",
+              ruleIds: ["trap.internal"],
+              cliScope: "overlay",
+              cliInspectCmd: "conflux dns",
+              status: "active",
+              target: "trap.internal",
+              config: [
+                { k: "Policy ID", v: "corp-dns" },
+                { k: "Canary records", v: "1" },
+                { k: "Source", v: "Overlay CLI" },
+              ],
+              notAfter: null,
+              ttlLabel: "Persistent",
+              ttlPct: 100,
+              catches24h: 1,
+            },
+            {
+              id: "cli-wire:office:dns-canary:realm",
+              nodeId: "",
+              nodeName: "Realm-wide",
+              realmId: "office",
+              kind: "canary",
+              layer: "active",
+              scope: "realm",
+              title: "Realm-wide CLI DNS canary",
+              source: "cli",
+              managed: false,
+              bindingId: "cli-trap.internal",
+              ruleIds: ["cli-trap.internal"],
+              cliScope: "overlay",
+              cliInspectCmd: "conflux dns",
+              status: "active",
+              target: "cli-trap.internal",
+              config: [
+                { k: "Policy ID", v: "realm-dns" },
+                { k: "Reason", v: "dns-canary" },
+                { k: "Source", v: "Overlay CLI" },
+              ],
+              notAfter: null,
+              ttlLabel: "Persistent",
+              ttlPct: 100,
+              catches24h: 0,
+            },
+            {
+              id: "cli-wire:office:dns-canary:unlabeled",
+              nodeId: "",
+              nodeName: "Realm-wide",
+              realmId: "office",
+              kind: "canary",
+              layer: "active",
+              scope: "realm",
+              title: "Unlabeled realm-wide CLI DNS canary",
+              source: "cli",
+              managed: false,
+              cliScope: "overlay",
+              cliInspectCmd: "conflux dns",
+              status: "active",
+              target: "cli-unlabeled.internal",
+              config: [
+                { k: "Policy ID", v: "realm-dns" },
+                { k: "Reason", v: "dns-canary" },
+                { k: "Source", v: "Overlay CLI" },
+              ],
+              notAfter: null,
+              ttlLabel: "Persistent",
+              ttlPct: 100,
+              catches24h: 0,
+            },
+          ],
+          catches: [
+            {
+              id: "cat-rw-canary",
+              at: nowIso,
+              nodeId: "n-gateway-1",
+              nodeName: "gateway-1",
+              realmId: "office",
+              mechanism: "canary",
+              severity: "critical",
+              sourceAddr: "10.20.0.44",
+              dst: "10.20.0.250:445",
+              proto: "TCP",
+              summary: "Realm-wide canary triggered on gateway-1",
+              detail: "Probe hit realm-wide canary.",
+              actionTaken: "Alert raised",
+              stage: "policy",
+              reason: "canary",
+              ruleId: "can-rw-1",
+              count: 1,
+            },
+            {
+              id: "cat-red-fallback",
+              at: nowIso,
+              nodeId: "n-gateway-1",
+              nodeName: "gateway-1",
+              realmId: "office",
+              mechanism: "tarpit",
+              severity: "high",
+              sourceAddr: "10.20.0.6",
+              dst: "10.20.0.20:22",
+              proto: "TCP",
+              summary: "Redirect fallback stalled suspect in tarpit",
+              detail: "Honeypot unreachable; fell back to tarpit.",
+              actionTaken: "Held & stalled",
+              stage: "policy",
+              reason: "redirect-fallback-tarpit",
+              ruleId: "red-ws-02",
+              count: 2,
+            },
+            {
+              id: "cat-red-non-id",
+              at: nowIso,
+              nodeId: "n-gateway-1",
+              nodeName: "gateway-1",
+              realmId: "office",
+              mechanism: "redirect",
+              severity: "high",
+              sourceAddr: "10.20.0.7",
+              dst: "10.20.0.21:22",
+              proto: "TCP",
+              summary: "Redirect rule matching non-ID config value",
+              detail: "Rule ID happens to equal another binding's Fallback value.",
+              actionTaken: "Redirected",
+              stage: "policy",
+              reason: "redirect",
+              ruleId: "tarpit",
+              count: 1,
+            },
+            {
+              id: "cat-dns-canary",
+              at: nowIso,
+              nodeId: "n-gateway-1",
+              nodeName: "gateway-1",
+              realmId: "office",
+              mechanism: "canary",
+              severity: "critical",
+              sourceAddr: "10.20.0.8",
+              dst: "trap.internal",
+              proto: "UDP",
+              summary: "DNS canary trap queried",
+              detail: "Lookup hit DNS canary record.",
+              actionTaken: "dns-canary",
+              stage: "policy",
+              reason: "dns-canary",
+              ruleId: "trap.internal",
+              count: 1,
+            },
+            {
+              id: "cat-dns-policy-id",
+              at: nowIso,
+              nodeId: "n-gateway-1",
+              nodeName: "gateway-1",
+              realmId: "office",
+              mechanism: "canary",
+              severity: "critical",
+              sourceAddr: "10.20.0.9",
+              dst: "other.internal",
+              proto: "UDP",
+              summary: "DNS canary ruleId matches Policy ID only",
+              detail: "Catch ruleId happens to equal binding Policy ID config value.",
+              actionTaken: "dns-canary",
+              stage: "policy",
+              reason: "dns-canary",
+              ruleId: "corp-dns",
+              count: 1,
+            },
+            {
+              id: "cat-dns-unmatched",
+              at: nowIso,
+              nodeId: "n-gateway-1",
+              nodeName: "gateway-1",
+              realmId: "office",
+              mechanism: "canary",
+              severity: "critical",
+              sourceAddr: "10.20.0.10",
+              dst: "g-trap.internal",
+              proto: "UDP",
+              summary: "Unmatched DNS canary catch",
+              detail: "Lookup hit a different DNS canary ruleId than any binding.",
+              actionTaken: "dns-canary",
+              stage: "policy",
+              reason: "dns-canary",
+              ruleId: "g-trap.internal",
+              count: 1,
+            },
+          ],
+          totalCatches24h: 6,
+          catchesByNode24h: { "n-gateway-1": 6 },
+          hostDefenseByNode: {},
+        },
+      }),
+    )
+
+    await page.goto("/defence")
+    const catchesBox = isMobile(page)
+      ? page.getByRole("list", { name: "Recent catches" })
+      : page.locator("table").first()
+
+    // (a) Realm-wide canary binding is shown in "Related active protections" (not DNS canary).
+    await catchesBox.getByRole("button", { name: /Realm-wide canary triggered on gateway-1/ }).click()
+    const canarySheet = page.locator("[data-slot=sheet-content]")
+    await expect(canarySheet).toBeVisible()
+    await expect(canarySheet.getByRole("heading", { name: "Related active protections" })).toBeVisible()
+    await expect(canarySheet).toContainText("Office realm-wide decoy canary")
+    await expect(canarySheet).not.toContainText("DNS canary (corp-dns)")
+    await page.keyboard.press("Escape")
+
+    // (b) redirect-fallback-tarpit resolves to the redirect binding matched by ruleIds (not unrelated tarpit or redirect).
+    await catchesBox.getByRole("button", { name: /Redirect fallback stalled suspect in tarpit/ }).click()
+    const redirectSheet = page.locator("[data-slot=sheet-content]")
+    await expect(redirectSheet).toBeVisible()
+    await expect(redirectSheet.getByRole("heading", { name: "Related active protections" })).toBeVisible()
+    await expect(redirectSheet).toContainText("Honeypot redirect for ws-ops-02")
+    await expect(redirectSheet).not.toContainText("Unrelated gateway tarpit")
+    await expect(redirectSheet).not.toContainText("Unrelated gateway redirect")
+    await page.keyboard.press("Escape")
+
+    // (c) Non-ID config key ({ k: "Fallback", v: "tarpit" }) does NOT false-match catch ruleId "tarpit".
+    await catchesBox.getByRole("button", { name: /Redirect rule matching non-ID config value/ }).click()
+    const nonIdSheet = page.locator("[data-slot=sheet-content]")
+    await expect(nonIdSheet).toBeVisible()
+    await expect(nonIdSheet).not.toContainText("Honeypot redirect for ws-ops-02")
+    await expect(nonIdSheet).not.toContainText("Unrelated gateway redirect")
+    await page.keyboard.press("Escape")
+
+    // (d) dns-canary catch reported by gateway-1 matches ONLY the dns-canary binding, never gateway-1's L3/L4 canary.
+    await catchesBox.getByRole("button", { name: /DNS canary trap queried/ }).click()
+    const dnsSheet = page.locator("[data-slot=sheet-content]")
+    await expect(dnsSheet).toBeVisible()
+    await expect(dnsSheet.getByRole("heading", { name: "Related active protections" })).toBeVisible()
+    await expect(dnsSheet).toContainText("DNS canary (corp-dns)")
+    await expect(dnsSheet).not.toContainText("Gateway L3/L4 decoy canary")
+    await expect(dnsSheet).not.toContainText("Office realm-wide decoy canary")
+    await expect(dnsSheet).not.toContainText("Realm-wide CLI DNS canary")
+    await page.keyboard.press("Escape")
+
+    // (e) dns-canary catch with ruleId matching only { k: "Policy ID", v: "corp-dns" } does NOT match.
+    await catchesBox.getByRole("button", { name: /DNS canary ruleId matches Policy ID only/ }).click()
+    const dnsPolicyIdSheet = page.locator("[data-slot=sheet-content]")
+    await expect(dnsPolicyIdSheet).toBeVisible()
+    await expect(dnsPolicyIdSheet).not.toContainText("DNS canary (corp-dns)")
+    await expect(dnsPolicyIdSheet).not.toContainText("Realm-wide CLI DNS canary")
+    await page.keyboard.press("Escape")
+
+    // (f) unmatched dns-canary catch does NOT fall back to realm-wide cli-wire bindings (labeled or unlabeled).
+    await catchesBox.getByRole("button", { name: /Unmatched DNS canary catch/ }).click()
+    const dnsUnmatchedSheet = page.locator("[data-slot=sheet-content]")
+    await expect(dnsUnmatchedSheet).toBeVisible()
+    await expect(dnsUnmatchedSheet).not.toContainText("Realm-wide CLI DNS canary")
+    await expect(dnsUnmatchedSheet).not.toContainText("Unlabeled realm-wide CLI DNS canary")
+    await expect(dnsUnmatchedSheet).not.toContainText("DNS canary (corp-dns)")
+    await page.keyboard.press("Escape")
+  })
+
+  test("Defence nodes table weights cliBindingCount and keeps unobserved live host CLI badge alongside overlay CLI bindings", async ({
+    page,
+  }) => {
+    test.skip(isMobile(page), "desktop table badges")
+    await page.route(/\/api\/guardian\/defence\/overview(\?.*)?$/, (route) =>
+      route.fulfill({
+        json: {
+          bindings: [
+            {
+              id: "cli:n-gateway-1:rdp-decoy",
+              nodeId: "n-gateway-1",
+              nodeName: "gateway-1",
+              realmId: "office",
+              kind: "host-defense",
+              layer: "host",
+              scope: "node",
+              title: "rdp-decoy",
+              source: "cli",
+              managed: false,
+              status: "active",
+              target: "192.168.20.250:3389",
+              config: [],
+              notAfter: null,
+              ttlLabel: "CLI-managed",
+              ttlPct: 100,
+              catches24h: 1,
+            },
+            {
+              id: "cli-live:n-gateway-1",
+              nodeId: "n-gateway-1",
+              nodeName: "gateway-1",
+              realmId: "office",
+              kind: "host-defense",
+              layer: "host",
+              scope: "node",
+              title: "3 live host-defence CLI bindings",
+              source: "cli",
+              managed: false,
+              status: "active",
+              target: "Local host defence",
+              config: [],
+              notAfter: null,
+              ttlLabel: "CLI-managed",
+              ttlPct: 100,
+              catches24h: 0,
+              cliBindingCount: 3,
+            },
+            {
+              id: "cli-live:n-uplink-1",
+              nodeId: "n-uplink-1",
+              nodeName: "uplink-1",
+              realmId: "field",
+              kind: "host-defense",
+              layer: "host",
+              scope: "node",
+              title: "5 live host-defence CLI bindings",
+              source: "cli",
+              managed: false,
+              status: "active",
+              target: "Local host defence",
+              config: [],
+              notAfter: null,
+              ttlLabel: "CLI-managed",
+              ttlPct: 100,
+              catches24h: 0,
+              cliBindingCount: 5,
+            },
+            {
+              id: "cli-wire:field:freeze-egress:rugged",
+              nodeId: "n-rugged-02",
+              nodeName: "rugged-02",
+              realmId: "field",
+              kind: "freeze-egress",
+              layer: "active",
+              scope: "node",
+              title: "cli-freeze-rugged-02",
+              source: "cli",
+              managed: false,
+              cliScope: "overlay",
+              status: "active",
+              target: "Egress frozen",
+              config: [],
+              notAfter: null,
+              ttlLabel: "CLI-managed",
+              ttlPct: 100,
+              catches24h: 0,
+            },
+          ],
+          catches: [],
+          totalCatches24h: 0,
+          catchesByNode24h: {},
+          hostDefenseByNode: {
+            "n-gateway-1": { bindings: 4, activeConnections: 1, hitsTotal: 10 },
+            "n-uplink-1": { bindings: 5, activeConnections: 0, hitsTotal: 0 },
+            "n-rugged-02": { bindings: 2, activeConnections: 0, hitsTotal: 0 },
+          },
+        },
+      }),
+    )
+
+    await page.goto("/defence/nodes")
+    const gwRow = page.locator("tbody tr", { hasText: "gateway-1" })
+    await expect(gwRow.locator("[data-slot=badge]")).toHaveCount(1)
+    await expect(gwRow.locator("[data-slot=badge]").first()).toHaveText("Host defence · CLI ×4")
+
+    const uplinkRow = page.locator("tbody tr", { hasText: "uplink-1" })
+    await expect(uplinkRow.locator("[data-slot=badge]")).toHaveCount(1)
+    await expect(uplinkRow.locator("[data-slot=badge]").first()).toHaveText("Host defence · CLI ×5")
+
+    const ruggedRow = page.locator("tbody tr", { hasText: "rugged-02" })
+    await expect(ruggedRow.locator("[data-slot=badge]")).toHaveCount(2)
+    await expect(ruggedRow.locator("[data-slot=badge]").nth(0)).toHaveText("Freeze egress · CLI")
+    await expect(ruggedRow.locator("[data-slot=badge]").nth(1)).toHaveText("2 CLI bindings")
+  })
+
+  test("NodeSheet Defence tab loads per-node catches via /defence/catches even when fleet overview catches are empty", async ({
+    page,
+  }) => {
+    const nowIso = new Date(FIXTURE_NOW - 10 * 60_000).toISOString()
+    await page.route(/\/api\/guardian\/defence\/overview(\?.*)?$/, (route) =>
+      route.fulfill({
+        json: {
+          bindings: [],
+          catches: [],
+          totalCatches24h: 0,
+          catchesByNode24h: {},
+          hostDefenseByNode: {},
+        },
+      }),
+    )
+    const catchesReq = page.waitForRequest((r) => {
+      const u = new URL(r.url())
+      return (
+        u.pathname === "/api/guardian/defence/catches" &&
+        u.searchParams.get("realm") === "office" &&
+        u.searchParams.get("node") === "n-gateway-1"
+      )
+    })
+    await page.route(/\/api\/guardian\/defence\/catches(\?.*)?$/, (route) =>
+      route.fulfill({
+        json: {
+          catches: [
+            {
+              id: "cat-per-node-1",
+              at: nowIso,
+              nodeId: "n-gateway-1",
+              nodeName: "gateway-1",
+              realmId: "office",
+              mechanism: "canary",
+              severity: "high",
+              sourceAddr: "10.20.0.88",
+              dst: "10.20.0.250:22",
+              proto: "TCP",
+              summary: "Per-node SSH probe beyond fleet overview window",
+              detail: "Caught on gateway-1 outside the top-50 fleet catches slice.",
+              actionTaken: "Alert raised",
+            },
+          ],
+        },
+      }),
+    )
+
+    await page.goto("/defence/nodes")
+    await page.getByRole("button", { name: /gateway-1/ }).first().click()
+    await catchesReq
+    const sheet = page.locator("[data-slot=sheet-content]")
+    await expect(sheet).toBeVisible()
+    await expect(sheet.getByRole("tab", { name: "Defence" })).toHaveAttribute("aria-selected", "true")
+    await expect(sheet.getByText("Per-node SSH probe beyond fleet overview window")).toBeVisible()
+    await expect(sheet.getByText("1 catch")).toBeVisible()
+  })
+
+  test("Add active protection only lists defence-enabled nodes and handles realms with none", async ({
+    page,
+  }) => {
+    await page.goto("/defence/protections")
+    await page.getByRole("button", { name: "Add protection" }).first().click()
+    const addDialog = dialog(page, "Add active protection")
+    await expect(addDialog).toBeVisible()
+
+    // Office has only gateway-1 with defense: true.
+    await addDialog.getByLabel("Realm").selectOption("office")
+    const nodeSelect = addDialog.locator("#dp-node")
+    await expect(nodeSelect.locator("option")).toHaveText(["gateway-1"])
+
+    // Redirect honeypot options also require defense: true, so office shows none other.
+    await addDialog.getByLabel("Mechanism").selectOption("redirect")
+    await expect(addDialog.locator("#dp-honeypot option")).toHaveText([
+      "No other defence node in realm",
+    ])
+
+    // Lab has no defence nodes at all: tarpit shows placeholder and refuses submit.
+    await addDialog.getByLabel("Mechanism").selectOption("tarpit")
+    await addDialog.getByLabel("Realm").selectOption("lab")
+    await expect(nodeSelect.locator("option")).toHaveText(["No defence nodes in this realm"])
+    await addDialog.getByRole("button", { name: "Add protection" }).click()
+    await expect(addDialog.getByRole("alert")).toContainText(
+      "Commission a node with the defence capability in this realm first.",
+    )
+
+    // Canary keeps realm-wide option selectable when realm has no defence nodes.
+    await addDialog.getByLabel("Mechanism").selectOption("canary")
+    await expect(nodeSelect.locator("option")).toHaveText(["All nodes in realm"])
+
+    // Protections node filter dropdown keeps non-defence nodes filterable so Host defence
+    // and CLI-published rules remain reachable, and ?node= deep links are preserved.
+    await page.keyboard.press("Escape")
+    const filterOptions = await page
+      .getByRole("combobox", { name: "Filter by node" })
+      .locator("option")
+      .allTextContents()
+    expect(filterOptions).toContain("gateway-1")
+    expect(filterOptions).toContain("uplink-1")
+    expect(filterOptions).toContain("rugged-02")
+    expect(filterOptions).toContain("ws-ops-01")
+    expect(filterOptions).toContain("ws-ops-02")
+    expect(filterOptions).toContain("ws-ops-03")
+    expect(filterOptions).toContain("ws-ops-04")
+
+    await page.goto("/defence/protections?node=n-ws-ops-02")
+    await expect(page).toHaveURL(/[?&]node=n-ws-ops-02\b/)
+    await expect(page.getByRole("combobox", { name: "Filter by node" })).toHaveValue("n-ws-ops-02")
+  })
+
+  const commissionFromNetwork = async (
+    page: Page,
+    realmName: string,
+    nodeName: string,
+    opts: { defense?: boolean; dataNode?: boolean },
+  ) => {
+    await openPage(page, "Network", "Nodes")
+    await page.getByRole("button", { name: "Commission node" }).click()
+    const form = dialog(page, "Commission node")
+    await form.getByRole("radio", { name: new RegExp(`^${realmName}`) }).check()
+    await form.getByRole("button", { name: "Next" }).click()
+    await form.getByLabel("Name", { exact: true }).fill(nodeName)
+    await form.getByRole("button", { name: "Next" }).click()
+    if (opts.defense) {
+      await form.getByRole("checkbox", { name: "Defence sensor" }).click()
+    }
+    if (opts.dataNode) {
+      await form.getByRole("checkbox", { name: "Storage node (PQC RAID)" }).click()
+    }
+    await form.getByRole("button", { name: "Next" }).click()
+    const [created] = await Promise.all([
+      page.waitForResponse((r) => r.url().endsWith("/nodes") && r.request().method() === "POST"),
+      form.getByRole("button", { name: "Commission and sign" }).click(),
+    ])
+    expect(created.ok()).toBe(true)
+    const manifest = dialog(page, `${nodeName} commissioned`)
+    await expect(manifest).toBeVisible()
+    await page.keyboard.press("Escape")
+    await expect(manifest).toBeHidden()
+  }
+
+  test("commissioning a network node with Defence sensor updates Defence views and Add active protection immediately", async ({
+    page,
+  }) => {
+    test.skip(isMobile(page), "uses desktop sidebar rail to preserve React Query cache")
+    test.slow()
+
+    await page.goto("/network/nodes")
+
+    // Commission a node WITH Defence sensor in lab and one WITHOUT.
+    await commissionFromNetwork(page, "lab", "lab-sensor-01", { defense: true })
+    await commissionFromNetwork(page, "lab", "lab-plain-01", {})
+
+    // /defence and /defence/nodes immediately include lab-sensor-01 and exclude lab-plain-01.
+    await openPage(page, "Defence", "Overview")
+    const defList = page.getByRole("list", { name: "Defence nodes" })
+    await expect(defList.getByRole("button", { name: /lab-sensor-01/ })).toBeVisible()
+    await expect(defList.getByRole("button", { name: /lab-plain-01/ })).toHaveCount(0)
+
+    await openPage(page, "Defence", "Defence nodes")
+    await expect(page.getByRole("button", { name: /lab-sensor-01/ }).first()).toBeVisible()
+    await expect(page.getByRole("button", { name: /lab-plain-01/ })).toHaveCount(0)
+
+    // Add active protection in lab only offers lab-sensor-01.
+    await openPage(page, "Defence", "Protections")
+    await expect(page.getByRole("heading", { level: 1, name: "Protections", exact: true })).toBeVisible()
+    await page.getByRole("button", { name: "Add protection" }).first().click()
+    const addDialog = dialog(page, "Add active protection")
+    await addDialog.getByLabel("Realm").selectOption("lab")
+    await expect(addDialog.locator("#dp-node option")).toHaveText(["lab-sensor-01"])
+  })
+
+  test("commissioning, revoking, and deleting a Storage node invalidates only the expected cached Data queries", async ({
+    page,
+  }) => {
+    test.skip(isMobile(page), "uses desktop sidebar rail to preserve React Query cache")
+    test.slow()
+
+    // 1. Prime /data, /data/buckets, and /data/audit caches first (staleTime = 60s)
+    //    so we verify commission/revoke only invalidate /data/cluster, and delete also invalidates /data/audit.
+    const openDataAndWait = async (title: string, suffix: string) => {
+      await Promise.all([
+        page.waitForResponse((r) => {
+          const p = new URL(r.url()).pathname
+          return p.startsWith("/api/guardian/") && p.endsWith(suffix)
+        }),
+        openPage(page, "Data", title),
+      ])
+    }
+    const flush = () =>
+      page.evaluate(() => new Promise<void>((r) => requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(r, 0)))))
+    const waitForDataContent = async (heading: string, listName: string) => {
+      await expect(page.getByRole("heading", { level: 1, name: heading, exact: true })).toBeVisible()
+      await expect(page.getByRole("list", { name: listName }).or(page.getByRole("table")).first()).toBeVisible()
+    }
+
+    await page.goto("/data")
+    await expect(page.getByRole("heading", { level: 1, name: "Data", exact: true })).toBeVisible()
+    await expect(page.getByRole("button", { name: /^Open ws-ops-01\b/ })).toBeVisible()
+    await openDataAndWait("Buckets & policies", "/data/buckets")
+    await waitForDataContent("Buckets", "Buckets")
+    await openDataAndWait("Activity", "/data/audit")
+    await waitForDataContent("Activity", "Data activity")
+
+    const watchDataGets = () => {
+      const seen: string[] = []
+      const listener = (req: { url(): string; method(): string }) => {
+        if (req.method() !== "GET") return
+        const p = new URL(req.url()).pathname
+        if (p.startsWith("/api/guardian/") && p.includes("/data/")) seen.push(p)
+      }
+      page.on("request", listener)
+      return () => {
+        page.off("request", listener)
+        return seen
+      }
+    }
+
+    // 2. Commission a node WITH Storage node (PQC RAID) in office.
+    await commissionFromNetwork(page, "office", "store-net-01", { dataNode: true })
+
+    // 3. Returning to /data, /data/buckets, and /data/audit within staleTime:
+    //    only /data/cluster refetches (and /data shows store-net-01); buckets and audit stay cached.
+    const stopCommissionWatch = watchDataGets()
+    await openDataAndWait("Overview", "/data/cluster")
+    await expect(page.getByRole("button", { name: /^Open store-net-01\b/ })).toBeVisible()
+    await openPage(page, "Data", "Buckets & policies")
+    await waitForDataContent("Buckets", "Buckets")
+    await flush()
+    await openPage(page, "Data", "Activity")
+    await waitForDataContent("Activity", "Data activity")
+    await flush()
+    const commissionGets = stopCommissionWatch()
+    expect(commissionGets.some((p) => p.endsWith("/data/cluster"))).toBe(true)
+    expect(commissionGets.some((p) => p.includes("/data/buckets"))).toBe(false)
+    expect(commissionGets.some((p) => p.includes("/data/audit"))).toBe(false)
+
+    // NodeSheet on /network/nodes shows the Storage node badge for store-net-01.
+    await openPage(page, "Network", "Nodes")
+    await page.getByRole("button", { name: /^Open store-net-01\b/ }).click()
+    const storeSheet = page.locator("[data-slot=sheet-content]")
+    await expect(storeSheet.getByText("Storage node", { exact: true })).toBeVisible()
+    await page.keyboard.press("Escape")
+
+    // Revoking store-net-01 invalidates /data/cluster (not buckets/audit) and updates /data.
+    await page.getByRole("button", { name: /^Open store-net-01\b/ }).click()
+    await storeSheet.getByRole("button", { name: "Revoke" }).click()
+    const revokeConfirm = dialog(page, "Revoke store-net-01?")
+    await revokeConfirm.getByLabel(/to confirm/).fill("store-net-01")
+    const [revoked] = await Promise.all([
+      page.waitForResponse((r) => r.request().method() === "DELETE" && r.url().includes("/nodes/")),
+      revokeConfirm.getByRole("button", { name: "Revoke node" }).click(),
+    ])
+    expect(revoked.ok()).toBe(true)
+    await expect(revokeConfirm).toBeHidden()
+    await expect(storeSheet.getByText("Revoked", { exact: true })).toBeVisible()
+    await page.keyboard.press("Escape")
+    await expect(storeSheet).toBeHidden()
+    const stopRevokeWatch = watchDataGets()
+    await openDataAndWait("Overview", "/data/cluster")
+    await expect(page.getByRole("button", { name: /^Open store-net-01\b/ })).toHaveCount(0)
+    await openPage(page, "Data", "Buckets & policies")
+    await waitForDataContent("Buckets", "Buckets")
+    await flush()
+    await openPage(page, "Data", "Activity")
+    await waitForDataContent("Activity", "Data activity")
+    await flush()
+    const revokeGets = stopRevokeWatch()
+    expect(revokeGets.some((p) => p.endsWith("/data/cluster"))).toBe(true)
+    expect(revokeGets.some((p) => p.includes("/data/buckets"))).toBe(false)
+    expect(revokeGets.some((p) => p.includes("/data/audit"))).toBe(false)
+
+    // Permanently deleting store-net-01 invalidates /data/cluster and /data/audit (not buckets).
+    await openPage(page, "Network", "Nodes")
+    await page.getByRole("tab", { name: /^Revoked/ }).click()
+    await page.getByRole("button", { name: /^Open store-net-01\b/ }).click()
+    const revokedStoreSheet = page.locator("[data-slot=sheet-content]")
+    await revokedStoreSheet.getByRole("button", { name: "Delete node" }).click()
+    const deleteConfirm = dialog(page, "Delete store-net-01?")
+    await deleteConfirm.getByLabel(/to confirm/).fill("store-net-01")
+    const [deleted] = await Promise.all([
+      page.waitForResponse((r) => r.request().method() === "DELETE" && r.url().endsWith("/permanent")),
+      deleteConfirm.getByRole("button", { name: "Delete node" }).click(),
+    ])
+    expect(deleted.ok()).toBe(true)
+    await expect(deleteConfirm).toBeHidden()
+    await expect(revokedStoreSheet).toBeHidden()
+    const stopDeleteWatch = watchDataGets()
+    await openDataAndWait("Overview", "/data/cluster")
+    await expect(page.getByRole("heading", { level: 1, name: "Data", exact: true })).toBeVisible()
+    await openPage(page, "Data", "Buckets & policies")
+    await waitForDataContent("Buckets", "Buckets")
+    await flush()
+    await openDataAndWait("Activity", "/data/audit")
+    await waitForDataContent("Activity", "Data activity")
+    const deleteGets = stopDeleteWatch()
+    expect(deleteGets.some((p) => p.endsWith("/data/cluster"))).toBe(true)
+    expect(deleteGets.some((p) => p.includes("/data/buckets"))).toBe(false)
+    expect(deleteGets.some((p) => p.includes("/data/audit"))).toBe(true)
   })
 })

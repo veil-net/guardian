@@ -239,6 +239,116 @@ test.describe("unified resource scoping", () => {
     await expect(page.getByText("Admin role required")).toBeVisible()
   })
 
+  test("dual-role scoped manager + auditor gets read-all-realms while keeping writes scoped to memberships", async ({
+    page,
+  }) => {
+    await asRole(page, "scoped-manager")
+    let memberships: { realmId: string; realmName: string; access: "operator" | "viewer" }[] = [
+      { realmId: "lab", realmName: "lab", access: "operator" },
+    ]
+    await page.route("**/api/guardian/auth/me", async (route) => {
+      const base = await (await route.fetch()).json()
+      await route.fulfill({
+        json: {
+          ...base,
+          roles: ["guardian-manager", "guardian-auditor"],
+          realmScope: "specific",
+          memberships,
+        },
+      })
+    })
+
+    // can.readsEveryone is true -> CredentialCard ("Guardian credential & quota") renders on /overview.
+    await page.goto("/overview")
+    await expect(page.getByRole("heading", { level: 1, name: "Overview" })).toBeVisible()
+    await expect(page.getByText("Guardian credential & quota")).toBeVisible()
+
+    // can.discoverGlobal is true -> Export menu offers all-realms CycloneDX CBOM.
+    await page.goto("/discover/inventory")
+    await expect(page.getByRole("heading", { level: 1, name: "Inventory" })).toBeVisible()
+    await page.getByRole("button", { name: "Export" }).click()
+    await expect(page.getByRole("menuitem", { name: /CycloneDX CBOM.*all realms/ })).toBeVisible()
+    await page.keyboard.press("Escape")
+
+    // can.idpRead is true (and can.idpWrite is false) -> Manage -> Integrations is visible and read-only.
+    // Fixture backend authorizes GET /idp/* by cookie role, so forward read requests as auditor for the mocked dual-role /auth/me.
+    await page.route(/\/api\/guardian\/idp\//, async (route) => {
+      const headers = { ...route.request().headers() }
+      const rawCookie = headers.cookie ?? ""
+      headers.cookie = /(?:^|;\s*)guardian_fixture_role=/.test(rawCookie)
+        ? rawCookie.replace(/guardian_fixture_role=[^;]*/, "guardian_fixture_role=auditor")
+        : `${rawCookie}${rawCookie ? "; " : ""}guardian_fixture_role=auditor`
+      const resp = await route.fetch({ headers })
+      await route.fulfill({ response: resp })
+    })
+    await page.goto("/manage")
+    const integrationsNavLink = page.getByRole("link", { name: "Integrations" }).first()
+    await expect(integrationsNavLink).toBeVisible()
+    await integrationsNavLink.click()
+    await expect(page.getByRole("heading", { level: 1, name: "Integrations" })).toBeVisible()
+    const connectorsBox = isMobile(page) ? page.getByRole("list", { name: "IdP connectors" }) : page.locator("table")
+    await expect(connectorsBox.getByText("contoso-entra")).toBeVisible()
+    await expect(page.getByRole("button", { name: /Add connector/i })).toHaveCount(0)
+    await expect(page.getByRole("button", { name: "Sync" })).toHaveCount(0)
+
+    // Writes stay scoped to memberships: operator on lab can commission there.
+    await page.goto("/network/realms/lab")
+    await expect(page.getByRole("heading", { level: 1, name: "lab" })).toBeVisible()
+    await expect(page.getByRole("button", { name: "Commission node" })).toBeVisible()
+
+    // Operator on another realm only -> canOperateAnyRealm is true, but canOperateRealm("lab") is false.
+    memberships = [{ realmId: "other-realm", realmName: "other-realm", access: "operator" }]
+    await page.goto("/network/realms/lab")
+    await expect(page.getByRole("heading", { level: 1, name: "lab" })).toBeVisible()
+    await expect(page.getByRole("button", { name: "Commission node" })).toHaveCount(0)
+
+    // Viewer-only membership revokes write ability globally while keeping readsEveryone.
+    memberships = [{ realmId: "lab", realmName: "lab", access: "viewer" }]
+    await page.goto("/overview")
+    await expect(page.getByText("Guardian credential & quota")).toBeVisible()
+    await expect(page.getByRole("button", { name: "Commission node" })).toHaveCount(0)
+  })
+
+  test("dual-role scoped manager + auditor direct navigation to readiness report with delayed /auth/me stays on all realms", async ({
+    page,
+  }) => {
+    await asRole(page, "scoped-manager")
+    const reportPaths: string[] = []
+    page.on("request", (req) => {
+      const p = new URL(req.url()).pathname
+      if (p.endsWith("/inventory/report")) reportPaths.push(p)
+    })
+    await page.route("**/api/guardian/auth/me", async (route) => {
+      await new Promise((r) => setTimeout(r, 400))
+      const base = await (await route.fetch()).json()
+      await route.fulfill({
+        json: {
+          ...base,
+          roles: ["guardian-manager", "guardian-auditor"],
+          realmScope: "specific",
+          memberships: [{ realmId: "lab", realmName: "lab", access: "operator" }],
+        },
+      })
+    })
+    // Fixture backend authorizes GET /inventory/report by cookie role, so forward read as auditor for the mocked dual-role /auth/me.
+    await page.route(/\/api\/guardian\/inventory\/report(\?|$)/, async (route) => {
+      const headers = { ...route.request().headers() }
+      const rawCookie = headers.cookie ?? ""
+      headers.cookie = /(?:^|;\s*)guardian_fixture_role=/.test(rawCookie)
+        ? rawCookie.replace(/guardian_fixture_role=[^;]*/, "guardian_fixture_role=auditor")
+        : `${rawCookie}${rawCookie ? "; " : ""}guardian_fixture_role=auditor`
+      const resp = await route.fetch({ headers })
+      await route.fulfill({ response: resp })
+    })
+
+    await page.goto("/discover/reports/readiness?window=7d&policy=nist")
+    await expect(
+      page.getByRole("heading", { name: "Post-quantum readiness assessment: all realms" }),
+    ).toBeVisible()
+    expect(reportPaths).toContain("/api/guardian/inventory/report")
+    expect(reportPaths.some((p) => p.includes("/realms/"))).toBe(false)
+  })
+
   test("restricts guardian-auditor to Audit, Discover, Manage, and Policies/JIT read-only without Protect ops or Stack", async ({
     page,
   }) => {

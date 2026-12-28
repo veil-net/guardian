@@ -103,6 +103,7 @@ export class TestsController {
     await this.realmAccess.assertAllRealms(
       user,
       'Running compliance tests requires access to all realms.',
+      'write',
     );
     await this.tests.run();
     return this.tests.list();
@@ -131,6 +132,7 @@ export class TestsController {
     await this.realmAccess.assertAllRealms(
       user,
       'Configuring compliance tests requires access to all realms.',
+      'write',
     );
     return this.tests.configure(id, body, user.username ?? user.subject);
   }

@@ -738,11 +738,32 @@ for data-plane ACL, freeze, and bucket actions.
 `idp_policy_mappings`, `idp_realm_settings`, and `siem_forwarders` (all empty
 and unused while `GUARDIAN_IDP_CONNECTORS=off`, the default), and widens the
 `control_events` action check constraint for IdP and SIEM actions.
+`0026_add_node_defense` adds the `defense` boolean column (`DEFAULT false NOT
+NULL`) to `nodes`. New or updated Guardian canary and active-defence policies
+require `defense: true` on target and honeypot nodes; existing pre-upgrade
+active rows continue to renew and reconcile without being dropped off the wire.
 `0027_persistent_active_defense` strictly relaxes the
 `realm_policies_active_defense_ttl` check constraint so active-defense kinds
 (`tarpit`, `mirage`, `freeze-egress`, `redirect`) may store `not_after = NULL`
 for persistent protections (no data backfill required; `PoliciesService` renews
 their rolling 7-day wire lease automatically).
+`0028_refusal_probe_payload` adds nullable `probe_detail` and `payload_sample`
+text columns to `refusal_records` (instant metadata-only DDL; unique index and
+minute-bucket cardinality are unchanged).
+`0029_idp_enforcement_retry` adds two `boolean NOT NULL DEFAULT false` columns
+to `idp_identity_links` for IdP enforcement retry tracking (instant
+metadata-only DDL; no backfill required). Pending rows are retried on
+subsequent connector syncs even when the sync delta returns no identities.
+`0030_preserve_telemetry_on_node_delete` drops the `ON DELETE CASCADE` foreign
+keys from `flow_records`, `probe_records`, and `refusal_records` to `realms`
+and `nodes` (preserving forensic telemetry until `FlowRecordsService.prune()`
+expires it past `GUARDIAN_RECORD_RETENTION_DAYS` and eliminating node-delete
+timeouts; `DROP CONSTRAINT` is a fast metadata-only lock while `node_id` and
+`realm_id` remain `NOT NULL` and all unique/query indexes stay intact) and adds
+four leading FK btree indexes on the remaining small tables referencing
+`nodes(id)`: `idp_identity_links_node`, `jit_grants_target_node`,
+`jit_grants_client_node`, and `realm_policies_target_node` (the three nullable
+FKs use partial `WHERE <col> IS NOT NULL` predicates).
 
 If you intentionally need to reset Guardian's database while preserving
 Keycloak and `secrets/guardian_credential`, export audit CSVs and dump audit
@@ -752,11 +773,11 @@ tables first, then recreate the `guardian` database:
 # Optional: archive audit tables before resetting
 docker compose exec -T postgres pg_dump -U postgres -d guardian --data-only \
   -t account_events -t service_account_events -t control_events -t pki_events -t node_renewals \
-  -t keycloak_events -t audit_state \
+  -t keycloak_events -t audit_state -t signing_keys -t data_op_records \
   -t evidence_packs -t evidence_downloads -t access_reviews -t access_review_items \
   -t audit_test_transitions -t audit_test_settings \
   -t audits -t audit_members -t audit_requests -t audit_request_comments \
-  -t agent_narratives \
+  -t findings -t finding_events -t agent_narratives \
   | gzip > guardian-records-$(date -u +%F).sql.gz
 
 docker compose stop api

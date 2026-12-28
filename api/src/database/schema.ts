@@ -1312,7 +1312,7 @@ export const inventoryFlows = pgTable(
  * and a record already here is skipped (`flow_records_record`), so a batch
  * sent twice is stored once. Kept `GUARDIAN_RECORD_RETENTION_DAYS` (14 by
  * default) by the interval's end and then deleted, hourly, a few thousand rows
- * at a time; deleting a node deletes its records with it.
+ * at a time; deleting a node keeps its records until retention expires.
  *
  * **What a client chose is here as it chose it.** A TLS server name, a server
  * address that is that name, a process or user name: bounded and cleaned
@@ -1328,14 +1328,10 @@ export const flowRecords = pgTable(
       .generatedAlwaysAsIdentity(),
 
     /** The realm its node was in when the record came, which every read is scoped to. */
-    realmId: uuid('realm_id')
-      .notNull()
-      .references(() => realms.id, { onDelete: 'cascade' }),
+    realmId: uuid('realm_id').notNull(),
 
     /** The machine that saw it, an active node when the record came. */
-    nodeId: uuid('node_id')
-      .notNull()
-      .references(() => nodes.id, { onDelete: 'cascade' }),
+    nodeId: uuid('node_id').notNull(),
 
     /** anchor's flow id, the same on every record of the flow. */
     flowId: bigint('flow_id', { mode: 'bigint' }).notNull(),
@@ -1478,7 +1474,7 @@ export const flowRecords = pgTable(
  *
  * Fed by the same batches as `flow_records` (`FlowRecordsService`), kept and
  * pruned as long, a summary sent again stored once; never folded into the
- * inventory.
+ * inventory. Deleting a node keeps its summaries until retention expires.
  */
 export const probeRecords = pgTable(
   'probe_records',
@@ -1486,12 +1482,8 @@ export const probeRecords = pgTable(
     id: bigint('id', { mode: 'number' })
       .primaryKey()
       .generatedAlwaysAsIdentity(),
-    realmId: uuid('realm_id')
-      .notNull()
-      .references(() => realms.id, { onDelete: 'cascade' }),
-    nodeId: uuid('node_id')
-      .notNull()
-      .references(() => nodes.id, { onDelete: 'cascade' }),
+    realmId: uuid('realm_id').notNull(),
+    nodeId: uuid('node_id').notNull(),
 
     /** anchor's summary id, the same on every record of the summary. */
     probeId: bigint('probe_id', { mode: 'bigint' }).notNull(),
@@ -1562,7 +1554,7 @@ export const probeRecords = pgTable(
  *
  * Fed by the same batches as `flow_records` (`FlowRecordsService`), kept and
  * pruned as long, a row sent again stored once; never folded into the
- * inventory.
+ * inventory. Deleting a node keeps its refusals until retention expires.
  */
 export const refusalRecords = pgTable(
   'refusal_records',
@@ -1570,12 +1562,8 @@ export const refusalRecords = pgTable(
     id: bigint('id', { mode: 'number' })
       .primaryKey()
       .generatedAlwaysAsIdentity(),
-    realmId: uuid('realm_id')
-      .notNull()
-      .references(() => realms.id, { onDelete: 'cascade' }),
-    nodeId: uuid('node_id')
-      .notNull()
-      .references(() => nodes.id, { onDelete: 'cascade' }),
+    realmId: uuid('realm_id').notNull(),
+    nodeId: uuid('node_id').notNull(),
 
     /** Where it was refused: `knock`, `gate`, `handshake`, `introduction`, `resource` … */
     stage: text('stage').notNull(),
@@ -1590,6 +1578,10 @@ export const refusalRecords = pgTable(
     /** Policy and JIT attribution from `anchor.refused.{rule_id,grant_id}`. */
     ruleId: text('rule_id'),
     grantId: text('grant_id'),
+    /** First-seen bounded forensic summary (<= 128 B) of what the attacker tried (`anchor.refused.probe_detail`). */
+    probeDetail: text('probe_detail'),
+    /** First-seen bounded sanitized attacker payload (<= 512 B) of what the attacker sent (`anchor.refused.payload_sample`). */
+    payloadSample: text('payload_sample'),
     /** The stage's overflow row: what found no room among the minute's 4,096 keys. */
     overflow: boolean('overflow').notNull().default(false),
     /** How many over the minute. */
@@ -3384,6 +3376,9 @@ export const realmPolicies = pgTable(
     index('realm_policies_source_idp_rule')
       .on(table.realmId, table.sourceIdpRuleId)
       .where(sql`${table.sourceIdpRuleId} IS NOT NULL`),
+    index('realm_policies_target_node')
+      .on(table.targetNodeId)
+      .where(sql`${table.targetNodeId} IS NOT NULL`),
   ],
 );
 
@@ -3496,6 +3491,12 @@ export const jitGrants = pgTable(
     index('jit_grants_active_expiry')
       .on(table.notAfter)
       .where(sql`${table.status} = 'active'`),
+    index('jit_grants_target_node')
+      .on(table.targetNodeId)
+      .where(sql`${table.targetNodeId} IS NOT NULL`),
+    index('jit_grants_client_node')
+      .on(table.clientNodeId)
+      .where(sql`${table.clientNodeId} IS NOT NULL`),
   ],
 );
 
@@ -3713,6 +3714,12 @@ export const idpIdentityLinks = pgTable(
       .notNull()
       .default('unknown'),
     userDisabled: boolean('user_disabled').notNull().default(false),
+    revocationEnforcementPending: boolean('revocation_enforcement_pending')
+      .notNull()
+      .default(false),
+    postureEnforcementPending: boolean('posture_enforcement_pending')
+      .notNull()
+      .default(false),
     lastVerifiedAt: timestamp('last_verified_at', {
       withTimezone: true,
       precision: 3,
@@ -3736,6 +3743,7 @@ export const idpIdentityLinks = pgTable(
     index('idp_identity_links_connector_device')
       .on(table.connectorId, table.externalDeviceId)
       .where(sql`${table.externalDeviceId} IS NOT NULL`),
+    index('idp_identity_links_node').on(table.nodeId),
     check(
       'idp_identity_links_posture_valid',
       sql`${table.postureState} IN ('compliant', 'non_compliant', 'unknown')`,

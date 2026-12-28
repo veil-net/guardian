@@ -274,96 +274,109 @@ export class PkiService
       );
     }
 
-    const slug = await this.freeSlug(dto.name);
-    const passphrase = newPassphrase();
-    const crlUrl = this.crlUrl(slug);
+    const MAX_SLUG_RETRIES = 5;
+    let row: CertAuthorityRow | undefined;
+    for (let attempt = 1; attempt <= MAX_SLUG_RETRIES; attempt++) {
+      const slug = await this.freeSlug(dto.name);
+      const passphrase = newPassphrase();
+      const crlUrl = this.crlUrl(slug);
 
-    const made = await this.refusals(
-      { action: 'authority-created', actor, details: { name: dto.name } },
-      () =>
-        inWorkspace(async (ws) => {
-          const args = [
-            'ca',
-            'init',
-            CA_DIR,
-            '--name',
-            dto.name,
-            '--alg',
-            dto.rootAlgorithm ?? ROOT_ALGORITHM,
-            '--leaf-days',
-            String(dto.leafDays),
-            '--crl-days',
-            String(dto.crlDays),
-            '--crl-url',
-            crlUrl,
-            '--passphrase-env',
-            CA_PASSPHRASE_ENV,
-          ];
-          if (dto.organization) args.push('--org', dto.organization);
-          if (dto.intermediate) {
-            args.push(
-              '--intermediate',
-              '--intermediate-alg',
-              dto.issuingAlgorithm ?? ISSUING_ALGORITHM,
+      const made = await this.refusals(
+        { action: 'authority-created', actor, details: { name: dto.name } },
+        () =>
+          inWorkspace(async (ws) => {
+            const args = [
+              'ca',
+              'init',
+              CA_DIR,
+              '--name',
+              dto.name,
+              '--alg',
+              dto.rootAlgorithm ?? ROOT_ALGORITHM,
+              '--leaf-days',
+              String(dto.leafDays),
+              '--crl-days',
+              String(dto.crlDays),
+              '--crl-url',
+              crlUrl,
+              '--passphrase-env',
+              CA_PASSPHRASE_ENV,
+            ];
+            if (dto.organization) args.push('--org', dto.organization);
+            if (dto.intermediate) {
+              args.push(
+                '--intermediate',
+                '--intermediate-alg',
+                dto.issuingAlgorithm ?? ISSUING_ALGORITHM,
+              );
+            }
+            await this.tool.run(args, {
+              cwd: ws.dir,
+              caPassphrase: passphrase,
+            });
+            const [files, tiers, crl] = await Promise.all([
+              readBack(ws, dto.intermediate),
+              this.describeTiers(ws, dto.intermediate),
+              this.describeCrl(ws),
+            ]);
+            return { files, tiers, crl };
+          }),
+      );
+
+      try {
+        row = await this.db.transaction(async (tx) => {
+          const [inserted] = await tx
+            .insert(certAuthorities)
+            .values({
+              name: dto.name,
+              slug,
+              organization: dto.organization ?? null,
+              purpose: dto.purpose || null,
+              intermediate: dto.intermediate,
+              leafDays: dto.leafDays,
+              crlDays: dto.crlDays,
+              passphrase: this.sealer.seal(
+                Buffer.from(passphrase, 'utf8'),
+                sealedAt(certAuthorities.passphrase, slug),
+              ),
+              ...made.files,
+              tiers: made.tiers,
+              crlNumber: made.crl.number,
+              crlPublishedAt: made.crl.publishedAt,
+              crlNextUpdate: made.crl.nextUpdate,
+              createdBySubject: actor.subject,
+              createdByUsername: actor.username,
+            })
+            .returning();
+          await tx.insert(pkiEvents).values(
+            event('authority-created', actor, {
+              authorityId: inserted.id,
+              details: {
+                name: dto.name,
+                intermediate: dto.intermediate,
+                tiers: made.tiers.map((t) => t.algorithm),
+              },
+            }),
+          );
+          return inserted;
+        });
+        break;
+      } catch (error) {
+        if (pgErrorCode(error) === UNIQUE_VIOLATION) {
+          if (pgErrorConstraint(error) === 'cert_authorities_slug_unique') {
+            if (attempt < MAX_SLUG_RETRIES) continue;
+            throw new ConflictException(
+              'Could not allocate a unique authority slug; please retry.',
             );
           }
-          await this.tool.run(args, { cwd: ws.dir, caPassphrase: passphrase });
-          const [files, tiers, crl] = await Promise.all([
-            readBack(ws, dto.intermediate),
-            this.describeTiers(ws, dto.intermediate),
-            this.describeCrl(ws),
-          ]);
-          return { files, tiers, crl };
-        }),
-    );
-
-    let row: CertAuthorityRow;
-    try {
-      row = await this.db.transaction(async (tx) => {
-        const [inserted] = await tx
-          .insert(certAuthorities)
-          .values({
-            name: dto.name,
-            slug,
-            organization: dto.organization ?? null,
-            purpose: dto.purpose || null,
-            intermediate: dto.intermediate,
-            leafDays: dto.leafDays,
-            crlDays: dto.crlDays,
-            passphrase: this.sealer.seal(
-              Buffer.from(passphrase, 'utf8'),
-              sealedAt(certAuthorities.passphrase, slug),
-            ),
-            ...made.files,
-            tiers: made.tiers,
-            crlNumber: made.crl.number,
-            crlPublishedAt: made.crl.publishedAt,
-            crlNextUpdate: made.crl.nextUpdate,
-            createdBySubject: actor.subject,
-            createdByUsername: actor.username,
-          })
-          .returning();
-        await tx.insert(pkiEvents).values(
-          event('authority-created', actor, {
-            authorityId: inserted.id,
-            details: {
-              name: dto.name,
-              intermediate: dto.intermediate,
-              tiers: made.tiers.map((t) => t.algorithm),
-            },
-          }),
-        );
-        return inserted;
-      });
-    } catch (error) {
-      if (pgErrorCode(error) === UNIQUE_VIOLATION) {
-        throw new ConflictException(
-          `A certificate authority named ${dto.name} already exists.`,
-        );
+          throw new ConflictException(
+            `A certificate authority named ${dto.name} already exists.`,
+          );
+        }
+        throw error;
       }
-      throw error;
     }
-    return this.authorityView(row, undefined);
+    return this.authorityView(row!, undefined);
   }
 
   async updateAuthority(
@@ -460,6 +473,7 @@ export class PkiService
         .from(certAuthorities)
     ).filter((row) => crlDue(row, now));
     for (const { id, name } of due) {
+      if (this.stopping) break;
       await this.publishCrl(id, null).catch((error: Error) =>
         this.logger.warn(
           `The revocation list of ${name} was not published again: ${error.message}`,
@@ -522,18 +536,22 @@ export class PkiService
     ]);
     const issuers = new Map(authorities.map((a) => [a.id, issuerName(a)]));
     const makers = new Map(authorities.map((a) => [a.id, a.by]));
-    const replacedBy = new Map(
-      rows
-        .filter((r) => r.replaces)
-        .map((r) => [r.replaces as string, r.serial]),
-    );
+    const replacedBy = new Map<string, { serial: string; issuedAt: number }>();
+    for (const r of rows) {
+      if (!r.replaces) continue;
+      const issuedMs = r.issuedAt.getTime();
+      const prev = replacedBy.get(r.replaces);
+      if (!prev || issuedMs > prev.issuedAt) {
+        replacedBy.set(r.replaces, { serial: r.serial, issuedAt: issuedMs });
+      }
+    }
     // A manager sees only the endpoints they watch serving it (filtered in SQL).
     const servedOn = groupServed(served);
     const now = Date.now();
     return rows.map((row) =>
       certificateView(row, {
         issuer: issuers.get(row.authorityId) ?? '',
-        replacedBy: replacedBy.get(row.serial) ?? null,
+        replacedBy: replacedBy.get(row.serial)?.serial ?? null,
         servedOn: servedOn.get(row.serial) ?? [],
         now,
         mayChange: mayChange(
@@ -1561,6 +1579,9 @@ export function commonNameOf(subject: string): string {
  * emitted only when the requested subject or names differ from the CSR itself,
  * so renewing a CSR-origin certificate preserves OID subject attributes and
  * non-DNS/IP SANs (such as email or URI) without breaking or stripping them.
+ * Passing `names: []` throws `400 Bad Request` when the CSR carries DNS/IP
+ * SANs; when the CSR has no DNS/IP SANs it emits no `--san` flags (preserving
+ * email/URI SANs).
  */
 export function csrOverrideArgs(
   what: { subject?: string; commonName?: string },
@@ -1582,6 +1603,11 @@ export function csrOverrideArgs(
       ...(csr?.dnsNames ?? []),
       ...(csr?.ipAddresses ?? []),
     ].map(typedName);
+    if (names.length === 0 && csrNames.length > 0) {
+      throw new BadRequestException(
+        'Cannot clear a certificate request’s subject alternative names; provide at least one name or omit names.',
+      );
+    }
     const sameNames =
       names.length === csrNames.length &&
       names.every((n, i) => n === csrNames[i]);
@@ -1777,4 +1803,12 @@ function fileName(cn: string): string {
       .replace(/^[-.]+|[-.]+$/g, '')
       .slice(0, 64) || 'certificate'
   );
+}
+
+function pgErrorConstraint(error: unknown): string | undefined {
+  const e = error as {
+    constraint?: string;
+    cause?: { constraint?: string };
+  };
+  return e?.constraint ?? e?.cause?.constraint;
 }

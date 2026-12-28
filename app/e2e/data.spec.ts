@@ -1,4 +1,4 @@
-import { asRole, capabilitiesAs, chooseRealm, dialog, expect, isMobile, rail, tabBar, test } from "./fixtures"
+import { asRole, capabilitiesAs, chooseRealm, dialog, expect, expectRefusal, isMobile, rail, tabBar, test } from "./fixtures"
 
 const products = (page: import("@playwright/test").Page) => (isMobile(page) ? tabBar(page) : rail(page))
 
@@ -259,4 +259,21 @@ test("data audit bucket filter submits on Enter, Refresh fires one request, and 
   await chooseRealm(page, "field")
   await expect(freezesList.getByText("Hold field 0")).toBeVisible()
   await expect(freezesList.getByText("Hold field 10")).toHaveCount(0)
+})
+
+test("bucket edit failure announces error with role=alert", async ({ page }) => {
+  expectRefusal(page, 400)
+  await page.route(/\/api\/guardian\/realms\/office\/data\/buckets\/[^/]+$/, async (route) => {
+    if (route.request().method() !== "PUT") {
+      await route.continue()
+      return
+    }
+    await route.fulfill({ status: 400, json: { statusCode: 400, message: "Bucket update refused" } })
+  })
+  await page.goto("/data/buckets?realm=office")
+  await page.getByRole("button", { name: /^Open classified-intel\b/ }).click()
+  const sheet = page.locator("[data-slot=sheet-content]")
+  await sheet.getByRole("button", { name: "Edit details" }).click()
+  await sheet.getByRole("button", { name: "Save" }).click()
+  await expect(sheet.getByRole("alert")).toContainText("Bucket update refused")
 })

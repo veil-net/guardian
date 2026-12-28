@@ -30,7 +30,7 @@ Five rules, and nothing else talks to the API:
    is read again a moment later, and polled while one is building
    (`useFollowPack`). Logs shown as one record (Manage's Activity: the
    account and certificate logs, and every realm's control log narrowed to
-   the realm scope in the browser; Protect's Renewals: each realm's in the
+   the realm scope in the browser; Network's Renewals: each realm's in the
    scope; a person's Activity: the account and certificate logs, their
    sign-ins and Keycloak's changes) are merged by `mergedRecord` only down to
    the oldest entry read of a log that has more; Load older is that log's
@@ -54,6 +54,7 @@ ESLint enforces the mechanical parts: `fetch` outside `hooks/` (and
 `hooks/use-guardian.ts`, `use-checklist.ts`, `use-health.ts`, `use-realms.ts`,
 `use-realm-members.ts`, `use-nodes.ts`, `use-renewals.ts`, `use-telemetry.ts`,
 `use-node-metrics.ts`, `use-inventory.ts`, `use-conflux.ts`, `use-control.ts`,
+`use-defence.ts`, `use-policies.ts`, `use-jit.ts`, `use-data.ts`, `use-idp.ts`,
 `use-certificates.ts`, `use-accounts.ts`, `use-service-accounts.ts`,
 `use-audit.ts`, `use-me.ts`, `use-agent.ts` (a person's own AI agent: its
 account, tasks, links and runs), `use-findings.ts` (what agents found, and what
@@ -124,9 +125,32 @@ inventoryKeys.allNarrative           ["inventory", "report", "narrative"]
 controlKeys.all                      ["control-events"]
 controlKeys.latest()                 ["control-events", { limit }]
 controlKeys.blocks(realmId)          ["realms", realmId, "blocks"]
+controlKeys.quarantines(realmId)     ["realms", realmId, "quarantines"]
 controlKeys.events(realmId)          ["realms", realmId, "control-events"]
 controlKeys.nodeEvents(realmId, id)  ["realms", realmId, "control-events", { node }]
 controlKeys.compartments(realmId)    ["realms", realmId, "compartments"]
+policyKeys.all(realmId)              ["realms", realmId, "policies"]
+policyKeys.list(realmId, k, s)       ["realms", realmId, "policies", { kind, status }]
+jitKeys.all(realmId)                 ["realms", realmId, "jit-grants"]
+jitKeys.list(realmId, status)        ["realms", realmId, "jit-grants", { status }]
+defenceKeys.all                      ["defence"]
+defenceKeys.overview                 ["defence", "overview"]
+defenceKeys.protections(params)      ["defence", "protections", params]
+defenceKeys.catches(params)          ["defence", "catches", params]
+dataKeys.root                        ["data"]
+dataKeys.cluster(realmId)            ["data", "cluster", realmId]
+dataKeys.buckets(realmId)            ["data", "buckets", realmId]
+dataKeys.acls(realmId)               ["data", "acls", realmId]
+dataKeys.freezes(realmId)            ["data", "freezes", realmId]
+dataKeys.auditAll                    ["data", "audit"]
+dataKeys.audit(realmId, filters)     ["data", "audit", realmId, filters]
+idpKeys.all                          ["idp"]
+idpKeys.status                       ["idp", "status"]
+idpKeys.connectors                   ["idp", "connectors"]
+idpKeys.links                        ["idp", "links"]
+idpKeys.mappings                     ["idp", "mappings"]
+idpKeys.realmSettings(realmId)       ["idp", "realm-settings", realmId]
+idpKeys.siem                         ["idp", "siem"]
 accountKeys.accounts                 ["accounts"]
 accountKeys.owners                   ["accounts", "owners"]
 accountKeys.events                   ["accounts", "events"]
@@ -178,7 +202,7 @@ flatten the maps for the page. A read across every realm is one query per
 realm under that realm's own key, combined in the browser: `useRealmTelemetry`,
 `useRealmHours` (each realm's hour summed slot by slot), `useRealmInventoryMachines`,
 `useFlowCoverage` (which of each realm's nodes the flow store observes),
-`useAllRealmFlows` (Protect's network view: every realm's last hour of flows
+`useAllRealmFlows` (Network's network view: every realm's last hour of flows
 at its top 100, from the one `flowsQuery` the Telemetry page's `useRealmFlows`
 reads too, so the two share entries; never polled),
 and `useRealmInventories`, whose entries are a

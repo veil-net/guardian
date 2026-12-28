@@ -67,48 +67,50 @@ export class RealmMembersService {
     input: { subject: string; access: RealmMemberAccess },
     actor: Actor,
   ): Promise<RealmMemberView> {
-    return this.changes.run(async () => {
-      await this.requireSubRealm(realmId, true);
+    return this.changes.run(() =>
+      this.accounts.withAccountTurn(input.subject, async () => {
+        await this.requireSubRealm(realmId, true);
 
-      const account = await this.accounts.one(input.subject, actor.subject);
-      if (
-        account.role !== GuardianRole.Manager ||
-        account.externalAuditor ||
-        account.protected !== null
-      ) {
-        throw new ConflictException(
-          'Target account must be an unmanaged guardian-manager account (no admin, external-auditor, or protected role) to be allocated to a sub-realm.',
-        );
-      }
-
-      try {
-        const row = await this.db.transaction(async (tx) => {
-          await setAccountRealmScope(tx, account.id, 'specific', actor);
-          const [inserted] = await tx
-            .insert(realmMembers)
-            .values({
-              realmId,
-              subject: account.id,
-              username: account.username,
-              access: input.access,
-              addedBySubject: actor.subject,
-              addedByUsername: actor.username,
-            })
-            .returning();
-          return inserted;
-        });
-        // A manager of every realm is now limited to this one, and so is their agent.
-        await this.accounts.followAgent(account.id, account.username, actor);
-        return toRealmMemberView(row);
-      } catch (error) {
-        if (pgErrorCode(error) === UNIQUE_VIOLATION) {
+        const account = await this.accounts.one(input.subject, actor.subject);
+        if (
+          account.role !== GuardianRole.Manager ||
+          account.externalAuditor ||
+          account.protected !== null
+        ) {
           throw new ConflictException(
-            `${account.username} is already allocated to this sub-realm.`,
+            'Target account must be an unmanaged guardian-manager account (no admin, external-auditor, or protected role) to be allocated to a sub-realm.',
           );
         }
-        throw error;
-      }
-    });
+
+        try {
+          const row = await this.db.transaction(async (tx) => {
+            await setAccountRealmScope(tx, account.id, 'specific', actor);
+            const [inserted] = await tx
+              .insert(realmMembers)
+              .values({
+                realmId,
+                subject: account.id,
+                username: account.username,
+                access: input.access,
+                addedBySubject: actor.subject,
+                addedByUsername: actor.username,
+              })
+              .returning();
+            return inserted;
+          });
+          // A manager of every realm is now limited to this one, and so is their agent.
+          await this.accounts.followAgent(account.id, account.username, actor);
+          return toRealmMemberView(row);
+        } catch (error) {
+          if (pgErrorCode(error) === UNIQUE_VIOLATION) {
+            throw new ConflictException(
+              `${account.username} is already allocated to this sub-realm.`,
+            );
+          }
+          throw error;
+        }
+      }),
+    );
   }
 
   /**
@@ -236,10 +238,11 @@ export class RealmMembersService {
     subject: string,
     actor: Actor,
   ): Promise<{ temporaryPassword: string }> {
-    return this.changes.run(async () => {
-      await this.requireExclusiveScopedAccount(realmId, subject, actor);
-      return this.accounts.resetPassword(subject, actor);
-    });
+    return this.changes.run(() =>
+      this.accounts.resetPassword(subject, actor, async () => {
+        await this.requireExclusiveScopedAccount(realmId, subject, actor);
+      }),
+    );
   }
 
   async setScopedAccountEnabled(
@@ -249,8 +252,14 @@ export class RealmMembersService {
     actor: Actor,
   ): Promise<{ subject: string; enabled: boolean }> {
     return this.changes.run(async () => {
-      await this.requireExclusiveScopedAccount(realmId, subject, actor);
-      const updated = await this.accounts.update(subject, { enabled }, actor);
+      const updated = await this.accounts.update(
+        subject,
+        { enabled },
+        actor,
+        async () => {
+          await this.requireExclusiveScopedAccount(realmId, subject, actor);
+        },
+      );
       return { subject: updated.id, enabled: updated.enabled };
     });
   }
@@ -260,13 +269,15 @@ export class RealmMembersService {
     subject: string,
     actor: Actor,
   ): Promise<void> {
-    await this.changes.run(async () => {
-      await this.requireExclusiveScopedAccount(realmId, subject, actor);
-      // AccountsService.remove() deletes in Keycloak first (leaving membership
-      // intact if Keycloak or node-ownership checks refuse) and then closes all
-      // active realm_members rows and deletes account_realm_scopes.
-      await this.accounts.remove(subject, actor);
-    });
+    await this.changes.run(() =>
+      this.accounts.remove(subject, actor, async () => {
+        // AccountsService.remove() runs this inside its change turn before
+        // deleting in Keycloak (leaving membership intact if Keycloak or
+        // node-ownership checks refuse) and then closes all active
+        // realm_members rows and deletes account_realm_scopes.
+        await this.requireExclusiveScopedAccount(realmId, subject, actor);
+      }),
+    );
   }
 
   private async requireSubRealm(

@@ -11,6 +11,7 @@ import { GuardianRole, type GuardianPrincipal } from '../auth/roles';
 import type { Database } from '../database/database.module';
 import * as schema from '../database/schema';
 import {
+  FIELDS,
   GROUPS,
   PROBE_GROUPS,
   REFUSAL_GROUPS,
@@ -328,6 +329,41 @@ describe('FlowQueryService', () => {
       expect(values).toEqual(expect.arrayContaining(['300', 7]));
     });
 
+    it('preserves exact 64-bit bigint byte totals past MAX_SAFE_INTEGER in sort: bytes cursors and rejects overflow past PG bigint', async () => {
+      const big = '9007199254740993'; // Number.MAX_SAFE_INTEGER + 2 (rounds under Number())
+      answer = [
+        [7, iso(NOW - 60_000), big],
+        [6, iso(NOW - 120_000), '100'],
+      ];
+      const page = await service().search(REALM, AGENT, {
+        fields: [],
+        sort: 'bytes',
+        order: 'desc',
+        limit: 1,
+      });
+      expect(selects()[0].text).toContain('::text');
+      expect(page.next).not.toBeNull();
+
+      statements = [];
+      await service().search(REALM, AGENT, {
+        sort: 'bytes',
+        order: 'desc',
+        cursor: page.next!,
+      });
+      expect(selects()[0].values).toEqual(expect.arrayContaining([big, 7]));
+
+      // Overflow past signed 64-bit PG bigint (2^63) must still be refused with 400.
+      const from = iso(NOW - HOUR);
+      const to = iso(NOW);
+      await expect(
+        service().search(REALM, AGENT, {
+          sort: 'bytes',
+          order: 'desc',
+          cursor: cursor(['bytes', 'desc', from, to, '9223372036854775808', 7]),
+        }),
+      ).rejects.toThrow(BadRequestException);
+    });
+
     it('refuses a cursor Postgres could not read, or one for another window or order, before querying', async () => {
       const from = iso(NOW - HOUR);
       const to = iso(NOW);
@@ -471,7 +507,16 @@ describe('FlowQueryService', () => {
     });
 
     it('searches the realm’s refusals, every refusal filter as SQL, and answers the fields asked for', async () => {
-      answer = [[11, '2026-12-13 11:59:00+00', 'knock', 40]];
+      answer = [
+        [
+          11,
+          '2026-12-13 11:59:00+00',
+          'knock',
+          40,
+          'GET /v2/keys/admin HTTP/1.1',
+          'GET /v2/keys/admin HTTP/1.1 Host: decoy',
+        ],
+      ];
       const page = await service().search(REALM, AGENT, {
         kind: 'refusals',
         stage: ['knock'],
@@ -480,12 +525,12 @@ describe('FlowQueryService', () => {
         peer: ['zvukrxk67n'],
         destination: ['[fd00:77::20]:22'],
         overflow: false,
-        fields: ['stage', 'count'],
+        fields: ['stage', 'count', 'probeDetail', 'payloadSample'],
       });
 
       const [{ text }] = selects();
       for (const part of [
-        'select "id", "end_time", "stage", "count" from "refusal_records"',
+        'select "id", "end_time", "stage", "count", "probe_detail", "payload_sample" from "refusal_records"',
         '"refusal_records"."realm_id" = $',
         '"refusal_records"."stage" in ($',
         '"refusal_records"."reason" in ($',
@@ -506,10 +551,12 @@ describe('FlowQueryService', () => {
             endTime: '2026-12-13T11:59:00.000Z',
             stage: 'knock',
             count: 40,
+            probeDetail: 'GET /v2/keys/admin HTTP/1.1',
+            payloadSample: 'GET /v2/keys/admin HTTP/1.1 Host: decoy',
           },
         ],
         next: null,
-        untrusted: ['destination'],
+        untrusted: ['destination', 'probeDetail', 'payloadSample'],
       });
     });
 
@@ -1282,6 +1329,106 @@ describe('FlowQueryService', () => {
       expect(text).toContain('"flow_records"."id" in ($');
       expect(text).toContain('"flow_records"."realm_id" = $');
       expect(values).toEqual(expect.arrayContaining([42, REALM]));
+    });
+
+    it('returns nodeName null via LEFT JOIN when the record belongs to a deleted node', async () => {
+      const deletedNodeId = '6f1c2a5e-0000-4000-8000-00000000dead';
+      const byField: Record<string, unknown> = {
+        id: 42,
+        nodeId: deletedNodeId,
+        flowId: 7n,
+        endReason: 'idle',
+        startTime: new Date(NOW - 60_000),
+        endTime: new Date(NOW - 30_000),
+        source: 'interfaces',
+        role: 'client',
+        interfaceIndex: 1,
+        networkType: 'ipv4',
+        transport: 'tcp',
+        ipProtocol: 6,
+        clientAddress: '10.0.0.1',
+        clientPort: 50000,
+        server: 'example.com',
+        serverIp: '198.51.100.1',
+        serverPort: 443,
+        serverName: 'example.com',
+        protocol: 'tls',
+        appProtocol: 'http/2',
+        payload: null,
+        joined: false,
+        incomplete: false,
+        keyExchange: 'pqc',
+        group: 'X25519MLKEM768',
+        standing: 'safe',
+        lagging: null,
+        clientOfferedPq: true,
+        authentication: null,
+        tlsVersion: 'TLS 1.3',
+        cipher: 'TLS_AES_256_GCM_SHA384',
+        process: 'curl',
+        pid: 123,
+        userId: '1000',
+        userName: 'alice',
+        unit: null,
+        peer: null,
+        relays: null,
+        clientIpv4: null,
+        serverIpv4: null,
+        espClientSpi: null,
+        espServerSpi: null,
+        outcome: 'answered',
+        icmpError: null,
+        tcpFlagsToServer: ['SYN', 'ACK'],
+        tcpFlagsToClient: ['SYN', 'ACK'],
+        bytesToServer: 100,
+        bytesToClient: 200,
+        packetsToServer: 2,
+        packetsToClient: 2,
+        ruleId: null,
+        grantId: null,
+        jitElevated: false,
+        details: {},
+      };
+      // `recordsById` selects FIELDS in order followed by `nodes.name`.
+      answer = [[...FIELDS.map((f) => byField[f] ?? null), null]];
+
+      const record = await service().get(REALM, AGENT, 42);
+      expect(record.id).toBe('42');
+      expect(record.nodeId).toBe(deletedNodeId);
+      expect(record.nodeName).toBeNull();
+      const [{ text }] = selects();
+      expect(text).toContain('left join "nodes"');
+    });
+
+    it('searches and summarizes deleted-node records without joining nodes', async () => {
+      const deletedNodeId = '6f1c2a5e-0000-4000-8000-00000000dead';
+      answer = [[42, iso(NOW - 30_000), deletedNodeId]];
+      const page = await service().search(REALM, AGENT, {
+        fields: ['nodeId'],
+      });
+      expect(page.records).toEqual([
+        { id: '42', endTime: iso(NOW - 30_000), nodeId: deletedNodeId },
+      ]);
+      expect(selects()[0].text).not.toContain('join "nodes"');
+
+      statements = [];
+      answer = [
+        [
+          deletedNodeId,
+          1,
+          1,
+          100,
+          200,
+          1,
+          iso(NOW - 60_000),
+          iso(NOW - 30_000),
+        ],
+      ];
+      const summary = await service().summarize(REALM, AGENT, {
+        groupBy: ['node'],
+      });
+      expect(summary.groups).toHaveLength(1);
+      expect(selects()[0].text).not.toContain('join "nodes"');
     });
   });
 

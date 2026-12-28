@@ -711,6 +711,8 @@ describe('FlowRecordsService', () => {
         destination: null,
         rule_id: null,
         grant_id: null,
+        probe_detail: null,
+        payload_sample: null,
         overflow: false,
         count: 40,
         start_time: new Date(end - 60_000).toISOString(),
@@ -724,12 +726,14 @@ describe('FlowRecordsService', () => {
         destination: '[fd00:77::20]:22',
         rule_id: null,
         grant_id: null,
+        probe_detail: null,
+        payload_sample: null,
         overflow: false,
         count: 3,
       });
     });
 
-    it('keeps host_defense refusals with rule_id and grant_id attribution', async () => {
+    it('keeps host_defense refusals with rule_id, grant_id, probe_detail, and payload_sample', async () => {
       await ingest(
         batch([
           refusedRecord({
@@ -737,6 +741,8 @@ describe('FlowRecordsService', () => {
             'anchor.refused.reason': 'host-canary',
             'anchor.refused.rule_id': 'decoy-smb',
             'anchor.refused.grant_id': 'jit-99',
+            'anchor.refused.probe_detail': 'SMB tree connect \\\\IPC$ probe',
+            'anchor.refused.payload_sample': 'SMB2 NEGOTIATE 0x0311',
           }),
         ]),
       );
@@ -745,6 +751,8 @@ describe('FlowRecordsService', () => {
         reason: 'host-canary',
         rule_id: 'decoy-smb',
         grant_id: 'jit-99',
+        probe_detail: 'SMB tree connect \\\\IPC$ probe',
+        payload_sample: 'SMB2 NEGOTIATE 0x0311',
       });
     });
 
@@ -852,6 +860,45 @@ describe('FlowRecordsService', () => {
       ]);
     });
 
+    it('drops flows, probes, and refusals from deleted, unknown, or revoked nodes', async () => {
+      const DELETED = '6f1c2a5e-0000-4000-8000-00000000dead';
+      const UNKNOWN = '6f1c2a5e-0000-4000-8000-000000000999';
+      const result = await ingest({
+        flows: [
+          ...batch([observedFlow({ [`${P}id`]: 1 })], DELETED).flows,
+          ...batch([observedFlow({ [`${P}id`]: 2 })], UNKNOWN).flows,
+        ],
+        probes: [
+          ...batch([observedProbe()], DELETED).probes,
+          ...batch([observedProbe()], REVOKED).probes,
+        ],
+        refusals: [
+          ...batch([refusedRecord()], DELETED).refusals,
+          ...batch([refusedRecord()], REVOKED).refusals,
+        ],
+        dataOps: [],
+        skipped: 0,
+      });
+
+      expect(result).toEqual({ stored: 0, dropped: 6 });
+      const lookup = statements.find((s) => s.text.includes('from "nodes"'))!;
+      expect(lookup.text).toContain('"status" = $');
+      expect(lookup.values).toEqual(
+        expect.arrayContaining([DELETED, UNKNOWN, REVOKED, 'active']),
+      );
+      expect(inserts()).toHaveLength(0);
+      expect(
+        statements.filter((s) =>
+          s.text.startsWith('insert into "probe_records"'),
+        ),
+      ).toHaveLength(0);
+      expect(
+        statements.filter((s) =>
+          s.text.startsWith('insert into "refusal_records"'),
+        ),
+      ).toHaveLength(0);
+    });
+
     it('deletes the probe summaries and refusals that ended before the retention as well', async () => {
       deletes = {
         flow_records: [3],
@@ -860,16 +907,25 @@ describe('FlowRecordsService', () => {
       };
 
       expect(await service().prune()).toBe(5_012);
-      expect(
-        statements.filter((s) =>
-          s.text.startsWith('delete from "refusal_records"'),
-        ),
-      ).toHaveLength(1);
+      const refusalDeletes = statements.filter((s) =>
+        s.text.startsWith('delete from "refusal_records"'),
+      );
+      expect(refusalDeletes).toHaveLength(1);
+      expect(refusalDeletes[0].text).not.toContain('nodes');
+      expect(refusalDeletes[0].text).toContain(
+        'where "refusal_records"."id" in (select "id" from "refusal_records" where "refusal_records"."end_time" < $1 limit $2)',
+      );
+
+      const flowDeletes = statements.filter((s) =>
+        s.text.startsWith('delete from "flow_records"'),
+      );
+      expect(flowDeletes[0].text).not.toContain('nodes');
 
       const sent = statements.filter((s) =>
         s.text.startsWith('delete from "probe_records"'),
       );
       expect(sent).toHaveLength(2);
+      expect(sent[0].text).not.toContain('nodes');
       expect(sent[0].text).toContain(
         'where "probe_records"."id" in (select "id" from "probe_records" where "probe_records"."end_time" < $1 limit $2)',
       );

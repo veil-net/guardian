@@ -327,33 +327,6 @@ export function createFixturePolicies(deps: FixturePoliciesDeps) {
       deletedAt: null,
     },
     {
-      id: "9a000000-0000-4000-8000-000000000002",
-      realmId: "office",
-      kind: "tarpit",
-      name: "Slowdown on ws-ops-03",
-      targetKey: findNode("office", "n-ws-ops-03")?.anchorId ?? "",
-      targetNodeId: "n-ws-ops-03",
-      spec: {
-        id: "tp-ops-03",
-        dstPrefix: "10.20.0.0/24",
-        portMin: 22,
-        portMax: 22,
-        windowSize: 16,
-        trickleIntervalMs: 1200,
-        banner: "SSH-2.0-OpenSSH_9.6",
-      },
-      status: "active",
-      notAfter: null,
-      publishedAt: iso(-15),
-      reached: 6,
-      taintsRedacted: false,
-      createdBy: "r.okafor",
-      createdAt: iso(-15),
-      updatedBy: "r.okafor",
-      updatedAt: iso(-15),
-      deletedAt: null,
-    },
-    {
       id: "9a000000-0000-4000-8000-000000000003",
       realmId: "office",
       kind: "canary",
@@ -766,6 +739,38 @@ export function createFixturePolicies(deps: FixturePoliciesDeps) {
     }
   }
 
+  const resolveFixtureTargets = (
+    realmId: string,
+    kind: ApiPolicyKind,
+    targetNodeId: string | null,
+    spec: Record<string, unknown>,
+  ): ApiNode | null => {
+    if (ACTIVE_DEFENSE_KINDS.has(kind) && !targetNodeId) {
+      throw deps.refusal(400, `Active defense policy ${kind} requires targetNodeId.`)
+    }
+    const targetNode = targetNodeId ? findNode(realmId, targetNodeId) : null
+    if (targetNodeId && !targetNode) {
+      throw deps.refusal(404, "Active target node not found in realm.")
+    }
+    if ((kind === "canary" || ACTIVE_DEFENSE_KINDS.has(kind)) && targetNode && !targetNode.defense) {
+      throw deps.refusal(400, `Target node "${targetNode.name}" does not have the defence capability enabled.`)
+    }
+    if (kind === "redirect") {
+      const hpId = typeof spec.honeypotNodeId === "string" ? spec.honeypotNodeId : ""
+      if (!hpId || (targetNodeId && hpId.toLowerCase() === targetNodeId.toLowerCase())) {
+        throw deps.refusal(400, "honeypotNodeId must differ from targetNodeId.")
+      }
+      const hpNode = findNode(realmId, hpId)
+      if (!hpNode) {
+        throw deps.refusal(404, "Active honeypot node not found in realm.")
+      }
+      if (!hpNode.defense) {
+        throw deps.refusal(400, `Honeypot node "${hpNode.name}" does not have the defence capability enabled.`)
+      }
+    }
+    return targetNode
+  }
+
   return {
     listActiveDefense(realmIds: string[] | null): ApiPolicy[] {
       sweepExpired()
@@ -924,19 +929,10 @@ export function createFixturePolicies(deps: FixturePoliciesDeps) {
         const name = String(body.name ?? "").trim()
         if (!name) throw deps.refusal(400, "Policy name is required.")
         const targetNodeId = typeof body.targetNodeId === "string" && body.targetNodeId ? body.targetNodeId : null
-        const targetNode = targetNodeId ? findNode(realmId, targetNodeId) : null
-        if (ACTIVE_DEFENSE_KINDS.has(kind) && !targetNode) {
-          throw deps.refusal(400, `Active defense policy ${kind} requires an active targetNodeId.`)
-        }
         const spec = isRecord(body.spec) ? structuredClone(body.spec) : {}
         const specErr = validateFixtureSpec(kind, spec, targetNodeId)
         if (specErr) throw deps.refusal(400, specErr)
-        if (kind === "redirect") {
-          const hpId = String(spec.honeypotNodeId ?? "")
-          if (!hpId || hpId.toLowerCase() === targetNodeId?.toLowerCase() || !findNode(realmId, hpId)) {
-            throw deps.refusal(400, "redirect requires a different active honeypotNodeId in this realm.")
-          }
-        }
+        const targetNode = resolveFixtureTargets(realmId, kind, targetNodeId, spec)
         const notAfter =
           body.notAfter !== undefined
             ? parseOptionalRfc3339(body.notAfter, `Active defense policy ${kind} notAfter`)
@@ -1003,6 +999,30 @@ export function createFixturePolicies(deps: FixturePoliciesDeps) {
       }
 
       if (!sub) throw deps.refusal(404, "Not found")
+      let parsedPutNotAfter: string | null = null
+      if (method === "PUT" && !action) {
+        if (
+          body.name !== undefined &&
+          body.name !== null &&
+          (typeof body.name !== "string" || body.name.length < 1 || body.name.length > 128 || !/\S/.test(body.name))
+        ) {
+          throw deps.refusal(400, "name must not be blank")
+        }
+        if (body.spec !== undefined && body.spec !== null && !isRecord(body.spec)) {
+          throw deps.refusal(400, "spec must be an object")
+        }
+        if (body.notAfter !== undefined) {
+          parsedPutNotAfter = parseOptionalRfc3339(body.notAfter, "Policy notAfter")
+        }
+        if (
+          body.status !== undefined &&
+          body.status !== null &&
+          body.status !== "active" &&
+          body.status !== "paused"
+        ) {
+          throw deps.refusal(400, "status must be one of the following values: active, paused")
+        }
+      }
       const row = policies.find((p) => p.realmId === realmId && p.id === sub)
       if (!row || row.status === "deleted") throw deps.refusal(404, "Policy not found.")
 
@@ -1016,22 +1036,26 @@ export function createFixturePolicies(deps: FixturePoliciesDeps) {
           throw deps.refusal(409, "Expired policies cannot be modified; publish a new policy instead.")
         }
         const prev = row.status
+        const nextStatus = body.status === "active" || body.status === "paused" ? body.status : row.status
+        const nextNotAfter = body.notAfter !== undefined ? parsedPutNotAfter : row.notAfter
+        if (body.notAfter !== undefined) {
+          assertOptionalFuture(nextNotAfter, `Active defense policy ${row.kind}`)
+        }
         const nextSpec = isRecord(body.spec) ? structuredClone(body.spec) : row.spec
         if (isRecord(body.spec)) {
           const specErr = validateFixtureSpec(row.kind, nextSpec, row.targetNodeId)
           if (specErr) throw deps.refusal(400, specErr)
         }
-        const nextNotAfter =
-          body.notAfter !== undefined
-            ? parseOptionalRfc3339(body.notAfter, `Active defense policy ${row.kind} notAfter`)
-            : row.notAfter
-        if ((body.status ?? row.status) === "active") {
-          assertOptionalFuture(nextNotAfter, `Active defense policy ${row.kind}`)
+        if (nextStatus === "active") {
+          resolveFixtureTargets(realmId, row.kind, row.targetNodeId, nextSpec)
+          if (body.notAfter === undefined) {
+            assertOptionalFuture(nextNotAfter, `Active defense policy ${row.kind}`)
+          }
         }
-        if (typeof body.name === "string" && body.name.trim()) row.name = body.name.trim()
+        if (typeof body.name === "string") row.name = body.name.trim()
         row.spec = nextSpec
         row.notAfter = nextNotAfter
-        if (body.status === "active" || body.status === "paused") row.status = body.status
+        row.status = nextStatus
         row.updatedBy = actor.username
         row.updatedAt = nowIso()
         const ev: ApiControlAction =
@@ -1066,6 +1090,7 @@ export function createFixturePolicies(deps: FixturePoliciesDeps) {
         }
         const rawEnd = requireStrictRfc3339(body.notAfter, `Active defense policy ${row.kind} notAfter`)
         assertOptionalFuture(rawEnd, `Active defense policy ${row.kind}`)
+        resolveFixtureTargets(realmId, row.kind, row.targetNodeId, row.spec)
         row.notAfter = rawEnd
         row.status = "active"
         row.updatedAt = nowIso()

@@ -1,4 +1,6 @@
 import type { ConfigService } from '@nestjs/config';
+import { is, SQL } from 'drizzle-orm';
+import { PgDialect } from 'drizzle-orm/pg-core';
 
 import type { AnchorClient } from '../anchor/anchor.client';
 import { CredentialLink_Kind } from '../anchor/gen/anchor/v1/credentials';
@@ -91,6 +93,7 @@ describe('RealmService delegation renewal', () => {
           },
         }),
       }),
+      transaction: <T>(fn: (tx: Database) => Promise<T>) => fn(db),
     } as unknown as Database;
 
     const anchor = {
@@ -372,5 +375,53 @@ describe('RealmService delegation renewal', () => {
     ).resolves.toBe(true);
     expect(verifyOwnSpy).toHaveBeenCalledTimes(1);
     expect(resigned().sort()).toEqual(['a', 'b', 'c']);
+  });
+
+  it('stamps updatedAt with Postgres clock_timestamp() in replaceRootChain (with and without onWrite) and renewDelegations', async () => {
+    const dialect = new PgDialect();
+    const assertClockTimestamp = (values: Record<string, unknown>) => {
+      expect(values.updatedAt).not.toBeInstanceOf(Date);
+      expect(is(values.updatedAt, SQL)).toBe(true);
+      expect(dialect.sqlToQuery(values.updatedAt as SQL).sql).toBe(
+        'clock_timestamp()',
+      );
+    };
+
+    // Without onWrite (direct UPDATE) + child re-signs
+    const first = setup();
+    const later = new Date(first.root.notAfter.getTime() + 30 * DAY);
+    first.signs(later);
+    await expect(
+      first.service.adoptRenewedChain('bmV3', later, null),
+    ).resolves.toBe(true);
+    expect(first.updates).toHaveLength(4); // 1 root + 3 children
+    for (const u of first.updates) assertClockTimestamp(u);
+
+    // With onWrite (transactional UPDATE) + child re-signs
+    const second = setup();
+    second.signs(later);
+    const onWrite = jest.fn(() => Promise.resolve());
+    await expect(
+      second.service.adoptRenewedChain('bmV3', later, null, onWrite),
+    ).resolves.toBe(true);
+    expect(onWrite).toHaveBeenCalledTimes(1);
+    expect(second.updates).toHaveLength(4);
+    for (const u of second.updates) assertClockTimestamp(u);
+  });
+
+  it('defers cleanly without issuing sub-realm credentials when reading parent grants fails transiently', async () => {
+    const { service, updates, resigned } = setup();
+    jest
+      .spyOn(service, 'grants')
+      .mockRejectedValueOnce(new Error('anchord unavailable'));
+    const issueSpy = jest.spyOn(
+      (service as unknown as { anchor: AnchorClient }).anchor,
+      'issueRealmCred',
+    );
+
+    await expect(service.renewDelegations({ all: true })).resolves.toBe(0);
+    expect(issueSpy).not.toHaveBeenCalled();
+    expect(resigned()).toEqual([]);
+    expect(updates).toEqual([]);
   });
 });

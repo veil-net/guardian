@@ -153,4 +153,191 @@ describe('GuardianScheduler', () => {
     expect(await scheduler.tick()).toBe(TICK);
     expect(renewDelegations).toHaveBeenCalled();
   });
+
+  it('stops timers and awaits any in-flight tick in onModuleDestroy()', async () => {
+    let finishTick!: () => void;
+    let tickFinished = false;
+    const { scheduler } = setup({
+      heldFor: -HOUR,
+      upstream: () =>
+        new Promise<RenewalOutcome>((resolve) => {
+          finishTick = () => {
+            tickFinished = true;
+            resolve({ renewed: false, reason: 'offline' });
+          };
+        }),
+    });
+
+    const inFlight = scheduler.tick();
+    await new Promise((resolve) => setImmediate(resolve));
+
+    let destroyDone = false;
+    const destroying = scheduler.onModuleDestroy().then(() => {
+      destroyDone = true;
+    });
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(destroyDone).toBe(false);
+
+    finishTick();
+    await destroying;
+    await inFlight;
+    expect(tickFinished).toBe(true);
+    expect(destroyDone).toBe(true);
+  });
+
+  it('skips queued pass work and outbound renewal when onModuleDestroy() fires during shutdown', async () => {
+    const turns = new Turns();
+    let releaseTurn!: () => void;
+    void turns.run(
+      () => new Promise<void>((resolve) => (releaseTurn = resolve)),
+    );
+    const { scheduler, renewDelegations, renewDelegation } = setup({
+      heldFor: -HOUR,
+      outcome: { renewed: true },
+      turns,
+    });
+
+    const queued = scheduler.tick();
+    await new Promise((resolve) => setImmediate(resolve));
+    const destroying = scheduler.onModuleDestroy();
+    releaseTurn();
+
+    expect(await queued).toBe(TICK);
+    await destroying;
+    expect(renewDelegations).not.toHaveBeenCalled();
+    expect(renewDelegation).not.toHaveBeenCalled();
+  });
+
+  it('skips sub-realm and outbound renewal when stopped while adopted() or renewDelegations() is pending', async () => {
+    let finishAdopted!: (v: boolean) => void;
+    const adopted = jest.fn(
+      () => new Promise<boolean>((resolve) => (finishAdopted = resolve)),
+    );
+    const renewDelegations1 = jest.fn(() => Promise.resolve(0));
+    const renewDelegation1 = jest.fn(() =>
+      Promise.resolve<RenewalOutcome>({ renewed: true }),
+    );
+    const scheduler1 = new GuardianScheduler(
+      {
+        renewDelegation: renewDelegation1,
+        checking: false,
+        exclusively: <T>(work: () => Promise<T>) => new Turns().run(work),
+      } as unknown as GuardianService,
+      {
+        adopted,
+        renewDelegations: renewDelegations1,
+        root: jest.fn(() =>
+          Promise.resolve({ notAfter: new Date(Date.now() - HOUR) }),
+        ),
+      } as unknown as RealmService,
+      { getOrThrow: () => 0 } as unknown as ConfigService,
+    );
+
+    const tick1 = scheduler1.tick();
+    await new Promise((resolve) => setImmediate(resolve));
+    const destroying1 = scheduler1.onModuleDestroy();
+    finishAdopted(true);
+    expect(await tick1).toBe(TICK);
+    await destroying1;
+    expect(renewDelegations1).not.toHaveBeenCalled();
+    expect(renewDelegation1).not.toHaveBeenCalled();
+
+    // Stopped while renewDelegations() is pending -> must not start outbound renewDelegation().
+    let finishRenewDelegations!: (n: number) => void;
+    const renewDelegations2 = jest.fn(
+      () =>
+        new Promise<number>((resolve) => (finishRenewDelegations = resolve)),
+    );
+    const renewDelegation2 = jest.fn(() =>
+      Promise.resolve<RenewalOutcome>({ renewed: true }),
+    );
+    const scheduler2 = new GuardianScheduler(
+      {
+        renewDelegation: renewDelegation2,
+        checking: false,
+        exclusively: <T>(work: () => Promise<T>) => new Turns().run(work),
+      } as unknown as GuardianService,
+      {
+        adopted: jest.fn(() => Promise.resolve(true)),
+        renewDelegations: renewDelegations2,
+        root: jest.fn(() =>
+          Promise.resolve({ notAfter: new Date(Date.now() - HOUR) }),
+        ),
+      } as unknown as RealmService,
+      { getOrThrow: () => 0 } as unknown as ConfigService,
+    );
+
+    const tick2 = scheduler2.tick();
+    await new Promise((resolve) => setImmediate(resolve));
+    const destroying2 = scheduler2.onModuleDestroy();
+    finishRenewDelegations(1);
+    expect(await tick2).toBe(TICK);
+    await destroying2;
+    expect(renewDelegation2).not.toHaveBeenCalled();
+  });
+
+  it('skips outbound renewal when stopped while realms.root() is pending', async () => {
+    let finishRoot!: (v: { notAfter: Date }) => void;
+    const root = jest.fn(
+      () =>
+        new Promise<{ notAfter: Date }>((resolve) => (finishRoot = resolve)),
+    );
+    const renewDelegation = jest.fn(() =>
+      Promise.resolve<RenewalOutcome>({ renewed: true }),
+    );
+    const scheduler = new GuardianScheduler(
+      {
+        renewDelegation,
+        checking: false,
+        exclusively: <T>(work: () => Promise<T>) => new Turns().run(work),
+      } as unknown as GuardianService,
+      {
+        adopted: jest.fn(() => Promise.resolve(true)),
+        renewDelegations: jest.fn(() => Promise.resolve(0)),
+        root,
+      } as unknown as RealmService,
+      { getOrThrow: () => 0 } as unknown as ConfigService,
+    );
+
+    const ticking = scheduler.tick();
+    await new Promise((resolve) => setImmediate(resolve));
+    const destroying = scheduler.onModuleDestroy();
+    finishRoot({ notAfter: new Date(Date.now() - HOUR) });
+    expect(await ticking).toBe(TICK);
+    await destroying;
+    expect(root).toHaveBeenCalledTimes(1);
+    expect(renewDelegation).not.toHaveBeenCalled();
+  });
+
+  it('skips post-renewal realms.root() reload when stopped during renewDelegation()', async () => {
+    let finishRenewal!: (v: RenewalOutcome) => void;
+    const renewDelegation = jest.fn(
+      () => new Promise<RenewalOutcome>((resolve) => (finishRenewal = resolve)),
+    );
+    const root = jest.fn(() =>
+      Promise.resolve({ notAfter: new Date(Date.now() - HOUR) }),
+    );
+    const scheduler = new GuardianScheduler(
+      {
+        renewDelegation,
+        checking: false,
+        exclusively: <T>(work: () => Promise<T>) => new Turns().run(work),
+      } as unknown as GuardianService,
+      {
+        adopted: jest.fn(() => Promise.resolve(true)),
+        renewDelegations: jest.fn(() => Promise.resolve(0)),
+        root,
+      } as unknown as RealmService,
+      { getOrThrow: () => 0 } as unknown as ConfigService,
+    );
+
+    const ticking = scheduler.tick();
+    await new Promise((resolve) => setImmediate(resolve));
+    const destroying = scheduler.onModuleDestroy();
+    finishRenewal({ renewed: true });
+    expect(await ticking).toBe(TICK);
+    await destroying;
+    expect(renewDelegation).toHaveBeenCalledTimes(1);
+    expect(root).toHaveBeenCalledTimes(1);
+  });
 });

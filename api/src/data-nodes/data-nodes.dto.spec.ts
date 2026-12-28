@@ -207,6 +207,34 @@ describe('data-nodes DTO validation', () => {
     expect(strayRedacted.taintsRedacted).toBe(true);
     expect('taint' in strayRedacted.spec.rules[0]).toBe(false);
 
+    // An empty or undefined `taint` property on a non-taint rule must not spuriously set taintsRedacted.
+    const emptyTaintRow = {
+      ...row,
+      spec: {
+        ...row.spec,
+        residencyTaints: [],
+        rules: [
+          {
+            id: 'r-empty',
+            action: 'allow',
+            peerKind: 'any',
+            taint: '',
+            ops: ['get'],
+            priority: 1,
+          },
+          {
+            id: 'r-undef',
+            action: 'allow',
+            peerKind: 'any',
+            taint: undefined,
+            ops: ['get'],
+            priority: 1,
+          },
+        ],
+      },
+    } as unknown as RealmPolicyRow;
+    expect(toDataAclView(emptyTaintRow, false).taintsRedacted).toBe(false);
+
     const primitiveRow = {
       ...row,
       spec: {

@@ -253,7 +253,7 @@ export const KIND_SPECS = {
   },
   refusals: {
     filters: ["peer", "stage", "reason", "sourceAddress", "destination", "ruleId", "grantId", "overflow"],
-    fields: ["id", "nodeId", "stage", "reason", "sourceAddress", "peer", "destination", "ruleId", "grantId", "overflow", "count", "startTime", "endTime"],
+    fields: ["id", "nodeId", "stage", "reason", "sourceAddress", "peer", "destination", "ruleId", "grantId", "probeDetail", "payloadSample", "overflow", "count", "startTime", "endTime"],
     names: { peer: "peer", stage: "stage", reason: "reason", destination: "destination", ruleId: "ruleId", grantId: "grantId" },
     groups: {
       node: "nodeId",
@@ -266,7 +266,7 @@ export const KIND_SPECS = {
     } as Record<string, string>,
     sorts: { search: ["end"], summary: ["records", "first", "last", "refusals"] },
     size: "refusals",
-    untrustedFields: ["destination"],
+    untrustedFields: ["destination", "probeDetail", "payloadSample"],
     untrustedGroups: ["destination"],
   },
 }
@@ -427,6 +427,10 @@ function refusals(realmId: string): ApiFlowRecord[] {
     overflow: false,
     count: 1,
     stage: "knock",
+    ruleId: null,
+    grantId: null,
+    probeDetail: null,
+    payloadSample: null,
     ...rest,
   })
   return [
@@ -1315,7 +1319,7 @@ export function createFixtureFindings(
       (q.jitElevated === undefined || Boolean(r.jitElevated) === q.jitElevated) &&
       Object.entries(NAMES).every(([name, field]) => {
         const want = q[name] as string[] | undefined
-        return !want?.length || want.includes(String(r[field]))
+        return !want?.length || (r[field] !== null && r[field] !== undefined && want.includes(String(r[field])))
       })
   }
 
@@ -1401,7 +1405,7 @@ export function createFixtureFindings(
       .filter((r) =>
         Object.entries(own.names).every(([name, field]) => {
           const want = q[name] as string[] | undefined
-          return !want?.length || want.includes(String(r[field]))
+          return !want?.length || (r[field] !== null && r[field] !== undefined && want.includes(String(r[field])))
         })
       )
       .filter((r) =>

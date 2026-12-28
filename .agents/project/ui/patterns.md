@@ -38,19 +38,17 @@ the code is the reference, and this page says when to reach for which.
 | Issue certificate and New authority, by role, disabled with the reason | `IssueCertificateButton`, `NewAuthorityButton`, `useCertBlock` | `certificates/actions.tsx` |
 | A certificate's time left, as a credential's reads | `CertExpiry` (the meter and the days, days ago once expired; `date` the day it ends under them), `certDays`; the Certificates page with its filters, `certificatesHref`, and its line, `certificatesSummary`; a served endpoint's status on TLS endpoints, `endpointsHref` | `certificates/vocabulary.tsx`, `certificates/certificates-tab.tsx` |
 | A certificate authority as a card | `AuthorityCard` (its class, its files, what it is for and its default validity in place, its hierarchy as a `TrustChain` down to what it issued, its revocation list with Publish), `AuthorityCards` | `certificates/authority-card.tsx` |
-| A page's headline figures in one ruled card | `FigureStrip` (`href` makes the name a link stretched over its cell; `children` a sparkline; columns past two by `className`) | `primitives.tsx` |
 | A product's or a page's posture: figure tiles side by side, their lines aligned | `TileStrip` with `Tile` (area · label, or the area alone as its name; the label's `info`; a link, a file's link (`download`) or a toggle; the figure and its context, the bar or a `picture` such as a sparkline or a line of its own, the counts, each with or without a mark, and a `foot` under them); five to a row, `narrow`; more, each its least width from `md` up, `min` (six frameworks: "11rem"); a tile's counts alone, `TileCounts` | `figure-tiles.tsx` |
 | What needs someone, grouped by severity | `AttentionList` with `AttentionItem` (level, area, title, line, time left, one action or none); one kind of thing with a column of its own (a node's credential), `column` + `aside`; columns of its own (an account's role and last sign-in), `columns` + `cells`; groups other than the levels (expired, within 30 days, classical key; a test failing, needing attention), `bands`, each with its word for many in the header's badge (`many`); a title that opens the item, `open`; a link at the header's end, `action`; Network's, `NodesNeedingAttention` | `attention-list.tsx`, `protect/overview-panels.tsx` |
 | Files to hand over, by scope, in one matrix | `ExportMatrix` (`ExportFormat` once over the rows, `ExportRow` with its figures and an `ExportFile` per column) | `export-matrix.tsx` |
 | A finding's verdict, first in its sheet | `FindingCallout` (the level's tint, the verdict in bold, what it means after it) | `finding-callout.tsx` |
 | Views of one page, or of a sheet | `UnderlineTabs` (each with its count; `end` holds the page's scope-like choices; `panels` and `activeRef` make it the sheet's tabs with their panels; `frame` wraps its row where the panels follow, as Settings' pinned header does) | `primitives.tsx` |
-| A level beside a figure or a value | `ToneMark` (what `tone` draws in `FigureStrip`, `KeyFigure`, `FigureList`, `BarList`'s `figureTone` and a `Fact`) | `primitives.tsx` |
+| A level beside a figure or a value | `ToneMark` (what `tone` draws in `KeyFigure`, `FigureList`, `BarList`'s `figureTone` and a `Fact`) | `primitives.tsx` |
 | The overlay's last hour, a realm's or every realm's | `HourCard` (`href` to Telemetry) with `useRealmHour` or `useRealmHours`; a figure's line, `Sparkline` | `protect/overview-panels.tsx`, `hooks/use-telemetry.ts` |
 | Realms and their nodes, in three dimensions, with their list behind List view | `NetworkMap` (the view across the content, its header's Realms or Nodes, List view and `ViewButtons`; the list over the view's side, headed by how its nodes are reached), `RealmBox` (the name leads to the realm, a row per node opens it and lifts it in the view, a sub-realm's delegation as a meter); the view, `NetworkView` with `useNetworkView` and `FoldSwitch`, drawn by `NetworkScene` from `networkLayout`'s model (Network view) | `protect/overview-panels.tsx`, `protect/network-view.tsx`, `protect/network-scene.tsx`, `protect/network-layout.ts` |
 | A summary's figures inside a card: its headline, its small figures, a mix | `KeyFigure` (`size="lg"` a card's headline; no `label` when its note says what it is), `FigureList`, `MixBar` (parts in tones, words in `label`) and `MixLegend` (each part's dot, name and count) | `primitives.tsx` |
 | How a whole splits by one thing: who must change, each protocol, each key | `BarList` (a name, a meter named for it, a figure; the name may be a link) | `primitives.tsx` |
 | A record read line by line: a handshake's facts | `FactList ruled` | `primitives.tsx` |
-| A card that opens a page | `LiftLink` | `primitives.tsx` |
 | A link in running text or a panel header ("All nodes") | `linkText` (`text-sm`; a call site adds its weight or size with `cn`) | `primitives.tsx` |
 | A button the role may use but the state forbids, its reason in a tooltip | `Blocked` (`reason`; none, and the button alone) | `primitives.tsx` |
 | A count and its noun ("3 nodes"); a route segment as an id | `plural`, `decodeSegment` | `lib/guardian/format.ts` |
@@ -85,7 +83,7 @@ the code is the reference, and this page says when to reach for which.
 | The current product on the rail, the current page in the sidebar | `NavMark` (its `layoutId`: one per rail) + `navButton`; `ProductNav`, `HomeNav` | `components/nav-main.tsx`, `components/app-sidebar.tsx` |
 | The account: who, role, idle, theme, sign out | `AccountMenu place="rail"` (wide) or `place="header"` (phone, with Stack & compliance and Settings) | `components/nav-user.tsx` |
 | Audit's words: a status as its dot and word (`Mark`) for a test (`testSaid`), a requirement (`CONTROL_SAID`), a pack, a request, a gap, a review (`reviewSaid`), an audit (`auditSaid`); a decision; a framework's short name; a signing key's family and class (`SIGNING_KEY`); how far an item reaches; a period, and its days again (`periodDays`); what a pack holds; what a test or item bears on; Audit's links with their address choices | `Mark`, `testSaid`, `testOrder`, `CONTROL_SAID`, `COVERAGE_WORD`, `PACK_SAID`, `REQUEST_SAID`, `GAP_SAID`, `reviewSaid`, `auditSaid`, `SIGNING_KEY`, `DECISION_WORD`, `frameworkWord`, `reachOf` + `REACH_WORD`, `periodWords`, `periodDays`, `dayStart`/`dayAfter`, `packItems`, `requirementsOf`/`requirementsFor`, `testsHref`, `controlsHref`, `evidencePageHref`, `reviewsHref`, `auditHref` | `audit/vocabulary.tsx` |
-| What changes on a test, beside its value | `TestOwnerEdit`, `TestDeadlineEdit` (admin, in place; `stack` puts Overdue under it in a column), `Overdue`, `RunTestsButton` (manager), `TestStatusCell`; when the tests last ran, `lastRun` | `audit/test-controls.tsx` |
+| What changes on a test, beside its value | `TestOwnerEdit`, `TestDeadlineEdit` (admin, in place; `stack` puts Overdue under it in a column), `Overdue`, `RunTestsButton` (manager); when the tests last ran, `lastRun` | `audit/test-controls.tsx` |
 | A record's status changes, newest first: from what, to what, when, and what it stood at | `StatusHistory` (`StatusChange`: its day, the status left muted and the one reached, or where the record starts, "First run"; its figure) | `status-history.tsx` |
 | A conversation on a record, in the order it happened, and what it waits on next | `Thread` (`ThreadEntry`: what it was, by whom and when, its words -- a comment on the muted surface, an answer in the page's own with what it points at --, a decision's mark; `pending`, a dashed square and a line) | `thread.tsx` |
 | A test, a requirement, opened from its row | `TestSheet`, `ControlSheet` (each in the address: `?test=`, `?control=`) | `audit/test-sheet.tsx`, `audit/control-sheet.tsx` |
@@ -94,7 +92,7 @@ the code is the reference, and this page says when to reach for which.
 | The auditor workspace | `NewAuditDialog`, `AuditMembers` (removing one confirmed with a `ConsequenceList`), `RequestItem` (its activity a `Thread`), `RaiseRequestDialog`, `AuditEvidence`, `CloseAudit` (an admin's `EndSection`, its confirm a `ConsequenceList`), `auditorOf`, `closedReason` | `audit/workspace.tsx` |
 | Who the operator is, without reading the fleet | `useOperator` (role, `can`, `externalAuditor`, `flash`) | `hooks/use-console.ts` |
 | An outside auditor's whole console | `OutsideShell` | `components/outside-shell.tsx` |
-| Motion | `enter`, `stagger`/`staggerItem`, `slide`, `rowsIn`, `lift`, `collapse`, `fill`, `swap`, `stepMotion`, `ConsoleMotion` | `motion.tsx` |
+| Motion | `enter`, `stagger`/`staggerItem`, `slide`, `rowsIn`, `collapse`, `fill`, `swap`, `stepMotion`, `ConsoleMotion` | `motion.tsx` |
 
 ## Wording
 
@@ -853,14 +851,14 @@ overview reads every source).
   `ClassMark`: its mark (classical at High, hybrid and post-quantum safe) and its
   words in `text-foreground/60`, never a badge; with its algorithm, `Algorithm`.
 - A figure is the page's colour. Its level, where it has one, is a mark ahead
-  of it (`ToneMark`), as `FigureStrip`, `KeyFigure`, `FigureList`, `BarList`'s
+  of it (`ToneMark`), as `KeyFigure`, `FigureList`, `BarList`'s
   `figureTone` and a `Fact`'s `tone` draw it; a delta (a trend's "+2 pts") is
   muted mono. A bar or meter carries its level in its fill.
 - Time left on what a person renews (a certificate, the realm credential) is on
   the same scale (`timeLeftTone`): expired Critical, within 7 days High, within
   30 days Medium (the page's colour), later the accent; nodes renew themselves
   and keep `toneForDays`.
-- A status mark's word (`Mark`, `TestStatusCell`, `Overdue`, `CertStatusMark`,
+- A status mark's word (`Mark`, `Overdue`, `CertStatusMark`,
   `OutcomeMark`, `StateMark`, `Lockout`) is the page's colour; the dot says the
   level.
 - A meter of time left keeps `toneForDays` and fills with the accent while
@@ -1116,7 +1114,7 @@ files holding the full pair list, and terms.
 
 - `ConsoleMotion` wraps the console in `app/(console)/layout.tsx`.
 - `Page` enters with `enter` (a fade and an 8 px rise). Siblings that arrive
-  together take `stagger` on the parent and `staggerItem` on each: `FigureStrip`
+  together take `stagger` on the parent and `staggerItem` on each: `TileStrip`
   does, the realm cards do.
 - What is chosen slides to the next choice with a shared layout: a
   `motion.span` with `layoutId` and `transition={slide}`, rendered in the
@@ -1124,8 +1122,6 @@ files holding the full pair list, and terms.
   (filters, the sheet's tabs) and the palette's highlight are built so. The
   mark sits outside anything that clips (`overflow-hidden`), or it cannot
   travel; one `layoutId` per instance (`React.useId()`).
-- Something that opens lifts 2 px under the pointer and settles when pressed:
-  `lift`, as `LiftLink`.
 - Rows the operator's own filter or page replaced fade in: `TableRows`.
 - A section that opens or closes in place: `collapse`, inside
   `AnimatePresence initial={false}` (the bootstrap-admin banner); a pinned

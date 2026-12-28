@@ -169,4 +169,39 @@ describe('fold', () => {
     expect(row.firstSeen).toEqual(new Date(NOW));
     expect(row.lastSeen).toEqual(new Date(NOW));
   });
+
+  it('tie-breaks same-end records by start asc, then active before non-active endReason', () => {
+    const running = new RunningFlows();
+    const [row] = fold(
+      flows(
+        NODE,
+        // Non-active closing record arrives first in the batch with the same end timestamp.
+        observedFlow(
+          {
+            [`${P}id`]: 9,
+            [`${P}end_reason`]: 'closed',
+            'anchor.peer': 'anchorfinal',
+          },
+          { start: NOW - 50_000, end: NOW - 10_000 },
+        ),
+        // Interim active record arrives second in the batch with the exact same start and end.
+        observedFlow(
+          {
+            [`${P}id`]: 9,
+            [`${P}end_reason`]: 'active',
+            'anchor.peer': 'anchorinterim',
+          },
+          { start: NOW - 50_000, end: NOW - 10_000 },
+        ),
+      ),
+      running,
+      NOW,
+    );
+
+    // Active is processed before closed, so the final row keeps the closed record's facts
+    // and the flow is removed from RunningFlows rather than leaked as still active.
+    expect(row.flows).toBe(1);
+    expect(row.peer).toBe('anchorfinal');
+    expect(running.size).toBe(0);
+  });
 });

@@ -1,9 +1,23 @@
 import {
   ServiceUnavailableException,
   UnauthorizedException,
+  type INestApplication,
 } from '@nestjs/common';
-import { GuardianApiError } from '../guardian/guardian-api.client';
+import { APP_GUARD } from '@nestjs/core';
+import { Test } from '@nestjs/testing';
+import { ThrottlerGuard, ThrottlerModule } from '@nestjs/throttler';
+import supertest from 'supertest';
+import type { App } from 'supertest/types';
+import { McpAuthService } from '../auth/mcp-auth.service';
+import { credentialTracker, mcpThrottlers } from '../common/throttle';
+import { mcpConfig } from '../config/mcp.config';
+import {
+  GuardianApiClient,
+  GuardianApiError,
+} from '../guardian/guardian-api.client';
 import { mcpHarness, parseRpc } from '../testing/mcp-harness';
+import { McpController } from './mcp.controller';
+import { McpServerFactory } from './mcp.factory';
 
 const REALM_ID = '11111111-1111-4111-8111-111111111111';
 
@@ -311,6 +325,50 @@ describe('McpController (Streamable HTTP)', () => {
       promptRes.text,
     ).result.prompts.map((p) => p.name);
     expect(promptNames).not.toContain('provision_scoped_realm');
+  });
+
+  it('hides get_deployment_status when scopes is empty and exposes it for realmScope=all with any permission', async () => {
+    auth.authenticate.mockResolvedValue({
+      accessToken: 'tok-empty',
+      subject: 'sub-empty',
+      username: 'service-account-guardian-sa-empty',
+      clientId: 'guardian-sa-empty',
+      serviceAccountId: '00000000-0000-4000-8000-000000000006',
+      scopes: new Set(),
+      realmScope: 'all',
+    });
+
+    const emptyRes = await rpc(
+      { jsonrpc: '2.0', id: 22, method: 'tools/list' },
+      'Bearer tok-empty',
+    ).expect(200);
+    const emptyNames = parseRpc<{ tools: Array<{ name: string }> }>(
+      emptyRes.text,
+    ).result.tools.map((t) => t.name);
+    expect(emptyNames).toContain('get_caller_identity');
+    expect(emptyNames).not.toContain('get_deployment_status');
+
+    auth.authenticate.mockResolvedValue({
+      accessToken: 'tok-one',
+      subject: 'sub-one',
+      username: 'service-account-guardian-sa-one',
+      clientId: 'guardian-sa-one',
+      serviceAccountId: '00000000-0000-4000-8000-000000000007',
+      scopes: new Set(['realms:read']),
+      realmScope: 'all',
+    });
+
+    const permittedRes = await rpc(
+      { jsonrpc: '2.0', id: 23, method: 'tools/list' },
+      'Bearer tok-one',
+    ).expect(200);
+    const statusTool = parseRpc<{
+      tools: Array<{ name: string; description?: string }>;
+    }>(permittedRes.text).result.tools.find(
+      (t) => t.name === 'get_deployment_status',
+    );
+    expect(statusTool).toBeDefined();
+    expect(statusTool?.description).not.toMatch(/\bprofile\b/i);
   });
 
   it('forwards exact Guardian API query params and colon-formatted PKI serials', async () => {
@@ -1792,5 +1850,127 @@ describe('McpController (Streamable HTTP)', () => {
     expect(body.items[1].bucket).toBeNull();
     expect(body.items[1].manifestVersion).toBeNull();
     expect(body.items[1].pqcSuite).toBeNull();
+  });
+});
+
+describe('McpController throttling', () => {
+  let app: INestApplication<App>;
+  const auth = {
+    authenticate: jest.fn(),
+  };
+  const api = { get: jest.fn(), post: jest.fn() };
+
+  beforeAll(async () => {
+    const module = await Test.createTestingModule({
+      imports: [ThrottlerModule.forRoot(mcpThrottlers())],
+      controllers: [McpController],
+      providers: [
+        McpServerFactory,
+        { provide: McpAuthService, useValue: auth },
+        { provide: GuardianApiClient, useValue: api },
+        {
+          provide: mcpConfig.KEY,
+          useValue: { publicUrl: 'https://guardian.example.gov' },
+        },
+        { provide: APP_GUARD, useClass: ThrottlerGuard },
+      ],
+    }).compile();
+    app = module.createNestApplication();
+    (
+      app.getHttpAdapter().getInstance() as {
+        set: (k: string, v: unknown) => void;
+      }
+    ).set('trust proxy', 1);
+    await app.listen(0, '127.0.0.1');
+  });
+  afterAll(() => app.close());
+  beforeEach(() => {
+    auth.authenticate
+      .mockReset()
+      .mockRejectedValue(new UnauthorizedException('invalid'));
+  });
+
+  it('shares one 300/min bucket across Bearer scheme casing and whitespace variants even across distinct X-Forwarded-For IPs', async () => {
+    const http = supertest(app.getHttpServer());
+    const variants = [
+      'Bearer shared-jwt-token',
+      'bearer shared-jwt-token',
+      'BEARER shared-jwt-token',
+      'Bearer  shared-jwt-token',
+    ];
+    for (let base = 0; base < 300; base += 25) {
+      await Promise.all(
+        Array.from({ length: 25 }, (_, offset) => {
+          const i = base + offset;
+          const ip = `198.51.${Math.floor(i / 250)}.${(i % 250) + 1}`;
+          return http
+            .post('/mcp')
+            .set('X-Forwarded-For', ip)
+            .set('Authorization', variants[i % variants.length])
+            .set('Content-Type', 'application/json')
+            .send({ jsonrpc: '2.0', id: i + 1, method: 'tools/list' })
+            .expect(401);
+        }),
+      );
+    }
+    const blocked = await http
+      .post('/mcp')
+      .set('X-Forwarded-For', '198.51.99.99')
+      .set('Authorization', 'bearer   shared-jwt-token')
+      .set('Content-Type', 'application/json')
+      .send({ jsonrpc: '2.0', id: 301, method: 'tools/list' })
+      .expect(429);
+    expect(blocked.headers['retry-after']).toBeDefined();
+  }, 15_000);
+
+  it('shares one 300/min bucket across Basic scheme casing and whitespace variants even across distinct X-Forwarded-For IPs', async () => {
+    const http = supertest(app.getHttpServer());
+    const b64 = Buffer.from('guardian-sa-mcp-throttle:secret-1').toString(
+      'base64',
+    );
+    const variants = [`Basic ${b64}`, `basic  ${b64}`];
+    for (let base = 0; base < 300; base += 25) {
+      await Promise.all(
+        Array.from({ length: 25 }, (_, offset) => {
+          const i = base + offset;
+          const ip = `203.0.${Math.floor(i / 250)}.${(i % 250) + 1}`;
+          return http
+            .post('/mcp')
+            .set('X-Forwarded-For', ip)
+            .set('Authorization', variants[i % variants.length])
+            .set('Content-Type', 'application/json')
+            .send({ jsonrpc: '2.0', id: i + 1, method: 'tools/list' })
+            .expect(401);
+        }),
+      );
+    }
+    const blocked = await http
+      .post('/mcp')
+      .set('X-Forwarded-For', '203.0.99.99')
+      .set('Authorization', `BASIC ${b64}`)
+      .set('Content-Type', 'application/json')
+      .send({ jsonrpc: '2.0', id: 301, method: 'tools/list' })
+      .expect(429);
+    expect(blocked.headers['retry-after']).toBeDefined();
+  }, 15_000);
+
+  it('does not form-decode Basic credentials in credentialTracker (matches McpAuthService.authenticate)', () => {
+    const raw = Buffer.from('guardian-sa-raw:a+b').toString('base64');
+    const pct = Buffer.from('guardian-sa-raw:a%2Bb').toString('base64');
+    const space = Buffer.from('guardian-sa-raw:a b').toString('base64');
+    const keyRaw = credentialTracker({
+      ip: '198.51.100.1',
+      headers: { authorization: `Basic ${raw}` },
+    });
+    const keyPct = credentialTracker({
+      ip: '198.51.100.2',
+      headers: { authorization: `basic  ${pct}` },
+    });
+    const keySpace = credentialTracker({
+      ip: '198.51.100.3',
+      headers: { authorization: `BASIC ${space}` },
+    });
+    expect(keyRaw).not.toBe(keyPct);
+    expect(keyRaw).not.toBe(keySpace);
   });
 });

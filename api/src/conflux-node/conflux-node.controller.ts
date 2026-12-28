@@ -26,6 +26,7 @@ import {
 import { hasPermission, resolveHumanPermissions } from '../auth/permissions';
 import { RealmAccessService } from '../auth/realm-access.service';
 import { CurrentActor, type Actor } from '../common/actor';
+import type { Transaction } from '../common/csv';
 import { AccountIdentityDto } from '../common/dto';
 import { GuardianRole, type GuardianPrincipal } from '../auth/roles';
 import { RealmService } from '../realm/realm.service';
@@ -39,6 +40,23 @@ import {
 } from './conflux-node.dto';
 import { CollectorCredentials } from './conflux-node.collector';
 import { ConfluxNodeService } from './conflux-node.service';
+
+/**
+ * Internal sentinel thrown inside a DB transaction when a locked node row's
+ * owner changed concurrently since `prepareKeepsOwner` ran, so the transaction
+ * rolls back (releasing row & advisory locks) before Keycloak is queried again.
+ */
+class OwnerChangedInTx extends Error {
+  constructor(readonly ownerSubject: string) {
+    super('Node owner changed concurrently.');
+  }
+}
+
+interface PreparedKeepsOwner {
+  skip: boolean;
+  isUserBySubject: Map<string, boolean>;
+  operated: string[] | null;
+}
 
 /**
  * Commissioning, listing and revoking the machines in one overlay realm.
@@ -175,13 +193,41 @@ export class ConfluxNodeController {
     }
     // The node's 404 before Keycloak is asked anything about the account.
     let who: GuardianPrincipal | undefined;
+    let currentOwner:
+      { id: string; realmId: string; ownerSubject: string } | undefined;
     if (body.owner) {
-      await this.nodes.findOne(realmId, id);
+      currentOwner = await this.nodes.findOne(realmId, id);
       who = await this.assertMayHandTo(user, body.owner);
     }
     const owner = body.owner
       ? await this.accounts.ownerFor(body.owner)
       : undefined;
+
+    if (who && owner && currentOwner && !this.realmAccess.isAdmin(who)) {
+      return toNodeView(
+        await this.withPreparedKeepsOwner(
+          who,
+          currentOwner,
+          owner.subject,
+          (prepared) =>
+            this.nodes.updateNode(
+              realmId,
+              id,
+              { owner, fallback: body.fallback },
+              actor,
+              (row, tx) =>
+                this.assertKeepsOwner(
+                  who,
+                  row,
+                  owner.subject,
+                  false,
+                  prepared,
+                  tx,
+                ),
+            ),
+        ),
+      );
+    }
 
     return toNodeView(
       await this.nodes.updateNode(
@@ -189,9 +235,6 @@ export class ConfluxNodeController {
         id,
         { owner, fallback: body.fallback },
         actor,
-        who && owner
-          ? (row) => this.assertKeepsOwner(who, row, owner.subject)
-          : undefined,
       ),
     );
   }
@@ -228,22 +271,41 @@ export class ConfluxNodeController {
     }
     // The node's present owner kept among the manager's people, before anyone
     // is made, and again with their account held as the node is handed on.
-    await this.assertKeepsOwner(user, node, null);
+    const initialPrepared = await this.prepareKeepsOwner(user, node, null);
+    await this.assertKeepsOwner(user, node, null, false, initialPrepared);
     const made = await this.accounts.create(
       { ...body, role: GuardianRole.User },
       actor,
     );
     try {
-      const node = await this.nodes.updateNode(
-        realmId,
-        id,
-        {
-          owner: { subject: made.account.id, username: made.account.username },
-        },
-        actor,
-        (row) => this.assertKeepsOwner(user, row, made.account.id),
+      const updated = await this.withPreparedKeepsOwner(
+        user,
+        node,
+        made.account.id,
+        (prepared) =>
+          this.nodes.updateNode(
+            realmId,
+            id,
+            {
+              owner: {
+                subject: made.account.id,
+                username: made.account.username,
+              },
+            },
+            actor,
+            (row, tx) =>
+              this.assertKeepsOwner(
+                user,
+                row,
+                made.account.id,
+                false,
+                prepared,
+                tx,
+              ),
+          ),
+        initialPrepared,
       );
-      return { ...made, node: toNodeView(node) };
+      return { ...made, node: toNodeView(updated) };
     } catch (error) {
       await this.accounts.rollbackCreatedUser(made.account.id);
       throw error;
@@ -283,6 +345,78 @@ export class ConfluxNodeController {
   }
 
   /**
+   * Resolves Keycloak role membership and operated realm scope BEFORE opening
+   * a DB transaction, so `assertKeepsOwner` never holds row/advisory locks
+   * across external Keycloak HTTP calls or second-connection pool queries.
+   */
+  private async prepareKeepsOwner(
+    who: GuardianPrincipal,
+    node: { id: string; realmId: string; ownerSubject: string },
+    next: string | null,
+  ): Promise<PreparedKeepsOwner> {
+    if (this.realmAccess.isAdmin(who)) {
+      return { skip: true, isUserBySubject: new Map(), operated: null };
+    }
+    const operated = await this.realmAccess.operatedRealmIds(who);
+    if (
+      operated !== null &&
+      (operated.length === 0 || !operated.includes(node.realmId))
+    ) {
+      return { skip: true, isUserBySubject: new Map(), operated };
+    }
+    const isUserBySubject = new Map<string, boolean>();
+    const previous = node.ownerSubject;
+    if (previous !== next && previous !== who.subject) {
+      const users = await this.accounts.usersAmong([previous]);
+      isUserBySubject.set(previous, users.has(previous));
+    }
+    return { skip: false, isUserBySubject, operated };
+  }
+
+  /**
+   * Runs `work` with pre-resolved Keycloak/scope metadata; if the locked row's
+   * owner changed concurrently inside `tx`, exits `tx` (releasing all locks),
+   * re-prepares outside `tx` (at most 1 retry), and re-enters `tx`.
+   */
+  private async withPreparedKeepsOwner<T>(
+    who: GuardianPrincipal,
+    initial: { id: string; realmId: string; ownerSubject: string },
+    next: string | null,
+    work: (prepared: PreparedKeepsOwner) => Promise<T>,
+    precomputed?: PreparedKeepsOwner,
+  ): Promise<T> {
+    let prepared =
+      precomputed ?? (await this.prepareKeepsOwner(who, initial, next));
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        return await work(prepared);
+      } catch (error) {
+        if (error instanceof OwnerChangedInTx && attempt === 0) {
+          prepared = await this.prepareKeepsOwner(
+            who,
+            {
+              id: initial.id,
+              realmId: initial.realmId,
+              ownerSubject: error.ownerSubject,
+            },
+            next,
+          );
+          continue;
+        }
+        if (error instanceof OwnerChangedInTx) {
+          throw new ConflictException(
+            'Node owner changed concurrently; please retry.',
+          );
+        }
+        throw error;
+      }
+    }
+    throw new ConflictException(
+      'Node owner changed concurrently; please retry.',
+    );
+  }
+
+  /**
    * A manager never hands away, or deletes, the node that keeps a user among
    * their people while that user runs no node anywhere else: they would drop
    * out of the People list with no one there to delete them but an admin.
@@ -291,18 +425,32 @@ export class ConfluxNodeController {
    */
   private async assertKeepsOwner(
     who: GuardianPrincipal,
-    node: { id: string; ownerSubject: string },
+    node: { id: string; realmId: string; ownerSubject: string },
     next: string | null,
-    deleting = false,
+    deleting: boolean,
+    prepared: PreparedKeepsOwner,
+    tx?: Transaction,
   ): Promise<void> {
+    if (prepared.skip) return;
     const previous = node.ownerSubject;
     if (previous === next || previous === who.subject) return;
-    const managed = await this.realmAccess.managedPeople(who);
-    if (managed === null || !managed.includes(previous)) return;
-    const still = (await this.realmAccess.managedPeople(who, node.id)) ?? [];
-    if (still.includes(previous)) return;
-    if (await this.realmAccess.runsNodeBesides(previous, node.id)) return;
-    if (!(await this.accounts.usersAmong([previous])).has(previous)) return;
+
+    if (!prepared.isUserBySubject.has(previous)) {
+      throw new OwnerChangedInTx(previous);
+    }
+    if (!prepared.isUserBySubject.get(previous)) return;
+    if (
+      await this.nodes.ownerStillKeptInTx(
+        tx,
+        previous,
+        node.id,
+        node.realmId,
+        prepared.operated,
+      )
+    ) {
+      return;
+    }
+
     throw new ConflictException(
       deleting
         ? 'This is the last node keeping its owner among your people: delete their account first.'
@@ -386,8 +534,15 @@ export class ConfluxNodeController {
     const who = this.realmAccess.isServiceAccount(user)
       ? ((await this.creatorOf(user)) ?? { subject: user.subject, roles: [] })
       : user;
-    await this.nodes.remove(realmId, id, actor, (row) =>
-      this.assertKeepsOwner(who, row, null, true),
+    if (this.realmAccess.isAdmin(who)) {
+      await this.nodes.remove(realmId, id, actor);
+      return;
+    }
+    const current = await this.nodes.findOne(realmId, id);
+    await this.withPreparedKeepsOwner(who, current, null, (prepared) =>
+      this.nodes.remove(realmId, id, actor, (row, tx) =>
+        this.assertKeepsOwner(who, row, null, true, prepared, tx),
+      ),
     );
   }
 }

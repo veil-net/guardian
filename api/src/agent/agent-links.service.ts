@@ -20,6 +20,7 @@ import {
   isNull,
   lt,
   or,
+  type SQL,
 } from 'drizzle-orm';
 
 import { secretMatches } from '../auth/machine.token';
@@ -34,11 +35,7 @@ import {
   serviceAccounts,
   type AgentLinkRow,
 } from '../database/schema';
-import {
-  AgentAccountService,
-  GUARDIAN_ACTOR,
-  type Agent,
-} from './agent-account.service';
+import { AgentAccountService, GUARDIAN_ACTOR } from './agent-account.service';
 import type {
   ApproveDto,
   AuthorizeDto,
@@ -115,6 +112,11 @@ interface Named {
   id: string;
   clientId: string;
   name: string;
+}
+
+/** The live (unrevoked) service account an agent currently links, read in one SELECT. */
+interface LiveHolder extends Named {
+  ownerSubject: string;
 }
 
 const invalidGrant = (why: string) =>
@@ -273,7 +275,9 @@ export class AgentLinksService
     const serviceAccountId = agentAccountOf(who);
     this.checkResource(dto.resource);
     // Asked before the code is held, so the transaction needs no second connection.
-    const holder = await this.agents.findByServiceAccount(serviceAccountId);
+    const holder = await this.liveHolder(
+      eq(agentAccounts.serviceAccountId, serviceAccountId),
+    );
     const hash = sha256(dto.code);
     type Outcome = { refused: string } | { issued: IssuedRefresh } | null;
     const outcome = await this.db.transaction(async (tx): Promise<Outcome> => {
@@ -373,8 +377,10 @@ export class AgentLinksService
         'The refresh token is unknown, unlinked or idle too long: link the agent again.',
       );
     }
-    const agent = await this.agents.find(link.ownerSubject);
-    if (agent?.account?.id !== serviceAccountId) {
+    const holder = await this.liveHolder(
+      eq(agentAccounts.ownerSubject, link.ownerSubject),
+    );
+    if (holder?.id !== serviceAccountId) {
       await this.end(link.id, 'the agent no longer links this account', null);
       throw invalidGrant('The agent no longer links this account.');
     }
@@ -582,6 +588,28 @@ export class AgentLinksService
     return url.toString();
   }
 
+  /**
+   * The live (unrevoked) service account currently linked to an agent, in one
+   * joined SELECT (skipping `agent_tasks` and `service_account_realms`).
+   */
+  private async liveHolder(where: SQL): Promise<LiveHolder | null> {
+    const [row] = await this.db
+      .select({
+        ownerSubject: agentAccounts.ownerSubject,
+        id: serviceAccounts.id,
+        clientId: serviceAccounts.clientId,
+        name: serviceAccounts.name,
+      })
+      .from(agentAccounts)
+      .innerJoin(
+        serviceAccounts,
+        eq(serviceAccounts.id, agentAccounts.serviceAccountId),
+      )
+      .where(and(where, isNull(serviceAccounts.revokedAt)))
+      .limit(1);
+    return row ?? null;
+  }
+
   /** Guardian ending a link itself, and the record of it. */
   private async end(linkId: string, why: string, sourceAddr: string | null) {
     await this.db.transaction(async (tx) => {
@@ -644,13 +672,13 @@ async function named(db: Database | Tx, id: string): Promise<Named> {
 
 /**
  * Why a code just marked used is refused, or the account it links: the
- * agent's own (`holder`, the agent the redeeming account is).
+ * agent's own (`holder`, the live account the redeeming agent links).
  */
 function refuseCode(
   code: CodeRow,
   dto: RedeemDto,
   serviceAccountId: string,
-  holder: Agent | null,
+  holder: LiveHolder | null,
   resource: string,
 ): { refused: string } | { account: Named } {
   const refused = (why: string) => ({ refused: why });
@@ -675,14 +703,14 @@ function refuseCode(
   if (!secretMatches(code.codeChallenge, derived)) {
     return refused('code_verifier does not match the code challenge.');
   }
-  const account = holder?.account;
   if (
-    holder?.ownerSubject !== code.ownerSubject ||
-    account?.id !== serviceAccountId
+    !holder ||
+    holder.ownerSubject !== code.ownerSubject ||
+    holder.id !== serviceAccountId
   ) {
     return refused('The agent no longer links this account.');
   }
-  return { account };
+  return { account: holder };
 }
 
 /** The last use a link may have had and still be refreshed. */

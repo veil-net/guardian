@@ -53,7 +53,7 @@ type Overlay =
   | { kind: "agent-unlink"; linkId: string; client: string }
 
 /** The tabs of a node's sheet, under its name and state. */
-type NodeTab = "overview" | "telemetry" | "flows" | "access" | "renewals"
+type NodeTab = "overview" | "defence" | "telemetry" | "flows" | "access" | "renewals"
 
 /** Cross-page UI: which node's sheet is open, which dialog, and what was dismissed. */
 interface UiState {

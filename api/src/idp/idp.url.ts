@@ -255,8 +255,28 @@ export async function safeHttpsFetch(
   if (err) throw new Error(err);
 
   const parsed = new URL(url.trim());
-  const pinned = await resolvePinnedPublicAddress(parsed.hostname);
   const timeoutMs = init.timeoutMs ?? IDP_HTTP_TIMEOUT_MS;
+  const deadline = Date.now() + timeoutMs;
+
+  let dnsTimer: NodeJS.Timeout | undefined;
+  let pinned: { address: string; family: 4 | 6 };
+  try {
+    pinned = await Promise.race([
+      resolvePinnedPublicAddress(parsed.hostname),
+      new Promise<never>((_, reject) => {
+        dnsTimer = setTimeout(() => {
+          reject(
+            new Error(`Outbound HTTPS request timed out after ${timeoutMs}ms.`),
+          );
+        }, timeoutMs);
+        dnsTimer.unref();
+      }),
+    ]);
+  } finally {
+    if (dnsTimer) clearTimeout(dnsTimer);
+  }
+
+  const remaining = Math.max(1, deadline - Date.now());
   const maxBytes = init.maxResponseBytes ?? IDP_MAX_RESPONSE_BYTES;
   const method = init.method ?? 'GET';
   const headers: Record<string, string> = { ...(init.headers ?? {}) };
@@ -270,7 +290,31 @@ export async function safeHttpsFetch(
   const isIpHost = isIPv4(rawServername) || isIPv6(rawServername);
 
   return new Promise<SafeHttpResponse>((resolve, reject) => {
-    const req = httpsRequest(
+    const signal = AbortSignal.timeout(remaining);
+    let settled = false;
+    let req: ReturnType<typeof httpsRequest> | undefined = undefined;
+    const finishResolve = (value: SafeHttpResponse) => {
+      if (settled) return;
+      settled = true;
+      signal.removeEventListener('abort', onAbort);
+      resolve(value);
+    };
+    const finishReject = (err: unknown) => {
+      if (settled) return;
+      settled = true;
+      signal.removeEventListener('abort', onAbort);
+      reject(err instanceof Error ? err : new Error(String(err)));
+    };
+    const onAbort = () => {
+      const timeoutErr = new Error(
+        `Outbound HTTPS request timed out after ${timeoutMs}ms.`,
+      );
+      req?.destroy(timeoutErr);
+      finishReject(timeoutErr);
+    };
+    signal.addEventListener('abort', onAbort, { once: true });
+
+    req = httpsRequest(
       {
         protocol: 'https:',
         hostname: rawServername,
@@ -279,6 +323,7 @@ export async function safeHttpsFetch(
         method,
         headers,
         agent: false,
+        signal,
         ...(isIpHost ? {} : { servername: rawServername }),
         lookup: (_host, opts, cb) => {
           if (opts && typeof opts === 'object' && opts.all) {
@@ -292,7 +337,7 @@ export async function safeHttpsFetch(
         const status = res.statusCode ?? 0;
         if (status >= 300 && status < 400) {
           res.resume();
-          reject(
+          finishReject(
             new Error(`Outbound HTTPS redirect refused (HTTP ${status}).`),
           );
           return;
@@ -303,7 +348,7 @@ export async function safeHttpsFetch(
           total += chunk.byteLength;
           if (total > maxBytes) {
             res.destroy();
-            reject(
+            finishReject(
               new Error(`Outbound response exceeded ${maxBytes} byte limit.`),
             );
             return;
@@ -312,23 +357,18 @@ export async function safeHttpsFetch(
         });
         res.on('end', () => {
           const textBody = Buffer.concat(chunks).toString('utf8');
-          resolve({
+          finishResolve({
             ok: status >= 200 && status < 300,
             status,
             text: () => Promise.resolve(textBody),
             json: () => Promise.resolve(JSON.parse(textBody) as unknown),
           });
         });
-        res.on('error', reject);
+        res.on('error', finishReject);
       },
     );
 
-    req.setTimeout(timeoutMs, () => {
-      req.destroy(
-        new Error(`Outbound HTTPS request timed out after ${timeoutMs}ms.`),
-      );
-    });
-    req.on('error', reject);
+    req.on('error', finishReject);
     if (init.body !== undefined) {
       req.write(init.body);
     }

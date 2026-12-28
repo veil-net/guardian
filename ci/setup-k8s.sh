@@ -1195,6 +1195,21 @@ ANSWERS
     return
   fi
 
+  # 16g. Brokered update mode validates all 11 required brokered fields (including groupAdmin).
+  local gdir="$WORK/k8s-broker-group"
+  mkdir -p "$gdir/secrets"
+  chmod 700 "$gdir/secrets"
+  cp "$ROOT/setup.sh" "$gdir/"
+  cp "$ROOT/ci/tree/guardian.credentials" "$gdir/secrets/guardian_credential"
+  sed 's|groupAdmin: "/admins"|groupAdmin: ""|' "$WORK/k8s-brokered/secrets/values.yaml" > "$gdir/secrets/values.yaml"
+  chmod 600 "$gdir/secrets/values.yaml"
+  rc=0
+  out="$(PATH="$NO_TOOLS_BIN" bash "$gdir/setup.sh" --target k8s --no-start --non-interactive 2>&1)" || rc=$?
+  if [ "$rc" -eq 0 ] || ! grep -qF "brokered.groupAdmin" <<<"$out"; then
+    fail "brokered update mode did not reject empty brokered.groupAdmin (rc=$rc): $out"
+    return
+  fi
+
   ok "OTLP CA Secret, namespace-scoped RBAC, stderr warning safety, --chart-version, --skip-build, Helm v2, ambiguous-state, and brokered preflight verified"
 }
 

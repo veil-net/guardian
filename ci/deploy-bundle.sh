@@ -305,6 +305,179 @@ if run_checks:
     else:
         ok("Keycloak login theme declares cache-busted favicons matching app/app/{icon.svg,favicon.ico}")
 
+    # Fail-closed self-tests (plus positive control) for ci/system/redact.py:
+    # readable secrets must redact cleanly (rc=0); unreadable secret files or
+    # 0000 subdirectories in secrets_in(), unreadable artifact files in
+    # redact_file(), and failed os.remove() on an unredactable artifact must
+    # all fail closed rather than silently skipping.
+    import subprocess, tempfile
+
+    sub_user = "nobody" if os.geteuid() == 0 else None
+    redact_errors = []
+
+    # 1. Positive control: readable secret + valid artifact exits 0 and redacts.
+    with tempfile.TemporaryDirectory() as td:
+        sec_dir = os.path.join(td, "secrets")
+        os.makedirs(sec_dir)
+        secret_val = "super-secret-token-value-12345"
+        open(os.path.join(sec_dir, "tok"), "w", encoding="utf-8").write(secret_val + "\n")
+        art = os.path.join(td, "log.txt")
+        open(art, "w", encoding="utf-8").write(f"line before {secret_val} line after\n")
+        res = subprocess.run(
+            [sys.executable, "/repo/ci/system/redact.py", sec_dir, os.path.join(td, "state.json"), art],
+            capture_output=True,
+            text=True,
+        )
+        body = open(art, encoding="utf-8").read()
+        if res.returncode != 0:
+            redact_errors.append(f"positive control exited {res.returncode}, stderr={res.stderr!r}")
+        elif secret_val in body or "<redacted>" not in body:
+            redact_errors.append(f"positive control did not redact secret in artifact: {body!r}")
+
+    # 2. Unreadable secret file (dangling symlink) -> exact rc=1 + stderr message.
+    with tempfile.TemporaryDirectory() as td:
+        sec_dir = os.path.join(td, "secrets")
+        os.makedirs(sec_dir)
+        os.symlink("/nonexistent-secret-target", os.path.join(sec_dir, "unreadable_secret"))
+        art = os.path.join(td, "log.txt")
+        open(art, "w", encoding="utf-8").write("plain log\n")
+        res = subprocess.run(
+            [sys.executable, "/repo/ci/system/redact.py", sec_dir, os.path.join(td, "state.json"), art],
+            capture_output=True,
+            text=True,
+        )
+        if res.returncode != 1 or "failed to read secrets" not in res.stderr:
+            redact_errors.append(
+                f"unreadable secret file did not fail closed with rc=1 and 'failed to read secrets' "
+                f"(rc={res.returncode}, stderr={res.stderr!r})"
+            )
+
+    # 3. Unreadable 0000 subdirectory under secrets/ -> exact rc=1 + stderr message.
+    with tempfile.TemporaryDirectory() as td:
+        os.chmod(td, 0o755)
+        sec_dir = os.path.join(td, "secrets")
+        sub_dir = os.path.join(sec_dir, "locked")
+        os.makedirs(sub_dir)
+        os.chmod(sec_dir, 0o755)
+        art = os.path.join(td, "log.txt")
+        open(art, "w", encoding="utf-8").write("plain log\n")
+        os.chmod(art, 0o666)
+        os.chmod(sub_dir, 0o000)
+        try:
+            res = subprocess.run(
+                [sys.executable, "/repo/ci/system/redact.py", sec_dir, os.path.join(td, "state.json"), art],
+                capture_output=True,
+                text=True,
+                user=sub_user,
+            )
+        finally:
+            os.chmod(sub_dir, 0o700)
+        if res.returncode != 1 or "failed to read secrets" not in res.stderr:
+            redact_errors.append(
+                f"unreadable 0000 secrets subdir did not fail closed with rc=1 and 'failed to read secrets' "
+                f"(rc={res.returncode}, stderr={res.stderr!r})"
+            )
+
+    # 4a. Unreadable 0000 artifact in a writable directory -> removed fail-closed.
+    with tempfile.TemporaryDirectory() as td:
+        os.chmod(td, 0o755)
+        sec_dir = os.path.join(td, "secrets")
+        os.makedirs(sec_dir)
+        os.chmod(sec_dir, 0o755)
+        art_dir = os.path.join(td, "artifacts")
+        os.makedirs(art_dir)
+        os.chmod(art_dir, 0o777)
+        art = os.path.join(art_dir, "unreadable.log")
+        open(art, "w", encoding="utf-8").write("secret-bearing log\n")
+        os.chmod(art, 0o000)
+        try:
+            res = subprocess.run(
+                [sys.executable, "/repo/ci/system/redact.py", sec_dir, os.path.join(td, "state.json"), art],
+                capture_output=True,
+                text=True,
+                user=sub_user,
+            )
+            still_exists = os.path.exists(art)
+        finally:
+            if os.path.exists(art):
+                os.chmod(art, 0o600)
+        if still_exists or "removing " not in res.stderr:
+            redact_errors.append(
+                f"unreadable artifact in writable dir was not removed fail-closed "
+                f"(exists={still_exists}, rc={res.returncode}, stderr={res.stderr!r})"
+            )
+
+    # 4b. Unreadable 0000 artifact in a non-writable directory -> exact rc=1 + stderr message.
+    with tempfile.TemporaryDirectory() as td:
+        os.chmod(td, 0o755)
+        sec_dir = os.path.join(td, "secrets")
+        os.makedirs(sec_dir)
+        os.chmod(sec_dir, 0o755)
+        art_dir = os.path.join(td, "locked-artifacts")
+        os.makedirs(art_dir)
+        art = os.path.join(art_dir, "unreadable.log")
+        open(art, "w", encoding="utf-8").write("secret-bearing log\n")
+        os.chmod(art, 0o000)
+        os.chmod(art_dir, 0o555)
+        try:
+            res = subprocess.run(
+                [sys.executable, "/repo/ci/system/redact.py", sec_dir, os.path.join(td, "state.json"), art],
+                capture_output=True,
+                text=True,
+                user=sub_user,
+            )
+        finally:
+            os.chmod(art_dir, 0o700)
+            os.chmod(art, 0o600)
+        if res.returncode != 1 or "failed to remove unredactable" not in res.stderr:
+            redact_errors.append(
+                f"unreadable artifact in non-writable dir did not fail closed with rc=1 and 'failed to remove unredactable' "
+                f"(rc={res.returncode}, stderr={res.stderr!r})"
+            )
+
+    # 5. Corrupt artifact (invalid playwright zip) when os.remove fails -> exact rc=1 + stderr message.
+    with tempfile.TemporaryDirectory() as td:
+        os.chmod(td, 0o755)
+        sec_dir = os.path.join(td, "secrets")
+        os.makedirs(sec_dir)
+        os.chmod(sec_dir, 0o755)
+        tok_path = os.path.join(sec_dir, "tok")
+        open(tok_path, "w", encoding="utf-8").write("super-secret-token-value\n")
+        os.chmod(tok_path, 0o644)
+        art_dir = os.path.join(td, "corrupt-artifacts")
+        os.makedirs(art_dir)
+        corrupt = os.path.join(art_dir, "index.html")
+        open(corrupt, "w", encoding="utf-8").write(
+            '<template id="playwrightReportBase64">data:application/zip;base64,bm90YXppcA==</template>'
+        )
+        os.chmod(corrupt, 0o666)
+        os.chmod(art_dir, 0o555)
+        try:
+            res = subprocess.run(
+                [sys.executable, "/repo/ci/system/redact.py", sec_dir, os.path.join(td, "missing.json"), corrupt],
+                capture_output=True,
+                text=True,
+                user=sub_user,
+            )
+        finally:
+            os.chmod(art_dir, 0o700)
+        if (
+            res.returncode != 1
+            or "not a zip" not in res.stderr
+            or "failed to remove unredactable" not in res.stderr
+        ):
+            redact_errors.append(
+                f"corrupt artifact when os.remove fails did not exit 1 with 'not a zip' and 'failed to remove unredactable' "
+                f"(rc={res.returncode}, stderr={res.stderr!r})"
+            )
+
+    if redact_errors:
+        for e in redact_errors:
+            print(e, file=sys.stderr)
+        fail("ci/system/redact.py fail-closed self-test failed")
+    else:
+        ok("ci/system/redact.py redacts secrets and fails closed on unreadable secrets/subdirs and unredactable artifacts")
+
 if failed:
     sys.exit(1)
 PY

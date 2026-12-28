@@ -228,21 +228,216 @@ test("whoever reads everyone's certificates may still change only what the API l
 test("extending a honeypot redirect policy requires node-control:write (admin only)", () => {
   const api = backend()
   const notAfter = new Date(FIXTURE_NOW + 3_600_000).toISOString()
+  const def1 = api("POST", "/realms/lab/nodes", { name: "bench-def-1", defense: true }, ADMIN)
+  const def2 = api("POST", "/realms/lab/nodes", { name: "bench-def-2", defense: true }, ADMIN)
+  expect(def1.status).toBe(200)
+  expect(def2.status).toBe(200)
+  const def1Id = (def1.body.node as { id: string }).id
+  const def2Id = (def2.body.node as { id: string }).id
+  const refusedNonDefence = api(
+    "POST",
+    "/realms/lab/policies",
+    {
+      kind: "redirect",
+      name: "Bench non-defence redirect",
+      targetNodeId: "n-bench-1",
+      notAfter,
+      spec: { honeypotNodeId: def2Id, proto: 6 },
+    },
+    ADMIN
+  )
+  expect(refusedNonDefence.status).toBe(400)
+  const refusedNonDefenceHoneypot = api(
+    "POST",
+    "/realms/lab/policies",
+    {
+      kind: "redirect",
+      name: "Bench non-defence honeypot",
+      targetNodeId: def1Id,
+      notAfter,
+      spec: { honeypotNodeId: "n-bench-1", proto: 6 },
+    },
+    ADMIN
+  )
+  expect(refusedNonDefenceHoneypot.status).toBe(400)
+  const refusedNonDefenceCanary = api(
+    "POST",
+    "/realms/lab/policies",
+    {
+      kind: "canary",
+      name: "Bench non-defence canary",
+      targetNodeId: "n-bench-1",
+      notAfter,
+      spec: { rules: [] },
+    },
+    ADMIN
+  )
+  expect(refusedNonDefenceCanary.status).toBe(400)
+  const refusedMissingHoneypot = api(
+    "POST",
+    "/realms/lab/policies",
+    {
+      kind: "redirect",
+      name: "Bench missing honeypot",
+      targetNodeId: def1Id,
+      notAfter,
+      spec: { honeypotNodeId: "n-missing", proto: 6 },
+    },
+    ADMIN
+  )
+  expect(refusedMissingHoneypot.status).toBe(404)
+  expect(refusedMissingHoneypot.body.message).toBe("Active honeypot node not found in realm.")
+  const refusedMissingTarget = api(
+    "POST",
+    "/realms/lab/policies",
+    {
+      kind: "redirect",
+      name: "Bench missing target",
+      targetNodeId: "n-missing",
+      notAfter,
+      spec: { honeypotNodeId: def2Id, proto: 6 },
+    },
+    ADMIN
+  )
+  expect(refusedMissingTarget.status).toBe(404)
+  expect(refusedMissingTarget.body.message).toBe("Active target node not found in realm.")
+  const refusedNoTarget = api(
+    "POST",
+    "/realms/lab/policies",
+    {
+      kind: "redirect",
+      name: "Bench no target",
+      targetNodeId: undefined,
+      notAfter,
+      spec: { honeypotNodeId: def2Id, proto: 6 },
+    },
+    ADMIN
+  )
+  expect(refusedNoTarget.status).toBe(400)
+  expect(refusedNoTarget.body.message).toBe("Active defense policy redirect requires targetNodeId.")
   const created = api(
     "POST",
     "/realms/lab/policies",
     {
       kind: "redirect",
       name: "Bench redirect",
-      targetNodeId: "n-bench-1",
+      targetNodeId: def1Id,
       notAfter,
-      spec: { honeypotNodeId: "n-bench-2", proto: 6 },
+      spec: { honeypotNodeId: def2Id, proto: 6 },
     },
     ADMIN
   )
   expect(created.status).toBe(200)
   const id = created.body.id as string
+  const updateBogusStatus = api(
+    "PUT",
+    `/realms/lab/policies/${id}`,
+    { status: "bogus", spec: { honeypotNodeId: "n-missing", proto: 6 } },
+    ADMIN
+  )
+  expect(updateBogusStatus.status).toBe(400)
+  expect(api("GET", `/realms/lab/policies/${id}`, undefined, ADMIN).body.spec.honeypotNodeId).toBe(def2Id)
+  const managerBogusStatus = api("PUT", `/realms/lab/policies/${id}`, { status: "bogus" }, MANAGER)
+  expect(managerBogusStatus.status).toBe(400)
+  expect(managerBogusStatus.body.message).toBe("status must be one of the following values: active, paused")
+  const missingPolicyBogusStatus = api(
+    "PUT",
+    "/realms/lab/policies/00000000-0000-4000-8000-000000000099",
+    { status: "bogus" },
+    ADMIN
+  )
+  expect(missingPolicyBogusStatus.status).toBe(400)
+  for (const invalidDto of [{ notAfter: "not-a-date" }, { name: "   " }, { spec: "bad" }]) {
+    const missingPolicyInvalidDto = api(
+      "PUT",
+      "/realms/lab/policies/00000000-0000-4000-8000-000000000099",
+      invalidDto,
+      ADMIN
+    )
+    expect(missingPolicyInvalidDto.status).toBe(400)
+    const managerInvalidDto = api("PUT", `/realms/lab/policies/${id}`, invalidDto, MANAGER)
+    expect(managerInvalidDto.status).toBe(400)
+  }
+  const invalidNotAfterBeforeTargets = api(
+    "PUT",
+    `/realms/lab/policies/${id}`,
+    { status: "active", notAfter: "not-a-date", spec: { honeypotNodeId: "00000000-0000-4000-8000-000000000099", proto: 99 } },
+    ADMIN
+  )
+  expect(invalidNotAfterBeforeTargets.status).toBe(400)
+  expect(String(invalidNotAfterBeforeTargets.body.message)).toContain("notAfter")
+  expect(String(invalidNotAfterBeforeTargets.body.message)).toContain("RFC 3339")
+  const pastNotAfterBeforeTargets = api(
+    "PUT",
+    `/realms/lab/policies/${id}`,
+    {
+      status: "active",
+      notAfter: new Date(FIXTURE_NOW - 60_000).toISOString(),
+      spec: { honeypotNodeId: "00000000-0000-4000-8000-000000000099", proto: 6 },
+    },
+    ADMIN
+  )
+  expect(pastNotAfterBeforeTargets.status).toBe(400)
+  expect(String(pastNotAfterBeforeTargets.body.message)).toContain("notAfter")
+  const pausedPastNotAfter = api(
+    "PUT",
+    `/realms/lab/policies/${id}`,
+    { status: "paused", notAfter: new Date(FIXTURE_NOW - 60_000).toISOString() },
+    ADMIN
+  )
+  expect(pausedPastNotAfter.status).toBe(400)
+  const pausedTooFarNotAfter = api(
+    "PUT",
+    `/realms/lab/policies/${id}`,
+    { status: "paused", notAfter: "2200-01-01T00:00:00Z" },
+    ADMIN
+  )
+  expect(pausedTooFarNotAfter.status).toBe(400)
+  const pausedValidNotAfter = api(
+    "PUT",
+    `/realms/lab/policies/${id}`,
+    { status: "paused", notAfter: new Date(FIXTURE_NOW + 3_600_000).toISOString() },
+    ADMIN
+  )
+  expect(pausedValidNotAfter.status).toBe(200)
+  expect(api("PUT", `/realms/lab/policies/${id}`, { status: "active" }, ADMIN).status).toBe(200)
+  const updateNonDefenceHp = api(
+    "PUT",
+    `/realms/lab/policies/${id}`,
+    { spec: { honeypotNodeId: "n-bench-1", proto: 6 } },
+    ADMIN
+  )
+  expect(updateNonDefenceHp.status).toBe(400)
+  expect(String(updateNonDefenceHp.body.message)).toContain("does not have the defence capability enabled")
+  const updateMissingHp = api(
+    "PUT",
+    `/realms/lab/policies/${id}`,
+    { spec: { honeypotNodeId: "n-missing", proto: 6 } },
+    ADMIN
+  )
+  expect(updateMissingHp.status).toBe(404)
+  expect(updateMissingHp.body.message).toBe("Active honeypot node not found in realm.")
+  const pauseMissingHp = api(
+    "PUT",
+    `/realms/lab/policies/${id}`,
+    { status: "paused", spec: { honeypotNodeId: "n-missing", proto: 6 } },
+    ADMIN
+  )
+  expect(pauseMissingHp.status).toBe(200)
+  const resumeMissingHp = api("PUT", `/realms/lab/policies/${id}`, { status: "active" }, ADMIN)
+  expect(resumeMissingHp.status).toBe(404)
+  expect(resumeMissingHp.body.message).toBe("Active honeypot node not found in realm.")
   const extended = new Date(FIXTURE_NOW + 7_200_000).toISOString()
+  const extendMissingHp = api("POST", `/realms/lab/policies/${id}/extend`, { notAfter: extended }, ADMIN)
+  expect(extendMissingHp.status).toBe(404)
+  expect(extendMissingHp.body.message).toBe("Active honeypot node not found in realm.")
+  const restoreHp = api(
+    "PUT",
+    `/realms/lab/policies/${id}`,
+    { status: "active", spec: { honeypotNodeId: def2Id, proto: 6 } },
+    ADMIN
+  )
+  expect(restoreHp.status).toBe(200)
   for (const caller of [MANAGER, SCOPED]) {
     const refused = api("POST", `/realms/lab/policies/${id}/extend`, { notAfter: extended }, caller)
     expect(refused.status).toBe(403)
@@ -319,16 +514,31 @@ test("data audit uses an opaque keyset cursor and rejects malformed cursors with
   expect(mp3.next).toBeNull()
 })
 
-test("GET /defence/overview omits internal ruleId/peer and preserves seeded attribution", () => {
+test("GET /defence/overview omits internal peer, exposes forensic refusal fields, and preserves seeded attribution", () => {
   const api = backend()
   const res = api("GET", "/defence/overview", undefined, ADMIN)
   expect(res.status).toBe(200)
   expect(Array.isArray(res.body.catches)).toBe(true)
   expect(res.body.catches.length).toBeGreaterThan(0)
   for (const c of res.body.catches) {
-    expect("ruleId" in c).toBe(false)
     expect("peer" in c).toBe(false)
+    expect(typeof c.stage).toBe("string")
+    expect("reason" in c).toBe(true)
+    expect("ruleId" in c).toBe(true)
+    expect(typeof c.count).toBe("number")
+    expect("probeDetail" in c).toBe(true)
+    expect("payloadSample" in c).toBe(true)
   }
+  expect(
+    (res.body.catches as Array<{ probeDetail: string | null; payloadSample: string | null }>).some(
+      (c) => Boolean(c.probeDetail) && Boolean(c.payloadSample),
+    ),
+  ).toBe(true)
+  expect(
+    (res.body.catches as Array<{ probeDetail: string | null; payloadSample: string | null }>).some(
+      (c) => c.probeDetail === null && c.payloadSample === null,
+    ),
+  ).toBe(true)
   const byTitle = new Map<string, number>(
     (res.body.bindings as Array<{ title: string; catches24h: number }>).map((b) => [b.title, b.catches24h])
   )
@@ -359,13 +569,29 @@ test("GET /defence/overview scopes non-canary ruleIds per suspect peer and ignor
   expect(api("DELETE", `/realms/office/policies/${officeTarpit}`, undefined, ADMIN).status).toBe(200)
 
   const notAfter = new Date(FIXTURE_NOW + 3600_000).toISOString()
+  const opsDef = api("POST", "/realms/office/nodes", { name: "ops-def-2", defense: true }, ADMIN)
+  expect(opsDef.status).toBe(200)
+  const opsDefId = (opsDef.body.node as { id: string }).id
+  const refusedNonDefence = api(
+    "POST",
+    "/realms/office/policies",
+    {
+      kind: "tarpit",
+      name: "Ops non-defence tarpit",
+      targetNodeId: "n-ws-ops-02",
+      notAfter,
+      spec: { id: "tp-gw1-ssh", dstPrefix: "10.20.0.2/32", portMin: 22, portMax: 22, mode: "ssh-slow" },
+    },
+    ADMIN
+  )
+  expect(refusedNonDefence.status).toBe(400)
   const createdOther = api(
     "POST",
     "/realms/office/policies",
     {
       kind: "tarpit",
       name: "Ops colliding tarpit",
-      targetNodeId: "n-ws-ops-02",
+      targetNodeId: opsDefId,
       notAfter,
       spec: { id: "tp-gw1-ssh", dstPrefix: "10.20.0.2/32", portMin: 22, portMax: 22, mode: "ssh-slow" },
     },
@@ -418,16 +644,22 @@ test("GET /defence/protections filters, layer split, RBAC, overlayCliBindings de
   // Verify id ASC tie-breaking across all sort modes when catches24h and title match.
   // Note: fixture-policies.ts appends monotonically increasing UUIDs (nextUuid), so
   // inline tests cannot inject a reversed-order pair without editing fixture source.
+  const labDef1 = api("POST", "/realms/lab/nodes", { name: "bench-def-1", defense: true }, ADMIN)
+  const labDef2 = api("POST", "/realms/lab/nodes", { name: "bench-def-2", defense: true }, ADMIN)
+  expect(labDef1.status).toBe(200)
+  expect(labDef2.status).toBe(200)
+  const labDef1Id = (labDef1.body.node as { id: string }).id
+  const labDef2Id = (labDef2.body.node as { id: string }).id
   const tiedA = api(
     "POST",
     "/realms/lab/policies",
-    { kind: "tarpit", name: "Tied title", targetNodeId: "n-bench-1", spec: { windowSize: 16 } },
+    { kind: "tarpit", name: "Tied title", targetNodeId: labDef1Id, spec: { windowSize: 16 } },
     ADMIN,
   )
   const tiedB = api(
     "POST",
     "/realms/lab/policies",
-    { kind: "tarpit", name: "Tied title", targetNodeId: "n-bench-2", spec: { windowSize: 16 } },
+    { kind: "tarpit", name: "Tied title", targetNodeId: labDef2Id, spec: { windowSize: 16 } },
     ADMIN,
   )
   expect(tiedA.status).toBe(200)
@@ -444,7 +676,7 @@ test("GET /defence/protections filters, layer split, RBAC, overlayCliBindings de
   expect(active.status).toBe(200)
   expect(active.body.items.length).toBeGreaterThan(0)
   expect(active.body.items.every((b: { layer: string }) => b.layer === "active")).toBe(true)
-  expect(active.body.items.some((b: { bindingId?: string }) => b.bindingId === "cli-freeze-ws-ops-02")).toBe(true)
+  expect(active.body.items.some((b: { bindingId?: string }) => b.bindingId === "cli-freeze-gateway-1")).toBe(true)
   expect(active.body.items.some((b: { bindingId?: string }) => b.bindingId === "cli-rdp-decoy")).toBe(false)
   expect(active.body.layerCounts).toEqual(all.body.layerCounts)
 
@@ -453,7 +685,7 @@ test("GET /defence/protections filters, layer split, RBAC, overlayCliBindings de
   expect(host.body.items.length).toBeGreaterThan(0)
   expect(host.body.items.every((b: { layer: string }) => b.layer === "host")).toBe(true)
   expect(host.body.items.some((b: { bindingId?: string }) => b.bindingId === "cli-rdp-decoy")).toBe(true)
-  expect(host.body.items.some((b: { bindingId?: string }) => b.bindingId === "cli-freeze-ws-ops-02")).toBe(false)
+  expect(host.body.items.some((b: { bindingId?: string }) => b.bindingId === "cli-freeze-gateway-1")).toBe(false)
   expect(host.body.layerCounts).toEqual(all.body.layerCounts)
 
   // Filters: q, realm, kind, node, sort, out-of-range page
@@ -487,7 +719,7 @@ test("GET /defence/protections filters, layer split, RBAC, overlayCliBindings de
     {
       kind: "tarpit",
       name: "Lab tarpit",
-      targetNodeId: "n-bench-1",
+      targetNodeId: labDef1Id,
       spec: { id: "tp-lab-1", dstPrefix: "10.30.0.1/32", portMin: 22, portMax: 22, windowSize: 16 },
     },
     SCOPED
@@ -519,9 +751,9 @@ test("GET /defence/protections filters, layer split, RBAC, overlayCliBindings de
   expect(catchesScoped.body.catches).toEqual([])
 
   // overlayCliBindings omits cliRemoveCmd when fixture anchorId fails ANCHOR_ID, and dedupes when Guardian freeze-egress is created
-  const beforeDedupe = api("GET", "/defence/protections", undefined, ADMIN, "layer=active&node=n-ws-ops-02")
+  const beforeDedupe = api("GET", "/defence/protections", undefined, ADMIN, "layer=active&node=n-gateway-1")
   const overlayItem = (beforeDedupe.body.items as Array<{ source: string; bindingId?: string; cliRemoveCmd?: string }>).find(
-    (b) => b.source === "cli" && b.bindingId === "cli-freeze-ws-ops-02",
+    (b) => b.source === "cli" && b.bindingId === "cli-freeze-gateway-1",
   )
   expect(overlayItem).toBeDefined()
   expect(overlayItem?.cliRemoveCmd).toBeUndefined()
@@ -530,17 +762,17 @@ test("GET /defence/protections filters, layer split, RBAC, overlayCliBindings de
     "/realms/office/policies",
     {
       kind: "freeze-egress",
-      name: "Guardian freeze ws-ops-02",
-      targetNodeId: "n-ws-ops-02",
+      name: "Guardian freeze gateway-1",
+      targetNodeId: "n-gateway-1",
       notAfter: new Date(FIXTURE_NOW + 3_600_000).toISOString(),
       spec: { reason: "contained" },
     },
     ADMIN
   )
   expect(freezeCreated.status).toBe(200)
-  const afterDedupe = api("GET", "/defence/protections", undefined, ADMIN, "layer=active&node=n-ws-ops-02")
-  expect(afterDedupe.body.items.some((b: { source: string; bindingId?: string }) => b.source === "cli" && b.bindingId === "cli-freeze-ws-ops-02")).toBe(false)
-  expect(afterDedupe.body.items.some((b: { source: string; title: string }) => b.source === "guardian" && b.title === "Guardian freeze ws-ops-02")).toBe(true)
+  const afterDedupe = api("GET", "/defence/protections", undefined, ADMIN, "layer=active&node=n-gateway-1")
+  expect(afterDedupe.body.items.some((b: { source: string; bindingId?: string }) => b.source === "cli" && b.bindingId === "cli-freeze-gateway-1")).toBe(false)
+  expect(afterDedupe.body.items.some((b: { source: string; title: string }) => b.source === "guardian" && b.title === "Guardian freeze gateway-1")).toBe(true)
 
   // POST .../extend and all 4 sibling policy/JIT routes reject invalid RFC 3339, "", whitespace, and non-strings with 400
   const canaryId = "9a000000-0000-4000-8000-000000000014"
@@ -625,4 +857,103 @@ test("GET /defence/protections filters, layer split, RBAC, overlayCliBindings de
     expect(res.status, `POST jit extend ${JSON.stringify(badBody)}`).toBe(400)
     expect(res.body.message, `POST jit extend msg ${JSON.stringify(badBody)}`).toMatch(rfc3339Msg)
   }
+})
+
+test("fixture-data uses FIXTURE_NOW consistently for bucket, ACL, and freeze timestamps and expiry", () => {
+  const api = backend()
+  const nowIso = new Date(FIXTURE_NOW).toISOString()
+  const plus1h = new Date(FIXTURE_NOW + 3_600_000).toISOString()
+
+  const bucket = api("POST", "/realms/office/data/buckets", { name: "clock-check" }, ADMIN)
+  expect(bucket.status).toBe(200)
+  expect(bucket.body.createdAt).toBe(nowIso)
+  expect(bucket.body.updatedAt).toBe(nowIso)
+
+  const acl = api(
+    "POST",
+    "/realms/office/data/acls",
+    {
+      name: "clock-check ACL",
+      notAfter: plus1h,
+      spec: { id: "acl-clock", bucket: "clock-check", defaultDeny: true, rules: [] },
+    },
+    ADMIN,
+  )
+  expect(acl.status).toBe(200)
+  expect(acl.body.createdAt).toBe(nowIso)
+  expect(acl.body.publishedAt).toBe(nowIso)
+  // Must remain active after sweepExpired runs on GET /acls.
+  const listedAcls = api("GET", "/realms/office/data/acls", undefined, ADMIN)
+  expect(listedAcls.status).toBe(200)
+  expect(listedAcls.body.some((a: { id: string }) => a.id === acl.body.id)).toBe(true)
+
+  const nodes = api("GET", "/realms/office/nodes", undefined, ADMIN).body as { anchorId: string }[]
+  const freeze = api(
+    "POST",
+    "/realms/office/data/freezes",
+    { bucket: "clock-check", suspect: nodes[0]!.anchorId, reason: "clock test", notAfter: plus1h },
+    ADMIN,
+  )
+  expect(freeze.status).toBe(200)
+  expect(freeze.body.createdAt).toBe(nowIso)
+  expect(freeze.body.publishedAt).toBe(nowIso)
+})
+
+test("POST /realms/office/flow-records/search refusals include null ruleId/grantId fields and never match string \"null\"", () => {
+  const api = backend()
+  const all = api("POST", "/realms/office/flow-records/search", { kind: "refusals" }, ADMIN)
+  expect(all.status).toBe(200)
+  expect(all.body.records.length).toBeGreaterThan(0)
+  for (const r of all.body.records as Array<Record<string, unknown>>) {
+    expect("ruleId" in r).toBe(true)
+    expect(r.ruleId).toBeNull()
+    expect("grantId" in r).toBe(true)
+    expect(r.grantId).toBeNull()
+    expect("probeDetail" in r).toBe(true)
+    expect(r.probeDetail).toBeNull()
+    expect("payloadSample" in r).toBe(true)
+    expect(r.payloadSample).toBeNull()
+  }
+  const projected = api(
+    "POST",
+    "/realms/office/flow-records/search",
+    { kind: "refusals", fields: ["ruleId", "grantId"] },
+    ADMIN,
+  )
+  expect(projected.status).toBe(200)
+  expect(projected.body.records.length).toBeGreaterThan(0)
+  for (const r of projected.body.records as Array<Record<string, unknown>>) {
+    expect("ruleId" in r).toBe(true)
+    expect(r.ruleId).toBeNull()
+    expect("grantId" in r).toBe(true)
+    expect(r.grantId).toBeNull()
+  }
+  const nullFilter = api(
+    "POST",
+    "/realms/office/flow-records/search",
+    { kind: "refusals", ruleId: ["null"] },
+    ADMIN,
+  )
+  expect(nullFilter.status).toBe(200)
+  expect(nullFilter.body.records).toEqual([])
+})
+
+test("flow search name filters never match stringified null or undefined values", () => {
+  const api = backend()
+  const fieldAll = api("POST", "/realms/field/flow-records/search", {}, ADMIN)
+  expect(fieldAll.status).toBe(200)
+  expect((fieldAll.body.records as Array<Record<string, unknown>>).some((r) => r.process === null)).toBe(true)
+
+  const fieldNullProcess = api("POST", "/realms/field/flow-records/search", { process: ["null"] }, ADMIN)
+  expect(fieldNullProcess.status).toBe(200)
+  expect(fieldNullProcess.body.records).toEqual([])
+
+  const officeControl = api("POST", "/realms/office/flow-records/search", { process: ["python3"] }, ADMIN)
+  expect(officeControl.status).toBe(200)
+  expect(officeControl.body.records.length).toBeGreaterThan(0)
+  expect((officeControl.body.records as Array<Record<string, unknown>>).some((r) => r.ruleId === undefined)).toBe(true)
+
+  const officeUndefinedRule = api("POST", "/realms/office/flow-records/search", { ruleId: ["undefined"] }, ADMIN)
+  expect(officeUndefinedRule.status).toBe(200)
+  expect(officeUndefinedRule.body.records).toEqual([])
 })

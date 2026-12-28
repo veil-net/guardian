@@ -1,3 +1,4 @@
+import { isIP } from 'node:net';
 import {
   ArrayMaxSize,
   ArrayUnique,
@@ -14,7 +15,10 @@ import {
   MaxLength,
   Min,
   MinLength,
+  Validate,
   ValidateIf,
+  ValidatorConstraint,
+  type ValidatorConstraintInterface,
 } from 'class-validator';
 
 import { trim, trimLower } from '../common/dto';
@@ -57,13 +61,50 @@ export const REVOCATION_REASONS = [
 ] as const;
 export type RevocationReason = (typeof REVOCATION_REASONS)[number];
 
-/** A DNS name (a wildcard leftmost only) or an IPv4 or IPv6 address. */
-export const NAME =
-  /^(?:(?:\*\.)?(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)*[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?|[0-9.]{7,15}|[0-9A-Fa-f:.]{2,45})$/;
+const DNS_LABEL = '[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?';
+const DNS_HOST = new RegExp(`^(?:${DNS_LABEL}\\.)*${DNS_LABEL}$`);
+const DNS_NAME = new RegExp(`^(?:\\*\\.)?(?:${DNS_LABEL}\\.)*${DNS_LABEL}$`);
+const ALL_NUMERIC_DOTS = /^[0-9.]+$/;
 
-/** A host to probe: a DNS name or an address, never a URL. */
-export const HOST =
-  /^(?:(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)*[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?|[0-9.]{7,15}|[0-9A-Fa-f:.]{2,45})$/;
+/**
+ * Validates a DNS name or an IPv4/IPv6 literal using `node:net`'s `isIP`
+ * (rejecting zone IDs `%`, ports like `1.2.3.4:443`, and malformed IPs like
+ * `:::` or `999.999.999.999`).
+ */
+export function isValidPkiHostOrName(
+  value: unknown,
+  allowWildcard: boolean,
+): boolean {
+  if (typeof value !== 'string' || value.length === 0 || value.length > 253) {
+    return false;
+  }
+  if (value.includes('%')) return false;
+  if (value.includes(':') || ALL_NUMERIC_DOTS.test(value)) {
+    return isIP(value) !== 0;
+  }
+  if (
+    allowWildcard &&
+    value.startsWith('*.') &&
+    ALL_NUMERIC_DOTS.test(value.slice(2))
+  ) {
+    return false;
+  }
+  return allowWildcard ? DNS_NAME.test(value) : DNS_HOST.test(value);
+}
+
+@ValidatorConstraint({ name: 'validPkiName', async: false })
+class ValidPkiName implements ValidatorConstraintInterface {
+  validate(value: unknown): boolean {
+    return isValidPkiHostOrName(value, true);
+  }
+}
+
+@ValidatorConstraint({ name: 'validPkiHost', async: false })
+class ValidPkiHost implements ValidatorConstraintInterface {
+  validate(value: unknown): boolean {
+    return isValidPkiHostOrName(value, false);
+  }
+}
 
 /** A common name: printable, no control characters, at most X.509's 64. */
 const COMMON_NAME = /^[^\p{Cc}\p{Cf}]{1,64}$/u;
@@ -179,13 +220,22 @@ export class IssueDto {
   })
   commonName?: string;
 
-  /** Its alternative names; with a request, they replace the request's. */
+  /**
+   * Its alternative names; with a request, non-empty names that differ from the
+   * CSR replace ALL CSR SANs (including email and URI SANs). Passing
+   * `names: []` throws `400 Bad Request` if the CSR carries DNS/IP SANs and
+   * otherwise emits no `--san` flags (preserving any email/URI SANs; `conflux`
+   * `sansFromCN` fills from CN when all SANs are empty on `server` /
+   * `server+client` CSRs, and regardless of profile in `conflux cert req` for
+   * generated keys — in both paths only when all SANs are empty and CN is an IP
+   * address or contains `.`).
+   */
   @IsOptional()
   @IsArray()
   @ArrayMaxSize(32)
   @ArrayUnique()
   @IsString({ each: true })
-  @Matches(NAME, {
+  @Validate(ValidPkiName, {
     each: true,
     message: 'each name must be a DNS name or an IP address',
   })
@@ -225,7 +275,7 @@ export class WatchEndpointDto {
   @trimLower()
   @IsString()
   @Length(1, 253)
-  @Matches(HOST, {
+  @Validate(ValidPkiHost, {
     message: 'host must be a DNS name or an IP address, not a URL',
   })
   host!: string;
@@ -240,7 +290,9 @@ export class WatchEndpointDto {
   @trimLower()
   @IsString()
   @Length(1, 253)
-  @Matches(HOST, { message: 'serverName must be a DNS name or an IP address' })
+  @Validate(ValidPkiHost, {
+    message: 'serverName must be a DNS name or an IP address',
+  })
   serverName?: string;
 }
 

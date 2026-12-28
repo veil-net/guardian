@@ -1167,6 +1167,106 @@ describe('Guardian (e2e)', () => {
       ]);
     });
 
+    it('preserves flow, probe, and refusal records when a revoked node is permanently deleted', async () => {
+      const target = body<CommissionedNodeView>(
+        await as('admin')
+          .post(`/realms/${realmId}/nodes`)
+          .send({ name: 'ephemeral-telemetry' })
+          .expect(201),
+      ).node.id;
+      const end = Date.now() - 90_000;
+      const at = { start: end - 60_000, end };
+      const Q = 'anchor.observed_probe.';
+      const R = 'anchor.refused.';
+
+      await ingest(
+        exportLogs({ id: target, name: 'ephemeral-telemetry' }, [
+          observedFlow(
+            { [`${P}id`]: 950, 'user.name': 'retained-before-delete' },
+            at,
+          ),
+          observedProbe(
+            { [`${Q}id`]: 951, [`${Q}prober`]: '198.51.100.95' },
+            at,
+          ),
+          refusedRecord(
+            {
+              [`${R}stage`]: 'policy',
+              [`${R}reason`]: 'tarpit',
+              [`${R}source.address`]: '203.0.113.95',
+              [`${R}rule_id`]: 'tp-retained',
+            },
+            at,
+          ),
+        ]),
+      ).expect(200);
+
+      const [[flowRecordId]] = deployment.sql(
+        `SELECT id FROM flow_records WHERE node_id = '${target}' AND user_name = 'retained-before-delete'`,
+      );
+      expect(flowRecordId).toBeTruthy();
+
+      await as('admin')
+        .delete(`/realms/${realmId}/nodes/${target}`)
+        .expect(200);
+      await as('admin')
+        .delete(`/realms/${realmId}/nodes/${target}/permanent`)
+        .expect(204);
+
+      expect(
+        deployment.sql(
+          `SELECT count(*) FROM flow_records WHERE node_id = '${target}'`,
+        ),
+      ).toEqual([['1']]);
+      expect(
+        deployment.sql(
+          `SELECT count(*) FROM probe_records WHERE node_id = '${target}'`,
+        ),
+      ).toEqual([['1']]);
+      expect(
+        deployment.sql(
+          `SELECT count(*) FROM refusal_records WHERE node_id = '${target}'`,
+        ),
+      ).toEqual([['1']]);
+
+      const whole = body<Record<string, unknown>>(
+        await as('auditor')
+          .get(`/realms/${realmId}/flow-records/${flowRecordId}`)
+          .expect(200),
+      );
+      expect(whole.nodeId).toBe(target);
+      expect(whole.nodeName).toBeNull();
+
+      const defence = body<{
+        catches: Array<{ nodeId: string; nodeName: string; ruleId: string }>;
+      }>(
+        await as('auditor')
+          .get(`/defence/catches?realm=${realmId}&node=${target}`)
+          .expect(200),
+      );
+      expect(defence.catches).toHaveLength(1);
+      expect(defence.catches[0]).toMatchObject({
+        nodeId: target,
+        nodeName: target.slice(0, 8),
+        ruleId: 'tp-retained',
+      });
+
+      // Subsequent OTLP ingest for the deleted node is still dropped.
+      await ingest(
+        exportLogs({ id: target, name: 'ephemeral-telemetry' }, [
+          observedFlow(
+            { [`${P}id`]: 952, 'user.name': 'dropped-after-delete' },
+            at,
+          ),
+        ]),
+      ).expect(200);
+      expect(
+        deployment.sql(
+          `SELECT count(*) FROM flow_records WHERE node_id = '${target}' AND user_name = 'dropped-after-delete'`,
+        ),
+      ).toEqual([['0']]);
+    });
+
     it('answers an auditor’s queries of the store, and a user none', async () => {
       // A record of another realm's node, which no query of this realm answers.
       const realms = body<RealmView[]>(

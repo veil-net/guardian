@@ -65,13 +65,6 @@ export const rowsIn = {
   transition: { duration: 0.18, ease },
 }
 
-/** Something that opens, under the pointer: a 2 px lift, and pressed, it settles. */
-export const lift = {
-  whileHover: { y: -2 },
-  whileTap: { y: 0, scale: 0.99 },
-  transition: { duration: 0.2, ease },
-}
-
 /** A section opening or closing in place, inside `AnimatePresence initial={false}`. */
 export const collapse = {
   initial: { height: 0, opacity: 0 },

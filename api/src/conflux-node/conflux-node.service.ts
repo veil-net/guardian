@@ -17,7 +17,7 @@ import type { Readable } from 'node:stream';
 import { holdAccount, holdOwner } from '../accounts/accounts.service';
 import { AnchorClient } from '../anchor/anchor.client';
 import type { Actor } from '../common/actor';
-import { streamCsv } from '../common/csv';
+import { streamCsv, type Transaction } from '../common/csv';
 import {
   newestFirst,
   rangeWhere,
@@ -515,13 +515,20 @@ export class ConfluxNodeService {
       if (s3Err) throw new BadRequestException(s3Err);
       dataS3Endpoint = dataS3Raw;
     }
-    if (defense) {
+    if (defense || dataNode) {
       const grants = await this.realms.grantsFor(options.realm);
-      if (!grants.defense) {
+      if (defense && !grants.defense) {
         throw new ConflictException(
           options.realm.parentRealmId === null
             ? "This guardian's delegation does not grant defense, so no defence node credential can be issued. A realm credential whose delegation grants defense is required."
             : `Realm "${options.realm.name}" delegation chain does not grant defense, so no defence node credential can be issued.`,
+        );
+      }
+      if (dataNode && !grants.dataNode) {
+        throw new ConflictException(
+          options.realm.parentRealmId === null
+            ? "This guardian's delegation does not grant data-node, so no storage node credential can be issued. A realm credential whose delegation grants data-node is required."
+            : `Realm "${options.realm.name}" delegation chain does not grant data-node, so no storage node credential can be issued.`,
         );
       }
     }
@@ -755,6 +762,20 @@ export class ConfluxNodeService {
     // stuck with a document it cannot install. The same identity, the same
     // realm, a fresh window -- a renewal the operator asked for.
     if (node.notAfter <= new Date()) {
+      const defaultDays = this.config.getOrThrow<
+        GuardianConfig['nodeCredentialDays']
+      >('guardian.nodeCredentialDays');
+      const idpCheck = await this.enforceIdpRenewalPolicy(
+        realm.id,
+        node.id,
+        defaultDays,
+      );
+      if (idpCheck.refusal) {
+        await this.record(node, 'refused', idpCheck.refusal, null, null);
+        throw new ForbiddenException(
+          `Manifest credential cannot be re-signed: ${idpCheck.refusal}.`,
+        );
+      }
       const credential = await issueNodeCredential({
         client: this.anchor,
         realm,
@@ -762,9 +783,7 @@ export class ConfluxNodeService {
         anchorId: node.anchorId,
         taints: this.taintsOf(node),
         caps: nodeCapabilities(node),
-        days: this.config.getOrThrow<GuardianConfig['nodeCredentialDays']>(
-          'guardian.nodeCredentialDays',
-        ),
+        days: idpCheck.days,
         resignable: await this.realms.resignable(realm),
       });
       // Only while it is still active, as a renewal is: a revoke that
@@ -792,6 +811,82 @@ export class ConfluxNodeService {
   }
 
   // --- renewal -------------------------------------------------------------
+
+  /**
+   * Enforces optional external IdP posture, disabled-user, fail-closed
+   * connector, and credential lifetime rules for both `renew()` and expired
+   * `manifest()` re-signing when `GUARDIAN_IDP_CONNECTORS=on`.
+   */
+  private async enforceIdpRenewalPolicy(
+    realmId: string,
+    nodeId: string,
+    defaultDays: number,
+  ): Promise<{ days: number; refusal: string | null }> {
+    let days = defaultDays;
+    if (
+      this.config.getOrThrow<GuardianConfig['idpConnectors']>(
+        'guardian.idpConnectors',
+      ) !== true
+    ) {
+      return { days, refusal: null };
+    }
+
+    const [[idpSettings], linkedConnectors] = await Promise.all([
+      this.db
+        .select()
+        .from(idpRealmSettings)
+        .where(eq(idpRealmSettings.realmId, realmId))
+        .limit(1),
+      this.db
+        .select({
+          failMode: idpConnectors.failMode,
+          lastSyncStatus: idpConnectors.lastSyncStatus,
+          enabled: idpConnectors.enabled,
+          postureState: idpIdentityLinks.postureState,
+          userDisabled: idpIdentityLinks.userDisabled,
+        })
+        .from(idpIdentityLinks)
+        .innerJoin(
+          idpConnectors,
+          eq(idpIdentityLinks.connectorId, idpConnectors.id),
+        )
+        .where(eq(idpIdentityLinks.nodeId, nodeId)),
+    ]);
+
+    if (idpSettings?.credentialLifetimeHours) {
+      days = Math.min(days, idpSettings.credentialLifetimeHours / 24);
+    }
+    if (idpSettings?.requireCompliantPostureOnRenew) {
+      // Evaluated over all returned links (including disabled connectors)
+      // before the fail-closed connector loop below.
+      if (linkedConnectors.some((l) => l.userDisabled)) {
+        return { days, refusal: 'linked IdP user is disabled' };
+      }
+      if (linkedConnectors.some((l) => l.postureState !== 'compliant')) {
+        return { days, refusal: 'linked IdP device posture is not compliant' };
+      }
+    }
+    // Enforce failMode='fail-closed' on any connector linked to this node.
+    for (const lc of linkedConnectors) {
+      if (!lc.enabled || lc.failMode !== 'fail-closed') continue;
+      if (lc.userDisabled) {
+        return { days, refusal: 'fail-closed IdP link is disabled' };
+      }
+      if (lc.lastSyncStatus !== 'ok') {
+        return {
+          days,
+          refusal: `fail-closed IdP connector sync status is ${lc.lastSyncStatus}`,
+        };
+      }
+      if (lc.postureState !== 'compliant') {
+        return {
+          days,
+          refusal: 'fail-closed IdP link posture is not compliant',
+        };
+      }
+    }
+    return { days, refusal: null };
+  }
 
   /**
    * Signs a fresh chain for a machine that already exists.
@@ -892,65 +987,16 @@ export class ConfluxNodeService {
       throw await refuse(`realm "${realm.name}" is archived`);
     }
 
-    let days = this.config.getOrThrow<GuardianConfig['nodeCredentialDays']>(
-      'guardian.nodeCredentialDays',
+    const defaultDays = this.config.getOrThrow<
+      GuardianConfig['nodeCredentialDays']
+    >('guardian.nodeCredentialDays');
+    const idpCheck = await this.enforceIdpRenewalPolicy(
+      realm.id,
+      row.id,
+      defaultDays,
     );
-
-    if (
-      this.config.getOrThrow<GuardianConfig['idpConnectors']>(
-        'guardian.idpConnectors',
-      ) === true
-    ) {
-      const [[idpSettings], linkedConnectors] = await Promise.all([
-        this.db
-          .select()
-          .from(idpRealmSettings)
-          .where(eq(idpRealmSettings.realmId, realm.id))
-          .limit(1),
-        this.db
-          .select({
-            failMode: idpConnectors.failMode,
-            lastSyncStatus: idpConnectors.lastSyncStatus,
-            enabled: idpConnectors.enabled,
-            postureState: idpIdentityLinks.postureState,
-            userDisabled: idpIdentityLinks.userDisabled,
-          })
-          .from(idpIdentityLinks)
-          .innerJoin(
-            idpConnectors,
-            eq(idpIdentityLinks.connectorId, idpConnectors.id),
-          )
-          .where(eq(idpIdentityLinks.nodeId, row.id)),
-      ]);
-      if (idpSettings?.credentialLifetimeHours) {
-        days = Math.min(days, idpSettings.credentialLifetimeHours / 24);
-      }
-      if (idpSettings?.requireCompliantPostureOnRenew) {
-        // Evaluated over all returned links (including disabled connectors)
-        // before the fail-closed connector loop below.
-        if (linkedConnectors.some((l) => l.userDisabled)) {
-          throw await refuse('linked IdP user is disabled');
-        }
-        if (linkedConnectors.some((l) => l.postureState !== 'compliant')) {
-          throw await refuse('linked IdP device posture is not compliant');
-        }
-      }
-      // Enforce failMode='fail-closed' on any connector linked to this node.
-      for (const lc of linkedConnectors) {
-        if (!lc.enabled || lc.failMode !== 'fail-closed') continue;
-        if (lc.userDisabled) {
-          throw await refuse('fail-closed IdP link is disabled');
-        }
-        if (lc.lastSyncStatus !== 'ok') {
-          throw await refuse(
-            `fail-closed IdP connector sync status is ${lc.lastSyncStatus}`,
-          );
-        }
-        if (lc.postureState !== 'compliant') {
-          throw await refuse('fail-closed IdP link posture is not compliant');
-        }
-      }
-    }
+    if (idpCheck.refusal) throw await refuse(idpCheck.refusal);
+    const days = idpCheck.days;
 
     // Read before anything is signed: a node whose compartments will not
     // unseal is refused, never handed a credential for some other set.
@@ -1299,9 +1345,10 @@ export class ConfluxNodeService {
    * Permanently deletes a revoked (retired) node record.
    *
    * Active nodes must be revoked first (409). Deleting cascades the node's
-   * `node_renewals`, `inventory_flows`, `flow_records`, `probe_records` and
-   * `refusal_records` rows (the flow store's records of it; a finding's copied
-   * evidence stays), leaves prior
+   * `node_renewals`, `inventory_flows`, and `idp_identity_links` rows, nulls
+   * `realm_policies.target_node_id`, `jit_grants.{target,client}_node_id`, and
+   * `data_op_records.node_id`, preserves `flow_records`, `probe_records`, and `refusal_records` until
+   * retention prunes them (and a finding's copied evidence stays), leaves prior
    * `control_events` on the realm with `node_id = NULL`, and writes a
    * `node-deleted` control event naming the deleted node in the same
    * transaction.
@@ -1311,7 +1358,7 @@ export class ConfluxNodeService {
     id: string,
     actor: Actor,
     /** The caller's check of the node, its owner's account held, as `updateNode`'s. */
-    guard?: (row: NodeRow) => Promise<void>,
+    guard?: (row: NodeRow, tx: Transaction) => Promise<void>,
   ): Promise<void> {
     await this.db.transaction(async (tx) => {
       const [row] = await tx
@@ -1329,7 +1376,7 @@ export class ConfluxNodeService {
       }
       if (guard) {
         await holdAccount(tx, row.ownerSubject);
-        await guard(row);
+        await guard(row, tx);
       }
 
       await tx.insert(controlEvents).values({
@@ -1361,6 +1408,56 @@ export class ConfluxNodeService {
   // --- ownership -----------------------------------------------------------
 
   /**
+   * Checks (inside an already-open transaction when `tx` is provided, or on
+   * the pool otherwise) whether `ownerSubject` still owns another active node
+   * anywhere or another node (active or revoked) in an active realm operated
+   * by the manager, avoiding second-connection pool reads while row/advisory
+   * locks are held. Returns `true` immediately when `realmId` is not active
+   * (e.g. archived), matching `managedPeople()`.
+   */
+  async ownerStillKeptInTx(
+    tx: Transaction | undefined,
+    ownerSubject: string,
+    exceptNodeId: string,
+    realmId: string,
+    operatedRealmIds: string[] | null,
+  ): Promise<boolean> {
+    const db = tx ?? this.db;
+    const operatedFilter =
+      operatedRealmIds === null
+        ? sql`TRUE`
+        : operatedRealmIds.length === 0
+          ? sql`FALSE`
+          : sql`nodes.realm_id IN (${sql.join(
+              operatedRealmIds.map((id) => sql`${id}`),
+              sql`, `,
+            )})`;
+    const result = await db.execute<{ kept: boolean }>(sql`
+      SELECT CASE
+        WHEN NOT EXISTS (
+          SELECT 1 FROM realms
+           WHERE id = ${realmId} AND status = 'active'
+        ) THEN TRUE
+        WHEN EXISTS (
+          SELECT 1 FROM nodes
+           WHERE owner_subject = ${ownerSubject}
+             AND status = 'active'
+             AND id <> ${exceptNodeId}
+        ) THEN TRUE
+        ELSE EXISTS (
+          SELECT 1 FROM nodes
+            INNER JOIN realms ON realms.id = nodes.realm_id
+           WHERE nodes.owner_subject = ${ownerSubject}
+             AND nodes.id <> ${exceptNodeId}
+             AND realms.status = 'active'
+             AND ${operatedFilter}
+        )
+      END AS kept
+    `);
+    return Boolean(result.rows[0]?.kept);
+  }
+
+  /**
    * Atomically applies owner and/or stream-fallback updates to an active node
    * in one transaction with the row locked, emitting both audit events and log
    * lines for every field that changed.
@@ -1377,7 +1474,7 @@ export class ConfluxNodeService {
      * nodes check one after the other, each seeing what the first wrote. A
      * revoked node is refused before it is asked.
      */
-    guard?: (row: NodeRow) => Promise<void>,
+    guard?: (row: NodeRow, tx: Transaction) => Promise<void>,
   ): Promise<NodeRow> {
     const nextOwner = changes.owner;
     if (!nextOwner && !changes.fallback) {
@@ -1429,7 +1526,7 @@ export class ConfluxNodeService {
           guard && handedOn ? row.ownerSubject : undefined,
         );
       }
-      if (guard) await guard(row);
+      if (guard) await guard(row, tx);
 
       const ownerChanged =
         nextOwner !== undefined && row.ownerSubject !== nextOwner.subject;
@@ -1784,17 +1881,28 @@ export class ConfluxNodeService {
       .from(nodes)
       .where(and(eq(nodes.status, 'active'), eq(nodes.exports, true)));
 
-    return rows.map((row) =>
-      collectorToken(
-        row.id,
-        this.sealer
-          .open(
-            row.collectorSecret,
-            sealedAt(nodes.collectorSecret, row.anchorId),
-          )
-          .toString('utf8'),
-      ),
-    );
+    const tokens: string[] = [];
+    for (const row of rows) {
+      try {
+        tokens.push(
+          collectorToken(
+            row.id,
+            this.sealer
+              .open(
+                row.collectorSecret,
+                sealedAt(nodes.collectorSecret, row.anchorId),
+              )
+              .toString('utf8'),
+          ),
+        );
+      } catch (err) {
+        this.logger.error(
+          `Could not unseal collector secret for node ${row.id} (${row.anchorId}): ` +
+            `${err instanceof Error ? err.message : String(err)}. Skipping row so other nodes still refresh.`,
+        );
+      }
+    }
+    return tokens;
   }
 
   // --- helpers -------------------------------------------------------------

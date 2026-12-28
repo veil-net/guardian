@@ -422,16 +422,44 @@ test.describe("the agent's account", () => {
     expect(again.account!.id).not.toBe(account.id)
   })
 
-  test("a revoked account shows every task off, and turning one off needs no live account", () => {
+  test("a revoked account shows every task off, keeps past check-ins and cadence, has no next run, and turning one off needs no live account", () => {
     const api = backend()
+    expect(api("PUT", "/agent/tasks/hunt", { cadenceMinutes: 120 }).status).toBe(200)
+    const before = api("GET", "/agent/tasks").body as ApiAgentTask[]
     api("DELETE", `/service-accounts/${accountNamed(api, "agent-r.okafor").id}`)
     const view = api("GET", "/agent/account").body
     expect(view.account).toBeNull()
     expect(view.tasks).toEqual({ hunt: false, "quantum-safety": false })
     expect(view.blockNodes).toBe(false)
+    // Matches AgentRunsService.stateOf(): keeps seenRuns and cadenceMinutes, masks enabled/dueBy/behind/state.
+    const tasks = api("GET", "/agent/tasks").body as ApiAgentTask[]
+    for (const t of tasks) {
+      const prev = before.find((b) => b.task === t.task)!
+      expect(prev.lastCheckIn).not.toBeNull()
+      expect(t).toMatchObject({
+        enabled: false,
+        cadenceMinutes: prev.cadenceMinutes,
+        lastCheckIn: prev.lastCheckIn,
+        state: "on-time",
+        dueBy: null,
+        behind: null,
+      })
+    }
+    expect(tasks.find((t) => t.task === "hunt")!.cadenceMinutes).toBe(120)
+    // Matches AgentRunsService.last() / covered(): a revoked agent covers no realms and has no next run.
+    expect(api("GET", "/agent/runs/last", undefined, ADMIN, "task=hunt").body).toBeNull()
     const off = api("POST", "/agent/tasks/hunt/off", {})
     expect(off.status).toBe(200)
     expect(off.body.tasks).toEqual({ hunt: false, "quantum-safety": false })
+
+    // A revoked agent with no prior runs reports state "never" and lastCheckIn null.
+    const scopedOn = api("POST", "/agent/tasks/hunt/on", {}, SCOPED).body as ApiAgentAccountChange
+    expect(api("DELETE", `/service-accounts/${scopedOn.account!.id}`).status).toBe(204)
+    const scopedTasks = api("GET", "/agent/tasks", undefined, SCOPED).body as ApiAgentTask[]
+    for (const t of scopedTasks) {
+      expect(t).toMatchObject({ enabled: false, lastCheckIn: null, state: "never", dueBy: null, behind: null })
+    }
+    expect(api("GET", "/agent/runs/last", undefined, SCOPED, "task=hunt").body).toBeNull()
   })
 
   test("a task that is off is never due, and never overdue", () => {
@@ -623,7 +651,7 @@ test.describe("the agent's findings", () => {
     expect(page.records.map((r: { id: string }) => r.id)).toEqual(["refusal:9303"])
     const probeIds = api("POST", "/realms/office/flow-records/search", { kind: "probes", limit: 2 }).body.records
     expect(probeIds.map((r: { id: string }) => r.id)).toEqual(["probe:9101", "probe:9102"])
-    expect(page.untrusted).toEqual(["destination"])
+    expect(page.untrusted).toEqual(["destination", "probeDetail", "payloadSample"])
     // Flows answer their kind too.
     expect(api("POST", "/realms/office/flow-records/search", { process: ["python3"] }).body.kind).toBe("flows")
     // Another kind's filter, grouping or sort is refused, naming what the kind takes, and so is a kind on a comparison.

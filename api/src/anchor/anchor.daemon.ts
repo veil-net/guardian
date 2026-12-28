@@ -258,8 +258,9 @@ export class AnchorDaemon implements OnModuleInit, OnApplicationShutdown {
     } catch (error) {
       // Take the logs with us. Once the child is killed they are unrecoverable,
       // and they are the only thing that explains a daemon which started and
-      // then never listened.
-      child.kill('SIGKILL');
+      // then never listened. A shutdown that already signalled `child` via
+      // `this.stop` owns its termination (`this.stops`).
+      if (!this.stops.has(child)) child.kill('SIGKILL');
       const tail = this.recentLogs.slice(-20).join('\n  ');
       throw new Error(
         `${(error as Error).message}\n\nThe last of anchord's output:\n  ${tail}`,

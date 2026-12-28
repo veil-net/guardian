@@ -61,9 +61,13 @@ def _decode_credential_fields(blob, found):
             found.add(val)
 
 
+def _raise(err: OSError) -> None:
+    raise err
+
+
 def secrets_in(directory):
     found = set()
-    for root, _dirs, files in os.walk(directory):
+    for root, _dirs, files in os.walk(directory, onerror=_raise):
         rel_root = os.path.relpath(root, directory)
         # Rendered realm JSONs hold non-secret config alongside client secrets
         # that already live in secrets/keycloak_*_client_secret; skip them so
@@ -72,10 +76,8 @@ def secrets_in(directory):
             continue
         for name in files:
             path = os.path.join(root, name)
-            try:
-                text = open(path, encoding="utf-8", errors="ignore").read()
-            except OSError:
-                continue
+            with open(path, encoding="utf-8", errors="ignore") as fh:
+                text = fh.read()
             text = text.strip()
             if name == ".env":
                 for line in text.splitlines():
@@ -137,10 +139,8 @@ def redact_zip(data, ordered):
 
 
 def redact_file(path, ordered, found):
-    try:
-        raw = open(path, "rb").read()
-    except OSError:
-        return
+    with open(path, "rb") as fh:
+        raw = fh.read()
     if found and binary(raw):
         return
     text = raw.decode("utf-8", errors="replace")
@@ -161,7 +161,11 @@ def main():
         sys.exit(__doc__)
     secrets_dir, state_path, paths = sys.argv[1], sys.argv[2], sys.argv[3:]
 
-    known = secrets_in(secrets_dir) if os.path.isdir(secrets_dir) else set()
+    try:
+        known = secrets_in(secrets_dir) if os.path.isdir(secrets_dir) else set()
+    except OSError as e:
+        print(f"redact: failed to read secrets under {secrets_dir}: {e}", file=sys.stderr)
+        sys.exit(1)
     if os.path.exists(state_path):
         try:
             with open(state_path, encoding="utf-8") as fh:
@@ -182,8 +186,9 @@ def main():
                 print(f"redact: removing {file}, which could not be redacted: {e}", file=sys.stderr)
                 try:
                     os.remove(file)
-                except OSError:
-                    pass
+                except OSError as rm_err:
+                    print(f"redact: fatal: failed to remove unredactable {file}: {rm_err}", file=sys.stderr)
+                    sys.exit(1)
 
 
 if __name__ == "__main__":

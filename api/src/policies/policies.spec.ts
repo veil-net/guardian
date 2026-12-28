@@ -1,4 +1,5 @@
 import {
+  BadRequestException,
   ConflictException,
   ForbiddenException,
   InternalServerErrorException,
@@ -11,7 +12,7 @@ import {
   type ServiceError,
 } from '@grpc/grpc-js';
 import { BinaryWriter } from '@bufbuild/protobuf/wire';
-import type { SQL } from 'drizzle-orm';
+import { is, SQL } from 'drizzle-orm';
 import { PgDialect } from 'drizzle-orm/pg-core';
 
 import type { Actor } from '../common/actor';
@@ -74,7 +75,18 @@ const ACTOR: Actor = {
   sourceAddr: '127.0.0.1',
 };
 
-function makeHarness() {
+function makeHarness(
+  nodeOverrides: Partial<
+    Record<
+      string,
+      Partial<{
+        defense: boolean;
+        address: string | null;
+        status: string;
+      }>
+    >
+  > = {},
+) {
   let nextRowSeq = 0;
   const rows: RealmPolicyRow[] = [];
   const recorded: Array<Record<string, unknown>> = [];
@@ -87,6 +99,7 @@ function makeHarness() {
       anchorId: string;
       address: string | null;
       status: string;
+      defense: boolean;
     }
   >([
     [
@@ -98,6 +111,8 @@ function makeHarness() {
         anchorId: ANCHOR_A,
         address: '10.20.0.10',
         status: 'active',
+        defense: true,
+        ...nodeOverrides[NODE_A],
       },
     ],
     [
@@ -109,6 +124,8 @@ function makeHarness() {
         anchorId: ANCHOR_B,
         address: '10.20.0.99/24',
         status: 'active',
+        defense: true,
+        ...nodeOverrides[NODE_B],
       },
     ],
   ]);
@@ -191,6 +208,7 @@ function makeHarness() {
       anchorId: string;
       address: string | null;
       status: string;
+      defense: boolean;
     } | null>;
     listRows: (
       realmId: string,
@@ -207,11 +225,14 @@ function makeHarness() {
     ) => Promise<RealmPolicyRow | null>;
     upsertActiveRow: (
       values: Partial<RealmPolicyRow>,
+      createOnly?: boolean,
     ) => Promise<RealmPolicyRow>;
     updateRow: (
       policyId: string,
       patch: Partial<RealmPolicyRow>,
       allowedStatuses?: readonly RealmPolicyStatus[],
+      expectedUpdatedAt?: Date,
+      extraWhere?: SQL,
     ) => Promise<RealmPolicyRow | null>;
   };
   jest.spyOn(repo, 'sweepExpiredInDb').mockResolvedValue(0);
@@ -254,59 +275,103 @@ function makeHarness() {
         ) ?? null,
       ),
     );
-  jest.spyOn(repo, 'upsertActiveRow').mockImplementation((values) => {
-    const now = new Date();
-    const existingIdx = rows.findIndex(
-      (r) =>
-        r.realmId === values.realmId &&
-        r.kind === values.kind &&
-        r.targetKey === values.targetKey &&
-        r.targetSecondary === (values.targetSecondary ?? '') &&
-        (r.status === 'active' || r.status === 'paused'),
-    );
-    const row: RealmPolicyRow = {
-      id:
-        existingIdx >= 0
-          ? rows[existingIdx].id
-          : nextRowSeq++ === 0
-            ? POLICY_ID
-            : `00000000-0000-4000-8000-0000000000${String(10 + nextRowSeq).padStart(2, '0')}`,
-      realmId: values.realmId!,
-      kind: values.kind!,
-      name: values.name!,
-      targetKey: values.targetKey ?? '',
-      targetSecondary: values.targetSecondary ?? '',
-      targetNodeId: values.targetNodeId ?? null,
-      spec: values.spec!,
-      status: 'active',
-      notAfter: values.notAfter ?? null,
-      publishedAt: now,
-      reached: values.reached ?? 0,
-      sourceIdpRuleId: null,
-      createdBySubject: values.createdBySubject ?? ACTOR.subject,
-      createdByUsername: values.createdByUsername ?? ACTOR.username,
-      createdAt: existingIdx >= 0 ? rows[existingIdx].createdAt : now,
-      updatedBySubject: values.updatedBySubject ?? ACTOR.subject,
-      updatedByUsername: values.updatedByUsername ?? ACTOR.username,
-      updatedAt: now,
-      deletedBySubject: null,
-      deletedByUsername: null,
-      deletedAt: null,
-    };
-    if (existingIdx >= 0) rows[existingIdx] = row;
-    else rows.push(row);
-    return Promise.resolve(row);
-  });
+  jest
+    .spyOn(repo, 'upsertActiveRow')
+    .mockImplementation((values, createOnly) => {
+      const now = new Date();
+      const existingIdx = rows.findIndex(
+        (r) =>
+          r.realmId === values.realmId &&
+          r.kind === values.kind &&
+          r.targetKey === values.targetKey &&
+          r.targetSecondary === (values.targetSecondary ?? '') &&
+          (r.status === 'active' || r.status === 'paused'),
+      );
+      if (createOnly && existingIdx >= 0) {
+        return Promise.reject(
+          Object.assign(new Error('duplicate key'), { code: '23505' }),
+        );
+      }
+      const row: RealmPolicyRow = {
+        id:
+          existingIdx >= 0
+            ? rows[existingIdx].id
+            : nextRowSeq++ === 0
+              ? POLICY_ID
+              : `00000000-0000-4000-8000-0000000000${String(10 + nextRowSeq).padStart(2, '0')}`,
+        realmId: values.realmId!,
+        kind: values.kind!,
+        name: values.name!,
+        targetKey: values.targetKey ?? '',
+        targetSecondary: values.targetSecondary ?? '',
+        targetNodeId: values.targetNodeId ?? null,
+        spec: values.spec!,
+        status: 'active',
+        notAfter: values.notAfter ?? null,
+        publishedAt: now,
+        reached: values.reached ?? 0,
+        sourceIdpRuleId: null,
+        createdBySubject: values.createdBySubject ?? ACTOR.subject,
+        createdByUsername: values.createdByUsername ?? ACTOR.username,
+        createdAt: existingIdx >= 0 ? rows[existingIdx].createdAt : now,
+        updatedBySubject: values.updatedBySubject ?? ACTOR.subject,
+        updatedByUsername: values.updatedByUsername ?? ACTOR.username,
+        updatedAt: now,
+        deletedBySubject: null,
+        deletedByUsername: null,
+        deletedAt: null,
+      };
+      if (existingIdx >= 0) rows[existingIdx] = row;
+      else rows.push(row);
+      return Promise.resolve(row);
+    });
+  const dialect = new PgDialect();
   jest
     .spyOn(repo, 'updateRow')
-    .mockImplementation((policyId, patch, allowedStatuses) => {
-      const idx = rows.findIndex((r) => r.id === policyId);
-      if (idx < 0) return Promise.resolve(null);
-      const allowed = allowedStatuses ?? ['active', 'paused', 'expired'];
-      if (!allowed.includes(rows[idx].status)) return Promise.resolve(null);
-      rows[idx] = { ...rows[idx], ...patch, updatedAt: new Date() };
-      return Promise.resolve(rows[idx]);
-    });
+    .mockImplementation(
+      (policyId, patch, allowedStatuses, expectedUpdatedAt, extraWhere) => {
+        const idx = rows.findIndex((r) => r.id === policyId);
+        if (idx < 0) return Promise.resolve(null);
+        const allowed = allowedStatuses ?? ['active', 'paused', 'expired'];
+        if (!allowed.includes(rows[idx].status)) return Promise.resolve(null);
+        if (
+          expectedUpdatedAt &&
+          rows[idx].updatedAt instanceof Date &&
+          rows[idx].updatedAt.getTime() !== expectedUpdatedAt.getTime()
+        ) {
+          return Promise.resolve(null);
+        }
+        if (extraWhere) {
+          const query = dialect.sqlToQuery(extraWhere);
+          // Match removeUnlocked's CAS predicate: status = 'expired' OR (status = $2 AND updated_at = $3)
+          if (
+            query.sql ===
+            '("realm_policies"."status" = $1 or ("realm_policies"."status" = $2 and "realm_policies"."updated_at" = $3))'
+          ) {
+            const [expiredStatus, expectedStatus, expectedTs] = query.params;
+            const row = rows[idx];
+            const rowTs =
+              row.updatedAt instanceof Date
+                ? row.updatedAt.toISOString()
+                : String(row.updatedAt);
+            const expectedTsStr =
+              expectedTs instanceof Date
+                ? expectedTs.toISOString()
+                : String(expectedTs);
+            const ok =
+              row.status === expiredStatus ||
+              (row.status === expectedStatus && rowTs === expectedTsStr);
+            if (!ok) return Promise.resolve(null);
+          } else {
+            throw new Error(
+              `Unhandled extraWhere SQL in harness: ${query.sql}`,
+            );
+          }
+        }
+        rows[idx] = { ...rows[idx], ...patch, updatedAt: new Date() };
+        return Promise.resolve(rows[idx]);
+      },
+    );
 
   const controller = new PoliciesController(service, realmAccess);
   return {
@@ -570,6 +635,7 @@ describe('PoliciesController & PoliciesService', () => {
         anchorId: string;
         address: string | null;
         status: string;
+        defense: boolean;
       } | null>;
     };
     jest.spyOn(repo, 'findNode').mockImplementation((realmId, nodeId) => {
@@ -581,6 +647,7 @@ describe('PoliciesController & PoliciesService', () => {
           anchorId: ANCHOR_A,
           address: '10.20.0.10',
           status: 'active',
+          defense: true,
         });
       }
       if (nodeId === NODE_B) {
@@ -591,6 +658,7 @@ describe('PoliciesController & PoliciesService', () => {
           anchorId: ANCHOR_B,
           address: null,
           status: 'active',
+          defense: true,
         });
       }
       return Promise.resolve(null);
@@ -616,6 +684,115 @@ describe('PoliciesController & PoliciesService', () => {
         ACTOR,
       ),
     ).rejects.toThrow(/overlay IP address/);
+  });
+
+  it('rejects tarpit, canary, and redirect targeting or redirecting to nodes without defence capability', async () => {
+    const soon = new Date(Date.now() + 30 * 60_000).toISOString();
+    const noTargetDefense = makeHarness({ [NODE_A]: { defense: false } });
+    await expect(
+      noTargetDefense.controller.create(
+        REALM_ID,
+        {
+          kind: 'tarpit',
+          name: 'No-def tarpit',
+          targetNodeId: NODE_A,
+          notAfter: soon,
+          spec: {
+            id: 'tp-no-def',
+            dstPrefix: '10.20.0.10/32',
+            portMin: 22,
+            portMax: 22,
+          },
+        },
+        ADMIN,
+        ACTOR,
+      ),
+    ).rejects.toThrow(
+      new BadRequestException(
+        'Target node "ws-1" does not have the defence capability enabled.',
+      ),
+    );
+    await expect(
+      noTargetDefense.controller.create(
+        REALM_ID,
+        {
+          kind: 'canary',
+          name: 'No-def canary',
+          targetNodeId: NODE_A,
+          notAfter: null,
+          spec: {
+            rules: [
+              {
+                id: 'c-1',
+                dstPrefix: '10.20.0.250/32',
+                proto: 6,
+                portMin: 445,
+                portMax: 445,
+                action: 'banner',
+              },
+            ],
+          },
+        },
+        ADMIN,
+        ACTOR,
+      ),
+    ).rejects.toThrow(
+      new BadRequestException(
+        'Target node "ws-1" does not have the defence capability enabled.',
+      ),
+    );
+    await expect(
+      noTargetDefense.controller.create(
+        REALM_ID,
+        {
+          kind: 'redirect',
+          name: 'No-def redirect target',
+          targetNodeId: NODE_A,
+          notAfter: soon,
+          spec: {
+            id: 'rd-no-def-tgt',
+            proto: 6,
+            portMin: 443,
+            portMax: 443,
+            honeypotNodeId: NODE_B,
+            honeypotPort: 8443,
+          },
+        },
+        ADMIN,
+        ACTOR,
+      ),
+    ).rejects.toThrow(
+      new BadRequestException(
+        'Target node "ws-1" does not have the defence capability enabled.',
+      ),
+    );
+
+    const noHoneypotDefense = makeHarness({ [NODE_B]: { defense: false } });
+    await expect(
+      noHoneypotDefense.controller.create(
+        REALM_ID,
+        {
+          kind: 'redirect',
+          name: 'No-def redirect honeypot',
+          targetNodeId: NODE_A,
+          notAfter: soon,
+          spec: {
+            id: 'rd-no-def-hp',
+            proto: 6,
+            portMin: 443,
+            portMax: 443,
+            honeypotNodeId: NODE_B,
+            honeypotPort: 8443,
+          },
+        },
+        ADMIN,
+        ACTOR,
+      ),
+    ).rejects.toThrow(
+      new BadRequestException(
+        'Honeypot node "honeypot-1" does not have the defence capability enabled.',
+      ),
+    );
   });
 
   it('rejects invalid active-defense and DNS canary spec fields at DTO validation', () => {
@@ -2025,6 +2202,7 @@ describe('PoliciesService lease renewal lifecycle, mid-pass expiry, and SQL narr
       anchorId: ANCHOR_A,
       address: '10.20.0.10',
       status: 'active',
+      defense: true,
     });
     jest
       .spyOn(repo, 'findDueActiveDefenseLeases')
@@ -2121,6 +2299,7 @@ describe('PoliciesService lease renewal lifecycle, mid-pass expiry, and SQL narr
       anchorId: ANCHOR_A,
       address: '10.20.0.10',
       status: 'active',
+      defense: true,
     });
     jest
       .spyOn(repo, 'findDueActiveDefenseLeases')
@@ -2307,5 +2486,654 @@ describe('PoliciesService lease renewal lifecycle, mid-pass expiry, and SQL narr
     // stopping returns 0 immediately.
     await h.service.onApplicationShutdown();
     expect(await h.service.renewActiveDefenseLeases(now)).toBe(0);
+  });
+
+  it('captures publishedAt BEFORE wireNotAfter/RPC so finite windows just over ACTIVE_DEFENSE_WIRE_LEASE_MS still renew', async () => {
+    jest.useFakeTimers();
+    try {
+      const t0 = new Date('2026-06-01T00:00:00.000Z');
+      jest.setSystemTime(t0);
+
+      let storedRow: RealmPolicyRow | null = null;
+      const db = {
+        transaction: async <T>(fn: (tx: unknown) => Promise<T>): Promise<T> => {
+          const tx = {
+            select: () => ({
+              from: () => ({
+                where: () => ({
+                  for: () => ({
+                    limit: () => Promise.resolve([]),
+                  }),
+                }),
+              }),
+            }),
+            insert: () => ({
+              values: (vals: Record<string, unknown>) => ({
+                returning: () => {
+                  storedRow = {
+                    id: POLICY_ID,
+                    realmId: String(vals.realmId),
+                    kind: vals.kind as RealmPolicyRow['kind'],
+                    name: String(vals.name),
+                    targetKey: String(vals.targetKey),
+                    targetSecondary:
+                      typeof vals.targetSecondary === 'string'
+                        ? vals.targetSecondary
+                        : '',
+                    targetNodeId: (vals.targetNodeId as string | null) ?? null,
+                    spec: vals.spec as Record<string, unknown>,
+                    status: 'active',
+                    notAfter: (vals.notAfter as Date | null) ?? null,
+                    publishedAt: (vals.publishedAt as Date | null) ?? null,
+                    reached: Number(vals.reached ?? 0),
+                    sourceIdpRuleId: null,
+                    createdBySubject: String(vals.createdBySubject),
+                    createdByUsername:
+                      (vals.createdByUsername as string | null) ?? null,
+                    createdAt: new Date(),
+                    updatedBySubject: String(vals.updatedBySubject),
+                    updatedByUsername:
+                      (vals.updatedByUsername as string | null) ?? null,
+                    updatedAt: new Date(),
+                    deletedBySubject: null,
+                    deletedByUsername: null,
+                    deletedAt: null,
+                  };
+                  return Promise.resolve([storedRow]);
+                },
+              }),
+            }),
+          };
+          return fn(tx);
+        },
+      } as unknown as Database;
+
+      const h = makeLifecycleHarness({ db });
+      const repo = h.service as unknown as {
+        sweepExpiredInDb: () => Promise<number>;
+        findNode: () => Promise<unknown>;
+        findRow: () => Promise<RealmPolicyRow | null>;
+        findDueActiveDefenseLeases: () => Promise<RealmPolicyRow[]>;
+        updateRow: (
+          id: string,
+          patch: Partial<RealmPolicyRow>,
+        ) => Promise<RealmPolicyRow | null>;
+      };
+      jest.spyOn(repo, 'sweepExpiredInDb').mockResolvedValue(0);
+      jest.spyOn(repo, 'findNode').mockResolvedValue({
+        id: NODE_A,
+        realmId: REALM_ID,
+        name: 'ws-1',
+        anchorId: ANCHOR_A,
+        address: '10.20.0.10',
+        status: 'active',
+        defense: true,
+      });
+
+      // Simulate a 20s RPC round trip during publishTarpit.
+      h.adminClient.publishTarpit.mockImplementation(() => {
+        jest.advanceTimersByTime(20_000);
+        return Promise.resolve({ reached: 1 });
+      });
+
+      // Finite window 10s past ACTIVE_DEFENSE_WIRE_LEASE_MS (inside SPREAD_MS).
+      const notAfter = new Date(
+        t0.getTime() + ACTIVE_DEFENSE_WIRE_LEASE_MS + 10_000,
+      );
+      await h.service.create(
+        REALM_ID,
+        {
+          kind: 'tarpit',
+          name: 'Borderline window',
+          targetNodeId: NODE_A,
+          notAfter: notAfter.toISOString(),
+          spec: {
+            id: 'tp-border',
+            reason: 'scan',
+            windowSize: 0,
+            banner: '',
+            trickleIntervalMs: 0,
+          },
+        },
+        ACTOR,
+        true,
+        true,
+      );
+
+      expect(storedRow).not.toBeNull();
+      expect(storedRow!.publishedAt?.getTime()).toBe(t0.getTime());
+
+      // Advance past ACTIVE_DEFENSE_RENEW_AFTER_MS and confirm lease renews.
+      jest.advanceTimersByTime(ACTIVE_DEFENSE_RENEW_AFTER_MS + 60_000);
+      jest
+        .spyOn(repo, 'findRow')
+        .mockImplementation(() => Promise.resolve(storedRow));
+      jest
+        .spyOn(repo, 'findDueActiveDefenseLeases')
+        .mockImplementation(() =>
+          Promise.resolve(storedRow ? [storedRow] : []),
+        );
+      jest.spyOn(repo, 'updateRow').mockImplementation((_id, patch) => {
+        if (storedRow) Object.assign(storedRow, patch);
+        return Promise.resolve(storedRow);
+      });
+
+      const renewStart = Date.now();
+      const renewed = await h.service.renewActiveDefenseLeases(new Date());
+      expect(renewed).toBe(1);
+      expect(storedRow!.publishedAt?.getTime()).toBe(renewStart);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('reconciles wire and reports concurrent change when removeUnlocked loses CAS after deleteOnWire, and tolerates sweepExpiredInDb when wireDeleted is false', async () => {
+    const h = makeHarness();
+    const created = await h.service.create(
+      REALM_ID,
+      {
+        kind: 'tarpit',
+        name: 'Race delete tarpit',
+        targetNodeId: NODE_A,
+        notAfter: new Date(Date.now() + 3_600_000).toISOString(),
+        spec: {
+          id: 'tp-del-race',
+          windowSize: 16,
+          banner: '',
+          trickleIntervalMs: 0,
+        },
+      },
+      ACTOR,
+      true,
+      true,
+    );
+
+    const repo = h.service as unknown as {
+      updateRow: (
+        policyId: string,
+        patch: Partial<RealmPolicyRow>,
+        allowedStatuses?: readonly RealmPolicyStatus[],
+        expectedUpdatedAt?: Date,
+        extraWhere?: SQL,
+      ) => Promise<RealmPolicyRow | null>;
+    };
+    const dialect = new PgDialect();
+    const reconcileSpy = jest.spyOn(
+      h.service as unknown as { reconcileWireToDb: () => Promise<void> },
+      'reconcileWireToDb',
+    );
+    const baseUpdate = repo.updateRow;
+    const updateSpy = jest.spyOn(repo, 'updateRow');
+    updateSpy.mockResolvedValueOnce(null);
+
+    await expect(
+      h.service.remove(REALM_ID, created.id, ACTOR, true),
+    ).rejects.toThrow('Policy changed concurrently; please reload and retry.');
+    expect(reconcileSpy).toHaveBeenCalledTimes(1);
+    expect(updateSpy.mock.calls[0]?.[3]).toBeUndefined();
+    const casWhere = updateSpy.mock.calls[0]?.[4];
+    expect(is(casWhere, SQL)).toBe(true);
+    expect(dialect.sqlToQuery(casWhere!).sql).toBe(
+      `("realm_policies"."status" = $1 or ("realm_policies"."status" = $2 and "realm_policies"."updated_at" = $3))`,
+    );
+
+    // updateRow throwing after wireDeleted must reconcile wire before rethrowing.
+    reconcileSpy.mockClear();
+    updateSpy.mockRejectedValueOnce(new Error('db write failed'));
+    await expect(
+      h.service.remove(REALM_ID, created.id, ACTOR, true),
+    ).rejects.toThrow('db write failed');
+    expect(reconcileSpy).toHaveBeenCalledTimes(1);
+
+    // Expired row (wireDeleted === false) with no expectedUpdatedAt: sweepExpiredInDb
+    // bumps updatedAt and sets status='expired', which must NOT fail remove().
+    const row = h.rows.find((r) => r.id === created.id)!;
+    const expiredAt = new Date(Date.now() - 60_000);
+    row.notAfter = expiredAt;
+    row.status = 'expired';
+    row.updatedAt = new Date(row.updatedAt.getTime() + 5_000);
+    updateSpy.mockImplementationOnce(baseUpdate);
+    await expect(
+      h.service.remove(REALM_ID, created.id, ACTOR, true),
+    ).resolves.toMatchObject({ id: created.id, status: 'deleted', reached: 0 });
+    expect(updateSpy.mock.calls[2]?.[3]).toBeUndefined();
+    expect(is(updateSpy.mock.calls[2]?.[4], SQL)).toBe(true);
+  });
+
+  it('enforces createOnly pre-check/upsertActiveRow race, remove expectedUpdatedAt mismatch/CAS failure, and promoteToBlock concurrent-edit reconcileWireToDb', async () => {
+    const h = makeHarness();
+    const first = await h.service.create(
+      REALM_ID,
+      {
+        kind: 'rules',
+        name: 'Initial rules',
+        targetNodeId: null,
+        notAfter: null,
+        spec: {
+          defaultDeny: false,
+          rules: [],
+        },
+      },
+      ACTOR,
+      true,
+      true,
+    );
+
+    // 1. create(..., createOnly=true) pre-check rejects existing live row with zero extra wire publish.
+    // Wire a tiny db.select stub backed by h.rows for create()'s direct pre-check query.
+    let precheckMiss = false;
+    (
+      h.service as unknown as {
+        db: {
+          select: () => {
+            from: () => {
+              where: () => {
+                limit: () => Promise<RealmPolicyRow[]>;
+              };
+            };
+          };
+        };
+      }
+    ).db = {
+      select: () => ({
+        from: () => ({
+          where: () => ({
+            limit: () => {
+              if (precheckMiss) {
+                precheckMiss = false;
+                return Promise.resolve([]);
+              }
+              return Promise.resolve(
+                h.rows.filter(
+                  (r) =>
+                    r.realmId === REALM_ID &&
+                    r.kind === 'rules' &&
+                    r.targetKey === '' &&
+                    (r.status === 'active' || r.status === 'paused'),
+                ),
+              );
+            },
+          }),
+        }),
+      }),
+    };
+    h.adminClient.publishPolicyRules.mockClear();
+    await expect(
+      h.service.create(
+        REALM_ID,
+        {
+          kind: 'rules',
+          name: 'Duplicate rules',
+          targetNodeId: null,
+          notAfter: null,
+          spec: { defaultDeny: false, rules: [] },
+        },
+        ACTOR,
+        true,
+        true,
+        true,
+      ),
+    ).rejects.toThrow(ConflictException);
+    expect(h.adminClient.publishPolicyRules.mock.calls).toHaveLength(0);
+
+    // 2. create(..., createOnly=true) race: pre-check misses, concurrent writer inserts before upsertActiveRow -> 23505 triggers reconcileWireToDb.
+    const reconcileSpy = jest.spyOn(
+      h.service as unknown as { reconcileWireToDb: () => Promise<void> },
+      'reconcileWireToDb',
+    );
+    precheckMiss = true;
+    await expect(
+      h.service.create(
+        REALM_ID,
+        {
+          kind: 'rules',
+          name: 'Racing rules',
+          targetNodeId: null,
+          notAfter: null,
+          spec: { defaultDeny: false, rules: [] },
+        },
+        ACTOR,
+        true,
+        true,
+        true,
+      ),
+    ).rejects.toThrow(ConflictException);
+    expect(reconcileSpy).toHaveBeenCalledTimes(1);
+
+    // 3. remove(..., expectedUpdatedAt) mismatch rejects with zero wire delete.
+    h.adminClient.deletePolicyRules.mockClear();
+    const stale = new Date(new Date(first.updatedAt).getTime() - 10_000);
+    await expect(
+      h.service.remove(REALM_ID, first.id, ACTOR, true, stale),
+    ).rejects.toThrow('Policy changed concurrently; please reload and retry.');
+    expect(h.adminClient.deletePolicyRules.mock.calls).toHaveLength(0);
+
+    // 4. remove(..., expectedUpdatedAt) CAS miss after deleteOnWire reconciles wire and throws conflict.
+    reconcileSpy.mockClear();
+    const row = h.rows.find((r) => r.id === first.id)!;
+    const expectedTs = new Date(row.updatedAt.getTime());
+    h.adminClient.deletePolicyRules.mockImplementationOnce(() => {
+      // Simulate concurrent edit bumping updatedAt while deleteOnWire is in flight.
+      row.updatedAt = new Date(row.updatedAt.getTime() + 5_000);
+      return Promise.resolve({ reached: 1 });
+    });
+    await expect(
+      h.service.remove(REALM_ID, first.id, ACTOR, true, expectedTs),
+    ).rejects.toThrow('Policy changed concurrently; please reload and retry.');
+    expect(reconcileSpy).toHaveBeenCalledTimes(1);
+
+    // 5. promoteToBlock concurrent edit during deleteOnWire reconciles wire and throws conflict.
+    const tarpit = await h.service.create(
+      REALM_ID,
+      {
+        kind: 'tarpit',
+        name: 'Promote race tarpit',
+        targetNodeId: NODE_A,
+        notAfter: new Date(Date.now() + 3_600_000).toISOString(),
+        spec: {
+          id: 'tp-promote-race',
+          windowSize: 16,
+          banner: '',
+          trickleIntervalMs: 0,
+        },
+      },
+      ACTOR,
+      true,
+      true,
+    );
+    reconcileSpy.mockClear();
+    const tarpitIdx = h.rows.findIndex((r) => r.id === tarpit.id);
+    h.adminClient.deleteTarpit.mockImplementationOnce(() => {
+      const cur = h.rows[tarpitIdx];
+      h.rows[tarpitIdx] = {
+        ...cur,
+        updatedAt: new Date(cur.updatedAt.getTime() + 5_000),
+      };
+      return Promise.resolve({ reached: 1 });
+    });
+    await expect(
+      h.service.promoteToBlock(
+        REALM_ID,
+        tarpit.id,
+        { reason: 'lateral scan' },
+        ACTOR,
+        true,
+      ),
+    ).rejects.toThrow('Policy changed concurrently; please reload and retry.');
+    expect(reconcileSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it('renews and reconciles pre-patch active-defense and redirect policies targeting defense: false nodes', async () => {
+    const h = makeHarness({
+      [NODE_A]: { defense: false },
+      [NODE_B]: { defense: false },
+    });
+    const stale = new Date(Date.now() - 8 * 86_400_000);
+    const redirectRow: RealmPolicyRow = {
+      id: '00000000-0000-4000-8000-000000000099',
+      realmId: REALM_ID,
+      kind: 'redirect',
+      name: 'Pre-patch redirect',
+      targetNodeId: NODE_A,
+      targetKey: ANCHOR_A,
+      targetSecondary: '',
+      spec: {
+        id: 'rd-prepatch',
+        dstPrefix: '10.0.0.0/24',
+        proto: 6,
+        portMin: 80,
+        portMax: 80,
+        honeypotNodeId: NODE_B,
+        honeypotPort: 8080,
+        fallback: 'drop',
+      },
+      status: 'active',
+      notAfter: null,
+      publishedAt: stale,
+      reached: 1,
+      sourceIdpRuleId: null,
+      createdBySubject: ACTOR.subject,
+      createdByUsername: ACTOR.username,
+      createdAt: stale,
+      updatedBySubject: ACTOR.subject,
+      updatedByUsername: ACTOR.username,
+      updatedAt: stale,
+      deletedBySubject: null,
+      deletedByUsername: null,
+      deletedAt: null,
+    };
+    h.rows.push(redirectRow);
+
+    const repo = h.service as unknown as {
+      findDueActiveDefenseLeases: () => Promise<
+        { id: string; realmId: string; kind: string; targetKey: string }[]
+      >;
+      reconcileWireToDb: (
+        realmId: string,
+        kind: string,
+        targetKey: string,
+      ) => Promise<void>;
+    };
+    jest.spyOn(repo, 'findDueActiveDefenseLeases').mockResolvedValueOnce([
+      {
+        id: redirectRow.id,
+        realmId: REALM_ID,
+        kind: 'redirect',
+        targetKey: ANCHOR_A,
+      },
+    ]);
+
+    const renewed = await h.service.renewActiveDefenseLeases();
+    expect(renewed).toBe(1);
+    expect(h.adminClient.publishRedirect.mock.calls).toHaveLength(1);
+
+    h.adminClient.publishRedirect.mockClear();
+    h.adminClient.deleteRedirect.mockClear();
+    await repo.reconcileWireToDb(REALM_ID, 'redirect', ANCHOR_A);
+    expect(h.adminClient.publishRedirect.mock.calls).toHaveLength(1);
+    expect(h.adminClient.deleteRedirect.mock.calls).toHaveLength(0);
+  });
+
+  it('guards paused and unswept-expired deletes via CAS, tolerates mid-delete sweepExpiredInDb, reconciles with publish counts on updateRow throw, and rejects real upsertActiveRow(createOnly=true)', async () => {
+    const h = makeHarness();
+
+    // 1. Paused row concurrently resumed (status -> active, updatedAt bumped) loses CAS with ConflictException.
+    const paused = await h.service.create(
+      REALM_ID,
+      {
+        kind: 'tarpit',
+        name: 'Paused CAS tarpit',
+        targetNodeId: NODE_A,
+        notAfter: new Date(Date.now() + 3_600_000).toISOString(),
+        spec: {
+          id: 'tp-paused-cas',
+          windowSize: 16,
+          banner: '',
+          trickleIntervalMs: 0,
+        },
+      },
+      ACTOR,
+      true,
+      true,
+    );
+    const pausedRow = h.rows.find((r) => r.id === paused.id)!;
+    pausedRow.status = 'paused';
+    const pausedUpdatedAt = new Date(pausedRow.updatedAt.getTime());
+    const repo = h.service as unknown as {
+      updateRow: (
+        policyId: string,
+        patch: Partial<RealmPolicyRow>,
+        allowedStatuses?: readonly RealmPolicyStatus[],
+        expectedUpdatedAt?: Date,
+        extraWhere?: SQL,
+      ) => Promise<RealmPolicyRow | null>;
+      upsertActiveRow: (
+        values: Partial<RealmPolicyRow>,
+        createOnly?: boolean,
+      ) => Promise<RealmPolicyRow>;
+    };
+    const origUpdateRow = repo.updateRow;
+    const updateRowSpy = jest.spyOn(repo, 'updateRow');
+    updateRowSpy.mockImplementationOnce(
+      (id, patch, allowed, expTs, extraWhere) => {
+        pausedRow.status = 'active';
+        pausedRow.updatedAt = new Date(pausedUpdatedAt.getTime() + 5_000);
+        return origUpdateRow(id, patch, allowed, expTs, extraWhere);
+      },
+    );
+    h.adminClient.deleteTarpit.mockClear();
+    await expect(
+      h.service.remove(REALM_ID, paused.id, ACTOR, true),
+    ).rejects.toThrow('Policy changed concurrently; please reload and retry.');
+    expect(h.adminClient.deleteTarpit.mock.calls).toHaveLength(0);
+    expect(pausedRow.status).toBe('active');
+
+    // 2. Unswept-expired row concurrently upserted to active loses CAS with ConflictException.
+    pausedRow.status = 'active';
+    pausedRow.notAfter = new Date(Date.now() - 60_000);
+    const unsweptUpdatedAt = new Date(pausedRow.updatedAt.getTime());
+    updateRowSpy.mockImplementationOnce(
+      (id, patch, allowed, expTs, extraWhere) => {
+        pausedRow.notAfter = new Date(Date.now() + 3_600_000);
+        pausedRow.updatedAt = new Date(unsweptUpdatedAt.getTime() + 5_000);
+        return origUpdateRow(id, patch, allowed, expTs, extraWhere);
+      },
+    );
+    await expect(
+      h.service.remove(REALM_ID, paused.id, ACTOR, true),
+    ).rejects.toThrow('Policy changed concurrently; please reload and retry.');
+    expect(h.adminClient.deleteTarpit.mock.calls).toHaveLength(0);
+    expect(pausedRow.status).toBe('active');
+
+    // 3. Mid-deleteOnWire sweepExpiredInDb sets status='expired' and bumps updatedAt -> resolves deleted with 0 redundant delete.
+    const live = await h.service.create(
+      REALM_ID,
+      {
+        kind: 'rules',
+        name: 'Sweep mid-delete rules',
+        targetNodeId: null,
+        notAfter: new Date(Date.now() + 3_600_000).toISOString(),
+        spec: { defaultDeny: false, rules: [] },
+      },
+      ACTOR,
+      true,
+      true,
+    );
+    const liveRow = h.rows.find((r) => r.id === live.id)!;
+    h.adminClient.deletePolicyRules.mockClear();
+    h.adminClient.deletePolicyRules.mockImplementationOnce(() => {
+      liveRow.status = 'expired';
+      liveRow.updatedAt = new Date(liveRow.updatedAt.getTime() + 10_000);
+      return Promise.resolve({ reached: 2 });
+    });
+    await expect(
+      h.service.remove(REALM_ID, live.id, ACTOR, true),
+    ).resolves.toMatchObject({ id: live.id, status: 'deleted', reached: 2 });
+    expect(h.adminClient.deletePolicyRules.mock.calls).toHaveLength(1);
+
+    // 4. updateRow throwing after wireDeleted runs real reconcileWireToDb and re-publishes live active policy on wire.
+    const tarpit = await h.service.create(
+      REALM_ID,
+      {
+        kind: 'tarpit',
+        name: 'Throw reconcile tarpit',
+        targetNodeId: NODE_A,
+        notAfter: new Date(Date.now() + 3_600_000).toISOString(),
+        spec: {
+          id: 'tp-throw-reconcile',
+          windowSize: 16,
+          banner: '',
+          trickleIntervalMs: 0,
+        },
+      },
+      ACTOR,
+      true,
+      true,
+    );
+    h.adminClient.publishTarpit.mockClear();
+    h.adminClient.deleteTarpit.mockClear();
+    updateRowSpy.mockRejectedValueOnce(new Error('db write boom'));
+    await expect(
+      h.service.remove(REALM_ID, tarpit.id, ACTOR, true),
+    ).rejects.toThrow('db write boom');
+    expect(h.adminClient.deleteTarpit.mock.calls).toHaveLength(1);
+    expect(h.adminClient.publishTarpit.mock.calls).toHaveLength(1);
+
+    const rules = await h.service.create(
+      REALM_ID,
+      {
+        kind: 'rules',
+        name: 'Throw reconcile rules',
+        targetNodeId: null,
+        notAfter: null,
+        spec: { defaultDeny: false, rules: [] },
+      },
+      ACTOR,
+      true,
+      true,
+    );
+    h.adminClient.publishPolicyRules.mockClear();
+    h.adminClient.deletePolicyRules.mockClear();
+    updateRowSpy.mockRejectedValueOnce(new Error('db rules boom'));
+    await expect(
+      h.service.remove(REALM_ID, rules.id, ACTOR, true),
+    ).rejects.toThrow('db rules boom');
+    expect(h.adminClient.deletePolicyRules.mock.calls).toHaveLength(1);
+    expect(h.adminClient.publishPolicyRules.mock.calls).toHaveLength(1);
+
+    // 5. Real upsertActiveRow(..., true) throws ConflictException against an existing live row.
+    const realSvc = new PoliciesService(
+      {
+        transaction: <T>(
+          fn: (tx: {
+            select: () => {
+              from: () => {
+                where: () => {
+                  for: () => { limit: () => Promise<RealmPolicyRow[]> };
+                };
+              };
+            };
+          }) => Promise<T>,
+        ) =>
+          fn({
+            select: () => ({
+              from: () => ({
+                where: () => ({
+                  for: () => ({
+                    limit: () => Promise.resolve([liveRow]),
+                  }),
+                }),
+              }),
+            }),
+          }),
+      } as unknown as Database,
+      {} as AdminNodeService,
+      {} as ControlEventsService,
+      {} as RealmControlService,
+    );
+    await expect(
+      (
+        realSvc as unknown as {
+          upsertActiveRow: (
+            values: Partial<RealmPolicyRow>,
+            createOnly?: boolean,
+          ) => Promise<RealmPolicyRow>;
+        }
+      ).upsertActiveRow(
+        {
+          realmId: REALM_ID,
+          kind: 'rules',
+          name: 'Duplicate',
+          targetKey: '',
+          targetSecondary: '',
+          spec: { defaultDeny: false, rules: [] },
+          createdBySubject: ACTOR.subject,
+          createdByUsername: ACTOR.username,
+          updatedBySubject: ACTOR.subject,
+          updatedByUsername: ACTOR.username,
+        },
+        true,
+      ),
+    ).rejects.toThrow('Policy changed concurrently; please reload and retry.');
   });
 });

@@ -269,7 +269,7 @@ export class AdminNodeService
    * and holding a credential that carries it.
    */
   observing(): { realm: RealmRow; client: AdminNodeClient }[] {
-    if (!this.grants?.grants.telemetry) return [];
+    if (this.grants && !this.grants.grants.telemetry) return [];
 
     return [...this.running.values()]
       .filter((r) => r.state === 'running')
@@ -364,10 +364,12 @@ export class AdminNodeService
         await running.client
           .setRealmCred(Buffer.from(running.row.chain, 'base64'))
           .then(
-            () =>
+            () => {
+              running.standingPending = false;
               this.logger.log(
                 `The admin node of ${running.realm.name} is back on its standing credential`,
-              ),
+              );
+            },
             (error) => {
               // Tried again every round: once the action's credential lapses
               // it would otherwise sit on an expired one until its standing
@@ -405,6 +407,7 @@ export class AdminNodeService
       if (!root) return;
 
       let refresh: (running: Running) => boolean = () => false;
+      let roundGrantsFailed = false;
       if (this.grants?.chain !== root.chain) {
         const before = this.grants?.grants;
         try {
@@ -439,6 +442,7 @@ export class AdminNodeService
           this.grantsFailed = false;
         } catch (error) {
           this.grantsFailed = true;
+          roundGrantsFailed = true;
           // A lapsed root delegation cannot sign a probe credential on cold
           // start, but existing admin nodes still hold valid pre-lapse
           // standing credentials; warn and proceed to reconcile them.
@@ -462,7 +466,13 @@ export class AdminNodeService
         .filter(([realmId]) => !wanted.has(realmId))
         .map(([, running]) => this.retire(running));
       const rounds = active.map((realm) =>
-        this.reconcileOne(realm, bootstrap, fallbackPeers, refresh),
+        this.reconcileOne(
+          realm,
+          bootstrap,
+          fallbackPeers,
+          refresh,
+          roundGrantsFailed,
+        ),
       );
       const settled = await Promise.allSettled([...retiring, ...rounds]);
       for (const result of settled) {
@@ -483,17 +493,18 @@ export class AdminNodeService
     bootstrap: string[],
     fallbackPeers: string[],
     refresh: (running: Running) => boolean,
+    grantsFailed: boolean,
   ): Promise<void> {
     // Shutdown waits for the round in hand: one stopping starts nothing more.
     if (this.stopping) return;
     const running = this.running.get(realm.id);
     if (!running) {
-      await this.bringUp(realm);
+      await this.bringUp(realm, grantsFailed);
       return;
     }
     running.realm = realm;
     if (refresh(running)) {
-      await this.refreshStanding(running);
+      await this.refreshStanding(running, grantsFailed);
     }
     if (running.state === 'failed' && !running.connected) {
       // Its daemon never listened, and an AnchorDaemon keeps its first
@@ -503,7 +514,7 @@ export class AdminNodeService
         await this.stop(running).catch(() => undefined);
         this.running.delete(realm.id);
       });
-      await this.bringUp(realm);
+      await this.bringUp(realm, grantsFailed);
       return;
     }
     if (running.state === 'failed') {
@@ -523,6 +534,14 @@ export class AdminNodeService
     }
     if (running.state === 'running' && running.standingPending) {
       await this.locks.run(realm.id, async () => {
+        if (
+          this.stopping ||
+          this.running.get(realm.id) !== running ||
+          running.state !== 'running' ||
+          !running.standingPending
+        ) {
+          return;
+        }
         await running.client.setRealmCred(
           Buffer.from(running.row.chain, 'base64'),
         );
@@ -532,12 +551,12 @@ export class AdminNodeService
         );
       });
     }
-    await this.renewIfDue(running);
+    await this.renewIfDue(running, grantsFailed);
   }
 
   // --- one admin node --------------------------------------------------------
 
-  private async bringUp(realm: RealmRow): Promise<void> {
+  private async bringUp(realm: RealmRow, grantsFailed = false): Promise<void> {
     // Written with the realm, in the transaction that created it.
     const [row] = await this.db
       .select()
@@ -565,8 +584,11 @@ export class AdminNodeService
 
     // Signed again as it comes up, so a standing credential carries what the
     // delegation grants now rather than when the row was written: one
-    // signature per realm per boot.
-    await this.refreshStanding(running);
+    // signature per realm per boot. Skip when this round's root grants probe
+    // already failed (lapsed cold start) so we do not repeat N failing RPCs.
+    if (!grantsFailed) {
+      await this.refreshStanding(running);
+    }
     if (this.stopping) return;
 
     try {
@@ -678,7 +700,10 @@ export class AdminNodeService
   }
 
   /** Re-issues the standing credential once less than `RENEW_WITHIN` of it is left. */
-  private async renewIfDue(running: Running): Promise<void> {
+  private async renewIfDue(
+    running: Running,
+    grantsFailed = false,
+  ): Promise<void> {
     if (running.row.notAfter.getTime() - Date.now() > RENEW_WITHIN_MS) return;
     // Clamped to a sub-realm's delegation, a standing credential can be no
     // longer than it already is until that delegation is renewed: signing it
@@ -691,7 +716,7 @@ export class AdminNodeService
       return;
     }
 
-    await this.refreshStanding(running);
+    await this.refreshStanding(running, grantsFailed);
   }
 
   /**
@@ -700,7 +725,11 @@ export class AdminNodeService
    * without a restart. Queued behind any action holding a power, so it never
    * replaces a control credential mid-action.
    */
-  private async refreshStanding(running: Running): Promise<void> {
+  private async refreshStanding(
+    running: Running,
+    grantsFailed = false,
+  ): Promise<void> {
+    if (grantsFailed) return;
     await this.locks.run(running.realm.id, async () => {
       if (this.stopping || this.running.get(running.realm.id) !== running) {
         return;

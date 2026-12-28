@@ -30,6 +30,7 @@ describe('commissioning a node', () => {
   const setup = (
     endpoint = 'guardian.example.gov:443',
     defenseGranted = true,
+    dataNodeGranted = true,
   ) => {
     const inserted: Record<string, unknown>[] = [];
     const tx = {
@@ -79,7 +80,7 @@ describe('commissioning a node', () => {
         defense: defenseGranted,
         discovery: true,
         protect: true,
-        dataNode: true,
+        dataNode: dataNodeGranted,
       }),
     );
     const service = new ConfluxNodeService(
@@ -487,5 +488,38 @@ describe('commissioning a node', () => {
       }),
     ).rejects.toThrow(/64 bytes/i);
     expect(env.grantsFor).not.toHaveBeenCalled();
+  });
+
+  it('refuses dataNode commissioning when delegation lacks data-node (root and sub-realm)', async () => {
+    const noGrantSub = setup('guardian.example.gov:443', true, false);
+    await expect(
+      noGrantSub.commission({ name: 'store-denied', dataNode: true }),
+    ).rejects.toThrow(/delegation chain does not grant data-node/i);
+    expect(noGrantSub.generateIdentity).not.toHaveBeenCalled();
+    expect(noGrantSub.issueAnchorCred).not.toHaveBeenCalled();
+
+    const noGrantRoot = setup('guardian.example.gov:443', true, false);
+    await expect(
+      noGrantRoot.commission({
+        realm: { ...OFFICE, parentRealmId: null } as unknown as RealmRow,
+        name: 'genesis-store-denied',
+        publicAddr: 'g.example.gov:4700',
+        dataNode: true,
+      }),
+    ).rejects.toThrow(/guardian's delegation does not grant data-node/i);
+    expect(noGrantRoot.generateIdentity).not.toHaveBeenCalled();
+    expect(noGrantRoot.issueAnchorCred).not.toHaveBeenCalled();
+
+    const combined = setup('guardian.example.gov:443', true, false);
+    await expect(
+      combined.commission({
+        name: 'def-and-store-denied',
+        defense: true,
+        dataNode: true,
+      }),
+    ).rejects.toThrow(/delegation chain does not grant data-node/i);
+    expect(combined.grantsFor).toHaveBeenCalledTimes(1);
+    expect(combined.generateIdentity).not.toHaveBeenCalled();
+    expect(combined.issueAnchorCred).not.toHaveBeenCalled();
   });
 });

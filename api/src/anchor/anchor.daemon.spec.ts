@@ -402,5 +402,43 @@ describe('AnchorDaemon', () => {
       await stopPromise;
       daemon = undefined;
     });
+
+    it('does not SIGKILL a tracked stopping child when shutdown runs while waitForSocket rejects', async () => {
+      const kills = jest.spyOn(ChildProcess.prototype, 'kill');
+      try {
+        daemon = build('slow');
+        let stopPromise: Promise<void> | undefined;
+        type DaemonWithWait = {
+          waitForSocket: (e: () => string | null) => Promise<void>;
+        };
+        const waitable = daemon as unknown as DaemonWithWait;
+        const waitMethod = waitable.waitForSocket;
+        jest
+          .spyOn(waitable, 'waitForSocket')
+          .mockImplementation(async (ended) => {
+            await Reflect.apply<
+              DaemonWithWait,
+              [() => string | null],
+              Promise<void>
+            >(waitMethod, waitable, [ended]);
+            stopPromise = daemon!.onApplicationShutdown();
+            await until(() => terms() === 1);
+            throw new Error('anchord did not listen within 5000ms');
+          });
+
+        await expect(daemon.onModuleInit()).rejects.toThrow(
+          /anchord did not listen within 5000ms/,
+        );
+        const sigkills = kills.mock.calls.filter(
+          ([signal]) => signal === 'SIGKILL',
+        ).length;
+        expect(sigkills).toBe(0);
+        goodbye();
+        await stopPromise;
+        daemon = undefined;
+      } finally {
+        kills.mockRestore();
+      }
+    });
   });
 });

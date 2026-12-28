@@ -156,13 +156,23 @@ export class RealmAccessService {
    * Ensures deployment-wide routes (cross-realm reports, the compliance
    * writes) are reachable only by principals with all-realms access
    * (`admin`, `auditor`, `all`-realms `manager`, or `realmScope === 'all'` SA).
+   *
+   * When `purpose === 'read'` (the default), a dual-role scoped `manager` +
+   * `auditor` is allowed (`readsEveryone`), matching `readableRealmIds` and
+   * `assertRealmAccess(..., 'viewer')`. Write routes pass `purpose = 'write'`
+   * so a scoped `manager` + `auditor` stays blocked from deployment-wide writes.
    */
   async assertAllRealms(
     user: GuardianPrincipal,
     message = 'Deployment-wide access requires access to all realms.',
+    purpose: 'read' | 'write' = 'read',
   ): Promise<void> {
     await this.assertStackReader(user, message);
-    if (!this.isServiceAccount(user) && (await this.isScopedManager(user))) {
+    if (
+      !this.isServiceAccount(user) &&
+      !(purpose === 'read' && this.readsEveryone(user)) &&
+      (await this.isScopedManager(user))
+    ) {
       throw new ForbiddenException(message);
     }
   }
@@ -514,22 +524,6 @@ export class RealmAccessService {
       ).map((r) => r.ownerSubject),
     );
     return [...running, ...revokedOnly.filter((s) => !elsewhere.has(s))];
-  }
-
-  /** Whether this person runs an active node other than `except`, in any realm. */
-  async runsNodeBesides(owner: string, except: string): Promise<boolean> {
-    const [row] = await this.db
-      .select({ id: nodes.id })
-      .from(nodes)
-      .where(
-        and(
-          eq(nodes.ownerSubject, owner),
-          eq(nodes.status, 'active'),
-          ne(nodes.id, except),
-        ),
-      )
-      .limit(1);
-    return !!row;
   }
 
   /** Who made a service account, whose rule its hand-overs follow; null when it is gone. */

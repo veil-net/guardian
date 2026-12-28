@@ -1,3 +1,4 @@
+import { Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import {
   existsSync,
@@ -9,9 +10,15 @@ import {
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
+import type { AnchorClient } from '../anchor/anchor.client';
+import { sealedAt } from '../crypto/seal';
+import type { Database } from '../database/database.module';
+import { nodes } from '../database/schema';
+import type { RealmService } from '../realm/realm.service';
+import { testSealer } from '../testing/sealer';
 import { CollectorCredentials } from './conflux-node.collector';
 import { collectorToken } from './conflux-node.manifest';
-import { type ConfluxNodeService } from './conflux-node.service';
+import { ConfluxNodeService } from './conflux-node.service';
 
 /**
  * The collector's token file, which is the whole of per-node revocation at the
@@ -105,5 +112,60 @@ describe('CollectorCredentials', () => {
     ).rewrite();
 
     expect(existsSync(path)).toBe(false);
+  });
+
+  it('skips a corrupt collectorSecret row instead of aborting collectorTokens()', async () => {
+    const sealer = testSealer();
+    const goodAnchor = `anchor${'a'.repeat(51)}q`;
+    const badAnchor = `anchor${'b'.repeat(51)}q`;
+    const goodId = '6a2812b3-576d-4a81-bf56-5e00089317f4';
+    const badId = '7b3923c4-687e-4b92-8f67-6f11190428a5';
+    const rows = [
+      {
+        id: goodId,
+        anchorId: goodAnchor,
+        collectorSecret: sealer.seal(
+          Buffer.from('good-secret'),
+          sealedAt(nodes.collectorSecret, goodAnchor),
+        ),
+      },
+      {
+        id: badId,
+        anchorId: badAnchor,
+        // Sealed under wrong AAD so open() throws
+        collectorSecret: sealer.seal(
+          Buffer.from('bad-secret-value-must-not-log'),
+          sealedAt(nodes.collectorSecret, goodAnchor),
+        ),
+      },
+    ];
+    const db = {
+      select: () => ({
+        from: () => ({
+          where: () => Promise.resolve(rows),
+        }),
+      }),
+    } as unknown as Database;
+    const svc = new ConfluxNodeService(
+      db,
+      {} as AnchorClient,
+      {} as RealmService,
+      sealer,
+      {} as ConfigService,
+    );
+    const errSpy = jest
+      .spyOn(Logger.prototype, 'error')
+      .mockImplementation(() => undefined);
+
+    try {
+      const tokens = await svc.collectorTokens();
+      expect(tokens).toEqual([collectorToken(goodId, 'good-secret')]);
+      expect(errSpy).toHaveBeenCalledTimes(1);
+      const logged = String(errSpy.mock.calls[0]?.[0] ?? '');
+      expect(logged).toContain(badId);
+      expect(logged).not.toContain('bad-secret-value-must-not-log');
+    } finally {
+      errSpy.mockRestore();
+    }
   });
 });

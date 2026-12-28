@@ -1156,12 +1156,6 @@ function assertSomeChange(body: UpdateServiceAccountDto): void {
   }
 }
 
-/**
- * What a change of an account's realms adds to what it sees now: a wider
- * scope (every realm, or those it creates) it does not hold yet, or the realms
- * named that it does not hold; nothing for the same realms sent back, or for
- * fewer than every realm.
- */
 /** Every realm an account sees, as `added` names them: for an enable, judged whole. */
 function whole(
   realmScope: ServiceAccountRealmScope,
@@ -1173,6 +1167,12 @@ function whole(
   return realmIds;
 }
 
+/**
+ * What a change of an account's realms adds to what it sees now: a wider
+ * scope (every realm, or those it creates) it does not hold yet, or the realms
+ * named that it does not hold; nothing for the same realms sent back, or for
+ * fewer than every realm.
+ */
 function added(
   existing: Pick<ServiceAccountRow, 'realmScope'>,
   currentRealms: readonly string[],

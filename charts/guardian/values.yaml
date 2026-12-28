@@ -21,6 +21,9 @@ image:
   # UID of the `node` user in api/app/mcp images: 1000 on stock Node base,
   # 10001 on the optional FIPS Node base.
   nodeUid: 1000
+  # Base Node.js image name shown on the console Settings page (set to your
+  # FIPS base image, e.g. `guardian/node-fips:24.24.0`, when using FIPS builds).
+  nodeBase: "node:26-trixie-slim"
 
 # External TLS certificate managed by your existing cert-manager installation.
 tls:

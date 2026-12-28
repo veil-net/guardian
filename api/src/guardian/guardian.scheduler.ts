@@ -3,6 +3,7 @@ import {
   Logger,
   OnApplicationBootstrap,
   OnApplicationShutdown,
+  OnModuleDestroy,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 
@@ -57,10 +58,11 @@ const REFUSED_RETRY_MS = 5 * 60 * 1000;
  */
 @Injectable()
 export class GuardianScheduler
-  implements OnApplicationBootstrap, OnApplicationShutdown
+  implements OnApplicationBootstrap, OnModuleDestroy, OnApplicationShutdown
 {
   private readonly logger = new Logger(GuardianScheduler.name);
   private timer?: NodeJS.Timeout;
+  private inFlight?: Promise<void>;
   private stopped = false;
   private failures = 0;
 
@@ -77,9 +79,19 @@ export class GuardianScheduler
     void this.guardian.ready().then(() => this.run());
   }
 
-  onApplicationShutdown(): void {
+  /**
+   * Stops the timer and drains any in-flight tick during module destruction,
+   * before `DatabaseModule.onApplicationShutdown()` closes the pool.
+   */
+  async onModuleDestroy(): Promise<void> {
     this.stopped = true;
     if (this.timer) clearTimeout(this.timer);
+    this.timer = undefined;
+    await this.inFlight;
+  }
+
+  onApplicationShutdown(): Promise<void> {
+    return this.onModuleDestroy();
   }
 
   private async run(): Promise<void> {
@@ -99,11 +111,23 @@ export class GuardianScheduler
    * allowed to fail.
    */
   tick(): Promise<number> {
-    return this.guardian.exclusively(() => this.pass());
+    const work = this.guardian.exclusively(() => this.pass());
+    const settled = work.then(
+      () => undefined,
+      () => undefined,
+    );
+    const tracked = this.inFlight ? this.inFlight.then(() => settled) : settled;
+    this.inFlight = tracked;
+    void tracked.finally(() => {
+      if (this.inFlight === tracked) this.inFlight = undefined;
+    });
+    return work;
   }
 
   /** `tick`'s pass, run in turn with the readings of the mounted credential. */
   private async pass(): Promise<number> {
+    if (this.stopped) return TICK_MS;
+
     try {
       // A credential still being read is adopted at the signer's next answer,
       // and renewed then rather than six hours on.
@@ -114,6 +138,8 @@ export class GuardianScheduler
       this.logger.warn(`Could not read the realm: ${(error as Error).message}`);
       return TICK_MS;
     }
+
+    if (this.stopped) return TICK_MS;
 
     // First, and in its own try. This is the half that cannot be stopped from
     // outside, so nothing above it is allowed to prevent it running.
@@ -128,6 +154,8 @@ export class GuardianScheduler
       );
     }
 
+    if (this.stopped) return TICK_MS;
+
     try {
       const lead = this.config.getOrThrow<GuardianConfig['renewalLeadDays']>(
         'guardian.renewalLeadDays',
@@ -140,7 +168,10 @@ export class GuardianScheduler
         return Math.min(TICK_MS, due - now);
       }
 
+      if (this.stopped) return TICK_MS;
+
       const outcome = await this.guardian.renewDelegation();
+      if (this.stopped) return TICK_MS;
       if (outcome.reason === 'offline') return TICK_MS;
 
       if (outcome.renewed) {

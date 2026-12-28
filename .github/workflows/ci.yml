@@ -297,19 +297,40 @@ jobs:
           HELM_IMAGE="alpine/helm:4.3.3@sha256:7a67b35df96f2ebc295072d4748a82853224c8ea70eed5aaddc107482d0589ba"
           docker run --rm -v "$PWD:/repo:ro" -v "${out}:/vals:ro" --entrypoint sh "$HELM_IMAGE" -ec '
             found=0
+            saw_lb=0
+            saw_brokered=0
             for vf in /vals/*.yaml; do
               [ -f "$vf" ] || continue
               found=1
               base="$(basename "$vf" .yaml)"
+              label="${base%%__*}"
               rest="${base#*__}"
               rel="${rest%%__*}"
               ns="${rest#*__}"
               helm lint --strict /repo/charts/guardian -f "$vf" >/dev/null
-              helm template "$rel" /repo/charts/guardian --namespace "$ns" -f "$vf" >/dev/null
+              rendered="$(helm template "$rel" /repo/charts/guardian --namespace "$ns" -f "$vf")"
+              case "$label" in
+                lb)
+                  saw_lb=1
+                  for needle in "letsencrypt-prod" "Australian Government Information System" "guardian-hq-secrets"; do
+                    printf "%s\n" "$rendered" | grep -qF -- "$needle" || {
+                      echo "::error::rendered ${base}.yaml missing expected field: ${needle}" >&2
+                      exit 1
+                    }
+                  done ;;
+                brokered)
+                  saw_brokered=1
+                  for needle in "kind: Ingress" "ingressClassName: \"nginx\"" "cert-manager.io/issuer: \"corp-ca\"" "storageClassName: \"gp3-encrypted\"" "reloader.stakater.com/auto: \"true\""; do
+                    printf "%s\n" "$rendered" | grep -qF -- "$needle" || {
+                      echo "::error::rendered ${base}.yaml missing expected field: ${needle}" >&2
+                      exit 1
+                    }
+                  done ;;
+              esac
               echo "ok    helm lint & template passed for exported ${base}.yaml (release=${rel}, ns=${ns})"
             done
-            if [ "$found" -eq 0 ]; then
-              echo "::error::no values.yaml exported by ci/setup-k8s.sh" >&2
+            if [ "$found" -eq 0 ] || [ "$saw_lb" -eq 0 ] || [ "$saw_brokered" -eq 0 ]; then
+              echo "::error::expected exported values.yaml files (including lb and brokered) from ci/setup-k8s.sh" >&2
               exit 1
             fi
           '
@@ -448,6 +469,9 @@ jobs:
       - name: Verify Caddyfile, headers, TLS 1.2+, and auth rate limits
         if: matrix.service == 'caddy'
         run: bash ci/caddy-check.sh "$TAG"
+      - name: Verify OTel collector config, identity overwrite, allowlists, and DoS bounds
+        if: matrix.service == 'collector'
+        run: bash ci/collector-check.sh "$TAG"
       - name: Remove
         if: always()
         run: docker image rm --force "$TAG" >/dev/null 2>&1 || true

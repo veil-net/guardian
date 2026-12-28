@@ -686,6 +686,8 @@ describe('the collector’s batches to the API', () => {
       'anchor.refused.destination': quoted,
       'anchor.refused.rule_id': quoted,
       'anchor.refused.grant_id': quoted,
+      'anchor.refused.probe_detail': quoted,
+      'anchor.refused.payload_sample': quoted,
     });
     expect(
       exporterBytes(

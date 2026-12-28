@@ -14,7 +14,6 @@ import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select"
 import { Spinner } from "@/components/ui/spinner"
-import { testSaid } from "@/components/console/audit/vocabulary"
 import { EditButton, EditForm, useEditing } from "@/components/console/inline-edit"
 import { personName } from "@/components/console/manage/vocabulary"
 import { swap } from "@/components/console/motion"
@@ -23,7 +22,7 @@ import { useAccounts } from "@/hooks/use-accounts"
 import { useConfigureAuditTest, useRunAuditTests } from "@/hooks/use-audit"
 import { useOperator } from "@/hooks/use-console"
 import type { ApiAuditTest } from "@/lib/guardian/api-types"
-import { fdate, until } from "@/lib/guardian/format"
+import { until } from "@/lib/guardian/format"
 
 /** Who answers for a test: their username, and for an admin the pencil that turns it into the enabled people. */
 export function TestOwnerEdit({ test, className }: { test: ApiAuditTest; className?: string }) {
@@ -245,19 +244,3 @@ export function everyWords(seconds: number) {
 /** The schedule as a line says it: "every hour, next run in 12m". */
 export const scheduleWords = (schedule: { at: string | null; everySeconds: number }) =>
   schedule.at ? `${everyWords(schedule.everySeconds)}, next run ${until(schedule.at)}` : everyWords(schedule.everySeconds)
-
-/** A test's status as it reads in a row: the dot and the word, and since when. */
-export function TestStatusCell({ test }: { test: ApiAuditTest }) {
-  const said = testSaid(test.status)
-  return (
-    <span className="flex min-w-0 flex-col gap-0.5">
-      <span className="inline-flex items-center gap-1.5">
-        <StatusDot tone={said.tone} className="size-2" />
-        <span>{said.word}</span>
-      </span>
-      {test.since && test.status !== "passing" && (
-        <span className="text-xs text-muted-foreground">since {fdate(test.since)}</span>
-      )}
-    </span>
-  )
-}

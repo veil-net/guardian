@@ -382,6 +382,37 @@ describe('OAuthController', () => {
       expect(errorOf(res)).toBe(error);
     }
   });
+
+  it('forwards valid Retry-After from upstream API 429 on 503 temporarily_unavailable and drops invalid values', async () => {
+    const REFRESH = { grant_type: 'refresh_token', refresh_token: 'old' };
+
+    api.post.mockRejectedValueOnce(
+      new GuardianApiError(429, 'Too many requests', undefined, '45'),
+    );
+    const secRes = await token(REFRESH, basic(CLIENT_ID, SECRET)).expect(503);
+    expect(errorOf(secRes)).toBe('temporarily_unavailable');
+    expect(secRes.headers['retry-after']).toBe('45');
+
+    const httpDate = 'Wed, 21 Oct 2026 07:28:00 GMT';
+    api.post.mockRejectedValueOnce(
+      new GuardianApiError(429, 'Too many requests', undefined, httpDate),
+    );
+    const dateRes = await token(REFRESH, basic(CLIENT_ID, SECRET)).expect(503);
+    expect(errorOf(dateRes)).toBe('temporarily_unavailable');
+    expect(dateRes.headers['retry-after']).toBe(httpDate);
+
+    api.post.mockRejectedValueOnce(
+      new GuardianApiError(
+        429,
+        'Too many requests',
+        undefined,
+        '45\r\nX-Injected: 1',
+      ),
+    );
+    const badRes = await token(REFRESH, basic(CLIENT_ID, SECRET)).expect(503);
+    expect(errorOf(badRes)).toBe('temporarily_unavailable');
+    expect(badRes.headers['retry-after']).toBeUndefined();
+  });
 });
 
 describe('OAuthController throttling', () => {
