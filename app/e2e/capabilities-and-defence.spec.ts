@@ -1,3 +1,4 @@
+import type { Page } from "@playwright/test"
 import { FIXTURE_NOW } from "@/lib/guardian/format"
 import { capabilitiesAs, dialog, expect, expectRefusal, isMobile, openPage, test } from "./fixtures"
 
@@ -1258,39 +1259,71 @@ test.describe("capabilities, Defence, split MCP agents, and self-sufficient dial
     await expect(page.getByRole("combobox", { name: "Filter by node" })).toHaveValue("n-ws-ops-02")
   })
 
-  test("commissioning network nodes with Defence sensor or Storage node updates Defence and cached Data views immediately", async ({
+  const commissionFromNetwork = async (
+    page: Page,
+    realmName: string,
+    nodeName: string,
+    opts: { defense?: boolean; dataNode?: boolean },
+  ) => {
+    await openPage(page, "Network", "Nodes")
+    await page.getByRole("button", { name: "Commission node" }).click()
+    const form = dialog(page, "Commission node")
+    await form.getByRole("radio", { name: new RegExp(`^${realmName}`) }).check()
+    await form.getByRole("button", { name: "Next" }).click()
+    await form.getByLabel("Name", { exact: true }).fill(nodeName)
+    await form.getByRole("button", { name: "Next" }).click()
+    if (opts.defense) {
+      await form.getByRole("checkbox", { name: "Defence sensor" }).click()
+    }
+    if (opts.dataNode) {
+      await form.getByRole("checkbox", { name: "Storage node (PQC RAID)" }).click()
+    }
+    await form.getByRole("button", { name: "Next" }).click()
+    const [created] = await Promise.all([
+      page.waitForResponse((r) => r.url().endsWith("/nodes") && r.request().method() === "POST"),
+      form.getByRole("button", { name: "Commission and sign" }).click(),
+    ])
+    expect(created.ok()).toBe(true)
+    const manifest = dialog(page, `${nodeName} commissioned`)
+    await expect(manifest).toBeVisible()
+    await page.keyboard.press("Escape")
+    await expect(manifest).toBeHidden()
+  }
+
+  test("commissioning a network node with Defence sensor updates Defence views and Add active protection immediately", async ({
     page,
   }) => {
     test.skip(isMobile(page), "uses desktop sidebar rail to preserve React Query cache")
 
-    const commissionFromNetwork = async (
-      realmName: string,
-      nodeName: string,
-      opts: { defense?: boolean; dataNode?: boolean },
-    ) => {
-      await openPage(page, "Network", "Nodes")
-      await page.getByRole("button", { name: "Commission node" }).click()
-      const form = dialog(page, "Commission node")
-      await form.getByRole("radio", { name: new RegExp(`^${realmName}`) }).check()
-      await form.getByRole("button", { name: "Next" }).click()
-      await form.getByLabel("Name", { exact: true }).fill(nodeName)
-      await form.getByRole("button", { name: "Next" }).click()
-      if (opts.defense) {
-        await form.getByRole("checkbox", { name: "Defence sensor" }).click()
-      }
-      if (opts.dataNode) {
-        await form.getByRole("checkbox", { name: "Storage node (PQC RAID)" }).click()
-      }
-      await form.getByRole("button", { name: "Next" }).click()
-      const [created] = await Promise.all([
-        page.waitForResponse((r) => r.url().endsWith("/nodes") && r.request().method() === "POST"),
-        form.getByRole("button", { name: "Commission and sign" }).click(),
-      ])
-      expect(created.ok()).toBe(true)
-      const manifest = dialog(page, `${nodeName} commissioned`)
-      await expect(manifest).toBeVisible()
-      await page.keyboard.press("Escape")
-    }
+    await page.goto("/network/nodes")
+
+    // Commission a node WITH Defence sensor in lab and one WITHOUT.
+    await commissionFromNetwork(page, "lab", "lab-sensor-01", { defense: true })
+    await commissionFromNetwork(page, "lab", "lab-plain-01", {})
+
+    // /defence and /defence/nodes immediately include lab-sensor-01 and exclude lab-plain-01.
+    await openPage(page, "Defence", "Overview")
+    const defList = page.getByRole("list", { name: "Defence nodes" })
+    await expect(defList.getByRole("button", { name: /lab-sensor-01/ })).toBeVisible()
+    await expect(defList.getByRole("button", { name: /lab-plain-01/ })).toHaveCount(0)
+
+    await openPage(page, "Defence", "Defence nodes")
+    await expect(page.getByRole("button", { name: /lab-sensor-01/ }).first()).toBeVisible()
+    await expect(page.getByRole("button", { name: /lab-plain-01/ })).toHaveCount(0)
+
+    // Add active protection in lab only offers lab-sensor-01.
+    await openPage(page, "Defence", "Protections")
+    await expect(page.getByRole("heading", { level: 1, name: "Protections", exact: true })).toBeVisible()
+    await page.getByRole("button", { name: "Add protection" }).first().click()
+    const addDialog = dialog(page, "Add active protection")
+    await addDialog.getByLabel("Realm").selectOption("lab")
+    await expect(addDialog.locator("#dp-node option")).toHaveText(["lab-sensor-01"])
+  })
+
+  test("commissioning, revoking, and deleting a Storage node invalidates only the expected cached Data queries", async ({
+    page,
+  }) => {
+    test.skip(isMobile(page), "uses desktop sidebar rail to preserve React Query cache")
 
     // 1. Prime /data, /data/buckets, and /data/audit caches first (staleTime = 60s)
     //    so we verify commission/revoke only invalidate /data/cluster, and delete also invalidates /data/audit.
@@ -1332,14 +1365,10 @@ test.describe("capabilities, Defence, split MCP agents, and self-sufficient dial
       }
     }
 
-    // 2. Commission a node WITH Defence sensor in lab and one WITHOUT.
-    await commissionFromNetwork("lab", "lab-sensor-01", { defense: true })
-    await commissionFromNetwork("lab", "lab-plain-01", {})
+    // 2. Commission a node WITH Storage node (PQC RAID) in office.
+    await commissionFromNetwork(page, "office", "store-net-01", { dataNode: true })
 
-    // 3. Commission a node WITH Storage node (PQC RAID) in office.
-    await commissionFromNetwork("office", "store-net-01", { dataNode: true })
-
-    // 4. Returning to /data, /data/buckets, and /data/audit within staleTime:
+    // 3. Returning to /data, /data/buckets, and /data/audit within staleTime:
     //    only /data/cluster refetches (and /data shows store-net-01); buckets and audit stay cached.
     const stopCommissionWatch = watchDataGets()
     await openDataAndWait("Overview", "/data/cluster")
@@ -1417,23 +1446,5 @@ test.describe("capabilities, Defence, split MCP agents, and self-sufficient dial
     expect(deleteGets.some((p) => p.endsWith("/data/cluster"))).toBe(true)
     expect(deleteGets.some((p) => p.includes("/data/buckets"))).toBe(false)
     expect(deleteGets.some((p) => p.includes("/data/audit"))).toBe(true)
-
-    // 5. /defence and /defence/nodes immediately include lab-sensor-01 and exclude lab-plain-01.
-    await openPage(page, "Defence", "Overview")
-    const defList = page.getByRole("list", { name: "Defence nodes" })
-    await expect(defList.getByRole("button", { name: /lab-sensor-01/ })).toBeVisible()
-    await expect(defList.getByRole("button", { name: /lab-plain-01/ })).toHaveCount(0)
-
-    await openPage(page, "Defence", "Defence nodes")
-    await expect(page.getByRole("button", { name: /lab-sensor-01/ }).first()).toBeVisible()
-    await expect(page.getByRole("button", { name: /lab-plain-01/ })).toHaveCount(0)
-
-    // 6. Add active protection in lab only offers lab-sensor-01.
-    await openPage(page, "Defence", "Protections")
-    await expect(page.getByRole("heading", { level: 1, name: "Protections", exact: true })).toBeVisible()
-    await page.getByRole("button", { name: "Add protection" }).first().click()
-    const addDialog = dialog(page, "Add active protection")
-    await addDialog.getByLabel("Realm").selectOption("lab")
-    await expect(addDialog.locator("#dp-node option")).toHaveText(["lab-sensor-01"])
   })
 })
