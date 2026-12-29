@@ -473,7 +473,11 @@ export class DataNodesService {
           buckets,
           objects,
           shards,
+          maxBytes,
           storedBytes,
+          availableBytes,
+          diskFreeBytes,
+          diskTotalBytes,
           activeStreams,
         ] = await Promise.all([
           q('anchor_data_ops_total'),
@@ -486,7 +490,11 @@ export class DataNodesService {
           q('anchor_data_buckets'),
           q('anchor_data_objects'),
           q('anchor_data_shards'),
+          q('anchor_data_max_bytes'),
           q('anchor_data_stored_bytes'),
+          q('anchor_data_available_bytes'),
+          q('anchor_data_disk_free_bytes'),
+          q('anchor_data_disk_total_bytes'),
           q('anchor_data_active_streams'),
         ]);
         return {
@@ -500,7 +508,11 @@ export class DataNodesService {
           buckets,
           objects,
           shards,
+          maxBytes,
           storedBytes,
+          availableBytes,
+          diskFreeBytes,
+          diskTotalBytes,
           activeStreams,
         };
       },
@@ -524,7 +536,11 @@ export class DataNodesService {
               buckets: promResult.buckets ?? null,
               objects: promResult.objects ?? null,
               shards: promResult.shards ?? null,
+              maxBytes: promResult.maxBytes ?? null,
               storedBytes: promResult.storedBytes ?? null,
+              availableBytes: promResult.availableBytes ?? null,
+              diskFreeBytes: promResult.diskFreeBytes ?? null,
+              diskTotalBytes: promResult.diskTotalBytes ?? null,
               activeStreams: promResult.activeStreams ?? null,
             }
           : emptyMetrics(),
@@ -1784,7 +1800,11 @@ function emptyMetrics() {
     buckets: null,
     objects: null,
     shards: null,
+    maxBytes: null,
     storedBytes: null,
+    availableBytes: null,
+    diskFreeBytes: null,
+    diskTotalBytes: null,
     activeStreams: null,
   };
 }

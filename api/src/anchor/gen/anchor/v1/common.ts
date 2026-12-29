@@ -185,8 +185,8 @@ export enum Reason {
    */
   REASON_ORDER_REFUSED = 8,
   /**
-   * REASON_MESSAGE_TOO_LARGE - The message is past the limit, or the protocol name is. Refused before anything
-   * was dialled, and only the calling program can fix either. INVALID_ARGUMENT.
+   * REASON_MESSAGE_TOO_LARGE - The message or DataNode object is past its configured limit (max_object_bytes for
+   * DataNode PutObject), or the protocol name is too long. INVALID_ARGUMENT.
    */
   REASON_MESSAGE_TOO_LARGE = 9,
   REASON_PROTOCOL_NAME_TOO_LONG = 10,
@@ -392,6 +392,17 @@ export enum Reason {
    * capability, target outside this realm, or no live entry to delete/revoke).
    */
   REASON_POLICY_REFUSED = 45,
+  /**
+   * REASON_INSUFFICIENT_STORAGE - The DataNode local store quota or underlying filesystem free space cannot accept
+   * the write. RESOURCE_EXHAUSTED.
+   */
+  REASON_INSUFFICIENT_STORAGE = 46,
+  /**
+   * REASON_FORWARD_NEEDS_USERSPACE - ForwardNeedsUserspace: a local-to-overlay TCP port forward was asked for on an anchor
+   * running with a TUN, where gVisor does not hold the overlay address. Dial the overlay
+   * address directly from host sockets instead. FAILED_PRECONDITION.
+   */
+  REASON_FORWARD_NEEDS_USERSPACE = 47,
   UNRECOGNIZED = -1,
 }
 
@@ -517,6 +528,12 @@ export function reasonFromJSON(object: any): Reason {
     case 45:
     case "REASON_POLICY_REFUSED":
       return Reason.REASON_POLICY_REFUSED;
+    case 46:
+    case "REASON_INSUFFICIENT_STORAGE":
+      return Reason.REASON_INSUFFICIENT_STORAGE;
+    case 47:
+    case "REASON_FORWARD_NEEDS_USERSPACE":
+      return Reason.REASON_FORWARD_NEEDS_USERSPACE;
     case -1:
     case "UNRECOGNIZED":
     default:
@@ -606,6 +623,10 @@ export function reasonToJSON(object: Reason): string {
       return "REASON_REALM_LIMIT_EXCEEDED";
     case Reason.REASON_POLICY_REFUSED:
       return "REASON_POLICY_REFUSED";
+    case Reason.REASON_INSUFFICIENT_STORAGE:
+      return "REASON_INSUFFICIENT_STORAGE";
+    case Reason.REASON_FORWARD_NEEDS_USERSPACE:
+      return "REASON_FORWARD_NEEDS_USERSPACE";
     case Reason.UNRECOGNIZED:
     default:
       return "UNRECOGNIZED";
@@ -1060,6 +1081,28 @@ export interface ReverseProxy {
   proxyV2: boolean;
   /** Denied counts connections or datagrams rejected by this proxy's ACL or identity check. */
   denied: bigint;
+}
+
+/**
+ * Forward is one local loopback TCP port forwarding connections out to an overlay target.
+ *
+ * The mirror of ReverseProxy: the anchor listens on host loopback and dials out over its
+ * userspace gVisor stack to an overlay IPv6 or IPv4 address.
+ */
+export interface Forward {
+  /** ListenAddr is the resolved loopback address and port the forwarder is listening on. */
+  listenAddr: string;
+  /** Target is the overlay ip:port each accepted connection is dialled to. */
+  target: string;
+  /**
+   * Opened, Live and Failed count connections accepted on loopback, currently held,
+   * and those whose overlay dial failed.
+   */
+  opened: bigint;
+  live: bigint;
+  failed: bigint;
+  /** LastError is why the most recent dial or accept failed, empty when none has. */
+  lastError: string;
 }
 
 /**
@@ -2441,6 +2484,172 @@ export const ReverseProxy: MessageFns<ReverseProxy> = {
     message.allowTaints = object.allowTaints?.map((e) => e) || [];
     message.proxyV2 = object.proxyV2 ?? false;
     message.denied = (object.denied !== undefined && object.denied !== null) ? BigInt(object.denied) : 0n;
+    return message;
+  },
+};
+
+function createBaseForward(): Forward {
+  return { listenAddr: "", target: "", opened: 0n, live: 0n, failed: 0n, lastError: "" };
+}
+
+export const Forward: MessageFns<Forward> = {
+  encode(message: Forward, writer: BinaryWriter = new BinaryWriter()): BinaryWriter {
+    if (message.listenAddr !== "") {
+      writer.uint32(10).string(message.listenAddr);
+    }
+    if (message.target !== "") {
+      writer.uint32(18).string(message.target);
+    }
+    if (message.opened !== 0n) {
+      if (BigInt.asIntN(64, message.opened) !== message.opened) {
+        throw new globalThis.Error("value provided for field message.opened of type int64 too large");
+      }
+      writer.uint32(24).int64(message.opened);
+    }
+    if (message.live !== 0n) {
+      if (BigInt.asIntN(64, message.live) !== message.live) {
+        throw new globalThis.Error("value provided for field message.live of type int64 too large");
+      }
+      writer.uint32(32).int64(message.live);
+    }
+    if (message.failed !== 0n) {
+      if (BigInt.asIntN(64, message.failed) !== message.failed) {
+        throw new globalThis.Error("value provided for field message.failed of type int64 too large");
+      }
+      writer.uint32(40).int64(message.failed);
+    }
+    if (message.lastError !== "") {
+      writer.uint32(50).string(message.lastError);
+    }
+    return writer;
+  },
+
+  decode(input: BinaryReader | Uint8Array, length?: number): Forward {
+    const reader = input instanceof BinaryReader ? input : new BinaryReader(input);
+    const previousRecursionDepth = (reader as any).__tsProtoDecodeDepth ?? 0;
+    if (previousRecursionDepth >= 100) {
+      throw new globalThis.Error("protobuf decode recursion limit exceeded");
+    }
+    (reader as any).__tsProtoDecodeDepth = previousRecursionDepth + 1;
+    try {
+      const end = length === undefined ? reader.len : reader.pos + length;
+      const message = createBaseForward();
+      while (reader.pos < end) {
+        const tag = reader.uint32();
+        switch (tag >>> 3) {
+          case 1: {
+            if (tag !== 10) {
+              break;
+            }
+
+            message.listenAddr = reader.string();
+            continue;
+          }
+          case 2: {
+            if (tag !== 18) {
+              break;
+            }
+
+            message.target = reader.string();
+            continue;
+          }
+          case 3: {
+            if (tag !== 24) {
+              break;
+            }
+
+            message.opened = reader.int64() as bigint;
+            continue;
+          }
+          case 4: {
+            if (tag !== 32) {
+              break;
+            }
+
+            message.live = reader.int64() as bigint;
+            continue;
+          }
+          case 5: {
+            if (tag !== 40) {
+              break;
+            }
+
+            message.failed = reader.int64() as bigint;
+            continue;
+          }
+          case 6: {
+            if (tag !== 50) {
+              break;
+            }
+
+            message.lastError = reader.string();
+            continue;
+          }
+        }
+        if ((tag & 7) === 4 || tag === 0) {
+          break;
+        }
+        reader.skip(tag & 7);
+      }
+      return message;
+    } finally {
+      (reader as any).__tsProtoDecodeDepth = previousRecursionDepth;
+    }
+  },
+
+  fromJSON(object: any): Forward {
+    return {
+      listenAddr: isSet(object.listenAddr)
+        ? globalThis.String(object.listenAddr)
+        : isSet(object.listen_addr)
+        ? globalThis.String(object.listen_addr)
+        : "",
+      target: isSet(object.target) ? globalThis.String(object.target) : "",
+      opened: isSet(object.opened) ? BigInt(object.opened) : 0n,
+      live: isSet(object.live) ? BigInt(object.live) : 0n,
+      failed: isSet(object.failed) ? BigInt(object.failed) : 0n,
+      lastError: isSet(object.lastError)
+        ? globalThis.String(object.lastError)
+        : isSet(object.last_error)
+        ? globalThis.String(object.last_error)
+        : "",
+    };
+  },
+
+  toJSON(message: Forward): unknown {
+    const obj: any = {};
+    if (message.listenAddr !== "") {
+      obj.listenAddr = message.listenAddr;
+    }
+    if (message.target !== "") {
+      obj.target = message.target;
+    }
+    if (message.opened !== 0n) {
+      obj.opened = message.opened.toString();
+    }
+    if (message.live !== 0n) {
+      obj.live = message.live.toString();
+    }
+    if (message.failed !== 0n) {
+      obj.failed = message.failed.toString();
+    }
+    if (message.lastError !== "") {
+      obj.lastError = message.lastError;
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<Forward>, I>>(base?: I): Forward {
+    return Forward.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<Forward>, I>>(object: I): Forward {
+    const message = createBaseForward();
+    message.listenAddr = object.listenAddr ?? "";
+    message.target = object.target ?? "";
+    message.opened = (object.opened !== undefined && object.opened !== null) ? BigInt(object.opened) : 0n;
+    message.live = (object.live !== undefined && object.live !== null) ? BigInt(object.live) : 0n;
+    message.failed = (object.failed !== undefined && object.failed !== null) ? BigInt(object.failed) : 0n;
+    message.lastError = object.lastError ?? "";
     return message;
   },
 };

@@ -12,6 +12,7 @@ import {
 } from '../auth/decorators';
 import type { ConfluxNodeService } from '../conflux-node/conflux-node.service';
 import type { RealmService } from '../realm/realm.service';
+import { AdminNodeClient } from './admin-node.client';
 import type { AdminNodeService } from './admin-node.service';
 import { joinFlows, type FlowsService } from './flows.service';
 import { answerOf, type InBandTelemetry } from './in-band.telemetry';
@@ -92,7 +93,11 @@ describe('the history catalogue', () => {
       'anchor_data_buckets',
       'anchor_data_objects',
       'anchor_data_shards',
+      'anchor_data_max_bytes',
       'anchor_data_stored_bytes',
+      'anchor_data_available_bytes',
+      'anchor_data_disk_free_bytes',
+      'anchor_data_disk_total_bytes',
       'anchor_data_active_streams',
       'anchor_host_defense_hits_total',
       'anchor_host_defense_rate_limited_total',
@@ -102,11 +107,32 @@ describe('the history catalogue', () => {
     ]) {
       expect(allQueries).toContain(metric);
     }
+    const queriedNames = new Set<string>(
+      (allQueries.match(/anchor_[a-z0-9_]+(?=\{)/g) ?? []).map((n: string) =>
+        n.replace(/_(sum|count)$/, ''),
+      ),
+    );
+    const dataNames = [...queriedNames].filter((n) =>
+      n.startsWith('anchor_data_'),
+    );
+    expect(dataNames).toHaveLength(16);
+    expect(queriedNames.size).toBe(114);
     expect(GROUPS).toContain('Orders');
     expect(GROUPS).not.toContain('Orders & knowledge');
     expect(GROUPS).toContain('Policy');
     expect(GROUPS).toContain('Data');
     expect(GROUPS).toContain('Host defense');
+  });
+});
+
+describe('AdminNodeClient forwarding RPC wrappers', () => {
+  it('exposes startForward and stopForward methods', () => {
+    const proto = AdminNodeClient.prototype as unknown as Record<
+      string,
+      unknown
+    >;
+    expect(typeof proto.startForward).toBe('function');
+    expect(typeof proto.stopForward).toBe('function');
   });
 });
 

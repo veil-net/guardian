@@ -23,6 +23,7 @@ import {
 import {
   CryptoGatePolicySpec,
   DNSPolicySpec,
+  Forward,
   Peer,
   RateLimitPolicySpec,
   Reachability,
@@ -953,6 +954,26 @@ export interface StopReverseProxyRequest {
 }
 
 export interface StopReverseProxyResponse {
+}
+
+export interface StartForwardRequest {
+  /** ListenAddr is the host loopback ip:port to bind (port 0 selects an ephemeral OS port). */
+  listenAddr: string;
+  /** Target is the overlay ip:port to dial for each accepted connection. */
+  target: string;
+}
+
+export interface StartForwardResponse {
+  /** Forward is the active forwarder, including its resolved listen_addr. */
+  forward?: Forward | undefined;
+}
+
+export interface StopForwardRequest {
+  /** ListenAddr is the resolved loopback ip:port of the forwarder to stop. */
+  listenAddr: string;
+}
+
+export interface StopForwardResponse {
 }
 
 export interface SetRealmCredRequest {
@@ -4677,6 +4698,289 @@ export const StopReverseProxyResponse: MessageFns<StopReverseProxyResponse> = {
   },
   fromPartial<I extends Exact<DeepPartial<StopReverseProxyResponse>, I>>(_: I): StopReverseProxyResponse {
     const message = createBaseStopReverseProxyResponse();
+    return message;
+  },
+};
+
+function createBaseStartForwardRequest(): StartForwardRequest {
+  return { listenAddr: "", target: "" };
+}
+
+export const StartForwardRequest: MessageFns<StartForwardRequest> = {
+  encode(message: StartForwardRequest, writer: BinaryWriter = new BinaryWriter()): BinaryWriter {
+    if (message.listenAddr !== "") {
+      writer.uint32(10).string(message.listenAddr);
+    }
+    if (message.target !== "") {
+      writer.uint32(18).string(message.target);
+    }
+    return writer;
+  },
+
+  decode(input: BinaryReader | Uint8Array, length?: number): StartForwardRequest {
+    const reader = input instanceof BinaryReader ? input : new BinaryReader(input);
+    const previousRecursionDepth = (reader as any).__tsProtoDecodeDepth ?? 0;
+    if (previousRecursionDepth >= 100) {
+      throw new globalThis.Error("protobuf decode recursion limit exceeded");
+    }
+    (reader as any).__tsProtoDecodeDepth = previousRecursionDepth + 1;
+    try {
+      const end = length === undefined ? reader.len : reader.pos + length;
+      const message = createBaseStartForwardRequest();
+      while (reader.pos < end) {
+        const tag = reader.uint32();
+        switch (tag >>> 3) {
+          case 1: {
+            if (tag !== 10) {
+              break;
+            }
+
+            message.listenAddr = reader.string();
+            continue;
+          }
+          case 2: {
+            if (tag !== 18) {
+              break;
+            }
+
+            message.target = reader.string();
+            continue;
+          }
+        }
+        if ((tag & 7) === 4 || tag === 0) {
+          break;
+        }
+        reader.skip(tag & 7);
+      }
+      return message;
+    } finally {
+      (reader as any).__tsProtoDecodeDepth = previousRecursionDepth;
+    }
+  },
+
+  fromJSON(object: any): StartForwardRequest {
+    return {
+      listenAddr: isSet(object.listenAddr)
+        ? globalThis.String(object.listenAddr)
+        : isSet(object.listen_addr)
+        ? globalThis.String(object.listen_addr)
+        : "",
+      target: isSet(object.target) ? globalThis.String(object.target) : "",
+    };
+  },
+
+  toJSON(message: StartForwardRequest): unknown {
+    const obj: any = {};
+    if (message.listenAddr !== "") {
+      obj.listenAddr = message.listenAddr;
+    }
+    if (message.target !== "") {
+      obj.target = message.target;
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<StartForwardRequest>, I>>(base?: I): StartForwardRequest {
+    return StartForwardRequest.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<StartForwardRequest>, I>>(object: I): StartForwardRequest {
+    const message = createBaseStartForwardRequest();
+    message.listenAddr = object.listenAddr ?? "";
+    message.target = object.target ?? "";
+    return message;
+  },
+};
+
+function createBaseStartForwardResponse(): StartForwardResponse {
+  return { forward: undefined };
+}
+
+export const StartForwardResponse: MessageFns<StartForwardResponse> = {
+  encode(message: StartForwardResponse, writer: BinaryWriter = new BinaryWriter()): BinaryWriter {
+    if (message.forward !== undefined) {
+      Forward.encode(message.forward, writer.uint32(10).fork()).join();
+    }
+    return writer;
+  },
+
+  decode(input: BinaryReader | Uint8Array, length?: number): StartForwardResponse {
+    const reader = input instanceof BinaryReader ? input : new BinaryReader(input);
+    const previousRecursionDepth = (reader as any).__tsProtoDecodeDepth ?? 0;
+    if (previousRecursionDepth >= 100) {
+      throw new globalThis.Error("protobuf decode recursion limit exceeded");
+    }
+    (reader as any).__tsProtoDecodeDepth = previousRecursionDepth + 1;
+    try {
+      const end = length === undefined ? reader.len : reader.pos + length;
+      const message = createBaseStartForwardResponse();
+      while (reader.pos < end) {
+        const tag = reader.uint32();
+        switch (tag >>> 3) {
+          case 1: {
+            if (tag !== 10) {
+              break;
+            }
+
+            message.forward = Forward.decode(reader, reader.uint32());
+            continue;
+          }
+        }
+        if ((tag & 7) === 4 || tag === 0) {
+          break;
+        }
+        reader.skip(tag & 7);
+      }
+      return message;
+    } finally {
+      (reader as any).__tsProtoDecodeDepth = previousRecursionDepth;
+    }
+  },
+
+  fromJSON(object: any): StartForwardResponse {
+    return { forward: isSet(object.forward) ? Forward.fromJSON(object.forward) : undefined };
+  },
+
+  toJSON(message: StartForwardResponse): unknown {
+    const obj: any = {};
+    if (message.forward !== undefined) {
+      obj.forward = Forward.toJSON(message.forward);
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<StartForwardResponse>, I>>(base?: I): StartForwardResponse {
+    return StartForwardResponse.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<StartForwardResponse>, I>>(object: I): StartForwardResponse {
+    const message = createBaseStartForwardResponse();
+    message.forward = (object.forward !== undefined && object.forward !== null)
+      ? Forward.fromPartial(object.forward)
+      : undefined;
+    return message;
+  },
+};
+
+function createBaseStopForwardRequest(): StopForwardRequest {
+  return { listenAddr: "" };
+}
+
+export const StopForwardRequest: MessageFns<StopForwardRequest> = {
+  encode(message: StopForwardRequest, writer: BinaryWriter = new BinaryWriter()): BinaryWriter {
+    if (message.listenAddr !== "") {
+      writer.uint32(10).string(message.listenAddr);
+    }
+    return writer;
+  },
+
+  decode(input: BinaryReader | Uint8Array, length?: number): StopForwardRequest {
+    const reader = input instanceof BinaryReader ? input : new BinaryReader(input);
+    const previousRecursionDepth = (reader as any).__tsProtoDecodeDepth ?? 0;
+    if (previousRecursionDepth >= 100) {
+      throw new globalThis.Error("protobuf decode recursion limit exceeded");
+    }
+    (reader as any).__tsProtoDecodeDepth = previousRecursionDepth + 1;
+    try {
+      const end = length === undefined ? reader.len : reader.pos + length;
+      const message = createBaseStopForwardRequest();
+      while (reader.pos < end) {
+        const tag = reader.uint32();
+        switch (tag >>> 3) {
+          case 1: {
+            if (tag !== 10) {
+              break;
+            }
+
+            message.listenAddr = reader.string();
+            continue;
+          }
+        }
+        if ((tag & 7) === 4 || tag === 0) {
+          break;
+        }
+        reader.skip(tag & 7);
+      }
+      return message;
+    } finally {
+      (reader as any).__tsProtoDecodeDepth = previousRecursionDepth;
+    }
+  },
+
+  fromJSON(object: any): StopForwardRequest {
+    return {
+      listenAddr: isSet(object.listenAddr)
+        ? globalThis.String(object.listenAddr)
+        : isSet(object.listen_addr)
+        ? globalThis.String(object.listen_addr)
+        : "",
+    };
+  },
+
+  toJSON(message: StopForwardRequest): unknown {
+    const obj: any = {};
+    if (message.listenAddr !== "") {
+      obj.listenAddr = message.listenAddr;
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<StopForwardRequest>, I>>(base?: I): StopForwardRequest {
+    return StopForwardRequest.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<StopForwardRequest>, I>>(object: I): StopForwardRequest {
+    const message = createBaseStopForwardRequest();
+    message.listenAddr = object.listenAddr ?? "";
+    return message;
+  },
+};
+
+function createBaseStopForwardResponse(): StopForwardResponse {
+  return {};
+}
+
+export const StopForwardResponse: MessageFns<StopForwardResponse> = {
+  encode(_: StopForwardResponse, writer: BinaryWriter = new BinaryWriter()): BinaryWriter {
+    return writer;
+  },
+
+  decode(input: BinaryReader | Uint8Array, length?: number): StopForwardResponse {
+    const reader = input instanceof BinaryReader ? input : new BinaryReader(input);
+    const previousRecursionDepth = (reader as any).__tsProtoDecodeDepth ?? 0;
+    if (previousRecursionDepth >= 100) {
+      throw new globalThis.Error("protobuf decode recursion limit exceeded");
+    }
+    (reader as any).__tsProtoDecodeDepth = previousRecursionDepth + 1;
+    try {
+      const end = length === undefined ? reader.len : reader.pos + length;
+      const message = createBaseStopForwardResponse();
+      while (reader.pos < end) {
+        const tag = reader.uint32();
+        switch (tag >>> 3) {
+        }
+        if ((tag & 7) === 4 || tag === 0) {
+          break;
+        }
+        reader.skip(tag & 7);
+      }
+      return message;
+    } finally {
+      (reader as any).__tsProtoDecodeDepth = previousRecursionDepth;
+    }
+  },
+
+  fromJSON(_: any): StopForwardResponse {
+    return {};
+  },
+
+  toJSON(_: StopForwardResponse): unknown {
+    const obj: any = {};
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<StopForwardResponse>, I>>(base?: I): StopForwardResponse {
+    return StopForwardResponse.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<StopForwardResponse>, I>>(_: I): StopForwardResponse {
+    const message = createBaseStopForwardResponse();
     return message;
   },
 };
@@ -18676,6 +18980,35 @@ export const NodeService = {
     responseDeserialize: (value: Buffer): StopReverseProxyResponse => StopReverseProxyResponse.decode(value),
   },
   /**
+   * StartForward binds a local loopback TCP port and forwards connections out to an overlay
+   * target address over the anchor's userspace stack. Refused with
+   * REASON_FORWARD_NEEDS_USERSPACE in TUN mode and FAILED_PRECONDITION in gateway mode.
+   * Unlike StartReverseProxy, does not require CapProtect.
+   */
+  startForward: {
+    path: "/anchor.v1.Node/StartForward" as const,
+    requestStream: false as const,
+    responseStream: false as const,
+    requestSerialize: (value: StartForwardRequest): Buffer => Buffer.from(StartForwardRequest.encode(value).finish()),
+    requestDeserialize: (value: Buffer): StartForwardRequest => StartForwardRequest.decode(value),
+    responseSerialize: (value: StartForwardResponse): Buffer =>
+      Buffer.from(StartForwardResponse.encode(value).finish()),
+    responseDeserialize: (value: Buffer): StartForwardResponse => StartForwardResponse.decode(value),
+  },
+  /**
+   * StopForward closes the local loopback TCP forwarder on listen_addr. Returns NOT_FOUND
+   * when no forwarder holds that address.
+   */
+  stopForward: {
+    path: "/anchor.v1.Node/StopForward" as const,
+    requestStream: false as const,
+    responseStream: false as const,
+    requestSerialize: (value: StopForwardRequest): Buffer => Buffer.from(StopForwardRequest.encode(value).finish()),
+    requestDeserialize: (value: Buffer): StopForwardRequest => StopForwardRequest.decode(value),
+    responseSerialize: (value: StopForwardResponse): Buffer => Buffer.from(StopForwardResponse.encode(value).finish()),
+    responseDeserialize: (value: Buffer): StopForwardResponse => StopForwardResponse.decode(value),
+  },
+  /**
    * OfferRealmLinks installs renewed realm delegations into the running anchor.
    *
    * The other half of a renewal: RenewRealmLink signs one link, this puts it into a node.
@@ -19359,6 +19692,18 @@ export interface NodeServer extends UntypedServiceImplementation {
    * stop succeeded.
    */
   stopReverseProxy: handleUnaryCall<StopReverseProxyRequest, StopReverseProxyResponse>;
+  /**
+   * StartForward binds a local loopback TCP port and forwards connections out to an overlay
+   * target address over the anchor's userspace stack. Refused with
+   * REASON_FORWARD_NEEDS_USERSPACE in TUN mode and FAILED_PRECONDITION in gateway mode.
+   * Unlike StartReverseProxy, does not require CapProtect.
+   */
+  startForward: handleUnaryCall<StartForwardRequest, StartForwardResponse>;
+  /**
+   * StopForward closes the local loopback TCP forwarder on listen_addr. Returns NOT_FOUND
+   * when no forwarder holds that address.
+   */
+  stopForward: handleUnaryCall<StopForwardRequest, StopForwardResponse>;
   /**
    * OfferRealmLinks installs renewed realm delegations into the running anchor.
    *
@@ -20077,6 +20422,46 @@ export interface NodeClient extends Client {
     metadata: Metadata,
     options: Partial<CallOptions>,
     callback: (error: ServiceError | null, response: StopReverseProxyResponse) => void,
+  ): ClientUnaryCall;
+  /**
+   * StartForward binds a local loopback TCP port and forwards connections out to an overlay
+   * target address over the anchor's userspace stack. Refused with
+   * REASON_FORWARD_NEEDS_USERSPACE in TUN mode and FAILED_PRECONDITION in gateway mode.
+   * Unlike StartReverseProxy, does not require CapProtect.
+   */
+  startForward(
+    request: StartForwardRequest,
+    callback: (error: ServiceError | null, response: StartForwardResponse) => void,
+  ): ClientUnaryCall;
+  startForward(
+    request: StartForwardRequest,
+    metadata: Metadata,
+    callback: (error: ServiceError | null, response: StartForwardResponse) => void,
+  ): ClientUnaryCall;
+  startForward(
+    request: StartForwardRequest,
+    metadata: Metadata,
+    options: Partial<CallOptions>,
+    callback: (error: ServiceError | null, response: StartForwardResponse) => void,
+  ): ClientUnaryCall;
+  /**
+   * StopForward closes the local loopback TCP forwarder on listen_addr. Returns NOT_FOUND
+   * when no forwarder holds that address.
+   */
+  stopForward(
+    request: StopForwardRequest,
+    callback: (error: ServiceError | null, response: StopForwardResponse) => void,
+  ): ClientUnaryCall;
+  stopForward(
+    request: StopForwardRequest,
+    metadata: Metadata,
+    callback: (error: ServiceError | null, response: StopForwardResponse) => void,
+  ): ClientUnaryCall;
+  stopForward(
+    request: StopForwardRequest,
+    metadata: Metadata,
+    options: Partial<CallOptions>,
+    callback: (error: ServiceError | null, response: StopForwardResponse) => void,
   ): ClientUnaryCall;
   /**
    * OfferRealmLinks installs renewed realm delegations into the running anchor.

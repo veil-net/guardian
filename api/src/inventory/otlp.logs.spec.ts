@@ -1010,6 +1010,36 @@ describe('observedFlows', () => {
         shardIndex: null,
       });
     });
+
+    it('parses DELETE_BUCKET and HEAD_BUCKET operations cleanly', () => {
+      const time = Date.UTC(2026, 11, 29, 12, 0, 0);
+      const batch = observedFlows(
+        exportLogs(NODE, [
+          dataOpRecord(
+            {
+              [`${D}op`]: 'DELETE_BUCKET',
+              [`${D}outcome`]: 'ok',
+              [`${D}object_id`]: '',
+            },
+            { time },
+          ),
+          dataOpRecord(
+            {
+              [`${D}op`]: 'HEAD_BUCKET',
+              [`${D}outcome`]: 'ok',
+              [`${D}object_id`]: '',
+            },
+            { time: time + 1000 },
+          ),
+        ]),
+      );
+      expect(batch.skipped).toBe(0);
+      expect(batch.dataOps.map((r) => r.op)).toEqual([
+        'DELETE_BUCKET',
+        'HEAD_BUCKET',
+      ]);
+      expect(batch.dataOps[0].dedupeKey).not.toBe(batch.dataOps[1].dedupeKey);
+    });
   });
 
   it('refuses a body that is not an ExportLogsServiceRequest at all', () => {

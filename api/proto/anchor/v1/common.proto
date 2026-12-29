@@ -113,8 +113,8 @@ enum Reason {
   // which. A rule, not a fault. PERMISSION_DENIED.
   REASON_ORDER_REFUSED = 8;
 
-  // The message is past the limit, or the protocol name is. Refused before anything
-  // was dialled, and only the calling program can fix either. INVALID_ARGUMENT.
+  // The message or DataNode object is past its configured limit (max_object_bytes for
+  // DataNode PutObject), or the protocol name is too long. INVALID_ARGUMENT.
   REASON_MESSAGE_TOO_LARGE = 9;
   REASON_PROTOCOL_NAME_TOO_LONG = 10;
 
@@ -290,6 +290,15 @@ enum Reason {
   // policy entry. PERMISSION_DENIED. The message names which rule held (missing policy
   // capability, target outside this realm, or no live entry to delete/revoke).
   REASON_POLICY_REFUSED = 45;
+
+  // The DataNode local store quota or underlying filesystem free space cannot accept
+  // the write. RESOURCE_EXHAUSTED.
+  REASON_INSUFFICIENT_STORAGE = 46;
+
+  // ForwardNeedsUserspace: a local-to-overlay TCP port forward was asked for on an anchor
+  // running with a TUN, where gVisor does not hold the overlay address. Dial the overlay
+  // address directly from host sockets instead. FAILED_PRECONDITION.
+  REASON_FORWARD_NEEDS_USERSPACE = 47;
 }
 
 // Peer is what this anchor knows about another member of its realm.
@@ -507,6 +516,27 @@ message ReverseProxy {
 
   // Denied counts connections or datagrams rejected by this proxy's ACL or identity check.
   int64 denied = 14;
+}
+
+// Forward is one local loopback TCP port forwarding connections out to an overlay target.
+//
+// The mirror of ReverseProxy: the anchor listens on host loopback and dials out over its
+// userspace gVisor stack to an overlay IPv6 or IPv4 address.
+message Forward {
+  // ListenAddr is the resolved loopback address and port the forwarder is listening on.
+  string listen_addr = 1;
+
+  // Target is the overlay ip:port each accepted connection is dialled to.
+  string target = 2;
+
+  // Opened, Live and Failed count connections accepted on loopback, currently held,
+  // and those whose overlay dial failed.
+  int64 opened = 3;
+  int64 live = 4;
+  int64 failed = 5;
+
+  // LastError is why the most recent dial or accept failed, empty when none has.
+  string last_error = 6;
 }
 
 // RateLimitPolicySpec configures per-AnchorID L3 ingress token-bucket rate limits. Zero rates

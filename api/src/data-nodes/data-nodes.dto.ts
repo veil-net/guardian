@@ -44,6 +44,26 @@ export const MAX_DATA_ACL_SPEC_BYTES = 96 * 1024;
 export const DATA_OPS = ['get', 'put', 'delete', 'list', 'admin'] as const;
 export type DataOpKind = (typeof DATA_OPS)[number];
 
+/** Audit event op names emitted by anchor DataNode (`anchor.data.op`). */
+export const DATA_AUDIT_OPS = [
+  'CREATE_BUCKET',
+  'DELETE_BUCKET',
+  'HEAD_BUCKET',
+  'PUT',
+  'GET',
+  'HEAD',
+  'DELETE',
+  'LIST',
+  'KEY_ROTATE',
+  'ACL_CHANGE',
+  'SHARD_GC',
+  'SHARD_REPAIR',
+  'BITROT_DETECTED',
+  'CANARY_HIT',
+  'AUTH_REFUSED',
+] as const;
+export type DataAuditOp = (typeof DATA_AUDIT_OPS)[number];
+
 export const DATA_OP_MASK: Record<DataOpKind, number> = {
   get: 1 << 0,
   put: 1 << 1,
@@ -604,9 +624,8 @@ export class DataAuditQueryDto {
   bucket?: string;
 
   @IsOptional()
-  @IsString()
-  @Length(1, 64)
-  op?: string;
+  @IsIn(DATA_AUDIT_OPS)
+  op?: DataAuditOp;
 
   @IsOptional()
   @IsString()
@@ -721,7 +740,11 @@ export interface DataClusterHealthView {
     buckets: number | null;
     objects: number | null;
     shards: number | null;
+    maxBytes: number | null;
     storedBytes: number | null;
+    availableBytes: number | null;
+    diskFreeBytes: number | null;
+    diskTotalBytes: number | null;
     activeStreams: number | null;
   };
   activeFreezes: number;

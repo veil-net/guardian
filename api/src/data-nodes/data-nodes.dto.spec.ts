@@ -2,6 +2,8 @@ import { requestPipe } from '../common/dto';
 import {
   CreateDataAclDto,
   CreateDataFreezeDto,
+  DATA_AUDIT_OPS,
+  DataAuditQueryDto,
   parseDataOps,
   SimulateDataAclDto,
   toDataAclView,
@@ -343,6 +345,22 @@ describe('data-nodes DTO validation', () => {
       pipe.transform(
         { bucket: 'backups', suspect: 12345, reason: 'hold' },
         { type: 'body', metatype: CreateDataFreezeDto },
+      ),
+    ).rejects.toThrow();
+
+    expect(DATA_AUDIT_OPS).toEqual(
+      expect.arrayContaining(['DELETE_BUCKET', 'HEAD_BUCKET']),
+    );
+
+    for (const op of ['DELETE_BUCKET', 'HEAD_BUCKET']) {
+      await expect(
+        pipe.transform({ op }, { type: 'query', metatype: DataAuditQueryDto }),
+      ).resolves.toMatchObject({ op });
+    }
+    await expect(
+      pipe.transform(
+        { op: 'NOT_A_REAL_OP' },
+        { type: 'query', metatype: DataAuditQueryDto },
       ),
     ).rejects.toThrow();
   });

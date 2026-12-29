@@ -11,7 +11,7 @@ import type { Database } from '../database/database.module';
 import type { AdminNodeService } from '../observability/admin-node.service';
 import type { PrometheusClient } from '../observability/prometheus.client';
 import type { ControlEventsService } from '../realm-control/control-events.service';
-import type { DataAclSpec } from './data-nodes.dto';
+import { DATA_AUDIT_OPS, type DataAclSpec } from './data-nodes.dto';
 import { DataNodesService, evaluateDataAccess } from './data-nodes.service';
 
 const REALM_ID = '22222222-2222-4222-8222-222222222222';
@@ -680,5 +680,83 @@ describe('DataNodesService freeze RBAC and TTL rules', () => {
     expect(publishDataAcl).toHaveBeenCalledTimes(1);
     expect(aclRow.status).toBe('active');
     expect(aclRow.updatedAt).toEqual(tConcurrent);
+  });
+});
+
+describe('DataNodesService clusterHealth capacity metrics and audit ops', () => {
+  it('queries maxBytes, availableBytes, diskFreeBytes, and diskTotalBytes from Prometheus', async () => {
+    const NODE_ID = '44444444-4444-4444-8444-444444444444';
+    const values: Record<string, number> = {
+      anchor_data_max_bytes: 100_000,
+      anchor_data_stored_bytes: 25_000,
+      anchor_data_available_bytes: 75_000,
+      anchor_data_disk_free_bytes: 500_000,
+      anchor_data_disk_total_bytes: 1_000_000,
+    };
+    const instant = jest.fn((expr: string) => {
+      const m = expr.match(/sum\((anchor_data_[a-z_]+)\{/);
+      const name = m?.[1] ?? '';
+      return Promise.resolve(
+        name in values ? [{ labels: {}, value: values[name] }] : [],
+      );
+    });
+    let selectCall = 0;
+    const db = {
+      select: () => ({
+        from: () => ({
+          where: () => {
+            selectCall += 1;
+            if (selectCall === 1) {
+              return {
+                orderBy: () =>
+                  Promise.resolve([
+                    {
+                      id: NODE_ID,
+                      realmId: REALM_ID,
+                      name: 'storage-1',
+                      anchorId: PEER,
+                      role: 'member',
+                      dataNode: true,
+                      dataZone: 'eu-west',
+                      dataS3Endpoint: 'http://127.0.0.1:9000',
+                      status: 'active',
+                    },
+                  ]),
+              };
+            }
+            if (selectCall === 4) {
+              return { groupBy: () => Promise.resolve([]) };
+            }
+            return Promise.resolve([]);
+          },
+        }),
+      }),
+    } as unknown as Database;
+    const prometheus = {
+      configured: () => true,
+      instant,
+    } as unknown as PrometheusClient;
+
+    const svc = new DataNodesService(
+      db,
+      {} as AdminNodeService,
+      {} as ControlEventsService,
+      prometheus,
+    );
+    const health = await svc.clusterHealth([REALM_ID]);
+    expect(health.prometheus).toBe('ok');
+    expect(health.metrics).toMatchObject({
+      maxBytes: 100_000,
+      storedBytes: 25_000,
+      availableBytes: 75_000,
+      diskFreeBytes: 500_000,
+      diskTotalBytes: 1_000_000,
+    });
+  });
+
+  it('includes DELETE_BUCKET and HEAD_BUCKET in DATA_AUDIT_OPS', () => {
+    expect(DATA_AUDIT_OPS).toEqual(
+      expect.arrayContaining(['DELETE_BUCKET', 'HEAD_BUCKET']),
+    );
   });
 });

@@ -212,6 +212,16 @@ service Node {
   // stop succeeded.
   rpc StopReverseProxy(StopReverseProxyRequest) returns (StopReverseProxyResponse);
 
+  // StartForward binds a local loopback TCP port and forwards connections out to an overlay
+  // target address over the anchor's userspace stack. Refused with
+  // REASON_FORWARD_NEEDS_USERSPACE in TUN mode and FAILED_PRECONDITION in gateway mode.
+  // Unlike StartReverseProxy, does not require CapProtect.
+  rpc StartForward(StartForwardRequest) returns (StartForwardResponse);
+
+  // StopForward closes the local loopback TCP forwarder on listen_addr. Returns NOT_FOUND
+  // when no forwarder holds that address.
+  rpc StopForward(StopForwardRequest) returns (StopForwardResponse);
+
   // OfferRealmLinks installs renewed realm delegations into the running anchor.
   //
   // The other half of a renewal: RenewRealmLink signs one link, this puts it into a node.
@@ -717,6 +727,26 @@ message StopReverseProxyRequest {
 }
 
 message StopReverseProxyResponse {}
+
+message StartForwardRequest {
+  // ListenAddr is the host loopback ip:port to bind (port 0 selects an ephemeral OS port).
+  string listen_addr = 1;
+
+  // Target is the overlay ip:port to dial for each accepted connection.
+  string target = 2;
+}
+
+message StartForwardResponse {
+  // Forward is the active forwarder, including its resolved listen_addr.
+  Forward forward = 1;
+}
+
+message StopForwardRequest {
+  // ListenAddr is the resolved loopback ip:port of the forwarder to stop.
+  string listen_addr = 1;
+}
+
+message StopForwardResponse {}
 
 message SetRealmCredRequest {
   // Cred is the renewed credential chain: a path for the daemon to open, or the bytes
