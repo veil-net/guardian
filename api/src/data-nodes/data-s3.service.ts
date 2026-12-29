@@ -41,7 +41,7 @@ import { ConfluxNodeService } from '../conflux-node/conflux-node.service';
 import { sealedAt } from '../crypto/seal';
 import { SealService } from '../crypto/seal.service';
 import { DRIZZLE, type Database } from '../database/database.module';
-import { dataBuckets, nodes } from '../database/schema';
+import { dataBuckets, guardian, nodes, type GuardianRow } from '../database/schema';
 import { GuardianService } from '../guardian/guardian.service';
 import { AdminNodeClient } from '../observability/admin-node.client';
 import { inline } from '../realm/realm.chain';
@@ -89,6 +89,7 @@ export interface S3BridgeOpenInput {
   anchorId: string;
   targetAddr: string;
   taints: string[];
+  guardian?: GuardianRow | null;
 }
 
 export interface S3BridgeFactory {
@@ -401,7 +402,9 @@ export function createDefaultS3BridgeFactory(deps: {
       try {
         const [realm, guardianRow, identity] = await Promise.all([
           deps.realms.findActive(input.realmId),
-          deps.guardian.row(),
+          input.guardian
+            ? Promise.resolve(input.guardian)
+            : deps.guardian.row(),
           deps.anchorClient.generateIdentity(),
         ]);
         const [{ bootstrap, fallbackPeers }, cred] = await Promise.all([
@@ -476,13 +479,14 @@ export function createDefaultS3BridgeFactory(deps: {
 export class DataS3Service implements OnModuleInit, OnApplicationShutdown {
   private readonly logger = new Logger(DataS3Service.name);
   private readonly sessions = new Map<string, ActiveSession>();
+  private inflightOpens = 0;
+  private shuttingDown = false;
   private sweepTimer?: NodeJS.Timeout;
 
   constructor(
     @Inject(DRIZZLE) private readonly db: Database,
     private readonly sealer: SealService,
     private readonly dataNodes: DataNodesService,
-    private readonly realms: RealmService,
     private readonly confluxNodes: ConfluxNodeService,
     @Inject(DATA_S3_BRIDGE_FACTORY)
     private readonly bridgeFactory: S3BridgeFactory,
@@ -496,6 +500,7 @@ export class DataS3Service implements OnModuleInit, OnApplicationShutdown {
   }
 
   async onApplicationShutdown(): Promise<void> {
+    this.shuttingDown = true;
     if (this.sweepTimer) {
       clearInterval(this.sweepTimer);
       this.sweepTimer = undefined;
@@ -523,11 +528,11 @@ export class DataS3Service implements OnModuleInit, OnApplicationShutdown {
     session.secretAccessKey.fill(0);
     await session.bridge.close().catch((err) => {
       this.logger.warn(
-        `Error tearing down S3 bridge session ${session.sessionId}: ${err instanceof Error ? err.message : String(err)}`,
+        `Error tearing down S3 bridge session ${session.sessionId.slice(0, 8)}: ${err instanceof Error ? err.message : String(err)}`,
       );
     });
     this.logger.log(
-      `Closed data S3 session ${session.sessionId} for node ${session.nodeId} (accessKeyId=${session.accessKeyId})`,
+      `Closed data S3 session ${session.sessionId.slice(0, 8)} for node ${session.nodeId} (accessKeyId=${session.accessKeyId})`,
     );
   }
 
@@ -583,25 +588,32 @@ export class DataS3Service implements OnModuleInit, OnApplicationShutdown {
       if (tErr) throw new BadRequestException(tErr);
     }
 
-    const [node] = await this.db
-      .select({
-        id: nodes.id,
-        realmId: nodes.realmId,
-        anchorId: nodes.anchorId,
-        status: nodes.status,
-        dataNode: nodes.dataNode,
-        dataS3Endpoint: nodes.dataS3Endpoint,
-        address: nodes.address,
-        taints: nodes.taints,
-        taintGrant: nodes.taintGrant,
-        taintsMovedAt: nodes.taintsMovedAt,
-        taintsMovedBy: nodes.taintsMovedBy,
-        dataS3AccessKeyId: nodes.dataS3AccessKeyId,
-        dataS3SecretSealed: nodes.dataS3SecretSealed,
-      })
-      .from(nodes)
-      .where(and(eq(nodes.realmId, realmId), eq(nodes.id, dto.nodeId)))
-      .limit(1);
+    if (this.shuttingDown) {
+      throw new ServiceUnavailableException('S3 bridge is shutting down.');
+    }
+
+    const [[node], [guardianRow]] = await Promise.all([
+      this.db
+        .select({
+          id: nodes.id,
+          realmId: nodes.realmId,
+          anchorId: nodes.anchorId,
+          status: nodes.status,
+          dataNode: nodes.dataNode,
+          dataS3Endpoint: nodes.dataS3Endpoint,
+          address: nodes.address,
+          taints: nodes.taints,
+          taintGrant: nodes.taintGrant,
+          taintsMovedAt: nodes.taintsMovedAt,
+          taintsMovedBy: nodes.taintsMovedBy,
+          dataS3AccessKeyId: nodes.dataS3AccessKeyId,
+          dataS3SecretSealed: nodes.dataS3SecretSealed,
+        })
+        .from(nodes)
+        .where(and(eq(nodes.realmId, realmId), eq(nodes.id, dto.nodeId)))
+        .limit(1),
+      this.db.select().from(guardian).limit(1),
+    ]);
 
     if (!node) throw new NotFoundException('Node not found.');
     if (node.status !== 'active') {
@@ -613,8 +625,10 @@ export class DataS3Service implements OnModuleInit, OnApplicationShutdown {
       );
     }
 
-    const genesisHex = await this.realms.genesisOrNull();
-    const overlayIpv6 = overlayIpv6FromGenesisHex(genesisHex, node.anchorId);
+    const overlayIpv6 = overlayIpv6FromGenesisHex(
+      guardianRow?.genesis ?? null,
+      node.anchorId,
+    );
     const targetAddr = resolveS3TargetAddr(
       node.dataS3Endpoint,
       overlayIpv6,
@@ -650,46 +664,52 @@ export class DataS3Service implements OnModuleInit, OnApplicationShutdown {
 
     // Evict expired sessions before enforcing the concurrent cap.
     await this.sweepExpired();
-    if (this.sessions.size >= MAX_S3_SESSIONS) {
+    if (this.shuttingDown) {
+      secretBuf.fill(0);
+      throw new ServiceUnavailableException('S3 bridge is shutting down.');
+    }
+    if (this.sessions.size + this.inflightOpens >= MAX_S3_SESSIONS) {
       secretBuf.fill(0);
       throw new ServiceUnavailableException(
         `Maximum concurrent S3 sessions (${MAX_S3_SESSIONS}) reached. Close an existing session and try again.`,
       );
     }
 
-    let taints: string[];
-    if (dto.taints !== undefined) {
-      taints = [...dto.taints];
-    } else {
-      try {
-        const compartments = this.confluxNodes.compartmentsOf(node);
-        taints = compartments.moved?.taints ?? compartments.commissioned;
-      } catch (err) {
-        this.logger.error(
-          `Could not unseal compartments for node ${node.id}: ${err instanceof Error ? err.message : String(err)}`,
-        );
-        throw new InternalServerErrorException(
-          'This node’s compartments could not be read.',
-        );
-      }
-    }
-
-    let bridge: S3BridgeHandle;
+    // Reserve the slot synchronously before any async open/save work.
+    this.inflightOpens += 1;
+    let bridge: S3BridgeHandle | null = null;
     try {
+      let taints: string[];
+      if (dto.taints !== undefined) {
+        taints = [...dto.taints];
+      } else {
+        try {
+          const compartments = this.confluxNodes.compartmentsOf(node);
+          taints = compartments.moved?.taints ?? compartments.commissioned;
+        } catch (err) {
+          this.logger.error(
+            `Could not unseal compartments for node ${node.id}: ${err instanceof Error ? err.message : String(err)}`,
+          );
+          throw new InternalServerErrorException(
+            'This node’s compartments could not be read.',
+          );
+        }
+      }
+
       bridge = await this.bridgeFactory.open({
         realmId,
         nodeId: node.id,
         anchorId: node.anchorId,
         targetAddr,
         taints,
+        guardian: guardianRow ?? null,
       });
-    } catch (err) {
-      secretBuf.fill(0);
-      throw err;
-    }
 
-    if (dto.save) {
-      try {
+      if (this.shuttingDown) {
+        throw new ServiceUnavailableException('S3 bridge is shutting down.');
+      }
+
+      if (dto.save) {
         await this.dataNodes.saveS3Credentials(
           realmId,
           node.id,
@@ -699,11 +719,17 @@ export class DataS3Service implements OnModuleInit, OnApplicationShutdown {
           },
           actor,
         );
-      } catch (err) {
-        secretBuf.fill(0);
-        await bridge.close().catch(() => undefined);
-        throw err;
       }
+
+      if (this.shuttingDown) {
+        throw new ServiceUnavailableException('S3 bridge is shutting down.');
+      }
+    } catch (err) {
+      secretBuf.fill(0);
+      if (bridge) await bridge.close().catch(() => undefined);
+      throw err;
+    } finally {
+      this.inflightOpens -= 1;
     }
 
     const sessionId = randomBytes(16).toString('hex');
@@ -723,7 +749,7 @@ export class DataS3Service implements OnModuleInit, OnApplicationShutdown {
     });
 
     this.logger.log(
-      `Opened data S3 session ${sessionId} for node ${node.id} (accessKeyId=${accessKeyId}, saved=${Boolean(dto.save)})`,
+      `Opened data S3 session ${sessionId.slice(0, 8)} for node ${node.id} (accessKeyId=${accessKeyId}, saved=${Boolean(dto.save)})`,
     );
 
     return {

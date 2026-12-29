@@ -352,12 +352,16 @@ describe('DataS3Controller + DataS3Service + s3ObjectStreamBody', () => {
   let app: INestApplication;
   let service: DataS3Service;
   let bridgeCloses = 0;
+  let guardianSelectCount = 0;
+  let guardianRowValue: Record<string, unknown> | null = null;
+  let onOpenHook: (() => Promise<void>) | null = null;
   let openCalls: {
     realmId: string;
     nodeId: string;
     anchorId: string;
     targetAddr: string;
     taints: string[];
+    guardian?: unknown;
   }[] = [];
   let saveS3Credentials: jest.Mock;
   let nodeRow: Record<string, unknown>;
@@ -377,6 +381,9 @@ describe('DataS3Controller + DataS3Service + s3ObjectStreamBody', () => {
 
   beforeEach(async () => {
     bridgeCloses = 0;
+    guardianSelectCount = 0;
+    guardianRowValue = { genesis: 'ab'.repeat(2592), severedAt: null };
+    onOpenHook = null;
     openCalls = [];
     mockS3.requests.length = 0;
     mockS3.objects.clear();
@@ -416,8 +423,10 @@ describe('DataS3Controller + DataS3Service + s3ObjectStreamBody', () => {
             };
           }
           if (table === guardian) {
+            guardianSelectCount += 1;
             return {
-              limit: () => Promise.resolve([]),
+              limit: () =>
+                Promise.resolve(guardianRowValue ? [guardianRowValue] : []),
             };
           }
           if (table === dataBuckets) {
@@ -438,16 +447,17 @@ describe('DataS3Controller + DataS3Service + s3ObjectStreamBody', () => {
     });
 
     const bridgeFactory: S3BridgeFactory = {
-      open: (input) => {
+      open: async (input) => {
         openCalls.push(input);
-        return Promise.resolve({
+        if (onOpenHook) await onOpenHook();
+        return {
           localHost: '127.0.0.1',
           localPort: mockPort,
           close: () => {
             bridgeCloses += 1;
             return Promise.resolve();
           },
-        });
+        };
       },
     };
 
@@ -998,5 +1008,125 @@ describe('DataS3Controller + DataS3Service + s3ObjectStreamBody', () => {
       .send({ nodeId: NODE_ID })
       .expect(500);
     expect(openCalls).toHaveLength(0);
+  });
+
+  it('prevents concurrent MAX_S3_SESSIONS TOCTOU, zeroes secrets on refusal/taintGrant error, handles shutdown mid-open, and queries guardian once', async () => {
+    const actor = { subject: 'admin-sub', username: 'admin', sourceAddr: null };
+
+    // 1. Single guardian SELECT and passed into bridgeFactory.open
+    const first = await service.createSession(
+      REALM_ID,
+      { nodeId: NODE_ID },
+      ADMIN_USER,
+      actor,
+    );
+    expect(guardianSelectCount).toBe(1);
+    expect(openCalls[0].guardian).toEqual(guardianRowValue);
+    await service.closeSession(REALM_ID, first.sessionId, ADMIN_USER);
+
+    // 2. Concurrent MAX_S3_SESSIONS + 4 opens -> exactly MAX_S3_SESSIONS succeed, rest 503
+    openCalls = [];
+    let release!: () => void;
+    const gate = new Promise<void>((r) => {
+      release = r;
+    });
+    onOpenHook = () => gate;
+    const opens = Array.from({ length: MAX_S3_SESSIONS + 4 }, () =>
+      service.createSession(REALM_ID, { nodeId: NODE_ID }, ADMIN_USER, actor),
+    );
+    const settledPromise = Promise.allSettled(opens);
+    await new Promise((r) => setImmediate(r));
+    release();
+    const settled = await settledPromise;
+    const fulfilled = settled.filter((r) => r.status === 'fulfilled');
+    const rejected = settled.filter((r) => r.status === 'rejected');
+    expect(fulfilled).toHaveLength(MAX_S3_SESSIONS);
+    expect(rejected).toHaveLength(4);
+    for (const r of rejected) {
+      expect((r.reason as { getStatus?: () => number }).getStatus?.()).toBe(
+        503,
+      );
+    }
+
+    // 3. (MAX_S3_SESSIONS + 1)-th refusal zeroes secretBuf
+    onOpenHook = null;
+    const origOpen = sealer.open.bind(sealer);
+    const capturedBufs: Buffer[] = [];
+    const openSpy = jest
+      .spyOn(sealer, 'open')
+      .mockImplementation((sealed, aad) => {
+        const buf = origOpen(sealed, aad);
+        if (aad === sealedAt(nodes.dataS3SecretSealed, ANCHOR_ID)) {
+          capturedBufs.push(buf);
+        }
+        return buf;
+      });
+    try {
+      await expect(
+        service.createSession(REALM_ID, { nodeId: NODE_ID }, ADMIN_USER, actor),
+      ).rejects.toMatchObject({ status: 503 });
+      expect(capturedBufs).toHaveLength(1);
+      expect(capturedBufs[0].every((b) => b === 0)).toBe(true);
+
+      // Clean up active sessions
+      await service.onApplicationShutdown();
+      // Reset shuttingDown only for a fresh service check? Instead test corrupted taintGrant first!
+    } finally {
+      openSpy.mockRestore();
+    }
+  });
+
+  it('zeroes secretBuf on corrupted taintGrant and tears down bridge if shutdown happens mid-open', async () => {
+    const actor = { subject: 'admin-sub', username: 'admin', sourceAddr: null };
+    const origOpen = sealer.open.bind(sealer);
+    const capturedBufs: Buffer[] = [];
+    const openSpy = jest
+      .spyOn(sealer, 'open')
+      .mockImplementation((sealed, aad) => {
+        const buf = origOpen(sealed, aad);
+        if (aad === sealedAt(nodes.dataS3SecretSealed, ANCHOR_ID)) {
+          capturedBufs.push(buf);
+        }
+        return buf;
+      });
+    try {
+      // Corrupted taintGrant zeroes secretBuf
+      nodeRow.taintGrant = { v: 1, nonce: 'bad', ct: 'bad', tag: 'bad' };
+      nodeRow.taintsMovedAt = new Date('2026-01-01T00:00:00Z');
+      nodeRow.taintsMovedBy = 'admin-sub';
+      await expect(
+        service.createSession(REALM_ID, { nodeId: NODE_ID }, ADMIN_USER, actor),
+      ).rejects.toMatchObject({ status: 500 });
+      expect(capturedBufs).toHaveLength(1);
+      expect(capturedBufs[0].every((b) => b === 0)).toBe(true);
+
+      // Shutdown mid-open closes newly opened bridge, zeroes secretBuf, and leaves sessions empty
+      nodeRow.taintGrant = null;
+      nodeRow.taintsMovedAt = null;
+      nodeRow.taintsMovedBy = null;
+      let release!: () => void;
+      const gate = new Promise<void>((r) => {
+        release = r;
+      });
+      onOpenHook = () => gate;
+      const pending = service.createSession(
+        REALM_ID,
+        { nodeId: NODE_ID },
+        ADMIN_USER,
+        actor,
+      );
+      await new Promise((r) => setTimeout(r, 15));
+      const shutdownPromise = service.onApplicationShutdown();
+      release();
+      await expect(pending).rejects.toMatchObject({ status: 503 });
+      await shutdownPromise;
+      expect(bridgeCloses).toBe(1);
+      expect(capturedBufs).toHaveLength(2);
+      expect(capturedBufs[1].every((b) => b === 0)).toBe(true);
+      const sessionsMap = (service as unknown as { sessions: Map<string, unknown> }).sessions;
+      expect(sessionsMap.size).toBe(0);
+    } finally {
+      openSpy.mockRestore();
+    }
   });
 });
