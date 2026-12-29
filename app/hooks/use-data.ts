@@ -56,6 +56,22 @@ export function useDataBuckets(realmId: string, enabled = true) {
   })
 }
 
+export function useRealmsDataBuckets(realmIds: string[], enabled = true) {
+  const results = useQueries({
+    queries: realmIds.map((realmId) => ({
+      queryKey: dataKeys.buckets(realmId),
+      queryFn: async () => read<ApiDataBucket[]>(await fetch(`${realmBase(realmId)}/buckets`)),
+      enabled: Boolean(realmId) && enabled,
+      retry: retryUnlessAnswered,
+    })),
+  })
+  return {
+    buckets: results.flatMap((q) => q.data ?? []),
+    isPending: results.some((q) => q.isPending),
+    error: results.find((q) => q.error)?.error ?? null,
+  }
+}
+
 export function useDataAcls(realmId: string, enabled = true) {
   return useQuery({
     queryKey: dataKeys.acls(realmId),

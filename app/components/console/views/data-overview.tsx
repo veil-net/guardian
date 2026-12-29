@@ -65,8 +65,8 @@ import { ProductPages } from "@/components/product-pages"
 import { useConsole } from "@/hooks/use-console"
 import {
   dataKeys,
-  useDataBuckets,
   useDataCluster,
+  useRealmsDataBuckets,
   useRealmsDataFreezes,
 } from "@/hooks/use-data"
 import { useRefresh } from "@/hooks/use-refresh"
@@ -135,8 +135,16 @@ function DataOverview() {
     g.realms.find((r) => r.depth > 0 && g.canOperateRealm(r.id)) ??
     g.realms.find((r) => g.canOperateRealm(r.id))
 
-  const activeRealmForBuckets = realmId !== "all" ? realmId : commissionRealm?.id ?? g.realms[0]?.id ?? ""
-  const bucketsQuery = useDataBuckets(activeRealmForBuckets, g.can.dataRead && Boolean(activeRealmForBuckets))
+  const d = cluster.data
+  const list = d?.nodes ?? []
+  const bucketRealmIds =
+    realmId !== "all"
+      ? [realmId]
+      : [...new Set([...list.map((n) => n.realmId), ...(commissionRealm ? [commissionRealm.id] : [])])]
+  const bucketsQuery = useRealmsDataBuckets(
+    bucketRealmIds,
+    g.can.dataRead && (connectOpen || freezeOpen) && bucketRealmIds.length > 0
+  )
 
   const freezeRealmIds = realmId === "all" ? g.realms.map((r) => r.id) : [realmId]
   const freezesQuery = useRealmsDataFreezes(freezeRealmIds, g.can.dataRead)
@@ -144,9 +152,6 @@ function DataOverview() {
     dataKeys.cluster(realmId),
     ...freezeRealmIds.map((id) => dataKeys.freezes(id)),
   ])
-
-  const d = cluster.data
-  const list = d?.nodes ?? []
   const selectedNode = selectedNodeId ? (list.find((n) => n.id === selectedNodeId) ?? null) : null
   const zones = [...new Set(list.map((n) => n.dataZone || "unassigned"))].sort()
   const q = nodeQuery.trim().toLowerCase()
@@ -249,7 +254,7 @@ function DataOverview() {
         description="Encrypted object storage nodes, S3 endpoints, buckets, and access policies."
         info={{
           label: "About VeilNet Data",
-          text: "Guardian manages bucket metadata, ACL policies, WORM holds, and endpoint hints. S3 SigV4 keys and object payloads stay strictly on storage node hosts.",
+          text: "Guardian manages bucket metadata, ACL policies, WORM holds, endpoint hints, and optional sealed S3 credentials. Object payloads stay strictly on storage node hosts.",
         }}
         scope={<RealmScope place="page" />}
       >
@@ -283,10 +288,14 @@ function DataOverview() {
               ? () => g.openModal({ kind: "commission-data", realmId: commissionRealm.id })
               : undefined
           }
-          onConfigureEndpoint={() => {
-            const firstUnset = list.find((n) => !n.dataS3Endpoint) ?? list[0]
-            if (firstUnset) setSelectedNodeId(firstUnset.id)
-          }}
+          onConfigureEndpoint={
+            g.can.dataWrite && commissionRealm
+              ? () => {
+                  const firstUnset = list.find((n) => !n.dataS3Endpoint) ?? list[0]
+                  if (firstUnset) setSelectedNodeId(firstUnset.id)
+                }
+              : undefined
+          }
           bucketsHref={realmId === "all" ? "/data/buckets" : `/data/buckets?realm=${encodeURIComponent(realmId)}`}
           onConnect={() => {
             setConnectNodeId(list[0]?.id ?? null)
@@ -514,7 +523,7 @@ function DataOverview() {
         open={connectOpen}
         onOpenChange={setConnectOpen}
         nodes={list}
-        buckets={bucketsQuery.data ?? []}
+        buckets={bucketsQuery.buckets}
         initialNodeId={connectNodeId}
         realmLabel={realmLabel}
       />
@@ -522,7 +531,7 @@ function DataOverview() {
       {freezeOpen && commissionRealm && (
         <DataFreezeWizard
           realmId={commissionRealm.id}
-          buckets={bucketsQuery.data ?? []}
+          buckets={bucketsQuery.buckets.filter((b) => b.realmId === commissionRealm.id)}
           canDecoy={g.can.dataDecoy}
           onClose={() => setFreezeOpen(false)}
         />
@@ -546,7 +555,7 @@ function StorageSetupChecklist({
   hasS3Hint: boolean
   hasBuckets: boolean
   onCommission?: () => void
-  onConfigureEndpoint: () => void
+  onConfigureEndpoint?: () => void
   bucketsHref: string
   onConnect: () => void
 }) {
@@ -567,7 +576,7 @@ function StorageSetupChecklist({
       done: hasS3Hint,
       title: "2. S3 listener",
       detail: hasS3Hint ? "Endpoint hint recorded" : "Set overlay:9000 or host IP",
-      action: hasNodes && !hasS3Hint ? (
+      action: hasNodes && !hasS3Hint && onConfigureEndpoint ? (
         <Button size="xs" variant="outline" onClick={onConfigureEndpoint}>
           Set endpoint
         </Button>
@@ -601,7 +610,7 @@ function StorageSetupChecklist({
     <Card className="gap-0 py-0">
       <PanelHeader
         title="Storage setup guide"
-        meta="Four steps to stand up encrypted S3 access without storing credentials in Guardian."
+        meta="Four steps to stand up encrypted S3 access. Credentials can stay host-local or be saved sealed for Explorer and MCP; object payloads remain on storage nodes."
       />
       <div className="grid grid-cols-1 divide-y sm:grid-cols-2 sm:divide-y-0 lg:grid-cols-4 lg:divide-x">
         {steps.map((s) => (

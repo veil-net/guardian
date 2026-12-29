@@ -99,16 +99,25 @@ test("data overview shows 503 unavailable state and 4-step Storage setup guide w
         buckets: 0,
         wormBuckets: 0,
         activeFreezes: 0,
-        events24h: { ops: 0, refused: 0, canaryHits: 0, bitrot: 0 },
+        events24h: { ops: 0, refused: 0, canaryHits: 0, bitrot: 0, repairs: 0 },
         prometheus: "none",
         metrics: {
+          opsTotal: null,
+          readBytesTotal: null,
+          writtenBytesTotal: null,
+          refusedTotal: null,
+          repairsTotal: null,
+          bitrotTotal: null,
+          canaryHitsTotal: null,
+          buckets: null,
+          objects: null,
+          shards: null,
           storedBytes: null,
           maxBytes: null,
           availableBytes: null,
-          objects: null,
-          shards: null,
+          diskFreeBytes: null,
+          diskTotalBytes: null,
           activeStreams: null,
-          repairsTotal: null,
         },
       },
     }),
@@ -741,4 +750,79 @@ test("S3 Explorer enforces auditor RBAC, closes sessions on tab/realm switch, su
   gate.release?.()
   await closedStale
   await expect(page.getByText("Connected", { exact: true })).toHaveCount(0)
+})
+
+test("DataOverview hides Set endpoint for auditor, loads field buckets for rugged-01 in ConnectS3Sheet, and ManifestDialog emits --data-max-size", async ({ page }) => {
+  // 1. Set endpoint is absent for auditor when setup guide shows.
+  await asRole(page, "auditor")
+  await page.route("**/api/guardian/data/cluster*", (route) =>
+    route.fulfill({
+      json: {
+        dataNodes: 1,
+        zones: [{ zone: "unassigned", count: 1 }],
+        nodes: [
+          {
+            id: "n-unconf-1",
+            realmId: "office",
+            name: "storage-new-1",
+            anchorId: "anchor1unconfiguredstorage0000000000000000000000",
+            role: "member",
+            dataNode: true,
+            dataZone: null,
+            dataS3Endpoint: null,
+            dataMaxSize: null,
+            address: "10.20.0.99",
+            overlayIpv6: "fd32:6285:a778::99",
+            hasSavedS3Credentials: false,
+            dataS3AccessKeyId: null,
+            status: "active",
+          },
+        ],
+        buckets: 0,
+        wormBuckets: 0,
+        activeFreezes: 0,
+        events24h: { ops: 0, refused: 0, canaryHits: 0, bitrot: 0, repairs: 0 },
+        prometheus: "none",
+        metrics: {
+          opsTotal: null,
+          readBytesTotal: null,
+          writtenBytesTotal: null,
+          refusedTotal: null,
+          repairsTotal: null,
+          bitrotTotal: null,
+          canaryHitsTotal: null,
+          buckets: null,
+          objects: null,
+          shards: null,
+          storedBytes: null,
+          maxBytes: null,
+          availableBytes: null,
+          diskFreeBytes: null,
+          diskTotalBytes: null,
+          activeStreams: null,
+        },
+      },
+    }),
+  )
+  await page.goto("/data")
+  const guide = page.locator("[data-slot=card]").filter({ hasText: "Storage setup guide" })
+  await expect(guide).toBeVisible()
+  await expect(guide.getByRole("button", { name: "Set endpoint" })).toHaveCount(0)
+  await page.unroute("**/api/guardian/data/cluster*")
+
+  // 2. ConnectS3Sheet on /data for rugged-01 (field) populates field-logs.
+  await asRole(page, "admin")
+  await page.goto("/data")
+  await page.getByRole("button", { name: "Connect S3 client" }).click()
+  const sheet = page.locator("[data-slot=sheet-content]")
+  await sheet.getByLabel("Storage node").selectOption("n-rugged-01")
+  const bucketOptions = await sheet.getByLabel("Target bucket (optional)").locator("option").allTextContents()
+  expect(bucketOptions).toContain("field-logs")
+  await page.keyboard.press("Escape")
+
+  // 3. ManifestDialog displays --data-max-size for ws-ops-01 (500GiB).
+  await page.goto("/network/nodes?realm=office")
+  await page.getByRole("button", { name: /^Open ws-ops-01\b/ }).click()
+  await page.locator("[data-slot=sheet-content]").getByRole("button", { name: /Manifest|Download manifest|Reissue manifest/ }).click()
+  await expect(dialog(page, /Manifest for ws-ops-01/)).toContainText("--data-max-size 500GiB")
 })
