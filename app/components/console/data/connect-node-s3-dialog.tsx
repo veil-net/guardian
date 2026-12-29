@@ -19,7 +19,7 @@ import { ConsequenceList } from "@/components/console/consequence-list"
 import { FormField, ProblemText, type FieldProblem, problemOf } from "@/components/console/form-field"
 import { CopyCodeBlock } from "@/components/console/views/data-shared"
 import { useConsole } from "@/hooks/use-console"
-import { useClearNodeS3Credentials, useOpenS3Session } from "@/hooks/use-data-s3"
+import { closeS3SessionKeepalive, useClearNodeS3Credentials, useOpenS3Session } from "@/hooks/use-data-s3"
 import { cliS3Export, type ApiDataClusterNode, type ApiDataS3Session } from "@/lib/guardian/data"
 
 export function ConnectNodeS3Dialog({
@@ -45,6 +45,19 @@ export function ConnectNodeS3Dialog({
   const [confirmClear, setConfirmClear] = React.useState(false)
   const [problem, setProblem] = React.useState<FieldProblem | null>(null)
   const [error, setError] = React.useState("")
+  const mountedRef = React.useRef(true)
+  const realmIdRef = React.useRef(realmId)
+
+  React.useEffect(() => {
+    realmIdRef.current = realmId
+  })
+
+  React.useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
 
   function submit(e: React.FormEvent) {
     e.preventDefault()
@@ -52,16 +65,21 @@ export function ConnectNodeS3Dialog({
     if (!secretAccessKey.trim()) return setProblem({ field: "s3-sk", message: "Secret access key is required." })
     setProblem(null)
     setError("")
-    open.mutate(
-      { nodeId: node.id, accessKeyId: accessKeyId.trim(), secretAccessKey: secretAccessKey.trim(), save },
-      {
-        onSuccess: (session) => {
+    void open
+      .mutateAsync({ nodeId: node.id, accessKeyId: accessKeyId.trim(), secretAccessKey: secretAccessKey.trim(), save })
+      .then(
+        (session) => {
+          if (!mountedRef.current) {
+            closeS3SessionKeepalive(realmIdRef.current, session.sessionId)
+            return
+          }
           g.flash(save ? `Connected and sealed S3 key on ${node.name}` : `Connected to ${node.name}`)
           onConnected(session)
         },
-        onError: (err) => setError(err.message),
-      }
-    )
+        (err: unknown) => {
+          if (mountedRef.current) setError(err instanceof Error ? err.message : String(err))
+        }
+      )
   }
 
   return (

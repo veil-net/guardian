@@ -69,6 +69,7 @@ import {
   useRealmsDataBuckets,
   useRealmsDataFreezes,
 } from "@/hooks/use-data"
+import { closeS3SessionKeepalive } from "@/hooks/use-data-s3"
 import { useRefresh } from "@/hooks/use-refresh"
 import { useNodeHistory, type HistoryRange } from "@/hooks/use-node-metrics"
 import { useSetNodeStorage } from "@/hooks/use-nodes"
@@ -509,7 +510,10 @@ function DataOverview() {
         <ConnectNodeS3Dialog
           realmId={manageKeyNode.realmId}
           node={manageKeyNode}
-          onConnected={() => setManageKeyNode(null)}
+          onConnected={(s) => {
+            closeS3SessionKeepalive(manageKeyNode.realmId, s.sessionId)
+            setManageKeyNode(null)
+          }}
           onCleared={() => setManageKeyNode(null)}
           onClose={() => setManageKeyNode(null)}
         />

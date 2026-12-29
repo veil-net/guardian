@@ -1093,6 +1093,181 @@ test("DataFreezeWizard normalizes WORM bucket when /buckets finishes loading asy
   await expect(frz).toContainText("INC-async-worm")
 })
 
+test("ConnectNodeS3Dialog closes session on mid-open cancel and DataOverview Manage key closes verification session", async ({ page }) => {
+  await asRole(page, "admin")
+  await page.route("**/api/guardian/realms/office/data/s3/sessions/*", (route) => {
+    if (route.request().method() !== "DELETE") return route.continue()
+    const sid = route.request().url().split("/").pop() ?? ""
+    return route.fulfill({ json: { sessionId: sid, closed: true } })
+  })
+
+  // 1. Cancel ConnectNodeS3Dialog mid-open -> DELETE fires when 201 resolves.
+  const gate: { release: (() => void) | null } = { release: null }
+  await page.route("**/api/guardian/realms/office/data/s3/sessions", async (route) => {
+    if (route.request().method() !== "POST") return route.continue()
+    await new Promise<void>((resolve) => {
+      gate.release = resolve
+    })
+    return route.fulfill({
+      status: 201,
+      json: {
+        sessionId: "sess-cancel-mid-open",
+        realmId: "office",
+        nodeId: "n-ws-ops-02",
+        anchorId: "anchor1cancel0000000000000000000000000000000000000",
+        targetAddr: "[fd32::2]:9000",
+        accessKeyId: "VNCANCELKEY01",
+        expiresAt: "2026-12-30T00:00:00.000Z",
+        saved: false,
+      },
+    })
+  })
+  await page.goto("/data/buckets?realm=office&tab=explorer")
+  await page.getByLabel("Node", { exact: true }).selectOption({ label: "ws-ops-02" })
+  await page.getByRole("button", { name: "Connect with S3 key" }).first().click()
+  const dlg = dialog(page, "Connect to ws-ops-02 S3 gateway")
+  await dlg.getByLabel("Access key ID").fill("VNCANCELKEY01")
+  await dlg.getByLabel("Secret access key").fill("cancel-secret-0123456789")
+  const postStarted = page.waitForRequest(
+    (r) => r.method() === "POST" && r.url().includes("/realms/office/data/s3/sessions"),
+  )
+  const delCancelled = page.waitForRequest(
+    (r) => r.method() === "DELETE" && r.url().includes("/s3/sessions/sess-cancel-mid-open"),
+    { timeout: 5_000 },
+  )
+  await dlg.getByRole("button", { name: "Connect for session" }).click()
+  await postStarted
+  await dlg.getByRole("button", { name: "Cancel" }).click()
+  await expect(dlg).toBeHidden()
+  gate.release?.()
+  await delCancelled
+  await page.unroute("**/api/guardian/realms/office/data/s3/sessions")
+
+  // 2. DataOverview Manage S3 key closes its verification session immediately onConnected.
+  await page.route("**/api/guardian/realms/office/data/s3/sessions", (route) => {
+    if (route.request().method() !== "POST") return route.continue()
+    return route.fulfill({
+      status: 201,
+      json: {
+        sessionId: "sess-overview-verify",
+        realmId: "office",
+        nodeId: "n-ws-ops-01",
+        anchorId: "anchor1verify0000000000000000000000000000000000000",
+        targetAddr: "[fd32::1]:9000",
+        accessKeyId: "VNVERIFYKEY01",
+        expiresAt: "2026-12-30T00:00:00.000Z",
+        saved: true,
+      },
+    })
+  })
+  await page.goto("/data")
+  await page.getByRole("button", { name: /^Open ws-ops-01\b/ }).click()
+  await page.locator("[data-slot=sheet-content]").getByRole("button", { name: "Manage S3 key" }).click()
+  const ovDlg = dialog(page, "Connect to ws-ops-01 S3 gateway")
+  await ovDlg.getByLabel("Access key ID").fill("VNVERIFYKEY01")
+  await ovDlg.getByLabel("Secret access key").fill("verify-secret-0123456789")
+  const delVerify = page.waitForRequest(
+    (r) => r.method() === "DELETE" && r.url().includes("/s3/sessions/sess-overview-verify"),
+    { timeout: 5_000 },
+  )
+  await ovDlg.getByRole("button", { name: /Connect/ }).click()
+  await expect(ovDlg).toBeHidden()
+  await delVerify
+})
+
+test("S3ExplorerPanel closes displaced session on node removal refetch and closes active session on key clear", async ({ page }) => {
+  await asRole(page, "admin")
+  let removeNodeA = false
+  let postCount = 0
+  let savedCluster: {
+    nodes: Array<{
+      id: string
+      name: string
+      hasSavedS3Credentials: boolean
+      dataS3AccessKeyId: string | null
+    }>
+  } | null = null
+  await page.route("**/api/guardian/realms/office/data/s3/sessions/*", (route) => {
+    if (route.request().method() !== "DELETE") return route.continue()
+    const sid = route.request().url().split("/").pop() ?? ""
+    return route.fulfill({ json: { sessionId: sid, closed: true } })
+  })
+  await page.route("**/api/guardian/realms/office/data/cluster*", async (route) => {
+    if (!savedCluster) {
+      const resp = await route.fetch()
+      savedCluster = (await resp.json()) as typeof savedCluster
+    }
+    if (!removeNodeA) {
+      await route.fulfill({ json: savedCluster })
+      return
+    }
+    await route.fulfill({
+      json: {
+        ...savedCluster,
+        nodes: savedCluster!.nodes
+          .filter((n) => n.id !== "n-ws-ops-01")
+          .map((n) =>
+            n.id === "n-ws-ops-02"
+              ? { ...n, hasSavedS3Credentials: true, dataS3AccessKeyId: "VNWS02KEY0002" }
+              : n,
+          ),
+      },
+    })
+  })
+  await page.route("**/api/guardian/realms/office/data/s3/sessions", (route) => {
+    if (route.request().method() !== "POST") return route.continue()
+    postCount += 1
+    const body = route.request().postDataJSON() as { nodeId: string }
+    const isA = body.nodeId === "n-ws-ops-01"
+    return route.fulfill({
+      status: 201,
+      json: {
+        sessionId: isA ? `sess-node-a-${postCount}` : `sess-node-b-${postCount}`,
+        realmId: "office",
+        nodeId: body.nodeId,
+        anchorId: isA ? "anchor1nodea00000000000000000000000000000000000000" : "anchor1nodeb00000000000000000000000000000000000000",
+        targetAddr: isA ? "[fd32::1]:9000" : "[fd32::2]:9000",
+        accessKeyId: isA ? "VNNODEAKEY001" : "VNWS02KEY0002",
+        expiresAt: "2026-12-30T00:00:00.000Z",
+        saved: true,
+      },
+    })
+  })
+  await page.route("**/api/guardian/realms/office/data/s3/sessions/*/buckets", (route) =>
+    route.fulfill({ json: [] }),
+  )
+
+  await page.goto("/data/buckets?realm=office&tab=explorer")
+  await expect(page.getByText("Connected", { exact: true })).toBeVisible()
+  await expect(page.getByText(/VNNODEAKEY/)).toBeVisible()
+
+  // Trigger a cluster refetch (via save: true invalidation) removing node A while node B has a saved key.
+  removeNodeA = true
+  const delDisplacedA = page.waitForRequest(
+    (r) => r.method() === "DELETE" && r.url().includes("/s3/sessions/sess-node-a-2"),
+    { timeout: 5_000 },
+  )
+  await page.getByRole("button", { name: "Manage key" }).click()
+  const saveDlg = dialog(page, "Connect to ws-ops-01 S3 gateway")
+  await saveDlg.getByLabel("Access key ID").fill("VNNODEAKEY001")
+  await saveDlg.getByLabel("Secret access key").fill("node-a-secret-0123456789")
+  await saveDlg.getByRole("checkbox", { name: "Save sealed S3 key on this storage node" }).check()
+  await saveDlg.getByRole("button", { name: "Connect and save" }).click()
+  await delDisplacedA
+  await expect(page.getByText(/VNWS02KEY0/)).toBeVisible()
+
+  // Clear saved key on node B -> active session S_B is closed immediately.
+  const delNodeB = page.waitForRequest(
+    (r) => r.method() === "DELETE" && r.url().includes("/s3/sessions/sess-node-b-"),
+    { timeout: 5_000 },
+  )
+  await page.getByRole("button", { name: "Manage key" }).click()
+  const dlg = dialog(page, "Connect to ws-ops-02 S3 gateway")
+  await dlg.getByRole("button", { name: "Clear saved key" }).click()
+  await dlg.getByRole("button", { name: "Clear saved key" }).click()
+  await delNodeB
+})
+
 test("BFF rejects encoded %2F bucket segment spoof on PUT >100KB with 413", async ({ page }) => {
   await asRole(page, "admin")
   expectRefusal(page, 413)
