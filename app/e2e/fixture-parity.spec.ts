@@ -1120,6 +1120,8 @@ test("fixture storage hints, S3 sessions, and data audit CSV match API parity", 
     "[ff02::1]:9000",
     "[::ffff:0.0.0.0]:9000",
     "[::ffff:224.0.0.1]:9000",
+    "[fe80::1%eth0]:9000",
+    "[fe80::1%25eth0]:9000",
   ]) {
     expect(api("PATCH", "/realms/office/nodes/n-ws-ops-01", { dataS3Endpoint: badEp }, ADMIN).status, badEp).toBe(400)
   }
