@@ -25,9 +25,17 @@ import {
   PolicyRuleAction,
   type DataACLPolicySpec,
 } from '../anchor/gen/anchor/v1/node';
+import type { Readable } from 'node:stream';
+
 import type { Actor } from '../common/actor';
+import { streamCsv, type Transaction } from '../common/csv';
 import { overlayIpv6FromGenesisHex } from '../common/overlay-ipv6';
-import { checkPeriod, decodeCursor, encodeCursor } from '../common/paging';
+import {
+  checkPeriod,
+  decodeCursor,
+  encodeCursor,
+  type Cursor,
+} from '../common/paging';
 import { KeyedTurns } from '../common/turns';
 import { sealedAt } from '../crypto/seal';
 import { SealService } from '../crypto/seal.service';
@@ -1688,19 +1696,29 @@ export class DataNodesService {
 
   // --- data audit -----------------------------------------------------------
 
-  async queryAudit(
+  private async buildAuditFilter(
     realmIds: readonly string[] | null,
     query: DataAuditQueryDto,
     ownedNodeFilter: string | null,
-  ): Promise<{ items: DataOpView[]; nextCursor: string | null }> {
+    db: Pick<Database, 'select'> = this.db,
+  ): Promise<{
+    empty: boolean;
+    conds: SQL[];
+    from: Date | undefined;
+    to: Date | undefined;
+  }> {
+    const from = query.from ? new Date(query.from) : undefined;
+    const to = query.to ? new Date(query.to) : undefined;
+    checkPeriod({ from, to });
+
     if (realmIds !== null && realmIds.length === 0) {
-      return { items: [], nextCursor: null };
+      return { empty: true, conds: [], from, to };
     }
     const realmList = realmIds === null ? null : [...realmIds];
 
     let allowedNodeIds: string[] | null = null;
     if (ownedNodeFilter) {
-      const owned = await this.db
+      const owned = await db
         .select({ id: nodes.id })
         .from(nodes)
         .where(
@@ -1710,13 +1728,14 @@ export class DataNodesService {
           ),
         );
       allowedNodeIds = owned.map((n) => n.id);
-      if (allowedNodeIds.length === 0) return { items: [], nextCursor: null };
+      if (allowedNodeIds.length === 0) {
+        return { empty: true, conds: [], from, to };
+      }
       if (query.nodeId && !allowedNodeIds.includes(query.nodeId)) {
-        return { items: [], nextCursor: null };
+        return { empty: true, conds: [], from, to };
       }
     }
 
-    const limit = query.limit ?? 50;
     const conds: SQL[] = [];
     if (realmList) conds.push(inArray(dataOpRecords.realmId, realmList));
     if (allowedNodeIds) {
@@ -1729,29 +1748,51 @@ export class DataNodesService {
     if (query.callerAnchorId) {
       conds.push(eq(dataOpRecords.callerAnchorId, query.callerAnchorId));
     }
-    const from = query.from ? new Date(query.from) : undefined;
-    const to = query.to ? new Date(query.to) : undefined;
-    checkPeriod({ from, to });
     if (from) conds.push(gte(dataOpRecords.observedAt, from));
     if (to) conds.push(lte(dataOpRecords.observedAt, to));
 
-    if (query.cursor) {
-      const cur = decodeCursor(query.cursor);
-      conds.push(
-        or(
-          lt(dataOpRecords.observedAt, cur.at),
-          and(
-            eq(dataOpRecords.observedAt, cur.at),
-            lt(dataOpRecords.id, cur.id),
-          ),
-        )!,
-      );
+    return { empty: false, conds, from, to };
+  }
+
+  private afterCursor(
+    conds: SQL[],
+    cursor: Cursor | undefined,
+  ): SQL | undefined {
+    const all = cursor
+      ? [
+          ...conds,
+          or(
+            lt(dataOpRecords.observedAt, cursor.at),
+            and(
+              eq(dataOpRecords.observedAt, cursor.at),
+              lt(dataOpRecords.id, cursor.id),
+            ),
+          )!,
+        ]
+      : conds;
+    return all.length > 0 ? and(...all) : undefined;
+  }
+
+  async queryAudit(
+    realmIds: readonly string[] | null,
+    query: DataAuditQueryDto,
+    ownedNodeFilter: string | null,
+  ): Promise<{ items: DataOpView[]; nextCursor: string | null }> {
+    const cursor = query.cursor ? decodeCursor(query.cursor) : undefined;
+    const filter = await this.buildAuditFilter(
+      realmIds,
+      query,
+      ownedNodeFilter,
+    );
+    if (filter.empty) {
+      return { items: [], nextCursor: null };
     }
 
+    const limit = query.limit ?? 50;
     const rows = await this.db
       .select()
       .from(dataOpRecords)
-      .where(and(...conds))
+      .where(this.afterCursor(filter.conds, cursor))
       .orderBy(desc(dataOpRecords.observedAt), desc(dataOpRecords.id))
       .limit(limit + 1);
 
@@ -1765,6 +1806,80 @@ export class DataNodesService {
           ? encodeCursor({ at: last.observedAt, id: last.id })
           : null,
     };
+  }
+
+  /** Streams matching `data_op_records` as RFC-4180 CSV; see `streamCsv`. */
+  auditCsv(
+    realmIds: readonly string[] | null,
+    query: DataAuditQueryDto,
+    ownedNodeFilter: string | null,
+  ): Readable {
+    // Validate date range synchronously so bad periods return 400 before headers flush.
+    checkPeriod({
+      from: query.from ? new Date(query.from) : undefined,
+      to: query.to ? new Date(query.to) : undefined,
+    });
+
+    type CsvRow = DataOpView & { at: Date };
+    return streamCsv<CsvRow>(this.db, {
+      header: [
+        'observedAt',
+        'id',
+        'realmId',
+        'nodeId',
+        'op',
+        'outcome',
+        'callerAnchorId',
+        'callerRealmPath',
+        'bucket',
+        'objectId',
+        'manifestVersion',
+        'shardIndex',
+        'bytes',
+        'latencyMs',
+        'ruleId',
+        'grantId',
+        'pqcSuite',
+      ],
+      read: async (tx: Transaction, after, limit) => {
+        const filter = await this.buildAuditFilter(
+          realmIds,
+          query,
+          ownedNodeFilter,
+          tx,
+        );
+        if (filter.empty) return [];
+        const rows = await tx
+          .select()
+          .from(dataOpRecords)
+          .where(this.afterCursor(filter.conds, after))
+          .orderBy(desc(dataOpRecords.observedAt), desc(dataOpRecords.id))
+          .limit(limit);
+        return rows.map((row) => ({
+          ...toDataOpView(row),
+          at: row.observedAt,
+        }));
+      },
+      cells: (r) => [
+        r.observedAt,
+        r.id,
+        r.realmId,
+        r.nodeId,
+        r.op,
+        r.outcome,
+        r.callerAnchorId,
+        r.callerRealmPath,
+        r.bucket,
+        r.objectId,
+        r.manifestVersion,
+        r.shardIndex,
+        r.bytes,
+        r.latencyMs,
+        r.ruleId,
+        r.grantId,
+        r.pqcSuite,
+      ],
+    });
   }
 
   // --- helpers & DB-truth wire reconciliation -------------------------------
