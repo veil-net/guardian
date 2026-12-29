@@ -6,6 +6,8 @@ import {
 import { APP_GUARD } from '@nestjs/core';
 import { Test } from '@nestjs/testing';
 import { type NextFunction, type Request, type Response } from 'express';
+import { EventEmitter } from 'node:events';
+import { PassThrough } from 'node:stream';
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import request from 'supertest';
@@ -1186,6 +1188,181 @@ describe('DataS3Controller + DataS3Service + s3ObjectStreamBody', () => {
       expect(sessionsMap.has(longSession.sessionId)).toBe(false);
     } finally {
       nowSpy.mockRestore();
+    }
+  });
+
+  it('cleans up GET/PUT streams on pre-header disconnect, mid-stream abort, and early 403 reply', async () => {
+    const actor = { subject: 'admin-sub', username: 'admin', sourceAddr: null };
+    let upstreamSawClose = false;
+    let upstreamMode: 'slow-get' | 'drop-get' | 'early-403' | 'hang-put' =
+      'slow-get';
+
+    const customServer = http.createServer((req, res) => {
+      req.on('close', () => {
+        upstreamSawClose = true;
+      });
+      if (upstreamMode === 'slow-get') {
+        // Hold headers until client disconnects pre-header.
+        return;
+      }
+      if (upstreamMode === 'drop-get') {
+        res.writeHead(200, {
+          'Content-Type': 'application/octet-stream',
+          'Content-Length': '100',
+        });
+        res.write('partial');
+        setTimeout(() => {
+          res.destroy();
+        }, 15);
+        return;
+      }
+      if (upstreamMode === 'early-403') {
+        // Reply immediately without draining request body.
+        const body =
+          '<Error><Code>AccessDenied</Code><Message>no</Message></Error>';
+        res.writeHead(403, {
+          'Content-Type': 'application/xml',
+          'Content-Length': String(Buffer.byteLength(body)),
+        });
+        res.end(body);
+        return;
+      }
+      // hang-put: wait for client abort
+    });
+    await new Promise<void>((r) => customServer.listen(0, '127.0.0.1', r));
+    const customPort = (customServer.address() as AddressInfo).port;
+    const savedPort = mockPort;
+    mockPort = customPort;
+
+    try {
+      const opened = await service.createSession(
+        REALM_ID,
+        { nodeId: NODE_ID },
+        ADMIN_USER,
+        actor,
+      );
+
+      // 1. GET pre-header disconnect destroys upstream and resolves
+      upstreamMode = 'slow-get';
+      upstreamSawClose = false;
+      const preRes = new EventEmitter() as unknown as Response & {
+        headersSent: boolean;
+        writableEnded: boolean;
+        destroy: jest.Mock;
+      };
+      preRes.headersSent = false;
+      preRes.writableEnded = false;
+      preRes.destroy = jest.fn();
+      const getPre = service.getObjectStream(
+        REALM_ID,
+        opened.sessionId,
+        'backups',
+        'slow.bin',
+        ADMIN_USER,
+        preRes,
+      );
+      await new Promise((r) => setTimeout(r, 20));
+      preRes.emit('close');
+      await expect(
+        Promise.race([
+          getPre,
+          new Promise((_, rej) =>
+            setTimeout(() => rej(new Error('getPre hung')), 500),
+          ),
+        ]),
+      ).resolves.toBeUndefined();
+      await new Promise((r) => setTimeout(r, 20));
+      expect(upstreamSawClose).toBe(true);
+
+      // 2. GET upstream mid-stream drop destroys res and settles (does not hang)
+      upstreamMode = 'drop-get';
+      const midRes = Object.assign(new PassThrough(), {
+        headersSent: true,
+        status: () => midRes,
+        setHeader: () => midRes,
+      }) as unknown as Response;
+      midRes.on('error', () => undefined);
+      const destroySpy = jest.spyOn(midRes, 'destroy');
+      const getMid = service.getObjectStream(
+        REALM_ID,
+        opened.sessionId,
+        'backups',
+        'drop.bin',
+        ADMIN_USER,
+        midRes,
+      );
+      await expect(
+        Promise.race([
+          getMid,
+          new Promise((_, rej) =>
+            setTimeout(() => rej(new Error('getMid hung')), 500),
+          ),
+        ]),
+      ).resolves.toBeUndefined();
+      expect(destroySpy).toHaveBeenCalled();
+
+      // 3. PUT early 403 unpipes req and rejects ForbiddenException immediately
+      upstreamMode = 'early-403';
+      const reqEarly = Object.assign(new PassThrough(), {
+        headers: {
+          'content-type': 'application/octet-stream',
+          'content-length': '1048576',
+        },
+      }) as unknown as Request;
+      const unpipeSpy = jest.spyOn(reqEarly, 'unpipe');
+      reqEarly.write(Buffer.alloc(1024, 0x41));
+      await expect(
+        Promise.race([
+          service.putObjectStream(
+            REALM_ID,
+            opened.sessionId,
+            'backups',
+            'denied.bin',
+            ADMIN_USER,
+            reqEarly,
+          ),
+          new Promise((_, rej) =>
+            setTimeout(() => rej(new Error('putEarly hung')), 500),
+          ),
+        ]),
+      ).rejects.toBeInstanceOf(ForbiddenException);
+      expect(unpipeSpy).toHaveBeenCalled();
+
+      // 4. PUT client req abort mid-upload destroys upstream and rejects
+      upstreamMode = 'hang-put';
+      upstreamSawClose = false;
+      const reqAbort = Object.assign(new PassThrough(), {
+        headers: {
+          'content-type': 'application/octet-stream',
+          'content-length': '1048576',
+        },
+      }) as unknown as Request;
+      const putAbort = service.putObjectStream(
+        REALM_ID,
+        opened.sessionId,
+        'backups',
+        'abort.bin',
+        ADMIN_USER,
+        reqAbort,
+      );
+      reqAbort.write(Buffer.alloc(1024, 0x42));
+      await new Promise((r) => setTimeout(r, 20));
+      reqAbort.emit('close');
+      await expect(
+        Promise.race([
+          putAbort,
+          new Promise((_, rej) =>
+            setTimeout(() => rej(new Error('putAbort hung')), 500),
+          ),
+        ]),
+      ).rejects.toThrow();
+      await new Promise((r) => setTimeout(r, 20));
+      expect(upstreamSawClose).toBe(true);
+
+      await service.closeSession(REALM_ID, opened.sessionId, ADMIN_USER);
+    } finally {
+      mockPort = savedPort;
+      await new Promise<void>((r) => customServer.close(() => r()));
     }
   });
 });

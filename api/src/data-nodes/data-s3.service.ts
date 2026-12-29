@@ -988,20 +988,51 @@ export class DataS3Service implements OnModuleInit, OnApplicationShutdown {
     });
 
     await new Promise<void>((resolve, reject) => {
-      const upstream = http.request(
+      let settled = false;
+      let upResRef: http.IncomingMessage | null = null;
+      let upstream!: http.ClientRequest;
+
+      const settleResolve = () => {
+        if (settled) return;
+        settled = true;
+        res.off('close', onResClose);
+        resolve();
+      };
+      const settleReject = (err: unknown) => {
+        if (settled) return;
+        settled = true;
+        res.off('close', onResClose);
+        reject(err);
+      };
+      const onResClose = () => {
+        if (settled || res.writableEnded) return;
+        if (upResRef && !upResRef.destroyed) upResRef.destroy();
+        if (upstream && !upstream.destroyed) upstream.destroy();
+        settleResolve();
+      };
+
+      res.once('close', onResClose);
+
+      upstream = http.request(
         {
           hostname: session.bridge.localHost,
           port: session.bridge.localPort,
           method: 'GET',
           path: signed.pathWithQuery,
           headers: signed.headers,
+          timeout: S3_CONTROL_TIMEOUT_MS,
         },
         (upRes) => {
+          upResRef = upRes;
+          if (settled) {
+            upRes.destroy();
+            return;
+          }
           const status = upRes.statusCode ?? 502;
           if (status >= 400) {
             void readBounded(upRes, 256 * 1024).then(
-              (buf) => reject(this.toHttpError(status, buf.toString('utf8'))),
-              reject,
+              (buf) => settleReject(this.toHttpError(status, buf.toString('utf8'))),
+              settleReject,
             );
             return;
           }
@@ -1029,27 +1060,42 @@ export class DataS3Service implements OnModuleInit, OnApplicationShutdown {
           );
           res.setHeader('X-Content-Type-Options', 'nosniff');
 
-          const onClose = () => {
-            if (!upRes.destroyed) upRes.destroy();
-          };
-          res.once('close', onClose);
           upRes.on('error', (err) => {
-            res.off('close', onClose);
-            if (!res.headersSent) reject(new BadGatewayException(err.message));
-            else {
+            if (!res.headersSent) {
+              settleReject(new BadGatewayException(err.message));
+            } else {
               res.destroy(err);
-              resolve();
+              settleResolve();
             }
           });
+          upRes.once('close', () => {
+            if (settled) return;
+            if (!upRes.complete) {
+              if (!res.headersSent) {
+                settleReject(
+                  new BadGatewayException(
+                    'S3 bridge stream closed prematurely.',
+                  ),
+                );
+              } else {
+                res.destroy(new Error('S3 bridge stream closed prematurely.'));
+                settleResolve();
+              }
+              return;
+            }
+            settleResolve();
+          });
           upRes.on('end', () => {
-            res.off('close', onClose);
-            resolve();
+            settleResolve();
           });
           upRes.pipe(res);
         },
       );
+      upstream.on('timeout', () => {
+        upstream.destroy(new Error('S3 bridge stream timed out.'));
+      });
       upstream.on('error', (err) =>
-        reject(
+        settleReject(
           new BadGatewayException(`S3 bridge request failed: ${err.message}`),
         ),
       );
@@ -1131,22 +1177,62 @@ export class DataS3Service implements OnModuleInit, OnApplicationShutdown {
       key: string;
       etag: string | null;
     }>((resolve, reject) => {
-      const upstream = http.request(
+      let settled = false;
+      let upstream!: http.ClientRequest;
+
+      const cleanupReq = () => {
+        req.off('error', onReqError);
+        req.off('close', onReqClose);
+      };
+      const settleResolve = (val: {
+        bucket: string;
+        key: string;
+        etag: string | null;
+      }) => {
+        if (settled) return;
+        settled = true;
+        cleanupReq();
+        resolve(val);
+      };
+      const settleReject = (err: unknown) => {
+        if (settled) return;
+        settled = true;
+        cleanupReq();
+        reject(err);
+      };
+      const onReqError = (err: Error) => {
+        if (upstream && !upstream.destroyed) upstream.destroy(err);
+        settleReject(
+          new BadRequestException(`Upload stream error: ${err.message}`),
+        );
+      };
+      const onReqClose = () => {
+        if (settled || req.readableEnded) return;
+        if (upstream && !upstream.destroyed) upstream.destroy();
+        settleReject(new BadRequestException('Upload aborted by client.'));
+      };
+
+      upstream = http.request(
         {
           hostname: session.bridge.localHost,
           port: session.bridge.localPort,
           method: 'PUT',
           path: signed.pathWithQuery,
           headers: signed.headers,
+          timeout: S3_CONTROL_TIMEOUT_MS,
         },
         (upRes) => {
           const status = upRes.statusCode ?? 502;
+          if (status >= 400 && !req.destroyed) {
+            req.unpipe(upstream);
+          }
           void readBounded(upRes, 256 * 1024).then((buf) => {
             if (status >= 400) {
-              reject(this.toHttpError(status, buf.toString('utf8')));
+              if (!upstream.destroyed) upstream.destroy();
+              settleReject(this.toHttpError(status, buf.toString('utf8')));
               return;
             }
-            resolve({
+            settleResolve({
               bucket,
               key,
               etag:
@@ -1154,20 +1240,22 @@ export class DataS3Service implements OnModuleInit, OnApplicationShutdown {
                   ? upRes.headers.etag
                   : null,
             });
-          }, reject);
+          }, settleReject);
         },
       );
 
+      upstream.on('timeout', () => {
+        if (!req.destroyed) req.unpipe(upstream);
+        upstream.destroy(new Error('S3 bridge upload timed out.'));
+      });
       upstream.on('error', (err) => {
         if (!req.destroyed) req.unpipe(upstream);
-        reject(
+        settleReject(
           new BadGatewayException(`S3 bridge upload failed: ${err.message}`),
         );
       });
-      req.on('error', (err) => {
-        upstream.destroy(err);
-        reject(new BadRequestException(`Upload stream error: ${err.message}`));
-      });
+      req.once('error', onReqError);
+      req.once('close', onReqClose);
       req.pipe(upstream);
     });
   }
