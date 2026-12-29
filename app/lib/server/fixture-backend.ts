@@ -682,7 +682,7 @@ function createFixtureBackend({ fresh = false }: FixtureStart = {}): FixtureBack
     }
     return new Download({
       type: "text/csv; charset=utf-8",
-      filename: "data-audit.csv",
+      filename: fixtureCsvName("data-audit", query),
       text: fixtureCsv(
         DATA_AUDIT_CSV_HEADER,
         allItems.map((o) => ({ ...o, at: o.observedAt })),
@@ -705,7 +705,8 @@ function createFixtureBackend({ fresh = false }: FixtureStart = {}): FixtureBack
           o.ruleId ?? "",
           o.grantId ?? "",
           o.pqcSuite ?? "",
-        ]
+        ],
+        { toInclusive: true }
       ),
     })
   }
@@ -2455,7 +2456,7 @@ function createFixtureBackend({ fresh = false }: FixtureStart = {}): FixtureBack
         }
         if (c === "sessions" && parts[5]) {
           const sessionId = decodeURIComponent(parts[5])
-          if (!parts[6] && method === "DELETE") return s3Api.closeSession(sessionId)
+          if (!parts[6] && method === "DELETE") return s3Api.closeSession(id, sessionId)
           if (parts[6] === "buckets" && !parts[7] && method === "GET") {
             return s3Api.listBuckets(id, sessionId)
           }
@@ -2940,21 +2941,89 @@ function createFixtureBackend({ fresh = false }: FixtureStart = {}): FixtureBack
           if (nextZone && (/[\x00-\x1f\x7f]/.test(nextZone) || Buffer.byteLength(nextZone, "utf8") > 64)) {
             throw new Refusal(400, "dataZone must be up to 64 bytes with no control characters.")
           }
-          if (
-            nextEndpoint &&
-            (nextEndpoint.length > 128 ||
-              /[\x00-\x1f\x7f\s/@?#]/.test(nextEndpoint) ||
-              (!/^overlay:([1-9]\d{0,4})$/i.test(nextEndpoint) &&
-                !/^(\d{1,3}(\.\d{1,3}){3}|\[[0-9a-fA-F:]+\]):([1-9]\d{0,4})$/.test(nextEndpoint)))
-          ) {
-            throw new Refusal(400, "dataS3Endpoint must be overlay:<port> or <ip>:<port> without URLs or credentials.")
+          if (nextEndpoint) {
+            const epErr = (() => {
+              if (nextEndpoint.length > 128 || /[\x00-\x1f\x7f\s/@?#]/.test(nextEndpoint)) {
+                return "S3 endpoint hint must be overlay:<port> or <ip>:<port> without credentials, schemes, or paths."
+              }
+              if (nextEndpoint.toLowerCase().startsWith("overlay:")) {
+                const portStr = nextEndpoint.slice("overlay:".length)
+                if (!/^[1-9]\d{0,4}$/.test(portStr) || Number(portStr) > 65_535) {
+                  return "S3 overlay port must be an integer from 1 to 65535."
+                }
+                return null
+              }
+              let host: string
+              let portStr: string
+              let bracketed = false
+              if (nextEndpoint.startsWith("[")) {
+                bracketed = true
+                const close = nextEndpoint.indexOf("]")
+                if (close === -1 || nextEndpoint[close + 1] !== ":") {
+                  return "S3 endpoint hint must be overlay:<port> or <ip>:<port>."
+                }
+                host = nextEndpoint.slice(1, close)
+                portStr = nextEndpoint.slice(close + 2)
+              } else {
+                const colon = nextEndpoint.lastIndexOf(":")
+                if (colon === -1 || nextEndpoint.indexOf(":") !== colon) {
+                  return "S3 endpoint hint must be overlay:<port> or <ip>:<port>."
+                }
+                host = nextEndpoint.slice(0, colon)
+                portStr = nextEndpoint.slice(colon + 1)
+              }
+              if (!/^[1-9]\d{0,4}$/.test(portStr) || Number(portStr) > 65_535) {
+                return "S3 endpoint port must be an integer from 1 to 65535."
+              }
+              if (!bracketed) {
+                if (!isIPv4(host)) return "S3 endpoint hint must be overlay:<port> or <ip>:<port>."
+                if (host === "0.0.0.0") return "S3 endpoint hint must not use an unspecified wildcard address."
+                if (/^(22[4-9]|23\d)\./.test(host)) return "S3 endpoint hint must not use a multicast address."
+                return null
+              }
+              if (!isIPv6(host)) return "S3 endpoint hint must be overlay:<port> or <ip>:<port>."
+              return null
+            })()
+            if (epErr) throw new Refusal(400, epErr)
           }
-          if (nextMaxSize && !/^\d+(?:\.\d+)?(?:B|KB|KiB|MB|MiB|GB|GiB|TB|TiB)?$/i.test(nextMaxSize)) {
-            throw new Refusal(400, "dataMaxSize must be bytes or a size like 500GiB or 2TiB.")
+          if (nextMaxSize) {
+            const UINT64_MAX = BigInt("18446744073709551615")
+            const BYTE_SIZE_MULTIPLIERS: Record<string, bigint> = {
+              "": BigInt(1),
+              b: BigInt(1),
+              kb: BigInt("1000"),
+              mb: BigInt("1000000"),
+              gb: BigInt("1000000000"),
+              tb: BigInt("1000000000000"),
+              pb: BigInt("1000000000000000"),
+              kib: BigInt(1024),
+              mib: BigInt(1048576),
+              gib: BigInt(1073741824),
+              tib: BigInt("1099511627776"),
+              pib: BigInt("1125899906842624"),
+            }
+            const m = nextMaxSize.length <= 32 ? /^(\d+)\s*([a-zA-Z]*)$/.exec(nextMaxSize) : null
+            if (!m) {
+              throw new Refusal(
+                400,
+                "dataMaxSize must be a positive integer with optional unit (B, KB, MB, GB, TB, PB, KiB, MiB, GiB, TiB, or PiB)."
+              )
+            }
+            const num = BigInt(m[1])
+            const unit = m[2].toLowerCase()
+            if (!Object.hasOwn(BYTE_SIZE_MULTIPLIERS, unit)) {
+              throw new Refusal(
+                400,
+                `Unknown byte size unit "${m[2]}" (want B, KB, MB, GB, TB, PB, KiB, MiB, GiB, TiB, or PiB).`
+              )
+            }
+            const total = num * BYTE_SIZE_MULTIPLIERS[unit]
+            if (total === BigInt(0)) throw new Refusal(400, "dataMaxSize must be greater than zero.")
+            if (num > UINT64_MAX || total > UINT64_MAX) throw new Refusal(400, "dataMaxSize overflows uint64.")
           }
           if (nextZone !== node.dataZone || nextEndpoint !== node.dataS3Endpoint || nextMaxSize !== (node.dataMaxSize ?? null)) {
             next = { ...next, dataZone: nextZone, dataS3Endpoint: nextEndpoint, dataMaxSize: nextMaxSize }
-            record("fallback-changed", {
+            record("storage-changed", {
               dataZone: nextZone,
               dataS3Endpoint: nextEndpoint,
               dataMaxSize: nextMaxSize,

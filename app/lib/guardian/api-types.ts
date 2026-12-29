@@ -349,6 +349,7 @@ export type ApiControlAction =
   | "credential-issued"
   | "owner-changed"
   | "fallback-changed"
+  | "storage-changed"
   | "node-deleted"
   | "policy-published"
   | "policy-updated"

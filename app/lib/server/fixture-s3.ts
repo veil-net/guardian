@@ -2,6 +2,7 @@
  * In-memory fixture store for the on-demand VeilNet S3 Explorer preview
  * (`/realms/:id/data/nodes/:nodeId/s3-credentials` and `/realms/:id/data/s3/*`).
  */
+import { randomBytes } from "node:crypto"
 import type { ApiNode } from "@/lib/guardian/api-types"
 import type {
   ApiDataBucket,
@@ -120,7 +121,7 @@ export function createFixtureS3(deps: {
   }
 
   function makeSession(realmId: string, node: ApiNode, accessKeyId: string, saved: boolean): ApiDataS3Session {
-    const id = `s3s-${node.id}`
+    const id = `s3s-${randomBytes(8).toString("hex")}`
     const targetAddr =
       node.dataS3Endpoint && !node.dataS3Endpoint.toLowerCase().startsWith("overlay:")
         ? node.dataS3Endpoint
@@ -165,22 +166,32 @@ export function createFixtureS3(deps: {
     },
     openSession(realmId: string, body: Record<string, unknown>): ApiDataS3Session {
       const nodeId = String(body.nodeId ?? "")
-      const node = deps.nodes().find((n) => n.id === nodeId && n.realmId === realmId && n.dataNode)
-      if (!node) throw deps.refusal(404, "Storage node not found in this realm.")
+      const hasAk = body.accessKeyId !== undefined
+      const hasSk = body.secretAccessKey !== undefined
+      const hasEphemeral = hasAk || hasSk
       const ak = typeof body.accessKeyId === "string" ? body.accessKeyId.trim() : ""
       const sk = typeof body.secretAccessKey === "string" ? body.secretAccessKey.trim() : ""
-      const usingSaved = Boolean(node.hasSavedS3Credentials && (!ak || !sk))
-      if (!usingSaved && (!ak || !sk)) {
+      if (hasEphemeral && (!ak || !sk)) {
+        throw deps.refusal(400, "Both accessKeyId and secretAccessKey must be provided together.")
+      }
+      if (body.save === true && !hasEphemeral) {
+        throw deps.refusal(400, "save: true requires explicit accessKeyId and secretAccessKey.")
+      }
+      const node = deps.nodes().find((n) => n.id === nodeId && n.realmId === realmId && n.dataNode)
+      if (!node) throw deps.refusal(404, "Storage node not found in this realm.")
+      const usingSaved = Boolean(node.hasSavedS3Credentials && !hasEphemeral)
+      if (!usingSaved && !hasEphemeral) {
         throw deps.refusal(400, "Enter S3 Access Key ID and Secret Access Key, or save credentials on this node first.")
       }
-      const saved = body.save === true && Boolean(ak && sk)
+      const saved = body.save === true && hasEphemeral
       if (saved) {
         deps.updateNode(node.id, { hasSavedS3Credentials: true, dataS3AccessKeyId: ak })
       }
       const accessKeyId = ak || node.dataS3AccessKeyId || "VN00SAVED"
       return makeSession(realmId, node, accessKeyId, saved)
     },
-    closeSession(sessionId: string): { sessionId: string; closed: true } {
+    closeSession(realmId: string, sessionId: string): { sessionId: string; closed: true } {
+      sessionOf(realmId, sessionId)
       sessions.delete(sessionId)
       return { sessionId, closed: true }
     },

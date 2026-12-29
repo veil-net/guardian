@@ -145,6 +145,7 @@ export const ACTION: Record<ApiControlEvent["action"], string> = {
   "credential-issued": "issued a control credential",
   "owner-changed": "transferred ownership of",
   "fallback-changed": "updated stream fallback on",
+  "storage-changed": "updated storage settings on",
   "node-deleted": "deleted revoked node",
   "policy-published": "published a policy",
   "policy-updated": "updated a policy",

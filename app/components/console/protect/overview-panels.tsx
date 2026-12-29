@@ -459,6 +459,7 @@ const ACTION_TONE: Record<ApiControlEvent["action"], Tone> = {
   "credential-issued": "muted",
   "owner-changed": "muted",
   "fallback-changed": "muted",
+  "storage-changed": "muted",
   "node-deleted": "bad",
   "policy-published": "ok",
   "policy-updated": "muted",

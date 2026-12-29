@@ -134,9 +134,10 @@ export function fixtureCsv<T extends PagedRow>(
   header: string[],
   rows: T[],
   query: URLSearchParams,
-  cells: (row: T) => unknown[]
+  cells: (row: T) => unknown[],
+  options: { toInclusive?: boolean } = {}
 ): string {
-  return [header, ...inRange(rows, query).map(cells)].map(csvLine).join("")
+  return [header, ...inRange(rows, query, "at", options.toInclusive ?? false).map(cells)].map(csvLine).join("")
 }
 
 /** `<what>-<from>-to-<to>.csv`, as the API names an export (`common/files.ts` `rangeFilename`): with no `to`, today by the fixtures' clock. */

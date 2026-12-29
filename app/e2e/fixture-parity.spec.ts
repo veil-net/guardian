@@ -1028,11 +1028,19 @@ test("S3 credentials PUT/DELETE and S3 sessions enforce RBAC and never echo secr
   // Manager (all realms) succeeds in operated realm and secret is never echoed.
   const mgrPut = api("PUT", "/realms/office/data/nodes/n-ws-ops-02/s3-credentials", credBody, MANAGER)
   expect(mgrPut.status).toBe(200)
-  expect(mgrPut.body.saved).toBe(true)
+  expect(mgrPut.body).toEqual({
+    nodeId: "n-ws-ops-02",
+    dataS3AccessKeyId: credBody.accessKeyId,
+    hasSavedS3Credentials: true,
+  })
   expect(JSON.stringify(mgrPut.body)).not.toContain(secret)
   const mgrDel = api("DELETE", "/realms/office/data/nodes/n-ws-ops-02/s3-credentials", undefined, MANAGER)
   expect(mgrDel.status).toBe(200)
-  expect(mgrDel.body.cleared).toBe(true)
+  expect(mgrDel.body).toEqual({
+    nodeId: "n-ws-ops-02",
+    dataS3AccessKeyId: null,
+    hasSavedS3Credentials: false,
+  })
 
   // Admin succeeds and cluster/node reads never echo the secret.
   const admPut = api("PUT", "/realms/office/data/nodes/n-ws-ops-02/s3-credentials", credBody, ADMIN)
@@ -1078,4 +1086,59 @@ test("PATCH /realms/office/nodes/:id updates storage hints and returns 409 on no
   expect(api("DELETE", "/realms/office/nodes/n-ws-ops-02", undefined, ADMIN).status).toBe(200)
   const revoked = api("PATCH", "/realms/office/nodes/n-ws-ops-02", { dataZone: "gone" }, ADMIN)
   expect(revoked.status).toBe(409)
+})
+
+test("fixture storage hints, S3 sessions, and data audit CSV match API parity", () => {
+  const api = backend()
+  // storage-changed action is recorded (not fallback-changed) and 1PB is accepted.
+  const ok = api("PATCH", "/realms/office/nodes/n-ws-ops-01", { dataMaxSize: "1PB" }, ADMIN)
+  expect(ok.status).toBe(200)
+  expect(ok.body.dataMaxSize).toBe("1PB")
+  const events = api("GET", "/realms/office/control-events", undefined, ADMIN, "node=n-ws-ops-01&limit=20").body.items as Array<{ action: string }>
+  expect(events.some((e) => e.action === "storage-changed")).toBe(true)
+  expect(events.some((e) => e.action === "fallback-changed")).toBe(false)
+
+  // Invalid dataMaxSize values rejected with 400.
+  for (const badSize of ["0", "0GiB", "1.5GiB", "10constructor", "99999999999999999999999PiB"]) {
+    expect(api("PATCH", "/realms/office/nodes/n-ws-ops-01", { dataMaxSize: badSize }, ADMIN).status, badSize).toBe(400)
+  }
+
+  // Invalid dataS3Endpoint values rejected with 400.
+  for (const badEp of ["overlay:99999", "overlay:0", "300.0.0.1:9000", "10.0.0.1:99999", "0.0.0.0:9000", "224.0.0.1:9000"]) {
+    expect(api("PATCH", "/realms/office/nodes/n-ws-ops-01", { dataS3Endpoint: badEp }, ADMIN).status, badEp).toBe(400)
+  }
+
+  // Partial S3 credentials and save: true without explicit keys -> 400.
+  expect(
+    api("POST", "/realms/office/data/s3/sessions", { nodeId: "n-ws-ops-01", accessKeyId: "VNONLYKEY" }, ADMIN).status,
+  ).toBe(400)
+  expect(
+    api("POST", "/realms/office/data/s3/sessions", { nodeId: "n-ws-ops-01", secretAccessKey: "secret-only-123456" }, ADMIN).status,
+  ).toBe(400)
+  expect(
+    api("POST", "/realms/office/data/s3/sessions", { nodeId: "n-ws-ops-01", save: true }, ADMIN).status,
+  ).toBe(400)
+
+  // Concurrent sessions on the same node get unique session IDs, and cross-realm DELETE returns 404.
+  const s1 = api("POST", "/realms/office/data/s3/sessions", { nodeId: "n-ws-ops-01" }, ADMIN)
+  const s2 = api("POST", "/realms/office/data/s3/sessions", { nodeId: "n-ws-ops-01" }, ADMIN)
+  expect(s1.status).toBe(200)
+  expect(s2.status).toBe(200)
+  expect(s1.body.sessionId).not.toBe(s2.body.sessionId)
+  expect(api("DELETE", `/realms/field/data/s3/sessions/${s1.body.sessionId}`, undefined, ADMIN).status).toBe(404)
+  expect(api("DELETE", `/realms/office/data/s3/sessions/${s1.body.sessionId}`, undefined, ADMIN).status).toBe(200)
+
+  // data audit CSV uses range filename and inclusive `to`.
+  const auditPage = api("GET", "/data/audit", undefined, ADMIN, "limit=2")
+  const exactTo = (auditPage.body.items as Array<{ observedAt: string }>)[1].observedAt
+  const targetId = (auditPage.body.items as Array<{ id: string }>)[1].id
+  const csvCall = fixtureBackendFor(`csv-${randomUUID()}`)
+  const csvAns = csvCall("GET", "/data/audit.csv", new URLSearchParams(`to=${encodeURIComponent(exactTo)}`), undefined, ADMIN) as {
+    status: number
+    headers?: Record<string, string>
+    body: string
+  }
+  expect(csvAns.status).toBe(200)
+  expect(csvAns.headers?.["Content-Disposition"]).toMatch(/data-audit-start-to-\d{4}-\d{2}-\d{2}\.csv/)
+  expect(csvAns.body).toContain(targetId)
 })
