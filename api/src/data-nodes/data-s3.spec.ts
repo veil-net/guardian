@@ -1732,4 +1732,43 @@ describe('DataS3Controller + DataS3Service + s3ObjectStreamBody', () => {
     expect(shutdownDone).toBe(true);
     expect(bridgeCloses).toBe(1);
   });
+
+  it('rejects with 503, closes bridge, and zeroes secretBuf when bridge.notAfter is already expired at session creation', async () => {
+    const start = Date.now();
+    const nowSpy = jest.spyOn(Date, 'now').mockReturnValue(start);
+    const actor = { subject: 'admin-sub', username: 'admin', sourceAddr: null };
+    const sealerKey = (
+      sealer as unknown as { key: Parameters<typeof unseal>[1] }
+    ).key;
+    const capturedBufs: Buffer[] = [];
+    const openSpy = jest
+      .spyOn(sealer, 'open')
+      .mockImplementation((sealed, aad) => {
+        const buf = unseal(sealed, sealerKey, aad);
+        if (aad === sealedAt(nodes.dataS3SecretSealed, ANCHOR_ID)) {
+          capturedBufs.push(buf);
+        }
+        return buf;
+      });
+    try {
+      nextBridgeNotAfter = start + 2_000;
+      onOpenHook = () => {
+        nowSpy.mockReturnValue(start + 3_000);
+        return Promise.resolve();
+      };
+      await expect(
+        service.createSession(REALM_ID, { nodeId: NODE_ID }, ADMIN_USER, actor),
+      ).rejects.toMatchObject({ status: 503 });
+      expect(bridgeCloses).toBe(1);
+      expect(capturedBufs).toHaveLength(1);
+      expect(capturedBufs[0].every((b) => b === 0)).toBe(true);
+      const sessionsMap = (
+        service as unknown as { sessions: Map<string, unknown> }
+      ).sessions;
+      expect(sessionsMap.size).toBe(0);
+    } finally {
+      openSpy.mockRestore();
+      nowSpy.mockRestore();
+    }
+  });
 });

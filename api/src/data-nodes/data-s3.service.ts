@@ -731,6 +731,7 @@ export class DataS3Service implements OnModuleInit, OnApplicationShutdown {
     });
     this.inflightLifecycles.add(lifecycle);
     let bridge: S3BridgeHandle | null = null;
+    let now: number;
     try {
       let taints: string[];
       if (dto.taints !== undefined) {
@@ -762,6 +763,12 @@ export class DataS3Service implements OnModuleInit, OnApplicationShutdown {
         throw new ServiceUnavailableException('S3 bridge is shutting down.');
       }
 
+      if (Date.now() >= bridge.notAfter) {
+        throw new ServiceUnavailableException(
+          'S3 bridge credential expired before the session could open.',
+        );
+      }
+
       if (dto.save) {
         await this.dataNodes.saveS3Credentials(
           realmId,
@@ -777,6 +784,13 @@ export class DataS3Service implements OnModuleInit, OnApplicationShutdown {
       if (this.shuttingDown) {
         throw new ServiceUnavailableException('S3 bridge is shutting down.');
       }
+
+      now = Date.now();
+      if (now >= bridge.notAfter) {
+        throw new ServiceUnavailableException(
+          'S3 bridge credential expired before the session could open.',
+        );
+      }
     } catch (err) {
       secretBuf.fill(0);
       if (bridge) await bridge.close().catch(() => undefined);
@@ -788,7 +802,6 @@ export class DataS3Service implements OnModuleInit, OnApplicationShutdown {
     }
 
     const sessionId = randomBytes(16).toString('hex');
-    const now = Date.now();
     const active: ActiveSession = {
       sessionId,
       realmId,
