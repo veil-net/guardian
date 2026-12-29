@@ -283,7 +283,7 @@ describe('ConfluxNodeService.updateNode storage settings', () => {
     ).rejects.toBeInstanceOf(ConflictException);
   });
 
-  it('ConfluxNodeController.commission uses overlayIpv6 returned by service without re-querying genesisHex', async () => {
+  it('ConfluxNodeController.commission uses overlayIpv6 returned by service without re-querying genesisOrNull', async () => {
     const at = new Date('2026-01-01T00:00:00Z');
     const row = {
       id: NODE_ID,
@@ -316,7 +316,7 @@ describe('ConfluxNodeService.updateNode storage settings', () => {
       ownerSubject: 'u-1',
       ownerUsername: 'alice',
     };
-    const genesisHex = jest.fn();
+    const genesisOrNull = jest.fn();
     const controller = new ConfluxNodeController(
       {
         commission: jest.fn().mockResolvedValue({
@@ -324,11 +324,11 @@ describe('ConfluxNodeService.updateNode storage settings', () => {
           manifest: 'bWFuaWZlc3Q=',
           overlayIpv6: 'fd78:cee2:d50e:7201:7cad:bded:6f5d:7937',
         }),
-        genesisHex,
         renewalUrlFor: () => 'https://example.test/renew',
       } as unknown as ConfluxNodeService,
       {
         findActive: jest.fn().mockResolvedValue({ id: REALM_ID }),
+        genesisOrNull,
       } as unknown as RealmService,
       { rewrite: jest.fn().mockResolvedValue(undefined) } as never,
       {} as never,
@@ -344,7 +344,7 @@ describe('ConfluxNodeService.updateNode storage settings', () => {
     expect(res.node.overlayIpv6).toBe(
       'fd78:cee2:d50e:7201:7cad:bded:6f5d:7937',
     );
-    expect(genesisHex).not.toHaveBeenCalled();
+    expect(genesisOrNull).not.toHaveBeenCalled();
   });
 
   it('clears storage settings to null with from->null audit, skips no-op re-send, rejects dataMaxSize on dataNode:false, and guards empty update', async () => {
@@ -460,9 +460,10 @@ describe('ConfluxNodeService.updateNode storage settings', () => {
     const controller = new ConfluxNodeController(
       {
         updateNode: jest.fn().mockResolvedValue(updatedRow),
-        genesisHex: jest.fn().mockResolvedValue(genesisHex),
       } as unknown as ConfluxNodeService,
-      {} as RealmService,
+      {
+        genesisOrNull: jest.fn().mockResolvedValue(genesisHex),
+      } as unknown as RealmService,
       {} as never,
       {} as never,
       { assertRealmAccess: jest.fn().mockResolvedValue(undefined) } as never,

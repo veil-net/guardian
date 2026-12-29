@@ -144,7 +144,7 @@ export class ConfluxNodeController {
     const [, rows, genesisHex] = await Promise.all([
       this.realms.findOne(realmId),
       this.nodes.findAll(realmId, query.status, ownerFilter),
-      this.nodes.genesisHex(),
+      this.realms.genesisOrNull(),
     ]);
 
     const deriveOverlayIpv6 = overlayIpv6Deriver(genesisHex);
@@ -161,7 +161,7 @@ export class ConfluxNodeController {
     await this.realmAccess.assertNodeAccess(realmId, id, user);
     const [row, genesisHex] = await Promise.all([
       this.nodes.findOne(realmId, id),
-      this.nodes.genesisHex(),
+      this.realms.genesisOrNull(),
     ]);
     return toNodeView(row, overlayIpv6Deriver(genesisHex)(row.anchorId));
   }
@@ -245,7 +245,7 @@ export class ConfluxNodeController {
               ),
           )
         : await this.nodes.updateNode(realmId, id, changes, actor);
-    const genesisHex = await this.nodes.genesisHex();
+    const genesisHex = await this.realms.genesisOrNull();
     return toNodeView(
       updated,
       overlayIpv6Deriver(genesisHex)(updated.anchorId),
@@ -318,7 +318,7 @@ export class ConfluxNodeController {
           ),
         initialPrepared,
       );
-      const genesisHex = await this.nodes.genesisHex();
+      const genesisHex = await this.realms.genesisOrNull();
       return {
         ...made,
         node: toNodeView(
@@ -533,7 +533,7 @@ export class ConfluxNodeController {
     // on its own schedule, because there is nothing to push.
     await this.collector.rewrite();
 
-    const genesisHex = await this.nodes.genesisHex();
+    const genesisHex = await this.realms.genesisOrNull();
     return toNodeView(node, overlayIpv6Deriver(genesisHex)(node.anchorId));
   }
 

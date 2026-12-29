@@ -67,7 +67,6 @@ describe('a node’s owner, as a manager gives it', () => {
 
   const setup = () => {
     const nodes = {
-      genesisHex: jest.fn().mockResolvedValue(null),
       findOne: jest.fn().mockResolvedValue(NODE),
       // Runs the hand-over's guard on the row it locks, as the service does.
       updateNode: jest.fn(

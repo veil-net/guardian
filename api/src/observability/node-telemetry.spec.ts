@@ -467,10 +467,10 @@ describe('TelemetryController overlayIpv6', () => {
       {
         findAll: jest.fn().mockResolvedValue([NODE_ROW]),
         findOne: jest.fn().mockResolvedValue(NODE_ROW),
-        genesisHex: jest.fn().mockResolvedValue(GENESIS_HEX),
       } as unknown as ConfluxNodeService,
       {
         findOne: jest.fn().mockResolvedValue({ id: REALM }),
+        genesisOrNull: jest.fn().mockResolvedValue(GENESIS_HEX),
       } as unknown as RealmService,
       {
         assertRealmAccess: jest.fn().mockResolvedValue(undefined),

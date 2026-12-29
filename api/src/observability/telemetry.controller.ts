@@ -81,7 +81,7 @@ export class TelemetryController {
     const [realm, nodes, genesisHex] = await Promise.all([
       this.realms.findOne(realmId),
       this.nodes.findAll(realmId, 'active', ownedBy),
-      this.nodes.genesisHex(),
+      this.realms.genesisOrNull(),
     ]);
     const { prometheus, reported } = await this.otlp(() =>
       this.telemetry.forNodes(nodes.map((node) => node.id)),
@@ -118,7 +118,7 @@ export class TelemetryController {
       await Promise.all([
         this.realms.findOne(realmId),
         this.nodes.findOne(realmId, id),
-        this.nodes.genesisHex(),
+        this.realms.genesisOrNull(),
         this.otlp(
           async () => new Map([[id, await this.telemetry.forNode(id)]]),
         ),
