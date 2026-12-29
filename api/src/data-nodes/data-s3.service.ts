@@ -1060,6 +1060,7 @@ export class DataS3Service implements OnModuleInit, OnApplicationShutdown {
       let upstreamRef: http.ClientRequest | null = null;
       let drainListener: (() => void) | null = null;
       let idleTimer: ReturnType<typeof setTimeout> | null = null;
+      let lastActivityAt = performance.now();
 
       const clearIdleTimer = () => {
         if (idleTimer !== null) {
@@ -1073,7 +1074,7 @@ export class DataS3Service implements OnModuleInit, OnApplicationShutdown {
           drainListener = null;
         }
       };
-      const armIdleTimer = () => {
+      const armIdleTimer = (delayMs = S3_CONTROL_TIMEOUT_MS) => {
         clearIdleTimer();
         if (settled) return;
         idleTimer = setTimeout(() => {
@@ -1083,6 +1084,7 @@ export class DataS3Service implements OnModuleInit, OnApplicationShutdown {
             if (!drainListener) {
               drainListener = () => {
                 drainListener = null;
+                lastActivityAt = performance.now();
                 if (settled || !upstreamRef || upstreamRef.destroyed) return;
                 armIdleTimer();
               };
@@ -1090,8 +1092,15 @@ export class DataS3Service implements OnModuleInit, OnApplicationShutdown {
             }
             return;
           }
+          const remaining = Math.ceil(
+            S3_CONTROL_TIMEOUT_MS - (performance.now() - lastActivityAt),
+          );
+          if (remaining > 0) {
+            armIdleTimer(remaining);
+            return;
+          }
           upstreamRef?.destroy(new Error('S3 bridge stream timed out.'));
-        }, S3_CONTROL_TIMEOUT_MS);
+        }, delayMs);
       };
       const settleResolve = () => {
         if (settled) return;
@@ -1135,7 +1144,8 @@ export class DataS3Service implements OnModuleInit, OnApplicationShutdown {
             upRes.destroy();
             return;
           }
-          armIdleTimer();
+          lastActivityAt = performance.now();
+          if (!idleTimer) armIdleTimer();
           const status = upRes.statusCode ?? 502;
           if (status >= 400) {
             void readBounded(upRes, 256 * 1024).then(
@@ -1169,7 +1179,9 @@ export class DataS3Service implements OnModuleInit, OnApplicationShutdown {
           );
           res.setHeader('X-Content-Type-Options', 'nosniff');
 
-          upRes.on('data', () => armIdleTimer());
+          upRes.on('data', () => {
+            lastActivityAt = performance.now();
+          });
           upRes.on('error', (err) => {
             if (settled) return;
             if (!res.headersSent) {
