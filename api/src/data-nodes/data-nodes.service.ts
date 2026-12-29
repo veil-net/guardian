@@ -1812,6 +1812,9 @@ export class DataNodesService {
     });
 
     type CsvRow = DataOpView & { at: Date };
+    let cachedFilter: Awaited<
+      ReturnType<DataNodesService['buildAuditFilter']>
+    > | null = null;
     return streamCsv<CsvRow>(this.db, {
       header: [
         'observedAt',
@@ -1833,17 +1836,17 @@ export class DataNodesService {
         'pqcSuite',
       ],
       read: async (tx: Transaction, after, limit) => {
-        const filter = await this.buildAuditFilter(
+        cachedFilter ??= await this.buildAuditFilter(
           realmIds,
           query,
           ownedNodeFilter,
           tx,
         );
-        if (filter.empty) return [];
+        if (cachedFilter.empty) return [];
         const rows = await tx
           .select()
           .from(dataOpRecords)
-          .where(this.afterCursor(filter.conds, after))
+          .where(this.afterCursor(cachedFilter.conds, after))
           .orderBy(desc(dataOpRecords.observedAt), desc(dataOpRecords.id))
           .limit(limit);
         return rows.map((row) => ({

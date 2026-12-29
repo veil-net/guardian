@@ -328,4 +328,80 @@ describe('DataNodesService.auditCsv & data-audit CSV controllers', () => {
     const userLines = userCsv.split('\r\n').filter(Boolean);
     expect(userLines).toHaveLength(1); // header only, no other node's rows
   });
+
+  it('memoizes buildAuditFilter across CSV export batches so nodes is queried once', async () => {
+    let nodesSelects = 0;
+    let batch = 0;
+    const baseRow = {
+      id: OWNED_NODE,
+      realmId: REALM_ID,
+      nodeId: OWNED_NODE,
+      op: 'GET',
+      outcome: 'ok',
+      callerAnchorId: null,
+      callerRealmPath: null,
+      bucket: 'backups',
+      objectId: 'obj',
+      manifestVersion: null,
+      shardIndex: null,
+      bytes: 1,
+      latencyMs: null,
+      ruleId: null,
+      grantId: null,
+      pqcSuite: null,
+      observedAt: new Date('2026-12-01T00:00:00.000Z'),
+    };
+    const tx = {
+      select: () => ({
+        from: (table: unknown) => {
+          if (table === nodes) {
+            nodesSelects += 1;
+            return { where: () => Promise.resolve([{ id: OWNED_NODE }]) };
+          }
+          return {
+            where: () => ({
+              orderBy: () => ({
+                limit: (lim: number) => {
+                  batch += 1;
+                  if (batch === 1) {
+                    return Promise.resolve(
+                      Array.from({ length: lim }, (_, i) => ({
+                        ...baseRow,
+                        id: `${i}`,
+                      })),
+                    );
+                  }
+                  if (batch === 2) return Promise.resolve([{ ...baseRow, id: 'last' }]);
+                  return Promise.resolve([]);
+                },
+              }),
+            }),
+          };
+        },
+      }),
+    };
+    const db = {
+      select: tx.select,
+      transaction: (fn: (t: typeof tx) => Promise<void>) => fn(tx),
+    } as unknown as Database;
+
+    const svc = new DataNodesService(
+      db,
+      {} as AdminNodeService,
+      {} as ControlEventsService,
+      {} as PrometheusClient,
+      testSealer(),
+      {} as RealmService,
+    );
+
+    const stream = svc.auditCsv([REALM_ID], {}, 'user-sub');
+    const chunks: Buffer[] = [];
+    for await (const chunk of stream) {
+      chunks.push(
+        Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk as Uint8Array),
+      );
+    }
+    expect(batch).toBe(2);
+    expect(nodesSelects).toBe(1);
+  });
 });
