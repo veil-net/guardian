@@ -130,6 +130,51 @@ export function validateBucketName(name: string): string | null {
   return null;
 }
 
+/**
+ * Validates an S3 SigV4 `(accessKeyId, secretAccessKey)` pair matching
+ * `anchor/internal/dataspec/dataspec.go:ValidateS3Credentials` (both required).
+ */
+export function validateS3Credentials(
+  accessKeyId: string,
+  secretAccessKey: string,
+): string | null {
+  if (typeof accessKeyId !== 'string' || typeof secretAccessKey !== 'string') {
+    return 'accessKeyId and secretAccessKey must be strings.';
+  }
+  if (accessKeyId.length < 4 || accessKeyId.length > 128) {
+    return 'accessKeyId length must be between 4 and 128.';
+  }
+  if (!/^[A-Za-z0-9_.-]+$/.test(accessKeyId)) {
+    return 'accessKeyId may only contain ASCII letters, digits, "_", "-", or ".".';
+  }
+  if (secretAccessKey.length < 16 || secretAccessKey.length > 256) {
+    return 'secretAccessKey length must be between 16 and 256.';
+  }
+  for (let i = 0; i < secretAccessKey.length; i++) {
+    const c = secretAccessKey.charCodeAt(i);
+    if (c <= 0x20 || c >= 0x7f) {
+      return 'secretAccessKey must contain only printable ASCII characters (no spaces or control characters).';
+    }
+  }
+  return null;
+}
+
+export class SaveDataS3CredentialsDto {
+  @IsString()
+  @Length(4, 128)
+  accessKeyId!: string;
+
+  @IsString()
+  @Length(16, 256)
+  secretAccessKey!: string;
+}
+
+export interface DataS3CredentialsView {
+  nodeId: string;
+  dataS3AccessKeyId: string | null;
+  hasSavedS3Credentials: boolean;
+}
+
 /** Matches `anchor/internal/dataspec/dataspec.go:ValidatePrefix` / `ValidateKey`. */
 export function validateKeyPrefix(
   prefix: string,
@@ -721,6 +766,11 @@ export interface DataClusterNodeView {
   dataNode: boolean;
   dataZone: string | null;
   dataS3Endpoint: string | null;
+  dataMaxSize: string | null;
+  address: string | null;
+  overlayIpv6: string | null;
+  dataS3AccessKeyId: string | null;
+  hasSavedS3Credentials: boolean;
   status: string;
 }
 

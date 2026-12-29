@@ -1,0 +1,279 @@
+import { ConflictException } from '@nestjs/common';
+import type { ConfigService } from '@nestjs/config';
+
+import type { AnchorClient } from '../anchor/anchor.client';
+import { requestPipe } from '../common/dto';
+import { testSealer } from '../testing/sealer';
+import type { Database } from '../database/database.module';
+import { controlEvents } from '../database/schema';
+import type { RealmService } from '../realm/realm.service';
+import {
+  toNodeView,
+  UpdateNodeDto,
+  validateDataMaxSize,
+} from './conflux-node.dto';
+import { ConfluxNodeService } from './conflux-node.service';
+
+const REALM_ID = '22222222-2222-4222-8222-222222222222';
+const NODE_ID = '44444444-4444-4444-8444-444444444444';
+const ANCHOR_ID = `anchor${'a'.repeat(51)}q`;
+const ACTOR = { subject: 'u-1', username: 'alice', sourceAddr: '127.0.0.1' };
+
+describe('conflux-node storage quota DTO & view', () => {
+  it('validates dataMaxSize identically to anchor dataspec.ParseByteSize (positive only)', () => {
+    for (const ok of [
+      '1',
+      '500B',
+      '10kb',
+      '256 MB',
+      '100GB',
+      '2TB',
+      '1PB',
+      '4KiB',
+      '512MiB',
+      '50GiB',
+      '10TiB',
+      '1PiB',
+      '18446744073709551615',
+    ]) {
+      expect(validateDataMaxSize(ok)).toBeNull();
+    }
+
+    for (const bad of [
+      '',
+      '   ',
+      '0',
+      '0GiB',
+      '-10GiB',
+      '10XB',
+      '1.5GiB',
+      '18446744073709551616',
+      '20000PiB',
+      '1'.repeat(33),
+    ]) {
+      expect(validateDataMaxSize(bad)).not.toBeNull();
+    }
+  });
+
+  it('accepts dataZone, dataS3Endpoint, and dataMaxSize (including null to clear) in UpdateNodeDto', async () => {
+    const pipe = requestPipe();
+    await expect(
+      pipe.transform(
+        {
+          dataZone: 'eu-west-1',
+          dataS3Endpoint: 'overlay:9000',
+          dataMaxSize: '100GiB',
+        },
+        { type: 'body', metatype: UpdateNodeDto },
+      ),
+    ).resolves.toMatchObject({
+      dataZone: 'eu-west-1',
+      dataS3Endpoint: 'overlay:9000',
+      dataMaxSize: '100GiB',
+    });
+
+    await expect(
+      pipe.transform(
+        { dataZone: null, dataS3Endpoint: null, dataMaxSize: null },
+        { type: 'body', metatype: UpdateNodeDto },
+      ),
+    ).resolves.toMatchObject({
+      dataZone: null,
+      dataS3Endpoint: null,
+      dataMaxSize: null,
+    });
+  });
+
+  it('Limit 3 control: NodeView exposes quota, overlayIpv6, access key ID, and hasSavedS3Credentials, never sealed secret', () => {
+    const sealer = testSealer();
+    const secret = sealer.seal(
+      Buffer.from('super-secret-access-key-material'),
+      'nodes.data_s3_secret_sealed/x',
+    );
+    const view = toNodeView(
+      {
+        id: NODE_ID,
+        realmId: REALM_ID,
+        name: 'store-1',
+        description: '',
+        anchorId: ANCHOR_ID,
+        role: 'member',
+        publicAddr: null,
+        address: '10.9.0.10',
+        gateway: false,
+        exit: false,
+        observer: false,
+        dataNode: true,
+        defense: false,
+        dataZone: 'rack-a',
+        dataS3Endpoint: 'overlay:9000',
+        dataMaxSize: '200GiB',
+        dataS3AccessKeyId: 'AKIAEXAMPLE1',
+        dataS3SecretSealed: secret,
+        fallback: null,
+        notAfter: new Date('2027-01-01T00:00:00Z'),
+        exports: true,
+        flows: true,
+        status: 'active',
+        issuedBy: 'u-1',
+        issuedAt: new Date('2026-01-01T00:00:00Z'),
+        revokedBy: null,
+        revokedAt: null,
+        lastRenewedAt: null,
+        ownerSubject: 'u-1',
+        ownerUsername: 'alice',
+      } as never,
+      'fd78:cee2:d50e:7201:7cad:bded:6f5d:7937',
+    );
+
+    expect(view).toMatchObject({
+      dataMaxSize: '200GiB',
+      overlayIpv6: 'fd78:cee2:d50e:7201:7cad:bded:6f5d:7937',
+      dataS3AccessKeyId: 'AKIAEXAMPLE1',
+      hasSavedS3Credentials: true,
+    });
+    const raw = JSON.stringify(view);
+    expect(raw).not.toContain('super-secret-access-key-material');
+    expect(raw).not.toContain('dataS3SecretSealed');
+    expect('dataS3SecretSealed' in view).toBe(false);
+    expect('secretAccessKey' in view).toBe(false);
+  });
+});
+
+describe('ConfluxNodeService.updateNode storage settings', () => {
+  function makeService(row: Record<string, unknown>) {
+    const events: Array<Record<string, unknown>> = [];
+    const current = { ...row };
+    const tx = {
+      select: () => ({
+        from: () => ({
+          where: () => ({
+            limit: () => ({
+              for: () => Promise.resolve([current]),
+            }),
+          }),
+        }),
+      }),
+      update: () => ({
+        set: (patch: Record<string, unknown>) => ({
+          where: () => ({
+            returning: () => {
+              Object.assign(current, patch);
+              return Promise.resolve([{ ...current }]);
+            },
+          }),
+        }),
+      }),
+      insert: (table: unknown) => ({
+        values: (vals: Record<string, unknown>) => {
+          if (table === controlEvents) events.push(vals);
+          return Promise.resolve([]);
+        },
+      }),
+    };
+    const db = {
+      transaction: (fn: (t: typeof tx) => unknown) => fn(tx),
+    } as unknown as Database;
+
+    const service = new ConfluxNodeService(
+      db,
+      {} as AnchorClient,
+      {} as RealmService,
+      testSealer(),
+      { getOrThrow: () => '' } as unknown as ConfigService,
+    );
+    return { service, events, current };
+  }
+
+  it('updates dataZone, dataS3Endpoint, dataMaxSize on an active dataNode and records storage-changed', async () => {
+    const { service, events } = makeService({
+      id: NODE_ID,
+      realmId: REALM_ID,
+      name: 'store-1',
+      anchorId: ANCHOR_ID,
+      role: 'member',
+      status: 'active',
+      dataNode: true,
+      dataZone: 'rack-a',
+      dataS3Endpoint: null,
+      dataMaxSize: null,
+      ownerSubject: 'u-1',
+      ownerUsername: 'alice',
+      fallback: null,
+    });
+
+    const updated = await service.updateNode(
+      REALM_ID,
+      NODE_ID,
+      {
+        dataZone: 'rack-b',
+        dataS3Endpoint: 'overlay:9000',
+        dataMaxSize: '50GiB',
+      },
+      ACTOR,
+    );
+
+    expect(updated).toMatchObject({
+      dataZone: 'rack-b',
+      dataS3Endpoint: 'overlay:9000',
+      dataMaxSize: '50GiB',
+    });
+    expect(events).toHaveLength(1);
+    expect(events[0]).toMatchObject({
+      action: 'storage-changed',
+      outcome: 'done',
+      realmId: REALM_ID,
+      nodeId: NODE_ID,
+    });
+  });
+
+  it('returns 409 when updating storage fields on non-dataNode or revoked node', async () => {
+    const nonData = makeService({
+      id: NODE_ID,
+      realmId: REALM_ID,
+      name: 'member-1',
+      anchorId: ANCHOR_ID,
+      role: 'member',
+      status: 'active',
+      dataNode: false,
+      dataZone: null,
+      dataS3Endpoint: null,
+      dataMaxSize: null,
+      ownerSubject: 'u-1',
+      ownerUsername: 'alice',
+      fallback: null,
+    });
+    await expect(
+      nonData.service.updateNode(
+        REALM_ID,
+        NODE_ID,
+        { dataMaxSize: '50GiB' },
+        ACTOR,
+      ),
+    ).rejects.toBeInstanceOf(ConflictException);
+
+    const revoked = makeService({
+      id: NODE_ID,
+      realmId: REALM_ID,
+      name: 'store-old',
+      anchorId: ANCHOR_ID,
+      role: 'member',
+      status: 'revoked',
+      dataNode: true,
+      dataZone: null,
+      dataS3Endpoint: null,
+      dataMaxSize: null,
+      ownerSubject: 'u-1',
+      ownerUsername: 'alice',
+      fallback: null,
+    });
+    await expect(
+      revoked.service.updateNode(
+        REALM_ID,
+        NODE_ID,
+        { dataMaxSize: '50GiB' },
+        ACTOR,
+      ),
+    ).rejects.toBeInstanceOf(ConflictException);
+  });
+});

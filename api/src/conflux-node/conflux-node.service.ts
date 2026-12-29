@@ -58,6 +58,7 @@ import {
   nodeViewColumns,
   RENEWAL_COUNT_CAP,
   toRealmRenewalView,
+  validateDataMaxSize,
   validateDataZone,
   validateS3Endpoint,
   type CommissionNodeFallbackDto,
@@ -150,6 +151,15 @@ export class ConfluxNodeService {
   ) {}
 
   // --- reading -------------------------------------------------------------
+
+  /** The guardian's genesis public key hex, or null when no credential is ingested yet. */
+  async genesisHex(): Promise<string | null> {
+    const [row] = await this.db
+      .select({ genesis: guardian.genesis })
+      .from(guardian)
+      .limit(1);
+    return row?.genesis ?? null;
+  }
 
   /** A realm's nodes as a listing shows them, newest first: `nodeViewColumns`. */
   async findAll(
@@ -376,6 +386,8 @@ export class ConfluxNodeService {
     dataZone?: string;
     /** Optional read-only S3 gateway listen hint (`overlay:<port>` or `<ip>:<port>`). */
     dataS3Endpoint?: string;
+    /** Optional positive local storage quota hint (`100GiB`, `500GB`, etc.). */
+    dataMaxSize?: string;
     /** Stream-fallback listener settings (genesis nodes only). */
     fallback?: CommissionNodeFallbackDto;
     /** Optional credential lifetime override in days (clamped to guardian.nodeCredentialDays). */
@@ -487,6 +499,10 @@ export class ConfluxNodeService {
       typeof options.dataS3Endpoint === 'string'
         ? options.dataS3Endpoint.trim()
         : undefined;
+    const dataMaxSizeRaw =
+      typeof options.dataMaxSize === 'string'
+        ? options.dataMaxSize.trim()
+        : undefined;
 
     if (dataNode && observer) {
       throw new BadRequestException(
@@ -498,9 +514,9 @@ export class ConfluxNodeService {
         'An observer runs no anchor and cannot be commissioned as a defence node.',
       );
     }
-    if (!dataNode && (dataZoneRaw || dataS3Raw)) {
+    if (!dataNode && (dataZoneRaw || dataS3Raw || dataMaxSizeRaw)) {
       throw new BadRequestException(
-        'dataZone and dataS3Endpoint require dataNode: true.',
+        'dataZone, dataS3Endpoint, and dataMaxSize require dataNode: true.',
       );
     }
     let dataZone: string | null = null;
@@ -514,6 +530,12 @@ export class ConfluxNodeService {
       const s3Err = validateS3Endpoint(dataS3Raw);
       if (s3Err) throw new BadRequestException(s3Err);
       dataS3Endpoint = dataS3Raw;
+    }
+    let dataMaxSize: string | null = null;
+    if (dataMaxSizeRaw) {
+      const sizeErr = validateDataMaxSize(dataMaxSizeRaw);
+      if (sizeErr) throw new BadRequestException(sizeErr);
+      dataMaxSize = dataMaxSizeRaw;
     }
     if (defense || dataNode) {
       const grants = await this.realms.grantsFor(options.realm);
@@ -616,6 +638,7 @@ export class ConfluxNodeService {
             defense,
             dataZone,
             dataS3Endpoint,
+            dataMaxSize,
             fallback,
             chain: credential.chain,
             notAfter: new Date(credential.notAfter),
@@ -1465,7 +1488,13 @@ export class ConfluxNodeService {
   async updateNode(
     realmId: string,
     id: string,
-    changes: { owner?: NodeOwner; fallback?: UpdateNodeFallbackDto },
+    changes: {
+      owner?: NodeOwner;
+      fallback?: UpdateNodeFallbackDto;
+      dataZone?: string | null;
+      dataS3Endpoint?: string | null;
+      dataMaxSize?: string | null;
+    },
     actor: Actor,
     /**
      * The caller's check of the node as it stands, run in the transaction
@@ -1477,9 +1506,13 @@ export class ConfluxNodeService {
     guard?: (row: NodeRow, tx: Transaction) => Promise<void>,
   ): Promise<NodeRow> {
     const nextOwner = changes.owner;
-    if (!nextOwner && !changes.fallback) {
+    const hasStorage =
+      changes.dataZone !== undefined ||
+      changes.dataS3Endpoint !== undefined ||
+      changes.dataMaxSize !== undefined;
+    if (!nextOwner && !changes.fallback && !hasStorage) {
       throw new BadRequestException(
-        'At least one of owner or fallback must be provided.',
+        'At least one of owner, fallback, dataZone, dataS3Endpoint, or dataMaxSize must be provided.',
       );
     }
 
@@ -1490,6 +1523,40 @@ export class ConfluxNodeService {
         throw new BadRequestException(checked.error);
       }
       nextFallback = checked.value;
+    }
+
+    let nextDataZone: string | null | undefined = undefined;
+    if (changes.dataZone !== undefined) {
+      if (changes.dataZone === null) {
+        nextDataZone = null;
+      } else {
+        const trimmed = changes.dataZone.trim();
+        const err = validateDataZone(trimmed);
+        if (err) throw new BadRequestException(err);
+        nextDataZone = trimmed;
+      }
+    }
+    let nextDataS3Endpoint: string | null | undefined = undefined;
+    if (changes.dataS3Endpoint !== undefined) {
+      if (changes.dataS3Endpoint === null) {
+        nextDataS3Endpoint = null;
+      } else {
+        const trimmed = changes.dataS3Endpoint.trim();
+        const err = validateS3Endpoint(trimmed);
+        if (err) throw new BadRequestException(err);
+        nextDataS3Endpoint = trimmed;
+      }
+    }
+    let nextDataMaxSize: string | null | undefined = undefined;
+    if (changes.dataMaxSize !== undefined) {
+      if (changes.dataMaxSize === null) {
+        nextDataMaxSize = null;
+      } else {
+        const trimmed = changes.dataMaxSize.trim();
+        const err = validateDataMaxSize(trimmed);
+        if (err) throw new BadRequestException(err);
+        nextDataMaxSize = trimmed;
+      }
     }
 
     return this.db.transaction(async (tx) => {
@@ -1511,12 +1578,19 @@ export class ConfluxNodeService {
       }
       if (row.status !== 'active') {
         const what =
-          nextOwner && nextFallback
+          nextOwner && (nextFallback || hasStorage)
             ? 'its settings cannot be changed.'
             : nextOwner
               ? 'its owner remains as recorded at revocation.'
-              : 'its stream-fallback settings cannot be changed.';
+              : hasStorage
+                ? 'its storage settings cannot be changed.'
+                : 'its stream-fallback settings cannot be changed.';
         throw new ConflictException(`Node is revoked; ${what}`);
+      }
+      if (hasStorage && !row.dataNode) {
+        throw new ConflictException(
+          'Storage settings require a node commissioned with dataNode: true.',
+        );
       }
       if (nextOwner) {
         const handedOn = row.ownerSubject !== nextOwner.subject;
@@ -1533,7 +1607,18 @@ export class ConfluxNodeService {
       const fallbackChanged =
         nextFallback !== undefined &&
         !sameNodeFallback(row.fallback, nextFallback);
-      if (!ownerChanged && !fallbackChanged) return row;
+      const dataZoneChanged =
+        nextDataZone !== undefined && (row.dataZone ?? null) !== nextDataZone;
+      const dataS3Changed =
+        nextDataS3Endpoint !== undefined &&
+        (row.dataS3Endpoint ?? null) !== nextDataS3Endpoint;
+      const dataMaxSizeChanged =
+        nextDataMaxSize !== undefined &&
+        (row.dataMaxSize ?? null) !== nextDataMaxSize;
+      const storageChanged =
+        dataZoneChanged || dataS3Changed || dataMaxSizeChanged;
+
+      if (!ownerChanged && !fallbackChanged && !storageChanged) return row;
 
       const [updated] = await tx
         .update(nodes)
@@ -1545,6 +1630,9 @@ export class ConfluxNodeService {
               }
             : {}),
           ...(fallbackChanged ? { fallback: nextFallback } : {}),
+          ...(dataZoneChanged ? { dataZone: nextDataZone } : {}),
+          ...(dataS3Changed ? { dataS3Endpoint: nextDataS3Endpoint } : {}),
+          ...(dataMaxSizeChanged ? { dataMaxSize: nextDataMaxSize } : {}),
         })
         .where(eq(nodes.id, row.id))
         .returning();
@@ -1584,6 +1672,36 @@ export class ConfluxNodeService {
         this.logger.log(
           `Genesis node ${row.name} (${row.anchorId}) stream fallback set to ` +
             `${nextFallback.carriers}:${nextFallback.listenPort} (${nextFallback.tls}) by ` +
+            `${actor.username ?? actor.subject}`,
+        );
+      }
+      if (storageChanged) {
+        const from: Record<string, string | null> = {};
+        const to: Record<string, string | null> = {};
+        if (dataZoneChanged) {
+          from.dataZone = row.dataZone ?? null;
+          to.dataZone = nextDataZone ?? null;
+        }
+        if (dataS3Changed) {
+          from.dataS3Endpoint = row.dataS3Endpoint ?? null;
+          to.dataS3Endpoint = nextDataS3Endpoint ?? null;
+        }
+        if (dataMaxSizeChanged) {
+          from.dataMaxSize = row.dataMaxSize ?? null;
+          to.dataMaxSize = nextDataMaxSize ?? null;
+        }
+        await tx.insert(controlEvents).values({
+          actorSubject: actor.subject,
+          actorUsername: actor.username,
+          realmId,
+          nodeId: row.id,
+          action: 'storage-changed',
+          outcome: 'done',
+          details: { from, to },
+          sourceAddr: actor.sourceAddr,
+        });
+        this.logger.log(
+          `Data node ${row.name} (${row.anchorId}) storage settings updated by ` +
             `${actor.username ?? actor.subject}`,
         );
       }

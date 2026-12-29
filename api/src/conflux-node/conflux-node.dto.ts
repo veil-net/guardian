@@ -55,6 +55,56 @@ export const TAINT = /^[\x21-\x2a\x2d-\x3f\x41-\x7e]+$/;
 
 const MULTICAST_V4 = /^(22[4-9]|23\d)\./;
 
+const UINT64_MAX = (1n << 64n) - 1n;
+const BYTE_SIZE_MULTIPLIERS: Record<string, bigint> = {
+  '': 1n,
+  b: 1n,
+  kb: 1_000n,
+  mb: 1_000_000n,
+  gb: 1_000_000_000n,
+  tb: 1_000_000_000_000n,
+  pb: 1_000_000_000_000_000n,
+  kib: 1n << 10n,
+  mib: 1n << 20n,
+  gib: 1n << 30n,
+  tib: 1n << 40n,
+  pib: 1n << 50n,
+};
+
+/**
+ * Validates an optional positive byte-size quota hint for a data node, matching
+ * `anchor/internal/dataspec/dataspec.go:ParseByteSize` (plus requiring > 0 and <= 32 chars).
+ */
+export function validateDataMaxSize(raw: string): string | null {
+  if (typeof raw !== 'string') return 'dataMaxSize must be a string.';
+  const value = raw.trim();
+  if (!value) return 'dataMaxSize must not be empty.';
+  if (value.length > 32) {
+    return 'dataMaxSize must be at most 32 characters.';
+  }
+  const m = /^(\d+)\s*([a-zA-Z]*)$/.exec(value);
+  if (!m) {
+    return 'dataMaxSize must be a positive integer with optional unit (B, KB, MB, GB, TB, PB, KiB, MiB, GiB, TiB, or PiB).';
+  }
+  const num = BigInt(m[1]);
+  if (num > UINT64_MAX) {
+    return 'dataMaxSize overflows uint64.';
+  }
+  const unit = m[2].toLowerCase();
+  const mult = BYTE_SIZE_MULTIPLIERS[unit];
+  if (mult === undefined) {
+    return `Unknown byte size unit "${m[2]}" (want B, KB, MB, GB, TB, PB, KiB, MiB, GiB, TiB, or PiB).`;
+  }
+  const total = num * mult;
+  if (total === 0n) {
+    return 'dataMaxSize must be greater than zero.';
+  }
+  if (total > UINT64_MAX) {
+    return 'dataMaxSize overflows uint64.';
+  }
+  return null;
+}
+
 /**
  * Validates an optional site / failure-domain display label for a data node.
  * Rejects empty strings, control characters, and values exceeding 64 UTF-8 bytes.
@@ -373,6 +423,13 @@ export class CommissionNodeDto {
   @trim()
   dataS3Endpoint?: string;
 
+  /** Optional positive storage quota hint (`100GiB`, `500GB`, etc.; requires `dataNode: true`). */
+  @AbsentOrSet()
+  @IsString()
+  @Length(1, 32)
+  @trim()
+  dataMaxSize?: string;
+
   /**
    * Stream-fallback listener settings (genesis nodes only). Defaults to
    * `{ carriers: 'both', listenPort: 443, tls: 'self-signed', path: '/anchor' }`
@@ -420,6 +477,27 @@ export class UpdateNodeDto {
   @ValidateNested()
   @Type(() => UpdateNodeFallbackDto)
   fallback?: UpdateNodeFallbackDto;
+
+  /** Updated failure-domain / site display label (active data nodes only; `null` clears). */
+  @IsOptional()
+  @IsString()
+  @Length(1, 64)
+  @trim()
+  dataZone?: string | null;
+
+  /** Updated S3 gateway listen hint (active data nodes only; `null` clears). */
+  @IsOptional()
+  @IsString()
+  @Length(1, 128)
+  @trim()
+  dataS3Endpoint?: string | null;
+
+  /** Updated storage quota hint (active data nodes only; `null` clears). */
+  @IsOptional()
+  @IsString()
+  @Length(1, 32)
+  @trim()
+  dataMaxSize?: string | null;
 }
 
 /**
@@ -476,6 +554,14 @@ export interface NodeView {
   dataZone: string | null;
   /** Optional read-only S3 gateway listen hint (never credentials). */
   dataS3Endpoint: string | null;
+  /** Optional positive local storage quota hint (`100GiB`, `500GB`, etc.). */
+  dataMaxSize: string | null;
+  /** Derived overlay IPv6 address from `guardian.genesis` and `anchorId`. */
+  overlayIpv6: string | null;
+  /** Public half of saved S3 credentials, when configured. */
+  dataS3AccessKeyId: string | null;
+  /** Whether sealed S3 credentials are stored for this node (never returns the secret). */
+  hasSavedS3Credentials: boolean;
   fallback: NodeFallback | null;
   notAfter: string;
   exports: boolean;
@@ -511,6 +597,8 @@ export const nodeViewColumns = {
   defense: nodes.defense,
   dataZone: nodes.dataZone,
   dataS3Endpoint: nodes.dataS3Endpoint,
+  dataMaxSize: nodes.dataMaxSize,
+  dataS3AccessKeyId: nodes.dataS3AccessKeyId,
   fallback: nodes.fallback,
   notAfter: nodes.notAfter,
   exports: nodes.exports,
@@ -528,7 +616,11 @@ export const nodeViewColumns = {
 /** A node as a listing reads it: see `nodeViewColumns`. */
 export type NodeViewRow = Pick<NodeRow, keyof typeof nodeViewColumns>;
 
-export function toNodeView(row: NodeViewRow): NodeView {
+export function toNodeView(
+  row: NodeViewRow,
+  overlayIpv6: string | null = null,
+): NodeView {
+  const accessKeyId = row.dataS3AccessKeyId ?? null;
   return {
     id: row.id,
     realmId: row.realmId,
@@ -545,6 +637,10 @@ export function toNodeView(row: NodeViewRow): NodeView {
     defense: row.defense ?? false,
     dataZone: row.dataZone ?? null,
     dataS3Endpoint: row.dataS3Endpoint ?? null,
+    dataMaxSize: row.dataMaxSize ?? null,
+    overlayIpv6,
+    dataS3AccessKeyId: accessKeyId,
+    hasSavedS3Credentials: accessKeyId !== null,
     fallback: row.fallback ?? null,
     notAfter: row.notAfter.toISOString(),
     exports: row.exports,

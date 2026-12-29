@@ -7,6 +7,7 @@ import type { AdminNodeService } from '../observability/admin-node.service';
 import type { PrometheusClient } from '../observability/prometheus.client';
 import type { ControlEventsService } from '../realm-control/control-events.service';
 import { DataNodesService } from './data-nodes.service';
+import { testSealer } from '../testing/sealer';
 
 const REALM_ID = '22222222-2222-4222-8222-222222222222';
 const OWNED_NODE = '44444444-4444-4444-8444-444444444444';
@@ -34,6 +35,7 @@ describe('DataNodesService.queryAudit scoping', () => {
       {} as AdminNodeService,
       {} as ControlEventsService,
       {} as PrometheusClient,
+      testSealer(),
     );
     const res = await svc.queryAudit([REALM_ID], {}, 'user-sub');
     expect(res).toEqual({ items: [], nextCursor: null });
@@ -61,6 +63,7 @@ describe('DataNodesService.queryAudit scoping', () => {
       {} as AdminNodeService,
       {} as ControlEventsService,
       {} as PrometheusClient,
+      testSealer(),
     );
     const res = await svc.queryAudit(
       [REALM_ID],
@@ -88,6 +91,7 @@ describe('DataNodesService.queryAudit scoping', () => {
       {} as AdminNodeService,
       {} as ControlEventsService,
       {} as PrometheusClient,
+      testSealer(),
     );
 
     await expect(
@@ -152,6 +156,7 @@ describe('DataNodesService.queryAudit scoping', () => {
       {} as AdminNodeService,
       {} as ControlEventsService,
       {} as PrometheusClient,
+      testSealer(),
     );
     const page = await svcWithMore.queryAudit([REALM_ID], { limit: 1 }, null);
     expect(page.items).toHaveLength(1);

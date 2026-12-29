@@ -67,6 +67,7 @@ describe('a node’s owner, as a manager gives it', () => {
 
   const setup = () => {
     const nodes = {
+      genesisHex: jest.fn().mockResolvedValue(null),
       findOne: jest.fn().mockResolvedValue(NODE),
       // Runs the hand-over's guard on the row it locks, as the service does.
       updateNode: jest.fn(
@@ -453,6 +454,7 @@ describe('a node’s owner, as a manager gives it', () => {
     const db = {
       select: () => ({
         from: (table: unknown) => ({
+          limit: () => Promise.resolve([]),
           where: () => ({
             limit: () =>
               Promise.resolve(table === nodesTable ? [currentRow] : []),
@@ -604,6 +606,7 @@ describe('a node’s owner, as a manager gives it', () => {
     const db = {
       select: () => ({
         from: (table: unknown) => ({
+          limit: () => Promise.resolve([]),
           where: () => ({
             limit: () =>
               Promise.resolve(table === nodesTable ? [currentRow] : []),
@@ -722,6 +725,7 @@ describe('a node’s owner, as a manager gives it', () => {
     const db = {
       select: () => ({
         from: (table: unknown) => ({
+          limit: () => Promise.resolve([]),
           where: () => ({
             limit: () =>
               Promise.resolve(table === nodesTable ? [initialRow] : []),
@@ -851,6 +855,7 @@ describe('a node’s owner, as a manager gives it', () => {
       const db = {
         select: () => ({
           from: (table: unknown) => ({
+            limit: () => Promise.resolve([]),
             where: () => ({
               limit: () =>
                 Promise.resolve(
@@ -1131,6 +1136,7 @@ describe('a node’s owner, as a manager gives it', () => {
     const db = {
       select: () => ({
         from: (table: unknown) => ({
+          limit: () => Promise.resolve([]),
           where: () => ({
             limit: () =>
               Promise.resolve(table === nodesTable ? [initialRow] : []),

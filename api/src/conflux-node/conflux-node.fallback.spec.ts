@@ -416,6 +416,8 @@ describe('node fallback DTOs and PATCH updates', () => {
       defense: false,
       dataZone: null,
       dataS3Endpoint: null,
+      dataMaxSize: null,
+      dataS3AccessKeyId: null,
       description: '',
       exports: true,
       flows: true,

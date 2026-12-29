@@ -26,6 +26,7 @@ import {
   CreateDataAclDto,
   CreateDataBucketDto,
   CreateDataFreezeDto,
+  SaveDataS3CredentialsDto,
   SimulateDataAclDto,
   UpdateDataAclDto,
   UpdateDataBucketDto,
@@ -33,6 +34,7 @@ import {
   type DataBucketView,
   type DataClusterHealthView,
   type DataFreezeView,
+  type DataS3CredentialsView,
   type DataSimulationResult,
 } from './data-nodes.dto';
 import { DataNodesService } from './data-nodes.service';
@@ -98,6 +100,35 @@ export class DataNodesController {
   ): Promise<DataClusterHealthView> {
     await this.realmAccess.assertRealmAccess(realmId, user, 'viewer');
     return this.dataNodes.clusterHealth([realmId]);
+  }
+
+  // --- S3 credentials -------------------------------------------------------
+
+  @Put('nodes/:nodeId/s3-credentials')
+  @DenyUserOnly()
+  @RequirePermission('data-nodes:write')
+  async saveS3Credentials(
+    @Param('realmId', uuid) realmId: string,
+    @Param('nodeId', uuid) nodeId: string,
+    @Body() body: SaveDataS3CredentialsDto,
+    @CurrentUser() user: GuardianPrincipal,
+    @CurrentActor() actor: Actor,
+  ): Promise<DataS3CredentialsView> {
+    await this.realmAccess.assertRealmAccess(realmId, user, 'operator');
+    return this.dataNodes.saveS3Credentials(realmId, nodeId, body, actor);
+  }
+
+  @Delete('nodes/:nodeId/s3-credentials')
+  @DenyUserOnly()
+  @RequirePermission('data-nodes:write')
+  async clearS3Credentials(
+    @Param('realmId', uuid) realmId: string,
+    @Param('nodeId', uuid) nodeId: string,
+    @CurrentUser() user: GuardianPrincipal,
+    @CurrentActor() actor: Actor,
+  ): Promise<DataS3CredentialsView> {
+    await this.realmAccess.assertRealmAccess(realmId, user, 'operator');
+    return this.dataNodes.clearS3Credentials(realmId, nodeId, actor);
   }
 
   // --- buckets --------------------------------------------------------------

@@ -26,8 +26,11 @@ import {
   type DataACLPolicySpec,
 } from '../anchor/gen/anchor/v1/node';
 import type { Actor } from '../common/actor';
+import { overlayIpv6FromGenesisHex } from '../common/overlay-ipv6';
 import { checkPeriod, decodeCursor, encodeCursor } from '../common/paging';
 import { KeyedTurns } from '../common/turns';
+import { sealedAt } from '../crypto/seal';
+import { SealService } from '../crypto/seal.service';
 import {
   DRIZZLE,
   pgErrorCode,
@@ -37,6 +40,7 @@ import {
 import {
   dataBuckets,
   dataOpRecords,
+  guardian,
   nodes,
   realmPolicies,
   type RealmPolicyRow,
@@ -72,6 +76,7 @@ import {
   validateDataAclSpec,
   validateDataPolicyId,
   validateKeyPrefix,
+  validateS3Credentials,
   type CreateDataAclDto,
   type CreateDataBucketDto,
   type CreateDataFreezeDto,
@@ -83,7 +88,9 @@ import {
   type DataFreezeSpec,
   type DataFreezeView,
   type DataOpView,
+  type DataS3CredentialsView,
   type DataSimulationResult,
+  type SaveDataS3CredentialsDto,
   type SimulateDataAclDto,
   type UpdateDataAclDto,
   type UpdateDataBucketDto,
@@ -338,6 +345,7 @@ export class DataNodesService {
     private readonly adminNodes: AdminNodeService,
     private readonly events: ControlEventsService,
     private readonly prometheus: PrometheusClient,
+    private readonly sealer: SealService,
   ) {}
 
   // --- cluster health -------------------------------------------------------
@@ -363,62 +371,74 @@ export class DataNodesService {
     const now = new Date();
     const realmList = realmIds === null ? null : [...realmIds];
 
-    const [nodeRows, bucketRows, freezeRows, opStats] = await Promise.all([
-      this.db
-        .select({
-          id: nodes.id,
-          realmId: nodes.realmId,
-          name: nodes.name,
-          anchorId: nodes.anchorId,
-          role: nodes.role,
-          dataNode: nodes.dataNode,
-          dataZone: nodes.dataZone,
-          dataS3Endpoint: nodes.dataS3Endpoint,
-          status: nodes.status,
-        })
-        .from(nodes)
-        .where(
-          and(
-            realmList ? inArray(nodes.realmId, realmList) : undefined,
-            eq(nodes.status, 'active'),
-            eq(nodes.dataNode, true),
+    const [nodeRows, bucketRows, freezeRows, opStats, genesisRow] =
+      await Promise.all([
+        this.db
+          .select({
+            id: nodes.id,
+            realmId: nodes.realmId,
+            name: nodes.name,
+            anchorId: nodes.anchorId,
+            role: nodes.role,
+            dataNode: nodes.dataNode,
+            dataZone: nodes.dataZone,
+            dataS3Endpoint: nodes.dataS3Endpoint,
+            dataMaxSize: nodes.dataMaxSize,
+            address: nodes.address,
+            dataS3AccessKeyId: nodes.dataS3AccessKeyId,
+            status: nodes.status,
+          })
+          .from(nodes)
+          .where(
+            and(
+              realmList ? inArray(nodes.realmId, realmList) : undefined,
+              eq(nodes.status, 'active'),
+              eq(nodes.dataNode, true),
+            ),
+          )
+          .orderBy(desc(nodes.issuedAt)),
+        this.db
+          .select({ id: dataBuckets.id })
+          .from(dataBuckets)
+          .where(
+            realmList ? inArray(dataBuckets.realmId, realmList) : undefined,
           ),
-        )
-        .orderBy(desc(nodes.issuedAt)),
-      this.db
-        .select({ id: dataBuckets.id })
-        .from(dataBuckets)
-        .where(realmList ? inArray(dataBuckets.realmId, realmList) : undefined),
-      this.db
-        .select({
-          realmId: realmPolicies.realmId,
-          targetKey: realmPolicies.targetKey,
-          targetSecondary: realmPolicies.targetSecondary,
-          notAfter: realmPolicies.notAfter,
-        })
-        .from(realmPolicies)
-        .where(
-          and(
-            realmList ? inArray(realmPolicies.realmId, realmList) : undefined,
-            eq(realmPolicies.kind, 'data-freeze'),
-            eq(realmPolicies.status, 'active'),
+        this.db
+          .select({
+            realmId: realmPolicies.realmId,
+            targetKey: realmPolicies.targetKey,
+            targetSecondary: realmPolicies.targetSecondary,
+            notAfter: realmPolicies.notAfter,
+          })
+          .from(realmPolicies)
+          .where(
+            and(
+              realmList ? inArray(realmPolicies.realmId, realmList) : undefined,
+              eq(realmPolicies.kind, 'data-freeze'),
+              eq(realmPolicies.status, 'active'),
+            ),
           ),
-        ),
-      this.db
-        .select({
-          op: dataOpRecords.op,
-          outcome: dataOpRecords.outcome,
-          cnt: sql<number>`count(*)::int`,
-        })
-        .from(dataOpRecords)
-        .where(
-          and(
-            realmList ? inArray(dataOpRecords.realmId, realmList) : undefined,
-            gte(dataOpRecords.observedAt, since),
-          ),
-        )
-        .groupBy(dataOpRecords.op, dataOpRecords.outcome),
-    ]);
+        this.db
+          .select({
+            op: dataOpRecords.op,
+            outcome: dataOpRecords.outcome,
+            cnt: sql<number>`count(*)::int`,
+          })
+          .from(dataOpRecords)
+          .where(
+            and(
+              realmList ? inArray(dataOpRecords.realmId, realmList) : undefined,
+              gte(dataOpRecords.observedAt, since),
+            ),
+          )
+          .groupBy(dataOpRecords.op, dataOpRecords.outcome),
+        this.db
+          .select({ genesis: guardian.genesis })
+          .from(guardian)
+          .limit(1)
+          .then(([r]) => r ?? null),
+      ]);
+    const genesisHex = genesisRow?.genesis ?? null;
 
     const liveFreezes = freezeRows.filter(
       (f) => !f.notAfter || f.notAfter.getTime() > now.getTime(),
@@ -522,7 +542,25 @@ export class DataNodesService {
       prometheus: promResult.prometheus,
       dataNodes: nodeRows.length,
       zones: [...zoneMap.entries()].map(([zone, count]) => ({ zone, count })),
-      nodes: nodeRows,
+      nodes: nodeRows.map((n) => {
+        const accessKeyId = n.dataS3AccessKeyId ?? null;
+        return {
+          id: n.id,
+          realmId: n.realmId,
+          name: n.name,
+          anchorId: n.anchorId,
+          role: n.role,
+          dataNode: n.dataNode,
+          dataZone: n.dataZone ?? null,
+          dataS3Endpoint: n.dataS3Endpoint ?? null,
+          dataMaxSize: n.dataMaxSize ?? null,
+          address: n.address ?? null,
+          overlayIpv6: overlayIpv6FromGenesisHex(genesisHex, n.anchorId),
+          dataS3AccessKeyId: accessKeyId,
+          hasSavedS3Credentials: accessKeyId !== null,
+          status: n.status,
+        };
+      }),
       metrics:
         promResult.prometheus === 'ok'
           ? {
@@ -549,6 +587,137 @@ export class DataNodesService {
       buckets: bucketRows.length,
       events24h,
     };
+  }
+
+  // --- S3 credentials -------------------------------------------------------
+
+  /**
+   * Seals and stores an operator-supplied SigV4 `(accessKeyId, secretAccessKey)`
+   * pair on an active data node. Never returns or logs `secretAccessKey`.
+   */
+  async saveS3Credentials(
+    realmId: string,
+    nodeId: string,
+    dto: SaveDataS3CredentialsDto,
+    actor: Actor,
+  ): Promise<DataS3CredentialsView> {
+    const err = validateS3Credentials(dto.accessKeyId, dto.secretAccessKey);
+    if (err) throw new BadRequestException(err);
+
+    const saved = await this.db.transaction(async (tx) => {
+      const [row] = await tx
+        .select({
+          id: nodes.id,
+          anchorId: nodes.anchorId,
+          status: nodes.status,
+          dataNode: nodes.dataNode,
+        })
+        .from(nodes)
+        .where(and(eq(nodes.realmId, realmId), eq(nodes.id, nodeId)))
+        .limit(1)
+        .for('update');
+
+      if (!row) throw new NotFoundException('Node not found.');
+      if (row.status !== 'active') {
+        throw new ConflictException(
+          'Node is revoked; S3 credentials cannot be saved.',
+        );
+      }
+      if (!row.dataNode) {
+        throw new ConflictException(
+          'S3 credentials require a node commissioned with dataNode: true.',
+        );
+      }
+
+      const sealed = this.sealer.seal(
+        Buffer.from(dto.secretAccessKey, 'utf8'),
+        sealedAt(nodes.dataS3SecretSealed, row.anchorId),
+      );
+      await tx
+        .update(nodes)
+        .set({
+          dataS3AccessKeyId: dto.accessKeyId,
+          dataS3SecretSealed: sealed,
+        })
+        .where(eq(nodes.id, row.id))
+        .returning();
+
+      return {
+        nodeId: row.id,
+        dataS3AccessKeyId: dto.accessKeyId,
+        hasSavedS3Credentials: true,
+      };
+    });
+
+    await this.events.record({
+      actor,
+      realmId,
+      nodeId,
+      action: 'data-s3-credentials-saved',
+      outcome: 'done',
+      details: { accessKeyId: dto.accessKeyId },
+    });
+
+    return saved;
+  }
+
+  /** Clears both saved S3 credential columns on an active data node. */
+  async clearS3Credentials(
+    realmId: string,
+    nodeId: string,
+    actor: Actor,
+  ): Promise<DataS3CredentialsView> {
+    const cleared = await this.db.transaction(async (tx) => {
+      const [row] = await tx
+        .select({
+          id: nodes.id,
+          status: nodes.status,
+          dataNode: nodes.dataNode,
+          dataS3AccessKeyId: nodes.dataS3AccessKeyId,
+        })
+        .from(nodes)
+        .where(and(eq(nodes.realmId, realmId), eq(nodes.id, nodeId)))
+        .limit(1)
+        .for('update');
+
+      if (!row) throw new NotFoundException('Node not found.');
+      if (row.status !== 'active') {
+        throw new ConflictException(
+          'Node is revoked; S3 credentials cannot be cleared.',
+        );
+      }
+      if (!row.dataNode) {
+        throw new ConflictException(
+          'S3 credentials require a node commissioned with dataNode: true.',
+        );
+      }
+
+      await tx
+        .update(nodes)
+        .set({
+          dataS3AccessKeyId: null,
+          dataS3SecretSealed: null,
+        })
+        .where(eq(nodes.id, row.id))
+        .returning();
+
+      return {
+        nodeId: row.id,
+        dataS3AccessKeyId: null,
+        hasSavedS3Credentials: false,
+      };
+    });
+
+    await this.events.record({
+      actor,
+      realmId,
+      nodeId,
+      action: 'data-s3-credentials-cleared',
+      outcome: 'done',
+      details: {},
+    });
+
+    return cleared;
   }
 
   // --- buckets --------------------------------------------------------------
