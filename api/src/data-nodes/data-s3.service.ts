@@ -80,6 +80,7 @@ const MAX_USER_META_VALUE_BYTES = 2048;
 export interface S3BridgeHandle {
   localHost: string;
   localPort: number;
+  notAfter: number;
   close(): Promise<void>;
 }
 
@@ -170,7 +171,15 @@ interface ActiveSession {
   secretAccessKey: Buffer;
   bridge: S3BridgeHandle;
   lastUsedAt: number;
+  credNotAfter: number;
   closed: boolean;
+}
+
+function sessionExpiresAt(session: {
+  lastUsedAt: number;
+  credNotAfter: number;
+}): number {
+  return Math.min(session.lastUsedAt + S3_SESSION_IDLE_MS, session.credNotAfter);
 }
 
 export function validateBridgeTaints(taints: string[]): string | null {
@@ -462,6 +471,7 @@ export function createDefaultS3BridgeFactory(deps: {
         return {
           localHost: host,
           localPort: port,
+          notAfter: cred.notAfter.getTime(),
           close: teardown,
         };
       } catch (err) {
@@ -513,7 +523,7 @@ export class DataS3Service implements OnModuleInit, OnApplicationShutdown {
   async sweepExpired(now = Date.now()): Promise<number> {
     const expired: ActiveSession[] = [];
     for (const s of this.sessions.values()) {
-      if (now - s.lastUsedAt >= S3_SESSION_IDLE_MS) {
+      if (now >= sessionExpiresAt(s)) {
         expired.push(s);
       }
     }
@@ -550,11 +560,12 @@ export class DataS3Service implements OnModuleInit, OnApplicationShutdown {
     ) {
       throw new NotFoundException('S3 session not found.');
     }
-    if (Date.now() - session.lastUsedAt >= S3_SESSION_IDLE_MS) {
+    const now = Date.now();
+    if (now >= sessionExpiresAt(session)) {
       void this.teardownSession(session);
       throw new NotFoundException('S3 session expired.');
     }
-    session.lastUsedAt = Date.now();
+    session.lastUsedAt = now;
     return session;
   }
 
@@ -734,7 +745,7 @@ export class DataS3Service implements OnModuleInit, OnApplicationShutdown {
 
     const sessionId = randomBytes(16).toString('hex');
     const now = Date.now();
-    this.sessions.set(sessionId, {
+    const active: ActiveSession = {
       sessionId,
       realmId,
       nodeId: node.id,
@@ -745,8 +756,10 @@ export class DataS3Service implements OnModuleInit, OnApplicationShutdown {
       secretAccessKey: secretBuf,
       bridge,
       lastUsedAt: now,
+      credNotAfter: bridge.notAfter,
       closed: false,
-    });
+    };
+    this.sessions.set(sessionId, active);
 
     this.logger.log(
       `Opened data S3 session ${sessionId.slice(0, 8)} for node ${node.id} (accessKeyId=${accessKeyId}, saved=${Boolean(dto.save)})`,
@@ -759,7 +772,7 @@ export class DataS3Service implements OnModuleInit, OnApplicationShutdown {
       anchorId: node.anchorId,
       targetAddr,
       accessKeyId,
-      expiresAt: new Date(now + S3_SESSION_IDLE_MS).toISOString(),
+      expiresAt: new Date(sessionExpiresAt(active)).toISOString(),
       saved: Boolean(dto.save),
     };
   }

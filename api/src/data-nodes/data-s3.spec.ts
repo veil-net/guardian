@@ -352,6 +352,7 @@ describe('DataS3Controller + DataS3Service + s3ObjectStreamBody', () => {
   let app: INestApplication;
   let service: DataS3Service;
   let bridgeCloses = 0;
+  let nextBridgeNotAfter: number | null = null;
   let guardianSelectCount = 0;
   let guardianRowValue: Record<string, unknown> | null = null;
   let onOpenHook: (() => Promise<void>) | null = null;
@@ -381,6 +382,7 @@ describe('DataS3Controller + DataS3Service + s3ObjectStreamBody', () => {
 
   beforeEach(async () => {
     bridgeCloses = 0;
+    nextBridgeNotAfter = null;
     guardianSelectCount = 0;
     guardianRowValue = { genesis: 'ab'.repeat(2592), severedAt: null };
     onOpenHook = null;
@@ -453,6 +455,7 @@ describe('DataS3Controller + DataS3Service + s3ObjectStreamBody', () => {
         return {
           localHost: '127.0.0.1',
           localPort: mockPort,
+          notAfter: nextBridgeNotAfter ?? Date.now() + 60 * 60_000,
           close: () => {
             bridgeCloses += 1;
             return Promise.resolve();
@@ -1127,6 +1130,62 @@ describe('DataS3Controller + DataS3Service + s3ObjectStreamBody', () => {
       expect(sessionsMap.size).toBe(0);
     } finally {
       openSpy.mockRestore();
+    }
+  });
+
+  it('enforces hard credNotAfter ceiling even when session stays active every 5 minutes', async () => {
+    const start = Date.now();
+    const nowSpy = jest.spyOn(Date, 'now').mockReturnValue(start);
+    const actor = { subject: 'admin-sub', username: 'admin', sourceAddr: null };
+    try {
+      // Short ceiling (< 15m idle) clamps DataS3SessionView.expiresAt
+      const shortNotAfter = start + 10 * 60_000;
+      nextBridgeNotAfter = shortNotAfter;
+      const shortSession = await service.createSession(
+        REALM_ID,
+        { nodeId: NODE_ID },
+        ADMIN_USER,
+        actor,
+      );
+      expect(shortSession.expiresAt).toBe(
+        new Date(shortNotAfter).toISOString(),
+      );
+      await service.closeSession(REALM_ID, shortSession.sessionId, ADMIN_USER);
+
+      // Longer ceiling (30m): keep active in 5m steps -> expires & tears down at 30m
+      const hardCeiling = start + 30 * 60_000;
+      nextBridgeNotAfter = hardCeiling;
+      const longSession = await service.createSession(
+        REALM_ID,
+        { nodeId: NODE_ID },
+        ADMIN_USER,
+        actor,
+      );
+      expect(longSession.expiresAt).toBe(
+        new Date(start + S3_SESSION_IDLE_MS).toISOString(),
+      );
+      const sessionsMap = (
+        service as unknown as {
+          sessions: Map<string, { secretAccessKey: Buffer }>;
+        }
+      ).sessions;
+      const secretBuf = sessionsMap.get(longSession.sessionId)!.secretAccessKey;
+
+      for (let m = 5; m <= 25; m += 5) {
+        nowSpy.mockReturnValue(start + m * 60_000);
+        await expect(
+          service.listBuckets(REALM_ID, longSession.sessionId, ADMIN_USER),
+        ).resolves.toBeDefined();
+      }
+
+      nowSpy.mockReturnValue(hardCeiling);
+      await expect(
+        service.listBuckets(REALM_ID, longSession.sessionId, ADMIN_USER),
+      ).rejects.toBeInstanceOf(NotFoundException);
+      expect(secretBuf.every((b) => b === 0)).toBe(true);
+      expect(sessionsMap.has(longSession.sessionId)).toBe(false);
+    } finally {
+      nowSpy.mockRestore();
     }
   });
 });
