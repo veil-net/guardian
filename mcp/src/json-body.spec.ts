@@ -1,6 +1,7 @@
 import {
   Body,
   Controller,
+  Get,
   HttpCode,
   INestApplication,
   Post,
@@ -17,6 +18,18 @@ class EchoController {
   @Post('mcp')
   @HttpCode(200)
   mcp(@Body() body: { data: string }) {
+    return { bytes: body.data.length };
+  }
+
+  @Get('mcp')
+  @HttpCode(200)
+  mcpGet() {
+    return { ok: true };
+  }
+
+  @Post('mcp/extra')
+  @HttpCode(200)
+  mcpExtra(@Body() body: { data: string }) {
     return { bytes: body.data.length };
   }
 
@@ -60,6 +73,50 @@ describe('mcpScopedJsonParser', () => {
     const payload = JSON.stringify({ data: 'a'.repeat(200 * 1024) });
     await request(srv)
       .post('/oauth/token')
+      .set('Content-Type', 'application/json')
+      .send(payload)
+      .expect(413);
+  });
+
+  it('accepts >100 KiB JSON within 512 KiB on POST /mcp/ (trailing slash)', async () => {
+    const srv = app.getHttpServer() as http.Server;
+    const payload = JSON.stringify({ data: 'a'.repeat(200 * 1024) });
+    const res = await request(srv)
+      .post('/mcp/')
+      .set('Content-Type', 'application/json')
+      .send(payload)
+      .expect(200);
+    expect(res.body).toEqual({ bytes: 200 * 1024 });
+  });
+
+  it('accepts >100 KiB JSON within 512 KiB on POST /MCP (case-insensitive)', async () => {
+    const srv = app.getHttpServer() as http.Server;
+    const payload = JSON.stringify({ data: 'a'.repeat(200 * 1024) });
+    const res = await request(srv)
+      .post('/MCP')
+      .set('Content-Type', 'application/json')
+      .send(payload)
+      .expect(200);
+    expect(res.body).toEqual({ bytes: 200 * 1024 });
+  });
+
+  it('keeps POST /mcp/extra at the 100 KiB default JSON limit (413)', async () => {
+    const srv = app.getHttpServer() as http.Server;
+    const payload = JSON.stringify({ data: 'a'.repeat(200 * 1024) });
+    await request(srv)
+      .post('/mcp/extra')
+      .set('Content-Type', 'application/json')
+      .send(payload)
+      .expect(413);
+  });
+
+  it('keeps GET /mcp at the 100 KiB default JSON limit (413 for >100 KiB body, 200 without body)', async () => {
+    const srv = app.getHttpServer() as http.Server;
+    const okRes = await request(srv).get('/mcp').expect(200);
+    expect(okRes.body).toEqual({ ok: true });
+    const payload = JSON.stringify({ data: 'a'.repeat(200 * 1024) });
+    await request(srv)
+      .get('/mcp')
       .set('Content-Type', 'application/json')
       .send(payload)
       .expect(413);
