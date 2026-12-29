@@ -1,5 +1,6 @@
 import { NotFoundException, ServiceUnavailableException } from '@nestjs/common';
 
+import { overlayIpv6FromGenesisHex } from '../common/overlay-ipv6';
 import { Reachability } from '../anchor/gen/anchor/v1/common';
 import {
   CollectTelemetryResponse,
@@ -20,6 +21,8 @@ import { CATALOGUE, GROUPS, stepFor } from './node-metrics.catalogue';
 import { breakdownOf, type NodeMetricsService } from './node-metrics.service';
 import { NodeTelemetryController } from './node-telemetry.controller';
 import { nodeSelector } from './promql';
+import { TelemetryController } from './telemetry.controller';
+import type { TelemetryService } from './telemetry.service';
 
 const NODE = '6a2812b3-576d-4a81-bf56-5e00089317f4';
 
@@ -359,5 +362,78 @@ describe('a realm’s series', () => {
       prometheus: 'down',
       range: '24h',
     });
+  });
+});
+
+describe('TelemetryController overlayIpv6', () => {
+  const REALM = '22222222-2222-4222-8222-222222222222';
+  const ANCHOR_ID =
+    'anchor2rrelghdwwodlgyonjvtwwlgcfl2n6wvieuklz6j77b7mtivyk4q';
+  const GENESIS_HEX = 'ab'.repeat(2592);
+  const EXPECTED_IPV6 = overlayIpv6FromGenesisHex(GENESIS_HEX, ANCHOR_ID);
+  const at = new Date('2026-01-01T00:00:00Z');
+  const NODE_ROW = {
+    id: NODE,
+    realmId: REALM,
+    name: 'store-1',
+    description: '',
+    anchorId: ANCHOR_ID,
+    role: 'member',
+    publicAddr: null,
+    address: '10.9.0.10',
+    gateway: false,
+    exit: false,
+    observer: false,
+    dataNode: true,
+    defense: false,
+    dataZone: null,
+    dataS3Endpoint: null,
+    dataMaxSize: null,
+    dataS3AccessKeyId: null,
+    fallback: null,
+    notAfter: at,
+    exports: false,
+    flows: false,
+    status: 'active',
+    issuedBy: 'u-1',
+    issuedAt: at,
+    revokedBy: null,
+    revokedAt: null,
+    lastRenewedAt: null,
+    ownerSubject: 'u-1',
+    ownerUsername: 'alice',
+  };
+
+  it('populates node.overlayIpv6 in realm() and node() when guardian.genesis exists', async () => {
+    const controller = new TelemetryController(
+      {
+        configured: () => false,
+        forNodes: jest.fn(),
+        forNode: jest.fn(),
+      } as unknown as TelemetryService,
+      { reportOf: () => null, freshMs: 60_000 } as unknown as InBandTelemetry,
+      { stateOf: () => ({ state: 'none', reason: null }) } as unknown as AdminNodeService,
+      {
+        findAll: jest.fn().mockResolvedValue([NODE_ROW]),
+        findOne: jest.fn().mockResolvedValue(NODE_ROW),
+        genesisHex: jest.fn().mockResolvedValue(GENESIS_HEX),
+      } as unknown as ConfluxNodeService,
+      {
+        findOne: jest.fn().mockResolvedValue({ id: REALM }),
+      } as unknown as RealmService,
+      {
+        assertRealmAccess: jest.fn().mockResolvedValue(undefined),
+        assertNodeAccess: jest.fn().mockResolvedValue(undefined),
+        ownedNodeFilter: () => null,
+      } as never,
+    );
+    const caller = { subject: 'u-1', roles: [] as never[] };
+
+    expect(EXPECTED_IPV6).not.toBeNull();
+    const realmRes = await controller.realm(REALM, caller);
+    expect(realmRes.nodes[0].node.overlayIpv6).toBe(EXPECTED_IPV6);
+
+    const nodeRes = await controller.node(REALM, NODE, caller);
+    expect(nodeRes.node.overlayIpv6).toBe(EXPECTED_IPV6);
   });
 });

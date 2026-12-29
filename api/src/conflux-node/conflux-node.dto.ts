@@ -526,12 +526,12 @@ export class RenewNodeDto {
 /**
  * A node as an operator sees it, built **field by field**.
  *
- * Five sealed columns exist on this row — the identity seed, the renewal
- * secret, the collector secret, the taints and the taint grant — and the
- * credential chain besides. None of them is
- * listed below, and the way that stays true is that this never starts from the
- * row. A spread with deletions would leak the next sealed column somebody adds,
- * silently, on every list request.
+ * Six sealed columns exist on this row — the identity seed, the renewal
+ * secret, the collector secret, the taints, the taint grant and the saved S3
+ * secret (`dataS3SecretSealed`) — and the credential chain besides. None of
+ * them is listed below, and the way that stays true is that this never starts
+ * from the row. A spread with deletions would leak the next sealed column
+ * somebody adds, silently, on every list request.
  */
 export interface NodeView {
   id: string;
@@ -618,7 +618,7 @@ export type NodeViewRow = Pick<NodeRow, keyof typeof nodeViewColumns>;
 
 export function toNodeView(
   row: NodeViewRow,
-  overlayIpv6: string | null = null,
+  overlayIpv6: string | null,
 ): NodeView {
   const accessKeyId = row.dataS3AccessKeyId ?? null;
   return {

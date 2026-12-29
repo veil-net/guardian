@@ -349,7 +349,7 @@ describe('a node’s owner', () => {
   it('shows the owner in the node’s view', () => {
     const at = new Date('2030-01-01T00:00:00Z');
     const row = { ...NODE, notAfter: at, issuedAt: at, lastRenewedAt: null };
-    expect(toNodeView(row as never).owner).toEqual({
+    expect(toNodeView(row as never, null).owner).toEqual({
       subject: 'sub-commissioner',
       username: 'rhea',
     });

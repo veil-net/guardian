@@ -5,7 +5,8 @@ import type { AnchorClient } from '../anchor/anchor.client';
 import { requestPipe } from '../common/dto';
 import { testSealer } from '../testing/sealer';
 import type { Database } from '../database/database.module';
-import { controlEvents } from '../database/schema';
+import { controlEvents, nodes } from '../database/schema';
+import { sealedAt } from '../crypto/seal';
 import type { RealmService } from '../realm/realm.service';
 import {
   toNodeView,
@@ -92,7 +93,7 @@ describe('conflux-node storage quota DTO & view', () => {
     const sealer = testSealer();
     const secret = sealer.seal(
       Buffer.from('super-secret-access-key-material'),
-      'nodes.data_s3_secret_sealed/x',
+      sealedAt(nodes.dataS3SecretSealed, ANCHOR_ID),
     );
     const view = toNodeView(
       {
