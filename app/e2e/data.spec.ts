@@ -1093,3 +1093,22 @@ test("DataFreezeWizard normalizes WORM bucket when /buckets finishes loading asy
   await expect(frz.getByRole("button", { name: "Apply WORM hold" })).toBeVisible()
   await expect(frz).toContainText("INC-async-worm")
 })
+
+test("BFF rejects encoded %2F bucket segment spoof on PUT >100KB with 413", async ({ page }) => {
+  await asRole(page, "admin")
+  expectRefusal(page, 413)
+  await page.goto("/data")
+  const status = await page.evaluate(async () => {
+    const body = JSON.stringify({ pad: "a".repeat(120 * 1024) })
+    const res = await fetch(
+      "/api/guardian/realms/22222222-2222-4222-8222-222222222222/data/s3/sessions/sess-1/buckets/foo%2Fobject",
+      {
+        method: "PUT",
+        headers: { "content-type": "application/json" },
+        body,
+      },
+    )
+    return res.status
+  })
+  expect(status).toBe(413)
+})

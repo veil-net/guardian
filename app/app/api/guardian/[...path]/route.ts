@@ -105,7 +105,18 @@ async function forward(request: NextRequest, ctx: { params: Promise<{ path: stri
   }
   const isS3ObjectPut =
     request.method === "PUT" &&
-    /^\/realms\/[^/]+\/data\/s3\/sessions\/[^/]+\/buckets\/[^/]+\/object\/?$/i.test(`/${path.join("/")}`)
+    path.length === 9 &&
+    path[0].toLowerCase() === "realms" &&
+    /^[0-9a-fA-F-]{36}$/.test(path[1]) &&
+    path[2].toLowerCase() === "data" &&
+    path[3].toLowerCase() === "s3" &&
+    path[4].toLowerCase() === "sessions" &&
+    path[5].length > 0 &&
+    !path[5].includes("/") &&
+    path[6].toLowerCase() === "buckets" &&
+    path[7].length > 0 &&
+    !path[7].includes("/") &&
+    path[8].toLowerCase() === "object"
   const countStreamBytes = async (): Promise<number> => {
     if (!request.body) return 0
     const reader = request.body.getReader()
