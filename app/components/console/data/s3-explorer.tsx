@@ -132,6 +132,16 @@ export function S3ExplorerPanel({
     nodes.find((n) => n.hasSavedS3Credentials) ??
     nodes[0] ??
     null
+  const selectedNodeId = selectedNode?.id ?? ""
+  const [trackedNodeId, setTrackedNodeId] = React.useState(selectedNodeId)
+  if (trackedNodeId !== selectedNodeId) {
+    setTrackedNodeId(selectedNodeId)
+    setBucket("")
+    setPrefix("")
+    setSelectedKey(null)
+    setDeletingKey(null)
+  }
+  const activeSession = session && session.nodeId === selectedNodeId ? session : null
   const openSession = useOpenS3Session(realmId)
   const closeSession = useCloseS3Session(realmId)
   const { mutateAsync: openMutateAsync, isPending: openPending } = openSession
@@ -165,22 +175,55 @@ export function S3ExplorerPanel({
             closeS3SessionKeepalive(realmIdRef.current, next.sessionId)
             return
           }
-          if (sessionRef.current && sessionRef.current.sessionId !== next.sessionId) {
-            closeS3SessionKeepalive(realmIdRef.current, sessionRef.current.sessionId)
+          const prev = sessionRef.current
+          if (prev && prev.sessionId !== next.sessionId) {
+            closeS3SessionKeepalive(realmIdRef.current, prev.sessionId)
+          }
+          if (prev && prev.nodeId !== next.nodeId) {
+            setBucket("")
+            setPrefix("")
+            setSelectedKey(null)
+            setDeletingKey(null)
           }
           sessionRef.current = next
           setAutoError("")
           setSession(next)
         },
         (err: unknown) => {
-          if (mountedRef.current && openSeqRef.current === seq) {
-            setAutoError(err instanceof Error ? err.message : String(err))
+          if (!mountedRef.current || openSeqRef.current !== seq || activeNodeIdRef.current !== targetNodeId) {
+            return
           }
+          const prev = sessionRef.current
+          if (prev && prev.nodeId !== targetNodeId) {
+            closeS3SessionKeepalive(realmIdRef.current, prev.sessionId)
+            sessionRef.current = null
+            setSession(null)
+            setBucket("")
+            setPrefix("")
+            setSelectedKey(null)
+            setDeletingKey(null)
+          }
+          setAutoError(err instanceof Error ? err.message : String(err))
         }
       )
     },
     [openMutateAsync]
   )
+
+  // Close a displaced session when the replacement node will not auto-connect.
+  React.useEffect(() => {
+    if (!session || session.nodeId === selectedNode?.id) return
+    if (!selectedNode || !canWrite || !selectedNode.hasSavedS3Credentials) {
+      if (sessionRef.current?.sessionId === session.sessionId) {
+        sessionRef.current = null
+        closeS3SessionKeepalive(realmIdRef.current, session.sessionId)
+      }
+      queueMicrotask(() => {
+        if (!mountedRef.current) return
+        setSession((cur) => (cur?.sessionId === session.sessionId ? null : cur))
+      })
+    }
+  }, [session, selectedNode, canWrite])
 
   // Auto-connect once when a node with saved sealed S3 credentials is selected.
   React.useEffect(() => {
@@ -198,7 +241,7 @@ export function S3ExplorerPanel({
     openSavedSession(selectedNode.id)
   }, [selectedNode, canWrite, session?.nodeId, openPending, openSavedSession])
 
-  const bucketsQuery = useS3Buckets(realmId, session?.sessionId ?? null)
+  const bucketsQuery = useS3Buckets(realmId, activeSession?.sessionId ?? null)
   const physicalBuckets = React.useMemo(() => bucketsQuery.data ?? [], [bucketsQuery.data])
 
   const activeBucket =
@@ -210,20 +253,20 @@ export function S3ExplorerPanel({
 
   const objectsQuery = useS3Objects(
     realmId,
-    session?.sessionId ?? null,
+    activeSession?.sessionId ?? null,
     activeBucket,
     prefix
   )
   const objectsRefresh = useRefresh(
-    session
+    activeSession
       ? [
-          dataS3Keys.buckets(realmId, session.sessionId),
-          ...(activeBucket ? [dataS3Keys.objects(realmId, session.sessionId, activeBucket, prefix)] : []),
+          dataS3Keys.buckets(realmId, activeSession.sessionId),
+          ...(activeBucket ? [dataS3Keys.objects(realmId, activeSession.sessionId, activeBucket, prefix)] : []),
         ]
       : []
   )
   const createPhysical = useCreateS3Bucket(realmId)
-  const putObject = usePutS3Object(realmId, session?.sessionId ?? null, activeBucket)
+  const putObject = usePutS3Object(realmId, activeSession?.sessionId ?? null, activeBucket)
 
   const missingOnNode = registeredBuckets.filter(
     (rb) => !physicalBuckets.some((pb) => pb.name === rb.name)
@@ -240,16 +283,16 @@ export function S3ExplorerPanel({
     : resolveS3Endpoint(null, null, null)
 
   function handleDisconnect() {
-    if (!session) return
-    const id = session.sessionId
+    if (!activeSession) return
+    const id = activeSession.sessionId
+    openSeqRef.current += 1
     sessionRef.current = null
+    setSession(null)
+    setPrefix("")
+    setSelectedKey(null)
+    setDeletingKey(null)
     closeSession.mutate(id, {
-      onSettled: () => {
-        setSession(null)
-        setPrefix("")
-        setSelectedKey(null)
-        setDeletingKey(null)
-      },
+      onError: (err) => g.flash(err.message),
     })
   }
 
@@ -314,17 +357,17 @@ export function S3ExplorerPanel({
             </NativeSelect>
           </div>
 
-          {session ? (
+          {activeSession ? (
             <>
               <span className="inline-flex items-center gap-1.5 text-xs">
                 <StatusDot tone="ok" />
                 <span className="font-medium">Connected</span>
                 <span className="font-mono text-muted-foreground">
-                  · {short(session.accessKeyId)}{session.saved ? " (saved)" : ""}
+                  · {short(activeSession.accessKeyId)}{activeSession.saved ? " (saved)" : ""}
                 </span>
               </span>
-              <Badge variant="secondary" className={cn(softBadge, "max-sm:hidden")} title={session.targetAddr}>
-                Bridge {short(session.anchorId)}
+              <Badge variant="secondary" className={cn(softBadge, "max-sm:hidden")} title={activeSession.targetAddr}>
+                Bridge {short(activeSession.anchorId)}
               </Badge>
               <div className="ml-auto flex flex-wrap items-center gap-2">
                 {canWrite && (
@@ -389,7 +432,7 @@ export function S3ExplorerPanel({
         )}
       </Card>
 
-      {!session ? (
+      {!activeSession ? (
         <Card className="gap-0 py-0">
           <PanelHeader
             title={`Connect to ${selectedNode?.name ?? "storage node"}`}
@@ -451,7 +494,7 @@ export function S3ExplorerPanel({
                       className="h-auto px-0 dark:text-sidebar-primary"
                       onClick={() =>
                         createPhysical.mutate(
-                          { sessionId: session.sessionId, name: rb.name },
+                          { sessionId: activeSession.sessionId, name: rb.name },
                           { onSuccess: () => g.flash(`Created physical bucket ${rb.name}`) }
                         )
                       }
@@ -647,7 +690,7 @@ export function S3ExplorerPanel({
                                 <TooltipTrigger
                                   render={
                                     <a
-                                      href={dataS3DownloadHref(realmId, session.sessionId, activeBucket, o.key)}
+                                      href={dataS3DownloadHref(realmId, activeSession.sessionId, activeBucket, o.key)}
                                       aria-label={`Download ${o.key}`}
                                       className={buttonVariants({ variant: "ghost", size: "icon-xs" })}
                                     />
@@ -707,6 +750,7 @@ export function S3ExplorerPanel({
             setConnectOpen(false)
           }}
           onCleared={() => {
+            openSeqRef.current += 1
             const prev = sessionRef.current
             if (prev) {
               sessionRef.current = null
@@ -721,10 +765,10 @@ export function S3ExplorerPanel({
         />
       )}
 
-      {selectedKey && session && (
+      {selectedKey && activeSession && (
         <S3ObjectSheet
           realmId={realmId}
-          sessionId={session.sessionId}
+          sessionId={activeSession.sessionId}
           bucket={activeBucket}
           objectKey={selectedKey}
           canWrite={canWrite}
@@ -736,10 +780,10 @@ export function S3ExplorerPanel({
         />
       )}
 
-      {deletingKey && canWrite && session && (
+      {deletingKey && canWrite && activeSession && (
         <DeleteS3ObjectDialog
           realmId={realmId}
-          sessionId={session.sessionId}
+          sessionId={activeSession.sessionId}
           bucket={activeBucket}
           objectKey={deletingKey}
           onClose={() => setDeletingKey(null)}
