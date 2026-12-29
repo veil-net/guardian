@@ -675,7 +675,7 @@ export class RealmService {
     options: {
       anchorId: string;
       taints: string[];
-      caps: string[];
+      caps: Capability[];
       days: number;
       resignable?: boolean;
     },

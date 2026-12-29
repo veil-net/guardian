@@ -371,7 +371,8 @@ describe('DataNodesService.auditCsv & data-audit CSV controllers', () => {
                       })),
                     );
                   }
-                  if (batch === 2) return Promise.resolve([{ ...baseRow, id: 'last' }]);
+                  if (batch === 2)
+                    return Promise.resolve([{ ...baseRow, id: 'last' }]);
                   return Promise.resolve([]);
                 },
               }),

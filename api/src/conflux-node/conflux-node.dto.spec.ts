@@ -337,11 +337,13 @@ describe('ConfluxNodeService.updateNode storage settings', () => {
 
     const res = await controller.commission(
       REALM_ID,
-      { name: 'store-1', dataNode: true, dataMaxSize: '100GiB' } as never,
-      { subject: 'u-1', username: 'alice', roles: [] as never[] } as never,
+      { name: 'store-1', dataNode: true, dataMaxSize: '100GiB' },
+      { subject: 'u-1', username: 'alice', roles: [] },
       ACTOR,
     );
-    expect(res.node.overlayIpv6).toBe('fd78:cee2:d50e:7201:7cad:bded:6f5d:7937');
+    expect(res.node.overlayIpv6).toBe(
+      'fd78:cee2:d50e:7201:7cad:bded:6f5d:7937',
+    );
     expect(genesisHex).not.toHaveBeenCalled();
   });
 
@@ -468,17 +470,17 @@ describe('ConfluxNodeService.updateNode storage settings', () => {
     const caller = {
       subject: 'u-1',
       username: 'alice',
-      roles: [] as never[],
-    } as never;
+      roles: [],
+    };
 
     await expect(
-      controller.update(REALM_ID, NODE_ID, {} as never, caller, ACTOR),
+      controller.update(REALM_ID, NODE_ID, {}, caller, ACTOR),
     ).rejects.toBeInstanceOf(BadRequestException);
 
     const view = await controller.update(
       REALM_ID,
       NODE_ID,
-      { dataZone: 'rack-z', dataMaxSize: '250GiB' } as never,
+      { dataZone: 'rack-z', dataMaxSize: '250GiB' },
       caller,
       ACTOR,
     );

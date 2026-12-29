@@ -119,7 +119,9 @@ export class TelemetryController {
         this.realms.findOne(realmId),
         this.nodes.findOne(realmId, id),
         this.nodes.genesisHex(),
-        this.otlp(async () => new Map([[id, await this.telemetry.forNode(id)]])),
+        this.otlp(
+          async () => new Map([[id, await this.telemetry.forNode(id)]]),
+        ),
       ]);
 
     return {

@@ -41,7 +41,12 @@ import { ConfluxNodeService } from '../conflux-node/conflux-node.service';
 import { sealedAt } from '../crypto/seal';
 import { SealService } from '../crypto/seal.service';
 import { DRIZZLE, type Database } from '../database/database.module';
-import { dataBuckets, guardian, nodes, type GuardianRow } from '../database/schema';
+import {
+  dataBuckets,
+  guardian,
+  nodes,
+  type GuardianRow,
+} from '../database/schema';
 import { GuardianService } from '../guardian/guardian.service';
 import { AdminNodeClient } from '../observability/admin-node.client';
 import { inline } from '../realm/realm.chain';
@@ -179,7 +184,10 @@ function sessionExpiresAt(session: {
   lastUsedAt: number;
   credNotAfter: number;
 }): number {
-  return Math.min(session.lastUsedAt + S3_SESSION_IDLE_MS, session.credNotAfter);
+  return Math.min(
+    session.lastUsedAt + S3_SESSION_IDLE_MS,
+    session.credNotAfter,
+  );
 }
 
 export function validateBridgeTaints(taints: string[]): string | null {
@@ -990,7 +998,7 @@ export class DataS3Service implements OnModuleInit, OnApplicationShutdown {
     await new Promise<void>((resolve, reject) => {
       let settled = false;
       let upResRef: http.IncomingMessage | null = null;
-      let upstream!: http.ClientRequest;
+      let upstreamRef: http.ClientRequest | null = null;
 
       const settleResolve = () => {
         if (settled) return;
@@ -1002,18 +1010,18 @@ export class DataS3Service implements OnModuleInit, OnApplicationShutdown {
         if (settled) return;
         settled = true;
         res.off('close', onResClose);
-        reject(err);
+        reject(err instanceof Error ? err : new Error(String(err)));
       };
       const onResClose = () => {
         if (settled || res.writableEnded) return;
         if (upResRef && !upResRef.destroyed) upResRef.destroy();
-        if (upstream && !upstream.destroyed) upstream.destroy();
+        if (upstreamRef && !upstreamRef.destroyed) upstreamRef.destroy();
         settleResolve();
       };
 
       res.once('close', onResClose);
 
-      upstream = http.request(
+      const upstream = http.request(
         {
           hostname: session.bridge.localHost,
           port: session.bridge.localPort,
@@ -1031,7 +1039,8 @@ export class DataS3Service implements OnModuleInit, OnApplicationShutdown {
           const status = upRes.statusCode ?? 502;
           if (status >= 400) {
             void readBounded(upRes, 256 * 1024).then(
-              (buf) => settleReject(this.toHttpError(status, buf.toString('utf8'))),
+              (buf) =>
+                settleReject(this.toHttpError(status, buf.toString('utf8'))),
               settleReject,
             );
             return;
@@ -1091,6 +1100,7 @@ export class DataS3Service implements OnModuleInit, OnApplicationShutdown {
           upRes.pipe(res);
         },
       );
+      upstreamRef = upstream;
       upstream.on('timeout', () => {
         upstream.destroy(new Error('S3 bridge stream timed out.'));
       });
@@ -1178,7 +1188,7 @@ export class DataS3Service implements OnModuleInit, OnApplicationShutdown {
       etag: string | null;
     }>((resolve, reject) => {
       let settled = false;
-      let upstream!: http.ClientRequest;
+      let upstreamRef: http.ClientRequest | null = null;
 
       const cleanupReq = () => {
         req.off('error', onReqError);
@@ -1198,21 +1208,21 @@ export class DataS3Service implements OnModuleInit, OnApplicationShutdown {
         if (settled) return;
         settled = true;
         cleanupReq();
-        reject(err);
+        reject(err instanceof Error ? err : new Error(String(err)));
       };
       const onReqError = (err: Error) => {
-        if (upstream && !upstream.destroyed) upstream.destroy(err);
+        if (upstreamRef && !upstreamRef.destroyed) upstreamRef.destroy(err);
         settleReject(
           new BadRequestException(`Upload stream error: ${err.message}`),
         );
       };
       const onReqClose = () => {
         if (settled || req.readableEnded) return;
-        if (upstream && !upstream.destroyed) upstream.destroy();
+        if (upstreamRef && !upstreamRef.destroyed) upstreamRef.destroy();
         settleReject(new BadRequestException('Upload aborted by client.'));
       };
 
-      upstream = http.request(
+      const upstream = http.request(
         {
           hostname: session.bridge.localHost,
           port: session.bridge.localPort,
@@ -1243,6 +1253,7 @@ export class DataS3Service implements OnModuleInit, OnApplicationShutdown {
           }, settleReject);
         },
       );
+      upstreamRef = upstream;
 
       upstream.on('timeout', () => {
         if (!req.destroyed) req.unpipe(upstream);

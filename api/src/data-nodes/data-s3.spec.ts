@@ -28,7 +28,7 @@ import {
   type GuardianPrincipal,
 } from '../auth/roles';
 import { requestPipe } from '../common/dto';
-import { sealedAt } from '../crypto/seal';
+import { sealedAt, unseal } from '../crypto/seal';
 import { SealService } from '../crypto/seal.service';
 import { DRIZZLE, type Database } from '../database/database.module';
 import { dataBuckets, guardian, nodes } from '../database/schema';
@@ -720,10 +720,9 @@ describe('DataS3Controller + DataS3Service + s3ObjectStreamBody', () => {
       .delete(`/realms/${REALM_ID}/data/s3/sessions/${sid}`)
       .set('Authorization', 'Bearer sa-ro')
       .expect(200);
-    expect(Object.keys(closeRes.body as Record<string, unknown>).sort()).toEqual([
-      'closed',
-      'sessionId',
-    ]);
+    expect(
+      Object.keys(closeRes.body as Record<string, unknown>).sort(),
+    ).toEqual(['closed', 'sessionId']);
     expect(bridgeCloses).toBe(1);
   });
 
@@ -809,15 +808,17 @@ describe('DataS3Controller + DataS3Service + s3ObjectStreamBody', () => {
       contentLength: Buffer.byteLength(bigJson, 'utf8'),
       userMeta: { author: 'alice' },
     });
-    expect(Object.keys(headRes.body as Record<string, unknown>).sort()).toEqual([
-      'bucket',
-      'contentLength',
-      'contentType',
-      'etag',
-      'key',
-      'lastModified',
-      'userMeta',
-    ]);
+    expect(Object.keys(headRes.body as Record<string, unknown>).sort()).toEqual(
+      [
+        'bucket',
+        'contentLength',
+        'contentType',
+        'etag',
+        'key',
+        'lastModified',
+        'userMeta',
+      ],
+    );
 
     // LIST objects with prefix, delimiter, maxKeys
     const listRes = await request(httpSrv)
@@ -829,17 +830,19 @@ describe('DataS3Controller + DataS3Service + s3ObjectStreamBody', () => {
     expect(
       (listRes.body as { commonPrefixes: string[] }).commonPrefixes,
     ).toEqual(['daily/']);
-    expect(Object.keys(listRes.body as Record<string, unknown>).sort()).toEqual([
-      'commonPrefixes',
-      'contents',
-      'delimiter',
-      'isTruncated',
-      'keyCount',
-      'maxKeys',
-      'name',
-      'nextContinuationToken',
-      'prefix',
-    ]);
+    expect(Object.keys(listRes.body as Record<string, unknown>).sort()).toEqual(
+      [
+        'commonPrefixes',
+        'contents',
+        'delimiter',
+        'isTruncated',
+        'keyCount',
+        'maxKeys',
+        'name',
+        'nextContinuationToken',
+        'prefix',
+      ],
+    );
 
     // GET streams full payload back with nosniff + attachment
     const getRes = await request(httpSrv)
@@ -1015,7 +1018,7 @@ describe('DataS3Controller + DataS3Service + s3ObjectStreamBody', () => {
     expressApp.use(s3AwareUrlencodedParser());
     expressApp.post('/echo', (req: Request & { rawBody?: Buffer }, res) => {
       res.json({
-        body: req.body,
+        body: req.body as unknown,
         rawBody: req.rawBody?.toString('utf8') ?? null,
       });
     });
@@ -1097,12 +1100,14 @@ describe('DataS3Controller + DataS3Service + s3ObjectStreamBody', () => {
 
     // 3. (MAX_S3_SESSIONS + 1)-th refusal zeroes secretBuf
     onOpenHook = null;
-    const origOpen = sealer.open.bind(sealer);
+    const sealerKey = (
+      sealer as unknown as { key: Parameters<typeof unseal>[1] }
+    ).key;
     const capturedBufs: Buffer[] = [];
     const openSpy = jest
       .spyOn(sealer, 'open')
       .mockImplementation((sealed, aad) => {
-        const buf = origOpen(sealed, aad);
+        const buf = unseal(sealed, sealerKey, aad);
         if (aad === sealedAt(nodes.dataS3SecretSealed, ANCHOR_ID)) {
           capturedBufs.push(buf);
         }
@@ -1125,12 +1130,14 @@ describe('DataS3Controller + DataS3Service + s3ObjectStreamBody', () => {
 
   it('zeroes secretBuf on corrupted taintGrant and tears down bridge if shutdown happens mid-open', async () => {
     const actor = { subject: 'admin-sub', username: 'admin', sourceAddr: null };
-    const origOpen = sealer.open.bind(sealer);
+    const sealerKey = (
+      sealer as unknown as { key: Parameters<typeof unseal>[1] }
+    ).key;
     const capturedBufs: Buffer[] = [];
     const openSpy = jest
       .spyOn(sealer, 'open')
       .mockImplementation((sealed, aad) => {
-        const buf = origOpen(sealed, aad);
+        const buf = unseal(sealed, sealerKey, aad);
         if (aad === sealedAt(nodes.dataS3SecretSealed, ANCHOR_ID)) {
           capturedBufs.push(buf);
         }
@@ -1170,7 +1177,9 @@ describe('DataS3Controller + DataS3Service + s3ObjectStreamBody', () => {
       expect(bridgeCloses).toBe(1);
       expect(capturedBufs).toHaveLength(2);
       expect(capturedBufs[1].every((b) => b === 0)).toBe(true);
-      const sessionsMap = (service as unknown as { sessions: Map<string, unknown> }).sessions;
+      const sessionsMap = (
+        service as unknown as { sessions: Map<string, unknown> }
+      ).sessions;
       expect(sessionsMap.size).toBe(0);
     } finally {
       openSpy.mockRestore();
@@ -1235,13 +1244,13 @@ describe('DataS3Controller + DataS3Service + s3ObjectStreamBody', () => {
 
   it('cleans up GET/PUT streams on pre-header disconnect, mid-stream abort, and early 403 reply', async () => {
     const actor = { subject: 'admin-sub', username: 'admin', sourceAddr: null };
-    let upstreamSawClose = false;
+    const sawClose = { value: false };
     let upstreamMode: 'slow-get' | 'drop-get' | 'early-403' | 'hang-put' =
       'slow-get';
 
     const customServer = http.createServer((req, res) => {
       req.on('close', () => {
-        upstreamSawClose = true;
+        sawClose.value = true;
       });
       if (upstreamMode === 'slow-get') {
         // Hold headers until client disconnects pre-header.
@@ -1286,7 +1295,7 @@ describe('DataS3Controller + DataS3Service + s3ObjectStreamBody', () => {
 
       // 1. GET pre-header disconnect destroys upstream and resolves
       upstreamMode = 'slow-get';
-      upstreamSawClose = false;
+      sawClose.value = false;
       const preRes = new EventEmitter() as unknown as Response & {
         headersSent: boolean;
         writableEnded: boolean;
@@ -1314,7 +1323,7 @@ describe('DataS3Controller + DataS3Service + s3ObjectStreamBody', () => {
         ]),
       ).resolves.toBeUndefined();
       await new Promise((r) => setTimeout(r, 20));
-      expect(upstreamSawClose).toBe(true);
+      expect(sawClose.value).toBe(true);
 
       // 2. GET upstream mid-stream drop destroys res and settles (does not hang)
       upstreamMode = 'drop-get';
@@ -1345,14 +1354,15 @@ describe('DataS3Controller + DataS3Service + s3ObjectStreamBody', () => {
 
       // 3. PUT early 403 unpipes req and rejects ForbiddenException immediately
       upstreamMode = 'early-403';
-      const reqEarly = Object.assign(new PassThrough(), {
+      const reqEarlyStream = new PassThrough();
+      const reqEarly = Object.assign(reqEarlyStream, {
         headers: {
           'content-type': 'application/octet-stream',
           'content-length': '1048576',
         },
       }) as unknown as Request;
-      const unpipeSpy = jest.spyOn(reqEarly, 'unpipe');
-      reqEarly.write(Buffer.alloc(1024, 0x41));
+      const unpipeSpy = jest.spyOn(reqEarlyStream, 'unpipe');
+      reqEarlyStream.write(Buffer.alloc(1024, 0x41));
       await expect(
         Promise.race([
           service.putObjectStream(
@@ -1372,8 +1382,9 @@ describe('DataS3Controller + DataS3Service + s3ObjectStreamBody', () => {
 
       // 4. PUT client req abort mid-upload destroys upstream and rejects
       upstreamMode = 'hang-put';
-      upstreamSawClose = false;
-      const reqAbort = Object.assign(new PassThrough(), {
+      sawClose.value = false;
+      const reqAbortStream = new PassThrough();
+      const reqAbort = Object.assign(reqAbortStream, {
         headers: {
           'content-type': 'application/octet-stream',
           'content-length': '1048576',
@@ -1387,9 +1398,9 @@ describe('DataS3Controller + DataS3Service + s3ObjectStreamBody', () => {
         ADMIN_USER,
         reqAbort,
       );
-      reqAbort.write(Buffer.alloc(1024, 0x42));
+      reqAbortStream.write(Buffer.alloc(1024, 0x42));
       await new Promise((r) => setTimeout(r, 20));
-      reqAbort.emit('close');
+      reqAbortStream.emit('close');
       await expect(
         Promise.race([
           putAbort,
@@ -1399,7 +1410,7 @@ describe('DataS3Controller + DataS3Service + s3ObjectStreamBody', () => {
         ]),
       ).rejects.toThrow();
       await new Promise((r) => setTimeout(r, 20));
-      expect(upstreamSawClose).toBe(true);
+      expect(sawClose.value).toBe(true);
 
       await service.closeSession(REALM_ID, opened.sessionId, ADMIN_USER);
     } finally {

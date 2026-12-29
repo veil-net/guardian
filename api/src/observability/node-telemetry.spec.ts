@@ -174,16 +174,15 @@ describe('AdminNodeClient forwarding RPC wrappers', () => {
     expect(startDeadline - before).toBeGreaterThanOrEqual(12_000);
     expect(startDeadline - before).toBeLessThanOrEqual(15_000);
 
-    await expect(
-      client.stopForward('127.0.0.1:41234', 7_000),
-    ).resolves.toEqual({});
+    await expect(client.stopForward('127.0.0.1:41234', 7_000)).resolves.toEqual(
+      {},
+    );
     expect(stopForward).toHaveBeenCalledTimes(1);
     expect(stopForward.mock.calls[0][0]).toEqual({
       listenAddr: '127.0.0.1:41234',
     });
-    const stopDeadline = (
-      stopForward.mock.calls[0][2] as { deadline: number }
-    ).deadline;
+    const stopDeadline = (stopForward.mock.calls[0][2] as { deadline: number })
+      .deadline;
     expect(stopDeadline - before).toBeGreaterThanOrEqual(6_500);
     expect(stopDeadline - before).toBeLessThanOrEqual(10_000);
   });
@@ -462,7 +461,9 @@ describe('TelemetryController overlayIpv6', () => {
         forNode: jest.fn(),
       } as unknown as TelemetryService,
       { reportOf: () => null, freshMs: 60_000 } as unknown as InBandTelemetry,
-      { stateOf: () => ({ state: 'none', reason: null }) } as unknown as AdminNodeService,
+      {
+        stateOf: () => ({ state: 'none', reason: null }),
+      } as unknown as AdminNodeService,
       {
         findAll: jest.fn().mockResolvedValue([NODE_ROW]),
         findOne: jest.fn().mockResolvedValue(NODE_ROW),

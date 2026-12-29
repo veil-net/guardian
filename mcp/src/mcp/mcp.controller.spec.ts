@@ -1859,7 +1859,9 @@ describe('McpController (Streamable HTTP)', () => {
     expect(objListBody.commonPrefixes).toEqual([
       { untrusted: `dir-${inject}/` },
     ]);
-    const firstObj = (objListBody.contents as Array<Record<string, unknown>>)[0];
+    const firstObj = (
+      objListBody.contents as Array<Record<string, unknown>>
+    )[0];
     expect(firstObj).toEqual({
       key: { untrusted: `notes-${inject}.txt` },
       etag: { untrusted: `"${inject}"` },
