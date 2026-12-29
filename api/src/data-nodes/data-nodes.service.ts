@@ -610,7 +610,7 @@ export class DataNodesService {
     const err = validateS3Credentials(dto.accessKeyId, dto.secretAccessKey);
     if (err) throw new BadRequestException(err);
 
-    return this.db.transaction(async (tx) => {
+    const view = await this.db.transaction(async (tx) => {
       const [row] = await tx
         .select({
           id: nodes.id,
@@ -664,6 +664,14 @@ export class DataNodesService {
         hasSavedS3Credentials: true,
       };
     });
+
+    const by = actor.username ?? actor.subject;
+    this.logger.log(
+      `Control data-s3-credentials-saved done: node ${nodeId} ` +
+        `in realm ${realmId} by ${by} from ${actor.sourceAddr ?? 'unknown'} ` +
+        `${JSON.stringify({ accessKeyId: dto.accessKeyId })}`,
+    );
+    return view;
   }
 
   /** Clears both saved S3 credential columns on a data node (including revoked nodes). */
@@ -672,13 +680,11 @@ export class DataNodesService {
     nodeId: string,
     actor: Actor,
   ): Promise<DataS3CredentialsView> {
-    return this.db.transaction(async (tx) => {
+    const view = await this.db.transaction(async (tx) => {
       const [row] = await tx
         .select({
           id: nodes.id,
-          status: nodes.status,
           dataNode: nodes.dataNode,
-          dataS3AccessKeyId: nodes.dataS3AccessKeyId,
         })
         .from(nodes)
         .where(and(eq(nodes.realmId, realmId), eq(nodes.id, nodeId)))
@@ -717,6 +723,13 @@ export class DataNodesService {
         hasSavedS3Credentials: false,
       };
     });
+
+    const by = actor.username ?? actor.subject;
+    this.logger.log(
+      `Control data-s3-credentials-cleared done: node ${nodeId} ` +
+        `in realm ${realmId} by ${by} from ${actor.sourceAddr ?? 'unknown'}`,
+    );
+    return view;
   }
 
   // --- buckets --------------------------------------------------------------

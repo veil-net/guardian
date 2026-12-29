@@ -2,6 +2,7 @@ import {
   BadRequestException,
   ConflictException,
   ForbiddenException,
+  Logger,
 } from '@nestjs/common';
 import type { SQL } from 'drizzle-orm';
 import { PgDialect } from 'drizzle-orm/pg-core';
@@ -1000,68 +1001,114 @@ describe('DataNodesService S3 credentials and cluster node view (Limit 3 control
       ),
     ).rejects.toBeInstanceOf(ConflictException);
 
-    const cleared = await svc.clearS3Credentials(REALM_ID, NODE_ID, ACTOR);
-    expect(cleared).toEqual({
-      nodeId: NODE_ID,
-      dataS3AccessKeyId: null,
-      hasSavedS3Credentials: false,
-    });
-    expect(row.dataS3AccessKeyId).toBeNull();
-    expect(row.dataS3SecretSealed).toBeNull();
-    expect(txEvents).toHaveLength(1);
-    expect(txEvents[0]).toMatchObject({
-      action: 'data-s3-credentials-cleared',
-      outcome: 'done',
-      realmId: REALM_ID,
-      nodeId: NODE_ID,
-    });
-
-    const nonDataRow: Record<string, unknown> = {
-      ...row,
-      dataNode: false,
-      status: 'active',
-    };
-    const nonDataSvc = new DataNodesService(
-      makeTxDb(nonDataRow),
-      {} as AdminNodeService,
-      { record: jest.fn() } as unknown as ControlEventsService,
-      { configured: () => false } as unknown as PrometheusClient,
-      sealer,
-      {
-        genesisOrNull: jest.fn().mockResolvedValue(null),
-      } as unknown as RealmService,
-    );
-    await expect(
-      nonDataSvc.clearS3Credentials(REALM_ID, NODE_ID, ACTOR),
-    ).rejects.toBeInstanceOf(ConflictException);
-
-    // Audit insert failure rolls back the node update atomically.
-    const rollbackRow: Record<string, unknown> = {
-      ...row,
-      status: 'active',
-      dataS3AccessKeyId: null,
-      dataS3SecretSealed: null,
-    };
-    const failingSvc = new DataNodesService(
-      makeTxDb(rollbackRow, true),
-      {} as AdminNodeService,
-      { record: jest.fn() } as unknown as ControlEventsService,
-      { configured: () => false } as unknown as PrometheusClient,
-      sealer,
-      {
-        genesisOrNull: jest.fn().mockResolvedValue(null),
-      } as unknown as RealmService,
-    );
-    await expect(
-      failingSvc.saveS3Credentials(
+    const logSpy = jest
+      .spyOn(Logger.prototype, 'log')
+      .mockImplementation(() => undefined);
+    try {
+      // Successful save logs AU-2 line with accessKeyId and never secretAccessKey.
+      const activeRow: Record<string, unknown> = {
+        ...row,
+        status: 'active',
+        dataS3AccessKeyId: null,
+        dataS3SecretSealed: null,
+      };
+      const activeSvc = new DataNodesService(
+        makeTxDb(activeRow),
+        {} as AdminNodeService,
+        { record: jest.fn() } as unknown as ControlEventsService,
+        { configured: () => false } as unknown as PrometheusClient,
+        sealer,
+        {
+          genesisOrNull: jest.fn().mockResolvedValue(null),
+        } as unknown as RealmService,
+      );
+      await activeSvc.saveS3Credentials(
         REALM_ID,
         NODE_ID,
         { accessKeyId: ACCESS_KEY, secretAccessKey: SECRET_KEY },
         ACTOR,
-      ),
-    ).rejects.toThrow('audit write failed');
-    expect(rollbackRow.dataS3AccessKeyId).toBeNull();
-    expect(rollbackRow.dataS3SecretSealed).toBeNull();
+      );
+      expect(logSpy).toHaveBeenCalledTimes(1);
+      const saveLine = String(logSpy.mock.calls[0][0]);
+      expect(saveLine).toContain('Control data-s3-credentials-saved done:');
+      expect(saveLine).toContain(ACCESS_KEY);
+      expect(saveLine).not.toContain(SECRET_KEY);
+
+      logSpy.mockClear();
+
+      // Successful clear logs AU-2 line.
+      const cleared = await svc.clearS3Credentials(REALM_ID, NODE_ID, ACTOR);
+      expect(cleared).toEqual({
+        nodeId: NODE_ID,
+        dataS3AccessKeyId: null,
+        hasSavedS3Credentials: false,
+      });
+      expect(logSpy).toHaveBeenCalledTimes(1);
+      expect(String(logSpy.mock.calls[0][0])).toContain(
+        'Control data-s3-credentials-cleared done:',
+      );
+      expect(row.dataS3AccessKeyId).toBeNull();
+      expect(row.dataS3SecretSealed).toBeNull();
+      expect(txEvents).toHaveLength(2);
+      expect(txEvents[1]).toMatchObject({
+        action: 'data-s3-credentials-cleared',
+        outcome: 'done',
+        realmId: REALM_ID,
+        nodeId: NODE_ID,
+      });
+
+      logSpy.mockClear();
+
+      const nonDataRow: Record<string, unknown> = {
+        ...row,
+        dataNode: false,
+        status: 'active',
+      };
+      const nonDataSvc = new DataNodesService(
+        makeTxDb(nonDataRow),
+        {} as AdminNodeService,
+        { record: jest.fn() } as unknown as ControlEventsService,
+        { configured: () => false } as unknown as PrometheusClient,
+        sealer,
+        {
+          genesisOrNull: jest.fn().mockResolvedValue(null),
+        } as unknown as RealmService,
+      );
+      await expect(
+        nonDataSvc.clearS3Credentials(REALM_ID, NODE_ID, ACTOR),
+      ).rejects.toBeInstanceOf(ConflictException);
+
+      // Audit insert failure rolls back the node update atomically and logs nothing.
+      const rollbackRow: Record<string, unknown> = {
+        ...row,
+        status: 'active',
+        dataS3AccessKeyId: null,
+        dataS3SecretSealed: null,
+      };
+      const failingSvc = new DataNodesService(
+        makeTxDb(rollbackRow, true),
+        {} as AdminNodeService,
+        { record: jest.fn() } as unknown as ControlEventsService,
+        { configured: () => false } as unknown as PrometheusClient,
+        sealer,
+        {
+          genesisOrNull: jest.fn().mockResolvedValue(null),
+        } as unknown as RealmService,
+      );
+      await expect(
+        failingSvc.saveS3Credentials(
+          REALM_ID,
+          NODE_ID,
+          { accessKeyId: ACCESS_KEY, secretAccessKey: SECRET_KEY },
+          ACTOR,
+        ),
+      ).rejects.toThrow('audit write failed');
+      expect(rollbackRow.dataS3AccessKeyId).toBeNull();
+      expect(rollbackRow.dataS3SecretSealed).toBeNull();
+      expect(logSpy).not.toHaveBeenCalled();
+    } finally {
+      logSpy.mockRestore();
+    }
   });
 
   it('Limit 3 control: DataNodesController restricts s3-credentials PUT/DELETE with @DenyUserOnly and data-nodes:write', () => {
