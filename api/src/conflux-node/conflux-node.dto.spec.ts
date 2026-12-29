@@ -8,6 +8,7 @@ import type { Database } from '../database/database.module';
 import { controlEvents, nodes } from '../database/schema';
 import { sealedAt } from '../crypto/seal';
 import type { RealmService } from '../realm/realm.service';
+import { ConfluxNodeController } from './conflux-node.controller';
 import {
   toNodeView,
   UpdateNodeDto,
@@ -280,5 +281,67 @@ describe('ConfluxNodeService.updateNode storage settings', () => {
         ACTOR,
       ),
     ).rejects.toBeInstanceOf(ConflictException);
+  });
+
+  it('ConfluxNodeController.commission uses overlayIpv6 returned by service without re-querying genesisHex', async () => {
+    const at = new Date('2026-01-01T00:00:00Z');
+    const row = {
+      id: NODE_ID,
+      realmId: REALM_ID,
+      name: 'store-1',
+      description: '',
+      anchorId: ANCHOR_ID,
+      role: 'member',
+      publicAddr: null,
+      address: '10.9.0.10',
+      gateway: false,
+      exit: false,
+      observer: false,
+      dataNode: true,
+      defense: false,
+      dataZone: null,
+      dataS3Endpoint: null,
+      dataMaxSize: '100GiB',
+      dataS3AccessKeyId: null,
+      fallback: null,
+      notAfter: at,
+      exports: false,
+      flows: false,
+      status: 'active',
+      issuedBy: 'u-1',
+      issuedAt: at,
+      revokedBy: null,
+      revokedAt: null,
+      lastRenewedAt: null,
+      ownerSubject: 'u-1',
+      ownerUsername: 'alice',
+    };
+    const genesisHex = jest.fn();
+    const controller = new ConfluxNodeController(
+      {
+        commission: jest.fn().mockResolvedValue({
+          node: row,
+          manifest: 'bWFuaWZlc3Q=',
+          overlayIpv6: 'fd78:cee2:d50e:7201:7cad:bded:6f5d:7937',
+        }),
+        genesisHex,
+        renewalUrlFor: () => 'https://example.test/renew',
+      } as unknown as ConfluxNodeService,
+      {
+        findActive: jest.fn().mockResolvedValue({ id: REALM_ID }),
+      } as unknown as RealmService,
+      { rewrite: jest.fn().mockResolvedValue(undefined) } as never,
+      {} as never,
+      { assertRealmAccess: jest.fn().mockResolvedValue(undefined) } as never,
+    );
+
+    const res = await controller.commission(
+      REALM_ID,
+      { name: 'store-1', dataNode: true, dataMaxSize: '100GiB' } as never,
+      { subject: 'u-1', username: 'alice', roles: [] as never[] } as never,
+      ACTOR,
+    );
+    expect(res.node.overlayIpv6).toBe('fd78:cee2:d50e:7201:7cad:bded:6f5d:7937');
+    expect(genesisHex).not.toHaveBeenCalled();
   });
 });

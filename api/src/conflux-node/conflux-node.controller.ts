@@ -28,7 +28,7 @@ import { RealmAccessService } from '../auth/realm-access.service';
 import { CurrentActor, type Actor } from '../common/actor';
 import type { Transaction } from '../common/csv';
 import { AccountIdentityDto } from '../common/dto';
-import { overlayIpv6FromGenesisHex } from '../common/overlay-ipv6';
+import { overlayIpv6Deriver } from '../common/overlay-ipv6';
 import { GuardianRole, type GuardianPrincipal } from '../auth/roles';
 import { RealmService } from '../realm/realm.service';
 import {
@@ -96,7 +96,7 @@ export class ConfluxNodeController {
     await this.realmAccess.assertRealmAccess(realmId, user, 'operator');
     const realm = await this.realms.findActive(realmId);
 
-    const { node, manifest } = await this.nodes.commission({
+    const { node, manifest, overlayIpv6 } = await this.nodes.commission({
       realm,
       name: body.name,
       description: body.description ?? '',
@@ -121,13 +121,9 @@ export class ConfluxNodeController {
     // manifest is about to be handed over, and refusing the response now would
     // leave a node that exists and an operator who never saw its identity.
     await this.collector.rewrite();
-    const genesisHex = await this.nodes.genesisHex();
 
     return {
-      node: toNodeView(
-        node,
-        overlayIpv6FromGenesisHex(genesisHex, node.anchorId),
-      ),
+      node: toNodeView(node, overlayIpv6),
       manifest,
       renewalUrl: this.nodes.renewalUrlFor(node.id),
     };
@@ -151,9 +147,8 @@ export class ConfluxNodeController {
       this.nodes.genesisHex(),
     ]);
 
-    return rows.map((row) =>
-      toNodeView(row, overlayIpv6FromGenesisHex(genesisHex, row.anchorId)),
-    );
+    const deriveOverlayIpv6 = overlayIpv6Deriver(genesisHex);
+    return rows.map((row) => toNodeView(row, deriveOverlayIpv6(row.anchorId)));
   }
 
   @Get(':id')
@@ -168,7 +163,7 @@ export class ConfluxNodeController {
       this.nodes.findOne(realmId, id),
       this.nodes.genesisHex(),
     ]);
-    return toNodeView(row, overlayIpv6FromGenesisHex(genesisHex, row.anchorId));
+    return toNodeView(row, overlayIpv6Deriver(genesisHex)(row.anchorId));
   }
 
   /**
@@ -253,7 +248,7 @@ export class ConfluxNodeController {
     const genesisHex = await this.nodes.genesisHex();
     return toNodeView(
       updated,
-      overlayIpv6FromGenesisHex(genesisHex, updated.anchorId),
+      overlayIpv6Deriver(genesisHex)(updated.anchorId),
     );
   }
 
@@ -328,7 +323,7 @@ export class ConfluxNodeController {
         ...made,
         node: toNodeView(
           updated,
-          overlayIpv6FromGenesisHex(genesisHex, updated.anchorId),
+          overlayIpv6Deriver(genesisHex)(updated.anchorId),
         ),
       };
     } catch (error) {
@@ -539,10 +534,7 @@ export class ConfluxNodeController {
     await this.collector.rewrite();
 
     const genesisHex = await this.nodes.genesisHex();
-    return toNodeView(
-      node,
-      overlayIpv6FromGenesisHex(genesisHex, node.anchorId),
-    );
+    return toNodeView(node, overlayIpv6Deriver(genesisHex)(node.anchorId));
   }
 
   /**

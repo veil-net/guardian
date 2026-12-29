@@ -29,7 +29,7 @@ import type { Readable } from 'node:stream';
 
 import type { Actor } from '../common/actor';
 import { streamCsv, type Transaction } from '../common/csv';
-import { overlayIpv6FromGenesisHex } from '../common/overlay-ipv6';
+import { overlayIpv6Deriver } from '../common/overlay-ipv6';
 import {
   checkPeriod,
   decodeCursor,
@@ -447,6 +447,7 @@ export class DataNodesService {
           .then(([r]) => r ?? null),
       ]);
     const genesisHex = genesisRow?.genesis ?? null;
+    const deriveOverlayIpv6 = overlayIpv6Deriver(genesisHex);
 
     const liveFreezes = freezeRows.filter(
       (f) => !f.notAfter || f.notAfter.getTime() > now.getTime(),
@@ -563,7 +564,7 @@ export class DataNodesService {
           dataS3Endpoint: n.dataS3Endpoint ?? null,
           dataMaxSize: n.dataMaxSize ?? null,
           address: n.address ?? null,
-          overlayIpv6: overlayIpv6FromGenesisHex(genesisHex, n.anchorId),
+          overlayIpv6: deriveOverlayIpv6(n.anchorId),
           dataS3AccessKeyId: accessKeyId,
           hasSavedS3Credentials: accessKeyId !== null,
           status: n.status,

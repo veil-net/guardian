@@ -3,6 +3,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import {
   formatIpv6,
   genesisHexToRootBytes,
+  overlayIpv6Deriver,
   overlayIpv6FromGenesisHex,
   overlayIpv6FromRealmAndAnchor,
 } from './overlay-ipv6';
@@ -98,6 +99,37 @@ describe('overlay-ipv6 derivation (frozen anchor KAT vectors)', () => {
       ML_DSA_87_VECTOR.anchorId.slice(0, -1) + BASE32[BASE32.indexOf(last) ^ 1];
     expect(
       overlayIpv6FromRealmAndAnchor(ML_DSA_87_VECTOR.realmId, nonCanonical),
+    ).toBeNull();
+  });
+
+  it('rejects non-ASCII Kelvin sign U+212A before lowercasing', () => {
+    const kelvinAnchor = ML_DSA_87_VECTOR.anchorId.replace('k', '\u212a');
+    expect(kelvinAnchor).not.toBe(ML_DSA_87_VECTOR.anchorId);
+    expect(
+      overlayIpv6FromRealmAndAnchor(ML_DSA_87_VECTOR.realmId, kelvinAnchor),
+    ).toBeNull();
+
+    const kelvinRealm = ML_DSA_87_VECTOR.realmId.replace('k', '\u212a');
+    expect(kelvinRealm).not.toBe(ML_DSA_87_VECTOR.realmId);
+    expect(
+      overlayIpv6FromRealmAndAnchor(kelvinRealm, ML_DSA_87_VECTOR.anchorId),
+    ).toBeNull();
+  });
+
+  it('overlayIpv6Deriver matches overlayIpv6FromGenesisHex and handles invalid/missing genesis', () => {
+    const pubKey = randomBytes(2592);
+    const genesisHex = pubKey.toString('hex');
+    const derive = overlayIpv6Deriver(genesisHex);
+    expect(derive(ML_DSA_87_VECTOR.anchorId)).toBe(
+      overlayIpv6FromGenesisHex(genesisHex, ML_DSA_87_VECTOR.anchorId),
+    );
+    expect(derive(ML_DSA_65_VECTOR.anchorId)).toBe(
+      overlayIpv6FromGenesisHex(genesisHex, ML_DSA_65_VECTOR.anchorId),
+    );
+    expect(derive('bad')).toBeNull();
+    expect(overlayIpv6Deriver(null)(ML_DSA_87_VECTOR.anchorId)).toBeNull();
+    expect(
+      overlayIpv6Deriver('deadbeef')(ML_DSA_87_VECTOR.anchorId),
     ).toBeNull();
   });
 

@@ -3,7 +3,7 @@ import { Controller, Get, Param, ParseUUIDPipe } from '@nestjs/common';
 import { CurrentUser, RequirePermission } from '../auth/decorators';
 import { RealmAccessService } from '../auth/realm-access.service';
 import type { GuardianPrincipal } from '../auth/roles';
-import { overlayIpv6FromGenesisHex } from '../common/overlay-ipv6';
+import { overlayIpv6Deriver } from '../common/overlay-ipv6';
 import { ConfluxNodeService } from '../conflux-node/conflux-node.service';
 import { toNodeView, type NodeView } from '../conflux-node/conflux-node.dto';
 import { RealmService } from '../realm/realm.service';
@@ -87,14 +87,12 @@ export class TelemetryController {
       this.telemetry.forNodes(nodes.map((node) => node.id)),
     );
 
+    const deriveOverlayIpv6 = overlayIpv6Deriver(genesisHex);
     return {
       prometheus,
       inBand: this.adminNodes.stateOf(realm),
       nodes: nodes.map((node) => ({
-        node: toNodeView(
-          node,
-          overlayIpv6FromGenesisHex(genesisHex, node.anchorId),
-        ),
+        node: toNodeView(node, deriveOverlayIpv6(node.anchorId)),
         telemetry: mergeTelemetry(
           reported.get(node.id) ?? null,
           this.inBand.reportOf(node.id),
@@ -127,10 +125,7 @@ export class TelemetryController {
     return {
       prometheus,
       inBand: this.adminNodes.stateOf(realm),
-      node: toNodeView(
-        node,
-        overlayIpv6FromGenesisHex(genesisHex, node.anchorId),
-      ),
+      node: toNodeView(node, overlayIpv6Deriver(genesisHex)(node.anchorId)),
       telemetry: mergeTelemetry(
         reported.get(node.id) ?? null,
         this.inBand.reportOf(node.id),

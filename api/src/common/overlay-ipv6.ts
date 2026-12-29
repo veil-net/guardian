@@ -43,6 +43,9 @@ function encodeBase32NoPad(bytes: Buffer): string {
 function decodeId(prefix: string, raw: string): Buffer | null {
   const expectedLen = prefix.length + PAYLOAD_LEN;
   if (typeof raw !== 'string' || raw.length !== expectedLen) return null;
+  for (let i = 0; i < raw.length; i++) {
+    if (raw.charCodeAt(i) >= 128) return null;
+  }
   if (raw.slice(0, prefix.length).toLowerCase() !== prefix) return null;
   const payload = raw.slice(prefix.length).toLowerCase();
 
@@ -52,7 +55,6 @@ function decodeId(prefix: string, raw: string): Buffer | null {
   let pos = 0;
   for (let i = 0; i < payload.length; i++) {
     const code = payload.charCodeAt(i);
-    if (code >= 128) return null;
     const digit = BASE32_VALUE[code];
     if (digit === -1) return null;
     value = (value << 5) | digit;
@@ -157,14 +159,41 @@ export function overlayIpv6FromRealmAndAnchor(
   return overlayIpv6FromBytes(rootBytes, anchorBytes);
 }
 
+/**
+ * Builds a reusable overlay IPv6 deriver for a given `guardian.genesis` hex,
+ * hoisting hex validation, root ID hashing, and the 6-byte ULA prefix computation.
+ */
+export function overlayIpv6Deriver(
+  genesisHex: string | null | undefined,
+): (anchorId: string) => string | null {
+  if (!genesisHex) return () => null;
+  const rootBytes = genesisHexToRootBytes(genesisHex);
+  if (!rootBytes) return () => null;
+  const ulaSum = createHash('sha3-256')
+    .update(HASH_ULA_LABEL)
+    .update(rootBytes)
+    .digest();
+  const ulaPrefix = Buffer.alloc(6);
+  ulaPrefix[0] = 0xfd;
+  ulaSum.copy(ulaPrefix, 1, 0, 5);
+  return (anchorId: string) => {
+    const anchorBytes = decodeId('anchor', anchorId);
+    if (!anchorBytes) return null;
+    const iidSum = createHash('sha3-256')
+      .update(HASH_ADDR6_LABEL)
+      .update(anchorBytes)
+      .digest();
+    const addr = Buffer.alloc(16);
+    ulaPrefix.copy(addr, 0);
+    iidSum.copy(addr, 6, 0, 10);
+    return formatIpv6(addr);
+  };
+}
+
 /** Derives an anchor's overlay IPv6 address from `guardian.genesis` hex and an `anchor...` ID. */
 export function overlayIpv6FromGenesisHex(
   genesisHex: string | null | undefined,
   anchorId: string,
 ): string | null {
-  if (!genesisHex) return null;
-  const rootBytes = genesisHexToRootBytes(genesisHex);
-  const anchorBytes = decodeId('anchor', anchorId);
-  if (!rootBytes || !anchorBytes) return null;
-  return overlayIpv6FromBytes(rootBytes, anchorBytes);
+  return overlayIpv6Deriver(genesisHex)(anchorId);
 }

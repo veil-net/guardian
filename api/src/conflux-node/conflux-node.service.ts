@@ -26,6 +26,7 @@ import {
   type Range,
 } from '../common/paging';
 import { secretMatches } from '../auth/machine.token';
+import { overlayIpv6FromGenesisHex } from '../common/overlay-ipv6';
 import type { GuardianConfig } from '../config/guardian.config';
 import { sealedAt } from '../crypto/seal';
 import { SealService } from '../crypto/seal.service';
@@ -122,6 +123,8 @@ export interface CommissionedNode {
   node: NodeRow;
   /** The base64 manifest. The only time any of this leaves the database. */
   manifest: string;
+  /** Derived overlay IPv6 address computed from the already-fetched guardian genesis key. */
+  overlayIpv6: string | null;
 }
 
 /**
@@ -688,7 +691,11 @@ export class ConfluxNodeService {
         `${options.realm.name}, until ${row.notAfter.toISOString()}`,
     );
 
-    return { node: row, manifest };
+    return {
+      node: row,
+      manifest,
+      overlayIpv6: overlayIpv6FromGenesisHex(held.genesis, row.anchorId),
+    };
   }
 
   /**
