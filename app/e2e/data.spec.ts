@@ -936,3 +936,43 @@ test("Export CSV shows visible outline border and Policies & holds fits 390px mo
   const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)
   expect(overflow).toBeLessThanOrEqual(0)
 })
+
+test("RegisterBucketWizard skips duplicate POST /acls on retry after POST /freezes failure", async ({ page }) => {
+  await asRole(page, "admin")
+  expectRefusal(page, 500)
+  let bucketPosts = 0
+  let aclPosts = 0
+  let freezePosts = 0
+  await page.route("**/api/guardian/realms/office/data/buckets", async (route) => {
+    if (route.request().method() === "POST") bucketPosts++
+    await route.continue()
+  })
+  await page.route("**/api/guardian/realms/office/data/acls", async (route) => {
+    if (route.request().method() === "POST") aclPosts++
+    await route.continue()
+  })
+  await page.route("**/api/guardian/realms/office/data/freezes", async (route) => {
+    if (route.request().method() === "POST") {
+      freezePosts++
+      if (freezePosts === 1) {
+        await route.fulfill({ status: 500, json: { statusCode: 500, message: "Freeze transient error" } })
+        return
+      }
+    }
+    await route.continue()
+  })
+  await page.goto("/data/buckets?realm=office")
+  await page.getByRole("button", { name: "Register bucket" }).click()
+  const reg = dialog(page, "Register bucket")
+  await reg.getByLabel("Bucket name").fill("retry-acl-bucket")
+  await reg.getByRole("button", { name: "Next" }).click()
+  await reg.getByRole("button", { name: "Next" }).click()
+  await reg.getByRole("checkbox", { name: /Apply whole-bucket WORM hold/ }).click()
+  await reg.getByRole("button", { name: "Next" }).click()
+  await reg.getByRole("button", { name: "Register and publish" }).click()
+  await expect(reg.getByRole("alert")).toContainText("Freeze transient error")
+  await reg.getByRole("button", { name: "Register and publish" }).click()
+  await expect(dialog(page, "retry-acl-bucket registered")).toBeVisible()
+  expect(bucketPosts).toBe(1)
+  expect(aclPosts).toBe(1)
+})

@@ -241,6 +241,8 @@ export function RegisterBucketWizard({
   const [problem, setProblem] = React.useState<FieldProblem | null>(null)
   const [error, setError] = React.useState("")
   const [registeredBucket, setRegisteredBucket] = React.useState<ApiDataBucket | null>(null)
+  const [publishedAclKey, setPublishedAclKey] = React.useState<string | null>(null)
+  const [appliedFreezeBucket, setAppliedFreezeBucket] = React.useState<string | null>(null)
   const [createdBucket, setCreatedBucket] = React.useState<ApiDataBucket | null>(null)
   const [physicalCreated, setPhysicalCreated] = React.useState(false)
 
@@ -298,18 +300,23 @@ export function RegisterBucketWizard({
       })
       if (spec) {
         spec.requireJitDekWrap = requireJit
-        await createAcl.mutateAsync({
-          name: `${bucketName} ACL`,
-          spec,
-        })
+        const aclKey = JSON.stringify({ bucket: bucketName, spec })
+        if (publishedAclKey !== aclKey) {
+          await createAcl.mutateAsync({
+            name: `${bucketName} ACL`,
+            spec,
+          })
+          setPublishedAclKey(aclKey)
+        }
       }
-      if (initialWorm) {
+      if (initialWorm && appliedFreezeBucket !== bucketName) {
         await createFreeze.mutateAsync({
           bucket: bucketName,
           suspect: "",
           reason: "Initial WORM retention hold enabled at registration",
           notAfter: null,
         })
+        setAppliedFreezeBucket(bucketName)
       }
       if (createPhysical && savedKeyNode) {
         const sess = await openS3.mutateAsync({ nodeId: savedKeyNode.id })
