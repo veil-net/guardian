@@ -31,8 +31,15 @@ function encodeBase32NoPad(bytes: Buffer): string {
   return out
 }
 
+function isAscii(text: string): boolean {
+  for (let i = 0; i < text.length; i++) {
+    if (text.charCodeAt(i) >= 128) return false
+  }
+  return true
+}
+
 function decodeBase32(text: string): Buffer | null {
-  if (text.length !== PAYLOAD_LEN) return null
+  if (text.length !== PAYLOAD_LEN || !isAscii(text)) return null
   const lower = text.toLowerCase()
   let bits = 0
   let value = 0
@@ -57,13 +64,13 @@ function decodeBase32(text: string): Buffer | null {
 }
 
 function parseAnchorId(anchorId: string): Buffer | null {
-  if (anchorId.length !== 6 + PAYLOAD_LEN) return null
+  if (anchorId.length !== 6 + PAYLOAD_LEN || !isAscii(anchorId)) return null
   if (anchorId.slice(0, 6).toLowerCase() !== "anchor") return null
   return decodeBase32(anchorId.slice(6))
 }
 
 function parseRealmId(realmId: string): Buffer | null {
-  if (realmId.length !== 5 + PAYLOAD_LEN) return null
+  if (realmId.length !== 5 + PAYLOAD_LEN || !isAscii(realmId)) return null
   if (realmId.slice(0, 5).toLowerCase() !== "realm") return null
   return decodeBase32(realmId.slice(5))
 }

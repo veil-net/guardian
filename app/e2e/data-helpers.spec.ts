@@ -74,6 +74,16 @@ test("overlayIpv6FromRealmAndAnchor matches frozen anchor ML-DSA-87 and ML-DSA-6
   expect(overlayIpv6FromRealmAndAnchor(nonCanonicalRealm, ML_DSA_87_VECTOR.anchorId)).toBeNull()
 })
 
+test("overlayIpv6FromRealmAndAnchor rejects non-ASCII Kelvin sign U+212A before lowercasing", () => {
+  const kelvinAnchor = ML_DSA_87_VECTOR.anchorId.replace("k", "\u212a")
+  expect(kelvinAnchor).not.toBe(ML_DSA_87_VECTOR.anchorId)
+  expect(overlayIpv6FromRealmAndAnchor(ML_DSA_87_VECTOR.realmId, kelvinAnchor)).toBeNull()
+
+  const kelvinRealm = ML_DSA_87_VECTOR.realmId.replace("k", "\u212a")
+  expect(kelvinRealm).not.toBe(ML_DSA_87_VECTOR.realmId)
+  expect(overlayIpv6FromRealmAndAnchor(kelvinRealm, ML_DSA_87_VECTOR.anchorId)).toBeNull()
+})
+
 test("erasureProfileForNodes maps node counts 1, 2, 3, 4, and 6 to expected RS profiles", () => {
   expect(erasureProfileForNodes(1)).toMatchObject({ k: 1, m: 0, label: "RS(1,0)" })
   expect(erasureProfileForNodes(2)).toMatchObject({ k: 1, m: 1, label: "RS(1,1)" })
