@@ -358,6 +358,7 @@ describe('DataS3Controller + DataS3Service + s3ObjectStreamBody', () => {
   let guardianSelectCount = 0;
   let guardianRowValue: Record<string, unknown> | null = null;
   let onOpenHook: (() => Promise<void>) | null = null;
+  let onCloseHook: (() => Promise<void>) | null = null;
   let openCalls: {
     realmId: string;
     nodeId: string;
@@ -388,6 +389,7 @@ describe('DataS3Controller + DataS3Service + s3ObjectStreamBody', () => {
     guardianSelectCount = 0;
     guardianRowValue = { genesis: 'ab'.repeat(2592), severedAt: null };
     onOpenHook = null;
+    onCloseHook = null;
     openCalls = [];
     mockS3.requests.length = 0;
     mockS3.objects.clear();
@@ -460,7 +462,7 @@ describe('DataS3Controller + DataS3Service + s3ObjectStreamBody', () => {
           notAfter: nextBridgeNotAfter ?? Date.now() + 60 * 60_000,
           close: () => {
             bridgeCloses += 1;
-            return Promise.resolve();
+            return onCloseHook ? onCloseHook() : Promise.resolve();
           },
         };
       },
@@ -1100,6 +1102,7 @@ describe('DataS3Controller + DataS3Service + s3ObjectStreamBody', () => {
 
     // 3. (MAX_S3_SESSIONS + 1)-th refusal zeroes secretBuf
     onOpenHook = null;
+    onCloseHook = null;
     const sealerKey = (
       sealer as unknown as { key: Parameters<typeof unseal>[1] }
     ).key;
@@ -1635,5 +1638,98 @@ describe('DataS3Controller + DataS3Service + s3ObjectStreamBody', () => {
       mockPort = savedPort;
       await new Promise<void>((r) => customServer.close(() => r()));
     }
+  });
+
+  it('waits for in-flight createSession open/close and teardownSession close before onApplicationShutdown resolves', async () => {
+    const actor = { subject: 'admin-sub', username: 'admin', sourceAddr: null };
+
+    // (a) In-flight createSession paused in onOpenHook whose close() waits on deferred gate
+    let openEntered!: () => void;
+    const openEnteredGate = new Promise<void>((r) => {
+      openEntered = r;
+    });
+    let releaseOpen!: () => void;
+    const openGate = new Promise<void>((r) => {
+      releaseOpen = r;
+    });
+    let closeEntered!: () => void;
+    const closeEnteredGate = new Promise<void>((r) => {
+      closeEntered = r;
+    });
+    let releaseClose!: () => void;
+    const closeGate = new Promise<void>((r) => {
+      releaseClose = r;
+    });
+    onOpenHook = () => {
+      openEntered();
+      return openGate;
+    };
+    onCloseHook = () => {
+      closeEntered();
+      return closeGate;
+    };
+
+    const pendingOpen = service.createSession(
+      REALM_ID,
+      { nodeId: NODE_ID },
+      ADMIN_USER,
+      actor,
+    );
+    await openEnteredGate;
+
+    let shutdownDone = false;
+    const shutdownPromise = service.onApplicationShutdown().then(() => {
+      shutdownDone = true;
+    });
+    releaseOpen();
+    await closeEnteredGate;
+    await new Promise((r) => setImmediate(r));
+    expect(shutdownDone).toBe(false);
+    releaseClose();
+    await expect(pendingOpen).rejects.toMatchObject({ status: 503 });
+    await shutdownPromise;
+    expect(shutdownDone).toBe(true);
+    expect(bridgeCloses).toBe(1);
+  });
+
+  it('waits for in-flight closeSession teardownSession bridge.close before onApplicationShutdown resolves', async () => {
+    const actor = { subject: 'admin-sub', username: 'admin', sourceAddr: null };
+    const opened = await service.createSession(
+      REALM_ID,
+      { nodeId: NODE_ID },
+      ADMIN_USER,
+      actor,
+    );
+    let closeEntered!: () => void;
+    const closeEnteredGate = new Promise<void>((r) => {
+      closeEntered = r;
+    });
+    let releaseClose!: () => void;
+    const closeGate = new Promise<void>((r) => {
+      releaseClose = r;
+    });
+    onCloseHook = () => {
+      closeEntered();
+      return closeGate;
+    };
+
+    const closingPromise = service.closeSession(
+      REALM_ID,
+      opened.sessionId,
+      ADMIN_USER,
+    );
+    await closeEnteredGate;
+
+    let shutdownDone = false;
+    const shutdownPromise = service.onApplicationShutdown().then(() => {
+      shutdownDone = true;
+    });
+    await new Promise((r) => setImmediate(r));
+    expect(shutdownDone).toBe(false);
+    releaseClose();
+    await shutdownPromise;
+    await closingPromise;
+    expect(shutdownDone).toBe(true);
+    expect(bridgeCloses).toBe(1);
   });
 });

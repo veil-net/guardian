@@ -513,6 +513,7 @@ export function createDefaultS3BridgeFactory(deps: {
 export class DataS3Service implements OnModuleInit, OnApplicationShutdown {
   private readonly logger = new Logger(DataS3Service.name);
   private readonly sessions = new Map<string, ActiveSession>();
+  private readonly inflightLifecycles = new Set<Promise<void>>();
   private inflightOpens = 0;
   private shuttingDown = false;
   private sweepTimer?: NodeJS.Timeout;
@@ -539,8 +540,13 @@ export class DataS3Service implements OnModuleInit, OnApplicationShutdown {
       clearInterval(this.sweepTimer);
       this.sweepTimer = undefined;
     }
-    const all = [...this.sessions.values()];
-    await Promise.all(all.map((s) => this.teardownSession(s)));
+    while (this.sessions.size > 0 || this.inflightLifecycles.size > 0) {
+      const pending: Promise<unknown>[] = [
+        ...[...this.sessions.values()].map((s) => this.teardownSession(s)),
+        ...this.inflightLifecycles,
+      ];
+      await Promise.allSettled(pending);
+    }
   }
 
   /** Closes and removes any idle-expired sessions, zeroing secret buffers. */
@@ -560,11 +566,18 @@ export class DataS3Service implements OnModuleInit, OnApplicationShutdown {
     session.closed = true;
     this.sessions.delete(session.sessionId);
     session.secretAccessKey.fill(0);
-    await session.bridge.close().catch((err) => {
-      this.logger.warn(
-        `Error tearing down S3 bridge session ${session.sessionId.slice(0, 8)}: ${err instanceof Error ? err.message : String(err)}`,
-      );
-    });
+    const closeTask = session.bridge
+      .close()
+      .catch((err) => {
+        this.logger.warn(
+          `Error tearing down S3 bridge session ${session.sessionId.slice(0, 8)}: ${err instanceof Error ? err.message : String(err)}`,
+        );
+      })
+      .finally(() => {
+        this.inflightLifecycles.delete(closeTask);
+      });
+    this.inflightLifecycles.add(closeTask);
+    await closeTask;
     this.logger.log(
       `Closed data S3 session ${session.sessionId.slice(0, 8)} for node ${session.nodeId} (accessKeyId=${session.accessKeyId})`,
     );
@@ -712,6 +725,11 @@ export class DataS3Service implements OnModuleInit, OnApplicationShutdown {
 
     // Reserve the slot synchronously before any async open/save work.
     this.inflightOpens += 1;
+    let finishLifecycle!: () => void;
+    const lifecycle = new Promise<void>((resolve) => {
+      finishLifecycle = resolve;
+    });
+    this.inflightLifecycles.add(lifecycle);
     let bridge: S3BridgeHandle | null = null;
     try {
       let taints: string[];
@@ -765,6 +783,8 @@ export class DataS3Service implements OnModuleInit, OnApplicationShutdown {
       throw err;
     } finally {
       this.inflightOpens -= 1;
+      this.inflightLifecycles.delete(lifecycle);
+      finishLifecycle();
     }
 
     const sessionId = randomBytes(16).toString('hex');
