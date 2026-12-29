@@ -616,6 +616,16 @@ describe('DataS3Controller + DataS3Service + s3ObjectStreamBody', () => {
       })
       .expect(403);
 
+    // Service account with data-nodes:read CANNOT supply arbitrary taints
+    await request(httpSrv)
+      .post(`/realms/${REALM_ID}/data/s3/sessions`)
+      .set('Authorization', 'Bearer sa-ro')
+      .send({
+        nodeId: NODE_ID,
+        taints: ['other-compartment'],
+      })
+      .expect(403);
+
     // Service account with data-nodes:read CAN open session using saved creds
     const saSession = await request(httpSrv)
       .post(`/realms/${REALM_ID}/data/s3/sessions`)

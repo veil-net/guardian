@@ -58,7 +58,8 @@ export class DataS3Controller {
     const isSa = this.realmAccess.isServiceAccount(user);
     const hasEphemeral =
       body.accessKeyId !== undefined || body.secretAccessKey !== undefined;
-    const needsWrite = !isSa || body.save === true || hasEphemeral;
+    const needsWrite =
+      !isSa || body.save === true || hasEphemeral || body.taints !== undefined;
     if (needsWrite) {
       if (
         !hasPermission(resolvePrincipalPermissions(user), 'data-nodes:write')
