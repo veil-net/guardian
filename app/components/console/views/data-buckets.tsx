@@ -40,7 +40,7 @@ import { ConnectS3Sheet } from "@/components/console/data/connect-s3-sheet"
 import { S3ExplorerPanel } from "@/components/console/data/s3-explorer"
 import { DataFreezeWizard, DataPolicyWizard, RegisterBucketWizard } from "@/components/console/data/wizards"
 import { DataPager, usePager } from "@/components/console/data-pager"
-import { DataPanel, NoMatch, SearchRefreshToolbar } from "@/components/console/data-toolbar"
+import { DataPanel, DataToolbar, NoMatch, SearchRefreshToolbar, TableRefresh, TableSearch } from "@/components/console/data-toolbar"
 import { useFallbackRealm } from "@/components/console/discover/scope"
 import { EndSection } from "@/components/console/end-section"
 import { RequireCredential } from "@/components/console/first-run"
@@ -72,7 +72,7 @@ import {
 import { RealmScope, useScopedParams } from "@/components/console/realm-scope"
 import { RequireCapability } from "@/components/console/section-disabled"
 import { EmptyState, ReadError, RoleRequired } from "@/components/console/states"
-import { CopyCodeBlock, dataRealmLabel, LiftFreezeDialog } from "@/components/console/views/data-shared"
+import { ActiveFreezesPanel, CopyCodeBlock, dataRealmLabel, LiftFreezeDialog } from "@/components/console/views/data-shared"
 import { useConsole } from "@/hooks/use-console"
 import {
   dataKeys,
@@ -221,6 +221,13 @@ function DataBuckets() {
   const selectedFreezes = selectedBucket
     ? freezeList.filter((f) => !f.bucket || f.bucket === selectedBucket.name)
     : []
+
+  const [overrideQuery, setOverrideQuery] = React.useState("")
+  const oq = overrideQuery.trim().toLowerCase()
+  const filteredOverrides = overrideAcls.filter(
+    (a) => !oq || a.bucket.toLowerCase().includes(oq) || a.name.toLowerCase().includes(oq)
+  )
+  const { pageRows: overrideRows, pager: overridePager } = usePager(filteredOverrides, 10, `${realmId}|overrides|${oq}`)
 
   const realmLabel = (id: string) => dataRealmLabel(g.realms, g.realmLabel, id)
   const { pageRows, pager } = usePager(filtered, 20, `${realmId}|${params.filter}|${params.q.trim()}`)
@@ -534,125 +541,129 @@ function DataBuckets() {
               title="Bucket policy overrides"
               meta={`${overrideAcls.length} active override${overrideAcls.length === 1 ? "" : "s"} in ${realmLabel(realmId)}.`}
             />
+            <DataToolbar>
+              <TableSearch
+                value={overrideQuery}
+                onChange={setOverrideQuery}
+                placeholder="Filter by bucket name"
+                label="Search bucket policy overrides"
+              />
+              {oq && (
+                <Button variant="ghost" size="sm" onClick={() => setOverrideQuery("")}>
+                  Clear filters
+                </Button>
+              )}
+              <TableRefresh refresh={bucketRefresh} label="Refresh bucket policies" />
+            </DataToolbar>
             {overrideAcls.length === 0 ? (
               <EmptyState title="No bucket-specific policies">
                 Select any bucket to configure a guided override policy.
               </EmptyState>
+            ) : filteredOverrides.length === 0 ? (
+              <NoMatch onClear={() => setOverrideQuery("")}>No bucket policies match.</NoMatch>
             ) : (
-              <Table>
-                <TableHeader>
-                  <TableRow className={tableHeadRow}>
-                    <TableHead className={tableHead}>Bucket</TableHead>
-                    <TableHead className={tableHead}>Posture</TableHead>
-                    <TableHead className={tableHead}>Rules</TableHead>
-                    <TableHead className={tableHead}>Protections</TableHead>
-                    <TableHead className={tableHead}>Expiry</TableHead>
-                    <TableHead className={cn(tableHead, "text-right")}>Action</TableHead>
-                  </TableRow>
-                </TableHeader>
-                <TableRows animateKey={`${realmId}|overrides|${overrideAcls.length}`}>
-                  {overrideAcls.map((a) => (
-                    <TableRow key={a.id}>
-                      <TableCell className={cn(tableCell, "font-medium")}>{a.bucket}</TableCell>
-                      <TableCell className={tableCell}>
-                        <span className="inline-flex items-center gap-2">
+              <>
+                <ul aria-label="Bucket policy overrides" className="divide-y md:hidden">
+                  {overrideRows.map((a) => (
+                    <li key={a.id} className="space-y-1.5 px-4 py-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="min-w-0 truncate font-medium">{a.bucket}</span>
+                        <span className="inline-flex items-center gap-1.5 text-xs">
                           <StatusDot tone={a.spec.defaultDeny ? "ok" : "warn"} />
                           <span>{a.spec.defaultDeny ? "Default deny" : "Default allow"}</span>
                         </span>
-                      </TableCell>
-                      <TableCell className={cn(tableCell, "font-mono tabular-nums")}>{a.spec.rules.length}</TableCell>
-                      <TableCell className={tableCell}>
-                        <div className="flex flex-wrap gap-1.5">
-                          {a.spec.requireJitDekWrap && <Badge variant="secondary" className={softBadge}>JIT DEK</Badge>}
-                          {(a.spec.canaryBucket || a.spec.canaryPrefixes.length > 0) && (
-                            <Badge variant="outline" className={toneBadge.bad}>Canary</Badge>
-                          )}
-                          {a.spec.residencyTaints.length > 0 && (
-                            <Badge variant="outline" className={toneBadge.muted}>Residency</Badge>
-                          )}
-                        </div>
-                      </TableCell>
-                      <TableCell className={tableCell}>{a.notAfter ? fdate(a.notAfter) : "No expiry"}</TableCell>
-                      <TableCell className={cn(tableCell, "text-right")}>
-                        {canOperate && (
-                          <Button
-                            variant="outline"
-                            size="sm"
-                            onClick={() => setPolicyTarget({ bucketName: a.bucket, existing: a })}
-                          >
-                            Edit policy
-                          </Button>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
+                        <span className="font-mono tabular-nums">{a.spec.rules.length} rule{a.spec.rules.length === 1 ? "" : "s"}</span>
+                        <span>· {a.notAfter ? fdate(a.notAfter) : "No expiry"}</span>
+                        {a.spec.requireJitDekWrap && <Badge variant="secondary" className={softBadge}>JIT DEK</Badge>}
+                        {(a.spec.canaryBucket || a.spec.canaryPrefixes.length > 0) && (
+                          <Badge variant="outline" className={toneBadge.bad}>Canary</Badge>
                         )}
-                      </TableCell>
-                    </TableRow>
+                        {a.spec.residencyTaints.length > 0 && (
+                          <Badge variant="outline" className={toneBadge.muted}>Residency</Badge>
+                        )}
+                      </div>
+                      {canOperate && (
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          className="h-11"
+                          onClick={() => setPolicyTarget({ bucketName: a.bucket, existing: a })}
+                        >
+                          Edit policy
+                        </Button>
+                      )}
+                    </li>
                   ))}
-                </TableRows>
-              </Table>
-            )}
-          </Card>
-
-          <Card className="gap-0 py-0">
-            <PanelHeader
-              title="Holds and suspect freezes"
-              meta="Includes realm-wide suspect freezes and whole-bucket WORM locks."
-              action={
-                canOperate && (
-                  <Button variant="outline" size="sm" onClick={() => setFreezeTarget({})}>
-                    <LockIcon data-icon="inline-start" />
-                    Apply hold or freeze
-                  </Button>
-                )
-              }
-            />
-            {freezeList.length === 0 ? (
-              <EmptyState title="No active holds or freezes">
-                Apply a WORM hold for immutable retention or a suspect freeze to contain a compromised caller.
-              </EmptyState>
-            ) : (
-              <Table>
-                <TableHeader>
-                  <TableRow className={tableHeadRow}>
-                    <TableHead className={tableHead}>Bucket</TableHead>
-                    <TableHead className={tableHead}>Scope</TableHead>
-                    <TableHead className={tableHead}>Expiry</TableHead>
-                    <TableHead className={tableHead}>Reason</TableHead>
-                    <TableHead className={cn(tableHead, "text-right")}>Action</TableHead>
-                  </TableRow>
-                </TableHeader>
-                <TableRows animateKey={`${realmId}|freezes|${freezeList.length}`}>
-                  {freezeList.map((f) => {
-                    const canLift = canOperate && (!f.decoyBucket || g.can.dataDecoy)
-                    return (
-                      <TableRow key={f.id}>
-                        <TableCell className={cn(tableCell, "font-medium")}>{f.bucket || "All buckets"}</TableCell>
+                </ul>
+                <Table className="max-md:hidden">
+                  <TableHeader>
+                    <TableRow className={tableHeadRow}>
+                      <TableHead className={tableHead}>Bucket</TableHead>
+                      <TableHead className={tableHead}>Posture</TableHead>
+                      <TableHead className={tableHead}>Rules</TableHead>
+                      <TableHead className={tableHead}>Protections</TableHead>
+                      <TableHead className={tableHead}>Expiry</TableHead>
+                      <TableHead className={cn(tableHead, "text-right")}>Action</TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableRows animateKey={`${realmId}|overrides|${overridePager.page}|${overridePager.size}`}>
+                    {overrideRows.map((a) => (
+                      <TableRow key={a.id}>
+                        <TableCell className={cn(tableCell, "font-medium")}>{a.bucket}</TableCell>
                         <TableCell className={tableCell}>
-                          {f.suspect ? (
-                            <Badge variant="outline" className={toneBadge.warn}>Suspect {short(f.suspect)}</Badge>
-                          ) : (
-                            <Badge variant="outline" className={toneBadge.ok}>Whole-bucket WORM</Badge>
-                          )}
+                          <span className="inline-flex items-center gap-2">
+                            <StatusDot tone={a.spec.defaultDeny ? "ok" : "warn"} />
+                            <span>{a.spec.defaultDeny ? "Default deny" : "Default allow"}</span>
+                          </span>
                         </TableCell>
+                        <TableCell className={cn(tableCell, "font-mono tabular-nums")}>{a.spec.rules.length}</TableCell>
                         <TableCell className={tableCell}>
-                          {isIndefiniteFreeze(f) ? "Indefinite hold" : ftime(f.notAfter!)}
+                          <div className="flex flex-wrap gap-1.5">
+                            {a.spec.requireJitDekWrap && <Badge variant="secondary" className={softBadge}>JIT DEK</Badge>}
+                            {(a.spec.canaryBucket || a.spec.canaryPrefixes.length > 0) && (
+                              <Badge variant="outline" className={toneBadge.bad}>Canary</Badge>
+                            )}
+                            {a.spec.residencyTaints.length > 0 && (
+                              <Badge variant="outline" className={toneBadge.muted}>Residency</Badge>
+                            )}
+                          </div>
                         </TableCell>
-                        <TableCell className={tableCell}>{f.reason || "—"}</TableCell>
+                        <TableCell className={tableCell}>{a.notAfter ? fdate(a.notAfter) : "No expiry"}</TableCell>
                         <TableCell className={cn(tableCell, "text-right")}>
-                          {canLift ? (
-                            <Button variant="outline" size="sm" onClick={() => setLifting(f)}>
-                              <ShieldOffIcon data-icon="inline-start" />
-                              Lift
+                          {canOperate && (
+                            <Button
+                              variant="outline"
+                              size="sm"
+                              onClick={() => setPolicyTarget({ bucketName: a.bucket, existing: a })}
+                            >
+                              Edit policy
                             </Button>
-                          ) : (
-                            <span className="text-xs text-muted-foreground">Admin only</span>
                           )}
                         </TableCell>
                       </TableRow>
-                    )
-                  })}
-                </TableRows>
-              </Table>
+                    ))}
+                  </TableRows>
+                </Table>
+                <DataPager pager={overridePager} />
+              </>
             )}
           </Card>
+
+          <ActiveFreezesPanel
+            realmId={realmId}
+            freezes={freezeList}
+            pending={freezes.isPending}
+            error={freezes.error}
+            refetchAll={() => freezes.refetch()}
+            refresh={bucketRefresh}
+            realmLabel={realmLabel}
+            onLift={setLifting}
+            onApplyFreeze={canOperate ? () => setFreezeTarget({}) : undefined}
+            title="Holds and suspect freezes"
+            meta="Includes realm-wide suspect freezes and whole-bucket WORM locks."
+          />
         </div>
       )}
 

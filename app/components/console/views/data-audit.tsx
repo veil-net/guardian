@@ -253,7 +253,7 @@ function DataAudit() {
         <a
           href={dataAuditCsvHref(realmId, effectiveFilters)}
           download
-          className={buttonVariants({ variant: "outline" })}
+          className={cn(buttonVariants({ variant: "outline" }))}
         >
           <DownloadIcon data-icon="inline-start" aria-hidden />
           Export CSV

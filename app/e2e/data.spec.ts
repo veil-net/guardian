@@ -921,3 +921,18 @@ test("wizards recover from partial register failure, preserve custom ACL rate li
   await frz.getByRole("button", { name: "Next" }).click()
   await expect(frz.getByRole("alert")).toHaveCount(0)
 })
+
+test("Export CSV shows visible outline border and Policies & holds fits 390px mobile without overflow", async ({ page }) => {
+  await page.goto("/data/audit")
+  const exportLink = page.getByRole("link", { name: "Export CSV" })
+  await expect(exportLink).toBeVisible()
+  const borderTopColor = await exportLink.evaluate((el) => getComputedStyle(el).borderTopColor)
+  expect(borderTopColor).not.toBe("rgba(0, 0, 0, 0)")
+
+  await page.setViewportSize({ width: 390, height: 844 })
+  await page.goto("/data/buckets?realm=office&tab=policies")
+  const overridesList = page.getByRole("list", { name: "Bucket policy overrides" })
+  await expect(overridesList).toBeVisible()
+  const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)
+  expect(overflow).toBeLessThanOrEqual(0)
+})
