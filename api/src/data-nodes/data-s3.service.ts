@@ -1145,7 +1145,6 @@ export class DataS3Service implements OnModuleInit, OnApplicationShutdown {
             return;
           }
           lastActivityAt = performance.now();
-          if (!idleTimer) armIdleTimer();
           const status = upRes.statusCode ?? 502;
           if (status >= 400) {
             void readBounded(upRes, 256 * 1024).then(
