@@ -29,6 +29,14 @@ export function dataS3DownloadHref(realmId: string, sessionId: string, bucket: s
   return `${realmBase(realmId)}/s3/sessions/${enc(sessionId)}/buckets/${enc(bucket)}/object?${qs.toString()}`
 }
 
+/** Fire-and-forget session close using `keepalive: true` so unmount / navigation still releases the bridge. */
+export function closeS3SessionKeepalive(realmId: string, sessionId: string): void {
+  void fetch(`${realmBase(realmId)}/s3/sessions/${enc(sessionId)}`, {
+    method: "DELETE",
+    keepalive: true,
+  }).catch(() => undefined)
+}
+
 export function useClearNodeS3Credentials(realmId: string, nodeId: string) {
   const qc = useQueryClient()
   return useMutation({

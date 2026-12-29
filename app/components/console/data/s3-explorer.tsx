@@ -60,6 +60,7 @@ import { EmptyState, ReadError } from "@/components/console/states"
 import { CopyCodeBlock } from "@/components/console/views/data-shared"
 import { useConsole } from "@/hooks/use-console"
 import {
+  closeS3SessionKeepalive,
   dataS3DownloadHref,
   dataS3Keys,
   useCloseS3Session,
@@ -90,14 +91,6 @@ const dataPanelBody = "flex min-w-0 flex-col"
  * `anchord` (`StartForward`) bridge. Supports ephemeral session keys and
  * optional AES-256-GCM sealed per-node S3 credentials.
  */
-function closeSessionKeepalive(realmId: string, sessionId: string) {
-  const enc = encodeURIComponent
-  void fetch(
-    `/api/guardian/realms/${enc(realmId)}/data/s3/sessions/${enc(sessionId)}`,
-    { method: "DELETE", keepalive: true }
-  ).catch(() => undefined)
-}
-
 export function S3ExplorerPanel({
   realmId,
   nodes,
@@ -155,7 +148,7 @@ export function S3ExplorerPanel({
       const current = sessionRef.current
       if (current) {
         sessionRef.current = null
-        closeSessionKeepalive(realmIdRef.current, current.sessionId)
+        closeS3SessionKeepalive(realmIdRef.current, current.sessionId)
       }
     }
   }, [])
@@ -180,7 +173,7 @@ export function S3ExplorerPanel({
       {
         onSuccess: (next) => {
           if (openSeqRef.current !== seq || activeNodeIdRef.current !== targetNodeId) {
-            closeSessionKeepalive(realmIdRef.current, next.sessionId)
+            closeS3SessionKeepalive(realmIdRef.current, next.sessionId)
             return
           }
           setAutoError("")
@@ -348,7 +341,7 @@ export function S3ExplorerPanel({
                       {
                         onSuccess: (next) => {
                           if (openSeqRef.current !== seq || activeNodeIdRef.current !== targetNodeId) {
-                            closeSessionKeepalive(realmIdRef.current, next.sessionId)
+                            closeS3SessionKeepalive(realmIdRef.current, next.sessionId)
                             return
                           }
                           setSession(next)
@@ -704,7 +697,7 @@ export function S3ExplorerPanel({
           onConnected={(next) => {
             openSeqRef.current += 1
             if (activeNodeIdRef.current !== next.nodeId) {
-              closeSessionKeepalive(realmIdRef.current, next.sessionId)
+              closeS3SessionKeepalive(realmIdRef.current, next.sessionId)
               return
             }
             setAutoError("")
