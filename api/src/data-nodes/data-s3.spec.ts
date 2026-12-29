@@ -56,6 +56,9 @@ const platformExpressRequire = createRequire(
 );
 const express = platformExpressRequire('express') as typeof import('express');
 
+const realSetTimeout = globalThis.setTimeout;
+const realClearTimeout = globalThis.clearTimeout;
+
 async function withTimeout<T>(
   promise: Promise<T>,
   ms: number,
@@ -66,11 +69,11 @@ async function withTimeout<T>(
     return await Promise.race([
       promise,
       new Promise<never>((_, rej) => {
-        timer = setTimeout(() => rej(new Error(`${label} hung`)), ms);
+        timer = realSetTimeout(() => rej(new Error(`${label} hung`)), ms);
       }),
     ]);
   } finally {
-    if (timer) clearTimeout(timer);
+    if (timer) realClearTimeout(timer);
   }
 }
 
@@ -1523,6 +1526,30 @@ describe('DataS3Controller + DataS3Service + s3ObjectStreamBody', () => {
     const savedPort = mockPort;
     mockPort = customPort;
 
+    const origRequest = http.request.bind(http) as (
+      options: http.RequestOptions,
+      cb?: (res: http.IncomingMessage) => void,
+    ) => http.ClientRequest;
+    const captured: {
+      upstream: http.ClientRequest | null;
+      upRes: http.IncomingMessage | null;
+    } = { upstream: null, upRes: null };
+    const reqSpy = jest
+      .spyOn(http, 'request')
+      .mockImplementation((...args: unknown[]): http.ClientRequest => {
+        const userCb = args[1] as
+          ((res: http.IncomingMessage) => void) | undefined;
+        const clientReq = origRequest(
+          args[0] as http.RequestOptions,
+          (res: http.IncomingMessage) => {
+            captured.upRes = res;
+            userCb?.(res);
+          },
+        );
+        captured.upstream = clientReq;
+        return clientReq;
+      });
+
     try {
       const opened = await service.createSession(
         REALM_ID,
@@ -1530,38 +1557,66 @@ describe('DataS3Controller + DataS3Service + s3ObjectStreamBody', () => {
         ADMIN_USER,
         actor,
       );
-      let chunkSeen!: () => void;
-      const chunkGate = new Promise<void>((r) => {
-        chunkSeen = r;
-      });
-      const timeoutRes = Object.assign(new PassThrough(), {
-        headersSent: true,
-        status: () => timeoutRes,
-        setHeader: () => timeoutRes,
-        removeHeader: () => timeoutRes,
-      }) as unknown as Response;
-      timeoutRes.on('error', () => undefined);
-      timeoutRes.once('data', () => chunkSeen());
-      const timeoutDestroySpy = jest.spyOn(timeoutRes, 'destroy');
-      jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate'] });
-      try {
-        const timeoutPromise = service.getObjectStream(
-          REALM_ID,
-          opened.sessionId,
-          'backups',
-          'timeout.bin',
-          ADMIN_USER,
-          timeoutRes,
-        );
-        await chunkGate;
+
+      const runStreamCase = async (
+        key: string,
+        useFakeTimers: boolean,
+        trigger: () => Promise<void> | void,
+      ) => {
+        let chunkSeen!: () => void;
+        const chunkGate = new Promise<void>((r) => {
+          chunkSeen = r;
+        });
+        const caseRes = Object.assign(new PassThrough(), {
+          headersSent: true,
+          status: () => caseRes,
+          setHeader: () => caseRes,
+          removeHeader: () => caseRes,
+        }) as unknown as Response;
+        caseRes.on('error', () => undefined);
+        caseRes.once('data', () => chunkSeen());
+        const destroySpy = jest.spyOn(caseRes, 'destroy');
+        if (useFakeTimers) {
+          jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate'] });
+        }
+        try {
+          const streamPromise = service.getObjectStream(
+            REALM_ID,
+            opened.sessionId,
+            'backups',
+            key,
+            ADMIN_USER,
+            caseRes,
+          );
+          await withTimeout(chunkGate, 500, `chunkGate:${key}`);
+          await trigger();
+          await expect(
+            withTimeout(streamPromise, 500, `streamPromise:${key}`),
+          ).resolves.toBeUndefined();
+          expect(destroySpy).toHaveBeenCalled();
+        } finally {
+          if (useFakeTimers) jest.useRealTimers();
+        }
+      };
+
+      // (a) Real idleTimer firing after headersSent
+      await runStreamCase('timeout.bin', true, async () => {
         await jest.advanceTimersByTimeAsync(S3_CONTROL_TIMEOUT_MS + 50);
-        await expect(timeoutPromise).resolves.toBeUndefined();
-        expect(timeoutDestroySpy).toHaveBeenCalled();
-      } finally {
-        jest.useRealTimers();
-      }
+      });
+
+      // (b) Direct upstream ClientRequest 'error' after headersSent
+      await runStreamCase('upstream-err.bin', false, () => {
+        captured.upstream!.emit('error', new Error('upstream boom'));
+      });
+
+      // (c) Direct upRes IncomingMessage 'error' after headersSent
+      await runStreamCase('upres-err.bin', false, () => {
+        captured.upRes!.emit('error', new Error('upres boom'));
+      });
+
       await service.closeSession(REALM_ID, opened.sessionId, ADMIN_USER);
     } finally {
+      reqSpy.mockRestore();
       mockPort = savedPort;
       customServer.closeAllConnections();
       await new Promise<void>((r) => customServer.close(() => r()));
@@ -1570,6 +1625,31 @@ describe('DataS3Controller + DataS3Service + s3ObjectStreamBody', () => {
 
   it('clears staged S3 object headers on 502 JSON response when upstream closes prematurely before headersSent', async () => {
     const actor = { subject: 'admin-sub', username: 'admin', sourceAddr: null };
+    let resolveStaged!: () => void;
+    const stagedGate = new Promise<void>((r) => {
+      resolveStaged = r;
+    });
+    const proto = http.ServerResponse.prototype as {
+      setHeader: (
+        this: http.ServerResponse,
+        name: string,
+        value: number | string | readonly string[],
+      ) => http.ServerResponse;
+    };
+    const origSetHeader = proto.setHeader;
+    const setHeaderSpy = jest
+      .spyOn(http.ServerResponse.prototype, 'setHeader')
+      .mockImplementation(function (
+        this: http.ServerResponse,
+        name: string,
+        value: number | string | readonly string[],
+      ) {
+        origSetHeader.call(this, name, value);
+        if (name.toLowerCase() === 'x-content-type-options') {
+          resolveStaged();
+        }
+        return this;
+      });
     const customServer = http.createServer((_req, res) => {
       res.writeHead(200, {
         'Content-Type': 'application/octet-stream',
@@ -1578,7 +1658,7 @@ describe('DataS3Controller + DataS3Service + s3ObjectStreamBody', () => {
         'Last-Modified': 'Wed, 21 Oct 2015 07:28:00 GMT',
       });
       res.flushHeaders();
-      setImmediate(() => res.destroy());
+      void withTimeout(stagedGate, 500, 'stagedGate').then(() => res.destroy());
     });
     await new Promise<void>((r) => customServer.listen(0, '127.0.0.1', r));
     const customPort = (customServer.address() as AddressInfo).port;
@@ -1600,12 +1680,15 @@ describe('DataS3Controller + DataS3Service + s3ObjectStreamBody', () => {
         .set('Authorization', 'Bearer admin')
         .expect(502);
       expect(dropResp.headers['content-type']).toMatch(/application\/json/i);
+      expect(dropResp.headers['x-content-type-options']).toBeUndefined();
       expect(dropResp.headers['content-disposition']).toBeUndefined();
       expect(dropResp.headers.etag).not.toBe('"obj-etag"');
       expect(dropResp.headers['last-modified']).toBeUndefined();
       await service.closeSession(REALM_ID, opened.sessionId, ADMIN_USER);
     } finally {
+      setHeaderSpy.mockRestore();
       mockPort = savedPort;
+      customServer.closeAllConnections();
       await new Promise<void>((r) => customServer.close(() => r()));
     }
   });
@@ -1710,7 +1793,7 @@ describe('DataS3Controller + DataS3Service + s3ObjectStreamBody', () => {
           .finally(() => {
             settled1 = true;
           });
-        await pausedGate;
+        await withTimeout(pausedGate, 500, 'pausedGate');
         await jest.advanceTimersByTimeAsync(S3_CONTROL_TIMEOUT_MS + 50);
         await new Promise((r) => setImmediate(r));
         expect(bpDestroy).not.toHaveBeenCalled();
@@ -1718,7 +1801,9 @@ describe('DataS3Controller + DataS3Service + s3ObjectStreamBody', () => {
         bpRes.writableNeedDrain = false;
         bpRes.emit('drain');
         serverResRef.current!.end(payload.subarray(32 * 1024));
-        await expect(bpPromise).resolves.toBeUndefined();
+        await expect(
+          withTimeout(bpPromise, 500, 'bpPromise'),
+        ).resolves.toBeUndefined();
         expect(Buffer.concat(received)).toEqual(payload);
       } finally {
         serverResRef.current?.destroy();
@@ -1752,7 +1837,7 @@ describe('DataS3Controller + DataS3Service + s3ObjectStreamBody', () => {
           .finally(() => {
             settled2 = true;
           });
-        await pausedGate2;
+        await withTimeout(pausedGate2, 500, 'pausedGate2');
         // Timeout #1 while writableNeedDrain === true -> suppressed
         await jest.advanceTimersByTimeAsync(S3_CONTROL_TIMEOUT_MS + 50);
         await new Promise((r) => setImmediate(r));
@@ -1765,7 +1850,9 @@ describe('DataS3Controller + DataS3Service + s3ObjectStreamBody', () => {
         await new Promise((r) => setImmediate(r));
         expect(bpDestroy2).toHaveBeenCalled();
         expect(settled2).toBe(true);
-        await expect(bpPromise2).resolves.toBeUndefined();
+        await expect(
+          withTimeout(bpPromise2, 500, 'bpPromise2'),
+        ).resolves.toBeUndefined();
       } finally {
         serverResRef.current?.destroy();
         jest.useRealTimers();
@@ -1907,6 +1994,76 @@ describe('DataS3Controller + DataS3Service + s3ObjectStreamBody', () => {
       expect(sessionsMap.size).toBe(0);
     } finally {
       openSpy.mockRestore();
+      nowSpy.mockRestore();
+    }
+  });
+
+  it('rejects save:true sessions with 503, closes bridge, and zeroes secretBuf when bridge.notAfter expires during open or save', async () => {
+    const start = Date.now();
+    const nowSpy = jest.spyOn(Date, 'now').mockReturnValue(start);
+    const actor = { subject: 'admin-sub', username: 'admin', sourceAddr: null };
+    const origBufferFrom = Buffer.from.bind(Buffer) as (
+      value: string,
+      encoding?: BufferEncoding,
+    ) => Buffer;
+    const capturedEphBufs: Buffer[] = [];
+    const fromSpy = jest
+      .spyOn(Buffer, 'from')
+      .mockImplementation((...args: unknown[]) => {
+        const out = (origBufferFrom as (...a: unknown[]) => Buffer)(...args);
+        if (args[0] === EPH_SECRET_KEY && args[1] === 'utf8') {
+          capturedEphBufs.push(out);
+        }
+        return out;
+      });
+    const sessionsMap = (
+      service as unknown as { sessions: Map<string, unknown> }
+    ).sessions;
+    const saveDto = {
+      nodeId: NODE_ID,
+      accessKeyId: EPH_ACCESS_KEY,
+      secretAccessKey: EPH_SECRET_KEY,
+      save: true,
+    };
+
+    try {
+      // (a) Expiry during onOpenHook skips saveS3Credentials, closes bridge, zeroes secretBuf, rejects 503
+      nextBridgeNotAfter = start + 2_000;
+      onOpenHook = () => {
+        nowSpy.mockReturnValue(start + 3_000);
+        return Promise.resolve();
+      };
+      await expect(
+        service.createSession(REALM_ID, saveDto, ADMIN_USER, actor),
+      ).rejects.toMatchObject({ status: 503 });
+      expect(saveS3Credentials).not.toHaveBeenCalled();
+      expect(bridgeCloses).toBe(1);
+      expect(capturedEphBufs).toHaveLength(1);
+      expect(capturedEphBufs[0].every((b) => b === 0)).toBe(true);
+      expect(sessionsMap.size).toBe(0);
+
+      // (b) Expiry during saveS3Credentials closes bridge, zeroes secretBuf, leaves sessions.size === 0, rejects 503
+      nowSpy.mockReturnValue(start);
+      onOpenHook = null;
+      nextBridgeNotAfter = start + 2_000;
+      saveS3Credentials.mockImplementationOnce(() => {
+        nowSpy.mockReturnValue(start + 3_000);
+        return Promise.resolve({
+          nodeId: NODE_ID,
+          dataS3AccessKeyId: EPH_ACCESS_KEY,
+          hasSavedS3Credentials: true,
+        });
+      });
+      await expect(
+        service.createSession(REALM_ID, saveDto, ADMIN_USER, actor),
+      ).rejects.toMatchObject({ status: 503 });
+      expect(saveS3Credentials).toHaveBeenCalledTimes(1);
+      expect(bridgeCloses).toBe(2);
+      expect(capturedEphBufs).toHaveLength(2);
+      expect(capturedEphBufs[1].every((b) => b === 0)).toBe(true);
+      expect(sessionsMap.size).toBe(0);
+    } finally {
+      fromSpy.mockRestore();
       nowSpy.mockRestore();
     }
   });

@@ -1,4 +1,4 @@
-import { asRole, capabilitiesAs, chooseRealm, dialog, expect, expectRefusal, isMobile, rail, tabBar, test } from "./fixtures"
+import { asRole, capabilitiesAs, chooseRealm, dialog, expect, expectRefusal, holdAnswers, isMobile, rail, tabBar, test } from "./fixtures"
 
 const products = (page: import("@playwright/test").Page) => (isMobile(page) ? tabBar(page) : rail(page))
 
@@ -649,6 +649,7 @@ test("S3 Explorer invalidates cached HEAD metadata after overwriting an object",
   const uploadInput = page.locator("input[type='file']")
 
   // Upload v1 (200 bytes) and open its HEAD sheet to populate the cache.
+  await expect(page.getByRole("button", { name: "Upload object" })).toBeEnabled()
   const put1 = page.waitForResponse((r) => r.request().method() === "PUT" && r.url().includes("overwrite.txt"))
   await uploadInput.setInputFiles({
     name: "overwrite.txt",
@@ -718,6 +719,10 @@ test("S3 Explorer enforces auditor RBAC, closes sessions on tab/realm switch, su
   await page.unroute("**/api/guardian/realms/office/data/s3/sessions")
 
   // 5. Delayed node-A connect resolving after switching to node-B is closed instead of installed under node-B.
+  await page.route("**/api/guardian/realms/office/data/s3/sessions/sess-stale-node-a", (route) => {
+    if (route.request().method() !== "DELETE") return route.continue()
+    return route.fulfill({ json: { sessionId: "sess-stale-node-a", closed: true } })
+  })
   const gate: { release: (() => void) | null } = { release: null }
   await page.route("**/api/guardian/realms/office/data/s3/sessions", async (route) => {
     if (route.request().method() !== "POST") return route.continue()
@@ -1093,8 +1098,12 @@ test("S3ExplorerPanel Manage key closes previous session before overwriting", as
 
 test("DataFreezeWizard normalizes WORM bucket when /buckets finishes loading asynchronously", async ({ page }) => {
   await asRole(page, "admin")
-  await page.route("**/api/guardian/realms/*/data/buckets", async (route) => {
-    await new Promise((r) => setTimeout(r, 300))
+  const releaseBuckets = await holdAnswers(page, "**/api/guardian/realms/*/data/buckets", "GET")
+  let freezeBody: Record<string, unknown> | null = null
+  await page.route("**/api/guardian/realms/*/data/freezes", async (route) => {
+    if (route.request().method() === "POST") {
+      freezeBody = route.request().postDataJSON() as Record<string, unknown>
+    }
     await route.continue()
   })
   await page.goto("/data")
@@ -1102,12 +1111,24 @@ test("DataFreezeWizard normalizes WORM bucket when /buckets finishes loading asy
   const frz = dialog(page, "Apply hold or freeze")
   await frz.getByRole("radio", { name: /Whole-bucket WORM hold/ }).click()
   await frz.getByRole("button", { name: "Next" }).click()
-  await expect(frz.getByLabel("Target bucket").locator("option")).not.toHaveCount(0)
+  // While /buckets GET is held, zero bucket options exist.
+  await expect(frz.getByLabel("Target bucket").locator("option")).toHaveCount(0)
+  releaseBuckets()
+  const target = frz.getByLabel("Target bucket")
+  await expect(target.locator("option")).not.toHaveCount(0)
+  const expectedBucket = await target.inputValue()
+  expect(expectedBucket).not.toBe("")
   await frz.getByLabel("Reason").fill("INC-async-worm")
   await frz.getByRole("button", { name: "Next" }).click()
   await expect(frz.getByRole("alert")).toHaveCount(0)
   await expect(frz.getByRole("button", { name: "Apply WORM hold" })).toBeVisible()
   await expect(frz).toContainText("INC-async-worm")
+  const confirmInput = frz.getByLabel(`Type ${expectedBucket} to confirm`)
+  await expect(confirmInput).toBeVisible()
+  await confirmInput.fill(expectedBucket)
+  await frz.getByRole("button", { name: "Apply WORM hold" }).click()
+  await expect(frz).toBeHidden()
+  expect(freezeBody).toMatchObject({ bucket: expectedBucket })
 })
 
 test("ConnectNodeS3Dialog closes session on mid-open cancel and DataOverview Manage key closes verification session", async ({ page }) => {
@@ -1289,17 +1310,23 @@ test("BFF rejects encoded %2F bucket segment spoof on PUT >100KB with 413", asyn
   await asRole(page, "admin")
   expectRefusal(page, 413)
   await page.goto("/data")
-  const status = await page.evaluate(async () => {
+  const statuses = await page.evaluate(async () => {
     const body = JSON.stringify({ pad: "a".repeat(120 * 1024) })
-    const res = await fetch(
+    const paths = [
       "/api/guardian/realms/22222222-2222-4222-8222-222222222222/data/s3/sessions/sess-1/buckets/foo%2Fobject",
-      {
+      "/api/guardian/realms/22222222-2222-4222-8222-222222222222/data/s3/sessions/sess-1/buckets/foo%2Fbar/object",
+      "/api/guardian/realms/22222222-2222-4222-8222-222222222222/data/s3/sessions/s1%2Fx/buckets/b1/object",
+    ]
+    const out: number[] = []
+    for (const p of paths) {
+      const res = await fetch(p, {
         method: "PUT",
         headers: { "content-type": "application/json" },
         body,
-      },
-    )
-    return res.status
+      })
+      out.push(res.status)
+    }
+    return out
   })
-  expect(status).toBe(413)
+  expect(statuses).toEqual([413, 413, 413])
 })
