@@ -13,7 +13,7 @@ import {
 import type { Actor } from '../common/actor';
 import { sealedAt } from '../crypto/seal';
 import type { Database } from '../database/database.module';
-import { nodes } from '../database/schema';
+import { controlEvents, nodes } from '../database/schema';
 import type { AdminNodeService } from '../observability/admin-node.service';
 import type { PrometheusClient } from '../observability/prometheus.client';
 import type { ControlEventsService } from '../realm-control/control-events.service';
@@ -831,13 +831,17 @@ describe('DataNodesService S3 credentials and cluster node view (Limit 3 control
           }),
           update: () => ({
             set: (patch: Record<string, unknown>) => ({
-              where: () => ({
-                returning: () => {
-                  Object.assign(row, patch);
-                  return Promise.resolve([{ ...row }]);
-                },
-              }),
+              where: () => {
+                Object.assign(row, patch);
+                return Promise.resolve();
+              },
             }),
+          }),
+          insert: (table: unknown) => ({
+            values: (vals: Record<string, unknown>) => {
+              if (table === controlEvents) recorded.push(vals);
+              return Promise.resolve();
+            },
           }),
         }),
     } as unknown as Database;
@@ -894,6 +898,142 @@ describe('DataNodesService S3 credentials and cluster node view (Limit 3 control
       outcome: 'done',
       nodeId: NODE_ID,
     });
+  });
+
+  it('allows clearS3Credentials on a revoked dataNode while keeping saveS3Credentials 409 and non-dataNode 409', async () => {
+    const sealer = testSealer();
+    const row: Record<string, unknown> = {
+      id: NODE_ID,
+      realmId: REALM_ID,
+      name: 'storage-revoked',
+      anchorId: PEER,
+      role: 'member',
+      dataNode: true,
+      dataZone: 'eu-west',
+      dataS3Endpoint: 'overlay:9000',
+      dataMaxSize: '100GiB',
+      address: '10.9.0.5',
+      dataS3AccessKeyId: ACCESS_KEY,
+      dataS3SecretSealed: sealer.seal(
+        Buffer.from(SECRET_KEY, 'utf8'),
+        sealedAt(nodes.dataS3SecretSealed, PEER),
+      ),
+      status: 'revoked',
+    };
+    const txEvents: Array<Record<string, unknown>> = [];
+    const makeTxDb = (target: Record<string, unknown>, failInsert = false) =>
+      ({
+        transaction: async (fn: (tx: unknown) => Promise<unknown>) => {
+          const snapshot = { ...target };
+          try {
+            return await fn({
+              select: () => ({
+                from: () => ({
+                  where: () => ({
+                    limit: () => ({
+                      for: () => Promise.resolve([{ ...target }]),
+                    }),
+                  }),
+                }),
+              }),
+              update: () => ({
+                set: (patch: Record<string, unknown>) => ({
+                  where: () => {
+                    Object.assign(target, patch);
+                    return Promise.resolve();
+                  },
+                }),
+              }),
+              insert: (table: unknown) => ({
+                values: (vals: Record<string, unknown>) => {
+                  if (failInsert && table === controlEvents) {
+                    return Promise.reject(new Error('audit write failed'));
+                  }
+                  if (table === controlEvents) txEvents.push(vals);
+                  return Promise.resolve();
+                },
+              }),
+            });
+          } catch (err) {
+            Object.assign(target, snapshot);
+            throw err;
+          }
+        },
+      }) as unknown as Database;
+
+    const svc = new DataNodesService(
+      makeTxDb(row),
+      {} as AdminNodeService,
+      { record: jest.fn() } as unknown as ControlEventsService,
+      { configured: () => false } as unknown as PrometheusClient,
+      sealer,
+    );
+
+    await expect(
+      svc.saveS3Credentials(
+        REALM_ID,
+        NODE_ID,
+        { accessKeyId: ACCESS_KEY, secretAccessKey: SECRET_KEY },
+        ACTOR,
+      ),
+    ).rejects.toBeInstanceOf(ConflictException);
+
+    const cleared = await svc.clearS3Credentials(REALM_ID, NODE_ID, ACTOR);
+    expect(cleared).toEqual({
+      nodeId: NODE_ID,
+      dataS3AccessKeyId: null,
+      hasSavedS3Credentials: false,
+    });
+    expect(row.dataS3AccessKeyId).toBeNull();
+    expect(row.dataS3SecretSealed).toBeNull();
+    expect(txEvents).toHaveLength(1);
+    expect(txEvents[0]).toMatchObject({
+      action: 'data-s3-credentials-cleared',
+      outcome: 'done',
+      realmId: REALM_ID,
+      nodeId: NODE_ID,
+    });
+
+    const nonDataRow: Record<string, unknown> = {
+      ...row,
+      dataNode: false,
+      status: 'active',
+    };
+    const nonDataSvc = new DataNodesService(
+      makeTxDb(nonDataRow),
+      {} as AdminNodeService,
+      { record: jest.fn() } as unknown as ControlEventsService,
+      { configured: () => false } as unknown as PrometheusClient,
+      sealer,
+    );
+    await expect(
+      nonDataSvc.clearS3Credentials(REALM_ID, NODE_ID, ACTOR),
+    ).rejects.toBeInstanceOf(ConflictException);
+
+    // Audit insert failure rolls back the node update atomically.
+    const rollbackRow: Record<string, unknown> = {
+      ...row,
+      status: 'active',
+      dataS3AccessKeyId: null,
+      dataS3SecretSealed: null,
+    };
+    const failingSvc = new DataNodesService(
+      makeTxDb(rollbackRow, true),
+      {} as AdminNodeService,
+      { record: jest.fn() } as unknown as ControlEventsService,
+      { configured: () => false } as unknown as PrometheusClient,
+      sealer,
+    );
+    await expect(
+      failingSvc.saveS3Credentials(
+        REALM_ID,
+        NODE_ID,
+        { accessKeyId: ACCESS_KEY, secretAccessKey: SECRET_KEY },
+        ACTOR,
+      ),
+    ).rejects.toThrow('audit write failed');
+    expect(rollbackRow.dataS3AccessKeyId).toBeNull();
+    expect(rollbackRow.dataS3SecretSealed).toBeNull();
   });
 
   it('Limit 3 control: DataNodesController restricts s3-credentials PUT/DELETE with @DenyUserOnly and data-nodes:write', () => {

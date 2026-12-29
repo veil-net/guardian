@@ -46,6 +46,7 @@ import {
   type Database,
 } from '../database/database.module';
 import {
+  controlEvents,
   dataBuckets,
   dataOpRecords,
   guardian,
@@ -613,7 +614,7 @@ export class DataNodesService {
     const err = validateS3Credentials(dto.accessKeyId, dto.secretAccessKey);
     if (err) throw new BadRequestException(err);
 
-    const saved = await this.db.transaction(async (tx) => {
+    return this.db.transaction(async (tx) => {
       const [row] = await tx
         .select({
           id: nodes.id,
@@ -648,8 +649,18 @@ export class DataNodesService {
           dataS3AccessKeyId: dto.accessKeyId,
           dataS3SecretSealed: sealed,
         })
-        .where(eq(nodes.id, row.id))
-        .returning();
+        .where(eq(nodes.id, row.id));
+
+      await tx.insert(controlEvents).values({
+        actorSubject: actor.subject,
+        actorUsername: actor.username,
+        realmId,
+        nodeId,
+        action: 'data-s3-credentials-saved',
+        outcome: 'done',
+        details: { accessKeyId: dto.accessKeyId },
+        sourceAddr: actor.sourceAddr,
+      });
 
       return {
         nodeId: row.id,
@@ -657,26 +668,15 @@ export class DataNodesService {
         hasSavedS3Credentials: true,
       };
     });
-
-    await this.events.record({
-      actor,
-      realmId,
-      nodeId,
-      action: 'data-s3-credentials-saved',
-      outcome: 'done',
-      details: { accessKeyId: dto.accessKeyId },
-    });
-
-    return saved;
   }
 
-  /** Clears both saved S3 credential columns on an active data node. */
+  /** Clears both saved S3 credential columns on a data node (including revoked nodes). */
   async clearS3Credentials(
     realmId: string,
     nodeId: string,
     actor: Actor,
   ): Promise<DataS3CredentialsView> {
-    const cleared = await this.db.transaction(async (tx) => {
+    return this.db.transaction(async (tx) => {
       const [row] = await tx
         .select({
           id: nodes.id,
@@ -690,11 +690,6 @@ export class DataNodesService {
         .for('update');
 
       if (!row) throw new NotFoundException('Node not found.');
-      if (row.status !== 'active') {
-        throw new ConflictException(
-          'Node is revoked; S3 credentials cannot be cleared.',
-        );
-      }
       if (!row.dataNode) {
         throw new ConflictException(
           'S3 credentials require a node commissioned with dataNode: true.',
@@ -707,8 +702,18 @@ export class DataNodesService {
           dataS3AccessKeyId: null,
           dataS3SecretSealed: null,
         })
-        .where(eq(nodes.id, row.id))
-        .returning();
+        .where(eq(nodes.id, row.id));
+
+      await tx.insert(controlEvents).values({
+        actorSubject: actor.subject,
+        actorUsername: actor.username,
+        realmId,
+        nodeId,
+        action: 'data-s3-credentials-cleared',
+        outcome: 'done',
+        details: {},
+        sourceAddr: actor.sourceAddr,
+      });
 
       return {
         nodeId: row.id,
@@ -716,17 +721,6 @@ export class DataNodesService {
         hasSavedS3Credentials: false,
       };
     });
-
-    await this.events.record({
-      actor,
-      realmId,
-      nodeId,
-      action: 'data-s3-credentials-cleared',
-      outcome: 'done',
-      details: {},
-    });
-
-    return cleared;
   }
 
   // --- buckets --------------------------------------------------------------
