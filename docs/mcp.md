@@ -110,7 +110,7 @@ Eleven tools expose on-demand VeilNet S3 access and storage-node hint updates wi
 | `list_data_s3_objects` | `data-nodes:read` | Prefix listing; `key`, `etag`, and `commonPrefixes` wrapped in `{"untrusted": ...}` |
 | `head_data_s3_object` | `data-nodes:read` | `HEAD` metadata; `key`, `contentType`, `etag`, and `userMeta` values wrapped in `{"untrusted": ...}` |
 | `get_data_s3_object_text` | `data-nodes:read` | Reads UTF-8 text objects up to 256 KiB (`262,144` bytes, refused at `HEAD` if larger); content wrapped in `{"untrusted": ...}` |
-| `update_data_node_storage` | `data-nodes:write` | Updates `dataZone`, `dataS3Endpoint`, or `dataMaxSize` on an active `dataNode: true` node |
+| `update_data_node_storage` | `nodes:write` | Updates `dataZone`, `dataS3Endpoint`, or `dataMaxSize` on an active `dataNode: true` node |
 | `create_data_s3_bucket` | `data-nodes:write` | Creates a physical S3 bucket |
 | `delete_data_s3_bucket` | `data-nodes:write` | Deletes an empty physical S3 bucket |
 | `put_data_s3_object_text` | `data-nodes:write` | Uploads UTF-8 text objects up to 256 KiB (`262,144` bytes) |
