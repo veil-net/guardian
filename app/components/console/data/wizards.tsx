@@ -41,8 +41,11 @@ import {
   useCreateDataAcl,
   useCreateDataBucket,
   useCreateDataFreeze,
+  useDeleteDataAcl,
+  useDeleteDataFreeze,
   useSimulateDataAcl,
   useUpdateDataAcl,
+  useUpdateDataBucket,
 } from "@/hooks/use-data"
 import { useCloseS3Session, useCreateS3Bucket, useOpenS3Session } from "@/hooks/use-data-s3"
 import {
@@ -220,8 +223,12 @@ export function RegisterBucketWizard({
   const realm = g.realms.find((r) => r.id === realmId)
   const realmNodes = g.nodes.filter((n) => n.realm === realmId && n.status === "active" && !n.observer)
   const createBucket = useCreateDataBucket(realmId)
+  const updateBucket = useUpdateDataBucket(realmId)
   const createAcl = useCreateDataAcl(realmId)
+  const updateAcl = useUpdateDataAcl(realmId)
+  const deleteAcl = useDeleteDataAcl(realmId)
   const createFreeze = useCreateDataFreeze(realmId)
+  const deleteFreeze = useDeleteDataFreeze(realmId)
   const openS3 = useOpenS3Session(realmId)
   const createS3Bucket = useCreateS3Bucket(realmId)
   const closeS3 = useCloseS3Session(realmId)
@@ -241,12 +248,22 @@ export function RegisterBucketWizard({
   const [problem, setProblem] = React.useState<FieldProblem | null>(null)
   const [error, setError] = React.useState("")
   const [registeredBucket, setRegisteredBucket] = React.useState<ApiDataBucket | null>(null)
-  const [publishedAclKey, setPublishedAclKey] = React.useState<string | null>(null)
-  const [appliedFreezeBucket, setAppliedFreezeBucket] = React.useState<string | null>(null)
+  const [publishedAcl, setPublishedAcl] = React.useState<{ id: string; bucket: string; key: string } | null>(null)
+  const [appliedFreeze, setAppliedFreeze] = React.useState<{ id: string; bucket: string } | null>(null)
   const [createdBucket, setCreatedBucket] = React.useState<ApiDataBucket | null>(null)
   const [physicalCreated, setPhysicalCreated] = React.useState(false)
 
-  const pending = createBucket.isPending || createAcl.isPending || createFreeze.isPending || openS3.isPending || createS3Bucket.isPending || closeS3.isPending
+  const pending =
+    createBucket.isPending ||
+    updateBucket.isPending ||
+    createAcl.isPending ||
+    updateAcl.isPending ||
+    deleteAcl.isPending ||
+    createFreeze.isPending ||
+    deleteFreeze.isPending ||
+    openS3.isPending ||
+    createS3Bucket.isPending ||
+    closeS3.isPending
 
   function check(at: number): FieldProblem | null {
     if (at === 0) {
@@ -279,15 +296,28 @@ export function RegisterBucketWizard({
     const bucketName = name.trim()
     setError("")
     try {
-      const created =
-        registeredBucket && registeredBucket.name === bucketName
-          ? registeredBucket
-          : await createBucket.mutateAsync({
-              name: bucketName,
-              description: description.trim() || undefined,
-              resilienceNote: resilienceNote.trim() || undefined,
-            })
-      if (!registeredBucket || registeredBucket.name !== bucketName) {
+      let created: ApiDataBucket
+      if (registeredBucket && registeredBucket.name === bucketName) {
+        const nextDesc = description.trim()
+        const nextRes = resilienceNote.trim()
+        const changed =
+          (nextDesc || null) !== (registeredBucket.description ?? null) ||
+          (nextRes || null) !== (registeredBucket.resilienceNote ?? null)
+        if (changed) {
+          created = await updateBucket.mutateAsync({
+            bucketId: registeredBucket.id,
+            body: { description: nextDesc, resilienceNote: nextRes },
+          })
+          setRegisteredBucket(created)
+        } else {
+          created = registeredBucket
+        }
+      } else {
+        created = await createBucket.mutateAsync({
+          name: bucketName,
+          description: description.trim() || undefined,
+          resilienceNote: resilienceNote.trim() || undefined,
+        })
         setRegisteredBucket(created)
       }
       const spec = presetToSpec({
@@ -301,22 +331,34 @@ export function RegisterBucketWizard({
       if (spec) {
         spec.requireJitDekWrap = requireJit
         const aclKey = JSON.stringify({ bucket: bucketName, spec })
-        if (publishedAclKey !== aclKey) {
-          await createAcl.mutateAsync({
+        if (!publishedAcl || publishedAcl.bucket !== bucketName) {
+          const acl = await createAcl.mutateAsync({
             name: `${bucketName} ACL`,
             spec,
           })
-          setPublishedAclKey(aclKey)
+          setPublishedAcl({ id: acl.id, bucket: bucketName, key: aclKey })
+        } else if (publishedAcl.key !== aclKey) {
+          const acl = await updateAcl.mutateAsync({
+            aclId: publishedAcl.id,
+            body: { name: `${bucketName} ACL`, spec },
+          })
+          setPublishedAcl({ id: acl.id, bucket: bucketName, key: aclKey })
         }
+      } else if (publishedAcl?.bucket === bucketName) {
+        await deleteAcl.mutateAsync(publishedAcl.id)
+        setPublishedAcl(null)
       }
-      if (initialWorm && appliedFreezeBucket !== bucketName) {
-        await createFreeze.mutateAsync({
+      if (initialWorm && appliedFreeze?.bucket !== bucketName) {
+        const freeze = await createFreeze.mutateAsync({
           bucket: bucketName,
           suspect: "",
           reason: "Initial WORM retention hold enabled at registration",
           notAfter: null,
         })
-        setAppliedFreezeBucket(bucketName)
+        setAppliedFreeze({ id: freeze.id, bucket: bucketName })
+      } else if (!initialWorm && appliedFreeze?.bucket === bucketName) {
+        await deleteFreeze.mutateAsync(appliedFreeze.id)
+        setAppliedFreeze(null)
       }
       if (createPhysical && savedKeyNode) {
         const sess = await openS3.mutateAsync({ nodeId: savedKeyNode.id })
@@ -421,7 +463,11 @@ export function RegisterBucketWizard({
               <FormField
                 id="rb-name"
                 label="Bucket name"
-                hint="Lowercase letters, digits, hyphens, dots (1–63)."
+                hint={
+                  registeredBucket
+                    ? "Bucket metadata registered; retrying remaining steps."
+                    : "Lowercase letters, digits, hyphens, dots (1–63)."
+                }
                 problem={problemOf(problem, "rb-name")}
               >
                 {(aria) => (
@@ -429,6 +475,7 @@ export function RegisterBucketWizard({
                     {...aria}
                     className="font-mono"
                     value={name}
+                    disabled={Boolean(registeredBucket)}
                     onChange={(e) => {
                       setName(e.target.value)
                       setProblem(null)

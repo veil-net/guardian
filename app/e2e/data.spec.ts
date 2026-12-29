@@ -972,6 +972,7 @@ test("RegisterBucketWizard skips duplicate POST /acls on retry after POST /freez
   expectRefusal(page, 500)
   let bucketPosts = 0
   let aclPosts = 0
+  let aclPuts = 0
   let freezePosts = 0
   await page.route("**/api/guardian/realms/office/data/buckets", async (route) => {
     if (route.request().method() === "POST") bucketPosts++
@@ -979,6 +980,10 @@ test("RegisterBucketWizard skips duplicate POST /acls on retry after POST /freez
   })
   await page.route("**/api/guardian/realms/office/data/acls", async (route) => {
     if (route.request().method() === "POST") aclPosts++
+    await route.continue()
+  })
+  await page.route("**/api/guardian/realms/office/data/acls/*", async (route) => {
+    if (route.request().method() === "PUT") aclPuts++
     await route.continue()
   })
   await page.route("**/api/guardian/realms/office/data/freezes", async (route) => {
@@ -1001,10 +1006,22 @@ test("RegisterBucketWizard skips duplicate POST /acls on retry after POST /freez
   await reg.getByRole("button", { name: "Next" }).click()
   await reg.getByRole("button", { name: "Register and publish" }).click()
   await expect(reg.getByRole("alert")).toContainText("Freeze transient error")
+
+  // Going Back after bucket committed locks rb-name; switching ACL preset triggers PUT /acls/:id instead of duplicate POST /acls.
+  await reg.getByRole("button", { name: "Back", exact: true }).click()
+  await reg.getByRole("button", { name: "Back", exact: true }).click()
+  await reg.getByRole("button", { name: "Back", exact: true }).click()
+  await expect(reg.getByLabel("Bucket name")).toBeDisabled()
+  await reg.getByRole("button", { name: "Next" }).click()
+  await reg.getByRole("radio", { name: /Read-only archive/ }).click()
+  await reg.getByRole("button", { name: "Next" }).click()
+  await reg.getByRole("button", { name: "Next" }).click()
   await reg.getByRole("button", { name: "Register and publish" }).click()
   await expect(dialog(page, "retry-acl-bucket registered")).toBeVisible()
   expect(bucketPosts).toBe(1)
   expect(aclPosts).toBe(1)
+  expect(aclPuts).toBe(1)
+  expect(freezePosts).toBe(2)
 })
 
 test("S3ExplorerPanel closes session if unmounted mid-open", async ({ page }) => {
