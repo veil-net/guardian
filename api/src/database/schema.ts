@@ -737,7 +737,7 @@ export const nodes = pgTable(
     // Data nodes may be genesis, member, or gateway nodes, never observer-only.
     check(
       'nodes_data_node_constraints',
-      sql`(NOT ${table.observer} OR NOT ${table.dataNode}) AND (${table.dataNode} OR (${table.dataZone} IS NULL AND ${table.dataS3Endpoint} IS NULL))`,
+      sql`(NOT ${table.observer} OR NOT ${table.dataNode}) AND (${table.dataNode} OR (${table.dataZone} IS NULL AND ${table.dataS3Endpoint} IS NULL AND ${table.dataMaxSize} IS NULL AND ${table.dataS3AccessKeyId} IS NULL AND ${table.dataS3SecretSealed} IS NULL))`,
     ),
     // Both halves of saved S3 credentials must be present or both null.
     check(

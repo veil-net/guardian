@@ -1,0 +1,2 @@
+ALTER TABLE "nodes" DROP CONSTRAINT "nodes_data_node_constraints";--> statement-breakpoint
+ALTER TABLE "nodes" ADD CONSTRAINT "nodes_data_node_constraints" CHECK ((NOT "nodes"."observer" OR NOT "nodes"."data_node") AND ("nodes"."data_node" OR ("nodes"."data_zone" IS NULL AND "nodes"."data_s3_endpoint" IS NULL AND "nodes"."data_max_size" IS NULL AND "nodes"."data_s3_access_key_id" IS NULL AND "nodes"."data_s3_secret_sealed" IS NULL)));
