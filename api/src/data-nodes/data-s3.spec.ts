@@ -400,6 +400,23 @@ describe('DataS3Controller + DataS3Service + s3ObjectStreamBody', () => {
   let saveS3Credentials: jest.Mock;
   let nodeRow: Record<string, unknown>;
 
+  async function withCustomServer(
+    handler: http.RequestListener,
+    run: () => Promise<void>,
+  ): Promise<void> {
+    const server = http.createServer(handler);
+    await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+    const savedPort = mockPort;
+    mockPort = (server.address() as AddressInfo).port;
+    try {
+      await run();
+    } finally {
+      mockPort = savedPort;
+      server.closeAllConnections();
+      await new Promise<void>((r) => server.close(() => r()));
+    }
+  }
+
   beforeAll(async () => {
     mockS3 = makeMockS3Server();
     await new Promise<void>((resolve) =>
@@ -1515,117 +1532,113 @@ describe('DataS3Controller + DataS3Service + s3ObjectStreamBody', () => {
 
   it('resolves and destroys res on upstream error/timeout after headersSent', async () => {
     const actor = { subject: 'admin-sub', username: 'admin', sourceAddr: null };
-    const customServer = http.createServer((_req, res) => {
-      res.writeHead(200, {
-        'Content-Type': 'application/octet-stream',
-        'Content-Length': '100',
-      });
-      res.write('partial');
-    });
-    await new Promise<void>((r) => customServer.listen(0, '127.0.0.1', r));
-    const customPort = (customServer.address() as AddressInfo).port;
-    const savedPort = mockPort;
-    mockPort = customPort;
-
-    const origRequest = http.request.bind(http) as (
-      options: http.RequestOptions,
-      cb?: (res: http.IncomingMessage) => void,
-    ) => http.ClientRequest;
-    const captured: {
-      upstream: http.ClientRequest | null;
-      upRes: http.IncomingMessage | null;
-    } = { upstream: null, upRes: null };
-    const reqSpy = jest
-      .spyOn(http, 'request')
-      .mockImplementation((...args: unknown[]): http.ClientRequest => {
-        const userCb = args[1] as
-          ((res: http.IncomingMessage) => void) | undefined;
-        const clientReq = origRequest(
-          args[0] as http.RequestOptions,
-          (res: http.IncomingMessage) => {
-            captured.upRes = res;
-            userCb?.(res);
-          },
-        );
-        captured.upstream = clientReq;
-        return clientReq;
-      });
-
-    try {
-      const opened = await service.createSession(
-        REALM_ID,
-        { nodeId: NODE_ID },
-        ADMIN_USER,
-        actor,
-      );
-
-      const runStreamCase = async (
-        key: string,
-        useFakeTimers: boolean,
-        trigger: () => Promise<void> | void,
-      ) => {
-        let chunkSeen!: () => void;
-        const chunkGate = new Promise<void>((r) => {
-          chunkSeen = r;
+    await withCustomServer(
+      (_req, res) => {
+        res.writeHead(200, {
+          'Content-Type': 'application/octet-stream',
+          'Content-Length': '100',
         });
-        const caseRes = Object.assign(new PassThrough(), {
-          headersSent: true,
-          status: () => caseRes,
-          setHeader: () => caseRes,
-          removeHeader: () => caseRes,
-        }) as unknown as Response;
-        caseRes.on('error', () => undefined);
-        caseRes.once('data', () => chunkSeen());
-        const destroySpy = jest.spyOn(caseRes, 'destroy');
-        if (useFakeTimers) {
-          jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate'] });
-        }
+        res.write('partial');
+      },
+      async () => {
+        const origRequest = http.request.bind(http) as (
+          options: http.RequestOptions,
+          cb?: (res: http.IncomingMessage) => void,
+        ) => http.ClientRequest;
+        const captured: {
+          upstream: http.ClientRequest | null;
+          upRes: http.IncomingMessage | null;
+        } = { upstream: null, upRes: null };
+        const reqSpy = jest
+          .spyOn(http, 'request')
+          .mockImplementation((...args: unknown[]): http.ClientRequest => {
+            const userCb = args[1] as
+              ((res: http.IncomingMessage) => void) | undefined;
+            const clientReq = origRequest(
+              args[0] as http.RequestOptions,
+              (res: http.IncomingMessage) => {
+                captured.upRes = res;
+                userCb?.(res);
+              },
+            );
+            captured.upstream = clientReq;
+            return clientReq;
+          });
+
         try {
-          const streamPromise = service.getObjectStream(
+          const opened = await service.createSession(
             REALM_ID,
-            opened.sessionId,
-            'backups',
-            key,
+            { nodeId: NODE_ID },
             ADMIN_USER,
-            caseRes,
+            actor,
           );
-          await withTimeout(chunkGate, 500, `chunkGate:${key}`);
-          await trigger();
-          await expect(
-            withTimeout(streamPromise, 500, `streamPromise:${key}`),
-          ).resolves.toBeUndefined();
-          expect(destroySpy).toHaveBeenCalled();
-          if (useFakeTimers) {
-            expect(jest.getTimerCount()).toBe(0);
-            expect(caseRes.listenerCount('drain')).toBe(0);
-          }
+
+          const runStreamCase = async (
+            key: string,
+            useFakeTimers: boolean,
+            trigger: () => Promise<void> | void,
+          ) => {
+            let chunkSeen!: () => void;
+            const chunkGate = new Promise<void>((r) => {
+              chunkSeen = r;
+            });
+            const caseRes = Object.assign(new PassThrough(), {
+              headersSent: true,
+              status: () => caseRes,
+              setHeader: () => caseRes,
+              removeHeader: () => caseRes,
+            }) as unknown as Response;
+            caseRes.on('error', () => undefined);
+            caseRes.once('data', () => chunkSeen());
+            const destroySpy = jest.spyOn(caseRes, 'destroy');
+            if (useFakeTimers) {
+              jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate'] });
+            }
+            try {
+              const streamPromise = service.getObjectStream(
+                REALM_ID,
+                opened.sessionId,
+                'backups',
+                key,
+                ADMIN_USER,
+                caseRes,
+              );
+              await withTimeout(chunkGate, 500, `chunkGate:${key}`);
+              await trigger();
+              await expect(
+                withTimeout(streamPromise, 500, `streamPromise:${key}`),
+              ).resolves.toBeUndefined();
+              expect(destroySpy).toHaveBeenCalled();
+              if (useFakeTimers) {
+                expect(jest.getTimerCount()).toBe(0);
+                expect(caseRes.listenerCount('drain')).toBe(0);
+              }
+            } finally {
+              if (useFakeTimers) jest.useRealTimers();
+            }
+          };
+
+          // (a) Real idleTimer firing after headersSent
+          await runStreamCase('timeout.bin', true, async () => {
+            await jest.advanceTimersByTimeAsync(S3_CONTROL_TIMEOUT_MS + 50);
+          });
+
+          // (b) Direct upstream ClientRequest 'error' after headersSent
+          await runStreamCase('upstream-err.bin', false, () => {
+            captured.upstream!.emit('error', new Error('upstream boom'));
+          });
+
+          // (c) Direct upRes IncomingMessage 'error' after headersSent
+          await runStreamCase('upres-err.bin', false, () => {
+            captured.upRes!.emit('error', new Error('upres boom'));
+          });
+
+          await service.closeSession(REALM_ID, opened.sessionId, ADMIN_USER);
         } finally {
-          if (useFakeTimers) jest.useRealTimers();
+          reqSpy.mockRestore();
         }
-      };
-
-      // (a) Real idleTimer firing after headersSent
-      await runStreamCase('timeout.bin', true, async () => {
-        await jest.advanceTimersByTimeAsync(S3_CONTROL_TIMEOUT_MS + 50);
-      });
-
-      // (b) Direct upstream ClientRequest 'error' after headersSent
-      await runStreamCase('upstream-err.bin', false, () => {
-        captured.upstream!.emit('error', new Error('upstream boom'));
-      });
-
-      // (c) Direct upRes IncomingMessage 'error' after headersSent
-      await runStreamCase('upres-err.bin', false, () => {
-        captured.upRes!.emit('error', new Error('upres boom'));
-      });
-
-      await service.closeSession(REALM_ID, opened.sessionId, ADMIN_USER);
-    } finally {
-      reqSpy.mockRestore();
-      mockPort = savedPort;
-      customServer.closeAllConnections();
-      await new Promise<void>((r) => customServer.close(() => r()));
-    }
+      },
+    );
   });
 
   it('clears staged S3 object headers on 502 JSON response when upstream closes prematurely before headersSent', async () => {
@@ -1655,46 +1668,46 @@ describe('DataS3Controller + DataS3Service + s3ObjectStreamBody', () => {
         }
         return this;
       });
-    const customServer = http.createServer((_req, res) => {
-      res.writeHead(200, {
-        'Content-Type': 'application/octet-stream',
-        'Content-Length': '100',
-        ETag: '"obj-etag"',
-        'Last-Modified': 'Wed, 21 Oct 2015 07:28:00 GMT',
-      });
-      res.flushHeaders();
-      void withTimeout(stagedGate, 500, 'stagedGate').then(() => res.destroy());
-    });
-    await new Promise<void>((r) => customServer.listen(0, '127.0.0.1', r));
-    const customPort = (customServer.address() as AddressInfo).port;
-    const savedPort = mockPort;
-    mockPort = customPort;
-
     try {
-      const opened = await service.createSession(
-        REALM_ID,
-        { nodeId: NODE_ID },
-        ADMIN_USER,
-        actor,
+      await withCustomServer(
+        (_req, res) => {
+          res.writeHead(200, {
+            'Content-Type': 'application/octet-stream',
+            'Content-Length': '100',
+            ETag: '"obj-etag"',
+            'Last-Modified': 'Wed, 21 Oct 2015 07:28:00 GMT',
+          });
+          res.flushHeaders();
+          void withTimeout(stagedGate, 500, 'stagedGate').then(() =>
+            res.destroy(),
+          );
+        },
+        async () => {
+          const opened = await service.createSession(
+            REALM_ID,
+            { nodeId: NODE_ID },
+            ADMIN_USER,
+            actor,
+          );
+          const httpSrv = app.getHttpServer() as http.Server;
+          const dropResp = await request(httpSrv)
+            .get(
+              `/realms/${REALM_ID}/data/s3/sessions/${opened.sessionId}/buckets/backups/object?key=drop.bin`,
+            )
+            .set('Authorization', 'Bearer admin')
+            .expect(502);
+          expect(dropResp.headers['content-type']).toMatch(
+            /application\/json/i,
+          );
+          expect(dropResp.headers['x-content-type-options']).toBeUndefined();
+          expect(dropResp.headers['content-disposition']).toBeUndefined();
+          expect(dropResp.headers.etag).not.toBe('"obj-etag"');
+          expect(dropResp.headers['last-modified']).toBeUndefined();
+          await service.closeSession(REALM_ID, opened.sessionId, ADMIN_USER);
+        },
       );
-      const httpSrv = app.getHttpServer() as http.Server;
-      const dropResp = await request(httpSrv)
-        .get(
-          `/realms/${REALM_ID}/data/s3/sessions/${opened.sessionId}/buckets/backups/object?key=drop.bin`,
-        )
-        .set('Authorization', 'Bearer admin')
-        .expect(502);
-      expect(dropResp.headers['content-type']).toMatch(/application\/json/i);
-      expect(dropResp.headers['x-content-type-options']).toBeUndefined();
-      expect(dropResp.headers['content-disposition']).toBeUndefined();
-      expect(dropResp.headers.etag).not.toBe('"obj-etag"');
-      expect(dropResp.headers['last-modified']).toBeUndefined();
-      await service.closeSession(REALM_ID, opened.sessionId, ADMIN_USER);
     } finally {
       setHeaderSpy.mockRestore();
-      mockPort = savedPort;
-      customServer.closeAllConnections();
-      await new Promise<void>((r) => customServer.close(() => r()));
     }
   });
 
@@ -1704,19 +1717,6 @@ describe('DataS3Controller + DataS3Service + s3ObjectStreamBody', () => {
       current: null,
     };
     const payload = Buffer.alloc(64 * 1024, 0x58);
-
-    const customServer = http.createServer((_req, res) => {
-      serverResRef.current = res;
-      res.writeHead(200, {
-        'Content-Type': 'application/octet-stream',
-        'Content-Length': String(payload.length),
-      });
-      res.write(payload.subarray(0, 32 * 1024));
-    });
-    await new Promise<void>((r) => customServer.listen(0, '127.0.0.1', r));
-    const customPort = (customServer.address() as AddressInfo).port;
-    const savedPort = mockPort;
-    mockPort = customPort;
 
     const makeBpRes = (
       received: Buffer[],
@@ -1767,115 +1767,121 @@ describe('DataS3Controller + DataS3Service + s3ObjectStreamBody', () => {
       return { res: resObj, destroySpy };
     };
 
-    try {
-      const opened = await service.createSession(
-        REALM_ID,
-        { nodeId: NODE_ID },
-        ADMIN_USER,
-        actor,
-      );
+    await withCustomServer(
+      (_req, res) => {
+        serverResRef.current = res;
+        res.writeHead(200, {
+          'Content-Type': 'application/octet-stream',
+          'Content-Length': String(payload.length),
+        });
+        res.write(payload.subarray(0, 32 * 1024));
+      },
+      async () => {
+        const opened = await service.createSession(
+          REALM_ID,
+          { nodeId: NODE_ID },
+          ADMIN_USER,
+          actor,
+        );
 
-      // (a) & (b): timeout #1 while backpressured does NOT destroy res;
-      // after drain and remaining bytes arrive, download completes cleanly.
-      const received: Buffer[] = [];
-      let pausedResolve!: () => void;
-      const pausedGate = new Promise<void>((r) => {
-        pausedResolve = r;
-      });
-      const { res: bpRes, destroySpy: bpDestroy } = makeBpRes(
-        received,
-        pausedResolve,
-      );
-      jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate'] });
-      try {
-        let settled1 = false;
-        const bpPromise = service
-          .getObjectStream(
-            REALM_ID,
-            opened.sessionId,
-            'backups',
-            'bp.bin',
-            ADMIN_USER,
-            bpRes,
-          )
-          .finally(() => {
-            settled1 = true;
-          });
-        await withTimeout(pausedGate, 500, 'pausedGate');
-        await jest.advanceTimersByTimeAsync(S3_CONTROL_TIMEOUT_MS + 50);
-        await new Promise((r) => setImmediate(r));
-        expect(bpDestroy).not.toHaveBeenCalled();
-        expect(settled1).toBe(false);
-        bpRes.writableNeedDrain = false;
-        bpRes.emit('drain');
-        serverResRef.current!.end(payload.subarray(32 * 1024));
-        await expect(
-          withTimeout(bpPromise, 500, 'bpPromise'),
-        ).resolves.toBeUndefined();
-        expect(Buffer.concat(received)).toEqual(payload);
-        expect(jest.getTimerCount()).toBe(0);
-        expect(bpRes.listenerCount('drain')).toBe(0);
-      } finally {
-        serverResRef.current?.destroy();
-        jest.useRealTimers();
-      }
+        // (a) & (b): timeout #1 while backpressured does NOT destroy res;
+        // after drain and remaining bytes arrive, download completes cleanly.
+        const received: Buffer[] = [];
+        let pausedResolve!: () => void;
+        const pausedGate = new Promise<void>((r) => {
+          pausedResolve = r;
+        });
+        const { res: bpRes, destroySpy: bpDestroy } = makeBpRes(
+          received,
+          pausedResolve,
+        );
+        jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate'] });
+        try {
+          let settled1 = false;
+          const bpPromise = service
+            .getObjectStream(
+              REALM_ID,
+              opened.sessionId,
+              'backups',
+              'bp.bin',
+              ADMIN_USER,
+              bpRes,
+            )
+            .finally(() => {
+              settled1 = true;
+            });
+          await withTimeout(pausedGate, 500, 'pausedGate');
+          await jest.advanceTimersByTimeAsync(S3_CONTROL_TIMEOUT_MS + 50);
+          await new Promise((r) => setImmediate(r));
+          expect(bpDestroy).not.toHaveBeenCalled();
+          expect(settled1).toBe(false);
+          bpRes.writableNeedDrain = false;
+          bpRes.emit('drain');
+          serverResRef.current!.end(payload.subarray(32 * 1024));
+          await expect(
+            withTimeout(bpPromise, 500, 'bpPromise'),
+          ).resolves.toBeUndefined();
+          expect(Buffer.concat(received)).toEqual(payload);
+          expect(jest.getTimerCount()).toBe(0);
+          expect(bpRes.listenerCount('drain')).toBe(0);
+        } finally {
+          serverResRef.current?.destroy();
+          jest.useRealTimers();
+        }
 
-      // (c): post-drain stall: timeout #1 while backpressured is suppressed,
-      // then after drain while upstream stays silent, timeout #2 fires and
-      // destroys res and settles getObjectStream.
-      const received2: Buffer[] = [];
-      let pausedResolve2!: () => void;
-      const pausedGate2 = new Promise<void>((r) => {
-        pausedResolve2 = r;
-      });
-      const { res: bpRes2, destroySpy: bpDestroy2 } = makeBpRes(
-        received2,
-        pausedResolve2,
-      );
-      jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate'] });
-      try {
-        let settled2 = false;
-        const bpPromise2 = service
-          .getObjectStream(
-            REALM_ID,
-            opened.sessionId,
-            'backups',
-            'bp-stall.bin',
-            ADMIN_USER,
-            bpRes2,
-          )
-          .finally(() => {
-            settled2 = true;
-          });
-        await withTimeout(pausedGate2, 500, 'pausedGate2');
-        // Timeout #1 while writableNeedDrain === true -> suppressed
-        await jest.advanceTimersByTimeAsync(S3_CONTROL_TIMEOUT_MS + 50);
-        await new Promise((r) => setImmediate(r));
-        expect(bpDestroy2).not.toHaveBeenCalled();
+        // (c): post-drain stall: timeout #1 while backpressured is suppressed,
+        // then after drain while upstream stays silent, timeout #2 fires and
+        // destroys res and settles getObjectStream.
+        const received2: Buffer[] = [];
+        let pausedResolve2!: () => void;
+        const pausedGate2 = new Promise<void>((r) => {
+          pausedResolve2 = r;
+        });
+        const { res: bpRes2, destroySpy: bpDestroy2 } = makeBpRes(
+          received2,
+          pausedResolve2,
+        );
+        jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate'] });
+        try {
+          let settled2 = false;
+          const bpPromise2 = service
+            .getObjectStream(
+              REALM_ID,
+              opened.sessionId,
+              'backups',
+              'bp-stall.bin',
+              ADMIN_USER,
+              bpRes2,
+            )
+            .finally(() => {
+              settled2 = true;
+            });
+          await withTimeout(pausedGate2, 500, 'pausedGate2');
+          // Timeout #1 while writableNeedDrain === true -> suppressed
+          await jest.advanceTimersByTimeAsync(S3_CONTROL_TIMEOUT_MS + 50);
+          await new Promise((r) => setImmediate(r));
+          expect(bpDestroy2).not.toHaveBeenCalled();
 
-        // Drain happens, upstream stays silent -> timeout #2 MUST fire and destroy res
-        bpRes2.writableNeedDrain = false;
-        bpRes2.emit('drain');
-        await jest.advanceTimersByTimeAsync(S3_CONTROL_TIMEOUT_MS + 50);
-        await new Promise((r) => setImmediate(r));
-        expect(bpDestroy2).toHaveBeenCalled();
-        expect(settled2).toBe(true);
-        await expect(
-          withTimeout(bpPromise2, 500, 'bpPromise2'),
-        ).resolves.toBeUndefined();
-        expect(jest.getTimerCount()).toBe(0);
-        expect(bpRes2.listenerCount('drain')).toBe(0);
-      } finally {
-        serverResRef.current?.destroy();
-        jest.useRealTimers();
-      }
+          // Drain happens, upstream stays silent -> timeout #2 MUST fire and destroy res
+          bpRes2.writableNeedDrain = false;
+          bpRes2.emit('drain');
+          await jest.advanceTimersByTimeAsync(S3_CONTROL_TIMEOUT_MS + 50);
+          await new Promise((r) => setImmediate(r));
+          expect(bpDestroy2).toHaveBeenCalled();
+          expect(settled2).toBe(true);
+          await expect(
+            withTimeout(bpPromise2, 500, 'bpPromise2'),
+          ).resolves.toBeUndefined();
+          expect(jest.getTimerCount()).toBe(0);
+          expect(bpRes2.listenerCount('drain')).toBe(0);
+        } finally {
+          serverResRef.current?.destroy();
+          jest.useRealTimers();
+        }
 
-      await service.closeSession(REALM_ID, opened.sessionId, ADMIN_USER);
-    } finally {
-      mockPort = savedPort;
-      customServer.closeAllConnections();
-      await new Promise<void>((r) => customServer.close(() => r()));
-    }
+        await service.closeSession(REALM_ID, opened.sessionId, ADMIN_USER);
+      },
+    );
   });
 
   it('keeps active downloads alive past S3_CONTROL_TIMEOUT_MS without re-arming setTimeout per chunk', async () => {
@@ -1888,127 +1894,181 @@ describe('DataS3Controller + DataS3Service + s3ObjectStreamBody', () => {
       current: null,
     };
 
-    const customServer = http.createServer((_req, res) => {
-      serverResRef.current = res;
-      res.writeHead(200, {
-        'Content-Type': 'application/octet-stream',
-        'Content-Length': String(expected.length),
-      });
-      res.write(chunk1);
-    });
-    await new Promise<void>((r) => customServer.listen(0, '127.0.0.1', r));
-    const customPort = (customServer.address() as AddressInfo).port;
-    const savedPort = mockPort;
-    mockPort = customPort;
+    await withCustomServer(
+      (_req, res) => {
+        serverResRef.current = res;
+        res.writeHead(200, {
+          'Content-Type': 'application/octet-stream',
+          'Content-Length': String(expected.length),
+        });
+        res.write(chunk1);
+      },
+      async () => {
+        const opened = await service.createSession(
+          REALM_ID,
+          { nodeId: NODE_ID },
+          ADMIN_USER,
+          actor,
+        );
 
-    try {
-      const opened = await service.createSession(
-        REALM_ID,
-        { nodeId: NODE_ID },
-        ADMIN_USER,
-        actor,
-      );
+        const makeChunkRes = (
+          received: Buffer[],
+          onChunk: () => void,
+          headersSent = false,
+        ) => {
+          const streamRes = Object.assign(new PassThrough(), {
+            headersSent,
+            status: () => streamRes,
+            setHeader: () => streamRes,
+            removeHeader: () => streamRes,
+          }) as unknown as Response;
+          streamRes.on('error', () => undefined);
+          streamRes.on('data', (c: Buffer) => {
+            received.push(Buffer.from(c));
+            onChunk();
+          });
+          return streamRes;
+        };
 
-      const received: Buffer[] = [];
-      let nextChunkResolve: (() => void) | null = null;
-      const waitNextChunk = () =>
-        new Promise<void>((r) => {
-          nextChunkResolve = r;
+        // (a) Healthy active stream survives past S3_CONTROL_TIMEOUT_MS and reschedules once for remaining 20_000ms.
+        const received: Buffer[] = [];
+        let nextChunkResolve: (() => void) | null = null;
+        const waitNextChunk = () =>
+          new Promise<void>((r) => {
+            nextChunkResolve = r;
+          });
+        const streamRes = makeChunkRes(received, () => {
+          const r = nextChunkResolve;
+          nextChunkResolve = null;
+          r?.();
         });
 
-      const streamRes = Object.assign(new PassThrough(), {
-        headersSent: false,
-        status: () => streamRes,
-        setHeader: () => streamRes,
-        removeHeader: () => streamRes,
-      }) as unknown as Response;
-      streamRes.on('data', (c: Buffer) => {
-        received.push(Buffer.from(c));
-        const r = nextChunkResolve;
-        nextChunkResolve = null;
-        r?.();
-      });
+        jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate'] });
+        const setTimeoutSpy = jest.spyOn(globalThis, 'setTimeout');
+        try {
+          const c1 = waitNextChunk();
+          const dlPromise = service.getObjectStream(
+            REALM_ID,
+            opened.sessionId,
+            'backups',
+            'keepalive.bin',
+            ADMIN_USER,
+            streamRes,
+          );
+          await withTimeout(c1, 500, 'chunk1');
+          expect(setTimeoutSpy.mock.calls.length).toBe(1);
 
-      jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate'] });
-      const setTimeoutSpy = jest.spyOn(globalThis, 'setTimeout');
-      try {
-        const c1 = waitNextChunk();
-        const dlPromise = service.getObjectStream(
-          REALM_ID,
-          opened.sessionId,
-          'backups',
-          'keepalive.bin',
-          ADMIN_USER,
-          streamRes,
+          // t = 20_000: second chunk arrives — no new setTimeout call for data event.
+          await jest.advanceTimersByTimeAsync(20_000);
+          const c2 = waitNextChunk();
+          serverResRef.current!.write(chunk2);
+          await withTimeout(c2, 500, 'chunk2');
+          expect(setTimeoutSpy.mock.calls.length).toBe(1);
+
+          // t = 40_000: past S3_CONTROL_TIMEOUT_MS, third chunk arrives — still alive and rescheduled for remaining 20_000ms.
+          await jest.advanceTimersByTimeAsync(20_000);
+          const c3 = waitNextChunk();
+          serverResRef.current!.write(chunk3);
+          await withTimeout(c3, 500, 'chunk3');
+          expect(setTimeoutSpy.mock.calls.length).toBe(2);
+          expect(setTimeoutSpy.mock.calls[1][1]).toBe(20_000);
+
+          // t = 50_000: finish stream cleanly with zero timeout.
+          await jest.advanceTimersByTimeAsync(10_000);
+          serverResRef.current!.end();
+          await expect(
+            withTimeout(dlPromise, 500, 'dlPromise'),
+          ).resolves.toBeUndefined();
+          expect(Buffer.concat(received)).toEqual(expected);
+          expect(jest.getTimerCount()).toBe(0);
+          expect(streamRes.listenerCount('drain')).toBe(0);
+        } finally {
+          setTimeoutSpy.mockRestore();
+          serverResRef.current?.destroy();
+          jest.useRealTimers();
+        }
+
+        // (b) Post-data stall fires at lastActivityAt + S3_CONTROL_TIMEOUT_MS + 50 (t = 50_050), not t = 60_000.
+        const receivedStall: Buffer[] = [];
+        let stallChunkResolve: (() => void) | null = null;
+        const waitStallChunk = () =>
+          new Promise<void>((r) => {
+            stallChunkResolve = r;
+          });
+        const stallRes = makeChunkRes(
+          receivedStall,
+          () => {
+            const r = stallChunkResolve;
+            stallChunkResolve = null;
+            r?.();
+          },
+          true,
         );
-        await withTimeout(c1, 500, 'chunk1');
-        const timersAfterChunk1 = setTimeoutSpy.mock.calls.length;
-        expect(timersAfterChunk1).toBe(1);
+        const stallDestroySpy = jest.spyOn(stallRes, 'destroy');
 
-        // t = 20_000: second chunk arrives — no new setTimeout call for data event.
-        await jest.advanceTimersByTimeAsync(20_000);
-        const c2 = waitNextChunk();
-        serverResRef.current!.write(chunk2);
-        await withTimeout(c2, 500, 'chunk2');
-        expect(setTimeoutSpy.mock.calls.length).toBe(timersAfterChunk1);
+        jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate'] });
+        try {
+          let stallSettled = false;
+          const c1 = waitStallChunk();
+          const stallPromise = service
+            .getObjectStream(
+              REALM_ID,
+              opened.sessionId,
+              'backups',
+              'keepalive-stall.bin',
+              ADMIN_USER,
+              stallRes,
+            )
+            .finally(() => {
+              stallSettled = true;
+            });
+          await withTimeout(c1, 500, 'stallChunk1');
 
-        // t = 40_000: past S3_CONTROL_TIMEOUT_MS, third chunk arrives — still alive and zero per-chunk churn.
-        await jest.advanceTimersByTimeAsync(20_000);
-        const c3 = waitNextChunk();
-        serverResRef.current!.write(chunk3);
-        await withTimeout(c3, 500, 'chunk3');
-        // At t=30_000 the single timer woke up once and rescheduled for the remaining 20_000ms.
-        expect(setTimeoutSpy.mock.calls.length).toBeLessThanOrEqual(2);
+          // t = 20_000: chunk2 updates lastActivityAt to 20_000.
+          await jest.advanceTimersByTimeAsync(20_000);
+          const c2 = waitStallChunk();
+          serverResRef.current!.write(chunk2);
+          await withTimeout(c2, 500, 'stallChunk2');
 
-        // t = 50_000: finish stream cleanly with zero timeout.
-        await jest.advanceTimersByTimeAsync(10_000);
-        serverResRef.current!.end();
-        await expect(
-          withTimeout(dlPromise, 500, 'dlPromise'),
-        ).resolves.toBeUndefined();
-        expect(Buffer.concat(received)).toEqual(expected);
-        expect(jest.getTimerCount()).toBe(0);
-        expect(streamRes.listenerCount('drain')).toBe(0);
-      } finally {
-        setTimeoutSpy.mockRestore();
-        serverResRef.current?.destroy();
-        jest.useRealTimers();
-      }
+          // t = 30_050: first timer woke and rescheduled for 20_000ms — still alive.
+          await jest.advanceTimersByTimeAsync(10_050);
+          await new Promise((r) => setImmediate(r));
+          expect(stallSettled).toBe(false);
+          expect(stallDestroySpy).not.toHaveBeenCalled();
 
-      await service.closeSession(REALM_ID, opened.sessionId, ADMIN_USER);
-    } finally {
-      mockPort = savedPort;
-      customServer.closeAllConnections();
-      await new Promise<void>((r) => customServer.close(() => r()));
-    }
+          // t = 49_950: still alive just before lastActivityAt + S3_CONTROL_TIMEOUT_MS.
+          await jest.advanceTimersByTimeAsync(19_900);
+          await new Promise((r) => setImmediate(r));
+          expect(stallSettled).toBe(false);
+          expect(stallDestroySpy).not.toHaveBeenCalled();
+
+          // t = 50_050: fires at lastActivityAt + S3_CONTROL_TIMEOUT_MS + 50 (not t = 60_000).
+          await jest.advanceTimersByTimeAsync(100);
+          await new Promise((r) => setImmediate(r));
+          expect(stallDestroySpy).toHaveBeenCalled();
+          expect(stallSettled).toBe(true);
+          await expect(
+            withTimeout(stallPromise, 500, 'stallPromise'),
+          ).resolves.toBeUndefined();
+          expect(jest.getTimerCount()).toBe(0);
+          expect(stallRes.listenerCount('drain')).toBe(0);
+        } finally {
+          serverResRef.current?.destroy();
+          jest.useRealTimers();
+        }
+
+        await service.closeSession(REALM_ID, opened.sessionId, ADMIN_USER);
+      },
+    );
   });
 
   it('rejects pre-header and post-200 0-byte stalls with 502 and clears staged headers', async () => {
     const actor = { subject: 'admin-sub', username: 'admin', sourceAddr: null };
-    let mode: 'pre-header' | 'post-200-empty' = 'pre-header';
+    let mode: 'pre-header' | 'post-200-empty' | 'delayed-200-empty' =
+      'pre-header';
     let onReqArrived: (() => void) | null = null;
     let onHeadersFlushed: (() => void) | null = null;
     const serverResponses: http.ServerResponse[] = [];
-
-    const customServer = http.createServer((_req, res) => {
-      serverResponses.push(res);
-      onReqArrived?.();
-      if (mode === 'post-200-empty') {
-        res.writeHead(200, {
-          'Content-Type': 'application/octet-stream',
-          'Content-Length': '128',
-          ETag: '"stall-etag"',
-          'Last-Modified': 'Wed, 21 Oct 2015 07:28:00 GMT',
-        });
-        res.flushHeaders();
-        onHeadersFlushed?.();
-      }
-      // pre-header mode leaves response headers unsent; post-200-empty sends 0 body bytes.
-    });
-    await new Promise<void>((r) => customServer.listen(0, '127.0.0.1', r));
-    const customPort = (customServer.address() as AddressInfo).port;
-    const savedPort = mockPort;
-    mockPort = customPort;
 
     const makeHeaderTrackingRes = (onSetHeader?: (k: string) => void) => {
       const headers = new Map<string, string>();
@@ -2040,106 +2100,190 @@ describe('DataS3Controller + DataS3Service + s3ObjectStreamBody', () => {
       return { res: resObj, headers };
     };
 
-    try {
-      const opened = await service.createSession(
-        REALM_ID,
-        { nodeId: NODE_ID },
-        ADMIN_USER,
-        actor,
-      );
-
-      // (a) Pre-response-header stall rejects 502 BadGatewayException after S3_CONTROL_TIMEOUT_MS + 50
-      mode = 'pre-header';
-      const preArrived = new Promise<void>((r) => {
-        onReqArrived = r;
-      });
-      const { res: preRes } = makeHeaderTrackingRes();
-      jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate'] });
-      try {
-        const prePromise = service.getObjectStream(
-          REALM_ID,
-          opened.sessionId,
-          'backups',
-          'pre-stall.bin',
-          ADMIN_USER,
-          preRes,
-        );
-        prePromise.catch(() => undefined);
-        await withTimeout(preArrived, 500, 'preArrived');
-        await jest.advanceTimersByTimeAsync(S3_CONTROL_TIMEOUT_MS + 50);
-        await expect(
-          withTimeout(prePromise, 500, 'prePromise'),
-        ).rejects.toBeInstanceOf(BadGatewayException);
-        expect(jest.getTimerCount()).toBe(0);
-        expect(preRes.listenerCount('drain')).toBe(0);
-      } finally {
-        jest.useRealTimers();
+    const expectAllStagedHeadersCleared = (headers: Map<string, string>) => {
+      for (const h of [
+        'content-type',
+        'content-length',
+        'etag',
+        'last-modified',
+        'content-disposition',
+        'x-content-type-options',
+      ]) {
+        expect(headers.has(h)).toBe(false);
       }
+    };
 
-      // (b) Post-200-headers / 0-byte stall rejects 502 with STAGED_OBJECT_HEADERS cleared
-      mode = 'post-200-empty';
-      let resolveStaged!: () => void;
-      const stagedGate = new Promise<void>((r) => {
-        resolveStaged = r;
-      });
-      const headersFlushed = new Promise<void>((r) => {
-        onHeadersFlushed = r;
-      });
-      const { res: postRes, headers: stagedHeaders } = makeHeaderTrackingRes(
-        (k) => {
-          if (k === 'x-content-type-options') resolveStaged();
-        },
-      );
-
-      jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate'] });
-      try {
-        const postPromise = service.getObjectStream(
-          REALM_ID,
-          opened.sessionId,
-          'backups',
-          'post-stall.bin',
-          ADMIN_USER,
-          postRes,
-        );
-        postPromise.catch(() => undefined);
-        await withTimeout(headersFlushed, 500, 'headersFlushed');
-        await withTimeout(stagedGate, 500, 'stagedGate');
-        expect(stagedHeaders.get('content-type')).toBe(
-          'application/octet-stream',
-        );
-        expect(stagedHeaders.get('content-length')).toBe('128');
-        expect(stagedHeaders.get('etag')).toBe('"stall-etag"');
-        expect(stagedHeaders.get('last-modified')).toBeDefined();
-        expect(stagedHeaders.get('content-disposition')).toBeDefined();
-        expect(stagedHeaders.get('x-content-type-options')).toBe('nosniff');
-
-        await jest.advanceTimersByTimeAsync(S3_CONTROL_TIMEOUT_MS + 50);
-        await expect(
-          withTimeout(postPromise, 500, 'postPromise'),
-        ).rejects.toBeInstanceOf(BadGatewayException);
-        for (const h of [
-          'content-type',
-          'content-length',
-          'etag',
-          'last-modified',
-          'content-disposition',
-          'x-content-type-options',
-        ]) {
-          expect(stagedHeaders.has(h)).toBe(false);
+    await withCustomServer(
+      (_req, res) => {
+        serverResponses.push(res);
+        onReqArrived?.();
+        if (mode === 'post-200-empty') {
+          res.writeHead(200, {
+            'Content-Type': 'application/octet-stream',
+            'Content-Length': '128',
+            ETag: '"stall-etag"',
+            'Last-Modified': 'Wed, 21 Oct 2015 07:28:00 GMT',
+          });
+          res.flushHeaders();
+          onHeadersFlushed?.();
         }
-        expect(jest.getTimerCount()).toBe(0);
-        expect(postRes.listenerCount('drain')).toBe(0);
-      } finally {
-        jest.useRealTimers();
-      }
+        // pre-header and delayed-200-empty leave response headers unsent initially.
+      },
+      async () => {
+        try {
+          const opened = await service.createSession(
+            REALM_ID,
+            { nodeId: NODE_ID },
+            ADMIN_USER,
+            actor,
+          );
 
-      await service.closeSession(REALM_ID, opened.sessionId, ADMIN_USER);
-    } finally {
-      for (const r of serverResponses) r.destroy();
-      mockPort = savedPort;
-      customServer.closeAllConnections();
-      await new Promise<void>((r) => customServer.close(() => r()));
-    }
+          // (a) Pre-response-header stall rejects 502 BadGatewayException after S3_CONTROL_TIMEOUT_MS + 50
+          mode = 'pre-header';
+          const preArrived = new Promise<void>((r) => {
+            onReqArrived = r;
+          });
+          const { res: preRes } = makeHeaderTrackingRes();
+          jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate'] });
+          try {
+            const prePromise = service.getObjectStream(
+              REALM_ID,
+              opened.sessionId,
+              'backups',
+              'pre-stall.bin',
+              ADMIN_USER,
+              preRes,
+            );
+            prePromise.catch(() => undefined);
+            await withTimeout(preArrived, 500, 'preArrived');
+            await jest.advanceTimersByTimeAsync(S3_CONTROL_TIMEOUT_MS + 50);
+            await expect(
+              withTimeout(prePromise, 500, 'prePromise'),
+            ).rejects.toBeInstanceOf(BadGatewayException);
+            expect(jest.getTimerCount()).toBe(0);
+            expect(preRes.listenerCount('drain')).toBe(0);
+          } finally {
+            jest.useRealTimers();
+          }
+
+          // (b) Post-200-headers / 0-byte stall rejects 502 with STAGED_OBJECT_HEADERS cleared
+          mode = 'post-200-empty';
+          let resolveStaged!: () => void;
+          const stagedGate = new Promise<void>((r) => {
+            resolveStaged = r;
+          });
+          const headersFlushed = new Promise<void>((r) => {
+            onHeadersFlushed = r;
+          });
+          const { res: postRes, headers: stagedHeaders } =
+            makeHeaderTrackingRes((k) => {
+              if (k === 'x-content-type-options') resolveStaged();
+            });
+
+          jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate'] });
+          try {
+            const postPromise = service.getObjectStream(
+              REALM_ID,
+              opened.sessionId,
+              'backups',
+              'post-stall.bin',
+              ADMIN_USER,
+              postRes,
+            );
+            postPromise.catch(() => undefined);
+            await withTimeout(headersFlushed, 500, 'headersFlushed');
+            await withTimeout(stagedGate, 500, 'stagedGate');
+            expect(stagedHeaders.get('content-type')).toBe(
+              'application/octet-stream',
+            );
+            expect(stagedHeaders.get('content-length')).toBe('128');
+            expect(stagedHeaders.get('etag')).toBe('"stall-etag"');
+            expect(stagedHeaders.get('last-modified')).toBeDefined();
+            expect(stagedHeaders.get('content-disposition')).toBeDefined();
+            expect(stagedHeaders.get('x-content-type-options')).toBe('nosniff');
+
+            await jest.advanceTimersByTimeAsync(S3_CONTROL_TIMEOUT_MS + 50);
+            await expect(
+              withTimeout(postPromise, 500, 'postPromise'),
+            ).rejects.toBeInstanceOf(BadGatewayException);
+            expectAllStagedHeadersCleared(stagedHeaders);
+            expect(jest.getTimerCount()).toBe(0);
+            expect(postRes.listenerCount('drain')).toBe(0);
+          } finally {
+            jest.useRealTimers();
+          }
+
+          // (c) Delayed 200-headers at t = 20_000 refresh lastActivityAt: not settled at 30_050 or 49_950, rejects 502 at 50_050.
+          mode = 'delayed-200-empty';
+          const delayedArrived = new Promise<void>((r) => {
+            onReqArrived = r;
+          });
+          let resolveDelayedStaged!: () => void;
+          const delayedStagedGate = new Promise<void>((r) => {
+            resolveDelayedStaged = r;
+          });
+          const { res: delayedRes, headers: delayedHeaders } =
+            makeHeaderTrackingRes((k) => {
+              if (k === 'x-content-type-options') resolveDelayedStaged();
+            });
+
+          jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate'] });
+          try {
+            let delayedSettled = false;
+            const delayedPromise = service
+              .getObjectStream(
+                REALM_ID,
+                opened.sessionId,
+                'backups',
+                'delayed-stall.bin',
+                ADMIN_USER,
+                delayedRes,
+              )
+              .finally(() => {
+                delayedSettled = true;
+              });
+            delayedPromise.catch(() => undefined);
+            await withTimeout(delayedArrived, 500, 'delayedArrived');
+            const delayedSrvRes = serverResponses[serverResponses.length - 1];
+
+            await jest.advanceTimersByTimeAsync(20_000);
+            delayedSrvRes.writeHead(200, {
+              'Content-Type': 'application/octet-stream',
+              'Content-Length': '128',
+              ETag: '"delayed-etag"',
+              'Last-Modified': 'Wed, 21 Oct 2015 07:28:00 GMT',
+            });
+            delayedSrvRes.flushHeaders();
+            await withTimeout(delayedStagedGate, 500, 'delayedStagedGate');
+            expect(delayedHeaders.get('x-content-type-options')).toBe(
+              'nosniff',
+            );
+
+            await jest.advanceTimersByTimeAsync(10_050);
+            await new Promise((r) => setImmediate(r));
+            expect(delayedSettled).toBe(false);
+
+            await jest.advanceTimersByTimeAsync(19_900);
+            await new Promise((r) => setImmediate(r));
+            expect(delayedSettled).toBe(false);
+
+            await jest.advanceTimersByTimeAsync(100);
+            await expect(
+              withTimeout(delayedPromise, 500, 'delayedPromise'),
+            ).rejects.toBeInstanceOf(BadGatewayException);
+            expectAllStagedHeadersCleared(delayedHeaders);
+            expect(jest.getTimerCount()).toBe(0);
+            expect(delayedRes.listenerCount('drain')).toBe(0);
+          } finally {
+            jest.useRealTimers();
+          }
+
+          await service.closeSession(REALM_ID, opened.sessionId, ADMIN_USER);
+        } finally {
+          for (const r of serverResponses) r.destroy();
+        }
+      },
+    );
   });
 
   it('waits for in-flight createSession open/close and teardownSession close before onApplicationShutdown resolves', async () => {
