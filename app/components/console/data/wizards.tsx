@@ -240,6 +240,7 @@ export function RegisterBucketWizard({
   const [initialWorm, setInitialWorm] = React.useState(false)
   const [problem, setProblem] = React.useState<FieldProblem | null>(null)
   const [error, setError] = React.useState("")
+  const [registeredBucket, setRegisteredBucket] = React.useState<ApiDataBucket | null>(null)
   const [createdBucket, setCreatedBucket] = React.useState<ApiDataBucket | null>(null)
   const [physicalCreated, setPhysicalCreated] = React.useState(false)
 
@@ -276,11 +277,17 @@ export function RegisterBucketWizard({
     const bucketName = name.trim()
     setError("")
     try {
-      const created = await createBucket.mutateAsync({
-        name: bucketName,
-        description: description.trim() || undefined,
-        resilienceNote: resilienceNote.trim() || undefined,
-      })
+      const created =
+        registeredBucket && registeredBucket.name === bucketName
+          ? registeredBucket
+          : await createBucket.mutateAsync({
+              name: bucketName,
+              description: description.trim() || undefined,
+              resilienceNote: resilienceNote.trim() || undefined,
+            })
+      if (!registeredBucket || registeredBucket.name !== bucketName) {
+        setRegisteredBucket(created)
+      }
       const spec = presetToSpec({
         bucket: bucketName,
         preset,
@@ -701,14 +708,13 @@ export function DataPolicyWizard({
   const [canaryBucket, setCanaryBucket] = React.useState(existing?.spec.canaryBucket ?? false)
   const [canaryText, setCanaryText] = React.useState((existing?.spec.canaryPrefixes ?? []).join(", "))
   const [taintsText, setTaintsText] = React.useState((existing?.spec.residencyTaints ?? []).join(", "))
-  const [throughput, setThroughput] = React.useState<string>(() => {
-    const ops = existing?.spec.opsPerSec ?? 0
-    const streams = existing?.spec.maxConcurrentStreams ?? 0
-    if (ops === 0 && streams === 0) return "unlimited"
-    if (ops === 500 && streams === 64) return "balanced"
-    if (ops === 100 && streams === 16) return "strict"
-    return "balanced"
-  })
+  const existingOps = existing?.spec.opsPerSec ?? 0
+  const existingStreams = existing?.spec.maxConcurrentStreams ?? 0
+  const matchedPreset = THROUGHPUT_PRESETS.find(
+    (t) => t.opsPerSec === existingOps && t.maxConcurrentStreams === existingStreams
+  )
+  const hasCustomRate = Boolean(existing) && !matchedPreset
+  const [throughput, setThroughput] = React.useState<string>(matchedPreset?.id ?? (hasCustomRate ? "custom" : "unlimited"))
   const [simCaller, setSimCaller] = React.useState(realmNodes[0]?.anchor ?? "")
   const [simOp, setSimOp] = React.useState<ApiDataOpKind>("get")
   const [simKey, setSimKey] = React.useState("")
@@ -717,7 +723,10 @@ export function DataPolicyWizard({
   const [error, setError] = React.useState("")
 
   const buildSpec = (): ApiDataAclSpec => {
-    const preset = THROUGHPUT_PRESETS.find((t) => t.id === throughput) ?? THROUGHPUT_PRESETS[0]
+    const preset = THROUGHPUT_PRESETS.find((t) => t.id === throughput)
+    const opsPerSec = throughput === "custom" ? existingOps : (preset?.opsPerSec ?? 0)
+    const maxConcurrentStreams =
+      throughput === "custom" ? existingStreams : (preset?.maxConcurrentStreams ?? 0)
     return {
       id: existing?.spec.id && isOwn ? existing.spec.id : `acl-${bucketName || "default"}`.slice(0, 64),
       bucket: bucketName,
@@ -731,8 +740,8 @@ export function DataPolicyWizard({
       canaryBucket,
       canaryPrefixes: canaryText.split(",").map((s) => s.trim()).filter(Boolean),
       requireJitDekWrap: requireJit,
-      opsPerSec: preset.opsPerSec,
-      maxConcurrentStreams: preset.maxConcurrentStreams,
+      opsPerSec,
+      maxConcurrentStreams,
     }
   }
 
@@ -774,6 +783,8 @@ export function DataPolicyWizard({
           const err = validateKeyPrefix(r.keyPrefix)
           if (err) return `Rule ${i + 1}: ${err}`
         }
+        if (r.peerKind === "id" && !r.peerId?.trim()) return `Rule ${i + 1}: select a specific node.`
+        if (r.peerKind === "realm" && !r.realmId?.trim()) return `Rule ${i + 1}: select a realm.`
         if (r.peerKind === "taint" && !r.taint?.trim()) return `Rule ${i + 1}: enter a compartment taint.`
       }
     }
@@ -1114,6 +1125,11 @@ export function DataPolicyWizard({
               <Field>
                 <FieldLabel htmlFor="dp-rate">Rate &amp; stream limits</FieldLabel>
                 <NativeSelect id="dp-rate" value={throughput} onChange={(e) => setThroughput(e.target.value)}>
+                  {hasCustomRate && (
+                    <NativeSelectOption value="custom">
+                      Custom ({existingOps} ops/s · {existingStreams} streams)
+                    </NativeSelectOption>
+                  )}
                   {THROUGHPUT_PRESETS.map((t) => (
                     <NativeSelectOption key={t.id} value={t.id}>
                       {t.label}
@@ -1290,7 +1306,15 @@ export function DataFreezeWizard({
               name="df-mode"
               legend="Protection type"
               value={mode}
-              onChange={(v) => setMode(v as "worm" | "suspect")}
+              onChange={(v) => {
+                const nextMode = v as "worm" | "suspect"
+                setMode(nextMode)
+                if (nextMode === "worm" && !bucket && buckets.length > 0) {
+                  const first = buckets[0].name
+                  setBucket(first)
+                  if (decoyBucket === first) setDecoyBucket("")
+                }
+              }}
               choices={[
                 {
                   value: "worm",
@@ -1310,7 +1334,15 @@ export function DataFreezeWizard({
             <FieldGroup>
               <Field>
                 <FieldLabel htmlFor="df-bucket">Target bucket</FieldLabel>
-                <NativeSelect id="df-bucket" value={bucket} onChange={(e) => setBucket(e.target.value)}>
+                <NativeSelect
+                  id="df-bucket"
+                  value={bucket}
+                  onChange={(e) => {
+                    const nextBucket = e.target.value
+                    setBucket(nextBucket)
+                    if (!nextBucket || decoyBucket === nextBucket) setDecoyBucket("")
+                  }}
+                >
                   {mode === "suspect" && <NativeSelectOption value="">All buckets in realm</NativeSelectOption>}
                   {buckets.map((b) => (
                     <NativeSelectOption key={b.id} value={b.name}>
@@ -1394,6 +1426,9 @@ export function DataFreezeWizard({
                 ["Action", mode === "worm" ? "Whole-bucket WORM hold" : "Suspect-caller freeze", 0],
                 ["Bucket", bucket || "All buckets in realm", 1],
                 ...(mode === "suspect" ? ([["Suspect", short(suspect), 1]] as [string, string, number][]) : []),
+                ...(mode === "suspect" && bucket && canDecoy && decoyBucket
+                  ? ([["Decoy redirect", decoyBucket, 1]] as [string, string, number][])
+                  : []),
                 ["Duration", mode === "worm" && indefinite ? "Indefinite" : `${ttlMinutes} min`, 1],
                 ["Reason", reason.trim(), 1],
               ]}

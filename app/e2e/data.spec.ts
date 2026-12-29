@@ -826,3 +826,98 @@ test("DataOverview hides Set endpoint for auditor, loads field buckets for rugge
   await page.locator("[data-slot=sheet-content]").getByRole("button", { name: /Manifest|Download manifest|Reissue manifest/ }).click()
   await expect(dialog(page, /Manifest for ws-ops-01/)).toContainText("--data-max-size 500GiB")
 })
+
+test("wizards recover from partial register failure, preserve custom ACL rate limits, and normalize DataFreezeWizard state", async ({ page }) => {
+  // 1. RegisterBucketWizard skips duplicate POST /buckets on retry after POST /acls failure.
+  expectRefusal(page, 500)
+  let bucketPosts = 0
+  let aclPosts = 0
+  await page.route("**/api/guardian/realms/office/data/buckets", async (route) => {
+    if (route.request().method() === "POST") bucketPosts++
+    await route.continue()
+  })
+  await page.route("**/api/guardian/realms/office/data/acls", async (route) => {
+    if (route.request().method() === "POST") {
+      aclPosts++
+      if (aclPosts === 1) {
+        await route.fulfill({ status: 500, json: { statusCode: 500, message: "ACL transient error" } })
+        return
+      }
+    }
+    await route.continue()
+  })
+  await page.goto("/data/buckets?realm=office")
+  await page.getByRole("button", { name: "Register bucket" }).click()
+  const reg = dialog(page, "Register bucket")
+  await reg.getByLabel("Bucket name").fill("retry-bucket")
+  await reg.getByRole("button", { name: "Next" }).click()
+  await reg.getByRole("button", { name: "Next" }).click()
+  await reg.getByRole("button", { name: "Next" }).click()
+  await reg.getByRole("button", { name: "Register and publish" }).click()
+  await expect(reg.getByRole("alert")).toContainText("ACL transient error")
+  await reg.getByRole("button", { name: "Register and publish" }).click()
+  await expect(dialog(page, "retry-bucket registered")).toBeVisible()
+  expect(bucketPosts).toBe(1)
+  await dialog(page, "retry-bucket registered").getByRole("button", { name: "Done" }).click()
+  await page.unroute("**/api/guardian/realms/office/data/buckets")
+  await page.unroute("**/api/guardian/realms/office/data/acls")
+
+  // 2. DataPolicyWizard preserves custom (opsPerSec, maxConcurrentStreams) pair.
+  await page.route("**/api/guardian/realms/office/data/acls", async (route) => {
+    if (route.request().method() !== "GET") {
+      await route.continue()
+      return
+    }
+    const resp = await route.fetch()
+    const list = (await resp.json()) as Array<{ bucket: string; spec: Record<string, unknown> }>
+    const patched = list.map((a) =>
+      a.bucket === "classified-intel"
+        ? { ...a, spec: { ...a.spec, opsPerSec: 250, maxConcurrentStreams: 40 } }
+        : a,
+    )
+    await route.fulfill({ json: patched })
+  })
+  let savedAclSpec: { opsPerSec?: number; maxConcurrentStreams?: number } | null = null
+  await page.route("**/api/guardian/realms/office/data/acls/*", async (route) => {
+    if (route.request().method() === "PUT") {
+      savedAclSpec = (route.request().postDataJSON() as { spec?: { opsPerSec?: number; maxConcurrentStreams?: number } }).spec ?? null
+    }
+    await route.continue()
+  })
+  await page.goto("/data/buckets?realm=office")
+  await page.getByRole("button", { name: /^Open classified-intel\b/ }).click()
+  const sheet = page.locator("[data-slot=sheet-content]")
+  await sheet.getByRole("tab", { name: "Access policy" }).click()
+  await sheet.getByRole("button", { name: "Edit policy" }).click()
+  const pol = dialog(page, /Access policy for classified-intel/)
+  await pol.getByRole("button", { name: "Next" }).click()
+  await pol.getByRole("button", { name: "Next" }).click()
+  await expect(pol.getByLabel("Rate & stream limits")).toHaveValue("custom")
+  await pol.getByRole("button", { name: "Next" }).click()
+  await pol.getByRole("button", { name: "Save policy" }).click()
+  await expect(pol).toBeHidden()
+  expect(savedAclSpec).toMatchObject({ opsPerSec: 250, maxConcurrentStreams: 40 })
+  await page.unroute("**/api/guardian/realms/office/data/acls")
+  await page.unroute("**/api/guardian/realms/office/data/acls/*")
+
+  // 3. DataFreezeWizard normalizes bucket on suspect -> worm and displays decoyBucket in review.
+  await page.goto("/data/buckets?realm=office&tab=policies")
+  await page.getByRole("button", { name: "Apply hold or freeze" }).click()
+  const frz = dialog(page, "Apply hold or freeze")
+  // Default is suspect with bucket "". Pick classified-intel + decoy-trap, verify review shows decoyBucket.
+  await frz.getByRole("button", { name: "Next" }).click()
+  await frz.getByLabel("Target bucket").selectOption("classified-intel")
+  await frz.getByLabel("Decoy redirect bucket").selectOption("decoy-trap")
+  await frz.getByLabel("Reason").fill("INC-decoy-check")
+  await frz.getByRole("button", { name: "Next" }).click()
+  await expect(frz).toContainText("decoy-trap")
+  // Go back, switch to whole-bucket WORM hold with "All buckets" selected — must normalize to first bucket.
+  await frz.getByRole("button", { name: "Back", exact: true }).click()
+  await frz.getByLabel("Target bucket").selectOption("")
+  await frz.getByRole("button", { name: "Back", exact: true }).click()
+  await frz.getByRole("radio", { name: /Whole-bucket WORM hold/ }).click()
+  await frz.getByRole("button", { name: "Next" }).click()
+  await expect(frz.getByLabel("Target bucket")).not.toHaveValue("")
+  await frz.getByRole("button", { name: "Next" }).click()
+  await expect(frz.getByRole("alert")).toHaveCount(0)
+})
