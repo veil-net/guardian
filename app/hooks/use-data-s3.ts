@@ -127,6 +127,22 @@ export function useCreateS3Bucket(realmId: string, sessionId: string | null) {
   })
 }
 
+export function useCreateS3BucketInSession(realmId: string) {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: async (input: { sessionId: string; name: string }) =>
+      read<{ name: string; created: boolean }>(
+        await fetch(`${realmBase(realmId)}/s3/sessions/${enc(input.sessionId)}/buckets`, {
+          method: "POST",
+          ...jsonBody({ name: input.name }),
+        })
+      ),
+    onSuccess: (_data, vars) => {
+      void qc.invalidateQueries({ queryKey: dataS3Keys.buckets(realmId, vars.sessionId) })
+    },
+  })
+}
+
 export function useDeleteS3Bucket(realmId: string, sessionId: string | null) {
   const qc = useQueryClient()
   return useMutation({

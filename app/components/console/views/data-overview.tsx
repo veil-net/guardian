@@ -28,6 +28,7 @@ import { TabsContent } from "@/components/ui/tabs"
 import { CopyButton } from "@/components/console/copy-button"
 import { ConnectS3Sheet } from "@/components/console/data/connect-s3-sheet"
 import { ConnectNodeS3Dialog } from "@/components/console/data/connect-node-s3-dialog"
+import { DataFreezeWizard } from "@/components/console/data/wizards"
 import { DataPager, usePager } from "@/components/console/data-pager"
 import { DataToolbar, NoMatch, TableRefresh, TableSearch } from "@/components/console/data-toolbar"
 import { TileStrip, type Tile } from "@/components/console/figure-tiles"
@@ -120,6 +121,7 @@ function DataOverview() {
   const [connectOpen, setConnectOpen] = React.useState(false)
   const [connectNodeId, setConnectNodeId] = React.useState<string | null>(null)
   const [manageKeyNode, setManageKeyNode] = React.useState<ApiDataClusterNode | null>(null)
+  const [freezeOpen, setFreezeOpen] = React.useState(false)
   const [nodeQuery, setNodeQuery] = React.useState("")
   const [zoneFilter, setZoneFilter] = React.useState("all")
 
@@ -478,6 +480,9 @@ function DataOverview() {
         refresh={refresh}
         realmLabel={realmLabel}
         onLift={setLifting}
+        onApplyFreeze={
+          g.can.dataWrite && commissionRealm ? () => setFreezeOpen(true) : undefined
+        }
       />
 
       <StorageNodeSheet
@@ -509,6 +514,15 @@ function DataOverview() {
         initialNodeId={connectNodeId}
         realmLabel={realmLabel}
       />
+
+      {freezeOpen && commissionRealm && (
+        <DataFreezeWizard
+          realmId={commissionRealm.id}
+          buckets={bucketsQuery.data ?? []}
+          canDecoy={g.can.dataDecoy}
+          onClose={() => setFreezeOpen(false)}
+        />
+      )}
 
       {lifting && <LiftFreezeDialog freeze={lifting} onClose={() => setLifting(null)} />}
     </Page>

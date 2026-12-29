@@ -1,0 +1,1441 @@
+"use client"
+
+import * as React from "react"
+import {
+  ArrowDownIcon,
+  ArrowUpIcon,
+  CheckIcon,
+  PlayIcon,
+  PlusIcon,
+  Trash2Icon,
+} from "lucide-react"
+import { cn } from "cn"
+
+import { Badge } from "@/components/ui/badge"
+import { Button } from "@/components/ui/button"
+import { Checkbox } from "@/components/ui/checkbox"
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog"
+import { Field, FieldContent, FieldDescription, FieldGroup, FieldLabel } from "@/components/ui/field"
+import { Input } from "@/components/ui/input"
+import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select"
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
+import { ChoiceList } from "@/components/console/choice-list"
+import { CopyCodeBlock } from "@/components/console/views/data-shared"
+import { ConsequenceList } from "@/components/console/consequence-list"
+import { FormField, problemOf, ProblemText, type FieldProblem } from "@/components/console/form-field"
+import { LabelWithInfo } from "@/components/console/info-tip"
+import {
+  softBadge,
+  StatusDot,
+} from "@/components/console/primitives"
+import { StepsForm, StepsReview, stepsDialog, useSteps, type Step } from "@/components/console/steps"
+import { useConsole } from "@/hooks/use-console"
+import {
+  useCreateDataAcl,
+  useCreateDataBucket,
+  useCreateDataFreeze,
+  useSimulateDataAcl,
+  useUpdateDataAcl,
+} from "@/hooks/use-data"
+import { useCloseS3Session, useCreateS3BucketInSession, useOpenS3Session } from "@/hooks/use-data-s3"
+import {
+  cliCreateBucket,
+  cliSeedLures,
+  DATA_FREEZE_TTL_PRESETS,
+  DATA_OP_LABELS,
+  DATA_OPS,
+  erasureProfileForNodes,
+  validateBucketName,
+  validateKeyPrefix,
+  type ApiDataAcl,
+  type ApiDataAclPeerKind,
+  type ApiDataAclRule,
+  type ApiDataAclSpec,
+  type ApiDataBucket,
+  type ApiDataClusterNode,
+  type ApiDataOpKind,
+  type ApiDataSimulationResult,
+} from "@/lib/guardian/data"
+import { getNow, short } from "@/lib/guardian/format"
+import { toneBadge } from "@/lib/guardian/tone"
+
+type BucketPreset = "realm-rw" | "read-only" | "compartment" | "canary" | "inherit"
+
+const THROUGHPUT_PRESETS = [
+  { id: "unlimited", label: "Unlimited", opsPerSec: 0, maxConcurrentStreams: 0 },
+  { id: "balanced", label: "Balanced (500 ops/s · 64 streams)", opsPerSec: 500, maxConcurrentStreams: 64 },
+  { id: "strict", label: "Strict (100 ops/s · 16 streams)", opsPerSec: 100, maxConcurrentStreams: 16 },
+] as const
+
+const EXPIRY_PRESETS = [
+  { value: "none", label: "No expiry", ms: 0 },
+  { value: "24h", label: "24 hours", ms: 86_400_000 },
+  { value: "7d", label: "7 days", ms: 7 * 86_400_000 },
+  { value: "30d", label: "30 days", ms: 30 * 86_400_000 },
+] as const
+
+const BUCKET_STEPS: Step[] = [
+  { id: "identity", label: "Identity" },
+  { id: "preset", label: "Policy preset" },
+  { id: "guardrails", label: "Guardrails" },
+  { id: "review", label: "Review" },
+]
+
+const POLICY_STEPS: Step[] = [
+  { id: "posture", label: "Posture" },
+  { id: "rules", label: "Access rules" },
+  { id: "residency", label: "Residency & traps" },
+  { id: "review", label: "Review & test" },
+]
+
+const FREEZE_STEPS: Step[] = [
+  { id: "mode", label: "Action" },
+  { id: "scope", label: "Scope & duration" },
+  { id: "confirm", label: "Confirm" },
+]
+
+function presetToSpec(opts: {
+  bucket: string
+  preset: BucketPreset
+  realmAnchorId: string
+  writerNodeAnchor: string
+  compartment: string
+  prefix: string
+}): ApiDataAclSpec | null {
+  const base: ApiDataAclSpec = {
+    id: `acl-${opts.bucket || "default"}`.slice(0, 64),
+    bucket: opts.bucket,
+    defaultDeny: true,
+    rules: [],
+    residencyTaints: [],
+    residencyRealms: [],
+    canaryBucket: false,
+    canaryPrefixes: [],
+    requireJitDekWrap: false,
+    opsPerSec: 0,
+    maxConcurrentStreams: 0,
+  }
+  switch (opts.preset) {
+    case "inherit":
+      return null
+    case "realm-rw":
+      return {
+        ...base,
+        rules: [
+          {
+            id: "realm-rw",
+            action: "allow",
+            peerKind: "realm",
+            realmId: opts.realmAnchorId,
+            ...(opts.prefix ? { keyPrefix: opts.prefix } : {}),
+            ops: ["get", "put", "list"],
+            priority: 100,
+          },
+        ],
+      }
+    case "read-only":
+      return {
+        ...base,
+        rules: [
+          ...(opts.writerNodeAnchor
+            ? [
+                {
+                  id: "writer-allow",
+                  action: "allow" as const,
+                  peerKind: "id" as const,
+                  peerId: opts.writerNodeAnchor,
+                  ...(opts.prefix ? { keyPrefix: opts.prefix } : {}),
+                  ops: ["get", "put", "list", "admin"] as ApiDataOpKind[],
+                  priority: 200,
+                },
+              ]
+            : []),
+          {
+            id: "realm-read",
+            action: "allow",
+            peerKind: "realm",
+            realmId: opts.realmAnchorId,
+            ops: ["get", "list"],
+            priority: 100,
+          },
+        ],
+      }
+    case "compartment":
+      return {
+        ...base,
+        residencyTaints: opts.compartment ? [opts.compartment] : [],
+        rules: [
+          {
+            id: "compartment-rw",
+            action: "allow",
+            peerKind: "taint",
+            taint: opts.compartment || "restricted",
+            ...(opts.prefix ? { keyPrefix: opts.prefix } : {}),
+            ops: ["get", "put", "list"],
+            priority: 150,
+          },
+        ],
+      }
+    case "canary":
+      return {
+        ...base,
+        canaryBucket: true,
+        opsPerSec: 100,
+        maxConcurrentStreams: 16,
+        rules: [],
+      }
+  }
+}
+
+/**
+ * Guided 4-step bucket registration wizard (+ post-commit host CLI handoff).
+ */
+export function RegisterBucketWizard({
+  realmId,
+  initialName = "",
+  savedKeyNode = null,
+  storageNodeCount,
+  hasRealmDefaultAcl,
+  onClose,
+  onCreated,
+  onConnectS3,
+}: {
+  realmId: string
+  initialName?: string
+  savedKeyNode?: ApiDataClusterNode | null
+  storageNodeCount: number
+  hasRealmDefaultAcl: boolean
+  onClose: () => void
+  onCreated: (bucket: ApiDataBucket) => void
+  onConnectS3: (bucketName: string) => void
+}) {
+  const g = useConsole()
+  const realm = g.realms.find((r) => r.id === realmId)
+  const realmNodes = g.nodes.filter((n) => n.realm === realmId && n.status === "active" && !n.observer)
+  const createBucket = useCreateDataBucket(realmId)
+  const createAcl = useCreateDataAcl(realmId)
+  const createFreeze = useCreateDataFreeze(realmId)
+  const openS3 = useOpenS3Session(realmId)
+  const createS3Bucket = useCreateS3BucketInSession(realmId)
+  const closeS3 = useCloseS3Session(realmId)
+  const steps = useSteps(BUCKET_STEPS.length)
+
+  const erasure = erasureProfileForNodes(storageNodeCount)
+  const [name, setName] = React.useState(initialName)
+  const [description, setDescription] = React.useState("")
+  const [resilienceNote, setResilienceNote] = React.useState(`${erasure.label} auto`)
+  const [createPhysical, setCreatePhysical] = React.useState(Boolean(savedKeyNode) && !initialName)
+  const [preset, setPreset] = React.useState<BucketPreset>("realm-rw")
+  const [writerNode, setWriterNode] = React.useState(realmNodes[0]?.anchor ?? "")
+  const [compartment, setCompartment] = React.useState(realm?.name ?? "office")
+  const [prefix, setPrefix] = React.useState("")
+  const [requireJit, setRequireJit] = React.useState(false)
+  const [initialWorm, setInitialWorm] = React.useState(false)
+  const [problem, setProblem] = React.useState<FieldProblem | null>(null)
+  const [error, setError] = React.useState("")
+  const [createdBucket, setCreatedBucket] = React.useState<ApiDataBucket | null>(null)
+  const [physicalCreated, setPhysicalCreated] = React.useState(false)
+
+  const pending = createBucket.isPending || createAcl.isPending || createFreeze.isPending || openS3.isPending || createS3Bucket.isPending || closeS3.isPending
+
+  function check(at: number): FieldProblem | null {
+    if (at === 0) {
+      const err = validateBucketName(name.trim())
+      if (err) return { field: "rb-name", message: err }
+    }
+    if (at === 2) {
+      if (prefix.trim()) {
+        const pErr = validateKeyPrefix(prefix.trim())
+        if (pErr) return { field: "rb-prefix", message: pErr }
+      }
+      if (preset === "compartment" && !compartment.trim()) {
+        return { field: "rb-comp", message: "Enter a compartment taint label." }
+      }
+    }
+    return null
+  }
+
+  async function submit() {
+    const p0 = check(0)
+    if (p0) {
+      steps.go(0)
+      return setProblem(p0)
+    }
+    const p2 = check(2)
+    if (p2) {
+      steps.go(2)
+      return setProblem(p2)
+    }
+    const bucketName = name.trim()
+    setError("")
+    try {
+      const created = await createBucket.mutateAsync({
+        name: bucketName,
+        description: description.trim() || undefined,
+        resilienceNote: resilienceNote.trim() || undefined,
+      })
+      const spec = presetToSpec({
+        bucket: bucketName,
+        preset,
+        realmAnchorId: realm?.anchorRealmId ?? "",
+        writerNodeAnchor: writerNode,
+        compartment: compartment.trim(),
+        prefix: prefix.trim(),
+      })
+      if (spec) {
+        spec.requireJitDekWrap = requireJit
+        await createAcl.mutateAsync({
+          name: `${bucketName} ACL`,
+          spec,
+        })
+      }
+      if (initialWorm) {
+        await createFreeze.mutateAsync({
+          bucket: bucketName,
+          suspect: "",
+          reason: "Initial WORM retention hold enabled at registration",
+          notAfter: null,
+        })
+      }
+      if (createPhysical && savedKeyNode) {
+        const sess = await openS3.mutateAsync({ nodeId: savedKeyNode.id })
+        try {
+          await createS3Bucket.mutateAsync({ sessionId: sess.sessionId, name: bucketName })
+          setPhysicalCreated(true)
+        } finally {
+          await closeS3.mutateAsync(sess.sessionId).catch(() => undefined)
+        }
+      }
+      g.flash(`Registered ${created.name}`)
+      setCreatedBucket(created)
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err))
+    }
+  }
+
+  if (createdBucket) {
+    const cliLines = [
+      cliCreateBucket(createdBucket.name),
+      ...(preset === "canary" ? [cliSeedLures(createdBucket.name, "corp")] : []),
+    ]
+    return (
+      <Dialog open onOpenChange={(o) => !o && onClose()}>
+        <DialogContent className={stepsDialog}>
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2">
+              <StatusDot tone="ok" className="size-2.5" />
+              <span>{createdBucket.name} registered</span>
+            </DialogTitle>
+            <DialogDescription>
+              {physicalCreated
+                ? `Physical bucket created on ${savedKeyNode?.name ?? "the storage node"} via its sealed S3 key.`
+                : "Run the command below on any storage node host to create the physical bucket shards."}
+            </DialogDescription>
+          </DialogHeader>
+          <div className="flex flex-col gap-4 py-1 text-sm">
+            <div className="flex gap-2.5 border bg-muted px-3 py-2.5 text-xs/relaxed">
+              <CheckIcon aria-hidden className="mt-0.5 size-4 shrink-0 text-primary dark:text-sidebar-primary" />
+              <span>
+                Metadata{preset !== "inherit" ? " and ACL policy" : ""}
+                {initialWorm ? " and WORM hold" : ""}
+                {physicalCreated ? " and physical S3 bucket" : ""} published.
+              </span>
+            </div>
+            {(!physicalCreated || preset === "canary") && (
+              <CopyCodeBlock
+                prompt
+                lines={
+                  physicalCreated
+                    ? [cliSeedLures(createdBucket.name, "corp")]
+                    : cliLines
+                }
+                label="Copy bucket initialization commands"
+              />
+            )}
+          </div>
+          <DialogFooter>
+            <Button
+              variant="outline"
+              onClick={() => {
+                onCreated(createdBucket)
+                onConnectS3(createdBucket.name)
+              }}
+            >
+              Connect S3 client
+            </Button>
+            <Button onClick={() => onCreated(createdBucket)}>Done</Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+    )
+  }
+
+  const presetLabels: Record<BucketPreset, string> = {
+    "realm-rw": "Realm read & write",
+    "read-only": "Read-only archive",
+    compartment: "Compartment-isolated vault",
+    canary: "Canary honeypot",
+    inherit: hasRealmDefaultAcl ? "Inherit realm default" : "No ACL (configure later)",
+  }
+
+  return (
+    <Dialog open onOpenChange={(o) => !o && onClose()}>
+      <DialogContent className={stepsDialog}>
+        <StepsForm
+          title="Register bucket"
+          description="Register metadata and publish an initial access policy in one guided flow."
+          steps={BUCKET_STEPS}
+          flow={steps}
+          check={check}
+          onSubmit={() => void submit()}
+          submitLabel="Register and publish"
+          pendingLabel="Publishing…"
+          pending={pending}
+          error={error}
+          setError={setError}
+          setProblem={setProblem}
+        >
+          {steps.at === 0 && (
+            <FieldGroup>
+              <FormField
+                id="rb-name"
+                label="Bucket name"
+                hint="Lowercase letters, digits, hyphens, dots (1–63)."
+                problem={problemOf(problem, "rb-name")}
+              >
+                {(aria) => (
+                  <Input
+                    {...aria}
+                    className="font-mono"
+                    value={name}
+                    onChange={(e) => {
+                      setName(e.target.value)
+                      setProblem(null)
+                    }}
+                    placeholder="mission-archives"
+                    autoFocus
+                  />
+                )}
+              </FormField>
+              <FormField id="rb-desc" label="Description" optional hint="Purpose or owning team.">
+                {(aria) => (
+                  <Input
+                    {...aria}
+                    value={description}
+                    onChange={(e) => setDescription(e.target.value)}
+                    placeholder="Encrypted reports and mission artifacts"
+                  />
+                )}
+              </FormField>
+              {savedKeyNode && (
+                <Field orientation="horizontal">
+                  <Checkbox
+                    id="rb-physical"
+                    checked={createPhysical}
+                    onCheckedChange={(v) => setCreatePhysical(v === true)}
+                  />
+                  <FieldContent>
+                    <FieldLabel htmlFor="rb-physical">
+                      Create physical bucket on {savedKeyNode.name} now
+                    </FieldLabel>
+                    <FieldDescription>
+                      Uses the node&apos;s sealed S3 key via an ephemeral VeilNet bridge.
+                    </FieldDescription>
+                  </FieldContent>
+                </Field>
+              )}
+              <FormField
+                id="rb-res"
+                label="Resilience note"
+                optional
+                info={{
+                  label: "About Reed-Solomon placement",
+                  text: `Anchor computes shard counts automatically from eligible storage nodes. With ${storageNodeCount} storage node${storageNodeCount === 1 ? "" : "s"} in this realm, new objects use ${erasure.label}.`,
+                }}
+                hint={`${erasure.label} auto · ${erasure.detail}`}
+                after={
+                  <div className="flex flex-wrap gap-1.5 pt-1">
+                    {[`${erasure.label} auto`, "RS(2,1) cross-zone", "WORM archival"].map((chip) => (
+                      <Button
+                        key={chip}
+                        type="button"
+                        variant="outline"
+                        size="xs"
+                        onClick={() => setResilienceNote(chip)}
+                      >
+                        {chip}
+                      </Button>
+                    ))}
+                  </div>
+                }
+              >
+                {(aria) => (
+                  <Input
+                    {...aria}
+                    value={resilienceNote}
+                    onChange={(e) => setResilienceNote(e.target.value)}
+                  />
+                )}
+              </FormField>
+            </FieldGroup>
+          )}
+
+          {steps.at === 1 && (
+            <ChoiceList
+              name="rb-preset"
+              legend="Access policy preset"
+              info={{
+                label: "About policy presets",
+                text: "Presets compile into a standard PolicyDataACL replicated to storage nodes in this realm. You can customize rules at any time.",
+              }}
+              value={preset}
+              onChange={(v) => setPreset(v as BucketPreset)}
+              choices={[
+                {
+                  value: "realm-rw",
+                  title: "Realm read & write",
+                  detail: "Default deny; allows get, put, and list for nodes in this realm.",
+                  aside: <Badge variant="secondary" className={softBadge}>Recommended</Badge>,
+                },
+                {
+                  value: "read-only",
+                  title: "Read-only archive",
+                  detail: "Default deny; realm reads freely, one writer node may upload and manage keys.",
+                },
+                {
+                  value: "compartment",
+                  title: "Compartment-isolated vault",
+                  detail: "Restricts access and shard residency to a single compartment taint.",
+                },
+                {
+                  value: "canary",
+                  title: "Canary honeypot",
+                  detail: "Flags every operation as CANARY_HIT; pairs with conflux data -seed-lures.",
+                  aside: <Badge variant="outline" className={toneBadge.bad}>Trap</Badge>,
+                },
+                {
+                  value: "inherit",
+                  title: hasRealmDefaultAcl ? "Inherit realm default" : "Configure policy later",
+                  detail: hasRealmDefaultAcl
+                    ? "Falls back to this realm's default PolicyDataACL."
+                    : "No bucket ACL published now — unprotected buckets allow all realm members.",
+                },
+              ]}
+            />
+          )}
+
+          {steps.at === 2 && (
+            <FieldGroup>
+              {preset === "read-only" && (
+                <Field>
+                  <FieldLabel htmlFor="rb-writer">Authorized writer node</FieldLabel>
+                  <NativeSelect id="rb-writer" value={writerNode} onChange={(e) => setWriterNode(e.target.value)}>
+                    {realmNodes.map((n) => (
+                      <NativeSelectOption key={n.id} value={n.anchor}>
+                        {n.name} ({short(n.anchor)})
+                      </NativeSelectOption>
+                    ))}
+                  </NativeSelect>
+                </Field>
+              )}
+              {preset === "compartment" && (
+                <FormField
+                  id="rb-comp"
+                  label="Compartment (taint)"
+                  hint="Applied to both access rule and shard residency."
+                  problem={problemOf(problem, "rb-comp")}
+                >
+                  {(aria) => (
+                    <Input
+                      {...aria}
+                      className="font-mono"
+                      value={compartment}
+                      onChange={(e) => {
+                        setCompartment(e.target.value)
+                        setProblem(null)
+                      }}
+                      placeholder="office"
+                    />
+                  )}
+                </FormField>
+              )}
+              {preset !== "inherit" && preset !== "canary" && (
+                <FormField
+                  id="rb-prefix"
+                  label="Restrict rule to key prefix"
+                  optional
+                  hint="Leave blank for whole bucket (e.g. reports/)."
+                  problem={problemOf(problem, "rb-prefix")}
+                >
+                  {(aria) => (
+                    <Input
+                      {...aria}
+                      className="font-mono"
+                      value={prefix}
+                      onChange={(e) => {
+                        setPrefix(e.target.value)
+                        setProblem(null)
+                      }}
+                      placeholder="reports/"
+                    />
+                  )}
+                </FormField>
+              )}
+              {preset !== "inherit" && (
+                <Field orientation="horizontal">
+                  <Checkbox
+                    id="rb-jit"
+                    checked={requireJit}
+                    onCheckedChange={(v) => setRequireJit(v === true)}
+                  />
+                  <FieldContent>
+                    <LabelWithInfo
+                      htmlFor="rb-jit"
+                      infoLabel="About JIT DEK wrap"
+                      info="Requires an active temporary access (JIT) grant when wrapping or rotating object data encryption keys."
+                    >
+                      Require JIT grant for DEK wrap
+                    </LabelWithInfo>
+                    <FieldDescription>Adds extra approval control for sensitive buckets.</FieldDescription>
+                  </FieldContent>
+                </Field>
+              )}
+              <Field orientation="horizontal">
+                <Checkbox
+                  id="rb-worm"
+                  checked={initialWorm}
+                  onCheckedChange={(v) => setInitialWorm(v === true)}
+                />
+                <FieldContent>
+                  <LabelWithInfo
+                    htmlFor="rb-worm"
+                    infoLabel="About initial WORM hold"
+                    info="Applies an indefinite whole-bucket WORM hold immediately, blocking puts, deletes, and key admin operations until manually lifted."
+                  >
+                    Apply whole-bucket WORM hold
+                  </LabelWithInfo>
+                  <FieldDescription>Immutable retention until an operator lifts the hold.</FieldDescription>
+                </FieldContent>
+              </Field>
+            </FieldGroup>
+          )}
+
+          {steps.at === 3 && (
+            <StepsReview
+              label="Bucket registration review"
+              onEdit={steps.go}
+              rows={[
+                ["Bucket name", name.trim() || "—", 0],
+                ["Resilience", resilienceNote.trim() || "—", 0],
+                ["Policy preset", presetLabels[preset], 1],
+                ["WORM hold", initialWorm ? "Enabled (indefinite)" : "Disabled", 2],
+              ]}
+            >
+              {preset === "inherit" && !hasRealmDefaultAcl && (
+                <div className="flex items-start gap-2 bg-muted px-3 py-2.5 text-xs">
+                  <StatusDot tone="warn" className="mt-1.5" />
+                  <span className="text-foreground/60">
+                    This realm has no default ACL policy. Until a policy is added, every verified node in {realm?.name ?? "this realm"} can read and write this bucket.
+                  </span>
+                </div>
+              )}
+            </StepsReview>
+          )}
+        </StepsForm>
+      </DialogContent>
+    </Dialog>
+  )
+}
+
+/**
+ * Guided 4-step PolicyDataACL builder supporting both bucket overrides and
+ * the realm-wide default policy (`bucket === ""`), with embedded draft simulation.
+ */
+export function DataPolicyWizard({
+  realmId,
+  bucketName,
+  existing,
+  onClose,
+}: {
+  realmId: string
+  /** Empty string edits the realm-wide default policy. */
+  bucketName: string
+  existing: ApiDataAcl | null
+  onClose: () => void
+}) {
+  const g = useConsole()
+  const realm = g.realms.find((r) => r.id === realmId)
+  const realmNodes = g.nodes.filter((n) => n.realm === realmId && n.status === "active" && !n.observer)
+  const create = useCreateDataAcl(realmId)
+  const update = useUpdateDataAcl(realmId)
+  const simulate = useSimulateDataAcl(realmId)
+  const steps = useSteps(POLICY_STEPS.length)
+
+  const isOwn = Boolean(existing && existing.bucket === bucketName)
+  const isDefault = bucketName === ""
+
+  const [defaultDeny, setDefaultDeny] = React.useState(existing?.spec.defaultDeny ?? true)
+  const [expiry, setExpiry] = React.useState("none")
+  const [rules, setRules] = React.useState<ApiDataAclRule[]>(
+    existing?.spec.rules
+      ? existing.spec.rules.map((r) => ({ ...r, ops: [...r.ops] }))
+      : [
+          {
+            id: "realm-read",
+            action: "allow",
+            peerKind: "realm",
+            realmId: realm?.anchorRealmId ?? "",
+            ops: ["get", "list"],
+            priority: 100,
+          },
+        ]
+  )
+  const [requireJit, setRequireJit] = React.useState(existing?.spec.requireJitDekWrap ?? false)
+  const [canaryBucket, setCanaryBucket] = React.useState(existing?.spec.canaryBucket ?? false)
+  const [canaryText, setCanaryText] = React.useState((existing?.spec.canaryPrefixes ?? []).join(", "))
+  const [taintsText, setTaintsText] = React.useState((existing?.spec.residencyTaints ?? []).join(", "))
+  const [throughput, setThroughput] = React.useState<string>(() => {
+    const ops = existing?.spec.opsPerSec ?? 0
+    const streams = existing?.spec.maxConcurrentStreams ?? 0
+    if (ops === 0 && streams === 0) return "unlimited"
+    if (ops === 500 && streams === 64) return "balanced"
+    if (ops === 100 && streams === 16) return "strict"
+    return "balanced"
+  })
+  const [simCaller, setSimCaller] = React.useState(realmNodes[0]?.anchor ?? "")
+  const [simOp, setSimOp] = React.useState<ApiDataOpKind>("get")
+  const [simKey, setSimKey] = React.useState("")
+  const [simTaints, setSimTaints] = React.useState("")
+  const [simResult, setSimResult] = React.useState<ApiDataSimulationResult | null>(null)
+  const [error, setError] = React.useState("")
+
+  const buildSpec = (): ApiDataAclSpec => {
+    const preset = THROUGHPUT_PRESETS.find((t) => t.id === throughput) ?? THROUGHPUT_PRESETS[0]
+    return {
+      id: existing?.spec.id && isOwn ? existing.spec.id : `acl-${bucketName || "default"}`.slice(0, 64),
+      bucket: bucketName,
+      defaultDeny,
+      rules: rules.map((r, i) => ({
+        ...r,
+        priority: (rules.length - i) * 100,
+      })),
+      residencyTaints: taintsText.split(",").map((s) => s.trim()).filter(Boolean),
+      residencyRealms: existing?.spec.residencyRealms ?? [],
+      canaryBucket,
+      canaryPrefixes: canaryText.split(",").map((s) => s.trim()).filter(Boolean),
+      requireJitDekWrap: requireJit,
+      opsPerSec: preset.opsPerSec,
+      maxConcurrentStreams: preset.maxConcurrentStreams,
+    }
+  }
+
+  const moveRule = (index: number, delta: number) => {
+    const target = index + delta
+    if (target < 0 || target >= rules.length) return
+    setRules((prev) => {
+      const next = [...prev]
+      const [item] = next.splice(index, 1)
+      next.splice(target, 0, item)
+      return next
+    })
+  }
+
+  const updateRule = (idx: number, patch: Partial<ApiDataAclRule>) => {
+    setRules((prev) => prev.map((r, i) => (i === idx ? { ...r, ...patch } : r)))
+  }
+
+  const addRule = () => {
+    setRules((prev) => [
+      ...prev,
+      {
+        id: `rule-${prev.length + 1}`,
+        action: "allow",
+        peerKind: "realm",
+        realmId: realm?.anchorRealmId ?? "",
+        ops: ["get", "list"],
+        priority: 100,
+      },
+    ])
+  }
+
+  const check = (at: number): string | null => {
+    if (at === 1) {
+      for (let i = 0; i < rules.length; i++) {
+        const r = rules[i]
+        if (r.ops.length === 0) return `Rule ${i + 1}: select at least one operation.`
+        if (r.keyPrefix) {
+          const err = validateKeyPrefix(r.keyPrefix)
+          if (err) return `Rule ${i + 1}: ${err}`
+        }
+        if (r.peerKind === "taint" && !r.taint?.trim()) return `Rule ${i + 1}: enter a compartment taint.`
+      }
+    }
+    return null
+  }
+
+  const runDraftSim = () => {
+    const callerNode = g.nodes.find((n) => n.anchor === simCaller.trim())
+    const callerRealmAnchor = callerNode ? (g.realms.find((r) => r.id === callerNode.realm)?.anchorRealmId ?? "") : ""
+    simulate.mutate(
+      {
+        bucket: bucketName || "sample-bucket",
+        callerAnchorId: simCaller.trim(),
+        callerRealmPath: callerRealmAnchor ? [callerRealmAnchor] : [],
+        callerTaints: simTaints.split(",").map((s) => s.trim()).filter(Boolean),
+        op: simOp,
+        key: simKey.trim(),
+        draftSpec: buildSpec(),
+      },
+      { onSuccess: setSimResult }
+    )
+  }
+
+  async function submit() {
+    setError("")
+    const spec = buildSpec()
+    const exp = EXPIRY_PRESETS.find((e) => e.value === expiry)
+    const notAfter = exp && exp.ms > 0 ? new Date(getNow() + exp.ms).toISOString() : null
+    try {
+      if (isOwn && existing) {
+        await update.mutateAsync({
+          aclId: existing.id,
+          body: { name: isDefault ? `${realm?.name ?? "Realm"} default ACL` : `${bucketName} ACL`, spec, notAfter },
+        })
+      } else {
+        await create.mutateAsync({
+          name: isDefault ? `${realm?.name ?? "Realm"} default ACL` : `${bucketName} ACL`,
+          spec,
+          notAfter,
+        })
+      }
+      g.flash(isDefault ? "Realm default policy published" : `Policy published for ${bucketName}`)
+      onClose()
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err))
+    }
+  }
+
+  return (
+    <Dialog open onOpenChange={(o) => !o && onClose()}>
+      <DialogContent className={stepsDialog}>
+        <StepsForm
+          title={isDefault ? "Realm default access policy" : `Access policy for ${bucketName}`}
+          description={
+            isDefault
+              ? "Applies to every bucket in this realm without a bucket-specific override."
+              : "Replicated to storage nodes and evaluated by verified overlay AnchorID."
+          }
+          steps={POLICY_STEPS}
+          flow={steps}
+          check={check}
+          onSubmit={() => void submit()}
+          submitLabel={isOwn ? "Save policy" : "Publish policy"}
+          pendingLabel="Publishing…"
+          pending={create.isPending || update.isPending}
+          error={error}
+          setError={setError}
+        >
+          {steps.at === 0 && (
+            <FieldGroup>
+              <ChoiceList
+                name="dp-posture"
+                legend="Unmatched request posture"
+                value={defaultDeny ? "deny" : "allow"}
+                onChange={(v) => setDefaultDeny(v === "deny")}
+                choices={[
+                  {
+                    value: "deny",
+                    title: "Default deny",
+                    detail: "Deny any operation not explicitly matched by an allow rule.",
+                    aside: <Badge variant="secondary" className={softBadge}>Recommended</Badge>,
+                  },
+                  {
+                    value: "allow",
+                    title: "Default allow",
+                    detail: "Allow same-realm members unless explicitly blocked by a deny rule.",
+                  },
+                ]}
+              />
+              <Field>
+                <LabelWithInfo
+                  htmlFor="dp-expiry"
+                  infoLabel="About policy expiry"
+                  info="Time-bounded policies expire automatically on storage nodes without needing manual removal."
+                >
+                  Policy expiry
+                </LabelWithInfo>
+                <NativeSelect id="dp-expiry" value={expiry} onChange={(e) => setExpiry(e.target.value)}>
+                  {EXPIRY_PRESETS.map((p) => (
+                    <NativeSelectOption key={p.value} value={p.value}>
+                      {p.label}
+                    </NativeSelectOption>
+                  ))}
+                </NativeSelect>
+              </Field>
+            </FieldGroup>
+          )}
+
+          {steps.at === 1 && (
+            <div className="flex flex-col gap-3">
+              <div className="flex items-center justify-between">
+                <span className="text-xs text-muted-foreground">
+                  Top rule has highest priority. Deny beats allow on ties.
+                </span>
+                <Button type="button" variant="outline" size="sm" onClick={addRule}>
+                  <PlusIcon data-icon="inline-start" />
+                  Add rule
+                </Button>
+              </div>
+              {rules.length === 0 ? (
+                <p className="border bg-muted px-3 py-4 text-center text-xs text-foreground/60">
+                  No rules configured. All requests use {defaultDeny ? "default deny" : "default allow"}.
+                </p>
+              ) : (
+                <div className="flex flex-col gap-3">
+                  {rules.map((r, idx) => (
+                    <div key={`${r.id}-${idx}`} className="flex flex-col gap-2.5 border p-3">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="flex items-center gap-2 font-mono text-xs text-muted-foreground">
+                          <StatusDot tone={r.action === "allow" ? "ok" : "bad"} />
+                          #{idx + 1} · {r.id}
+                        </span>
+                        <div className="flex items-center gap-1">
+                          <Tooltip>
+                            <TooltipTrigger
+                              render={
+                                <Button
+                                  type="button"
+                                  variant="ghost"
+                                  size="icon-xs"
+                                  aria-label={`Move rule ${idx + 1} up`}
+                                  disabled={idx === 0}
+                                  onClick={() => moveRule(idx, -1)}
+                                />
+                              }
+                            >
+                              <ArrowUpIcon />
+                            </TooltipTrigger>
+                            <TooltipContent>Move rule up</TooltipContent>
+                          </Tooltip>
+                          <Tooltip>
+                            <TooltipTrigger
+                              render={
+                                <Button
+                                  type="button"
+                                  variant="ghost"
+                                  size="icon-xs"
+                                  aria-label={`Move rule ${idx + 1} down`}
+                                  disabled={idx === rules.length - 1}
+                                  onClick={() => moveRule(idx, 1)}
+                                />
+                              }
+                            >
+                              <ArrowDownIcon />
+                            </TooltipTrigger>
+                            <TooltipContent>Move rule down</TooltipContent>
+                          </Tooltip>
+                          <Tooltip>
+                            <TooltipTrigger
+                              render={
+                                <Button
+                                  type="button"
+                                  variant="ghost"
+                                  size="icon-xs"
+                                  aria-label={`Remove rule ${idx + 1}`}
+                                  onClick={() => setRules((prev) => prev.filter((_, i) => i !== idx))}
+                                />
+                              }
+                            >
+                              <Trash2Icon />
+                            </TooltipTrigger>
+                            <TooltipContent>Remove rule</TooltipContent>
+                          </Tooltip>
+                        </div>
+                      </div>
+                      <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                        <NativeSelect
+                          aria-label={`Rule ${idx + 1} action`}
+                          value={r.action}
+                          onChange={(e) => updateRule(idx, { action: e.target.value as "allow" | "deny" })}
+                        >
+                          <NativeSelectOption value="allow">Allow</NativeSelectOption>
+                          <NativeSelectOption value="deny">Deny</NativeSelectOption>
+                        </NativeSelect>
+                        <NativeSelect
+                          aria-label={`Rule ${idx + 1} subject`}
+                          value={r.peerKind}
+                          onChange={(e) => {
+                            const next = e.target.value as ApiDataAclPeerKind
+                            updateRule(idx, {
+                              peerKind: next,
+                              peerId: next === "id" ? (realmNodes[0]?.anchor ?? "") : undefined,
+                              realmId: next === "realm" ? (realm?.anchorRealmId ?? "") : undefined,
+                              taint: next === "taint" ? (realm?.name ?? "") : undefined,
+                            })
+                          }}
+                        >
+                          <NativeSelectOption value="realm">Realm</NativeSelectOption>
+                          <NativeSelectOption value="id">Specific node</NativeSelectOption>
+                          <NativeSelectOption value="taint">Compartment (taint)</NativeSelectOption>
+                          <NativeSelectOption value="any">Any node</NativeSelectOption>
+                        </NativeSelect>
+                      </div>
+                      <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                        {r.peerKind === "realm" && (
+                          <NativeSelect
+                            aria-label={`Rule ${idx + 1} realm`}
+                            value={r.realmId ?? ""}
+                            onChange={(e) => updateRule(idx, { realmId: e.target.value })}
+                          >
+                            {g.realms.filter((rm) => rm.depth > 0).map((rm) => (
+                              <NativeSelectOption key={rm.id} value={rm.anchorRealmId}>
+                                {rm.name}
+                              </NativeSelectOption>
+                            ))}
+                          </NativeSelect>
+                        )}
+                        {r.peerKind === "id" && (
+                          <NativeSelect
+                            aria-label={`Rule ${idx + 1} node`}
+                            value={r.peerId ?? ""}
+                            onChange={(e) => updateRule(idx, { peerId: e.target.value })}
+                          >
+                            {realmNodes.map((n) => (
+                              <NativeSelectOption key={n.id} value={n.anchor}>
+                                {n.name}
+                              </NativeSelectOption>
+                            ))}
+                          </NativeSelect>
+                        )}
+                        {r.peerKind === "taint" && (
+                          <Input
+                            aria-label={`Rule ${idx + 1} compartment taint`}
+                            className="font-mono text-xs"
+                            value={r.taint ?? ""}
+                            onChange={(e) => updateRule(idx, { taint: e.target.value })}
+                            placeholder="office"
+                          />
+                        )}
+                        <Input
+                          aria-label={`Rule ${idx + 1} key prefix`}
+                          className="font-mono text-xs"
+                          value={r.keyPrefix ?? ""}
+                          onChange={(e) => updateRule(idx, { keyPrefix: e.target.value })}
+                          placeholder="Key prefix (optional)"
+                        />
+                      </div>
+                      <div className="flex flex-wrap gap-3 text-xs">
+                        {DATA_OPS.map((op) => (
+                          <label key={op} className="flex items-center gap-1.5">
+                            <Checkbox
+                              checked={r.ops.includes(op)}
+                              onCheckedChange={(v) => {
+                                const nextOps =
+                                  v === true
+                                    ? ([...new Set([...r.ops, op])] as ApiDataOpKind[])
+                                    : r.ops.filter((x) => x !== op)
+                                updateRule(idx, { ops: nextOps })
+                              }}
+                            />
+                            <span>{DATA_OP_LABELS[op]}</span>
+                          </label>
+                        ))}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+
+          {steps.at === 2 && (
+            <FieldGroup>
+              <Field orientation="horizontal">
+                <Checkbox
+                  id="dp-jit"
+                  checked={requireJit}
+                  onCheckedChange={(v) => setRequireJit(v === true)}
+                />
+                <FieldContent>
+                  <LabelWithInfo
+                    htmlFor="dp-jit"
+                    infoLabel="About JIT DEK wrap"
+                    info="Requires an active temporary access (JIT) grant for DEK wrap operations."
+                  >
+                    Require JIT grant for DEK wrap
+                  </LabelWithInfo>
+                </FieldContent>
+              </Field>
+              <Field orientation="horizontal">
+                <Checkbox
+                  id="dp-canary"
+                  checked={canaryBucket}
+                  onCheckedChange={(v) => setCanaryBucket(v === true)}
+                />
+                <FieldContent>
+                  <LabelWithInfo
+                    htmlFor="dp-canary"
+                    infoLabel="About canary traps"
+                    info="Any access to a canary bucket or prefix emits a CANARY_HIT event. Seed synthetic decoy files with conflux data -seed-lures."
+                  >
+                    Treat entire bucket as canary trap
+                  </LabelWithInfo>
+                </FieldContent>
+              </Field>
+              <FormField id="dp-canary-prefixes" label="Canary prefixes" optional hint="Comma-separated (e.g. canary/, traps/).">
+                {(aria) => (
+                  <Input
+                    {...aria}
+                    className="font-mono"
+                    value={canaryText}
+                    onChange={(e) => setCanaryText(e.target.value)}
+                    placeholder="canary/"
+                  />
+                )}
+              </FormField>
+              <FormField id="dp-taints" label="Shard residency compartments" optional hint="Comma-separated taint labels.">
+                {(aria) => (
+                  <Input
+                    {...aria}
+                    className="font-mono"
+                    value={taintsText}
+                    onChange={(e) => setTaintsText(e.target.value)}
+                    placeholder="office, restricted"
+                  />
+                )}
+              </FormField>
+              <Field>
+                <FieldLabel htmlFor="dp-rate">Rate &amp; stream limits</FieldLabel>
+                <NativeSelect id="dp-rate" value={throughput} onChange={(e) => setThroughput(e.target.value)}>
+                  {THROUGHPUT_PRESETS.map((t) => (
+                    <NativeSelectOption key={t.id} value={t.id}>
+                      {t.label}
+                    </NativeSelectOption>
+                  ))}
+                </NativeSelect>
+              </Field>
+            </FieldGroup>
+          )}
+
+          {steps.at === 3 && (
+            <StepsReview
+              label="Access policy review"
+              onEdit={steps.go}
+              rows={[
+                ["Target", isDefault ? "Realm default (all unprotected buckets)" : bucketName, 0],
+                ["Posture", defaultDeny ? "Default deny" : "Default allow", 0],
+                ["Rules", `${rules.length} ordered rule${rules.length === 1 ? "" : "s"}`, 1],
+                ["Canary", canaryBucket ? "Whole bucket" : canaryText.trim() || "Off", 2],
+              ]}
+            >
+              <div className="flex flex-col gap-3 border p-3 text-xs">
+                <div className="flex items-center justify-between">
+                  <span className="font-semibold">Test this draft before publishing</span>
+                  <Button type="button" variant="outline" size="xs" onClick={runDraftSim} disabled={simulate.isPending}>
+                    <PlayIcon data-icon="inline-start" />
+                    Test draft
+                  </Button>
+                </div>
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                  <NativeSelect aria-label="Simulation caller" value={simCaller} onChange={(e) => setSimCaller(e.target.value)}>
+                    {realmNodes.map((n) => (
+                      <NativeSelectOption key={n.id} value={n.anchor}>
+                        {n.name}
+                      </NativeSelectOption>
+                    ))}
+                  </NativeSelect>
+                  <NativeSelect aria-label="Simulation operation" value={simOp} onChange={(e) => setSimOp(e.target.value as ApiDataOpKind)}>
+                    {DATA_OPS.map((op) => (
+                      <NativeSelectOption key={op} value={op}>
+                        {DATA_OP_LABELS[op]}
+                      </NativeSelectOption>
+                    ))}
+                  </NativeSelect>
+                  <Input
+                    aria-label="Simulation key"
+                    className="font-mono text-xs"
+                    value={simKey}
+                    onChange={(e) => setSimKey(e.target.value)}
+                    placeholder="reports/q3.pdf"
+                  />
+                </div>
+                <Input
+                  aria-label="Simulation caller compartments"
+                  className="font-mono text-xs"
+                  value={simTaints}
+                  onChange={(e) => setSimTaints(e.target.value)}
+                  placeholder="Caller compartments (optional, e.g. office)"
+                />
+                {simulate.error && <ProblemText>{simulate.error.message}</ProblemText>}
+                {simResult && (
+                  <div className="flex flex-wrap items-center gap-2 bg-muted px-3 py-2">
+                    <StatusDot tone={simResult.redirectBucket ? "warn" : simResult.allowed ? "ok" : "bad"} />
+                    <b className="font-semibold">
+                      {simResult.redirectBucket
+                        ? `Redirected to ${simResult.redirectBucket}`
+                        : simResult.allowed
+                          ? "Allowed"
+                          : "Denied"}
+                    </b>
+                    <span className="font-mono text-foreground/60">{simResult.reason}</span>
+                    {simResult.ruleId && <span className="font-mono text-foreground/60">· {simResult.ruleId}</span>}
+                    {simResult.canaryHit && (
+                      <Badge variant="outline" className={toneBadge.bad}>
+                        Canary hit
+                      </Badge>
+                    )}
+                  </div>
+                )}
+              </div>
+            </StepsReview>
+          )}
+        </StepsForm>
+      </DialogContent>
+    </Dialog>
+  )
+}
+
+/**
+ * Guided 3-step hold/freeze wizard supporting whole-bucket WORM holds and
+ * realm-wide or bucket-scoped suspect-caller freezes with decoy redirect.
+ */
+export function DataFreezeWizard({
+  realmId,
+  buckets,
+  initialBucket,
+  canDecoy,
+  onClose,
+}: {
+  realmId: string
+  buckets: ApiDataBucket[]
+  initialBucket?: string
+  canDecoy: boolean
+  onClose: () => void
+}) {
+  const g = useConsole()
+  const create = useCreateDataFreeze(realmId)
+  const steps = useSteps(FREEZE_STEPS.length)
+  const realmNodes = g.nodes.filter((n) => n.realm === realmId && n.status === "active" && !n.observer)
+
+  const [mode, setMode] = React.useState<"worm" | "suspect">(initialBucket ? "worm" : "suspect")
+  const [bucket, setBucket] = React.useState(initialBucket ?? (buckets[0]?.name ?? ""))
+  const [suspect, setSuspect] = React.useState(realmNodes[0]?.anchor ?? "")
+  const [indefinite, setIndefinite] = React.useState(true)
+  const [ttlMinutes, setTtlMinutes] = React.useState(1440)
+  const [decoyBucket, setDecoyBucket] = React.useState("")
+  const [reason, setReason] = React.useState("")
+  const [confirmName, setConfirmName] = React.useState("")
+  const [problem, setProblem] = React.useState<FieldProblem | null>(null)
+  const [error, setError] = React.useState("")
+
+  const check = (at: number): FieldProblem | null => {
+    if (at === 1) {
+      if (mode === "worm" && !bucket) return { field: "df-bucket", message: "Select a bucket for WORM hold." }
+      if (mode === "suspect" && !suspect.trim()) return { field: "df-suspect", message: "Select a suspect caller." }
+      if (!reason.trim()) return { field: "df-reason", message: "Enter a reason or ticket reference." }
+    }
+    return null
+  }
+
+  async function submit() {
+    if (mode === "worm" && confirmName.trim() !== bucket) {
+      return setProblem({ field: "df-confirm", message: `Type ${bucket} to confirm.` })
+    }
+    setError("")
+    const notAfter =
+      mode === "worm" && indefinite
+        ? null
+        : new Date(getNow() + ttlMinutes * 60_000).toISOString()
+    try {
+      await create.mutateAsync({
+        bucket: mode === "worm" ? bucket : bucket,
+        suspect: mode === "suspect" ? suspect.trim() : "",
+        decoyBucket: mode === "suspect" && bucket && canDecoy ? decoyBucket.trim() : "",
+        reason: reason.trim(),
+        notAfter,
+      })
+      g.flash(mode === "worm" ? `WORM hold applied to ${bucket}` : "Suspect freeze applied")
+      onClose()
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err))
+    }
+  }
+
+  return (
+    <Dialog open onOpenChange={(o) => !o && onClose()}>
+      <DialogContent className={stepsDialog}>
+        <StepsForm
+          title="Apply hold or freeze"
+          description="Enforce immutable WORM retention or contain a suspect caller across storage nodes."
+          steps={FREEZE_STEPS}
+          flow={steps}
+          check={check}
+          onSubmit={() => void submit()}
+          submitLabel={mode === "worm" ? "Apply WORM hold" : "Freeze caller"}
+          pendingLabel="Applying…"
+          pending={create.isPending}
+          error={error}
+          setError={setError}
+          setProblem={setProblem}
+        >
+          {steps.at === 0 && (
+            <ChoiceList
+              name="df-mode"
+              legend="Protection type"
+              value={mode}
+              onChange={(v) => setMode(v as "worm" | "suspect")}
+              choices={[
+                {
+                  value: "worm",
+                  title: "Whole-bucket WORM hold",
+                  detail: "Blocks writes, deletes, and key admin operations for every caller until lifted.",
+                },
+                {
+                  value: "suspect",
+                  title: "Suspect-caller freeze",
+                  detail: "Isolates one AnchorID across one bucket or all buckets in this realm (max 7 days).",
+                },
+              ]}
+            />
+          )}
+
+          {steps.at === 1 && (
+            <FieldGroup>
+              <Field>
+                <FieldLabel htmlFor="df-bucket">Target bucket</FieldLabel>
+                <NativeSelect id="df-bucket" value={bucket} onChange={(e) => setBucket(e.target.value)}>
+                  {mode === "suspect" && <NativeSelectOption value="">All buckets in realm</NativeSelectOption>}
+                  {buckets.map((b) => (
+                    <NativeSelectOption key={b.id} value={b.name}>
+                      {b.name}
+                    </NativeSelectOption>
+                  ))}
+                </NativeSelect>
+              </Field>
+              {mode === "suspect" && (
+                <Field>
+                  <FieldLabel htmlFor="df-suspect">Suspect caller node</FieldLabel>
+                  <NativeSelect id="df-suspect" value={suspect} onChange={(e) => setSuspect(e.target.value)}>
+                    {realmNodes.map((n) => (
+                      <NativeSelectOption key={n.id} value={n.anchor}>
+                        {n.name} ({short(n.anchor)})
+                      </NativeSelectOption>
+                    ))}
+                  </NativeSelect>
+                </Field>
+              )}
+              {mode === "worm" && (
+                <Field orientation="horizontal">
+                  <Checkbox id="df-indef" checked={indefinite} onCheckedChange={(v) => setIndefinite(v === true)} />
+                  <FieldContent>
+                    <FieldLabel htmlFor="df-indef">Indefinite hold (until manually lifted)</FieldLabel>
+                  </FieldContent>
+                </Field>
+              )}
+              {(mode === "suspect" || !indefinite) && (
+                <Field>
+                  <FieldLabel htmlFor="df-ttl">Duration (max 7 days)</FieldLabel>
+                  <NativeSelect id="df-ttl" value={String(ttlMinutes)} onChange={(e) => setTtlMinutes(Number(e.target.value))}>
+                    {DATA_FREEZE_TTL_PRESETS.map((p) => (
+                      <NativeSelectOption key={p.minutes} value={String(p.minutes)}>
+                        {p.label}
+                      </NativeSelectOption>
+                    ))}
+                  </NativeSelect>
+                </Field>
+              )}
+              {mode === "suspect" && bucket && canDecoy && (
+                <Field>
+                  <LabelWithInfo
+                    htmlFor="df-decoy"
+                    infoLabel="About decoy redirects"
+                    info="Silently serves reads from a synthetic honeypot bucket. Populate lures with conflux data -seed-lures."
+                  >
+                    Decoy redirect bucket
+                  </LabelWithInfo>
+                  <NativeSelect id="df-decoy" value={decoyBucket} onChange={(e) => setDecoyBucket(e.target.value)}>
+                    <NativeSelectOption value="">None (block writes only)</NativeSelectOption>
+                    {buckets.filter((b) => b.name !== bucket).map((b) => (
+                      <NativeSelectOption key={b.id} value={b.name}>
+                        {b.name}
+                      </NativeSelectOption>
+                    ))}
+                  </NativeSelect>
+                </Field>
+              )}
+              <FormField id="df-reason" label="Reason" hint="Ticket or incident reference." problem={problemOf(problem, "df-reason")}>
+                {(aria) => (
+                  <Input
+                    {...aria}
+                    value={reason}
+                    onChange={(e) => {
+                      setReason(e.target.value)
+                      setProblem(null)
+                    }}
+                    placeholder="INC-2026-0412 legal preservation"
+                  />
+                )}
+              </FormField>
+            </FieldGroup>
+          )}
+
+          {steps.at === 2 && (
+            <StepsReview
+              label="Hold or freeze confirmation"
+              onEdit={steps.go}
+              rows={[
+                ["Action", mode === "worm" ? "Whole-bucket WORM hold" : "Suspect-caller freeze", 0],
+                ["Bucket", bucket || "All buckets in realm", 1],
+                ...(mode === "suspect" ? ([["Suspect", short(suspect), 1]] as [string, string, number][]) : []),
+                ["Duration", mode === "worm" && indefinite ? "Indefinite" : `${ttlMinutes} min`, 1],
+                ["Reason", reason.trim(), 1],
+              ]}
+            >
+              <ConsequenceList
+                items={
+                  mode === "worm"
+                    ? [
+                        { key: "now", when: "Now", what: `All put, delete, and key-rotation ops on ${bucket} are refused across storage nodes.` },
+                        { key: "reads", when: "Reads", what: "Authorized reads continue according to the bucket ACL policy." },
+                        { key: "undo", when: "Undo", what: "An operator must manually lift the hold from Data." },
+                      ]
+                    : [
+                        { key: "now", when: "Now", what: `Writes from ${short(suspect)} are blocked${decoyBucket ? ` and reads redirect to ${decoyBucket}` : ""}.` },
+                        { key: "auto", when: "Expiry", what: `Automatically expires after ${ttlMinutes} min.` },
+                      ]
+                }
+              />
+              {mode === "worm" && (
+                <FormField
+                  id="df-confirm"
+                  label={`Type ${bucket} to confirm`}
+                  problem={problemOf(problem, "df-confirm")}
+                >
+                  {(aria) => (
+                    <Input
+                      {...aria}
+                      className={cn("font-mono")}
+                      value={confirmName}
+                      onChange={(e) => {
+                        setConfirmName(e.target.value)
+                        setProblem(null)
+                      }}
+                      placeholder={bucket}
+                    />
+                  )}
+                </FormField>
+              )}
+            </StepsReview>
+          )}
+        </StepsForm>
+      </DialogContent>
+    </Dialog>
+  )
+}
