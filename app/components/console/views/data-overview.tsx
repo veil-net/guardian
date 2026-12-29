@@ -3,11 +3,13 @@
 import * as React from "react"
 import Link from "next/link"
 import { useRouter } from "next/navigation"
-import { PlusIcon, RefreshCwIcon, ShieldOffIcon } from "lucide-react"
+import { CheckIcon, PlugIcon, PlusIcon, ShieldOffIcon } from "lucide-react"
+import { cn } from "cn"
 
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Card } from "@/components/ui/card"
+import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select"
 import {
   Sheet,
   SheetContent,
@@ -17,22 +19,27 @@ import {
 } from "@/components/ui/sheet"
 import {
   Table,
-  TableBody,
   TableCell,
   TableHead,
   TableHeader,
   TableRow,
 } from "@/components/ui/table"
+import { TabsContent } from "@/components/ui/tabs"
 import { CopyButton } from "@/components/console/copy-button"
+import { ConnectS3Sheet } from "@/components/console/data/connect-s3-sheet"
+import { ConnectNodeS3Dialog } from "@/components/console/data/connect-node-s3-dialog"
 import { DataPager, usePager } from "@/components/console/data-pager"
-import { DataToolbar, NoMatch, TableSearch } from "@/components/console/data-toolbar"
+import { DataToolbar, NoMatch, TableRefresh, TableSearch } from "@/components/console/data-toolbar"
 import { TileStrip, type Tile } from "@/components/console/figure-tiles"
 import { RequireCredential } from "@/components/console/first-run"
-import { RequireCapability } from "@/components/console/section-disabled"
+import { InlineEdit } from "@/components/console/inline-edit"
 import { ALL_REALMS } from "@/components/console/inventory/vocabulary"
+import { SeriesChart } from "@/components/console/node-telemetry/charts"
 import {
   dataPanel,
   dataPanelBody,
+  Eyebrow,
+  FactList,
   linkText,
   Loading,
   Page,
@@ -40,33 +47,51 @@ import {
   PanelHeader,
   RowOpenButton,
   rowOpenProps,
+  Segmented,
+  softBadge,
   StatusDot,
   tableCell,
   tableHead,
   tableHeadRow,
+  TableRows,
+  UnderlineTabs,
 } from "@/components/console/primitives"
 import { RealmScope, useScopedParams } from "@/components/console/realm-scope"
+import { RequireCapability } from "@/components/console/section-disabled"
 import { EmptyState, ReadError } from "@/components/console/states"
-import { dataRealmLabel, LiftFreezeDialog } from "@/components/console/views/data-shared"
+import { CopyCodeBlock, dataRealmLabel, LiftFreezeDialog } from "@/components/console/views/data-shared"
 import { ProductPages } from "@/components/product-pages"
 import { useConsole } from "@/hooks/use-console"
-import { useDataCluster, useRealmsDataFreezes } from "@/hooks/use-data"
 import {
+  useDataBuckets,
+  useDataCluster,
+  useRealmsDataFreezes,
+  useRefreshDataOverview,
+} from "@/hooks/use-data"
+import { useNodeHistory, type HistoryRange } from "@/hooks/use-node-metrics"
+import { useSetNodeStorage } from "@/hooks/use-nodes"
+import {
+  cliS3Export,
+  cliS3Rotate,
   cliScrubDataNode,
+  cliStartS3GatewayLines,
+  cliWatchDataNode,
   formatBytes,
   isIndefiniteFreeze,
+  resolveS3Endpoint,
   type ApiDataClusterNode,
   type ApiDataFreeze,
 } from "@/lib/guardian/data"
 import { ftime, plural, short } from "@/lib/guardian/format"
 import { toneBadge } from "@/lib/guardian/tone"
-import { cn } from "cn"
 
 const parse = (sp: URLSearchParams, realm: string) => ({
   realm: sp.get("realm") ?? realm,
 })
 const hrefOf = (p: { realm: string }) =>
   p.realm && p.realm !== ALL_REALMS ? `/data?realm=${encodeURIComponent(p.realm)}` : "/data"
+
+type FreezeScopeFilter = "all" | "worm" | "suspect"
 
 export function DataOverviewView() {
   const g = useConsole()
@@ -90,9 +115,13 @@ function DataOverview() {
   const [, , scope] = useScopedParams(parse, hrefOf)
   const realmId = scope === ALL_REALMS ? "all" : scope
   const cluster = useDataCluster(realmId, g.can.dataRead)
-  const [selectedNode, setSelectedNode] = React.useState<ApiDataClusterNode | null>(null)
+  const [selectedNodeId, setSelectedNodeId] = React.useState<string | null>(null)
   const [lifting, setLifting] = React.useState<ApiDataFreeze | null>(null)
+  const [connectOpen, setConnectOpen] = React.useState(false)
+  const [connectNodeId, setConnectNodeId] = React.useState<string | null>(null)
+  const [manageKeyNode, setManageKeyNode] = React.useState<ApiDataClusterNode | null>(null)
   const [nodeQuery, setNodeQuery] = React.useState("")
+  const [zoneFilter, setZoneFilter] = React.useState("all")
 
   const realmLabel = (id: string) => dataRealmLabel(g.realms, g.realmLabel, id)
 
@@ -103,23 +132,52 @@ function DataOverview() {
     g.realms.find((r) => r.depth > 0 && g.canOperateRealm(r.id)) ??
     g.realms.find((r) => g.canOperateRealm(r.id))
 
-  const freezeRealmIds =
-    realmId === "all" ? g.realms.map((r) => r.id) : [realmId]
+  const activeRealmForBuckets = realmId !== "all" ? realmId : commissionRealm?.id ?? g.realms[0]?.id ?? ""
+  const bucketsQuery = useDataBuckets(activeRealmForBuckets, g.can.dataRead && Boolean(activeRealmForBuckets))
+
+  const freezeRealmIds = realmId === "all" ? g.realms.map((r) => r.id) : [realmId]
   const freezesQuery = useRealmsDataFreezes(freezeRealmIds, g.can.dataRead)
+  const refresh = useRefreshDataOverview(realmId, freezeRealmIds)
 
   const d = cluster.data
-  const q = nodeQuery.trim().toLowerCase()
   const list = d?.nodes ?? []
-  const filteredNodes = q
-    ? list.filter((n) => [n.name, n.dataZone ?? "", n.dataS3Endpoint ?? "", realmLabel(n.realmId)].join(" ").toLowerCase().includes(q))
-    : list
-  const { pageRows: nodeRows, pager: nodePager } = usePager(filteredNodes, 10, `${realmId}|${nodeQuery.trim()}`)
+  const selectedNode = selectedNodeId ? (list.find((n) => n.id === selectedNodeId) ?? null) : null
+  const zones = [...new Set(list.map((n) => n.dataZone || "unassigned"))].sort()
+  const q = nodeQuery.trim().toLowerCase()
+  const filteredNodes = list.filter((n) => {
+    if (zoneFilter !== "all" && (n.dataZone || "unassigned") !== zoneFilter) return false
+    if (q) {
+      const hay = [
+        n.name,
+        n.dataZone ?? "",
+        n.dataS3Endpoint ?? "",
+        n.overlayIpv6 ?? "",
+        n.address ?? "",
+        realmLabel(n.realmId),
+      ]
+        .join(" ")
+        .toLowerCase()
+      if (!hay.includes(q)) return false
+    }
+    return true
+  })
+  const { pageRows: nodeRows, pager: nodePager } = usePager(filteredNodes, 10, `${realmId}|${zoneFilter}|${q}`)
+
   const promOk = d?.prometheus === "ok"
+  const hasNodes = (d?.dataNodes ?? 0) > 0
+  const hasS3Hint = list.some((n) => Boolean(n.dataS3Endpoint))
+  const hasBuckets = (d?.buckets ?? 0) > 0
+  const showSetupGuide = !cluster.isPending && !cluster.error && (!hasNodes || !hasS3Hint || !hasBuckets)
+
   const tiles: Tile[] = [
     {
       key: "nodes",
       area: "Cluster",
       label: "Storage nodes",
+      info: {
+        label: "About storage nodes",
+        text: "Nodes commissioned with the storage role participate in Reed-Solomon shard placement across zones.",
+      },
       state: cluster.error ? { error: cluster.error.message } : cluster.isPending ? "loading" : "ready",
       figure: d?.dataNodes ?? 0,
       context: d ? `across ${plural(d.zones.length, "zone")}` : "Loading cluster",
@@ -136,7 +194,7 @@ function DataOverview() {
       label: "Registered",
       state: cluster.error ? { error: cluster.error.message } : cluster.isPending ? "loading" : "ready",
       figure: d?.buckets ?? 0,
-      context: d ? `${plural(d.wormBuckets, "WORM locked")} · ${plural(d.activeFreezes, "freeze")}` : "",
+      context: d ? `${d.wormBuckets} WORM-locked · ${plural(d.activeFreezes, "freeze")}` : "",
       counts: [
         { key: "worm", tone: (d?.wormBuckets ?? 0) > 0 ? "ok" : "muted", n: d?.wormBuckets ?? 0, word: "WORM" },
         { key: "freezes", tone: (d?.activeFreezes ?? 0) > 0 ? "warn" : "muted", n: d?.activeFreezes ?? 0, word: "freezes" },
@@ -150,7 +208,9 @@ function DataOverview() {
       state: cluster.error ? { error: cluster.error.message } : cluster.isPending ? "loading" : "ready",
       figure: promOk ? formatBytes(d?.metrics.storedBytes) : "—",
       context: promOk
-        ? `${(d?.metrics.objects ?? 0).toLocaleString()} objects · ${(d?.metrics.shards ?? 0).toLocaleString()} shards`
+        ? d?.metrics.availableBytes !== null && d?.metrics.availableBytes !== undefined
+          ? `${formatBytes(d.metrics.availableBytes)} available · ${(d?.metrics.objects ?? 0).toLocaleString()} objects`
+          : `${(d?.metrics.objects ?? 0).toLocaleString()} objects · ${(d?.metrics.shards ?? 0).toLocaleString()} shards`
         : d?.prometheus === "none"
           ? "Prometheus not configured"
           : "Prometheus unavailable",
@@ -167,7 +227,7 @@ function DataOverview() {
       label: "Last 24 h",
       state: cluster.error ? { error: cluster.error.message } : cluster.isPending ? "loading" : "ready",
       figure: d?.events24h.ops ?? 0,
-      context: d ? `${plural(d.events24h.refused, "refused")} · ${plural(d.events24h.bitrot, "bitrot")}` : "",
+      context: d ? `${plural(d.events24h.refused, "refused")} · ${plural(d.events24h.bitrot, "bitrot event")}` : "",
       counts: [
         { key: "canary", tone: (d?.events24h.canaryHits ?? 0) > 0 ? "bad" : "muted", n: d?.events24h.canaryHits ?? 0, word: "canary" },
         { key: "bitrot", tone: (d?.events24h.bitrot ?? 0) > 0 ? "warn" : "muted", n: d?.events24h.bitrot ?? 0, word: "bitrot" },
@@ -180,19 +240,22 @@ function DataOverview() {
     <Page>
       <PageHeader
         title="Data"
-        description="Encrypted object storage nodes, buckets, access policies, and active holds."
+        description="Encrypted object storage nodes, S3 endpoints, buckets, and access policies."
+        info={{
+          label: "About VeilNet Data",
+          text: "Guardian manages bucket metadata, ACL policies, WORM holds, and endpoint hints. S3 SigV4 keys and object payloads stay strictly on storage node hosts.",
+        }}
         scope={<RealmScope place="page" />}
       >
         <Button
           variant="outline"
           onClick={() => {
-            void cluster.refetch()
-            void freezesQuery.refetchAll()
+            setConnectNodeId(list[0]?.id ?? null)
+            setConnectOpen(true)
           }}
-          disabled={cluster.isFetching}
         >
-          <RefreshCwIcon data-icon="inline-start" className={cn(cluster.isFetching && "animate-spin")} />
-          Refresh
+          <PlugIcon data-icon="inline-start" />
+          Connect S3 client
         </Button>
         {g.can.commission && commissionRealm && (
           <Button onClick={() => g.openModal({ kind: "commission-data", realmId: commissionRealm.id })}>
@@ -204,6 +267,28 @@ function DataOverview() {
 
       <ProductPages product="data" />
 
+      {showSetupGuide && (
+        <StorageSetupChecklist
+          hasNodes={hasNodes}
+          hasS3Hint={hasS3Hint}
+          hasBuckets={hasBuckets}
+          onCommission={
+            g.can.commission && commissionRealm
+              ? () => g.openModal({ kind: "commission-data", realmId: commissionRealm.id })
+              : undefined
+          }
+          onConfigureEndpoint={() => {
+            const firstUnset = list.find((n) => !n.dataS3Endpoint) ?? list[0]
+            if (firstUnset) setSelectedNodeId(firstUnset.id)
+          }}
+          bucketsHref={realmId === "all" ? "/data/buckets" : `/data/buckets?realm=${encodeURIComponent(realmId)}`}
+          onConnect={() => {
+            setConnectNodeId(list[0]?.id ?? null)
+            setConnectOpen(true)
+          }}
+        />
+      )}
+
       {cluster.error ? (
         <ReadError title="Could not load storage cluster" error={cluster.error} retry={cluster} />
       ) : (
@@ -213,97 +298,173 @@ function DataOverview() {
       <Card className={cn("min-h-70 gap-0 p-0", dataPanel)}>
         <PanelHeader
           title="Storage nodes"
-          meta="Nodes commissioned with the data-node role hint."
+          meta="Overlay IPv6 and IPv4 S3 endpoints resolve automatically from each node's AnchorID and static address."
         />
         <DataToolbar>
           <TableSearch
             value={nodeQuery}
             onChange={setNodeQuery}
-            placeholder="Node, realm, zone or endpoint"
+            placeholder="Node, zone, endpoint or IPv6"
             label="Search storage nodes"
           />
-          {nodeQuery.trim() && (
-            <Button variant="ghost" size="sm" onClick={() => setNodeQuery("")}>
+          {zones.length > 1 && (
+            <NativeSelect
+              size="sm"
+              aria-label="Filter by zone"
+              value={zoneFilter}
+              onChange={(e) => setZoneFilter(e.target.value)}
+            >
+              <NativeSelectOption value="all">All zones</NativeSelectOption>
+              {zones.map((z) => (
+                <NativeSelectOption key={z} value={z}>
+                  {z}
+                </NativeSelectOption>
+              ))}
+            </NativeSelect>
+          )}
+          {(q || zoneFilter !== "all") && (
+            <Button
+              variant="ghost"
+              size="sm"
+              onClick={() => {
+                setNodeQuery("")
+                setZoneFilter("all")
+              }}
+            >
               Clear filters
             </Button>
           )}
+          <TableRefresh refresh={refresh} label="Refresh storage overview" />
         </DataToolbar>
         <div className={cn("flex-1", dataPanelBody)}>
-        {cluster.isPending ? (
-          <div className="p-6">
-            <Loading label="Loading storage nodes" />
-          </div>
-        ) : (d?.nodes ?? []).length === 0 ? (
-          <EmptyState title="No storage nodes commissioned">
-            Commission a genesis, member, or gateway node with the Storage node option enabled.
-          </EmptyState>
-        ) : filteredNodes.length === 0 ? (
-          <NoMatch onClear={() => setNodeQuery("")}>No storage nodes match.</NoMatch>
-        ) : (
-          <>
-            <ul aria-label="Storage nodes" className="divide-y md:hidden">
-              {nodeRows.map((n) => (
-                <li key={n.id}>
-                  <button
-                    type="button"
-                    onClick={() => setSelectedNode(n)}
-                    className="flex min-h-14 w-full flex-col gap-1 px-4 py-3 text-left outline-none active:bg-muted focus-visible:bg-muted"
-                  >
-                    <span className="flex items-center gap-2">
-                      <StatusDot tone={n.status === "active" ? "ok" : "muted"} />
-                      <span className="truncate font-medium">
-                        <span className="sr-only">Open </span>
-                        {n.name}
-                      </span>
-                      <span className="ml-auto text-xs text-muted-foreground capitalize">{n.status}</span>
-                    </span>
-                    <span className="truncate font-mono text-xs text-muted-foreground">
-                      {realmLabel(n.realmId)} · {n.dataZone ?? "Unassigned"}
-                      {n.dataS3Endpoint ? ` · ${n.dataS3Endpoint}` : ""}
-                    </span>
-                  </button>
-                </li>
-              ))}
-            </ul>
-            <Table className="max-md:hidden">
-              <TableHeader>
-                <TableRow className={tableHeadRow}>
-                  <TableHead className={tableHead}>Node</TableHead>
-                  <TableHead className={tableHead}>Realm</TableHead>
-                  <TableHead className={tableHead}>Zone</TableHead>
-                  <TableHead className={tableHead}>S3 endpoint hint</TableHead>
-                  <TableHead className={tableHead}>Status</TableHead>
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {nodeRows.map((n) => (
-                  <TableRow
-                    key={n.id}
-                    {...rowOpenProps(() => setSelectedNode(n))}
-                  >
-                    <TableCell className={tableCell}>
-                      <RowOpenButton
-                        name={n.name}
-                        onOpen={() => setSelectedNode(n)}
-                        className={cn(linkText, "font-medium")}
+          {cluster.error ? (
+            <EmptyState title="Storage nodes unavailable">
+              Retry the cluster read above once the storage control API responds.
+            </EmptyState>
+          ) : cluster.isPending ? (
+            <div className="p-6">
+              <Loading label="Loading storage nodes" />
+            </div>
+          ) : list.length === 0 ? (
+            <EmptyState title="No storage nodes commissioned">
+              Commission a storage node to enable erasure-coded buckets and S3 gateway access.
+            </EmptyState>
+          ) : filteredNodes.length === 0 ? (
+            <NoMatch
+              onClear={() => {
+                setNodeQuery("")
+                setZoneFilter("all")
+              }}
+            >
+              No storage nodes match.
+            </NoMatch>
+          ) : (
+            <>
+              <ul aria-label="Storage nodes" className="divide-y md:hidden">
+                {nodeRows.map((n) => {
+                  const ep = resolveS3Endpoint(n.dataS3Endpoint, n.overlayIpv6, n.address)
+                  return (
+                    <li key={n.id}>
+                      <button
+                        type="button"
+                        onClick={() => setSelectedNodeId(n.id)}
+                        className="flex min-h-14 w-full flex-col gap-1 px-4 py-3 text-left outline-none active:bg-muted focus-visible:bg-muted"
                       >
-                        {n.name}
-                      </RowOpenButton>
-                    </TableCell>
-                    <TableCell className={tableCell}>{realmLabel(n.realmId)}</TableCell>
-                    <TableCell className={tableCell}>{n.dataZone ?? "—"}</TableCell>
-                    <TableCell className={cn(tableCell, "font-mono text-xs")}>
-                      {n.dataS3Endpoint ?? "—"}
-                    </TableCell>
-                    <TableCell className={tableCell}>
-                      <span className="inline-flex items-center gap-2"><StatusDot tone={n.status === "active" ? "ok" : "muted"} /><span className="capitalize">{n.status}</span></span>
-                    </TableCell>
+                        <span className="flex items-center gap-2">
+                          <StatusDot tone={n.status === "active" ? "ok" : "muted"} />
+                          <span className="truncate font-medium">
+                            <span className="sr-only">Open </span>
+                            {n.name}
+                          </span>
+                          {n.hasSavedS3Credentials && (
+                            <Badge variant="secondary" className={softBadge}>
+                              Key saved
+                            </Badge>
+                          )}
+                          <span className="ml-auto text-xs text-muted-foreground capitalize">{n.status}</span>
+                        </span>
+                        <span className="truncate font-mono text-xs text-muted-foreground">
+                          {realmLabel(n.realmId)} · {n.dataZone ?? "Unassigned"}
+                          {n.dataMaxSize ? ` · ${n.dataMaxSize}` : ""} ·{" "}
+                          {ep.configured ? (ep.directUrl ?? ep.overlayUrl ?? n.dataS3Endpoint) : "No S3 hint"}
+                        </span>
+                      </button>
+                    </li>
+                  )
+                })}
+              </ul>
+              <Table className="max-md:hidden">
+                <TableHeader>
+                  <TableRow className={tableHeadRow}>
+                    <TableHead className={tableHead}>Node</TableHead>
+                    <TableHead className={tableHead}>Realm</TableHead>
+                    <TableHead className={tableHead}>Zone</TableHead>
+                    <TableHead className={tableHead}>S3 endpoint</TableHead>
+                    <TableHead className={tableHead}>S3 key</TableHead>
+                    <TableHead className={tableHead}>Status</TableHead>
                   </TableRow>
-                ))}
-              </TableBody>
-            </Table>
-          </>
-        )}
+                </TableHeader>
+                <TableRows animateKey={`${realmId}|${zoneFilter}|${nodePager.page}|${nodePager.size}`}>
+                  {nodeRows.map((n) => {
+                    const ep = resolveS3Endpoint(n.dataS3Endpoint, n.overlayIpv6, n.address)
+                    return (
+                      <TableRow key={n.id} {...rowOpenProps(() => setSelectedNodeId(n.id))}>
+                        <TableCell className={tableCell}>
+                          <RowOpenButton
+                            name={n.name}
+                            onOpen={() => setSelectedNodeId(n.id)}
+                            className={cn(linkText, "font-medium")}
+                          >
+                            {n.name}
+                          </RowOpenButton>
+                        </TableCell>
+                        <TableCell className={tableCell}>{realmLabel(n.realmId)}</TableCell>
+                        <TableCell className={tableCell}>
+                          <div className="flex flex-col">
+                            <span>{n.dataZone ?? "—"}</span>
+                            {n.dataMaxSize && (
+                              <span className="font-mono text-xs text-muted-foreground">{n.dataMaxSize}</span>
+                            )}
+                          </div>
+                        </TableCell>
+                        <TableCell className={tableCell}>
+                          {ep.configured ? (
+                            <div className="flex flex-col">
+                              <span className="font-mono text-xs">
+                                {ep.mode === "host" ? ep.directUrl : (ep.overlayUrl ?? n.dataS3Endpoint)}
+                              </span>
+                              {ep.overlayIpv4Url && ep.mode === "overlay" && (
+                                <span className="font-mono text-xs text-muted-foreground">
+                                  {ep.overlayIpv4Url}
+                                </span>
+                              )}
+                            </div>
+                          ) : (
+                            <span className="text-xs text-muted-foreground">Not configured</span>
+                          )}
+                        </TableCell>
+                        <TableCell className={tableCell}>
+                          {n.hasSavedS3Credentials ? (
+                            <Badge variant="secondary" className={softBadge}>
+                              Key saved
+                            </Badge>
+                          ) : (
+                            <span className="text-xs text-muted-foreground">—</span>
+                          )}
+                        </TableCell>
+                        <TableCell className={tableCell}>
+                          <span className="inline-flex items-center gap-2">
+                            <StatusDot tone={n.status === "active" ? "ok" : "muted"} />
+                            <span className="capitalize">{n.status}</span>
+                          </span>
+                        </TableCell>
+                      </TableRow>
+                    )
+                  })}
+                </TableRows>
+              </Table>
+            </>
+          )}
         </div>
         {!cluster.error && !cluster.isPending && filteredNodes.length > 0 && <DataPager pager={nodePager} />}
       </Card>
@@ -314,71 +475,429 @@ function DataOverview() {
         pending={freezesQuery.isPending}
         error={freezesQuery.error}
         refetchAll={freezesQuery.refetchAll}
+        refresh={refresh}
         realmLabel={realmLabel}
         onLift={setLifting}
       />
 
-      <Sheet open={!!selectedNode} onOpenChange={(o) => !o && setSelectedNode(null)}>
-        <SheetContent className="sm:max-w-md">
-          {selectedNode && (
-            <>
-              <SheetHeader>
-                <SheetTitle>{selectedNode.name}</SheetTitle>
-                <SheetDescription>
-                  Storage node in {realmLabel(selectedNode.realmId)}
-                </SheetDescription>
-              </SheetHeader>
-              <div className="flex flex-col gap-5 px-4 pb-6 text-sm">
-                <dl className="grid grid-cols-[7rem_1fr] gap-y-2.5">
-                  <dt className="text-muted-foreground">Status</dt>
-                  <dd>
-                    <span className="inline-flex items-center gap-2"><StatusDot tone={selectedNode.status === "active" ? "ok" : "muted"} /><span className="capitalize">{selectedNode.status}</span></span>
-                  </dd>
-                  <dt className="text-muted-foreground">Zone</dt>
-                  <dd>{selectedNode.dataZone ?? "Unassigned"}</dd>
-                  <dt className="text-muted-foreground">S3 hint</dt>
-                  <dd className="font-mono text-xs">{selectedNode.dataS3Endpoint ?? "—"}</dd>
-                  <dt className="text-muted-foreground">Anchor ID</dt>
-                  <dd className="flex items-center gap-1.5 font-mono text-xs">
-                    <span>{short(selectedNode.anchorId)}</span>
-                    <CopyButton value={selectedNode.anchorId} label="Copy Anchor ID" />
-                  </dd>
-                </dl>
+      <StorageNodeSheet
+        node={selectedNode}
+        realmLabel={realmLabel}
+        onClose={() => setSelectedNodeId(null)}
+        onConnectS3={(n) => {
+          setConnectNodeId(n.id)
+          setConnectOpen(true)
+        }}
+        onManageKey={(n) => setManageKeyNode(n)}
+      />
 
-                <div className="flex flex-col gap-2 border-t pt-4">
-                  <h3 className="font-medium">Local maintenance</h3>
-                  <p className="text-muted-foreground text-xs">
-                    Shard scrubbing runs on the storage node host via Conflux CLI.
-                  </p>
-                  <div className="flex items-center justify-between gap-2 rounded-md border bg-muted/40 px-3 py-2 font-mono text-xs">
-                    <span className="truncate">{cliScrubDataNode()}</span>
-                    <CopyButton value={cliScrubDataNode()} label="Copy scrub command" />
-                  </div>
-                </div>
-
-                {g.caps.network && (
-                  <div className="flex items-center gap-2 border-t pt-4">
-                    <Link
-                      href={`/network/telemetry?realm=${encodeURIComponent(selectedNode.realmId)}`}
-                      className={cn(linkText, "text-sm")}
-                    >
-                      Open node telemetry
-                    </Link>
-                  </div>
-                )}
-              </div>
-            </>
-          )}
-        </SheetContent>
-      </Sheet>
-
-      {lifting && (
-        <LiftFreezeDialog
-          freeze={lifting}
-          onClose={() => setLifting(null)}
+      {manageKeyNode && (
+        <ConnectNodeS3Dialog
+          realmId={manageKeyNode.realmId}
+          node={manageKeyNode}
+          onConnected={() => setManageKeyNode(null)}
+          onCleared={() => setManageKeyNode(null)}
+          onClose={() => setManageKeyNode(null)}
         />
       )}
+
+      <ConnectS3Sheet
+        open={connectOpen}
+        onOpenChange={setConnectOpen}
+        nodes={list}
+        buckets={bucketsQuery.data ?? []}
+        initialNodeId={connectNodeId}
+        realmLabel={realmLabel}
+      />
+
+      {lifting && <LiftFreezeDialog freeze={lifting} onClose={() => setLifting(null)} />}
     </Page>
+  )
+}
+
+function StorageSetupChecklist({
+  hasNodes,
+  hasS3Hint,
+  hasBuckets,
+  onCommission,
+  onConfigureEndpoint,
+  bucketsHref,
+  onConnect,
+}: {
+  hasNodes: boolean
+  hasS3Hint: boolean
+  hasBuckets: boolean
+  onCommission?: () => void
+  onConfigureEndpoint: () => void
+  bucketsHref: string
+  onConnect: () => void
+}) {
+  const steps = [
+    {
+      key: "node",
+      done: hasNodes,
+      title: "1. Storage node",
+      detail: hasNodes ? "Commissioned" : "Commission a data node",
+      action: !hasNodes && onCommission ? (
+        <Button size="xs" onClick={onCommission}>
+          Commission
+        </Button>
+      ) : null,
+    },
+    {
+      key: "s3",
+      done: hasS3Hint,
+      title: "2. S3 listener",
+      detail: hasS3Hint ? "Endpoint hint recorded" : "Set overlay:9000 or host IP",
+      action: hasNodes && !hasS3Hint ? (
+        <Button size="xs" variant="outline" onClick={onConfigureEndpoint}>
+          Set endpoint
+        </Button>
+      ) : null,
+    },
+    {
+      key: "bucket",
+      done: hasBuckets,
+      title: "3. Bucket & policy",
+      detail: hasBuckets ? "Registered" : "Register bucket and ACL",
+      action: !hasBuckets ? (
+        <Link href={bucketsHref} className={cn(linkText, "text-xs font-medium")}>
+          Open buckets
+        </Link>
+      ) : null,
+    },
+    {
+      key: "client",
+      done: false,
+      title: "4. Connect S3 client",
+      detail: "Copy AWS CLI, rclone, or SDK config",
+      action: (
+        <Button size="xs" variant="outline" onClick={onConnect}>
+          Connect guide
+        </Button>
+      ),
+    },
+  ]
+
+  return (
+    <Card className="gap-0 py-0">
+      <PanelHeader
+        title="Storage setup guide"
+        meta="Four steps to stand up encrypted S3 access without storing credentials in Guardian."
+      />
+      <div className="grid grid-cols-1 divide-y sm:grid-cols-2 sm:divide-y-0 lg:grid-cols-4 lg:divide-x">
+        {steps.map((s) => (
+          <div key={s.key} className="flex items-start justify-between gap-3 px-4 py-3 text-xs">
+            <div className="flex min-w-0 flex-col gap-0.5">
+              <span className="flex items-center gap-1.5 font-medium">
+                {s.done ? (
+                  <CheckIcon aria-hidden className="size-3.5 shrink-0 text-primary dark:text-sidebar-primary" />
+                ) : (
+                  <StatusDot tone="muted" />
+                )}
+                <span>{s.title}</span>
+              </span>
+              <span className="text-muted-foreground">{s.detail}</span>
+            </div>
+            {s.action && <span className="shrink-0">{s.action}</span>}
+          </div>
+        ))}
+      </div>
+    </Card>
+  )
+}
+
+function StorageNodeSheet({
+  node,
+  realmLabel,
+  onClose,
+  onConnectS3,
+  onManageKey,
+}: {
+  node: ApiDataClusterNode | null
+  realmLabel: (id: string) => string
+  onClose: () => void
+  onConnectS3: (node: ApiDataClusterNode) => void
+  onManageKey: (node: ApiDataClusterNode) => void
+}) {
+  const g = useConsole()
+  const [tab, setTab] = React.useState<"overview" | "telemetry" | "commands">("overview")
+  const [range, setRange] = React.useState<HistoryRange>("1h")
+  const setStorage = useSetNodeStorage()
+  const history = useNodeHistory(node?.realmId ?? "", node?.id ?? "", range, {
+    enabled: Boolean(node) && tab === "telemetry",
+    poll: g.live,
+  })
+
+  if (!node) return null
+  const ep = resolveS3Endpoint(node.dataS3Endpoint, node.overlayIpv6, node.address)
+  const canEdit = g.can.dataWrite && g.canOperateRealm(node.realmId) && node.status === "active"
+  const startLines = cliStartS3GatewayLines({
+    zone: node.dataZone,
+    s3Listen: node.dataS3Endpoint ?? "overlay:9000",
+    maxSize: node.dataMaxSize,
+    genesis: node.role === "genesis",
+  })
+  const dataCharts = (history.data?.charts ?? []).filter((c) => c.group === "Data")
+  const drawnCharts = dataCharts.filter((c) => c.series.some((s) => s.points.length > 0))
+  const emptyCharts = dataCharts.filter((c) => !c.series.some((s) => s.points.length > 0))
+
+  return (
+    <Sheet open onOpenChange={(o) => !o && onClose()}>
+      <SheetContent className="overflow-y-auto data-[side=right]:w-full data-[side=right]:sm:max-w-2xl">
+        <SheetHeader>
+          <SheetTitle className="flex flex-wrap items-center gap-2">
+            <span className="font-mono">{node.name}</span>
+            <Badge variant="secondary" className={softBadge}>
+              Storage node
+            </Badge>
+          </SheetTitle>
+          <SheetDescription>
+            {realmLabel(node.realmId)} · {node.status === "active" ? "Active" : node.status}
+          </SheetDescription>
+        </SheetHeader>
+
+        <UnderlineTabs
+          label="Storage node details"
+          value={tab}
+          onValueChange={setTab}
+          className="px-4"
+          items={[
+            { value: "overview", label: "Overview" },
+            { value: "telemetry", label: "Storage telemetry" },
+            { value: "commands", label: "Host commands" },
+          ]}
+          panels={
+            <div className="px-4 pt-4 pb-8 text-sm">
+              <TabsContent value="overview" className="mt-0 flex flex-col gap-5">
+                <FactList
+                  ruled
+                  wrap
+                  keyClassName="w-36"
+                  facts={[
+                    {
+                      k: "Status",
+                      v: (
+                        <span className="inline-flex items-center gap-2">
+                          <StatusDot tone={node.status === "active" ? "ok" : "muted"} />
+                          <span className="capitalize">{node.status}</span>
+                        </span>
+                      ),
+                    },
+                    {
+                      k: "Zone",
+                      v: (
+                        <InlineEdit
+                          label="zone"
+                          value={node.dataZone ?? ""}
+                          canEdit={canEdit}
+                          maxLength={64}
+                          onSave={async (next) => {
+                            await setStorage.mutateAsync({
+                              node: { id: node.id, realm: node.realmId },
+                              dataZone: next.trim() || null,
+                            })
+                            g.flash("Storage zone updated")
+                          }}
+                        >
+                          <span>{node.dataZone ?? "Unassigned"}</span>
+                        </InlineEdit>
+                      ),
+                    },
+                    {
+                      k: "Storage quota hint",
+                      v: (
+                        <InlineEdit
+                          label="storage quota hint"
+                          value={node.dataMaxSize ?? ""}
+                          canEdit={canEdit}
+                          maxLength={32}
+                          onSave={async (next) => {
+                            await setStorage.mutateAsync({
+                              node: { id: node.id, realm: node.realmId },
+                              dataMaxSize: next.trim() || null,
+                            })
+                            g.flash("Storage quota hint updated")
+                          }}
+                        >
+                          <span className="font-mono">{node.dataMaxSize ?? "Unbounded (free disk)"}</span>
+                        </InlineEdit>
+                      ),
+                    },
+                    {
+                      k: "S3 endpoint hint",
+                      v: (
+                        <InlineEdit
+                          label="S3 endpoint hint"
+                          value={node.dataS3Endpoint ?? ""}
+                          canEdit={canEdit}
+                          maxLength={128}
+                          onSave={async (next) => {
+                            await setStorage.mutateAsync({
+                              node: { id: node.id, realm: node.realmId },
+                              dataS3Endpoint: next.trim() || null,
+                            })
+                            g.flash("S3 endpoint hint updated")
+                          }}
+                        >
+                          <span>{node.dataS3Endpoint ?? "Not configured"}</span>
+                        </InlineEdit>
+                      ),
+                    },
+                    {
+                      k: "Resolved S3 URL",
+                      v: (
+                        <span className="flex items-center gap-1.5">
+                          <span className="min-w-0 flex-1 wrap-anywhere">
+                            {ep.mode === "host" ? ep.directUrl : (ep.overlayUrl ?? ep.loopbackUrl)}
+                          </span>
+                          <CopyButton
+                            value={ep.mode === "host" ? (ep.directUrl ?? ep.loopbackUrl) : (ep.overlayUrl ?? ep.loopbackUrl)}
+                            label="Copy S3 endpoint URL"
+                          />
+                        </span>
+                      ),
+                    },
+                    ...(ep.overlayIpv4Url
+                      ? [
+                          {
+                            k: "Overlay IPv4 URL",
+                            v: (
+                              <span className="flex items-center gap-1.5">
+                                <span className="min-w-0 flex-1 wrap-anywhere">{ep.overlayIpv4Url}</span>
+                                <CopyButton value={ep.overlayIpv4Url} label="Copy overlay IPv4 S3 URL" />
+                              </span>
+                            ),
+                          },
+                        ]
+                      : []),
+                    {
+                      k: "Overlay IPv6",
+                      v: node.overlayIpv6 ? (
+                        <span className="flex items-center gap-1.5">
+                          <span className="min-w-0 flex-1 wrap-anywhere">{node.overlayIpv6}</span>
+                          <CopyButton value={node.overlayIpv6} label="Copy overlay IPv6" />
+                        </span>
+                      ) : (
+                        "—"
+                      ),
+                    },
+                    {
+                      k: "Saved S3 key",
+                      v: node.hasSavedS3Credentials ? (
+                        <span className="inline-flex items-center gap-2">
+                          <StatusDot tone="ok" />
+                          <span className="font-mono">
+                            Saved ({node.dataS3AccessKeyId ? short(node.dataS3AccessKeyId) : "sealed"})
+                          </span>
+                        </span>
+                      ) : (
+                        <span className="text-muted-foreground">Not saved</span>
+                      ),
+                    },
+                    {
+                      k: "Anchor ID",
+                      v: (
+                        <span className="flex items-center gap-1.5">
+                          <span>{short(node.anchorId)}</span>
+                          <CopyButton value={node.anchorId} label="Copy Anchor ID" />
+                        </span>
+                      ),
+                    },
+                  ]}
+                />
+                <div className="flex flex-wrap items-center gap-2">
+                  <Button onClick={() => onConnectS3(node)}>
+                    <PlugIcon data-icon="inline-start" />
+                    Connect S3 client
+                  </Button>
+                  {canEdit && (
+                    <Button variant="outline" onClick={() => onManageKey(node)}>
+                      Manage S3 key
+                    </Button>
+                  )}
+                  <Link
+                    href={`/data/buckets?realm=${encodeURIComponent(node.realmId)}&tab=explorer&node=${encodeURIComponent(node.id)}`}
+                    className={cn(linkText, "ml-1 text-sm")}
+                  >
+                    Open in S3 explorer
+                  </Link>
+                  {g.caps.network && (
+                    <Link
+                      href={`/network/telemetry?realm=${encodeURIComponent(node.realmId)}`}
+                      className={cn(linkText, "ml-1 text-sm")}
+                    >
+                      Network telemetry
+                    </Link>
+                  )}
+                </div>
+              </TabsContent>
+
+              <TabsContent value="telemetry" className="mt-0 flex flex-col gap-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-xs text-foreground/60">Data-node metrics from Prometheus</span>
+                  <Segmented
+                    label="Storage telemetry range"
+                    value={range}
+                    onValueChange={setRange}
+                    items={[
+                      { value: "1h", label: "1h" },
+                      { value: "6h", label: "6h" },
+                      { value: "24h", label: "24h" },
+                      { value: "7d", label: "7d" },
+                    ]}
+                  />
+                </div>
+                {history.isPending ? (
+                  <Loading label="Loading storage metrics" lines={4} />
+                ) : history.error ? (
+                  <ReadError title="Storage metrics could not be loaded" error={history.error} retry={history} className="p-0" />
+                ) : (
+                  <>
+                    <div className="grid gap-4 sm:grid-cols-2">
+                      {drawnCharts.map((chart) => (
+                        <Card key={chart.id} className="gap-1.5 p-3">
+                          <div className="text-xs font-medium">{chart.title}</div>
+                          <SeriesChart chart={chart} start={history.data.start!} end={history.data.end!} />
+                        </Card>
+                      ))}
+                    </div>
+                    {emptyCharts.length > 0 && (
+                      <p className="text-xs text-foreground/60">
+                        No data in this range: {emptyCharts.map((c) => c.title).join(", ")}.
+                      </p>
+                    )}
+                  </>
+                )}
+              </TabsContent>
+
+              <TabsContent value="commands" className="mt-0 flex flex-col gap-4">
+                <div className="flex flex-col gap-2">
+                  <Eyebrow>Start S3 gateway on host</Eyebrow>
+                  <CopyCodeBlock prompt lines={startLines} label="Copy start gateway command" />
+                </div>
+                <div className="flex flex-col gap-2">
+                  <Eyebrow>Export persistent S3 credentials</Eyebrow>
+                  <CopyCodeBlock prompt lines={[cliS3Export()]} label="Copy export S3 credentials command" />
+                </div>
+                <div className="flex flex-col gap-2">
+                  <Eyebrow>Rotate S3 credentials on host</Eyebrow>
+                  <CopyCodeBlock prompt lines={[cliS3Rotate()]} label="Copy rotate S3 credentials command" />
+                </div>
+                <div className="flex flex-col gap-2">
+                  <Eyebrow>Verify local shards</Eyebrow>
+                  <CopyCodeBlock prompt lines={[cliScrubDataNode()]} label="Copy scrub command" />
+                </div>
+                <div className="flex flex-col gap-2">
+                  <Eyebrow>Stream live storage operations</Eyebrow>
+                  <CopyCodeBlock prompt lines={[cliWatchDataNode()]} label="Copy watch command" />
+                </div>
+              </TabsContent>
+            </div>
+          }
+        />
+      </SheetContent>
+    </Sheet>
   )
 }
 
@@ -388,29 +907,43 @@ function ActiveFreezesPanel({
   pending,
   error,
   refetchAll,
+  refresh,
   realmLabel,
   onLift,
+  onApplyFreeze,
 }: {
   realmId: string
   freezes: ApiDataFreeze[]
   pending: boolean
   error: Error | null
   refetchAll: () => Promise<unknown>
+  refresh: ReturnType<typeof useRefreshDataOverview>
   realmLabel: (id: string) => string
   onLift: (f: ApiDataFreeze) => void
+  onApplyFreeze?: () => void
 }) {
   const g = useConsole()
   const [query, setQuery] = React.useState("")
+  const [scopeFilter, setScopeFilter] = React.useState<FreezeScopeFilter>("all")
   const q = query.trim().toLowerCase()
-  const filtered = q
-    ? freezes.filter((f) => [f.bucket || "all buckets", f.reason, f.decoyBucket ?? "", realmLabel(f.realmId)].join(" ").toLowerCase().includes(q))
-    : freezes
-  const { pageRows, pager } = usePager(filtered, 10, `${realmId}|${query.trim()}`)
+  const wormCount = freezes.filter((f) => !f.suspect).length
+  const suspectCount = freezes.filter((f) => Boolean(f.suspect)).length
+  const filtered = freezes.filter((f) => {
+    if (scopeFilter === "worm" && f.suspect) return false
+    if (scopeFilter === "suspect" && !f.suspect) return false
+    if (q) {
+      return [f.bucket || "all buckets", f.reason, f.decoyBucket ?? "", realmLabel(f.realmId)]
+        .join(" ")
+        .toLowerCase()
+        .includes(q)
+    }
+    return true
+  })
+  const { pageRows, pager } = usePager(filtered, 10, `${realmId}|${scopeFilter}|${q}`)
+
   const renderLift = (f: ApiDataFreeze) => {
     const canLift =
-      g.can.dataWrite &&
-      g.canOperateRealm(f.realmId) &&
-      (!f.decoyBucket || g.can.dataDecoy)
+      g.can.dataWrite && g.canOperateRealm(f.realmId) && (!f.decoyBucket || g.can.dataDecoy)
     return canLift ? (
       <Button variant="outline" size="sm" className="max-md:h-11" onClick={() => onLift(f)}>
         <ShieldOffIcon data-icon="inline-start" />
@@ -427,7 +960,14 @@ function ActiveFreezesPanel({
     <Card className={cn("min-h-70 gap-0 p-0", dataPanel)}>
       <PanelHeader
         title="Active holds and freezes"
-        meta="Whole-bucket WORM locks and suspect-caller freezes currently enforced by storage nodes."
+        meta="Whole-bucket WORM locks and suspect-caller freezes enforced by storage nodes."
+        action={
+          onApplyFreeze && (
+            <Button variant="outline" size="sm" onClick={onApplyFreeze}>
+              Apply hold or freeze
+            </Button>
+          )
+        }
       />
       <DataToolbar>
         <TableSearch
@@ -436,79 +976,66 @@ function ActiveFreezesPanel({
           placeholder="Bucket, realm or reason"
           label="Search active freezes"
         />
-        {query.trim() && (
-          <Button variant="ghost" size="sm" onClick={() => setQuery("")}>
+        <Segmented
+          label="Filter freeze scope"
+          value={scopeFilter}
+          onValueChange={setScopeFilter}
+          items={[
+            { value: "all", label: "All", count: freezes.length },
+            { value: "worm", label: "WORM holds", count: wormCount },
+            { value: "suspect", label: "Suspect freezes", count: suspectCount },
+          ]}
+        />
+        {(q || scopeFilter !== "all") && (
+          <Button
+            variant="ghost"
+            size="sm"
+            onClick={() => {
+              setQuery("")
+              setScopeFilter("all")
+            }}
+          >
             Clear filters
           </Button>
         )}
+        <TableRefresh refresh={refresh} label="Refresh holds and freezes" />
       </DataToolbar>
       <div className={cn("flex-1", dataPanelBody)}>
-      {error ? (
-        <div className="p-4">
-          <ReadError
-            title="Could not load active freezes"
-            error={error}
-            retry={{ refetch: refetchAll, isFetching: pending }}
-          />
-        </div>
-      ) : pending ? (
-        <div className="p-6">
-          <Loading label="Loading active freezes" />
-        </div>
-      ) : freezes.length === 0 ? (
-        <EmptyState title="No active holds or freezes">
-          Buckets are accepting authorized writes and reads according to their ACL policies.
-        </EmptyState>
-      ) : filtered.length === 0 ? (
-        <NoMatch onClear={() => setQuery("")}>No freezes match.</NoMatch>
-      ) : (
-        <>
-          <ul aria-label="Active holds and freezes" className="divide-y md:hidden">
-            {pageRows.map((f) => (
-              <li key={f.id} className="space-y-1.5 px-4 py-3">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="min-w-0">
-                    <div className="font-medium">{f.bucket || "All buckets"}</div>
-                    <div className="text-xs text-muted-foreground">{realmLabel(f.realmId)}</div>
-                  </div>
-                  {f.suspect ? (
-                    <Badge variant="outline" className={toneBadge.warn}>
-                      Suspect {short(f.suspect)}
-                    </Badge>
-                  ) : (
-                    <Badge variant="outline" className={toneBadge.ok}>
-                      Whole-bucket WORM
-                    </Badge>
-                  )}
-                </div>
-                <p className="text-xs text-muted-foreground">
-                  {isIndefiniteFreeze(f) ? "Indefinite hold" : ftime(f.notAfter!)}
-                  {f.decoyBucket ? ` · Decoy: ${f.decoyBucket}` : ""}
-                </p>
-                {f.reason && <p className="text-sm">{f.reason}</p>}
-                {renderLift(f)}
-              </li>
-            ))}
-          </ul>
-          <Table className="max-md:hidden">
-            <TableHeader>
-              <TableRow className={tableHeadRow}>
-                <TableHead className={tableHead}>Bucket</TableHead>
-                <TableHead className={tableHead}>Scope</TableHead>
-                <TableHead className={tableHead}>Decoy redirect</TableHead>
-                <TableHead className={tableHead}>Expiry</TableHead>
-                <TableHead className={tableHead}>Reason</TableHead>
-                <TableHead className={cn(tableHead, "text-right")}>Action</TableHead>
-              </TableRow>
-            </TableHeader>
-            <TableBody>
+        {error ? (
+          <div className="p-4">
+            <ReadError
+              title="Could not load active freezes"
+              error={error}
+              retry={{ refetch: refetchAll, isFetching: pending }}
+            />
+          </div>
+        ) : pending ? (
+          <div className="p-6">
+            <Loading label="Loading active freezes" />
+          </div>
+        ) : freezes.length === 0 ? (
+          <EmptyState title="No active holds or freezes">
+            Buckets are accepting authorized writes and reads according to their ACL policies.
+          </EmptyState>
+        ) : filtered.length === 0 ? (
+          <NoMatch
+            onClear={() => {
+              setQuery("")
+              setScopeFilter("all")
+            }}
+          >
+            No freezes match.
+          </NoMatch>
+        ) : (
+          <>
+            <ul aria-label="Active holds and freezes" className="divide-y md:hidden">
               {pageRows.map((f) => (
-                <TableRow key={f.id}>
-                  <TableCell className={tableCell}>
-                    <div className="font-medium">{f.bucket || "All buckets"}</div>
-                    <div className="text-muted-foreground text-xs">{realmLabel(f.realmId)}</div>
-                  </TableCell>
-                  <TableCell className={tableCell}>
+                <li key={f.id} className="space-y-1.5 px-4 py-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="font-medium">{f.bucket || "All buckets"}</div>
+                      <div className="text-xs text-muted-foreground">{realmLabel(f.realmId)}</div>
+                    </div>
                     {f.suspect ? (
                       <Badge variant="outline" className={toneBadge.warn}>
                         Suspect {short(f.suspect)}
@@ -518,21 +1045,59 @@ function ActiveFreezesPanel({
                         Whole-bucket WORM
                       </Badge>
                     )}
-                  </TableCell>
-                  <TableCell className={cn(tableCell, "font-mono text-xs")}>
-                    {f.decoyBucket || "—"}
-                  </TableCell>
-                  <TableCell className={tableCell}>
+                  </div>
+                  <p className="text-xs text-muted-foreground">
                     {isIndefiniteFreeze(f) ? "Indefinite hold" : ftime(f.notAfter!)}
-                  </TableCell>
-                  <TableCell className={cn(tableCell, "max-w-xs truncate")}>{f.reason}</TableCell>
-                  <TableCell className={cn(tableCell, "text-right")}>{renderLift(f)}</TableCell>
-                </TableRow>
+                    {f.decoyBucket ? ` · Decoy: ${f.decoyBucket}` : ""}
+                  </p>
+                  {f.reason && <p className="text-sm">{f.reason}</p>}
+                  {renderLift(f)}
+                </li>
               ))}
-            </TableBody>
-          </Table>
-        </>
-      )}
+            </ul>
+            <Table className="max-md:hidden">
+              <TableHeader>
+                <TableRow className={tableHeadRow}>
+                  <TableHead className={tableHead}>Bucket</TableHead>
+                  <TableHead className={tableHead}>Scope</TableHead>
+                  <TableHead className={tableHead}>Decoy redirect</TableHead>
+                  <TableHead className={tableHead}>Expiry</TableHead>
+                  <TableHead className={tableHead}>Reason</TableHead>
+                  <TableHead className={cn(tableHead, "text-right")}>Action</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableRows animateKey={`${realmId}|${scopeFilter}|${pager.page}|${pager.size}`}>
+                {pageRows.map((f) => (
+                  <TableRow key={f.id}>
+                    <TableCell className={tableCell}>
+                      <div className="font-medium">{f.bucket || "All buckets"}</div>
+                      <div className="text-xs text-muted-foreground">{realmLabel(f.realmId)}</div>
+                    </TableCell>
+                    <TableCell className={tableCell}>
+                      {f.suspect ? (
+                        <Badge variant="outline" className={toneBadge.warn}>
+                          Suspect {short(f.suspect)}
+                        </Badge>
+                      ) : (
+                        <Badge variant="outline" className={toneBadge.ok}>
+                          Whole-bucket WORM
+                        </Badge>
+                      )}
+                    </TableCell>
+                    <TableCell className={cn(tableCell, "font-mono text-xs")}>
+                      {f.decoyBucket || "—"}
+                    </TableCell>
+                    <TableCell className={tableCell}>
+                      {isIndefiniteFreeze(f) ? "Indefinite hold" : ftime(f.notAfter!)}
+                    </TableCell>
+                    <TableCell className={cn(tableCell, "max-w-xs truncate")}>{f.reason}</TableCell>
+                    <TableCell className={cn(tableCell, "text-right")}>{renderLift(f)}</TableCell>
+                  </TableRow>
+                ))}
+              </TableRows>
+            </Table>
+          </>
+        )}
       </div>
       {!error && !pending && filtered.length > 0 && <DataPager pager={pager} />}
     </Card>
