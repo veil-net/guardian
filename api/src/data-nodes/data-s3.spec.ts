@@ -30,6 +30,7 @@ import { dataBuckets, guardian, nodes } from '../database/schema';
 import { testSealer } from '../testing/sealer';
 import { DataNodesService } from './data-nodes.service';
 import {
+  isS3ObjectPutRequest,
   s3AwareJsonParser,
   s3AwareUrlencodedParser,
   s3ObjectStreamBody,
@@ -864,5 +865,94 @@ describe('DataS3Controller + DataS3Service + s3ObjectStreamBody', () => {
     } finally {
       nowSpy.mockRestore();
     }
+  });
+
+  it('matches trailing-slash and uppercase S3 PUT object routes, rejects unauth pre-body with 401, streams <=100KB and >100KB JSON, and keeps rawBody on non-S3 JSON and form POSTs', async () => {
+    const httpSrv = app.getHttpServer() as http.Server;
+
+    // Direct helper check for trailing slash & case-insensitivity matching Express 5 routing.
+    for (const p of [
+      `/realms/${REALM_ID}/data/s3/sessions/s1/buckets/b1/object`,
+      `/realms/${REALM_ID}/data/s3/sessions/s1/buckets/b1/object/`,
+      `/REALMS/${REALM_ID.toUpperCase()}/DATA/S3/SESSIONS/S1/BUCKETS/B1/OBJECT`,
+      `/REALMS/${REALM_ID.toUpperCase()}/DATA/S3/SESSIONS/S1/BUCKETS/B1/OBJECT/`,
+    ]) {
+      expect(isS3ObjectPutRequest({ method: 'PUT', path: p } as Request)).toBe(
+        true,
+      );
+      expect(isS3ObjectPutRequest({ method: 'GET', path: p } as Request)).toBe(
+        false,
+      );
+    }
+
+    // Open session for upload tests
+    const opened = await request(httpSrv)
+      .post(`/realms/${REALM_ID}/data/s3/sessions`)
+      .set('Authorization', 'Bearer admin')
+      .send({ nodeId: NODE_ID })
+      .expect(201);
+    const sid = (opened.body as { sessionId: string }).sessionId;
+
+    // Unauthenticated PUT with trailing slash and uppercase path rejected pre-body with 401
+    for (const p of [
+      `/realms/${REALM_ID}/data/s3/sessions/${sid}/buckets/reports/object/`,
+      `/REALMS/${REALM_ID}/DATA/S3/SESSIONS/${sid}/BUCKETS/reports/OBJECT`,
+    ]) {
+      await request(httpSrv)
+        .put(`${p}?key=unauth.json`)
+        .set('Content-Type', 'application/json')
+        .send('{"x":1}')
+        .expect(401);
+    }
+
+    // Both <=100KB and >100KB JSON uploads succeed on trailing-slash and uppercase routes
+    const smallJson = JSON.stringify({ hello: 'world' });
+    await request(httpSrv)
+      .put(
+        `/realms/${REALM_ID}/data/s3/sessions/${sid}/buckets/reports/object/?key=small.json`,
+      )
+      .set('Authorization', 'Bearer admin')
+      .set('Content-Type', 'application/json')
+      .send(smallJson)
+      .expect(200);
+
+    const largeJson = JSON.stringify({ pad: 'z'.repeat(160 * 1024) });
+    await request(httpSrv)
+      .put(
+        `/REALMS/${REALM_ID}/DATA/S3/SESSIONS/${sid}/BUCKETS/reports/OBJECT?key=large.json`,
+      )
+      .set('Authorization', 'Bearer admin')
+      .set('Content-Type', 'application/json')
+      .send(largeJson)
+      .expect(200);
+
+    // Non-S3 JSON and form POSTs still populate req.rawBody via s3Aware* parsers.
+    const expressApp = (await import('express')).default();
+    expressApp.use(s3ObjectStreamBody());
+    expressApp.use(s3AwareJsonParser());
+    expressApp.use(s3AwareUrlencodedParser());
+    expressApp.post('/echo', (req: Request & { rawBody?: Buffer }, res) => {
+      res.json({
+        body: req.body,
+        rawBody: req.rawBody?.toString('utf8') ?? null,
+      });
+    });
+
+    const jsonRes = await request(expressApp)
+      .post('/echo')
+      .set('Content-Type', 'application/json')
+      .send('{"a":1}')
+      .expect(200);
+    expect(jsonRes.body).toEqual({ body: { a: 1 }, rawBody: '{"a":1}' });
+
+    const formRes = await request(expressApp)
+      .post('/echo')
+      .set('Content-Type', 'application/x-www-form-urlencoded')
+      .send('foo=bar&n=2')
+      .expect(200);
+    expect(formRes.body).toEqual({
+      body: { foo: 'bar', n: '2' },
+      rawBody: 'foo=bar&n=2',
+    });
   });
 });

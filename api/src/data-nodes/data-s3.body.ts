@@ -9,7 +9,7 @@ import express, {
  * `PUT /realms/:realmId/data/s3/sessions/:sessionId/buckets/:bucket/object`
  */
 export const S3_OBJECT_PUT_PATH_RE =
-  /^\/realms\/[0-9a-fA-F-]{36}\/data\/s3\/sessions\/[^/]+\/buckets\/[^/]+\/object$/;
+  /^\/realms\/[0-9a-f-]{36}\/data\/s3\/sessions\/[^/]+\/buckets\/[^/]+\/object\/?$/i;
 
 export function isS3ObjectPutRequest(req: Request): boolean {
   return req.method === 'PUT' && S3_OBJECT_PUT_PATH_RE.test(req.path);
@@ -33,9 +33,9 @@ function captureRawBody(
 /**
  * Mounted ahead of Nest's default body parsers (100 KB JSON/urlencoded limit)
  * so streaming `PUT` object uploads reject missing `Bearer ` tokens with `401`
- * before any body bytes are read. Also sets `req._body = true` for compatibility;
- * in Express 5 / `body-parser` 2.x (which removed `req._body` checks), pair
- * with `s3AwareJsonParser()` and `s3AwareUrlencodedParser()`.
+ * before any body bytes are read. In Express 5 / `body-parser` 2.x (which
+ * ignores `req._body`), pair with `s3AwareJsonParser()` and
+ * `s3AwareUrlencodedParser()`.
  */
 export function s3ObjectStreamBody() {
   return function s3StreamBody(
@@ -56,7 +56,6 @@ export function s3ObjectStreamBody() {
       return;
     }
 
-    (req as Request & { _body?: boolean })._body = true;
     next();
   };
 }
