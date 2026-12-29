@@ -658,6 +658,46 @@ export class RealmService {
     };
   }
 
+  /**
+   * Signs a short-lived leaf credential carrying zero control powers for an
+   * on-demand userspace S3 bridge anchor, bound to the target data node's
+   * compartments.
+   */
+  async issueBridgeCred(
+    realm: Pick<
+      RealmRow,
+      'chain' | 'notAfter' | 'parentRealmId' | 'rootSeed' | 'realmId'
+    >,
+    options: {
+      anchorId: string;
+      taints: string[];
+      minutes: number;
+    },
+  ): Promise<{ chain: string; issuedAt: Date; notAfter: Date }> {
+    const window = credentialWindow({
+      realm,
+      days: options.minutes / (24 * 60),
+      resignable: await this.resignable(realm),
+    });
+
+    const { chain } = await this.anchor.issueAnchorCred({
+      root: inline(this.rootSeed(realm)),
+      rootPassphrase: undefined,
+      parentChain: Buffer.from(realm.chain, 'base64'),
+      member: options.anchorId,
+      notBeforeUnixNanos: window.notBefore,
+      notAfterUnixNanos: window.notAfter,
+      caps: [],
+      taints: options.taints,
+    });
+
+    return {
+      chain: Buffer.from(chain).toString('base64'),
+      issuedAt: new Date(Number(window.notBefore / 1_000_000n)),
+      notAfter: new Date(window.notAfterIso),
+    };
+  }
+
   // --- renewal -------------------------------------------------------------
 
   /**

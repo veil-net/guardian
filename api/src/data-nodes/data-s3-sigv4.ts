@@ -1,0 +1,351 @@
+import { createHash, createHmac } from 'node:crypto';
+
+export const S3_DEFAULT_REGION = 'veilnet';
+export const S3_SERVICE = 's3';
+export const UNSIGNED_PAYLOAD = 'UNSIGNED-PAYLOAD';
+
+export interface S3BucketSummary {
+  name: string;
+  creationDate: string | null;
+}
+
+export interface S3ObjectSummary {
+  key: string;
+  lastModified: string | null;
+  etag: string | null;
+  size: number;
+  storageClass: string | null;
+}
+
+export interface S3ListObjectsResult {
+  name: string;
+  prefix: string;
+  delimiter: string | null;
+  keyCount: number;
+  maxKeys: number;
+  isTruncated: boolean;
+  nextContinuationToken: string | null;
+  contents: S3ObjectSummary[];
+  commonPrefixes: string[];
+}
+
+export interface S3ErrorDetails {
+  code: string | null;
+  message: string | null;
+  requestId: string | null;
+}
+
+export interface SignS3RequestInput {
+  method: string;
+  host: string;
+  path: string;
+  query?: Record<string, string | undefined>;
+  headers?: Record<string, string | undefined>;
+  payloadHash?: string;
+  body?: Buffer | string;
+  accessKeyId: string;
+  secretAccessKey: Buffer | string;
+  region?: string;
+  service?: string;
+  date?: Date;
+}
+
+export interface SignedS3Request {
+  headers: Record<string, string>;
+  amzDate: string;
+  dateStamp: string;
+  canonicalRequest: string;
+  stringToSign: string;
+  signature: string;
+  authorization: string;
+  payloadHash: string;
+  pathWithQuery: string;
+}
+
+/** RFC 3986 percent-encoding (AWS SigV4 rules). */
+export function encodeRfc3986(value: string): string {
+  return encodeURIComponent(value).replace(
+    /[!'()*]/g,
+    (ch) => `%${ch.charCodeAt(0).toString(16).toUpperCase()}`,
+  );
+}
+
+/** Encodes each path segment per RFC 3986 while preserving `/` separators. */
+export function encodeCanonicalUri(path: string): string {
+  const normalized = path.startsWith('/') ? path : `/${path}`;
+  return normalized
+    .split('/')
+    .map((segment) => encodeRfc3986(segment))
+    .join('/');
+}
+
+/** Builds the sorted RFC 3986 canonical query string. */
+export function encodeCanonicalQuery(
+  params?: Record<string, string | undefined>,
+): string {
+  if (!params) return '';
+  const pairs: [string, string][] = [];
+  for (const [k, v] of Object.entries(params)) {
+    if (v === undefined) continue;
+    pairs.push([encodeRfc3986(k), encodeRfc3986(v)]);
+  }
+  pairs.sort((a, b) => {
+    if (a[0] !== b[0]) return a[0] < b[0] ? -1 : 1;
+    if (a[1] !== b[1]) return a[1] < b[1] ? -1 : 1;
+    return 0;
+  });
+  return pairs.map(([k, v]) => `${k}=${v}`).join('&');
+}
+
+export function sha256Hex(data: Buffer | string): string {
+  return createHash('sha256').update(data).digest('hex');
+}
+
+function formatAmzDate(date: Date): { amzDate: string; dateStamp: string } {
+  const iso = date.toISOString(); // YYYY-MM-DDTHH:mm:ss.sssZ
+  const dateStamp = iso.slice(0, 4) + iso.slice(5, 7) + iso.slice(8, 10);
+  const timeStamp = iso.slice(11, 13) + iso.slice(14, 16) + iso.slice(17, 19);
+  return {
+    amzDate: `${dateStamp}T${timeStamp}Z`,
+    dateStamp,
+  };
+}
+
+function hmacSha256(key: Buffer, data: string): Buffer {
+  return createHmac('sha256', key).update(data, 'utf8').digest();
+}
+
+function normalizeHeaderValue(raw: string): string {
+  return raw.trim().replace(/\s+/g, ' ');
+}
+
+/**
+ * Signs an S3 HTTP request using FIPS-approved HMAC-SHA256 SigV4
+ * (`AWS4-HMAC-SHA256`). Accepts `secretAccessKey` as a `Buffer` so callers
+ * can keep secrets out of immutable JS strings and zero them on teardown.
+ */
+export function signS3Request(input: SignS3RequestInput): SignedS3Request {
+  const method = input.method.toUpperCase();
+  const region = input.region ?? S3_DEFAULT_REGION;
+  const service = input.service ?? S3_SERVICE;
+  const { amzDate, dateStamp } = formatAmzDate(input.date ?? new Date());
+  const payloadHash = input.payloadHash ?? sha256Hex(input.body ?? '');
+
+  const canonicalUri = encodeCanonicalUri(input.path);
+  const canonicalQuery = encodeCanonicalQuery(input.query);
+  const pathWithQuery = canonicalQuery
+    ? `${canonicalUri}?${canonicalQuery}`
+    : canonicalUri;
+
+  const headerMap = new Map<string, string>();
+  if (input.headers) {
+    for (const [k, v] of Object.entries(input.headers)) {
+      if (v === undefined) continue;
+      const lower = k.toLowerCase();
+      if (lower === 'authorization') continue;
+      headerMap.set(lower, normalizeHeaderValue(v));
+    }
+  }
+  headerMap.set('host', normalizeHeaderValue(input.host));
+  headerMap.set('x-amz-date', amzDate);
+  headerMap.set('x-amz-content-sha256', payloadHash);
+
+  const sortedNames = [...headerMap.keys()].sort();
+  const canonicalHeaders = sortedNames
+    .map((name) => `${name}:${headerMap.get(name)!}\n`)
+    .join('');
+  const signedHeaders = sortedNames.join(';');
+
+  const canonicalRequest = [
+    method,
+    canonicalUri,
+    canonicalQuery,
+    canonicalHeaders,
+    signedHeaders,
+    payloadHash,
+  ].join('\n');
+
+  const scope = `${dateStamp}/${region}/${service}/aws4_request`;
+  const stringToSign = [
+    'AWS4-HMAC-SHA256',
+    amzDate,
+    scope,
+    sha256Hex(canonicalRequest),
+  ].join('\n');
+
+  const secretBytes = Buffer.isBuffer(input.secretAccessKey)
+    ? input.secretAccessKey
+    : Buffer.from(input.secretAccessKey, 'utf8');
+  const kSecret = Buffer.concat([Buffer.from('AWS4', 'utf8'), secretBytes]);
+  let kDate: Buffer | undefined;
+  let kRegion: Buffer | undefined;
+  let kService: Buffer | undefined;
+  let kSigning: Buffer | undefined;
+  let signature: string;
+  try {
+    kDate = hmacSha256(kSecret, dateStamp);
+    kRegion = hmacSha256(kDate, region);
+    kService = hmacSha256(kRegion, service);
+    kSigning = hmacSha256(kService, 'aws4_request');
+    signature = createHmac('sha256', kSigning)
+      .update(stringToSign, 'utf8')
+      .digest('hex');
+  } finally {
+    kSecret.fill(0);
+    kDate?.fill(0);
+    kRegion?.fill(0);
+    kService?.fill(0);
+    kSigning?.fill(0);
+  }
+
+  const authorization =
+    `AWS4-HMAC-SHA256 Credential=${input.accessKeyId}/${scope}, ` +
+    `SignedHeaders=${signedHeaders}, Signature=${signature}`;
+
+  const headers: Record<string, string> = {};
+  for (const [k, v] of headerMap.entries()) {
+    headers[k] = v;
+  }
+  headers.authorization = authorization;
+
+  return {
+    headers,
+    amzDate,
+    dateStamp,
+    canonicalRequest,
+    stringToSign,
+    signature,
+    authorization,
+    payloadHash,
+    pathWithQuery,
+  };
+}
+
+/** Single-pass XML entity unescaping (never double-unescapes `&amp;lt;`). */
+export function unescapeXml(value: string): string {
+  return value.replace(
+    /&(amp|lt|gt|quot|apos|#x[0-9a-fA-F]+|#[0-9]+);/g,
+    (match, entity: string) => {
+      switch (entity) {
+        case 'amp':
+          return '&';
+        case 'lt':
+          return '<';
+        case 'gt':
+          return '>';
+        case 'quot':
+          return '"';
+        case 'apos':
+          return "'";
+        default: {
+          const codePoint = entity.startsWith('#x')
+            ? Number.parseInt(entity.slice(2), 16)
+            : Number.parseInt(entity.slice(1), 10);
+          if (
+            !Number.isFinite(codePoint) ||
+            codePoint < 0 ||
+            codePoint > 0x10ffff
+          ) {
+            return match;
+          }
+          return String.fromCodePoint(codePoint);
+        }
+      }
+    },
+  );
+}
+
+const MAX_XML_PARSE_BYTES = 16 * 1024 * 1024;
+
+function extractTagText(block: string, tag: string): string | null {
+  const re = new RegExp(`<${tag}(?:\\s[^>]*)?>([\\s\\S]*?)</${tag}>`);
+  const m = re.exec(block);
+  return m ? unescapeXml(m[1]) : null;
+}
+
+function extractAllBlocks(xml: string, tag: string): string[] {
+  const re = new RegExp(`<${tag}(?:\\s[^>]*)?>([\\s\\S]*?)</${tag}>`, 'g');
+  const out: string[] = [];
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(xml)) !== null) {
+    out.push(m[1]);
+  }
+  return out;
+}
+
+function assertXmlBounded(xml: string): void {
+  if (Buffer.byteLength(xml, 'utf8') > MAX_XML_PARSE_BYTES) {
+    throw new Error('S3 XML response exceeds maximum allowed size.');
+  }
+}
+
+export function parseListBucketsXml(xml: string): S3BucketSummary[] {
+  assertXmlBounded(xml);
+  const buckets: S3BucketSummary[] = [];
+  for (const block of extractAllBlocks(xml, 'Bucket')) {
+    const name = extractTagText(block, 'Name');
+    if (!name) continue;
+    buckets.push({
+      name,
+      creationDate: extractTagText(block, 'CreationDate'),
+    });
+  }
+  return buckets;
+}
+
+export function parseListObjectsV2Xml(xml: string): S3ListObjectsResult {
+  assertXmlBounded(xml);
+  const contents: S3ObjectSummary[] = [];
+  for (const block of extractAllBlocks(xml, 'Contents')) {
+    const key = extractTagText(block, 'Key');
+    if (!key) continue;
+    const sizeText = extractTagText(block, 'Size');
+    const size = sizeText ? Number.parseInt(sizeText, 10) : 0;
+    contents.push({
+      key,
+      lastModified: extractTagText(block, 'LastModified'),
+      etag: extractTagText(block, 'ETag'),
+      size: Number.isFinite(size) && size >= 0 ? size : 0,
+      storageClass: extractTagText(block, 'StorageClass'),
+    });
+  }
+
+  const commonPrefixes: string[] = [];
+  for (const block of extractAllBlocks(xml, 'CommonPrefixes')) {
+    const prefix = extractTagText(block, 'Prefix');
+    if (prefix !== null) commonPrefixes.push(prefix);
+  }
+
+  const keyCountText = extractTagText(xml, 'KeyCount');
+  const maxKeysText = extractTagText(xml, 'MaxKeys');
+  const isTruncatedText = extractTagText(xml, 'IsTruncated');
+
+  return {
+    name: extractTagText(xml, 'Name') ?? '',
+    prefix: extractTagText(xml, 'Prefix') ?? '',
+    delimiter: extractTagText(xml, 'Delimiter'),
+    keyCount: keyCountText
+      ? Number.parseInt(keyCountText, 10) || 0
+      : contents.length,
+    maxKeys: maxKeysText ? Number.parseInt(maxKeysText, 10) || 0 : 0,
+    isTruncated: isTruncatedText?.trim().toLowerCase() === 'true',
+    nextContinuationToken: extractTagText(xml, 'NextContinuationToken'),
+    contents,
+    commonPrefixes,
+  };
+}
+
+export function parseS3ErrorXml(xml: string): S3ErrorDetails {
+  if (!xml || Buffer.byteLength(xml, 'utf8') > 256 * 1024) {
+    return { code: null, message: null, requestId: null };
+  }
+  const errorBlock = extractAllBlocks(xml, 'Error')[0];
+  if (!errorBlock) {
+    return { code: null, message: null, requestId: null };
+  }
+  return {
+    code: extractTagText(errorBlock, 'Code'),
+    message: extractTagText(errorBlock, 'Message'),
+    requestId: extractTagText(errorBlock, 'RequestId'),
+  };
+}

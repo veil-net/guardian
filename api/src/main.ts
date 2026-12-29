@@ -11,6 +11,13 @@ import {
   type InventoryConfig,
 } from './inventory/inventory.config';
 import { OTLP_LOGS_PATH, otlpJsonBody } from './inventory/otlp.body';
+import {
+  s3AwareJsonParser,
+  s3AwareUrlencodedParser,
+  s3ObjectStreamBody,
+} from './data-nodes/data-s3.body';
+
+export { s3AwareJsonParser, s3AwareUrlencodedParser, s3ObjectStreamBody };
 
 async function bootstrap() {
   const logger = new Logger('Bootstrap');
@@ -53,6 +60,13 @@ async function bootstrap() {
   // Every other route keeps Nest's default 100 KB, which the console's
   // backend-for-frontend matches.
   // It checks the collector's bearer before it reads a byte.
+  // Streaming S3 object uploads bypass Nest's 100 KB default body parsers
+  // (including application/json) and verify Bearer presence before reading bytes.
+  // Named `jsonParser`/`urlencodedParser` wrappers replace Nest's defaults
+  // (preserving `rawBody: true`) because body-parser 2.x (Express 5) ignores
+  // `req._body`.
+  app.use(s3ObjectStreamBody());
+
   app.use(
     OTLP_LOGS_PATH,
     otlpJsonBody(
@@ -60,6 +74,9 @@ async function bootstrap() {
         .token,
     ),
   );
+
+  app.use(s3AwareJsonParser());
+  app.use(s3AwareUrlencodedParser());
 
   app.useGlobalPipes(requestPipe());
 
