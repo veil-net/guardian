@@ -1094,8 +1094,13 @@ test("fixture storage hints, S3 sessions, and data audit CSV match API parity", 
   const ok = api("PATCH", "/realms/office/nodes/n-ws-ops-01", { dataMaxSize: "1PB" }, ADMIN)
   expect(ok.status).toBe(200)
   expect(ok.body.dataMaxSize).toBe("1PB")
-  const events = api("GET", "/realms/office/control-events", undefined, ADMIN, "node=n-ws-ops-01&limit=20").body.items as Array<{ action: string }>
-  expect(events.some((e) => e.action === "storage-changed")).toBe(true)
+  const events = api("GET", "/realms/office/control-events", undefined, ADMIN, "node=n-ws-ops-01&limit=20").body.items as Array<{ action: string; details: unknown }>
+  const storageEvent = events.find((e) => e.action === "storage-changed")
+  expect(storageEvent).toBeDefined()
+  expect(storageEvent?.details).toEqual({
+    from: { dataMaxSize: "500GiB" },
+    to: { dataMaxSize: "1PB" },
+  })
   expect(events.some((e) => e.action === "fallback-changed")).toBe(false)
 
   // Invalid dataMaxSize values rejected with 400.
@@ -1103,8 +1108,19 @@ test("fixture storage hints, S3 sessions, and data audit CSV match API parity", 
     expect(api("PATCH", "/realms/office/nodes/n-ws-ops-01", { dataMaxSize: badSize }, ADMIN).status, badSize).toBe(400)
   }
 
-  // Invalid dataS3Endpoint values rejected with 400.
-  for (const badEp of ["overlay:99999", "overlay:0", "300.0.0.1:9000", "10.0.0.1:99999", "0.0.0.0:9000", "224.0.0.1:9000"]) {
+  // Invalid dataS3Endpoint values rejected with 400 (including IPv6 wildcard, multicast, and v4-mapped).
+  for (const badEp of [
+    "overlay:99999",
+    "overlay:0",
+    "300.0.0.1:9000",
+    "10.0.0.1:99999",
+    "0.0.0.0:9000",
+    "224.0.0.1:9000",
+    "[::]:9000",
+    "[ff02::1]:9000",
+    "[::ffff:0.0.0.0]:9000",
+    "[::ffff:224.0.0.1]:9000",
+  ]) {
     expect(api("PATCH", "/realms/office/nodes/n-ws-ops-01", { dataS3Endpoint: badEp }, ADMIN).status, badEp).toBe(400)
   }
 

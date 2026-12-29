@@ -438,6 +438,80 @@ const CHANGES_QUERY = { window: "30d", source: "all", policy: "nist" } as const
 const AGENT_PUBLISHES = "An AI agent's account publishes its analysis; the computed plan and report are everyone's."
 
 /** A record without one of its fields. */
+function s3EndpointError(raw: string): string | null {
+  if (raw.length > 128 || /[\x00-\x1f\x7f\s/@?#]/.test(raw)) {
+    return "S3 endpoint hint must be overlay:<port> or <ip>:<port> without credentials, schemes, or paths."
+  }
+  if (raw.toLowerCase().startsWith("overlay:")) {
+    const portStr = raw.slice("overlay:".length)
+    if (!/^[1-9]\d{0,4}$/.test(portStr) || Number(portStr) > 65_535) {
+      return "S3 overlay port must be an integer from 1 to 65535."
+    }
+    return null
+  }
+  let host: string
+  let portStr: string
+  let bracketed = false
+  if (raw.startsWith("[")) {
+    bracketed = true
+    const close = raw.indexOf("]")
+    if (close === -1 || raw[close + 1] !== ":") {
+      return "S3 endpoint hint must be overlay:<port> or <ip>:<port>."
+    }
+    host = raw.slice(1, close)
+    portStr = raw.slice(close + 2)
+  } else {
+    const colon = raw.lastIndexOf(":")
+    if (colon === -1 || raw.indexOf(":") !== colon) {
+      return "S3 endpoint hint must be overlay:<port> or <ip>:<port>."
+    }
+    host = raw.slice(0, colon)
+    portStr = raw.slice(colon + 1)
+  }
+  if (!/^[1-9]\d{0,4}$/.test(portStr) || Number(portStr) > 65_535) {
+    return "S3 endpoint port must be an integer from 1 to 65535."
+  }
+  if (!bracketed) {
+    if (!isIPv4(host)) return "S3 endpoint hint must be overlay:<port> or <ip>:<port>."
+    const first = Number(host.split(".")[0])
+    if (host === "0.0.0.0" || (first >= 224 && first <= 239)) {
+      return "S3 endpoint hint must be a unicast non-wildcard address."
+    }
+    return null
+  }
+  if (!isIPv6(host)) return "S3 endpoint hint must be overlay:<port> or <ip>:<port>."
+  const lower = host.toLowerCase()
+  const [leftRaw, rightRaw] = lower.split("::")
+  const parseSegs = (seg: string) => {
+    if (!seg) return [] as number[]
+    const out: number[] = []
+    for (const part of seg.split(":")) {
+      if (part.includes(".")) {
+        const o = part.split(".").map(Number)
+        out.push((o[0] << 8) | o[1], (o[2] << 8) | o[3])
+      } else {
+        out.push(parseInt(part, 16))
+      }
+    }
+    return out
+  }
+  const left = parseSegs(leftRaw)
+  const right = rightRaw !== undefined ? parseSegs(rightRaw) : []
+  const fill = rightRaw !== undefined ? Math.max(0, 8 - left.length - right.length) : 0
+  const g = [...left, ...Array<number>(fill).fill(0), ...right]
+  if (g.length !== 8 || g.every((x) => x === 0) || (g[0] & 0xff00) === 0xff00) {
+    return "S3 endpoint hint must be a unicast non-wildcard address."
+  }
+  const isV4Mapped = g[0] === 0 && g[1] === 0 && g[2] === 0 && g[3] === 0 && g[4] === 0 && g[5] === 0xffff
+  if (isV4Mapped) {
+    const first = (g[6] >> 8) & 0xff
+    if ((g[6] === 0 && g[7] === 0) || (first >= 224 && first <= 239)) {
+      return "S3 endpoint hint must not use an unspecified or multicast address."
+    }
+  }
+  return null
+}
+
 function omit<T extends object, K extends keyof T>(record: T, key: K): Omit<T, K> {
   const out: Partial<T> = { ...record }
   delete out[key]
@@ -2718,76 +2792,8 @@ function createFixtureBackend({ fresh = false }: FixtureStart = {}): FixtureBack
           }
         }
         if (dataS3Endpoint) {
-          if (dataS3Endpoint.length > 128 || /[\x00-\x1f\x7f\s/@?#]/.test(dataS3Endpoint)) {
-            throw new Refusal(400, "S3 endpoint hint must be overlay:<port> or <ip>:<port> without credentials, schemes, or paths.")
-          }
-          if (dataS3Endpoint.toLowerCase().startsWith("overlay:")) {
-            const portStr = dataS3Endpoint.slice("overlay:".length)
-            if (!/^[1-9]\d{0,4}$/.test(portStr) || Number(portStr) > 65_535) {
-              throw new Refusal(400, "S3 overlay port must be an integer from 1 to 65535.")
-            }
-          } else {
-            let host: string
-            let portStr: string
-            let bracketed = false
-            if (dataS3Endpoint.startsWith("[")) {
-              bracketed = true
-              const close = dataS3Endpoint.indexOf("]")
-              if (close === -1 || dataS3Endpoint[close + 1] !== ":") {
-                throw new Refusal(400, "S3 endpoint hint must be overlay:<port> or <ip>:<port>.")
-              }
-              host = dataS3Endpoint.slice(1, close)
-              portStr = dataS3Endpoint.slice(close + 2)
-            } else {
-              const colon = dataS3Endpoint.lastIndexOf(":")
-              if (colon === -1 || dataS3Endpoint.indexOf(":") !== colon) {
-                throw new Refusal(400, "S3 endpoint hint must be overlay:<port> or <ip>:<port>.")
-              }
-              host = dataS3Endpoint.slice(0, colon)
-              portStr = dataS3Endpoint.slice(colon + 1)
-            }
-            if (!/^[1-9]\d{0,4}$/.test(portStr) || Number(portStr) > 65_535) {
-              throw new Refusal(400, "S3 endpoint port must be an integer from 1 to 65535.")
-            }
-            if (!bracketed) {
-              if (!isIPv4(host)) throw new Refusal(400, "S3 endpoint hint must be overlay:<port> or <ip>:<port>.")
-              const first = Number(host.split(".")[0])
-              if (host === "0.0.0.0" || (first >= 224 && first <= 239)) {
-                throw new Refusal(400, "S3 endpoint hint must be a unicast non-wildcard address.")
-              }
-            } else {
-              if (!isIPv6(host)) throw new Refusal(400, "S3 endpoint hint must be overlay:<port> or <ip>:<port>.")
-              const lower = host.toLowerCase()
-              const [leftRaw, rightRaw] = lower.split("::")
-              const parseSegs = (seg: string) => {
-                if (!seg) return [] as number[]
-                const out: number[] = []
-                for (const part of seg.split(":")) {
-                  if (part.includes(".")) {
-                    const o = part.split(".").map(Number)
-                    out.push((o[0] << 8) | o[1], (o[2] << 8) | o[3])
-                  } else {
-                    out.push(parseInt(part, 16))
-                  }
-                }
-                return out
-              }
-              const left = parseSegs(leftRaw)
-              const right = rightRaw !== undefined ? parseSegs(rightRaw) : []
-              const fill = rightRaw !== undefined ? Math.max(0, 8 - left.length - right.length) : 0
-              const g = [...left, ...Array<number>(fill).fill(0), ...right]
-              if (g.length !== 8 || g.every((x) => x === 0) || (g[0] & 0xff00) === 0xff00) {
-                throw new Refusal(400, "S3 endpoint hint must be a unicast non-wildcard address.")
-              }
-              const isV4Mapped = g[0] === 0 && g[1] === 0 && g[2] === 0 && g[3] === 0 && g[4] === 0 && g[5] === 0xffff
-              if (isV4Mapped) {
-                const first = (g[6] >> 8) & 0xff
-                if ((g[6] === 0 && g[7] === 0) || (first >= 224 && first <= 239)) {
-                  throw new Refusal(400, "S3 endpoint hint must not use an unspecified or multicast address.")
-                }
-              }
-            }
-          }
+          const epErr = s3EndpointError(dataS3Endpoint)
+          if (epErr) throw new Refusal(400, epErr)
         }
         let address: string | null = null
         if (!genesis && !gateway && !observer) {
@@ -2942,48 +2948,7 @@ function createFixtureBackend({ fresh = false }: FixtureStart = {}): FixtureBack
             throw new Refusal(400, "dataZone must be up to 64 bytes with no control characters.")
           }
           if (nextEndpoint) {
-            const epErr = (() => {
-              if (nextEndpoint.length > 128 || /[\x00-\x1f\x7f\s/@?#]/.test(nextEndpoint)) {
-                return "S3 endpoint hint must be overlay:<port> or <ip>:<port> without credentials, schemes, or paths."
-              }
-              if (nextEndpoint.toLowerCase().startsWith("overlay:")) {
-                const portStr = nextEndpoint.slice("overlay:".length)
-                if (!/^[1-9]\d{0,4}$/.test(portStr) || Number(portStr) > 65_535) {
-                  return "S3 overlay port must be an integer from 1 to 65535."
-                }
-                return null
-              }
-              let host: string
-              let portStr: string
-              let bracketed = false
-              if (nextEndpoint.startsWith("[")) {
-                bracketed = true
-                const close = nextEndpoint.indexOf("]")
-                if (close === -1 || nextEndpoint[close + 1] !== ":") {
-                  return "S3 endpoint hint must be overlay:<port> or <ip>:<port>."
-                }
-                host = nextEndpoint.slice(1, close)
-                portStr = nextEndpoint.slice(close + 2)
-              } else {
-                const colon = nextEndpoint.lastIndexOf(":")
-                if (colon === -1 || nextEndpoint.indexOf(":") !== colon) {
-                  return "S3 endpoint hint must be overlay:<port> or <ip>:<port>."
-                }
-                host = nextEndpoint.slice(0, colon)
-                portStr = nextEndpoint.slice(colon + 1)
-              }
-              if (!/^[1-9]\d{0,4}$/.test(portStr) || Number(portStr) > 65_535) {
-                return "S3 endpoint port must be an integer from 1 to 65535."
-              }
-              if (!bracketed) {
-                if (!isIPv4(host)) return "S3 endpoint hint must be overlay:<port> or <ip>:<port>."
-                if (host === "0.0.0.0") return "S3 endpoint hint must not use an unspecified wildcard address."
-                if (/^(22[4-9]|23\d)\./.test(host)) return "S3 endpoint hint must not use a multicast address."
-                return null
-              }
-              if (!isIPv6(host)) return "S3 endpoint hint must be overlay:<port> or <ip>:<port>."
-              return null
-            })()
+            const epErr = s3EndpointError(nextEndpoint)
             if (epErr) throw new Refusal(400, epErr)
           }
           if (nextMaxSize) {
@@ -3022,12 +2987,22 @@ function createFixtureBackend({ fresh = false }: FixtureStart = {}): FixtureBack
             if (num > UINT64_MAX || total > UINT64_MAX) throw new Refusal(400, "dataMaxSize overflows uint64.")
           }
           if (nextZone !== node.dataZone || nextEndpoint !== node.dataS3Endpoint || nextMaxSize !== (node.dataMaxSize ?? null)) {
+            const from: Record<string, string | null> = {}
+            const to: Record<string, string | null> = {}
+            if (nextZone !== node.dataZone) {
+              from.dataZone = node.dataZone ?? null
+              to.dataZone = nextZone ?? null
+            }
+            if (nextEndpoint !== node.dataS3Endpoint) {
+              from.dataS3Endpoint = node.dataS3Endpoint ?? null
+              to.dataS3Endpoint = nextEndpoint ?? null
+            }
+            if (nextMaxSize !== (node.dataMaxSize ?? null)) {
+              from.dataMaxSize = node.dataMaxSize ?? null
+              to.dataMaxSize = nextMaxSize ?? null
+            }
             next = { ...next, dataZone: nextZone, dataS3Endpoint: nextEndpoint, dataMaxSize: nextMaxSize }
-            record("storage-changed", {
-              dataZone: nextZone,
-              dataS3Endpoint: nextEndpoint,
-              dataMaxSize: nextMaxSize,
-            })
+            record("storage-changed", { from, to })
           }
         }
         if (next !== node) nodes = nodes.map((n) => (n.id === nodeId ? next : n))
