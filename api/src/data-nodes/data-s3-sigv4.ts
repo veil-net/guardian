@@ -316,20 +316,24 @@ export function parseListObjectsV2Xml(xml: string): S3ListObjectsResult {
     if (prefix !== null) commonPrefixes.push(prefix);
   }
 
-  const keyCountText = extractTagText(xml, 'KeyCount');
-  const maxKeysText = extractTagText(xml, 'MaxKeys');
-  const isTruncatedText = extractTagText(xml, 'IsTruncated');
+  const topLevelXml = xml
+    .replace(/<Contents(?:\s[^>]*)?>[\s\S]*?<\/Contents>/g, '')
+    .replace(/<CommonPrefixes(?:\s[^>]*)?>[\s\S]*?<\/CommonPrefixes>/g, '');
+
+  const keyCountText = extractTagText(topLevelXml, 'KeyCount');
+  const maxKeysText = extractTagText(topLevelXml, 'MaxKeys');
+  const isTruncatedText = extractTagText(topLevelXml, 'IsTruncated');
 
   return {
-    name: extractTagText(xml, 'Name') ?? '',
-    prefix: extractTagText(xml, 'Prefix') ?? '',
-    delimiter: extractTagText(xml, 'Delimiter'),
+    name: extractTagText(topLevelXml, 'Name') ?? '',
+    prefix: extractTagText(topLevelXml, 'Prefix') ?? '',
+    delimiter: extractTagText(topLevelXml, 'Delimiter'),
     keyCount: keyCountText
       ? Number.parseInt(keyCountText, 10) || 0
       : contents.length,
     maxKeys: maxKeysText ? Number.parseInt(maxKeysText, 10) || 0 : 0,
     isTruncated: isTruncatedText?.trim().toLowerCase() === 'true',
-    nextContinuationToken: extractTagText(xml, 'NextContinuationToken'),
+    nextContinuationToken: extractTagText(topLevelXml, 'NextContinuationToken'),
     contents,
     commonPrefixes,
   };

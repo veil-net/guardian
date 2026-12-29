@@ -200,6 +200,35 @@ describe('data-s3-sigv4', () => {
     });
   });
 
+  it('returns empty top-level prefix for <Prefix/> or missing <Prefix> when CommonPrefixes is present', () => {
+    const selfClosing = `<ListBucketResult>
+  <Name>backups</Name>
+  <Prefix/>
+  <Delimiter>/</Delimiter>
+  <KeyCount>1</KeyCount>
+  <MaxKeys>1000</MaxKeys>
+  <IsTruncated>false</IsTruncated>
+  <CommonPrefixes>
+    <Prefix>sub/</Prefix>
+  </CommonPrefixes>
+</ListBucketResult>`;
+    expect(parseListObjectsV2Xml(selfClosing).prefix).toBe('');
+    expect(parseListObjectsV2Xml(selfClosing).commonPrefixes).toEqual(['sub/']);
+
+    const omitted = `<ListBucketResult>
+  <Name>backups</Name>
+  <Delimiter>/</Delimiter>
+  <KeyCount>1</KeyCount>
+  <MaxKeys>1000</MaxKeys>
+  <IsTruncated>false</IsTruncated>
+  <CommonPrefixes>
+    <Prefix>sub/</Prefix>
+  </CommonPrefixes>
+</ListBucketResult>`;
+    expect(parseListObjectsV2Xml(omitted).prefix).toBe('');
+    expect(parseListObjectsV2Xml(omitted).commonPrefixes).toEqual(['sub/']);
+  });
+
   it('parses S3 Error XML responses', () => {
     const xml = `<Error>
   <Code>InsufficientStorage</Code>
