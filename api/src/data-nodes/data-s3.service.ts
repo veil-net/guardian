@@ -76,7 +76,7 @@ export const S3_SESSION_IDLE_MS = 15 * 60_000;
 export const S3_SWEEP_INTERVAL_MS = 60_000;
 export const S3_BRIDGE_DEFAULT_PORT = 9000;
 export const S3_BRIDGE_CRED_MINUTES = 15;
-const S3_CONTROL_TIMEOUT_MS = 30_000;
+export const S3_CONTROL_TIMEOUT_MS = 30_000;
 const S3_MAX_CONTROL_BODY_BYTES = 16 * 1024 * 1024;
 const MAX_BRIDGE_TAINTS = 16;
 const MAX_USER_META_HEADERS = 32;
@@ -766,13 +766,7 @@ export class DataS3Service implements OnModuleInit, OnApplicationShutdown {
         anchorId: node.anchorId,
         targetAddr,
         taints,
-        guardian: guardianRow
-          ? {
-              genesis: guardianRow.genesis,
-              bootstrap: guardianRow.bootstrap,
-              fallbackPeers: guardianRow.fallbackPeers,
-            }
-          : null,
+        guardian: guardianRow ?? null,
       });
 
       if (this.shuttingDown) {
@@ -1065,16 +1059,44 @@ export class DataS3Service implements OnModuleInit, OnApplicationShutdown {
       let upResRef: http.IncomingMessage | null = null;
       let upstreamRef: http.ClientRequest | null = null;
       let drainListener: (() => void) | null = null;
+      let idleTimer: ReturnType<typeof setTimeout> | null = null;
 
+      const clearIdleTimer = () => {
+        if (idleTimer !== null) {
+          clearTimeout(idleTimer);
+          idleTimer = null;
+        }
+      };
       const clearDrainListener = () => {
         if (drainListener) {
           res.off('drain', drainListener);
           drainListener = null;
         }
       };
+      const armIdleTimer = () => {
+        clearIdleTimer();
+        if (settled) return;
+        idleTimer = setTimeout(() => {
+          idleTimer = null;
+          if (settled) return;
+          if (res.writableNeedDrain) {
+            if (!drainListener) {
+              drainListener = () => {
+                drainListener = null;
+                if (settled || !upstreamRef || upstreamRef.destroyed) return;
+                armIdleTimer();
+              };
+              res.once('drain', drainListener);
+            }
+            return;
+          }
+          upstreamRef?.destroy(new Error('S3 bridge stream timed out.'));
+        }, S3_CONTROL_TIMEOUT_MS);
+      };
       const settleResolve = () => {
         if (settled) return;
         settled = true;
+        clearIdleTimer();
         clearDrainListener();
         res.off('close', onResClose);
         resolve();
@@ -1082,6 +1104,7 @@ export class DataS3Service implements OnModuleInit, OnApplicationShutdown {
       const settleReject = (err: unknown) => {
         if (settled) return;
         settled = true;
+        clearIdleTimer();
         clearDrainListener();
         res.off('close', onResClose);
         if (!res.headersSent) {
@@ -1105,7 +1128,6 @@ export class DataS3Service implements OnModuleInit, OnApplicationShutdown {
           method: 'GET',
           path: signed.pathWithQuery,
           headers: signed.headers,
-          timeout: S3_CONTROL_TIMEOUT_MS,
         },
         (upRes) => {
           upResRef = upRes;
@@ -1113,6 +1135,7 @@ export class DataS3Service implements OnModuleInit, OnApplicationShutdown {
             upRes.destroy();
             return;
           }
+          armIdleTimer();
           const status = upRes.statusCode ?? 502;
           if (status >= 400) {
             void readBounded(upRes, 256 * 1024).then(
@@ -1146,6 +1169,7 @@ export class DataS3Service implements OnModuleInit, OnApplicationShutdown {
           );
           res.setHeader('X-Content-Type-Options', 'nosniff');
 
+          upRes.on('data', () => armIdleTimer());
           upRes.on('error', (err) => {
             if (settled) return;
             if (!res.headersSent) {
@@ -1165,7 +1189,11 @@ export class DataS3Service implements OnModuleInit, OnApplicationShutdown {
                   ),
                 );
               } else {
-                res.destroy(new Error('S3 bridge stream closed prematurely.'));
+                if (!res.destroyed) {
+                  res.destroy(
+                    new Error('S3 bridge stream closed prematurely.'),
+                  );
+                }
                 settleResolve();
               }
               return;
@@ -1179,24 +1207,7 @@ export class DataS3Service implements OnModuleInit, OnApplicationShutdown {
         },
       );
       upstreamRef = upstream;
-      upstream.on('timeout', () => {
-        if (settled) return;
-        const downstreamPaused =
-          Boolean(res.writableNeedDrain) || Boolean(upResRef?.isPaused());
-        if (downstreamPaused) {
-          upstream.setTimeout(0);
-          if (!drainListener) {
-            drainListener = () => {
-              drainListener = null;
-              if (settled || upstream.destroyed) return;
-              upstream.setTimeout(S3_CONTROL_TIMEOUT_MS);
-            };
-            res.once('drain', drainListener);
-          }
-          return;
-        }
-        upstream.destroy(new Error('S3 bridge stream timed out.'));
-      });
+      armIdleTimer();
       upstream.on('error', (err) => {
         if (settled) return;
         if (res.headersSent) {

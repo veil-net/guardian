@@ -46,6 +46,7 @@ import {
   DATA_S3_BRIDGE_FACTORY,
   DataS3Service,
   MAX_S3_SESSIONS,
+  S3_CONTROL_TIMEOUT_MS,
   S3_SESSION_IDLE_MS,
   type S3BridgeFactory,
 } from './data-s3.service';
@@ -380,6 +381,7 @@ describe('DataS3Controller + DataS3Service + s3ObjectStreamBody', () => {
   let bridgeCloses = 0;
   let nextBridgeNotAfter: number | null = null;
   let guardianSelectCount = 0;
+  let guardianSelectCols: string[] | null = null;
   let guardianRowValue: Record<string, unknown> | null = null;
   let onOpenHook: (() => Promise<void>) | null = null;
   let onCloseHook: (() => Promise<void>) | null = null;
@@ -411,6 +413,7 @@ describe('DataS3Controller + DataS3Service + s3ObjectStreamBody', () => {
     bridgeCloses = 0;
     nextBridgeNotAfter = null;
     guardianSelectCount = 0;
+    guardianSelectCols = null;
     guardianRowValue = {
       genesis: 'ab'.repeat(2592),
       bootstrap: ['198.51.100.1:443'],
@@ -450,7 +453,7 @@ describe('DataS3Controller + DataS3Service + s3ObjectStreamBody', () => {
     };
 
     const mockDb = {
-      select: () => ({
+      select: (cols?: Record<string, unknown>) => ({
         from: (table: unknown) => {
           if (table === nodes) {
             return {
@@ -461,9 +464,17 @@ describe('DataS3Controller + DataS3Service + s3ObjectStreamBody', () => {
           }
           if (table === guardian) {
             guardianSelectCount += 1;
+            guardianSelectCols = cols ? Object.keys(cols).sort() : null;
+            const projected =
+              guardianRowValue && cols
+                ? Object.fromEntries(
+                    Object.keys(cols)
+                      .filter((k) => k in guardianRowValue!)
+                      .map((k) => [k, guardianRowValue![k]]),
+                  )
+                : guardianRowValue;
             return {
-              limit: () =>
-                Promise.resolve(guardianRowValue ? [guardianRowValue] : []),
+              limit: () => Promise.resolve(projected ? [projected] : []),
             };
           }
           if (table === dataBuckets) {
@@ -1104,6 +1115,11 @@ describe('DataS3Controller + DataS3Service + s3ObjectStreamBody', () => {
       actor,
     );
     expect(guardianSelectCount).toBe(1);
+    expect(guardianSelectCols).toEqual([
+      'bootstrap',
+      'fallbackPeers',
+      'genesis',
+    ]);
     expect(openCalls[0].guardian).toEqual({
       genesis: guardianRowValue!.genesis,
       bootstrap: guardianRowValue!.bootstrap,
@@ -1507,22 +1523,6 @@ describe('DataS3Controller + DataS3Service + s3ObjectStreamBody', () => {
     const savedPort = mockPort;
     mockPort = customPort;
 
-    const origRequest = http.request.bind(http) as (
-      options: http.RequestOptions,
-      cb?: (res: http.IncomingMessage) => void,
-    ) => http.ClientRequest;
-    let capturedUpstream: http.ClientRequest | null = null;
-    const reqSpy = jest
-      .spyOn(http, 'request')
-      .mockImplementation((...args: unknown[]): http.ClientRequest => {
-        const clientReq = origRequest(
-          args[0] as http.RequestOptions,
-          args[1] as ((res: http.IncomingMessage) => void) | undefined,
-        );
-        capturedUpstream = clientReq;
-        return clientReq;
-      });
-
     try {
       const opened = await service.createSession(
         REALM_ID,
@@ -1543,22 +1543,27 @@ describe('DataS3Controller + DataS3Service + s3ObjectStreamBody', () => {
       timeoutRes.on('error', () => undefined);
       timeoutRes.once('data', () => chunkSeen());
       const timeoutDestroySpy = jest.spyOn(timeoutRes, 'destroy');
-      const timeoutPromise = service.getObjectStream(
-        REALM_ID,
-        opened.sessionId,
-        'backups',
-        'timeout.bin',
-        ADMIN_USER,
-        timeoutRes,
-      );
-      await chunkGate;
-      capturedUpstream!.emit('timeout');
-      await expect(timeoutPromise).resolves.toBeUndefined();
-      expect(timeoutDestroySpy).toHaveBeenCalled();
+      jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate'] });
+      try {
+        const timeoutPromise = service.getObjectStream(
+          REALM_ID,
+          opened.sessionId,
+          'backups',
+          'timeout.bin',
+          ADMIN_USER,
+          timeoutRes,
+        );
+        await chunkGate;
+        await jest.advanceTimersByTimeAsync(S3_CONTROL_TIMEOUT_MS + 50);
+        await expect(timeoutPromise).resolves.toBeUndefined();
+        expect(timeoutDestroySpy).toHaveBeenCalled();
+      } finally {
+        jest.useRealTimers();
+      }
       await service.closeSession(REALM_ID, opened.sessionId, ADMIN_USER);
     } finally {
-      reqSpy.mockRestore();
       mockPort = savedPort;
+      customServer.closeAllConnections();
       await new Promise<void>((r) => customServer.close(() => r()));
     }
   });
@@ -1605,13 +1610,15 @@ describe('DataS3Controller + DataS3Service + s3ObjectStreamBody', () => {
     }
   });
 
-  it('preserves healthy downloads across idle timeout while downstream waits for drain', async () => {
+  it('preserves healthy downloads across idle timeout while downstream waits for drain and destroys on post-drain stall', async () => {
     const actor = { subject: 'admin-sub', username: 'admin', sourceAddr: null };
-    let serverRes: http.ServerResponse | null = null;
+    const serverResRef: { current: http.ServerResponse | null } = {
+      current: null,
+    };
     const payload = Buffer.alloc(64 * 1024, 0x58);
 
     const customServer = http.createServer((_req, res) => {
-      serverRes = res;
+      serverResRef.current = res;
       res.writeHead(200, {
         'Content-Type': 'application/octet-stream',
         'Content-Length': String(payload.length),
@@ -1623,21 +1630,51 @@ describe('DataS3Controller + DataS3Service + s3ObjectStreamBody', () => {
     const savedPort = mockPort;
     mockPort = customPort;
 
-    const origRequest = http.request.bind(http) as (
-      options: http.RequestOptions,
-      cb?: (res: http.IncomingMessage) => void,
-    ) => http.ClientRequest;
-    let capturedUpstream: http.ClientRequest | null = null;
-    const reqSpy = jest
-      .spyOn(http, 'request')
-      .mockImplementation((...args: unknown[]): http.ClientRequest => {
-        const clientReq = origRequest(
-          args[0] as http.RequestOptions,
-          args[1] as ((res: http.IncomingMessage) => void) | undefined,
-        );
-        capturedUpstream = clientReq;
-        return clientReq;
+    const makeBpRes = (
+      received: Buffer[],
+      onPaused: () => void,
+    ): {
+      res: Response & { writableNeedDrain: boolean; destroyed: boolean };
+      destroySpy: jest.Mock;
+    } => {
+      let firstWrite = true;
+      const destroySpy = jest.fn(() => {
+        resObj.destroyed = true;
+        return resObj;
       });
+      const resObj = Object.assign(new EventEmitter(), {
+        headersSent: false,
+        writableEnded: false,
+        writableNeedDrain: false,
+        destroyed: false,
+        status: () => resObj,
+        setHeader: () => resObj,
+        removeHeader: () => resObj,
+        write: (chunk: Buffer) => {
+          received.push(Buffer.from(chunk));
+          resObj.headersSent = true;
+          if (firstWrite) {
+            firstWrite = false;
+            resObj.writableNeedDrain = true;
+            setImmediate(onPaused);
+            return false;
+          }
+          return true;
+        },
+        end: (chunk?: Buffer) => {
+          if (chunk) received.push(Buffer.from(chunk));
+          resObj.writableEnded = true;
+          resObj.emit('finish');
+          resObj.emit('close');
+          return resObj;
+        },
+        destroy: destroySpy,
+      }) as unknown as Response & {
+        writableNeedDrain: boolean;
+        destroyed: boolean;
+      };
+      return { res: resObj, destroySpy };
+    };
 
     try {
       const opened = await service.createSession(
@@ -1646,67 +1683,98 @@ describe('DataS3Controller + DataS3Service + s3ObjectStreamBody', () => {
         ADMIN_USER,
         actor,
       );
+
+      // (a) & (b): timeout #1 while backpressured does NOT destroy res;
+      // after drain and remaining bytes arrive, download completes cleanly.
       const received: Buffer[] = [];
       let pausedResolve!: () => void;
       const pausedGate = new Promise<void>((r) => {
         pausedResolve = r;
       });
-      let firstWrite = true;
-      const bpDestroy = jest.fn(() => {
-        bpRes.destroyed = true;
-        return bpRes;
-      });
-      const bpRes = Object.assign(new EventEmitter(), {
-        headersSent: false,
-        writableEnded: false,
-        writableNeedDrain: false,
-        destroyed: false,
-        status: () => bpRes,
-        setHeader: () => bpRes,
-        removeHeader: () => bpRes,
-        write: (chunk: Buffer) => {
-          received.push(Buffer.from(chunk));
-          bpRes.headersSent = true;
-          if (firstWrite) {
-            firstWrite = false;
-            bpRes.writableNeedDrain = true;
-            setImmediate(pausedResolve);
-            return false;
-          }
-          return true;
-        },
-        end: (chunk?: Buffer) => {
-          if (chunk) received.push(Buffer.from(chunk));
-          bpRes.writableEnded = true;
-          bpRes.emit('finish');
-          bpRes.emit('close');
-          return bpRes;
-        },
-        destroy: bpDestroy,
-      }) as unknown as Response & {
-        writableNeedDrain: boolean;
-      };
-      const bpPromise = service.getObjectStream(
-        REALM_ID,
-        opened.sessionId,
-        'backups',
-        'bp.bin',
-        ADMIN_USER,
-        bpRes,
+      const { res: bpRes, destroySpy: bpDestroy } = makeBpRes(
+        received,
+        pausedResolve,
       );
-      await pausedGate;
-      capturedUpstream!.emit('timeout');
-      await new Promise((r) => setImmediate(r));
-      expect(bpDestroy).not.toHaveBeenCalled();
-      bpRes.writableNeedDrain = false;
-      bpRes.emit('drain');
-      serverRes!.end(payload.subarray(32 * 1024));
-      await expect(bpPromise).resolves.toBeUndefined();
-      expect(Buffer.concat(received)).toEqual(payload);
+      jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate'] });
+      try {
+        let settled1 = false;
+        const bpPromise = service
+          .getObjectStream(
+            REALM_ID,
+            opened.sessionId,
+            'backups',
+            'bp.bin',
+            ADMIN_USER,
+            bpRes,
+          )
+          .finally(() => {
+            settled1 = true;
+          });
+        await pausedGate;
+        await jest.advanceTimersByTimeAsync(S3_CONTROL_TIMEOUT_MS + 50);
+        await new Promise((r) => setImmediate(r));
+        expect(bpDestroy).not.toHaveBeenCalled();
+        expect(settled1).toBe(false);
+        bpRes.writableNeedDrain = false;
+        bpRes.emit('drain');
+        serverResRef.current!.end(payload.subarray(32 * 1024));
+        await expect(bpPromise).resolves.toBeUndefined();
+        expect(Buffer.concat(received)).toEqual(payload);
+      } finally {
+        serverResRef.current?.destroy();
+        jest.useRealTimers();
+      }
+
+      // (c): post-drain stall: timeout #1 while backpressured is suppressed,
+      // then after drain while upstream stays silent, timeout #2 fires and
+      // destroys res and settles getObjectStream.
+      const received2: Buffer[] = [];
+      let pausedResolve2!: () => void;
+      const pausedGate2 = new Promise<void>((r) => {
+        pausedResolve2 = r;
+      });
+      const { res: bpRes2, destroySpy: bpDestroy2 } = makeBpRes(
+        received2,
+        pausedResolve2,
+      );
+      jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate'] });
+      try {
+        let settled2 = false;
+        const bpPromise2 = service
+          .getObjectStream(
+            REALM_ID,
+            opened.sessionId,
+            'backups',
+            'bp-stall.bin',
+            ADMIN_USER,
+            bpRes2,
+          )
+          .finally(() => {
+            settled2 = true;
+          });
+        await pausedGate2;
+        // Timeout #1 while writableNeedDrain === true -> suppressed
+        await jest.advanceTimersByTimeAsync(S3_CONTROL_TIMEOUT_MS + 50);
+        await new Promise((r) => setImmediate(r));
+        expect(bpDestroy2).not.toHaveBeenCalled();
+
+        // Drain happens, upstream stays silent -> timeout #2 MUST fire and destroy res
+        bpRes2.writableNeedDrain = false;
+        bpRes2.emit('drain');
+        await jest.advanceTimersByTimeAsync(S3_CONTROL_TIMEOUT_MS + 50);
+        await new Promise((r) => setImmediate(r));
+        expect(bpDestroy2).toHaveBeenCalled();
+        expect(settled2).toBe(true);
+        await expect(bpPromise2).resolves.toBeUndefined();
+      } finally {
+        serverResRef.current?.destroy();
+        jest.useRealTimers();
+      }
+
       await service.closeSession(REALM_ID, opened.sessionId, ADMIN_USER);
     } finally {
-      reqSpy.mockRestore();
       mockPort = savedPort;
+      customServer.closeAllConnections();
       await new Promise<void>((r) => customServer.close(() => r()));
     }
   });
