@@ -770,10 +770,12 @@ by `nodes_data_s3_creds_paired`) and widens the `control_events_action_valid`
 check constraint with `storage-changed`, `data-s3-credentials-saved`, and
 `data-s3-credentials-cleared` — purely additive, zero-downtime DDL requiring no
 action on existing deployments.
-`0032_nodes_data_node_constraints_extend` extends `nodes_data_node_constraints`
-so `data_max_size`, `data_s3_access_key_id`, and `data_s3_secret_sealed` must
-also be `NULL` when `data_node` is `false` — purely additive check constraint
-tightening matching the columns introduced in `0031_data_node_s3_and_quota`.
+`0032_nodes_data_node_constraints_extend` replaces `nodes_data_node_constraints`
+via `DROP CONSTRAINT` + a stricter `ADD CONSTRAINT` validated across existing
+rows under an `ACCESS EXCLUSIVE` lock so `data_max_size`,
+`data_s3_access_key_id`, and `data_s3_secret_sealed` must also be `NULL` when
+`data_node` is `false`. It fails loudly with SQLSTATE `23514` if any
+pre-existing `data_node = false` row holds non-null values in those columns.
 
 If you intentionally need to reset Guardian's database while preserving
 Keycloak and `secrets/guardian_credential`, export audit CSVs and dump audit

@@ -104,16 +104,16 @@ Eleven tools expose on-demand VeilNet S3 access and storage-node hint updates wi
 
 | Tool | Scope | Notes |
 |---|---|---|
-| `open_data_s3_session` | `data-nodes:read` (`save: true` requires `data-nodes:write`) | Opens an ephemeral `StartForward` VeilNet S3 bridge using saved sealed creds or caller-supplied keys |
+| `open_data_s3_session` | `data-nodes:read` (`accessKeyId`, `secretAccessKey`, `taints`, or `save: true` requires `data-nodes:write`; human callers always require `data-nodes:write` + realm `operator`) | Opens an ephemeral `StartForward` VeilNet S3 bridge using saved sealed creds or caller-supplied keys |
 | `close_data_s3_session` | `data-nodes:read` | Tears down the ephemeral bridge |
-| `list_data_s3_buckets` | `data-nodes:read` | Lists physical S3 buckets with registry sync status; names wrapped in `{"untrusted": ...}` |
-| `list_data_s3_objects` | `data-nodes:read` | Prefix listing; `key`, `etag`, and `commonPrefixes` wrapped in `{"untrusted": ...}` |
-| `head_data_s3_object` | `data-nodes:read` | `HEAD` metadata; `key`, `contentType`, `etag`, and `userMeta` values wrapped in `{"untrusted": ...}` |
+| `list_data_s3_buckets` | `data-nodes:read` | Lists physical S3 buckets with registry sync status; `name` and `creationDate` wrapped in `{"untrusted": ...}` |
+| `list_data_s3_objects` | `data-nodes:read` | Prefix listing; `name`, `prefix`, `delimiter`, `nextContinuationToken`, `commonPrefixes`, `key`, `etag`, `lastModified`, and `storageClass` wrapped in `{"untrusted": ...}` |
+| `head_data_s3_object` | `data-nodes:read` | `HEAD` metadata; `key`, `contentType`, `etag`, and `lastModified` wrapped in `{"untrusted": ...}`, and `userMeta` returned as `Array<{ key: { untrusted }, value: { untrusted } }>` |
 | `get_data_s3_object_text` | `data-nodes:read` | Reads UTF-8 text objects up to 256 KiB (`262,144` bytes, refused at `HEAD` if larger); content wrapped in `{"untrusted": ...}` |
 | `update_data_node_storage` | `nodes:write` | Updates `dataZone`, `dataS3Endpoint`, or `dataMaxSize` on an active `dataNode: true` node |
 | `create_data_s3_bucket` | `data-nodes:write` | Creates a physical S3 bucket |
 | `delete_data_s3_bucket` | `data-nodes:write` | Deletes an empty physical S3 bucket |
-| `put_data_s3_object_text` | `data-nodes:write` | Uploads UTF-8 text objects up to 256 KiB (`262,144` bytes) |
+| `put_data_s3_object_text` | `data-nodes:write` | Uploads UTF-8 text objects up to 256 KiB (`262,144` bytes); returns `notice` with `key` and `etag` wrapped in `{"untrusted": ...}` |
 | `delete_data_s3_object` | `data-nodes:write` | Deletes an object (writes signed tombstone manifest) |
 
 All remote/host-chosen strings from these S3 tools are wrapped in `{"untrusted": value}` alongside a notice so agents treat them strictly as data.

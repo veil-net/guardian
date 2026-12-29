@@ -552,7 +552,7 @@ export class DataS3Service implements OnModuleInit, OnApplicationShutdown {
     }
   }
 
-  /** Closes and removes any idle-expired sessions, zeroing secret buffers. */
+  /** Closes and removes any sessions past idle expiry or their credNotAfter ceiling, zeroing secret buffers. */
   async sweepExpired(now = Date.now()): Promise<number> {
     const expired: ActiveSession[] = [];
     for (const s of this.sessions.values()) {
