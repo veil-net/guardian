@@ -1709,6 +1709,50 @@ describe('McpController (Streamable HTTP)', () => {
     ).toBe(true);
     expect(api.post).not.toHaveBeenCalled();
 
+    // Read-only caller cannot open_data_s3_session with ephemeral creds or custom taints.
+    const refusedEphemeral = await rpc(
+      {
+        jsonrpc: '2.0',
+        id: 8511,
+        method: 'tools/call',
+        params: {
+          name: 'open_data_s3_session',
+          arguments: {
+            realmId: REALM_ID,
+            nodeId: NODE_ID,
+            accessKeyId: 'AKIA_TEST_1234',
+            secretAccessKey: 'secret-test-key-0123456789',
+          },
+        },
+      },
+      'Bearer tok-s3-read',
+    ).expect(200);
+    expect(
+      parseRpc<{ isError?: boolean }>(refusedEphemeral.text).result.isError,
+    ).toBe(true);
+    expect(api.post).not.toHaveBeenCalled();
+
+    const refusedTaints = await rpc(
+      {
+        jsonrpc: '2.0',
+        id: 8512,
+        method: 'tools/call',
+        params: {
+          name: 'open_data_s3_session',
+          arguments: {
+            realmId: REALM_ID,
+            nodeId: NODE_ID,
+            taints: ['other-zone'],
+          },
+        },
+      },
+      'Bearer tok-s3-read',
+    ).expect(200);
+    expect(
+      parseRpc<{ isError?: boolean }>(refusedTaints.text).result.isError,
+    ).toBe(true);
+    expect(api.post).not.toHaveBeenCalled();
+
     // Read-only caller CAN open a session using saved credentials.
     api.post.mockResolvedValueOnce({
       sessionId: SESSION_ID,
@@ -1731,13 +1775,14 @@ describe('McpController (Streamable HTTP)', () => {
       parseRpc<{ isError?: boolean }>(opened.text).result.isError,
     ).not.toBe(true);
 
-    // list_data_s3_buckets wraps bucket names as untrusted.
+    // list_data_s3_buckets wraps bucket names and creationDate as untrusted with no raw spread.
     api.get.mockResolvedValueOnce([
       {
         name: `backups-${inject}`,
-        creationDate: '2026-12-01T00:00:00.000Z',
+        creationDate: `date-${inject}`,
         registered: true,
         bucketId: '00000000-0000-4000-8000-000000000070',
+        extraRaw: inject,
       },
     ]);
     const bucketsRes = await rpc(
@@ -1755,25 +1800,33 @@ describe('McpController (Streamable HTTP)', () => {
     const bucketsBody = JSON.parse(
       parseRpc<{ content: Array<{ text: string }> }>(bucketsRes.text).result
         .content[0].text,
-    ) as { buckets: Array<{ name: unknown }> };
-    expect(bucketsBody.buckets[0].name).toEqual({
-      untrusted: `backups-${inject}`,
+    ) as { buckets: Array<Record<string, unknown>> };
+    expect(bucketsBody.buckets[0]).toEqual({
+      name: { untrusted: `backups-${inject}` },
+      creationDate: { untrusted: `date-${inject}` },
+      registered: true,
+      bucketId: '00000000-0000-4000-8000-000000000070',
     });
 
-    // list_data_s3_objects wraps key, etag, and commonPrefixes as untrusted.
+    // list_data_s3_objects wraps all storage-node strings as untrusted with no raw spread.
     api.get.mockResolvedValueOnce({
       name: 'backups',
       prefix: '',
-      delimiter: '/',
-      isTruncated: false,
-      nextContinuationToken: null,
+      delimiter: `delim-${inject}`,
+      keyCount: 1,
+      maxKeys: 100,
+      isTruncated: true,
+      nextContinuationToken: `tok-${inject}`,
       commonPrefixes: [`dir-${inject}/`],
+      extraRaw: inject,
       contents: [
         {
           key: `notes-${inject}.txt`,
           etag: `"${inject}"`,
           size: 12,
-          lastModified: '2026-12-20T00:00:00.000Z',
+          lastModified: `lm-${inject}`,
+          storageClass: `sc-${inject}`,
+          extraRaw: inject,
         },
       ],
     });
@@ -1797,29 +1850,34 @@ describe('McpController (Streamable HTTP)', () => {
     const objListBody = JSON.parse(
       parseRpc<{ content: Array<{ text: string }> }>(objListRes.text).result
         .content[0].text,
-    ) as {
-      commonPrefixes: unknown[];
-      contents: Array<{ key: unknown; etag: unknown }>;
-    };
+    ) as Record<string, unknown>;
+    expect(objListBody.delimiter).toEqual({ untrusted: `delim-${inject}` });
+    expect(objListBody.nextContinuationToken).toEqual({
+      untrusted: `tok-${inject}`,
+    });
+    expect(objListBody.extraRaw).toBeUndefined();
     expect(objListBody.commonPrefixes).toEqual([
       { untrusted: `dir-${inject}/` },
     ]);
-    expect(objListBody.contents[0].key).toEqual({
-      untrusted: `notes-${inject}.txt`,
-    });
-    expect(objListBody.contents[0].etag).toEqual({
-      untrusted: `"${inject}"`,
+    const firstObj = (objListBody.contents as Array<Record<string, unknown>>)[0];
+    expect(firstObj).toEqual({
+      key: { untrusted: `notes-${inject}.txt` },
+      etag: { untrusted: `"${inject}"` },
+      lastModified: { untrusted: `lm-${inject}` },
+      size: 12,
+      storageClass: { untrusted: `sc-${inject}` },
     });
 
-    // head_data_s3_object wraps key, contentType, etag, and userMeta values.
+    // head_data_s3_object wraps key, contentType, etag, lastModified, and userMeta keys+values.
     api.get.mockResolvedValueOnce({
       bucket: 'backups',
       key: 'notes.txt',
       contentType: `text/plain; x=${inject}`,
       contentLength: 100,
       etag: `"e1"`,
-      lastModified: '2026-12-20T00:00:00.000Z',
-      userMeta: { owner: inject },
+      lastModified: `lm-${inject}`,
+      extraRaw: inject,
+      userMeta: { [`owner-${inject}`]: inject },
     });
     const headRes = await rpc(
       {
@@ -1841,18 +1899,20 @@ describe('McpController (Streamable HTTP)', () => {
     const headBody = JSON.parse(
       parseRpc<{ content: Array<{ text: string }> }>(headRes.text).result
         .content[0].text,
-    ) as {
-      key: unknown;
-      contentType: unknown;
-      etag: unknown;
-      userMeta: Record<string, unknown>;
-    };
+    ) as Record<string, unknown>;
     expect(headBody.key).toEqual({ untrusted: 'notes.txt' });
     expect(headBody.contentType).toEqual({
       untrusted: `text/plain; x=${inject}`,
     });
     expect(headBody.etag).toEqual({ untrusted: '"e1"' });
-    expect(headBody.userMeta.owner).toEqual({ untrusted: inject });
+    expect(headBody.lastModified).toEqual({ untrusted: `lm-${inject}` });
+    expect(headBody.extraRaw).toBeUndefined();
+    expect(headBody.userMeta).toEqual([
+      {
+        key: { untrusted: `owner-${inject}` },
+        value: { untrusted: inject },
+      },
+    ]);
 
     // get_data_s3_object_text refuses objects > 262_144 bytes at HEAD and wraps text content.
     api.get.mockResolvedValueOnce({
@@ -1993,11 +2053,11 @@ describe('McpController (Streamable HTTP)', () => {
     ).toBe(true);
     expect(api.putText).not.toHaveBeenCalled();
 
-    // put_data_s3_object_text sends exact <= 256 KiB payload.
+    // put_data_s3_object_text sends exact <= 256 KiB payload and wraps remote fields.
     api.putText.mockResolvedValueOnce({
       bucket: 'backups',
-      key: 'small.txt',
-      etag: '"small"',
+      key: `small-${inject}.txt`,
+      etag: `"etag-${inject}"`,
     });
     const okWrite = await rpc(
       {
@@ -2018,9 +2078,19 @@ describe('McpController (Streamable HTTP)', () => {
       },
       'Bearer tok-s3-write',
     ).expect(200);
-    expect(
-      parseRpc<{ isError?: boolean }>(okWrite.text).result.isError,
-    ).not.toBe(true);
+    const putParsed = parseRpc<{
+      isError?: boolean;
+      content: Array<{ text: string }>;
+    }>(okWrite.text).result;
+    expect(putParsed.isError).not.toBe(true);
+    const putBody = JSON.parse(putParsed.content[0].text) as Record<
+      string,
+      unknown
+    >;
+    expect(typeof putBody.notice).toBe('string');
+    expect(putBody.bucket).toBe('backups');
+    expect(putBody.key).toEqual({ untrusted: `small-${inject}.txt` });
+    expect(putBody.etag).toEqual({ untrusted: `"etag-${inject}"` });
     expect(api.putText).toHaveBeenCalledWith(
       `/realms/${REALM_ID}/data/s3/sessions/${SESSION_ID}/buckets/backups/object`,
       expect.anything(),

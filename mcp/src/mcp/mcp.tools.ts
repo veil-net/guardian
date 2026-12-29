@@ -2620,7 +2620,7 @@ export function registerGuardianTools(
     {
       title: 'Open Data S3 Session',
       description:
-        'Opens an on-demand userspace anchord S3 bridge session to a data node. Using saved credentials requires data-nodes:read; supplying save: true requires data-nodes:write.',
+        'Opens an on-demand userspace anchord S3 bridge session to a data node. Using saved credentials requires data-nodes:read; supplying accessKeyId, secretAccessKey, save: true, or taints requires data-nodes:write.',
       inputSchema: {
         realmId: UUID.describe('Realm UUID'),
         nodeId: UUID.describe('Data node UUID'),
@@ -2632,10 +2632,15 @@ export function registerGuardianTools(
       annotations: MUTATING,
     },
     ({ realmId, nodeId, accessKeyId, secretAccessKey, save, taints }) => {
-      if (save && !hasPermission(caller.scopes, 'data-nodes:write')) {
+      const needsWrite =
+        save === true ||
+        accessKeyId !== undefined ||
+        secretAccessKey !== undefined ||
+        taints !== undefined;
+      if (needsWrite && !hasPermission(caller.scopes, 'data-nodes:write')) {
         return Promise.reject(
           new Error(
-            'Saving S3 credentials (save: true) requires data-nodes:write permission.',
+            'Supplying ephemeral S3 credentials, save: true, or custom taints requires data-nodes:write permission.',
           ),
         );
       }
@@ -2690,8 +2695,10 @@ export function registerGuardianTools(
       return {
         notice: NOTICE,
         buckets: (Array.isArray(rows) ? rows : []).map((b) => ({
-          ...b,
           name: wrapUntrusted(b.name),
+          creationDate: wrapUntrusted(b.creationDate ?? null),
+          registered: Boolean(b.registered),
+          bucketId: typeof b.bucketId === 'string' ? b.bucketId : null,
         })),
       };
     },
@@ -2766,8 +2773,10 @@ export function registerGuardianTools(
         name?: unknown;
         prefix?: unknown;
         delimiter?: unknown;
+        keyCount?: number;
+        maxKeys?: number;
         isTruncated?: boolean;
-        nextContinuationToken?: string | null;
+        nextContinuationToken?: unknown;
         commonPrefixes?: unknown[];
         contents?: Array<Record<string, unknown>>;
       }>(
@@ -2777,14 +2786,20 @@ export function registerGuardianTools(
       );
       return {
         notice: NOTICE,
-        ...res,
         name: wrapUntrusted(res.name),
         prefix: wrapUntrusted(res.prefix),
+        delimiter: wrapUntrusted(res.delimiter ?? null),
+        keyCount: typeof res.keyCount === 'number' ? res.keyCount : 0,
+        maxKeys: typeof res.maxKeys === 'number' ? res.maxKeys : 0,
+        isTruncated: Boolean(res.isTruncated),
+        nextContinuationToken: wrapUntrusted(res.nextContinuationToken ?? null),
         commonPrefixes: (res.commonPrefixes ?? []).map(wrapUntrusted),
         contents: (res.contents ?? []).map((obj) => ({
-          ...obj,
           key: wrapUntrusted(obj.key),
-          etag: wrapUntrusted(obj.etag),
+          etag: wrapUntrusted(obj.etag ?? null),
+          lastModified: wrapUntrusted(obj.lastModified ?? null),
+          size: typeof obj.size === 'number' ? obj.size : 0,
+          storageClass: wrapUntrusted(obj.storageClass ?? null),
         })),
       };
     },
@@ -2815,17 +2830,19 @@ export function registerGuardianTools(
         res.userMeta && typeof res.userMeta === 'object'
           ? (res.userMeta as Record<string, unknown>)
           : {};
-      const wrappedMeta: Record<string, unknown> = {};
-      for (const [mk, mv] of Object.entries(rawMeta)) {
-        wrappedMeta[mk] = wrapUntrusted(mv);
-      }
       return {
         notice: NOTICE,
-        ...res,
+        bucket: typeof res.bucket === 'string' ? res.bucket : bucket,
         key: wrapUntrusted(res.key),
-        contentType: wrapUntrusted(res.contentType),
-        etag: wrapUntrusted(res.etag),
-        userMeta: wrappedMeta,
+        contentType: wrapUntrusted(res.contentType ?? null),
+        contentLength:
+          typeof res.contentLength === 'number' ? res.contentLength : 0,
+        etag: wrapUntrusted(res.etag ?? null),
+        lastModified: wrapUntrusted(res.lastModified ?? null),
+        userMeta: Object.entries(rawMeta).map(([mk, mv]) => ({
+          key: wrapUntrusted(mk),
+          value: wrapUntrusted(mv),
+        })),
       };
     },
   );
@@ -2893,16 +2910,14 @@ export function registerGuardianTools(
       },
       annotations: MUTATING,
     },
-    ({ realmId, sessionId, bucket, key, content, contentType }) => {
+    async ({ realmId, sessionId, bucket, key, content, contentType }) => {
       const byteLen = Buffer.byteLength(content, 'utf8');
       if (byteLen > S3_TEXT_MAX_BYTES) {
-        return Promise.reject(
-          new Error(
-            `Content is ${byteLen} bytes, exceeding the ${S3_TEXT_MAX_BYTES}-byte (256 KiB) MCP limit. ${S3_STREAM_HINT}`,
-          ),
+        throw new Error(
+          `Content is ${byteLen} bytes, exceeding the ${S3_TEXT_MAX_BYTES}-byte (256 KiB) MCP limit. ${S3_STREAM_HINT}`,
         );
       }
-      return api.putText(
+      const res = await api.putText<Record<string, unknown>>(
         `${s3BasePath(realmId, sessionId)}/buckets/${encodeURIComponent(bucket)}/object`,
         ctx,
         content,
@@ -2912,6 +2927,12 @@ export function registerGuardianTools(
           maxBytes: S3_TEXT_MAX_BYTES,
         },
       );
+      return {
+        notice: NOTICE,
+        bucket,
+        key: wrapUntrusted(res?.key ?? key),
+        etag: wrapUntrusted(res?.etag ?? null),
+      };
     },
   );
 
