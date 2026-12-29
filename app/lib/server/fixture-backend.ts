@@ -5,14 +5,14 @@
  * one person's commissions — or one test's — never show up in another's.
  */
 import { fixtureCsv, fixtureCsvName, fixturePage } from "@/lib/server/fixture-paging"
-import { isIPv4, isIPv6 } from "node:net"
+import { isIPv4 } from "node:net"
 import { createFixtureData } from "@/lib/server/fixture-data"
 import { createFixtureS3 } from "@/lib/server/fixture-s3"
 import { fixtureOverlayIpv6 } from "@/lib/server/overlay-ipv6"
 import { createFixtureIdp } from "@/lib/server/fixture-idp"
 import { createFixturePolicies } from "@/lib/server/fixture-policies"
 import { FIXTURE_NOW } from "@/lib/guardian/format"
-import { ANCHOR_ID, GRANT_ID_PRINTABLE, isValidCidr, MAX_WIRE_TIME_MS, SAFE_BINDING_ID } from "@/lib/guardian/control"
+import { ANCHOR_ID, GRANT_ID_PRINTABLE, isValidCidr, MAX_WIRE_TIME_MS, parseIpv6Groups, SAFE_BINDING_ID } from "@/lib/guardian/control"
 import { computeBindingTtl } from "@/lib/guardian/policies"
 import { TAINT } from "@/lib/guardian/taints"
 import type {
@@ -437,7 +437,6 @@ const CHANGES_QUERY = { window: "30d", source: "all", policy: "nist" } as const
 /** The API's refusal of a person who publishes an agent's analysis. */
 const AGENT_PUBLISHES = "An AI agent's account publishes its analysis; the computed plan and report are everyone's."
 
-/** A record without one of its fields. */
 function s3EndpointError(raw: string): string | null {
   if (raw.length > 128 || /[\x00-\x1f\x7f\s/@?#]/.test(raw)) {
     return "S3 endpoint hint must be overlay:<port> or <ip>:<port> without credentials, schemes, or paths."
@@ -479,27 +478,9 @@ function s3EndpointError(raw: string): string | null {
     }
     return null
   }
-  if (!isIPv6(host)) return "S3 endpoint hint must be overlay:<port> or <ip>:<port>."
-  const lower = host.toLowerCase()
-  const [leftRaw, rightRaw] = lower.split("::")
-  const parseSegs = (seg: string) => {
-    if (!seg) return [] as number[]
-    const out: number[] = []
-    for (const part of seg.split(":")) {
-      if (part.includes(".")) {
-        const o = part.split(".").map(Number)
-        out.push((o[0] << 8) | o[1], (o[2] << 8) | o[3])
-      } else {
-        out.push(parseInt(part, 16))
-      }
-    }
-    return out
-  }
-  const left = parseSegs(leftRaw)
-  const right = rightRaw !== undefined ? parseSegs(rightRaw) : []
-  const fill = rightRaw !== undefined ? Math.max(0, 8 - left.length - right.length) : 0
-  const g = [...left, ...Array<number>(fill).fill(0), ...right]
-  if (g.length !== 8 || g.every((x) => x === 0) || (g[0] & 0xff00) === 0xff00) {
+  const g = parseIpv6Groups(host)
+  if (!g) return "S3 endpoint hint must be overlay:<port> or <ip>:<port>."
+  if (g.every((x) => x === 0) || (g[0] & 0xff00) === 0xff00) {
     return "S3 endpoint hint must be a unicast non-wildcard address."
   }
   const isV4Mapped = g[0] === 0 && g[1] === 0 && g[2] === 0 && g[3] === 0 && g[4] === 0 && g[5] === 0xffff
@@ -512,6 +493,7 @@ function s3EndpointError(raw: string): string | null {
   return null
 }
 
+/** A record without one of its fields. */
 function omit<T extends object, K extends keyof T>(record: T, key: K): Omit<T, K> {
   const out: Partial<T> = { ...record }
   delete out[key]
