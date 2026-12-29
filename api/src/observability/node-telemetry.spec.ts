@@ -129,13 +129,63 @@ describe('the history catalogue', () => {
 });
 
 describe('AdminNodeClient forwarding RPC wrappers', () => {
-  it('exposes startForward and stopForward methods', () => {
-    const proto = AdminNodeClient.prototype as unknown as Record<
-      string,
-      unknown
-    >;
-    expect(typeof proto.startForward).toBe('function');
-    expect(typeof proto.stopForward).toBe('function');
+  it('forwards { listenAddr, target }, { listenAddr }, and timeoutMs deadline to NodeClient', async () => {
+    const startForward = jest.fn(
+      (
+        _req: unknown,
+        _md: unknown,
+        opts: { deadline?: number },
+        cb: (err: null, res: { forward: { listenAddr: string } }) => void,
+      ) => {
+        expect(typeof opts.deadline).toBe('number');
+        cb(null, { forward: { listenAddr: '127.0.0.1:41234' } });
+      },
+    );
+    const stopForward = jest.fn(
+      (
+        _req: unknown,
+        _md: unknown,
+        opts: { deadline?: number },
+        cb: (err: null, res: Record<string, never>) => void,
+      ) => {
+        expect(typeof opts.deadline).toBe('number');
+        cb(null, {});
+      },
+    );
+
+    const client = Object.create(AdminNodeClient.prototype) as AdminNodeClient;
+    Object.assign(client, {
+      config: { callTimeoutMs: 5_000 },
+      node: { startForward, stopForward },
+    });
+
+    const before = Date.now();
+    await expect(
+      client.startForward('127.0.0.1:0', '10.0.0.5:9000', 12_345),
+    ).resolves.toEqual({ forward: { listenAddr: '127.0.0.1:41234' } });
+    expect(startForward).toHaveBeenCalledTimes(1);
+    expect(startForward.mock.calls[0][0]).toEqual({
+      listenAddr: '127.0.0.1:0',
+      target: '10.0.0.5:9000',
+    });
+    const startDeadline = (
+      startForward.mock.calls[0][2] as { deadline: number }
+    ).deadline;
+    expect(startDeadline - before).toBeGreaterThanOrEqual(12_000);
+    expect(startDeadline - before).toBeLessThanOrEqual(15_000);
+
+    await expect(
+      client.stopForward('127.0.0.1:41234', 7_000),
+    ).resolves.toEqual({});
+    expect(stopForward).toHaveBeenCalledTimes(1);
+    expect(stopForward.mock.calls[0][0]).toEqual({
+      listenAddr: '127.0.0.1:41234',
+    });
+    const stopDeadline = (
+      stopForward.mock.calls[0][2] as { deadline: number }
+    ).deadline;
+    expect(stopDeadline - before).toBeGreaterThanOrEqual(6_500);
+    expect(stopDeadline - before).toBeLessThanOrEqual(10_000);
   });
 });
 

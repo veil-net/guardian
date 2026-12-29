@@ -716,10 +716,14 @@ describe('DataS3Controller + DataS3Service + s3ObjectStreamBody', () => {
       .expect(404);
 
     // Explicit close succeeds for owner and tears down bridge
-    await request(httpSrv)
+    const closeRes = await request(httpSrv)
       .delete(`/realms/${REALM_ID}/data/s3/sessions/${sid}`)
       .set('Authorization', 'Bearer sa-ro')
       .expect(200);
+    expect(Object.keys(closeRes.body as Record<string, unknown>).sort()).toEqual([
+      'closed',
+      'sessionId',
+    ]);
     expect(bridgeCloses).toBe(1);
   });
 
@@ -737,6 +741,16 @@ describe('DataS3Controller + DataS3Service + s3ObjectStreamBody', () => {
         taints: ['ops-override'],
       })
       .expect(201);
+    expect(Object.keys(opened.body as Record<string, unknown>).sort()).toEqual([
+      'accessKeyId',
+      'anchorId',
+      'expiresAt',
+      'nodeId',
+      'realmId',
+      'saved',
+      'sessionId',
+      'targetAddr',
+    ]);
     const sid = (opened.body as { sessionId: string }).sessionId;
     expect(saveS3Credentials).toHaveBeenCalledWith(
       REALM_ID,
@@ -769,6 +783,11 @@ describe('DataS3Controller + DataS3Service + s3ObjectStreamBody', () => {
     expect((putRes.body as { etag: string }).etag).toBe(
       `"etag-${Buffer.byteLength(bigJson, 'utf8')}"`,
     );
+    expect(Object.keys(putRes.body as Record<string, unknown>).sort()).toEqual([
+      'bucket',
+      'etag',
+      'key',
+    ]);
 
     // Verify SigV4 UNSIGNED-PAYLOAD used on streaming PUT
     const putReq = mockS3.requests.find(
@@ -790,6 +809,15 @@ describe('DataS3Controller + DataS3Service + s3ObjectStreamBody', () => {
       contentLength: Buffer.byteLength(bigJson, 'utf8'),
       userMeta: { author: 'alice' },
     });
+    expect(Object.keys(headRes.body as Record<string, unknown>).sort()).toEqual([
+      'bucket',
+      'contentLength',
+      'contentType',
+      'etag',
+      'key',
+      'lastModified',
+      'userMeta',
+    ]);
 
     // LIST objects with prefix, delimiter, maxKeys
     const listRes = await request(httpSrv)
@@ -801,6 +829,17 @@ describe('DataS3Controller + DataS3Service + s3ObjectStreamBody', () => {
     expect(
       (listRes.body as { commonPrefixes: string[] }).commonPrefixes,
     ).toEqual(['daily/']);
+    expect(Object.keys(listRes.body as Record<string, unknown>).sort()).toEqual([
+      'commonPrefixes',
+      'contents',
+      'delimiter',
+      'isTruncated',
+      'keyCount',
+      'maxKeys',
+      'name',
+      'nextContinuationToken',
+      'prefix',
+    ]);
 
     // GET streams full payload back with nosniff + attachment
     const getRes = await request(httpSrv)
@@ -820,12 +859,15 @@ describe('DataS3Controller + DataS3Service + s3ObjectStreamBody', () => {
     expect((getRes.body as Buffer).toString('utf8')).toBe(bigJson);
 
     // DELETE object and bucket
-    await request(httpSrv)
+    const delObjRes = await request(httpSrv)
       .delete(
         `/realms/${REALM_ID}/data/s3/sessions/${sid}/buckets/reports/object?key=daily/big.json`,
       )
       .set('Authorization', 'Bearer admin')
       .expect(200);
+    expect(
+      Object.keys(delObjRes.body as Record<string, unknown>).sort(),
+    ).toEqual(['bucket', 'deleted', 'key']);
     await request(httpSrv)
       .delete(`/realms/${REALM_ID}/data/s3/sessions/${sid}/buckets/reports`)
       .set('Authorization', 'Bearer admin')

@@ -1,4 +1,4 @@
-import { ConflictException } from '@nestjs/common';
+import { BadRequestException, ConflictException } from '@nestjs/common';
 import type { ConfigService } from '@nestjs/config';
 
 import type { AnchorClient } from '../anchor/anchor.client';
@@ -155,7 +155,7 @@ describe('ConfluxNodeService.updateNode storage settings', () => {
         from: () => ({
           where: () => ({
             limit: () => ({
-              for: () => Promise.resolve([current]),
+              for: () => Promise.resolve([{ ...current }]),
             }),
           }),
         }),
@@ -343,5 +343,147 @@ describe('ConfluxNodeService.updateNode storage settings', () => {
     );
     expect(res.node.overlayIpv6).toBe('fd78:cee2:d50e:7201:7cad:bded:6f5d:7937');
     expect(genesisHex).not.toHaveBeenCalled();
+  });
+
+  it('clears storage settings to null with from->null audit, skips no-op re-send, rejects dataMaxSize on dataNode:false, and guards empty update', async () => {
+    // 1. Clear to null records from -> null in storage-changed
+    const { service, events } = makeService({
+      id: NODE_ID,
+      realmId: REALM_ID,
+      name: 'store-1',
+      anchorId: ANCHOR_ID,
+      role: 'member',
+      status: 'active',
+      dataNode: true,
+      dataZone: 'rack-a',
+      dataS3Endpoint: 'overlay:9000',
+      dataMaxSize: '100GiB',
+      ownerSubject: 'u-1',
+      ownerUsername: 'alice',
+      fallback: null,
+    });
+
+    // No-op re-send emits zero storage-changed events
+    await service.updateNode(
+      REALM_ID,
+      NODE_ID,
+      {
+        dataZone: 'rack-a',
+        dataS3Endpoint: 'overlay:9000',
+        dataMaxSize: '100GiB',
+      },
+      ACTOR,
+    );
+    expect(events).toHaveLength(0);
+
+    // Clear all three to null
+    const cleared = await service.updateNode(
+      REALM_ID,
+      NODE_ID,
+      { dataZone: null, dataS3Endpoint: null, dataMaxSize: null },
+      ACTOR,
+    );
+    expect(cleared).toMatchObject({
+      dataZone: null,
+      dataS3Endpoint: null,
+      dataMaxSize: null,
+    });
+    expect(events).toHaveLength(1);
+    expect(events[0]).toMatchObject({
+      action: 'storage-changed',
+      details: {
+        from: {
+          dataZone: 'rack-a',
+          dataS3Endpoint: 'overlay:9000',
+          dataMaxSize: '100GiB',
+        },
+        to: {
+          dataZone: null,
+          dataS3Endpoint: null,
+          dataMaxSize: null,
+        },
+      },
+    });
+
+    // 2. commission rejects dataMaxSize on dataNode: false
+    await expect(
+      service.commission({
+        realm: {
+          id: REALM_ID,
+          name: 'sub',
+          parentRealmId: '11111111-1111-4111-8111-111111111111',
+        } as never,
+        name: 'member-1',
+        description: '',
+        dataNode: false,
+        dataMaxSize: '50GiB',
+        issuedBy: { subject: 'u-1', username: 'alice' },
+      }),
+    ).rejects.toBeInstanceOf(BadRequestException);
+
+    // 3. ConfluxNodeController.update rejects empty body and returns overlayIpv6 on storage-only update
+    const at = new Date('2026-01-01T00:00:00Z');
+    const genesisHex = 'ab'.repeat(2592);
+    const updatedRow = {
+      id: NODE_ID,
+      realmId: REALM_ID,
+      name: 'store-1',
+      description: '',
+      anchorId: ANCHOR_ID,
+      role: 'member',
+      publicAddr: null,
+      address: '10.9.0.10',
+      gateway: false,
+      exit: false,
+      observer: false,
+      dataNode: true,
+      defense: false,
+      dataZone: 'rack-z',
+      dataS3Endpoint: null,
+      dataMaxSize: '250GiB',
+      dataS3AccessKeyId: null,
+      fallback: null,
+      notAfter: at,
+      exports: false,
+      flows: false,
+      status: 'active',
+      issuedBy: 'u-1',
+      issuedAt: at,
+      revokedBy: null,
+      revokedAt: null,
+      lastRenewedAt: null,
+      ownerSubject: 'u-1',
+      ownerUsername: 'alice',
+    };
+    const controller = new ConfluxNodeController(
+      {
+        updateNode: jest.fn().mockResolvedValue(updatedRow),
+        genesisHex: jest.fn().mockResolvedValue(genesisHex),
+      } as unknown as ConfluxNodeService,
+      {} as RealmService,
+      {} as never,
+      {} as never,
+      { assertRealmAccess: jest.fn().mockResolvedValue(undefined) } as never,
+    );
+    const caller = {
+      subject: 'u-1',
+      username: 'alice',
+      roles: [] as never[],
+    } as never;
+
+    await expect(
+      controller.update(REALM_ID, NODE_ID, {} as never, caller, ACTOR),
+    ).rejects.toBeInstanceOf(BadRequestException);
+
+    const view = await controller.update(
+      REALM_ID,
+      NODE_ID,
+      { dataZone: 'rack-z', dataMaxSize: '250GiB' } as never,
+      caller,
+      ACTOR,
+    );
+    expect(view.dataZone).toBe('rack-z');
+    expect(view.dataMaxSize).toBe('250GiB');
+    expect(view.overlayIpv6).toMatch(/^fd[0-9a-f:]+$/);
   });
 });
