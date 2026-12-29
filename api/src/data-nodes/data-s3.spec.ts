@@ -1418,4 +1418,222 @@ describe('DataS3Controller + DataS3Service + s3ObjectStreamBody', () => {
       await new Promise<void>((r) => customServer.close(() => r()));
     }
   });
+
+  it('resolves and destroys res on upstream error/timeout after headersSent', async () => {
+    const actor = { subject: 'admin-sub', username: 'admin', sourceAddr: null };
+    const customServer = http.createServer((_req, res) => {
+      res.writeHead(200, {
+        'Content-Type': 'application/octet-stream',
+        'Content-Length': '100',
+      });
+      res.write('partial');
+    });
+    await new Promise<void>((r) => customServer.listen(0, '127.0.0.1', r));
+    const customPort = (customServer.address() as AddressInfo).port;
+    const savedPort = mockPort;
+    mockPort = customPort;
+
+    const origRequest = http.request.bind(http) as (
+      options: http.RequestOptions,
+      cb?: (res: http.IncomingMessage) => void,
+    ) => http.ClientRequest;
+    let capturedUpstream: http.ClientRequest | null = null;
+    const reqSpy = jest
+      .spyOn(http, 'request')
+      .mockImplementation((...args: unknown[]): http.ClientRequest => {
+        const clientReq = origRequest(
+          args[0] as http.RequestOptions,
+          args[1] as ((res: http.IncomingMessage) => void) | undefined,
+        );
+        capturedUpstream = clientReq;
+        return clientReq;
+      });
+
+    try {
+      const opened = await service.createSession(
+        REALM_ID,
+        { nodeId: NODE_ID },
+        ADMIN_USER,
+        actor,
+      );
+      let chunkSeen!: () => void;
+      const chunkGate = new Promise<void>((r) => {
+        chunkSeen = r;
+      });
+      const timeoutRes = Object.assign(new PassThrough(), {
+        headersSent: true,
+        status: () => timeoutRes,
+        setHeader: () => timeoutRes,
+        removeHeader: () => timeoutRes,
+      }) as unknown as Response;
+      timeoutRes.on('error', () => undefined);
+      timeoutRes.once('data', () => chunkSeen());
+      const timeoutDestroySpy = jest.spyOn(timeoutRes, 'destroy');
+      const timeoutPromise = service.getObjectStream(
+        REALM_ID,
+        opened.sessionId,
+        'backups',
+        'timeout.bin',
+        ADMIN_USER,
+        timeoutRes,
+      );
+      await chunkGate;
+      capturedUpstream!.emit('timeout');
+      await expect(timeoutPromise).resolves.toBeUndefined();
+      expect(timeoutDestroySpy).toHaveBeenCalled();
+      await service.closeSession(REALM_ID, opened.sessionId, ADMIN_USER);
+    } finally {
+      reqSpy.mockRestore();
+      mockPort = savedPort;
+      await new Promise<void>((r) => customServer.close(() => r()));
+    }
+  });
+
+  it('clears staged S3 object headers on 502 JSON response when upstream closes prematurely before headersSent', async () => {
+    const actor = { subject: 'admin-sub', username: 'admin', sourceAddr: null };
+    const customServer = http.createServer((_req, res) => {
+      res.writeHead(200, {
+        'Content-Type': 'application/octet-stream',
+        'Content-Length': '100',
+        ETag: '"obj-etag"',
+        'Last-Modified': 'Wed, 21 Oct 2015 07:28:00 GMT',
+      });
+      res.flushHeaders();
+      setImmediate(() => res.destroy());
+    });
+    await new Promise<void>((r) => customServer.listen(0, '127.0.0.1', r));
+    const customPort = (customServer.address() as AddressInfo).port;
+    const savedPort = mockPort;
+    mockPort = customPort;
+
+    try {
+      const opened = await service.createSession(
+        REALM_ID,
+        { nodeId: NODE_ID },
+        ADMIN_USER,
+        actor,
+      );
+      const httpSrv = app.getHttpServer() as http.Server;
+      const dropResp = await request(httpSrv)
+        .get(
+          `/realms/${REALM_ID}/data/s3/sessions/${opened.sessionId}/buckets/backups/object?key=drop.bin`,
+        )
+        .set('Authorization', 'Bearer admin')
+        .expect(502);
+      expect(dropResp.headers['content-type']).toMatch(/application\/json/i);
+      expect(dropResp.headers['content-disposition']).toBeUndefined();
+      expect(dropResp.headers.etag).not.toBe('"obj-etag"');
+      expect(dropResp.headers['last-modified']).toBeUndefined();
+      await service.closeSession(REALM_ID, opened.sessionId, ADMIN_USER);
+    } finally {
+      mockPort = savedPort;
+      await new Promise<void>((r) => customServer.close(() => r()));
+    }
+  });
+
+  it('preserves healthy downloads across idle timeout while downstream waits for drain', async () => {
+    const actor = { subject: 'admin-sub', username: 'admin', sourceAddr: null };
+    let serverRes: http.ServerResponse | null = null;
+    const payload = Buffer.alloc(64 * 1024, 0x58);
+
+    const customServer = http.createServer((_req, res) => {
+      serverRes = res;
+      res.writeHead(200, {
+        'Content-Type': 'application/octet-stream',
+        'Content-Length': String(payload.length),
+      });
+      res.write(payload.subarray(0, 32 * 1024));
+    });
+    await new Promise<void>((r) => customServer.listen(0, '127.0.0.1', r));
+    const customPort = (customServer.address() as AddressInfo).port;
+    const savedPort = mockPort;
+    mockPort = customPort;
+
+    const origRequest = http.request.bind(http) as (
+      options: http.RequestOptions,
+      cb?: (res: http.IncomingMessage) => void,
+    ) => http.ClientRequest;
+    let capturedUpstream: http.ClientRequest | null = null;
+    const reqSpy = jest
+      .spyOn(http, 'request')
+      .mockImplementation((...args: unknown[]): http.ClientRequest => {
+        const clientReq = origRequest(
+          args[0] as http.RequestOptions,
+          args[1] as ((res: http.IncomingMessage) => void) | undefined,
+        );
+        capturedUpstream = clientReq;
+        return clientReq;
+      });
+
+    try {
+      const opened = await service.createSession(
+        REALM_ID,
+        { nodeId: NODE_ID },
+        ADMIN_USER,
+        actor,
+      );
+      const received: Buffer[] = [];
+      let pausedResolve!: () => void;
+      const pausedGate = new Promise<void>((r) => {
+        pausedResolve = r;
+      });
+      let firstWrite = true;
+      const bpDestroy = jest.fn(() => {
+        bpRes.destroyed = true;
+        return bpRes;
+      });
+      const bpRes = Object.assign(new EventEmitter(), {
+        headersSent: false,
+        writableEnded: false,
+        writableNeedDrain: false,
+        destroyed: false,
+        status: () => bpRes,
+        setHeader: () => bpRes,
+        removeHeader: () => bpRes,
+        write: (chunk: Buffer) => {
+          received.push(Buffer.from(chunk));
+          bpRes.headersSent = true;
+          if (firstWrite) {
+            firstWrite = false;
+            bpRes.writableNeedDrain = true;
+            setImmediate(pausedResolve);
+            return false;
+          }
+          return true;
+        },
+        end: (chunk?: Buffer) => {
+          if (chunk) received.push(Buffer.from(chunk));
+          bpRes.writableEnded = true;
+          bpRes.emit('finish');
+          bpRes.emit('close');
+          return bpRes;
+        },
+        destroy: bpDestroy,
+      }) as unknown as Response & {
+        writableNeedDrain: boolean;
+      };
+      const bpPromise = service.getObjectStream(
+        REALM_ID,
+        opened.sessionId,
+        'backups',
+        'bp.bin',
+        ADMIN_USER,
+        bpRes,
+      );
+      await pausedGate;
+      capturedUpstream!.emit('timeout');
+      await new Promise((r) => setImmediate(r));
+      expect(bpDestroy).not.toHaveBeenCalled();
+      bpRes.writableNeedDrain = false;
+      bpRes.emit('drain');
+      serverRes!.end(payload.subarray(32 * 1024));
+      await expect(bpPromise).resolves.toBeUndefined();
+      expect(Buffer.concat(received)).toEqual(payload);
+      await service.closeSession(REALM_ID, opened.sessionId, ADMIN_USER);
+    } finally {
+      reqSpy.mockRestore();
+      mockPort = savedPort;
+      await new Promise<void>((r) => customServer.close(() => r()));
+    }
+  });
 });

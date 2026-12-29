@@ -102,6 +102,22 @@ export interface S3BridgeFactory {
   open(input: S3BridgeOpenInput): Promise<S3BridgeHandle>;
 }
 
+const STAGED_OBJECT_HEADERS = [
+  'content-type',
+  'content-length',
+  'etag',
+  'last-modified',
+  'content-disposition',
+  'x-content-type-options',
+] as const;
+
+function clearStagedObjectHeaders(res: Response): void {
+  if (typeof res.removeHeader !== 'function') return;
+  for (const header of STAGED_OBJECT_HEADERS) {
+    res.removeHeader(header);
+  }
+}
+
 export class CreateDataS3SessionDto {
   @IsUUID('4')
   nodeId!: string;
@@ -999,17 +1015,29 @@ export class DataS3Service implements OnModuleInit, OnApplicationShutdown {
       let settled = false;
       let upResRef: http.IncomingMessage | null = null;
       let upstreamRef: http.ClientRequest | null = null;
+      let drainListener: (() => void) | null = null;
 
+      const clearDrainListener = () => {
+        if (drainListener) {
+          res.off('drain', drainListener);
+          drainListener = null;
+        }
+      };
       const settleResolve = () => {
         if (settled) return;
         settled = true;
+        clearDrainListener();
         res.off('close', onResClose);
         resolve();
       };
       const settleReject = (err: unknown) => {
         if (settled) return;
         settled = true;
+        clearDrainListener();
         res.off('close', onResClose);
+        if (!res.headersSent) {
+          clearStagedObjectHeaders(res);
+        }
         reject(err instanceof Error ? err : new Error(String(err)));
       };
       const onResClose = () => {
@@ -1070,10 +1098,11 @@ export class DataS3Service implements OnModuleInit, OnApplicationShutdown {
           res.setHeader('X-Content-Type-Options', 'nosniff');
 
           upRes.on('error', (err) => {
+            if (settled) return;
             if (!res.headersSent) {
               settleReject(new BadGatewayException(err.message));
             } else {
-              res.destroy(err);
+              if (!res.destroyed) res.destroy(err);
               settleResolve();
             }
           });
@@ -1102,13 +1131,34 @@ export class DataS3Service implements OnModuleInit, OnApplicationShutdown {
       );
       upstreamRef = upstream;
       upstream.on('timeout', () => {
+        if (settled) return;
+        const downstreamPaused =
+          Boolean(res.writableNeedDrain) || Boolean(upResRef?.isPaused());
+        if (downstreamPaused) {
+          upstream.setTimeout(0);
+          if (!drainListener) {
+            drainListener = () => {
+              drainListener = null;
+              if (settled || upstream.destroyed) return;
+              upstream.setTimeout(S3_CONTROL_TIMEOUT_MS);
+            };
+            res.once('drain', drainListener);
+          }
+          return;
+        }
         upstream.destroy(new Error('S3 bridge stream timed out.'));
       });
-      upstream.on('error', (err) =>
+      upstream.on('error', (err) => {
+        if (settled) return;
+        if (res.headersSent) {
+          if (!res.destroyed) res.destroy(err);
+          settleResolve();
+          return;
+        }
         settleReject(
           new BadGatewayException(`S3 bridge request failed: ${err.message}`),
-        ),
-      );
+        );
+      });
       upstream.end();
     });
   }
