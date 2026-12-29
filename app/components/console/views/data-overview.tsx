@@ -64,11 +64,12 @@ import { CopyCodeBlock, dataRealmLabel, LiftFreezeDialog } from "@/components/co
 import { ProductPages } from "@/components/product-pages"
 import { useConsole } from "@/hooks/use-console"
 import {
+  dataKeys,
   useDataBuckets,
   useDataCluster,
   useRealmsDataFreezes,
-  useRefreshDataOverview,
 } from "@/hooks/use-data"
+import { useRefresh } from "@/hooks/use-refresh"
 import { useNodeHistory, type HistoryRange } from "@/hooks/use-node-metrics"
 import { useSetNodeStorage } from "@/hooks/use-nodes"
 import {
@@ -139,7 +140,10 @@ function DataOverview() {
 
   const freezeRealmIds = realmId === "all" ? g.realms.map((r) => r.id) : [realmId]
   const freezesQuery = useRealmsDataFreezes(freezeRealmIds, g.can.dataRead)
-  const refresh = useRefreshDataOverview(realmId, freezeRealmIds)
+  const refresh = useRefresh([
+    dataKeys.cluster(realmId),
+    ...freezeRealmIds.map((id) => dataKeys.freezes(id)),
+  ])
 
   const d = cluster.data
   const list = d?.nodes ?? []
@@ -931,7 +935,7 @@ function ActiveFreezesPanel({
   pending: boolean
   error: Error | null
   refetchAll: () => Promise<unknown>
-  refresh: ReturnType<typeof useRefreshDataOverview>
+  refresh: ReturnType<typeof useRefresh>
   realmLabel: (id: string) => string
   onLift: (f: ApiDataFreeze) => void
   onApplyFreeze?: () => void

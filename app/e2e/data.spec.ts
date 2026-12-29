@@ -632,3 +632,37 @@ test("S3 Explorer renders exact live API wire contract including null etag and l
   await expect(objSheet).toContainText("2.0 KB")
   await expect(objSheet).not.toContainText("1970")
 })
+
+test("S3 Explorer invalidates cached HEAD metadata after overwriting an object", async ({ page }) => {
+  await page.goto("/data/buckets?realm=office&tab=explorer")
+  await expect(page.getByText("Connected", { exact: true })).toBeVisible()
+  const objectList = isMobile(page) ? page.getByRole("list", { name: "S3 objects" }) : page.locator("table")
+  const uploadInput = page.locator("input[type='file']")
+
+  // Upload v1 (200 bytes) and open its HEAD sheet to populate the cache.
+  const put1 = page.waitForResponse((r) => r.request().method() === "PUT" && r.url().includes("overwrite.txt"))
+  await uploadInput.setInputFiles({
+    name: "overwrite.txt",
+    mimeType: "text/plain",
+    buffer: Buffer.alloc(200, "a"),
+  })
+  expect((await put1).status()).toBe(200)
+  await expect(objectList.getByText("overwrite.txt")).toBeVisible()
+  await objectList.getByRole("button", { name: /^Open .*overwrite\.txt/ }).click()
+  const objSheet = page.locator("[data-slot=sheet-content]")
+  await expect(objSheet).toContainText("200 B")
+  await page.keyboard.press("Escape")
+  await expect(objSheet).toBeHidden()
+
+  // Overwrite with v2 (4096 bytes) and re-open HEAD sheet — must show 4.0 KB, not stale 200 B.
+  const put2 = page.waitForResponse((r) => r.request().method() === "PUT" && r.url().includes("overwrite.txt"))
+  await uploadInput.setInputFiles({
+    name: "overwrite.txt",
+    mimeType: "text/plain",
+    buffer: Buffer.alloc(4096, "b"),
+  })
+  expect((await put2).status()).toBe(200)
+  await expect(objectList.getByText("4.0 KB")).toBeVisible()
+  await objectList.getByRole("button", { name: /^Open .*overwrite\.txt/ }).click()
+  await expect(objSheet).toContainText("4.0 KB")
+})

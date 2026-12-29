@@ -29,23 +29,6 @@ export function dataS3DownloadHref(realmId: string, sessionId: string, bucket: s
   return `${realmBase(realmId)}/s3/sessions/${enc(sessionId)}/buckets/${enc(bucket)}/object?${qs.toString()}`
 }
 
-export function useSaveNodeS3Credentials(realmId: string, nodeId: string) {
-  const qc = useQueryClient()
-  return useMutation({
-    mutationFn: async (input: { accessKeyId: string; secretAccessKey: string }) =>
-      read<ApiDataS3CredentialsView>(
-        await fetch(`${realmBase(realmId)}/nodes/${enc(nodeId)}/s3-credentials`, {
-          method: "PUT",
-          ...jsonBody(input),
-        })
-      ),
-    onSuccess: () => {
-      void qc.invalidateQueries({ queryKey: dataKeys.root })
-      void qc.invalidateQueries({ queryKey: nodeKeys.nodes(realmId) })
-    },
-  })
-}
-
 export function useClearNodeS3Credentials(realmId: string, nodeId: string) {
   const qc = useQueryClient()
   return useMutation({
@@ -110,25 +93,7 @@ export function useS3Buckets(realmId: string, sessionId: string | null) {
   })
 }
 
-export function useCreateS3Bucket(realmId: string, sessionId: string | null) {
-  const qc = useQueryClient()
-  return useMutation({
-    mutationFn: async (name: string) =>
-      read<{ name: string; created: boolean }>(
-        await fetch(`${realmBase(realmId)}/s3/sessions/${enc(sessionId ?? "")}/buckets`, {
-          method: "POST",
-          ...jsonBody({ name }),
-        })
-      ),
-    onSuccess: () => {
-      if (sessionId) {
-        void qc.invalidateQueries({ queryKey: dataS3Keys.buckets(realmId, sessionId) })
-      }
-    },
-  })
-}
-
-export function useCreateS3BucketInSession(realmId: string) {
+export function useCreateS3Bucket(realmId: string) {
   const qc = useQueryClient()
   return useMutation({
     mutationFn: async (input: { sessionId: string; name: string }) =>
@@ -140,23 +105,6 @@ export function useCreateS3BucketInSession(realmId: string) {
       ),
     onSuccess: (_data, vars) => {
       void qc.invalidateQueries({ queryKey: dataS3Keys.buckets(realmId, vars.sessionId) })
-    },
-  })
-}
-
-export function useDeleteS3Bucket(realmId: string, sessionId: string | null) {
-  const qc = useQueryClient()
-  return useMutation({
-    mutationFn: async (bucket: string) =>
-      read<{ name: string; deleted: boolean }>(
-        await fetch(`${realmBase(realmId)}/s3/sessions/${enc(sessionId ?? "")}/buckets/${enc(bucket)}`, {
-          method: "DELETE",
-        })
-      ),
-    onSuccess: () => {
-      if (sessionId) {
-        void qc.invalidateQueries({ queryKey: dataS3Keys.buckets(realmId, sessionId) })
-      }
     },
   })
 }
@@ -224,6 +172,7 @@ export function usePutS3Object(realmId: string, sessionId: string | null, bucket
     onSuccess: () => {
       if (sessionId) {
         void qc.invalidateQueries({ queryKey: ["data-s3", realmId, sessionId, "objects", bucket] })
+        void qc.invalidateQueries({ queryKey: ["data-s3", realmId, sessionId, "head", bucket] })
       }
     },
   })
@@ -244,6 +193,7 @@ export function useDeleteS3Object(realmId: string, sessionId: string | null, buc
     onSuccess: () => {
       if (sessionId) {
         void qc.invalidateQueries({ queryKey: ["data-s3", realmId, sessionId, "objects", bucket] })
+        void qc.invalidateQueries({ queryKey: ["data-s3", realmId, sessionId, "head", bucket] })
       }
     },
   })

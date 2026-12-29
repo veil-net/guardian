@@ -44,7 +44,7 @@ import {
   useSimulateDataAcl,
   useUpdateDataAcl,
 } from "@/hooks/use-data"
-import { useCloseS3Session, useCreateS3BucketInSession, useOpenS3Session } from "@/hooks/use-data-s3"
+import { useCloseS3Session, useCreateS3Bucket, useOpenS3Session } from "@/hooks/use-data-s3"
 import {
   cliCreateBucket,
   cliSeedLures,
@@ -223,7 +223,7 @@ export function RegisterBucketWizard({
   const createAcl = useCreateDataAcl(realmId)
   const createFreeze = useCreateDataFreeze(realmId)
   const openS3 = useOpenS3Session(realmId)
-  const createS3Bucket = useCreateS3BucketInSession(realmId)
+  const createS3Bucket = useCreateS3Bucket(realmId)
   const closeS3 = useCloseS3Session(realmId)
   const steps = useSteps(BUCKET_STEPS.length)
 

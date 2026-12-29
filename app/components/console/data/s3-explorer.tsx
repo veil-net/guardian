@@ -172,7 +172,7 @@ export function S3ExplorerPanel({
         ]
       : []
   )
-  const createPhysical = useCreateS3Bucket(realmId, session?.sessionId ?? null)
+  const createPhysical = useCreateS3Bucket(realmId)
   const putObject = usePutS3Object(realmId, session?.sessionId ?? null, activeBucket)
 
   const missingOnNode = registeredBuckets.filter(
@@ -380,9 +380,10 @@ export function S3ExplorerPanel({
                     disabled={createPhysical.isPending}
                     className="h-auto px-0 dark:text-sidebar-primary"
                     onClick={() =>
-                      createPhysical.mutate(rb.name, {
-                        onSuccess: () => g.flash(`Created physical bucket ${rb.name}`),
-                      })
+                      createPhysical.mutate(
+                        { sessionId: session.sessionId, name: rb.name },
+                        { onSuccess: () => g.flash(`Created physical bucket ${rb.name}`) }
+                      )
                     }
                   >
                     Create
