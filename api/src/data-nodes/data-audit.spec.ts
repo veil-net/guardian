@@ -11,6 +11,7 @@ import { dataOpRecords, nodes } from '../database/schema';
 import type { AdminNodeService } from '../observability/admin-node.service';
 import type { PrometheusClient } from '../observability/prometheus.client';
 import type { ControlEventsService } from '../realm-control/control-events.service';
+import type { RealmService } from '../realm/realm.service';
 import {
   AllRealmsDataAuditController,
   DataAuditController,
@@ -45,6 +46,7 @@ describe('DataNodesService.queryAudit scoping', () => {
       {} as ControlEventsService,
       {} as PrometheusClient,
       testSealer(),
+      {} as RealmService,
     );
     const res = await svc.queryAudit([REALM_ID], {}, 'user-sub');
     expect(res).toEqual({ items: [], nextCursor: null });
@@ -73,6 +75,7 @@ describe('DataNodesService.queryAudit scoping', () => {
       {} as ControlEventsService,
       {} as PrometheusClient,
       testSealer(),
+      {} as RealmService,
     );
     const res = await svc.queryAudit(
       [REALM_ID],
@@ -101,6 +104,7 @@ describe('DataNodesService.queryAudit scoping', () => {
       {} as ControlEventsService,
       {} as PrometheusClient,
       testSealer(),
+      {} as RealmService,
     );
 
     await expect(
@@ -166,6 +170,7 @@ describe('DataNodesService.queryAudit scoping', () => {
       {} as ControlEventsService,
       {} as PrometheusClient,
       testSealer(),
+      {} as RealmService,
     );
     const page = await svcWithMore.queryAudit([REALM_ID], { limit: 1 }, null);
     expect(page.items).toHaveLength(1);
@@ -250,6 +255,7 @@ describe('DataNodesService.auditCsv & data-audit CSV controllers', () => {
       {} as ControlEventsService,
       {} as PrometheusClient,
       testSealer(),
+      {} as RealmService,
     );
 
     const realmAccess = {

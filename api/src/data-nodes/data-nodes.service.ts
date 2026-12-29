@@ -49,11 +49,11 @@ import {
   controlEvents,
   dataBuckets,
   dataOpRecords,
-  guardian,
   nodes,
   realmPolicies,
   type RealmPolicyRow,
 } from '../database/schema';
+import { RealmService } from '../realm/realm.service';
 import type { AdminNodeClient } from '../observability/admin-node.client';
 import { AdminNodeService } from '../observability/admin-node.service';
 import {
@@ -355,6 +355,7 @@ export class DataNodesService {
     private readonly events: ControlEventsService,
     private readonly prometheus: PrometheusClient,
     private readonly sealer: SealService,
+    private readonly realms: RealmService,
   ) {}
 
   // --- cluster health -------------------------------------------------------
@@ -380,7 +381,7 @@ export class DataNodesService {
     const now = new Date();
     const realmList = realmIds === null ? null : [...realmIds];
 
-    const [nodeRows, bucketRows, freezeRows, opStats, genesisRow] =
+    const [nodeRows, bucketRows, freezeRows, opStats, genesisHex] =
       await Promise.all([
         this.db
           .select({
@@ -441,13 +442,8 @@ export class DataNodesService {
             ),
           )
           .groupBy(dataOpRecords.op, dataOpRecords.outcome),
-        this.db
-          .select({ genesis: guardian.genesis })
-          .from(guardian)
-          .limit(1)
-          .then(([r]) => r ?? null),
+        this.realms.genesisOrNull(),
       ]);
-    const genesisHex = genesisRow?.genesis ?? null;
     const deriveOverlayIpv6 = overlayIpv6Deriver(genesisHex);
 
     const liveFreezes = freezeRows.filter(

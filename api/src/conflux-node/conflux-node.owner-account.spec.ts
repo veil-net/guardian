@@ -142,7 +142,9 @@ describe('a node’s owner, as a manager gives it', () => {
     };
     const controller = new ConfluxNodeController(
       nodes as unknown as ConfluxNodeService,
-      {} as RealmService,
+      {
+        genesisOrNull: jest.fn().mockResolvedValue(null),
+      } as unknown as RealmService,
       {} as CollectorCredentials,
       accounts as unknown as AccountsService,
       realmAccess as unknown as RealmAccessService,
@@ -474,7 +476,9 @@ describe('a node’s owner, as a manager gives it', () => {
     const realNodes = new ConfluxNodeService(
       db as unknown as Database,
       {} as AnchorClient,
-      {} as RealmService,
+      {
+        genesisOrNull: jest.fn().mockResolvedValue(null),
+      } as unknown as RealmService,
       {} as SealService,
       {} as ConfigService,
     );
@@ -508,7 +512,9 @@ describe('a node’s owner, as a manager gives it', () => {
 
     const controller = new ConfluxNodeController(
       realNodes,
-      {} as RealmService,
+      {
+        genesisOrNull: jest.fn().mockResolvedValue(null),
+      } as unknown as RealmService,
       {} as CollectorCredentials,
       accounts as unknown as AccountsService,
       realmAccess as unknown as RealmAccessService,
@@ -619,7 +625,9 @@ describe('a node’s owner, as a manager gives it', () => {
     const realNodes = new ConfluxNodeService(
       db as unknown as Database,
       {} as AnchorClient,
-      {} as RealmService,
+      {
+        genesisOrNull: jest.fn().mockResolvedValue(null),
+      } as unknown as RealmService,
       {} as SealService,
       {} as ConfigService,
     );
@@ -642,7 +650,9 @@ describe('a node’s owner, as a manager gives it', () => {
 
     const controller = new ConfluxNodeController(
       realNodes,
-      {} as RealmService,
+      {
+        genesisOrNull: jest.fn().mockResolvedValue(null),
+      } as unknown as RealmService,
       {} as CollectorCredentials,
       accounts as unknown as AccountsService,
       realmAccess as unknown as RealmAccessService,
@@ -746,7 +756,9 @@ describe('a node’s owner, as a manager gives it', () => {
     const realNodes = new ConfluxNodeService(
       db as unknown as Database,
       {} as AnchorClient,
-      {} as RealmService,
+      {
+        genesisOrNull: jest.fn().mockResolvedValue(null),
+      } as unknown as RealmService,
       {} as SealService,
       {} as ConfigService,
     );
@@ -775,7 +787,9 @@ describe('a node’s owner, as a manager gives it', () => {
 
     const controller = new ConfluxNodeController(
       realNodes,
-      {} as RealmService,
+      {
+        genesisOrNull: jest.fn().mockResolvedValue(null),
+      } as unknown as RealmService,
       {} as CollectorCredentials,
       accounts as unknown as AccountsService,
       realmAccess as unknown as RealmAccessService,
@@ -875,7 +889,9 @@ describe('a node’s owner, as a manager gives it', () => {
         realNodes: new ConfluxNodeService(
           db as unknown as Database,
           {} as AnchorClient,
-          {} as RealmService,
+          {
+        genesisOrNull: jest.fn().mockResolvedValue(null),
+      } as unknown as RealmService,
           {} as SealService,
           {} as ConfigService,
         ),
@@ -909,7 +925,9 @@ describe('a node’s owner, as a manager gives it', () => {
       };
       const controller = new ConfluxNodeController(
         realNodes,
-        {} as RealmService,
+        {
+        genesisOrNull: jest.fn().mockResolvedValue(null),
+      } as unknown as RealmService,
         {} as CollectorCredentials,
         accounts as unknown as AccountsService,
         realmAccess as unknown as RealmAccessService,
@@ -945,7 +963,9 @@ describe('a node’s owner, as a manager gives it', () => {
       };
       const controller = new ConfluxNodeController(
         realNodes,
-        {} as RealmService,
+        {
+        genesisOrNull: jest.fn().mockResolvedValue(null),
+      } as unknown as RealmService,
         {} as CollectorCredentials,
         accounts as unknown as AccountsService,
         realmAccess as unknown as RealmAccessService,
@@ -978,7 +998,9 @@ describe('a node’s owner, as a manager gives it', () => {
       };
       const controller = new ConfluxNodeController(
         realNodes,
-        {} as RealmService,
+        {
+        genesisOrNull: jest.fn().mockResolvedValue(null),
+      } as unknown as RealmService,
         {} as CollectorCredentials,
         accounts as unknown as AccountsService,
         realmAccess as unknown as RealmAccessService,
@@ -1018,7 +1040,9 @@ describe('a node’s owner, as a manager gives it', () => {
       };
       const controller = new ConfluxNodeController(
         realNodes,
-        {} as RealmService,
+        {
+        genesisOrNull: jest.fn().mockResolvedValue(null),
+      } as unknown as RealmService,
         {} as CollectorCredentials,
         accounts as unknown as AccountsService,
         realmAccess as unknown as RealmAccessService,
@@ -1048,7 +1072,9 @@ describe('a node’s owner, as a manager gives it', () => {
     const realNodes = new ConfluxNodeService(
       { execute } as unknown as Database,
       {} as AnchorClient,
-      {} as RealmService,
+      {
+        genesisOrNull: jest.fn().mockResolvedValue(null),
+      } as unknown as RealmService,
       {} as SealService,
       {} as ConfigService,
     );
@@ -1151,7 +1177,9 @@ describe('a node’s owner, as a manager gives it', () => {
     const realNodes = new ConfluxNodeService(
       db as unknown as Database,
       {} as AnchorClient,
-      {} as RealmService,
+      {
+        genesisOrNull: jest.fn().mockResolvedValue(null),
+      } as unknown as RealmService,
       {} as SealService,
       {} as ConfigService,
     );
@@ -1166,7 +1194,9 @@ describe('a node’s owner, as a manager gives it', () => {
     };
     const controller = new ConfluxNodeController(
       realNodes,
-      {} as RealmService,
+      {
+        genesisOrNull: jest.fn().mockResolvedValue(null),
+      } as unknown as RealmService,
       {} as CollectorCredentials,
       accounts as unknown as AccountsService,
       realmAccess as unknown as RealmAccessService,

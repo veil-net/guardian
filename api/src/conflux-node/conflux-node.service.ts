@@ -157,11 +157,7 @@ export class ConfluxNodeService {
 
   /** The guardian's genesis public key hex, or null when no credential is ingested yet. */
   async genesisHex(): Promise<string | null> {
-    const [row] = await this.db
-      .select({ genesis: guardian.genesis })
-      .from(guardian)
-      .limit(1);
-    return row?.genesis ?? null;
+    return this.realms.genesisOrNull();
   }
 
   /** A realm's nodes as a listing shows them, newest first: `nodeViewColumns`. */

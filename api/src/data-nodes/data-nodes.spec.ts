@@ -17,6 +17,7 @@ import { controlEvents, nodes } from '../database/schema';
 import type { AdminNodeService } from '../observability/admin-node.service';
 import type { PrometheusClient } from '../observability/prometheus.client';
 import type { ControlEventsService } from '../realm-control/control-events.service';
+import type { RealmService } from '../realm/realm.service';
 import { testSealer } from '../testing/sealer';
 import { DataNodesController } from './data-nodes.controller';
 import { DATA_AUDIT_OPS, type DataAclSpec } from './data-nodes.dto';
@@ -254,6 +255,7 @@ describe('DataNodesService freeze RBAC and TTL rules', () => {
       events,
       prometheus,
       testSealer(),
+      { genesisOrNull: jest.fn().mockResolvedValue(null) } as unknown as RealmService,
     );
   }
 
@@ -381,6 +383,7 @@ describe('DataNodesService freeze RBAC and TTL rules', () => {
       events,
       prometheus,
       testSealer(),
+      { genesisOrNull: jest.fn().mockResolvedValue(null) } as unknown as RealmService,
     );
 
     const ok = await svc.simulateAccess(
@@ -572,6 +575,7 @@ describe('DataNodesService freeze RBAC and TTL rules', () => {
       events,
       {} as PrometheusClient,
       testSealer(),
+      { genesisOrNull: jest.fn().mockResolvedValue(null) } as unknown as RealmService,
     );
 
     // Mismatched expectedUpdatedAt -> ConflictException with zero wire delete.
@@ -691,6 +695,7 @@ describe('DataNodesService freeze RBAC and TTL rules', () => {
       events,
       {} as PrometheusClient,
       testSealer(),
+      { genesisOrNull: jest.fn().mockResolvedValue(null) } as unknown as RealmService,
     );
 
     await expect(svc.deleteAcl(REALM_ID, aclRow.id, ACTOR, t0)).rejects.toThrow(
@@ -769,6 +774,7 @@ describe('DataNodesService clusterHealth capacity metrics and audit ops', () => 
       {} as ControlEventsService,
       prometheus,
       testSealer(),
+      { genesisOrNull: jest.fn().mockResolvedValue(null) } as unknown as RealmService,
     );
     const health = await svc.clusterHealth([REALM_ID]);
     expect(health.prometheus).toBe('ok');
@@ -852,6 +858,7 @@ describe('DataNodesService S3 credentials and cluster node view (Limit 3 control
       events,
       { configured: () => false } as unknown as PrometheusClient,
       sealer,
+      { genesisOrNull: jest.fn().mockResolvedValue(null) } as unknown as RealmService,
     );
 
     const saved = await svc.saveS3Credentials(
@@ -967,6 +974,7 @@ describe('DataNodesService S3 credentials and cluster node view (Limit 3 control
       { record: jest.fn() } as unknown as ControlEventsService,
       { configured: () => false } as unknown as PrometheusClient,
       sealer,
+      { genesisOrNull: jest.fn().mockResolvedValue(null) } as unknown as RealmService,
     );
 
     await expect(
@@ -1005,6 +1013,7 @@ describe('DataNodesService S3 credentials and cluster node view (Limit 3 control
       { record: jest.fn() } as unknown as ControlEventsService,
       { configured: () => false } as unknown as PrometheusClient,
       sealer,
+      { genesisOrNull: jest.fn().mockResolvedValue(null) } as unknown as RealmService,
     );
     await expect(
       nonDataSvc.clearS3Credentials(REALM_ID, NODE_ID, ACTOR),
@@ -1023,6 +1032,7 @@ describe('DataNodesService S3 credentials and cluster node view (Limit 3 control
       { record: jest.fn() } as unknown as ControlEventsService,
       { configured: () => false } as unknown as PrometheusClient,
       sealer,
+      { genesisOrNull: jest.fn().mockResolvedValue(null) } as unknown as RealmService,
     );
     await expect(
       failingSvc.saveS3Credentials(
@@ -1088,6 +1098,7 @@ describe('DataNodesService S3 credentials and cluster node view (Limit 3 control
       {} as ControlEventsService,
       { configured: () => false } as unknown as PrometheusClient,
       testSealer(),
+      { genesisOrNull: jest.fn().mockResolvedValue(null) } as unknown as RealmService,
     );
     const health = await svc.clusterHealth([REALM_ID]);
     expect(health.nodes[0]).toMatchObject({

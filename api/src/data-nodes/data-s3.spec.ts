@@ -15,6 +15,7 @@ import {
   REQUIRED_PERMISSIONS_KEY,
 } from '../auth/decorators';
 import { RealmAccessService } from '../auth/realm-access.service';
+import { RealmService } from '../realm/realm.service';
 import { RolesGuard } from '../auth/roles.guard';
 import {
   GuardianRole,
@@ -488,6 +489,10 @@ describe('DataS3Controller + DataS3Service + s3ObjectStreamBody', () => {
         {
           provide: DataNodesService,
           useValue: { saveS3Credentials },
+        },
+        {
+          provide: RealmService,
+          useValue: { genesisOrNull: jest.fn().mockResolvedValue(null) },
         },
         { provide: RealmAccessService, useValue: realmAccess },
         { provide: APP_GUARD, useValue: testAuthGuard },

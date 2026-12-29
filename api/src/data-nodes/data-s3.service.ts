@@ -41,7 +41,7 @@ import { ConfluxNodeService } from '../conflux-node/conflux-node.service';
 import { sealedAt } from '../crypto/seal';
 import { SealService } from '../crypto/seal.service';
 import { DRIZZLE, type Database } from '../database/database.module';
-import { dataBuckets, guardian, nodes } from '../database/schema';
+import { dataBuckets, nodes } from '../database/schema';
 import { GuardianService } from '../guardian/guardian.service';
 import { AdminNodeClient } from '../observability/admin-node.client';
 import { inline } from '../realm/realm.chain';
@@ -503,6 +503,7 @@ export class DataS3Service implements OnModuleInit, OnApplicationShutdown {
     @Inject(DRIZZLE) private readonly db: Database,
     private readonly sealer: SealService,
     private readonly dataNodes: DataNodesService,
+    private readonly realms: RealmService,
     @Inject(DATA_S3_BRIDGE_FACTORY)
     private readonly bridgeFactory: S3BridgeFactory,
   ) {}
@@ -630,14 +631,8 @@ export class DataS3Service implements OnModuleInit, OnApplicationShutdown {
       );
     }
 
-    const [genesisRow] = await this.db
-      .select({ genesis: guardian.genesis })
-      .from(guardian)
-      .limit(1);
-    const overlayIpv6 = overlayIpv6FromGenesisHex(
-      genesisRow?.genesis ?? null,
-      node.anchorId,
-    );
+    const genesisHex = await this.realms.genesisOrNull();
+    const overlayIpv6 = overlayIpv6FromGenesisHex(genesisHex, node.anchorId);
     const targetAddr = resolveS3TargetAddr(
       node.dataS3Endpoint,
       overlayIpv6,
