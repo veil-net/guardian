@@ -49,8 +49,8 @@ import { RealmService } from '../realm/realm.service';
 import type { GuardianPrincipal } from '../auth/roles';
 import {
   MAX_DATA_BUCKET_LEN,
-  MAX_DATA_KEY_BYTES,
   validateBucketName,
+  validateKeyPrefix,
   validateS3Credentials,
 } from './data-nodes.dto';
 import { DataNodesService } from './data-nodes.service';
@@ -170,27 +170,6 @@ interface ActiveSession {
   bridge: S3BridgeHandle;
   lastUsedAt: number;
   closed: boolean;
-}
-
-/** Matches `anchor/internal/dataspec/dataspec.go:ValidateKey`. */
-export function validateObjectKey(key: string): string | null {
-  if (typeof key !== 'string' || key.length === 0) {
-    return 'Object key is required.';
-  }
-  if (Buffer.byteLength(key, 'utf8') > MAX_DATA_KEY_BYTES) {
-    return `Object key must be at most ${MAX_DATA_KEY_BYTES} bytes of UTF-8.`;
-  }
-  if (key.startsWith('/')) {
-    return 'Object key must not start with "/".';
-  }
-  // eslint-disable-next-line no-control-regex
-  if (/[\x00-\x1f\x7f]/.test(key)) {
-    return 'Object key must not contain control characters.';
-  }
-  if (key.split('/').includes('..')) {
-    return 'Object key must not contain ".." path segments.';
-  }
-  return null;
 }
 
 export function validateBridgeTaints(taints: string[]): string | null {
@@ -504,6 +483,7 @@ export class DataS3Service implements OnModuleInit, OnApplicationShutdown {
     private readonly sealer: SealService,
     private readonly dataNodes: DataNodesService,
     private readonly realms: RealmService,
+    private readonly confluxNodes: ConfluxNodeService,
     @Inject(DATA_S3_BRIDGE_FACTORY)
     private readonly bridgeFactory: S3BridgeFactory,
   ) {}
@@ -614,6 +594,8 @@ export class DataS3Service implements OnModuleInit, OnApplicationShutdown {
         address: nodes.address,
         taints: nodes.taints,
         taintGrant: nodes.taintGrant,
+        taintsMovedAt: nodes.taintsMovedAt,
+        taintsMovedBy: nodes.taintsMovedBy,
         dataS3AccessKeyId: nodes.dataS3AccessKeyId,
         dataS3SecretSealed: nodes.dataS3SecretSealed,
       })
@@ -679,7 +661,17 @@ export class DataS3Service implements OnModuleInit, OnApplicationShutdown {
     if (dto.taints !== undefined) {
       taints = [...dto.taints];
     } else {
-      taints = this.readNodeEffectiveTaints(node);
+      try {
+        const compartments = this.confluxNodes.compartmentsOf(node);
+        taints = compartments.moved?.taints ?? compartments.commissioned;
+      } catch (err) {
+        this.logger.error(
+          `Could not unseal compartments for node ${node.id}: ${err instanceof Error ? err.message : String(err)}`,
+        );
+        throw new InternalServerErrorException(
+          'This node’s compartments could not be read.',
+        );
+      }
     }
 
     let bridge: S3BridgeHandle;
@@ -869,7 +861,7 @@ export class DataS3Service implements OnModuleInit, OnApplicationShutdown {
   ): Promise<DataS3ObjectHeadView> {
     const bErr = validateBucketName(bucket);
     if (bErr) throw new BadRequestException(bErr);
-    const kErr = validateObjectKey(key);
+    const kErr = validateKeyPrefix(key, true);
     if (kErr) throw new BadRequestException(kErr);
     const session = this.requireSession(realmId, sessionId, user);
 
@@ -918,7 +910,7 @@ export class DataS3Service implements OnModuleInit, OnApplicationShutdown {
   ): Promise<{ bucket: string; key: string; deleted: true }> {
     const bErr = validateBucketName(bucket);
     if (bErr) throw new BadRequestException(bErr);
-    const kErr = validateObjectKey(key);
+    const kErr = validateKeyPrefix(key, true);
     if (kErr) throw new BadRequestException(kErr);
     const session = this.requireSession(realmId, sessionId, user);
 
@@ -943,7 +935,7 @@ export class DataS3Service implements OnModuleInit, OnApplicationShutdown {
   ): Promise<void> {
     const bErr = validateBucketName(bucket);
     if (bErr) throw new BadRequestException(bErr);
-    const kErr = validateObjectKey(key);
+    const kErr = validateKeyPrefix(key, true);
     if (kErr) throw new BadRequestException(kErr);
     const session = this.requireSession(realmId, sessionId, user);
 
@@ -1041,7 +1033,7 @@ export class DataS3Service implements OnModuleInit, OnApplicationShutdown {
   ): Promise<{ bucket: string; key: string; etag: string | null }> {
     const bErr = validateBucketName(bucket);
     if (bErr) throw new BadRequestException(bErr);
-    const kErr = validateObjectKey(key);
+    const kErr = validateKeyPrefix(key, true);
     if (kErr) throw new BadRequestException(kErr);
     const session = this.requireSession(realmId, sessionId, user);
 
@@ -1206,46 +1198,6 @@ export class DataS3Service implements OnModuleInit, OnApplicationShutdown {
   private toHttpError(status: number, bodyText: string): HttpException {
     const parsed = parseS3ErrorXml(bodyText);
     return mapS3HttpError(status, parsed.code, parsed.message);
-  }
-
-  private readNodeEffectiveTaints(node: {
-    id: string;
-    anchorId: string;
-    taints: Parameters<SealService['open']>[0] | null;
-    taintGrant: Parameters<SealService['open']>[0] | null;
-  }): string[] {
-    if (node.taintGrant) {
-      try {
-        const parsed = JSON.parse(
-          this.sealer
-            .open(node.taintGrant, sealedAt(nodes.taintGrant, node.anchorId))
-            .toString('utf8'),
-        ) as { taints?: string[] };
-        if (Array.isArray(parsed.taints)) return parsed.taints;
-      } catch (err) {
-        this.logger.warn(
-          `Could not unseal taintGrant for node ${node.id}; falling back to commissioned taints: ${err instanceof Error ? err.message : String(err)}`,
-        );
-      }
-    }
-    if (!node.taints) return [];
-    try {
-      const parsed = JSON.parse(
-        this.sealer
-          .open(node.taints, sealedAt(nodes.taints, node.anchorId))
-          .toString('utf8'),
-      ) as unknown;
-      return Array.isArray(parsed)
-        ? parsed.filter((x): x is string => typeof x === 'string')
-        : [];
-    } catch (err) {
-      this.logger.error(
-        `Could not unseal taints for node ${node.id}: ${err instanceof Error ? err.message : String(err)}`,
-      );
-      throw new InternalServerErrorException(
-        'This node’s compartments could not be read.',
-      );
-    }
   }
 }
 

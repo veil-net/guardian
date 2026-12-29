@@ -14,6 +14,9 @@ import {
   DENY_USER_ONLY_KEY,
   REQUIRED_PERMISSIONS_KEY,
 } from '../auth/decorators';
+import type { ConfigService } from '@nestjs/config';
+import type { AnchorClient } from '../anchor/anchor.client';
+import { ConfluxNodeService } from '../conflux-node/conflux-node.service';
 import { RealmAccessService } from '../auth/realm-access.service';
 import { RealmService } from '../realm/realm.service';
 import { RolesGuard } from '../auth/roles.guard';
@@ -393,6 +396,8 @@ describe('DataS3Controller + DataS3Service + s3ObjectStreamBody', () => {
         sealedAt(nodes.taints, ANCHOR_ID),
       ),
       taintGrant: null,
+      taintsMovedAt: null,
+      taintsMovedBy: null,
       dataS3AccessKeyId: SAVED_ACCESS_KEY,
       dataS3SecretSealed: sealer.seal(
         Buffer.from(SAVED_SECRET_KEY, 'utf8'),
@@ -494,6 +499,16 @@ describe('DataS3Controller + DataS3Service + s3ObjectStreamBody', () => {
         {
           provide: RealmService,
           useValue: { genesisOrNull: jest.fn().mockResolvedValue(null) },
+        },
+        {
+          provide: ConfluxNodeService,
+          useValue: new ConfluxNodeService(
+            {} as Database,
+            {} as AnchorClient,
+            {} as RealmService,
+            sealer,
+            {} as ConfigService,
+          ),
         },
         { provide: RealmAccessService, useValue: realmAccess },
         { provide: APP_GUARD, useValue: testAuthGuard },
@@ -964,5 +979,24 @@ describe('DataS3Controller + DataS3Service + s3ObjectStreamBody', () => {
       body: { foo: 'bar', n: '2' },
       rawBody: 'foo=bar&n=2',
     });
+  });
+
+  it('fails closed with 500 and opens no bridge when taintGrant cannot be unsealed', async () => {
+    nodeRow.taintGrant = {
+      v: 1,
+      nonce: 'bad',
+      ct: 'corrupted',
+      tag: 'bad',
+    };
+    nodeRow.taintsMovedAt = new Date('2026-01-01T00:00:00Z');
+    nodeRow.taintsMovedBy = 'admin-sub';
+
+    const httpSrv = app.getHttpServer() as http.Server;
+    await request(httpSrv)
+      .post(`/realms/${REALM_ID}/data/s3/sessions`)
+      .set('Authorization', 'Bearer admin')
+      .send({ nodeId: NODE_ID })
+      .expect(500);
+    expect(openCalls).toHaveLength(0);
   });
 });
