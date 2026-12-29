@@ -67,6 +67,11 @@ test("overlayIpv6FromRealmAndAnchor matches frozen anchor ML-DSA-87 and ML-DSA-6
     ML_DSA_65_VECTOR.overlayIpv6
   )
   expect(overlayIpv6FromRealmAndAnchor("bad", ML_DSA_87_VECTOR.anchorId)).toBeNull()
+  // Reject non-canonical base32 trailing padding bits on the final char ('q' = 10000 -> 'r' = 10001).
+  const nonCanonicalAnchor = `${ML_DSA_87_VECTOR.anchorId.slice(0, -1)}r`
+  expect(overlayIpv6FromRealmAndAnchor(ML_DSA_87_VECTOR.realmId, nonCanonicalAnchor)).toBeNull()
+  const nonCanonicalRealm = `${ML_DSA_87_VECTOR.realmId.slice(0, -1)}r`
+  expect(overlayIpv6FromRealmAndAnchor(nonCanonicalRealm, ML_DSA_87_VECTOR.anchorId)).toBeNull()
 })
 
 test("erasureProfileForNodes maps node counts 1, 2, 3, 4, and 6 to expected RS profiles", () => {

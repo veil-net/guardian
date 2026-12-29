@@ -105,13 +105,7 @@ async function forward(request: NextRequest, ctx: { params: Promise<{ path: stri
   }
   const isS3ObjectPut =
     request.method === "PUT" &&
-    path.length === 9 &&
-    path[0] === "realms" &&
-    path[2] === "data" &&
-    path[3] === "s3" &&
-    path[4] === "sessions" &&
-    path[6] === "buckets" &&
-    path[8] === "object"
+    /^\/realms\/[^/]+\/data\/s3\/sessions\/[^/]+\/buckets\/[^/]+\/object\/?$/i.test(`/${path.join("/")}`)
   const countStreamBytes = async (): Promise<number> => {
     if (!request.body) return 0
     const reader = request.body.getReader()
@@ -179,6 +173,14 @@ async function forward(request: NextRequest, ctx: { params: Promise<{ path: stri
   // The operator's address as caddy saw it, so the API logs who acted rather than this container.
   const forwardedFor = request.headers.get("x-forwarded-for")
   const contentLength = request.headers.get("content-length")
+  const s3MetaHeaders: Record<string, string> = {}
+  if (isS3ObjectPut) {
+    request.headers.forEach((value, name) => {
+      if (name.toLowerCase().startsWith("x-amz-meta-")) {
+        s3MetaHeaders[name] = value
+      }
+    })
+  }
   const call = (session: Session) =>
     apiFetch(session, `/${path.map(encodeURIComponent).join("/")}${request.nextUrl.search}`, {
       method: request.method,
@@ -187,6 +189,7 @@ async function forward(request: NextRequest, ctx: { params: Promise<{ path: stri
             "Content-Type": request.headers.get("content-type") ?? "application/octet-stream",
             ...(contentLength ? { "Content-Length": contentLength } : {}),
             ...(forwardedFor ? { "X-Forwarded-For": forwardedFor } : {}),
+            ...s3MetaHeaders,
           }
         : {
             ...(body ? { "Content-Type": "application/json" } : {}),

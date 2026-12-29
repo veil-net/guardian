@@ -13,6 +13,24 @@ const HASH_ADDR6 = "veilnet/anchor/addr6/v1"
 const PAYLOAD_LEN = 52
 const ID_BYTES = 32
 
+function encodeBase32NoPad(bytes: Buffer): string {
+  let bits = 0
+  let value = 0
+  let out = ""
+  for (const b of bytes) {
+    value = (value << 8) | b
+    bits += 8
+    while (bits >= 5) {
+      out += BASE32[(value >>> (bits - 5)) & 31]
+      bits -= 5
+    }
+  }
+  if (bits > 0) {
+    out += BASE32[(value << (5 - bits)) & 31]
+  }
+  return out
+}
+
 function decodeBase32(text: string): Buffer | null {
   if (text.length !== PAYLOAD_LEN) return null
   const lower = text.toLowerCase()
@@ -32,7 +50,10 @@ function decodeBase32(text: string): Buffer | null {
       value &= (1 << bits) - 1
     }
   }
-  return pos === ID_BYTES ? out : null
+  if (pos !== ID_BYTES) return null
+  // Canonical check: reject non-zero trailing padding bits on the last char.
+  if (encodeBase32NoPad(out) !== lower) return null
+  return out
 }
 
 function parseAnchorId(anchorId: string): Buffer | null {
