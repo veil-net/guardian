@@ -7,6 +7,7 @@ import { APP_GUARD } from '@nestjs/core';
 import { Test } from '@nestjs/testing';
 import { type NextFunction, type Request, type Response } from 'express';
 import { EventEmitter } from 'node:events';
+import { createRequire } from 'node:module';
 import { PassThrough } from 'node:stream';
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -48,6 +49,29 @@ import {
   S3_SESSION_IDLE_MS,
   type S3BridgeFactory,
 } from './data-s3.service';
+
+const platformExpressRequire = createRequire(
+  require.resolve('@nestjs/platform-express'),
+);
+const express = platformExpressRequire('express') as typeof import('express');
+
+async function withTimeout<T>(
+  promise: Promise<T>,
+  ms: number,
+  label: string,
+): Promise<T> {
+  let timer: NodeJS.Timeout | undefined;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<never>((_, rej) => {
+        timer = setTimeout(() => rej(new Error(`${label} hung`)), ms);
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
 
 const REALM_ID = '22222222-2222-4222-8222-222222222222';
 const OTHER_REALM_ID = '33333333-3333-4333-8333-333333333333';
@@ -1021,7 +1045,7 @@ describe('DataS3Controller + DataS3Service + s3ObjectStreamBody', () => {
       .expect(200);
 
     // Non-S3 JSON and form POSTs still populate req.rawBody via s3Aware* parsers.
-    const expressApp = (await import('express')).default();
+    const expressApp = express();
     expressApp.use(s3ObjectStreamBody());
     expressApp.use(s3AwareJsonParser());
     expressApp.use(s3AwareUrlencodedParser());
@@ -1138,7 +1162,6 @@ describe('DataS3Controller + DataS3Service + s3ObjectStreamBody', () => {
 
       // Clean up active sessions
       await service.onApplicationShutdown();
-      // Reset shuttingDown only for a fresh service check? Instead test corrupted taintGrant first!
     } finally {
       openSpy.mockRestore();
     }
@@ -1174,18 +1197,25 @@ describe('DataS3Controller + DataS3Service + s3ObjectStreamBody', () => {
       nodeRow.taintGrant = null;
       nodeRow.taintsMovedAt = null;
       nodeRow.taintsMovedBy = null;
+      let openEntered!: () => void;
+      const openEnteredGate = new Promise<void>((r) => {
+        openEntered = r;
+      });
       let release!: () => void;
       const gate = new Promise<void>((r) => {
         release = r;
       });
-      onOpenHook = () => gate;
+      onOpenHook = () => {
+        openEntered();
+        return gate;
+      };
       const pending = service.createSession(
         REALM_ID,
         { nodeId: NODE_ID },
         ADMIN_USER,
         actor,
       );
-      await new Promise((r) => setTimeout(r, 15));
+      await openEnteredGate;
       const shutdownPromise = service.onApplicationShutdown();
       release();
       await expect(pending).rejects.toMatchObject({ status: 503 });
@@ -1253,6 +1283,36 @@ describe('DataS3Controller + DataS3Service + s3ObjectStreamBody', () => {
       ).rejects.toBeInstanceOf(NotFoundException);
       expect(secretBuf.every((b) => b === 0)).toBe(true);
       expect(sessionsMap.has(longSession.sessionId)).toBe(false);
+
+      // Direct sweepExpired() evicts a session kept active past credNotAfter - S3_SESSION_IDLE_MS
+      const sweepStart = hardCeiling + 60_000;
+      const sweepCeiling = sweepStart + 30 * 60_000;
+      nowSpy.mockReturnValue(sweepStart);
+      nextBridgeNotAfter = sweepCeiling;
+      const sweptSession = await service.createSession(
+        REALM_ID,
+        { nodeId: NODE_ID },
+        ADMIN_USER,
+        actor,
+      );
+      const sweptSecret = sessionsMap.get(
+        sweptSession.sessionId,
+      )!.secretAccessKey;
+      // Keep session active past credNotAfter - S3_SESSION_IDLE_MS without hitting idle timeout
+      for (let m = 10; m <= 20; m += 10) {
+        nowSpy.mockReturnValue(sweepStart + m * 60_000);
+        await expect(
+          service.listBuckets(REALM_ID, sweptSession.sessionId, ADMIN_USER),
+        ).resolves.toBeDefined();
+      }
+      nowSpy.mockReturnValue(sweepCeiling - 60_000);
+      await expect(
+        service.listBuckets(REALM_ID, sweptSession.sessionId, ADMIN_USER),
+      ).resolves.toBeDefined();
+      expect(await service.sweepExpired(sweepCeiling - 1)).toBe(0);
+      expect(await service.sweepExpired(sweepCeiling)).toBe(1);
+      expect(sweptSecret.every((b) => b === 0)).toBe(true);
+      expect(sessionsMap.has(sweptSession.sessionId)).toBe(false);
     } finally {
       nowSpy.mockRestore();
     }
@@ -1260,13 +1320,18 @@ describe('DataS3Controller + DataS3Service + s3ObjectStreamBody', () => {
 
   it('cleans up GET/PUT streams on pre-header disconnect, mid-stream abort, and early 403 reply', async () => {
     const actor = { subject: 'admin-sub', username: 'admin', sourceAddr: null };
-    const sawClose = { value: false };
+    let onReqArrived: (() => void) | null = null;
+    let onReqClosed: (() => void) | null = null;
+    let dropNow: (() => void) | null = null;
     let upstreamMode: 'slow-get' | 'drop-get' | 'early-403' | 'hang-put' =
       'slow-get';
 
     const customServer = http.createServer((req, res) => {
+      onReqArrived?.();
+      onReqArrived = null;
       req.on('close', () => {
-        sawClose.value = true;
+        onReqClosed?.();
+        onReqClosed = null;
       });
       if (upstreamMode === 'slow-get') {
         // Hold headers until client disconnects pre-header.
@@ -1278,9 +1343,7 @@ describe('DataS3Controller + DataS3Service + s3ObjectStreamBody', () => {
           'Content-Length': '100',
         });
         res.write('partial');
-        setTimeout(() => {
-          res.destroy();
-        }, 15);
+        dropNow = () => res.destroy();
         return;
       }
       if (upstreamMode === 'early-403') {
@@ -1311,7 +1374,12 @@ describe('DataS3Controller + DataS3Service + s3ObjectStreamBody', () => {
 
       // 1. GET pre-header disconnect destroys upstream and resolves
       upstreamMode = 'slow-get';
-      sawClose.value = false;
+      const preArrived = new Promise<void>((r) => {
+        onReqArrived = r;
+      });
+      const preClosed = new Promise<void>((r) => {
+        onReqClosed = r;
+      });
       const preRes = new EventEmitter() as unknown as Response & {
         headersSent: boolean;
         writableEnded: boolean;
@@ -1328,18 +1396,12 @@ describe('DataS3Controller + DataS3Service + s3ObjectStreamBody', () => {
         ADMIN_USER,
         preRes,
       );
-      await new Promise((r) => setTimeout(r, 20));
+      await withTimeout(preArrived, 500, 'preArrived');
       preRes.emit('close');
+      await expect(withTimeout(getPre, 500, 'getPre')).resolves.toBeUndefined();
       await expect(
-        Promise.race([
-          getPre,
-          new Promise((_, rej) =>
-            setTimeout(() => rej(new Error('getPre hung')), 500),
-          ),
-        ]),
+        withTimeout(preClosed, 500, 'preClosed'),
       ).resolves.toBeUndefined();
-      await new Promise((r) => setTimeout(r, 20));
-      expect(sawClose.value).toBe(true);
 
       // 2. GET upstream mid-stream drop destroys res and settles (does not hang)
       upstreamMode = 'drop-get';
@@ -1349,6 +1411,9 @@ describe('DataS3Controller + DataS3Service + s3ObjectStreamBody', () => {
         setHeader: () => midRes,
       }) as unknown as Response;
       midRes.on('error', () => undefined);
+      const midChunk = new Promise<void>((r) => {
+        midRes.once('data', () => r());
+      });
       const destroySpy = jest.spyOn(midRes, 'destroy');
       const getMid = service.getObjectStream(
         REALM_ID,
@@ -1358,14 +1423,9 @@ describe('DataS3Controller + DataS3Service + s3ObjectStreamBody', () => {
         ADMIN_USER,
         midRes,
       );
-      await expect(
-        Promise.race([
-          getMid,
-          new Promise((_, rej) =>
-            setTimeout(() => rej(new Error('getMid hung')), 500),
-          ),
-        ]),
-      ).resolves.toBeUndefined();
+      await withTimeout(midChunk, 500, 'midChunk');
+      dropNow!();
+      await expect(withTimeout(getMid, 500, 'getMid')).resolves.toBeUndefined();
       expect(destroySpy).toHaveBeenCalled();
 
       // 3. PUT early 403 unpipes req and rejects ForbiddenException immediately
@@ -1380,7 +1440,7 @@ describe('DataS3Controller + DataS3Service + s3ObjectStreamBody', () => {
       const unpipeSpy = jest.spyOn(reqEarlyStream, 'unpipe');
       reqEarlyStream.write(Buffer.alloc(1024, 0x41));
       await expect(
-        Promise.race([
+        withTimeout(
           service.putObjectStream(
             REALM_ID,
             opened.sessionId,
@@ -1389,16 +1449,20 @@ describe('DataS3Controller + DataS3Service + s3ObjectStreamBody', () => {
             ADMIN_USER,
             reqEarly,
           ),
-          new Promise((_, rej) =>
-            setTimeout(() => rej(new Error('putEarly hung')), 500),
-          ),
-        ]),
+          500,
+          'putEarly',
+        ),
       ).rejects.toBeInstanceOf(ForbiddenException);
       expect(unpipeSpy).toHaveBeenCalled();
 
       // 4. PUT client req abort mid-upload destroys upstream and rejects
       upstreamMode = 'hang-put';
-      sawClose.value = false;
+      const putArrived = new Promise<void>((r) => {
+        onReqArrived = r;
+      });
+      const putClosed = new Promise<void>((r) => {
+        onReqClosed = r;
+      });
       const reqAbortStream = new PassThrough();
       const reqAbort = Object.assign(reqAbortStream, {
         headers: {
@@ -1415,18 +1479,12 @@ describe('DataS3Controller + DataS3Service + s3ObjectStreamBody', () => {
         reqAbort,
       );
       reqAbortStream.write(Buffer.alloc(1024, 0x42));
-      await new Promise((r) => setTimeout(r, 20));
+      await withTimeout(putArrived, 500, 'putArrived');
       reqAbortStream.emit('close');
+      await expect(withTimeout(putAbort, 500, 'putAbort')).rejects.toThrow();
       await expect(
-        Promise.race([
-          putAbort,
-          new Promise((_, rej) =>
-            setTimeout(() => rej(new Error('putAbort hung')), 500),
-          ),
-        ]),
-      ).rejects.toThrow();
-      await new Promise((r) => setTimeout(r, 20));
-      expect(sawClose.value).toBe(true);
+        withTimeout(putClosed, 500, 'putClosed'),
+      ).resolves.toBeUndefined();
 
       await service.closeSession(REALM_ID, opened.sessionId, ADMIN_USER);
     } finally {
