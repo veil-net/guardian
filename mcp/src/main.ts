@@ -15,6 +15,11 @@ async function bootstrap() {
   app.disable('x-powered-by');
   app.set('trust proxy', 1);
 
+  // Allow up to 512 KiB JSON-RPC payloads so 256 KiB UTF-8 text uploads to
+  // put_data_s3_object_text (plus JSON escaping/envelope) reach the tool's
+  // explicit 262,144-byte cap check rather than hitting Express's 100 KB default.
+  app.useBodyParser('json', { limit: '512kb' });
+
   app.use((_req: Request, res: Response, next: NextFunction) => {
     res.setHeader('Cache-Control', 'no-store');
     next();

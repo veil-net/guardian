@@ -157,4 +157,96 @@ describe('GuardianApiClient', () => {
       retryAfter: undefined,
     });
   });
+
+  it('getText enforces streamed byte cap, rejects binary/invalid UTF-8, and points to streaming endpoint', async () => {
+    const chunkedTooLarge = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new Uint8Array(200_000).fill(0x61));
+        controller.enqueue(new Uint8Array(100_000).fill(0x62));
+        controller.close();
+      },
+    });
+    const binaryBody = new Uint8Array([0x48, 0x00, 0x69]);
+    const badUtf8 = new Uint8Array([0xff, 0xfe, 0xfd]);
+
+    global.fetch = jest
+      .fn()
+      .mockResolvedValueOnce(
+        new Response(chunkedTooLarge, {
+          status: 200,
+          headers: { 'content-type': 'text/plain' },
+        }),
+      )
+      .mockResolvedValueOnce(
+        new Response(binaryBody, {
+          status: 200,
+          headers: { 'content-type': 'application/octet-stream' },
+        }),
+      )
+      .mockResolvedValueOnce(
+        new Response(badUtf8, {
+          status: 200,
+          headers: { 'content-type': 'text/plain' },
+        }),
+      )
+      .mockResolvedValueOnce(
+        new Response('hello utf8', {
+          status: 200,
+          headers: { 'content-type': 'text/plain; charset=utf-8' },
+        }),
+      );
+
+    await expect(
+      client.getText('/x', { accessToken: 'tok' }, { maxBytes: 262_144 }),
+    ).rejects.toThrow(/streaming HTTP endpoint/i);
+    await expect(client.getText('/x', { accessToken: 'tok' })).rejects.toThrow(
+      /binary.*streaming HTTP endpoint/i,
+    );
+    await expect(client.getText('/x', { accessToken: 'tok' })).rejects.toThrow(
+      /UTF-8.*streaming HTTP endpoint/i,
+    );
+    await expect(client.getText('/x', { accessToken: 'tok' })).resolves.toEqual(
+      {
+        text: 'hello utf8',
+        contentType: 'text/plain; charset=utf-8',
+        bytes: 10,
+      },
+    );
+  });
+
+  it('putText enforces UTF-8 byte cap and sends raw body with Bearer header', async () => {
+    const fetchSpy = jest.fn().mockResolvedValue(
+      new Response(JSON.stringify({ etag: '"ok"' }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      }),
+    );
+    global.fetch = fetchSpy;
+
+    await expect(
+      client.putText(
+        '/obj',
+        { accessToken: 'tok' },
+        'é'.repeat(131_073), // 262_146 UTF-8 bytes
+      ),
+    ).rejects.toThrow(/262144|256 KiB/);
+    expect(fetchSpy).not.toHaveBeenCalled();
+
+    const res = await client.putText(
+      '/obj',
+      { accessToken: 'tok', sourceAddr: '198.51.100.2' },
+      'hello',
+      { query: { key: 'a/b.txt' }, contentType: 'text/plain' },
+    );
+    expect(res).toEqual({ etag: '"ok"' });
+    const [url, init] = fetchSpy.mock.calls[0] as [URL, RequestInit];
+    expect(url.toString()).toBe('http://api:3001/obj?key=a%2Fb.txt');
+    expect(init.method).toBe('PUT');
+    expect(init.headers).toMatchObject({
+      Authorization: 'Bearer tok',
+      'X-Forwarded-For': '198.51.100.2',
+      'Content-Type': 'text/plain',
+      'Content-Length': '5',
+    });
+  });
 });

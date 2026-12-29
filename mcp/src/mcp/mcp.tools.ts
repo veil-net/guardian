@@ -16,6 +16,7 @@ import {
   markDataOps,
   markInventory,
   markSnapshot,
+  NOTICE,
   registerHuntTools,
 } from './mcp.hunt';
 import { registerPlanTools } from './mcp.plan';
@@ -2540,6 +2541,397 @@ export function registerGuardianTools(
     ({ realmId, freezeId }) =>
       api.delete(
         `/realms/${encodeURIComponent(realmId)}/data/freezes/${encodeURIComponent(freezeId)}`,
+        ctx,
+      ),
+  );
+
+  // --- data node storage settings & S3 explorer -----------------------------
+
+  const S3_TEXT_MAX_BYTES = 262_144;
+  const S3_STREAM_HINT =
+    'Use the Guardian streaming HTTP endpoint or the Console for objects larger than 256 KiB (262144 bytes) or binary payloads.';
+  const S3_SESSION_ID = z
+    .string()
+    .regex(/^[A-Za-z0-9_-]{4,128}$/, 'must be a valid S3 session ID');
+  const DATA_KEY = z
+    .string()
+    .min(1)
+    .max(1024)
+    .refine(
+      (k) => Buffer.byteLength(k, 'utf8') <= 1024,
+      'must be at most 1024 UTF-8 bytes',
+    )
+    .refine((k) => !k.startsWith('/'), 'must not start with "/"')
+    .refine(
+      // eslint-disable-next-line no-control-regex
+      (k) => !/[\x00-\x1f\x7f]/.test(k),
+      'must not contain control characters',
+    )
+    .refine(
+      (k) => !k.split('/').includes('..'),
+      'must not contain ".." path segments',
+    );
+  const DATA_MAX_SIZE = z
+    .string()
+    .trim()
+    .min(1)
+    .max(32)
+    .regex(
+      /^[1-9]\d*\s*(?:|B|KB|MB|GB|TB|PB|KiB|MiB|GiB|TiB|PiB)$/i,
+      'must be a positive integer with optional unit (B, KB, MB, GB, TB, PB, KiB, MiB, GiB, TiB, or PiB)',
+    );
+  const wrapUntrusted = (v: unknown) =>
+    v === null || v === undefined ? v : { untrusted: v };
+  const s3BasePath = (realmId: string, sessionId: string) =>
+    `/realms/${encodeURIComponent(realmId)}/data/s3/sessions/${encodeURIComponent(sessionId)}`;
+
+  register(
+    'update_data_node_storage',
+    ['nodes:write'],
+    {
+      title: 'Update Data Node Storage Settings',
+      description:
+        'Updates a data node’s optional storage zone label, S3 endpoint hint, and/or local storage quota hint (dataMaxSize). Pass null to clear a field.',
+      inputSchema: {
+        realmId: UUID.describe('Realm UUID'),
+        nodeId: UUID.describe('Data node UUID'),
+        dataZone: z.string().trim().max(64).nullable().optional(),
+        dataS3Endpoint: z.string().trim().max(255).nullable().optional(),
+        dataMaxSize: DATA_MAX_SIZE.nullable().optional(),
+      },
+      annotations: MUTATING,
+    },
+    ({ realmId, nodeId, dataZone, dataS3Endpoint, dataMaxSize }) => {
+      const body: Record<string, unknown> = {};
+      if (dataZone !== undefined) body.dataZone = dataZone;
+      if (dataS3Endpoint !== undefined) body.dataS3Endpoint = dataS3Endpoint;
+      if (dataMaxSize !== undefined) body.dataMaxSize = dataMaxSize;
+      return api.patch(
+        `/realms/${encodeURIComponent(realmId)}/nodes/${encodeURIComponent(nodeId)}`,
+        ctx,
+        body,
+      );
+    },
+  );
+
+  register(
+    'open_data_s3_session',
+    ['data-nodes:read'],
+    {
+      title: 'Open Data S3 Session',
+      description:
+        'Opens an on-demand userspace anchord S3 bridge session to a data node. Using saved credentials requires data-nodes:read; supplying save: true requires data-nodes:write.',
+      inputSchema: {
+        realmId: UUID.describe('Realm UUID'),
+        nodeId: UUID.describe('Data node UUID'),
+        accessKeyId: z.string().min(4).max(128).optional(),
+        secretAccessKey: z.string().min(16).max(256).optional(),
+        save: z.boolean().optional(),
+        taints: z.array(z.string().min(1).max(64)).max(16).optional(),
+      },
+      annotations: MUTATING,
+    },
+    ({ realmId, nodeId, accessKeyId, secretAccessKey, save, taints }) => {
+      if (save && !hasPermission(caller.scopes, 'data-nodes:write')) {
+        return Promise.reject(
+          new Error(
+            'Saving S3 credentials (save: true) requires data-nodes:write permission.',
+          ),
+        );
+      }
+      return api.post(
+        `/realms/${encodeURIComponent(realmId)}/data/s3/sessions`,
+        ctx,
+        {
+          nodeId,
+          ...(accessKeyId !== undefined ? { accessKeyId } : {}),
+          ...(secretAccessKey !== undefined ? { secretAccessKey } : {}),
+          ...(save !== undefined ? { save } : {}),
+          ...(taints !== undefined ? { taints } : {}),
+        },
+      );
+    },
+  );
+
+  register(
+    'close_data_s3_session',
+    ['data-nodes:read'],
+    {
+      title: 'Close Data S3 Session',
+      description:
+        'Closes an open S3 bridge session, zeroes its secret buffer, and tears down its loopback anchord forwarder.',
+      inputSchema: {
+        realmId: UUID.describe('Realm UUID'),
+        sessionId: S3_SESSION_ID.describe('Active S3 session ID'),
+      },
+      annotations: MUTATING,
+    },
+    ({ realmId, sessionId }) => api.delete(s3BasePath(realmId, sessionId), ctx),
+  );
+
+  register(
+    'list_data_s3_buckets',
+    ['data-nodes:read'],
+    {
+      title: 'List Data S3 Buckets',
+      description:
+        'Lists buckets on the target data node’s S3 gateway via an open bridge session. Bucket names are wrapped as untrusted data.',
+      inputSchema: {
+        realmId: UUID.describe('Realm UUID'),
+        sessionId: S3_SESSION_ID.describe('Active S3 session ID'),
+      },
+      annotations: READ_ONLY,
+    },
+    async ({ realmId, sessionId }) => {
+      const rows = await api.get<Array<Record<string, unknown>>>(
+        `${s3BasePath(realmId, sessionId)}/buckets`,
+        ctx,
+      );
+      return {
+        notice: NOTICE,
+        buckets: (Array.isArray(rows) ? rows : []).map((b) => ({
+          ...b,
+          name: wrapUntrusted(b.name),
+        })),
+      };
+    },
+  );
+
+  register(
+    'create_data_s3_bucket',
+    ['data-nodes:write'],
+    {
+      title: 'Create Data S3 Bucket',
+      description: 'Creates a bucket on the target data node’s S3 gateway.',
+      inputSchema: {
+        realmId: UUID.describe('Realm UUID'),
+        sessionId: S3_SESSION_ID.describe('Active S3 session ID'),
+        name: DATA_BUCKET.describe('Bucket name'),
+      },
+      annotations: MUTATING,
+    },
+    ({ realmId, sessionId, name }) =>
+      api.post(`${s3BasePath(realmId, sessionId)}/buckets`, ctx, { name }),
+  );
+
+  register(
+    'delete_data_s3_bucket',
+    ['data-nodes:write'],
+    {
+      title: 'Delete Data S3 Bucket',
+      description:
+        'Deletes an empty bucket on the target data node’s S3 gateway.',
+      inputSchema: {
+        realmId: UUID.describe('Realm UUID'),
+        sessionId: S3_SESSION_ID.describe('Active S3 session ID'),
+        bucket: DATA_BUCKET.describe('Bucket name'),
+      },
+      annotations: DESTRUCTIVE,
+    },
+    ({ realmId, sessionId, bucket }) =>
+      api.delete(
+        `${s3BasePath(realmId, sessionId)}/buckets/${encodeURIComponent(bucket)}`,
+        ctx,
+      ),
+  );
+
+  register(
+    'list_data_s3_objects',
+    ['data-nodes:read'],
+    {
+      title: 'List Data S3 Objects',
+      description:
+        'Lists objects and common prefixes in a bucket via ListObjectsV2. Remote keys, ETags, and prefixes are wrapped as untrusted data.',
+      inputSchema: {
+        realmId: UUID.describe('Realm UUID'),
+        sessionId: S3_SESSION_ID.describe('Active S3 session ID'),
+        bucket: DATA_BUCKET.describe('Bucket name'),
+        prefix: z.string().max(1024).optional(),
+        delimiter: z.string().max(16).optional(),
+        maxKeys: z.number().int().min(1).max(1000).optional(),
+        continuationToken: z.string().max(1024).optional(),
+      },
+      annotations: READ_ONLY,
+    },
+    async ({
+      realmId,
+      sessionId,
+      bucket,
+      prefix,
+      delimiter,
+      maxKeys,
+      continuationToken,
+    }) => {
+      const res = await api.get<{
+        name?: unknown;
+        prefix?: unknown;
+        delimiter?: unknown;
+        isTruncated?: boolean;
+        nextContinuationToken?: string | null;
+        commonPrefixes?: unknown[];
+        contents?: Array<Record<string, unknown>>;
+      }>(
+        `${s3BasePath(realmId, sessionId)}/buckets/${encodeURIComponent(bucket)}/objects`,
+        ctx,
+        { prefix, delimiter, maxKeys, continuationToken },
+      );
+      return {
+        notice: NOTICE,
+        ...res,
+        name: wrapUntrusted(res.name),
+        prefix: wrapUntrusted(res.prefix),
+        commonPrefixes: (res.commonPrefixes ?? []).map(wrapUntrusted),
+        contents: (res.contents ?? []).map((obj) => ({
+          ...obj,
+          key: wrapUntrusted(obj.key),
+          etag: wrapUntrusted(obj.etag),
+        })),
+      };
+    },
+  );
+
+  register(
+    'head_data_s3_object',
+    ['data-nodes:read'],
+    {
+      title: 'Head Data S3 Object',
+      description:
+        'Reads object metadata (size, content type, ETag, x-amz-meta-*). Remote strings are wrapped as untrusted data.',
+      inputSchema: {
+        realmId: UUID.describe('Realm UUID'),
+        sessionId: S3_SESSION_ID.describe('Active S3 session ID'),
+        bucket: DATA_BUCKET.describe('Bucket name'),
+        key: DATA_KEY.describe('Object key'),
+      },
+      annotations: READ_ONLY,
+    },
+    async ({ realmId, sessionId, bucket, key }) => {
+      const res = await api.get<Record<string, unknown>>(
+        `${s3BasePath(realmId, sessionId)}/buckets/${encodeURIComponent(bucket)}/object/head`,
+        ctx,
+        { key },
+      );
+      const rawMeta =
+        res.userMeta && typeof res.userMeta === 'object'
+          ? (res.userMeta as Record<string, unknown>)
+          : {};
+      const wrappedMeta: Record<string, unknown> = {};
+      for (const [mk, mv] of Object.entries(rawMeta)) {
+        wrappedMeta[mk] = wrapUntrusted(mv);
+      }
+      return {
+        notice: NOTICE,
+        ...res,
+        key: wrapUntrusted(res.key),
+        contentType: wrapUntrusted(res.contentType),
+        etag: wrapUntrusted(res.etag),
+        userMeta: wrappedMeta,
+      };
+    },
+  );
+
+  register(
+    'get_data_s3_object_text',
+    ['data-nodes:read'],
+    {
+      title: 'Get Data S3 Object Text',
+      description:
+        'Reads a small UTF-8 text object (strictly capped at 256 KiB / 262144 bytes). Larger or binary objects are refused with instructions to use the streaming HTTP/Console endpoint.',
+      inputSchema: {
+        realmId: UUID.describe('Realm UUID'),
+        sessionId: S3_SESSION_ID.describe('Active S3 session ID'),
+        bucket: DATA_BUCKET.describe('Bucket name'),
+        key: DATA_KEY.describe('Object key'),
+      },
+      annotations: READ_ONLY,
+    },
+    async ({ realmId, sessionId, bucket, key }) => {
+      const base = `${s3BasePath(realmId, sessionId)}/buckets/${encodeURIComponent(bucket)}/object`;
+      const head = await api.get<{
+        contentLength?: number;
+        contentType?: string;
+        etag?: string | null;
+      }>(`${base}/head`, ctx, { key });
+      if (
+        typeof head.contentLength === 'number' &&
+        head.contentLength > S3_TEXT_MAX_BYTES
+      ) {
+        throw new Error(
+          `Object is ${head.contentLength} bytes, exceeding the ${S3_TEXT_MAX_BYTES}-byte (256 KiB) MCP limit. ${S3_STREAM_HINT}`,
+        );
+      }
+      const data = await api.getText(base, ctx, {
+        query: { key },
+        maxBytes: S3_TEXT_MAX_BYTES,
+      });
+      return {
+        notice: NOTICE,
+        bucket,
+        key: wrapUntrusted(key),
+        etag: wrapUntrusted(head.etag ?? null),
+        contentType: wrapUntrusted(data.contentType),
+        bytes: data.bytes,
+        content: wrapUntrusted(data.text),
+      };
+    },
+  );
+
+  register(
+    'put_data_s3_object_text',
+    ['data-nodes:write'],
+    {
+      title: 'Put Data S3 Object Text',
+      description:
+        'Uploads a small UTF-8 text object (strictly capped at 256 KiB / 262144 bytes). Larger or binary objects must use the streaming HTTP/Console endpoint.',
+      inputSchema: {
+        realmId: UUID.describe('Realm UUID'),
+        sessionId: S3_SESSION_ID.describe('Active S3 session ID'),
+        bucket: DATA_BUCKET.describe('Bucket name'),
+        key: DATA_KEY.describe('Object key'),
+        content: z.string().describe('UTF-8 text content (<= 262144 bytes)'),
+        contentType: z.string().trim().min(1).max(128).optional(),
+      },
+      annotations: MUTATING,
+    },
+    ({ realmId, sessionId, bucket, key, content, contentType }) => {
+      const byteLen = Buffer.byteLength(content, 'utf8');
+      if (byteLen > S3_TEXT_MAX_BYTES) {
+        return Promise.reject(
+          new Error(
+            `Content is ${byteLen} bytes, exceeding the ${S3_TEXT_MAX_BYTES}-byte (256 KiB) MCP limit. ${S3_STREAM_HINT}`,
+          ),
+        );
+      }
+      return api.putText(
+        `${s3BasePath(realmId, sessionId)}/buckets/${encodeURIComponent(bucket)}/object`,
+        ctx,
+        content,
+        {
+          query: { key },
+          contentType: contentType ?? 'text/plain; charset=utf-8',
+          maxBytes: S3_TEXT_MAX_BYTES,
+        },
+      );
+    },
+  );
+
+  register(
+    'delete_data_s3_object',
+    ['data-nodes:write'],
+    {
+      title: 'Delete Data S3 Object',
+      description: 'Deletes an object from a bucket on the target data node.',
+      inputSchema: {
+        realmId: UUID.describe('Realm UUID'),
+        sessionId: S3_SESSION_ID.describe('Active S3 session ID'),
+        bucket: DATA_BUCKET.describe('Bucket name'),
+        key: DATA_KEY.describe('Object key'),
+      },
+      annotations: DESTRUCTIVE,
+    },
+    ({ realmId, sessionId, bucket, key }) =>
+      api.delete(
+        `${s3BasePath(realmId, sessionId)}/buckets/${encodeURIComponent(bucket)}/object?key=${encodeURIComponent(key)}`,
         ctx,
       ),
   );

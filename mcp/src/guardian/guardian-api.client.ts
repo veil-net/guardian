@@ -22,6 +22,12 @@ export class GuardianApiError extends Error {
 /** Upper bound on any single Guardian API response read into MCP memory (10 MiB). */
 const MAX_RESPONSE_BYTES = 10 * 1024 * 1024;
 
+/** Default upper bound for bounded text object transfers over MCP (256 KiB). */
+export const MAX_TEXT_BYTES = 262_144;
+
+const STREAMING_HINT =
+  'Use the Guardian streaming HTTP endpoint (PUT/GET .../data/s3/sessions/:sessionId/buckets/:bucket/object) or the Console for larger or binary objects.';
+
 export type QueryParams = Record<
   string,
   string | number | boolean | undefined | null
@@ -98,12 +104,149 @@ export class GuardianApiClient {
     return this.request<T>('DELETE', path, ctx, { body });
   }
 
-  private async request<T>(
-    method: 'GET' | 'POST' | 'PATCH' | 'PUT' | 'DELETE',
+  /**
+   * Streams a raw text response enforcing a strict byte ceiling (`maxBytes`)
+   * and valid UTF-8 without NUL bytes. Refuses larger or binary objects with a
+   * clear error pointing to the streaming HTTP/Console endpoint.
+   */
+  async getText(
     path: string,
     ctx: RequestContext,
-    options: { body?: unknown; query?: QueryParams } = {},
+    options: { query?: QueryParams; maxBytes?: number } = {},
+  ): Promise<{ text: string; contentType: string; bytes: number }> {
+    const maxBytes = options.maxBytes ?? MAX_TEXT_BYTES;
+    const url = this.buildUrl(path, options.query);
+    const headers: Record<string, string> = {
+      Authorization: `Bearer ${ctx.accessToken}`,
+      Accept: '*/*',
+    };
+    if (ctx.sourceAddr) {
+      headers['X-Forwarded-For'] = ctx.sourceAddr;
+    }
+
+    let response: Response;
+    try {
+      response = await fetch(url, {
+        method: 'GET',
+        headers,
+        redirect: 'error',
+        signal: AbortSignal.timeout(this.config.requestTimeoutMs),
+      });
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : String(error);
+      throw new GuardianApiError(503, `Guardian API unreachable: ${detail}`);
+    }
+
+    const contentType =
+      response.headers.get('content-type') ?? 'application/octet-stream';
+    if (!response.ok) {
+      const errText = await readBoundedText(response, 64 * 1024).catch(
+        () => '',
+      );
+      let parsed: unknown = errText;
+      if (contentType.includes('application/json') && errText.length > 0) {
+        try {
+          parsed = JSON.parse(errText);
+        } catch {
+          parsed = errText;
+        }
+      }
+      throw new GuardianApiError(
+        response.status,
+        extractErrorMessage(parsed, response.status),
+        parsed,
+        response.headers.get('retry-after') ?? undefined,
+      );
+    }
+
+    const buf = await readBoundedBuffer(response, maxBytes, STREAMING_HINT);
+    if (buf.includes(0)) {
+      throw new GuardianApiError(
+        415,
+        `Object appears to be binary (contains NUL bytes). ${STREAMING_HINT}`,
+      );
+    }
+    let text: string;
+    try {
+      text = new TextDecoder('utf-8', { fatal: true }).decode(buf);
+    } catch {
+      throw new GuardianApiError(
+        415,
+        `Object is not valid UTF-8 text. ${STREAMING_HINT}`,
+      );
+    }
+    return { text, contentType, bytes: buf.byteLength };
+  }
+
+  /**
+   * Sends a raw UTF-8 text `PUT` body enforcing a strict byte ceiling
+   * (`maxBytes`) and parsing the JSON response.
+   */
+  async putText<T = unknown>(
+    path: string,
+    ctx: RequestContext,
+    body: string,
+    options: {
+      query?: QueryParams;
+      contentType?: string;
+      maxBytes?: number;
+    } = {},
   ): Promise<T> {
+    const maxBytes = options.maxBytes ?? MAX_TEXT_BYTES;
+    const payload = Buffer.from(body, 'utf8');
+    if (payload.byteLength > maxBytes) {
+      throw new GuardianApiError(
+        413,
+        `Payload is ${payload.byteLength} bytes, exceeding the ${maxBytes}-byte (256 KiB) MCP limit. ${STREAMING_HINT}`,
+      );
+    }
+    const url = this.buildUrl(path, options.query);
+    const headers: Record<string, string> = {
+      Authorization: `Bearer ${ctx.accessToken}`,
+      Accept: 'application/json',
+      'Content-Type': options.contentType ?? 'text/plain; charset=utf-8',
+      'Content-Length': String(payload.byteLength),
+    };
+    if (ctx.sourceAddr) {
+      headers['X-Forwarded-For'] = ctx.sourceAddr;
+    }
+
+    let response: Response;
+    try {
+      response = await fetch(url, {
+        method: 'PUT',
+        headers,
+        body: payload,
+        redirect: 'error',
+        signal: AbortSignal.timeout(this.config.requestTimeoutMs),
+      });
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : String(error);
+      throw new GuardianApiError(503, `Guardian API unreachable: ${detail}`);
+    }
+
+    const contentType = response.headers.get('content-type') ?? '';
+    const text = await readBoundedText(response, MAX_RESPONSE_BYTES);
+    let parsed: unknown = text;
+    if (contentType.includes('application/json') && text.length > 0) {
+      try {
+        parsed = JSON.parse(text);
+      } catch {
+        parsed = text;
+      }
+    }
+    if (!response.ok) {
+      throw new GuardianApiError(
+        response.status,
+        extractErrorMessage(parsed, response.status),
+        parsed,
+        response.headers.get('retry-after') ?? undefined,
+      );
+    }
+    return parsed as T;
+  }
+
+  private buildUrl(path: string, query?: QueryParams): URL {
     const baseUrl = new URL(`${this.config.apiInternalUrl}/`);
     const normalized = path.startsWith('/') ? path : `/${path}`;
     const url = new URL(normalized, baseUrl);
@@ -113,13 +256,23 @@ export class GuardianApiClient {
         'Refusing Guardian API request outside the configured internal origin',
       );
     }
-    if (options.query) {
-      for (const [key, value] of Object.entries(options.query)) {
+    if (query) {
+      for (const [key, value] of Object.entries(query)) {
         if (value !== undefined && value !== null && value !== '') {
           url.searchParams.set(key, String(value));
         }
       }
     }
+    return url;
+  }
+
+  private async request<T>(
+    method: 'GET' | 'POST' | 'PATCH' | 'PUT' | 'DELETE',
+    path: string,
+    ctx: RequestContext,
+    options: { body?: unknown; query?: QueryParams } = {},
+  ): Promise<T> {
+    const url = this.buildUrl(path, options.query);
 
     const headers: Record<string, string> = {
       Authorization: `Bearer ${ctx.accessToken}`,
@@ -189,23 +342,34 @@ export async function readBoundedText(
   response: Response,
   maxBytes: number,
 ): Promise<string> {
+  const buf = await readBoundedBuffer(response, maxBytes);
+  return buf.toString('utf8');
+}
+
+export async function readBoundedBuffer(
+  response: Response,
+  maxBytes: number,
+  overflowHint?: string,
+): Promise<Buffer> {
+  const hint = overflowHint ? ` ${overflowHint}` : '';
   const declared = Number(response.headers.get('content-length') ?? '');
   if (Number.isFinite(declared) && declared > maxBytes) {
     await response.body?.cancel();
     throw new GuardianApiError(
-      502,
-      `Upstream response exceeded ${maxBytes} bytes`,
+      overflowHint ? 413 : 502,
+      `Upstream response exceeded ${maxBytes} bytes.${hint}`,
     );
   }
   if (!response.body) {
     const text = await response.text();
-    if (Buffer.byteLength(text, 'utf8') > maxBytes) {
+    const buf = Buffer.from(text, 'utf8');
+    if (buf.byteLength > maxBytes) {
       throw new GuardianApiError(
-        502,
-        `Upstream response exceeded ${maxBytes} bytes`,
+        overflowHint ? 413 : 502,
+        `Upstream response exceeded ${maxBytes} bytes.${hint}`,
       );
     }
-    return text;
+    return buf;
   }
   const reader = response.body.getReader();
   const chunks: Uint8Array[] = [];
@@ -219,8 +383,8 @@ export async function readBoundedText(
         if (total > maxBytes) {
           await reader.cancel();
           throw new GuardianApiError(
-            502,
-            `Upstream response exceeded ${maxBytes} bytes`,
+            overflowHint ? 413 : 502,
+            `Upstream response exceeded ${maxBytes} bytes.${hint}`,
           );
         }
         chunks.push(value);
@@ -229,7 +393,7 @@ export async function readBoundedText(
   } finally {
     reader.releaseLock();
   }
-  return Buffer.concat(chunks).toString('utf8');
+  return Buffer.concat(chunks);
 }
 
 function extractErrorMessage(body: unknown, status: number): string {

@@ -5,10 +5,9 @@
  *
  * For the specs only: `src/testing/` is outside the build (tsconfig.build.json).
  */
-import type { INestApplication } from '@nestjs/common';
+import type { NestExpressApplication } from '@nestjs/platform-express';
 import { Test } from '@nestjs/testing';
 import supertest from 'supertest';
-import type { App } from 'supertest/types';
 import {
   McpAuthService,
   type AuthenticatedCaller,
@@ -58,7 +57,7 @@ export function caller(
  * itself (a missing or refused credential, a method other than POST).
  */
 export function mcpHarness() {
-  let app: INestApplication<App>;
+  let app: NestExpressApplication;
   const auth = {
     authenticate: jest.fn<
       Promise<AuthenticatedCaller>,
@@ -67,9 +66,11 @@ export function mcpHarness() {
   };
   const api = {
     get: jest.fn(),
+    getText: jest.fn(),
     post: jest.fn(),
     patch: jest.fn(),
     put: jest.fn(),
+    putText: jest.fn(),
     delete: jest.fn(),
     checkReady: jest.fn(),
   };
@@ -87,7 +88,8 @@ export function mcpHarness() {
         },
       ],
     }).compile();
-    app = module.createNestApplication();
+    app = module.createNestApplication<NestExpressApplication>();
+    app.useBodyParser('json', { limit: '512kb' });
     await app.init();
   });
   afterAll(() => app.close());
