@@ -6,7 +6,9 @@ import type { ApiNode } from "@/lib/guardian/api-types"
 import type {
   ApiDataBucket,
   ApiDataS3BucketItem,
+  ApiDataS3CredentialsView,
   ApiDataS3ObjectHead,
+  ApiDataS3ObjectItem,
   ApiDataS3ObjectList,
   ApiDataS3Session,
 } from "@/lib/guardian/data"
@@ -117,21 +119,21 @@ export function createFixtureS3(deps: {
     return m
   }
 
-  function makeSession(realmId: string, node: ApiNode, usingSaved: boolean, taints: string[]): ApiDataS3Session {
+  function makeSession(realmId: string, node: ApiNode, accessKeyId: string, saved: boolean): ApiDataS3Session {
     const id = `s3s-${node.id}`
-    const target =
+    const targetAddr =
       node.dataS3Endpoint && !node.dataS3Endpoint.toLowerCase().startsWith("overlay:")
-        ? `http://${node.dataS3Endpoint}`
-        : `http://[${node.overlayIpv6 ?? "fd32:6285:a778::1"}]:9000`
+        ? node.dataS3Endpoint
+        : `[${node.overlayIpv6 ?? "fd32:6285:a778::1"}]:9000`
     const s: ApiDataS3Session = {
       sessionId: id,
+      realmId,
       nodeId: node.id,
-      nodeName: node.name,
-      ephemeralAnchorId: `anchor1s3bridge${node.name.replace(/[^a-z0-9]/g, "")}7x4q9m2p`,
-      targetEndpoint: target,
-      taints,
-      usingSavedCredentials: usingSaved,
+      anchorId: `anchor1s3bridge${node.name.replace(/[^a-z0-9]/g, "")}7x4q9m2p`,
+      targetAddr,
+      accessKeyId,
       expiresAt: iso(FIXTURE_NOW + 15 * 60_000),
+      saved,
     }
     sessions.set(id, s)
     return s
@@ -146,20 +148,20 @@ export function createFixtureS3(deps: {
   }
 
   return {
-    saveCredentials(realmId: string, nodeId: string, body: Record<string, unknown>) {
+    saveCredentials(realmId: string, nodeId: string, body: Record<string, unknown>): ApiDataS3CredentialsView {
       const node = deps.nodes().find((n) => n.id === nodeId && n.realmId === realmId && n.dataNode)
       if (!node) throw deps.refusal(404, "Storage node not found.")
       const ak = String(body.accessKeyId ?? "").trim()
       const sk = String(body.secretAccessKey ?? "").trim()
       if (!ak || !sk) throw deps.refusal(400, "Both accessKeyId and secretAccessKey are required.")
       deps.updateNode(node.id, { hasSavedS3Credentials: true, dataS3AccessKeyId: ak })
-      return { saved: true, accessKeyId: ak }
+      return { nodeId: node.id, dataS3AccessKeyId: ak, hasSavedS3Credentials: true }
     },
-    clearCredentials(realmId: string, nodeId: string) {
+    clearCredentials(realmId: string, nodeId: string): ApiDataS3CredentialsView {
       const node = deps.nodes().find((n) => n.id === nodeId && n.realmId === realmId && n.dataNode)
       if (!node) throw deps.refusal(404, "Storage node not found.")
       deps.updateNode(node.id, { hasSavedS3Credentials: false, dataS3AccessKeyId: null })
-      return { cleared: true }
+      return { nodeId: node.id, dataS3AccessKeyId: null, hasSavedS3Credentials: false }
     },
     openSession(realmId: string, body: Record<string, unknown>): ApiDataS3Session {
       const nodeId = String(body.nodeId ?? "")
@@ -171,15 +173,16 @@ export function createFixtureS3(deps: {
       if (!usingSaved && (!ak || !sk)) {
         throw deps.refusal(400, "Enter S3 Access Key ID and Secret Access Key, or save credentials on this node first.")
       }
-      if (body.save === true && ak && sk) {
+      const saved = body.save === true && Boolean(ak && sk)
+      if (saved) {
         deps.updateNode(node.id, { hasSavedS3Credentials: true, dataS3AccessKeyId: ak })
       }
-      const taints = Array.isArray(body.taints) ? body.taints.map(String).filter(Boolean) : []
-      return makeSession(realmId, node, usingSaved, taints)
+      const accessKeyId = ak || node.dataS3AccessKeyId || "VN00SAVED"
+      return makeSession(realmId, node, accessKeyId, saved)
     },
-    closeSession(sessionId: string) {
+    closeSession(sessionId: string): { sessionId: string; closed: true } {
       sessions.delete(sessionId)
-      return { closed: true }
+      return { sessionId, closed: true }
     },
     listBuckets(realmId: string, sessionId: string): ApiDataS3BucketItem[] {
       const { node } = sessionOf(realmId, sessionId)
@@ -213,7 +216,7 @@ export function createFixtureS3(deps: {
     listObjects(realmId: string, sessionId: string, bucket: string, prefix = "", delimiter = "/"): ApiDataS3ObjectList {
       sessionOf(realmId, sessionId)
       const prefixSet = new Set<string>()
-      const items: ApiDataS3ObjectList["objects"] = []
+      const items: ApiDataS3ObjectItem[] = []
       for (const o of objects) {
         if (o.bucket !== bucket || !o.key.startsWith(prefix)) continue
         const rest = o.key.slice(prefix.length)
@@ -221,17 +224,27 @@ export function createFixtureS3(deps: {
         if (idx >= 0) {
           prefixSet.add(prefix + rest.slice(0, idx + 1))
         } else {
-          items.push({ key: o.key, size: o.size, etag: o.etag, lastModified: o.lastModified })
+          items.push({
+            key: o.key,
+            lastModified: o.lastModified,
+            etag: o.etag,
+            size: o.size,
+            storageClass: "STANDARD",
+          })
         }
       }
+      const commonPrefixes = [...prefixSet].sort()
+      const contents = items.sort((a, b) => a.key.localeCompare(b.key))
       return {
-        bucket,
+        name: bucket,
         prefix,
-        delimiter,
-        prefixes: [...prefixSet].sort(),
-        objects: items.sort((a, b) => a.key.localeCompare(b.key)),
+        delimiter: delimiter || null,
+        keyCount: contents.length + commonPrefixes.length,
+        maxKeys: 1000,
         isTruncated: false,
         nextContinuationToken: null,
+        contents,
+        commonPrefixes,
       }
     },
     headObject(realmId: string, sessionId: string, bucket: string, key: string): ApiDataS3ObjectHead {
@@ -241,14 +254,14 @@ export function createFixtureS3(deps: {
       return {
         bucket: o.bucket,
         key: o.key,
-        size: o.size,
         contentType: o.contentType,
+        contentLength: o.size,
         etag: o.etag,
         lastModified: o.lastModified,
         userMeta: { ...o.userMeta },
       }
     },
-    putObject(realmId: string, sessionId: string, bucket: string, key: string, size: number, contentType: string) {
+    putObject(realmId: string, sessionId: string, bucket: string, key: string, size: number, contentType: string): { bucket: string; key: string; etag: string | null } {
       sessionOf(realmId, sessionId)
       const existing = objects.findIndex((x) => x.bucket === bucket && x.key === key)
       const made: StoredObject = {
@@ -262,7 +275,7 @@ export function createFixtureS3(deps: {
       }
       if (existing >= 0) objects[existing] = made
       else objects.push(made)
-      return made
+      return { bucket: made.bucket, key: made.key, etag: made.etag }
     },
     deleteObject(realmId: string, sessionId: string, bucket: string, key: string) {
       sessionOf(realmId, sessionId)

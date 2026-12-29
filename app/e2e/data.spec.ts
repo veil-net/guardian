@@ -554,3 +554,81 @@ test("bucket description InlineEdit failure announces error with role=alert", as
   await form.getByRole("button", { name: "Save" }).click()
   await expect(sheet.getByRole("alert")).toContainText("Bucket update refused")
 })
+
+test("S3 Explorer renders exact live API wire contract including null etag and lastModified", async ({ page }) => {
+  await page.route("**/api/guardian/realms/office/data/s3/sessions", (route) => {
+    if (route.request().method() !== "POST") return route.continue()
+    return route.fulfill({
+      status: 201,
+      json: {
+        sessionId: "sess-live-01",
+        realmId: "office",
+        nodeId: "n-ws-ops-01",
+        anchorId: "anchor1livebridge0000000000000000000000000000000",
+        targetAddr: "[fd32:6285:a778::5]:9000",
+        accessKeyId: "VNLIVEKEY9876543210",
+        expiresAt: "2026-12-30T00:00:00.000Z",
+        saved: true,
+      },
+    })
+  })
+  await page.route("**/api/guardian/realms/office/data/s3/sessions/sess-live-01/buckets", (route) =>
+    route.fulfill({
+      json: [{ name: "classified-intel", creationDate: null, registered: true, bucketId: "b-1" }],
+    }),
+  )
+  await page.route("**/api/guardian/realms/office/data/s3/sessions/sess-live-01/buckets/classified-intel/objects*", (route) =>
+    route.fulfill({
+      json: {
+        name: "classified-intel",
+        prefix: "",
+        delimiter: "/",
+        keyCount: 1,
+        maxKeys: 1000,
+        isTruncated: false,
+        nextContinuationToken: null,
+        contents: [
+          {
+            key: "live-item.bin",
+            lastModified: null,
+            etag: null,
+            size: 2048,
+            storageClass: null,
+          },
+        ],
+        commonPrefixes: ["subdir/"],
+      },
+    }),
+  )
+  await page.route("**/api/guardian/realms/office/data/s3/sessions/sess-live-01/buckets/classified-intel/object/head*", (route) =>
+    route.fulfill({
+      json: {
+        bucket: "classified-intel",
+        key: "live-item.bin",
+        contentType: "application/octet-stream",
+        contentLength: 2048,
+        etag: null,
+        lastModified: null,
+        userMeta: {},
+      },
+    }),
+  )
+
+  await page.goto("/data/buckets?realm=office&tab=explorer")
+  await expect(page.getByText("Connected", { exact: true })).toBeVisible()
+  // Uses session.accessKeyId and session.anchorId (not node.dataS3AccessKeyId or ephemeralAnchorId).
+  await expect(page.getByText(/VNLIVEKEY9/)).toBeVisible()
+  if (!isMobile(page)) {
+    await expect(page.getByText(/Bridge anchor1live/)).toBeVisible()
+  }
+  const objectList = isMobile(page) ? page.getByRole("list", { name: "S3 objects" }) : page.locator("table")
+  await expect(objectList.getByText("subdir/")).toBeVisible()
+  await expect(objectList.getByText("live-item.bin")).toBeVisible()
+  await expect(objectList.getByText("2.0 KB")).toBeVisible()
+  await expect(objectList).not.toContainText("1 Jan 1970")
+  await expect(objectList).not.toContainText("1970")
+  await objectList.getByRole("button", { name: /^Open .*live-item\.bin/ }).click()
+  const objSheet = page.locator("[data-slot=sheet-content]")
+  await expect(objSheet).toContainText("2.0 KB")
+  await expect(objSheet).not.toContainText("1970")
+})

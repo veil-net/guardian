@@ -6,6 +6,7 @@ import { dataKeys } from "@/hooks/use-data"
 import { nodeKeys } from "@/hooks/use-nodes"
 import type {
   ApiDataS3BucketItem,
+  ApiDataS3CredentialsView,
   ApiDataS3ObjectHead,
   ApiDataS3ObjectList,
   ApiDataS3Session,
@@ -32,7 +33,7 @@ export function useSaveNodeS3Credentials(realmId: string, nodeId: string) {
   const qc = useQueryClient()
   return useMutation({
     mutationFn: async (input: { accessKeyId: string; secretAccessKey: string }) =>
-      read<{ saved: boolean; accessKeyId: string }>(
+      read<ApiDataS3CredentialsView>(
         await fetch(`${realmBase(realmId)}/nodes/${enc(nodeId)}/s3-credentials`, {
           method: "PUT",
           ...jsonBody(input),
@@ -49,7 +50,7 @@ export function useClearNodeS3Credentials(realmId: string, nodeId: string) {
   const qc = useQueryClient()
   return useMutation({
     mutationFn: async () =>
-      read<{ cleared: boolean }>(
+      read<ApiDataS3CredentialsView>(
         await fetch(`${realmBase(realmId)}/nodes/${enc(nodeId)}/s3-credentials`, {
           method: "DELETE",
         })
@@ -89,7 +90,7 @@ export function useOpenS3Session(realmId: string) {
 export function useCloseS3Session(realmId: string) {
   return useMutation({
     mutationFn: async (sessionId: string) =>
-      read<{ closed: boolean }>(
+      read<{ sessionId: string; closed: true }>(
         await fetch(`${realmBase(realmId)}/s3/sessions/${enc(sessionId)}`, {
           method: "DELETE",
         })
@@ -209,7 +210,7 @@ export function usePutS3Object(realmId: string, sessionId: string | null, bucket
   return useMutation({
     mutationFn: async (input: { key: string; file: File }) => {
       const qs = new URLSearchParams({ key: input.key })
-      return read<{ key: string; size: number; etag: string }>(
+      return read<{ bucket: string; key: string; etag: string | null }>(
         await fetch(
           `${realmBase(realmId)}/s3/sessions/${enc(sessionId ?? "")}/buckets/${enc(bucket)}/object?${qs.toString()}`,
           {
@@ -233,7 +234,7 @@ export function useDeleteS3Object(realmId: string, sessionId: string | null, buc
   return useMutation({
     mutationFn: async (key: string) => {
       const qs = new URLSearchParams({ key })
-      return read<{ deleted: boolean }>(
+      return read<{ bucket: string; key: string; deleted: true }>(
         await fetch(
           `${realmBase(realmId)}/s3/sessions/${enc(sessionId ?? "")}/buckets/${enc(bucket)}/object?${qs.toString()}`,
           { method: "DELETE" }

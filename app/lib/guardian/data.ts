@@ -181,15 +181,21 @@ export interface ApiDataClusterHealth {
   }
 }
 
+export interface ApiDataS3CredentialsView {
+  nodeId: string
+  dataS3AccessKeyId: string | null
+  hasSavedS3Credentials: boolean
+}
+
 export interface ApiDataS3Session {
   sessionId: string
+  realmId: string
   nodeId: string
-  nodeName: string
-  ephemeralAnchorId: string
-  targetEndpoint: string
-  taints: string[]
-  usingSavedCredentials: boolean
+  anchorId: string
+  targetAddr: string
+  accessKeyId: string
   expiresAt: string
+  saved: boolean
 }
 
 export interface ApiDataS3BucketItem {
@@ -201,28 +207,31 @@ export interface ApiDataS3BucketItem {
 
 export interface ApiDataS3ObjectItem {
   key: string
+  lastModified: string | null
+  etag: string | null
   size: number
-  etag: string
-  lastModified: string
+  storageClass: string | null
 }
 
 export interface ApiDataS3ObjectList {
-  bucket: string
+  name: string
   prefix: string
-  delimiter: string
-  prefixes: string[]
-  objects: ApiDataS3ObjectItem[]
+  delimiter: string | null
+  keyCount: number
+  maxKeys: number
   isTruncated: boolean
   nextContinuationToken: string | null
+  contents: ApiDataS3ObjectItem[]
+  commonPrefixes: string[]
 }
 
 export interface ApiDataS3ObjectHead {
   bucket: string
   key: string
-  size: number
   contentType: string
-  etag: string
-  lastModified: string
+  contentLength: number
+  etag: string | null
+  lastModified: string | null
   userMeta: Record<string, string>
 }
 

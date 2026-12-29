@@ -181,8 +181,8 @@ export function S3ExplorerPanel({
   const unregisteredOnNode = physicalBuckets.filter((pb) => !pb.registered)
 
   const q = search.trim().toLowerCase()
-  const prefixes = (objectsQuery.data?.prefixes ?? []).filter((p) => !q || p.toLowerCase().includes(q))
-  const objects = (objectsQuery.data?.objects ?? []).filter((o) => !q || o.key.toLowerCase().includes(q))
+  const prefixes = (objectsQuery.data?.commonPrefixes ?? []).filter((p) => !q || p.toLowerCase().includes(q))
+  const objects = (objectsQuery.data?.contents ?? []).filter((o) => !q || o.key.toLowerCase().includes(q))
 
   const crumbs = prefix.split("/").filter(Boolean)
   const resolved = selectedNode
@@ -264,11 +264,11 @@ export function S3ExplorerPanel({
                 <StatusDot tone="ok" />
                 <span className="font-medium">Connected</span>
                 <span className="font-mono text-muted-foreground">
-                  · {selectedNode?.dataS3AccessKeyId ? short(selectedNode.dataS3AccessKeyId) : "session key"}
+                  · {short(session.accessKeyId)}{session.saved ? " (saved)" : ""}
                 </span>
               </span>
-              <Badge variant="secondary" className={cn(softBadge, "max-sm:hidden")}>
-                Bridge {short(session.ephemeralAnchorId)}
+              <Badge variant="secondary" className={cn(softBadge, "max-sm:hidden")} title={session.targetAddr}>
+                Bridge {short(session.anchorId)}
               </Badge>
               <div className="ml-auto flex flex-wrap items-center gap-2">
                 <Button variant="outline" size="sm" onClick={() => setConnectOpen(true)}>
@@ -509,7 +509,7 @@ export function S3ExplorerPanel({
                             {o.key.slice(prefix.length)}
                           </span>
                           <span className="font-mono text-xs text-muted-foreground">
-                            {formatBytes(o.size)} · {fdate(o.lastModified)}
+                            {formatBytes(o.size)} · {o.lastModified ? fdate(o.lastModified) : "—"}
                           </span>
                         </button>
                       </li>
@@ -562,10 +562,10 @@ export function S3ExplorerPanel({
                             {formatBytes(o.size)}
                           </TableCell>
                           <TableCell className={cn(tableCell, "font-mono text-xs text-muted-foreground")}>
-                            {o.etag.length > 14 ? short(o.etag) : o.etag}
+                            {o.etag ? (o.etag.length > 14 ? short(o.etag) : o.etag) : "—"}
                           </TableCell>
                           <TableCell className={cn(tableCell, "font-mono text-xs text-muted-foreground")}>
-                            {fdate(o.lastModified)}
+                            {o.lastModified ? fdate(o.lastModified) : "—"}
                           </TableCell>
                           <TableCell className={cn(tableCell, "text-right")} onClick={(e) => e.stopPropagation()}>
                             <div className="inline-flex items-center gap-1">
@@ -696,10 +696,10 @@ function S3ObjectSheet({
                 keyClassName="w-32"
                 facts={[
                   { k: "Bucket", v: <span className="font-mono">{head.data.bucket}</span> },
-                  { k: "Size", v: <span className="font-mono tabular-nums">{formatBytes(head.data.size)}</span> },
+                  { k: "Size", v: <span className="font-mono tabular-nums">{formatBytes(head.data.contentLength)}</span> },
                   { k: "Content-Type", v: <span className="font-mono">{head.data.contentType}</span> },
-                  { k: "ETag", v: <span className="font-mono break-all">{head.data.etag}</span> },
-                  { k: "Modified", v: <span className="font-mono">{fdate(head.data.lastModified)}</span> },
+                  { k: "ETag", v: <span className="font-mono break-all">{head.data.etag ?? "—"}</span> },
+                  { k: "Modified", v: <span className="font-mono">{head.data.lastModified ? fdate(head.data.lastModified) : "—"}</span> },
                 ]}
               />
               {metaEntries.length > 0 && (
