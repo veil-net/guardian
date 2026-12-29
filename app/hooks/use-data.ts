@@ -3,6 +3,7 @@
 import { useMutation, useQueries, useQuery, useQueryClient } from "@tanstack/react-query"
 
 import { settleRecord } from "@/hooks/use-control"
+import { useRefresh } from "@/hooks/use-refresh"
 import {
   dataAuditQuery,
   type ApiDataAcl,
@@ -218,6 +219,13 @@ export function useInvalidateDataAudit() {
   const client = useQueryClient()
   return (realmId: string | "all", filters: DataAuditFilters) =>
     client.invalidateQueries({ queryKey: dataKeys.audit(realmId, filters), exact: true })
+}
+
+export function useRefreshDataOverview(realmId: string | "all", freezeRealmIds: string[]) {
+  return useRefresh([
+    dataKeys.cluster(realmId),
+    ...freezeRealmIds.map((id) => dataKeys.freezes(id)),
+  ])
 }
 
 export function useDeleteDataFreeze(realmId: string) {

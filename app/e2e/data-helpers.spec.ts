@@ -1,0 +1,115 @@
+import { expect, test } from "@playwright/test"
+
+import { dataS3DownloadHref } from "@/hooks/use-data-s3"
+import {
+  cliS3Export,
+  cliS3Rotate,
+  cliStartS3GatewayLines,
+  dataAuditCsvHref,
+  erasureProfileForNodes,
+  resolveS3Endpoint,
+  S3_CREDENTIALS_PATH,
+} from "@/lib/guardian/data"
+import { overlayIpv6FromRealmAndAnchor } from "@/lib/server/overlay-ipv6"
+
+// Pure helpers, not a screen: run once on desktop project.
+test.skip(({ isMobile }) => isMobile, "pure helper tests")
+
+const ML_DSA_87_VECTOR = {
+  realmId: "realmu2bskwkpaxef6oynobry5rmivwmwoot6ow54p2kcftff46vnt6uq",
+  anchorId: "anchor2rrelghdwwodlgyonjvtwwlgcfl2n6wvieuklz6j77b7mtivyk4q",
+  overlayIpv6: "fd78:cee2:d50e:7201:7cad:bded:6f5d:7937",
+}
+
+const ML_DSA_65_VECTOR = {
+  realmId: "realmqiaqgek6qnnrdc6hwiq4xtzzntlls5atsgrp2vlmzjp2vfz6z5vq",
+  anchorId: "anchorh4bxosvr3y4v7ot5zbclh7qygvnriw6keqvrwhs2wemzp7mxcgga",
+  overlayIpv6: "fdc3:d1e4:6465:fe7b:55b8:e848:faf4:e90",
+}
+
+test("resolveS3Endpoint handles dual-stack overlay, host IP, and unconfigured hints", () => {
+  expect(resolveS3Endpoint("overlay:9000", "fd78::1", "10.64.0.12")).toEqual({
+    configured: true,
+    mode: "overlay",
+    port: 9000,
+    overlayUrl: "http://[fd78::1]:9000",
+    overlayIpv4Url: "http://10.64.0.12:9000",
+    directUrl: null,
+    loopbackUrl: "http://127.0.0.1:9000",
+  })
+
+  expect(resolveS3Endpoint("192.0.2.10:9443", "fd78::2", "10.64.0.13")).toEqual({
+    configured: true,
+    mode: "host",
+    port: 9443,
+    overlayUrl: "http://[fd78::2]:9443",
+    overlayIpv4Url: "http://10.64.0.13:9443",
+    directUrl: "http://192.0.2.10:9443",
+    loopbackUrl: "http://127.0.0.1:9443",
+  })
+
+  expect(resolveS3Endpoint(null, "fd78::3", null)).toEqual({
+    configured: false,
+    mode: "unconfigured",
+    port: 9000,
+    overlayUrl: "http://[fd78::3]:9000",
+    overlayIpv4Url: null,
+    directUrl: null,
+    loopbackUrl: "http://127.0.0.1:9000",
+  })
+})
+
+test("overlayIpv6FromRealmAndAnchor matches frozen anchor ML-DSA-87 and ML-DSA-65 KAT vectors", () => {
+  expect(overlayIpv6FromRealmAndAnchor(ML_DSA_87_VECTOR.realmId, ML_DSA_87_VECTOR.anchorId)).toBe(
+    ML_DSA_87_VECTOR.overlayIpv6
+  )
+  expect(overlayIpv6FromRealmAndAnchor(ML_DSA_65_VECTOR.realmId, ML_DSA_65_VECTOR.anchorId)).toBe(
+    ML_DSA_65_VECTOR.overlayIpv6
+  )
+  expect(overlayIpv6FromRealmAndAnchor("bad", ML_DSA_87_VECTOR.anchorId)).toBeNull()
+})
+
+test("erasureProfileForNodes maps node counts 1, 2, 3, 4, and 6 to expected RS profiles", () => {
+  expect(erasureProfileForNodes(1)).toMatchObject({ k: 1, m: 0, label: "RS(1,0)" })
+  expect(erasureProfileForNodes(2)).toMatchObject({ k: 1, m: 1, label: "RS(1,1)" })
+  expect(erasureProfileForNodes(3)).toMatchObject({ k: 2, m: 1, label: "RS(2,1)" })
+  expect(erasureProfileForNodes(4)).toMatchObject({ k: 2, m: 2, label: "RS(2,2)" })
+  expect(erasureProfileForNodes(6)).toMatchObject({ k: 4, m: 2, label: "RS(4,2)" })
+})
+
+test("cliStartS3GatewayLines emits --data-max-size, --s3-listen, and conflux s3 export", () => {
+  const lines = cliStartS3GatewayLines({
+    zone: "eu-west-1a",
+    maxSize: "2TB",
+    s3Listen: "overlay:9000",
+  })
+  expect(lines).toContain(`sudo conflux s3 export ${S3_CREDENTIALS_PATH}`)
+  expect(lines.some((l) => l.includes("--data-max-size 2TB") && l.includes("--s3-listen overlay:9000"))).toBe(true)
+})
+
+test("cliS3Export and cliS3Rotate point to /var/lib/conflux-s3/s3.ini", () => {
+  expect(cliS3Export()).toBe("sudo conflux s3 export /var/lib/conflux-s3/s3.ini")
+  expect(cliS3Rotate()).toBe("sudo conflux s3 rotate --out /var/lib/conflux-s3/s3.ini")
+})
+
+test("dataAuditCsvHref and dataS3DownloadHref encode parameters and omit pagination", () => {
+  expect(
+    dataAuditCsvHref("all", {
+      bucket: "audit logs",
+      outcome: "refused",
+      limit: 50,
+      cursor: "abc",
+    })
+  ).toBe("/api/guardian/data/audit.csv?bucket=audit+logs&outcome=refused")
+
+  expect(
+    dataAuditCsvHref("realm/1", {
+      op: "PUT",
+      from: "2026-12-01T00:00:00.000Z",
+    })
+  ).toBe("/api/guardian/realms/realm%2F1/data/audit.csv?op=PUT&from=2026-12-01T00%3A00%3A00.000Z")
+
+  expect(dataS3DownloadHref("r-1", "s-2", "logs", "dir/a b.txt")).toBe(
+    "/api/guardian/realms/r-1/data/s3/sessions/s-2/buckets/logs/object?key=dir%2Fa+b.txt"
+  )
+})

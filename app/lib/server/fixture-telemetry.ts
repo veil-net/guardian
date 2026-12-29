@@ -183,6 +183,24 @@ export function fixtureHistory(n: ConfluxNode, range: string, store: "ok" | "dow
       empty("blackholed", "Drops & errors", "Packets blackholed", "per_second"),
       pair("handshakes", "Handshakes & admission", "Handshakes", "per_second", "completed", "failed", 0.02),
       one("rtt", "Latency", "Round trip, mean", "seconds", seeded(`${k}rt`, 8, 60) / 1000),
+      ...(n.dataNode
+        ? [
+            one("data-stored-bytes", "Data", "Data stored bytes", "bytes", seeded(`${k}ds`, 120, 480) * 1024 * 1024),
+            one("data-available-bytes", "Data", "Data available bytes", "bytes", seeded(`${k}da`, 400, 900) * 1024 * 1024 * 1024),
+            one("data-max-bytes", "Data", "Data quota bytes", "bytes", 500 * 1024 * 1024 * 1024),
+            one("data-disk-free-bytes", "Data", "Data disk free bytes", "bytes", 720 * 1024 * 1024 * 1024),
+            one("data-disk-total-bytes", "Data", "Data disk total bytes", "bytes", 1024 * 1024 * 1024 * 1024),
+            one("data-objects", "Data", "Data objects", "count", seeded(`${k}do`, 600, 1800)),
+            one("data-shards", "Data", "Data shards", "count", seeded(`${k}dsh`, 1800, 5400)),
+            one("data-ops", "Data", "Data operations", "per_second", seeded(`${k}dop`, 2, 18)),
+            pair("data-bytes", "Data", "Data throughput", "bytes_per_second", "read", "written", seeded(`${k}dbw`, 64, 512) * 1024),
+            one("data-active-streams", "Data", "Data active streams", "count", seeded(`${k}dst`, 1, 10)),
+            empty("data-refused", "Data", "Data refused ops", "per_second"),
+            empty("data-repairs", "Data", "Data shard repairs", "per_second"),
+            empty("data-bitrot", "Data", "Data bitrot detected", "per_second"),
+            empty("data-canary", "Data", "Data canary hits", "per_second"),
+          ]
+        : []),
     ],
   }
 }

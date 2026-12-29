@@ -238,6 +238,43 @@ function useDeleteNode() {
   })
 }
 
+/**
+ * Updates a storage node's failure-domain zone, storage quota hint, and
+ * display-only S3 endpoint hint:
+ * `PATCH /realms/:id/nodes/:id { dataZone, dataS3Endpoint, dataMaxSize }`. Requires manager.
+ */
+function useSetNodeStorage() {
+  return useMutation({
+    mutationFn: async ({
+      node,
+      dataZone,
+      dataS3Endpoint,
+      dataMaxSize,
+    }: {
+      node: Pick<ConfluxNode, "id" | "realm">
+      dataZone?: string | null
+      dataS3Endpoint?: string | null
+      dataMaxSize?: string | null
+    }) =>
+      nodeFromApi(
+        await read<ApiNode>(
+          await fetch(`${nodesPath(node.realm)}/${enc(node.id)}`, {
+            method: "PATCH",
+            ...jsonBody({ dataZone, dataS3Endpoint, dataMaxSize } satisfies UpdateNodeBody),
+          })
+        )
+      ),
+    onSuccess: (node, _vars, _result, { client }) =>
+      putEntry(client, nodeKeys.nodes(node.realm), nodeKeys.node(node.realm, node.id), node),
+    onSettled: (_res, _error, { node }, _result, { client }) =>
+      Promise.all([
+        client.invalidateQueries({ queryKey: dataKeys.cluster("all"), exact: true }),
+        client.invalidateQueries({ queryKey: dataKeys.cluster(node.realm), exact: true }),
+        settleControl(client, node.realm),
+      ]),
+  })
+}
+
 export {
   useCreateOwnerAccount,
   nodeKeys,
@@ -250,4 +287,5 @@ export {
   useRevokeNode,
   useSetNodeFallback,
   useSetNodeOwner,
+  useSetNodeStorage,
 }

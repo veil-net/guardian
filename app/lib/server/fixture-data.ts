@@ -841,6 +841,11 @@ export function createFixtureData(deps: {
         dataNode: true,
         dataZone: n.dataZone ?? null,
         dataS3Endpoint: n.dataS3Endpoint ?? null,
+        dataMaxSize: n.dataMaxSize ?? null,
+        address: n.address ?? null,
+        overlayIpv6: n.overlayIpv6 ?? null,
+        hasSavedS3Credentials: n.hasSavedS3Credentials ?? false,
+        dataS3AccessKeyId: n.dataS3AccessKeyId ?? null,
         status: n.status,
       }))
     const zoneCounts = new Map<string, number>()
@@ -874,6 +879,10 @@ export function createFixtureData(deps: {
         objects: 1284 * scopedBuckets.length,
         shards: 3852 * scopedBuckets.length,
         storedBytes: 642_150_000,
+        maxBytes: 644_245_094_400,
+        availableBytes: 536_258_512_000,
+        diskFreeBytes: 1_420_000_000_000,
+        diskTotalBytes: 2_000_000_000_000,
         activeStreams: dataNodesList.length * 4,
       },
       activeFreezes: scopedFreezes.length,
@@ -960,6 +969,7 @@ export function createFixtureData(deps: {
 
   return {
     clusterHealth,
+    bucketViews,
     queryAudit,
     handleRealmData(ctx: {
       realmId: string

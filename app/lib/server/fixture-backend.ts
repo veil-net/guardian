@@ -7,6 +7,8 @@
 import { fixtureCsv, fixtureCsvName, fixturePage } from "@/lib/server/fixture-paging"
 import { isIPv4, isIPv6 } from "node:net"
 import { createFixtureData } from "@/lib/server/fixture-data"
+import { createFixtureS3 } from "@/lib/server/fixture-s3"
+import { fixtureOverlayIpv6 } from "@/lib/server/overlay-ipv6"
 import { createFixtureIdp } from "@/lib/server/fixture-idp"
 import { createFixturePolicies } from "@/lib/server/fixture-policies"
 import { FIXTURE_NOW } from "@/lib/guardian/format"
@@ -142,6 +144,13 @@ function toApiNode(n: ConfluxNode, realms: ApiRealm[]): ApiNode {
     defense: n.defense ?? false,
     dataZone: n.dataZone ?? null,
     dataS3Endpoint: n.dataS3Endpoint ?? null,
+    dataMaxSize: n.dataMaxSize ?? null,
+    overlayIpv6: fixtureOverlayIpv6(
+      realms.find((r) => r.depth === 0)?.realmId ?? "guardian-root",
+      n.anchor
+    ),
+    hasSavedS3Credentials: n.hasSavedS3Credentials ?? false,
+    dataS3AccessKeyId: n.dataS3AccessKeyId ?? null,
     fallback: n.fallback,
     notAfter: n.notAfter,
     exports: n.exports,
@@ -296,13 +305,16 @@ const ALLOWED: [method: string, path: RegExp, roles: readonly Role[]][] = [
   ["POST", pathOf("realms/:id/jit-grants/:id/(approve|deny|extend|revoke)"), ["manager"]],
   // Data plane (PR 4).
   ["GET", pathOf("data/cluster"), ["auditor", "manager"]],
-  ["GET", pathOf("data/audit"), ["user", "auditor", "manager"]],
+  ["GET", pathOf("data/audit(\\.csv)?"), ["user", "auditor", "manager"]],
   ["GET", pathOf("realms/:id/data/(cluster|buckets|acls|acls/:id|freezes)"), ["auditor", "manager"]],
-  ["GET", pathOf("realms/:id/data/audit"), ["user", "auditor", "manager"]],
+  ["GET", pathOf("realms/:id/data/audit(\\.csv)?"), ["user", "auditor", "manager"]],
   ["POST", pathOf("realms/:id/data/acls/simulate"), ["auditor", "manager"]],
   ["POST", pathOf("realms/:id/data/(buckets|acls|freezes)"), ["manager"]],
   ["PUT", pathOf("realms/:id/data/(buckets|acls)/:id"), ["manager"]],
   ["DELETE", pathOf("realms/:id/data/(buckets|acls|freezes)/:id"), ["manager"]],
+  // On-demand VeilNet S3 Explorer & sealed node S3 credentials.
+  ["(PUT|DELETE)", pathOf("realms/:id/data/nodes/:id/s3-credentials"), ["manager"]],
+  ["(GET|POST|PUT|DELETE)", pathOf("realms/:id/data/s3/.*"), ["manager"]],
   // Optional Enterprise IdP, mappings, realm settings, and SIEM forwarders (PR 5, human admin + auditor only).
   ["GET", pathOf("idp/(status|connectors|links|mappings|siem)"), ["auditor"]],
   ["GET", pathOf("idp/realms/:id/settings"), ["auditor"]],
@@ -635,6 +647,76 @@ function createFixtureBackend({ fresh = false }: FixtureStart = {}): FixtureBack
         sourceAddr: "127.0.0.1",
       })
     },
+  })
+
+  const DATA_AUDIT_CSV_HEADER = [
+    "observedAt",
+    "id",
+    "realmId",
+    "nodeId",
+    "op",
+    "outcome",
+    "callerAnchorId",
+    "callerRealmPath",
+    "bucket",
+    "objectId",
+    "manifestVersion",
+    "shardIndex",
+    "bytes",
+    "latencyMs",
+    "ruleId",
+    "grantId",
+    "pqcSuite",
+  ]
+  const dataAuditCsvDownload = (realmIds: string[] | null, query: URLSearchParams, ownedIds: Set<string> | null) => {
+    const csvQuery = new URLSearchParams(query)
+    csvQuery.delete("limit")
+    csvQuery.delete("cursor")
+    csvQuery.set("limit", "200")
+    const allItems: ReturnType<typeof dataApi.queryAudit>["items"] = []
+    for (;;) {
+      const page = dataApi.queryAudit(realmIds, csvQuery, ownedIds)
+      allItems.push(...page.items)
+      if (!page.nextCursor) break
+      csvQuery.set("cursor", page.nextCursor)
+    }
+    return new Download({
+      type: "text/csv; charset=utf-8",
+      filename: "data-audit.csv",
+      text: fixtureCsv(
+        DATA_AUDIT_CSV_HEADER,
+        allItems.map((o) => ({ ...o, at: o.observedAt })),
+        query,
+        (o) => [
+          o.observedAt,
+          o.id,
+          o.realmId,
+          o.nodeId ?? "",
+          o.op,
+          o.outcome,
+          o.callerAnchorId ?? "",
+          o.callerRealmPath ?? "",
+          o.bucket ?? "",
+          o.objectId ?? "",
+          o.manifestVersion ?? "",
+          o.shardIndex ?? "",
+          o.bytes,
+          o.latencyMs ?? "",
+          o.ruleId ?? "",
+          o.grantId ?? "",
+          o.pqcSuite ?? "",
+        ]
+      ),
+    })
+  }
+
+  const s3Api = createFixtureS3({
+    nodes: () => nodes,
+    updateNode: (nodeId, patch) => {
+      nodes = nodes.map((n) => (n.id === nodeId ? { ...n, ...patch } : n))
+    },
+    buckets: (realmId) => dataApi.bucketViews(realmId),
+    refusal: (status, message) => new Refusal(status, message),
   })
 
   // Optional Enterprise IdP, mappings, realm settings, and SIEM forwarders (PR 5).
@@ -1184,11 +1266,12 @@ function createFixtureBackend({ fresh = false }: FixtureStart = {}): FixtureBack
       if (isUserOnly) throw new Refusal(403, "Forbidden resource")
       return dataApi.clusterHealth(scopedRealms ?? null)
     }
-    if (a === "data" && id === "audit" && method === "GET") {
+    if (a === "data" && (id === "audit" || id === "audit.csv") && method === "GET") {
       const ownedIds = isUserOnly ? new Set(nodes.filter((n) => userOwnsNode(n)).map((n) => n.id)) : null
       const realmIds = isUserOnly
         ? [...new Set(nodes.filter((n) => userOwnsNode(n)).map((n) => n.realmId))]
         : scopedRealms ?? null
+      if (id === "audit.csv") return dataAuditCsvDownload(realmIds, query, ownedIds)
       return dataApi.queryAudit(realmIds, query, ownedIds)
     }
 
@@ -2347,7 +2430,7 @@ function createFixtureBackend({ fresh = false }: FixtureStart = {}): FixtureBack
     // /realms/:id/data: storage cluster, buckets, ACLs, freezes, simulator, and audit (PR 4).
     if (id && b === "data") {
       realmOf(id)
-      if (nodeId === "audit") assertUserRealm(id)
+      if (nodeId === "audit" || nodeId === "audit.csv") assertUserRealm(id)
       const effectiveRole = myMemberships ? "manager" : fixtureRole(caller.role)
       const canWrite = !isUserOnly && (
         !scoped && (effectiveRole === "admin" || effectiveRole === "manager")
@@ -2356,6 +2439,59 @@ function createFixtureBackend({ fresh = false }: FixtureStart = {}): FixtureBack
       )
       const canDecoy = !scoped && effectiveRole === "admin"
       const ownedIds = isUserOnly ? new Set(nodes.filter((n) => userOwnsNode(n)).map((n) => n.id)) : null
+      if (nodeId === "audit.csv" && method === "GET") {
+        return dataAuditCsvDownload([id], query, ownedIds)
+      }
+      const parts = path.split("/").filter(Boolean)
+      if (nodeId === "nodes" && c && parts[5] === "s3-credentials") {
+        if (!canWrite) throw new Refusal(403, "Operator access required.")
+        if (method === "PUT") return s3Api.saveCredentials(id, c, (body ?? {}) as Record<string, unknown>)
+        if (method === "DELETE") return s3Api.clearCredentials(id, c)
+      }
+      if (nodeId === "s3") {
+        if (!canWrite) throw new Refusal(403, "Operator access required.")
+        if (c === "sessions" && !parts[5] && method === "POST") {
+          return s3Api.openSession(id, (body ?? {}) as Record<string, unknown>)
+        }
+        if (c === "sessions" && parts[5]) {
+          const sessionId = decodeURIComponent(parts[5])
+          if (!parts[6] && method === "DELETE") return s3Api.closeSession(sessionId)
+          if (parts[6] === "buckets" && !parts[7] && method === "GET") {
+            return s3Api.listBuckets(id, sessionId)
+          }
+          if (parts[6] === "buckets" && !parts[7] && method === "POST") {
+            const name = String(((body ?? {}) as Record<string, unknown>).name ?? "").trim()
+            return s3Api.createBucket(id, sessionId, name)
+          }
+          if (parts[6] === "buckets" && parts[7]) {
+            const bucket = decodeURIComponent(parts[7])
+            if (!parts[8] && method === "DELETE") return s3Api.deleteBucket(id, sessionId, bucket)
+            if (parts[8] === "objects" && method === "GET") {
+              return s3Api.listObjects(id, sessionId, bucket, query.get("prefix") ?? "", query.get("delimiter") ?? "/")
+            }
+            if (parts[8] === "object" && parts[9] === "head" && method === "GET") {
+              return s3Api.headObject(id, sessionId, bucket, query.get("key") ?? "")
+            }
+            if (parts[8] === "object" && method === "PUT") {
+              const key = query.get("key") ?? ""
+              const meta = body && typeof body === "object" && !(body instanceof ArrayBuffer) ? (body as { size?: unknown; contentType?: unknown }) : null
+              const sz =
+                typeof meta?.size === "number" && Number.isFinite(meta.size) && meta.size >= 0
+                  ? meta.size
+                  : body instanceof ArrayBuffer
+                    ? body.byteLength
+                    : typeof body === "string"
+                      ? body.length
+                      : 0
+              const ct = typeof meta?.contentType === "string" && meta.contentType.trim() ? meta.contentType.trim() : "application/octet-stream"
+              return s3Api.putObject(id, sessionId, bucket, key, sz, ct)
+            }
+            if (parts[8] === "object" && method === "DELETE") {
+              return s3Api.deleteObject(id, sessionId, bucket, query.get("key") ?? "")
+            }
+          }
+        }
+      }
       return dataApi.handleRealmData({
         realmId: id,
         method,
@@ -2743,9 +2879,15 @@ function createFixtureBackend({ fresh = false }: FixtureStart = {}): FixtureBack
       // Held to the API's rules: an enabled person for owner, active genesis
       // node for fallback, and no-op writes record nothing.
       if (!c && method === "PATCH") {
-        const patch = body as { owner?: unknown; fallback?: NodeFallback }
-        if (patch.owner === undefined && patch.fallback === undefined) {
-          throw new Refusal(400, "At least one of owner or fallback must be provided.")
+        const patch = body as { owner?: unknown; fallback?: NodeFallback; dataZone?: unknown; dataS3Endpoint?: unknown; dataMaxSize?: unknown }
+        if (
+          patch.owner === undefined &&
+          patch.fallback === undefined &&
+          patch.dataZone === undefined &&
+          patch.dataS3Endpoint === undefined &&
+          patch.dataMaxSize === undefined
+        ) {
+          throw new Refusal(400, "At least one field must be provided.")
         }
         let next = node
         if (patch.owner !== undefined) {
@@ -2772,6 +2914,51 @@ function createFixtureBackend({ fresh = false }: FixtureStart = {}): FixtureBack
           if (JSON.stringify(node.fallback) !== JSON.stringify(fb)) {
             next = { ...next, fallback: fb }
             record("fallback-changed", { from: node.fallback, to: fb })
+          }
+        }
+        if (patch.dataZone !== undefined || patch.dataS3Endpoint !== undefined || patch.dataMaxSize !== undefined) {
+          if (node.status === "revoked") throw new Refusal(409, "Node is revoked; its storage settings cannot be changed.")
+          if (!node.dataNode) throw new Refusal(409, "Storage settings require a node commissioned with dataNode: true.")
+          const nextZone =
+            patch.dataZone === undefined
+              ? node.dataZone
+              : patch.dataZone === null || String(patch.dataZone).trim() === ""
+                ? null
+                : String(patch.dataZone).trim()
+          const nextEndpoint =
+            patch.dataS3Endpoint === undefined
+              ? node.dataS3Endpoint
+              : patch.dataS3Endpoint === null || String(patch.dataS3Endpoint).trim() === ""
+                ? null
+                : String(patch.dataS3Endpoint).trim()
+          const nextMaxSize =
+            patch.dataMaxSize === undefined
+              ? node.dataMaxSize ?? null
+              : patch.dataMaxSize === null || String(patch.dataMaxSize).trim() === ""
+                ? null
+                : String(patch.dataMaxSize).trim()
+          if (nextZone && (/[\x00-\x1f\x7f]/.test(nextZone) || Buffer.byteLength(nextZone, "utf8") > 64)) {
+            throw new Refusal(400, "dataZone must be up to 64 bytes with no control characters.")
+          }
+          if (
+            nextEndpoint &&
+            (nextEndpoint.length > 128 ||
+              /[\x00-\x1f\x7f\s/@?#]/.test(nextEndpoint) ||
+              (!/^overlay:([1-9]\d{0,4})$/i.test(nextEndpoint) &&
+                !/^(\d{1,3}(\.\d{1,3}){3}|\[[0-9a-fA-F:]+\]):([1-9]\d{0,4})$/.test(nextEndpoint)))
+          ) {
+            throw new Refusal(400, "dataS3Endpoint must be overlay:<port> or <ip>:<port> without URLs or credentials.")
+          }
+          if (nextMaxSize && !/^\d+(?:\.\d+)?(?:B|KB|KiB|MB|MiB|GB|GiB|TB|TiB)?$/i.test(nextMaxSize)) {
+            throw new Refusal(400, "dataMaxSize must be bytes or a size like 500GiB or 2TiB.")
+          }
+          if (nextZone !== node.dataZone || nextEndpoint !== node.dataS3Endpoint || nextMaxSize !== (node.dataMaxSize ?? null)) {
+            next = { ...next, dataZone: nextZone, dataS3Endpoint: nextEndpoint, dataMaxSize: nextMaxSize }
+            record("fallback-changed", {
+              dataZone: nextZone,
+              dataS3Endpoint: nextEndpoint,
+              dataMaxSize: nextMaxSize,
+            })
           }
         }
         if (next !== node) nodes = nodes.map((n) => (n.id === nodeId ? next : n))

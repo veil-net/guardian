@@ -30,12 +30,16 @@ export const DATA_OP_LABELS: Record<ApiDataOpKind, string> = {
 export const DATA_AUDIT_OPS = [
   "GET",
   "PUT",
+  "HEAD",
   "DELETE",
   "LIST",
   "CREATE_BUCKET",
+  "DELETE_BUCKET",
+  "HEAD_BUCKET",
   "ACL_CHANGE",
   "KEY_ROTATE",
   "SHARD_REPAIR",
+  "SHARD_GC",
   "BITROT_DETECTED",
   "CANARY_HIT",
   "AUTH_REFUSED",
@@ -134,6 +138,11 @@ export interface ApiDataClusterNode {
   dataNode: boolean
   dataZone: string | null
   dataS3Endpoint: string | null
+  dataMaxSize?: string | null
+  address?: string | null
+  overlayIpv6?: string | null
+  hasSavedS3Credentials?: boolean
+  dataS3AccessKeyId?: string | null
   status: string
 }
 
@@ -154,6 +163,10 @@ export interface ApiDataClusterHealth {
     objects: number | null
     shards: number | null
     storedBytes: number | null
+    maxBytes: number | null
+    availableBytes: number | null
+    diskFreeBytes: number | null
+    diskTotalBytes: number | null
     activeStreams: number | null
   }
   activeFreezes: number
@@ -166,6 +179,51 @@ export interface ApiDataClusterHealth {
     bitrot: number
     repairs: number
   }
+}
+
+export interface ApiDataS3Session {
+  sessionId: string
+  nodeId: string
+  nodeName: string
+  ephemeralAnchorId: string
+  targetEndpoint: string
+  taints: string[]
+  usingSavedCredentials: boolean
+  expiresAt: string
+}
+
+export interface ApiDataS3BucketItem {
+  name: string
+  creationDate: string | null
+  registered: boolean
+  bucketId: string | null
+}
+
+export interface ApiDataS3ObjectItem {
+  key: string
+  size: number
+  etag: string
+  lastModified: string
+}
+
+export interface ApiDataS3ObjectList {
+  bucket: string
+  prefix: string
+  delimiter: string
+  prefixes: string[]
+  objects: ApiDataS3ObjectItem[]
+  isTruncated: boolean
+  nextContinuationToken: string | null
+}
+
+export interface ApiDataS3ObjectHead {
+  bucket: string
+  key: string
+  size: number
+  contentType: string
+  etag: string
+  lastModified: string
+  userMeta: Record<string, string>
 }
 
 export interface ApiDataOp {
@@ -316,14 +374,224 @@ export function formatBytes(bytes: number | null | undefined): string {
   return `${v >= 100 ? v.toFixed(0) : v.toFixed(1)} ${units[i]}`
 }
 
-/** Host-local CLI commands per Decision 2A (never executed remotely by Guardian). */
+/** Auto Reed-Solomon erasure profile matching `anchor/internal/erasure/erasure.go:ProfileForNodes`. */
+export function erasureProfileForNodes(count: number): { k: number; m: number; label: string; detail: string } {
+  if (count <= 1) {
+    return { k: 1, m: 0, label: "RS(1,0)", detail: "Local single-node storage; no parity redundancy until a second storage node joins." }
+  }
+  if (count === 2) {
+    return { k: 1, m: 1, label: "RS(1,1)", detail: "Mirror redundancy; tolerates 1 node loss." }
+  }
+  if (count === 3) {
+    return { k: 2, m: 1, label: "RS(2,1)", detail: "Striped with 1 parity shard; tolerates 1 node loss." }
+  }
+  if (count <= 5) {
+    return { k: 2, m: 2, label: "RS(2,2)", detail: "Tolerates up to 2 simultaneous node losses." }
+  }
+  return { k: 4, m: 2, label: "RS(4,2)", detail: "High-efficiency striping; tolerates up to 2 simultaneous node losses." }
+}
+
+export interface ResolvedS3Endpoint {
+  configured: boolean
+  mode: "overlay" | "host" | "unconfigured"
+  port: number
+  overlayUrl: string | null
+  overlayIpv4Url: string | null
+  directUrl: string | null
+  loopbackUrl: string
+}
+
+/** Resolves an S3 endpoint hint (`overlay:<port>` or `<ip>:<port>`) against the node's derived overlay IPv6 and optional overlay IPv4. */
+export function resolveS3Endpoint(
+  s3Hint: string | null | undefined,
+  overlayIpv6: string | null | undefined,
+  overlayIpv4?: string | null
+): ResolvedS3Endpoint {
+  const raw = s3Hint?.trim() ?? ""
+  const v4 = overlayIpv4?.trim() || null
+  if (!raw) {
+    const port = 9000
+    return {
+      configured: false,
+      mode: "unconfigured",
+      port,
+      overlayUrl: overlayIpv6 ? `http://[${overlayIpv6}]:${port}` : null,
+      overlayIpv4Url: v4 ? `http://${v4}:${port}` : null,
+      directUrl: null,
+      loopbackUrl: `http://127.0.0.1:${port}`,
+    }
+  }
+  if (/^overlay:([1-9]\d{0,4})$/i.test(raw)) {
+    const port = Number(raw.slice("overlay:".length))
+    return {
+      configured: true,
+      mode: "overlay",
+      port,
+      overlayUrl: overlayIpv6 ? `http://[${overlayIpv6}]:${port}` : null,
+      overlayIpv4Url: v4 ? `http://${v4}:${port}` : null,
+      directUrl: null,
+      loopbackUrl: `http://127.0.0.1:${port}`,
+    }
+  }
+  const colon = raw.lastIndexOf(":")
+  const port = colon > 0 ? Number(raw.slice(colon + 1)) || 9000 : 9000
+  return {
+    configured: true,
+    mode: "host",
+    port,
+    overlayUrl: overlayIpv6 ? `http://[${overlayIpv6}]:${port}` : null,
+    overlayIpv4Url: v4 ? `http://${v4}:${port}` : null,
+    directUrl: `http://${raw}`,
+    loopbackUrl: `http://127.0.0.1:${port}`,
+  }
+}
+
+export const S3_DEFAULT_REGION = "veilnet"
+export const S3_CREDENTIALS_PATH = "/var/lib/conflux-s3/s3.ini"
+
+/** Host-local Conflux CLI commands (verified against `anchor/cmd/anchorctl/data.go` and `conflux/internal/cli/s3.go`). */
 export const cliCreateBucket = (bucket: string) =>
-  `sudo conflux data create-bucket -bucket ${bucket}`
+  `sudo conflux data -create-bucket ${bucket}`
+
+export const cliDeleteBucket = (bucket: string) =>
+  `sudo conflux data -delete-bucket ${bucket}`
 
 export const cliRotateBucketKey = (bucket: string) =>
-  `sudo conflux data rotate-key -bucket ${bucket} -reencrypt`
+  `sudo conflux data -rotate-key -bucket ${bucket} -reencrypt`
 
-export const cliScrubDataNode = () => "sudo conflux datanode scrub"
+export const cliListBucket = (bucket: string) =>
+  `sudo conflux data -list -bucket ${bucket}`
+
+export const cliSeedLures = (bucket: string, profile: "corp" | "cloud" | "db" = "corp") =>
+  `sudo conflux data -seed-lures -bucket ${bucket} -profile ${profile}`
+
+export const cliScrubDataNode = () => "sudo conflux data -scrub"
+
+export const cliWatchDataNode = () => "sudo conflux data -watch"
+
+export const cliS3Export = () => `sudo conflux s3 export ${S3_CREDENTIALS_PATH}`
+
+export const cliS3Rotate = () => `sudo conflux s3 rotate --out ${S3_CREDENTIALS_PATH}`
+
+export function cliStartS3GatewayLines(opts: {
+  zone?: string | null
+  s3Listen?: string | null
+  maxSize?: string | null
+  genesis?: boolean
+  gateway?: boolean
+  exit?: boolean
+  observe?: boolean
+}): string[] {
+  const listen = opts.s3Listen?.trim() || "overlay:9000"
+  const flags = [
+    opts.zone?.trim() ? `--data-zone ${opts.zone.trim()}` : null,
+    opts.maxSize?.trim() ? `--data-max-size ${opts.maxSize.trim()}` : null,
+    `--s3-listen ${listen}`,
+    opts.observe ? "--observe" : null,
+  ]
+    .filter(Boolean)
+    .join(" ")
+  const cmd = opts.genesis
+    ? `seed --data ${flags}`
+    : opts.gateway && opts.exit
+      ? `up --serve-exit --gateway --data ${flags}`
+      : opts.gateway
+        ? `up --gateway --subnet SUBNET --data ${flags}`
+        : `datanode ${flags}`
+  return [
+    "sudo install -d -o conflux -g conflux -m 0700 /var/lib/conflux-s3",
+    `sudo conflux ${cmd}`,
+    cliS3Export(),
+  ]
+}
+
+export function s3AwsCliLines(
+  endpointUrl: string,
+  bucket: string,
+  region = S3_DEFAULT_REGION,
+  altEndpointUrl?: string | null
+): string[] {
+  const target = bucket || "<bucket>"
+  return [
+    "# Export persistent SigV4 credentials on the storage node: sudo conflux s3 export /var/lib/conflux-s3/s3.ini",
+    ...(altEndpointUrl ? [`# Dual-stack alternate endpoint: ${altEndpointUrl}`] : []),
+    "export AWS_ACCESS_KEY_ID=<from-s3.ini>",
+    "export AWS_SECRET_ACCESS_KEY=<from-s3.ini>",
+    `export AWS_DEFAULT_REGION=${region}`,
+    "",
+    "# ~/.aws/config (optional persistent profile; native aws-chunked streaming supported)",
+    "[profile veilnet-s3]",
+    `region = ${region}`,
+    `endpoint_url = ${endpointUrl}`,
+    "s3 =",
+    "  addressing_style = path",
+    "",
+    "# Smoke test (unlimited object size, bounded by node quota & free disk space)",
+    `aws --endpoint-url ${endpointUrl} s3 ls`,
+    `aws --endpoint-url ${endpointUrl} s3 cp ./archive.tar.zst s3://${target}/archive.tar.zst`,
+  ]
+}
+
+export function s3RcloneLines(endpointUrl: string, bucket: string, region = S3_DEFAULT_REGION): string[] {
+  const target = bucket || "<bucket>"
+  return [
+    "# ~/.config/rclone/rclone.conf",
+    "[veilnet-s3]",
+    "type = s3",
+    "provider = Other",
+    "env_auth = false",
+    "access_key_id = <from-s3.ini>",
+    "secret_access_key = <from-s3.ini>",
+    `region = ${region}`,
+    `endpoint = ${endpointUrl}`,
+    "force_path_style = true",
+    "",
+    `rclone ls veilnet-s3:${target}`,
+    "",
+    "# restic",
+    `export RESTIC_REPOSITORY="s3:${endpointUrl}/${target}"`,
+    `restic init`,
+  ]
+}
+
+export function s3SdkLines(endpointUrl: string, bucket: string, region = S3_DEFAULT_REGION): string[] {
+  const target = bucket || "<bucket>"
+  return [
+    "// TypeScript (@aws-sdk/client-s3 — streaming aws-chunked SigV4 supported natively)",
+    'import { S3Client, PutObjectCommand } from "@aws-sdk/client-s3"',
+    "const s3 = new S3Client({",
+    `  region: "${region}",`,
+    `  endpoint: "${endpointUrl}",`,
+    "  forcePathStyle: true,",
+    "  credentials: {",
+    '    accessKeyId: process.env.AWS_ACCESS_KEY_ID!,',
+    '    secretAccessKey: process.env.AWS_SECRET_ACCESS_KEY!,',
+    "  },",
+    "})",
+    `await s3.send(new PutObjectCommand({ Bucket: "${target}", Key: "hello.txt", Body: "ok" }))`,
+    "",
+    "# Python (boto3)",
+    "import boto3",
+    "from botocore.config import Config",
+    's3 = boto3.client("s3",',
+    `    endpoint_url="${endpointUrl}",`,
+    `    region_name="${region}",`,
+    '    config=Config(s3={"addressing_style": "path"}))',
+    `s3.list_objects_v2(Bucket="${target}")`,
+  ]
+}
+
+export function s3ConfluxDataLines(bucket: string): string[] {
+  const target = bucket || "<bucket>"
+  return [
+    "# Direct PQC RAID commands on a storage node (no HTTP S3 listener required)",
+    cliCreateBucket(target),
+    `sudo conflux data -put -bucket ${target} -key reports/sample.txt -file ./sample.txt`,
+    cliListBucket(target),
+    `sudo conflux data -get -bucket ${target} -key reports/sample.txt -out ./sample.txt`,
+    cliRotateBucketKey(target),
+  ]
+}
 
 export function dataAuditQuery(filters: DataAuditFilters): string {
   const qs = new URLSearchParams()
@@ -338,4 +606,15 @@ export function dataAuditQuery(filters: DataAuditFilters): string {
   if (filters.cursor) qs.set("cursor", filters.cursor)
   const s = qs.toString()
   return s ? `?${s}` : ""
+}
+
+export function dataAuditCsvHref(realmId: string | "all", filters: DataAuditFilters): string {
+  const { limit: _l, cursor: _c, ...rest } = filters
+  void _l
+  void _c
+  const base =
+    realmId === "all"
+      ? "/api/guardian/data/audit.csv"
+      : `/api/guardian/realms/${encodeURIComponent(realmId)}/data/audit.csv`
+  return `${base}${dataAuditQuery(rest)}`
 }
