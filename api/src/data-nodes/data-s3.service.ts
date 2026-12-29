@@ -95,7 +95,10 @@ export interface S3BridgeOpenInput {
   anchorId: string;
   targetAddr: string;
   taints: string[];
-  guardian?: GuardianRow | null;
+  guardian?: Pick<
+    GuardianRow,
+    'genesis' | 'bootstrap' | 'fallbackPeers'
+  > | null;
 }
 
 export interface S3BridgeFactory {
@@ -660,7 +663,14 @@ export class DataS3Service implements OnModuleInit, OnApplicationShutdown {
         .from(nodes)
         .where(and(eq(nodes.realmId, realmId), eq(nodes.id, dto.nodeId)))
         .limit(1),
-      this.db.select().from(guardian).limit(1),
+      this.db
+        .select({
+          genesis: guardian.genesis,
+          bootstrap: guardian.bootstrap,
+          fallbackPeers: guardian.fallbackPeers,
+        })
+        .from(guardian)
+        .limit(1),
     ]);
 
     if (!node) throw new NotFoundException('Node not found.');
@@ -756,7 +766,13 @@ export class DataS3Service implements OnModuleInit, OnApplicationShutdown {
         anchorId: node.anchorId,
         targetAddr,
         taints,
-        guardian: guardianRow ?? null,
+        guardian: guardianRow
+          ? {
+              genesis: guardianRow.genesis,
+              bootstrap: guardianRow.bootstrap,
+              fallbackPeers: guardianRow.fallbackPeers,
+            }
+          : null,
       });
 
       if (this.shuttingDown) {

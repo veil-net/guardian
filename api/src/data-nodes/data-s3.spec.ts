@@ -387,7 +387,14 @@ describe('DataS3Controller + DataS3Service + s3ObjectStreamBody', () => {
     bridgeCloses = 0;
     nextBridgeNotAfter = null;
     guardianSelectCount = 0;
-    guardianRowValue = { genesis: 'ab'.repeat(2592), severedAt: null };
+    guardianRowValue = {
+      genesis: 'ab'.repeat(2592),
+      bootstrap: ['198.51.100.1:443'],
+      fallbackPeers: ['198.51.100.2:443'],
+      telemetrySecret: { v: 1, nonce: 'n', ct: 'c', tag: 't' },
+      renewalToken: { v: 1, nonce: 'n', ct: 'c', tag: 't' },
+      severedAt: null,
+    };
     onOpenHook = null;
     onCloseHook = null;
     openCalls = [];
@@ -1073,7 +1080,13 @@ describe('DataS3Controller + DataS3Service + s3ObjectStreamBody', () => {
       actor,
     );
     expect(guardianSelectCount).toBe(1);
-    expect(openCalls[0].guardian).toEqual(guardianRowValue);
+    expect(openCalls[0].guardian).toEqual({
+      genesis: guardianRowValue!.genesis,
+      bootstrap: guardianRowValue!.bootstrap,
+      fallbackPeers: guardianRowValue!.fallbackPeers,
+    });
+    expect(openCalls[0].guardian).not.toHaveProperty('telemetrySecret');
+    expect(openCalls[0].guardian).not.toHaveProperty('renewalToken');
     await service.closeSession(REALM_ID, first.sessionId, ADMIN_USER);
 
     // 2. Concurrent MAX_S3_SESSIONS + 4 opens -> exactly MAX_S3_SESSIONS succeed, rest 503
