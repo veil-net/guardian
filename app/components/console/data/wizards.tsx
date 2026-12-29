@@ -1258,9 +1258,11 @@ export function DataFreezeWizard({
   const [problem, setProblem] = React.useState<FieldProblem | null>(null)
   const [error, setError] = React.useState("")
 
+  const effectiveBucket = mode === "worm" && !bucket ? (buckets[0]?.name ?? "") : bucket
+
   const check = (at: number): FieldProblem | null => {
     if (at === 1) {
-      if (mode === "worm" && !bucket) return { field: "df-bucket", message: "Select a bucket for WORM hold." }
+      if (mode === "worm" && !effectiveBucket) return { field: "df-bucket", message: "Select a bucket for WORM hold." }
       if (mode === "suspect" && !suspect.trim()) return { field: "df-suspect", message: "Select a suspect caller." }
       if (!reason.trim()) return { field: "df-reason", message: "Enter a reason or ticket reference." }
     }
@@ -1268,8 +1270,8 @@ export function DataFreezeWizard({
   }
 
   async function submit() {
-    if (mode === "worm" && confirmName.trim() !== bucket) {
-      return setProblem({ field: "df-confirm", message: `Type ${bucket} to confirm.` })
+    if (mode === "worm" && confirmName.trim() !== effectiveBucket) {
+      return setProblem({ field: "df-confirm", message: `Type ${effectiveBucket} to confirm.` })
     }
     setError("")
     const notAfter =
@@ -1278,13 +1280,13 @@ export function DataFreezeWizard({
         : new Date(getNow() + ttlMinutes * 60_000).toISOString()
     try {
       await create.mutateAsync({
-        bucket: mode === "worm" ? bucket : bucket,
+        bucket: effectiveBucket,
         suspect: mode === "suspect" ? suspect.trim() : "",
-        decoyBucket: mode === "suspect" && bucket && canDecoy ? decoyBucket.trim() : "",
+        decoyBucket: mode === "suspect" && effectiveBucket && canDecoy ? decoyBucket.trim() : "",
         reason: reason.trim(),
         notAfter,
       })
-      g.flash(mode === "worm" ? `WORM hold applied to ${bucket}` : "Suspect freeze applied")
+      g.flash(mode === "worm" ? `WORM hold applied to ${effectiveBucket}` : "Suspect freeze applied")
       onClose()
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err))
@@ -1343,7 +1345,7 @@ export function DataFreezeWizard({
                 <FieldLabel htmlFor="df-bucket">Target bucket</FieldLabel>
                 <NativeSelect
                   id="df-bucket"
-                  value={bucket}
+                  value={effectiveBucket}
                   onChange={(e) => {
                     const nextBucket = e.target.value
                     setBucket(nextBucket)
@@ -1390,7 +1392,7 @@ export function DataFreezeWizard({
                   </NativeSelect>
                 </Field>
               )}
-              {mode === "suspect" && bucket && canDecoy && (
+              {mode === "suspect" && effectiveBucket && canDecoy && (
                 <Field>
                   <LabelWithInfo
                     htmlFor="df-decoy"
@@ -1401,7 +1403,7 @@ export function DataFreezeWizard({
                   </LabelWithInfo>
                   <NativeSelect id="df-decoy" value={decoyBucket} onChange={(e) => setDecoyBucket(e.target.value)}>
                     <NativeSelectOption value="">None (block writes only)</NativeSelectOption>
-                    {buckets.filter((b) => b.name !== bucket).map((b) => (
+                    {buckets.filter((b) => b.name !== effectiveBucket).map((b) => (
                       <NativeSelectOption key={b.id} value={b.name}>
                         {b.name}
                       </NativeSelectOption>
@@ -1431,9 +1433,9 @@ export function DataFreezeWizard({
               onEdit={steps.go}
               rows={[
                 ["Action", mode === "worm" ? "Whole-bucket WORM hold" : "Suspect-caller freeze", 0],
-                ["Bucket", bucket || "All buckets in realm", 1],
+                ["Bucket", effectiveBucket || "All buckets in realm", 1],
                 ...(mode === "suspect" ? ([["Suspect", short(suspect), 1]] as [string, string, number][]) : []),
-                ...(mode === "suspect" && bucket && canDecoy && decoyBucket
+                ...(mode === "suspect" && effectiveBucket && canDecoy && decoyBucket
                   ? ([["Decoy redirect", decoyBucket, 1]] as [string, string, number][])
                   : []),
                 ["Duration", mode === "worm" && indefinite ? "Indefinite" : `${ttlMinutes} min`, 1],
@@ -1444,7 +1446,7 @@ export function DataFreezeWizard({
                 items={
                   mode === "worm"
                     ? [
-                        { key: "now", when: "Now", what: `All put, delete, and key-rotation ops on ${bucket} are refused across storage nodes.` },
+                        { key: "now", when: "Now", what: `All put, delete, and key-rotation ops on ${effectiveBucket} are refused across storage nodes.` },
                         { key: "reads", when: "Reads", what: "Authorized reads continue according to the bucket ACL policy." },
                         { key: "undo", when: "Undo", what: "An operator must manually lift the hold from Data." },
                       ]
@@ -1457,7 +1459,7 @@ export function DataFreezeWizard({
               {mode === "worm" && (
                 <FormField
                   id="df-confirm"
-                  label={`Type ${bucket} to confirm`}
+                  label={`Type ${effectiveBucket} to confirm`}
                   problem={problemOf(problem, "df-confirm")}
                 >
                   {(aria) => (
@@ -1469,7 +1471,7 @@ export function DataFreezeWizard({
                         setConfirmName(e.target.value)
                         setProblem(null)
                       }}
-                      placeholder={bucket}
+                      placeholder={effectiveBucket}
                     />
                   )}
                 </FormField>

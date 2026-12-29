@@ -911,15 +911,46 @@ test("wizards recover from partial register failure, preserve custom ACL rate li
   await frz.getByLabel("Reason").fill("INC-decoy-check")
   await frz.getByRole("button", { name: "Next" }).click()
   await expect(frz).toContainText("decoy-trap")
-  // Go back, switch to whole-bucket WORM hold with "All buckets" selected — must normalize to first bucket.
-  await frz.getByRole("button", { name: "Back", exact: true }).click()
-  await frz.getByLabel("Target bucket").selectOption("")
-  await frz.getByRole("button", { name: "Back", exact: true }).click()
-  await frz.getByRole("radio", { name: /Whole-bucket WORM hold/ }).click()
-  await frz.getByRole("button", { name: "Next" }).click()
-  await expect(frz.getByLabel("Target bucket")).not.toHaveValue("")
-  await frz.getByRole("button", { name: "Next" }).click()
-  await expect(frz.getByRole("alert")).toHaveCount(0)
+  // Submit once to verify decoyBucket is sent in POST /freezes body.
+  let freezeBody: Record<string, unknown> | null = null
+  await page.route("**/api/guardian/realms/office/data/freezes", async (route) => {
+    if (route.request().method() === "POST") {
+      freezeBody = route.request().postDataJSON() as Record<string, unknown>
+      await route.fulfill({
+        status: 201,
+        json: {
+          id: "frz-decoy-check",
+          realmId: "office",
+          bucket: "classified-intel",
+          suspect: "anchor1",
+          decoyBucket: "decoy-trap",
+          reason: "INC-decoy-check",
+          notAfter: "2026-12-30T00:00:00.000Z",
+          createdBy: "admin",
+          createdAt: "2026-12-29T00:00:00.000Z",
+        },
+      })
+      return
+    }
+    await route.continue()
+  })
+  await frz.getByRole("button", { name: "Freeze caller" }).click()
+  await expect(frz).toBeHidden()
+  expect(freezeBody).toMatchObject({ bucket: "classified-intel", decoyBucket: "decoy-trap" })
+  await page.unroute("**/api/guardian/realms/office/data/freezes")
+
+  // Re-open, select "All buckets", switch to whole-bucket WORM hold — must normalize to first bucket.
+  await page.getByRole("button", { name: "Apply hold or freeze" }).click()
+  const frz2 = dialog(page, "Apply hold or freeze")
+  await frz2.getByRole("button", { name: "Next" }).click()
+  await frz2.getByLabel("Target bucket").selectOption("")
+  await frz2.getByLabel("Reason").fill("INC-worm-norm")
+  await frz2.getByRole("button", { name: "Back", exact: true }).click()
+  await frz2.getByRole("radio", { name: /Whole-bucket WORM hold/ }).click()
+  await frz2.getByRole("button", { name: "Next" }).click()
+  await expect(frz2.getByLabel("Target bucket")).not.toHaveValue("")
+  await frz2.getByRole("button", { name: "Next" }).click()
+  await expect(frz2.getByRole("alert")).toHaveCount(0)
 })
 
 test("Export CSV shows visible outline border and Policies & holds fits 390px mobile without overflow", async ({ page }) => {
@@ -1042,4 +1073,23 @@ test("S3ExplorerPanel Manage key closes previous session before overwriting", as
   await dlg.getByLabel("Secret access key").fill("second-secret-key-0123456789")
   await dlg.getByRole("button", { name: /Connect/ }).click()
   await closedFirst
+})
+
+test("DataFreezeWizard normalizes WORM bucket when /buckets finishes loading asynchronously", async ({ page }) => {
+  await asRole(page, "admin")
+  await page.route("**/api/guardian/realms/*/data/buckets", async (route) => {
+    await new Promise((r) => setTimeout(r, 300))
+    await route.continue()
+  })
+  await page.goto("/data")
+  await page.getByRole("button", { name: "Apply hold or freeze" }).click()
+  const frz = dialog(page, "Apply hold or freeze")
+  await frz.getByRole("radio", { name: /Whole-bucket WORM hold/ }).click()
+  await frz.getByRole("button", { name: "Next" }).click()
+  await expect(frz.getByLabel("Target bucket").locator("option")).not.toHaveCount(0)
+  await frz.getByLabel("Reason").fill("INC-async-worm")
+  await frz.getByRole("button", { name: "Next" }).click()
+  await expect(frz.getByRole("alert")).toHaveCount(0)
+  await expect(frz.getByRole("button", { name: "Apply WORM hold" })).toBeVisible()
+  await expect(frz).toContainText("INC-async-worm")
 })
