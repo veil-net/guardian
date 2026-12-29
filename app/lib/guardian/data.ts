@@ -383,7 +383,11 @@ export function formatBytes(bytes: number | null | undefined): string {
   return `${v >= 100 ? v.toFixed(0) : v.toFixed(1)} ${units[i]}`
 }
 
-/** Auto Reed-Solomon erasure profile matching `anchor/internal/erasure/erasure.go:ProfileForNodes`. */
+/**
+ * Auto Reed-Solomon erasure profile matching `anchor/internal/erasure/erasure.go:ProfileForNodes`
+ * for counts >= 2. The `count <= 1` (`RS(1,0)`) entry is a Guardian display fallback only;
+ * anchor's `ProfileForNodes` returns `ErrTooFewNodes` for fewer than 2 nodes.
+ */
 export function erasureProfileForNodes(count: number): { k: number; m: number; label: string; detail: string } {
   if (count <= 1) {
     return { k: 1, m: 0, label: "RS(1,0)", detail: "Local single-node storage; no parity redundancy until a second storage node joins." }
@@ -482,6 +486,12 @@ export const cliS3Export = () => `sudo conflux s3 export ${S3_CREDENTIALS_PATH}`
 
 export const cliS3Rotate = () => `sudo conflux s3 rotate --out ${S3_CREDENTIALS_PATH}`
 
+/** POSIX shell-safe quoting: leaves strictly safe tokens bare, otherwise wraps in single quotes. */
+export function shQuote(value: string): string {
+  if (/^[A-Za-z0-9._:/-]+$/.test(value)) return value
+  return `'${value.replace(/'/g, `'\\''`)}'`
+}
+
 export function cliStartS3GatewayLines(opts: {
   zone?: string | null
   s3Listen?: string | null
@@ -493,9 +503,9 @@ export function cliStartS3GatewayLines(opts: {
 }): string[] {
   const listen = opts.s3Listen?.trim() || "overlay:9000"
   const flags = [
-    opts.zone?.trim() ? `--data-zone ${opts.zone.trim()}` : null,
-    opts.maxSize?.trim() ? `--data-max-size ${opts.maxSize.trim()}` : null,
-    `--s3-listen ${listen}`,
+    opts.zone?.trim() ? `--data-zone ${shQuote(opts.zone.trim())}` : null,
+    opts.maxSize?.trim() ? `--data-max-size ${shQuote(opts.maxSize.trim())}` : null,
+    `--s3-listen ${shQuote(listen)}`,
     opts.observe ? "--observe" : null,
   ]
     .filter(Boolean)

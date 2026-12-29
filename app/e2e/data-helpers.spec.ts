@@ -87,6 +87,18 @@ test("cliStartS3GatewayLines emits --data-max-size, --s3-listen, and conflux s3 
   expect(lines.some((l) => l.includes("--data-max-size 2TB") && l.includes("--s3-listen overlay:9000"))).toBe(true)
 })
 
+test("cliStartS3GatewayLines POSIX single-quotes zone, maxSize, and s3Listen with spaces or metacharacters", () => {
+  const lines = cliStartS3GatewayLines({
+    zone: "zone$(id); 'bad'",
+    maxSize: "10 GiB; rm -rf /",
+    s3Listen: "overlay:9000`whoami`",
+  })
+  const cmd = lines.find((l) => l.includes("conflux datanode")) ?? ""
+  expect(cmd).toContain("--data-zone 'zone$(id); '\\''bad'\\'''")
+  expect(cmd).toContain("--data-max-size '10 GiB; rm -rf /'")
+  expect(cmd).toContain("--s3-listen 'overlay:9000`whoami`'")
+})
+
 test("cliS3Export and cliS3Rotate point to /var/lib/conflux-s3/s3.ini", () => {
   expect(cliS3Export()).toBe("sudo conflux s3 export /var/lib/conflux-s3/s3.ini")
   expect(cliS3Rotate()).toBe("sudo conflux s3 rotate --out /var/lib/conflux-s3/s3.ini")
