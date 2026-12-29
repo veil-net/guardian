@@ -748,6 +748,11 @@ export function S3ExplorerPanel({
             setAutoError("")
             setSession(next)
             setConnectOpen(false)
+            g.flash(
+              next.saved
+                ? `Connected and sealed S3 key on ${selectedNode.name}`
+                : `Connected to ${selectedNode.name}`
+            )
           }}
           onCleared={() => {
             openSeqRef.current += 1

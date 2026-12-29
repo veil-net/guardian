@@ -511,7 +511,12 @@ function DataOverview() {
           realmId={manageKeyNode.realmId}
           node={manageKeyNode}
           onConnected={(s) => {
-            closeS3SessionKeepalive(manageKeyNode.realmId, s.sessionId)
+            g.flash(
+              s.saved
+                ? `Verified and sealed S3 key on ${manageKeyNode.name}`
+                : `Verified S3 key on ${manageKeyNode.name}`
+            )
+            closeS3SessionKeepalive(s.realmId, s.sessionId)
             setManageKeyNode(null)
           }}
           onCleared={() => setManageKeyNode(null)}

@@ -46,11 +46,6 @@ export function ConnectNodeS3Dialog({
   const [problem, setProblem] = React.useState<FieldProblem | null>(null)
   const [error, setError] = React.useState("")
   const mountedRef = React.useRef(true)
-  const realmIdRef = React.useRef(realmId)
-
-  React.useEffect(() => {
-    realmIdRef.current = realmId
-  })
 
   React.useEffect(() => {
     mountedRef.current = true
@@ -70,10 +65,9 @@ export function ConnectNodeS3Dialog({
       .then(
         (session) => {
           if (!mountedRef.current) {
-            closeS3SessionKeepalive(realmIdRef.current, session.sessionId)
+            closeS3SessionKeepalive(session.realmId, session.sessionId)
             return
           }
-          g.flash(save ? `Connected and sealed S3 key on ${node.name}` : `Connected to ${node.name}`)
           onConnected(session)
         },
         (err: unknown) => {
