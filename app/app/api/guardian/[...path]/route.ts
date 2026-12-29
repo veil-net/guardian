@@ -107,7 +107,7 @@ async function forward(request: NextRequest, ctx: { params: Promise<{ path: stri
     request.method === "PUT" &&
     path.length === 9 &&
     path[0].toLowerCase() === "realms" &&
-    /^[0-9a-fA-F-]{36}$/.test(path[1]) &&
+    (live ? /^[0-9a-fA-F-]{36}$/.test(path[1]) : path[1].length > 0 && !path[1].includes("/")) &&
     path[2].toLowerCase() === "data" &&
     path[3].toLowerCase() === "s3" &&
     path[4].toLowerCase() === "sessions" &&
