@@ -545,7 +545,7 @@ function DataBuckets() {
               <TableSearch
                 value={overrideQuery}
                 onChange={setOverrideQuery}
-                placeholder="Filter by bucket name"
+                placeholder="Filter by bucket or policy name"
                 label="Search bucket policy overrides"
               />
               {oq && (

@@ -816,8 +816,7 @@ test("DataOverview hides Set endpoint for auditor, loads field buckets for rugge
   await page.getByRole("button", { name: "Connect S3 client" }).click()
   const sheet = page.locator("[data-slot=sheet-content]")
   await sheet.getByLabel("Storage node").selectOption("n-rugged-01")
-  const bucketOptions = await sheet.getByLabel("Target bucket (optional)").locator("option").allTextContents()
-  expect(bucketOptions).toContain("field-logs")
+  await expect(sheet.getByLabel("Target bucket (optional)").locator("option", { hasText: "field-logs" })).toHaveCount(1)
   await page.keyboard.press("Escape")
 
   // 3. ManifestDialog displays --data-max-size for ws-ops-01 (500GiB).
@@ -904,7 +903,7 @@ test("wizards recover from partial register failure, preserve custom ACL rate li
   await page.goto("/data/buckets?realm=office&tab=policies")
   await page.getByRole("button", { name: "Apply hold or freeze" }).click()
   const frz = dialog(page, "Apply hold or freeze")
-  // Default is suspect with bucket "". Pick classified-intel + decoy-trap, verify review shows decoyBucket.
+  // Default is suspect with the first bucket preselected. Pick classified-intel + decoy-trap, verify review shows decoyBucket.
   await frz.getByRole("button", { name: "Next" }).click()
   await frz.getByLabel("Target bucket").selectOption("classified-intel")
   await frz.getByLabel("Decoy redirect bucket").selectOption("decoy-trap")
