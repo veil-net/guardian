@@ -125,11 +125,15 @@ function ManifestBody({ overlay, n }: { overlay: ManifestOverlay; n: ConfluxNode
             {n.dataNode && (n.dataZone || n.dataS3Endpoint) && (
               <>
                 {" "}
-                Configure optional host flags when starting:{" "}
-                {[n.dataZone ? `--data-zone ${n.dataZone}` : null, n.dataS3Endpoint ? `--s3-listen ${n.dataS3Endpoint}` : null]
+                Configure host flags when starting:{" "}
+                {[
+                  n.dataZone ? `--data-zone ${n.dataZone}` : null,
+                  n.dataS3Endpoint ? `--s3-listen ${n.dataS3Endpoint}` : "--s3-listen overlay:9000",
+                ]
                   .filter(Boolean)
                   .join(" ")}
-                . S3 credentials stay on the host and are never stored by Guardian.
+                . Dual-stack <span className="font-mono">overlay:9000</span> exposes both IPv6 and overlay IPv4 automatically. Export persistent SigV4 credentials with{" "}
+                <span className="font-mono">sudo conflux s3 export /var/lib/conflux-s3/s3.ini</span>. Keep the exported file outside /var/lib/.conflux, /tmp, and /home.
               </>
             )}
           </p>
