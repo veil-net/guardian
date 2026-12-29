@@ -666,3 +666,79 @@ test("S3 Explorer invalidates cached HEAD metadata after overwriting an object",
   await objectList.getByRole("button", { name: /^Open .*overwrite\.txt/ }).click()
   await expect(objSheet).toContainText("4.0 KB")
 })
+
+test("S3 Explorer enforces auditor RBAC, closes sessions on tab/realm switch, surfaces auto-connect error, and guards node-switch race", async ({ page }) => {
+  // 1. Auditor on ?tab=explorer sees zero connect/write controls (after nodes load).
+  await asRole(page, "auditor")
+  await page.goto("/data/buckets?realm=office&tab=explorer")
+  await expect(page.getByLabel("Node", { exact: true })).toBeVisible()
+  await expect(page.getByRole("button", { name: "Connect with S3 key" })).toHaveCount(0)
+  await expect(page.getByRole("button", { name: "Reconnect saved key" })).toHaveCount(0)
+  await expect(page.getByRole("button", { name: "Manage key" })).toHaveCount(0)
+  await expect(page.getByRole("button", { name: "Upload object" })).toHaveCount(0)
+
+  // Switch back to admin for session lifecycle & race checks.
+  await asRole(page, "admin")
+
+  // 2. Tab switch sends DELETE for active S3 session.
+  await page.goto("/data/buckets?realm=office&tab=explorer")
+  await expect(page.getByText("Connected", { exact: true })).toBeVisible()
+  const deleteOnTab = page.waitForRequest(
+    (r) => r.method() === "DELETE" && r.url().includes("/realms/office/data/s3/sessions/"),
+  )
+  await page.getByRole("tab", { name: /^Buckets\b/ }).click()
+  await deleteOnTab
+
+  // 3. Realm switch sends DELETE for prior realm's session.
+  await page.getByRole("tab", { name: "S3 explorer" }).click()
+  await expect(page.getByText("Connected", { exact: true })).toBeVisible()
+  const deleteOnRealm = page.waitForRequest(
+    (r) => r.method() === "DELETE" && r.url().includes("/realms/office/data/s3/sessions/"),
+  )
+  await chooseRealm(page, "field")
+  await deleteOnRealm
+
+  // 4. Failed auto-connect surfaces a visible role=alert.
+  expectRefusal(page, 502)
+  await page.route("**/api/guardian/realms/office/data/s3/sessions", (route) => {
+    if (route.request().method() !== "POST") return route.continue()
+    return route.fulfill({ status: 502, json: { statusCode: 502, message: "Bridge dial failed" } })
+  })
+  await page.goto("/data/buckets?realm=office&tab=explorer")
+  await expect(page.getByRole("alert").filter({ hasText: "Bridge dial failed" })).toBeVisible()
+  await page.unroute("**/api/guardian/realms/office/data/s3/sessions")
+
+  // 5. Delayed node-A connect resolving after switching to node-B is closed instead of installed under node-B.
+  const gate: { release: (() => void) | null } = { release: null }
+  await page.route("**/api/guardian/realms/office/data/s3/sessions", async (route) => {
+    if (route.request().method() !== "POST") return route.continue()
+    await new Promise<void>((resolve) => {
+      gate.release = resolve
+    })
+    return route.fulfill({
+      status: 201,
+      json: {
+        sessionId: "sess-stale-node-a",
+        realmId: "office",
+        nodeId: "n-ws-ops-01",
+        anchorId: "anchor1stalenodea0000000000000000000000000000000",
+        targetAddr: "[fd32::1]:9000",
+        accessKeyId: "VNSTALEKEY0001",
+        expiresAt: "2026-12-30T00:00:00.000Z",
+        saved: true,
+      },
+    })
+  })
+  const postNodeA = page.waitForRequest(
+    (r) => r.method() === "POST" && r.url().includes("/realms/office/data/s3/sessions"),
+  )
+  const closedStale = page.waitForRequest(
+    (r) => r.method() === "DELETE" && r.url().includes("/s3/sessions/sess-stale-node-a"),
+  )
+  await page.goto("/data/buckets?realm=office&tab=explorer")
+  await postNodeA
+  await page.getByLabel("Node", { exact: true }).selectOption({ label: "ws-ops-02" })
+  gate.release?.()
+  await closedStale
+  await expect(page.getByText("Connected", { exact: true })).toHaveCount(0)
+})

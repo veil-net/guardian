@@ -90,6 +90,14 @@ const dataPanelBody = "flex min-w-0 flex-col"
  * `anchord` (`StartForward`) bridge. Supports ephemeral session keys and
  * optional AES-256-GCM sealed per-node S3 credentials.
  */
+function closeSessionKeepalive(realmId: string, sessionId: string) {
+  const enc = encodeURIComponent
+  void fetch(
+    `/api/guardian/realms/${enc(realmId)}/data/s3/sessions/${enc(sessionId)}`,
+    { method: "DELETE", keepalive: true }
+  ).catch(() => undefined)
+}
+
 export function S3ExplorerPanel({
   realmId,
   nodes,
@@ -108,9 +116,7 @@ export function S3ExplorerPanel({
   onRegisterBucket: (name: string) => void
 }) {
   const g = useConsole()
-  const [nodeId, setNodeId] = React.useState(
-    initialNodeId ?? nodes.find((n) => n.hasSavedS3Credentials)?.id ?? nodes[0]?.id ?? ""
-  )
+  const [pickedNodeId, setPickedNodeId] = React.useState(initialNodeId ?? "")
   const [session, setSession] = React.useState<ApiDataS3Session | null>(null)
   const [bucket, setBucket] = React.useState(initialBucket ?? "")
   const [prefix, setPrefix] = React.useState("")
@@ -118,12 +124,41 @@ export function S3ExplorerPanel({
   const [connectOpen, setConnectOpen] = React.useState(false)
   const [selectedKey, setSelectedKey] = React.useState<string | null>(null)
   const [deletingKey, setDeletingKey] = React.useState<string | null>(null)
+  const [autoError, setAutoError] = React.useState("")
   const autoTriedNodeRef = React.useRef<string | null>(null)
+  const openSeqRef = React.useRef(0)
+  const activeNodeIdRef = React.useRef("")
+  const sessionRef = React.useRef<ApiDataS3Session | null>(null)
+  const realmIdRef = React.useRef(realmId)
   const fileRef = React.useRef<HTMLInputElement>(null)
 
-  const selectedNode = nodes.find((n) => n.id === nodeId) ?? nodes[0] ?? null
+  const selectedNode =
+    (pickedNodeId ? nodes.find((n) => n.id === pickedNodeId) : undefined) ??
+    (initialNodeId ? nodes.find((n) => n.id === initialNodeId) : undefined) ??
+    nodes.find((n) => n.hasSavedS3Credentials) ??
+    nodes[0] ??
+    null
   const openSession = useOpenS3Session(realmId)
   const closeSession = useCloseS3Session(realmId)
+  const { mutate: openMutate, isPending: openPending } = openSession
+  const { mutate: closeMutate, isPending: closePending } = closeSession
+
+  React.useEffect(() => {
+    activeNodeIdRef.current = selectedNode?.id ?? ""
+    sessionRef.current = session
+    realmIdRef.current = realmId
+  })
+
+  // Close any active S3 session when the explorer unmounts (tab switch / realm switch / navigation).
+  React.useEffect(() => {
+    return () => {
+      const current = sessionRef.current
+      if (current) {
+        sessionRef.current = null
+        closeSessionKeepalive(realmIdRef.current, current.sessionId)
+      }
+    }
+  }, [])
 
   // Auto-connect once when a node with saved sealed S3 credentials is selected.
   React.useEffect(() => {
@@ -133,20 +168,32 @@ export function S3ExplorerPanel({
       !selectedNode.hasSavedS3Credentials ||
       session?.nodeId === selectedNode.id ||
       autoTriedNodeRef.current === selectedNode.id ||
-      openSession.isPending
+      openPending
     ) {
       return
     }
-    autoTriedNodeRef.current = selectedNode.id
-    openSession.mutate(
-      { nodeId: selectedNode.id },
+    const targetNodeId = selectedNode.id
+    const seq = ++openSeqRef.current
+    autoTriedNodeRef.current = targetNodeId
+    openMutate(
+      { nodeId: targetNodeId },
       {
         onSuccess: (next) => {
+          if (openSeqRef.current !== seq || activeNodeIdRef.current !== targetNodeId) {
+            closeSessionKeepalive(realmIdRef.current, next.sessionId)
+            return
+          }
+          setAutoError("")
           setSession(next)
+        },
+        onError: (err) => {
+          if (openSeqRef.current === seq) {
+            setAutoError(err.message)
+          }
         },
       }
     )
-  }, [selectedNode, canWrite, session?.nodeId, openSession])
+  }, [selectedNode, canWrite, session?.nodeId, openPending, openMutate])
 
   const bucketsQuery = useS3Buckets(realmId, session?.sessionId ?? null)
   const physicalBuckets = React.useMemo(() => bucketsQuery.data ?? [], [bucketsQuery.data])
@@ -240,12 +287,15 @@ export function S3ExplorerPanel({
               size="sm"
               value={selectedNode?.id ?? ""}
               onChange={(e) => {
-                if (session) closeSession.mutate(session.sessionId)
-                setNodeId(e.target.value)
+                openSeqRef.current += 1
+                if (session) closeMutate(session.sessionId)
+                setPickedNodeId(e.target.value)
                 setSession(null)
+                setBucket("")
                 setPrefix("")
                 setSelectedKey(null)
                 setDeletingKey(null)
+                setAutoError("")
                 autoTriedNodeRef.current = null
               }}
             >
@@ -271,30 +321,46 @@ export function S3ExplorerPanel({
                 Bridge {short(session.anchorId)}
               </Badge>
               <div className="ml-auto flex flex-wrap items-center gap-2">
-                <Button variant="outline" size="sm" onClick={() => setConnectOpen(true)}>
-                  <KeyRoundIcon data-icon="inline-start" />
-                  Manage key
-                </Button>
-                <Button variant="ghost" size="sm" disabled={closeSession.isPending} onClick={handleDisconnect}>
+                {canWrite && (
+                  <Button variant="outline" size="sm" onClick={() => setConnectOpen(true)}>
+                    <KeyRoundIcon data-icon="inline-start" />
+                    Manage key
+                  </Button>
+                )}
+                <Button variant="ghost" size="sm" disabled={closePending} onClick={handleDisconnect}>
                   <UnplugIcon data-icon="inline-start" />
                   Disconnect
                 </Button>
               </div>
             </>
-          ) : (
+          ) : canWrite ? (
             <div className="ml-auto flex flex-wrap items-center gap-2">
               {selectedNode?.hasSavedS3Credentials && (
                 <Button
                   size="sm"
-                  disabled={openSession.isPending}
-                  onClick={() =>
-                    openSession.mutate(
-                      { nodeId: selectedNode.id },
-                      { onSuccess: setSession, onError: (err) => g.flash(err.message) }
+                  disabled={openPending}
+                  onClick={() => {
+                    const targetNodeId = selectedNode.id
+                    const seq = ++openSeqRef.current
+                    setAutoError("")
+                    openMutate(
+                      { nodeId: targetNodeId },
+                      {
+                        onSuccess: (next) => {
+                          if (openSeqRef.current !== seq || activeNodeIdRef.current !== targetNodeId) {
+                            closeSessionKeepalive(realmIdRef.current, next.sessionId)
+                            return
+                          }
+                          setSession(next)
+                        },
+                        onError: (err) => {
+                          if (openSeqRef.current === seq) setAutoError(err.message)
+                        },
+                      }
                     )
-                  }
+                  }}
                 >
-                  {openSession.isPending && <Spinner data-icon="inline-start" aria-hidden />}
+                  {openPending && <Spinner data-icon="inline-start" aria-hidden />}
                   Reconnect saved key
                 </Button>
               )}
@@ -307,6 +373,8 @@ export function S3ExplorerPanel({
                 Connect with S3 key
               </Button>
             </div>
+          ) : (
+            <span className="ml-auto text-xs text-muted-foreground">Read-only access</span>
           )}
         </div>
 
@@ -338,16 +406,25 @@ export function S3ExplorerPanel({
             meta="Spins up a short-lived userspace VeilNet bridge (no object-size cap; bounded only by node quota and disk)."
           />
           <div className="flex flex-col gap-4 p-4 text-sm">
-            <p className="text-muted-foreground">
-              Export the storage node&apos;s persistent SigV4 credentials on the host, then connect for this session or save them sealed in Postgres for one-click access and MCP agents.
-            </p>
-            <CopyCodeBlock prompt lines={[cliS3Export()]} label="Copy export S3 credentials command" />
-            <div>
-              <Button onClick={() => setConnectOpen(true)}>
-                <PlugZapIcon data-icon="inline-start" />
-                Connect with S3 key
-              </Button>
-            </div>
+            {autoError && <ProblemText>{autoError}</ProblemText>}
+            {canWrite ? (
+              <>
+                <p className="text-muted-foreground">
+                  Export the storage node&apos;s persistent SigV4 credentials on the host, then connect for this session or save them sealed in Postgres for one-click access and MCP agents.
+                </p>
+                <CopyCodeBlock prompt lines={[cliS3Export()]} label="Copy export S3 credentials command" />
+                <div>
+                  <Button onClick={() => setConnectOpen(true)}>
+                    <PlugZapIcon data-icon="inline-start" />
+                    Connect with S3 key
+                  </Button>
+                </div>
+              </>
+            ) : (
+              <p className="text-muted-foreground">
+                Opening an S3 explorer session requires operator write access. Use the Buckets, Policies &amp; holds, and Activity views for read-only auditing.
+              </p>
+            )}
           </div>
         </Card>
       ) : (
@@ -360,34 +437,38 @@ export function S3ExplorerPanel({
                 <span key={pb.name} className="inline-flex items-center gap-1.5 border bg-background px-2 py-0.5">
                   <span className="font-mono">{pb.name}</span>
                   <span className="text-foreground/60">not in Guardian</span>
-                  <Button
-                    size="xs"
-                    variant="link"
-                    className="h-auto px-0 dark:text-sidebar-primary"
-                    onClick={() => onRegisterBucket(pb.name)}
-                  >
-                    Register
-                  </Button>
+                  {canWrite && (
+                    <Button
+                      size="xs"
+                      variant="link"
+                      className="h-auto px-0 dark:text-sidebar-primary"
+                      onClick={() => onRegisterBucket(pb.name)}
+                    >
+                      Register
+                    </Button>
+                  )}
                 </span>
               ))}
               {missingOnNode.map((rb) => (
                 <span key={rb.id} className="inline-flex items-center gap-1.5 border bg-background px-2 py-0.5">
                   <span className="font-mono">{rb.name}</span>
                   <span className="text-foreground/60">not yet on node</span>
-                  <Button
-                    size="xs"
-                    variant="link"
-                    disabled={createPhysical.isPending}
-                    className="h-auto px-0 dark:text-sidebar-primary"
-                    onClick={() =>
-                      createPhysical.mutate(
-                        { sessionId: session.sessionId, name: rb.name },
-                        { onSuccess: () => g.flash(`Created physical bucket ${rb.name}`) }
-                      )
-                    }
-                  >
-                    Create
-                  </Button>
+                  {canWrite && (
+                    <Button
+                      size="xs"
+                      variant="link"
+                      disabled={createPhysical.isPending}
+                      className="h-auto px-0 dark:text-sidebar-primary"
+                      onClick={() =>
+                        createPhysical.mutate(
+                          { sessionId: session.sessionId, name: rb.name },
+                          { onSuccess: () => g.flash(`Created physical bucket ${rb.name}`) }
+                        )
+                      }
+                    >
+                      Create
+                    </Button>
+                  )}
                 </span>
               ))}
             </div>
@@ -439,21 +520,23 @@ export function S3ExplorerPanel({
                   })}
                 </nav>
               </div>
-              <div className="flex flex-wrap items-center gap-2">
-                <input ref={fileRef} type="file" className="hidden" onChange={handleUpload} />
-                <Button
-                  size="sm"
-                  disabled={!activeBucket || putObject.isPending}
-                  onClick={() => fileRef.current?.click()}
-                >
-                  {putObject.isPending ? (
-                    <Spinner data-icon="inline-start" aria-hidden />
-                  ) : (
-                    <UploadIcon data-icon="inline-start" />
-                  )}
-                  {putObject.isPending ? "Uploading…" : "Upload object"}
-                </Button>
-              </div>
+              {canWrite && (
+                <div className="flex flex-wrap items-center gap-2">
+                  <input ref={fileRef} type="file" className="hidden" onChange={handleUpload} />
+                  <Button
+                    size="sm"
+                    disabled={!activeBucket || putObject.isPending}
+                    onClick={() => fileRef.current?.click()}
+                  >
+                    {putObject.isPending ? (
+                      <Spinner data-icon="inline-start" aria-hidden />
+                    ) : (
+                      <UploadIcon data-icon="inline-start" />
+                    )}
+                    {putObject.isPending ? "Uploading…" : "Upload object"}
+                  </Button>
+                </div>
+              )}
             </div>
 
             <DataToolbar>
@@ -584,21 +667,23 @@ export function S3ExplorerPanel({
                                 </TooltipTrigger>
                                 <TooltipContent>Download object</TooltipContent>
                               </Tooltip>
-                              <Tooltip>
-                                <TooltipTrigger
-                                  render={
-                                    <Button
-                                      variant="ghost"
-                                      size="icon-xs"
-                                      aria-label={`Delete ${o.key}`}
-                                      onClick={() => setDeletingKey(o.key)}
-                                    />
-                                  }
-                                >
-                                  <Trash2Icon aria-hidden className="size-3.5" />
-                                </TooltipTrigger>
-                                <TooltipContent>Delete object</TooltipContent>
-                              </Tooltip>
+                              {canWrite && (
+                                <Tooltip>
+                                  <TooltipTrigger
+                                    render={
+                                      <Button
+                                        variant="ghost"
+                                        size="icon-xs"
+                                        aria-label={`Delete ${o.key}`}
+                                        onClick={() => setDeletingKey(o.key)}
+                                      />
+                                    }
+                                  >
+                                    <Trash2Icon aria-hidden className="size-3.5" />
+                                  </TooltipTrigger>
+                                  <TooltipContent>Delete object</TooltipContent>
+                                </Tooltip>
+                              )}
                             </div>
                           </TableCell>
                         </TableRow>
@@ -612,11 +697,17 @@ export function S3ExplorerPanel({
         </>
       )}
 
-      {connectOpen && selectedNode && (
+      {connectOpen && canWrite && selectedNode && (
         <ConnectNodeS3Dialog
           realmId={realmId}
           node={selectedNode}
           onConnected={(next) => {
+            openSeqRef.current += 1
+            if (activeNodeIdRef.current !== next.nodeId) {
+              closeSessionKeepalive(realmIdRef.current, next.sessionId)
+              return
+            }
+            setAutoError("")
             setSession(next)
             setConnectOpen(false)
           }}
@@ -636,6 +727,7 @@ export function S3ExplorerPanel({
           sessionId={session.sessionId}
           bucket={activeBucket}
           objectKey={selectedKey}
+          canWrite={canWrite}
           onClose={() => setSelectedKey(null)}
           onDelete={(k) => {
             setSelectedKey(null)
@@ -644,7 +736,7 @@ export function S3ExplorerPanel({
         />
       )}
 
-      {deletingKey && session && (
+      {deletingKey && canWrite && session && (
         <DeleteS3ObjectDialog
           realmId={realmId}
           sessionId={session.sessionId}
@@ -664,6 +756,7 @@ function S3ObjectSheet({
   sessionId,
   bucket,
   objectKey,
+  canWrite,
   onClose,
   onDelete,
 }: {
@@ -671,6 +764,7 @@ function S3ObjectSheet({
   sessionId: string
   bucket: string
   objectKey: string
+  canWrite: boolean
   onClose: () => void
   onDelete: (key: string) => void
 }) {
@@ -726,13 +820,15 @@ function S3ObjectSheet({
                   Download object
                 </a>
               </div>
-              <EndSection
-                title="Delete object"
-                action="Delete object"
-                onAction={() => onDelete(objectKey)}
-              >
-                Commits a signed tombstone manifest across the bucket&apos;s storage nodes.
-              </EndSection>
+              {canWrite && (
+                <EndSection
+                  title="Delete object"
+                  action="Delete object"
+                  onAction={() => onDelete(objectKey)}
+                >
+                  Commits a signed tombstone manifest across the bucket&apos;s storage nodes.
+                </EndSection>
+              )}
             </>
           )}
         </div>

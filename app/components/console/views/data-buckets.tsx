@@ -470,6 +470,7 @@ function DataBuckets() {
         </DataPanel>
       ) : params.tab === "explorer" ? (
         <S3ExplorerPanel
+          key={realmId}
           realmId={realmId}
           nodes={(cluster.data?.nodes ?? []).filter((n) => n.realmId === realmId)}
           registeredBuckets={bucketList}
