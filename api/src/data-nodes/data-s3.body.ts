@@ -1,8 +1,10 @@
-import express, {
-  type NextFunction,
-  type Request,
-  type Response,
-} from 'express';
+import type { NextFunction, Request, Response } from 'express';
+import { createRequire } from 'node:module';
+
+const platformExpressRequire = createRequire(
+  require.resolve('@nestjs/platform-express'),
+);
+const express = platformExpressRequire('express') as typeof import('express');
 
 /**
  * Matches streaming object uploads:
