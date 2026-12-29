@@ -976,3 +976,70 @@ test("RegisterBucketWizard skips duplicate POST /acls on retry after POST /freez
   expect(bucketPosts).toBe(1)
   expect(aclPosts).toBe(1)
 })
+
+test("S3ExplorerPanel closes session if unmounted mid-open", async ({ page }) => {
+  await asRole(page, "admin")
+  const gate: { release: (() => void) | null } = { release: null }
+  await page.route("**/api/guardian/realms/office/data/s3/sessions", async (route) => {
+    if (route.request().method() !== "POST") return route.continue()
+    await new Promise<void>((resolve) => {
+      gate.release = resolve
+    })
+    return route.fulfill({
+      status: 201,
+      json: {
+        sessionId: "sess-unmount-mid-open",
+        realmId: "office",
+        nodeId: "n-ws-ops-01",
+        anchorId: "anchor1unmount000000000000000000000000000000000000",
+        targetAddr: "[fd32::1]:9000",
+        accessKeyId: "VNUNMOUNTKEY01",
+        expiresAt: "2026-12-30T00:00:00.000Z",
+        saved: true,
+      },
+    })
+  })
+  const postReq = page.waitForRequest((r) => r.method() === "POST" && r.url().includes("/realms/office/data/s3/sessions"))
+  const delReq = page.waitForRequest((r) => r.method() === "DELETE" && r.url().includes("/s3/sessions/sess-unmount-mid-open"), { timeout: 5_000 })
+  await page.goto("/data/buckets?realm=office&tab=explorer")
+  await postReq
+  await page.getByRole("tab", { name: "Buckets" }).click()
+  await expect(page.getByRole("tab", { name: "Buckets" })).toHaveAttribute("aria-selected", "true")
+  gate.release?.()
+  await delReq
+})
+
+test("S3ExplorerPanel Manage key closes previous session before overwriting", async ({ page }) => {
+  await asRole(page, "admin")
+  let postCount = 0
+  await page.route("**/api/guardian/realms/office/data/s3/sessions", async (route) => {
+    if (route.request().method() !== "POST") return route.continue()
+    postCount += 1
+    const sid = postCount === 1 ? "sess-first-01" : "sess-second-02"
+    return route.fulfill({
+      status: 201,
+      json: {
+        sessionId: sid,
+        realmId: "office",
+        nodeId: "n-ws-ops-01",
+        anchorId: "anchor1managekey0000000000000000000000000000000000",
+        targetAddr: "[fd32::1]:9000",
+        accessKeyId: postCount === 1 ? "VNFIRSTKEY0001" : "VNSECONDKEY002",
+        expiresAt: "2026-12-30T00:00:00.000Z",
+        saved: true,
+      },
+    })
+  })
+  await page.route("**/api/guardian/realms/office/data/s3/sessions/*/buckets", (route) =>
+    route.fulfill({ json: [] }),
+  )
+  await page.goto("/data/buckets?realm=office&tab=explorer")
+  await expect(page.getByText("Connected", { exact: true })).toBeVisible()
+  const closedFirst = page.waitForRequest((r) => r.method() === "DELETE" && r.url().includes("/s3/sessions/sess-first-01"), { timeout: 5_000 })
+  await page.getByRole("button", { name: "Manage key" }).click()
+  const dlg = dialog(page, /Connect .* S3/)
+  await dlg.getByLabel("Access key ID").fill("VNSECONDKEY002")
+  await dlg.getByLabel("Secret access key").fill("second-secret-key-0123456789")
+  await dlg.getByRole("button", { name: /Connect/ }).click()
+  await closedFirst
+})
