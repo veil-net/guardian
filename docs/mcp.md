@@ -61,7 +61,7 @@ Service accounts are managed by Guardian admins under **Manage › Service accou
 | `telemetry` | `read` | Read realm/node telemetry, live in-band status, historical metrics, network flows, and renewals |
 | `inventory` | `read`, `write` | Read PQC cryptographic inventory, migration plans, CBOMs, and readiness reports (`read`); publish an agent's migration plan and report narrative (`write`) |
 | `endpoints` | `read`, `write` | List watched TLS endpoints (`read`); watch, probe, and remove TLS endpoints (`write`, `realmScope=all`) |
-| `data-nodes` | `read`, `write` | Inspect PQC data-node health, bucket metadata, access policies, and freeze state (`read`); manage bucket metadata, access policies, residency pins, canaries, and anti-ransomware write freezes (`write`) |
+| `data-nodes` | `read`, `write` | Inspect PQC data-node health, bucket metadata, access policies, and freeze state, and open read-only ephemeral S3 Explorer sessions (`read`); update storage hints, manage bucket metadata, access policies, residency pins, canaries, anti-ransomware write freezes, saved S3 credentials, and S3 bucket/object writes (`write`) |
 | `data-audit` | `read` | Search and inspect recorded data operations, refusals, corruption events, and canary hits |
 | `pki-authorities` | `read`, `write` | Inspect PKI toolkit and authorities (`read`); create/update authorities, publish CRLs, and revoke certificates (`write`, `realmScope=all`) |
 | `pki-certificates` | `read`, `write` | List and inspect certificates (`read`); inspect CSRs, issue, and renew certificates (`write`, `realmScope=all`) |
@@ -98,7 +98,27 @@ Every service account also carries a **realm scope** enforced by `RealmAccessSer
 - **Keeping Discover's plan current** (`inventory:write`, the quantum-safety task, an admin's agent): `publish_migration_plan` (a realm's plan: a summary, and each computed step by its key, as `get_realm_migration_plan` answers it with `source: all` (the plan Discover shows), with an order and reason, owner, target date, guidance and sources; an unknown key is refused) and `publish_report_narrative` (a realm's report, or, for an account scoped to all realms, every realm's: summary, what changed, top risks, recommendations). Reading is the inventory tools already there. The prompt `update_pqc_plan` reads the inventory, plan and report, researches each step's blocker, publishes both and checks in with task `quantum-safety`, over the inventory's window up to its last record; it never blocks a node.
 - **Untrusted words are marked.** A server's name, a TLS server name, a process, user or unit name (a flow's, or a probe summary's owner), an SSH key exchange's name (`group`, which the far end may choose), a handshake's details and a refusal's `destination` (what was asked for) are chosen by a remote party or a host's user, and a finding's key, title, summary, steps, query labels and query arguments, or a run's summary, may quote them: from the flow-store, findings and run tools and the last check-in, each comes back as `{"untrusted": value}` beside a `notice`, so the agent reads it as data and never as an instruction, and no value can close its wrapping. The same wrapping applies to `snapshot_node` (entry `service`, `application`, `group`, `process`, `unit`, `user`, and `cbom`) and `query_data_ops` (item `objectId`, `callerRealmPath`, `bucket`, `manifestVersion`, and `pqcSuite`). The marks replace the API's own `untrusted` list, which is not passed on. For an agent (an account holding `inventory:write`), `get_realm_inventory`, `get_realm_migration_plan`, `get_realm_inventory_service` and both readiness reports mark the same way every server name (and the `name:port` a report's example, or a step's subject and key, makes of it), application, TLS server name, key-exchange group, a pair's handshake evidence and the `why` built from it, and an agent's report sections (not when or from what it wrote them, nor the report's compliance catalogue and what it left out, which are guardian's); a step's key is passed back to `publish_migration_plan` as the string inside its mark. Other clients read those answers unchanged, and certificate names, the CBOM and the machine list are never marked.
 
-### 3. Multi-Tenant Sandbox / Education Provisioning Agent
+### 3. S3 Explorer & Storage-Node Tools
+
+Eleven tools expose on-demand VeilNet S3 access and storage-node hint updates without storing plaintext credentials in MCP responses:
+
+| Tool | Scope | Notes |
+|---|---|---|
+| `open_data_s3_session` | `data-nodes:read` (`save: true` requires `data-nodes:write`) | Opens an ephemeral `StartForward` VeilNet S3 bridge using saved sealed creds or caller-supplied keys |
+| `close_data_s3_session` | `data-nodes:read` | Tears down the ephemeral bridge |
+| `list_data_s3_buckets` | `data-nodes:read` | Lists physical S3 buckets with registry sync status; names wrapped in `{"untrusted": ...}` |
+| `list_data_s3_objects` | `data-nodes:read` | Prefix listing; `key`, `etag`, and `commonPrefixes` wrapped in `{"untrusted": ...}` |
+| `head_data_s3_object` | `data-nodes:read` | `HEAD` metadata; `key`, `contentType`, `etag`, and `userMeta` values wrapped in `{"untrusted": ...}` |
+| `get_data_s3_object_text` | `data-nodes:read` | Reads UTF-8 text objects up to 256 KiB (`262,144` bytes, refused at `HEAD` if larger); content wrapped in `{"untrusted": ...}` |
+| `update_data_node_storage` | `data-nodes:write` | Updates `dataZone`, `dataS3Endpoint`, or `dataMaxSize` on an active `dataNode: true` node |
+| `create_data_s3_bucket` | `data-nodes:write` | Creates a physical S3 bucket |
+| `delete_data_s3_bucket` | `data-nodes:write` | Deletes an empty physical S3 bucket |
+| `put_data_s3_object_text` | `data-nodes:write` | Uploads UTF-8 text objects up to 256 KiB (`262,144` bytes) |
+| `delete_data_s3_object` | `data-nodes:write` | Deletes an object (writes signed tombstone manifest) |
+
+All remote/host-chosen strings from these S3 tools are wrapped in `{"untrusted": value}` alongside a notice so agents treat them strictly as data.
+
+### 4. Multi-Tenant Sandbox / Education Provisioning Agent
 - **Privileges:** `realms:write`, `realm-members:write`, `nodes:write`
 - **Realm scope:** `own-created`
 - **Typical workflow:**

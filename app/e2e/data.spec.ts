@@ -2,53 +2,211 @@ import { asRole, capabilitiesAs, chooseRealm, dialog, expect, expectRefusal, isM
 
 const products = (page: import("@playwright/test").Page) => (isMobile(page) ? tabBar(page) : rail(page))
 
-test("data overview shows storage nodes, zones, active freezes, and scrub CLI", async ({ page }) => {
+test("data overview shows dual-stack endpoints, quota hints, Key saved badge, inline edits, and Host commands", async ({ page }) => {
   await page.goto("/data")
   await expect(page.getByRole("heading", { level: 1, name: "Data", exact: true })).toBeVisible()
   await expect(page.getByRole("button", { name: /^Open ws-ops-01\b/ })).toBeVisible()
   await expect(page.getByRole("button", { name: /^Open ws-ops-02\b/ })).toBeVisible()
   await expect(page.getByRole("button", { name: /^Open rugged-01\b/ })).toBeVisible()
-  const freezesList = isMobile(page) ? page.getByRole("list", { name: "Active holds and freezes" }) : page.locator("[data-slot=card]").filter({ hasText: "Active holds and freezes" }).locator("table")
+
+  // Dual-stack IPv6 + IPv4 endpoints, quota hint, and Key saved badge.
+  const ws01Row = isMobile(page)
+    ? page.getByRole("listitem").filter({ has: page.getByRole("button", { name: /^Open ws-ops-01\b/ }) })
+    : page.locator("table").getByRole("row").filter({ hasText: "ws-ops-01" })
+  await expect(ws01Row).toContainText("Key saved")
+  await expect(ws01Row).toContainText("500GiB")
+  if (!isMobile(page)) {
+    await expect(ws01Row).toContainText("http://[fd")
+    await expect(ws01Row).toContainText("http://10.20.0.5:9000")
+  }
+
+  const freezesList = isMobile(page)
+    ? page.getByRole("list", { name: "Active holds and freezes" })
+    : page.locator("[data-slot=card]").filter({ hasText: "Active holds and freezes" }).locator("table")
   await expect(freezesList.getByText("Quarterly compliance hold")).toBeVisible()
   await expect(freezesList.getByText("Indefinite hold")).toBeVisible()
 
+  // Open StorageNodeSheet and verify inline edits + Host commands.
   await page.getByRole("button", { name: /^Open ws-ops-01\b/ }).click()
   const sheet = page.locator("[data-slot=sheet-content]")
   await expect(sheet).toBeVisible()
-  await expect(sheet).toContainText("sudo conflux datanode scrub")
+  await expect(sheet).toContainText("http://[fd")
+  await expect(sheet).toContainText("http://10.20.0.5:9000")
+  await expect(sheet).toContainText("500GiB")
+
+  // Inline edit Zone.
+  await sheet.getByRole("button", { name: "Edit zone" }).click()
+  const zoneForm = sheet.getByRole("form", { name: "Edit zone" })
+  await zoneForm.getByLabel("Zone").fill("site-alpha")
+  await zoneForm.getByRole("button", { name: "Save" }).click()
+  await expect(sheet).toContainText("site-alpha")
+
+  // Inline edit Storage quota hint.
+  await sheet.getByRole("button", { name: "Edit storage quota hint" }).click()
+  const quotaForm = sheet.getByRole("form", { name: "Edit storage quota hint" })
+  await quotaForm.getByLabel("Storage quota hint").fill("750GiB")
+  await quotaForm.getByRole("button", { name: "Save" }).click()
+  await expect(sheet).toContainText("750GiB")
+
+  // Inline edit S3 endpoint hint.
+  await sheet.getByRole("button", { name: "Edit S3 endpoint hint" }).click()
+  const epForm = sheet.getByRole("form", { name: "Edit S3 endpoint hint" })
+  await epForm.getByLabel("S3 endpoint hint").fill("overlay:9090")
+  await epForm.getByRole("button", { name: "Save" }).click()
+  await expect(sheet).toContainText("overlay:9090")
+
+  // Host commands tab.
+  await sheet.getByRole("tab", { name: "Host commands" }).click()
+  await expect(sheet).toContainText("sudo conflux data -scrub")
+  await expect(sheet).toContainText("sudo conflux s3 export /var/lib/conflux-s3/s3.ini")
+  await expect(sheet).toContainText("sudo conflux s3 rotate --out /var/lib/conflux-s3/s3.ini")
 })
 
-test("buckets CRUD, IdP-free ACL editor, and access simulator", async ({ page }) => {
+test("data overview shows 503 unavailable state and 4-step Storage setup guide when unconfigured", async ({ page }) => {
+  expectRefusal(page, 503)
+  await page.route("**/api/guardian/data/cluster*", (route) =>
+    route.fulfill({ status: 503, json: { statusCode: 503, message: "Storage control API offline" } }),
+  )
+  await page.goto("/data")
+  await expect(page.getByText("Storage nodes unavailable")).toBeVisible()
+  await expect(page.getByRole("alert").filter({ hasText: "Could not load storage cluster" })).toContainText("HTTP 503")
+
+  await page.unroute("**/api/guardian/data/cluster*")
+  await page.route("**/api/guardian/data/cluster*", (route) =>
+    route.fulfill({
+      json: {
+        realmId: "all",
+        dataNodes: 1,
+        zones: [{ zone: "unassigned", count: 1 }],
+        nodes: [
+          {
+            id: "n-unconf-1",
+            realmId: "office",
+            name: "storage-new-1",
+            anchorId: "anchor1unconfiguredstorage0000000000000000000000",
+            role: "member",
+            dataNode: true,
+            dataZone: null,
+            dataS3Endpoint: null,
+            dataMaxSize: null,
+            address: "10.20.0.99",
+            overlayIpv6: "fd32:6285:a778::99",
+            hasSavedS3Credentials: false,
+            dataS3AccessKeyId: null,
+            status: "active",
+          },
+        ],
+        buckets: 0,
+        wormBuckets: 0,
+        activeFreezes: 0,
+        events24h: { ops: 0, refused: 0, canaryHits: 0, bitrot: 0 },
+        prometheus: "none",
+        metrics: {
+          storedBytes: null,
+          maxBytes: null,
+          availableBytes: null,
+          objects: null,
+          shards: null,
+          activeStreams: null,
+          repairsTotal: null,
+        },
+      },
+    }),
+  )
+  await page.goto("/data")
+  const guide = page.locator("[data-slot=card]").filter({ hasText: "Storage setup guide" })
+  await expect(guide).toBeVisible()
+  await expect(guide).toContainText("1. Storage node")
+  await expect(guide).toContainText("2. S3 listener")
+  await expect(guide).toContainText("3. Bucket & policy")
+  await expect(guide).toContainText("4. Connect S3 client")
+})
+
+test("ConnectS3Sheet shows dual-stack URLs, overlay vs loopback toggle, and all 4 client tabs", async ({ page }) => {
+  await page.goto("/data")
+  await page.getByRole("button", { name: "Connect S3 client" }).click()
+  const sheet = page.locator("[data-slot=sheet-content]")
+  await expect(sheet).toBeVisible()
+  await expect(sheet).toContainText("http://[fd")
+  await expect(sheet).toContainText("http://10.20.0.5:9000")
+
+  // Switch between VeilNet overlay and Node loopback.
+  await sheet.getByRole("tab", { name: "Node loopback" }).click()
+  await expect(sheet).toContainText("http://127.0.0.1:9000")
+  await sheet.getByRole("tab", { name: "VeilNet overlay" }).click()
+  await expect(sheet).toContainText("http://[fd")
+
+  // Verify all 4 tabs.
+  await expect(sheet).toContainText("aws --endpoint-url")
+  await sheet.getByRole("tab", { name: "rclone" }).click()
+  await expect(sheet).toContainText("[veilnet-s3]")
+  await expect(sheet).toContainText("force_path_style = true")
+  await sheet.getByRole("tab", { name: "SDKs" }).click()
+  await expect(sheet).toContainText("boto3")
+  await sheet.getByRole("tab", { name: "Conflux" }).click()
+  await expect(sheet).toContainText("sudo conflux data -create-bucket")
+  await expect(sheet).toContainText("sudo conflux data -rotate-key")
+})
+
+test("buckets CRUD via StepsForm, 1-click physical creation, IdP-free ACL wizard, and draft simulation", async ({ page }) => {
   await page.goto("/data/buckets?realm=office")
   await expect(page.getByRole("heading", { level: 1, name: "Buckets", exact: true })).toBeVisible()
 
-  // Register bucket with validation error first, then valid name.
+  // Register bucket with validation error first, then valid name + 1-click physical creation on ws-ops-01.
   await page.getByRole("button", { name: "Register bucket" }).click()
   const reg = dialog(page, "Register bucket")
   await reg.getByLabel("Bucket name").fill("BAD_NAME")
-  await reg.getByRole("button", { name: "Register bucket" }).click()
+  await reg.getByRole("button", { name: "Next" }).click()
   await expect(reg.getByRole("alert")).toContainText("lowercase")
   await reg.getByLabel("Bucket name").fill("mission-archive")
   await reg.getByLabel("Description").fill("Mission artifacts")
-  await reg.getByRole("button", { name: "Register bucket" }).click()
+  const physCheckbox = reg.getByRole("checkbox", { name: /Create physical bucket on ws-ops-01 now/ })
+  await expect(physCheckbox).toBeVisible()
+  await physCheckbox.check()
+  await reg.getByRole("button", { name: "Next" }).click()
+  // Step 2: access posture -> Next
+  await reg.getByRole("button", { name: "Next" }).click()
+  // Step 3: options -> Next
+  await reg.getByRole("button", { name: "Next" }).click()
+  // Step 4: review & submit
+  await reg.getByRole("button", { name: "Register and publish" }).click()
+
+  const regDone = dialog(page, "mission-archive registered")
+  await expect(regDone).toBeVisible()
+  await expect(regDone).toContainText("Physical bucket created on ws-ops-01")
+  await regDone.getByRole("button", { name: "Done" }).click()
 
   const sheet = page.locator("[data-slot=sheet-content]")
   await expect(sheet).toContainText("mission-archive")
-  await expect(sheet).toContainText("sudo conflux data rotate-key -bucket mission-archive -reencrypt")
+  await expect(sheet).toContainText("sudo conflux data -rotate-key -bucket mission-archive -reencrypt")
 
-  // Access rules tab must remain IdP-free in PR 4.
-  await sheet.getByRole("tab", { name: "Access rules" }).click()
-  await sheet.getByRole("button", { name: "Add rule" }).click()
-  const subjectSelect = sheet.getByLabel("Rule 1 subject")
+  // Access policy tab -> edit via DataPolicyWizard (IdP-free subjects + Step 4 draftSpec simulation).
+  await sheet.getByRole("tab", { name: "Access policy" }).click()
+  await sheet.getByRole("button", { name: /Edit policy|Set up policy/ }).click()
+  const pol = dialog(page, /Access policy for mission-archive/)
+  // Step 1: posture -> Next
+  await pol.getByRole("button", { name: "Next" }).click()
+  // Step 2: rules
+  await pol.getByRole("button", { name: "Add rule" }).click()
+  const subjectSelect = pol.getByLabel("Rule 1 subject")
   const options = await subjectSelect.locator("option").allTextContents()
-  expect(options).toEqual(["Any node", "Node ID", "Realm", "Compartment (taint)"])
+  expect(options).toEqual(["Realm", "Specific node", "Compartment (taint)", "Any node"])
   await subjectSelect.selectOption("any")
-  await sheet.getByRole("button", { name: "Publish ACL policy" }).click()
-  await expect(sheet.getByRole("button", { name: "Save ACL policy" })).toBeVisible()
+  await pol.getByRole("button", { name: "Next" }).click()
+  // Step 3: canary pattern -> Next
+  await pol.getByLabel("Canary prefixes").fill("canary/")
+  await pol.getByRole("button", { name: "Next" }).click()
+  // Step 4: pre-publish draftSpec simulation
+  await pol.getByLabel("Simulation key").fill("canary/probe.txt")
+  await pol.getByRole("button", { name: "Test draft" }).click()
+  await expect(pol).toContainText("Canary hit")
+  await pol.getByRole("button", { name: /Save policy|Publish policy/ }).click()
+  await expect(pol).toBeHidden()
 
-  // Close sheet and run simulator.
+  // Close sheet and run standalone simulator.
   await page.keyboard.press("Escape")
-  await page.getByRole("button", { name: "Test bucket access" }).click()
+  await expect(sheet).toBeHidden()
+  await page.getByRole("button", { name: "Test access" }).click()
   const sim = dialog(page, "Test bucket access")
   await sim.getByLabel("Bucket").selectOption("classified-intel")
   await sim.getByLabel("Object key (optional)").fill("canary/probe.txt")
@@ -56,32 +214,39 @@ test("buckets CRUD, IdP-free ACL editor, and access simulator", async ({ page })
   await expect(sim).toContainText("Canary triggered")
 })
 
-test("whole-bucket WORM hold requires typed bucket name and enforces decoy admin RBAC", async ({ page }) => {
+test("whole-bucket WORM hold via DataFreezeWizard and ConsequenceList lift enforces decoy admin RBAC", async ({ page }) => {
   await page.goto("/data/buckets?realm=office")
   await page.getByRole("button", { name: /^Open field-telemetry\b/ }).click()
   const sheet = page.locator("[data-slot=sheet-content]")
   await sheet.getByRole("button", { name: "Lock or freeze" }).click()
 
-  const lock = dialog(page, "Lock or freeze field-telemetry")
+  const lock = dialog(page, "Apply hold or freeze")
+  // Step 1: Whole-bucket WORM hold (default) -> Next
+  await lock.getByRole("button", { name: "Next" }).click()
+  // Step 2: details
   await lock.getByLabel("Reason").fill("Legal preservation")
+  await lock.getByRole("button", { name: "Next" }).click()
+  // Step 3: review, typed confirmation check, & submit
   await lock.getByLabel("Type field-telemetry to confirm").fill("wrong-name")
   await lock.getByRole("button", { name: "Apply WORM hold" }).click()
-  await expect(lock.getByRole("alert")).toContainText('Type "field-telemetry"')
+  await expect(lock.getByRole("alert")).toContainText("Type field-telemetry to confirm.")
   await lock.getByLabel("Type field-telemetry to confirm").fill("field-telemetry")
   await lock.getByRole("button", { name: "Apply WORM hold" }).click()
 
-  await sheet.getByRole("tab", { name: /Locks & freezes/ }).click()
+  await sheet.getByRole("tab", { name: /Holds & freezes/ }).click()
   await expect(sheet).toContainText("Legal preservation")
   await expect(sheet).toContainText("Indefinite hold")
   await sheet.getByRole("button", { name: "Lift" }).click()
-  await dialog(page, "Lift freeze on field-telemetry?").getByRole("button", { name: "Lift freeze" }).click()
+  const liftDialog = dialog(page, "Lift freeze on field-telemetry?")
+  await expect(liftDialog).toContainText("Authorized put, delete, and key-rotation ops resume on field-telemetry.")
+  await liftDialog.getByRole("button", { name: "Lift freeze" }).click()
   await expect(sheet).toContainText("No active holds or freezes")
 
-  // Admin sees the decoy-redirect warning sentence when lifting a decoy freeze in Buckets too.
+  // Admin sees decoy-redirect warning when lifting a decoy freeze.
   await page.goto("/data/buckets?realm=office")
   await page.getByRole("button", { name: /^Open classified-intel\b/ }).click()
   const adminSheet = page.locator("[data-slot=sheet-content]")
-  await adminSheet.getByRole("tab", { name: /Locks & freezes/ }).click()
+  await adminSheet.getByRole("tab", { name: /Holds & freezes/ }).click()
   await adminSheet.getByRole("button", { name: "Lift" }).click()
   const decoyDialog = dialog(page, "Lift freeze on classified-intel?")
   await expect(decoyDialog).toContainText("and stops redirecting reads to decoy-trap")
@@ -90,44 +255,154 @@ test("whole-bucket WORM hold requires typed bucket name and enforces decoy admin
   // Manager cannot see decoy redirect option or lift a decoy freeze.
   await asRole(page, "manager")
   await page.goto("/data")
-  const mgrFreezes = isMobile(page) ? page.getByRole("list", { name: "Active holds and freezes" }) : page.locator("[data-slot=card]").filter({ hasText: "Active holds and freezes" }).locator("table")
+  const mgrFreezes = isMobile(page)
+    ? page.getByRole("list", { name: "Active holds and freezes" })
+    : page.locator("[data-slot=card]").filter({ hasText: "Active holds and freezes" }).locator("table")
   await expect(mgrFreezes.getByText("Admin only")).toBeVisible()
   await page.goto("/data/buckets?realm=office")
   await page.getByRole("button", { name: /^Open classified-intel\b/ }).click()
   await page.locator("[data-slot=sheet-content]").getByRole("button", { name: "Lock or freeze" }).click()
-  const mgrLock = dialog(page, "Lock or freeze classified-intel")
-  await mgrLock.getByRole("tab", { name: "Suspect caller" }).click()
+  const mgrLock = dialog(page, "Apply hold or freeze")
+  await mgrLock.getByRole("radio", { name: /Suspect-caller freeze/ }).click()
+  await mgrLock.getByRole("button", { name: "Next" }).click()
   await expect(mgrLock.getByLabel(/Decoy redirect bucket/)).toHaveCount(0)
 })
 
-test("auditor sees read-only views with redacted taints", async ({ page }) => {
+test("S3 Explorer auto-connects, syncs physical buckets, browses prefixes, uploads >150KB, deletes, and manages saved keys", async ({ page }) => {
+  await page.goto("/data/buckets?realm=office&tab=explorer")
+  await expect(page.getByText("Connected", { exact: true })).toBeVisible()
+
+  // Sync strip: unregistered field-staging -> Register pre-fills RegisterBucketWizard.
+  const syncStrip = page.locator("div").filter({ hasText: "Bucket sync:" }).first()
+  await expect(syncStrip).toContainText("field-staging")
+  await expect(syncStrip).toContainText("decoy-trap")
+  await syncStrip.locator("span").filter({ hasText: "field-staging" }).getByRole("button", { name: "Register" }).click()
+  const regWizard = dialog(page, "Register bucket")
+  await expect(regWizard.getByLabel("Bucket name")).toHaveValue("field-staging")
+  await page.keyboard.press("Escape")
+
+  // Sync strip: missing decoy-trap -> Create creates it on ws-ops-01.
+  await syncStrip.locator("span").filter({ hasText: "decoy-trap" }).getByRole("button", { name: "Create" }).click()
+  await expect(syncStrip.locator("span").filter({ hasText: "decoy-trap" })).toHaveCount(0)
+
+  // Prefix navigation: telemetry/ -> capture-01.parquet HEAD sheet.
+  const objectList = isMobile(page) ? page.getByRole("list", { name: "S3 objects" }) : page.locator("table")
+  await objectList.getByRole("button", { name: /telemetry\// }).click()
+  await expect(objectList.getByText("capture-01.parquet")).toBeVisible()
+  await objectList.getByRole("button", { name: /^Open .*capture-01\.parquet/ }).click()
+  const objSheet = page.locator("[data-slot=sheet-content]")
+  await expect(objSheet).toContainText("application/vnd.apache.parquet")
+  await expect(objSheet).toContainText("ML-KEM-1024/ML-DSA-87")
+  await page.keyboard.press("Escape")
+
+  // Return to root prefix and upload a > 150 KB application/json file (proving BFF bypasses MAX_BODY = 100_000).
+  await page.getByRole("navigation", { name: "Object prefix path" }).getByRole("button", { name: "/" }).click()
+  const largePayload = JSON.stringify({ pad: "x".repeat(160_000) })
+  const uploadInput = page.locator("input[type='file']")
+  const putDone = page.waitForResponse(
+    (r) => r.request().method() === "PUT" && r.url().includes("/data/s3/sessions/") && r.url().includes("large-upload.json"),
+  )
+  await uploadInput.setInputFiles({
+    name: "large-upload.json",
+    mimeType: "application/json",
+    buffer: Buffer.from(largePayload, "utf8"),
+  })
+  const putResp = await putDone
+  expect(putResp.status()).toBe(200)
+  await expect(objectList.getByText("large-upload.json")).toBeVisible()
+
+  // Delete object with ConsequenceList confirmation.
+  if (isMobile(page)) {
+    await objectList.getByRole("button", { name: /large-upload\.json/ }).click()
+    await page.locator("[data-slot=sheet-content]").getByRole("button", { name: "Delete object" }).click()
+  } else {
+    await objectList.getByRole("button", { name: "Delete large-upload.json" }).click()
+  }
+  const delDialog = dialog(page, "Delete large-upload.json?")
+  await expect(delDialog).toContainText("Writes and replicates a signed tombstone")
+  await delDialog.getByRole("button", { name: "Delete object" }).click()
+  await expect(delDialog).toBeHidden()
+  await expect(objectList.getByText("large-upload.json")).toHaveCount(0)
+
+  // Switch to ws-ops-02 (no saved key), connect via ConnectNodeS3Dialog with opt-in seal, then clear saved key.
+  await page.getByLabel("Node", { exact: true }).selectOption({ label: "ws-ops-02" })
+  await expect(page.getByRole("button", { name: "Connect with S3 key" }).first()).toBeVisible()
+  await page.getByRole("button", { name: "Connect with S3 key" }).first().click()
+  const conn = dialog(page, "Connect to ws-ops-02 S3 gateway")
+  await conn.getByLabel("Access key ID").fill("VN00TESTKEY1234567890")
+  await conn.getByLabel("Secret access key").fill("test-secret-do-not-echo")
+  await conn.getByRole("checkbox", { name: "Save sealed S3 key on this storage node" }).check()
+  await conn.getByRole("button", { name: "Connect and save" }).click()
+  await expect(conn).toBeHidden()
+  await expect(page.getByText("Connected", { exact: true })).toBeVisible()
+
+  await page.getByRole("button", { name: "Manage key" }).click()
+  const manage = dialog(page, "Connect to ws-ops-02 S3 gateway")
+  await manage.getByRole("button", { name: "Clear saved key" }).click()
+  await expect(manage).toContainText("Deletes the sealed S3 keypair stored for ws-ops-02 in Postgres.")
+  await manage.getByRole("button", { name: "Clear saved key" }).click()
+})
+
+test("auditor sees read-only views with redacted taints and no write controls", async ({ page }) => {
   await asRole(page, "auditor")
   await page.goto("/data/buckets?realm=office")
   await expect(page.getByRole("button", { name: "Register bucket" })).toHaveCount(0)
+  await expect(page.getByRole("tab", { name: "S3 explorer" })).toBeVisible()
   await page.getByRole("button", { name: /^Open classified-intel\b/ }).click()
   const sheet = page.locator("[data-slot=sheet-content]")
-  await sheet.getByRole("tab", { name: "Access rules" }).click()
+  await sheet.getByRole("tab", { name: "Access policy" }).click()
   await expect(sheet).toContainText("Compartment (taint) selectors are redacted")
-  await expect(sheet.getByRole("button", { name: "Save ACL policy" })).toHaveCount(0)
+  await expect(sheet.getByRole("button", { name: /Edit policy|Save policy|Publish policy/ })).toHaveCount(0)
 })
 
-test("activity log filters operations and scopes guardian-user to owned nodes", async ({ page }) => {
-  await page.goto("/data/audit")
-  await expect(page.getByRole("heading", { level: 1, name: "Activity", exact: true })).toBeVisible()
-  await page.getByLabel("Filter by operation").selectOption("CANARY_HIT")
-  const log = isMobile(page) ? page.getByRole("list", { name: "Data activity" }) : page.locator("table")
-  await expect(log.getByText("canary/keys-export-2026.tar")).toBeVisible()
-  await log.getByText("canary/keys-export-2026.tar").click()
-  await expect(page.locator("[data-slot=sheet-content]")).toContainText("ML-KEM-1024/ML-DSA-87")
-  await page.keyboard.press("Escape")
-
-  // User lands on /data/audit and does not see m.hale's bench-1 or gateway-2 ops.
+test("user role is redirected from /data to /data/audit and refused 403 on S3 credentials and sessions", async ({ page }) => {
+  expectRefusal(page, 403)
   await asRole(page, "user")
   await page.goto("/data")
   await expect(page).toHaveURL(/\/data\/audit$/)
   await expect(page.getByText("Data operations involving nodes you own.")).toBeVisible()
   await expect(page.getByText("lab-scratch")).toHaveCount(0)
   await expect(page.getByText("field-telemetry")).toHaveCount(0)
+
+  const credStatus = await page.evaluate(async () => {
+    const r = await fetch("/api/guardian/realms/office/data/nodes/n-ws-ops-01/s3-credentials", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ accessKeyId: "VN123", secretAccessKey: "sec" }),
+    })
+    return r.status
+  })
+  expect(credStatus).toBe(403)
+
+  const sessStatus = await page.evaluate(async () => {
+    const r = await fetch("/api/guardian/realms/office/data/s3/sessions", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ nodeId: "n-ws-ops-01" }),
+    })
+    return r.status
+  })
+  expect(sessStatus).toBe(403)
+})
+
+test("activity log filters by op, nodeId, callerAnchorId, and exposes Export CSV link", async ({ page }) => {
+  await page.goto("/data/audit")
+  await expect(page.getByRole("heading", { level: 1, name: "Activity", exact: true })).toBeVisible()
+  const exportLink = page.getByRole("link", { name: "Export CSV" })
+  await expect(exportLink).toBeVisible()
+  await expect(exportLink).toHaveAttribute("href", /^\/api\/guardian\/data\/audit\.csv/)
+
+  await page.getByLabel("Filter by storage node").selectOption({ label: "ws-ops-01" })
+  await expect(exportLink).toHaveAttribute("href", /nodeId=/)
+  await page.getByLabel("Filter by caller").selectOption({ label: "ws-ops-02" })
+  await expect(exportLink).toHaveAttribute("href", /callerAnchorId=/)
+  await page.getByRole("button", { name: "Clear filters" }).first().click()
+
+  await page.getByLabel("Filter by operation").selectOption("CANARY_HIT")
+  const log = isMobile(page) ? page.getByRole("list", { name: "Data activity" }) : page.locator("table")
+  await expect(log.getByText("canary/keys-export-2026.tar")).toBeVisible()
+  await log.getByText("canary/keys-export-2026.tar").click()
+  await expect(page.locator("[data-slot=sheet-content]")).toContainText("ML-KEM-1024/ML-DSA-87")
 })
 
 test("missing data capability shows disabled section page while keeping Data visible", async ({ page }) => {
@@ -158,7 +433,7 @@ test("data audit bucket filter submits on Enter, Refresh fires one request, and 
   await page.waitForTimeout(200)
   expect(bucketRequests).toBe(0)
   const submitted = page.waitForRequest(
-    (r) => new URL(r.url()).pathname === "/api/guardian/data/audit" && new URL(r.url()).searchParams.get("bucket") === "classified-intel"
+    (r) => new URL(r.url()).pathname === "/api/guardian/data/audit" && new URL(r.url()).searchParams.get("bucket") === "classified-intel",
   )
   await bucketInput.press("Enter")
   await submitted
@@ -212,7 +487,7 @@ test("data audit bucket filter submits on Enter, Refresh fires one request, and 
   const auditList = isMobile(page) ? page.getByRole("list", { name: "Data activity" }) : page.locator("table")
   await expect(auditList.getByText("page-1-obj.bin")).toBeVisible()
   const page2Resp = page.waitForResponse(
-    (r) => new URL(r.url()).pathname === "/api/guardian/data/audit" && new URL(r.url()).searchParams.get("cursor") === "cursor-page-2"
+    (r) => new URL(r.url()).pathname === "/api/guardian/data/audit" && new URL(r.url()).searchParams.get("cursor") === "cursor-page-2",
   )
   await page.getByRole("button", { name: "Load older" }).click()
   await page2Resp
@@ -224,7 +499,7 @@ test("data audit bucket filter submits on Enter, Refresh fires one request, and 
   }
   page.on("request", onPostCursor)
   const postRefreshResp = page.waitForResponse(
-    (r) => new URL(r.url()).pathname === "/api/guardian/data/audit" && !new URL(r.url()).searchParams.has("cursor")
+    (r) => new URL(r.url()).pathname === "/api/guardian/data/audit" && !new URL(r.url()).searchParams.has("cursor"),
   )
   await page.getByRole("button", { name: "Refresh data activity" }).click()
   await postRefreshResp
@@ -261,7 +536,7 @@ test("data audit bucket filter submits on Enter, Refresh fires one request, and 
   await expect(freezesList.getByText("Hold field 10")).toHaveCount(0)
 })
 
-test("bucket edit failure announces error with role=alert", async ({ page }) => {
+test("bucket description InlineEdit failure announces error with role=alert", async ({ page }) => {
   expectRefusal(page, 400)
   await page.route(/\/api\/guardian\/realms\/office\/data\/buckets\/[^/]+$/, async (route) => {
     if (route.request().method() !== "PUT") {
@@ -273,7 +548,9 @@ test("bucket edit failure announces error with role=alert", async ({ page }) => 
   await page.goto("/data/buckets?realm=office")
   await page.getByRole("button", { name: /^Open classified-intel\b/ }).click()
   const sheet = page.locator("[data-slot=sheet-content]")
-  await sheet.getByRole("button", { name: "Edit details" }).click()
-  await sheet.getByRole("button", { name: "Save" }).click()
+  await sheet.getByRole("button", { name: "Edit description" }).click()
+  const form = sheet.getByRole("form", { name: "Edit description" })
+  await form.getByLabel("Description").fill("Updated bucket description")
+  await form.getByRole("button", { name: "Save" }).click()
   await expect(sheet.getByRole("alert")).toContainText("Bucket update refused")
 })

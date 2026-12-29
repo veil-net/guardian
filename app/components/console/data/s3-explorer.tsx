@@ -197,6 +197,7 @@ export function S3ExplorerPanel({
         setSession(null)
         setPrefix("")
         setSelectedKey(null)
+        setDeletingKey(null)
       },
     })
   }
@@ -244,6 +245,7 @@ export function S3ExplorerPanel({
                 setSession(null)
                 setPrefix("")
                 setSelectedKey(null)
+                setDeletingKey(null)
                 autoTriedNodeRef.current = null
               }}
             >
@@ -401,6 +403,7 @@ export function S3ExplorerPanel({
                     setBucket(e.target.value)
                     setPrefix("")
                     setSelectedKey(null)
+                    setDeletingKey(null)
                   }}
                 >
                   {physicalBuckets.map((b) => (
@@ -618,6 +621,8 @@ export function S3ExplorerPanel({
           }}
           onCleared={() => {
             setSession(null)
+            setSelectedKey(null)
+            setDeletingKey(null)
             setConnectOpen(false)
           }}
           onClose={() => setConnectOpen(false)}
