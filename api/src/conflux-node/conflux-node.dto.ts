@@ -91,10 +91,10 @@ export function validateDataMaxSize(raw: string): string | null {
     return 'dataMaxSize overflows uint64.';
   }
   const unit = m[2].toLowerCase();
-  const mult = BYTE_SIZE_MULTIPLIERS[unit];
-  if (mult === undefined) {
+  if (!Object.hasOwn(BYTE_SIZE_MULTIPLIERS, unit)) {
     return `Unknown byte size unit "${m[2]}" (want B, KB, MB, GB, TB, PB, KiB, MiB, GiB, TiB, or PiB).`;
   }
+  const mult = BYTE_SIZE_MULTIPLIERS[unit];
   const total = num * mult;
   if (total === 0n) {
     return 'dataMaxSize must be greater than zero.';
