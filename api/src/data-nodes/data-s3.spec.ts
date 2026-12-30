@@ -1752,7 +1752,7 @@ describe('DataS3Controller + DataS3Service + s3ObjectStreamBody', () => {
         },
         end: (chunk?: Buffer) => {
           if (chunk) received.push(Buffer.from(chunk));
-          resObj.writableEnded = true;
+          (resObj as { writableEnded: boolean }).writableEnded = true;
           resObj.emit('finish');
           resObj.emit('close');
           return resObj;
@@ -2087,7 +2087,7 @@ describe('DataS3Controller + DataS3Service + s3ObjectStreamBody', () => {
         },
         write: () => true,
         end: () => {
-          resObj.writableEnded = true;
+          (resObj as { writableEnded: boolean }).writableEnded = true;
           return resObj;
         },
         destroy: jest.fn(() => {
@@ -2421,14 +2421,13 @@ describe('DataS3Controller + DataS3Service + s3ObjectStreamBody', () => {
     const nowSpy = jest.spyOn(Date, 'now').mockReturnValue(start);
     const actor = { subject: 'admin-sub', username: 'admin', sourceAddr: null };
     const origBufferFrom = Buffer.from.bind(Buffer) as (
-      value: string,
-      encoding?: BufferEncoding,
-    ) => Buffer;
-    const capturedEphBufs: Buffer[] = [];
+      ...args: unknown[]
+    ) => Buffer<ArrayBuffer>;
+    const capturedEphBufs: Buffer<ArrayBuffer>[] = [];
     const fromSpy = jest
       .spyOn(Buffer, 'from')
       .mockImplementation((...args: unknown[]) => {
-        const out = (origBufferFrom as (...a: unknown[]) => Buffer)(...args);
+        const out = origBufferFrom(...args);
         if (args[0] === EPH_SECRET_KEY && args[1] === 'utf8') {
           capturedEphBufs.push(out);
         }
