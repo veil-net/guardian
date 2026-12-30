@@ -123,7 +123,6 @@ export function S3ExplorerPanel({
   const mountedRef = React.useRef(true)
   const activeNodeIdRef = React.useRef("")
   const sessionRef = React.useRef<ApiDataS3Session | null>(null)
-  const realmIdRef = React.useRef(realmId)
   const fileRef = React.useRef<HTMLInputElement>(null)
 
   const selectedNode =
@@ -140,6 +139,8 @@ export function S3ExplorerPanel({
     setPrefix("")
     setSelectedKey(null)
     setDeletingKey(null)
+    setConnectOpen(false)
+    setAutoError("")
   }
   const activeSession = session && session.nodeId === selectedNodeId ? session : null
   const openSession = useOpenS3Session(realmId)
@@ -150,7 +151,6 @@ export function S3ExplorerPanel({
   React.useEffect(() => {
     activeNodeIdRef.current = selectedNode?.id ?? ""
     sessionRef.current = session
-    realmIdRef.current = realmId
   })
 
   // Close any active S3 session when the explorer unmounts (tab switch / realm switch / navigation).
@@ -161,7 +161,7 @@ export function S3ExplorerPanel({
       const current = sessionRef.current
       if (current) {
         sessionRef.current = null
-        closeS3SessionKeepalive(realmIdRef.current, current.sessionId)
+        closeS3SessionKeepalive(current.realmId, current.sessionId)
       }
     }
   }, [])
@@ -172,18 +172,12 @@ export function S3ExplorerPanel({
       void openMutateAsync({ nodeId: targetNodeId }).then(
         (next) => {
           if (!mountedRef.current || openSeqRef.current !== seq || activeNodeIdRef.current !== targetNodeId) {
-            closeS3SessionKeepalive(realmIdRef.current, next.sessionId)
+            closeS3SessionKeepalive(next.realmId, next.sessionId)
             return
           }
           const prev = sessionRef.current
           if (prev && prev.sessionId !== next.sessionId) {
-            closeS3SessionKeepalive(realmIdRef.current, prev.sessionId)
-          }
-          if (prev && prev.nodeId !== next.nodeId) {
-            setBucket("")
-            setPrefix("")
-            setSelectedKey(null)
-            setDeletingKey(null)
+            closeS3SessionKeepalive(prev.realmId, prev.sessionId)
           }
           sessionRef.current = next
           setAutoError("")
@@ -193,16 +187,6 @@ export function S3ExplorerPanel({
           if (!mountedRef.current || openSeqRef.current !== seq || activeNodeIdRef.current !== targetNodeId) {
             return
           }
-          const prev = sessionRef.current
-          if (prev && prev.nodeId !== targetNodeId) {
-            closeS3SessionKeepalive(realmIdRef.current, prev.sessionId)
-            sessionRef.current = null
-            setSession(null)
-            setBucket("")
-            setPrefix("")
-            setSelectedKey(null)
-            setDeletingKey(null)
-          }
           setAutoError(err instanceof Error ? err.message : String(err))
         }
       )
@@ -210,20 +194,19 @@ export function S3ExplorerPanel({
     [openMutateAsync]
   )
 
-  // Close a displaced session when the replacement node will not auto-connect.
+  // Close any displaced session whose node is no longer selected.
   React.useEffect(() => {
     if (!session || session.nodeId === selectedNode?.id) return
-    if (!selectedNode || !canWrite || !selectedNode.hasSavedS3Credentials) {
-      if (sessionRef.current?.sessionId === session.sessionId) {
-        sessionRef.current = null
-        closeS3SessionKeepalive(realmIdRef.current, session.sessionId)
-      }
-      queueMicrotask(() => {
-        if (!mountedRef.current) return
-        setSession((cur) => (cur?.sessionId === session.sessionId ? null : cur))
-      })
+    openSeqRef.current += 1
+    if (sessionRef.current?.sessionId === session.sessionId) {
+      sessionRef.current = null
+      closeS3SessionKeepalive(session.realmId, session.sessionId)
     }
-  }, [session, selectedNode, canWrite])
+    queueMicrotask(() => {
+      if (!mountedRef.current) return
+      setSession((cur) => (cur?.sessionId === session.sessionId ? null : cur))
+    })
+  }, [session, selectedNode?.id])
 
   // Auto-connect once when a node with saved sealed S3 credentials is selected.
   React.useEffect(() => {
@@ -283,7 +266,7 @@ export function S3ExplorerPanel({
     : resolveS3Endpoint(null, null, null)
 
   function handleDisconnect() {
-    if (!activeSession) return
+    if (!activeSession || sessionRef.current?.sessionId !== activeSession.sessionId) return
     const id = activeSession.sessionId
     openSeqRef.current += 1
     sessionRef.current = null
@@ -340,11 +323,6 @@ export function S3ExplorerPanel({
                 if (prev) closeMutate(prev.sessionId)
                 setPickedNodeId(e.target.value)
                 setSession(null)
-                setBucket("")
-                setPrefix("")
-                setSelectedKey(null)
-                setDeletingKey(null)
-                setAutoError("")
                 autoTriedNodeRef.current = null
               }}
             >
@@ -376,7 +354,12 @@ export function S3ExplorerPanel({
                     Manage key
                   </Button>
                 )}
-                <Button variant="ghost" size="sm" disabled={closePending} onClick={handleDisconnect}>
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  disabled={closePending && closeSession.variables === activeSession.sessionId}
+                  onClick={handleDisconnect}
+                >
                   <UnplugIcon data-icon="inline-start" />
                   Disconnect
                 </Button>
@@ -732,17 +715,18 @@ export function S3ExplorerPanel({
 
       {connectOpen && canWrite && selectedNode && (
         <ConnectNodeS3Dialog
+          key={selectedNode.id}
           realmId={realmId}
           node={selectedNode}
           onConnected={(next) => {
-            openSeqRef.current += 1
             if (!mountedRef.current || activeNodeIdRef.current !== next.nodeId) {
-              closeS3SessionKeepalive(realmIdRef.current, next.sessionId)
+              closeS3SessionKeepalive(next.realmId, next.sessionId)
               return
             }
+            openSeqRef.current += 1
             const prev = sessionRef.current
             if (prev && prev.sessionId !== next.sessionId) {
-              closeS3SessionKeepalive(realmIdRef.current, prev.sessionId)
+              closeS3SessionKeepalive(prev.realmId, prev.sessionId)
             }
             sessionRef.current = next
             setAutoError("")
@@ -759,7 +743,7 @@ export function S3ExplorerPanel({
             const prev = sessionRef.current
             if (prev) {
               sessionRef.current = null
-              closeS3SessionKeepalive(realmIdRef.current, prev.sessionId)
+              closeS3SessionKeepalive(prev.realmId, prev.sessionId)
             }
             setSession(null)
             setSelectedKey(null)
