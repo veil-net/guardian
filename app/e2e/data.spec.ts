@@ -1,6 +1,64 @@
-import { asRole, capabilitiesAs, chooseRealm, dialog, expect, expectRefusal, holdAnswers, isMobile, rail, tabBar, test } from "./fixtures"
+import { asRole, capabilitiesAs, chooseRealm, dialog, expect, expectRefusal, holdAnswers, isMobile, rail, tabBar, test, toast } from "./fixtures"
 
 const products = (page: import("@playwright/test").Page) => (isMobile(page) ? tabBar(page) : rail(page))
+
+type ClusterNodeMock = {
+  id: string
+  name: string
+  hasSavedS3Credentials: boolean
+  dataS3AccessKeyId: string | null
+}
+
+async function installClusterRetargetMock(page: import("@playwright/test").Page) {
+  let savedCluster: { nodes: ClusterNodeMock[] } | null = null
+  const state = {
+    removeNodeA: false,
+    removeNodeB: false,
+    nodeAHasKey: undefined as boolean | undefined,
+    nodeBHasKey: undefined as boolean | undefined,
+    nodeBKeyId: "VNWS02KEY0002",
+    holdNext: false,
+    clusterGate: Promise.resolve(),
+    releaseCluster: () => {},
+    holdCluster() {
+      this.holdNext = true
+      this.clusterGate = new Promise<void>((resolve) => {
+        this.releaseCluster = resolve
+      })
+    },
+  }
+  await page.route("**/api/guardian/realms/office/data/cluster*", async (route) => {
+    if (!savedCluster) {
+      const resp = await route.fetch()
+      savedCluster = (await resp.json()) as { nodes: ClusterNodeMock[] }
+    }
+    if (state.holdNext) {
+      state.holdNext = false
+      await state.clusterGate
+    }
+    return route.fulfill({
+      json: {
+        ...savedCluster,
+        nodes: savedCluster.nodes
+          .filter((n) => (!state.removeNodeA || n.id !== "n-ws-ops-01") && (!state.removeNodeB || n.id !== "n-ws-ops-02"))
+          .map((n) => {
+            if (n.id === "n-ws-ops-01" && state.nodeAHasKey !== undefined) {
+              return { ...n, hasSavedS3Credentials: state.nodeAHasKey }
+            }
+            if (n.id === "n-ws-ops-02" && state.nodeBHasKey !== undefined) {
+              return {
+                ...n,
+                hasSavedS3Credentials: state.nodeBHasKey,
+                dataS3AccessKeyId: state.nodeBHasKey ? state.nodeBKeyId : null,
+              }
+            }
+            return n
+          }),
+      },
+    })
+  })
+  return state
+}
 
 test("data overview shows dual-stack endpoints, quota hints, Key saved badge, inline edits, and Host commands", async ({ page }) => {
   await page.goto("/data")
@@ -647,6 +705,9 @@ test("S3 Explorer invalidates cached HEAD metadata after overwriting an object",
   await expect(page.getByText("Connected", { exact: true })).toBeVisible()
   const objectList = isMobile(page) ? page.getByRole("list", { name: "S3 objects" }) : page.locator("table")
   const uploadInput = page.locator("input[type='file']")
+  const waitForToastsGone = async () => {
+    await expect(page.locator("[data-slot=toast]")).toHaveCount(0, { timeout: 10_000 })
+  }
 
   // Upload v1 (200 bytes) and open its HEAD sheet to populate the cache.
   await expect(page.getByRole("button", { name: "Upload object" })).toBeEnabled()
@@ -658,7 +719,13 @@ test("S3 Explorer invalidates cached HEAD metadata after overwriting an object",
   })
   expect((await put1).status()).toBe(200)
   await expect(objectList.getByText("overwrite.txt")).toBeVisible()
-  await objectList.getByRole("button", { name: /^Open .*overwrite\.txt/ }).click()
+  if (isMobile(page)) {
+    await expect(toast(page, "Uploaded overwrite.txt")).toBeVisible()
+    await waitForToastsGone()
+  }
+  const openBtn1 = objectList.getByRole("button", { name: /^Open .*overwrite\.txt/ })
+  await openBtn1.scrollIntoViewIfNeeded()
+  await openBtn1.click()
   const objSheet = page.locator("[data-slot=sheet-content]")
   await expect(objSheet).toContainText("200 B")
   await page.keyboard.press("Escape")
@@ -673,7 +740,13 @@ test("S3 Explorer invalidates cached HEAD metadata after overwriting an object",
   })
   expect((await put2).status()).toBe(200)
   await expect(objectList.getByText("4.0 KB")).toBeVisible()
-  await objectList.getByRole("button", { name: /^Open .*overwrite\.txt/ }).click()
+  if (isMobile(page)) {
+    await expect(toast(page, "Uploaded overwrite.txt")).toBeVisible()
+    await waitForToastsGone()
+  }
+  const openBtn2 = objectList.getByRole("button", { name: /^Open .*overwrite\.txt/ })
+  await openBtn2.scrollIntoViewIfNeeded()
+  await openBtn2.click()
   await expect(objSheet).toContainText("4.0 KB")
 })
 
@@ -1337,42 +1410,13 @@ test("ConnectNodeS3Dialog closes session on mid-open cancel and DataOverview Man
 
 test("S3ExplorerPanel closes displaced session on node removal refetch and closes active session on key clear", async ({ page }) => {
   await asRole(page, "admin")
-  let removeNodeA = false
+  const cluster = await installClusterRetargetMock(page)
+  cluster.nodeBHasKey = true
   let postCount = 0
-  let savedCluster: {
-    nodes: Array<{
-      id: string
-      name: string
-      hasSavedS3Credentials: boolean
-      dataS3AccessKeyId: string | null
-    }>
-  } | null = null
   await page.route("**/api/guardian/realms/office/data/s3/sessions/*", (route) => {
     if (route.request().method() !== "DELETE") return route.continue()
     const sid = route.request().url().split("/").pop() ?? ""
     return route.fulfill({ json: { sessionId: sid, closed: true } })
-  })
-  await page.route("**/api/guardian/realms/office/data/cluster*", async (route) => {
-    if (!savedCluster) {
-      const resp = await route.fetch()
-      savedCluster = (await resp.json()) as typeof savedCluster
-    }
-    if (!removeNodeA) {
-      await route.fulfill({ json: savedCluster })
-      return
-    }
-    await route.fulfill({
-      json: {
-        ...savedCluster,
-        nodes: savedCluster!.nodes
-          .filter((n) => n.id !== "n-ws-ops-01")
-          .map((n) =>
-            n.id === "n-ws-ops-02"
-              ? { ...n, hasSavedS3Credentials: true, dataS3AccessKeyId: "VNWS02KEY0002" }
-              : n,
-          ),
-      },
-    })
   })
   await page.route("**/api/guardian/realms/office/data/s3/sessions", (route) => {
     if (route.request().method() !== "POST") return route.continue()
@@ -1402,7 +1446,7 @@ test("S3ExplorerPanel closes displaced session on node removal refetch and close
   await expect(page.getByText(/VNNODEAKEY/)).toBeVisible()
 
   // Trigger a cluster refetch (via save: true invalidation) removing node A while node B has a saved key.
-  removeNodeA = true
+  cluster.removeNodeA = true
   const delDisplacedA = page.waitForRequest(
     (r) => r.method() === "DELETE" && r.url().includes("/s3/sessions/sess-node-a-2"),
     { timeout: 5_000 },
@@ -1471,16 +1515,18 @@ test("S3ExplorerPanel handleDisconnect sends a single DELETE on unmount and pres
   // (a) Held DELETE on Disconnect + tab switch/unmount sends exactly 1 DELETE.
   await page.goto("/data/buckets?realm=office&tab=explorer")
   await expect(page.getByText("Connected", { exact: true })).toBeVisible()
+  const del1Resp = page.waitForResponse((r) => r.request().method() === "DELETE" && r.url().includes("/s3/sessions/sess-disc-1"))
   const del1Started = page.waitForRequest((r) => r.method() === "DELETE" && r.url().includes("/s3/sessions/sess-disc-1"))
   await page.getByRole("button", { name: "Disconnect" }).click()
   await del1Started
   await page.getByRole("tab", { name: "Buckets" }).click()
   await expect(page.getByRole("tab", { name: "Buckets" })).toHaveAttribute("aria-selected", "true")
   releaseDel1()
-  await page.waitForTimeout(150)
+  await del1Resp
+  await page.evaluate(() => new Promise((r) => setTimeout(r, 0)))
   expect(deletedIds.filter((id) => id === "sess-disc-1")).toHaveLength(1)
 
-  // (b) Held DELETE S1 + reconnect S2 -> S2 stays Connected after DELETE S1 settles and closes on unmount.
+  // (b) Held DELETE S1 + reconnect S2 -> Disconnect stays enabled for S2, S2 stays Connected after DELETE S1 settles, and clicking Disconnect sends DELETE S2.
   deletedIds.length = 0
   postCount = 0
   let releaseDelS1!: () => void
@@ -1501,6 +1547,7 @@ test("S3ExplorerPanel handleDisconnect sends a single DELETE on unmount and pres
 
   await page.goto("/data/buckets?realm=office&tab=explorer")
   await expect(page.getByText("Connected", { exact: true })).toBeVisible()
+  const delS1Resp = page.waitForResponse((r) => r.request().method() === "DELETE" && r.url().includes("/s3/sessions/sess-disc-1"))
   const delS1Req = page.waitForRequest((r) => r.method() === "DELETE" && r.url().includes("/s3/sessions/sess-disc-1"))
   await page.getByRole("button", { name: "Disconnect" }).click()
   await delS1Req
@@ -1510,60 +1557,25 @@ test("S3ExplorerPanel handleDisconnect sends a single DELETE on unmount and pres
   await reconnectDlg.getByLabel("Secret access key").fill("disc-secret-key-0123456789")
   await reconnectDlg.getByRole("button", { name: /Connect/ }).click()
   await expect(reconnectDlg).toBeHidden()
-  await expect(page.getByText(/VNDISCKEY0/)).toBeVisible()
+  await expect(page.getByText(/Y0002/)).toBeVisible()
+  await expect(page.getByRole("button", { name: "Disconnect" })).toBeEnabled()
 
   releaseDelS1()
-  await page.waitForTimeout(150)
+  await delS1Resp
+  await page.evaluate(() => new Promise((r) => setTimeout(r, 0)))
   await expect(page.getByText("Connected", { exact: true })).toBeVisible()
+  await expect(page.getByText(/Y0002/)).toBeVisible()
 
   const delS2Req = page.waitForRequest((r) => r.method() === "DELETE" && r.url().includes("/s3/sessions/sess-disc-2"), { timeout: 5_000 })
-  await page.getByRole("tab", { name: "Buckets" }).click()
+  await page.getByRole("button", { name: "Disconnect" }).click()
   await delS2Req
 })
 
 test("S3ExplorerPanel cross-node retargeting resets selection and closes open object dialogs", async ({ page }) => {
   await asRole(page, "admin")
-  let removeNodeA = false
-  let holdNextCluster = false
-  let releaseCluster!: () => void
-  const clusterGate = new Promise<void>((resolve) => {
-    releaseCluster = resolve
-  })
+  const cluster = await installClusterRetargetMock(page)
+  cluster.nodeBHasKey = true
   let postCount = 0
-  let savedCluster: {
-    nodes: Array<{
-      id: string
-      name: string
-      hasSavedS3Credentials: boolean
-      dataS3AccessKeyId: string | null
-    }>
-  } | null = null
-
-  await page.route("**/api/guardian/realms/office/data/cluster*", async (route) => {
-    if (!savedCluster) {
-      const resp = await route.fetch()
-      savedCluster = (await resp.json()) as typeof savedCluster
-    }
-    if (holdNextCluster) {
-      holdNextCluster = false
-      await clusterGate
-    }
-    if (!removeNodeA) {
-      return route.fulfill({ json: savedCluster })
-    }
-    return route.fulfill({
-      json: {
-        ...savedCluster,
-        nodes: savedCluster!.nodes
-          .filter((n) => n.id !== "n-ws-ops-01")
-          .map((n) =>
-            n.id === "n-ws-ops-02"
-              ? { ...n, hasSavedS3Credentials: true, dataS3AccessKeyId: "VNWS02KEY0002" }
-              : n,
-          ),
-      },
-    })
-  })
   await page.route("**/api/guardian/realms/office/data/s3/sessions", (route) => {
     if (route.request().method() !== "POST") return route.continue()
     postCount += 1
@@ -1635,8 +1647,8 @@ test("S3ExplorerPanel cross-node retargeting resets selection and closes open ob
   await expect(page.getByText("Connected", { exact: true })).toBeVisible()
 
   // Trigger a held cluster refetch via save: true while we select bucket-a-2, navigate into sub/, and open S3ObjectSheet.
-  removeNodeA = true
-  holdNextCluster = true
+  cluster.removeNodeA = true
+  cluster.holdCluster()
   await page.getByRole("button", { name: "Manage key" }).click()
   const saveDlg = dialog(page, "Connect to ws-ops-01 S3 gateway")
   await saveDlg.getByLabel("Access key ID").fill("VNNODEAKEY001")
@@ -1653,7 +1665,7 @@ test("S3ExplorerPanel cross-node retargeting resets selection and closes open ob
   await expect(sheet).toBeVisible()
 
   const delA = page.waitForRequest((r) => r.method() === "DELETE" && r.url().includes("/s3/sessions/sess-retarget-a-2"), { timeout: 5_000 })
-  releaseCluster()
+  cluster.releaseCluster()
   await delA
   await expect(page.getByText(/VNWS02KEY0/)).toBeVisible()
   await expect(sheet).toBeHidden()
@@ -1664,45 +1676,8 @@ test("S3ExplorerPanel cross-node retargeting resets selection and closes open ob
 test("S3ExplorerPanel closes displaced session when replacement lacks saved key or auto-connect returns 502", async ({ page }) => {
   await asRole(page, "admin")
   expectRefusal(page, 502)
-  let removeNodeA = false
-  let nodeBHasKey = false
-  let holdCluster = false
-  let releaseCluster!: () => void
-  let clusterGate = new Promise<void>((resolve) => {
-    releaseCluster = resolve
-  })
-  let savedCluster: {
-    nodes: Array<{
-      id: string
-      name: string
-      hasSavedS3Credentials: boolean
-      dataS3AccessKeyId: string | null
-    }>
-  } | null = null
-
-  await page.route("**/api/guardian/realms/office/data/cluster*", async (route) => {
-    if (!savedCluster) {
-      const resp = await route.fetch()
-      savedCluster = (await resp.json()) as typeof savedCluster
-    }
-    if (holdCluster) {
-      holdCluster = false
-      await clusterGate
-    }
-    if (!removeNodeA) return route.fulfill({ json: savedCluster })
-    return route.fulfill({
-      json: {
-        ...savedCluster,
-        nodes: savedCluster!.nodes
-          .filter((n) => n.id !== "n-ws-ops-01")
-          .map((n) =>
-            n.id === "n-ws-ops-02"
-              ? { ...n, hasSavedS3Credentials: nodeBHasKey, dataS3AccessKeyId: nodeBHasKey ? "VNWS02KEY0002" : null }
-              : n,
-          ),
-      },
-    })
-  })
+  const cluster = await installClusterRetargetMock(page)
+  cluster.nodeBHasKey = false
   await page.route("**/api/guardian/realms/office/data/s3/sessions", (route) => {
     if (route.request().method() !== "POST") return route.continue()
     const body = route.request().postDataJSON() as { nodeId: string }
@@ -1735,9 +1710,9 @@ test("S3ExplorerPanel closes displaced session when replacement lacks saved key 
   // Case 1: replacement node B lacks saved key -> displaced session closes and Connected disappears.
   await page.goto("/data/buckets?realm=office&tab=explorer")
   await expect(page.getByText("Connected", { exact: true })).toBeVisible()
-  removeNodeA = true
-  nodeBHasKey = false
-  holdCluster = true
+  cluster.removeNodeA = true
+  cluster.nodeBHasKey = false
+  cluster.holdCluster()
   await page.getByRole("button", { name: "Manage key" }).click()
   const saveDlg = dialog(page, "Connect to ws-ops-01 S3 gateway")
   await saveDlg.getByLabel("Access key ID").fill("VNDISPAKEY001")
@@ -1746,20 +1721,17 @@ test("S3ExplorerPanel closes displaced session when replacement lacks saved key 
   await saveDlg.getByRole("button", { name: "Connect and save" }).click()
   await expect(saveDlg).toBeHidden()
   const delDisp1 = page.waitForRequest((r) => r.method() === "DELETE" && r.url().includes("/s3/sessions/sess-disp-a"), { timeout: 5_000 })
-  releaseCluster()
+  cluster.releaseCluster()
   await delDisp1
   await expect(page.getByText("Connected", { exact: true })).toHaveCount(0)
 
   // Case 2: replacement node B has saved key, auto-connect returns 502 -> alert shown, Connected count 0.
-  removeNodeA = false
-  clusterGate = new Promise<void>((resolve) => {
-    releaseCluster = resolve
-  })
+  cluster.removeNodeA = false
   await page.goto("/data/buckets?realm=office&tab=explorer")
   await expect(page.getByText("Connected", { exact: true })).toBeVisible()
-  removeNodeA = true
-  nodeBHasKey = true
-  holdCluster = true
+  cluster.removeNodeA = true
+  cluster.nodeBHasKey = true
+  cluster.holdCluster()
   await page.getByRole("button", { name: "Manage key" }).click()
   const saveDlg2 = dialog(page, "Connect to ws-ops-01 S3 gateway")
   await saveDlg2.getByLabel("Access key ID").fill("VNDISPAKEY001")
@@ -1768,7 +1740,7 @@ test("S3ExplorerPanel closes displaced session when replacement lacks saved key 
   await saveDlg2.getByRole("button", { name: "Connect and save" }).click()
   await expect(saveDlg2).toBeHidden()
   const delDisp2 = page.waitForRequest((r) => r.method() === "DELETE" && r.url().includes("/s3/sessions/sess-disp-a"), { timeout: 5_000 })
-  releaseCluster()
+  cluster.releaseCluster()
   await delDisp2
   await expect(page.locator('[role="alert"]:not(#__next-route-announcer__)')).toContainText("Node B bridge offline")
   await expect(page.getByText("Connected", { exact: true })).toHaveCount(0)
@@ -1788,12 +1760,14 @@ test("S3ExplorerPanel ignores stale node-A rejection on node B and closes stale 
     await rejectAGate
     return route.fulfill({ status: 502, json: { statusCode: 502, message: "Stale node A error" } })
   })
+  const postAResp = page.waitForResponse((r) => r.request().method() === "POST" && r.url().includes("/realms/office/data/s3/sessions"))
   const postA = page.waitForRequest((r) => r.method() === "POST" && r.url().includes("/realms/office/data/s3/sessions"))
   await page.goto("/data/buckets?realm=office&tab=explorer")
   await postA
   await page.getByLabel("Node", { exact: true }).selectOption({ label: "ws-ops-02" })
   releaseRejectA()
-  await page.waitForTimeout(150)
+  await postAResp
+  await page.evaluate(() => new Promise((r) => setTimeout(r, 0)))
   await expect(page.locator('[role="alert"]:not(#__next-route-announcer__)')).toHaveCount(0)
 
   // (b) onCleared while POST /s3/sessions is in flight closes the stale session and never renders Connected.
@@ -1838,6 +1812,317 @@ test("S3ExplorerPanel ignores stale node-A rejection on node B and closes stale 
   )
   releaseStaleOpen()
   await delStale
+  await expect(page.getByText("Connected", { exact: true })).toHaveCount(0)
+})
+
+test("S3ExplorerPanel closes ConnectNodeS3Dialog and DeleteS3ObjectDialog and clears autoError on cross-node retargeting", async ({ page }) => {
+  await asRole(page, "admin")
+  expectRefusal(page, 502)
+  const cluster = await installClusterRetargetMock(page)
+  cluster.nodeBHasKey = false
+  let postCount = 0
+  let failNodeA = false
+  const nodeBRequests: string[] = []
+
+  await page.route("**/api/guardian/realms/office/data/s3/sessions", (route) => {
+    if (route.request().method() !== "POST") return route.continue()
+    const body = route.request().postDataJSON() as { nodeId: string }
+    if (body.nodeId === "n-ws-ops-02") nodeBRequests.push("POST:n-ws-ops-02")
+    postCount += 1
+    if (failNodeA && body.nodeId === "n-ws-ops-01") {
+      return route.fulfill({ status: 502, json: { statusCode: 502, message: "Node A auto-connect offline" } })
+    }
+    return route.fulfill({
+      status: 201,
+      json: {
+        sessionId: `sess-dlg-a-${postCount}`,
+        realmId: "office",
+        nodeId: body.nodeId,
+        anchorId: "anchor1dlga000000000000000000000000000000000000000",
+        targetAddr: "[fd32::1]:9000",
+        accessKeyId: "VNDLGAKEY0001",
+        expiresAt: "2026-12-30T00:00:00.000Z",
+        saved: true,
+      },
+    })
+  })
+  await page.route("**/api/guardian/realms/office/data/s3/sessions/*/buckets", (route) =>
+    route.fulfill({
+      json: [{ name: "bucket-a", creationDate: "2026-12-01T00:00:00.000Z", registered: false, bucketId: null }],
+    }),
+  )
+  await page.route("**/api/guardian/realms/office/data/s3/sessions/*/buckets/*/objects*", (route) =>
+    route.fulfill({
+      json: {
+        commonPrefixes: [],
+        contents: [{ key: "del-a.txt", size: 12, etag: '"e1"', lastModified: "2026-12-01T00:00:00.000Z" }],
+        isTruncated: false,
+      },
+    }),
+  )
+  await page.route("**/api/guardian/realms/office/data/s3/sessions/*/buckets/*/object/head*", (route) =>
+    route.fulfill({
+      json: {
+        bucket: "bucket-a",
+        key: "del-a.txt",
+        contentType: "text/plain",
+        contentLength: 12,
+        etag: '"e1"',
+        lastModified: "2026-12-01T00:00:00.000Z",
+        userMeta: {},
+      },
+    }),
+  )
+  await page.route("**/api/guardian/realms/office/data/s3/sessions/*", (route) => {
+    if (route.request().method() !== "DELETE") return route.continue()
+    const sid = route.request().url().split("/").pop() ?? ""
+    if (sid.includes("-b-")) nodeBRequests.push(`DELETE:${sid}`)
+    return route.fulfill({ json: { sessionId: sid, closed: true } })
+  })
+
+  // (a) ConnectNodeS3Dialog and DeleteS3ObjectDialog both close when refetch removes ws-ops-01.
+  await page.goto("/data/buckets?realm=office&tab=explorer")
+  await expect(page.getByText("Connected", { exact: true })).toBeVisible()
+
+  cluster.removeNodeA = true
+  cluster.holdCluster()
+  await page.getByRole("button", { name: "Manage key" }).click()
+  const saveDlg = dialog(page, "Connect to ws-ops-01 S3 gateway")
+  await saveDlg.getByLabel("Access key ID").fill("VNDLGAKEY0001")
+  await saveDlg.getByLabel("Secret access key").fill("dlg-a-secret-0123456789")
+  await saveDlg.getByRole("checkbox", { name: "Save sealed S3 key on this storage node" }).check()
+  await saveDlg.getByRole("button", { name: "Connect and save" }).click()
+  await expect(saveDlg).toBeHidden()
+
+  // Re-open ConnectNodeS3Dialog while cluster refetch is held.
+  await page.getByRole("button", { name: "Manage key" }).click()
+  const reopenedDlg = dialog(page, "Connect to ws-ops-01 S3 gateway")
+  await expect(reopenedDlg).toBeVisible()
+  const delDlgA = page.waitForRequest((r) => r.method() === "DELETE" && r.url().includes("/s3/sessions/sess-dlg-a-2"), { timeout: 5_000 })
+  cluster.releaseCluster()
+  await delDlgA
+  await expect(reopenedDlg).toBeHidden()
+  await expect(page.locator("[data-slot=dialog-content]")).toHaveCount(0)
+  await expect(page.getByText("Connected", { exact: true })).toHaveCount(0)
+  expect(nodeBRequests).toEqual([])
+
+  // DeleteS3ObjectDialog closes on cross-node retargeting.
+  cluster.removeNodeA = false
+  await page.goto("/data/buckets?realm=office&tab=explorer")
+  await expect(page.getByText("Connected", { exact: true })).toBeVisible()
+  cluster.removeNodeA = true
+  cluster.holdCluster()
+  await page.getByRole("button", { name: "Manage key" }).click()
+  const saveDlg2 = dialog(page, "Connect to ws-ops-01 S3 gateway")
+  await saveDlg2.getByLabel("Access key ID").fill("VNDLGAKEY0001")
+  await saveDlg2.getByLabel("Secret access key").fill("dlg-a-secret-0123456789")
+  await saveDlg2.getByRole("checkbox", { name: "Save sealed S3 key on this storage node" }).check()
+  await saveDlg2.getByRole("button", { name: "Connect and save" }).click()
+  await expect(saveDlg2).toBeHidden()
+
+  if (isMobile(page)) {
+    await page.getByRole("button", { name: /^Open .*del-a\.txt/ }).click()
+    await page.locator("[data-slot=sheet-content]").getByRole("button", { name: "Delete" }).click()
+  } else {
+    await page.getByRole("button", { name: "Delete del-a.txt" }).click()
+  }
+  const delObjDlg = dialog(page, "Delete del-a.txt?")
+  await expect(delObjDlg).toBeVisible()
+  const delDlgA2 = page.waitForRequest((r) => r.method() === "DELETE" && r.url().includes("/s3/sessions/sess-dlg-a-"), { timeout: 5_000 })
+  cluster.releaseCluster()
+  await delDlgA2
+  await expect(delObjDlg).toBeHidden()
+  await expect(page.getByText("Connected", { exact: true })).toHaveCount(0)
+
+  // (b) autoError from ws-ops-01 clears when Clear saved key triggers refetch retargeting to ws-ops-02 (no saved key).
+  cluster.removeNodeA = false
+  failNodeA = true
+  await page.goto("/data/buckets?realm=office&tab=explorer")
+  await expect(page.locator('[role="alert"]:not(#__next-route-announcer__)')).toContainText("Node A auto-connect offline")
+  cluster.removeNodeA = true
+  await page.getByRole("button", { name: "Connect with S3 key" }).first().click()
+  const clearDlg = dialog(page, "Connect to ws-ops-01 S3 gateway")
+  await clearDlg.getByRole("button", { name: "Clear saved key" }).click()
+  await clearDlg.getByRole("button", { name: "Clear saved key" }).click()
+  await expect(clearDlg).toBeHidden()
+  await expect(page.getByLabel("Node", { exact: true })).toHaveValue("n-ws-ops-02")
+  await expect(page.locator('[role="alert"]:not(#__next-route-announcer__)')).toHaveCount(0)
+})
+
+test("S3ExplorerPanel closes displaced session when retargeting to a saved-key node already in autoTriedNodeRef", async ({ page }) => {
+  await asRole(page, "admin")
+  expectRefusal(page, 502)
+  const cluster = await installClusterRetargetMock(page)
+  cluster.nodeAHasKey = false
+  cluster.nodeBHasKey = true
+  let failNodeB = true
+  let postCount = 0
+
+  await page.route("**/api/guardian/realms/office/data/s3/sessions", (route) => {
+    if (route.request().method() !== "POST") return route.continue()
+    const body = route.request().postDataJSON() as { nodeId: string }
+    postCount += 1
+    if (body.nodeId === "n-ws-ops-02" && failNodeB) {
+      return route.fulfill({ status: 502, json: { statusCode: 502, message: "Node B offline" } })
+    }
+    return route.fulfill({
+      status: 201,
+      json: {
+        sessionId: body.nodeId === "n-ws-ops-01" ? `sess-tried-a-${postCount}` : `sess-tried-b-${postCount}`,
+        realmId: "office",
+        nodeId: body.nodeId,
+        anchorId: "anchor1tried00000000000000000000000000000000000000",
+        targetAddr: "[fd32::1]:9000",
+        accessKeyId: body.nodeId === "n-ws-ops-01" ? "VNTRIEDA00001" : "VNTRIEDB00002",
+        expiresAt: "2026-12-30T00:00:00.000Z",
+        saved: true,
+      },
+    })
+  })
+  await page.route("**/api/guardian/realms/office/data/s3/sessions/*/buckets", (route) =>
+    route.fulfill({ json: [] }),
+  )
+  await page.route("**/api/guardian/realms/office/data/s3/sessions/*", (route) => {
+    if (route.request().method() !== "DELETE") return route.continue()
+    const sid = route.request().url().split("/").pop() ?? ""
+    return route.fulfill({ json: { sessionId: sid, closed: true } })
+  })
+
+  // 1. Node B has saved key and fails auto-connect -> autoTriedNodeRef.current = "n-ws-ops-02".
+  await page.goto("/data/buckets?realm=office&tab=explorer")
+  await expect(page.locator('[role="alert"]:not(#__next-route-announcer__)')).toContainText("Node B offline")
+
+  // 2. Clear saved key removes node B via refetch -> explorer falls back to node A without clearing autoTriedNodeRef.
+  cluster.removeNodeB = true
+  await page.getByRole("button", { name: "Connect with S3 key" }).first().click()
+  const clearB = dialog(page, "Connect to ws-ops-02 S3 gateway")
+  await clearB.getByRole("button", { name: "Clear saved key" }).click()
+  await clearB.getByRole("button", { name: "Clear saved key" }).click()
+  await expect(clearB).toBeHidden()
+  await expect(page.getByLabel("Node", { exact: true })).toHaveValue("n-ws-ops-01")
+
+  // 3. Manually connect node A with save: true while refetch restores node B (saved key, still in autoTriedNodeRef).
+  cluster.removeNodeB = false
+  cluster.nodeAHasKey = false
+  cluster.nodeBHasKey = true
+  failNodeB = false
+  const delDisplacedA = page.waitForRequest(
+    (r) => r.method() === "DELETE" && r.url().includes("/s3/sessions/sess-tried-a-"),
+    { timeout: 5_000 },
+  )
+  await page.getByRole("button", { name: "Connect with S3 key" }).first().click()
+  const connectA = dialog(page, "Connect to ws-ops-01 S3 gateway")
+  await connectA.getByLabel("Access key ID").fill("VNTRIEDA00001")
+  await connectA.getByLabel("Secret access key").fill("tried-a-secret-0123456789")
+  await connectA.getByRole("checkbox", { name: "Save sealed S3 key on this storage node" }).check()
+  await connectA.getByRole("button", { name: "Connect and save" }).click()
+  await expect(connectA).toBeHidden()
+  await delDisplacedA
+  await expect(page.getByLabel("Node", { exact: true })).toHaveValue("n-ws-ops-02")
+  await expect(page.getByText("Connected", { exact: true })).toHaveCount(0)
+})
+
+test("S3ExplorerPanel isolates refetch-driven stale node-A rejection and closes stale node-B open after clear", async ({ page }) => {
+  await asRole(page, "admin")
+  expectRefusal(page, 502)
+  const cluster = await installClusterRetargetMock(page)
+  cluster.nodeBHasKey = false
+  let holdNextPost = false
+  let releasePost!: () => void
+  let postGate = Promise.resolve()
+  let postMode: "reject-a" | "resolve-stale-b" | "ok" = "reject-a"
+
+  await page.route("**/api/guardian/realms/office/data/s3/sessions", async (route) => {
+    if (route.request().method() !== "POST") return route.continue()
+    const body = route.request().postDataJSON() as { nodeId: string }
+    if (holdNextPost) {
+      holdNextPost = false
+      await postGate
+      if (postMode === "reject-a") {
+        return route.fulfill({ status: 502, json: { statusCode: 502, message: "Stale refetch node A error" } })
+      }
+      return route.fulfill({
+        status: 201,
+        json: {
+          sessionId: "sess-stale-b-mid-open",
+          realmId: "office",
+          nodeId: body.nodeId,
+          anchorId: "anchor1staleb0000000000000000000000000000000000000",
+          targetAddr: "[fd32::2]:9000",
+          accessKeyId: "VNSTALEB00002",
+          expiresAt: "2026-12-30T00:00:00.000Z",
+          saved: true,
+        },
+      })
+    }
+    return route.fulfill({
+      status: 201,
+      json: {
+        sessionId: "sess-init-a",
+        realmId: "office",
+        nodeId: body.nodeId,
+        anchorId: "anchor1inita00000000000000000000000000000000000000",
+        targetAddr: "[fd32::1]:9000",
+        accessKeyId: "VNINITA000001",
+        expiresAt: "2026-12-30T00:00:00.000Z",
+        saved: true,
+      },
+    })
+  })
+  await page.route("**/api/guardian/realms/office/data/s3/sessions/*/buckets", (route) =>
+    route.fulfill({ json: [] }),
+  )
+  await page.route("**/api/guardian/realms/office/data/s3/sessions/*", (route) => {
+    if (route.request().method() !== "DELETE") return route.continue()
+    const sid = route.request().url().split("/").pop() ?? ""
+    return route.fulfill({ json: { sessionId: sid, closed: true } })
+  })
+
+  // (a) Refetch removes node A while reconnect POST for A is held; late 502 from A does not show alert on B.
+  holdNextPost = true
+  postMode = "reject-a"
+  postGate = new Promise<void>((resolve) => {
+    releasePost = resolve
+  })
+  const postResp = page.waitForResponse((r) => r.request().method() === "POST" && r.url().includes("/s3/sessions"))
+  const postReq = page.waitForRequest((r) => r.method() === "POST" && r.url().includes("/s3/sessions"))
+  await page.goto("/data/buckets?realm=office&tab=explorer")
+  await postReq
+  cluster.removeNodeA = true
+  await page.getByRole("button", { name: "Connect with S3 key" }).first().click()
+  const clearA = dialog(page, "Connect to ws-ops-01 S3 gateway")
+  await clearA.getByRole("button", { name: "Clear saved key" }).click()
+  await clearA.getByRole("button", { name: "Clear saved key" }).click()
+  await expect(clearA).toBeHidden()
+  await expect(page.getByLabel("Node", { exact: true })).toHaveValue("n-ws-ops-02")
+  releasePost()
+  await postResp
+  await page.evaluate(() => new Promise((r) => setTimeout(r, 0)))
+  await expect(page.locator('[role="alert"]:not(#__next-route-announcer__)')).toHaveCount(0)
+
+  // (b) hasSavedS3Credentials flipping false on node B mid-open (via Clear saved key) closes stale S_B.
+  cluster.removeNodeA = true
+  cluster.nodeBHasKey = true
+  holdNextPost = true
+  postMode = "resolve-stale-b"
+  postGate = new Promise<void>((resolve) => {
+    releasePost = resolve
+  })
+  const postBReq = page.waitForRequest((r) => r.method() === "POST" && r.url().includes("/s3/sessions"))
+  await page.goto("/data/buckets?realm=office&tab=explorer")
+  await postBReq
+  cluster.nodeBHasKey = false
+  await page.getByRole("button", { name: "Connect with S3 key" }).first().click()
+  const clearB = dialog(page, "Connect to ws-ops-02 S3 gateway")
+  await clearB.getByRole("button", { name: "Clear saved key" }).click()
+  await clearB.getByRole("button", { name: "Clear saved key" }).click()
+  await expect(clearB).toBeHidden()
+  const delStaleB = page.waitForRequest(
+    (r) => r.method() === "DELETE" && r.url().includes("/s3/sessions/sess-stale-b-mid-open"),
+    { timeout: 5_000 },
+  )
+  releasePost()
+  await delStaleB
   await expect(page.getByText("Connected", { exact: true })).toHaveCount(0)
 })
 
