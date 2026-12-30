@@ -2,13 +2,17 @@ import { requestPipe } from '../common/dto';
 import {
   CreateDataAclDto,
   CreateDataFreezeDto,
+  DATA_AUDIT_OPS,
+  DataAuditQueryDto,
   parseDataOps,
+  SaveDataS3CredentialsDto,
   SimulateDataAclDto,
   toDataAclView,
   UpdateDataAclDto,
   validateBucketName,
   validateDataAclSpec,
   validateKeyPrefix,
+  validateS3Credentials,
 } from './data-nodes.dto';
 import type { RealmPolicyRow } from '../database/schema';
 
@@ -343,6 +347,57 @@ describe('data-nodes DTO validation', () => {
       pipe.transform(
         { bucket: 'backups', suspect: 12345, reason: 'hold' },
         { type: 'body', metatype: CreateDataFreezeDto },
+      ),
+    ).rejects.toThrow();
+
+    expect(DATA_AUDIT_OPS).toEqual(
+      expect.arrayContaining(['DELETE_BUCKET', 'HEAD_BUCKET']),
+    );
+
+    for (const op of ['DELETE_BUCKET', 'HEAD_BUCKET']) {
+      await expect(
+        pipe.transform({ op }, { type: 'query', metatype: DataAuditQueryDto }),
+      ).resolves.toMatchObject({ op });
+    }
+    await expect(
+      pipe.transform(
+        { op: 'NOT_A_REAL_OP' },
+        { type: 'query', metatype: DataAuditQueryDto },
+      ),
+    ).rejects.toThrow();
+  });
+
+  it('validates S3 credentials identically to anchor dataspec.ValidateS3Credentials', async () => {
+    expect(validateS3Credentials('AKIA_1234-ab.cd', 's'.repeat(16))).toBeNull();
+    expect(validateS3Credentials('user1', 'A!b@c#d$e%f^g&h*i(j)k')).toBeNull();
+    expect(validateS3Credentials('abc', 's'.repeat(16))).not.toBeNull();
+    expect(
+      validateS3Credentials('a'.repeat(129), 's'.repeat(16)),
+    ).not.toBeNull();
+    expect(validateS3Credentials('bad key', 's'.repeat(16))).not.toBeNull();
+    expect(validateS3Credentials('AKIA1234', 's'.repeat(15))).not.toBeNull();
+    expect(validateS3Credentials('AKIA1234', 's'.repeat(257))).not.toBeNull();
+    expect(
+      validateS3Credentials('AKIA1234', 'has space inside123'),
+    ).not.toBeNull();
+    expect(
+      validateS3Credentials('AKIA1234', 'non-ascii-é-123456'),
+    ).not.toBeNull();
+
+    const pipe = requestPipe();
+    await expect(
+      pipe.transform(
+        { accessKeyId: 'AKIA1234', secretAccessKey: 's'.repeat(16) },
+        { type: 'body', metatype: SaveDataS3CredentialsDto },
+      ),
+    ).resolves.toMatchObject({
+      accessKeyId: 'AKIA1234',
+      secretAccessKey: 's'.repeat(16),
+    });
+    await expect(
+      pipe.transform(
+        { accessKeyId: 'AK', secretAccessKey: 'short' },
+        { type: 'body', metatype: SaveDataS3CredentialsDto },
       ),
     ).rejects.toThrow();
   });

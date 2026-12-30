@@ -531,6 +531,9 @@ message StatusResponse {
   // HostDefense summarizes host-side active defense across the daemon, whether an anchor
   // runs or not.
   HostDefenseState host_defense = 24;
+
+  // Forwards is every local loopback TCP port this anchor is forwarding out to the overlay.
+  repeated Forward forwards = 25;
 }
 
 

@@ -21,6 +21,7 @@ import {
 import {
   CryptoGatePolicySpec,
   DNSPolicySpec,
+  Forward,
   RateLimitPolicySpec,
   Reachability,
   reachabilityFromJSON,
@@ -575,7 +576,11 @@ export interface StatusResponse {
    * HostDefense summarizes host-side active defense across the daemon, whether an anchor
    * runs or not.
    */
-  hostDefense?: HostDefenseState | undefined;
+  hostDefense?:
+    | HostDefenseState
+    | undefined;
+  /** Forwards is every local loopback TCP port this anchor is forwarding out to the overlay. */
+  forwards: Forward[];
 }
 
 function createBaseConfig(): Config {
@@ -2655,6 +2660,7 @@ function createBaseStatusResponse(): StatusResponse {
     fallbackListenAddr: "",
     dnsListenAddr: "",
     hostDefense: undefined,
+    forwards: [],
   };
 }
 
@@ -2742,6 +2748,9 @@ export const StatusResponse: MessageFns<StatusResponse> = {
     }
     if (message.hostDefense !== undefined) {
       HostDefenseState.encode(message.hostDefense, writer.uint32(194).fork()).join();
+    }
+    for (const v of message.forwards) {
+      Forward.encode(v!, writer.uint32(202).fork()).join();
     }
     return writer;
   },
@@ -2951,6 +2960,14 @@ export const StatusResponse: MessageFns<StatusResponse> = {
             message.hostDefense = HostDefenseState.decode(reader, reader.uint32());
             continue;
           }
+          case 25: {
+            if (tag !== 202) {
+              break;
+            }
+
+            message.forwards.push(Forward.decode(reader, reader.uint32()));
+            continue;
+          }
         }
         if ((tag & 7) === 4 || tag === 0) {
           break;
@@ -3057,6 +3074,9 @@ export const StatusResponse: MessageFns<StatusResponse> = {
         : isSet(object.host_defense)
         ? HostDefenseState.fromJSON(object.host_defense)
         : undefined,
+      forwards: globalThis.Array.isArray(object?.forwards)
+        ? object.forwards.map((e: any) => Forward.fromJSON(e))
+        : [],
     };
   },
 
@@ -3134,6 +3154,9 @@ export const StatusResponse: MessageFns<StatusResponse> = {
     if (message.hostDefense !== undefined) {
       obj.hostDefense = HostDefenseState.toJSON(message.hostDefense);
     }
+    if (message.forwards?.length) {
+      obj.forwards = message.forwards.map((e) => Forward.toJSON(e));
+    }
     return obj;
   },
 
@@ -3177,6 +3200,7 @@ export const StatusResponse: MessageFns<StatusResponse> = {
     message.hostDefense = (object.hostDefense !== undefined && object.hostDefense !== null)
       ? HostDefenseState.fromPartial(object.hostDefense)
       : undefined;
+    message.forwards = object.forwards?.map((e) => Forward.fromPartial(e)) || [];
     return message;
   },
 };

@@ -634,6 +634,52 @@ export class RealmService {
       resignable?: boolean;
     },
   ): Promise<{ chain: string; issuedAt: Date; notAfter: Date }> {
+    return this.issueLeafCred(realm, {
+      anchorId: options.anchorId,
+      taints: [options.taint],
+      caps: options.powers.map((power) => CAPABILITY[power]),
+      days: options.days,
+      resignable: options.resignable,
+    });
+  }
+
+  /**
+   * Signs a short-lived leaf credential carrying zero control powers for an
+   * on-demand userspace S3 bridge anchor, bound to the target data node's
+   * compartments.
+   */
+  async issueBridgeCred(
+    realm: Pick<
+      RealmRow,
+      'chain' | 'notAfter' | 'parentRealmId' | 'rootSeed' | 'realmId'
+    >,
+    options: {
+      anchorId: string;
+      taints: string[];
+      minutes: number;
+    },
+  ): Promise<{ chain: string; issuedAt: Date; notAfter: Date }> {
+    return this.issueLeafCred(realm, {
+      anchorId: options.anchorId,
+      taints: options.taints,
+      caps: [],
+      days: options.minutes / (24 * 60),
+    });
+  }
+
+  private async issueLeafCred(
+    realm: Pick<
+      RealmRow,
+      'chain' | 'notAfter' | 'parentRealmId' | 'rootSeed' | 'realmId'
+    >,
+    options: {
+      anchorId: string;
+      taints: string[];
+      caps: Capability[];
+      days: number;
+      resignable?: boolean;
+    },
+  ): Promise<{ chain: string; issuedAt: Date; notAfter: Date }> {
     const window = credentialWindow({
       realm,
       days: options.days,
@@ -647,8 +693,8 @@ export class RealmService {
       member: options.anchorId,
       notBeforeUnixNanos: window.notBefore,
       notAfterUnixNanos: window.notAfter,
-      caps: options.powers.map((power) => CAPABILITY[power]),
-      taints: [options.taint],
+      caps: options.caps,
+      taints: options.taints,
     });
 
     return {
@@ -1307,6 +1353,15 @@ export class RealmService {
   /** The genesis root this guardian's tree pins, hex: a manifest's `genesis`. */
   async genesis(): Promise<string> {
     return (await this.guardianRow()).genesis;
+  }
+
+  /** The guardian's genesis public key hex, or null when no credential is installed yet. */
+  async genesisOrNull(): Promise<string | null> {
+    const [row] = await this.db
+      .select({ genesis: guardian.genesis })
+      .from(guardian)
+      .limit(1);
+    return row?.genesis ?? null;
   }
 
   async guardianRow(): Promise<{

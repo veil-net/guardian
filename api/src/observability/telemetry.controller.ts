@@ -3,6 +3,7 @@ import { Controller, Get, Param, ParseUUIDPipe } from '@nestjs/common';
 import { CurrentUser, RequirePermission } from '../auth/decorators';
 import { RealmAccessService } from '../auth/realm-access.service';
 import type { GuardianPrincipal } from '../auth/roles';
+import { overlayIpv6Deriver } from '../common/overlay-ipv6';
 import { ConfluxNodeService } from '../conflux-node/conflux-node.service';
 import { toNodeView, type NodeView } from '../conflux-node/conflux-node.dto';
 import { RealmService } from '../realm/realm.service';
@@ -77,19 +78,21 @@ export class TelemetryController {
   ): Promise<TelemetrySources & { nodes: NodeStateView[] }> {
     await this.realmAccess.assertRealmAccess(realmId, user, 'viewer');
     const ownedBy = this.realmAccess.ownedNodeFilter(user) ?? undefined;
-    const [realm, nodes] = await Promise.all([
+    const [realm, nodes, genesisHex] = await Promise.all([
       this.realms.findOne(realmId),
       this.nodes.findAll(realmId, 'active', ownedBy),
+      this.realms.genesisOrNull(),
     ]);
     const { prometheus, reported } = await this.otlp(() =>
       this.telemetry.forNodes(nodes.map((node) => node.id)),
     );
 
+    const deriveOverlayIpv6 = overlayIpv6Deriver(genesisHex);
     return {
       prometheus,
       inBand: this.adminNodes.stateOf(realm),
       nodes: nodes.map((node) => ({
-        node: toNodeView(node),
+        node: toNodeView(node, deriveOverlayIpv6(node.anchorId)),
         telemetry: mergeTelemetry(
           reported.get(node.id) ?? null,
           this.inBand.reportOf(node.id),
@@ -111,16 +114,20 @@ export class TelemetryController {
     // The store is asked by the id in the path, beside the lookups rather than
     // after them: a node in another realm is still a 404, and what the store
     // said about it is dropped with the rest.
-    const [realm, node, { prometheus, reported }] = await Promise.all([
-      this.realms.findOne(realmId),
-      this.nodes.findOne(realmId, id),
-      this.otlp(async () => new Map([[id, await this.telemetry.forNode(id)]])),
-    ]);
+    const [realm, node, genesisHex, { prometheus, reported }] =
+      await Promise.all([
+        this.realms.findOne(realmId),
+        this.nodes.findOne(realmId, id),
+        this.realms.genesisOrNull(),
+        this.otlp(
+          async () => new Map([[id, await this.telemetry.forNode(id)]]),
+        ),
+      ]);
 
     return {
       prometheus,
       inBand: this.adminNodes.stateOf(realm),
-      node: toNodeView(node),
+      node: toNodeView(node, overlayIpv6Deriver(genesisHex)(node.anchorId)),
       telemetry: mergeTelemetry(
         reported.get(node.id) ?? null,
         this.inBand.reportOf(node.id),

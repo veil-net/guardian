@@ -1,5 +1,6 @@
 import { NotFoundException, ServiceUnavailableException } from '@nestjs/common';
 
+import { overlayIpv6FromGenesisHex } from '../common/overlay-ipv6';
 import { Reachability } from '../anchor/gen/anchor/v1/common';
 import {
   CollectTelemetryResponse,
@@ -12,6 +13,7 @@ import {
 } from '../auth/decorators';
 import type { ConfluxNodeService } from '../conflux-node/conflux-node.service';
 import type { RealmService } from '../realm/realm.service';
+import { AdminNodeClient } from './admin-node.client';
 import type { AdminNodeService } from './admin-node.service';
 import { joinFlows, type FlowsService } from './flows.service';
 import { answerOf, type InBandTelemetry } from './in-band.telemetry';
@@ -19,6 +21,8 @@ import { CATALOGUE, GROUPS, stepFor } from './node-metrics.catalogue';
 import { breakdownOf, type NodeMetricsService } from './node-metrics.service';
 import { NodeTelemetryController } from './node-telemetry.controller';
 import { nodeSelector } from './promql';
+import { TelemetryController } from './telemetry.controller';
+import type { TelemetryService } from './telemetry.service';
 
 const NODE = '6a2812b3-576d-4a81-bf56-5e00089317f4';
 
@@ -92,7 +96,11 @@ describe('the history catalogue', () => {
       'anchor_data_buckets',
       'anchor_data_objects',
       'anchor_data_shards',
+      'anchor_data_max_bytes',
       'anchor_data_stored_bytes',
+      'anchor_data_available_bytes',
+      'anchor_data_disk_free_bytes',
+      'anchor_data_disk_total_bytes',
       'anchor_data_active_streams',
       'anchor_host_defense_hits_total',
       'anchor_host_defense_rate_limited_total',
@@ -102,11 +110,81 @@ describe('the history catalogue', () => {
     ]) {
       expect(allQueries).toContain(metric);
     }
+    const queriedNames = new Set<string>(
+      (allQueries.match(/anchor_[a-z0-9_]+(?=\{)/g) ?? []).map((n: string) =>
+        n.replace(/_(sum|count)$/, ''),
+      ),
+    );
+    const dataNames = [...queriedNames].filter((n) =>
+      n.startsWith('anchor_data_'),
+    );
+    expect(dataNames).toHaveLength(16);
+    expect(queriedNames.size).toBe(114);
     expect(GROUPS).toContain('Orders');
     expect(GROUPS).not.toContain('Orders & knowledge');
     expect(GROUPS).toContain('Policy');
     expect(GROUPS).toContain('Data');
     expect(GROUPS).toContain('Host defense');
+  });
+});
+
+describe('AdminNodeClient forwarding RPC wrappers', () => {
+  it('forwards { listenAddr, target }, { listenAddr }, and timeoutMs deadline to NodeClient', async () => {
+    const startForward = jest.fn(
+      (
+        _req: unknown,
+        _md: unknown,
+        opts: { deadline?: number },
+        cb: (err: null, res: { forward: { listenAddr: string } }) => void,
+      ) => {
+        expect(typeof opts.deadline).toBe('number');
+        cb(null, { forward: { listenAddr: '127.0.0.1:41234' } });
+      },
+    );
+    const stopForward = jest.fn(
+      (
+        _req: unknown,
+        _md: unknown,
+        opts: { deadline?: number },
+        cb: (err: null, res: Record<string, never>) => void,
+      ) => {
+        expect(typeof opts.deadline).toBe('number');
+        cb(null, {});
+      },
+    );
+
+    const client = Object.create(AdminNodeClient.prototype) as AdminNodeClient;
+    Object.assign(client, {
+      config: { callTimeoutMs: 5_000 },
+      node: { startForward, stopForward },
+    });
+
+    const before = Date.now();
+    await expect(
+      client.startForward('127.0.0.1:0', '10.0.0.5:9000', 12_345),
+    ).resolves.toEqual({ forward: { listenAddr: '127.0.0.1:41234' } });
+    expect(startForward).toHaveBeenCalledTimes(1);
+    expect(startForward.mock.calls[0][0]).toEqual({
+      listenAddr: '127.0.0.1:0',
+      target: '10.0.0.5:9000',
+    });
+    const startDeadline = (
+      startForward.mock.calls[0][2] as { deadline: number }
+    ).deadline;
+    expect(startDeadline - before).toBeGreaterThanOrEqual(12_000);
+    expect(startDeadline - before).toBeLessThanOrEqual(15_000);
+
+    await expect(client.stopForward('127.0.0.1:41234', 7_000)).resolves.toEqual(
+      {},
+    );
+    expect(stopForward).toHaveBeenCalledTimes(1);
+    expect(stopForward.mock.calls[0][0]).toEqual({
+      listenAddr: '127.0.0.1:41234',
+    });
+    const stopDeadline = (stopForward.mock.calls[0][2] as { deadline: number })
+      .deadline;
+    expect(stopDeadline - before).toBeGreaterThanOrEqual(6_500);
+    expect(stopDeadline - before).toBeLessThanOrEqual(10_000);
   });
 });
 
@@ -333,5 +411,80 @@ describe('a realm’s series', () => {
       prometheus: 'down',
       range: '24h',
     });
+  });
+});
+
+describe('TelemetryController overlayIpv6', () => {
+  const REALM = '22222222-2222-4222-8222-222222222222';
+  const ANCHOR_ID =
+    'anchor2rrelghdwwodlgyonjvtwwlgcfl2n6wvieuklz6j77b7mtivyk4q';
+  const GENESIS_HEX = 'ab'.repeat(2592);
+  const EXPECTED_IPV6 = overlayIpv6FromGenesisHex(GENESIS_HEX, ANCHOR_ID);
+  const at = new Date('2026-01-01T00:00:00Z');
+  const NODE_ROW = {
+    id: NODE,
+    realmId: REALM,
+    name: 'store-1',
+    description: '',
+    anchorId: ANCHOR_ID,
+    role: 'member',
+    publicAddr: null,
+    address: '10.9.0.10',
+    gateway: false,
+    exit: false,
+    observer: false,
+    dataNode: true,
+    defense: false,
+    dataZone: null,
+    dataS3Endpoint: null,
+    dataMaxSize: null,
+    dataS3AccessKeyId: null,
+    fallback: null,
+    notAfter: at,
+    exports: false,
+    flows: false,
+    status: 'active',
+    issuedBy: 'u-1',
+    issuedAt: at,
+    revokedBy: null,
+    revokedAt: null,
+    lastRenewedAt: null,
+    ownerSubject: 'u-1',
+    ownerUsername: 'alice',
+  };
+
+  it('populates node.overlayIpv6 in realm() and node() when guardian.genesis exists', async () => {
+    const controller = new TelemetryController(
+      {
+        configured: () => false,
+        forNodes: jest.fn(),
+        forNode: jest.fn(),
+      } as unknown as TelemetryService,
+      { reportOf: () => null, freshMs: 60_000 } as unknown as InBandTelemetry,
+      {
+        stateOf: () => ({ state: 'none', reason: null }),
+      } as unknown as AdminNodeService,
+      {
+        findAll: jest.fn().mockResolvedValue([NODE_ROW]),
+        findOne: jest.fn().mockResolvedValue(NODE_ROW),
+      } as unknown as ConfluxNodeService,
+      {
+        findOne: jest.fn().mockResolvedValue({ id: REALM }),
+        genesisOrNull: jest.fn().mockResolvedValue(GENESIS_HEX),
+      } as unknown as RealmService,
+      {
+        assertRealmAccess: jest.fn().mockResolvedValue(undefined),
+        assertNodeAccess: jest.fn().mockResolvedValue(undefined),
+        ownedNodeFilter: () => null,
+      } as never,
+    );
+    const caller = { subject: 'u-1', roles: [] as never[] };
+
+    expect(EXPECTED_IPV6).not.toBeNull();
+    const realmRes = await controller.realm(REALM, caller);
+    expect(realmRes.nodes[0].node.overlayIpv6).toBe(EXPECTED_IPV6);
+
+    const nodeRes = await controller.node(REALM, NODE, caller);
+    expect(nodeRes.node.overlayIpv6).toBe(EXPECTED_IPV6);
   });
 });

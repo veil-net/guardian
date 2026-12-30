@@ -84,6 +84,8 @@ import {
   type SetPeerSubnetsResponse,
   type SetPeerTaintsResponse,
   type SetRealmCredResponse,
+  type StartForwardResponse,
+  type StopForwardResponse,
   type TarpitPolicySpec,
   type UnblockPeerResponse,
   type UnquarantinePeerResponse,
@@ -866,6 +868,32 @@ export class AdminNodeClient {
     return unary<ListDataFreezesResponse>(
       this.config.callTimeoutMs,
       (md, opts, cb) => this.node.listDataFreezes({}, md, opts, cb),
+    );
+  }
+
+  /**
+   * Binds a local loopback TCP port and forwards connections out to an overlay
+   * `target` (`ip:port`) over the anchor's userspace stack. Refused with
+   * `REASON_FORWARD_NEEDS_USERSPACE` in TUN mode and `FAILED_PRECONDITION` in
+   * gateway mode.
+   */
+  startForward(
+    listenAddr: string,
+    target: string,
+    timeoutMs = this.config.callTimeoutMs,
+  ): Promise<StartForwardResponse> {
+    return unary<StartForwardResponse>(timeoutMs, (md, opts, cb) =>
+      this.node.startForward({ listenAddr, target }, md, opts, cb),
+    );
+  }
+
+  /** Closes the local loopback TCP forwarder on `listenAddr`. */
+  stopForward(
+    listenAddr: string,
+    timeoutMs = this.config.callTimeoutMs,
+  ): Promise<StopForwardResponse> {
+    return unary<StopForwardResponse>(timeoutMs, (md, opts, cb) =>
+      this.node.stopForward({ listenAddr }, md, opts, cb),
     );
   }
 }

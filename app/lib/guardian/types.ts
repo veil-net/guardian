@@ -558,6 +558,14 @@ export interface ConfluxNode {
   dataZone: string | null
   /** Optional read-only S3 gateway listen hint (never credentials). */
   dataS3Endpoint: string | null
+  /** Optional storage quota hint (e.g. `500GiB`). */
+  dataMaxSize?: string | null
+  /** Deterministically derived VeilNet overlay IPv6 address. */
+  overlayIpv6?: string | null
+  /** Whether sealed S3 SigV4 credentials are saved for this node. */
+  hasSavedS3Credentials?: boolean
+  /** Non-secret AccessKeyID of the saved S3 credentials, if any. */
+  dataS3AccessKeyId?: string | null
   /** Stream-fallback listener settings (genesis nodes only; null on members). */
   fallback: NodeFallback | null
   /** Null when sealed: the API never returns a node's taints. */

@@ -190,6 +190,16 @@ function Palette({ input, close }: { input: React.Ref<HTMLInputElement>; close: 
           },
         ]
       : []),
+    ...(g.can.commission && commissionRealm && g.caps.data
+      ? [
+          {
+            id: "commission-data",
+            title: "Commission storage node",
+            group: "Actions" as const,
+            run: then(() => g.openModal({ kind: "commission-data", realmId: commissionRealm })),
+          },
+        ]
+      : []),
     ...(g.can.realm && g.adopted && g.pathLen > 0
       ? [{ id: "new-realm", title: "New sub-realm", group: "Actions" as const, run: then(() => g.openModal({ kind: "new-realm" })) }]
       : []),

@@ -44,6 +44,26 @@ export const MAX_DATA_ACL_SPEC_BYTES = 96 * 1024;
 export const DATA_OPS = ['get', 'put', 'delete', 'list', 'admin'] as const;
 export type DataOpKind = (typeof DATA_OPS)[number];
 
+/** Audit event op names emitted by anchor DataNode (`anchor.data.op`). */
+export const DATA_AUDIT_OPS = [
+  'CREATE_BUCKET',
+  'DELETE_BUCKET',
+  'HEAD_BUCKET',
+  'PUT',
+  'GET',
+  'HEAD',
+  'DELETE',
+  'LIST',
+  'KEY_ROTATE',
+  'ACL_CHANGE',
+  'SHARD_GC',
+  'SHARD_REPAIR',
+  'BITROT_DETECTED',
+  'CANARY_HIT',
+  'AUTH_REFUSED',
+] as const;
+export type DataAuditOp = (typeof DATA_AUDIT_OPS)[number];
+
 export const DATA_OP_MASK: Record<DataOpKind, number> = {
   get: 1 << 0,
   put: 1 << 1,
@@ -108,6 +128,51 @@ export function validateBucketName(name: string): string | null {
     return 'Bucket name must not contain "..".';
   }
   return null;
+}
+
+/**
+ * Validates an S3 SigV4 `(accessKeyId, secretAccessKey)` pair matching
+ * `anchor/internal/dataspec/dataspec.go:ValidateS3Credentials` (both required).
+ */
+export function validateS3Credentials(
+  accessKeyId: string,
+  secretAccessKey: string,
+): string | null {
+  if (typeof accessKeyId !== 'string' || typeof secretAccessKey !== 'string') {
+    return 'accessKeyId and secretAccessKey must be strings.';
+  }
+  if (accessKeyId.length < 4 || accessKeyId.length > 128) {
+    return 'accessKeyId length must be between 4 and 128.';
+  }
+  if (!/^[A-Za-z0-9_.-]+$/.test(accessKeyId)) {
+    return 'accessKeyId may only contain ASCII letters, digits, "_", "-", or ".".';
+  }
+  if (secretAccessKey.length < 16 || secretAccessKey.length > 256) {
+    return 'secretAccessKey length must be between 16 and 256.';
+  }
+  for (let i = 0; i < secretAccessKey.length; i++) {
+    const c = secretAccessKey.charCodeAt(i);
+    if (c <= 0x20 || c >= 0x7f) {
+      return 'secretAccessKey must contain only printable ASCII characters (no spaces or control characters).';
+    }
+  }
+  return null;
+}
+
+export class SaveDataS3CredentialsDto {
+  @IsString()
+  @Length(4, 128)
+  accessKeyId!: string;
+
+  @IsString()
+  @Length(16, 256)
+  secretAccessKey!: string;
+}
+
+export interface DataS3CredentialsView {
+  nodeId: string;
+  dataS3AccessKeyId: string | null;
+  hasSavedS3Credentials: boolean;
 }
 
 /** Matches `anchor/internal/dataspec/dataspec.go:ValidatePrefix` / `ValidateKey`. */
@@ -604,9 +669,8 @@ export class DataAuditQueryDto {
   bucket?: string;
 
   @IsOptional()
-  @IsString()
-  @Length(1, 64)
-  op?: string;
+  @IsIn(DATA_AUDIT_OPS)
+  op?: DataAuditOp;
 
   @IsOptional()
   @IsString()
@@ -702,6 +766,11 @@ export interface DataClusterNodeView {
   dataNode: boolean;
   dataZone: string | null;
   dataS3Endpoint: string | null;
+  dataMaxSize: string | null;
+  address: string | null;
+  overlayIpv6: string | null;
+  dataS3AccessKeyId: string | null;
+  hasSavedS3Credentials: boolean;
   status: string;
 }
 
@@ -721,7 +790,11 @@ export interface DataClusterHealthView {
     buckets: number | null;
     objects: number | null;
     shards: number | null;
+    maxBytes: number | null;
     storedBytes: number | null;
+    availableBytes: number | null;
+    diskFreeBytes: number | null;
+    diskTotalBytes: number | null;
     activeStreams: number | null;
   };
   activeFreezes: number;

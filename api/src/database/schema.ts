@@ -507,6 +507,25 @@ export const nodes = pgTable(
     dataS3Endpoint: text('data_s3_endpoint'),
 
     /**
+     * Optional local storage quota hint (`100GiB`, `500GB`, etc.) for a data node.
+     * Passed as `--data-max-size` when enrolling or configuring the node.
+     */
+    dataMaxSize: text('data_max_size'),
+
+    /**
+     * Optional operator-supplied S3 SigV4 access key ID (public half, paired
+     * with `dataS3SecretSealed`).
+     */
+    dataS3AccessKeyId: text('data_s3_access_key_id'),
+
+    /**
+     * Optional operator-supplied S3 SigV4 secret access key, sealed with
+     * `sealedAt(nodes.dataS3SecretSealed, anchorId)`. Paired with
+     * `dataS3AccessKeyId` and never returned in API responses or logs.
+     */
+    dataS3SecretSealed: jsonb('data_s3_secret_sealed').$type<Sealed>(),
+
+    /**
      * Stream-fallback listener settings. Genesis nodes only (non-null on genesis,
      * null on member). Editable in place via `PATCH /realms/:realmId/nodes/:id`.
      */
@@ -718,7 +737,12 @@ export const nodes = pgTable(
     // Data nodes may be genesis, member, or gateway nodes, never observer-only.
     check(
       'nodes_data_node_constraints',
-      sql`(NOT ${table.observer} OR NOT ${table.dataNode}) AND (${table.dataNode} OR (${table.dataZone} IS NULL AND ${table.dataS3Endpoint} IS NULL))`,
+      sql`(NOT ${table.observer} OR NOT ${table.dataNode}) AND (${table.dataNode} OR (${table.dataZone} IS NULL AND ${table.dataS3Endpoint} IS NULL AND ${table.dataMaxSize} IS NULL AND ${table.dataS3AccessKeyId} IS NULL AND ${table.dataS3SecretSealed} IS NULL))`,
+    ),
+    // Both halves of saved S3 credentials must be present or both null.
+    check(
+      'nodes_data_s3_creds_paired',
+      sql`(${table.dataS3AccessKeyId} IS NULL) = (${table.dataS3SecretSealed} IS NULL)`,
     ),
 
     // Only genesis nodes host a stream-fallback listener; member nodes dial
@@ -1024,6 +1048,7 @@ export type ControlAction =
   | 'credential-issued'
   | 'owner-changed'
   | 'fallback-changed'
+  | 'storage-changed'
   | 'node-deleted'
   | 'policy-published'
   | 'policy-updated'
@@ -1045,6 +1070,8 @@ export type ControlAction =
   | 'data-bucket-registered'
   | 'data-bucket-updated'
   | 'data-bucket-deleted'
+  | 'data-s3-credentials-saved'
+  | 'data-s3-credentials-cleared'
   | 'idp-synced'
   | 'idp-policy-compiled'
   | 'idp-posture-action'
@@ -1118,7 +1145,7 @@ export const controlEvents = pgTable(
   (table) => [
     check(
       'control_events_action_valid',
-      sql`${table.action} IN ('blocked', 'unblocked', 'quarantined', 'unquarantined', 'flows-killed', 'rekeyed', 'snapshot-collected', 'taints-moved', 'subnets-set', 'credential-issued', 'owner-changed', 'fallback-changed', 'node-deleted', 'policy-published', 'policy-updated', 'policy-paused', 'policy-resumed', 'policy-deleted', 'policy-expired', 'jit-requested', 'jit-granted', 'jit-approved', 'jit-denied', 'jit-extended', 'jit-revoked', 'jit-expired', 'data-acl-published', 'data-acl-deleted', 'data-freeze-published', 'data-freeze-deleted', 'data-bucket-registered', 'data-bucket-updated', 'data-bucket-deleted', 'idp-synced', 'idp-policy-compiled', 'idp-posture-action', 'idp-cae-action', 'idp-pim-action', 'idp-key-rotation-required', 'siem-exported')`,
+      sql`${table.action} IN ('blocked', 'unblocked', 'quarantined', 'unquarantined', 'flows-killed', 'rekeyed', 'snapshot-collected', 'taints-moved', 'subnets-set', 'credential-issued', 'owner-changed', 'fallback-changed', 'storage-changed', 'node-deleted', 'policy-published', 'policy-updated', 'policy-paused', 'policy-resumed', 'policy-deleted', 'policy-expired', 'jit-requested', 'jit-granted', 'jit-approved', 'jit-denied', 'jit-extended', 'jit-revoked', 'jit-expired', 'data-acl-published', 'data-acl-deleted', 'data-freeze-published', 'data-freeze-deleted', 'data-bucket-registered', 'data-bucket-updated', 'data-bucket-deleted', 'data-s3-credentials-saved', 'data-s3-credentials-cleared', 'idp-synced', 'idp-policy-compiled', 'idp-posture-action', 'idp-cae-action', 'idp-pim-action', 'idp-key-rotation-required', 'siem-exported')`,
     ),
     check(
       'control_events_outcome_valid',

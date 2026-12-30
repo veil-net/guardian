@@ -20,6 +20,7 @@ import { useConflux } from "@/hooks/use-conflux"
 import { useLatest } from "@/hooks/use-latest"
 import { useNodeManifest } from "@/hooks/use-nodes"
 import { useConsole } from "@/hooks/use-console"
+import { shQuote } from "@/lib/guardian/data"
 import type { ConfluxNode } from "@/lib/guardian/types"
 import type { Overlay } from "@/stores/ui"
 
@@ -122,14 +123,19 @@ function ManifestBody({ overlay, n }: { overlay: ManifestOverlay; n: ConfluxNode
                   : n.dataNode
                     ? "The node runs as a dedicated userspace PQC RAID data node (pass --tun if it needs a host TUN interface) and renews automatically against this guardian."
                     : `The node starts, renews automatically against this guardian, and keeps ${n.address ?? "its overlay address"} across reboots.`}
-            {n.dataNode && (n.dataZone || n.dataS3Endpoint) && (
+            {n.dataNode && (n.dataZone || n.dataS3Endpoint || n.dataMaxSize) && (
               <>
                 {" "}
-                Configure optional host flags when starting:{" "}
-                {[n.dataZone ? `--data-zone ${n.dataZone}` : null, n.dataS3Endpoint ? `--s3-listen ${n.dataS3Endpoint}` : null]
+                Configure host flags when starting:{" "}
+                {[
+                  n.dataZone ? `--data-zone ${shQuote(n.dataZone)}` : null,
+                  n.dataMaxSize ? `--data-max-size ${shQuote(n.dataMaxSize)}` : null,
+                  n.dataS3Endpoint ? `--s3-listen ${shQuote(n.dataS3Endpoint)}` : "--s3-listen overlay:9000",
+                ]
                   .filter(Boolean)
                   .join(" ")}
-                . S3 credentials stay on the host and are never stored by Guardian.
+                . Dual-stack <span className="font-mono">overlay:9000</span> exposes both IPv6 and overlay IPv4 automatically. Export persistent SigV4 credentials with{" "}
+                <span className="font-mono">sudo conflux s3 export /var/lib/conflux-s3/s3.ini</span>. Keep the exported file outside /var/lib/.conflux, /tmp, and /home.
               </>
             )}
           </p>

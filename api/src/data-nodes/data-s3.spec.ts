@@ -1,0 +1,2487 @@
+import {
+  BadGatewayException,
+  ForbiddenException,
+  INestApplication,
+  NotFoundException,
+} from '@nestjs/common';
+import { APP_GUARD } from '@nestjs/core';
+import { Test } from '@nestjs/testing';
+import { type NextFunction, type Request, type Response } from 'express';
+import { EventEmitter } from 'node:events';
+import { createRequire } from 'node:module';
+import { PassThrough } from 'node:stream';
+import http from 'node:http';
+import type { AddressInfo } from 'node:net';
+import request from 'supertest';
+
+import {
+  DENY_USER_ONLY_KEY,
+  REQUIRED_PERMISSIONS_KEY,
+} from '../auth/decorators';
+import type { ConfigService } from '@nestjs/config';
+import type { AnchorClient } from '../anchor/anchor.client';
+import { ConfluxNodeService } from '../conflux-node/conflux-node.service';
+import { RealmAccessService } from '../auth/realm-access.service';
+import { RealmService } from '../realm/realm.service';
+import { RolesGuard } from '../auth/roles.guard';
+import {
+  GuardianRole,
+  SERVICE_ACCOUNT_ROLE,
+  type GuardianPrincipal,
+} from '../auth/roles';
+import { requestPipe } from '../common/dto';
+import { sealedAt, unseal } from '../crypto/seal';
+import { SealService } from '../crypto/seal.service';
+import { DRIZZLE, type Database } from '../database/database.module';
+import { dataBuckets, guardian, nodes } from '../database/schema';
+import { testSealer } from '../testing/sealer';
+import { DataNodesService } from './data-nodes.service';
+import {
+  isS3ObjectPutRequest,
+  s3AwareJsonParser,
+  s3AwareUrlencodedParser,
+  s3ObjectStreamBody,
+} from './data-s3.body';
+import { DataS3Controller } from './data-s3.controller';
+import {
+  DATA_S3_BRIDGE_FACTORY,
+  DataS3Service,
+  MAX_S3_SESSIONS,
+  S3_CONTROL_TIMEOUT_MS,
+  S3_SESSION_IDLE_MS,
+  type S3BridgeFactory,
+} from './data-s3.service';
+
+const platformExpressRequire = createRequire(
+  require.resolve('@nestjs/platform-express'),
+);
+const express = platformExpressRequire('express') as typeof import('express');
+
+const realSetTimeout = globalThis.setTimeout;
+const realClearTimeout = globalThis.clearTimeout;
+
+async function withTimeout<T>(
+  promise: Promise<T>,
+  ms: number,
+  label: string,
+): Promise<T> {
+  let timer: NodeJS.Timeout | undefined;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<never>((_, rej) => {
+        timer = realSetTimeout(() => rej(new Error(`${label} hung`)), ms);
+      }),
+    ]);
+  } finally {
+    if (timer) realClearTimeout(timer);
+  }
+}
+
+const REALM_ID = '22222222-2222-4222-8222-222222222222';
+const OTHER_REALM_ID = '33333333-3333-4333-8333-333333333333';
+const NODE_ID = '44444444-4444-4444-8444-444444444444';
+const BUCKET_ID = '55555555-5555-4555-8555-555555555555';
+const ANCHOR_ID = `anchor${'a'.repeat(51)}q`;
+const SAVED_ACCESS_KEY = 'SAVED_AK_1234';
+const SAVED_SECRET_KEY = 'saved-secret-key-0123456789abcdef';
+const EPH_ACCESS_KEY = 'EPHEMERAL_AK_9999';
+const EPH_SECRET_KEY = 'ephemeral-secret-0123456789abcdef';
+
+const ADMIN_USER: GuardianPrincipal = {
+  subject: 'admin-sub',
+  username: 'admin',
+  roles: [GuardianRole.Admin],
+  kind: 'human',
+};
+
+const OTHER_OPERATOR: GuardianPrincipal = {
+  subject: 'operator-2-sub',
+  username: 'operator2',
+  roles: [GuardianRole.Manager],
+  kind: 'human',
+};
+
+const AUDITOR_USER: GuardianPrincipal = {
+  subject: 'auditor-sub',
+  username: 'auditor',
+  roles: [GuardianRole.Auditor],
+  kind: 'human',
+};
+
+const USER_ONLY: GuardianPrincipal = {
+  subject: 'user-sub',
+  username: 'user',
+  roles: [GuardianRole.User],
+  kind: 'human',
+};
+
+const SA_READ_ONLY: GuardianPrincipal = {
+  subject: 'sa-ro-sub',
+  username: 'guardian-sa-ro',
+  clientId: 'guardian-sa-ro',
+  serviceAccountId: '66666666-6666-4666-8666-666666666666',
+  roles: [SERVICE_ACCOUNT_ROLE],
+  kind: 'service',
+  scopes: ['data-nodes:read'],
+  realmScope: 'specific',
+};
+
+const TOKENS = new Map<string, GuardianPrincipal>([
+  ['admin', ADMIN_USER],
+  ['operator2', OTHER_OPERATOR],
+  ['auditor', AUDITOR_USER],
+  ['user', USER_ONLY],
+  ['sa-ro', SA_READ_ONLY],
+]);
+
+function makeMockS3Server() {
+  const objects = new Map<
+    string,
+    {
+      body: Buffer;
+      contentType: string;
+      meta: Record<string, string>;
+      etag: string;
+    }
+  >();
+  const buckets = new Set<string>(['backups']);
+  const requests: {
+    method: string;
+    url: string;
+    headers: http.IncomingHttpHeaders;
+    bytes: number;
+  }[] = [];
+  let forcedError: { status: number; code: string; message: string } | null =
+    null;
+
+  const server = http.createServer((req, res) => {
+    const parsed = new URL(req.url ?? '/', 'http://127.0.0.1');
+    const path = parsed.pathname;
+    const chunks: Buffer[] = [];
+    req.on('data', (c: Buffer) => chunks.push(c));
+    req.on('end', () => {
+      const body = Buffer.concat(chunks);
+      requests.push({
+        method: req.method ?? 'GET',
+        url: req.url ?? '/',
+        headers: req.headers,
+        bytes: body.length,
+      });
+
+      if (forcedError) {
+        const err = forcedError;
+        forcedError = null;
+        res.statusCode = err.status;
+        res.setHeader('Content-Type', 'application/xml');
+        res.end(
+          `<Error><Code>${err.code}</Code><Message>${err.message}</Message></Error>`,
+        );
+        return;
+      }
+
+      if (req.method === 'GET' && path === '/') {
+        const items = [...buckets]
+          .sort()
+          .map(
+            (name) =>
+              `<Bucket><Name>${name}</Name><CreationDate>2026-12-01T00:00:00.000Z</CreationDate></Bucket>`,
+          )
+          .join('');
+        res.statusCode = 200;
+        res.setHeader('Content-Type', 'application/xml');
+        res.end(
+          `<?xml version="1.0"?><ListAllMyBucketsResult><Buckets>${items}</Buckets></ListAllMyBucketsResult>`,
+        );
+        return;
+      }
+
+      const segs = path.split('/').filter(Boolean);
+      const bucket = decodeURIComponent(segs[0] ?? '');
+
+      if (segs.length === 1) {
+        if (req.method === 'PUT') {
+          if (buckets.has(bucket)) {
+            res.statusCode = 409;
+            res.setHeader('Content-Type', 'application/xml');
+            res.end(
+              '<Error><Code>BucketAlreadyOwnedByYou</Code><Message>already exists</Message></Error>',
+            );
+            return;
+          }
+          buckets.add(bucket);
+          res.statusCode = 200;
+          res.end();
+          return;
+        }
+        if (req.method === 'DELETE') {
+          if (!buckets.has(bucket)) {
+            res.statusCode = 404;
+            res.setHeader('Content-Type', 'application/xml');
+            res.end(
+              '<Error><Code>NoSuchBucket</Code><Message>not found</Message></Error>',
+            );
+            return;
+          }
+          const hasObj = [...objects.keys()].some((k) =>
+            k.startsWith(`${bucket}/`),
+          );
+          if (hasObj) {
+            res.statusCode = 409;
+            res.setHeader('Content-Type', 'application/xml');
+            res.end(
+              '<Error><Code>BucketNotEmpty</Code><Message>not empty</Message></Error>',
+            );
+            return;
+          }
+          buckets.delete(bucket);
+          res.statusCode = 204;
+          res.end();
+          return;
+        }
+        if (
+          req.method === 'GET' &&
+          parsed.searchParams.get('list-type') === '2'
+        ) {
+          const prefix = parsed.searchParams.get('prefix') ?? '';
+          const delimiter = parsed.searchParams.get('delimiter') ?? '';
+          const maxKeys = Number(parsed.searchParams.get('max-keys') ?? '1000');
+          const token = parsed.searchParams.get('continuation-token') ?? '';
+          const allKeys = [...objects.keys()]
+            .filter((k) => k.startsWith(`${bucket}/${prefix}`))
+            .map((k) => k.slice(bucket.length + 1))
+            .sort();
+          const start = token ? Number(token) : 0;
+          const slice = allKeys.slice(start, start + maxKeys);
+          const isTruncated = start + maxKeys < allKeys.length;
+          const nextToken = isTruncated ? String(start + maxKeys) : '';
+
+          const contentsXml = slice
+            .filter(
+              (k) => !delimiter || !k.slice(prefix.length).includes(delimiter),
+            )
+            .map((k) => {
+              const obj = objects.get(`${bucket}/${k}`)!;
+              return `<Contents><Key>${k}</Key><LastModified>2026-12-20T00:00:00.000Z</LastModified><ETag>${obj.etag}</ETag><Size>${obj.body.length}</Size><StorageClass>STANDARD</StorageClass></Contents>`;
+            })
+            .join('');
+          const commonPrefixSet = new Set<string>();
+          if (delimiter) {
+            for (const k of slice) {
+              const idx = k.indexOf(delimiter, prefix.length);
+              if (idx >= 0) commonPrefixSet.add(k.slice(0, idx + 1));
+            }
+          }
+          const prefixesXml = [...commonPrefixSet]
+            .map(
+              (p) => `<CommonPrefixes><Prefix>${p}</Prefix></CommonPrefixes>`,
+            )
+            .join('');
+
+          res.statusCode = 200;
+          res.setHeader('Content-Type', 'application/xml');
+          res.end(
+            `<?xml version="1.0"?><ListBucketResult><Name>${bucket}</Name><Prefix>${prefix}</Prefix><Delimiter>${delimiter}</Delimiter><KeyCount>${slice.length}</KeyCount><MaxKeys>${maxKeys}</MaxKeys><IsTruncated>${isTruncated}</IsTruncated>${nextToken ? `<NextContinuationToken>${nextToken}</NextContinuationToken>` : ''}${prefixesXml}${contentsXml}</ListBucketResult>`,
+          );
+          return;
+        }
+      }
+
+      const key = segs
+        .slice(1)
+        .map((s) => decodeURIComponent(s))
+        .join('/');
+      const objKey = `${bucket}/${key}`;
+
+      if (req.method === 'PUT') {
+        const meta: Record<string, string> = {};
+        for (const [h, v] of Object.entries(req.headers)) {
+          if (h.startsWith('x-amz-meta-') && typeof v === 'string') {
+            meta[h.slice('x-amz-meta-'.length)] = v;
+          }
+        }
+        const etag = `"etag-${body.length}"`;
+        objects.set(objKey, {
+          body,
+          contentType: String(
+            req.headers['content-type'] ?? 'application/octet-stream',
+          ),
+          meta,
+          etag,
+        });
+        res.statusCode = 200;
+        res.setHeader('ETag', etag);
+        res.end();
+        return;
+      }
+
+      if (req.method === 'HEAD') {
+        const obj = objects.get(objKey);
+        if (!obj) {
+          res.statusCode = 404;
+          res.end();
+          return;
+        }
+        res.statusCode = 200;
+        res.setHeader('Content-Type', obj.contentType);
+        res.setHeader('Content-Length', String(obj.body.length));
+        res.setHeader('ETag', obj.etag);
+        res.setHeader('Last-Modified', 'Sun, 20 Dec 2026 00:00:00 GMT');
+        for (const [mk, mv] of Object.entries(obj.meta)) {
+          res.setHeader(`x-amz-meta-${mk}`, mv);
+        }
+        res.end();
+        return;
+      }
+
+      if (req.method === 'GET') {
+        const obj = objects.get(objKey);
+        if (!obj) {
+          res.statusCode = 404;
+          res.setHeader('Content-Type', 'application/xml');
+          res.end(
+            '<Error><Code>NoSuchKey</Code><Message>key missing</Message></Error>',
+          );
+          return;
+        }
+        res.statusCode = 200;
+        res.setHeader('Content-Type', obj.contentType);
+        res.setHeader('Content-Length', String(obj.body.length));
+        res.setHeader('ETag', obj.etag);
+        res.setHeader('Last-Modified', 'Sun, 20 Dec 2026 00:00:00 GMT');
+        res.end(obj.body);
+        return;
+      }
+
+      if (req.method === 'DELETE') {
+        objects.delete(objKey);
+        res.statusCode = 204;
+        res.end();
+        return;
+      }
+
+      res.statusCode = 405;
+      res.end();
+    });
+  });
+
+  return {
+    server,
+    objects,
+    buckets,
+    requests,
+    setNextError(status: number, code: string, message: string) {
+      forcedError = { status, code, message };
+    },
+  };
+}
+
+describe('DataS3Controller + DataS3Service + s3ObjectStreamBody', () => {
+  const sealer = testSealer();
+  let mockS3: ReturnType<typeof makeMockS3Server>;
+  let mockPort = 0;
+  let app: INestApplication;
+  let service: DataS3Service;
+  let bridgeCloses = 0;
+  let nextBridgeNotAfter: number | null = null;
+  let guardianSelectCount = 0;
+  let guardianSelectCols: string[] | null = null;
+  let guardianRowValue: Record<string, unknown> | null = null;
+  let onOpenHook: (() => Promise<void>) | null = null;
+  let onCloseHook: (() => Promise<void>) | null = null;
+  let openCalls: {
+    realmId: string;
+    nodeId: string;
+    anchorId: string;
+    targetAddr: string;
+    taints: string[];
+    guardian?: unknown;
+  }[] = [];
+  let saveS3Credentials: jest.Mock;
+  let nodeRow: Record<string, unknown>;
+
+  async function withCustomServer(
+    handler: http.RequestListener,
+    run: () => Promise<void>,
+  ): Promise<void> {
+    const server = http.createServer(handler);
+    await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+    const savedPort = mockPort;
+    mockPort = (server.address() as AddressInfo).port;
+    try {
+      await run();
+    } finally {
+      mockPort = savedPort;
+      server.closeAllConnections();
+      await new Promise<void>((r) => server.close(() => r()));
+    }
+  }
+
+  beforeAll(async () => {
+    mockS3 = makeMockS3Server();
+    await new Promise<void>((resolve) =>
+      mockS3.server.listen(0, '127.0.0.1', resolve),
+    );
+    mockPort = (mockS3.server.address() as AddressInfo).port;
+  });
+
+  afterAll(async () => {
+    await app?.close();
+    await new Promise<void>((resolve) => mockS3.server.close(() => resolve()));
+  });
+
+  beforeEach(async () => {
+    bridgeCloses = 0;
+    nextBridgeNotAfter = null;
+    guardianSelectCount = 0;
+    guardianSelectCols = null;
+    guardianRowValue = {
+      genesis: 'ab'.repeat(2592),
+      bootstrap: ['198.51.100.1:443'],
+      fallbackPeers: ['198.51.100.2:443'],
+      telemetrySecret: { v: 1, nonce: 'n', ct: 'c', tag: 't' },
+      renewalToken: { v: 1, nonce: 'n', ct: 'c', tag: 't' },
+      severedAt: null,
+    };
+    onOpenHook = null;
+    onCloseHook = null;
+    openCalls = [];
+    mockS3.requests.length = 0;
+    mockS3.objects.clear();
+    mockS3.buckets.clear();
+    mockS3.buckets.add('backups');
+
+    nodeRow = {
+      id: NODE_ID,
+      realmId: REALM_ID,
+      anchorId: ANCHOR_ID,
+      status: 'active',
+      dataNode: true,
+      dataS3Endpoint: `127.0.0.1:${mockPort}`,
+      address: '10.0.0.10',
+      taints: sealer.seal(
+        Buffer.from(JSON.stringify(['storage', 'zone-a'])),
+        sealedAt(nodes.taints, ANCHOR_ID),
+      ),
+      taintGrant: null,
+      taintsMovedAt: null,
+      taintsMovedBy: null,
+      dataS3AccessKeyId: SAVED_ACCESS_KEY,
+      dataS3SecretSealed: sealer.seal(
+        Buffer.from(SAVED_SECRET_KEY, 'utf8'),
+        sealedAt(nodes.dataS3SecretSealed, ANCHOR_ID),
+      ),
+    };
+
+    const mockDb = {
+      select: (cols?: Record<string, unknown>) => ({
+        from: (table: unknown) => {
+          if (table === nodes) {
+            return {
+              where: () => ({
+                limit: () => Promise.resolve([nodeRow]),
+              }),
+            };
+          }
+          if (table === guardian) {
+            guardianSelectCount += 1;
+            guardianSelectCols = cols ? Object.keys(cols).sort() : null;
+            const projected =
+              guardianRowValue && cols
+                ? Object.fromEntries(
+                    Object.keys(cols)
+                      .filter((k) => k in guardianRowValue!)
+                      .map((k) => [k, guardianRowValue![k]]),
+                  )
+                : guardianRowValue;
+            return {
+              limit: () => Promise.resolve(projected ? [projected] : []),
+            };
+          }
+          if (table === dataBuckets) {
+            return {
+              where: () =>
+                Promise.resolve([{ id: BUCKET_ID, name: 'backups' }]),
+            };
+          }
+          return { where: () => Promise.resolve([]) };
+        },
+      }),
+    } as unknown as Database;
+
+    saveS3Credentials = jest.fn().mockResolvedValue({
+      nodeId: NODE_ID,
+      dataS3AccessKeyId: EPH_ACCESS_KEY,
+      hasSavedS3Credentials: true,
+    });
+
+    const bridgeFactory: S3BridgeFactory = {
+      open: async (input) => {
+        openCalls.push(input);
+        if (onOpenHook) await onOpenHook();
+        return {
+          localHost: '127.0.0.1',
+          localPort: mockPort,
+          notAfter: nextBridgeNotAfter ?? Date.now() + 60 * 60_000,
+          close: () => {
+            bridgeCloses += 1;
+            return onCloseHook ? onCloseHook() : Promise.resolve();
+          },
+        };
+      },
+    };
+
+    const realmAccess = {
+      isServiceAccount: (u: GuardianPrincipal) => u.kind === 'service',
+      assertRealmAccess: (
+        realmId: string,
+        u: GuardianPrincipal,
+        level: 'viewer' | 'operator',
+      ) => {
+        if (realmId === OTHER_REALM_ID) {
+          return Promise.reject(new NotFoundException());
+        }
+        if (
+          level === 'operator' &&
+          (u.kind === 'service' || u.roles.includes(GuardianRole.Auditor)) &&
+          !u.roles.includes(GuardianRole.Admin) &&
+          !u.roles.includes(GuardianRole.Manager)
+        ) {
+          return Promise.reject(new ForbiddenException());
+        }
+        return Promise.resolve();
+      },
+    };
+
+    const testAuthGuard = {
+      canActivate(ctx: { switchToHttp: () => { getRequest: () => Request } }) {
+        const req = ctx.switchToHttp().getRequest();
+        const header = req.headers.authorization;
+        if (!header?.startsWith('Bearer ')) return false;
+        const user = TOKENS.get(header.slice('Bearer '.length));
+        if (!user) return false;
+        (req as Request & { user?: GuardianPrincipal }).user = user;
+        return true;
+      },
+    };
+
+    const moduleRef = await Test.createTestingModule({
+      controllers: [DataS3Controller],
+      providers: [
+        DataS3Service,
+        { provide: DRIZZLE, useValue: mockDb },
+        { provide: SealService, useValue: sealer },
+        { provide: DATA_S3_BRIDGE_FACTORY, useValue: bridgeFactory },
+        {
+          provide: DataNodesService,
+          useValue: { saveS3Credentials },
+        },
+        {
+          provide: RealmService,
+          useValue: { genesisOrNull: jest.fn().mockResolvedValue(null) },
+        },
+        {
+          provide: ConfluxNodeService,
+          useValue: new ConfluxNodeService(
+            {} as Database,
+            {} as AnchorClient,
+            {} as RealmService,
+            sealer,
+            {} as ConfigService,
+          ),
+        },
+        { provide: RealmAccessService, useValue: realmAccess },
+        { provide: APP_GUARD, useValue: testAuthGuard },
+        { provide: APP_GUARD, useClass: RolesGuard },
+      ],
+    }).compile();
+
+    app = moduleRef.createNestApplication({ rawBody: true });
+    app.use(s3ObjectStreamBody());
+    app.use(s3AwareJsonParser());
+    app.use(s3AwareUrlencodedParser());
+    app.useGlobalPipes(requestPipe());
+    await app.init();
+    service = moduleRef.get(DataS3Service);
+  });
+
+  afterEach(async () => {
+    await app?.close();
+  });
+
+  it('decorates DataS3Controller with @DenyUserOnly() and expected @RequirePermission metadata', () => {
+    expect(Reflect.getMetadata(DENY_USER_ONLY_KEY, DataS3Controller)).toBe(
+      true,
+    );
+    const proto = DataS3Controller.prototype;
+    expect(
+      Reflect.getMetadata(
+        REQUIRED_PERMISSIONS_KEY,
+        Object.getOwnPropertyDescriptor(proto, 'createSession')?.value,
+      ),
+    ).toEqual(['data-nodes:read']);
+    expect(
+      Reflect.getMetadata(
+        REQUIRED_PERMISSIONS_KEY,
+        Object.getOwnPropertyDescriptor(proto, 'createBucket')?.value,
+      ),
+    ).toEqual(['data-nodes:write']);
+    expect(
+      Reflect.getMetadata(
+        REQUIRED_PERMISSIONS_KEY,
+        Object.getOwnPropertyDescriptor(proto, 'putObject')?.value,
+      ),
+    ).toEqual(['data-nodes:write']);
+  });
+
+  it('rejects PUT object without Bearer header with 401 before reading body bytes', () => {
+    const mw = s3ObjectStreamBody();
+    let resumed = false;
+    let dataListeners = 0;
+    const req = {
+      method: 'PUT',
+      path: `/realms/${REALM_ID}/data/s3/sessions/sess-1/buckets/backups/object`,
+      headers: {},
+      on: () => {
+        dataListeners += 1;
+      },
+      resume: () => {
+        resumed = true;
+      },
+    } as unknown as Request;
+    let statusCode = 0;
+    let connHeader = '';
+    const res = {
+      setHeader: (k: string, v: string) => {
+        if (k.toLowerCase() === 'connection') connHeader = v;
+      },
+      status: (c: number) => {
+        statusCode = c;
+        return { json: () => undefined };
+      },
+    } as unknown as Response;
+    let nextCalled = false;
+    mw(req, res, (() => {
+      nextCalled = true;
+    }) as NextFunction);
+
+    expect(statusCode).toBe(401);
+    expect(connHeader).toBe('close');
+    expect(resumed).toBe(true);
+    expect(dataListeners).toBe(0);
+    expect(nextCalled).toBe(false);
+  });
+
+  it('enforces role, scope, and cross-principal session isolation', async () => {
+    const httpSrv = app.getHttpServer() as http.Server;
+
+    // User-only denied everywhere
+    await request(httpSrv)
+      .post(`/realms/${REALM_ID}/data/s3/sessions`)
+      .set('Authorization', 'Bearer user')
+      .send({ nodeId: NODE_ID })
+      .expect(403);
+
+    // Human read-only auditor denied opening even with saved creds
+    await request(httpSrv)
+      .post(`/realms/${REALM_ID}/data/s3/sessions`)
+      .set('Authorization', 'Bearer auditor')
+      .send({ nodeId: NODE_ID })
+      .expect(403);
+
+    // Service account with data-nodes:read CANNOT save creds or supply ephemeral creds
+    await request(httpSrv)
+      .post(`/realms/${REALM_ID}/data/s3/sessions`)
+      .set('Authorization', 'Bearer sa-ro')
+      .send({
+        nodeId: NODE_ID,
+        accessKeyId: EPH_ACCESS_KEY,
+        secretAccessKey: EPH_SECRET_KEY,
+        save: true,
+      })
+      .expect(403);
+
+    await request(httpSrv)
+      .post(`/realms/${REALM_ID}/data/s3/sessions`)
+      .set('Authorization', 'Bearer sa-ro')
+      .send({
+        nodeId: NODE_ID,
+        accessKeyId: EPH_ACCESS_KEY,
+        secretAccessKey: EPH_SECRET_KEY,
+      })
+      .expect(403);
+
+    // Service account with data-nodes:read CANNOT supply arbitrary taints
+    await request(httpSrv)
+      .post(`/realms/${REALM_ID}/data/s3/sessions`)
+      .set('Authorization', 'Bearer sa-ro')
+      .send({
+        nodeId: NODE_ID,
+        taints: ['other-compartment'],
+      })
+      .expect(403);
+
+    // Service account with data-nodes:read CAN open session using saved creds
+    const saSession = await request(httpSrv)
+      .post(`/realms/${REALM_ID}/data/s3/sessions`)
+      .set('Authorization', 'Bearer sa-ro')
+      .send({ nodeId: NODE_ID })
+      .expect(201);
+    const sid = (saSession.body as { sessionId: string }).sessionId;
+    expect(saSession.body).not.toHaveProperty('secretAccessKey');
+    expect(openCalls[0].taints).toEqual(['storage', 'zone-a']);
+
+    // Read works for owning service account
+    const buckets = await request(httpSrv)
+      .get(`/realms/${REALM_ID}/data/s3/sessions/${sid}/buckets`)
+      .set('Authorization', 'Bearer sa-ro')
+      .expect(200);
+    expect(buckets.body).toEqual([
+      {
+        name: 'backups',
+        creationDate: '2026-12-01T00:00:00.000Z',
+        registered: true,
+        bucketId: BUCKET_ID,
+      },
+    ]);
+
+    // Writes refused 403 for read-only service account
+    await request(httpSrv)
+      .post(`/realms/${REALM_ID}/data/s3/sessions/${sid}/buckets`)
+      .set('Authorization', 'Bearer sa-ro')
+      .send({ name: 'new-bucket' })
+      .expect(403);
+    await request(httpSrv)
+      .delete(`/realms/${REALM_ID}/data/s3/sessions/${sid}/buckets/backups`)
+      .set('Authorization', 'Bearer sa-ro')
+      .expect(403);
+    await request(httpSrv)
+      .put(
+        `/realms/${REALM_ID}/data/s3/sessions/${sid}/buckets/backups/object?key=a.txt`,
+      )
+      .set('Authorization', 'Bearer sa-ro')
+      .set('Content-Type', 'text/plain')
+      .send('hello')
+      .expect(403);
+    await request(httpSrv)
+      .delete(
+        `/realms/${REALM_ID}/data/s3/sessions/${sid}/buckets/backups/object?key=a.txt`,
+      )
+      .set('Authorization', 'Bearer sa-ro')
+      .expect(403);
+
+    // Cross-principal isolation: another operator receives 404
+    await request(httpSrv)
+      .get(`/realms/${REALM_ID}/data/s3/sessions/${sid}/buckets`)
+      .set('Authorization', 'Bearer operator2')
+      .expect(404);
+    await request(httpSrv)
+      .delete(`/realms/${REALM_ID}/data/s3/sessions/${sid}`)
+      .set('Authorization', 'Bearer operator2')
+      .expect(404);
+
+    // Explicit close succeeds for owner and tears down bridge
+    const closeRes = await request(httpSrv)
+      .delete(`/realms/${REALM_ID}/data/s3/sessions/${sid}`)
+      .set('Authorization', 'Bearer sa-ro')
+      .expect(200);
+    expect(
+      Object.keys(closeRes.body as Record<string, unknown>).sort(),
+    ).toEqual(['closed', 'sessionId']);
+    expect(bridgeCloses).toBe(1);
+  });
+
+  it('streams >250KB application/json PUT without 413, round-trips GET/HEAD/LIST/DELETE, and supports save:true', async () => {
+    const httpSrv = app.getHttpServer() as http.Server;
+
+    const opened = await request(httpSrv)
+      .post(`/realms/${REALM_ID}/data/s3/sessions`)
+      .set('Authorization', 'Bearer admin')
+      .send({
+        nodeId: NODE_ID,
+        accessKeyId: EPH_ACCESS_KEY,
+        secretAccessKey: EPH_SECRET_KEY,
+        save: true,
+        taints: ['ops-override'],
+      })
+      .expect(201);
+    expect(Object.keys(opened.body as Record<string, unknown>).sort()).toEqual([
+      'accessKeyId',
+      'anchorId',
+      'expiresAt',
+      'nodeId',
+      'realmId',
+      'saved',
+      'sessionId',
+      'targetAddr',
+    ]);
+    const sid = (opened.body as { sessionId: string }).sessionId;
+    expect(saveS3Credentials).toHaveBeenCalledWith(
+      REALM_ID,
+      NODE_ID,
+      { accessKeyId: EPH_ACCESS_KEY, secretAccessKey: EPH_SECRET_KEY },
+      expect.objectContaining({ subject: 'admin-sub' }),
+    );
+    expect(openCalls[0].taints).toEqual(['ops-override']);
+
+    // Create bucket
+    await request(httpSrv)
+      .post(`/realms/${REALM_ID}/data/s3/sessions/${sid}/buckets`)
+      .set('Authorization', 'Bearer admin')
+      .send({ name: 'reports' })
+      .expect(201);
+
+    // >250KB JSON payload bypasses Express 100KB JSON body parser
+    const bigJson = JSON.stringify({ payload: 'x'.repeat(280_000) });
+    expect(Buffer.byteLength(bigJson, 'utf8')).toBeGreaterThan(250_000);
+
+    const putRes = await request(httpSrv)
+      .put(
+        `/realms/${REALM_ID}/data/s3/sessions/${sid}/buckets/reports/object?key=daily/big.json`,
+      )
+      .set('Authorization', 'Bearer admin')
+      .set('Content-Type', 'application/json')
+      .set('x-amz-meta-author', 'alice')
+      .send(bigJson)
+      .expect(200);
+    expect((putRes.body as { etag: string }).etag).toBe(
+      `"etag-${Buffer.byteLength(bigJson, 'utf8')}"`,
+    );
+    expect(Object.keys(putRes.body as Record<string, unknown>).sort()).toEqual([
+      'bucket',
+      'etag',
+      'key',
+    ]);
+
+    // Verify SigV4 UNSIGNED-PAYLOAD used on streaming PUT
+    const putReq = mockS3.requests.find(
+      (r) => r.method === 'PUT' && r.url.includes('big.json'),
+    );
+    expect(putReq?.headers['x-amz-content-sha256']).toBe('UNSIGNED-PAYLOAD');
+    expect(putReq?.bytes).toBe(Buffer.byteLength(bigJson, 'utf8'));
+
+    // HEAD extracts x-amz-meta-*
+    const headRes = await request(httpSrv)
+      .get(
+        `/realms/${REALM_ID}/data/s3/sessions/${sid}/buckets/reports/object/head?key=daily/big.json`,
+      )
+      .set('Authorization', 'Bearer admin')
+      .expect(200);
+    expect(headRes.body).toMatchObject({
+      key: 'daily/big.json',
+      contentType: 'application/json',
+      contentLength: Buffer.byteLength(bigJson, 'utf8'),
+      userMeta: { author: 'alice' },
+    });
+    expect(Object.keys(headRes.body as Record<string, unknown>).sort()).toEqual(
+      [
+        'bucket',
+        'contentLength',
+        'contentType',
+        'etag',
+        'key',
+        'lastModified',
+        'userMeta',
+      ],
+    );
+
+    // LIST objects with prefix, delimiter, maxKeys
+    const listRes = await request(httpSrv)
+      .get(
+        `/realms/${REALM_ID}/data/s3/sessions/${sid}/buckets/reports/objects?prefix=&delimiter=/&maxKeys=10`,
+      )
+      .set('Authorization', 'Bearer admin')
+      .expect(200);
+    expect(
+      (listRes.body as { commonPrefixes: string[] }).commonPrefixes,
+    ).toEqual(['daily/']);
+    expect(Object.keys(listRes.body as Record<string, unknown>).sort()).toEqual(
+      [
+        'commonPrefixes',
+        'contents',
+        'delimiter',
+        'isTruncated',
+        'keyCount',
+        'maxKeys',
+        'name',
+        'nextContinuationToken',
+        'prefix',
+      ],
+    );
+
+    // GET streams full payload back with nosniff + attachment
+    const getRes = await request(httpSrv)
+      .get(
+        `/realms/${REALM_ID}/data/s3/sessions/${sid}/buckets/reports/object?key=daily/big.json`,
+      )
+      .set('Authorization', 'Bearer admin')
+      .buffer(true)
+      .parse((res, cb) => {
+        const parts: Buffer[] = [];
+        res.on('data', (c: Buffer) => parts.push(c));
+        res.on('end', () => cb(null, Buffer.concat(parts)));
+      })
+      .expect(200);
+    expect(getRes.headers['x-content-type-options']).toBe('nosniff');
+    expect(getRes.headers['content-disposition']).toContain('attachment');
+    expect((getRes.body as Buffer).toString('utf8')).toBe(bigJson);
+
+    // DELETE object and bucket
+    const delObjRes = await request(httpSrv)
+      .delete(
+        `/realms/${REALM_ID}/data/s3/sessions/${sid}/buckets/reports/object?key=daily/big.json`,
+      )
+      .set('Authorization', 'Bearer admin')
+      .expect(200);
+    expect(
+      Object.keys(delObjRes.body as Record<string, unknown>).sort(),
+    ).toEqual(['bucket', 'deleted', 'key']);
+    await request(httpSrv)
+      .delete(`/realms/${REALM_ID}/data/s3/sessions/${sid}/buckets/reports`)
+      .set('Authorization', 'Bearer admin')
+      .expect(200);
+  });
+
+  it('maps S3 507, 403, 404, and 409 errors accurately', async () => {
+    const httpSrv = app.getHttpServer() as http.Server;
+    const opened = await request(httpSrv)
+      .post(`/realms/${REALM_ID}/data/s3/sessions`)
+      .set('Authorization', 'Bearer admin')
+      .send({ nodeId: NODE_ID })
+      .expect(201);
+    const sid = (opened.body as { sessionId: string }).sessionId;
+
+    const cases: [number, string, number][] = [
+      [507, 'InsufficientStorage', 507],
+      [403, 'AccessDenied', 403],
+      [404, 'NoSuchKey', 404],
+      [404, 'NoSuchBucket', 404],
+      [409, 'BucketNotEmpty', 409],
+      [409, 'BucketAlreadyOwnedByYou', 409],
+    ];
+    for (const [s3Status, code, httpStatus] of cases) {
+      mockS3.setNextError(s3Status, code, `${code} detail`);
+      const res = await request(httpSrv)
+        .get(`/realms/${REALM_ID}/data/s3/sessions/${sid}/buckets`)
+        .set('Authorization', 'Bearer admin');
+      expect(res.status).toBe(httpStatus);
+    }
+  });
+
+  it('zeroes secret buffers on idle expiry and shutdown, and caps concurrent sessions', async () => {
+    const now = Date.now();
+    const nowSpy = jest.spyOn(Date, 'now').mockReturnValue(now);
+    try {
+      const opened = await service.createSession(
+        REALM_ID,
+        { nodeId: NODE_ID },
+        ADMIN_USER,
+        { subject: 'admin-sub', username: 'admin', sourceAddr: null },
+      );
+
+      // Grab internal session secret buffer reference for zeroing assertion
+      const sessionsMap = (
+        service as unknown as {
+          sessions: Map<string, { secretAccessKey: Buffer }>;
+        }
+      ).sessions;
+      const secretBuf = sessionsMap.get(opened.sessionId)!.secretAccessKey;
+      expect(secretBuf.equals(Buffer.from(SAVED_SECRET_KEY, 'utf8'))).toBe(
+        true,
+      );
+
+      // Advance past idle expiry -> sweep closes and zeroes buffer
+      nowSpy.mockReturnValue(now + S3_SESSION_IDLE_MS + 1000);
+      await service.sweepExpired();
+      expect(bridgeCloses).toBe(1);
+      expect(secretBuf.every((b) => b === 0)).toBe(true);
+
+      // Fill to MAX_S3_SESSIONS and verify next open fails with 429/503 or evicts expired
+      for (let i = 0; i < MAX_S3_SESSIONS; i++) {
+        await service.createSession(REALM_ID, { nodeId: NODE_ID }, ADMIN_USER, {
+          subject: 'admin-sub',
+          username: 'admin',
+          sourceAddr: null,
+        });
+      }
+      const activeSecrets = [...sessionsMap.values()].map(
+        (s) => s.secretAccessKey,
+      );
+      await service.onApplicationShutdown();
+      expect(bridgeCloses).toBe(1 + MAX_S3_SESSIONS);
+      for (const buf of activeSecrets) {
+        expect(buf.every((b) => b === 0)).toBe(true);
+      }
+    } finally {
+      nowSpy.mockRestore();
+    }
+  });
+
+  it('matches trailing-slash and uppercase S3 PUT object routes, rejects unauth pre-body with 401, streams <=100KB and >100KB JSON, and keeps rawBody on non-S3 JSON and form POSTs', async () => {
+    const httpSrv = app.getHttpServer() as http.Server;
+
+    // Direct helper check for trailing slash & case-insensitivity matching Express 5 routing.
+    for (const p of [
+      `/realms/${REALM_ID}/data/s3/sessions/s1/buckets/b1/object`,
+      `/realms/${REALM_ID}/data/s3/sessions/s1/buckets/b1/object/`,
+      `/REALMS/${REALM_ID.toUpperCase()}/DATA/S3/SESSIONS/S1/BUCKETS/B1/OBJECT`,
+      `/REALMS/${REALM_ID.toUpperCase()}/DATA/S3/SESSIONS/S1/BUCKETS/B1/OBJECT/`,
+    ]) {
+      expect(isS3ObjectPutRequest({ method: 'PUT', path: p } as Request)).toBe(
+        true,
+      );
+      expect(isS3ObjectPutRequest({ method: 'GET', path: p } as Request)).toBe(
+        false,
+      );
+    }
+
+    // Open session for upload tests
+    const opened = await request(httpSrv)
+      .post(`/realms/${REALM_ID}/data/s3/sessions`)
+      .set('Authorization', 'Bearer admin')
+      .send({ nodeId: NODE_ID })
+      .expect(201);
+    const sid = (opened.body as { sessionId: string }).sessionId;
+
+    // Unauthenticated PUT with trailing slash and uppercase path rejected pre-body with 401
+    for (const p of [
+      `/realms/${REALM_ID}/data/s3/sessions/${sid}/buckets/reports/object/`,
+      `/REALMS/${REALM_ID}/DATA/S3/SESSIONS/${sid}/BUCKETS/reports/OBJECT`,
+    ]) {
+      await request(httpSrv)
+        .put(`${p}?key=unauth.json`)
+        .set('Content-Type', 'application/json')
+        .send('{"x":1}')
+        .expect(401);
+    }
+
+    // Both <=100KB and >100KB JSON uploads succeed on trailing-slash and uppercase routes
+    const smallJson = JSON.stringify({ hello: 'world' });
+    await request(httpSrv)
+      .put(
+        `/realms/${REALM_ID}/data/s3/sessions/${sid}/buckets/reports/object/?key=small.json`,
+      )
+      .set('Authorization', 'Bearer admin')
+      .set('Content-Type', 'application/json')
+      .send(smallJson)
+      .expect(200);
+
+    const largeJson = JSON.stringify({ pad: 'z'.repeat(160 * 1024) });
+    await request(httpSrv)
+      .put(
+        `/REALMS/${REALM_ID}/DATA/S3/SESSIONS/${sid}/BUCKETS/reports/OBJECT?key=large.json`,
+      )
+      .set('Authorization', 'Bearer admin')
+      .set('Content-Type', 'application/json')
+      .send(largeJson)
+      .expect(200);
+
+    // Non-S3 JSON and form POSTs still populate req.rawBody via s3Aware* parsers.
+    const expressApp = express();
+    expressApp.use(s3ObjectStreamBody());
+    expressApp.use(s3AwareJsonParser());
+    expressApp.use(s3AwareUrlencodedParser());
+    expressApp.post('/echo', (req: Request & { rawBody?: Buffer }, res) => {
+      res.json({
+        body: req.body as unknown,
+        rawBody: req.rawBody?.toString('utf8') ?? null,
+      });
+    });
+
+    const jsonRes = await request(expressApp)
+      .post('/echo')
+      .set('Content-Type', 'application/json')
+      .send('{"a":1}')
+      .expect(200);
+    expect(jsonRes.body).toEqual({ body: { a: 1 }, rawBody: '{"a":1}' });
+
+    const formRes = await request(expressApp)
+      .post('/echo')
+      .set('Content-Type', 'application/x-www-form-urlencoded')
+      .send('foo=bar&n=2')
+      .expect(200);
+    expect(formRes.body).toEqual({
+      body: { foo: 'bar', n: '2' },
+      rawBody: 'foo=bar&n=2',
+    });
+  });
+
+  it('fails closed with 500 and opens no bridge when taintGrant cannot be unsealed', async () => {
+    nodeRow.taintGrant = {
+      v: 1,
+      nonce: 'bad',
+      ct: 'corrupted',
+      tag: 'bad',
+    };
+    nodeRow.taintsMovedAt = new Date('2026-01-01T00:00:00Z');
+    nodeRow.taintsMovedBy = 'admin-sub';
+
+    const httpSrv = app.getHttpServer() as http.Server;
+    await request(httpSrv)
+      .post(`/realms/${REALM_ID}/data/s3/sessions`)
+      .set('Authorization', 'Bearer admin')
+      .send({ nodeId: NODE_ID })
+      .expect(500);
+    expect(openCalls).toHaveLength(0);
+  });
+
+  it('prevents concurrent MAX_S3_SESSIONS TOCTOU, zeroes secrets on refusal/taintGrant error, handles shutdown mid-open, and queries guardian once', async () => {
+    const actor = { subject: 'admin-sub', username: 'admin', sourceAddr: null };
+
+    // 1. Single guardian SELECT and passed into bridgeFactory.open
+    const first = await service.createSession(
+      REALM_ID,
+      { nodeId: NODE_ID },
+      ADMIN_USER,
+      actor,
+    );
+    expect(guardianSelectCount).toBe(1);
+    expect(guardianSelectCols).toEqual([
+      'bootstrap',
+      'fallbackPeers',
+      'genesis',
+    ]);
+    expect(openCalls[0].guardian).toEqual({
+      genesis: guardianRowValue!.genesis,
+      bootstrap: guardianRowValue!.bootstrap,
+      fallbackPeers: guardianRowValue!.fallbackPeers,
+    });
+    expect(openCalls[0].guardian).not.toHaveProperty('telemetrySecret');
+    expect(openCalls[0].guardian).not.toHaveProperty('renewalToken');
+    await service.closeSession(REALM_ID, first.sessionId, ADMIN_USER);
+
+    // 2. Concurrent MAX_S3_SESSIONS + 4 opens -> exactly MAX_S3_SESSIONS succeed, rest 503
+    openCalls = [];
+    let release!: () => void;
+    const gate = new Promise<void>((r) => {
+      release = r;
+    });
+    onOpenHook = () => gate;
+    const opens = Array.from({ length: MAX_S3_SESSIONS + 4 }, () =>
+      service.createSession(REALM_ID, { nodeId: NODE_ID }, ADMIN_USER, actor),
+    );
+    const settledPromise = Promise.allSettled(opens);
+    await new Promise((r) => setImmediate(r));
+    release();
+    const settled = await settledPromise;
+    const fulfilled = settled.filter((r) => r.status === 'fulfilled');
+    const rejected = settled.filter((r) => r.status === 'rejected');
+    expect(fulfilled).toHaveLength(MAX_S3_SESSIONS);
+    expect(rejected).toHaveLength(4);
+    for (const r of rejected) {
+      expect((r.reason as { getStatus?: () => number }).getStatus?.()).toBe(
+        503,
+      );
+    }
+
+    // 3. (MAX_S3_SESSIONS + 1)-th refusal zeroes secretBuf
+    onOpenHook = null;
+    onCloseHook = null;
+    const sealerKey = (
+      sealer as unknown as { key: Parameters<typeof unseal>[1] }
+    ).key;
+    const capturedBufs: Buffer[] = [];
+    const openSpy = jest
+      .spyOn(sealer, 'open')
+      .mockImplementation((sealed, aad) => {
+        const buf = unseal(sealed, sealerKey, aad);
+        if (aad === sealedAt(nodes.dataS3SecretSealed, ANCHOR_ID)) {
+          capturedBufs.push(buf);
+        }
+        return buf;
+      });
+    try {
+      await expect(
+        service.createSession(REALM_ID, { nodeId: NODE_ID }, ADMIN_USER, actor),
+      ).rejects.toMatchObject({ status: 503 });
+      expect(capturedBufs).toHaveLength(1);
+      expect(capturedBufs[0].every((b) => b === 0)).toBe(true);
+
+      // Clean up active sessions
+      await service.onApplicationShutdown();
+    } finally {
+      openSpy.mockRestore();
+    }
+  });
+
+  it('zeroes secretBuf on corrupted taintGrant and tears down bridge if shutdown happens mid-open', async () => {
+    const actor = { subject: 'admin-sub', username: 'admin', sourceAddr: null };
+    const sealerKey = (
+      sealer as unknown as { key: Parameters<typeof unseal>[1] }
+    ).key;
+    const capturedBufs: Buffer[] = [];
+    const openSpy = jest
+      .spyOn(sealer, 'open')
+      .mockImplementation((sealed, aad) => {
+        const buf = unseal(sealed, sealerKey, aad);
+        if (aad === sealedAt(nodes.dataS3SecretSealed, ANCHOR_ID)) {
+          capturedBufs.push(buf);
+        }
+        return buf;
+      });
+    try {
+      // Corrupted taintGrant zeroes secretBuf
+      nodeRow.taintGrant = { v: 1, nonce: 'bad', ct: 'bad', tag: 'bad' };
+      nodeRow.taintsMovedAt = new Date('2026-01-01T00:00:00Z');
+      nodeRow.taintsMovedBy = 'admin-sub';
+      await expect(
+        service.createSession(REALM_ID, { nodeId: NODE_ID }, ADMIN_USER, actor),
+      ).rejects.toMatchObject({ status: 500 });
+      expect(capturedBufs).toHaveLength(1);
+      expect(capturedBufs[0].every((b) => b === 0)).toBe(true);
+
+      // Shutdown mid-open closes newly opened bridge, zeroes secretBuf, and leaves sessions empty
+      nodeRow.taintGrant = null;
+      nodeRow.taintsMovedAt = null;
+      nodeRow.taintsMovedBy = null;
+      let openEntered!: () => void;
+      const openEnteredGate = new Promise<void>((r) => {
+        openEntered = r;
+      });
+      let release!: () => void;
+      const gate = new Promise<void>((r) => {
+        release = r;
+      });
+      onOpenHook = () => {
+        openEntered();
+        return gate;
+      };
+      const pending = service.createSession(
+        REALM_ID,
+        { nodeId: NODE_ID },
+        ADMIN_USER,
+        actor,
+      );
+      await openEnteredGate;
+      const shutdownPromise = service.onApplicationShutdown();
+      release();
+      await expect(pending).rejects.toMatchObject({ status: 503 });
+      await shutdownPromise;
+      expect(bridgeCloses).toBe(1);
+      expect(capturedBufs).toHaveLength(2);
+      expect(capturedBufs[1].every((b) => b === 0)).toBe(true);
+      const sessionsMap = (
+        service as unknown as { sessions: Map<string, unknown> }
+      ).sessions;
+      expect(sessionsMap.size).toBe(0);
+    } finally {
+      openSpy.mockRestore();
+    }
+  });
+
+  it('enforces hard credNotAfter ceiling even when session stays active every 5 minutes', async () => {
+    const start = Date.now();
+    const nowSpy = jest.spyOn(Date, 'now').mockReturnValue(start);
+    const actor = { subject: 'admin-sub', username: 'admin', sourceAddr: null };
+    try {
+      // Short ceiling (< 15m idle) clamps DataS3SessionView.expiresAt
+      const shortNotAfter = start + 10 * 60_000;
+      nextBridgeNotAfter = shortNotAfter;
+      const shortSession = await service.createSession(
+        REALM_ID,
+        { nodeId: NODE_ID },
+        ADMIN_USER,
+        actor,
+      );
+      expect(shortSession.expiresAt).toBe(
+        new Date(shortNotAfter).toISOString(),
+      );
+      await service.closeSession(REALM_ID, shortSession.sessionId, ADMIN_USER);
+
+      // Longer ceiling (30m): keep active in 5m steps -> expires & tears down at 30m
+      const hardCeiling = start + 30 * 60_000;
+      nextBridgeNotAfter = hardCeiling;
+      const longSession = await service.createSession(
+        REALM_ID,
+        { nodeId: NODE_ID },
+        ADMIN_USER,
+        actor,
+      );
+      expect(longSession.expiresAt).toBe(
+        new Date(start + S3_SESSION_IDLE_MS).toISOString(),
+      );
+      const sessionsMap = (
+        service as unknown as {
+          sessions: Map<string, { secretAccessKey: Buffer }>;
+        }
+      ).sessions;
+      const secretBuf = sessionsMap.get(longSession.sessionId)!.secretAccessKey;
+
+      for (let m = 5; m <= 25; m += 5) {
+        nowSpy.mockReturnValue(start + m * 60_000);
+        await expect(
+          service.listBuckets(REALM_ID, longSession.sessionId, ADMIN_USER),
+        ).resolves.toBeDefined();
+      }
+
+      nowSpy.mockReturnValue(hardCeiling);
+      await expect(
+        service.listBuckets(REALM_ID, longSession.sessionId, ADMIN_USER),
+      ).rejects.toBeInstanceOf(NotFoundException);
+      expect(secretBuf.every((b) => b === 0)).toBe(true);
+      expect(sessionsMap.has(longSession.sessionId)).toBe(false);
+
+      // Direct sweepExpired() evicts a session kept active past credNotAfter - S3_SESSION_IDLE_MS
+      const sweepStart = hardCeiling + 60_000;
+      const sweepCeiling = sweepStart + 30 * 60_000;
+      nowSpy.mockReturnValue(sweepStart);
+      nextBridgeNotAfter = sweepCeiling;
+      const sweptSession = await service.createSession(
+        REALM_ID,
+        { nodeId: NODE_ID },
+        ADMIN_USER,
+        actor,
+      );
+      const sweptSecret = sessionsMap.get(
+        sweptSession.sessionId,
+      )!.secretAccessKey;
+      // Keep session active past credNotAfter - S3_SESSION_IDLE_MS without hitting idle timeout
+      for (let m = 10; m <= 20; m += 10) {
+        nowSpy.mockReturnValue(sweepStart + m * 60_000);
+        await expect(
+          service.listBuckets(REALM_ID, sweptSession.sessionId, ADMIN_USER),
+        ).resolves.toBeDefined();
+      }
+      nowSpy.mockReturnValue(sweepCeiling - 60_000);
+      await expect(
+        service.listBuckets(REALM_ID, sweptSession.sessionId, ADMIN_USER),
+      ).resolves.toBeDefined();
+      expect(await service.sweepExpired(sweepCeiling - 1)).toBe(0);
+      expect(await service.sweepExpired(sweepCeiling)).toBe(1);
+      expect(sweptSecret.every((b) => b === 0)).toBe(true);
+      expect(sessionsMap.has(sweptSession.sessionId)).toBe(false);
+    } finally {
+      nowSpy.mockRestore();
+    }
+  });
+
+  it('cleans up GET/PUT streams on pre-header disconnect, mid-stream abort, and early 403 reply', async () => {
+    const actor = { subject: 'admin-sub', username: 'admin', sourceAddr: null };
+    let onReqArrived: (() => void) | null = null;
+    let onReqClosed: (() => void) | null = null;
+    let dropNow: (() => void) | null = null;
+    let upstreamMode: 'slow-get' | 'drop-get' | 'early-403' | 'hang-put' =
+      'slow-get';
+
+    await withCustomServer(
+      (req, res) => {
+        onReqArrived?.();
+        onReqArrived = null;
+        req.on('close', () => {
+          onReqClosed?.();
+          onReqClosed = null;
+        });
+        if (upstreamMode === 'slow-get') {
+          // Hold headers until client disconnects pre-header.
+          return;
+        }
+        if (upstreamMode === 'drop-get') {
+          res.writeHead(200, {
+            'Content-Type': 'application/octet-stream',
+            'Content-Length': '100',
+          });
+          res.write('partial');
+          dropNow = () => res.destroy();
+          return;
+        }
+        if (upstreamMode === 'early-403') {
+          // Reply immediately without draining request body.
+          const body =
+            '<Error><Code>AccessDenied</Code><Message>no</Message></Error>';
+          res.writeHead(403, {
+            'Content-Type': 'application/xml',
+            'Content-Length': String(Buffer.byteLength(body)),
+          });
+          res.end(body);
+          return;
+        }
+        // hang-put: wait for client abort
+      },
+      async () => {
+        const opened = await service.createSession(
+          REALM_ID,
+          { nodeId: NODE_ID },
+          ADMIN_USER,
+          actor,
+        );
+
+        // 1. GET pre-header disconnect destroys upstream and resolves
+        upstreamMode = 'slow-get';
+        const preArrived = new Promise<void>((r) => {
+          onReqArrived = r;
+        });
+        const preClosed = new Promise<void>((r) => {
+          onReqClosed = r;
+        });
+        const preRes = new EventEmitter() as unknown as Response & {
+          headersSent: boolean;
+          writableEnded: boolean;
+          destroy: jest.Mock;
+        };
+        preRes.headersSent = false;
+        preRes.writableEnded = false;
+        preRes.destroy = jest.fn();
+        const getPre = service.getObjectStream(
+          REALM_ID,
+          opened.sessionId,
+          'backups',
+          'slow.bin',
+          ADMIN_USER,
+          preRes,
+        );
+        await withTimeout(preArrived, 500, 'preArrived');
+        preRes.emit('close');
+        await expect(
+          withTimeout(getPre, 500, 'getPre'),
+        ).resolves.toBeUndefined();
+        await expect(
+          withTimeout(preClosed, 500, 'preClosed'),
+        ).resolves.toBeUndefined();
+
+        // 2. GET upstream mid-stream drop destroys res and settles (does not hang)
+        upstreamMode = 'drop-get';
+        const midRes = Object.assign(new PassThrough(), {
+          headersSent: true,
+          status: () => midRes,
+          setHeader: () => midRes,
+        }) as unknown as Response;
+        midRes.on('error', () => undefined);
+        const midChunk = new Promise<void>((r) => {
+          midRes.once('data', () => r());
+        });
+        const destroySpy = jest.spyOn(midRes, 'destroy');
+        const getMid = service.getObjectStream(
+          REALM_ID,
+          opened.sessionId,
+          'backups',
+          'drop.bin',
+          ADMIN_USER,
+          midRes,
+        );
+        await withTimeout(midChunk, 500, 'midChunk');
+        dropNow!();
+        await expect(
+          withTimeout(getMid, 500, 'getMid'),
+        ).resolves.toBeUndefined();
+        expect(destroySpy).toHaveBeenCalled();
+
+        // 3. PUT early 403 unpipes req and rejects ForbiddenException immediately
+        upstreamMode = 'early-403';
+        const reqEarlyStream = new PassThrough();
+        const reqEarly = Object.assign(reqEarlyStream, {
+          headers: {
+            'content-type': 'application/octet-stream',
+            'content-length': '1048576',
+          },
+        }) as unknown as Request;
+        const unpipeSpy = jest.spyOn(reqEarlyStream, 'unpipe');
+        reqEarlyStream.write(Buffer.alloc(1024, 0x41));
+        await expect(
+          withTimeout(
+            service.putObjectStream(
+              REALM_ID,
+              opened.sessionId,
+              'backups',
+              'denied.bin',
+              ADMIN_USER,
+              reqEarly,
+            ),
+            500,
+            'putEarly',
+          ),
+        ).rejects.toBeInstanceOf(ForbiddenException);
+        expect(unpipeSpy).toHaveBeenCalled();
+
+        // 4. PUT client req abort mid-upload destroys upstream and rejects
+        upstreamMode = 'hang-put';
+        const putArrived = new Promise<void>((r) => {
+          onReqArrived = r;
+        });
+        const putClosed = new Promise<void>((r) => {
+          onReqClosed = r;
+        });
+        const reqAbortStream = new PassThrough();
+        const reqAbort = Object.assign(reqAbortStream, {
+          headers: {
+            'content-type': 'application/octet-stream',
+            'content-length': '1048576',
+          },
+        }) as unknown as Request;
+        const putAbort = service.putObjectStream(
+          REALM_ID,
+          opened.sessionId,
+          'backups',
+          'abort.bin',
+          ADMIN_USER,
+          reqAbort,
+        );
+        reqAbortStream.write(Buffer.alloc(1024, 0x42));
+        await withTimeout(putArrived, 500, 'putArrived');
+        reqAbortStream.emit('close');
+        await expect(withTimeout(putAbort, 500, 'putAbort')).rejects.toThrow();
+        await expect(
+          withTimeout(putClosed, 500, 'putClosed'),
+        ).resolves.toBeUndefined();
+
+        await service.closeSession(REALM_ID, opened.sessionId, ADMIN_USER);
+      },
+    );
+  });
+
+  it('resolves and destroys res on upstream error/timeout after headersSent', async () => {
+    const actor = { subject: 'admin-sub', username: 'admin', sourceAddr: null };
+    await withCustomServer(
+      (_req, res) => {
+        res.writeHead(200, {
+          'Content-Type': 'application/octet-stream',
+          'Content-Length': '100',
+        });
+        res.write('partial');
+      },
+      async () => {
+        const origRequest = http.request.bind(http) as (
+          options: http.RequestOptions,
+          cb?: (res: http.IncomingMessage) => void,
+        ) => http.ClientRequest;
+        const captured: {
+          upstream: http.ClientRequest | null;
+          upRes: http.IncomingMessage | null;
+        } = { upstream: null, upRes: null };
+        const reqSpy = jest
+          .spyOn(http, 'request')
+          .mockImplementation((...args: unknown[]): http.ClientRequest => {
+            const userCb = args[1] as
+              ((res: http.IncomingMessage) => void) | undefined;
+            const clientReq = origRequest(
+              args[0] as http.RequestOptions,
+              (res: http.IncomingMessage) => {
+                captured.upRes = res;
+                userCb?.(res);
+              },
+            );
+            captured.upstream = clientReq;
+            return clientReq;
+          });
+
+        try {
+          const opened = await service.createSession(
+            REALM_ID,
+            { nodeId: NODE_ID },
+            ADMIN_USER,
+            actor,
+          );
+
+          const runStreamCase = async (
+            key: string,
+            useFakeTimers: boolean,
+            trigger: () => Promise<void> | void,
+          ) => {
+            let chunkSeen!: () => void;
+            const chunkGate = new Promise<void>((r) => {
+              chunkSeen = r;
+            });
+            const caseRes = Object.assign(new PassThrough(), {
+              headersSent: true,
+              status: () => caseRes,
+              setHeader: () => caseRes,
+              removeHeader: () => caseRes,
+            }) as unknown as Response;
+            caseRes.on('error', () => undefined);
+            caseRes.once('data', () => chunkSeen());
+            const destroySpy = jest.spyOn(caseRes, 'destroy');
+            if (useFakeTimers) {
+              jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate'] });
+            }
+            try {
+              const streamPromise = service.getObjectStream(
+                REALM_ID,
+                opened.sessionId,
+                'backups',
+                key,
+                ADMIN_USER,
+                caseRes,
+              );
+              await withTimeout(chunkGate, 500, `chunkGate:${key}`);
+              await trigger();
+              await expect(
+                withTimeout(streamPromise, 500, `streamPromise:${key}`),
+              ).resolves.toBeUndefined();
+              expect(destroySpy).toHaveBeenCalled();
+              if (useFakeTimers) {
+                expect(jest.getTimerCount()).toBe(0);
+                expect(caseRes.listenerCount('drain')).toBe(0);
+              }
+            } finally {
+              if (useFakeTimers) jest.useRealTimers();
+            }
+          };
+
+          // (a) Real idleTimer firing after headersSent
+          await runStreamCase('timeout.bin', true, async () => {
+            await jest.advanceTimersByTimeAsync(S3_CONTROL_TIMEOUT_MS + 50);
+          });
+
+          // (b) Direct upstream ClientRequest 'error' after headersSent
+          await runStreamCase('upstream-err.bin', false, () => {
+            captured.upstream!.emit('error', new Error('upstream boom'));
+          });
+
+          // (c) Direct upRes IncomingMessage 'error' after headersSent
+          await runStreamCase('upres-err.bin', false, () => {
+            captured.upRes!.emit('error', new Error('upres boom'));
+          });
+
+          await service.closeSession(REALM_ID, opened.sessionId, ADMIN_USER);
+        } finally {
+          reqSpy.mockRestore();
+        }
+      },
+    );
+  });
+
+  it('clears staged S3 object headers on 502 JSON response when upstream closes prematurely before headersSent', async () => {
+    const actor = { subject: 'admin-sub', username: 'admin', sourceAddr: null };
+    let resolveStaged!: () => void;
+    const stagedGate = new Promise<void>((r) => {
+      resolveStaged = r;
+    });
+    const proto = http.ServerResponse.prototype as {
+      setHeader: (
+        this: http.ServerResponse,
+        name: string,
+        value: number | string | readonly string[],
+      ) => http.ServerResponse;
+    };
+    const origSetHeader = proto.setHeader;
+    const setHeaderSpy = jest
+      .spyOn(http.ServerResponse.prototype, 'setHeader')
+      .mockImplementation(function (
+        this: http.ServerResponse,
+        name: string,
+        value: number | string | readonly string[],
+      ) {
+        origSetHeader.call(this, name, value);
+        if (name.toLowerCase() === 'x-content-type-options') {
+          resolveStaged();
+        }
+        return this;
+      });
+    try {
+      await withCustomServer(
+        (_req, res) => {
+          res.writeHead(200, {
+            'Content-Type': 'application/octet-stream',
+            'Content-Length': '100',
+            ETag: '"obj-etag"',
+            'Last-Modified': 'Wed, 21 Oct 2015 07:28:00 GMT',
+          });
+          res.flushHeaders();
+          void withTimeout(stagedGate, 500, 'stagedGate').then(() =>
+            res.destroy(),
+          );
+        },
+        async () => {
+          const opened = await service.createSession(
+            REALM_ID,
+            { nodeId: NODE_ID },
+            ADMIN_USER,
+            actor,
+          );
+          const httpSrv = app.getHttpServer() as http.Server;
+          const dropResp = await request(httpSrv)
+            .get(
+              `/realms/${REALM_ID}/data/s3/sessions/${opened.sessionId}/buckets/backups/object?key=drop.bin`,
+            )
+            .set('Authorization', 'Bearer admin')
+            .expect(502);
+          expect(dropResp.headers['content-type']).toMatch(
+            /application\/json/i,
+          );
+          expect(dropResp.headers['x-content-type-options']).toBeUndefined();
+          expect(dropResp.headers['content-disposition']).toBeUndefined();
+          expect(dropResp.headers.etag).not.toBe('"obj-etag"');
+          expect(dropResp.headers['last-modified']).toBeUndefined();
+          await service.closeSession(REALM_ID, opened.sessionId, ADMIN_USER);
+        },
+      );
+    } finally {
+      setHeaderSpy.mockRestore();
+    }
+  });
+
+  it('preserves healthy downloads across idle timeout while downstream waits for drain and destroys on post-drain stall', async () => {
+    const actor = { subject: 'admin-sub', username: 'admin', sourceAddr: null };
+    const serverResRef: { current: http.ServerResponse | null } = {
+      current: null,
+    };
+    const payload = Buffer.alloc(64 * 1024, 0x58);
+
+    const makeBpRes = (
+      received: Buffer[],
+      onPaused: () => void,
+    ): {
+      res: Response & { writableNeedDrain: boolean; destroyed: boolean };
+      destroySpy: jest.Mock;
+    } => {
+      let firstWrite = true;
+      const destroySpy = jest.fn(() => {
+        if (!resObj.destroyed) {
+          resObj.destroyed = true;
+          process.nextTick(() => resObj.emit('close'));
+        }
+        return resObj;
+      });
+      const resObj = Object.assign(new EventEmitter(), {
+        headersSent: false,
+        writableEnded: false,
+        writableNeedDrain: false,
+        destroyed: false,
+        status: () => resObj,
+        setHeader: () => resObj,
+        removeHeader: () => resObj,
+        write: (chunk: Buffer) => {
+          received.push(Buffer.from(chunk));
+          resObj.headersSent = true;
+          if (firstWrite) {
+            firstWrite = false;
+            resObj.writableNeedDrain = true;
+            setImmediate(onPaused);
+            return false;
+          }
+          return true;
+        },
+        end: (chunk?: Buffer) => {
+          if (chunk) received.push(Buffer.from(chunk));
+          (resObj as { writableEnded: boolean }).writableEnded = true;
+          resObj.emit('finish');
+          resObj.emit('close');
+          return resObj;
+        },
+        destroy: destroySpy,
+      }) as unknown as Response & {
+        writableNeedDrain: boolean;
+        destroyed: boolean;
+      };
+      return { res: resObj, destroySpy };
+    };
+
+    await withCustomServer(
+      (_req, res) => {
+        serverResRef.current = res;
+        res.writeHead(200, {
+          'Content-Type': 'application/octet-stream',
+          'Content-Length': String(payload.length),
+        });
+        res.write(payload.subarray(0, 32 * 1024));
+      },
+      async () => {
+        const opened = await service.createSession(
+          REALM_ID,
+          { nodeId: NODE_ID },
+          ADMIN_USER,
+          actor,
+        );
+
+        // (a) & (b): timeout #1 while backpressured does NOT destroy res;
+        // after drain and remaining bytes arrive, download completes cleanly.
+        const received: Buffer[] = [];
+        let pausedResolve!: () => void;
+        const pausedGate = new Promise<void>((r) => {
+          pausedResolve = r;
+        });
+        const { res: bpRes, destroySpy: bpDestroy } = makeBpRes(
+          received,
+          pausedResolve,
+        );
+        jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate'] });
+        try {
+          let settled1 = false;
+          const bpPromise = service
+            .getObjectStream(
+              REALM_ID,
+              opened.sessionId,
+              'backups',
+              'bp.bin',
+              ADMIN_USER,
+              bpRes,
+            )
+            .finally(() => {
+              settled1 = true;
+            });
+          await withTimeout(pausedGate, 500, 'pausedGate');
+          await jest.advanceTimersByTimeAsync(S3_CONTROL_TIMEOUT_MS + 50);
+          await new Promise((r) => setImmediate(r));
+          expect(bpDestroy).not.toHaveBeenCalled();
+          expect(settled1).toBe(false);
+          bpRes.writableNeedDrain = false;
+          bpRes.emit('drain');
+          serverResRef.current!.end(payload.subarray(32 * 1024));
+          await expect(
+            withTimeout(bpPromise, 500, 'bpPromise'),
+          ).resolves.toBeUndefined();
+          expect(Buffer.concat(received)).toEqual(payload);
+          expect(jest.getTimerCount()).toBe(0);
+          expect(bpRes.listenerCount('drain')).toBe(0);
+        } finally {
+          serverResRef.current?.destroy();
+          jest.useRealTimers();
+        }
+
+        // (c): post-drain stall: timeout #1 while backpressured is suppressed,
+        // then after drain while upstream stays silent, timeout #2 fires and
+        // destroys res and settles getObjectStream.
+        const received2: Buffer[] = [];
+        let pausedResolve2!: () => void;
+        const pausedGate2 = new Promise<void>((r) => {
+          pausedResolve2 = r;
+        });
+        const { res: bpRes2, destroySpy: bpDestroy2 } = makeBpRes(
+          received2,
+          pausedResolve2,
+        );
+        jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate'] });
+        try {
+          let settled2 = false;
+          const bpPromise2 = service
+            .getObjectStream(
+              REALM_ID,
+              opened.sessionId,
+              'backups',
+              'bp-stall.bin',
+              ADMIN_USER,
+              bpRes2,
+            )
+            .finally(() => {
+              settled2 = true;
+            });
+          await withTimeout(pausedGate2, 500, 'pausedGate2');
+          // Timeout #1 while writableNeedDrain === true -> suppressed
+          await jest.advanceTimersByTimeAsync(S3_CONTROL_TIMEOUT_MS + 50);
+          await new Promise((r) => setImmediate(r));
+          expect(bpDestroy2).not.toHaveBeenCalled();
+
+          // Drain happens, upstream stays silent -> timeout #2 MUST fire and destroy res
+          bpRes2.writableNeedDrain = false;
+          bpRes2.emit('drain');
+          await jest.advanceTimersByTimeAsync(S3_CONTROL_TIMEOUT_MS + 50);
+          await new Promise((r) => setImmediate(r));
+          expect(bpDestroy2).toHaveBeenCalled();
+          expect(settled2).toBe(true);
+          await expect(
+            withTimeout(bpPromise2, 500, 'bpPromise2'),
+          ).resolves.toBeUndefined();
+          expect(jest.getTimerCount()).toBe(0);
+          expect(bpRes2.listenerCount('drain')).toBe(0);
+        } finally {
+          serverResRef.current?.destroy();
+          jest.useRealTimers();
+        }
+
+        await service.closeSession(REALM_ID, opened.sessionId, ADMIN_USER);
+      },
+    );
+  });
+
+  it('keeps active downloads alive past S3_CONTROL_TIMEOUT_MS without re-arming setTimeout per chunk', async () => {
+    const actor = { subject: 'admin-sub', username: 'admin', sourceAddr: null };
+    const chunk1 = Buffer.from('chunk-1:');
+    const chunk2 = Buffer.from('chunk-2:');
+    const chunk3 = Buffer.from('chunk-3');
+    const expected = Buffer.concat([chunk1, chunk2, chunk3]);
+    const serverResRef: { current: http.ServerResponse | null } = {
+      current: null,
+    };
+
+    await withCustomServer(
+      (_req, res) => {
+        serverResRef.current = res;
+        res.writeHead(200, {
+          'Content-Type': 'application/octet-stream',
+          'Content-Length': String(expected.length),
+        });
+        res.write(chunk1);
+      },
+      async () => {
+        const opened = await service.createSession(
+          REALM_ID,
+          { nodeId: NODE_ID },
+          ADMIN_USER,
+          actor,
+        );
+
+        const makeChunkRes = (
+          received: Buffer[],
+          onChunk: () => void,
+          headersSent = false,
+        ) => {
+          const streamRes = Object.assign(new PassThrough(), {
+            headersSent,
+            status: () => streamRes,
+            setHeader: () => streamRes,
+            removeHeader: () => streamRes,
+          }) as unknown as Response;
+          streamRes.on('error', () => undefined);
+          streamRes.on('data', (c: Buffer) => {
+            received.push(Buffer.from(c));
+            onChunk();
+          });
+          return streamRes;
+        };
+
+        // (a) Healthy active stream survives past S3_CONTROL_TIMEOUT_MS and reschedules once for remaining 20_000ms.
+        const received: Buffer[] = [];
+        let nextChunkResolve: (() => void) | null = null;
+        const waitNextChunk = () =>
+          new Promise<void>((r) => {
+            nextChunkResolve = r;
+          });
+        const streamRes = makeChunkRes(received, () => {
+          const r = nextChunkResolve;
+          nextChunkResolve = null;
+          r?.();
+        });
+
+        jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate'] });
+        const setTimeoutSpy = jest.spyOn(globalThis, 'setTimeout');
+        try {
+          const c1 = waitNextChunk();
+          const dlPromise = service.getObjectStream(
+            REALM_ID,
+            opened.sessionId,
+            'backups',
+            'keepalive.bin',
+            ADMIN_USER,
+            streamRes,
+          );
+          await withTimeout(c1, 500, 'chunk1');
+          expect(setTimeoutSpy.mock.calls.length).toBe(1);
+
+          // t = 20_000: second chunk arrives — no new setTimeout call for data event.
+          await jest.advanceTimersByTimeAsync(20_000);
+          const c2 = waitNextChunk();
+          serverResRef.current!.write(chunk2);
+          await withTimeout(c2, 500, 'chunk2');
+          expect(setTimeoutSpy.mock.calls.length).toBe(1);
+
+          // t = 40_000: past S3_CONTROL_TIMEOUT_MS, third chunk arrives — still alive and rescheduled for remaining 20_000ms.
+          await jest.advanceTimersByTimeAsync(20_000);
+          const c3 = waitNextChunk();
+          serverResRef.current!.write(chunk3);
+          await withTimeout(c3, 500, 'chunk3');
+          expect(setTimeoutSpy.mock.calls.length).toBe(2);
+          expect(setTimeoutSpy.mock.calls[1][1]).toBe(20_000);
+
+          // t = 50_000: finish stream cleanly with zero timeout.
+          await jest.advanceTimersByTimeAsync(10_000);
+          serverResRef.current!.end();
+          await expect(
+            withTimeout(dlPromise, 500, 'dlPromise'),
+          ).resolves.toBeUndefined();
+          expect(Buffer.concat(received)).toEqual(expected);
+          expect(jest.getTimerCount()).toBe(0);
+          expect(streamRes.listenerCount('drain')).toBe(0);
+        } finally {
+          setTimeoutSpy.mockRestore();
+          serverResRef.current?.destroy();
+          jest.useRealTimers();
+        }
+
+        // (b) Post-data stall fires at lastActivityAt + S3_CONTROL_TIMEOUT_MS + 50 (t = 50_050), not t = 60_000.
+        const receivedStall: Buffer[] = [];
+        let stallChunkResolve: (() => void) | null = null;
+        const waitStallChunk = () =>
+          new Promise<void>((r) => {
+            stallChunkResolve = r;
+          });
+        const stallRes = makeChunkRes(
+          receivedStall,
+          () => {
+            const r = stallChunkResolve;
+            stallChunkResolve = null;
+            r?.();
+          },
+          true,
+        );
+        const stallDestroySpy = jest.spyOn(stallRes, 'destroy');
+
+        jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate'] });
+        try {
+          let stallSettled = false;
+          const c1 = waitStallChunk();
+          const stallPromise = service
+            .getObjectStream(
+              REALM_ID,
+              opened.sessionId,
+              'backups',
+              'keepalive-stall.bin',
+              ADMIN_USER,
+              stallRes,
+            )
+            .finally(() => {
+              stallSettled = true;
+            });
+          await withTimeout(c1, 500, 'stallChunk1');
+
+          // t = 20_000: chunk2 updates lastActivityAt to 20_000.
+          await jest.advanceTimersByTimeAsync(20_000);
+          const c2 = waitStallChunk();
+          serverResRef.current!.write(chunk2);
+          await withTimeout(c2, 500, 'stallChunk2');
+
+          // t = 30_050: first timer woke and rescheduled for 20_000ms — still alive.
+          await jest.advanceTimersByTimeAsync(10_050);
+          await new Promise((r) => setImmediate(r));
+          expect(stallSettled).toBe(false);
+          expect(stallDestroySpy).not.toHaveBeenCalled();
+
+          // t = 49_950: still alive just before lastActivityAt + S3_CONTROL_TIMEOUT_MS.
+          await jest.advanceTimersByTimeAsync(19_900);
+          await new Promise((r) => setImmediate(r));
+          expect(stallSettled).toBe(false);
+          expect(stallDestroySpy).not.toHaveBeenCalled();
+
+          // t = 50_050: fires at lastActivityAt + S3_CONTROL_TIMEOUT_MS + 50 (not t = 60_000).
+          await jest.advanceTimersByTimeAsync(100);
+          await new Promise((r) => setImmediate(r));
+          expect(stallDestroySpy).toHaveBeenCalled();
+          expect(stallSettled).toBe(true);
+          await expect(
+            withTimeout(stallPromise, 500, 'stallPromise'),
+          ).resolves.toBeUndefined();
+          expect(jest.getTimerCount()).toBe(0);
+          expect(stallRes.listenerCount('drain')).toBe(0);
+        } finally {
+          serverResRef.current?.destroy();
+          jest.useRealTimers();
+        }
+
+        await service.closeSession(REALM_ID, opened.sessionId, ADMIN_USER);
+      },
+    );
+  });
+
+  it('rejects pre-header and post-200 0-byte stalls with 502 and clears staged headers', async () => {
+    const actor = { subject: 'admin-sub', username: 'admin', sourceAddr: null };
+    let mode: 'pre-header' | 'post-200-empty' | 'delayed-200-empty' =
+      'pre-header';
+    let onReqArrived: (() => void) | null = null;
+    let onHeadersFlushed: (() => void) | null = null;
+    const serverResponses: http.ServerResponse[] = [];
+
+    const makeHeaderTrackingRes = (onSetHeader?: (k: string) => void) => {
+      const headers = new Map<string, string>();
+      const resObj = Object.assign(new EventEmitter(), {
+        headersSent: false,
+        writableEnded: false,
+        writableNeedDrain: false,
+        destroyed: false,
+        status: () => resObj,
+        setHeader: (k: string, v: string) => {
+          headers.set(k.toLowerCase(), String(v));
+          onSetHeader?.(k.toLowerCase());
+          return resObj;
+        },
+        removeHeader: (k: string) => {
+          headers.delete(k.toLowerCase());
+          return resObj;
+        },
+        write: () => true,
+        end: () => {
+          (resObj as { writableEnded: boolean }).writableEnded = true;
+          return resObj;
+        },
+        destroy: jest.fn(() => {
+          resObj.destroyed = true;
+          return resObj;
+        }),
+      }) as unknown as Response;
+      return { res: resObj, headers };
+    };
+
+    const expectAllStagedHeadersCleared = (headers: Map<string, string>) => {
+      for (const h of [
+        'content-type',
+        'content-length',
+        'etag',
+        'last-modified',
+        'content-disposition',
+        'x-content-type-options',
+      ]) {
+        expect(headers.has(h)).toBe(false);
+      }
+    };
+
+    await withCustomServer(
+      (_req, res) => {
+        serverResponses.push(res);
+        onReqArrived?.();
+        if (mode === 'post-200-empty') {
+          res.writeHead(200, {
+            'Content-Type': 'application/octet-stream',
+            'Content-Length': '128',
+            ETag: '"stall-etag"',
+            'Last-Modified': 'Wed, 21 Oct 2015 07:28:00 GMT',
+          });
+          res.flushHeaders();
+          onHeadersFlushed?.();
+        }
+        // pre-header and delayed-200-empty leave response headers unsent initially.
+      },
+      async () => {
+        try {
+          const opened = await service.createSession(
+            REALM_ID,
+            { nodeId: NODE_ID },
+            ADMIN_USER,
+            actor,
+          );
+
+          // (a) Pre-response-header stall rejects 502 BadGatewayException after S3_CONTROL_TIMEOUT_MS + 50
+          mode = 'pre-header';
+          const preArrived = new Promise<void>((r) => {
+            onReqArrived = r;
+          });
+          const { res: preRes } = makeHeaderTrackingRes();
+          jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate'] });
+          try {
+            const prePromise = service.getObjectStream(
+              REALM_ID,
+              opened.sessionId,
+              'backups',
+              'pre-stall.bin',
+              ADMIN_USER,
+              preRes,
+            );
+            prePromise.catch(() => undefined);
+            await withTimeout(preArrived, 500, 'preArrived');
+            await jest.advanceTimersByTimeAsync(S3_CONTROL_TIMEOUT_MS + 50);
+            await expect(
+              withTimeout(prePromise, 500, 'prePromise'),
+            ).rejects.toBeInstanceOf(BadGatewayException);
+            expect(jest.getTimerCount()).toBe(0);
+            expect(preRes.listenerCount('drain')).toBe(0);
+          } finally {
+            jest.useRealTimers();
+          }
+
+          // (b) Post-200-headers / 0-byte stall rejects 502 with STAGED_OBJECT_HEADERS cleared
+          mode = 'post-200-empty';
+          let resolveStaged!: () => void;
+          const stagedGate = new Promise<void>((r) => {
+            resolveStaged = r;
+          });
+          const headersFlushed = new Promise<void>((r) => {
+            onHeadersFlushed = r;
+          });
+          const { res: postRes, headers: stagedHeaders } =
+            makeHeaderTrackingRes((k) => {
+              if (k === 'x-content-type-options') resolveStaged();
+            });
+
+          jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate'] });
+          try {
+            const postPromise = service.getObjectStream(
+              REALM_ID,
+              opened.sessionId,
+              'backups',
+              'post-stall.bin',
+              ADMIN_USER,
+              postRes,
+            );
+            postPromise.catch(() => undefined);
+            await withTimeout(headersFlushed, 500, 'headersFlushed');
+            await withTimeout(stagedGate, 500, 'stagedGate');
+            expect(stagedHeaders.get('content-type')).toBe(
+              'application/octet-stream',
+            );
+            expect(stagedHeaders.get('content-length')).toBe('128');
+            expect(stagedHeaders.get('etag')).toBe('"stall-etag"');
+            expect(stagedHeaders.get('last-modified')).toBeDefined();
+            expect(stagedHeaders.get('content-disposition')).toBeDefined();
+            expect(stagedHeaders.get('x-content-type-options')).toBe('nosniff');
+
+            await jest.advanceTimersByTimeAsync(S3_CONTROL_TIMEOUT_MS + 50);
+            await expect(
+              withTimeout(postPromise, 500, 'postPromise'),
+            ).rejects.toBeInstanceOf(BadGatewayException);
+            expectAllStagedHeadersCleared(stagedHeaders);
+            expect(jest.getTimerCount()).toBe(0);
+            expect(postRes.listenerCount('drain')).toBe(0);
+          } finally {
+            jest.useRealTimers();
+          }
+
+          // (c) Delayed 200-headers at t = 20_000 refresh lastActivityAt: not settled at 30_050 or 49_950, rejects 502 at 50_050.
+          mode = 'delayed-200-empty';
+          const delayedArrived = new Promise<void>((r) => {
+            onReqArrived = r;
+          });
+          let resolveDelayedStaged!: () => void;
+          const delayedStagedGate = new Promise<void>((r) => {
+            resolveDelayedStaged = r;
+          });
+          const { res: delayedRes, headers: delayedHeaders } =
+            makeHeaderTrackingRes((k) => {
+              if (k === 'x-content-type-options') resolveDelayedStaged();
+            });
+
+          jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate'] });
+          try {
+            let delayedSettled = false;
+            const delayedPromise = service
+              .getObjectStream(
+                REALM_ID,
+                opened.sessionId,
+                'backups',
+                'delayed-stall.bin',
+                ADMIN_USER,
+                delayedRes,
+              )
+              .finally(() => {
+                delayedSettled = true;
+              });
+            delayedPromise.catch(() => undefined);
+            await withTimeout(delayedArrived, 500, 'delayedArrived');
+            const delayedSrvRes = serverResponses[serverResponses.length - 1];
+
+            await jest.advanceTimersByTimeAsync(20_000);
+            delayedSrvRes.writeHead(200, {
+              'Content-Type': 'application/octet-stream',
+              'Content-Length': '128',
+              ETag: '"delayed-etag"',
+              'Last-Modified': 'Wed, 21 Oct 2015 07:28:00 GMT',
+            });
+            delayedSrvRes.flushHeaders();
+            await withTimeout(delayedStagedGate, 500, 'delayedStagedGate');
+            expect(delayedHeaders.get('x-content-type-options')).toBe(
+              'nosniff',
+            );
+
+            await jest.advanceTimersByTimeAsync(10_050);
+            await new Promise((r) => setImmediate(r));
+            expect(delayedSettled).toBe(false);
+
+            await jest.advanceTimersByTimeAsync(19_900);
+            await new Promise((r) => setImmediate(r));
+            expect(delayedSettled).toBe(false);
+
+            await jest.advanceTimersByTimeAsync(100);
+            await expect(
+              withTimeout(delayedPromise, 500, 'delayedPromise'),
+            ).rejects.toBeInstanceOf(BadGatewayException);
+            expectAllStagedHeadersCleared(delayedHeaders);
+            expect(jest.getTimerCount()).toBe(0);
+            expect(delayedRes.listenerCount('drain')).toBe(0);
+          } finally {
+            jest.useRealTimers();
+          }
+
+          await service.closeSession(REALM_ID, opened.sessionId, ADMIN_USER);
+        } finally {
+          for (const r of serverResponses) r.destroy();
+        }
+      },
+    );
+  });
+
+  it('waits for in-flight createSession open/close and teardownSession close before onApplicationShutdown resolves', async () => {
+    const actor = { subject: 'admin-sub', username: 'admin', sourceAddr: null };
+
+    // (a) In-flight createSession paused in onOpenHook whose close() waits on deferred gate
+    let openEntered!: () => void;
+    const openEnteredGate = new Promise<void>((r) => {
+      openEntered = r;
+    });
+    let releaseOpen!: () => void;
+    const openGate = new Promise<void>((r) => {
+      releaseOpen = r;
+    });
+    let closeEntered!: () => void;
+    const closeEnteredGate = new Promise<void>((r) => {
+      closeEntered = r;
+    });
+    let releaseClose!: () => void;
+    const closeGate = new Promise<void>((r) => {
+      releaseClose = r;
+    });
+    onOpenHook = () => {
+      openEntered();
+      return openGate;
+    };
+    onCloseHook = () => {
+      closeEntered();
+      return closeGate;
+    };
+
+    const pendingOpen = service.createSession(
+      REALM_ID,
+      { nodeId: NODE_ID },
+      ADMIN_USER,
+      actor,
+    );
+    await openEnteredGate;
+
+    let shutdownDone = false;
+    const shutdownPromise = service.onApplicationShutdown().then(() => {
+      shutdownDone = true;
+    });
+    releaseOpen();
+    await closeEnteredGate;
+    await new Promise((r) => setImmediate(r));
+    expect(shutdownDone).toBe(false);
+    releaseClose();
+    await expect(pendingOpen).rejects.toMatchObject({ status: 503 });
+    await shutdownPromise;
+    expect(shutdownDone).toBe(true);
+    expect(bridgeCloses).toBe(1);
+  });
+
+  it('waits for in-flight closeSession teardownSession bridge.close before onApplicationShutdown resolves', async () => {
+    const actor = { subject: 'admin-sub', username: 'admin', sourceAddr: null };
+    const opened = await service.createSession(
+      REALM_ID,
+      { nodeId: NODE_ID },
+      ADMIN_USER,
+      actor,
+    );
+    let closeEntered!: () => void;
+    const closeEnteredGate = new Promise<void>((r) => {
+      closeEntered = r;
+    });
+    let releaseClose!: () => void;
+    const closeGate = new Promise<void>((r) => {
+      releaseClose = r;
+    });
+    onCloseHook = () => {
+      closeEntered();
+      return closeGate;
+    };
+
+    const closingPromise = service.closeSession(
+      REALM_ID,
+      opened.sessionId,
+      ADMIN_USER,
+    );
+    await closeEnteredGate;
+
+    let shutdownDone = false;
+    const shutdownPromise = service.onApplicationShutdown().then(() => {
+      shutdownDone = true;
+    });
+    await new Promise((r) => setImmediate(r));
+    expect(shutdownDone).toBe(false);
+    releaseClose();
+    await shutdownPromise;
+    await closingPromise;
+    expect(shutdownDone).toBe(true);
+    expect(bridgeCloses).toBe(1);
+  });
+
+  it('rejects with 503, closes bridge, and zeroes secretBuf when bridge.notAfter is already expired at session creation', async () => {
+    const start = Date.now();
+    const nowSpy = jest.spyOn(Date, 'now').mockReturnValue(start);
+    const actor = { subject: 'admin-sub', username: 'admin', sourceAddr: null };
+    const sealerKey = (
+      sealer as unknown as { key: Parameters<typeof unseal>[1] }
+    ).key;
+    const capturedBufs: Buffer[] = [];
+    const openSpy = jest
+      .spyOn(sealer, 'open')
+      .mockImplementation((sealed, aad) => {
+        const buf = unseal(sealed, sealerKey, aad);
+        if (aad === sealedAt(nodes.dataS3SecretSealed, ANCHOR_ID)) {
+          capturedBufs.push(buf);
+        }
+        return buf;
+      });
+    try {
+      nextBridgeNotAfter = start + 2_000;
+      onOpenHook = () => {
+        nowSpy.mockReturnValue(start + 3_000);
+        return Promise.resolve();
+      };
+      await expect(
+        service.createSession(REALM_ID, { nodeId: NODE_ID }, ADMIN_USER, actor),
+      ).rejects.toMatchObject({ status: 503 });
+      expect(bridgeCloses).toBe(1);
+      expect(capturedBufs).toHaveLength(1);
+      expect(capturedBufs[0].every((b) => b === 0)).toBe(true);
+      const sessionsMap = (
+        service as unknown as { sessions: Map<string, unknown> }
+      ).sessions;
+      expect(sessionsMap.size).toBe(0);
+    } finally {
+      openSpy.mockRestore();
+      nowSpy.mockRestore();
+    }
+  });
+
+  it('rejects save:true sessions with 503, closes bridge, and zeroes secretBuf when bridge.notAfter expires during open or save', async () => {
+    const start = Date.now();
+    const nowSpy = jest.spyOn(Date, 'now').mockReturnValue(start);
+    const actor = { subject: 'admin-sub', username: 'admin', sourceAddr: null };
+    const origBufferFrom = Buffer.from.bind(Buffer) as (
+      ...args: unknown[]
+    ) => Buffer<ArrayBuffer>;
+    const capturedEphBufs: Buffer<ArrayBuffer>[] = [];
+    const fromSpy = jest
+      .spyOn(Buffer, 'from')
+      .mockImplementation((...args: unknown[]) => {
+        const out = origBufferFrom(...args);
+        if (args[0] === EPH_SECRET_KEY && args[1] === 'utf8') {
+          capturedEphBufs.push(out);
+        }
+        return out;
+      });
+    const sessionsMap = (
+      service as unknown as { sessions: Map<string, unknown> }
+    ).sessions;
+    const saveDto = {
+      nodeId: NODE_ID,
+      accessKeyId: EPH_ACCESS_KEY,
+      secretAccessKey: EPH_SECRET_KEY,
+      save: true,
+    };
+
+    try {
+      // (a) Expiry during onOpenHook skips saveS3Credentials, closes bridge, zeroes secretBuf, rejects 503
+      nextBridgeNotAfter = start + 2_000;
+      onOpenHook = () => {
+        nowSpy.mockReturnValue(start + 3_000);
+        return Promise.resolve();
+      };
+      await expect(
+        service.createSession(REALM_ID, saveDto, ADMIN_USER, actor),
+      ).rejects.toMatchObject({ status: 503 });
+      expect(saveS3Credentials).not.toHaveBeenCalled();
+      expect(bridgeCloses).toBe(1);
+      expect(capturedEphBufs).toHaveLength(1);
+      expect(capturedEphBufs[0].every((b) => b === 0)).toBe(true);
+      expect(sessionsMap.size).toBe(0);
+
+      // (b) Expiry during saveS3Credentials closes bridge, zeroes secretBuf, leaves sessions.size === 0, rejects 503
+      nowSpy.mockReturnValue(start);
+      onOpenHook = null;
+      nextBridgeNotAfter = start + 2_000;
+      saveS3Credentials.mockImplementationOnce(() => {
+        nowSpy.mockReturnValue(start + 3_000);
+        return Promise.resolve({
+          nodeId: NODE_ID,
+          dataS3AccessKeyId: EPH_ACCESS_KEY,
+          hasSavedS3Credentials: true,
+        });
+      });
+      await expect(
+        service.createSession(REALM_ID, saveDto, ADMIN_USER, actor),
+      ).rejects.toMatchObject({ status: 503 });
+      expect(saveS3Credentials).toHaveBeenCalledTimes(1);
+      expect(bridgeCloses).toBe(2);
+      expect(capturedEphBufs).toHaveLength(2);
+      expect(capturedEphBufs[1].every((b) => b === 0)).toBe(true);
+      expect(sessionsMap.size).toBe(0);
+    } finally {
+      fromSpy.mockRestore();
+      nowSpy.mockRestore();
+    }
+  });
+});

@@ -146,6 +146,18 @@ forks, and no paid tier anywhere.
     `0600` socket. That `anchord` signs only: no listener, no membership, no
     peers. One more `anchord` per realm, Credentials off, hosts the realm's admin
     node: it orders each member's report in-band and acts on members for operators.
+    **Explicit owner-approved extension — Data S3 management bridge:** operators
+    may optionally store per-node S3 SigV4 credentials sealed by `SealService`
+    (`nodes.data_s3_access_key_id` + `nodes.data_s3_secret_sealed`; the secret is
+    never returned in plaintext or logged, and both columns are clearable at any
+    time). To browse buckets and stream objects on a data node's overlay-only S3
+    gateway without exposing an HTTP listener outside the overlay, the API opens
+    on-demand, short-lived userspace `anchord` bridges (`-allow-credentials=false`,
+    `-allow-observability=false`, outbound-only, zero control powers, bound to
+    the target node's compartments, socket under `/tmp/gs3-<short>/S.anchord`)
+    and forwards loopback HTTP over `Node.StartForward`, signing upstream calls
+    with FIPS HMAC-SHA256 SigV4 and zeroing secret buffers on idle expiry, close,
+    or shutdown.
   - **App:** a Next.js backend-for-frontend with httpOnly cookies.
   - **MCP:** an always-on NestJS 12 Streamable HTTP MCP server (`mcp/`) on
     `guardian-edge` only (zero access to `guardian-internal`, Postgres, seal keys,

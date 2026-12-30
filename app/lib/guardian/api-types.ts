@@ -349,6 +349,7 @@ export type ApiControlAction =
   | "credential-issued"
   | "owner-changed"
   | "fallback-changed"
+  | "storage-changed"
   | "node-deleted"
   | "policy-published"
   | "policy-updated"
@@ -447,6 +448,14 @@ export interface ApiNode {
   dataZone: string | null
   /** Optional read-only S3 gateway listen hint (never credentials). */
   dataS3Endpoint: string | null
+  /** Optional storage quota hint (e.g. `500GiB`). */
+  dataMaxSize?: string | null
+  /** Deterministically derived VeilNet overlay IPv6 address. */
+  overlayIpv6?: string | null
+  /** Whether sealed S3 SigV4 credentials are saved for this node. */
+  hasSavedS3Credentials?: boolean
+  /** Non-secret AccessKeyID of the saved S3 credentials, if any. */
+  dataS3AccessKeyId?: string | null
   fallback: NodeFallback | null
   notAfter: string
   exports: boolean
@@ -462,10 +471,13 @@ export interface ApiNode {
   owner: { subject: string; username: string | null }
 }
 
-/** `PATCH /realms/:id/nodes/:id`: transfer ownership and/or update genesis stream fallback. Manager. */
+/** `PATCH /realms/:id/nodes/:id`: transfer ownership, genesis fallback, or storage node labels/hint. Manager. */
 export interface UpdateNodeBody {
   owner?: string
   fallback?: NodeFallback
+  dataZone?: string | null
+  dataS3Endpoint?: string | null
+  dataMaxSize?: string | null
 }
 
 /**

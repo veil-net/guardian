@@ -28,6 +28,7 @@ import { RealmAccessService } from '../auth/realm-access.service';
 import { CurrentActor, type Actor } from '../common/actor';
 import type { Transaction } from '../common/csv';
 import { AccountIdentityDto } from '../common/dto';
+import { overlayIpv6Deriver } from '../common/overlay-ipv6';
 import { GuardianRole, type GuardianPrincipal } from '../auth/roles';
 import { RealmService } from '../realm/realm.service';
 import {
@@ -95,7 +96,7 @@ export class ConfluxNodeController {
     await this.realmAccess.assertRealmAccess(realmId, user, 'operator');
     const realm = await this.realms.findActive(realmId);
 
-    const { node, manifest } = await this.nodes.commission({
+    const { node, manifest, overlayIpv6 } = await this.nodes.commission({
       realm,
       name: body.name,
       description: body.description ?? '',
@@ -110,6 +111,7 @@ export class ConfluxNodeController {
       defense: body.defense,
       dataZone: body.dataZone,
       dataS3Endpoint: body.dataS3Endpoint,
+      dataMaxSize: body.dataMaxSize,
       fallback: body.fallback,
       issuedBy: actor,
     });
@@ -121,7 +123,7 @@ export class ConfluxNodeController {
     await this.collector.rewrite();
 
     return {
-      node: toNodeView(node),
+      node: toNodeView(node, overlayIpv6),
       manifest,
       renewalUrl: this.nodes.renewalUrlFor(node.id),
     };
@@ -139,12 +141,14 @@ export class ConfluxNodeController {
     const ownerFilter = this.realmAccess.ownedNodeFilter(user) ?? query.owner;
     // Side by side: the realm's 404 still wins, and a realm that exists costs
     // one round trip rather than two.
-    const [, rows] = await Promise.all([
+    const [, rows, genesisHex] = await Promise.all([
       this.realms.findOne(realmId),
       this.nodes.findAll(realmId, query.status, ownerFilter),
+      this.realms.genesisOrNull(),
     ]);
 
-    return rows.map(toNodeView);
+    const deriveOverlayIpv6 = overlayIpv6Deriver(genesisHex);
+    return rows.map((row) => toNodeView(row, deriveOverlayIpv6(row.anchorId)));
   }
 
   @Get(':id')
@@ -155,7 +159,11 @@ export class ConfluxNodeController {
     @CurrentUser() user: GuardianPrincipal,
   ): Promise<NodeView> {
     await this.realmAccess.assertNodeAccess(realmId, id, user);
-    return toNodeView(await this.nodes.findOne(realmId, id));
+    const [row, genesisHex] = await Promise.all([
+      this.nodes.findOne(realmId, id),
+      this.realms.genesisOrNull(),
+    ]);
+    return toNodeView(row, overlayIpv6Deriver(genesisHex)(row.anchorId));
   }
 
   /**
@@ -186,9 +194,17 @@ export class ConfluxNodeController {
         'Scoped service accounts cannot reassign node owners.',
       );
     }
-    if (body.owner === undefined && body.fallback === undefined) {
+    const hasStorage =
+      body.dataZone !== undefined ||
+      body.dataS3Endpoint !== undefined ||
+      body.dataMaxSize !== undefined;
+    if (
+      body.owner === undefined &&
+      body.fallback === undefined &&
+      !hasStorage
+    ) {
       throw new BadRequestException(
-        'At least one of owner or fallback must be provided.',
+        'At least one of owner, fallback, dataZone, dataS3Endpoint, or dataMaxSize must be provided.',
       );
     }
     // The node's 404 before Keycloak is asked anything about the account.
@@ -202,20 +218,22 @@ export class ConfluxNodeController {
     const owner = body.owner
       ? await this.accounts.ownerFor(body.owner)
       : undefined;
+    const changes = {
+      owner,
+      fallback: body.fallback,
+      dataZone: body.dataZone,
+      dataS3Endpoint: body.dataS3Endpoint,
+      dataMaxSize: body.dataMaxSize,
+    };
 
-    if (who && owner && currentOwner && !this.realmAccess.isAdmin(who)) {
-      return toNodeView(
-        await this.withPreparedKeepsOwner(
-          who,
-          currentOwner,
-          owner.subject,
-          (prepared) =>
-            this.nodes.updateNode(
-              realmId,
-              id,
-              { owner, fallback: body.fallback },
-              actor,
-              (row, tx) =>
+    const updated =
+      who && owner && currentOwner && !this.realmAccess.isAdmin(who)
+        ? await this.withPreparedKeepsOwner(
+            who,
+            currentOwner,
+            owner.subject,
+            (prepared) =>
+              this.nodes.updateNode(realmId, id, changes, actor, (row, tx) =>
                 this.assertKeepsOwner(
                   who,
                   row,
@@ -224,18 +242,13 @@ export class ConfluxNodeController {
                   prepared,
                   tx,
                 ),
-            ),
-        ),
-      );
-    }
-
+              ),
+          )
+        : await this.nodes.updateNode(realmId, id, changes, actor);
+    const genesisHex = await this.realms.genesisOrNull();
     return toNodeView(
-      await this.nodes.updateNode(
-        realmId,
-        id,
-        { owner, fallback: body.fallback },
-        actor,
-      ),
+      updated,
+      overlayIpv6Deriver(genesisHex)(updated.anchorId),
     );
   }
 
@@ -305,7 +318,14 @@ export class ConfluxNodeController {
           ),
         initialPrepared,
       );
-      return { ...made, node: toNodeView(updated) };
+      const genesisHex = await this.realms.genesisOrNull();
+      return {
+        ...made,
+        node: toNodeView(
+          updated,
+          overlayIpv6Deriver(genesisHex)(updated.anchorId),
+        ),
+      };
     } catch (error) {
       await this.accounts.rollbackCreatedUser(made.account.id);
       throw error;
@@ -513,7 +533,8 @@ export class ConfluxNodeController {
     // on its own schedule, because there is nothing to push.
     await this.collector.rewrite();
 
-    return toNodeView(node);
+    const genesisHex = await this.realms.genesisOrNull();
+    return toNodeView(node, overlayIpv6Deriver(genesisHex)(node.anchorId));
   }
 
   /**

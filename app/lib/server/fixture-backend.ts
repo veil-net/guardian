@@ -5,12 +5,14 @@
  * one person's commissions — or one test's — never show up in another's.
  */
 import { fixtureCsv, fixtureCsvName, fixturePage } from "@/lib/server/fixture-paging"
-import { isIPv4, isIPv6 } from "node:net"
+import { isIPv4 } from "node:net"
 import { createFixtureData } from "@/lib/server/fixture-data"
+import { createFixtureS3 } from "@/lib/server/fixture-s3"
+import { fixtureOverlayIpv6 } from "@/lib/server/overlay-ipv6"
 import { createFixtureIdp } from "@/lib/server/fixture-idp"
 import { createFixturePolicies } from "@/lib/server/fixture-policies"
 import { FIXTURE_NOW } from "@/lib/guardian/format"
-import { ANCHOR_ID, GRANT_ID_PRINTABLE, isValidCidr, MAX_WIRE_TIME_MS, SAFE_BINDING_ID } from "@/lib/guardian/control"
+import { ANCHOR_ID, GRANT_ID_PRINTABLE, isValidCidr, MAX_WIRE_TIME_MS, parseIpv6Groups, SAFE_BINDING_ID } from "@/lib/guardian/control"
 import { computeBindingTtl } from "@/lib/guardian/policies"
 import { TAINT } from "@/lib/guardian/taints"
 import type {
@@ -142,6 +144,13 @@ function toApiNode(n: ConfluxNode, realms: ApiRealm[]): ApiNode {
     defense: n.defense ?? false,
     dataZone: n.dataZone ?? null,
     dataS3Endpoint: n.dataS3Endpoint ?? null,
+    dataMaxSize: n.dataMaxSize ?? null,
+    overlayIpv6: fixtureOverlayIpv6(
+      realms.find((r) => r.depth === 0)?.realmId ?? "guardian-root",
+      n.anchor
+    ),
+    hasSavedS3Credentials: n.hasSavedS3Credentials ?? false,
+    dataS3AccessKeyId: n.dataS3AccessKeyId ?? null,
     fallback: n.fallback,
     notAfter: n.notAfter,
     exports: n.exports,
@@ -296,13 +305,16 @@ const ALLOWED: [method: string, path: RegExp, roles: readonly Role[]][] = [
   ["POST", pathOf("realms/:id/jit-grants/:id/(approve|deny|extend|revoke)"), ["manager"]],
   // Data plane (PR 4).
   ["GET", pathOf("data/cluster"), ["auditor", "manager"]],
-  ["GET", pathOf("data/audit"), ["user", "auditor", "manager"]],
+  ["GET", pathOf("data/audit(\\.csv)?"), ["user", "auditor", "manager"]],
   ["GET", pathOf("realms/:id/data/(cluster|buckets|acls|acls/:id|freezes)"), ["auditor", "manager"]],
-  ["GET", pathOf("realms/:id/data/audit"), ["user", "auditor", "manager"]],
+  ["GET", pathOf("realms/:id/data/audit(\\.csv)?"), ["user", "auditor", "manager"]],
   ["POST", pathOf("realms/:id/data/acls/simulate"), ["auditor", "manager"]],
   ["POST", pathOf("realms/:id/data/(buckets|acls|freezes)"), ["manager"]],
   ["PUT", pathOf("realms/:id/data/(buckets|acls)/:id"), ["manager"]],
   ["DELETE", pathOf("realms/:id/data/(buckets|acls|freezes)/:id"), ["manager"]],
+  // On-demand VeilNet S3 Explorer & sealed node S3 credentials.
+  ["(PUT|DELETE)", pathOf("realms/:id/data/nodes/:id/s3-credentials"), ["manager"]],
+  ["(GET|POST|PUT|DELETE)", pathOf("realms/:id/data/s3/.*"), ["manager"]],
   // Optional Enterprise IdP, mappings, realm settings, and SIEM forwarders (PR 5, human admin + auditor only).
   ["GET", pathOf("idp/(status|connectors|links|mappings|siem)"), ["auditor"]],
   ["GET", pathOf("idp/realms/:id/settings"), ["auditor"]],
@@ -424,6 +436,62 @@ const PLAN_QUERY = { window: "7d", source: "all", policy: "nist" } as const
 const CHANGES_QUERY = { window: "30d", source: "all", policy: "nist" } as const
 /** The API's refusal of a person who publishes an agent's analysis. */
 const AGENT_PUBLISHES = "An AI agent's account publishes its analysis; the computed plan and report are everyone's."
+
+function s3EndpointError(raw: string): string | null {
+  if (raw.length > 128 || /[\x00-\x1f\x7f\s/@?#]/.test(raw)) {
+    return "S3 endpoint hint must be overlay:<port> or <ip>:<port> without credentials, schemes, or paths."
+  }
+  if (raw.toLowerCase().startsWith("overlay:")) {
+    const portStr = raw.slice("overlay:".length)
+    if (!/^[1-9]\d{0,4}$/.test(portStr) || Number(portStr) > 65_535) {
+      return "S3 overlay port must be an integer from 1 to 65535."
+    }
+    return null
+  }
+  let host: string
+  let portStr: string
+  let bracketed = false
+  if (raw.startsWith("[")) {
+    bracketed = true
+    const close = raw.indexOf("]")
+    if (close === -1 || raw[close + 1] !== ":") {
+      return "S3 endpoint hint must be overlay:<port> or <ip>:<port>."
+    }
+    host = raw.slice(1, close)
+    portStr = raw.slice(close + 2)
+  } else {
+    const colon = raw.lastIndexOf(":")
+    if (colon === -1 || raw.indexOf(":") !== colon) {
+      return "S3 endpoint hint must be overlay:<port> or <ip>:<port>."
+    }
+    host = raw.slice(0, colon)
+    portStr = raw.slice(colon + 1)
+  }
+  if (!/^[1-9]\d{0,4}$/.test(portStr) || Number(portStr) > 65_535) {
+    return "S3 endpoint port must be an integer from 1 to 65535."
+  }
+  if (!bracketed) {
+    if (!isIPv4(host)) return "S3 endpoint hint must be overlay:<port> or <ip>:<port>."
+    const first = Number(host.split(".")[0])
+    if (host === "0.0.0.0" || (first >= 224 && first <= 239)) {
+      return "S3 endpoint hint must be a unicast non-wildcard address."
+    }
+    return null
+  }
+  const g = parseIpv6Groups(host)
+  if (!g) return "S3 endpoint hint must be overlay:<port> or <ip>:<port>."
+  if (g.every((x) => x === 0) || (g[0] & 0xff00) === 0xff00) {
+    return "S3 endpoint hint must be a unicast non-wildcard address."
+  }
+  const isV4Mapped = g[0] === 0 && g[1] === 0 && g[2] === 0 && g[3] === 0 && g[4] === 0 && g[5] === 0xffff
+  if (isV4Mapped) {
+    const first = (g[6] >> 8) & 0xff
+    if ((g[6] === 0 && g[7] === 0) || (first >= 224 && first <= 239)) {
+      return "S3 endpoint hint must not use an unspecified or multicast address."
+    }
+  }
+  return null
+}
 
 /** A record without one of its fields. */
 function omit<T extends object, K extends keyof T>(record: T, key: K): Omit<T, K> {
@@ -635,6 +703,77 @@ function createFixtureBackend({ fresh = false }: FixtureStart = {}): FixtureBack
         sourceAddr: "127.0.0.1",
       })
     },
+  })
+
+  const DATA_AUDIT_CSV_HEADER = [
+    "observedAt",
+    "id",
+    "realmId",
+    "nodeId",
+    "op",
+    "outcome",
+    "callerAnchorId",
+    "callerRealmPath",
+    "bucket",
+    "objectId",
+    "manifestVersion",
+    "shardIndex",
+    "bytes",
+    "latencyMs",
+    "ruleId",
+    "grantId",
+    "pqcSuite",
+  ]
+  const dataAuditCsvDownload = (realmIds: string[] | null, query: URLSearchParams, ownedIds: Set<string> | null) => {
+    const csvQuery = new URLSearchParams(query)
+    csvQuery.delete("limit")
+    csvQuery.delete("cursor")
+    csvQuery.set("limit", "200")
+    const allItems: ReturnType<typeof dataApi.queryAudit>["items"] = []
+    for (;;) {
+      const page = dataApi.queryAudit(realmIds, csvQuery, ownedIds)
+      allItems.push(...page.items)
+      if (!page.nextCursor) break
+      csvQuery.set("cursor", page.nextCursor)
+    }
+    return new Download({
+      type: "text/csv; charset=utf-8",
+      filename: fixtureCsvName("data-audit", query),
+      text: fixtureCsv(
+        DATA_AUDIT_CSV_HEADER,
+        allItems.map((o) => ({ ...o, at: o.observedAt })),
+        query,
+        (o) => [
+          o.observedAt,
+          o.id,
+          o.realmId,
+          o.nodeId ?? "",
+          o.op,
+          o.outcome,
+          o.callerAnchorId ?? "",
+          o.callerRealmPath ?? "",
+          o.bucket ?? "",
+          o.objectId ?? "",
+          o.manifestVersion ?? "",
+          o.shardIndex ?? "",
+          o.bytes,
+          o.latencyMs ?? "",
+          o.ruleId ?? "",
+          o.grantId ?? "",
+          o.pqcSuite ?? "",
+        ],
+        { toInclusive: true }
+      ),
+    })
+  }
+
+  const s3Api = createFixtureS3({
+    nodes: () => nodes,
+    updateNode: (nodeId, patch) => {
+      nodes = nodes.map((n) => (n.id === nodeId ? { ...n, ...patch } : n))
+    },
+    buckets: (realmId) => dataApi.bucketViews(realmId),
+    refusal: (status, message) => new Refusal(status, message),
   })
 
   // Optional Enterprise IdP, mappings, realm settings, and SIEM forwarders (PR 5).
@@ -1184,11 +1323,12 @@ function createFixtureBackend({ fresh = false }: FixtureStart = {}): FixtureBack
       if (isUserOnly) throw new Refusal(403, "Forbidden resource")
       return dataApi.clusterHealth(scopedRealms ?? null)
     }
-    if (a === "data" && id === "audit" && method === "GET") {
+    if (a === "data" && (id === "audit" || id === "audit.csv") && method === "GET") {
       const ownedIds = isUserOnly ? new Set(nodes.filter((n) => userOwnsNode(n)).map((n) => n.id)) : null
       const realmIds = isUserOnly
         ? [...new Set(nodes.filter((n) => userOwnsNode(n)).map((n) => n.realmId))]
         : scopedRealms ?? null
+      if (id === "audit.csv") return dataAuditCsvDownload(realmIds, query, ownedIds)
       return dataApi.queryAudit(realmIds, query, ownedIds)
     }
 
@@ -2347,7 +2487,7 @@ function createFixtureBackend({ fresh = false }: FixtureStart = {}): FixtureBack
     // /realms/:id/data: storage cluster, buckets, ACLs, freezes, simulator, and audit (PR 4).
     if (id && b === "data") {
       realmOf(id)
-      if (nodeId === "audit") assertUserRealm(id)
+      if (nodeId === "audit" || nodeId === "audit.csv") assertUserRealm(id)
       const effectiveRole = myMemberships ? "manager" : fixtureRole(caller.role)
       const canWrite = !isUserOnly && (
         !scoped && (effectiveRole === "admin" || effectiveRole === "manager")
@@ -2356,6 +2496,59 @@ function createFixtureBackend({ fresh = false }: FixtureStart = {}): FixtureBack
       )
       const canDecoy = !scoped && effectiveRole === "admin"
       const ownedIds = isUserOnly ? new Set(nodes.filter((n) => userOwnsNode(n)).map((n) => n.id)) : null
+      if (nodeId === "audit.csv" && method === "GET") {
+        return dataAuditCsvDownload([id], query, ownedIds)
+      }
+      const parts = path.split("/").filter(Boolean)
+      if (nodeId === "nodes" && c && parts[5] === "s3-credentials") {
+        if (!canWrite) throw new Refusal(403, "Operator access required.")
+        if (method === "PUT") return s3Api.saveCredentials(id, c, (body ?? {}) as Record<string, unknown>)
+        if (method === "DELETE") return s3Api.clearCredentials(id, c)
+      }
+      if (nodeId === "s3") {
+        if (!canWrite) throw new Refusal(403, "Operator access required.")
+        if (c === "sessions" && !parts[5] && method === "POST") {
+          return s3Api.openSession(id, (body ?? {}) as Record<string, unknown>)
+        }
+        if (c === "sessions" && parts[5]) {
+          const sessionId = decodeURIComponent(parts[5])
+          if (!parts[6] && method === "DELETE") return s3Api.closeSession(id, sessionId)
+          if (parts[6] === "buckets" && !parts[7] && method === "GET") {
+            return s3Api.listBuckets(id, sessionId)
+          }
+          if (parts[6] === "buckets" && !parts[7] && method === "POST") {
+            const name = String(((body ?? {}) as Record<string, unknown>).name ?? "").trim()
+            return s3Api.createBucket(id, sessionId, name)
+          }
+          if (parts[6] === "buckets" && parts[7]) {
+            const bucket = decodeURIComponent(parts[7])
+            if (!parts[8] && method === "DELETE") return s3Api.deleteBucket(id, sessionId, bucket)
+            if (parts[8] === "objects" && method === "GET") {
+              return s3Api.listObjects(id, sessionId, bucket, query.get("prefix") ?? "", query.get("delimiter") ?? "/")
+            }
+            if (parts[8] === "object" && parts[9] === "head" && method === "GET") {
+              return s3Api.headObject(id, sessionId, bucket, query.get("key") ?? "")
+            }
+            if (parts[8] === "object" && method === "PUT") {
+              const key = query.get("key") ?? ""
+              const meta = body && typeof body === "object" && !(body instanceof ArrayBuffer) ? (body as { size?: unknown; contentType?: unknown }) : null
+              const sz =
+                typeof meta?.size === "number" && Number.isFinite(meta.size) && meta.size >= 0
+                  ? meta.size
+                  : body instanceof ArrayBuffer
+                    ? body.byteLength
+                    : typeof body === "string"
+                      ? body.length
+                      : 0
+              const ct = typeof meta?.contentType === "string" && meta.contentType.trim() ? meta.contentType.trim() : "application/octet-stream"
+              return s3Api.putObject(id, sessionId, bucket, key, sz, ct)
+            }
+            if (parts[8] === "object" && method === "DELETE") {
+              return s3Api.deleteObject(id, sessionId, bucket, query.get("key") ?? "")
+            }
+          }
+        }
+      }
       return dataApi.handleRealmData({
         realmId: id,
         method,
@@ -2581,76 +2774,8 @@ function createFixtureBackend({ fresh = false }: FixtureStart = {}): FixtureBack
           }
         }
         if (dataS3Endpoint) {
-          if (dataS3Endpoint.length > 128 || /[\x00-\x1f\x7f\s/@?#]/.test(dataS3Endpoint)) {
-            throw new Refusal(400, "S3 endpoint hint must be overlay:<port> or <ip>:<port> without credentials, schemes, or paths.")
-          }
-          if (dataS3Endpoint.toLowerCase().startsWith("overlay:")) {
-            const portStr = dataS3Endpoint.slice("overlay:".length)
-            if (!/^[1-9]\d{0,4}$/.test(portStr) || Number(portStr) > 65_535) {
-              throw new Refusal(400, "S3 overlay port must be an integer from 1 to 65535.")
-            }
-          } else {
-            let host: string
-            let portStr: string
-            let bracketed = false
-            if (dataS3Endpoint.startsWith("[")) {
-              bracketed = true
-              const close = dataS3Endpoint.indexOf("]")
-              if (close === -1 || dataS3Endpoint[close + 1] !== ":") {
-                throw new Refusal(400, "S3 endpoint hint must be overlay:<port> or <ip>:<port>.")
-              }
-              host = dataS3Endpoint.slice(1, close)
-              portStr = dataS3Endpoint.slice(close + 2)
-            } else {
-              const colon = dataS3Endpoint.lastIndexOf(":")
-              if (colon === -1 || dataS3Endpoint.indexOf(":") !== colon) {
-                throw new Refusal(400, "S3 endpoint hint must be overlay:<port> or <ip>:<port>.")
-              }
-              host = dataS3Endpoint.slice(0, colon)
-              portStr = dataS3Endpoint.slice(colon + 1)
-            }
-            if (!/^[1-9]\d{0,4}$/.test(portStr) || Number(portStr) > 65_535) {
-              throw new Refusal(400, "S3 endpoint port must be an integer from 1 to 65535.")
-            }
-            if (!bracketed) {
-              if (!isIPv4(host)) throw new Refusal(400, "S3 endpoint hint must be overlay:<port> or <ip>:<port>.")
-              const first = Number(host.split(".")[0])
-              if (host === "0.0.0.0" || (first >= 224 && first <= 239)) {
-                throw new Refusal(400, "S3 endpoint hint must be a unicast non-wildcard address.")
-              }
-            } else {
-              if (!isIPv6(host)) throw new Refusal(400, "S3 endpoint hint must be overlay:<port> or <ip>:<port>.")
-              const lower = host.toLowerCase()
-              const [leftRaw, rightRaw] = lower.split("::")
-              const parseSegs = (seg: string) => {
-                if (!seg) return [] as number[]
-                const out: number[] = []
-                for (const part of seg.split(":")) {
-                  if (part.includes(".")) {
-                    const o = part.split(".").map(Number)
-                    out.push((o[0] << 8) | o[1], (o[2] << 8) | o[3])
-                  } else {
-                    out.push(parseInt(part, 16))
-                  }
-                }
-                return out
-              }
-              const left = parseSegs(leftRaw)
-              const right = rightRaw !== undefined ? parseSegs(rightRaw) : []
-              const fill = rightRaw !== undefined ? Math.max(0, 8 - left.length - right.length) : 0
-              const g = [...left, ...Array<number>(fill).fill(0), ...right]
-              if (g.length !== 8 || g.every((x) => x === 0) || (g[0] & 0xff00) === 0xff00) {
-                throw new Refusal(400, "S3 endpoint hint must be a unicast non-wildcard address.")
-              }
-              const isV4Mapped = g[0] === 0 && g[1] === 0 && g[2] === 0 && g[3] === 0 && g[4] === 0 && g[5] === 0xffff
-              if (isV4Mapped) {
-                const first = (g[6] >> 8) & 0xff
-                if ((g[6] === 0 && g[7] === 0) || (first >= 224 && first <= 239)) {
-                  throw new Refusal(400, "S3 endpoint hint must not use an unspecified or multicast address.")
-                }
-              }
-            }
-          }
+          const epErr = s3EndpointError(dataS3Endpoint)
+          if (epErr) throw new Refusal(400, epErr)
         }
         let address: string | null = null
         if (!genesis && !gateway && !observer) {
@@ -2743,9 +2868,15 @@ function createFixtureBackend({ fresh = false }: FixtureStart = {}): FixtureBack
       // Held to the API's rules: an enabled person for owner, active genesis
       // node for fallback, and no-op writes record nothing.
       if (!c && method === "PATCH") {
-        const patch = body as { owner?: unknown; fallback?: NodeFallback }
-        if (patch.owner === undefined && patch.fallback === undefined) {
-          throw new Refusal(400, "At least one of owner or fallback must be provided.")
+        const patch = body as { owner?: unknown; fallback?: NodeFallback; dataZone?: unknown; dataS3Endpoint?: unknown; dataMaxSize?: unknown }
+        if (
+          patch.owner === undefined &&
+          patch.fallback === undefined &&
+          patch.dataZone === undefined &&
+          patch.dataS3Endpoint === undefined &&
+          patch.dataMaxSize === undefined
+        ) {
+          throw new Refusal(400, "At least one field must be provided.")
         }
         let next = node
         if (patch.owner !== undefined) {
@@ -2772,6 +2903,88 @@ function createFixtureBackend({ fresh = false }: FixtureStart = {}): FixtureBack
           if (JSON.stringify(node.fallback) !== JSON.stringify(fb)) {
             next = { ...next, fallback: fb }
             record("fallback-changed", { from: node.fallback, to: fb })
+          }
+        }
+        if (patch.dataZone !== undefined || patch.dataS3Endpoint !== undefined || patch.dataMaxSize !== undefined) {
+          if (node.status === "revoked") throw new Refusal(409, "Node is revoked; its storage settings cannot be changed.")
+          if (!node.dataNode) throw new Refusal(409, "Storage settings require a node commissioned with dataNode: true.")
+          const nextZone =
+            patch.dataZone === undefined
+              ? node.dataZone
+              : patch.dataZone === null || String(patch.dataZone).trim() === ""
+                ? null
+                : String(patch.dataZone).trim()
+          const nextEndpoint =
+            patch.dataS3Endpoint === undefined
+              ? node.dataS3Endpoint
+              : patch.dataS3Endpoint === null || String(patch.dataS3Endpoint).trim() === ""
+                ? null
+                : String(patch.dataS3Endpoint).trim()
+          const nextMaxSize =
+            patch.dataMaxSize === undefined
+              ? node.dataMaxSize ?? null
+              : patch.dataMaxSize === null || String(patch.dataMaxSize).trim() === ""
+                ? null
+                : String(patch.dataMaxSize).trim()
+          if (nextZone && (/[\x00-\x1f\x7f]/.test(nextZone) || Buffer.byteLength(nextZone, "utf8") > 64)) {
+            throw new Refusal(400, "dataZone must be up to 64 bytes with no control characters.")
+          }
+          if (nextEndpoint) {
+            const epErr = s3EndpointError(nextEndpoint)
+            if (epErr) throw new Refusal(400, epErr)
+          }
+          if (nextMaxSize) {
+            const UINT64_MAX = BigInt("18446744073709551615")
+            const BYTE_SIZE_MULTIPLIERS: Record<string, bigint> = {
+              "": BigInt(1),
+              b: BigInt(1),
+              kb: BigInt("1000"),
+              mb: BigInt("1000000"),
+              gb: BigInt("1000000000"),
+              tb: BigInt("1000000000000"),
+              pb: BigInt("1000000000000000"),
+              kib: BigInt(1024),
+              mib: BigInt(1048576),
+              gib: BigInt(1073741824),
+              tib: BigInt("1099511627776"),
+              pib: BigInt("1125899906842624"),
+            }
+            const m = nextMaxSize.length <= 32 ? /^(\d+)\s*([a-zA-Z]*)$/.exec(nextMaxSize) : null
+            if (!m) {
+              throw new Refusal(
+                400,
+                "dataMaxSize must be a positive integer with optional unit (B, KB, MB, GB, TB, PB, KiB, MiB, GiB, TiB, or PiB)."
+              )
+            }
+            const num = BigInt(m[1])
+            const unit = m[2].toLowerCase()
+            if (!Object.hasOwn(BYTE_SIZE_MULTIPLIERS, unit)) {
+              throw new Refusal(
+                400,
+                `Unknown byte size unit "${m[2]}" (want B, KB, MB, GB, TB, PB, KiB, MiB, GiB, TiB, or PiB).`
+              )
+            }
+            const total = num * BYTE_SIZE_MULTIPLIERS[unit]
+            if (total === BigInt(0)) throw new Refusal(400, "dataMaxSize must be greater than zero.")
+            if (num > UINT64_MAX || total > UINT64_MAX) throw new Refusal(400, "dataMaxSize overflows uint64.")
+          }
+          if (nextZone !== node.dataZone || nextEndpoint !== node.dataS3Endpoint || nextMaxSize !== (node.dataMaxSize ?? null)) {
+            const from: Record<string, string | null> = {}
+            const to: Record<string, string | null> = {}
+            if (nextZone !== node.dataZone) {
+              from.dataZone = node.dataZone ?? null
+              to.dataZone = nextZone ?? null
+            }
+            if (nextEndpoint !== node.dataS3Endpoint) {
+              from.dataS3Endpoint = node.dataS3Endpoint ?? null
+              to.dataS3Endpoint = nextEndpoint ?? null
+            }
+            if (nextMaxSize !== (node.dataMaxSize ?? null)) {
+              from.dataMaxSize = node.dataMaxSize ?? null
+              to.dataMaxSize = nextMaxSize ?? null
+            }
+            next = { ...next, dataZone: nextZone, dataS3Endpoint: nextEndpoint, dataMaxSize: nextMaxSize }
+            record("storage-changed", { from, to })
           }
         }
         if (next !== node) nodes = nodes.map((n) => (n.id === nodeId ? next : n))

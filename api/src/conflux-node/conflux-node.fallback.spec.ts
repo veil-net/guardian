@@ -410,22 +410,27 @@ describe('node fallback DTOs and PATCH updates', () => {
 
   it('exposes gateway, exit, and fallback on NodeView', () => {
     const at = new Date('2030-01-01T00:00:00Z');
-    const view = toNodeView({
-      ...GENESIS_NODE,
-      dataNode: false,
-      defense: false,
-      dataZone: null,
-      dataS3Endpoint: null,
-      description: '',
-      exports: true,
-      flows: true,
-      issuedBy: 'sub-mgr',
-      issuedAt: at,
-      notAfter: at,
-      revokedBy: null,
-      revokedAt: null,
-      lastRenewedAt: null,
-    });
+    const view = toNodeView(
+      {
+        ...GENESIS_NODE,
+        dataNode: false,
+        defense: false,
+        dataZone: null,
+        dataS3Endpoint: null,
+        dataMaxSize: null,
+        dataS3AccessKeyId: null,
+        description: '',
+        exports: true,
+        flows: true,
+        issuedBy: 'sub-mgr',
+        issuedAt: at,
+        notAfter: at,
+        revokedBy: null,
+        revokedAt: null,
+        lastRenewedAt: null,
+      },
+      null,
+    );
     expect(view.gateway).toBe(false);
     expect(view.exit).toBe(false);
     expect(view.fallback).toEqual(DEFAULT_GENESIS_FALLBACK);

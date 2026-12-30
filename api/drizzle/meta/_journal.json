@@ -218,6 +218,20 @@
       "when": 1798387823069,
       "tag": "0030_preserve_telemetry_on_node_delete",
       "breakpoints": true
+    },
+    {
+      "idx": 31,
+      "version": "7",
+      "when": 1798567007280,
+      "tag": "0031_data_node_s3_and_quota",
+      "breakpoints": true
+    },
+    {
+      "idx": 32,
+      "version": "7",
+      "when": 1798569521612,
+      "tag": "0032_nodes_data_node_constraints_extend",
+      "breakpoints": true
     }
   ]
 }

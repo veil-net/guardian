@@ -103,6 +103,30 @@ async function forward(request: NextRequest, ctx: { params: Promise<{ path: stri
   if (request.method !== "GET" && request.method !== "HEAD" && request.headers.get("origin") !== origin) {
     return NextResponse.json({ message: "Cross-origin request refused." }, { status: 403 })
   }
+  const isS3ObjectPut =
+    request.method === "PUT" &&
+    path.length === 9 &&
+    path[0].toLowerCase() === "realms" &&
+    (live ? /^[0-9a-fA-F-]{36}$/.test(path[1]) : path[1].length > 0 && !path[1].includes("/")) &&
+    path[2].toLowerCase() === "data" &&
+    path[3].toLowerCase() === "s3" &&
+    path[4].toLowerCase() === "sessions" &&
+    path[5].length > 0 &&
+    !path[5].includes("/") &&
+    path[6].toLowerCase() === "buckets" &&
+    path[7].length > 0 &&
+    !path[7].includes("/") &&
+    path[8].toLowerCase() === "object"
+  const countStreamBytes = async (): Promise<number> => {
+    if (!request.body) return 0
+    const reader = request.body.getReader()
+    let size = 0
+    for (;;) {
+      const { done, value } = await reader.read()
+      if (done) return size
+      size += value.byteLength
+    }
+  }
   const readBody = async (): Promise<string | undefined | NextResponse> => {
     if (request.method === "GET" || request.method === "HEAD") return undefined
     const tooLarge = () => NextResponse.json({ message: "The request is too large." }, { status: 413 })
@@ -112,13 +136,21 @@ async function forward(request: NextRequest, ctx: { params: Promise<{ path: stri
   }
 
   if (!live) {
-    const body = await readBody()
-    if (body instanceof NextResponse) return body
     let parsed: unknown
-    try {
-      parsed = body ? JSON.parse(body) : undefined
-    } catch {
-      return NextResponse.json({ message: "The request body is not JSON." }, { status: 400 })
+    if (isS3ObjectPut) {
+      const size = await countStreamBytes()
+      parsed = {
+        size,
+        contentType: request.headers.get("content-type") ?? "application/octet-stream",
+      }
+    } else {
+      const body = await readBody()
+      if (body instanceof NextResponse) return body
+      try {
+        parsed = body ? JSON.parse(body) : undefined
+      } catch {
+        return NextResponse.json({ message: "The request body is not JSON." }, { status: 400 })
+      }
     }
     const id = request.cookies.get(FIXTURE_COOKIE)?.value ?? randomToken()
     const answer = fixtureBackendFor(id, { fresh: request.cookies.has(FIXTURE_FRESH) })(request.method, `/${path.join("/")}`, request.nextUrl.searchParams, parsed, {
@@ -147,20 +179,37 @@ async function forward(request: NextRequest, ctx: { params: Promise<{ path: stri
   let current = await session()
   if (current instanceof KeycloakUnreachable) return unavailable(current.message)
   if (!current) return ended()
-  const body = await readBody()
+  const body = isS3ObjectPut ? undefined : await readBody()
   if (body instanceof NextResponse) return body
   // The operator's address as caddy saw it, so the API logs who acted rather than this container.
   const forwardedFor = request.headers.get("x-forwarded-for")
+  const contentLength = request.headers.get("content-length")
+  const s3MetaHeaders: Record<string, string> = {}
+  if (isS3ObjectPut) {
+    request.headers.forEach((value, name) => {
+      if (name.toLowerCase().startsWith("x-amz-meta-")) {
+        s3MetaHeaders[name] = value
+      }
+    })
+  }
   const call = (session: Session) =>
     apiFetch(session, `/${path.map(encodeURIComponent).join("/")}${request.nextUrl.search}`, {
       method: request.method,
-      headers: {
-        ...(body ? { "Content-Type": "application/json" } : {}),
-        ...(forwardedFor ? { "X-Forwarded-For": forwardedFor } : {}),
-      },
-      body,
+      headers: isS3ObjectPut
+        ? {
+            "Content-Type": request.headers.get("content-type") ?? "application/octet-stream",
+            ...(contentLength ? { "Content-Length": contentLength } : {}),
+            ...(forwardedFor ? { "X-Forwarded-For": forwardedFor } : {}),
+            ...s3MetaHeaders,
+          }
+        : {
+            ...(body ? { "Content-Type": "application/json" } : {}),
+            ...(forwardedFor ? { "X-Forwarded-For": forwardedFor } : {}),
+          },
+      body: isS3ObjectPut ? request.body : body,
+      ...(isS3ObjectPut ? { duplex: "half" } : {}),
       signal: request.signal,
-    })
+    } as RequestInit)
   // An API that is down or restarting is a 503 the console shows and retries,
   // not a bare 500 with a stack trace in the log at every poll.
   try {
@@ -173,7 +222,7 @@ async function forward(request: NextRequest, ctx: { params: Promise<{ path: stri
     // from the very second of the change only while that second lasts: a
     // refresh that lands in it can be refused once that second has passed, and
     // the next refresh, a second later, is not.
-    for (let refreshed = 0; res.status === 401 && refreshed < 2 && !request.signal.aborted; refreshed += 1) {
+    for (let refreshed = 0; !isS3ObjectPut && res.status === 401 && refreshed < 2 && !request.signal.aborted; refreshed += 1) {
       // Drain the small 401 body instead of calling res.body.cancel(): Next.js
       // tees GET fetch responses internally, where body.cancel() can deadlock.
       await res.arrayBuffer().catch(() => undefined)

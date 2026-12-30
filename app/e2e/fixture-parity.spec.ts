@@ -957,3 +957,206 @@ test("flow search name filters never match stringified null or undefined values"
   expect(officeUndefinedRule.status).toBe(200)
   expect(officeUndefinedRule.body.records).toEqual([])
 })
+
+test("data audit CSV export uses RFC-4180 CRLF, 17 headers, and realm/role scoping", () => {
+  const api = backend()
+  const expectedHeaders = [
+    "observedAt",
+    "id",
+    "realmId",
+    "nodeId",
+    "op",
+    "outcome",
+    "callerAnchorId",
+    "callerRealmPath",
+    "bucket",
+    "objectId",
+    "manifestVersion",
+    "shardIndex",
+    "bytes",
+    "latencyMs",
+    "ruleId",
+    "grantId",
+    "pqcSuite",
+  ]
+
+  const allCsv = api("GET", "/data/audit.csv", undefined, ADMIN)
+  expect(allCsv.status).toBe(200)
+  expect(typeof allCsv.body).toBe("string")
+  expect(allCsv.body).toContain("\r\n")
+  const allLines = (allCsv.body as string).trimEnd().split("\r\n")
+  expect(allLines[0]?.split(",")).toEqual(expectedHeaders)
+  expect(expectedHeaders).toHaveLength(17)
+  expect(allLines.length).toBeGreaterThan(1)
+  // No bare LF inside rows.
+  expect((allCsv.body as string).replace(/\r\n/g, "")).not.toContain("\n")
+
+  const officeCsv = api("GET", "/realms/office/data/audit.csv", undefined, ADMIN)
+  expect(officeCsv.status).toBe(200)
+  const officeLines = (officeCsv.body as string).trimEnd().split("\r\n")
+  expect(officeLines[0]?.split(",")).toEqual(expectedHeaders)
+  for (const row of officeLines.slice(1)) {
+    const cols = row.split(",")
+    expect(cols[2]).toBe("office")
+  }
+
+  // Formula-injection safety: any cell beginning with =, +, -, @, tab, or CR must be escaped.
+  for (const row of allLines.slice(1)) {
+    expect(row).not.toMatch(/(?:^|,)[=+\-@\t]/)
+  }
+
+  // Verify user CSV scoping returns 200 without unrelated realm buckets.
+  const userCsv = api("GET", "/data/audit.csv", undefined, USER)
+  expect(userCsv.status).toBe(200)
+  expect(userCsv.body).not.toContain("field-telemetry")
+})
+
+test("S3 credentials PUT/DELETE and S3 sessions enforce RBAC and never echo secrets", () => {
+  const api = backend()
+  const secret = "super-secret-s3-key-never-echo"
+  const credBody = { accessKeyId: "VNFORTEST0123456789AB", secretAccessKey: secret }
+
+  // PUT / DELETE s3-credentials RBAC.
+  expect(api("PUT", "/realms/office/data/nodes/n-ws-ops-02/s3-credentials", credBody, USER).status).toBe(403)
+  expect(api("DELETE", "/realms/office/data/nodes/n-ws-ops-02/s3-credentials", undefined, USER).status).toBe(403)
+  expect(api("PUT", "/realms/office/data/nodes/n-ws-ops-02/s3-credentials", credBody, { role: "auditor" }).status).toBe(403)
+  expect(api("DELETE", "/realms/office/data/nodes/n-ws-ops-02/s3-credentials", undefined, { role: "auditor" }).status).toBe(403)
+
+  // Scoped manager (lab only) cannot see or touch office storage node credentials (404 realm isolation).
+  expect(api("PUT", "/realms/office/data/nodes/n-ws-ops-02/s3-credentials", credBody, SCOPED).status).toBe(404)
+
+  // Manager (all realms) succeeds in operated realm and secret is never echoed.
+  const mgrPut = api("PUT", "/realms/office/data/nodes/n-ws-ops-02/s3-credentials", credBody, MANAGER)
+  expect(mgrPut.status).toBe(200)
+  expect(mgrPut.body).toEqual({
+    nodeId: "n-ws-ops-02",
+    dataS3AccessKeyId: credBody.accessKeyId,
+    hasSavedS3Credentials: true,
+  })
+  expect(JSON.stringify(mgrPut.body)).not.toContain(secret)
+  const mgrDel = api("DELETE", "/realms/office/data/nodes/n-ws-ops-02/s3-credentials", undefined, MANAGER)
+  expect(mgrDel.status).toBe(200)
+  expect(mgrDel.body).toEqual({
+    nodeId: "n-ws-ops-02",
+    dataS3AccessKeyId: null,
+    hasSavedS3Credentials: false,
+  })
+
+  // Admin succeeds and cluster/node reads never echo the secret.
+  const admPut = api("PUT", "/realms/office/data/nodes/n-ws-ops-02/s3-credentials", credBody, ADMIN)
+  expect(admPut.status).toBe(200)
+  expect(JSON.stringify(admPut.body)).not.toContain(secret)
+  expect(JSON.stringify(api("GET", "/realms/office/nodes", undefined, ADMIN).body)).not.toContain(secret)
+  expect(JSON.stringify(api("GET", "/data/cluster", undefined, ADMIN).body)).not.toContain(secret)
+  expect(api("DELETE", "/realms/office/data/nodes/n-ws-ops-02/s3-credentials", undefined, ADMIN).status).toBe(200)
+
+  // S3 session RBAC.
+  expect(api("POST", "/realms/office/data/s3/sessions", { nodeId: "n-ws-ops-01" }, USER).status).toBe(403)
+  expect(api("POST", "/realms/office/data/s3/sessions", { nodeId: "n-ws-ops-01" }, { role: "auditor" }).status).toBe(403)
+  expect(api("POST", "/realms/office/data/s3/sessions", { nodeId: "n-ws-ops-01" }, SCOPED).status).toBe(404)
+  const admSess = api("POST", "/realms/office/data/s3/sessions", { nodeId: "n-ws-ops-01" }, ADMIN)
+  expect(admSess.status).toBe(200)
+  expect(admSess.body.sessionId).toBeTruthy()
+  expect(JSON.stringify(admSess.body)).not.toContain(secret)
+})
+
+test("PATCH /realms/office/nodes/:id updates storage hints and returns 409 on non-dataNode or revoked node", () => {
+  const api = backend()
+  // Valid storage hint updates on active dataNode.
+  const updated = api(
+    "PATCH",
+    "/realms/office/nodes/n-ws-ops-01",
+    { dataZone: "zone-prime", dataS3Endpoint: "overlay:9443", dataMaxSize: "2TiB" },
+    ADMIN,
+  )
+  expect(updated.status).toBe(200)
+  expect(updated.body.dataZone).toBe("zone-prime")
+  expect(updated.body.dataS3Endpoint).toBe("overlay:9443")
+  expect(updated.body.dataMaxSize).toBe("2TiB")
+
+  // Validation error on bad quota/endpoint hint.
+  expect(api("PATCH", "/realms/office/nodes/n-ws-ops-01", { dataMaxSize: "huge" }, ADMIN).status).toBe(400)
+  expect(api("PATCH", "/realms/office/nodes/n-ws-ops-01", { dataS3Endpoint: "https://evil.example/path" }, ADMIN).status).toBe(400)
+
+  // Non-dataNode -> 409.
+  const nonData = api("PATCH", "/realms/office/nodes/n-gateway-1", { dataZone: "nope" }, ADMIN)
+  expect(nonData.status).toBe(409)
+
+  // Revoked dataNode -> 409.
+  expect(api("DELETE", "/realms/office/nodes/n-ws-ops-02", undefined, ADMIN).status).toBe(200)
+  const revoked = api("PATCH", "/realms/office/nodes/n-ws-ops-02", { dataZone: "gone" }, ADMIN)
+  expect(revoked.status).toBe(409)
+})
+
+test("fixture storage hints, S3 sessions, and data audit CSV match API parity", () => {
+  const api = backend()
+  // storage-changed action is recorded (not fallback-changed) and 1PB is accepted.
+  const ok = api("PATCH", "/realms/office/nodes/n-ws-ops-01", { dataMaxSize: "1PB" }, ADMIN)
+  expect(ok.status).toBe(200)
+  expect(ok.body.dataMaxSize).toBe("1PB")
+  const events = api("GET", "/realms/office/control-events", undefined, ADMIN, "node=n-ws-ops-01&limit=20").body.items as Array<{ action: string; details: unknown }>
+  const storageEvent = events.find((e) => e.action === "storage-changed")
+  expect(storageEvent).toBeDefined()
+  expect(storageEvent?.details).toEqual({
+    from: { dataMaxSize: "500GiB" },
+    to: { dataMaxSize: "1PB" },
+  })
+  expect(events.some((e) => e.action === "fallback-changed")).toBe(false)
+
+  // Invalid dataMaxSize values rejected with 400.
+  for (const badSize of ["0", "0GiB", "1.5GiB", "10constructor", "99999999999999999999999PiB"]) {
+    expect(api("PATCH", "/realms/office/nodes/n-ws-ops-01", { dataMaxSize: badSize }, ADMIN).status, badSize).toBe(400)
+  }
+
+  // Invalid dataS3Endpoint values rejected with 400 (including IPv6 wildcard, multicast, v4-mapped, and zone-ID).
+  for (const badEp of [
+    "overlay:99999",
+    "overlay:0",
+    "300.0.0.1:9000",
+    "10.0.0.1:99999",
+    "0.0.0.0:9000",
+    "224.0.0.1:9000",
+    "[::]:9000",
+    "[ff02::1]:9000",
+    "[::ffff:0.0.0.0]:9000",
+    "[::ffff:224.0.0.1]:9000",
+    "[fe80::1%eth0]:9000",
+    "[fe80::1%25eth0]:9000",
+  ]) {
+    expect(api("PATCH", "/realms/office/nodes/n-ws-ops-01", { dataS3Endpoint: badEp }, ADMIN).status, badEp).toBe(400)
+  }
+
+  // Partial S3 credentials and save: true without explicit keys -> 400.
+  expect(
+    api("POST", "/realms/office/data/s3/sessions", { nodeId: "n-ws-ops-01", accessKeyId: "VNONLYKEY" }, ADMIN).status,
+  ).toBe(400)
+  expect(
+    api("POST", "/realms/office/data/s3/sessions", { nodeId: "n-ws-ops-01", secretAccessKey: "secret-only-123456" }, ADMIN).status,
+  ).toBe(400)
+  expect(
+    api("POST", "/realms/office/data/s3/sessions", { nodeId: "n-ws-ops-01", save: true }, ADMIN).status,
+  ).toBe(400)
+
+  // Concurrent sessions on the same node get unique session IDs, and cross-realm DELETE returns 404.
+  const s1 = api("POST", "/realms/office/data/s3/sessions", { nodeId: "n-ws-ops-01" }, ADMIN)
+  const s2 = api("POST", "/realms/office/data/s3/sessions", { nodeId: "n-ws-ops-01" }, ADMIN)
+  expect(s1.status).toBe(200)
+  expect(s2.status).toBe(200)
+  expect(s1.body.sessionId).not.toBe(s2.body.sessionId)
+  expect(api("DELETE", `/realms/field/data/s3/sessions/${s1.body.sessionId}`, undefined, ADMIN).status).toBe(404)
+  expect(api("DELETE", `/realms/office/data/s3/sessions/${s1.body.sessionId}`, undefined, ADMIN).status).toBe(200)
+
+  // data audit CSV uses range filename and inclusive `to`.
+  const auditPage = api("GET", "/data/audit", undefined, ADMIN, "limit=2")
+  const exactTo = (auditPage.body.items as Array<{ observedAt: string }>)[1].observedAt
+  const targetId = (auditPage.body.items as Array<{ id: string }>)[1].id
+  const csvCall = fixtureBackendFor(`csv-${randomUUID()}`)
+  const csvAns = csvCall("GET", "/data/audit.csv", new URLSearchParams(`to=${encodeURIComponent(exactTo)}`), undefined, ADMIN) as {
+    status: number
+    headers?: Record<string, string>
+    body: string
+  }
+  expect(csvAns.status).toBe(200)
+  expect(csvAns.headers?.["Content-Disposition"]).toMatch(/data-audit-start-to-\d{4}-\d{2}-\d{2}\.csv/)
+  expect(csvAns.body).toContain(targetId)
+})

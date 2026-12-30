@@ -2,16 +2,26 @@ import {
   BadRequestException,
   ConflictException,
   ForbiddenException,
+  Logger,
 } from '@nestjs/common';
 import type { SQL } from 'drizzle-orm';
 import { PgDialect } from 'drizzle-orm/pg-core';
 
+import {
+  DENY_USER_ONLY_KEY,
+  REQUIRED_PERMISSIONS_KEY,
+} from '../auth/decorators';
 import type { Actor } from '../common/actor';
+import { sealedAt } from '../crypto/seal';
 import type { Database } from '../database/database.module';
+import { controlEvents, nodes } from '../database/schema';
 import type { AdminNodeService } from '../observability/admin-node.service';
 import type { PrometheusClient } from '../observability/prometheus.client';
 import type { ControlEventsService } from '../realm-control/control-events.service';
-import type { DataAclSpec } from './data-nodes.dto';
+import type { RealmService } from '../realm/realm.service';
+import { testSealer } from '../testing/sealer';
+import { DataNodesController } from './data-nodes.controller';
+import { DATA_AUDIT_OPS, type DataAclSpec } from './data-nodes.dto';
 import { DataNodesService, evaluateDataAccess } from './data-nodes.service';
 
 const REALM_ID = '22222222-2222-4222-8222-222222222222';
@@ -240,7 +250,16 @@ describe('DataNodesService freeze RBAC and TTL rules', () => {
         }),
       }),
     } as unknown as Database;
-    return new DataNodesService(db, adminNodes, events, prometheus);
+    return new DataNodesService(
+      db,
+      adminNodes,
+      events,
+      prometheus,
+      testSealer(),
+      {
+        genesisOrNull: jest.fn().mockResolvedValue(null),
+      } as unknown as RealmService,
+    );
   }
 
   it('refuses decoyBucket without node-control:write on create and delete', async () => {
@@ -361,7 +380,16 @@ describe('DataNodesService freeze RBAC and TTL rules', () => {
         }),
       }),
     } as unknown as Database;
-    const svc = new DataNodesService(db, adminNodes, events, prometheus);
+    const svc = new DataNodesService(
+      db,
+      adminNodes,
+      events,
+      prometheus,
+      testSealer(),
+      {
+        genesisOrNull: jest.fn().mockResolvedValue(null),
+      } as unknown as RealmService,
+    );
 
     const ok = await svc.simulateAccess(
       REALM_ID,
@@ -551,6 +579,10 @@ describe('DataNodesService freeze RBAC and TTL rules', () => {
       adminNodes,
       events,
       {} as PrometheusClient,
+      testSealer(),
+      {
+        genesisOrNull: jest.fn().mockResolvedValue(null),
+      } as unknown as RealmService,
     );
 
     // Mismatched expectedUpdatedAt -> ConflictException with zero wire delete.
@@ -669,6 +701,10 @@ describe('DataNodesService freeze RBAC and TTL rules', () => {
       adminNodes,
       events,
       {} as PrometheusClient,
+      testSealer(),
+      {
+        genesisOrNull: jest.fn().mockResolvedValue(null),
+      } as unknown as RealmService,
     );
 
     await expect(svc.deleteAcl(REALM_ID, aclRow.id, ACTOR, t0)).rejects.toThrow(
@@ -680,5 +716,466 @@ describe('DataNodesService freeze RBAC and TTL rules', () => {
     expect(publishDataAcl).toHaveBeenCalledTimes(1);
     expect(aclRow.status).toBe('active');
     expect(aclRow.updatedAt).toEqual(tConcurrent);
+  });
+});
+
+describe('DataNodesService clusterHealth capacity metrics and audit ops', () => {
+  it('queries maxBytes, availableBytes, diskFreeBytes, and diskTotalBytes from Prometheus', async () => {
+    const NODE_ID = '44444444-4444-4444-8444-444444444444';
+    const values: Record<string, number> = {
+      anchor_data_max_bytes: 100_000,
+      anchor_data_stored_bytes: 25_000,
+      anchor_data_available_bytes: 75_000,
+      anchor_data_disk_free_bytes: 500_000,
+      anchor_data_disk_total_bytes: 1_000_000,
+    };
+    const instant = jest.fn((expr: string) => {
+      const m = expr.match(/sum\((anchor_data_[a-z_]+)\{/);
+      const name = m?.[1] ?? '';
+      return Promise.resolve(
+        name in values ? [{ labels: {}, value: values[name] }] : [],
+      );
+    });
+    let selectCall = 0;
+    const db = {
+      select: () => ({
+        from: () => ({
+          limit: () => Promise.resolve([]),
+          where: () => {
+            selectCall += 1;
+            if (selectCall === 1) {
+              return {
+                orderBy: () =>
+                  Promise.resolve([
+                    {
+                      id: NODE_ID,
+                      realmId: REALM_ID,
+                      name: 'storage-1',
+                      anchorId: PEER,
+                      role: 'member',
+                      dataNode: true,
+                      dataZone: 'eu-west',
+                      dataS3Endpoint: 'http://127.0.0.1:9000',
+                      dataMaxSize: null,
+                      address: null,
+                      dataS3AccessKeyId: null,
+                      status: 'active',
+                    },
+                  ]),
+              };
+            }
+            if (selectCall === 4) {
+              return { groupBy: () => Promise.resolve([]) };
+            }
+            return Promise.resolve([]);
+          },
+        }),
+      }),
+    } as unknown as Database;
+    const prometheus = {
+      configured: () => true,
+      instant,
+    } as unknown as PrometheusClient;
+
+    const svc = new DataNodesService(
+      db,
+      {} as AdminNodeService,
+      {} as ControlEventsService,
+      prometheus,
+      testSealer(),
+      {
+        genesisOrNull: jest.fn().mockResolvedValue(null),
+      } as unknown as RealmService,
+    );
+    const health = await svc.clusterHealth([REALM_ID]);
+    expect(health.prometheus).toBe('ok');
+    expect(health.metrics).toMatchObject({
+      maxBytes: 100_000,
+      storedBytes: 25_000,
+      availableBytes: 75_000,
+      diskFreeBytes: 500_000,
+      diskTotalBytes: 1_000_000,
+    });
+  });
+
+  it('includes DELETE_BUCKET and HEAD_BUCKET in DATA_AUDIT_OPS', () => {
+    expect(DATA_AUDIT_OPS).toEqual(
+      expect.arrayContaining(['DELETE_BUCKET', 'HEAD_BUCKET']),
+    );
+  });
+});
+
+describe('DataNodesService S3 credentials and cluster node view (Limit 3 controls)', () => {
+  const NODE_ID = '44444444-4444-4444-8444-444444444444';
+  const ACCESS_KEY = 'AKIA_STORAGE_01';
+  const SECRET_KEY = 'S3cr3t!KeyWithEnoughEntropy12345';
+
+  it('seals S3 secret with sealedAt(nodes.dataS3SecretSealed, anchorId), audits accessKeyId only, and clears both columns', async () => {
+    const sealer = testSealer();
+    const row: Record<string, unknown> = {
+      id: NODE_ID,
+      realmId: REALM_ID,
+      name: 'storage-1',
+      anchorId: PEER,
+      role: 'member',
+      dataNode: true,
+      dataZone: 'eu-west',
+      dataS3Endpoint: 'overlay:9000',
+      dataMaxSize: '100GiB',
+      address: '10.9.0.5',
+      dataS3AccessKeyId: null,
+      dataS3SecretSealed: null,
+      status: 'active',
+    };
+    const recorded: Array<Record<string, unknown>> = [];
+    const events = {
+      record: jest.fn((e: Record<string, unknown>) => {
+        recorded.push(e);
+        return Promise.resolve();
+      }),
+    } as unknown as ControlEventsService;
+    const db = {
+      transaction: (fn: (tx: unknown) => unknown) =>
+        fn({
+          select: () => ({
+            from: () => ({
+              where: () => ({
+                limit: () => ({
+                  for: () => Promise.resolve([{ ...row }]),
+                }),
+              }),
+            }),
+          }),
+          update: () => ({
+            set: (patch: Record<string, unknown>) => ({
+              where: () => {
+                Object.assign(row, patch);
+                return Promise.resolve();
+              },
+            }),
+          }),
+          insert: (table: unknown) => ({
+            values: (vals: Record<string, unknown>) => {
+              if (table === controlEvents) recorded.push(vals);
+              return Promise.resolve();
+            },
+          }),
+        }),
+    } as unknown as Database;
+
+    const svc = new DataNodesService(
+      db,
+      {} as AdminNodeService,
+      events,
+      { configured: () => false } as unknown as PrometheusClient,
+      sealer,
+      {
+        genesisOrNull: jest.fn().mockResolvedValue(null),
+      } as unknown as RealmService,
+    );
+
+    const saved = await svc.saveS3Credentials(
+      REALM_ID,
+      NODE_ID,
+      { accessKeyId: ACCESS_KEY, secretAccessKey: SECRET_KEY },
+      ACTOR,
+    );
+    expect(saved).toMatchObject({
+      hasSavedS3Credentials: true,
+      dataS3AccessKeyId: ACCESS_KEY,
+    });
+    expect(JSON.stringify(saved)).not.toContain(SECRET_KEY);
+    expect('dataS3SecretSealed' in saved).toBe(false);
+
+    // Real SealService round-trip proves AAD is bound to nodes.data_s3_secret_sealed/<anchorId>.
+    const sealed = row.dataS3SecretSealed as Parameters<typeof sealer.open>[0];
+    expect(
+      sealer
+        .open(sealed, sealedAt(nodes.dataS3SecretSealed, PEER))
+        .toString('utf8'),
+    ).toBe(SECRET_KEY);
+    expect(() =>
+      sealer.open(sealed, sealedAt(nodes.dataS3SecretSealed, OTHER)),
+    ).toThrow();
+
+    expect(recorded[0]).toMatchObject({
+      action: 'data-s3-credentials-saved',
+      outcome: 'done',
+      nodeId: NODE_ID,
+      details: { accessKeyId: ACCESS_KEY },
+    });
+    expect(JSON.stringify(recorded[0])).not.toContain(SECRET_KEY);
+
+    const cleared = await svc.clearS3Credentials(REALM_ID, NODE_ID, ACTOR);
+    expect(cleared).toMatchObject({
+      hasSavedS3Credentials: false,
+      dataS3AccessKeyId: null,
+    });
+    expect(row.dataS3AccessKeyId).toBeNull();
+    expect(row.dataS3SecretSealed).toBeNull();
+    expect(recorded[1]).toMatchObject({
+      action: 'data-s3-credentials-cleared',
+      outcome: 'done',
+      nodeId: NODE_ID,
+    });
+  });
+
+  it('allows clearS3Credentials on a revoked dataNode while keeping saveS3Credentials 409 and non-dataNode 409', async () => {
+    const sealer = testSealer();
+    const row: Record<string, unknown> = {
+      id: NODE_ID,
+      realmId: REALM_ID,
+      name: 'storage-revoked',
+      anchorId: PEER,
+      role: 'member',
+      dataNode: true,
+      dataZone: 'eu-west',
+      dataS3Endpoint: 'overlay:9000',
+      dataMaxSize: '100GiB',
+      address: '10.9.0.5',
+      dataS3AccessKeyId: ACCESS_KEY,
+      dataS3SecretSealed: sealer.seal(
+        Buffer.from(SECRET_KEY, 'utf8'),
+        sealedAt(nodes.dataS3SecretSealed, PEER),
+      ),
+      status: 'revoked',
+    };
+    const txEvents: Array<Record<string, unknown>> = [];
+    const makeTxDb = (target: Record<string, unknown>, failInsert = false) =>
+      ({
+        transaction: async (fn: (tx: unknown) => Promise<unknown>) => {
+          const snapshot = { ...target };
+          try {
+            return await fn({
+              select: () => ({
+                from: () => ({
+                  where: () => ({
+                    limit: () => ({
+                      for: () => Promise.resolve([{ ...target }]),
+                    }),
+                  }),
+                }),
+              }),
+              update: () => ({
+                set: (patch: Record<string, unknown>) => ({
+                  where: () => {
+                    Object.assign(target, patch);
+                    return Promise.resolve();
+                  },
+                }),
+              }),
+              insert: (table: unknown) => ({
+                values: (vals: Record<string, unknown>) => {
+                  if (failInsert && table === controlEvents) {
+                    return Promise.reject(new Error('audit write failed'));
+                  }
+                  if (table === controlEvents) txEvents.push(vals);
+                  return Promise.resolve();
+                },
+              }),
+            });
+          } catch (err) {
+            Object.assign(target, snapshot);
+            throw err;
+          }
+        },
+      }) as unknown as Database;
+
+    const svc = new DataNodesService(
+      makeTxDb(row),
+      {} as AdminNodeService,
+      { record: jest.fn() } as unknown as ControlEventsService,
+      { configured: () => false } as unknown as PrometheusClient,
+      sealer,
+      {
+        genesisOrNull: jest.fn().mockResolvedValue(null),
+      } as unknown as RealmService,
+    );
+
+    await expect(
+      svc.saveS3Credentials(
+        REALM_ID,
+        NODE_ID,
+        { accessKeyId: ACCESS_KEY, secretAccessKey: SECRET_KEY },
+        ACTOR,
+      ),
+    ).rejects.toBeInstanceOf(ConflictException);
+
+    const logSpy = jest
+      .spyOn(Logger.prototype, 'log')
+      .mockImplementation(() => undefined);
+    try {
+      // Successful save logs AU-2 line with accessKeyId and never secretAccessKey.
+      const activeRow: Record<string, unknown> = {
+        ...row,
+        status: 'active',
+        dataS3AccessKeyId: null,
+        dataS3SecretSealed: null,
+      };
+      const activeSvc = new DataNodesService(
+        makeTxDb(activeRow),
+        {} as AdminNodeService,
+        { record: jest.fn() } as unknown as ControlEventsService,
+        { configured: () => false } as unknown as PrometheusClient,
+        sealer,
+        {
+          genesisOrNull: jest.fn().mockResolvedValue(null),
+        } as unknown as RealmService,
+      );
+      await activeSvc.saveS3Credentials(
+        REALM_ID,
+        NODE_ID,
+        { accessKeyId: ACCESS_KEY, secretAccessKey: SECRET_KEY },
+        ACTOR,
+      );
+      expect(logSpy).toHaveBeenCalledTimes(1);
+      const saveLine = String(logSpy.mock.calls[0][0]);
+      expect(saveLine).toContain('Control data-s3-credentials-saved done:');
+      expect(saveLine).toContain(ACCESS_KEY);
+      expect(saveLine).not.toContain(SECRET_KEY);
+
+      logSpy.mockClear();
+
+      // Successful clear logs AU-2 line.
+      const cleared = await svc.clearS3Credentials(REALM_ID, NODE_ID, ACTOR);
+      expect(cleared).toEqual({
+        nodeId: NODE_ID,
+        dataS3AccessKeyId: null,
+        hasSavedS3Credentials: false,
+      });
+      expect(logSpy).toHaveBeenCalledTimes(1);
+      expect(String(logSpy.mock.calls[0][0])).toContain(
+        'Control data-s3-credentials-cleared done:',
+      );
+      expect(row.dataS3AccessKeyId).toBeNull();
+      expect(row.dataS3SecretSealed).toBeNull();
+      expect(txEvents).toHaveLength(2);
+      expect(txEvents[1]).toMatchObject({
+        action: 'data-s3-credentials-cleared',
+        outcome: 'done',
+        realmId: REALM_ID,
+        nodeId: NODE_ID,
+      });
+
+      logSpy.mockClear();
+
+      const nonDataRow: Record<string, unknown> = {
+        ...row,
+        dataNode: false,
+        status: 'active',
+      };
+      const nonDataSvc = new DataNodesService(
+        makeTxDb(nonDataRow),
+        {} as AdminNodeService,
+        { record: jest.fn() } as unknown as ControlEventsService,
+        { configured: () => false } as unknown as PrometheusClient,
+        sealer,
+        {
+          genesisOrNull: jest.fn().mockResolvedValue(null),
+        } as unknown as RealmService,
+      );
+      await expect(
+        nonDataSvc.clearS3Credentials(REALM_ID, NODE_ID, ACTOR),
+      ).rejects.toBeInstanceOf(ConflictException);
+
+      // Audit insert failure rolls back the node update atomically and logs nothing.
+      const rollbackRow: Record<string, unknown> = {
+        ...row,
+        status: 'active',
+        dataS3AccessKeyId: null,
+        dataS3SecretSealed: null,
+      };
+      const failingSvc = new DataNodesService(
+        makeTxDb(rollbackRow, true),
+        {} as AdminNodeService,
+        { record: jest.fn() } as unknown as ControlEventsService,
+        { configured: () => false } as unknown as PrometheusClient,
+        sealer,
+        {
+          genesisOrNull: jest.fn().mockResolvedValue(null),
+        } as unknown as RealmService,
+      );
+      await expect(
+        failingSvc.saveS3Credentials(
+          REALM_ID,
+          NODE_ID,
+          { accessKeyId: ACCESS_KEY, secretAccessKey: SECRET_KEY },
+          ACTOR,
+        ),
+      ).rejects.toThrow('audit write failed');
+      expect(rollbackRow.dataS3AccessKeyId).toBeNull();
+      expect(rollbackRow.dataS3SecretSealed).toBeNull();
+      expect(logSpy).not.toHaveBeenCalled();
+    } finally {
+      logSpy.mockRestore();
+    }
+  });
+
+  it('Limit 3 control: DataNodesController restricts s3-credentials PUT/DELETE with @DenyUserOnly and data-nodes:write', () => {
+    const proto = DataNodesController.prototype as unknown as Record<
+      string,
+      object | undefined
+    >;
+    for (const method of ['saveS3Credentials', 'clearS3Credentials']) {
+      const fn = proto[method];
+      expect(typeof fn).toBe('function');
+      expect(Reflect.getMetadata(DENY_USER_ONLY_KEY, fn!)).toBe(true);
+      expect(Reflect.getMetadata(REQUIRED_PERMISSIONS_KEY, fn!)).toEqual([
+        'data-nodes:write',
+      ]);
+    }
+  });
+
+  it('Limit 3 control: clusterHealth node view exposes address, dataMaxSize, overlayIpv6, hasSavedS3Credentials, and access key ID only', async () => {
+    const db = {
+      select: () => ({
+        from: () => ({
+          where: () => ({
+            orderBy: () =>
+              Promise.resolve([
+                {
+                  id: NODE_ID,
+                  realmId: REALM_ID,
+                  name: 'storage-1',
+                  anchorId: PEER,
+                  role: 'member',
+                  dataNode: true,
+                  dataZone: 'eu-west',
+                  dataS3Endpoint: 'overlay:9000',
+                  dataMaxSize: '100GiB',
+                  address: '10.9.0.5',
+                  dataS3AccessKeyId: ACCESS_KEY,
+                  status: 'active',
+                },
+              ]),
+            groupBy: () => Promise.resolve([]),
+            then: (res: (v: unknown) => unknown) =>
+              Promise.resolve([]).then(res),
+          }),
+          limit: () => Promise.resolve([]),
+        }),
+      }),
+    } as unknown as Database;
+
+    const svc = new DataNodesService(
+      db,
+      {} as AdminNodeService,
+      {} as ControlEventsService,
+      { configured: () => false } as unknown as PrometheusClient,
+      testSealer(),
+      {
+        genesisOrNull: jest.fn().mockResolvedValue(null),
+      } as unknown as RealmService,
+    );
+    const health = await svc.clusterHealth([REALM_ID]);
+    expect(health.nodes[0]).toMatchObject({
+      address: '10.9.0.5',
+      dataMaxSize: '100GiB',
+      overlayIpv6: null,
+      dataS3AccessKeyId: ACCESS_KEY,
+      hasSavedS3Credentials: true,
+    });
+    expect('dataS3SecretSealed' in health.nodes[0]).toBe(false);
+    expect('secretAccessKey' in health.nodes[0]).toBe(false);
   });
 });
