@@ -1,6 +1,15 @@
+import type { Page, Response } from "@playwright/test"
 import { asRole, capabilitiesAs, chooseRealm, dialog, expect, expectRefusal, holdAnswers, isMobile, rail, tabBar, test, toast } from "./fixtures"
 
-const products = (page: import("@playwright/test").Page) => (isMobile(page) ? tabBar(page) : rail(page))
+const products = (page: Page) => (isMobile(page) ? tabBar(page) : rail(page))
+
+async function settleResponse(page: Page, respPromise: Promise<Response>) {
+  const resp = await respPromise
+  await resp.finished()
+  await page.evaluate(
+    () => new Promise<void>((r) => setTimeout(() => requestAnimationFrame(() => setTimeout(r, 0)), 0)),
+  )
+}
 
 type ClusterNodeMock = {
   id: string
@@ -1522,8 +1531,7 @@ test("S3ExplorerPanel handleDisconnect sends a single DELETE on unmount and pres
   await page.getByRole("tab", { name: "Buckets" }).click()
   await expect(page.getByRole("tab", { name: "Buckets" })).toHaveAttribute("aria-selected", "true")
   releaseDel1()
-  await del1Resp
-  await page.evaluate(() => new Promise((r) => setTimeout(r, 0)))
+  await settleResponse(page, del1Resp)
   expect(deletedIds.filter((id) => id === "sess-disc-1")).toHaveLength(1)
 
   // (b) Held DELETE S1 + reconnect S2 -> Disconnect stays enabled for S2, S2 stays Connected after DELETE S1 settles, and clicking Disconnect sends DELETE S2.
@@ -1561,8 +1569,7 @@ test("S3ExplorerPanel handleDisconnect sends a single DELETE on unmount and pres
   await expect(page.getByRole("button", { name: "Disconnect" })).toBeEnabled()
 
   releaseDelS1()
-  await delS1Resp
-  await page.evaluate(() => new Promise((r) => setTimeout(r, 0)))
+  await settleResponse(page, delS1Resp)
   await expect(page.getByText("Connected", { exact: true })).toBeVisible()
   await expect(page.getByText(/Y0002/)).toBeVisible()
 
@@ -1766,8 +1773,7 @@ test("S3ExplorerPanel ignores stale node-A rejection on node B and closes stale 
   await postA
   await page.getByLabel("Node", { exact: true }).selectOption({ label: "ws-ops-02" })
   releaseRejectA()
-  await postAResp
-  await page.evaluate(() => new Promise((r) => setTimeout(r, 0)))
+  await settleResponse(page, postAResp)
   await expect(page.locator('[role="alert"]:not(#__next-route-announcer__)')).toHaveCount(0)
 
   // (b) onCleared while POST /s3/sessions is in flight closes the stale session and never renders Connected.
@@ -1835,7 +1841,7 @@ test("S3ExplorerPanel closes ConnectNodeS3Dialog and DeleteS3ObjectDialog and cl
     return route.fulfill({
       status: 201,
       json: {
-        sessionId: `sess-dlg-a-${postCount}`,
+        sessionId: `sess-dlg-${body.nodeId === "n-ws-ops-02" ? "b" : "a"}-${postCount}`,
         realmId: "office",
         nodeId: body.nodeId,
         anchorId: "anchor1dlga000000000000000000000000000000000000000",
@@ -1928,7 +1934,7 @@ test("S3ExplorerPanel closes ConnectNodeS3Dialog and DeleteS3ObjectDialog and cl
   }
   const delObjDlg = dialog(page, "Delete del-a.txt?")
   await expect(delObjDlg).toBeVisible()
-  const delDlgA2 = page.waitForRequest((r) => r.method() === "DELETE" && r.url().includes("/s3/sessions/sess-dlg-a-"), { timeout: 5_000 })
+  const delDlgA2 = page.waitForRequest((r) => r.method() === "DELETE" && r.url().includes("/s3/sessions/sess-dlg-a-4"), { timeout: 5_000 })
   cluster.releaseCluster()
   await delDlgA2
   await expect(delObjDlg).toBeHidden()
@@ -2007,7 +2013,7 @@ test("S3ExplorerPanel closes displaced session when retargeting to a saved-key n
   cluster.nodeBHasKey = true
   failNodeB = false
   const delDisplacedA = page.waitForRequest(
-    (r) => r.method() === "DELETE" && r.url().includes("/s3/sessions/sess-tried-a-"),
+    (r) => r.method() === "DELETE" && r.url().includes("/s3/sessions/sess-tried-a-2"),
     { timeout: 5_000 },
   )
   await page.getByRole("button", { name: "Connect with S3 key" }).first().click()
@@ -2020,17 +2026,18 @@ test("S3ExplorerPanel closes displaced session when retargeting to a saved-key n
   await delDisplacedA
   await expect(page.getByLabel("Node", { exact: true })).toHaveValue("n-ws-ops-02")
   await expect(page.getByText("Connected", { exact: true })).toHaveCount(0)
+  expect(postCount).toBe(2)
 })
 
-test("S3ExplorerPanel isolates refetch-driven stale node-A rejection and closes stale node-B open after clear", async ({ page }) => {
+test("S3ExplorerPanel isolates refetch-driven stale node-A rejection without onCleared", async ({ page }) => {
   await asRole(page, "admin")
   expectRefusal(page, 502)
+  await page.clock.install()
   const cluster = await installClusterRetargetMock(page)
   cluster.nodeBHasKey = false
   let holdNextPost = false
   let releasePost!: () => void
   let postGate = Promise.resolve()
-  let postMode: "reject-a" | "resolve-stale-b" | "ok" = "reject-a"
 
   await page.route("**/api/guardian/realms/office/data/s3/sessions", async (route) => {
     if (route.request().method() !== "POST") return route.continue()
@@ -2038,22 +2045,7 @@ test("S3ExplorerPanel isolates refetch-driven stale node-A rejection and closes 
     if (holdNextPost) {
       holdNextPost = false
       await postGate
-      if (postMode === "reject-a") {
-        return route.fulfill({ status: 502, json: { statusCode: 502, message: "Stale refetch node A error" } })
-      }
-      return route.fulfill({
-        status: 201,
-        json: {
-          sessionId: "sess-stale-b-mid-open",
-          realmId: "office",
-          nodeId: body.nodeId,
-          anchorId: "anchor1staleb0000000000000000000000000000000000000",
-          targetAddr: "[fd32::2]:9000",
-          accessKeyId: "VNSTALEB00002",
-          expiresAt: "2026-12-30T00:00:00.000Z",
-          saved: true,
-        },
-      })
+      return route.fulfill({ status: 502, json: { statusCode: 502, message: "Stale refetch node A error" } })
     }
     return route.fulfill({
       status: 201,
@@ -2078,9 +2070,9 @@ test("S3ExplorerPanel isolates refetch-driven stale node-A rejection and closes 
     return route.fulfill({ json: { sessionId: sid, closed: true } })
   })
 
-  // (a) Refetch removes node A while reconnect POST for A is held; late 502 from A does not show alert on B.
+  // Refetch removes node A (without Clear saved key / onCleared) while auto-connect POST for A is held;
+  // late 502 from A does not show alert on B.
   holdNextPost = true
-  postMode = "reject-a"
   postGate = new Promise<void>((resolve) => {
     releasePost = resolve
   })
@@ -2089,41 +2081,15 @@ test("S3ExplorerPanel isolates refetch-driven stale node-A rejection and closes 
   await page.goto("/data/buckets?realm=office&tab=explorer")
   await postReq
   cluster.removeNodeA = true
-  await page.getByRole("button", { name: "Connect with S3 key" }).first().click()
-  const clearA = dialog(page, "Connect to ws-ops-01 S3 gateway")
-  await clearA.getByRole("button", { name: "Clear saved key" }).click()
-  await clearA.getByRole("button", { name: "Clear saved key" }).click()
-  await expect(clearA).toBeHidden()
+  await page.clock.fastForward("02:00")
+  await Promise.all([
+    page.waitForResponse((r) => r.request().method() === "GET" && r.url().includes("/realms/office/data/cluster")),
+    page.evaluate(() => window.dispatchEvent(new Event("visibilitychange"))),
+  ])
   await expect(page.getByLabel("Node", { exact: true })).toHaveValue("n-ws-ops-02")
   releasePost()
-  await postResp
-  await page.evaluate(() => new Promise((r) => setTimeout(r, 0)))
+  await settleResponse(page, postResp)
   await expect(page.locator('[role="alert"]:not(#__next-route-announcer__)')).toHaveCount(0)
-
-  // (b) hasSavedS3Credentials flipping false on node B mid-open (via Clear saved key) closes stale S_B.
-  cluster.removeNodeA = true
-  cluster.nodeBHasKey = true
-  holdNextPost = true
-  postMode = "resolve-stale-b"
-  postGate = new Promise<void>((resolve) => {
-    releasePost = resolve
-  })
-  const postBReq = page.waitForRequest((r) => r.method() === "POST" && r.url().includes("/s3/sessions"))
-  await page.goto("/data/buckets?realm=office&tab=explorer")
-  await postBReq
-  cluster.nodeBHasKey = false
-  await page.getByRole("button", { name: "Connect with S3 key" }).first().click()
-  const clearB = dialog(page, "Connect to ws-ops-02 S3 gateway")
-  await clearB.getByRole("button", { name: "Clear saved key" }).click()
-  await clearB.getByRole("button", { name: "Clear saved key" }).click()
-  await expect(clearB).toBeHidden()
-  const delStaleB = page.waitForRequest(
-    (r) => r.method() === "DELETE" && r.url().includes("/s3/sessions/sess-stale-b-mid-open"),
-    { timeout: 5_000 },
-  )
-  releasePost()
-  await delStaleB
-  await expect(page.getByText("Connected", { exact: true })).toHaveCount(0)
 })
 
 test("BFF rejects encoded %2F bucket and sessionId segment spoofs on PUT >100KB with 413", async ({ page }) => {
