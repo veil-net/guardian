@@ -1108,7 +1108,7 @@ test("fixture storage hints, S3 sessions, and data audit CSV match API parity", 
     expect(api("PATCH", "/realms/office/nodes/n-ws-ops-01", { dataMaxSize: badSize }, ADMIN).status, badSize).toBe(400)
   }
 
-  // Invalid dataS3Endpoint values rejected with 400 (including IPv6 wildcard, multicast, and v4-mapped).
+  // Invalid dataS3Endpoint values rejected with 400 (including IPv6 wildcard, multicast, v4-mapped, and zone-ID).
   for (const badEp of [
     "overlay:99999",
     "overlay:0",
