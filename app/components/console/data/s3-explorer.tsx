@@ -117,6 +117,7 @@ export function S3ExplorerPanel({
   const [connectOpen, setConnectOpen] = React.useState(false)
   const [selectedKey, setSelectedKey] = React.useState<string | null>(null)
   const [deletingKey, setDeletingKey] = React.useState<string | null>(null)
+  const [uploadPercent, setUploadPercent] = React.useState<number | null>(null)
   const [autoError, setAutoError] = React.useState("")
   const autoTriedNodeRef = React.useRef<string | null>(null)
   const openSeqRef = React.useRef(0)
@@ -286,11 +287,19 @@ export function S3ExplorerPanel({
     e.target.value = ""
     if (!file || !activeBucket) return
     const key = `${prefix}${file.name}`
+    setUploadPercent(0)
     putObject.mutate(
-      { key, file },
+      {
+        key,
+        file,
+        onProgress: ({ loaded, total }) => {
+          setUploadPercent(total > 0 ? Math.min(100, Math.round((loaded / total) * 100)) : 100)
+        },
+      },
       {
         onSuccess: () => g.flash(`Uploaded ${key}`),
         onError: (err) => g.flash(err.message),
+        onSettled: () => setUploadPercent(null),
       }
     )
   }
@@ -554,7 +563,11 @@ export function S3ExplorerPanel({
                     ) : (
                       <UploadIcon data-icon="inline-start" />
                     )}
-                    {putObject.isPending ? "Uploading…" : "Upload object"}
+                    {putObject.isPending
+                      ? uploadPercent !== null
+                        ? `Uploading… ${uploadPercent}%`
+                        : "Uploading…"
+                      : "Upload object"}
                   </Button>
                 </div>
               )}
@@ -585,7 +598,7 @@ export function S3ExplorerPanel({
                 </div>
               ) : prefixes.length === 0 && objects.length === 0 ? (
                 <EmptyState title="No objects in this prefix">
-                  Upload a file (streamed directly with no 64 MiB limit) or choose another bucket above.
+                  Upload a file (large files automatically use 32 MiB chunked multipart uploads) or choose another bucket above.
                 </EmptyState>
               ) : (
                 <>

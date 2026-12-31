@@ -1,9 +1,13 @@
 import { createHash, createHmac } from 'node:crypto';
 
 import {
+  buildCompleteMultipartUploadXml,
   encodeCanonicalQuery,
   encodeCanonicalUri,
   encodeRfc3986,
+  escapeXml,
+  parseCompleteMultipartUploadXml,
+  parseInitiateMultipartUploadXml,
   parseListBucketsXml,
   parseListObjectsV2Xml,
   parseS3ErrorXml,
@@ -244,6 +248,52 @@ describe('data-s3-sigv4', () => {
       code: null,
       message: null,
       requestId: null,
+    });
+  });
+
+  it('escapes XML and round-trips multipart initiate and complete XML', () => {
+    expect(escapeXml(`a & b <c> "d" 'e'`)).toBe(
+      'a &amp; b &lt;c&gt; &quot;d&quot; &apos;e&apos;',
+    );
+
+    const initXml = `<?xml version="1.0" encoding="UTF-8"?>
+<InitiateMultipartUploadResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/">
+  <Bucket>installers</Bucket>
+  <Key>app &amp; setup.msi</Key>
+  <UploadId>up-12345</UploadId>
+</InitiateMultipartUploadResult>`;
+    expect(parseInitiateMultipartUploadXml(initXml)).toEqual({
+      bucket: 'installers',
+      key: 'app & setup.msi',
+      uploadId: 'up-12345',
+    });
+    expect(() =>
+      parseInitiateMultipartUploadXml('<InitiateMultipartUploadResult/>'),
+    ).toThrow(/UploadId/);
+
+    const completeReqXml = buildCompleteMultipartUploadXml([
+      { partNumber: 1, etag: '"etag-1"' },
+      { partNumber: 2, etag: '"etag-2"' },
+    ]);
+    expect(completeReqXml).toBe(
+      '<?xml version="1.0" encoding="UTF-8"?><CompleteMultipartUpload>' +
+        '<Part><PartNumber>1</PartNumber><ETag>&quot;etag-1&quot;</ETag></Part>' +
+        '<Part><PartNumber>2</PartNumber><ETag>&quot;etag-2&quot;</ETag></Part>' +
+        '</CompleteMultipartUpload>',
+    );
+
+    const completeResXml = `<?xml version="1.0" encoding="UTF-8"?>
+<CompleteMultipartUploadResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/">
+  <Location>/installers/app &amp; setup.msi</Location>
+  <Bucket>installers</Bucket>
+  <Key>app &amp; setup.msi</Key>
+  <ETag>&quot;final-mp-etag&quot;</ETag>
+</CompleteMultipartUploadResult>`;
+    expect(parseCompleteMultipartUploadXml(completeResXml)).toEqual({
+      location: '/installers/app & setup.msi',
+      bucket: 'installers',
+      key: 'app & setup.msi',
+      etag: '"final-mp-etag"',
     });
   });
 });

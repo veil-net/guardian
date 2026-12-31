@@ -14,13 +14,20 @@ import {
   OnModuleInit,
   ServiceUnavailableException,
 } from '@nestjs/common';
+import { Type } from 'class-transformer';
 import {
+  ArrayMaxSize,
+  ArrayMinSize,
   IsArray,
   IsBoolean,
+  IsInt,
   IsOptional,
   IsString,
   IsUUID,
   Length,
+  Max,
+  Min,
+  ValidateNested,
 } from 'class-validator';
 import { and, eq } from 'drizzle-orm';
 import type { Request, Response } from 'express';
@@ -61,12 +68,16 @@ import {
 } from './data-nodes.dto';
 import { DataNodesService } from './data-nodes.service';
 import {
+  buildCompleteMultipartUploadXml,
+  parseCompleteMultipartUploadXml,
+  parseInitiateMultipartUploadXml,
   parseListBucketsXml,
   parseListObjectsV2Xml,
   parseS3ErrorXml,
   signS3Request,
   UNSIGNED_PAYLOAD,
   type S3BucketSummary,
+  type S3CompleteMultipartPart,
   type S3ListObjectsResult,
 } from './data-s3-sigv4';
 
@@ -84,6 +95,8 @@ const S3_MAX_CONTROL_BODY_BYTES = 16 * 1024 * 1024;
 const MAX_BRIDGE_TAINTS = 16;
 const MAX_USER_META_HEADERS = 32;
 const MAX_USER_META_VALUE_BYTES = 2048;
+export const MAX_S3_MULTIPART_PARTS = 10_000;
+const UPLOAD_ID_RE = /^[\x21-\x2e\x30-\x7e]{1,256}$/;
 
 export interface S3BridgeHandle {
   localHost: string;
@@ -152,6 +165,33 @@ export class CreateDataS3BucketDto {
   @IsString()
   @Length(1, MAX_DATA_BUCKET_LEN)
   name!: string;
+}
+
+export class CreateDataS3MultipartDto {
+  @IsOptional()
+  @IsString()
+  @Length(1, 256)
+  contentType?: string;
+}
+
+export class CompleteDataS3MultipartPartDto {
+  @IsInt()
+  @Min(1)
+  @Max(MAX_S3_MULTIPART_PARTS)
+  partNumber!: number;
+
+  @IsString()
+  @Length(1, 256)
+  etag!: string;
+}
+
+export class CompleteDataS3MultipartDto {
+  @IsArray()
+  @ArrayMinSize(1)
+  @ArrayMaxSize(MAX_S3_MULTIPART_PARTS)
+  @ValidateNested({ each: true })
+  @Type(() => CompleteDataS3MultipartPartDto)
+  parts!: CompleteDataS3MultipartPartDto[];
 }
 
 export interface DataS3SessionView {
@@ -228,6 +268,107 @@ export function validateBridgeTaints(taints: string[]): string | null {
     }
   }
   return null;
+}
+
+export function validateUploadId(uploadId: string): string | null {
+  if (
+    typeof uploadId !== 'string' ||
+    !UPLOAD_ID_RE.test(uploadId) ||
+    uploadId === '.' ||
+    uploadId === '..'
+  ) {
+    return 'Invalid multipart uploadId.';
+  }
+  return null;
+}
+
+export function parseMultipartPartNumber(raw: string): number {
+  if (typeof raw !== 'string' || !/^\d+$/.test(raw)) {
+    throw new BadRequestException('partNumber must be an integer 1..10000.');
+  }
+  const n = Number.parseInt(raw, 10);
+  if (!Number.isInteger(n) || n < 1 || n > MAX_S3_MULTIPART_PARTS) {
+    throw new BadRequestException('partNumber must be an integer 1..10000.');
+  }
+  return n;
+}
+
+function validateCompleteParts(
+  parts: readonly S3CompleteMultipartPart[],
+): S3CompleteMultipartPart[] {
+  if (
+    !Array.isArray(parts) ||
+    parts.length === 0 ||
+    parts.length > MAX_S3_MULTIPART_PARTS
+  ) {
+    throw new BadRequestException(
+      `multipart completion must list 1..${MAX_S3_MULTIPART_PARTS} parts.`,
+    );
+  }
+  const out: S3CompleteMultipartPart[] = [];
+  let prevNum = 0;
+  for (const p of parts) {
+    if (
+      !Number.isInteger(p.partNumber) ||
+      p.partNumber <= prevNum ||
+      p.partNumber > MAX_S3_MULTIPART_PARTS
+    ) {
+      throw new BadRequestException(
+        'parts must be listed in strictly ascending partNumber order (1..10000).',
+      );
+    }
+    prevNum = p.partNumber;
+    const rawETag = typeof p.etag === 'string' ? p.etag.trim() : '';
+    if (!rawETag || rawETag.startsWith('W/')) {
+      throw new BadRequestException(
+        `part ${p.partNumber} missing or weak ETag.`,
+      );
+    }
+    out.push({ partNumber: p.partNumber, etag: rawETag });
+  }
+  return out;
+}
+
+function extractUploadHeaders(
+  req: Request,
+  overrideContentType?: string,
+): Record<string, string> {
+  const contentType = String(
+    overrideContentType ??
+      req.headers['content-type'] ??
+      'application/octet-stream',
+  ).trim();
+  // eslint-disable-next-line no-control-regex
+  if (contentType.length > 256 || /[\x00-\x1f\x7f]/.test(contentType)) {
+    throw new BadRequestException('Invalid Content-Type header.');
+  }
+
+  const extraHeaders: Record<string, string> = {
+    'content-type': contentType || 'application/octet-stream',
+  };
+  let metaCount = 0;
+  for (const [h, v] of Object.entries(req.headers)) {
+    if (!h.toLowerCase().startsWith('x-amz-meta-')) continue;
+    if (!/^x-amz-meta-[a-z0-9._-]+$/i.test(h)) {
+      throw new BadRequestException(`Invalid metadata header "${h}".`);
+    }
+    if (metaCount >= MAX_USER_META_HEADERS) {
+      throw new BadRequestException(
+        `At most ${MAX_USER_META_HEADERS} x-amz-meta-* headers are allowed.`,
+      );
+    }
+    const val = Array.isArray(v) ? v.join(',') : (v ?? '');
+    if (
+      Buffer.byteLength(val, 'utf8') > MAX_USER_META_VALUE_BYTES ||
+      // eslint-disable-next-line no-control-regex
+      /[\x00-\x1f\x7f]/.test(val)
+    ) {
+      throw new BadRequestException(`Invalid value for header "${h}".`);
+    }
+    extraHeaders[h.toLowerCase()] = val;
+    metaCount += 1;
+  }
+  return extraHeaders;
 }
 
 /**
@@ -312,23 +453,38 @@ export function mapS3HttpError(
   ) {
     return new ForbiddenException(detail);
   }
-  if (status === 404 || code === 'NoSuchKey' || code === 'NoSuchBucket') {
+  if (
+    status === 404 ||
+    code === 'NoSuchKey' ||
+    code === 'NoSuchBucket' ||
+    code === 'NoSuchUpload'
+  ) {
     return new NotFoundException(detail);
   }
   if (
     status === 409 ||
     code === 'BucketNotEmpty' ||
     code === 'BucketAlreadyOwnedByYou' ||
-    code === 'BucketAlreadyExists'
+    code === 'BucketAlreadyExists' ||
+    code === 'OperationAborted'
   ) {
     return new ConflictException(detail);
   }
   if (
     status === 400 ||
     code === 'InvalidBucketName' ||
-    code === 'InvalidArgument'
+    code === 'InvalidArgument' ||
+    code === 'InvalidPart' ||
+    code === 'InvalidPartOrder' ||
+    code === 'MalformedXML'
   ) {
     return new BadRequestException(detail);
+  }
+  if (status === 413 || code === 'EntityTooLarge') {
+    return new HttpException(detail, 413);
+  }
+  if (status === 503 || code === 'SlowDown') {
+    return new ServiceUnavailableException(detail);
   }
   if (status === 412 || status === 416) {
     return new HttpException(detail, status);
@@ -1351,62 +1507,199 @@ export class DataS3Service implements OnModuleInit, OnApplicationShutdown {
     const kErr = validateKeyPrefix(key, true);
     if (kErr) throw new BadRequestException(kErr);
     const session = this.requireSession(realmId, sessionId, user);
-
-    const contentType = String(
-      req.headers['content-type'] ?? 'application/octet-stream',
-    ).trim();
-    // eslint-disable-next-line no-control-regex
-    if (contentType.length > 256 || /[\x00-\x1f\x7f]/.test(contentType)) {
-      throw new BadRequestException('Invalid Content-Type header.');
-    }
-
-    const extraHeaders: Record<string, string> = {
-      'content-type': contentType || 'application/octet-stream',
-    };
+    const extraHeaders = extractUploadHeaders(req);
     const rawLen = req.headers['content-length'];
     if (typeof rawLen === 'string' && /^\d+$/.test(rawLen.trim())) {
       extraHeaders['content-length'] = rawLen.trim();
     }
+    const { etag } = await this.streamPutRequest(session, {
+      path: `/${bucket}/${key}`,
+      headers: extraHeaders,
+      req,
+    });
+    return { bucket, key, etag };
+  }
 
-    let metaCount = 0;
-    for (const [h, v] of Object.entries(req.headers)) {
-      if (!h.toLowerCase().startsWith('x-amz-meta-')) continue;
-      if (!/^x-amz-meta-[a-z0-9._-]+$/i.test(h)) {
-        throw new BadRequestException(`Invalid metadata header "${h}".`);
-      }
-      if (metaCount >= MAX_USER_META_HEADERS) {
-        throw new BadRequestException(
-          `At most ${MAX_USER_META_HEADERS} x-amz-meta-* headers are allowed.`,
-        );
-      }
-      const val = Array.isArray(v) ? v.join(',') : (v ?? '');
-      if (
-        Buffer.byteLength(val, 'utf8') > MAX_USER_META_VALUE_BYTES ||
-        // eslint-disable-next-line no-control-regex
-        /[\x00-\x1f\x7f]/.test(val)
-      ) {
-        throw new BadRequestException(`Invalid value for header "${h}".`);
-      }
-      extraHeaders[h.toLowerCase()] = val;
-      metaCount += 1;
+  async createMultipartUpload(
+    realmId: string,
+    sessionId: string,
+    bucket: string,
+    key: string,
+    user: GuardianPrincipal,
+    req: Request,
+    dto?: CreateDataS3MultipartDto,
+  ): Promise<{ bucket: string; key: string; uploadId: string }> {
+    const bErr = validateBucketName(bucket);
+    if (bErr) throw new BadRequestException(bErr);
+    const kErr = validateKeyPrefix(key, true);
+    if (kErr) throw new BadRequestException(kErr);
+    const session = this.requireSession(realmId, sessionId, user);
+    const rawHeaderCt = String(req.headers['content-type'] ?? '').trim();
+    const fallbackCt = /^application\/json(?:\s*;|$)/i.test(rawHeaderCt)
+      ? 'application/octet-stream'
+      : rawHeaderCt || 'application/octet-stream';
+    const headers = extractUploadHeaders(req, dto?.contentType ?? fallbackCt);
+    const res = await this.sendBuffered(session, {
+      method: 'POST',
+      path: `/${bucket}/${key}`,
+      query: { uploads: '' },
+      headers,
+    });
+    if (res.status >= 400) {
+      throw this.toHttpError(res.status, res.body.toString('utf8'));
     }
+    let parsed;
+    try {
+      parsed = parseInitiateMultipartUploadXml(res.body.toString('utf8'));
+    } catch (err) {
+      throw new BadGatewayException(
+        err instanceof Error
+          ? err.message
+          : 'Invalid InitiateMultipartUpload XML.',
+      );
+    }
+    return {
+      bucket: parsed.bucket || bucket,
+      key: parsed.key || key,
+      uploadId: parsed.uploadId,
+    };
+  }
 
+  async uploadPartStream(
+    realmId: string,
+    sessionId: string,
+    bucket: string,
+    key: string,
+    uploadId: string,
+    partNumberRaw: string,
+    user: GuardianPrincipal,
+    req: Request,
+  ): Promise<{ partNumber: number; etag: string }> {
+    const bErr = validateBucketName(bucket);
+    if (bErr) throw new BadRequestException(bErr);
+    const kErr = validateKeyPrefix(key, true);
+    if (kErr) throw new BadRequestException(kErr);
+    const uErr = validateUploadId(uploadId);
+    if (uErr) throw new BadRequestException(uErr);
+    const partNumber = parseMultipartPartNumber(partNumberRaw);
+    const session = this.requireSession(realmId, sessionId, user);
+
+    const extraHeaders: Record<string, string> = {};
+    const rawLen = req.headers['content-length'];
+    if (typeof rawLen === 'string' && /^\d+$/.test(rawLen.trim())) {
+      extraHeaders['content-length'] = rawLen.trim();
+    }
+    const { etag } = await this.streamPutRequest(session, {
+      path: `/${bucket}/${key}`,
+      query: { partNumber: String(partNumber), uploadId },
+      headers: extraHeaders,
+      req,
+    });
+    if (!etag) {
+      throw new BadGatewayException(
+        `S3 gateway did not return an ETag for part ${partNumber}.`,
+      );
+    }
+    return { partNumber, etag };
+  }
+
+  async completeMultipartUpload(
+    realmId: string,
+    sessionId: string,
+    bucket: string,
+    key: string,
+    uploadId: string,
+    parts: readonly S3CompleteMultipartPart[],
+    user: GuardianPrincipal,
+  ): Promise<{ bucket: string; key: string; etag: string | null }> {
+    const bErr = validateBucketName(bucket);
+    if (bErr) throw new BadRequestException(bErr);
+    const kErr = validateKeyPrefix(key, true);
+    if (kErr) throw new BadRequestException(kErr);
+    const uErr = validateUploadId(uploadId);
+    if (uErr) throw new BadRequestException(uErr);
+    const validParts = validateCompleteParts(parts);
+    const session = this.requireSession(realmId, sessionId, user);
+    const xmlBody = Buffer.from(
+      buildCompleteMultipartUploadXml(validParts),
+      'utf8',
+    );
+    const res = await this.sendBuffered(session, {
+      method: 'POST',
+      path: `/${bucket}/${key}`,
+      query: { uploadId },
+      headers: { 'content-type': 'application/xml' },
+      body: xmlBody,
+    });
+    if (res.status >= 400) {
+      throw this.toHttpError(res.status, res.body.toString('utf8'));
+    }
+    let parsed;
+    try {
+      parsed = parseCompleteMultipartUploadXml(res.body.toString('utf8'));
+    } catch (err) {
+      throw new BadGatewayException(
+        err instanceof Error
+          ? err.message
+          : 'Invalid CompleteMultipartUpload XML.',
+      );
+    }
+    return {
+      bucket: parsed.bucket || bucket,
+      key: parsed.key || key,
+      etag: parsed.etag,
+    };
+  }
+
+  async abortMultipartUpload(
+    realmId: string,
+    sessionId: string,
+    bucket: string,
+    key: string,
+    uploadId: string,
+    user: GuardianPrincipal,
+  ): Promise<{ bucket: string; key: string; uploadId: string; aborted: true }> {
+    const bErr = validateBucketName(bucket);
+    if (bErr) throw new BadRequestException(bErr);
+    const kErr = validateKeyPrefix(key, true);
+    if (kErr) throw new BadRequestException(kErr);
+    const uErr = validateUploadId(uploadId);
+    if (uErr) throw new BadRequestException(uErr);
+    const session = this.requireSession(realmId, sessionId, user);
+    const res = await this.sendBuffered(session, {
+      method: 'DELETE',
+      path: `/${bucket}/${key}`,
+      query: { uploadId },
+    });
+    if (res.status >= 400) {
+      throw this.toHttpError(res.status, res.body.toString('utf8'));
+    }
+    return { bucket, key, uploadId, aborted: true };
+  }
+
+  private async streamPutRequest(
+    session: ActiveSession,
+    input: {
+      path: string;
+      query?: Record<string, string | undefined>;
+      headers: Record<string, string>;
+      req: Request;
+    },
+  ): Promise<{ etag: string | null }> {
+    const { req } = input;
     const host = `${session.bridge.localHost}:${session.bridge.localPort}`;
     const signed = signS3Request({
       method: 'PUT',
       host,
-      path: `/${bucket}/${key}`,
-      headers: extraHeaders,
+      path: input.path,
+      query: input.query,
+      headers: input.headers,
       payloadHash: UNSIGNED_PAYLOAD,
       accessKeyId: session.accessKeyId,
       secretAccessKey: session.secretAccessKey,
     });
 
-    return await new Promise<{
-      bucket: string;
-      key: string;
-      etag: string | null;
-    }>((resolve, reject) => {
+    return await new Promise<{ etag: string | null }>((resolve, reject) => {
       let settled = false;
       let upstreamRef: http.ClientRequest | null = null;
 
@@ -1414,11 +1707,7 @@ export class DataS3Service implements OnModuleInit, OnApplicationShutdown {
         req.off('error', onReqError);
         req.off('close', onReqClose);
       };
-      const settleResolve = (val: {
-        bucket: string;
-        key: string;
-        etag: string | null;
-      }) => {
+      const settleResolve = (val: { etag: string | null }) => {
         if (settled) return;
         settled = true;
         cleanupReq();
@@ -1463,8 +1752,6 @@ export class DataS3Service implements OnModuleInit, OnApplicationShutdown {
               return;
             }
             settleResolve({
-              bucket,
-              key,
               etag:
                 typeof upRes.headers.etag === 'string'
                   ? upRes.headers.etag
@@ -1497,6 +1784,7 @@ export class DataS3Service implements OnModuleInit, OnApplicationShutdown {
       method: 'GET' | 'HEAD' | 'PUT' | 'POST' | 'DELETE';
       path: string;
       query?: Record<string, string | undefined>;
+      headers?: Record<string, string>;
       body?: Buffer;
     },
   ): Promise<{
@@ -1505,18 +1793,19 @@ export class DataS3Service implements OnModuleInit, OnApplicationShutdown {
     body: Buffer;
   }> {
     const host = `${session.bridge.localHost}:${session.bridge.localPort}`;
-    const headers: Record<string, string> | undefined = input.body
-      ? { 'content-length': String(input.body.length) }
-      : input.method === 'PUT' || input.method === 'POST'
-        ? { 'content-length': '0' }
-        : undefined;
+    const headers: Record<string, string> = { ...input.headers };
+    if (input.body) {
+      headers['content-length'] = String(input.body.length);
+    } else if (input.method === 'PUT' || input.method === 'POST') {
+      headers['content-length'] = '0';
+    }
     const signed = signS3Request({
       method: input.method,
       host,
       path: input.path,
       query: input.query,
       body: input.body,
-      headers,
+      headers: Object.keys(headers).length > 0 ? headers : undefined,
       accessKeyId: session.accessKeyId,
       secretAccessKey: session.secretAccessKey,
     });

@@ -103,20 +103,27 @@ async function forward(request: NextRequest, ctx: { params: Promise<{ path: stri
   if (request.method !== "GET" && request.method !== "HEAD" && request.headers.get("origin") !== origin) {
     return NextResponse.json({ message: "Cross-origin request refused." }, { status: 403 })
   }
-  const isS3ObjectPut =
+  const isS3StreamingPutBase =
     request.method === "PUT" &&
-    path.length === 9 &&
     path[0].toLowerCase() === "realms" &&
     (live ? /^[0-9a-fA-F-]{36}$/.test(path[1]) : path[1].length > 0 && !path[1].includes("/")) &&
-    path[2].toLowerCase() === "data" &&
-    path[3].toLowerCase() === "s3" &&
-    path[4].toLowerCase() === "sessions" &&
-    path[5].length > 0 &&
+    path[2]?.toLowerCase() === "data" &&
+    path[3]?.toLowerCase() === "s3" &&
+    path[4]?.toLowerCase() === "sessions" &&
+    Boolean(path[5]) &&
     !path[5].includes("/") &&
-    path[6].toLowerCase() === "buckets" &&
-    path[7].length > 0 &&
-    !path[7].includes("/") &&
-    path[8].toLowerCase() === "object"
+    path[6]?.toLowerCase() === "buckets" &&
+    Boolean(path[7]) &&
+    !path[7].includes("/")
+  const isS3ObjectPut =
+    isS3StreamingPutBase &&
+    ((path.length === 9 && path[8].toLowerCase() === "object") ||
+      (path.length === 12 &&
+        path[8].toLowerCase() === "uploads" &&
+        Boolean(path[9]) &&
+        !path[9].includes("/") &&
+        path[10].toLowerCase() === "parts" &&
+        /^\d+$/.test(path[11])))
   const countStreamBytes = async (): Promise<number> => {
     if (!request.body) return 0
     const reader = request.body.getReader()

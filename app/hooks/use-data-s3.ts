@@ -16,6 +16,16 @@ import { jsonBody, read, retryUnlessAnswered } from "@/lib/query"
 const enc = encodeURIComponent
 const realmBase = (realmId: string) => `/api/guardian/realms/${enc(realmId)}/data`
 
+export const S3_MULTIPART_THRESHOLD_BYTES = 32 * 1024 * 1024
+export const S3_MULTIPART_PART_BYTES = 32 * 1024 * 1024
+
+export interface S3UploadProgress {
+  loaded: number
+  total: number
+  part: number
+  totalParts: number
+}
+
 export const dataS3Keys = {
   buckets: (realmId: string, sessionId: string) => ["data-s3", realmId, sessionId, "buckets"] as const,
   objects: (realmId: string, sessionId: string, bucket: string, prefix: string) =>
@@ -170,21 +180,87 @@ export function useS3ObjectHead(
 export function usePutS3Object(realmId: string, sessionId: string | null, bucket: string) {
   const qc = useQueryClient()
   return useMutation({
-    mutationFn: async (input: { key: string; file: File }) => {
+    mutationFn: async (input: {
+      key: string
+      file: File
+      onProgress?: (progress: S3UploadProgress) => void
+      partSizeBytes?: number
+      multipartThresholdBytes?: number
+    }) => {
+      const sid = enc(sessionId ?? "")
+      const bkt = enc(bucket)
       const qs = new URLSearchParams({ key: input.key })
-      return read<{ bucket: string; key: string; etag: string | null }>(
-        await fetch(
-          `${realmBase(realmId)}/s3/sessions/${enc(sessionId ?? "")}/buckets/${enc(bucket)}/object?${qs.toString()}`,
-          {
+      const contentType = input.file.type || "application/octet-stream"
+      const threshold = input.multipartThresholdBytes ?? S3_MULTIPART_THRESHOLD_BYTES
+      const partSize = Math.max(1, input.partSizeBytes ?? S3_MULTIPART_PART_BYTES)
+
+      if (input.file.size <= threshold) {
+        input.onProgress?.({ loaded: 0, total: input.file.size, part: 1, totalParts: 1 })
+        const out = await read<{ bucket: string; key: string; etag: string | null }>(
+          await fetch(`${realmBase(realmId)}/s3/sessions/${sid}/buckets/${bkt}/object?${qs.toString()}`, {
             method: "PUT",
             headers: {
               Accept: "application/json",
-              "content-type": input.file.type || "application/octet-stream",
+              "content-type": contentType,
             },
             body: input.file,
-          }
+          })
         )
+        input.onProgress?.({ loaded: input.file.size, total: input.file.size, part: 1, totalParts: 1 })
+        return out
+      }
+
+      const totalParts = Math.ceil(input.file.size / partSize)
+      const init = await read<{ bucket: string; key: string; uploadId: string }>(
+        await fetch(`${realmBase(realmId)}/s3/sessions/${sid}/buckets/${bkt}/uploads?${qs.toString()}`, {
+          method: "POST",
+          ...jsonBody({ contentType }),
+        })
       )
+      const uploadIdEnc = enc(init.uploadId)
+      const completedParts: { partNumber: number; etag: string }[] = []
+      let uploaded = 0
+      input.onProgress?.({ loaded: 0, total: input.file.size, part: 1, totalParts })
+
+      try {
+        for (let partNumber = 1; partNumber <= totalParts; partNumber += 1) {
+          const start = (partNumber - 1) * partSize
+          const end = Math.min(start + partSize, input.file.size)
+          const chunk = input.file.slice(start, end)
+          const partRes = await read<{ partNumber: number; etag: string }>(
+            await fetch(
+              `${realmBase(realmId)}/s3/sessions/${sid}/buckets/${bkt}/uploads/${uploadIdEnc}/parts/${partNumber}?${qs.toString()}`,
+              {
+                method: "PUT",
+                headers: {
+                  Accept: "application/json",
+                  "content-type": "application/octet-stream",
+                },
+                body: chunk,
+              }
+            )
+          )
+          completedParts.push({ partNumber: partRes.partNumber, etag: partRes.etag })
+          uploaded = end
+          input.onProgress?.({ loaded: uploaded, total: input.file.size, part: partNumber, totalParts })
+        }
+
+        return await read<{ bucket: string; key: string; etag: string | null }>(
+          await fetch(
+            `${realmBase(realmId)}/s3/sessions/${sid}/buckets/${bkt}/uploads/${uploadIdEnc}/complete?${qs.toString()}`,
+            {
+              method: "POST",
+              ...jsonBody({ parts: completedParts }),
+            }
+          )
+        )
+      } catch (err) {
+        await fetch(
+          `${realmBase(realmId)}/s3/sessions/${sid}/buckets/${bkt}/uploads/${uploadIdEnc}?${qs.toString()}`,
+          { method: "DELETE", headers: { Accept: "application/json" } }
+        ).catch(() => undefined)
+        throw err
+      }
     },
     onSuccess: () => {
       if (sessionId) {

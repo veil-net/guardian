@@ -2092,7 +2092,7 @@ test("S3ExplorerPanel isolates refetch-driven stale node-A rejection without onC
   await expect(page.locator('[role="alert"]:not(#__next-route-announcer__)')).toHaveCount(0)
 })
 
-test("BFF rejects encoded %2F bucket and sessionId segment spoofs on PUT >100KB with 413", async ({ page }) => {
+test("BFF rejects encoded %2F bucket, sessionId, and uploadId segment spoofs on PUT >100KB with 413", async ({ page }) => {
   await asRole(page, "admin")
   expectRefusal(page, 413)
   await page.goto("/data")
@@ -2102,6 +2102,8 @@ test("BFF rejects encoded %2F bucket and sessionId segment spoofs on PUT >100KB 
       "/api/guardian/realms/22222222-2222-4222-8222-222222222222/data/s3/sessions/sess-1/buckets/foo%2Fobject",
       "/api/guardian/realms/22222222-2222-4222-8222-222222222222/data/s3/sessions/sess-1/buckets/foo%2Fbar/object",
       "/api/guardian/realms/22222222-2222-4222-8222-222222222222/data/s3/sessions/s1%2Fx/buckets/b1/object",
+      "/api/guardian/realms/22222222-2222-4222-8222-222222222222/data/s3/sessions/sess-1/buckets/b1/uploads/up%2F1/parts/1",
+      "/api/guardian/realms/22222222-2222-4222-8222-222222222222/data/s3/sessions/sess-1/buckets/b1/uploads/up-1/parts/abc",
     ]
     const out: number[] = []
     for (const p of paths) {
@@ -2114,7 +2116,92 @@ test("BFF rejects encoded %2F bucket and sessionId segment spoofs on PUT >100KB 
     }
     return out
   })
-  expect(statuses).toEqual([413, 413, 413])
+  expect(statuses).toEqual([413, 413, 413, 413, 413])
+})
+
+test("BFF fixture backend completes multipart upload (>100KB part) and aborts cleanly", async ({ page }) => {
+  await asRole(page, "admin")
+  expectRefusal(page, 404)
+  await page.goto("/data")
+  const result = await page.evaluate(async () => {
+    const sessRes = await fetch("/api/guardian/realms/office/data/s3/sessions", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ nodeId: "n-ws-ops-01" }),
+    })
+    const sess = (await sessRes.json()) as { sessionId: string }
+    const base = `/api/guardian/realms/office/data/s3/sessions/${encodeURIComponent(sess.sessionId)}/buckets/ops-backups`
+
+    // Initiate -> 2 parts (>100KB each to prove BFF streams multipart part PUTs) -> Complete -> HEAD
+    const initRes = await fetch(`${base}/uploads?key=installers%2Fsetup.msi`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ contentType: "application/x-msdownload" }),
+    })
+    const init = (await initRes.json()) as { uploadId: string }
+    const chunk1 = new Uint8Array(130 * 1024)
+    const chunk2 = new Uint8Array(120 * 1024)
+    const p1Res = await fetch(`${base}/uploads/${encodeURIComponent(init.uploadId)}/parts/1?key=installers%2Fsetup.msi`, {
+      method: "PUT",
+      headers: { "content-type": "application/octet-stream" },
+      body: chunk1,
+    })
+    const p1 = (await p1Res.json()) as { partNumber: number; etag: string }
+    const p2Res = await fetch(`${base}/uploads/${encodeURIComponent(init.uploadId)}/parts/2?key=installers%2Fsetup.msi`, {
+      method: "PUT",
+      headers: { "content-type": "application/octet-stream" },
+      body: chunk2,
+    })
+    const p2 = (await p2Res.json()) as { partNumber: number; etag: string }
+    const compRes = await fetch(`${base}/uploads/${encodeURIComponent(init.uploadId)}/complete?key=installers%2Fsetup.msi`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ parts: [p1, p2] }),
+    })
+    const headRes = await fetch(`${base}/object/head?key=installers%2Fsetup.msi`)
+    const head = (await headRes.json()) as { contentLength: number; contentType: string }
+
+    // Abort cleans up the uploadId so a subsequent complete returns 404.
+    const init2Res = await fetch(`${base}/uploads?key=installers%2Fabort.msi`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ contentType: "application/x-msdownload" }),
+    })
+    const init2 = (await init2Res.json()) as { uploadId: string }
+    const abortRes = await fetch(`${base}/uploads/${encodeURIComponent(init2.uploadId)}?key=installers%2Fabort.msi`, {
+      method: "DELETE",
+    })
+    const afterAbort = await fetch(`${base}/uploads/${encodeURIComponent(init2.uploadId)}/complete?key=installers%2Fabort.msi`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ parts: [p1] }),
+    })
+
+    await fetch(`/api/guardian/realms/office/data/s3/sessions/${encodeURIComponent(sess.sessionId)}`, {
+      method: "DELETE",
+    })
+
+    return {
+      initStatus: initRes.status,
+      p1Status: p1Res.status,
+      p2Status: p2Res.status,
+      compStatus: compRes.status,
+      head,
+      abortStatus: abortRes.status,
+      afterAbortStatus: afterAbort.status,
+    }
+  })
+
+  expect(result.initStatus).toBe(200)
+  expect(result.p1Status).toBe(200)
+  expect(result.p2Status).toBe(200)
+  expect(result.compStatus).toBe(200)
+  expect(result.head).toMatchObject({
+    contentLength: 250 * 1024,
+    contentType: "application/x-msdownload",
+  })
+  expect(result.abortStatus).toBe(200)
+  expect(result.afterAbortStatus).toBe(404)
 })
 
 test("S3ExplorerPanel hides Bucket sync while buckets query is pending or errored, and flashes error when Bucket sync Create fails", async ({ page }) => {

@@ -13,8 +13,19 @@ const express = platformExpressRequire('express') as typeof import('express');
 export const S3_OBJECT_PUT_PATH_RE =
   /^\/realms\/[0-9a-f-]{36}\/data\/s3\/sessions\/[^/]+\/buckets\/[^/]+\/object\/?$/i;
 
+/**
+ * Matches streaming multipart part uploads:
+ * `PUT /realms/:realmId/data/s3/sessions/:sessionId/buckets/:bucket/uploads/:uploadId/parts/:partNumber`
+ */
+export const S3_MULTIPART_PART_PUT_PATH_RE =
+  /^\/realms\/[0-9a-f-]{36}\/data\/s3\/sessions\/[^/]+\/buckets\/[^/]+\/uploads\/[^/]+\/parts\/\d+\/?$/i;
+
 export function isS3ObjectPutRequest(req: Request): boolean {
-  return req.method === 'PUT' && S3_OBJECT_PUT_PATH_RE.test(req.path);
+  return (
+    req.method === 'PUT' &&
+    (S3_OBJECT_PUT_PATH_RE.test(req.path) ||
+      S3_MULTIPART_PART_PUT_PATH_RE.test(req.path))
+  );
 }
 
 /**

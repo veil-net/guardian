@@ -2546,6 +2546,48 @@ function createFixtureBackend({ fresh = false }: FixtureStart = {}): FixtureBack
             if (parts[8] === "object" && method === "DELETE") {
               return s3Api.deleteObject(id, sessionId, bucket, query.get("key") ?? "")
             }
+            if (parts[8] === "uploads" && !parts[9] && method === "POST") {
+              const key = query.get("key") ?? ""
+              const payload = (body ?? {}) as { contentType?: unknown }
+              const ct =
+                typeof payload.contentType === "string" && payload.contentType.trim()
+                  ? payload.contentType.trim()
+                  : "application/octet-stream"
+              return s3Api.createMultipartUpload(id, sessionId, bucket, key, ct)
+            }
+            if (parts[8] === "uploads" && parts[9]) {
+              const uploadId = decodeURIComponent(parts[9])
+              const key = query.get("key") ?? ""
+              if (parts[10] === "parts" && parts[11] && !parts[12] && method === "PUT") {
+                const meta =
+                  body && typeof body === "object" && !(body instanceof ArrayBuffer)
+                    ? (body as { size?: unknown })
+                    : null
+                const sz =
+                  typeof meta?.size === "number" && Number.isFinite(meta.size) && meta.size >= 0
+                    ? meta.size
+                    : body instanceof ArrayBuffer
+                      ? body.byteLength
+                      : typeof body === "string"
+                        ? body.length
+                        : 0
+                return s3Api.uploadPart(id, sessionId, bucket, key, uploadId, parts[11], sz)
+              }
+              if (parts[10] === "complete" && !parts[11] && method === "POST") {
+                const payload = (body ?? {}) as { parts?: { partNumber: number; etag: string }[] }
+                return s3Api.completeMultipartUpload(
+                  id,
+                  sessionId,
+                  bucket,
+                  key,
+                  uploadId,
+                  Array.isArray(payload.parts) ? payload.parts : []
+                )
+              }
+              if (!parts[10] && method === "DELETE") {
+                return s3Api.abortMultipartUpload(id, sessionId, bucket, key, uploadId)
+              }
+            }
           }
         }
       }

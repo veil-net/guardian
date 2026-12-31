@@ -29,7 +29,9 @@ import type { GuardianPrincipal } from '../auth/roles';
 import { CurrentActor, type Actor } from '../common/actor';
 import type { S3ListObjectsResult } from './data-s3-sigv4';
 import {
+  CompleteDataS3MultipartDto,
   CreateDataS3BucketDto,
+  CreateDataS3MultipartDto,
   CreateDataS3SessionDto,
   DataS3Service,
   type DataS3BucketView,
@@ -210,5 +212,99 @@ export class DataS3Controller {
   ): Promise<{ bucket: string; key: string; deleted: true }> {
     await this.realmAccess.assertRealmAccess(realmId, user, 'operator');
     return this.s3.deleteObject(realmId, sessionId, bucket, key ?? '', user);
+  }
+
+  @Post(':sessionId/buckets/:bucket/uploads')
+  @RequirePermission('data-nodes:write')
+  async createMultipartUpload(
+    @Param('realmId', uuid) realmId: string,
+    @Param('sessionId') sessionId: string,
+    @Param('bucket') bucket: string,
+    @Query('key') key: string,
+    @Body() body: CreateDataS3MultipartDto,
+    @CurrentUser() user: GuardianPrincipal,
+    @Req() req: Request,
+  ): Promise<{ bucket: string; key: string; uploadId: string }> {
+    await this.realmAccess.assertRealmAccess(realmId, user, 'operator');
+    return this.s3.createMultipartUpload(
+      realmId,
+      sessionId,
+      bucket,
+      key ?? '',
+      user,
+      req,
+      body,
+    );
+  }
+
+  @Put(':sessionId/buckets/:bucket/uploads/:uploadId/parts/:partNumber')
+  @HttpCode(200)
+  @RequirePermission('data-nodes:write')
+  async uploadPart(
+    @Param('realmId', uuid) realmId: string,
+    @Param('sessionId') sessionId: string,
+    @Param('bucket') bucket: string,
+    @Param('uploadId') uploadId: string,
+    @Param('partNumber') partNumber: string,
+    @Query('key') key: string,
+    @CurrentUser() user: GuardianPrincipal,
+    @Req() req: Request,
+  ): Promise<{ partNumber: number; etag: string }> {
+    await this.realmAccess.assertRealmAccess(realmId, user, 'operator');
+    return this.s3.uploadPartStream(
+      realmId,
+      sessionId,
+      bucket,
+      key ?? '',
+      uploadId,
+      partNumber,
+      user,
+      req,
+    );
+  }
+
+  @Post(':sessionId/buckets/:bucket/uploads/:uploadId/complete')
+  @HttpCode(200)
+  @RequirePermission('data-nodes:write')
+  async completeMultipartUpload(
+    @Param('realmId', uuid) realmId: string,
+    @Param('sessionId') sessionId: string,
+    @Param('bucket') bucket: string,
+    @Param('uploadId') uploadId: string,
+    @Query('key') key: string,
+    @Body() body: CompleteDataS3MultipartDto,
+    @CurrentUser() user: GuardianPrincipal,
+  ): Promise<{ bucket: string; key: string; etag: string | null }> {
+    await this.realmAccess.assertRealmAccess(realmId, user, 'operator');
+    return this.s3.completeMultipartUpload(
+      realmId,
+      sessionId,
+      bucket,
+      key ?? '',
+      uploadId,
+      body.parts,
+      user,
+    );
+  }
+
+  @Delete(':sessionId/buckets/:bucket/uploads/:uploadId')
+  @RequirePermission('data-nodes:write')
+  async abortMultipartUpload(
+    @Param('realmId', uuid) realmId: string,
+    @Param('sessionId') sessionId: string,
+    @Param('bucket') bucket: string,
+    @Param('uploadId') uploadId: string,
+    @Query('key') key: string,
+    @CurrentUser() user: GuardianPrincipal,
+  ): Promise<{ bucket: string; key: string; uploadId: string; aborted: true }> {
+    await this.realmAccess.assertRealmAccess(realmId, user, 'operator');
+    return this.s3.abortMultipartUpload(
+      realmId,
+      sessionId,
+      bucket,
+      key ?? '',
+      uploadId,
+      user,
+    );
   }
 }

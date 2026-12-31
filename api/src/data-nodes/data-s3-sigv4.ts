@@ -35,6 +35,24 @@ export interface S3ErrorDetails {
   requestId: string | null;
 }
 
+export interface S3InitiateMultipartResult {
+  bucket: string;
+  key: string;
+  uploadId: string;
+}
+
+export interface S3CompleteMultipartPart {
+  partNumber: number;
+  etag: string;
+}
+
+export interface S3CompleteMultipartResult {
+  location: string | null;
+  bucket: string;
+  key: string;
+  etag: string | null;
+}
+
 export interface SignS3RequestInput {
   method: string;
   host: string;
@@ -221,6 +239,26 @@ export function signS3Request(input: SignS3RequestInput): SignedS3Request {
   };
 }
 
+/** Escapes XML text content. */
+export function escapeXml(value: string): string {
+  return value.replace(/[&<>"']/g, (ch) => {
+    switch (ch) {
+      case '&':
+        return '&amp;';
+      case '<':
+        return '&lt;';
+      case '>':
+        return '&gt;';
+      case '"':
+        return '&quot;';
+      case "'":
+        return '&apos;';
+      default:
+        return ch;
+    }
+  });
+}
+
 /** Single-pass XML entity unescaping (never double-unescapes `&amp;lt;`). */
 export function unescapeXml(value: string): string {
   return value.replace(
@@ -351,5 +389,50 @@ export function parseS3ErrorXml(xml: string): S3ErrorDetails {
     code: extractTagText(errorBlock, 'Code'),
     message: extractTagText(errorBlock, 'Message'),
     requestId: extractTagText(errorBlock, 'RequestId'),
+  };
+}
+
+export function parseInitiateMultipartUploadXml(
+  xml: string,
+): S3InitiateMultipartResult {
+  assertXmlBounded(xml);
+  const block =
+    extractAllBlocks(xml, 'InitiateMultipartUploadResult')[0] ?? xml;
+  const uploadId = extractTagText(block, 'UploadId')?.trim() ?? '';
+  if (!uploadId) {
+    throw new Error(
+      'InitiateMultipartUploadResult XML is missing UploadId.',
+    );
+  }
+  return {
+    bucket: extractTagText(block, 'Bucket') ?? '',
+    key: extractTagText(block, 'Key') ?? '',
+    uploadId,
+  };
+}
+
+export function buildCompleteMultipartUploadXml(
+  parts: readonly S3CompleteMultipartPart[],
+): string {
+  const entries = parts
+    .map(
+      (p) =>
+        `<Part><PartNumber>${p.partNumber}</PartNumber><ETag>${escapeXml(p.etag)}</ETag></Part>`,
+    )
+    .join('');
+  return `<?xml version="1.0" encoding="UTF-8"?><CompleteMultipartUpload>${entries}</CompleteMultipartUpload>`;
+}
+
+export function parseCompleteMultipartUploadXml(
+  xml: string,
+): S3CompleteMultipartResult {
+  assertXmlBounded(xml);
+  const block =
+    extractAllBlocks(xml, 'CompleteMultipartUploadResult')[0] ?? xml;
+  return {
+    location: extractTagText(block, 'Location'),
+    bucket: extractTagText(block, 'Bucket') ?? '',
+    key: extractTagText(block, 'Key') ?? '',
+    etag: extractTagText(block, 'ETag'),
   };
 }

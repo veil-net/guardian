@@ -36,6 +36,17 @@ export function createFixtureS3(deps: {
   const iso = (ms: number) => new Date(ms).toISOString()
 
   const sessions = new Map<string, ApiDataS3Session>()
+  const multipartUploads = new Map<
+    string,
+    {
+      realmId: string
+      sessionId: string
+      bucket: string
+      key: string
+      contentType: string
+      parts: Map<number, { size: number; etag: string }>
+    }
+  >()
   const physicalBuckets = new Map<string, Map<string, string>>([
     [
       "ws-ops-01",
@@ -293,6 +304,132 @@ export function createFixtureS3(deps: {
       const idx = objects.findIndex((x) => x.bucket === bucket && x.key === key)
       if (idx >= 0) objects.splice(idx, 1)
       return { bucket, key, deleted: true }
+    },
+    createMultipartUpload(
+      realmId: string,
+      sessionId: string,
+      bucket: string,
+      key: string,
+      contentType: string
+    ): { bucket: string; key: string; uploadId: string } {
+      sessionOf(realmId, sessionId)
+      if (!key) throw deps.refusal(400, "key must not be empty.")
+      const uploadId = `mp-${randomBytes(8).toString("hex")}`
+      multipartUploads.set(uploadId, {
+        realmId,
+        sessionId,
+        bucket,
+        key,
+        contentType: contentType || "application/octet-stream",
+        parts: new Map(),
+      })
+      return { bucket, key, uploadId }
+    },
+    uploadPart(
+      realmId: string,
+      sessionId: string,
+      bucket: string,
+      key: string,
+      uploadId: string,
+      partNumberRaw: string,
+      size: number
+    ): { partNumber: number; etag: string } {
+      sessionOf(realmId, sessionId)
+      if (!/^\d+$/.test(partNumberRaw)) {
+        throw deps.refusal(400, "partNumber must be an integer 1..10000.")
+      }
+      const partNumber = Number.parseInt(partNumberRaw, 10)
+      if (partNumber < 1 || partNumber > 10_000) {
+        throw deps.refusal(400, "partNumber must be an integer 1..10000.")
+      }
+      const upload = multipartUploads.get(uploadId)
+      if (
+        !upload ||
+        upload.realmId !== realmId ||
+        upload.sessionId !== sessionId ||
+        upload.bucket !== bucket ||
+        upload.key !== key
+      ) {
+        throw deps.refusal(404, "NoSuchUpload: multipart upload not found.")
+      }
+      const etag = `"part-${partNumber}-${size}-${randomBytes(4).toString("hex")}"`
+      upload.parts.set(partNumber, { size, etag })
+      return { partNumber, etag }
+    },
+    completeMultipartUpload(
+      realmId: string,
+      sessionId: string,
+      bucket: string,
+      key: string,
+      uploadId: string,
+      parts: { partNumber: number; etag: string }[]
+    ): { bucket: string; key: string; etag: string | null } {
+      sessionOf(realmId, sessionId)
+      const upload = multipartUploads.get(uploadId)
+      if (
+        !upload ||
+        upload.realmId !== realmId ||
+        upload.sessionId !== sessionId ||
+        upload.bucket !== bucket ||
+        upload.key !== key
+      ) {
+        throw deps.refusal(404, "NoSuchUpload: multipart upload not found.")
+      }
+      if (!Array.isArray(parts) || parts.length === 0) {
+        throw deps.refusal(400, "multipart completion must list 1..10000 parts.")
+      }
+      let prev = 0
+      let totalSize = 0
+      for (const p of parts) {
+        if (!Number.isInteger(p.partNumber) || p.partNumber <= prev || p.partNumber > 10_000) {
+          throw deps.refusal(400, "parts must be listed in strictly ascending partNumber order.")
+        }
+        prev = p.partNumber
+        const raw = typeof p.etag === "string" ? p.etag.trim() : ""
+        if (!raw || raw.startsWith("W/")) {
+          throw deps.refusal(400, `part ${p.partNumber} missing or weak ETag.`)
+        }
+        const stored = upload.parts.get(p.partNumber)
+        if (!stored || stored.etag !== raw) {
+          throw deps.refusal(400, `part ${p.partNumber} not found or ETag mismatch.`)
+        }
+        totalSize += stored.size
+      }
+      multipartUploads.delete(uploadId)
+      const existing = objects.findIndex((x) => x.bucket === bucket && x.key === key)
+      const made: StoredObject = {
+        bucket,
+        key,
+        size: totalSize,
+        contentType: upload.contentType,
+        etag: `"${FIXTURE_NOW.toString(16)}mp-${parts.length}"`,
+        lastModified: iso(FIXTURE_NOW),
+        userMeta: {},
+      }
+      if (existing >= 0) objects[existing] = made
+      else objects.push(made)
+      return { bucket: made.bucket, key: made.key, etag: made.etag }
+    },
+    abortMultipartUpload(
+      realmId: string,
+      sessionId: string,
+      bucket: string,
+      key: string,
+      uploadId: string
+    ): { bucket: string; key: string; uploadId: string; aborted: true } {
+      sessionOf(realmId, sessionId)
+      const upload = multipartUploads.get(uploadId)
+      if (
+        !upload ||
+        upload.realmId !== realmId ||
+        upload.sessionId !== sessionId ||
+        upload.bucket !== bucket ||
+        upload.key !== key
+      ) {
+        throw deps.refusal(404, "NoSuchUpload: multipart upload not found.")
+      }
+      multipartUploads.delete(uploadId)
+      return { bucket, key, uploadId, aborted: true }
     },
   }
 }

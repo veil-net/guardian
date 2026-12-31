@@ -147,6 +147,17 @@ function makeMockS3Server() {
     }
   >();
   const buckets = new Set<string>(['backups']);
+  const uploads = new Map<
+    string,
+    {
+      bucket: string;
+      key: string;
+      contentType: string;
+      meta: Record<string, string>;
+      parts: Map<number, { body: Buffer; etag: string }>;
+    }
+  >();
+  let uploadSeq = 0;
   const requests: {
     method: string;
     url: string;
@@ -294,6 +305,121 @@ function makeMockS3Server() {
         .join('/');
       const objKey = `${bucket}/${key}`;
 
+      if (req.method === 'POST' && parsed.searchParams.has('uploads')) {
+        const meta: Record<string, string> = {};
+        for (const [h, v] of Object.entries(req.headers)) {
+          if (h.startsWith('x-amz-meta-') && typeof v === 'string') {
+            meta[h.slice('x-amz-meta-'.length)] = v;
+          }
+        }
+        const uploadId = `up-${++uploadSeq}`;
+        uploads.set(uploadId, {
+          bucket,
+          key,
+          contentType: String(
+            req.headers['content-type'] ?? 'application/octet-stream',
+          ),
+          meta,
+          parts: new Map(),
+        });
+        res.statusCode = 200;
+        res.setHeader('Content-Type', 'application/xml');
+        res.end(
+          `<?xml version="1.0"?><InitiateMultipartUploadResult><Bucket>${bucket}</Bucket><Key>${key}</Key><UploadId>${uploadId}</UploadId></InitiateMultipartUploadResult>`,
+        );
+        return;
+      }
+
+      if (
+        req.method === 'PUT' &&
+        parsed.searchParams.has('uploadId') &&
+        parsed.searchParams.has('partNumber')
+      ) {
+        const uploadId = parsed.searchParams.get('uploadId') ?? '';
+        const partNumber = Number(parsed.searchParams.get('partNumber') ?? '0');
+        const up = uploads.get(uploadId);
+        if (!up || up.bucket !== bucket || up.key !== key) {
+          res.statusCode = 404;
+          res.setHeader('Content-Type', 'application/xml');
+          res.end(
+            '<Error><Code>NoSuchUpload</Code><Message>not found</Message></Error>',
+          );
+          return;
+        }
+        const etag = `"part-${partNumber}-${body.length}"`;
+        up.parts.set(partNumber, { body, etag });
+        res.statusCode = 200;
+        res.setHeader('ETag', etag);
+        res.end();
+        return;
+      }
+
+      if (req.method === 'POST' && parsed.searchParams.has('uploadId')) {
+        const uploadId = parsed.searchParams.get('uploadId') ?? '';
+        const up = uploads.get(uploadId);
+        if (!up || up.bucket !== bucket || up.key !== key) {
+          res.statusCode = 404;
+          res.setHeader('Content-Type', 'application/xml');
+          res.end(
+            '<Error><Code>NoSuchUpload</Code><Message>not found</Message></Error>',
+          );
+          return;
+        }
+        const xmlText = body.toString('utf8');
+        const partMatches = [
+          ...xmlText.matchAll(
+            /<Part><PartNumber>(\d+)<\/PartNumber><ETag>([^<]+)<\/ETag><\/Part>/g,
+          ),
+        ];
+        const partBufs: Buffer[] = [];
+        for (const m of partMatches) {
+          const pn = Number(m[1]);
+          const et = m[2].replace(/&quot;/g, '"');
+          const stored = up.parts.get(pn);
+          if (!stored || stored.etag !== et) {
+            res.statusCode = 400;
+            res.setHeader('Content-Type', 'application/xml');
+            res.end(
+              '<Error><Code>InvalidPart</Code><Message>bad part</Message></Error>',
+            );
+            return;
+          }
+          partBufs.push(stored.body);
+        }
+        uploads.delete(uploadId);
+        const combined = Buffer.concat(partBufs);
+        const finalEtag = `"mp-${partMatches.length}-${combined.length}"`;
+        objects.set(objKey, {
+          body: combined,
+          contentType: up.contentType,
+          meta: up.meta,
+          etag: finalEtag,
+        });
+        res.statusCode = 200;
+        res.setHeader('Content-Type', 'application/xml');
+        res.end(
+          `<?xml version="1.0"?><CompleteMultipartUploadResult><Location>/${bucket}/${key}</Location><Bucket>${bucket}</Bucket><Key>${key}</Key><ETag>${finalEtag.replace(/"/g, '&quot;')}</ETag></CompleteMultipartUploadResult>`,
+        );
+        return;
+      }
+
+      if (req.method === 'DELETE' && parsed.searchParams.has('uploadId')) {
+        const uploadId = parsed.searchParams.get('uploadId') ?? '';
+        const up = uploads.get(uploadId);
+        if (!up || up.bucket !== bucket || up.key !== key) {
+          res.statusCode = 404;
+          res.setHeader('Content-Type', 'application/xml');
+          res.end(
+            '<Error><Code>NoSuchUpload</Code><Message>not found</Message></Error>',
+          );
+          return;
+        }
+        uploads.delete(uploadId);
+        res.statusCode = 204;
+        res.end();
+        return;
+      }
+
       if (req.method === 'PUT') {
         const meta: Record<string, string> = {};
         for (const [h, v] of Object.entries(req.headers)) {
@@ -370,6 +496,7 @@ function makeMockS3Server() {
     server,
     objects,
     buckets,
+    uploads,
     requests,
     setNextError(status: number, code: string, message: string) {
       forcedError = { status, code, message };
@@ -633,6 +760,187 @@ describe('DataS3Controller + DataS3Service + s3ObjectStreamBody', () => {
         Object.getOwnPropertyDescriptor(proto, 'putObject')?.value,
       ),
     ).toEqual(['data-nodes:write']);
+  });
+
+  it('rejects PUT multipart part without Bearer header with 401 before reading body bytes', () => {
+    const mw = s3ObjectStreamBody();
+    let resumed = false;
+    let dataListeners = 0;
+    const req = {
+      method: 'PUT',
+      path: `/realms/${REALM_ID}/data/s3/sessions/sess-1/buckets/backups/uploads/up-1/parts/1`,
+      headers: {},
+      on: () => {
+        dataListeners += 1;
+      },
+      resume: () => {
+        resumed = true;
+      },
+    } as unknown as Request;
+    let statusCode = 0;
+    let connHeader = '';
+    const res = {
+      setHeader: (k: string, v: string) => {
+        if (k.toLowerCase() === 'connection') connHeader = v;
+      },
+      status: (c: number) => {
+        statusCode = c;
+        return res;
+      },
+      json: () => res,
+    } as unknown as Response;
+    const next = jest.fn();
+    mw(req, res, next);
+    expect(statusCode).toBe(401);
+    expect(connHeader).toBe('close');
+    expect(resumed).toBe(true);
+    expect(dataListeners).toBe(0);
+    expect(next).not.toHaveBeenCalled();
+  });
+
+  it('completes multipart upload round-trip (>100KB part bypassing JSON limit), aborts cleanly, and validates partNumber/order/ETag/413', async () => {
+    const httpSrv = app.getHttpServer() as http.Server;
+    const sess = await request(httpSrv)
+      .post(`/realms/${REALM_ID}/data/s3/sessions`)
+      .set('Authorization', 'Bearer admin')
+      .send({ nodeId: NODE_ID })
+      .expect(201);
+    const sid = (sess.body as { sessionId: string }).sessionId;
+
+    const init = await request(httpSrv)
+      .post(
+        `/realms/${REALM_ID}/data/s3/sessions/${sid}/buckets/backups/uploads?key=installers/setup.msi`,
+      )
+      .set('Authorization', 'Bearer admin')
+      .set('x-amz-meta-release', '1.2.3')
+      .send({ contentType: 'application/x-msdownload' })
+      .expect(201);
+    const uploadId = (init.body as { uploadId: string }).uploadId;
+    expect(uploadId).toBeTruthy();
+
+    const part1Buf = Buffer.alloc(180_000, 'A');
+    const part2Buf = Buffer.from(
+      JSON.stringify({ payload: 'B'.repeat(120_000) }),
+      'utf8',
+    );
+    const p1 = await request(httpSrv)
+      .put(
+        `/realms/${REALM_ID}/data/s3/sessions/${sid}/buckets/backups/uploads/${uploadId}/parts/1?key=installers/setup.msi`,
+      )
+      .set('Authorization', 'Bearer admin')
+      .set('Content-Type', 'application/octet-stream')
+      .send(part1Buf)
+      .expect(200);
+    const p2 = await request(httpSrv)
+      .put(
+        `/realms/${REALM_ID}/data/s3/sessions/${sid}/buckets/backups/uploads/${uploadId}/parts/2?key=installers/setup.msi`,
+      )
+      .set('Authorization', 'Bearer admin')
+      .set('Content-Type', 'application/json')
+      .send(part2Buf.toString('utf8'))
+      .expect(200);
+
+    // Reject weak ETag and out-of-order parts
+    await request(httpSrv)
+      .post(
+        `/realms/${REALM_ID}/data/s3/sessions/${sid}/buckets/backups/uploads/${uploadId}/complete?key=installers/setup.msi`,
+      )
+      .set('Authorization', 'Bearer admin')
+      .send({
+        parts: [
+          { partNumber: 1, etag: `W/${(p1.body as { etag: string }).etag}` },
+        ],
+      })
+      .expect(400);
+    await request(httpSrv)
+      .post(
+        `/realms/${REALM_ID}/data/s3/sessions/${sid}/buckets/backups/uploads/${uploadId}/complete?key=installers/setup.msi`,
+      )
+      .set('Authorization', 'Bearer admin')
+      .send({
+        parts: [p2.body, p1.body],
+      })
+      .expect(400);
+    // Reject invalid partNumber
+    await request(httpSrv)
+      .put(
+        `/realms/${REALM_ID}/data/s3/sessions/${sid}/buckets/backups/uploads/${uploadId}/parts/0?key=installers/setup.msi`,
+      )
+      .set('Authorization', 'Bearer admin')
+      .set('Content-Type', 'application/octet-stream')
+      .send(Buffer.from('x'))
+      .expect(400);
+
+    // Complete multipart upload and verify GET round-trip
+    await request(httpSrv)
+      .post(
+        `/realms/${REALM_ID}/data/s3/sessions/${sid}/buckets/backups/uploads/${uploadId}/complete?key=installers/setup.msi`,
+      )
+      .set('Authorization', 'Bearer admin')
+      .send({ parts: [p1.body, p2.body] })
+      .expect(200);
+
+    const head = await request(httpSrv)
+      .get(
+        `/realms/${REALM_ID}/data/s3/sessions/${sid}/buckets/backups/object/head?key=installers/setup.msi`,
+      )
+      .set('Authorization', 'Bearer admin')
+      .expect(200);
+    expect(head.body).toMatchObject({
+      contentType: 'application/x-msdownload',
+      contentLength: part1Buf.length + part2Buf.length,
+      userMeta: { release: '1.2.3' },
+    });
+
+    const got = await request(httpSrv)
+      .get(
+        `/realms/${REALM_ID}/data/s3/sessions/${sid}/buckets/backups/object?key=installers/setup.msi`,
+      )
+      .set('Authorization', 'Bearer admin')
+      .buffer(true)
+      .parse((res, cb) => {
+        const chunks: Buffer[] = [];
+        res.on('data', (c: Buffer) => chunks.push(c));
+        res.on('end', () => cb(null, Buffer.concat(chunks)));
+      })
+      .expect(200);
+    expect(
+      Buffer.compare(got.body as Buffer, Buffer.concat([part1Buf, part2Buf])),
+    ).toBe(0);
+
+    // Abort flow + EntityTooLarge -> 413 mapping
+    const init2 = await request(httpSrv)
+      .post(
+        `/realms/${REALM_ID}/data/s3/sessions/${sid}/buckets/backups/uploads?key=installers/aborted.msi`,
+      )
+      .set('Authorization', 'Bearer admin')
+      .send({})
+      .expect(201);
+    const up2 = (init2.body as { uploadId: string }).uploadId;
+    const init2Req = mockS3.requests.find(
+      (r) => r.method === 'POST' && r.url.includes('aborted.msi'),
+    );
+    expect(init2Req?.headers['content-length']).toBe('0');
+    expect(init2Req?.headers['content-type']).toBe('application/octet-stream');
+    expect(mockS3.uploads.has(up2)).toBe(true);
+
+    mockS3.setNextError(413, 'EntityTooLarge', 'exceeds max object size');
+    await request(httpSrv)
+      .put(
+        `/realms/${REALM_ID}/data/s3/sessions/${sid}/buckets/backups/uploads/${up2}/parts/1?key=installers/aborted.msi`,
+      )
+      .set('Authorization', 'Bearer admin')
+      .set('Content-Type', 'application/octet-stream')
+      .send(Buffer.from('big'))
+      .expect(413);
+
+    await request(httpSrv)
+      .delete(
+        `/realms/${REALM_ID}/data/s3/sessions/${sid}/buckets/backups/uploads/${up2}?key=installers/aborted.msi`,
+      )
+      .set('Authorization', 'Bearer admin')
+      .expect(200);
+    expect(mockS3.uploads.has(up2)).toBe(false);
   });
 
   it('rejects PUT object without Bearer header with 401 before reading body bytes', () => {
