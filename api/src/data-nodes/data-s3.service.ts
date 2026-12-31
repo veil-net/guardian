@@ -93,8 +93,6 @@ export const S3_BRIDGE_CRED_MINUTES = 15;
 export const S3_BRIDGE_READY_TIMEOUT_MS = 10_000;
 const S3_BRIDGE_POLL_DELAYS_MS = [150, 300, 500] as const;
 export const S3_CONTROL_TIMEOUT_MS = 30_000;
-class S3ResponseTooLargeError extends BadGatewayException {}
-
 const S3_MAX_CONTROL_BODY_BYTES = 16 * 1024 * 1024;
 const MAX_TEARDOWN_ABORT_CONCURRENCY = 4;
 const MAX_BRIDGE_TAINTS = 16;
@@ -1562,7 +1560,7 @@ export class DataS3Service implements OnModuleInit, OnApplicationShutdown {
           if (status >= 400) {
             void readBounded(upRes, MAX_S3_ERROR_XML_BYTES).then(
               (buf) => settleReject(this.toHttpError(status, buf)),
-              () => settleReject(this.toHttpError(status, Buffer.alloc(0))),
+              () => settleReject(mapS3HttpError(status, null, null)),
             );
             return;
           }
@@ -2137,7 +2135,7 @@ async function readBounded(
       total += buf.length;
       if (total > maxBytes) {
         stream.destroy();
-        throw new S3ResponseTooLargeError(
+        throw new BadGatewayException(
           `S3 response exceeded maximum size (${maxBytes} bytes).`,
         );
       }

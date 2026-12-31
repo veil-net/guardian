@@ -4235,8 +4235,9 @@ describe('DataS3Controller + DataS3Service + s3ObjectStreamBody', () => {
       res.setHeader('Content-Type', 'application/xml');
       res.setHeader('Content-Length', '100');
       res.flushHeaders();
-      res.write('<Error><Co');
-      setTimeout(() => req.socket?.destroy(), 10);
+      res.write('<Error><Co', () => {
+        req.socket?.end();
+      });
     });
     await new Promise<void>((r) => trunc403Server.listen(0, '127.0.0.1', r));
     try {
