@@ -980,9 +980,9 @@ describe('DataS3Controller + DataS3Service + s3ObjectStreamBody', () => {
       bigEntry.parts.set(pn, { body: Buffer.alloc(1, 'x'), etag: fakeEtag });
       return { partNumber: pn, etag: fakeEtag };
     });
-    expect(Buffer.byteLength(JSON.stringify({ parts: manyParts }))).toBeGreaterThan(
-      100_000,
-    );
+    expect(
+      Buffer.byteLength(JSON.stringify({ parts: manyParts })),
+    ).toBeGreaterThan(100_000);
     await request(httpSrv)
       .post(
         `/realms/${REALM_ID}/data/s3/sessions/${sid}/buckets/backups/uploads/${upBig}/complete?key=installers/huge.bin`,
@@ -1078,10 +1078,12 @@ describe('DataS3Controller + DataS3Service + s3ObjectStreamBody', () => {
       .expect(400);
 
     // mapS3HttpError preserves 429 SlowDown vs 503 SlowDown and maps multipart codes
-    expect(mapS3HttpError(429, 'SlowDown', 'rate limited').getStatus()).toBe(429);
-    expect(mapS3HttpError(503, 'SlowDown', 'too many uploads').getStatus()).toBe(
-      503,
+    expect(mapS3HttpError(429, 'SlowDown', 'rate limited').getStatus()).toBe(
+      429,
     );
+    expect(
+      mapS3HttpError(503, 'SlowDown', 'too many uploads').getStatus(),
+    ).toBe(503);
     expect(mapS3HttpError(404, 'NoSuchUpload', 'gone').getStatus()).toBe(404);
     expect(mapS3HttpError(409, 'OperationAborted', 'busy').getStatus()).toBe(
       409,
@@ -1668,7 +1670,10 @@ describe('DataS3Controller + DataS3Service + s3ObjectStreamBody', () => {
     );
     const sessionsMap = (
       service as unknown as {
-        sessions: Map<string, { bridge: { localHost: string; localPort: number } }>;
+        sessions: Map<
+          string,
+          { bridge: { localHost: string; localPort: number } }
+        >;
       }
     ).sessions;
     const session = sessionsMap.get(opened.sessionId)!;
@@ -1678,7 +1683,9 @@ describe('DataS3Controller + DataS3Service + s3ObjectStreamBody', () => {
     const early403Server = http.createServer((_req, res) => {
       res.statusCode = 403;
       res.setHeader('Content-Type', 'application/xml');
-      res.end('<Error><Code>AccessDenied</Code><Message>denied</Message></Error>');
+      res.end(
+        '<Error><Code>AccessDenied</Code><Message>denied</Message></Error>',
+      );
     });
     await new Promise<void>((r) => early403Server.listen(0, '127.0.0.1', r));
     session.bridge.localPort = (early403Server.address() as AddressInfo).port;
@@ -1831,13 +1838,13 @@ describe('DataS3Controller + DataS3Service + s3ObjectStreamBody', () => {
     session.bridge.localPort = (epipe413Server.address() as AddressInfo).port;
     let capturedUpstream: http.ClientRequest | null = null;
     const origHttpRequest = http.request.bind(http);
-    const reqSpy = jest
-      .spyOn(http, 'request')
-      .mockImplementation(((...args: Parameters<typeof http.request>) => {
-        const reqObj = origHttpRequest(...args);
-        capturedUpstream = reqObj;
-        return reqObj;
-      }) as typeof http.request);
+    const reqSpy = jest.spyOn(http, 'request').mockImplementation(((
+      ...args: Parameters<typeof http.request>
+    ) => {
+      const reqObj = origHttpRequest(...args);
+      capturedUpstream = reqObj;
+      return reqObj;
+    }) as typeof http.request);
     try {
       const { reqStream, headersReceived } = makePutReq();
       const putPromise = service.putObjectStream(
@@ -1906,7 +1913,9 @@ describe('DataS3Controller + DataS3Service + s3ObjectStreamBody', () => {
           sawClosedTrue = closedReqStream.closed;
           res.statusCode = 413;
           res.setHeader('Content-Type', 'application/xml');
-          res.end('<Error><Code>EntityTooLarge</Code><Message>too big</Message></Error>');
+          res.end(
+            '<Error><Code>EntityTooLarge</Code><Message>too big</Message></Error>',
+          );
         });
       });
     });
@@ -1992,7 +2001,9 @@ describe('DataS3Controller + DataS3Service + s3ObjectStreamBody', () => {
       ADMIN_USER,
       actor,
     );
-    const dummyReq = { headers: { 'content-type': 'application/octet-stream' } } as Request;
+    const dummyReq = {
+      headers: { 'content-type': 'application/octet-stream' },
+    } as Request;
     const upKeep = await service.createMultipartUpload(
       REALM_ID,
       sTrack.sessionId,
@@ -2086,7 +2097,9 @@ describe('DataS3Controller + DataS3Service + s3ObjectStreamBody', () => {
         void hungDeleteGate.then(() => {
           res.statusCode = 500;
           res.setHeader('Content-Type', 'application/xml');
-          res.end('<Error><Code>InternalError</Code><Message>disk offline</Message></Error>');
+          res.end(
+            '<Error><Code>InternalError</Code><Message>disk offline</Message></Error>',
+          );
         });
         return;
       }
@@ -2163,7 +2176,9 @@ describe('DataS3Controller + DataS3Service + s3ObjectStreamBody', () => {
     );
     mockS3.requests.length = 0;
     await service.sweepExpired(sExpEntry.credNotAfter + 1);
-    expect(mockS3.requests.filter((r) => r.method === 'DELETE')).toHaveLength(0);
+    expect(mockS3.requests.filter((r) => r.method === 'DELETE')).toHaveLength(
+      0,
+    );
     expect(sExpEntry.secretAccessKey.every((b) => b === 0)).toBe(true);
     mockS3.uploads.delete(expUp.uploadId);
 
@@ -2248,7 +2263,10 @@ describe('DataS3Controller + DataS3Service + s3ObjectStreamBody', () => {
     );
     const sessionsMap = (
       service as unknown as {
-        sessions: Map<string, { bridge: { localHost: string; localPort: number } }>;
+        sessions: Map<
+          string,
+          { bridge: { localHost: string; localPort: number } }
+        >;
       }
     ).sessions;
     const session = sessionsMap.get(opened.sessionId)!;
@@ -2258,7 +2276,9 @@ describe('DataS3Controller + DataS3Service + s3ObjectStreamBody', () => {
       res.statusCode = 200;
       res.setHeader('Content-Type', 'application/xml');
       if (mode === 'errorXml') {
-        res.end('<Error><Code>InternalError</Code><Message>disk offline</Message></Error>');
+        res.end(
+          '<Error><Code>InternalError</Code><Message>disk offline</Message></Error>',
+        );
         return;
       }
       res.end(Buffer.alloc(16 * 1024 * 1024, 0xff));
@@ -2271,7 +2291,13 @@ describe('DataS3Controller + DataS3Service + s3ObjectStreamBody', () => {
         service.listBuckets(REALM_ID, opened.sessionId, ADMIN_USER),
       ).rejects.toBeInstanceOf(BadGatewayException);
       await expect(
-        service.listObjects(REALM_ID, opened.sessionId, 'backups', {}, ADMIN_USER),
+        service.listObjects(
+          REALM_ID,
+          opened.sessionId,
+          'backups',
+          {},
+          ADMIN_USER,
+        ),
       ).rejects.toBeInstanceOf(BadGatewayException);
 
       mode = 'badUtf8';
@@ -2279,7 +2305,13 @@ describe('DataS3Controller + DataS3Service + s3ObjectStreamBody', () => {
         service.listBuckets(REALM_ID, opened.sessionId, ADMIN_USER),
       ).rejects.toBeInstanceOf(BadGatewayException);
       await expect(
-        service.listObjects(REALM_ID, opened.sessionId, 'backups', {}, ADMIN_USER),
+        service.listObjects(
+          REALM_ID,
+          opened.sessionId,
+          'backups',
+          {},
+          ADMIN_USER,
+        ),
       ).rejects.toBeInstanceOf(BadGatewayException);
     } finally {
       badXmlServer.closeAllConnections();
@@ -2292,8 +2324,13 @@ describe('DataS3Controller + DataS3Service + s3ObjectStreamBody', () => {
   it('createDefaultS3BridgeFactory aborts cleanly pre-connect, post-connect/pre-start, and post-waitForBridgeTarget', async () => {
     const connectSpy = jest.spyOn(AdminNodeClient.prototype, 'connect');
     const startSpy = jest.spyOn(AdminNodeClient.prototype, 'start');
-    const startForwardSpy = jest.spyOn(AdminNodeClient.prototype, 'startForward');
-    const closeSpy = jest.spyOn(AdminNodeClient.prototype, 'close').mockImplementation(() => undefined);
+    const startForwardSpy = jest.spyOn(
+      AdminNodeClient.prototype,
+      'startForward',
+    );
+    const closeSpy = jest
+      .spyOn(AdminNodeClient.prototype, 'close')
+      .mockImplementation(() => undefined);
     const listPeersSpy = jest.spyOn(AdminNodeClient.prototype, 'listPeers');
     const connectPeerSpy = jest.spyOn(AdminNodeClient.prototype, 'connectPeer');
     const shutdownSpy = jest
@@ -2324,8 +2361,12 @@ describe('DataS3Controller + DataS3Service + s3ObjectStreamBody', () => {
           pidFile: '/tmp/pid',
           allowCredentials: false,
           startTimeoutMs: 1_000,
-        } as unknown as Parameters<typeof createDefaultS3BridgeFactory>[0]['baseConfig'],
-        binary: { liveAnchord: () => '/bin/true' } as unknown as Parameters<typeof createDefaultS3BridgeFactory>[0]['binary'],
+        } as unknown as Parameters<
+          typeof createDefaultS3BridgeFactory
+        >[0]['baseConfig'],
+        binary: { liveAnchord: () => '/bin/true' } as unknown as Parameters<
+          typeof createDefaultS3BridgeFactory
+        >[0]['binary'],
         anchorClient: {
           generateIdentity: genIdSpy,
         } as unknown as AnchorClient,
@@ -2345,7 +2386,11 @@ describe('DataS3Controller + DataS3Service + s3ObjectStreamBody', () => {
         anchorId: ANCHOR_ID,
         targetAddr: '[fd32::1]:9000',
         taints: ['storage'],
-        guardian: { genesis: '00'.repeat(32), bootstrap: [], fallbackPeers: [] },
+        guardian: {
+          genesis: '00'.repeat(32),
+          bootstrap: [],
+          fallbackPeers: [],
+        },
       };
 
       // (a) Pre-connect abort skips findActive, fleetPeers, identity, cred mint, connect, start, and startForward.
@@ -3910,7 +3955,7 @@ describe('DataS3Controller + DataS3Service + s3ObjectStreamBody', () => {
     }
   });
 
-  it('isolates sendBuffered !signal.aborted and teardownSession post-resolve shutdown guards', async () => {
+  it("isolates sendBuffered req.on('error') !signal.aborted and teardownSession shutdown guards", async () => {
     const actor = { subject: 'admin-sub', username: 'admin', sourceAddr: null };
     const sessionsRef = (
       service as unknown as {
@@ -3923,20 +3968,6 @@ describe('DataS3Controller + DataS3Service + s3ObjectStreamBody', () => {
         >;
       }
     ).sessions;
-    const spyHttpResponses = () => {
-      const orig = http.request.bind(http);
-      const ready: Promise<void>[] = [];
-      const spy = jest
-        .spyOn(http, 'request')
-        .mockImplementation(((...args: Parameters<typeof http.request>) => {
-          const r = orig(...args);
-          ready.push(
-            new Promise<void>((res) => r.once('response', () => setImmediate(res))),
-          );
-          return r;
-        }) as typeof http.request);
-      return { ready, restore: () => spy.mockRestore() };
-    };
     let delHeadersSent!: () => void;
     const delHeadersGate = new Promise<void>((r) => {
       delHeadersSent = r;
@@ -3955,7 +3986,17 @@ describe('DataS3Controller + DataS3Service + s3ObjectStreamBody', () => {
       void del404Gate.then(() => res.destroy());
     });
     await new Promise<void>((r) => del404Server.listen(0, '127.0.0.1', r));
-    const httpSpy = spyHttpResponses();
+    const origHttpReq = http.request.bind(http);
+    const delResReady: Promise<void>[] = [];
+    const reqSpy = jest.spyOn(http, 'request').mockImplementation(((
+      ...args: Parameters<typeof http.request>
+    ) => {
+      const r = origHttpReq(...args);
+      delResReady.push(
+        new Promise<void>((res) => r.once('response', () => setImmediate(res))),
+      );
+      return r;
+    }) as typeof http.request);
     const shutdownWarnSpy = jest.spyOn(Logger.prototype, 'warn');
     try {
       const sAbort = await service.createSession(
@@ -3966,11 +4007,8 @@ describe('DataS3Controller + DataS3Service + s3ObjectStreamBody', () => {
       );
       const eAbort = sessionsRef.get(sAbort.sessionId)!;
       eAbort.bridge.localPort = (del404Server.address() as AddressInfo).port;
-      eAbort.activeUploads.set('up-shutdown-404', {
-        bucket: 'backups',
-        key: 's.bin',
-      });
-      // (a) Direct caller abortMultipartUpload rejects with 502 (not synthetic 404) when shutdown aborts mid-error-body.
+      // (a) req.on('error') !signal.aborted guard (data-s3.service.ts:2104): direct caller
+      // abortMultipartUpload rejects with 502 (not synthetic 404) when shutdown aborts mid-error-body.
       const abortOp = service.abortMultipartUpload(
         REALM_ID,
         sAbort.sessionId,
@@ -3981,12 +4019,9 @@ describe('DataS3Controller + DataS3Service + s3ObjectStreamBody', () => {
       );
       abortOp.catch(() => undefined);
       await delHeadersGate;
-      await Promise.all(httpSpy.ready);
+      await Promise.all(delResReady);
       await service.onApplicationShutdown();
       await expect(abortOp).rejects.toBeInstanceOf(BadGatewayException);
-      expect(shutdownWarnSpy).not.toHaveBeenCalledWith(
-        expect.stringContaining('Failed to abort abandoned upload'),
-      );
 
       // (b) Post-resolve guard (data-s3.service.ts:934): complete 404 NoSuchKey resolving after shuttingDown=true does not warn.
       const svcAny = service as unknown as {
@@ -4025,12 +4060,35 @@ describe('DataS3Controller + DataS3Service + s3ObjectStreamBody', () => {
         expect(shutdownWarnSpy).not.toHaveBeenCalledWith(
           expect.stringContaining('Failed to abort abandoned upload'),
         );
+
+        // (c) Catch-path guard (data-s3.service.ts:943): abort rejection after shuttingDown=true does not warn.
+        svcAny.shuttingDown = false;
+        sendSpy.mockImplementationOnce(async () => {
+          svcAny.shuttingDown = true;
+          throw new BadGatewayException('aborted');
+        });
+        const sCatch = await service.createSession(
+          REALM_ID,
+          { nodeId: NODE_ID },
+          ADMIN_USER,
+          actor,
+        );
+        const eCatch = sessionsRef.get(sCatch.sessionId)!;
+        eCatch.activeUploads.set('up-catch-shutdown', {
+          bucket: 'backups',
+          key: 'c.bin',
+        });
+        await service.closeSession(REALM_ID, sCatch.sessionId, ADMIN_USER);
+        expect(sendSpy).toHaveBeenCalledTimes(2);
+        expect(shutdownWarnSpy).not.toHaveBeenCalledWith(
+          expect.stringContaining('Failed to abort abandoned upload'),
+        );
       } finally {
         sendSpy.mockRestore();
       }
     } finally {
       shutdownWarnSpy.mockRestore();
-      httpSpy.restore();
+      reqSpy.mockRestore();
       releaseDel404();
       del404Server.closeAllConnections();
       await new Promise<void>((r) => del404Server.close(() => r()));
@@ -4430,16 +4488,16 @@ describe('DataS3Controller + DataS3Service + s3ObjectStreamBody', () => {
     const origHttpReqForStall = http.request.bind(http);
     const capturedReqs: http.ClientRequest[] = [];
     const responsesReady: Promise<void>[] = [];
-    const reqSpyStall = jest
-      .spyOn(http, 'request')
-      .mockImplementation(((...args: Parameters<typeof http.request>) => {
-        const r = origHttpReqForStall(...args);
-        capturedReqs.push(r);
-        responsesReady.push(
-          new Promise<void>((res) => r.once('response', () => setImmediate(res))),
-        );
-        return r;
-      }) as typeof http.request);
+    const reqSpyStall = jest.spyOn(http, 'request').mockImplementation(((
+      ...args: Parameters<typeof http.request>
+    ) => {
+      const r = origHttpReqForStall(...args);
+      capturedReqs.push(r);
+      responsesReady.push(
+        new Promise<void>((res) => r.once('response', () => setImmediate(res))),
+      );
+      return r;
+    }) as typeof http.request);
     try {
       const sStall = await service.createSession(
         REALM_ID,
@@ -4495,7 +4553,9 @@ describe('DataS3Controller + DataS3Service + s3ObjectStreamBody', () => {
       req.resume();
       res.statusCode = 404;
       res.setHeader('Content-Type', 'application/xml');
-      res.end(`<Error><Code>${abortCode}</Code><Message>detail</Message></Error>`);
+      res.end(
+        `<Error><Code>${abortCode}</Code><Message>detail</Message></Error>`,
+      );
     });
     await new Promise<void>((r) => abortCodeServer.listen(0, '127.0.0.1', r));
     const warnSpy = jest.spyOn(Logger.prototype, 'warn');
@@ -4533,7 +4593,10 @@ describe('DataS3Controller + DataS3Service + s3ObjectStreamBody', () => {
       const seenUploadIds = new Set<string>();
       const concServer = http.createServer((req, res) => {
         req.resume();
-        const uid = new URL(req.url ?? '/', 'http://127.0.0.1').searchParams.get('uploadId');
+        const uid = new URL(
+          req.url ?? '/',
+          'http://127.0.0.1',
+        ).searchParams.get('uploadId');
         if (uid) seenUploadIds.add(uid);
         activeDels += 1;
         if (activeDels > maxActiveDels) maxActiveDels = activeDels;
@@ -4610,7 +4673,9 @@ describe('DataS3Controller + DataS3Service + s3ObjectStreamBody', () => {
           expect(secretRef.every((b) => b === 0)).toBe(true);
           expect(bridgeCloses).toBe(closesBefore + 1);
           expect(warnSpy).toHaveBeenCalledWith(
-            expect.stringContaining('Skipping teardown abort for upload up-bad-sign'),
+            expect.stringContaining(
+              'Skipping teardown abort for upload up-bad-sign',
+            ),
           );
 
           // 2d. Synchronous logger failure during !waitInflight dispatchAbortsAndZero still closes bridge and zeroes secret.
