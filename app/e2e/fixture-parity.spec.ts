@@ -93,11 +93,43 @@ test("a service account's change is held to the API's body: each field as its DT
     [{ enabled: "yes" }, "enabled must be a boolean value"],
     [{ colour: "red" }, "property colour should not exist"],
     [{ "": 1 }, "property  should not exist"],
+    [{ description: null }, "description must be a string"],
+    [{ scopes: null }, "scopes must be an array"],
+    [{ realmScope: null }, "realmScope must be one of the following values: all, specific, own-created, owned-nodes"],
+    [{ realmIds: null }, "realmIds must be an array"],
+    [{ enabled: null }, "enabled must be a boolean value"],
+    [{ expiresInDays: null }, "expiresInDays must be an integer between 1 and 365"],
+    [{}, "Specify at least one field to update."],
+    [null, "Specify at least one field to update."],
+    [undefined, "Specify at least one field to update."],
+    [[], "Validation failed (object is expected)"],
+    [42, "Validation failed (object is expected)"],
+    [true, "Validation failed (object is expected)"],
+    [false, "Validation failed (object is expected)"],
+    ["", "Validation failed (object is expected)"],
+    ["abc", "Validation failed (object is expected)"],
+    [[1], "property 0 should not exist"],
   ] as const) {
     const refused = api("PATCH", `/service-accounts/${id}`, body)
     expect(refused.status, JSON.stringify(body)).toBe(400)
     if (typeof message === "string") expect(refused.body.message, JSON.stringify(body)).toBe(message)
     else expect(refused.body.message, JSON.stringify(body)).toMatch(message)
+  }
+
+  for (const [path, body, expected] of [
+    ["/realms/office/flow-records/search", { colour: "red" }, "property colour should not exist"],
+    ["/realms/office/flow-records/search", { "": 1 }, "property  should not exist"],
+    ["/realms/office/flow-records/search", { bucket: "1h" }, "property bucket should not exist"],
+    ["/realms/office/flow-records/summarize", { colour: "red" }, "property colour should not exist"],
+    ["/realms/office/flow-records/summarize", { "": 1 }, "property  should not exist"],
+    ["/realms/office/flow-records/summarize", { cursor: "x" }, "property cursor should not exist"],
+    ["/realms/office/flow-records/compare", { colour: "red" }, "property colour should not exist"],
+    ["/realms/office/flow-records/compare", { "": 1 }, "property  should not exist"],
+    ["/realms/office/flow-records/compare", { cursor: "x" }, "property cursor should not exist"],
+  ] as const) {
+    const refused = api("POST", path, body, ADMIN)
+    expect(refused.status, `${path} ${JSON.stringify(body)}`).toBe(400)
+    expect(refused.body.message, `${path} ${JSON.stringify(body)}`).toBe(expected)
   }
 })
 

@@ -274,6 +274,10 @@ export const KIND_SPECS = {
 const ALL_FILTERS = [...new Set(Object.values(KIND_SPECS).flatMap((k) => k.filters))]
 const ALL_FIELDS = [...new Set(Object.values(KIND_SPECS).flatMap((k) => k.fields))]
 const ALL_GROUPS = [...new Set(Object.values(KIND_SPECS).flatMap((k) => Object.keys(k.groups)))]
+/** Exact DTO field whitelists for flow-record POST endpoints (`FlowSearchDto`, `FlowSummaryDto`, `FlowCompareDto`). */
+const SEARCH_FIELDS = ["from", "to", "nodes", "kind", ...ALL_FILTERS, "fields", "sort", "order", "limit", "cursor"] as const
+const SUMMARY_FIELDS = ["from", "to", "nodes", "kind", ...ALL_FILTERS, "groupBy", "bucket", "sort", "limit"] as const
+const COMPARE_FIELDS = ["from", "to", "nodes", ...KIND_SPECS.flows.filters, "baselineFrom", "baselineTo", "groupBy", "sort", "limit"] as const
 
 /** A time bucket's width (`BUCKETS`). */
 const BUCKETS: Record<string, number> = { "1m": MIN, "5m": 5 * MIN, "15m": 15 * MIN, "1h": HOUR, "1d": 24 * HOUR }
@@ -1006,10 +1010,19 @@ export function isIgnoredByValidationPipe(key: string): boolean {
   return Boolean(desc && !desc.set)
 }
 
-/** A body holds only the DTO's own fields (`requestPipe()`'s `forbidNonWhitelisted`). */
-export function onlyKnown(body: Record<string, unknown>, known: readonly string[]) {
-  const stray = Object.keys(body).find((k) => !known.includes(k) && !isIgnoredByValidationPipe(k))
+/** A body holds only the DTO's own fields (`requestPipe()`'s `forbidNonWhitelisted`), rejecting empty arrays and non-object primitives. */
+export function onlyKnown(body: unknown, known: readonly string[]): Record<string, unknown> {
+  if (body === undefined || body === null) return {}
+  if (Array.isArray(body) && body.length === 0) {
+    throw new FixtureRefusal(400, "Validation failed (object is expected)")
+  }
+  if (typeof body !== "object") {
+    throw new FixtureRefusal(400, "Validation failed (object is expected)")
+  }
+  const rec = body as Record<string, unknown>
+  const stray = Object.keys(rec).find((k) => !known.includes(k) && !isIgnoredByValidationPipe(k))
   if (stray !== undefined) throw new FixtureRefusal(400, `property ${stray} should not exist`)
+  return rec
 }
 
 /** An optional body list of at most `max` (`@IsOptional() @IsArray() @ArrayMaxSize`), each item `each`'s. */
@@ -1536,10 +1549,10 @@ export function createFixtureFindings(
   const check = (method: string, parts: string[], body: unknown) => {
     const [realms, , what, id, sub, index, done] = parts
     if (realms !== "realms") return
-    const q = (body ?? {}) as Record<string, unknown>
     if (what === "flow-records") {
       if (method === "GET" && id && id !== "coverage" && !sub) recordIdOf(id)
       if (method === "POST" && id === "search" && !sub) {
+        const q = onlyKnown(body, SEARCH_FIELDS)
         const kind = kindOf(q)
         filtersOf(q)
         oneOf(q, "sort", ["end", "bytes"], true)
@@ -1547,6 +1560,7 @@ export function createFixtureFindings(
         ofKind(kind, q, "search")
       }
       if (method === "POST" && id === "summarize" && !sub) {
+        const q = onlyKnown(body, SUMMARY_FIELDS)
         const kind = kindOf(q)
         filtersOf(q)
         groupsOf(q, false)
@@ -1556,9 +1570,7 @@ export function createFixtureFindings(
         ofKind(kind, q, "summary")
       }
       if (method === "POST" && id === "compare" && !sub) {
-        // A comparison reads flows alone, and its DTO has no kind, nor a time bucket.
-        for (const k of ["kind", "bucket", ...ALL_FILTERS.filter((f) => !KIND_SPECS.flows.filters.includes(f))])
-          if (q[k] !== undefined) throw new FixtureRefusal(400, `property ${k} should not exist`)
+        const q = onlyKnown(body, COMPARE_FIELDS)
         filtersOf(q)
         groupsOf(q, true)
       }
@@ -1566,7 +1578,7 @@ export function createFixtureFindings(
     }
     if (what !== "findings") return
     if (method === "POST" && !id) {
-      onlyKnown(q, REPORT_FIELDS)
+      const q = onlyKnown(body, REPORT_FIELDS)
       if (q.key !== undefined && q.key !== null && (typeof q.key !== "string" || !/^[\x21-\x7e]{1,200}$/.test(q.key)))
         throw new FixtureRefusal(400, "key must be 1 to 200 printable ASCII characters, no spaces")
       textOf(q, "title", 200)
@@ -1590,12 +1602,12 @@ export function createFixtureFindings(
     if (!id) return
     findingIdOf(id)
     if (method === "POST" && sub === "status" && !index) {
-      onlyKnown(q, ["status", "note"])
+      const q = onlyKnown(body, ["status", "note"])
       oneOf(q, "status", STATUSES)
       textOf(q, "note", MAX_NOTE, true)
     }
     if (method === "POST" && sub === "updates" && !index) {
-      onlyKnown(q, ["records", "queries", "note", "severity", "close"])
+      const q = onlyKnown(body, ["records", "queries", "note", "severity", "close"])
       evidenceOf(q)
       textOf(q, "note", MAX_NOTE, true)
       oneOf(q, "severity", SEVERITIES, true)

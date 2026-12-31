@@ -175,6 +175,9 @@ async function forward(request: NextRequest, ctx: { params: Promise<{ path: stri
       } catch {
         return NextResponse.json({ message: "The request body is not JSON." }, { status: 400 })
       }
+      if (parsed !== undefined && (parsed === null || typeof parsed !== "object")) {
+        return NextResponse.json({ message: "The request body is not JSON." }, { status: 400 })
+      }
     }
     const id = request.cookies.get(FIXTURE_COOKIE)?.value ?? randomToken()
     const answer = fixtureBackendFor(id, { fresh: request.cookies.has(FIXTURE_FRESH) })(request.method, `/${path.join("/")}`, request.nextUrl.searchParams, parsed, {

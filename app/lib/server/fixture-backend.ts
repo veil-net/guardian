@@ -962,11 +962,10 @@ function createFixtureBackend({ fresh = false }: FixtureStart = {}): FixtureBack
   }
   /** A service account's change as the API's pipe takes it (`UpdateServiceAccountDto`): refused before any lookup. */
   const serviceAccountChange = (body: unknown): UpdateServiceAccountBody => {
-    const raw = (body ?? {}) as Record<string, unknown>
     // `UpdateServiceAccountDto`, through the API's pipe: no field it does not name, and each as it says.
     const fields = ["description", "scopes", "realmScope", "realmIds", "enabled", "expiresInDays"]
-    onlyKnown(raw, fields)
-    const has = (k: string) => raw[k] !== undefined && raw[k] !== null
+    const raw = onlyKnown(body, fields)
+    const has = (k: string) => raw[k] !== undefined
     const unique = (xs: unknown[]) => new Set(xs).size === xs.length
     if (has("description")) {
       if (typeof raw.description !== "string") throw new Refusal(400, "description must be a string")
@@ -993,6 +992,9 @@ function createFixtureBackend({ fresh = false }: FixtureStart = {}): FixtureBack
       (!Number.isInteger(raw.expiresInDays) || (raw.expiresInDays as number) < 1 || (raw.expiresInDays as number) > 365)
     ) {
       throw new Refusal(400, "expiresInDays must be an integer between 1 and 365")
+    }
+    if (!fields.some((k) => raw[k] !== undefined)) {
+      throw new Refusal(400, "Specify at least one field to update.")
     }
     return raw as UpdateServiceAccountBody
   }
