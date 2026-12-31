@@ -247,11 +247,15 @@ export function createFixtureS3(deps: {
         .sort((a, b) => a.name.localeCompare(b.name))
     },
     createBucket(realmId: string, sessionId: string, name: string) {
+      const bErr = validateBucketName(name)
+      if (bErr) throw deps.refusal(400, bErr)
       const { node } = sessionOf(realmId, sessionId)
       ensurePhysical(node.name).set(name, iso(FIXTURE_NOW))
       return { name, created: true }
     },
     deleteBucket(realmId: string, sessionId: string, name: string) {
+      const bErr = validateBucketName(name)
+      if (bErr) throw deps.refusal(400, bErr)
       const { node } = sessionOf(realmId, sessionId)
       if (objects.some((o) => o.bucket === name)) {
         throw deps.refusal(409, `Bucket ${name} is not empty. Delete its objects first.`)
@@ -260,6 +264,8 @@ export function createFixtureS3(deps: {
       return { name, deleted: true }
     },
     listObjects(realmId: string, sessionId: string, bucket: string, prefix = "", delimiter = "/"): ApiDataS3ObjectList {
+      const bErr = validateBucketName(bucket)
+      if (bErr) throw deps.refusal(400, bErr)
       sessionOf(realmId, sessionId)
       const prefixSet = new Set<string>()
       const items: ApiDataS3ObjectItem[] = []
@@ -294,6 +300,7 @@ export function createFixtureS3(deps: {
       }
     },
     headObject(realmId: string, sessionId: string, bucket: string, key: string): ApiDataS3ObjectHead {
+      assertValidUploadTarget(deps.refusal, bucket, key)
       sessionOf(realmId, sessionId)
       const o = objects.find((x) => x.bucket === bucket && x.key === key)
       if (!o) throw deps.refusal(404, "Object not found.")
@@ -308,6 +315,7 @@ export function createFixtureS3(deps: {
       }
     },
     putObject(realmId: string, sessionId: string, bucket: string, key: string, size: number, contentType: string): { bucket: string; key: string; etag: string | null } {
+      assertValidUploadTarget(deps.refusal, bucket, key)
       sessionOf(realmId, sessionId)
       const existing = objects.findIndex((x) => x.bucket === bucket && x.key === key)
       const made: StoredObject = {
@@ -324,6 +332,7 @@ export function createFixtureS3(deps: {
       return { bucket: made.bucket, key: made.key, etag: made.etag }
     },
     deleteObject(realmId: string, sessionId: string, bucket: string, key: string) {
+      assertValidUploadTarget(deps.refusal, bucket, key)
       sessionOf(realmId, sessionId)
       const idx = objects.findIndex((x) => x.bucket === bucket && x.key === key)
       if (idx >= 0) objects.splice(idx, 1)

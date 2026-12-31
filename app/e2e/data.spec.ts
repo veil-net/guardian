@@ -2464,6 +2464,10 @@ test("DataPolicyWizard shows realm ID, presets, admin-lockout warning with one-c
     return route.fulfill({ json: { id: "acl-unsorted-default" } })
   })
   await page.goto("/data/buckets?realm=office&tab=policies")
+  // Read-only card list displays effective evaluation order (priority 300 before priority 100).
+  await expect(
+    card.getByRole("list", { name: "Realm default policy rules" }).locator("li"),
+  ).toHaveText([/Deny node anchor1compr/, /Deny any node: admin/])
   await card.getByRole("button", { name: "Edit policy" }).click()
   const pol2 = dialog(page, /Realm default access policy · office/)
   await pol2.getByRole("button", { name: "Next" }).click()

@@ -1158,6 +1158,18 @@ test("fixture storage hints, S3 sessions, and data audit CSV match API parity", 
   expect(api("POST", `/realms/office/data/s3/sessions/${s1.body.sessionId}/buckets/ops-backups/uploads/${upId}/complete`, { parts: [mpPart2.body, mpPart.body] }, ADMIN, "key=mp/test.bin").status).toBe(400)
   expect(api("DELETE", `/realms/office/data/s3/sessions/${s1.body.sessionId}/buckets/ops-backups/uploads/up%2Fbad`, undefined, ADMIN, "key=mp/test.bin").status).toBe(400)
   expect(api("POST", `/realms/office/data/s3/sessions/${s1.body.sessionId}/buckets/ops-backups/uploads/${upId}/complete`, { parts: [mpPart.body, mpPart2.body] }, ADMIN, "key=mp/test.bin").status).toBe(200)
+  // Non-multipart bucket/object handlers validate bucket names and object keys (400 matching live API).
+  for (const [m, p, b, q] of [
+    ["POST", `/realms/office/data/s3/sessions/${s1.body.sessionId}/buckets`, { name: "INVALID" }, ""],
+    ["DELETE", `/realms/office/data/s3/sessions/${s1.body.sessionId}/buckets/bad%2Fbucket`, undefined, ""],
+    ["GET", `/realms/office/data/s3/sessions/${s1.body.sessionId}/buckets/bad%2Fbucket/objects`, undefined, ""],
+    ["GET", `/realms/office/data/s3/sessions/${s1.body.sessionId}/buckets/ops-backups/object/head`, undefined, "key="],
+    ["PUT", `/realms/office/data/s3/sessions/${s1.body.sessionId}/buckets/ops-backups/object`, { size: 1 }, "key=/bad"],
+    ["DELETE", `/realms/office/data/s3/sessions/${s1.body.sessionId}/buckets/ops-backups/object`, undefined, "key=../bad"],
+  ] as const) {
+    const badTarget = api(m, p, b, ADMIN, q)
+    expect(badTarget.status, `${m} ${p}?${q}`).toBe(400)
+  }
   // Malformed percent-encoding on sessionId, bucket, and uploadId returns 400 (never uncaught URIError).
   for (const badPath of [
     `/realms/office/data/s3/sessions/s%E0%A4%A/buckets`,

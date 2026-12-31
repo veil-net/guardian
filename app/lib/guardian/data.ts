@@ -660,6 +660,15 @@ export function realmAnchorPath(
   return out
 }
 
+/** Returns a copy sorted by descending priority, breaking ties with `deny` before `allow`. */
+export function sortDataAclRules(rules: readonly ApiDataAclRule[]): ApiDataAclRule[] {
+  return [...rules].sort((a, b) => {
+    if (a.priority !== b.priority) return b.priority - a.priority
+    if (a.action !== b.action) return a.action === "deny" ? -1 : 1
+    return 0
+  })
+}
+
 /**
  * Returns `true` when a `PolicyDataACL` effectively allows `admin` (bucket
  * create / key wrap / ACL admin) for Guardian's ephemeral S3 bridge connecting
@@ -670,14 +679,6 @@ export function realmAnchorPath(
  * because the ephemeral bridge uses a fresh AnchorID and caller taints are not
  * assumed.
  */
-export function sortDataAclRules(rules: readonly ApiDataAclRule[]): ApiDataAclRule[] {
-  return [...rules].sort((a, b) => {
-    if (a.priority !== b.priority) return b.priority - a.priority
-    if (a.action !== b.action) return a.action === "deny" ? -1 : 1
-    return 0
-  })
-}
-
 export function policyGrantsBridgeAdmin(
   spec: Pick<ApiDataAclSpec, "defaultDeny" | "rules">,
   realmPath: readonly string[]

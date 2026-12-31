@@ -97,6 +97,7 @@ import {
   isIndefiniteFreeze,
   policyGrantsBridgeAdmin,
   realmAnchorPath,
+  sortDataAclRules,
   summarizeDataAclRule,
   type ApiDataAcl,
   type ApiDataBucket,
@@ -547,7 +548,7 @@ function DataBuckets() {
                 />
                 {defaultAcl.spec.rules.length > 0 && (
                   <ul aria-label="Realm default policy rules" className="flex flex-col gap-1 border-t pt-3 font-mono text-xs text-muted-foreground">
-                    {defaultAcl.spec.rules.map((r, i) => (
+                    {sortDataAclRules(defaultAcl.spec.rules).map((r, i) => (
                       <li key={`${r.id}-${i}`} className="flex items-center gap-2">
                         <StatusDot tone={r.action === "allow" ? "ok" : "bad"} />
                         <span>{summarizeDataAclRule(r, realmNameByAnchor, nodeNameByAnchor)}</span>
@@ -1111,7 +1112,7 @@ function BucketSheet({
                     />
                     {acl.spec.rules.length > 0 && (
                       <div className="flex flex-col divide-y border">
-                        {acl.spec.rules.map((r, i) => (
+                        {sortDataAclRules(acl.spec.rules).map((r, i) => (
                           <div key={`${r.id}-${i}`} className="flex flex-wrap items-center justify-between gap-2 px-3 py-2.5 text-xs">
                             <span className="flex items-center gap-2">
                               <StatusDot tone={r.action === "allow" ? "ok" : "bad"} />
