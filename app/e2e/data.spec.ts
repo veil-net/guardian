@@ -2587,7 +2587,7 @@ test("S3ExplorerPanel shows empty state for zero physical buckets and avoids 100
     (r) => r.request().method() === "GET" && r.url().includes("/api/guardian/realms/office/data/s3/sessions/") && r.url().endsWith("/buckets"),
   )
   await page.goto("/data/buckets?realm=office&tab=explorer")
-  await Promise.all([physBucketsLoaded, regBucketsRequested])
+  await Promise.all([settleResponse(page, physBucketsLoaded), regBucketsRequested])
   await expect(page.getByText("Loading S3 buckets")).toBeVisible()
   await expect(page.getByText("No buckets on this node")).toHaveCount(0)
   await expect(page.getByRole("button", { name: "Register bucket" })).toHaveCount(0)
@@ -2634,7 +2634,7 @@ test("S3ExplorerPanel shows empty state for zero physical buckets and avoids 100
     if (route.request().method() === "POST") {
       const body = route.request().postDataJSON() as { name: string }
       const made = {
-        id: "b-new",
+        id: `b-new-${registeredList.length + 1}`,
         realmId: "office",
         name: body.name,
         description: null,
@@ -2689,7 +2689,7 @@ test("S3ExplorerPanel shows empty state for zero physical buckets and avoids 100
   await regUnreg.getByRole("button", { name: "Next" }).click()
   await regUnreg.getByRole("button", { name: "Next" }).click()
   physicalList = physicalList.map((b) =>
-    b.name === "unreg-phys-bkt" ? { ...b, registered: true, bucketId: "b-new" } : b,
+    b.name === "unreg-phys-bkt" ? { ...b, registered: true, bucketId: "b-new-2" } : b,
   )
   await regUnreg.getByRole("button", { name: "Register and publish" }).click()
   const doneUnreg = dialog(page, "unreg-phys-bkt registered")

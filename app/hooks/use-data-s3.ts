@@ -2,7 +2,7 @@
 
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 
-import { dataKeys } from "@/hooks/use-data"
+import { dataKeys, invalidateRealmS3Buckets } from "@/hooks/use-data"
 import { nodeKeys } from "@/hooks/use-nodes"
 import type {
   ApiDataS3BucketItem,
@@ -126,10 +126,7 @@ export function useCreateS3Bucket(realmId: string) {
         })
       ),
     onSuccess: () => {
-      void qc.invalidateQueries({
-        queryKey: ["data-s3", realmId],
-        predicate: (q) => q.queryKey[3] === "buckets",
-      })
+      void invalidateRealmS3Buckets(qc, realmId)
     },
   })
 }

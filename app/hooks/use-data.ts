@@ -127,6 +127,13 @@ export function useDataAudit(
   })
 }
 
+export function invalidateRealmS3Buckets(client: ReturnType<typeof useQueryClient>, realmId: string) {
+  return client.invalidateQueries({
+    queryKey: ["data-s3", realmId],
+    predicate: (q) => q.queryKey[3] === "buckets",
+  })
+}
+
 function invalidateRealmData(client: ReturnType<typeof useQueryClient>, realmId: string) {
   return Promise.all([
     client.invalidateQueries({ queryKey: dataKeys.cluster("all") }),
@@ -134,10 +141,6 @@ function invalidateRealmData(client: ReturnType<typeof useQueryClient>, realmId:
     client.invalidateQueries({ queryKey: dataKeys.buckets(realmId) }),
     client.invalidateQueries({ queryKey: dataKeys.acls(realmId) }),
     client.invalidateQueries({ queryKey: dataKeys.freezes(realmId) }),
-    client.invalidateQueries({
-      queryKey: ["data-s3", realmId],
-      predicate: (q) => q.queryKey[3] === "buckets",
-    }),
     settleRecord(client, realmId),
   ])
 }
@@ -149,7 +152,8 @@ export function useCreateDataBucket(realmId: string) {
       read<ApiDataBucket>(
         await fetch(`${realmBase(realmId)}/buckets`, { method: "POST", ...jsonBody(body) })
       ),
-    onSettled: () => invalidateRealmData(client, realmId),
+    onSettled: () =>
+      Promise.all([invalidateRealmData(client, realmId), invalidateRealmS3Buckets(client, realmId)]),
   })
 }
 
@@ -174,7 +178,8 @@ export function useDeleteDataBucket(realmId: string) {
       read<{ id: string; deleted: true }>(
         await fetch(`${realmBase(realmId)}/buckets/${enc(bucketId)}`, { method: "DELETE" })
       ),
-    onSettled: () => invalidateRealmData(client, realmId),
+    onSettled: () =>
+      Promise.all([invalidateRealmData(client, realmId), invalidateRealmS3Buckets(client, realmId)]),
   })
 }
 

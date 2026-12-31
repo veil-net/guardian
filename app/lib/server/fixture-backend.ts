@@ -2536,17 +2536,20 @@ function createFixtureBackend({ fresh = false }: FixtureStart = {}): FixtureBack
             }
             const nameVal = record.name
             if (typeof nameVal === "string") {
-              const cpLen = [...nameVal].length
-              if (cpLen < 1) errs.push("name must be longer than or equal to 1 characters")
-              else if (cpLen > 63) errs.push("name must be shorter than or equal to 63 characters")
+              const presentationSeqs = nameVal.match(/[^\uFE0F\uFE0E][\uFE0F\uFE0E]/g) ?? []
+              const surrogatePairs = nameVal.match(/[\uD800-\uDBFF][\uDC00-\uDFFF]/g) ?? []
+              const len = nameVal.length - presentationSeqs.length - surrogatePairs.length
+              if (len < 1) errs.push("name must be longer than or equal to 1 characters")
+              else if (len > 63) errs.push("name must be shorter than or equal to 63 characters")
             } else {
-              const len =
-                nameVal && typeof (nameVal as { length?: unknown }).length === "number"
-                  ? (nameVal as { length: number }).length
-                  : undefined
-              if (!nameVal || (len !== undefined && len < 1)) {
+              const rawLen = nameVal ? (nameVal as { length?: unknown }).length : undefined
+              const numLen =
+                typeof rawLen === "symbol" || (rawLen && typeof rawLen === "object" && !Array.isArray(rawLen))
+                  ? Number.NaN
+                  : Number(rawLen)
+              if (!nameVal || numLen < 1) {
                 errs.push("name must be longer than or equal to 1 characters")
-              } else if (len !== undefined && len > 63) {
+              } else if (numLen > 63) {
                 errs.push("name must be shorter than or equal to 63 characters")
               } else {
                 errs.push("name must be longer than or equal to 1 and shorter than or equal to 63 characters")
