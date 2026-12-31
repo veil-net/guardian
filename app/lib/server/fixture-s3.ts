@@ -4,16 +4,37 @@
  */
 import { randomBytes } from "node:crypto"
 import type { ApiNode } from "@/lib/guardian/api-types"
-import type {
-  ApiDataBucket,
-  ApiDataS3BucketItem,
-  ApiDataS3CredentialsView,
-  ApiDataS3ObjectHead,
-  ApiDataS3ObjectItem,
-  ApiDataS3ObjectList,
-  ApiDataS3Session,
+import {
+  validateBucketName,
+  validateKeyPrefix,
+  type ApiDataBucket,
+  type ApiDataS3BucketItem,
+  type ApiDataS3CredentialsView,
+  type ApiDataS3ObjectHead,
+  type ApiDataS3ObjectItem,
+  type ApiDataS3ObjectList,
+  type ApiDataS3Session,
 } from "@/lib/guardian/data"
 import { FIXTURE_NOW } from "@/lib/guardian/format"
+
+const UPLOAD_ID_RE = /^[\x21-\x2e\x30-\x7e]{1,256}$/
+const MAX_MULTIPART_PARTS = 10_000
+
+function assertValidUploadTarget(
+  refusal: (status: number, message: string) => Error,
+  bucket: string,
+  key: string,
+  uploadId?: string
+): void {
+  const bErr = validateBucketName(bucket)
+  if (bErr) throw refusal(400, bErr)
+  if (!key) throw refusal(400, "key must not be empty.")
+  const kErr = validateKeyPrefix(key)
+  if (kErr) throw refusal(400, kErr)
+  if (uploadId !== undefined && (!UPLOAD_ID_RE.test(uploadId) || uploadId === "." || uploadId === "..")) {
+    throw refusal(400, "Invalid multipart uploadId.")
+  }
+}
 
 const HOUR = 3_600_000
 
@@ -204,6 +225,9 @@ export function createFixtureS3(deps: {
     closeSession(realmId: string, sessionId: string): { sessionId: string; closed: true } {
       sessionOf(realmId, sessionId)
       sessions.delete(sessionId)
+      for (const [upId, up] of multipartUploads.entries()) {
+        if (up.sessionId === sessionId) multipartUploads.delete(upId)
+      }
       return { sessionId, closed: true }
     },
     listBuckets(realmId: string, sessionId: string): ApiDataS3BucketItem[] {
@@ -312,15 +336,20 @@ export function createFixtureS3(deps: {
       key: string,
       contentType: string
     ): { bucket: string; key: string; uploadId: string } {
+      assertValidUploadTarget(deps.refusal, bucket, key)
       sessionOf(realmId, sessionId)
-      if (!key) throw deps.refusal(400, "key must not be empty.")
+      const trimmedCt = (contentType || "application/octet-stream").trim()
+      // eslint-disable-next-line no-control-regex
+      if (Buffer.byteLength(trimmedCt, "utf8") > 256 || /[\x00-\x1f\x7f]/.test(trimmedCt)) {
+        throw deps.refusal(400, "Invalid Content-Type header.")
+      }
       const uploadId = `mp-${randomBytes(8).toString("hex")}`
       multipartUploads.set(uploadId, {
         realmId,
         sessionId,
         bucket,
         key,
-        contentType: contentType || "application/octet-stream",
+        contentType: trimmedCt || "application/octet-stream",
         parts: new Map(),
       })
       return { bucket, key, uploadId }
@@ -334,12 +363,13 @@ export function createFixtureS3(deps: {
       partNumberRaw: string,
       size: number
     ): { partNumber: number; etag: string } {
+      assertValidUploadTarget(deps.refusal, bucket, key, uploadId)
       sessionOf(realmId, sessionId)
       if (!/^\d+$/.test(partNumberRaw)) {
         throw deps.refusal(400, "partNumber must be an integer 1..10000.")
       }
       const partNumber = Number.parseInt(partNumberRaw, 10)
-      if (partNumber < 1 || partNumber > 10_000) {
+      if (partNumber < 1 || partNumber > MAX_MULTIPART_PARTS) {
         throw deps.refusal(400, "partNumber must be an integer 1..10000.")
       }
       const upload = multipartUploads.get(uploadId)
@@ -364,6 +394,7 @@ export function createFixtureS3(deps: {
       uploadId: string,
       parts: { partNumber: number; etag: string }[]
     ): { bucket: string; key: string; etag: string | null } {
+      assertValidUploadTarget(deps.refusal, bucket, key, uploadId)
       sessionOf(realmId, sessionId)
       const upload = multipartUploads.get(uploadId)
       if (
@@ -375,13 +406,13 @@ export function createFixtureS3(deps: {
       ) {
         throw deps.refusal(404, "NoSuchUpload: multipart upload not found.")
       }
-      if (!Array.isArray(parts) || parts.length === 0) {
+      if (!Array.isArray(parts) || parts.length === 0 || parts.length > MAX_MULTIPART_PARTS) {
         throw deps.refusal(400, "multipart completion must list 1..10000 parts.")
       }
       let prev = 0
       let totalSize = 0
       for (const p of parts) {
-        if (!Number.isInteger(p.partNumber) || p.partNumber <= prev || p.partNumber > 10_000) {
+        if (!Number.isInteger(p.partNumber) || p.partNumber <= prev || p.partNumber > MAX_MULTIPART_PARTS) {
           throw deps.refusal(400, "parts must be listed in strictly ascending partNumber order.")
         }
         prev = p.partNumber
@@ -417,6 +448,7 @@ export function createFixtureS3(deps: {
       key: string,
       uploadId: string
     ): { bucket: string; key: string; uploadId: string; aborted: true } {
+      assertValidUploadTarget(deps.refusal, bucket, key, uploadId)
       sessionOf(realmId, sessionId)
       const upload = multipartUploads.get(uploadId)
       if (

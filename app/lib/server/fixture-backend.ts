@@ -2553,10 +2553,10 @@ function createFixtureBackend({ fresh = false }: FixtureStart = {}): FixtureBack
                 typeof payload.contentType === "string" && payload.contentType.trim()
                   ? payload.contentType.trim()
                   : "application/octet-stream"
-              return s3Api.createMultipartUpload(id, sessionId, bucket, key, ct)
+              return new Answer(201, s3Api.createMultipartUpload(id, sessionId, bucket, key, ct))
             }
             if (parts[8] === "uploads" && parts[9]) {
-              const uploadId = decodeURIComponent(parts[9])
+              const uploadId = parts[9]
               const key = query.get("key") ?? ""
               if (parts[10] === "parts" && parts[11] && !parts[12] && method === "PUT") {
                 const meta =

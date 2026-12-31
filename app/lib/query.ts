@@ -23,17 +23,20 @@ class ApiError extends Error {
  */
 async function read<T>(response: Response): Promise<T> {
   if (response.ok) return response.status === 204 ? (undefined as T) : ((await response.json()) as T)
-  let message = response.statusText || `The API answered ${response.status}.`
+  const upstreamRaw = response.headers.get("X-Guardian-Upstream-Status")
+  const effectiveStatus =
+    upstreamRaw === "502" || upstreamRaw === "504" ? Number(upstreamRaw) : response.status
+  let message = response.statusText || `The API answered ${effectiveStatus}.`
   try {
     const body = (await response.json()) as { message?: unknown }
     if (typeof body.message === "string") message = body.message
     else if (Array.isArray(body.message)) message = body.message.join("; ")
   } catch {
-    if (response.status === 502 || response.status === 503 || response.status === 504) {
-      message = `The upstream gateway returned HTTP ${response.status} (no JSON error body). Try again in a moment.`
+    if (effectiveStatus === 502 || effectiveStatus === 503 || effectiveStatus === 504) {
+      message = `The upstream gateway returned HTTP ${effectiveStatus} (no JSON error body). Try again in a moment.`
     }
   }
-  throw new ApiError(response.status, message)
+  throw new ApiError(effectiveStatus, message)
 }
 
 /** The JSON body and header a mutation sends. */

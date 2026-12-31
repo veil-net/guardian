@@ -17,6 +17,7 @@ import { RequireCredential } from "@/components/console/first-run"
 import { RequireCapability } from "@/components/console/section-disabled"
 import { InfoTip } from "@/components/console/info-tip"
 import {
+  Callout,
   dataPanel,
   dataPanelBody,
   Loading,
@@ -269,25 +270,6 @@ function Telemetry() {
         <LargestFlows realmId={realmId} realmName={realmName} window={params.window} top={params.top} onTop={(top) => set({ top })} />
       )}
     </Page>
-  )
-}
-
-/** A state that stops part of the page, said above it: its level's tint and mark, its words in the page's colour. */
-function Callout({ tone, title, children }: { tone: "bad" | "warn"; title: string; children: React.ReactNode }) {
-  return (
-    <div
-      role="alert"
-      className={cn(
-        "flex gap-2.5 px-4 py-3 text-sm",
-        tone === "bad" ? "bg-destructive/12 dark:bg-destructive/26" : "bg-destructive/10 dark:bg-destructive/13"
-      )}
-    >
-      <StatusDot tone={tone} className="mt-1.5 size-2" />
-      <span className="flex flex-col gap-0.5">
-        <b className="font-semibold">{title}</b>
-        <span className="text-foreground/80">{children}</span>
-      </span>
-    </div>
   )
 }
 

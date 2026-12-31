@@ -27,11 +27,12 @@ import { Input } from "@/components/ui/input"
 import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { ChoiceList } from "@/components/console/choice-list"
-import { CopyCodeBlock } from "@/components/console/views/data-shared"
+import { CopyCodeBlock, dataRealmLabelWithAnchor } from "@/components/console/views/data-shared"
 import { ConsequenceList } from "@/components/console/consequence-list"
 import { FormField, problemOf, ProblemText, type FieldProblem } from "@/components/console/form-field"
 import { LabelWithInfo } from "@/components/console/info-tip"
 import {
+  Callout,
   softBadge,
   StatusDot,
 } from "@/components/console/primitives"
@@ -42,7 +43,6 @@ import {
   useCreateDataBucket,
   useCreateDataFreeze,
   useDeleteDataAcl,
-  useDeleteDataFreeze,
   useSimulateDataAcl,
   useUpdateDataAcl,
   useUpdateDataBucket,
@@ -56,6 +56,7 @@ import {
   DATA_OPS,
   erasureProfileForNodes,
   policyGrantsBridgeAdmin,
+  realmAnchorPath,
   validateBucketName,
   validateKeyPrefix,
   type ApiDataAcl,
@@ -73,10 +74,14 @@ import { toneBadge } from "@/lib/guardian/tone"
 type BucketPreset = "realm-rw" | "read-only" | "compartment" | "canary" | "inherit"
 type PolicyPreset = "full" | "rw" | "ro" | "custom"
 
+const FULL_OPS: ApiDataOpKind[] = ["get", "put", "list", "delete", "admin"]
+const RW_OPS: ApiDataOpKind[] = ["get", "put", "list"]
+const RO_OPS: ApiDataOpKind[] = ["get", "list"]
+
 const BUCKET_PRESET_DEFAULT_OPS: Record<Exclude<BucketPreset, "inherit" | "canary">, ApiDataOpKind[]> = {
-  "realm-rw": ["get", "put", "list", "delete", "admin"],
-  "read-only": ["get", "list"],
-  compartment: ["get", "put", "list", "delete", "admin"],
+  "realm-rw": FULL_OPS,
+  "read-only": RO_OPS,
+  compartment: FULL_OPS,
 }
 
 function makePolicyPresetRules(preset: PolicyPreset, realmAnchorId: string): ApiDataAclRule[] {
@@ -88,7 +93,7 @@ function makePolicyPresetRules(preset: PolicyPreset, realmAnchorId: string): Api
           action: "allow",
           peerKind: "realm",
           realmId: realmAnchorId,
-          ops: ["get", "put", "list", "delete", "admin"],
+          ops: [...FULL_OPS],
           priority: 100,
         },
       ]
@@ -99,7 +104,7 @@ function makePolicyPresetRules(preset: PolicyPreset, realmAnchorId: string): Api
           action: "allow",
           peerKind: "realm",
           realmId: realmAnchorId,
-          ops: ["get", "put", "list"],
+          ops: [...RW_OPS],
           priority: 100,
         },
       ]
@@ -110,18 +115,13 @@ function makePolicyPresetRules(preset: PolicyPreset, realmAnchorId: string): Api
           action: "allow",
           peerKind: "realm",
           realmId: realmAnchorId,
-          ops: ["get", "list"],
+          ops: [...RO_OPS],
           priority: 100,
         },
       ]
     case "custom":
       return []
   }
-}
-
-function formatRealmDisplay(realm: { name: string; anchorRealmId?: string } | undefined, fallback: string): string {
-  if (!realm) return fallback
-  return realm.anchorRealmId ? `${realm.name} (${short(realm.anchorRealmId)})` : realm.name
 }
 
 const THROUGHPUT_PRESETS = [
@@ -192,7 +192,7 @@ function presetToSpec(opts: {
             peerKind: "realm",
             realmId: opts.realmAnchorId,
             ...(opts.prefix ? { keyPrefix: opts.prefix } : {}),
-            ops: opts.ops.length > 0 ? opts.ops : ["get", "put", "list", "delete", "admin"],
+            ops: opts.ops,
             priority: 100,
           },
         ],
@@ -219,7 +219,7 @@ function presetToSpec(opts: {
             action: "allow",
             peerKind: "realm",
             realmId: opts.realmAnchorId,
-            ops: opts.ops.length > 0 ? opts.ops : ["get", "list"],
+            ops: opts.ops,
             priority: 100,
           },
         ],
@@ -235,7 +235,7 @@ function presetToSpec(opts: {
             peerKind: "taint",
             taint: opts.compartment || "restricted",
             ...(opts.prefix ? { keyPrefix: opts.prefix } : {}),
-            ops: opts.ops.length > 0 ? opts.ops : ["get", "put", "list", "delete", "admin"],
+            ops: opts.ops,
             priority: 150,
           },
         ],
@@ -275,7 +275,8 @@ export function RegisterBucketWizard({
 }) {
   const g = useConsole()
   const realm = g.realms.find((r) => r.id === realmId)
-  const realmDisplay = formatRealmDisplay(realm, realmId)
+  const realmDisplay = dataRealmLabelWithAnchor(g.realms, g.realmLabel, realmId)
+  const realmPath = realmAnchorPath(g.realms, realmId)
   const realmNodes = g.nodes.filter((n) => n.realm === realmId && n.status === "active" && !n.observer)
   const createBucket = useCreateDataBucket(realmId)
   const updateBucket = useUpdateDataBucket(realmId)
@@ -283,7 +284,6 @@ export function RegisterBucketWizard({
   const updateAcl = useUpdateDataAcl(realmId)
   const deleteAcl = useDeleteDataAcl(realmId)
   const createFreeze = useCreateDataFreeze(realmId)
-  const deleteFreeze = useDeleteDataFreeze(realmId)
   const openS3 = useOpenS3Session(realmId)
   const createS3Bucket = useCreateS3Bucket(realmId)
   const closeS3 = useCloseS3Session(realmId)
@@ -307,10 +307,22 @@ export function RegisterBucketWizard({
   const [error, setError] = React.useState("")
   const [registeredBucket, setRegisteredBucket] = React.useState<ApiDataBucket | null>(null)
   const [publishedAcl, setPublishedAcl] = React.useState<{ id: string; bucket: string; key: string } | null>(null)
-  const [appliedFreeze, setAppliedFreeze] = React.useState<{ id: string; bucket: string } | null>(null)
   const [createdBucket, setCreatedBucket] = React.useState<ApiDataBucket | null>(null)
-  const [physicalCreated, setPhysicalCreated] = React.useState(false)
   const [physicalCreatedFor, setPhysicalCreatedFor] = React.useState<string | null>(null)
+  const physicalCreated = Boolean(createdBucket && physicalCreatedFor === createdBucket.name)
+  const draftPresetSpec = presetToSpec({
+    bucket: name.trim(),
+    preset,
+    ops: presetOps,
+    realmAnchorId: realm?.anchorRealmId ?? "",
+    writerNodeAnchor: writerNode,
+    compartment: compartment.trim(),
+    prefix: prefix.trim(),
+  })
+  const showBucketAdminWarning =
+    Boolean(draftPresetSpec) &&
+    preset !== "canary" &&
+    !policyGrantsBridgeAdmin(draftPresetSpec!, realmPath)
 
   const pending =
     createBucket.isPending ||
@@ -319,7 +331,6 @@ export function RegisterBucketWizard({
     updateAcl.isPending ||
     deleteAcl.isPending ||
     createFreeze.isPending ||
-    deleteFreeze.isPending ||
     openS3.isPending ||
     createS3Bucket.isPending ||
     closeS3.isPending
@@ -388,7 +399,6 @@ export function RegisterBucketWizard({
         const sess = await openS3.mutateAsync({ nodeId: savedKeyNode.id })
         try {
           await createS3Bucket.mutateAsync({ sessionId: sess.sessionId, name: bucketName })
-          setPhysicalCreated(true)
           setPhysicalCreatedFor(bucketName)
         } finally {
           await closeS3.mutateAsync(sess.sessionId).catch(() => undefined)
@@ -423,17 +433,13 @@ export function RegisterBucketWizard({
         await deleteAcl.mutateAsync(publishedAcl.id)
         setPublishedAcl(null)
       }
-      if (initialWorm && appliedFreeze?.bucket !== bucketName) {
-        const freeze = await createFreeze.mutateAsync({
+      if (initialWorm) {
+        await createFreeze.mutateAsync({
           bucket: bucketName,
           suspect: "",
           reason: "Initial WORM retention hold enabled at registration",
           notAfter: null,
         })
-        setAppliedFreeze({ id: freeze.id, bucket: bucketName })
-      } else if (!initialWorm && appliedFreeze?.bucket === bucketName) {
-        await deleteFreeze.mutateAsync(appliedFreeze.id)
-        setAppliedFreeze(null)
       }
       g.flash(`Registered ${created.name}`)
       setCreatedBucket(created)
@@ -725,13 +731,10 @@ export function RegisterBucketWizard({
                   {problemOf(problem, "rb-ops") && (
                     <ProblemText>{problemOf(problem, "rb-ops")}</ProblemText>
                   )}
-                  {preset !== "read-only" && !presetOps.includes("admin") && (
-                    <div className="flex items-start gap-2 border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs">
-                      <StatusDot tone="warn" className="mt-1.5 shrink-0" />
-                      <span>
-                        No realm-wide <code className="font-mono">admin</code> grant: Guardian&apos;s ephemeral S3 bridge uses a fresh realm AnchorID and will get <code className="font-mono">403 AccessDenied</code> for bucket administration or key wrap.
-                      </span>
-                    </div>
+                  {showBucketAdminWarning && (
+                    <Callout tone="warn" className="text-xs">
+                      No realm-wide <code className="font-mono">admin</code> grant: a specific node <code className="font-mono">id</code> rule does not cover Guardian&apos;s ephemeral S3 bridge AnchorID, which may get <code className="font-mono">403 AccessDenied</code> for bucket administration or key wrap.
+                    </Callout>
                   )}
                 </Field>
               )}
@@ -845,7 +848,8 @@ export function DataPolicyWizard({
 }) {
   const g = useConsole()
   const realm = g.realms.find((r) => r.id === realmId)
-  const realmDisplay = formatRealmDisplay(realm, realmId)
+  const realmDisplay = dataRealmLabelWithAnchor(g.realms, g.realmLabel, realmId)
+  const realmPath = realmAnchorPath(g.realms, realmId)
   const realmNodes = g.nodes.filter((n) => n.realm === realmId && n.status === "active" && !n.observer)
   const create = useCreateDataAcl(realmId)
   const update = useUpdateDataAcl(realmId)
@@ -855,7 +859,7 @@ export function DataPolicyWizard({
   const isOwn = Boolean(existing && existing.bucket === bucketName)
   const isDefault = bucketName === ""
 
-  const [policyPreset, setPolicyPreset] = React.useState<PolicyPreset>("full")
+  const [policyPreset, setPolicyPreset] = React.useState<PolicyPreset | "">(existing ? "" : "full")
   const [defaultDeny, setDefaultDeny] = React.useState(existing?.spec.defaultDeny ?? true)
   const [expiry, setExpiry] = React.useState("none")
   const [rules, setRules] = React.useState<ApiDataAclRule[]>(
@@ -907,6 +911,7 @@ export function DataPolicyWizard({
   const moveRule = (index: number, delta: number) => {
     const target = index + delta
     if (target < 0 || target >= rules.length) return
+    setPolicyPreset("")
     setRules((prev) => {
       const next = [...prev]
       const [item] = next.splice(index, 1)
@@ -916,10 +921,12 @@ export function DataPolicyWizard({
   }
 
   const updateRule = (idx: number, patch: Partial<ApiDataAclRule>) => {
+    setPolicyPreset("")
     setRules((prev) => prev.map((r, i) => (i === idx ? { ...r, ...patch } : r)))
   }
 
   const addRule = () => {
+    setPolicyPreset("")
     setRules((prev) => [
       ...prev,
       {
@@ -933,43 +940,49 @@ export function DataPolicyWizard({
     ])
   }
 
-  const hasBridgeAdmin = policyGrantsBridgeAdmin({ defaultDeny, rules })
+  const draftSpecForCheck = buildSpec()
+  const hasBridgeAdmin = policyGrantsBridgeAdmin(draftSpecForCheck, realmPath)
   const grantRealmAdmin = () => {
     const realmAnchor = realm?.anchorRealmId ?? ""
+    if (!realmAnchor) {
+      setError("Current realm has no anchorRealmId; cannot add a realm admin rule.")
+      return
+    }
+    setPolicyPreset("")
     setRules((prev) => {
-      const idx = prev.findIndex(
-        (r) => r.action === "allow" && r.peerKind === "realm" && r.realmId === realmAnchor && !r.keyPrefix
-      )
-      if (idx >= 0) {
-        return prev.map((r, i) =>
-          i === idx ? { ...r, ops: [...new Set([...r.ops, "admin"])] as ApiDataOpKind[] } : r
-        )
+      const ids = new Set(prev.map((r) => r.id))
+      let newId = "realm-admin"
+      for (let n = 2; ids.has(newId); n += 1) newId = `realm-admin-${n}`
+      const nextRule: ApiDataAclRule = {
+        id: newId,
+        action: "allow",
+        peerKind: "realm",
+        realmId: realmAnchor,
+        ops: ["admin"],
+        priority: (prev.length + 1) * 100,
       }
-      return [
-        ...prev,
-        {
-          id: "realm-admin",
-          action: "allow",
-          peerKind: "realm",
-          realmId: realmAnchor,
-          ops: ["admin"],
-          priority: 100,
-        },
-      ]
+      // Place at index 0 (highest priority in buildSpec) so it overrides any lower-priority deny.
+      return [nextRule, ...prev]
     })
   }
   const bridgeAdminWarning = !hasBridgeAdmin ? (
-    <div className="flex flex-wrap items-center justify-between gap-2 border border-amber-500/40 bg-amber-500/10 px-3 py-2.5 text-xs">
-      <div className="flex min-w-0 items-start gap-2">
-        <StatusDot tone="warn" className="mt-1.5 shrink-0" />
-        <span>
-          <b className="font-semibold">Admin lockout risk:</b> default deny is active with no realm-wide <code className="font-mono">admin</code> allow rule. A specific node <code className="font-mono">id</code> rule does not cover Guardian&apos;s ephemeral S3 bridge AnchorID.
-        </span>
-      </div>
-      <Button type="button" variant="outline" size="xs" onClick={grantRealmAdmin}>
-        Allow admin for {realm?.name ?? "realm"}
-      </Button>
-    </div>
+    <Callout
+      tone="warn"
+      className="text-xs"
+      action={
+        <Button
+          type="button"
+          variant="outline"
+          size="xs"
+          disabled={!realm?.anchorRealmId}
+          onClick={grantRealmAdmin}
+        >
+          Allow admin for {realm?.name ?? "realm"}
+        </Button>
+      }
+    >
+      <b className="font-semibold">Admin lockout risk:</b> no effective realm-wide <code className="font-mono">admin</code> allow rule covers {realm?.name ?? "this realm"}. A specific node <code className="font-mono">id</code> rule does not cover Guardian&apos;s ephemeral S3 bridge AnchorID.
+    </Callout>
   ) : null
 
   const check = (at: number): string | null => {
@@ -991,12 +1004,12 @@ export function DataPolicyWizard({
 
   const runDraftSim = () => {
     const callerNode = g.nodes.find((n) => n.anchor === simCaller.trim())
-    const callerRealmAnchor = callerNode ? (g.realms.find((r) => r.id === callerNode.realm)?.anchorRealmId ?? "") : ""
+    const callerRealmPath = realmAnchorPath(g.realms, callerNode?.realm)
     simulate.mutate(
       {
         bucket: bucketName || "sample-bucket",
         callerAnchorId: simCaller.trim(),
-        callerRealmPath: callerRealmAnchor ? [callerRealmAnchor] : [],
+        callerRealmPath,
         callerTaints: simTaints.split(",").map((s) => s.trim()).filter(Boolean),
         op: simOp,
         key: simKey.trim(),
@@ -1093,7 +1106,10 @@ export function DataPolicyWizard({
                 name="dp-posture"
                 legend="Unmatched request posture"
                 value={defaultDeny ? "deny" : "allow"}
-                onChange={(v) => setDefaultDeny(v === "deny")}
+                onChange={(v) => {
+                  setPolicyPreset("")
+                  setDefaultDeny(v === "deny")
+                }}
                 choices={[
                   {
                     value: "deny",
@@ -1195,7 +1211,10 @@ export function DataPolicyWizard({
                                   variant="ghost"
                                   size="icon-xs"
                                   aria-label={`Remove rule ${idx + 1}`}
-                                  onClick={() => setRules((prev) => prev.filter((_, i) => i !== idx))}
+                                  onClick={() => {
+                                    setPolicyPreset("")
+                                    setRules((prev) => prev.filter((_, i) => i !== idx))
+                                  }}
                                 />
                               }
                             >

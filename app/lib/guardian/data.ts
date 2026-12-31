@@ -639,23 +639,57 @@ export function dataAuditCsvHref(realmId: string | "all", filters: DataAuditFilt
 }
 
 /**
- * Returns `true` when a `PolicyDataACL` allows `admin` (bucket create / key
- * wrap / ACL admin) for callers matching a realm, compartment taint, or any
- * node — without a key prefix restriction. Rules granting `admin` only to a
- * specific node `id` return `false` because Guardian's ephemeral S3 bridge
- * connects under a fresh realm credential AnchorID.
+ * Walks realm ancestry from `realmId` up to the root realm (`depth === 0`),
+ * returning the ordered array of non-empty `anchorRealmId` values matching
+ * `anchor`'s `callerRealmPath` semantics.
+ */
+export function realmAnchorPath(
+  realms: readonly { id: string; parent: string | null; anchorRealmId?: string }[],
+  realmId: string | null | undefined
+): string[] {
+  const out: string[] = []
+  const seen = new Set<string>()
+  let curId = realmId ?? null
+  while (curId && !seen.has(curId)) {
+    seen.add(curId)
+    const r = realms.find((x) => x.id === curId)
+    if (!r) break
+    if (r.anchorRealmId) out.push(r.anchorRealmId)
+    curId = r.parent
+  }
+  return out
+}
+
+/**
+ * Returns `true` when a `PolicyDataACL` effectively allows `admin` (bucket
+ * create / key wrap / ACL admin) for Guardian's ephemeral S3 bridge connecting
+ * under a fresh realm credential carrying `realmPath` (descending priority,
+ * `deny` beats `allow` on ties, matching `anchor/cmd/anchord/internal/datanode/auth.go`).
+ *
+ * Rules matching only a specific node `id` or an unknown `taint` are ignored
+ * because the ephemeral bridge uses a fresh AnchorID and caller taints are not
+ * assumed.
  */
 export function policyGrantsBridgeAdmin(
-  spec: Pick<ApiDataAclSpec, "defaultDeny" | "rules">
+  spec: Pick<ApiDataAclSpec, "defaultDeny" | "rules">,
+  realmPath: readonly string[]
 ): boolean {
-  if (!spec.defaultDeny) return true
-  return spec.rules.some(
-    (r) =>
-      r.action === "allow" &&
-      !r.keyPrefix &&
-      r.ops.includes("admin") &&
-      (r.peerKind === "realm" || r.peerKind === "taint" || r.peerKind === "any")
-  )
+  const pathSet = new Set(realmPath.filter(Boolean))
+  const ordered = [...spec.rules].sort((a, b) => {
+    if (a.priority !== b.priority) return b.priority - a.priority
+    if (a.action !== b.action) return a.action === "deny" ? -1 : 1
+    return 0
+  })
+  for (const r of ordered) {
+    if (r.keyPrefix) continue
+    if (!r.ops.includes("admin")) continue
+    const matchesBridge =
+      r.peerKind === "any" ||
+      (r.peerKind === "realm" && Boolean(r.realmId) && pathSet.has(r.realmId!))
+    if (!matchesBridge) continue
+    return r.action === "allow"
+  }
+  return !spec.defaultDeny
 }
 
 /** Concise one-line human-readable summary of a single `PolicyDataACL` rule. */
@@ -678,7 +712,7 @@ export function summarizeDataAclRule(
       break
     }
     case "taint":
-      subject = `taint ${rule.taint || "—"}`
+      subject = rule.taint ? `taint ${rule.taint}` : "Compartment (redacted)"
       break
     case "any":
       subject = "any node"

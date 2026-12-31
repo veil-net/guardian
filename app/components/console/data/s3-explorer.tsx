@@ -124,6 +124,7 @@ export function S3ExplorerPanel({
   const mountedRef = React.useRef(true)
   const activeNodeIdRef = React.useRef("")
   const sessionRef = React.useRef<ApiDataS3Session | null>(null)
+  const uploadAbortRef = React.useRef<AbortController | null>(null)
   const fileRef = React.useRef<HTMLInputElement>(null)
 
   const selectedNode =
@@ -159,6 +160,8 @@ export function S3ExplorerPanel({
     mountedRef.current = true
     return () => {
       mountedRef.current = false
+      uploadAbortRef.current?.abort()
+      uploadAbortRef.current = null
       const current = sessionRef.current
       if (current) {
         sessionRef.current = null
@@ -271,6 +274,9 @@ export function S3ExplorerPanel({
   function handleDisconnect() {
     if (!activeSession || sessionRef.current?.sessionId !== activeSession.sessionId) return
     const id = activeSession.sessionId
+    uploadAbortRef.current?.abort()
+    uploadAbortRef.current = null
+    setUploadPercent(null)
     openSeqRef.current += 1
     sessionRef.current = null
     setSession(null)
@@ -287,19 +293,33 @@ export function S3ExplorerPanel({
     e.target.value = ""
     if (!file || !activeBucket) return
     const key = `${prefix}${file.name}`
-    setUploadPercent(0)
+    uploadAbortRef.current?.abort()
+    const controller = new AbortController()
+    uploadAbortRef.current = controller
+    setUploadPercent(file.size > 0 ? 0 : null)
     putObject.mutate(
       {
         key,
         file,
+        signal: controller.signal,
         onProgress: ({ loaded, total }) => {
-          setUploadPercent(total > 0 ? Math.min(100, Math.round((loaded / total) * 100)) : 100)
+          if (controller.signal.aborted) return
+          setUploadPercent(total > 0 ? Math.min(100, Math.round((loaded / total) * 100)) : null)
         },
       },
       {
-        onSuccess: () => g.flash(`Uploaded ${key}`),
-        onError: (err) => g.flash(err.message),
-        onSettled: () => setUploadPercent(null),
+        onSuccess: () => {
+          if (!controller.signal.aborted) g.flash(`Uploaded ${key}`)
+        },
+        onError: (err) => {
+          if (!controller.signal.aborted) g.flash(err.message)
+        },
+        onSettled: () => {
+          if (uploadAbortRef.current === controller) {
+            uploadAbortRef.current = null
+            setUploadPercent(null)
+          }
+        },
       }
     )
   }
@@ -328,6 +348,9 @@ export function S3ExplorerPanel({
               size="sm"
               value={selectedNode?.id ?? ""}
               onChange={(e) => {
+                uploadAbortRef.current?.abort()
+                uploadAbortRef.current = null
+                setUploadPercent(null)
                 openSeqRef.current += 1
                 const prev = sessionRef.current
                 sessionRef.current = null
@@ -589,10 +612,18 @@ export function S3ExplorerPanel({
                   <ReadError
                     title="Could not read bucket contents"
                     error={bucketsQuery.error ?? objectsQuery.error}
-                    retry={objectsQuery}
+                    retry={bucketsQuery.error ? bucketsQuery : objectsQuery}
                   />
                 </div>
-              ) : bucketsQuery.isPending || objectsQuery.isPending ? (
+              ) : bucketsQuery.isPending ? (
+                <div className="p-6">
+                  <Loading label="Loading S3 buckets" />
+                </div>
+              ) : physicalBuckets.length === 0 ? (
+                <EmptyState title="No buckets on this node">
+                  Create a bucket from the Bucket sync bar above or register a bucket to start storing objects.
+                </EmptyState>
+              ) : objectsQuery.isPending ? (
                 <div className="p-6">
                   <Loading label="Loading S3 objects" />
                 </div>

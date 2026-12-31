@@ -1,7 +1,6 @@
 import { expect, test } from "@playwright/test"
 
-import { dataS3DownloadHref } from "@/hooks/use-data-s3"
-import { jsonBody, read } from "@/lib/query"
+import { dataS3DownloadHref, uploadS3Object, type S3UploadProgress } from "@/hooks/use-data-s3"
 import { proxyErrorResponseStatus } from "@/lib/server/api"
 import {
   cliS3Export,
@@ -10,10 +9,12 @@ import {
   dataAuditCsvHref,
   erasureProfileForNodes,
   policyGrantsBridgeAdmin,
+  realmAnchorPath,
   resolveS3Endpoint,
   S3_CREDENTIALS_PATH,
   summarizeDataAclRule,
 } from "@/lib/guardian/data"
+import { isServiceUnavailable, jsonBody, read } from "@/lib/query"
 import { overlayIpv6FromRealmAndAnchor } from "@/lib/server/overlay-ipv6"
 
 // Pure helpers, not a screen: run once on desktop project.
@@ -180,42 +181,114 @@ test("read() surfaces clean gateway error for non-JSON 502/503/504 HTML bodies a
     upstreamStatus: "502",
   })
   expect(proxyErrorResponseStatus(502, "text/html")).toEqual({ status: 502 })
+  expect(proxyErrorResponseStatus(502, null)).toEqual({ status: 502 })
+  expect(proxyErrorResponseStatus(504, "application/json")).toEqual({
+    status: 503,
+    upstreamStatus: "504",
+  })
   expect(proxyErrorResponseStatus(500, "application/json")).toEqual({ status: 500 })
+
+  // read() restores ApiError.status from X-Guardian-Upstream-Status so isServiceUnavailable stays false.
+  const remapped502 = new Response(JSON.stringify({ message: "Bridge dial failed" }), {
+    status: 503,
+    headers: { "content-type": "application/json", "X-Guardian-Upstream-Status": "502" },
+  })
+  try {
+    await read(remapped502)
+    throw new Error("expected read() to throw")
+  } catch (err) {
+    expect(err).toMatchObject({ status: 502, message: "Bridge dial failed" })
+    expect(isServiceUnavailable(err)).toBe(false)
+  }
+
+  const real503 = new Response(JSON.stringify({ message: "Prometheus down" }), {
+    status: 503,
+    headers: { "content-type": "application/json" },
+  })
+  try {
+    await read(real503)
+    throw new Error("expected read() to throw")
+  } catch (err) {
+    expect(isServiceUnavailable(err)).toBe(true)
+  }
 })
 
-test("policyGrantsBridgeAdmin detects realm-admin lockouts and summarizeDataAclRule formats subjects", () => {
-  expect(policyGrantsBridgeAdmin({ defaultDeny: false, rules: [] })).toBe(true)
-  expect(policyGrantsBridgeAdmin({ defaultDeny: true, rules: [] })).toBe(false)
+test("policyGrantsBridgeAdmin handles realmPath, deny overrides, and taint/id exclusions; realmAnchorPath walks ancestors; summarizeDataAclRule formats redacted taints", () => {
+  const realms = [
+    { id: "root", parent: null, anchorRealmId: "realm1root" },
+    { id: "office", parent: "root", anchorRealmId: "realm1office" },
+    { id: "field", parent: "root", anchorRealmId: "realm1field" },
+  ]
+  const officePath = realmAnchorPath(realms, "office")
+  expect(officePath).toEqual(["realm1office", "realm1root"])
+
+  expect(policyGrantsBridgeAdmin({ defaultDeny: false, rules: [] }, officePath)).toBe(true)
   expect(
-    policyGrantsBridgeAdmin({
-      defaultDeny: true,
-      rules: [
-        { id: "r1", action: "allow", peerKind: "id", peerId: "anchor1abc", ops: ["admin"], priority: 100 },
-      ],
-    })
+    policyGrantsBridgeAdmin(
+      {
+        defaultDeny: false,
+        rules: [{ id: "deny-all", action: "deny", peerKind: "any", ops: ["admin"], priority: 200 }],
+      },
+      officePath
+    )
+  ).toBe(false)
+  expect(policyGrantsBridgeAdmin({ defaultDeny: true, rules: [] }, officePath)).toBe(false)
+  expect(
+    policyGrantsBridgeAdmin(
+      {
+        defaultDeny: true,
+        rules: [{ id: "r1", action: "allow", peerKind: "id", peerId: "anchor1abc", ops: ["admin"], priority: 100 }],
+      },
+      officePath
+    )
   ).toBe(false)
   expect(
-    policyGrantsBridgeAdmin({
-      defaultDeny: true,
-      rules: [
-        { id: "r1", action: "allow", peerKind: "realm", realmId: "realm1xyz", keyPrefix: "tmp/", ops: ["admin"], priority: 100 },
-      ],
-    })
+    policyGrantsBridgeAdmin(
+      {
+        defaultDeny: true,
+        rules: [{ id: "r1", action: "allow", peerKind: "realm", realmId: "realm1field", ops: ["admin"], priority: 100 }],
+      },
+      officePath
+    )
   ).toBe(false)
   expect(
-    policyGrantsBridgeAdmin({
-      defaultDeny: true,
-      rules: [
-        { id: "r1", action: "allow", peerKind: "realm", realmId: "realm1xyz", ops: ["get", "put", "list", "delete", "admin"], priority: 100 },
-      ],
-    })
+    policyGrantsBridgeAdmin(
+      {
+        defaultDeny: true,
+        rules: [{ id: "r1", action: "allow", peerKind: "taint", taint: "ops", ops: ["admin"], priority: 100 }],
+      },
+      officePath
+    )
+  ).toBe(false)
+  expect(
+    policyGrantsBridgeAdmin(
+      {
+        defaultDeny: true,
+        rules: [
+          { id: "d1", action: "deny", peerKind: "any", ops: ["admin"], priority: 200 },
+          { id: "r1", action: "allow", peerKind: "realm", realmId: "realm1office", ops: ["admin"], priority: 100 },
+        ],
+      },
+      officePath
+    )
+  ).toBe(false)
+  expect(
+    policyGrantsBridgeAdmin(
+      {
+        defaultDeny: true,
+        rules: [
+          { id: "r1", action: "allow", peerKind: "realm", realmId: "realm1root", ops: ["get", "admin"], priority: 100 },
+        ],
+      },
+      officePath
+    )
   ).toBe(true)
 
-  const realmMap = new Map([["realm1xyz", "office"]])
+  const realmMap = new Map([["realm1office", "office"]])
   const nodeMap = new Map([["anchor1abc", "ws-ops-01"]])
   expect(
     summarizeDataAclRule(
-      { id: "r1", action: "allow", peerKind: "realm", realmId: "realm1xyz", ops: ["get", "admin"], priority: 100 },
+      { id: "r1", action: "allow", peerKind: "realm", realmId: "realm1office", ops: ["get", "admin"], priority: 100 },
       realmMap,
       nodeMap
     )
@@ -227,4 +300,164 @@ test("policyGrantsBridgeAdmin detects realm-admin lockouts and summarizeDataAclR
       nodeMap
     )
   ).toBe("Deny node ws-ops-01 (canary/): delete")
+  expect(
+    summarizeDataAclRule(
+      { id: "r3", action: "allow", peerKind: "taint", taint: "", ops: ["get"], priority: 100 },
+      realmMap,
+      nodeMap
+    )
+  ).toBe("Allow Compartment (redacted): get")
+})
+
+test("uploadS3Object handles single-PUT, multipart progress+complete, abort-on-failure, session-expiry rewrite, and AbortSignal skip", async () => {
+  // 1. Single-PUT (<= threshold)
+  const singleCalls: { method: string; url: string }[] = []
+  const singleProgress: S3UploadProgress[] = []
+  const smallFile = new File(["hello"], "small.txt", { type: "text/plain" })
+  const singleOut = await uploadS3Object(
+    "office",
+    "s-1",
+    "logs",
+    {
+      key: "dir/small.txt",
+      file: smallFile,
+      multipartThresholdBytes: 10,
+      onProgress: (p) => singleProgress.push(p),
+    },
+    async (input, init) => {
+      singleCalls.push({ method: init?.method ?? "GET", url: String(input) })
+      return new Response(JSON.stringify({ bucket: "logs", key: "dir/small.txt", etag: '"s1"' }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      })
+    }
+  )
+  expect(singleOut.etag).toBe('"s1"')
+  expect(singleCalls).toEqual([
+    { method: "PUT", url: "/api/guardian/realms/office/data/s3/sessions/s-1/buckets/logs/object?key=dir%2Fsmall.txt" },
+  ])
+  expect(singleProgress).toEqual([
+    { loaded: 0, total: 5, part: 1, totalParts: 1 },
+    { loaded: 5, total: 5, part: 1, totalParts: 1 },
+  ])
+
+  // 2. Multipart (> threshold): initiate -> 3 sequential sliced PUTs -> complete with progress
+  const mpCalls: { method: string; url: string; bodyLen?: number; bodyText?: string }[] = []
+  const mpProgress: S3UploadProgress[] = []
+  const bigFile = new File([new Uint8Array(10)], "big.msi", { type: "application/x-msdownload" })
+  const mpOut = await uploadS3Object(
+    "office",
+    "s-1",
+    "logs",
+    {
+      key: "big.msi",
+      file: bigFile,
+      multipartThresholdBytes: 4,
+      partSizeBytes: 4,
+      onProgress: (p) => mpProgress.push(p),
+    },
+    async (input, init) => {
+      const url = String(input)
+      const method = init?.method ?? "GET"
+      const bodyLen = init?.body instanceof Blob ? init.body.size : undefined
+      const bodyText = typeof init?.body === "string" ? init.body : undefined
+      mpCalls.push({ method, url, bodyLen, bodyText })
+      if (method === "POST" && url.includes("/uploads?")) {
+        return new Response(JSON.stringify({ bucket: "logs", key: "big.msi", uploadId: "up-1" }), {
+          status: 201,
+          headers: { "content-type": "application/json" },
+        })
+      }
+      if (method === "PUT" && url.includes("/parts/")) {
+        const pn = Number(url.match(/\/parts\/(\d+)/)?.[1])
+        return new Response(JSON.stringify({ partNumber: pn, etag: `"e-${pn}"` }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        })
+      }
+      return new Response(JSON.stringify({ bucket: "logs", key: "big.msi", etag: '"final"' }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      })
+    }
+  )
+  expect(mpOut.etag).toBe('"final"')
+  expect(mpCalls.map((c) => c.method)).toEqual(["POST", "PUT", "PUT", "PUT", "POST"])
+  expect(mpCalls.slice(1, 4).map((c) => c.bodyLen)).toEqual([4, 4, 2])
+  expect(JSON.parse(mpCalls[4].bodyText ?? "{}")).toEqual({
+    parts: [
+      { partNumber: 1, etag: '"e-1"' },
+      { partNumber: 2, etag: '"e-2"' },
+      { partNumber: 3, etag: '"e-3"' },
+    ],
+  })
+  expect(mpProgress).toEqual([
+    { loaded: 0, total: 10, part: 1, totalParts: 3 },
+    { loaded: 4, total: 10, part: 1, totalParts: 3 },
+    { loaded: 8, total: 10, part: 2, totalParts: 3 },
+    { loaded: 10, total: 10, part: 3, totalParts: 3 },
+  ])
+
+  // 3. Mid-upload session expiry triggers best-effort DELETE abort and rewrites message
+  const abortCalls: string[] = []
+  await expect(
+    uploadS3Object(
+      "office",
+      "s-1",
+      "logs",
+      { key: "big.msi", file: bigFile, multipartThresholdBytes: 4, partSizeBytes: 5 },
+      async (input, init) => {
+        const url = String(input)
+        const method = init?.method ?? "GET"
+        if (method === "POST") {
+          return new Response(JSON.stringify({ bucket: "logs", key: "big.msi", uploadId: "up-exp" }), {
+            status: 201,
+            headers: { "content-type": "application/json" },
+          })
+        }
+        if (method === "PUT") {
+          return new Response(JSON.stringify({ message: "S3 session expired." }), {
+            status: 404,
+            headers: { "content-type": "application/json" },
+          })
+        }
+        abortCalls.push(`${method} ${url}`)
+        return new Response(null, { status: 204 })
+      }
+    )
+  ).rejects.toMatchObject({
+    status: 404,
+    message: "S3 session expired during upload. Reconnect and retry the upload.",
+  })
+  expect(abortCalls).toEqual([
+    "DELETE /api/guardian/realms/office/data/s3/sessions/s-1/buckets/logs/uploads/up-exp?key=big.msi",
+  ])
+
+  // 4. Aborted AbortSignal skips doomed DELETE abort
+  const ac = new AbortController()
+  const abortedDeletes: string[] = []
+  await expect(
+    uploadS3Object(
+      "office",
+      "s-1",
+      "logs",
+      { key: "big.msi", file: bigFile, multipartThresholdBytes: 4, partSizeBytes: 5, signal: ac.signal },
+      async (input, init) => {
+        const method = init?.method ?? "GET"
+        if (method === "POST") {
+          return new Response(JSON.stringify({ bucket: "logs", key: "big.msi", uploadId: "up-ab" }), {
+            status: 201,
+            headers: { "content-type": "application/json" },
+          })
+        }
+        if (method === "PUT") {
+          ac.abort()
+          throw new DOMException("Aborted", "AbortError")
+        }
+        abortedDeletes.push(String(input))
+        return new Response(null, { status: 204 })
+      }
+    )
+  ).rejects.toThrow()
+  expect(abortedDeletes).toEqual([])
 })
