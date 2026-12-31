@@ -222,6 +222,25 @@ test("the console's backend refuses a body past the API's 100 KB in bytes, howev
   expect((await post(chunked(new TextEncoder().encode(JSON.stringify({ title: "Chunked review" }))))).ok).toBe(true)
 })
 
+test("the fixture BFF rejects non-object JSON primitives with 400 matching express.json strict mode", async ({ baseURL }) => {
+  const origin = new URL(baseURL!).origin
+  const url = `${origin}/api/guardian/service-accounts/00000000-0000-4000-8000-000000000000`
+  const patch = (raw: string) => fetch(url, { method: "PATCH", headers: { origin, "content-type": "application/json" }, body: raw })
+  for (const raw of ["null", "42", "true", "false", '""', '"abc"']) {
+    const res = await patch(raw)
+    expect(res.status, raw).toBe(400)
+    expect(await res.json(), raw).toEqual({ message: "The request body is not JSON." })
+  }
+  for (const raw of ["{}", ""]) {
+    const res = await patch(raw)
+    expect(res.status, JSON.stringify(raw)).toBe(400)
+    expect((await res.json()).message, JSON.stringify(raw)).toBe("Specify at least one field to update.")
+  }
+  const arrRes = await patch("[]")
+  expect(arrRes.status).toBe(400)
+  expect((await arrRes.json()).message).toBe("Validation failed (object is expected)")
+})
+
 test("a form the console posts names the console's origin, which signing out requires", async ({ page, baseURL }) => {
   // Every sign-out (the menu, idle, no role) is a form POST, and the route refuses
   // any Origin but the console's own. A page under `Referrer-Policy: no-referrer`

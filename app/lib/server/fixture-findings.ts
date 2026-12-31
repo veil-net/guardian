@@ -1010,19 +1010,23 @@ export function isIgnoredByValidationPipe(key: string): boolean {
   return Boolean(desc && !desc.set)
 }
 
-/** A body holds only the DTO's own fields (`requestPipe()`'s `forbidNonWhitelisted`), rejecting empty arrays and non-object primitives. */
+/** A body holds only the DTO's own fields (`requestPipe()`'s `forbidNonWhitelisted`). */
 export function onlyKnown(body: unknown, known: readonly string[]): Record<string, unknown> {
-  if (body === undefined || body === null) return {}
-  if (Array.isArray(body) && body.length === 0) {
-    throw new FixtureRefusal(400, "Validation failed (object is expected)")
-  }
-  if (typeof body !== "object") {
-    throw new FixtureRefusal(400, "Validation failed (object is expected)")
-  }
+  if (body === undefined || body === null || typeof body !== "object") return {}
   const rec = body as Record<string, unknown>
   const stray = Object.keys(rec).find((k) => !known.includes(k) && !isIgnoredByValidationPipe(k))
   if (stray !== undefined) throw new FixtureRefusal(400, `property ${stray} should not exist`)
   return rec
+}
+
+/**
+ * Mirrors NestJS `ValidationPipe`'s `isCtorNotEqual` check on DTOs with no required fields
+ * (`UpdateServiceAccountDto`, `FlowSearchDto`, `UpdateFindingDto`), running after field validation.
+ */
+export function expectObject(body: unknown): void {
+  if (body !== undefined && body !== null && (Array.isArray(body) || typeof body !== "object")) {
+    throw new FixtureRefusal(400, "Validation failed (object is expected)")
+  }
 }
 
 /** An optional body list of at most `max` (`@IsOptional() @IsArray() @ArrayMaxSize`), each item `each`'s. */
@@ -1337,6 +1341,7 @@ export function createFixtureFindings(
       (!nodeIds.length || nodeIds.includes(String(r.nodeId))) &&
       (!outcomes?.length || outcomes.includes(String(r.outcome))) &&
       (q.jitElevated === undefined || Boolean(r.jitElevated) === q.jitElevated) &&
+      (q.minBytes === undefined || Number(r.bytesToServer ?? 0) + Number(r.bytesToClient ?? 0) >= (q.minBytes as number)) &&
       Object.entries(NAMES).every(([name, field]) => {
         const want = q[name] as string[] | undefined
         return !want?.length || (r[field] !== null && r[field] !== undefined && want.includes(String(r[field])))
@@ -1360,11 +1365,40 @@ export function createFixtureFindings(
     if (q.fields !== undefined && (!Array.isArray(q.fields) || q.fields.some((f) => !ALL_FIELDS.includes(f))))
       throw new FixtureRefusal(400, `each value in fields must be one of the following values: ${ALL_FIELDS.join(", ")}`)
     oneOf(q, "direction", ["inbound", "outbound"], true)
+    oneOf(q, "source", ["interfaces", "overlay"], true)
+    oneOf(q, "role", ["client", "server", "forwarded", "unknown"], true)
+    if (
+      q.minBytes !== undefined &&
+      (typeof q.minBytes !== "number" || !Number.isInteger(q.minBytes) || q.minBytes < 0 || q.minBytes > Number.MAX_SAFE_INTEGER)
+    ) {
+      throw new FixtureRefusal(400, "minBytes must be an integer number")
+    }
+    if (q.serverName !== undefined && q.serverName !== null) {
+      if (typeof q.serverName !== "string") throw new FixtureRefusal(400, "serverName must be a string")
+      if (q.serverName.length > 255) throw new FixtureRefusal(400, "serverName must be shorter than or equal to 255 characters")
+    }
+    if (q.ports !== undefined && q.ports !== null) {
+      if (
+        !Array.isArray(q.ports) ||
+        q.ports.length > 50 ||
+        q.ports.some((p) => typeof p !== "number" || !Number.isInteger(p) || p < 0 || p > 65_535)
+      ) {
+        throw new FixtureRefusal(400, "ports must be an array of integers between 0 and 65535")
+      }
+    }
     for (const name of ["overflow", "joined", "jitElevated"])
       if (q[name] !== undefined && typeof q[name] !== "boolean") throw new FixtureRefusal(400, `${name} must be a boolean value`)
-    for (const name of ["prober", "sourceAddress"])
+    for (const name of ["prober", "sourceAddress", "clientAddress", "serverAddress"])
       if (q[name] !== undefined && q[name] !== null && !addressOrNetwork(q[name]))
         throw new FixtureRefusal(400, `${name} must be an IP address or a network in CIDR notation, such as 10.0.0.0/8`)
+  }
+
+  const limitOf = (q: Record<string, unknown>) => {
+    if (q.limit !== undefined && q.limit !== null) {
+      if (typeof q.limit !== "number" || !Number.isInteger(q.limit) || q.limit < 1 || q.limit > 500) {
+        throw new FixtureRefusal(400, "limit must be an integer between 1 and 500")
+      }
+    }
   }
 
   /** What a summary or a comparison groups by, or the API's 400 for its body. */
@@ -1557,7 +1591,13 @@ export function createFixtureFindings(
         filtersOf(q)
         oneOf(q, "sort", ["end", "bytes"], true)
         oneOf(q, "order", ["asc", "desc"], true)
+        limitOf(q)
+        if (q.cursor !== undefined && q.cursor !== null) {
+          if (typeof q.cursor !== "string") throw new FixtureRefusal(400, "cursor must be a string")
+          if (q.cursor.length > 512) throw new FixtureRefusal(400, "cursor must be shorter than or equal to 512 characters")
+        }
         ofKind(kind, q, "search")
+        expectObject(body)
       }
       if (method === "POST" && id === "summarize" && !sub) {
         const q = onlyKnown(body, SUMMARY_FIELDS)
@@ -1567,12 +1607,15 @@ export function createFixtureFindings(
         // `@AbsentOrSet() @IsIn(BUCKETS)`: absent is an hour, and null is refused.
         if (q.bucket !== undefined && !Object.keys(BUCKETS).includes(q.bucket as string))
           throw new FixtureRefusal(400, `bucket must be one of the following values: ${Object.keys(BUCKETS).join(", ")}`)
+        limitOf(q)
         ofKind(kind, q, "summary")
       }
       if (method === "POST" && id === "compare" && !sub) {
         const q = onlyKnown(body, COMPARE_FIELDS)
         filtersOf(q)
         groupsOf(q, true)
+        oneOf(q, "sort", ["bytes", "flows", "records", "first", "last"], true)
+        limitOf(q)
       }
       return
     }
@@ -1613,6 +1656,7 @@ export function createFixtureFindings(
       oneOf(q, "severity", SEVERITIES, true)
       if (q.close !== undefined && q.close !== null && typeof q.close !== "boolean")
         throw new FixtureRefusal(400, "close must be a boolean value")
+      expectObject(body)
     }
     if (method === "POST" && sub === "actions" && done === "done" && parts.length === 7) indexOf(index)
   }

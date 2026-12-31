@@ -98,7 +98,8 @@ test("a service account's change is held to the API's body: each field as its DT
     [{ realmScope: null }, "realmScope must be one of the following values: all, specific, own-created, owned-nodes"],
     [{ realmIds: null }, "realmIds must be an array"],
     [{ enabled: null }, "enabled must be a boolean value"],
-    [{ expiresInDays: null }, "expiresInDays must be an integer between 1 and 365"],
+    // Fixture collapses the three integer/min/max decorators into one message.
+    [{ expiresInDays: null }, /expiresInDays must be an integer/],
     [{}, "Specify at least one field to update."],
     [null, "Specify at least one field to update."],
     [undefined, "Specify at least one field to update."],
@@ -116,6 +117,21 @@ test("a service account's change is held to the API's body: each field as its DT
     else expect(refused.body.message, JSON.stringify(body)).toMatch(message)
   }
 
+  // Error precedence: service-accounts checks assertSomeChange (400) before requireRow (404);
+  // agent/account checks liveAccount (404) before assertSomeChange (400), after DTO validation (400).
+  const missingSa = api("PATCH", "/service-accounts/00000000-0000-4000-8000-000000000000", {})
+  expect(missingSa.status).toBe(400)
+  expect(missingSa.body.message).toBe("Specify at least one field to update.")
+  const unlinkedEmpty = api("PATCH", "/agent/account", {}, USER)
+  expect(unlinkedEmpty.status).toBe(404)
+  expect(unlinkedEmpty.body.message).toBe("You have no agent linked yet: turn on a task first.")
+  const unlinkedBadDto = api("PATCH", "/agent/account", { description: null }, USER)
+  expect(unlinkedBadDto.status).toBe(400)
+  expect(unlinkedBadDto.body.message).toBe("description must be a string")
+
+  const officeFinding = (api("GET", "/findings", undefined, ADMIN, "limit=200").body.items as { id: string; realmId: string }[]).find(
+    (f) => f.realmId === "office"
+  )!.id
   for (const [path, body, expected] of [
     ["/realms/office/flow-records/search", { colour: "red" }, "property colour should not exist"],
     ["/realms/office/flow-records/search", { "": 1 }, "property  should not exist"],
@@ -126,10 +142,50 @@ test("a service account's change is held to the API's body: each field as its DT
     ["/realms/office/flow-records/compare", { colour: "red" }, "property colour should not exist"],
     ["/realms/office/flow-records/compare", { "": 1 }, "property  should not exist"],
     ["/realms/office/flow-records/compare", { cursor: "x" }, "property cursor should not exist"],
+    // Array body validation order matches NestJS ValidationPipe (field validation before isCtorNotEqual).
+    ["/realms/office/flow-records/search", [], "sort must be one of the following values: end, bytes"],
+    ["/realms/office/flow-records/summarize", [], "groupBy must be an array"],
+    ["/realms/office/flow-records/compare", [], "groupBy must be an array"],
+    ["/realms/office/findings", [], "title must be a string"],
+    [`/realms/office/findings/${officeFinding}/status`, [], "status must be one of the following values: open, acknowledged, not-a-threat, resolved"],
+    [`/realms/office/findings/${officeFinding}/updates`, [], "Validation failed (object is expected)"],
+    // minBytes (@AbsentOrSet()) and whitelisted flow-record DTO filter validation parity.
+    ["/realms/office/flow-records/search", { minBytes: null }, "minBytes must be an integer number"],
+    ["/realms/office/flow-records/search", { minBytes: -1 }, "minBytes must be an integer number"],
+    ["/realms/office/flow-records/search", { minBytes: 1.5 }, "minBytes must be an integer number"],
+    ["/realms/office/flow-records/search", { minBytes: "10" }, "minBytes must be an integer number"],
+    ["/realms/office/flow-records/search", { minBytes: 1e300 }, "minBytes must be an integer number"],
+    ["/realms/office/flow-records/search", { source: "bogus" }, "source must be one of the following values: interfaces, overlay"],
+    ["/realms/office/flow-records/search", { role: "bogus" }, "role must be one of the following values: client, server, forwarded, unknown"],
+    ["/realms/office/flow-records/search", { clientAddress: "fe80::1%eth0" }, "clientAddress must be an IP address or a network in CIDR notation, such as 10.0.0.0/8"],
+    ["/realms/office/flow-records/search", { serverName: "x".repeat(256) }, "serverName must be shorter than or equal to 255 characters"],
+    ["/realms/office/flow-records/search", { ports: ["bad"] }, "ports must be an array of integers between 0 and 65535"],
+    ["/realms/office/flow-records/search", { limit: 99999 }, "limit must be an integer between 1 and 500"],
+    ["/realms/office/flow-records/search", { cursor: "x".repeat(513) }, "cursor must be shorter than or equal to 512 characters"],
+    [
+      "/realms/office/flow-records/compare",
+      { baselineFrom: "2026-12-06T00:00:00Z", baselineTo: "2026-12-13T00:00:00Z", groupBy: ["process"], sort: "bogus" },
+      "sort must be one of the following values: bytes, flows, records, first, last",
+    ],
   ] as const) {
     const refused = api("POST", path, body, ADMIN)
     expect(refused.status, `${path} ${JSON.stringify(body)}`).toBe(400)
     expect(refused.body.message, `${path} ${JSON.stringify(body)}`).toBe(expected)
+  }
+
+  // Positive control for minBytes filtering.
+  const allFlows = api("POST", "/realms/office/flow-records/search", { limit: 500 }, ADMIN).body.records as Array<{
+    bytesToServer?: number
+    bytesToClient?: number
+  }>
+  const bigFlows = api("POST", "/realms/office/flow-records/search", { limit: 500, minBytes: 1_000_000 }, ADMIN).body.records as Array<{
+    bytesToServer?: number
+    bytesToClient?: number
+  }>
+  expect(bigFlows.length).toBeGreaterThan(0)
+  expect(bigFlows.length).toBeLessThan(allFlows.length)
+  for (const r of bigFlows) {
+    expect(Number(r.bytesToServer ?? 0) + Number(r.bytesToClient ?? 0)).toBeGreaterThanOrEqual(1_000_000)
   }
 })
 

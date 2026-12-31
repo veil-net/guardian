@@ -101,7 +101,7 @@ import {
 import { fixtureReport } from "@/lib/server/fixture-report"
 import { fixtureAgentPlan, fixtureNarrative } from "@/lib/server/fixture-plan-agent"
 import { createFixtureAgents, MANAGER_DELEGATES } from "@/lib/server/fixture-agent"
-import { createFixtureFindings, isIgnoredByValidationPipe, onlyKnown } from "@/lib/server/fixture-findings"
+import { createFixtureFindings, expectObject, isIgnoredByValidationPipe, onlyKnown } from "@/lib/server/fixture-findings"
 import { FixtureRefusal, NO_CONTENT } from "@/lib/server/fixture-refusal"
 import { AuditFile, createFixtureAudit, type FixtureCaller } from "@/lib/server/fixture-audit"
 import { createFixturePki, PkiFile } from "@/lib/server/fixture-certificates"
@@ -961,10 +961,10 @@ function createFixtureBackend({ fresh = false }: FixtureStart = {}): FixtureBack
     return { onboarding: outcome }
   }
   /** A service account's change as the API's pipe takes it (`UpdateServiceAccountDto`): refused before any lookup. */
+  const UPDATE_SA_FIELDS = ["description", "scopes", "realmScope", "realmIds", "enabled", "expiresInDays"] as const
   const serviceAccountChange = (body: unknown): UpdateServiceAccountBody => {
     // `UpdateServiceAccountDto`, through the API's pipe: no field it does not name, and each as it says.
-    const fields = ["description", "scopes", "realmScope", "realmIds", "enabled", "expiresInDays"]
-    const raw = onlyKnown(body, fields)
+    const raw = onlyKnown(body, UPDATE_SA_FIELDS)
     const has = (k: string) => raw[k] !== undefined
     const unique = (xs: unknown[]) => new Set(xs).size === xs.length
     if (has("description")) {
@@ -993,9 +993,7 @@ function createFixtureBackend({ fresh = false }: FixtureStart = {}): FixtureBack
     ) {
       throw new Refusal(400, "expiresInDays must be an integer between 1 and 365")
     }
-    if (!fields.some((k) => raw[k] !== undefined)) {
-      throw new Refusal(400, "Specify at least one field to update.")
-    }
+    expectObject(body)
     return raw as UpdateServiceAccountBody
   }
   /**
@@ -1290,8 +1288,12 @@ function createFixtureBackend({ fresh = false }: FixtureStart = {}): FixtureBack
       const input = method === "PATCH" ? serviceAccountChange(body) : null
       const caller = agentCaller()
       const own = agents.liveAccount(caller)
-      if (input) changeServiceAccount(own.id, input, "owner")
-      else revokeServiceAccount(own)
+      if (input) {
+        if (!UPDATE_SA_FIELDS.some((k) => input[k] !== undefined)) {
+          throw new Refusal(400, "Specify at least one field to update.")
+        }
+        changeServiceAccount(own.id, input, "owner")
+      } else revokeServiceAccount(own)
       return agents.viewFor(caller)
     }
     if (a === "agent") {
@@ -2113,8 +2115,11 @@ function createFixtureBackend({ fresh = false }: FixtureStart = {}): FixtureBack
       }
       const existing = serviceAccounts.find((s) => s.id === id && bounded(s))
       if (id && !b && method === "PATCH") {
-        // The API's pipe answers the body before the account is looked up.
+        // The API's pipe answers the body before the account is looked up, and assertSomeChange runs before requireRow.
         const change = serviceAccountChange(body)
+        if (!UPDATE_SA_FIELDS.some((k) => change[k] !== undefined)) {
+          throw new Refusal(400, "Specify at least one field to update.")
+        }
         if (!existing) throw new Refusal(404, "Service account not found")
         if (
           !bounded({
