@@ -94,6 +94,8 @@ import {
   DATA_OP_LABELS,
   DATA_OPS,
   isIndefiniteFreeze,
+  policyGrantsBridgeAdmin,
+  summarizeDataAclRule,
   type ApiDataAcl,
   type ApiDataBucket,
   type ApiDataFreeze,
@@ -230,6 +232,18 @@ function DataBuckets() {
   const { pageRows: overrideRows, pager: overridePager } = usePager(filteredOverrides, 10, `${realmId}|overrides|${oq}`)
 
   const realmLabel = (id: string) => dataRealmLabel(g.realms, g.realmLabel, id)
+  const realmObj = g.realms.find((r) => r.id === realmId)
+  const realmWithAnchor = realmObj?.anchorRealmId
+    ? `${realmLabel(realmId)} (${short(realmObj.anchorRealmId)})`
+    : realmLabel(realmId)
+  const realmNameByAnchor = React.useMemo(
+    () => new Map(g.realms.map((r) => [r.anchorRealmId, r.name])),
+    [g.realms]
+  )
+  const nodeNameByAnchor = React.useMemo(
+    () => new Map(g.nodes.map((n) => [n.anchor, n.name])),
+    [g.nodes]
+  )
   const { pageRows, pager } = usePager(filtered, 20, `${realmId}|${params.filter}|${params.q.trim()}`)
   const hasFilters = Boolean(params.q.trim()) || params.filter !== "all"
   const bucketRefresh = useRefresh(
@@ -494,7 +508,7 @@ function DataBuckets() {
           <Card className="gap-0 py-0">
             <PanelHeader
               title="Realm default access policy"
-              meta={`Fallback PolicyDataACL for any bucket in ${realmLabel(realmId)} without its own override.`}
+              meta={`Fallback PolicyDataACL for any bucket in ${realmWithAnchor} without its own override.`}
               action={
                 canOperate && (
                   <div className="flex items-center gap-2">
@@ -511,7 +525,7 @@ function DataBuckets() {
               }
             />
             {defaultAcl ? (
-              <div className="px-4 py-4">
+              <div className="flex flex-col gap-3 px-4 py-4">
                 <FactList
                   ruled
                   facts={[
@@ -525,12 +539,30 @@ function DataBuckets() {
                     { k: "Reached", v: `${defaultAcl.reached} storage node${defaultAcl.reached === 1 ? "" : "s"}` },
                   ]}
                 />
+                {defaultAcl.spec.rules.length > 0 && (
+                  <ul aria-label="Realm default policy rules" className="flex flex-col gap-1 border-t pt-3 font-mono text-xs text-muted-foreground">
+                    {defaultAcl.spec.rules.map((r, i) => (
+                      <li key={`${r.id}-${i}`} className="flex items-center gap-2">
+                        <StatusDot tone={r.action === "allow" ? "ok" : "bad"} />
+                        <span>{summarizeDataAclRule(r, realmNameByAnchor, nodeNameByAnchor)}</span>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+                {!policyGrantsBridgeAdmin(defaultAcl.spec) && (
+                  <div className="flex flex-wrap items-center gap-2 border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs">
+                    <Badge variant="outline" className={toneBadge.warn}>Missing admin grant</Badge>
+                    <span>
+                      Default deny is active without a realm-wide <code className="font-mono">admin</code> allow rule. Bucket creation and S3 bridge admin calls may return <code className="font-mono">403 AccessDenied</code>.
+                    </span>
+                  </div>
+                )}
               </div>
             ) : (
               <div className="flex items-start gap-2.5 px-4 py-4 text-xs/relaxed">
                 <StatusDot tone="warn" className="mt-1.5" />
                 <span className="text-muted-foreground">
-                  No realm default policy configured. Buckets without an explicit ACL allow every verified node in {realmLabel(realmId)}.
+                  No realm default policy configured. Buckets without an explicit ACL allow every verified node in {realmWithAnchor}.
                 </span>
               </div>
             )}

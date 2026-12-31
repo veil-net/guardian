@@ -44,7 +44,7 @@ import {
 } from "@/components/console/primitives"
 import { RealmScope, useScopedParams } from "@/components/console/realm-scope"
 import { RequireCapability } from "@/components/console/section-disabled"
-import { ReadError } from "@/components/console/states"
+import { EmptyState, ReadError } from "@/components/console/states"
 import { dataRealmLabel } from "@/components/console/views/data-shared"
 import { useConsole } from "@/hooks/use-console"
 import { dataKeys, useDataAudit, useInvalidateDataAudit } from "@/hooks/use-data"
@@ -382,9 +382,18 @@ function DataAudit() {
               <Loading label="Loading data activity" />
             </div>
           ) : rows.length === 0 ? (
-            <NoMatch onClear={hasFilters ? clearFilters : undefined}>
-              No data operations match.
-            </NoMatch>
+            hasFilters ? (
+              <NoMatch onClear={clearFilters}>
+                No data operations match.
+              </NoMatch>
+            ) : (
+              <EmptyState title="No data operations recorded yet">
+                Data activity is populated from storage nodes&apos; OTLP telemetry export. Nodes started with{" "}
+                <code className="font-mono">conflux --ephemeral</code> do not export telemetry — enrol persistently with{" "}
+                <code className="font-mono">conflux enrol --manifest &lt;file&gt;</code> and run{" "}
+                <code className="font-mono">conflux datanode</code>.
+              </EmptyState>
+            )
           ) : (
             <>
               <ul aria-label="Data activity" className="divide-y md:hidden">

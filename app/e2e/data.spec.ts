@@ -1117,7 +1117,7 @@ test("RegisterBucketWizard skips duplicate POST /acls on retry after POST /freez
   expect(freezePosts).toBe(2)
 })
 
-test("RegisterBucketWizard reconciles updateBucket, deleteAcl, and deleteFreeze on retry after createPhysical failure", async ({ page }) => {
+test("RegisterBucketWizard creates physical bucket before ACL/freeze and reconciles updateBucket, deleteAcl, and deleteFreeze on retry", async ({ page }) => {
   await asRole(page, "admin")
   expectRefusal(page, 502)
   const bucketPatchBodies: Array<{ description?: string; resilienceNote?: string }> = []
@@ -1126,6 +1126,7 @@ test("RegisterBucketWizard reconciles updateBucket, deleteAcl, and deleteFreeze 
   let freezePosts = 0
   let freezeDeletes = 0
   let physicalAttempts = 0
+  let failAclDeleteOnce = true
 
   await page.route("**/api/guardian/realms/office/data/buckets/*", async (route) => {
     if (route.request().method() === "PUT") {
@@ -1138,7 +1139,13 @@ test("RegisterBucketWizard reconciles updateBucket, deleteAcl, and deleteFreeze 
     await route.continue()
   })
   await page.route("**/api/guardian/realms/office/data/acls/*", async (route) => {
-    if (route.request().method() === "DELETE") aclDeletes += 1
+    if (route.request().method() === "DELETE") {
+      aclDeletes += 1
+      if (failAclDeleteOnce) {
+        failAclDeleteOnce = false
+        return route.fulfill({ status: 502, json: { statusCode: 502, message: "ACL delete failed" } })
+      }
+    }
     await route.continue()
   })
   await page.route("**/api/guardian/realms/office/data/freezes", async (route) => {
@@ -1167,7 +1174,7 @@ test("RegisterBucketWizard reconciles updateBucket, deleteAcl, and deleteFreeze 
   })
   await page.route("**/api/guardian/realms/office/data/s3/sessions/*/buckets", async (route) => {
     if (route.request().method() !== "POST") return route.continue()
-    if (physicalAttempts < 3) {
+    if (physicalAttempts < 2) {
       return route.fulfill({ status: 502, json: { statusCode: 502, message: "Physical bucket unavailable" } })
     }
     return route.fulfill({ status: 201, json: { name: "reconcile-bucket", created: true } })
@@ -1193,11 +1200,31 @@ test("RegisterBucketWizard reconciles updateBucket, deleteAcl, and deleteFreeze 
   await reg.getByRole("checkbox", { name: /Apply whole-bucket WORM hold/ }).click()
   await reg.getByRole("button", { name: "Next" }).click()
   await reg.getByRole("button", { name: "Register and publish" }).click()
+  // Physical creation runs FIRST: failure leaves 0 ACLs and 0 freezes published.
   await expect(reg.getByRole("alert")).toContainText("Physical bucket unavailable")
+  expect(physicalAttempts).toBe(1)
+  expect(aclPosts).toBe(0)
+  expect(freezePosts).toBe(0)
+
+  // Retry 1: make WORM freeze fail after physical+ACL succeed.
+  let failFreezeOnce = true
+  await page.route("**/api/guardian/realms/office/data/freezes", async (route) => {
+    if (route.request().method() === "POST" && failFreezeOnce) {
+      failFreezeOnce = false
+      freezePosts += 1
+      return route.fulfill({ status: 502, json: { statusCode: 502, message: "Hold publish failed" } })
+    }
+    if (route.request().method() === "POST") freezePosts += 1
+    await route.continue()
+  })
+  await reg.getByRole("button", { name: "Register and publish" }).click()
+  await expect(reg.getByRole("alert")).toContainText("Hold publish failed")
+  expect(physicalAttempts).toBe(2)
   expect(aclPosts).toBe(1)
   expect(freezePosts).toBe(1)
 
-  // Retry 1: edit description, switch ACL preset to inherit (deleteAcl), uncheck initialWorm (deleteFreeze).
+  // Retry 2: edit description, switch ACL preset to inherit (deleteAcl fails once), uncheck initialWorm.
+  // createPhysical must NOT be called a third time.
   await reg.getByRole("button", { name: "Back", exact: true }).click()
   await reg.getByRole("button", { name: "Back", exact: true }).click()
   await reg.getByRole("button", { name: "Back", exact: true }).click()
@@ -1210,12 +1237,12 @@ test("RegisterBucketWizard reconciles updateBucket, deleteAcl, and deleteFreeze 
   await reg.getByRole("checkbox", { name: /Apply whole-bucket WORM hold/ }).uncheck()
   await reg.getByRole("button", { name: "Next" }).click()
   await reg.getByRole("button", { name: "Register and publish" }).click()
-  await expect(reg.getByRole("alert")).toContainText("Physical bucket unavailable")
+  await expect(reg.getByRole("alert")).toContainText("ACL delete failed")
+  expect(physicalAttempts).toBe(2)
   expect(bucketPatchBodies[0]?.description).toBe("Updated description")
   expect(aclDeletes).toBe(1)
-  expect(freezeDeletes).toBe(1)
 
-  // Retry 2: clear description to "" and succeed on createPhysical.
+  // Retry 3: clear description to "" and succeed cleanly.
   await reg.getByRole("button", { name: "Back", exact: true }).click()
   await reg.getByRole("button", { name: "Back", exact: true }).click()
   await reg.getByRole("button", { name: "Back", exact: true }).click()
@@ -1225,11 +1252,12 @@ test("RegisterBucketWizard reconciles updateBucket, deleteAcl, and deleteFreeze 
   await reg.getByRole("button", { name: "Next" }).click()
   await reg.getByRole("button", { name: "Register and publish" }).click()
   await expect(dialog(page, "reconcile-bucket registered")).toBeVisible()
+  expect(physicalAttempts).toBe(2)
   expect(bucketPatchBodies[1]?.description).toBe("")
   expect(aclPosts).toBe(1)
-  expect(aclDeletes).toBe(1)
+  expect(aclDeletes).toBe(2)
   expect(freezePosts).toBe(1)
-  expect(freezeDeletes).toBe(1)
+  expect(freezeDeletes).toBe(0)
 })
 
 test("S3ExplorerPanel closes session if unmounted mid-open", async ({ page }) => {
@@ -2202,6 +2230,46 @@ test("BFF fixture backend completes multipart upload (>100KB part) and aborts cl
   })
   expect(result.abortStatus).toBe(200)
   expect(result.afterAbortStatus).toBe(404)
+})
+
+test("DataPolicyWizard shows realm ID, presets, admin-lockout warning with one-click fix, and root realm option; Policies card summarizes rules; Activity explains ephemeral nodes", async ({ page }) => {
+  await asRole(page, "admin")
+  await page.goto("/data/buckets?realm=office&tab=policies")
+  const card = page.locator("[data-slot=card]").filter({ hasText: "Realm default access policy" }).first()
+  await expect(card).toContainText("office")
+  await expect(card).toContainText("realm")
+
+  // Open Configure on the realm default policy (no existing default ACL in fixture).
+  await card.getByRole("button", { name: /Configure|Edit policy/ }).click()
+  const pol = dialog(page, /Realm default access policy · office/)
+  await expect(pol).toContainText("office")
+  await expect(pol.getByRole("radio", { name: /Realm full access/ })).toBeChecked()
+
+  // Switch to read-only preset -> Step 1 shows admin lockout warning & one-click fix.
+  await pol.getByRole("radio", { name: /Read-only archive/ }).click()
+  await pol.getByRole("button", { name: "Next" }).click()
+  await expect(pol).toContainText("Admin lockout risk:")
+  // Verify the rule realm dropdown includes active root realm (depth 0) alongside office.
+  const realmSelect = pol.getByLabel("Rule 1 realm")
+  const realmOptionTexts = await realmSelect.locator("option").allTextContents()
+  expect(realmOptionTexts.length).toBeGreaterThanOrEqual(2)
+
+  // One-click fix clears the warning by adding admin to the realm rule.
+  await pol.getByRole("button", { name: /Allow admin for office/ }).click()
+  await expect(pol).not.toContainText("Admin lockout risk:")
+  await pol.getByRole("button", { name: "Next" }).click()
+  await pol.getByRole("button", { name: "Next" }).click()
+  await pol.getByRole("button", { name: /Publish policy|Save policy/ }).click()
+  await expect(pol).toBeHidden()
+  await expect(card.getByRole("list", { name: "Realm default policy rules" })).toContainText("admin")
+
+  // Activity unfiltered empty state explains OTLP export and --ephemeral.
+  await page.route("**/api/guardian/data/audit*", (route) =>
+    route.fulfill({ json: { items: [], next: null } }),
+  )
+  await page.goto("/data/audit")
+  await expect(page.getByText("No data operations recorded yet")).toBeVisible()
+  await expect(page.getByText("conflux --ephemeral")).toBeVisible()
 })
 
 test("S3ExplorerPanel hides Bucket sync while buckets query is pending or errored, and flashes error when Bucket sync Create fails", async ({ page }) => {

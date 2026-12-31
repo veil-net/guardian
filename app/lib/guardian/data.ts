@@ -637,3 +637,54 @@ export function dataAuditCsvHref(realmId: string | "all", filters: DataAuditFilt
       : `/api/guardian/realms/${encodeURIComponent(realmId)}/data/audit.csv`
   return `${base}${dataAuditQuery(rest)}`
 }
+
+/**
+ * Returns `true` when a `PolicyDataACL` allows `admin` (bucket create / key
+ * wrap / ACL admin) for callers matching a realm, compartment taint, or any
+ * node — without a key prefix restriction. Rules granting `admin` only to a
+ * specific node `id` return `false` because Guardian's ephemeral S3 bridge
+ * connects under a fresh realm credential AnchorID.
+ */
+export function policyGrantsBridgeAdmin(
+  spec: Pick<ApiDataAclSpec, "defaultDeny" | "rules">
+): boolean {
+  if (!spec.defaultDeny) return true
+  return spec.rules.some(
+    (r) =>
+      r.action === "allow" &&
+      !r.keyPrefix &&
+      r.ops.includes("admin") &&
+      (r.peerKind === "realm" || r.peerKind === "taint" || r.peerKind === "any")
+  )
+}
+
+/** Concise one-line human-readable summary of a single `PolicyDataACL` rule. */
+export function summarizeDataAclRule(
+  rule: ApiDataAclRule,
+  realmNameByAnchor?: Map<string, string>,
+  nodeNameByAnchor?: Map<string, string>
+): string {
+  const verb = rule.action === "allow" ? "Allow" : "Deny"
+  let subject: string
+  switch (rule.peerKind) {
+    case "realm": {
+      const id = rule.realmId ?? ""
+      subject = `realm ${realmNameByAnchor?.get(id) ?? (id ? `${id.slice(0, 12)}…` : "unknown")}`
+      break
+    }
+    case "id": {
+      const id = rule.peerId ?? ""
+      subject = `node ${nodeNameByAnchor?.get(id) ?? (id ? `${id.slice(0, 12)}…` : "unknown")}`
+      break
+    }
+    case "taint":
+      subject = `taint ${rule.taint || "—"}`
+      break
+    case "any":
+      subject = "any node"
+      break
+  }
+  const scope = rule.keyPrefix ? ` (${rule.keyPrefix})` : ""
+  const ops = rule.ops.length > 0 ? rule.ops.join(", ") : "none"
+  return `${verb} ${subject}${scope}: ${ops}`
+}

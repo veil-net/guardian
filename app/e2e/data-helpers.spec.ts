@@ -9,8 +9,10 @@ import {
   cliStartS3GatewayLines,
   dataAuditCsvHref,
   erasureProfileForNodes,
+  policyGrantsBridgeAdmin,
   resolveS3Endpoint,
   S3_CREDENTIALS_PATH,
+  summarizeDataAclRule,
 } from "@/lib/guardian/data"
 import { overlayIpv6FromRealmAndAnchor } from "@/lib/server/overlay-ipv6"
 
@@ -179,4 +181,50 @@ test("read() surfaces clean gateway error for non-JSON 502/503/504 HTML bodies a
   })
   expect(proxyErrorResponseStatus(502, "text/html")).toEqual({ status: 502 })
   expect(proxyErrorResponseStatus(500, "application/json")).toEqual({ status: 500 })
+})
+
+test("policyGrantsBridgeAdmin detects realm-admin lockouts and summarizeDataAclRule formats subjects", () => {
+  expect(policyGrantsBridgeAdmin({ defaultDeny: false, rules: [] })).toBe(true)
+  expect(policyGrantsBridgeAdmin({ defaultDeny: true, rules: [] })).toBe(false)
+  expect(
+    policyGrantsBridgeAdmin({
+      defaultDeny: true,
+      rules: [
+        { id: "r1", action: "allow", peerKind: "id", peerId: "anchor1abc", ops: ["admin"], priority: 100 },
+      ],
+    })
+  ).toBe(false)
+  expect(
+    policyGrantsBridgeAdmin({
+      defaultDeny: true,
+      rules: [
+        { id: "r1", action: "allow", peerKind: "realm", realmId: "realm1xyz", keyPrefix: "tmp/", ops: ["admin"], priority: 100 },
+      ],
+    })
+  ).toBe(false)
+  expect(
+    policyGrantsBridgeAdmin({
+      defaultDeny: true,
+      rules: [
+        { id: "r1", action: "allow", peerKind: "realm", realmId: "realm1xyz", ops: ["get", "put", "list", "delete", "admin"], priority: 100 },
+      ],
+    })
+  ).toBe(true)
+
+  const realmMap = new Map([["realm1xyz", "office"]])
+  const nodeMap = new Map([["anchor1abc", "ws-ops-01"]])
+  expect(
+    summarizeDataAclRule(
+      { id: "r1", action: "allow", peerKind: "realm", realmId: "realm1xyz", ops: ["get", "admin"], priority: 100 },
+      realmMap,
+      nodeMap
+    )
+  ).toBe("Allow realm office: get, admin")
+  expect(
+    summarizeDataAclRule(
+      { id: "r2", action: "deny", peerKind: "id", peerId: "anchor1abc", keyPrefix: "canary/", ops: ["delete"], priority: 200 },
+      realmMap,
+      nodeMap
+    )
+  ).toBe("Deny node ws-ops-01 (canary/): delete")
 })
