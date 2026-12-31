@@ -1137,7 +1137,7 @@ function readCursor(
   tag: string,
   sort: string,
   order: string,
-  q: { from?: string; to?: string },
+  q: { from?: string | null; to?: string | null },
 ): { window: Window; value: string; id: number } {
   try {
     const [s, o, from, to, value, id] = JSON.parse(
