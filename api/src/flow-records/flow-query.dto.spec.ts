@@ -1,3 +1,4 @@
+import { kindProblems } from './flow-kinds';
 import { addressOrNetwork, flowQueryProblems, rfc3339 } from './flow-query.dto';
 
 /**
@@ -116,6 +117,45 @@ describe('flow query DTOs', () => {
         expect.arrayContaining([expect.stringMatching(problem)]),
       );
     }
+  });
+
+  it('refuses a null limit on search, summarize, and compare', () => {
+    expect(flowQueryProblems('search_flow_records', { limit: null })).toEqual(
+      expect.arrayContaining([
+        expect.stringMatching(/^limit must be an integer/),
+      ]),
+    );
+    expect(
+      flowQueryProblems('summarize_flow_records', {
+        groupBy: ['process'],
+        limit: null,
+      }),
+    ).toEqual(
+      expect.arrayContaining([
+        expect.stringMatching(/^limit must be an integer/),
+      ]),
+    );
+    expect(
+      flowQueryProblems('compare_flow_windows', {
+        baselineFrom: '2026-12-06T00:00:00Z',
+        baselineTo: '2026-12-13T00:00:00Z',
+        groupBy: ['process'],
+        limit: null,
+      }),
+    ).toEqual(
+      expect.arrayContaining([
+        expect.stringMatching(/^limit must be an integer/),
+      ]),
+    );
+  });
+
+  it('ignores explicit null on optional sort and cross-kind filters in kindProblems', () => {
+    expect(kindProblems('probes', { sort: null } as never, 'search')).toEqual(
+      [],
+    );
+    expect(
+      kindProblems('flows', { direction: null } as never, 'search'),
+    ).toEqual([]);
   });
 
   it('refuses a null bucket, which no default would replace', () => {
