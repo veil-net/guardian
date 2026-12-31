@@ -3910,7 +3910,7 @@ describe('DataS3Controller + DataS3Service + s3ObjectStreamBody', () => {
     }
   });
 
-  it('does not log a spurious HTTP 404 warning when shutdown aborts an in-flight teardown DELETE mid-error-body', async () => {
+  it('isolates sendBuffered !signal.aborted and teardownSession post-resolve shutdown guards', async () => {
     const actor = { subject: 'admin-sub', username: 'admin', sourceAddr: null };
     const sessionsRef = (
       service as unknown as {
@@ -3923,6 +3923,20 @@ describe('DataS3Controller + DataS3Service + s3ObjectStreamBody', () => {
         >;
       }
     ).sessions;
+    const spyHttpResponses = () => {
+      const orig = http.request.bind(http);
+      const ready: Promise<void>[] = [];
+      const spy = jest
+        .spyOn(http, 'request')
+        .mockImplementation(((...args: Parameters<typeof http.request>) => {
+          const r = orig(...args);
+          ready.push(
+            new Promise<void>((res) => r.once('response', () => setImmediate(res))),
+          );
+          return r;
+        }) as typeof http.request);
+      return { ready, restore: () => spy.mockRestore() };
+    };
     let delHeadersSent!: () => void;
     const delHeadersGate = new Promise<void>((r) => {
       delHeadersSent = r;
@@ -3941,42 +3955,82 @@ describe('DataS3Controller + DataS3Service + s3ObjectStreamBody', () => {
       void del404Gate.then(() => res.destroy());
     });
     await new Promise<void>((r) => del404Server.listen(0, '127.0.0.1', r));
-    const origHttpReq = http.request.bind(http);
-    const delResReady: Promise<void>[] = [];
-    const reqSpy = jest
-      .spyOn(http, 'request')
-      .mockImplementation(((...args: Parameters<typeof http.request>) => {
-        const r = origHttpReq(...args);
-        delResReady.push(
-          new Promise<void>((res) => r.once('response', () => setImmediate(res))),
-        );
-        return r;
-      }) as typeof http.request);
+    const httpSpy = spyHttpResponses();
     const shutdownWarnSpy = jest.spyOn(Logger.prototype, 'warn');
     try {
-      const sAbort404 = await service.createSession(
+      const sAbort = await service.createSession(
         REALM_ID,
         { nodeId: NODE_ID },
         ADMIN_USER,
         actor,
       );
-      const eAbort404 = sessionsRef.get(sAbort404.sessionId)!;
-      eAbort404.bridge.localPort = (del404Server.address() as AddressInfo).port;
-      eAbort404.activeUploads.set('up-shutdown-404', {
+      const eAbort = sessionsRef.get(sAbort.sessionId)!;
+      eAbort.bridge.localPort = (del404Server.address() as AddressInfo).port;
+      eAbort.activeUploads.set('up-shutdown-404', {
         bucket: 'backups',
         key: 's.bin',
       });
-      const closeP = service.closeSession(REALM_ID, sAbort404.sessionId, ADMIN_USER);
+      // (a) Direct caller abortMultipartUpload rejects with 502 (not synthetic 404) when shutdown aborts mid-error-body.
+      const abortOp = service.abortMultipartUpload(
+        REALM_ID,
+        sAbort.sessionId,
+        'backups',
+        's.bin',
+        'up-shutdown-404',
+        ADMIN_USER,
+      );
+      abortOp.catch(() => undefined);
       await delHeadersGate;
-      await Promise.all(delResReady);
+      await Promise.all(httpSpy.ready);
       await service.onApplicationShutdown();
-      await closeP;
+      await expect(abortOp).rejects.toBeInstanceOf(BadGatewayException);
       expect(shutdownWarnSpy).not.toHaveBeenCalledWith(
         expect.stringContaining('Failed to abort abandoned upload'),
       );
+
+      // (b) Post-resolve guard (data-s3.service.ts:934): complete 404 NoSuchKey resolving after shuttingDown=true does not warn.
+      const svcAny = service as unknown as {
+        shuttingDown: boolean;
+        sendBuffered: () => Promise<{
+          status: number;
+          headers: http.IncomingHttpHeaders;
+          body: Buffer;
+        }>;
+      };
+      svcAny.shuttingDown = false;
+      const sendSpy = jest
+        .spyOn(svcAny, 'sendBuffered')
+        .mockImplementationOnce(async () => {
+          svcAny.shuttingDown = true;
+          return {
+            status: 404,
+            headers: {},
+            body: Buffer.from('<Error><Code>NoSuchKey</Code></Error>'),
+          };
+        });
+      try {
+        const sPost = await service.createSession(
+          REALM_ID,
+          { nodeId: NODE_ID },
+          ADMIN_USER,
+          actor,
+        );
+        const ePost = sessionsRef.get(sPost.sessionId)!;
+        ePost.activeUploads.set('up-post-resolve', {
+          bucket: 'backups',
+          key: 'p.bin',
+        });
+        await service.closeSession(REALM_ID, sPost.sessionId, ADMIN_USER);
+        expect(sendSpy).toHaveBeenCalledTimes(1);
+        expect(shutdownWarnSpy).not.toHaveBeenCalledWith(
+          expect.stringContaining('Failed to abort abandoned upload'),
+        );
+      } finally {
+        sendSpy.mockRestore();
+      }
     } finally {
       shutdownWarnSpy.mockRestore();
-      reqSpy.mockRestore();
+      httpSpy.restore();
       releaseDel404();
       del404Server.closeAllConnections();
       await new Promise<void>((r) => del404Server.close(() => r()));
