@@ -414,11 +414,11 @@ export class ServiceAccountsService {
 
     return this.changes.run(async () => {
       const existing = await this.requireRow(id);
-      if (existing.revokedAt !== null) {
-        throw new ConflictException(
+      const revoked = () =>
+        new ConflictException(
           'This service account has been revoked and cannot be modified.',
         );
-      }
+      if (!options.within && existing.revokedAt !== null) throw revoked();
 
       const [realmMap, agent] = await Promise.all([
         this.loadRealmIds([existing.id]),
@@ -431,6 +431,7 @@ export class ServiceAccountsService {
         agent?.ownerSubject ?? null,
         options,
       );
+      if (existing.revokedAt !== null) throw revoked();
       const record =
         typeof change === 'function' && from === 'agent' ? agent : null;
       const body =
@@ -458,9 +459,6 @@ export class ServiceAccountsService {
       // A body that is not valid is answered so before it is refused as a
       // person's agent's.
       this.validateRealmScope(nextRealmScope, nextRealmIds, nextScopes);
-      if (body.realmIds !== undefined && nextRealmIds.length > 0) {
-        await this.assertSubRealmsExist(nextRealmIds);
-      }
       if (
         options.within &&
         !options.within({
@@ -471,6 +469,9 @@ export class ServiceAccountsService {
         })
       ) {
         throw beyondManager();
+      }
+      if (body.realmIds !== undefined && nextRealmIds.length > 0) {
+        await this.assertSubRealmsExist(nextRealmIds);
       }
       if (
         nextRealmScope === 'owned-nodes' &&
@@ -804,8 +805,10 @@ export class ServiceAccountsService {
   ): Promise<RotatedServiceAccountView | null> {
     return this.changes.run(async () => {
       const existing = await this.requireRow(id);
-      const realmMap = await this.loadRealmIds([existing.id]);
-      const currentRealms = realmMap.get(existing.id) ?? [];
+      const currentRealms =
+        options.within || existing.revokedAt === null
+          ? ((await this.loadRealmIds([existing.id])).get(existing.id) ?? [])
+          : [];
       await this.assertWithin(existing, currentRealms, options);
       if (existing.revokedAt !== null) {
         throw new ConflictException(
@@ -1009,7 +1012,7 @@ export class ServiceAccountsService {
       .from(serviceAccounts)
       .where(eq(serviceAccounts.id, id))
       .limit(1);
-    if (!row) throw new NotFoundException('Service account not found.');
+    if (!row) throw new NotFoundException('Service account not found');
     return row;
   }
 

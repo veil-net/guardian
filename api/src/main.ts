@@ -57,14 +57,17 @@ async function bootstrap() {
 
   // The collector's observed flows, a few megabytes a batch: read by a parser
   // of their own, 24 MiB (`OTLP_BODY_LIMIT`), ahead of Nest's, which then leaves the body alone.
-  // Every other route keeps Nest's default 100 KB, which the console's
-  // backend-for-frontend matches.
   // It checks the collector's bearer before it reads a byte.
-  // Streaming S3 object uploads bypass Nest's 100 KB default body parsers
-  // (including application/json) and verify Bearer presence before reading bytes.
+  // Every other route keeps Nest's default 100 KB, which the console's
+  // backend-for-frontend matches, except streaming S3 `PUT` object/part uploads
+  // (which bypass both JSON and urlencoded parsers) and
+  // `POST .../uploads/:uploadId/complete` (which uses a 2 MiB JSON parser
+  // without `req.rawBody` and still passes through the 100 KB urlencoded
+  // parser). Both verify Bearer presence before reading bytes.
   // Named `jsonParser`/`urlencodedParser` wrappers replace Nest's defaults
-  // (preserving `rawBody: true`) because body-parser 2.x (Express 5) ignores
-  // `req._body`.
+  // (preserving `rawBody: true` on all JSON/urlencoded routes except `PUT`
+  // object/part uploads and JSON `POST .../complete`) because body-parser 2.x
+  // (Express 5) ignores `req._body`.
   app.use(s3ObjectStreamBody());
 
   app.use(

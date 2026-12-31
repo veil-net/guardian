@@ -23,20 +23,25 @@ class ApiError extends Error {
  */
 async function read<T>(response: Response): Promise<T> {
   if (response.ok) return response.status === 204 ? (undefined as T) : ((await response.json()) as T)
-  let message = response.statusText || `The API answered ${response.status}.`
+  const upstreamRaw = response.headers.get("X-Guardian-Upstream-Status")
+  const effectiveStatus =
+    upstreamRaw === "502" || upstreamRaw === "504" ? Number(upstreamRaw) : response.status
+  let message = response.statusText || `The API answered ${effectiveStatus}.`
   try {
     const body = (await response.json()) as { message?: unknown }
     if (typeof body.message === "string") message = body.message
     else if (Array.isArray(body.message)) message = body.message.join("; ")
   } catch {
-    // Not JSON; the status text is all there is.
+    if (effectiveStatus === 502 || effectiveStatus === 503 || effectiveStatus === 504) {
+      message = `The upstream gateway returned HTTP ${effectiveStatus} (no JSON error body). Try again in a moment.`
+    }
   }
-  throw new ApiError(response.status, message)
+  throw new ApiError(effectiveStatus, message)
 }
 
 /** The JSON body and header a mutation sends. */
 const jsonBody = (body: unknown): RequestInit => ({
-  headers: { "Content-Type": "application/json" },
+  headers: { Accept: "application/json", "Content-Type": "application/json" },
   body: JSON.stringify(body),
 })
 
@@ -133,7 +138,7 @@ function recordQuery<T, R = T, F extends { [K in keyof F]?: string } = RecordRan
     queryFn: async ({ pageParam }): Promise<ApiPage<R>> => {
       const q = new URLSearchParams({ ...(params as Record<string, string>), limit: "200", ...(pageParam ? { cursor: pageParam } : {}) })
       // eslint-disable-next-line no-restricted-globals -- every log's page, asked the same; its path and filters are the hook's
-      const page = await read<ApiPage<T>>(await fetch(`${path}?${q}`))
+      const page = await read<ApiPage<T>>(await fetch(`${path}?${q}`, { headers: { Accept: "application/json" } }))
       return { items: map ? page.items.map(map) : (page.items as unknown as R[]), next: page.next }
     },
     initialPageParam: null as string | null,

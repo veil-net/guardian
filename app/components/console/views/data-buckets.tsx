@@ -49,6 +49,7 @@ import { InlineEdit } from "@/components/console/inline-edit"
 import { ALL_REALMS } from "@/components/console/inventory/vocabulary"
 import {
   Blocked,
+  Callout,
   dataPanelBody,
   Eyebrow,
   FactList,
@@ -72,7 +73,7 @@ import {
 import { RealmScope, useScopedParams } from "@/components/console/realm-scope"
 import { RequireCapability } from "@/components/console/section-disabled"
 import { EmptyState, ReadError, RoleRequired } from "@/components/console/states"
-import { ActiveFreezesPanel, CopyCodeBlock, dataRealmLabel, LiftFreezeDialog } from "@/components/console/views/data-shared"
+import { ActiveFreezesPanel, CopyCodeBlock, dataRealmLabel, dataRealmLabelWithAnchor, LiftFreezeDialog } from "@/components/console/views/data-shared"
 import { useConsole } from "@/hooks/use-console"
 import {
   dataKeys,
@@ -94,6 +95,10 @@ import {
   DATA_OP_LABELS,
   DATA_OPS,
   isIndefiniteFreeze,
+  policyGrantsBridgeAdmin,
+  realmAnchorPath,
+  sortDataAclRules,
+  summarizeDataAclRule,
   type ApiDataAcl,
   type ApiDataBucket,
   type ApiDataFreeze,
@@ -230,6 +235,21 @@ function DataBuckets() {
   const { pageRows: overrideRows, pager: overridePager } = usePager(filteredOverrides, 10, `${realmId}|overrides|${oq}`)
 
   const realmLabel = (id: string) => dataRealmLabel(g.realms, g.realmLabel, id)
+  const realmWithAnchor = dataRealmLabelWithAnchor(g.realms, g.realmLabel, realmId)
+  const realmPath = realmAnchorPath(g.realms, realmId)
+  const realmNameByAnchor = React.useMemo(
+    () =>
+      new Map(
+        g.realms
+          .filter((r) => Boolean(r.anchorRealmId))
+          .map((r) => [r.anchorRealmId, r.name])
+      ),
+    [g.realms]
+  )
+  const nodeNameByAnchor = React.useMemo(
+    () => new Map(g.nodes.map((n) => [n.anchor, n.name])),
+    [g.nodes]
+  )
   const { pageRows, pager } = usePager(filtered, 20, `${realmId}|${params.filter}|${params.q.trim()}`)
   const hasFilters = Boolean(params.q.trim()) || params.filter !== "all"
   const bucketRefresh = useRefresh(
@@ -481,6 +501,8 @@ function DataBuckets() {
           realmId={realmId}
           nodes={(cluster.data?.nodes ?? []).filter((n) => n.realmId === realmId)}
           registeredBuckets={bucketList}
+          registeredBucketsPending={buckets.isPending}
+          registeredBucketsError={Boolean(buckets.error)}
           initialNodeId={params.node || null}
           initialBucket={params.bucket || undefined}
           canWrite={canOperate}
@@ -494,7 +516,7 @@ function DataBuckets() {
           <Card className="gap-0 py-0">
             <PanelHeader
               title="Realm default access policy"
-              meta={`Fallback PolicyDataACL for any bucket in ${realmLabel(realmId)} without its own override.`}
+              meta={`Fallback PolicyDataACL for any bucket in ${realmWithAnchor} without its own override.`}
               action={
                 canOperate && (
                   <div className="flex items-center gap-2">
@@ -511,7 +533,7 @@ function DataBuckets() {
               }
             />
             {defaultAcl ? (
-              <div className="px-4 py-4">
+              <div className="flex flex-col gap-3 px-4 py-4">
                 <FactList
                   ruled
                   facts={[
@@ -523,14 +545,30 @@ function DataBuckets() {
                     { k: "Rules", v: `${defaultAcl.spec.rules.length} ordered` },
                     { k: "Expiry", v: defaultAcl.notAfter ? fdate(defaultAcl.notAfter) : "No expiry" },
                     { k: "Reached", v: `${defaultAcl.reached} storage node${defaultAcl.reached === 1 ? "" : "s"}` },
+                    ...(defaultAcl.taintsRedacted ? [{ k: "Compartments", v: "Redacted (read-only view)" }] : []),
                   ]}
                 />
+                {defaultAcl.spec.rules.length > 0 && (
+                  <ul aria-label="Realm default policy rules" className="flex flex-col gap-1 border-t pt-3 font-mono text-xs text-muted-foreground">
+                    {sortDataAclRules(defaultAcl.spec.rules).map((r, i) => (
+                      <li key={`${r.id}-${i}`} className="flex items-center gap-2">
+                        <StatusDot tone={r.action === "allow" ? "ok" : "bad"} />
+                        <span>{summarizeDataAclRule(r, realmNameByAnchor, nodeNameByAnchor)}</span>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+                {!policyGrantsBridgeAdmin(defaultAcl.spec, realmPath) && (
+                  <Callout tone="warn" className="text-xs">
+                    <b className="font-semibold">Missing admin grant:</b> no effective realm-wide <code className="font-mono">admin</code> allow rule covers {realmLabel(realmId)}. Bucket creation and S3 bridge admin calls may return <code className="font-mono">403 AccessDenied</code>.
+                  </Callout>
+                )}
               </div>
             ) : (
               <div className="flex items-start gap-2.5 px-4 py-4 text-xs/relaxed">
                 <StatusDot tone="warn" className="mt-1.5" />
                 <span className="text-muted-foreground">
-                  No realm default policy configured. Buckets without an explicit ACL allow every verified node in {realmLabel(realmId)}.
+                  No realm default policy configured. Buckets without an explicit ACL allow every verified node in {realmWithAnchor}.
                 </span>
               </div>
             )}
@@ -739,6 +777,8 @@ function DataBuckets() {
           bucket={selectedBucket}
           acl={selectedAcl}
           freezes={selectedFreezes}
+          realmNameByAnchor={realmNameByAnchor}
+          nodeNameByAnchor={nodeNameByAnchor}
           canOperate={canOperate}
           canDecoy={g.can.dataDecoy}
           metadataLoaded={acls.isSuccess && freezes.isSuccess}
@@ -840,6 +880,8 @@ function BucketSheet({
   bucket,
   acl,
   freezes,
+  realmNameByAnchor,
+  nodeNameByAnchor,
   canOperate,
   canDecoy,
   metadataLoaded,
@@ -856,6 +898,8 @@ function BucketSheet({
   bucket: ApiDataBucket
   acl: ApiDataAcl | null
   freezes: ApiDataFreeze[]
+  realmNameByAnchor: Map<string, string>
+  nodeNameByAnchor: Map<string, string>
   canOperate: boolean
   canDecoy: boolean
   metadataLoaded: boolean
@@ -1070,25 +1114,15 @@ function BucketSheet({
                     />
                     {acl.spec.rules.length > 0 && (
                       <div className="flex flex-col divide-y border">
-                        {acl.spec.rules.map((r, i) => (
+                        {sortDataAclRules(acl.spec.rules).map((r, i) => (
                           <div key={`${r.id}-${i}`} className="flex flex-wrap items-center justify-between gap-2 px-3 py-2.5 text-xs">
                             <span className="flex items-center gap-2">
                               <StatusDot tone={r.action === "allow" ? "ok" : "bad"} />
                               <span className="font-mono font-medium">{r.id}</span>
                               <span className="text-muted-foreground">
-                                {r.peerKind === "any"
-                                  ? "Any node"
-                                  : r.peerKind === "id"
-                                    ? `Node ${short(r.peerId ?? "")}`
-                                    : r.peerKind === "realm"
-                                      ? "Realm"
-                                      : r.taint
-                                        ? `Compartment ${r.taint}`
-                                        : "Compartment (redacted)"}
-                                {r.keyPrefix ? ` · ${r.keyPrefix}` : ""}
+                                {summarizeDataAclRule(r, realmNameByAnchor, nodeNameByAnchor)}
                               </span>
                             </span>
-                            <span className="font-mono text-muted-foreground">{r.ops.join(", ")}</span>
                           </div>
                         ))}
                       </div>
@@ -1242,14 +1276,12 @@ function SimulateAccessDialog({
     e.preventDefault()
     const trimmedCaller = callerAnchorId.trim()
     const callerNode = g.nodes.find((n) => n.anchor === trimmedCaller)
-    const callerRealmAnchor = callerNode
-      ? (g.realms.find((r) => r.id === callerNode.realm)?.anchorRealmId ?? "")
-      : ""
+    const callerRealmPath = realmAnchorPath(g.realms, callerNode?.realm)
     sim.mutate(
       {
         bucket: effectiveBucket,
         callerAnchorId: trimmedCaller,
-        callerRealmPath: callerRealmAnchor ? [callerRealmAnchor] : [],
+        callerRealmPath,
         ...(canOperate && callerTaints.trim()
           ? { callerTaints: callerTaints.split(",").map((s) => s.trim()).filter(Boolean) }
           : {}),

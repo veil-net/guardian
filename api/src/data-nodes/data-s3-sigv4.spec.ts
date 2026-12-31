@@ -1,15 +1,22 @@
 import { createHash, createHmac } from 'node:crypto';
 
 import {
+  buildCompleteMultipartUploadXml,
   encodeCanonicalQuery,
   encodeCanonicalUri,
   encodeRfc3986,
+  escapeXml,
+  MAX_S3_ERROR_XML_BYTES,
+  parseCompleteMultipartUploadXml,
+  parseInitiateMultipartUploadXml,
   parseListBucketsXml,
   parseListObjectsV2Xml,
+  parseS3ErrorBody,
   parseS3ErrorXml,
   S3_DEFAULT_REGION,
   S3_SERVICE,
   signS3Request,
+  unescapeXml,
   UNSIGNED_PAYLOAD,
 } from './data-s3-sigv4';
 
@@ -153,6 +160,19 @@ describe('data-s3-sigv4', () => {
       { name: 'backups', creationDate: '2026-12-01T00:00:00.000Z' },
       { name: 'logs-2026', creationDate: '2026-12-15T12:34:56.000Z' },
     ]);
+    expect(
+      parseListBucketsXml('<ListAllMyBucketsResult></ListAllMyBucketsResult>'),
+    ).toEqual([]);
+    expect(() =>
+      parseListBucketsXml(
+        '<Error><Code>InternalError</Code><Message>disk offline</Message></Error>',
+      ),
+    ).toThrow(/InternalError: disk offline/);
+    expect(() => parseListBucketsXml('')).toThrow(/wrapper element/);
+    expect(() => parseListBucketsXml('<Empty/>')).toThrow(/wrapper element/);
+    expect(() =>
+      parseListBucketsXml('<Other><Bucket><Name>x</Name></Bucket></Other>'),
+    ).toThrow(/wrapper element/);
   });
 
   it('parses ListBucketResult XML with CommonPrefixes, Contents, truncation, and XML entities without double-unescaping', () => {
@@ -227,6 +247,18 @@ describe('data-s3-sigv4', () => {
 </ListBucketResult>`;
     expect(parseListObjectsV2Xml(omitted).prefix).toBe('');
     expect(parseListObjectsV2Xml(omitted).commonPrefixes).toEqual(['sub/']);
+    expect(() =>
+      parseListObjectsV2Xml(
+        '<Error><Code>AccessDenied</Code><Message>denied</Message></Error>',
+      ),
+    ).toThrow(/AccessDenied: denied/);
+    expect(() => parseListObjectsV2Xml('')).toThrow(/wrapper element/);
+    expect(() => parseListObjectsV2Xml('<Empty/>')).toThrow(/wrapper element/);
+    expect(() =>
+      parseListObjectsV2Xml(
+        '<Other><Contents><Key>x</Key><Size>1</Size></Contents></Other>',
+      ),
+    ).toThrow(/wrapper element/);
   });
 
   it('parses S3 Error XML responses', () => {
@@ -245,5 +277,165 @@ describe('data-s3-sigv4', () => {
       message: null,
       requestId: null,
     });
+  });
+
+  it('bounds parseS3ErrorBody without decoding oversized or expanding buffers', () => {
+    const empty = { code: null, message: null, requestId: null };
+    expect(parseS3ErrorBody(Buffer.alloc(0))).toEqual(empty);
+    const errPrefix = Buffer.from('<Error><Code>AccessDenied</Code></Error>');
+    expect(parseS3ErrorBody(errPrefix)).toEqual({
+      code: 'AccessDenied',
+      message: null,
+      requestId: null,
+    });
+    const oversizedBuf = Buffer.alloc(MAX_S3_ERROR_XML_BYTES + 1, 0x61);
+    errPrefix.copy(oversizedBuf);
+    const origToString = Object.getOwnPropertyDescriptor(
+      Buffer.prototype,
+      'toString',
+    )!.value as Buffer['toString'];
+    let oversizedDecodeCalls = 0;
+    const toStringSpy = jest
+      .spyOn(Buffer.prototype, 'toString')
+      .mockImplementation(function (this: Buffer, ...args: unknown[]) {
+        if (this.length > MAX_S3_ERROR_XML_BYTES) oversizedDecodeCalls += 1;
+        return origToString.call(
+          this,
+          ...(args as [BufferEncoding?, number?, number?]),
+        ) as string;
+      });
+    try {
+      expect(parseS3ErrorBody(oversizedBuf)).toEqual(empty);
+      expect(oversizedDecodeCalls).toBe(0);
+    } finally {
+      toStringSpy.mockRestore();
+    }
+    // Invalid UTF-8 bytes under 256 KiB expand up to 3x into U+FFFD and are still skipped by parseS3ErrorXml.
+    const expandingBuf = Buffer.alloc(100 * 1024, 0xff);
+    errPrefix.copy(expandingBuf);
+    expect(parseS3ErrorBody(expandingBuf)).toEqual(empty);
+  });
+
+  it('handles XML scanner tag boundaries, ASCII whitespace, unclosed attribute tags, and rejects lone surrogates', () => {
+    expect(
+      parseS3ErrorXml(
+        '<ErrorFoo>x</ErrorFoo><Error\tlang="en"><Code>Denied</Code></Error>',
+      ),
+    ).toEqual({ code: 'Denied', message: null, requestId: null });
+    expect(parseS3ErrorXml('<Error attr="1"')).toEqual({
+      code: null,
+      message: null,
+      requestId: null,
+    });
+    const list = parseListObjectsV2Xml(
+      '<ListBucketResult><Name>b</Name><ContentsExtra><Key>bad</Key></ContentsExtra><Contents\n><Key>ok</Key></Contents></ListBucketResult>',
+    );
+    expect(list.contents.map((c) => c.key)).toEqual(['ok']);
+    expect(unescapeXml('&#xD800;')).toBe('&#xD800;');
+    expect(unescapeXml('&#xDFFF;')).toBe('&#xDFFF;');
+  });
+
+  it('scans repeated unclosed XML tags in linear time (no ReDoS backtracking)', () => {
+    const t0 = Date.now();
+    expect(parseS3ErrorXml('<Error>'.repeat(35_000))).toEqual({
+      code: null,
+      message: null,
+      requestId: null,
+    });
+    const errParsed = parseListObjectsV2Xml(
+      `<ListBucketResult>${'<Error>'.repeat(20_000)}</ListBucketResult>`,
+    );
+    expect(errParsed.contents).toEqual([]);
+    const parsed = parseListObjectsV2Xml(
+      `<ListBucketResult><Name>b</Name>${'<Contents>'.repeat(20_000)}</ListBucketResult>`,
+    );
+    expect(parsed.name).toBe('b');
+    expect(parsed.contents).toEqual([]);
+    expect(Date.now() - t0).toBeLessThan(250);
+  });
+
+  it('escapes XML and round-trips multipart initiate and complete XML', () => {
+    expect(escapeXml(`a & b <c> "d" 'e'`)).toBe(
+      'a &amp; b &lt;c&gt; &quot;d&quot; &apos;e&apos;',
+    );
+
+    const initXml = `<?xml version="1.0" encoding="UTF-8"?>
+<InitiateMultipartUploadResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/">
+  <Bucket>installers</Bucket>
+  <Key>app &amp; setup.msi</Key>
+  <UploadId>up-12345</UploadId>
+</InitiateMultipartUploadResult>`;
+    expect(parseInitiateMultipartUploadXml(initXml)).toEqual({
+      bucket: 'installers',
+      key: 'app & setup.msi',
+      uploadId: 'up-12345',
+    });
+    expect(() =>
+      parseInitiateMultipartUploadXml('<InitiateMultipartUploadResult/>'),
+    ).toThrow(/wrapper element/);
+    expect(() =>
+      parseInitiateMultipartUploadXml(
+        '<InitiateMultipartUploadResult><Bucket>x</Bucket></InitiateMultipartUploadResult>',
+      ),
+    ).toThrow(/UploadId/);
+    expect(() =>
+      parseInitiateMultipartUploadXml(
+        '<Error><Code>AccessDenied</Code><Message>denied</Message></Error>',
+      ),
+    ).toThrow(/AccessDenied: denied/);
+    expect(() => parseInitiateMultipartUploadXml('')).toThrow(
+      /wrapper element/,
+    );
+    expect(() => parseInitiateMultipartUploadXml('<Empty/>')).toThrow(
+      /wrapper element/,
+    );
+    expect(() =>
+      parseInitiateMultipartUploadXml('<Other><UploadId>u1</UploadId></Other>'),
+    ).toThrow(/wrapper element/);
+
+    const completeReqXml = buildCompleteMultipartUploadXml([
+      { partNumber: 1, etag: '"etag-1"' },
+      { partNumber: 2, etag: '"etag-2"' },
+    ]);
+    expect(completeReqXml).toBe(
+      '<?xml version="1.0" encoding="UTF-8"?><CompleteMultipartUpload>' +
+        '<Part><PartNumber>1</PartNumber><ETag>&quot;etag-1&quot;</ETag></Part>' +
+        '<Part><PartNumber>2</PartNumber><ETag>&quot;etag-2&quot;</ETag></Part>' +
+        '</CompleteMultipartUpload>',
+    );
+
+    const completeResXml = `<?xml version="1.0" encoding="UTF-8"?>
+<CompleteMultipartUploadResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/">
+  <Location>/installers/app &amp; setup.msi</Location>
+  <Bucket>installers</Bucket>
+  <Key>app &amp; setup.msi</Key>
+  <ETag>&quot;final-mp-etag&quot;</ETag>
+</CompleteMultipartUploadResult>`;
+    expect(parseCompleteMultipartUploadXml(completeResXml)).toEqual({
+      location: '/installers/app & setup.msi',
+      bucket: 'installers',
+      key: 'app & setup.msi',
+      etag: '"final-mp-etag"',
+    });
+
+    expect(() =>
+      parseCompleteMultipartUploadXml(
+        '<Error><Code>InternalError</Code><Message>boom</Message></Error>',
+      ),
+    ).toThrow(/InternalError: boom/);
+    expect(() => parseCompleteMultipartUploadXml('')).toThrow(
+      /wrapper element/,
+    );
+    expect(() => parseCompleteMultipartUploadXml('<Empty/>')).toThrow(
+      /wrapper element/,
+    );
+    expect(() =>
+      parseCompleteMultipartUploadXml('<CompleteMultipartUploadResult/>'),
+    ).toThrow(/wrapper element/);
+    expect(() =>
+      parseCompleteMultipartUploadXml(
+        '<CompleteMultipartUploadResult><Bucket>x</Bucket></CompleteMultipartUploadResult>',
+      ),
+    ).toThrow(/ETag/);
   });
 });

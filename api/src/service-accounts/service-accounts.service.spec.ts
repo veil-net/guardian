@@ -1,6 +1,7 @@
 import {
   BadRequestException,
   ConflictException,
+  ForbiddenException,
   NotFoundException,
 } from '@nestjs/common';
 
@@ -1056,6 +1057,7 @@ describe('ServiceAccountsService & prefix fence', () => {
           { get: () => 'https://guardian.example' } as never,
           noRealms,
         ),
+        db,
         sets,
         keycloak,
       };
@@ -1083,6 +1085,92 @@ describe('ServiceAccountsService & prefix fence', () => {
         expect(keycloak.rotateSecret).not.toHaveBeenCalled();
         expect(keycloak.deleteServiceAccountClient).not.toHaveBeenCalled();
       }
+    });
+
+    it('enforces within (404) before revoked (409) so out-of-scope revocation status does not leak', async () => {
+      const revokedAt = new Date('2026-06-01T00:00:00.000Z');
+      const onlyIf = jest.fn(() => true);
+      const actions = [
+        (x: ServiceAccountsService) =>
+          x.update('sa-uuid-1', { enabled: false }, actor, 'owner', { within }),
+        (x: ServiceAccountsService) => x.rotate('sa-uuid-1', actor, { within }),
+        (x: ServiceAccountsService) =>
+          x.rotateIf('sa-uuid-1', onlyIf, actor, { within }),
+        (x: ServiceAccountsService) => x.revoke('sa-uuid-1', actor, { within }),
+      ];
+      for (const act of actions) {
+        const { service, sets, keycloak } = svc({ revokedAt }, 'admin-sub');
+        const err = await act(service).catch((e: unknown) => e);
+        expect(err).toBeInstanceOf(NotFoundException);
+        expect((err as Error).message).toBe('Service account not found');
+        expect(sets).toEqual([]);
+        expect(keycloak.setEnabled).not.toHaveBeenCalled();
+        expect(keycloak.rotateSecret).not.toHaveBeenCalled();
+        expect(keycloak.deleteServiceAccountClient).not.toHaveBeenCalled();
+        expect(onlyIf).not.toHaveBeenCalled();
+      }
+      // Missing row emits the exact same 404 message as checkWithin.
+      const { db: emptyDb } = tableDb({ service_accounts: [[]] });
+      const emptyService = new ServiceAccountsService(
+        emptyDb as never,
+        {
+          setEnabled: jest.fn(),
+          rotateSecret: jest.fn(),
+          deleteServiceAccountClient: jest.fn(),
+        } as never,
+        { revoke: jest.fn() } as never,
+        { get: () => 'https://guardian.example' } as never,
+        noRealms,
+      );
+      const missingErr = await emptyService
+        .update('missing-id', { enabled: false }, actor, 'owner', { within })
+        .catch((e: unknown) => e);
+      expect(missingErr).toBeInstanceOf(NotFoundException);
+      expect((missingErr as Error).message).toBe('Service account not found');
+
+      // Positive control: an in-scope revoked account still reports 409 across all four methods.
+      for (const act of actions) {
+        const { service, sets, keycloak } = svc({ revokedAt }, 'm-sub');
+        await expect(act(service)).rejects.toThrow(ConflictException);
+        expect(sets).toEqual([]);
+        expect(keycloak.setEnabled).not.toHaveBeenCalled();
+        expect(keycloak.rotateSecret).not.toHaveBeenCalled();
+        expect(keycloak.deleteServiceAccountClient).not.toHaveBeenCalled();
+        expect(onlyIf).not.toHaveBeenCalled();
+      }
+    });
+
+    it('skips realm and agent lookups on revoked accounts when within is absent', async () => {
+      const revokedAt = new Date('2026-06-01T00:00:00.000Z');
+      const onlyIf = jest.fn(() => true);
+      for (const act of [
+        (x: ServiceAccountsService) =>
+          x.update('sa-uuid-1', { enabled: false }, actor, 'admin'),
+        (x: ServiceAccountsService) => x.rotateIf('sa-uuid-1', onlyIf, actor),
+      ]) {
+        const { service, db, sets } = svc({ revokedAt });
+        const selectSpy = jest.spyOn(db, 'select');
+        await expect(act(service)).rejects.toThrow(ConflictException);
+        expect(selectSpy).toHaveBeenCalledTimes(1);
+        expect(sets).toEqual([]);
+        expect(onlyIf).not.toHaveBeenCalled();
+      }
+    });
+
+    it('checks options.within (403) before assertSubRealmsExist (400) in update', async () => {
+      const { service, sets } = svc();
+      const realmWithin = (sa: { realmIds?: readonly string[] }) =>
+        (sa.realmIds ?? []).every((id) => id === 'lab');
+      await expect(
+        service.update(
+          'sa-uuid-1',
+          { realmScope: 'specific', realmIds: ['other-realm'] },
+          actor,
+          'owner',
+          { within: realmWithin },
+        ),
+      ).rejects.toThrow(ForbiddenException);
+      expect(sets).toEqual([]);
     });
 
     it('refuses a change taking it beyond them, worked out as the service does', async () => {

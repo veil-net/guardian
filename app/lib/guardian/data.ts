@@ -338,10 +338,10 @@ export const DATA_FREEZE_TTL_PRESETS = [
 
 export function validateBucketName(name: string): string | null {
   if (!name || name.length < 1 || name.length > MAX_DATA_BUCKET_LEN) {
-    return `Bucket name must be 1 to ${MAX_DATA_BUCKET_LEN} characters.`
+    return `Bucket name length must be between 1 and ${MAX_DATA_BUCKET_LEN}.`
   }
   if (!/^[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?$/.test(name)) {
-    return "Use lowercase ASCII letters, digits, hyphens, or dots, starting and ending with a letter or digit."
+    return "Bucket name must use lowercase ASCII letters, digits, hyphens, or dots, starting and ending with a letter or digit."
   }
   if (name.includes("..")) {
     return 'Bucket name must not contain "..".'
@@ -352,7 +352,7 @@ export function validateBucketName(name: string): string | null {
 export function validateKeyPrefix(prefix: string): string | null {
   if (!prefix) return null
   if (new TextEncoder().encode(prefix).length > MAX_DATA_KEY_BYTES) {
-    return `Key prefix must be at most ${MAX_DATA_KEY_BYTES} bytes.`
+    return `Key prefix must be at most ${MAX_DATA_KEY_BYTES} bytes of UTF-8.`
   }
   if (prefix.startsWith("/")) {
     return 'Key prefix must not start with "/".'
@@ -361,7 +361,7 @@ export function validateKeyPrefix(prefix: string): string | null {
     return "Key prefix must not contain control characters."
   }
   if (prefix.split("/").includes("..")) {
-    return 'Key prefix must not contain ".." segments.'
+    return 'Key prefix must not contain ".." path segments.'
   }
   return null
 }
@@ -636,4 +636,94 @@ export function dataAuditCsvHref(realmId: string | "all", filters: DataAuditFilt
       ? "/api/guardian/data/audit.csv"
       : `/api/guardian/realms/${encodeURIComponent(realmId)}/data/audit.csv`
   return `${base}${dataAuditQuery(rest)}`
+}
+
+/**
+ * Walks realm ancestry from `realmId` up to the root realm (`depth === 0`),
+ * returning the ordered array of non-empty `anchorRealmId` values matching
+ * `anchor`'s `callerRealmPath` semantics.
+ */
+export function realmAnchorPath(
+  realms: readonly { id: string; parent: string | null; anchorRealmId?: string }[],
+  realmId: string | null | undefined
+): string[] {
+  const out: string[] = []
+  const seen = new Set<string>()
+  let curId = realmId ?? null
+  while (curId && !seen.has(curId)) {
+    seen.add(curId)
+    const r = realms.find((x) => x.id === curId)
+    if (!r) break
+    if (r.anchorRealmId) out.push(r.anchorRealmId)
+    curId = r.parent
+  }
+  return out
+}
+
+/** Returns a copy sorted by descending priority, breaking ties with `deny` before `allow`. */
+export function sortDataAclRules(rules: readonly ApiDataAclRule[]): ApiDataAclRule[] {
+  return [...rules].sort((a, b) => {
+    if (a.priority !== b.priority) return b.priority - a.priority
+    if (a.action !== b.action) return a.action === "deny" ? -1 : 1
+    return 0
+  })
+}
+
+/**
+ * Returns `true` when a `PolicyDataACL` effectively allows `admin` (bucket
+ * create / key wrap / ACL admin) for Guardian's ephemeral S3 bridge connecting
+ * under a fresh realm credential carrying `realmPath` (descending priority,
+ * `deny` beats `allow` on ties, matching `anchor/cmd/anchord/internal/datanode/auth.go`).
+ *
+ * Rules matching only a specific node `id` or an unknown `taint` are ignored
+ * because the ephemeral bridge uses a fresh AnchorID and caller taints are not
+ * assumed.
+ */
+export function policyGrantsBridgeAdmin(
+  spec: Pick<ApiDataAclSpec, "defaultDeny" | "rules">,
+  realmPath: readonly string[]
+): boolean {
+  const pathSet = new Set(realmPath.filter(Boolean))
+  const ordered = sortDataAclRules(spec.rules)
+  for (const r of ordered) {
+    if (r.keyPrefix) continue
+    if (!r.ops.includes("admin")) continue
+    const matchesBridge =
+      r.peerKind === "any" ||
+      (r.peerKind === "realm" && Boolean(r.realmId) && pathSet.has(r.realmId!))
+    if (!matchesBridge) continue
+    return r.action === "allow"
+  }
+  return !spec.defaultDeny
+}
+
+/** Concise one-line human-readable summary of a single `PolicyDataACL` rule. */
+export function summarizeDataAclRule(
+  rule: ApiDataAclRule,
+  realmNameByAnchor?: Map<string, string>,
+  nodeNameByAnchor?: Map<string, string>
+): string {
+  const verb = rule.action === "allow" ? "Allow" : "Deny"
+  let subject: string
+  switch (rule.peerKind) {
+    case "realm": {
+      const id = rule.realmId ?? ""
+      subject = `realm ${realmNameByAnchor?.get(id) ?? (id ? `${id.slice(0, 12)}…` : "unknown")}`
+      break
+    }
+    case "id": {
+      const id = rule.peerId ?? ""
+      subject = `node ${nodeNameByAnchor?.get(id) ?? (id ? `${id.slice(0, 12)}…` : "unknown")}`
+      break
+    }
+    case "taint":
+      subject = rule.taint ? `taint ${rule.taint}` : "Compartment (redacted)"
+      break
+    case "any":
+      subject = "any node"
+      break
+  }
+  const scope = rule.keyPrefix ? ` (${rule.keyPrefix})` : ""
+  const ops = rule.ops.length > 0 ? rule.ops.join(", ") : "none"
+  return `${verb} ${subject}${scope}: ${ops}`
 }

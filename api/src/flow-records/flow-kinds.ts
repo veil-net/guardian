@@ -292,7 +292,8 @@ export function kindProblems(
   const named = q as Record<string, unknown>;
   const problems: string[] = [];
   const filters = KIND_FILTERS.filter(
-    (f) => named[f] !== undefined && !spec.filters.includes(f),
+    (f) =>
+      named[f] !== undefined && named[f] !== null && !spec.filters.includes(f),
   );
   if (filters.length > 0) {
     problems.push(
@@ -311,7 +312,7 @@ export function kindProblems(
       `groups by no ${names(groups)} (its groupings: ${spec.groups.join(', ')})`,
     );
   }
-  if (q.sort !== undefined && !sorts.includes(q.sort)) {
+  if (q.sort !== undefined && q.sort !== null && !sorts.includes(q.sort)) {
     problems.push(`sorts by no ${q.sort} (its sorts: ${sorts.join(', ')})`);
   }
   return problems;

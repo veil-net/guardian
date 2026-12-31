@@ -4,16 +4,37 @@
  */
 import { randomBytes } from "node:crypto"
 import type { ApiNode } from "@/lib/guardian/api-types"
-import type {
-  ApiDataBucket,
-  ApiDataS3BucketItem,
-  ApiDataS3CredentialsView,
-  ApiDataS3ObjectHead,
-  ApiDataS3ObjectItem,
-  ApiDataS3ObjectList,
-  ApiDataS3Session,
+import {
+  validateBucketName,
+  validateKeyPrefix,
+  type ApiDataBucket,
+  type ApiDataS3BucketItem,
+  type ApiDataS3CredentialsView,
+  type ApiDataS3ObjectHead,
+  type ApiDataS3ObjectItem,
+  type ApiDataS3ObjectList,
+  type ApiDataS3Session,
 } from "@/lib/guardian/data"
 import { FIXTURE_NOW } from "@/lib/guardian/format"
+
+const UPLOAD_ID_RE = /^[\x21-\x2e\x30-\x7e]{1,256}$/
+const MAX_MULTIPART_PARTS = 10_000
+
+function assertValidObjectTarget(
+  refusal: (status: number, message: string) => Error,
+  bucket: string,
+  key: string,
+  uploadId?: string
+): void {
+  const bErr = validateBucketName(bucket)
+  if (bErr) throw refusal(400, bErr)
+  if (!key) throw refusal(400, "Key or prefix is required.")
+  const kErr = validateKeyPrefix(key)
+  if (kErr) throw refusal(400, kErr)
+  if (uploadId !== undefined && (!UPLOAD_ID_RE.test(uploadId) || uploadId === "." || uploadId === "..")) {
+    throw refusal(400, "Invalid multipart uploadId.")
+  }
+}
 
 const HOUR = 3_600_000
 
@@ -36,6 +57,17 @@ export function createFixtureS3(deps: {
   const iso = (ms: number) => new Date(ms).toISOString()
 
   const sessions = new Map<string, ApiDataS3Session>()
+  const multipartUploads = new Map<
+    string,
+    {
+      realmId: string
+      sessionId: string
+      bucket: string
+      key: string
+      contentType: string
+      parts: Map<number, { size: number; etag: string }>
+    }
+  >()
   const physicalBuckets = new Map<string, Map<string, string>>([
     [
       "ws-ops-01",
@@ -193,6 +225,9 @@ export function createFixtureS3(deps: {
     closeSession(realmId: string, sessionId: string): { sessionId: string; closed: true } {
       sessionOf(realmId, sessionId)
       sessions.delete(sessionId)
+      for (const [upId, up] of multipartUploads.entries()) {
+        if (up.sessionId === sessionId) multipartUploads.delete(upId)
+      }
       return { sessionId, closed: true }
     },
     listBuckets(realmId: string, sessionId: string): ApiDataS3BucketItem[] {
@@ -212,11 +247,15 @@ export function createFixtureS3(deps: {
         .sort((a, b) => a.name.localeCompare(b.name))
     },
     createBucket(realmId: string, sessionId: string, name: string) {
+      const bErr = validateBucketName(name)
+      if (bErr) throw deps.refusal(400, bErr)
       const { node } = sessionOf(realmId, sessionId)
       ensurePhysical(node.name).set(name, iso(FIXTURE_NOW))
       return { name, created: true }
     },
     deleteBucket(realmId: string, sessionId: string, name: string) {
+      const bErr = validateBucketName(name)
+      if (bErr) throw deps.refusal(400, bErr)
       const { node } = sessionOf(realmId, sessionId)
       if (objects.some((o) => o.bucket === name)) {
         throw deps.refusal(409, `Bucket ${name} is not empty. Delete its objects first.`)
@@ -225,6 +264,8 @@ export function createFixtureS3(deps: {
       return { name, deleted: true }
     },
     listObjects(realmId: string, sessionId: string, bucket: string, prefix = "", delimiter = "/"): ApiDataS3ObjectList {
+      const bErr = validateBucketName(bucket)
+      if (bErr) throw deps.refusal(400, bErr)
       sessionOf(realmId, sessionId)
       const prefixSet = new Set<string>()
       const items: ApiDataS3ObjectItem[] = []
@@ -259,6 +300,7 @@ export function createFixtureS3(deps: {
       }
     },
     headObject(realmId: string, sessionId: string, bucket: string, key: string): ApiDataS3ObjectHead {
+      assertValidObjectTarget(deps.refusal, bucket, key)
       sessionOf(realmId, sessionId)
       const o = objects.find((x) => x.bucket === bucket && x.key === key)
       if (!o) throw deps.refusal(404, "Object not found.")
@@ -273,6 +315,7 @@ export function createFixtureS3(deps: {
       }
     },
     putObject(realmId: string, sessionId: string, bucket: string, key: string, size: number, contentType: string): { bucket: string; key: string; etag: string | null } {
+      assertValidObjectTarget(deps.refusal, bucket, key)
       sessionOf(realmId, sessionId)
       const existing = objects.findIndex((x) => x.bucket === bucket && x.key === key)
       const made: StoredObject = {
@@ -289,10 +332,144 @@ export function createFixtureS3(deps: {
       return { bucket: made.bucket, key: made.key, etag: made.etag }
     },
     deleteObject(realmId: string, sessionId: string, bucket: string, key: string) {
+      assertValidObjectTarget(deps.refusal, bucket, key)
       sessionOf(realmId, sessionId)
       const idx = objects.findIndex((x) => x.bucket === bucket && x.key === key)
       if (idx >= 0) objects.splice(idx, 1)
       return { bucket, key, deleted: true }
+    },
+    createMultipartUpload(
+      realmId: string,
+      sessionId: string,
+      bucket: string,
+      key: string,
+      contentType: string
+    ): { bucket: string; key: string; uploadId: string } {
+      assertValidObjectTarget(deps.refusal, bucket, key)
+      sessionOf(realmId, sessionId)
+      const trimmedCt = (contentType || "application/octet-stream").trim()
+      if (Buffer.byteLength(trimmedCt, "utf8") > 256 || /[\x00-\x1f\x7f]/.test(trimmedCt)) {
+        throw deps.refusal(400, "Invalid Content-Type header.")
+      }
+      const uploadId = `mp-${randomBytes(8).toString("hex")}`
+      multipartUploads.set(uploadId, {
+        realmId,
+        sessionId,
+        bucket,
+        key,
+        contentType: trimmedCt || "application/octet-stream",
+        parts: new Map(),
+      })
+      return { bucket, key, uploadId }
+    },
+    uploadPart(
+      realmId: string,
+      sessionId: string,
+      bucket: string,
+      key: string,
+      uploadId: string,
+      partNumberRaw: string,
+      size: number
+    ): { partNumber: number; etag: string } {
+      assertValidObjectTarget(deps.refusal, bucket, key, uploadId)
+      sessionOf(realmId, sessionId)
+      if (!/^\d+$/.test(partNumberRaw)) {
+        throw deps.refusal(400, "partNumber must be an integer 1..10000.")
+      }
+      const partNumber = Number.parseInt(partNumberRaw, 10)
+      if (partNumber < 1 || partNumber > MAX_MULTIPART_PARTS) {
+        throw deps.refusal(400, "partNumber must be an integer 1..10000.")
+      }
+      const upload = multipartUploads.get(uploadId)
+      if (
+        !upload ||
+        upload.realmId !== realmId ||
+        upload.sessionId !== sessionId ||
+        upload.bucket !== bucket ||
+        upload.key !== key
+      ) {
+        throw deps.refusal(404, "NoSuchUpload: multipart upload not found.")
+      }
+      const etag = `"part-${partNumber}-${size}-${randomBytes(4).toString("hex")}"`
+      upload.parts.set(partNumber, { size, etag })
+      return { partNumber, etag }
+    },
+    completeMultipartUpload(
+      realmId: string,
+      sessionId: string,
+      bucket: string,
+      key: string,
+      uploadId: string,
+      parts: { partNumber: number; etag: string }[]
+    ): { bucket: string; key: string; etag: string | null } {
+      assertValidObjectTarget(deps.refusal, bucket, key, uploadId)
+      sessionOf(realmId, sessionId)
+      const upload = multipartUploads.get(uploadId)
+      if (
+        !upload ||
+        upload.realmId !== realmId ||
+        upload.sessionId !== sessionId ||
+        upload.bucket !== bucket ||
+        upload.key !== key
+      ) {
+        throw deps.refusal(404, "NoSuchUpload: multipart upload not found.")
+      }
+      if (!Array.isArray(parts) || parts.length === 0 || parts.length > MAX_MULTIPART_PARTS) {
+        throw deps.refusal(400, "multipart completion must list 1..10000 parts.")
+      }
+      let prev = 0
+      let totalSize = 0
+      for (const p of parts) {
+        if (!Number.isInteger(p.partNumber) || p.partNumber <= prev || p.partNumber > MAX_MULTIPART_PARTS) {
+          throw deps.refusal(400, "parts must be listed in strictly ascending partNumber order.")
+        }
+        prev = p.partNumber
+        const raw = typeof p.etag === "string" ? p.etag.trim() : ""
+        if (!raw || raw.startsWith("W/")) {
+          throw deps.refusal(400, `part ${p.partNumber} missing or weak ETag.`)
+        }
+        const stored = upload.parts.get(p.partNumber)
+        if (!stored || stored.etag !== raw) {
+          throw deps.refusal(400, `part ${p.partNumber} not found or ETag mismatch.`)
+        }
+        totalSize += stored.size
+      }
+      multipartUploads.delete(uploadId)
+      const existing = objects.findIndex((x) => x.bucket === bucket && x.key === key)
+      const made: StoredObject = {
+        bucket,
+        key,
+        size: totalSize,
+        contentType: upload.contentType,
+        etag: `"${FIXTURE_NOW.toString(16)}mp-${parts.length}"`,
+        lastModified: iso(FIXTURE_NOW),
+        userMeta: {},
+      }
+      if (existing >= 0) objects[existing] = made
+      else objects.push(made)
+      return { bucket: made.bucket, key: made.key, etag: made.etag }
+    },
+    abortMultipartUpload(
+      realmId: string,
+      sessionId: string,
+      bucket: string,
+      key: string,
+      uploadId: string
+    ): { bucket: string; key: string; uploadId: string; aborted: true } {
+      assertValidObjectTarget(deps.refusal, bucket, key, uploadId)
+      sessionOf(realmId, sessionId)
+      const upload = multipartUploads.get(uploadId)
+      if (
+        !upload ||
+        upload.realmId !== realmId ||
+        upload.sessionId !== sessionId ||
+        upload.bucket !== bucket ||
+        upload.key !== key
+      ) {
+        throw deps.refusal(404, "NoSuchUpload: multipart upload not found.")
+      }
+      multipartUploads.delete(uploadId)
+      return { bucket, key, uploadId, aborted: true }
     },
   }
 }

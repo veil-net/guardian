@@ -92,12 +92,304 @@ test("a service account's change is held to the API's body: each field as its DT
     [{ realmIds: ["lab", "lab"] }, "All realmIds's elements must be unique"],
     [{ enabled: "yes" }, "enabled must be a boolean value"],
     [{ colour: "red" }, "property colour should not exist"],
+    [{ "": 1 }, "property  should not exist"],
+    [{ description: null }, "description must be a string"],
+    [{ scopes: null }, "scopes must be an array"],
+    [{ realmScope: null }, "realmScope must be one of the following values: all, specific, own-created, owned-nodes"],
+    [{ realmIds: null }, "realmIds must be an array"],
+    [{ enabled: null }, "enabled must be a boolean value"],
+    [{ expiresInDays: null }, "expiresInDays must be an integer number"],
+    [{ expiresInDays: 0 }, "expiresInDays must not be less than 1"],
+    [{ expiresInDays: 366 }, "expiresInDays must not be greater than 365"],
+    [{}, "Specify at least one field to update."],
+    [null, "Specify at least one field to update."],
+    [undefined, "Specify at least one field to update."],
+    [[], "Validation failed (object is expected)"],
+    [42, "Validation failed (object is expected)"],
+    [true, "Validation failed (object is expected)"],
+    [false, "Validation failed (object is expected)"],
+    ["", "Validation failed (object is expected)"],
+    ["abc", "Validation failed (object is expected)"],
+    [[1], "property 0 should not exist"],
   ] as const) {
     const refused = api("PATCH", `/service-accounts/${id}`, body)
     expect(refused.status, JSON.stringify(body)).toBe(400)
     if (typeof message === "string") expect(refused.body.message, JSON.stringify(body)).toBe(message)
     else expect(refused.body.message, JSON.stringify(body)).toMatch(message)
   }
+
+  // Error precedence: service-accounts checks assertSomeChange (400) before requireRow (404);
+  // agent/account checks liveAccount (404) before assertSomeChange (400), after DTO validation (400).
+  const missingSa = api("PATCH", "/service-accounts/00000000-0000-4000-8000-000000000000", {})
+  expect(missingSa.status).toBe(400)
+  expect(missingSa.body.message).toBe("Specify at least one field to update.")
+  const unlinkedEmpty = api("PATCH", "/agent/account", {}, USER)
+  expect(unlinkedEmpty.status).toBe(404)
+  expect(unlinkedEmpty.body.message).toBe("You have no agent linked yet: turn on a task first.")
+  const unlinkedBadDto = api("PATCH", "/agent/account", { description: null }, USER)
+  expect(unlinkedBadDto.status).toBe(400)
+  expect(unlinkedBadDto.body.message).toBe("description must be a string")
+
+  const officeFinding = (api("GET", "/findings", undefined, ADMIN, "limit=200").body.items as { id: string; realmId: string }[]).find(
+    (f) => f.realmId === "office"
+  )!.id
+  for (const [path, body, expected] of [
+    ["/realms/office/flow-records/search", { colour: "red" }, "property colour should not exist"],
+    ["/realms/office/flow-records/search", { "": 1 }, "property  should not exist"],
+    ["/realms/office/flow-records/search", { bucket: "1h" }, "property bucket should not exist"],
+    ["/realms/office/flow-records/summarize", { colour: "red" }, "property colour should not exist"],
+    ["/realms/office/flow-records/summarize", { "": 1 }, "property  should not exist"],
+    ["/realms/office/flow-records/summarize", { cursor: "x" }, "property cursor should not exist"],
+    ["/realms/office/flow-records/compare", { colour: "red" }, "property colour should not exist"],
+    ["/realms/office/flow-records/compare", { "": 1 }, "property  should not exist"],
+    ["/realms/office/flow-records/compare", { cursor: "x" }, "property cursor should not exist"],
+    // Array body validation order matches NestJS ValidationPipe (field validation before isCtorNotEqual).
+    ["/realms/office/flow-records/search", [], "sort must be one of the following values: end, bytes"],
+    ["/realms/office/flow-records/summarize", [], "groupBy must be an array"],
+    ["/realms/office/flow-records/compare", [], "groupBy must be an array"],
+    ["/realms/office/findings", [], "title must be a string"],
+    [`/realms/office/findings/${officeFinding}/status`, [], "status must be one of the following values: open, acknowledged, not-a-threat, resolved"],
+    [`/realms/office/findings/${officeFinding}/updates`, [], "Validation failed (object is expected)"],
+    // minBytes (@AbsentOrSet()) and whitelisted flow-record DTO filter validation parity.
+    ["/realms/office/flow-records/search", { minBytes: null }, "minBytes must be an integer number"],
+    ["/realms/office/flow-records/search", { minBytes: -1 }, "minBytes must not be less than 0"],
+    ["/realms/office/flow-records/search", { minBytes: 1.5 }, "minBytes must be an integer number"],
+    ["/realms/office/flow-records/search", { minBytes: "10" }, "minBytes must be an integer number"],
+    ["/realms/office/flow-records/search", { minBytes: 1e300 }, "minBytes must not be greater than 9007199254740991"],
+    ["/realms/office/flow-records/search", { source: "bogus" }, "source must be one of the following values: interfaces, overlay"],
+    ["/realms/office/flow-records/search", { role: "bogus" }, "role must be one of the following values: client, server, forwarded, unknown"],
+    ["/realms/office/flow-records/search", { clientAddress: "fe80::1%eth0" }, "clientAddress must be an IP address or a network in CIDR notation, such as 10.0.0.0/8"],
+    ["/realms/office/flow-records/search", { clientAddress: ":::" }, "clientAddress must be an IP address or a network in CIDR notation, such as 10.0.0.0/8"],
+    ["/realms/office/flow-records/search", { clientAddress: "1::2::3" }, "clientAddress must be an IP address or a network in CIDR notation, such as 10.0.0.0/8"],
+    ["/realms/office/flow-records/search", { clientAddress: "12345::" }, "clientAddress must be an IP address or a network in CIDR notation, such as 10.0.0.0/8"],
+    ["/realms/office/flow-records/search", { clientAddress: "01.02.03.04" }, "clientAddress must be an IP address or a network in CIDR notation, such as 10.0.0.0/8"],
+    ["/realms/office/flow-records/search", { serverAddress: ":::" }, "serverAddress must be an IP address or a network in CIDR notation, such as 10.0.0.0/8"],
+    ["/realms/office/flow-records/search", { serverName: "x".repeat(256) }, "serverName must be shorter than or equal to 255 characters"],
+    ["/realms/office/flow-records/search", { ports: ["bad"] }, "each value in ports must be an integer number"],
+    ["/realms/office/flow-records/search", { ports: [70000] }, "each value in ports must not be greater than 65535"],
+    ["/realms/office/flow-records/search", { ports: Array(51).fill(80) }, "ports must contain no more than 50 elements"],
+    ["/realms/office/flow-records/search", { limit: 99999 }, "limit must not be greater than 500"],
+    ["/realms/office/flow-records/search", { limit: 0 }, "limit must not be less than 1"],
+    ["/realms/office/flow-records/search", { limit: null }, "limit must be an integer number"],
+    ["/realms/office/flow-records/search", { cursor: "x".repeat(513) }, "cursor must be shorter than or equal to 512 characters"],
+    ["/realms/office/flow-records/search", { outcome: [] }, "outcome must contain at least 1 elements"],
+    ["/realms/office/flow-records/search", { outcome: ["answered", "answered"] }, "All outcome's elements must be unique"],
+    ["/realms/office/flow-records/search", { outcome: ["answered", "refused", "unanswered", "unknown", "extra"] }, "outcome must contain no more than 4 elements"],
+    ["/realms/office/flow-records/search", { fields: [] }, "fields must contain at least 1 elements"],
+    ["/realms/office/flow-records/search", { fields: ["id", "id"] }, "All fields's elements must be unique"],
+    ["/realms/office/flow-records/search", { fields: Array(75).fill("id") }, "fields must contain no more than 74 elements"],
+    ["/realms/office/flow-records/summarize", { groupBy: [] }, "groupBy must contain at least 1 elements"],
+    ["/realms/office/flow-records/summarize", { groupBy: ["process", "user", "protocol", "port"] }, "groupBy must contain no more than 3 elements"],
+    [
+      "/realms/office/flow-records/compare",
+      { baselineFrom: "2026-12-06T00:00:00Z", baselineTo: "2026-12-13T00:00:00Z", groupBy: [] },
+      "groupBy must contain at least 1 elements",
+    ],
+    [
+      "/realms/office/flow-records/compare",
+      { baselineFrom: "2026-12-06T00:00:00Z", baselineTo: "2026-12-13T00:00:00Z", groupBy: ["process", "user", "protocol", "port"] },
+      "groupBy must contain no more than 3 elements",
+    ],
+    [
+      "/realms/office/flow-records/summarize",
+      { groupBy: ["process"], sort: "bogus" },
+      "sort must be one of the following values: bytes, flows, records, first, last, probes, refusals",
+    ],
+    [
+      "/realms/office/flow-records/summarize",
+      { groupBy: ["process"], sort: "probes" },
+      "A summary of flows sorts by no probes (its sorts: bytes, flows, records, first, last).",
+    ],
+    [
+      "/realms/office/flow-records/compare",
+      { baselineFrom: "2026-12-06T00:00:00Z", baselineTo: "2026-12-13T00:00:00Z", groupBy: ["process"], sort: "bogus" },
+      "sort must be one of the following values: bytes, flows, records, first, last",
+    ],
+  ] as const) {
+    const refused = api("POST", path, body, ADMIN)
+    expect(refused.status, `${path} ${JSON.stringify(body)}`).toBe(400)
+    expect(refused.body.message, `${path} ${JSON.stringify(body)}`).toBe(expected)
+  }
+
+  // POST /service-accounts DTO validation parity (runs before scoped-manager 403).
+  const validSa = { name: "sa-ok", scopes: ["realms:read"], realmScope: "all", expiresInDays: 30 }
+  // Fixture realms use slug IDs ("lab", "office") rather than API UUIDv4s, so string type replaces @IsUUID('4').
+  for (const [body, expected, role] of [
+    [{ ...validSa, description: null }, "description must be a string", ADMIN],
+    [{ ...validSa, realmIds: null }, "realmIds must be an array", ADMIN],
+    [{ ...validSa, realmIds: [123] }, "each value in realmIds must be a string", ADMIN],
+    [{ ...validSa, scopes: null }, "scopes must be an array", ADMIN],
+    [null, 'name must be 2 to 63 lowercase letters, digits, ".", "_" or "-", starting with a letter or digit', ADMIN],
+    [{ ...validSa, extra: 1 }, "property extra should not exist", ADMIN],
+    [{ ...validSa, name: "sa-scoped", realmScope: "specific", realmIds: null }, "realmIds must be an array", SCOPED],
+    [{ ...validSa, realmScope: "specific", realmIds: [] }, 'realmIds must name at least one sub-realm when realmScope is "specific".', ADMIN],
+    [{ ...validSa, realmScope: "specific", realmIds: [] }, 'realmIds must name at least one sub-realm when realmScope is "specific".', SCOPED],
+    [{ ...validSa, realmScope: "all", realmIds: ["lab"] }, 'realmIds may only be provided when realmScope is "specific".', ADMIN],
+    [{ ...validSa, realmScope: "all", realmIds: ["lab"] }, 'realmIds may only be provided when realmScope is "specific".', SCOPED],
+    [
+      { ...validSa, scopes: ["compliance:read"], realmScope: "specific", realmIds: ["lab"] },
+      'compliance:read and compliance:write require realmScope "all".',
+      ADMIN,
+    ],
+  ] as const) {
+    const refused = api("POST", "/service-accounts", body, role)
+    expect(refused.status, JSON.stringify(body)).toBe(400)
+    expect(refused.body.message, JSON.stringify(body)).toBe(expected)
+  }
+  // Padded 240-char description trims before length check, matching @trim() + @Length(0, 240).
+  const paddedSa = api("POST", "/service-accounts", { ...validSa, name: "sa-pad", description: "  " + "a".repeat(240) + "  " }, ADMIN)
+  expect(paddedSa.status).toBe(201)
+  expect((paddedSa.body.serviceAccount as { description: string }).description.length).toBe(240)
+
+  // Resending realmScope: "specific" without realmIds preserves existing realmIds (PATCH /service-accounts/:id and /agent/account).
+  const saAgent = scopedAgent(api)
+  const keepSa = api("PATCH", `/service-accounts/${saAgent.id}`, { realmScope: "specific" }, SCOPED)
+  expect(keepSa.status).toBe(200)
+  expect(keepSa.body.realmIds).toEqual(["lab"])
+  expect(listed(api, SCOPED).serviceAccounts.some((s) => s.id === saAgent.id)).toBe(true)
+  const keepOwn = api("PATCH", "/agent/account", { realmScope: "specific" }, SCOPED)
+  expect(keepOwn.status).toBe(200)
+  expect((keepOwn.body.account as { realmIds: string[] }).realmIds).toEqual(["lab"])
+  // Active PATCH validateRealmScope (400) and agent owner role/realm bounds (409 / 400).
+  const paddedSaId = (paddedSa.body.serviceAccount as { id: string }).id
+  const badPatchScope = api("PATCH", `/service-accounts/${saAgent.id}`, { realmScope: "all", realmIds: ["lab"] }, ADMIN)
+  expect(badPatchScope.status).toBe(400)
+  expect(badPatchScope.body.message).toBe('realmIds may only be provided when realmScope is "specific".')
+  expect(api("PATCH", "/agent/account", { realmScope: "specific", realmIds: [] }, SCOPED).status).toBe(400)
+  const scopedBeyond = api("PATCH", "/agent/account", { realmScope: "specific", realmIds: ["office"] }, SCOPED)
+  expect(scopedBeyond.status).toBe(409)
+  expect(scopedBeyond.body.message).toBe(
+    `${saAgent.name} is t.chen's AI agent, which never holds more than its owner: it may see only the realms t.chen operates, and not office.`
+  )
+  const adminWidens = api("PATCH", `/service-accounts/${saAgent.id}`, { realmScope: "specific", realmIds: ["lab", "office"] }, ADMIN)
+  expect(adminWidens.status).toBe(409)
+  expect(adminWidens.body.message).toBe(
+    `${saAgent.name} is t.chen's AI agent, which never holds more than its owner: it may see only the realms t.chen operates, and not office.`
+  )
+  const nonAgentOwned = api("PATCH", `/service-accounts/${paddedSaId}`, { realmScope: "owned-nodes" }, ADMIN)
+  expect(nonAgentOwned.status).toBe(400)
+  expect(nonAgentOwned.body.message).toBe("Only a person’s AI agent is bounded to its owner’s nodes.")
+  for (const caller of [SCOPED, ADMIN]) {
+    const nonUserOwned = api(
+      "PATCH",
+      caller === SCOPED ? "/agent/account" : `/service-accounts/${saAgent.id}`,
+      { realmScope: "owned-nodes" },
+      caller
+    )
+    expect(nonUserOwned.status, JSON.stringify(caller)).toBe(409)
+    expect(nonUserOwned.body.message, JSON.stringify(caller)).toBe(
+      `${saAgent.name} is t.chen's AI agent, which never holds more than its owner: only a user's agent is bounded to their own nodes, and t.chen is not a user alone.`
+    )
+  }
+  // Combined forbidden scope + forbidden realm: scope check runs before realm check and mutates nothing.
+  const combined = api("PATCH", "/agent/account", { scopes: ["nodes:read", "audit-logs:read"], realmScope: "all" }, SCOPED)
+  expect(combined.status).toBe(409)
+  expect(combined.body.message).toBe(
+    `${saAgent.name} is t.chen's AI agent, which never holds more than its owner: t.chen does not hold audit-logs:read.`
+  )
+  expect(api("GET", "/agent/account", undefined, SCOPED).body.account.realmScope).toBe("specific")
+  expect(api("GET", "/agent/account", undefined, SCOPED).body.account.scopes).not.toContain("audit-logs:read")
+  expect(api("GET", "/agent/account", undefined, SCOPED).body.withheld).toEqual([])
+  // User's agent cannot leave owned-nodes.
+  const userAgent = (api("POST", "/agent/tasks/hunt/on", {}, USER).body as ApiAgentAccountChange).account!
+  const userAll = api("PATCH", "/agent/account", { realmScope: "all" }, USER)
+  expect(userAll.status).toBe(409)
+  expect(userAll.body.message).toBe(
+    `${userAgent.name} is r.okafor's AI agent, which never holds more than its owner: it may see only r.okafor's own nodes.`
+  )
+  // Disabled agent whose owner lost realm access: metadata update succeeds (200), re-enable fails (409).
+  {
+    const lost = backend()
+    const lostAgent = scopedAgent(lost)
+    expect(lost("PATCH", `/service-accounts/${lostAgent.id}`, { enabled: false }, ADMIN).status).toBe(200)
+    expect(lost("PATCH", "/realms/lab/members/0b0f1c55-1a51-4d7e-9a0b-5f3e1d2c0008", { access: "viewer" }, ADMIN).status).toBe(200)
+    const meta = lost("PATCH", `/service-accounts/${lostAgent.id}`, { description: "paused" }, ADMIN)
+    expect(meta.status).toBe(200)
+    expect(meta.body.description).toBe("paused")
+    const reenable = lost("PATCH", `/service-accounts/${lostAgent.id}`, { enabled: true }, ADMIN)
+    expect(reenable.status).toBe(409)
+    expect(reenable.body.message).toBe(
+      `${lostAgent.name} is t.chen's AI agent, which never holds more than its owner: it may see only the realms t.chen operates, and not lab.`
+    )
+  }
+  // Revoked-account 409 runs before validateRealmScope (400) and bounded (403); within (404) runs before revoked (409).
+  expect(api("DELETE", `/service-accounts/${saAgent.id}`, undefined, ADMIN).status).toBe(204)
+  for (const [body, role] of [
+    [{ realmScope: "specific", realmIds: [] }, ADMIN],
+    [{ realmScope: "all", realmIds: ["lab"] }, ADMIN],
+    [{ realmScope: "all" }, SCOPED],
+  ] as const) {
+    const rev = api("PATCH", `/service-accounts/${saAgent.id}`, body, role)
+    expect(rev.status, JSON.stringify({ body, role })).toBe(409)
+    expect(rev.body.message, JSON.stringify({ body, role })).toBe("This service account has been revoked and cannot be modified.")
+  }
+  expect(api("DELETE", `/service-accounts/${paddedSaId}`, undefined, ADMIN).status).toBe(204)
+  const outOfScopeRevoked = api("PATCH", `/service-accounts/${paddedSaId}`, { enabled: false }, SCOPED)
+  expect(outOfScopeRevoked.status).toBe(404)
+  expect(outOfScopeRevoked.body.message).toBe("Service account not found")
+
+  // @IsOptional() null array and sort fields return 200 (treated as absent).
+  for (const [path, body] of [
+    ["/realms/office/flow-records/search", { process: null }],
+    ["/realms/office/flow-records/search", { nodes: null }],
+    ["/realms/office/flow-records/search", { outcome: null }],
+    ["/realms/office/flow-records/search", { fields: null }],
+    ["/realms/office/flow-records/search", { kind: "refusals", stage: null }],
+    ["/realms/office/flow-records/search", { stage: null }],
+    ["/realms/office/flow-records/summarize", { groupBy: ["process"], sort: null }],
+  ] as const) {
+    expect(api("POST", path, body, ADMIN).status, `${path} ${JSON.stringify(body)}`).toBe(200)
+  }
+
+  // Positive controls for minBytes and flow filter matching.
+  type FlowRow = {
+    bytesToServer?: number
+    bytesToClient?: number
+    serverPort?: number
+    clientAddress?: string
+    serverIp?: string
+    server?: string
+    serverName?: string
+    source?: string
+    role?: string
+    joined?: boolean
+  }
+  const allFlows = api("POST", "/realms/office/flow-records/search", { limit: 500 }, ADMIN).body.records as FlowRow[]
+  const bigFlows = api("POST", "/realms/office/flow-records/search", { limit: 500, minBytes: 1_000_000 }, ADMIN).body.records as FlowRow[]
+  expect(bigFlows.length).toBeGreaterThan(0)
+  expect(bigFlows.length).toBeLessThan(allFlows.length)
+  for (const r of bigFlows) {
+    expect(Number(r.bytesToServer ?? 0) + Number(r.bytesToClient ?? 0)).toBeGreaterThanOrEqual(1_000_000)
+  }
+  const sample = allFlows.find((r) => r.serverPort && r.clientAddress && r.serverIp && (r.serverName || r.server))!
+  const byPort = api("POST", "/realms/office/flow-records/search", { limit: 500, ports: [sample.serverPort!] }, ADMIN).body.records as FlowRow[]
+  expect(byPort.length).toBeGreaterThan(0)
+  expect(byPort.every((r) => Number(r.serverPort) === sample.serverPort)).toBe(true)
+  const byClient = api("POST", "/realms/office/flow-records/search", { limit: 500, clientAddress: sample.clientAddress! }, ADMIN).body.records as FlowRow[]
+  expect(byClient.length).toBeGreaterThan(0)
+  expect(byClient.every((r) => r.clientAddress === sample.clientAddress)).toBe(true)
+  const byServerIp = api("POST", "/realms/office/flow-records/search", { limit: 500, serverAddress: sample.serverIp! }, ADMIN).body.records as FlowRow[]
+  expect(byServerIp.length).toBeGreaterThan(0)
+  expect(byServerIp.every((r) => r.serverIp === sample.serverIp)).toBe(true)
+  const byNameNone = api("POST", "/realms/office/flow-records/search", { limit: 500, serverName: "nonexistent.invalid" }, ADMIN).body.records as FlowRow[]
+  expect(byNameNone.length).toBe(0)
+  // Seeded flow records hold IPv4 strings in `server` (and omit `serverName`), so this exercises exact + suffix wildcard matching on `r.server`.
+  const hostSample = allFlows.find((r) => typeof r.server === "string" && r.server.includes("."))!
+  const byNameExact = api("POST", "/realms/office/flow-records/search", { limit: 500, serverName: hostSample.server! }, ADMIN).body.records as FlowRow[]
+  expect(byNameExact.length).toBeGreaterThan(0)
+  expect(byNameExact.length).toBeLessThan(allFlows.length)
+  expect(byNameExact.every((r) => r.server?.toLowerCase() === hostSample.server!.toLowerCase() || r.serverName?.toLowerCase() === hostSample.server!.toLowerCase())).toBe(true)
+  const wildcard = `*.${hostSample.server!.split(".").slice(1).join(".")}`
+  const byNameWild = api("POST", "/realms/office/flow-records/search", { limit: 500, serverName: wildcard }, ADMIN).body.records as FlowRow[]
+  expect(byNameWild.length).toBeGreaterThanOrEqual(byNameExact.length)
+  expect(byNameWild.length).toBeLessThan(allFlows.length)
+  // Positive and negative controls for source, role, and joined.
+  expect((api("POST", "/realms/office/flow-records/search", { limit: 500, source: "interfaces" }, ADMIN).body.records as FlowRow[]).length).toBe(allFlows.length)
+  expect((api("POST", "/realms/office/flow-records/search", { limit: 500, source: "overlay" }, ADMIN).body.records as FlowRow[]).length).toBe(0)
+  expect((api("POST", "/realms/office/flow-records/search", { limit: 500, role: "server" }, ADMIN).body.records as FlowRow[]).length).toBe(0)
+  expect((api("POST", "/realms/office/flow-records/search", { limit: 500, joined: true }, ADMIN).body.records as FlowRow[]).length).toBe(0)
+  expect((api("POST", "/realms/office/flow-records/search", { limit: 500, role: "client" }, ADMIN).body.records as FlowRow[]).length).toBe(allFlows.length)
+  expect((api("POST", "/realms/office/flow-records/search", { limit: 500, joined: false }, ADMIN).body.records as FlowRow[]).length).toBe(allFlows.length)
 })
 
 test("a user's report or update of a finding passes the role gate, then is a manager's action (R2P-4)", () => {
@@ -1055,7 +1347,7 @@ test("S3 credentials PUT/DELETE and S3 sessions enforce RBAC and never echo secr
   expect(api("POST", "/realms/office/data/s3/sessions", { nodeId: "n-ws-ops-01" }, { role: "auditor" }).status).toBe(403)
   expect(api("POST", "/realms/office/data/s3/sessions", { nodeId: "n-ws-ops-01" }, SCOPED).status).toBe(404)
   const admSess = api("POST", "/realms/office/data/s3/sessions", { nodeId: "n-ws-ops-01" }, ADMIN)
-  expect(admSess.status).toBe(200)
+  expect(admSess.status).toBe(201)
   expect(admSess.body.sessionId).toBeTruthy()
   expect(JSON.stringify(admSess.body)).not.toContain(secret)
 })
@@ -1140,11 +1432,172 @@ test("fixture storage hints, S3 sessions, and data audit CSV match API parity", 
   // Concurrent sessions on the same node get unique session IDs, and cross-realm DELETE returns 404.
   const s1 = api("POST", "/realms/office/data/s3/sessions", { nodeId: "n-ws-ops-01" }, ADMIN)
   const s2 = api("POST", "/realms/office/data/s3/sessions", { nodeId: "n-ws-ops-01" }, ADMIN)
-  expect(s1.status).toBe(200)
-  expect(s2.status).toBe(200)
+  expect(s1.status).toBe(201)
+  expect(s2.status).toBe(201)
   expect(s1.body.sessionId).not.toBe(s2.body.sessionId)
   expect(api("DELETE", `/realms/field/data/s3/sessions/${s1.body.sessionId}`, undefined, ADMIN).status).toBe(404)
+
+  // Multipart upload lifecycle parity: 201 initiate, 400 invalid part/order/weak ETag/uploadId, 200 complete, cross-session isolation, and closeSession cleanup.
+  const mpInit = api("POST", `/realms/office/data/s3/sessions/${s1.body.sessionId}/buckets/ops-backups/uploads`, { contentType: "application/octet-stream" }, ADMIN, "key=mp/test.bin")
+  expect(mpInit.status).toBe(201)
+  const upId = String(mpInit.body.uploadId)
+  expect(api("PUT", `/realms/office/data/s3/sessions/${s1.body.sessionId}/buckets/ops-backups/uploads/${upId}/parts/0`, { size: 10 }, ADMIN, "key=mp/test.bin").status).toBe(400)
+  const mpPart = api("PUT", `/realms/office/data/s3/sessions/${s1.body.sessionId}/buckets/ops-backups/uploads/${upId}/parts/1`, { size: 10 }, ADMIN, "key=mp/test.bin")
+  expect(mpPart.status).toBe(200)
+  const mpPart2 = api("PUT", `/realms/office/data/s3/sessions/${s1.body.sessionId}/buckets/ops-backups/uploads/${upId}/parts/2`, { size: 10 }, ADMIN, "key=mp/test.bin")
+  expect(mpPart2.status).toBe(200)
+  expect(api("POST", `/realms/office/data/s3/sessions/${s1.body.sessionId}/buckets/ops-backups/uploads/${upId}/complete`, { parts: [{ partNumber: 1, etag: `W/${mpPart.body.etag}` }] }, ADMIN, "key=mp/test.bin").status).toBe(400)
+  expect(api("POST", `/realms/office/data/s3/sessions/${s1.body.sessionId}/buckets/ops-backups/uploads/${upId}/complete`, { parts: [mpPart2.body, mpPart.body] }, ADMIN, "key=mp/test.bin").status).toBe(400)
+  expect(api("DELETE", `/realms/office/data/s3/sessions/${s1.body.sessionId}/buckets/ops-backups/uploads/up%2Fbad`, undefined, ADMIN, "key=mp/test.bin").status).toBe(400)
+  expect(api("POST", `/realms/office/data/s3/sessions/${s1.body.sessionId}/buckets/ops-backups/uploads/${upId}/complete`, { parts: [mpPart.body, mpPart2.body] }, ADMIN, "key=mp/test.bin").status).toBe(200)
+  // Non-multipart bucket/object handlers validate bucket names and object keys (400 matching live API).
+  for (const [m, p, b, q, expectedMsg] of [
+    [
+      "POST",
+      `/realms/office/data/s3/sessions/${s1.body.sessionId}/buckets`,
+      { name: "INVALID" },
+      "",
+      "Bucket name must use lowercase ASCII letters, digits, hyphens, or dots, starting and ending with a letter or digit.",
+    ],
+    [
+      "DELETE",
+      `/realms/office/data/s3/sessions/${s1.body.sessionId}/buckets/bad%2Fbucket`,
+      undefined,
+      "",
+      "Bucket name must use lowercase ASCII letters, digits, hyphens, or dots, starting and ending with a letter or digit.",
+    ],
+    [
+      "GET",
+      `/realms/office/data/s3/sessions/${s1.body.sessionId}/buckets/bad%2Fbucket/objects`,
+      undefined,
+      "",
+      "Bucket name must use lowercase ASCII letters, digits, hyphens, or dots, starting and ending with a letter or digit.",
+    ],
+    [
+      "GET",
+      `/realms/office/data/s3/sessions/${s1.body.sessionId}/buckets/ops-backups/object/head`,
+      undefined,
+      "key=",
+      "Key or prefix is required.",
+    ],
+    [
+      "PUT",
+      `/realms/office/data/s3/sessions/${s1.body.sessionId}/buckets/ops-backups/object`,
+      { size: 1 },
+      "key=/bad",
+      'Key prefix must not start with "/".',
+    ],
+    [
+      "DELETE",
+      `/realms/office/data/s3/sessions/${s1.body.sessionId}/buckets/ops-backups/object`,
+      undefined,
+      "key=../bad",
+      'Key prefix must not contain ".." path segments.',
+    ],
+  ] as const) {
+    const badTarget = api(m, p, b, ADMIN, q)
+    expect(badTarget.status, `${m} ${p}?${q}`).toBe(400)
+    expect(badTarget.body.message, `${m} ${p}?${q}`).toBe(expectedMsg)
+  }
+  // POST .../buckets parity: DTO validation matches NestJS ValidationPipe + CreateDataS3BucketDto
+  // (@Length(1, 63) evaluates before @IsString() under experimentalDecorators).
+  const badNumBkt = api("POST", `/realms/office/data/s3/sessions/${s1.body.sessionId}/buckets`, { name: 123 }, ADMIN)
+  expect(badNumBkt.status).toBe(400)
+  expect(badNumBkt.body.message).toBe("name must be longer than or equal to 1 and shorter than or equal to 63 characters; name must be a string")
+  const badExtraBkt = api("POST", `/realms/office/data/s3/sessions/${s1.body.sessionId}/buckets`, { name: 123, extra: 1 }, ADMIN)
+  expect(badExtraBkt.status).toBe(400)
+  expect(badExtraBkt.body.message).toBe("property extra should not exist; name must be longer than or equal to 1 and shorter than or equal to 63 characters; name must be a string")
+  const badEmptyBkt = api("POST", `/realms/office/data/s3/sessions/${s1.body.sessionId}/buckets`, { name: "" }, ADMIN)
+  expect(badEmptyBkt.status).toBe(400)
+  expect(badEmptyBkt.body.message).toBe("name must be longer than or equal to 1 characters")
+  const badLongBkt = api("POST", `/realms/office/data/s3/sessions/${s1.body.sessionId}/buckets`, { name: "a".repeat(64) }, ADMIN)
+  expect(badLongBkt.status).toBe(400)
+  expect(badLongBkt.body.message).toBe("name must be shorter than or equal to 63 characters")
+  const badMissingBkt = api("POST", `/realms/office/data/s3/sessions/${s1.body.sessionId}/buckets`, {}, ADMIN)
+  expect(badMissingBkt.status).toBe(400)
+  expect(badMissingBkt.body.message).toBe("name must be longer than or equal to 1 characters; name must be a string")
+  for (const falsy of [null, false, 0, []] as const) {
+    const badFalsy = api("POST", `/realms/office/data/s3/sessions/${s1.body.sessionId}/buckets`, { name: falsy }, ADMIN)
+    expect(badFalsy.status).toBe(400)
+    expect(badFalsy.body.message).toBe("name must be longer than or equal to 1 characters; name must be a string")
+  }
+  const badLenObj = api("POST", `/realms/office/data/s3/sessions/${s1.body.sessionId}/buckets`, { name: { length: 64 } }, ADMIN)
+  expect(badLenObj.status).toBe(400)
+  expect(badLenObj.body.message).toBe("name must be shorter than or equal to 63 characters; name must be a string")
+  const badLenStrObj = api("POST", `/realms/office/data/s3/sessions/${s1.body.sessionId}/buckets`, { name: { length: "64" } }, ADMIN)
+  expect(badLenStrObj.status).toBe(400)
+  expect(badLenStrObj.body.message).toBe("name must be shorter than or equal to 63 characters; name must be a string")
+  const badLenNullObj = api("POST", `/realms/office/data/s3/sessions/${s1.body.sessionId}/buckets`, { name: { length: null } }, ADMIN)
+  expect(badLenNullObj.status).toBe(400)
+  expect(badLenNullObj.body.message).toBe("name must be longer than or equal to 1 characters; name must be a string")
+  const badLenArrObj = api("POST", `/realms/office/data/s3/sessions/${s1.body.sessionId}/buckets`, { name: { length: [{ toString: null }] } }, ADMIN)
+  expect(badLenArrObj.status).toBe(400)
+  expect(badLenArrObj.body.message).toBe("name must be longer than or equal to 1 and shorter than or equal to 63 characters; name must be a string")
+  const badArrBkt = api("POST", `/realms/office/data/s3/sessions/${s1.body.sessionId}/buckets`, [1] as unknown as Record<string, unknown>, ADMIN)
+  expect(badArrBkt.status).toBe(400)
+  expect(badArrBkt.body.message).toBe("property 0 should not exist; name must be longer than or equal to 1 characters; name must be a string")
+  const badSurrogateBkt = api("POST", `/realms/office/data/s3/sessions/${s1.body.sessionId}/buckets`, { name: "😀".repeat(32) }, ADMIN)
+  expect(badSurrogateBkt.status).toBe(400)
+  expect(badSurrogateBkt.body.message).toBe("Bucket name length must be between 1 and 63.")
+  const badPresSeqBkt = api("POST", `/realms/office/data/s3/sessions/${s1.body.sessionId}/buckets`, { name: "a\uFE0F".repeat(32) }, ADMIN)
+  expect(badPresSeqBkt.status).toBe(400)
+  expect(badPresSeqBkt.body.message).toBe("Bucket name length must be between 1 and 63.")
+  const badPadBkt = api("POST", `/realms/office/data/s3/sessions/${s1.body.sessionId}/buckets`, { name: "  valid-bkt  " }, ADMIN)
+  expect(badPadBkt.status).toBe(400)
+  expect(badPadBkt.body.message).toBe("Bucket name must use lowercase ASCII letters, digits, hyphens, or dots, starting and ending with a letter or digit.")
+  const protoOk = api(
+    "POST",
+    `/realms/office/data/s3/sessions/${s1.body.sessionId}/buckets`,
+    JSON.parse('{"name":"proto-bkt","__proto__":{"a":1},"constructor":1,"prototype":1,"toString":1,"hasOwnProperty":1}') as Record<string, unknown>,
+    ADMIN,
+  )
+  expect(protoOk.status).toBe(201)
+  expect(api("DELETE", `/realms/office/data/s3/sessions/${s1.body.sessionId}/buckets/proto-bkt`, undefined, ADMIN).status).toBe(200)
+  const protoOnly = api(
+    "POST",
+    `/realms/office/data/s3/sessions/${s1.body.sessionId}/buckets`,
+    JSON.parse('{"__proto__":{"name":"ok"}}') as Record<string, unknown>,
+    ADMIN,
+  )
+  expect(protoOnly.status).toBe(400)
+  expect(protoOnly.body.message).toBe("name must be longer than or equal to 1 characters; name must be a string")
+  const createdBkt = api("POST", `/realms/office/data/s3/sessions/${s1.body.sessionId}/buckets`, { name: "valid-bkt" }, ADMIN)
+  expect(createdBkt.status).toBe(201)
+  expect(createdBkt.body).toEqual({ name: "valid-bkt", created: true })
+  // Positive live controls for object PUT, LIST, HEAD, DELETE, and bucket DELETE on valid-bkt.
+  const putOk = api("PUT", `/realms/office/data/s3/sessions/${s1.body.sessionId}/buckets/valid-bkt/object`, { size: 4 }, ADMIN, "key=ok.txt")
+  expect(putOk.status).toBe(200)
+  const listOk = api("GET", `/realms/office/data/s3/sessions/${s1.body.sessionId}/buckets/valid-bkt/objects`, undefined, ADMIN)
+  expect(listOk.status).toBe(200)
+  expect((listOk.body.contents as Array<{ key: string }>).map((o) => o.key)).toContain("ok.txt")
+  const headOk = api("GET", `/realms/office/data/s3/sessions/${s1.body.sessionId}/buckets/valid-bkt/object/head`, undefined, ADMIN, "key=ok.txt")
+  expect(headOk.status).toBe(200)
+  const delObjOk = api("DELETE", `/realms/office/data/s3/sessions/${s1.body.sessionId}/buckets/valid-bkt/object`, undefined, ADMIN, "key=ok.txt")
+  expect(delObjOk.status).toBe(200)
+  const delBktOk = api("DELETE", `/realms/office/data/s3/sessions/${s1.body.sessionId}/buckets/valid-bkt`, undefined, ADMIN)
+  expect(delBktOk.status).toBe(200)
+  // Malformed percent-encoding on sessionId, bucket, and uploadId returns 400 (never uncaught URIError).
+  for (const badPath of [
+    `/realms/office/data/s3/sessions/s%E0%A4%A/buckets`,
+    `/realms/office/data/s3/sessions/${s1.body.sessionId}/buckets/b%E0%A4%A/objects`,
+    `/realms/office/data/s3/sessions/${s1.body.sessionId}/buckets/ops-backups/uploads/up%E0%A4%A`,
+  ]) {
+    const badEnc = api("DELETE", badPath, undefined, ADMIN, "key=mp/test.bin")
+    expect(badEnc.status, badPath).toBe(400)
+    expect(badEnc.body.message, badPath).toBe("Invalid path segment encoding.")
+  }
+  const mpAbandoned = api("POST", `/realms/office/data/s3/sessions/${s1.body.sessionId}/buckets/ops-backups/uploads`, { contentType: "application/octet-stream" }, ADMIN, "key=mp/abandoned.bin")
+  expect(mpAbandoned.status).toBe(201)
+  // Cross-session isolation: s2 cannot abort s1's upload even while s1 is open.
+  const crossAbort = api("DELETE", `/realms/office/data/s3/sessions/${s2.body.sessionId}/buckets/ops-backups/uploads/${mpAbandoned.body.uploadId}`, undefined, ADMIN, "key=mp/abandoned.bin")
+  expect(crossAbort.status).toBe(404)
+  expect(String(crossAbort.body.message)).toMatch(/NoSuchUpload/)
+  // Closing s1 removes its active session (and fixture-s3 cleans up its abandoned uploads internally).
   expect(api("DELETE", `/realms/office/data/s3/sessions/${s1.body.sessionId}`, undefined, ADMIN).status).toBe(200)
+  const afterClose = api("DELETE", `/realms/office/data/s3/sessions/${s1.body.sessionId}/buckets/ops-backups/uploads/${mpAbandoned.body.uploadId}`, undefined, ADMIN, "key=mp/abandoned.bin")
+  expect(afterClose.status).toBe(404)
+  expect(String(afterClose.body.message)).toMatch(/S3 session not found/)
+  expect(api("DELETE", `/realms/office/data/s3/sessions/${s2.body.sessionId}`, undefined, ADMIN).status).toBe(200)
 
   // data audit CSV uses range filename and inclusive `to`.
   const auditPage = api("GET", "/data/audit", undefined, ADMIN, "limit=2")

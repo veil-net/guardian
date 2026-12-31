@@ -1,6 +1,6 @@
 import { NextResponse, type NextRequest } from "next/server"
 
-import { apiFetch, currentSession, KeycloakUnreachable } from "@/lib/server/api"
+import { apiFetch, currentSession, KeycloakUnreachable, proxyErrorResponseStatus } from "@/lib/server/api"
 import { dataMode, liveConfig } from "@/lib/server/config"
 import { FIXTURE_COOKIE, FIXTURE_FRESH, FIXTURE_ROLE } from "@/lib/server/console"
 import { fixtureBackendFor } from "@/lib/server/fixture-backend"
@@ -46,16 +46,18 @@ const ALLOWED = new Set([
  * operator write is a few hundred bytes.
  */
 const MAX_BODY = 100_000
+/** Up to 10,000 multipart completion entries (~659 KB standard MD5 ETags; ~1.58 MB with 128-byte unescaped ASCII ETags). */
+const MAX_COMPLETE_BODY = 2 * 1024 * 1024
 
 const unavailable = (message: string) => NextResponse.json({ message }, { status: 503 })
 
 /**
  * A request's body as text, read as it streams in and given up on as soon as
- * it passes `MAX_BODY` bytes, whatever its Content-Length said or left out:
+ * it passes `maxBytes`, whatever its Content-Length said or left out:
  * null then. A body sent in chunks names no length, so the header alone stops
  * nothing.
  */
-async function bodyWithin(request: NextRequest): Promise<string | null> {
+async function bodyWithin(request: NextRequest, maxBytes = MAX_BODY): Promise<string | null> {
   if (!request.body) return ""
   const reader = request.body.getReader()
   const decoder = new TextDecoder()
@@ -65,7 +67,7 @@ async function bodyWithin(request: NextRequest): Promise<string | null> {
     const { done, value } = await reader.read()
     if (done) return text + decoder.decode()
     size += value.byteLength
-    if (size > MAX_BODY) {
+    if (size > maxBytes) {
       await reader.cancel()
       return null
     }
@@ -103,20 +105,41 @@ async function forward(request: NextRequest, ctx: { params: Promise<{ path: stri
   if (request.method !== "GET" && request.method !== "HEAD" && request.headers.get("origin") !== origin) {
     return NextResponse.json({ message: "Cross-origin request refused." }, { status: 403 })
   }
-  const isS3ObjectPut =
-    request.method === "PUT" &&
-    path.length === 9 &&
+  const isS3BucketsBase =
+    path.length >= 9 &&
     path[0].toLowerCase() === "realms" &&
     (live ? /^[0-9a-fA-F-]{36}$/.test(path[1]) : path[1].length > 0 && !path[1].includes("/")) &&
-    path[2].toLowerCase() === "data" &&
-    path[3].toLowerCase() === "s3" &&
-    path[4].toLowerCase() === "sessions" &&
-    path[5].length > 0 &&
+    path[2]?.toLowerCase() === "data" &&
+    path[3]?.toLowerCase() === "s3" &&
+    path[4]?.toLowerCase() === "sessions" &&
+    Boolean(path[5]) &&
     !path[5].includes("/") &&
-    path[6].toLowerCase() === "buckets" &&
-    path[7].length > 0 &&
-    !path[7].includes("/") &&
-    path[8].toLowerCase() === "object"
+    path[6]?.toLowerCase() === "buckets" &&
+    Boolean(path[7]) &&
+    !path[7].includes("/")
+  const isS3ObjectPut =
+    request.method === "PUT" &&
+    isS3BucketsBase &&
+    ((path.length === 9 && path[8].toLowerCase() === "object") ||
+      (path.length === 12 &&
+        path[8].toLowerCase() === "uploads" &&
+        Boolean(path[9]) &&
+        !path[9].includes("/") &&
+        path[10].toLowerCase() === "parts" &&
+        /^\d+$/.test(path[11])))
+  const isS3MultipartInit =
+    request.method === "POST" &&
+    isS3BucketsBase &&
+    path.length === 9 &&
+    path[8].toLowerCase() === "uploads"
+  const isS3MultipartComplete =
+    request.method === "POST" &&
+    isS3BucketsBase &&
+    path.length === 11 &&
+    path[8].toLowerCase() === "uploads" &&
+    Boolean(path[9]) &&
+    !path[9].includes("/") &&
+    path[10].toLowerCase() === "complete"
   const countStreamBytes = async (): Promise<number> => {
     if (!request.body) return 0
     const reader = request.body.getReader()
@@ -129,9 +152,10 @@ async function forward(request: NextRequest, ctx: { params: Promise<{ path: stri
   }
   const readBody = async (): Promise<string | undefined | NextResponse> => {
     if (request.method === "GET" || request.method === "HEAD") return undefined
+    const maxBytes = isS3MultipartComplete ? MAX_COMPLETE_BODY : MAX_BODY
     const tooLarge = () => NextResponse.json({ message: "The request is too large." }, { status: 413 })
-    if (Number(request.headers.get("content-length") ?? 0) > MAX_BODY) return tooLarge()
-    const text = await bodyWithin(request)
+    if (Number(request.headers.get("content-length") ?? 0) > maxBytes) return tooLarge()
+    const text = await bodyWithin(request, maxBytes)
     return text === null ? tooLarge() : text
   }
 
@@ -149,6 +173,9 @@ async function forward(request: NextRequest, ctx: { params: Promise<{ path: stri
       try {
         parsed = body ? JSON.parse(body) : undefined
       } catch {
+        return NextResponse.json({ message: "The request body is not JSON." }, { status: 400 })
+      }
+      if (parsed !== undefined && (parsed === null || typeof parsed !== "object")) {
         return NextResponse.json({ message: "The request body is not JSON." }, { status: 400 })
       }
     }
@@ -185,7 +212,7 @@ async function forward(request: NextRequest, ctx: { params: Promise<{ path: stri
   const forwardedFor = request.headers.get("x-forwarded-for")
   const contentLength = request.headers.get("content-length")
   const s3MetaHeaders: Record<string, string> = {}
-  if (isS3ObjectPut) {
+  if (isS3ObjectPut || isS3MultipartInit) {
     request.headers.forEach((value, name) => {
       if (name.toLowerCase().startsWith("x-amz-meta-")) {
         s3MetaHeaders[name] = value
@@ -205,6 +232,7 @@ async function forward(request: NextRequest, ctx: { params: Promise<{ path: stri
         : {
             ...(body ? { "Content-Type": "application/json" } : {}),
             ...(forwardedFor ? { "X-Forwarded-For": forwardedFor } : {}),
+            ...s3MetaHeaders,
           },
       body: isS3ObjectPut ? request.body : body,
       ...(isS3ObjectPut ? { duplex: "half" } : {}),
@@ -233,12 +261,20 @@ async function forward(request: NextRequest, ctx: { params: Promise<{ path: stri
     }
     // The body as the API sent it, byte for byte: most answers are JSON, but a
     // conflux build (GET /conflux/:name) is a binary that text would corrupt.
-    const headers = new Headers({ "Content-Type": res.headers.get("content-type") ?? "application/json" })
+    const upstreamContentType = res.headers.get("content-type")
+    const headers = new Headers({ "Content-Type": upstreamContentType ?? "application/json" })
     for (const name of ["content-length", "content-disposition", "etag", "retry-after"]) {
       const value = res.headers.get(name)
       if (value) headers.set(name, value)
     }
-    return new NextResponse(res.status === 204 ? null : res.body, { status: res.status, headers })
+    const proxied = proxyErrorResponseStatus(res.status, upstreamContentType)
+    if (proxied.upstreamStatus) {
+      headers.set("X-Guardian-Upstream-Status", proxied.upstreamStatus)
+    }
+    return new NextResponse(proxied.status === 204 ? null : res.body, {
+      status: proxied.status,
+      headers,
+    })
   } catch {
     if (request.signal.aborted) return new NextResponse(null, { status: 499 })
     return unavailable("The API cannot be reached. Try again in a moment.")

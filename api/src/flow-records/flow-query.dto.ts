@@ -550,7 +550,7 @@ export class FlowSearchDto extends KindFilterDto {
   @IsIn(['asc', 'desc'])
   order?: 'asc' | 'desc';
 
-  @IsOptional()
+  @AbsentOrSet()
   @IsInt()
   @Min(1)
   @Max(MAX_ROWS)
@@ -587,7 +587,7 @@ class GroupedQueryDto extends FlowFilterDto {
   @IsIn(GROUP_SORTS)
   sort?: GroupSort;
 
-  @IsOptional()
+  @AbsentOrSet()
   @IsInt()
   @Min(1)
   @Max(MAX_ROWS)
@@ -617,7 +617,7 @@ export class FlowSummaryDto extends KindFilterDto {
   @IsIn(SUMMARY_SORTS)
   sort?: SummarySort;
 
-  @IsOptional()
+  @AbsentOrSet()
   @IsInt()
   @Min(1)
   @Max(MAX_ROWS)

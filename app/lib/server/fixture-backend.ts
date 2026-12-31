@@ -101,7 +101,7 @@ import {
 import { fixtureReport } from "@/lib/server/fixture-report"
 import { fixtureAgentPlan, fixtureNarrative } from "@/lib/server/fixture-plan-agent"
 import { createFixtureAgents, MANAGER_DELEGATES } from "@/lib/server/fixture-agent"
-import { createFixtureFindings } from "@/lib/server/fixture-findings"
+import { createFixtureFindings, expectObject, intBounds, isIgnoredByValidationPipe, onlyKnown } from "@/lib/server/fixture-findings"
 import { FixtureRefusal, NO_CONTENT } from "@/lib/server/fixture-refusal"
 import { AuditFile, createFixtureAudit, type FixtureCaller } from "@/lib/server/fixture-audit"
 import { createFixturePki, PkiFile } from "@/lib/server/fixture-certificates"
@@ -839,13 +839,7 @@ function createFixtureBackend({ fresh = false }: FixtureStart = {}): FixtureBack
   const createServiceAccount = (input: CreateServiceAccountBody, by: string) => {
     const cleanName = typeof input.name === "string" ? input.name.trim().toLowerCase() : ""
     if (!SLUG_ID.test(cleanName)) {
-      throw new Refusal(400, "name must be 2–63 lowercase letters, digits, '.', '_' or '-', starting with a letter or digit")
-    }
-    if (typeof input.expiresInDays !== "number" || !Number.isInteger(input.expiresInDays) || input.expiresInDays < 1 || input.expiresInDays > 365) {
-      throw new Refusal(400, "expiresInDays must be an integer between 1 and 365")
-    }
-    if ((input.description ?? "").length > 240) {
-      throw new Refusal(400, "description must be 240 characters or fewer")
+      throw new Refusal(400, 'name must be 2 to 63 lowercase letters, digits, ".", "_" or "-", starting with a letter or digit')
     }
     if (serviceAccounts.some((s) => !s.revoked && s.name === cleanName)) {
       throw new Refusal(409, `An active service account named "${cleanName}" already exists.`)
@@ -888,7 +882,7 @@ function createFixtureBackend({ fresh = false }: FixtureStart = {}): FixtureBack
   ) => {
     const existing = serviceAccounts.find((s) => s.id === id)
     if (!existing) throw new Refusal(404, "Service account not found")
-    if (existing.revoked) throw new Refusal(409, "Cannot modify a revoked service account.")
+    if (existing.revoked) throw new Refusal(409, "This service account has been revoked and cannot be modified.")
     const updated: ApiServiceAccount = {
       ...existing,
       ...(typeof change === "function" ? change(existing) : change),
@@ -904,6 +898,16 @@ function createFixtureBackend({ fresh = false }: FixtureStart = {}): FixtureBack
     if (existing.revoked) throw new Refusal(409, "Cannot rotate secret for a revoked service account.")
     return { id: existing.id, clientId: existing.clientId, clientSecret: `gsec_${hex(id + stamp(), 32)}` }
   }
+  /** The active sub-realms a person operates, as the API's `followOwner` and `agentOf` read them. */
+  const operatedBy = (subject: string) =>
+    realmMembers
+      .filter(
+        (m) =>
+          m.subject === subject &&
+          m.access === "operator" &&
+          realms.some((r) => r.id === m.realmId && r.status === "active" && r.depth > 0)
+      )
+      .map((m) => m.realmId)
   // Each person's agent: its account, tasks, runs, linked clients and the approval page that links one.
   const agents = createFixtureAgents({
     accounts: () => serviceAccounts,
@@ -929,6 +933,7 @@ function createFixtureBackend({ fresh = false }: FixtureStart = {}): FixtureBack
       ]
     },
     realms: () => realms.filter((r) => r.status === "active").map((r) => ({ id: r.id, createdAt: r.createdAt })),
+    operatedBy,
     me: { username: me.username, subject: me.id },
     now: getNow(),
     fresh,
@@ -960,41 +965,71 @@ function createFixtureBackend({ fresh = false }: FixtureStart = {}): FixtureBack
     onboarding.set(`${person}${user ? " (user)" : ""}`, outcome)
     return { onboarding: outcome }
   }
-  /** A service account's change as the API's pipe takes it (`UpdateServiceAccountDto`): refused before any lookup. */
-  const serviceAccountChange = (body: unknown): UpdateServiceAccountBody => {
-    const raw = (body ?? {}) as Record<string, unknown>
-    // `UpdateServiceAccountDto`, through the API's pipe: no field it does not name, and each as it says.
-    const fields = ["description", "scopes", "realmScope", "realmIds", "enabled", "expiresInDays"]
-    const stray = Object.keys(raw).find((k) => !fields.includes(k))
-    if (stray) throw new Refusal(400, `property ${stray} should not exist`)
-    const has = (k: string) => raw[k] !== undefined && raw[k] !== null
-    const unique = (xs: unknown[]) => new Set(xs).size === xs.length
-    if (has("description")) {
-      if (typeof raw.description !== "string") throw new Refusal(400, "description must be a string")
-      if (raw.description.trim().length > 240) throw new Refusal(400, "description must be shorter than or equal to 240 characters")
-    }
-    if (has("scopes")) {
-      const scopes = raw.scopes
-      if (!Array.isArray(scopes)) throw new Refusal(400, "scopes must be an array")
-      if (scopes.length === 0) throw new Refusal(400, "scopes should not be empty")
-      if (!unique(scopes)) throw new Refusal(400, "All scopes's elements must be unique")
-      if (scopes.some((x) => !(SERVICE_ACCOUNT_SCOPES as readonly unknown[]).includes(x)))
+  const unique = (xs: unknown[]) => new Set(xs).size === xs.length
+  const saFieldChecks = {
+    description: (v: unknown) => {
+      if (typeof v !== "string") throw new Refusal(400, "description must be a string")
+      if (v.trim().length > 240) throw new Refusal(400, "description must be shorter than or equal to 240 characters")
+    },
+    scopes: (v: unknown) => {
+      if (!Array.isArray(v)) throw new Refusal(400, "scopes must be an array")
+      if (v.length === 0) throw new Refusal(400, "scopes should not be empty")
+      if (!unique(v)) throw new Refusal(400, "All scopes's elements must be unique")
+      if (v.some((x) => !(SERVICE_ACCOUNT_SCOPES as readonly unknown[]).includes(x)))
         throw new Refusal(400, `each value in scopes must be one of the following values: ${SERVICE_ACCOUNT_SCOPES.join(", ")}`)
+    },
+    realmScope: (v: unknown, allowed: readonly string[]) => {
+      if (!allowed.includes(v as string)) throw new Refusal(400, `realmScope must be one of the following values: ${allowed.join(", ")}`)
+    },
+    realmIds: (v: unknown) => {
+      if (!Array.isArray(v)) throw new Refusal(400, "realmIds must be an array")
+      if (!unique(v)) throw new Refusal(400, "All realmIds's elements must be unique")
+      // Fixture sub-realms use slug IDs (e.g. "lab", "office") rather than API UUIDv4s, so string type replaces @IsUUID('4').
+      if (v.some((x) => typeof x !== "string")) throw new Refusal(400, "each value in realmIds must be a string")
+    },
+    expiresInDays: (v: unknown) => {
+      intBounds(v, "expiresInDays", 1, 365)
+    },
+  }
+  const validateServiceAccountRealmScope = (scope: string, realmIds: readonly string[], scopes: readonly string[]) => {
+    if (scope === "specific" && realmIds.length === 0) {
+      throw new Refusal(400, 'realmIds must name at least one sub-realm when realmScope is "specific".')
     }
-    const realmScopes = ["all", "specific", "own-created", "owned-nodes"]
-    if (has("realmScope") && !realmScopes.includes(raw.realmScope as string))
-      throw new Refusal(400, `realmScope must be one of the following values: ${realmScopes.join(", ")}`)
-    if (has("realmIds")) {
-      if (!Array.isArray(raw.realmIds)) throw new Refusal(400, "realmIds must be an array")
-      if (!unique(raw.realmIds)) throw new Refusal(400, "All realmIds's elements must be unique")
+    if (scope !== "specific" && realmIds.length > 0) {
+      throw new Refusal(400, 'realmIds may only be provided when realmScope is "specific".')
     }
+    if (scope !== "all" && (scopes.includes("compliance:read") || scopes.includes("compliance:write"))) {
+      throw new Refusal(400, 'compliance:read and compliance:write require realmScope "all".')
+    }
+  }
+  /** A new service account's body as the API's pipe takes it (`CreateServiceAccountDto`): refused before any role-bound lookup. */
+  const CREATE_SA_FIELDS = ["name", "description", "scopes", "realmScope", "realmIds", "expiresInDays"] as const
+  const serviceAccountCreate = (body: unknown): CreateServiceAccountBody => {
+    const raw = onlyKnown(body, CREATE_SA_FIELDS)
+    const cleanName = typeof raw.name === "string" ? raw.name.trim().toLowerCase() : ""
+    if (!SLUG_ID.test(cleanName)) {
+      throw new Refusal(400, 'name must be 2 to 63 lowercase letters, digits, ".", "_" or "-", starting with a letter or digit')
+    }
+    if (raw.description !== undefined) saFieldChecks.description(raw.description)
+    saFieldChecks.scopes(raw.scopes)
+    saFieldChecks.realmScope(raw.realmScope, ["all", "specific", "own-created"])
+    if (raw.realmIds !== undefined) saFieldChecks.realmIds(raw.realmIds)
+    saFieldChecks.expiresInDays(raw.expiresInDays)
+    return raw as unknown as CreateServiceAccountBody
+  }
+  /** A service account's change as the API's pipe takes it (`UpdateServiceAccountDto`): refused before any lookup. */
+  const UPDATE_SA_FIELDS = ["description", "scopes", "realmScope", "realmIds", "enabled", "expiresInDays"] as const
+  const serviceAccountChange = (body: unknown): UpdateServiceAccountBody => {
+    // `UpdateServiceAccountDto`, through the API's pipe: no field it does not name, and each as it says.
+    const raw = onlyKnown(body, UPDATE_SA_FIELDS)
+    const has = (k: string) => raw[k] !== undefined
+    if (has("description")) saFieldChecks.description(raw.description)
+    if (has("scopes")) saFieldChecks.scopes(raw.scopes)
+    if (has("realmScope")) saFieldChecks.realmScope(raw.realmScope, ["all", "specific", "own-created", "owned-nodes"])
+    if (has("realmIds")) saFieldChecks.realmIds(raw.realmIds)
     if (has("enabled") && typeof raw.enabled !== "boolean") throw new Refusal(400, "enabled must be a boolean value")
-    if (
-      has("expiresInDays") &&
-      (!Number.isInteger(raw.expiresInDays) || (raw.expiresInDays as number) < 1 || (raw.expiresInDays as number) > 365)
-    ) {
-      throw new Refusal(400, "expiresInDays must be an integer between 1 and 365")
-    }
+    if (has("expiresInDays")) saFieldChecks.expiresInDays(raw.expiresInDays)
+    expectObject(body)
     return raw as UpdateServiceAccountBody
   }
   /**
@@ -1005,20 +1040,20 @@ function createFixtureBackend({ fresh = false }: FixtureStart = {}): FixtureBack
    */
   const changeServiceAccount = (id: string, input: UpdateServiceAccountBody, from: "admin" | "owner") => {
     const updated = updateServiceAccount(id, (existing) => {
-      const refused = input.scopes !== undefined ? agents.adminScopes(existing, input.scopes) : null
+      const nextRealmScope = input.realmScope !== undefined ? input.realmScope : existing.realmScope
+      const nextRealmIds =
+        input.realmIds !== undefined
+          ? [...input.realmIds]
+          : nextRealmScope === "specific"
+            ? [...existing.realmIds]
+            : []
+      const refused = agents.adminChange(existing, input, nextRealmScope, nextRealmIds)
       if (refused) throw new Refusal(409, refused)
       return {
         description: input.description !== undefined ? input.description.trim() : existing.description,
         scopes: input.scopes !== undefined ? [...input.scopes] : existing.scopes,
-        realmScope: input.realmScope !== undefined ? input.realmScope : existing.realmScope,
-        realmIds:
-          input.realmScope !== undefined
-            ? input.realmScope === "specific"
-              ? [...(input.realmIds ?? [])]
-              : []
-            : input.realmIds !== undefined
-              ? [...input.realmIds]
-              : existing.realmIds,
+        realmScope: nextRealmScope,
+        realmIds: nextRealmIds,
         enabled: input.enabled !== undefined ? input.enabled : existing.enabled,
         expiresAt:
           input.expiresInDays !== undefined
@@ -1042,16 +1077,6 @@ function createFixtureBackend({ fresh = false }: FixtureStart = {}): FixtureBack
         : s
     )
   }
-  /** The active sub-realms a person operates, as the API's `followOwner` reads them after their access changed. */
-  const operatedBy = (subject: string) =>
-    realmMembers
-      .filter(
-        (m) =>
-          m.subject === subject &&
-          m.access === "operator" &&
-          realms.some((r) => r.id === m.realmId && r.status === "active" && r.depth > 0)
-      )
-      .map((m) => m.realmId)
   // The agents' findings, shared per realm.
   const findingsOf = createFixtureFindings(
     () => nodes,
@@ -1289,8 +1314,16 @@ function createFixtureBackend({ fresh = false }: FixtureStart = {}): FixtureBack
       const input = method === "PATCH" ? serviceAccountChange(body) : null
       const caller = agentCaller()
       const own = agents.liveAccount(caller)
-      if (input) changeServiceAccount(own.id, input, "owner")
-      else revokeServiceAccount(own)
+      if (input) {
+        if (!UPDATE_SA_FIELDS.some((k) => input[k] !== undefined)) {
+          throw new Refusal(400, "Specify at least one field to update.")
+        }
+        const nextRealmScope = input.realmScope ?? own.realmScope
+        const nextRealmIds = input.realmIds !== undefined ? input.realmIds : nextRealmScope === "specific" ? own.realmIds : []
+        const nextScopes = input.scopes ?? own.scopes
+        validateServiceAccountRealmScope(nextRealmScope, nextRealmIds, nextScopes)
+        changeServiceAccount(own.id, input, "owner")
+      } else revokeServiceAccount(own)
       return agents.viewFor(caller)
     }
     if (a === "agent") {
@@ -2104,26 +2137,38 @@ function createFixtureBackend({ fresh = false }: FixtureStart = {}): FixtureBack
       const beyond =
         "A manager gives a service account only the realms they operate and the privileges they hold; PKI, TLS endpoints and audit records are an admin’s to give."
       if (!id && method === "POST") {
-        const ask = body as CreateServiceAccountBody
-        if (!bounded({ scopes: ask.scopes ?? [], realmScope: ask.realmScope ?? "all", realmIds: ask.realmIds ?? [] }))
+        const ask = serviceAccountCreate(body)
+        validateServiceAccountRealmScope(ask.realmScope, ask.realmIds ?? [], ask.scopes)
+        if (!bounded({ scopes: ask.scopes, realmScope: ask.realmScope, realmIds: ask.realmIds ?? [] }))
           throw new Refusal(403, beyond)
         const made = createServiceAccount(ask, person)
         return new Answer(201, { ...made, mcpUrl, tokenUrl })
       }
       const existing = serviceAccounts.find((s) => s.id === id && bounded(s))
       if (id && !b && method === "PATCH") {
-        // The API's pipe answers the body before the account is looked up.
+        // The API's pipe answers the body before the account is looked up, and assertSomeChange runs before requireRow.
         const change = serviceAccountChange(body)
+        if (!UPDATE_SA_FIELDS.some((k) => change[k] !== undefined)) {
+          throw new Refusal(400, "Specify at least one field to update.")
+        }
         if (!existing) throw new Refusal(404, "Service account not found")
+        if (existing.revoked) throw new Refusal(409, "This service account has been revoked and cannot be modified.")
+        const nextRealmScope = change.realmScope ?? existing.realmScope
+        const nextRealmIds = change.realmIds !== undefined ? change.realmIds : nextRealmScope === "specific" ? existing.realmIds : []
+        const nextScopes = change.scopes ?? existing.scopes
+        validateServiceAccountRealmScope(nextRealmScope, nextRealmIds, nextScopes)
         if (
           !bounded({
             id: existing.id,
-            scopes: change.scopes ?? existing.scopes,
-            realmScope: change.realmScope ?? existing.realmScope,
-            realmIds: change.realmIds ?? existing.realmIds,
+            scopes: nextScopes,
+            realmScope: nextRealmScope,
+            realmIds: nextRealmIds,
           })
         )
           throw new Refusal(403, beyond)
+        if (nextRealmScope === "owned-nodes" && existing.realmScope !== "owned-nodes" && !agents.ownerOf(existing.id)) {
+          throw new Refusal(400, "Only a person’s AI agent is bounded to its owner’s nodes.")
+        }
         // An admin's change is an admin's; anyone else reaches only their own agent among people's, so theirs is its owner's.
         return changeServiceAccount(id, change, reach ? "owner" : "admin")
       }
@@ -2508,20 +2553,63 @@ function createFixtureBackend({ fresh = false }: FixtureStart = {}): FixtureBack
       if (nodeId === "s3") {
         if (!canWrite) throw new Refusal(403, "Operator access required.")
         if (c === "sessions" && !parts[5] && method === "POST") {
-          return s3Api.openSession(id, (body ?? {}) as Record<string, unknown>)
+          return new Answer(201, s3Api.openSession(id, (body ?? {}) as Record<string, unknown>))
         }
         if (c === "sessions" && parts[5]) {
-          const sessionId = decodeURIComponent(parts[5])
+          const decodePathSegment = (raw: string): string => {
+            try {
+              return decodeURIComponent(raw)
+            } catch {
+              throw new Refusal(400, "Invalid path segment encoding.")
+            }
+          }
+          const sessionId = decodePathSegment(parts[5])
           if (!parts[6] && method === "DELETE") return s3Api.closeSession(id, sessionId)
           if (parts[6] === "buckets" && !parts[7] && method === "GET") {
             return s3Api.listBuckets(id, sessionId)
           }
           if (parts[6] === "buckets" && !parts[7] && method === "POST") {
-            const name = String(((body ?? {}) as Record<string, unknown>).name ?? "").trim()
-            return s3Api.createBucket(id, sessionId, name)
+            // Mirrors NestJS ValidationPipe (whitelist + forbidNonWhitelisted) on CreateDataS3BucketDto
+            // (@Length(1, 63) runs before @IsString() under experimentalDecorators bottom-up evaluation).
+            const errs: string[] = []
+            const isObj = Boolean(body && typeof body === "object")
+            const record = isObj ? (body as Record<string, unknown>) : {}
+            if (isObj) {
+              for (const k of Object.keys(record)) {
+                if (k !== "name" && !isIgnoredByValidationPipe(k)) {
+                  errs.push(`property ${k} should not exist`)
+                }
+              }
+            }
+            const nameVal = record.name
+            if (typeof nameVal === "string") {
+              const presentationSeqs = nameVal.match(/[^\uFE0F\uFE0E][\uFE0F\uFE0E]/g) ?? []
+              const surrogatePairs = nameVal.match(/[\uD800-\uDBFF][\uDC00-\uDFFF]/g) ?? []
+              const len = nameVal.length - presentationSeqs.length - surrogatePairs.length
+              if (len < 1) errs.push("name must be longer than or equal to 1 characters")
+              else if (len > 63) errs.push("name must be shorter than or equal to 63 characters")
+            } else {
+              const rawLen = nameVal ? (nameVal as { length?: unknown }).length : undefined
+              let numLen = Number.NaN
+              try {
+                numLen = Number(rawLen)
+              } catch {
+                numLen = Number.NaN
+              }
+              if (!nameVal || numLen < 1) {
+                errs.push("name must be longer than or equal to 1 characters")
+              } else if (numLen > 63) {
+                errs.push("name must be shorter than or equal to 63 characters")
+              } else {
+                errs.push("name must be longer than or equal to 1 and shorter than or equal to 63 characters")
+              }
+              errs.push("name must be a string")
+            }
+            if (errs.length > 0) throw new Refusal(400, errs.join("; "))
+            return new Answer(201, s3Api.createBucket(id, sessionId, nameVal as string))
           }
           if (parts[6] === "buckets" && parts[7]) {
-            const bucket = decodeURIComponent(parts[7])
+            const bucket = decodePathSegment(parts[7])
             if (!parts[8] && method === "DELETE") return s3Api.deleteBucket(id, sessionId, bucket)
             if (parts[8] === "objects" && method === "GET") {
               return s3Api.listObjects(id, sessionId, bucket, query.get("prefix") ?? "", query.get("delimiter") ?? "/")
@@ -2545,6 +2633,48 @@ function createFixtureBackend({ fresh = false }: FixtureStart = {}): FixtureBack
             }
             if (parts[8] === "object" && method === "DELETE") {
               return s3Api.deleteObject(id, sessionId, bucket, query.get("key") ?? "")
+            }
+            if (parts[8] === "uploads" && !parts[9] && method === "POST") {
+              const key = query.get("key") ?? ""
+              const payload = (body ?? {}) as { contentType?: unknown }
+              const ct =
+                typeof payload.contentType === "string" && payload.contentType.trim()
+                  ? payload.contentType.trim()
+                  : "application/octet-stream"
+              return new Answer(201, s3Api.createMultipartUpload(id, sessionId, bucket, key, ct))
+            }
+            if (parts[8] === "uploads" && parts[9]) {
+              const uploadId = decodePathSegment(parts[9])
+              const key = query.get("key") ?? ""
+              if (parts[10] === "parts" && parts[11] && !parts[12] && method === "PUT") {
+                const meta =
+                  body && typeof body === "object" && !(body instanceof ArrayBuffer)
+                    ? (body as { size?: unknown })
+                    : null
+                const sz =
+                  typeof meta?.size === "number" && Number.isFinite(meta.size) && meta.size >= 0
+                    ? meta.size
+                    : body instanceof ArrayBuffer
+                      ? body.byteLength
+                      : typeof body === "string"
+                        ? body.length
+                        : 0
+                return s3Api.uploadPart(id, sessionId, bucket, key, uploadId, parts[11], sz)
+              }
+              if (parts[10] === "complete" && !parts[11] && method === "POST") {
+                const payload = (body ?? {}) as { parts?: { partNumber: number; etag: string }[] }
+                return s3Api.completeMultipartUpload(
+                  id,
+                  sessionId,
+                  bucket,
+                  key,
+                  uploadId,
+                  Array.isArray(payload.parts) ? payload.parts : []
+                )
+              }
+              if (!parts[10] && method === "DELETE") {
+                return s3Api.abortMultipartUpload(id, sessionId, bucket, key, uploadId)
+              }
             }
           }
         }

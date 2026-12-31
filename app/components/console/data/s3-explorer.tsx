@@ -95,6 +95,8 @@ export function S3ExplorerPanel({
   realmId,
   nodes,
   registeredBuckets,
+  registeredBucketsPending = false,
+  registeredBucketsError = false,
   initialNodeId,
   initialBucket,
   canWrite,
@@ -103,6 +105,8 @@ export function S3ExplorerPanel({
   realmId: string
   nodes: ApiDataClusterNode[]
   registeredBuckets: ApiDataBucket[]
+  registeredBucketsPending?: boolean
+  registeredBucketsError?: boolean
   initialNodeId?: string | null
   initialBucket?: string
   canWrite: boolean
@@ -117,12 +121,14 @@ export function S3ExplorerPanel({
   const [connectOpen, setConnectOpen] = React.useState(false)
   const [selectedKey, setSelectedKey] = React.useState<string | null>(null)
   const [deletingKey, setDeletingKey] = React.useState<string | null>(null)
+  const [uploadPercent, setUploadPercent] = React.useState<number | null>(null)
   const [autoError, setAutoError] = React.useState("")
   const autoTriedNodeRef = React.useRef<string | null>(null)
   const openSeqRef = React.useRef(0)
   const mountedRef = React.useRef(true)
   const activeNodeIdRef = React.useRef("")
   const sessionRef = React.useRef<ApiDataS3Session | null>(null)
+  const uploadAbortRef = React.useRef<AbortController | null>(null)
   const fileRef = React.useRef<HTMLInputElement>(null)
 
   const selectedNode =
@@ -153,11 +159,19 @@ export function S3ExplorerPanel({
     sessionRef.current = session
   })
 
+  function abortUpload() {
+    uploadAbortRef.current?.abort()
+    uploadAbortRef.current = null
+    setUploadPercent(null)
+  }
+
   // Close any active S3 session when the explorer unmounts (tab switch / realm switch / navigation).
   React.useEffect(() => {
     mountedRef.current = true
     return () => {
       mountedRef.current = false
+      uploadAbortRef.current?.abort()
+      uploadAbortRef.current = null
       const current = sessionRef.current
       if (current) {
         sessionRef.current = null
@@ -198,12 +212,15 @@ export function S3ExplorerPanel({
   React.useEffect(() => {
     if (!session || session.nodeId === selectedNode?.id) return
     openSeqRef.current += 1
+    uploadAbortRef.current?.abort()
+    uploadAbortRef.current = null
     if (sessionRef.current?.sessionId === session.sessionId) {
       sessionRef.current = null
       closeS3SessionKeepalive(session.realmId, session.sessionId)
     }
     queueMicrotask(() => {
       if (!mountedRef.current) return
+      setUploadPercent(null)
       setSession((cur) => (cur?.sessionId === session.sessionId ? null : cur))
     })
   }, [session, selectedNode?.id])
@@ -251,10 +268,14 @@ export function S3ExplorerPanel({
   const createPhysical = useCreateS3Bucket(realmId)
   const putObject = usePutS3Object(realmId, activeSession?.sessionId ?? null, activeBucket)
 
-  const missingOnNode = registeredBuckets.filter(
-    (rb) => !physicalBuckets.some((pb) => pb.name === rb.name)
-  )
-  const unregisteredOnNode = physicalBuckets.filter((pb) => !pb.registered)
+  const registeredBucketsReady = !registeredBucketsPending && !registeredBucketsError
+  const missingOnNode =
+    bucketsQuery.isSuccess && registeredBucketsReady
+      ? registeredBuckets.filter((rb) => !physicalBuckets.some((pb) => pb.name === rb.name))
+      : []
+  const unregisteredOnNode = bucketsQuery.isSuccess
+    ? physicalBuckets.filter((pb) => !pb.registered)
+    : []
 
   const q = search.trim().toLowerCase()
   const prefixes = (objectsQuery.data?.commonPrefixes ?? []).filter((p) => !q || p.toLowerCase().includes(q))
@@ -268,6 +289,7 @@ export function S3ExplorerPanel({
   function handleDisconnect() {
     if (!activeSession || sessionRef.current?.sessionId !== activeSession.sessionId) return
     const id = activeSession.sessionId
+    abortUpload()
     openSeqRef.current += 1
     sessionRef.current = null
     setSession(null)
@@ -284,11 +306,33 @@ export function S3ExplorerPanel({
     e.target.value = ""
     if (!file || !activeBucket) return
     const key = `${prefix}${file.name}`
+    uploadAbortRef.current?.abort()
+    const controller = new AbortController()
+    uploadAbortRef.current = controller
+    setUploadPercent(file.size > 0 ? 0 : null)
     putObject.mutate(
-      { key, file },
       {
-        onSuccess: () => g.flash(`Uploaded ${key}`),
-        onError: (err) => g.flash(err.message),
+        key,
+        file,
+        signal: controller.signal,
+        onProgress: ({ loaded, total }) => {
+          if (controller.signal.aborted) return
+          setUploadPercent(total > 0 ? Math.min(100, Math.round((loaded / total) * 100)) : null)
+        },
+      },
+      {
+        onSuccess: () => {
+          if (!controller.signal.aborted) g.flash(`Uploaded ${key}`)
+        },
+        onError: (err) => {
+          if (!controller.signal.aborted) g.flash(err.message)
+        },
+        onSettled: () => {
+          if (uploadAbortRef.current === controller) {
+            uploadAbortRef.current = null
+            setUploadPercent(null)
+          }
+        },
       }
     )
   }
@@ -317,6 +361,7 @@ export function S3ExplorerPanel({
               size="sm"
               value={selectedNode?.id ?? ""}
               onChange={(e) => {
+                abortUpload()
                 openSeqRef.current += 1
                 const prev = sessionRef.current
                 sessionRef.current = null
@@ -478,7 +523,10 @@ export function S3ExplorerPanel({
                       onClick={() =>
                         createPhysical.mutate(
                           { sessionId: activeSession.sessionId, name: rb.name },
-                          { onSuccess: () => g.flash(`Created physical bucket ${rb.name}`) }
+                          {
+                            onSuccess: () => g.flash(`Created physical bucket ${rb.name}`),
+                            onError: (err) => g.flash(err.message),
+                          }
                         )
                       }
                     >
@@ -549,7 +597,11 @@ export function S3ExplorerPanel({
                     ) : (
                       <UploadIcon data-icon="inline-start" />
                     )}
-                    {putObject.isPending ? "Uploading…" : "Upload object"}
+                    {putObject.isPending
+                      ? uploadPercent !== null
+                        ? `Uploading… ${uploadPercent}%`
+                        : "Uploading…"
+                      : "Upload object"}
                   </Button>
                 </div>
               )}
@@ -571,16 +623,43 @@ export function S3ExplorerPanel({
                   <ReadError
                     title="Could not read bucket contents"
                     error={bucketsQuery.error ?? objectsQuery.error}
-                    retry={objectsQuery}
+                    retry={bucketsQuery.error ? bucketsQuery : objectsQuery}
                   />
                 </div>
-              ) : bucketsQuery.isPending || objectsQuery.isPending ? (
+              ) : bucketsQuery.isPending || (physicalBuckets.length === 0 && registeredBucketsPending) ? (
+                <div className="p-6">
+                  <Loading label="Loading S3 buckets" />
+                </div>
+              ) : physicalBuckets.length === 0 ? (
+                <EmptyState
+                  title="No buckets on this node"
+                  action={
+                    canWrite && !registeredBucketsError ? (
+                      <Button variant="outline" size="sm" onClick={() => onRegisterBucket("")}>
+                        Register bucket
+                      </Button>
+                    ) : undefined
+                  }
+                >
+                  {missingOnNode.length > 0
+                    ? canWrite
+                      ? "Create a bucket from the Bucket sync bar above or register a bucket to start storing objects."
+                      : "Registered buckets have not been created on this node yet. Ask an operator to create one."
+                    : registeredBucketsError
+                      ? canWrite
+                        ? "Could not check registered buckets for this realm. Switch to the Buckets tab to review or register a bucket."
+                        : "Could not check registered buckets for this realm. Switch to the Buckets tab to review buckets."
+                      : canWrite
+                        ? "Register a bucket to start storing objects on this node."
+                        : "Ask an operator to register a bucket from the Buckets tab to start storing objects on this node."}
+                </EmptyState>
+              ) : objectsQuery.isPending ? (
                 <div className="p-6">
                   <Loading label="Loading S3 objects" />
                 </div>
               ) : prefixes.length === 0 && objects.length === 0 ? (
                 <EmptyState title="No objects in this prefix">
-                  Upload a file (streamed directly with no 64 MiB limit) or choose another bucket above.
+                  Upload a file (large files automatically use 32 MiB chunked multipart uploads) or choose another bucket above.
                 </EmptyState>
               ) : (
                 <>
@@ -726,6 +805,7 @@ export function S3ExplorerPanel({
             openSeqRef.current += 1
             const prev = sessionRef.current
             if (prev && prev.sessionId !== next.sessionId) {
+              abortUpload()
               closeS3SessionKeepalive(prev.realmId, prev.sessionId)
             }
             sessionRef.current = next
@@ -740,6 +820,7 @@ export function S3ExplorerPanel({
           }}
           onCleared={() => {
             openSeqRef.current += 1
+            abortUpload()
             const prev = sessionRef.current
             if (prev) {
               sessionRef.current = null

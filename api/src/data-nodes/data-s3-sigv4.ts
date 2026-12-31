@@ -35,6 +35,24 @@ export interface S3ErrorDetails {
   requestId: string | null;
 }
 
+export interface S3InitiateMultipartResult {
+  bucket: string;
+  key: string;
+  uploadId: string;
+}
+
+export interface S3CompleteMultipartPart {
+  partNumber: number;
+  etag: string;
+}
+
+export interface S3CompleteMultipartResult {
+  location: string | null;
+  bucket: string;
+  key: string;
+  etag: string | null;
+}
+
 export interface SignS3RequestInput {
   method: string;
   host: string;
@@ -221,6 +239,26 @@ export function signS3Request(input: SignS3RequestInput): SignedS3Request {
   };
 }
 
+/** Escapes XML text content. */
+export function escapeXml(value: string): string {
+  return value.replace(/[&<>"']/g, (ch) => {
+    switch (ch) {
+      case '&':
+        return '&amp;';
+      case '<':
+        return '&lt;';
+      case '>':
+        return '&gt;';
+      case '"':
+        return '&quot;';
+      case "'":
+        return '&apos;';
+      default:
+        return ch;
+    }
+  });
+}
+
 /** Single-pass XML entity unescaping (never double-unescapes `&amp;lt;`). */
 export function unescapeXml(value: string): string {
   return value.replace(
@@ -244,7 +282,8 @@ export function unescapeXml(value: string): string {
           if (
             !Number.isFinite(codePoint) ||
             codePoint < 0 ||
-            codePoint > 0x10ffff
+            codePoint > 0x10ffff ||
+            (codePoint >= 0xd800 && codePoint <= 0xdfff)
           ) {
             return match;
           }
@@ -256,47 +295,144 @@ export function unescapeXml(value: string): string {
 }
 
 const MAX_XML_PARSE_BYTES = 16 * 1024 * 1024;
+export const MAX_S3_ERROR_XML_BYTES = 256 * 1024;
+
+function isAsciiXmlSpace(code: number): boolean {
+  return (
+    code === 0x20 ||
+    code === 0x09 ||
+    code === 0x0a ||
+    code === 0x0d ||
+    code === 0x0c ||
+    code === 0x0b
+  );
+}
+
+/** Finds `<tag ...>` at or after `from`, returning `[start, contentStart]`, or `null`. */
+function findOpenTag(
+  xml: string,
+  tag: string,
+  from: number,
+): [number, number] | null {
+  const needle = `<${tag}`;
+  let idx = from;
+  while (idx < xml.length) {
+    const start = xml.indexOf(needle, idx);
+    if (start === -1) return null;
+    const afterName = start + needle.length;
+    if (afterName >= xml.length) return null;
+    const next = xml.charCodeAt(afterName);
+    if (next === 0x3e) {
+      return [start, afterName + 1];
+    }
+    if (isAsciiXmlSpace(next)) {
+      const end = xml.indexOf('>', afterName + 1);
+      if (end === -1) return null;
+      return [start, end + 1];
+    }
+    idx = afterName;
+  }
+  return null;
+}
+
+/** Finds the next `<tag ...>...</tag>` span at or after `from` in linear time. */
+function findTagSpan(
+  xml: string,
+  tag: string,
+  from: number,
+): {
+  start: number;
+  contentStart: number;
+  contentEnd: number;
+  end: number;
+} | null {
+  const open = findOpenTag(xml, tag, from);
+  if (!open) return null;
+  const closeTag = `</${tag}>`;
+  const closeIdx = xml.indexOf(closeTag, open[1]);
+  if (closeIdx === -1) return null;
+  return {
+    start: open[0],
+    contentStart: open[1],
+    contentEnd: closeIdx,
+    end: closeIdx + closeTag.length,
+  };
+}
+
+function extractFirstBlock(xml: string, tag: string): string | undefined {
+  const span = findTagSpan(xml, tag, 0);
+  return span ? xml.slice(span.contentStart, span.contentEnd) : undefined;
+}
 
 function extractTagText(block: string, tag: string): string | null {
-  const re = new RegExp(`<${tag}(?:\\s[^>]*)?>([\\s\\S]*?)</${tag}>`);
-  const m = re.exec(block);
-  return m ? unescapeXml(m[1]) : null;
+  const text = extractFirstBlock(block, tag);
+  return text !== undefined ? unescapeXml(text) : null;
 }
 
 function extractAllBlocks(xml: string, tag: string): string[] {
-  const re = new RegExp(`<${tag}(?:\\s[^>]*)?>([\\s\\S]*?)</${tag}>`, 'g');
   const out: string[] = [];
-  let m: RegExpExecArray | null;
-  while ((m = re.exec(xml)) !== null) {
-    out.push(m[1]);
+  let cursor = 0;
+  while (cursor < xml.length) {
+    const span = findTagSpan(xml, tag, cursor);
+    if (!span) break;
+    out.push(xml.slice(span.contentStart, span.contentEnd));
+    cursor = span.end;
   }
   return out;
 }
 
-function assertXmlBounded(xml: string): void {
+function stripAllBlocks(xml: string, tag: string): string {
+  const parts: string[] = [];
+  let cursor = 0;
+  while (cursor < xml.length) {
+    const span = findTagSpan(xml, tag, cursor);
+    if (!span) {
+      if (cursor === 0) return xml;
+      parts.push(xml.slice(cursor));
+      break;
+    }
+    parts.push(xml.slice(cursor, span.start));
+    cursor = span.end;
+  }
+  return parts.join('');
+}
+
+function requireXmlWrapper(xml: string, tag: string): string {
   if (Buffer.byteLength(xml, 'utf8') > MAX_XML_PARSE_BYTES) {
     throw new Error('S3 XML response exceeds maximum allowed size.');
   }
+  if (extractFirstBlock(xml, 'Error') !== undefined) {
+    const err = parseS3ErrorXml(xml);
+    const detail =
+      [err.code, err.message].filter(Boolean).join(': ') ||
+      `S3 ${tag} returned an Error XML body.`;
+    throw new Error(detail);
+  }
+  const block = extractFirstBlock(xml, tag);
+  if (block === undefined) {
+    throw new Error(`${tag} XML is missing wrapper element.`);
+  }
+  return block;
 }
 
 export function parseListBucketsXml(xml: string): S3BucketSummary[] {
-  assertXmlBounded(xml);
+  const block = requireXmlWrapper(xml, 'ListAllMyBucketsResult');
   const buckets: S3BucketSummary[] = [];
-  for (const block of extractAllBlocks(xml, 'Bucket')) {
-    const name = extractTagText(block, 'Name');
+  for (const b of extractAllBlocks(block, 'Bucket')) {
+    const name = extractTagText(b, 'Name');
     if (!name) continue;
     buckets.push({
       name,
-      creationDate: extractTagText(block, 'CreationDate'),
+      creationDate: extractTagText(b, 'CreationDate'),
     });
   }
   return buckets;
 }
 
 export function parseListObjectsV2Xml(xml: string): S3ListObjectsResult {
-  assertXmlBounded(xml);
+  const body = requireXmlWrapper(xml, 'ListBucketResult');
   const contents: S3ObjectSummary[] = [];
-  for (const block of extractAllBlocks(xml, 'Contents')) {
+  for (const block of extractAllBlocks(body, 'Contents')) {
     const key = extractTagText(block, 'Key');
     if (!key) continue;
     const sizeText = extractTagText(block, 'Size');
@@ -311,14 +447,15 @@ export function parseListObjectsV2Xml(xml: string): S3ListObjectsResult {
   }
 
   const commonPrefixes: string[] = [];
-  for (const block of extractAllBlocks(xml, 'CommonPrefixes')) {
+  for (const block of extractAllBlocks(body, 'CommonPrefixes')) {
     const prefix = extractTagText(block, 'Prefix');
     if (prefix !== null) commonPrefixes.push(prefix);
   }
 
-  const topLevelXml = xml
-    .replace(/<Contents(?:\s[^>]*)?>[\s\S]*?<\/Contents>/g, '')
-    .replace(/<CommonPrefixes(?:\s[^>]*)?>[\s\S]*?<\/CommonPrefixes>/g, '');
+  const topLevelXml = stripAllBlocks(
+    stripAllBlocks(body, 'Contents'),
+    'CommonPrefixes',
+  );
 
   const keyCountText = extractTagText(topLevelXml, 'KeyCount');
   const maxKeysText = extractTagText(topLevelXml, 'MaxKeys');
@@ -340,16 +477,67 @@ export function parseListObjectsV2Xml(xml: string): S3ListObjectsResult {
 }
 
 export function parseS3ErrorXml(xml: string): S3ErrorDetails {
-  if (!xml || Buffer.byteLength(xml, 'utf8') > 256 * 1024) {
+  if (!xml || Buffer.byteLength(xml, 'utf8') > MAX_S3_ERROR_XML_BYTES) {
     return { code: null, message: null, requestId: null };
   }
-  const errorBlock = extractAllBlocks(xml, 'Error')[0];
-  if (!errorBlock) {
+  const errorBlock = extractFirstBlock(xml, 'Error');
+  if (errorBlock === undefined) {
     return { code: null, message: null, requestId: null };
   }
   return {
     code: extractTagText(errorBlock, 'Code'),
     message: extractTagText(errorBlock, 'Message'),
     requestId: extractTagText(errorBlock, 'RequestId'),
+  };
+}
+
+/** Parses S3 `<Error>` XML from a response buffer without decoding bodies larger than `MAX_S3_ERROR_XML_BYTES`. */
+export function parseS3ErrorBody(body: Buffer): S3ErrorDetails {
+  if (body.length === 0 || body.length > MAX_S3_ERROR_XML_BYTES) {
+    return { code: null, message: null, requestId: null };
+  }
+  return parseS3ErrorXml(body.toString('utf8'));
+}
+
+export function parseInitiateMultipartUploadXml(
+  xml: string,
+): S3InitiateMultipartResult {
+  const block = requireXmlWrapper(xml, 'InitiateMultipartUploadResult');
+  const uploadId = extractTagText(block, 'UploadId')?.trim() ?? '';
+  if (!uploadId) {
+    throw new Error('InitiateMultipartUploadResult XML is missing UploadId.');
+  }
+  return {
+    bucket: extractTagText(block, 'Bucket') ?? '',
+    key: extractTagText(block, 'Key') ?? '',
+    uploadId,
+  };
+}
+
+export function buildCompleteMultipartUploadXml(
+  parts: readonly S3CompleteMultipartPart[],
+): string {
+  const entries = parts
+    .map(
+      (p) =>
+        `<Part><PartNumber>${p.partNumber}</PartNumber><ETag>${escapeXml(p.etag)}</ETag></Part>`,
+    )
+    .join('');
+  return `<?xml version="1.0" encoding="UTF-8"?><CompleteMultipartUpload>${entries}</CompleteMultipartUpload>`;
+}
+
+export function parseCompleteMultipartUploadXml(
+  xml: string,
+): S3CompleteMultipartResult {
+  const block = requireXmlWrapper(xml, 'CompleteMultipartUploadResult');
+  const etag = extractTagText(block, 'ETag')?.trim() || null;
+  if (!etag) {
+    throw new Error('CompleteMultipartUploadResult XML is missing ETag.');
+  }
+  return {
+    location: extractTagText(block, 'Location'),
+    bucket: extractTagText(block, 'Bucket') ?? '',
+    key: extractTagText(block, 'Key') ?? '',
+    etag,
   };
 }

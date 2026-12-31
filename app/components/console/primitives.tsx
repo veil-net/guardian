@@ -671,6 +671,40 @@ export function Note({ className, ...props }: React.ComponentProps<"div">) {
   return <div className={cn("bg-muted px-4 py-3.5 text-xs/relaxed text-foreground/60", className)} {...props} />
 }
 
+/** A state or warning banner using theme tokens and a status mark. */
+export function Callout({
+  tone,
+  title,
+  action,
+  className,
+  children,
+  ...props
+}: Omit<React.ComponentProps<"div">, "title"> & {
+  tone: "bad" | "warn"
+  title?: string
+  action?: React.ReactNode
+}) {
+  return (
+    <div
+      className={cn(
+        "flex flex-wrap items-center justify-between gap-2.5 px-4 py-3 text-sm",
+        tone === "bad" ? "bg-destructive/12 dark:bg-destructive/26" : "bg-destructive/10 dark:bg-destructive/13",
+        className
+      )}
+      {...props}
+    >
+      <div className="flex min-w-0 flex-1 items-start gap-2.5">
+        <StatusDot tone={tone} className="mt-1.5 size-2 shrink-0" />
+        <span className="flex min-w-0 flex-col gap-0.5">
+          {title && <b className="font-semibold">{title}</b>}
+          <span className="text-foreground/80">{children}</span>
+        </span>
+      </div>
+      {action && <div className="shrink-0">{action}</div>}
+    </div>
+  )
+}
+
 /**
  * The list tables' header row and cells: the header is quiet, sentence-case
  * names on the card itself, over the rule its row draws.

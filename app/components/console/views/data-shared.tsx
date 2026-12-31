@@ -80,6 +80,17 @@ export function dataRealmLabel(
   return r ? labelOf(r) : id
 }
 
+/** Display label including shortened `anchorRealmId` when known. */
+export function dataRealmLabelWithAnchor(
+  realms: readonly OverlayRealm[],
+  labelOf: (realm: OverlayRealm) => string,
+  id: string
+): string {
+  const r = realms.find((x) => x.id === id)
+  const label = r ? labelOf(r) : id
+  return r?.anchorRealmId ? `${label} (${short(r.anchorRealmId)})` : label
+}
+
 /** Confirmation dialog to lift a whole-bucket WORM hold or suspect-caller freeze. */
 export function LiftFreezeDialog({
   freeze,

@@ -419,6 +419,21 @@ describe('FlowQueryService', () => {
         to,
       });
       expect(selects()).toHaveLength(1);
+      // Explicit null on @IsOptional() from/to is treated as absent, matching span().
+      await service().search(REALM, AGENT, {
+        cursor: good,
+        from: null,
+        to: null,
+      } as never);
+      expect(selects()).toHaveLength(2);
+      // Mixed null + mismatched non-null window is still rejected.
+      await expect(
+        service().search(REALM, AGENT, {
+          cursor: good,
+          from: null,
+          to: iso(NOW - 2 * HOUR),
+        } as never),
+      ).rejects.toThrow(/cursor/);
     });
 
     it('refuses a time it cannot read, and says how far past seven days a window goes', async () => {

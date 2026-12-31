@@ -1,3 +1,4 @@
+import { isIP } from "node:net"
 import type {
   ApiFinding,
   ApiFindingDetail,
@@ -274,6 +275,10 @@ export const KIND_SPECS = {
 const ALL_FILTERS = [...new Set(Object.values(KIND_SPECS).flatMap((k) => k.filters))]
 const ALL_FIELDS = [...new Set(Object.values(KIND_SPECS).flatMap((k) => k.fields))]
 const ALL_GROUPS = [...new Set(Object.values(KIND_SPECS).flatMap((k) => Object.keys(k.groups)))]
+/** Exact DTO field whitelists for flow-record POST endpoints (`FlowSearchDto`, `FlowSummaryDto`, `FlowCompareDto`). */
+const SEARCH_FIELDS = ["from", "to", "nodes", "kind", ...ALL_FILTERS, "fields", "sort", "order", "limit", "cursor"] as const
+const SUMMARY_FIELDS = ["from", "to", "nodes", "kind", ...ALL_FILTERS, "groupBy", "bucket", "sort", "limit"] as const
+const COMPARE_FIELDS = ["from", "to", "nodes", ...KIND_SPECS.flows.filters, "baselineFrom", "baselineTo", "groupBy", "sort", "limit"] as const
 
 /** A time bucket's width (`BUCKETS`). */
 const BUCKETS: Record<string, number> = { "1m": MIN, "5m": 5 * MIN, "15m": 15 * MIN, "1h": HOUR, "1d": 24 * HOUR }
@@ -303,7 +308,7 @@ const within = (value: unknown, want: string) => {
 const addressOrNetwork = (v: unknown) => {
   if (typeof v !== "string" || v.length > 64 || v.includes("%")) return false
   const [address, bits, ...rest] = v.split("/")
-  const family = ipv4(address) !== null ? 4 : /^[0-9a-f:.]+$/i.test(address) && address.includes(":") ? 6 : 0
+  const family = isIP(address)
   if (family === 0 || rest.length) return false
   return bits === undefined || (/^\d{1,3}$/.test(bits) && Number(bits) <= (family === 4 ? 32 : 128))
 }
@@ -479,6 +484,7 @@ function records(
         startTime: new Date(end - 1_500).toISOString(),
         endTime: new Date(end).toISOString(),
         role: "client",
+        source: "interfaces",
         transport: "tcp",
         ...make(i),
       } as ApiFlowRecord,
@@ -999,10 +1005,30 @@ function oneOf(body: Record<string, unknown>, name: string, allowed: readonly st
     throw new FixtureRefusal(400, `${name} must be one of the following values: ${allowed.join(", ")}`)
 }
 
+/** True for prototype keys stripped by NestJS `ValidationPipe` (`stripProtoKeys` + `class-transformer`). */
+export function isIgnoredByValidationPipe(key: string): boolean {
+  if (key === "__proto__" || key === "prototype" || key === "constructor") return true
+  const desc = Object.getOwnPropertyDescriptor(Object.prototype, key)
+  return Boolean(desc && !desc.set)
+}
+
 /** A body holds only the DTO's own fields (`requestPipe()`'s `forbidNonWhitelisted`). */
-function onlyKnown(body: Record<string, unknown>, known: readonly string[]) {
-  const stray = Object.keys(body).find((k) => !known.includes(k))
+export function onlyKnown(body: unknown, known: readonly string[]): Record<string, unknown> {
+  if (body === undefined || body === null || typeof body !== "object") return {}
+  const rec = body as Record<string, unknown>
+  const stray = Object.keys(rec).find((k) => !known.includes(k) && !isIgnoredByValidationPipe(k))
   if (stray !== undefined) throw new FixtureRefusal(400, `property ${stray} should not exist`)
+  return rec
+}
+
+/**
+ * Mirrors NestJS `ValidationPipe`'s `isCtorNotEqual` check on DTOs with no required fields
+ * (`UpdateServiceAccountDto`, `FlowSearchDto`, `UpdateFindingDto`), running after field validation.
+ */
+export function expectObject(body: unknown): void {
+  if (body !== undefined && body !== null && (Array.isArray(body) || typeof body !== "object")) {
+    throw new FixtureRefusal(400, "Validation failed (object is expected)")
+  }
 }
 
 /** An optional body list of at most `max` (`@IsOptional() @IsArray() @ArrayMaxSize`), each item `each`'s. */
@@ -1070,14 +1096,19 @@ function listOf<T extends string>(query: URLSearchParams, name: string, allowed:
   return values as T[]
 }
 
+/** Integer field validator emitting class-validator's exact `@IsInt`/`@Min`/`@Max` messages. */
+export function intBounds(val: unknown, name: string, min: number, max: number) {
+  if (typeof val !== "number" || !Number.isInteger(val)) throw new FixtureRefusal(400, `${name} must be an integer number`)
+  if (val < min) throw new FixtureRefusal(400, `${name} must not be less than ${min}`)
+  if (val > max) throw new FixtureRefusal(400, `${name} must not be greater than ${max}`)
+}
+
 /** A whole number in a query, within its bounds, or the API's 400; `fallback` when absent. */
 function intOf(query: URLSearchParams, name: string, min: number, max: number, fallback: number): number {
   const v = query.get(name)
   if (v === null) return fallback
   const n = Number(v)
-  if (!Number.isInteger(n)) throw new FixtureRefusal(400, `${name} must be an integer number`)
-  if (n < min) throw new FixtureRefusal(400, `${name} must not be less than ${min}`)
-  if (n > max) throw new FixtureRefusal(400, `${name} must not be greater than ${max}`)
+  intBounds(n, name, min, max)
   return n
 }
 
@@ -1307,18 +1338,37 @@ export function createFixtureFindings(
   const matches = (q: Record<string, unknown>) => {
     for (const name of Object.keys(NAMES)) {
       const v = q[name]
-      if (v !== undefined && (!Array.isArray(v) || v.some((x) => typeof x !== "string")))
+      if (v !== undefined && v !== null && (!Array.isArray(v) || v.some((x) => typeof x !== "string")))
         throw new FixtureRefusal(400, `${name} must be an array`)
     }
-    if (q.nodes !== undefined && !Array.isArray(q.nodes)) throw new FixtureRefusal(400, "nodes must be an array")
-    const nodeIds = (q.nodes as string[] | undefined) ?? []
-    const outcomes = q.outcome as string[] | undefined
+    if (q.nodes !== undefined && q.nodes !== null && !Array.isArray(q.nodes)) throw new FixtureRefusal(400, "nodes must be an array")
+    const nodeIds = (q.nodes as string[] | null | undefined) ?? []
+    const outcomes = (q.outcome as string[] | null | undefined) ?? []
+    const ports = (q.ports as number[] | null | undefined) ?? []
+    const serverName = typeof q.serverName === "string" ? q.serverName.toLowerCase() : null
+    const matchesServerName = (r: ApiFlowRecord) => {
+      if (!serverName) return true
+      const candidates = [r.server, r.serverName].filter((s): s is string => typeof s === "string").map((s) => s.toLowerCase())
+      if (serverName.startsWith("*.")) {
+        const suffix = serverName.slice(1)
+        return candidates.some((c) => c.endsWith(suffix))
+      }
+      return candidates.some((c) => c === serverName)
+    }
     return (r: ApiFlowRecord) =>
       (!nodeIds.length || nodeIds.includes(String(r.nodeId))) &&
-      (!outcomes?.length || outcomes.includes(String(r.outcome))) &&
+      (!outcomes.length || outcomes.includes(String(r.outcome))) &&
+      (q.source === undefined || q.source === null || r.source === q.source) &&
+      (q.role === undefined || q.role === null || r.role === q.role) &&
+      (q.joined === undefined || Boolean(r.joined) === q.joined) &&
       (q.jitElevated === undefined || Boolean(r.jitElevated) === q.jitElevated) &&
+      (!ports.length || ports.includes(Number(r.serverPort))) &&
+      (q.clientAddress === undefined || q.clientAddress === null || within(r.clientAddress, q.clientAddress as string)) &&
+      (q.serverAddress === undefined || q.serverAddress === null || within(r.serverIp, q.serverAddress as string)) &&
+      matchesServerName(r) &&
+      (q.minBytes === undefined || Number(r.bytesToServer ?? 0) + Number(r.bytesToClient ?? 0) >= (q.minBytes as number)) &&
       Object.entries(NAMES).every(([name, field]) => {
-        const want = q[name] as string[] | undefined
+        const want = q[name] as string[] | null | undefined
         return !want?.length || (r[field] !== null && r[field] !== undefined && want.includes(String(r[field])))
       })
   }
@@ -1332,25 +1382,53 @@ export function createFixtureFindings(
     matches(q)
     for (const name of ["stage", "reason", "destination"]) {
       const v = q[name]
-      if (v !== undefined && (!Array.isArray(v) || v.some((x) => typeof x !== "string")))
+      if (v !== undefined && v !== null && (!Array.isArray(v) || v.some((x) => typeof x !== "string")))
         throw new FixtureRefusal(400, `${name} must be an array`)
     }
-    if (q.outcome !== undefined && (!Array.isArray(q.outcome) || q.outcome.some((o) => !OUTCOMES.includes(o))))
-      throw new FixtureRefusal(400, `each value in outcome must be one of the following values: ${OUTCOMES.join(", ")}`)
-    if (q.fields !== undefined && (!Array.isArray(q.fields) || q.fields.some((f) => !ALL_FIELDS.includes(f))))
-      throw new FixtureRefusal(400, `each value in fields must be one of the following values: ${ALL_FIELDS.join(", ")}`)
+    const enumList = (val: unknown, name: string, allowed: readonly string[]) => {
+      if (val === undefined || val === null) return
+      if (!Array.isArray(val)) throw new FixtureRefusal(400, `${name} must be an array`)
+      if (val.length < 1) throw new FixtureRefusal(400, `${name} must contain at least 1 elements`)
+      if (val.length > allowed.length) throw new FixtureRefusal(400, `${name} must contain no more than ${allowed.length} elements`)
+      if (new Set(val).size !== val.length) throw new FixtureRefusal(400, `All ${name}'s elements must be unique`)
+      if (val.some((x) => !allowed.includes(x)))
+        throw new FixtureRefusal(400, `each value in ${name} must be one of the following values: ${allowed.join(", ")}`)
+    }
+    enumList(q.outcome, "outcome", OUTCOMES)
+    enumList(q.fields, "fields", ALL_FIELDS)
     oneOf(q, "direction", ["inbound", "outbound"], true)
+    oneOf(q, "source", ["interfaces", "overlay"], true)
+    oneOf(q, "role", ["client", "server", "forwarded", "unknown"], true)
+    if (q.minBytes !== undefined) intBounds(q.minBytes, "minBytes", 0, Number.MAX_SAFE_INTEGER)
+    if (q.serverName !== undefined && q.serverName !== null) {
+      if (typeof q.serverName !== "string") throw new FixtureRefusal(400, "serverName must be a string")
+      if (q.serverName.length > 255) throw new FixtureRefusal(400, "serverName must be shorter than or equal to 255 characters")
+    }
+    if (q.ports !== undefined && q.ports !== null) {
+      if (!Array.isArray(q.ports)) throw new FixtureRefusal(400, "ports must be an array")
+      if (q.ports.length > 50) throw new FixtureRefusal(400, "ports must contain no more than 50 elements")
+      if (q.ports.some((p) => typeof p !== "number" || !Number.isInteger(p)))
+        throw new FixtureRefusal(400, "each value in ports must be an integer number")
+      if (q.ports.some((p) => (p as number) < 0)) throw new FixtureRefusal(400, "each value in ports must not be less than 0")
+      if (q.ports.some((p) => (p as number) > 65_535)) throw new FixtureRefusal(400, "each value in ports must not be greater than 65535")
+    }
     for (const name of ["overflow", "joined", "jitElevated"])
       if (q[name] !== undefined && typeof q[name] !== "boolean") throw new FixtureRefusal(400, `${name} must be a boolean value`)
-    for (const name of ["prober", "sourceAddress"])
+    for (const name of ["prober", "sourceAddress", "clientAddress", "serverAddress"])
       if (q[name] !== undefined && q[name] !== null && !addressOrNetwork(q[name]))
         throw new FixtureRefusal(400, `${name} must be an IP address or a network in CIDR notation, such as 10.0.0.0/8`)
+  }
+
+  const limitOf = (q: Record<string, unknown>) => {
+    if (q.limit !== undefined) intBounds(q.limit, "limit", 1, 500)
   }
 
   /** What a summary or a comparison groups by, or the API's 400 for its body. */
   const groupsOf = (q: Record<string, unknown>, compare: boolean): string[] => {
     const groupBy = q.groupBy
-    if (!Array.isArray(groupBy) || groupBy.length === 0) throw new FixtureRefusal(400, "groupBy must be an array")
+    if (!Array.isArray(groupBy)) throw new FixtureRefusal(400, "groupBy must be an array")
+    if (groupBy.length < 1) throw new FixtureRefusal(400, "groupBy must contain at least 1 elements")
+    if (groupBy.length > 3) throw new FixtureRefusal(400, "groupBy must contain no more than 3 elements")
     // A summary takes any kind's grouping here, and its kind's alone in `ofKind`; a comparison, flows' but time and outcome.
     const allowed = compare ? COMPARE_GROUPS : ALL_GROUPS
     if (groupBy.some((g) => !allowed.includes(g)))
@@ -1359,7 +1437,6 @@ export function createFixtureFindings(
       for (const name of ["baselineFrom", "baselineTo"])
         if (typeof q[name] !== "string" || Number.isNaN(Date.parse(q[name] as string)))
           throw new FixtureRefusal(400, `${name} must be a date and time, such as 2026-12-13T10:00:00Z`)
-    matches(q)
     return groupBy as string[]
   }
 
@@ -1376,7 +1453,7 @@ export function createFixtureFindings(
   const ofKind = (kind: ApiRecordKind, q: Record<string, unknown>, as: "search" | "summary") => {
     const own = KIND_SPECS[kind]
     const problems: string[] = []
-    const filters = ALL_FILTERS.filter((f) => q[f] !== undefined && !own.filters.includes(f))
+    const filters = ALL_FILTERS.filter((f) => q[f] !== undefined && q[f] !== null && !own.filters.includes(f))
     if (filters.length)
       problems.push(`takes no ${filters.map((f) => `\`${f}\``).join(", ")} filter (its filters: from, to, nodes, ${own.filters.join(", ")})`)
     const fields = ((q.fields as string[] | undefined) ?? []).filter((f) => !own.fields.includes(f))
@@ -1386,7 +1463,7 @@ export function createFixtureFindings(
     if (groups.length)
       problems.push(`groups by no ${groups.map((g) => `\`${g}\``).join(", ")} (its groupings: ${Object.keys(own.groups).join(", ")})`)
     const sorts = own.sorts[as]
-    if (q.sort !== undefined && !sorts.includes(q.sort as string))
+    if (q.sort !== undefined && q.sort !== null && !sorts.includes(q.sort as string))
       problems.push(`sorts by no ${String(q.sort)} (its sorts: ${sorts.join(", ")})`)
     if (problems.length) throw new FixtureRefusal(400, `A ${as} of ${kind} ${problems.join("; ")}.`)
   }
@@ -1529,37 +1606,46 @@ export function createFixtureFindings(
   const check = (method: string, parts: string[], body: unknown) => {
     const [realms, , what, id, sub, index, done] = parts
     if (realms !== "realms") return
-    const q = (body ?? {}) as Record<string, unknown>
     if (what === "flow-records") {
       if (method === "GET" && id && id !== "coverage" && !sub) recordIdOf(id)
       if (method === "POST" && id === "search" && !sub) {
+        const q = onlyKnown(body, SEARCH_FIELDS)
         const kind = kindOf(q)
         filtersOf(q)
         oneOf(q, "sort", ["end", "bytes"], true)
         oneOf(q, "order", ["asc", "desc"], true)
+        limitOf(q)
+        if (q.cursor !== undefined && q.cursor !== null) {
+          if (typeof q.cursor !== "string") throw new FixtureRefusal(400, "cursor must be a string")
+          if (q.cursor.length > 512) throw new FixtureRefusal(400, "cursor must be shorter than or equal to 512 characters")
+        }
         ofKind(kind, q, "search")
+        expectObject(body)
       }
       if (method === "POST" && id === "summarize" && !sub) {
+        const q = onlyKnown(body, SUMMARY_FIELDS)
         const kind = kindOf(q)
         filtersOf(q)
         groupsOf(q, false)
+        oneOf(q, "sort", ["bytes", "flows", "records", "first", "last", "probes", "refusals"], true)
         // `@AbsentOrSet() @IsIn(BUCKETS)`: absent is an hour, and null is refused.
         if (q.bucket !== undefined && !Object.keys(BUCKETS).includes(q.bucket as string))
           throw new FixtureRefusal(400, `bucket must be one of the following values: ${Object.keys(BUCKETS).join(", ")}`)
+        limitOf(q)
         ofKind(kind, q, "summary")
       }
       if (method === "POST" && id === "compare" && !sub) {
-        // A comparison reads flows alone, and its DTO has no kind, nor a time bucket.
-        for (const k of ["kind", "bucket", ...ALL_FILTERS.filter((f) => !KIND_SPECS.flows.filters.includes(f))])
-          if (q[k] !== undefined) throw new FixtureRefusal(400, `property ${k} should not exist`)
+        const q = onlyKnown(body, COMPARE_FIELDS)
         filtersOf(q)
         groupsOf(q, true)
+        oneOf(q, "sort", ["bytes", "flows", "records", "first", "last"], true)
+        limitOf(q)
       }
       return
     }
     if (what !== "findings") return
     if (method === "POST" && !id) {
-      onlyKnown(q, REPORT_FIELDS)
+      const q = onlyKnown(body, REPORT_FIELDS)
       if (q.key !== undefined && q.key !== null && (typeof q.key !== "string" || !/^[\x21-\x7e]{1,200}$/.test(q.key)))
         throw new FixtureRefusal(400, "key must be 1 to 200 printable ASCII characters, no spaces")
       textOf(q, "title", 200)
@@ -1583,17 +1669,18 @@ export function createFixtureFindings(
     if (!id) return
     findingIdOf(id)
     if (method === "POST" && sub === "status" && !index) {
-      onlyKnown(q, ["status", "note"])
+      const q = onlyKnown(body, ["status", "note"])
       oneOf(q, "status", STATUSES)
       textOf(q, "note", MAX_NOTE, true)
     }
     if (method === "POST" && sub === "updates" && !index) {
-      onlyKnown(q, ["records", "queries", "note", "severity", "close"])
+      const q = onlyKnown(body, ["records", "queries", "note", "severity", "close"])
       evidenceOf(q)
       textOf(q, "note", MAX_NOTE, true)
       oneOf(q, "severity", SEVERITIES, true)
       if (q.close !== undefined && q.close !== null && typeof q.close !== "boolean")
         throw new FixtureRefusal(400, "close must be a boolean value")
+      expectObject(body)
     }
     if (method === "POST" && sub === "actions" && done === "done" && parts.length === 7) indexOf(index)
   }
