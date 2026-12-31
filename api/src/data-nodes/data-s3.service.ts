@@ -755,6 +755,9 @@ export function createDefaultS3BridgeFactory(deps: {
         identitySeed = Buffer.from(identity.identity);
         credBuf = Buffer.from(cred.chain, 'base64');
 
+        if (input.signal?.aborted) {
+          throw new ServiceUnavailableException('S3 bridge is shutting down.');
+        }
         await client.connect(() => undefined);
         await client.start(
           Config.fromPartial({
@@ -780,6 +783,9 @@ export function createDefaultS3BridgeFactory(deps: {
           signal: input.signal,
           logger,
         });
+        if (input.signal?.aborted) {
+          throw new ServiceUnavailableException('S3 bridge is shutting down.');
+        }
 
         const forward = await client.startForward(
           '127.0.0.1:0',
@@ -1724,6 +1730,7 @@ export class DataS3Service implements OnModuleInit, OnApplicationShutdown {
 
     return await new Promise<{ etag: string | null }>((resolve, reject) => {
       let settled = false;
+      let upstreamRejected = false;
       let upstreamRef: http.ClientRequest | null = null;
 
       const cleanupReq = () => {
@@ -1743,13 +1750,14 @@ export class DataS3Service implements OnModuleInit, OnApplicationShutdown {
         reject(err instanceof Error ? err : new Error(String(err)));
       };
       const onReqError = (err: Error) => {
+        if (settled || upstreamRejected) return;
         if (upstreamRef && !upstreamRef.destroyed) upstreamRef.destroy(err);
         settleReject(
           new BadRequestException(`Upload stream error: ${err.message}`),
         );
       };
       const onReqClose = () => {
-        if (settled || req.readableEnded) return;
+        if (settled || upstreamRejected || req.readableEnded) return;
         if (upstreamRef && !upstreamRef.destroyed) upstreamRef.destroy();
         settleReject(new BadRequestException('Upload aborted by client.'));
       };
@@ -1775,21 +1783,29 @@ export class DataS3Service implements OnModuleInit, OnApplicationShutdown {
         (upRes) => {
           const status = upRes.statusCode ?? 502;
           if (status >= 400) {
+            upstreamRejected = true;
+            cleanupReq();
             releaseReq();
           }
-          void readBounded(upRes, 256 * 1024).then((buf) => {
-            if (status >= 400) {
-              if (!upstream.destroyed) upstream.destroy();
-              settleReject(this.toHttpError(status, buf.toString('utf8')));
-              return;
-            }
-            settleResolve({
-              etag:
-                typeof upRes.headers.etag === 'string'
-                  ? upRes.headers.etag
-                  : null,
-            });
-          }, settleReject);
+          void readBounded(upRes, 256 * 1024).then(
+            (buf) => {
+              if (status >= 400) {
+                if (!upstream.destroyed) upstream.destroy();
+                settleReject(this.toHttpError(status, buf.toString('utf8')));
+                return;
+              }
+              settleResolve({
+                etag:
+                  typeof upRes.headers.etag === 'string'
+                    ? upRes.headers.etag
+                    : null,
+              });
+            },
+            (err) => {
+              releaseReq();
+              settleReject(err);
+            },
+          );
         },
       );
       upstreamRef = upstream;
@@ -1889,18 +1905,25 @@ async function readBounded(
 ): Promise<Buffer> {
   const chunks: Buffer[] = [];
   let total = 0;
-  for await (const chunk of stream) {
-    const buf = Buffer.isBuffer(chunk)
-      ? chunk
-      : Buffer.from(chunk as Uint8Array);
-    total += buf.length;
-    if (total > maxBytes) {
-      stream.destroy();
-      throw new BadGatewayException(
-        `S3 response exceeded maximum size (${maxBytes} bytes).`,
-      );
+  try {
+    for await (const chunk of stream) {
+      const buf = Buffer.isBuffer(chunk)
+        ? chunk
+        : Buffer.from(chunk as Uint8Array);
+      total += buf.length;
+      if (total > maxBytes) {
+        stream.destroy();
+        throw new BadGatewayException(
+          `S3 response exceeded maximum size (${maxBytes} bytes).`,
+        );
+      }
+      chunks.push(buf);
     }
-    chunks.push(buf);
+  } catch (err) {
+    if (err instanceof HttpException) throw err;
+    throw new BadGatewayException(
+      `S3 bridge response stream failed: ${err instanceof Error ? err.message : String(err)}`,
+    );
   }
   return Buffer.concat(chunks);
 }

@@ -37,6 +37,7 @@ import { dataBuckets, guardian, nodes } from '../database/schema';
 import { testSealer } from '../testing/sealer';
 import { DataNodesService } from './data-nodes.service';
 import {
+  isS3MultipartCompleteRequest,
   isS3ObjectPutRequest,
   s3AwareJsonParser,
   s3AwareUrlencodedParser,
@@ -984,21 +985,37 @@ describe('DataS3Controller + DataS3Service + s3ObjectStreamBody', () => {
       .expect(200);
 
     // Duplicate partNumber, empty ETag, invalid uploadId, partNumber=10001
-    await request(httpSrv)
+    const dupRes = await request(httpSrv)
       .post(
         `/realms/${REALM_ID}/data/s3/sessions/${sid}/buckets/backups/uploads/${uploadId}/complete?key=installers/setup.msi`,
       )
       .set('Authorization', 'Bearer admin')
       .send({ parts: [p1.body, p1.body] })
       .expect(400);
-    await request(httpSrv)
+    expect(String((dupRes.body as { message?: unknown }).message)).toMatch(
+      /strictly ascending/,
+    );
+    const blankEtagRes = await request(httpSrv)
       .post(
         `/realms/${REALM_ID}/data/s3/sessions/${sid}/buckets/backups/uploads/${uploadId}/complete?key=installers/setup.msi`,
       )
       .set('Authorization', 'Bearer admin')
       .send({ parts: [{ partNumber: 1, etag: '   ' }] })
       .expect(400);
-    await request(httpSrv)
+    expect(
+      String((blankEtagRes.body as { message?: unknown }).message),
+    ).toMatch(/missing or weak ETag/);
+    const longEtagRes = await request(httpSrv)
+      .post(
+        `/realms/${REALM_ID}/data/s3/sessions/${sid}/buckets/backups/uploads/${uploadId}/complete?key=installers/setup.msi`,
+      )
+      .set('Authorization', 'Bearer admin')
+      .send({ parts: [{ partNumber: 1, etag: `"${'a'.repeat(127)}"` }] })
+      .expect(400);
+    expect(String((longEtagRes.body as { message?: unknown }).message)).toMatch(
+      /128/,
+    );
+    const partRangeRes = await request(httpSrv)
       .put(
         `/realms/${REALM_ID}/data/s3/sessions/${sid}/buckets/backups/uploads/${uploadId}/parts/10001?key=installers/setup.msi`,
       )
@@ -1006,11 +1023,51 @@ describe('DataS3Controller + DataS3Service + s3ObjectStreamBody', () => {
       .set('Content-Type', 'application/octet-stream')
       .send(Buffer.from('x'))
       .expect(400);
-    await request(httpSrv)
+    expect(
+      String((partRangeRes.body as { message?: unknown }).message),
+    ).toMatch(/1\.\.10000/);
+    const badUpRes = await request(httpSrv)
       .delete(
         `/realms/${REALM_ID}/data/s3/sessions/${sid}/buckets/backups/uploads/up%2Fbad?key=installers/setup.msi`,
       )
       .set('Authorization', 'Bearer admin')
+      .expect(400);
+    expect(String((badUpRes.body as { message?: unknown }).message)).toMatch(
+      /uploadId/,
+    );
+
+    // Byte-limit boundaries aligned to anchor: meta key 128 ok / 129 rejected, meta value 1024 ok / 1025 rejected, multibyte Content-Type > 256 bytes rejected
+    await request(httpSrv)
+      .post(
+        `/realms/${REALM_ID}/data/s3/sessions/${sid}/buckets/backups/uploads?key=installers/meta-ok.bin`,
+      )
+      .set('Authorization', 'Bearer admin')
+      .set(`x-amz-meta-${'k'.repeat(128)}`, 'v'.repeat(1024))
+      .send({ contentType: 'application/octet-stream' })
+      .expect(201);
+    await request(httpSrv)
+      .post(
+        `/realms/${REALM_ID}/data/s3/sessions/${sid}/buckets/backups/uploads?key=installers/meta-k129.bin`,
+      )
+      .set('Authorization', 'Bearer admin')
+      .set(`x-amz-meta-${'k'.repeat(129)}`, 'ok')
+      .send({ contentType: 'application/octet-stream' })
+      .expect(400);
+    await request(httpSrv)
+      .post(
+        `/realms/${REALM_ID}/data/s3/sessions/${sid}/buckets/backups/uploads?key=installers/meta-v1025.bin`,
+      )
+      .set('Authorization', 'Bearer admin')
+      .set('x-amz-meta-note', 'v'.repeat(1025))
+      .send({ contentType: 'application/octet-stream' })
+      .expect(400);
+    // 130 2-byte UTF-8 chars = 260 bytes (> 256 bytes) despite .length === 130
+    await request(httpSrv)
+      .post(
+        `/realms/${REALM_ID}/data/s3/sessions/${sid}/buckets/backups/uploads?key=installers/ct-utf8.bin`,
+      )
+      .set('Authorization', 'Bearer admin')
+      .send({ contentType: `text/${'é'.repeat(130)}` })
       .expect(400);
 
     // mapS3HttpError preserves 429 SlowDown vs 503 SlowDown and maps multipart codes
@@ -1518,6 +1575,215 @@ describe('DataS3Controller + DataS3Service + s3ObjectStreamBody', () => {
       body: { foo: 'bar', n: '2' },
       rawBody: 'foo=bar&n=2',
     });
+
+    // POST .../complete: matches uppercase + trailing slash, rejects missing Bearer pre-body with 401, omits req.rawBody, and rejects >2 MiB with 413.
+    const completePath = `/realms/${REALM_ID}/data/s3/sessions/sess-1/buckets/backups/uploads/up-1/COMPLETE/`;
+    expect(
+      isS3MultipartCompleteRequest({
+        method: 'POST',
+        path: completePath,
+      } as Request),
+    ).toBe(true);
+
+    expressApp.post(
+      '/realms/:realmId/data/s3/sessions/:sessionId/buckets/:bucket/uploads/:uploadId/complete',
+      (req: Request & { rawBody?: Buffer }, res) => {
+        res.json({
+          hasRawBody: req.rawBody !== undefined,
+          bodyKeys: Object.keys((req.body ?? {}) as Record<string, unknown>),
+        });
+      },
+    );
+
+    const mw = s3ObjectStreamBody();
+    let completeResumed = false;
+    let completeDataListeners = 0;
+    let completeStatus = 0;
+    let completeConn = '';
+    const completeReq = {
+      method: 'POST',
+      path: completePath,
+      headers: {},
+      on: () => {
+        completeDataListeners += 1;
+      },
+      resume: () => {
+        completeResumed = true;
+      },
+    } as unknown as Request;
+    const completeRes = {
+      setHeader: (k: string, v: string) => {
+        if (k.toLowerCase() === 'connection') completeConn = v;
+      },
+      status: (c: number) => {
+        completeStatus = c;
+        return completeRes;
+      },
+      json: () => completeRes,
+    } as unknown as Response;
+    const completeNext = jest.fn();
+    mw(completeReq, completeRes, completeNext);
+    expect(completeStatus).toBe(401);
+    expect(completeConn).toBe('close');
+    expect(completeResumed).toBe(true);
+    expect(completeDataListeners).toBe(0);
+    expect(completeNext).not.toHaveBeenCalled();
+
+    await request(expressApp)
+      .post(completePath)
+      .set('Content-Type', 'application/json')
+      .send('{"broken":' + 'x'.repeat(150_000))
+      .expect(401);
+
+    const noRaw = await request(expressApp)
+      .post(completePath)
+      .set('Authorization', 'Bearer admin')
+      .set('Content-Type', 'application/json')
+      .send(JSON.stringify({ parts: [{ partNumber: 1, etag: '"e1"' }] }))
+      .expect(200);
+    expect(noRaw.body).toEqual({ hasRawBody: false, bodyKeys: ['parts'] });
+
+    await request(expressApp)
+      .post(completePath)
+      .set('Authorization', 'Bearer admin')
+      .set('Content-Type', 'application/json')
+      .send(JSON.stringify({ pad: 'a'.repeat(2 * 1024 * 1024 + 1024) }))
+      .expect(413);
+  });
+
+  it('streamPutRequest drains req on early 403, preserves 413 on client reset after headers, and maps mid-body reset to 502', async () => {
+    const actor = { subject: 'admin-sub', username: 'admin', sourceAddr: null };
+    const opened = await service.createSession(
+      REALM_ID,
+      { nodeId: NODE_ID },
+      ADMIN_USER,
+      actor,
+    );
+    const sessionsMap = (
+      service as unknown as {
+        sessions: Map<string, { bridge: { localHost: string; localPort: number } }>;
+      }
+    ).sessions;
+    const session = sessionsMap.get(opened.sessionId)!;
+    const origPort = session.bridge.localPort;
+
+    // 1. Early 403 sets Connection: close and resumes req.
+    const early403Server = http.createServer((_req, res) => {
+      res.statusCode = 403;
+      res.setHeader('Content-Type', 'application/xml');
+      res.end('<Error><Code>AccessDenied</Code><Message>denied</Message></Error>');
+    });
+    await new Promise<void>((r) => early403Server.listen(0, '127.0.0.1', r));
+    session.bridge.localPort = (early403Server.address() as AddressInfo).port;
+    try {
+      const reqStream = new PassThrough() as unknown as Request;
+      const setHeaders: Record<string, string> = {};
+      let resumed = false;
+      Object.assign(reqStream, {
+        headers: { 'content-type': 'application/octet-stream' },
+        res: {
+          headersSent: false,
+          setHeader: (k: string, v: string) => {
+            setHeaders[k.toLowerCase()] = v;
+          },
+        },
+        resume: function () {
+          resumed = true;
+          return PassThrough.prototype.resume.call(this);
+        },
+      });
+      const putPromise = service.putObjectStream(
+        REALM_ID,
+        opened.sessionId,
+        'backups',
+        'early403.bin',
+        ADMIN_USER,
+        reqStream,
+      );
+      // Flush HTTP request headers over TCP while keeping the upload stream open.
+      reqStream.write('chunk');
+      await expect(putPromise).rejects.toMatchObject({ status: 403 });
+      expect(setHeaders.connection).toBe('close');
+      expect(resumed).toBe(true);
+      reqStream.destroy();
+    } finally {
+      early403Server.closeAllConnections();
+      await new Promise<void>((r) => early403Server.close(() => r()));
+    }
+
+    // 2. Client reset after upstream 413 headers does NOT clobber 413 with 400.
+    let finish413Body!: () => void;
+    const bodyGate = new Promise<void>((r) => {
+      finish413Body = r;
+    });
+    let headersSent413!: () => void;
+    const headers413Gate = new Promise<void>((r) => {
+      headersSent413 = r;
+    });
+    const early413Server = http.createServer((_req, res) => {
+      res.statusCode = 413;
+      res.setHeader('Content-Type', 'application/xml');
+      res.flushHeaders();
+      res.write('<Error><Code>EntityTooLarge</Code>');
+      headersSent413();
+      void bodyGate.then(() => {
+        res.end('<Message>too big</Message></Error>');
+      });
+    });
+    await new Promise<void>((r) => early413Server.listen(0, '127.0.0.1', r));
+    session.bridge.localPort = (early413Server.address() as AddressInfo).port;
+    try {
+      const reqStream = new PassThrough() as unknown as Request;
+      Object.assign(reqStream, {
+        headers: { 'content-type': 'application/octet-stream' },
+        res: { headersSent: false, setHeader: () => undefined },
+      });
+      const putPromise = service.putObjectStream(
+        REALM_ID,
+        opened.sessionId,
+        'backups',
+        'early413.bin',
+        ADMIN_USER,
+        reqStream,
+      );
+      // Flush HTTP request headers over TCP while keeping the upload stream open.
+      reqStream.write('chunk');
+      await headers413Gate;
+      await new Promise((r) => realSetTimeout(r, 40));
+      // Simulate client closing/aborting before upstream finishes sending the 413 XML body.
+      reqStream.emit('close');
+      finish413Body();
+      await expect(putPromise).rejects.toMatchObject({ status: 413 });
+      reqStream.destroy();
+    } finally {
+      early413Server.closeAllConnections();
+      await new Promise<void>((r) => early413Server.close(() => r()));
+    }
+
+    // 3. Mid-body upstream socket reset during readBounded returns 502 BadGatewayException (not 500).
+    const resetServer = http.createServer((_req, res) => {
+      res.statusCode = 200;
+      res.setHeader('Content-Type', 'application/xml');
+      res.setHeader('Content-Length', '500');
+      res.flushHeaders();
+      res.write('<ListAllMyBucketsResult>');
+      realSetTimeout(() => {
+        res.socket?.destroy();
+      }, 10);
+    });
+    await new Promise<void>((r) => resetServer.listen(0, '127.0.0.1', r));
+    session.bridge.localPort = (resetServer.address() as AddressInfo).port;
+    try {
+      await expect(
+        service.listBuckets(REALM_ID, opened.sessionId, ADMIN_USER),
+      ).rejects.toBeInstanceOf(BadGatewayException);
+    } finally {
+      resetServer.closeAllConnections();
+      await new Promise<void>((r) => resetServer.close(() => r()));
+      session.bridge.localPort = origPort;
+    }
+
+    await service.closeSession(REALM_ID, opened.sessionId, ADMIN_USER);
   });
 
   it('fails closed with 500 and opens no bridge when taintGrant cannot be unsealed', async () => {
@@ -3060,5 +3326,34 @@ describe('waitForBridgeTarget', () => {
     );
     expect(aborted).toBe(false);
     expect(listPeers).not.toHaveBeenCalled();
+
+    // Mid-sleep AbortSignal cancels default sleepAbortable immediately without waiting 5s.
+    const midAc = new AbortController();
+    const started = Date.now();
+    const midList = jest.fn(() => Promise.resolve({ peers: [] }));
+    const midTimer = realSetTimeout(() => midAc.abort(), 30);
+    try {
+      const midAborted = await waitForBridgeTarget(
+        {
+          listPeers: midList,
+          connectPeer: () =>
+            Promise.reject(
+              Object.assign(new Error('5 NOT_FOUND: unknown peer'), {
+                code: 5,
+              }),
+            ),
+        },
+        ANCHOR_ID,
+        {
+          timeoutMs: 10_000,
+          delaysMs: [5_000],
+          signal: midAc.signal,
+        },
+      );
+      expect(midAborted).toBe(false);
+      expect(Date.now() - started).toBeLessThan(1_000);
+    } finally {
+      realClearTimeout(midTimer);
+    }
   });
 });

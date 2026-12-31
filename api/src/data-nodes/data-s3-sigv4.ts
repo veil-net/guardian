@@ -392,12 +392,26 @@ export function parseS3ErrorXml(xml: string): S3ErrorDetails {
   };
 }
 
+function requireXmlWrapper(xml: string, tag: string): string {
+  assertXmlBounded(xml);
+  if (extractAllBlocks(xml, 'Error').length > 0) {
+    const err = parseS3ErrorXml(xml);
+    const detail =
+      [err.code, err.message].filter(Boolean).join(': ') ||
+      `S3 ${tag} returned an Error XML body.`;
+    throw new Error(detail);
+  }
+  const block = extractAllBlocks(xml, tag)[0];
+  if (!block) {
+    throw new Error(`${tag} XML is missing wrapper element.`);
+  }
+  return block;
+}
+
 export function parseInitiateMultipartUploadXml(
   xml: string,
 ): S3InitiateMultipartResult {
-  assertXmlBounded(xml);
-  const block =
-    extractAllBlocks(xml, 'InitiateMultipartUploadResult')[0] ?? xml;
+  const block = requireXmlWrapper(xml, 'InitiateMultipartUploadResult');
   const uploadId = extractTagText(block, 'UploadId')?.trim() ?? '';
   if (!uploadId) {
     throw new Error(
@@ -426,20 +440,7 @@ export function buildCompleteMultipartUploadXml(
 export function parseCompleteMultipartUploadXml(
   xml: string,
 ): S3CompleteMultipartResult {
-  assertXmlBounded(xml);
-  if (extractAllBlocks(xml, 'Error').length > 0) {
-    const err = parseS3ErrorXml(xml);
-    const detail =
-      [err.code, err.message].filter(Boolean).join(': ') ||
-      'S3 CompleteMultipartUpload returned an Error XML body.';
-    throw new Error(detail);
-  }
-  const block = extractAllBlocks(xml, 'CompleteMultipartUploadResult')[0];
-  if (!block) {
-    throw new Error(
-      'CompleteMultipartUploadResult XML is missing wrapper element.',
-    );
-  }
+  const block = requireXmlWrapper(xml, 'CompleteMultipartUploadResult');
   const etag = extractTagText(block, 'ETag')?.trim() || null;
   if (!etag) {
     throw new Error('CompleteMultipartUploadResult XML is missing ETag.');

@@ -269,7 +269,26 @@ describe('data-s3-sigv4', () => {
     });
     expect(() =>
       parseInitiateMultipartUploadXml('<InitiateMultipartUploadResult/>'),
+    ).toThrow(/wrapper element/);
+    expect(() =>
+      parseInitiateMultipartUploadXml(
+        '<InitiateMultipartUploadResult><Bucket>x</Bucket></InitiateMultipartUploadResult>',
+      ),
     ).toThrow(/UploadId/);
+    expect(() =>
+      parseInitiateMultipartUploadXml(
+        '<Error><Code>AccessDenied</Code><Message>denied</Message></Error>',
+      ),
+    ).toThrow(/AccessDenied: denied/);
+    expect(() => parseInitiateMultipartUploadXml('')).toThrow(
+      /wrapper element/,
+    );
+    expect(() => parseInitiateMultipartUploadXml('<Empty/>')).toThrow(
+      /wrapper element/,
+    );
+    expect(() =>
+      parseInitiateMultipartUploadXml('<Other><UploadId>u1</UploadId></Other>'),
+    ).toThrow(/wrapper element/);
 
     const completeReqXml = buildCompleteMultipartUploadXml([
       { partNumber: 1, etag: '"etag-1"' },
