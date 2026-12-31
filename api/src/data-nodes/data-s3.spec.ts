@@ -3955,7 +3955,7 @@ describe('DataS3Controller + DataS3Service + s3ObjectStreamBody', () => {
     }
   });
 
-  it("isolates sendBuffered req.on('error') !signal.aborted and teardownSession shutdown guards", async () => {
+  it('isolates sendBuffered !signal.aborted guards (:2104/:2087) and teardownSession shutdown guards (:934/:943)', async () => {
     const actor = { subject: 'admin-sub', username: 'admin', sourceAddr: null };
     const sessionsRef = (
       service as unknown as {
@@ -4008,7 +4008,7 @@ describe('DataS3Controller + DataS3Service + s3ObjectStreamBody', () => {
       const eAbort = sessionsRef.get(sAbort.sessionId)!;
       eAbort.bridge.localPort = (del404Server.address() as AddressInfo).port;
       // (a) req.on('error') !signal.aborted guard (data-s3.service.ts:2104): direct caller
-      // abortMultipartUpload rejects with 502 (not synthetic 404) when shutdown aborts mid-error-body.
+      // abortMultipartUpload rejects with 502 ('S3 bridge request failed:') when shutdown aborts mid-error-body.
       const abortOp = service.abortMultipartUpload(
         REALM_ID,
         sAbort.sessionId,
@@ -4021,17 +4021,63 @@ describe('DataS3Controller + DataS3Service + s3ObjectStreamBody', () => {
       await delHeadersGate;
       await Promise.all(delResReady);
       await service.onApplicationShutdown();
-      await expect(abortOp).rejects.toBeInstanceOf(BadGatewayException);
+      await expect(abortOp).rejects.toMatchObject({
+        constructor: BadGatewayException,
+        message: expect.stringContaining('S3 bridge request failed:'),
+      });
 
-      // (b) Post-resolve guard (data-s3.service.ts:934): complete 404 NoSuchKey resolving after shuttingDown=true does not warn.
       const svcAny = service as unknown as {
         shuttingDown: boolean;
-        sendBuffered: () => Promise<{
+        sendBuffered: (
+          session?: unknown,
+          input?: {
+            method: 'DELETE';
+            path: string;
+            query?: Record<string, string | undefined>;
+            signal?: AbortSignal;
+          },
+        ) => Promise<{
           status: number;
           headers: http.IncomingHttpHeaders;
           body: Buffer;
         }>;
       };
+
+      // (a2) readBounded catch !signal.aborted guard (data-s3.service.ts:2087): response stream
+      // error after signal.abort() (without req.on('error')) rejects with 502 instead of synthetic 404.
+      const fakeRes = new PassThrough() as PassThrough & {
+        statusCode?: number;
+        headers?: http.IncomingHttpHeaders;
+      };
+      fakeRes.statusCode = 404;
+      fakeRes.headers = {};
+      const fakeReq = Object.assign(new EventEmitter(), {
+        write: () => true,
+        end: () => undefined,
+        destroy: () => fakeReq,
+      });
+      reqSpy.mockImplementationOnce(((
+        _opts: http.RequestOptions,
+        cb?: (res: http.IncomingMessage) => void,
+      ) => {
+        cb?.(fakeRes as unknown as http.IncomingMessage);
+        return fakeReq as unknown as http.ClientRequest;
+      }) as typeof http.request);
+      const ac = new AbortController();
+      const rbOp = svcAny.sendBuffered(eAbort, {
+        method: 'DELETE',
+        path: '/backups/s.bin',
+        query: { uploadId: 'up-readbounded' },
+        signal: ac.signal,
+      });
+      ac.abort();
+      fakeRes.destroy(new Error('stream aborted'));
+      await expect(rbOp).rejects.toMatchObject({
+        constructor: BadGatewayException,
+        message: expect.stringContaining('S3 bridge response stream failed:'),
+      });
+
+      // (b) Post-resolve guard (data-s3.service.ts:934): complete 404 NoSuchKey resolving after shuttingDown=true does not warn.
       svcAny.shuttingDown = false;
       const sendSpy = jest
         .spyOn(svcAny, 'sendBuffered')
@@ -4061,6 +4107,27 @@ describe('DataS3Controller + DataS3Service + s3ObjectStreamBody', () => {
           expect.stringContaining('Failed to abort abandoned upload'),
         );
 
+        // Positive control for teardownSession catch warning (data-s3.service.ts:944-946).
+        svcAny.shuttingDown = false;
+        sendSpy.mockRejectedValueOnce(new BadGatewayException('boom'));
+        const sCatchWarn = await service.createSession(
+          REALM_ID,
+          { nodeId: NODE_ID },
+          ADMIN_USER,
+          actor,
+        );
+        const eCatchWarn = sessionsRef.get(sCatchWarn.sessionId)!;
+        eCatchWarn.activeUploads.set('up-catch-warn', {
+          bucket: 'backups',
+          key: 'w.bin',
+        });
+        await service.closeSession(REALM_ID, sCatchWarn.sessionId, ADMIN_USER);
+        expect(sendSpy).toHaveBeenCalledTimes(2);
+        expect(shutdownWarnSpy).toHaveBeenCalledWith(
+          expect.stringMatching(/Failed to abort abandoned upload.*boom/),
+        );
+        shutdownWarnSpy.mockClear();
+
         // (c) Catch-path guard (data-s3.service.ts:943): abort rejection after shuttingDown=true does not warn.
         svcAny.shuttingDown = false;
         sendSpy.mockImplementationOnce(async () => {
@@ -4079,7 +4146,7 @@ describe('DataS3Controller + DataS3Service + s3ObjectStreamBody', () => {
           key: 'c.bin',
         });
         await service.closeSession(REALM_ID, sCatch.sessionId, ADMIN_USER);
-        expect(sendSpy).toHaveBeenCalledTimes(2);
+        expect(sendSpy).toHaveBeenCalledTimes(3);
         expect(shutdownWarnSpy).not.toHaveBeenCalledWith(
           expect.stringContaining('Failed to abort abandoned upload'),
         );
