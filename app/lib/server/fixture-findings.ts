@@ -1007,7 +1007,7 @@ export function isIgnoredByValidationPipe(key: string): boolean {
 }
 
 /** A body holds only the DTO's own fields (`requestPipe()`'s `forbidNonWhitelisted`). */
-function onlyKnown(body: Record<string, unknown>, known: readonly string[]) {
+export function onlyKnown(body: Record<string, unknown>, known: readonly string[]) {
   const stray = Object.keys(body).find((k) => !known.includes(k) && !isIgnoredByValidationPipe(k))
   if (stray !== undefined) throw new FixtureRefusal(400, `property ${stray} should not exist`)
 }

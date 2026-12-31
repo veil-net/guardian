@@ -92,6 +92,7 @@ test("a service account's change is held to the API's body: each field as its DT
     [{ realmIds: ["lab", "lab"] }, "All realmIds's elements must be unique"],
     [{ enabled: "yes" }, "enabled must be a boolean value"],
     [{ colour: "red" }, "property colour should not exist"],
+    [{ "": 1 }, "property  should not exist"],
   ] as const) {
     const refused = api("PATCH", `/service-accounts/${id}`, body)
     expect(refused.status, JSON.stringify(body)).toBe(400)

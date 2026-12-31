@@ -101,7 +101,7 @@ import {
 import { fixtureReport } from "@/lib/server/fixture-report"
 import { fixtureAgentPlan, fixtureNarrative } from "@/lib/server/fixture-plan-agent"
 import { createFixtureAgents, MANAGER_DELEGATES } from "@/lib/server/fixture-agent"
-import { createFixtureFindings, isIgnoredByValidationPipe } from "@/lib/server/fixture-findings"
+import { createFixtureFindings, isIgnoredByValidationPipe, onlyKnown } from "@/lib/server/fixture-findings"
 import { FixtureRefusal, NO_CONTENT } from "@/lib/server/fixture-refusal"
 import { AuditFile, createFixtureAudit, type FixtureCaller } from "@/lib/server/fixture-audit"
 import { createFixturePki, PkiFile } from "@/lib/server/fixture-certificates"
@@ -965,8 +965,7 @@ function createFixtureBackend({ fresh = false }: FixtureStart = {}): FixtureBack
     const raw = (body ?? {}) as Record<string, unknown>
     // `UpdateServiceAccountDto`, through the API's pipe: no field it does not name, and each as it says.
     const fields = ["description", "scopes", "realmScope", "realmIds", "enabled", "expiresInDays"]
-    const stray = Object.keys(raw).find((k) => !fields.includes(k) && !isIgnoredByValidationPipe(k))
-    if (stray) throw new Refusal(400, `property ${stray} should not exist`)
+    onlyKnown(raw, fields)
     const has = (k: string) => raw[k] !== undefined && raw[k] !== null
     const unique = (xs: unknown[]) => new Set(xs).size === xs.length
     if (has("description")) {
