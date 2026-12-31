@@ -19,7 +19,7 @@ import {
   SERVICE_ACCOUNT_SCOPES,
   type ServiceAccountScope,
 } from '../auth/roles';
-import { SLUG_ID, trim, trimLower } from '../common/dto';
+import { AbsentOrSet, SLUG_ID, trim, trimLower } from '../common/dto';
 import type {
   ServiceAccountEventRow,
   ServiceAccountRealmScope,
@@ -77,34 +77,34 @@ export class CreateServiceAccountDto {
 }
 
 export class UpdateServiceAccountDto {
-  @IsOptional()
+  @AbsentOrSet()
   @IsString()
   @trim()
   @Length(0, 240)
   description?: string;
 
-  @IsOptional()
+  @AbsentOrSet()
   @IsArray()
   @ArrayNotEmpty()
   @ArrayUnique()
   @IsIn(SERVICE_ACCOUNT_SCOPES, { each: true })
   scopes?: ServiceAccountScope[];
 
-  @IsOptional()
+  @AbsentOrSet()
   @IsIn(CHANGED_REALM_SCOPES)
   realmScope?: ServiceAccountRealmScope;
 
-  @IsOptional()
+  @AbsentOrSet()
   @IsArray()
   @ArrayUnique()
   @IsUUID('4', { each: true })
   realmIds?: string[];
 
-  @IsOptional()
+  @AbsentOrSet()
   @IsBoolean()
   enabled?: boolean;
 
-  @IsOptional()
+  @AbsentOrSet()
   @IsInt()
   @Min(1)
   @Max(365)
