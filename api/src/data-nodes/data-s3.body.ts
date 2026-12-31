@@ -62,7 +62,7 @@ function captureRawBody(
 /**
  * Mounted ahead of Nest's default body parsers (100 KB JSON/urlencoded limit)
  * so streaming `PUT` object/multipart-part uploads and `POST .../complete`
- * requests (up to 2 MB JSON) reject missing `Bearer ` tokens with `401` before
+ * requests (up to 2 MiB JSON) reject missing `Bearer ` tokens with `401` before
  * any body bytes are read. In Express 5 / `body-parser` 2.x (which ignores
  * `req._body`), pair with `s3AwareJsonParser()` and
  * `s3AwareUrlencodedParser()`.
@@ -95,7 +95,7 @@ export function s3ObjectStreamBody() {
  * `ExpressAdapter.isMiddlewareApplied('jsonParser')` skips registering a second
  * one). Leaves streaming S3 `PUT .../object` and multipart part `PUT` bodies
  * untouched even when their `Content-Type` is `application/json` and size
- * exceeds 100 KB, and allows up to 2 MB on `POST .../uploads/:uploadId/complete`.
+ * exceeds 100 KB, and allows up to 2 MiB on `POST .../uploads/:uploadId/complete`.
  */
 export function s3AwareJsonParser() {
   const inner = express.json({ verify: captureRawBody });

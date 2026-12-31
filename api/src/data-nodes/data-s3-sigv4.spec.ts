@@ -157,6 +157,19 @@ describe('data-s3-sigv4', () => {
       { name: 'backups', creationDate: '2026-12-01T00:00:00.000Z' },
       { name: 'logs-2026', creationDate: '2026-12-15T12:34:56.000Z' },
     ]);
+    expect(
+      parseListBucketsXml('<ListAllMyBucketsResult></ListAllMyBucketsResult>'),
+    ).toEqual([]);
+    expect(() =>
+      parseListBucketsXml(
+        '<Error><Code>InternalError</Code><Message>disk offline</Message></Error>',
+      ),
+    ).toThrow(/InternalError: disk offline/);
+    expect(() => parseListBucketsXml('')).toThrow(/wrapper element/);
+    expect(() => parseListBucketsXml('<Empty/>')).toThrow(/wrapper element/);
+    expect(() =>
+      parseListBucketsXml('<Other><Bucket><Name>x</Name></Bucket></Other>'),
+    ).toThrow(/wrapper element/);
   });
 
   it('parses ListBucketResult XML with CommonPrefixes, Contents, truncation, and XML entities without double-unescaping', () => {
@@ -231,6 +244,18 @@ describe('data-s3-sigv4', () => {
 </ListBucketResult>`;
     expect(parseListObjectsV2Xml(omitted).prefix).toBe('');
     expect(parseListObjectsV2Xml(omitted).commonPrefixes).toEqual(['sub/']);
+    expect(() =>
+      parseListObjectsV2Xml(
+        '<Error><Code>AccessDenied</Code><Message>denied</Message></Error>',
+      ),
+    ).toThrow(/AccessDenied: denied/);
+    expect(() => parseListObjectsV2Xml('')).toThrow(/wrapper element/);
+    expect(() => parseListObjectsV2Xml('<Empty/>')).toThrow(/wrapper element/);
+    expect(() =>
+      parseListObjectsV2Xml(
+        '<Other><Contents><Key>x</Key><Size>1</Size></Contents></Other>',
+      ),
+    ).toThrow(/wrapper element/);
   });
 
   it('parses S3 Error XML responses', () => {

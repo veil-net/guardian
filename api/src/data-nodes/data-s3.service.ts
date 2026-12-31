@@ -239,6 +239,7 @@ interface ActiveSession {
   accessKeyId: string;
   secretAccessKey: Buffer;
   bridge: S3BridgeHandle;
+  activeUploads: Map<string, { bucket: string; key: string }>;
   lastUsedAt: number;
   credNotAfter: number;
   closed: boolean;
@@ -759,6 +760,9 @@ export function createDefaultS3BridgeFactory(deps: {
           throw new ServiceUnavailableException('S3 bridge is shutting down.');
         }
         await client.connect(() => undefined);
+        if (input.signal?.aborted) {
+          throw new ServiceUnavailableException('S3 bridge is shutting down.');
+        }
         await client.start(
           Config.fromPartial({
             identity: inline(identitySeed),
@@ -875,17 +879,39 @@ export class DataS3Service implements OnModuleInit, OnApplicationShutdown {
     if (session.closed) return;
     session.closed = true;
     this.sessions.delete(session.sessionId);
-    session.secretAccessKey.fill(0);
-    const closeTask = session.bridge
-      .close()
-      .catch((err) => {
+    const pendingUploads = [...session.activeUploads.entries()];
+    session.activeUploads.clear();
+    if (pendingUploads.length === 0) {
+      session.secretAccessKey.fill(0);
+    }
+    const closeTask = (async () => {
+      if (pendingUploads.length > 0) {
+        try {
+          await Promise.allSettled(
+            pendingUploads.map(([uploadId, { bucket, key }]) =>
+              this.sendBuffered(session, {
+                method: 'DELETE',
+                path: `/${bucket}/${key}`,
+                query: { uploadId },
+              }).catch((err) => {
+                this.logger.warn(
+                  `Failed to abort abandoned upload ${uploadId.slice(0, 12)} on session ${session.sessionId.slice(0, 8)}: ${err instanceof Error ? err.message : String(err)}`,
+                );
+              }),
+            ),
+          );
+        } finally {
+          session.secretAccessKey.fill(0);
+        }
+      }
+      await session.bridge.close().catch((err) => {
         this.logger.warn(
           `Error tearing down S3 bridge session ${session.sessionId.slice(0, 8)}: ${err instanceof Error ? err.message : String(err)}`,
         );
-      })
-      .finally(() => {
-        this.inflightLifecycles.delete(closeTask);
       });
+    })().finally(() => {
+      this.inflightLifecycles.delete(closeTask);
+    });
     this.inflightLifecycles.add(closeTask);
     await closeTask;
     this.logger.log(
@@ -1130,6 +1156,7 @@ export class DataS3Service implements OnModuleInit, OnApplicationShutdown {
       accessKeyId,
       secretAccessKey: secretBuf,
       bridge,
+      activeUploads: new Map(),
       lastUsedAt: now,
       credNotAfter: bridge.notAfter,
       closed: false,
@@ -1175,7 +1202,14 @@ export class DataS3Service implements OnModuleInit, OnApplicationShutdown {
     if (res.status >= 400) {
       throw this.toHttpError(res.status, res.body.toString('utf8'));
     }
-    const remote = parseListBucketsXml(res.body.toString('utf8'));
+    let remote: S3BucketSummary[];
+    try {
+      remote = parseListBucketsXml(res.body.toString('utf8'));
+    } catch (err) {
+      throw new BadGatewayException(
+        err instanceof Error ? err.message : 'Invalid ListBuckets XML.',
+      );
+    }
     const registeredRows = await this.db
       .select({ id: dataBuckets.id, name: dataBuckets.name })
       .from(dataBuckets)
@@ -1263,7 +1297,13 @@ export class DataS3Service implements OnModuleInit, OnApplicationShutdown {
     if (res.status >= 400) {
       throw this.toHttpError(res.status, res.body.toString('utf8'));
     }
-    return parseListObjectsV2Xml(res.body.toString('utf8'));
+    try {
+      return parseListObjectsV2Xml(res.body.toString('utf8'));
+    } catch (err) {
+      throw new BadGatewayException(
+        err instanceof Error ? err.message : 'Invalid ListObjectsV2 XML.',
+      );
+    }
   }
 
   async headObject(
@@ -1596,6 +1636,9 @@ export class DataS3Service implements OnModuleInit, OnApplicationShutdown {
           : 'Invalid InitiateMultipartUpload XML.',
       );
     }
+    if (!session.closed) {
+      session.activeUploads.set(parsed.uploadId, { bucket, key });
+    }
     return {
       bucket: parsed.bucket || bucket,
       key: parsed.key || key,
@@ -1664,7 +1707,14 @@ export class DataS3Service implements OnModuleInit, OnApplicationShutdown {
       body: xmlBody,
     });
     if (res.status >= 400) {
-      throw this.toHttpError(res.status, res.body.toString('utf8'));
+      const bodyText = res.body.toString('utf8');
+      if (
+        res.status === 404 &&
+        parseS3ErrorXml(bodyText).code === 'NoSuchUpload'
+      ) {
+        session.activeUploads.delete(uploadId);
+      }
+      throw this.toHttpError(res.status, bodyText);
     }
     let parsed;
     try {
@@ -1676,6 +1726,7 @@ export class DataS3Service implements OnModuleInit, OnApplicationShutdown {
           : 'Invalid CompleteMultipartUpload XML.',
       );
     }
+    session.activeUploads.delete(uploadId);
     return {
       bucket: parsed.bucket || bucket,
       key: parsed.key || key,
@@ -1701,8 +1752,16 @@ export class DataS3Service implements OnModuleInit, OnApplicationShutdown {
       query: { uploadId },
     });
     if (res.status >= 400) {
-      throw this.toHttpError(res.status, res.body.toString('utf8'));
+      const bodyText = res.body.toString('utf8');
+      if (
+        res.status === 404 &&
+        parseS3ErrorXml(bodyText).code === 'NoSuchUpload'
+      ) {
+        session.activeUploads.delete(uploadId);
+      }
+      throw this.toHttpError(res.status, bodyText);
     }
+    session.activeUploads.delete(uploadId);
     return { bucket, key, uploadId, aborted: true };
   }
 
@@ -1750,17 +1809,18 @@ export class DataS3Service implements OnModuleInit, OnApplicationShutdown {
         reject(err instanceof Error ? err : new Error(String(err)));
       };
       const onReqError = (err: Error) => {
-        if (settled || upstreamRejected) return;
+        if (settled) return;
         if (upstreamRef && !upstreamRef.destroyed) upstreamRef.destroy(err);
         settleReject(
           new BadRequestException(`Upload stream error: ${err.message}`),
         );
       };
       const onReqClose = () => {
-        if (settled || upstreamRejected || req.readableEnded) return;
+        if (settled || req.readableEnded) return;
         if (upstreamRef && !upstreamRef.destroyed) upstreamRef.destroy();
         settleReject(new BadRequestException('Upload aborted by client.'));
       };
+      const drainErrorNoop = () => undefined;
 
       const releaseReq = () => {
         if (req.destroyed) return;
@@ -1785,6 +1845,8 @@ export class DataS3Service implements OnModuleInit, OnApplicationShutdown {
           if (status >= 400) {
             upstreamRejected = true;
             cleanupReq();
+            req.on('error', drainErrorNoop);
+            req.once('close', () => req.off('error', drainErrorNoop));
             releaseReq();
           }
           void readBounded(upRes, 256 * 1024).then(
@@ -1802,6 +1864,18 @@ export class DataS3Service implements OnModuleInit, OnApplicationShutdown {
               });
             },
             (err) => {
+              if (status >= 400) {
+                if (!upstream.destroyed) upstream.destroy();
+                if (
+                  err instanceof BadGatewayException &&
+                  err.message.includes('exceeded maximum size')
+                ) {
+                  settleReject(err);
+                  return;
+                }
+                settleReject(mapS3HttpError(status, null, null));
+                return;
+              }
               releaseReq();
               settleReject(err);
             },
@@ -1815,6 +1889,7 @@ export class DataS3Service implements OnModuleInit, OnApplicationShutdown {
         upstream.destroy(new Error('S3 bridge upload timed out.'));
       });
       upstream.on('error', (err) => {
+        if (settled || upstreamRejected) return;
         releaseReq();
         settleReject(
           new BadGatewayException(`S3 bridge upload failed: ${err.message}`),

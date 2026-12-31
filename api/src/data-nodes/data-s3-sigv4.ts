@@ -317,24 +317,40 @@ function assertXmlBounded(xml: string): void {
   }
 }
 
-export function parseListBucketsXml(xml: string): S3BucketSummary[] {
+function requireXmlWrapper(xml: string, tag: string): string {
   assertXmlBounded(xml);
+  if (extractAllBlocks(xml, 'Error').length > 0) {
+    const err = parseS3ErrorXml(xml);
+    const detail =
+      [err.code, err.message].filter(Boolean).join(': ') ||
+      `S3 ${tag} returned an Error XML body.`;
+    throw new Error(detail);
+  }
+  const block = extractAllBlocks(xml, tag)[0];
+  if (block === undefined) {
+    throw new Error(`${tag} XML is missing wrapper element.`);
+  }
+  return block;
+}
+
+export function parseListBucketsXml(xml: string): S3BucketSummary[] {
+  const block = requireXmlWrapper(xml, 'ListAllMyBucketsResult');
   const buckets: S3BucketSummary[] = [];
-  for (const block of extractAllBlocks(xml, 'Bucket')) {
-    const name = extractTagText(block, 'Name');
+  for (const b of extractAllBlocks(block, 'Bucket')) {
+    const name = extractTagText(b, 'Name');
     if (!name) continue;
     buckets.push({
       name,
-      creationDate: extractTagText(block, 'CreationDate'),
+      creationDate: extractTagText(b, 'CreationDate'),
     });
   }
   return buckets;
 }
 
 export function parseListObjectsV2Xml(xml: string): S3ListObjectsResult {
-  assertXmlBounded(xml);
+  const body = requireXmlWrapper(xml, 'ListBucketResult');
   const contents: S3ObjectSummary[] = [];
-  for (const block of extractAllBlocks(xml, 'Contents')) {
+  for (const block of extractAllBlocks(body, 'Contents')) {
     const key = extractTagText(block, 'Key');
     if (!key) continue;
     const sizeText = extractTagText(block, 'Size');
@@ -349,12 +365,12 @@ export function parseListObjectsV2Xml(xml: string): S3ListObjectsResult {
   }
 
   const commonPrefixes: string[] = [];
-  for (const block of extractAllBlocks(xml, 'CommonPrefixes')) {
+  for (const block of extractAllBlocks(body, 'CommonPrefixes')) {
     const prefix = extractTagText(block, 'Prefix');
     if (prefix !== null) commonPrefixes.push(prefix);
   }
 
-  const topLevelXml = xml
+  const topLevelXml = body
     .replace(/<Contents(?:\s[^>]*)?>[\s\S]*?<\/Contents>/g, '')
     .replace(/<CommonPrefixes(?:\s[^>]*)?>[\s\S]*?<\/CommonPrefixes>/g, '');
 
@@ -390,22 +406,6 @@ export function parseS3ErrorXml(xml: string): S3ErrorDetails {
     message: extractTagText(errorBlock, 'Message'),
     requestId: extractTagText(errorBlock, 'RequestId'),
   };
-}
-
-function requireXmlWrapper(xml: string, tag: string): string {
-  assertXmlBounded(xml);
-  if (extractAllBlocks(xml, 'Error').length > 0) {
-    const err = parseS3ErrorXml(xml);
-    const detail =
-      [err.code, err.message].filter(Boolean).join(': ') ||
-      `S3 ${tag} returned an Error XML body.`;
-    throw new Error(detail);
-  }
-  const block = extractAllBlocks(xml, tag)[0];
-  if (!block) {
-    throw new Error(`${tag} XML is missing wrapper element.`);
-  }
-  return block;
 }
 
 export function parseInitiateMultipartUploadXml(
