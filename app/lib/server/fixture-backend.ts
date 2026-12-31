@@ -2508,7 +2508,7 @@ function createFixtureBackend({ fresh = false }: FixtureStart = {}): FixtureBack
       if (nodeId === "s3") {
         if (!canWrite) throw new Refusal(403, "Operator access required.")
         if (c === "sessions" && !parts[5] && method === "POST") {
-          return s3Api.openSession(id, (body ?? {}) as Record<string, unknown>)
+          return new Answer(201, s3Api.openSession(id, (body ?? {}) as Record<string, unknown>))
         }
         if (c === "sessions" && parts[5]) {
           const decodePathSegment = (raw: string): string => {
@@ -2524,9 +2524,24 @@ function createFixtureBackend({ fresh = false }: FixtureStart = {}): FixtureBack
             return s3Api.listBuckets(id, sessionId)
           }
           if (parts[6] === "buckets" && !parts[7] && method === "POST") {
-            const rawName = ((body ?? {}) as Record<string, unknown>).name
-            const name = typeof rawName === "string" ? rawName : ""
-            return new Answer(201, s3Api.createBucket(id, sessionId, name))
+            if (!body || typeof body !== "object" || Array.isArray(body)) {
+              throw new Refusal(400, [
+                "name must be longer than or equal to 1 and shorter than or equal to 63 characters",
+                "name must be a string",
+              ].join("; "))
+            }
+            const record = body as Record<string, unknown>
+            const extraKeys = Object.keys(record).filter((k) => k !== "name")
+            if (extraKeys.length > 0) {
+              throw new Refusal(400, extraKeys.map((k) => `property ${k} should not exist`).join("; "))
+            }
+            if (typeof record.name !== "string") {
+              throw new Refusal(400, [
+                "name must be longer than or equal to 1 and shorter than or equal to 63 characters",
+                "name must be a string",
+              ].join("; "))
+            }
+            return new Answer(201, s3Api.createBucket(id, sessionId, record.name))
           }
           if (parts[6] === "buckets" && parts[7]) {
             const bucket = decodePathSegment(parts[7])

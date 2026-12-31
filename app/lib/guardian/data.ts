@@ -338,10 +338,10 @@ export const DATA_FREEZE_TTL_PRESETS = [
 
 export function validateBucketName(name: string): string | null {
   if (!name || name.length < 1 || name.length > MAX_DATA_BUCKET_LEN) {
-    return `Bucket name must be 1 to ${MAX_DATA_BUCKET_LEN} characters.`
+    return `Bucket name length must be between 1 and ${MAX_DATA_BUCKET_LEN}.`
   }
   if (!/^[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?$/.test(name)) {
-    return "Use lowercase ASCII letters, digits, hyphens, or dots, starting and ending with a letter or digit."
+    return "Bucket name must use lowercase ASCII letters, digits, hyphens, or dots, starting and ending with a letter or digit."
   }
   if (name.includes("..")) {
     return 'Bucket name must not contain "..".'
@@ -352,7 +352,7 @@ export function validateBucketName(name: string): string | null {
 export function validateKeyPrefix(prefix: string): string | null {
   if (!prefix) return null
   if (new TextEncoder().encode(prefix).length > MAX_DATA_KEY_BYTES) {
-    return `Key prefix must be at most ${MAX_DATA_KEY_BYTES} bytes.`
+    return `Key prefix must be at most ${MAX_DATA_KEY_BYTES} bytes of UTF-8.`
   }
   if (prefix.startsWith("/")) {
     return 'Key prefix must not start with "/".'
@@ -361,7 +361,7 @@ export function validateKeyPrefix(prefix: string): string | null {
     return "Key prefix must not contain control characters."
   }
   if (prefix.split("/").includes("..")) {
-    return 'Key prefix must not contain ".." segments.'
+    return 'Key prefix must not contain ".." path segments.'
   }
   return null
 }

@@ -501,6 +501,8 @@ function DataBuckets() {
           realmId={realmId}
           nodes={(cluster.data?.nodes ?? []).filter((n) => n.realmId === realmId)}
           registeredBuckets={bucketList}
+          registeredBucketsPending={buckets.isPending}
+          registeredBucketsError={Boolean(buckets.error)}
           initialNodeId={params.node || null}
           initialBucket={params.bucket || undefined}
           canWrite={canOperate}

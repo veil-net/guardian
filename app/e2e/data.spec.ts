@@ -2562,7 +2562,7 @@ test("S3ExplorerPanel shows empty state for zero physical buckets and avoids 100
   })
   await page.goto("/data/buckets?realm=office&tab=explorer")
   await expect(page.getByText("No buckets on this node")).toBeVisible()
-  await expect(page.getByText("Bucket sync bar")).toBeVisible()
+  await expect(page.getByText("Bucket sync:")).toBeVisible()
   await expect(page.getByText("Loading S3 objects")).toHaveCount(0)
 
   // When both physical and registered buckets are 0, Bucket sync bar is hidden and empty state does not mention it.
@@ -2572,9 +2572,17 @@ test("S3ExplorerPanel shows empty state for zero physical buckets and avoids 100
     }
     return route.continue()
   })
+  const regBucketsLoaded = page.waitForResponse(
+    (r) => r.request().method() === "GET" && r.url().includes("/api/guardian/realms/office/data/buckets"),
+  )
+  const physBucketsLoaded = page.waitForResponse(
+    (r) => r.request().method() === "GET" && r.url().includes("/api/guardian/realms/office/data/s3/sessions/") && r.url().endsWith("/buckets"),
+  )
   await page.goto("/data/buckets?realm=office&tab=explorer")
+  await Promise.all([regBucketsLoaded, physBucketsLoaded])
   await expect(page.getByText("No buckets on this node")).toBeVisible()
   await expect(page.getByText("Register a bucket to start storing objects on this node.")).toBeVisible()
+  await expect(page.getByRole("button", { name: "Register bucket" })).toBeVisible()
   await expect(page.getByText("Bucket sync:")).toHaveCount(0)
   await expect(page.getByText("Bucket sync bar")).toHaveCount(0)
   await page.unroute("**/api/guardian/realms/office/data/buckets")

@@ -1055,7 +1055,7 @@ test("S3 credentials PUT/DELETE and S3 sessions enforce RBAC and never echo secr
   expect(api("POST", "/realms/office/data/s3/sessions", { nodeId: "n-ws-ops-01" }, { role: "auditor" }).status).toBe(403)
   expect(api("POST", "/realms/office/data/s3/sessions", { nodeId: "n-ws-ops-01" }, SCOPED).status).toBe(404)
   const admSess = api("POST", "/realms/office/data/s3/sessions", { nodeId: "n-ws-ops-01" }, ADMIN)
-  expect(admSess.status).toBe(200)
+  expect(admSess.status).toBe(201)
   expect(admSess.body.sessionId).toBeTruthy()
   expect(JSON.stringify(admSess.body)).not.toContain(secret)
 })
@@ -1140,8 +1140,8 @@ test("fixture storage hints, S3 sessions, and data audit CSV match API parity", 
   // Concurrent sessions on the same node get unique session IDs, and cross-realm DELETE returns 404.
   const s1 = api("POST", "/realms/office/data/s3/sessions", { nodeId: "n-ws-ops-01" }, ADMIN)
   const s2 = api("POST", "/realms/office/data/s3/sessions", { nodeId: "n-ws-ops-01" }, ADMIN)
-  expect(s1.status).toBe(200)
-  expect(s2.status).toBe(200)
+  expect(s1.status).toBe(201)
+  expect(s2.status).toBe(201)
   expect(s1.body.sessionId).not.toBe(s2.body.sessionId)
   expect(api("DELETE", `/realms/field/data/s3/sessions/${s1.body.sessionId}`, undefined, ADMIN).status).toBe(404)
 
@@ -1165,28 +1165,28 @@ test("fixture storage hints, S3 sessions, and data audit CSV match API parity", 
       `/realms/office/data/s3/sessions/${s1.body.sessionId}/buckets`,
       { name: "INVALID" },
       "",
-      "Use lowercase ASCII letters, digits, hyphens, or dots, starting and ending with a letter or digit.",
+      "Bucket name must use lowercase ASCII letters, digits, hyphens, or dots, starting and ending with a letter or digit.",
     ],
     [
       "DELETE",
       `/realms/office/data/s3/sessions/${s1.body.sessionId}/buckets/bad%2Fbucket`,
       undefined,
       "",
-      "Use lowercase ASCII letters, digits, hyphens, or dots, starting and ending with a letter or digit.",
+      "Bucket name must use lowercase ASCII letters, digits, hyphens, or dots, starting and ending with a letter or digit.",
     ],
     [
       "GET",
       `/realms/office/data/s3/sessions/${s1.body.sessionId}/buckets/bad%2Fbucket/objects`,
       undefined,
       "",
-      "Use lowercase ASCII letters, digits, hyphens, or dots, starting and ending with a letter or digit.",
+      "Bucket name must use lowercase ASCII letters, digits, hyphens, or dots, starting and ending with a letter or digit.",
     ],
     [
       "GET",
       `/realms/office/data/s3/sessions/${s1.body.sessionId}/buckets/ops-backups/object/head`,
       undefined,
       "key=",
-      "key must not be empty.",
+      "Key or prefix is required.",
     ],
     [
       "PUT",
@@ -1200,20 +1200,25 @@ test("fixture storage hints, S3 sessions, and data audit CSV match API parity", 
       `/realms/office/data/s3/sessions/${s1.body.sessionId}/buckets/ops-backups/object`,
       undefined,
       "key=../bad",
-      'Key prefix must not contain ".." segments.',
+      'Key prefix must not contain ".." path segments.',
     ],
   ] as const) {
     const badTarget = api(m, p, b, ADMIN, q)
     expect(badTarget.status, `${m} ${p}?${q}`).toBe(400)
     expect(badTarget.body.message, `${m} ${p}?${q}`).toBe(expectedMsg)
   }
-  // POST .../buckets parity: non-string and whitespace-padded names return 400; valid name returns 201.
+  // POST .../buckets parity: non-string, unknown property, non-object, and whitespace-padded names return 400; valid name returns 201.
   const badNumBkt = api("POST", `/realms/office/data/s3/sessions/${s1.body.sessionId}/buckets`, { name: 123 }, ADMIN)
   expect(badNumBkt.status).toBe(400)
-  expect(badNumBkt.body.message).toBe("Bucket name must be 1 to 63 characters.")
+  expect(String(badNumBkt.body.message)).toContain("name must be a string")
+  const badExtraBkt = api("POST", `/realms/office/data/s3/sessions/${s1.body.sessionId}/buckets`, { name: "valid-bkt", extra: 1 }, ADMIN)
+  expect(badExtraBkt.status).toBe(400)
+  expect(String(badExtraBkt.body.message)).toContain("property extra should not exist")
+  const badArrBkt = api("POST", `/realms/office/data/s3/sessions/${s1.body.sessionId}/buckets`, [] as unknown as Record<string, unknown>, ADMIN)
+  expect(badArrBkt.status).toBe(400)
   const badPadBkt = api("POST", `/realms/office/data/s3/sessions/${s1.body.sessionId}/buckets`, { name: "  valid-bkt  " }, ADMIN)
   expect(badPadBkt.status).toBe(400)
-  expect(badPadBkt.body.message).toBe("Use lowercase ASCII letters, digits, hyphens, or dots, starting and ending with a letter or digit.")
+  expect(badPadBkt.body.message).toBe("Bucket name must use lowercase ASCII letters, digits, hyphens, or dots, starting and ending with a letter or digit.")
   const createdBkt = api("POST", `/realms/office/data/s3/sessions/${s1.body.sessionId}/buckets`, { name: "valid-bkt" }, ADMIN)
   expect(createdBkt.status).toBe(201)
   expect(createdBkt.body).toEqual({ name: "valid-bkt", created: true })

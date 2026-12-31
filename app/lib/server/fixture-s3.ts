@@ -20,7 +20,7 @@ import { FIXTURE_NOW } from "@/lib/guardian/format"
 const UPLOAD_ID_RE = /^[\x21-\x2e\x30-\x7e]{1,256}$/
 const MAX_MULTIPART_PARTS = 10_000
 
-function assertValidUploadTarget(
+function assertValidObjectTarget(
   refusal: (status: number, message: string) => Error,
   bucket: string,
   key: string,
@@ -28,7 +28,7 @@ function assertValidUploadTarget(
 ): void {
   const bErr = validateBucketName(bucket)
   if (bErr) throw refusal(400, bErr)
-  if (!key) throw refusal(400, "key must not be empty.")
+  if (!key) throw refusal(400, "Key or prefix is required.")
   const kErr = validateKeyPrefix(key)
   if (kErr) throw refusal(400, kErr)
   if (uploadId !== undefined && (!UPLOAD_ID_RE.test(uploadId) || uploadId === "." || uploadId === "..")) {
@@ -300,7 +300,7 @@ export function createFixtureS3(deps: {
       }
     },
     headObject(realmId: string, sessionId: string, bucket: string, key: string): ApiDataS3ObjectHead {
-      assertValidUploadTarget(deps.refusal, bucket, key)
+      assertValidObjectTarget(deps.refusal, bucket, key)
       sessionOf(realmId, sessionId)
       const o = objects.find((x) => x.bucket === bucket && x.key === key)
       if (!o) throw deps.refusal(404, "Object not found.")
@@ -315,7 +315,7 @@ export function createFixtureS3(deps: {
       }
     },
     putObject(realmId: string, sessionId: string, bucket: string, key: string, size: number, contentType: string): { bucket: string; key: string; etag: string | null } {
-      assertValidUploadTarget(deps.refusal, bucket, key)
+      assertValidObjectTarget(deps.refusal, bucket, key)
       sessionOf(realmId, sessionId)
       const existing = objects.findIndex((x) => x.bucket === bucket && x.key === key)
       const made: StoredObject = {
@@ -332,7 +332,7 @@ export function createFixtureS3(deps: {
       return { bucket: made.bucket, key: made.key, etag: made.etag }
     },
     deleteObject(realmId: string, sessionId: string, bucket: string, key: string) {
-      assertValidUploadTarget(deps.refusal, bucket, key)
+      assertValidObjectTarget(deps.refusal, bucket, key)
       sessionOf(realmId, sessionId)
       const idx = objects.findIndex((x) => x.bucket === bucket && x.key === key)
       if (idx >= 0) objects.splice(idx, 1)
@@ -345,7 +345,7 @@ export function createFixtureS3(deps: {
       key: string,
       contentType: string
     ): { bucket: string; key: string; uploadId: string } {
-      assertValidUploadTarget(deps.refusal, bucket, key)
+      assertValidObjectTarget(deps.refusal, bucket, key)
       sessionOf(realmId, sessionId)
       const trimmedCt = (contentType || "application/octet-stream").trim()
       // eslint-disable-next-line no-control-regex
@@ -372,7 +372,7 @@ export function createFixtureS3(deps: {
       partNumberRaw: string,
       size: number
     ): { partNumber: number; etag: string } {
-      assertValidUploadTarget(deps.refusal, bucket, key, uploadId)
+      assertValidObjectTarget(deps.refusal, bucket, key, uploadId)
       sessionOf(realmId, sessionId)
       if (!/^\d+$/.test(partNumberRaw)) {
         throw deps.refusal(400, "partNumber must be an integer 1..10000.")
@@ -403,7 +403,7 @@ export function createFixtureS3(deps: {
       uploadId: string,
       parts: { partNumber: number; etag: string }[]
     ): { bucket: string; key: string; etag: string | null } {
-      assertValidUploadTarget(deps.refusal, bucket, key, uploadId)
+      assertValidObjectTarget(deps.refusal, bucket, key, uploadId)
       sessionOf(realmId, sessionId)
       const upload = multipartUploads.get(uploadId)
       if (
@@ -457,7 +457,7 @@ export function createFixtureS3(deps: {
       key: string,
       uploadId: string
     ): { bucket: string; key: string; uploadId: string; aborted: true } {
-      assertValidUploadTarget(deps.refusal, bucket, key, uploadId)
+      assertValidObjectTarget(deps.refusal, bucket, key, uploadId)
       sessionOf(realmId, sessionId)
       const upload = multipartUploads.get(uploadId)
       if (

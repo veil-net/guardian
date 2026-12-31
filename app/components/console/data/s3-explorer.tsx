@@ -95,6 +95,8 @@ export function S3ExplorerPanel({
   realmId,
   nodes,
   registeredBuckets,
+  registeredBucketsPending = false,
+  registeredBucketsError = false,
   initialNodeId,
   initialBucket,
   canWrite,
@@ -103,6 +105,8 @@ export function S3ExplorerPanel({
   realmId: string
   nodes: ApiDataClusterNode[]
   registeredBuckets: ApiDataBucket[]
+  registeredBucketsPending?: boolean
+  registeredBucketsError?: boolean
   initialNodeId?: string | null
   initialBucket?: string
   canWrite: boolean
@@ -264,9 +268,11 @@ export function S3ExplorerPanel({
   const createPhysical = useCreateS3Bucket(realmId)
   const putObject = usePutS3Object(realmId, activeSession?.sessionId ?? null, activeBucket)
 
-  const missingOnNode = bucketsQuery.isSuccess
-    ? registeredBuckets.filter((rb) => !physicalBuckets.some((pb) => pb.name === rb.name))
-    : []
+  const registeredBucketsReady = !registeredBucketsPending && !registeredBucketsError
+  const missingOnNode =
+    bucketsQuery.isSuccess && registeredBucketsReady
+      ? registeredBuckets.filter((rb) => !physicalBuckets.some((pb) => pb.name === rb.name))
+      : []
   const unregisteredOnNode = bucketsQuery.isSuccess
     ? physicalBuckets.filter((pb) => !pb.registered)
     : []
@@ -620,15 +626,28 @@ export function S3ExplorerPanel({
                     retry={bucketsQuery.error ? bucketsQuery : objectsQuery}
                   />
                 </div>
-              ) : bucketsQuery.isPending ? (
+              ) : bucketsQuery.isPending || (physicalBuckets.length === 0 && registeredBucketsPending) ? (
                 <div className="p-6">
                   <Loading label="Loading S3 buckets" />
                 </div>
               ) : physicalBuckets.length === 0 ? (
-                <EmptyState title="No buckets on this node">
+                <EmptyState
+                  title="No buckets on this node"
+                  action={
+                    canWrite && missingOnNode.length === 0 && !registeredBucketsError ? (
+                      <Button variant="outline" size="sm" onClick={() => onRegisterBucket("")}>
+                        Register bucket
+                      </Button>
+                    ) : undefined
+                  }
+                >
                   {missingOnNode.length > 0
                     ? "Create a bucket from the Bucket sync bar above or register a bucket to start storing objects."
-                    : "Register a bucket to start storing objects on this node."}
+                    : registeredBucketsError
+                      ? "Could not check registered buckets for this realm. Switch to the Buckets tab to review or register a bucket."
+                      : canWrite
+                        ? "Register a bucket to start storing objects on this node."
+                        : "Ask an operator to register a bucket from the Buckets tab to start storing objects on this node."}
                 </EmptyState>
               ) : objectsQuery.isPending ? (
                 <div className="p-6">
