@@ -71,6 +71,7 @@ function agentAlone(realms: string[], runs?: ApiAgentRun[]) {
     rotate: unused,
     record: unused,
     realms: () => realms.map((id) => ({ id, createdAt: "2026-09-01T00:00:00Z" })),
+    operatedBy: unused,
     me: { username: SESSION.username, subject: SESSION.subject },
     now: getNow(),
     runs,
@@ -335,6 +336,7 @@ test.describe("the agent's account", () => {
         },
         record: unused,
         realms: () => [{ id: "office", createdAt: "2026-09-01T00:00:00Z" }],
+        operatedBy: unused,
         me: { username: SESSION.username, subject: SESSION.subject },
         now: getNow(),
       })

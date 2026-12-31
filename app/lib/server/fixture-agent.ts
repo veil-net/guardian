@@ -317,7 +317,7 @@ export function createFixtureAgents(opts: {
   /** Every active realm and when it was made: those an agent covers, the guardian realm's too. */
   realms: () => { id: string; createdAt: string }[]
   /** The active sub-realms a scoped manager currently operates (the API's `operatedRealmIds`). */
-  operatedBy?: (subject: string) => string[]
+  operatedBy: (subject: string) => string[]
   me: { username: string; subject: string }
   now: number
   /** The fixture console's own person's agent's runs: the seed's (`seedRuns`), unless a spec gives its own. */
@@ -947,7 +947,7 @@ export function createFixtureAgents(opts: {
         if (user) {
           if (nextRealmScope !== "owned-nodes") return refuse(`it may see only ${s.ownerName}'s own nodes`)
         } else {
-          const operated = s.ownerScoped ? (opts.operatedBy?.(s.ownerSubject) ?? []) : null
+          const operated = s.ownerScoped ? opts.operatedBy(s.ownerSubject) : null
           const judged = enables ? whole(nextRealmScope, nextRealmIds) : adds
           const outside =
             operated === null || judged === null
