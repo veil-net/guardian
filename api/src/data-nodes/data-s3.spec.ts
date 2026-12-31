@@ -1690,7 +1690,7 @@ describe('DataS3Controller + DataS3Service + s3ObjectStreamBody', () => {
     await new Promise<void>((r) => early403Server.listen(0, '127.0.0.1', r));
     session.bridge.localPort = (early403Server.address() as AddressInfo).port;
     try {
-      const reqStream = new PassThrough() as unknown as Request;
+      const reqStream = new PassThrough() as unknown as Request & PassThrough;
       const setHeaders: Record<string, string> = {};
       let resumed = false;
       Object.assign(reqStream, {
@@ -1730,7 +1730,7 @@ describe('DataS3Controller + DataS3Service + s3ObjectStreamBody', () => {
       const headersReceived = new Promise<void>((r) => {
         sawHeaders = r;
       });
-      const reqStream = new PassThrough() as unknown as Request;
+      const reqStream = new PassThrough() as unknown as Request & PassThrough;
       Object.assign(reqStream, {
         headers: { 'content-type': 'application/octet-stream' },
         res: {
@@ -4390,14 +4390,14 @@ describe('DataS3Controller + DataS3Service + s3ObjectStreamBody', () => {
     let oversizedDecodeCalls = 0;
     const toStringSpy = jest
       .spyOn(Buffer.prototype, 'toString')
-      .mockImplementation(function (
-        this: Buffer,
-        ...args: Parameters<Buffer['toString']>
-      ) {
+      .mockImplementation(function (this: Buffer, ...args: unknown[]) {
         if (this.length > dataS3Sigv4.MAX_S3_ERROR_XML_BYTES) {
           oversizedDecodeCalls += 1;
         }
-        return origBufToString.apply(this, args);
+        return origBufToString.apply(
+          this,
+          args as Parameters<Buffer['toString']>,
+        );
       });
     try {
       const sBig = await service.createSession(
@@ -4462,7 +4462,7 @@ describe('DataS3Controller + DataS3Service + s3ObjectStreamBody', () => {
       const putReq = Object.assign(new PassThrough(), {
         headers: { 'content-type': 'application/octet-stream' },
         res: { headersSent: false, setHeader: () => undefined },
-      }) as unknown as Request;
+      }) as unknown as Request & PassThrough;
       const put403 = service.putObjectStream(
         REALM_ID,
         s403.sessionId,

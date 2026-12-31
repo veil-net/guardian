@@ -294,12 +294,9 @@ describe('data-s3-sigv4', () => {
     let oversizedDecodeCalls = 0;
     const toStringSpy = jest
       .spyOn(Buffer.prototype, 'toString')
-      .mockImplementation(function (
-        this: Buffer,
-        ...args: Parameters<Buffer['toString']>
-      ) {
+      .mockImplementation(function (this: Buffer, ...args: unknown[]) {
         if (this.length > MAX_S3_ERROR_XML_BYTES) oversizedDecodeCalls += 1;
-        return origToString.apply(this, args);
+        return origToString.apply(this, args as Parameters<Buffer['toString']>);
       });
     try {
       expect(parseS3ErrorBody(oversizedBuf)).toEqual(empty);

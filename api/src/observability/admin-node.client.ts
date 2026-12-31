@@ -204,11 +204,9 @@ export class AdminNodeClient {
   /**
    * Every peer this node knows about. Needs no power.
    */
-  listPeers(
-    timeoutMs = this.config.callTimeoutMs,
-  ): Promise<ListPeersResponse> {
+  listPeers(timeoutMs = this.config.callTimeoutMs): Promise<ListPeersResponse> {
     return unary<ListPeersResponse>(timeoutMs, (md, opts, cb) =>
-      this.node.listPeers({}, md, opts, cb),
+      this.node.listPeers({ connectedOnly: false }, md, opts, cb),
     );
   }
 
