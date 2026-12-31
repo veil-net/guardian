@@ -251,20 +251,82 @@ test("a service account's change is held to the API's body: each field as its DT
   expect(keepOwn.status).toBe(200)
   expect((keepOwn.body.account as { realmIds: string[] }).realmIds).toEqual(["lab"])
   // Active PATCH validateRealmScope (400) and agent owner role/realm bounds (409 / 400).
+  const paddedSaId = (paddedSa.body.serviceAccount as { id: string }).id
   const badPatchScope = api("PATCH", `/service-accounts/${saAgent.id}`, { realmScope: "all", realmIds: ["lab"] }, ADMIN)
   expect(badPatchScope.status).toBe(400)
   expect(badPatchScope.body.message).toBe('realmIds may only be provided when realmScope is "specific".')
   expect(api("PATCH", "/agent/account", { realmScope: "specific", realmIds: [] }, SCOPED).status).toBe(400)
-  expect(api("PATCH", "/agent/account", { realmScope: "specific", realmIds: ["office"] }, SCOPED).status).toBe(409)
-  api("POST", "/agent/tasks/hunt/on", {}, USER)
-  expect(api("PATCH", "/agent/account", { realmScope: "all" }, USER).status).toBe(409)
-  // Revoked-account 409 runs before validateRealmScope (400) and bounded (403).
-  expect(api("DELETE", `/service-accounts/${saAgent.id}`, undefined, ADMIN).status).toBe(204)
-  for (const body of [{ realmScope: "specific", realmIds: [] }, { realmScope: "all", realmIds: ["lab"] }]) {
-    const rev = api("PATCH", `/service-accounts/${saAgent.id}`, body, ADMIN)
-    expect(rev.status, JSON.stringify(body)).toBe(409)
-    expect(rev.body.message, JSON.stringify(body)).toBe("This service account has been revoked and cannot be modified.")
+  const scopedBeyond = api("PATCH", "/agent/account", { realmScope: "specific", realmIds: ["office"] }, SCOPED)
+  expect(scopedBeyond.status).toBe(409)
+  expect(scopedBeyond.body.message).toBe(
+    `${saAgent.name} is t.chen's AI agent, which never holds more than its owner: it may see only the realms t.chen operates, and not office.`
+  )
+  const adminWidens = api("PATCH", `/service-accounts/${saAgent.id}`, { realmScope: "specific", realmIds: ["lab", "office"] }, ADMIN)
+  expect(adminWidens.status).toBe(409)
+  expect(adminWidens.body.message).toBe(
+    `${saAgent.name} is t.chen's AI agent, which never holds more than its owner: it may see only the realms t.chen operates, and not office.`
+  )
+  const nonAgentOwned = api("PATCH", `/service-accounts/${paddedSaId}`, { realmScope: "owned-nodes" }, ADMIN)
+  expect(nonAgentOwned.status).toBe(400)
+  expect(nonAgentOwned.body.message).toBe("Only a person’s AI agent is bounded to its owner’s nodes.")
+  for (const caller of [SCOPED, ADMIN]) {
+    const nonUserOwned = api(
+      "PATCH",
+      caller === SCOPED ? "/agent/account" : `/service-accounts/${saAgent.id}`,
+      { realmScope: "owned-nodes" },
+      caller
+    )
+    expect(nonUserOwned.status, JSON.stringify(caller)).toBe(409)
+    expect(nonUserOwned.body.message, JSON.stringify(caller)).toBe(
+      `${saAgent.name} is t.chen's AI agent, which never holds more than its owner: only a user's agent is bounded to their own nodes, and t.chen is not a user alone.`
+    )
   }
+  // Combined forbidden scope + forbidden realm: scope check runs before realm check and mutates nothing.
+  const combined = api("PATCH", "/agent/account", { scopes: ["nodes:read", "audit-logs:read"], realmScope: "all" }, SCOPED)
+  expect(combined.status).toBe(409)
+  expect(combined.body.message).toBe(
+    `${saAgent.name} is t.chen's AI agent, which never holds more than its owner: t.chen does not hold audit-logs:read.`
+  )
+  expect(api("GET", "/agent/account", undefined, SCOPED).body.account.realmScope).toBe("specific")
+  expect(api("GET", "/agent/account", undefined, SCOPED).body.account.scopes).not.toContain("audit-logs:read")
+  expect(api("GET", "/agent/account", undefined, SCOPED).body.withheld).toEqual([])
+  // User's agent cannot leave owned-nodes.
+  const userAgent = (api("POST", "/agent/tasks/hunt/on", {}, USER).body as ApiAgentAccountChange).account!
+  const userAll = api("PATCH", "/agent/account", { realmScope: "all" }, USER)
+  expect(userAll.status).toBe(409)
+  expect(userAll.body.message).toBe(
+    `${userAgent.name} is r.okafor's AI agent, which never holds more than its owner: it may see only r.okafor's own nodes.`
+  )
+  // Disabled agent whose owner lost realm access: metadata update succeeds (200), re-enable fails (409).
+  {
+    const lost = backend()
+    const lostAgent = scopedAgent(lost)
+    expect(lost("PATCH", `/service-accounts/${lostAgent.id}`, { enabled: false }, ADMIN).status).toBe(200)
+    expect(lost("PATCH", "/realms/lab/members/0b0f1c55-1a51-4d7e-9a0b-5f3e1d2c0008", { access: "viewer" }, ADMIN).status).toBe(200)
+    const meta = lost("PATCH", `/service-accounts/${lostAgent.id}`, { description: "paused" }, ADMIN)
+    expect(meta.status).toBe(200)
+    expect(meta.body.description).toBe("paused")
+    const reenable = lost("PATCH", `/service-accounts/${lostAgent.id}`, { enabled: true }, ADMIN)
+    expect(reenable.status).toBe(409)
+    expect(reenable.body.message).toBe(
+      `${lostAgent.name} is t.chen's AI agent, which never holds more than its owner: it may see only the realms t.chen operates, and not lab.`
+    )
+  }
+  // Revoked-account 409 runs before validateRealmScope (400) and bounded (403); within (404) runs before revoked (409).
+  expect(api("DELETE", `/service-accounts/${saAgent.id}`, undefined, ADMIN).status).toBe(204)
+  for (const [body, role] of [
+    [{ realmScope: "specific", realmIds: [] }, ADMIN],
+    [{ realmScope: "all", realmIds: ["lab"] }, ADMIN],
+    [{ realmScope: "all" }, SCOPED],
+  ] as const) {
+    const rev = api("PATCH", `/service-accounts/${saAgent.id}`, body, role)
+    expect(rev.status, JSON.stringify({ body, role })).toBe(409)
+    expect(rev.body.message, JSON.stringify({ body, role })).toBe("This service account has been revoked and cannot be modified.")
+  }
+  expect(api("DELETE", `/service-accounts/${paddedSaId}`, undefined, ADMIN).status).toBe(204)
+  const outOfScopeRevoked = api("PATCH", `/service-accounts/${paddedSaId}`, { enabled: false }, SCOPED)
+  expect(outOfScopeRevoked.status).toBe(404)
+  expect(outOfScopeRevoked.body.message).toBe("Service account not found")
 
   // @IsOptional() null array and sort fields return 200 (treated as absent).
   for (const [path, body] of [

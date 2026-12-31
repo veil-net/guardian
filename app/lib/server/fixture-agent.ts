@@ -12,6 +12,7 @@ import type {
   ApiLinkRefusal,
   ApiServiceAccount,
   CreateServiceAccountBody,
+  UpdateServiceAccountBody,
 } from "@/lib/guardian/api-types"
 import { AGENT_TASKS, agentNeeds, agentScopesAfter } from "@/lib/guardian/agent-link"
 import { agentAccountName } from "@/components/console/agent/account-name"
@@ -211,6 +212,8 @@ interface AgentState {
   ownerAdmin: boolean
   /** Its owner is a user: it sees their own nodes, and holds no more than `USER_DELEGATES`. */
   ownerUser?: boolean
+  /** Its owner is a scoped manager whose realms come from `opts.operatedBy`. */
+  ownerScoped?: boolean
 }
 
 const noTasks = (): AgentState["tasks"] => ({
@@ -313,6 +316,8 @@ export function createFixtureAgents(opts: {
   ) => void
   /** Every active realm and when it was made: those an agent covers, the guardian realm's too. */
   realms: () => { id: string; createdAt: string }[]
+  /** The active sub-realms a scoped manager currently operates (the API's `operatedRealmIds`). */
+  operatedBy?: (subject: string) => string[]
   me: { username: string; subject: string }
   now: number
   /** The fixture console's own person's agent's runs: the seed's (`seedRuns`), unless a spec gives its own. */
@@ -347,6 +352,7 @@ export function createFixtureAgents(opts: {
         withheld: [],
         granted: [],
         ownerAdmin: true,
+        ownerScoped: false,
       },
     ],
   ])
@@ -371,6 +377,7 @@ export function createFixtureAgents(opts: {
         granted: [],
         ownerAdmin: caller.admin,
         ownerUser: !!caller.user,
+        ownerScoped: caller.operates !== null,
       }
       states.set(key, s)
     }
@@ -808,6 +815,7 @@ export function createFixtureAgents(opts: {
           s.granted = []
           s.ownerAdmin = caller.admin
           s.ownerUser = !!caller.user
+          s.ownerScoped = caller.operates !== null
           s.expiresAt = made.serviceAccount.expiresAt
           s.tasks = Object.fromEntries(
             AGENT_TASKS.map((t) => [t, { ...s.tasks[t], enabled: false }])
@@ -870,23 +878,88 @@ export function createFixtureAgents(opts: {
   }
   /** The caller's own agent, as `GET /agent/account` answers it. */
   const viewFor = (caller: AgentCaller): ApiAgentAccount => viewOf(stateOf(caller))
+  /** Every realm an account sees, as `added` names them: for an enable, judged whole. */
+  const whole = (
+    realmScope: ApiServiceAccount["realmScope"],
+    realmIds: readonly string[]
+  ): "every realm" | "the realms it creates" | readonly string[] | null => {
+    if (realmScope === "all") return "every realm"
+    if (realmScope === "own-created") return "the realms it creates"
+    if (realmScope === "owned-nodes") return null
+    return realmIds
+  }
   /**
-   * An admin's change of an account's scopes on Service accounts, or its
-   * owner's on their Agent page, as the API's `agentOf` takes it for a
-   * person's agent: refused where it would hold more
-   * than its owner may, and kept, so no task turned on or off undoes it. Null
+   * What a change of an account's realms adds to what it sees now, matching
+   * the API's `added` (`service-accounts.service.ts`).
+   */
+  const added = (
+    existing: Pick<ApiServiceAccount, "realmScope">,
+    currentRealms: readonly string[],
+    realmScope: ApiServiceAccount["realmScope"],
+    realmIds: readonly string[]
+  ): "every realm" | "the realms it creates" | string[] | null => {
+    if (realmScope === "owned-nodes") return null
+    if (realmScope !== "specific") {
+      if (realmScope === existing.realmScope) return null
+      return realmScope === "all" ? "every realm" : "the realms it creates"
+    }
+    if (existing.realmScope === "all") return null
+    const held = existing.realmScope === "specific" ? currentRealms : []
+    const more = realmIds.filter((id) => !held.includes(id))
+    return more.length > 0 ? more : null
+  }
+  /**
+   * An admin's change of an account on Service accounts, or its owner's on
+   * their Agent page, mirroring the API's `ServiceAccountsService.agentOf`:
+   * refused where it would hold more than its owner may (non-user
+   * `owned-nodes`, scope beyond owner, then realm bounds when enabling or
+   * adding realms), and scope choices kept only once all checks pass. Null
    * for an account that is no agent's, and for one it allows.
    */
-  const adminScopes = (account: ApiServiceAccount, scopes: readonly string[]): string | null => {
+  const adminChange = (
+    account: ApiServiceAccount,
+    input: UpdateServiceAccountBody,
+    nextRealmScope: ApiServiceAccount["realmScope"],
+    nextRealmIds: readonly string[]
+  ): string | null => {
+    const next = input.scopes
+    const asked: readonly string[] = next ?? []
+    const off: readonly string[] = next ? account.scopes.filter((p) => !asked.includes(p)) : []
+    const on: readonly string[] = next ? next.filter((p) => !account.scopes.includes(p)) : []
+    const scopesChanged = off.length > 0 || on.length > 0
+    const adds = added(account, account.realmIds, nextRealmScope, nextRealmIds)
+    const toOwnedNodes = nextRealmScope === "owned-nodes" && account.realmScope !== "owned-nodes"
+    const enables = input.enabled === true && !account.enabled
+    if (!scopesChanged && !adds && !toOwnedNodes && input.enabled === undefined) return null
     const s = [...states.values()].find((x) => x.saId === account.id)
     if (!s) return null
-    const had: readonly string[] = account.scopes
-    const off = had.filter((p) => !scopes.includes(p))
-    const on = scopes.filter((p) => !had.includes(p))
-    const may = ownerMay(s)
-    const beyond = on.filter((p) => !may(p as ServiceAccountScope))
-    if (beyond.length > 0)
-      return `${account.name} is ${s.ownerName}'s AI agent, which never holds more than its owner: ${s.ownerName} does not hold ${beyond.join(", ")}.`
+    if (toOwnedNodes || enables || on.length > 0 || adds) {
+      const refuse = (what: string) =>
+        `${account.name} is ${s.ownerName}'s AI agent, which never holds more than its owner: ${what}.`
+      const user = !!s.ownerUser
+      if (nextRealmScope === "owned-nodes" && !user && (toOwnedNodes || enables))
+        return refuse(`only a user's agent is bounded to their own nodes, and ${s.ownerName} is not a user alone`)
+      const result: readonly string[] = next ?? account.scopes
+      const may = ownerMay(s)
+      const beyond = (enables ? result : on).filter((p) => !may(p as ServiceAccountScope))
+      if (beyond.length > 0) return refuse(`${s.ownerName} does not hold ${beyond.join(", ")}`)
+      if (enables || adds) {
+        if (user) {
+          if (nextRealmScope !== "owned-nodes") return refuse(`it may see only ${s.ownerName}'s own nodes`)
+        } else {
+          const operated = s.ownerScoped ? (opts.operatedBy?.(s.ownerSubject) ?? []) : null
+          const judged = enables ? whole(nextRealmScope, nextRealmIds) : adds
+          const outside =
+            operated === null || judged === null
+              ? undefined
+              : typeof judged === "string"
+                ? judged
+                : judged.find((id) => !operated.includes(id))
+          if (outside) return refuse(`it may see only the realms ${s.ownerName} operates, and not ${outside}`)
+        }
+      }
+    }
+    if (!scopesChanged) return null
     // One put back that an admin took off is as it was before; any other one given is the admin's.
     const { withheld, granted } = s
     s.withheld = [...withheld.filter((p) => !on.includes(p)), ...off.filter((p) => !withheld.includes(p))]
@@ -914,5 +987,5 @@ export function createFixtureAgents(opts: {
   }
   /** Whose AI agent a service account is: its owner's subject, or null for one that is no agent's (`agentOwners`). */
   const ownerOf = (serviceAccountId: string) => [...states.values()].find((s) => s.saId === serviceAccountId)?.ownerSubject ?? null
-  return Object.assign(route, { followOwner, adminSet, ownerEnd, liveAccount, viewFor, adminScopes, everyone, made, ownerOf })
+  return Object.assign(route, { followOwner, adminSet, ownerEnd, liveAccount, viewFor, adminChange, everyone, made, ownerOf })
 }

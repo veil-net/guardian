@@ -898,6 +898,16 @@ function createFixtureBackend({ fresh = false }: FixtureStart = {}): FixtureBack
     if (existing.revoked) throw new Refusal(409, "Cannot rotate secret for a revoked service account.")
     return { id: existing.id, clientId: existing.clientId, clientSecret: `gsec_${hex(id + stamp(), 32)}` }
   }
+  /** The active sub-realms a person operates, as the API's `followOwner` and `agentOf` read them. */
+  const operatedBy = (subject: string) =>
+    realmMembers
+      .filter(
+        (m) =>
+          m.subject === subject &&
+          m.access === "operator" &&
+          realms.some((r) => r.id === m.realmId && r.status === "active" && r.depth > 0)
+      )
+      .map((m) => m.realmId)
   // Each person's agent: its account, tasks, runs, linked clients and the approval page that links one.
   const agents = createFixtureAgents({
     accounts: () => serviceAccounts,
@@ -923,6 +933,7 @@ function createFixtureBackend({ fresh = false }: FixtureStart = {}): FixtureBack
       ]
     },
     realms: () => realms.filter((r) => r.status === "active").map((r) => ({ id: r.id, createdAt: r.createdAt })),
+    operatedBy,
     me: { username: me.username, subject: me.id },
     now: getNow(),
     fresh,
@@ -1029,8 +1040,6 @@ function createFixtureBackend({ fresh = false }: FixtureStart = {}): FixtureBack
    */
   const changeServiceAccount = (id: string, input: UpdateServiceAccountBody, from: "admin" | "owner") => {
     const updated = updateServiceAccount(id, (existing) => {
-      const refused = input.scopes !== undefined ? agents.adminScopes(existing, input.scopes) : null
-      if (refused) throw new Refusal(409, refused)
       const nextRealmScope = input.realmScope !== undefined ? input.realmScope : existing.realmScope
       const nextRealmIds =
         input.realmIds !== undefined
@@ -1038,6 +1047,8 @@ function createFixtureBackend({ fresh = false }: FixtureStart = {}): FixtureBack
           : nextRealmScope === "specific"
             ? [...existing.realmIds]
             : []
+      const refused = agents.adminChange(existing, input, nextRealmScope, nextRealmIds)
+      if (refused) throw new Refusal(409, refused)
       return {
         description: input.description !== undefined ? input.description.trim() : existing.description,
         scopes: input.scopes !== undefined ? [...input.scopes] : existing.scopes,
@@ -1066,16 +1077,6 @@ function createFixtureBackend({ fresh = false }: FixtureStart = {}): FixtureBack
         : s
     )
   }
-  /** The active sub-realms a person operates, as the API's `followOwner` reads them after their access changed. */
-  const operatedBy = (subject: string) =>
-    realmMembers
-      .filter(
-        (m) =>
-          m.subject === subject &&
-          m.access === "operator" &&
-          realms.some((r) => r.id === m.realmId && r.status === "active" && r.depth > 0)
-      )
-      .map((m) => m.realmId)
   // The agents' findings, shared per realm.
   const findingsOf = createFixtureFindings(
     () => nodes,
@@ -1321,22 +1322,6 @@ function createFixtureBackend({ fresh = false }: FixtureStart = {}): FixtureBack
         const nextRealmIds = input.realmIds !== undefined ? input.realmIds : nextRealmScope === "specific" ? own.realmIds : []
         const nextScopes = input.scopes ?? own.scopes
         validateServiceAccountRealmScope(nextRealmScope, nextRealmIds, nextScopes)
-        if (caller.user && nextRealmScope !== "owned-nodes") {
-          throw new Refusal(409, `it may see only ${caller.person}'s own nodes`)
-        }
-        if (!caller.user && caller.operates !== null) {
-          const outside =
-            nextRealmScope === "all"
-              ? "every realm"
-              : nextRealmScope === "own-created"
-                ? "the realms it creates"
-                : nextRealmScope === "specific"
-                  ? nextRealmIds.find((r) => !caller.operates!.includes(r))
-                  : undefined
-          if (outside) {
-            throw new Refusal(409, `it may see only the realms ${caller.person} operates, and not ${outside}`)
-          }
-        }
         changeServiceAccount(own.id, input, "owner")
       } else revokeServiceAccount(own)
       return agents.viewFor(caller)
@@ -2181,6 +2166,9 @@ function createFixtureBackend({ fresh = false }: FixtureStart = {}): FixtureBack
           })
         )
           throw new Refusal(403, beyond)
+        if (nextRealmScope === "owned-nodes" && existing.realmScope !== "owned-nodes" && !agents.ownerOf(existing.id)) {
+          throw new Refusal(400, "Only a person’s AI agent is bounded to its owner’s nodes.")
+        }
         // An admin's change is an admin's; anyone else reaches only their own agent among people's, so theirs is its owner's.
         return changeServiceAccount(id, change, reach ? "owner" : "admin")
       }
