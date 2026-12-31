@@ -931,6 +931,7 @@ export class DataS3Service implements OnModuleInit, OnApplicationShutdown {
               preSigned: item.signed,
               signal: this.shutdownController.signal,
             });
+            if (this.shuttingDown) return;
             if (res.status < 400) continue;
             const err = parseS3ErrorBody(res.body);
             if (res.status === 404 && err.code === 'NoSuchUpload') continue;
@@ -2083,7 +2084,7 @@ export class DataS3Service implements OnModuleInit, OnApplicationShutdown {
                 body,
               }),
             (err) => {
-              if (status >= 400) {
+              if (status >= 400 && !input.signal?.aborted) {
                 resolve({
                   status,
                   headers: res.headers,
@@ -2100,7 +2101,7 @@ export class DataS3Service implements OnModuleInit, OnApplicationShutdown {
         req.destroy(new Error('S3 bridge request timed out'));
       });
       req.on('error', (err) => {
-        if (errorStatus !== null) {
+        if (errorStatus !== null && !input.signal?.aborted) {
           resolve({
             status: errorStatus,
             headers: errorHeaders,

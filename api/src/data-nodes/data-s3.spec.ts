@@ -3910,6 +3910,79 @@ describe('DataS3Controller + DataS3Service + s3ObjectStreamBody', () => {
     }
   });
 
+  it('does not log a spurious HTTP 404 warning when shutdown aborts an in-flight teardown DELETE mid-error-body', async () => {
+    const actor = { subject: 'admin-sub', username: 'admin', sourceAddr: null };
+    const sessionsRef = (
+      service as unknown as {
+        sessions: Map<
+          string,
+          {
+            bridge: { localHost: string; localPort: number };
+            activeUploads: Map<string, { bucket: string; key: string }>;
+          }
+        >;
+      }
+    ).sessions;
+    let delHeadersSent!: () => void;
+    const delHeadersGate = new Promise<void>((r) => {
+      delHeadersSent = r;
+    });
+    let releaseDel404!: () => void;
+    const del404Gate = new Promise<void>((r) => {
+      releaseDel404 = r;
+    });
+    const del404Server = http.createServer((req, res) => {
+      req.resume();
+      res.statusCode = 404;
+      res.setHeader('Content-Type', 'application/xml');
+      res.setHeader('Content-Length', '100');
+      res.flushHeaders();
+      res.write('<Error><Co', () => delHeadersSent());
+      void del404Gate.then(() => res.destroy());
+    });
+    await new Promise<void>((r) => del404Server.listen(0, '127.0.0.1', r));
+    const origHttpReq = http.request.bind(http);
+    const delResReady: Promise<void>[] = [];
+    const reqSpy = jest
+      .spyOn(http, 'request')
+      .mockImplementation(((...args: Parameters<typeof http.request>) => {
+        const r = origHttpReq(...args);
+        delResReady.push(
+          new Promise<void>((res) => r.once('response', () => setImmediate(res))),
+        );
+        return r;
+      }) as typeof http.request);
+    const shutdownWarnSpy = jest.spyOn(Logger.prototype, 'warn');
+    try {
+      const sAbort404 = await service.createSession(
+        REALM_ID,
+        { nodeId: NODE_ID },
+        ADMIN_USER,
+        actor,
+      );
+      const eAbort404 = sessionsRef.get(sAbort404.sessionId)!;
+      eAbort404.bridge.localPort = (del404Server.address() as AddressInfo).port;
+      eAbort404.activeUploads.set('up-shutdown-404', {
+        bucket: 'backups',
+        key: 's.bin',
+      });
+      const closeP = service.closeSession(REALM_ID, sAbort404.sessionId, ADMIN_USER);
+      await delHeadersGate;
+      await Promise.all(delResReady);
+      await service.onApplicationShutdown();
+      await closeP;
+      expect(shutdownWarnSpy).not.toHaveBeenCalledWith(
+        expect.stringContaining('Failed to abort abandoned upload'),
+      );
+    } finally {
+      shutdownWarnSpy.mockRestore();
+      reqSpy.mockRestore();
+      releaseDel404();
+      del404Server.closeAllConnections();
+      await new Promise<void>((r) => del404Server.close(() => r()));
+    }
+  });
+
   it('deduplicates abortMultipartUpload and completeMultipartUpload races with closeSession', async () => {
     const actor = { subject: 'admin-sub', username: 'admin', sourceAddr: null };
     const sessionsRef = (
@@ -4302,11 +4375,15 @@ describe('DataS3Controller + DataS3Service + s3ObjectStreamBody', () => {
     await new Promise<void>((r) => stall403Server.listen(0, '127.0.0.1', r));
     const origHttpReqForStall = http.request.bind(http);
     const capturedReqs: http.ClientRequest[] = [];
+    const responsesReady: Promise<void>[] = [];
     const reqSpyStall = jest
       .spyOn(http, 'request')
       .mockImplementation(((...args: Parameters<typeof http.request>) => {
         const r = origHttpReqForStall(...args);
         capturedReqs.push(r);
+        responsesReady.push(
+          new Promise<void>((res) => r.once('response', () => setImmediate(res))),
+        );
         return r;
       }) as typeof http.request);
     try {
@@ -4342,8 +4419,7 @@ describe('DataS3Controller + DataS3Service + s3ObjectStreamBody', () => {
         );
         getStall.catch(() => undefined);
         listStall.catch(() => undefined);
-        await bothWroteGate;
-        await new Promise((r) => realSetTimeout(r, 15));
+        await Promise.all([bothWroteGate, ...responsesReady]);
         await jest.advanceTimersByTimeAsync(S3_CONTROL_TIMEOUT_MS + 50);
         for (const r of capturedReqs) r.emit('timeout');
         await expect(getStall).rejects.toMatchObject({ status: 403 });
