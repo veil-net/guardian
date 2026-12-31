@@ -5,7 +5,6 @@ import {
   IsBoolean,
   IsIn,
   IsInt,
-  IsOptional,
   IsString,
   IsUUID,
   Length,
@@ -48,7 +47,7 @@ export class CreateServiceAccountDto {
   })
   name!: string;
 
-  @IsOptional()
+  @AbsentOrSet()
   @IsString()
   @trim()
   @Length(0, 240)
@@ -63,7 +62,7 @@ export class CreateServiceAccountDto {
   @IsIn(REALM_SCOPES)
   realmScope!: ServiceAccountRealmScope;
 
-  @IsOptional()
+  @AbsentOrSet()
   @IsArray()
   @ArrayUnique()
   @IsUUID('4', { each: true })

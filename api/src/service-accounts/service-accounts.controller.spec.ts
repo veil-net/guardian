@@ -11,7 +11,10 @@ import type { RealmAccessService } from '../auth/realm-access.service';
 import type { GuardianPrincipal } from '../auth/roles';
 import { requestPipe } from '../common/dto';
 import { ServiceAccountsController } from './service-accounts.controller';
-import { UpdateServiceAccountDto } from './service-accounts.dto';
+import {
+  CreateServiceAccountDto,
+  UpdateServiceAccountDto,
+} from './service-accounts.dto';
 import type {
   AdminChangeOptions,
   ServiceAccountsService,
@@ -253,23 +256,69 @@ describe('ServiceAccountsController, for a manager', () => {
     expect(service.create).not.toHaveBeenCalled();
   });
 
-  it('rejects explicit null fields in UpdateServiceAccountDto through requestPipe', async () => {
+  it('rejects explicit null fields in UpdateServiceAccountDto and CreateServiceAccountDto through requestPipe', async () => {
     const pipe = requestPipe();
-    const meta = { type: 'body' as const, metatype: UpdateServiceAccountDto };
-    await expect(pipe.transform({ enabled: false }, meta)).resolves.toEqual({
+    const updateMeta = {
+      type: 'body' as const,
+      metatype: UpdateServiceAccountDto,
+    };
+    await expect(
+      pipe.transform({ enabled: false }, updateMeta),
+    ).resolves.toEqual({
       enabled: false,
     });
-    for (const body of [
-      { description: null },
-      { scopes: null },
-      { realmScope: null },
-      { realmIds: null },
-      { enabled: null },
-      { expiresInDays: null },
-    ]) {
-      await expect(pipe.transform(body, meta)).rejects.toBeInstanceOf(
-        BadRequestException,
-      );
+    const expectRejected = async (
+      body: Record<string, unknown>,
+      meta: { type: 'body'; metatype: new () => object },
+      fragment: string,
+    ) => {
+      try {
+        await pipe.transform(body, meta);
+        throw new Error(`Expected rejection for ${JSON.stringify(body)}`);
+      } catch (err) {
+        expect(err).toBeInstanceOf(BadRequestException);
+        const resp = (err as BadRequestException).getResponse() as {
+          message: string | string[];
+        };
+        const msg = Array.isArray(resp.message)
+          ? resp.message.join('; ')
+          : String(resp.message);
+        expect(msg).toContain(fragment);
+      }
+    };
+    for (const [body, fragment] of [
+      [{ description: null }, 'description must be a string'],
+      [{ scopes: null }, 'scopes must be an array'],
+      [{ realmScope: null }, 'realmScope must be one of the following values:'],
+      [{ realmIds: null }, 'realmIds must be an array'],
+      [{ enabled: null }, 'enabled must be a boolean value'],
+      [{ expiresInDays: null }, 'expiresInDays must be an integer number'],
+    ] as const) {
+      await expectRejected(body, updateMeta, fragment);
     }
+
+    const createMeta = {
+      type: 'body' as const,
+      metatype: CreateServiceAccountDto,
+    };
+    const validCreate = {
+      name: 'sa-ok',
+      scopes: ['realms:read'],
+      realmScope: 'all',
+      expiresInDays: 30,
+    };
+    await expect(
+      pipe.transform(validCreate, createMeta),
+    ).resolves.toMatchObject(validCreate);
+    await expectRejected(
+      { ...validCreate, description: null },
+      createMeta,
+      'description must be a string',
+    );
+    await expectRejected(
+      { ...validCreate, realmIds: null },
+      createMeta,
+      'realmIds must be an array',
+    );
   });
 });
