@@ -4109,7 +4109,7 @@ describe('DataS3Controller + DataS3Service + s3ObjectStreamBody', () => {
     }
   });
 
-  it('caps oversized 500 error body reads and skips UTF-8 decode in parseS3ErrorBody, warns selectively on teardown aborts, bounds abort concurrency, and gates sweepExpired', async () => {
+  it('truncates oversized error bodies in sendBuffered, preserves 4xx on oversized/truncated error bodies across GET/PUT/control, bounds abort concurrency, isolates teardown signing/logger failures, warns selectively, and gates sweepExpired', async () => {
     const actor = { subject: 'admin-sub', username: 'admin', sourceAddr: null };
     const sessionsRef = (
       service as unknown as {
@@ -4173,7 +4173,7 @@ describe('DataS3Controller + DataS3Service + s3ObjectStreamBody', () => {
       await new Promise<void>((r) => bigErrServer.close(() => r()));
     }
 
-    // 1b. getObjectStream preserves HTTP 403 when error body exceeds MAX_S3_ERROR_XML_BYTES.
+    // 1b. getObjectStream and putObjectStream preserve HTTP 403 when error body exceeds MAX_S3_ERROR_XML_BYTES.
     const big403Server = http.createServer((req, res) => {
       req.resume();
       res.statusCode = 403;
@@ -4207,10 +4207,71 @@ describe('DataS3Controller + DataS3Service + s3ObjectStreamBody', () => {
           fakeRes,
         ),
       ).rejects.toMatchObject({ status: 403 });
+      const putReq = Object.assign(new PassThrough(), {
+        headers: { 'content-type': 'application/octet-stream' },
+        res: { headersSent: false, setHeader: () => undefined },
+      }) as unknown as Request;
+      const put403 = service.putObjectStream(
+        REALM_ID,
+        s403.sessionId,
+        'backups',
+        'secret.bin',
+        ADMIN_USER,
+        putReq,
+      );
+      putReq.write('chunk');
+      await expect(put403).rejects.toMatchObject({ status: 403 });
+      putReq.destroy();
       await service.closeSession(REALM_ID, s403.sessionId, ADMIN_USER);
     } finally {
       big403Server.closeAllConnections();
       await new Promise<void>((r) => big403Server.close(() => r()));
+    }
+
+    // 1c. Truncated HTTP 403 error body preserves 403 on both getObjectStream and sendBuffered.
+    const trunc403Server = http.createServer((req, res) => {
+      req.resume();
+      res.statusCode = 403;
+      res.setHeader('Content-Type', 'application/xml');
+      res.setHeader('Content-Length', '100');
+      res.flushHeaders();
+      res.write('<Error><Co');
+      setTimeout(() => req.socket?.destroy(), 10);
+    });
+    await new Promise<void>((r) => trunc403Server.listen(0, '127.0.0.1', r));
+    try {
+      const sTrunc = await service.createSession(
+        REALM_ID,
+        { nodeId: NODE_ID },
+        ADMIN_USER,
+        actor,
+      );
+      sessionsRef.get(sTrunc.sessionId)!.bridge.localPort = (
+        trunc403Server.address() as AddressInfo
+      ).port;
+      const fakeRes = Object.assign(new PassThrough(), {
+        headersSent: false,
+        status: () => fakeRes,
+        setHeader: () => fakeRes,
+        removeHeader: () => undefined,
+      }) as unknown as Response;
+      await expect(
+        service.getObjectStream(
+          REALM_ID,
+          sTrunc.sessionId,
+          'backups',
+          'secret.bin',
+          ADMIN_USER,
+          fakeRes,
+        ),
+      ).rejects.toMatchObject({ status: 403 });
+      await expect(
+        service.listBuckets(REALM_ID, sTrunc.sessionId, ADMIN_USER),
+      ).rejects.toMatchObject({ status: 403 });
+      await service.closeSession(REALM_ID, sTrunc.sessionId, ADMIN_USER);
+    } finally {
+      trunc403Server.closeAllConnections();
+      await new Promise<void>((r) => trunc403Server.close(() => r()));
     }
 
     // 2. teardownSession abort: 404 NoSuchUpload does not warn; 404 NoSuchKey does warn.
@@ -4336,6 +4397,41 @@ describe('DataS3Controller + DataS3Service + s3ObjectStreamBody', () => {
           expect(warnSpy).toHaveBeenCalledWith(
             expect.stringContaining('Skipping teardown abort for upload up-bad-sign'),
           );
+
+          // 2d. Synchronous logger failure during !waitInflight dispatchAbortsAndZero still closes bridge and zeroes secret.
+          const closesBeforeLogThrow = bridgeCloses;
+          const sLogThrow = await service.createSession(
+            REALM_ID,
+            { nodeId: NODE_ID },
+            ADMIN_USER,
+            actor,
+          );
+          const eLog = (
+            service as unknown as {
+              sessions: Map<
+                string,
+                {
+                  bridge: { localHost: string; localPort: number };
+                  secretAccessKey: Buffer;
+                  activeUploads: Map<string, { bucket: string; key: string }>;
+                }
+              >;
+            }
+          ).sessions.get(sLogThrow.sessionId)!;
+          eLog.bridge.localPort = (concServer.address() as AddressInfo).port;
+          const logSecretRef = eLog.secretAccessKey;
+          eLog.activeUploads.set('up-bad-sign', {
+            bucket: 'backups',
+            key: 'bad.bin',
+          });
+          warnSpy.mockImplementationOnce(() => {
+            throw new Error('logger boom');
+          });
+          await expect(
+            service.closeSession(REALM_ID, sLogThrow.sessionId, ADMIN_USER),
+          ).rejects.toThrow('logger boom');
+          expect(logSecretRef.every((b) => b === 0)).toBe(true);
+          expect(bridgeCloses).toBe(closesBeforeLogThrow + 1);
         } finally {
           signSpy.mockRestore();
         }

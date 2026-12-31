@@ -952,13 +952,10 @@ export class DataS3Service implements OnModuleInit, OnApplicationShutdown {
     };
 
     const skipAborts = this.shuttingDown || now >= session.credNotAfter;
-    let syncAborts: Promise<void>[] = [];
     const waitInflight = !skipAborts && session.inflightUploadOps.size > 0;
     if (skipAborts) {
       session.activeUploads.clear();
       session.secretAccessKey.fill(0);
-    } else if (!waitInflight) {
-      syncAborts = dispatchAbortsAndZero();
     }
 
     const closeTask = (async () => {
@@ -971,8 +968,8 @@ export class DataS3Service implements OnModuleInit, OnApplicationShutdown {
           } else {
             await Promise.allSettled(dispatchAbortsAndZero());
           }
-        } else if (syncAborts.length > 0) {
-          await Promise.allSettled(syncAborts);
+        } else if (!skipAborts) {
+          await Promise.allSettled(dispatchAbortsAndZero());
         }
       } finally {
         await session.bridge.close().catch((err) => {
@@ -1565,13 +1562,7 @@ export class DataS3Service implements OnModuleInit, OnApplicationShutdown {
           if (status >= 400) {
             void readBounded(upRes, MAX_S3_ERROR_XML_BYTES).then(
               (buf) => settleReject(this.toHttpError(status, buf)),
-              (err) => {
-                if (err instanceof S3ResponseTooLargeError) {
-                  settleReject(this.toHttpError(status, Buffer.alloc(0)));
-                  return;
-                }
-                settleReject(err);
-              },
+              () => settleReject(this.toHttpError(status, Buffer.alloc(0))),
             );
             return;
           }
@@ -1978,10 +1969,6 @@ export class DataS3Service implements OnModuleInit, OnApplicationShutdown {
             (err) => {
               if (status >= 400) {
                 if (!upstream.destroyed) upstream.destroy();
-                if (err instanceof S3ResponseTooLargeError) {
-                  settleReject(err);
-                  return;
-                }
                 settleReject(mapS3HttpError(status, null, null));
                 return;
               }
@@ -2086,7 +2073,7 @@ export class DataS3Service implements OnModuleInit, OnApplicationShutdown {
                 body,
               }),
             (err) => {
-              if (status >= 400 && err instanceof S3ResponseTooLargeError) {
+              if (status >= 400) {
                 resolve({
                   status,
                   headers: res.headers,
