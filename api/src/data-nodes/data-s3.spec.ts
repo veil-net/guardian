@@ -2,6 +2,7 @@ import {
   BadGatewayException,
   ForbiddenException,
   INestApplication,
+  Logger,
   NotFoundException,
   ServiceUnavailableException,
 } from '@nestjs/common';
@@ -40,6 +41,7 @@ import { DRIZZLE, type Database } from '../database/database.module';
 import { dataBuckets, guardian, nodes } from '../database/schema';
 import { testSealer } from '../testing/sealer';
 import { DataNodesService } from './data-nodes.service';
+import * as dataS3Sigv4 from './data-s3-sigv4';
 import {
   isS3MultipartCompleteRequest,
   isS3ObjectPutRequest,
@@ -1716,14 +1718,30 @@ describe('DataS3Controller + DataS3Service + s3ObjectStreamBody', () => {
       await new Promise<void>((r) => early403Server.close(() => r()));
     }
 
+    const makePutReq = () => {
+      let sawHeaders!: () => void;
+      const headersReceived = new Promise<void>((r) => {
+        sawHeaders = r;
+      });
+      const reqStream = new PassThrough() as unknown as Request;
+      Object.assign(reqStream, {
+        headers: { 'content-type': 'application/octet-stream' },
+        res: {
+          headersSent: false,
+          setHeader: (k: string, v: string) => {
+            if (k.toLowerCase() === 'connection' && v === 'close') {
+              sawHeaders();
+            }
+          },
+        },
+      });
+      return { reqStream, headersReceived };
+    };
+
     // 2. Client close/error after upstream 413 headers does NOT clobber 413 with 400 or throw unhandled error.
     let finish413Body!: () => void;
     const bodyGate = new Promise<void>((r) => {
       finish413Body = r;
-    });
-    let headersReceived413!: () => void;
-    const headers413Received = new Promise<void>((r) => {
-      headersReceived413 = r;
     });
     const early413Server = http.createServer((_req, res) => {
       res.statusCode = 413;
@@ -1737,18 +1755,7 @@ describe('DataS3Controller + DataS3Service + s3ObjectStreamBody', () => {
     await new Promise<void>((r) => early413Server.listen(0, '127.0.0.1', r));
     session.bridge.localPort = (early413Server.address() as AddressInfo).port;
     try {
-      const reqStream = new PassThrough() as unknown as Request;
-      Object.assign(reqStream, {
-        headers: { 'content-type': 'application/octet-stream' },
-        res: {
-          headersSent: false,
-          setHeader: (k: string, v: string) => {
-            if (k.toLowerCase() === 'connection' && v === 'close') {
-              headersReceived413();
-            }
-          },
-        },
-      });
+      const { reqStream, headersReceived } = makePutReq();
       const putPromise = service.putObjectStream(
         REALM_ID,
         opened.sessionId,
@@ -1759,7 +1766,7 @@ describe('DataS3Controller + DataS3Service + s3ObjectStreamBody', () => {
       );
       // Flush HTTP request headers over TCP while keeping the upload stream open.
       reqStream.write('chunk');
-      await headers413Received;
+      await headersReceived;
       // Simulate client error + close before upstream finishes sending the 413 XML body.
       reqStream.emit('error', new Error('aborted'));
       reqStream.emit('close');
@@ -1771,48 +1778,34 @@ describe('DataS3Controller + DataS3Service + s3ObjectStreamBody', () => {
       await new Promise<void>((r) => early413Server.close(() => r()));
     }
 
-    // 2b. Upstream socket error (EPIPE) or truncated error body after 413 headers preserves 413 (not 502).
+    // 2b. Truncated error body after 413 headers preserves 413 (not 502), gated deterministically on headersReceived.
+    const { reqStream: truncReq, headersReceived: truncHeadersReceived } =
+      makePutReq();
     const trunc413Server = http.createServer((_req, res) => {
       res.statusCode = 413;
       res.setHeader('Content-Type', 'application/xml');
       res.setHeader('Content-Length', '500');
       res.flushHeaders();
       res.write('<Error><Code>EntityTooLarge</Code>');
-      realSetTimeout(() => {
+      void truncHeadersReceived.then(() => {
         res.socket?.destroy();
-      }, 10);
+      });
     });
     await new Promise<void>((r) => trunc413Server.listen(0, '127.0.0.1', r));
     session.bridge.localPort = (trunc413Server.address() as AddressInfo).port;
     try {
-      const reqStream = new PassThrough() as unknown as Request;
-      let saw413Headers!: () => void;
-      const headersGate = new Promise<void>((r) => {
-        saw413Headers = r;
-      });
-      Object.assign(reqStream, {
-        headers: { 'content-type': 'application/octet-stream' },
-        res: {
-          headersSent: false,
-          setHeader: (k: string, v: string) => {
-            if (k.toLowerCase() === 'connection' && v === 'close') {
-              saw413Headers();
-            }
-          },
-        },
-      });
       const putPromise = service.putObjectStream(
         REALM_ID,
         opened.sessionId,
         'backups',
         'trunc413.bin',
         ADMIN_USER,
-        reqStream,
+        truncReq,
       );
-      reqStream.write('chunk');
-      await headersGate;
+      truncReq.write('chunk');
+      await truncHeadersReceived;
       await expect(putPromise).rejects.toMatchObject({ status: 413 });
-      reqStream.destroy();
+      truncReq.destroy();
     } finally {
       trunc413Server.closeAllConnections();
       await new Promise<void>((r) => trunc413Server.close(() => r()));
@@ -1844,22 +1837,7 @@ describe('DataS3Controller + DataS3Service + s3ObjectStreamBody', () => {
         return reqObj;
       }) as typeof http.request);
     try {
-      const reqStream = new PassThrough() as unknown as Request;
-      let sawHeaders!: () => void;
-      const headersGate = new Promise<void>((r) => {
-        sawHeaders = r;
-      });
-      Object.assign(reqStream, {
-        headers: { 'content-type': 'application/octet-stream' },
-        res: {
-          headersSent: false,
-          setHeader: (k: string, v: string) => {
-            if (k.toLowerCase() === 'connection' && v === 'close') {
-              sawHeaders();
-            }
-          },
-        },
-      });
+      const { reqStream, headersReceived } = makePutReq();
       const putPromise = service.putObjectStream(
         REALM_ID,
         opened.sessionId,
@@ -1869,7 +1847,7 @@ describe('DataS3Controller + DataS3Service + s3ObjectStreamBody', () => {
         reqStream,
       );
       reqStream.write('chunk');
-      await headersGate;
+      await headersReceived;
       (capturedUpstream as http.ClientRequest | null)?.emit(
         'error',
         Object.assign(new Error('write EPIPE'), { code: 'EPIPE' }),
@@ -1881,6 +1859,62 @@ describe('DataS3Controller + DataS3Service + s3ObjectStreamBody', () => {
       reqSpy.mockRestore();
       epipe413Server.closeAllConnections();
       await new Promise<void>((r) => epipe413Server.close(() => r()));
+    }
+
+    // 2d. upstream error before headers drains req safely (502, no unhandled error on req emit('error')).
+    const dropServer = http.createServer((req, _res) => {
+      req.socket?.destroy();
+    });
+    await new Promise<void>((r) => dropServer.listen(0, '127.0.0.1', r));
+    session.bridge.localPort = (dropServer.address() as AddressInfo).port;
+    try {
+      const { reqStream } = makePutReq();
+      const putPromise = service.putObjectStream(
+        REALM_ID,
+        opened.sessionId,
+        'backups',
+        'drop.bin',
+        ADMIN_USER,
+        reqStream,
+      );
+      reqStream.write('chunk');
+      await expect(putPromise).rejects.toBeInstanceOf(BadGatewayException);
+      expect(() => reqStream.emit('error', new Error('aborted'))).not.toThrow();
+      reqStream.emit('close');
+      reqStream.destroy();
+    } finally {
+      dropServer.closeAllConnections();
+      await new Promise<void>((r) => dropServer.close(() => r()));
+    }
+
+    // 2e. Already-closed req on status >= 400 attaches zero error/close listeners.
+    const late413Server = http.createServer((req, res) => {
+      req.resume();
+      req.on('end', () => {
+        res.statusCode = 413;
+        res.setHeader('Content-Type', 'application/xml');
+        res.end('<Error><Code>EntityTooLarge</Code><Message>too big</Message></Error>');
+      });
+    });
+    await new Promise<void>((r) => late413Server.listen(0, '127.0.0.1', r));
+    session.bridge.localPort = (late413Server.address() as AddressInfo).port;
+    try {
+      const { reqStream } = makePutReq();
+      const putPromise = service.putObjectStream(
+        REALM_ID,
+        opened.sessionId,
+        'backups',
+        'closed413.bin',
+        ADMIN_USER,
+        reqStream,
+      );
+      reqStream.end('small');
+      await expect(putPromise).rejects.toMatchObject({ status: 413 });
+      expect(reqStream.listenerCount('error')).toBe(0);
+      expect(reqStream.listenerCount('close')).toBe(0);
+    } finally {
+      late413Server.closeAllConnections();
+      await new Promise<void>((r) => late413Server.close(() => r()));
     }
 
     // 3. Mid-body upstream socket reset during readBounded returns 502 BadGatewayException (not 500).
@@ -1935,8 +1969,262 @@ describe('DataS3Controller + DataS3Service + s3ObjectStreamBody', () => {
       .expect(200);
     expect(mockS3.uploads.has(upId)).toBe(false);
 
-    // HTTP 200 <Error> XML and 16 MiB invalid UTF-8 (0xff -> 48 MiB U+FFFD) both reject with 502 BadGatewayException.
+    // Mismatched (bucket, key) 404 NoSuchUpload preserves tracked upload; matching 200 / 404 NoSuchUpload removes it (parseS3ErrorXml called once per 404).
     const actor = { subject: 'admin-sub', username: 'admin', sourceAddr: null };
+    const sTrack = await service.createSession(
+      REALM_ID,
+      { nodeId: NODE_ID },
+      ADMIN_USER,
+      actor,
+    );
+    const dummyReq = { headers: { 'content-type': 'application/octet-stream' } } as Request;
+    const upKeep = await service.createMultipartUpload(
+      REALM_ID,
+      sTrack.sessionId,
+      'backups',
+      'keep.bin',
+      ADMIN_USER,
+      dummyReq,
+    );
+    const upDone = await service.createMultipartUpload(
+      REALM_ID,
+      sTrack.sessionId,
+      'backups',
+      'done.bin',
+      ADMIN_USER,
+      dummyReq,
+    );
+    const upGone = await service.createMultipartUpload(
+      REALM_ID,
+      sTrack.sessionId,
+      'backups',
+      'gone.bin',
+      ADMIN_USER,
+      dummyReq,
+    );
+    const parseErrSpy = jest.spyOn(dataS3Sigv4, 'parseS3ErrorXml');
+    try {
+      await expect(
+        service.abortMultipartUpload(
+          REALM_ID,
+          sTrack.sessionId,
+          'backups',
+          'wrong.bin',
+          upKeep.uploadId,
+          ADMIN_USER,
+        ),
+      ).rejects.toMatchObject({ status: 404 });
+      expect(parseErrSpy).toHaveBeenCalledTimes(1);
+      parseErrSpy.mockClear();
+
+      await expect(
+        service.completeMultipartUpload(
+          REALM_ID,
+          sTrack.sessionId,
+          'backups',
+          'wrong.bin',
+          upKeep.uploadId,
+          [{ partNumber: 1, etag: '"e1"' }],
+          ADMIN_USER,
+        ),
+      ).rejects.toMatchObject({ status: 404 });
+      expect(parseErrSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      parseErrSpy.mockRestore();
+    }
+    await service.abortMultipartUpload(
+      REALM_ID,
+      sTrack.sessionId,
+      'backups',
+      'done.bin',
+      upDone.uploadId,
+      ADMIN_USER,
+    );
+    mockS3.uploads.delete(upGone.uploadId);
+    await expect(
+      service.abortMultipartUpload(
+        REALM_ID,
+        sTrack.sessionId,
+        'backups',
+        'gone.bin',
+        upGone.uploadId,
+        ADMIN_USER,
+      ),
+    ).rejects.toMatchObject({ status: 404 });
+    mockS3.requests.length = 0;
+    await service.closeSession(REALM_ID, sTrack.sessionId, ADMIN_USER);
+    const abortDeletes = mockS3.requests.filter((r) => r.method === 'DELETE');
+    expect(abortDeletes.map((r) => r.url)).toEqual([
+      expect.stringContaining(upKeep.uploadId),
+    ]);
+    expect(mockS3.uploads.has(upKeep.uploadId)).toBe(false);
+
+    // teardownSession zeroes secretAccessKey synchronously before a hung DELETE finishes and warns on HTTP 500 abort responses.
+    const warnSpy = jest.spyOn(Logger.prototype, 'warn');
+    let releaseHungDelete!: () => void;
+    const hungDeleteGate = new Promise<void>((r) => {
+      releaseHungDelete = r;
+    });
+    const hungDelServer = http.createServer((req, res) => {
+      req.resume();
+      if (req.method === 'DELETE') {
+        void hungDeleteGate.then(() => {
+          res.statusCode = 500;
+          res.setHeader('Content-Type', 'application/xml');
+          res.end('<Error><Code>InternalError</Code><Message>disk offline</Message></Error>');
+        });
+        return;
+      }
+      res.statusCode = 200;
+      res.setHeader('Content-Type', 'application/xml');
+      res.end(
+        '<?xml version="1.0"?><InitiateMultipartUploadResult><Bucket>backups</Bucket><Key>hung.bin</Key><UploadId>up-hung-500</UploadId></InitiateMultipartUploadResult>',
+      );
+    });
+    await new Promise<void>((r) => hungDelServer.listen(0, '127.0.0.1', r));
+    const sHung = await service.createSession(
+      REALM_ID,
+      { nodeId: NODE_ID },
+      ADMIN_USER,
+      actor,
+    );
+    const sessionsRef = (
+      service as unknown as {
+        sessions: Map<
+          string,
+          {
+            bridge: { localHost: string; localPort: number };
+            secretAccessKey: Buffer;
+            credNotAfter: number;
+          }
+        >;
+      }
+    ).sessions;
+    const sHungEntry = sessionsRef.get(sHung.sessionId)!;
+    sHungEntry.bridge.localPort = (hungDelServer.address() as AddressInfo).port;
+    const secretRef = sHungEntry.secretAccessKey;
+    try {
+      await service.createMultipartUpload(
+        REALM_ID,
+        sHung.sessionId,
+        'backups',
+        'hung.bin',
+        ADMIN_USER,
+        dummyReq,
+      );
+      const closingHung = service.closeSession(
+        REALM_ID,
+        sHung.sessionId,
+        ADMIN_USER,
+      );
+      // secretAccessKey is zeroed synchronously before the hanging DELETE resolves.
+      expect(secretRef.every((b) => b === 0)).toBe(true);
+      releaseHungDelete();
+      await closingHung;
+      expect(warnSpy).toHaveBeenCalledWith(
+        expect.stringContaining('HTTP 500: InternalError: disk offline'),
+      );
+    } finally {
+      warnSpy.mockRestore();
+      hungDelServer.closeAllConnections();
+      await new Promise<void>((r) => hungDelServer.close(() => r()));
+    }
+
+    // Expired sweep skips remote DELETE aborts and zeroes secretAccessKey immediately.
+    const sExp = await service.createSession(
+      REALM_ID,
+      { nodeId: NODE_ID },
+      ADMIN_USER,
+      actor,
+    );
+    const sExpEntry = sessionsRef.get(sExp.sessionId)!;
+    const expUp = await service.createMultipartUpload(
+      REALM_ID,
+      sExp.sessionId,
+      'backups',
+      'exp.bin',
+      ADMIN_USER,
+      dummyReq,
+    );
+    mockS3.requests.length = 0;
+    await service.sweepExpired(sExpEntry.credNotAfter + 1);
+    expect(mockS3.requests.filter((r) => r.method === 'DELETE')).toHaveLength(0);
+    expect(sExpEntry.secretAccessKey.every((b) => b === 0)).toBe(true);
+    mockS3.uploads.delete(expUp.uploadId);
+
+    // createMultipartUpload racing with closeSession rejects 404 and leaves 0 orphaned uploads.
+    let initEntered!: () => void;
+    const initEnteredGate = new Promise<void>((r) => {
+      initEntered = r;
+    });
+    let releaseInit!: () => void;
+    const initGate = new Promise<void>((r) => {
+      releaseInit = r;
+    });
+    const raceServer = http.createServer((req, res) => {
+      req.resume();
+      if (req.method === 'POST' && req.url?.includes('uploads=')) {
+        initEntered();
+        void initGate.then(() => {
+          mockS3.uploads.set('up-race-1', {
+            bucket: 'backups',
+            key: 'race.bin',
+            contentType: 'application/octet-stream',
+            meta: {},
+            parts: new Map(),
+          });
+          res.statusCode = 200;
+          res.setHeader('Content-Type', 'application/xml');
+          res.end(
+            '<?xml version="1.0"?><InitiateMultipartUploadResult><Bucket>backups</Bucket><Key>race.bin</Key><UploadId>up-race-1</UploadId></InitiateMultipartUploadResult>',
+          );
+        });
+        return;
+      }
+      if (req.method === 'DELETE' && req.url?.includes('uploadId=up-race-1')) {
+        mockS3.uploads.delete('up-race-1');
+        res.statusCode = 204;
+        res.end();
+        return;
+      }
+      res.statusCode = 404;
+      res.end();
+    });
+    await new Promise<void>((r) => raceServer.listen(0, '127.0.0.1', r));
+    const sRace = await service.createSession(
+      REALM_ID,
+      { nodeId: NODE_ID },
+      ADMIN_USER,
+      actor,
+    );
+    sessionsRef.get(sRace.sessionId)!.bridge.localPort = (
+      raceServer.address() as AddressInfo
+    ).port;
+    try {
+      const initPromise = service.createMultipartUpload(
+        REALM_ID,
+        sRace.sessionId,
+        'backups',
+        'race.bin',
+        ADMIN_USER,
+        dummyReq,
+      );
+      await initEnteredGate;
+      const closePromise = service.closeSession(
+        REALM_ID,
+        sRace.sessionId,
+        ADMIN_USER,
+      );
+      releaseInit();
+      await expect(initPromise).rejects.toBeInstanceOf(NotFoundException);
+      await closePromise;
+      expect(mockS3.uploads.has('up-race-1')).toBe(false);
+    } finally {
+      raceServer.closeAllConnections();
+      await new Promise<void>((r) => raceServer.close(() => r()));
+    }
+
+    // HTTP 200 <Error> XML and 16 MiB invalid UTF-8 (0xff -> 48 MiB U+FFFD) both reject with 502 BadGatewayException.
     const opened = await service.createSession(
       REALM_ID,
       { nodeId: NODE_ID },
@@ -2037,17 +2325,52 @@ describe('DataS3Controller + DataS3Service + s3ObjectStreamBody', () => {
         guardian: { genesis: '00'.repeat(32), bootstrap: [], fallbackPeers: [] },
       };
 
-      // (a) Pre-connect abort skips connect/start/startForward.
+      // (a) Pre-connect abort skips connect/start/startForward, DB, identity, and cred mint.
+      const genIdSpy = jest.fn(() =>
+        Promise.resolve({ id: ANCHOR_ID, identity: Buffer.alloc(32, 1) }),
+      );
+      const issueCredSpy = jest.fn(() =>
+        Promise.resolve({
+          chain: Buffer.from('cred').toString('base64'),
+          notAfter: new Date(Date.now() + 60_000),
+        }),
+      );
+      const guardedFactory = createDefaultS3BridgeFactory({
+        baseConfig: {
+          name: 'test-base',
+          runtimeDir: '/tmp',
+          credentialsDir: '/tmp',
+          socketPath: '/tmp/S.anchord',
+          tokenFile: '/tmp/token',
+          pidFile: '/tmp/pid',
+          allowCredentials: false,
+          startTimeoutMs: 1_000,
+        } as unknown as Parameters<typeof createDefaultS3BridgeFactory>[0]['baseConfig'],
+        binary: { liveAnchord: () => '/bin/true' } as unknown as Parameters<typeof createDefaultS3BridgeFactory>[0]['binary'],
+        anchorClient: { generateIdentity: genIdSpy } as unknown as AnchorClient,
+        realms: {
+          findActive: () => Promise.resolve({ id: REALM_ID }),
+          issueBridgeCred: issueCredSpy,
+        } as unknown as RealmService,
+        confluxNodes: {
+          fleetPeers: () => Promise.resolve({ bootstrap: [], fallbackPeers: [] }),
+        } as unknown as ConfluxNodeService,
+        guardian: {} as unknown as GuardianService,
+      });
       const ac1 = new AbortController();
       ac1.abort();
       await expect(
-        factory.open({ ...baseInput, signal: ac1.signal }),
+        guardedFactory.open({ ...baseInput, signal: ac1.signal }),
       ).rejects.toBeInstanceOf(ServiceUnavailableException);
+      expect(genIdSpy).not.toHaveBeenCalled();
+      expect(issueCredSpy).not.toHaveBeenCalled();
       expect(connectSpy).not.toHaveBeenCalled();
       expect(startSpy).not.toHaveBeenCalled();
       expect(startForwardSpy).not.toHaveBeenCalled();
 
       // (b) Post-connect / pre-start abort skips start/startForward and runs teardown.
+      closeSpy.mockClear();
+      shutdownSpy.mockClear();
       const ac2 = new AbortController();
       connectSpy.mockImplementationOnce(async () => {
         ac2.abort();
@@ -2058,10 +2381,13 @@ describe('DataS3Controller + DataS3Service + s3ObjectStreamBody', () => {
       expect(connectSpy).toHaveBeenCalledTimes(1);
       expect(startSpy).not.toHaveBeenCalled();
       expect(startForwardSpy).not.toHaveBeenCalled();
-      expect(closeSpy).toHaveBeenCalled();
-      expect(shutdownSpy).toHaveBeenCalled();
+      expect(closeSpy).toHaveBeenCalledTimes(1);
+      expect(shutdownSpy).toHaveBeenCalledTimes(1);
 
-      // (c) Abort during waitForBridgeTarget skips startForward and runs teardown.
+      // (c) Abort during waitForBridgeTarget skips connectPeer/startForward and runs teardown.
+      closeSpy.mockClear();
+      shutdownSpy.mockClear();
+      connectPeerSpy.mockClear();
       const ac3 = new AbortController();
       connectSpy.mockResolvedValueOnce(undefined);
       startSpy.mockResolvedValueOnce(undefined as never);
@@ -2074,7 +2400,10 @@ describe('DataS3Controller + DataS3Service + s3ObjectStreamBody', () => {
         factory.open({ ...baseInput, signal: ac3.signal }),
       ).rejects.toBeInstanceOf(ServiceUnavailableException);
       expect(startSpy).toHaveBeenCalledTimes(1);
+      expect(connectPeerSpy).not.toHaveBeenCalled();
       expect(startForwardSpy).not.toHaveBeenCalled();
+      expect(closeSpy).toHaveBeenCalledTimes(1);
+      expect(shutdownSpy).toHaveBeenCalledTimes(1);
     } finally {
       connectSpy.mockRestore();
       startSpy.mockRestore();

@@ -311,22 +311,23 @@ function extractAllBlocks(xml: string, tag: string): string[] {
   return out;
 }
 
-function assertXmlBounded(xml: string): void {
-  if (Buffer.byteLength(xml, 'utf8') > MAX_XML_PARSE_BYTES) {
-    throw new Error('S3 XML response exceeds maximum allowed size.');
-  }
+function extractFirstBlock(xml: string, tag: string): string | undefined {
+  const re = new RegExp(`<${tag}(?:\\s[^>]*)?>([\\s\\S]*?)</${tag}>`);
+  return re.exec(xml)?.[1];
 }
 
 function requireXmlWrapper(xml: string, tag: string): string {
-  assertXmlBounded(xml);
-  if (extractAllBlocks(xml, 'Error').length > 0) {
+  if (Buffer.byteLength(xml, 'utf8') > MAX_XML_PARSE_BYTES) {
+    throw new Error('S3 XML response exceeds maximum allowed size.');
+  }
+  if (extractFirstBlock(xml, 'Error') !== undefined) {
     const err = parseS3ErrorXml(xml);
     const detail =
       [err.code, err.message].filter(Boolean).join(': ') ||
       `S3 ${tag} returned an Error XML body.`;
     throw new Error(detail);
   }
-  const block = extractAllBlocks(xml, tag)[0];
+  const block = extractFirstBlock(xml, tag);
   if (block === undefined) {
     throw new Error(`${tag} XML is missing wrapper element.`);
   }
@@ -397,8 +398,8 @@ export function parseS3ErrorXml(xml: string): S3ErrorDetails {
   if (!xml || Buffer.byteLength(xml, 'utf8') > 256 * 1024) {
     return { code: null, message: null, requestId: null };
   }
-  const errorBlock = extractAllBlocks(xml, 'Error')[0];
-  if (!errorBlock) {
+  const errorBlock = extractFirstBlock(xml, 'Error');
+  if (errorBlock === undefined) {
     return { code: null, message: null, requestId: null };
   }
   return {
