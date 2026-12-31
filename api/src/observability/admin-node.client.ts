@@ -55,6 +55,7 @@ import {
   type ListFreezeEgressesResponse,
   type ListJITGrantsResponse,
   type ListMiragesResponse,
+  type ListPeersResponse,
   type ListPolicyRulesResponse,
   type ListQuarantinesResponse,
   type ListRateLimitsResponse,
@@ -197,6 +198,17 @@ export class AdminNodeClient {
           opts,
           cb,
         ),
+    );
+  }
+
+  /**
+   * Every peer this node knows about. Needs no power.
+   */
+  listPeers(
+    timeoutMs = this.config.callTimeoutMs,
+  ): Promise<ListPeersResponse> {
+    return unary<ListPeersResponse>(timeoutMs, (md, opts, cb) =>
+      this.node.listPeers({}, md, opts, cb),
     );
   }
 

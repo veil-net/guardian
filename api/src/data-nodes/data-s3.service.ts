@@ -1,3 +1,4 @@
+import { status as grpcStatus } from '@grpc/grpc-js';
 import {
   BadGatewayException,
   BadRequestException,
@@ -76,6 +77,8 @@ export const S3_SESSION_IDLE_MS = 15 * 60_000;
 export const S3_SWEEP_INTERVAL_MS = 60_000;
 export const S3_BRIDGE_DEFAULT_PORT = 9000;
 export const S3_BRIDGE_CRED_MINUTES = 15;
+export const S3_BRIDGE_READY_TIMEOUT_MS = 10_000;
+const S3_BRIDGE_POLL_DELAYS_MS = [150, 300, 500] as const;
 export const S3_CONTROL_TIMEOUT_MS = 30_000;
 const S3_MAX_CONTROL_BODY_BYTES = 16 * 1024 * 1024;
 const MAX_BRIDGE_TAINTS = 16;
@@ -374,6 +377,106 @@ function parseForwardListenAddr(listenAddr: string): {
   return { host, port };
 }
 
+export interface BridgeReadyClient {
+  listPeers(timeoutMs?: number): Promise<{ peers: { id: string }[] }>;
+  connectPeer(peer: string, timeoutMs: number): Promise<unknown>;
+}
+
+const PERMANENT_CONNECT_CODES = new Set<number>([
+  grpcStatus.INVALID_ARGUMENT,
+  grpcStatus.PERMISSION_DENIED,
+  grpcStatus.UNIMPLEMENTED,
+  grpcStatus.UNAUTHENTICATED,
+]);
+
+function isPermanentConnectError(err: unknown): boolean {
+  if (!err || typeof err !== 'object' || !('code' in err)) return false;
+  const code = (err as { code?: unknown }).code;
+  return typeof code === 'number' && PERMANENT_CONNECT_CODES.has(code);
+}
+
+/**
+ * Waits for the ephemeral S3 bridge's anchor to discover and connect to the
+ * target storage node before opening a loopback forwarder. Right after
+ * `Lifecycle.Start`, bootstrap takes ~0.3–1.5s, so an immediate `connectPeer`
+ * fails with `NOT_FOUND: unknown peer` and the first S3 HTTP request dies with
+ * `network is unreachable` (502).
+ *
+ * Returns `true` when `connectPeer` succeeds, or `false` on timeout or a
+ * permanent gRPC error (logging a warning so callers still degrade cleanly).
+ */
+export async function waitForBridgeTarget(
+  client: BridgeReadyClient,
+  targetAnchorId: string,
+  opts?: {
+    timeoutMs?: number;
+    delaysMs?: readonly number[];
+    sleep?: (ms: number) => Promise<void>;
+    now?: () => number;
+    logger?: Pick<Logger, 'debug' | 'warn'>;
+  },
+): Promise<boolean> {
+  const timeoutMs = opts?.timeoutMs ?? S3_BRIDGE_READY_TIMEOUT_MS;
+  const delays = opts?.delaysMs ?? S3_BRIDGE_POLL_DELAYS_MS;
+  const sleep =
+    opts?.sleep ?? ((ms: number) => new Promise((r) => setTimeout(r, ms)));
+  const now = opts?.now ?? (() => Date.now());
+  const deadline = now() + timeoutMs;
+  let attempt = 0;
+  let lastError: string | null = null;
+
+  while (now() < deadline) {
+    const remaining = deadline - now();
+    const callTimeout = Math.max(1, Math.min(5_000, remaining));
+    let known = false;
+    let listFailed = false;
+    try {
+      const res = await client.listPeers(callTimeout);
+      known = res.peers.some((p) => p.id === targetAnchorId);
+    } catch (err) {
+      listFailed = true;
+      lastError = err instanceof Error ? err.message : String(err);
+      opts?.logger?.debug(
+        `bridge listPeers(${targetAnchorId.slice(0, 16)}…) failed: ${lastError}`,
+      );
+    }
+
+    if (known || listFailed || attempt === 0) {
+      const connectRemaining = deadline - now();
+      if (connectRemaining <= 0) break;
+      try {
+        await client.connectPeer(
+          targetAnchorId,
+          Math.max(1, Math.min(5_000, connectRemaining)),
+        );
+        return true;
+      } catch (err) {
+        lastError = err instanceof Error ? err.message : String(err);
+        if (isPermanentConnectError(err)) {
+          opts?.logger?.warn(
+            `S3 bridge connectPeer(${targetAnchorId.slice(0, 16)}…) failed permanently: ${lastError}`,
+          );
+          return false;
+        }
+        opts?.logger?.debug(
+          `bridge connectPeer(${targetAnchorId.slice(0, 16)}…) retrying: ${lastError}`,
+        );
+      }
+    }
+
+    const leftAfter = deadline - now();
+    if (leftAfter <= 0) break;
+    const delay = delays[Math.min(attempt, delays.length - 1)];
+    attempt += 1;
+    await sleep(Math.min(delay, leftAfter));
+  }
+
+  opts?.logger?.warn(
+    `S3 bridge target ${targetAnchorId.slice(0, 16)}… was not ready within ${timeoutMs}ms${lastError ? `: ${lastError}` : ''}`,
+  );
+  return false;
+}
+
 /**
  * Default production bridge factory: spawns a short-lived userspace `anchord`
  * (`-allow-credentials=false`, `-allow-observability=false`, socket under
@@ -476,11 +579,7 @@ export function createDefaultS3BridgeFactory(deps: {
           }),
         );
 
-        await client.connectPeer(input.anchorId, 5_000).catch((err) => {
-          logger.debug(
-            `best-effort connectPeer(${input.anchorId.slice(0, 16)}…) failed: ${err instanceof Error ? err.message : String(err)}`,
-          );
-        });
+        await waitForBridgeTarget(client, input.anchorId, { logger });
 
         const forward = await client.startForward(
           '127.0.0.1:0',
@@ -1395,7 +1494,7 @@ export class DataS3Service implements OnModuleInit, OnApplicationShutdown {
   private async sendBuffered(
     session: ActiveSession,
     input: {
-      method: 'GET' | 'HEAD' | 'PUT' | 'DELETE';
+      method: 'GET' | 'HEAD' | 'PUT' | 'POST' | 'DELETE';
       path: string;
       query?: Record<string, string | undefined>;
       body?: Buffer;
@@ -1406,15 +1505,18 @@ export class DataS3Service implements OnModuleInit, OnApplicationShutdown {
     body: Buffer;
   }> {
     const host = `${session.bridge.localHost}:${session.bridge.localPort}`;
+    const headers: Record<string, string> | undefined = input.body
+      ? { 'content-length': String(input.body.length) }
+      : input.method === 'PUT' || input.method === 'POST'
+        ? { 'content-length': '0' }
+        : undefined;
     const signed = signS3Request({
       method: input.method,
       host,
       path: input.path,
       query: input.query,
       body: input.body,
-      headers: input.body
-        ? { 'content-length': String(input.body.length) }
-        : undefined,
+      headers,
       accessKeyId: session.accessKeyId,
       secretAccessKey: session.secretAccessKey,
     });

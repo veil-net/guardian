@@ -49,6 +49,7 @@ import {
   MAX_S3_SESSIONS,
   S3_CONTROL_TIMEOUT_MS,
   S3_SESSION_IDLE_MS,
+  waitForBridgeTarget,
   type S3BridgeFactory,
 } from './data-s3.service';
 
@@ -830,6 +831,14 @@ describe('DataS3Controller + DataS3Service + s3ObjectStreamBody', () => {
       .set('Authorization', 'Bearer admin')
       .send({ name: 'reports' })
       .expect(201);
+
+    const createReq = mockS3.requests.find(
+      (r) => r.method === 'PUT' && r.url === '/reports',
+    );
+    expect(createReq?.headers['content-length']).toBe('0');
+    expect(String(createReq?.headers.authorization ?? '')).toContain(
+      'content-length',
+    );
 
     // >250KB JSON payload bypasses Express 100KB JSON body parser
     const bigJson = JSON.stringify({ payload: 'x'.repeat(280_000) });
@@ -2483,5 +2492,133 @@ describe('DataS3Controller + DataS3Service + s3ObjectStreamBody', () => {
       fromSpy.mockRestore();
       nowSpy.mockRestore();
     }
+  });
+});
+
+describe('waitForBridgeTarget', () => {
+  it('retries through NOT_FOUND / unknown peer until target appears and connectPeer succeeds', async () => {
+    let t = 1_000;
+    const sleeps: number[] = [];
+    let listCalls = 0;
+    let connectCalls = 0;
+    const ready = await waitForBridgeTarget(
+      {
+        listPeers: () => {
+          listCalls += 1;
+          return Promise.resolve({
+            peers: listCalls >= 3 ? [{ id: ANCHOR_ID }] : [],
+          });
+        },
+        connectPeer: () => {
+          connectCalls += 1;
+          if (connectCalls === 1) {
+            return Promise.reject(
+              Object.assign(new Error('5 NOT_FOUND: unknown peer'), {
+                code: 5,
+              }),
+            );
+          }
+          return Promise.resolve({ direct: true });
+        },
+      },
+      ANCHOR_ID,
+      {
+        timeoutMs: 5_000,
+        now: () => t,
+        sleep: (ms) => {
+          sleeps.push(ms);
+          t += ms;
+          return Promise.resolve();
+        },
+      },
+    );
+    expect(ready).toBe(true);
+    expect(listCalls).toBe(3);
+    expect(connectCalls).toBe(2);
+    expect(sleeps).toEqual([150, 300]);
+  });
+
+  it('aborts immediately on permanent gRPC errors without sleeping', async () => {
+    const warn = jest.fn();
+    const sleep = jest.fn(() => Promise.resolve());
+    const ready = await waitForBridgeTarget(
+      {
+        listPeers: () => Promise.resolve({ peers: [{ id: ANCHOR_ID }] }),
+        connectPeer: () =>
+          Promise.reject(
+            Object.assign(new Error('7 PERMISSION_DENIED'), { code: 7 }),
+          ),
+      },
+      ANCHOR_ID,
+      {
+        timeoutMs: 5_000,
+        sleep,
+        logger: { debug: jest.fn(), warn },
+      },
+    );
+    expect(ready).toBe(false);
+    expect(sleep).not.toHaveBeenCalled();
+    expect(warn).toHaveBeenCalledTimes(1);
+  });
+
+  it('returns false and logs a warning when target never becomes ready before timeout', async () => {
+    let t = 0;
+    const warn = jest.fn();
+    const sleeps: number[] = [];
+    const ready = await waitForBridgeTarget(
+      {
+        listPeers: () => Promise.resolve({ peers: [] }),
+        connectPeer: () =>
+          Promise.reject(
+            Object.assign(new Error('5 NOT_FOUND: unknown peer'), { code: 5 }),
+          ),
+      },
+      ANCHOR_ID,
+      {
+        timeoutMs: 1_000,
+        now: () => t,
+        sleep: (ms) => {
+          sleeps.push(ms);
+          t += ms;
+          return Promise.resolve();
+        },
+        logger: { debug: jest.fn(), warn },
+      },
+    );
+    expect(ready).toBe(false);
+    expect(sleeps).toEqual([150, 300, 500, 50]);
+    expect(warn).toHaveBeenCalledWith(
+      expect.stringContaining('was not ready within 1000ms'),
+    );
+  });
+
+  it('falls back to connectPeer when listPeers fails', async () => {
+    let t = 0;
+    let connectCalls = 0;
+    const ready = await waitForBridgeTarget(
+      {
+        listPeers: () => Promise.reject(new Error('12 UNIMPLEMENTED')),
+        connectPeer: () => {
+          connectCalls += 1;
+          if (connectCalls < 2) {
+            return Promise.reject(
+              Object.assign(new Error('14 UNAVAILABLE'), { code: 14 }),
+            );
+          }
+          return Promise.resolve({ direct: false });
+        },
+      },
+      ANCHOR_ID,
+      {
+        timeoutMs: 2_000,
+        now: () => t,
+        sleep: (ms) => {
+          t += ms;
+          return Promise.resolve();
+        },
+      },
+    );
+    expect(ready).toBe(true);
+    expect(connectCalls).toBe(2);
   });
 });

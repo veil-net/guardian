@@ -1007,7 +1007,7 @@ describe('AdminNodeClient against real anchord', () => {
 });
 
 describe('AdminNodeClient list* timeout overrides', () => {
-  it('forwards explicit timeoutMs over callTimeoutMs on all six list* methods', async () => {
+  it('forwards explicit timeoutMs over callTimeoutMs on all seven list* methods', async () => {
     const nowSpy = jest.spyOn(Date, 'now').mockReturnValue(1_000_000);
     try {
       const seen: { method: string; deadline?: unknown }[] = [];
@@ -1034,6 +1034,7 @@ describe('AdminNodeClient list* timeout overrides', () => {
         listFreezeEgresses: makeStub('listFreezeEgresses'),
         listRedirects: makeStub('listRedirects'),
         listDnsPolicies: makeStub('listDnsPolicies'),
+        listPeers: makeStub('listPeers'),
       };
 
       const methods = [
@@ -1043,6 +1044,7 @@ describe('AdminNodeClient list* timeout overrides', () => {
         'listFreezeEgresses',
         'listRedirects',
         'listDnsPolicies',
+        'listPeers',
       ] as const;
 
       for (const method of methods) {
