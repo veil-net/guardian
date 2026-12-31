@@ -2531,7 +2531,9 @@ function createFixtureBackend({ fresh = false }: FixtureStart = {}): FixtureBack
             const record = isObj ? (body as Record<string, unknown>) : {}
             if (isObj) {
               for (const k of Object.keys(record)) {
-                if (k !== "name") errs.push(`property ${k} should not exist`)
+                if (k !== "name" && k !== "__proto__" && k !== "prototype" && k !== "constructor") {
+                  errs.push(`property ${k} should not exist`)
+                }
               }
             }
             const nameVal = record.name

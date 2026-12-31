@@ -1253,6 +1253,22 @@ test("fixture storage hints, S3 sessions, and data audit CSV match API parity", 
   const badPadBkt = api("POST", `/realms/office/data/s3/sessions/${s1.body.sessionId}/buckets`, { name: "  valid-bkt  " }, ADMIN)
   expect(badPadBkt.status).toBe(400)
   expect(badPadBkt.body.message).toBe("Bucket name must use lowercase ASCII letters, digits, hyphens, or dots, starting and ending with a letter or digit.")
+  const protoOk = api(
+    "POST",
+    `/realms/office/data/s3/sessions/${s1.body.sessionId}/buckets`,
+    JSON.parse('{"name":"proto-bkt","__proto__":{"a":1},"constructor":1,"prototype":1}') as Record<string, unknown>,
+    ADMIN,
+  )
+  expect(protoOk.status).toBe(201)
+  expect(api("DELETE", `/realms/office/data/s3/sessions/${s1.body.sessionId}/buckets/proto-bkt`, undefined, ADMIN).status).toBe(200)
+  const protoOnly = api(
+    "POST",
+    `/realms/office/data/s3/sessions/${s1.body.sessionId}/buckets`,
+    JSON.parse('{"__proto__":{"name":"ok"}}') as Record<string, unknown>,
+    ADMIN,
+  )
+  expect(protoOnly.status).toBe(400)
+  expect(protoOnly.body.message).toBe("name must be longer than or equal to 1 characters; name must be a string")
   const createdBkt = api("POST", `/realms/office/data/s3/sessions/${s1.body.sessionId}/buckets`, { name: "valid-bkt" }, ADMIN)
   expect(createdBkt.status).toBe(201)
   expect(createdBkt.body).toEqual({ name: "valid-bkt", created: true })
