@@ -1014,6 +1014,11 @@ test("wizards recover from partial register failure, preserve custom ACL rate li
   await page.getByRole("button", { name: /^Open classified-intel\b/ }).click()
   const sheet = page.locator("[data-slot=sheet-content]")
   await sheet.getByRole("tab", { name: "Access policy" }).click()
+  await expect(sheet.locator(".font-mono.font-medium")).toHaveText([
+    "deny-delete-all",
+    "allow-ops-taint-write",
+    "allow-office-read",
+  ])
   await sheet.getByRole("button", { name: "Edit policy" }).click()
   const pol = dialog(page, /Access policy for classified-intel/)
   await pol.getByRole("button", { name: "Next" }).click()
@@ -2557,7 +2562,22 @@ test("S3ExplorerPanel shows empty state for zero physical buckets and avoids 100
   })
   await page.goto("/data/buckets?realm=office&tab=explorer")
   await expect(page.getByText("No buckets on this node")).toBeVisible()
+  await expect(page.getByText("Bucket sync bar")).toBeVisible()
   await expect(page.getByText("Loading S3 objects")).toHaveCount(0)
+
+  // When both physical and registered buckets are 0, Bucket sync bar is hidden and empty state does not mention it.
+  await page.route("**/api/guardian/realms/office/data/buckets", async (route) => {
+    if (route.request().method() === "GET") {
+      return route.fulfill({ json: [] })
+    }
+    return route.continue()
+  })
+  await page.goto("/data/buckets?realm=office&tab=explorer")
+  await expect(page.getByText("No buckets on this node")).toBeVisible()
+  await expect(page.getByText("Register a bucket to start storing objects on this node.")).toBeVisible()
+  await expect(page.getByText("Bucket sync:")).toHaveCount(0)
+  await expect(page.getByText("Bucket sync bar")).toHaveCount(0)
+  await page.unroute("**/api/guardian/realms/office/data/buckets")
 
   // Now return one physical bucket and hold a 0-byte PUT open to verify button reads "Uploading…" (not "100%").
   let releasePut!: () => void

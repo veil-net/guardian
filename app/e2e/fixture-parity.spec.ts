@@ -1159,17 +1159,76 @@ test("fixture storage hints, S3 sessions, and data audit CSV match API parity", 
   expect(api("DELETE", `/realms/office/data/s3/sessions/${s1.body.sessionId}/buckets/ops-backups/uploads/up%2Fbad`, undefined, ADMIN, "key=mp/test.bin").status).toBe(400)
   expect(api("POST", `/realms/office/data/s3/sessions/${s1.body.sessionId}/buckets/ops-backups/uploads/${upId}/complete`, { parts: [mpPart.body, mpPart2.body] }, ADMIN, "key=mp/test.bin").status).toBe(200)
   // Non-multipart bucket/object handlers validate bucket names and object keys (400 matching live API).
-  for (const [m, p, b, q] of [
-    ["POST", `/realms/office/data/s3/sessions/${s1.body.sessionId}/buckets`, { name: "INVALID" }, ""],
-    ["DELETE", `/realms/office/data/s3/sessions/${s1.body.sessionId}/buckets/bad%2Fbucket`, undefined, ""],
-    ["GET", `/realms/office/data/s3/sessions/${s1.body.sessionId}/buckets/bad%2Fbucket/objects`, undefined, ""],
-    ["GET", `/realms/office/data/s3/sessions/${s1.body.sessionId}/buckets/ops-backups/object/head`, undefined, "key="],
-    ["PUT", `/realms/office/data/s3/sessions/${s1.body.sessionId}/buckets/ops-backups/object`, { size: 1 }, "key=/bad"],
-    ["DELETE", `/realms/office/data/s3/sessions/${s1.body.sessionId}/buckets/ops-backups/object`, undefined, "key=../bad"],
+  for (const [m, p, b, q, expectedMsg] of [
+    [
+      "POST",
+      `/realms/office/data/s3/sessions/${s1.body.sessionId}/buckets`,
+      { name: "INVALID" },
+      "",
+      "Use lowercase ASCII letters, digits, hyphens, or dots, starting and ending with a letter or digit.",
+    ],
+    [
+      "DELETE",
+      `/realms/office/data/s3/sessions/${s1.body.sessionId}/buckets/bad%2Fbucket`,
+      undefined,
+      "",
+      "Use lowercase ASCII letters, digits, hyphens, or dots, starting and ending with a letter or digit.",
+    ],
+    [
+      "GET",
+      `/realms/office/data/s3/sessions/${s1.body.sessionId}/buckets/bad%2Fbucket/objects`,
+      undefined,
+      "",
+      "Use lowercase ASCII letters, digits, hyphens, or dots, starting and ending with a letter or digit.",
+    ],
+    [
+      "GET",
+      `/realms/office/data/s3/sessions/${s1.body.sessionId}/buckets/ops-backups/object/head`,
+      undefined,
+      "key=",
+      "key must not be empty.",
+    ],
+    [
+      "PUT",
+      `/realms/office/data/s3/sessions/${s1.body.sessionId}/buckets/ops-backups/object`,
+      { size: 1 },
+      "key=/bad",
+      'Key prefix must not start with "/".',
+    ],
+    [
+      "DELETE",
+      `/realms/office/data/s3/sessions/${s1.body.sessionId}/buckets/ops-backups/object`,
+      undefined,
+      "key=../bad",
+      'Key prefix must not contain ".." segments.',
+    ],
   ] as const) {
     const badTarget = api(m, p, b, ADMIN, q)
     expect(badTarget.status, `${m} ${p}?${q}`).toBe(400)
+    expect(badTarget.body.message, `${m} ${p}?${q}`).toBe(expectedMsg)
   }
+  // POST .../buckets parity: non-string and whitespace-padded names return 400; valid name returns 201.
+  const badNumBkt = api("POST", `/realms/office/data/s3/sessions/${s1.body.sessionId}/buckets`, { name: 123 }, ADMIN)
+  expect(badNumBkt.status).toBe(400)
+  expect(badNumBkt.body.message).toBe("Bucket name must be 1 to 63 characters.")
+  const badPadBkt = api("POST", `/realms/office/data/s3/sessions/${s1.body.sessionId}/buckets`, { name: "  valid-bkt  " }, ADMIN)
+  expect(badPadBkt.status).toBe(400)
+  expect(badPadBkt.body.message).toBe("Use lowercase ASCII letters, digits, hyphens, or dots, starting and ending with a letter or digit.")
+  const createdBkt = api("POST", `/realms/office/data/s3/sessions/${s1.body.sessionId}/buckets`, { name: "valid-bkt" }, ADMIN)
+  expect(createdBkt.status).toBe(201)
+  expect(createdBkt.body).toEqual({ name: "valid-bkt", created: true })
+  // Positive live controls for object PUT, LIST, HEAD, DELETE, and bucket DELETE on valid-bkt.
+  const putOk = api("PUT", `/realms/office/data/s3/sessions/${s1.body.sessionId}/buckets/valid-bkt/object`, { size: 4 }, ADMIN, "key=ok.txt")
+  expect(putOk.status).toBe(200)
+  const listOk = api("GET", `/realms/office/data/s3/sessions/${s1.body.sessionId}/buckets/valid-bkt/objects`, undefined, ADMIN)
+  expect(listOk.status).toBe(200)
+  expect((listOk.body.contents as Array<{ key: string }>).map((o) => o.key)).toContain("ok.txt")
+  const headOk = api("GET", `/realms/office/data/s3/sessions/${s1.body.sessionId}/buckets/valid-bkt/object/head`, undefined, ADMIN, "key=ok.txt")
+  expect(headOk.status).toBe(200)
+  const delObjOk = api("DELETE", `/realms/office/data/s3/sessions/${s1.body.sessionId}/buckets/valid-bkt/object`, undefined, ADMIN, "key=ok.txt")
+  expect(delObjOk.status).toBe(200)
+  const delBktOk = api("DELETE", `/realms/office/data/s3/sessions/${s1.body.sessionId}/buckets/valid-bkt`, undefined, ADMIN)
+  expect(delBktOk.status).toBe(200)
   // Malformed percent-encoding on sessionId, bucket, and uploadId returns 400 (never uncaught URIError).
   for (const badPath of [
     `/realms/office/data/s3/sessions/s%E0%A4%A/buckets`,

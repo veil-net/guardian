@@ -2524,8 +2524,9 @@ function createFixtureBackend({ fresh = false }: FixtureStart = {}): FixtureBack
             return s3Api.listBuckets(id, sessionId)
           }
           if (parts[6] === "buckets" && !parts[7] && method === "POST") {
-            const name = String(((body ?? {}) as Record<string, unknown>).name ?? "").trim()
-            return s3Api.createBucket(id, sessionId, name)
+            const rawName = ((body ?? {}) as Record<string, unknown>).name
+            const name = typeof rawName === "string" ? rawName : ""
+            return new Answer(201, s3Api.createBucket(id, sessionId, name))
           }
           if (parts[6] === "buckets" && parts[7]) {
             const bucket = decodePathSegment(parts[7])

@@ -626,7 +626,9 @@ export function S3ExplorerPanel({
                 </div>
               ) : physicalBuckets.length === 0 ? (
                 <EmptyState title="No buckets on this node">
-                  Create a bucket from the Bucket sync bar above or register a bucket to start storing objects.
+                  {missingOnNode.length > 0
+                    ? "Create a bucket from the Bucket sync bar above or register a bucket to start storing objects."
+                    : "Register a bucket to start storing objects on this node."}
                 </EmptyState>
               ) : objectsQuery.isPending ? (
                 <div className="p-6">
