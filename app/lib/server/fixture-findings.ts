@@ -999,9 +999,16 @@ function oneOf(body: Record<string, unknown>, name: string, allowed: readonly st
     throw new FixtureRefusal(400, `${name} must be one of the following values: ${allowed.join(", ")}`)
 }
 
+/** True for prototype keys stripped by NestJS `ValidationPipe` (`stripProtoKeys` + `class-transformer`). */
+export function isIgnoredByValidationPipe(key: string): boolean {
+  if (key === "__proto__" || key === "prototype" || key === "constructor") return true
+  const desc = Object.getOwnPropertyDescriptor(Object.prototype, key)
+  return Boolean(desc && !desc.set)
+}
+
 /** A body holds only the DTO's own fields (`requestPipe()`'s `forbidNonWhitelisted`). */
 function onlyKnown(body: Record<string, unknown>, known: readonly string[]) {
-  const stray = Object.keys(body).find((k) => !known.includes(k))
+  const stray = Object.keys(body).find((k) => !known.includes(k) && !isIgnoredByValidationPipe(k))
   if (stray !== undefined) throw new FixtureRefusal(400, `property ${stray} should not exist`)
 }
 

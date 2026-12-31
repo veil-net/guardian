@@ -1256,7 +1256,7 @@ test("fixture storage hints, S3 sessions, and data audit CSV match API parity", 
   const protoOk = api(
     "POST",
     `/realms/office/data/s3/sessions/${s1.body.sessionId}/buckets`,
-    JSON.parse('{"name":"proto-bkt","__proto__":{"a":1},"constructor":1,"prototype":1}') as Record<string, unknown>,
+    JSON.parse('{"name":"proto-bkt","__proto__":{"a":1},"constructor":1,"prototype":1,"toString":1,"hasOwnProperty":1}') as Record<string, unknown>,
     ADMIN,
   )
   expect(protoOk.status).toBe(201)
