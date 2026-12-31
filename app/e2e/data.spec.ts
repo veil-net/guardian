@@ -2624,7 +2624,7 @@ test("S3ExplorerPanel shows empty state for zero physical buckets and avoids 100
     }
     if (route.request().method() === "POST") {
       const body = route.request().postDataJSON() as { name: string }
-      physicalList = [{ name: body.name, creationDate: "2026-12-01T00:00:00.000Z", registered: true, bucketId: "b-new" }]
+      physicalList = [{ name: body.name, creationDate: "2026-12-01T00:00:00.000Z", registered: true, bucketId: "b-new-1" }]
       return route.fulfill({ status: 201, json: { name: body.name, created: true } })
     }
     return route.continue()

@@ -2543,10 +2543,12 @@ function createFixtureBackend({ fresh = false }: FixtureStart = {}): FixtureBack
               else if (len > 63) errs.push("name must be shorter than or equal to 63 characters")
             } else {
               const rawLen = nameVal ? (nameVal as { length?: unknown }).length : undefined
-              const numLen =
-                typeof rawLen === "symbol" || (rawLen && typeof rawLen === "object" && !Array.isArray(rawLen))
-                  ? Number.NaN
-                  : Number(rawLen)
+              let numLen = Number.NaN
+              try {
+                numLen = Number(rawLen)
+              } catch {
+                numLen = Number.NaN
+              }
               if (!nameVal || numLen < 1) {
                 errs.push("name must be longer than or equal to 1 characters")
               } else if (numLen > 63) {
