@@ -73,7 +73,7 @@ import {
   parseInitiateMultipartUploadXml,
   parseListBucketsXml,
   parseListObjectsV2Xml,
-  parseS3ErrorXml,
+  parseS3ErrorBody,
   signS3Request,
   UNSIGNED_PAYLOAD,
   type S3BucketSummary,
@@ -900,7 +900,7 @@ export class DataS3Service implements OnModuleInit, OnApplicationShutdown {
           }).then(
             (res) => {
               if (res.status < 400) return;
-              const err = parseS3ErrorXml(res.body.toString('utf8'));
+              const err = parseS3ErrorBody(res.body);
               if (res.status === 404 && err.code === 'NoSuchUpload') return;
               const detail = [err.code, err.message].filter(Boolean).join(': ');
               this.logger.warn(
@@ -1244,7 +1244,7 @@ export class DataS3Service implements OnModuleInit, OnApplicationShutdown {
       path: '/',
     });
     if (res.status >= 400) {
-      throw this.toHttpError(res.status, res.body.toString('utf8'));
+      throw this.toHttpError(res.status, res.body);
     }
     let remote: S3BucketSummary[];
     try {
@@ -1283,7 +1283,7 @@ export class DataS3Service implements OnModuleInit, OnApplicationShutdown {
       path: `/${bucket}`,
     });
     if (res.status >= 400) {
-      throw this.toHttpError(res.status, res.body.toString('utf8'));
+      throw this.toHttpError(res.status, res.body);
     }
     return { name: bucket, created: true };
   }
@@ -1302,7 +1302,7 @@ export class DataS3Service implements OnModuleInit, OnApplicationShutdown {
       path: `/${bucket}`,
     });
     if (res.status >= 400) {
-      throw this.toHttpError(res.status, res.body.toString('utf8'));
+      throw this.toHttpError(res.status, res.body);
     }
     return { name: bucket, deleted: true };
   }
@@ -1339,7 +1339,7 @@ export class DataS3Service implements OnModuleInit, OnApplicationShutdown {
       },
     });
     if (res.status >= 400) {
-      throw this.toHttpError(res.status, res.body.toString('utf8'));
+      throw this.toHttpError(res.status, res.body);
     }
     try {
       return parseListObjectsV2Xml(res.body.toString('utf8'));
@@ -1411,7 +1411,7 @@ export class DataS3Service implements OnModuleInit, OnApplicationShutdown {
       path: `/${bucket}/${key}`,
     });
     if (res.status >= 400) {
-      throw this.toHttpError(res.status, res.body.toString('utf8'));
+      throw this.toHttpError(res.status, res.body);
     }
     return { bucket, key, deleted: true };
   }
@@ -1532,7 +1532,7 @@ export class DataS3Service implements OnModuleInit, OnApplicationShutdown {
           if (status >= 400) {
             void readBounded(upRes, 256 * 1024).then(
               (buf) =>
-                settleReject(this.toHttpError(status, buf.toString('utf8'))),
+                settleReject(this.toHttpError(status, buf)),
               settleReject,
             );
             return;
@@ -1667,9 +1667,10 @@ export class DataS3Service implements OnModuleInit, OnApplicationShutdown {
         path: `/${bucket}/${key}`,
         query: { uploads: '' },
         headers,
+        signal: this.shutdownController.signal,
       });
       if (res.status >= 400) {
-        throw this.toHttpError(res.status, res.body.toString('utf8'));
+        throw this.toHttpError(res.status, res.body);
       }
       let parsed;
       try {
@@ -1761,17 +1762,17 @@ export class DataS3Service implements OnModuleInit, OnApplicationShutdown {
         query: { uploadId },
         headers: { 'content-type': 'application/xml' },
         body: xmlBody,
+        signal: this.shutdownController.signal,
       });
       if (res.status >= 400) {
-        const bodyText = res.body.toString('utf8');
-        const err = parseS3ErrorXml(bodyText);
-        if (res.status === 404 && err.code === 'NoSuchUpload') {
-          const tracked = session.activeUploads.get(uploadId);
-          if (tracked && tracked.bucket === bucket && tracked.key === key) {
-            session.activeUploads.delete(uploadId);
-          }
-        }
-        throw mapS3HttpError(res.status, err.code, err.message);
+        this.throwUploadHttpError(
+          session,
+          res.status,
+          res.body,
+          bucket,
+          key,
+          uploadId,
+        );
       }
       let parsed;
       try {
@@ -1810,24 +1811,32 @@ export class DataS3Service implements OnModuleInit, OnApplicationShutdown {
     const uErr = validateUploadId(uploadId);
     if (uErr) throw new BadRequestException(uErr);
     const session = this.requireSession(realmId, sessionId, user);
-    const res = await this.sendBuffered(session, {
-      method: 'DELETE',
-      path: `/${bucket}/${key}`,
-      query: { uploadId },
-    });
-    if (res.status >= 400) {
-      const bodyText = res.body.toString('utf8');
-      const err = parseS3ErrorXml(bodyText);
-      if (res.status === 404 && err.code === 'NoSuchUpload') {
-        const tracked = session.activeUploads.get(uploadId);
-        if (tracked && tracked.bucket === bucket && tracked.key === key) {
-          session.activeUploads.delete(uploadId);
-        }
+    const task = (async () => {
+      const res = await this.sendBuffered(session, {
+        method: 'DELETE',
+        path: `/${bucket}/${key}`,
+        query: { uploadId },
+        signal: this.shutdownController.signal,
+      });
+      if (res.status >= 400) {
+        this.throwUploadHttpError(
+          session,
+          res.status,
+          res.body,
+          bucket,
+          key,
+          uploadId,
+        );
       }
-      throw mapS3HttpError(res.status, err.code, err.message);
+      session.activeUploads.delete(uploadId);
+      return { bucket, key, uploadId, aborted: true as const };
+    })();
+    session.inflightUploadOps.add(task);
+    try {
+      return await task;
+    } finally {
+      session.inflightUploadOps.delete(task);
     }
-    session.activeUploads.delete(uploadId);
-    return { bucket, key, uploadId, aborted: true };
   }
 
   private async streamPutRequest(
@@ -1923,7 +1932,7 @@ export class DataS3Service implements OnModuleInit, OnApplicationShutdown {
             (buf) => {
               if (status >= 400) {
                 if (!upstream.destroyed) upstream.destroy();
-                settleReject(this.toHttpError(status, buf.toString('utf8')));
+                settleReject(this.toHttpError(status, buf));
                 return;
               }
               settleResolve({
@@ -2040,9 +2049,27 @@ export class DataS3Service implements OnModuleInit, OnApplicationShutdown {
     });
   }
 
-  private toHttpError(status: number, bodyText: string): HttpException {
-    const parsed = parseS3ErrorXml(bodyText);
+  private toHttpError(status: number, body: Buffer): HttpException {
+    const parsed = parseS3ErrorBody(body);
     return mapS3HttpError(status, parsed.code, parsed.message);
+  }
+
+  private throwUploadHttpError(
+    session: ActiveSession,
+    status: number,
+    body: Buffer,
+    bucket: string,
+    key: string,
+    uploadId: string,
+  ): never {
+    const err = parseS3ErrorBody(body);
+    if (status === 404 && err.code === 'NoSuchUpload') {
+      const tracked = session.activeUploads.get(uploadId);
+      if (tracked && tracked.bucket === bucket && tracked.key === key) {
+        session.activeUploads.delete(uploadId);
+      }
+    }
+    throw mapS3HttpError(status, err.code, err.message);
   }
 }
 

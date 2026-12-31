@@ -294,11 +294,16 @@ export function unescapeXml(value: string): string {
 }
 
 const MAX_XML_PARSE_BYTES = 16 * 1024 * 1024;
+export const MAX_S3_ERROR_XML_BYTES = 256 * 1024;
+
+function extractFirstBlock(xml: string, tag: string): string | undefined {
+  const re = new RegExp(`<${tag}(?:\\s[^>]*)?>([\\s\\S]*?)</${tag}>`);
+  return re.exec(xml)?.[1];
+}
 
 function extractTagText(block: string, tag: string): string | null {
-  const re = new RegExp(`<${tag}(?:\\s[^>]*)?>([\\s\\S]*?)</${tag}>`);
-  const m = re.exec(block);
-  return m ? unescapeXml(m[1]) : null;
+  const text = extractFirstBlock(block, tag);
+  return text !== undefined ? unescapeXml(text) : null;
 }
 
 function extractAllBlocks(xml: string, tag: string): string[] {
@@ -309,11 +314,6 @@ function extractAllBlocks(xml: string, tag: string): string[] {
     out.push(m[1]);
   }
   return out;
-}
-
-function extractFirstBlock(xml: string, tag: string): string | undefined {
-  const re = new RegExp(`<${tag}(?:\\s[^>]*)?>([\\s\\S]*?)</${tag}>`);
-  return re.exec(xml)?.[1];
 }
 
 function requireXmlWrapper(xml: string, tag: string): string {
@@ -395,7 +395,7 @@ export function parseListObjectsV2Xml(xml: string): S3ListObjectsResult {
 }
 
 export function parseS3ErrorXml(xml: string): S3ErrorDetails {
-  if (!xml || Buffer.byteLength(xml, 'utf8') > 256 * 1024) {
+  if (!xml || Buffer.byteLength(xml, 'utf8') > MAX_S3_ERROR_XML_BYTES) {
     return { code: null, message: null, requestId: null };
   }
   const errorBlock = extractFirstBlock(xml, 'Error');
@@ -407,6 +407,14 @@ export function parseS3ErrorXml(xml: string): S3ErrorDetails {
     message: extractTagText(errorBlock, 'Message'),
     requestId: extractTagText(errorBlock, 'RequestId'),
   };
+}
+
+/** Parses S3 `<Error>` XML from a response buffer without decoding bodies larger than `MAX_S3_ERROR_XML_BYTES`. */
+export function parseS3ErrorBody(body: Buffer): S3ErrorDetails {
+  if (body.length === 0 || body.length > MAX_S3_ERROR_XML_BYTES) {
+    return { code: null, message: null, requestId: null };
+  }
+  return parseS3ErrorXml(body.toString('utf8'));
 }
 
 export function parseInitiateMultipartUploadXml(

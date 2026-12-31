@@ -66,7 +66,7 @@ async function bootstrap() {
   // parser). Both verify Bearer presence before reading bytes.
   // Named `jsonParser`/`urlencodedParser` wrappers replace Nest's defaults
   // (preserving `rawBody: true` on all JSON/urlencoded routes except `PUT`
-  // object/part uploads and `POST .../complete`) because body-parser 2.x
+  // object/part uploads and JSON `POST .../complete`) because body-parser 2.x
   // (Express 5) ignores `req._body`.
   app.use(s3ObjectStreamBody());
 
