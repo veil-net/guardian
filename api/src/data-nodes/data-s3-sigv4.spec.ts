@@ -16,6 +16,7 @@ import {
   S3_DEFAULT_REGION,
   S3_SERVICE,
   signS3Request,
+  unescapeXml,
   UNSIGNED_PAYLOAD,
 } from './data-s3-sigv4';
 
@@ -281,16 +282,54 @@ describe('data-s3-sigv4', () => {
   it('bounds parseS3ErrorBody without decoding oversized or expanding buffers', () => {
     const empty = { code: null, message: null, requestId: null };
     expect(parseS3ErrorBody(Buffer.alloc(0))).toEqual(empty);
-    expect(
-      parseS3ErrorBody(
-        Buffer.from('<Error><Code>AccessDenied</Code><Message>no</Message></Error>'),
-      ),
-    ).toEqual({ code: 'AccessDenied', message: 'no', requestId: null });
-    expect(
-      parseS3ErrorBody(Buffer.alloc(MAX_S3_ERROR_XML_BYTES + 1, 0x61)),
-    ).toEqual(empty);
+    const errPrefix = Buffer.from('<Error><Code>AccessDenied</Code></Error>');
+    expect(parseS3ErrorBody(errPrefix)).toEqual({
+      code: 'AccessDenied',
+      message: null,
+      requestId: null,
+    });
+    const oversizedBuf = Buffer.alloc(MAX_S3_ERROR_XML_BYTES + 1, 0x61);
+    errPrefix.copy(oversizedBuf);
+    const origToString = Buffer.prototype.toString;
+    let oversizedDecodeCalls = 0;
+    const toStringSpy = jest
+      .spyOn(Buffer.prototype, 'toString')
+      .mockImplementation(function (
+        this: Buffer,
+        ...args: Parameters<Buffer['toString']>
+      ) {
+        if (this.length > MAX_S3_ERROR_XML_BYTES) oversizedDecodeCalls += 1;
+        return origToString.apply(this, args);
+      });
+    try {
+      expect(parseS3ErrorBody(oversizedBuf)).toEqual(empty);
+      expect(oversizedDecodeCalls).toBe(0);
+    } finally {
+      toStringSpy.mockRestore();
+    }
     // Invalid UTF-8 bytes under 256 KiB expand up to 3x into U+FFFD and are still skipped by parseS3ErrorXml.
-    expect(parseS3ErrorBody(Buffer.alloc(100 * 1024, 0xff))).toEqual(empty);
+    const expandingBuf = Buffer.alloc(100 * 1024, 0xff);
+    errPrefix.copy(expandingBuf);
+    expect(parseS3ErrorBody(expandingBuf)).toEqual(empty);
+  });
+
+  it('handles XML scanner tag boundaries, ASCII whitespace, unclosed attribute tags, and rejects lone surrogates', () => {
+    expect(
+      parseS3ErrorXml(
+        '<ErrorFoo>x</ErrorFoo><Error\tlang="en"><Code>Denied</Code></Error>',
+      ),
+    ).toEqual({ code: 'Denied', message: null, requestId: null });
+    expect(parseS3ErrorXml('<Error attr="1"')).toEqual({
+      code: null,
+      message: null,
+      requestId: null,
+    });
+    const list = parseListObjectsV2Xml(
+      '<ListBucketResult><Name>b</Name><ContentsExtra><Key>bad</Key></ContentsExtra><Contents\n><Key>ok</Key></Contents></ListBucketResult>',
+    );
+    expect(list.contents.map((c) => c.key)).toEqual(['ok']);
+    expect(unescapeXml('&#xD800;')).toBe('&#xD800;');
+    expect(unescapeXml('&#xDFFF;')).toBe('&#xDFFF;');
   });
 
   it('scans repeated unclosed XML tags in linear time (no ReDoS backtracking)', () => {

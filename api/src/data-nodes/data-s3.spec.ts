@@ -4123,14 +4123,17 @@ describe('DataS3Controller + DataS3Service + s3ObjectStreamBody', () => {
       }
     ).sessions;
 
-    // 1. Oversized HTTP 500 body skips UTF-8 decoding in parseS3ErrorBody and maps to 502 BadGatewayException ("S3 error 500").
+    // 1. Oversized HTTP 500 body is truncated to empty buffer in sendBuffered (preserving 502 "S3 error 500").
+    const bigErrBuf = Buffer.alloc(16 * 1024 * 1024, 0xff);
+    Buffer.from('<Error><Code>InternalError</Code></Error>').copy(bigErrBuf);
     const bigErrServer = http.createServer((req, res) => {
       req.resume();
       res.statusCode = 500;
       res.setHeader('Content-Type', 'application/xml');
-      res.end(Buffer.alloc(16 * 1024 * 1024, 0xff));
+      res.end(bigErrBuf);
     });
     await new Promise<void>((r) => bigErrServer.listen(0, '127.0.0.1', r));
+    const parseErrSpy = jest.spyOn(dataS3Sigv4, 'parseS3ErrorBody');
     const origBufToString = Buffer.prototype.toString;
     let oversizedDecodeCalls = 0;
     const toStringSpy = jest
@@ -4160,12 +4163,54 @@ describe('DataS3Controller + DataS3Service + s3ObjectStreamBody', () => {
         status: 502,
         message: expect.stringMatching(/S3 error 500/),
       });
+      expect(parseErrSpy).toHaveBeenCalledWith(Buffer.alloc(0));
       expect(oversizedDecodeCalls).toBe(0);
       await service.closeSession(REALM_ID, sBig.sessionId, ADMIN_USER);
     } finally {
       toStringSpy.mockRestore();
+      parseErrSpy.mockRestore();
       bigErrServer.closeAllConnections();
       await new Promise<void>((r) => bigErrServer.close(() => r()));
+    }
+
+    // 1b. getObjectStream preserves HTTP 403 when error body exceeds MAX_S3_ERROR_XML_BYTES.
+    const big403Server = http.createServer((req, res) => {
+      req.resume();
+      res.statusCode = 403;
+      res.setHeader('Content-Type', 'application/xml');
+      res.end(Buffer.alloc(dataS3Sigv4.MAX_S3_ERROR_XML_BYTES + 1, 0x61));
+    });
+    await new Promise<void>((r) => big403Server.listen(0, '127.0.0.1', r));
+    try {
+      const s403 = await service.createSession(
+        REALM_ID,
+        { nodeId: NODE_ID },
+        ADMIN_USER,
+        actor,
+      );
+      sessionsRef.get(s403.sessionId)!.bridge.localPort = (
+        big403Server.address() as AddressInfo
+      ).port;
+      const fakeRes = Object.assign(new PassThrough(), {
+        headersSent: false,
+        status: () => fakeRes,
+        setHeader: () => fakeRes,
+        removeHeader: () => undefined,
+      }) as unknown as Response;
+      await expect(
+        service.getObjectStream(
+          REALM_ID,
+          s403.sessionId,
+          'backups',
+          'secret.bin',
+          ADMIN_USER,
+          fakeRes,
+        ),
+      ).rejects.toMatchObject({ status: 403 });
+      await service.closeSession(REALM_ID, s403.sessionId, ADMIN_USER);
+    } finally {
+      big403Server.closeAllConnections();
+      await new Promise<void>((r) => big403Server.close(() => r()));
     }
 
     // 2. teardownSession abort: 404 NoSuchUpload does not warn; 404 NoSuchKey does warn.
@@ -4206,11 +4251,14 @@ describe('DataS3Controller + DataS3Service + s3ObjectStreamBody', () => {
       expect(warnSpy).toHaveBeenCalledWith(
         expect.stringContaining('HTTP 404: NoSuchKey: detail'),
       );
-      // 2b. Bound teardown DELETE abort concurrency to <= 4 concurrent requests.
+      // 2b. Bound teardown DELETE abort concurrency to <= 4 concurrent requests and abort all 10 uploads.
       let activeDels = 0;
       let maxActiveDels = 0;
+      const seenUploadIds = new Set<string>();
       const concServer = http.createServer((req, res) => {
         req.resume();
+        const uid = new URL(req.url ?? '/', 'http://127.0.0.1').searchParams.get('uploadId');
+        if (uid) seenUploadIds.add(uid);
         activeDels += 1;
         if (activeDels > maxActiveDels) maxActiveDels = activeDels;
         setTimeout(() => {
@@ -4238,6 +4286,59 @@ describe('DataS3Controller + DataS3Service + s3ObjectStreamBody', () => {
         await service.closeSession(REALM_ID, sConc.sessionId, ADMIN_USER);
         expect(maxActiveDels).toBeGreaterThan(0);
         expect(maxActiveDels).toBeLessThanOrEqual(4);
+        expect(seenUploadIds.size).toBe(10);
+
+        // 2c. Signing failure on one upload skips it, aborts the rest, zeroes secret, and closes bridge.
+        seenUploadIds.clear();
+        const closesBefore = bridgeCloses;
+        const origSign = dataS3Sigv4.signS3Request;
+        const signSpy = jest
+          .spyOn(dataS3Sigv4, 'signS3Request')
+          .mockImplementation((input) => {
+            if (input.query?.uploadId === 'up-bad-sign') {
+              throw new URIError('URI malformed');
+            }
+            return origSign(input);
+          });
+        try {
+          const sBadSign = await service.createSession(
+            REALM_ID,
+            { nodeId: NODE_ID },
+            ADMIN_USER,
+            actor,
+          );
+          const eBad = (
+            service as unknown as {
+              sessions: Map<
+                string,
+                {
+                  bridge: { localHost: string; localPort: number };
+                  secretAccessKey: Buffer;
+                  activeUploads: Map<string, { bucket: string; key: string }>;
+                }
+              >;
+            }
+          ).sessions.get(sBadSign.sessionId)!;
+          eBad.bridge.localPort = (concServer.address() as AddressInfo).port;
+          const secretRef = eBad.secretAccessKey;
+          eBad.activeUploads.set('up-bad-sign', {
+            bucket: 'backups',
+            key: 'bad.bin',
+          });
+          eBad.activeUploads.set('up-good-sign', {
+            bucket: 'backups',
+            key: 'good.bin',
+          });
+          await service.closeSession(REALM_ID, sBadSign.sessionId, ADMIN_USER);
+          expect(seenUploadIds).toEqual(new Set(['up-good-sign']));
+          expect(secretRef.every((b) => b === 0)).toBe(true);
+          expect(bridgeCloses).toBe(closesBefore + 1);
+          expect(warnSpy).toHaveBeenCalledWith(
+            expect.stringContaining('Skipping teardown abort for upload up-bad-sign'),
+          );
+        } finally {
+          signSpy.mockRestore();
+        }
       } finally {
         concServer.closeAllConnections();
         await new Promise<void>((r) => concServer.close(() => r()));

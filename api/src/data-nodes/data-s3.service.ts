@@ -93,6 +93,8 @@ export const S3_BRIDGE_CRED_MINUTES = 15;
 export const S3_BRIDGE_READY_TIMEOUT_MS = 10_000;
 const S3_BRIDGE_POLL_DELAYS_MS = [150, 300, 500] as const;
 export const S3_CONTROL_TIMEOUT_MS = 30_000;
+class S3ResponseTooLargeError extends BadGatewayException {}
+
 const S3_MAX_CONTROL_BODY_BYTES = 16 * 1024 * 1024;
 const MAX_TEARDOWN_ABORT_CONCURRENCY = 4;
 const MAX_BRIDGE_TAINTS = 16;
@@ -893,16 +895,24 @@ export class DataS3Service implements OnModuleInit, OnApplicationShutdown {
     const dispatchAbortsAndZero = (): Promise<void>[] => {
       const pendingUploads = [...session.activeUploads.entries()];
       session.activeUploads.clear();
-      let prepared: Array<{ uploadId: string; signed: SignedS3Request }> = [];
+      const prepared: Array<{ uploadId: string; signed: SignedS3Request }> = [];
       try {
-        prepared = pendingUploads.map(([uploadId, { bucket, key }]) => ({
-          uploadId,
-          signed: this.signControlRequest(session, {
-            method: 'DELETE',
-            path: `/${bucket}/${key}`,
-            query: { uploadId },
-          }),
-        }));
+        for (const [uploadId, { bucket, key }] of pendingUploads) {
+          try {
+            prepared.push({
+              uploadId,
+              signed: this.signControlRequest(session, {
+                method: 'DELETE',
+                path: `/${bucket}/${key}`,
+                query: { uploadId },
+              }),
+            });
+          } catch (err) {
+            this.logger.warn(
+              `Skipping teardown abort for upload ${uploadId.slice(0, 12)} on session ${session.sessionId.slice(0, 8)}: ${err instanceof Error ? err.message : String(err)}`,
+            );
+          }
+        }
       } finally {
         // Zero secretAccessKey synchronously before any async abort I/O starts.
         session.secretAccessKey.fill(0);
@@ -920,9 +930,8 @@ export class DataS3Service implements OnModuleInit, OnApplicationShutdown {
           try {
             const res = await this.sendBuffered(session, {
               method: 'DELETE',
-              path: '',
-              signal: this.shutdownController.signal,
               preSigned: item.signed,
+              signal: this.shutdownController.signal,
             });
             if (res.status < 400) continue;
             const err = parseS3ErrorBody(res.body);
@@ -953,22 +962,25 @@ export class DataS3Service implements OnModuleInit, OnApplicationShutdown {
     }
 
     const closeTask = (async () => {
-      if (waitInflight) {
-        await Promise.allSettled([...session.inflightUploadOps]);
-        if (this.shuttingDown || Date.now() >= session.credNotAfter) {
-          session.activeUploads.clear();
-          session.secretAccessKey.fill(0);
-        } else {
-          await Promise.allSettled(dispatchAbortsAndZero());
+      try {
+        if (waitInflight) {
+          await Promise.allSettled([...session.inflightUploadOps]);
+          if (this.shuttingDown || Date.now() >= session.credNotAfter) {
+            session.activeUploads.clear();
+            session.secretAccessKey.fill(0);
+          } else {
+            await Promise.allSettled(dispatchAbortsAndZero());
+          }
+        } else if (syncAborts.length > 0) {
+          await Promise.allSettled(syncAborts);
         }
-      } else if (syncAborts.length > 0) {
-        await Promise.allSettled(syncAborts);
+      } finally {
+        await session.bridge.close().catch((err) => {
+          this.logger.warn(
+            `Error tearing down S3 bridge session ${session.sessionId.slice(0, 8)}: ${err instanceof Error ? err.message : String(err)}`,
+          );
+        });
       }
-      await session.bridge.close().catch((err) => {
-        this.logger.warn(
-          `Error tearing down S3 bridge session ${session.sessionId.slice(0, 8)}: ${err instanceof Error ? err.message : String(err)}`,
-        );
-      });
     })().finally(() => {
       this.inflightLifecycles.delete(closeTask);
     });
@@ -1552,9 +1564,14 @@ export class DataS3Service implements OnModuleInit, OnApplicationShutdown {
           const status = upRes.statusCode ?? 502;
           if (status >= 400) {
             void readBounded(upRes, MAX_S3_ERROR_XML_BYTES).then(
-              (buf) =>
-                settleReject(this.toHttpError(status, buf)),
-              settleReject,
+              (buf) => settleReject(this.toHttpError(status, buf)),
+              (err) => {
+                if (err instanceof S3ResponseTooLargeError) {
+                  settleReject(this.toHttpError(status, Buffer.alloc(0)));
+                  return;
+                }
+                settleReject(err);
+              },
             );
             return;
           }
@@ -1961,10 +1978,7 @@ export class DataS3Service implements OnModuleInit, OnApplicationShutdown {
             (err) => {
               if (status >= 400) {
                 if (!upstream.destroyed) upstream.destroy();
-                if (
-                  err instanceof BadGatewayException &&
-                  err.message.includes('exceeded maximum size')
-                ) {
+                if (err instanceof S3ResponseTooLargeError) {
                   settleReject(err);
                   return;
                 }
@@ -2027,15 +2041,21 @@ export class DataS3Service implements OnModuleInit, OnApplicationShutdown {
 
   private async sendBuffered(
     session: ActiveSession,
-    input: {
-      method: 'GET' | 'HEAD' | 'PUT' | 'POST' | 'DELETE';
-      path: string;
-      query?: Record<string, string | undefined>;
-      headers?: Record<string, string>;
-      body?: Buffer;
-      signal?: AbortSignal;
-      preSigned?: SignedS3Request;
-    },
+    input:
+      | {
+          method: 'GET' | 'HEAD' | 'PUT' | 'POST' | 'DELETE';
+          path: string;
+          query?: Record<string, string | undefined>;
+          headers?: Record<string, string>;
+          body?: Buffer;
+          signal?: AbortSignal;
+          preSigned?: undefined;
+        }
+      | {
+          method: 'GET' | 'HEAD' | 'PUT' | 'POST' | 'DELETE';
+          preSigned: SignedS3Request;
+          signal?: AbortSignal;
+        },
   ): Promise<{
     status: number;
     headers: http.IncomingHttpHeaders;
@@ -2066,12 +2086,7 @@ export class DataS3Service implements OnModuleInit, OnApplicationShutdown {
                 body,
               }),
             (err) => {
-              if (
-                status >= 400 &&
-                err instanceof BadGatewayException &&
-                err.message.includes('exceeded maximum size')
-              ) {
-                if (!res.destroyed) res.destroy();
+              if (status >= 400 && err instanceof S3ResponseTooLargeError) {
                 resolve({
                   status,
                   headers: res.headers,
@@ -2092,7 +2107,7 @@ export class DataS3Service implements OnModuleInit, OnApplicationShutdown {
           new BadGatewayException(`S3 bridge request failed: ${err.message}`),
         ),
       );
-      if (input.body) req.write(input.body);
+      if (!input.preSigned && input.body) req.write(input.body);
       req.end();
     });
   }
@@ -2135,7 +2150,7 @@ async function readBounded(
       total += buf.length;
       if (total > maxBytes) {
         stream.destroy();
-        throw new BadGatewayException(
+        throw new S3ResponseTooLargeError(
           `S3 response exceeded maximum size (${maxBytes} bytes).`,
         );
       }
