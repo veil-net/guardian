@@ -174,8 +174,22 @@ test("a service account's change is held to the API's body: each field as its DT
     ["/realms/office/flow-records/search", { cursor: "x".repeat(513) }, "cursor must be shorter than or equal to 512 characters"],
     ["/realms/office/flow-records/search", { outcome: [] }, "outcome must contain at least 1 elements"],
     ["/realms/office/flow-records/search", { outcome: ["answered", "answered"] }, "All outcome's elements must be unique"],
+    ["/realms/office/flow-records/search", { outcome: ["answered", "refused", "unanswered", "unknown", "extra"] }, "outcome must contain no more than 4 elements"],
     ["/realms/office/flow-records/search", { fields: [] }, "fields must contain at least 1 elements"],
     ["/realms/office/flow-records/search", { fields: ["id", "id"] }, "All fields's elements must be unique"],
+    ["/realms/office/flow-records/search", { fields: Array(75).fill("id") }, "fields must contain no more than 74 elements"],
+    ["/realms/office/flow-records/summarize", { groupBy: [] }, "groupBy must contain at least 1 elements"],
+    ["/realms/office/flow-records/summarize", { groupBy: ["process", "user", "protocol", "port"] }, "groupBy must contain no more than 3 elements"],
+    [
+      "/realms/office/flow-records/compare",
+      { baselineFrom: "2026-12-06T00:00:00Z", baselineTo: "2026-12-13T00:00:00Z", groupBy: [] },
+      "groupBy must contain at least 1 elements",
+    ],
+    [
+      "/realms/office/flow-records/compare",
+      { baselineFrom: "2026-12-06T00:00:00Z", baselineTo: "2026-12-13T00:00:00Z", groupBy: ["process", "user", "protocol", "port"] },
+      "groupBy must contain no more than 3 elements",
+    ],
     [
       "/realms/office/flow-records/summarize",
       { groupBy: ["process"], sort: "bogus" },
@@ -199,6 +213,7 @@ test("a service account's change is held to the API's body: each field as its DT
 
   // POST /service-accounts DTO validation parity (runs before scoped-manager 403).
   const validSa = { name: "sa-ok", scopes: ["realms:read"], realmScope: "all", expiresInDays: 30 }
+  // Fixture realms use slug IDs ("lab", "office") rather than API UUIDv4s, so string type replaces @IsUUID('4').
   for (const [body, expected, role] of [
     [{ ...validSa, description: null }, "description must be a string", ADMIN],
     [{ ...validSa, realmIds: null }, "realmIds must be an array", ADMIN],
@@ -225,6 +240,31 @@ test("a service account's change is held to the API's body: each field as its DT
   const paddedSa = api("POST", "/service-accounts", { ...validSa, name: "sa-pad", description: "  " + "a".repeat(240) + "  " }, ADMIN)
   expect(paddedSa.status).toBe(201)
   expect((paddedSa.body.serviceAccount as { description: string }).description.length).toBe(240)
+
+  // Resending realmScope: "specific" without realmIds preserves existing realmIds (PATCH /service-accounts/:id and /agent/account).
+  const saAgent = scopedAgent(api)
+  const keepSa = api("PATCH", `/service-accounts/${saAgent.id}`, { realmScope: "specific" }, SCOPED)
+  expect(keepSa.status).toBe(200)
+  expect(keepSa.body.realmIds).toEqual(["lab"])
+  expect(listed(api, SCOPED).serviceAccounts.some((s) => s.id === saAgent.id)).toBe(true)
+  const keepOwn = api("PATCH", "/agent/account", { realmScope: "specific" }, SCOPED)
+  expect(keepOwn.status).toBe(200)
+  expect((keepOwn.body.account as { realmIds: string[] }).realmIds).toEqual(["lab"])
+  // Active PATCH validateRealmScope (400) and agent owner role/realm bounds (409 / 400).
+  const badPatchScope = api("PATCH", `/service-accounts/${saAgent.id}`, { realmScope: "all", realmIds: ["lab"] }, ADMIN)
+  expect(badPatchScope.status).toBe(400)
+  expect(badPatchScope.body.message).toBe('realmIds may only be provided when realmScope is "specific".')
+  expect(api("PATCH", "/agent/account", { realmScope: "specific", realmIds: [] }, SCOPED).status).toBe(400)
+  expect(api("PATCH", "/agent/account", { realmScope: "specific", realmIds: ["office"] }, SCOPED).status).toBe(409)
+  api("POST", "/agent/tasks/hunt/on", {}, USER)
+  expect(api("PATCH", "/agent/account", { realmScope: "all" }, USER).status).toBe(409)
+  // Revoked-account 409 runs before validateRealmScope (400) and bounded (403).
+  expect(api("DELETE", `/service-accounts/${saAgent.id}`, undefined, ADMIN).status).toBe(204)
+  for (const body of [{ realmScope: "specific", realmIds: [] }, { realmScope: "all", realmIds: ["lab"] }]) {
+    const rev = api("PATCH", `/service-accounts/${saAgent.id}`, body, ADMIN)
+    expect(rev.status, JSON.stringify(body)).toBe(409)
+    expect(rev.body.message, JSON.stringify(body)).toBe("This service account has been revoked and cannot be modified.")
+  }
 
   // @IsOptional() null array and sort fields return 200 (treated as absent).
   for (const [path, body] of [
@@ -271,6 +311,7 @@ test("a service account's change is held to the API's body: each field as its DT
   expect(byServerIp.every((r) => r.serverIp === sample.serverIp)).toBe(true)
   const byNameNone = api("POST", "/realms/office/flow-records/search", { limit: 500, serverName: "nonexistent.invalid" }, ADMIN).body.records as FlowRow[]
   expect(byNameNone.length).toBe(0)
+  // Seeded flow records hold IPv4 strings in `server` (and omit `serverName`), so this exercises exact + suffix wildcard matching on `r.server`.
   const hostSample = allFlows.find((r) => typeof r.server === "string" && r.server.includes("."))!
   const byNameExact = api("POST", "/realms/office/flow-records/search", { limit: 500, serverName: hostSample.server! }, ADMIN).body.records as FlowRow[]
   expect(byNameExact.length).toBeGreaterThan(0)
@@ -280,7 +321,8 @@ test("a service account's change is held to the API's body: each field as its DT
   const byNameWild = api("POST", "/realms/office/flow-records/search", { limit: 500, serverName: wildcard }, ADMIN).body.records as FlowRow[]
   expect(byNameWild.length).toBeGreaterThanOrEqual(byNameExact.length)
   expect(byNameWild.length).toBeLessThan(allFlows.length)
-  // Negative controls for source, role, and joined (flow seeds set role="client" and omit source/joined).
+  // Positive and negative controls for source, role, and joined.
+  expect((api("POST", "/realms/office/flow-records/search", { limit: 500, source: "interfaces" }, ADMIN).body.records as FlowRow[]).length).toBe(allFlows.length)
   expect((api("POST", "/realms/office/flow-records/search", { limit: 500, source: "overlay" }, ADMIN).body.records as FlowRow[]).length).toBe(0)
   expect((api("POST", "/realms/office/flow-records/search", { limit: 500, role: "server" }, ADMIN).body.records as FlowRow[]).length).toBe(0)
   expect((api("POST", "/realms/office/flow-records/search", { limit: 500, joined: true }, ADMIN).body.records as FlowRow[]).length).toBe(0)

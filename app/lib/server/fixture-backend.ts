@@ -841,12 +841,6 @@ function createFixtureBackend({ fresh = false }: FixtureStart = {}): FixtureBack
     if (!SLUG_ID.test(cleanName)) {
       throw new Refusal(400, 'name must be 2 to 63 lowercase letters, digits, ".", "_" or "-", starting with a letter or digit')
     }
-    if (typeof input.expiresInDays !== "number" || !Number.isInteger(input.expiresInDays) || input.expiresInDays < 1 || input.expiresInDays > 365) {
-      throw new Refusal(400, "expiresInDays must be an integer between 1 and 365")
-    }
-    if ((input.description ?? "").trim().length > 240) {
-      throw new Refusal(400, "description must be 240 characters or fewer")
-    }
     if (serviceAccounts.some((s) => !s.revoked && s.name === cleanName)) {
       throw new Refusal(409, `An active service account named "${cleanName}" already exists.`)
     }
@@ -888,7 +882,7 @@ function createFixtureBackend({ fresh = false }: FixtureStart = {}): FixtureBack
   ) => {
     const existing = serviceAccounts.find((s) => s.id === id)
     if (!existing) throw new Refusal(404, "Service account not found")
-    if (existing.revoked) throw new Refusal(409, "Cannot modify a revoked service account.")
+    if (existing.revoked) throw new Refusal(409, "This service account has been revoked and cannot be modified.")
     const updated: ApiServiceAccount = {
       ...existing,
       ...(typeof change === "function" ? change(existing) : change),
@@ -979,6 +973,7 @@ function createFixtureBackend({ fresh = false }: FixtureStart = {}): FixtureBack
     realmIds: (v: unknown) => {
       if (!Array.isArray(v)) throw new Refusal(400, "realmIds must be an array")
       if (!unique(v)) throw new Refusal(400, "All realmIds's elements must be unique")
+      // Fixture sub-realms use slug IDs (e.g. "lab", "office") rather than API UUIDv4s, so string type replaces @IsUUID('4').
       if (v.some((x) => typeof x !== "string")) throw new Refusal(400, "each value in realmIds must be a string")
     },
     expiresInDays: (v: unknown) => {
@@ -1036,18 +1031,18 @@ function createFixtureBackend({ fresh = false }: FixtureStart = {}): FixtureBack
     const updated = updateServiceAccount(id, (existing) => {
       const refused = input.scopes !== undefined ? agents.adminScopes(existing, input.scopes) : null
       if (refused) throw new Refusal(409, refused)
+      const nextRealmScope = input.realmScope !== undefined ? input.realmScope : existing.realmScope
+      const nextRealmIds =
+        input.realmIds !== undefined
+          ? [...input.realmIds]
+          : nextRealmScope === "specific"
+            ? [...existing.realmIds]
+            : []
       return {
         description: input.description !== undefined ? input.description.trim() : existing.description,
         scopes: input.scopes !== undefined ? [...input.scopes] : existing.scopes,
-        realmScope: input.realmScope !== undefined ? input.realmScope : existing.realmScope,
-        realmIds:
-          input.realmScope !== undefined
-            ? input.realmScope === "specific"
-              ? [...(input.realmIds ?? [])]
-              : []
-            : input.realmIds !== undefined
-              ? [...input.realmIds]
-              : existing.realmIds,
+        realmScope: nextRealmScope,
+        realmIds: nextRealmIds,
         enabled: input.enabled !== undefined ? input.enabled : existing.enabled,
         expiresAt:
           input.expiresInDays !== undefined
@@ -1326,6 +1321,22 @@ function createFixtureBackend({ fresh = false }: FixtureStart = {}): FixtureBack
         const nextRealmIds = input.realmIds !== undefined ? input.realmIds : nextRealmScope === "specific" ? own.realmIds : []
         const nextScopes = input.scopes ?? own.scopes
         validateServiceAccountRealmScope(nextRealmScope, nextRealmIds, nextScopes)
+        if (caller.user && nextRealmScope !== "owned-nodes") {
+          throw new Refusal(409, `it may see only ${caller.person}'s own nodes`)
+        }
+        if (!caller.user && caller.operates !== null) {
+          const outside =
+            nextRealmScope === "all"
+              ? "every realm"
+              : nextRealmScope === "own-created"
+                ? "the realms it creates"
+                : nextRealmScope === "specific"
+                  ? nextRealmIds.find((r) => !caller.operates!.includes(r))
+                  : undefined
+          if (outside) {
+            throw new Refusal(409, `it may see only the realms ${caller.person} operates, and not ${outside}`)
+          }
+        }
         changeServiceAccount(own.id, input, "owner")
       } else revokeServiceAccount(own)
       return agents.viewFor(caller)
@@ -2156,6 +2167,7 @@ function createFixtureBackend({ fresh = false }: FixtureStart = {}): FixtureBack
           throw new Refusal(400, "Specify at least one field to update.")
         }
         if (!existing) throw new Refusal(404, "Service account not found")
+        if (existing.revoked) throw new Refusal(409, "This service account has been revoked and cannot be modified.")
         const nextRealmScope = change.realmScope ?? existing.realmScope
         const nextRealmIds = change.realmIds !== undefined ? change.realmIds : nextRealmScope === "specific" ? existing.realmIds : []
         const nextScopes = change.scopes ?? existing.scopes
