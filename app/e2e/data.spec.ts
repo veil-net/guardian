@@ -2116,3 +2116,50 @@ test("BFF rejects encoded %2F bucket and sessionId segment spoofs on PUT >100KB 
   })
   expect(statuses).toEqual([413, 413, 413])
 })
+
+test("S3ExplorerPanel hides Bucket sync while buckets query is pending or errored, and flashes error when Bucket sync Create fails", async ({ page }) => {
+  expectRefusal(page, 503)
+  let releaseBuckets!: () => void
+  const bucketsGate = new Promise<void>((r) => {
+    releaseBuckets = r
+  })
+  let failBuckets = false
+  let failCreate = false
+
+  await page.route("**/api/guardian/realms/office/data/s3/sessions/*/buckets", async (route) => {
+    if (route.request().method() === "GET") {
+      await bucketsGate
+      if (failBuckets) {
+        return route.fulfill({ status: 503, json: { statusCode: 503, message: "Bucket list unavailable" } })
+      }
+      return route.continue()
+    }
+    if (route.request().method() === "POST" && failCreate) {
+      return route.fulfill({
+        status: 503,
+        headers: { "X-Guardian-Upstream-Status": "502" },
+        json: { statusCode: 502, message: "S3 bridge request failed: socket hang up" },
+      })
+    }
+    return route.continue()
+  })
+
+  await page.goto("/data/buckets?realm=office&tab=explorer")
+  await expect(page.getByText("Connected", { exact: true })).toBeVisible()
+  // While GET .../buckets is still pending, Bucket sync must NOT flash false "not yet on node" entries.
+  await expect(page.getByText("Bucket sync:")).toHaveCount(0)
+  releaseBuckets()
+
+  const syncStrip = page.locator("div").filter({ hasText: "Bucket sync:" }).first()
+  await expect(syncStrip).toContainText("decoy-trap")
+
+  failCreate = true
+  await syncStrip.locator("span").filter({ hasText: "decoy-trap" }).getByRole("button", { name: "Create" }).click()
+  await expect(page.getByText("S3 bridge request failed: socket hang up")).toBeVisible()
+
+  // On buckets read error, Bucket sync must stay hidden rather than showing false missing buckets.
+  failBuckets = true
+  await page.getByRole("button", { name: "Refresh S3 objects" }).click()
+  await expect(page.getByText("Could not read bucket contents")).toBeVisible()
+  await expect(page.getByText("Bucket sync:")).toHaveCount(0)
+})

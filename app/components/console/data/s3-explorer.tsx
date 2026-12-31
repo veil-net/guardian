@@ -251,10 +251,12 @@ export function S3ExplorerPanel({
   const createPhysical = useCreateS3Bucket(realmId)
   const putObject = usePutS3Object(realmId, activeSession?.sessionId ?? null, activeBucket)
 
-  const missingOnNode = registeredBuckets.filter(
-    (rb) => !physicalBuckets.some((pb) => pb.name === rb.name)
-  )
-  const unregisteredOnNode = physicalBuckets.filter((pb) => !pb.registered)
+  const missingOnNode = bucketsQuery.isSuccess
+    ? registeredBuckets.filter((rb) => !physicalBuckets.some((pb) => pb.name === rb.name))
+    : []
+  const unregisteredOnNode = bucketsQuery.isSuccess
+    ? physicalBuckets.filter((pb) => !pb.registered)
+    : []
 
   const q = search.trim().toLowerCase()
   const prefixes = (objectsQuery.data?.commonPrefixes ?? []).filter((p) => !q || p.toLowerCase().includes(q))
@@ -478,7 +480,10 @@ export function S3ExplorerPanel({
                       onClick={() =>
                         createPhysical.mutate(
                           { sessionId: activeSession.sessionId, name: rb.name },
-                          { onSuccess: () => g.flash(`Created physical bucket ${rb.name}`) }
+                          {
+                            onSuccess: () => g.flash(`Created physical bucket ${rb.name}`),
+                            onError: (err) => g.flash(err.message),
+                          }
                         )
                       }
                     >

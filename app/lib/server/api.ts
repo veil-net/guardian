@@ -95,6 +95,22 @@ export async function apiFetch(session: Session, path: string, init: RequestInit
   })
 }
 
+/**
+ * Remaps an upstream JSON `502` to HTTP `503` at the BFF edge so reverse
+ * proxies such as Cloudflare Tunnel preserve Guardian's structured JSON error
+ * message instead of replacing it with a branded HTML 502 error page.
+ */
+export function proxyErrorResponseStatus(
+  status: number,
+  contentType: string | null
+): { status: number; upstreamStatus?: string } {
+  const ct = (contentType ?? "").toLowerCase().split(";", 1)[0].trim()
+  if (status === 502 && (ct === "application/json" || ct.endsWith("+json"))) {
+    return { status: 503, upstreamStatus: "502" }
+  }
+  return { status }
+}
+
 /** The message in a NestJS error body: a string, or the validator's list of them. */
 export async function errorMessage(res: Response) {
   const body = (await res.json().catch(() => null)) as { message?: string | string[] } | null

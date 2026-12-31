@@ -1,6 +1,6 @@
 import { NextResponse, type NextRequest } from "next/server"
 
-import { apiFetch, currentSession, KeycloakUnreachable } from "@/lib/server/api"
+import { apiFetch, currentSession, KeycloakUnreachable, proxyErrorResponseStatus } from "@/lib/server/api"
 import { dataMode, liveConfig } from "@/lib/server/config"
 import { FIXTURE_COOKIE, FIXTURE_FRESH, FIXTURE_ROLE } from "@/lib/server/console"
 import { fixtureBackendFor } from "@/lib/server/fixture-backend"
@@ -233,12 +233,20 @@ async function forward(request: NextRequest, ctx: { params: Promise<{ path: stri
     }
     // The body as the API sent it, byte for byte: most answers are JSON, but a
     // conflux build (GET /conflux/:name) is a binary that text would corrupt.
-    const headers = new Headers({ "Content-Type": res.headers.get("content-type") ?? "application/json" })
+    const rawContentType = res.headers.get("content-type") ?? "application/json"
+    const headers = new Headers({ "Content-Type": rawContentType })
     for (const name of ["content-length", "content-disposition", "etag", "retry-after"]) {
       const value = res.headers.get(name)
       if (value) headers.set(name, value)
     }
-    return new NextResponse(res.status === 204 ? null : res.body, { status: res.status, headers })
+    const proxied = proxyErrorResponseStatus(res.status, rawContentType)
+    if (proxied.upstreamStatus) {
+      headers.set("X-Guardian-Upstream-Status", proxied.upstreamStatus)
+    }
+    return new NextResponse(proxied.status === 204 ? null : res.body, {
+      status: proxied.status,
+      headers,
+    })
   } catch {
     if (request.signal.aborted) return new NextResponse(null, { status: 499 })
     return unavailable("The API cannot be reached. Try again in a moment.")

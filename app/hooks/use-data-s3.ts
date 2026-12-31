@@ -44,6 +44,7 @@ export function useClearNodeS3Credentials(realmId: string, nodeId: string) {
       read<ApiDataS3CredentialsView>(
         await fetch(`${realmBase(realmId)}/nodes/${enc(nodeId)}/s3-credentials`, {
           method: "DELETE",
+          headers: { Accept: "application/json" },
         })
       ),
     onSuccess: () => {
@@ -84,6 +85,7 @@ export function useCloseS3Session(realmId: string) {
       read<{ sessionId: string; closed: true }>(
         await fetch(`${realmBase(realmId)}/s3/sessions/${enc(sessionId)}`, {
           method: "DELETE",
+          headers: { Accept: "application/json" },
         })
       ),
   })
@@ -94,7 +96,9 @@ export function useS3Buckets(realmId: string, sessionId: string | null) {
     queryKey: dataS3Keys.buckets(realmId, sessionId ?? ""),
     queryFn: async () =>
       read<ApiDataS3BucketItem[]>(
-        await fetch(`${realmBase(realmId)}/s3/sessions/${enc(sessionId ?? "")}/buckets`)
+        await fetch(`${realmBase(realmId)}/s3/sessions/${enc(sessionId ?? "")}/buckets`, {
+          headers: { Accept: "application/json" },
+        })
       ),
     enabled: Boolean(realmId && sessionId),
     retry: retryUnlessAnswered,
@@ -131,7 +135,8 @@ export function useS3Objects(
       qs.set("delimiter", "/")
       return read<ApiDataS3ObjectList>(
         await fetch(
-          `${realmBase(realmId)}/s3/sessions/${enc(sessionId ?? "")}/buckets/${enc(bucket)}/objects?${qs.toString()}`
+          `${realmBase(realmId)}/s3/sessions/${enc(sessionId ?? "")}/buckets/${enc(bucket)}/objects?${qs.toString()}`,
+          { headers: { Accept: "application/json" } }
         )
       )
     },
@@ -152,7 +157,8 @@ export function useS3ObjectHead(
       const qs = new URLSearchParams({ key: key ?? "" })
       return read<ApiDataS3ObjectHead>(
         await fetch(
-          `${realmBase(realmId)}/s3/sessions/${enc(sessionId ?? "")}/buckets/${enc(bucket)}/object/head?${qs.toString()}`
+          `${realmBase(realmId)}/s3/sessions/${enc(sessionId ?? "")}/buckets/${enc(bucket)}/object/head?${qs.toString()}`,
+          { headers: { Accept: "application/json" } }
         )
       )
     },
@@ -171,7 +177,10 @@ export function usePutS3Object(realmId: string, sessionId: string | null, bucket
           `${realmBase(realmId)}/s3/sessions/${enc(sessionId ?? "")}/buckets/${enc(bucket)}/object?${qs.toString()}`,
           {
             method: "PUT",
-            headers: { "content-type": input.file.type || "application/octet-stream" },
+            headers: {
+              Accept: "application/json",
+              "content-type": input.file.type || "application/octet-stream",
+            },
             body: input.file,
           }
         )
@@ -194,7 +203,7 @@ export function useDeleteS3Object(realmId: string, sessionId: string | null, buc
       return read<{ bucket: string; key: string; deleted: true }>(
         await fetch(
           `${realmBase(realmId)}/s3/sessions/${enc(sessionId ?? "")}/buckets/${enc(bucket)}/object?${qs.toString()}`,
-          { method: "DELETE" }
+          { method: "DELETE", headers: { Accept: "application/json" } }
         )
       )
     },

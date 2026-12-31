@@ -1,6 +1,8 @@
 import { expect, test } from "@playwright/test"
 
 import { dataS3DownloadHref } from "@/hooks/use-data-s3"
+import { jsonBody, read } from "@/lib/query"
+import { proxyErrorResponseStatus } from "@/lib/server/api"
 import {
   cliS3Export,
   cliS3Rotate,
@@ -139,4 +141,42 @@ test("dataAuditCsvHref and dataS3DownloadHref encode parameters and omit paginat
   expect(dataS3DownloadHref("r-1", "s-2", "logs", "dir/a b.txt")).toBe(
     "/api/guardian/realms/r-1/data/s3/sessions/s-2/buckets/logs/object?key=dir%2Fa+b.txt"
   )
+})
+
+test("read() surfaces clean gateway error for non-JSON 502/503/504 HTML bodies and jsonBody sends Accept: application/json", async () => {
+  expect(jsonBody({ ok: true }).headers).toEqual({
+    Accept: "application/json",
+    "Content-Type": "application/json",
+  })
+
+  for (const status of [502, 503, 504]) {
+    const htmlRes = new Response("<html><title>Bad gateway</title></html>", {
+      status,
+      headers: { "content-type": "text/html; charset=UTF-8" },
+    })
+    await expect(read(htmlRes)).rejects.toMatchObject({
+      status,
+      message: `The upstream gateway returned HTTP ${status} (no JSON error body). Try again in a moment.`,
+    })
+  }
+
+  const jsonRes = new Response(JSON.stringify({ message: "Bridge dial failed" }), {
+    status: 503,
+    headers: { "content-type": "application/json" },
+  })
+  await expect(read(jsonRes)).rejects.toMatchObject({
+    status: 503,
+    message: "Bridge dial failed",
+  })
+
+  expect(proxyErrorResponseStatus(502, "application/json; charset=utf-8")).toEqual({
+    status: 503,
+    upstreamStatus: "502",
+  })
+  expect(proxyErrorResponseStatus(502, "application/problem+json")).toEqual({
+    status: 503,
+    upstreamStatus: "502",
+  })
+  expect(proxyErrorResponseStatus(502, "text/html")).toEqual({ status: 502 })
+  expect(proxyErrorResponseStatus(500, "application/json")).toEqual({ status: 500 })
 })

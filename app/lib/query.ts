@@ -29,14 +29,16 @@ async function read<T>(response: Response): Promise<T> {
     if (typeof body.message === "string") message = body.message
     else if (Array.isArray(body.message)) message = body.message.join("; ")
   } catch {
-    // Not JSON; the status text is all there is.
+    if (response.status === 502 || response.status === 503 || response.status === 504) {
+      message = `The upstream gateway returned HTTP ${response.status} (no JSON error body). Try again in a moment.`
+    }
   }
   throw new ApiError(response.status, message)
 }
 
 /** The JSON body and header a mutation sends. */
 const jsonBody = (body: unknown): RequestInit => ({
-  headers: { "Content-Type": "application/json" },
+  headers: { Accept: "application/json", "Content-Type": "application/json" },
   body: JSON.stringify(body),
 })
 
@@ -133,7 +135,7 @@ function recordQuery<T, R = T, F extends { [K in keyof F]?: string } = RecordRan
     queryFn: async ({ pageParam }): Promise<ApiPage<R>> => {
       const q = new URLSearchParams({ ...(params as Record<string, string>), limit: "200", ...(pageParam ? { cursor: pageParam } : {}) })
       // eslint-disable-next-line no-restricted-globals -- every log's page, asked the same; its path and filters are the hook's
-      const page = await read<ApiPage<T>>(await fetch(`${path}?${q}`))
+      const page = await read<ApiPage<T>>(await fetch(`${path}?${q}`, { headers: { Accept: "application/json" } }))
       return { items: map ? page.items.map(map) : (page.items as unknown as R[]), next: page.next }
     },
     initialPageParam: null as string | null,
