@@ -290,13 +290,19 @@ describe('data-s3-sigv4', () => {
     });
     const oversizedBuf = Buffer.alloc(MAX_S3_ERROR_XML_BYTES + 1, 0x61);
     errPrefix.copy(oversizedBuf);
-    const origToString = Buffer.prototype.toString;
+    const origToString = Object.getOwnPropertyDescriptor(
+      Buffer.prototype,
+      'toString',
+    )!.value as Buffer['toString'];
     let oversizedDecodeCalls = 0;
     const toStringSpy = jest
       .spyOn(Buffer.prototype, 'toString')
       .mockImplementation(function (this: Buffer, ...args: unknown[]) {
         if (this.length > MAX_S3_ERROR_XML_BYTES) oversizedDecodeCalls += 1;
-        return origToString.apply(this, args as Parameters<Buffer['toString']>);
+        return origToString.call(
+          this,
+          ...(args as [BufferEncoding?, number?, number?]),
+        ) as string;
       });
     try {
       expect(parseS3ErrorBody(oversizedBuf)).toEqual(empty);

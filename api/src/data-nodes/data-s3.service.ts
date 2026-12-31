@@ -79,6 +79,8 @@ import {
   UNSIGNED_PAYLOAD,
   type S3BucketSummary,
   type S3CompleteMultipartPart,
+  type S3CompleteMultipartResult,
+  type S3InitiateMultipartResult,
   type S3ListObjectsResult,
   type SignedS3Request,
 } from './data-s3-sigv4';
@@ -303,8 +305,9 @@ export function parseMultipartPartNumber(raw: string): number {
 function validateCompleteParts(
   parts: readonly S3CompleteMultipartPart[],
 ): S3CompleteMultipartPart[] {
+  const raw: unknown = parts;
   if (
-    !Array.isArray(parts) ||
+    !Array.isArray(raw) ||
     parts.length === 0 ||
     parts.length > MAX_S3_MULTIPART_PARTS
   ) {
@@ -1706,7 +1709,7 @@ export class DataS3Service implements OnModuleInit, OnApplicationShutdown {
       if (res.status >= 400) {
         throw this.toHttpError(res.status, res.body);
       }
-      let parsed;
+      let parsed: S3InitiateMultipartResult;
       try {
         parsed = parseInitiateMultipartUploadXml(res.body.toString('utf8'));
       } catch (err) {
@@ -1802,7 +1805,7 @@ export class DataS3Service implements OnModuleInit, OnApplicationShutdown {
           uploadId,
         );
       }
-      let parsed;
+      let parsed: S3CompleteMultipartResult;
       try {
         parsed = parseCompleteMultipartUploadXml(res.body.toString('utf8'));
       } catch (err) {
@@ -2083,7 +2086,7 @@ export class DataS3Service implements OnModuleInit, OnApplicationShutdown {
                 headers: res.headers,
                 body,
               }),
-            (err) => {
+            (err: unknown) => {
               if (status >= 400 && !input.signal?.aborted) {
                 resolve({
                   status,
@@ -2092,7 +2095,7 @@ export class DataS3Service implements OnModuleInit, OnApplicationShutdown {
                 });
                 return;
               }
-              reject(err);
+              reject(err instanceof Error ? err : new Error(String(err)));
             },
           );
         },

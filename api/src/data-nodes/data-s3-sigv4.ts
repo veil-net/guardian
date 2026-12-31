@@ -505,9 +505,7 @@ export function parseInitiateMultipartUploadXml(
   const block = requireXmlWrapper(xml, 'InitiateMultipartUploadResult');
   const uploadId = extractTagText(block, 'UploadId')?.trim() ?? '';
   if (!uploadId) {
-    throw new Error(
-      'InitiateMultipartUploadResult XML is missing UploadId.',
-    );
+    throw new Error('InitiateMultipartUploadResult XML is missing UploadId.');
   }
   return {
     bucket: extractTagText(block, 'Bucket') ?? '',

@@ -348,7 +348,6 @@ export function createFixtureS3(deps: {
       assertValidObjectTarget(deps.refusal, bucket, key)
       sessionOf(realmId, sessionId)
       const trimmedCt = (contentType || "application/octet-stream").trim()
-      // eslint-disable-next-line no-control-regex
       if (Buffer.byteLength(trimmedCt, "utf8") > 256 || /[\x00-\x1f\x7f]/.test(trimmedCt)) {
         throw deps.refusal(400, "Invalid Content-Type header.")
       }
