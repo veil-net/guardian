@@ -961,8 +961,23 @@ export function DataPolicyWizard({
         ops: ["admin"],
         priority: (prev.length + 1) * 100,
       }
-      // Place at index 0 (highest priority in buildSpec) so it overrides any lower-priority deny.
-      return [nextRule, ...prev]
+      // Place above the first broad deny covering this realm/any while keeping leading targeted id/taint denies intact.
+      const firstBroadAdminDeny = prev.findIndex(
+        (r) =>
+          r.action === "deny" &&
+          r.ops.includes("admin") &&
+          !r.keyPrefix &&
+          (r.peerKind === "any" ||
+            (r.peerKind === "realm" && Boolean(r.realmId) && realmPath.includes(r.realmId!)))
+      )
+      if (firstBroadAdminDeny >= 0) {
+        return [
+          ...prev.slice(0, firstBroadAdminDeny),
+          nextRule,
+          ...prev.slice(firstBroadAdminDeny),
+        ]
+      }
+      return [...prev, nextRule]
     })
   }
   const bridgeAdminWarning = !hasBridgeAdmin ? (

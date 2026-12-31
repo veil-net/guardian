@@ -1145,19 +1145,26 @@ test("fixture storage hints, S3 sessions, and data audit CSV match API parity", 
   expect(s1.body.sessionId).not.toBe(s2.body.sessionId)
   expect(api("DELETE", `/realms/field/data/s3/sessions/${s1.body.sessionId}`, undefined, ADMIN).status).toBe(404)
 
-  // Multipart upload lifecycle parity: 201 initiate, 400 invalid part/order/weak ETag, 200 complete, closeSession purges abandoned upload.
+  // Multipart upload lifecycle parity: 201 initiate, 400 invalid part/order/weak ETag/uploadId, 200 complete, cross-session isolation, and closeSession cleanup.
   const mpInit = api("POST", `/realms/office/data/s3/sessions/${s1.body.sessionId}/buckets/ops-backups/uploads`, { contentType: "application/octet-stream" }, ADMIN, "key=mp/test.bin")
   expect(mpInit.status).toBe(201)
   const upId = String(mpInit.body.uploadId)
   expect(api("PUT", `/realms/office/data/s3/sessions/${s1.body.sessionId}/buckets/ops-backups/uploads/${upId}/parts/0`, { size: 10 }, ADMIN, "key=mp/test.bin").status).toBe(400)
   const mpPart = api("PUT", `/realms/office/data/s3/sessions/${s1.body.sessionId}/buckets/ops-backups/uploads/${upId}/parts/1`, { size: 10 }, ADMIN, "key=mp/test.bin")
   expect(mpPart.status).toBe(200)
+  const mpPart2 = api("PUT", `/realms/office/data/s3/sessions/${s1.body.sessionId}/buckets/ops-backups/uploads/${upId}/parts/2`, { size: 10 }, ADMIN, "key=mp/test.bin")
+  expect(mpPart2.status).toBe(200)
   expect(api("POST", `/realms/office/data/s3/sessions/${s1.body.sessionId}/buckets/ops-backups/uploads/${upId}/complete`, { parts: [{ partNumber: 1, etag: `W/${mpPart.body.etag}` }] }, ADMIN, "key=mp/test.bin").status).toBe(400)
-  expect(api("POST", `/realms/office/data/s3/sessions/${s1.body.sessionId}/buckets/ops-backups/uploads/${upId}/complete`, { parts: [mpPart.body] }, ADMIN, "key=mp/test.bin").status).toBe(200)
+  expect(api("POST", `/realms/office/data/s3/sessions/${s1.body.sessionId}/buckets/ops-backups/uploads/${upId}/complete`, { parts: [mpPart2.body, mpPart.body] }, ADMIN, "key=mp/test.bin").status).toBe(400)
+  expect(api("DELETE", `/realms/office/data/s3/sessions/${s1.body.sessionId}/buckets/ops-backups/uploads/up%2Fbad`, undefined, ADMIN, "key=mp/test.bin").status).toBe(400)
+  expect(api("POST", `/realms/office/data/s3/sessions/${s1.body.sessionId}/buckets/ops-backups/uploads/${upId}/complete`, { parts: [mpPart.body, mpPart2.body] }, ADMIN, "key=mp/test.bin").status).toBe(200)
   const mpAbandoned = api("POST", `/realms/office/data/s3/sessions/${s1.body.sessionId}/buckets/ops-backups/uploads`, { contentType: "application/octet-stream" }, ADMIN, "key=mp/abandoned.bin")
   expect(mpAbandoned.status).toBe(201)
-  expect(api("DELETE", `/realms/office/data/s3/sessions/${s1.body.sessionId}`, undefined, ADMIN).status).toBe(200)
+  // Cross-session isolation: s2 cannot abort s1's upload even while s1 is open.
   expect(api("DELETE", `/realms/office/data/s3/sessions/${s2.body.sessionId}/buckets/ops-backups/uploads/${mpAbandoned.body.uploadId}`, undefined, ADMIN, "key=mp/abandoned.bin").status).toBe(404)
+  // Closing s1 removes its active session and cleans up abandoned uploads.
+  expect(api("DELETE", `/realms/office/data/s3/sessions/${s1.body.sessionId}`, undefined, ADMIN).status).toBe(200)
+  expect(api("DELETE", `/realms/office/data/s3/sessions/${s1.body.sessionId}/buckets/ops-backups/uploads/${mpAbandoned.body.uploadId}`, undefined, ADMIN, "key=mp/abandoned.bin").status).toBe(404)
   expect(api("DELETE", `/realms/office/data/s3/sessions/${s2.body.sessionId}`, undefined, ADMIN).status).toBe(200)
 
   // data audit CSV uses range filename and inclusive `to`.

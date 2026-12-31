@@ -678,21 +678,20 @@ export function Callout({
   action,
   className,
   children,
-}: {
+  ...props
+}: Omit<React.ComponentProps<"div">, "title"> & {
   tone: "bad" | "warn"
   title?: string
   action?: React.ReactNode
-  className?: string
-  children: React.ReactNode
 }) {
   return (
     <div
-      role="alert"
       className={cn(
         "flex flex-wrap items-center justify-between gap-2.5 px-4 py-3 text-sm",
         tone === "bad" ? "bg-destructive/12 dark:bg-destructive/26" : "bg-destructive/10 dark:bg-destructive/13",
         className
       )}
+      {...props}
     >
       <div className="flex min-w-0 flex-1 items-start gap-2.5">
         <StatusDot tone={tone} className="mt-1.5 size-2 shrink-0" />

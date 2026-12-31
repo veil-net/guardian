@@ -227,7 +227,7 @@ function Telemetry() {
       </PageHeader>
 
       {down && (
-        <Callout tone="bad" title="Prometheus is unreachable (503)">
+        <Callout role="alert" tone="bad" title="Prometheus is unreachable (503)">
           Only the metrics store is affected: nodes continue to renew
           {inBandUp ? ", and current readings still come in-band from the admin node" : ""}. Check the prometheus container on
           the guardian-internal network.
@@ -236,6 +236,7 @@ function Telemetry() {
 
       {(inBand.state === "withheld" || inBand.state === "failed") && (
         <Callout
+          role="alert"
           tone="warn"
           title={inBand.state === "withheld" ? "In-band telemetry is not permitted for this guardian" : "This realm's admin node did not start"}
         >

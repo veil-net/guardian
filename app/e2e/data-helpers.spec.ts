@@ -283,6 +283,19 @@ test("policyGrantsBridgeAdmin handles realmPath, deny overrides, and taint/id ex
       officePath
     )
   ).toBe(true)
+  // Equal-priority tie-break: deny beats allow.
+  expect(
+    policyGrantsBridgeAdmin(
+      {
+        defaultDeny: false,
+        rules: [
+          { id: "a1", action: "allow", peerKind: "realm", realmId: "realm1office", ops: ["admin"], priority: 100 },
+          { id: "d1", action: "deny", peerKind: "any", ops: ["admin"], priority: 100 },
+        ],
+      },
+      officePath
+    )
+  ).toBe(false)
 
   const realmMap = new Map([["realm1office", "office"]])
   const nodeMap = new Map([["anchor1abc", "ws-ops-01"]])

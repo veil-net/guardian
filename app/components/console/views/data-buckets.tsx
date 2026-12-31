@@ -542,7 +542,7 @@ function DataBuckets() {
                     { k: "Rules", v: `${defaultAcl.spec.rules.length} ordered` },
                     { k: "Expiry", v: defaultAcl.notAfter ? fdate(defaultAcl.notAfter) : "No expiry" },
                     { k: "Reached", v: `${defaultAcl.reached} storage node${defaultAcl.reached === 1 ? "" : "s"}` },
-                    ...(defaultAcl.taintsRedacted ? [{ k: "Compartments", v: "Redacted (operator view)" }] : []),
+                    ...(defaultAcl.taintsRedacted ? [{ k: "Compartments", v: "Redacted (read-only view)" }] : []),
                   ]}
                 />
                 {defaultAcl.spec.rules.length > 0 && (
@@ -557,12 +557,7 @@ function DataBuckets() {
                 )}
                 {!policyGrantsBridgeAdmin(defaultAcl.spec, realmPath) && (
                   <Callout tone="warn" className="text-xs">
-                    <span className="flex flex-wrap items-center gap-2">
-                      <Badge variant="outline" className={toneBadge.warn}>Missing admin grant</Badge>
-                      <span>
-                        No effective realm-wide <code className="font-mono">admin</code> allow rule covers {realmLabel(realmId)}. Bucket creation and S3 bridge admin calls may return <code className="font-mono">403 AccessDenied</code>.
-                      </span>
-                    </span>
+                    <b className="font-semibold">Missing admin grant:</b> no effective realm-wide <code className="font-mono">admin</code> allow rule covers {realmLabel(realmId)}. Bucket creation and S3 bridge admin calls may return <code className="font-mono">403 AccessDenied</code>.
                   </Callout>
                 )}
               </div>

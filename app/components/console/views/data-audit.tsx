@@ -389,9 +389,8 @@ function DataAudit() {
             ) : (
               <EmptyState title="No data operations recorded yet">
                 Data activity is populated from storage nodes&apos; OTLP telemetry export.{" "}
-                <code className="font-mono">conflux datanode --ephemeral</code> strips the manifest&apos;s{" "}
-                <code className="font-mono">export</code> block unless <code className="font-mono">--export</code> is
-                passed — enrol persistently with{" "}
+                <code className="font-mono">conflux datanode --ephemeral</code> always strips the manifest&apos;s{" "}
+                <code className="font-mono">export</code> block — enrol persistently with{" "}
                 <code className="font-mono">conflux enrol --manifest &lt;file&gt;</code> and run{" "}
                 <code className="font-mono">conflux datanode</code>.
               </EmptyState>

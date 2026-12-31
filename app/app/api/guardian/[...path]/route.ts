@@ -46,7 +46,7 @@ const ALLOWED = new Set([
  * operator write is a few hundred bytes.
  */
 const MAX_BODY = 100_000
-/** Up to 10,000 multipart completion entries (~660 KB standard MD5 ETags, worst-case <= 2 MiB). */
+/** Up to 10,000 multipart completion entries (~659 KB standard MD5 ETags; ~1.58 MB with 128-byte unescaped ASCII ETags). */
 const MAX_COMPLETE_BODY = 2 * 1024 * 1024
 
 const unavailable = (message: string) => NextResponse.json({ message }, { status: 503 })

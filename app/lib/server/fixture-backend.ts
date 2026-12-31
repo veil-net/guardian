@@ -2556,7 +2556,12 @@ function createFixtureBackend({ fresh = false }: FixtureStart = {}): FixtureBack
               return new Answer(201, s3Api.createMultipartUpload(id, sessionId, bucket, key, ct))
             }
             if (parts[8] === "uploads" && parts[9]) {
-              const uploadId = parts[9]
+              let uploadId: string
+              try {
+                uploadId = decodeURIComponent(parts[9])
+              } catch {
+                throw new Refusal(400, "Invalid path segment encoding.")
+              }
               const key = query.get("key") ?? ""
               if (parts[10] === "parts" && parts[11] && !parts[12] && method === "PUT") {
                 const meta =

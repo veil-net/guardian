@@ -155,6 +155,12 @@ export function S3ExplorerPanel({
     sessionRef.current = session
   })
 
+  function abortUpload() {
+    uploadAbortRef.current?.abort()
+    uploadAbortRef.current = null
+    setUploadPercent(null)
+  }
+
   // Close any active S3 session when the explorer unmounts (tab switch / realm switch / navigation).
   React.useEffect(() => {
     mountedRef.current = true
@@ -202,12 +208,15 @@ export function S3ExplorerPanel({
   React.useEffect(() => {
     if (!session || session.nodeId === selectedNode?.id) return
     openSeqRef.current += 1
+    uploadAbortRef.current?.abort()
+    uploadAbortRef.current = null
     if (sessionRef.current?.sessionId === session.sessionId) {
       sessionRef.current = null
       closeS3SessionKeepalive(session.realmId, session.sessionId)
     }
     queueMicrotask(() => {
       if (!mountedRef.current) return
+      setUploadPercent(null)
       setSession((cur) => (cur?.sessionId === session.sessionId ? null : cur))
     })
   }, [session, selectedNode?.id])
@@ -274,9 +283,7 @@ export function S3ExplorerPanel({
   function handleDisconnect() {
     if (!activeSession || sessionRef.current?.sessionId !== activeSession.sessionId) return
     const id = activeSession.sessionId
-    uploadAbortRef.current?.abort()
-    uploadAbortRef.current = null
-    setUploadPercent(null)
+    abortUpload()
     openSeqRef.current += 1
     sessionRef.current = null
     setSession(null)
@@ -348,9 +355,7 @@ export function S3ExplorerPanel({
               size="sm"
               value={selectedNode?.id ?? ""}
               onChange={(e) => {
-                uploadAbortRef.current?.abort()
-                uploadAbortRef.current = null
-                setUploadPercent(null)
+                abortUpload()
                 openSeqRef.current += 1
                 const prev = sessionRef.current
                 sessionRef.current = null
@@ -775,6 +780,7 @@ export function S3ExplorerPanel({
             openSeqRef.current += 1
             const prev = sessionRef.current
             if (prev && prev.sessionId !== next.sessionId) {
+              abortUpload()
               closeS3SessionKeepalive(prev.realmId, prev.sessionId)
             }
             sessionRef.current = next
@@ -789,6 +795,7 @@ export function S3ExplorerPanel({
           }}
           onCleared={() => {
             openSeqRef.current += 1
+            abortUpload()
             const prev = sessionRef.current
             if (prev) {
               sessionRef.current = null
