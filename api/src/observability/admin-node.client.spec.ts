@@ -293,6 +293,9 @@ describe('AdminNodeClient against real anchord', () => {
     expect(answer.uptimeNanos).toBeGreaterThan(0n);
     expect(answer.connections).toBeGreaterThanOrEqual(1);
     expect(answer.mtu).toBeGreaterThan(0);
+
+    const listed = await admin.client.listPeers();
+    expect(listed.peers.some((p) => p.id === member.started.id)).toBe(true);
   });
 
   /**

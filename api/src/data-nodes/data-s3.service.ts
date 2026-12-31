@@ -94,7 +94,8 @@ export const S3_CONTROL_TIMEOUT_MS = 30_000;
 const S3_MAX_CONTROL_BODY_BYTES = 16 * 1024 * 1024;
 const MAX_BRIDGE_TAINTS = 16;
 const MAX_USER_META_HEADERS = 32;
-const MAX_USER_META_VALUE_BYTES = 2048;
+const MAX_USER_META_KEY_BYTES = 128;
+const MAX_USER_META_VALUE_BYTES = 1024;
 export const MAX_S3_MULTIPART_PARTS = 10_000;
 const UPLOAD_ID_RE = /^[\x21-\x2e\x30-\x7e]{1,256}$/;
 
@@ -111,6 +112,7 @@ export interface S3BridgeOpenInput {
   anchorId: string;
   targetAddr: string;
   taints: string[];
+  signal?: AbortSignal;
   guardian?: Pick<
     GuardianRow,
     'genesis' | 'bootstrap' | 'fallbackPeers'
@@ -181,7 +183,7 @@ export class CompleteDataS3MultipartPartDto {
   partNumber!: number;
 
   @IsString()
-  @Length(1, 256)
+  @Length(1, 128)
   etag!: string;
 }
 
@@ -329,6 +331,13 @@ function validateCompleteParts(
   return out;
 }
 
+function validateObjectTarget(bucket: string, key: string): void {
+  const bErr = validateBucketName(bucket);
+  if (bErr) throw new BadRequestException(bErr);
+  const kErr = validateKeyPrefix(key, true);
+  if (kErr) throw new BadRequestException(kErr);
+}
+
 function extractUploadHeaders(
   req: Request,
   overrideContentType?: string,
@@ -338,8 +347,11 @@ function extractUploadHeaders(
       req.headers['content-type'] ??
       'application/octet-stream',
   ).trim();
-  // eslint-disable-next-line no-control-regex
-  if (contentType.length > 256 || /[\x00-\x1f\x7f]/.test(contentType)) {
+  if (
+    Buffer.byteLength(contentType, 'utf8') > 256 ||
+    // eslint-disable-next-line no-control-regex
+    /[\x00-\x1f\x7f]/.test(contentType)
+  ) {
     throw new BadRequestException('Invalid Content-Type header.');
   }
 
@@ -349,7 +361,11 @@ function extractUploadHeaders(
   let metaCount = 0;
   for (const [h, v] of Object.entries(req.headers)) {
     if (!h.toLowerCase().startsWith('x-amz-meta-')) continue;
-    if (!/^x-amz-meta-[a-z0-9._-]+$/i.test(h)) {
+    const metaKey = h.slice('x-amz-meta-'.length);
+    if (
+      !/^x-amz-meta-[a-z0-9._-]+$/i.test(h) ||
+      Buffer.byteLength(metaKey, 'utf8') > MAX_USER_META_KEY_BYTES
+    ) {
       throw new BadRequestException(`Invalid metadata header "${h}".`);
     }
     if (metaCount >= MAX_USER_META_HEADERS) {
@@ -483,6 +499,9 @@ export function mapS3HttpError(
   if (status === 413 || code === 'EntityTooLarge') {
     return new HttpException(detail, 413);
   }
+  if (status === 429) {
+    return new HttpException(detail, 429);
+  }
   if (status === 503 || code === 'SlowDown') {
     return new ServiceUnavailableException(detail);
   }
@@ -540,10 +559,27 @@ export interface BridgeReadyClient {
 
 const PERMANENT_CONNECT_CODES = new Set<number>([
   grpcStatus.INVALID_ARGUMENT,
+  grpcStatus.FAILED_PRECONDITION,
   grpcStatus.PERMISSION_DENIED,
   grpcStatus.UNIMPLEMENTED,
   grpcStatus.UNAUTHENTICATED,
 ]);
+
+function sleepAbortable(ms: number, signal?: AbortSignal): Promise<void> {
+  if (!signal) return new Promise((r) => setTimeout(r, ms));
+  if (signal.aborted) return Promise.resolve();
+  return new Promise((resolve) => {
+    const onAbort = () => {
+      clearTimeout(timer);
+      resolve();
+    };
+    const timer = setTimeout(() => {
+      signal.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    signal.addEventListener('abort', onAbort, { once: true });
+  });
+}
 
 function isPermanentConnectError(err: unknown): boolean {
   if (!err || typeof err !== 'object' || !('code' in err)) return false;
@@ -558,8 +594,8 @@ function isPermanentConnectError(err: unknown): boolean {
  * fails with `NOT_FOUND: unknown peer` and the first S3 HTTP request dies with
  * `network is unreachable` (502).
  *
- * Returns `true` when `connectPeer` succeeds, or `false` on timeout or a
- * permanent gRPC error (logging a warning so callers still degrade cleanly).
+ * Returns `true` when `connectPeer` succeeds, or `false` on timeout, abort, or
+ * a permanent gRPC error (logging a warning so callers still degrade cleanly).
  */
 export async function waitForBridgeTarget(
   client: BridgeReadyClient,
@@ -567,21 +603,23 @@ export async function waitForBridgeTarget(
   opts?: {
     timeoutMs?: number;
     delaysMs?: readonly number[];
-    sleep?: (ms: number) => Promise<void>;
+    sleep?: (ms: number, signal?: AbortSignal) => Promise<void>;
     now?: () => number;
+    signal?: AbortSignal;
     logger?: Pick<Logger, 'debug' | 'warn'>;
   },
 ): Promise<boolean> {
   const timeoutMs = opts?.timeoutMs ?? S3_BRIDGE_READY_TIMEOUT_MS;
   const delays = opts?.delaysMs ?? S3_BRIDGE_POLL_DELAYS_MS;
-  const sleep =
-    opts?.sleep ?? ((ms: number) => new Promise((r) => setTimeout(r, ms)));
+  const sleep = opts?.sleep ?? sleepAbortable;
   const now = opts?.now ?? (() => Date.now());
+  const signal = opts?.signal;
   const deadline = now() + timeoutMs;
   let attempt = 0;
   let lastError: string | null = null;
 
   while (now() < deadline) {
+    if (signal?.aborted) return false;
     const remaining = deadline - now();
     const callTimeout = Math.max(1, Math.min(5_000, remaining));
     let known = false;
@@ -596,6 +634,7 @@ export async function waitForBridgeTarget(
         `bridge listPeers(${targetAnchorId.slice(0, 16)}…) failed: ${lastError}`,
       );
     }
+    if (signal?.aborted) return false;
 
     if (known || listFailed || attempt === 0) {
       const connectRemaining = deadline - now();
@@ -619,14 +658,16 @@ export async function waitForBridgeTarget(
         );
       }
     }
+    if (signal?.aborted) return false;
 
     const leftAfter = deadline - now();
     if (leftAfter <= 0) break;
     const delay = delays[Math.min(attempt, delays.length - 1)];
     attempt += 1;
-    await sleep(Math.min(delay, leftAfter));
+    await sleep(Math.min(delay, leftAfter), signal);
   }
 
+  if (signal?.aborted) return false;
   opts?.logger?.warn(
     `S3 bridge target ${targetAnchorId.slice(0, 16)}… was not ready within ${timeoutMs}ms${lastError ? `: ${lastError}` : ''}`,
   );
@@ -735,7 +776,10 @@ export function createDefaultS3BridgeFactory(deps: {
           }),
         );
 
-        await waitForBridgeTarget(client, input.anchorId, { logger });
+        await waitForBridgeTarget(client, input.anchorId, {
+          signal: input.signal,
+          logger,
+        });
 
         const forward = await client.startForward(
           '127.0.0.1:0',
@@ -772,6 +816,7 @@ export class DataS3Service implements OnModuleInit, OnApplicationShutdown {
   private readonly logger = new Logger(DataS3Service.name);
   private readonly sessions = new Map<string, ActiveSession>();
   private readonly inflightLifecycles = new Set<Promise<void>>();
+  private readonly shutdownController = new AbortController();
   private inflightOpens = 0;
   private shuttingDown = false;
   private sweepTimer?: NodeJS.Timeout;
@@ -794,6 +839,7 @@ export class DataS3Service implements OnModuleInit, OnApplicationShutdown {
 
   async onApplicationShutdown(): Promise<void> {
     this.shuttingDown = true;
+    this.shutdownController.abort();
     if (this.sweepTimer) {
       clearInterval(this.sweepTimer);
       this.sweepTimer = undefined;
@@ -1021,6 +1067,7 @@ export class DataS3Service implements OnModuleInit, OnApplicationShutdown {
         anchorId: node.anchorId,
         targetAddr,
         taints,
+        signal: this.shutdownController.signal,
         guardian: guardianRow ?? null,
       });
 
@@ -1220,10 +1267,7 @@ export class DataS3Service implements OnModuleInit, OnApplicationShutdown {
     key: string,
     user: GuardianPrincipal,
   ): Promise<DataS3ObjectHeadView> {
-    const bErr = validateBucketName(bucket);
-    if (bErr) throw new BadRequestException(bErr);
-    const kErr = validateKeyPrefix(key, true);
-    if (kErr) throw new BadRequestException(kErr);
+    validateObjectTarget(bucket, key);
     const session = this.requireSession(realmId, sessionId, user);
 
     const res = await this.sendBuffered(session, {
@@ -1269,10 +1313,7 @@ export class DataS3Service implements OnModuleInit, OnApplicationShutdown {
     key: string,
     user: GuardianPrincipal,
   ): Promise<{ bucket: string; key: string; deleted: true }> {
-    const bErr = validateBucketName(bucket);
-    if (bErr) throw new BadRequestException(bErr);
-    const kErr = validateKeyPrefix(key, true);
-    if (kErr) throw new BadRequestException(kErr);
+    validateObjectTarget(bucket, key);
     const session = this.requireSession(realmId, sessionId, user);
 
     const res = await this.sendBuffered(session, {
@@ -1294,10 +1335,7 @@ export class DataS3Service implements OnModuleInit, OnApplicationShutdown {
     user: GuardianPrincipal,
     res: Response,
   ): Promise<void> {
-    const bErr = validateBucketName(bucket);
-    if (bErr) throw new BadRequestException(bErr);
-    const kErr = validateKeyPrefix(key, true);
-    if (kErr) throw new BadRequestException(kErr);
+    validateObjectTarget(bucket, key);
     const session = this.requireSession(realmId, sessionId, user);
 
     const host = `${session.bridge.localHost}:${session.bridge.localPort}`;
@@ -1502,10 +1540,7 @@ export class DataS3Service implements OnModuleInit, OnApplicationShutdown {
     user: GuardianPrincipal,
     req: Request,
   ): Promise<{ bucket: string; key: string; etag: string | null }> {
-    const bErr = validateBucketName(bucket);
-    if (bErr) throw new BadRequestException(bErr);
-    const kErr = validateKeyPrefix(key, true);
-    if (kErr) throw new BadRequestException(kErr);
+    validateObjectTarget(bucket, key);
     const session = this.requireSession(realmId, sessionId, user);
     const extraHeaders = extractUploadHeaders(req);
     const rawLen = req.headers['content-length'];
@@ -1529,10 +1564,7 @@ export class DataS3Service implements OnModuleInit, OnApplicationShutdown {
     req: Request,
     dto?: CreateDataS3MultipartDto,
   ): Promise<{ bucket: string; key: string; uploadId: string }> {
-    const bErr = validateBucketName(bucket);
-    if (bErr) throw new BadRequestException(bErr);
-    const kErr = validateKeyPrefix(key, true);
-    if (kErr) throw new BadRequestException(kErr);
+    validateObjectTarget(bucket, key);
     const session = this.requireSession(realmId, sessionId, user);
     const rawHeaderCt = String(req.headers['content-type'] ?? '').trim();
     const fallbackCt = /^application\/json(?:\s*;|$)/i.test(rawHeaderCt)
@@ -1575,10 +1607,7 @@ export class DataS3Service implements OnModuleInit, OnApplicationShutdown {
     user: GuardianPrincipal,
     req: Request,
   ): Promise<{ partNumber: number; etag: string }> {
-    const bErr = validateBucketName(bucket);
-    if (bErr) throw new BadRequestException(bErr);
-    const kErr = validateKeyPrefix(key, true);
-    if (kErr) throw new BadRequestException(kErr);
+    validateObjectTarget(bucket, key);
     const uErr = validateUploadId(uploadId);
     if (uErr) throw new BadRequestException(uErr);
     const partNumber = parseMultipartPartNumber(partNumberRaw);
@@ -1612,10 +1641,7 @@ export class DataS3Service implements OnModuleInit, OnApplicationShutdown {
     parts: readonly S3CompleteMultipartPart[],
     user: GuardianPrincipal,
   ): Promise<{ bucket: string; key: string; etag: string | null }> {
-    const bErr = validateBucketName(bucket);
-    if (bErr) throw new BadRequestException(bErr);
-    const kErr = validateKeyPrefix(key, true);
-    if (kErr) throw new BadRequestException(kErr);
+    validateObjectTarget(bucket, key);
     const uErr = validateUploadId(uploadId);
     if (uErr) throw new BadRequestException(uErr);
     const validParts = validateCompleteParts(parts);
@@ -1659,10 +1685,7 @@ export class DataS3Service implements OnModuleInit, OnApplicationShutdown {
     uploadId: string,
     user: GuardianPrincipal,
   ): Promise<{ bucket: string; key: string; uploadId: string; aborted: true }> {
-    const bErr = validateBucketName(bucket);
-    if (bErr) throw new BadRequestException(bErr);
-    const kErr = validateKeyPrefix(key, true);
-    if (kErr) throw new BadRequestException(kErr);
+    validateObjectTarget(bucket, key);
     const uErr = validateUploadId(uploadId);
     if (uErr) throw new BadRequestException(uErr);
     const session = this.requireSession(realmId, sessionId, user);
@@ -1731,6 +1754,15 @@ export class DataS3Service implements OnModuleInit, OnApplicationShutdown {
         settleReject(new BadRequestException('Upload aborted by client.'));
       };
 
+      const releaseReq = () => {
+        if (req.destroyed) return;
+        req.unpipe(upstream);
+        if (req.res && !req.res.headersSent) {
+          req.res.setHeader('Connection', 'close');
+        }
+        req.resume();
+      };
+
       const upstream = http.request(
         {
           hostname: session.bridge.localHost,
@@ -1742,8 +1774,8 @@ export class DataS3Service implements OnModuleInit, OnApplicationShutdown {
         },
         (upRes) => {
           const status = upRes.statusCode ?? 502;
-          if (status >= 400 && !req.destroyed) {
-            req.unpipe(upstream);
+          if (status >= 400) {
+            releaseReq();
           }
           void readBounded(upRes, 256 * 1024).then((buf) => {
             if (status >= 400) {
@@ -1763,11 +1795,11 @@ export class DataS3Service implements OnModuleInit, OnApplicationShutdown {
       upstreamRef = upstream;
 
       upstream.on('timeout', () => {
-        if (!req.destroyed) req.unpipe(upstream);
+        releaseReq();
         upstream.destroy(new Error('S3 bridge upload timed out.'));
       });
       upstream.on('error', (err) => {
-        if (!req.destroyed) req.unpipe(upstream);
+        releaseReq();
         settleReject(
           new BadGatewayException(`S3 bridge upload failed: ${err.message}`),
         );

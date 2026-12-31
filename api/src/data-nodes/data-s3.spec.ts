@@ -46,6 +46,7 @@ import { DataS3Controller } from './data-s3.controller';
 import {
   DATA_S3_BRIDGE_FACTORY,
   DataS3Service,
+  mapS3HttpError,
   MAX_S3_SESSIONS,
   S3_CONTROL_TIMEOUT_MS,
   S3_SESSION_IDLE_MS,
@@ -760,6 +761,19 @@ describe('DataS3Controller + DataS3Service + s3ObjectStreamBody', () => {
         Object.getOwnPropertyDescriptor(proto, 'putObject')?.value,
       ),
     ).toEqual(['data-nodes:write']);
+    for (const method of [
+      'createMultipartUpload',
+      'uploadPart',
+      'completeMultipartUpload',
+      'abortMultipartUpload',
+    ]) {
+      expect(
+        Reflect.getMetadata(
+          REQUIRED_PERMISSIONS_KEY,
+          Object.getOwnPropertyDescriptor(proto, method)?.value,
+        ),
+      ).toEqual(['data-nodes:write']);
+    }
   });
 
   it('rejects PUT multipart part without Bearer header with 401 before reading body bytes', () => {
@@ -941,6 +955,78 @@ describe('DataS3Controller + DataS3Service + s3ObjectStreamBody', () => {
       .set('Authorization', 'Bearer admin')
       .expect(200);
     expect(mockS3.uploads.has(up2)).toBe(false);
+
+    // >100 KB POST .../complete body (1,600 parts with standard quoted MD5 ETags)
+    const initBig = await request(httpSrv)
+      .post(
+        `/realms/${REALM_ID}/data/s3/sessions/${sid}/buckets/backups/uploads?key=installers/huge.bin`,
+      )
+      .set('Authorization', 'Bearer admin')
+      .send({ contentType: 'application/octet-stream' })
+      .expect(201);
+    const upBig = (initBig.body as { uploadId: string }).uploadId;
+    const bigEntry = mockS3.uploads.get(upBig)!;
+    const fakeEtag = '"0123456789abcdef0123456789abcdef"';
+    const manyParts = Array.from({ length: 1_600 }, (_, i) => {
+      const pn = i + 1;
+      bigEntry.parts.set(pn, { body: Buffer.alloc(1, 'x'), etag: fakeEtag });
+      return { partNumber: pn, etag: fakeEtag };
+    });
+    expect(Buffer.byteLength(JSON.stringify({ parts: manyParts }))).toBeGreaterThan(
+      100_000,
+    );
+    await request(httpSrv)
+      .post(
+        `/realms/${REALM_ID}/data/s3/sessions/${sid}/buckets/backups/uploads/${upBig}/complete?key=installers/huge.bin`,
+      )
+      .set('Authorization', 'Bearer admin')
+      .send({ parts: manyParts })
+      .expect(200);
+
+    // Duplicate partNumber, empty ETag, invalid uploadId, partNumber=10001
+    await request(httpSrv)
+      .post(
+        `/realms/${REALM_ID}/data/s3/sessions/${sid}/buckets/backups/uploads/${uploadId}/complete?key=installers/setup.msi`,
+      )
+      .set('Authorization', 'Bearer admin')
+      .send({ parts: [p1.body, p1.body] })
+      .expect(400);
+    await request(httpSrv)
+      .post(
+        `/realms/${REALM_ID}/data/s3/sessions/${sid}/buckets/backups/uploads/${uploadId}/complete?key=installers/setup.msi`,
+      )
+      .set('Authorization', 'Bearer admin')
+      .send({ parts: [{ partNumber: 1, etag: '   ' }] })
+      .expect(400);
+    await request(httpSrv)
+      .put(
+        `/realms/${REALM_ID}/data/s3/sessions/${sid}/buckets/backups/uploads/${uploadId}/parts/10001?key=installers/setup.msi`,
+      )
+      .set('Authorization', 'Bearer admin')
+      .set('Content-Type', 'application/octet-stream')
+      .send(Buffer.from('x'))
+      .expect(400);
+    await request(httpSrv)
+      .delete(
+        `/realms/${REALM_ID}/data/s3/sessions/${sid}/buckets/backups/uploads/up%2Fbad?key=installers/setup.msi`,
+      )
+      .set('Authorization', 'Bearer admin')
+      .expect(400);
+
+    // mapS3HttpError preserves 429 SlowDown vs 503 SlowDown and maps multipart codes
+    expect(mapS3HttpError(429, 'SlowDown', 'rate limited').getStatus()).toBe(429);
+    expect(mapS3HttpError(503, 'SlowDown', 'too many uploads').getStatus()).toBe(
+      503,
+    );
+    expect(mapS3HttpError(404, 'NoSuchUpload', 'gone').getStatus()).toBe(404);
+    expect(mapS3HttpError(409, 'OperationAborted', 'busy').getStatus()).toBe(
+      409,
+    );
+    expect(mapS3HttpError(400, 'InvalidPart', 'bad').getStatus()).toBe(400);
+    expect(mapS3HttpError(400, 'InvalidPartOrder', 'order').getStatus()).toBe(
+      400,
+    );
+    expect(mapS3HttpError(400, 'MalformedXML', 'xml').getStatus()).toBe(400);
   });
 
   it('rejects PUT object without Bearer header with 401 before reading body bytes', () => {
@@ -1343,6 +1429,9 @@ describe('DataS3Controller + DataS3Service + s3ObjectStreamBody', () => {
       `/realms/${REALM_ID}/data/s3/sessions/s1/buckets/b1/object/`,
       `/REALMS/${REALM_ID.toUpperCase()}/DATA/S3/SESSIONS/S1/BUCKETS/B1/OBJECT`,
       `/REALMS/${REALM_ID.toUpperCase()}/DATA/S3/SESSIONS/S1/BUCKETS/B1/OBJECT/`,
+      `/realms/${REALM_ID}/data/s3/sessions/s1/buckets/b1/uploads/up-1/parts/1`,
+      `/realms/${REALM_ID}/data/s3/sessions/s1/buckets/b1/uploads/up-1/parts/1/`,
+      `/REALMS/${REALM_ID.toUpperCase()}/DATA/S3/SESSIONS/S1/BUCKETS/B1/UPLOADS/UP-1/PARTS/42/`,
     ]) {
       expect(isS3ObjectPutRequest({ method: 'PUT', path: p } as Request)).toBe(
         true,
@@ -1350,6 +1439,14 @@ describe('DataS3Controller + DataS3Service + s3ObjectStreamBody', () => {
       expect(isS3ObjectPutRequest({ method: 'GET', path: p } as Request)).toBe(
         false,
       );
+    }
+    for (const bad of [
+      `/realms/${REALM_ID}/data/s3/sessions/s1/buckets/b1/uploads/up-1/parts/abc`,
+      `/realms/${REALM_ID}/data/s3/sessions/s1/buckets/b1/uploads/up/1/parts/1`,
+    ]) {
+      expect(
+        isS3ObjectPutRequest({ method: 'PUT', path: bad } as Request),
+      ).toBe(false);
     }
 
     // Open session for upload tests
@@ -2928,5 +3025,40 @@ describe('waitForBridgeTarget', () => {
     );
     expect(ready).toBe(true);
     expect(connectCalls).toBe(2);
+  });
+
+  it('aborts immediately on FAILED_PRECONDITION and on AbortSignal cancellation', async () => {
+    const sleep = jest.fn(() => Promise.resolve());
+    const warn = jest.fn();
+    const fp = await waitForBridgeTarget(
+      {
+        listPeers: () => Promise.resolve({ peers: [{ id: ANCHOR_ID }] }),
+        connectPeer: () =>
+          Promise.reject(
+            Object.assign(
+              new Error('9 FAILED_PRECONDITION: no anchor is running'),
+              { code: 9 },
+            ),
+          ),
+      },
+      ANCHOR_ID,
+      { timeoutMs: 5_000, sleep, logger: { debug: jest.fn(), warn } },
+    );
+    expect(fp).toBe(false);
+    expect(sleep).not.toHaveBeenCalled();
+
+    const ac = new AbortController();
+    ac.abort();
+    const listPeers = jest.fn(() => Promise.resolve({ peers: [] }));
+    const aborted = await waitForBridgeTarget(
+      {
+        listPeers,
+        connectPeer: () => Promise.resolve({ direct: true }),
+      },
+      ANCHOR_ID,
+      { timeoutMs: 5_000, signal: ac.signal },
+    );
+    expect(aborted).toBe(false);
+    expect(listPeers).not.toHaveBeenCalled();
   });
 });

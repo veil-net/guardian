@@ -295,5 +295,25 @@ describe('data-s3-sigv4', () => {
       key: 'app & setup.msi',
       etag: '"final-mp-etag"',
     });
+
+    expect(() =>
+      parseCompleteMultipartUploadXml(
+        '<Error><Code>InternalError</Code><Message>boom</Message></Error>',
+      ),
+    ).toThrow(/InternalError: boom/);
+    expect(() => parseCompleteMultipartUploadXml('')).toThrow(
+      /wrapper element/,
+    );
+    expect(() => parseCompleteMultipartUploadXml('<Empty/>')).toThrow(
+      /wrapper element/,
+    );
+    expect(() =>
+      parseCompleteMultipartUploadXml('<CompleteMultipartUploadResult/>'),
+    ).toThrow(/wrapper element/);
+    expect(() =>
+      parseCompleteMultipartUploadXml(
+        '<CompleteMultipartUploadResult><Bucket>x</Bucket></CompleteMultipartUploadResult>',
+      ),
+    ).toThrow(/ETag/);
   });
 });

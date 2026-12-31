@@ -427,12 +427,27 @@ export function parseCompleteMultipartUploadXml(
   xml: string,
 ): S3CompleteMultipartResult {
   assertXmlBounded(xml);
-  const block =
-    extractAllBlocks(xml, 'CompleteMultipartUploadResult')[0] ?? xml;
+  if (extractAllBlocks(xml, 'Error').length > 0) {
+    const err = parseS3ErrorXml(xml);
+    const detail =
+      [err.code, err.message].filter(Boolean).join(': ') ||
+      'S3 CompleteMultipartUpload returned an Error XML body.';
+    throw new Error(detail);
+  }
+  const block = extractAllBlocks(xml, 'CompleteMultipartUploadResult')[0];
+  if (!block) {
+    throw new Error(
+      'CompleteMultipartUploadResult XML is missing wrapper element.',
+    );
+  }
+  const etag = extractTagText(block, 'ETag')?.trim() || null;
+  if (!etag) {
+    throw new Error('CompleteMultipartUploadResult XML is missing ETag.');
+  }
   return {
     location: extractTagText(block, 'Location'),
     bucket: extractTagText(block, 'Bucket') ?? '',
     key: extractTagText(block, 'Key') ?? '',
-    etag: extractTagText(block, 'ETag'),
+    etag,
   };
 }
