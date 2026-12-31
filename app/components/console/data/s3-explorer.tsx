@@ -634,7 +634,7 @@ export function S3ExplorerPanel({
                 <EmptyState
                   title="No buckets on this node"
                   action={
-                    canWrite && missingOnNode.length === 0 && !registeredBucketsError ? (
+                    canWrite && !registeredBucketsError ? (
                       <Button variant="outline" size="sm" onClick={() => onRegisterBucket("")}>
                         Register bucket
                       </Button>
@@ -642,9 +642,13 @@ export function S3ExplorerPanel({
                   }
                 >
                   {missingOnNode.length > 0
-                    ? "Create a bucket from the Bucket sync bar above or register a bucket to start storing objects."
+                    ? canWrite
+                      ? "Create a bucket from the Bucket sync bar above or register a bucket to start storing objects."
+                      : "Registered buckets have not been created on this node yet. Ask an operator to create one."
                     : registeredBucketsError
-                      ? "Could not check registered buckets for this realm. Switch to the Buckets tab to review or register a bucket."
+                      ? canWrite
+                        ? "Could not check registered buckets for this realm. Switch to the Buckets tab to review or register a bucket."
+                        : "Could not check registered buckets for this realm. Switch to the Buckets tab to review buckets."
                       : canWrite
                         ? "Register a bucket to start storing objects on this node."
                         : "Ask an operator to register a bucket from the Buckets tab to start storing objects on this node."}

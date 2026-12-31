@@ -125,8 +125,11 @@ export function useCreateS3Bucket(realmId: string) {
           ...jsonBody({ name: input.name }),
         })
       ),
-    onSuccess: (_data, vars) => {
-      void qc.invalidateQueries({ queryKey: dataS3Keys.buckets(realmId, vars.sessionId) })
+    onSuccess: () => {
+      void qc.invalidateQueries({
+        queryKey: ["data-s3", realmId],
+        predicate: (q) => q.queryKey[3] === "buckets",
+      })
     },
   })
 }

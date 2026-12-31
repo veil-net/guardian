@@ -2563,29 +2563,103 @@ test("S3ExplorerPanel shows empty state for zero physical buckets and avoids 100
   await page.goto("/data/buckets?realm=office&tab=explorer")
   await expect(page.getByText("No buckets on this node")).toBeVisible()
   await expect(page.getByText("Bucket sync:")).toBeVisible()
+  await expect(page.getByRole("button", { name: "Register bucket" })).toBeVisible()
   await expect(page.getByText("Loading S3 objects")).toHaveCount(0)
 
-  // When both physical and registered buckets are 0, Bucket sync bar is hidden and empty state does not mention it.
+  // While /data/buckets is pending and physical buckets are empty, keep loading state visible.
+  let releaseRegPending!: () => void
+  const regPendingGate = new Promise<void>((r) => {
+    releaseRegPending = r
+  })
   await page.route("**/api/guardian/realms/office/data/buckets", async (route) => {
     if (route.request().method() === "GET") {
+      await regPendingGate
       return route.fulfill({ json: [] })
     }
     return route.continue()
   })
-  const regBucketsLoaded = page.waitForResponse(
-    (r) => r.request().method() === "GET" && r.url().includes("/api/guardian/realms/office/data/buckets"),
-  )
-  const physBucketsLoaded = page.waitForResponse(
-    (r) => r.request().method() === "GET" && r.url().includes("/api/guardian/realms/office/data/s3/sessions/") && r.url().endsWith("/buckets"),
-  )
   await page.goto("/data/buckets?realm=office&tab=explorer")
-  await Promise.all([regBucketsLoaded, physBucketsLoaded])
+  await expect(page.getByText("Loading S3 buckets")).toBeVisible()
+  await expect(page.getByText("No buckets on this node")).toHaveCount(0)
+  await expect(page.getByRole("button", { name: "Register bucket" })).toHaveCount(0)
+  await expect(page.getByText("Bucket sync:")).toHaveCount(0)
+  releaseRegPending()
   await expect(page.getByText("No buckets on this node")).toBeVisible()
   await expect(page.getByText("Register a bucket to start storing objects on this node.")).toBeVisible()
   await expect(page.getByRole("button", { name: "Register bucket" })).toBeVisible()
   await expect(page.getByText("Bucket sync:")).toHaveCount(0)
   await expect(page.getByText("Bucket sync bar")).toHaveCount(0)
   await page.unroute("**/api/guardian/realms/office/data/buckets")
+
+  // When /data/buckets returns 503 and physical buckets are empty, show error guidance and hide Bucket sync + Register bucket.
+  expectRefusal(page, 503)
+  await page.route("**/api/guardian/realms/office/data/buckets", async (route) => {
+    if (route.request().method() === "GET") {
+      return route.fulfill({ status: 503, json: { statusCode: 503, message: "Registry unavailable" } })
+    }
+    return route.continue()
+  })
+  await page.goto("/data/buckets?realm=office&tab=explorer")
+  await expect(page.getByText("Could not check registered buckets for this realm.")).toBeVisible()
+  await expect(page.getByText("Bucket sync:")).toHaveCount(0)
+  await expect(page.getByRole("button", { name: "Register bucket" })).toHaveCount(0)
+  await page.unroute("**/api/guardian/realms/office/data/buckets")
+
+  // Registering a bucket from the empty Explorer invalidates active Explorer session buckets (no stale "not yet on node").
+  let physicalList: Array<{ name: string; creationDate: string; registered: boolean; bucketId: string | null }> = []
+  await page.unroute("**/api/guardian/realms/office/data/s3/sessions/*/buckets")
+  await page.route("**/api/guardian/realms/office/data/s3/sessions/*/buckets", async (route) => {
+    if (route.request().method() === "GET") {
+      return route.fulfill({ json: physicalList })
+    }
+    if (route.request().method() === "POST") {
+      const body = route.request().postDataJSON() as { name: string }
+      physicalList = [{ name: body.name, creationDate: "2026-12-01T00:00:00.000Z", registered: true, bucketId: "b-new" }]
+      return route.fulfill({ status: 201, json: { name: body.name, created: true } })
+    }
+    return route.continue()
+  })
+  await page.route("**/api/guardian/realms/office/data/buckets", async (route) => {
+    if (route.request().method() === "GET") return route.fulfill({ json: [] })
+    if (route.request().method() === "POST") {
+      const body = route.request().postDataJSON() as { name: string }
+      return route.fulfill({
+        status: 201,
+        json: {
+          id: "b-new",
+          realmId: "office",
+          name: body.name,
+          description: "",
+          worm: false,
+          retentionDays: null,
+          erasureK: 1,
+          erasureM: 0,
+          createdBy: "admin",
+          createdAt: "2026-12-01T00:00:00.000Z",
+          updatedAt: "2026-12-01T00:00:00.000Z",
+        },
+      })
+    }
+    return route.continue()
+  })
+  await page.route("**/api/guardian/realms/office/data/s3/sessions/*/buckets/*/objects*", (route) =>
+    route.fulfill({ json: { commonPrefixes: [], contents: [], isTruncated: false } }),
+  )
+  await page.goto("/data/buckets?realm=office&tab=explorer")
+  await page.getByRole("button", { name: "Register bucket" }).click()
+  const reg = dialog(page, "Register bucket")
+  await reg.getByLabel("Bucket name").fill("fresh-explorer-bkt")
+  await reg.getByRole("button", { name: "Next" }).click()
+  await reg.getByRole("button", { name: "Next" }).click()
+  await reg.getByRole("button", { name: "Next" }).click()
+  await reg.getByRole("button", { name: "Register and publish" }).click()
+  const doneDlg = dialog(page, "fresh-explorer-bkt registered")
+  await expect(doneDlg).toBeVisible()
+  await doneDlg.getByRole("button", { name: "Done" }).click()
+  await expect(page.getByLabel("Select physical S3 bucket")).toHaveValue("fresh-explorer-bkt")
+  await expect(page.getByText("Bucket sync:")).toHaveCount(0)
+  await page.unroute("**/api/guardian/realms/office/data/buckets")
+  await page.unroute("**/api/guardian/realms/office/data/s3/sessions/*/buckets/*/objects*")
 
   // Now return one physical bucket and hold a 0-byte PUT open to verify button reads "Uploading…" (not "100%").
   let releasePut!: () => void
