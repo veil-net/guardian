@@ -134,6 +134,10 @@ function invalidateRealmData(client: ReturnType<typeof useQueryClient>, realmId:
     client.invalidateQueries({ queryKey: dataKeys.buckets(realmId) }),
     client.invalidateQueries({ queryKey: dataKeys.acls(realmId) }),
     client.invalidateQueries({ queryKey: dataKeys.freezes(realmId) }),
+    client.invalidateQueries({
+      queryKey: ["data-s3", realmId],
+      predicate: (q) => q.queryKey[3] === "buckets",
+    }),
     settleRecord(client, realmId),
   ])
 }

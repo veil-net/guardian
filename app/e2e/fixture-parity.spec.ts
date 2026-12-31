@@ -1207,13 +1207,14 @@ test("fixture storage hints, S3 sessions, and data audit CSV match API parity", 
     expect(badTarget.status, `${m} ${p}?${q}`).toBe(400)
     expect(badTarget.body.message, `${m} ${p}?${q}`).toBe(expectedMsg)
   }
-  // POST .../buckets parity: DTO validation matches NestJS ValidationPipe + CreateDataS3BucketDto.
+  // POST .../buckets parity: DTO validation matches NestJS ValidationPipe + CreateDataS3BucketDto
+  // (@Length(1, 63) evaluates before @IsString() under experimentalDecorators).
   const badNumBkt = api("POST", `/realms/office/data/s3/sessions/${s1.body.sessionId}/buckets`, { name: 123 }, ADMIN)
   expect(badNumBkt.status).toBe(400)
-  expect(badNumBkt.body.message).toBe("name must be a string; name must be longer than or equal to 1 and shorter than or equal to 63 characters")
+  expect(badNumBkt.body.message).toBe("name must be longer than or equal to 1 and shorter than or equal to 63 characters; name must be a string")
   const badExtraBkt = api("POST", `/realms/office/data/s3/sessions/${s1.body.sessionId}/buckets`, { name: 123, extra: 1 }, ADMIN)
   expect(badExtraBkt.status).toBe(400)
-  expect(badExtraBkt.body.message).toBe("property extra should not exist; name must be a string; name must be longer than or equal to 1 and shorter than or equal to 63 characters")
+  expect(badExtraBkt.body.message).toBe("property extra should not exist; name must be longer than or equal to 1 and shorter than or equal to 63 characters; name must be a string")
   const badEmptyBkt = api("POST", `/realms/office/data/s3/sessions/${s1.body.sessionId}/buckets`, { name: "" }, ADMIN)
   expect(badEmptyBkt.status).toBe(400)
   expect(badEmptyBkt.body.message).toBe("name must be longer than or equal to 1 characters")
@@ -1222,10 +1223,21 @@ test("fixture storage hints, S3 sessions, and data audit CSV match API parity", 
   expect(badLongBkt.body.message).toBe("name must be shorter than or equal to 63 characters")
   const badMissingBkt = api("POST", `/realms/office/data/s3/sessions/${s1.body.sessionId}/buckets`, {}, ADMIN)
   expect(badMissingBkt.status).toBe(400)
-  expect(badMissingBkt.body.message).toBe("name must be a string; name must be longer than or equal to 1 characters")
-  const badArrBkt = api("POST", `/realms/office/data/s3/sessions/${s1.body.sessionId}/buckets`, [] as unknown as Record<string, unknown>, ADMIN)
+  expect(badMissingBkt.body.message).toBe("name must be longer than or equal to 1 characters; name must be a string")
+  for (const falsy of [null, false, 0, []] as const) {
+    const badFalsy = api("POST", `/realms/office/data/s3/sessions/${s1.body.sessionId}/buckets`, { name: falsy }, ADMIN)
+    expect(badFalsy.status).toBe(400)
+    expect(badFalsy.body.message).toBe("name must be longer than or equal to 1 characters; name must be a string")
+  }
+  const badLenObj = api("POST", `/realms/office/data/s3/sessions/${s1.body.sessionId}/buckets`, { name: { length: 64 } }, ADMIN)
+  expect(badLenObj.status).toBe(400)
+  expect(badLenObj.body.message).toBe("name must be shorter than or equal to 63 characters; name must be a string")
+  const badArrBkt = api("POST", `/realms/office/data/s3/sessions/${s1.body.sessionId}/buckets`, [1] as unknown as Record<string, unknown>, ADMIN)
   expect(badArrBkt.status).toBe(400)
-  expect(badArrBkt.body.message).toBe("name must be a string; name must be longer than or equal to 1 characters")
+  expect(badArrBkt.body.message).toBe("property 0 should not exist; name must be longer than or equal to 1 characters; name must be a string")
+  const badSurrogateBkt = api("POST", `/realms/office/data/s3/sessions/${s1.body.sessionId}/buckets`, { name: "😀".repeat(32) }, ADMIN)
+  expect(badSurrogateBkt.status).toBe(400)
+  expect(badSurrogateBkt.body.message).toBe("Bucket name length must be between 1 and 63.")
   const badPadBkt = api("POST", `/realms/office/data/s3/sessions/${s1.body.sessionId}/buckets`, { name: "  valid-bkt  " }, ADMIN)
   expect(badPadBkt.status).toBe(400)
   expect(badPadBkt.body.message).toBe("Bucket name must use lowercase ASCII letters, digits, hyphens, or dots, starting and ending with a letter or digit.")

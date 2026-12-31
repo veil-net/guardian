@@ -2571,14 +2571,23 @@ test("S3ExplorerPanel shows empty state for zero physical buckets and avoids 100
   const regPendingGate = new Promise<void>((r) => {
     releaseRegPending = r
   })
+  let markRegRequested!: () => void
+  const regBucketsRequested = new Promise<void>((r) => {
+    markRegRequested = r
+  })
   await page.route("**/api/guardian/realms/office/data/buckets", async (route) => {
     if (route.request().method() === "GET") {
+      markRegRequested()
       await regPendingGate
       return route.fulfill({ json: [] })
     }
     return route.continue()
   })
+  const physBucketsLoaded = page.waitForResponse(
+    (r) => r.request().method() === "GET" && r.url().includes("/api/guardian/realms/office/data/s3/sessions/") && r.url().endsWith("/buckets"),
+  )
   await page.goto("/data/buckets?realm=office&tab=explorer")
+  await Promise.all([physBucketsLoaded, regBucketsRequested])
   await expect(page.getByText("Loading S3 buckets")).toBeVisible()
   await expect(page.getByText("No buckets on this node")).toHaveCount(0)
   await expect(page.getByRole("button", { name: "Register bucket" })).toHaveCount(0)
@@ -2607,6 +2616,7 @@ test("S3ExplorerPanel shows empty state for zero physical buckets and avoids 100
 
   // Registering a bucket from the empty Explorer invalidates active Explorer session buckets (no stale "not yet on node").
   let physicalList: Array<{ name: string; creationDate: string; registered: boolean; bucketId: string | null }> = []
+  const registeredList: Array<Record<string, unknown>> = []
   await page.unroute("**/api/guardian/realms/office/data/s3/sessions/*/buckets")
   await page.route("**/api/guardian/realms/office/data/s3/sessions/*/buckets", async (route) => {
     if (route.request().method() === "GET") {
@@ -2620,25 +2630,28 @@ test("S3ExplorerPanel shows empty state for zero physical buckets and avoids 100
     return route.continue()
   })
   await page.route("**/api/guardian/realms/office/data/buckets", async (route) => {
-    if (route.request().method() === "GET") return route.fulfill({ json: [] })
+    if (route.request().method() === "GET") return route.fulfill({ json: registeredList })
     if (route.request().method() === "POST") {
       const body = route.request().postDataJSON() as { name: string }
-      return route.fulfill({
-        status: 201,
-        json: {
-          id: "b-new",
-          realmId: "office",
-          name: body.name,
-          description: "",
-          worm: false,
-          retentionDays: null,
-          erasureK: 1,
-          erasureM: 0,
-          createdBy: "admin",
-          createdAt: "2026-12-01T00:00:00.000Z",
-          updatedAt: "2026-12-01T00:00:00.000Z",
-        },
-      })
+      const made = {
+        id: "b-new",
+        realmId: "office",
+        name: body.name,
+        description: null,
+        lastKeyEpoch: 1,
+        resilienceNote: null,
+        ops24h: 0,
+        refused24h: 0,
+        hasAcl: false,
+        aclDefaultDeny: null,
+        canaryEnabled: false,
+        wormLocked: false,
+        activeFreezes: 0,
+        createdAt: "2026-12-01T00:00:00.000Z",
+        updatedAt: "2026-12-01T00:00:00.000Z",
+      }
+      registeredList.push(made)
+      return route.fulfill({ status: 201, json: made })
     }
     return route.continue()
   })
@@ -2658,6 +2671,36 @@ test("S3ExplorerPanel shows empty state for zero physical buckets and avoids 100
   await doneDlg.getByRole("button", { name: "Done" }).click()
   await expect(page.getByLabel("Select physical S3 bucket")).toHaveValue("fresh-explorer-bkt")
   await expect(page.getByText("Bucket sync:")).toHaveCount(0)
+  const sheet1 = page.locator("[data-slot=sheet-content]")
+  await sheet1.getByRole("button", { name: "Close" }).click()
+  await expect(sheet1).toBeHidden()
+
+  // Registering an existing unregistered physical bucket (createPhysical off) refreshes active Explorer session buckets.
+  physicalList = [
+    ...physicalList,
+    { name: "unreg-phys-bkt", creationDate: "2026-12-01T00:00:00.000Z", registered: false, bucketId: null },
+  ]
+  await page.getByRole("button", { name: "Refresh S3 objects" }).click()
+  const syncStrip = page.locator("div").filter({ hasText: "Bucket sync:" }).first()
+  await expect(syncStrip).toContainText("unreg-phys-bkt")
+  await syncStrip.locator("span").filter({ hasText: "unreg-phys-bkt" }).getByRole("button", { name: "Register" }).click()
+  const regUnreg = dialog(page, "Register bucket")
+  await regUnreg.getByRole("button", { name: "Next" }).click()
+  await regUnreg.getByRole("button", { name: "Next" }).click()
+  await regUnreg.getByRole("button", { name: "Next" }).click()
+  physicalList = physicalList.map((b) =>
+    b.name === "unreg-phys-bkt" ? { ...b, registered: true, bucketId: "b-new" } : b,
+  )
+  await regUnreg.getByRole("button", { name: "Register and publish" }).click()
+  const doneUnreg = dialog(page, "unreg-phys-bkt registered")
+  await expect(doneUnreg).toBeVisible()
+  await doneUnreg.getByRole("button", { name: "Done" }).click()
+  const sheet2 = page.locator("[data-slot=sheet-content]")
+  await sheet2.getByRole("button", { name: "Close" }).click()
+  await expect(sheet2).toBeHidden()
+  await expect(page.getByText("Bucket sync:")).toHaveCount(0)
+  await expect(page.getByLabel("Select physical S3 bucket").locator("option", { hasText: "unreg-phys-bkt" })).not.toContainText("(unregistered)")
+
   await page.unroute("**/api/guardian/realms/office/data/buckets")
   await page.unroute("**/api/guardian/realms/office/data/s3/sessions/*/buckets/*/objects*")
 

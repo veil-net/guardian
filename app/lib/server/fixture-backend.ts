@@ -2524,38 +2524,37 @@ function createFixtureBackend({ fresh = false }: FixtureStart = {}): FixtureBack
             return s3Api.listBuckets(id, sessionId)
           }
           if (parts[6] === "buckets" && !parts[7] && method === "POST") {
+            // Mirrors NestJS ValidationPipe (whitelist + forbidNonWhitelisted) on CreateDataS3BucketDto
+            // (@Length(1, 63) runs before @IsString() under experimentalDecorators bottom-up evaluation).
             const errs: string[] = []
-            const record =
-              body && typeof body === "object" && !Array.isArray(body)
-                ? (body as Record<string, unknown>)
-                : null
-            if (!record) {
-              errs.push(
-                "name must be a string",
-                "name must be longer than or equal to 1 characters",
-              )
-            } else {
+            const isObj = Boolean(body && typeof body === "object")
+            const record = isObj ? (body as Record<string, unknown>) : {}
+            if (isObj) {
               for (const k of Object.keys(record)) {
                 if (k !== "name") errs.push(`property ${k} should not exist`)
               }
-              if (record.name === undefined) {
-                errs.push(
-                  "name must be a string",
-                  "name must be longer than or equal to 1 characters",
-                )
-              } else if (typeof record.name !== "string") {
-                errs.push(
-                  "name must be a string",
-                  "name must be longer than or equal to 1 and shorter than or equal to 63 characters",
-                )
-              } else if (record.name.length < 1) {
+            }
+            const nameVal = record.name
+            if (typeof nameVal === "string") {
+              const cpLen = [...nameVal].length
+              if (cpLen < 1) errs.push("name must be longer than or equal to 1 characters")
+              else if (cpLen > 63) errs.push("name must be shorter than or equal to 63 characters")
+            } else {
+              const len =
+                nameVal && typeof (nameVal as { length?: unknown }).length === "number"
+                  ? (nameVal as { length: number }).length
+                  : undefined
+              if (!nameVal || (len !== undefined && len < 1)) {
                 errs.push("name must be longer than or equal to 1 characters")
-              } else if (record.name.length > 63) {
+              } else if (len !== undefined && len > 63) {
                 errs.push("name must be shorter than or equal to 63 characters")
+              } else {
+                errs.push("name must be longer than or equal to 1 and shorter than or equal to 63 characters")
               }
+              errs.push("name must be a string")
             }
             if (errs.length > 0) throw new Refusal(400, errs.join("; "))
-            return new Answer(201, s3Api.createBucket(id, sessionId, record!.name as string))
+            return new Answer(201, s3Api.createBucket(id, sessionId, nameVal as string))
           }
           if (parts[6] === "buckets" && parts[7]) {
             const bucket = decodePathSegment(parts[7])
