@@ -1984,7 +1984,7 @@ describe('DataS3Controller + DataS3Service + s3ObjectStreamBody', () => {
       .expect(200);
     expect(mockS3.uploads.has(upId)).toBe(false);
 
-    // Mismatched (bucket, key) 404 NoSuchUpload preserves tracked upload; matching 200 / 404 NoSuchUpload removes it (parseS3ErrorXml called once per 404).
+    // Mismatched (bucket, key) 404 NoSuchUpload preserves tracked upload; matching 200 / 404 NoSuchUpload removes it (parseS3ErrorBody called once per 404).
     const actor = { subject: 'admin-sub', username: 'admin', sourceAddr: null };
     const sTrack = await service.createSession(
       REALM_ID,
@@ -3788,7 +3788,7 @@ describe('DataS3Controller + DataS3Service + s3ObjectStreamBody', () => {
     }
   });
 
-  it('aborts hung multipart ops on shutdown promptly, deduplicates racing abort/complete aborts, skips oversized error XML, warns selectively on teardown aborts, and gates sweepExpired', async () => {
+  it('aborts hung multipart ops on shutdown promptly', async () => {
     const actor = { subject: 'admin-sub', username: 'admin', sourceAddr: null };
     const dummyReq = {
       headers: { 'content-type': 'application/octet-stream' },
@@ -3806,7 +3806,7 @@ describe('DataS3Controller + DataS3Service + s3ObjectStreamBody', () => {
       }
     ).sessions;
 
-    // 1. Hung createMultipartUpload + completeMultipartUpload abort promptly on onApplicationShutdown.
+    // Hung createMultipartUpload + completeMultipartUpload + abortMultipartUpload abort promptly on onApplicationShutdown.
     let initStarted!: () => void;
     const initStartedGate = new Promise<void>((r) => {
       initStarted = r;
@@ -3815,12 +3815,18 @@ describe('DataS3Controller + DataS3Service + s3ObjectStreamBody', () => {
     const completeStartedGate = new Promise<void>((r) => {
       completeStarted = r;
     });
+    let abortStarted!: () => void;
+    const abortStartedGate = new Promise<void>((r) => {
+      abortStarted = r;
+    });
     const hungServer = http.createServer((req, _res) => {
       req.resume();
       if (req.method === 'POST' && req.url?.includes('uploads=')) {
         initStarted();
       } else if (req.method === 'POST' && req.url?.includes('uploadId=')) {
         completeStarted();
+      } else if (req.method === 'DELETE' && req.url?.includes('uploadId=')) {
+        abortStarted();
       }
       // Deliberately leave response open until client aborts.
     });
@@ -3838,6 +3844,10 @@ describe('DataS3Controller + DataS3Service + s3ObjectStreamBody', () => {
       entry.activeUploads.set('up-hung-comp', {
         bucket: 'backups',
         key: 'comp.bin',
+      });
+      entry.activeUploads.set('up-hung-abort', {
+        bucket: 'backups',
+        key: 'abort.bin',
       });
       const initPromise = service
         .createMultipartUpload(
@@ -3860,7 +3870,21 @@ describe('DataS3Controller + DataS3Service + s3ObjectStreamBody', () => {
           ADMIN_USER,
         )
         .catch(() => 'aborted');
-      await Promise.all([initStartedGate, completeStartedGate]);
+      const abortPromise = service
+        .abortMultipartUpload(
+          REALM_ID,
+          sHung.sessionId,
+          'backups',
+          'abort.bin',
+          'up-hung-abort',
+          ADMIN_USER,
+        )
+        .catch(() => 'aborted');
+      await Promise.all([
+        initStartedGate,
+        completeStartedGate,
+        abortStartedGate,
+      ]);
       const t0 = Date.now();
       const closePromise = service.closeSession(
         REALM_ID,
@@ -3868,7 +3892,15 @@ describe('DataS3Controller + DataS3Service + s3ObjectStreamBody', () => {
         ADMIN_USER,
       );
       await service.onApplicationShutdown();
-      await Promise.all([closePromise, initPromise, completePromise]);
+      const [, initRes, compRes, abortRes] = await Promise.all([
+        closePromise,
+        initPromise,
+        completePromise,
+        abortPromise,
+      ]);
+      expect(initRes).toBe('aborted');
+      expect(compRes).toBe('aborted');
+      expect(abortRes).toBe('aborted');
       expect(Date.now() - t0).toBeLessThan(1_000);
       expect(secretRef.every((b) => b === 0)).toBe(true);
       expect(bridgeCloses).toBe(1);
@@ -3899,7 +3931,7 @@ describe('DataS3Controller + DataS3Service + s3ObjectStreamBody', () => {
         reqEntered = r;
       });
       let release!: () => void;
-      const gate = new Promise<void>((r) => {
+      let gate = new Promise<void>((r) => {
         release = r;
       });
       let completeStatus = 200;
@@ -3908,8 +3940,9 @@ describe('DataS3Controller + DataS3Service + s3ObjectStreamBody', () => {
         if (req.method === 'DELETE' && req.url?.includes('uploadId=')) {
           deletes.push(req.url);
           if (req.url.includes('up-abort-race')) {
+            const activeGate = gate;
             reqEntered();
-            void gate.then(() => {
+            void activeGate.then(() => {
               res.statusCode = 204;
               res.end();
             });
@@ -3920,8 +3953,9 @@ describe('DataS3Controller + DataS3Service + s3ObjectStreamBody', () => {
           return;
         }
         if (req.method === 'POST' && req.url?.includes('uploadId=')) {
+          const activeGate = gate;
           reqEntered();
-          void gate.then(() => {
+          void activeGate.then(() => {
             res.statusCode = completeStatus;
             res.setHeader('Content-Type', 'application/xml');
             if (completeStatus === 200) {
@@ -3946,10 +3980,10 @@ describe('DataS3Controller + DataS3Service + s3ObjectStreamBody', () => {
           const entered = new Promise<void>((r) => {
             reqEntered = r;
           });
-          const g = new Promise<void>((r) => {
+          gate = new Promise<void>((r) => {
             release = r;
           });
-          return { entered, release: () => release(), gateRef: g };
+          return { entered, release: () => release() };
         },
         setCompleteStatus: (s: number) => {
           completeStatus = s;
@@ -4069,12 +4103,13 @@ describe('DataS3Controller + DataS3Service + s3ObjectStreamBody', () => {
       await closeCompErr;
       expect(rs.deletes).toHaveLength(1);
     } finally {
+      rs.releaseFirst();
       rs.server.closeAllConnections();
       await new Promise<void>((r) => rs.server.close(() => r()));
     }
   });
 
-  it('skips parseS3ErrorXml on oversized 500 error body, warns selectively on teardown aborts, and gates sweepExpired', async () => {
+  it('caps oversized 500 error body reads and skips UTF-8 decode in parseS3ErrorBody, warns selectively on teardown aborts, bounds abort concurrency, and gates sweepExpired', async () => {
     const actor = { subject: 'admin-sub', username: 'admin', sourceAddr: null };
     const sessionsRef = (
       service as unknown as {
@@ -4104,7 +4139,9 @@ describe('DataS3Controller + DataS3Service + s3ObjectStreamBody', () => {
         this: Buffer,
         ...args: Parameters<Buffer['toString']>
       ) {
-        if (this.length >= 16 * 1024 * 1024) oversizedDecodeCalls += 1;
+        if (this.length > dataS3Sigv4.MAX_S3_ERROR_XML_BYTES) {
+          oversizedDecodeCalls += 1;
+        }
         return origBufToString.apply(this, args);
       });
     try {
@@ -4169,6 +4206,42 @@ describe('DataS3Controller + DataS3Service + s3ObjectStreamBody', () => {
       expect(warnSpy).toHaveBeenCalledWith(
         expect.stringContaining('HTTP 404: NoSuchKey: detail'),
       );
+      // 2b. Bound teardown DELETE abort concurrency to <= 4 concurrent requests.
+      let activeDels = 0;
+      let maxActiveDels = 0;
+      const concServer = http.createServer((req, res) => {
+        req.resume();
+        activeDels += 1;
+        if (activeDels > maxActiveDels) maxActiveDels = activeDels;
+        setTimeout(() => {
+          activeDels -= 1;
+          res.statusCode = 204;
+          res.end();
+        }, 25);
+      });
+      await new Promise<void>((r) => concServer.listen(0, '127.0.0.1', r));
+      try {
+        const sConc = await service.createSession(
+          REALM_ID,
+          { nodeId: NODE_ID },
+          ADMIN_USER,
+          actor,
+        );
+        const eConc = sessionsRef.get(sConc.sessionId)!;
+        eConc.bridge.localPort = (concServer.address() as AddressInfo).port;
+        for (let i = 0; i < 10; i += 1) {
+          eConc.activeUploads.set(`up-conc-${i}`, {
+            bucket: 'backups',
+            key: `k-${i}.bin`,
+          });
+        }
+        await service.closeSession(REALM_ID, sConc.sessionId, ADMIN_USER);
+        expect(maxActiveDels).toBeGreaterThan(0);
+        expect(maxActiveDels).toBeLessThanOrEqual(4);
+      } finally {
+        concServer.closeAllConnections();
+        await new Promise<void>((r) => concServer.close(() => r()));
+      }
     } finally {
       warnSpy.mockRestore();
       abortCodeServer.closeAllConnections();
@@ -4213,6 +4286,7 @@ describe('DataS3Controller + DataS3Service + s3ObjectStreamBody', () => {
         });
       fullOpen.catch(() => undefined);
       await new Promise((r) => setImmediate(r));
+      expect(sweepSpy).toHaveBeenCalledTimes(MAX_S3_SESSIONS + 1);
       expect(fullSettled).toBe(false);
       releaseSweep();
       await expect(fullOpen).rejects.toMatchObject({ status: 503 });

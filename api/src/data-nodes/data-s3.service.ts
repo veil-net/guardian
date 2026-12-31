@@ -69,6 +69,7 @@ import {
 import { DataNodesService } from './data-nodes.service';
 import {
   buildCompleteMultipartUploadXml,
+  MAX_S3_ERROR_XML_BYTES,
   parseCompleteMultipartUploadXml,
   parseInitiateMultipartUploadXml,
   parseListBucketsXml,
@@ -79,6 +80,7 @@ import {
   type S3BucketSummary,
   type S3CompleteMultipartPart,
   type S3ListObjectsResult,
+  type SignedS3Request,
 } from './data-s3-sigv4';
 
 export const DATA_S3_BRIDGE_FACTORY = 'DATA_S3_BRIDGE_FACTORY';
@@ -92,6 +94,7 @@ export const S3_BRIDGE_READY_TIMEOUT_MS = 10_000;
 const S3_BRIDGE_POLL_DELAYS_MS = [150, 300, 500] as const;
 export const S3_CONTROL_TIMEOUT_MS = 30_000;
 const S3_MAX_CONTROL_BODY_BYTES = 16 * 1024 * 1024;
+const MAX_TEARDOWN_ABORT_CONCURRENCY = 4;
 const MAX_BRIDGE_TAINTS = 16;
 const MAX_USER_META_HEADERS = 32;
 const MAX_USER_META_KEY_BYTES = 128;
@@ -890,35 +893,53 @@ export class DataS3Service implements OnModuleInit, OnApplicationShutdown {
     const dispatchAbortsAndZero = (): Promise<void>[] => {
       const pendingUploads = [...session.activeUploads.entries()];
       session.activeUploads.clear();
+      let prepared: Array<{ uploadId: string; signed: SignedS3Request }> = [];
       try {
-        return pendingUploads.map(([uploadId, { bucket, key }]) =>
-          this.sendBuffered(session, {
+        prepared = pendingUploads.map(([uploadId, { bucket, key }]) => ({
+          uploadId,
+          signed: this.signControlRequest(session, {
             method: 'DELETE',
             path: `/${bucket}/${key}`,
             query: { uploadId },
-            signal: this.shutdownController.signal,
-          }).then(
-            (res) => {
-              if (res.status < 400) return;
-              const err = parseS3ErrorBody(res.body);
-              if (res.status === 404 && err.code === 'NoSuchUpload') return;
-              const detail = [err.code, err.message].filter(Boolean).join(': ');
-              this.logger.warn(
-                `Failed to abort abandoned upload ${uploadId.slice(0, 12)} on session ${session.sessionId.slice(0, 8)} (HTTP ${res.status}${detail ? `: ${detail}` : ''})`,
-              );
-            },
-            (err) => {
-              if (this.shuttingDown) return;
-              this.logger.warn(
-                `Failed to abort abandoned upload ${uploadId.slice(0, 12)} on session ${session.sessionId.slice(0, 8)}: ${err instanceof Error ? err.message : String(err)}`,
-              );
-            },
-          ),
-        );
+          }),
+        }));
       } finally {
-        // signS3Request() copies secretAccessKey synchronously before sendBuffered() awaits I/O.
+        // Zero secretAccessKey synchronously before any async abort I/O starts.
         session.secretAccessKey.fill(0);
       }
+      if (prepared.length === 0) return [];
+      let next = 0;
+      const workerCount = Math.min(
+        MAX_TEARDOWN_ABORT_CONCURRENCY,
+        prepared.length,
+      );
+      const runWorker = async () => {
+        while (next < prepared.length) {
+          if (this.shuttingDown) return;
+          const item = prepared[next++];
+          try {
+            const res = await this.sendBuffered(session, {
+              method: 'DELETE',
+              path: '',
+              signal: this.shutdownController.signal,
+              preSigned: item.signed,
+            });
+            if (res.status < 400) continue;
+            const err = parseS3ErrorBody(res.body);
+            if (res.status === 404 && err.code === 'NoSuchUpload') continue;
+            const detail = [err.code, err.message].filter(Boolean).join(': ');
+            this.logger.warn(
+              `Failed to abort abandoned upload ${item.uploadId.slice(0, 12)} on session ${session.sessionId.slice(0, 8)} (HTTP ${res.status}${detail ? `: ${detail}` : ''})`,
+            );
+          } catch (err) {
+            if (this.shuttingDown) return;
+            this.logger.warn(
+              `Failed to abort abandoned upload ${item.uploadId.slice(0, 12)} on session ${session.sessionId.slice(0, 8)}: ${err instanceof Error ? err.message : String(err)}`,
+            );
+          }
+        }
+      };
+      return Array.from({ length: workerCount }, () => runWorker());
     };
 
     const skipAborts = this.shuttingDown || now >= session.credNotAfter;
@@ -1530,7 +1551,7 @@ export class DataS3Service implements OnModuleInit, OnApplicationShutdown {
           lastActivityAt = performance.now();
           const status = upRes.statusCode ?? 502;
           if (status >= 400) {
-            void readBounded(upRes, 256 * 1024).then(
+            void readBounded(upRes, MAX_S3_ERROR_XML_BYTES).then(
               (buf) =>
                 settleReject(this.toHttpError(status, buf)),
               settleReject,
@@ -1661,7 +1682,7 @@ export class DataS3Service implements OnModuleInit, OnApplicationShutdown {
       ? 'application/octet-stream'
       : rawHeaderCt || 'application/octet-stream';
     const headers = extractUploadHeaders(req, dto?.contentType ?? fallbackCt);
-    const task = (async () => {
+    return this.trackUploadOp(session, async () => {
       const res = await this.sendBuffered(session, {
         method: 'POST',
         path: `/${bucket}/${key}`,
@@ -1693,13 +1714,7 @@ export class DataS3Service implements OnModuleInit, OnApplicationShutdown {
         key: parsed.key || key,
         uploadId: parsed.uploadId,
       };
-    })();
-    session.inflightUploadOps.add(task);
-    try {
-      return await task;
-    } finally {
-      session.inflightUploadOps.delete(task);
-    }
+    });
   }
 
   async uploadPartStream(
@@ -1755,7 +1770,7 @@ export class DataS3Service implements OnModuleInit, OnApplicationShutdown {
       buildCompleteMultipartUploadXml(validParts),
       'utf8',
     );
-    const task = (async () => {
+    return this.trackUploadOp(session, async () => {
       const res = await this.sendBuffered(session, {
         method: 'POST',
         path: `/${bucket}/${key}`,
@@ -1790,13 +1805,7 @@ export class DataS3Service implements OnModuleInit, OnApplicationShutdown {
         key: parsed.key || key,
         etag: parsed.etag,
       };
-    })();
-    session.inflightUploadOps.add(task);
-    try {
-      return await task;
-    } finally {
-      session.inflightUploadOps.delete(task);
-    }
+    });
   }
 
   async abortMultipartUpload(
@@ -1811,7 +1820,7 @@ export class DataS3Service implements OnModuleInit, OnApplicationShutdown {
     const uErr = validateUploadId(uploadId);
     if (uErr) throw new BadRequestException(uErr);
     const session = this.requireSession(realmId, sessionId, user);
-    const task = (async () => {
+    return this.trackUploadOp(session, async () => {
       const res = await this.sendBuffered(session, {
         method: 'DELETE',
         path: `/${bucket}/${key}`,
@@ -1830,7 +1839,14 @@ export class DataS3Service implements OnModuleInit, OnApplicationShutdown {
       }
       session.activeUploads.delete(uploadId);
       return { bucket, key, uploadId, aborted: true as const };
-    })();
+    });
+  }
+
+  private async trackUploadOp<T>(
+    session: ActiveSession,
+    fn: () => Promise<T>,
+  ): Promise<T> {
+    const task = fn();
     session.inflightUploadOps.add(task);
     try {
       return await task;
@@ -1928,7 +1944,7 @@ export class DataS3Service implements OnModuleInit, OnApplicationShutdown {
             upstreamRejected = true;
             releaseReq();
           }
-          void readBounded(upRes, 256 * 1024).then(
+          void readBounded(upRes, MAX_S3_ERROR_XML_BYTES).then(
             (buf) => {
               if (status >= 400) {
                 if (!upstream.destroyed) upstream.destroy();
@@ -1980,7 +1996,7 @@ export class DataS3Service implements OnModuleInit, OnApplicationShutdown {
     });
   }
 
-  private async sendBuffered(
+  private signControlRequest(
     session: ActiveSession,
     input: {
       method: 'GET' | 'HEAD' | 'PUT' | 'POST' | 'DELETE';
@@ -1988,13 +2004,8 @@ export class DataS3Service implements OnModuleInit, OnApplicationShutdown {
       query?: Record<string, string | undefined>;
       headers?: Record<string, string>;
       body?: Buffer;
-      signal?: AbortSignal;
     },
-  ): Promise<{
-    status: number;
-    headers: http.IncomingHttpHeaders;
-    body: Buffer;
-  }> {
+  ): SignedS3Request {
     const host = `${session.bridge.localHost}:${session.bridge.localPort}`;
     const headers: Record<string, string> = { ...input.headers };
     if (input.body) {
@@ -2002,7 +2013,7 @@ export class DataS3Service implements OnModuleInit, OnApplicationShutdown {
     } else if (input.method === 'PUT' || input.method === 'POST') {
       headers['content-length'] = '0';
     }
-    const signed = signS3Request({
+    return signS3Request({
       method: input.method,
       host,
       path: input.path,
@@ -2012,6 +2023,25 @@ export class DataS3Service implements OnModuleInit, OnApplicationShutdown {
       accessKeyId: session.accessKeyId,
       secretAccessKey: session.secretAccessKey,
     });
+  }
+
+  private async sendBuffered(
+    session: ActiveSession,
+    input: {
+      method: 'GET' | 'HEAD' | 'PUT' | 'POST' | 'DELETE';
+      path: string;
+      query?: Record<string, string | undefined>;
+      headers?: Record<string, string>;
+      body?: Buffer;
+      signal?: AbortSignal;
+      preSigned?: SignedS3Request;
+    },
+  ): Promise<{
+    status: number;
+    headers: http.IncomingHttpHeaders;
+    body: Buffer;
+  }> {
+    const signed = input.preSigned ?? this.signControlRequest(session, input);
 
     return await new Promise((resolve, reject) => {
       const req = http.request(
@@ -2025,14 +2055,32 @@ export class DataS3Service implements OnModuleInit, OnApplicationShutdown {
           signal: input.signal,
         },
         (res) => {
-          void readBounded(res, S3_MAX_CONTROL_BODY_BYTES).then(
+          const status = res.statusCode ?? 502;
+          const cap =
+            status >= 400 ? MAX_S3_ERROR_XML_BYTES : S3_MAX_CONTROL_BODY_BYTES;
+          void readBounded(res, cap).then(
             (body) =>
               resolve({
-                status: res.statusCode ?? 502,
+                status,
                 headers: res.headers,
                 body,
               }),
-            reject,
+            (err) => {
+              if (
+                status >= 400 &&
+                err instanceof BadGatewayException &&
+                err.message.includes('exceeded maximum size')
+              ) {
+                if (!res.destroyed) res.destroy();
+                resolve({
+                  status,
+                  headers: res.headers,
+                  body: Buffer.alloc(0),
+                });
+                return;
+              }
+              reject(err);
+            },
           );
         },
       );

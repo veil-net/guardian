@@ -6,10 +6,12 @@ import {
   encodeCanonicalUri,
   encodeRfc3986,
   escapeXml,
+  MAX_S3_ERROR_XML_BYTES,
   parseCompleteMultipartUploadXml,
   parseInitiateMultipartUploadXml,
   parseListBucketsXml,
   parseListObjectsV2Xml,
+  parseS3ErrorBody,
   parseS3ErrorXml,
   S3_DEFAULT_REGION,
   S3_SERVICE,
@@ -274,6 +276,40 @@ describe('data-s3-sigv4', () => {
       message: null,
       requestId: null,
     });
+  });
+
+  it('bounds parseS3ErrorBody without decoding oversized or expanding buffers', () => {
+    const empty = { code: null, message: null, requestId: null };
+    expect(parseS3ErrorBody(Buffer.alloc(0))).toEqual(empty);
+    expect(
+      parseS3ErrorBody(
+        Buffer.from('<Error><Code>AccessDenied</Code><Message>no</Message></Error>'),
+      ),
+    ).toEqual({ code: 'AccessDenied', message: 'no', requestId: null });
+    expect(
+      parseS3ErrorBody(Buffer.alloc(MAX_S3_ERROR_XML_BYTES + 1, 0x61)),
+    ).toEqual(empty);
+    // Invalid UTF-8 bytes under 256 KiB expand up to 3x into U+FFFD and are still skipped by parseS3ErrorXml.
+    expect(parseS3ErrorBody(Buffer.alloc(100 * 1024, 0xff))).toEqual(empty);
+  });
+
+  it('scans repeated unclosed XML tags in linear time (no ReDoS backtracking)', () => {
+    const t0 = Date.now();
+    expect(parseS3ErrorXml('<Error>'.repeat(35_000))).toEqual({
+      code: null,
+      message: null,
+      requestId: null,
+    });
+    const errParsed = parseListObjectsV2Xml(
+      `<ListBucketResult>${'<Error>'.repeat(20_000)}</ListBucketResult>`,
+    );
+    expect(errParsed.contents).toEqual([]);
+    const parsed = parseListObjectsV2Xml(
+      `<ListBucketResult><Name>b</Name>${'<Contents>'.repeat(20_000)}</ListBucketResult>`,
+    );
+    expect(parsed.name).toBe('b');
+    expect(parsed.contents).toEqual([]);
+    expect(Date.now() - t0).toBeLessThan(250);
   });
 
   it('escapes XML and round-trips multipart initiate and complete XML', () => {

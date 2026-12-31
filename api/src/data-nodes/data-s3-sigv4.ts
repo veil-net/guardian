@@ -296,9 +296,71 @@ export function unescapeXml(value: string): string {
 const MAX_XML_PARSE_BYTES = 16 * 1024 * 1024;
 export const MAX_S3_ERROR_XML_BYTES = 256 * 1024;
 
+function isAsciiXmlSpace(code: number): boolean {
+  return (
+    code === 0x20 ||
+    code === 0x09 ||
+    code === 0x0a ||
+    code === 0x0d ||
+    code === 0x0c ||
+    code === 0x0b
+  );
+}
+
+/** Finds `<tag ...>` at or after `from`, returning `[start, contentStart]`, or `null`. */
+function findOpenTag(
+  xml: string,
+  tag: string,
+  from: number,
+): [number, number] | null {
+  const needle = `<${tag}`;
+  let idx = from;
+  while (idx < xml.length) {
+    const start = xml.indexOf(needle, idx);
+    if (start === -1) return null;
+    const afterName = start + needle.length;
+    if (afterName >= xml.length) return null;
+    const next = xml.charCodeAt(afterName);
+    if (next === 0x3e) {
+      return [start, afterName + 1];
+    }
+    if (isAsciiXmlSpace(next)) {
+      const end = xml.indexOf('>', afterName + 1);
+      if (end === -1) return null;
+      return [start, end + 1];
+    }
+    idx = afterName;
+  }
+  return null;
+}
+
+/** Finds the next `<tag ...>...</tag>` span at or after `from` in linear time. */
+function findTagSpan(
+  xml: string,
+  tag: string,
+  from: number,
+): {
+  start: number;
+  contentStart: number;
+  contentEnd: number;
+  end: number;
+} | null {
+  const open = findOpenTag(xml, tag, from);
+  if (!open) return null;
+  const closeTag = `</${tag}>`;
+  const closeIdx = xml.indexOf(closeTag, open[1]);
+  if (closeIdx === -1) return null;
+  return {
+    start: open[0],
+    contentStart: open[1],
+    contentEnd: closeIdx,
+    end: closeIdx + closeTag.length,
+  };
+}
+
 function extractFirstBlock(xml: string, tag: string): string | undefined {
-  const re = new RegExp(`<${tag}(?:\\s[^>]*)?>([\\s\\S]*?)</${tag}>`);
-  return re.exec(xml)?.[1];
+  const span = findTagSpan(xml, tag, 0);
+  return span ? xml.slice(span.contentStart, span.contentEnd) : undefined;
 }
 
 function extractTagText(block: string, tag: string): string | null {
@@ -307,13 +369,31 @@ function extractTagText(block: string, tag: string): string | null {
 }
 
 function extractAllBlocks(xml: string, tag: string): string[] {
-  const re = new RegExp(`<${tag}(?:\\s[^>]*)?>([\\s\\S]*?)</${tag}>`, 'g');
   const out: string[] = [];
-  let m: RegExpExecArray | null;
-  while ((m = re.exec(xml)) !== null) {
-    out.push(m[1]);
+  let cursor = 0;
+  while (cursor < xml.length) {
+    const span = findTagSpan(xml, tag, cursor);
+    if (!span) break;
+    out.push(xml.slice(span.contentStart, span.contentEnd));
+    cursor = span.end;
   }
   return out;
+}
+
+function stripAllBlocks(xml: string, tag: string): string {
+  const parts: string[] = [];
+  let cursor = 0;
+  while (cursor < xml.length) {
+    const span = findTagSpan(xml, tag, cursor);
+    if (!span) {
+      if (cursor === 0) return xml;
+      parts.push(xml.slice(cursor));
+      break;
+    }
+    parts.push(xml.slice(cursor, span.start));
+    cursor = span.end;
+  }
+  return parts.join('');
 }
 
 function requireXmlWrapper(xml: string, tag: string): string {
@@ -371,9 +451,10 @@ export function parseListObjectsV2Xml(xml: string): S3ListObjectsResult {
     if (prefix !== null) commonPrefixes.push(prefix);
   }
 
-  const topLevelXml = body
-    .replace(/<Contents(?:\s[^>]*)?>[\s\S]*?<\/Contents>/g, '')
-    .replace(/<CommonPrefixes(?:\s[^>]*)?>[\s\S]*?<\/CommonPrefixes>/g, '');
+  const topLevelXml = stripAllBlocks(
+    stripAllBlocks(body, 'Contents'),
+    'CommonPrefixes',
+  );
 
   const keyCountText = extractTagText(topLevelXml, 'KeyCount');
   const maxKeysText = extractTagText(topLevelXml, 'MaxKeys');
