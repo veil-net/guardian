@@ -101,7 +101,7 @@ import {
 import { fixtureReport } from "@/lib/server/fixture-report"
 import { fixtureAgentPlan, fixtureNarrative } from "@/lib/server/fixture-plan-agent"
 import { createFixtureAgents, MANAGER_DELEGATES } from "@/lib/server/fixture-agent"
-import { createFixtureFindings, expectObject, isIgnoredByValidationPipe, onlyKnown } from "@/lib/server/fixture-findings"
+import { createFixtureFindings, expectObject, intBounds, isIgnoredByValidationPipe, onlyKnown } from "@/lib/server/fixture-findings"
 import { FixtureRefusal, NO_CONTENT } from "@/lib/server/fixture-refusal"
 import { AuditFile, createFixtureAudit, type FixtureCaller } from "@/lib/server/fixture-audit"
 import { createFixturePki, PkiFile } from "@/lib/server/fixture-certificates"
@@ -839,12 +839,12 @@ function createFixtureBackend({ fresh = false }: FixtureStart = {}): FixtureBack
   const createServiceAccount = (input: CreateServiceAccountBody, by: string) => {
     const cleanName = typeof input.name === "string" ? input.name.trim().toLowerCase() : ""
     if (!SLUG_ID.test(cleanName)) {
-      throw new Refusal(400, "name must be 2–63 lowercase letters, digits, '.', '_' or '-', starting with a letter or digit")
+      throw new Refusal(400, 'name must be 2 to 63 lowercase letters, digits, ".", "_" or "-", starting with a letter or digit')
     }
     if (typeof input.expiresInDays !== "number" || !Number.isInteger(input.expiresInDays) || input.expiresInDays < 1 || input.expiresInDays > 365) {
       throw new Refusal(400, "expiresInDays must be an integer between 1 and 365")
     }
-    if ((input.description ?? "").length > 240) {
+    if ((input.description ?? "").trim().length > 240) {
       throw new Refusal(400, "description must be 240 characters or fewer")
     }
     if (serviceAccounts.some((s) => !s.revoked && s.name === cleanName)) {
@@ -960,39 +960,55 @@ function createFixtureBackend({ fresh = false }: FixtureStart = {}): FixtureBack
     onboarding.set(`${person}${user ? " (user)" : ""}`, outcome)
     return { onboarding: outcome }
   }
+  const unique = (xs: unknown[]) => new Set(xs).size === xs.length
+  const saFieldChecks = {
+    description: (v: unknown) => {
+      if (typeof v !== "string") throw new Refusal(400, "description must be a string")
+      if (v.trim().length > 240) throw new Refusal(400, "description must be shorter than or equal to 240 characters")
+    },
+    scopes: (v: unknown) => {
+      if (!Array.isArray(v)) throw new Refusal(400, "scopes must be an array")
+      if (v.length === 0) throw new Refusal(400, "scopes should not be empty")
+      if (!unique(v)) throw new Refusal(400, "All scopes's elements must be unique")
+      if (v.some((x) => !(SERVICE_ACCOUNT_SCOPES as readonly unknown[]).includes(x)))
+        throw new Refusal(400, `each value in scopes must be one of the following values: ${SERVICE_ACCOUNT_SCOPES.join(", ")}`)
+    },
+    realmScope: (v: unknown, allowed: readonly string[]) => {
+      if (!allowed.includes(v as string)) throw new Refusal(400, `realmScope must be one of the following values: ${allowed.join(", ")}`)
+    },
+    realmIds: (v: unknown) => {
+      if (!Array.isArray(v)) throw new Refusal(400, "realmIds must be an array")
+      if (!unique(v)) throw new Refusal(400, "All realmIds's elements must be unique")
+      if (v.some((x) => typeof x !== "string")) throw new Refusal(400, "each value in realmIds must be a string")
+    },
+    expiresInDays: (v: unknown) => {
+      intBounds(v, "expiresInDays", 1, 365)
+    },
+  }
+  const validateServiceAccountRealmScope = (scope: string, realmIds: readonly string[], scopes: readonly string[]) => {
+    if (scope === "specific" && realmIds.length === 0) {
+      throw new Refusal(400, 'realmIds must name at least one sub-realm when realmScope is "specific".')
+    }
+    if (scope !== "specific" && realmIds.length > 0) {
+      throw new Refusal(400, 'realmIds may only be provided when realmScope is "specific".')
+    }
+    if (scope !== "all" && (scopes.includes("compliance:read") || scopes.includes("compliance:write"))) {
+      throw new Refusal(400, 'compliance:read and compliance:write require realmScope "all".')
+    }
+  }
   /** A new service account's body as the API's pipe takes it (`CreateServiceAccountDto`): refused before any role-bound lookup. */
   const CREATE_SA_FIELDS = ["name", "description", "scopes", "realmScope", "realmIds", "expiresInDays"] as const
   const serviceAccountCreate = (body: unknown): CreateServiceAccountBody => {
     const raw = onlyKnown(body, CREATE_SA_FIELDS)
     const cleanName = typeof raw.name === "string" ? raw.name.trim().toLowerCase() : ""
     if (!SLUG_ID.test(cleanName)) {
-      throw new Refusal(400, "name must be 2–63 lowercase letters, digits, '.', '_' or '-', starting with a letter or digit")
+      throw new Refusal(400, 'name must be 2 to 63 lowercase letters, digits, ".", "_" or "-", starting with a letter or digit')
     }
-    if (raw.description !== undefined) {
-      if (typeof raw.description !== "string") throw new Refusal(400, "description must be a string")
-      if (raw.description.trim().length > 240) throw new Refusal(400, "description must be shorter than or equal to 240 characters")
-    }
-    const scopes = raw.scopes
-    if (!Array.isArray(scopes)) throw new Refusal(400, "scopes must be an array")
-    if (scopes.length === 0) throw new Refusal(400, "scopes should not be empty")
-    if (new Set(scopes).size !== scopes.length) throw new Refusal(400, "All scopes's elements must be unique")
-    if (scopes.some((x) => !(SERVICE_ACCOUNT_SCOPES as readonly unknown[]).includes(x)))
-      throw new Refusal(400, `each value in scopes must be one of the following values: ${SERVICE_ACCOUNT_SCOPES.join(", ")}`)
-    const realmScopes = ["all", "specific", "own-created"]
-    if (!realmScopes.includes(raw.realmScope as string))
-      throw new Refusal(400, `realmScope must be one of the following values: ${realmScopes.join(", ")}`)
-    if (raw.realmIds !== undefined) {
-      if (!Array.isArray(raw.realmIds)) throw new Refusal(400, "realmIds must be an array")
-      if (new Set(raw.realmIds).size !== raw.realmIds.length) throw new Refusal(400, "All realmIds's elements must be unique")
-    }
-    if (
-      typeof raw.expiresInDays !== "number" ||
-      !Number.isInteger(raw.expiresInDays) ||
-      raw.expiresInDays < 1 ||
-      raw.expiresInDays > 365
-    ) {
-      throw new Refusal(400, "expiresInDays must be an integer between 1 and 365")
-    }
+    if (raw.description !== undefined) saFieldChecks.description(raw.description)
+    saFieldChecks.scopes(raw.scopes)
+    saFieldChecks.realmScope(raw.realmScope, ["all", "specific", "own-created"])
+    if (raw.realmIds !== undefined) saFieldChecks.realmIds(raw.realmIds)
+    saFieldChecks.expiresInDays(raw.expiresInDays)
     return raw as unknown as CreateServiceAccountBody
   }
   /** A service account's change as the API's pipe takes it (`UpdateServiceAccountDto`): refused before any lookup. */
@@ -1001,33 +1017,12 @@ function createFixtureBackend({ fresh = false }: FixtureStart = {}): FixtureBack
     // `UpdateServiceAccountDto`, through the API's pipe: no field it does not name, and each as it says.
     const raw = onlyKnown(body, UPDATE_SA_FIELDS)
     const has = (k: string) => raw[k] !== undefined
-    const unique = (xs: unknown[]) => new Set(xs).size === xs.length
-    if (has("description")) {
-      if (typeof raw.description !== "string") throw new Refusal(400, "description must be a string")
-      if (raw.description.trim().length > 240) throw new Refusal(400, "description must be shorter than or equal to 240 characters")
-    }
-    if (has("scopes")) {
-      const scopes = raw.scopes
-      if (!Array.isArray(scopes)) throw new Refusal(400, "scopes must be an array")
-      if (scopes.length === 0) throw new Refusal(400, "scopes should not be empty")
-      if (!unique(scopes)) throw new Refusal(400, "All scopes's elements must be unique")
-      if (scopes.some((x) => !(SERVICE_ACCOUNT_SCOPES as readonly unknown[]).includes(x)))
-        throw new Refusal(400, `each value in scopes must be one of the following values: ${SERVICE_ACCOUNT_SCOPES.join(", ")}`)
-    }
-    const realmScopes = ["all", "specific", "own-created", "owned-nodes"]
-    if (has("realmScope") && !realmScopes.includes(raw.realmScope as string))
-      throw new Refusal(400, `realmScope must be one of the following values: ${realmScopes.join(", ")}`)
-    if (has("realmIds")) {
-      if (!Array.isArray(raw.realmIds)) throw new Refusal(400, "realmIds must be an array")
-      if (!unique(raw.realmIds)) throw new Refusal(400, "All realmIds's elements must be unique")
-    }
+    if (has("description")) saFieldChecks.description(raw.description)
+    if (has("scopes")) saFieldChecks.scopes(raw.scopes)
+    if (has("realmScope")) saFieldChecks.realmScope(raw.realmScope, ["all", "specific", "own-created", "owned-nodes"])
+    if (has("realmIds")) saFieldChecks.realmIds(raw.realmIds)
     if (has("enabled") && typeof raw.enabled !== "boolean") throw new Refusal(400, "enabled must be a boolean value")
-    if (
-      has("expiresInDays") &&
-      (!Number.isInteger(raw.expiresInDays) || (raw.expiresInDays as number) < 1 || (raw.expiresInDays as number) > 365)
-    ) {
-      throw new Refusal(400, "expiresInDays must be an integer between 1 and 365")
-    }
+    if (has("expiresInDays")) saFieldChecks.expiresInDays(raw.expiresInDays)
     expectObject(body)
     return raw as UpdateServiceAccountBody
   }
@@ -1327,6 +1322,10 @@ function createFixtureBackend({ fresh = false }: FixtureStart = {}): FixtureBack
         if (!UPDATE_SA_FIELDS.some((k) => input[k] !== undefined)) {
           throw new Refusal(400, "Specify at least one field to update.")
         }
+        const nextRealmScope = input.realmScope ?? own.realmScope
+        const nextRealmIds = input.realmIds !== undefined ? input.realmIds : nextRealmScope === "specific" ? own.realmIds : []
+        const nextScopes = input.scopes ?? own.scopes
+        validateServiceAccountRealmScope(nextRealmScope, nextRealmIds, nextScopes)
         changeServiceAccount(own.id, input, "owner")
       } else revokeServiceAccount(own)
       return agents.viewFor(caller)
@@ -2143,6 +2142,7 @@ function createFixtureBackend({ fresh = false }: FixtureStart = {}): FixtureBack
         "A manager gives a service account only the realms they operate and the privileges they hold; PKI, TLS endpoints and audit records are an admin’s to give."
       if (!id && method === "POST") {
         const ask = serviceAccountCreate(body)
+        validateServiceAccountRealmScope(ask.realmScope, ask.realmIds ?? [], ask.scopes)
         if (!bounded({ scopes: ask.scopes, realmScope: ask.realmScope, realmIds: ask.realmIds ?? [] }))
           throw new Refusal(403, beyond)
         const made = createServiceAccount(ask, person)
@@ -2156,12 +2156,16 @@ function createFixtureBackend({ fresh = false }: FixtureStart = {}): FixtureBack
           throw new Refusal(400, "Specify at least one field to update.")
         }
         if (!existing) throw new Refusal(404, "Service account not found")
+        const nextRealmScope = change.realmScope ?? existing.realmScope
+        const nextRealmIds = change.realmIds !== undefined ? change.realmIds : nextRealmScope === "specific" ? existing.realmIds : []
+        const nextScopes = change.scopes ?? existing.scopes
+        validateServiceAccountRealmScope(nextRealmScope, nextRealmIds, nextScopes)
         if (
           !bounded({
             id: existing.id,
-            scopes: change.scopes ?? existing.scopes,
-            realmScope: change.realmScope ?? existing.realmScope,
-            realmIds: change.realmIds ?? existing.realmIds,
+            scopes: nextScopes,
+            realmScope: nextRealmScope,
+            realmIds: nextRealmIds,
           })
         )
           throw new Refusal(403, beyond)

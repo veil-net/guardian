@@ -1096,7 +1096,7 @@ function listOf<T extends string>(query: URLSearchParams, name: string, allowed:
 }
 
 /** Integer field validator emitting class-validator's exact `@IsInt`/`@Min`/`@Max` messages. */
-function intBounds(val: unknown, name: string, min: number, max: number) {
+export function intBounds(val: unknown, name: string, min: number, max: number) {
   if (typeof val !== "number" || !Number.isInteger(val)) throw new FixtureRefusal(400, `${name} must be an integer number`)
   if (val < min) throw new FixtureRefusal(400, `${name} must not be less than ${min}`)
   if (val > max) throw new FixtureRefusal(400, `${name} must not be greater than ${max}`)
@@ -1384,10 +1384,24 @@ export function createFixtureFindings(
       if (v !== undefined && v !== null && (!Array.isArray(v) || v.some((x) => typeof x !== "string")))
         throw new FixtureRefusal(400, `${name} must be an array`)
     }
-    if (q.outcome !== undefined && q.outcome !== null && (!Array.isArray(q.outcome) || q.outcome.some((o) => !OUTCOMES.includes(o))))
-      throw new FixtureRefusal(400, `each value in outcome must be one of the following values: ${OUTCOMES.join(", ")}`)
-    if (q.fields !== undefined && q.fields !== null && (!Array.isArray(q.fields) || q.fields.some((f) => !ALL_FIELDS.includes(f))))
-      throw new FixtureRefusal(400, `each value in fields must be one of the following values: ${ALL_FIELDS.join(", ")}`)
+    if (q.outcome !== undefined && q.outcome !== null) {
+      if (!Array.isArray(q.outcome)) throw new FixtureRefusal(400, "outcome must be an array")
+      if (q.outcome.length < 1) throw new FixtureRefusal(400, "outcome must contain at least 1 elements")
+      if (q.outcome.length > OUTCOMES.length)
+        throw new FixtureRefusal(400, `outcome must contain no more than ${OUTCOMES.length} elements`)
+      if (new Set(q.outcome).size !== q.outcome.length) throw new FixtureRefusal(400, "All outcome's elements must be unique")
+      if (q.outcome.some((o) => !OUTCOMES.includes(o)))
+        throw new FixtureRefusal(400, `each value in outcome must be one of the following values: ${OUTCOMES.join(", ")}`)
+    }
+    if (q.fields !== undefined && q.fields !== null) {
+      if (!Array.isArray(q.fields)) throw new FixtureRefusal(400, "fields must be an array")
+      if (q.fields.length < 1) throw new FixtureRefusal(400, "fields must contain at least 1 elements")
+      if (q.fields.length > ALL_FIELDS.length)
+        throw new FixtureRefusal(400, `fields must contain no more than ${ALL_FIELDS.length} elements`)
+      if (new Set(q.fields).size !== q.fields.length) throw new FixtureRefusal(400, "All fields's elements must be unique")
+      if (q.fields.some((f) => !ALL_FIELDS.includes(f)))
+        throw new FixtureRefusal(400, `each value in fields must be one of the following values: ${ALL_FIELDS.join(", ")}`)
+    }
     oneOf(q, "direction", ["inbound", "outbound"], true)
     oneOf(q, "source", ["interfaces", "overlay"], true)
     oneOf(q, "role", ["client", "server", "forwarded", "unknown"], true)
@@ -1427,7 +1441,6 @@ export function createFixtureFindings(
       for (const name of ["baselineFrom", "baselineTo"])
         if (typeof q[name] !== "string" || Number.isNaN(Date.parse(q[name] as string)))
           throw new FixtureRefusal(400, `${name} must be a date and time, such as 2026-12-13T10:00:00Z`)
-    matches(q)
     return groupBy as string[]
   }
 

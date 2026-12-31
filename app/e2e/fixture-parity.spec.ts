@@ -98,8 +98,9 @@ test("a service account's change is held to the API's body: each field as its DT
     [{ realmScope: null }, "realmScope must be one of the following values: all, specific, own-created, owned-nodes"],
     [{ realmIds: null }, "realmIds must be an array"],
     [{ enabled: null }, "enabled must be a boolean value"],
-    // Fixture collapses the three integer/min/max decorators into one message.
-    [{ expiresInDays: null }, /expiresInDays must be an integer/],
+    [{ expiresInDays: null }, "expiresInDays must be an integer number"],
+    [{ expiresInDays: 0 }, "expiresInDays must not be less than 1"],
+    [{ expiresInDays: 366 }, "expiresInDays must not be greater than 365"],
     [{}, "Specify at least one field to update."],
     [null, "Specify at least one field to update."],
     [undefined, "Specify at least one field to update."],
@@ -171,6 +172,10 @@ test("a service account's change is held to the API's body: each field as its DT
     ["/realms/office/flow-records/search", { limit: 0 }, "limit must not be less than 1"],
     ["/realms/office/flow-records/search", { limit: null }, "limit must be an integer number"],
     ["/realms/office/flow-records/search", { cursor: "x".repeat(513) }, "cursor must be shorter than or equal to 512 characters"],
+    ["/realms/office/flow-records/search", { outcome: [] }, "outcome must contain at least 1 elements"],
+    ["/realms/office/flow-records/search", { outcome: ["answered", "answered"] }, "All outcome's elements must be unique"],
+    ["/realms/office/flow-records/search", { fields: [] }, "fields must contain at least 1 elements"],
+    ["/realms/office/flow-records/search", { fields: ["id", "id"] }, "All fields's elements must be unique"],
     [
       "/realms/office/flow-records/summarize",
       { groupBy: ["process"], sort: "bogus" },
@@ -197,15 +202,29 @@ test("a service account's change is held to the API's body: each field as its DT
   for (const [body, expected, role] of [
     [{ ...validSa, description: null }, "description must be a string", ADMIN],
     [{ ...validSa, realmIds: null }, "realmIds must be an array", ADMIN],
+    [{ ...validSa, realmIds: [123] }, "each value in realmIds must be a string", ADMIN],
     [{ ...validSa, scopes: null }, "scopes must be an array", ADMIN],
-    [null, "name must be 2–63 lowercase letters, digits, '.', '_' or '-', starting with a letter or digit", ADMIN],
+    [null, 'name must be 2 to 63 lowercase letters, digits, ".", "_" or "-", starting with a letter or digit', ADMIN],
     [{ ...validSa, extra: 1 }, "property extra should not exist", ADMIN],
     [{ ...validSa, name: "sa-scoped", realmScope: "specific", realmIds: null }, "realmIds must be an array", SCOPED],
+    [{ ...validSa, realmScope: "specific", realmIds: [] }, 'realmIds must name at least one sub-realm when realmScope is "specific".', ADMIN],
+    [{ ...validSa, realmScope: "specific", realmIds: [] }, 'realmIds must name at least one sub-realm when realmScope is "specific".', SCOPED],
+    [{ ...validSa, realmScope: "all", realmIds: ["lab"] }, 'realmIds may only be provided when realmScope is "specific".', ADMIN],
+    [{ ...validSa, realmScope: "all", realmIds: ["lab"] }, 'realmIds may only be provided when realmScope is "specific".', SCOPED],
+    [
+      { ...validSa, scopes: ["compliance:read"], realmScope: "specific", realmIds: ["lab"] },
+      'compliance:read and compliance:write require realmScope "all".',
+      ADMIN,
+    ],
   ] as const) {
     const refused = api("POST", "/service-accounts", body, role)
     expect(refused.status, JSON.stringify(body)).toBe(400)
     expect(refused.body.message, JSON.stringify(body)).toBe(expected)
   }
+  // Padded 240-char description trims before length check, matching @trim() + @Length(0, 240).
+  const paddedSa = api("POST", "/service-accounts", { ...validSa, name: "sa-pad", description: "  " + "a".repeat(240) + "  " }, ADMIN)
+  expect(paddedSa.status).toBe(201)
+  expect((paddedSa.body.serviceAccount as { description: string }).description.length).toBe(240)
 
   // @IsOptional() null array and sort fields return 200 (treated as absent).
   for (const [path, body] of [
@@ -250,17 +269,23 @@ test("a service account's change is held to the API's body: each field as its DT
   const byServerIp = api("POST", "/realms/office/flow-records/search", { limit: 500, serverAddress: sample.serverIp! }, ADMIN).body.records as FlowRow[]
   expect(byServerIp.length).toBeGreaterThan(0)
   expect(byServerIp.every((r) => r.serverIp === sample.serverIp)).toBe(true)
-  const byName = api("POST", "/realms/office/flow-records/search", { limit: 500, serverName: "nonexistent.invalid" }, ADMIN).body.records as FlowRow[]
-  expect(byName.length).toBe(0)
-  const bySource = api("POST", "/realms/office/flow-records/search", { limit: 500, source: sample.source! }, ADMIN).body.records as FlowRow[]
-  expect(bySource.length).toBeGreaterThan(0)
-  expect(bySource.every((r) => r.source === sample.source)).toBe(true)
-  const byRole = api("POST", "/realms/office/flow-records/search", { limit: 500, role: sample.role! }, ADMIN).body.records as FlowRow[]
-  expect(byRole.length).toBeGreaterThan(0)
-  expect(byRole.every((r) => r.role === sample.role)).toBe(true)
-  const byJoined = api("POST", "/realms/office/flow-records/search", { limit: 500, joined: Boolean(sample.joined) }, ADMIN).body.records as FlowRow[]
-  expect(byJoined.length).toBeGreaterThan(0)
-  expect(byJoined.every((r) => Boolean(r.joined) === Boolean(sample.joined))).toBe(true)
+  const byNameNone = api("POST", "/realms/office/flow-records/search", { limit: 500, serverName: "nonexistent.invalid" }, ADMIN).body.records as FlowRow[]
+  expect(byNameNone.length).toBe(0)
+  const hostSample = allFlows.find((r) => typeof r.server === "string" && r.server.includes("."))!
+  const byNameExact = api("POST", "/realms/office/flow-records/search", { limit: 500, serverName: hostSample.server! }, ADMIN).body.records as FlowRow[]
+  expect(byNameExact.length).toBeGreaterThan(0)
+  expect(byNameExact.length).toBeLessThan(allFlows.length)
+  expect(byNameExact.every((r) => r.server?.toLowerCase() === hostSample.server!.toLowerCase() || r.serverName?.toLowerCase() === hostSample.server!.toLowerCase())).toBe(true)
+  const wildcard = `*.${hostSample.server!.split(".").slice(1).join(".")}`
+  const byNameWild = api("POST", "/realms/office/flow-records/search", { limit: 500, serverName: wildcard }, ADMIN).body.records as FlowRow[]
+  expect(byNameWild.length).toBeGreaterThanOrEqual(byNameExact.length)
+  expect(byNameWild.length).toBeLessThan(allFlows.length)
+  // Negative controls for source, role, and joined (flow seeds set role="client" and omit source/joined).
+  expect((api("POST", "/realms/office/flow-records/search", { limit: 500, source: "overlay" }, ADMIN).body.records as FlowRow[]).length).toBe(0)
+  expect((api("POST", "/realms/office/flow-records/search", { limit: 500, role: "server" }, ADMIN).body.records as FlowRow[]).length).toBe(0)
+  expect((api("POST", "/realms/office/flow-records/search", { limit: 500, joined: true }, ADMIN).body.records as FlowRow[]).length).toBe(0)
+  expect((api("POST", "/realms/office/flow-records/search", { limit: 500, role: "client" }, ADMIN).body.records as FlowRow[]).length).toBe(allFlows.length)
+  expect((api("POST", "/realms/office/flow-records/search", { limit: 500, joined: false }, ADMIN).body.records as FlowRow[]).length).toBe(allFlows.length)
 })
 
 test("a user's report or update of a finding passes the role gate, then is a manager's action (R2P-4)", () => {
