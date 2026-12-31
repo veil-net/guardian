@@ -1,3 +1,4 @@
+import { isIP } from "node:net"
 import type {
   ApiFinding,
   ApiFindingDetail,
@@ -307,7 +308,7 @@ const within = (value: unknown, want: string) => {
 const addressOrNetwork = (v: unknown) => {
   if (typeof v !== "string" || v.length > 64 || v.includes("%")) return false
   const [address, bits, ...rest] = v.split("/")
-  const family = ipv4(address) !== null ? 4 : /^[0-9a-f:.]+$/i.test(address) && address.includes(":") ? 6 : 0
+  const family = isIP(address)
   if (family === 0 || rest.length) return false
   return bits === undefined || (/^\d{1,3}$/.test(bits) && Number(bits) <= (family === 4 ? 32 : 128))
 }
@@ -1094,14 +1095,19 @@ function listOf<T extends string>(query: URLSearchParams, name: string, allowed:
   return values as T[]
 }
 
+/** Integer field validator emitting class-validator's exact `@IsInt`/`@Min`/`@Max` messages. */
+function intBounds(val: unknown, name: string, min: number, max: number) {
+  if (typeof val !== "number" || !Number.isInteger(val)) throw new FixtureRefusal(400, `${name} must be an integer number`)
+  if (val < min) throw new FixtureRefusal(400, `${name} must not be less than ${min}`)
+  if (val > max) throw new FixtureRefusal(400, `${name} must not be greater than ${max}`)
+}
+
 /** A whole number in a query, within its bounds, or the API's 400; `fallback` when absent. */
 function intOf(query: URLSearchParams, name: string, min: number, max: number, fallback: number): number {
   const v = query.get(name)
   if (v === null) return fallback
   const n = Number(v)
-  if (!Number.isInteger(n)) throw new FixtureRefusal(400, `${name} must be an integer number`)
-  if (n < min) throw new FixtureRefusal(400, `${name} must not be less than ${min}`)
-  if (n > max) throw new FixtureRefusal(400, `${name} must not be greater than ${max}`)
+  intBounds(n, name, min, max)
   return n
 }
 
@@ -1331,19 +1337,37 @@ export function createFixtureFindings(
   const matches = (q: Record<string, unknown>) => {
     for (const name of Object.keys(NAMES)) {
       const v = q[name]
-      if (v !== undefined && (!Array.isArray(v) || v.some((x) => typeof x !== "string")))
+      if (v !== undefined && v !== null && (!Array.isArray(v) || v.some((x) => typeof x !== "string")))
         throw new FixtureRefusal(400, `${name} must be an array`)
     }
-    if (q.nodes !== undefined && !Array.isArray(q.nodes)) throw new FixtureRefusal(400, "nodes must be an array")
-    const nodeIds = (q.nodes as string[] | undefined) ?? []
-    const outcomes = q.outcome as string[] | undefined
+    if (q.nodes !== undefined && q.nodes !== null && !Array.isArray(q.nodes)) throw new FixtureRefusal(400, "nodes must be an array")
+    const nodeIds = (q.nodes as string[] | null | undefined) ?? []
+    const outcomes = (q.outcome as string[] | null | undefined) ?? []
+    const ports = (q.ports as number[] | null | undefined) ?? []
+    const serverName = typeof q.serverName === "string" ? q.serverName.toLowerCase() : null
+    const matchesServerName = (r: ApiFlowRecord) => {
+      if (!serverName) return true
+      const candidates = [r.server, r.serverName].filter((s): s is string => typeof s === "string").map((s) => s.toLowerCase())
+      if (serverName.startsWith("*.")) {
+        const suffix = serverName.slice(1)
+        return candidates.some((c) => c.endsWith(suffix))
+      }
+      return candidates.some((c) => c === serverName)
+    }
     return (r: ApiFlowRecord) =>
       (!nodeIds.length || nodeIds.includes(String(r.nodeId))) &&
-      (!outcomes?.length || outcomes.includes(String(r.outcome))) &&
+      (!outcomes.length || outcomes.includes(String(r.outcome))) &&
+      (q.source === undefined || q.source === null || r.source === q.source) &&
+      (q.role === undefined || q.role === null || r.role === q.role) &&
+      (q.joined === undefined || Boolean(r.joined) === q.joined) &&
       (q.jitElevated === undefined || Boolean(r.jitElevated) === q.jitElevated) &&
+      (!ports.length || ports.includes(Number(r.serverPort))) &&
+      (q.clientAddress === undefined || q.clientAddress === null || within(r.clientAddress, q.clientAddress as string)) &&
+      (q.serverAddress === undefined || q.serverAddress === null || within(r.serverIp, q.serverAddress as string)) &&
+      matchesServerName(r) &&
       (q.minBytes === undefined || Number(r.bytesToServer ?? 0) + Number(r.bytesToClient ?? 0) >= (q.minBytes as number)) &&
       Object.entries(NAMES).every(([name, field]) => {
-        const want = q[name] as string[] | undefined
+        const want = q[name] as string[] | null | undefined
         return !want?.length || (r[field] !== null && r[field] !== undefined && want.includes(String(r[field])))
       })
   }
@@ -1357,34 +1381,28 @@ export function createFixtureFindings(
     matches(q)
     for (const name of ["stage", "reason", "destination"]) {
       const v = q[name]
-      if (v !== undefined && (!Array.isArray(v) || v.some((x) => typeof x !== "string")))
+      if (v !== undefined && v !== null && (!Array.isArray(v) || v.some((x) => typeof x !== "string")))
         throw new FixtureRefusal(400, `${name} must be an array`)
     }
-    if (q.outcome !== undefined && (!Array.isArray(q.outcome) || q.outcome.some((o) => !OUTCOMES.includes(o))))
+    if (q.outcome !== undefined && q.outcome !== null && (!Array.isArray(q.outcome) || q.outcome.some((o) => !OUTCOMES.includes(o))))
       throw new FixtureRefusal(400, `each value in outcome must be one of the following values: ${OUTCOMES.join(", ")}`)
-    if (q.fields !== undefined && (!Array.isArray(q.fields) || q.fields.some((f) => !ALL_FIELDS.includes(f))))
+    if (q.fields !== undefined && q.fields !== null && (!Array.isArray(q.fields) || q.fields.some((f) => !ALL_FIELDS.includes(f))))
       throw new FixtureRefusal(400, `each value in fields must be one of the following values: ${ALL_FIELDS.join(", ")}`)
     oneOf(q, "direction", ["inbound", "outbound"], true)
     oneOf(q, "source", ["interfaces", "overlay"], true)
     oneOf(q, "role", ["client", "server", "forwarded", "unknown"], true)
-    if (
-      q.minBytes !== undefined &&
-      (typeof q.minBytes !== "number" || !Number.isInteger(q.minBytes) || q.minBytes < 0 || q.minBytes > Number.MAX_SAFE_INTEGER)
-    ) {
-      throw new FixtureRefusal(400, "minBytes must be an integer number")
-    }
+    if (q.minBytes !== undefined) intBounds(q.minBytes, "minBytes", 0, Number.MAX_SAFE_INTEGER)
     if (q.serverName !== undefined && q.serverName !== null) {
       if (typeof q.serverName !== "string") throw new FixtureRefusal(400, "serverName must be a string")
       if (q.serverName.length > 255) throw new FixtureRefusal(400, "serverName must be shorter than or equal to 255 characters")
     }
     if (q.ports !== undefined && q.ports !== null) {
-      if (
-        !Array.isArray(q.ports) ||
-        q.ports.length > 50 ||
-        q.ports.some((p) => typeof p !== "number" || !Number.isInteger(p) || p < 0 || p > 65_535)
-      ) {
-        throw new FixtureRefusal(400, "ports must be an array of integers between 0 and 65535")
-      }
+      if (!Array.isArray(q.ports)) throw new FixtureRefusal(400, "ports must be an array")
+      if (q.ports.length > 50) throw new FixtureRefusal(400, "ports must contain no more than 50 elements")
+      if (q.ports.some((p) => typeof p !== "number" || !Number.isInteger(p)))
+        throw new FixtureRefusal(400, "each value in ports must be an integer number")
+      if (q.ports.some((p) => (p as number) < 0)) throw new FixtureRefusal(400, "each value in ports must not be less than 0")
+      if (q.ports.some((p) => (p as number) > 65_535)) throw new FixtureRefusal(400, "each value in ports must not be greater than 65535")
     }
     for (const name of ["overflow", "joined", "jitElevated"])
       if (q[name] !== undefined && typeof q[name] !== "boolean") throw new FixtureRefusal(400, `${name} must be a boolean value`)
@@ -1394,11 +1412,7 @@ export function createFixtureFindings(
   }
 
   const limitOf = (q: Record<string, unknown>) => {
-    if (q.limit !== undefined && q.limit !== null) {
-      if (typeof q.limit !== "number" || !Number.isInteger(q.limit) || q.limit < 1 || q.limit > 500) {
-        throw new FixtureRefusal(400, "limit must be an integer between 1 and 500")
-      }
-    }
+    if (q.limit !== undefined) intBounds(q.limit, "limit", 1, 500)
   }
 
   /** What a summary or a comparison groups by, or the API's 400 for its body. */
@@ -1430,7 +1444,7 @@ export function createFixtureFindings(
   const ofKind = (kind: ApiRecordKind, q: Record<string, unknown>, as: "search" | "summary") => {
     const own = KIND_SPECS[kind]
     const problems: string[] = []
-    const filters = ALL_FILTERS.filter((f) => q[f] !== undefined && !own.filters.includes(f))
+    const filters = ALL_FILTERS.filter((f) => q[f] !== undefined && q[f] !== null && !own.filters.includes(f))
     if (filters.length)
       problems.push(`takes no ${filters.map((f) => `\`${f}\``).join(", ")} filter (its filters: from, to, nodes, ${own.filters.join(", ")})`)
     const fields = ((q.fields as string[] | undefined) ?? []).filter((f) => !own.fields.includes(f))
@@ -1440,7 +1454,7 @@ export function createFixtureFindings(
     if (groups.length)
       problems.push(`groups by no ${groups.map((g) => `\`${g}\``).join(", ")} (its groupings: ${Object.keys(own.groups).join(", ")})`)
     const sorts = own.sorts[as]
-    if (q.sort !== undefined && !sorts.includes(q.sort as string))
+    if (q.sort !== undefined && q.sort !== null && !sorts.includes(q.sort as string))
       problems.push(`sorts by no ${String(q.sort)} (its sorts: ${sorts.join(", ")})`)
     if (problems.length) throw new FixtureRefusal(400, `A ${as} of ${kind} ${problems.join("; ")}.`)
   }
@@ -1604,6 +1618,7 @@ export function createFixtureFindings(
         const kind = kindOf(q)
         filtersOf(q)
         groupsOf(q, false)
+        oneOf(q, "sort", ["bytes", "flows", "records", "first", "last", "probes", "refusals"], true)
         // `@AbsentOrSet() @IsIn(BUCKETS)`: absent is an hour, and null is refused.
         if (q.bucket !== undefined && !Object.keys(BUCKETS).includes(q.bucket as string))
           throw new FixtureRefusal(400, `bucket must be one of the following values: ${Object.keys(BUCKETS).join(", ")}`)

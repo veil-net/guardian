@@ -151,17 +151,36 @@ test("a service account's change is held to the API's body: each field as its DT
     [`/realms/office/findings/${officeFinding}/updates`, [], "Validation failed (object is expected)"],
     // minBytes (@AbsentOrSet()) and whitelisted flow-record DTO filter validation parity.
     ["/realms/office/flow-records/search", { minBytes: null }, "minBytes must be an integer number"],
-    ["/realms/office/flow-records/search", { minBytes: -1 }, "minBytes must be an integer number"],
+    ["/realms/office/flow-records/search", { minBytes: -1 }, "minBytes must not be less than 0"],
     ["/realms/office/flow-records/search", { minBytes: 1.5 }, "minBytes must be an integer number"],
     ["/realms/office/flow-records/search", { minBytes: "10" }, "minBytes must be an integer number"],
-    ["/realms/office/flow-records/search", { minBytes: 1e300 }, "minBytes must be an integer number"],
+    ["/realms/office/flow-records/search", { minBytes: 1e300 }, "minBytes must not be greater than 9007199254740991"],
     ["/realms/office/flow-records/search", { source: "bogus" }, "source must be one of the following values: interfaces, overlay"],
     ["/realms/office/flow-records/search", { role: "bogus" }, "role must be one of the following values: client, server, forwarded, unknown"],
     ["/realms/office/flow-records/search", { clientAddress: "fe80::1%eth0" }, "clientAddress must be an IP address or a network in CIDR notation, such as 10.0.0.0/8"],
+    ["/realms/office/flow-records/search", { clientAddress: ":::" }, "clientAddress must be an IP address or a network in CIDR notation, such as 10.0.0.0/8"],
+    ["/realms/office/flow-records/search", { clientAddress: "1::2::3" }, "clientAddress must be an IP address or a network in CIDR notation, such as 10.0.0.0/8"],
+    ["/realms/office/flow-records/search", { clientAddress: "12345::" }, "clientAddress must be an IP address or a network in CIDR notation, such as 10.0.0.0/8"],
+    ["/realms/office/flow-records/search", { clientAddress: "01.02.03.04" }, "clientAddress must be an IP address or a network in CIDR notation, such as 10.0.0.0/8"],
+    ["/realms/office/flow-records/search", { serverAddress: ":::" }, "serverAddress must be an IP address or a network in CIDR notation, such as 10.0.0.0/8"],
     ["/realms/office/flow-records/search", { serverName: "x".repeat(256) }, "serverName must be shorter than or equal to 255 characters"],
-    ["/realms/office/flow-records/search", { ports: ["bad"] }, "ports must be an array of integers between 0 and 65535"],
-    ["/realms/office/flow-records/search", { limit: 99999 }, "limit must be an integer between 1 and 500"],
+    ["/realms/office/flow-records/search", { ports: ["bad"] }, "each value in ports must be an integer number"],
+    ["/realms/office/flow-records/search", { ports: [70000] }, "each value in ports must not be greater than 65535"],
+    ["/realms/office/flow-records/search", { ports: Array(51).fill(80) }, "ports must contain no more than 50 elements"],
+    ["/realms/office/flow-records/search", { limit: 99999 }, "limit must not be greater than 500"],
+    ["/realms/office/flow-records/search", { limit: 0 }, "limit must not be less than 1"],
+    ["/realms/office/flow-records/search", { limit: null }, "limit must be an integer number"],
     ["/realms/office/flow-records/search", { cursor: "x".repeat(513) }, "cursor must be shorter than or equal to 512 characters"],
+    [
+      "/realms/office/flow-records/summarize",
+      { groupBy: ["process"], sort: "bogus" },
+      "sort must be one of the following values: bytes, flows, records, first, last, probes, refusals",
+    ],
+    [
+      "/realms/office/flow-records/summarize",
+      { groupBy: ["process"], sort: "probes" },
+      "A summary of flows sorts by no probes (its sorts: bytes, flows, records, first, last).",
+    ],
     [
       "/realms/office/flow-records/compare",
       { baselineFrom: "2026-12-06T00:00:00Z", baselineTo: "2026-12-13T00:00:00Z", groupBy: ["process"], sort: "bogus" },
@@ -173,20 +192,75 @@ test("a service account's change is held to the API's body: each field as its DT
     expect(refused.body.message, `${path} ${JSON.stringify(body)}`).toBe(expected)
   }
 
-  // Positive control for minBytes filtering.
-  const allFlows = api("POST", "/realms/office/flow-records/search", { limit: 500 }, ADMIN).body.records as Array<{
+  // POST /service-accounts DTO validation parity (runs before scoped-manager 403).
+  const validSa = { name: "sa-ok", scopes: ["realms:read"], realmScope: "all", expiresInDays: 30 }
+  for (const [body, expected, role] of [
+    [{ ...validSa, description: null }, "description must be a string", ADMIN],
+    [{ ...validSa, realmIds: null }, "realmIds must be an array", ADMIN],
+    [{ ...validSa, scopes: null }, "scopes must be an array", ADMIN],
+    [null, "name must be 2–63 lowercase letters, digits, '.', '_' or '-', starting with a letter or digit", ADMIN],
+    [{ ...validSa, extra: 1 }, "property extra should not exist", ADMIN],
+    [{ ...validSa, name: "sa-scoped", realmScope: "specific", realmIds: null }, "realmIds must be an array", SCOPED],
+  ] as const) {
+    const refused = api("POST", "/service-accounts", body, role)
+    expect(refused.status, JSON.stringify(body)).toBe(400)
+    expect(refused.body.message, JSON.stringify(body)).toBe(expected)
+  }
+
+  // @IsOptional() null array and sort fields return 200 (treated as absent).
+  for (const [path, body] of [
+    ["/realms/office/flow-records/search", { process: null }],
+    ["/realms/office/flow-records/search", { nodes: null }],
+    ["/realms/office/flow-records/search", { outcome: null }],
+    ["/realms/office/flow-records/search", { fields: null }],
+    ["/realms/office/flow-records/search", { kind: "refusals", stage: null }],
+    ["/realms/office/flow-records/search", { stage: null }],
+    ["/realms/office/flow-records/summarize", { groupBy: ["process"], sort: null }],
+  ] as const) {
+    expect(api("POST", path, body, ADMIN).status, `${path} ${JSON.stringify(body)}`).toBe(200)
+  }
+
+  // Positive controls for minBytes and flow filter matching.
+  type FlowRow = {
     bytesToServer?: number
     bytesToClient?: number
-  }>
-  const bigFlows = api("POST", "/realms/office/flow-records/search", { limit: 500, minBytes: 1_000_000 }, ADMIN).body.records as Array<{
-    bytesToServer?: number
-    bytesToClient?: number
-  }>
+    serverPort?: number
+    clientAddress?: string
+    serverIp?: string
+    server?: string
+    serverName?: string
+    source?: string
+    role?: string
+    joined?: boolean
+  }
+  const allFlows = api("POST", "/realms/office/flow-records/search", { limit: 500 }, ADMIN).body.records as FlowRow[]
+  const bigFlows = api("POST", "/realms/office/flow-records/search", { limit: 500, minBytes: 1_000_000 }, ADMIN).body.records as FlowRow[]
   expect(bigFlows.length).toBeGreaterThan(0)
   expect(bigFlows.length).toBeLessThan(allFlows.length)
   for (const r of bigFlows) {
     expect(Number(r.bytesToServer ?? 0) + Number(r.bytesToClient ?? 0)).toBeGreaterThanOrEqual(1_000_000)
   }
+  const sample = allFlows.find((r) => r.serverPort && r.clientAddress && r.serverIp && (r.serverName || r.server))!
+  const byPort = api("POST", "/realms/office/flow-records/search", { limit: 500, ports: [sample.serverPort!] }, ADMIN).body.records as FlowRow[]
+  expect(byPort.length).toBeGreaterThan(0)
+  expect(byPort.every((r) => Number(r.serverPort) === sample.serverPort)).toBe(true)
+  const byClient = api("POST", "/realms/office/flow-records/search", { limit: 500, clientAddress: sample.clientAddress! }, ADMIN).body.records as FlowRow[]
+  expect(byClient.length).toBeGreaterThan(0)
+  expect(byClient.every((r) => r.clientAddress === sample.clientAddress)).toBe(true)
+  const byServerIp = api("POST", "/realms/office/flow-records/search", { limit: 500, serverAddress: sample.serverIp! }, ADMIN).body.records as FlowRow[]
+  expect(byServerIp.length).toBeGreaterThan(0)
+  expect(byServerIp.every((r) => r.serverIp === sample.serverIp)).toBe(true)
+  const byName = api("POST", "/realms/office/flow-records/search", { limit: 500, serverName: "nonexistent.invalid" }, ADMIN).body.records as FlowRow[]
+  expect(byName.length).toBe(0)
+  const bySource = api("POST", "/realms/office/flow-records/search", { limit: 500, source: sample.source! }, ADMIN).body.records as FlowRow[]
+  expect(bySource.length).toBeGreaterThan(0)
+  expect(bySource.every((r) => r.source === sample.source)).toBe(true)
+  const byRole = api("POST", "/realms/office/flow-records/search", { limit: 500, role: sample.role! }, ADMIN).body.records as FlowRow[]
+  expect(byRole.length).toBeGreaterThan(0)
+  expect(byRole.every((r) => r.role === sample.role)).toBe(true)
+  const byJoined = api("POST", "/realms/office/flow-records/search", { limit: 500, joined: Boolean(sample.joined) }, ADMIN).body.records as FlowRow[]
+  expect(byJoined.length).toBeGreaterThan(0)
+  expect(byJoined.every((r) => Boolean(r.joined) === Boolean(sample.joined))).toBe(true)
 })
 
 test("a user's report or update of a finding passes the role gate, then is a manager's action (R2P-4)", () => {
