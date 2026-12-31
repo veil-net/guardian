@@ -4275,6 +4275,90 @@ describe('DataS3Controller + DataS3Service + s3ObjectStreamBody', () => {
       await new Promise<void>((r) => trunc403Server.close(() => r()));
     }
 
+    // 1d. Stalled HTTP 403 error body hitting timeout preserves 403 on getObjectStream and sendBuffered.
+    let releaseStall403!: () => void;
+    const stall403Gate = new Promise<void>((r) => {
+      releaseStall403 = r;
+    });
+    let wroteCount = 0;
+    let bothWrote!: () => void;
+    const bothWroteGate = new Promise<void>((r) => {
+      bothWrote = r;
+    });
+    const stall403Server = http.createServer((req, res) => {
+      req.resume();
+      res.statusCode = 403;
+      res.setHeader('Content-Type', 'application/xml');
+      res.setHeader('Content-Length', '100');
+      res.flushHeaders();
+      res.write('<Error><Co', () => {
+        wroteCount += 1;
+        if (wroteCount === 2) bothWrote();
+      });
+      void stall403Gate.then(() => {
+        res.destroy();
+      });
+    });
+    await new Promise<void>((r) => stall403Server.listen(0, '127.0.0.1', r));
+    const origHttpReqForStall = http.request.bind(http);
+    const capturedReqs: http.ClientRequest[] = [];
+    const reqSpyStall = jest
+      .spyOn(http, 'request')
+      .mockImplementation(((...args: Parameters<typeof http.request>) => {
+        const r = origHttpReqForStall(...args);
+        capturedReqs.push(r);
+        return r;
+      }) as typeof http.request);
+    try {
+      const sStall = await service.createSession(
+        REALM_ID,
+        { nodeId: NODE_ID },
+        ADMIN_USER,
+        actor,
+      );
+      sessionsRef.get(sStall.sessionId)!.bridge.localPort = (
+        stall403Server.address() as AddressInfo
+      ).port;
+      const fakeRes = Object.assign(new PassThrough(), {
+        headersSent: false,
+        status: () => fakeRes,
+        setHeader: () => fakeRes,
+        removeHeader: () => undefined,
+      }) as unknown as Response;
+      jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate'] });
+      try {
+        const getStall = service.getObjectStream(
+          REALM_ID,
+          sStall.sessionId,
+          'backups',
+          'secret.bin',
+          ADMIN_USER,
+          fakeRes,
+        );
+        const listStall = service.listBuckets(
+          REALM_ID,
+          sStall.sessionId,
+          ADMIN_USER,
+        );
+        getStall.catch(() => undefined);
+        listStall.catch(() => undefined);
+        await bothWroteGate;
+        await new Promise((r) => realSetTimeout(r, 15));
+        await jest.advanceTimersByTimeAsync(S3_CONTROL_TIMEOUT_MS + 50);
+        for (const r of capturedReqs) r.emit('timeout');
+        await expect(getStall).rejects.toMatchObject({ status: 403 });
+        await expect(listStall).rejects.toMatchObject({ status: 403 });
+      } finally {
+        jest.useRealTimers();
+      }
+      await service.closeSession(REALM_ID, sStall.sessionId, ADMIN_USER);
+    } finally {
+      reqSpyStall.mockRestore();
+      releaseStall403();
+      stall403Server.closeAllConnections();
+      await new Promise<void>((r) => stall403Server.close(() => r()));
+    }
+
     // 2. teardownSession abort: 404 NoSuchUpload does not warn; 404 NoSuchKey does warn.
     let abortCode = 'NoSuchUpload';
     const abortCodeServer = http.createServer((req, res) => {

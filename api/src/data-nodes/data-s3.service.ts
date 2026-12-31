@@ -1532,6 +1532,7 @@ export class DataS3Service implements OnModuleInit, OnApplicationShutdown {
         }
         reject(err instanceof Error ? err : new Error(String(err)));
       };
+      let errorStatus: number | null = null;
       const onResClose = () => {
         if (settled || res.writableEnded) return;
         if (upResRef && !upResRef.destroyed) upResRef.destroy();
@@ -1558,6 +1559,7 @@ export class DataS3Service implements OnModuleInit, OnApplicationShutdown {
           lastActivityAt = performance.now();
           const status = upRes.statusCode ?? 502;
           if (status >= 400) {
+            errorStatus = status;
             void readBounded(upRes, MAX_S3_ERROR_XML_BYTES).then(
               (buf) => settleReject(this.toHttpError(status, buf)),
               () => settleReject(mapS3HttpError(status, null, null)),
@@ -1634,6 +1636,10 @@ export class DataS3Service implements OnModuleInit, OnApplicationShutdown {
         if (res.headersSent) {
           if (!res.destroyed) res.destroy(err);
           settleResolve();
+          return;
+        }
+        if (errorStatus !== null) {
+          settleReject(mapS3HttpError(errorStatus, null, null));
           return;
         }
         settleReject(
@@ -2049,6 +2055,8 @@ export class DataS3Service implements OnModuleInit, OnApplicationShutdown {
     const signed = input.preSigned ?? this.signControlRequest(session, input);
 
     return await new Promise((resolve, reject) => {
+      let errorStatus: number | null = null;
+      let errorHeaders: http.IncomingHttpHeaders = {};
       const req = http.request(
         {
           hostname: session.bridge.localHost,
@@ -2061,6 +2069,10 @@ export class DataS3Service implements OnModuleInit, OnApplicationShutdown {
         },
         (res) => {
           const status = res.statusCode ?? 502;
+          if (status >= 400) {
+            errorStatus = status;
+            errorHeaders = res.headers;
+          }
           const cap =
             status >= 400 ? MAX_S3_ERROR_XML_BYTES : S3_MAX_CONTROL_BODY_BYTES;
           void readBounded(res, cap).then(
@@ -2087,11 +2099,19 @@ export class DataS3Service implements OnModuleInit, OnApplicationShutdown {
       req.on('timeout', () => {
         req.destroy(new Error('S3 bridge request timed out'));
       });
-      req.on('error', (err) =>
+      req.on('error', (err) => {
+        if (errorStatus !== null) {
+          resolve({
+            status: errorStatus,
+            headers: errorHeaders,
+            body: Buffer.alloc(0),
+          });
+          return;
+        }
         reject(
           new BadGatewayException(`S3 bridge request failed: ${err.message}`),
-        ),
-      );
+        );
+      });
       if (!input.preSigned && input.body) req.write(input.body);
       req.end();
     });
