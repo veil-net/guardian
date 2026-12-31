@@ -1380,11 +1380,12 @@ test("S3ExplorerPanel closes session if unmounted mid-open", async ({ page }) =>
   await delReq
 })
 
-test("S3ExplorerPanel Manage key closes previous session before overwriting", async ({ page }) => {
+test("S3ExplorerPanel Manage key closes previous session and aborts in-flight upload before overwriting", async ({ page }) => {
   await asRole(page, "admin")
   let postCount = 0
+  let abortedPut = false
   await page.route("**/api/guardian/realms/office/data/s3/sessions", async (route) => {
-    if (route.request().method() !== "POST") return route.continue()
+    if (route.request().method() !== "POST") return route.fallback()
     postCount += 1
     const sid = postCount === 1 ? "sess-first-01" : "sess-second-02"
     return route.fulfill({
@@ -1402,10 +1403,36 @@ test("S3ExplorerPanel Manage key closes previous session before overwriting", as
     })
   })
   await page.route("**/api/guardian/realms/office/data/s3/sessions/*/buckets", (route) =>
-    route.fulfill({ json: [] }),
+    route.fulfill({
+      json: [{ name: "manage-bkt", creationDate: "2026-12-01T00:00:00.000Z", registered: true, bucketId: "b-mg" }],
+    }),
   )
+  await page.route("**/api/guardian/realms/office/data/s3/sessions/*/buckets/*/objects*", (route) =>
+    route.fulfill({ json: { commonPrefixes: [], contents: [], isTruncated: false } }),
+  )
+  await page.route("**/api/guardian/realms/office/data/s3/sessions/*/buckets/*/object?*", async (route) => {
+    if (route.request().method() !== "PUT") return route.fallback()
+    await new Promise((r) => setTimeout(r, 10_000))
+    return route.fulfill({ json: { bucket: "manage-bkt", key: "slow.txt", etag: '"e"' } }).catch(() => undefined)
+  })
+  await page.route("**/api/guardian/realms/office/data/s3/sessions/*", (route) => {
+    if (route.request().method() !== "DELETE") return route.fallback()
+    const sid = route.request().url().split("/").pop() ?? ""
+    return route.fulfill({ json: { sessionId: sid, closed: true } })
+  })
+  page.on("requestfailed", (req) => {
+    if (req.method() === "PUT" && req.url().includes("/object?key=slow.txt")) abortedPut = true
+  })
   await page.goto("/data/buckets?realm=office&tab=explorer")
   await expect(page.getByText("Connected", { exact: true })).toBeVisible()
+  await expect(page.getByLabel("Select physical S3 bucket")).toHaveValue("manage-bkt")
+  const putStarted = page.waitForRequest((r) => r.method() === "PUT" && r.url().includes("/object?key=slow.txt"))
+  await page.locator('input[type="file"]').setInputFiles({
+    name: "slow.txt",
+    mimeType: "text/plain",
+    buffer: Buffer.from("replace-me"),
+  })
+  await putStarted
   const closedFirst = page.waitForRequest((r) => r.method() === "DELETE" && r.url().includes("/s3/sessions/sess-first-01"), { timeout: 5_000 })
   await page.getByRole("button", { name: "Manage key" }).click()
   const dlg = dialog(page, /Connect .* S3/)
@@ -1413,6 +1440,7 @@ test("S3ExplorerPanel Manage key closes previous session before overwriting", as
   await dlg.getByLabel("Secret access key").fill("second-secret-key-0123456789")
   await dlg.getByRole("button", { name: /Connect/ }).click()
   await closedFirst
+  await expect.poll(() => abortedPut).toBe(true)
 })
 
 test("DataFreezeWizard normalizes WORM bucket when /buckets finishes loading asynchronously", async ({ page }) => {
@@ -2368,11 +2396,23 @@ test("DataPolicyWizard shows realm ID, presets, admin-lockout warning with one-c
   const realmOptionTexts = await realmSelect.locator("option").allTextContents()
   expect(realmOptionTexts.some((t) => t.startsWith("guardian ("))).toBe(true)
 
-  // One-click fix clears the warning by adding admin to the realm rule.
+  // One-click fix clears the warning by appending a realm-admin rule.
   await pol.getByRole("button", { name: /Allow admin for office/ }).click()
   await expect(pol).not.toContainText("Admin lockout risk:")
-  // Verify selecting root realm ("guardian") allows an office caller for op="admin" in Step 3 draft simulation!
-  await realmSelect.selectOption({ label: realmOptionTexts.find((t) => t.startsWith("guardian ("))! })
+  // Verify selecting root realm ("guardian") on Rule 2 (realm-admin) allows an office caller for op="admin", while sibling "field" denies it.
+  const rule2RealmSelect = pol.getByLabel("Rule 2 realm")
+  const rule2Options = await rule2RealmSelect.locator("option").allTextContents()
+  const guardianLabel = rule2Options.find((t) => t.startsWith("guardian ("))!
+  const fieldLabel = rule2Options.find((t) => t.startsWith("field ("))!
+  await rule2RealmSelect.selectOption({ label: fieldLabel })
+  await pol.getByRole("button", { name: "Next" }).click()
+  await pol.getByRole("button", { name: "Next" }).click()
+  await pol.getByLabel("Simulation operation").selectOption("admin")
+  await pol.getByRole("button", { name: "Test draft" }).click()
+  await expect(pol).toContainText("Denied")
+  await pol.getByRole("button", { name: "Back", exact: true }).click()
+  await pol.getByRole("button", { name: "Back", exact: true }).click()
+  await rule2RealmSelect.selectOption({ label: guardianLabel })
   await pol.getByRole("button", { name: "Next" }).click()
   await pol.getByRole("button", { name: "Next" }).click()
   await pol.getByLabel("Simulation operation").selectOption("admin")
@@ -2381,6 +2421,65 @@ test("DataPolicyWizard shows realm ID, presets, admin-lockout warning with one-c
   await pol.getByRole("button", { name: /Publish policy|Save policy/ }).click()
   await expect(pol).toBeHidden()
   await expect(card.getByRole("list", { name: "Realm default policy rules" })).toContainText("admin")
+
+  // Unsorted API rules are sorted by descending priority before editing, and grantRealmAdmin preserves leading targeted denies.
+  const savedDefaultAclBodies: Array<{ spec?: { rules?: Array<{ id: string; priority: number }> } }> = []
+  await page.route("**/api/guardian/realms/office/data/acls", async (route) => {
+    if (route.request().method() !== "GET") return route.fallback()
+    return route.fulfill({
+      json: [
+        {
+          id: "acl-unsorted-default",
+          realmId: "office",
+          bucket: "",
+          name: "default-policy",
+          status: "active",
+          spec: {
+            id: "default-policy",
+            bucket: "",
+            defaultDeny: true,
+            rules: [
+              { id: "deny-any-admin", action: "deny", peerKind: "any", ops: ["admin"], priority: 100 },
+              { id: "deny-node-admin", action: "deny", peerKind: "id", peerId: "anchor1compromised000000000000000000000000000000", ops: ["admin"], priority: 300 },
+            ],
+            residencyTaints: [],
+            residencyRealms: [],
+            canaryBucket: false,
+            canaryPrefixes: [],
+            requireJitDekWrap: false,
+            opsPerSec: 0,
+            maxConcurrentStreams: 0,
+          },
+          notAfter: null,
+          reached: 2,
+          createdAt: "2026-12-01T00:00:00.000Z",
+          updatedAt: "2026-12-01T00:00:00.000Z",
+        },
+      ],
+    })
+  })
+  await page.route("**/api/guardian/realms/office/data/acls/acl-unsorted-default", async (route) => {
+    if (route.request().method() !== "PUT") return route.fallback()
+    savedDefaultAclBodies.push(route.request().postDataJSON() as { spec?: { rules?: Array<{ id: string; priority: number }> } })
+    return route.fulfill({ json: { id: "acl-unsorted-default" } })
+  })
+  await page.goto("/data/buckets?realm=office&tab=policies")
+  await card.getByRole("button", { name: "Edit policy" }).click()
+  const pol2 = dialog(page, /Realm default access policy · office/)
+  await pol2.getByRole("button", { name: "Next" }).click()
+  await expect(pol2).toContainText("Admin lockout risk:")
+  await pol2.getByRole("button", { name: /Allow admin for office/ }).click()
+  await expect(pol2).not.toContainText("Admin lockout risk:")
+  await pol2.getByRole("button", { name: "Next" }).click()
+  await pol2.getByRole("button", { name: "Next" }).click()
+  await pol2.getByRole("button", { name: /Publish policy|Save policy/ }).click()
+  await expect(pol2).toBeHidden()
+  expect(savedDefaultAclBodies[0]?.spec?.rules?.map((r) => r.id)).toEqual([
+    "deny-node-admin",
+    "realm-admin",
+    "deny-any-admin",
+  ])
+  expect(savedDefaultAclBodies[0]?.spec?.rules?.map((r) => r.priority)).toEqual([300, 200, 100])
 
   // Activity unfiltered empty state explains OTLP export and conflux datanode --ephemeral.
   await page.route("**/api/guardian/data/audit*", (route) =>

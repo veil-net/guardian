@@ -1158,13 +1158,27 @@ test("fixture storage hints, S3 sessions, and data audit CSV match API parity", 
   expect(api("POST", `/realms/office/data/s3/sessions/${s1.body.sessionId}/buckets/ops-backups/uploads/${upId}/complete`, { parts: [mpPart2.body, mpPart.body] }, ADMIN, "key=mp/test.bin").status).toBe(400)
   expect(api("DELETE", `/realms/office/data/s3/sessions/${s1.body.sessionId}/buckets/ops-backups/uploads/up%2Fbad`, undefined, ADMIN, "key=mp/test.bin").status).toBe(400)
   expect(api("POST", `/realms/office/data/s3/sessions/${s1.body.sessionId}/buckets/ops-backups/uploads/${upId}/complete`, { parts: [mpPart.body, mpPart2.body] }, ADMIN, "key=mp/test.bin").status).toBe(200)
+  // Malformed percent-encoding on sessionId, bucket, and uploadId returns 400 (never uncaught URIError).
+  for (const badPath of [
+    `/realms/office/data/s3/sessions/s%E0%A4%A/buckets`,
+    `/realms/office/data/s3/sessions/${s1.body.sessionId}/buckets/b%E0%A4%A/objects`,
+    `/realms/office/data/s3/sessions/${s1.body.sessionId}/buckets/ops-backups/uploads/up%E0%A4%A`,
+  ]) {
+    const badEnc = api("DELETE", badPath, undefined, ADMIN, "key=mp/test.bin")
+    expect(badEnc.status, badPath).toBe(400)
+    expect(badEnc.body.message, badPath).toBe("Invalid path segment encoding.")
+  }
   const mpAbandoned = api("POST", `/realms/office/data/s3/sessions/${s1.body.sessionId}/buckets/ops-backups/uploads`, { contentType: "application/octet-stream" }, ADMIN, "key=mp/abandoned.bin")
   expect(mpAbandoned.status).toBe(201)
   // Cross-session isolation: s2 cannot abort s1's upload even while s1 is open.
-  expect(api("DELETE", `/realms/office/data/s3/sessions/${s2.body.sessionId}/buckets/ops-backups/uploads/${mpAbandoned.body.uploadId}`, undefined, ADMIN, "key=mp/abandoned.bin").status).toBe(404)
-  // Closing s1 removes its active session and cleans up abandoned uploads.
+  const crossAbort = api("DELETE", `/realms/office/data/s3/sessions/${s2.body.sessionId}/buckets/ops-backups/uploads/${mpAbandoned.body.uploadId}`, undefined, ADMIN, "key=mp/abandoned.bin")
+  expect(crossAbort.status).toBe(404)
+  expect(String(crossAbort.body.message)).toMatch(/NoSuchUpload/)
+  // Closing s1 removes its active session (and fixture-s3 cleans up its abandoned uploads internally).
   expect(api("DELETE", `/realms/office/data/s3/sessions/${s1.body.sessionId}`, undefined, ADMIN).status).toBe(200)
-  expect(api("DELETE", `/realms/office/data/s3/sessions/${s1.body.sessionId}/buckets/ops-backups/uploads/${mpAbandoned.body.uploadId}`, undefined, ADMIN, "key=mp/abandoned.bin").status).toBe(404)
+  const afterClose = api("DELETE", `/realms/office/data/s3/sessions/${s1.body.sessionId}/buckets/ops-backups/uploads/${mpAbandoned.body.uploadId}`, undefined, ADMIN, "key=mp/abandoned.bin")
+  expect(afterClose.status).toBe(404)
+  expect(String(afterClose.body.message)).toMatch(/S3 session not found/)
   expect(api("DELETE", `/realms/office/data/s3/sessions/${s2.body.sessionId}`, undefined, ADMIN).status).toBe(200)
 
   // data audit CSV uses range filename and inclusive `to`.

@@ -670,16 +670,20 @@ export function realmAnchorPath(
  * because the ephemeral bridge uses a fresh AnchorID and caller taints are not
  * assumed.
  */
+export function sortDataAclRules(rules: readonly ApiDataAclRule[]): ApiDataAclRule[] {
+  return [...rules].sort((a, b) => {
+    if (a.priority !== b.priority) return b.priority - a.priority
+    if (a.action !== b.action) return a.action === "deny" ? -1 : 1
+    return 0
+  })
+}
+
 export function policyGrantsBridgeAdmin(
   spec: Pick<ApiDataAclSpec, "defaultDeny" | "rules">,
   realmPath: readonly string[]
 ): boolean {
   const pathSet = new Set(realmPath.filter(Boolean))
-  const ordered = [...spec.rules].sort((a, b) => {
-    if (a.priority !== b.priority) return b.priority - a.priority
-    if (a.action !== b.action) return a.action === "deny" ? -1 : 1
-    return 0
-  })
+  const ordered = sortDataAclRules(spec.rules)
   for (const r of ordered) {
     if (r.keyPrefix) continue
     if (!r.ops.includes("admin")) continue

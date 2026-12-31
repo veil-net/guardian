@@ -57,6 +57,7 @@ import {
   erasureProfileForNodes,
   policyGrantsBridgeAdmin,
   realmAnchorPath,
+  sortDataAclRules,
   validateBucketName,
   validateKeyPrefix,
   type ApiDataAcl,
@@ -733,7 +734,7 @@ export function RegisterBucketWizard({
                   )}
                   {showBucketAdminWarning && (
                     <Callout tone="warn" className="text-xs">
-                      No realm-wide <code className="font-mono">admin</code> grant: a specific node <code className="font-mono">id</code> rule does not cover Guardian&apos;s ephemeral S3 bridge AnchorID, which may get <code className="font-mono">403 AccessDenied</code> for bucket administration or key wrap.
+                      No realm-wide <code className="font-mono">admin</code> grant: rules missing <code className="font-mono">admin</code>, scoped to a key prefix, or targeting a specific node <code className="font-mono">id</code> or compartment <code className="font-mono">taint</code> do not cover Guardian&apos;s ephemeral S3 bridge AnchorID, which may get <code className="font-mono">403 AccessDenied</code> for bucket administration or key wrap.
                     </Callout>
                   )}
                 </Field>
@@ -864,7 +865,7 @@ export function DataPolicyWizard({
   const [expiry, setExpiry] = React.useState("none")
   const [rules, setRules] = React.useState<ApiDataAclRule[]>(
     existing?.spec.rules
-      ? existing.spec.rules.map((r) => ({ ...r, ops: [...r.ops] }))
+      ? sortDataAclRules(existing.spec.rules).map((r) => ({ ...r, ops: [...r.ops] }))
       : makePolicyPresetRules("full", realm?.anchorRealmId ?? "")
   )
   const [requireJit, setRequireJit] = React.useState(existing?.spec.requireJitDekWrap ?? false)
@@ -996,7 +997,7 @@ export function DataPolicyWizard({
         </Button>
       }
     >
-      <b className="font-semibold">Admin lockout risk:</b> no effective realm-wide <code className="font-mono">admin</code> allow rule covers {realm?.name ?? "this realm"}. A specific node <code className="font-mono">id</code> rule does not cover Guardian&apos;s ephemeral S3 bridge AnchorID.
+      <b className="font-semibold">Admin lockout risk:</b> no effective realm-wide <code className="font-mono">admin</code> allow rule covers {realm?.name ?? "this realm"}. Rules missing <code className="font-mono">admin</code>, scoped to a key prefix, or targeting a specific node <code className="font-mono">id</code> or compartment <code className="font-mono">taint</code> do not cover Guardian&apos;s ephemeral S3 bridge AnchorID.
     </Callout>
   ) : null
 

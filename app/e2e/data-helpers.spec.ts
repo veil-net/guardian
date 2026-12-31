@@ -12,6 +12,7 @@ import {
   realmAnchorPath,
   resolveS3Endpoint,
   S3_CREDENTIALS_PATH,
+  sortDataAclRules,
   summarizeDataAclRule,
 } from "@/lib/guardian/data"
 import { isServiceUnavailable, jsonBody, read } from "@/lib/query"
@@ -296,6 +297,14 @@ test("policyGrantsBridgeAdmin handles realmPath, deny overrides, and taint/id ex
       officePath
     )
   ).toBe(false)
+  expect(
+    sortDataAclRules([
+      { id: "low-any", action: "deny", peerKind: "any", ops: ["admin"], priority: 100 },
+      { id: "tie-allow", action: "allow", peerKind: "realm", realmId: "realm1office", ops: ["get"], priority: 200 },
+      { id: "tie-deny", action: "deny", peerKind: "id", peerId: "anchor1a", ops: ["get"], priority: 200 },
+      { id: "high-id", action: "deny", peerKind: "id", peerId: "anchor1b", ops: ["admin"], priority: 300 },
+    ]).map((r) => r.id)
+  ).toEqual(["high-id", "tie-deny", "tie-allow", "low-any"])
 
   const realmMap = new Map([["realm1office", "office"]])
   const nodeMap = new Map([["anchor1abc", "ws-ops-01"]])

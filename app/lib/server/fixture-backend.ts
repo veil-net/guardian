@@ -2511,7 +2511,14 @@ function createFixtureBackend({ fresh = false }: FixtureStart = {}): FixtureBack
           return s3Api.openSession(id, (body ?? {}) as Record<string, unknown>)
         }
         if (c === "sessions" && parts[5]) {
-          const sessionId = decodeURIComponent(parts[5])
+          const decodePathSegment = (raw: string): string => {
+            try {
+              return decodeURIComponent(raw)
+            } catch {
+              throw new Refusal(400, "Invalid path segment encoding.")
+            }
+          }
+          const sessionId = decodePathSegment(parts[5])
           if (!parts[6] && method === "DELETE") return s3Api.closeSession(id, sessionId)
           if (parts[6] === "buckets" && !parts[7] && method === "GET") {
             return s3Api.listBuckets(id, sessionId)
@@ -2521,7 +2528,7 @@ function createFixtureBackend({ fresh = false }: FixtureStart = {}): FixtureBack
             return s3Api.createBucket(id, sessionId, name)
           }
           if (parts[6] === "buckets" && parts[7]) {
-            const bucket = decodeURIComponent(parts[7])
+            const bucket = decodePathSegment(parts[7])
             if (!parts[8] && method === "DELETE") return s3Api.deleteBucket(id, sessionId, bucket)
             if (parts[8] === "objects" && method === "GET") {
               return s3Api.listObjects(id, sessionId, bucket, query.get("prefix") ?? "", query.get("delimiter") ?? "/")
@@ -2556,12 +2563,7 @@ function createFixtureBackend({ fresh = false }: FixtureStart = {}): FixtureBack
               return new Answer(201, s3Api.createMultipartUpload(id, sessionId, bucket, key, ct))
             }
             if (parts[8] === "uploads" && parts[9]) {
-              let uploadId: string
-              try {
-                uploadId = decodeURIComponent(parts[9])
-              } catch {
-                throw new Refusal(400, "Invalid path segment encoding.")
-              }
+              const uploadId = decodePathSegment(parts[9])
               const key = query.get("key") ?? ""
               if (parts[10] === "parts" && parts[11] && !parts[12] && method === "PUT") {
                 const meta =
