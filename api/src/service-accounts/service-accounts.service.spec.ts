@@ -1085,6 +1085,28 @@ describe('ServiceAccountsService & prefix fence', () => {
       }
     });
 
+    it('enforces within (404) before revoked (409) so out-of-scope revocation status does not leak', async () => {
+      const revokedAt = new Date('2026-06-01T00:00:00.000Z');
+      for (const act of [
+        (x: ServiceAccountsService) =>
+          x.update('sa-uuid-1', { enabled: false }, actor, 'owner', { within }),
+        (x: ServiceAccountsService) => x.rotate('sa-uuid-1', actor, { within }),
+        (x: ServiceAccountsService) => x.revoke('sa-uuid-1', actor, { within }),
+      ]) {
+        const { service, sets } = svc({ revokedAt }, 'admin-sub');
+        await expect(act(service)).rejects.toThrow(NotFoundException);
+        expect(sets).toEqual([]);
+      }
+      // Positive control: an in-scope revoked account still reports 409.
+      const { service, sets } = svc({ revokedAt }, 'm-sub');
+      await expect(
+        service.update('sa-uuid-1', { enabled: false }, actor, 'owner', {
+          within,
+        }),
+      ).rejects.toThrow(ConflictException);
+      expect(sets).toEqual([]);
+    });
+
     it('refuses a change taking it beyond them, worked out as the service does', async () => {
       const { service, sets } = svc();
       await expect(

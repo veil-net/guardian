@@ -414,11 +414,6 @@ export class ServiceAccountsService {
 
     return this.changes.run(async () => {
       const existing = await this.requireRow(id);
-      if (existing.revokedAt !== null) {
-        throw new ConflictException(
-          'This service account has been revoked and cannot be modified.',
-        );
-      }
 
       const [realmMap, agent] = await Promise.all([
         this.loadRealmIds([existing.id]),
@@ -431,6 +426,11 @@ export class ServiceAccountsService {
         agent?.ownerSubject ?? null,
         options,
       );
+      if (existing.revokedAt !== null) {
+        throw new ConflictException(
+          'This service account has been revoked and cannot be modified.',
+        );
+      }
       const record =
         typeof change === 'function' && from === 'agent' ? agent : null;
       const body =
