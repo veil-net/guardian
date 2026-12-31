@@ -1144,8 +1144,10 @@ function readCursor(
       Buffer.from(cursor, 'base64url').toString('utf8'),
     ) as unknown[];
     const window = { from: instant(from), to: instant(to) };
-    const same = (named: string | undefined, at: Date) =>
-      named === undefined || new Date(named).getTime() === at.getTime();
+    const same = (named: string | null | undefined, at: Date) =>
+      named === undefined ||
+      named === null ||
+      new Date(named).getTime() === at.getTime();
     if (
       s === tag &&
       o === order &&

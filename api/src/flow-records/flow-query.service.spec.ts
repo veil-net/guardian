@@ -419,6 +419,13 @@ describe('FlowQueryService', () => {
         to,
       });
       expect(selects()).toHaveLength(1);
+      // Explicit null on @IsOptional() from/to is treated as absent, matching span().
+      await service().search(REALM, AGENT, {
+        cursor: good,
+        from: null,
+        to: null,
+      } as never);
+      expect(selects()).toHaveLength(2);
     });
 
     it('refuses a time it cannot read, and says how far past seven days a window goes', async () => {
