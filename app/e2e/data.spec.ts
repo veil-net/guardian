@@ -75,7 +75,7 @@ async function installClusterRetargetMock(page: import("@playwright/test").Page)
       })
     },
   }
-  await page.route("**/api/guardian/realms/office/data/cluster*", async (route) => {
+  await page.route("**/api/guardian/data/cluster*", async (route) => {
     if (!savedCluster) {
       const resp = await route.fetch()
       savedCluster = (await resp.json()) as { nodes: ClusterNodeMock[] }
@@ -1252,7 +1252,7 @@ test("RegisterBucketWizard creates physical bucket before ACL/freeze", async ({ 
   })
 
   const clusterLoaded = page.waitForResponse(
-    (r) => r.url().includes("/api/guardian/realms/office/data/cluster") && r.status() === 200,
+    (r) => r.url().includes("/api/guardian/data/cluster") && r.status() === 200,
   )
   await page.goto("/data/buckets?realm=office")
   await clusterLoaded
@@ -2280,7 +2280,7 @@ test("S3ExplorerPanel isolates refetch-driven stale node-A rejection without onC
   cluster.removeNodeA = true
   await page.clock.fastForward("02:00")
   await Promise.all([
-    page.waitForResponse((r) => r.request().method() === "GET" && r.url().includes("/realms/office/data/cluster")),
+    page.waitForResponse((r) => r.request().method() === "GET" && r.url().includes("/api/guardian/data/cluster")),
     page.evaluate(() => window.dispatchEvent(new Event("visibilitychange"))),
   ])
   await expect(page.getByLabel("Node", { exact: true })).toHaveValue("n-ws-ops-02")
@@ -2927,7 +2927,7 @@ test("S3ExplorerPanel aborts in-flight upload on Clear saved key and displaced-s
   cluster.removeNodeA = true
   await page.clock.fastForward("02:00")
   await Promise.all([
-    page.waitForResponse((r) => r.request().method() === "GET" && r.url().includes("/realms/office/data/cluster")),
+    page.waitForResponse((r) => r.request().method() === "GET" && r.url().includes("/api/guardian/data/cluster")),
     page.evaluate(() => window.dispatchEvent(new Event("visibilitychange"))),
   ])
   await delDisplaced
@@ -3132,7 +3132,7 @@ test("ResidencyPicker shows realm/taint chips with live node match, DataPolicyWi
   await asRole(page, "admin")
   const existingExpiry = "2027-02-15T00:00:00.000Z"
 
-  await page.route("**/api/guardian/realms/office/data/cluster*", async (route) => {
+  await page.route("**/api/guardian/data/cluster*", async (route) => {
     const resp = await route.fetch()
     const body = (await resp.json()) as { nodes: Array<Record<string, unknown>> }
     return route.fulfill({
@@ -3551,4 +3551,86 @@ test("Data policies IdP panel shows calm disabled notice when overlay.idpConnect
   const panel = page.getByTestId("idp-policy-mappings-panel")
   await expect(panel).toBeVisible()
   await expect(panel.getByText(/overlay\.idpConnectors=true/)).toBeVisible()
+})
+
+test("ResidencyPicker evaluates cross-realm field selection against full cluster", async ({ page }) => {
+  await asRole(page, "admin")
+  await page.goto("/data/buckets?realm=office")
+  await page.getByRole("button", { name: /^Open field-telemetry\b/ }).click()
+  const sheet = page.locator("[data-slot=sheet-content]")
+  await sheet.getByRole("tab", { name: "Access policy" }).click()
+  await sheet.getByRole("button", { name: "Set up policy wizard" }).click()
+
+  const wiz = dialog(page, /Access policy for field-telemetry/)
+  await wiz.getByRole("button", { name: "Next" }).click()
+  await wiz.getByRole("button", { name: "Next" }).click()
+  // Selecting cross-realm "field" must find rugged-01 (not 0 nodes).
+  await wiz.getByRole("group", { name: "Residency realm options" }).getByRole("checkbox", { name: /^field\b/i }).click()
+  await expect(wiz).toContainText(/Matches 1 of \d+ storage node/)
+  await expect(wiz.locator("[aria-label='Eligible storage nodes']")).toContainText("rugged-01")
+})
+
+test("DataPolicyWizard blocks publishing an override from an inherited taintsRedacted default policy", async ({ page }) => {
+  await asRole(page, "admin")
+  const writeRequests: Array<{ method: string; url: string; body: unknown }> = []
+
+  await page.route("**/api/guardian/realms/office/data/acls", async (route) => {
+    if (route.request().method() === "POST") {
+      writeRequests.push({
+        method: "POST",
+        url: route.request().url(),
+        body: route.request().postDataJSON(),
+      })
+      return route.fulfill({ status: 201, json: { id: "acl-bad" } })
+    }
+    const resp = await route.fetch()
+    const list = (await resp.json()) as Array<{ bucket: string; spec: Record<string, unknown>; taintsRedacted: boolean }>
+    const withRedactedDefault = [
+      {
+        id: "acl-default-redacted",
+        realmId: "office",
+        bucket: "",
+        name: "Office default ACL",
+        status: "active",
+        spec: {
+          id: "acl-default",
+          bucket: "",
+          defaultDeny: true,
+          rules: [],
+          residencyTaints: [],
+          residencyRealms: [],
+          canaryBucket: false,
+          canaryPrefixes: [],
+          requireJitDekWrap: false,
+          opsPerSec: 0,
+          maxConcurrentStreams: 0,
+        },
+        taintsRedacted: true,
+        sourceIdpRuleId: null,
+        idpProvenance: [],
+        notAfter: null,
+        reached: 2,
+        publishedAt: "2026-09-20T00:00:00.000Z",
+        createdAt: "2026-09-20T00:00:00.000Z",
+        updatedAt: "2026-09-20T00:00:00.000Z",
+      },
+      ...list.filter((a) => a.bucket !== ""),
+    ]
+    return route.fulfill({ json: withRedactedDefault })
+  })
+
+  await page.goto("/data/buckets?realm=office")
+  await page.getByRole("button", { name: /^Open field-telemetry\b/ }).click()
+  const sheet = page.locator("[data-slot=sheet-content]")
+  await sheet.getByRole("tab", { name: "Access policy" }).click()
+  await sheet.getByRole("button", { name: "Set up policy wizard" }).click()
+
+  const wiz = dialog(page, /Access policy for field-telemetry/)
+  await wiz.getByRole("button", { name: "Next" }).click()
+  await wiz.getByRole("button", { name: "Next" }).click()
+  // Inheriting a redacted default policy (isOwn === false, taintsRedacted === true) must refuse submit.
+  await wiz.getByRole("button", { name: "Next" }).click()
+  await wiz.getByRole("button", { name: "Publish policy" }).click()
+  await expect(wiz.getByText(/Cannot overwrite a policy while its residency compartments are redacted/i)).toBeVisible()
+  expect(writeRequests).toEqual([])
 })

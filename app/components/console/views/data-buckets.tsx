@@ -45,7 +45,6 @@ import { InfoTip } from "@/components/console/info-tip"
 import { InlineEdit } from "@/components/console/inline-edit"
 import { ALL_REALMS } from "@/components/console/inventory/vocabulary"
 import {
-  Callout,
   dataPanelBody,
   Eyebrow,
   FactList,
@@ -69,9 +68,11 @@ import { EmptyState, ReadError, RoleRequired } from "@/components/console/states
 import {
   CopyCodeBlock,
   dataRealmLabel,
+  EligibleNodesChips,
   LiftFreezeDialog,
   RemoveAclDialog,
   ResidencyChips,
+  ResidencyEvaluationBanner,
   ResidencyMatchSummary,
   SimulateAccessDialog,
 } from "@/components/console/views/data-shared"
@@ -99,13 +100,11 @@ import {
   type ApiDataClusterNode,
   type ApiDataFreeze,
 } from "@/lib/guardian/data"
-import { fdate, ftime, plural, short } from "@/lib/guardian/format"
+import { fdate, ftime, short } from "@/lib/guardian/format"
 import { evaluateBucketResidency } from "@/lib/guardian/residency"
 import { toneBadge } from "@/lib/guardian/tone"
 
 type FilterKind = "all" | "protected" | "unprotected" | "locked" | "canary"
-
-const MAX_NODE_CHIPS = 6
 
 const parse = (sp: URLSearchParams, realm: string) => ({
   realm: sp.get("realm") ?? realm,
@@ -160,7 +159,7 @@ function DataBuckets() {
   const realmId = scope !== ALL_REALMS ? scope : fallbackRealm
   const canOperate = g.can.dataWrite && Boolean(realmId) && g.canOperateRealm(realmId)
 
-  const cluster = useDataCluster(realmId || "all", g.can.dataRead && Boolean(realmId))
+  const cluster = useDataCluster("all", g.can.dataRead && Boolean(realmId))
   const buckets = useDataBuckets(realmId, g.can.dataRead && Boolean(realmId))
   const acls = useDataAcls(realmId, g.can.dataRead && Boolean(realmId))
   const freezes = useDataFreezes(realmId, g.can.dataRead && Boolean(realmId))
@@ -247,7 +246,7 @@ function DataBuckets() {
   const hasFilters = Boolean(params.q.trim()) || params.filter !== "all"
   const bucketRefresh = useRefresh(
     realmId
-      ? [dataKeys.cluster(realmId), dataKeys.buckets(realmId), dataKeys.acls(realmId), dataKeys.freezes(realmId)]
+      ? [dataKeys.cluster("all"), dataKeys.buckets(realmId), dataKeys.acls(realmId), dataKeys.freezes(realmId)]
       : []
   )
   const explorerHref = s3ExplorerHref({ realmId, bucket: selectedBucket?.name ?? null })
@@ -658,11 +657,7 @@ function BucketSheet({
 
   const spec = effectiveSpecForBucket(acl)
   const residencyEval = evaluateBucketResidency(clusterNodes, g.realms, spec)
-  const visibleNodes = residencyEval.eligibleNodes.slice(0, MAX_NODE_CHIPS)
-  const overflowNodes = Math.max(0, residencyEval.eligibleNodes.length - MAX_NODE_CHIPS)
-  const rsLabel = residencyEval.rsProfile?.label ?? "No RS"
   const activeCount = clusterNodes.filter((n) => n.dataNode && n.status === "active").length
-  const matchLine = `Matches ${residencyEval.eligibleNodes.length} of ${activeCount} storage node${activeCount === 1 ? "" : "s"} across ${plural(residencyEval.zones.length, "zone")} → ${rsLabel}`
 
   const browseHref = s3ExplorerHref({ realmId, bucket: bucket.name })
   const policiesHref = `/data/policies?realm=${encodeURIComponent(realmId)}`
@@ -787,47 +782,11 @@ function BucketSheet({
                     residencyTaints={spec.residencyTaints}
                     taintsRedacted={spec.taintsRedacted}
                   />
-                  {residencyEval.redacted ? (
-                    <div className="flex flex-wrap items-center gap-2 border border-border bg-muted/40 px-3 py-2 text-xs">
-                      <StatusDot tone="warn" />
-                      <span className="min-w-0 flex-1 text-foreground">
-                        {residencyEval.warningText ?? "Residency compartments are redacted for this role."}
-                      </span>
-                      <Badge variant="outline" className={toneBadge.warn}>
-                        Partial
-                      </Badge>
-                    </div>
-                  ) : residencyEval.warningTone === "ok" ? (
-                    <div className="flex flex-wrap items-center gap-2 border border-border bg-muted/40 px-3 py-2 text-xs">
-                      <StatusDot tone="ok" />
-                      <span className="min-w-0 flex-1 text-foreground">{matchLine}</span>
-                      <Badge variant="outline" className={toneBadge.ok}>
-                        {rsLabel}
-                      </Badge>
-                    </div>
-                  ) : (
-                    <Callout tone={residencyEval.warningTone} className="text-xs">
-                      <div className="flex flex-col gap-0.5">
-                        <span className="font-semibold">{matchLine}</span>
-                        {residencyEval.warningText && <span>{residencyEval.warningText}</span>}
-                      </div>
-                    </Callout>
-                  )}
-                  {residencyEval.eligibleNodes.length > 0 && (
-                    <div className="flex flex-wrap items-center gap-1.5" aria-label="Eligible storage nodes">
-                      {visibleNodes.map((n) => (
-                        <Badge key={n.id} variant="outline" className={cn("font-mono", toneBadge.muted)}>
-                          <StatusDot tone={n.online === true ? "ok" : n.online === false ? "bad" : "muted"} className="mr-1" />
-                          {n.name}
-                        </Badge>
-                      ))}
-                      {overflowNodes > 0 && (
-                        <Badge variant="outline" className={toneBadge.muted}>
-                          +{overflowNodes} more
-                        </Badge>
-                      )}
-                    </div>
-                  )}
+                  <ResidencyEvaluationBanner
+                    evaluation={residencyEval}
+                    totalActiveNodes={activeCount}
+                  />
+                  <EligibleNodesChips nodes={residencyEval.eligibleNodes} />
                 </div>
 
                 <div className="flex flex-wrap items-center gap-2">

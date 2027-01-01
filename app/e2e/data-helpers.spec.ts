@@ -8,9 +8,11 @@ import {
 } from "@/hooks/use-data-s3"
 import {
   evaluateBucketResidency,
+  formatResidencySummary,
   idpMappingPrefixFromRuleId,
   INLINE_THRESHOLD_BYTES,
   isIdpRuleId,
+  resolveRealmName,
   rsProfileForEligibleCount,
 } from "@/lib/guardian/residency"
 import { proxyErrorResponseStatus } from "@/lib/server/api"
@@ -102,12 +104,12 @@ test("overlayIpv6FromRealmAndAnchor rejects non-ASCII Kelvin sign U+212A before 
   expect(overlayIpv6FromRealmAndAnchor(kelvinRealm, ML_DSA_87_VECTOR.anchorId)).toBeNull()
 })
 
-test("erasureProfileForNodes maps node counts 1, 2, 3, 4, and 6 to expected RS profiles", () => {
-  expect(erasureProfileForNodes(1)).toMatchObject({ k: 1, m: 0, label: "RS(1,0)" })
-  expect(erasureProfileForNodes(2)).toMatchObject({ k: 1, m: 1, label: "RS(1,1)" })
-  expect(erasureProfileForNodes(3)).toMatchObject({ k: 2, m: 1, label: "RS(2,1)" })
-  expect(erasureProfileForNodes(4)).toMatchObject({ k: 2, m: 2, label: "RS(2,2)" })
-  expect(erasureProfileForNodes(6)).toMatchObject({ k: 4, m: 2, label: "RS(4,2)" })
+test("erasureProfileForNodes maps node counts 1, 2, 3, 4, and 6 to expected canonical RS profiles", () => {
+  expect(erasureProfileForNodes(1)).toMatchObject({ k: 1, m: 0, label: "RS(1, 0)" })
+  expect(erasureProfileForNodes(2)).toMatchObject({ k: 1, m: 1, label: "RS(1, 1)" })
+  expect(erasureProfileForNodes(3)).toMatchObject({ k: 2, m: 1, label: "RS(2, 1)" })
+  expect(erasureProfileForNodes(4)).toMatchObject({ k: 2, m: 2, label: "RS(2, 2)" })
+  expect(erasureProfileForNodes(6)).toMatchObject({ k: 4, m: 2, label: "RS(4, 2)" })
 })
 
 test("cliStartS3GatewayLines emits --data-max-size, --s3-listen, and conflux s3 export", () => {
@@ -652,16 +654,92 @@ test("evaluateBucketResidency enforces OR within realms/taints, AND between both
   expect(nodeRedacted.warningText).toMatch(/redacted/i)
 })
 
-test("isIdpRuleId and idpMappingPrefixFromRuleId parse idp-<8hex>-* identifiers", () => {
+test("evaluateBucketResidency walks hierarchical realmPath ancestry and guards against parent cycles", () => {
+  const realms = [
+    { id: "g", name: "Root", anchorRealmId: "realm1root", parent: null },
+    { id: "office", name: "Office", anchorRealmId: "realm1office", parent: "g" },
+    { id: "eng", name: "Engineering", anchorRealmId: "realm1eng", parent: "office" },
+    { id: "cycle-a", name: "Cycle A", anchorRealmId: "realm1cyclea", parent: "cycle-b" },
+    { id: "cycle-b", name: "Cycle B", anchorRealmId: "realm1cycleb", parent: "cycle-a" },
+  ]
+  const mkNode = (id: string, realmId: string, dataZone: string) =>
+    ({
+      id,
+      realmId,
+      name: id,
+      anchorId: `anchor1${id}`,
+      role: "member",
+      dataNode: true,
+      dataZone,
+      dataS3Endpoint: "overlay:9000",
+      status: "active",
+      online: true,
+      lastSeen: "2026-09-24T00:00:00Z",
+      compartments: [],
+      compartmentsRedacted: false,
+      storedBytes: 100,
+      availableBytes: 1000,
+      maxBytes: 1100,
+      diskFreeBytes: 2000,
+      diskTotalBytes: 4000,
+      objects: 10,
+      shards: 20,
+      buckets: 1,
+      activeStreams: 0,
+    }) as Parameters<typeof evaluateBucketResidency>[0][number]
+
+  const nodes = [
+    mkNode("n-eng", "eng", "z1"),
+    mkNode("n-office", "office", "z2"),
+    mkNode("n-cycle", "cycle-a", "z3"),
+  ]
+
+  // Root anchorRealmId matches descendants via parent chain (matches anchor slices.Contains(realmPath, want))
+  const rootMatch = evaluateBucketResidency(nodes, realms, { residencyRealms: ["realm1root"] })
+  expect(rootMatch.eligibleNodes.map((n) => n.id)).toEqual(["n-eng", "n-office"])
+
+  // Mid-level parent realm matches descendant
+  const parentMatch = evaluateBucketResidency(nodes, realms, { residencyRealms: ["realm1office"] })
+  expect(parentMatch.eligibleNodes.map((n) => n.id)).toEqual(["n-eng", "n-office"])
+
+  // Cycle terminates cleanly and matches cycle members without hanging
+  const cycleMatch = evaluateBucketResidency(nodes, realms, { residencyRealms: ["realm1cycleb"] })
+  expect(cycleMatch.eligibleNodes.map((n) => n.id)).toEqual(["n-cycle"])
+
+  const cycleMiss = evaluateBucketResidency(nodes, realms, { residencyRealms: ["realm1nonexistent"] })
+  expect(cycleMiss.eligibleNodes).toEqual([])
+})
+
+test("resolveRealmName and formatResidencySummary resolve anchorRealmId and id consistently", () => {
+  const realms = [
+    { id: "office", name: "Office", anchorRealmId: "realm1office0000000000" },
+    { id: "field", name: "Field", anchorRealmId: "realm1field00000000000" },
+  ]
+  expect(resolveRealmName(realms, "realm1office0000000000")).toBe("Office")
+  expect(resolveRealmName(realms, "field")).toBe("Field")
+  expect(resolveRealmName(realms, "realm1unknown00000000000000")).toMatch(/^realm1/)
+
+  expect(formatResidencySummary(realms, [], [])).toBe("Any storage node")
+  expect(formatResidencySummary(realms, ["realm1office0000000000"], ["restricted"])).toBe(
+    "realm: Office, taint: restricted"
+  )
+  expect(
+    formatResidencySummary(realms, ["office"], ["restricted"], { taintsRedacted: true })
+  ).toBe("Redacted (read-only)")
+})
+
+test("isIdpRuleId and idpMappingPrefixFromRuleId parse lowercase idp-<8hex>-* identifiers strictly", () => {
   expect(isIdpRuleId("idp-33333333-1")).toBe(true)
-  expect(isIdpRuleId("IDP-AABBCCDD-rule")).toBe(true)
+  expect(isIdpRuleId("IDP-AABBCCDD-rule")).toBe(false)
+  expect(isIdpRuleId("idp-AABBCCDD-rule")).toBe(false)
   expect(isIdpRuleId("idp-1234567-1")).toBe(false)
   expect(isIdpRuleId("allow-office-read")).toBe(false)
   expect(isIdpRuleId(null)).toBe(false)
   expect(isIdpRuleId(undefined)).toBe(false)
 
   expect(idpMappingPrefixFromRuleId("idp-33333333-1")).toBe("33333333")
-  expect(idpMappingPrefixFromRuleId("IDP-AABBCCDD-rule")).toBe("aabbccdd")
+  expect(idpMappingPrefixFromRuleId("IDP-AABBCCDD-rule")).toBeNull()
+  expect(idpMappingPrefixFromRuleId("idp-AABBCCDD-rule")).toBeNull()
   expect(idpMappingPrefixFromRuleId("idp-xyz12345-1")).toBeNull()
   expect(idpMappingPrefixFromRuleId(null)).toBeNull()
 })

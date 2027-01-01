@@ -4,6 +4,7 @@
  */
 import type { ApiPolicyStatus } from "@/lib/guardian/api-types"
 import type { IdpPolicyProvenance } from "@/lib/guardian/idp"
+import { rsProfileForEligibleCount } from "@/lib/guardian/residency"
 
 export const MAX_DATA_BUCKET_LEN = 63
 export const MAX_DATA_KEY_BYTES = 1024
@@ -400,24 +401,24 @@ export function formatBytes(bytes: number | null | undefined): string {
 }
 
 /**
- * Auto Reed-Solomon erasure profile matching `anchor/internal/erasure/erasure.go:ProfileForNodes`
- * for counts >= 2. The `count <= 1` (`RS(1,0)`) entry is a Guardian display fallback only;
+ * Auto Reed-Solomon erasure profile derived from `rsProfileForEligibleCount`
+ * (matching `anchor/internal/erasure/erasure.go:ProfileForNodes` for counts >= 2).
+ * The `count <= 1` (`RS(1, 0)`) entry is a Guardian display fallback only;
  * anchor's `ProfileForNodes` returns `ErrTooFewNodes` for fewer than 2 nodes.
  */
 export function erasureProfileForNodes(count: number): { k: number; m: number; label: string; detail: string } {
-  if (count <= 1) {
-    return { k: 1, m: 0, label: "RS(1,0)", detail: "Local single-node storage; no parity redundancy until a second storage node joins." }
-  }
-  if (count === 2) {
-    return { k: 1, m: 1, label: "RS(1,1)", detail: "Mirror redundancy; tolerates 1 node loss." }
-  }
-  if (count === 3) {
-    return { k: 2, m: 1, label: "RS(2,1)", detail: "Striped with 1 parity shard; tolerates 1 node loss." }
-  }
-  if (count <= 5) {
-    return { k: 2, m: 2, label: "RS(2,2)", detail: "Tolerates up to 2 simultaneous node losses." }
-  }
-  return { k: 4, m: 2, label: "RS(4,2)", detail: "High-efficiency striping; tolerates up to 2 simultaneous node losses." }
+  const rs = rsProfileForEligibleCount(count <= 1 ? 1 : count)!
+  const detail =
+    rs.data === 1 && rs.parity === 0
+      ? "Local single-node storage; no parity redundancy until a second storage node joins."
+      : rs.data === 1 && rs.parity === 1
+        ? "Mirror redundancy; tolerates 1 node loss."
+        : rs.data === 2 && rs.parity === 1
+          ? "Striped with 1 parity shard; tolerates 1 node loss."
+          : rs.data === 2 && rs.parity === 2
+            ? "Tolerates up to 2 simultaneous node losses."
+            : "High-efficiency striping; tolerates up to 2 simultaneous node losses."
+  return { k: rs.data, m: rs.parity, label: rs.label, detail }
 }
 
 export interface ResolvedS3Endpoint {

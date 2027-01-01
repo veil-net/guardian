@@ -64,7 +64,7 @@ import {
   TableRows,
 } from "@/components/console/primitives"
 import { EmptyState, ReadError } from "@/components/console/states"
-import { CopyCodeBlock } from "@/components/console/views/data-shared"
+import { CopyCodeBlock, EligibleNodesChips } from "@/components/console/views/data-shared"
 import { useConsole } from "@/hooks/use-console"
 import {
   closeS3SessionKeepalive,
@@ -102,7 +102,6 @@ import {
 import { toneBadge } from "@/lib/guardian/tone"
 
 const dataPanelBody = "flex min-w-0 flex-col"
-const MAX_NODE_CHIPS = 6
 const S3_META_KEY_RE = /^[a-z0-9._-]+$/i
 const CONTROL_CHAR_RE = /[\x00-\x1f\x7f]/
 
@@ -1418,8 +1417,6 @@ function S3ObjectSheet({
 }) {
   const head = useS3ObjectHead(realmId, sessionId, bucket, objectKey)
   const metaEntries = Object.entries(head.data?.userMeta ?? {})
-  const visibleNodes = residency.eligibleNodes.slice(0, MAX_NODE_CHIPS)
-  const overflowNodes = Math.max(0, residency.eligibleNodes.length - MAX_NODE_CHIPS)
   const rsLabel = residency.rsProfile?.label ?? "No RS"
 
   return (
@@ -1514,24 +1511,9 @@ function S3ObjectSheet({
                   <p className="text-xs text-muted-foreground">
                     Eligible node compartments are redacted for your role.
                   </p>
-                ) : residency.eligibleNodes.length > 0 ? (
-                  <div className="flex flex-wrap items-center gap-1.5" aria-label="Eligible storage nodes">
-                    {visibleNodes.map((n) => (
-                      <Badge key={n.id} variant="outline" className={cn("font-mono", toneBadge.muted)}>
-                        <StatusDot
-                          tone={n.online === true ? "ok" : n.online === false ? "bad" : "muted"}
-                          className="mr-1"
-                        />
-                        {n.name}
-                      </Badge>
-                    ))}
-                    {overflowNodes > 0 && (
-                      <Badge variant="outline" className={toneBadge.muted}>
-                        +{overflowNodes} more
-                      </Badge>
-                    )}
-                  </div>
-                ) : null}
+                ) : (
+                  <EligibleNodesChips nodes={residency.eligibleNodes} />
+                )}
 
                 <p className="text-xs text-muted-foreground">
                   Exact storing node IDs, manifest version, per-object key epoch, and live shard health are not yet exposed by Anchor&apos;s S3 gateway headers.

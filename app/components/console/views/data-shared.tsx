@@ -34,6 +34,7 @@ import { DataToolbar, NoMatch, TableRefresh, TableSearch } from "@/components/co
 import { ProblemText } from "@/components/console/form-field"
 import {
   Blocked,
+  Callout,
   dataPanel,
   dataPanelBody,
   Loading,
@@ -56,12 +57,13 @@ import {
   realmAnchorPath,
   type ApiDataAcl,
   type ApiDataBucket,
+  type ApiDataClusterNode,
   type ApiDataFreeze,
   type ApiDataOpKind,
   type ApiDataSimulationResult,
 } from "@/lib/guardian/data"
-import { ftime, short } from "@/lib/guardian/format"
-import type { BucketResidencyEvaluation } from "@/lib/guardian/residency"
+import { ftime, plural, short } from "@/lib/guardian/format"
+import { resolveRealmName, type BucketResidencyEvaluation } from "@/lib/guardian/residency"
 import { toneBadge } from "@/lib/guardian/tone"
 import type { OverlayRealm } from "@/lib/guardian/types"
 
@@ -416,8 +418,7 @@ export function ResidencyChips({
   return (
     <div className="flex flex-wrap gap-1.5">
       {residencyRealms.map((val) => {
-        const hit = realms.find((r) => (r.anchorRealmId && r.anchorRealmId === val) || r.id === val)
-        const name = hit ? hit.name : short(val)
+        const name = resolveRealmName(realms, val)
         return (
           <Badge key={`r:${val}`} variant="outline" className={toneBadge.muted}>
             realm: {name}
@@ -436,6 +437,81 @@ export function ResidencyChips({
         ))
       )}
     </div>
+  )
+}
+
+const MAX_NODE_CHIPS = 6
+
+/** Compact chip strip of eligible storage nodes capped at `MAX_NODE_CHIPS` with overflow badge. */
+export function EligibleNodesChips({ nodes }: { nodes: readonly ApiDataClusterNode[] }) {
+  if (nodes.length === 0) return null
+  const visibleNodes = nodes.slice(0, MAX_NODE_CHIPS)
+  const overflowNodes = Math.max(0, nodes.length - MAX_NODE_CHIPS)
+  return (
+    <div className="flex flex-wrap items-center gap-1.5" aria-label="Eligible storage nodes">
+      {visibleNodes.map((n) => (
+        <Badge key={n.id} variant="outline" className={cn("font-mono", toneBadge.muted)}>
+          <StatusDot
+            tone={n.online === true ? "ok" : n.online === false ? "bad" : "muted"}
+            className="mr-1"
+          />
+          {n.name}
+        </Badge>
+      ))}
+      {overflowNodes > 0 && (
+        <Badge variant="outline" className={toneBadge.muted}>
+          +{overflowNodes} more
+        </Badge>
+      )}
+    </div>
+  )
+}
+
+/** Shared residency evaluation summary banner (neutral surface for `ok` / redacted, `Callout` for `warn`/`bad`). */
+export function ResidencyEvaluationBanner({
+  evaluation,
+  totalActiveNodes,
+}: {
+  evaluation: BucketResidencyEvaluation
+  totalActiveNodes: number
+}) {
+  const rsLabel = evaluation.rsProfile?.label ?? "No RS"
+  const matchLine = `Matches ${evaluation.eligibleNodes.length} of ${totalActiveNodes} storage node${totalActiveNodes === 1 ? "" : "s"} across ${plural(evaluation.zones.length, "zone")} → ${rsLabel}`
+
+  if (evaluation.redacted) {
+    return (
+      <div className="flex flex-wrap items-center gap-2 border border-border bg-muted/40 px-3 py-2 text-xs">
+        <StatusDot tone="warn" />
+        <span className="min-w-0 flex-1 text-foreground">
+          {evaluation.warningText ??
+            "Taint eligibility cannot be fully computed without compartment read access."}
+        </span>
+        <Badge variant="outline" className={toneBadge.warn}>
+          Partial
+        </Badge>
+      </div>
+    )
+  }
+
+  if (evaluation.warningTone === "ok") {
+    return (
+      <div className="flex flex-wrap items-center gap-2 border border-border bg-muted/40 px-3 py-2 text-xs">
+        <StatusDot tone="ok" />
+        <span className="min-w-0 flex-1 text-foreground">{matchLine}</span>
+        <Badge variant="outline" className={toneBadge.ok}>
+          {rsLabel}
+        </Badge>
+      </div>
+    )
+  }
+
+  return (
+    <Callout tone={evaluation.warningTone} className="text-xs">
+      <div className="flex flex-col gap-0.5">
+        <span className="font-semibold">{matchLine}</span>
+        {evaluation.warningText && <span>{evaluation.warningText}</span>}
+      </div>
+    </Callout>
   )
 }
 

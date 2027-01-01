@@ -5,6 +5,7 @@
  * IdP-compiled rule identifier parsing.
  */
 import type { ApiDataClusterNode } from "@/lib/guardian/data"
+import { short } from "@/lib/guardian/format"
 
 /** Objects up to this size are stored inline in the manifest (64 KiB). */
 export const INLINE_THRESHOLD_BYTES = 64 * 1024
@@ -41,18 +42,40 @@ export interface BucketResidencyEvaluation {
   redacted: boolean
 }
 
+export function resolveRealmName(
+  realms: readonly { id: string; name?: string; anchorRealmId?: string | null }[],
+  value: string
+): string {
+  const hit = realms.find((r) => (r.anchorRealmId && r.anchorRealmId === value) || r.id === value)
+  return hit?.name || short(value)
+}
+
+export function formatResidencySummary(
+  realms: readonly { id: string; name?: string; anchorRealmId?: string | null }[],
+  residencyRealms: readonly string[],
+  residencyTaints: readonly string[],
+  options?: { taintsRedacted?: boolean; emptyLabel?: string }
+): string {
+  if (options?.taintsRedacted) return "Redacted (read-only)"
+  const parts = [
+    ...residencyRealms.map((val) => `realm: ${resolveRealmName(realms, val)}`),
+    ...residencyTaints.map((t) => `taint: ${t}`),
+  ]
+  return parts.join(", ") || (options?.emptyLabel ?? "Any storage node")
+}
+
 export function evaluateBucketResidency(
   nodes: readonly ApiDataClusterNode[],
-  realms: readonly { id: string; name?: string; anchorRealmId?: string | null }[],
+  realms: readonly { id: string; name?: string; anchorRealmId?: string | null; parent?: string | null }[],
   spec: {
     residencyRealms?: readonly string[]
     residencyTaints?: readonly string[]
     taintsRedacted?: boolean
   }
 ): BucketResidencyEvaluation {
-  const realmById = new Map<string, string | null>()
+  const realmById = new Map<string, { anchorRealmId: string | null; parent: string | null }>()
   for (const r of realms) {
-    realmById.set(r.id, r.anchorRealmId ?? null)
+    realmById.set(r.id, { anchorRealmId: r.anchorRealmId ?? null, parent: r.parent ?? null })
   }
 
   const wantRealms = new Set(
@@ -62,14 +85,26 @@ export function evaluateBucketResidency(
     (spec.residencyTaints ?? []).map((t) => t.trim()).filter(Boolean)
   )
 
+  const realmMatchesNode = (realmId: string): boolean => {
+    const visited = new Set<string>()
+    let curId: string | null = realmId
+    while (curId && !visited.has(curId)) {
+      visited.add(curId)
+      if (wantRealms.has(curId)) return true
+      const entry = realmById.get(curId)
+      if (!entry) break
+      if (entry.anchorRealmId !== null && wantRealms.has(entry.anchorRealmId)) {
+        return true
+      }
+      curId = entry.parent
+    }
+    return false
+  }
+
   const realmMatched = nodes.filter((n) => {
     if (!n.dataNode || n.status !== "active") return false
     if (wantRealms.size === 0) return true
-    const anchorRealmId = realmById.get(n.realmId)
-    return (
-      (anchorRealmId !== null && anchorRealmId !== undefined && wantRealms.has(anchorRealmId)) ||
-      wantRealms.has(n.realmId)
-    )
+    return realmMatchesNode(n.realmId)
   })
 
   let redacted = Boolean(spec.taintsRedacted)
@@ -136,7 +171,7 @@ export function evaluateBucketResidency(
   }
 }
 
-const IDP_RULE_ID_RE = /^idp-([0-9a-f]{8})-/i
+const IDP_RULE_ID_RE = /^idp-([0-9a-f]{8})-/
 
 export function isIdpRuleId(id: string | null | undefined): boolean {
   return typeof id === "string" && IDP_RULE_ID_RE.test(id)
@@ -145,5 +180,5 @@ export function isIdpRuleId(id: string | null | undefined): boolean {
 export function idpMappingPrefixFromRuleId(id: string | null | undefined): string | null {
   if (typeof id !== "string") return null
   const match = IDP_RULE_ID_RE.exec(id)
-  return match ? match[1].toLowerCase() : null
+  return match ? match[1] : null
 }

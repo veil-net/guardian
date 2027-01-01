@@ -58,7 +58,7 @@ function DataExplorer() {
   const realmId = scope !== ALL_REALMS ? scope : fallbackRealm
   const canOperate = g.can.dataWrite && Boolean(realmId) && g.canOperateRealm(realmId)
 
-  const cluster = useDataCluster(realmId || "all", g.can.dataRead && Boolean(realmId))
+  const cluster = useDataCluster("all", g.can.dataRead && Boolean(realmId))
   const buckets = useDataBuckets(realmId, g.can.dataRead && Boolean(realmId))
   const acls = useDataAcls(realmId, g.can.dataRead && Boolean(realmId))
 

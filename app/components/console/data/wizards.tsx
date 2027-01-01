@@ -76,7 +76,7 @@ import {
   type ApiDataSimulationResult,
 } from "@/lib/guardian/data"
 import { fdate, getNow, short } from "@/lib/guardian/format"
-import { evaluateBucketResidency, isIdpRuleId } from "@/lib/guardian/residency"
+import { evaluateBucketResidency, formatResidencySummary, isIdpRuleId } from "@/lib/guardian/residency"
 import { toneBadge } from "@/lib/guardian/tone"
 
 type BucketPreset = "realm-rw" | "read-only" | "compartment" | "canary" | "inherit"
@@ -302,7 +302,7 @@ export function RegisterBucketWizard({
   const openS3 = useOpenS3Session(realmId)
   const createS3Bucket = useCreateS3Bucket(realmId)
   const closeS3 = useCloseS3Session(realmId)
-  const cluster = useDataCluster(realmId || "all", g.can.dataRead && Boolean(realmId))
+  const cluster = useDataCluster("all", g.can.dataRead && Boolean(realmId))
   const clusterNodes = React.useMemo(() => cluster.data?.nodes ?? [], [cluster.data?.nodes])
   const steps = useSteps(BUCKET_STEPS.length)
 
@@ -639,7 +639,7 @@ export function RegisterBucketWizard({
                 hint={`${erasure.label} auto · ${erasure.detail}`}
                 after={
                   <div className="flex flex-wrap gap-1.5 pt-1">
-                    {[`${erasure.label} auto`, "RS(2,1) cross-zone", "WORM archival"].map((chip) => (
+                    {[`${erasure.label} auto`, "RS(2, 1) cross-zone", "WORM archival"].map((chip) => (
                       <Button
                         key={chip}
                         type="button"
@@ -892,13 +892,7 @@ export function RegisterBucketWizard({
                   ? ([
                       [
                         "Residency",
-                        [
-                          ...residencyRealms.map((val) => {
-                            const hit = g.realms.find((r) => (r.anchorRealmId && r.anchorRealmId === val) || r.id === val)
-                            return `realm: ${hit ? hit.name : short(val)}`
-                          }),
-                          ...residencyTaints.map((t) => `taint: ${t}`),
-                        ].join(", ") || "Any storage node",
+                        formatResidencySummary(g.realms, residencyRealms, residencyTaints),
                         2,
                       ],
                       [
@@ -951,7 +945,7 @@ export function DataPolicyWizard({
   const create = useCreateDataAcl(realmId)
   const update = useUpdateDataAcl(realmId)
   const simulate = useSimulateDataAcl(realmId)
-  const cluster = useDataCluster(realmId || "all", g.can.dataRead && Boolean(realmId))
+  const cluster = useDataCluster("all", g.can.dataRead && Boolean(realmId))
   const clusterNodes = React.useMemo(() => cluster.data?.nodes ?? [], [cluster.data?.nodes])
   const steps = useSteps(POLICY_STEPS.length)
 
@@ -1142,7 +1136,7 @@ export function DataPolicyWizard({
   }
 
   async function submit() {
-    if (isOwn && taintsRedacted) {
+    if (taintsRedacted) {
       setError("Cannot overwrite a policy while its residency compartments are redacted for this role.")
       return
     }
@@ -1559,15 +1553,7 @@ export function DataPolicyWizard({
                 ],
                 [
                   "Residency",
-                  taintsRedacted
-                    ? "Redacted (read-only)"
-                    : [
-                        ...residencyRealms.map((val) => {
-                          const hit = g.realms.find((r) => (r.anchorRealmId && r.anchorRealmId === val) || r.id === val)
-                          return `realm: ${hit ? hit.name : short(val)}`
-                        }),
-                        ...residencyTaints.map((t) => `taint: ${t}`),
-                      ].join(", ") || "Any storage node",
+                  formatResidencySummary(g.realms, residencyRealms, residencyTaints, { taintsRedacted }),
                   2,
                 ],
                 ["Canary", canaryBucket ? "Whole bucket" : canaryText.trim() || "Off", 2],

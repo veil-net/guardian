@@ -102,7 +102,7 @@ function DataPolicies() {
   const realmId = scope !== ALL_REALMS ? scope : fallbackRealm
   const canOperate = g.can.dataWrite && Boolean(realmId) && g.canOperateRealm(realmId)
 
-  const cluster = useDataCluster(realmId || "all", g.can.dataRead && Boolean(realmId))
+  const cluster = useDataCluster("all", g.can.dataRead && Boolean(realmId))
   const buckets = useDataBuckets(realmId, g.can.dataRead && Boolean(realmId))
   const acls = useDataAcls(realmId, g.can.dataRead && Boolean(realmId))
   const freezes = useDataFreezes(realmId, g.can.dataRead && Boolean(realmId))
@@ -160,7 +160,7 @@ function DataPolicies() {
     [g.nodes]
   )
   const refresh = useRefresh(
-    realmId ? [dataKeys.cluster(realmId), dataKeys.buckets(realmId), dataKeys.acls(realmId), dataKeys.freezes(realmId)] : []
+    realmId ? [dataKeys.cluster("all"), dataKeys.buckets(realmId), dataKeys.acls(realmId), dataKeys.freezes(realmId)] : []
   )
 
   return (

@@ -9,27 +9,18 @@ import { Button } from "@/components/ui/button"
 import { Checkbox } from "@/components/ui/checkbox"
 import { Field, FieldDescription, FieldLabel } from "@/components/ui/field"
 import { Input } from "@/components/ui/input"
-import { Callout, StatusDot } from "@/components/console/primitives"
 import { ProblemText } from "@/components/console/form-field"
+import { EligibleNodesChips, ResidencyEvaluationBanner } from "@/components/console/views/data-shared"
 import type { ApiDataClusterNode } from "@/lib/guardian/data"
-import { plural, short } from "@/lib/guardian/format"
-import { evaluateBucketResidency } from "@/lib/guardian/residency"
+import { short } from "@/lib/guardian/format"
+import { evaluateBucketResidency, resolveRealmName } from "@/lib/guardian/residency"
 import { toneBadge } from "@/lib/guardian/tone"
 
 const TAINT_LABEL_RE = /^[a-zA-Z0-9._:/-]+$/
-const MAX_NODE_CHIPS = 6
 
 function realmValueOf(realm: { id: string; anchorRealmId?: string | null }): string {
   const anchor = realm.anchorRealmId?.trim()
   return anchor || realm.id
-}
-
-function resolveRealmName(
-  realms: readonly { id: string; name: string; anchorRealmId?: string | null }[],
-  value: string
-): string {
-  const hit = realms.find((r) => (r.anchorRealmId && r.anchorRealmId === value) || r.id === value)
-  return hit ? hit.name : short(value)
 }
 
 /**
@@ -153,57 +144,11 @@ export function ResidencyPicker({
     setCustomTaint("")
   }
 
-  const visibleNodes = evaluation.eligibleNodes.slice(0, MAX_NODE_CHIPS)
-  const overflowNodes = Math.max(0, evaluation.eligibleNodes.length - MAX_NODE_CHIPS)
-  const rsLabel = evaluation.rsProfile?.label ?? "No RS"
-  const matchLine = `Matches ${evaluation.eligibleNodes.length} of ${totalActiveNodes} storage node${totalActiveNodes === 1 ? "" : "s"} across ${plural(evaluation.zones.length, "zone")} → ${rsLabel}`
-
   return (
     <div className="flex flex-col gap-4">
       <div className="flex flex-col gap-2">
-        {evaluation.redacted ? (
-          <div className="flex flex-wrap items-center gap-2 border border-border bg-muted/40 px-3 py-2 text-xs">
-            <StatusDot tone="warn" />
-            <span className="min-w-0 flex-1 text-foreground">
-              {evaluation.warningText ??
-                "Taint eligibility cannot be fully computed without compartment read access."}
-            </span>
-            <Badge variant="outline" className={toneBadge.warn}>
-              Partial
-            </Badge>
-          </div>
-        ) : evaluation.warningTone === "ok" ? (
-          <div className="flex flex-wrap items-center gap-2 border border-border bg-muted/40 px-3 py-2 text-xs">
-            <StatusDot tone="ok" />
-            <span className="min-w-0 flex-1 text-foreground">{matchLine}</span>
-            <Badge variant="outline" className={toneBadge.ok}>
-              {rsLabel}
-            </Badge>
-          </div>
-        ) : (
-          <Callout tone={evaluation.warningTone} className="text-xs">
-            <div className="flex flex-col gap-0.5">
-              <span className="font-semibold">{matchLine}</span>
-              {evaluation.warningText && <span>{evaluation.warningText}</span>}
-            </div>
-          </Callout>
-        )}
-
-        {evaluation.eligibleNodes.length > 0 && (
-          <div className="flex flex-wrap items-center gap-1.5" aria-label="Eligible storage nodes">
-            {visibleNodes.map((n) => (
-              <Badge key={n.id} variant="outline" className={cn("font-mono", toneBadge.muted)}>
-                <StatusDot tone={n.online === true ? "ok" : n.online === false ? "bad" : "muted"} className="mr-1" />
-                {n.name}
-              </Badge>
-            ))}
-            {overflowNodes > 0 && (
-              <Badge variant="outline" className={toneBadge.muted}>
-                +{overflowNodes} more
-              </Badge>
-            )}
-          </div>
-        )}
+        <ResidencyEvaluationBanner evaluation={evaluation} totalActiveNodes={totalActiveNodes} />
+        <EligibleNodesChips nodes={evaluation.eligibleNodes} />
       </div>
 
       <Field>
