@@ -24,6 +24,7 @@ import {
 } from "@/lib/guardian/data"
 import { DAY, FIXTURE_NOW } from "@/lib/guardian/format"
 import type { IdpPolicyMappingView, IdpPolicyProvenance } from "@/lib/guardian/idp"
+import { planFixtureMappingRules } from "@/lib/server/fixture-idp"
 import { fixturePage } from "@/lib/server/fixture-paging"
 import { isRecord } from "@/lib/server/fixture-refusal"
 
@@ -74,6 +75,7 @@ interface StoredFreeze {
 function redactAcl(
   row: StoredAcl,
   includeTaints: boolean,
+  includeIdpProvenance = false,
   resolveProvenance?: (
     realmId: string,
     targetKind: "network-rules" | "data-acl",
@@ -95,9 +97,10 @@ function redactAcl(
         ),
       }
     : row.spec
-  const idpProvenance = resolveProvenance
-    ? resolveProvenance(row.realmId, "data-acl", row.bucket, row.sourceIdpRuleId, row.spec)
-    : []
+  const idpProvenance =
+    includeIdpProvenance && resolveProvenance
+      ? resolveProvenance(row.realmId, "data-acl", row.bucket, row.sourceIdpRuleId, row.spec)
+      : []
   return {
     id: row.id,
     realmId: row.realmId,
@@ -106,7 +109,7 @@ function redactAcl(
     status: row.status,
     spec,
     taintsRedacted: redact,
-    sourceIdpRuleId: row.sourceIdpRuleId,
+    sourceIdpRuleId: includeIdpProvenance ? row.sourceIdpRuleId : null,
     idpProvenance,
     notAfter: row.notAfter,
     reached: row.reached,
@@ -941,7 +944,7 @@ export function createFixtureData(deps: {
             ? rawComp.moved.taints
             : rawComp.commissioned
           : []
-        const redacted = !canSeeTaints(n.realmId)
+        const redacted = resolvedTaints.length > 0 && !canSeeTaints(n.realmId)
         return {
           id: n.id,
           realmId: n.realmId,
@@ -1093,7 +1096,7 @@ export function createFixtureData(deps: {
 
   function applyIdpCompiledAcl(mapping: IdpPolicyMappingView, matchedAnchorIds: string[]) {
     if (mapping.targetKind !== "data-acl") return
-    const rulePrefix = `idp-${mapping.id.slice(0, 8)}-`
+    const rulePrefix = `idp-${mapping.id.slice(0, 8).toLowerCase()}-`
     const tmpl = mapping.specTemplate
     const compiledRules: ApiDataAclRule[] = matchedAnchorIds.map((anchorId, i) => ({
       id: `${rulePrefix}${i + 1}`,
@@ -1109,11 +1112,29 @@ export function createFixtureData(deps: {
       (a) => a.realmId === mapping.realmId && a.bucket === mapping.targetKey && a.status === "active"
     )
     if (existing) {
-      existing.spec = {
-        ...existing.spec,
-        rules: [...existing.spec.rules.filter((r) => !r.id.startsWith(rulePrefix)), ...compiledRules],
+      const plan = planFixtureMappingRules({
+        mode: "merge",
+        origRules: existing.spec.rules,
+        compiledRules,
+        rulePrefix,
+        defaultDeny: existing.spec.defaultDeny !== false,
+        sourceIdpRuleId: existing.sourceIdpRuleId,
+        mappingId: mapping.id,
+        policyLabel: "data ACL",
+        refusal: deps.refusal,
+      })
+      if (plan.action === "noop") return
+      if (plan.action === "delete") {
+        existing.status = "deleted"
+        existing.updatedAt = now
+        return
       }
-      if (!existing.sourceIdpRuleId) existing.sourceIdpRuleId = mapping.id
+      existing.spec = { ...existing.spec, rules: plan.rules }
+      if (compiledRules.length === 0 && existing.sourceIdpRuleId === mapping.id) {
+        existing.sourceIdpRuleId = null
+      } else if (compiledRules.length > 0 && !existing.sourceIdpRuleId) {
+        existing.sourceIdpRuleId = mapping.id
+      }
       existing.updatedAt = now
       return
     }
@@ -1127,7 +1148,7 @@ export function createFixtureData(deps: {
       spec: {
         id: `acl-${mapping.targetKey || "default"}`,
         bucket: mapping.targetKey,
-        defaultDeny: typeof tmpl.defaultDeny === "boolean" ? tmpl.defaultDeny : true,
+        defaultDeny: tmpl.defaultDeny !== false,
         rules: compiledRules,
         residencyTaints: [],
         residencyRealms: [],
@@ -1148,20 +1169,31 @@ export function createFixtureData(deps: {
 
   function removeIdpMappingAcl(mapping: IdpPolicyMappingView) {
     if (mapping.targetKind !== "data-acl") return
-    const rulePrefix = `idp-${mapping.id.slice(0, 8)}-`
+    const rulePrefix = `idp-${mapping.id.slice(0, 8).toLowerCase()}-`
     const existing = acls.find(
       (a) => a.realmId === mapping.realmId && a.bucket === mapping.targetKey && a.status === "active"
     )
     if (!existing) return
-    const remaining = existing.spec.rules.filter((r) => !r.id.startsWith(rulePrefix))
-    if (remaining.length === 0 && (existing.sourceIdpRuleId === mapping.id || existing.spec.defaultDeny)) {
+    const plan = planFixtureMappingRules({
+      mode: "remove",
+      origRules: existing.spec.rules,
+      rulePrefix,
+      defaultDeny: existing.spec.defaultDeny !== false,
+      sourceIdpRuleId: existing.sourceIdpRuleId,
+      mappingId: mapping.id,
+      policyLabel: "data ACL",
+      refusal: deps.refusal,
+    })
+    if (plan.action === "noop") return
+    const now = iso(FIXTURE_NOW)
+    if (plan.action === "delete") {
       existing.status = "deleted"
-      existing.updatedAt = iso(FIXTURE_NOW)
+      existing.updatedAt = now
       return
     }
-    existing.spec = { ...existing.spec, rules: remaining }
+    existing.spec = { ...existing.spec, rules: plan.rules }
     if (existing.sourceIdpRuleId === mapping.id) existing.sourceIdpRuleId = null
-    existing.updatedAt = iso(FIXTURE_NOW)
+    existing.updatedAt = now
   }
 
   return {
@@ -1179,12 +1211,14 @@ export function createFixtureData(deps: {
       body: Record<string, unknown>
       canWrite: boolean
       canDecoy: boolean
+      canReadIdp?: boolean
+      canReadCompartments?: boolean
       ownedNodeIds: Set<string> | null
     }): unknown {
-      const { realmId, method, sub, itemId, query, body, canWrite, canDecoy } = ctx
+      const { realmId, method, sub, itemId, query, body, canWrite, canDecoy, canReadIdp = false, canReadCompartments = false } = ctx
 
       if (sub === "cluster" && method === "GET") {
-        return clusterHealth([realmId], canWrite ? new Set([realmId]) : new Set())
+        return clusterHealth([realmId], canReadCompartments ? new Set([realmId]) : new Set())
       }
       if (sub === "audit" && method === "GET") {
         return queryAudit([realmId], query, ctx.ownedNodeIds)
@@ -1249,7 +1283,7 @@ export function createFixtureData(deps: {
         if (method === "GET" && !itemId) {
           return acls
             .filter((a) => a.realmId === realmId && a.status === "active")
-            .map((a) => redactAcl(a, canWrite, deps.resolveProvenance))
+            .map((a) => redactAcl(a, canWrite, canReadIdp, deps.resolveProvenance))
         }
         if (method === "POST" && itemId === "simulate") {
           const callerAnchorId = typeof body.callerAnchorId === "string" ? body.callerAnchorId.trim() : ""
@@ -1327,7 +1361,7 @@ export function createFixtureData(deps: {
         if (method === "GET" && itemId) {
           const row = acls.find((a) => a.realmId === realmId && a.id === itemId && a.status === "active")
           if (!row) throw deps.refusal(404, "ACL not found.")
-          return redactAcl(row, canWrite, deps.resolveProvenance)
+          return redactAcl(row, canWrite, canReadIdp, deps.resolveProvenance)
         }
         if (method === "POST" && !itemId) {
           if (!canWrite) throw deps.refusal(403, "Operator access required.")
@@ -1356,7 +1390,7 @@ export function createFixtureData(deps: {
             bucket: spec.bucket,
             rules: spec.rules.length,
           })
-          return redactAcl(made, true, deps.resolveProvenance)
+          return redactAcl(made, true, canReadIdp, deps.resolveProvenance)
         }
         if (method === "PUT" && itemId) {
           if (!canWrite) throw deps.refusal(403, "Operator access required.")
@@ -1370,6 +1404,16 @@ export function createFixtureData(deps: {
                 "Cannot change the target bucket of an existing data ACL; delete and create a new one."
               )
             }
+            if (
+              row.sourceIdpRuleId &&
+              !nextSpec.rules.some(
+                (r) =>
+                  typeof r.id === "string" &&
+                  r.id.startsWith(`idp-${row.sourceIdpRuleId!.slice(0, 8).toLowerCase()}-`),
+              )
+            ) {
+              row.sourceIdpRuleId = null
+            }
             row.spec = nextSpec
           }
           if (typeof body.name === "string" && body.name.trim()) row.name = body.name.trim()
@@ -1381,7 +1425,7 @@ export function createFixtureData(deps: {
             bucket: row.bucket,
             rules: row.spec.rules.length,
           })
-          return redactAcl(row, true, deps.resolveProvenance)
+          return redactAcl(row, true, canReadIdp, deps.resolveProvenance)
         }
         if (method === "DELETE" && itemId) {
           if (!canWrite) throw deps.refusal(403, "Operator access required.")

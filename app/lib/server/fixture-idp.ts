@@ -43,6 +43,77 @@ export interface FixtureIdpDeps {
   onDeleteMapping?: (mapping: IdpPolicyMappingView) => void
 }
 
+export type FixtureMappingRulePlan<R> =
+  | { action: "noop" }
+  | { action: "delete" }
+  | { action: "update"; rules: R[] }
+
+function isAllIdpOwned(
+  sourceIdpRuleId: string | null,
+  mappingId: string,
+  origRules: readonly { id?: unknown }[],
+): boolean {
+  return (
+    sourceIdpRuleId === mappingId ||
+    (origRules.length > 0 &&
+      origRules.every((r) => typeof r.id === "string" && r.id.startsWith("idp-")))
+  )
+}
+
+/**
+ * Shared fixture planner matching api/src/idp/idp.service.ts
+ * planMappingRuleMerge / planMappingRuleRemoval (+ Batch 1A-2 guards).
+ */
+export function planFixtureMappingRules<R extends { id?: unknown }>(input: {
+  mode: "merge" | "remove"
+  origRules: readonly R[]
+  compiledRules?: readonly R[]
+  rulePrefix: string
+  defaultDeny: boolean
+  sourceIdpRuleId: string | null
+  mappingId: string
+  policyLabel: string
+  refusal: (status: number, message: string) => Error
+}): FixtureMappingRulePlan<R> {
+  const retained = input.origRules.filter(
+    (r) => typeof r.id !== "string" || !r.id.startsWith(input.rulePrefix),
+  )
+  const compiled = input.compiledRules ?? []
+  if (input.mode === "remove") {
+    if (retained.length === input.origRules.length) {
+      return { action: "noop" }
+    }
+    if (retained.length === 0 && input.defaultDeny) {
+      if (!isAllIdpOwned(input.sourceIdpRuleId, input.mappingId, input.origRules)) {
+        throw input.refusal(
+          409,
+          `Cannot delete mapping: target default-deny ${input.policyLabel} would be left empty.`,
+        )
+      }
+      return { action: "delete" }
+    }
+    if (retained.length === 0 && input.sourceIdpRuleId === input.mappingId) {
+      return { action: "delete" }
+    }
+    return { action: "update", rules: retained }
+  }
+
+  if (retained.length === input.origRules.length && compiled.length === 0) {
+    return { action: "noop" }
+  }
+  const merged = [...retained, ...compiled]
+  if (merged.length === 0 && input.defaultDeny) {
+    if (!isAllIdpOwned(input.sourceIdpRuleId, input.mappingId, input.origRules)) {
+      throw input.refusal(
+        409,
+        `Cannot compile mapping: target default-deny ${input.policyLabel} would be left empty.`,
+      )
+    }
+    return { action: "delete" }
+  }
+  return { action: "update", rules: merged }
+}
+
 const nowIso = () => new Date(FIXTURE_NOW).toISOString()
 
 export function createFixtureIdp(deps: FixtureIdpDeps) {
@@ -556,8 +627,8 @@ export function createFixtureIdp(deps: FixtureIdpDeps) {
       }
       if (method === "DELETE" && !action) {
         requireWrite()
-        const [removed] = mappings.splice(idx, 1)
-        deps.onDeleteMapping?.(removed)
+        deps.onDeleteMapping?.(mappings[idx])
+        mappings.splice(idx, 1)
         return { id, deleted: true }
       }
       if (method === "POST" && action === "compile") {
@@ -582,8 +653,14 @@ export function createFixtureIdp(deps: FixtureIdpDeps) {
           ),
         ].sort()
         if (!dryRun) {
-          mappings[idx] = { ...m, lastCompiledAt: nowIso(), lastCompiledCount: matchedAnchorIds.length, updatedAt: nowIso() }
-          deps.onCompileMapping?.(mappings[idx], matchedAnchorIds)
+          const nextMapping = {
+            ...m,
+            lastCompiledAt: nowIso(),
+            lastCompiledCount: matchedAnchorIds.length,
+            updatedAt: nowIso(),
+          }
+          deps.onCompileMapping?.(nextMapping, matchedAnchorIds)
+          mappings[idx] = nextMapping
           deps.recordEvent(m.realmId, null, "idp-policy-compiled", {
             mappingId: m.id,
             targetKind: m.targetKind,

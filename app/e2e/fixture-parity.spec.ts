@@ -1624,9 +1624,9 @@ test("Commit 3 fixture parity: audit.csv for scoped-manager, strict S3 RBAC, nod
     caller: Caller & { headers?: Record<string, string> } = ADMIN,
     query = ""
   ) =>
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
     call(method, path, new URLSearchParams(query), body, caller) as {
       status: number
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
       body: any
       headers?: Record<string, string>
     }
@@ -1668,6 +1668,20 @@ test("Commit 3 fixture parity: audit.csv for scoped-manager, strict S3 RBAC, nod
   const auditorCluster = api("GET", "/data/cluster", undefined, { role: "auditor" })
   expect(auditorCluster.status).toBe(200)
   for (const n of auditorCluster.body.nodes as Array<{ compartments: string[]; compartmentsRedacted: boolean }>) {
+    expect(n.compartments).toEqual([])
+    expect(n.compartmentsRedacted).toBe(true)
+  }
+
+  // manager also lacks node-control:write -> compartments redacted on /data/cluster & /realms/:id/data/cluster
+  const managerCluster = api("GET", "/data/cluster", undefined, MANAGER)
+  expect(managerCluster.status).toBe(200)
+  for (const n of managerCluster.body.nodes as Array<{ compartments: string[]; compartmentsRedacted: boolean }>) {
+    expect(n.compartments).toEqual([])
+    expect(n.compartmentsRedacted).toBe(true)
+  }
+  const managerRealmCluster = api("GET", "/realms/office/data/cluster", undefined, MANAGER)
+  expect(managerRealmCluster.status).toBe(200)
+  for (const n of managerRealmCluster.body.nodes as Array<{ compartments: string[]; compartmentsRedacted: boolean }>) {
     expect(n.compartments).toEqual([])
     expect(n.compartmentsRedacted).toBe(true)
   }
@@ -1716,6 +1730,24 @@ test("Commit 3 fixture parity: audit.csv for scoped-manager, strict S3 RBAC, nod
   expect(netRules!.idpProvenance).toEqual([
     { mappingId: netMapping.id, groupName: "secops-admins", connectorName: "contoso-entra" },
   ])
+  // Auditor sees provenance; manager does NOT (strict idp-integrations:read parity).
+  const audNet = (api("GET", `/realms/${netMapping.realmId}/policies`, undefined, { role: "auditor" }).body as Array<{
+    kind: string
+    sourceIdpRuleId: string | null
+    idpProvenance: Array<{ mappingId: string; groupName: string; connectorName: string }>
+  }>).find((p) => p.kind === "rules")!
+  expect(audNet.sourceIdpRuleId).toBe(netMapping.id)
+  expect(audNet.idpProvenance).toEqual([
+    { mappingId: netMapping.id, groupName: "secops-admins", connectorName: "contoso-entra" },
+  ])
+  const mgrNet = (api("GET", `/realms/${netMapping.realmId}/policies`, undefined, MANAGER).body as Array<{
+    kind: string
+    sourceIdpRuleId: string | null
+    idpProvenance: unknown[]
+  }>).find((p) => p.kind === "rules")!
+  expect(mgrNet.sourceIdpRuleId).toBeNull()
+  expect(mgrNet.idpProvenance).toEqual([])
+
   expect(api("DELETE", `/idp/mappings/${netMapping.id}`, undefined, ADMIN).status).toBe(200)
   const afterDelNet = api("GET", `/realms/${netMapping.realmId}/policies`, undefined, ADMIN).body as Array<{
     kind: string
@@ -1745,6 +1777,24 @@ test("Commit 3 fixture parity: audit.csv for scoped-manager, strict S3 RBAC, nod
   expect(ledgerAcl!.idpProvenance).toEqual([
     { mappingId: finMapping.id, groupName: "finance-readers", connectorName: "contoso-entra" },
   ])
+  // Auditor sees ACL provenance; manager does NOT (strict idp-integrations:read parity).
+  const audAcl = (api("GET", `/realms/${finMapping.realmId}/data/acls`, undefined, { role: "auditor" }).body as Array<{
+    bucket: string
+    sourceIdpRuleId: string | null
+    idpProvenance: Array<{ mappingId: string; groupName: string; connectorName: string }>
+  }>).find((a) => a.bucket === "finance-ledger")!
+  expect(audAcl.sourceIdpRuleId).toBe(finMapping.id)
+  expect(audAcl.idpProvenance).toEqual([
+    { mappingId: finMapping.id, groupName: "finance-readers", connectorName: "contoso-entra" },
+  ])
+  const mgrAcl = (api("GET", `/realms/${finMapping.realmId}/data/acls`, undefined, MANAGER).body as Array<{
+    bucket: string
+    sourceIdpRuleId: string | null
+    idpProvenance: unknown[]
+  }>).find((a) => a.bucket === "finance-ledger")!
+  expect(mgrAcl.sourceIdpRuleId).toBeNull()
+  expect(mgrAcl.idpProvenance).toEqual([])
+
   expect(api("DELETE", `/idp/mappings/${finMapping.id}`, undefined, ADMIN).status).toBe(200)
   const afterDelAcls = api("GET", `/realms/${finMapping.realmId}/data/acls`, undefined, ADMIN).body as Array<{
     bucket: string
@@ -1835,4 +1885,174 @@ test("Commit 3 fixture parity: audit.csv for scoped-manager, strict S3 RBAC, nod
   )
   expect(headMp.status).toBe(200)
   expect(headMp.body.userMeta).toEqual({ source: "mp-test" })
+})
+
+test("Batch 1C-1 fixture parity: compiled network rules omit groupName, default proto=6 & portStart/portEnd, paused 409, empty lockdown noop, sourceIdpRuleId clearing", () => {
+  const call = fixtureBackendFor(`c1c1-${randomUUID()}`)
+  const api = (method: string, path: string, body?: unknown, caller: Caller = ADMIN, query = "") =>
+    call(method, path, new URLSearchParams(query), body, caller) as {
+      status: number
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      body: any
+    }
+
+  const seeded = api("GET", "/idp/mappings", undefined, ADMIN).body as Array<{
+    id: string
+    connectorId: string
+    realmId: string
+    targetKind: string
+  }>
+  const sampleRealm = seeded[0].realmId
+  const sampleConnector = seeded[0].connectorId
+
+  // Remove seeded network mapping to start cleanly on sampleRealm
+  const seededNet = seeded.find((m) => m.targetKind === "network-rules")!
+  expect(api("DELETE", `/idp/mappings/${seededNet.id}`, undefined, ADMIN).status).toBe(200)
+
+  // 1. Compiled network rules omit `name` containing groupName, default omitted proto to 6,
+  //    default omitted portMax to portMin, and honor portStart/portEnd aliases.
+  const createdNet = api("POST", "/idp/mappings", {
+    connectorId: sampleConnector,
+    realmId: sampleRealm,
+    groupName: "secops-admins",
+    targetKind: "network-rules",
+    targetKey: "",
+    enabled: true,
+    specTemplate: { action: "allow", portStart: 8443, priority: 110 },
+  })
+  expect(createdNet.status).toBe(200)
+  const netId = createdNet.body.id as string
+  expect(api("POST", `/idp/mappings/${netId}/compile`, {}, ADMIN).status).toBe(200)
+
+  const netPol = (api("GET", `/realms/${sampleRealm}/policies`, undefined, ADMIN).body as Array<{
+    id: string
+    updatedAt: string
+    sourceIdpRuleId: string | null
+    spec: { defaultDeny: boolean; rules: Array<Record<string, unknown>> }
+  }>).find((p) => p.spec.rules.some((r) => typeof r.id === "string" && r.id.startsWith(`idp-${netId.slice(0, 8)}-`)))!
+  expect(netPol).toBeDefined()
+  const compiledRule = netPol.spec.rules.find((r) => String(r.id).startsWith(`idp-${netId.slice(0, 8)}-`))!
+  expect(compiledRule.name).toBeUndefined()
+  expect(JSON.stringify(compiledRule)).not.toContain("secops-admins")
+  expect(compiledRule.proto).toBe(6)
+  expect(compiledRule.portMin).toBe(8443)
+  expect(compiledRule.portMax).toBe(8443)
+
+  // 2. Compiling or deleting a mapping targeting a paused policy returns 409.
+  expect(api("PUT", `/realms/${sampleRealm}/policies/${netPol.id}`, { status: "paused" }, ADMIN).status).toBe(200)
+  expect(api("POST", `/idp/mappings/${netId}/compile`, {}, ADMIN).status).toBe(409)
+  expect(api("DELETE", `/idp/mappings/${netId}`, undefined, ADMIN).status).toBe(409)
+  expect(api("PUT", `/realms/${sampleRealm}/policies/${netPol.id}`, { status: "active" }, ADMIN).status).toBe(200)
+
+  // 3. Deleting a mapping with zero rules in the target policy is a noop (does not bump updatedAt).
+  //    Use "office" rules policy whose seeded updatedAt is FIXTURE_NOW - 120m so a bump is detectable.
+  const officePolBefore = (api("GET", "/realms/office/policies", undefined, ADMIN).body as Array<{
+    id: string
+    kind: string
+    updatedAt: string
+  }>).find((p) => p.kind === "rules")!
+  const zeroMap = api("POST", "/idp/mappings", {
+    connectorId: sampleConnector,
+    realmId: "office",
+    groupName: "no-such-group",
+    targetKind: "network-rules",
+    targetKey: "",
+    enabled: true,
+    specTemplate: { action: "allow", proto: 6, portMin: 443, portMax: 443, priority: 10 },
+  })
+  expect(zeroMap.status).toBe(200)
+  expect(api("DELETE", `/idp/mappings/${zeroMap.body.id}`, undefined, ADMIN).status).toBe(200)
+  const officePolAfter = api("GET", `/realms/office/policies/${officePolBefore.id}`, undefined, ADMIN).body as { updatedAt: string }
+  expect(officePolAfter.updatedAt).toBe(officePolBefore.updatedAt)
+
+  // 4. Compiling an IdP-owned defaultDeny: true mapping down to 0 matches deletes the policy.
+  expect(api("PUT", `/idp/mappings/${netId}`, { specTemplate: { action: "allow", proto: 6, portMin: 443, portMax: 443, priority: 110, defaultDeny: true } }, ADMIN).status).toBe(200)
+  // Unlink alice so netId compiles to 0 matches
+  const links = api("GET", "/idp/links", undefined, ADMIN, `connectorId=${sampleConnector}&realmId=${sampleRealm}`).body as Array<{ id: string }>
+  for (const l of links) expect(api("DELETE", `/idp/links/${l.id}`, undefined, ADMIN).status).toBe(200)
+  expect(api("POST", `/idp/mappings/${netId}/compile`, {}, ADMIN).status).toBe(200)
+  const afterZeroPols = api("GET", `/realms/${sampleRealm}/policies`, undefined, ADMIN).body as Array<{ id: string }>
+  expect(afterZeroPols.some((p) => p.id === netPol.id)).toBe(false)
+
+  // 5. Manual empty defaultDeny: true lockdown policy is untouched (noop) when 0-match mapping compiles or deletes.
+  const lockdown = api("POST", `/realms/${sampleRealm}/policies`, {
+    kind: "rules",
+    name: "Manual lockdown",
+    spec: { defaultDeny: true, outboundOnly: false, rules: [] },
+  }, ADMIN)
+  expect(lockdown.status).toBe(200)
+  expect(api("POST", `/idp/mappings/${netId}/compile`, {}, ADMIN).status).toBe(200)
+  expect(api("GET", `/realms/${sampleRealm}/policies/${lockdown.body.id}`, undefined, ADMIN).status).toBe(200)
+  expect(api("DELETE", `/idp/mappings/${netId}`, undefined, ADMIN).status).toBe(200)
+  expect(api("GET", `/realms/${sampleRealm}/policies/${lockdown.body.id}`, undefined, ADMIN).status).toBe(200)
+
+  // 6. Manual rule update removing idp-<8hex>-* rules clears sourceIdpRuleId (for both data-acl and rules).
+  const officeLink = api("POST", "/idp/links", {
+    connectorId: sampleConnector,
+    nodeId: "n-ws-ops-01",
+    groups: ["secops-admins"],
+    postureState: "compliant",
+    userDisabled: false,
+  }, ADMIN)
+  expect(officeLink.status).toBe(200)
+  const newBucketMap = api("POST", "/idp/mappings", {
+    connectorId: sampleConnector,
+    realmId: "office",
+    groupName: "secops-admins",
+    targetKind: "data-acl",
+    targetKey: "audit-clear-test",
+    enabled: true,
+    specTemplate: { action: "allow", ops: ["get"], priority: 100 },
+  }, ADMIN)
+  expect(newBucketMap.status).toBe(200)
+  expect(api("POST", `/idp/mappings/${newBucketMap.body.id}/compile`, {}, ADMIN).status).toBe(200)
+  const compiledAcl = (api("GET", "/realms/office/data/acls", undefined, ADMIN).body as Array<{ id: string; bucket: string; sourceIdpRuleId: string | null }>).find(
+    (a) => a.bucket === "audit-clear-test"
+  )!
+  expect(compiledAcl.sourceIdpRuleId).toBe(newBucketMap.body.id)
+  const updatedAcl = api("PUT", `/realms/office/data/acls/${compiledAcl.id}`, {
+    spec: { id: "acl-audit-clear-test", bucket: "audit-clear-test", defaultDeny: true, rules: [{ id: "manual-keep", action: "allow", peerKind: "any", ops: ["get"], priority: 50 }] },
+  }, ADMIN)
+  expect(updatedAcl.status).toBe(200)
+  expect(updatedAcl.body.sourceIdpRuleId).toBeNull()
+  expect(updatedAcl.body.idpProvenance).toEqual([])
+
+  // Also verify manual rule update clears sourceIdpRuleId on network rules policy.
+  const newNetLink = api("POST", "/idp/links", {
+    connectorId: sampleConnector,
+    nodeId: "n-genesis-1",
+    groups: ["secops-admins"],
+    postureState: "compliant",
+    userDisabled: false,
+  }, ADMIN)
+  expect(newNetLink.status).toBe(200)
+  const netClearMap = api("POST", "/idp/mappings", {
+    connectorId: sampleConnector,
+    realmId: sampleRealm,
+    groupName: "secops-admins",
+    targetKind: "network-rules",
+    targetKey: "",
+    enabled: true,
+    specTemplate: { action: "allow", portStart: 8000, portEnd: 8010, priority: 90 },
+  }, ADMIN)
+  expect(netClearMap.status).toBe(200)
+  expect(api("POST", `/idp/mappings/${netClearMap.body.id}/compile`, {}, ADMIN).status).toBe(200)
+  const beforeNetClear = api("GET", `/realms/${sampleRealm}/policies/${lockdown.body.id}`, undefined, ADMIN).body as {
+    sourceIdpRuleId: string | null
+    spec: { rules: Array<Record<string, unknown>> }
+  }
+  expect(beforeNetClear.sourceIdpRuleId).toBe(netClearMap.body.id)
+  const rangeRule = beforeNetClear.spec.rules.find((r) => String(r.id).startsWith(`idp-${netClearMap.body.id.slice(0, 8)}-`))!
+  expect(rangeRule.portMin).toBe(8000)
+  expect(rangeRule.portMax).toBe(8010)
+  const afterNetClear = api("PUT", `/realms/${sampleRealm}/policies/${lockdown.body.id}`, {
+    spec: {
+      defaultDeny: true,
+      outboundOnly: false,
+      rules: [{ id: "manual-net", enabled: true, action: "allow", peerKind: "any", dstKind: "any", proto: 6, portMin: 443, portMax: 443, priority: 10 }],
+    },
+  }, ADMIN)
+  expect(afterNetClear.status).toBe(200)
+  expect(afterNetClear.body.sourceIdpRuleId).toBeNull()
+  expect(afterNetClear.body.idpProvenance).toEqual([])
 })

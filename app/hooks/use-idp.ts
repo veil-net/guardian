@@ -146,7 +146,7 @@ export function useIdpMutations() {
       ),
     // Request variables may carry clientSecret, webhookSecret, or scimToken; never retain in mutation cache.
     gcTime: 0,
-    onSuccess: () => invalidateKeys(idpKeys.connectors),
+    onSuccess: () => invalidateKeys(idpKeys.connectors, dataKeys.root, realmKeys.realms),
   })
 
   const deleteConnector = useMutation({
@@ -154,7 +154,15 @@ export function useIdpMutations() {
       read<{ id: string; deleted: true }>(
         await fetch(`/api/guardian/idp/connectors/${encodeURIComponent(id)}`, { method: "DELETE" }),
       ),
-    onSuccess: () => invalidateKeys(idpKeys.status, idpKeys.connectors, idpKeys.links, idpKeys.mappings),
+    onSuccess: () =>
+      invalidateKeys(
+        idpKeys.status,
+        idpKeys.connectors,
+        idpKeys.links,
+        idpKeys.mappings,
+        dataKeys.root,
+        realmKeys.realms,
+      ),
   })
 
   const syncConnector = useMutation({

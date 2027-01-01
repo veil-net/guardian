@@ -1368,11 +1368,8 @@ function createFixtureBackend({ fresh = false }: FixtureStart = {}): FixtureBack
 
     if (a === "data" && id === "cluster" && method === "GET") {
       if (isUserOnly) throw new Refusal(403, "Forbidden resource")
-      const operatedRealmIds: ReadonlySet<string> | "all" = myMemberships
-        ? new Set(myMemberships.filter((m) => m.access === "operator").map((m) => m.realmId))
-        : fixtureRole(caller.role) === "admin" || fixtureRole(caller.role) === "manager"
-          ? "all"
-          : new Set()
+      const operatedRealmIds: ReadonlySet<string> | "all" =
+        !scoped && fixtureRole(caller.role) === "admin" ? "all" : new Set()
       return dataApi.clusterHealth(scopedRealms ?? null, operatedRealmIds)
     }
     if (a === "data" && (id === "audit" || id === "audit.csv") && method === "GET") {
@@ -2512,6 +2509,7 @@ function createFixtureBackend({ fresh = false }: FixtureStart = {}): FixtureBack
           ? true
           : Boolean(myMemberships?.some((m) => m.realmId === id && m.access === "operator"))
       const canRedirect = !scoped && effectiveRole === "admin"
+      const canReadIdp = !scoped && (effectiveRole === "admin" || effectiveRole === "auditor")
       return policiesApi.handlePolicies({
         realmId: id,
         method,
@@ -2522,6 +2520,7 @@ function createFixtureBackend({ fresh = false }: FixtureStart = {}): FixtureBack
         actor: { subject: callerSubject, username: person },
         canWrite,
         canRedirect,
+        canReadIdp,
       })
     }
 
@@ -2710,6 +2709,7 @@ function createFixtureBackend({ fresh = false }: FixtureStart = {}): FixtureBack
           }
         }
       }
+      const canReadIdp = !scoped && (effectiveRole === "admin" || effectiveRole === "auditor")
       return dataApi.handleRealmData({
         realmId: id,
         method,
@@ -2719,6 +2719,8 @@ function createFixtureBackend({ fresh = false }: FixtureStart = {}): FixtureBack
         body: (body ?? {}) as Record<string, unknown>,
         canWrite,
         canDecoy,
+        canReadIdp,
+        canReadCompartments: canDecoy,
         ownedNodeIds: ownedIds,
       })
     }
