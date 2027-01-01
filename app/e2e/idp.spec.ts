@@ -1288,10 +1288,21 @@ test.describe("Manage -> Integrations (PR 5)", () => {
     releaseSave!()
     await expect(page.getByRole("button", { name: "Save realm settings" })).toBeVisible()
     await expect(lifetimeInput).toBeEnabled()
+    await expect(realmSelect).toBeEnabled()
+    await expect(realmSelect.locator("xpath=ancestor::span[@tabindex='0']")).toHaveCount(0)
+    await expect(page.locator("[data-slot=tooltip-content]")).toHaveCount(0)
     await page.unroute(/\/api\/guardian\/idp\/realms\/[^/]+\/settings$/)
 
-    // 2. Connector dialog submit + synchronous Cancel/Escape in same tick stays open until settled and retains focus.
+    // 2. Connector dialog idle Escape/Cancel positive controls, then same-tick Cancel/Escape guard.
     await page.getByRole("tab", { name: "Connectors" }).click()
+    await page.getByRole("button", { name: "Add connector" }).click()
+    const connIdleEsc = dialog(page, "Add IdP connector")
+    await page.keyboard.press("Escape")
+    await expect(connIdleEsc).toHaveCount(0)
+    await page.getByRole("button", { name: "Add connector" }).click()
+    const connIdleCancel = dialog(page, "Add IdP connector")
+    await connIdleCancel.getByRole("button", { name: "Cancel" }).click()
+    await expect(connIdleCancel).toHaveCount(0)
     await page.getByRole("button", { name: "Add connector" }).click()
     const connDlg = dialog(page, "Add IdP connector")
     await connDlg.getByLabel("Name").fill("r5-conn-esc")
@@ -1324,13 +1335,22 @@ test.describe("Manage -> Integrations (PR 5)", () => {
     await expect(addingConnBtn).toBeDisabled()
     await expect(addingConnBtn).toBeFocused()
     await expect(connDlg.getByRole("button", { name: "Cancel" })).toHaveAttribute("data-disabled", "")
+    await expect(connDlg.getByRole("button", { name: "Cancel" })).toHaveAttribute("aria-disabled", "true")
     releaseConnEsc!()
     await expect(connDlg).toHaveCount(0)
     expect(connEscHits).toBe(1)
     await page.unroute(/\/api\/guardian\/idp\/connectors$/)
 
-    // 2b. Forwarder dialog submit + synchronous Cancel/Escape in same tick stays open until settled and retains focus.
+    // 2b. Forwarder dialog idle Escape/Cancel positive controls, then same-tick Cancel/Escape guard.
     await page.getByRole("tab", { name: "SIEM forwarders" }).click()
+    await page.getByRole("button", { name: "Add forwarder" }).click()
+    const fwdIdleEsc = dialog(page, "Add SIEM forwarder")
+    await page.keyboard.press("Escape")
+    await expect(fwdIdleEsc).toHaveCount(0)
+    await page.getByRole("button", { name: "Add forwarder" }).click()
+    const fwdIdleCancel = dialog(page, "Add SIEM forwarder")
+    await fwdIdleCancel.getByRole("button", { name: "Cancel" }).click()
+    await expect(fwdIdleCancel).toHaveCount(0)
     await page.getByRole("button", { name: "Add forwarder" }).click()
     const fwdDlg = dialog(page, "Add SIEM forwarder")
     await fwdDlg.getByLabel("Name").fill("r6-fwd-cancel")
@@ -1364,13 +1384,22 @@ test.describe("Manage -> Integrations (PR 5)", () => {
     await expect(addingFwdBtn).toBeDisabled()
     await expect(addingFwdBtn).toBeFocused()
     await expect(fwdDlg.getByRole("button", { name: "Cancel" })).toHaveAttribute("data-disabled", "")
+    await expect(fwdDlg.getByRole("button", { name: "Cancel" })).toHaveAttribute("aria-disabled", "true")
     releaseFwdCancel!()
     await expect(fwdDlg).toHaveCount(0)
     expect(fwdCancelHits).toBe(1)
     await page.unroute(/\/api\/guardian\/idp\/siem$/)
 
-    // 3. IdpMappingDialog same-tick double-submit + Escape/Cancel guard, focus retention, and pending labels.
+    // 3. IdpMappingDialog idle Escape/Cancel positive controls, then same-tick double-submit + Escape/Cancel guard.
     await page.getByRole("tab", { name: "Policy mappings" }).click()
+    await page.getByRole("button", { name: "New mapping" }).click()
+    const mapIdleEsc = dialog(page, "New policy mapping")
+    await page.keyboard.press("Escape")
+    await expect(mapIdleEsc).toHaveCount(0)
+    await page.getByRole("button", { name: "New mapping" }).click()
+    const mapIdleCancel = dialog(page, "New policy mapping")
+    await mapIdleCancel.getByRole("button", { name: "Cancel" }).click()
+    await expect(mapIdleCancel).toHaveCount(0)
     await page.getByRole("button", { name: "New mapping" }).click()
     const mapCreateDlg = dialog(page, "New policy mapping")
     await mapCreateDlg.getByLabel("IdP group name").fill("r5-pending-group")
@@ -1405,11 +1434,20 @@ test.describe("Manage -> Integrations (PR 5)", () => {
     await expect(creatingMapBtn).toBeFocused()
     await expect(creatingMapBtn.locator('[data-slot="spinner"], svg.animate-spin').first()).toBeVisible()
     await expect(mapCreateDlg.getByRole("button", { name: "Cancel" })).toHaveAttribute("data-disabled", "")
+    await expect(mapCreateDlg.getByRole("button", { name: "Cancel" })).toHaveAttribute("aria-disabled", "true")
     releaseMapCreate!()
     await expect(mapCreateDlg).toHaveCount(0)
     expect(mapCreateHits).toBe(1)
     await page.unroute(/\/api\/guardian\/idp\/mappings$/)
 
+    await page.getByRole("button", { name: /Edit mapping r5-pending-group/i }).click()
+    const mapEditIdleEsc = dialog(page, "Edit policy mapping")
+    await page.keyboard.press("Escape")
+    await expect(mapEditIdleEsc).toHaveCount(0)
+    await page.getByRole("button", { name: /Edit mapping r5-pending-group/i }).click()
+    const mapEditIdleCancel = dialog(page, "Edit policy mapping")
+    await mapEditIdleCancel.getByRole("button", { name: "Cancel" }).click()
+    await expect(mapEditIdleCancel).toHaveCount(0)
     await page.getByRole("button", { name: /Edit mapping r5-pending-group/i }).click()
     const mapEditDlg = dialog(page, "Edit policy mapping")
     let releaseMapEdit: (() => void) | null = null
@@ -1443,16 +1481,34 @@ test.describe("Manage -> Integrations (PR 5)", () => {
     await expect(savingMapBtn).toBeFocused()
     await expect(savingMapBtn.locator('[data-slot="spinner"], svg.animate-spin').first()).toBeVisible()
     await expect(mapEditDlg.getByRole("button", { name: "Cancel" })).toHaveAttribute("data-disabled", "")
+    await expect(mapEditDlg.getByRole("button", { name: "Cancel" })).toHaveAttribute("aria-disabled", "true")
     releaseMapEdit!()
     await expect(mapEditDlg).toHaveCount(0)
     expect(mapEditHits).toBe(1)
     await page.unroute(/\/api\/guardian\/idp\/mappings\/[^/]+$/)
 
-    // 3b. IdpCompilePreviewDialog Compile now same-tick double-click + Escape/Close guard and focus retention.
+    // 3b. IdpCompilePreviewDialog idle Escape/Close controls, single Tab stop on Compile now, and same-tick guard.
+    await viewOf("Policy mappings").getByRole("button", { name: "Preview" }).first().click()
+    const previewIdleEsc = dialog(page, "Dry-run compile preview")
+    await page.keyboard.press("Escape")
+    await expect(previewIdleEsc).toHaveCount(0)
+    await viewOf("Policy mappings").getByRole("button", { name: "Preview" }).first().click()
+    const previewIdleClose = dialog(page, "Dry-run compile preview")
+    await previewIdleClose.getByRole("button", { name: "Close" }).click()
+    await expect(previewIdleClose).toHaveCount(0)
     await viewOf("Policy mappings").getByRole("button", { name: "Preview" }).first().click()
     const previewCompileDlg = dialog(page, "Dry-run compile preview")
     const compileNowBtn = previewCompileDlg.getByRole("button", { name: "Compile now" })
     await expect(compileNowBtn).toBeEnabled()
+    const openPolicyLink = previewCompileDlg.getByRole("link", { name: "Open policy screen" })
+    await openPolicyLink.focus()
+    await page.keyboard.press("Tab")
+    const tabTarget = await page.evaluate(() => ({
+      tag: document.activeElement?.tagName,
+      text: document.activeElement?.textContent?.trim(),
+    }))
+    expect(tabTarget.tag).toBe("BUTTON")
+    expect(tabTarget.text).toBe("Compile now")
     let releaseCompileNow: (() => void) | null = null
     const compileNowGate = new Promise<void>((resolve) => {
       releaseCompileNow = resolve
@@ -1481,7 +1537,10 @@ test.describe("Manage -> Integrations (PR 5)", () => {
     const compilingNowBtn = previewCompileDlg.getByRole("button", { name: "Compiling…" })
     await expect(compilingNowBtn).toBeDisabled()
     await expect(compilingNowBtn).toBeFocused()
+    await compilingNowBtn.hover()
+    await expect(page.locator("[data-slot=tooltip-content]")).toContainText("Compile already in progress")
     await expect(previewCompileDlg.getByRole("button", { name: "Close" })).toHaveAttribute("data-disabled", "")
+    await expect(previewCompileDlg.getByRole("button", { name: "Close" })).toHaveAttribute("aria-disabled", "true")
     releaseCompileNow!()
     await expect(previewCompileDlg).toHaveCount(0)
     expect(compileNowHits).toBe(1)
@@ -1513,10 +1572,10 @@ test.describe("Manage -> Integrations (PR 5)", () => {
     const disabledPreviewDlg = dialog(page, "Dry-run compile preview")
     const disabledCompileNow = disabledPreviewDlg.getByRole("button", { name: "Compile now" })
     await expect(disabledCompileNow).toBeDisabled()
-    const compileNowWrapper = disabledCompileNow.locator("xpath=ancestor::span[@tabindex='0'][1]")
-    await expect(compileNowWrapper).toHaveCount(1)
-    await compileNowWrapper.hover()
-    await expect(page.locator("[data-slot=tooltip-content]")).toContainText("Mapping is disabled")
+    await expect(disabledCompileNow).toHaveAttribute("aria-disabled", "true")
+    await expect(disabledCompileNow.locator("xpath=ancestor::span[@tabindex='0']")).toHaveCount(0)
+    await disabledCompileNow.hover()
+    await expect(page.locator("[data-slot=tooltip-content][data-open]")).toContainText("Mapping is disabled")
     await disabledPreviewDlg.getByRole("button", { name: "Close" }).click()
     await expect(disabledPreviewDlg).toHaveCount(0)
 
@@ -1566,6 +1625,219 @@ test.describe("Manage -> Integrations (PR 5)", () => {
     await page.getByRole("tab", { name: /Realm/i }).click()
     await expect(page.getByText("No active realms")).toBeVisible()
     await expect(page.getByLabel("Select realm")).toHaveCount(0)
+  })
+
+  test("Round 7: row-level double-click guards, connector loading/error Blocked tooltips, and mobile Blocked width", async ({
+    page,
+  }) => {
+    await asRole(page, "admin")
+    const viewOf = (listName: string) =>
+      isMobile(page) ? page.getByRole("list", { name: listName }) : page.locator("table")
+
+    // 1. Seed one connector, one mapping, and one forwarder for row-level double-click tests.
+    await page.goto("/manage/integrations")
+    await page.getByRole("button", { name: "Add connector" }).click()
+    const cDlg = dialog(page, "Add IdP connector")
+    await cDlg.getByLabel("Name").fill("r7-sync-conn")
+    await cDlg.getByRole("button", { name: "Add connector" }).click()
+    await expect(cDlg).toHaveCount(0)
+
+    await page.getByRole("tab", { name: "Policy mappings" }).click()
+    await page.getByRole("button", { name: "New mapping" }).click()
+    const mDlg = dialog(page, "New policy mapping")
+    await mDlg.getByLabel("IdP group name").fill("r7-compile-group")
+    await mDlg.getByRole("button", { name: "Create mapping" }).click()
+    await expect(mDlg).toHaveCount(0)
+
+    await page.getByRole("tab", { name: "SIEM forwarders" }).click()
+    await page.getByRole("button", { name: "Add forwarder" }).click()
+    const fDlg = dialog(page, "Add SIEM forwarder")
+    await fDlg.getByLabel("Name").fill("r7-export-fwd")
+    await fDlg.getByLabel("HTTPS endpoint URL").fill("https://siem.example.com/r7")
+    await fDlg.getByRole("button", { name: "Add forwarder" }).click()
+    await expect(fDlg).toHaveCount(0)
+
+    // 2. Synchronous double-click on row Sync, Compile, and Export now each fire exactly 1 request.
+    let syncHits = 0
+    let releaseSync: (() => void) | null = null
+    const syncGate = new Promise<void>((resolve) => {
+      releaseSync = resolve
+    })
+    await page.route(/\/api\/guardian\/idp\/connectors\/[^/]+\/sync$/, async (route) => {
+      if (route.request().method() === "POST") {
+        syncHits += 1
+        await syncGate
+      }
+      await route.continue()
+    })
+    await page.getByRole("tab", { name: "Connectors" }).click()
+    const syncBtn = viewOf("IdP connectors").getByRole("button", { name: "Sync", exact: true }).first()
+    await expect(syncBtn).toBeEnabled()
+    await syncBtn.evaluate((el) => {
+      ;(el as HTMLButtonElement).click()
+      ;(el as HTMLButtonElement).click()
+    })
+    await expect.poll(() => syncHits).toBe(1)
+    releaseSync!()
+    await expect(syncBtn).toBeEnabled()
+    expect(syncHits).toBe(1)
+    await page.unroute(/\/api\/guardian\/idp\/connectors\/[^/]+\/sync$/)
+
+    let compileHits = 0
+    let releaseCompile: (() => void) | null = null
+    const compileGate = new Promise<void>((resolve) => {
+      releaseCompile = resolve
+    })
+    await page.route(/\/api\/guardian\/idp\/mappings\/[^/]+\/compile$/, async (route) => {
+      if (route.request().method() === "POST") {
+        compileHits += 1
+        await compileGate
+      }
+      await route.continue()
+    })
+    await page.getByRole("tab", { name: "Policy mappings" }).click()
+    const compileBtn = viewOf("Policy mappings").getByRole("button", { name: "Compile", exact: true }).first()
+    await expect(compileBtn).toBeEnabled()
+    await compileBtn.evaluate((el) => {
+      ;(el as HTMLButtonElement).click()
+      ;(el as HTMLButtonElement).click()
+    })
+    await expect.poll(() => compileHits).toBe(1)
+    releaseCompile!()
+    await expect(compileBtn).toBeEnabled()
+    expect(compileHits).toBe(1)
+
+    let exportHits = 0
+    let releaseExport: (() => void) | null = null
+    const exportGate = new Promise<void>((resolve) => {
+      releaseExport = resolve
+    })
+    await page.route(/\/api\/guardian\/idp\/siem\/[^/]+\/export$/, async (route) => {
+      if (route.request().method() === "POST") {
+        exportHits += 1
+        await exportGate
+      }
+      await route.continue()
+    })
+    await page.getByRole("tab", { name: "SIEM forwarders" }).click()
+    const exportBtn = viewOf("SIEM forwarders").getByRole("button", { name: "Export now", exact: true }).first()
+    await expect(exportBtn).toBeEnabled()
+    await exportBtn.evaluate((el) => {
+      ;(el as HTMLButtonElement).click()
+      ;(el as HTMLButtonElement).click()
+    })
+    await expect.poll(() => exportHits).toBe(1)
+    releaseExport!()
+    await expect(exportBtn).toBeEnabled()
+    expect(exportHits).toBe(1)
+    await page.unroute(/\/api\/guardian\/idp\/siem\/[^/]+\/export$/)
+
+    // 2b. Synchronous double-click on IdpPolicyMappingsPanel row Compile fires exactly 1 request.
+    compileHits = 0
+    let releasePanelCompile: (() => void) | null = null
+    const panelCompileGate = new Promise<void>((resolve) => {
+      releasePanelCompile = resolve
+    })
+    await page.unroute(/\/api\/guardian\/idp\/mappings\/[^/]+\/compile$/)
+    await page.route(/\/api\/guardian\/idp\/mappings\/[^/]+\/compile$/, async (route) => {
+      if (route.request().method() === "POST") {
+        compileHits += 1
+        await panelCompileGate
+      }
+      await route.continue()
+    })
+    await page.goto("/data/policies?realm=g")
+    const panel = page.getByTestId("idp-policy-mappings-panel")
+    await expect(panel).toBeVisible()
+    const panelView = isMobile(page)
+      ? panel.getByRole("list", { name: "IdP policy mappings" })
+      : panel.locator("table")
+    const panelCompileBtn = panelView.getByRole("button", { name: "Compile", exact: true }).first()
+    await expect(panelCompileBtn).toBeEnabled()
+    await panelCompileBtn.evaluate((el) => {
+      ;(el as HTMLButtonElement).click()
+      ;(el as HTMLButtonElement).click()
+    })
+    await expect.poll(() => compileHits).toBe(1)
+    releasePanelCompile!()
+    await expect(panelCompileBtn).toBeEnabled()
+    expect(compileHits).toBe(1)
+    await page.unroute(/\/api\/guardian\/idp\/mappings\/[^/]+\/compile$/)
+
+    // 3. Link node and New mapping show loading/error Blocked tooltips (NOT "Add an IdP connector first.").
+    let releaseConnectors: (() => void) | null = null
+    const connectorsGate = new Promise<void>((resolve) => {
+      releaseConnectors = resolve
+    })
+    await page.route(/\/api\/guardian\/idp\/connectors(?:\?|$)/, async (route) => {
+      if (route.request().method() === "GET") {
+        await connectorsGate
+      }
+      await route.continue()
+    })
+    await page.goto("/manage/integrations")
+    await page.getByRole("tab", { name: "Identity links" }).click()
+    const loadingLinkNode = page.getByRole("button", { name: "Link node" })
+    await expect(loadingLinkNode).toBeDisabled()
+    const loadingLinkWrapper = loadingLinkNode.locator("xpath=ancestor::span[@tabindex='0'][1]")
+    await loadingLinkWrapper.hover()
+    await expect(page.locator("[data-slot=tooltip-content]")).toContainText("Loading IdP connectors…")
+
+    await page.getByRole("tab", { name: "Policy mappings" }).click()
+    const loadingNewMapping = page.getByRole("button", { name: "New mapping" })
+    await expect(loadingNewMapping).toBeDisabled()
+    const loadingMapWrapper = loadingNewMapping.locator("xpath=ancestor::span[@tabindex='0'][1]")
+    await loadingMapWrapper.hover()
+    await expect(page.locator("[data-slot=tooltip-content]")).toContainText("Loading IdP connectors…")
+    const connectorsReleased = page.waitForResponse(
+      (r) => r.request().method() === "GET" && /\/api\/guardian\/idp\/connectors(?:\?|$)/.test(r.url()),
+    )
+    releaseConnectors!()
+    await connectorsReleased
+    await page.unroute(/\/api\/guardian\/idp\/connectors(?:\?|$)/)
+
+    expectRefusal(page, 503)
+    await page.route(/\/api\/guardian\/idp\/connectors(?:\?|$)/, (route) =>
+      route.request().method() === "GET"
+        ? route.fulfill({ status: 503, json: { message: "Connectors blew up" } })
+        : route.continue(),
+    )
+    const connectorsErrResp = page.waitForResponse(
+      (r) =>
+        r.request().method() === "GET" &&
+        /\/api\/guardian\/idp\/connectors(?:\?|$)/.test(r.url()) &&
+        r.status() === 503,
+    )
+    await page.goto("/manage/integrations")
+    await connectorsErrResp
+    await page.getByRole("tab", { name: "Identity links" }).click()
+    const errLinkNode = page.getByRole("button", { name: "Link node" })
+    await expect(errLinkNode).toBeDisabled()
+    await errLinkNode.locator("xpath=ancestor::span[@tabindex='0'][1]").hover()
+    await expect(page.locator("[data-slot=tooltip-content]")).toContainText("Could not load IdP connectors.")
+
+    await page.getByRole("tab", { name: "Policy mappings" }).click()
+    const errNewMapping = page.getByRole("button", { name: "New mapping" })
+    await expect(errNewMapping).toBeDisabled()
+    await errNewMapping.locator("xpath=ancestor::span[@tabindex='0'][1]").hover()
+    await expect(page.locator("[data-slot=tooltip-content]")).toContainText("Could not load IdP connectors.")
+    await page.unroute(/\/api\/guardian\/idp\/connectors(?:\?|$)/)
+
+    // 4. On mobile 390px, Blocked's inner button stretches to match its wrapper width.
+    if (isMobile(page)) {
+      await page.goto("/network/realms")
+      const newSubRealmBtn = page.getByRole("button", { name: "New sub-realm" })
+      await expect(newSubRealmBtn).toBeVisible()
+      const widths = await newSubRealmBtn.evaluate((btn) => {
+        const span = btn.parentElement
+        if (!span || span.tagName !== "SPAN") throw new Error("Expected Blocked span wrapper")
+        return {
+          btn: btn.getBoundingClientRect().width,
+          span: span.getBoundingClientRect().width,
+        }
+      })
+      expect(Math.abs(widths.btn - widths.span)).toBeLessThanOrEqual(1)
+    }
   })
 
   test("Round 5: realmError scoped to realmId does not leak when realm A is dropped", async ({

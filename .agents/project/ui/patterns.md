@@ -50,7 +50,7 @@ the code is the reference, and this page says when to reach for which.
 | How a whole splits by one thing: who must change, each protocol, each key | `BarList` (a name, a meter named for it, a figure; the name may be a link) | `primitives.tsx` |
 | A record read line by line: a handshake's facts | `FactList ruled` | `primitives.tsx` |
 | A link in running text or a panel header ("All nodes") | `linkText` (`text-sm`; a call site adds its weight or size with `cn`) | `primitives.tsx` |
-| A button the role may use but the state forbids, its reason in a tooltip | `Blocked` (`reason`; none, and the button alone) | `primitives.tsx` |
+| A button the role may use but the state forbids, its reason in a tooltip | `Blocked` (`reason`; always renders its `<span className="inline-flex *:grow outline-none focus-visible:ring-3 focus-visible:ring-ring/50">` wrapper so the child stays mounted and keeps focus across transitions, and stretches to fill the wrapper width) | `primitives.tsx` |
 | A count and its noun ("3 nodes"); a route segment as an id | `plural`, `decodeSegment` | `lib/guardian/format.ts` |
 | What a dialog showed, kept while it closes and forgotten after; one that hands something over once (a key, a credential) | `useLatest` (its `forget` from `onOpenChangeComplete`), `useOnce` (`hold`, `done`, `dialog`) | `hooks/use-latest.ts` |
 | A card's or sheet's facts | `FactGrid` (name over value; `wide` a row, `two` two columns); `FactList` for a narrow column; `FactFlow` in a narrow card, names over values that wrap rather than sit in a fixed grid (`stack` one under another, `mono` per fact) | `primitives.tsx` |

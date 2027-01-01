@@ -1470,6 +1470,8 @@ function NodeS3CredentialsSection({
               size="sm"
               pending={save.isPending}
               pendingLabel="Saving…"
+              focusableWhenDisabled
+              className="data-disabled:opacity-50"
             >
               Save sealed key
             </PendingButton>
@@ -1503,6 +1505,8 @@ function NodeS3CredentialsSection({
               size="sm"
               variant="destructive"
               disabled={clear.isPending}
+              focusableWhenDisabled
+              className="data-disabled:opacity-50"
               onClick={() =>
                 clear.mutate(undefined, {
                   onSuccess: () => {

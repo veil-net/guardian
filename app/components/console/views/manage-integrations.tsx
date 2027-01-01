@@ -198,6 +198,9 @@ export function ManageIntegrationsView() {
   const saveLinkInFlightRef = React.useRef(false)
   const saveRealmSettingsInFlightRef = React.useRef(false)
   const saveForwarderInFlightRef = React.useRef(false)
+  const syncInFlightRef = React.useRef(false)
+  const compileInFlightRef = React.useRef(false)
+  const exportInFlightRef = React.useRef(false)
   const [deleteError, setDeleteError] = React.useState<{
     kind: "connector" | "link" | "mapping" | "forwarder"
     id: string
@@ -872,7 +875,9 @@ export function ManageIntegrationsView() {
             pending={syncingThis}
             pendingLabel="Syncing…"
             disabled={Boolean(disabledReason)}
-            onClick={() =>
+            onClick={() => {
+              if (!c.enabled || mut.syncConnector.isPending || syncInFlightRef.current) return
+              syncInFlightRef.current = true
               void mut.syncConnector
                 .mutateAsync(c.id)
                 .then((r) =>
@@ -883,9 +888,12 @@ export function ManageIntegrationsView() {
                   ),
                 )
                 .catch((err) => g.flash(errMsg(err, "Sync failed.")))
-            }
+                .finally(() => {
+                  syncInFlightRef.current = false
+                })
+            }}
           >
-            <RefreshCwIcon className="size-3.5" /> Sync
+            <RefreshCwIcon data-icon="inline-start" className="size-3.5" /> Sync
           </PendingButton>
         </Blocked>
         <Button
@@ -961,14 +969,18 @@ export function ManageIntegrationsView() {
             pendingLabel="Compiling…"
             disabled={Boolean(compileDisabledReason)}
             onClick={() => {
-              if (mut.compileMapping.isPending) return
+              if (!m.enabled || mut.compileMapping.isPending || compileInFlightRef.current) return
+              compileInFlightRef.current = true
               void mut.compileMapping
                 .mutateAsync({ id: m.id, dryRun: false })
                 .then((res) => g.flash(`Compiled ${res.ruleCount} AnchorID rule(s).`))
                 .catch((err) => g.flash(errMsg(err, "Compile failed.")))
+                .finally(() => {
+                  compileInFlightRef.current = false
+                })
             }}
           >
-            <PlayIcon className="size-3.5" /> Compile
+            <PlayIcon data-icon="inline-start" className="size-3.5" /> Compile
           </PendingButton>
         </Blocked>
         {renderDeleteButton({ kind: "mapping", id: m.id, name: m.groupName }, `Delete mapping ${m.groupName}`, "Delete mapping")}
@@ -993,16 +1005,21 @@ export function ManageIntegrationsView() {
             pending={exportingThis}
             pendingLabel="Exporting…"
             disabled={Boolean(disabledReason)}
-            onClick={() =>
+            onClick={() => {
+              if (!f.enabled || mut.exportForwarder.isPending || exportInFlightRef.current) return
+              exportInFlightRef.current = true
               void mut.exportForwarder
                 .mutateAsync(f.id)
                 .then((r) =>
                   g.flash(r.error ? `Export failed: ${r.error}` : `Exported ${r.sent} event(s).`),
                 )
                 .catch((err) => g.flash(errMsg(err, "Export failed.")))
-            }
+                .finally(() => {
+                  exportInFlightRef.current = false
+                })
+            }}
           >
-            <SendIcon className="size-3.5" /> Export now
+            <SendIcon data-icon="inline-start" className="size-3.5" /> Export now
           </PendingButton>
         </Blocked>
         <Button
@@ -1203,10 +1220,20 @@ export function ManageIntegrationsView() {
                 Links stay strictly in Postgres to map external users, devices, and groups to local node AnchorIDs.
               </p>
               {writable ? (
-                <Blocked reason={(connectors.data?.length ?? 0) === 0 ? "Add an IdP connector first." : null}>
+                <Blocked
+                  reason={
+                    connectors.isPending
+                      ? "Loading IdP connectors…"
+                      : connectors.error
+                        ? "Could not load IdP connectors."
+                        : (connectors.data?.length ?? 0) === 0
+                          ? "Add an IdP connector first."
+                          : null
+                  }
+                >
                   <Button
                     size="sm"
-                    disabled={(connectors.data?.length ?? 0) === 0}
+                    disabled={connectors.isPending || Boolean(connectors.error) || (connectors.data?.length ?? 0) === 0}
                     onClick={openCreateLink}
                   >
                     <Link2Icon className="size-4" /> Link node
@@ -1388,10 +1415,20 @@ export function ManageIntegrationsView() {
                 Compile IdP group rules into standard <code className="font-mono text-xs">PolicyRules</code> or <code className="font-mono text-xs">PolicyDataACL</code> entries referencing AnchorIDs only.
               </p>
               {writable ? (
-                <Blocked reason={(connectors.data?.length ?? 0) === 0 ? "Add an IdP connector first." : null}>
+                <Blocked
+                  reason={
+                    connectors.isPending
+                      ? "Loading IdP connectors…"
+                      : connectors.error
+                        ? "Could not load IdP connectors."
+                        : (connectors.data?.length ?? 0) === 0
+                          ? "Add an IdP connector first."
+                          : null
+                  }
+                >
                   <Button
                     size="sm"
-                    disabled={(connectors.data?.length ?? 0) === 0}
+                    disabled={connectors.isPending || Boolean(connectors.error) || (connectors.data?.length ?? 0) === 0}
                     onClick={() => {
                       setEditingMapping(null)
                       setMappingOpen(true)

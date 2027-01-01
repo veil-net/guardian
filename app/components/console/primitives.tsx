@@ -10,13 +10,12 @@ import { Progress as ProgressPrimitive } from "@base-ui/react/progress"
 import { motion, type HTMLMotionProps } from "motion/react"
 import { cn } from "cn"
 
-import { Button } from "@/components/ui/button"
 import { ProgressIndicator, ProgressTrack } from "@/components/ui/progress"
 import { Skeleton } from "@/components/ui/skeleton"
-import { Spinner } from "@/components/ui/spinner"
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { InfoTip } from "@/components/console/info-tip"
+import { PendingButton } from "@/components/console/pending-button"
 import { BannerSlot } from "@/components/console/states"
 import { collapse, enter, fill, rowsIn, slide } from "@/components/console/motion"
 import { useIsMobile } from "@/hooks/use-mobile"
@@ -200,7 +199,7 @@ export function PageHeader({
 export function Blocked({ reason, className, children }: { reason: React.ReactNode; className?: string; children: React.ReactElement }) {
   return (
     <Tooltip disabled={!reason}>
-      <TooltipTrigger render={<span tabIndex={reason ? 0 : undefined} className={cn("inline-flex", className)} />}>{children}</TooltipTrigger>
+      <TooltipTrigger render={<span tabIndex={reason ? 0 : undefined} className={cn("inline-flex *:grow outline-none focus-visible:ring-3 focus-visible:ring-ring/50", className)} />}>{children}</TooltipTrigger>
       {reason ? <TooltipContent>{reason}</TooltipContent> : null}
     </Tooltip>
   )
@@ -767,17 +766,17 @@ export function LoadOlder({
   return (
     <div className={cn("flex flex-wrap items-center gap-3 text-xs text-muted-foreground", framed && "border-t px-4 py-2.5")}>
       Older {what} are available.
-      <Button
+      <PendingButton
         variant="outline"
         size="sm"
         className="ml-auto data-disabled:opacity-50"
-        disabled={reading}
+        pending={reading}
+        pendingLabel="Loading…"
         focusableWhenDisabled
         onClick={onLoad}
       >
-        {reading && <Spinner data-icon="inline-start" aria-hidden />}
-        {reading ? "Loading…" : "Load older"}
-      </Button>
+        Load older
+      </PendingButton>
     </div>
   )
 }

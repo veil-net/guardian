@@ -88,7 +88,6 @@ export function ConfluxPanel() {
                   ? "This stack runs a conflux build installed with setup.sh, and follows no channel."
                   : "Updates are disabled (GUARDIAN_CONFLUX_UPDATES in secrets/.env)."
               }
-              className="outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
             >
               <Button variant="outline" size="sm" disabled>
                 <RefreshCwIcon data-icon="inline-start" />

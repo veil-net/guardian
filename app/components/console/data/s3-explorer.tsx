@@ -37,7 +37,6 @@ import {
   SheetHeader,
   SheetTitle,
 } from "@/components/ui/sheet"
-import { Spinner } from "@/components/ui/spinner"
 import { Table, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { ConsequenceList } from "@/components/console/consequence-list"
@@ -594,17 +593,17 @@ export function S3ExplorerPanel({
           ) : canWrite ? (
             <div className="ml-auto flex flex-wrap items-center gap-2">
               {selectedNode?.hasSavedS3Credentials && (
-                <Button
+                <PendingButton
                   size="sm"
-                  disabled={openPending}
+                  pending={openPending}
+                  pendingLabel="Reconnect saved key"
                   onClick={() => {
                     setAutoError("")
                     openSavedSession(selectedNode.id)
                   }}
                 >
-                  {openPending && <Spinner data-icon="inline-start" aria-hidden />}
                   Reconnect saved key
-                </Button>
+                </PendingButton>
               )}
               <Button
                 variant={selectedNode?.hasSavedS3Credentials ? "outline" : "default"}
@@ -779,22 +778,16 @@ export function S3ExplorerPanel({
               </div>
               {canWrite && (
                 <div className="flex flex-wrap items-center gap-2">
-                  <Button
+                  <PendingButton
                     size="sm"
-                    disabled={!activeBucket || putObject.isPending}
+                    disabled={!activeBucket}
+                    pending={putObject.isPending}
+                    pendingLabel={uploadPercent !== null ? `Uploading… ${uploadPercent}%` : "Uploading…"}
                     onClick={() => setUploadOpen(true)}
                   >
-                    {putObject.isPending ? (
-                      <Spinner data-icon="inline-start" aria-hidden />
-                    ) : (
-                      <UploadIcon data-icon="inline-start" />
-                    )}
-                    {putObject.isPending
-                      ? uploadPercent !== null
-                        ? `Uploading… ${uploadPercent}%`
-                        : "Uploading…"
-                      : "Upload object"}
-                  </Button>
+                    <UploadIcon data-icon="inline-start" />
+                    Upload object
+                  </PendingButton>
                 </div>
               )}
             </div>

@@ -1085,31 +1085,35 @@ function IdpCompilePreviewBody({
             Open policy screen
           </Link>
         )}
-        {canWrite && (
-          <Blocked
-            reason={
-              !mapping.enabled
-                ? "Mapping is disabled"
-                : loadingPreview
-                  ? "Loading preview…"
-                  : compiling
-                    ? "Compile already in progress"
-                    : null
-            }
-          >
-            <PendingButton
-              type="button"
-              pending={compiling}
-              pendingLabel="Compiling…"
-              disabled={!mapping.enabled || loadingPreview}
-              focusableWhenDisabled
-              className="data-disabled:opacity-50"
-              onClick={() => void handleCompileNow()}
-            >
-              Compile now
-            </PendingButton>
-          </Blocked>
-        )}
+        {canWrite && (() => {
+          const compileNowReason = !mapping.enabled
+            ? "Mapping is disabled"
+            : loadingPreview
+              ? "Loading preview…"
+              : compiling
+                ? "Compile already in progress"
+                : null
+          return (
+            <Tooltip disabled={!compileNowReason}>
+              <TooltipTrigger
+                render={
+                  <PendingButton
+                    type="button"
+                    pending={compiling}
+                    pendingLabel="Compiling…"
+                    disabled={!mapping.enabled || loadingPreview}
+                    focusableWhenDisabled
+                    className="data-disabled:opacity-50"
+                    onClick={() => void handleCompileNow()}
+                  >
+                    Compile now
+                  </PendingButton>
+                }
+              />
+              {compileNowReason ? <TooltipContent>{compileNowReason}</TooltipContent> : null}
+            </Tooltip>
+          )
+        })()}
       </DialogFooter>
     </>
   )
@@ -1144,6 +1148,7 @@ export function IdpPolicyMappingsPanel({
   const [deleting, setDeleting] = React.useState<IdpPolicyMappingView | null>(null)
   const [deleteError, setDeleteError] = React.useState<string | null>(null)
   const deleteInFlightRef = React.useRef(false)
+  const compileInFlightRef = React.useRef(false)
   const links = useIdpLinks(
     idpEnabled && canWrite && Boolean(previewing),
     previewing ? { realmId, connectorId: previewing.connectorId } : { realmId },
@@ -1171,13 +1176,17 @@ export function IdpPolicyMappingsPanel({
     : null
 
   const handleCompile = (m: IdpPolicyMappingView) => {
-    if (!canWrite || !m.enabled || mut.compileMapping.isPending) return
+    if (!canWrite || !m.enabled || mut.compileMapping.isPending || compileInFlightRef.current) return
+    compileInFlightRef.current = true
     void mut.compileMapping
       .mutateAsync({ id: m.id, dryRun: false })
       .then((res) =>
         g.flash(`Compiled ${res.ruleCount} rule(s) for ${m.groupName}.`),
       )
       .catch((err) => g.flash(errMsg(err, "Failed to compile policy mapping.")))
+      .finally(() => {
+        compileInFlightRef.current = false
+      })
   }
 
   const handleConfirmDelete = async () => {

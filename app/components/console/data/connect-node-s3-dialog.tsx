@@ -112,6 +112,8 @@ export function ConnectNodeS3Dialog({
               <Button
                 variant="destructive"
                 disabled={clear.isPending}
+                focusableWhenDisabled
+                className="data-disabled:opacity-50"
                 onClick={() =>
                   clear.mutate(undefined, {
                     onSuccess: () => {
@@ -174,6 +176,8 @@ export function ConnectNodeS3Dialog({
                 type="submit"
                 pending={open.isPending}
                 pendingLabel="Connecting…"
+                focusableWhenDisabled
+                className="data-disabled:opacity-50"
               >
                 {save ? "Connect and save" : "Connect for session"}
               </PendingButton>
