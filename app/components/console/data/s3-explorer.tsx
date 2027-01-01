@@ -874,7 +874,7 @@ export function S3ExplorerPanel({
               </div>
               {canWrite && (
                 <div className="flex flex-wrap items-center gap-2">
-                  <ReasonTooltip
+                  <Blocked
                     reason={
                       putObject.isPending
                         ? "Wait for the current upload to finish."
@@ -888,8 +888,6 @@ export function S3ExplorerPanel({
                       disabled={!activeBucket}
                       pending={putObject.isPending}
                       pendingLabel={uploadPercent !== null ? `Uploading… ${uploadPercent}%` : "Uploading…"}
-                      focusableWhenDisabled
-                      className="data-disabled:opacity-50"
                       onClick={() => {
                         if (!activeSession || !activeBucket) return
                         setUploadTarget({ sessionId: activeSession.sessionId, bucket: activeBucket, prefix })
@@ -898,7 +896,7 @@ export function S3ExplorerPanel({
                       <UploadIcon data-icon="inline-start" />
                       Upload object
                     </PendingButton>
-                  </ReasonTooltip>
+                  </Blocked>
                 </div>
               )}
             </div>

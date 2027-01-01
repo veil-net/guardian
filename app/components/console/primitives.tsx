@@ -197,7 +197,7 @@ export function PageHeader({
         )}
       </div>
       {/* On a phone the action takes the width: a big target at the top, where the page starts, and pinned there. */}
-      {children && <div className="ml-auto flex flex-wrap items-center gap-2 max-sm:w-full max-sm:*:flex-1">{children}</div>}
+      {children && <div className="ml-auto flex flex-wrap items-center gap-2 max-sm:w-full max-sm:*:flex-1 max-sm:*:basis-2/5">{children}</div>}
       {below && <div className="w-full min-w-0">{below}</div>}
     </StickyHeader>
   )
