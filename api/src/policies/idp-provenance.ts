@@ -18,6 +18,41 @@ const IDP_RULE_PREFIX_RE = /^idp-([0-9a-f]{8})-/;
 const UUID_RE =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
+/** Returns the canonical rule ID prefix for an IdP policy mapping UUID. */
+export function idpMappingRulePrefix(id: string): string {
+  return `idp-${id.slice(0, 8).toLowerCase()}-`;
+}
+
+/**
+ * Returns true when an updated policy spec no longer retains any rule owned by
+ * `sourceIdpRuleId` (`idp-<8hex>-*`), meaning the stale column should be cleared.
+ */
+export function shouldClearSourceIdpRuleId(
+  sourceIdpRuleId: string | null | undefined,
+  nextSpec: unknown,
+  specUpdated: boolean,
+): boolean {
+  if (!specUpdated || !sourceIdpRuleId) return false;
+  const prefix = idpMappingRulePrefix(sourceIdpRuleId);
+  if (
+    typeof nextSpec !== 'object' ||
+    nextSpec === null ||
+    Array.isArray(nextSpec)
+  ) {
+    return true;
+  }
+  const rules = (nextSpec as { rules?: unknown }).rules;
+  if (!Array.isArray(rules)) return true;
+  return !rules.some(
+    (r) =>
+      typeof r === 'object' &&
+      r !== null &&
+      !Array.isArray(r) &&
+      typeof (r as { id?: unknown }).id === 'string' &&
+      (r as { id: string }).id.startsWith(prefix),
+  );
+}
+
 function compareStrings(a: string, b: string): number {
   if (a < b) return -1;
   if (a > b) return 1;

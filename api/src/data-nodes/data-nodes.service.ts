@@ -61,7 +61,10 @@ import {
   PrometheusClient,
 } from '../observability/prometheus.client';
 import { nodesMatcher } from '../observability/promql';
-import { resolveIdpProvenance } from '../policies/idp-provenance';
+import {
+  resolveIdpProvenance,
+  shouldClearSourceIdpRuleId,
+} from '../policies/idp-provenance';
 import { collectPolicySpecTaints } from '../policies/policies.dto';
 import {
   isMissingWirePolicyError,
@@ -543,14 +546,17 @@ export class DataNodesService {
         //    by anchor, so every metric is deduplicated per (node, field) by
         //    newest sample timestamp so label changes such as node renames
         //    never double-count overlapping series).
-        // 2. Per-metric label_replace(timestamp(...), "__name__", ...) union
-        //    across anchor_connections and all 16 anchor_data_* metrics (never
-        //    the instant query evaluation timestamp) for both node liveness
-        //    and per-series freshness; label_replace preserves __name__ so
-        //    Prometheus does not reject colliding labelsets with 422.
+        // 2. Per-metric label_replace(timestamp(...), "__guardian_metric", ...)
+        //    union across anchor_connections and all 16 anchor_data_* metrics
+        //    (never the instant query evaluation timestamp) for both node
+        //    liveness and per-series freshness. A non-__name__ label is
+        //    required because Prometheus `or` ignores `__name__` under default
+        //    ignoring(), so label_replace(..., "__name__", ...) lets
+        //    anchor_connections shadow every anchor_data_* branch with the
+        //    same labelset.
         const timestampQuery = DATA_TIMESTAMP_METRICS.map(
           (metric) =>
-            `label_replace(timestamp(${metric}{${matcher}}), "__name__", "${metric}", "", "")`,
+            `label_replace(timestamp(${metric}{${matcher}}), "__guardian_metric", "${metric}", "", "")`,
         ).join(' or ');
         const [metricSamples, seenSamples] = await Promise.all([
           this.prometheus.instant(
@@ -566,7 +572,13 @@ export class DataNodesService {
           if (!nodeId || !Number.isFinite(sample.value) || sample.value <= 0) {
             continue;
           }
-          const sk = metricSeriesKey(sample.labels);
+          const keyLabels: Record<string, string> = { ...sample.labels };
+          const metricName = keyLabels.__guardian_metric;
+          if (metricName) {
+            keyLabels.__name__ = metricName;
+          }
+          delete keyLabels.__guardian_metric;
+          const sk = metricSeriesKey(keyLabels);
           const prevSeriesTs = seenBySeries.get(sk);
           if (prevSeriesTs === undefined || sample.value > prevSeriesTs) {
             seenBySeries.set(sk, sample.value);
@@ -579,7 +591,10 @@ export class DataNodesService {
 
         const totals = emptyMetrics();
         const byNode = new Map<string, DataClusterMetrics>();
-        const tsByNodeField = new Map<string, number>();
+        const winnerByNodeField = new Map<
+          string,
+          { ts: number; seriesKey: string }
+        >();
         for (const sample of metricSamples) {
           const field = DATA_CLUSTER_METRIC_FIELDS.get(sample.labels.__name__);
           if (!field || !Number.isFinite(sample.value)) continue;
@@ -590,12 +605,18 @@ export class DataNodesService {
             nodeMetrics = emptyMetrics();
             byNode.set(nodeId, nodeMetrics);
           }
-          const sampleTs =
-            seenBySeries.get(metricSeriesKey(sample.labels)) ?? -Infinity;
+          const seriesKey = metricSeriesKey(sample.labels);
+          const sampleTs = seenBySeries.get(seriesKey) ?? -Infinity;
           const fk = `${nodeId}\0${field}`;
-          const prevTs = tsByNodeField.get(fk);
-          if (prevTs !== undefined && sampleTs <= prevTs) continue;
-          tsByNodeField.set(fk, sampleTs);
+          const prev = winnerByNodeField.get(fk);
+          if (
+            prev !== undefined &&
+            (sampleTs < prev.ts ||
+              (sampleTs === prev.ts && seriesKey <= prev.seriesKey))
+          ) {
+            continue;
+          }
+          winnerByNodeField.set(fk, { ts: sampleTs, seriesKey });
           nodeMetrics[field] = sample.value;
         }
 
@@ -623,10 +644,13 @@ export class DataNodesService {
         const accessKeyId = n.dataS3AccessKeyId ?? null;
         const canSeeCompartments =
           operatedRealmIds === 'all' || operatedRealmIds.has(n.realmId);
-        const { taints, unsealFailed } = this.readNodeCompartments(n);
-        const compartmentsRedacted =
-          unsealFailed || (taints.length > 0 && !canSeeCompartments);
-        const compartments = compartmentsRedacted ? [] : taints;
+        let compartments: string[] = [];
+        let compartmentsRedacted = true;
+        if (canSeeCompartments) {
+          const { taints, unsealFailed } = this.readNodeCompartments(n);
+          compartmentsRedacted = unsealFailed;
+          compartments = unsealFailed ? [] : taints;
+        }
 
         const nodeMetrics = promOk ? promResult.byNode?.get(n.id) : undefined;
         const seenSec = promOk
@@ -1336,16 +1360,11 @@ export class DataNodesService {
             }),
         });
 
-        const clearSourceIdpRuleId =
-          dto.spec !== undefined &&
-          Boolean(existing.sourceIdpRuleId) &&
-          !nextSpec.rules.some(
-            (r) =>
-              typeof r.id === 'string' &&
-              r.id.startsWith(
-                `idp-${existing.sourceIdpRuleId!.slice(0, 8).toLowerCase()}-`,
-              ),
-          );
+        const clearSourceIdpRuleId = shouldClearSourceIdpRuleId(
+          existing.sourceIdpRuleId,
+          nextSpec,
+          dto.spec !== undefined,
+        );
         let updated: RealmPolicyRow | undefined;
         try {
           const rows = await this.db

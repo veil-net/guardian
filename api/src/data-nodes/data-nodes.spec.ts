@@ -3,6 +3,7 @@ import {
   ConflictException,
   ForbiddenException,
   Logger,
+  NotFoundException,
   ServiceUnavailableException,
 } from '@nestjs/common';
 import type { SQL } from 'drizzle-orm';
@@ -1533,7 +1534,7 @@ describe('DataNodesService clusterHealth per-node metrics, liveness, and redacte
       configured: () => false,
     } as unknown as PrometheusClient;
 
-    // Operator for REALM_ID only: sees NODE_A moved taint, NODE_B moved to default ([]), NODE_C empty (unredacted).
+    // Operator for REALM_ID only: sees NODE_A moved taint, NODE_B moved to default ([]), NODE_C (in REALM_B) redacted.
     const opHealth = await new DataNodesService(
       makeClusterDb(rows),
       {} as AdminNodeService,
@@ -1555,33 +1556,39 @@ describe('DataNodesService clusterHealth per-node metrics, liveness, and redacte
     });
     expect(opHealth.nodes.find((n) => n.id === NODE_C)).toMatchObject({
       compartments: [],
-      compartmentsRedacted: false,
-    });
-
-    // Non-operator (default empty set): NODE_A redacted, NODE_B (moved to []) unredacted, NODE_C (no taints) unredacted.
-    const viewerHealth = await new DataNodesService(
-      makeClusterDb(rows),
-      {} as AdminNodeService,
-      {} as ControlEventsService,
-      prometheus,
-      sealer,
-      {
-        genesisOrNull: jest.fn().mockResolvedValue(null),
-      } as unknown as RealmService,
-    ).clusterHealth([REALM_ID, REALM_B], new Set());
-
-    expect(viewerHealth.nodes.find((n) => n.id === NODE_A)).toMatchObject({
-      compartments: [],
       compartmentsRedacted: true,
     });
-    expect(viewerHealth.nodes.find((n) => n.id === NODE_B)).toMatchObject({
-      compartments: [],
-      compartmentsRedacted: false,
-    });
-    expect(viewerHealth.nodes.find((n) => n.id === NODE_C)).toMatchObject({
-      compartments: [],
-      compartmentsRedacted: false,
-    });
+
+    // Non-operator (default empty set): all nodes fail closed to redacted without calling sealer.open.
+    const openSpy = jest.spyOn(sealer, 'open');
+    try {
+      const viewerHealth = await new DataNodesService(
+        makeClusterDb(rows),
+        {} as AdminNodeService,
+        {} as ControlEventsService,
+        prometheus,
+        sealer,
+        {
+          genesisOrNull: jest.fn().mockResolvedValue(null),
+        } as unknown as RealmService,
+      ).clusterHealth([REALM_ID, REALM_B], new Set());
+
+      expect(openSpy).not.toHaveBeenCalled();
+      expect(viewerHealth.nodes.find((n) => n.id === NODE_A)).toMatchObject({
+        compartments: [],
+        compartmentsRedacted: true,
+      });
+      expect(viewerHealth.nodes.find((n) => n.id === NODE_B)).toMatchObject({
+        compartments: [],
+        compartmentsRedacted: true,
+      });
+      expect(viewerHealth.nodes.find((n) => n.id === NODE_C)).toMatchObject({
+        compartments: [],
+        compartmentsRedacted: true,
+      });
+    } finally {
+      openSpy.mockRestore();
+    }
   });
 
   it('degrades gracefully without logging secret details when sealed taints fail to open', async () => {
@@ -1658,11 +1665,35 @@ describe('DataNodesService clusterHealth per-node metrics, liveness, and redacte
       realmScope: 'specific',
       scopes: ['data-nodes:read', 'data-nodes:write'],
     };
+    const scopedOperatorSa: GuardianPrincipal = {
+      kind: 'service',
+      subject: 'sa-op-1',
+      username: 'sa-op',
+      roles: [],
+      serviceAccountId: 'sa-op-uuid',
+      clientId: 'sa-op-client',
+      realmScope: 'specific',
+      scopes: ['data-nodes:read', 'node-control:write'],
+    };
+    const allRealmOperatorSa: GuardianPrincipal = {
+      kind: 'service',
+      subject: 'sa-all-op-1',
+      username: 'sa-all-op',
+      roles: [],
+      serviceAccountId: 'sa-all-op-uuid',
+      clientId: 'sa-all-op-client',
+      realmScope: 'all',
+      scopes: ['data-nodes:read', 'node-control:write'],
+    };
+    const REALM_C = '22222222-2222-4222-8222-222222222224';
+    const notFoundErr = new NotFoundException('realm not found');
 
     const realmAccess = {
       readableRealmIds: jest.fn((u: GuardianPrincipal) => {
         if (u === scopedManager) return Promise.resolve([REALM_ID, REALM_B]);
-        if (u === scopedSa) return Promise.resolve([REALM_ID]);
+        if (u === scopedSa || u === scopedOperatorSa) {
+          return Promise.resolve([REALM_ID]);
+        }
         return Promise.resolve(null);
       }),
       operatedRealmIds: jest.fn((u: GuardianPrincipal) => {
@@ -1675,6 +1706,9 @@ describe('DataNodesService clusterHealth per-node metrics, liveness, and redacte
       isServiceAccount: jest.fn((u: GuardianPrincipal) => u.kind === 'service'),
       assertRealmAccess: jest.fn(
         (realmId: string, u: GuardianPrincipal, access: string) => {
+          if (access === 'operator' && realmId === REALM_C) {
+            return Promise.reject(notFoundErr);
+          }
           if (access === 'operator' && (u === auditor || realmId === REALM_B)) {
             return Promise.reject(new ForbiddenException('read-only'));
           }
@@ -1703,6 +1737,15 @@ describe('DataNodesService clusterHealth per-node metrics, liveness, and redacte
     await allCtrl.cluster(scopedSa);
     expect(clusterHealth).toHaveBeenLastCalledWith([REALM_ID], new Set());
 
+    await allCtrl.cluster(scopedOperatorSa);
+    expect(clusterHealth).toHaveBeenLastCalledWith(
+      [REALM_ID],
+      new Set([REALM_ID]),
+    );
+
+    await allCtrl.cluster(allRealmOperatorSa);
+    expect(clusterHealth).toHaveBeenLastCalledWith(null, 'all');
+
     const realmCtrl = new DataNodesController(dataNodes, realmAccess);
     await realmCtrl.cluster(REALM_ID, admin);
     expect(clusterHealth).toHaveBeenLastCalledWith(
@@ -1719,8 +1762,16 @@ describe('DataNodesService clusterHealth per-node metrics, liveness, and redacte
     await realmCtrl.cluster(REALM_ID, scopedSa);
     expect(clusterHealth).toHaveBeenLastCalledWith([REALM_ID], new Set());
 
+    await realmCtrl.cluster(REALM_ID, scopedOperatorSa);
+    expect(clusterHealth).toHaveBeenLastCalledWith(
+      [REALM_ID],
+      new Set([REALM_ID]),
+    );
+
     await realmCtrl.cluster(REALM_B, scopedManager);
     expect(clusterHealth).toHaveBeenLastCalledWith([REALM_B], new Set());
+
+    await expect(realmCtrl.cluster(REALM_C, admin)).rejects.toBe(notFoundErr);
   });
 
   it('exposes sourceIdpRuleId and batched server-derived idpProvenance on DataAclView in listAcls and getAcl while preserving taintsRedacted', async () => {
@@ -2286,12 +2337,37 @@ describe('DataNodesService clusterHealth per-node metrics, liveness, and redacte
             );
           }
           const branches = expr.split(' or ');
-          const hasLabelReplace = branches.every((b) =>
-            /^label_replace\(timestamp\([^)]+\),\s*"__name__",\s*"[^"]+",\s*"",\s*""\)$/.test(
-              b,
-            ),
-          );
-          const tsSamples = [
+          const branchSpecs = branches.map((b) => {
+            const match =
+              /^label_replace\(timestamp\(([a-z0-9_]+)\{[^}]+\}\),\s*"([^"]+)",\s*"([^"]+)",\s*"",\s*""\)$/.exec(
+                b,
+              );
+            return match
+              ? { metric: match[1], label: match[2], value: match[3] }
+              : null;
+          });
+          // Candidate timestamp series (including anchor_connections, which
+          // comes first in DATA_TIMESTAMP_METRICS and shadows any branch whose
+          // labelset matches modulo __name__ under Prometheus VectorOr).
+          const connSamples = [
+            {
+              labels: {
+                __name__: 'anchor_connections',
+                guardian_node: NODE_ID,
+                guardian_node_name: 'old-name',
+              },
+              value: oldSec,
+            },
+            {
+              labels: {
+                __name__: 'anchor_connections',
+                guardian_node: NODE_ID,
+                guardian_node_name: 'new-name',
+              },
+              value: newSec,
+            },
+          ];
+          const dataSamples = [
             {
               labels: {
                 __name__: 'anchor_data_stored_bytes',
@@ -2362,16 +2438,45 @@ describe('DataNodesService clusterHealth per-node metrics, liveness, and redacte
             { labels: { guardian_node: NODE_ID }, value: Number.NaN },
             { labels: { guardian_node: '' }, value: nowSec },
           ];
-          // Bare timestamp() drops __name__.
-          return Promise.resolve(
-            hasLabelReplace
-              ? tsSamples
-              : tsSamples.map(({ labels, value }) => {
-                  const rest = { ...labels };
-                  delete rest.__name__;
-                  return { labels: rest, value };
-                }),
-          );
+          const allTsSamples = [...connSamples, ...dataSamples];
+          // Faithfully simulate Prometheus VectorOr: lhs/rhs labelset equality
+          // ignores __name__ (default ignoring()), so a branch using
+          // label_replace(..., "__name__", ...) is shadowed by earlier branches
+          // with the same non-__name__ labels.
+          const orKey = (labels: Record<string, string>) =>
+            Object.keys(labels)
+              .filter((k) => k !== '__name__')
+              .sort()
+              .map((k) => `${k}=${labels[k]}`)
+              .join('\0');
+          const seenOrKeys = new Set<string>();
+          const result: Array<{
+            labels: Record<string, string>;
+            value: number;
+          }> = [];
+          for (const spec of branchSpecs) {
+            if (!spec) continue;
+            for (const s of allTsSamples) {
+              if (s.labels.__name__ !== spec.metric) continue;
+              const nextLabels: Record<string, string> = { ...s.labels };
+              delete nextLabels.__name__;
+              nextLabels[spec.label] = spec.value;
+              const k = orKey(nextLabels);
+              if (seenOrKeys.has(k)) continue;
+              seenOrKeys.add(k);
+              result.push({ labels: nextLabels, value: s.value });
+            }
+          }
+          // Preserve edge-case samples when all branches are valid label_replace calls.
+          if (branchSpecs.every((s) => s !== null)) {
+            result.push(
+              { labels: { guardian_node: NODE_ID }, value: 0 },
+              { labels: { guardian_node: NODE_ID }, value: -10 },
+              { labels: { guardian_node: NODE_ID }, value: Number.NaN },
+              { labels: { guardian_node: '' }, value: nowSec },
+            );
+          }
+          return Promise.resolve(result);
         }
         return Promise.resolve([
           // Gauge: older before newer
@@ -2482,7 +2587,7 @@ describe('DataNodesService clusterHealth per-node metrics, liveness, and redacte
       expect(branches).toHaveLength(expectedTimestampMetrics.length);
       for (const metric of expectedTimestampMetrics) {
         expect(branches).toContain(
-          `label_replace(timestamp(${metric}{guardian_node=~"44444444-4444-4444-8444-444444444441"}), "__name__", "${metric}", "", "")`,
+          `label_replace(timestamp(${metric}{guardian_node=~"44444444-4444-4444-8444-444444444441"}), "__guardian_metric", "${metric}", "", "")`,
         );
       }
       expect(health.metrics.storedBytes).toBe(750);
@@ -2497,6 +2602,88 @@ describe('DataNodesService clusterHealth per-node metrics, liveness, and redacte
         objects: 0,
         shards: null,
       });
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('breaks equal-timestamp ties deterministically regardless of Prometheus sample order', async () => {
+    const NODE_ID = '44444444-4444-4444-8444-444444444441';
+    const fixedNow = new Date('2027-01-01T12:00:00.000Z');
+    const sameSec = fixedNow.getTime() / 1000 - 30;
+    const sampleA = {
+      labels: {
+        __name__: 'anchor_data_stored_bytes',
+        guardian_node: NODE_ID,
+        guardian_node_name: 'alpha-name',
+      },
+      value: 111,
+    };
+    const sampleB = {
+      labels: {
+        __name__: 'anchor_data_stored_bytes',
+        guardian_node: NODE_ID,
+        guardian_node_name: 'zeta-name',
+      },
+      value: 999,
+    };
+    const runWithOrder = async (
+      metricSamples: (typeof sampleA)[],
+      tsSamples: Array<{ labels: Record<string, string>; value: number }>,
+    ) => {
+      const instant = jest.fn((expr: string) =>
+        Promise.resolve(
+          expr.includes('timestamp(') ? tsSamples : metricSamples,
+        ),
+      );
+      const svc = new DataNodesService(
+        makeClusterDb([makeNodeRow({ id: NODE_ID })]),
+        {} as AdminNodeService,
+        {} as ControlEventsService,
+        { configured: () => true, instant } as unknown as PrometheusClient,
+        testSealer(),
+        {
+          genesisOrNull: jest.fn().mockResolvedValue(null),
+        } as unknown as RealmService,
+      );
+      return svc.clusterHealth([REALM_ID], 'all');
+    };
+
+    jest.useFakeTimers().setSystemTime(fixedNow);
+    try {
+      // Equal finite timestamps
+      const equalTs = [
+        {
+          labels: {
+            __guardian_metric: 'anchor_data_stored_bytes',
+            guardian_node: NODE_ID,
+            guardian_node_name: 'alpha-name',
+          },
+          value: sameSec,
+        },
+        {
+          labels: {
+            __guardian_metric: 'anchor_data_stored_bytes',
+            guardian_node: NODE_ID,
+            guardian_node_name: 'zeta-name',
+          },
+          value: sameSec,
+        },
+      ];
+      const forward = await runWithOrder([sampleA, sampleB], equalTs);
+      const reversed = await runWithOrder([sampleB, sampleA], equalTs);
+      expect(forward.metrics.storedBytes).toBe(reversed.metrics.storedBytes);
+      expect(forward.nodes[0].storedBytes).toBe(reversed.nodes[0].storedBytes);
+
+      // Equal missing timestamps (-Infinity === -Infinity)
+      const missingForward = await runWithOrder([sampleA, sampleB], []);
+      const missingReversed = await runWithOrder([sampleB, sampleA], []);
+      expect(missingForward.metrics.storedBytes).toBe(
+        missingReversed.metrics.storedBytes,
+      );
+      expect(missingForward.nodes[0].storedBytes).toBe(
+        missingReversed.nodes[0].storedBytes,
+      );
     } finally {
       jest.useRealTimers();
     }

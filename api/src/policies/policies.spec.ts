@@ -31,6 +31,7 @@ import type { AdminNodeClient } from '../observability/admin-node.client';
 import type { AdminNodeService } from '../observability/admin-node.service';
 import type { ControlEventsService } from '../realm-control/control-events.service';
 import type { RealmControlService } from '../realm-control/realm-control.service';
+import * as idpProvenance from './idp-provenance';
 import { PoliciesController } from './policies.controller';
 import { ACTIVE_DEFENSE_KINDS, validatePolicySpec } from './policies.dto';
 import {
@@ -3662,6 +3663,268 @@ describe('PoliciesService lease renewal lifecycle, mid-pass expiry, and SQL narr
       expect(view.idpProvenance).toEqual([
         { mappingId: MAP_A, groupName: 'secops', connectorName: 'Entra' },
       ]);
+    }
+  });
+
+  it('clears stale sourceIdpRuleId and returns idpProvenance: [] on manual create(..., createOnly=false) via real upsertActiveRow', async () => {
+    const MAP_A = 'aaaaaaaa-1111-4111-8111-111111111111';
+    const now = new Date('2027-01-01T00:00:00.000Z');
+    let storedRow: RealmPolicyRow = {
+      id: POLICY_ID,
+      realmId: REALM_ID,
+      kind: 'rules',
+      name: 'IdP rules',
+      targetKey: '',
+      targetSecondary: '',
+      targetNodeId: null,
+      spec: {
+        defaultDeny: true,
+        rules: [
+          {
+            id: 'idp-aaaaaaaa-1',
+            action: 'allow',
+            peerKind: 'any',
+            dstKind: 'any',
+            proto: 6,
+            portMin: 443,
+            portMax: 443,
+            priority: 10,
+          },
+        ],
+      },
+      status: 'active',
+      notAfter: null,
+      publishedAt: now,
+      reached: 1,
+      sourceIdpRuleId: MAP_A,
+      createdBySubject: ACTOR.subject,
+      createdByUsername: ACTOR.username,
+      createdAt: now,
+      updatedBySubject: ACTOR.subject,
+      updatedByUsername: ACTOR.username,
+      updatedAt: now,
+      deletedBySubject: null,
+      deletedByUsername: null,
+      deletedAt: null,
+    };
+
+    const capturedSet: Array<Record<string, unknown>> = [];
+    let provenanceQueries = 0;
+    const db = {
+      select: () => ({
+        from: (table: unknown) => {
+          if (table === idpPolicyMappings) {
+            return {
+              innerJoin: () => ({
+                where: () => {
+                  provenanceQueries++;
+                  return Promise.resolve([
+                    {
+                      id: MAP_A,
+                      realmId: REALM_ID,
+                      targetKind: 'network-rules',
+                      targetKey: '',
+                      groupName: 'secops',
+                      connectorName: 'Entra',
+                    },
+                  ]);
+                },
+              }),
+            };
+          }
+          throw new Error('Unexpected select table');
+        },
+      }),
+      transaction: <T>(
+        fn: (tx: {
+          select: () => {
+            from: () => {
+              where: () => {
+                for: () => { limit: () => Promise<RealmPolicyRow[]> };
+              };
+            };
+          };
+          update: () => {
+            set: (patch: Record<string, unknown>) => {
+              where: () => { returning: () => Promise<RealmPolicyRow[]> };
+            };
+          };
+        }) => Promise<T>,
+      ) =>
+        fn({
+          select: () => ({
+            from: () => ({
+              where: () => ({
+                for: () => ({
+                  limit: () => Promise.resolve([storedRow]),
+                }),
+              }),
+            }),
+          }),
+          update: () => ({
+            set: (patch: Record<string, unknown>) => {
+              capturedSet.push(patch);
+              storedRow = {
+                ...storedRow,
+                ...(patch as Partial<RealmPolicyRow>),
+              };
+              return {
+                where: () => ({
+                  returning: () => Promise.resolve([storedRow]),
+                }),
+              };
+            },
+          }),
+        }),
+    } as unknown as Database;
+
+    const adminClient = {
+      publishPolicyRules: jest.fn().mockResolvedValue({ reached: 1 }),
+    };
+    const svc = new PoliciesService(
+      db,
+      {
+        withPower: (
+          _realmId: string,
+          _power: unknown,
+          fn: (c: typeof adminClient) => Promise<unknown>,
+        ) => fn(adminClient),
+      } as unknown as AdminNodeService,
+      {
+        record: jest.fn().mockResolvedValue(undefined),
+      } as unknown as ControlEventsService,
+      {} as RealmControlService,
+    );
+
+    const sweepSpy = jest
+      .spyOn(
+        svc as unknown as { sweepExpiredInDb: () => Promise<number> },
+        'sweepExpiredInDb',
+      )
+      .mockResolvedValue(0);
+
+    const view = await svc.create(
+      REALM_ID,
+      {
+        kind: 'rules',
+        name: 'Manual replacement',
+        spec: {
+          defaultDeny: true,
+          rules: [
+            {
+              id: 'manual-1',
+              action: 'allow',
+              peerKind: 'any',
+              dstKind: 'any',
+              proto: 6,
+              portMin: 443,
+              portMax: 443,
+              priority: 10,
+            },
+          ],
+        },
+      },
+      ACTOR,
+      true,
+      false,
+      false, // createOnly = false
+      true, // includeIdpProvenance
+    );
+    sweepSpy.mockRestore();
+
+    expect(capturedSet).toHaveLength(1);
+    expect(capturedSet[0]).toHaveProperty('sourceIdpRuleId', null);
+    expect(storedRow.sourceIdpRuleId).toBeNull();
+    expect(view.sourceIdpRuleId).toBeNull();
+    expect(view.idpProvenance).toEqual([]);
+    expect(provenanceQueries).toBe(0);
+  });
+
+  it('gates IdP provenance on promoteToBlock in PoliciesController (manager gets none with 0 queries; admin resolves provenance)', async () => {
+    const MAP_A = 'aaaaaaaa-1111-4111-8111-111111111111';
+    const h = makeHarness();
+    let provenanceQueries = 0;
+    const db = (h.service as unknown as { db: Database }).db;
+    (db as unknown as { select: unknown }).select = () => ({
+      from: (table: unknown) => {
+        expect(table).toBe(idpPolicyMappings);
+        return {
+          innerJoin: () => ({
+            where: () => {
+              provenanceQueries++;
+              return Promise.resolve([]);
+            },
+          }),
+        };
+      },
+    });
+    const resolveSpy = jest.spyOn(idpProvenance, 'resolveIdpProvenance');
+    try {
+      const later = new Date(Date.now() + 3_600_000).toISOString();
+      const mgrPolicy = await h.controller.create(
+        REALM_ID,
+        {
+          kind: 'tarpit',
+          name: 'Mgr tarpit',
+          targetNodeId: NODE_A,
+          notAfter: later,
+          spec: {
+            id: 't-mgr',
+            windowSize: 16,
+            banner: '',
+            trickleIntervalMs: 0,
+          },
+        },
+        MANAGER,
+        ACTOR,
+      );
+      h.rows.find((r) => r.id === mgrPolicy.id)!.sourceIdpRuleId = MAP_A;
+      resolveSpy.mockClear();
+
+      const mgrPromoted = await h.controller.promoteToBlock(
+        REALM_ID,
+        mgrPolicy.id,
+        { reason: 'escalate' },
+        MANAGER,
+        ACTOR,
+      );
+      expect(mgrPromoted.policy.sourceIdpRuleId).toBeNull();
+      expect(mgrPromoted.policy.idpProvenance).toEqual([]);
+      expect(provenanceQueries).toBe(0);
+      expect(resolveSpy).not.toHaveBeenCalled();
+
+      const adminPolicy = await h.controller.create(
+        REALM_ID,
+        {
+          kind: 'tarpit',
+          name: 'Admin tarpit',
+          targetNodeId: NODE_A,
+          notAfter: later,
+          spec: {
+            id: 't-admin',
+            windowSize: 16,
+            banner: '',
+            trickleIntervalMs: 0,
+          },
+        },
+        ADMIN,
+        ACTOR,
+      );
+      h.rows.find((r) => r.id === adminPolicy.id)!.sourceIdpRuleId = MAP_A;
+      resolveSpy.mockClear();
+
+      const adminPromoted = await h.controller.promoteToBlock(
+        REALM_ID,
+        adminPolicy.id,
+        { reason: 'escalate' },
+        ADMIN,
+        ACTOR,
+      );
+      expect(adminPromoted.policy.sourceIdpRuleId).toBe(MAP_A);
+      expect(adminPromoted.policy.idpProvenance).toEqual([]);
+      expect(resolveSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      resolveSpy.mockRestore();
     }
   });
 });

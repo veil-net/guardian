@@ -66,7 +66,10 @@ import {
   scrubBindings,
 } from '../realm-control/realm-control.service';
 import { toNanos as dateToNanos } from '../realm/realm.chain';
-import { resolveIdpProvenance } from './idp-provenance';
+import {
+  resolveIdpProvenance,
+  shouldClearSourceIdpRuleId,
+} from './idp-provenance';
 import {
   ACTIVE_DEFENSE_KINDS,
   collectPolicySpecTaints,
@@ -679,20 +682,11 @@ export class PoliciesService
         const wireChanged =
           (nextStatus === 'paused' && existing.status !== 'paused') ||
           nextStatus === 'active';
-        const clearSourceIdpRuleId =
-          kind === 'rules' &&
-          dto.spec !== undefined &&
-          Boolean(existing.sourceIdpRuleId) &&
-          (!isRecord(nextSpec) ||
-            !Array.isArray(nextSpec.rules) ||
-            !nextSpec.rules.some(
-              (r) =>
-                isRecord(r) &&
-                typeof r.id === 'string' &&
-                r.id.startsWith(
-                  `idp-${existing.sourceIdpRuleId!.slice(0, 8).toLowerCase()}-`,
-                ),
-            ));
+        const clearSourceIdpRuleId = shouldClearSourceIdpRuleId(
+          existing.sourceIdpRuleId,
+          nextSpec,
+          kind === 'rules' && dto.spec !== undefined,
+        );
         let updated: RealmPolicyRow | null;
         try {
           updated = await this.updateRow(
@@ -974,6 +968,7 @@ export class PoliciesService
     dto: PromoteToBlockDto,
     actor: Actor,
     includeTaints: boolean,
+    includeIdpProvenance = false,
   ): Promise<{ blocked: BlockedView; policy: PolicyView }> {
     const loaded = await this.findRow(realmId, policyId);
     if (!loaded || loaded.status === 'deleted') {
@@ -1009,9 +1004,17 @@ export class PoliciesService
         );
 
         const { row } = await this.removeUnlocked(realmId, existing, actor);
+        const provenance = includeIdpProvenance
+          ? await resolveIdpProvenance(this.db, [row])
+          : null;
         return {
           blocked,
-          policy: toPolicyView(row, includeTaints),
+          policy: toPolicyView(
+            row,
+            includeTaints,
+            provenance?.get(row.id) ?? [],
+            includeIdpProvenance,
+          ),
         };
       },
     );
@@ -1952,6 +1955,16 @@ export class PoliciesService
             'Policy changed concurrently; please reload and retry.',
           );
         }
+        const nextSourceIdpRuleId =
+          values.sourceIdpRuleId !== undefined
+            ? values.sourceIdpRuleId
+            : shouldClearSourceIdpRuleId(
+                  existing.sourceIdpRuleId,
+                  values.spec,
+                  true,
+                )
+              ? null
+              : existing.sourceIdpRuleId;
         const [updated] = await tx
           .update(realmPolicies)
           .set({
@@ -1962,6 +1975,7 @@ export class PoliciesService
             notAfter: values.notAfter ?? null,
             publishedAt,
             reached: values.reached ?? 0,
+            sourceIdpRuleId: nextSourceIdpRuleId,
             updatedBySubject: values.updatedBySubject,
             updatedByUsername: values.updatedByUsername,
             updatedAt: now,

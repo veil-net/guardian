@@ -214,6 +214,7 @@ export class PoliciesController {
       body,
       actor,
       canWritePolicies(user),
+      canReadIdpProvenance(user),
     );
   }
 }

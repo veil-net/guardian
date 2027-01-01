@@ -42,6 +42,7 @@ import {
   type DataOpKind,
 } from '../data-nodes/data-nodes.dto';
 import { DataNodesService } from '../data-nodes/data-nodes.service';
+import { idpMappingRulePrefix } from '../policies/idp-provenance';
 import { PoliciesService } from '../policies/policies.service';
 import { ControlEventsService } from '../realm-control/control-events.service';
 import { isValidCidr } from '../realm-control/realm-control.dto';
@@ -79,20 +80,6 @@ const MAX_POLICY_OPTIMISTIC_RETRIES = 3;
 type PolicyRulePlan<R> =
   { action: 'noop' } | { action: 'delete' } | { action: 'update'; rules: R[] };
 
-function isAllIdpOwned(
-  sourceIdpRuleId: string | null,
-  mappingId: string,
-  origRules: readonly { id?: unknown }[],
-): boolean {
-  return (
-    sourceIdpRuleId === mappingId ||
-    (origRules.length > 0 &&
-      origRules.every(
-        (r) => typeof r.id === 'string' && r.id.startsWith('idp-'),
-      ))
-  );
-}
-
 /** Pure planner for removing a mapping's prefixed rules from an existing policy. */
 export function planMappingRuleRemoval<R extends { id?: unknown }>(input: {
   origRules: readonly R[];
@@ -109,13 +96,6 @@ export function planMappingRuleRemoval<R extends { id?: unknown }>(input: {
     return { action: 'noop' };
   }
   if (retained.length === 0 && input.defaultDeny) {
-    if (
-      !isAllIdpOwned(input.sourceIdpRuleId, input.mappingId, input.origRules)
-    ) {
-      throw new ConflictException(
-        `Cannot delete mapping: target default-deny ${input.policyLabel} would be left empty.`,
-      );
-    }
     return { action: 'delete' };
   }
   if (retained.length === 0 && input.sourceIdpRuleId === input.mappingId) {
@@ -145,13 +125,6 @@ export function planMappingRuleMerge<R extends { id?: unknown }>(input: {
   }
   const merged = [...retained, ...input.compiledRules];
   if (merged.length === 0 && input.defaultDeny) {
-    if (
-      !isAllIdpOwned(input.sourceIdpRuleId, input.mappingId, input.origRules)
-    ) {
-      throw new ConflictException(
-        `Cannot compile mapping: target default-deny ${input.policyLabel} would be left empty.`,
-      );
-    }
     return { action: 'delete' };
   }
   return { action: 'update', rules: merged };
@@ -1333,7 +1306,7 @@ export class IdpService {
         throw new NotFoundException('Policy mapping not found.');
       }
 
-      const rulePrefix = `idp-${currentMapping.id.slice(0, 8).toLowerCase()}-`;
+      const rulePrefix = idpMappingRulePrefix(currentMapping.id);
       const policyKind = mappingPolicyKind(currentMapping.targetKind);
       await this.withOptimisticPolicyRetry(async () => {
         const [current] = await this.db
@@ -1518,8 +1491,8 @@ export class IdpService {
         mapping.specTemplate,
       );
       const matchedAnchorIds = await this.resolveMappingAnchors(mapping);
-      const baseId = `idp-${mapping.id.slice(0, 8).toLowerCase()}`;
-      const rulePrefix = `${baseId}-`;
+      const rulePrefix = idpMappingRulePrefix(mapping.id);
+      const baseId = rulePrefix.slice(0, -1);
       const now = new Date();
 
       if (mapping.targetKind === 'data-acl') {
