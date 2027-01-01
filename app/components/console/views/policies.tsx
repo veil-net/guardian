@@ -402,7 +402,7 @@ function PoliciesContent() {
 
   const actions =
     tab === "rules" ? (
-      <div className="flex flex-wrap items-center gap-2">
+      <>
         <Button variant="outline" size="sm" onClick={() => setSimRealm(realm.id)}>
           Test access
         </Button>
@@ -412,7 +412,7 @@ function PoliciesContent() {
             New access rule
           </Button>
         )}
-      </div>
+      </>
     ) : canEdit ? (
       <Button size="sm" onClick={() => setDnsRealm({ realmId: realm.id })}>
         <PlusIcon data-icon="inline-start" />

@@ -2780,8 +2780,21 @@ test("S3ExplorerPanel shows empty state for zero physical buckets and avoids 100
   const uploadBtn = page.getByRole("button", { name: /Uploading/ })
   await expect(uploadBtn).toHaveText("Uploading…")
   await expect(uploadBtn).not.toContainText("100%")
+  await expect(uploadBtn).toHaveAttribute("aria-disabled", "true")
+  await expect(uploadBtn.locator("xpath=ancestor::span[@tabindex='0']")).toHaveCount(0)
+  // Dialog closure returns focus to the trigger via pointer modality; cycle focus with keyboard so :focus-visible opens the tooltip.
+  await uploadBtn.focus()
+  await page.keyboard.press("Shift+Tab")
+  await page.keyboard.press("Tab")
+  await expect(uploadBtn).toBeFocused()
+  await expect(page.locator("[data-slot=tooltip-content][data-open]")).toContainText(
+    "Wait for the current upload to finish.",
+  )
   releasePut()
-  await expect(page.getByRole("button", { name: "Upload object" })).toBeVisible()
+  const readyBtn = page.getByRole("button", { name: "Upload object" })
+  await expect(readyBtn).toBeVisible()
+  await expect(readyBtn).toBeFocused()
+  await expect(readyBtn).not.toHaveAttribute("aria-disabled", "true")
 })
 
 test("BFF enforces 2 MiB limit on POST .../complete (Content-Length & chunked) and 100 KB on POST .../uploads", async ({ page }) => {
@@ -5779,4 +5792,56 @@ test("All clusters card shows 1 unknown when a storage node reports unknown live
   const allClustersCard = strip.getByRole("button", { name: /All clusters/ })
   await expect(allClustersCard).toBeVisible()
   await expect(allClustersCard).toContainText("1 unknown")
+})
+
+test("Upload object stays focusable with tooltip when no physical buckets exist", async ({ page }) => {
+  await asRole(page, "admin")
+  await page.route("**/api/guardian/realms/office/data/s3/sessions/*/buckets", async (route) => {
+    if (route.request().method() === "GET") return route.fulfill({ json: [] })
+    return route.continue()
+  })
+  await page.goto("/data/explorer?realm=office")
+  await expect(page.getByText("Connected", { exact: true })).toBeVisible()
+  const uploadBtn = page.getByRole("button", { name: "Upload object" })
+  await expect(uploadBtn).toBeVisible()
+  await expect(uploadBtn).toHaveAttribute("aria-disabled", "true")
+  await expect(uploadBtn.locator("xpath=ancestor::span[@tabindex='0']")).toHaveCount(0)
+  await uploadBtn.focus()
+  await expect(uploadBtn).toBeFocused()
+  await expect(page.locator("[data-slot=tooltip-content][data-open]")).toContainText(
+    "Create or select a bucket first.",
+  )
+})
+
+test("PageHeader mobile action layout keeps equal row-1 buttons and full-width trailing/single actions", async ({ page }) => {
+  await asRole(page, "admin")
+  for (const size of [
+    { width: 390, height: 844 },
+    { width: 600, height: 800 },
+  ]) {
+    await page.setViewportSize(size)
+    await page.goto("/data/buckets?realm=office")
+    const openLink = page.getByRole("link", { name: "Open S3 browser" })
+    const extBtn = page.getByRole("button", { name: "External S3 client" })
+    const regBtn = page.getByRole("button", { name: "Register bucket" })
+    await expect(openLink).toBeVisible()
+    await expect(extBtn).toBeVisible()
+    await expect(regBtn).toBeVisible()
+
+    const b1 = (await openLink.boundingBox())!
+    const b2 = (await extBtn.boundingBox())!
+    const b3 = (await regBtn.boundingBox())!
+    expect(Math.abs(b1.y - b2.y)).toBeLessThanOrEqual(1)
+    expect(Math.abs(b1.width - b2.width)).toBeLessThanOrEqual(1)
+    expect(b3.y).toBeGreaterThan(b1.y + b1.height - 1)
+    expect(Math.abs(b3.x - b1.x)).toBeLessThanOrEqual(1)
+    expect(Math.abs(b3.width - (b2.x + b2.width - b1.x))).toBeLessThanOrEqual(1)
+
+    await page.goto("/data/explorer?realm=office")
+    const explorerExt = page.getByRole("button", { name: "External S3 client" })
+    await expect(explorerExt).toBeVisible()
+    const eBox = (await explorerExt.boundingBox())!
+    const headerRowWidth = await explorerExt.evaluate((el) => el.parentElement!.getBoundingClientRect().width)
+    expect(Math.abs(eBox.width - headerRowWidth)).toBeLessThanOrEqual(1)
+  }
 })

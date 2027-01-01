@@ -58,7 +58,8 @@ const Stuck = React.createContext(false)
  * so a table panel that fits the window (`dataPanel`, `filterRail`) fits under
  * it. Below `md`, once scrolled, its title shrinks (`group-data-stuck/head`)
  * and what sits in `HeaderFold` folds away, the room it took kept below the
- * header so nothing beneath moves; the actions stay, full width. The
+ * header so nothing beneath moves; the actions stay (1 full width, 2 equal
+ * side-by-side when they fit, 3+ wrapped 2-up with trailing full width). The
  * deployment's banners follow it, under it (`BannerSlot`).
  */
 export function StickyHeader({ className, children }: { className?: string; children: React.ReactNode }) {
@@ -196,7 +197,7 @@ export function PageHeader({
           </HeaderFold>
         )}
       </div>
-      {/* On a phone the action takes the width: a big target at the top, where the page starts, and pinned there. */}
+      {/* On a phone the actions stay at the top: 1 full width, 2 equal side-by-side when they fit, 3+ wrapped 2-up with trailing full width. */}
       {children && <div className="ml-auto flex flex-wrap items-center gap-2 max-sm:w-full max-sm:*:flex-1 max-sm:*:basis-2/5">{children}</div>}
       {below && <div className="w-full min-w-0">{below}</div>}
     </StickyHeader>
@@ -207,9 +208,11 @@ export function PageHeader({
  * A natively disabled control the role may use but the state forbids, with the
  * reason in a tooltip on a wrapper that takes focus, since a natively disabled
  * button takes no pointer. With no reason, the tooltip is disabled and the
- * wrapper is removed from tab order so the child stays mounted and keeps focus
- * across transitions. For `focusableWhenDisabled` buttons, use `ReasonTooltip`
- * directly instead (no extra wrapper, single Tab stop).
+ * wrapper is removed from tab order so the `<span>` stays mounted and avoids
+ * remounting the child (it does not preserve focus across
+ * `reason: null <-> "..."` transitions with a natively disabled child). For
+ * focus preservation across transitions, use `ReasonTooltip` with
+ * `focusableWhenDisabled` directly instead (no extra wrapper, single Tab stop).
  */
 export function Blocked({ reason, className, children }: { reason: React.ReactNode; className?: string; children: React.ReactElement }) {
   return (
