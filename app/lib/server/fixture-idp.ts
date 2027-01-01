@@ -7,7 +7,9 @@ import type {
   IdpCompilePreview,
   IdpConnectorView,
   IdpIdentityLinkView,
+  IdpMappingTargetKind,
   IdpPolicyMappingView,
+  IdpPolicyProvenance,
   IdpRealmSettingsView,
   SiemForwarderView,
   UpdateIdpConnectorInput,
@@ -17,6 +19,15 @@ import type {
 import { isValidCidr } from "@/lib/guardian/control"
 import { validateBucketName, validateKeyPrefix } from "@/lib/guardian/data"
 import { isValidHttpsUrlClient } from "@/lib/guardian/idp"
+import { idpMappingPrefixFromRuleId } from "@/lib/guardian/residency"
+
+export type IdpProvenanceResolver = (
+  realmId: string,
+  targetKind: IdpMappingTargetKind,
+  targetKey: string,
+  sourceIdpRuleId: string | null,
+  spec: unknown,
+) => IdpPolicyProvenance[]
 
 export interface FixtureIdpDeps {
   refusal: (status: number, message: string) => Error
@@ -28,6 +39,8 @@ export interface FixtureIdpDeps {
     action: "idp-synced" | "idp-policy-compiled" | "siem-exported",
     details: Record<string, unknown>,
   ) => void
+  onCompileMapping?: (mapping: IdpPolicyMappingView, matchedAnchorIds: string[]) => void
+  onDeleteMapping?: (mapping: IdpPolicyMappingView) => void
 }
 
 const nowIso = () => new Date(FIXTURE_NOW).toISOString()
@@ -101,7 +114,61 @@ export function createFixtureIdp(deps: FixtureIdpDeps) {
       lastCompiledCount: links.length,
       updatedAt: nowIso(),
     },
+    {
+      id: "33333333-3333-4333-8333-333333333334",
+      connectorId: connectors[0].id,
+      realmId: sampleRealmId,
+      groupName: "secops-admins",
+      targetKind: "network-rules",
+      targetKey: "",
+      enabled: true,
+      specTemplate: { action: "allow", dstPrefix: "10.20.0.0/24", proto: 6, portMin: 443, portMax: 443, priority: 120 },
+      lastCompiledAt: nowIso(),
+      lastCompiledCount: links.length,
+      updatedAt: nowIso(),
+    },
   ]
+
+  const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+  const compareStrings = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0)
+
+  const provenanceFor: IdpProvenanceResolver = (realmId, targetKind, targetKey, sourceIdpRuleId, spec) => {
+    const rawExact = typeof sourceIdpRuleId === "string" ? sourceIdpRuleId.trim() : ""
+    const exactId = rawExact && UUID_RE.test(rawExact) ? rawExact.toLowerCase() : null
+    const prefixes = new Set<string>()
+    if (typeof spec === "object" && spec !== null && !Array.isArray(spec)) {
+      const rules = (spec as { rules?: unknown }).rules
+      if (Array.isArray(rules)) {
+        for (const r of rules) {
+          if (typeof r === "object" && r !== null && !Array.isArray(r)) {
+            const p = idpMappingPrefixFromRuleId((r as { id?: unknown }).id as string | undefined)
+            if (p) prefixes.add(p)
+          }
+        }
+      }
+    }
+    if (exactId === null && prefixes.size === 0) return []
+    const byId = new Map<string, IdpPolicyProvenance>()
+    for (const m of mappings) {
+      if (m.realmId !== realmId || m.targetKind !== targetKind || m.targetKey !== targetKey) continue
+      const mIdLower = m.id.toLowerCase()
+      const matched = (exactId !== null && mIdLower === exactId) || prefixes.has(mIdLower.slice(0, 8))
+      if (!matched || byId.has(m.id)) continue
+      const conn = connectors.find((c) => c.id === m.connectorId)
+      if (!conn) continue
+      byId.set(m.id, {
+        mappingId: m.id,
+        groupName: m.groupName,
+        connectorName: conn.name,
+      })
+    }
+    return [...byId.values()].sort(
+      (a, b) =>
+        compareStrings(a.groupName, b.groupName) ||
+        compareStrings(a.connectorName, b.connectorName) ||
+        compareStrings(a.mappingId, b.mappingId),
+    )
+  }
 
   const realmSettings = new Map<string, IdpRealmSettingsView>()
   const forwarders: SiemForwarderView[] = [
@@ -338,7 +405,10 @@ export function createFixtureIdp(deps: FixtureIdpDeps) {
           if (links[i].connectorId === id) links.splice(i, 1)
         }
         for (let i = mappings.length - 1; i >= 0; i--) {
-          if (mappings[i].connectorId === id) mappings.splice(i, 1)
+          if (mappings[i].connectorId === id) {
+            const [removed] = mappings.splice(i, 1)
+            deps.onDeleteMapping?.(removed)
+          }
         }
         return { id, deleted: true }
       }
@@ -360,7 +430,15 @@ export function createFixtureIdp(deps: FixtureIdpDeps) {
     }
 
     if (sub === "links") {
-      if (method === "GET" && !id) return links
+      if (method === "GET" && !id) {
+        const connectorId = query.get("connectorId")?.trim() || ""
+        const realmId = query.get("realmId")?.trim() || ""
+        return links.filter(
+          (l) =>
+            (!connectorId || l.connectorId === connectorId) &&
+            (!realmId || l.realmId === realmId),
+        )
+      }
       if (method === "POST" && !id) {
         requireWrite()
         const input = (body ?? {}) as UpsertIdpIdentityLinkInput
@@ -410,7 +488,15 @@ export function createFixtureIdp(deps: FixtureIdpDeps) {
     }
 
     if (sub === "mappings") {
-      if (method === "GET" && !id) return mappings
+      if (method === "GET" && !id) {
+        const connectorId = query.get("connectorId")?.trim() || ""
+        const realmId = query.get("realmId")?.trim() || ""
+        return mappings.filter(
+          (m) =>
+            (!connectorId || m.connectorId === connectorId) &&
+            (!realmId || m.realmId === realmId),
+        )
+      }
       if (method === "POST" && !id) {
         requireWrite()
         const input = (body ?? {}) as CreateIdpPolicyMappingInput
@@ -470,7 +556,8 @@ export function createFixtureIdp(deps: FixtureIdpDeps) {
       }
       if (method === "DELETE" && !action) {
         requireWrite()
-        mappings.splice(idx, 1)
+        const [removed] = mappings.splice(idx, 1)
+        deps.onDeleteMapping?.(removed)
         return { id, deleted: true }
       }
       if (method === "POST" && action === "compile") {
@@ -496,6 +583,7 @@ export function createFixtureIdp(deps: FixtureIdpDeps) {
         ].sort()
         if (!dryRun) {
           mappings[idx] = { ...m, lastCompiledAt: nowIso(), lastCompiledCount: matchedAnchorIds.length, updatedAt: nowIso() }
+          deps.onCompileMapping?.(mappings[idx], matchedAnchorIds)
           deps.recordEvent(m.realmId, null, "idp-policy-compiled", {
             mappingId: m.id,
             targetKind: m.targetKind,
@@ -679,5 +767,5 @@ export function createFixtureIdp(deps: FixtureIdpDeps) {
     throw deps.refusal(404, `No IdP fixture for ${method} /${parts.join("/")}.`)
   }
 
-  return { handle }
+  return { handle, provenanceFor }
 }

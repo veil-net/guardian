@@ -26,10 +26,17 @@ export interface S3UploadProgress {
   totalParts: number
 }
 
+export interface S3ListObjectsOptions {
+  maxKeys?: number
+  continuationToken?: string
+}
+
 export const dataS3Keys = {
   buckets: (realmId: string, sessionId: string) => ["data-s3", realmId, sessionId, "buckets"] as const,
-  objects: (realmId: string, sessionId: string, bucket: string, prefix: string) =>
-    ["data-s3", realmId, sessionId, "objects", bucket, prefix] as const,
+  objects: (realmId: string, sessionId: string, bucket: string, prefix: string, opts?: S3ListObjectsOptions) =>
+    opts && (opts.maxKeys !== undefined || opts.continuationToken)
+      ? (["data-s3", realmId, sessionId, "objects", bucket, prefix, { maxKeys: opts.maxKeys, continuationToken: opts.continuationToken }] as const)
+      : (["data-s3", realmId, sessionId, "objects", bucket, prefix] as const),
   head: (realmId: string, sessionId: string, bucket: string, key: string) =>
     ["data-s3", realmId, sessionId, "head", bucket, key] as const,
 }
@@ -45,6 +52,25 @@ export function closeS3SessionKeepalive(realmId: string, sessionId: string): voi
     method: "DELETE",
     keepalive: true,
   }).catch(() => undefined)
+}
+
+export function useSaveNodeS3Credentials(realmId: string, nodeId: string) {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: async (input: { accessKeyId: string; secretAccessKey: string }) =>
+      read<ApiDataS3CredentialsView>(
+        await fetch(`${realmBase(realmId)}/nodes/${enc(nodeId)}/s3-credentials`, {
+          method: "PUT",
+          ...jsonBody(input),
+        })
+      ),
+    // Request variables carry secretAccessKey; never retain in mutation cache.
+    gcTime: 0,
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: dataKeys.root })
+      void qc.invalidateQueries({ queryKey: nodeKeys.nodes(realmId) })
+    },
+  })
 }
 
 export function useClearNodeS3Credentials(realmId: string, nodeId: string) {
@@ -131,25 +157,53 @@ export function useCreateS3Bucket(realmId: string) {
   })
 }
 
+export function useDeleteS3Bucket(realmId: string) {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: async (input: { sessionId: string; name: string }) =>
+      read<{ name: string; deleted: true }>(
+        await fetch(`${realmBase(realmId)}/s3/sessions/${enc(input.sessionId)}/buckets/${enc(input.name)}`, {
+          method: "DELETE",
+          headers: { Accept: "application/json" },
+        })
+      ),
+    onSuccess: () => {
+      void invalidateRealmS3Buckets(qc, realmId)
+    },
+  })
+}
+
+export async function fetchS3ObjectsPage(
+  realmId: string,
+  sessionId: string | null,
+  bucket: string,
+  prefix: string,
+  opts?: S3ListObjectsOptions,
+  fetchImpl: typeof fetch = fetch
+): Promise<ApiDataS3ObjectList> {
+  const qs = new URLSearchParams()
+  if (prefix) qs.set("prefix", prefix)
+  qs.set("delimiter", "/")
+  if (opts?.maxKeys !== undefined) qs.set("maxKeys", String(opts.maxKeys))
+  if (opts?.continuationToken) qs.set("continuationToken", opts.continuationToken)
+  return read<ApiDataS3ObjectList>(
+    await fetchImpl(
+      `${realmBase(realmId)}/s3/sessions/${enc(sessionId ?? "")}/buckets/${enc(bucket)}/objects?${qs.toString()}`,
+      { headers: { Accept: "application/json" } }
+    )
+  )
+}
+
 export function useS3Objects(
   realmId: string,
   sessionId: string | null,
   bucket: string,
-  prefix: string
+  prefix: string,
+  opts?: S3ListObjectsOptions
 ) {
   return useQuery({
-    queryKey: dataS3Keys.objects(realmId, sessionId ?? "", bucket, prefix),
-    queryFn: async () => {
-      const qs = new URLSearchParams()
-      if (prefix) qs.set("prefix", prefix)
-      qs.set("delimiter", "/")
-      return read<ApiDataS3ObjectList>(
-        await fetch(
-          `${realmBase(realmId)}/s3/sessions/${enc(sessionId ?? "")}/buckets/${enc(bucket)}/objects?${qs.toString()}`,
-          { headers: { Accept: "application/json" } }
-        )
-      )
-    },
+    queryKey: dataS3Keys.objects(realmId, sessionId ?? "", bucket, prefix, opts),
+    queryFn: () => fetchS3ObjectsPage(realmId, sessionId, bucket, prefix, opts),
     enabled: Boolean(realmId && sessionId && bucket),
     retry: retryUnlessAnswered,
   })
@@ -184,6 +238,26 @@ export interface UploadS3ObjectInput {
   onProgress?: (progress: S3UploadProgress) => void
   partSizeBytes?: number
   multipartThresholdBytes?: number
+  userMeta?: Record<string, string>
+}
+
+const S3_META_KEY_RE = /^[a-z0-9._-]+$/i
+const CONTROL_CHAR_RE = /[\x00-\x1f\x7f]/
+
+function buildS3MetaHeaders(userMeta?: Record<string, string>): Record<string, string> {
+  if (!userMeta) return {}
+  const headers: Record<string, string> = {}
+  for (const [rawKey, rawValue] of Object.entries(userMeta)) {
+    const key = rawKey.trim()
+    if (!key || !S3_META_KEY_RE.test(key)) {
+      throw new ApiError(400, `Invalid metadata key "${rawKey}". Use letters, digits, dots, underscores, or hyphens.`)
+    }
+    if (CONTROL_CHAR_RE.test(key) || CONTROL_CHAR_RE.test(rawValue)) {
+      throw new ApiError(400, `Metadata "${key}" must not contain control characters.`)
+    }
+    headers[`x-amz-meta-${key.toLowerCase()}`] = rawValue
+  }
+  return headers
 }
 
 /**
@@ -199,6 +273,7 @@ export async function uploadS3Object(
   input: UploadS3ObjectInput,
   fetchImpl: typeof fetch = fetch
 ): Promise<{ bucket: string; key: string; etag: string | null }> {
+  const metaHeaders = buildS3MetaHeaders(input.userMeta)
   const sid = enc(sessionId ?? "")
   const bkt = enc(bucket)
   const qs = new URLSearchParams({ key: input.key })
@@ -214,6 +289,7 @@ export async function uploadS3Object(
         headers: {
           Accept: "application/json",
           "content-type": contentType,
+          ...metaHeaders,
         },
         body: input.file,
         signal: input.signal,
@@ -224,10 +300,15 @@ export async function uploadS3Object(
   }
 
   const totalParts = Math.ceil(input.file.size / partSize)
+  const initBody = jsonBody({ contentType })
   const init = await read<{ bucket: string; key: string; uploadId: string }>(
     await fetchImpl(`${realmBase(realmId)}/s3/sessions/${sid}/buckets/${bkt}/uploads?${qs.toString()}`, {
       method: "POST",
-      ...jsonBody({ contentType }),
+      ...initBody,
+      headers: {
+        ...initBody.headers,
+        ...metaHeaders,
+      },
       signal: input.signal,
     })
   )

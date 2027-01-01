@@ -37,6 +37,7 @@ const OFFICE = "10.4.0.12"
  */
 export interface FixtureCaller {
   role?: string
+  headers?: Record<string, string>
 }
 
 /** The outside auditor's Keycloak id: a member of the open audit, and of nothing else. */

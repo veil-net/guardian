@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto"
 import { expect, test } from "@playwright/test"
 
 import type { ApiAgentAccountChange, ApiServiceAccount, ApiSignIn } from "@/lib/guardian/api-types"
+import { SCOPED_MANAGER_SESSION } from "@/lib/guardian/fixtures"
 import { FIXTURE_NOW } from "@/lib/guardian/format"
 import { fixtureBackendFor } from "@/lib/server/fixture-backend"
 import { fixturePage } from "@/lib/server/fixture-paging"
@@ -1612,4 +1613,225 @@ test("fixture storage hints, S3 sessions, and data audit CSV match API parity", 
   expect(csvAns.status).toBe(200)
   expect(csvAns.headers?.["Content-Disposition"]).toMatch(/data-audit-start-to-\d{4}-\d{2}-\d{2}\.csv/)
   expect(csvAns.body).toContain(targetId)
+})
+
+test("Commit 3 fixture parity: audit.csv for scoped-manager, strict S3 RBAC, node metrics & redaction, IdP provenance & filters, S3 pagination & x-amz-meta", () => {
+  const call = fixtureBackendFor(`c3-${randomUUID()}`)
+  const api = (
+    method: string,
+    path: string,
+    body?: unknown,
+    caller: Caller & { headers?: Record<string, string> } = ADMIN,
+    query = ""
+  ) =>
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    call(method, path, new URLSearchParams(query), body, caller) as {
+      status: number
+      body: any
+      headers?: Record<string, string>
+    }
+
+  // 1. scoped-manager gets 200 on GET /data/audit.csv (scoped to lab)
+  const scopedCsv = api("GET", "/data/audit.csv", undefined, SCOPED)
+  expect(scopedCsv.status).toBe(200)
+  expect(scopedCsv.headers?.["Content-Type"]).toContain("text/csv")
+  expect(scopedCsv.body).toContain("lab-scratch")
+  expect(scopedCsv.body).not.toContain("classified-intel")
+
+  // 2. Human auditor and read-only scoped-manager stay refused 403 on S3 sessions
+  expect(api("POST", "/realms/office/data/s3/sessions", { nodeId: "n-ws-ops-01" }, { role: "auditor" }).status).toBe(403)
+  expect(
+    api("POST", "/realms/office/members", { subject: SCOPED_MANAGER_SESSION.subject, access: "viewer" }, ADMIN).status
+  ).toBe(201)
+  expect(api("POST", "/realms/office/data/s3/sessions", { nodeId: "n-ws-ops-01" }, SCOPED).status).toBe(403)
+
+  // 3. Cluster health exposes Commit 1 per-node metrics, liveness, and redacted compartments
+  const adminCluster = api("GET", "/data/cluster", undefined, ADMIN)
+  expect(adminCluster.status).toBe(200)
+  const adminNodes = adminCluster.body.nodes as Array<Record<string, unknown>>
+  expect(adminNodes.length).toBeGreaterThanOrEqual(3)
+  const ws01 = adminNodes.find((n) => n.name === "ws-ops-01")!
+  expect(typeof ws01.online).toBe("boolean")
+  expect(ws01.lastSeen).toBeTruthy()
+  expect(ws01.compartmentsRedacted).toBe(false)
+  expect(Array.isArray(ws01.compartments)).toBe(true)
+  expect(typeof ws01.storedBytes).toBe("number")
+  expect(typeof ws01.availableBytes).toBe("number")
+  expect(typeof ws01.maxBytes).toBe("number")
+  expect(typeof ws01.diskFreeBytes).toBe("number")
+  expect(typeof ws01.diskTotalBytes).toBe("number")
+  expect(typeof ws01.objects).toBe("number")
+  expect(typeof ws01.shards).toBe("number")
+  expect(typeof ws01.buckets).toBe("number")
+  expect(typeof ws01.activeStreams).toBe("number")
+
+  const auditorCluster = api("GET", "/data/cluster", undefined, { role: "auditor" })
+  expect(auditorCluster.status).toBe(200)
+  for (const n of auditorCluster.body.nodes as Array<{ compartments: string[]; compartmentsRedacted: boolean }>) {
+    expect(n.compartments).toEqual([])
+    expect(n.compartmentsRedacted).toBe(true)
+  }
+
+  // scoped-manager is viewer on office -> office nodes redacted
+  const scopedCluster = api("GET", "/data/cluster", undefined, SCOPED)
+  expect(scopedCluster.status).toBe(200)
+  const scopedWs01 = (scopedCluster.body.nodes as Array<Record<string, unknown>>).find((n) => n.name === "ws-ops-01")!
+  expect(scopedWs01.compartments).toEqual([])
+  expect(scopedWs01.compartmentsRedacted).toBe(true)
+
+  // 4. IdP links & mappings filter by connectorId / realmId
+  const allMappings = api("GET", "/idp/mappings", undefined, ADMIN)
+  expect(allMappings.status).toBe(200)
+  const seeded = allMappings.body as Array<{ id: string; connectorId: string; realmId: string; targetKind: string; groupName: string }>
+  expect(seeded.some((m) => m.targetKind === "data-acl" && m.groupName === "finance-readers")).toBe(true)
+  expect(seeded.some((m) => m.targetKind === "network-rules")).toBe(true)
+  const sampleRealm = seeded[0].realmId
+  const sampleConnector = seeded[0].connectorId
+
+  expect(api("GET", "/idp/links", undefined, ADMIN, `connectorId=${sampleConnector}&realmId=${sampleRealm}`).body.length).toBeGreaterThan(0)
+  expect(api("GET", "/idp/links", undefined, ADMIN, "realmId=nonexistent-realm").body).toEqual([])
+  expect(api("GET", "/idp/mappings", undefined, ADMIN, `connectorId=${sampleConnector}&realmId=${sampleRealm}`).body.length).toBeGreaterThanOrEqual(2)
+  expect(api("GET", "/idp/mappings", undefined, ADMIN, "connectorId=00000000-0000-4000-8000-000000000099").body).toEqual([])
+
+  // 5. IdP provenance on data ACLs & network policies (including live compile/delete)
+  const officePolicies = api("GET", "/realms/office/policies", undefined, ADMIN)
+  expect(officePolicies.status).toBe(200)
+  const officeRules = (officePolicies.body as Array<{ kind: string; sourceIdpRuleId: string | null; idpProvenance: Array<{ mappingId: string; groupName: string; connectorName: string }> }>).find(
+    (p) => p.kind === "rules"
+  )!
+  expect(officeRules).toBeDefined()
+  expect(Array.isArray(officeRules.idpProvenance)).toBe(true)
+  expect(officeRules.sourceIdpRuleId === null || typeof officeRules.sourceIdpRuleId === "string").toBe(true)
+
+  const netMapping = seeded.find((m) => m.targetKind === "network-rules")!
+  expect(api("POST", `/idp/mappings/${netMapping.id}/compile`, {}, ADMIN).status).toBe(200)
+  const afterCompileNet = api("GET", `/realms/${netMapping.realmId}/policies`, undefined, ADMIN).body as Array<{
+    kind: string
+    sourceIdpRuleId: string | null
+    idpProvenance: Array<{ mappingId: string; groupName: string; connectorName: string }>
+  }>
+  const netRules = afterCompileNet.find((p) => p.kind === "rules")
+  expect(netRules).toBeDefined()
+  expect(netRules!.sourceIdpRuleId).toBe(netMapping.id)
+  expect(netRules!.idpProvenance).toEqual([
+    { mappingId: netMapping.id, groupName: "secops-admins", connectorName: "contoso-entra" },
+  ])
+  expect(api("DELETE", `/idp/mappings/${netMapping.id}`, undefined, ADMIN).status).toBe(200)
+  const afterDelNet = api("GET", `/realms/${netMapping.realmId}/policies`, undefined, ADMIN).body as Array<{
+    kind: string
+    idpProvenance: unknown[]
+  }>
+  const afterDelRules = afterDelNet.find((p) => p.kind === "rules")
+  expect(afterDelRules ? afterDelRules.idpProvenance : []).toEqual([])
+
+  const acls = api("GET", "/realms/office/data/acls", undefined, ADMIN)
+  expect(acls.status).toBe(200)
+  for (const a of acls.body as Array<{ sourceIdpRuleId: string | null; idpProvenance: unknown[] }>) {
+    expect(a.sourceIdpRuleId === null || typeof a.sourceIdpRuleId === "string").toBe(true)
+    expect(Array.isArray(a.idpProvenance)).toBe(true)
+  }
+
+  // Compile seeded data-acl mapping -> finance-ledger ACL shows provenance, delete mapping -> provenance cleared
+  const finMapping = seeded.find((m) => m.targetKind === "data-acl" && m.groupName === "finance-readers")!
+  expect(api("POST", `/idp/mappings/${finMapping.id}/compile`, {}, ADMIN).status).toBe(200)
+  const afterCompileAcls = api("GET", `/realms/${finMapping.realmId}/data/acls`, undefined, ADMIN).body as Array<{
+    bucket: string
+    sourceIdpRuleId: string | null
+    idpProvenance: Array<{ mappingId: string; groupName: string; connectorName: string }>
+  }>
+  const ledgerAcl = afterCompileAcls.find((a) => a.bucket === "finance-ledger")
+  expect(ledgerAcl).toBeDefined()
+  expect(ledgerAcl!.sourceIdpRuleId).toBe(finMapping.id)
+  expect(ledgerAcl!.idpProvenance).toEqual([
+    { mappingId: finMapping.id, groupName: "finance-readers", connectorName: "contoso-entra" },
+  ])
+  expect(api("DELETE", `/idp/mappings/${finMapping.id}`, undefined, ADMIN).status).toBe(200)
+  const afterDelAcls = api("GET", `/realms/${finMapping.realmId}/data/acls`, undefined, ADMIN).body as Array<{
+    bucket: string
+    idpProvenance: unknown[]
+  }>
+  const afterDelLedger = afterDelAcls.find((a) => a.bucket === "finance-ledger")
+  expect(afterDelLedger ? afterDelLedger.idpProvenance : []).toEqual([])
+
+  // 6. S3 listObjects pagination, DELETE bucket 409/200, and x-amz-meta-* round-trip (single + multipart)
+  const sess = api("POST", "/realms/office/data/s3/sessions", { nodeId: "n-ws-ops-01" }, ADMIN)
+  expect(sess.status).toBe(201)
+  const sid = sess.body.sessionId as string
+
+  const page1 = api("GET", `/realms/office/data/s3/sessions/${sid}/buckets/classified-intel/objects`, undefined, ADMIN, "delimiter=&maxKeys=2")
+  expect(page1.status).toBe(200)
+  expect(page1.body.maxKeys).toBe(2)
+  expect(page1.body.contents.length).toBe(2)
+  expect(page1.body.isTruncated).toBe(true)
+  expect(typeof page1.body.nextContinuationToken).toBe("string")
+
+  const page2 = api(
+    "GET",
+    `/realms/office/data/s3/sessions/${sid}/buckets/classified-intel/objects`,
+    undefined,
+    ADMIN,
+    `delimiter=&maxKeys=2&continuationToken=${encodeURIComponent(page1.body.nextContinuationToken)}`
+  )
+  expect(page2.status).toBe(200)
+  expect(page2.body.contents.length).toBeGreaterThan(0)
+  expect(page2.body.contents[0].key).not.toBe(page1.body.contents[0].key)
+
+  // Non-empty bucket delete -> 409
+  expect(api("DELETE", `/realms/office/data/s3/sessions/${sid}/buckets/classified-intel`, undefined, ADMIN).status).toBe(409)
+
+  // x-amz-meta-* single PUT round-trip
+  expect(
+    api(
+      "PUT",
+      `/realms/office/data/s3/sessions/${sid}/buckets/classified-intel/object`,
+      { size: 5, contentType: "text/plain" },
+      { ...ADMIN, headers: { "x-amz-meta-owner": "secops", "X-Amz-Meta-Tier": "gold" } },
+      "key=meta-single.txt"
+    ).status
+  ).toBe(200)
+  const headSingle = api(
+    "GET",
+    `/realms/office/data/s3/sessions/${sid}/buckets/classified-intel/object/head`,
+    undefined,
+    ADMIN,
+    "key=meta-single.txt"
+  )
+  expect(headSingle.status).toBe(200)
+  expect(headSingle.body.userMeta).toEqual({ owner: "secops", tier: "gold" })
+
+  // x-amz-meta-* multipart round-trip
+  const mp = api(
+    "POST",
+    `/realms/office/data/s3/sessions/${sid}/buckets/classified-intel/uploads`,
+    { contentType: "application/octet-stream" },
+    { ...ADMIN, headers: { "x-amz-meta-source": "mp-test" } },
+    "key=meta-mp.bin"
+  )
+  expect(mp.status).toBe(201)
+  const p1 = api(
+    "PUT",
+    `/realms/office/data/s3/sessions/${sid}/buckets/classified-intel/uploads/${mp.body.uploadId}/parts/1`,
+    { size: 12 },
+    ADMIN,
+    "key=meta-mp.bin"
+  )
+  expect(p1.status).toBe(200)
+  expect(
+    api(
+      "POST",
+      `/realms/office/data/s3/sessions/${sid}/buckets/classified-intel/uploads/${mp.body.uploadId}/complete`,
+      { parts: [p1.body] },
+      ADMIN,
+      "key=meta-mp.bin"
+    ).status
+  ).toBe(200)
+  const headMp = api(
+    "GET",
+    `/realms/office/data/s3/sessions/${sid}/buckets/classified-intel/object/head`,
+    undefined,
+    ADMIN,
+    "key=meta-mp.bin"
+  )
+  expect(headMp.status).toBe(200)
+  expect(headMp.body.userMeta).toEqual({ source: "mp-test" })
 })

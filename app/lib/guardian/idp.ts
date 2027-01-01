@@ -14,6 +14,31 @@ export type IdpPostureState = "unknown" | "compliant" | "non_compliant"
 export type IdpMappingTargetKind = "network-rules" | "data-acl"
 export type SiemForwarderKind = "webhook" | "sentinel" | "splunk"
 
+export interface IdpPolicyProvenance {
+  mappingId: string
+  groupName: string
+  connectorName: string
+}
+
+export interface IdpListFilters {
+  connectorId?: string
+  realmId?: string
+}
+
+export interface UpdateIdpPolicyMappingInput {
+  enabled?: boolean
+  specTemplate?: Record<string, unknown>
+}
+
+export interface UpdateSiemForwarderInput {
+  name?: string
+  enabled?: boolean
+  endpointUrl?: string
+  authToken?: string | null
+  enrichIdentity?: boolean
+  eventTypes?: string[]
+}
+
 export interface IdpStatusView {
   enabled: boolean
   connectorCount: number

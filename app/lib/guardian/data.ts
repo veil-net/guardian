@@ -3,6 +3,7 @@
  * wrappers for the Anchor v2 Data plane (`/data/*` and `/realms/:id/data/*`).
  */
 import type { ApiPolicyStatus } from "@/lib/guardian/api-types"
+import type { IdpPolicyProvenance } from "@/lib/guardian/idp"
 
 export const MAX_DATA_BUCKET_LEN = 63
 export const MAX_DATA_KEY_BYTES = 1024
@@ -89,6 +90,8 @@ export interface ApiDataAcl {
   status: ApiPolicyStatus
   spec: ApiDataAclSpec
   taintsRedacted: boolean
+  sourceIdpRuleId: string | null
+  idpProvenance: IdpPolicyProvenance[]
   notAfter: string | null
   reached: number
   publishedAt: string | null
@@ -144,6 +147,19 @@ export interface ApiDataClusterNode {
   hasSavedS3Credentials?: boolean
   dataS3AccessKeyId?: string | null
   status: string
+  online: boolean | null
+  lastSeen: string | null
+  compartments: string[]
+  compartmentsRedacted: boolean
+  storedBytes: number | null
+  availableBytes: number | null
+  maxBytes: number | null
+  diskFreeBytes: number | null
+  diskTotalBytes: number | null
+  objects: number | null
+  shards: number | null
+  buckets: number | null
+  activeStreams: number | null
 }
 
 export interface ApiDataClusterHealth {

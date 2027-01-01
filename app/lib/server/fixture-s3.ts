@@ -19,6 +19,28 @@ import { FIXTURE_NOW } from "@/lib/guardian/format"
 
 const UPLOAD_ID_RE = /^[\x21-\x2e\x30-\x7e]{1,256}$/
 const MAX_MULTIPART_PARTS = 10_000
+const META_KEY_RE = /^[a-z0-9._-]+$/i
+const CONTROL_CHAR_RE = /[\x00-\x1f\x7f]/
+
+function normalizeUserMeta(
+  refusal: (status: number, message: string) => Error,
+  raw?: Record<string, string>
+): Record<string, string> {
+  if (!raw) return {}
+  const out: Record<string, string> = {}
+  for (const [k, v] of Object.entries(raw)) {
+    const lower = k.toLowerCase()
+    const key = lower.startsWith("x-amz-meta-") ? lower.slice("x-amz-meta-".length) : lower
+    if (!key || !META_KEY_RE.test(key)) {
+      throw refusal(400, `Invalid user metadata key "${k}".`)
+    }
+    if (CONTROL_CHAR_RE.test(key) || CONTROL_CHAR_RE.test(v)) {
+      throw refusal(400, `User metadata "${key}" must not contain control characters.`)
+    }
+    out[key] = v
+  }
+  return out
+}
 
 function assertValidObjectTarget(
   refusal: (status: number, message: string) => Error,
@@ -65,6 +87,7 @@ export function createFixtureS3(deps: {
       bucket: string
       key: string
       contentType: string
+      userMeta: Record<string, string>
       parts: Map<number, { size: number; etag: string }>
     }
   >()
@@ -263,10 +286,32 @@ export function createFixtureS3(deps: {
       ensurePhysical(node.name).delete(name)
       return { name, deleted: true }
     },
-    listObjects(realmId: string, sessionId: string, bucket: string, prefix = "", delimiter = "/"): ApiDataS3ObjectList {
+    listObjects(
+      realmId: string,
+      sessionId: string,
+      bucket: string,
+      prefix = "",
+      delimiter = "/",
+      opts?: { maxKeys?: number | string | null; continuationToken?: string | null }
+    ): ApiDataS3ObjectList {
       const bErr = validateBucketName(bucket)
       if (bErr) throw deps.refusal(400, bErr)
       sessionOf(realmId, sessionId)
+      let maxKeys = 1000
+      if (opts?.maxKeys !== undefined && opts.maxKeys !== null && opts.maxKeys !== "") {
+        const parsed = Number(opts.maxKeys)
+        if (!Number.isInteger(parsed) || parsed < 1 || parsed > 1000) {
+          throw deps.refusal(400, "maxKeys must be an integer between 1 and 1000.")
+        }
+        maxKeys = parsed
+      }
+      let offset = 0
+      if (opts?.continuationToken !== undefined && opts.continuationToken !== null && opts.continuationToken !== "") {
+        if (!/^\d+$/.test(String(opts.continuationToken))) {
+          throw deps.refusal(400, "Invalid continuationToken.")
+        }
+        offset = Number.parseInt(String(opts.continuationToken), 10)
+      }
       const prefixSet = new Set<string>()
       const items: ApiDataS3ObjectItem[] = []
       for (const o of objects) {
@@ -285,16 +330,24 @@ export function createFixtureS3(deps: {
           })
         }
       }
-      const commonPrefixes = [...prefixSet].sort()
-      const contents = items.sort((a, b) => a.key.localeCompare(b.key))
+      const allPrefixes = [...prefixSet].sort()
+      const allContents = items.sort((a, b) => a.key.localeCompare(b.key))
+      const combined: Array<{ kind: "prefix"; value: string } | { kind: "object"; value: ApiDataS3ObjectItem }> = [
+        ...allPrefixes.map((value) => ({ kind: "prefix" as const, value })),
+        ...allContents.map((value) => ({ kind: "object" as const, value })),
+      ]
+      const page = combined.slice(offset, offset + maxKeys)
+      const commonPrefixes = page.filter((e): e is { kind: "prefix"; value: string } => e.kind === "prefix").map((e) => e.value)
+      const contents = page.filter((e): e is { kind: "object"; value: ApiDataS3ObjectItem } => e.kind === "object").map((e) => e.value)
+      const isTruncated = offset + maxKeys < combined.length
       return {
         name: bucket,
         prefix,
         delimiter: delimiter || null,
         keyCount: contents.length + commonPrefixes.length,
-        maxKeys: 1000,
-        isTruncated: false,
-        nextContinuationToken: null,
+        maxKeys,
+        isTruncated,
+        nextContinuationToken: isTruncated ? String(offset + maxKeys) : null,
         contents,
         commonPrefixes,
       }
@@ -314,9 +367,18 @@ export function createFixtureS3(deps: {
         userMeta: { ...o.userMeta },
       }
     },
-    putObject(realmId: string, sessionId: string, bucket: string, key: string, size: number, contentType: string): { bucket: string; key: string; etag: string | null } {
+    putObject(
+      realmId: string,
+      sessionId: string,
+      bucket: string,
+      key: string,
+      size: number,
+      contentType: string,
+      userMeta?: Record<string, string>
+    ): { bucket: string; key: string; etag: string | null } {
       assertValidObjectTarget(deps.refusal, bucket, key)
       sessionOf(realmId, sessionId)
+      const normalizedMeta = normalizeUserMeta(deps.refusal, userMeta)
       const existing = objects.findIndex((x) => x.bucket === bucket && x.key === key)
       const made: StoredObject = {
         bucket,
@@ -325,7 +387,7 @@ export function createFixtureS3(deps: {
         contentType: contentType || "application/octet-stream",
         etag: `${FIXTURE_NOW.toString(16)}abcd1234ef`,
         lastModified: iso(FIXTURE_NOW),
-        userMeta: {},
+        userMeta: normalizedMeta,
       }
       if (existing >= 0) objects[existing] = made
       else objects.push(made)
@@ -343,10 +405,12 @@ export function createFixtureS3(deps: {
       sessionId: string,
       bucket: string,
       key: string,
-      contentType: string
+      contentType: string,
+      userMeta?: Record<string, string>
     ): { bucket: string; key: string; uploadId: string } {
       assertValidObjectTarget(deps.refusal, bucket, key)
       sessionOf(realmId, sessionId)
+      const normalizedMeta = normalizeUserMeta(deps.refusal, userMeta)
       const trimmedCt = (contentType || "application/octet-stream").trim()
       if (Buffer.byteLength(trimmedCt, "utf8") > 256 || /[\x00-\x1f\x7f]/.test(trimmedCt)) {
         throw deps.refusal(400, "Invalid Content-Type header.")
@@ -358,6 +422,7 @@ export function createFixtureS3(deps: {
         bucket,
         key,
         contentType: trimmedCt || "application/octet-stream",
+        userMeta: normalizedMeta,
         parts: new Map(),
       })
       return { bucket, key, uploadId }
@@ -443,7 +508,7 @@ export function createFixtureS3(deps: {
         contentType: upload.contentType,
         etag: `"${FIXTURE_NOW.toString(16)}mp-${parts.length}"`,
         lastModified: iso(FIXTURE_NOW),
-        userMeta: {},
+        userMeta: { ...upload.userMeta },
       }
       if (existing >= 0) objects[existing] = made
       else objects.push(made)

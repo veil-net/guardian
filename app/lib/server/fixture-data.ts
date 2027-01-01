@@ -23,6 +23,7 @@ import {
   type ApiDataSimulationResult,
 } from "@/lib/guardian/data"
 import { DAY, FIXTURE_NOW } from "@/lib/guardian/format"
+import type { IdpPolicyMappingView, IdpPolicyProvenance } from "@/lib/guardian/idp"
 import { fixturePage } from "@/lib/server/fixture-paging"
 import { isRecord } from "@/lib/server/fixture-refusal"
 
@@ -47,6 +48,7 @@ interface StoredAcl {
   name: string
   status: "active" | "expired" | "deleted"
   spec: ApiDataAclSpec
+  sourceIdpRuleId: string | null
   notAfter: string | null
   reached: number
   publishedAt: string | null
@@ -69,7 +71,17 @@ interface StoredFreeze {
   updatedAt: string
 }
 
-function redactAcl(row: StoredAcl, includeTaints: boolean): ApiDataAcl {
+function redactAcl(
+  row: StoredAcl,
+  includeTaints: boolean,
+  resolveProvenance?: (
+    realmId: string,
+    targetKind: "network-rules" | "data-acl",
+    targetKey: string,
+    sourceIdpRuleId: string | null,
+    spec: unknown
+  ) => IdpPolicyProvenance[]
+): ApiDataAcl {
   const hasTaints =
     row.spec.residencyTaints.length > 0 ||
     row.spec.rules.some((r) => r.peerKind === "taint")
@@ -83,6 +95,9 @@ function redactAcl(row: StoredAcl, includeTaints: boolean): ApiDataAcl {
         ),
       }
     : row.spec
+  const idpProvenance = resolveProvenance
+    ? resolveProvenance(row.realmId, "data-acl", row.bucket, row.sourceIdpRuleId, row.spec)
+    : []
   return {
     id: row.id,
     realmId: row.realmId,
@@ -91,6 +106,8 @@ function redactAcl(row: StoredAcl, includeTaints: boolean): ApiDataAcl {
     status: row.status,
     spec,
     taintsRedacted: redact,
+    sourceIdpRuleId: row.sourceIdpRuleId,
+    idpProvenance,
     notAfter: row.notAfter,
     reached: row.reached,
     publishedAt: row.publishedAt,
@@ -400,6 +417,14 @@ export function createFixtureData(deps: {
   nodes: () => ApiNode[]
   realmAnchorId: (realmId: string) => string
   realmAnchorIds: () => string[]
+  compartmentsOf?: (nodeId: string) => { commissioned: string[]; moved: { taints: string[] } | null }
+  resolveProvenance?: (
+    realmId: string,
+    targetKind: "network-rules" | "data-acl",
+    targetKey: string,
+    sourceIdpRuleId: string | null,
+    spec: unknown
+  ) => IdpPolicyProvenance[]
   recordEvent: (
     realmId: string,
     nodeId: string | null,
@@ -532,6 +557,7 @@ export function createFixtureData(deps: {
         opsPerSec: 500,
         maxConcurrentStreams: 64,
       },
+      sourceIdpRuleId: null,
       notAfter: null,
       reached: 2,
       publishedAt: iso(seedAt - 2 * DAY),
@@ -566,6 +592,7 @@ export function createFixtureData(deps: {
         opsPerSec: 0,
         maxConcurrentStreams: 0,
       },
+      sourceIdpRuleId: null,
       notAfter: null,
       reached: 2,
       publishedAt: iso(seedAt - 5 * DAY),
@@ -600,6 +627,7 @@ export function createFixtureData(deps: {
         opsPerSec: 120,
         maxConcurrentStreams: 16,
       },
+      sourceIdpRuleId: null,
       notAfter: null,
       reached: 1,
       publishedAt: iso(seedAt - 1 * DAY),
@@ -827,27 +855,123 @@ export function createFixtureData(deps: {
     }
   }
 
-  function clusterHealth(realmIds: string[] | null): ApiDataClusterHealth {
+  const NODE_METRICS: Record<
+    string,
+    {
+      online: boolean
+      lastSeenOffsetMs: number
+      storedBytes: number
+      availableBytes: number
+      maxBytes: number
+      diskFreeBytes: number
+      diskTotalBytes: number
+      objects: number
+      shards: number
+      buckets: number
+      activeStreams: number
+    }
+  > = {
+    "ws-ops-01": {
+      online: true,
+      lastSeenOffsetMs: 12_000,
+      storedBytes: 318_420_000,
+      availableBytes: 536_552_492_000,
+      maxBytes: 536_870_912_000,
+      diskFreeBytes: 680_000_000_000,
+      diskTotalBytes: 1_000_000_000_000,
+      objects: 3120,
+      shards: 9360,
+      buckets: 4,
+      activeStreams: 6,
+    },
+    "ws-ops-02": {
+      online: true,
+      lastSeenOffsetMs: 28_000,
+      storedBytes: 284_730_000,
+      availableBytes: 214_463_634_800,
+      maxBytes: 214_748_364_800,
+      diskFreeBytes: 520_000_000_000,
+      diskTotalBytes: 750_000_000_000,
+      objects: 2810,
+      shards: 8430,
+      buckets: 4,
+      activeStreams: 5,
+    },
+    "rugged-01": {
+      online: false,
+      lastSeenOffsetMs: 4 * 3_600_000,
+      storedBytes: 39_000_000,
+      availableBytes: 107_335_182_400,
+      maxBytes: 107_374_182_400,
+      diskFreeBytes: 220_000_000_000,
+      diskTotalBytes: 250_000_000_000,
+      objects: 490,
+      shards: 1470,
+      buckets: 1,
+      activeStreams: 0,
+    },
+  }
+
+  function clusterHealth(
+    realmIds: string[] | null,
+    operatedRealmIds: ReadonlySet<string> | "all" = "all"
+  ): ApiDataClusterHealth {
     const inScope = (r: string) => realmIds === null || realmIds.includes(r)
+    const canSeeTaints = (r: string) => operatedRealmIds === "all" || operatedRealmIds.has(r)
     const dataNodesList = deps
       .nodes()
       .filter((n) => n.status === "active" && n.dataNode && inScope(n.realmId))
-      .map((n) => ({
-        id: n.id,
-        realmId: n.realmId,
-        name: n.name,
-        anchorId: n.anchorId,
-        role: n.role,
-        dataNode: true,
-        dataZone: n.dataZone ?? null,
-        dataS3Endpoint: n.dataS3Endpoint ?? null,
-        dataMaxSize: n.dataMaxSize ?? null,
-        address: n.address ?? null,
-        overlayIpv6: n.overlayIpv6 ?? null,
-        hasSavedS3Credentials: n.hasSavedS3Credentials ?? false,
-        dataS3AccessKeyId: n.dataS3AccessKeyId ?? null,
-        status: n.status,
-      }))
+      .map((n) => {
+        const m = NODE_METRICS[n.name] ?? {
+          online: true,
+          lastSeenOffsetMs: 30_000,
+          storedBytes: 0,
+          availableBytes: 107_374_182_400,
+          maxBytes: 107_374_182_400,
+          diskFreeBytes: 200_000_000_000,
+          diskTotalBytes: 250_000_000_000,
+          objects: 0,
+          shards: 0,
+          buckets: 0,
+          activeStreams: 0,
+        }
+        const rawComp = deps.compartmentsOf ? deps.compartmentsOf(n.id) : null
+        const resolvedTaints = rawComp
+          ? rawComp.moved
+            ? rawComp.moved.taints
+            : rawComp.commissioned
+          : []
+        const redacted = !canSeeTaints(n.realmId)
+        return {
+          id: n.id,
+          realmId: n.realmId,
+          name: n.name,
+          anchorId: n.anchorId,
+          role: n.role,
+          dataNode: true,
+          dataZone: n.dataZone ?? null,
+          dataS3Endpoint: n.dataS3Endpoint ?? null,
+          dataMaxSize: n.dataMaxSize ?? null,
+          address: n.address ?? null,
+          overlayIpv6: n.overlayIpv6 ?? null,
+          hasSavedS3Credentials: n.hasSavedS3Credentials ?? false,
+          dataS3AccessKeyId: n.dataS3AccessKeyId ?? null,
+          status: n.status,
+          online: m.online,
+          lastSeen: iso(FIXTURE_NOW - m.lastSeenOffsetMs),
+          compartments: redacted ? [] : [...resolvedTaints],
+          compartmentsRedacted: redacted,
+          storedBytes: m.storedBytes,
+          availableBytes: m.availableBytes,
+          maxBytes: m.maxBytes,
+          diskFreeBytes: m.diskFreeBytes,
+          diskTotalBytes: m.diskTotalBytes,
+          objects: m.objects,
+          shards: m.shards,
+          buckets: m.buckets,
+          activeStreams: m.activeStreams,
+        }
+      })
     const zoneCounts = new Map<string, number>()
     for (const n of dataNodesList) {
       const z = n.dataZone || "unassigned"
@@ -967,10 +1091,85 @@ export function createFixtureData(deps: {
     return { items: page.items, nextCursor: page.next }
   }
 
+  function applyIdpCompiledAcl(mapping: IdpPolicyMappingView, matchedAnchorIds: string[]) {
+    if (mapping.targetKind !== "data-acl") return
+    const rulePrefix = `idp-${mapping.id.slice(0, 8)}-`
+    const tmpl = mapping.specTemplate
+    const compiledRules: ApiDataAclRule[] = matchedAnchorIds.map((anchorId, i) => ({
+      id: `${rulePrefix}${i + 1}`,
+      action: tmpl.action === "deny" ? "deny" : "allow",
+      peerKind: "id",
+      peerId: anchorId,
+      ...(typeof tmpl.keyPrefix === "string" && tmpl.keyPrefix ? { keyPrefix: tmpl.keyPrefix } : {}),
+      ops: Array.isArray(tmpl.ops) ? (tmpl.ops as ApiDataOpKind[]) : ["get", "list"],
+      priority: typeof tmpl.priority === "number" ? tmpl.priority : 100,
+    }))
+    const now = iso(FIXTURE_NOW)
+    const existing = acls.find(
+      (a) => a.realmId === mapping.realmId && a.bucket === mapping.targetKey && a.status === "active"
+    )
+    if (existing) {
+      existing.spec = {
+        ...existing.spec,
+        rules: [...existing.spec.rules.filter((r) => !r.id.startsWith(rulePrefix)), ...compiledRules],
+      }
+      if (!existing.sourceIdpRuleId) existing.sourceIdpRuleId = mapping.id
+      existing.updatedAt = now
+      return
+    }
+    if (compiledRules.length === 0) return
+    acls.push({
+      id: nextId("da"),
+      realmId: mapping.realmId,
+      bucket: mapping.targetKey,
+      name: `${mapping.targetKey || "default"} ACL`,
+      status: "active",
+      spec: {
+        id: `acl-${mapping.targetKey || "default"}`,
+        bucket: mapping.targetKey,
+        defaultDeny: typeof tmpl.defaultDeny === "boolean" ? tmpl.defaultDeny : true,
+        rules: compiledRules,
+        residencyTaints: [],
+        residencyRealms: [],
+        canaryBucket: false,
+        canaryPrefixes: [],
+        requireJitDekWrap: tmpl.requireJitDekWrap === true,
+        opsPerSec: 0,
+        maxConcurrentStreams: 0,
+      },
+      sourceIdpRuleId: mapping.id,
+      notAfter: null,
+      reached: deps.nodes().filter((n) => n.realmId === mapping.realmId && n.dataNode && n.status === "active").length,
+      publishedAt: now,
+      createdAt: now,
+      updatedAt: now,
+    })
+  }
+
+  function removeIdpMappingAcl(mapping: IdpPolicyMappingView) {
+    if (mapping.targetKind !== "data-acl") return
+    const rulePrefix = `idp-${mapping.id.slice(0, 8)}-`
+    const existing = acls.find(
+      (a) => a.realmId === mapping.realmId && a.bucket === mapping.targetKey && a.status === "active"
+    )
+    if (!existing) return
+    const remaining = existing.spec.rules.filter((r) => !r.id.startsWith(rulePrefix))
+    if (remaining.length === 0 && (existing.sourceIdpRuleId === mapping.id || existing.spec.defaultDeny)) {
+      existing.status = "deleted"
+      existing.updatedAt = iso(FIXTURE_NOW)
+      return
+    }
+    existing.spec = { ...existing.spec, rules: remaining }
+    if (existing.sourceIdpRuleId === mapping.id) existing.sourceIdpRuleId = null
+    existing.updatedAt = iso(FIXTURE_NOW)
+  }
+
   return {
     clusterHealth,
     bucketViews,
     queryAudit,
+    applyIdpCompiledAcl,
+    removeIdpMappingAcl,
     handleRealmData(ctx: {
       realmId: string
       method: string
@@ -985,7 +1184,7 @@ export function createFixtureData(deps: {
       const { realmId, method, sub, itemId, query, body, canWrite, canDecoy } = ctx
 
       if (sub === "cluster" && method === "GET") {
-        return clusterHealth([realmId])
+        return clusterHealth([realmId], canWrite ? new Set([realmId]) : new Set())
       }
       if (sub === "audit" && method === "GET") {
         return queryAudit([realmId], query, ctx.ownedNodeIds)
@@ -1050,7 +1249,7 @@ export function createFixtureData(deps: {
         if (method === "GET" && !itemId) {
           return acls
             .filter((a) => a.realmId === realmId && a.status === "active")
-            .map((a) => redactAcl(a, canWrite))
+            .map((a) => redactAcl(a, canWrite, deps.resolveProvenance))
         }
         if (method === "POST" && itemId === "simulate") {
           const callerAnchorId = typeof body.callerAnchorId === "string" ? body.callerAnchorId.trim() : ""
@@ -1128,7 +1327,7 @@ export function createFixtureData(deps: {
         if (method === "GET" && itemId) {
           const row = acls.find((a) => a.realmId === realmId && a.id === itemId && a.status === "active")
           if (!row) throw deps.refusal(404, "ACL not found.")
-          return redactAcl(row, canWrite)
+          return redactAcl(row, canWrite, deps.resolveProvenance)
         }
         if (method === "POST" && !itemId) {
           if (!canWrite) throw deps.refusal(403, "Operator access required.")
@@ -1145,6 +1344,7 @@ export function createFixtureData(deps: {
             name: typeof body.name === "string" && body.name.trim() ? body.name.trim() : `${spec.bucket || "default"} ACL`,
             status: "active",
             spec,
+            sourceIdpRuleId: null,
             notAfter,
             reached: deps.nodes().filter((n) => n.realmId === realmId && n.dataNode && n.status === "active").length,
             publishedAt: now,
@@ -1156,7 +1356,7 @@ export function createFixtureData(deps: {
             bucket: spec.bucket,
             rules: spec.rules.length,
           })
-          return redactAcl(made, true)
+          return redactAcl(made, true, deps.resolveProvenance)
         }
         if (method === "PUT" && itemId) {
           if (!canWrite) throw deps.refusal(403, "Operator access required.")
@@ -1181,7 +1381,7 @@ export function createFixtureData(deps: {
             bucket: row.bucket,
             rules: row.spec.rules.length,
           })
-          return redactAcl(row, true)
+          return redactAcl(row, true, deps.resolveProvenance)
         }
         if (method === "DELETE" && itemId) {
           if (!canWrite) throw deps.refusal(403, "Operator access required.")

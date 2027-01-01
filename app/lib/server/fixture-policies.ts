@@ -15,6 +15,7 @@ import type {
 } from "@/lib/guardian/api-types"
 import { isValidCidr, MAX_WIRE_TIME_MS } from "@/lib/guardian/control"
 import { FIXTURE_NOW } from "@/lib/guardian/format"
+import type { IdpPolicyMappingView, IdpPolicyProvenance } from "@/lib/guardian/idp"
 import {
   ACTIVE_DEFENSE_KINDS,
   MAX_ACTIVE_DEFENSE_TTL_MS,
@@ -186,15 +187,50 @@ function redactSpecTaints(kind: string, spec: Record<string, unknown>): { spec: 
   return { spec, redacted: false }
 }
 
-function toPolicyView(row: ApiPolicy, includeTaints: boolean): ApiPolicy {
-  if (includeTaints) return { ...row, spec: structuredClone(row.spec), taintsRedacted: false }
+function toPolicyView(
+  row: ApiPolicy,
+  includeTaints: boolean,
+  resolveProvenance?: (
+    realmId: string,
+    targetKind: "network-rules" | "data-acl",
+    targetKey: string,
+    sourceIdpRuleId: string | null,
+    spec: unknown,
+  ) => IdpPolicyProvenance[],
+): ApiPolicy {
+  const idpProvenance =
+    row.kind === "rules" && resolveProvenance
+      ? resolveProvenance(row.realmId, "network-rules", row.targetKey, row.sourceIdpRuleId, row.spec)
+      : []
+  if (includeTaints) {
+    return {
+      ...row,
+      spec: structuredClone(row.spec),
+      taintsRedacted: false,
+      sourceIdpRuleId: row.sourceIdpRuleId ?? null,
+      idpProvenance,
+    }
+  }
   const { spec, redacted } = redactSpecTaints(row.kind, row.spec)
-  return { ...row, spec, taintsRedacted: redacted }
+  return {
+    ...row,
+    spec,
+    taintsRedacted: redacted,
+    sourceIdpRuleId: row.sourceIdpRuleId ?? null,
+    idpProvenance,
+  }
 }
 
 export interface FixturePoliciesDeps {
   refusal: (status: number, message: string) => Error
   nodes: () => ApiNode[]
+  resolveProvenance?: (
+    realmId: string,
+    targetKind: "network-rules" | "data-acl",
+    targetKey: string,
+    sourceIdpRuleId: string | null,
+    spec: unknown,
+  ) => IdpPolicyProvenance[]
   recordEvent: (
     realmId: string,
     nodeId: string | null,
@@ -320,6 +356,8 @@ export function createFixturePolicies(deps: FixturePoliciesDeps) {
       publishedAt: iso(-120),
       reached: 6,
       taintsRedacted: false,
+      sourceIdpRuleId: null,
+      idpProvenance: [],
       createdBy: "r.okafor",
       createdAt: iso(-240),
       updatedBy: "r.okafor",
@@ -353,6 +391,8 @@ export function createFixturePolicies(deps: FixturePoliciesDeps) {
       publishedAt: iso(-300),
       reached: 6,
       taintsRedacted: false,
+      sourceIdpRuleId: null,
+      idpProvenance: [],
       createdBy: "r.okafor",
       createdAt: iso(-300),
       updatedBy: "r.okafor",
@@ -382,6 +422,8 @@ export function createFixturePolicies(deps: FixturePoliciesDeps) {
       publishedAt: iso(-80),
       reached: 6,
       taintsRedacted: false,
+      sourceIdpRuleId: null,
+      idpProvenance: [],
       createdBy: "r.okafor",
       createdAt: iso(-80),
       updatedBy: "r.okafor",
@@ -414,6 +456,8 @@ export function createFixturePolicies(deps: FixturePoliciesDeps) {
       publishedAt: iso(-360),
       reached: 6,
       taintsRedacted: false,
+      sourceIdpRuleId: null,
+      idpProvenance: [],
       createdBy: "r.okafor",
       createdAt: iso(-360),
       updatedBy: "r.okafor",
@@ -439,6 +483,8 @@ export function createFixturePolicies(deps: FixturePoliciesDeps) {
       publishedAt: iso(-600),
       reached: 4,
       taintsRedacted: false,
+      sourceIdpRuleId: null,
+      idpProvenance: [],
       createdBy: "r.okafor",
       createdAt: iso(-600),
       updatedBy: "r.okafor",
@@ -470,6 +516,8 @@ export function createFixturePolicies(deps: FixturePoliciesDeps) {
       publishedAt: iso(-60),
       reached: 4,
       taintsRedacted: false,
+      sourceIdpRuleId: null,
+      idpProvenance: [],
       createdBy: "r.okafor",
       createdAt: iso(-60),
       updatedBy: "r.okafor",
@@ -499,6 +547,8 @@ export function createFixturePolicies(deps: FixturePoliciesDeps) {
       publishedAt: iso(-200),
       reached: 6,
       taintsRedacted: false,
+      sourceIdpRuleId: null,
+      idpProvenance: [],
       createdBy: "r.okafor",
       createdAt: iso(-200),
       updatedBy: "r.okafor",
@@ -525,6 +575,8 @@ export function createFixturePolicies(deps: FixturePoliciesDeps) {
       publishedAt: iso(-200),
       reached: 6,
       taintsRedacted: false,
+      sourceIdpRuleId: null,
+      idpProvenance: [],
       createdBy: "r.okafor",
       createdAt: iso(-200),
       updatedBy: "r.okafor",
@@ -554,6 +606,8 @@ export function createFixturePolicies(deps: FixturePoliciesDeps) {
       publishedAt: iso(-200),
       reached: 6,
       taintsRedacted: false,
+      sourceIdpRuleId: null,
+      idpProvenance: [],
       createdBy: "r.okafor",
       createdAt: iso(-200),
       updatedBy: "r.okafor",
@@ -584,6 +638,8 @@ export function createFixturePolicies(deps: FixturePoliciesDeps) {
       publishedAt: iso(-200),
       reached: 6,
       taintsRedacted: false,
+      sourceIdpRuleId: null,
+      idpProvenance: [],
       createdBy: "r.okafor",
       createdAt: iso(-200),
       updatedBy: "r.okafor",
@@ -810,7 +866,7 @@ export function createFixturePolicies(deps: FixturePoliciesDeps) {
               (!kind || p.kind === kind) &&
               (status ? p.status === status : p.status === "active" || p.status === "paused"),
           )
-          .map((p) => toPolicyView(p, canWrite))
+          .map((p) => toPolicyView(p, canWrite, deps.resolveProvenance))
       }
 
       // POST /realms/:id/policies/rules/simulate
@@ -967,7 +1023,7 @@ export function createFixturePolicies(deps: FixturePoliciesDeps) {
             targetKey,
             reached: 6,
           })
-          return toPolicyView(next, canWrite)
+          return toPolicyView(next, canWrite, deps.resolveProvenance)
         }
         const created: ApiPolicy = {
           id: nextUuid("9a000000"),
@@ -982,6 +1038,8 @@ export function createFixturePolicies(deps: FixturePoliciesDeps) {
           publishedAt: ts,
           reached: 6,
           taintsRedacted: false,
+          sourceIdpRuleId: null,
+          idpProvenance: [],
           createdBy: actor.username,
           createdAt: ts,
           updatedBy: actor.username,
@@ -995,7 +1053,7 @@ export function createFixturePolicies(deps: FixturePoliciesDeps) {
           targetKey,
           reached: 6,
         })
-        return toPolicyView(created, canWrite)
+        return toPolicyView(created, canWrite, deps.resolveProvenance)
       }
 
       if (!sub) throw deps.refusal(404, "Not found")
@@ -1026,7 +1084,7 @@ export function createFixturePolicies(deps: FixturePoliciesDeps) {
       const row = policies.find((p) => p.realmId === realmId && p.id === sub)
       if (!row || row.status === "deleted") throw deps.refusal(404, "Policy not found.")
 
-      if (method === "GET" && !action) return toPolicyView(row, canWrite)
+      if (method === "GET" && !action) return toPolicyView(row, canWrite, deps.resolveProvenance)
 
       if (method === "PUT" && !action) {
         if (row.kind === "redirect" && !canRedirect) {
@@ -1065,7 +1123,7 @@ export function createFixturePolicies(deps: FixturePoliciesDeps) {
               ? "policy-resumed"
               : "policy-updated"
         deps.recordEvent(realmId, row.targetNodeId, ev, { policyId: row.id, kind: row.kind })
-        return toPolicyView(row, canWrite)
+        return toPolicyView(row, canWrite, deps.resolveProvenance)
       }
 
       if (method === "DELETE" && !action) {
@@ -1096,7 +1154,7 @@ export function createFixturePolicies(deps: FixturePoliciesDeps) {
         row.updatedAt = nowIso()
         row.updatedBy = actor.username
         deps.recordEvent(realmId, row.targetNodeId, "policy-updated", { policyId: row.id, notAfter: rawEnd })
-        return toPolicyView(row, canWrite)
+        return toPolicyView(row, canWrite, deps.resolveProvenance)
       }
 
       if (method === "POST" && action === "promote-to-block") {
@@ -1118,7 +1176,7 @@ export function createFixturePolicies(deps: FixturePoliciesDeps) {
         row.updatedAt = ts
         row.updatedBy = actor.username
         deps.recordEvent(realmId, row.targetNodeId, "policy-deleted", { policyId: row.id, promoted: true })
-        return { blocked, policy: toPolicyView(row, canWrite) }
+        return { blocked, policy: toPolicyView(row, canWrite, deps.resolveProvenance) }
       }
 
       throw deps.refusal(404, "Not found")
@@ -1298,6 +1356,84 @@ export function createFixturePolicies(deps: FixturePoliciesDeps) {
       }
 
       throw deps.refusal(404, "Not found")
+    },
+    applyIdpCompiledRules(mapping: IdpPolicyMappingView, matchedAnchorIds: string[]) {
+      if (mapping.targetKind !== "network-rules") return
+      const rulePrefix = `idp-${mapping.id.slice(0, 8)}-`
+      const tmpl = mapping.specTemplate
+      const compiledRules = matchedAnchorIds.map((anchorId, i) => ({
+        id: `${rulePrefix}${i + 1}`,
+        name: `${mapping.groupName} (${anchorId.slice(0, 12)})`,
+        enabled: true,
+        action: tmpl.action === "deny" ? "deny" : "allow",
+        peerKind: "id",
+        peerId: anchorId,
+        dstKind: typeof tmpl.dstPrefix === "string" && tmpl.dstPrefix ? "prefix" : "any",
+        ...(typeof tmpl.dstPrefix === "string" && tmpl.dstPrefix ? { dstPrefix: tmpl.dstPrefix } : {}),
+        proto: typeof tmpl.proto === "number" ? tmpl.proto : 0,
+        portMin: typeof tmpl.portMin === "number" ? tmpl.portMin : 0,
+        portMax: typeof tmpl.portMax === "number" ? tmpl.portMax : 0,
+        priority: typeof tmpl.priority === "number" ? tmpl.priority : 100,
+      }))
+      const ts = nowIso()
+      const existing = policies.find(
+        (p) => p.realmId === mapping.realmId && p.kind === "rules" && p.targetKey === mapping.targetKey && p.status !== "deleted",
+      )
+      if (existing) {
+        const curRules = Array.isArray(existing.spec.rules) ? (existing.spec.rules as Array<{ id?: unknown }>) : []
+        existing.spec = {
+          ...existing.spec,
+          rules: [...curRules.filter((r) => typeof r.id !== "string" || !r.id.startsWith(rulePrefix)), ...compiledRules],
+        }
+        if (!existing.sourceIdpRuleId) existing.sourceIdpRuleId = mapping.id
+        existing.updatedAt = ts
+        return
+      }
+      if (compiledRules.length === 0) return
+      policies.push({
+        id: nextUuid("9a000000"),
+        realmId: mapping.realmId,
+        kind: "rules",
+        name: `${mapping.groupName} network rules`,
+        targetKey: mapping.targetKey,
+        targetNodeId: null,
+        spec: {
+          defaultDeny: typeof tmpl.defaultDeny === "boolean" ? tmpl.defaultDeny : true,
+          outboundOnly: false,
+          rules: compiledRules,
+        },
+        status: "active",
+        notAfter: null,
+        publishedAt: ts,
+        reached: 6,
+        taintsRedacted: false,
+        sourceIdpRuleId: mapping.id,
+        idpProvenance: [],
+        createdBy: "idp-compiler",
+        createdAt: ts,
+        updatedBy: "idp-compiler",
+        updatedAt: ts,
+        deletedAt: null,
+      })
+    },
+    removeIdpMappingRules(mapping: IdpPolicyMappingView) {
+      if (mapping.targetKind !== "network-rules") return
+      const rulePrefix = `idp-${mapping.id.slice(0, 8)}-`
+      const existing = policies.find(
+        (p) => p.realmId === mapping.realmId && p.kind === "rules" && p.targetKey === mapping.targetKey && p.status !== "deleted",
+      )
+      if (!existing) return
+      const curRules = Array.isArray(existing.spec.rules) ? (existing.spec.rules as Array<{ id?: unknown }>) : []
+      const remaining = curRules.filter((r) => typeof r.id !== "string" || !r.id.startsWith(rulePrefix))
+      if (remaining.length === 0 && (existing.sourceIdpRuleId === mapping.id || existing.spec.defaultDeny !== false)) {
+        existing.status = "deleted"
+        existing.deletedAt = nowIso()
+        existing.updatedAt = nowIso()
+        return
+      }
+      existing.spec = { ...existing.spec, rules: remaining }
+      if (existing.sourceIdpRuleId === mapping.id) existing.sourceIdpRuleId = null
+      existing.updatedAt = nowIso()
     },
   }
 }
