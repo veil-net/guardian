@@ -3840,7 +3840,7 @@ describe('PoliciesService lease renewal lifecycle, mid-pass expiry, and SQL narr
     expect(provenanceQueries).toBe(0);
   });
 
-  it('gates IdP provenance on promoteToBlock in PoliciesController (manager gets none with 0 queries; admin resolves provenance)', async () => {
+  it('gates IdP provenance on promoteToBlock in PoliciesController (manager strips sourceIdpRuleId; admin keeps it; both skip provenance queries)', async () => {
     const MAP_A = 'aaaaaaaa-1111-4111-8111-111111111111';
     const h = makeHarness();
     let provenanceQueries = 0;
@@ -3922,7 +3922,7 @@ describe('PoliciesService lease renewal lifecycle, mid-pass expiry, and SQL narr
       );
       expect(adminPromoted.policy.sourceIdpRuleId).toBe(MAP_A);
       expect(adminPromoted.policy.idpProvenance).toEqual([]);
-      expect(resolveSpy).toHaveBeenCalledTimes(1);
+      expect(resolveSpy).not.toHaveBeenCalled();
     } finally {
       resolveSpy.mockRestore();
     }

@@ -2024,16 +2024,22 @@ describe('IdP compileMapping/deleteMapping optimistic concurrency', () => {
   });
 
   it('preserves deleteMapping vs compileMapping defaultDeny=false semantics in pure rule planners', () => {
-    const base = {
+    const removalBase = {
       origRules: [{ id: 'idp-33333333-1' }],
       rulePrefix: 'idp-33333333-',
       defaultDeny: false,
       sourceIdpRuleId: '33333333-3333-4333-8333-333333333333',
       mappingId: '33333333-3333-4333-8333-333333333333',
-      policyLabel: 'data ACL',
     };
-    expect(planMappingRuleRemoval(base)).toEqual({ action: 'delete' });
-    expect(planMappingRuleMerge({ ...base, compiledRules: [] })).toEqual({
+    expect(planMappingRuleRemoval(removalBase)).toEqual({ action: 'delete' });
+    expect(
+      planMappingRuleMerge({
+        origRules: removalBase.origRules,
+        rulePrefix: removalBase.rulePrefix,
+        defaultDeny: removalBase.defaultDeny,
+        compiledRules: [],
+      }),
+    ).toEqual({
       action: 'update',
       rules: [],
     });
@@ -5710,9 +5716,6 @@ describe('IdP upsertIdentityLink pending flags and cae_revoked re-enforcement', 
         compiledRules: [],
         rulePrefix: `idp-${mapId.slice(0, 8)}-`,
         defaultDeny: true,
-        sourceIdpRuleId: null,
-        mappingId: mapId,
-        policyLabel: 'network rules policy',
       }),
     ).toEqual({ action: 'noop' });
 

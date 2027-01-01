@@ -1004,17 +1004,9 @@ export class PoliciesService
         );
 
         const { row } = await this.removeUnlocked(realmId, existing, actor);
-        const provenance = includeIdpProvenance
-          ? await resolveIdpProvenance(this.db, [row])
-          : null;
         return {
           blocked,
-          policy: toPolicyView(
-            row,
-            includeTaints,
-            provenance?.get(row.id) ?? [],
-            includeIdpProvenance,
-          ),
+          policy: toPolicyView(row, includeTaints, [], includeIdpProvenance),
         };
       },
     );

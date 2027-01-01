@@ -87,7 +87,6 @@ export function planMappingRuleRemoval<R extends { id?: unknown }>(input: {
   defaultDeny: boolean;
   sourceIdpRuleId: string | null;
   mappingId: string;
-  policyLabel: string;
 }): PolicyRulePlan<R> {
   const retained = input.origRules.filter(
     (r) => typeof r.id !== 'string' || !r.id.startsWith(input.rulePrefix),
@@ -110,9 +109,6 @@ export function planMappingRuleMerge<R extends { id?: unknown }>(input: {
   compiledRules: readonly R[];
   rulePrefix: string;
   defaultDeny: boolean;
-  sourceIdpRuleId: string | null;
-  mappingId: string;
-  policyLabel: string;
 }): PolicyRulePlan<R> {
   const retained = input.origRules.filter(
     (r) => typeof r.id !== 'string' || !r.id.startsWith(input.rulePrefix),
@@ -1341,7 +1337,6 @@ export class IdpService {
             defaultDeny: spec.defaultDeny !== false,
             sourceIdpRuleId: current.sourceIdpRuleId,
             mappingId: currentMapping.id,
-            policyLabel: 'data ACL',
           });
           planAction = plan.action;
           if (plan.action === 'delete') {
@@ -1371,7 +1366,6 @@ export class IdpService {
             defaultDeny: current.spec.defaultDeny !== false,
             sourceIdpRuleId: current.sourceIdpRuleId,
             mappingId: currentMapping.id,
-            policyLabel: 'network rules policy',
           });
           planAction = plan.action;
           if (plan.action === 'delete') {
@@ -1537,9 +1531,6 @@ export class IdpService {
               compiledRules,
               rulePrefix,
               defaultDeny: existingSpec.defaultDeny !== false,
-              sourceIdpRuleId: existing.sourceIdpRuleId,
-              mappingId: mapping.id,
-              policyLabel: 'data ACL',
             });
             const expectedUpdatedAt =
               existing.updatedAt instanceof Date
@@ -1645,9 +1636,6 @@ export class IdpService {
               compiledRules,
               rulePrefix,
               defaultDeny: existing.spec.defaultDeny !== false,
-              sourceIdpRuleId: existing.sourceIdpRuleId,
-              mappingId: mapping.id,
-              policyLabel: 'network rules policy',
             });
             const expectedUpdatedAt =
               existing.updatedAt instanceof Date
