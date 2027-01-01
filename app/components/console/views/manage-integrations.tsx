@@ -192,6 +192,9 @@ export function ManageIntegrationsView() {
     pendingDeleteRef.current = pendingDelete
   }, [pendingDelete])
   const deleteInFlightRef = React.useRef(false)
+  const saveConnectorInFlightRef = React.useRef(false)
+  const saveLinkInFlightRef = React.useRef(false)
+  const saveForwarderInFlightRef = React.useRef(false)
   const [deleteError, setDeleteError] = React.useState<{
     kind: "connector" | "link" | "mapping" | "forwarder"
     id: string
@@ -466,6 +469,7 @@ export function ManageIntegrationsView() {
 
   async function handleSaveConnector(e: React.FormEvent) {
     e.preventDefault()
+    if (saveConnectorInFlightRef.current) return
     setFormError(null)
     if (connName.trim().length < 2) {
       return setFormError("Connector name must be at least 2 characters.")
@@ -489,6 +493,7 @@ export function ManageIntegrationsView() {
     if (!Number.isInteger(interval) || interval < 5 || interval > 1440) {
       return setFormError("Sync interval must be an integer between 5 and 1440 minutes.")
     }
+    saveConnectorInFlightRef.current = true
     try {
       if (editingConnector) {
         const targetId = editingConnector.id
@@ -544,6 +549,7 @@ export function ManageIntegrationsView() {
         ),
       )
     } finally {
+      saveConnectorInFlightRef.current = false
       mut.createConnector.reset()
       mut.updateConnector.reset()
     }
@@ -551,12 +557,13 @@ export function ManageIntegrationsView() {
 
   async function handleSaveLink(e: React.FormEvent) {
     e.preventDefault()
-    if (mut.upsertLink.isPending) return
+    if (saveLinkInFlightRef.current || mut.upsertLink.isPending) return
     setFormError(null)
     const targetId = editingLink?.id ?? null
     const cid = editingLink ? editingLink.connectorId : effectiveLinkConnectorId
     const nid = editingLink ? editingLink.nodeId : effectiveLinkNodeId
     if (!cid || !nid) return setFormError("Select both a connector and a node.")
+    saveLinkInFlightRef.current = true
     try {
       await mut.upsertLink.mutateAsync({
         connectorId: cid,
@@ -593,6 +600,8 @@ export function ManageIntegrationsView() {
       if (editingLinkIdRef.current === targetId) {
         setFormError(errMsg(err, "Failed to save identity link."))
       }
+    } finally {
+      saveLinkInFlightRef.current = false
     }
   }
 
@@ -632,6 +641,7 @@ export function ManageIntegrationsView() {
 
   async function handleSaveForwarder(e: React.FormEvent) {
     e.preventDefault()
+    if (saveForwarderInFlightRef.current) return
     setFormError(null)
     if (siemName.trim().length < 2 || !isValidHttpsUrlClient(siemUrl)) {
       return setFormError("Forwarder name (min 2 chars) and valid HTTPS endpoint URL are required.")
@@ -639,6 +649,7 @@ export function ManageIntegrationsView() {
     if (siemEventTypes.length === 0) {
       return setFormError("Select at least one event type to export.")
     }
+    saveForwarderInFlightRef.current = true
     try {
       if (editingForwarder) {
         const targetId = editingForwarder.id
@@ -676,6 +687,7 @@ export function ManageIntegrationsView() {
         ),
       )
     } finally {
+      saveForwarderInFlightRef.current = false
       mut.createForwarder.reset()
       mut.updateForwarder.reset()
     }
@@ -1151,7 +1163,7 @@ export function ManageIntegrationsView() {
             </div>
             {links.isPending && !hasLinkFilters ? (
               <Loading label="Loading identity links" />
-            ) : links.error ? null : (links.data?.length ?? 0) === 0 && !hasLinkFilters ? (
+            ) : links.error && !hasLinkFilters ? null : (links.data?.length ?? 0) === 0 && !hasLinkFilters ? (
               <EmptyState icon={<Link2Icon className="size-5" />} title="No identity links yet">
                 Link a node to an IdP user or Intune device so posture drops and group mappings resolve cleanly.
               </EmptyState>
@@ -1197,6 +1209,16 @@ export function ManageIntegrationsView() {
                   </NativeSelect>
                 </SearchRefreshToolbar>
                 <div className={cn("flex-1", dataPanelBody)}>
+                {links.isPending ? (
+                  <div className="p-6">
+                    <Loading label="Loading identity links" />
+                  </div>
+                ) : links.error ? (
+                  <EmptyState title="Identity links unavailable">
+                    Clear filters or retry above once the integrations API responds.
+                  </EmptyState>
+                ) : (
+                  <>
                 <ul aria-label="Identity links" className="divide-y md:hidden">
                   {linkPager.pageRows.map((l) => (
                     <li key={l.id} className="space-y-1.5 px-4 py-3">
@@ -1298,8 +1320,10 @@ export function ManageIntegrationsView() {
                     No identity links match.
                   </NoMatch>
                 )}
+                  </>
+                )}
                 </div>
-                {filteredLinks.length > 0 && <DataPager pager={linkPager.pager} />}
+                {!links.isPending && !links.error && filteredLinks.length > 0 && <DataPager pager={linkPager.pager} />}
               </DataPanel>
             )}
           </TabsContent>
@@ -1325,7 +1349,7 @@ export function ManageIntegrationsView() {
             </div>
             {mappings.isPending && !hasMapFilters ? (
               <Loading label="Loading policy mappings" />
-            ) : mappings.error ? null : (mappings.data?.length ?? 0) === 0 && !hasMapFilters ? (
+            ) : mappings.error && !hasMapFilters ? null : (mappings.data?.length ?? 0) === 0 && !hasMapFilters ? (
               <EmptyState icon={<ShieldCheckIcon className="size-5" />} title="No group policy mappings">
                 Create a mapping to translate IdP group membership into AnchorID-scoped network rules or data bucket ACLs.
               </EmptyState>
@@ -1371,6 +1395,16 @@ export function ManageIntegrationsView() {
                   </NativeSelect>
                 </SearchRefreshToolbar>
                 <div className={cn("flex-1", dataPanelBody)}>
+                {mappings.isPending ? (
+                  <div className="p-6">
+                    <Loading label="Loading policy mappings" />
+                  </div>
+                ) : mappings.error ? (
+                  <EmptyState title="Policy mappings unavailable">
+                    Clear filters or retry above once the integrations API responds.
+                  </EmptyState>
+                ) : (
+                  <>
                 <ul aria-label="Policy mappings" className="divide-y md:hidden">
                   {mapPager.pageRows.map((m) => (
                     <li key={m.id} className="space-y-2 px-4 py-3">
@@ -1444,8 +1478,10 @@ export function ManageIntegrationsView() {
                     No policy mappings match.
                   </NoMatch>
                 )}
+                  </>
+                )}
                 </div>
-                {filteredMappings.length > 0 && <DataPager pager={mapPager.pager} />}
+                {!mappings.isPending && !mappings.error && filteredMappings.length > 0 && <DataPager pager={mapPager.pager} />}
               </DataPanel>
             )}
           </TabsContent>
@@ -1480,6 +1516,10 @@ export function ManageIntegrationsView() {
 
                 {realmSettings.isPending ? (
                   <Loading label="Loading realm settings" />
+                ) : realmSettings.error ? (
+                  <EmptyState title="Realm settings unavailable">
+                    Retry above once the integrations API responds.
+                  </EmptyState>
                 ) : (
                   <>
                 <div className="grid gap-4 sm:grid-cols-2">
@@ -1935,7 +1975,10 @@ export function ManageIntegrationsView() {
               >
                 Cancel
               </Button>
-              <Button type="submit" disabled={mut.upsertLink.isPending}>Save link</Button>
+              <Button type="submit" disabled={mut.upsertLink.isPending}>
+                {mut.upsertLink.isPending && <Spinner data-icon="inline-start" aria-hidden />}
+                {mut.upsertLink.isPending ? "Saving…" : "Save link"}
+              </Button>
             </DialogFooter>
           </form>
         </DialogContent>

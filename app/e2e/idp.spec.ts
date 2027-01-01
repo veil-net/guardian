@@ -911,4 +911,131 @@ test.describe("Manage -> Integrations (PR 5)", () => {
     await expect(mapView.getByText("finance-readers")).toBeVisible()
     expect(auditorLinksHits).toBe(0)
   })
+
+  test("Round 3: filtered pending/error states, save-link spinner & double-submit guard, and realm settings error view", async ({
+    page,
+  }) => {
+    await asRole(page, "admin")
+    expectRefusal(page, 500)
+
+    // 1. Filtered pending fetch on Identity links shows Loading (not NoMatch); filtered 500 keeps filter select reachable.
+    let failLinks = false
+    let releaseLinks: (() => void) | null = null
+    let linksGate = Promise.resolve()
+    await page.route(/\/api\/guardian\/idp\/links(?:\?|$)/, async (route) => {
+      if (route.request().method() !== "GET") {
+        await route.continue()
+        return
+      }
+      await linksGate
+      if (failLinks) {
+        await route.fulfill({ status: 500, json: { message: "Filtered links boom" } })
+        return
+      }
+      await route.continue()
+    })
+
+    await page.goto("/manage/integrations")
+    await page.getByRole("tab", { name: "Identity links" }).click()
+    const connFilter = page.getByLabel("Filter links by connector")
+    await expect(connFilter).toBeVisible()
+
+    linksGate = new Promise<void>((resolve) => {
+      releaseLinks = resolve
+    })
+    await connFilter.selectOption({ index: 1 })
+    await expect(page.getByRole("status").filter({ hasText: "Loading identity links" })).toBeVisible()
+    await expect(page.getByText("No identity links match.")).toHaveCount(0)
+    releaseLinks!()
+    await expect(page.getByRole("status").filter({ hasText: "Loading identity links" })).toHaveCount(0)
+
+    failLinks = true
+    linksGate = Promise.resolve()
+    await page.getByLabel("Filter links by realm").selectOption({ index: 1 })
+    await expect(page.getByText("Filtered links boom")).toBeVisible()
+    await expect(connFilter).toBeVisible()
+    await page.unroute(/\/api\/guardian\/idp\/links(?:\?|$)/)
+
+    // 2. Filtered pending fetch on Policy mappings shows Loading (not NoMatch); filtered 500 keeps filter select reachable.
+    let failMaps = false
+    let releaseMaps: (() => void) | null = null
+    let mapsGate = Promise.resolve()
+    await page.route(/\/api\/guardian\/idp\/mappings(?:\?|$)/, async (route) => {
+      if (route.request().method() !== "GET") {
+        await route.continue()
+        return
+      }
+      await mapsGate
+      if (failMaps) {
+        await route.fulfill({ status: 500, json: { message: "Filtered mappings boom" } })
+        return
+      }
+      await route.continue()
+    })
+
+    await page.getByRole("tab", { name: "Policy mappings" }).click()
+    const mapConnFilter = page.getByLabel("Filter mappings by connector")
+    await expect(mapConnFilter).toBeVisible()
+
+    mapsGate = new Promise<void>((resolve) => {
+      releaseMaps = resolve
+    })
+    await mapConnFilter.selectOption({ index: 1 })
+    await expect(page.getByRole("status").filter({ hasText: "Loading policy mappings" })).toBeVisible()
+    await expect(page.getByText("No policy mappings match.")).toHaveCount(0)
+    releaseMaps!()
+    await expect(page.getByRole("status").filter({ hasText: "Loading policy mappings" })).toHaveCount(0)
+
+    failMaps = true
+    mapsGate = Promise.resolve()
+    await page.getByLabel("Filter mappings by realm").selectOption({ index: 1 })
+    await expect(page.getByText("Filtered mappings boom")).toBeVisible()
+    await expect(mapConnFilter).toBeVisible()
+    await page.unroute(/\/api\/guardian\/idp\/mappings(?:\?|$)/)
+
+    // 3. Save link button shows "Saving…" + spinner and rapid double-submit fires at most 1 POST.
+    await page.goto("/manage/integrations")
+    await page.getByRole("tab", { name: "Identity links" }).click()
+    await page.getByRole("button", { name: "Link node" }).click()
+    const linkDlg = dialog(page, "Link node identity")
+    let postLinkHits = 0
+    let releaseSaveLink: (() => void) | null = null
+    const saveLinkGate = new Promise<void>((resolve) => {
+      releaseSaveLink = resolve
+    })
+    await page.route(/\/api\/guardian\/idp\/links$/, async (route) => {
+      if (route.request().method() === "POST") {
+        postLinkHits += 1
+        await saveLinkGate
+      }
+      await route.continue()
+    })
+    await linkDlg.evaluate((el) => {
+      const form = el.querySelector("form")
+      if (!form) throw new Error("Missing link form")
+      const btn = Array.from(el.querySelectorAll<HTMLButtonElement>("button")).find(
+        (b) => b.textContent?.trim() === "Save link",
+      )
+      if (!btn) throw new Error("Missing Save link button")
+      btn.click()
+      btn.click()
+      form.requestSubmit()
+    })
+    const savingBtn = linkDlg.getByRole("button", { name: "Saving…" })
+    await expect(savingBtn).toBeDisabled()
+    await expect(savingBtn.locator('[data-slot="spinner"], svg.animate-spin').first()).toBeVisible()
+    await expect.poll(() => releaseSaveLink).not.toBeNull()
+    expect(postLinkHits).toBe(1)
+    releaseSaveLink!()
+    await expect(linkDlg).toHaveCount(0)
+    await page.unroute(/\/api\/guardian\/idp\/links$/)
+
+    // 4. Realm settings 500 renders ReadError and hides "Credential lifetime cap (hours)".
+    await page.route(/\/api\/guardian\/idp\/realms\/[^/]+\/settings$/, (route) =>
+      route.fulfill({ status: 500, json: { message: "Realm settings boom" } }),
+    )
+    await page.getByRole("tab", { name: /Realm/i }).click()
+    await expect(page.getByText("Realm settings boom")).toBeVisible()
+    await expect(page.getByLabel("Credential lifetime cap (hours)")).toHaveCount(0)
+  })
 })
