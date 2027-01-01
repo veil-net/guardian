@@ -85,7 +85,9 @@ import { useRefresh } from "@/hooks/use-refresh"
 import {
   cliS3Export,
   formatBytes,
+  MAX_USER_META_HEADERS,
   resolveS3Endpoint,
+  validateS3MetaEntry,
   type ApiDataAcl,
   type ApiDataBucket,
   type ApiDataClusterNode,
@@ -102,8 +104,6 @@ import {
 import { toneBadge } from "@/lib/guardian/tone"
 
 const dataPanelBody = "flex min-w-0 flex-col"
-const S3_META_KEY_RE = /^[a-z0-9._-]+$/i
-const CONTROL_CHAR_RE = /[\x00-\x1f\x7f]/
 
 /**
  * In-console VeilNet S3 browser backed by an on-demand userspace
@@ -115,6 +115,8 @@ export function S3ExplorerPanel({
   nodes,
   clusterNodes,
   acls = [],
+  aclsPending = false,
+  aclsError = false,
   registeredBuckets,
   registeredBucketsPending = false,
   registeredBucketsError = false,
@@ -127,6 +129,8 @@ export function S3ExplorerPanel({
   nodes: ApiDataClusterNode[]
   clusterNodes?: ApiDataClusterNode[]
   acls?: ApiDataAcl[]
+  aclsPending?: boolean
+  aclsError?: boolean
   registeredBuckets: ApiDataBucket[]
   registeredBucketsPending?: boolean
   registeredBucketsError?: boolean
@@ -359,7 +363,8 @@ export function S3ExplorerPanel({
     : null
   const defaultAcl = acls.find((a) => a.bucket === "" && a.status === "active") ?? null
   const effectiveAcl = bucketAcl ?? defaultAcl
-  const residency = evaluateBucketResidency(clusterNodes ?? nodes, g.realms, effectiveAcl
+  const residencyReady = clusterNodes !== undefined && !aclsPending && !aclsError
+  const residency = evaluateBucketResidency(clusterNodes ?? [], g.realms, effectiveAcl
     ? {
         residencyRealms: effectiveAcl.spec.residencyRealms,
         residencyTaints: effectiveAcl.spec.residencyTaints,
@@ -379,6 +384,7 @@ export function S3ExplorerPanel({
   const eligibleSummary = `${residency.eligibleNodes.length} eligible node${residency.eligibleNodes.length === 1 ? "" : "s"}`
 
   const q = search.trim().toLowerCase()
+  const loadedItemCount = mergedObjects.commonPrefixes.length + mergedObjects.contents.length
   const prefixes = mergedObjects.commonPrefixes.filter((p) => !q || p.toLowerCase().includes(q))
   const objects = mergedObjects.contents.filter((o) => !q || o.key.toLowerCase().includes(q))
 
@@ -496,7 +502,6 @@ export function S3ExplorerPanel({
       <Button
         variant="outline"
         size="xs"
-        className="border-destructive/40 text-destructive hover:bg-destructive/10 hover:text-destructive"
         onClick={() => setDeletingBucket(activeBucket)}
       >
         <Trash2Icon data-icon="inline-start" aria-hidden className="size-3.5" />
@@ -792,7 +797,29 @@ export function S3ExplorerPanel({
             </div>
 
             {bucketsQuery.isSuccess && activeBucket && (
-              residency.redacted ? (
+              !residencyReady ? (
+                <div
+                  role="region"
+                  aria-label="Bucket placement summary"
+                  className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-muted/40 px-4 py-2.5 text-xs"
+                >
+                  <div className="flex min-w-0 flex-wrap items-center gap-2">
+                    <StatusDot tone="muted" />
+                    <span className="text-muted-foreground">
+                      {clusterNodes === undefined
+                        ? "Cluster topology unavailable"
+                        : aclsError
+                          ? "Policy unavailable"
+                          : "Loading placement…"}
+                    </span>
+                    <span className="text-muted-foreground">
+                      Key epoch: <span className="font-mono text-foreground">{keyEpochLabel}</span>
+                    </span>
+                    {placementGapTip}
+                  </div>
+                  {deleteBucketButton}
+                </div>
+              ) : residency.redacted ? (
                 <div
                   role="region"
                   aria-label="Bucket placement summary"
@@ -912,9 +939,48 @@ export function S3ExplorerPanel({
                   <Loading label="Loading S3 objects" />
                 </div>
               ) : prefixes.length === 0 && objects.length === 0 ? (
-                <EmptyState title="No objects in this prefix">
-                  Upload a file (large files automatically use 32 MiB chunked multipart uploads) or choose another bucket above.
-                </EmptyState>
+                <>
+                  {q && loadedItemCount > 0 ? (
+                    <EmptyState
+                      title="No loaded objects match this filter"
+                      action={
+                        <Button variant="outline" size="sm" onClick={() => setSearch("")}>
+                          Clear filters
+                        </Button>
+                      }
+                    >
+                      Clear the filter to see loaded items{mergedObjects.isTruncated ? " or load more objects below." : "."}
+                    </EmptyState>
+                  ) : (
+                    <EmptyState title="No objects in this prefix">
+                      Upload a file (large files automatically use 32 MiB chunked multipart uploads) or choose another bucket above.
+                    </EmptyState>
+                  )}
+                  {((mergedObjects.isTruncated && mergedObjects.nextContinuationToken) || loadMoreError) && (
+                    <div className="flex flex-wrap items-center justify-between gap-3 border-t px-4 py-3 text-xs">
+                      <div className="min-w-0 flex-1">
+                        {loadMoreError ? (
+                          <ProblemText>{loadMoreError}</ProblemText>
+                        ) : (
+                          <span className="text-muted-foreground">
+                            Showing {loadedItemCount} item{loadedItemCount === 1 ? "" : "s"}. More objects available.
+                          </span>
+                        )}
+                      </div>
+                      {mergedObjects.isTruncated && mergedObjects.nextContinuationToken && (
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          disabled={loadingMore}
+                          onClick={() => void handleLoadMore()}
+                        >
+                          {loadingMore && <Spinner data-icon="inline-start" aria-hidden />}
+                          {loadingMore ? "Loading…" : "Load more"}
+                        </Button>
+                      )}
+                    </div>
+                  )}
+                </>
               ) : (
                 <>
                   <ul aria-label="S3 objects" className="divide-y md:hidden">
@@ -1234,21 +1300,21 @@ function UploadS3ObjectDialog({
         setError("Metadata key is required when a value is set.")
         return
       }
-      if (!S3_META_KEY_RE.test(k)) {
-        setError(`Invalid metadata key "${k}". Use letters, digits, dots, underscores, or hyphens.`)
+      const res = validateS3MetaEntry(k, v)
+      if (!res.ok) {
+        setError(res.error)
         return
       }
-      if (CONTROL_CHAR_RE.test(k) || CONTROL_CHAR_RE.test(v)) {
-        setError(`Metadata "${k}" must not contain control characters.`)
+      if (seenKeys.has(res.key)) {
+        setError(`Duplicate metadata key "${res.key}".`)
         return
       }
-      const lower = k.toLowerCase()
-      if (seenKeys.has(lower)) {
-        setError(`Duplicate metadata key "${lower}".`)
+      seenKeys.add(res.key)
+      if (seenKeys.size > MAX_USER_META_HEADERS) {
+        setError(`At most ${MAX_USER_META_HEADERS} user metadata headers are allowed.`)
         return
       }
-      seenKeys.add(lower)
-      userMeta[k] = v
+      userMeta[res.key] = res.value
     }
     setError("")
     onSubmit({

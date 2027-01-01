@@ -797,6 +797,24 @@ test("uploadS3Object sends sanitized x-amz-meta-* headers on single and multipar
   await expect(
     uploadS3Object("office", "s-1", "b", { key: "hi.txt", file: small, userMeta: { ok: "bad\nval" } }, fakeFetch)
   ).rejects.toThrow(/control/i)
+
+  // Limit, duplicate, and Latin-1 ByteString checks before fetch is called
+  const tooMany = Object.fromEntries(Array.from({ length: 33 }, (_, i) => [`k${i}`, "v"]))
+  await expect(
+    uploadS3Object("office", "s-1", "b", { key: "hi.txt", file: small, userMeta: tooMany }, fakeFetch)
+  ).rejects.toThrow(/32/)
+  await expect(
+    uploadS3Object("office", "s-1", "b", { key: "hi.txt", file: small, userMeta: { ["a".repeat(129)]: "v" } }, fakeFetch)
+  ).rejects.toThrow(/128/)
+  await expect(
+    uploadS3Object("office", "s-1", "b", { key: "hi.txt", file: small, userMeta: { ok: "x".repeat(1025) } }, fakeFetch)
+  ).rejects.toThrow(/1024/)
+  await expect(
+    uploadS3Object("office", "s-1", "b", { key: "hi.txt", file: small, userMeta: { Owner: "a", owner: "b" } }, fakeFetch)
+  ).rejects.toThrow(/duplicate/i)
+  await expect(
+    uploadS3Object("office", "s-1", "b", { key: "hi.txt", file: small, userMeta: { dash: "a—b" } }, fakeFetch)
+  ).rejects.toThrow(/latin-1|bytestring/i)
   expect(seenHeaders).toEqual([])
 })
 

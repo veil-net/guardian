@@ -299,10 +299,6 @@ function DataOverview() {
   const list = d?.nodes ?? []
   const freezeRealmIds = realmId === "all" ? g.realms.map((r) => r.id) : [realmId]
   const freezesQuery = useRealmsDataFreezes(freezeRealmIds, g.can.dataRead)
-  const refresh = useRefresh([
-    dataKeys.cluster(realmId),
-    ...freezeRealmIds.map((id) => dataKeys.freezes(id)),
-  ])
 
   const clusters = buildClusterSummaries(list, freezesQuery.freezes, realmLabel)
   const activeClusterRealmId =
@@ -312,6 +308,16 @@ function DataOverview() {
   const activeCluster = activeClusterRealmId
     ? (clusters.find((c) => c.realmId === activeClusterRealmId) ?? null)
     : null
+  const activityCluster = useDataCluster(
+    activeClusterRealmId ?? "all",
+    g.can.dataRead && Boolean(activeClusterRealmId)
+  )
+  const activityData = activeClusterRealmId ? activityCluster.data : d
+  const refresh = useRefresh([
+    dataKeys.cluster(realmId),
+    ...(activeClusterRealmId ? [dataKeys.cluster(activeClusterRealmId)] : []),
+    ...freezeRealmIds.map((id) => dataKeys.freezes(id)),
+  ])
 
   const selectCluster = (nextId: string) => {
     setSelectedClusterId(nextId)
@@ -330,10 +336,23 @@ function DataOverview() {
     g.realms.find((r) => r.depth > 0 && g.canOperateRealm(r.id)) ??
     g.realms.find((r) => g.canOperateRealm(r.id))
 
+  const freezeTargetRealmId = activeClusterRealmId ?? commissionRealm?.id ?? null
+  const canApplyFreeze = Boolean(
+    g.can.dataWrite && freezeTargetRealmId && g.canOperateRealm(freezeTargetRealmId)
+  )
+
   const bucketRealmIds =
-    realmId !== "all"
-      ? [realmId]
-      : [...new Set([...list.map((n) => n.realmId), ...(commissionRealm ? [commissionRealm.id] : [])])]
+    !connectOpen && !freezeOpen && activeClusterRealmId
+      ? [activeClusterRealmId]
+      : realmId !== "all"
+        ? [realmId]
+        : [
+            ...new Set([
+              ...list.map((n) => n.realmId),
+              ...(commissionRealm ? [commissionRealm.id] : []),
+              ...(freezeOpen && freezeTargetRealmId ? [freezeTargetRealmId] : []),
+            ]),
+          ]
   const bucketsQuery = useRealmsDataBuckets(
     bucketRealmIds,
     g.can.dataRead && (connectOpen || freezeOpen || activeClusterRealmId !== null) && bucketRealmIds.length > 0
@@ -533,12 +552,24 @@ function DataOverview() {
       key: "events",
       area: "Activity",
       label: "Last 24 h",
-      state: cluster.error ? { error: cluster.error.message } : cluster.isPending ? "loading" : "ready",
-      figure: d?.events24h.ops ?? 0,
-      context: d ? `${plural(d.events24h.refused, "refused")} · ${plural(d.events24h.bitrot, "bitrot event")}` : "",
+      state: activeClusterRealmId
+        ? activityCluster.error
+          ? { error: activityCluster.error.message }
+          : activityCluster.isPending
+            ? "loading"
+            : "ready"
+        : cluster.error
+          ? { error: cluster.error.message }
+          : cluster.isPending
+            ? "loading"
+            : "ready",
+      figure: activityData?.events24h.ops ?? 0,
+      context: activityData
+        ? `${plural(activityData.events24h.refused, "refused")} · ${plural(activityData.events24h.bitrot, "bitrot event")}`
+        : "",
       counts: [
-        { key: "canary", tone: (d?.events24h.canaryHits ?? 0) > 0 ? "bad" : "muted", n: d?.events24h.canaryHits ?? 0, word: "canary" },
-        { key: "bitrot", tone: (d?.events24h.bitrot ?? 0) > 0 ? "warn" : "muted", n: d?.events24h.bitrot ?? 0, word: "bitrot" },
+        { key: "canary", tone: (activityData?.events24h.canaryHits ?? 0) > 0 ? "bad" : "muted", n: activityData?.events24h.canaryHits ?? 0, word: "canary" },
+        { key: "bitrot", tone: (activityData?.events24h.bitrot ?? 0) > 0 ? "warn" : "muted", n: activityData?.events24h.bitrot ?? 0, word: "bitrot" },
       ],
       action: {
         href: activeClusterRealmId
@@ -698,7 +729,7 @@ function DataOverview() {
                 </Badge>
               </div>
               <div className="flex flex-wrap items-baseline gap-x-2 text-xs">
-                <span className="font-mono text-lg font-semibold tabular-nums">{list.length}</span>
+                <span className="text-lg font-semibold tabular-nums">{list.length}</span>
                 <span className="text-foreground/60">
                   {plural(clusters.length, "cluster")} · {plural(zoneCountsOf(list).length, "zone")}
                 </span>
@@ -739,7 +770,7 @@ function DataOverview() {
                     </Badge>
                   </div>
                   <div className="flex flex-wrap items-baseline gap-x-2 text-xs">
-                    <span className="font-mono text-lg font-semibold tabular-nums">{c.nodeCount}</span>
+                    <span className="text-lg font-semibold tabular-nums">{c.nodeCount}</span>
                     <span className="text-foreground/60">
                       {plural(c.zones.length, "zone")} · {c.rsProfile?.label ?? "No RS"}
                     </span>
@@ -1043,7 +1074,7 @@ function DataOverview() {
                                   ? ` / ${n.dataMaxSize}`
                                   : ""}
                             </span>
-                            {n.dataMaxSize && (
+                            {n.maxBytes != null && n.dataMaxSize && (
                               <span className="text-muted-foreground">{n.dataMaxSize}</span>
                             )}
                           </div>
@@ -1085,9 +1116,7 @@ function DataOverview() {
         refresh={refresh}
         realmLabel={realmLabel}
         onLift={setLifting}
-        onApplyFreeze={
-          g.can.dataWrite && commissionRealm ? () => setFreezeOpen(true) : undefined
-        }
+        onApplyFreeze={canApplyFreeze ? () => setFreezeOpen(true) : undefined}
       />
 
       <StorageNodeSheet
@@ -1128,10 +1157,10 @@ function DataOverview() {
         realmLabel={realmLabel}
       />
 
-      {freezeOpen && commissionRealm && (
+      {freezeOpen && canApplyFreeze && freezeTargetRealmId && (
         <DataFreezeWizard
-          realmId={commissionRealm.id}
-          buckets={bucketsQuery.buckets.filter((b) => b.realmId === commissionRealm.id)}
+          realmId={freezeTargetRealmId}
+          buckets={bucketsQuery.buckets.filter((b) => b.realmId === freezeTargetRealmId)}
           canDecoy={g.can.dataDecoy}
           onClose={() => setFreezeOpen(false)}
         />

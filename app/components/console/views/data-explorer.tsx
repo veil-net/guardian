@@ -14,7 +14,7 @@ import { ALL_REALMS } from "@/components/console/inventory/vocabulary"
 import { Page, PageHeader } from "@/components/console/primitives"
 import { RealmScope, useScopedParams } from "@/components/console/realm-scope"
 import { RequireCapability } from "@/components/console/section-disabled"
-import { EmptyState } from "@/components/console/states"
+import { EmptyState, ReadError } from "@/components/console/states"
 import { dataRealmLabel } from "@/components/console/views/data-shared"
 import { useConsole } from "@/hooks/use-console"
 import { useDataAcls, useDataBuckets, useDataCluster } from "@/hooks/use-data"
@@ -101,24 +101,41 @@ function DataExplorer() {
         <EmptyState title="No realm available">
           Create or request access to a realm to browse S3 buckets and objects.
         </EmptyState>
-      ) : (
-        <S3ExplorerPanel
-          key={realmId}
-          realmId={realmId}
-          nodes={realmNodes}
-          clusterNodes={cluster.data?.nodes ?? []}
-          acls={aclList}
-          registeredBuckets={bucketList}
-          registeredBucketsPending={buckets.isPending}
-          registeredBucketsError={Boolean(buckets.error)}
-          initialNodeId={params.node || null}
-          initialBucket={params.bucket || undefined}
-          canWrite={canOperate}
-          onRegisterBucket={(name) => {
-            setRegisterInitialName(name)
-            setRegisterOpen(true)
-          }}
+      ) : cluster.error ? (
+        <ReadError
+          title="Could not load storage cluster"
+          error={cluster.error}
+          retry={cluster}
         />
+      ) : (
+        <div className="flex flex-col gap-4">
+          {acls.error && (
+            <ReadError
+              title="Could not load bucket policies"
+              error={acls.error}
+              retry={acls}
+            />
+          )}
+          <S3ExplorerPanel
+            key={realmId}
+            realmId={realmId}
+            nodes={realmNodes}
+            clusterNodes={cluster.data?.nodes}
+            acls={acls.data}
+            aclsPending={acls.isPending}
+            aclsError={Boolean(acls.error)}
+            registeredBuckets={bucketList}
+            registeredBucketsPending={buckets.isPending}
+            registeredBucketsError={Boolean(buckets.error)}
+            initialNodeId={params.node || null}
+            initialBucket={params.bucket || undefined}
+            canWrite={canOperate}
+            onRegisterBucket={(name) => {
+              setRegisterInitialName(name)
+              setRegisterOpen(true)
+            }}
+          />
+        </div>
       )}
 
       {registerOpen && realmId && (

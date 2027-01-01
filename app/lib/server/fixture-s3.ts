@@ -7,6 +7,7 @@ import type { ApiNode } from "@/lib/guardian/api-types"
 import {
   validateBucketName,
   validateKeyPrefix,
+  validateS3UserMeta,
   type ApiDataBucket,
   type ApiDataS3BucketItem,
   type ApiDataS3CredentialsView,
@@ -19,27 +20,14 @@ import { FIXTURE_NOW } from "@/lib/guardian/format"
 
 const UPLOAD_ID_RE = /^[\x21-\x2e\x30-\x7e]{1,256}$/
 const MAX_MULTIPART_PARTS = 10_000
-const META_KEY_RE = /^[a-z0-9._-]+$/i
-const CONTROL_CHAR_RE = /[\x00-\x1f\x7f]/
 
 function normalizeUserMeta(
   refusal: (status: number, message: string) => Error,
   raw?: Record<string, string>
 ): Record<string, string> {
-  if (!raw) return {}
-  const out: Record<string, string> = {}
-  for (const [k, v] of Object.entries(raw)) {
-    const lower = k.toLowerCase()
-    const key = lower.startsWith("x-amz-meta-") ? lower.slice("x-amz-meta-".length) : lower
-    if (!key || !META_KEY_RE.test(key)) {
-      throw refusal(400, `Invalid user metadata key "${k}".`)
-    }
-    if (CONTROL_CHAR_RE.test(key) || CONTROL_CHAR_RE.test(v)) {
-      throw refusal(400, `User metadata "${key}" must not contain control characters.`)
-    }
-    out[key] = v
-  }
-  return out
+  const res = validateS3UserMeta(raw)
+  if (!res.ok) throw refusal(400, res.error)
+  return res.entries
 }
 
 function assertValidObjectTarget(
@@ -61,6 +49,7 @@ function assertValidObjectTarget(
 const HOUR = 3_600_000
 
 interface StoredObject {
+  realmId: string
   bucket: string
   key: string
   size: number
@@ -111,6 +100,7 @@ export function createFixtureS3(deps: {
 
   const objects: StoredObject[] = [
     {
+      realmId: "office",
       bucket: "classified-intel",
       key: "reports/2026-q4-posture.pdf",
       size: 148 * 1024 * 1024,
@@ -120,6 +110,7 @@ export function createFixtureS3(deps: {
       userMeta: { classification: "official-sensitive", source: "collector-eu", stripes: "10" },
     },
     {
+      realmId: "office",
       bucket: "classified-intel",
       key: "reports/2026-q3-summary.pdf",
       size: 84 * 1024 * 1024,
@@ -129,6 +120,7 @@ export function createFixtureS3(deps: {
       userMeta: { classification: "official", stripes: "6" },
     },
     {
+      realmId: "office",
       bucket: "classified-intel",
       key: "telemetry/capture-01.parquet",
       size: 412 * 1024 * 1024,
@@ -138,6 +130,7 @@ export function createFixtureS3(deps: {
       userMeta: { format: "parquet", "pqc-suite": "ML-KEM-1024/ML-DSA-87", stripes: "26" },
     },
     {
+      realmId: "office",
       bucket: "classified-intel",
       key: "canary/keys-export-2026.tar",
       size: 4096,
@@ -147,6 +140,7 @@ export function createFixtureS3(deps: {
       userMeta: { lure: "corp" },
     },
     {
+      realmId: "office",
       bucket: "classified-intel",
       key: "index.json",
       size: 1842,
@@ -156,6 +150,7 @@ export function createFixtureS3(deps: {
       userMeta: { schema: "v2" },
     },
     {
+      realmId: "office",
       bucket: "ops-backups",
       key: "postgres/nightly-2026-09-23.sql.zst",
       size: 286 * 1024 * 1024,
@@ -280,10 +275,14 @@ export function createFixtureS3(deps: {
       const bErr = validateBucketName(name)
       if (bErr) throw deps.refusal(400, bErr)
       const { node } = sessionOf(realmId, sessionId)
-      if (objects.some((o) => o.bucket === name)) {
+      const phys = ensurePhysical(node.name)
+      if (!phys.has(name)) {
+        throw deps.refusal(404, `NoSuchBucket: bucket ${name} does not exist on this node.`)
+      }
+      if (objects.some((o) => o.realmId === realmId && o.bucket === name)) {
         throw deps.refusal(409, `Bucket ${name} is not empty. Delete its objects first.`)
       }
-      ensurePhysical(node.name).delete(name)
+      phys.delete(name)
       return { name, deleted: true }
     },
     listObjects(
@@ -315,7 +314,7 @@ export function createFixtureS3(deps: {
       const prefixSet = new Set<string>()
       const items: ApiDataS3ObjectItem[] = []
       for (const o of objects) {
-        if (o.bucket !== bucket || !o.key.startsWith(prefix)) continue
+        if (o.realmId !== realmId || o.bucket !== bucket || !o.key.startsWith(prefix)) continue
         const rest = o.key.slice(prefix.length)
         const idx = delimiter ? rest.indexOf(delimiter) : -1
         if (idx >= 0) {
@@ -355,7 +354,7 @@ export function createFixtureS3(deps: {
     headObject(realmId: string, sessionId: string, bucket: string, key: string): ApiDataS3ObjectHead {
       assertValidObjectTarget(deps.refusal, bucket, key)
       sessionOf(realmId, sessionId)
-      const o = objects.find((x) => x.bucket === bucket && x.key === key)
+      const o = objects.find((x) => x.realmId === realmId && x.bucket === bucket && x.key === key)
       if (!o) throw deps.refusal(404, "Object not found.")
       return {
         bucket: o.bucket,
@@ -379,8 +378,9 @@ export function createFixtureS3(deps: {
       assertValidObjectTarget(deps.refusal, bucket, key)
       sessionOf(realmId, sessionId)
       const normalizedMeta = normalizeUserMeta(deps.refusal, userMeta)
-      const existing = objects.findIndex((x) => x.bucket === bucket && x.key === key)
+      const existing = objects.findIndex((x) => x.realmId === realmId && x.bucket === bucket && x.key === key)
       const made: StoredObject = {
+        realmId,
         bucket,
         key,
         size,
@@ -396,7 +396,7 @@ export function createFixtureS3(deps: {
     deleteObject(realmId: string, sessionId: string, bucket: string, key: string) {
       assertValidObjectTarget(deps.refusal, bucket, key)
       sessionOf(realmId, sessionId)
-      const idx = objects.findIndex((x) => x.bucket === bucket && x.key === key)
+      const idx = objects.findIndex((x) => x.realmId === realmId && x.bucket === bucket && x.key === key)
       if (idx >= 0) objects.splice(idx, 1)
       return { bucket, key, deleted: true }
     },
@@ -500,8 +500,9 @@ export function createFixtureS3(deps: {
         totalSize += stored.size
       }
       multipartUploads.delete(uploadId)
-      const existing = objects.findIndex((x) => x.bucket === bucket && x.key === key)
+      const existing = objects.findIndex((x) => x.realmId === realmId && x.bucket === bucket && x.key === key)
       const made: StoredObject = {
+        realmId,
         bucket,
         key,
         size: totalSize,

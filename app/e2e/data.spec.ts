@@ -3634,3 +3634,183 @@ test("DataPolicyWizard blocks publishing an override from an inherited taintsRed
   await expect(wiz.getByText(/Cannot overwrite a policy while its residency compartments are redacted/i)).toBeVisible()
   expect(writeRequests).toEqual([])
 })
+
+test("DataPolicies shows ReadError on acls 500 instead of empty default policy state", async ({ page }) => {
+  await asRole(page, "admin")
+  expectRefusal(page, 500)
+  await page.route("**/api/guardian/realms/office/data/acls", (route) =>
+    route.fulfill({ status: 500, json: { message: "ACL store unavailable" } }),
+  )
+  await page.goto("/data/policies?realm=office")
+  await expect(page.getByText("Could not load realm default policy")).toBeVisible()
+  await expect(page.getByText("Could not load bucket policy overrides")).toBeVisible()
+  await expect(page.getByText(/No realm default policy configured/i)).toHaveCount(0)
+})
+
+test("DataBuckets and DataExplorer surface cluster error without flashing 0 nodes / No RS", async ({ page }) => {
+  await asRole(page, "admin")
+  expectRefusal(page, 500)
+  await page.route("**/api/guardian/data/cluster*", (route) =>
+    route.fulfill({ status: 500, json: { message: "Cluster API unavailable" } }),
+  )
+
+  await page.goto("/data/buckets?realm=office")
+  const bucketsRegion = isMobile(page) ? page.getByRole("list", { name: "Buckets" }) : page.getByRole("table")
+  await expect(bucketsRegion.getByText("Cluster unavailable").first()).toBeVisible()
+  await expect(bucketsRegion.getByText("0 nodes")).toHaveCount(0)
+  await expect(bucketsRegion.getByText("No RS")).toHaveCount(0)
+
+  await page.goto("/data/explorer?realm=office")
+  await expect(page.getByText("Could not load storage cluster")).toBeVisible()
+  await expect(page.getByText("0 eligible nodes")).toHaveCount(0)
+})
+
+test("S3ExplorerPanel keeps Clear filters and Load more visible when search matches 0 loaded items on truncated list", async ({ page }) => {
+  await asRole(page, "admin")
+  await page.route("**/api/guardian/realms/office/data/s3/sessions/*/buckets/classified-intel/objects*", (route) =>
+    route.fulfill({
+      json: {
+        name: "classified-intel",
+        prefix: "",
+        delimiter: "/",
+        keyCount: 1,
+        maxKeys: 1,
+        isTruncated: true,
+        nextContinuationToken: "tok-2",
+        contents: [
+          {
+            key: "alpha.txt",
+            lastModified: "2026-09-20T00:00:00.000Z",
+            etag: '"e1"',
+            size: 12,
+            storageClass: "STANDARD",
+          },
+        ],
+        commonPrefixes: [],
+      },
+    }),
+  )
+  await page.goto("/data/explorer?realm=office&bucket=classified-intel")
+  await expect(page.getByRole("button", { name: /^Open alpha\.txt\b/ })).toBeVisible()
+  await page.getByLabel("Filter S3 keys").fill("zzz-no-match")
+  await expect(page.getByRole("button", { name: "Clear filters" })).toBeVisible()
+  await expect(page.getByRole("button", { name: "Load more" })).toBeVisible()
+})
+
+test("DataOverview scopes Activity tile to selected cluster, limits bucket fan-out to 1 request, and gates scoped-manager freeze action", async ({ page }) => {
+  await asRole(page, "admin")
+  const bucketRequests: string[] = []
+  page.on("request", (req) => {
+    const pathname = new URL(req.url()).pathname
+    if (/^\/api\/guardian\/realms\/[^/]+\/data\/buckets$/.test(pathname)) {
+      bucketRequests.push(pathname)
+    }
+  })
+
+  await page.route("**/api/guardian/realms/field/data/cluster*", async (route) => {
+    const resp = await route.fetch()
+    const body = (await resp.json()) as Record<string, unknown>
+    return route.fulfill({
+      json: {
+        ...body,
+        events24h: { ops: 77, refused: 3, canaryHits: 0, bitrot: 1, repairs: 0 },
+      },
+    })
+  })
+
+  await page.goto("/data")
+  const strip = page.getByRole("region", { name: "Storage cluster cards" })
+  bucketRequests.length = 0
+  await strip.getByRole("button", { name: /\bfield\b/i }).click()
+  await expect(page.getByText("77").first()).toBeVisible()
+  await expect.poll(() => bucketRequests.length).toBe(1)
+  expect(bucketRequests[0]).toBe("/api/guardian/realms/field/data/buckets")
+
+  // scoped-manager (manages lab, not field) selecting read-only field cluster must NOT see Apply hold or freeze.
+  await asRole(page, "scoped-manager")
+  await page.route("**/api/guardian/data/cluster*", async (route) => {
+    const resp = await route.fetch()
+    const body = (await resp.json()) as { nodes: Array<Record<string, unknown>> }
+    return route.fulfill({
+      json: {
+        ...body,
+        nodes: [
+          ...body.nodes,
+          {
+            id: "n-field-ro-1",
+            realmId: "field",
+            name: "rugged-01",
+            anchorId: "anchor1rugged01",
+            role: "member",
+            dataNode: true,
+            dataZone: "field-east",
+            dataS3Endpoint: "overlay:9000",
+            status: "active",
+            online: true,
+            lastSeen: "2026-09-20T00:00:00.000Z",
+            compartments: [],
+            compartmentsRedacted: true,
+            storedBytes: 1024,
+            availableBytes: 2048,
+            maxBytes: 4096,
+            diskFreeBytes: 4096,
+            diskTotalBytes: 8192,
+            objects: 1,
+            shards: 2,
+            buckets: 1,
+            activeStreams: 0,
+          },
+        ],
+      },
+    })
+  })
+  await page.unroute("**/api/guardian/realms/field/data/cluster*")
+  await page.route("**/api/guardian/realms/field/data/cluster*", (route) =>
+    route.fulfill({
+      json: {
+        prometheus: "none",
+        dataNodes: 1,
+        zones: [{ zone: "field-east", count: 1 }],
+        nodes: [],
+        metrics: {},
+        activeFreezes: 0,
+        wormBuckets: 0,
+        buckets: 0,
+        events24h: { ops: 2, refused: 0, canaryHits: 0, bitrot: 0, repairs: 0 },
+      },
+    }),
+  )
+  await page.route("**/api/guardian/realms/field/data/buckets", (route) =>
+    route.fulfill({ json: [] }),
+  )
+  await page.goto("/data")
+  const scopedStrip = page.getByRole("region", { name: "Storage cluster cards" })
+  await scopedStrip.getByRole("button", { name: /\bfield\b/i }).click()
+  await expect(page.getByRole("button", { name: "Apply hold or freeze" })).toHaveCount(0)
+})
+
+test("ConnectNodeS3Dialog clears secretAccessKey immediately on submit and on close", async ({ page }) => {
+  await asRole(page, "admin")
+  expectRefusal(page, 403)
+  let releasePost = () => {}
+  const postGate = new Promise<void>((resolve) => {
+    releasePost = resolve
+  })
+  await page.route("**/api/guardian/realms/office/data/s3/sessions", async (route) => {
+    await postGate
+    return route.fulfill({ status: 403, json: { message: "Bad secret" } })
+  })
+
+  await page.goto("/data/explorer?realm=office")
+  await page.getByLabel("Node", { exact: true }).selectOption("n-ws-ops-02")
+  await page.getByRole("button", { name: "Connect with S3 key" }).first().click()
+  const dlg = dialog(page, /Connect to ws-ops-02 S3 gateway/)
+  await dlg.getByLabel("Access key ID").fill("VNTESTKEY")
+  const sk = dlg.getByLabel("Secret access key")
+  await sk.fill("super-secret-value")
+  await dlg.getByRole("button", { name: "Connect for session" }).click()
+  // Cleared immediately while request is still in flight
+  await expect(sk).toHaveValue("")
+  releasePost()
+  await expect(dlg.getByText("Bad secret")).toBeVisible()
+})

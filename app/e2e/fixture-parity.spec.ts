@@ -1776,8 +1776,9 @@ test("Commit 3 fixture parity: audit.csv for scoped-manager, strict S3 RBAC, nod
   expect(page2.body.contents.length).toBeGreaterThan(0)
   expect(page2.body.contents[0].key).not.toBe(page1.body.contents[0].key)
 
-  // Non-empty bucket delete -> 409
+  // Non-empty bucket delete -> 409; unknown bucket delete -> 404
   expect(api("DELETE", `/realms/office/data/s3/sessions/${sid}/buckets/classified-intel`, undefined, ADMIN).status).toBe(409)
+  expect(api("DELETE", `/realms/office/data/s3/sessions/${sid}/buckets/does-not-exist`, undefined, ADMIN).status).toBe(404)
 
   // x-amz-meta-* single PUT round-trip
   expect(

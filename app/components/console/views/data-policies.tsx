@@ -15,6 +15,7 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table"
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { DataFreezeWizard, DataPolicyWizard } from "@/components/console/data/wizards"
 import { IdpPolicyMappingsPanel, IdpProvenanceBadge } from "@/components/console/idp/policy-mappings-panel"
 import { DataPager, usePager } from "@/components/console/data-pager"
@@ -25,6 +26,7 @@ import { ALL_REALMS } from "@/components/console/inventory/vocabulary"
 import {
   Callout,
   FactList,
+  Loading,
   Page,
   PageHeader,
   PanelHeader,
@@ -37,7 +39,7 @@ import {
 } from "@/components/console/primitives"
 import { RealmScope, useScopedParams } from "@/components/console/realm-scope"
 import { RequireCapability } from "@/components/console/section-disabled"
-import { EmptyState } from "@/components/console/states"
+import { EmptyState, ReadError } from "@/components/console/states"
 import {
   ActiveFreezesPanel,
   dataRealmLabel,
@@ -115,6 +117,7 @@ function DataPolicies() {
   const [overrideQuery, setOverrideQuery] = React.useState("")
 
   const clusterNodes = React.useMemo(() => cluster.data?.nodes ?? [], [cluster.data?.nodes])
+  const clusterReady = !cluster.isPending && !cluster.error
   const bucketList = React.useMemo(() => buckets.data ?? [], [buckets.data])
   const aclList = React.useMemo(() => acls.data ?? [], [acls.data])
   const freezeList = freezes.data ?? []
@@ -123,14 +126,14 @@ function DataPolicies() {
 
   const defaultResidencyEval = React.useMemo(
     () =>
-      defaultAcl
+      defaultAcl && clusterReady
         ? evaluateBucketResidency(clusterNodes, g.realms, {
             residencyRealms: defaultAcl.spec.residencyRealms,
             residencyTaints: defaultAcl.spec.residencyTaints,
             taintsRedacted: defaultAcl.taintsRedacted,
           })
         : null,
-    [clusterNodes, defaultAcl, g.realms]
+    [clusterNodes, clusterReady, defaultAcl, g.realms]
   )
 
   const oq = overrideQuery.trim().toLowerCase()
@@ -180,7 +183,7 @@ function DataPolicies() {
             Test access
           </Button>
         )}
-        {canOperate && (
+        {canOperate && !acls.isPending && !acls.error && (
           <Button onClick={() => setPolicyTarget({ bucketName: "", existing: defaultAcl })}>
             <PlusIcon data-icon="inline-start" aria-hidden />
             {defaultAcl ? "Edit default policy" : "Configure default policy"}
@@ -199,7 +202,7 @@ function DataPolicies() {
               title="Realm default access policy"
               meta={`Fallback PolicyDataACL for any bucket in ${realmWithAnchor} without its own override.`}
               action={
-                canOperate && (
+                canOperate && !acls.isPending && !acls.error && (
                   <div className="flex items-center gap-2">
                     {defaultAcl && (
                       <Button variant="outline" size="sm" onClick={() => setRemovingAcl(defaultAcl)}>
@@ -213,7 +216,19 @@ function DataPolicies() {
                 )
               }
             />
-            {defaultAcl ? (
+            {acls.error ? (
+              <div className="p-4">
+                <ReadError
+                  title="Could not load realm default policy"
+                  error={acls.error}
+                  retry={acls}
+                />
+              </div>
+            ) : acls.isPending ? (
+              <div className="p-6">
+                <Loading label="Loading realm default policy" />
+              </div>
+            ) : defaultAcl ? (
               <div className="flex flex-col gap-3 px-4 py-4">
                 <FactList
                   ruled
@@ -242,7 +257,13 @@ function DataPolicies() {
                       <IdpProvenanceBadge provenance={defaultAcl.idpProvenance} />
                     )}
                   </div>
-                  {defaultResidencyEval && <ResidencyMatchSummary evaluation={defaultResidencyEval} />}
+                  {defaultResidencyEval ? (
+                    <ResidencyMatchSummary evaluation={defaultResidencyEval} />
+                  ) : cluster.error ? (
+                    <span className="text-xs text-muted-foreground">Cluster unavailable</span>
+                  ) : (
+                    <span className="text-xs text-muted-foreground">Loading…</span>
+                  )}
                 </div>
                 {defaultResidencyEval && !defaultResidencyEval.redacted && defaultResidencyEval.warningTone !== "ok" && defaultResidencyEval.warningText && (
                   <Callout tone={defaultResidencyEval.warningTone} className="text-xs">
@@ -278,7 +299,11 @@ function DataPolicies() {
           <Card className="gap-0 py-0">
             <PanelHeader
               title="Bucket policy overrides"
-              meta={`${overrideAcls.length} active override${overrideAcls.length === 1 ? "" : "s"} in ${realmLabel(realmId)}.`}
+              meta={
+                acls.isPending || acls.error
+                  ? `Active overrides in ${realmLabel(realmId)}.`
+                  : `${overrideAcls.length} active override${overrideAcls.length === 1 ? "" : "s"} in ${realmLabel(realmId)}.`
+              }
             />
             <DataToolbar>
               <TableSearch
@@ -294,7 +319,19 @@ function DataPolicies() {
               )}
               <TableRefresh refresh={refresh} label="Refresh bucket policies" />
             </DataToolbar>
-            {overrideAcls.length === 0 ? (
+            {acls.error ? (
+              <div className="p-4">
+                <ReadError
+                  title="Could not load bucket policy overrides"
+                  error={acls.error}
+                  retry={acls}
+                />
+              </div>
+            ) : acls.isPending ? (
+              <div className="p-6">
+                <Loading label="Loading bucket policy overrides" />
+              </div>
+            ) : overrideAcls.length === 0 ? (
               <EmptyState title="No bucket-specific policies">
                 Select any bucket to configure a guided override policy.
               </EmptyState>
@@ -304,11 +341,13 @@ function DataPolicies() {
               <>
                 <ul aria-label="Bucket policy overrides" className="divide-y md:hidden">
                   {overrideRows.map((a) => {
-                    const ev = evaluateBucketResidency(clusterNodes, g.realms, {
-                      residencyRealms: a.spec.residencyRealms,
-                      residencyTaints: a.spec.residencyTaints,
-                      taintsRedacted: a.taintsRedacted,
-                    })
+                    const ev = clusterReady
+                      ? evaluateBucketResidency(clusterNodes, g.realms, {
+                          residencyRealms: a.spec.residencyRealms,
+                          residencyTaints: a.spec.residencyTaints,
+                          taintsRedacted: a.taintsRedacted,
+                        })
+                      : null
                     return (
                       <li key={a.id} className="space-y-2 px-4 py-3">
                         <div className="flex flex-wrap items-center justify-between gap-2">
@@ -336,7 +375,13 @@ function DataPolicies() {
                             residencyTaints={a.spec.residencyTaints}
                             taintsRedacted={a.taintsRedacted}
                           />
-                          <ResidencyMatchSummary evaluation={ev} />
+                          {ev ? (
+                            <ResidencyMatchSummary evaluation={ev} />
+                          ) : cluster.error ? (
+                            <span className="text-xs text-muted-foreground">Cluster unavailable</span>
+                          ) : (
+                            <span className="text-xs text-muted-foreground">Loading…</span>
+                          )}
                         </div>
                         {canOperate && (
                           <div className="flex flex-wrap items-center gap-2">
@@ -377,11 +422,13 @@ function DataPolicies() {
                   </TableHeader>
                   <TableRows animateKey={`${realmId}|overrides|${overridePager.page}|${overridePager.size}`}>
                     {overrideRows.map((a) => {
-                      const ev = evaluateBucketResidency(clusterNodes, g.realms, {
-                        residencyRealms: a.spec.residencyRealms,
-                        residencyTaints: a.spec.residencyTaints,
-                        taintsRedacted: a.taintsRedacted,
-                      })
+                      const ev = clusterReady
+                        ? evaluateBucketResidency(clusterNodes, g.realms, {
+                            residencyRealms: a.spec.residencyRealms,
+                            residencyTaints: a.spec.residencyTaints,
+                            taintsRedacted: a.taintsRedacted,
+                          })
+                        : null
                       return (
                         <TableRow key={a.id}>
                           <TableCell className={tableCell}>
@@ -410,7 +457,13 @@ function DataPolicies() {
                             />
                           </TableCell>
                           <TableCell className={tableCell}>
-                            <ResidencyMatchSummary evaluation={ev} />
+                            {ev ? (
+                              <ResidencyMatchSummary evaluation={ev} />
+                            ) : cluster.error ? (
+                              <span className="text-xs text-muted-foreground">Cluster unavailable</span>
+                            ) : (
+                              <span className="text-xs text-muted-foreground">Loading…</span>
+                            )}
                           </TableCell>
                           <TableCell className={tableCell}>
                             <div className="flex flex-wrap gap-1.5">
@@ -434,14 +487,21 @@ function DataPolicies() {
                                 >
                                   Edit policy
                                 </Button>
-                                <Button
-                                  variant="ghost"
-                                  size="icon-sm"
-                                  aria-label={`Remove policy for ${a.bucket}`}
-                                  onClick={() => setRemovingAcl(a)}
-                                >
-                                  <Trash2Icon aria-hidden />
-                                </Button>
+                                <Tooltip>
+                                  <TooltipTrigger
+                                    render={
+                                      <Button
+                                        variant="ghost"
+                                        size="icon-sm"
+                                        aria-label={`Remove policy for ${a.bucket}`}
+                                        onClick={() => setRemovingAcl(a)}
+                                      />
+                                    }
+                                  >
+                                    <Trash2Icon aria-hidden />
+                                  </TooltipTrigger>
+                                  <TooltipContent>Remove policy</TooltipContent>
+                                </Tooltip>
                               </div>
                             )}
                           </TableCell>

@@ -4,12 +4,13 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 
 import { dataKeys, invalidateRealmS3Buckets } from "@/hooks/use-data"
 import { nodeKeys } from "@/hooks/use-nodes"
-import type {
-  ApiDataS3BucketItem,
-  ApiDataS3CredentialsView,
-  ApiDataS3ObjectHead,
-  ApiDataS3ObjectList,
-  ApiDataS3Session,
+import {
+  validateS3UserMeta,
+  type ApiDataS3BucketItem,
+  type ApiDataS3CredentialsView,
+  type ApiDataS3ObjectHead,
+  type ApiDataS3ObjectList,
+  type ApiDataS3Session,
 } from "@/lib/guardian/data"
 import { ApiError, jsonBody, read, retryUnlessAnswered } from "@/lib/query"
 
@@ -106,6 +107,8 @@ export function useOpenS3Session(realmId: string) {
           ...jsonBody(input),
         })
       ),
+    // Request variables may carry secretAccessKey; never retain in mutation cache.
+    gcTime: 0,
     onSuccess: (_data, vars) => {
       if (vars.save) {
         void qc.invalidateQueries({ queryKey: dataKeys.root })
@@ -241,21 +244,14 @@ export interface UploadS3ObjectInput {
   userMeta?: Record<string, string>
 }
 
-const S3_META_KEY_RE = /^[a-z0-9._-]+$/i
-const CONTROL_CHAR_RE = /[\x00-\x1f\x7f]/
-
 function buildS3MetaHeaders(userMeta?: Record<string, string>): Record<string, string> {
-  if (!userMeta) return {}
+  const res = validateS3UserMeta(userMeta)
+  if (!res.ok) {
+    throw new ApiError(400, res.error)
+  }
   const headers: Record<string, string> = {}
-  for (const [rawKey, rawValue] of Object.entries(userMeta)) {
-    const key = rawKey.trim()
-    if (!key || !S3_META_KEY_RE.test(key)) {
-      throw new ApiError(400, `Invalid metadata key "${rawKey}". Use letters, digits, dots, underscores, or hyphens.`)
-    }
-    if (CONTROL_CHAR_RE.test(key) || CONTROL_CHAR_RE.test(rawValue)) {
-      throw new ApiError(400, `Metadata "${key}" must not contain control characters.`)
-    }
-    headers[`x-amz-meta-${key.toLowerCase()}`] = rawValue
+  for (const [key, value] of Object.entries(res.entries)) {
+    headers[`x-amz-meta-${key}`] = value
   }
   return headers
 }

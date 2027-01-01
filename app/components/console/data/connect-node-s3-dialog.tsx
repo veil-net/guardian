@@ -51,17 +51,27 @@ export function ConnectNodeS3Dialog({
     mountedRef.current = true
     return () => {
       mountedRef.current = false
+      setSecretAccessKey("")
     }
   }, [])
 
+  function handleClose() {
+    setSecretAccessKey("")
+    onClose()
+  }
+
   function submit(e: React.FormEvent) {
     e.preventDefault()
-    if (!accessKeyId.trim()) return setProblem({ field: "s3-ak", message: "Access key ID is required." })
-    if (!secretAccessKey.trim()) return setProblem({ field: "s3-sk", message: "Secret access key is required." })
+    const ak = accessKeyId.trim()
+    const sk = secretAccessKey.trim()
+    if (!ak) return setProblem({ field: "s3-ak", message: "Access key ID is required." })
+    if (!sk) return setProblem({ field: "s3-sk", message: "Secret access key is required." })
     setProblem(null)
     setError("")
+    // Clear secret from React state immediately before awaiting network.
+    setSecretAccessKey("")
     void open
-      .mutateAsync({ nodeId: node.id, accessKeyId: accessKeyId.trim(), secretAccessKey: secretAccessKey.trim(), save })
+      .mutateAsync({ nodeId: node.id, accessKeyId: ak, secretAccessKey: sk, save })
       .then(
         (session) => {
           if (!mountedRef.current) {
@@ -77,7 +87,7 @@ export function ConnectNodeS3Dialog({
   }
 
   return (
-    <Dialog open onOpenChange={(o) => !o && onClose()}>
+    <Dialog open onOpenChange={(o) => !o && handleClose()}>
       <DialogContent className="sm:max-w-lg">
         <DialogHeader>
           <DialogTitle>Connect to {node.name} S3 gateway</DialogTitle>
@@ -157,7 +167,7 @@ export function ConnectNodeS3Dialog({
                   Clear saved key
                 </Button>
               )}
-              <Button type="button" variant="outline" onClick={onClose}>
+              <Button type="button" variant="outline" onClick={handleClose}>
                 Cancel
               </Button>
               <Button type="submit" disabled={open.isPending}>

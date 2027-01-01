@@ -180,6 +180,7 @@ function DataBuckets() {
   const [removingAcl, setRemovingAcl] = React.useState<ApiDataAcl | null>(null)
 
   const clusterNodes = React.useMemo(() => cluster.data?.nodes ?? [], [cluster.data?.nodes])
+  const clusterReady = !cluster.isPending && !cluster.error
   const bucketList = React.useMemo(() => buckets.data ?? [], [buckets.data])
   const aclList = React.useMemo(() => acls.data ?? [], [acls.data])
   const freezeList = freezes.data ?? []
@@ -357,7 +358,7 @@ function DataBuckets() {
                 {pageRows.map((b) => {
                   const effAcl = effectiveAclFor(b.name)
                   const spec = effectiveSpecForBucket(effAcl)
-                  const ev = evaluateBucketResidency(clusterNodes, g.realms, spec)
+                  const ev = clusterReady ? evaluateBucketResidency(clusterNodes, g.realms, spec) : null
                   return (
                     <li key={b.id}>
                       <button
@@ -382,7 +383,13 @@ function DataBuckets() {
                             residencyTaints={spec.residencyTaints}
                             taintsRedacted={spec.taintsRedacted}
                           />
-                          <ResidencyMatchSummary evaluation={ev} />
+                          {ev ? (
+                            <ResidencyMatchSummary evaluation={ev} />
+                          ) : cluster.error ? (
+                            <span className="text-xs text-muted-foreground">Cluster unavailable</span>
+                          ) : (
+                            <span className="text-xs text-muted-foreground">Loading…</span>
+                          )}
                         </div>
                         <span className="flex flex-wrap items-center gap-1.5 font-mono text-xs text-muted-foreground">
                           <span>{b.ops24h} ops · {b.refused24h} refused · epoch {b.lastKeyEpoch}</span>
@@ -417,7 +424,7 @@ function DataBuckets() {
                   {pageRows.map((b) => {
                     const effAcl = effectiveAclFor(b.name)
                     const spec = effectiveSpecForBucket(effAcl)
-                    const ev = evaluateBucketResidency(clusterNodes, g.realms, spec)
+                    const ev = clusterReady ? evaluateBucketResidency(clusterNodes, g.realms, spec) : null
                     return (
                       <TableRow key={b.id} {...rowOpenProps(() => setSelectedName(b.name))}>
                         <TableCell className={tableCell}>
@@ -461,7 +468,13 @@ function DataBuckets() {
                           />
                         </TableCell>
                         <TableCell className={tableCell}>
-                          <ResidencyMatchSummary evaluation={ev} />
+                          {ev ? (
+                            <ResidencyMatchSummary evaluation={ev} />
+                          ) : cluster.error ? (
+                            <span className="text-xs text-muted-foreground">Cluster unavailable</span>
+                          ) : (
+                            <span className="text-xs text-muted-foreground">Loading…</span>
+                          )}
                         </TableCell>
                         <TableCell className={tableCell}>
                           <div className="flex flex-wrap gap-1.5">
@@ -569,6 +582,8 @@ function DataBuckets() {
           bucket={selectedBucket}
           acl={selectedAcl}
           clusterNodes={clusterNodes}
+          clusterPending={cluster.isPending}
+          clusterError={cluster.error}
           freezes={selectedFreezes}
           realmNameByAnchor={realmNameByAnchor}
           nodeNameByAnchor={nodeNameByAnchor}
@@ -606,6 +621,8 @@ function BucketSheet({
   bucket,
   acl,
   clusterNodes,
+  clusterPending,
+  clusterError,
   freezes,
   realmNameByAnchor,
   nodeNameByAnchor,
@@ -624,6 +641,8 @@ function BucketSheet({
   bucket: ApiDataBucket
   acl: ApiDataAcl | null
   clusterNodes: ApiDataClusterNode[]
+  clusterPending: boolean
+  clusterError: Error | null
   freezes: ApiDataFreeze[]
   realmNameByAnchor: Map<string, string>
   nodeNameByAnchor: Map<string, string>
@@ -782,11 +801,19 @@ function BucketSheet({
                     residencyTaints={spec.residencyTaints}
                     taintsRedacted={spec.taintsRedacted}
                   />
-                  <ResidencyEvaluationBanner
-                    evaluation={residencyEval}
-                    totalActiveNodes={activeCount}
-                  />
-                  <EligibleNodesChips nodes={residencyEval.eligibleNodes} />
+                  {clusterError ? (
+                    <ReadError title="Could not load storage cluster" error={clusterError} />
+                  ) : clusterPending ? (
+                    <Loading label="Loading storage cluster" />
+                  ) : (
+                    <>
+                      <ResidencyEvaluationBanner
+                        evaluation={residencyEval}
+                        totalActiveNodes={activeCount}
+                      />
+                      <EligibleNodesChips nodes={residencyEval.eligibleNodes} />
+                    </>
+                  )}
                 </div>
 
                 <div className="flex flex-wrap items-center gap-2">
@@ -809,7 +836,7 @@ function BucketSheet({
                     </Button>
                   )}
                   <Link href={policiesHref} className={cn(linkText, "ml-1 text-sm")}>
-                    Edit policy
+                    {canOperate ? "Edit policy" : "View policy"}
                   </Link>
                 </div>
 
