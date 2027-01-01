@@ -7,6 +7,7 @@ import { cn } from "cn"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Card } from "@/components/ui/card"
+import { Checkbox } from "@/components/ui/checkbox"
 import {
   Dialog,
   DialogContent,
@@ -15,6 +16,9 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog"
+import { Field, FieldLabel } from "@/components/ui/field"
+import { Input } from "@/components/ui/input"
+import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select"
 import {
   Table,
   TableCell,
@@ -29,11 +33,13 @@ import { DataPager, usePager } from "@/components/console/data-pager"
 import { DataToolbar, NoMatch, TableRefresh, TableSearch } from "@/components/console/data-toolbar"
 import { ProblemText } from "@/components/console/form-field"
 import {
+  Blocked,
   dataPanel,
   dataPanelBody,
   Loading,
   PanelHeader,
   Segmented,
+  StatusDot,
   tableCell,
   tableHead,
   tableHeadRow,
@@ -41,10 +47,21 @@ import {
 } from "@/components/console/primitives"
 import { EmptyState, ReadError } from "@/components/console/states"
 import { useConsole } from "@/hooks/use-console"
-import { useDeleteDataFreeze } from "@/hooks/use-data"
+import { useDeleteDataAcl, useDeleteDataFreeze, useSimulateDataAcl } from "@/hooks/use-data"
 import type { useRefresh } from "@/hooks/use-refresh"
-import { isIndefiniteFreeze, type ApiDataFreeze } from "@/lib/guardian/data"
+import {
+  DATA_OP_LABELS,
+  DATA_OPS,
+  isIndefiniteFreeze,
+  realmAnchorPath,
+  type ApiDataAcl,
+  type ApiDataBucket,
+  type ApiDataFreeze,
+  type ApiDataOpKind,
+  type ApiDataSimulationResult,
+} from "@/lib/guardian/data"
 import { ftime, short } from "@/lib/guardian/format"
+import type { BucketResidencyEvaluation } from "@/lib/guardian/residency"
 import { toneBadge } from "@/lib/guardian/tone"
 import type { OverlayRealm } from "@/lib/guardian/types"
 
@@ -374,5 +391,325 @@ export function ActiveFreezesPanel({
       </div>
       {!error && !pending && filtered.length > 0 && <DataPager pager={pager} />}
     </Card>
+  )
+}
+
+/** Prefixed residency chips (`realm: <name>`, `taint: <name>`) so matching names never look duplicated. */
+export function ResidencyChips({
+  realms,
+  residencyRealms,
+  residencyTaints,
+  taintsRedacted = false,
+  emptyLabel = "Any storage node",
+}: {
+  realms: readonly { id: string; name: string; anchorRealmId?: string | null }[]
+  residencyRealms: readonly string[]
+  residencyTaints: readonly string[]
+  taintsRedacted?: boolean
+  emptyLabel?: string
+}) {
+  const hasRealms = residencyRealms.length > 0
+  const hasTaints = residencyTaints.length > 0
+  if (!hasRealms && !hasTaints && !taintsRedacted) {
+    return <span className="text-xs text-muted-foreground">{emptyLabel}</span>
+  }
+  return (
+    <div className="flex flex-wrap gap-1.5">
+      {residencyRealms.map((val) => {
+        const hit = realms.find((r) => (r.anchorRealmId && r.anchorRealmId === val) || r.id === val)
+        const name = hit ? hit.name : short(val)
+        return (
+          <Badge key={`r:${val}`} variant="outline" className={toneBadge.muted}>
+            realm: {name}
+          </Badge>
+        )
+      })}
+      {taintsRedacted ? (
+        <Badge variant="outline" className={toneBadge.warn}>
+          Redacted
+        </Badge>
+      ) : (
+        residencyTaints.map((t) => (
+          <Badge key={`t:${t}`} variant="outline" className={cn("font-mono", toneBadge.muted)}>
+            taint: {t}
+          </Badge>
+        ))
+      )}
+    </div>
+  )
+}
+
+/** Compact eligible storage node count + Reed-Solomon profile + tone badge. */
+export function ResidencyMatchSummary({
+  evaluation,
+}: {
+  evaluation: BucketResidencyEvaluation
+}) {
+  const count = evaluation.eligibleNodes.length
+  const rsLabel = evaluation.rsProfile?.label ?? "No RS"
+  const badgeLabel = evaluation.redacted ? "Partial" : rsLabel
+  return (
+    <div className="flex flex-wrap items-center gap-1.5 text-xs">
+      <span className="font-mono tabular-nums text-muted-foreground">
+        {count} node{count === 1 ? "" : "s"}
+      </span>
+      <Badge variant="outline" className={toneBadge[evaluation.warningTone]}>
+        {badgeLabel}
+      </Badge>
+    </div>
+  )
+}
+
+/** Confirmation dialog to delete a realm-default or bucket-scoped Data ACL policy. */
+export function RemoveAclDialog({
+  realmId,
+  acl,
+  onClose,
+}: {
+  realmId: string
+  acl: ApiDataAcl
+  onClose: () => void
+}) {
+  const g = useConsole()
+  const remove = useDeleteDataAcl(realmId)
+  const label = acl.bucket || "realm default"
+  return (
+    <Dialog open onOpenChange={(o) => !o && onClose()}>
+      <DialogContent className="sm:max-w-md">
+        <DialogHeader>
+          <DialogTitle>Remove ACL policy for {label}?</DialogTitle>
+          <DialogDescription>
+            Deletes this PolicyDataACL from Guardian and storage nodes in the realm.
+          </DialogDescription>
+        </DialogHeader>
+        <ConsequenceList
+          items={[
+            {
+              key: "now",
+              when: "Now",
+              what: acl.bucket
+                ? `${acl.bucket} falls back to the realm default ACL (or allows all realm members if none exists).`
+                : "Buckets without overrides will allow all verified realm members.",
+            },
+            {
+              key: "kept",
+              when: "Kept",
+              what: "Bucket metadata, objects, and active WORM holds remain unchanged.",
+            },
+          ]}
+        />
+        {remove.error && <ProblemText>{remove.error.message}</ProblemText>}
+        <DialogFooter>
+          <Button variant="outline" onClick={onClose}>
+            Cancel
+          </Button>
+          <Button
+            variant="destructive"
+            disabled={remove.isPending}
+            onClick={() => {
+              remove.mutate(acl.id, {
+                onSuccess: () => {
+                  g.flash(`Removed ACL policy for ${label}`)
+                  onClose()
+                },
+              })
+            }}
+          >
+            Remove ACL
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  )
+}
+
+/** Shared ACL simulation dialog used by Buckets and Policies & holds views. */
+export function SimulateAccessDialog({
+  realmId,
+  buckets,
+  initialBucket,
+  canOperate,
+  onClose,
+}: {
+  realmId: string
+  buckets: ApiDataBucket[]
+  initialBucket: string
+  canOperate: boolean
+  onClose: () => void
+}) {
+  const g = useConsole()
+  const sim = useSimulateDataAcl(realmId)
+  const realmNodes = g.nodes.filter((n) => n.realm === realmId && !n.observer)
+  const [bucket, setBucket] = React.useState(initialBucket)
+  const effectiveBucket = bucket || initialBucket || buckets[0]?.name || ""
+  const [callerAnchorId, setCallerAnchorId] = React.useState(realmNodes[0]?.anchor ?? "")
+  const [op, setOp] = React.useState<ApiDataOpKind>("get")
+  const [key, setKey] = React.useState("")
+  const [callerTaints, setCallerTaints] = React.useState("")
+  const [callerQuarantined, setCallerQuarantined] = React.useState(false)
+  const [jitGrant, setJitGrant] = React.useState("")
+  const [result, setResult] = React.useState<ApiDataSimulationResult | null>(null)
+
+  const submit = (e: React.FormEvent) => {
+    e.preventDefault()
+    const trimmedCaller = callerAnchorId.trim()
+    const callerNode = g.nodes.find((n) => n.anchor === trimmedCaller)
+    const callerRealmPath = realmAnchorPath(g.realms, callerNode?.realm)
+    sim.mutate(
+      {
+        bucket: effectiveBucket,
+        callerAnchorId: trimmedCaller,
+        callerRealmPath,
+        ...(canOperate && callerTaints.trim()
+          ? { callerTaints: callerTaints.split(",").map((s) => s.trim()).filter(Boolean) }
+          : {}),
+        op,
+        key,
+        callerQuarantined,
+        callerJitGrantIds: jitGrant.trim() ? [jitGrant.trim()] : [],
+      },
+      { onSuccess: setResult }
+    )
+  }
+
+  return (
+    <Dialog open onOpenChange={(o) => !o && onClose()}>
+      <DialogContent className="sm:max-w-lg">
+        <DialogHeader>
+          <DialogTitle>Test bucket access</DialogTitle>
+          <DialogDescription>
+            Evaluates published ACLs and active freezes using the same precedence order as storage nodes.
+          </DialogDescription>
+        </DialogHeader>
+        <form onSubmit={submit} className="flex flex-col gap-3">
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <Field>
+              <FieldLabel htmlFor="sim-bucket">Bucket</FieldLabel>
+              <NativeSelect
+                id="sim-bucket"
+                value={effectiveBucket}
+                onChange={(e) => setBucket(e.target.value)}
+              >
+                {buckets.map((b) => (
+                  <NativeSelectOption key={b.id} value={b.name}>
+                    {b.name}
+                  </NativeSelectOption>
+                ))}
+              </NativeSelect>
+            </Field>
+            <Field>
+              <FieldLabel htmlFor="sim-op">Operation</FieldLabel>
+              <NativeSelect
+                id="sim-op"
+                value={op}
+                onChange={(e) => setOp(e.target.value as ApiDataOpKind)}
+              >
+                {DATA_OPS.map((o) => (
+                  <NativeSelectOption key={o} value={o}>
+                    {DATA_OP_LABELS[o]}
+                  </NativeSelectOption>
+                ))}
+              </NativeSelect>
+            </Field>
+          </div>
+          <Field>
+            <FieldLabel htmlFor="sim-caller">Caller node</FieldLabel>
+            <NativeSelect
+              id="sim-caller"
+              value={callerAnchorId}
+              onChange={(e) => setCallerAnchorId(e.target.value)}
+            >
+              {realmNodes.map((n) => (
+                <NativeSelectOption key={n.id} value={n.anchor}>
+                  {n.name} ({short(n.anchor)})
+                </NativeSelectOption>
+              ))}
+            </NativeSelect>
+          </Field>
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <Field>
+              <FieldLabel htmlFor="sim-key">Object key (optional)</FieldLabel>
+              <Input
+                id="sim-key"
+                value={key}
+                onChange={(e) => setKey(e.target.value)}
+                placeholder="reports/q3.pdf"
+                className="font-mono text-xs"
+              />
+            </Field>
+            <Field>
+              <FieldLabel htmlFor="sim-jit">JIT grant ID (optional)</FieldLabel>
+              <Input
+                id="sim-jit"
+                value={jitGrant}
+                onChange={(e) => setJitGrant(e.target.value)}
+                placeholder="jit-123"
+                className="font-mono text-xs"
+              />
+            </Field>
+          </div>
+          {canOperate && (
+            <Field>
+              <FieldLabel htmlFor="sim-taints">Caller compartments (optional)</FieldLabel>
+              <Input
+                id="sim-taints"
+                value={callerTaints}
+                onChange={(e) => setCallerTaints(e.target.value)}
+                placeholder="office, restricted"
+                className="font-mono text-xs"
+              />
+            </Field>
+          )}
+          <label className="flex items-center gap-2 text-sm">
+            <Checkbox
+              checked={callerQuarantined}
+              onCheckedChange={(v) => setCallerQuarantined(v === true)}
+            />
+            <span>Simulate caller in soft quarantine</span>
+          </label>
+
+          {sim.error && <ProblemText>{sim.error.message}</ProblemText>}
+
+          {result && (
+            <div className="flex flex-col gap-1.5 border bg-muted p-3 text-sm">
+              <div className="flex flex-wrap items-center gap-2 font-medium">
+                <StatusDot
+                  tone={result.redirectBucket ? "warn" : result.allowed ? "ok" : "bad"}
+                />
+                <span>
+                  {result.redirectBucket
+                    ? `Redirected to decoy (${result.redirectBucket})`
+                    : result.allowed
+                      ? "Allowed"
+                      : "Denied"}
+                </span>
+                <span className="font-mono text-xs text-foreground/60">{result.reason}</span>
+              </div>
+              <div className="flex flex-wrap gap-3 text-xs text-foreground/60">
+                {result.ruleId && <span>Rule: {result.ruleId}</span>}
+                {result.grantId && <span>Grant: {result.grantId}</span>}
+                {result.canaryHit && (
+                  <Badge variant="outline" className={toneBadge.bad}>
+                    Canary triggered
+                  </Badge>
+                )}
+                {result.requireJitDekWrap && <span>Requires JIT DEK wrap</span>}
+              </div>
+            </div>
+          )}
+
+          <DialogFooter>
+            <Button type="button" variant="outline" onClick={onClose}>
+              Close
+            </Button>
+            <Blocked reason={!effectiveBucket ? "Register a bucket first." : undefined}>
+              <Button type="submit" disabled={sim.isPending || !effectiveBucket}>
+                Run simulation
+              </Button>
+            </Blocked>
+          </DialogFooter>
+        </form>
+      </DialogContent>
+    </Dialog>
   )
 }

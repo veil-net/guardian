@@ -571,7 +571,7 @@ function DataOverview() {
         scope={<RealmScope place="page" />}
       >
         {g.can.dataRead && (
-          <Link href={headerExplorerHref} prefetch={false} className={buttonVariants({ variant: "outline" })}>
+          <Link href={headerExplorerHref} className={buttonVariants({ variant: "outline" })}>
             <FolderOpenIcon data-icon="inline-start" aria-hidden />
             Open S3 browser
           </Link>
@@ -1205,7 +1205,7 @@ function StorageSetupChecklist({
       action: (
         <div className="flex flex-wrap items-center gap-1.5">
           {canRead && (
-            <Link href={explorerHref} prefetch={false} className={buttonVariants({ variant: "outline", size: "xs" })}>
+            <Link href={explorerHref} className={buttonVariants({ variant: "outline", size: "xs" })}>
               Open S3 browser
             </Link>
           )}
@@ -1720,7 +1720,7 @@ function StorageNodeSheet({
                 )}
 
                 <div className="flex flex-wrap items-center gap-2">
-                  <Link href={explorerHref} prefetch={false} className={buttonVariants({ variant: "default" })}>
+                  <Link href={explorerHref} className={buttonVariants({ variant: "default" })}>
                     <FolderOpenIcon data-icon="inline-start" aria-hidden />
                     Open S3 browser
                   </Link>

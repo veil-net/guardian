@@ -170,7 +170,9 @@ export function useNavPages(): {
     locked: !g.caps.data,
     pages: [
       { title: "Overview", href: "/data" },
-      { title: "Buckets & policies", href: "/data/buckets" },
+      { title: "Buckets", href: "/data/buckets" },
+      { title: "S3 browser", href: "/data/explorer" },
+      { title: "Policies & holds", href: "/data/policies" },
       { title: "Activity", href: "/data/audit" },
     ],
   }

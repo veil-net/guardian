@@ -161,7 +161,6 @@ export function ConnectS3Sheet({
             </span>
             <Link
               href={explorerHref}
-              prefetch={false}
               onClick={() => onOpenChange(false)}
               className={buttonVariants({ variant: "outline", size: "sm" })}
             >

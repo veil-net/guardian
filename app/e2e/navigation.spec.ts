@@ -92,7 +92,7 @@ test("every product is whole: each page it lists is its own, and no placeholder 
     ["/discover", "Discovery", ["Inventory", "Migration plan", "TLS endpoints", "Reports", "Observers", "PQC Agent"]],
     ["/defence", "Defence", ["Protections & traps", "Defence nodes", /^Intrusion Agent/]],
     ["/network", "Network", [/^Nodes/, "Realms", "Policies", "Temporary access", "Telemetry", "Access", /^Renewals/]],
-    ["/data", "Data", ["Buckets & policies", "Activity"]],
+    ["/data", "Data", ["Buckets", "S3 browser", "Policies & holds", "Activity"]],
     ["/manage", "Manage", ["People", "Service accounts", "Certificates", "Authorities", "Integrations", "Activity"]],
     ["/audit", "Audit", ["Tests", "Controls", "Evidence", "Reviews", "Audits"]],
   ] as const

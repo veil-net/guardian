@@ -60,6 +60,8 @@ test.describe("screens @visual", () => {
     ["jit", "/network/jit"],
     ["data", "/data"],
     ["data-buckets", "/data/buckets"],
+    ["data-explorer", "/data/explorer"],
+    ["data-policies", "/data/policies"],
     ["data-audit", "/data/audit"],
     ["inventory", "/discover/inventory"],
     ["inventory-algorithms", "/discover/inventory?tab=algorithms"],
