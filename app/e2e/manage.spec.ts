@@ -236,8 +236,9 @@ test("Identity provider & integrations card shows live counts and calm disabled 
     })
   })
   await page.reload()
-  await expect(idpCard).toContainText("GUARDIAN_IDP_CONNECTORS=on")
-  await expect(idpCard).toContainText("overlay.idpConnectors=false")
+  await expect(idpCard).toContainText(
+    "IdP connectors disabled (set GUARDIAN_IDP_CONNECTORS=on or Helm overlay.idpConnectors=true)",
+  )
   await expect(idpCard.getByRole("alert")).toHaveCount(0)
 })
 

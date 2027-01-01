@@ -153,8 +153,8 @@ function IdpSummaryCard() {
           <ReadError title="IdP status could not be loaded" error={status.error} retry={status} />
         ) : !status.data.enabled ? (
           <div className="border border-border bg-muted/40 px-3 py-2 text-xs text-foreground/60">
-            IdP connectors disabled (<code className="font-mono">GUARDIAN_IDP_CONNECTORS=on</code> /{" "}
-            <code className="font-mono">overlay.idpConnectors=false</code>)
+            IdP connectors disabled (set <code className="font-mono">GUARDIAN_IDP_CONNECTORS=on</code> or Helm{" "}
+            <code className="font-mono">overlay.idpConnectors=true</code>)
           </div>
         ) : (
           <FactFlow
