@@ -994,7 +994,7 @@ function IdpCompilePreviewBody({
             No compliant, active nodes matched this group.
           </div>
         ) : preview ? (
-          <div className="overflow-x-auto border border-border">
+          <div className="border border-border">
             <Table>
               <TableHeader>
                 <TableRow className={tableHeadRow}>
@@ -1398,7 +1398,7 @@ export function IdpPolicyMappingsPanel({
             })}
           </ul>
 
-          <div className="overflow-x-auto max-md:hidden">
+          <div className="max-md:hidden">
             <Table>
               <TableHeader>
                 <TableRow className={tableHeadRow}>

@@ -380,13 +380,34 @@ function DataOverview() {
   const scopedZones = activeCluster ? activeCluster.zones : zoneCountsOf(list)
   const scopedRsProfile = rsProfileForEligibleCount(scopedNodes.length)
 
-  const onlineInScope = scopedNodes.filter((n) => n.online === true).length
-  const offlineInScope = scopedNodes.filter((n) => n.online === false).length
-  const unknownInScope = scopedNodes.length - onlineInScope - offlineInScope
+  let totalOnline = 0
+  let totalOffline = 0
+  let totalUnknown = 0
+  let atRiskCount = 0
+  let healthyCount = 0
+  let allClustersHealth: ClusterHealth = "ok"
+  for (const c of clusters) {
+    totalOnline += c.onlineCount
+    totalOffline += c.offlineCount
+    totalUnknown += c.unknownCount
+    if (c.health === "bad") {
+      atRiskCount += 1
+      allClustersHealth = "bad"
+    } else if (c.health === "warn") {
+      atRiskCount += 1
+      if (allClustersHealth !== "bad") allClustersHealth = "warn"
+    } else {
+      healthyCount += 1
+    }
+  }
+  const allClustersHealthLabel =
+    allClustersHealth === "bad" ? "At risk" : allClustersHealth === "warn" ? "Attention" : "Healthy"
+
+  const onlineInScope = activeCluster ? activeCluster.onlineCount : totalOnline
+  const offlineInScope = activeCluster ? activeCluster.offlineCount : totalOffline
+  const unknownInScope = activeCluster ? activeCluster.unknownCount : totalUnknown
 
   const cq = clusterQuery.trim().toLowerCase()
-  const atRiskCount = clusters.filter((c) => c.health === "bad" || c.health === "warn").length
-  const healthyCount = clusters.filter((c) => c.health === "ok").length
   const visibleClusters = clusters.filter((c) => {
     if (clusterFilter === "at-risk" && c.health === "ok") return false
     if (clusterFilter === "healthy" && c.health !== "ok") return false
@@ -398,19 +419,6 @@ function DataOverview() {
     }
     return true
   })
-
-  const allClustersHealth = clusters.reduce<ClusterHealth>(
-    (worst, c) => (HEALTH_RANK[c.health] < HEALTH_RANK[worst] ? c.health : worst),
-    "ok"
-  )
-  const allClustersHealthLabel =
-    allClustersHealth === "bad" ? "At risk" : allClustersHealth === "warn" ? "Attention" : "Healthy"
-  let totalOnline = 0
-  let totalOffline = 0
-  for (const c of clusters) {
-    totalOnline += c.onlineCount
-    totalOffline += c.offlineCount
-  }
 
   const selectedNode = selectedNodeId ? (list.find((n) => n.id === selectedNodeId) ?? null) : null
   const q = nodeQuery.trim().toLowerCase()
@@ -781,6 +789,7 @@ function DataOverview() {
                 <span>
                   {totalOnline} online
                   {totalOffline > 0 ? ` · ${totalOffline} offline` : ""}
+                  {totalUnknown > 0 ? ` · ${totalUnknown} unknown` : ""}
                 </span>
                 {freezesQuery.freezes.length > 0 && (
                   <span>{plural(freezesQuery.freezes.length, "freeze")}</span>

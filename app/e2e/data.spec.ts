@@ -5761,3 +5761,22 @@ test("R13: UploadS3ObjectDialog Remove metadata row 1 has tooltip and >=44x44 ta
     await expect(page.locator("[data-slot=tooltip-content][data-open]")).toContainText("Remove metadata row 1")
   }
 })
+
+test("All clusters card shows 1 unknown when a storage node reports unknown liveness", async ({ page }) => {
+  await page.route("**/api/guardian/data/cluster*", async (route) => {
+    const resp = await route.fetch()
+    const body = (await resp.json()) as { nodes: Array<Record<string, unknown>> }
+    return route.fulfill({
+      response: resp,
+      json: {
+        ...body,
+        nodes: body.nodes.map((n, i) => (i === 0 ? { ...n, online: null } : n)),
+      },
+    })
+  })
+  await page.goto("/data")
+  const strip = page.getByRole("region", { name: "Storage cluster cards" })
+  const allClustersCard = strip.getByRole("button", { name: /All clusters/ })
+  await expect(allClustersCard).toBeVisible()
+  await expect(allClustersCard).toContainText("1 unknown")
+})

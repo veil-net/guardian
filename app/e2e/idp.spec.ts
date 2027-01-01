@@ -2123,22 +2123,43 @@ test.describe("Manage -> Integrations (PR 5)", () => {
     await expect(prevDlg).toBeVisible()
     await expect.poll(() => previewCalls).toBe(1)
 
+    const tableContainer = prevDlg.locator('[data-slot="table-container"]')
+    await expect(tableContainer).toBeVisible()
     const anchorTrigger = prevDlg.locator("tbody span[tabindex='0']").first()
     if (isMobile(page)) {
       // On mobile, the desktop tooltip trigger is hidden so there are no duplicate tab stops.
+      await expect(anchorTrigger).toHaveCount(1)
       await expect(anchorTrigger).toBeHidden()
-      const scrollOverflow = await prevDlg
-        .locator('[data-slot="table-container"]')
-        .evaluate((el) => el.scrollHeight - el.clientHeight)
+      const scrollOverflow = await tableContainer.evaluate(
+        (el) => el.scrollHeight - el.clientHeight,
+      )
       expect(scrollOverflow, "table-container overflows vertically").toBeLessThanOrEqual(0)
-      await prevDlg.getByRole("button", { name: "Show full AnchorID" }).first().click()
+      const mobileInfoTip = prevDlg.getByRole("button", { name: "Show full AnchorID" }).first()
+      const afterBounds = await mobileInfoTip.evaluate((btn) => {
+        const row = btn.closest("tr")
+        if (!row) throw new Error("Show full AnchorID button has no owning tr")
+        const btnRect = btn.getBoundingClientRect()
+        const rowRect = row.getBoundingClientRect()
+        const after = getComputedStyle(btn, "::after")
+        return {
+          top: btnRect.top + parseFloat(after.top),
+          bottom: btnRect.bottom - parseFloat(after.bottom),
+          rowTop: rowRect.top,
+          rowBottom: rowRect.bottom,
+        }
+      })
+      expect(afterBounds.top, "::after top clips above owning tr").toBeGreaterThanOrEqual(afterBounds.rowTop)
+      expect(afterBounds.bottom, "::after bottom clips below owning tr").toBeLessThanOrEqual(afterBounds.rowBottom)
+      await mobileInfoTip.click()
       await expect(page.locator("[data-slot=tooltip-content][data-open]")).toContainText(fullAnchorId)
       await page.keyboard.press("Escape")
       await expect(page.locator("[data-slot=tooltip-content][data-open]")).toHaveCount(0)
       await expect(prevDlg).toBeVisible()
     } else {
       await expect(anchorTrigger).toBeVisible()
-      await expect(prevDlg.getByRole("button", { name: "Show full AnchorID" })).toBeHidden()
+      const mobileInfoTip = prevDlg.getByRole("button", { name: "Show full AnchorID", includeHidden: true })
+      await expect(mobileInfoTip).toHaveCount(1)
+      await expect(mobileInfoTip).toBeHidden()
       // Move focus via keyboard so Base UI's :focus-visible tooltip check triggers.
       await anchorTrigger.focus()
       await page.keyboard.press("Shift+Tab")
@@ -2224,11 +2245,11 @@ test.describe("Manage -> Integrations (PR 5)", () => {
     await expect(mapView.getByText("finance-readers")).toBeVisible()
 
     // 1. Closing IdpCompilePreviewDialog aborts the in-flight dry-run POST.
+    const failedDryRun = page.waitForEvent(
+      "requestfailed",
+      (req) => req.method() === "POST" && dryRunPattern.test(req.url()),
+    )
     try {
-      const failedDryRun = page.waitForEvent(
-        "requestfailed",
-        (req) => req.method() === "POST" && dryRunPattern.test(req.url()),
-      )
       await mapView.getByRole("button", { name: "Preview" }).first().click()
       const prevDlg = dialog(page, "Dry-run compile preview")
       await expect(prevDlg).toBeVisible()
@@ -2237,6 +2258,7 @@ test.describe("Manage -> Integrations (PR 5)", () => {
       await expect(prevDlg).toHaveCount(0)
       expect((await failedDryRun).failure()?.errorText).toBe("net::ERR_ABORTED")
     } finally {
+      void failedDryRun.catch(() => undefined)
       previewGate.release?.()
       await page.unroute(dryRunPattern)
     }
