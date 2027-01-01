@@ -361,36 +361,33 @@ export async function uploadS3Object(
   }
 }
 
-export function usePutS3Object(realmId: string, sessionId: string | null, bucket: string) {
+export function usePutS3Object(realmId: string) {
   const qc = useQueryClient()
   return useMutation({
-    mutationFn: (input: UploadS3ObjectInput) => uploadS3Object(realmId, sessionId, bucket, input),
-    onSuccess: () => {
-      if (sessionId) {
-        void qc.invalidateQueries({ queryKey: ["data-s3", realmId, sessionId, "objects", bucket] })
-        void qc.invalidateQueries({ queryKey: ["data-s3", realmId, sessionId, "head", bucket] })
-      }
+    mutationFn: (input: UploadS3ObjectInput & { sessionId: string; bucket: string }) =>
+      uploadS3Object(realmId, input.sessionId, input.bucket, input),
+    onSuccess: (_data, vars) => {
+      void qc.invalidateQueries({ queryKey: ["data-s3", realmId, vars.sessionId, "objects", vars.bucket] })
+      void qc.invalidateQueries({ queryKey: ["data-s3", realmId, vars.sessionId, "head", vars.bucket] })
     },
   })
 }
 
-export function useDeleteS3Object(realmId: string, sessionId: string | null, bucket: string) {
+export function useDeleteS3Object(realmId: string) {
   const qc = useQueryClient()
   return useMutation({
-    mutationFn: async (key: string) => {
-      const qs = new URLSearchParams({ key })
+    mutationFn: async (input: { sessionId: string; bucket: string; key: string }) => {
+      const qs = new URLSearchParams({ key: input.key })
       return read<{ bucket: string; key: string; deleted: true }>(
         await fetch(
-          `${realmBase(realmId)}/s3/sessions/${enc(sessionId ?? "")}/buckets/${enc(bucket)}/object?${qs.toString()}`,
+          `${realmBase(realmId)}/s3/sessions/${enc(input.sessionId)}/buckets/${enc(input.bucket)}/object?${qs.toString()}`,
           { method: "DELETE", headers: { Accept: "application/json" } }
         )
       )
     },
-    onSuccess: () => {
-      if (sessionId) {
-        void qc.invalidateQueries({ queryKey: ["data-s3", realmId, sessionId, "objects", bucket] })
-        void qc.invalidateQueries({ queryKey: ["data-s3", realmId, sessionId, "head", bucket] })
-      }
+    onSuccess: (_data, vars) => {
+      void qc.invalidateQueries({ queryKey: ["data-s3", realmId, vars.sessionId, "objects", vars.bucket] })
+      void qc.invalidateQueries({ queryKey: ["data-s3", realmId, vars.sessionId, "head", vars.bucket] })
     },
   })
 }

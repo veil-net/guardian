@@ -202,8 +202,14 @@ export function createFixtureS3(deps: {
     saveCredentials(realmId: string, nodeId: string, body: Record<string, unknown>): ApiDataS3CredentialsView {
       const node = deps.nodes().find((n) => n.id === nodeId && n.realmId === realmId && n.dataNode)
       if (!node) throw deps.refusal(404, "Storage node not found.")
-      const ak = String(body.accessKeyId ?? "").trim()
-      const sk = String(body.secretAccessKey ?? "").trim()
+      if (node.status !== "active") {
+        throw deps.refusal(409, "Node is revoked; S3 credentials cannot be saved.")
+      }
+      if (typeof body.accessKeyId !== "string" || typeof body.secretAccessKey !== "string") {
+        throw deps.refusal(400, "Both accessKeyId and secretAccessKey must be strings.")
+      }
+      const ak = body.accessKeyId.trim()
+      const sk = body.secretAccessKey.trim()
       if (!ak || !sk) throw deps.refusal(400, "Both accessKeyId and secretAccessKey are required.")
       deps.updateNode(node.id, { hasSavedS3Credentials: true, dataS3AccessKeyId: ak })
       return { nodeId: node.id, dataS3AccessKeyId: ak, hasSavedS3Credentials: true }
@@ -229,6 +235,9 @@ export function createFixtureS3(deps: {
       }
       const node = deps.nodes().find((n) => n.id === nodeId && n.realmId === realmId && n.dataNode)
       if (!node) throw deps.refusal(404, "Storage node not found in this realm.")
+      if (node.status !== "active") {
+        throw deps.refusal(409, "Node is revoked; cannot open S3 session.")
+      }
       const usingSaved = Boolean(node.hasSavedS3Credentials && !hasEphemeral)
       if (!usingSaved && !hasEphemeral) {
         throw deps.refusal(400, "Enter S3 Access Key ID and Secret Access Key, or save credentials on this node first.")

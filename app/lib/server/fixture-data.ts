@@ -938,13 +938,14 @@ export function createFixtureData(deps: {
           buckets: 0,
           activeStreams: 0,
         }
-        const rawComp = deps.compartmentsOf ? deps.compartmentsOf(n.id) : null
+        const canSee = canSeeTaints(n.realmId)
+        const rawComp = canSee && deps.compartmentsOf ? deps.compartmentsOf(n.id) : null
         const resolvedTaints = rawComp
           ? rawComp.moved
             ? rawComp.moved.taints
             : rawComp.commissioned
           : []
-        const redacted = resolvedTaints.length > 0 && !canSeeTaints(n.realmId)
+        const redacted = !canSee
         return {
           id: n.id,
           realmId: n.realmId,

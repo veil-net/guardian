@@ -6,6 +6,7 @@ import {
   uploadS3Object,
   type S3UploadProgress,
 } from "@/hooks/use-data-s3"
+import { TAINT } from "@/lib/guardian/taints"
 import {
   evaluateBucketResidency,
   formatResidencySummary,
@@ -878,6 +879,7 @@ test("createFixtureS3 returns 404 NoSuchBucket on missing bucket delete and isol
       id: "n-office-1",
       realmId: "office",
       name: "ws-ops-01",
+      status: "active",
       dataNode: true,
       hasSavedS3Credentials: true,
       dataS3AccessKeyId: "VN00OFFICE",
@@ -888,6 +890,7 @@ test("createFixtureS3 returns 404 NoSuchBucket on missing bucket delete and isol
       id: "n-field-1",
       realmId: "field",
       name: "ws-field-01",
+      status: "active",
       dataNode: true,
       hasSavedS3Credentials: true,
       dataS3AccessKeyId: "VN00FIELD",
@@ -932,4 +935,48 @@ test("createFixtureS3 returns 404 NoSuchBucket on missing bucket delete and isol
   expect(() => s3.openSession("field", { nodeId: "n-office-1" })).toThrow(
     expect.objectContaining({ status: 404 })
   )
+
+  // Revoked node rejects saveCredentials and openSession with 409 Conflict
+  const revokedS3 = createFixtureS3({
+    nodes: () => [
+      {
+        id: "n-revoked-1",
+        realmId: "office",
+        name: "ws-revoked-01",
+        anchorId: "anchor1revoked0000000000000000000000000000000000000",
+        role: "storage",
+        status: "revoked",
+        dataNode: true,
+        hasSavedS3Credentials: true,
+        dataS3AccessKeyId: "VNREVOKEDKEY",
+      } as never,
+    ],
+    updateNode: () => {},
+    buckets: () => [],
+    refusal: (status, message) => Object.assign(new Error(message), { status }),
+  })
+  expect(() =>
+    revokedS3.saveCredentials("office", "n-revoked-1", { accessKeyId: "VNA", secretAccessKey: "SK" })
+  ).toThrow(expect.objectContaining({ status: 409 }))
+  expect(() => revokedS3.openSession("office", { nodeId: "n-revoked-1" })).toThrow(
+    expect.objectContaining({ status: 409 })
+  )
+  // Non-string credential fields are rejected instead of coerced via String(...)
+  expect(() =>
+    s3.saveCredentials("office", "n-office-1", { accessKeyId: 12345 as unknown, secretAccessKey: "ok" })
+  ).toThrow(expect.objectContaining({ status: 400 }))
+  expect(() =>
+    s3.saveCredentials("office", "n-office-1", { accessKeyId: "VNA", secretAccessKey: {} as unknown })
+  ).toThrow(expect.objectContaining({ status: 400 }))
+})
+
+test("TAINT regex enforces 64-char limit and allows = and # while rejecting spaces, commas, + and @", () => {
+  expect(TAINT.test("a".repeat(64))).toBe(true)
+  expect(TAINT.test("a".repeat(65))).toBe(false)
+  expect(TAINT.test("tier=gold")).toBe(true)
+  expect(TAINT.test("rack#1")).toBe(true)
+  expect(TAINT.test("has space")).toBe(false)
+  expect(TAINT.test("a,b")).toBe(false)
+  expect(TAINT.test("a+b")).toBe(false)
+  expect(TAINT.test("a@b")).toBe(false)
 })

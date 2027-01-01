@@ -76,6 +76,7 @@ import { EmptyState, ReadError } from "@/components/console/states"
 import { ActiveFreezesPanel, CopyCodeBlock, dataRealmLabel, LiftFreezeDialog } from "@/components/console/views/data-shared"
 import { ProductPages } from "@/components/product-pages"
 import { useConsole } from "@/hooks/use-console"
+import { useMountedRef } from "@/hooks/use-latest"
 import {
   dataKeys,
   useDataCluster,
@@ -295,14 +296,25 @@ function DataOverview() {
     setShowAllZones(false)
   }
 
-  const realmLabel = (id: string) => dataRealmLabel(g.realms, g.realmLabel, id)
+  const mountedRef = useMountedRef()
+  const activeManageNodeIdRef = React.useRef<string | null>(null)
+  React.useEffect(() => {
+    activeManageNodeIdRef.current = manageKeyNode?.id ?? null
+  })
+  const realmLabel = React.useCallback(
+    (id: string) => dataRealmLabel(g.realms, g.realmLabel, id),
+    [g.realms, g.realmLabel]
+  )
 
   const d = cluster.data
-  const list = d?.nodes ?? []
+  const list = React.useMemo(() => d?.nodes ?? [], [d?.nodes])
   const freezeRealmIds = realmId === "all" ? g.realms.map((r) => r.id) : [realmId]
   const freezesQuery = useRealmsDataFreezes(freezeRealmIds, g.can.dataRead)
 
-  const clusters = buildClusterSummaries(list, freezesQuery.freezes, realmLabel)
+  const clusters = React.useMemo(
+    () => buildClusterSummaries(list, freezesQuery.freezes, realmLabel),
+    [list, freezesQuery.freezes, realmLabel]
+  )
   const activeClusterRealmId =
     selectedClusterId !== "all" && clusters.some((c) => c.realmId === selectedClusterId)
       ? selectedClusterId
@@ -371,7 +383,7 @@ function DataOverview() {
   const scopedFreezes = activeClusterRealmId
     ? freezesQuery.freezes.filter((f) => f.realmId === activeClusterRealmId)
     : freezesQuery.freezes
-  const scopedZones = zoneCountsOf(scopedNodes)
+  const scopedZones = React.useMemo(() => zoneCountsOf(scopedNodes), [scopedNodes])
   const scopedRsProfile = rsProfileForEligibleCount(scopedNodes.length)
 
   const onlineInScope = scopedNodes.filter((n) => n.online === true).length
@@ -1176,6 +1188,7 @@ function DataOverview() {
 
       {manageKeyNode && (
         <ConnectNodeS3Dialog
+          key={manageKeyNode.id}
           realmId={manageKeyNode.realmId}
           node={manageKeyNode}
           onConnected={(s) => {
@@ -1185,9 +1198,14 @@ function DataOverview() {
                 : `Verified S3 key on ${manageKeyNode.name}`
             )
             closeS3SessionKeepalive(s.realmId, s.sessionId)
+            if (mountedRef.current && activeManageNodeIdRef.current === manageKeyNode.id) {
+              setManageKeyNode(null)
+            }
+          }}
+          onCleared={() => {
+            if (!mountedRef.current || activeManageNodeIdRef.current !== manageKeyNode.id) return
             setManageKeyNode(null)
           }}
-          onCleared={() => setManageKeyNode(null)}
           onClose={() => setManageKeyNode(null)}
         />
       )}
@@ -1210,7 +1228,7 @@ function DataOverview() {
         />
       )}
 
-      {lifting && <LiftFreezeDialog freeze={lifting} onClose={() => setLifting(null)} />}
+      {lifting && <LiftFreezeDialog key={lifting.id} freeze={lifting} onClose={() => setLifting(null)} />}
     </Page>
   )
 }
@@ -1336,10 +1354,9 @@ function NodeS3CredentialsSection({
   const [secretAccessKey, setSecretAccessKey] = React.useState("")
   const [problem, setProblem] = React.useState<FieldProblem | null>(null)
   const [error, setError] = React.useState("")
-  const saveInFlightRef = React.useRef(false)
-  const clearInFlightRef = React.useRef(false)
+  const actionRef = React.useRef<"save" | "clear" | null>(null)
   const busy = save.isPending || clear.isPending
-  const isBusy = () => save.isPending || saveInFlightRef.current || clear.isPending || clearInFlightRef.current
+  const isBusy = () => actionRef.current !== null || save.isPending || clear.isPending
 
   const clearInputs = () => {
     setAccessKeyId("")
@@ -1356,7 +1373,7 @@ function NodeS3CredentialsSection({
 
   function submitSave(e: React.FormEvent) {
     e.preventDefault()
-    if (save.isPending || saveInFlightRef.current) return
+    if (isBusy()) return
     const ak = accessKeyId.trim()
     const sk = secretAccessKey.trim()
     if (!ak) return setProblem({ field: `node-s3-ak-${node.id}`, message: "Access key ID is required." })
@@ -1365,7 +1382,7 @@ function NodeS3CredentialsSection({
     setError("")
     // Clear secret immediately before dispatching so it is never retained in component state.
     setSecretAccessKey("")
-    saveInFlightRef.current = true
+    actionRef.current = "save"
     save.mutate(
       { accessKeyId: ak, secretAccessKey: sk },
       {
@@ -1378,7 +1395,7 @@ function NodeS3CredentialsSection({
           setError(err instanceof Error ? err.message : String(err))
         },
         onSettled: () => {
-          saveInFlightRef.current = false
+          if (actionRef.current === "save") actionRef.current = null
         },
       }
     )
@@ -1522,15 +1539,15 @@ function NodeS3CredentialsSection({
               focusableWhenDisabled
               className="data-disabled:opacity-50"
               onClick={() => {
-                if (clear.isPending || clearInFlightRef.current) return
-                clearInFlightRef.current = true
+                if (isBusy()) return
+                actionRef.current = "clear"
                 clear.mutate(undefined, {
                   onSuccess: () => {
                     g.flash(`Cleared saved S3 key on ${node.name}`)
                     setMode("view")
                   },
                   onSettled: () => {
-                    clearInFlightRef.current = false
+                    if (actionRef.current === "clear") actionRef.current = null
                   },
                 })
               }}

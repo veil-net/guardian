@@ -15,9 +15,8 @@ import { EligibleNodesChips, ResidencyEvaluationBanner } from "@/components/cons
 import type { ApiDataClusterNode } from "@/lib/guardian/data"
 import { short } from "@/lib/guardian/format"
 import { evaluateBucketResidency, resolveRealmName } from "@/lib/guardian/residency"
+import { TAINT } from "@/lib/guardian/taints"
 import { toneBadge } from "@/lib/guardian/tone"
-
-const TAINT_LABEL_RE = /^[a-zA-Z0-9._:/-]+$/
 
 function realmValueOf(realm: { id: string; anchorRealmId?: string | null }): string {
   const anchor = realm.anchorRealmId?.trim()
@@ -144,8 +143,8 @@ export function ResidencyPicker({
     if (disabled || taintsRedacted) return
     const next = customTaint.trim()
     if (!next) return
-    if (!TAINT_LABEL_RE.test(next)) {
-      setTaintError("Use letters, digits, dots, colons, slashes, underscores, or hyphens.")
+    if (!TAINT.test(next)) {
+      setTaintError("Use up to 64 printable ASCII characters without spaces, commas, + or @.")
       return
     }
     setTaintError("")

@@ -10,14 +10,27 @@ import { Progress as ProgressPrimitive } from "@base-ui/react/progress"
 import { motion, type HTMLMotionProps } from "motion/react"
 import { cn } from "cn"
 
+import { Button } from "@/components/ui/button"
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog"
 import { ProgressIndicator, ProgressTrack } from "@/components/ui/progress"
 import { Skeleton } from "@/components/ui/skeleton"
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
+import { ConsequenceList, type Consequence } from "@/components/console/consequence-list"
+import { ProblemText } from "@/components/console/form-field"
 import { InfoTip } from "@/components/console/info-tip"
 import { PendingButton } from "@/components/console/pending-button"
 import { BannerSlot } from "@/components/console/states"
 import { collapse, enter, fill, rowsIn, slide } from "@/components/console/motion"
+import { useConsole } from "@/hooks/use-console"
+import { useMountedRef } from "@/hooks/use-latest"
 import { useIsMobile } from "@/hooks/use-mobile"
 import { toneBadge, toneFill, type Tone } from "@/lib/guardian/tone"
 
@@ -992,6 +1005,105 @@ export function rowOpenProps(open: () => void) {
     onClick: open,
     className: "group/row cursor-pointer has-[:focus-visible]:bg-muted",
   }
+}
+
+/** A dialog whose header and footer stay pinned while its body scrolls inside the viewport. */
+export const scrollDialog = "flex max-h-dvh flex-col gap-0 overflow-hidden p-0"
+
+/**
+ * Confirmation dialog for a destructive or state-changing action: pins header
+ * and footer inside `max-h-dvh`, wraps long unbroken identifiers, scrolls the
+ * consequence body, blocks dismissal and duplicate clicks while pending, and
+ * guards post-await settlement against unmount.
+ */
+export function ConfirmConsequenceDialog({
+  title,
+  description,
+  items,
+  confirmLabel,
+  pendingLabel = "Working…",
+  pending,
+  error,
+  flashMessage,
+  sizeClassName = "sm:max-w-md",
+  onConfirm,
+  onSuccess,
+  onClose,
+}: {
+  title: React.ReactNode
+  description: React.ReactNode
+  items: Consequence[]
+  confirmLabel: string
+  pendingLabel?: string
+  pending: boolean
+  error?: Error | string | null
+  flashMessage?: string
+  sizeClassName?: string
+  onConfirm: () => Promise<unknown>
+  onSuccess?: () => void
+  onClose: () => void
+}) {
+  const g = useConsole()
+  const mounted = useMountedRef()
+  const inFlightRef = React.useRef(false)
+  const isBusy = () => pending || inFlightRef.current
+  const errorText = error instanceof Error ? error.message : error
+
+  function handleClose() {
+    if (isBusy()) return
+    onClose()
+  }
+
+  async function confirm() {
+    if (isBusy()) return
+    inFlightRef.current = true
+    try {
+      await onConfirm()
+      if (!mounted.current) return
+      if (flashMessage) g.flash(flashMessage)
+      onSuccess?.()
+    } catch {
+      // Error is surfaced via `error` below.
+    } finally {
+      inFlightRef.current = false
+    }
+  }
+
+  return (
+    <Dialog open onOpenChange={(o) => !o && handleClose()}>
+      <DialogContent className={cn(scrollDialog, sizeClassName)}>
+        <DialogHeader className="min-w-0 shrink-0 px-4 pt-4 pr-10">
+          <DialogTitle className="min-w-0 leading-snug wrap-anywhere">{title}</DialogTitle>
+          <DialogDescription className="min-w-0 wrap-anywhere">{description}</DialogDescription>
+        </DialogHeader>
+        <div className="min-h-0 flex-1 overflow-y-auto px-4 py-3">
+          <ConsequenceList items={items} />
+          {errorText && <ProblemText className="mt-3">{errorText}</ProblemText>}
+        </div>
+        <DialogFooter className="mx-0 mb-0 shrink-0">
+          <Button
+            variant="outline"
+            disabled={pending}
+            focusableWhenDisabled
+            className="data-disabled:opacity-50"
+            onClick={handleClose}
+          >
+            Cancel
+          </Button>
+          <PendingButton
+            variant="destructive"
+            pending={pending}
+            pendingLabel={pendingLabel}
+            focusableWhenDisabled
+            className="data-disabled:opacity-50"
+            onClick={() => void confirm()}
+          >
+            {confirmLabel}
+          </PendingButton>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  )
 }
 
 /** The name in a row that opens something: the row's one stop for the keyboard, named for what it opens. */

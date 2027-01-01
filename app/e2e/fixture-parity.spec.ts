@@ -1351,6 +1351,19 @@ test("S3 credentials PUT/DELETE and S3 sessions enforce RBAC and never echo secr
   expect(admSess.status).toBe(201)
   expect(admSess.body.sessionId).toBeTruthy()
   expect(JSON.stringify(admSess.body)).not.toContain(secret)
+
+  // Non-string credentials rejected with 400.
+  expect(
+    api("PUT", "/realms/office/data/nodes/n-ws-ops-02/s3-credentials", { accessKeyId: 123, secretAccessKey: secret }, ADMIN).status
+  ).toBe(400)
+
+  // Revoked storage node rejects PUT s3-credentials and POST s3/sessions with 409.
+  const revokeApi = fixtureBackendFor(`s3-revoked-${randomUUID()}`)
+  const rApi = (method: string, path: string, body?: unknown, who = ADMIN) =>
+    revokeApi(method, path, new URLSearchParams(), body, who) as { status: number; body: Record<string, unknown> }
+  expect(rApi("DELETE", "/realms/office/nodes/n-ws-ops-02").status).toBe(200)
+  expect(rApi("PUT", "/realms/office/data/nodes/n-ws-ops-02/s3-credentials", credBody).status).toBe(409)
+  expect(rApi("POST", "/realms/office/data/s3/sessions", { nodeId: "n-ws-ops-02", ...credBody }).status).toBe(409)
 })
 
 test("PATCH /realms/office/nodes/:id updates storage hints and returns 409 on non-dataNode or revoked node", () => {
@@ -1692,6 +1705,26 @@ test("Commit 3 fixture parity: audit.csv for scoped-manager, strict S3 RBAC, nod
   const scopedWs01 = (scopedCluster.body.nodes as Array<Record<string, unknown>>).find((n) => n.name === "ws-ops-01")!
   expect(scopedWs01.compartments).toEqual([])
   expect(scopedWs01.compartmentsRedacted).toBe(true)
+
+  // Option B: even a storage node with ZERO compartments is redacted for unauthorized callers.
+  const optB = fixtureBackendFor(`opt-b-redacted-${randomUUID()}`)
+  const oApi = (method: string, path: string, body?: unknown, who = ADMIN) =>
+    optB(method, path, new URLSearchParams(), body, who) as { status: number; body: Record<string, unknown> }
+  const createdNode = oApi("POST", "/realms/office/nodes", {
+    name: "ws-empty-taints",
+    role: "member",
+    dataNode: true,
+    taints: [],
+  })
+  expect([200, 201]).toContain(createdNode.status)
+  const optBAdmin = (oApi("GET", "/data/cluster", undefined, ADMIN).body.nodes as Array<Record<string, unknown>>)
+    .find((n) => n.name === "ws-empty-taints")!
+  expect(optBAdmin.compartments).toEqual([])
+  expect(optBAdmin.compartmentsRedacted).toBe(false)
+  const optBAuditor = (oApi("GET", "/data/cluster", undefined, { role: "auditor" }).body.nodes as Array<Record<string, unknown>>)
+    .find((n) => n.name === "ws-empty-taints")!
+  expect(optBAuditor.compartments).toEqual([])
+  expect(optBAuditor.compartmentsRedacted).toBe(true)
 
   // 4. IdP links & mappings filter by connectorId / realmId
   const allMappings = api("GET", "/idp/mappings", undefined, ADMIN)

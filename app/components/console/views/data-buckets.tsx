@@ -7,14 +7,6 @@ import { cn } from "cn"
 
 import { Badge } from "@/components/ui/badge"
 import { Button, buttonVariants } from "@/components/ui/button"
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from "@/components/ui/dialog"
 import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select"
 import {
   Sheet,
@@ -31,7 +23,6 @@ import {
   TableRow,
 } from "@/components/ui/table"
 import { TabsContent } from "@/components/ui/tabs"
-import { ConsequenceList } from "@/components/console/consequence-list"
 import { ConnectS3Sheet, s3ExplorerHref } from "@/components/console/data/connect-s3-sheet"
 import { DataFreezeWizard, DataPolicyWizard, RegisterBucketWizard } from "@/components/console/data/wizards"
 import { IdpProvenanceBadge } from "@/components/console/idp/policy-mappings-panel"
@@ -40,11 +31,11 @@ import { DataPanel, NoMatch, SearchRefreshToolbar } from "@/components/console/d
 import { useFallbackRealm } from "@/components/console/discover/scope"
 import { EndSection } from "@/components/console/end-section"
 import { RequireCredential } from "@/components/console/first-run"
-import { ProblemText } from "@/components/console/form-field"
 import { InfoTip } from "@/components/console/info-tip"
 import { InlineEdit } from "@/components/console/inline-edit"
 import { ALL_REALMS } from "@/components/console/inventory/vocabulary"
 import {
+  ConfirmConsequenceDialog,
   dataPanelBody,
   Eyebrow,
   FactList,
@@ -138,9 +129,9 @@ export function DataBucketsView() {
     <RequireCapability capability="data">
       {g.isUserOnly ? (
         <Page>
-          <PageHeader title="Buckets" description="Bucket management requires auditor access or higher." />
-          <RoleRequired title="Auditor access required">
-            Data buckets and ACL policies require auditor access or higher.
+          <PageHeader title="Buckets" description="Bucket management requires auditor role or higher." />
+          <RoleRequired title="Auditor role required">
+            Data buckets and ACL policies require auditor role or higher.
           </RoleRequired>
         </Page>
       ) : (
@@ -611,10 +602,11 @@ function DataBuckets() {
         />
       )}
 
-      {lifting && <LiftFreezeDialog freeze={lifting} onClose={() => setLifting(null)} />}
+      {lifting && <LiftFreezeDialog key={lifting.id} freeze={lifting} onClose={() => setLifting(null)} />}
 
       {removingAcl && realmId && (
         <RemoveAclDialog
+          key={removingAcl.id}
           realmId={realmId}
           acl={removingAcl}
           onClose={() => setRemovingAcl(null)}
@@ -1013,43 +1005,27 @@ function BucketSheet({
           }
         />
 
-        <Dialog open={confirmDelete} onOpenChange={setConfirmDelete}>
-          <DialogContent className="sm:max-w-md">
-            <DialogHeader>
-              <DialogTitle>Delete bucket {bucket.name}?</DialogTitle>
-              <DialogDescription>
-                Removes Guardian metadata only; physical shards remain on storage nodes.
-              </DialogDescription>
-            </DialogHeader>
-            <ConsequenceList
-              items={[
-                { key: "now", when: "Now", what: `${bucket.name} is removed from Guardian's bucket registry.` },
-                { key: "kept", when: "Kept", what: "Encrypted shards and past audit records remain intact." },
-              ]}
-            />
-            {del.error && <ProblemText>{del.error.message}</ProblemText>}
-            <DialogFooter>
-              <Button variant="outline" onClick={() => setConfirmDelete(false)}>
-                Cancel
-              </Button>
-              <Button
-                variant="destructive"
-                disabled={del.isPending}
-                onClick={() => {
-                  del.mutate(bucket.id, {
-                    onSuccess: () => {
-                      g.flash(`Deleted bucket ${bucket.name}`)
-                      setConfirmDelete(false)
-                      onClose()
-                    },
-                  })
-                }}
-              >
-                Delete bucket
-              </Button>
-            </DialogFooter>
-          </DialogContent>
-        </Dialog>
+        {confirmDelete && (
+          <ConfirmConsequenceDialog
+            title={`Delete bucket ${bucket.name}?`}
+            description="Removes Guardian metadata only; physical shards remain on storage nodes."
+            items={[
+              { key: "now", when: "Now", what: `${bucket.name} is removed from Guardian's bucket registry.` },
+              { key: "kept", when: "Kept", what: "Encrypted shards and past audit records remain intact." },
+            ]}
+            confirmLabel="Delete bucket"
+            pendingLabel="Deleting…"
+            pending={del.isPending}
+            error={del.error}
+            flashMessage={`Deleted bucket ${bucket.name}`}
+            onConfirm={() => del.mutateAsync(bucket.id)}
+            onSuccess={() => {
+              setConfirmDelete(false)
+              onClose()
+            }}
+            onClose={() => setConfirmDelete(false)}
+          />
+        )}
       </SheetContent>
     </Sheet>
   )

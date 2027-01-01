@@ -39,7 +39,7 @@ import {
 } from "@/components/ui/sheet"
 import { Table, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
-import { ConsequenceList, type Consequence } from "@/components/console/consequence-list"
+import { type Consequence } from "@/components/console/consequence-list"
 import { CopyButton } from "@/components/console/copy-button"
 import { ConnectNodeS3Dialog } from "@/components/console/data/connect-node-s3-dialog"
 import { DataToolbar, TableRefresh, TableSearch } from "@/components/console/data-toolbar"
@@ -48,14 +48,18 @@ import { ProblemText } from "@/components/console/form-field"
 import { InfoTip } from "@/components/console/info-tip"
 import { PendingButton } from "@/components/console/pending-button"
 import {
+  Blocked,
   Callout,
+  ConfirmConsequenceDialog,
   Eyebrow,
   FactList,
   linkText,
   Loading,
   PanelHeader,
+  ReasonTooltip,
   rowOpenProps,
   RowOpenButton,
+  scrollDialog,
   softBadge,
   StatusDot,
   tableCell,
@@ -104,7 +108,7 @@ import {
 } from "@/lib/guardian/residency"
 import { toneBadge } from "@/lib/guardian/tone"
 
-const dataPanelBody = "flex min-w-0 flex-col"
+const explorerTableBody = "flex min-w-0 flex-col"
 
 /**
  * In-console VeilNet S3 browser backed by an on-demand userspace
@@ -147,10 +151,26 @@ export function S3ExplorerPanel({
   const [prefix, setPrefix] = React.useState("")
   const [search, setSearch] = React.useState("")
   const [connectOpen, setConnectOpen] = React.useState(false)
-  const [uploadOpen, setUploadOpen] = React.useState(false)
-  const [selectedKey, setSelectedKey] = React.useState<string | null>(null)
-  const [deletingKey, setDeletingKey] = React.useState<string | null>(null)
-  const [deletingBucket, setDeletingBucket] = React.useState<string | null>(null)
+  const [uploadTarget, setUploadTarget] = React.useState<{
+    sessionId: string
+    bucket: string
+    prefix: string
+  } | null>(null)
+  const [selectedObject, setSelectedObject] = React.useState<{
+    sessionId: string
+    bucket: string
+    key: string
+  } | null>(null)
+  const [deletingObject, setDeletingObject] = React.useState<{
+    sessionId: string
+    bucket: string
+    key: string
+  } | null>(null)
+  const [deletingBucketTarget, setDeletingBucketTarget] = React.useState<{
+    sessionId: string
+    bucket: string
+  } | null>(null)
+  const [creatingBucket, setCreatingBucket] = React.useState<string | null>(null)
   const [uploadPercent, setUploadPercent] = React.useState<number | null>(null)
   const [autoError, setAutoError] = React.useState("")
   const [extraState, setExtraState] = React.useState<{
@@ -166,7 +186,7 @@ export function S3ExplorerPanel({
   const loadMoreInFlightSeqRef = React.useRef<number | null>(null)
   const loadMoreInFlightKeyRef = React.useRef("")
   const pagesKeyRef = React.useRef("")
-  const mountedRef = React.useRef(true)
+  const mountedRef = useMountedRef()
   const createBucketInFlightRef = React.useRef(false)
   const activeNodeIdRef = React.useRef("")
   const sessionRef = React.useRef<ApiDataS3Session | null>(null)
@@ -184,11 +204,11 @@ export function S3ExplorerPanel({
     setTrackedNodeId(selectedNodeId)
     setBucket("")
     setPrefix("")
-    setSelectedKey(null)
-    setDeletingKey(null)
-    setDeletingBucket(null)
+    setSelectedObject(null)
+    setDeletingObject(null)
+    setDeletingBucketTarget(null)
     setConnectOpen(false)
-    setUploadOpen(false)
+    setUploadTarget(null)
     setAutoError("")
   }
   const activeSession = session && session.nodeId === selectedNodeId ? session : null
@@ -210,9 +230,7 @@ export function S3ExplorerPanel({
 
   // Close any active S3 session when the explorer unmounts (tab switch / realm switch / navigation).
   React.useEffect(() => {
-    mountedRef.current = true
     return () => {
-      mountedRef.current = false
       uploadAbortRef.current?.abort()
       uploadAbortRef.current = null
       const current = sessionRef.current
@@ -256,7 +274,7 @@ export function S3ExplorerPanel({
           }
         })
     },
-    [openMutateAsync]
+    [openMutateAsync, mountedRef]
   )
 
   // Close any displaced session whose node is no longer selected.
@@ -274,7 +292,7 @@ export function S3ExplorerPanel({
       setUploadPercent(null)
       setSession((cur) => (cur?.sessionId === session.sessionId ? null : cur))
     })
-  }, [session, selectedNode?.id])
+  }, [session, selectedNode?.id, mountedRef])
 
   // Auto-connect once when a node with saved sealed S3 credentials is selected.
   React.useEffect(() => {
@@ -317,7 +335,7 @@ export function S3ExplorerPanel({
       : []
   )
   const createPhysical = useCreateS3Bucket(realmId)
-  const putObject = usePutS3Object(realmId, activeSession?.sessionId ?? null, activeBucket)
+  const putObject = usePutS3Object(realmId)
 
   const pagesKey = `${activeSession?.sessionId ?? ""}|${activeBucket}|${prefix}|${objectsQuery.dataUpdatedAt}`
   const loadingMore = extraState.key === pagesKey ? extraState.loading : false
@@ -423,24 +441,28 @@ export function S3ExplorerPanel({
     sessionRef.current = null
     setSession(null)
     setPrefix("")
-    setSelectedKey(null)
-    setDeletingKey(null)
-    setDeletingBucket(null)
-    setUploadOpen(false)
+    setSelectedObject(null)
+    setDeletingObject(null)
+    setDeletingBucketTarget(null)
+    setUploadTarget(null)
     closeSession.mutate(id, {
       onError: (err) => g.flash(err.message),
     })
   }
 
-  function startUpload(input: { key: string; file: File; userMeta?: Record<string, string> }) {
-    if (!activeBucket) return
+  function startUpload(
+    target: { sessionId: string; bucket: string },
+    input: { key: string; file: File; userMeta?: Record<string, string> }
+  ) {
     uploadAbortRef.current?.abort()
     const controller = new AbortController()
     uploadAbortRef.current = controller
     setUploadPercent(input.file.size > 0 ? 0 : null)
-    setUploadOpen(false)
+    setUploadTarget(null)
     void putObject
       .mutateAsync({
+        sessionId: target.sessionId,
+        bucket: target.bucket,
         key: input.key,
         file: input.file,
         userMeta: input.userMeta,
@@ -527,11 +549,11 @@ export function S3ExplorerPanel({
 
   const realmQs = realmId ? `?realm=${encodeURIComponent(realmId)}` : ""
   const deleteBucketButton =
-    canWrite && activeBucket ? (
+    canWrite && activeSession && activeBucket ? (
       <Button
         variant="outline"
         size="xs"
-        onClick={() => setDeletingBucket(activeBucket)}
+        onClick={() => setDeletingBucketTarget({ sessionId: activeSession.sessionId, bucket: activeBucket })}
       >
         <Trash2Icon data-icon="inline-start" aria-hidden className="size-3.5" />
         Delete bucket
@@ -596,9 +618,16 @@ export function S3ExplorerPanel({
                   · {short(activeSession.accessKeyId)}{activeSession.saved ? " (saved)" : ""}
                 </span>
               </span>
-              <Badge variant="secondary" className={cn(softBadge, "max-sm:hidden")} title={activeSession.targetAddr}>
-                Bridge {short(activeSession.anchorId)}
-              </Badge>
+              <Tooltip>
+                <TooltipTrigger
+                  render={
+                    <Badge variant="secondary" className={cn(softBadge, "max-sm:hidden")} tabIndex={0}>
+                      Bridge {short(activeSession.anchorId)}
+                    </Badge>
+                  }
+                />
+                <TooltipContent className="font-mono">{activeSession.targetAddr}</TooltipContent>
+              </Tooltip>
               <div className="ml-auto flex flex-wrap items-center gap-2">
                 {canWrite && (
                   <Button variant="outline" size="sm" onClick={() => setConnectOpen(true)}>
@@ -713,7 +742,7 @@ export function S3ExplorerPanel({
         <>
           {(unregisteredOnNode.length > 0 || missingOnNode.length > 0) && (
             <div className="flex flex-wrap items-center gap-2 border bg-muted px-4 py-2.5 text-xs">
-              <StatusDot tone="ok" />
+              <StatusDot tone="warn" />
               <span className="font-medium">Bucket sync:</span>
               {unregisteredOnNode.map((pb) => (
                 <span key={pb.name} className="inline-flex items-center gap-1.5 border bg-background px-2 py-0.5">
@@ -731,35 +760,54 @@ export function S3ExplorerPanel({
                   )}
                 </span>
               ))}
-              {missingOnNode.map((rb) => (
-                <span key={rb.id} className="inline-flex items-center gap-1.5 border bg-background px-2 py-0.5">
-                  <span className="font-mono">{rb.name}</span>
-                  <span className="text-foreground/60">not yet on node</span>
-                  {canWrite && (
-                    <Button
-                      size="xs"
-                      variant="link"
-                      disabled={createPhysical.isPending}
-                      className="h-auto px-0 dark:text-sidebar-primary"
-                      onClick={() => {
-                        if (createPhysical.isPending || createBucketInFlightRef.current) return
-                        createBucketInFlightRef.current = true
-                        void createPhysical
-                          .mutateAsync({ sessionId: activeSession.sessionId, name: rb.name })
-                          .then(
-                            () => g.flash(`Created physical bucket ${rb.name}`),
-                            (err: unknown) => g.flash(err instanceof Error ? err.message : String(err))
-                          )
-                          .finally(() => {
-                            createBucketInFlightRef.current = false
-                          })
-                      }}
-                    >
-                      Create
-                    </Button>
-                  )}
-                </span>
-              ))}
+              {missingOnNode.map((rb) => {
+                const isThisCreating = creatingBucket === rb.name
+                const otherCreating = createPhysical.isPending && !isThisCreating
+                return (
+                  <span key={rb.id} className="inline-flex items-center gap-1.5 border bg-background px-2 py-0.5">
+                    <span className="font-mono">{rb.name}</span>
+                    <span className="text-foreground/60">not yet on node</span>
+                    {canWrite && (
+                      <ReasonTooltip reason={otherCreating ? "Another bucket is being created." : null}>
+                        <PendingButton
+                          size="xs"
+                          variant="link"
+                          pending={isThisCreating}
+                          pendingLabel="Creating…"
+                          disabled={otherCreating}
+                          focusableWhenDisabled
+                          className="h-auto px-0 dark:text-sidebar-primary data-disabled:opacity-50"
+                          onClick={() => {
+                            if (createPhysical.isPending || createBucketInFlightRef.current) return
+                            const reqSessionId = activeSession.sessionId
+                            createBucketInFlightRef.current = true
+                            setCreatingBucket(rb.name)
+                            createPhysical.mutate(
+                              { sessionId: reqSessionId, name: rb.name },
+                              {
+                                onSuccess: () => {
+                                  if (!mountedRef.current || sessionRef.current?.sessionId !== reqSessionId) return
+                                  g.flash(`Created physical bucket ${rb.name}`)
+                                },
+                                onError: (err) => {
+                                  if (!mountedRef.current || sessionRef.current?.sessionId !== reqSessionId) return
+                                  g.flash(err instanceof Error ? err.message : String(err))
+                                },
+                                onSettled: () => {
+                                  createBucketInFlightRef.current = false
+                                  if (mountedRef.current) setCreatingBucket(null)
+                                },
+                              }
+                            )
+                          }}
+                        >
+                          Create
+                        </PendingButton>
+                      </ReasonTooltip>
+                    )}
+                  </span>
+                )
+              })}
             </div>
           )}
 
@@ -773,8 +821,8 @@ export function S3ExplorerPanel({
                   onChange={(e) => {
                     setBucket(e.target.value)
                     setPrefix("")
-                    setSelectedKey(null)
-                    setDeletingKey(null)
+                    setSelectedObject(null)
+                    setDeletingObject(null)
                   }}
                 >
                   {physicalBuckets.map((b) => (
@@ -811,16 +859,31 @@ export function S3ExplorerPanel({
               </div>
               {canWrite && (
                 <div className="flex flex-wrap items-center gap-2">
-                  <PendingButton
-                    size="sm"
-                    disabled={!activeBucket}
-                    pending={putObject.isPending}
-                    pendingLabel={uploadPercent !== null ? `Uploading… ${uploadPercent}%` : "Uploading…"}
-                    onClick={() => setUploadOpen(true)}
+                  <ReasonTooltip
+                    reason={
+                      putObject.isPending
+                        ? "Wait for the current upload to finish."
+                        : !activeBucket
+                          ? "Create or select a bucket first."
+                          : null
+                    }
                   >
-                    <UploadIcon data-icon="inline-start" />
-                    Upload object
-                  </PendingButton>
+                    <PendingButton
+                      size="sm"
+                      disabled={!activeBucket}
+                      pending={putObject.isPending}
+                      pendingLabel={uploadPercent !== null ? `Uploading… ${uploadPercent}%` : "Uploading…"}
+                      focusableWhenDisabled
+                      className="data-disabled:opacity-50"
+                      onClick={() => {
+                        if (!activeSession || !activeBucket) return
+                        setUploadTarget({ sessionId: activeSession.sessionId, bucket: activeBucket, prefix })
+                      }}
+                    >
+                      <UploadIcon data-icon="inline-start" />
+                      Upload object
+                    </PendingButton>
+                  </ReasonTooltip>
                 </div>
               )}
             </div>
@@ -927,7 +990,7 @@ export function S3ExplorerPanel({
               <TableRefresh refresh={objectsRefresh} label="Refresh S3 objects" />
             </DataToolbar>
 
-            <div className={dataPanelBody}>
+            <div className={explorerTableBody}>
               {bucketsQuery.error || objectsQuery.error ? (
                 <div className="p-4">
                   <ReadError
@@ -1005,7 +1068,7 @@ export function S3ExplorerPanel({
                           <li key={o.key}>
                             <button
                               type="button"
-                              onClick={() => setSelectedKey(o.key)}
+                              onClick={() => setSelectedObject({ sessionId: activeSession.sessionId, bucket: activeBucket, key: o.key })}
                               className="flex min-h-14 w-full flex-col gap-0.5 px-4 py-3 text-left outline-none active:bg-muted"
                             >
                               <span className="truncate font-mono text-sm font-medium">
@@ -1052,11 +1115,11 @@ export function S3ExplorerPanel({
                             </TableRow>
                           ))}
                           {objects.map((o: ApiDataS3ObjectItem) => (
-                            <TableRow key={o.key} {...rowOpenProps(() => setSelectedKey(o.key))}>
+                            <TableRow key={o.key} {...rowOpenProps(() => setSelectedObject({ sessionId: activeSession.sessionId, bucket: activeBucket, key: o.key }))}>
                               <TableCell className={tableCell}>
                                 <RowOpenButton
                                   name={o.key}
-                                  onOpen={() => setSelectedKey(o.key)}
+                                  onOpen={() => setSelectedObject({ sessionId: activeSession.sessionId, bucket: activeBucket, key: o.key })}
                                   className={cn(linkText, "font-mono text-sm")}
                                 >
                                   {o.key.slice(prefix.length)}
@@ -1095,7 +1158,7 @@ export function S3ExplorerPanel({
                                             variant="ghost"
                                             size="icon-xs"
                                             aria-label={`Delete ${o.key}`}
-                                            onClick={() => setDeletingKey(o.key)}
+                                            onClick={() => setDeletingObject({ sessionId: activeSession.sessionId, bucket: activeBucket, key: o.key })}
                                           />
                                         }
                                       >
@@ -1164,6 +1227,10 @@ export function S3ExplorerPanel({
             sessionRef.current = next
             setAutoError("")
             setSession(next)
+            setUploadTarget(null)
+            setSelectedObject(null)
+            setDeletingObject(null)
+            setDeletingBucketTarget(null)
             setConnectOpen(false)
             g.flash(
               next.saved
@@ -1172,6 +1239,7 @@ export function S3ExplorerPanel({
             )
           }}
           onCleared={() => {
+            if (!mountedRef.current || activeNodeIdRef.current !== selectedNode.id) return
             openSeqRef.current += 1
             autoTriedNodeRef.current = selectedNode.id
             abortUpload()
@@ -1181,63 +1249,73 @@ export function S3ExplorerPanel({
               closeS3SessionKeepalive(prev.realmId, prev.sessionId)
             }
             setSession(null)
-            setSelectedKey(null)
-            setDeletingKey(null)
+            setUploadTarget(null)
+            setSelectedObject(null)
+            setDeletingObject(null)
+            setDeletingBucketTarget(null)
             setConnectOpen(false)
           }}
           onClose={() => setConnectOpen(false)}
         />
       )}
 
-      {uploadOpen && canWrite && activeSession && activeBucket && (
+      {uploadTarget && canWrite && (
         <UploadS3ObjectDialog
-          bucket={activeBucket}
-          prefix={prefix}
+          key={`${uploadTarget.sessionId}|${uploadTarget.bucket}|${uploadTarget.prefix}`}
+          bucket={uploadTarget.bucket}
+          prefix={uploadTarget.prefix}
           residency={residency}
-          onSubmit={startUpload}
-          onClose={() => setUploadOpen(false)}
+          onSubmit={(input) => startUpload(uploadTarget, input)}
+          onClose={() => setUploadTarget(null)}
         />
       )}
 
-      {selectedKey && activeSession && (
+      {selectedObject && (
         <S3ObjectSheet
+          key={`${selectedObject.sessionId}|${selectedObject.bucket}|${selectedObject.key}`}
           realmId={realmId}
-          sessionId={activeSession.sessionId}
-          bucket={activeBucket}
-          objectKey={selectedKey}
+          sessionId={selectedObject.sessionId}
+          bucket={selectedObject.bucket}
+          objectKey={selectedObject.key}
           residency={residency}
           canWrite={canWrite}
-          onClose={() => setSelectedKey(null)}
+          onClose={() => setSelectedObject(null)}
           onDelete={(k) => {
-            setSelectedKey(null)
-            setDeletingKey(k)
+            setSelectedObject(null)
+            setDeletingObject({
+              sessionId: selectedObject.sessionId,
+              bucket: selectedObject.bucket,
+              key: k,
+            })
           }}
         />
       )}
 
-      {deletingKey && canWrite && activeSession && (
+      {deletingObject && canWrite && (
         <DeleteS3ObjectDialog
+          key={`${deletingObject.sessionId}|${deletingObject.bucket}|${deletingObject.key}`}
           realmId={realmId}
-          sessionId={activeSession.sessionId}
-          bucket={activeBucket}
-          objectKey={deletingKey}
-          onClose={() => setDeletingKey(null)}
+          sessionId={deletingObject.sessionId}
+          bucket={deletingObject.bucket}
+          objectKey={deletingObject.key}
+          onClose={() => setDeletingObject(null)}
         />
       )}
 
-      {deletingBucket && canWrite && activeSession && (
+      {deletingBucketTarget && canWrite && (
         <DeleteS3BucketDialog
+          key={`${deletingBucketTarget.sessionId}|${deletingBucketTarget.bucket}`}
           realmId={realmId}
-          sessionId={activeSession.sessionId}
-          bucket={deletingBucket}
+          sessionId={deletingBucketTarget.sessionId}
+          bucket={deletingBucketTarget.bucket}
           onDeleted={() => {
-            setDeletingBucket(null)
+            setDeletingBucketTarget(null)
             setBucket("")
             setPrefix("")
-            setSelectedKey(null)
-            setDeletingKey(null)
+            setSelectedObject(null)
+            setDeletingObject(null)
           }}
-          onClose={() => setDeletingBucket(null)}
+          onClose={() => setDeletingBucketTarget(null)}
         />
       )}
     </div>
@@ -1341,128 +1419,132 @@ function UploadS3ObjectDialog({
 
   return (
     <Dialog open onOpenChange={(o) => !o && onClose()}>
-      <DialogContent className="sm:max-w-lg">
-        <DialogHeader>
-          <DialogTitle>Upload object to {bucket}</DialogTitle>
-          <DialogDescription>
+      <DialogContent className={cn(scrollDialog, "sm:max-w-lg")}>
+        <DialogHeader className="min-w-0 shrink-0 px-4 pt-4 pr-10">
+          <DialogTitle className="min-w-0 leading-snug wrap-anywhere">Upload object to {bucket}</DialogTitle>
+          <DialogDescription className="min-w-0 wrap-anywhere">
             Files over 32 MiB upload automatically in chunked multipart requests.
           </DialogDescription>
         </DialogHeader>
-        <form onSubmit={handleSubmit} className="flex flex-col gap-4">
-          <Field>
-            <FieldLabel htmlFor="s3-upload-file">File</FieldLabel>
-            <Input
-              id="s3-upload-file"
-              type="file"
-              onChange={(e) => {
-                const picked = e.target.files?.[0] ?? null
-                setFile(picked)
-                setError("")
-                if (picked) {
-                  setObjectKey(`${prefix}${picked.name}`)
-                }
-              }}
-            />
-            {file && (
-              <p className="font-mono text-xs text-muted-foreground">
-                {formatBytes(file.size)} · {encodingPreview}
-              </p>
-            )}
-          </Field>
-
-          <Field>
-            <FieldLabel htmlFor="s3-upload-key">Object key</FieldLabel>
-            <Input
-              id="s3-upload-key"
-              value={objectKey}
-              onChange={(e) => {
-                setObjectKey(e.target.value)
-                setError("")
-              }}
-              placeholder="path/to/object.bin"
-              className="font-mono"
-            />
-          </Field>
-
-          <div className="flex flex-col gap-2 border-t pt-3">
-            <button
-              type="button"
-              aria-expanded={metaOpen}
-              onClick={() => {
-                setMetaOpen((prev) => {
-                  const next = !prev
-                  if (next && metaRows.length === 0) addMetaRow()
-                  return next
-                })
-              }}
-              className="flex w-full items-center justify-between gap-2 text-left text-xs font-medium text-foreground"
-            >
-              <span>
-                User metadata (x-amz-meta-*)
-                {metaRows.some((r) => r.key.trim()) && (
-                  <span className="ml-1.5 font-mono text-muted-foreground">
-                    ({metaRows.filter((r) => r.key.trim()).length})
-                  </span>
-                )}
-              </span>
-              <ChevronDownIcon
-                aria-hidden
-                className={cn(
-                  "size-4 text-muted-foreground transition-transform",
-                  metaOpen && "rotate-180"
-                )}
+        <form onSubmit={handleSubmit} className="flex min-h-0 flex-1 flex-col overflow-hidden">
+          <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto px-4 py-3">
+            <Field>
+              <FieldLabel htmlFor="s3-upload-file">File</FieldLabel>
+              <Input
+                id="s3-upload-file"
+                type="file"
+                onChange={(e) => {
+                  const picked = e.target.files?.[0] ?? null
+                  setFile(picked)
+                  setError("")
+                  if (picked) {
+                    setObjectKey(`${prefix}${picked.name}`)
+                  }
+                }}
               />
-            </button>
+              {file && (
+                <p className="font-mono text-xs text-muted-foreground">
+                  {formatBytes(file.size)} · {encodingPreview}
+                </p>
+              )}
+            </Field>
 
-            {metaOpen && (
-              <div className="flex flex-col gap-2 pt-1">
-                {metaRows.map((row, idx) => (
-                  <div key={row.id} className="flex items-center gap-2">
-                    <Input
-                      aria-label={`Metadata key ${idx + 1}`}
-                      value={row.key}
-                      onChange={(e) => updateMetaRow(row.id, { key: e.target.value })}
-                      placeholder="owner"
-                      className="font-mono text-xs"
-                    />
-                    <Input
-                      aria-label={`Metadata value ${idx + 1}`}
-                      value={row.value}
-                      onChange={(e) => updateMetaRow(row.id, { value: e.target.value })}
-                      placeholder="secops"
-                      className="font-mono text-xs"
-                    />
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="icon-xs"
-                      aria-label={`Remove metadata row ${idx + 1}`}
-                      onClick={() => removeMetaRow(row.id)}
-                    >
-                      <Trash2Icon aria-hidden className="size-3.5" />
+            <Field>
+              <FieldLabel htmlFor="s3-upload-key">Object key</FieldLabel>
+              <Input
+                id="s3-upload-key"
+                value={objectKey}
+                onChange={(e) => {
+                  setObjectKey(e.target.value)
+                  setError("")
+                }}
+                placeholder="path/to/object.bin"
+                className="font-mono"
+              />
+            </Field>
+
+            <div className="flex flex-col gap-2 border-t pt-3">
+              <button
+                type="button"
+                aria-expanded={metaOpen}
+                onClick={() => {
+                  setMetaOpen((prev) => {
+                    const next = !prev
+                    if (next && metaRows.length === 0) addMetaRow()
+                    return next
+                  })
+                }}
+                className="flex w-full items-center justify-between gap-2 text-left text-xs font-medium text-foreground"
+              >
+                <span>
+                  User metadata (x-amz-meta-*)
+                  {metaRows.some((r) => r.key.trim()) && (
+                    <span className="ml-1.5 font-mono text-muted-foreground">
+                      ({metaRows.filter((r) => r.key.trim()).length})
+                    </span>
+                  )}
+                </span>
+                <ChevronDownIcon
+                  aria-hidden
+                  className={cn(
+                    "size-4 text-muted-foreground transition-transform",
+                    metaOpen && "rotate-180"
+                  )}
+                />
+              </button>
+
+              {metaOpen && (
+                <div className="flex flex-col gap-2 pt-1">
+                  {metaRows.map((row, idx) => (
+                    <div key={row.id} className="flex items-center gap-2">
+                      <Input
+                        aria-label={`Metadata key ${idx + 1}`}
+                        value={row.key}
+                        onChange={(e) => updateMetaRow(row.id, { key: e.target.value })}
+                        placeholder="owner"
+                        className="font-mono text-xs"
+                      />
+                      <Input
+                        aria-label={`Metadata value ${idx + 1}`}
+                        value={row.value}
+                        onChange={(e) => updateMetaRow(row.id, { value: e.target.value })}
+                        placeholder="secops"
+                        className="font-mono text-xs"
+                      />
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="icon-xs"
+                        aria-label={`Remove metadata row ${idx + 1}`}
+                        onClick={() => removeMetaRow(row.id)}
+                      >
+                        <Trash2Icon aria-hidden className="size-3.5" />
+                      </Button>
+                    </div>
+                  ))}
+                  <div>
+                    <Button type="button" variant="outline" size="xs" onClick={addMetaRow}>
+                      <PlusIcon data-icon="inline-start" aria-hidden />
+                      Add metadata
                     </Button>
                   </div>
-                ))}
-                <div>
-                  <Button type="button" variant="outline" size="xs" onClick={addMetaRow}>
-                    <PlusIcon data-icon="inline-start" aria-hidden />
-                    Add metadata
-                  </Button>
                 </div>
-              </div>
-            )}
+              )}
+            </div>
+
+            {error && <ProblemText>{error}</ProblemText>}
           </div>
 
-          {error && <ProblemText>{error}</ProblemText>}
-
-          <DialogFooter>
+          <DialogFooter className="mx-0 mb-0 shrink-0">
             <Button type="button" variant="outline" onClick={onClose}>
               Cancel
             </Button>
-            <Button type="submit" disabled={!file}>
-              <UploadIcon data-icon="inline-start" aria-hidden />
-              Upload
-            </Button>
+            <Blocked reason={!file ? "Choose a file to upload." : null}>
+              <Button type="submit" disabled={!file}>
+                <UploadIcon data-icon="inline-start" aria-hidden />
+                Upload
+              </Button>
+            </Blocked>
           </DialogFooter>
         </form>
       </DialogContent>
@@ -1533,7 +1615,7 @@ function S3ObjectSheet({
                     <StatusDot tone="ok" />
                     <div className="flex min-w-0 flex-1 flex-col gap-0.5">
                       <span className="font-medium text-foreground">Inline</span>
-                      <span className="text-muted-foreground">
+                      <span className="text-foreground/60">
                         ≤ 64 KiB — stored directly in the manifest without erasure coding.
                       </span>
                     </div>
@@ -1546,7 +1628,7 @@ function S3ObjectSheet({
                     <StatusDot tone="warn" />
                     <div className="flex min-w-0 flex-1 flex-col gap-0.5">
                       <span className="font-medium text-foreground">Erasure-coded</span>
-                      <span className="text-muted-foreground">
+                      <span className="text-foreground/60">
                         {residency.warningText ?? "Residency compartments are redacted for your role."}
                       </span>
                     </div>
@@ -1559,7 +1641,7 @@ function S3ObjectSheet({
                     <StatusDot tone="ok" />
                     <div className="flex min-w-0 flex-1 flex-col gap-0.5">
                       <span className="font-medium text-foreground">Erasure-coded</span>
-                      <span className="text-muted-foreground">
+                      <span className="text-foreground/60">
                         {rsLabel} across up to {residency.eligibleNodes.length} eligible node
                         {residency.eligibleNodes.length === 1 ? "" : "s"}, tolerates{" "}
                         {residency.rsProfile?.tolerance ?? 0} node failure
@@ -1588,10 +1670,6 @@ function S3ObjectSheet({
                 ) : (
                   <EligibleNodesChips nodes={residency.eligibleNodes} />
                 )}
-
-                <p className="text-xs text-muted-foreground">
-                  Exact storing node IDs, manifest version, per-object key epoch, and live shard health are not yet exposed by Anchor&apos;s S3 gateway headers.
-                </p>
               </div>
 
               {metaEntries.length > 0 && (
@@ -1634,89 +1712,6 @@ function S3ObjectSheet({
   )
 }
 
-function ConfirmS3DeleteDialog({
-  title,
-  description,
-  items,
-  confirmLabel,
-  pending,
-  error,
-  flashMessage,
-  onConfirm,
-  onSuccess,
-  onClose,
-}: {
-  title: string
-  description: string
-  items: Consequence[]
-  confirmLabel: string
-  pending: boolean
-  error: Error | null
-  flashMessage: string
-  onConfirm: () => Promise<unknown>
-  onSuccess: () => void
-  onClose: () => void
-}) {
-  const g = useConsole()
-  const mounted = useMountedRef()
-  const inFlightRef = React.useRef(false)
-  const isDeleting = () => pending || inFlightRef.current
-
-  function handleClose() {
-    if (isDeleting()) return
-    onClose()
-  }
-
-  async function confirmDelete() {
-    if (isDeleting()) return
-    inFlightRef.current = true
-    try {
-      await onConfirm()
-      if (!mounted.current) return
-      g.flash(flashMessage)
-      onSuccess()
-    } catch {
-      // Error is surfaced via `error` below.
-    } finally {
-      inFlightRef.current = false
-    }
-  }
-
-  return (
-    <Dialog open onOpenChange={(o) => !o && handleClose()}>
-      <DialogContent className="sm:max-w-md">
-        <DialogHeader>
-          <DialogTitle>{title}</DialogTitle>
-          <DialogDescription>{description}</DialogDescription>
-        </DialogHeader>
-        <ConsequenceList items={items} />
-        {error && <ProblemText>{error.message}</ProblemText>}
-        <DialogFooter>
-          <Button
-            variant="outline"
-            disabled={pending}
-            focusableWhenDisabled
-            className="data-disabled:opacity-50"
-            onClick={handleClose}
-          >
-            Cancel
-          </Button>
-          <PendingButton
-            variant="destructive"
-            pending={pending}
-            pendingLabel="Deleting…"
-            focusableWhenDisabled
-            className="data-disabled:opacity-50"
-            onClick={() => void confirmDelete()}
-          >
-            {confirmLabel}
-          </PendingButton>
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
-  )
-}
-
 function DeleteS3BucketDialog({
   realmId,
   sessionId,
@@ -1731,28 +1726,30 @@ function DeleteS3BucketDialog({
   onClose: () => void
 }) {
   const del = useDeleteS3Bucket(realmId)
+  const items: Consequence[] = [
+    {
+      key: "now",
+      when: "Now",
+      what: "Permanently deletes the bucket on the storage node.",
+    },
+    {
+      key: "empty",
+      when: "Refused",
+      what: "Fails if any objects remain in the bucket. Delete all objects first.",
+    },
+    {
+      key: "meta",
+      when: "Metadata",
+      what: "Guardian bucket registrations and ACL policies are not automatically removed.",
+    },
+  ]
   return (
-    <ConfirmS3DeleteDialog
+    <ConfirmConsequenceDialog
       title={`Delete bucket ${bucket}?`}
       description="Permanently removes this physical S3 bucket from the storage node."
-      items={[
-        {
-          key: "now",
-          when: "Now",
-          what: "Permanently deletes the bucket on the storage node.",
-        },
-        {
-          key: "empty",
-          when: "Refused",
-          what: "Fails if any objects remain in the bucket. Delete all objects first.",
-        },
-        {
-          key: "meta",
-          when: "Metadata",
-          what: "Guardian bucket registrations and ACL policies are not automatically removed.",
-        },
-      ]}
+      items={items}
       confirmLabel="Delete bucket"
+      pendingLabel="Deleting…"
       pending={del.isPending}
       error={del.error}
       flashMessage={`Deleted bucket ${bucket}`}
@@ -1776,9 +1773,9 @@ function DeleteS3ObjectDialog({
   objectKey: string
   onClose: () => void
 }) {
-  const del = useDeleteS3Object(realmId, sessionId, bucket)
+  const del = useDeleteS3Object(realmId)
   return (
-    <ConfirmS3DeleteDialog
+    <ConfirmConsequenceDialog
       title={`Delete ${objectKey}?`}
       description={`Removes this object from bucket ${bucket}.`}
       items={[
@@ -1786,10 +1783,11 @@ function DeleteS3ObjectDialog({
         { key: "gc", when: "Shards", what: "Unreferenced encrypted shards are reclaimed on the next scrub GC pass." },
       ]}
       confirmLabel="Delete object"
+      pendingLabel="Deleting…"
       pending={del.isPending}
       error={del.error}
       flashMessage={`Deleted ${objectKey}`}
-      onConfirm={() => del.mutateAsync(objectKey)}
+      onConfirm={() => del.mutateAsync({ sessionId, bucket, key: objectKey })}
       onSuccess={onClose}
       onClose={onClose}
     />

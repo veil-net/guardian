@@ -573,10 +573,11 @@ function DataPolicies() {
         />
       )}
 
-      {lifting && <LiftFreezeDialog freeze={lifting} onClose={() => setLifting(null)} />}
+      {lifting && <LiftFreezeDialog key={lifting.id} freeze={lifting} onClose={() => setLifting(null)} />}
 
       {removingAcl && realmId && (
         <RemoveAclDialog
+          key={removingAcl.id}
           realmId={realmId}
           acl={removingAcl}
           onClose={() => setRemovingAcl(null)}

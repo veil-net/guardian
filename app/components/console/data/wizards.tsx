@@ -43,6 +43,7 @@ import {
 } from "@/components/console/primitives"
 import { StepsForm, StepsReview, stepsDialog, useSteps, type Step } from "@/components/console/steps"
 import { useConsole } from "@/hooks/use-console"
+import { useMountedRef } from "@/hooks/use-latest"
 import {
   useCreateDataAcl,
   useCreateDataBucket,
@@ -289,6 +290,8 @@ export function RegisterBucketWizard({
   onConnectS3: (bucketName: string) => void
 }) {
   const g = useConsole()
+  const mountedRef = useMountedRef()
+  const submitInFlightRef = React.useRef(false)
   const realm = g.realms.find((r) => r.id === realmId)
   const realmDisplay = dataRealmLabelWithAnchor(g.realms, g.realmLabel, realmId)
   const realmPath = realmAnchorPath(g.realms, realmId)
@@ -369,6 +372,11 @@ export function RegisterBucketWizard({
     createS3Bucket.isPending ||
     closeS3.isPending
 
+  function handleClose() {
+    if (pending || submitInFlightRef.current) return
+    onClose()
+  }
+
   function check(at: number): FieldProblem | null {
     if (at === 0) {
       const err = validateBucketName(name.trim())
@@ -390,6 +398,7 @@ export function RegisterBucketWizard({
   }
 
   async function submit() {
+    if (pending || submitInFlightRef.current) return
     const p0 = check(0)
     if (p0) {
       steps.go(0)
@@ -402,6 +411,7 @@ export function RegisterBucketWizard({
     }
     const bucketName = name.trim()
     setError("")
+    submitInFlightRef.current = true
     try {
       let created: ApiDataBucket
       if (registeredBucket && registeredBucket.name === bucketName) {
@@ -415,6 +425,7 @@ export function RegisterBucketWizard({
             bucketId: registeredBucket.id,
             body: { description: nextDesc, resilienceNote: nextRes },
           })
+          if (!mountedRef.current) return
           setRegisteredBucket(created)
         } else {
           created = registeredBucket
@@ -425,6 +436,7 @@ export function RegisterBucketWizard({
           description: description.trim() || undefined,
           resilienceNote: resilienceNote.trim() || undefined,
         })
+        if (!mountedRef.current) return
         setRegisteredBucket(created)
       }
       // Create the physical S3 bucket BEFORE publishing restrictive ACLs or WORM
@@ -433,10 +445,11 @@ export function RegisterBucketWizard({
         const sess = await openS3.mutateAsync({ nodeId: savedKeyNode.id })
         try {
           await createS3Bucket.mutateAsync({ sessionId: sess.sessionId, name: bucketName })
-          setPhysicalCreatedFor(bucketName)
+          if (mountedRef.current) setPhysicalCreatedFor(bucketName)
         } finally {
           await closeS3.mutateAsync(sess.sessionId).catch(() => undefined)
         }
+        if (!mountedRef.current) return
       }
       const spec = presetToSpec({
         bucket: bucketName,
@@ -457,16 +470,19 @@ export function RegisterBucketWizard({
             name: `${bucketName} ACL`,
             spec,
           })
+          if (!mountedRef.current) return
           setPublishedAcl({ id: acl.id, bucket: bucketName, key: aclKey })
         } else if (publishedAcl.key !== aclKey) {
           const acl = await updateAcl.mutateAsync({
             aclId: publishedAcl.id,
             body: { name: `${bucketName} ACL`, spec },
           })
+          if (!mountedRef.current) return
           setPublishedAcl({ id: acl.id, bucket: bucketName, key: aclKey })
         }
       } else if (publishedAcl?.bucket === bucketName) {
         await deleteAcl.mutateAsync(publishedAcl.id)
+        if (!mountedRef.current) return
         setPublishedAcl(null)
       }
       if (initialWorm) {
@@ -476,11 +492,15 @@ export function RegisterBucketWizard({
           reason: "Initial WORM retention hold enabled at registration",
           notAfter: null,
         })
+        if (!mountedRef.current) return
       }
+      if (!mountedRef.current) return
       g.flash(`Registered ${created.name}`)
       setCreatedBucket(created)
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err))
+      if (mountedRef.current) setError(err instanceof Error ? err.message : String(err))
+    } finally {
+      submitInFlightRef.current = false
     }
   }
 
@@ -558,7 +578,7 @@ export function RegisterBucketWizard({
   }
 
   return (
-    <Dialog open onOpenChange={(o) => !o && onClose()}>
+    <Dialog open onOpenChange={(o) => !o && handleClose()}>
       <DialogContent className={stepsDialog}>
         <StepsForm
           title="Register bucket"
@@ -944,6 +964,8 @@ export function DataPolicyWizard({
   onClose: () => void
 }) {
   const g = useConsole()
+  const mountedRef = useMountedRef()
+  const submitInFlightRef = React.useRef(false)
   const realm = g.realms.find((r) => r.id === realmId)
   const realmDisplay = dataRealmLabelWithAnchor(g.realms, g.realmLabel, realmId)
   const realmPath = realmAnchorPath(g.realms, realmId)
@@ -1141,7 +1163,15 @@ export function DataPolicyWizard({
     )
   }
 
+  const pending = create.isPending || update.isPending
+
+  function handleClose() {
+    if (pending || submitInFlightRef.current) return
+    onClose()
+  }
+
   async function submit() {
+    if (pending || submitInFlightRef.current) return
     if (taintsRedacted) {
       setError("Cannot overwrite a policy while its residency compartments are redacted for this role.")
       return
@@ -1155,6 +1185,7 @@ export function DataPolicyWizard({
         : exp && exp.ms > 0
           ? new Date(getNow() + exp.ms).toISOString()
           : null
+    submitInFlightRef.current = true
     try {
       if (isOwn && existing) {
         await update.mutateAsync({
@@ -1168,15 +1199,18 @@ export function DataPolicyWizard({
           notAfter,
         })
       }
+      if (!mountedRef.current) return
       g.flash(isDefault ? "Realm default policy published" : `Policy published for ${bucketName}`)
       onClose()
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err))
+      if (mountedRef.current) setError(err instanceof Error ? err.message : String(err))
+    } finally {
+      submitInFlightRef.current = false
     }
   }
 
   return (
-    <Dialog open onOpenChange={(o) => !o && onClose()}>
+    <Dialog open onOpenChange={(o) => !o && handleClose()}>
       <DialogContent className={stepsDialog}>
         <StepsForm
           title={isDefault ? `Realm default access policy · ${realm?.name ?? "Realm"}` : `Access policy for ${bucketName}`}
@@ -1191,7 +1225,7 @@ export function DataPolicyWizard({
           onSubmit={() => void submit()}
           submitLabel={isOwn ? "Save policy" : "Publish policy"}
           pendingLabel="Publishing…"
-          pending={create.isPending || update.isPending}
+          pending={pending}
           error={error}
           setError={setError}
         >
@@ -1656,6 +1690,8 @@ export function DataFreezeWizard({
   onClose: () => void
 }) {
   const g = useConsole()
+  const mountedRef = useMountedRef()
+  const submitInFlightRef = React.useRef(false)
   const create = useCreateDataFreeze(realmId)
   const steps = useSteps(FREEZE_STEPS.length)
   const realmNodes = g.nodes.filter((n) => n.realm === realmId && n.status === "active" && !n.observer)
@@ -1682,7 +1718,13 @@ export function DataFreezeWizard({
     return null
   }
 
+  function handleClose() {
+    if (create.isPending || submitInFlightRef.current) return
+    onClose()
+  }
+
   async function submit() {
+    if (create.isPending || submitInFlightRef.current) return
     if (mode === "worm" && confirmName.trim() !== effectiveBucket) {
       return setProblem({ field: "df-confirm", message: `Type ${effectiveBucket} to confirm.` })
     }
@@ -1691,6 +1733,7 @@ export function DataFreezeWizard({
       mode === "worm" && indefinite
         ? null
         : new Date(getNow() + ttlMinutes * 60_000).toISOString()
+    submitInFlightRef.current = true
     try {
       await create.mutateAsync({
         bucket: effectiveBucket,
@@ -1699,15 +1742,18 @@ export function DataFreezeWizard({
         reason: reason.trim(),
         notAfter,
       })
+      if (!mountedRef.current) return
       g.flash(mode === "worm" ? `WORM hold applied to ${effectiveBucket}` : "Suspect freeze applied")
       onClose()
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err))
+      if (mountedRef.current) setError(err instanceof Error ? err.message : String(err))
+    } finally {
+      submitInFlightRef.current = false
     }
   }
 
   return (
-    <Dialog open onOpenChange={(o) => !o && onClose()}>
+    <Dialog open onOpenChange={(o) => !o && handleClose()}>
       <DialogContent className={stepsDialog}>
         <StepsForm
           title="Apply hold or freeze"
