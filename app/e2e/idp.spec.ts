@@ -377,4 +377,196 @@ test.describe("Manage -> Integrations (PR 5)", () => {
     await openPage(page, "Network", "Policies")
     await policiesRefetch
   })
+
+  test("admin can edit connectors, policy mappings, identity links (userDisabled), and SIEM forwarders", async ({
+    page,
+  }) => {
+    const viewOf = (listName: string) =>
+      isMobile(page) ? page.getByRole("list", { name: listName }) : page.locator("table")
+    const itemOf = (listName: string, name: string) =>
+      isMobile(page)
+        ? page.getByRole("list", { name: listName }).getByRole("listitem").filter({ hasText: name })
+        : page.locator("tbody tr").filter({ hasText: name })
+
+    await page.goto("/manage/integrations")
+    await expect(page.getByRole("heading", { name: "Integrations" })).toBeVisible()
+
+    // 1. Edit connector without wiping saved secrets.
+    let connPutBody: Record<string, unknown> | null = null
+    await page.route(/\/api\/guardian\/idp\/connectors\/[^/]+$/, async (route) => {
+      if (route.request().method() === "PUT") {
+        connPutBody = route.request().postDataJSON() as Record<string, unknown>
+      }
+      await route.continue()
+    })
+    await viewOf("IdP connectors").getByRole("button", { name: "Edit connector contoso-entra" }).click()
+    const connDlg = dialog(page, "Edit IdP connector")
+    await expect(connDlg).toBeVisible()
+    await expect(connDlg.getByLabel("Client secret")).toHaveAttribute("placeholder", "Leave blank to keep existing")
+    await expect(connDlg.getByLabel(/Webhook HMAC secret/)).toHaveAttribute("placeholder", "Leave blank to keep existing")
+    await expect(connDlg.getByLabel(/SCIM bearer token/)).toHaveAttribute("placeholder", "Leave blank to keep existing")
+    await connDlg.getByLabel("Name").fill("contoso-entra-prod")
+    await connDlg.getByLabel("Sync interval (minutes)").fill("30")
+    await connDlg.getByRole("button", { name: "Save changes" }).click()
+    await expect(connDlg).toHaveCount(0)
+    await expect.poll(() => connPutBody).not.toBeNull()
+    expect(connPutBody).toMatchObject({ name: "contoso-entra-prod", syncIntervalMinutes: 30 })
+    expect(connPutBody).not.toHaveProperty("clientSecret")
+    expect(connPutBody).not.toHaveProperty("webhookSecret")
+    expect(connPutBody).not.toHaveProperty("scimToken")
+
+    const updatedConnRow = itemOf("IdP connectors", "contoso-entra-prod")
+    await expect(updatedConnRow).toBeVisible()
+    await expect(updatedConnRow.getByText("Client")).toBeVisible()
+    await expect(updatedConnRow.getByText("HMAC")).toBeVisible()
+    await expect(updatedConnRow.getByText("SCIM")).toBeVisible()
+    await updatedConnRow.getByRole("button", { name: "Edit connector contoso-entra-prod" }).click()
+    await expect(dialog(page, "Edit IdP connector").getByLabel("Sync interval (minutes)")).toHaveValue("30")
+    await dialog(page, "Edit IdP connector").getByRole("button", { name: "Cancel" }).click()
+    await page.unroute(/\/api\/guardian\/idp\/connectors\/[^/]+$/)
+
+    // 2. Edit policy mapping via shared IdpMappingDialog and inspect shared IdpCompilePreviewDialog.
+    await page.getByRole("tab", { name: "Policy mappings" }).click()
+    let mapPutBody: Record<string, unknown> | null = null
+    await page.route(/\/api\/guardian\/idp\/mappings\/[^/]+$/, async (route) => {
+      if (route.request().method() === "PUT") {
+        mapPutBody = route.request().postDataJSON() as Record<string, unknown>
+      }
+      await route.continue()
+    })
+    const finRow = itemOf("Policy mappings", "finance-readers")
+    await finRow.getByRole("button", { name: "Edit mapping finance-readers" }).click()
+    const mapDlg = dialog(page, "Edit policy mapping")
+    await expect(mapDlg).toBeVisible()
+    await expect(mapDlg).toContainText("Bucket: finance-ledger")
+    await mapDlg.getByLabel("Priority").fill("250")
+    await mapDlg.getByRole("button", { name: "Save changes" }).click()
+    await expect(mapDlg).toHaveCount(0)
+    await expect.poll(() => mapPutBody).not.toBeNull()
+    expect(mapPutBody).toMatchObject({ enabled: true, specTemplate: { priority: 250 } })
+    await page.unroute(/\/api\/guardian\/idp\/mappings\/[^/]+$/)
+
+    await finRow.getByRole("button", { name: "Preview" }).click()
+    const previewDlg = dialog(page, "Dry-run compile preview")
+    await expect(previewDlg).toBeVisible()
+    await expect(previewDlg).toContainText("idp-33333333-*")
+    await expect(previewDlg).toContainText("prio 250")
+    await expect(previewDlg).toContainText("alice@contoso.example")
+    await previewDlg.getByRole("button", { name: "Close" }).click()
+    await expect(previewDlg).toHaveCount(0)
+
+    // 3. Toggle userDisabled on an identity link.
+    await page.getByRole("tab", { name: "Identity links" }).click()
+    let linkPostBody: Record<string, unknown> | null = null
+    await page.route(/\/api\/guardian\/idp\/links$/, async (route) => {
+      if (route.request().method() === "POST") {
+        linkPostBody = route.request().postDataJSON() as Record<string, unknown>
+      }
+      await route.continue()
+    })
+    const aliceRow = itemOf("Identity links", "alice@contoso.example")
+    await expect(aliceRow).toBeVisible()
+    await aliceRow.getByRole("button", { name: /^Edit link for / }).click()
+    const linkDlg = dialog(page, "Edit identity link")
+    await expect(linkDlg).toBeVisible()
+    await linkDlg.getByRole("checkbox", { name: "User disabled in IdP" }).click()
+    await linkDlg.getByRole("button", { name: "Save link" }).click()
+    await expect(linkDlg).toHaveCount(0)
+    await expect.poll(() => linkPostBody).not.toBeNull()
+    expect(linkPostBody).toMatchObject({ userDisabled: true })
+    await expect(aliceRow.getByText("Disabled")).toBeVisible()
+    await page.unroute(/\/api\/guardian\/idp\/links$/)
+
+    // 4. Edit SIEM forwarder without wiping saved auth token.
+    await page.getByRole("tab", { name: "SIEM forwarders" }).click()
+    let siemPutBody: Record<string, unknown> | null = null
+    await page.route(/\/api\/guardian\/idp\/siem\/[^/]+$/, async (route) => {
+      if (route.request().method() === "PUT") {
+        siemPutBody = route.request().postDataJSON() as Record<string, unknown>
+      }
+      await route.continue()
+    })
+    const sentinelRow = itemOf("SIEM forwarders", "sentinel-primary")
+    await sentinelRow.getByRole("button", { name: "Edit forwarder sentinel-primary" }).click()
+    const siemDlg = dialog(page, "Edit SIEM forwarder")
+    await expect(siemDlg).toBeVisible()
+    await expect(siemDlg.getByLabel("Auth / HEC token")).toHaveAttribute("placeholder", "Leave blank to keep existing")
+    await siemDlg.getByLabel("Name").fill("sentinel-east")
+    await siemDlg.getByRole("checkbox", { name: "Data operations" }).click()
+    await siemDlg.getByRole("button", { name: "Save changes" }).click()
+    await expect(siemDlg).toHaveCount(0)
+    await expect.poll(() => siemPutBody).not.toBeNull()
+    expect(siemPutBody).toMatchObject({ name: "sentinel-east", eventTypes: ["control_event"] })
+    expect(siemPutBody).not.toHaveProperty("authToken")
+    await expect(itemOf("SIEM forwarders", "sentinel-east")).toBeVisible()
+    await page.unroute(/\/api\/guardian\/idp\/siem\/[^/]+$/)
+  })
+
+  test("filters Identity links and Policy mappings by connectorId and realmId", async ({ page }) => {
+    const viewOf = (listName: string) =>
+      isMobile(page) ? page.getByRole("list", { name: listName }) : page.locator("table")
+
+    await page.goto("/manage/integrations")
+    await expect(page.getByRole("heading", { name: "Integrations" })).toBeVisible()
+
+    // Identity links filters trigger query parameters.
+    await page.getByRole("tab", { name: "Identity links" }).click()
+    await expect(viewOf("Identity links").getByText("alice@contoso.example")).toBeVisible()
+
+    const linkConnSelect = page.getByLabel("Filter links by connector")
+    const linkRealmSelect = page.getByLabel("Filter links by realm")
+    const linkConnReq = page.waitForRequest((r) => {
+      const u = new URL(r.url())
+      return u.pathname === "/api/guardian/idp/links" && u.searchParams.get("connectorId") === "11111111-1111-4111-8111-111111111111"
+    })
+    await linkConnSelect.selectOption("11111111-1111-4111-8111-111111111111")
+    await linkConnReq
+
+    const linkRealmOptions = await linkRealmSelect.locator("option").evaluateAll((opts) =>
+      opts.map((o) => (o as HTMLOptionElement).value).filter(Boolean),
+    )
+    expect(linkRealmOptions.length).toBeGreaterThan(0)
+    const pickedRealm = linkRealmOptions[linkRealmOptions.length - 1]
+    const linkBothReq = page.waitForRequest((r) => {
+      const u = new URL(r.url())
+      return (
+        u.pathname === "/api/guardian/idp/links" &&
+        u.searchParams.get("connectorId") === "11111111-1111-4111-8111-111111111111" &&
+        u.searchParams.get("realmId") === pickedRealm
+      )
+    })
+    await linkRealmSelect.selectOption(pickedRealm)
+    await linkBothReq
+
+    // Clearing filters stays reachable even when the filter narrows results to zero.
+    await page.getByRole("button", { name: "Clear filters" }).first().click()
+    await expect(viewOf("Identity links").getByText("alice@contoso.example")).toBeVisible()
+
+    // Policy mappings filters trigger query parameters.
+    await page.getByRole("tab", { name: "Policy mappings" }).click()
+    await expect(viewOf("Policy mappings").getByText("finance-readers")).toBeVisible()
+
+    const mapConnSelect = page.getByLabel("Filter mappings by connector")
+    const mapRealmSelect = page.getByLabel("Filter mappings by realm")
+    const mapConnReq = page.waitForRequest((r) => {
+      const u = new URL(r.url())
+      return u.pathname === "/api/guardian/idp/mappings" && u.searchParams.get("connectorId") === "11111111-1111-4111-8111-111111111111"
+    })
+    await mapConnSelect.selectOption("11111111-1111-4111-8111-111111111111")
+    await mapConnReq
+
+    const mapBothReq = page.waitForRequest((r) => {
+      const u = new URL(r.url())
+      return (
+        u.pathname === "/api/guardian/idp/mappings" &&
+        u.searchParams.get("connectorId") === "11111111-1111-4111-8111-111111111111" &&
+        u.searchParams.get("realmId") === pickedRealm
+      )
+    })
+    await mapRealmSelect.selectOption(pickedRealm)
+    await mapBothReq
+
+    await page.getByRole("button", { name: "Clear filters" }).first().click()
+    await expect(viewOf("Policy mappings").getByText("finance-readers")).toBeVisible()
+  })
 })

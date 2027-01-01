@@ -6,6 +6,7 @@ import {
   AlertTriangleIcon,
   EyeIcon,
   Link2Icon,
+  PencilIcon,
   PlayIcon,
   PlusIcon,
   RefreshCwIcon,
@@ -45,6 +46,10 @@ import { DataPager, usePager } from "@/components/console/data-pager"
 import { DataPanel, NoMatch, SearchRefreshToolbar } from "@/components/console/data-toolbar"
 import { ProblemText } from "@/components/console/form-field"
 import {
+  IdpCompilePreviewDialog,
+  IdpMappingDialog,
+} from "@/components/console/idp/policy-mappings-panel"
+import {
   Blocked,
   dataPanelBody,
   Loading,
@@ -76,12 +81,10 @@ import {
   MAPPING_TARGET_LABEL,
   POSTURE_LABEL,
   SIEM_KIND_LABEL,
-  type IdpCompilePreview,
   type IdpConnectorKind,
   type IdpConnectorView,
   type IdpFailMode,
   type IdpIdentityLinkView,
-  type IdpMappingTargetKind,
   type IdpPolicyMappingView,
   type IdpPostureState,
   type SiemForwarderKind,
@@ -94,12 +97,33 @@ export function ManageIntegrationsView() {
   const canRead = g.can.idpRead
   const canWrite = g.can.idpWrite
 
+  // Server-side filters for links and mappings
+  const [linkConnectorFilter, setLinkConnectorFilter] = React.useState("")
+  const [linkRealmFilter, setLinkRealmFilter] = React.useState("")
+  const [mapConnectorFilter, setMapConnectorFilter] = React.useState("")
+  const [mapRealmFilter, setMapRealmFilter] = React.useState("")
+
+  const linkFilters = React.useMemo(
+    () => ({
+      ...(linkConnectorFilter ? { connectorId: linkConnectorFilter } : {}),
+      ...(linkRealmFilter ? { realmId: linkRealmFilter } : {}),
+    }),
+    [linkConnectorFilter, linkRealmFilter],
+  )
+  const mapFilters = React.useMemo(
+    () => ({
+      ...(mapConnectorFilter ? { connectorId: mapConnectorFilter } : {}),
+      ...(mapRealmFilter ? { realmId: mapRealmFilter } : {}),
+    }),
+    [mapConnectorFilter, mapRealmFilter],
+  )
+
   const status = useIdpStatus(canRead)
   const featureEnabled = status.data?.enabled ?? false
   const canReadEnabled = canRead && featureEnabled
   const connectors = useIdpConnectors(canReadEnabled)
-  const links = useIdpLinks(canReadEnabled)
-  const mappings = useIdpMappings(canReadEnabled)
+  const links = useIdpLinks(canReadEnabled, linkFilters)
+  const mappings = useIdpMappings(canReadEnabled, mapFilters)
   const forwarders = useSiemForwarders(canReadEnabled)
   const mut = useIdpMutations()
   const refreshConnectors = useRefresh([idpKeys.connectors])
@@ -121,10 +145,15 @@ export function ManageIntegrationsView() {
 
   // Dialog states
   const [connectorOpen, setConnectorOpen] = React.useState(false)
+  const [editingConnector, setEditingConnector] = React.useState<IdpConnectorView | null>(null)
   const [linkOpen, setLinkOpen] = React.useState(false)
+  const [editingLink, setEditingLink] = React.useState<IdpIdentityLinkView | null>(null)
   const [mappingOpen, setMappingOpen] = React.useState(false)
+  const [editingMapping, setEditingMapping] = React.useState<IdpPolicyMappingView | null>(null)
+  const [previewMapping, setPreviewMapping] = React.useState<IdpPolicyMappingView | null>(null)
   const [forwarderOpen, setForwarderOpen] = React.useState(false)
-  const [preview, setPreview] = React.useState<IdpCompilePreview | null>(null)
+  const [editingForwarder, setEditingForwarder] = React.useState<SiemForwarderView | null>(null)
+  const previewLinks = useIdpLinks(canReadEnabled && Boolean(previewMapping))
   const [pendingDelete, setPendingDelete] = React.useState<
     | { kind: "connector"; id: string; name: string }
     | { kind: "link"; id: string; name: string }
@@ -152,8 +181,11 @@ export function ManageIntegrationsView() {
   // Connector form
   const [connName, setConnName] = React.useState("")
   const [connKind, setConnKind] = React.useState<IdpConnectorKind>("entra")
+  const [connEnabled, setConnEnabled] = React.useState(true)
   const [connIssuer, setConnIssuer] = React.useState("")
   const [connTenant, setConnTenant] = React.useState("")
+  const [connGraphBaseUrl, setConnGraphBaseUrl] = React.useState("")
+  const [connJwksUrl, setConnJwksUrl] = React.useState("")
   const [connClientId, setConnClientId] = React.useState("")
   const [connSecret, setConnSecret] = React.useState("")
   const [connWebhookSecret, setConnWebhookSecret] = React.useState("")
@@ -162,6 +194,7 @@ export function ManageIntegrationsView() {
   const [connAutoQuarantine, setConnAutoQuarantine] = React.useState(true)
   const [connAutoBlock, setConnAutoBlock] = React.useState(false)
   const [connAutoRotate, setConnAutoRotate] = React.useState(false)
+  const [connSyncInterval, setConnSyncInterval] = React.useState("15")
 
   // Identity link form
   const [linkConnectorId, setLinkConnectorId] = React.useState("")
@@ -171,16 +204,7 @@ export function ManageIntegrationsView() {
   const [linkDeviceId, setLinkDeviceId] = React.useState("")
   const [linkGroups, setLinkGroups] = React.useState("")
   const [linkPosture, setLinkPosture] = React.useState<IdpPostureState>("compliant")
-
-  // Mapping form
-  const [mapConnectorId, setMapConnectorId] = React.useState("")
-  const [mapRealmId, setMapRealmId] = React.useState("")
-  const [mapGroup, setMapGroup] = React.useState("")
-  const [mapKind, setMapKind] = React.useState<IdpMappingTargetKind>("data-acl")
-  const [mapTargetKey, setMapTargetKey] = React.useState("")
-  const [mapAction, setMapAction] = React.useState<"allow" | "deny">("allow")
-  const [mapOps, setMapOps] = React.useState("get,list")
-  const [mapPriority, setMapPriority] = React.useState("100")
+  const [linkUserDisabled, setLinkUserDisabled] = React.useState(false)
 
   // Realm settings form (draft overrides keyed by effectiveRealmId; no effect sync)
   type RealmDraft = {
@@ -218,9 +242,11 @@ export function ManageIntegrationsView() {
   // SIEM form
   const [siemName, setSiemName] = React.useState("")
   const [siemKind, setSiemKind] = React.useState<SiemForwarderKind>("sentinel")
+  const [siemEnabled, setSiemEnabled] = React.useState(true)
   const [siemUrl, setSiemUrl] = React.useState("")
   const [siemToken, setSiemToken] = React.useState("")
   const [siemEnrich, setSiemEnrich] = React.useState(true)
+  const [siemEventTypes, setSiemEventTypes] = React.useState<string[]>(["control_event", "data_op"])
 
   // Table search & pagination state
   const [connQuery, setConnQuery] = React.useState("")
@@ -241,6 +267,7 @@ export function ManageIntegrationsView() {
   const connPager = usePager(filteredConnectors, 20, connNeedle)
 
   const linkNeedle = linkQuery.trim().toLowerCase()
+  const hasLinkFilters = Boolean(linkNeedle || linkConnectorFilter || linkRealmFilter)
   const filteredLinks = (links.data ?? []).filter(
     (l) =>
       !linkNeedle ||
@@ -248,9 +275,10 @@ export function ManageIntegrationsView() {
         .toLowerCase()
         .includes(linkNeedle),
   )
-  const linkPager = usePager(filteredLinks, 20, linkNeedle)
+  const linkPager = usePager(filteredLinks, 20, `${linkNeedle}:${linkConnectorFilter}:${linkRealmFilter}`)
 
   const mapNeedle = mapQuery.trim().toLowerCase()
+  const hasMapFilters = Boolean(mapNeedle || mapConnectorFilter || mapRealmFilter)
   const filteredMappings = (mappings.data ?? []).filter(
     (m) =>
       !mapNeedle ||
@@ -258,7 +286,7 @@ export function ManageIntegrationsView() {
         .toLowerCase()
         .includes(mapNeedle),
   )
-  const mapPager = usePager(filteredMappings, 20, mapNeedle)
+  const mapPager = usePager(filteredMappings, 20, `${mapNeedle}:${mapConnectorFilter}:${mapRealmFilter}`)
 
   const siemNeedle = siemQuery.trim().toLowerCase()
   const filteredForwarders = (forwarders.data ?? []).filter(
@@ -288,14 +316,130 @@ export function ManageIntegrationsView() {
   const effectiveLinkNodeId = g.nodes.some((n) => n.id === linkNodeId)
     ? linkNodeId
     : (g.nodes[0]?.id ?? "")
-  const effectiveMapConnectorId = connectors.data?.some((c) => c.id === mapConnectorId)
-    ? mapConnectorId
-    : (connectors.data?.[0]?.id ?? "")
-  const effectiveMapRealmId = activeRealms.some((r) => r.id === mapRealmId)
-    ? mapRealmId
-    : effectiveRealmId
 
-  async function handleCreateConnector(e: React.FormEvent) {
+  function clearConnectorSecrets() {
+    setConnSecret("")
+    setConnWebhookSecret("")
+    setConnScimToken("")
+    mut.createConnector.reset()
+    mut.updateConnector.reset()
+  }
+
+  function closeConnectorDialog() {
+    setConnectorOpen(false)
+    setEditingConnector(null)
+    setFormError(null)
+    clearConnectorSecrets()
+  }
+
+  function openCreateConnector() {
+    setEditingConnector(null)
+    setConnName("")
+    setConnKind("entra")
+    setConnEnabled(true)
+    setConnIssuer("")
+    setConnTenant("")
+    setConnGraphBaseUrl("")
+    setConnJwksUrl("")
+    setConnClientId("")
+    clearConnectorSecrets()
+    setConnFailMode("fail-open-offline")
+    setConnAutoQuarantine(true)
+    setConnAutoBlock(false)
+    setConnAutoRotate(false)
+    setConnSyncInterval("15")
+    setFormError(null)
+    setConnectorOpen(true)
+  }
+
+  function openEditConnector(c: IdpConnectorView) {
+    setEditingConnector(c)
+    setConnName(c.name)
+    setConnKind(c.kind)
+    setConnEnabled(c.enabled)
+    setConnIssuer(c.issuerUrl ?? "")
+    setConnTenant(c.tenantId ?? "")
+    setConnGraphBaseUrl(c.graphBaseUrl ?? "")
+    setConnJwksUrl(c.jwksUrl ?? "")
+    setConnClientId(c.clientId ?? "")
+    clearConnectorSecrets()
+    setConnFailMode(c.failMode)
+    setConnAutoQuarantine(c.autoQuarantineOnNonCompliant)
+    setConnAutoBlock(c.autoBlockOnRevoke)
+    setConnAutoRotate(c.autoRotateKeysOnRevoke)
+    setConnSyncInterval(String(c.syncIntervalMinutes))
+    setFormError(null)
+    setConnectorOpen(true)
+  }
+
+  function openCreateLink() {
+    setEditingLink(null)
+    setLinkConnectorId(connectors.data?.[0]?.id ?? "")
+    setLinkNodeId(g.nodes[0]?.id ?? "")
+    setLinkUpn("")
+    setLinkExternalUserId("")
+    setLinkDeviceId("")
+    setLinkGroups("")
+    setLinkPosture("compliant")
+    setLinkUserDisabled(false)
+    setFormError(null)
+    setLinkOpen(true)
+  }
+
+  function openEditLink(l: IdpIdentityLinkView) {
+    setEditingLink(l)
+    setLinkConnectorId(l.connectorId)
+    setLinkNodeId(l.nodeId)
+    setLinkUpn(l.upn ?? "")
+    setLinkExternalUserId(l.externalUserId ?? "")
+    setLinkDeviceId(l.externalDeviceId ?? "")
+    setLinkGroups(l.groups.join(", "))
+    setLinkPosture(l.postureState)
+    setLinkUserDisabled(l.userDisabled)
+    setFormError(null)
+    setLinkOpen(true)
+  }
+
+  function clearForwarderSecrets() {
+    setSiemToken("")
+    mut.createForwarder.reset()
+    mut.updateForwarder.reset()
+  }
+
+  function closeForwarderDialog() {
+    setForwarderOpen(false)
+    setEditingForwarder(null)
+    setFormError(null)
+    clearForwarderSecrets()
+  }
+
+  function openCreateForwarder() {
+    setEditingForwarder(null)
+    setSiemName("")
+    setSiemKind("sentinel")
+    setSiemEnabled(true)
+    setSiemUrl("")
+    clearForwarderSecrets()
+    setSiemEnrich(true)
+    setSiemEventTypes(["control_event", "data_op"])
+    setFormError(null)
+    setForwarderOpen(true)
+  }
+
+  function openEditForwarder(f: SiemForwarderView) {
+    setEditingForwarder(f)
+    setSiemName(f.name)
+    setSiemKind(f.kind)
+    setSiemEnabled(f.enabled)
+    setSiemUrl(f.endpointUrl)
+    clearForwarderSecrets()
+    setSiemEnrich(f.enrichIdentity)
+    setSiemEventTypes(f.eventTypes.length > 0 ? [...f.eventTypes] : ["control_event", "data_op"])
+    setFormError(null)
+    setForwarderOpen(true)
+  }
+
+  async function handleSaveConnector(e: React.FormEvent) {
     e.preventDefault()
     setFormError(null)
     if (connName.trim().length < 2) {
@@ -310,117 +454,113 @@ export function ManageIntegrationsView() {
     if (connIssuer.trim() && !isValidHttpsUrlClient(connIssuer)) {
       return setFormError("Issuer URL must be a valid HTTPS URL without credentials or fragments.")
     }
+    if (connGraphBaseUrl.trim() && !isValidHttpsUrlClient(connGraphBaseUrl)) {
+      return setFormError("Graph base URL must be a valid HTTPS URL without credentials or fragments.")
+    }
+    if (connJwksUrl.trim() && !isValidHttpsUrlClient(connJwksUrl)) {
+      return setFormError("JWKS URL must be a valid HTTPS URL without credentials or fragments.")
+    }
+    const interval = connSyncInterval.trim() ? Number(connSyncInterval) : 15
+    if (!Number.isInteger(interval) || interval < 5 || interval > 1440) {
+      return setFormError("Sync interval must be an integer between 5 and 1440 minutes.")
+    }
     try {
-      await mut.createConnector.mutateAsync({
-        name: connName.trim(),
-        kind: connKind,
-        enabled: true,
-        ...(connIssuer.trim() ? { issuerUrl: connIssuer.trim() } : {}),
-        ...(connTenant.trim() ? { tenantId: connTenant.trim() } : {}),
-        ...(connClientId.trim() ? { clientId: connClientId.trim() } : {}),
-        ...(connSecret ? { clientSecret: connSecret } : {}),
-        ...(connWebhookSecret ? { webhookSecret: connWebhookSecret } : {}),
-        ...(connScimToken ? { scimToken: connScimToken } : {}),
-        failMode: connFailMode,
-        autoQuarantineOnNonCompliant: connAutoQuarantine,
-        autoBlockOnRevoke: connAutoBlock,
-        autoRotateKeysOnRevoke: connAutoRotate,
-      })
-      setConnectorOpen(false)
-      setConnName("")
-      setConnIssuer("")
-      setConnTenant("")
-      setConnClientId("")
-      setConnSecret("")
-      setConnWebhookSecret("")
-      setConnScimToken("")
-      g.flash("IdP connector added.")
+      if (editingConnector) {
+        await mut.updateConnector.mutateAsync({
+          id: editingConnector.id,
+          body: {
+            name: connName.trim(),
+            enabled: connEnabled,
+            issuerUrl: connIssuer.trim(),
+            tenantId: connTenant.trim(),
+            graphBaseUrl: connGraphBaseUrl.trim(),
+            jwksUrl: connJwksUrl.trim(),
+            clientId: connClientId.trim(),
+            ...(connSecret ? { clientSecret: connSecret } : {}),
+            ...(connWebhookSecret ? { webhookSecret: connWebhookSecret } : {}),
+            ...(connScimToken ? { scimToken: connScimToken } : {}),
+            failMode: connFailMode,
+            autoQuarantineOnNonCompliant: connAutoQuarantine,
+            autoBlockOnRevoke: connAutoBlock,
+            autoRotateKeysOnRevoke: connAutoRotate,
+            syncIntervalMinutes: interval,
+          },
+        })
+        closeConnectorDialog()
+        g.flash("IdP connector updated.")
+      } else {
+        await mut.createConnector.mutateAsync({
+          name: connName.trim(),
+          kind: connKind,
+          enabled: connEnabled,
+          ...(connIssuer.trim() ? { issuerUrl: connIssuer.trim() } : {}),
+          ...(connTenant.trim() ? { tenantId: connTenant.trim() } : {}),
+          ...(connGraphBaseUrl.trim() ? { graphBaseUrl: connGraphBaseUrl.trim() } : {}),
+          ...(connJwksUrl.trim() ? { jwksUrl: connJwksUrl.trim() } : {}),
+          ...(connClientId.trim() ? { clientId: connClientId.trim() } : {}),
+          ...(connSecret ? { clientSecret: connSecret } : {}),
+          ...(connWebhookSecret ? { webhookSecret: connWebhookSecret } : {}),
+          ...(connScimToken ? { scimToken: connScimToken } : {}),
+          failMode: connFailMode,
+          autoQuarantineOnNonCompliant: connAutoQuarantine,
+          autoBlockOnRevoke: connAutoBlock,
+          autoRotateKeysOnRevoke: connAutoRotate,
+          syncIntervalMinutes: interval,
+        })
+        closeConnectorDialog()
+        g.flash("IdP connector added.")
+      }
     } catch (err) {
-      setFormError(errMsg(err, "Failed to create connector."))
+      setFormError(
+        errMsg(
+          err,
+          editingConnector ? "Failed to update connector." : "Failed to create connector.",
+        ),
+      )
     } finally {
       mut.createConnector.reset()
+      mut.updateConnector.reset()
     }
   }
 
   async function handleSaveLink(e: React.FormEvent) {
     e.preventDefault()
     setFormError(null)
-    const cid = effectiveLinkConnectorId
-    const nid = effectiveLinkNodeId
+    const cid = editingLink ? editingLink.connectorId : effectiveLinkConnectorId
+    const nid = editingLink ? editingLink.nodeId : effectiveLinkNodeId
     if (!cid || !nid) return setFormError("Select both a connector and a node.")
     try {
       await mut.upsertLink.mutateAsync({
         connectorId: cid,
         nodeId: nid,
-        ...(linkUpn.trim() ? { upn: linkUpn.trim() } : {}),
-        ...(linkExternalUserId.trim() ? { externalUserId: linkExternalUserId.trim() } : {}),
-        ...(linkDeviceId.trim() ? { externalDeviceId: linkDeviceId.trim() } : {}),
+        ...(editingLink ? { upn: linkUpn.trim() } : linkUpn.trim() ? { upn: linkUpn.trim() } : {}),
+        ...(editingLink
+          ? { externalUserId: linkExternalUserId.trim() }
+          : linkExternalUserId.trim()
+            ? { externalUserId: linkExternalUserId.trim() }
+            : {}),
+        ...(editingLink
+          ? { externalDeviceId: linkDeviceId.trim() }
+          : linkDeviceId.trim()
+            ? { externalDeviceId: linkDeviceId.trim() }
+            : {}),
         groups: linkGroups
           .split(",")
           .map((s) => s.trim())
           .filter(Boolean),
         postureState: linkPosture,
+        userDisabled: linkUserDisabled,
       })
       setLinkOpen(false)
+      setEditingLink(null)
       setLinkUpn("")
       setLinkExternalUserId("")
       setLinkDeviceId("")
       setLinkGroups("")
-      g.flash("Identity link saved.")
+      setLinkUserDisabled(false)
+      g.flash(editingLink ? "Identity link updated." : "Identity link saved.")
     } catch (err) {
       setFormError(errMsg(err, "Failed to save identity link."))
-    }
-  }
-
-  async function handleCreateMapping(e: React.FormEvent) {
-    e.preventDefault()
-    setFormError(null)
-    const cid = effectiveMapConnectorId
-    const rid = effectiveMapRealmId
-    if (!cid || !rid || !mapGroup.trim()) {
-      return setFormError("Connector, realm, and group name are required.")
-    }
-    const prio = mapPriority.trim() ? Number(mapPriority) : 100
-    if (!Number.isInteger(prio) || prio < 0 || prio > 65535) {
-      return setFormError("Priority must be an integer between 0 and 65535.")
-    }
-    const validOps = new Set(["get", "put", "delete", "list", "admin"])
-    const parsedOps = mapOps
-      .split(",")
-      .map((s) => s.trim())
-      .filter(Boolean)
-    if (mapKind === "data-acl" && (parsedOps.length === 0 || parsedOps.some((o) => !validOps.has(o)))) {
-      return setFormError("Ops must be a non-empty comma-separated list of get, put, delete, list, admin.")
-    }
-    const specTemplate =
-      mapKind === "data-acl"
-        ? {
-            action: mapAction,
-            ops: parsedOps,
-            priority: prio,
-            defaultDeny: true,
-          }
-        : {
-            action: mapAction,
-            priority: prio,
-            defaultDeny: true,
-          }
-    try {
-      await mut.createMapping.mutateAsync({
-        connectorId: cid,
-        realmId: rid,
-        groupName: mapGroup.trim(),
-        targetKind: mapKind,
-        targetKey: mapKind === "data-acl" ? mapTargetKey.trim() : "",
-        enabled: true,
-        specTemplate,
-      })
-      setMappingOpen(false)
-      setMapGroup("")
-      setMapTargetKey("")
-      g.flash("Policy mapping created.")
-    } catch (err) {
-      setFormError(errMsg(err, "Failed to create policy mapping."))
     }
   }
 
@@ -458,30 +598,53 @@ export function ManageIntegrationsView() {
     }
   }
 
-  async function handleCreateForwarder(e: React.FormEvent) {
+  async function handleSaveForwarder(e: React.FormEvent) {
     e.preventDefault()
     setFormError(null)
     if (siemName.trim().length < 2 || !isValidHttpsUrlClient(siemUrl)) {
       return setFormError("Forwarder name (min 2 chars) and valid HTTPS endpoint URL are required.")
     }
+    if (siemEventTypes.length === 0) {
+      return setFormError("Select at least one event type to export.")
+    }
     try {
-      await mut.createForwarder.mutateAsync({
-        name: siemName.trim(),
-        kind: siemKind,
-        enabled: true,
-        endpointUrl: siemUrl.trim(),
-        ...(siemToken ? { authToken: siemToken } : {}),
-        enrichIdentity: siemEnrich,
-      })
-      setForwarderOpen(false)
-      setSiemName("")
-      setSiemUrl("")
-      setSiemToken("")
-      g.flash("SIEM forwarder added.")
+      if (editingForwarder) {
+        await mut.updateForwarder.mutateAsync({
+          id: editingForwarder.id,
+          body: {
+            name: siemName.trim(),
+            enabled: siemEnabled,
+            endpointUrl: siemUrl.trim(),
+            ...(siemToken ? { authToken: siemToken } : {}),
+            enrichIdentity: siemEnrich,
+            eventTypes: [...siemEventTypes],
+          },
+        })
+        closeForwarderDialog()
+        g.flash("SIEM forwarder updated.")
+      } else {
+        await mut.createForwarder.mutateAsync({
+          name: siemName.trim(),
+          kind: siemKind,
+          enabled: siemEnabled,
+          endpointUrl: siemUrl.trim(),
+          ...(siemToken ? { authToken: siemToken } : {}),
+          enrichIdentity: siemEnrich,
+          eventTypes: [...siemEventTypes],
+        })
+        closeForwarderDialog()
+        g.flash("SIEM forwarder added.")
+      }
     } catch (err) {
-      setFormError(errMsg(err, "Failed to create SIEM forwarder."))
+      setFormError(
+        errMsg(
+          err,
+          editingForwarder ? "Failed to update SIEM forwarder." : "Failed to create SIEM forwarder.",
+        ),
+      )
     } finally {
       mut.createForwarder.reset()
+      mut.updateForwarder.reset()
     }
   }
 
@@ -614,6 +777,15 @@ export function ManageIntegrationsView() {
             )}
           </Button>
         </Blocked>
+        <Button
+          size="sm"
+          variant="outline"
+          className="max-md:h-11"
+          aria-label={`Edit connector ${c.name}`}
+          onClick={() => openEditConnector(c)}
+        >
+          <PencilIcon className="size-3.5" /> Edit
+        </Button>
         {renderDeleteButton({ kind: "connector", id: c.id, name: c.name }, `Delete connector ${c.name}`, "Delete connector")}
       </div>
     )
@@ -623,6 +795,15 @@ export function ManageIntegrationsView() {
     const label = nodeName(l.nodeId)
     return (
       <div className="flex flex-wrap items-center gap-2 md:flex-nowrap md:justify-end md:gap-1">
+        <Button
+          size="sm"
+          variant="outline"
+          className="max-md:h-11"
+          aria-label={`Edit link for ${label}`}
+          onClick={() => openEditLink(l)}
+        >
+          <PencilIcon className="size-3.5" /> Edit
+        </Button>
         {renderDeleteButton({ kind: "link", id: l.id, name: label }, `Remove link for ${label}`, "Remove identity link")}
       </div>
     )
@@ -634,12 +815,7 @@ export function ManageIntegrationsView() {
         size="sm"
         variant="outline"
         className="max-md:h-11"
-        onClick={() =>
-          void mut.compileMapping
-            .mutateAsync({ id: m.id, dryRun: true })
-            .then((res) => setPreview(res))
-            .catch((err) => g.flash(errMsg(err, "Preview failed.")))
-        }
+        onClick={() => setPreviewMapping(m)}
       >
         <EyeIcon className="size-3.5" /> Preview
       </Button>
@@ -647,6 +823,19 @@ export function ManageIntegrationsView() {
         size="sm"
         variant="outline"
         className="max-md:h-11"
+        aria-label={`Edit mapping ${m.groupName}`}
+        onClick={() => {
+          setEditingMapping(m)
+          setMappingOpen(true)
+        }}
+      >
+        <PencilIcon className="size-3.5" /> Edit
+      </Button>
+      <Button
+        size="sm"
+        variant="outline"
+        className="max-md:h-11"
+        disabled={!m.enabled}
         onClick={() =>
           void mut.compileMapping
             .mutateAsync({ id: m.id, dryRun: false })
@@ -695,6 +884,15 @@ export function ManageIntegrationsView() {
             )}
           </Button>
         </Blocked>
+        <Button
+          size="sm"
+          variant="outline"
+          className="max-md:h-11"
+          aria-label={`Edit forwarder ${f.name}`}
+          onClick={() => openEditForwarder(f)}
+        >
+          <PencilIcon className="size-3.5" /> Edit
+        </Button>
         {renderDeleteButton({ kind: "forwarder", id: f.id, name: f.name }, `Delete forwarder ${f.name}`, "Delete forwarder")}
       </div>
     )
@@ -773,7 +971,7 @@ export function ManageIntegrationsView() {
                 Connect Microsoft Entra ID / Intune / PIM or generic OIDC / SCIM 2.0 providers. Secrets are sealed with AES-256-GCM at rest and never returned.
               </p>
               {writable ? (
-                <Button size="sm" onClick={() => { setFormError(null); setConnectorOpen(true) }}>
+                <Button size="sm" onClick={openCreateConnector}>
                   <PlusIcon className="size-4" /> Add connector
                 </Button>
               ) : null}
@@ -893,13 +1091,13 @@ export function ManageIntegrationsView() {
                 <Button
                   size="sm"
                   disabled={(connectors.data?.length ?? 0) === 0}
-                  onClick={() => { setFormError(null); setLinkOpen(true) }}
+                  onClick={openCreateLink}
                 >
                   <Link2Icon className="size-4" /> Link node
                 </Button>
               ) : null}
             </div>
-            {(links.data?.length ?? 0) === 0 ? (
+            {(links.data?.length ?? 0) === 0 && !hasLinkFilters ? (
               <EmptyState icon={<Link2Icon className="size-5" />} title="No identity links yet">
                 Link a node to an IdP user or Intune device so posture drops and group mappings resolve cleanly.
               </EmptyState>
@@ -910,11 +1108,40 @@ export function ManageIntegrationsView() {
                   onSearchChange={setLinkQuery}
                   searchPlaceholder="Node, AnchorID, identity or group"
                   searchLabel="Search identity links"
-                  hasFilters={Boolean(linkNeedle)}
-                  onClearFilters={() => setLinkQuery("")}
+                  hasFilters={hasLinkFilters}
+                  onClearFilters={() => {
+                    setLinkQuery("")
+                    setLinkConnectorFilter("")
+                    setLinkRealmFilter("")
+                  }}
                   refresh={refreshLinks}
                   refreshLabel="Refresh identity links"
-                />
+                >
+                  <NativeSelect
+                    aria-label="Filter links by connector"
+                    value={linkConnectorFilter}
+                    onChange={(e) => setLinkConnectorFilter(e.target.value)}
+                  >
+                    <NativeSelectOption value="">All connectors</NativeSelectOption>
+                    {(connectors.data ?? []).map((c) => (
+                      <NativeSelectOption key={c.id} value={c.id}>
+                        {c.name}
+                      </NativeSelectOption>
+                    ))}
+                  </NativeSelect>
+                  <NativeSelect
+                    aria-label="Filter links by realm"
+                    value={linkRealmFilter}
+                    onChange={(e) => setLinkRealmFilter(e.target.value)}
+                  >
+                    <NativeSelectOption value="">All realms</NativeSelectOption>
+                    {activeRealms.map((r) => (
+                      <NativeSelectOption key={r.id} value={r.id}>
+                        {r.name}
+                      </NativeSelectOption>
+                    ))}
+                  </NativeSelect>
+                </SearchRefreshToolbar>
                 <div className={cn("flex-1", dataPanelBody)}>
                 <ul aria-label="Identity links" className="divide-y md:hidden">
                   {linkPager.pageRows.map((l) => (
@@ -1007,7 +1234,15 @@ export function ManageIntegrationsView() {
                   </TableBody>
                 </Table>
                 {filteredLinks.length === 0 && (
-                  <NoMatch onClear={() => setLinkQuery("")}>No identity links match.</NoMatch>
+                  <NoMatch
+                    onClear={() => {
+                      setLinkQuery("")
+                      setLinkConnectorFilter("")
+                      setLinkRealmFilter("")
+                    }}
+                  >
+                    No identity links match.
+                  </NoMatch>
                 )}
                 </div>
                 {filteredLinks.length > 0 && <DataPager pager={linkPager.pager} />}
@@ -1025,13 +1260,16 @@ export function ManageIntegrationsView() {
                 <Button
                   size="sm"
                   disabled={(connectors.data?.length ?? 0) === 0}
-                  onClick={() => { setFormError(null); setMappingOpen(true) }}
+                  onClick={() => {
+                    setEditingMapping(null)
+                    setMappingOpen(true)
+                  }}
                 >
                   <PlusIcon className="size-4" /> New mapping
                 </Button>
               ) : null}
             </div>
-            {(mappings.data?.length ?? 0) === 0 ? (
+            {(mappings.data?.length ?? 0) === 0 && !hasMapFilters ? (
               <EmptyState icon={<ShieldCheckIcon className="size-5" />} title="No group policy mappings">
                 Create a mapping to translate IdP group membership into AnchorID-scoped network rules or data bucket ACLs.
               </EmptyState>
@@ -1042,18 +1280,50 @@ export function ManageIntegrationsView() {
                   onSearchChange={setMapQuery}
                   searchPlaceholder="Group, target, realm or connector"
                   searchLabel="Search policy mappings"
-                  hasFilters={Boolean(mapNeedle)}
-                  onClearFilters={() => setMapQuery("")}
+                  hasFilters={hasMapFilters}
+                  onClearFilters={() => {
+                    setMapQuery("")
+                    setMapConnectorFilter("")
+                    setMapRealmFilter("")
+                  }}
                   refresh={refreshMappings}
                   refreshLabel="Refresh policy mappings"
-                />
+                >
+                  <NativeSelect
+                    aria-label="Filter mappings by connector"
+                    value={mapConnectorFilter}
+                    onChange={(e) => setMapConnectorFilter(e.target.value)}
+                  >
+                    <NativeSelectOption value="">All connectors</NativeSelectOption>
+                    {(connectors.data ?? []).map((c) => (
+                      <NativeSelectOption key={c.id} value={c.id}>
+                        {c.name}
+                      </NativeSelectOption>
+                    ))}
+                  </NativeSelect>
+                  <NativeSelect
+                    aria-label="Filter mappings by realm"
+                    value={mapRealmFilter}
+                    onChange={(e) => setMapRealmFilter(e.target.value)}
+                  >
+                    <NativeSelectOption value="">All realms</NativeSelectOption>
+                    {activeRealms.map((r) => (
+                      <NativeSelectOption key={r.id} value={r.id}>
+                        {r.name}
+                      </NativeSelectOption>
+                    ))}
+                  </NativeSelect>
+                </SearchRefreshToolbar>
                 <div className={cn("flex-1", dataPanelBody)}>
                 <ul aria-label="Policy mappings" className="divide-y md:hidden">
                   {mapPager.pageRows.map((m) => (
                     <li key={m.id} className="space-y-2 px-4 py-3">
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <div className="min-w-0">
-                          <div className="font-medium">{m.groupName}</div>
+                          <div className="flex flex-wrap items-center gap-2 font-medium">
+                            <span>{m.groupName}</span>
+                            {renderEnabledStatus(m.enabled)}
+                          </div>
                           <div className="text-xs text-muted-foreground">
                             {connectorName(m.connectorId)} · {realmName(m.realmId)}
                           </div>
@@ -1082,7 +1352,10 @@ export function ManageIntegrationsView() {
                     {mapPager.pageRows.map((m) => (
                       <TableRow key={m.id}>
                         <TableCell className={tableCell}>
-                          <div className="font-medium">{m.groupName}</div>
+                          <div className="flex flex-wrap items-center gap-2 font-medium">
+                            <span>{m.groupName}</span>
+                            {renderEnabledStatus(m.enabled)}
+                          </div>
                           <div className="text-xs text-muted-foreground">{connectorName(m.connectorId)}</div>
                         </TableCell>
                         <TableCell className={tableCell}>
@@ -1105,7 +1378,15 @@ export function ManageIntegrationsView() {
                   </TableBody>
                 </Table>
                 {filteredMappings.length === 0 && (
-                  <NoMatch onClear={() => setMapQuery("")}>No policy mappings match.</NoMatch>
+                  <NoMatch
+                    onClear={() => {
+                      setMapQuery("")
+                      setMapConnectorFilter("")
+                      setMapRealmFilter("")
+                    }}
+                  >
+                    No policy mappings match.
+                  </NoMatch>
                 )}
                 </div>
                 {filteredMappings.length > 0 && <DataPager pager={mapPager.pager} />}
@@ -1255,7 +1536,7 @@ export function ManageIntegrationsView() {
                 Forward control and data audit batches to HTTPS webhooks, Microsoft Sentinel, or Splunk HEC with optional UPN &amp; PIM ticket enrichment.
               </p>
               {writable ? (
-                <Button size="sm" onClick={() => { setFormError(null); setForwarderOpen(true) }}>
+                <Button size="sm" onClick={openCreateForwarder}>
                   <PlusIcon className="size-4" /> Add forwarder
                 </Button>
               ) : null}
@@ -1345,26 +1626,24 @@ export function ManageIntegrationsView() {
         </Tabs>
       )}
 
-      {/* --- Dialog: Add Connector --- */}
+      {/* --- Dialog: Add / Edit Connector --- */}
       <Dialog
         open={connectorOpen}
         onOpenChange={(o) => {
-          setConnectorOpen(o)
-          if (!o) {
-            setFormError(null)
-            setConnSecret("")
-            setConnWebhookSecret("")
-            setConnScimToken("")
-            mut.createConnector.reset()
-          }
+          if (!o) closeConnectorDialog()
+          else setConnectorOpen(true)
         }}
       >
         <DialogContent className="max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-lg">
           <DialogHeader>
-            <DialogTitle>Add IdP connector</DialogTitle>
-            <DialogDescription>Configure an external Entra ID, OIDC, or SCIM 2.0 connector. Only public HTTPS URLs are accepted.</DialogDescription>
+            <DialogTitle>{editingConnector ? "Edit IdP connector" : "Add IdP connector"}</DialogTitle>
+            <DialogDescription>
+              {editingConnector
+                ? "Update connector settings. Leave secret fields blank to keep existing sealed values."
+                : "Configure an external Entra ID, OIDC, or SCIM 2.0 connector. Only public HTTPS URLs are accepted."}
+            </DialogDescription>
           </DialogHeader>
-          <form onSubmit={handleCreateConnector} className="space-y-3">
+          <form onSubmit={handleSaveConnector} className="space-y-3">
             {formError ? <ProblemText>{formError}</ProblemText> : null}
             <Field>
               <FieldLabel htmlFor="conn-name">Name</FieldLabel>
@@ -1373,7 +1652,12 @@ export function ManageIntegrationsView() {
             <div className="grid gap-3 sm:grid-cols-2">
               <Field>
                 <FieldLabel htmlFor="conn-kind">Provider</FieldLabel>
-                <NativeSelect id="conn-kind" value={connKind} onChange={(e) => setConnKind(e.target.value as IdpConnectorKind)}>
+                <NativeSelect
+                  id="conn-kind"
+                  value={connKind}
+                  disabled={Boolean(editingConnector)}
+                  onChange={(e) => setConnKind(e.target.value as IdpConnectorKind)}
+                >
                   <NativeSelectOption value="entra">Microsoft Entra ID / Intune</NativeSelectOption>
                   <NativeSelectOption value="oidc">Generic OIDC</NativeSelectOption>
                   <NativeSelectOption value="scim">Generic SCIM 2.0</NativeSelectOption>
@@ -1403,19 +1687,67 @@ export function ManageIntegrationsView() {
             </div>
             <div className="grid gap-3 sm:grid-cols-2">
               <Field>
+                <FieldLabel htmlFor="conn-graph">Graph base URL</FieldLabel>
+                <Input id="conn-graph" value={connGraphBaseUrl} onChange={(e) => setConnGraphBaseUrl(e.target.value)} placeholder="https://graph.microsoft.com" />
+              </Field>
+              <Field>
+                <FieldLabel htmlFor="conn-jwks">JWKS URL</FieldLabel>
+                <Input id="conn-jwks" value={connJwksUrl} onChange={(e) => setConnJwksUrl(e.target.value)} placeholder="https://example.okta.com/oauth2/v1/keys" />
+              </Field>
+            </div>
+            <div className="grid gap-3 sm:grid-cols-2">
+              <Field>
                 <FieldLabel htmlFor="conn-secret">Client secret</FieldLabel>
-                <Input id="conn-secret" type="password" value={connSecret} onChange={(e) => setConnSecret(e.target.value)} autoComplete="off" />
+                <Input
+                  id="conn-secret"
+                  type="password"
+                  value={connSecret}
+                  onChange={(e) => setConnSecret(e.target.value)}
+                  placeholder={editingConnector?.hasClientSecret ? "Leave blank to keep existing" : undefined}
+                  autoComplete="off"
+                />
               </Field>
               <Field>
                 <FieldLabel htmlFor="conn-webhook">Webhook HMAC secret (min 16 chars)</FieldLabel>
-                <Input id="conn-webhook" type="password" value={connWebhookSecret} onChange={(e) => setConnWebhookSecret(e.target.value)} autoComplete="off" />
+                <Input
+                  id="conn-webhook"
+                  type="password"
+                  value={connWebhookSecret}
+                  onChange={(e) => setConnWebhookSecret(e.target.value)}
+                  placeholder={editingConnector?.hasWebhookSecret ? "Leave blank to keep existing" : undefined}
+                  autoComplete="off"
+                />
               </Field>
             </div>
-            <Field>
-              <FieldLabel htmlFor="conn-scim">SCIM bearer token (min 16 chars)</FieldLabel>
-              <Input id="conn-scim" type="password" value={connScimToken} onChange={(e) => setConnScimToken(e.target.value)} autoComplete="off" />
-            </Field>
+            <div className="grid gap-3 sm:grid-cols-2">
+              <Field>
+                <FieldLabel htmlFor="conn-scim">SCIM bearer token (min 16 chars)</FieldLabel>
+                <Input
+                  id="conn-scim"
+                  type="password"
+                  value={connScimToken}
+                  onChange={(e) => setConnScimToken(e.target.value)}
+                  placeholder={editingConnector?.hasScimToken ? "Leave blank to keep existing" : undefined}
+                  autoComplete="off"
+                />
+              </Field>
+              <Field>
+                <FieldLabel htmlFor="conn-interval">Sync interval (minutes)</FieldLabel>
+                <Input
+                  id="conn-interval"
+                  type="number"
+                  min={5}
+                  max={1440}
+                  value={connSyncInterval}
+                  onChange={(e) => setConnSyncInterval(e.target.value)}
+                />
+              </Field>
+            </div>
             <div className="flex flex-wrap gap-4 pt-1 text-sm">
+              <label className="flex items-center gap-2">
+                <Checkbox checked={connEnabled} onCheckedChange={(v) => setConnEnabled(v === true)} />
+                Enabled
+              </label>
               <label className="flex items-center gap-2">
                 <Checkbox checked={connAutoQuarantine} onCheckedChange={(v) => setConnAutoQuarantine(v === true)} />
                 Auto-quarantine non-compliant
@@ -1430,37 +1762,31 @@ export function ManageIntegrationsView() {
               </label>
             </div>
             <DialogFooter>
-              <Button
-                type="button"
-                variant="outline"
-                onClick={() => {
-                  setFormError(null)
-                  setConnSecret("")
-                  setConnWebhookSecret("")
-                  setConnScimToken("")
-                  mut.createConnector.reset()
-                  setConnectorOpen(false)
-                }}
-              >
+              <Button type="button" variant="outline" onClick={closeConnectorDialog}>
                 Cancel
               </Button>
-              <Button type="submit" disabled={mut.createConnector.isPending}>Add connector</Button>
+              <Button type="submit" disabled={mut.createConnector.isPending || mut.updateConnector.isPending}>
+                {editingConnector ? "Save changes" : "Add connector"}
+              </Button>
             </DialogFooter>
           </form>
         </DialogContent>
       </Dialog>
 
-      {/* --- Dialog: Link Node --- */}
+      {/* --- Dialog: Link / Edit Node --- */}
       <Dialog
         open={linkOpen}
         onOpenChange={(o) => {
           setLinkOpen(o)
-          if (!o) setFormError(null)
+          if (!o) {
+            setEditingLink(null)
+            setFormError(null)
+          }
         }}
       >
         <DialogContent className="max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-lg">
           <DialogHeader>
-            <DialogTitle>Link node identity</DialogTitle>
+            <DialogTitle>{editingLink ? "Edit identity link" : "Link node identity"}</DialogTitle>
             <DialogDescription>Associate an overlay node with an external IdP user, device, and group set. Stored strictly in Postgres.</DialogDescription>
           </DialogHeader>
           <form onSubmit={handleSaveLink} className="space-y-3">
@@ -1468,13 +1794,23 @@ export function ManageIntegrationsView() {
             <div className="grid gap-3 sm:grid-cols-2">
               <Field>
                 <FieldLabel htmlFor="link-conn">Connector</FieldLabel>
-                <NativeSelect id="link-conn" value={effectiveLinkConnectorId} onChange={(e) => setLinkConnectorId(e.target.value)}>
+                <NativeSelect
+                  id="link-conn"
+                  value={editingLink ? editingLink.connectorId : effectiveLinkConnectorId}
+                  disabled={Boolean(editingLink)}
+                  onChange={(e) => setLinkConnectorId(e.target.value)}
+                >
                   {connectors.data?.map((c) => <NativeSelectOption key={c.id} value={c.id}>{c.name}</NativeSelectOption>)}
                 </NativeSelect>
               </Field>
               <Field>
                 <FieldLabel htmlFor="link-node">Node</FieldLabel>
-                <NativeSelect id="link-node" value={effectiveLinkNodeId} onChange={(e) => setLinkNodeId(e.target.value)}>
+                <NativeSelect
+                  id="link-node"
+                  value={editingLink ? editingLink.nodeId : effectiveLinkNodeId}
+                  disabled={Boolean(editingLink)}
+                  onChange={(e) => setLinkNodeId(e.target.value)}
+                >
                   {g.nodes.map((n) => <NativeSelectOption key={n.id} value={n.id}>{n.name}</NativeSelectOption>)}
                 </NativeSelect>
               </Field>
@@ -1507,12 +1843,17 @@ export function ManageIntegrationsView() {
               <FieldLabel htmlFor="link-groups">Groups (comma-separated)</FieldLabel>
               <Input id="link-groups" value={linkGroups} onChange={(e) => setLinkGroups(e.target.value)} placeholder="finance-readers, secops-admins" />
             </Field>
+            <label className="flex items-center gap-2 text-sm">
+              <Checkbox checked={linkUserDisabled} onCheckedChange={(v) => setLinkUserDisabled(v === true)} />
+              User disabled in IdP
+            </label>
             <DialogFooter>
               <Button
                 type="button"
                 variant="outline"
                 onClick={() => {
                   setFormError(null)
+                  setEditingLink(null)
                   setLinkOpen(false)
                 }}
               >
@@ -1524,134 +1865,58 @@ export function ManageIntegrationsView() {
         </DialogContent>
       </Dialog>
 
-      {/* --- Dialog: New Policy Mapping --- */}
-      <Dialog
+      {/* --- Dialog: New / Edit Policy Mapping (shared) --- */}
+      <IdpMappingDialog
         open={mappingOpen}
         onOpenChange={(o) => {
           setMappingOpen(o)
-          if (!o) setFormError(null)
+          if (!o) setEditingMapping(null)
         }}
-      >
-        <DialogContent className="max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-lg">
-          <DialogHeader>
-            <DialogTitle>New policy mapping</DialogTitle>
-            <DialogDescription>Translate an IdP group into AnchorID-scoped network rules or a data bucket ACL.</DialogDescription>
-          </DialogHeader>
-          <form onSubmit={handleCreateMapping} className="space-y-3">
-            {formError ? <ProblemText>{formError}</ProblemText> : null}
-            <div className="grid gap-3 sm:grid-cols-2">
-              <Field>
-                <FieldLabel htmlFor="map-conn">Connector</FieldLabel>
-                <NativeSelect id="map-conn" value={effectiveMapConnectorId} onChange={(e) => setMapConnectorId(e.target.value)}>
-                  {connectors.data?.map((c) => <NativeSelectOption key={c.id} value={c.id}>{c.name}</NativeSelectOption>)}
-                </NativeSelect>
-              </Field>
-              <Field>
-                <FieldLabel htmlFor="map-realm">Realm</FieldLabel>
-                <NativeSelect id="map-realm" value={effectiveMapRealmId} onChange={(e) => setMapRealmId(e.target.value)}>
-                  {activeRealms.map((r) => <NativeSelectOption key={r.id} value={r.id}>{r.name}</NativeSelectOption>)}
-                </NativeSelect>
-              </Field>
-            </div>
-            <Field>
-              <FieldLabel htmlFor="map-group">IdP group name</FieldLabel>
-              <Input id="map-group" value={mapGroup} onChange={(e) => setMapGroup(e.target.value)} placeholder="finance-readers" />
-            </Field>
-            <div className="grid gap-3 sm:grid-cols-2">
-              <Field>
-                <FieldLabel htmlFor="map-kind">Target kind</FieldLabel>
-                <NativeSelect
-                  id="map-kind"
-                  value={mapKind}
-                  onChange={(e) => {
-                    const next = e.target.value as IdpMappingTargetKind
-                    setMapKind(next)
-                    if (next === "network-rules") setMapTargetKey("")
-                  }}
-                >
-                  <NativeSelectOption value="data-acl">Data bucket ACL</NativeSelectOption>
-                  <NativeSelectOption value="network-rules">Network rules</NativeSelectOption>
-                </NativeSelect>
-              </Field>
-              <Field>
-                <FieldLabel htmlFor="map-key">Bucket name (data ACL only)</FieldLabel>
-                <Input id="map-key" value={mapTargetKey} onChange={(e) => setMapTargetKey(e.target.value)} placeholder="finance-ledger" disabled={mapKind !== "data-acl"} />
-              </Field>
-            </div>
-            <div className="grid gap-3 sm:grid-cols-3">
-              <Field>
-                <FieldLabel htmlFor="map-action">Action</FieldLabel>
-                <NativeSelect id="map-action" value={mapAction} onChange={(e) => setMapAction(e.target.value as "allow" | "deny")}>
-                  <NativeSelectOption value="allow">Allow</NativeSelectOption>
-                  <NativeSelectOption value="deny">Deny</NativeSelectOption>
-                </NativeSelect>
-              </Field>
-              <Field>
-                <FieldLabel htmlFor="map-ops">Ops (data ACL)</FieldLabel>
-                <Input id="map-ops" value={mapOps} onChange={(e) => setMapOps(e.target.value)} placeholder="get,list" disabled={mapKind !== "data-acl"} />
-              </Field>
-              <Field>
-                <FieldLabel htmlFor="map-prio">Priority</FieldLabel>
-                <Input id="map-prio" type="number" min={0} max={65535} value={mapPriority} onChange={(e) => setMapPriority(e.target.value)} />
-              </Field>
-            </div>
-            <DialogFooter>
-              <Button
-                type="button"
-                variant="outline"
-                onClick={() => {
-                  setFormError(null)
-                  setMappingOpen(false)
-                }}
-              >
-                Cancel
-              </Button>
-              <Button type="submit" disabled={mut.createMapping.isPending}>Create mapping</Button>
-            </DialogFooter>
-          </form>
-        </DialogContent>
-      </Dialog>
+        connectors={connectors.data ?? []}
+        realms={activeRealms}
+        defaultRealmId={effectiveRealmId}
+        editing={editingMapping}
+        onSaved={() => g.flash(editingMapping ? "Policy mapping updated." : "Policy mapping created.")}
+      />
 
-      {/* --- Dialog: Dry-run preview --- */}
-      <Dialog open={Boolean(preview)} onOpenChange={(o) => !o && setPreview(null)}>
-        <DialogContent showCloseButton={false} className="max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-lg">
-          <DialogHeader>
-            <DialogTitle>Dry-run compile preview</DialogTitle>
-            <DialogDescription>
-              Group <strong>{preview?.groupName}</strong> resolves to {preview?.ruleCount ?? 0} compliant AnchorID(s) — zero UPNs or group names are published to anchor.
-            </DialogDescription>
-          </DialogHeader>
-          <div className="max-h-60 space-y-1 overflow-y-auto overflow-x-auto rounded-md border bg-muted/30 p-3 font-mono text-xs break-all">
-            {(preview?.matchedAnchorIds.length ?? 0) === 0 ? (
-              <span className="text-muted-foreground">No compliant, active nodes matched this group.</span>
-            ) : (
-              preview?.matchedAnchorIds.map((id) => <div key={id}>{id}</div>)
-            )}
-          </div>
-          <DialogFooter>
-            <Button variant="outline" onClick={() => setPreview(null)}>Close</Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
+      {/* --- Dialog: Dry-run compile preview (shared) --- */}
+      <IdpCompilePreviewDialog
+        mapping={previewMapping}
+        connectorName={previewMapping ? connectorName(previewMapping.connectorId) : undefined}
+        links={previewLinks.data ?? links.data ?? []}
+        nodes={g.nodes}
+        canWrite={writable}
+        targetHref={
+          previewMapping
+            ? previewMapping.targetKind === "network-rules"
+              ? "/network/policies"
+              : "/data/policies"
+            : undefined
+        }
+        onOpenChange={(o) => {
+          if (!o) setPreviewMapping(null)
+        }}
+        onCompiled={(res) => g.flash(`Compiled ${res.ruleCount} AnchorID rule(s).`)}
+      />
 
-      {/* --- Dialog: Add SIEM Forwarder --- */}
+      {/* --- Dialog: Add / Edit SIEM Forwarder --- */}
       <Dialog
         open={forwarderOpen}
         onOpenChange={(o) => {
-          setForwarderOpen(o)
-          if (!o) {
-            setFormError(null)
-            setSiemToken("")
-            mut.createForwarder.reset()
-          }
+          if (!o) closeForwarderDialog()
+          else setForwarderOpen(true)
         }}
       >
         <DialogContent className="max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-lg">
           <DialogHeader>
-            <DialogTitle>Add SIEM forwarder</DialogTitle>
-            <DialogDescription>Export control and data audit events over HTTPS with optional identity enrichment.</DialogDescription>
+            <DialogTitle>{editingForwarder ? "Edit SIEM forwarder" : "Add SIEM forwarder"}</DialogTitle>
+            <DialogDescription>
+              {editingForwarder
+                ? "Update forwarder settings. Leave auth token blank to keep the existing sealed token."
+                : "Export control and data audit events over HTTPS with optional identity enrichment."}
+            </DialogDescription>
           </DialogHeader>
-          <form onSubmit={handleCreateForwarder} className="space-y-3">
+          <form onSubmit={handleSaveForwarder} className="space-y-3">
             {formError ? <ProblemText>{formError}</ProblemText> : null}
             <div className="grid gap-3 sm:grid-cols-2">
               <Field>
@@ -1660,7 +1925,12 @@ export function ManageIntegrationsView() {
               </Field>
               <Field>
                 <FieldLabel htmlFor="siem-kind">Destination</FieldLabel>
-                <NativeSelect id="siem-kind" value={siemKind} onChange={(e) => setSiemKind(e.target.value as SiemForwarderKind)}>
+                <NativeSelect
+                  id="siem-kind"
+                  value={siemKind}
+                  disabled={Boolean(editingForwarder)}
+                  onChange={(e) => setSiemKind(e.target.value as SiemForwarderKind)}
+                >
                   <NativeSelectOption value="sentinel">Microsoft Sentinel</NativeSelectOption>
                   <NativeSelectOption value="splunk">Splunk HEC</NativeSelectOption>
                   <NativeSelectOption value="webhook">HTTPS Webhook</NativeSelectOption>
@@ -1673,26 +1943,63 @@ export function ManageIntegrationsView() {
             </Field>
             <Field>
               <FieldLabel htmlFor="siem-token">Auth / HEC token</FieldLabel>
-              <Input id="siem-token" type="password" value={siemToken} onChange={(e) => setSiemToken(e.target.value)} autoComplete="off" />
+              <Input
+                id="siem-token"
+                type="password"
+                value={siemToken}
+                onChange={(e) => setSiemToken(e.target.value)}
+                placeholder={editingForwarder?.hasAuthToken ? "Leave blank to keep existing" : undefined}
+                autoComplete="off"
+              />
             </Field>
-            <label className="flex items-center gap-2 text-sm">
-              <Checkbox checked={siemEnrich} onCheckedChange={(v) => setSiemEnrich(v === true)} />
-              Enrich with UPN, device posture, and PIM ticket ID before egress
-            </label>
+            <Field>
+              <FieldLabel>Event types</FieldLabel>
+              <div className="flex flex-wrap gap-4 text-sm">
+                <label className="flex items-center gap-2">
+                  <Checkbox
+                    checked={siemEventTypes.includes("control_event")}
+                    onCheckedChange={(v) =>
+                      setSiemEventTypes((prev) =>
+                        v === true
+                          ? [...new Set([...prev, "control_event"])]
+                          : prev.filter((t) => t !== "control_event"),
+                      )
+                    }
+                  />
+                  Control events
+                </label>
+                <label className="flex items-center gap-2">
+                  <Checkbox
+                    checked={siemEventTypes.includes("data_op")}
+                    onCheckedChange={(v) =>
+                      setSiemEventTypes((prev) =>
+                        v === true
+                          ? [...new Set([...prev, "data_op"])]
+                          : prev.filter((t) => t !== "data_op"),
+                      )
+                    }
+                  />
+                  Data operations
+                </label>
+              </div>
+            </Field>
+            <div className="flex flex-wrap gap-4 text-sm">
+              <label className="flex items-center gap-2">
+                <Checkbox checked={siemEnabled} onCheckedChange={(v) => setSiemEnabled(v === true)} />
+                Enabled
+              </label>
+              <label className="flex items-center gap-2">
+                <Checkbox checked={siemEnrich} onCheckedChange={(v) => setSiemEnrich(v === true)} />
+                Enrich with UPN, device posture, and PIM ticket ID before egress
+              </label>
+            </div>
             <DialogFooter>
-              <Button
-                type="button"
-                variant="outline"
-                onClick={() => {
-                  setFormError(null)
-                  setSiemToken("")
-                  mut.createForwarder.reset()
-                  setForwarderOpen(false)
-                }}
-              >
+              <Button type="button" variant="outline" onClick={closeForwarderDialog}>
                 Cancel
               </Button>
-              <Button type="submit" disabled={mut.createForwarder.isPending}>Add forwarder</Button>
+              <Button type="submit" disabled={mut.createForwarder.isPending || mut.updateForwarder.isPending}>
+                {editingForwarder ? "Save changes" : "Add forwarder"}
+              </Button>
             </DialogFooter>
           </form>
         </DialogContent>

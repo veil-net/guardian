@@ -220,3 +220,22 @@ test("a user is told Manage is not theirs", async ({ page }) => {
   await page.goto("/manage")
   await expect(page.getByText("Auditor or Manager role required")).toBeVisible()
 })
+
+test("Identity provider & integrations card shows live counts and calm disabled state", async ({ page }) => {
+  await page.goto("/manage")
+  const idpCard = card(page, "Identity provider & integrations")
+  await expect(idpCard).toBeVisible()
+  await expect(idpCard).toContainText(/Connectors\s*1/)
+  await expect(idpCard).toContainText(/Identity links\s*1/)
+  await expect(idpCard).toContainText(/Active mappings\s*2/)
+
+  await page.route(/\/api\/guardian\/idp\/status$/, async (route) => {
+    await route.fulfill({
+      status: 200,
+      json: { enabled: false, connectorCount: 0, activeLinks: 0, activeMappings: 0 },
+    })
+  })
+  await page.reload()
+  await expect(idpCard).toContainText("IdP connectors disabled (overlay.idpConnectors=false)")
+  await expect(idpCard.getByRole("alert")).toHaveCount(0)
+})
