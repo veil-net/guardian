@@ -4661,3 +4661,222 @@ test("Round 10: DeleteS3BucketDialog and DeleteS3ObjectDialog retain focus, show
   expect(delObjectCount).toBe(1)
   await expect(objectList.getByText("r10-del.txt")).toHaveCount(0)
 })
+
+test("Round 11: missingOnNode Create button guards synchronous double-click and ConfirmS3DeleteDialog ignores stale settlement after cross-node retarget unmount", async ({ page }) => {
+  await asRole(page, "admin")
+
+  // 1. Synchronous double-click on missingOnNode Create fires exactly 1 POST .../buckets.
+  let createBucketPosts = 0
+  let releaseCreateBucket: (() => void) | null = null
+  const createBucketGate = new Promise<void>((resolve) => {
+    releaseCreateBucket = resolve
+  })
+  await page.route("**/api/guardian/realms/office/data/s3/sessions/*/buckets", async (route) => {
+    if (route.request().method() === "POST") {
+      createBucketPosts += 1
+      await createBucketGate
+    }
+    return route.continue()
+  })
+
+  await page.goto("/data/explorer?realm=office&bucket=classified-intel")
+  await expect(page.getByText("Connected", { exact: true })).toBeVisible()
+  const syncStrip = page.locator("div").filter({ hasText: "Bucket sync:" }).first()
+  const createBtn = syncStrip.locator("span").filter({ hasText: "decoy-trap" }).getByRole("button", { name: "Create" })
+  await expect(createBtn).toBeVisible()
+  await createBtn.evaluate((el) => {
+    const b = el as HTMLButtonElement
+    b.focus()
+    b.click()
+    b.click()
+  })
+  await expect.poll(() => createBucketPosts).toBe(1)
+  releaseCreateBucket!()
+  await expect(syncStrip.locator("span").filter({ hasText: "decoy-trap" })).toHaveCount(0)
+  expect(createBucketPosts).toBe(1)
+  await page.unroute("**/api/guardian/realms/office/data/s3/sessions/*/buckets")
+
+  // 2. Cross-node retargeting unmount mid-DELETE (bucket and object): stale settlement must NOT flash or close ws-ops-02 dialog/state.
+  const cluster = await installClusterRetargetMock(page)
+  cluster.nodeBHasKey = true
+  let sessSeq = 0
+  let releaseStaleBucketDel: (() => void) | null = null
+  let staleBucketDelGate = new Promise<void>((resolve) => {
+    releaseStaleBucketDel = resolve
+  })
+  let releaseStaleObjDel: (() => void) | null = null
+  let staleObjDelGate = new Promise<void>((resolve) => {
+    releaseStaleObjDel = resolve
+  })
+
+  await page.route("**/api/guardian/realms/office/data/s3/sessions", (route) => {
+    if (route.request().method() !== "POST") return route.continue()
+    sessSeq += 1
+    const body = route.request().postDataJSON() as { nodeId: string }
+    const isB = body.nodeId === "n-ws-ops-02"
+    return route.fulfill({
+      status: 201,
+      json: {
+        sessionId: `sess-r11-${isB ? "b" : "a"}-${sessSeq}`,
+        realmId: "office",
+        nodeId: body.nodeId,
+        anchorId: isB ? "anchor1r11b0000000000000000000000000000000000000000" : "anchor1r11a0000000000000000000000000000000000000000",
+        targetAddr: isB ? "[fd32::2]:9000" : "[fd32::1]:9000",
+        accessKeyId: isB ? "VNR11BKEY0002" : "VNR11AKEY0001",
+        expiresAt: "2026-12-30T00:00:00.000Z",
+        saved: true,
+      },
+    })
+  })
+  await page.route("**/api/guardian/realms/office/data/s3/sessions/*/buckets", (route) => {
+    const isB = route.request().url().includes("sess-r11-b-")
+    return route.fulfill({
+      json: [
+        {
+          name: isB ? "bucket-b" : "bucket-a",
+          creationDate: "2026-12-01T00:00:00.000Z",
+          registered: false,
+          bucketId: null,
+        },
+      ],
+    })
+  })
+  await page.route("**/api/guardian/realms/office/data/s3/sessions/*/buckets/*/objects*", (route) => {
+    const isB = route.request().url().includes("sess-r11-b-")
+    return route.fulfill({
+      json: {
+        commonPrefixes: [],
+        contents: [
+          { key: isB ? "obj-b.txt" : "obj-a.txt", size: 12, etag: '"e1"', lastModified: "2026-12-01T00:00:00.000Z" },
+        ],
+        isTruncated: false,
+      },
+    })
+  })
+  await page.route("**/api/guardian/realms/office/data/s3/sessions/*/buckets/*/object/head*", (route) => {
+    const isB = route.request().url().includes("sess-r11-b-")
+    return route.fulfill({
+      json: {
+        bucket: isB ? "bucket-b" : "bucket-a",
+        key: isB ? "obj-b.txt" : "obj-a.txt",
+        contentType: "text/plain",
+        contentLength: 12,
+        etag: '"e1"',
+        lastModified: "2026-12-01T00:00:00.000Z",
+        userMeta: {},
+      },
+    })
+  })
+  await page.route("**/api/guardian/realms/office/data/s3/sessions/*/buckets/*", async (route) => {
+    if (route.request().method() !== "DELETE") return route.fallback()
+    if (route.request().url().includes("sess-r11-a-")) {
+      await staleBucketDelGate
+    }
+    return route.fulfill({ status: 204 })
+  })
+  await page.route("**/api/guardian/realms/office/data/s3/sessions/*/buckets/*/object*", async (route) => {
+    if (route.request().method() !== "DELETE") return route.fallback()
+    if (route.request().url().includes("sess-r11-a-")) {
+      await staleObjDelGate
+    }
+    return route.fulfill({ status: 204 })
+  })
+  await page.route("**/api/guardian/realms/office/data/s3/sessions/*", (route) => {
+    if (route.request().method() !== "DELETE") return route.fallback()
+    const sid = route.request().url().split("/").pop() ?? ""
+    return route.fulfill({ json: { sessionId: sid, closed: true } })
+  })
+
+  // 2a. Bucket DELETE unmount mid-flight.
+  staleBucketDelGate = new Promise<void>((resolve) => {
+    releaseStaleBucketDel = resolve
+  })
+  await page.goto("/data/explorer?realm=office")
+  await expect(page.getByText("Connected", { exact: true })).toBeVisible()
+  await expect(page.getByLabel("Select physical S3 bucket")).toHaveValue("bucket-a")
+
+  cluster.removeNodeA = true
+  cluster.holdCluster()
+  await page.getByRole("button", { name: "Manage key" }).click()
+  const saveDlgA = dialog(page, "Connect to ws-ops-01 S3 gateway")
+  await saveDlgA.getByLabel("Access key ID").fill("VNR11AKEY0001")
+  await saveDlgA.getByLabel("Secret access key").fill("r11-a-secret-0123456789")
+  await saveDlgA.getByRole("checkbox", { name: "Save sealed S3 key on this storage node" }).check()
+  await saveDlgA.getByRole("button", { name: "Connect and save" }).click()
+  await expect(saveDlgA).toBeHidden()
+
+  await page.getByRole("region", { name: "Bucket placement summary" }).getByRole("button", { name: "Delete bucket" }).click()
+  const delBucketA = dialog(page, "Delete bucket bucket-a?")
+  const staleBucketDelReq = page.waitForRequest(
+    (r) => r.method() === "DELETE" && r.url().includes("sess-r11-a-") && r.url().endsWith("/buckets/bucket-a"),
+  )
+  await delBucketA.getByRole("button", { name: "Delete bucket" }).click()
+  await staleBucketDelReq
+  const staleBucketDelResp = page.waitForResponse(
+    (r) => r.request().method() === "DELETE" && r.url().includes("sess-r11-a-") && r.url().endsWith("/buckets/bucket-a"),
+  )
+
+  cluster.releaseCluster()
+  await expect(delBucketA).toBeHidden()
+  await expect(page.getByLabel("Select physical S3 bucket")).toHaveValue("bucket-b")
+  await page.getByRole("region", { name: "Bucket placement summary" }).getByRole("button", { name: "Delete bucket" }).click()
+  const delBucketB = dialog(page, "Delete bucket bucket-b?")
+  await expect(delBucketB).toBeVisible()
+
+  releaseStaleBucketDel!()
+  await settleResponse(page, staleBucketDelResp)
+  await expect(delBucketB).toBeVisible()
+  await expect(toast(page, "Deleted bucket bucket-a")).toHaveCount(0)
+
+  // 2b. Object DELETE unmount mid-flight.
+  cluster.removeNodeA = false
+  staleObjDelGate = new Promise<void>((resolve) => {
+    releaseStaleObjDel = resolve
+  })
+  await page.goto("/data/explorer?realm=office")
+  await expect(page.getByText("Connected", { exact: true })).toBeVisible()
+  await expect(page.getByLabel("Select physical S3 bucket")).toHaveValue("bucket-a")
+
+  cluster.removeNodeA = true
+  cluster.holdCluster()
+  await page.getByRole("button", { name: "Manage key" }).click()
+  const saveDlgA2 = dialog(page, "Connect to ws-ops-01 S3 gateway")
+  await saveDlgA2.getByLabel("Access key ID").fill("VNR11AKEY0001")
+  await saveDlgA2.getByLabel("Secret access key").fill("r11-a-secret-0123456789")
+  await saveDlgA2.getByRole("checkbox", { name: "Save sealed S3 key on this storage node" }).check()
+  await saveDlgA2.getByRole("button", { name: "Connect and save" }).click()
+  await expect(saveDlgA2).toBeHidden()
+
+  if (isMobile(page)) {
+    await page.getByRole("button", { name: /^Open .*obj-a\.txt/ }).click()
+    await page.locator("[data-slot=sheet-content]").getByRole("button", { name: "Delete object" }).click()
+  } else {
+    await page.getByRole("button", { name: "Delete obj-a.txt" }).click()
+  }
+  const delObjA = dialog(page, "Delete obj-a.txt?")
+  const staleObjDelReq = page.waitForRequest(
+    (r) => r.method() === "DELETE" && r.url().includes("sess-r11-a-") && r.url().includes("/object"),
+  )
+  await delObjA.getByRole("button", { name: "Delete object" }).click()
+  await staleObjDelReq
+  const staleObjDelResp = page.waitForResponse(
+    (r) => r.request().method() === "DELETE" && r.url().includes("sess-r11-a-") && r.url().includes("/object"),
+  )
+
+  cluster.releaseCluster()
+  await expect(delObjA).toBeHidden()
+  await expect(page.getByLabel("Select physical S3 bucket")).toHaveValue("bucket-b")
+  if (isMobile(page)) {
+    await page.getByRole("button", { name: /^Open .*obj-b\.txt/ }).click()
+    await page.locator("[data-slot=sheet-content]").getByRole("button", { name: "Delete object" }).click()
+  } else {
+    await page.getByRole("button", { name: "Delete obj-b.txt" }).click()
+  }
+  const delObjB = dialog(page, "Delete obj-b.txt?")
+  await expect(delObjB).toBeVisible()
+
+  releaseStaleObjDel!()
+  await settleResponse(page, staleObjDelResp)
+  await expect(delObjB).toBeVisible()
+  await expect(toast(page, "Deleted obj-a.txt")).toHaveCount(0)
+})

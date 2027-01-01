@@ -40,7 +40,7 @@ import { StateMark } from "@/components/console/protect/vocabulary"
 import { ReadError } from "@/components/console/states"
 import { useConsole } from "@/hooks/use-console"
 import { useFinding, useFindingActionDone, useRerunQuery, useSetFindingStatus } from "@/hooks/use-findings"
-import { useLatest } from "@/hooks/use-latest"
+import { useLatest, useMountedRef } from "@/hooks/use-latest"
 import { useIsMobile } from "@/hooks/use-mobile"
 import type {
   ApiFindingDetail,
@@ -77,7 +77,7 @@ export function FindingSheet({ open, onClose }: { open: string | null; onClose: 
         {phone && <span aria-hidden className="mx-auto mt-2 h-1 w-9 shrink-0 bg-border" />}
         <div ref={body} tabIndex={-1} className="flex min-h-0 flex-1 flex-col outline-none">
           {detail.data ? (
-            <FindingBody finding={detail.data} />
+            <FindingBody key={`${detail.data.realmId}:${detail.data.id}`} finding={detail.data} />
           ) : (
             <>
               <SheetHeader className="border-b pr-12">
@@ -221,6 +221,7 @@ function SuggestedActions({ id, finding: f }: { id: string; finding: ApiFindingD
   const done = useFindingActionDone()
   const [error, setError] = React.useState("")
   const [marking, setMarking] = React.useState<number | null>(null)
+  const mounted = useMountedRef()
   const markInFlightRef = React.useRef(false)
   const decides = g.canOperateRealm(f.realmId)
 
@@ -232,10 +233,10 @@ function SuggestedActions({ id, finding: f }: { id: string; finding: ApiFindingD
     try {
       await done.mutateAsync({ realmId: f.realmId, id: f.id, index })
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err))
+      if (mounted.current) setError(err instanceof Error ? err.message : String(err))
     } finally {
       markInFlightRef.current = false
-      setMarking(null)
+      if (mounted.current) setMarking(null)
     }
   }
 
@@ -533,6 +534,7 @@ function Decision({ finding: f }: { finding: ApiFindingDetail }) {
   const set = useSetFindingStatus()
   const [error, setError] = React.useState("")
   const [asking, setAsking] = React.useState<FindingStatus | null>(null)
+  const mounted = useMountedRef()
   const decideInFlightRef = React.useRef(false)
   if (!g.isManager) return null
   // A manager who only views the finding's realm reads it, and sees who may decide.
@@ -545,12 +547,12 @@ function Decision({ finding: f }: { finding: ApiFindingDetail }) {
     setAsking(status)
     try {
       await set.mutateAsync({ realmId: f.realmId, id: f.id, status })
-      g.flash(`${f.title}: ${STATUS_WORD[status].toLowerCase()}.`)
+      if (mounted.current) g.flash(`${f.title}: ${STATUS_WORD[status].toLowerCase()}.`)
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err))
+      if (mounted.current) setError(err instanceof Error ? err.message : String(err))
     } finally {
       decideInFlightRef.current = false
-      setAsking(null)
+      if (mounted.current) setAsking(null)
     }
   }
 

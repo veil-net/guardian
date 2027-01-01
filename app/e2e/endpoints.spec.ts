@@ -146,3 +146,106 @@ test("a user is told they are not theirs", async ({ page }) => {
   await expect(page.getByRole("button", { name: "Watch endpoint" })).toHaveCount(0)
   expect(asked).toEqual([])
 })
+
+test("Round 11: synchronous double-clicks on Probe now, Stop watching, and CertificateSheet EndpointCard Probe now", async ({ page }) => {
+  await asRole(page, "manager")
+
+  // 1. Desktop table row Probe ... now and Stop watching dialog.
+  if (!isMobile(page)) {
+    let singleProbePosts = 0
+    let releaseSingleProbe: (() => void) | null = null
+    const singleProbeGate = new Promise<void>((resolve) => {
+      releaseSingleProbe = resolve
+    })
+    let stopDeletes = 0
+    let releaseStop: (() => void) | null = null
+    const stopGate = new Promise<void>((resolve) => {
+      releaseStop = resolve
+    })
+    await page.route("**/api/guardian/pki/endpoints/*/probe", async (route) => {
+      if (route.request().method() === "POST") {
+        singleProbePosts += 1
+        await singleProbeGate
+      }
+      await route.continue()
+    })
+    await page.route("**/api/guardian/pki/endpoints/*", async (route) => {
+      if (route.request().method() === "DELETE") {
+        stopDeletes += 1
+        await stopGate
+      }
+      await route.continue()
+    })
+
+    await page.goto("/discover/endpoints")
+    await page.getByRole("button", { name: "Probe mail.example.gov:443 now" }).evaluate((el) => {
+      const b = el as HTMLButtonElement
+      b.focus()
+      b.click()
+      b.click()
+    })
+    await expect.poll(() => singleProbePosts).toBe(1)
+    releaseSingleProbe!()
+    await expect(toast(page, "mail.example.gov:443 probed: failed.")).toBeVisible()
+    expect(singleProbePosts).toBe(1)
+
+    await page.getByRole("button", { name: "More actions for mail.example.gov:443" }).click()
+    await page.getByRole("menuitem", { name: "Stop watching…" }).click()
+    const confirmStop = dialog(page, "Stop watching mail.example.gov:443?")
+    await expect(confirmStop).toBeVisible()
+    await confirmStop.getByRole("button", { name: "Stop watching" }).evaluate((el) => {
+      const b = el as HTMLButtonElement
+      b.focus()
+      b.click()
+      b.click()
+    })
+    const stoppingBtn = confirmStop.getByRole("button", { name: "Stopping…" })
+    await expect(stoppingBtn).toBeDisabled()
+    await expect(stoppingBtn).toHaveAttribute("aria-disabled", "true")
+    await expect(stoppingBtn).toBeFocused()
+    await expect(stoppingBtn.locator('[data-slot="spinner"]')).toBeVisible()
+    await expect.poll(() => stopDeletes).toBe(1)
+    releaseStop!()
+    await expect(toast(page, "Stopped watching mail.example.gov:443.")).toBeVisible()
+    expect(stopDeletes).toBe(1)
+    await page.unroute("**/api/guardian/pki/endpoints/*/probe")
+    await page.unroute("**/api/guardian/pki/endpoints/*")
+  }
+
+  // 2. EndpointCard Probe now inside CertificateSheet: POST count === 1 and no accessible status role while "Probing…".
+  let cardProbePosts = 0
+  let releaseCardProbe: (() => void) | null = null
+  const cardProbeGate = new Promise<void>((resolve) => {
+    releaseCardProbe = resolve
+  })
+  await page.route("**/api/guardian/pki/endpoints/*/probe", async (route) => {
+    if (route.request().method() === "POST") {
+      cardProbePosts += 1
+      await cardProbeGate
+    }
+    await route.continue()
+  })
+
+  await page.goto("/manage/certificates?status=expiring")
+  await page.getByRole("button", { name: /^Open nexus\.office\.example\.gov/ }).click()
+  const certSheet = page.locator("[data-slot=sheet-content]")
+  await certSheet.getByRole("tab", { name: "Endpoints 1" }).click()
+  const epCard = certSheet.getByRole("region", { name: "nexus.office.example.gov:8443" })
+  await epCard.getByRole("button", { name: "Probe now" }).evaluate((el) => {
+    const b = el as HTMLButtonElement
+    b.focus()
+    b.click()
+    b.click()
+  })
+  const probingBtn = epCard.getByRole("button", { name: "Probing…" })
+  await expect(probingBtn).toBeDisabled()
+  await expect(probingBtn).toHaveAttribute("aria-disabled", "true")
+  await expect(probingBtn).toBeFocused()
+  await expect(probingBtn.locator('[data-slot="spinner"]')).toBeVisible()
+  await expect(probingBtn.locator('[data-slot="spinner"]')).toHaveAttribute("aria-hidden", "true")
+  await expect(probingBtn.getByRole("status")).toHaveCount(0)
+  await expect.poll(() => cardProbePosts).toBe(1)
+  releaseCardProbe!()
+  await expect(toast(page, /nexus\.office\.example\.gov:8443 probed:/)).toBeVisible()
+  expect(cardProbePosts).toBe(1)
+})

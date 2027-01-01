@@ -387,4 +387,128 @@ test.describe("unified resource scoping", () => {
     await page.goto("/network/realms/lab")
     await expect(page.getByText("Manager role required")).toBeVisible()
   })
+
+  test("Round 11: synchronous double-clicks on realm member Add, Save, Remove, and Provision send 1 request each", async ({
+    page,
+  }) => {
+    let addPosts = 0
+    let releaseAdd: (() => void) | null = null
+    const addGate = new Promise<void>((resolve) => {
+      releaseAdd = resolve
+    })
+    let patchCount = 0
+    let releasePatch: (() => void) | null = null
+    const patchGate = new Promise<void>((resolve) => {
+      releasePatch = resolve
+    })
+    let deleteCount = 0
+    let releaseDelete: (() => void) | null = null
+    const deleteGate = new Promise<void>((resolve) => {
+      releaseDelete = resolve
+    })
+    let provisionPosts = 0
+    let releaseProvision: (() => void) | null = null
+    const provisionGate = new Promise<void>((resolve) => {
+      releaseProvision = resolve
+    })
+
+    await page.route("**/api/guardian/realms/lab/members", async (route) => {
+      if (route.request().method() === "POST") {
+        addPosts += 1
+        await addGate
+      }
+      return route.continue()
+    })
+    await page.route("**/api/guardian/realms/lab/members/provision", async (route) => {
+      if (route.request().method() === "POST") {
+        provisionPosts += 1
+        await provisionGate
+      }
+      return route.continue()
+    })
+    await page.route("**/api/guardian/realms/lab/members/*", async (route) => {
+      if (route.request().url().endsWith("/provision")) return route.fallback()
+      if (route.request().method() === "PATCH") {
+        patchCount += 1
+        await patchGate
+      } else if (route.request().method() === "DELETE") {
+        deleteCount += 1
+        await deleteGate
+      }
+      return route.continue()
+    })
+
+    await page.goto("/network/realms/lab")
+    const membersList = page.getByRole("list", { name: "Members of lab" })
+    await expect(membersList.getByText("t.chen")).toBeVisible()
+
+    // 1. Add member
+    await page.getByRole("button", { name: "Add member" }).click()
+    const addDlg = dialog(page, "Add member to lab")
+    await expect(addDlg).toBeVisible()
+    await addDlg.getByLabel("Account").waitFor({ state: "visible" })
+    await addDlg.getByRole("button", { name: "Add member" }).evaluate((el) => {
+      const b = el as HTMLButtonElement
+      b.focus()
+      b.click()
+      b.click()
+    })
+    await expect.poll(() => addPosts).toBe(1)
+    releaseAdd!()
+    await expect(addDlg).toBeHidden()
+    expect(addPosts).toBe(1)
+
+    // 2. MemberAccessEdit Save (t.chen: operator -> viewer)
+    const chenRow = membersList.getByRole("listitem").filter({ hasText: "t.chen" })
+    await chenRow.getByRole("button", { name: "Edit access for t.chen" }).click()
+    const editForm = chenRow.getByRole("form", { name: "Edit access for t.chen" })
+    await editForm.getByLabel("Access for t.chen").selectOption("viewer")
+    await editForm.getByRole("button", { name: "Save" }).evaluate((el) => {
+      const b = el as HTMLButtonElement
+      b.focus()
+      b.click()
+      b.click()
+    })
+    await expect.poll(() => patchCount).toBe(1)
+    releasePatch!()
+    await expect(editForm).toBeHidden()
+    await expect(chenRow.getByText("Viewer", { exact: true })).toBeVisible()
+    expect(patchCount).toBe(1)
+
+    // 3. Remove member
+    await page.getByRole("button", { name: "Remove t.chen" }).click()
+    const rmDlg = dialog(page, /Remove t\.chen/)
+    await expect(rmDlg).toBeVisible()
+    await rmDlg.getByRole("button", { name: "Remove member" }).evaluate((el) => {
+      const b = el as HTMLButtonElement
+      b.focus()
+      b.click()
+      b.click()
+    })
+    await expect.poll(() => deleteCount).toBe(1)
+    releaseDelete!()
+    await expect(rmDlg).toBeHidden()
+    expect(deleteCount).toBe(1)
+
+    // 4. Provision account
+    await page.getByRole("button", { name: "Provision account" }).click()
+    const provDlg = dialog(page, "Provision scoped account")
+    await expect(provDlg).toBeVisible()
+    await provDlg.getByLabel("Username").fill("r11-user")
+    await provDlg.getByLabel("First name").fill("Grace")
+    await provDlg.getByLabel("Last name").fill("Hopper")
+    await provDlg.getByRole("button", { name: "Next" }).click()
+    await provDlg.getByRole("button", { name: "Next" }).click()
+    await provDlg.getByRole("button", { name: "Provision account" }).evaluate((el) => {
+      const b = el as HTMLButtonElement
+      b.focus()
+      b.click()
+      b.click()
+    })
+    await expect.poll(() => provisionPosts).toBe(1)
+    releaseProvision!()
+    const shown = dialog(page, "Scoped account created")
+    await expect(shown).toBeVisible()
+    expect(provisionPosts).toBe(1)
+  })
 })

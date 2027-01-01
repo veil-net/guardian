@@ -14,7 +14,6 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
 import { Sheet, SheetContent, SheetDescription, SheetFooter, SheetHeader, SheetTitle } from "@/components/ui/sheet"
-import { Spinner } from "@/components/ui/spinner"
 import { TabsContent } from "@/components/ui/tabs"
 import { endpointsHref } from "@/components/console/certificates/certificates-tab"
 import {
@@ -34,6 +33,7 @@ import { Algorithm, ClassMark } from "@/components/console/class-mark"
 import { CopyButton } from "@/components/console/copy-button"
 import { endpointStatus } from "@/components/console/discover/endpoints"
 import { InfoTip } from "@/components/console/info-tip"
+import { PendingButton } from "@/components/console/pending-button"
 import {
   Eyebrow,
   FactList,
@@ -527,6 +527,7 @@ const BAND: Record<Tone, string> = {
 function EndpointCard({ e }: { e: ApiEndpoint }) {
   const g = useConsole()
   const probe = useProbeEndpoint()
+  const probeInFlightRef = React.useRef(false)
   const r = e.report
   const st = endpointStatus(e)
   return (
@@ -538,22 +539,28 @@ function EndpointCard({ e }: { e: ApiEndpoint }) {
           TLS endpoints
         </Link>
         {g.can.pkiManage && (
-          <Button
+          <PendingButton
             size="sm"
             variant="ghost"
             className="ml-auto data-disabled:opacity-50"
-            disabled={probe.isPending}
+            pending={probe.isPending}
+            pendingLabel="Probing…"
             focusableWhenDisabled
-            onClick={() =>
+            onClick={() => {
+              if (probe.isPending || probeInFlightRef.current) return
+              probeInFlightRef.current = true
               probe.mutate(e.id, {
                 onSuccess: (x) => g.flash(`${endpointName(x)} probed: ${PROBE_RESULT[x.outcome ?? "unreachable"]}.`),
                 onError: (err) => g.flash(err.message),
+                onSettled: () => {
+                  probeInFlightRef.current = false
+                },
               })
-            }
+            }}
           >
-            {probe.isPending ? <Spinner data-icon="inline-start" /> : <RefreshCwIcon data-icon="inline-start" />}
-            {probe.isPending ? "Probing…" : "Probe now"}
-          </Button>
+            <RefreshCwIcon data-icon="inline-start" />
+            Probe now
+          </PendingButton>
         )}
       </div>
       <div className={cn("flex flex-wrap items-center gap-x-2 gap-y-0.5 px-3 py-2 text-xs", BAND[st.tone])}>

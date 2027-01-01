@@ -1241,4 +1241,127 @@ test.describe("Network overview and Defence Intrusion Agent status", () => {
     await expect(runs).toContainText("Scan from ws-ops-02 continues")
     await expect(runs).not.toContainText("Inventory,")
   })
+
+  test("Round 11: FindingBody resets state across cached findings and guards synchronous double-clicks", async ({ page }) => {
+    expectRefusal(page, 500)
+    const SSH_SESSIONS = "New SSH sessions from gateway-1 to office workstations"
+    let findingBId = ""
+    let findingAId = ""
+
+    await page.route("**/api/guardian/realms/office/findings/*", async (route) => {
+      if (route.request().method() !== "GET") return route.continue()
+      const res = await route.fetch()
+      const f = (await res.json()) as { id: string; title: string; previousId: string | null }
+      if (f.title === SSH_SESSIONS) {
+        findingBId = f.id
+        return route.fulfill({ response: res, json: f })
+      }
+      if (f.title === PORT_SCAN) {
+        findingAId = f.id
+        return route.fulfill({ response: res, json: { ...f, previousId: findingBId || "earlier" } })
+      }
+      return route.fulfill({ response: res, json: f })
+    })
+
+    // 1. Synchronous double-click on Mark done and decision button -> POST count === 1 each.
+    let markDonePosts = 0
+    let statusPosts = 0
+    let releaseAction: (() => void) | null = null
+    let actionGate = new Promise<void>((resolve) => {
+      releaseAction = resolve
+    })
+    let actionStatus = 200
+    let releaseStatus: (() => void) | null = null
+    let statusGate = new Promise<void>((resolve) => {
+      releaseStatus = resolve
+    })
+    let statusCode = 200
+
+    await page.route("**/api/guardian/realms/office/findings/*/actions/*/done", async (route) => {
+      if (route.request().method() !== "POST") return route.continue()
+      markDonePosts += 1
+      await actionGate
+      if (actionStatus >= 400) {
+        return route.fulfill({ status: actionStatus, json: { statusCode: actionStatus, message: "Action boom from A" } })
+      }
+      return route.continue()
+    })
+    await page.route("**/api/guardian/realms/office/findings/*/status", async (route) => {
+      if (route.request().method() !== "POST") return route.continue()
+      statusPosts += 1
+      await statusGate
+      if (statusCode >= 400) {
+        return route.fulfill({ status: statusCode, json: { statusCode: statusCode, message: "Status boom from A" } })
+      }
+      return route.continue()
+    })
+
+    await page.goto("/defence/agent?tab=findings")
+
+    // Open finding B first so it is cached in TanStack Query.
+    await openFinding(page, SSH_SESSIONS).click()
+    await expect(sheet(page, SSH_SESSIONS)).toBeVisible()
+    expect(findingBId).not.toBe("")
+    await page.keyboard.press("Escape")
+    await expect(sheet(page, SSH_SESSIONS)).toBeHidden()
+
+    // Open finding A referencing B via previousId.
+    await openFinding(page, PORT_SCAN).click()
+    const sA = sheet(page, PORT_SCAN)
+    await expect(sA).toBeVisible()
+    expect(findingAId).not.toBe("")
+
+    // Double-click Mark done on A (held, will return 500 after navigating to B).
+    actionStatus = 500
+    actionGate = new Promise<void>((resolve) => {
+      releaseAction = resolve
+    })
+    const markStepA = sA.getByRole("list", { name: "Suggested actions" }).getByRole("listitem").filter({ hasText: "Inspect the host" })
+    await markStepA.getByRole("button", { name: "Mark done" }).evaluate((el) => {
+      const b = el as HTMLButtonElement
+      b.focus()
+      b.click()
+      b.click()
+    })
+    await expect.poll(() => markDonePosts).toBe(1)
+    await expect(sA.getByRole("button", { name: "Marking…" })).toBeVisible()
+
+    // Double-click Resolve on A (held, will return 500 after navigating to B).
+    statusCode = 500
+    statusGate = new Promise<void>((resolve) => {
+      releaseStatus = resolve
+    })
+    await sA.getByRole("button", { name: "Resolve" }).evaluate((el) => {
+      const b = el as HTMLButtonElement
+      b.focus()
+      b.click()
+      b.click()
+    })
+    await expect.poll(() => statusPosts).toBe(1)
+    await expect(sA.getByRole("button", { name: "Resolving…" })).toBeVisible()
+
+    // Navigate directly from A to cached B via "Follows a resolved finding".
+    await sA.getByRole("link", { name: "Follows a resolved finding" }).click()
+    const sB = sheet(page, SSH_SESSIONS)
+    await expect(sB).toBeVisible()
+
+    // B's buttons MUST remain enabled with no "Marking…" / "Resolving…" bleeding from A.
+    await expect(sB.getByRole("button", { name: "Marking…" })).toHaveCount(0)
+    await expect(sB.getByRole("button", { name: "Resolving…" })).toHaveCount(0)
+    await expect(sB.getByRole("button", { name: "Mark done" })).toBeEnabled()
+    await expect(sB.getByRole("button", { name: "Resolve" })).toBeEnabled()
+
+    // Release A's 500 responses: B must NOT show A's errors.
+    const failedActionResp = page.waitForResponse((r) => r.url().includes(`/findings/${findingAId}/actions/`))
+    const failedStatusResp = page.waitForResponse((r) => r.url().includes(`/findings/${findingAId}/status`))
+    releaseAction!()
+    releaseStatus!()
+    await Promise.all([failedActionResp, failedStatusResp])
+    await page.evaluate(() => new Promise<void>((r) => setTimeout(() => requestAnimationFrame(() => setTimeout(r, 0)), 0)))
+
+    await expect(sB.getByText("Action boom from A")).toHaveCount(0)
+    await expect(sB.getByText("Status boom from A")).toHaveCount(0)
+    expect(markDonePosts).toBe(1)
+    expect(statusPosts).toBe(1)
+  })
 })

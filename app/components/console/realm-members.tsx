@@ -194,9 +194,12 @@ function MemberAccessEdit({
   const { editing, pencil, open, close } = useEditing()
   const [access, setAccess] = React.useState<"viewer" | "operator">(member.access)
   const [error, setError] = React.useState("")
+  const saveInFlightRef = React.useRef(false)
 
   async function save() {
+    if (update.isPending || saveInFlightRef.current) return
     if (access === member.access) return close()
+    saveInFlightRef.current = true
     setError("")
     try {
       await update.mutateAsync({ subject: member.subject, access })
@@ -204,6 +207,8 @@ function MemberAccessEdit({
       g.flash(`${member.username} is now ${access === "operator" ? "an operator" : "a viewer"} in ${realm.name}.`)
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err))
+    } finally {
+      saveInFlightRef.current = false
     }
   }
 
@@ -496,6 +501,7 @@ function ProvisionScopedAccountForm({ realm }: { realm: RealmView }) {
   const [access, setAccess] = React.useState<"viewer" | "operator">("operator")
   const [error, setError] = React.useState("")
   const [problem, setProblem] = React.useState<FieldProblem | null>(null)
+  const submitInFlightRef = React.useRef(false)
 
   const cleanUser = username.trim().toLowerCase()
 
@@ -522,11 +528,13 @@ function ProvisionScopedAccountForm({ realm }: { realm: RealmView }) {
   }
 
   async function submit() {
+    if (provision.isPending || submitInFlightRef.current) return
     const p0 = personProblem()
     if (p0) {
       steps.go(0)
       return setProblem(p0)
     }
+    submitInFlightRef.current = true
     const asked = g.state.modal
     try {
       const res = await provision.mutateAsync({
@@ -551,6 +559,8 @@ function ProvisionScopedAccountForm({ realm }: { realm: RealmView }) {
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err))
+    } finally {
+      submitInFlightRef.current = false
     }
   }
 

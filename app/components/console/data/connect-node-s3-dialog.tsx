@@ -59,8 +59,7 @@ export function ConnectNodeS3Dialog({
 
   const clearing = clear.isPending
   const isClearing = () => clear.isPending || clearInFlightRef.current
-  const busy = open.isPending || clear.isPending
-  const isBusy = () => open.isPending || openInFlightRef.current || clear.isPending || clearInFlightRef.current
+  const isOpening = () => open.isPending || openInFlightRef.current
 
   function handleClose() {
     if (isClearing()) return
@@ -70,7 +69,7 @@ export function ConnectNodeS3Dialog({
 
   function submit(e: React.FormEvent) {
     e.preventDefault()
-    if (isBusy()) return
+    if (isOpening()) return
     const ak = accessKeyId.trim()
     const sk = secretAccessKey.trim()
     if (!ak) return setProblem({ field: "s3-ak", message: "Access key ID is required." })
@@ -138,7 +137,7 @@ export function ConnectNodeS3Dialog({
                 focusableWhenDisabled
                 className="data-disabled:opacity-50"
                 onClick={() => {
-                  if (isBusy()) return
+                  if (isClearing()) return
                   clearInFlightRef.current = true
                   clear.mutate(undefined, {
                     onSuccess: () => {
@@ -196,11 +195,11 @@ export function ConnectNodeS3Dialog({
                 <Button
                   type="button"
                   variant="destructive"
-                  disabled={busy}
+                  disabled={open.isPending}
                   focusableWhenDisabled
                   className="sm:mr-auto data-disabled:opacity-50"
                   onClick={() => {
-                    if (isBusy()) return
+                    if (isOpening()) return
                     setConfirmClear(true)
                   }}
                 >

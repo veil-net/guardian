@@ -39,7 +39,7 @@ import {
 } from "@/components/ui/sheet"
 import { Table, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
-import { ConsequenceList } from "@/components/console/consequence-list"
+import { ConsequenceList, type Consequence } from "@/components/console/consequence-list"
 import { CopyButton } from "@/components/console/copy-button"
 import { ConnectNodeS3Dialog } from "@/components/console/data/connect-node-s3-dialog"
 import { DataToolbar, TableRefresh, TableSearch } from "@/components/console/data-toolbar"
@@ -66,6 +66,7 @@ import {
 import { EmptyState, ReadError } from "@/components/console/states"
 import { CopyCodeBlock, EligibleNodesChips } from "@/components/console/views/data-shared"
 import { useConsole } from "@/hooks/use-console"
+import { useMountedRef } from "@/hooks/use-latest"
 import {
   closeS3SessionKeepalive,
   dataS3DownloadHref,
@@ -166,6 +167,7 @@ export function S3ExplorerPanel({
   const loadMoreInFlightKeyRef = React.useRef("")
   const pagesKeyRef = React.useRef("")
   const mountedRef = React.useRef(true)
+  const createBucketInFlightRef = React.useRef(false)
   const activeNodeIdRef = React.useRef("")
   const sessionRef = React.useRef<ApiDataS3Session | null>(null)
   const uploadAbortRef = React.useRef<AbortController | null>(null)
@@ -739,15 +741,19 @@ export function S3ExplorerPanel({
                       variant="link"
                       disabled={createPhysical.isPending}
                       className="h-auto px-0 dark:text-sidebar-primary"
-                      onClick={() =>
-                        createPhysical.mutate(
-                          { sessionId: activeSession.sessionId, name: rb.name },
-                          {
-                            onSuccess: () => g.flash(`Created physical bucket ${rb.name}`),
-                            onError: (err) => g.flash(err.message),
-                          }
-                        )
-                      }
+                      onClick={() => {
+                        if (createPhysical.isPending || createBucketInFlightRef.current) return
+                        createBucketInFlightRef.current = true
+                        void createPhysical
+                          .mutateAsync({ sessionId: activeSession.sessionId, name: rb.name })
+                          .then(
+                            () => g.flash(`Created physical bucket ${rb.name}`),
+                            (err: unknown) => g.flash(err instanceof Error ? err.message : String(err))
+                          )
+                          .finally(() => {
+                            createBucketInFlightRef.current = false
+                          })
+                      }}
                     >
                       Create
                     </Button>
@@ -1628,6 +1634,89 @@ function S3ObjectSheet({
   )
 }
 
+function ConfirmS3DeleteDialog({
+  title,
+  description,
+  items,
+  confirmLabel,
+  pending,
+  error,
+  flashMessage,
+  onConfirm,
+  onSuccess,
+  onClose,
+}: {
+  title: string
+  description: string
+  items: Consequence[]
+  confirmLabel: string
+  pending: boolean
+  error: Error | null
+  flashMessage: string
+  onConfirm: () => Promise<unknown>
+  onSuccess: () => void
+  onClose: () => void
+}) {
+  const g = useConsole()
+  const mounted = useMountedRef()
+  const inFlightRef = React.useRef(false)
+  const isDeleting = () => pending || inFlightRef.current
+
+  function handleClose() {
+    if (isDeleting()) return
+    onClose()
+  }
+
+  async function confirmDelete() {
+    if (isDeleting()) return
+    inFlightRef.current = true
+    try {
+      await onConfirm()
+      if (!mounted.current) return
+      g.flash(flashMessage)
+      onSuccess()
+    } catch {
+      // Error is surfaced via `error` below.
+    } finally {
+      inFlightRef.current = false
+    }
+  }
+
+  return (
+    <Dialog open onOpenChange={(o) => !o && handleClose()}>
+      <DialogContent className="sm:max-w-md">
+        <DialogHeader>
+          <DialogTitle>{title}</DialogTitle>
+          <DialogDescription>{description}</DialogDescription>
+        </DialogHeader>
+        <ConsequenceList items={items} />
+        {error && <ProblemText>{error.message}</ProblemText>}
+        <DialogFooter>
+          <Button
+            variant="outline"
+            disabled={pending}
+            focusableWhenDisabled
+            className="data-disabled:opacity-50"
+            onClick={handleClose}
+          >
+            Cancel
+          </Button>
+          <PendingButton
+            variant="destructive"
+            pending={pending}
+            pendingLabel="Deleting…"
+            focusableWhenDisabled
+            className="data-disabled:opacity-50"
+            onClick={() => void confirmDelete()}
+          >
+            {confirmLabel}
+          </PendingButton>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  )
+}
+
 function DeleteS3BucketDialog({
   realmId,
   sessionId,
@@ -1641,82 +1730,36 @@ function DeleteS3BucketDialog({
   onDeleted: () => void
   onClose: () => void
 }) {
-  const g = useConsole()
   const del = useDeleteS3Bucket(realmId)
-  const inFlightRef = React.useRef(false)
-  const isDeleting = () => del.isPending || inFlightRef.current
-
-  function handleClose() {
-    if (isDeleting()) return
-    onClose()
-  }
-
-  async function confirmDelete() {
-    if (isDeleting()) return
-    inFlightRef.current = true
-    try {
-      await del.mutateAsync({ sessionId, name: bucket })
-      g.flash(`Deleted bucket ${bucket}`)
-      onDeleted()
-    } catch {
-      // Error is surfaced via del.error below.
-    } finally {
-      inFlightRef.current = false
-    }
-  }
-
   return (
-    <Dialog open onOpenChange={(o) => !o && handleClose()}>
-      <DialogContent className="sm:max-w-md">
-        <DialogHeader>
-          <DialogTitle>Delete bucket {bucket}?</DialogTitle>
-          <DialogDescription>
-            Permanently removes this physical S3 bucket from the storage node.
-          </DialogDescription>
-        </DialogHeader>
-        <ConsequenceList
-          items={[
-            {
-              key: "now",
-              when: "Now",
-              what: "Permanently deletes the bucket on the storage node.",
-            },
-            {
-              key: "empty",
-              when: "Refused",
-              what: "Fails if any objects remain in the bucket. Delete all objects first.",
-            },
-            {
-              key: "meta",
-              when: "Metadata",
-              what: "Guardian bucket registrations and ACL policies are not automatically removed.",
-            },
-          ]}
-        />
-        {del.error && <ProblemText>{del.error.message}</ProblemText>}
-        <DialogFooter>
-          <Button
-            variant="outline"
-            disabled={del.isPending}
-            focusableWhenDisabled
-            className="data-disabled:opacity-50"
-            onClick={handleClose}
-          >
-            Cancel
-          </Button>
-          <PendingButton
-            variant="destructive"
-            pending={del.isPending}
-            pendingLabel="Deleting…"
-            focusableWhenDisabled
-            className="data-disabled:opacity-50"
-            onClick={() => void confirmDelete()}
-          >
-            Delete bucket
-          </PendingButton>
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
+    <ConfirmS3DeleteDialog
+      title={`Delete bucket ${bucket}?`}
+      description="Permanently removes this physical S3 bucket from the storage node."
+      items={[
+        {
+          key: "now",
+          when: "Now",
+          what: "Permanently deletes the bucket on the storage node.",
+        },
+        {
+          key: "empty",
+          when: "Refused",
+          what: "Fails if any objects remain in the bucket. Delete all objects first.",
+        },
+        {
+          key: "meta",
+          when: "Metadata",
+          what: "Guardian bucket registrations and ACL policies are not automatically removed.",
+        },
+      ]}
+      confirmLabel="Delete bucket"
+      pending={del.isPending}
+      error={del.error}
+      flashMessage={`Deleted bucket ${bucket}`}
+      onConfirm={() => del.mutateAsync({ sessionId, name: bucket })}
+      onSuccess={onDeleted}
+      onClose={onClose}
+    />
   )
 }
 
@@ -1733,66 +1776,22 @@ function DeleteS3ObjectDialog({
   objectKey: string
   onClose: () => void
 }) {
-  const g = useConsole()
   const del = useDeleteS3Object(realmId, sessionId, bucket)
-  const inFlightRef = React.useRef(false)
-  const isDeleting = () => del.isPending || inFlightRef.current
-
-  function handleClose() {
-    if (isDeleting()) return
-    onClose()
-  }
-
-  async function confirmDelete() {
-    if (isDeleting()) return
-    inFlightRef.current = true
-    try {
-      await del.mutateAsync(objectKey)
-      g.flash(`Deleted ${objectKey}`)
-      onClose()
-    } catch {
-      // Error is surfaced via del.error below.
-    } finally {
-      inFlightRef.current = false
-    }
-  }
-
   return (
-    <Dialog open onOpenChange={(o) => !o && handleClose()}>
-      <DialogContent className="sm:max-w-md">
-        <DialogHeader>
-          <DialogTitle>Delete {objectKey}?</DialogTitle>
-          <DialogDescription>Removes this object from bucket {bucket}.</DialogDescription>
-        </DialogHeader>
-        <ConsequenceList
-          items={[
-            { key: "now", when: "Now", what: "Writes and replicates a signed tombstone; reads return 404 immediately." },
-            { key: "gc", when: "Shards", what: "Unreferenced encrypted shards are reclaimed on the next scrub GC pass." },
-          ]}
-        />
-        {del.error && <ProblemText>{del.error.message}</ProblemText>}
-        <DialogFooter>
-          <Button
-            variant="outline"
-            disabled={del.isPending}
-            focusableWhenDisabled
-            className="data-disabled:opacity-50"
-            onClick={handleClose}
-          >
-            Cancel
-          </Button>
-          <PendingButton
-            variant="destructive"
-            pending={del.isPending}
-            pendingLabel="Deleting…"
-            focusableWhenDisabled
-            className="data-disabled:opacity-50"
-            onClick={() => void confirmDelete()}
-          >
-            Delete object
-          </PendingButton>
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
+    <ConfirmS3DeleteDialog
+      title={`Delete ${objectKey}?`}
+      description={`Removes this object from bucket ${bucket}.`}
+      items={[
+        { key: "now", when: "Now", what: "Writes and replicates a signed tombstone; reads return 404 immediately." },
+        { key: "gc", when: "Shards", what: "Unreferenced encrypted shards are reclaimed on the next scrub GC pass." },
+      ]}
+      confirmLabel="Delete object"
+      pending={del.isPending}
+      error={del.error}
+      flashMessage={`Deleted ${objectKey}`}
+      onConfirm={() => del.mutateAsync(objectKey)}
+      onSuccess={onClose}
+      onClose={onClose}
+    />
   )
 }
