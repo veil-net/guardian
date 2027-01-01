@@ -39,6 +39,7 @@ import {
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { DataPager, usePager } from "@/components/console/data-pager"
 import { DataPanel, NoMatch, SearchRefreshToolbar } from "@/components/console/data-toolbar"
+import { ProblemText } from "@/components/console/form-field"
 import { IdpPolicyMappingsPanel, IdpProvenanceBadge } from "@/components/console/idp/policy-mappings-panel"
 import { useFallbackRealm } from "@/components/console/discover/scope"
 import { RequireCredential } from "@/components/console/first-run"
@@ -168,12 +169,14 @@ function IconTooltipButton({
   label,
   disabled,
   focusableWhenDisabled,
+  className,
   onClick,
   children,
 }: {
   label: string
   disabled?: boolean
   focusableWhenDisabled?: boolean
+  className?: string
   onClick: () => void
   children: React.ReactNode
 }) {
@@ -187,7 +190,7 @@ function IconTooltipButton({
             aria-label={label}
             disabled={disabled}
             focusableWhenDisabled={focusableWhenDisabled}
-            className={focusableWhenDisabled ? "data-disabled:opacity-50" : undefined}
+            className={cn(focusableWhenDisabled && "data-disabled:opacity-50", className)}
             onClick={onClick}
           />
         }
@@ -725,6 +728,7 @@ function PoliciesContent() {
                                 <Button
                                   variant="outline"
                                   size="xs"
+                                  className="max-md:h-11"
                                   onClick={() =>
                                     runRuleSave(
                                       rules.map((x) => (x.id === r.id ? { ...x, enabled: !active } : x)),
@@ -735,11 +739,17 @@ function PoliciesContent() {
                                 >
                                   {active ? "Active" : "Paused"}
                                 </Button>
-                                <Button variant="outline" size="xs" onClick={() => setRuleDialog({ realmId: realm.id, open: true, editing: r })}>
+                                <Button
+                                  variant="outline"
+                                  size="xs"
+                                  className="max-md:h-11"
+                                  onClick={() => setRuleDialog({ realmId: realm.id, open: true, editing: r })}
+                                >
                                   Edit
                                 </Button>
                                 <IconTooltipButton
                                   label={`Move ${r.name ?? r.id} up`}
+                                  className="max-md:size-11"
                                   disabled={order === 1}
                                   onClick={() => moveRule(order - 1, -1)}
                                 >
@@ -747,6 +757,7 @@ function PoliciesContent() {
                                 </IconTooltipButton>
                                 <IconTooltipButton
                                   label={`Move ${r.name ?? r.id} down`}
+                                  className="max-md:size-11"
                                   disabled={order === rules.length}
                                   onClick={() => moveRule(order - 1, 1)}
                                 >
@@ -755,7 +766,7 @@ function PoliciesContent() {
                                 <Button
                                   variant="ghost"
                                   size="xs"
-                                  className="ml-auto"
+                                  className="ml-auto max-md:h-11"
                                   onClick={() => setDeleteRuleTarget({ realmId: realm.id, rule: r })}
                                 >
                                   Remove
@@ -782,7 +793,7 @@ function PoliciesContent() {
                     {filteredRules.length > 0 && <DataPager pager={rulePager.pager} />}
                   </DataPanel>
 
-                  <IdpPolicyMappingsPanel realmId={realmId} targetKind="network-rules" />
+                  <IdpPolicyMappingsPanel key={realmId} realmId={realmId} targetKind="network-rules" />
                 </>
               )}
 
@@ -1068,11 +1079,7 @@ function CryptoGateCard({
           Always allow DNS lookups
         </label>
       </div>
-      {error && (
-        <p role="alert" className="text-xs text-destructive">
-          {error}
-        </p>
-      )}
+      {error && <ProblemText>{error}</ProblemText>}
       {canEdit && (
         <Button
           size="xs"
@@ -1153,11 +1160,7 @@ function RateLimitCard({
           <Input value={flows} disabled={!canEdit} onChange={(e) => setFlows(e.target.value)} className="h-8 font-mono text-xs" />
         </div>
       </div>
-      {error && (
-        <p role="alert" className="text-xs text-destructive">
-          {error}
-        </p>
-      )}
+      {error && <ProblemText>{error}</ProblemText>}
       {canEdit && (
         <Button
           size="xs"
@@ -1401,11 +1404,7 @@ function RuleEditorDialog({
               <Input id="rule-port" type="number" min={1} max={65535} value={port} onChange={(e) => setPort(e.target.value)} placeholder="443" />
             </Field>
           </div>
-          {error && (
-            <p role="alert" className="text-xs text-destructive">
-              {error}
-            </p>
-          )}
+          {error && <ProblemText>{error}</ProblemText>}
         </div>
         <DialogFooter>
           <Button variant="outline" onClick={() => onOpenChange(false)}>
@@ -1482,11 +1481,7 @@ function DeleteRuleDialog({
             This rule was compiled from an IdP group mapping (<code className="font-mono">{rule?.id}</code>). Removing it manually will be overwritten the next time the mapping compiles; delete or disable the mapping instead.
           </Callout>
         )}
-        {error && (
-          <p role="alert" className="text-xs text-destructive">
-            {error}
-          </p>
-        )}
+        {error && <ProblemText>{error}</ProblemText>}
         <DialogFooter>
           <Button variant="outline" onClick={onClose}>
             Cancel
@@ -1604,11 +1599,7 @@ function SimulateDialog({
             </Field>
           </div>
 
-          {error && (
-            <p role="alert" className="text-xs text-destructive">
-              {error}
-            </p>
-          )}
+          {error && <ProblemText>{error}</ProblemText>}
 
           {result && (
             <div className="space-y-2 border bg-muted/40 p-3 text-xs">
@@ -1683,11 +1674,7 @@ function DnsAddDialog({
             <FieldLabel htmlFor="dns-domain">Domain</FieldLabel>
             <Input id="dns-domain" value={domain} onChange={(e) => setDomain(e.target.value)} placeholder="bad.example" />
           </Field>
-          {error && (
-            <p role="alert" className="text-xs text-destructive">
-              {error}
-            </p>
-          )}
+          {error && <ProblemText>{error}</ProblemText>}
         </div>
         <DialogFooter>
           <Button variant="outline" onClick={() => onOpenChange(false)}>

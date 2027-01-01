@@ -1363,5 +1363,28 @@ test.describe("Network overview and Defence Intrusion Agent status", () => {
     await expect(sB.getByText("Status boom from A")).toHaveCount(0)
     expect(markDonePosts).toBe(1)
     expect(statusPosts).toBe(1)
+
+    // 2. Post-unmount 200 OK settlement for Decision.decide suppresses toast.
+    await page.keyboard.press("Escape")
+    await expect(sB).toBeHidden()
+    await openFinding(page, PORT_SCAN).click()
+    const sA2 = sheet(page, PORT_SCAN)
+    await expect(sA2).toBeVisible()
+    statusCode = 200
+    statusGate = new Promise<void>((resolve) => {
+      releaseStatus = resolve
+    })
+    const okStatusRespPromise = page.waitForResponse(
+      (r) => r.request().method() === "POST" && r.url().includes(`/findings/${findingAId}/status`) && r.status() === 200,
+    )
+    await sA2.getByRole("button", { name: "Resolve" }).click()
+    await expect.poll(() => statusPosts).toBe(2)
+    await sA2.getByRole("link", { name: "Follows a resolved finding" }).click()
+    await expect(sheet(page, SSH_SESSIONS)).toBeVisible()
+    releaseStatus!()
+    const okStatusResp = await okStatusRespPromise
+    await okStatusResp.finished()
+    await page.evaluate(() => new Promise<void>((r) => setTimeout(() => requestAnimationFrame(() => setTimeout(r, 0)), 0)))
+    await expect(toast(page, `${PORT_SCAN}: resolved.`)).toHaveCount(0)
   })
 })

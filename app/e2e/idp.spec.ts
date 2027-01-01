@@ -164,7 +164,9 @@ test.describe("Manage -> Integrations (PR 5)", () => {
     await expect.poll(() => releaseDelete).not.toBeNull()
     expect(connectorRetryDeleteHits).toBe(1)
     await page.keyboard.press("Escape")
-    await page.waitForTimeout(150)
+    await page.evaluate(
+      () => new Promise<void>((r) => requestAnimationFrame(() => requestAnimationFrame(() => r()))),
+    )
     await expect(confirmDelete).toBeVisible()
     await expect(confirmDelete).toHaveAttribute("data-open", "")
     const watchNoForwarderFlash = async (action: () => Promise<void>) => {
@@ -233,7 +235,9 @@ test.describe("Manage -> Integrations (PR 5)", () => {
     await expect(linkDialog.getByRole("button", { name: "Cancel" })).toHaveAttribute("data-disabled", "")
     await expect.poll(() => releaseLinkDelete).not.toBeNull()
     expect(linkDeleteHits).toBe(1)
-    await page.waitForTimeout(150)
+    await page.evaluate(
+      () => new Promise<void>((r) => requestAnimationFrame(() => requestAnimationFrame(() => r()))),
+    )
     await expect(linkDialog).toBeVisible()
     await expect(linkDialog).toHaveAttribute("data-open", "")
     await watchNoForwarderFlash(async () => {
@@ -600,7 +604,7 @@ test.describe("Manage -> Integrations (PR 5)", () => {
     page.on("request", trackInitial)
     await page.goto("/manage/integrations")
     await expect(viewOf("IdP connectors").getByText("contoso-entra")).toBeVisible()
-    await page.waitForTimeout(250)
+    await page.waitForLoadState("networkidle")
     page.off("request", trackInitial)
     expect(initialPaths).toContain("/api/guardian/idp/status")
     expect(initialPaths).toContain("/api/guardian/idp/connectors")
@@ -1970,5 +1974,114 @@ test.describe("Manage -> Integrations (PR 5)", () => {
     await expect(page.getByText("No active realms")).toBeVisible()
     await expect(page.getByLabel("Select realm")).toHaveCount(0)
     await expect(page.getByText("Realm A save exploded")).toHaveCount(0)
+  })
+
+  test("Round 12: IdpPolicyMappingsPanel resets preview on realm switch, uses toolbar+pager, and fires single dryRun POST", async ({
+    page,
+  }) => {
+    const dryRunCalls: string[] = []
+    page.on("request", (req) => {
+      const u = new URL(req.url())
+      if (req.method() === "POST" && u.pathname.endsWith("/compile") && u.searchParams.get("dryRun") === "true") {
+        dryRunCalls.push(req.url())
+      }
+    })
+    await page.route(/\/api\/guardian\/idp\/mappings(\?.*)?$/, async (route) => {
+      if (route.request().method() !== "GET") return route.continue()
+      const u = new URL(route.request().url())
+      const realm = u.searchParams.get("realmId") ?? "office"
+      return route.fulfill({
+        status: 200,
+        json: [
+          {
+            id: realm === "lab" ? "44444444-4444-4444-8444-444444444444" : "33333333-3333-4333-8333-333333333334",
+            connectorId: "11111111-1111-4111-8111-111111111111",
+            realmId: realm,
+            groupName: realm === "lab" ? "lab-admins" : "secops-admins",
+            targetKind: "network-rules",
+            targetKey: "",
+            enabled: true,
+            specTemplate: { action: "allow", dstPrefix: "10.20.0.0/24", proto: 6, portMin: 443, portMax: 443, priority: 120 },
+            lastCompiledAt: new Date().toISOString(),
+            lastCompiledCount: 1,
+            updatedAt: new Date().toISOString(),
+          },
+        ],
+      })
+    })
+
+    await page.goto("/network/policies?realm=office")
+    const panel = page.getByTestId("idp-policy-mappings-panel")
+    await expect(panel).toBeVisible()
+    // Toolbar search + refresh + pager must exist.
+    await expect(panel.getByRole("searchbox", { name: "Search policy mappings" })).toBeVisible()
+    await expect(panel.getByRole("button", { name: "Refresh policy mappings" })).toBeVisible()
+    await expect(panel.getByText(/Showing 1–1 of 1/)).toBeVisible()
+
+    // Open preview -> exactly 1 dryRun=true POST (React Query deduplicates under Strict Mode).
+    const linksReqPromise = page.waitForRequest((r) => new URL(r.url()).pathname === "/api/guardian/idp/links")
+    await panel.getByRole("button", { name: "Preview" }).first().click()
+    const previewDlg = dialog(page, "Dry-run compile preview")
+    await expect(previewDlg).toBeVisible()
+    const linksReq = await linksReqPromise
+    expect(new URL(linksReq.url()).searchParams.get("realmId")).toBe("office")
+    await expect(previewDlg.getByRole("button", { name: "Compile now" })).toBeEnabled()
+    expect(dryRunCalls).toHaveLength(1)
+    await previewDlg.getByRole("button", { name: "Close" }).first().click()
+
+    // Reopen preview and switch realm in-place -> preview dialog resets closed on key={realmId}.
+    await panel.getByRole("button", { name: "Preview" }).first().click()
+    await expect(previewDlg).toBeVisible()
+    await page.evaluate(() => {
+      window.history.replaceState(null, "", "/network/policies?realm=lab")
+    })
+    await expect(previewDlg).toHaveCount(0)
+    const panelView = isMobile(page)
+      ? panel.getByRole("list", { name: "IdP policy mappings" })
+      : panel.locator("table")
+    await expect(panelView.getByText("lab-admins")).toBeVisible()
+  })
+
+  test("Round 12: ManageIntegrationsView resets deleted connector filter to All connectors", async ({
+    page,
+  }) => {
+    await page.clock.install()
+    let dropConnector = false
+    await page.route(/\/api\/guardian\/idp\/connectors$/, async (route) => {
+      if (route.request().method() !== "GET") return route.continue()
+      const res = await route.fetch()
+      const list = (await res.json()) as Array<{ id: string; name: string }>
+      if (dropConnector) {
+        return route.fulfill({ status: 200, json: [] })
+      }
+      return route.fulfill({ status: 200, json: list })
+    })
+
+    await page.goto("/manage/integrations")
+    await page.getByRole("tab", { name: "Identity links" }).click()
+    const linkConnSelect = page.getByLabel("Filter links by connector")
+    await expect(linkConnSelect).toBeVisible()
+    await linkConnSelect.selectOption("11111111-1111-4111-8111-111111111111")
+    await expect(linkConnSelect).toHaveValue("11111111-1111-4111-8111-111111111111")
+
+    // Drop the connector from the server list and trigger refetch in place.
+    dropConnector = true
+    const unfilteredLinksReq = page.waitForRequest((r) => {
+      const u = new URL(r.url())
+      return (
+        r.method() === "GET" &&
+        u.pathname === "/api/guardian/idp/links" &&
+        !u.searchParams.has("connectorId")
+      )
+    })
+    await page.clock.fastForward("02:00")
+    await Promise.all([
+      page.waitForResponse(
+        (r) => r.request().method() === "GET" && /\/api\/guardian\/idp\/connectors$/.test(r.url()),
+      ),
+      unfilteredLinksReq,
+      page.evaluate(() => window.dispatchEvent(new Event("visibilitychange"))),
+    ])
+    await expect(linkConnSelect).toHaveValue("")
   })
 })

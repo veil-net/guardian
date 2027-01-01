@@ -269,3 +269,12 @@ test("Identity provider & integrations card shows HTTP 503 with Retry and stays 
   await expect(page.getByText("Identity provider & integrations")).toHaveCount(0)
   expect(idpCalls).toEqual([])
 })
+
+test("Identity provider & integrations card hides Configure IdP for read-only auditor", async ({ page }) => {
+  await asRole(page, "auditor")
+  await page.goto("/manage")
+  const idpCard = card(page, "Identity provider & integrations")
+  await expect(idpCard).toBeVisible()
+  await expect(idpCard.getByRole("link", { name: "Open Integrations" })).toBeVisible()
+  await expect(idpCard.getByRole("link", { name: "Configure IdP" })).toHaveCount(0)
+})

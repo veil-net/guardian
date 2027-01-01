@@ -171,13 +171,11 @@ test("manager sees IdP-managed indicator, node name resolution, and edit warning
 
   await page.route(/\/api\/guardian\/realms\/office\/policies$/, async (route) => {
     const nodesResp = await page.request.get(route.request().url().replace(/\/policies$/, "/nodes"))
-    if (nodesResp.ok()) {
-      const nodes = (await nodesResp.json()) as Array<{ name: string; anchorId: string }>
-      if (nodes[0]) {
-        officeAnchor = nodes[0].anchorId
-        officeNodeName = nodes[0].name
-      }
-    }
+    expect(nodesResp.ok()).toBe(true)
+    const nodes = (await nodesResp.json()) as Array<{ name: string; anchorId: string }>
+    expect(nodes.length).toBeGreaterThan(0)
+    officeAnchor = nodes[0].anchorId
+    officeNodeName = nodes[0].name
     const resp = await route.fetch()
     const policies = (await resp.json()) as Array<Record<string, unknown>>
     const patched = policies.map((p) =>
@@ -219,9 +217,7 @@ test("manager sees IdP-managed indicator, node name resolution, and edit warning
   await expect(page.getByText("contoso-entra")).toHaveCount(0)
   const idpRuleRow = page.getByRole("table").locator("tbody tr").filter({ hasText: "idp-33333333-1" })
   await expect(idpRuleRow.getByText("IdP rule")).toBeVisible()
-  if (officeNodeName) {
-    await expect(idpRuleRow.getByText(officeNodeName, { exact: true })).toBeVisible()
-  }
+  await expect(idpRuleRow.getByText(officeNodeName, { exact: true })).toBeVisible()
   await idpRuleRow.getByRole("button", { name: /^Edit / }).click()
   const editDlg = dialog(page, "Edit access rule")
   await expect(editDlg.getByText(/Manual changes will be overwritten the next time the IdP mapping compiles/i)).toBeVisible()

@@ -23,6 +23,7 @@ import { usePeople } from "@/components/console/protect/owner"
 import { safeClass } from "@/components/console/class-mark"
 import { useCertificates, useCertToolkit, useEndpoints, useProbeAll } from "@/hooks/use-certificates"
 import { useConsole } from "@/hooks/use-console"
+import { useMountedRef } from "@/hooks/use-latest"
 import type { ApiCertificate, ApiEndpoint } from "@/lib/guardian/api-types"
 import { daysLeft } from "@/lib/guardian/format"
 import { ReadError } from "@/components/console/states"
@@ -61,6 +62,7 @@ function EndpointsInner() {
   const certificates = useCertificates({ enabled: g.can.manage, poll: false })
   const people = usePeople()
   const probeAll = useProbeAll()
+  const mounted = useMountedRef()
   const probeAllInFlightRef = React.useRef(false)
   const list = Object.values(endpoints.data ?? {})
   const unavailable =
@@ -71,9 +73,9 @@ function EndpointsInner() {
     probeAllInFlightRef.current = true
     try {
       const done = await probeAll.mutateAsync(undefined)
-      g.flash(`Probed ${done.length} endpoint${done.length === 1 ? "" : "s"}.`)
+      if (mounted.current) g.flash(`Probed ${done.length} endpoint${done.length === 1 ? "" : "s"}.`)
     } catch (e) {
-      g.flash(e instanceof Error ? e.message : String(e))
+      if (mounted.current) g.flash(e instanceof Error ? e.message : String(e))
     } finally {
       probeAllInFlightRef.current = false
     }

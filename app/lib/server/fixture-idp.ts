@@ -48,18 +48,6 @@ export type FixtureMappingRulePlan<R> =
   | { action: "delete" }
   | { action: "update"; rules: R[] }
 
-function isAllIdpOwned(
-  sourceIdpRuleId: string | null,
-  mappingId: string,
-  origRules: readonly { id?: unknown }[],
-): boolean {
-  return (
-    sourceIdpRuleId === mappingId ||
-    (origRules.length > 0 &&
-      origRules.every((r) => typeof r.id === "string" && r.id.startsWith("idp-")))
-  )
-}
-
 /**
  * Shared fixture planner matching api/src/idp/idp.service.ts
  * planMappingRuleMerge / planMappingRuleRemoval (+ Batch 1A-2 guards).
@@ -84,12 +72,6 @@ export function planFixtureMappingRules<R extends { id?: unknown }>(input: {
       return { action: "noop" }
     }
     if (retained.length === 0 && input.defaultDeny) {
-      if (!isAllIdpOwned(input.sourceIdpRuleId, input.mappingId, input.origRules)) {
-        throw input.refusal(
-          409,
-          `Cannot delete mapping: target default-deny ${input.policyLabel} would be left empty.`,
-        )
-      }
       return { action: "delete" }
     }
     if (retained.length === 0 && input.sourceIdpRuleId === input.mappingId) {
@@ -103,12 +85,6 @@ export function planFixtureMappingRules<R extends { id?: unknown }>(input: {
   }
   const merged = [...retained, ...compiled]
   if (merged.length === 0 && input.defaultDeny) {
-    if (!isAllIdpOwned(input.sourceIdpRuleId, input.mappingId, input.origRules)) {
-      throw input.refusal(
-        409,
-        `Cannot compile mapping: target default-deny ${input.policyLabel} would be left empty.`,
-      )
-    }
     return { action: "delete" }
   }
   return { action: "update", rules: merged }

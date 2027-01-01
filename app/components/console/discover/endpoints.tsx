@@ -401,6 +401,7 @@ function EndpointActions({
 }) {
   const g = useConsole()
   const probe = useProbeEndpoint()
+  const mounted = useMountedRef()
   const probeInFlightRef = React.useRef(false)
   const btnSize = touch ? "icon" : "icon-sm"
 
@@ -409,9 +410,9 @@ function EndpointActions({
     probeInFlightRef.current = true
     try {
       const x = await probe.mutateAsync(e.id)
-      g.flash(`${endpointName(x)} probed: ${x.outcome ? PROBE_RESULT[x.outcome] : "no result"}.`)
+      if (mounted.current) g.flash(`${endpointName(x)} probed: ${x.outcome ? PROBE_RESULT[x.outcome] : "no result"}.`)
     } catch (err) {
-      g.flash(err instanceof Error ? err.message : String(err))
+      if (mounted.current) g.flash(err instanceof Error ? err.message : String(err))
     } finally {
       probeInFlightRef.current = false
     }
@@ -469,8 +470,10 @@ function StopWatchingForm({ e, onDone }: { e: ApiEndpoint; onDone: () => void })
     setError("")
     try {
       await unwatch.mutateAsync(e.id)
-      g.flash(`Stopped watching ${endpointName(e)}.`)
-      if (mounted.current) onDone()
+      if (mounted.current) {
+        g.flash(`Stopped watching ${endpointName(e)}.`)
+        onDone()
+      }
     } catch (err) {
       if (mounted.current) setError(err instanceof Error ? err.message : String(err))
     } finally {

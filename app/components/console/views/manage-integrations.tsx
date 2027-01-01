@@ -57,6 +57,7 @@ import {
   Page,
   PageHeader,
   ReasonTooltip,
+  scrollDialog,
   StatusDot,
   tableCell,
   tableHead,
@@ -64,7 +65,7 @@ import {
 } from "@/components/console/primitives"
 import { EmptyState, ReadError, RoleRequired } from "@/components/console/states"
 import { useConsole } from "@/hooks/use-console"
-import { useLatest } from "@/hooks/use-latest"
+import { useLatest, useMountedRef } from "@/hooks/use-latest"
 import {
   idpFilterKey,
   idpKeys,
@@ -97,6 +98,7 @@ import { toneBadge } from "@/lib/guardian/tone"
 
 export function ManageIntegrationsView() {
   const g = useConsole()
+  const mounted = useMountedRef()
   const canRead = g.can.idpRead
   const canWrite = g.can.idpWrite
 
@@ -109,25 +111,44 @@ export function ManageIntegrationsView() {
   const [mapConnectorFilter, setMapConnectorFilter] = React.useState("")
   const [mapRealmFilter, setMapRealmFilter] = React.useState("")
 
-  const linkFilters = React.useMemo(
-    () => ({
-      ...(linkConnectorFilter ? { connectorId: linkConnectorFilter } : {}),
-      ...(linkRealmFilter ? { realmId: linkRealmFilter } : {}),
-    }),
-    [linkConnectorFilter, linkRealmFilter],
-  )
-  const mapFilters = React.useMemo(
-    () => ({
-      ...(mapConnectorFilter ? { connectorId: mapConnectorFilter } : {}),
-      ...(mapRealmFilter ? { realmId: mapRealmFilter } : {}),
-    }),
-    [mapConnectorFilter, mapRealmFilter],
-  )
-
   const status = useIdpStatus(canRead)
   const featureEnabled = status.data?.enabled ?? false
   const canReadEnabled = canRead && featureEnabled
   const connectors = useIdpConnectors(canReadEnabled)
+
+  const activeRealms = React.useMemo(
+    () => g.realms.filter((r) => r.status === "active"),
+    [g.realms],
+  )
+
+  const effectiveLinkConnectorFilter = connectors.data?.some((c) => c.id === linkConnectorFilter)
+    ? linkConnectorFilter
+    : ""
+  const effectiveLinkRealmFilter = activeRealms.some((r) => r.id === linkRealmFilter)
+    ? linkRealmFilter
+    : ""
+  const effectiveMapConnectorFilter = connectors.data?.some((c) => c.id === mapConnectorFilter)
+    ? mapConnectorFilter
+    : ""
+  const effectiveMapRealmFilter = activeRealms.some((r) => r.id === mapRealmFilter)
+    ? mapRealmFilter
+    : ""
+
+  const linkFilters = React.useMemo(
+    () => ({
+      ...(effectiveLinkConnectorFilter ? { connectorId: effectiveLinkConnectorFilter } : {}),
+      ...(effectiveLinkRealmFilter ? { realmId: effectiveLinkRealmFilter } : {}),
+    }),
+    [effectiveLinkConnectorFilter, effectiveLinkRealmFilter],
+  )
+  const mapFilters = React.useMemo(
+    () => ({
+      ...(effectiveMapConnectorFilter ? { connectorId: effectiveMapConnectorFilter } : {}),
+      ...(effectiveMapRealmFilter ? { realmId: effectiveMapRealmFilter } : {}),
+    }),
+    [effectiveMapConnectorFilter, effectiveMapRealmFilter],
+  )
+
   const links = useIdpLinks(canReadEnabled && activeTab === "links", linkFilters)
   const mappings = useIdpMappings(canReadEnabled && activeTab === "mappings", mapFilters)
   const forwarders = useSiemForwarders(canReadEnabled && activeTab === "siem")
@@ -137,10 +158,6 @@ export function ManageIntegrationsView() {
   const refreshMappings = useRefresh([idpFilterKey(idpKeys.mappings, mapFilters)])
   const refreshForwarders = useRefresh([idpKeys.siem])
 
-  const activeRealms = React.useMemo(
-    () => g.realms.filter((r) => r.status === "active"),
-    [g.realms],
-  )
   const [selectedRealmId, setSelectedRealmId] = React.useState<string>("")
   const effectiveRealmId = activeRealms.some((r) => r.id === selectedRealmId)
     ? selectedRealmId
@@ -302,7 +319,7 @@ export function ManageIntegrationsView() {
   const connPager = usePager(filteredConnectors, 20, connNeedle)
 
   const linkNeedle = linkQuery.trim().toLowerCase()
-  const hasLinkFilters = Boolean(linkNeedle || linkConnectorFilter || linkRealmFilter)
+  const hasLinkFilters = Boolean(linkNeedle || effectiveLinkConnectorFilter || effectiveLinkRealmFilter)
   const filteredLinks = (links.data ?? []).filter(
     (l) =>
       !linkNeedle ||
@@ -310,10 +327,10 @@ export function ManageIntegrationsView() {
         .toLowerCase()
         .includes(linkNeedle),
   )
-  const linkPager = usePager(filteredLinks, 20, `${linkNeedle}:${linkConnectorFilter}:${linkRealmFilter}`)
+  const linkPager = usePager(filteredLinks, 20, `${linkNeedle}:${effectiveLinkConnectorFilter}:${effectiveLinkRealmFilter}`)
 
   const mapNeedle = mapQuery.trim().toLowerCase()
-  const hasMapFilters = Boolean(mapNeedle || mapConnectorFilter || mapRealmFilter)
+  const hasMapFilters = Boolean(mapNeedle || effectiveMapConnectorFilter || effectiveMapRealmFilter)
   const filteredMappings = (mappings.data ?? []).filter(
     (m) =>
       !mapNeedle ||
@@ -321,7 +338,7 @@ export function ManageIntegrationsView() {
         .toLowerCase()
         .includes(mapNeedle),
   )
-  const mapPager = usePager(filteredMappings, 20, `${mapNeedle}:${mapConnectorFilter}:${mapRealmFilter}`)
+  const mapPager = usePager(filteredMappings, 20, `${mapNeedle}:${effectiveMapConnectorFilter}:${effectiveMapRealmFilter}`)
 
   const siemNeedle = siemQuery.trim().toLowerCase()
   const filteredForwarders = (forwarders.data ?? []).filter(
@@ -356,8 +373,6 @@ export function ManageIntegrationsView() {
     setConnSecret("")
     setConnWebhookSecret("")
     setConnScimToken("")
-    mut.createConnector.reset()
-    mut.updateConnector.reset()
   }
 
   function closeConnectorDialog() {
@@ -443,8 +458,6 @@ export function ManageIntegrationsView() {
 
   function clearForwarderSecrets() {
     setSiemToken("")
-    mut.createForwarder.reset()
-    mut.updateForwarder.reset()
   }
 
   function closeForwarderDialog() {
@@ -543,6 +556,7 @@ export function ManageIntegrationsView() {
             syncIntervalMinutes: interval,
           },
         })
+        if (!mounted.current) return
         if (connectorOpenSeqRef.current === submitSeq && editingConnectorIdRef.current === targetId) {
           closeConnectorDialog()
         }
@@ -566,13 +580,14 @@ export function ManageIntegrationsView() {
           autoRotateKeysOnRevoke: connAutoRotate,
           syncIntervalMinutes: interval,
         })
+        if (!mounted.current) return
         if (connectorOpenSeqRef.current === submitSeq && editingConnectorIdRef.current === null) {
           closeConnectorDialog()
         }
         g.flash("IdP connector added.")
       }
     } catch (err) {
-      if (connectorOpenSeqRef.current === submitSeq && editingConnectorIdRef.current === targetId) {
+      if (mounted.current && connectorOpenSeqRef.current === submitSeq && editingConnectorIdRef.current === targetId) {
         setFormError(
           errMsg(
             err,
@@ -618,6 +633,7 @@ export function ManageIntegrationsView() {
         postureState: linkPosture,
         userDisabled: linkUserDisabled,
       })
+      if (!mounted.current) return
       if (editingLinkIdRef.current === targetId) {
         setLinkOpen(false)
         setEditingLink(null)
@@ -629,7 +645,7 @@ export function ManageIntegrationsView() {
       }
       g.flash(targetId ? "Identity link updated." : "Identity link saved.")
     } catch (err) {
-      if (editingLinkIdRef.current === targetId) {
+      if (mounted.current && editingLinkIdRef.current === targetId) {
         setFormError(errMsg(err, "Failed to save identity link."))
       }
     } finally {
@@ -673,13 +689,16 @@ export function ManageIntegrationsView() {
           workloadDefaultRole: rsRole,
         },
       })
+      if (!mounted.current) return
       setRsDraftState((cur) => (cur?.realmId === targetRealmId ? null : cur))
       g.flash("Realm integration settings updated.")
     } catch (err) {
-      setRealmError({
-        realmId: targetRealmId,
-        message: errMsg(err, "Failed to save realm settings."),
-      })
+      if (mounted.current) {
+        setRealmError({
+          realmId: targetRealmId,
+          message: errMsg(err, "Failed to save realm settings."),
+        })
+      }
     } finally {
       saveRealmSettingsInFlightRef.current = false
     }
@@ -717,6 +736,7 @@ export function ManageIntegrationsView() {
             eventTypes: [...siemEventTypes],
           },
         })
+        if (!mounted.current) return
         if (forwarderOpenSeqRef.current === submitSeq && editingForwarderIdRef.current === targetId) {
           closeForwarderDialog()
         }
@@ -731,13 +751,14 @@ export function ManageIntegrationsView() {
           enrichIdentity: siemEnrich,
           eventTypes: [...siemEventTypes],
         })
+        if (!mounted.current) return
         if (forwarderOpenSeqRef.current === submitSeq && editingForwarderIdRef.current === null) {
           closeForwarderDialog()
         }
         g.flash("SIEM forwarder added.")
       }
     } catch (err) {
-      if (forwarderOpenSeqRef.current === submitSeq && editingForwarderIdRef.current === targetId) {
+      if (mounted.current && forwarderOpenSeqRef.current === submitSeq && editingForwarderIdRef.current === targetId) {
         setFormError(
           errMsg(
             err,
@@ -801,21 +822,26 @@ export function ManageIntegrationsView() {
     try {
       if (target.kind === "connector") {
         await mut.deleteConnector.mutateAsync(target.id)
+        if (!mounted.current) return
         g.flash(`Deleted ${target.name}.`)
       } else if (target.kind === "link") {
         await mut.deleteLink.mutateAsync(target.id)
+        if (!mounted.current) return
         g.flash("Identity link removed.")
       } else if (target.kind === "mapping") {
         await mut.deleteMapping.mutateAsync(target.id)
+        if (!mounted.current) return
         g.flash("Mapping deleted.")
       } else {
         await mut.deleteForwarder.mutateAsync(target.id)
+        if (!mounted.current) return
         g.flash(`Deleted ${target.name}.`)
       }
       setPendingDelete((cur) =>
         cur?.kind === target.kind && cur.id === target.id ? null : cur,
       )
     } catch (err) {
+      if (!mounted.current) return
       const msg = errMsg(err, "Delete failed.")
       const cur = pendingDeleteRef.current
       if (cur?.kind === target.kind && cur.id === target.id) {
@@ -880,19 +906,23 @@ export function ManageIntegrationsView() {
             onClick={() => {
               if (!c.enabled || mut.syncConnector.isPending || syncInFlightRef.current) return
               syncInFlightRef.current = true
-              void mut.syncConnector
-                .mutateAsync(c.id)
-                .then((r) =>
-                  g.flash(
-                    r.error
-                      ? `Sync failed: ${r.error}`
-                      : `Synced ${r.updatedLinks} identity link(s).`,
-                  ),
-                )
-                .catch((err) => g.flash(errMsg(err, "Sync failed.")))
-                .finally(() => {
+              mut.syncConnector.mutate(c.id, {
+                onSuccess: (r) => {
+                  if (mounted.current) {
+                    g.flash(
+                      r.error
+                        ? `Sync failed: ${r.error}`
+                        : `Synced ${r.updatedLinks} identity link(s).`,
+                    )
+                  }
+                },
+                onError: (err) => {
+                  if (mounted.current) g.flash(errMsg(err, "Sync failed."))
+                },
+                onSettled: () => {
                   syncInFlightRef.current = false
-                })
+                },
+              })
             }}
           >
             <RefreshCwIcon data-icon="inline-start" className="size-3.5" /> Sync
@@ -974,13 +1004,20 @@ export function ManageIntegrationsView() {
             onClick={() => {
               if (!m.enabled || mut.compileMapping.isPending || compileInFlightRef.current) return
               compileInFlightRef.current = true
-              void mut.compileMapping
-                .mutateAsync({ id: m.id, dryRun: false })
-                .then((res) => g.flash(`Compiled ${res.ruleCount} AnchorID rule(s).`))
-                .catch((err) => g.flash(errMsg(err, "Compile failed.")))
-                .finally(() => {
-                  compileInFlightRef.current = false
-                })
+              mut.compileMapping.mutate(
+                { id: m.id, dryRun: false },
+                {
+                  onSuccess: (res) => {
+                    if (mounted.current) g.flash(`Compiled ${res.ruleCount} AnchorID rule(s).`)
+                  },
+                  onError: (err) => {
+                    if (mounted.current) g.flash(errMsg(err, "Compile failed."))
+                  },
+                  onSettled: () => {
+                    compileInFlightRef.current = false
+                  },
+                },
+              )
             }}
           >
             <PlayIcon data-icon="inline-start" className="size-3.5" /> Compile
@@ -1012,15 +1049,19 @@ export function ManageIntegrationsView() {
             onClick={() => {
               if (!f.enabled || mut.exportForwarder.isPending || exportInFlightRef.current) return
               exportInFlightRef.current = true
-              void mut.exportForwarder
-                .mutateAsync(f.id)
-                .then((r) =>
-                  g.flash(r.error ? `Export failed: ${r.error}` : `Exported ${r.sent} event(s).`),
-                )
-                .catch((err) => g.flash(errMsg(err, "Export failed.")))
-                .finally(() => {
+              mut.exportForwarder.mutate(f.id, {
+                onSuccess: (r) => {
+                  if (mounted.current) {
+                    g.flash(r.error ? `Export failed: ${r.error}` : `Exported ${r.sent} event(s).`)
+                  }
+                },
+                onError: (err) => {
+                  if (mounted.current) g.flash(errMsg(err, "Export failed."))
+                },
+                onSettled: () => {
                   exportInFlightRef.current = false
-                })
+                },
+              })
             }}
           >
             <SendIcon data-icon="inline-start" className="size-3.5" /> Export now
@@ -1091,11 +1132,11 @@ export function ManageIntegrationsView() {
             aria-label="Integrations sections"
             className="max-w-full justify-start gap-1 overflow-x-auto group-data-horizontal/tabs:h-auto"
           >
-            <TabsTrigger value="connectors" className="h-8 flex-none px-2.5 after:hidden">Connectors</TabsTrigger>
-            <TabsTrigger value="links" className="h-8 flex-none px-2.5 after:hidden">Identity links</TabsTrigger>
-            <TabsTrigger value="mappings" className="h-8 flex-none px-2.5 after:hidden">Policy mappings</TabsTrigger>
-            <TabsTrigger value="realm" className="h-8 flex-none px-2.5 after:hidden">Realm &amp; workload</TabsTrigger>
-            <TabsTrigger value="siem" className="h-8 flex-none px-2.5 after:hidden">SIEM forwarders</TabsTrigger>
+            <TabsTrigger value="connectors" className="h-8 flex-none px-2.5 after:hidden max-md:h-11">Connectors</TabsTrigger>
+            <TabsTrigger value="links" className="h-8 flex-none px-2.5 after:hidden max-md:h-11">Identity links</TabsTrigger>
+            <TabsTrigger value="mappings" className="h-8 flex-none px-2.5 after:hidden max-md:h-11">Policy mappings</TabsTrigger>
+            <TabsTrigger value="realm" className="h-8 flex-none px-2.5 after:hidden max-md:h-11">Realm &amp; workload</TabsTrigger>
+            <TabsTrigger value="siem" className="h-8 flex-none px-2.5 after:hidden max-md:h-11">SIEM forwarders</TabsTrigger>
           </TabsList>
 
           {/* --- Connectors --- */}
@@ -1105,7 +1146,7 @@ export function ManageIntegrationsView() {
                 Connect Microsoft Entra ID / Intune / PIM or generic OIDC / SCIM 2.0 providers. Secrets are sealed with AES-256-GCM at rest and never returned.
               </p>
               {writable ? (
-                <Button size="sm" onClick={openCreateConnector}>
+                <Button size="sm" className="max-md:h-11" onClick={openCreateConnector}>
                   <PlusIcon data-icon="inline-start" /> Add connector
                 </Button>
               ) : null}
@@ -1237,6 +1278,7 @@ export function ManageIntegrationsView() {
                 >
                   <Button
                     size="sm"
+                    className="max-md:h-11"
                     disabled={connectors.isPending || Boolean(connectors.error) || (connectors.data?.length ?? 0) === 0}
                     onClick={openCreateLink}
                   >
@@ -1269,7 +1311,7 @@ export function ManageIntegrationsView() {
                 >
                   <NativeSelect
                     aria-label="Filter links by connector"
-                    value={linkConnectorFilter}
+                    value={effectiveLinkConnectorFilter}
                     onChange={(e) => setLinkConnectorFilter(e.target.value)}
                   >
                     <NativeSelectOption value="">All connectors</NativeSelectOption>
@@ -1281,7 +1323,7 @@ export function ManageIntegrationsView() {
                   </NativeSelect>
                   <NativeSelect
                     aria-label="Filter links by realm"
-                    value={linkRealmFilter}
+                    value={effectiveLinkRealmFilter}
                     onChange={(e) => setLinkRealmFilter(e.target.value)}
                   >
                     <NativeSelectOption value="">All realms</NativeSelectOption>
@@ -1432,6 +1474,7 @@ export function ManageIntegrationsView() {
                 >
                   <Button
                     size="sm"
+                    className="max-md:h-11"
                     disabled={connectors.isPending || Boolean(connectors.error) || (connectors.data?.length ?? 0) === 0}
                     onClick={() => {
                       setEditingMapping(null)
@@ -1467,7 +1510,7 @@ export function ManageIntegrationsView() {
                 >
                   <NativeSelect
                     aria-label="Filter mappings by connector"
-                    value={mapConnectorFilter}
+                    value={effectiveMapConnectorFilter}
                     onChange={(e) => setMapConnectorFilter(e.target.value)}
                   >
                     <NativeSelectOption value="">All connectors</NativeSelectOption>
@@ -1479,7 +1522,7 @@ export function ManageIntegrationsView() {
                   </NativeSelect>
                   <NativeSelect
                     aria-label="Filter mappings by realm"
-                    value={mapRealmFilter}
+                    value={effectiveMapRealmFilter}
                     onChange={(e) => setMapRealmFilter(e.target.value)}
                   >
                     <NativeSelectOption value="">All realms</NativeSelectOption>
@@ -1747,7 +1790,7 @@ export function ManageIntegrationsView() {
                 Forward control and data audit batches to HTTPS webhooks, Microsoft Sentinel, or Splunk HEC with optional UPN &amp; PIM ticket enrichment.
               </p>
               {writable ? (
-                <Button size="sm" onClick={openCreateForwarder}>
+                <Button size="sm" className="max-md:h-11" onClick={openCreateForwarder}>
                   <PlusIcon data-icon="inline-start" /> Add forwarder
                 </Button>
               ) : null}
@@ -1857,16 +1900,17 @@ export function ManageIntegrationsView() {
           }
         }}
       >
-        <DialogContent className="max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-lg">
-          <DialogHeader>
-            <DialogTitle>{editingConnector ? "Edit IdP connector" : "Add IdP connector"}</DialogTitle>
-            <DialogDescription>
+        <DialogContent className={cn(scrollDialog, "sm:max-w-lg")}>
+          <form onSubmit={handleSaveConnector} className="contents">
+          <DialogHeader className="min-w-0 shrink-0 px-4 pt-4 pr-10">
+            <DialogTitle className="min-w-0 wrap-anywhere">{editingConnector ? "Edit IdP connector" : "Add IdP connector"}</DialogTitle>
+            <DialogDescription className="min-w-0 wrap-anywhere">
               {editingConnector
                 ? "Update connector settings. Leave secret fields blank to keep existing sealed values."
                 : "Configure an external Entra ID, OIDC, or SCIM 2.0 connector. Only public HTTPS URLs are accepted."}
             </DialogDescription>
           </DialogHeader>
-          <form onSubmit={handleSaveConnector} className="space-y-3">
+          <div className="min-h-0 flex-1 space-y-3 overflow-y-auto px-4 py-3">
             {formError ? <ProblemText>{formError}</ProblemText> : null}
             <Field>
               <FieldLabel htmlFor="conn-name">Name</FieldLabel>
@@ -1984,7 +2028,8 @@ export function ManageIntegrationsView() {
                 Key rotation alert
               </label>
             </div>
-            <DialogFooter>
+          </div>
+            <DialogFooter className="mx-0 mb-0 shrink-0">
               <Button
                 type="button"
                 variant="outline"
@@ -2024,12 +2069,13 @@ export function ManageIntegrationsView() {
           }
         }}
       >
-        <DialogContent className="max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-lg">
-          <DialogHeader>
-            <DialogTitle>{editingLink ? "Edit identity link" : "Link node identity"}</DialogTitle>
-            <DialogDescription>Associate an overlay node with an external IdP user, device, and group set. Stored strictly in Postgres.</DialogDescription>
+        <DialogContent className={cn(scrollDialog, "sm:max-w-lg")}>
+          <form onSubmit={handleSaveLink} className="contents">
+          <DialogHeader className="min-w-0 shrink-0 px-4 pt-4 pr-10">
+            <DialogTitle className="min-w-0 wrap-anywhere">{editingLink ? "Edit identity link" : "Link node identity"}</DialogTitle>
+            <DialogDescription className="min-w-0 wrap-anywhere">Associate an overlay node with an external IdP user, device, and group set. Stored strictly in Postgres.</DialogDescription>
           </DialogHeader>
-          <form onSubmit={handleSaveLink} className="space-y-3">
+          <div className="min-h-0 flex-1 space-y-3 overflow-y-auto px-4 py-3">
             {formError ? <ProblemText>{formError}</ProblemText> : null}
             <div className="grid gap-3 sm:grid-cols-2">
               <Field>
@@ -2087,7 +2133,8 @@ export function ManageIntegrationsView() {
               <Checkbox checked={linkUserDisabled} onCheckedChange={(v) => setLinkUserDisabled(v === true)} />
               User disabled in IdP
             </label>
-            <DialogFooter>
+          </div>
+            <DialogFooter className="mx-0 mb-0 shrink-0">
               <Button
                 type="button"
                 variant="outline"
@@ -2171,16 +2218,17 @@ export function ManageIntegrationsView() {
           }
         }}
       >
-        <DialogContent className="max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-lg">
-          <DialogHeader>
-            <DialogTitle>{editingForwarder ? "Edit SIEM forwarder" : "Add SIEM forwarder"}</DialogTitle>
-            <DialogDescription>
+        <DialogContent className={cn(scrollDialog, "sm:max-w-lg")}>
+          <form onSubmit={handleSaveForwarder} className="contents">
+          <DialogHeader className="min-w-0 shrink-0 px-4 pt-4 pr-10">
+            <DialogTitle className="min-w-0 wrap-anywhere">{editingForwarder ? "Edit SIEM forwarder" : "Add SIEM forwarder"}</DialogTitle>
+            <DialogDescription className="min-w-0 wrap-anywhere">
               {editingForwarder
                 ? "Update forwarder settings. Leave auth token blank to keep the existing sealed token."
                 : "Export control and data audit events over HTTPS with optional identity enrichment."}
             </DialogDescription>
           </DialogHeader>
-          <form onSubmit={handleSaveForwarder} className="space-y-3">
+          <div className="min-h-0 flex-1 space-y-3 overflow-y-auto px-4 py-3">
             {formError ? <ProblemText>{formError}</ProblemText> : null}
             <div className="grid gap-3 sm:grid-cols-2">
               <Field>
@@ -2257,7 +2305,8 @@ export function ManageIntegrationsView() {
                 Enrich with UPN, device posture, and PIM ticket ID before egress
               </label>
             </div>
-            <DialogFooter>
+          </div>
+            <DialogFooter className="mx-0 mb-0 shrink-0">
               <Button
                 type="button"
                 variant="outline"

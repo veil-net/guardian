@@ -25,6 +25,7 @@ import {
 } from "@/components/console/primitives"
 import { useConsole } from "@/hooks/use-console"
 import { confluxDownloadHref, useCheckConflux, useConflux } from "@/hooks/use-conflux"
+import { useMountedRef } from "@/hooks/use-latest"
 import type { ApiConflux, ApiConfluxBuild } from "@/lib/guardian/api-types"
 import { ago, fdate, ftime, short } from "@/lib/guardian/format"
 import { bytes } from "@/lib/guardian/metric-format"
@@ -61,14 +62,22 @@ export function ConfluxPanel() {
   const g = useConsole()
   const q = useConflux()
   const check = useCheckConflux()
+  const mounted = useMountedRef()
+  const checkInFlightRef = React.useRef(false)
   const c = q.data
 
   const checkNow = async () => {
+    if (check.isPending || checkInFlightRef.current) return
+    checkInFlightRef.current = true
     try {
       const done = await check.mutateAsync()
-      g.flash(done.changed ? "A newer conflux release is now served." : "Up to date: this is the latest conflux release on the channel.")
+      if (mounted.current) {
+        g.flash(done.changed ? "A newer conflux release is now served." : "Up to date: this is the latest conflux release on the channel.")
+      }
     } catch (e) {
-      g.flash(e instanceof Error ? e.message : String(e))
+      if (mounted.current) g.flash(e instanceof Error ? e.message : String(e))
+    } finally {
+      checkInFlightRef.current = false
     }
   }
   const offCheck = c && !c.status.updates

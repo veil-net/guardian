@@ -1,4 +1,4 @@
-import { asRole, dialog, expect, isMobile, settle, test } from "./fixtures"
+import { asRole, dialog, expect, isMobile, openPage, settle, test, toast } from "./fixtures"
 
 test.describe("service accounts", () => {
   test("lists service accounts, creates one via the 4-step wizard, edits, disables, rotates secret, and revokes it", async ({
@@ -510,5 +510,78 @@ test.describe("unified resource scoping", () => {
     const shown = dialog(page, "Scoped account created")
     await expect(shown).toBeVisible()
     expect(provisionPosts).toBe(1)
+  })
+
+  test("Round 12: unmount suppresses post-await toast on MemberAccessEdit.save and AddExistingMemberForm.submit", async ({
+    page,
+  }) => {
+    let patchCount = 0
+    let releasePatch!: () => void
+    const patchGate = new Promise<void>((resolve) => {
+      releasePatch = resolve
+    })
+    let addPosts = 0
+    let releaseAdd!: () => void
+    const addGate = new Promise<void>((resolve) => {
+      releaseAdd = resolve
+    })
+
+    await page.route("**/api/guardian/realms/lab/members/*", async (route) => {
+      if (route.request().method() === "PATCH") {
+        patchCount += 1
+        await patchGate
+      }
+      return route.continue()
+    })
+    await page.route("**/api/guardian/realms/lab/members", async (route) => {
+      if (route.request().method() === "POST") {
+        addPosts += 1
+        await addGate
+      }
+      return route.continue()
+    })
+
+    // 1. MemberAccessEdit.save unmount suppression
+    await page.goto("/network/realms/lab")
+    const membersList = page.getByRole("list", { name: "Members of lab" })
+    await expect(membersList.getByText("t.chen")).toBeVisible()
+    const chenRow = membersList.getByRole("listitem").filter({ hasText: "t.chen" })
+    await chenRow.getByRole("button", { name: "Edit access for t.chen" }).click()
+    const editForm = chenRow.getByRole("form", { name: "Edit access for t.chen" })
+    await editForm.getByLabel("Access for t.chen").selectOption("viewer")
+    const patchRespPromise = page.waitForResponse(
+      (r) => r.request().method() === "PATCH" && /\/api\/guardian\/realms\/lab\/members\//.test(r.url()),
+    )
+    await editForm.getByRole("button", { name: "Save" }).click()
+    await expect.poll(() => patchCount).toBe(1)
+    await openPage(page, "Manage")
+    await expect(page.getByRole("heading", { level: 1, name: "Manage" })).toBeVisible()
+    releasePatch()
+    const patchResp = await patchRespPromise
+    await patchResp.finished()
+    await page.evaluate(() => new Promise<void>((r) => setTimeout(() => requestAnimationFrame(() => setTimeout(r, 0)), 0)))
+    await expect(toast(page, /t\.chen is now a viewer in lab/)).toHaveCount(0)
+
+    // 2. AddExistingMemberForm.submit unmount suppression
+    await openPage(page, "Network", "Realms")
+    await expect(page.getByRole("heading", { level: 1, name: "Realms" })).toBeVisible()
+    await page.getByRole("link", { name: /^lab\b/ }).first().click()
+    await expect(page.getByRole("heading", { level: 1, name: "lab" })).toBeVisible()
+    await page.getByRole("button", { name: "Add member" }).click()
+    const addDlg = dialog(page, "Add member to lab")
+    await expect(addDlg).toBeVisible()
+    await addDlg.getByLabel("Account").waitFor({ state: "visible" })
+    const addRespPromise = page.waitForResponse(
+      (r) => r.request().method() === "POST" && /\/api\/guardian\/realms\/lab\/members$/.test(new URL(r.url()).pathname),
+    )
+    await addDlg.getByRole("button", { name: "Add member" }).click()
+    await expect.poll(() => addPosts).toBe(1)
+    await page.keyboard.press("Escape")
+    await expect(addDlg).toBeHidden()
+    releaseAdd()
+    const addResp = await addRespPromise
+    await addResp.finished()
+    await page.evaluate(() => new Promise<void>((r) => setTimeout(() => requestAnimationFrame(() => setTimeout(r, 0)), 0)))
+    await expect(toast(page, /Added .* to lab\./)).toHaveCount(0)
   })
 })

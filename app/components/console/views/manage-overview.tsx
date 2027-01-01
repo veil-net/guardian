@@ -142,9 +142,11 @@ function IdpSummaryCard() {
               </p>
             </div>
           </div>
-          <Link href="/manage/integrations" className={cn(linkText, "shrink-0 text-xs font-medium")}>
-            Configure IdP
-          </Link>
+          {g.can.idpWrite && (
+            <Link href="/manage/integrations" className={cn(linkText, "shrink-0 text-xs font-medium")}>
+              Configure IdP
+            </Link>
+          )}
         </div>
 
         {status.isPending ? (

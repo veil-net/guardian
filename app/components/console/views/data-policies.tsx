@@ -540,7 +540,7 @@ function DataPolicies() {
             meta="Includes realm-wide suspect freezes and whole-bucket WORM locks."
           />
 
-          <IdpPolicyMappingsPanel realmId={realmId} targetKind="data-acl" />
+          <IdpPolicyMappingsPanel key={realmId} realmId={realmId} targetKind="data-acl" />
         </div>
       )}
 

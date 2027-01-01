@@ -194,6 +194,7 @@ function MemberAccessEdit({
   const { editing, pencil, open, close } = useEditing()
   const [access, setAccess] = React.useState<"viewer" | "operator">(member.access)
   const [error, setError] = React.useState("")
+  const mounted = useMountedRef()
   const saveInFlightRef = React.useRef(false)
 
   async function save() {
@@ -203,10 +204,11 @@ function MemberAccessEdit({
     setError("")
     try {
       await update.mutateAsync({ subject: member.subject, access })
+      if (!mounted.current) return
       close()
       g.flash(`${member.username} is now ${access === "operator" ? "an operator" : "a viewer"} in ${realm.name}.`)
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err))
+      if (mounted.current) setError(err instanceof Error ? err.message : String(err))
     } finally {
       saveInFlightRef.current = false
     }
@@ -401,8 +403,10 @@ function AddExistingMemberForm({
     setError("")
     try {
       const added = await add.mutateAsync({ subject: chosen, access })
-      if (mounted.current) onClose()
-      g.flash(`Added ${added.username} to ${realm.name}.`)
+      if (mounted.current) {
+        onClose()
+        g.flash(`Added ${added.username} to ${realm.name}.`)
+      }
     } catch (err) {
       if (mounted.current) setError(err instanceof Error ? err.message : String(err))
     } finally {
