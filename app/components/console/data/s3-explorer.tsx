@@ -1279,7 +1279,7 @@ export function S3ExplorerPanel({
           key={`${uploadTarget.sessionId}|${uploadTarget.bucket}|${uploadTarget.prefix}`}
           bucket={uploadTarget.bucket}
           prefix={uploadTarget.prefix}
-          residency={residencyOf(uploadTarget.bucket)}
+          residency={uploadTarget.bucket === activeBucket ? residency : residencyOf(uploadTarget.bucket)}
           onSubmit={(input) => startUpload(uploadTarget, input)}
           onClose={() => setUploadTarget(null)}
         />
@@ -1292,7 +1292,7 @@ export function S3ExplorerPanel({
           sessionId={selectedObject.sessionId}
           bucket={selectedObject.bucket}
           objectKey={selectedObject.key}
-          residency={residencyOf(selectedObject.bucket)}
+          residency={selectedObject.bucket === activeBucket ? residency : residencyOf(selectedObject.bucket)}
           canWrite={canWrite}
           onClose={() => setSelectedObject(null)}
           onDelete={(k) => {

@@ -851,7 +851,6 @@ function BucketSheet({
                     action="Delete bucket"
                     reason={deleteReason}
                     onAction={() => {
-                      del.reset()
                       setConfirmDelete(true)
                     }}
                   >

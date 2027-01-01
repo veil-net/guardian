@@ -48,14 +48,9 @@ export type FixtureMappingRulePlan<R> =
   | { action: "delete" }
   | { action: "update"; rules: R[] }
 
-/**
- * Shared fixture planner matching api/src/idp/idp.service.ts
- * planMappingRuleMerge / planMappingRuleRemoval.
- */
-export function planFixtureMappingRules<R extends { id?: unknown }>(input: {
-  mode: "merge" | "remove"
+/** Pure fixture planner for removing a mapping's prefixed rules from an existing policy (mirrors api/src/idp/idp.service.ts). */
+export function planFixtureMappingRuleRemoval<R extends { id?: unknown }>(input: {
   origRules: readonly R[]
-  compiledRules?: readonly R[]
   rulePrefix: string
   defaultDeny: boolean
   sourceIdpRuleId: string | null
@@ -64,24 +59,32 @@ export function planFixtureMappingRules<R extends { id?: unknown }>(input: {
   const retained = input.origRules.filter(
     (r) => typeof r.id !== "string" || !r.id.startsWith(input.rulePrefix),
   )
-  const compiled = input.compiledRules ?? []
-  if (input.mode === "remove") {
-    if (retained.length === input.origRules.length) {
-      return { action: "noop" }
-    }
-    if (retained.length === 0 && input.defaultDeny) {
-      return { action: "delete" }
-    }
-    if (retained.length === 0 && input.sourceIdpRuleId === input.mappingId) {
-      return { action: "delete" }
-    }
-    return { action: "update", rules: retained }
-  }
-
-  if (retained.length === input.origRules.length && compiled.length === 0) {
+  if (retained.length === input.origRules.length) {
     return { action: "noop" }
   }
-  const merged = [...retained, ...compiled]
+  if (retained.length === 0 && input.defaultDeny) {
+    return { action: "delete" }
+  }
+  if (retained.length === 0 && input.sourceIdpRuleId === input.mappingId) {
+    return { action: "delete" }
+  }
+  return { action: "update", rules: retained }
+}
+
+/** Pure fixture planner for merging newly compiled mapping rules into an existing policy (mirrors api/src/idp/idp.service.ts). */
+export function planFixtureMappingRuleMerge<R extends { id?: unknown }>(input: {
+  origRules: readonly R[]
+  compiledRules: readonly R[]
+  rulePrefix: string
+  defaultDeny: boolean
+}): FixtureMappingRulePlan<R> {
+  const retained = input.origRules.filter(
+    (r) => typeof r.id !== "string" || !r.id.startsWith(input.rulePrefix),
+  )
+  if (retained.length === input.origRules.length && input.compiledRules.length === 0) {
+    return { action: "noop" }
+  }
+  const merged = [...retained, ...input.compiledRules]
   if (merged.length === 0 && input.defaultDeny) {
     return { action: "delete" }
   }

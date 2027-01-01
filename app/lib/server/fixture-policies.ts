@@ -23,7 +23,7 @@ import {
   ipInCidr,
   sortRules,
 } from "@/lib/guardian/policies"
-import { planFixtureMappingRules } from "@/lib/server/fixture-idp"
+import { planFixtureMappingRuleMerge, planFixtureMappingRuleRemoval } from "@/lib/server/fixture-idp"
 import { isRecord } from "@/lib/server/fixture-refusal"
 
 const RFC3339_RE =
@@ -1414,14 +1414,11 @@ export function createFixturePolicies(deps: FixturePoliciesDeps) {
           )
         }
         const curRules = Array.isArray(existing.spec.rules) ? (existing.spec.rules as Array<{ id?: unknown }>) : []
-        const plan = planFixtureMappingRules({
-          mode: "merge",
+        const plan = planFixtureMappingRuleMerge({
           origRules: curRules,
           compiledRules,
           rulePrefix,
           defaultDeny: existing.spec.defaultDeny !== false,
-          sourceIdpRuleId: existing.sourceIdpRuleId,
-          mappingId: mapping.id,
         })
         if (plan.action === "noop") {
           if (existing.sourceIdpRuleId === mapping.id) {
@@ -1488,8 +1485,7 @@ export function createFixturePolicies(deps: FixturePoliciesDeps) {
         )
       }
       const curRules = Array.isArray(existing.spec.rules) ? (existing.spec.rules as Array<{ id?: unknown }>) : []
-      const plan = planFixtureMappingRules({
-        mode: "remove",
+      const plan = planFixtureMappingRuleRemoval({
         origRules: curRules,
         rulePrefix,
         defaultDeny: existing.spec.defaultDeny !== false,

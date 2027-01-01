@@ -304,7 +304,7 @@ function DataOverview() {
   const realmLabel = (id: string) => dataRealmLabel(g.realms, g.realmLabel, id)
 
   const d = cluster.data
-  const list = React.useMemo(() => d?.nodes ?? [], [d?.nodes])
+  const list = d?.nodes ?? []
   const freezeRealmIds = realmId === "all" ? g.realms.map((r) => r.id) : [realmId]
   const freezesQuery = useRealmsDataFreezes(freezeRealmIds, g.can.dataRead)
 
@@ -377,7 +377,7 @@ function DataOverview() {
   const scopedFreezes = activeClusterRealmId
     ? freezesQuery.freezes.filter((f) => f.realmId === activeClusterRealmId)
     : freezesQuery.freezes
-  const scopedZones = zoneCountsOf(scopedNodes)
+  const scopedZones = activeCluster ? activeCluster.zones : zoneCountsOf(list)
   const scopedRsProfile = rsProfileForEligibleCount(scopedNodes.length)
 
   const onlineInScope = scopedNodes.filter((n) => n.online === true).length
@@ -767,7 +767,7 @@ function DataOverview() {
               <div className="flex flex-wrap items-baseline gap-x-2 text-xs">
                 <span className="text-lg font-semibold tabular-nums">{list.length}</span>
                 <span className="text-foreground/60">
-                  {plural(clusters.length, "cluster")} · {plural(zoneCountsOf(list).length, "zone")}
+                  {plural(clusters.length, "cluster")} · {plural(activeCluster ? zoneCountsOf(list).length : scopedZones.length, "zone")}
                 </span>
               </div>
               <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-foreground/60">
@@ -1439,7 +1439,6 @@ function NodeS3CredentialsSection({
               variant="destructive"
               onClick={() => {
                 setError("")
-                clear.reset()
                 setMode("clear")
               }}
             >

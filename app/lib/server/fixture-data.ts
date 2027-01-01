@@ -24,7 +24,7 @@ import {
 } from "@/lib/guardian/data"
 import { DAY, FIXTURE_NOW } from "@/lib/guardian/format"
 import type { IdpPolicyMappingView, IdpPolicyProvenance } from "@/lib/guardian/idp"
-import { planFixtureMappingRules } from "@/lib/server/fixture-idp"
+import { planFixtureMappingRuleMerge, planFixtureMappingRuleRemoval } from "@/lib/server/fixture-idp"
 import { fixturePage } from "@/lib/server/fixture-paging"
 import { isRecord } from "@/lib/server/fixture-refusal"
 
@@ -1113,14 +1113,11 @@ export function createFixtureData(deps: {
       (a) => a.realmId === mapping.realmId && a.bucket === mapping.targetKey && a.status === "active"
     )
     if (existing) {
-      const plan = planFixtureMappingRules({
-        mode: "merge",
+      const plan = planFixtureMappingRuleMerge({
         origRules: existing.spec.rules,
         compiledRules,
         rulePrefix,
         defaultDeny: existing.spec.defaultDeny !== false,
-        sourceIdpRuleId: existing.sourceIdpRuleId,
-        mappingId: mapping.id,
       })
       if (plan.action === "noop") {
         if (existing.sourceIdpRuleId === mapping.id) {
@@ -1177,8 +1174,7 @@ export function createFixtureData(deps: {
       (a) => a.realmId === mapping.realmId && a.bucket === mapping.targetKey && a.status === "active"
     )
     if (!existing) return
-    const plan = planFixtureMappingRules({
-      mode: "remove",
+    const plan = planFixtureMappingRuleRemoval({
       origRules: existing.spec.rules,
       rulePrefix,
       defaultDeny: existing.spec.defaultDeny !== false,

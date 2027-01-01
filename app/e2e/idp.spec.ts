@@ -2018,7 +2018,9 @@ test.describe("Manage -> Integrations (PR 5)", () => {
     await expect(panel.getByRole("button", { name: "Refresh policy mappings" })).toBeVisible()
     await expect(panel.getByText(/Showing 1–1 of 1/)).toBeVisible()
 
-    // Open preview -> exactly 1 dryRun=true POST (React Query deduplicates under Strict Mode).
+    // Open preview -> exactly 1 dryRun=true POST in production (React Query aborts
+    // the in-flight dry-run POST on unmount/close via `signal`, so Strict Mode in
+    // dev cancels and re-issues while production sends 1 POST).
     const linksReqPromise = page.waitForRequest((r) => new URL(r.url()).pathname === "/api/guardian/idp/links")
     await panel.getByRole("button", { name: "Preview" }).first().click()
     const previewDlg = dialog(page, "Dry-run compile preview")
@@ -2088,8 +2090,9 @@ test.describe("Manage -> Integrations (PR 5)", () => {
   test("Round 13: preview does not re-POST on visibilitychange/online, tooltips are focusable, and auditor sees View link", async ({
     page,
   }) => {
-    // 1. Admin preview: must not re-POST on visibilitychange/online, and tooltip trigger is focusable.
+    // 1. Admin preview: must not re-POST on visibilitychange or offline->online, and tooltips work via focus/tap.
     await asRole(page, "admin")
+    const fullAnchorId = "anchor0000000000000000000000000000000000000000000001"
     let previewCalls = 0
     await page.route(/\/api\/guardian\/idp\/mappings\/[^/]+\/compile\?dryRun=true$/, async (route) => {
       if (route.request().method() !== "POST") return route.continue()
@@ -2104,7 +2107,7 @@ test.describe("Manage -> Integrations (PR 5)", () => {
           targetKind: "network-rules",
           targetKey: "office",
           ruleCount: 1,
-          matchedAnchorIds: ["anchor0000000000000000000000000000000000000000000001"],
+          matchedAnchorIds: [fullAnchorId],
         },
       })
     })
@@ -2121,11 +2124,28 @@ test.describe("Manage -> Integrations (PR 5)", () => {
     await expect.poll(() => previewCalls).toBe(1)
 
     const anchorTrigger = prevDlg.locator("tbody span[tabindex='0']").first()
-    await expect(anchorTrigger).toBeVisible()
+    if (isMobile(page)) {
+      // On mobile, the desktop tooltip trigger is hidden so there are no duplicate tab stops.
+      await expect(anchorTrigger).toBeHidden()
+      await prevDlg.getByRole("button", { name: "Show full AnchorID" }).first().click()
+      await expect(page.locator("[data-slot=tooltip-content][data-open]")).toContainText(fullAnchorId)
+      await page.keyboard.press("Escape")
+      await expect(prevDlg).toBeVisible()
+    } else {
+      await expect(anchorTrigger).toBeVisible()
+      // Move focus via keyboard so Base UI's :focus-visible tooltip check triggers.
+      await anchorTrigger.focus()
+      await page.keyboard.press("Shift+Tab")
+      await page.keyboard.press("Tab")
+      await expect(anchorTrigger).toBeFocused()
+      await expect(page.locator("[data-slot=tooltip-content][data-open]")).toContainText(fullAnchorId)
+      await anchorTrigger.blur()
+    }
 
-    // Trigger window focus/visibilitychange and online events; preview must stay visible without re-POSTing.
+    // Trigger window focus/visibilitychange and offline->online events; preview must stay visible without re-POSTing.
     await page.evaluate(() => {
       window.dispatchEvent(new Event("visibilitychange"))
+      window.dispatchEvent(new Event("offline"))
       window.dispatchEvent(new Event("online"))
     })
     await page.waitForTimeout(300)
@@ -2133,6 +2153,24 @@ test.describe("Manage -> Integrations (PR 5)", () => {
     await expect(prevDlg).not.toContainText("Should not refetch")
     await expect(prevDlg).toContainText("anchor")
     await prevDlg.getByRole("button", { name: "Close" }).first().click()
+    await expect(prevDlg).toHaveCount(0)
+
+    if (!isMobile(page)) {
+      // PolicyMappingsPanel renders the lastCompiledCount tooltip on /data/policies.
+      await page.goto("/data/policies?realm=g")
+      const policiesPanel = page.getByTestId("idp-policy-mappings-panel")
+      await expect(policiesPanel).toBeVisible()
+      const compiledTrigger = policiesPanel.locator("table tbody span[tabindex='0']").first()
+      await expect(compiledTrigger).toBeVisible()
+      await compiledTrigger.focus()
+      await page.keyboard.press("Shift+Tab")
+      await page.keyboard.press("Tab")
+      await expect(compiledTrigger).toBeFocused()
+      await expect(page.locator("[data-slot=tooltip-content][data-open]")).toContainText(
+        /\b\d{1,2} [A-Z][a-z]{2} \d{2}:\d{2}\b/,
+      )
+      await compiledTrigger.blur()
+    }
 
     // 2. Auditor viewing PolicyMappingsPanel with zero connectors sees "View in Manage → Integrations", not "Configure".
     await asRole(page, "auditor")
@@ -2143,5 +2181,82 @@ test.describe("Manage -> Integrations (PR 5)", () => {
     await expect(page.getByText("No IdP connectors configured yet.")).toBeVisible()
     await expect(page.getByRole("link", { name: "View in Manage → Integrations" })).toBeVisible()
     await expect(page.getByRole("link", { name: "Configure in Manage → Integrations" })).toHaveCount(0)
+  })
+
+  test("Round 14: closing preview aborts in-flight dry-run POST and edit dialog header clears close button at 390px", async ({
+    page,
+  }) => {
+    await asRole(page, "admin")
+    const dryRunPattern = /\/api\/guardian\/idp\/mappings\/[^/]+\/compile\?dryRun=true$/
+    let releasePreview: (() => void) | null = null
+    await page.route(dryRunPattern, async (route) => {
+      if (route.request().method() !== "POST") return route.continue()
+      await new Promise<void>((resolve) => {
+        releasePreview = resolve
+      })
+      try {
+        await route.fulfill({
+          status: 200,
+          json: {
+            mappingId: "33333333-3333-4333-8333-333333333333",
+            targetKind: "network-rules",
+            targetKey: "office",
+            ruleCount: 0,
+            matchedAnchorIds: [],
+          },
+        })
+      } catch {
+        // Expected when the browser aborts the request on dialog close.
+      }
+    })
+
+    await page.goto("/manage/integrations")
+    await page.getByRole("tab", { name: "Policy mappings" }).click()
+    const mapView = isMobile(page)
+      ? page.getByRole("list", { name: "Policy mappings" })
+      : page.getByRole("table")
+    await expect(mapView.getByText("finance-readers")).toBeVisible()
+
+    // 1. Closing IdpCompilePreviewDialog aborts the in-flight dry-run POST.
+    const failedDryRun = page.waitForEvent(
+      "requestfailed",
+      (req) => req.method() === "POST" && dryRunPattern.test(req.url()),
+    )
+    await mapView.getByRole("button", { name: "Preview" }).first().click()
+    const prevDlg = dialog(page, "Dry-run compile preview")
+    await expect(prevDlg).toBeVisible()
+    await expect.poll(() => releasePreview).not.toBeNull()
+    await prevDlg.getByRole("button", { name: "Close" }).first().click()
+    await expect(prevDlg).toHaveCount(0)
+    await failedDryRun
+    releasePreview!()
+    await page.unroute(dryRunPattern)
+
+    // 2. Edit policy mapping dialog title & description must not intersect the close button at 390px.
+    const origViewport = page.viewportSize()
+    await page.setViewportSize({ width: 390, height: 844 })
+    try {
+      const mobileMapView = page.getByRole("list", { name: "Policy mappings" })
+      await expect(mobileMapView.getByText("finance-readers")).toBeVisible()
+      await mobileMapView.getByRole("button", { name: "Edit" }).first().click()
+      const editDlg = dialog(page, "Edit policy mapping")
+      await expect(editDlg).toBeVisible()
+      const closeBox = await editDlg.locator('[data-slot="dialog-close"]').boundingBox()
+      const titleBox = await editDlg.locator('[data-slot="dialog-title"]').boundingBox()
+      const descBox = await editDlg.locator('[data-slot="dialog-description"]').boundingBox()
+      expect(closeBox).not.toBeNull()
+      expect(titleBox).not.toBeNull()
+      expect(descBox).not.toBeNull()
+      const overlaps = (
+        a: NonNullable<typeof closeBox>,
+        b: NonNullable<typeof closeBox>,
+      ) => a.x < b.x + b.width && a.x + a.width > b.x && a.y < b.y + b.height && a.y + a.height > b.y
+      expect(overlaps(titleBox!, closeBox!), "DialogTitle overlaps dialog-close").toBe(false)
+      expect(overlaps(descBox!, closeBox!), "DialogDescription overlaps dialog-close").toBe(false)
+      await editDlg.getByRole("button", { name: "Cancel" }).click()
+      await expect(editDlg).toHaveCount(0)
+    } finally {
+      if (origViewport) await page.setViewportSize(origViewport)
+    }
   })
 })

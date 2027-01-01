@@ -497,7 +497,7 @@ function IdpMappingDialogForm({
 
   return (
     <form onSubmit={handleSubmit} className="contents">
-      <DialogHeader className="min-w-0 shrink-0 px-4 pt-4">
+      <DialogHeader className="min-w-0 shrink-0 px-4 pt-4 pr-10">
         <DialogTitle className="min-w-0 wrap-anywhere">
           {isEditing ? "Edit policy mapping" : "New policy mapping"}
         </DialogTitle>
@@ -867,7 +867,8 @@ function IdpCompilePreviewBody({
   onCompiled?: (result: IdpCompilePreview) => void
   targetHref?: string
 }) {
-  // Use a dry-run query so React Strict Mode deduplicates preview requests automatically.
+  // React Query aborts the in-flight dry-run POST on unmount/close via `signal`,
+  // so Strict Mode in dev cancels and re-issues while production sends 1 POST.
   const previewQuery = useIdpMappingPreview(mapping.id, canWrite)
   const { mutateAsync: runCompile } = useCompileIdpMapping()
   const preview = previewQuery.data ?? null
@@ -1034,20 +1035,23 @@ function IdpCompilePreviewBody({
                       </TableCell>
                       <TableCell className={cn(tableCell, "font-mono text-muted-foreground")}>
                         <span className="inline-flex items-center gap-1">
-                          <Tooltip>
-                            <TooltipTrigger
-                              render={
-                                <span
-                                  tabIndex={0}
-                                  className="cursor-default focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
-                                >
-                                  {short(anchorId)}
-                                </span>
-                              }
-                            />
-                            <TooltipContent className="font-mono">{anchorId}</TooltipContent>
-                          </Tooltip>
-                          <InfoTip label="Show full AnchorID" className="sm:hidden">
+                          <span className="max-sm:hidden">
+                            <Tooltip>
+                              <TooltipTrigger
+                                render={
+                                  <span
+                                    tabIndex={0}
+                                    className="cursor-default focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
+                                  >
+                                    {short(anchorId)}
+                                  </span>
+                                }
+                              />
+                              <TooltipContent className="font-mono">{anchorId}</TooltipContent>
+                            </Tooltip>
+                          </span>
+                          <span className="font-mono text-xs sm:hidden">{short(anchorId)}</span>
+                          <InfoTip label="Show full AnchorID" className="sm:hidden after:-inset-3.5">
                             <span className="font-mono break-all">{anchorId}</span>
                           </InfoTip>
                         </span>
