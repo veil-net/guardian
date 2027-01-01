@@ -867,35 +867,41 @@ export function ManageIntegrationsView() {
         : null
     return (
       <div className="flex flex-wrap items-center gap-2 md:flex-nowrap md:justify-end md:gap-1">
-        <Blocked reason={disabledReason}>
-          <PendingButton
-            size="sm"
-            variant="outline"
-            className="max-md:h-11"
-            pending={syncingThis}
-            pendingLabel="Syncing…"
-            disabled={Boolean(disabledReason)}
-            onClick={() => {
-              if (!c.enabled || mut.syncConnector.isPending || syncInFlightRef.current) return
-              syncInFlightRef.current = true
-              void mut.syncConnector
-                .mutateAsync(c.id)
-                .then((r) =>
-                  g.flash(
-                    r.error
-                      ? `Sync failed: ${r.error}`
-                      : `Synced ${r.updatedLinks} identity link(s).`,
-                  ),
-                )
-                .catch((err) => g.flash(errMsg(err, "Sync failed.")))
-                .finally(() => {
-                  syncInFlightRef.current = false
-                })
-            }}
-          >
-            <RefreshCwIcon data-icon="inline-start" className="size-3.5" /> Sync
-          </PendingButton>
-        </Blocked>
+        <Tooltip disabled={!disabledReason}>
+          <TooltipTrigger
+            render={
+              <PendingButton
+                size="sm"
+                variant="outline"
+                className="max-md:h-11 data-disabled:opacity-50"
+                pending={syncingThis}
+                pendingLabel="Syncing…"
+                disabled={Boolean(disabledReason)}
+                focusableWhenDisabled
+                onClick={() => {
+                  if (!c.enabled || mut.syncConnector.isPending || syncInFlightRef.current) return
+                  syncInFlightRef.current = true
+                  void mut.syncConnector
+                    .mutateAsync(c.id)
+                    .then((r) =>
+                      g.flash(
+                        r.error
+                          ? `Sync failed: ${r.error}`
+                          : `Synced ${r.updatedLinks} identity link(s).`,
+                      ),
+                    )
+                    .catch((err) => g.flash(errMsg(err, "Sync failed.")))
+                    .finally(() => {
+                      syncInFlightRef.current = false
+                    })
+                }}
+              >
+                <RefreshCwIcon data-icon="inline-start" className="size-3.5" /> Sync
+              </PendingButton>
+            }
+          />
+          {disabledReason ? <TooltipContent>{disabledReason}</TooltipContent> : null}
+        </Tooltip>
         <Button
           size="sm"
           variant="outline"
@@ -903,7 +909,7 @@ export function ManageIntegrationsView() {
           aria-label={`Edit connector ${c.name}`}
           onClick={() => openEditConnector(c)}
         >
-          <PencilIcon className="size-3.5" /> Edit
+          <PencilIcon data-icon="inline-start" className="size-3.5" /> Edit
         </Button>
         {renderDeleteButton({ kind: "connector", id: c.id, name: c.name }, `Delete connector ${c.name}`, "Delete connector")}
       </div>
@@ -921,7 +927,7 @@ export function ManageIntegrationsView() {
           aria-label={`Edit link for ${label}`}
           onClick={() => openEditLink(l)}
         >
-          <PencilIcon className="size-3.5" /> Edit
+          <PencilIcon data-icon="inline-start" className="size-3.5" /> Edit
         </Button>
         {renderDeleteButton({ kind: "link", id: l.id, name: label }, `Remove link for ${label}`, "Remove identity link")}
       </div>
@@ -946,7 +952,7 @@ export function ManageIntegrationsView() {
           className="max-md:h-11"
           onClick={() => setPreviewMapping(m)}
         >
-          <EyeIcon className="size-3.5" /> Preview
+          <EyeIcon data-icon="inline-start" className="size-3.5" /> Preview
         </Button>
         <Button
           size="sm"
@@ -958,31 +964,37 @@ export function ManageIntegrationsView() {
             setMappingOpen(true)
           }}
         >
-          <PencilIcon className="size-3.5" /> Edit
+          <PencilIcon data-icon="inline-start" className="size-3.5" /> Edit
         </Button>
-        <Blocked reason={compileDisabledReason}>
-          <PendingButton
-            size="sm"
-            variant="outline"
-            className="max-md:h-11"
-            pending={compilingThis}
-            pendingLabel="Compiling…"
-            disabled={Boolean(compileDisabledReason)}
-            onClick={() => {
-              if (!m.enabled || mut.compileMapping.isPending || compileInFlightRef.current) return
-              compileInFlightRef.current = true
-              void mut.compileMapping
-                .mutateAsync({ id: m.id, dryRun: false })
-                .then((res) => g.flash(`Compiled ${res.ruleCount} AnchorID rule(s).`))
-                .catch((err) => g.flash(errMsg(err, "Compile failed.")))
-                .finally(() => {
-                  compileInFlightRef.current = false
-                })
-            }}
-          >
-            <PlayIcon data-icon="inline-start" className="size-3.5" /> Compile
-          </PendingButton>
-        </Blocked>
+        <Tooltip disabled={!compileDisabledReason}>
+          <TooltipTrigger
+            render={
+              <PendingButton
+                size="sm"
+                variant="outline"
+                className="max-md:h-11 data-disabled:opacity-50"
+                pending={compilingThis}
+                pendingLabel="Compiling…"
+                disabled={Boolean(compileDisabledReason)}
+                focusableWhenDisabled
+                onClick={() => {
+                  if (!m.enabled || mut.compileMapping.isPending || compileInFlightRef.current) return
+                  compileInFlightRef.current = true
+                  void mut.compileMapping
+                    .mutateAsync({ id: m.id, dryRun: false })
+                    .then((res) => g.flash(`Compiled ${res.ruleCount} AnchorID rule(s).`))
+                    .catch((err) => g.flash(errMsg(err, "Compile failed.")))
+                    .finally(() => {
+                      compileInFlightRef.current = false
+                    })
+                }}
+              >
+                <PlayIcon data-icon="inline-start" className="size-3.5" /> Compile
+              </PendingButton>
+            }
+          />
+          {compileDisabledReason ? <TooltipContent>{compileDisabledReason}</TooltipContent> : null}
+        </Tooltip>
         {renderDeleteButton({ kind: "mapping", id: m.id, name: m.groupName }, `Delete mapping ${m.groupName}`, "Delete mapping")}
       </div>
     )
@@ -997,31 +1009,37 @@ export function ManageIntegrationsView() {
         : null
     return (
       <div className="flex flex-wrap items-center gap-2 md:flex-nowrap md:justify-end md:gap-1">
-        <Blocked reason={disabledReason}>
-          <PendingButton
-            size="sm"
-            variant="outline"
-            className="max-md:h-11"
-            pending={exportingThis}
-            pendingLabel="Exporting…"
-            disabled={Boolean(disabledReason)}
-            onClick={() => {
-              if (!f.enabled || mut.exportForwarder.isPending || exportInFlightRef.current) return
-              exportInFlightRef.current = true
-              void mut.exportForwarder
-                .mutateAsync(f.id)
-                .then((r) =>
-                  g.flash(r.error ? `Export failed: ${r.error}` : `Exported ${r.sent} event(s).`),
-                )
-                .catch((err) => g.flash(errMsg(err, "Export failed.")))
-                .finally(() => {
-                  exportInFlightRef.current = false
-                })
-            }}
-          >
-            <SendIcon data-icon="inline-start" className="size-3.5" /> Export now
-          </PendingButton>
-        </Blocked>
+        <Tooltip disabled={!disabledReason}>
+          <TooltipTrigger
+            render={
+              <PendingButton
+                size="sm"
+                variant="outline"
+                className="max-md:h-11 data-disabled:opacity-50"
+                pending={exportingThis}
+                pendingLabel="Exporting…"
+                disabled={Boolean(disabledReason)}
+                focusableWhenDisabled
+                onClick={() => {
+                  if (!f.enabled || mut.exportForwarder.isPending || exportInFlightRef.current) return
+                  exportInFlightRef.current = true
+                  void mut.exportForwarder
+                    .mutateAsync(f.id)
+                    .then((r) =>
+                      g.flash(r.error ? `Export failed: ${r.error}` : `Exported ${r.sent} event(s).`),
+                    )
+                    .catch((err) => g.flash(errMsg(err, "Export failed.")))
+                    .finally(() => {
+                      exportInFlightRef.current = false
+                    })
+                }}
+              >
+                <SendIcon data-icon="inline-start" className="size-3.5" /> Export now
+              </PendingButton>
+            }
+          />
+          {disabledReason ? <TooltipContent>{disabledReason}</TooltipContent> : null}
+        </Tooltip>
         <Button
           size="sm"
           variant="outline"
@@ -1029,7 +1047,7 @@ export function ManageIntegrationsView() {
           aria-label={`Edit forwarder ${f.name}`}
           onClick={() => openEditForwarder(f)}
         >
-          <PencilIcon className="size-3.5" /> Edit
+          <PencilIcon data-icon="inline-start" className="size-3.5" /> Edit
         </Button>
         {renderDeleteButton({ kind: "forwarder", id: f.id, name: f.name }, `Delete forwarder ${f.name}`, "Delete forwarder")}
       </div>
@@ -1102,7 +1120,7 @@ export function ManageIntegrationsView() {
               </p>
               {writable ? (
                 <Button size="sm" onClick={openCreateConnector}>
-                  <PlusIcon className="size-4" /> Add connector
+                  <PlusIcon data-icon="inline-start" /> Add connector
                 </Button>
               ) : null}
             </div>
@@ -1236,7 +1254,7 @@ export function ManageIntegrationsView() {
                     disabled={connectors.isPending || Boolean(connectors.error) || (connectors.data?.length ?? 0) === 0}
                     onClick={openCreateLink}
                   >
-                    <Link2Icon className="size-4" /> Link node
+                    <Link2Icon data-icon="inline-start" /> Link node
                   </Button>
                 </Blocked>
               ) : null}
@@ -1434,7 +1452,7 @@ export function ManageIntegrationsView() {
                       setMappingOpen(true)
                     }}
                   >
-                    <PlusIcon className="size-4" /> New mapping
+                    <PlusIcon data-icon="inline-start" /> New mapping
                   </Button>
                 </Blocked>
               ) : null}
@@ -1744,7 +1762,7 @@ export function ManageIntegrationsView() {
               </p>
               {writable ? (
                 <Button size="sm" onClick={openCreateForwarder}>
-                  <PlusIcon className="size-4" /> Add forwarder
+                  <PlusIcon data-icon="inline-start" /> Add forwarder
                 </Button>
               ) : null}
             </div>
@@ -2135,6 +2153,7 @@ export function ManageIntegrationsView() {
         linksError={previewLinks.error}
         nodes={g.nodes}
         canWrite={writable}
+        parentCompilePending={mut.compileMapping.isPending}
         targetHref={
           previewMapping
             ? previewMapping.targetKind === "network-rules"

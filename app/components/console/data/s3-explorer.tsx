@@ -596,7 +596,9 @@ export function S3ExplorerPanel({
                 <PendingButton
                   size="sm"
                   pending={openPending}
-                  pendingLabel="Reconnect saved key"
+                  pendingLabel="Reconnecting…"
+                  focusableWhenDisabled
+                  className="data-disabled:opacity-50"
                   onClick={() => {
                     setAutoError("")
                     openSavedSession(selectedNode.id)
@@ -1096,6 +1098,8 @@ export function S3ExplorerPanel({
                           size="sm"
                           pending={loadingMore}
                           pendingLabel="Loading…"
+                          focusableWhenDisabled
+                          className="data-disabled:opacity-50"
                           onClick={() => void handleLoadMore()}
                         >
                           Load more
@@ -1138,6 +1142,7 @@ export function S3ExplorerPanel({
           }}
           onCleared={() => {
             openSeqRef.current += 1
+            autoTriedNodeRef.current = selectedNode.id
             abortUpload()
             const prev = sessionRef.current
             if (prev) {

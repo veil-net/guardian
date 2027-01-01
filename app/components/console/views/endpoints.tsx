@@ -5,6 +5,7 @@ import { PlusIcon, RefreshCwIcon, TriangleAlertIcon } from "lucide-react"
 
 import { Button } from "@/components/ui/button"
 import { Spinner } from "@/components/ui/spinner"
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { certificatesHref } from "@/components/console/certificates/certificates-tab"
 import {
   authClass,
@@ -73,25 +74,33 @@ function EndpointsInner() {
   )
   const header = (
     <PageHeader title="TLS endpoints" description="Post-quantum key exchange status of each endpoint this guardian probes.">
-      {g.can.pkiManage && (
-        <Blocked reason={unavailable ?? (list.length === 0 ? "No endpoints are watched yet." : null)}>
-          <Button
-            variant="outline"
-            disabled={probeAll.isPending || list.length === 0 || !!unavailable}
-            focusableWhenDisabled
-            className="data-disabled:opacity-50"
-            onClick={() =>
-              probeAll.mutate(undefined, {
-                onSuccess: (done) => g.flash(`Probed ${done.length} endpoint${done.length === 1 ? "" : "s"}.`),
-                onError: (e) => g.flash(e.message),
-              })
-            }
-          >
-            {probeAll.isPending ? <Spinner data-icon="inline-start" /> : <RefreshCwIcon data-icon="inline-start" />}
-            {probeAll.isPending ? "Probing…" : "Probe all"}
-          </Button>
-        </Blocked>
-      )}
+      {g.can.pkiManage && (() => {
+        const probeAllReason = unavailable ?? (list.length === 0 ? "No endpoints are watched yet." : null)
+        return (
+          <Tooltip disabled={!probeAllReason}>
+            <TooltipTrigger
+              render={
+                <Button
+                  variant="outline"
+                  disabled={probeAll.isPending || list.length === 0 || !!unavailable}
+                  focusableWhenDisabled
+                  className="data-disabled:opacity-50"
+                  onClick={() =>
+                    probeAll.mutate(undefined, {
+                      onSuccess: (done) => g.flash(`Probed ${done.length} endpoint${done.length === 1 ? "" : "s"}.`),
+                      onError: (e) => g.flash(e.message),
+                    })
+                  }
+                >
+                  {probeAll.isPending ? <Spinner data-icon="inline-start" /> : <RefreshCwIcon data-icon="inline-start" />}
+                  {probeAll.isPending ? "Probing…" : "Probe all"}
+                </Button>
+              }
+            />
+            {probeAllReason ? <TooltipContent>{probeAllReason}</TooltipContent> : null}
+          </Tooltip>
+        )
+      })()}
       {watch && <Blocked reason={unavailable}>{watch}</Blocked>}
     </PageHeader>
   )

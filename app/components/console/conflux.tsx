@@ -7,10 +7,10 @@ import { cn } from "cn"
 import { Button, buttonVariants } from "@/components/ui/button"
 import { Card } from "@/components/ui/card"
 import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select"
-import { Spinner } from "@/components/ui/spinner"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 import { CopyButton } from "@/components/console/copy-button"
 import { InfoTip } from "@/components/console/info-tip"
+import { PendingButton } from "@/components/console/pending-button"
 import {
   Blocked,
   Eyebrow,
@@ -95,10 +95,16 @@ export function ConfluxPanel() {
               </Button>
             </Blocked>
           ) : (
-            <Button variant="outline" size="sm" onClick={() => void checkNow()} disabled={check.isPending}>
-              {check.isPending ? <Spinner data-icon="inline-start" /> : <RefreshCwIcon data-icon="inline-start" />}
-              {check.isPending ? "Checking…" : "Check now"}
-            </Button>
+            <PendingButton
+              variant="outline"
+              size="sm"
+              pending={check.isPending}
+              pendingLabel="Checking…"
+              onClick={() => void checkNow()}
+            >
+              <RefreshCwIcon data-icon="inline-start" />
+              Check now
+            </PendingButton>
           ))
         }
       />

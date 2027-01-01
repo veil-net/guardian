@@ -50,7 +50,7 @@ the code is the reference, and this page says when to reach for which.
 | How a whole splits by one thing: who must change, each protocol, each key | `BarList` (a name, a meter named for it, a figure; the name may be a link) | `primitives.tsx` |
 | A record read line by line: a handshake's facts | `FactList ruled` | `primitives.tsx` |
 | A link in running text or a panel header ("All nodes") | `linkText` (`text-sm`; a call site adds its weight or size with `cn`) | `primitives.tsx` |
-| A button the role may use but the state forbids, its reason in a tooltip | `Blocked` (`reason`; always renders its `<span className="inline-flex *:grow outline-none focus-visible:ring-3 focus-visible:ring-ring/50">` wrapper so the child stays mounted and keeps focus across transitions, and stretches to fill the wrapper width) | `primitives.tsx` |
+| A natively disabled button the role may use but the state forbids, its reason in a tooltip | `Blocked` (`reason`; wraps the child in a `<span tabIndex={reason ? 0 : undefined} className="inline-flex *:grow outline-none focus-visible:ring-3 focus-visible:ring-ring/50">` so natively disabled controls stay focusable and stretch to fill the wrapper width). For `focusableWhenDisabled` buttons, render `<Tooltip disabled={!reason}><TooltipTrigger render={<Button ... focusableWhenDisabled />} />{reason ? <TooltipContent>{reason}</TooltipContent> : null}</Tooltip>` directly for a single Tab stop | `primitives.tsx` |
 | A count and its noun ("3 nodes"); a route segment as an id | `plural`, `decodeSegment` | `lib/guardian/format.ts` |
 | What a dialog showed, kept while it closes and forgotten after; one that hands something over once (a key, a credential) | `useLatest` (its `forget` from `onOpenChangeComplete`), `useOnce` (`hold`, `done`, `dialog`) | `hooks/use-latest.ts` |
 | A card's or sheet's facts | `FactGrid` (name over value; `wide` a row, `two` two columns); `FactList` for a narrow column; `FactFlow` in a narrow card, names over values that wrap rather than sit in a fixed grid (`stack` one under another, `mono` per fact) | `primitives.tsx` |
@@ -145,8 +145,9 @@ auditors. Its copy is precise, neutral and the same everywhere:
   or sheet, takes `focusableWhenDisabled` and `className="data-disabled:opacity-50"`.
   A plain `disabled` drops focus to the page, and the next Escape then closes
   the sheet under the dialog too.
-- A disabled button's reason is `Blocked`: a `Tooltip` on a focusable wrapper
-  `span` (`views/realms.tsx`, New sub-realm), never a `title`.
+- A natively disabled button's reason is `Blocked`: a `Tooltip` on a focusable wrapper
+  `span` (`tabIndex={reason ? 0 : undefined}`; `views/realms.tsx`, New sub-realm), never a
+  `title`. A `focusableWhenDisabled` button uses `<Tooltip disabled={!reason}><TooltipTrigger render={<Button ... focusableWhenDisabled />} />{reason ? <TooltipContent>{reason}</TooltipContent> : null}</Tooltip>` directly so keyboard navigation hits a single Tab stop.
 - In a table, a loud per-row action (Disable) shows with its row under a
   pointer or keyboard focus and always on touch: see `rowAction` in
   `views/accounts.tsx`. The pencil is quiet and always shows.

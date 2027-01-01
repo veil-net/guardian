@@ -44,7 +44,6 @@ import { ProblemText } from "@/components/console/form-field"
 import { InfoTip } from "@/components/console/info-tip"
 import { personName } from "@/components/console/protect/vocabulary"
 import {
-  Blocked,
   dataPanel,
   dataPanelBody,
   Meter,
@@ -422,14 +421,10 @@ function EndpointActions({
   )
   return (
     <div className="flex items-center justify-end gap-1">
-      {unavailable ? (
-        <Blocked reason={unavailable}>{probeBtn}</Blocked>
-      ) : (
-        <Tooltip>
-          <TooltipTrigger render={probeBtn} />
-          <TooltipContent>Probe now</TooltipContent>
-        </Tooltip>
-      )}
+      <Tooltip>
+        <TooltipTrigger render={probeBtn} />
+        <TooltipContent>{unavailable ?? "Probe now"}</TooltipContent>
+      </Tooltip>
       <DropdownMenu>
         <Tooltip>
           <TooltipTrigger

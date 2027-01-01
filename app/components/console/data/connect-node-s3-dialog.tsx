@@ -46,6 +46,8 @@ export function ConnectNodeS3Dialog({
   const [problem, setProblem] = React.useState<FieldProblem | null>(null)
   const [error, setError] = React.useState("")
   const mountedRef = React.useRef(true)
+  const openInFlightRef = React.useRef(false)
+  const clearInFlightRef = React.useRef(false)
 
   React.useEffect(() => {
     mountedRef.current = true
@@ -62,6 +64,7 @@ export function ConnectNodeS3Dialog({
 
   function submit(e: React.FormEvent) {
     e.preventDefault()
+    if (open.isPending || openInFlightRef.current) return
     const ak = accessKeyId.trim()
     const sk = secretAccessKey.trim()
     if (!ak) return setProblem({ field: "s3-ak", message: "Access key ID is required." })
@@ -70,6 +73,7 @@ export function ConnectNodeS3Dialog({
     setError("")
     // Clear secret from React state immediately before awaiting network.
     setSecretAccessKey("")
+    openInFlightRef.current = true
     void open
       .mutateAsync({ nodeId: node.id, accessKeyId: ak, secretAccessKey: sk, save })
       .then(
@@ -84,6 +88,9 @@ export function ConnectNodeS3Dialog({
           if (mountedRef.current) setError(err instanceof Error ? err.message : String(err))
         }
       )
+      .finally(() => {
+        openInFlightRef.current = false
+      })
   }
 
   return (
@@ -109,22 +116,28 @@ export function ConnectNodeS3Dialog({
               <Button variant="outline" onClick={() => setConfirmClear(false)}>
                 Back
               </Button>
-              <Button
+              <PendingButton
                 variant="destructive"
-                disabled={clear.isPending}
+                pending={clear.isPending}
+                pendingLabel="Clearing…"
                 focusableWhenDisabled
                 className="data-disabled:opacity-50"
-                onClick={() =>
+                onClick={() => {
+                  if (clear.isPending || clearInFlightRef.current) return
+                  clearInFlightRef.current = true
                   clear.mutate(undefined, {
                     onSuccess: () => {
                       g.flash(`Cleared saved S3 key on ${node.name}`)
                       onCleared()
                     },
+                    onSettled: () => {
+                      clearInFlightRef.current = false
+                    },
                   })
-                }
+                }}
               >
-                {clear.isPending ? "Clearing…" : "Clear saved key"}
-              </Button>
+                Clear saved key
+              </PendingButton>
             </DialogFooter>
           </div>
         ) : (

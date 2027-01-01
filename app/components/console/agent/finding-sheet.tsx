@@ -9,6 +9,7 @@ import { Button } from "@/components/ui/button"
 import { Sheet, SheetContent, SheetDescription, SheetFooter, SheetHeader, SheetTitle } from "@/components/ui/sheet"
 import { Spinner } from "@/components/ui/spinner"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { agentHref, findingRef, parseRef } from "@/components/console/agent/params"
 import {
   ACTION_WORD,
@@ -28,7 +29,6 @@ import { DataPager, usePager } from "@/components/console/data-pager"
 import { FindingCallout } from "@/components/console/finding-callout"
 import { ProblemText } from "@/components/console/form-field"
 import {
-  Blocked,
   linkText,
   Loading,
   SheetSection,
@@ -278,7 +278,12 @@ function SuggestedActions({ id, finding: f }: { id: string; finding: ApiFindingD
                 )}
               </span>
               {!a.done && step && <ActButton step={step} />}
-              {!a.done && g.isManager && (decides ? mark : <Blocked reason={DECIDER}>{mark}</Blocked>)}
+              {!a.done && g.isManager && (decides ? mark : (
+                <Tooltip>
+                  <TooltipTrigger render={mark} />
+                  <TooltipContent>{DECIDER}</TooltipContent>
+                </Tooltip>
+              ))}
             </li>
           )
         })}
@@ -307,7 +312,12 @@ function ActButton({ step }: { step: NonNullable<ReturnType<typeof nodeStep>> })
       {ACTION_WORD[step.kind]}
     </Button>
   )
-  return step.reason ? <Blocked reason={step.reason}>{button}</Blocked> : button
+  return step.reason ? (
+    <Tooltip>
+      <TooltipTrigger render={button} />
+      <TooltipContent>{step.reason}</TooltipContent>
+    </Tooltip>
+  ) : button
 }
 
 const num = (v: unknown) => (typeof v === "number" ? v : 0)
@@ -562,9 +572,10 @@ function Decision({ finding: f }: { finding: ApiFindingDetail }) {
     return decides ? (
       b
     ) : (
-      <Blocked key={status} reason={DECIDER}>
-        {b}
-      </Blocked>
+      <Tooltip key={status}>
+        <TooltipTrigger render={b} />
+        <TooltipContent>{DECIDER}</TooltipContent>
+      </Tooltip>
     )
   }
 

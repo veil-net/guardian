@@ -39,7 +39,6 @@ import { ConsequenceList } from "@/components/console/consequence-list"
 import { ProblemText } from "@/components/console/form-field"
 import { PendingButton } from "@/components/console/pending-button"
 import {
-  Blocked,
   Callout,
   linkText,
   Loading,
@@ -781,6 +780,7 @@ export interface IdpCompilePreviewDialogProps {
   linksError?: Error | null
   nodes?: readonly { id: string; name: string; anchor?: string; anchorId?: string }[]
   canWrite: boolean
+  parentCompilePending?: boolean
   onOpenChange: (open: boolean) => void
   onCompiled?: (result: IdpCompilePreview) => void
   targetHref?: string
@@ -793,6 +793,7 @@ export function IdpCompilePreviewDialog({
   linksError = null,
   nodes = [],
   canWrite,
+  parentCompilePending = false,
   onOpenChange,
   onCompiled,
   targetHref,
@@ -818,6 +819,7 @@ export function IdpCompilePreviewDialog({
             linksError={linksError}
             nodes={nodes}
             canWrite={canWrite}
+            parentCompilePending={parentCompilePending}
             compilingInFlightRef={compilingInFlightRef}
             onCompilingChange={(active) => setCompilingId(active ? mapping.id : null)}
             onClose={() => onOpenChange(false)}
@@ -837,6 +839,7 @@ function IdpCompilePreviewBody({
   linksError,
   nodes,
   canWrite,
+  parentCompilePending,
   compilingInFlightRef,
   onCompilingChange,
   onClose,
@@ -849,6 +852,7 @@ function IdpCompilePreviewBody({
   linksError: Error | null
   nodes: readonly { id: string; name: string; anchor?: string; anchorId?: string }[]
   canWrite: boolean
+  parentCompilePending: boolean
   compilingInFlightRef: React.MutableRefObject<boolean>
   onCompilingChange: (compiling: boolean) => void
   onClose: () => void
@@ -920,7 +924,7 @@ function IdpCompilePreviewBody({
   }, [links, mapping.connectorId])
 
   async function handleCompileNow() {
-    if (!canWrite || !mapping.enabled || compiling || compilingInFlightRef.current) return
+    if (!canWrite || !mapping.enabled || compiling || parentCompilePending || compilingInFlightRef.current) return
     compilingInFlightRef.current = true
     setCompiling(true)
     onCompilingChange(true)
@@ -1090,7 +1094,7 @@ function IdpCompilePreviewBody({
             ? "Mapping is disabled"
             : loadingPreview
               ? "Loading preview…"
-              : compiling
+              : compiling || parentCompilePending
                 ? "Compile already in progress"
                 : null
           return (
@@ -1101,7 +1105,7 @@ function IdpCompilePreviewBody({
                     type="button"
                     pending={compiling}
                     pendingLabel="Compiling…"
-                    disabled={!mapping.enabled || loadingPreview}
+                    disabled={!mapping.enabled || loadingPreview || parentCompilePending}
                     focusableWhenDisabled
                     className="data-disabled:opacity-50"
                     onClick={() => void handleCompileNow()}
@@ -1323,28 +1327,35 @@ export function IdpPolicyMappingsPanel({
                         <PencilIcon data-icon="inline-start" aria-hidden />
                         Edit
                       </Button>
-                      <Blocked
-                        reason={
-                          !m.enabled
-                            ? "Mapping is disabled"
-                            : mut.compileMapping.isPending
-                              ? "Compile already in progress"
-                              : null
-                        }
-                      >
-                        <PendingButton
-                          variant="outline"
-                          size="sm"
-                          className="h-11"
-                          pending={isCompilingThis}
-                          pendingLabel="Compiling…"
-                          disabled={!m.enabled || mut.compileMapping.isPending}
-                          onClick={() => handleCompile(m)}
-                        >
-                          <PlayIcon data-icon="inline-start" aria-hidden />
-                          Compile
-                        </PendingButton>
-                      </Blocked>
+                      {(() => {
+                        const compileReason = !m.enabled
+                          ? "Mapping is disabled"
+                          : mut.compileMapping.isPending
+                            ? "Compile already in progress"
+                            : null
+                        return (
+                          <Tooltip disabled={!compileReason}>
+                            <TooltipTrigger
+                              render={
+                                <PendingButton
+                                  variant="outline"
+                                  size="sm"
+                                  className="h-11 data-disabled:opacity-50"
+                                  pending={isCompilingThis}
+                                  pendingLabel="Compiling…"
+                                  disabled={!m.enabled || mut.compileMapping.isPending}
+                                  focusableWhenDisabled
+                                  onClick={() => handleCompile(m)}
+                                >
+                                  <PlayIcon data-icon="inline-start" aria-hidden />
+                                  Compile
+                                </PendingButton>
+                              }
+                            />
+                            {compileReason ? <TooltipContent>{compileReason}</TooltipContent> : null}
+                          </Tooltip>
+                        )
+                      })()}
                       <Button
                         variant="ghost"
                         size="icon-sm"
@@ -1428,26 +1439,34 @@ export function IdpPolicyMappingsPanel({
                             >
                               Edit
                             </Button>
-                            <Blocked
-                              reason={
-                                !m.enabled
-                                  ? "Mapping is disabled"
-                                  : mut.compileMapping.isPending
-                                    ? "Compile already in progress"
-                                    : null
-                              }
-                            >
-                              <PendingButton
-                                variant="outline"
-                                size="xs"
-                                pending={isCompilingThis}
-                                pendingLabel="Compiling…"
-                                disabled={!m.enabled || mut.compileMapping.isPending}
-                                onClick={() => handleCompile(m)}
-                              >
-                                Compile
-                              </PendingButton>
-                            </Blocked>
+                            {(() => {
+                              const compileReason = !m.enabled
+                                ? "Mapping is disabled"
+                                : mut.compileMapping.isPending
+                                  ? "Compile already in progress"
+                                  : null
+                              return (
+                                <Tooltip disabled={!compileReason}>
+                                  <TooltipTrigger
+                                    render={
+                                      <PendingButton
+                                        variant="outline"
+                                        size="xs"
+                                        className="data-disabled:opacity-50"
+                                        pending={isCompilingThis}
+                                        pendingLabel="Compiling…"
+                                        disabled={!m.enabled || mut.compileMapping.isPending}
+                                        focusableWhenDisabled
+                                        onClick={() => handleCompile(m)}
+                                      >
+                                        Compile
+                                      </PendingButton>
+                                    }
+                                  />
+                                  {compileReason ? <TooltipContent>{compileReason}</TooltipContent> : null}
+                                </Tooltip>
+                              )
+                            })()}
                             <Button
                               variant="ghost"
                               size="icon-xs"
@@ -1502,6 +1521,7 @@ export function IdpPolicyMappingsPanel({
         linksError={links.error}
         nodes={g.nodes}
         canWrite={canWrite}
+        parentCompilePending={mut.compileMapping.isPending}
         onOpenChange={(o) => {
           if (!o) setPreviewing(null)
         }}

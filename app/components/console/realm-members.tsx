@@ -28,7 +28,7 @@ import { FormField, ProblemText, problemOf, type FieldProblem } from "@/componen
 import { InfoTip } from "@/components/console/info-tip"
 import { EditButton, EditForm, useEditing } from "@/components/console/inline-edit"
 import { swap } from "@/components/console/motion"
-import { Blocked, Loading, PanelHeader } from "@/components/console/primitives"
+import { Loading, PanelHeader } from "@/components/console/primitives"
 import { ReadError } from "@/components/console/states"
 import { StepsForm, StepsReview, stepsDialog, useSteps, type Step } from "@/components/console/steps"
 import { useAccounts } from "@/hooks/use-accounts"
@@ -458,17 +458,27 @@ function AddExistingMemberForm({
       </div>
       <DialogFooter className="mx-0 mb-0 border-t px-4 py-3 sm:px-5">
         <DialogClose render={<Button type="button" variant="outline" />}>Cancel</DialogClose>
-        <Blocked reason={eligible.length === 0 ? "No unassigned guardian-manager accounts are available." : null}>
-          <Button
-            type="submit"
-            disabled={add.isPending || eligible.length === 0}
-            focusableWhenDisabled
-            className="data-disabled:opacity-50"
-          >
-            {add.isPending && <Spinner data-icon="inline-start" aria-hidden />}
-            {add.isPending ? "Adding…" : "Add member"}
-          </Button>
-        </Blocked>
+        {(() => {
+          const addReason = eligible.length === 0 ? "No unassigned guardian-manager accounts are available." : null
+          return (
+            <Tooltip disabled={!addReason}>
+              <TooltipTrigger
+                render={
+                  <Button
+                    type="submit"
+                    disabled={add.isPending || eligible.length === 0}
+                    focusableWhenDisabled
+                    className="data-disabled:opacity-50"
+                  >
+                    {add.isPending && <Spinner data-icon="inline-start" aria-hidden />}
+                    {add.isPending ? "Adding…" : "Add member"}
+                  </Button>
+                }
+              />
+              {addReason ? <TooltipContent>{addReason}</TooltipContent> : null}
+            </Tooltip>
+          )
+        })()}
       </DialogFooter>
     </form>
   )

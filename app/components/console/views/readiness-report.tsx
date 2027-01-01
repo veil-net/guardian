@@ -6,13 +6,14 @@ import { useSearchParams } from "next/navigation"
 import { ArrowLeftIcon, PrinterIcon } from "lucide-react"
 
 import { Button, buttonVariants } from "@/components/ui/button"
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { ReportDocument, scopeName, shortId } from "@/components/console/discover/report/document"
 import { PrintStyles, usePrintLight } from "@/components/console/discover/report/print"
 import { NeedsAuditor } from "@/components/console/discover/scope"
 import { RequireCredential } from "@/components/console/first-run"
 import { RequireCapability } from "@/components/console/section-disabled"
 import { ALL_REALMS, discoverHref, POLICY_LABEL, scopeFrom, SOURCE_LABEL, WINDOW_WORDS, type DiscoverScope } from "@/components/console/inventory/vocabulary"
-import { Blocked, Loading, Page, PageHeader } from "@/components/console/primitives"
+import { Loading, Page, PageHeader } from "@/components/console/primitives"
 import { useRealmChoice } from "@/components/console/realm-scope"
 import { EmptyState, ReadError } from "@/components/console/states"
 import { useConsole } from "@/hooks/use-console"
@@ -68,28 +69,37 @@ function ReadinessReport() {
       title="Readiness report"
       description={`${report.data ? scopeName(report.data) : "…"} · ${POLICY_LABEL[scope.policy]} · ${WINDOW_WORDS[scope.window]} · ${network}. Prints best from Chrome or Edge.`}
     >
-      {g.can.discover && (
-        <>
-          <Link href={back} className={buttonVariants({ variant: "outline" })}>
-            <ArrowLeftIcon data-icon="inline-start" />
-            Reports
-          </Link>
-          <Blocked
-            reason={
-              report.isPending
-                ? "Wait for the report to finish loading."
-                : !report.data
-                  ? "The report could not be prepared."
-                  : null
-            }
-          >
-            <Button onClick={() => window.print()} disabled={!report.data} focusableWhenDisabled className="data-disabled:opacity-50">
-              <PrinterIcon data-icon="inline-start" />
-              Print or save as PDF
-            </Button>
-          </Blocked>
-        </>
-      )}
+      {g.can.discover && (() => {
+        const printReason = report.isPending
+          ? "Wait for the report to finish loading."
+          : !report.data
+            ? "The report could not be prepared."
+            : null
+        return (
+          <>
+            <Link href={back} className={buttonVariants({ variant: "outline" })}>
+              <ArrowLeftIcon data-icon="inline-start" />
+              Reports
+            </Link>
+            <Tooltip disabled={!printReason}>
+              <TooltipTrigger
+                render={
+                  <Button
+                    onClick={() => window.print()}
+                    disabled={!report.data}
+                    focusableWhenDisabled
+                    className="data-disabled:opacity-50"
+                  >
+                    <PrinterIcon data-icon="inline-start" />
+                    Print or save as PDF
+                  </Button>
+                }
+              />
+              {printReason ? <TooltipContent>{printReason}</TooltipContent> : null}
+            </Tooltip>
+          </>
+        )
+      })()}
     </PageHeader>
   )
   if (!g.can.discover)

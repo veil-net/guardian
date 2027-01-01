@@ -8,6 +8,7 @@ import { Button } from "@/components/ui/button"
 import { Card } from "@/components/ui/card"
 import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select"
 import { Table, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { downloadCsv } from "@/components/console/csv"
 import { DataPager, usePager } from "@/components/console/data-pager"
 import { DataToolbar, narrowedBy, NoMatch, TableRefresh, TableSearch } from "@/components/console/data-toolbar"
@@ -16,7 +17,6 @@ import { RequireCapability } from "@/components/console/section-disabled"
 import { ALL_REALMS } from "@/components/console/inventory/vocabulary"
 import { NodeListItem } from "@/components/console/node-list"
 import {
-  Blocked,
   dataPanel,
   dataPanelBody,
   Page,
@@ -206,12 +206,29 @@ function Machines() {
           )}
           <div className="ml-auto flex items-center gap-2">
             <TableRefresh refresh={refresh} label="Refresh nodes" className="ml-0" />
-            <Blocked reason={rows.length === 0 ? "No nodes match the current filters." : null}>
-              <Button variant="outline" size="sm" onClick={exportCsv} disabled={rows.length === 0} focusableWhenDisabled className="data-disabled:opacity-50">
-                <DownloadIcon data-icon="inline-start" />
-                Export CSV
-              </Button>
-            </Blocked>
+            {(() => {
+              const exportReason = rows.length === 0 ? "No nodes match the current filters." : null
+              return (
+                <Tooltip disabled={!exportReason}>
+                  <TooltipTrigger
+                    render={
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        onClick={exportCsv}
+                        disabled={rows.length === 0}
+                        focusableWhenDisabled
+                        className="data-disabled:opacity-50"
+                      >
+                        <DownloadIcon data-icon="inline-start" />
+                        Export CSV
+                      </Button>
+                    }
+                  />
+                  {exportReason ? <TooltipContent>{exportReason}</TooltipContent> : null}
+                </Tooltip>
+              )
+            })()}
           </div>
         </DataToolbar>
 

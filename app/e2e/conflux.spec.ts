@@ -37,8 +37,23 @@ test("the Deployment page lists every build, its digest and the release it is", 
 })
 
 test("an admin checks the channel now; nobody else is offered it", async ({ page }) => {
+  let releaseCheck!: () => void
+  const checkGate = new Promise<void>((resolve) => {
+    releaseCheck = resolve
+  })
+  await page.route("**/api/guardian/conflux/check", async (route) => {
+    if (route.request().method() === "POST") {
+      await checkGate
+    }
+    await route.continue()
+  })
   await page.goto("/deployment")
-  await page.locator("#conflux").getByRole("button", { name: "Check now" }).click()
+  const panel = page.locator("#conflux")
+  await panel.getByRole("button", { name: "Check now" }).click()
+  const checkingBtn = panel.getByRole("button", { name: "Checking…", exact: true })
+  await expect(checkingBtn).toBeVisible()
+  await expect(checkingBtn).toBeDisabled()
+  releaseCheck()
   await expect(toast(page, "Up to date: this is the latest conflux release on the channel.")).toBeVisible()
 })
 

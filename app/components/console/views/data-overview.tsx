@@ -1336,6 +1336,8 @@ function NodeS3CredentialsSection({
   const [secretAccessKey, setSecretAccessKey] = React.useState("")
   const [problem, setProblem] = React.useState<FieldProblem | null>(null)
   const [error, setError] = React.useState("")
+  const saveInFlightRef = React.useRef(false)
+  const clearInFlightRef = React.useRef(false)
 
   const clearInputs = () => {
     setAccessKeyId("")
@@ -1352,6 +1354,7 @@ function NodeS3CredentialsSection({
 
   function submitSave(e: React.FormEvent) {
     e.preventDefault()
+    if (save.isPending || saveInFlightRef.current) return
     const ak = accessKeyId.trim()
     const sk = secretAccessKey.trim()
     if (!ak) return setProblem({ field: `node-s3-ak-${node.id}`, message: "Access key ID is required." })
@@ -1360,6 +1363,7 @@ function NodeS3CredentialsSection({
     setError("")
     // Clear secret immediately before dispatching so it is never retained in component state.
     setSecretAccessKey("")
+    saveInFlightRef.current = true
     save.mutate(
       { accessKeyId: ak, secretAccessKey: sk },
       {
@@ -1370,6 +1374,9 @@ function NodeS3CredentialsSection({
         },
         onError: (err) => {
           setError(err instanceof Error ? err.message : String(err))
+        },
+        onSettled: () => {
+          saveInFlightRef.current = false
         },
       }
     )
@@ -1500,24 +1507,30 @@ function NodeS3CredentialsSection({
           />
           {clear.error && <ProblemText>{clear.error.message}</ProblemText>}
           <div className="flex flex-wrap items-center gap-2">
-            <Button
+            <PendingButton
               type="button"
               size="sm"
               variant="destructive"
-              disabled={clear.isPending}
+              pending={clear.isPending}
+              pendingLabel="Clearing…"
               focusableWhenDisabled
               className="data-disabled:opacity-50"
-              onClick={() =>
+              onClick={() => {
+                if (clear.isPending || clearInFlightRef.current) return
+                clearInFlightRef.current = true
                 clear.mutate(undefined, {
                   onSuccess: () => {
                     g.flash(`Cleared saved S3 key on ${node.name}`)
                     setMode("view")
                   },
+                  onSettled: () => {
+                    clearInFlightRef.current = false
+                  },
                 })
-              }
+              }}
             >
-              {clear.isPending ? "Clearing…" : "Confirm clear key"}
-            </Button>
+              Confirm clear key
+            </PendingButton>
             <Button type="button" size="sm" variant="outline" onClick={() => setMode("view")}>
               Cancel
             </Button>

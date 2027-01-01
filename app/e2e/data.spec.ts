@@ -4241,14 +4241,18 @@ test("Round 7: ConnectNodeS3Dialog and StorageNodeSheet retain focus while submi
   const delGate = new Promise<void>((resolve) => {
     releaseDel = resolve
   })
+  let putCount = 0
+  let delCount = 0
   await page.route("**/api/guardian/realms/office/data/nodes/n-ws-ops-01/s3-credentials", async (route) => {
     if (route.request().method() === "PUT") {
+      putCount += 1
       await putGate
       return route.fulfill({
         json: { nodeId: "n-ws-ops-01", dataS3AccessKeyId: "VNROUND7KEY", hasSavedS3Credentials: true },
       })
     }
     if (route.request().method() === "DELETE") {
+      delCount += 1
       await delGate
       return route.fulfill({
         json: { nodeId: "n-ws-ops-01", dataS3AccessKeyId: null, hasSavedS3Credentials: false },
@@ -4264,44 +4268,64 @@ test("Round 7: ConnectNodeS3Dialog and StorageNodeSheet retain focus while submi
   await sheet.getByLabel("Access key ID").fill("VNROUND7KEY")
   await sheet.getByLabel("Secret access key").fill("round7-secret-value")
   const saveKeyBtn = sheet.getByRole("button", { name: "Save sealed key" })
-  await saveKeyBtn.focus()
-  await saveKeyBtn.click()
+  await saveKeyBtn.evaluate((el) => {
+    const b = el as HTMLButtonElement
+    b.focus()
+    b.click()
+    b.click()
+  })
   const savingKeyBtn = sheet.getByRole("button", { name: "Saving…" })
   await expect(savingKeyBtn).toBeDisabled()
   await expect(savingKeyBtn).toBeFocused()
   await expect(savingKeyBtn).toHaveAttribute("aria-disabled", "true")
+  await expect.poll(() => putCount).toBe(1)
   releasePut!()
   await expect(sheet.getByRole("button", { name: "Clear saved key" })).toBeVisible()
+  expect(putCount).toBe(1)
 
   await sheet.getByRole("button", { name: "Clear saved key" }).click()
   const confirmClearBtn = sheet.getByRole("button", { name: "Confirm clear key" })
-  await confirmClearBtn.focus()
-  await confirmClearBtn.click()
+  await confirmClearBtn.evaluate((el) => {
+    const b = el as HTMLButtonElement
+    b.focus()
+    b.click()
+    b.click()
+  })
   const clearingSheetBtn = sheet.getByRole("button", { name: "Clearing…" })
   await expect(clearingSheetBtn).toBeDisabled()
   await expect(clearingSheetBtn).toBeFocused()
   await expect(clearingSheetBtn).toHaveAttribute("aria-disabled", "true")
+  await expect(clearingSheetBtn.locator('[data-slot="spinner"], svg.animate-spin')).toBeVisible()
+  await expect.poll(() => delCount).toBe(1)
   releaseDel!()
   await expect(sheet.getByRole("button", { name: "Replace S3 key" })).toBeVisible()
+  expect(delCount).toBe(1)
   await page.unroute("**/api/guardian/realms/office/data/nodes/n-ws-ops-01/s3-credentials")
 
   // 2. ConnectNodeS3Dialog: Connect and save and Clear saved key stay focused while pending.
+  let openCount = 0
   let releaseOpen: (() => void) | null = null
   const openGate = new Promise<void>((resolve) => {
     releaseOpen = resolve
   })
   await page.route("**/api/guardian/realms/office/data/s3/sessions", async (route) => {
     if (route.request().method() === "POST") {
-      await openGate
+      const body = route.request().postDataJSON() as { nodeId?: string } | null
+      if (body?.nodeId === "n-ws-ops-02") {
+        openCount += 1
+        await openGate
+      }
     }
     return route.continue()
   })
+  let dlgDelCount = 0
   let releaseDlgDel: (() => void) | null = null
   const dlgDelGate = new Promise<void>((resolve) => {
     releaseDlgDel = resolve
   })
   await page.route("**/api/guardian/realms/office/data/nodes/n-ws-ops-02/s3-credentials", async (route) => {
     if (route.request().method() === "DELETE") {
+      dlgDelCount += 1
       await dlgDelGate
     }
     return route.continue()
@@ -4315,26 +4339,39 @@ test("Round 7: ConnectNodeS3Dialog and StorageNodeSheet retain focus while submi
   await conn.getByLabel("Secret access key").fill("test-secret-do-not-echo")
   await conn.getByRole("checkbox", { name: "Save sealed S3 key on this storage node" }).check()
   const connectSubmit = conn.getByRole("button", { name: "Connect and save" })
-  await connectSubmit.focus()
-  await connectSubmit.click()
+  await connectSubmit.evaluate((el) => {
+    const b = el as HTMLButtonElement
+    b.focus()
+    b.click()
+    b.click()
+  })
   const connectingBtn = conn.getByRole("button", { name: "Connecting…" })
   await expect(connectingBtn).toBeDisabled()
   await expect(connectingBtn).toBeFocused()
   await expect(connectingBtn).toHaveAttribute("aria-disabled", "true")
+  await expect.poll(() => openCount).toBe(1)
   releaseOpen!()
   await expect(conn).toBeHidden()
   await expect(page.getByText("Connected", { exact: true })).toBeVisible()
+  expect(openCount).toBe(1)
 
   await page.getByRole("button", { name: "Manage key" }).click()
   const manage = dialog(page, "Connect to ws-ops-02 S3 gateway")
   await manage.getByRole("button", { name: "Clear saved key" }).click()
   const dlgClearBtn = manage.getByRole("button", { name: "Clear saved key" })
-  await dlgClearBtn.focus()
-  await dlgClearBtn.click()
+  await dlgClearBtn.evaluate((el) => {
+    const b = el as HTMLButtonElement
+    b.focus()
+    b.click()
+    b.click()
+  })
   const clearingDlgBtn = manage.getByRole("button", { name: "Clearing…" })
   await expect(clearingDlgBtn).toBeDisabled()
   await expect(clearingDlgBtn).toBeFocused()
   await expect(clearingDlgBtn).toHaveAttribute("aria-disabled", "true")
+  await expect(clearingDlgBtn.locator('[data-slot="spinner"], svg.animate-spin')).toBeVisible()
+  await expect.poll(() => dlgDelCount).toBe(1)
   releaseDlgDel!()
   await expect(manage).toBeHidden()
+  expect(dlgDelCount).toBe(1)
 })

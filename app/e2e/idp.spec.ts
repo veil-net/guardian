@@ -1500,15 +1500,6 @@ test.describe("Manage -> Integrations (PR 5)", () => {
     const previewCompileDlg = dialog(page, "Dry-run compile preview")
     const compileNowBtn = previewCompileDlg.getByRole("button", { name: "Compile now" })
     await expect(compileNowBtn).toBeEnabled()
-    const openPolicyLink = previewCompileDlg.getByRole("link", { name: "Open policy screen" })
-    await openPolicyLink.focus()
-    await page.keyboard.press("Tab")
-    const tabTarget = await page.evaluate(() => ({
-      tag: document.activeElement?.tagName,
-      text: document.activeElement?.textContent?.trim(),
-    }))
-    expect(tabTarget.tag).toBe("BUTTON")
-    expect(tabTarget.text).toBe("Compile now")
     let releaseCompileNow: (() => void) | null = null
     const compileNowGate = new Promise<void>((resolve) => {
       releaseCompileNow = resolve
@@ -1538,7 +1529,7 @@ test.describe("Manage -> Integrations (PR 5)", () => {
     await expect(compilingNowBtn).toBeDisabled()
     await expect(compilingNowBtn).toBeFocused()
     await compilingNowBtn.hover()
-    await expect(page.locator("[data-slot=tooltip-content]")).toContainText("Compile already in progress")
+    await expect(page.locator("[data-slot=tooltip-content][data-open]")).toContainText("Compile already in progress")
     await expect(previewCompileDlg.getByRole("button", { name: "Close" })).toHaveAttribute("data-disabled", "")
     await expect(previewCompileDlg.getByRole("button", { name: "Close" })).toHaveAttribute("aria-disabled", "true")
     releaseCompileNow!()
@@ -1563,10 +1554,10 @@ test.describe("Manage -> Integrations (PR 5)", () => {
     await page.getByRole("tab", { name: "Policy mappings" }).click()
     const disabledCompile = viewOf("Policy mappings").getByRole("button", { name: "Compile", exact: true }).first()
     await expect(disabledCompile).toBeDisabled()
-    const compileWrapper = disabledCompile.locator("xpath=ancestor::span[@tabindex='0'][1]")
-    await expect(compileWrapper).toHaveCount(1)
-    await compileWrapper.hover()
-    await expect(page.locator("[data-slot=tooltip-content]")).toContainText("Mapping is disabled")
+    await expect(disabledCompile).toHaveAttribute("aria-disabled", "true")
+    await expect(disabledCompile.locator("xpath=ancestor::span[@tabindex='0']")).toHaveCount(0)
+    await disabledCompile.hover()
+    await expect(page.locator("[data-slot=tooltip-content][data-open]")).toContainText("Mapping is disabled")
 
     await viewOf("Policy mappings").getByRole("button", { name: "Preview" }).first().click()
     const disabledPreviewDlg = dialog(page, "Dry-run compile preview")
@@ -1574,6 +1565,22 @@ test.describe("Manage -> Integrations (PR 5)", () => {
     await expect(disabledCompileNow).toBeDisabled()
     await expect(disabledCompileNow).toHaveAttribute("aria-disabled", "true")
     await expect(disabledCompileNow.locator("xpath=ancestor::span[@tabindex='0']")).toHaveCount(0)
+    const disabledOpenPolicyLink = disabledPreviewDlg.getByRole("link", { name: "Open policy screen" })
+    await disabledOpenPolicyLink.focus()
+    await page.keyboard.press("Tab")
+    const disabledTabTarget = await page.evaluate(() => ({
+      tag: document.activeElement?.tagName,
+      text: document.activeElement?.textContent?.trim(),
+    }))
+    expect(disabledTabTarget.tag).toBe("BUTTON")
+    expect(disabledTabTarget.text).toBe("Compile now")
+    await expect(page.locator("[data-slot=tooltip-content][data-open]")).toContainText("Mapping is disabled")
+    await page.keyboard.press("Tab")
+    const afterTabTarget = await page.evaluate(() => ({
+      tag: document.activeElement?.tagName,
+      text: document.activeElement?.textContent?.trim(),
+    }))
+    expect(afterTabTarget.text).not.toBe("Compile now")
     await disabledCompileNow.hover()
     await expect(page.locator("[data-slot=tooltip-content][data-open]")).toContainText("Mapping is disabled")
     await disabledPreviewDlg.getByRole("button", { name: "Close" }).click()
@@ -1587,10 +1594,10 @@ test.describe("Manage -> Integrations (PR 5)", () => {
       : policiesPanel.locator("table")
     const disabledPanelCompile = policiesView.getByRole("button", { name: "Compile", exact: true }).first()
     await expect(disabledPanelCompile).toBeDisabled()
-    const panelCompileWrapper = disabledPanelCompile.locator("xpath=ancestor::span[@tabindex='0'][1]")
-    await expect(panelCompileWrapper).toHaveCount(1)
-    await panelCompileWrapper.hover()
-    await expect(page.locator("[data-slot=tooltip-content]")).toContainText("Mapping is disabled")
+    await expect(disabledPanelCompile).toHaveAttribute("aria-disabled", "true")
+    await expect(disabledPanelCompile.locator("xpath=ancestor::span[@tabindex='0']")).toHaveCount(0)
+    await disabledPanelCompile.hover()
+    await expect(page.locator("[data-slot=tooltip-content][data-open]")).toContainText("Mapping is disabled")
     await page.unroute(/\/api\/guardian\/idp\/mappings(?:\?|$)/)
 
     // 4b. With 0 connectors, disabled Link node and New mapping show Blocked tooltips.
@@ -1606,7 +1613,17 @@ test.describe("Manage -> Integrations (PR 5)", () => {
     const linkNodeWrapper = disabledLinkNode.locator("xpath=ancestor::span[@tabindex='0'][1]")
     await expect(linkNodeWrapper).toHaveCount(1)
     await linkNodeWrapper.hover()
-    await expect(page.locator("[data-slot=tooltip-content]")).toContainText("Add an IdP connector first.")
+    await expect(page.locator("[data-slot=tooltip-content][data-open]")).toContainText("Add an IdP connector first.")
+    await page.mouse.move(0, 0)
+    await expect(page.locator("[data-slot=tooltip-content][data-open]")).toHaveCount(0)
+    await page.getByRole("tab", { name: "Identity links" }).focus()
+    for (let i = 0; i < 6; i++) {
+      await page.keyboard.press("Tab")
+      if (await linkNodeWrapper.evaluate((el) => document.activeElement === el)) break
+    }
+    await expect(linkNodeWrapper).toBeFocused()
+    expect(await linkNodeWrapper.evaluate((el) => el.matches(":focus-visible"))).toBe(true)
+    await expect(page.locator("[data-slot=tooltip-content][data-open]")).toContainText("Add an IdP connector first.")
 
     await page.getByRole("tab", { name: "Policy mappings" }).click()
     const disabledNewMapping = page.getByRole("button", { name: "New mapping" })
@@ -1671,7 +1688,12 @@ test.describe("Manage -> Integrations (PR 5)", () => {
       await route.continue()
     })
     await page.getByRole("tab", { name: "Connectors" }).click()
-    const syncBtn = viewOf("IdP connectors").getByRole("button", { name: "Sync", exact: true }).first()
+    const connView = viewOf("IdP connectors")
+    const syncBtn = connView.getByRole("button", { name: "Sync", exact: true }).first()
+    const editConnBtn = connView.getByRole("button", { name: /Edit connector / }).first()
+    const syncPad = await syncBtn.evaluate((el) => getComputedStyle(el).paddingInlineStart)
+    const editConnPad = await editConnBtn.evaluate((el) => getComputedStyle(el).paddingInlineStart)
+    expect(editConnPad).toBe(syncPad)
     await expect(syncBtn).toBeEnabled()
     await syncBtn.evaluate((el) => {
       ;(el as HTMLButtonElement).click()
@@ -1696,13 +1718,31 @@ test.describe("Manage -> Integrations (PR 5)", () => {
       await route.continue()
     })
     await page.getByRole("tab", { name: "Policy mappings" }).click()
-    const compileBtn = viewOf("Policy mappings").getByRole("button", { name: "Compile", exact: true }).first()
+    const mapView = viewOf("Policy mappings")
+    const previewBtn = mapView.getByRole("button", { name: "Preview", exact: true }).first()
+    const editMapBtn = mapView.getByRole("button", { name: /Edit mapping / }).first()
+    const compileBtn = mapView.getByRole("button", { name: "Compile", exact: true }).first()
+    const previewPad = await previewBtn.evaluate((el) => getComputedStyle(el).paddingInlineStart)
+    const editMapPad = await editMapBtn.evaluate((el) => getComputedStyle(el).paddingInlineStart)
+    const compilePad = await compileBtn.evaluate((el) => getComputedStyle(el).paddingInlineStart)
+    expect(previewPad).toBe(compilePad)
+    expect(editMapPad).toBe(compilePad)
     await expect(compileBtn).toBeEnabled()
     await compileBtn.evaluate((el) => {
       ;(el as HTMLButtonElement).click()
       ;(el as HTMLButtonElement).click()
     })
     await expect.poll(() => compileHits).toBe(1)
+    // While row Compile is in flight, opening Preview disables Compile now with the in-progress reason.
+    await previewBtn.click()
+    const rowCompilingPreview = dialog(page, "Dry-run compile preview")
+    const rowCompilingNowBtn = rowCompilingPreview.getByRole("button", { name: "Compile now" })
+    await expect(rowCompilingNowBtn).toBeDisabled()
+    await expect(rowCompilingNowBtn).toHaveAttribute("aria-disabled", "true")
+    await rowCompilingNowBtn.hover()
+    await expect(page.locator("[data-slot=tooltip-content][data-open]")).toContainText("Compile already in progress")
+    await rowCompilingPreview.getByRole("button", { name: "Close" }).click()
+    await expect(rowCompilingPreview).toHaveCount(0)
     releaseCompile!()
     await expect(compileBtn).toBeEnabled()
     expect(compileHits).toBe(1)
@@ -1720,7 +1760,12 @@ test.describe("Manage -> Integrations (PR 5)", () => {
       await route.continue()
     })
     await page.getByRole("tab", { name: "SIEM forwarders" }).click()
-    const exportBtn = viewOf("SIEM forwarders").getByRole("button", { name: "Export now", exact: true }).first()
+    const fwdView = viewOf("SIEM forwarders")
+    const exportBtn = fwdView.getByRole("button", { name: "Export now", exact: true }).first()
+    const editFwdBtn = fwdView.getByRole("button", { name: /Edit forwarder / }).first()
+    const exportPad = await exportBtn.evaluate((el) => getComputedStyle(el).paddingInlineStart)
+    const editFwdPad = await editFwdBtn.evaluate((el) => getComputedStyle(el).paddingInlineStart)
+    expect(editFwdPad).toBe(exportPad)
     await expect(exportBtn).toBeEnabled()
     await exportBtn.evaluate((el) => {
       ;(el as HTMLButtonElement).click()
@@ -1781,14 +1826,14 @@ test.describe("Manage -> Integrations (PR 5)", () => {
     await expect(loadingLinkNode).toBeDisabled()
     const loadingLinkWrapper = loadingLinkNode.locator("xpath=ancestor::span[@tabindex='0'][1]")
     await loadingLinkWrapper.hover()
-    await expect(page.locator("[data-slot=tooltip-content]")).toContainText("Loading IdP connectors…")
+    await expect(page.locator("[data-slot=tooltip-content][data-open]")).toContainText("Loading IdP connectors…")
 
     await page.getByRole("tab", { name: "Policy mappings" }).click()
     const loadingNewMapping = page.getByRole("button", { name: "New mapping" })
     await expect(loadingNewMapping).toBeDisabled()
     const loadingMapWrapper = loadingNewMapping.locator("xpath=ancestor::span[@tabindex='0'][1]")
     await loadingMapWrapper.hover()
-    await expect(page.locator("[data-slot=tooltip-content]")).toContainText("Loading IdP connectors…")
+    await expect(page.locator("[data-slot=tooltip-content][data-open]")).toContainText("Loading IdP connectors…")
     const connectorsReleased = page.waitForResponse(
       (r) => r.request().method() === "GET" && /\/api\/guardian\/idp\/connectors(?:\?|$)/.test(r.url()),
     )
@@ -1814,13 +1859,13 @@ test.describe("Manage -> Integrations (PR 5)", () => {
     const errLinkNode = page.getByRole("button", { name: "Link node" })
     await expect(errLinkNode).toBeDisabled()
     await errLinkNode.locator("xpath=ancestor::span[@tabindex='0'][1]").hover()
-    await expect(page.locator("[data-slot=tooltip-content]")).toContainText("Could not load IdP connectors.")
+    await expect(page.locator("[data-slot=tooltip-content][data-open]")).toContainText("Could not load IdP connectors.")
 
     await page.getByRole("tab", { name: "Policy mappings" }).click()
     const errNewMapping = page.getByRole("button", { name: "New mapping" })
     await expect(errNewMapping).toBeDisabled()
     await errNewMapping.locator("xpath=ancestor::span[@tabindex='0'][1]").hover()
-    await expect(page.locator("[data-slot=tooltip-content]")).toContainText("Could not load IdP connectors.")
+    await expect(page.locator("[data-slot=tooltip-content][data-open]")).toContainText("Could not load IdP connectors.")
     await page.unroute(/\/api\/guardian\/idp\/connectors(?:\?|$)/)
 
     // 4. On mobile 390px, Blocked's inner button stretches to match its wrapper width.

@@ -6,6 +6,7 @@ import { DownloadIcon, PackageIcon } from "lucide-react"
 import { cn } from "cn"
 
 import { Button, buttonVariants } from "@/components/ui/button"
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { Sheet, SheetContent, SheetDescription, SheetFooter, SheetHeader, SheetTitle } from "@/components/ui/sheet"
 import {
   ALL_RECORDS,
@@ -23,7 +24,7 @@ import {
   testsHref,
   type Framework,
 } from "@/components/console/audit/vocabulary"
-import { Blocked, Eyebrow, linkText, Note, SheetSection } from "@/components/console/primitives"
+import { Eyebrow, linkText, Note, SheetSection } from "@/components/console/primitives"
 import { evidenceHref, useAuditTests, useEvidenceItems } from "@/hooks/use-audit"
 import { useConsole } from "@/hooks/use-console"
 import { useLatest } from "@/hooks/use-latest"
@@ -158,12 +159,17 @@ function ControlBody({ catalogue, framework, control }: { catalogue: ApiCatalogu
                       <span className="text-xs text-muted-foreground">{reachOf(e) === "period" ? ALL_RECORDS : REACH_WORD[reachOf(e)]}</span>
                     </span>
                     {unavailable ? (
-                      <Blocked reason="Not available in this version of guardian.">
-                        <Button variant="outline" size="sm" disabled focusableWhenDisabled className="data-disabled:opacity-50">
-                          <DownloadIcon data-icon="inline-start" />
-                          Download
-                        </Button>
-                      </Blocked>
+                      <Tooltip>
+                        <TooltipTrigger
+                          render={
+                            <Button variant="outline" size="sm" disabled focusableWhenDisabled className="data-disabled:opacity-50">
+                              <DownloadIcon data-icon="inline-start" />
+                              Download
+                            </Button>
+                          }
+                        />
+                        <TooltipContent>Not available in this version of guardian.</TooltipContent>
+                      </Tooltip>
                     ) : (
                       <a href={evidenceHref(e.id)} download aria-label={`Download ${e.name}`} className={cn(buttonVariants({ variant: "outline", size: "sm" }))}>
                         <DownloadIcon data-icon="inline-start" />
