@@ -30,7 +30,6 @@ import {
 import { Field, FieldLabel } from "@/components/ui/field"
 import { Input } from "@/components/ui/input"
 import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select"
-import { Spinner } from "@/components/ui/spinner"
 import {
   Table,
   TableBody,
@@ -866,10 +865,12 @@ export function ManageIntegrationsView() {
     return (
       <div className="flex flex-wrap items-center gap-2 md:flex-nowrap md:justify-end md:gap-1">
         <Blocked reason={disabledReason}>
-          <Button
+          <PendingButton
             size="sm"
             variant="outline"
             className="max-md:h-11"
+            pending={syncingThis}
+            pendingLabel="Syncing…"
             disabled={Boolean(disabledReason)}
             onClick={() =>
               void mut.syncConnector
@@ -884,16 +885,8 @@ export function ManageIntegrationsView() {
                 .catch((err) => g.flash(errMsg(err, "Sync failed.")))
             }
           >
-            {syncingThis ? (
-              <>
-                <Spinner data-icon="inline-start" aria-hidden /> Syncing…
-              </>
-            ) : (
-              <>
-                <RefreshCwIcon className="size-3.5" /> Sync
-              </>
-            )}
-          </Button>
+            <RefreshCwIcon className="size-3.5" /> Sync
+          </PendingButton>
         </Blocked>
         <Button
           size="sm"
@@ -960,10 +953,12 @@ export function ManageIntegrationsView() {
           <PencilIcon className="size-3.5" /> Edit
         </Button>
         <Blocked reason={compileDisabledReason}>
-          <Button
+          <PendingButton
             size="sm"
             variant="outline"
             className="max-md:h-11"
+            pending={compilingThis}
+            pendingLabel="Compiling…"
             disabled={Boolean(compileDisabledReason)}
             onClick={() => {
               if (mut.compileMapping.isPending) return
@@ -973,16 +968,8 @@ export function ManageIntegrationsView() {
                 .catch((err) => g.flash(errMsg(err, "Compile failed.")))
             }}
           >
-            {compilingThis ? (
-              <>
-                <Spinner data-icon="inline-start" aria-hidden /> Compiling…
-              </>
-            ) : (
-              <>
-                <PlayIcon className="size-3.5" /> Compile
-              </>
-            )}
-          </Button>
+            <PlayIcon className="size-3.5" /> Compile
+          </PendingButton>
         </Blocked>
         {renderDeleteButton({ kind: "mapping", id: m.id, name: m.groupName }, `Delete mapping ${m.groupName}`, "Delete mapping")}
       </div>
@@ -999,10 +986,12 @@ export function ManageIntegrationsView() {
     return (
       <div className="flex flex-wrap items-center gap-2 md:flex-nowrap md:justify-end md:gap-1">
         <Blocked reason={disabledReason}>
-          <Button
+          <PendingButton
             size="sm"
             variant="outline"
             className="max-md:h-11"
+            pending={exportingThis}
+            pendingLabel="Exporting…"
             disabled={Boolean(disabledReason)}
             onClick={() =>
               void mut.exportForwarder
@@ -1013,16 +1002,8 @@ export function ManageIntegrationsView() {
                 .catch((err) => g.flash(errMsg(err, "Export failed.")))
             }
           >
-            {exportingThis ? (
-              <>
-                <Spinner data-icon="inline-start" aria-hidden /> Exporting…
-              </>
-            ) : (
-              <>
-                <SendIcon className="size-3.5" /> Export now
-              </>
-            )}
-          </Button>
+            <SendIcon className="size-3.5" /> Export now
+          </PendingButton>
         </Blocked>
         <Button
           size="sm"
@@ -1222,13 +1203,15 @@ export function ManageIntegrationsView() {
                 Links stay strictly in Postgres to map external users, devices, and groups to local node AnchorIDs.
               </p>
               {writable ? (
-                <Button
-                  size="sm"
-                  disabled={(connectors.data?.length ?? 0) === 0}
-                  onClick={openCreateLink}
-                >
-                  <Link2Icon className="size-4" /> Link node
-                </Button>
+                <Blocked reason={(connectors.data?.length ?? 0) === 0 ? "Add an IdP connector first." : null}>
+                  <Button
+                    size="sm"
+                    disabled={(connectors.data?.length ?? 0) === 0}
+                    onClick={openCreateLink}
+                  >
+                    <Link2Icon className="size-4" /> Link node
+                  </Button>
+                </Blocked>
               ) : null}
             </div>
             {links.isPending && !hasLinkFilters ? (
@@ -1405,16 +1388,18 @@ export function ManageIntegrationsView() {
                 Compile IdP group rules into standard <code className="font-mono text-xs">PolicyRules</code> or <code className="font-mono text-xs">PolicyDataACL</code> entries referencing AnchorIDs only.
               </p>
               {writable ? (
-                <Button
-                  size="sm"
-                  disabled={(connectors.data?.length ?? 0) === 0}
-                  onClick={() => {
-                    setEditingMapping(null)
-                    setMappingOpen(true)
-                  }}
-                >
-                  <PlusIcon className="size-4" /> New mapping
-                </Button>
+                <Blocked reason={(connectors.data?.length ?? 0) === 0 ? "Add an IdP connector first." : null}>
+                  <Button
+                    size="sm"
+                    disabled={(connectors.data?.length ?? 0) === 0}
+                    onClick={() => {
+                      setEditingMapping(null)
+                      setMappingOpen(true)
+                    }}
+                  >
+                    <PlusIcon className="size-4" /> New mapping
+                  </Button>
+                </Blocked>
               ) : null}
             </div>
             {mappings.isPending && !hasMapFilters ? (
@@ -1963,7 +1948,12 @@ export function ManageIntegrationsView() {
                 type="button"
                 variant="outline"
                 disabled={savingConnector}
-                onClick={closeConnectorDialog}
+                focusableWhenDisabled
+                className="data-disabled:opacity-50"
+                onClick={() => {
+                  if (savingConnector || saveConnectorInFlightRef.current) return
+                  closeConnectorDialog()
+                }}
               >
                 Cancel
               </Button>
@@ -1971,6 +1961,8 @@ export function ManageIntegrationsView() {
                 type="submit"
                 pending={savingConnector}
                 pendingLabel={editingConnector ? "Saving…" : "Adding…"}
+                focusableWhenDisabled
+                className="data-disabled:opacity-50"
               >
                 {editingConnector ? "Save changes" : "Add connector"}
               </PendingButton>
@@ -2059,6 +2051,8 @@ export function ManageIntegrationsView() {
                 type="button"
                 variant="outline"
                 disabled={mut.upsertLink.isPending}
+                focusableWhenDisabled
+                className="data-disabled:opacity-50"
                 onClick={() => {
                   if (saveLinkInFlightRef.current || mut.upsertLink.isPending) return
                   setFormError(null)
@@ -2072,6 +2066,8 @@ export function ManageIntegrationsView() {
                 type="submit"
                 pending={mut.upsertLink.isPending}
                 pendingLabel="Saving…"
+                focusableWhenDisabled
+                className="data-disabled:opacity-50"
               >
                 Save link
               </PendingButton>
@@ -2224,7 +2220,12 @@ export function ManageIntegrationsView() {
                 type="button"
                 variant="outline"
                 disabled={savingForwarder}
-                onClick={closeForwarderDialog}
+                focusableWhenDisabled
+                className="data-disabled:opacity-50"
+                onClick={() => {
+                  if (savingForwarder || saveForwarderInFlightRef.current) return
+                  closeForwarderDialog()
+                }}
               >
                 Cancel
               </Button>
@@ -2232,6 +2233,8 @@ export function ManageIntegrationsView() {
                 type="submit"
                 pending={savingForwarder}
                 pendingLabel={editingForwarder ? "Saving…" : "Adding…"}
+                focusableWhenDisabled
+                className="data-disabled:opacity-50"
               >
                 {editingForwarder ? "Save changes" : "Add forwarder"}
               </PendingButton>

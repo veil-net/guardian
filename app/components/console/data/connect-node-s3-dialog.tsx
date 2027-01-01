@@ -14,9 +14,9 @@ import {
 } from "@/components/ui/dialog"
 import { Field, FieldContent, FieldLabel } from "@/components/ui/field"
 import { Input } from "@/components/ui/input"
-import { Spinner } from "@/components/ui/spinner"
 import { ConsequenceList } from "@/components/console/consequence-list"
 import { FormField, ProblemText, type FieldProblem, problemOf } from "@/components/console/form-field"
+import { PendingButton } from "@/components/console/pending-button"
 import { CopyCodeBlock } from "@/components/console/views/data-shared"
 import { useConsole } from "@/hooks/use-console"
 import { closeS3SessionKeepalive, useClearNodeS3Credentials, useOpenS3Session } from "@/hooks/use-data-s3"
@@ -170,10 +170,13 @@ export function ConnectNodeS3Dialog({
               <Button type="button" variant="outline" onClick={handleClose}>
                 Cancel
               </Button>
-              <Button type="submit" disabled={open.isPending}>
-                {open.isPending && <Spinner data-icon="inline-start" aria-hidden />}
-                {open.isPending ? "Connecting…" : save ? "Connect and save" : "Connect for session"}
-              </Button>
+              <PendingButton
+                type="submit"
+                pending={open.isPending}
+                pendingLabel="Connecting…"
+              >
+                {save ? "Connect and save" : "Connect for session"}
+              </PendingButton>
             </DialogFooter>
           </form>
         )}

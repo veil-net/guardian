@@ -4157,7 +4157,7 @@ test("DataOverview handles all-Unlimited cluster quota, isolates active cluster 
   await page.unroute("**/api/guardian/realms/office/data/acls")
 })
 
-test("DataOverview handles mixed-quota cluster tile, mobile maxBytes fallback, and focused mobile row contrast", async ({
+test("DataOverview handles mixed-quota cluster tile, live-first maxBytes precedence, and focused mobile row contrast", async ({
   page,
   expectAccessible,
 }) => {
@@ -4209,8 +4209,7 @@ test("DataOverview handles mixed-quota cluster tile, mobile maxBytes fallback, a
   if (isMobile(page)) {
     const nodeList = page.getByRole("list", { name: "Storage nodes" })
     const secondRow = nodeList.getByRole("listitem").filter({ hasNotText: "Unlimited" }).first()
-    await expect(secondRow).toContainText("500 GB")
-    await expect(secondRow).toContainText("1 TB")
+    await expect(secondRow).toContainText("500 GB (1 TB)")
     const rowBtn = secondRow.getByRole("button")
     await page.keyboard.press("Tab")
     await rowBtn.focus()

@@ -194,14 +194,14 @@ export function PageHeader({
 /**
  * A control the role may use but the state forbids, with the reason in a
  * tooltip on a wrapper that takes focus, since a disabled button takes no
- * pointer. With no reason, the control alone.
+ * pointer. With no reason, the tooltip is disabled and the wrapper is removed
+ * from tab order so the child stays mounted and keeps focus across transitions.
  */
 export function Blocked({ reason, className, children }: { reason: React.ReactNode; className?: string; children: React.ReactElement }) {
-  if (!reason) return children
   return (
-    <Tooltip>
-      <TooltipTrigger render={<span tabIndex={0} className={cn("inline-flex", className)} />}>{children}</TooltipTrigger>
-      <TooltipContent>{reason}</TooltipContent>
+    <Tooltip disabled={!reason}>
+      <TooltipTrigger render={<span tabIndex={reason ? 0 : undefined} className={cn("inline-flex", className)} />}>{children}</TooltipTrigger>
+      {reason ? <TooltipContent>{reason}</TooltipContent> : null}
     </Tooltip>
   )
 }

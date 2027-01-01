@@ -26,7 +26,6 @@ import {
   SheetHeader,
   SheetTitle,
 } from "@/components/ui/sheet"
-import { Spinner } from "@/components/ui/spinner"
 import {
   Table,
   TableCell,
@@ -47,6 +46,7 @@ import { RequireCredential } from "@/components/console/first-run"
 import { FormField, ProblemText, type FieldProblem, problemOf } from "@/components/console/form-field"
 import { InfoTip } from "@/components/console/info-tip"
 import { InlineEdit } from "@/components/console/inline-edit"
+import { PendingButton } from "@/components/console/pending-button"
 import { ALL_REALMS } from "@/components/console/inventory/vocabulary"
 import { SeriesChart } from "@/components/console/node-telemetry/charts"
 import {
@@ -1465,10 +1465,14 @@ function NodeS3CredentialsSection({
           </FormField>
           {error && <ProblemText>{error}</ProblemText>}
           <div className="flex flex-wrap items-center gap-2">
-            <Button type="submit" size="sm" disabled={save.isPending}>
-              {save.isPending && <Spinner data-icon="inline-start" aria-hidden />}
-              {save.isPending ? "Saving…" : "Save sealed key"}
-            </Button>
+            <PendingButton
+              type="submit"
+              size="sm"
+              pending={save.isPending}
+              pendingLabel="Saving…"
+            >
+              Save sealed key
+            </PendingButton>
             <Button
               type="button"
               size="sm"

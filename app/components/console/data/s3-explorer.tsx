@@ -47,6 +47,7 @@ import { DataToolbar, TableRefresh, TableSearch } from "@/components/console/dat
 import { EndSection } from "@/components/console/end-section"
 import { ProblemText } from "@/components/console/form-field"
 import { InfoTip } from "@/components/console/info-tip"
+import { PendingButton } from "@/components/console/pending-button"
 import {
   Callout,
   Eyebrow,
@@ -1097,15 +1098,15 @@ export function S3ExplorerPanel({
                         )}
                       </div>
                       {mergedObjects.isTruncated && mergedObjects.nextContinuationToken && (
-                        <Button
+                        <PendingButton
                           variant="outline"
                           size="sm"
-                          disabled={loadingMore}
+                          pending={loadingMore}
+                          pendingLabel="Loading…"
                           onClick={() => void handleLoadMore()}
                         >
-                          {loadingMore && <Spinner data-icon="inline-start" aria-hidden />}
-                          {loadingMore ? "Loading…" : "Load more"}
-                        </Button>
+                          Load more
+                        </PendingButton>
                       )}
                     </div>
                   )}

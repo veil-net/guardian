@@ -26,7 +26,6 @@ import {
 import { Field, FieldLabel } from "@/components/ui/field"
 import { Input } from "@/components/ui/input"
 import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select"
-import { Spinner } from "@/components/ui/spinner"
 import {
   Table,
   TableBody,
@@ -260,11 +259,12 @@ export function IdpMappingDialog({
 }: IdpMappingDialogProps) {
   const mut = useIdpMutations()
   const saving = mut.createMapping.isPending || mut.updateMapping.isPending
+  const saveMappingInFlightRef = React.useRef(false)
   return (
     <Dialog
       open={open}
       onOpenChange={(next) => {
-        if (!next && saving) return
+        if (!next && (saving || saveMappingInFlightRef.current)) return
         onOpenChange(next)
       }}
     >
@@ -272,6 +272,7 @@ export function IdpMappingDialog({
         <IdpMappingDialogForm
           key={`${open ? "open" : "closed"}:${editing?.id ?? "new"}:${defaultRealmId ?? ""}:${defaultTargetKind}:${defaultTargetKey}`}
           mut={mut}
+          saveMappingInFlightRef={saveMappingInFlightRef}
           connectors={connectors}
           realms={realms}
           defaultRealmId={defaultRealmId}
@@ -291,6 +292,7 @@ const KNOWN_PROTO_VALUES = new Set(["0", "1", "6", "17"])
 
 function IdpMappingDialogForm({
   mut,
+  saveMappingInFlightRef,
   connectors,
   realms,
   defaultRealmId,
@@ -302,6 +304,7 @@ function IdpMappingDialogForm({
   onSaved,
 }: {
   mut: ReturnType<typeof useIdpMutations>
+  saveMappingInFlightRef: React.MutableRefObject<boolean>
   connectors: readonly IdpConnectorView[]
   realms: readonly { id: string; name: string }[]
   defaultRealmId?: string
@@ -389,7 +392,7 @@ function IdpMappingDialogForm({
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault()
-    if (pending) return
+    if (pending || saveMappingInFlightRef.current) return
     setError(null)
 
     const prio = priority.trim() === "" ? 100 : Number(priority)
@@ -443,6 +446,7 @@ function IdpMappingDialogForm({
       }
     }
 
+    saveMappingInFlightRef.current = true
     try {
       if (isEditing && editing) {
         const saved = await mut.updateMapping.mutateAsync({
@@ -481,6 +485,8 @@ function IdpMappingDialogForm({
       if (mountedRef.current) {
         setError(errMsg(err, isEditing ? "Failed to update policy mapping." : "Failed to create policy mapping."))
       }
+    } finally {
+      saveMappingInFlightRef.current = false
     }
   }
 
@@ -740,13 +746,25 @@ function IdpMappingDialogForm({
         </div>
 
         <DialogFooter>
-          <Button type="button" variant="outline" onClick={onClose} disabled={pending}>
+          <Button
+            type="button"
+            variant="outline"
+            disabled={pending}
+            focusableWhenDisabled
+            className="data-disabled:opacity-50"
+            onClick={() => {
+              if (pending || saveMappingInFlightRef.current) return
+              onClose()
+            }}
+          >
             Cancel
           </Button>
           <PendingButton
             type="submit"
             pending={pending}
             pendingLabel={isEditing ? "Saving…" : "Creating…"}
+            focusableWhenDisabled
+            className="data-disabled:opacity-50"
           >
             {isEditing ? "Save changes" : "Create mapping"}
           </PendingButton>
@@ -780,12 +798,13 @@ export function IdpCompilePreviewDialog({
   targetHref,
 }: IdpCompilePreviewDialogProps) {
   const [compilingId, setCompilingId] = React.useState<string | null>(null)
+  const compilingInFlightRef = React.useRef(false)
   const isCompiling = Boolean(mapping && compilingId === mapping.id)
   return (
     <Dialog
       open={Boolean(mapping)}
       onOpenChange={(o) => {
-        if (!o && isCompiling) return
+        if (!o && (isCompiling || compilingInFlightRef.current)) return
         onOpenChange(o)
       }}
     >
@@ -799,6 +818,7 @@ export function IdpCompilePreviewDialog({
             linksError={linksError}
             nodes={nodes}
             canWrite={canWrite}
+            compilingInFlightRef={compilingInFlightRef}
             onCompilingChange={(active) => setCompilingId(active ? mapping.id : null)}
             onClose={() => onOpenChange(false)}
             onCompiled={onCompiled}
@@ -817,6 +837,7 @@ function IdpCompilePreviewBody({
   linksError,
   nodes,
   canWrite,
+  compilingInFlightRef,
   onCompilingChange,
   onClose,
   onCompiled,
@@ -828,6 +849,7 @@ function IdpCompilePreviewBody({
   linksError: Error | null
   nodes: readonly { id: string; name: string; anchor?: string; anchorId?: string }[]
   canWrite: boolean
+  compilingInFlightRef: React.MutableRefObject<boolean>
   onCompilingChange: (compiling: boolean) => void
   onClose: () => void
   onCompiled?: (result: IdpCompilePreview) => void
@@ -835,7 +857,7 @@ function IdpCompilePreviewBody({
 }) {
   // Isolate dry-run preview from Compile now so callbacks and pending states never collide.
   const { mutate: runPreview } = useCompileIdpMapping()
-  const { mutate: runCompile } = useCompileIdpMapping()
+  const { mutateAsync: runCompile } = useCompileIdpMapping()
   const [preview, setPreview] = React.useState<IdpCompilePreview | null>(null)
   const [previewError, setPreviewError] = React.useState<string | null>(null)
   const [compiling, setCompiling] = React.useState(false)
@@ -897,29 +919,25 @@ function IdpCompilePreviewBody({
     return map
   }, [links, mapping.connectorId])
 
-  function handleCompileNow() {
-    if (!canWrite || !mapping.enabled || compiling) return
+  async function handleCompileNow() {
+    if (!canWrite || !mapping.enabled || compiling || compilingInFlightRef.current) return
+    compilingInFlightRef.current = true
     setCompiling(true)
     onCompilingChange(true)
     setCompileError(null)
-    runCompile(
-      { id: mapping.id, dryRun: false },
-      {
-        onSuccess: (res) => {
-          onCompilingChange(false)
-          if (!mountedRef.current) return
-          setCompiling(false)
-          onCompiled?.(res)
-          onClose()
-        },
-        onError: (err) => {
-          onCompilingChange(false)
-          if (!mountedRef.current) return
-          setCompiling(false)
-          setCompileError(errMsg(err, "Failed to compile policy mapping."))
-        },
-      },
-    )
+    try {
+      const res = await runCompile({ id: mapping.id, dryRun: false })
+      if (!mountedRef.current) return
+      onCompiled?.(res)
+      onClose()
+    } catch (err) {
+      if (!mountedRef.current) return
+      setCompileError(errMsg(err, "Failed to compile policy mapping."))
+    } finally {
+      compilingInFlightRef.current = false
+      onCompilingChange(false)
+      if (mountedRef.current) setCompiling(false)
+    }
   }
 
   return (
@@ -1049,7 +1067,17 @@ function IdpCompilePreviewBody({
       </div>
 
       <DialogFooter className="flex-wrap gap-2">
-        <Button type="button" variant="outline" onClick={onClose} disabled={compiling}>
+        <Button
+          type="button"
+          variant="outline"
+          disabled={compiling}
+          focusableWhenDisabled
+          className="data-disabled:opacity-50"
+          onClick={() => {
+            if (compiling || compilingInFlightRef.current) return
+            onClose()
+          }}
+        >
           Close
         </Button>
         {targetHref && (
@@ -1058,15 +1086,29 @@ function IdpCompilePreviewBody({
           </Link>
         )}
         {canWrite && (
-          <PendingButton
-            type="button"
-            pending={compiling}
-            pendingLabel="Compiling…"
-            disabled={!mapping.enabled || loadingPreview}
-            onClick={handleCompileNow}
+          <Blocked
+            reason={
+              !mapping.enabled
+                ? "Mapping is disabled"
+                : loadingPreview
+                  ? "Loading preview…"
+                  : compiling
+                    ? "Compile already in progress"
+                    : null
+            }
           >
-            Compile now
-          </PendingButton>
+            <PendingButton
+              type="button"
+              pending={compiling}
+              pendingLabel="Compiling…"
+              disabled={!mapping.enabled || loadingPreview}
+              focusableWhenDisabled
+              className="data-disabled:opacity-50"
+              onClick={() => void handleCompileNow()}
+            >
+              Compile now
+            </PendingButton>
+          </Blocked>
         )}
       </DialogFooter>
     </>
@@ -1281,20 +1323,18 @@ export function IdpPolicyMappingsPanel({
                               : null
                         }
                       >
-                        <Button
+                        <PendingButton
                           variant="outline"
                           size="sm"
                           className="h-11"
+                          pending={isCompilingThis}
+                          pendingLabel="Compiling…"
                           disabled={!m.enabled || mut.compileMapping.isPending}
                           onClick={() => handleCompile(m)}
                         >
-                          {isCompilingThis ? (
-                            <Spinner data-icon="inline-start" aria-hidden />
-                          ) : (
-                            <PlayIcon data-icon="inline-start" aria-hidden />
-                          )}
-                          {isCompilingThis ? "Compiling…" : "Compile"}
-                        </Button>
+                          <PlayIcon data-icon="inline-start" aria-hidden />
+                          Compile
+                        </PendingButton>
                       </Blocked>
                       <Button
                         variant="ghost"
@@ -1388,15 +1428,16 @@ export function IdpPolicyMappingsPanel({
                                     : null
                               }
                             >
-                              <Button
+                              <PendingButton
                                 variant="outline"
                                 size="xs"
+                                pending={isCompilingThis}
+                                pendingLabel="Compiling…"
                                 disabled={!m.enabled || mut.compileMapping.isPending}
                                 onClick={() => handleCompile(m)}
                               >
-                                {isCompilingThis && <Spinner data-icon="inline-start" aria-hidden />}
-                                {isCompilingThis ? "Compiling…" : "Compile"}
-                              </Button>
+                                Compile
+                              </PendingButton>
                             </Blocked>
                             <Button
                               variant="ghost"
