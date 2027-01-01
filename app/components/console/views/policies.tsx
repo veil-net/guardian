@@ -39,12 +39,14 @@ import {
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { DataPager, usePager } from "@/components/console/data-pager"
 import { DataPanel, NoMatch, SearchRefreshToolbar } from "@/components/console/data-toolbar"
+import { IdpPolicyMappingsPanel, IdpProvenanceBadge } from "@/components/console/idp/policy-mappings-panel"
 import { useFallbackRealm } from "@/components/console/discover/scope"
 import { RequireCredential } from "@/components/console/first-run"
 import { RequireCapability } from "@/components/console/section-disabled"
 import { InfoTip } from "@/components/console/info-tip"
 import { ALL_REALMS } from "@/components/console/inventory/vocabulary"
 import {
+  Callout,
   dataPanelBody,
   linkText,
   Loading,
@@ -61,6 +63,7 @@ import { RealmScope, useScopedParams } from "@/components/console/realm-scope"
 import { emptyCard, EmptyState, ReadError, RoleRequired } from "@/components/console/states"
 import { ProductPages } from "@/components/product-pages"
 import { useConsole } from "@/hooks/use-console"
+import { useIdpLinks, useIdpStatus } from "@/hooks/use-idp"
 import {
   useCreatePolicy,
   useDeletePolicy,
@@ -79,6 +82,7 @@ import {
   PROTO_LABEL,
   sortRules,
 } from "@/lib/guardian/policies"
+import { isIdpRuleId } from "@/lib/guardian/residency"
 import { toneBadge, toneText } from "@/lib/guardian/tone"
 
 type PolicyTab = "rules" | "controls"
@@ -100,9 +104,21 @@ function asRuleList(policy: ApiPolicy | undefined): ApiRuleSpec[] {
   return policy.spec.rules as ApiRuleSpec[]
 }
 
-function peerLabel(r: ApiRuleSpec): string {
+function peerLabel(
+  r: ApiRuleSpec,
+  nodeNameByAnchor: ReadonlyMap<string, string>,
+  upnByAnchor: ReadonlyMap<string, string>
+): string {
   if (r.peerKind === "any") return "Any node"
-  if (r.peerKind === "id") return `Node ${r.peerId?.slice(0, 12) ?? ""}…`
+  if (r.peerKind === "id") {
+    const id = r.peerId ?? ""
+    const nodeName = id ? nodeNameByAnchor.get(id) : undefined
+    const upn = id ? upnByAnchor.get(id) : undefined
+    if (nodeName && upn) return `${nodeName} (${upn})`
+    if (nodeName) return nodeName
+    if (upn) return `${upn} (${id.slice(0, 12)}…)`
+    return `Node ${id.slice(0, 12)}…`
+  }
   if (r.peerKind === "realm") return `Realm: ${r.realmId ?? ""}`
   if (r.taintRedacted) return "Compartment (redacted)"
   return `Compartment: ${r.taint ?? ""}`
@@ -241,10 +257,27 @@ function PoliciesContent() {
   const [dnsRealm, setDnsRealm] = React.useState<{ realmId: string } | null>(null)
 
   const policies = useRealmPolicies(realmId, { enabled: Boolean(realm) && g.can.policiesRead })
+  const idpStatus = useIdpStatus(g.can.idpRead)
+  const idpEnabled = g.can.idpRead && idpStatus.data?.enabled === true
+  const idpLinks = useIdpLinks(idpEnabled && Boolean(realm), { realmId })
   const createPolicy = useCreatePolicy(realmId)
   const updatePolicy = useUpdatePolicy(realmId)
   const deletePolicy = useDeletePolicy(realmId)
   const simulate = useSimulateRules(realmId)
+
+  const nodeNameByAnchor = React.useMemo(
+    () => new Map(g.nodes.map((n) => [n.anchor, n.name])),
+    [g.nodes]
+  )
+  const upnByAnchor = React.useMemo(() => {
+    const map = new Map<string, string>()
+    for (const l of idpLinks.data ?? []) {
+      if (l.upn && !map.has(l.anchorId)) {
+        map.set(l.anchorId, l.upn)
+      }
+    }
+    return map
+  }, [idpLinks.data])
 
   const canEdit = Boolean(realm) && g.can.policiesWrite && g.canOperateRealm(realm!.id)
   const all = React.useMemo(() => policies.data ?? [], [policies.data])
@@ -265,12 +298,12 @@ function PoliciesContent() {
           if (ruleFilter === "deny" && r.action !== "deny") return false
           if (ruleFilter === "paused" && r.enabled !== false) return false
           if (q) {
-            const hay = `${r.name ?? ""} ${r.id} ${peerLabel(r)} ${dstLabel(r)} ${svcLabel(r)}`.toLowerCase()
+            const hay = `${r.name ?? ""} ${r.id} ${peerLabel(r, nodeNameByAnchor, upnByAnchor)} ${dstLabel(r)} ${svcLabel(r)}`.toLowerCase()
             if (!hay.includes(q)) return false
           }
           return true
         }),
-    [rules, shadowed, ruleFilter, q]
+    [rules, shadowed, ruleFilter, q, nodeNameByAnchor, upnByAnchor]
   )
 
   const rulePager = usePager(filteredRules, 10, `${realmId}:${ruleFilter}:${q}`)
@@ -311,9 +344,12 @@ function PoliciesContent() {
     },
   }
 
+  const hasIdpRules = Boolean(rulePolicy?.idpProvenance?.length) || rules.some((r) => isIdpRuleId(r.id))
+
   const saveRuleList = async (
     nextRules: ApiRuleSpec[],
-    nextPosture?: { defaultDeny: boolean; outboundOnly: boolean }
+    nextPosture?: { defaultDeny: boolean; outboundOnly: boolean },
+    options?: { warnIdp?: boolean }
   ) => {
     const spec = {
       defaultDeny: nextPosture?.defaultDeny ?? defaultDeny,
@@ -325,14 +361,19 @@ function PoliciesContent() {
     } else {
       await createPolicy.mutateAsync({ kind: "rules", name: `${realm.name} network rules`, spec })
     }
-    g.flash("Rules published across realm")
+    g.flash(
+      options?.warnIdp && hasIdpRules
+        ? "Rules published across realm (manual edits to idp-* rules will be overwritten on next compile)"
+        : "Rules published across realm"
+    )
   }
 
   const runRuleSave = (
     nextRules: ApiRuleSpec[],
-    nextPosture?: { defaultDeny: boolean; outboundOnly: boolean }
+    nextPosture?: { defaultDeny: boolean; outboundOnly: boolean },
+    options?: { warnIdp?: boolean }
   ) => {
-    void saveRuleList(nextRules, nextPosture).catch((err) =>
+    void saveRuleList(nextRules, nextPosture, options).catch((err) =>
       g.flash(err instanceof Error ? err.message : "Could not save rules")
     )
   }
@@ -343,7 +384,7 @@ function PoliciesContent() {
     const next = [...rules]
     const [item] = next.splice(index, 1)
     next.splice(target, 0, item)
-    runRuleSave(assignOrderPriorities(next, target))
+    runRuleSave(assignOrderPriorities(next, target), undefined, { warnIdp: true })
   }
 
   const moveAbove = (ruleId: string, targetId: string) => {
@@ -353,7 +394,7 @@ function PoliciesContent() {
     const next = [...rules]
     const [item] = next.splice(fromIdx, 1)
     next.splice(toIdx, 0, item)
-    runRuleSave(assignOrderPriorities(next, toIdx))
+    runRuleSave(assignOrderPriorities(next, toIdx), undefined, { warnIdp: true })
   }
 
   const actions =
@@ -451,6 +492,17 @@ function PoliciesContent() {
                   </Card>
 
                   <DataPanel>
+                    {rulePolicy && rulePolicy.idpProvenance?.length > 0 && (
+                      <div className="flex flex-wrap items-center justify-between gap-2 border-b bg-muted/40 px-4 py-2.5 text-xs">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="font-medium text-foreground">IdP-managed rules</span>
+                          <IdpProvenanceBadge provenance={rulePolicy.idpProvenance} />
+                        </div>
+                        <span className="text-foreground/60">
+                          Manual edits to <code className="font-mono">idp-*</code> rules will be overwritten on the next compile.
+                        </span>
+                      </div>
+                    )}
                     <SearchRefreshToolbar
                       searchValue={ruleSearch}
                       onSearchChange={setRuleSearch}
@@ -523,6 +575,7 @@ function PoliciesContent() {
                                 <TableCell className={tableCell}>
                                   <div className="flex flex-wrap items-center gap-2">
                                     <span className="font-medium">{r.name ?? r.id}</span>
+                                    {isIdpRuleId(r.id) && <IdpProvenanceBadge ruleId={r.id} compact />}
                                     {conflict && conflictPos !== null && (
                                       <>
                                         <Badge variant="outline" className={toneBadge.warn}>
@@ -550,7 +603,9 @@ function PoliciesContent() {
                                     {active ? (r.action === "deny" ? "Block" : "Allow") : "Paused"}
                                   </Badge>
                                 </TableCell>
-                                <TableCell className={cn(tableCell, "text-xs")}>{peerLabel(r)}</TableCell>
+                                <TableCell className={cn(tableCell, "text-xs")}>
+                                  {peerLabel(r, nodeNameByAnchor, upnByAnchor)}
+                                </TableCell>
                                 <TableCell className={cn(tableCell, "font-mono text-xs text-muted-foreground")}>{dstLabel(r)}</TableCell>
                                 <TableCell className={cn(tableCell, "font-mono text-xs text-muted-foreground")}>{svcLabel(r)}</TableCell>
                                 <TableCell className={tableCell}>
@@ -631,9 +686,10 @@ function PoliciesContent() {
                                 <div className="flex flex-wrap items-center gap-2">
                                   <span className="font-mono text-xs text-muted-foreground">#{order}</span>
                                   <span className="text-sm font-medium">{r.name ?? r.id}</span>
+                                  {isIdpRuleId(r.id) && <IdpProvenanceBadge ruleId={r.id} compact />}
                                 </div>
                                 <div className="mt-0.5 text-xs text-muted-foreground">
-                                  {peerLabel(r)} → {dstLabel(r)}
+                                  {peerLabel(r, nodeNameByAnchor, upnByAnchor)} → {dstLabel(r)}
                                 </div>
                               </div>
                               <Badge
@@ -717,6 +773,8 @@ function PoliciesContent() {
                     </div>
                     {filteredRules.length > 0 && <DataPager pager={rulePager.pager} />}
                   </DataPanel>
+
+                  <IdpPolicyMappingsPanel realmId={realmId} targetKind="network-rules" />
                 </>
               )}
 
@@ -842,7 +900,7 @@ function PoliciesContent() {
       )}
 
       <RuleEditorDialog
-        key={`${realm.id}:${ruleDialog.open && ruleDialog.realmId === realm.id ? "open" : "closed"}-${ruleDialog.realmId === realm.id ? (ruleDialog.editing?.id ?? "new") : "none"}`}
+        key={`rule:${realm.id}:${ruleDialog.open && ruleDialog.realmId === realm.id ? "open" : "closed"}-${ruleDialog.realmId === realm.id ? (ruleDialog.editing?.id ?? "new") : "none"}`}
         open={ruleDialog.open && ruleDialog.realmId === realm.id}
         editing={ruleDialog.realmId === realm.id ? ruleDialog.editing : null}
         nodes={realmNodes}
@@ -861,7 +919,7 @@ function PoliciesContent() {
           if (origin.realmId !== realm.id) return
           const exists = rules.some((x) => x.id === rule.id)
           const next = exists ? rules.map((x) => (x.id === rule.id ? rule : x)) : [rule, ...rules]
-          await saveRuleList(next)
+          await saveRuleList(next, undefined, { warnIdp: isIdpRuleId(rule.id) })
           setRuleDialog((prev) =>
             prev === origin ? { realmId: "", open: false, editing: null } : prev
           )
@@ -869,7 +927,7 @@ function PoliciesContent() {
       />
 
       <DeleteRuleDialog
-        key={`${realm.id}:${deleteRuleTarget?.realmId === realm.id ? deleteRuleTarget.rule.id : "closed"}`}
+        key={`delete:${realm.id}:${deleteRuleTarget?.realmId === realm.id ? deleteRuleTarget.rule.id : "closed"}`}
         rule={deleteRuleTarget?.realmId === realm.id ? deleteRuleTarget.rule : null}
         onClose={() => {
           const originRealm = realm.id
@@ -879,7 +937,11 @@ function PoliciesContent() {
           const originTarget = deleteRuleTarget
           const originRealm = realm.id
           if (!originTarget || originTarget.realmId !== originRealm) return
-          await saveRuleList(rules.filter((x) => x.id !== originTarget.rule.id))
+          await saveRuleList(
+            rules.filter((x) => x.id !== originTarget.rule.id),
+            undefined,
+            { warnIdp: isIdpRuleId(originTarget.rule.id) }
+          )
           setDeleteRuleTarget((cur) =>
             cur?.realmId === originRealm && cur.rule.id === originTarget.rule.id ? null : cur
           )
@@ -887,7 +949,7 @@ function PoliciesContent() {
       />
 
       <SimulateDialog
-        key={`${realm.id}:${simRealm === realm.id ? "open" : "closed"}`}
+        key={`sim:${realm.id}:${simRealm === realm.id ? "open" : "closed"}`}
         open={simRealm === realm.id}
         onOpenChange={(open) => {
           const originRealm = realm.id
@@ -900,7 +962,7 @@ function PoliciesContent() {
       />
 
       <DnsAddDialog
-        key={`${realm.id}:${dnsRealm?.realmId === realm.id ? "open" : "closed"}`}
+        key={`dns:${realm.id}:${dnsRealm?.realmId === realm.id ? "open" : "closed"}`}
         open={dnsRealm?.realmId === realm.id}
         onOpenChange={(open) => {
           const origin = dnsRealm
@@ -1242,6 +1304,11 @@ function RuleEditorDialog({
           <DialogDescription>Higher priority rules run first. On ties, Block beats Allow.</DialogDescription>
         </DialogHeader>
         <div className="space-y-3">
+          {isIdpRuleId(editing?.id) && (
+            <Callout tone="warn" className="text-xs">
+              This rule was compiled from an IdP group mapping (<code className="font-mono">{editing?.id}</code>). Manual changes will be overwritten the next time the IdP mapping compiles.
+            </Callout>
+          )}
           <Field>
             <FieldLabel htmlFor="rule-name">Name</FieldLabel>
             <Input id="rule-name" value={name} onChange={(e) => setName(e.target.value)} placeholder="Allow ops HTTPS" />
@@ -1402,6 +1469,11 @@ function DeleteRuleDialog({
             Remove <span className="font-medium text-foreground">{rule?.name ?? rule?.id}</span> from this realm&apos;s published rule list?
           </DialogDescription>
         </DialogHeader>
+        {isIdpRuleId(rule?.id) && (
+          <Callout tone="warn" className="text-xs">
+            This rule was compiled from an IdP group mapping (<code className="font-mono">{rule?.id}</code>). Removing it manually will be overwritten the next time the mapping compiles; delete or disable the mapping instead.
+          </Callout>
+        )}
         {error && (
           <p role="alert" className="text-xs text-destructive">
             {error}

@@ -16,6 +16,7 @@ import {
   TableRow,
 } from "@/components/ui/table"
 import { DataFreezeWizard, DataPolicyWizard } from "@/components/console/data/wizards"
+import { IdpPolicyMappingsPanel, IdpProvenanceBadge } from "@/components/console/idp/policy-mappings-panel"
 import { DataPager, usePager } from "@/components/console/data-pager"
 import { DataToolbar, NoMatch, TableRefresh, TableSearch } from "@/components/console/data-toolbar"
 import { useFallbackRealm } from "@/components/console/discover/scope"
@@ -237,6 +238,9 @@ function DataPolicies() {
                       residencyTaints={defaultAcl.spec.residencyTaints}
                       taintsRedacted={defaultAcl.taintsRedacted}
                     />
+                    {defaultAcl.idpProvenance?.length > 0 && (
+                      <IdpProvenanceBadge provenance={defaultAcl.idpProvenance} />
+                    )}
                   </div>
                   {defaultResidencyEval && <ResidencyMatchSummary evaluation={defaultResidencyEval} />}
                 </div>
@@ -317,6 +321,9 @@ function DataPolicies() {
                         <div className="flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
                           <span className="font-mono tabular-nums">{a.spec.rules.length} rule{a.spec.rules.length === 1 ? "" : "s"}</span>
                           <span>· {a.notAfter ? fdate(a.notAfter) : "No expiry"}</span>
+                          {a.idpProvenance?.length > 0 && (
+                            <IdpProvenanceBadge provenance={a.idpProvenance} compact />
+                          )}
                           {a.spec.requireJitDekWrap && <Badge variant="secondary" className={softBadge}>JIT DEK</Badge>}
                           {(a.spec.canaryBucket || a.spec.canaryPrefixes.length > 0) && (
                             <Badge variant="outline" className={toneBadge.bad}>Canary</Badge>
@@ -378,7 +385,12 @@ function DataPolicies() {
                       return (
                         <TableRow key={a.id}>
                           <TableCell className={tableCell}>
-                            <div className="font-medium">{a.bucket}</div>
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span className="font-medium">{a.bucket}</span>
+                              {a.idpProvenance?.length > 0 && (
+                                <IdpProvenanceBadge provenance={a.idpProvenance} compact />
+                              )}
+                            </div>
                             <div className="font-mono text-xs text-muted-foreground">
                               {a.spec.rules.length} rule{a.spec.rules.length === 1 ? "" : "s"}
                             </div>
@@ -456,6 +468,8 @@ function DataPolicies() {
             title="Holds and suspect freezes"
             meta="Includes realm-wide suspect freezes and whole-bucket WORM locks."
           />
+
+          <IdpPolicyMappingsPanel realmId={realmId} targetKind="data-acl" />
         </div>
       )}
 

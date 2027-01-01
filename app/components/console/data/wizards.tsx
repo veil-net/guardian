@@ -31,6 +31,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import { ChoiceList } from "@/components/console/choice-list"
 import { s3ExplorerHref } from "@/components/console/data/connect-s3-sheet"
 import { ResidencyPicker } from "@/components/console/data/residency-picker"
+import { IdpProvenanceBadge } from "@/components/console/idp/policy-mappings-panel"
 import { CopyCodeBlock, dataRealmLabelWithAnchor } from "@/components/console/views/data-shared"
 import { ConsequenceList } from "@/components/console/consequence-list"
 import { FormField, problemOf, ProblemText, type FieldProblem } from "@/components/console/form-field"
@@ -75,7 +76,7 @@ import {
   type ApiDataSimulationResult,
 } from "@/lib/guardian/data"
 import { fdate, getNow, short } from "@/lib/guardian/format"
-import { evaluateBucketResidency } from "@/lib/guardian/residency"
+import { evaluateBucketResidency, isIdpRuleId } from "@/lib/guardian/residency"
 import { toneBadge } from "@/lib/guardian/tone"
 
 type BucketPreset = "realm-rw" | "read-only" | "compartment" | "canary" | "inherit"
@@ -1289,6 +1290,17 @@ export function DataPolicyWizard({
                   Add rule
                 </Button>
               </div>
+              {existing && existing.idpProvenance?.length > 0 && (
+                <div className="flex flex-col gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="text-xs text-muted-foreground">IdP provenance</span>
+                    <IdpProvenanceBadge provenance={existing.idpProvenance} />
+                  </div>
+                  <Callout tone="warn" className="text-xs">
+                    This policy contains rules compiled from an IdP group mapping. Editing or removing <code className="font-mono">idp-*</code> rules manually will be overwritten the next time the IdP mapping compiles.
+                  </Callout>
+                </div>
+              )}
               {bridgeAdminWarning}
               {rules.length === 0 ? (
                 <p className="border bg-muted px-3 py-4 text-center text-xs text-foreground/60">
@@ -1299,9 +1311,10 @@ export function DataPolicyWizard({
                   {rules.map((r, idx) => (
                     <div key={`${r.id}-${idx}`} className="flex flex-col gap-2.5 border p-3">
                       <div className="flex items-center justify-between gap-2">
-                        <span className="flex items-center gap-2 font-mono text-xs text-muted-foreground">
+                        <span className="flex flex-wrap items-center gap-2 font-mono text-xs text-muted-foreground">
                           <StatusDot tone={r.action === "allow" ? "ok" : "bad"} />
-                          #{idx + 1} · {r.id}
+                          <span>#{idx + 1} · {r.id}</span>
+                          {isIdpRuleId(r.id) && <IdpProvenanceBadge ruleId={r.id} compact />}
                         </span>
                         <div className="flex items-center gap-1">
                           <Tooltip>

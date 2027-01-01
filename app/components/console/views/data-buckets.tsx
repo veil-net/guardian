@@ -34,6 +34,7 @@ import { TabsContent } from "@/components/ui/tabs"
 import { ConsequenceList } from "@/components/console/consequence-list"
 import { ConnectS3Sheet, s3ExplorerHref } from "@/components/console/data/connect-s3-sheet"
 import { DataFreezeWizard, DataPolicyWizard, RegisterBucketWizard } from "@/components/console/data/wizards"
+import { IdpProvenanceBadge } from "@/components/console/idp/policy-mappings-panel"
 import { DataPager, usePager } from "@/components/console/data-pager"
 import { DataPanel, NoMatch, SearchRefreshToolbar } from "@/components/console/data-toolbar"
 import { useFallbackRealm } from "@/components/console/discover/scope"
@@ -386,6 +387,9 @@ function DataBuckets() {
                         </div>
                         <span className="flex flex-wrap items-center gap-1.5 font-mono text-xs text-muted-foreground">
                           <span>{b.ops24h} ops · {b.refused24h} refused · epoch {b.lastKeyEpoch}</span>
+                          {effAcl && effAcl.idpProvenance?.length > 0 && (
+                            <IdpProvenanceBadge provenance={effAcl.idpProvenance} compact />
+                          )}
                           {b.wormLocked && <Badge variant="outline" className={toneBadge.ok}>WORM</Badge>}
                           {b.activeFreezes > 0 && !b.wormLocked && (
                             <Badge variant="outline" className={toneBadge.warn}>{b.activeFreezes} freeze{b.activeFreezes === 1 ? "" : "s"}</Badge>
@@ -462,6 +466,9 @@ function DataBuckets() {
                         </TableCell>
                         <TableCell className={tableCell}>
                           <div className="flex flex-wrap gap-1.5">
+                            {effAcl && effAcl.idpProvenance?.length > 0 && (
+                              <IdpProvenanceBadge provenance={effAcl.idpProvenance} compact />
+                            )}
                             {b.wormLocked && <Badge variant="outline" className={toneBadge.ok}>WORM</Badge>}
                             {b.activeFreezes > 0 && !b.wormLocked && (
                               <Badge variant="outline" className={toneBadge.warn}>
@@ -469,7 +476,7 @@ function DataBuckets() {
                               </Badge>
                             )}
                             {b.canaryEnabled && <Badge variant="outline" className={toneBadge.bad}>Canary</Badge>}
-                            {!b.wormLocked && b.activeFreezes === 0 && !b.canaryEnabled && (
+                            {!(effAcl && effAcl.idpProvenance?.length > 0) && !b.wormLocked && b.activeFreezes === 0 && !b.canaryEnabled && (
                               <span className="text-xs text-muted-foreground">—</span>
                             )}
                           </div>
@@ -883,6 +890,17 @@ function BucketSheet({
                         <span>Compartment (taint) selectors are redacted for read-only accounts.</span>
                       </div>
                     )}
+                    {acl.idpProvenance?.length > 0 && (
+                      <div className="flex flex-wrap items-center justify-between gap-2 border border-border bg-muted/40 px-3 py-2 text-xs">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="text-foreground/60">Managed by</span>
+                          <IdpProvenanceBadge provenance={acl.idpProvenance} />
+                        </div>
+                        <Link href={policiesHref} className={cn(linkText, "text-xs")}>
+                          Manage policies &amp; IdP mappings
+                        </Link>
+                      </div>
+                    )}
                     <FactList
                       ruled
                       facts={[
@@ -906,9 +924,10 @@ function BucketSheet({
                       <div className="flex flex-col divide-y border">
                         {sortDataAclRules(acl.spec.rules).map((r, i) => (
                           <div key={`${r.id}-${i}`} className="flex flex-wrap items-center justify-between gap-2 px-3 py-2.5 text-xs">
-                            <span className="flex items-center gap-2">
+                            <span className="flex flex-wrap items-center gap-2">
                               <StatusDot tone={r.action === "allow" ? "ok" : "bad"} />
                               <span className="font-mono font-medium">{r.id}</span>
+                              <IdpProvenanceBadge ruleId={r.id} compact />
                               <span className="text-muted-foreground">
                                 {summarizeDataAclRule(r, realmNameByAnchor, nodeNameByAnchor)}
                               </span>
@@ -920,21 +939,24 @@ function BucketSheet({
                   </>
                 )}
 
-                {canOperate && (
-                  <div className="flex flex-wrap items-center justify-between gap-2 pt-2">
-                    {isOwnAcl && acl ? (
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-2">
+                  <div className="flex flex-wrap items-center gap-3">
+                    {canOperate && isOwnAcl && acl ? (
                       <Button variant="destructive" size="sm" onClick={() => onRemovePolicy(acl)}>
                         Remove ACL
                       </Button>
-                    ) : (
-                      <span />
-                    )}
+                    ) : null}
+                    <Link href={policiesHref} className={cn(linkText, "text-xs")}>
+                      Policies &amp; IdP mappings
+                    </Link>
+                  </div>
+                  {canOperate && (
                     <Button onClick={onEditPolicy}>
                       <PencilIcon data-icon="inline-start" aria-hidden />
                       {isOwnAcl ? "Edit policy wizard" : "Set up policy wizard"}
                     </Button>
-                  </div>
-                )}
+                  )}
+                </div>
               </TabsContent>
 
               <TabsContent value="freezes" className="mt-0 flex flex-col gap-4">

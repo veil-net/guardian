@@ -3372,3 +3372,183 @@ test("auditor on S3 browser sees read-only explanation with links to Buckets, Po
   await expect(main.getByRole("link", { name: "Policies & holds" })).toHaveAttribute("href", "/data/policies?realm=office")
   await expect(main.getByRole("link", { name: "Activity" })).toHaveAttribute("href", "/data/audit?realm=office")
 })
+
+test("admin creates, previews, and compiles IdP data-acl mappings with provenance badges and BucketSheet link", async ({ page }) => {
+  // Seeded finance-readers mapping and alice@contoso.example link live on the root realm (g).
+  await page.goto("/data/policies?realm=g")
+  const panel = page.getByTestId("idp-policy-mappings-panel")
+  await expect(panel).toBeVisible()
+  const mappingsView = isMobile(page)
+    ? panel.getByRole("list", { name: "IdP policy mappings" })
+    : panel.getByRole("table")
+  await expect(mappingsView.getByText("finance-readers")).toBeVisible()
+
+  // Dry-run compile preview resolves node name, UPN, posture badge, and shortened AnchorID.
+  const financeRow = isMobile(page)
+    ? mappingsView.getByRole("listitem").filter({ hasText: "finance-readers" })
+    : mappingsView.locator("tbody tr").filter({ hasText: "finance-readers" })
+  await financeRow.getByRole("button", { name: "Preview" }).click()
+  const preview = dialog(page, "Dry-run compile preview")
+  await expect(preview).toBeVisible()
+  await expect(preview.getByText("alice@contoso.example")).toBeVisible()
+  await expect(preview.getByText("Compliant", { exact: true })).toBeVisible()
+  await expect(preview.getByText("idp-33333333-*")).toBeVisible()
+  await preview.getByRole("button", { name: "Compile now" }).click()
+  await expect(preview).toBeHidden()
+
+  // Provenance badge appears on compiled finance-ledger override row.
+  const overridesView = isMobile(page)
+    ? page.getByRole("list", { name: "Bucket policy overrides" })
+    : page.getByRole("table").first()
+  const ledgerRow = isMobile(page)
+    ? overridesView.getByRole("listitem").filter({ hasText: "finance-ledger" })
+    : overridesView.locator("tbody tr").filter({ hasText: "finance-ledger" })
+  await expect(ledgerRow.getByText("IdP: finance-readers")).toBeVisible()
+
+  // DataPolicyWizard Step 2 warns about overwriting idp-* rules and shows compact rule badge.
+  await ledgerRow.getByRole("button", { name: "Edit policy" }).click()
+  const wizard = dialog(page, /Access policy for finance-ledger/)
+  await wizard.getByRole("button", { name: "Next" }).click()
+  await expect(wizard.getByText("IdP: finance-readers")).toBeVisible()
+  await expect(wizard.getByText(/will be overwritten the next time the IdP mapping compiles/i)).toBeVisible()
+  await expect(wizard.getByText("IdP rule")).toBeVisible()
+  await page.keyboard.press("Escape")
+  await expect(wizard).toBeHidden()
+
+  // Create a new mapping in office targeting ops-backups with admin op -> verifies S3 bridge admin warning.
+  await page.goto("/data/policies?realm=office")
+  await expect(panel).toBeVisible()
+  await panel.getByRole("button", { name: "New mapping" }).click()
+  const createDlg = dialog(page, "New policy mapping")
+  await createDlg.getByLabel("IdP group name").fill("secops-admins")
+  await createDlg.getByLabel(/Bucket name/).fill("ops-backups")
+  await createDlg.getByRole("checkbox", { name: "Admin / key wrap" }).check()
+  await expect(createDlg.getByText(/S3 bridge admin note/i)).toBeVisible()
+  await createDlg.getByRole("button", { name: "Create mapping" }).click()
+  await expect(createDlg).toBeHidden()
+  const opsRow = isMobile(page)
+    ? mappingsView.getByRole("listitem").filter({ hasText: "ops-backups" })
+    : mappingsView.locator("tbody tr").filter({ hasText: "ops-backups" })
+  await expect(opsRow).toBeVisible()
+  await opsRow.getByRole("button", { name: "Compile" }).click()
+  await expect(toast(page, /Compiled \d+ rule\(s\) for secops-admins/)).toBeVisible()
+
+  // BucketSheet displays provenance + link to manage policies & IdP mappings when an ACL has provenance.
+  await page.route(/\/api\/guardian\/realms\/office\/data\/acls$/, async (route) => {
+    const resp = await route.fetch()
+    const body = (await resp.json()) as Array<Record<string, unknown>>
+    await route.fulfill({
+      status: resp.status(),
+      json: body.map((acl) =>
+        acl.bucket === "ops-backups"
+          ? {
+              ...acl,
+              idpProvenance: [
+                {
+                  mappingId: "33333333-3333-4333-8333-333333333333",
+                  groupName: "secops-admins",
+                  connectorName: "contoso-entra",
+                },
+              ],
+            }
+          : acl,
+      ),
+    })
+  })
+  await goDataPage(page, "Buckets", "/data/buckets?realm=office")
+  const bucketsView = isMobile(page)
+    ? page.getByRole("list", { name: "Buckets" })
+    : page.getByRole("table")
+  const opsBucketRow = isMobile(page)
+    ? bucketsView.getByRole("listitem").filter({ hasText: "ops-backups" })
+    : bucketsView.locator("tbody tr").filter({ hasText: "ops-backups" })
+  await expect(opsBucketRow.getByText("IdP: secops-admins")).toBeVisible()
+  await opsBucketRow.getByRole("button", { name: /^Open ops-backups\b/ }).click()
+  const sheet = page.locator("[data-slot=sheet-content]")
+  await sheet.getByRole("tab", { name: "Access policy" }).click()
+  await expect(sheet.getByText("IdP: secops-admins")).toBeVisible()
+  await expect(sheet.getByRole("link", { name: /Manage policies & IdP mappings/i })).toHaveAttribute(
+    "href",
+    "/data/policies?realm=office",
+  )
+})
+
+test("manager sees IdP provenance badges and wizard warning with zero /idp requests on Data policies", async ({ page }) => {
+  await asRole(page, "manager")
+  const idpRequests: string[] = []
+  page.on("request", (req) => {
+    if (new URL(req.url()).pathname.startsWith("/api/guardian/idp/")) {
+      idpRequests.push(req.url())
+    }
+  })
+
+  await page.route(/\/api\/guardian\/realms\/office\/data\/acls$/, async (route) => {
+    if (route.request().method() !== "GET") {
+      await route.continue()
+      return
+    }
+    const resp = await route.fetch()
+    const body = (await resp.json()) as Array<Record<string, unknown>>
+    const patched = body.map((acl) =>
+      acl.bucket === "ops-backups"
+        ? {
+            ...acl,
+            idpProvenance: [
+              {
+                mappingId: "33333333-3333-4333-8333-333333333333",
+                groupName: "finance-readers",
+                connectorName: "contoso-entra",
+              },
+            ],
+            spec: {
+              ...(acl.spec as Record<string, unknown>),
+              rules: [
+                {
+                  id: "idp-33333333-1",
+                  action: "allow",
+                  peerKind: "id",
+                  peerId: "anchor1dummy0000000000000000000000",
+                  ops: ["get", "list"],
+                  priority: 200,
+                },
+                ...(((acl.spec as { rules?: unknown[] }).rules) ?? []),
+              ],
+            },
+          }
+        : acl,
+    )
+    await route.fulfill({ status: resp.status(), json: patched })
+  })
+
+  await page.goto("/data/policies?realm=office")
+  await expect(page.getByRole("heading", { level: 1, name: "Policies & holds" })).toBeVisible()
+  await expect(page.getByTestId("idp-policy-mappings-panel")).toHaveCount(0)
+
+  const overridesView = isMobile(page)
+    ? page.getByRole("list", { name: "Bucket policy overrides" })
+    : page.getByRole("table").first()
+  const opsRow = isMobile(page)
+    ? overridesView.getByRole("listitem").filter({ hasText: "ops-backups" })
+    : overridesView.locator("tbody tr").filter({ hasText: "ops-backups" })
+  await expect(opsRow.getByText("IdP: finance-readers")).toBeVisible()
+
+  await opsRow.getByRole("button", { name: "Edit policy" }).click()
+  const wizard = dialog(page, /Access policy for ops-backups/)
+  await wizard.getByRole("button", { name: "Next" }).click()
+  await expect(wizard.getByText(/will be overwritten the next time the IdP mapping compiles/i)).toBeVisible()
+  await expect(wizard.getByText("IdP rule")).toBeVisible()
+  expect(idpRequests).toEqual([])
+})
+
+test("Data policies IdP panel shows calm disabled notice when overlay.idpConnectors is off", async ({ page }) => {
+  await page.route(/\/api\/guardian\/idp\/status$/, async (route) => {
+    await route.fulfill({
+      status: 200,
+      json: { enabled: false, connectorCount: 0, activeLinks: 0, activeMappings: 0 },
+    })
+  })
+  await page.goto("/data/policies?realm=office")
+  const panel = page.getByTestId("idp-policy-mappings-panel")
+  await expect(panel).toBeVisible()
+  await expect(panel.getByText(/overlay\.idpConnectors=true/)).toBeVisible()
+})
