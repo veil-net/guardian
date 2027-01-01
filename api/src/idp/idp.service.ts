@@ -1289,7 +1289,7 @@ export class IdpService {
       .limit(1);
     if (!mapping) throw new NotFoundException('Policy mapping not found.');
 
-    const rulePrefix = `idp-${mapping.id.slice(0, 8)}-`;
+    const rulePrefix = `idp-${mapping.id.slice(0, 8).toLowerCase()}-`;
     const policyKind = mappingPolicyKind(mapping.targetKind);
     const lockKey = mappingLockKey(
       mapping.realmId,
@@ -1297,7 +1297,7 @@ export class IdpService {
       mapping.targetKey,
     );
     return this.turns.run(lockKey, async () => {
-      const { existing, removedPolicy } = await this.withOptimisticPolicyRetry(
+      const { existing, clearPointer } = await this.withOptimisticPolicyRetry(
         async () => {
           const [current] = await this.db
             .select()
@@ -1312,7 +1312,7 @@ export class IdpService {
             )
             .limit(1);
           if (!current) {
-            return { existing: undefined, removedPolicy: false };
+            return { existing: undefined, clearPointer: false };
           }
           if (current.status === 'paused') {
             throw new ConflictException(
@@ -1321,6 +1321,7 @@ export class IdpService {
           }
           const expectedUpdatedAt =
             current.updatedAt instanceof Date ? current.updatedAt : undefined;
+          let planAction: 'noop' | 'update' | 'delete';
           if (mapping.targetKind === 'data-acl') {
             const spec = current.spec as unknown as DataAclSpec;
             const orig = Array.isArray(spec.rules) ? spec.rules : [];
@@ -1332,6 +1333,7 @@ export class IdpService {
               mappingId: mapping.id,
               policyLabel: 'data ACL',
             });
+            planAction = plan.action;
             if (plan.action === 'delete') {
               await this.dataNodes.deleteAcl(
                 mapping.realmId,
@@ -1339,9 +1341,7 @@ export class IdpService {
                 actor,
                 expectedUpdatedAt,
               );
-              return { existing: current, removedPolicy: true };
-            }
-            if (plan.action === 'update') {
+            } else if (plan.action === 'update') {
               await this.dataNodes.updateAcl(
                 mapping.realmId,
                 current.id,
@@ -1363,6 +1363,7 @@ export class IdpService {
               mappingId: mapping.id,
               policyLabel: 'network rules policy',
             });
+            planAction = plan.action;
             if (plan.action === 'delete') {
               await this.policies.remove(
                 mapping.realmId,
@@ -1371,9 +1372,7 @@ export class IdpService {
                 true,
                 expectedUpdatedAt,
               );
-              return { existing: current, removedPolicy: true };
-            }
-            if (plan.action === 'update') {
+            } else if (plan.action === 'update') {
               await this.policies.update(
                 mapping.realmId,
                 current.id,
@@ -1385,19 +1384,22 @@ export class IdpService {
               );
             }
           }
-          return { existing: current, removedPolicy: false };
+          // updateAcl / policies.update clear sourceIdpRuleId atomically inside
+          // their own UPDATE; only clear here on noop when a stale pointer exists.
+          return { existing: current, clearPointer: planAction === 'noop' };
         },
       );
 
-      if (
-        existing &&
-        !removedPolicy &&
-        existing.sourceIdpRuleId === mapping.id
-      ) {
+      if (existing && clearPointer && existing.sourceIdpRuleId === mapping.id) {
         await this.db
           .update(realmPolicies)
           .set({ sourceIdpRuleId: null })
-          .where(eq(realmPolicies.id, existing.id));
+          .where(
+            and(
+              eq(realmPolicies.id, existing.id),
+              eq(realmPolicies.sourceIdpRuleId, mapping.id),
+            ),
+          );
       }
 
       const [deleted] = await this.db
@@ -1490,7 +1492,7 @@ export class IdpService {
         mapping.specTemplate,
       );
       const matchedAnchorIds = await this.resolveMappingAnchors(mapping);
-      const baseId = `idp-${mapping.id.slice(0, 8)}`;
+      const baseId = `idp-${mapping.id.slice(0, 8).toLowerCase()}`;
       const rulePrefix = `${baseId}-`;
       const now = new Date();
 
@@ -1545,6 +1547,17 @@ export class IdpService {
                 ? existing.updatedAt
                 : undefined;
             if (plan.action === 'noop') {
+              if (existing.sourceIdpRuleId === mapping.id) {
+                await this.db
+                  .update(realmPolicies)
+                  .set({ sourceIdpRuleId: null })
+                  .where(
+                    and(
+                      eq(realmPolicies.id, existing.id),
+                      eq(realmPolicies.sourceIdpRuleId, mapping.id),
+                    ),
+                  );
+              }
               return;
             }
             if (plan.action === 'delete') {
@@ -1569,20 +1582,6 @@ export class IdpService {
                 true,
                 expectedUpdatedAt,
               );
-              if (
-                compiledRules.length === 0 &&
-                existing.sourceIdpRuleId === mapping.id
-              ) {
-                await this.db
-                  .update(realmPolicies)
-                  .set({ sourceIdpRuleId: null })
-                  .where(
-                    and(
-                      eq(realmPolicies.id, existing.id),
-                      eq(realmPolicies.sourceIdpRuleId, mapping.id),
-                    ),
-                  );
-              }
             }
           } else if (compiledRules.length === 0) {
             // Do not create an empty defaultDeny=true ACL that could cause an outage.
@@ -1666,6 +1665,17 @@ export class IdpService {
                 ? existing.updatedAt
                 : undefined;
             if (plan.action === 'noop') {
+              if (existing.sourceIdpRuleId === mapping.id) {
+                await this.db
+                  .update(realmPolicies)
+                  .set({ sourceIdpRuleId: null })
+                  .where(
+                    and(
+                      eq(realmPolicies.id, existing.id),
+                      eq(realmPolicies.sourceIdpRuleId, mapping.id),
+                    ),
+                  );
+              }
               return;
             }
             if (plan.action === 'delete') {
@@ -1690,20 +1700,6 @@ export class IdpService {
                 false,
                 expectedUpdatedAt,
               );
-              if (
-                compiledRules.length === 0 &&
-                existing.sourceIdpRuleId === mapping.id
-              ) {
-                await this.db
-                  .update(realmPolicies)
-                  .set({ sourceIdpRuleId: null })
-                  .where(
-                    and(
-                      eq(realmPolicies.id, existing.id),
-                      eq(realmPolicies.sourceIdpRuleId, mapping.id),
-                    ),
-                  );
-              }
             }
           } else if (compiledRules.length === 0) {
             // Do not create an empty defaultDeny=true ruleset that could cause an outage.

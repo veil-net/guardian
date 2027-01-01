@@ -1094,6 +1094,72 @@ describe('IdP enforcement retry after transient failure', () => {
     expect(quarantine).toHaveBeenCalledTimes(2);
   });
 
+  it('deduplicates SCIM groups across display, trimmed display, and value entries', async () => {
+    const connector = {
+      id: '11111111-1111-4111-8111-111111111111',
+      name: 'corp-scim',
+      kind: 'scim',
+      enabled: true,
+      autoBlockOnRevoke: false,
+      autoRotateKeysOnRevoke: false,
+    };
+    const link = {
+      id: '33333333-3333-4333-8333-333333333333',
+      connectorId: connector.id,
+      realmId: '22222222-2222-4222-8222-222222222222',
+      nodeId: '44444444-4444-4444-8444-444444444444',
+      externalUserId: 'u-scim-dup',
+      userDisabled: false,
+      revocationEnforcementPending: false,
+      postureEnforcementPending: false,
+      groups: [] as string[],
+      upn: 'u@example.com',
+    };
+    const idpMock = {
+      assertEnabled: () => undefined,
+      getConnectorRow: () => Promise.resolve(connector),
+      openSecret: () => 'scim-secret-token',
+    } as unknown as IdpService;
+    const db = {
+      select: () => ({
+        from: () => ({
+          where: () => Promise.resolve([{ ...link }]),
+        }),
+      }),
+      update: () => ({
+        set: (patch: Record<string, unknown>) => {
+          Object.assign(link, patch);
+          return { where: () => Promise.resolve(undefined) };
+        },
+      }),
+    } as unknown as Database;
+
+    const svc = new IdpEventsService(
+      db,
+      idpMock,
+      {} as RealmControlService,
+      {} as JitService,
+      {
+        record: jest.fn(() => Promise.resolve()),
+      } as unknown as ControlEventsService,
+    );
+
+    const res = await svc.ingestScimUser(
+      connector.id,
+      'Bearer scim-secret-token',
+      {
+        id: 'u-scim-dup',
+        groups: [
+          { display: 'secops' },
+          { display: ' secops ' },
+          { value: 'secops' },
+        ],
+      },
+    );
+    expect(res.updatedLinks).toBe(1);
+    expect(link.groups).toEqual(['secops']);
+  });
+
   it('commits userDisabled and non_compliant immediately with *EnforcementPending=true on transient sync failure and retries on next sync', async () => {
     const connector = {
       id: '11111111-1111-4111-8111-111111111111',
@@ -5620,10 +5686,11 @@ describe('IdP upsertIdentityLink pending flags and cae_revoked re-enforcement', 
     expect(policiesUpdate).not.toHaveBeenCalled();
   });
 
-  it('clears stale sourceIdpRuleId on 0-match compileMapping removing A rules from a mixed policy', async () => {
+  it('relies on atomic sourceIdpRuleId clearing in update and updateAcl on 0-match compileMapping with no redundant post-update db.update', async () => {
     const mapId = 'aaaaaaaa-1111-4111-8111-111111111111';
     const realmId = '22222222-2222-4222-8222-222222222222';
-    const mapping = {
+    const now = new Date('2027-01-01T00:00:00.000Z');
+    const netMapping = {
       id: mapId,
       connectorId: '11111111-1111-4111-8111-111111111111',
       realmId,
@@ -5633,7 +5700,12 @@ describe('IdP upsertIdentityLink pending flags and cae_revoked re-enforcement', 
       enabled: true,
       specTemplate: { action: 'allow', priority: 100 },
     };
-    const now = new Date('2027-01-01T00:00:00.000Z');
+    const aclMapping = {
+      ...netMapping,
+      targetKind: 'data-acl' as const,
+      targetKey: 'backups',
+      specTemplate: { action: 'allow', priority: 100, ops: ['get'] },
+    };
     const mixedPolicy: RealmPolicyRow = {
       id: '44444444-4444-4444-8444-444444444444',
       realmId,
@@ -5664,39 +5736,23 @@ describe('IdP upsertIdentityLink pending flags and cae_revoked re-enforcement', 
       deletedByUsername: null,
       deletedAt: null,
     };
+    const mixedAcl: RealmPolicyRow = {
+      ...mixedPolicy,
+      id: '55555555-5555-4555-8555-555555555555',
+      kind: 'data-acl',
+      targetKey: 'backups',
+      sourceIdpRuleId: mapId,
+      spec: {
+        id: 'acl-1',
+        bucket: 'backups',
+        defaultDeny: true,
+        rules: [
+          { id: 'idp-aaaaaaaa-1', action: 'allow' },
+          { id: 'idp-bbbbbbbb-1', action: 'allow' },
+        ],
+      },
+    };
 
-    const db = {
-      select: () => ({
-        from: (table: unknown) => {
-          if (table === idpPolicyMappings) {
-            return {
-              where: () => ({ limit: () => Promise.resolve([mapping]) }),
-            };
-          }
-          if (table === idpIdentityLinks) {
-            return { where: () => Promise.resolve([]) };
-          }
-          return {
-            where: () => ({ limit: () => Promise.resolve([mixedPolicy]) }),
-          };
-        },
-      }),
-      update: (table: unknown) => ({
-        set: (patch: Record<string, unknown>) => ({
-          where: () => {
-            if (table === realmPolicies && 'sourceIdpRuleId' in patch) {
-              mixedPolicy.sourceIdpRuleId = patch.sourceIdpRuleId as
-                string | null;
-            }
-            return Promise.resolve(undefined);
-          },
-        }),
-      }),
-    } as unknown as Database;
-
-    const policiesUpdate = jest.fn(() =>
-      Promise.resolve({ id: mixedPolicy.id }),
-    );
     const config = {
       getOrThrow: (k: string) => {
         if (k === 'guardian.idpConnectors') return true;
@@ -5704,8 +5760,51 @@ describe('IdP upsertIdentityLink pending flags and cae_revoked re-enforcement', 
       },
     } as unknown as ConfigService;
 
-    const svc = new IdpService(
-      db,
+    const makeDb = (
+      mapping: typeof netMapping | typeof aclMapping,
+      policy: RealmPolicyRow,
+    ) => {
+      const updatedTables: unknown[] = [];
+      const dbUpdate = jest.fn((table: unknown) => {
+        updatedTables.push(table);
+        return {
+          set: () => ({
+            where: () => Promise.resolve(undefined),
+          }),
+        };
+      });
+      const db = {
+        select: () => ({
+          from: (table: unknown) => {
+            if (table === idpPolicyMappings) {
+              return {
+                where: () => ({ limit: () => Promise.resolve([mapping]) }),
+              };
+            }
+            if (table === idpIdentityLinks) {
+              return { where: () => Promise.resolve([]) };
+            }
+            return {
+              where: () => ({ limit: () => Promise.resolve([policy]) }),
+            };
+          },
+        }),
+        update: dbUpdate,
+      } as unknown as Database;
+      return { db, updatedTables };
+    };
+
+    const policiesUpdate = jest.fn<
+      Promise<{ id: string }>,
+      [
+        string,
+        string,
+        { spec: { rules: Array<{ id: string; action: string }> } },
+      ]
+    >(() => Promise.resolve({ id: mixedPolicy.id }));
+    const netFixture = makeDb(netMapping, mixedPolicy);
+    const netSvc = new IdpService(
+      netFixture.db,
       config,
       {} as SealService,
       {
@@ -5717,14 +5816,269 @@ describe('IdP upsertIdentityLink pending flags and cae_revoked re-enforcement', 
         record: jest.fn(() => Promise.resolve()),
       } as unknown as ControlEventsService,
     );
-
-    await svc.compileMapping(
+    await netSvc.compileMapping(
       mapId,
       { subject: 'admin', username: 'admin', sourceAddr: null },
       false,
     );
     expect(policiesUpdate).toHaveBeenCalledTimes(1);
-    expect(mixedPolicy.sourceIdpRuleId).toBeNull();
+    const netDto = policiesUpdate.mock.calls[0][2];
+    expect(netDto.spec.rules).toEqual([
+      { id: 'idp-bbbbbbbb-1', action: 'allow' },
+    ]);
+    expect(
+      netFixture.updatedTables.filter((t) => t === realmPolicies),
+    ).toHaveLength(0);
+
+    const updateAcl = jest.fn<
+      Promise<{ id: string }>,
+      [
+        string,
+        string,
+        { spec: { rules: Array<{ id: string; action: string }> } },
+      ]
+    >(() => Promise.resolve({ id: mixedAcl.id }));
+    const aclFixture = makeDb(aclMapping, mixedAcl);
+    const aclSvc = new IdpService(
+      aclFixture.db,
+      config,
+      {} as SealService,
+      {} as PoliciesService,
+      { updateAcl, deleteAcl: jest.fn() } as unknown as DataNodesService,
+      {
+        record: jest.fn(() => Promise.resolve()),
+      } as unknown as ControlEventsService,
+    );
+    await aclSvc.compileMapping(
+      mapId,
+      { subject: 'admin', username: 'admin', sourceAddr: null },
+      false,
+    );
+    expect(updateAcl).toHaveBeenCalledTimes(1);
+    const aclDto = updateAcl.mock.calls[0][2];
+    expect(aclDto.spec.rules).toEqual([
+      { id: 'idp-bbbbbbbb-1', action: 'allow' },
+    ]);
+    expect(
+      aclFixture.updatedTables.filter((t) => t === realmPolicies),
+    ).toHaveLength(0);
+  });
+
+  it('clears stale sourceIdpRuleId on noop compileMapping and deleteMapping when zero matching rules exist', async () => {
+    const mapId = 'AAAAAAAA-1111-4111-8111-111111111111';
+    const realmId = '22222222-2222-4222-8222-222222222222';
+    const now = new Date('2027-01-01T00:00:00.000Z');
+    const netMapping = {
+      id: mapId,
+      connectorId: '11111111-1111-4111-8111-111111111111',
+      realmId,
+      groupName: 'group-a',
+      targetKind: 'network-rules' as const,
+      targetKey: '',
+      enabled: true,
+      specTemplate: { action: 'allow', priority: 100 },
+    };
+    const aclMapping = {
+      ...netMapping,
+      targetKind: 'data-acl' as const,
+      targetKey: 'backups',
+      specTemplate: { action: 'allow', priority: 100, ops: ['get'] },
+    };
+    const makePolicy = (
+      kind: 'rules' | 'data-acl',
+      targetKey: string,
+    ): RealmPolicyRow => ({
+      id:
+        kind === 'rules'
+          ? '44444444-4444-4444-8444-444444444444'
+          : '55555555-5555-4555-8555-555555555555',
+      realmId,
+      kind,
+      name: 'Stale pointer policy',
+      targetKey,
+      targetSecondary: '',
+      targetNodeId: null,
+      status: 'active',
+      notAfter: null,
+      publishedAt: now,
+      reached: 1,
+      sourceIdpRuleId: mapId,
+      spec: {
+        defaultDeny: true,
+        rules: [{ id: 'idp-bbbbbbbb-1', action: 'allow' }],
+      },
+      createdBySubject: 'sub-1',
+      createdByUsername: 'alice',
+      createdAt: now,
+      updatedBySubject: 'sub-1',
+      updatedByUsername: 'alice',
+      updatedAt: now,
+      deletedBySubject: null,
+      deletedByUsername: null,
+      deletedAt: null,
+    });
+    const config = {
+      getOrThrow: (k: string) => {
+        if (k === 'guardian.idpConnectors') return true;
+        throw new Error(`unexpected config key: ${k}`);
+      },
+    } as unknown as ConfigService;
+
+    const makeFixture = (
+      mapping: typeof netMapping | typeof aclMapping,
+      policy: RealmPolicyRow,
+    ) => {
+      const updatedTables: unknown[] = [];
+      const dbUpdate = jest.fn((table: unknown) => {
+        updatedTables.push(table);
+        return {
+          set: (patch: Record<string, unknown>) => ({
+            where: () => {
+              if (table === realmPolicies && 'sourceIdpRuleId' in patch) {
+                policy.sourceIdpRuleId = patch.sourceIdpRuleId as string | null;
+              }
+              return Promise.resolve(undefined);
+            },
+          }),
+        };
+      });
+      const db = {
+        select: () => ({
+          from: (table: unknown) => {
+            if (table === idpPolicyMappings) {
+              return {
+                where: () => ({ limit: () => Promise.resolve([mapping]) }),
+              };
+            }
+            if (table === idpIdentityLinks) {
+              return { where: () => Promise.resolve([]) };
+            }
+            return {
+              where: () => ({ limit: () => Promise.resolve([policy]) }),
+            };
+          },
+        }),
+        update: dbUpdate,
+        delete: () => ({
+          where: () => ({
+            returning: () => Promise.resolve([{ id: mapping.id }]),
+          }),
+        }),
+      } as unknown as Database;
+      return { db, updatedTables };
+    };
+
+    const netPolicy = makePolicy('rules', '');
+    const netUpdate = jest.fn();
+    const netFix = makeFixture(netMapping, netPolicy);
+    const netSvc = new IdpService(
+      netFix.db,
+      config,
+      {} as SealService,
+      { update: netUpdate, remove: jest.fn() } as unknown as PoliciesService,
+      {} as DataNodesService,
+      {
+        record: jest.fn(() => Promise.resolve()),
+      } as unknown as ControlEventsService,
+    );
+    await netSvc.compileMapping(
+      mapId,
+      { subject: 'admin', username: 'admin', sourceAddr: null },
+      false,
+    );
+    expect(netUpdate).not.toHaveBeenCalled();
+    expect(netPolicy.sourceIdpRuleId).toBeNull();
+    expect(
+      netFix.updatedTables.filter((t) => t === realmPolicies),
+    ).toHaveLength(1);
+
+    const aclPolicy = makePolicy('data-acl', 'backups');
+    const aclUpdate = jest.fn();
+    const aclFix = makeFixture(aclMapping, aclPolicy);
+    const aclSvc = new IdpService(
+      aclFix.db,
+      config,
+      {} as SealService,
+      {} as PoliciesService,
+      {
+        updateAcl: aclUpdate,
+        deleteAcl: jest.fn(),
+      } as unknown as DataNodesService,
+      {
+        record: jest.fn(() => Promise.resolve()),
+      } as unknown as ControlEventsService,
+    );
+    await aclSvc.compileMapping(
+      mapId,
+      { subject: 'admin', username: 'admin', sourceAddr: null },
+      false,
+    );
+    expect(aclUpdate).not.toHaveBeenCalled();
+    expect(aclPolicy.sourceIdpRuleId).toBeNull();
+    expect(
+      aclFix.updatedTables.filter((t) => t === realmPolicies),
+    ).toHaveLength(1);
+
+    // deleteMapping noop with stale sourceIdpRuleId clears pointer without calling update
+    const delNoopPolicy = makePolicy('rules', '');
+    const delNoopUpdate = jest.fn();
+    const delNoopFix = makeFixture(netMapping, delNoopPolicy);
+    const delNoopSvc = new IdpService(
+      delNoopFix.db,
+      config,
+      {} as SealService,
+      {
+        update: delNoopUpdate,
+        remove: jest.fn(),
+      } as unknown as PoliciesService,
+      {} as DataNodesService,
+      {
+        record: jest.fn(() => Promise.resolve()),
+      } as unknown as ControlEventsService,
+    );
+    await delNoopSvc.deleteMapping(mapId, {
+      subject: 'admin',
+      username: 'admin',
+      sourceAddr: null,
+    });
+    expect(delNoopUpdate).not.toHaveBeenCalled();
+    expect(delNoopPolicy.sourceIdpRuleId).toBeNull();
+    expect(
+      delNoopFix.updatedTables.filter((t) => t === realmPolicies),
+    ).toHaveLength(1);
+
+    // deleteMapping on an uppercase-ID mapping with lowercase rule id must match and update (no stale post-update db.update)
+    const upperPolicy: RealmPolicyRow = {
+      ...makePolicy('rules', ''),
+      spec: {
+        defaultDeny: true,
+        rules: [
+          { id: 'idp-aaaaaaaa-1', action: 'allow' },
+          { id: 'idp-bbbbbbbb-1', action: 'allow' },
+        ],
+      },
+    };
+    const delUpdate = jest.fn(() => Promise.resolve({ id: upperPolicy.id }));
+    const delFix = makeFixture(netMapping, upperPolicy);
+    const delSvc = new IdpService(
+      delFix.db,
+      config,
+      {} as SealService,
+      { update: delUpdate, remove: jest.fn() } as unknown as PoliciesService,
+      {} as DataNodesService,
+      {
+        record: jest.fn(() => Promise.resolve()),
+      } as unknown as ControlEventsService,
+    );
+    await delSvc.deleteMapping(mapId, {
+      subject: 'admin',
+      username: 'admin',
+      sourceAddr: null,
+    });
+    expect(delUpdate).toHaveBeenCalledTimes(1);
+    expect(
+      delFix.updatedTables.filter((t) => t === realmPolicies),
+    ).toHaveLength(0);
   });
 
   it('passes sourceIdpRuleId atomically on create and createAcl with no post-create realmPolicies update', async () => {

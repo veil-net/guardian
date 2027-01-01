@@ -170,24 +170,28 @@ export class IdpEventsService {
       );
     }
     const groups = hasGroups
-      ? (payload.groups as unknown[])
-          .map((g) => {
-            if (!g || typeof g !== 'object') return '';
-            const rec = g as Record<string, unknown>;
-            const raw =
-              typeof rec.display === 'string'
-                ? rec.display.trim()
-                : typeof rec.value === 'string'
-                  ? rec.value.trim()
-                  : '';
-            if (raw.length > 128) {
-              throw new BadRequestException(
-                'SCIM group name exceeds 128 characters.',
-              );
-            }
-            return raw;
-          })
-          .filter(Boolean)
+      ? [
+          ...new Set(
+            (payload.groups as unknown[])
+              .map((g) => {
+                if (!g || typeof g !== 'object') return '';
+                const rec = g as Record<string, unknown>;
+                const raw =
+                  typeof rec.display === 'string'
+                    ? rec.display.trim()
+                    : typeof rec.value === 'string'
+                      ? rec.value.trim()
+                      : '';
+                if (raw.length > 128) {
+                  throw new BadRequestException(
+                    'SCIM group name exceeds 128 characters.',
+                  );
+                }
+                return raw;
+              })
+              .filter(Boolean),
+          ),
+        ]
       : undefined;
 
     const matched = await this.db
