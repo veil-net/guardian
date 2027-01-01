@@ -1318,23 +1318,32 @@ export class IdpService {
       .limit(1);
     if (!mapping) throw new NotFoundException('Policy mapping not found.');
 
-    const rulePrefix = `idp-${mapping.id.slice(0, 8).toLowerCase()}-`;
-    const policyKind = mappingPolicyKind(mapping.targetKind);
     const lockKey = mappingLockKey(
       mapping.realmId,
       mapping.targetKind,
       mapping.targetKey,
     );
     return this.turns.run(lockKey, async () => {
+      const [currentMapping] = await this.db
+        .select()
+        .from(idpPolicyMappings)
+        .where(eq(idpPolicyMappings.id, id))
+        .limit(1);
+      if (!currentMapping) {
+        throw new NotFoundException('Policy mapping not found.');
+      }
+
+      const rulePrefix = `idp-${currentMapping.id.slice(0, 8).toLowerCase()}-`;
+      const policyKind = mappingPolicyKind(currentMapping.targetKind);
       await this.withOptimisticPolicyRetry(async () => {
         const [current] = await this.db
           .select()
           .from(realmPolicies)
           .where(
             and(
-              eq(realmPolicies.realmId, mapping.realmId),
+              eq(realmPolicies.realmId, currentMapping.realmId),
               eq(realmPolicies.kind, policyKind),
-              eq(realmPolicies.targetKey, mapping.targetKey),
+              eq(realmPolicies.targetKey, currentMapping.targetKey),
               inArray(realmPolicies.status, ['active', 'paused']),
             ),
           )
@@ -1350,7 +1359,7 @@ export class IdpService {
         const expectedUpdatedAt =
           current.updatedAt instanceof Date ? current.updatedAt : undefined;
         let planAction: 'noop' | 'update' | 'delete';
-        if (mapping.targetKind === 'data-acl') {
+        if (currentMapping.targetKind === 'data-acl') {
           const spec = current.spec as unknown as DataAclSpec;
           const orig = Array.isArray(spec.rules) ? spec.rules : [];
           const plan = planMappingRuleRemoval({
@@ -1358,20 +1367,20 @@ export class IdpService {
             rulePrefix,
             defaultDeny: spec.defaultDeny !== false,
             sourceIdpRuleId: current.sourceIdpRuleId,
-            mappingId: mapping.id,
+            mappingId: currentMapping.id,
             policyLabel: 'data ACL',
           });
           planAction = plan.action;
           if (plan.action === 'delete') {
             await this.dataNodes.deleteAcl(
-              mapping.realmId,
+              currentMapping.realmId,
               current.id,
               actor,
               expectedUpdatedAt,
             );
           } else if (plan.action === 'update') {
             await this.dataNodes.updateAcl(
-              mapping.realmId,
+              currentMapping.realmId,
               current.id,
               { spec: { ...spec, rules: plan.rules } },
               actor,
@@ -1388,13 +1397,13 @@ export class IdpService {
             rulePrefix,
             defaultDeny: current.spec.defaultDeny !== false,
             sourceIdpRuleId: current.sourceIdpRuleId,
-            mappingId: mapping.id,
+            mappingId: currentMapping.id,
             policyLabel: 'network rules policy',
           });
           planAction = plan.action;
           if (plan.action === 'delete') {
             await this.policies.remove(
-              mapping.realmId,
+              currentMapping.realmId,
               current.id,
               actor,
               true,
@@ -1402,7 +1411,7 @@ export class IdpService {
             );
           } else if (plan.action === 'update') {
             await this.policies.update(
-              mapping.realmId,
+              currentMapping.realmId,
               current.id,
               { spec: { ...current.spec, rules: plan.rules } },
               actor,
@@ -1415,7 +1424,7 @@ export class IdpService {
         // updateAcl / policies.update clear sourceIdpRuleId atomically inside
         // their own UPDATE; only clear here on noop when a stale pointer exists.
         if (planAction === 'noop') {
-          await this.clearStaleSourceIdpRuleId(current, mapping.id);
+          await this.clearStaleSourceIdpRuleId(current, currentMapping.id);
         }
       });
 
