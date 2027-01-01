@@ -38,6 +38,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import { DataPager, usePager } from "@/components/console/data-pager"
 import { DataToolbar, NoMatch, TableRefresh, TableSearch } from "@/components/console/data-toolbar"
 import { ProblemText } from "@/components/console/form-field"
+import { InfoTip } from "@/components/console/info-tip"
 import { PendingButton } from "@/components/console/pending-button"
 import {
   Callout,
@@ -496,7 +497,7 @@ function IdpMappingDialogForm({
 
   return (
     <form onSubmit={handleSubmit} className="contents">
-      <DialogHeader className="min-w-0 shrink-0 px-4 pt-4 pr-10">
+      <DialogHeader className="min-w-0 shrink-0 px-4 pt-4">
         <DialogTitle className="min-w-0 wrap-anywhere">
           {isEditing ? "Edit policy mapping" : "New policy mapping"}
         </DialogTitle>
@@ -927,7 +928,7 @@ function IdpCompilePreviewBody({
 
   return (
     <>
-      <DialogHeader className="min-w-0 shrink-0 px-4 pt-4 pr-10">
+      <DialogHeader className="min-w-0 shrink-0 px-4 pt-4">
         <DialogTitle className="min-w-0 wrap-anywhere">Dry-run compile preview</DialogTitle>
         <DialogDescription className="min-w-0 wrap-anywhere">
           Group <strong className="font-mono text-foreground">{mapping.groupName}</strong> resolves to{" "}
@@ -1032,10 +1033,24 @@ function IdpCompilePreviewBody({
                         </Badge>
                       </TableCell>
                       <TableCell className={cn(tableCell, "font-mono text-muted-foreground")}>
-                        <Tooltip>
-                          <TooltipTrigger render={<span className="cursor-default">{short(anchorId)}</span>} />
-                          <TooltipContent className="font-mono">{anchorId}</TooltipContent>
-                        </Tooltip>
+                        <span className="inline-flex items-center gap-1">
+                          <Tooltip>
+                            <TooltipTrigger
+                              render={
+                                <span
+                                  tabIndex={0}
+                                  className="cursor-default focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
+                                >
+                                  {short(anchorId)}
+                                </span>
+                              }
+                            />
+                            <TooltipContent className="font-mono">{anchorId}</TooltipContent>
+                          </Tooltip>
+                          <InfoTip label="Show full AnchorID" className="sm:hidden">
+                            <span className="font-mono break-all">{anchorId}</span>
+                          </InfoTip>
+                        </span>
                       </TableCell>
                     </TableRow>
                   )
@@ -1251,7 +1266,7 @@ export function IdpPolicyMappingsPanel({
           <div className="border border-border bg-muted/40 px-3 py-2.5 text-xs text-foreground">
             No IdP connectors configured yet.{" "}
             <Link href="/manage/integrations" className={linkText}>
-              Configure in Manage → Integrations
+              {canWrite ? "Configure in Manage → Integrations" : "View in Manage → Integrations"}
             </Link>
             .
           </div>
@@ -1417,7 +1432,16 @@ export function IdpPolicyMappingsPanel({
                       <TableCell className={cn(tableCell, "text-xs text-muted-foreground")}>
                         {m.lastCompiledAt ? (
                           <Tooltip>
-                            <TooltipTrigger render={<span className="cursor-default">{m.lastCompiledCount} node{m.lastCompiledCount === 1 ? "" : "s"}</span>} />
+                            <TooltipTrigger
+                              render={
+                                <span
+                                  tabIndex={0}
+                                  className="cursor-default focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
+                                >
+                                  {m.lastCompiledCount} node{m.lastCompiledCount === 1 ? "" : "s"}
+                                </span>
+                              }
+                            />
                             <TooltipContent>{ftime(m.lastCompiledAt)}</TooltipContent>
                           </Tooltip>
                         ) : (

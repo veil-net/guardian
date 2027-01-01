@@ -2084,4 +2084,64 @@ test.describe("Manage -> Integrations (PR 5)", () => {
     ])
     await expect(linkConnSelect).toHaveValue("")
   })
+
+  test("Round 13: preview does not re-POST on visibilitychange/online, tooltips are focusable, and auditor sees View link", async ({
+    page,
+  }) => {
+    // 1. Admin preview: must not re-POST on visibilitychange/online, and tooltip trigger is focusable.
+    await asRole(page, "admin")
+    let previewCalls = 0
+    await page.route(/\/api\/guardian\/idp\/mappings\/[^/]+\/compile\?dryRun=true$/, async (route) => {
+      if (route.request().method() !== "POST") return route.continue()
+      previewCalls += 1
+      if (previewCalls > 1) {
+        return route.fulfill({ status: 500, json: { message: "Should not refetch" } })
+      }
+      return route.fulfill({
+        status: 200,
+        json: {
+          mappingId: "33333333-3333-4333-8333-333333333333",
+          targetKind: "network-rules",
+          targetKey: "office",
+          ruleCount: 1,
+          matchedAnchorIds: ["anchor0000000000000000000000000000000000000000000001"],
+        },
+      })
+    })
+
+    await page.goto("/manage/integrations")
+    await page.getByRole("tab", { name: "Policy mappings" }).click()
+    const mapView = isMobile(page)
+      ? page.getByRole("list", { name: "Policy mappings" })
+      : page.getByRole("table")
+    await expect(mapView.getByText("finance-readers")).toBeVisible()
+    await mapView.getByRole("button", { name: "Preview" }).first().click()
+    const prevDlg = dialog(page, "Dry-run compile preview")
+    await expect(prevDlg).toBeVisible()
+    await expect.poll(() => previewCalls).toBe(1)
+
+    const anchorTrigger = prevDlg.locator("tbody span[tabindex='0']").first()
+    await expect(anchorTrigger).toBeVisible()
+
+    // Trigger window focus/visibilitychange and online events; preview must stay visible without re-POSTing.
+    await page.evaluate(() => {
+      window.dispatchEvent(new Event("visibilitychange"))
+      window.dispatchEvent(new Event("online"))
+    })
+    await page.waitForTimeout(300)
+    expect(previewCalls).toBe(1)
+    await expect(prevDlg).not.toContainText("Should not refetch")
+    await expect(prevDlg).toContainText("anchor")
+    await prevDlg.getByRole("button", { name: "Close" }).first().click()
+
+    // 2. Auditor viewing PolicyMappingsPanel with zero connectors sees "View in Manage → Integrations", not "Configure".
+    await asRole(page, "auditor")
+    await page.route(/\/api\/guardian\/idp\/connectors$/, (route) =>
+      route.request().method() === "GET" ? route.fulfill({ status: 200, json: [] }) : route.continue(),
+    )
+    await page.goto("/data/policies?realm=office")
+    await expect(page.getByText("No IdP connectors configured yet.")).toBeVisible()
+    await expect(page.getByRole("link", { name: "View in Manage → Integrations" })).toBeVisible()
+    await expect(page.getByRole("link", { name: "Configure in Manage → Integrations" })).toHaveCount(0)
+  })
 })

@@ -1422,8 +1422,6 @@ export function createFixturePolicies(deps: FixturePoliciesDeps) {
           defaultDeny: existing.spec.defaultDeny !== false,
           sourceIdpRuleId: existing.sourceIdpRuleId,
           mappingId: mapping.id,
-          policyLabel: "network rules policy",
-          refusal: deps.refusal,
         })
         if (plan.action === "noop") {
           if (existing.sourceIdpRuleId === mapping.id) {
@@ -1497,8 +1495,6 @@ export function createFixturePolicies(deps: FixturePoliciesDeps) {
         defaultDeny: existing.spec.defaultDeny !== false,
         sourceIdpRuleId: existing.sourceIdpRuleId,
         mappingId: mapping.id,
-        policyLabel: "network rules policy",
-        refusal: deps.refusal,
       })
       const ts = nowIso()
       if (plan.action === "noop") {

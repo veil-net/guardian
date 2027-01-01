@@ -50,7 +50,7 @@ export type FixtureMappingRulePlan<R> =
 
 /**
  * Shared fixture planner matching api/src/idp/idp.service.ts
- * planMappingRuleMerge / planMappingRuleRemoval (+ Batch 1A-2 guards).
+ * planMappingRuleMerge / planMappingRuleRemoval.
  */
 export function planFixtureMappingRules<R extends { id?: unknown }>(input: {
   mode: "merge" | "remove"
@@ -60,8 +60,6 @@ export function planFixtureMappingRules<R extends { id?: unknown }>(input: {
   defaultDeny: boolean
   sourceIdpRuleId: string | null
   mappingId: string
-  policyLabel: string
-  refusal: (status: number, message: string) => Error
 }): FixtureMappingRulePlan<R> {
   const retained = input.origRules.filter(
     (r) => typeof r.id !== "string" || !r.id.startsWith(input.rulePrefix),

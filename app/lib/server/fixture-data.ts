@@ -1121,8 +1121,6 @@ export function createFixtureData(deps: {
         defaultDeny: existing.spec.defaultDeny !== false,
         sourceIdpRuleId: existing.sourceIdpRuleId,
         mappingId: mapping.id,
-        policyLabel: "data ACL",
-        refusal: deps.refusal,
       })
       if (plan.action === "noop") {
         if (existing.sourceIdpRuleId === mapping.id) {
@@ -1186,8 +1184,6 @@ export function createFixtureData(deps: {
       defaultDeny: existing.spec.defaultDeny !== false,
       sourceIdpRuleId: existing.sourceIdpRuleId,
       mappingId: mapping.id,
-      policyLabel: "data ACL",
-      refusal: deps.refusal,
     })
     const now = iso(FIXTURE_NOW)
     if (plan.action === "noop") {

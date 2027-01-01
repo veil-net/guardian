@@ -850,7 +850,10 @@ function BucketSheet({
                     title={`Delete ${bucket.name}`}
                     action="Delete bucket"
                     reason={deleteReason}
-                    onAction={() => setConfirmDelete(true)}
+                    onAction={() => {
+                      del.reset()
+                      setConfirmDelete(true)
+                    }}
                   >
                     Removes the metadata record from Guardian. Physical encrypted shards on storage nodes are untouched.
                   </EndSection>
@@ -1023,7 +1026,10 @@ function BucketSheet({
               setConfirmDelete(false)
               onClose()
             }}
-            onClose={() => setConfirmDelete(false)}
+            onClose={() => {
+              del.reset()
+              setConfirmDelete(false)
+            }}
           />
         )}
       </SheetContent>

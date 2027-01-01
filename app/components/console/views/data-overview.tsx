@@ -301,20 +301,14 @@ function DataOverview() {
   React.useEffect(() => {
     activeManageNodeIdRef.current = manageKeyNode?.id ?? null
   })
-  const realmLabel = React.useCallback(
-    (id: string) => dataRealmLabel(g.realms, g.realmLabel, id),
-    [g.realms, g.realmLabel]
-  )
+  const realmLabel = (id: string) => dataRealmLabel(g.realms, g.realmLabel, id)
 
   const d = cluster.data
   const list = React.useMemo(() => d?.nodes ?? [], [d?.nodes])
   const freezeRealmIds = realmId === "all" ? g.realms.map((r) => r.id) : [realmId]
   const freezesQuery = useRealmsDataFreezes(freezeRealmIds, g.can.dataRead)
 
-  const clusters = React.useMemo(
-    () => buildClusterSummaries(list, freezesQuery.freezes, realmLabel),
-    [list, freezesQuery.freezes, realmLabel]
-  )
+  const clusters = buildClusterSummaries(list, freezesQuery.freezes, realmLabel)
   const activeClusterRealmId =
     selectedClusterId !== "all" && clusters.some((c) => c.realmId === selectedClusterId)
       ? selectedClusterId
@@ -383,7 +377,7 @@ function DataOverview() {
   const scopedFreezes = activeClusterRealmId
     ? freezesQuery.freezes.filter((f) => f.realmId === activeClusterRealmId)
     : freezesQuery.freezes
-  const scopedZones = React.useMemo(() => zoneCountsOf(scopedNodes), [scopedNodes])
+  const scopedZones = zoneCountsOf(scopedNodes)
   const scopedRsProfile = rsProfileForEligibleCount(scopedNodes.length)
 
   const onlineInScope = scopedNodes.filter((n) => n.online === true).length
@@ -1445,6 +1439,7 @@ function NodeS3CredentialsSection({
               variant="destructive"
               onClick={() => {
                 setError("")
+                clear.reset()
                 setMode("clear")
               }}
             >
@@ -1563,6 +1558,7 @@ function NodeS3CredentialsSection({
               className="data-disabled:opacity-50"
               onClick={() => {
                 if (isBusy()) return
+                clear.reset()
                 setMode("view")
               }}
             >

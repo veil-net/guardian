@@ -170,7 +170,10 @@ export function S3ExplorerPanel({
     sessionId: string
     bucket: string
   } | null>(null)
-  const [creatingBucket, setCreatingBucket] = React.useState<string | null>(null)
+  const [creatingBucket, setCreatingBucket] = React.useState<{
+    sessionId: string
+    name: string
+  } | null>(null)
   const [uploadPercent, setUploadPercent] = React.useState<number | null>(null)
   const [autoError, setAutoError] = React.useState("")
   const [extraState, setExtraState] = React.useState<{
@@ -394,23 +397,26 @@ export function S3ExplorerPanel({
   const activeRegisteredBucket = activeBucket
     ? registeredBuckets.find((b) => b.name === activeBucket) ?? null
     : null
-  const bucketAcl = activeBucket
-    ? acls.find((a) => a.bucket === activeBucket && a.status === "active") ?? null
-    : null
   const defaultAcl = acls.find((a) => a.bucket === "" && a.status === "active") ?? null
-  const effectiveAcl = bucketAcl ?? defaultAcl
+  function residencyOf(bucketName: string) {
+    const bucketAcl = bucketName
+      ? acls.find((a) => a.bucket === bucketName && a.status === "active") ?? null
+      : null
+    const effectiveAcl = bucketAcl ?? defaultAcl
+    return evaluateBucketResidency(clusterNodes ?? [], g.realms, effectiveAcl
+      ? {
+          residencyRealms: effectiveAcl.spec.residencyRealms,
+          residencyTaints: effectiveAcl.spec.residencyTaints,
+          taintsRedacted: effectiveAcl.taintsRedacted,
+        }
+      : {
+          residencyRealms: [],
+          residencyTaints: [],
+          taintsRedacted: false,
+        })
+  }
   const residencyReady = clusterNodes !== undefined && !aclsPending && !aclsError
-  const residency = evaluateBucketResidency(clusterNodes ?? [], g.realms, effectiveAcl
-    ? {
-        residencyRealms: effectiveAcl.spec.residencyRealms,
-        residencyTaints: effectiveAcl.spec.residencyTaints,
-        taintsRedacted: effectiveAcl.taintsRedacted,
-      }
-    : {
-        residencyRealms: [],
-        residencyTaints: [],
-        taintsRedacted: false,
-      })
+  const residency = residencyOf(activeBucket)
   const rsLabel = residency.rsProfile?.label ?? "No RS"
   const keyEpochLabel = activeRegisteredBucket
     ? String(activeRegisteredBucket.lastKeyEpoch)
@@ -761,7 +767,9 @@ export function S3ExplorerPanel({
                 </span>
               ))}
               {missingOnNode.map((rb) => {
-                const isThisCreating = creatingBucket === rb.name
+                const isThisCreating =
+                  creatingBucket?.sessionId === activeSession.sessionId &&
+                  creatingBucket.name === rb.name
                 const otherCreating = createPhysical.isPending && !isThisCreating
                 return (
                   <span key={rb.id} className="inline-flex items-center gap-1.5 border bg-background px-2 py-0.5">
@@ -780,14 +788,15 @@ export function S3ExplorerPanel({
                           onClick={() => {
                             if (createPhysical.isPending || createBucketInFlightRef.current) return
                             const reqSessionId = activeSession.sessionId
+                            const reqName = rb.name
                             createBucketInFlightRef.current = true
-                            setCreatingBucket(rb.name)
+                            setCreatingBucket({ sessionId: reqSessionId, name: reqName })
                             createPhysical.mutate(
-                              { sessionId: reqSessionId, name: rb.name },
+                              { sessionId: reqSessionId, name: reqName },
                               {
                                 onSuccess: () => {
                                   if (!mountedRef.current || sessionRef.current?.sessionId !== reqSessionId) return
-                                  g.flash(`Created physical bucket ${rb.name}`)
+                                  g.flash(`Created physical bucket ${reqName}`)
                                 },
                                 onError: (err) => {
                                   if (!mountedRef.current || sessionRef.current?.sessionId !== reqSessionId) return
@@ -795,7 +804,13 @@ export function S3ExplorerPanel({
                                 },
                                 onSettled: () => {
                                   createBucketInFlightRef.current = false
-                                  if (mountedRef.current) setCreatingBucket(null)
+                                  if (mountedRef.current) {
+                                    setCreatingBucket((prev) =>
+                                      prev && prev.sessionId === reqSessionId && prev.name === reqName
+                                        ? null
+                                        : prev
+                                    )
+                                  }
                                 },
                               }
                             )
@@ -1264,7 +1279,7 @@ export function S3ExplorerPanel({
           key={`${uploadTarget.sessionId}|${uploadTarget.bucket}|${uploadTarget.prefix}`}
           bucket={uploadTarget.bucket}
           prefix={uploadTarget.prefix}
-          residency={residency}
+          residency={residencyOf(uploadTarget.bucket)}
           onSubmit={(input) => startUpload(uploadTarget, input)}
           onClose={() => setUploadTarget(null)}
         />
@@ -1277,7 +1292,7 @@ export function S3ExplorerPanel({
           sessionId={selectedObject.sessionId}
           bucket={selectedObject.bucket}
           objectKey={selectedObject.key}
-          residency={residency}
+          residency={residencyOf(selectedObject.bucket)}
           canWrite={canWrite}
           onClose={() => setSelectedObject(null)}
           onDelete={(k) => {
@@ -1511,15 +1526,23 @@ function UploadS3ObjectDialog({
                         placeholder="secops"
                         className="font-mono text-xs"
                       />
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        size="icon-xs"
-                        aria-label={`Remove metadata row ${idx + 1}`}
-                        onClick={() => removeMetaRow(row.id)}
-                      >
-                        <Trash2Icon aria-hidden className="size-3.5" />
-                      </Button>
+                      <Tooltip>
+                        <TooltipTrigger
+                          render={
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              size="icon-xs"
+                              className="max-md:size-11"
+                              aria-label={`Remove metadata row ${idx + 1}`}
+                              onClick={() => removeMetaRow(row.id)}
+                            />
+                          }
+                        >
+                          <Trash2Icon aria-hidden className="size-3.5" />
+                        </TooltipTrigger>
+                        <TooltipContent>Remove metadata row {idx + 1}</TooltipContent>
+                      </Tooltip>
                     </div>
                   ))}
                   <div>

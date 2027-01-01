@@ -66,12 +66,14 @@ export function ConnectNodeS3Dialog({
 
   function enterConfirmClear() {
     if (isBusy()) return
+    clear.reset()
     confirmClearRef.current = true
     setConfirmClear(true)
   }
 
   function exitConfirmClear() {
     if (isBusy()) return
+    clear.reset()
     confirmClearRef.current = false
     setConfirmClear(false)
   }

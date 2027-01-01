@@ -100,17 +100,19 @@ export function useIdpMappings(enabled = true, filters?: IdpListFilters) {
 export function useIdpMappingPreview(mappingId: string | null, enabled: boolean) {
   return useQuery({
     queryKey: [...idpKeys.all, "preview", mappingId] as const,
-    queryFn: async () =>
+    queryFn: async ({ signal }) =>
       read<IdpCompilePreview>(
         await fetch(
           `/api/guardian/idp/mappings/${encodeURIComponent(mappingId!)}/compile?dryRun=true`,
-          { method: "POST" },
+          { method: "POST", signal },
         ),
       ),
     enabled: enabled && Boolean(mappingId),
     gcTime: 0,
     staleTime: 0,
     retry: false,
+    refetchOnWindowFocus: false,
+    refetchOnReconnect: false,
   })
 }
 
