@@ -196,14 +196,22 @@ test("data overview shows 503 unavailable state and 4-step Storage setup guide w
   await expect(guide).toContainText("1. Storage node")
   await expect(guide).toContainText("2. S3 listener")
   await expect(guide).toContainText("3. Bucket & policy")
-  await expect(guide).toContainText("4. Connect S3 client")
+  await expect(guide).toContainText("4. Browse or connect S3")
+  await expect(guide.getByRole("link", { name: "Open S3 browser" })).toHaveAttribute("href", /\/data\/explorer/)
+  await expect(guide.getByRole("button", { name: "External S3 client" })).toBeVisible()
 })
 
-test("ConnectS3Sheet shows dual-stack URLs, overlay vs loopback toggle, and all 4 client tabs", async ({ page }) => {
+test("ConnectS3Sheet shows External S3 client copy, Open S3 browser link, dual-stack URLs, overlay vs loopback toggle, and all 4 client tabs", async ({ page }) => {
   await page.goto("/data")
-  await page.getByRole("button", { name: "Connect S3 client" }).click()
+  await page.getByRole("button", { name: "External S3 client" }).click()
   const sheet = page.locator("[data-slot=sheet-content]")
   await expect(sheet).toBeVisible()
+  await expect(sheet).toContainText("External S3 client")
+  await expect(sheet).toContainText("Browse, upload, and manage objects directly inside Guardian")
+  await expect(sheet.getByRole("link", { name: "Open S3 browser" })).toHaveAttribute(
+    "href",
+    /^\/data\/explorer\?realm=/,
+  )
   await expect(sheet).toContainText("http://[fd")
   await expect(sheet).toContainText("http://10.20.0.5:9000")
 
@@ -940,7 +948,7 @@ test("DataOverview hides Set endpoint for auditor, loads field buckets for rugge
   // 2. ConnectS3Sheet on /data for rugged-01 (field) populates field-logs.
   await asRole(page, "admin")
   await page.goto("/data")
-  await page.getByRole("button", { name: "Connect S3 client" }).click()
+  await page.getByRole("button", { name: "External S3 client" }).click()
   const sheet = page.locator("[data-slot=sheet-content]")
   await sheet.getByLabel("Storage node").selectOption("n-rugged-01")
   await expect(sheet.getByLabel("Target bucket (optional)").locator("option", { hasText: "field-logs" })).toHaveCount(1)
@@ -2889,4 +2897,165 @@ test("S3ExplorerPanel aborts in-flight upload on Clear saved key and displaced-s
   await delDisplaced
   await expect(page.getByLabel("Node", { exact: true })).toHaveValue("n-ws-ops-02")
   await expect.poll(() => abortedCount).toBe(2)
+})
+
+test("DataOverview cluster card strip filters nodes and freezes reactively, resets zone/liveness filters, and avoids mobile horizontal overflow", async ({ page }) => {
+  await page.goto("/data")
+  await expect(page.getByRole("heading", { level: 1, name: "Data", exact: true })).toBeVisible()
+
+  // Header shows both disambiguated S3 actions without clicking through to /data/explorer yet.
+  await expect(page.getByRole("link", { name: "Open S3 browser" })).toHaveAttribute("href", "/data/explorer")
+  await expect(page.getByRole("button", { name: "External S3 client" })).toBeVisible()
+
+  // Cluster card strip renders All clusters + at-risk-first realm cards with aria-pressed.
+  const strip = page.getByRole("region", { name: "Storage cluster cards" })
+  await expect(strip).toBeVisible()
+  const cards = strip.getByRole("button")
+  await expect(cards).toHaveCount(3)
+  await expect(cards.nth(0)).toContainText("All clusters")
+  await expect(cards.nth(0)).toHaveAttribute("aria-pressed", "true")
+  // field has rugged-01 offline (bad) so it sorts ahead of office (ok/warn).
+  await expect(cards.nth(1)).toContainText("field")
+  await expect(cards.nth(2)).toContainText("office")
+
+  // Zone filter + liveness filter narrow nodes, then selecting a cluster resets both filters.
+  const zoneStrip = page.getByRole("group", { name: "Filter by zone" })
+  await zoneStrip.getByRole("button", { name: /site-a/ }).click()
+  await expect(zoneStrip.getByRole("button", { name: /site-a/ })).toHaveAttribute("aria-pressed", "true")
+  await expect(page.getByRole("button", { name: /^Open ws-ops-01\b/ })).toBeVisible()
+  await expect(page.getByRole("button", { name: /^Open ws-ops-02\b/ })).toHaveCount(0)
+
+  const livenessTabs = page.getByRole("tablist", { name: "Filter by liveness" })
+  await livenessTabs.getByRole("tab", { name: /Offline/ }).click()
+  await expect(page.getByText("No storage nodes match.")).toBeVisible()
+
+  // Select Field cluster card -> resets zone & liveness filters and shows rugged-01.
+  await cards.nth(1).click()
+  await expect(cards.nth(1)).toHaveAttribute("aria-pressed", "true")
+  await expect(zoneStrip.getByRole("button", { name: /All zones/ })).toHaveAttribute("aria-pressed", "true")
+  await expect(livenessTabs.getByRole("tab", { name: /^All/ })).toHaveAttribute("aria-selected", "true")
+  await expect(page.getByRole("button", { name: /^Open rugged-01\b/ })).toBeVisible()
+  await expect(page.getByRole("button", { name: /^Open ws-ops-01\b/ })).toHaveCount(0)
+
+  // Cluster search and At risk | Healthy filter pills narrow the strip.
+  const clusterFilter = page.getByRole("tablist", { name: "Filter storage clusters" })
+  await clusterFilter.getByRole("tab", { name: /Healthy/ }).click()
+  await expect(strip).toContainText("No clusters match.")
+  await clusterFilter.getByRole("tab", { name: /^All/ }).click()
+  const clusterSearch = page.getByRole("searchbox", { name: "Search storage clusters" })
+  await clusterSearch.fill("office")
+  await expect(strip.getByRole("button")).toHaveCount(2) // All clusters + Office
+  await clusterSearch.fill("")
+
+  // No page-level horizontal overflow on mobile (390px) or desktop.
+  const overflow = await page.evaluate(
+    () => document.documentElement.scrollWidth > document.documentElement.clientWidth + 1,
+  )
+  expect(overflow).toBe(false)
+})
+
+test("StorageNodeSheet shows liveness, compartments, per-node metrics, direct S3 key save/clear, and redacts for auditor", async ({ page }) => {
+  await asRole(page, "admin")
+  await page.route("**/api/guardian/data/cluster*", async (route) => {
+    const resp = await route.fetch()
+    const body = (await resp.json()) as { nodes: Array<Record<string, unknown>> }
+    return route.fulfill({
+      json: {
+        ...body,
+        nodes: body.nodes.map((n) =>
+          n.id === "n-ws-ops-01"
+            ? { ...n, compartments: ["classified", "eu-west"], compartmentsRedacted: false }
+            : n,
+        ),
+      },
+    })
+  })
+
+  await page.goto("/data")
+  await page.getByRole("button", { name: /^Open ws-ops-01\b/ }).click()
+  const sheet = page.locator("[data-slot=sheet-content]")
+  await expect(sheet).toBeVisible()
+  await expect(sheet).toContainText("Online")
+  await expect(sheet).toContainText("classified")
+  await expect(sheet).toContainText("eu-west")
+  await expect(sheet).toContainText("3,120") // objects
+  await expect(sheet).toContainText("9,360") // shards
+  await expect(sheet.getByRole("link", { name: "Open S3 browser" })).toHaveAttribute(
+    "href",
+    "/data/explorer?realm=office&node=n-ws-ops-01",
+  )
+  await expect(sheet.getByRole("button", { name: "External S3 client" })).toBeVisible()
+
+  // Direct inline S3 credential save (PUT .../s3-credentials) without opening a session.
+  let putBody: Record<string, unknown> | null = null
+  await page.route("**/api/guardian/realms/office/data/nodes/n-ws-ops-01/s3-credentials", async (route) => {
+    if (route.request().method() === "PUT") {
+      putBody = route.request().postDataJSON() as Record<string, unknown>
+      return route.fulfill({
+        json: {
+          nodeId: "n-ws-ops-01",
+          dataS3AccessKeyId: "VNDIRECTKEY9999",
+          hasSavedS3Credentials: true,
+        },
+      })
+    }
+    if (route.request().method() === "DELETE") {
+      return route.fulfill({
+        json: {
+          nodeId: "n-ws-ops-01",
+          dataS3AccessKeyId: null,
+          hasSavedS3Credentials: false,
+        },
+      })
+    }
+    return route.continue()
+  })
+
+  await sheet.getByRole("button", { name: "Replace S3 key" }).click()
+  await sheet.getByLabel("Access key ID").fill("VNDIRECTKEY9999")
+  await sheet.getByLabel("Secret access key").fill("direct-secret-0123456789")
+  await sheet.getByRole("button", { name: "Save sealed key" }).click()
+  await expect.poll(() => putBody).toEqual({
+    accessKeyId: "VNDIRECTKEY9999",
+    secretAccessKey: "direct-secret-0123456789",
+  })
+
+  // Direct clear saved key confirmation.
+  const delReq = page.waitForRequest(
+    (r) => r.method() === "DELETE" && r.url().includes("/data/nodes/n-ws-ops-01/s3-credentials"),
+  )
+  await sheet.getByRole("button", { name: "Clear saved key" }).click()
+  await sheet.getByRole("button", { name: "Confirm clear key" }).click()
+  await delReq
+
+  // Auditor sees Redacted compartments and NO Save/Replace/Clear/Manage S3 key controls.
+  await page.unroute("**/api/guardian/data/cluster*")
+  await asRole(page, "auditor")
+  await page.route("**/api/guardian/data/cluster*", async (route) => {
+    const resp = await route.fetch()
+    const body = (await resp.json()) as { nodes: Array<Record<string, unknown>> }
+    return route.fulfill({
+      json: {
+        ...body,
+        nodes: body.nodes.map((n) =>
+          n.id === "n-ws-ops-01"
+            ? { ...n, compartments: ["MUST-NOT-LEAK"], compartmentsRedacted: true }
+            : n,
+        ),
+      },
+    })
+  })
+
+  await page.goto("/data")
+  const ws01Row = isMobile(page)
+    ? page.getByRole("listitem").filter({ has: page.getByRole("button", { name: /^Open ws-ops-01\b/ }) })
+    : page.locator("table").getByRole("row").filter({ hasText: "ws-ops-01" })
+  await expect(ws01Row).toContainText("Redacted")
+  await expect(ws01Row).not.toContainText("MUST-NOT-LEAK")
+
+  await page.getByRole("button", { name: /^Open ws-ops-01\b/ }).click()
+  const audSheet = page.locator("[data-slot=sheet-content]")
+  await expect(audSheet).toContainText("Compartments redacted for this role")
+  await expect(audSheet).not.toContainText("MUST-NOT-LEAK")
+  await expect(audSheet.getByRole("button", { name: /Save S3 key|Replace S3 key|Clear saved key|Manage S3 key/ })).toHaveCount(0)
 })
