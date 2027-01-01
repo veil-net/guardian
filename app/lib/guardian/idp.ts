@@ -1,5 +1,5 @@
 /**
- * Client-side types and helpers for PR 5 optional Enterprise IdP connectors,
+ * Client-side types and helpers for optional Enterprise IdP connectors,
  * identity links, group -> policy/ACL mappings, per-realm renewal & workload
  * identity settings, and outbound SIEM forwarders (`/idp/*`).
  *
