@@ -144,6 +144,10 @@ export function ManageIntegrationsView() {
   const effectiveRealmId = activeRealms.some((r) => r.id === selectedRealmId)
     ? selectedRealmId
     : (activeRealms[0]?.id ?? "")
+  const effectiveRealmIdRef = React.useRef(effectiveRealmId)
+  React.useEffect(() => {
+    effectiveRealmIdRef.current = effectiveRealmId
+  }, [effectiveRealmId])
   const realmSettings = useIdpRealmSettings(
     effectiveRealmId || null,
     canReadEnabled && activeTab === "realm",
@@ -194,6 +198,7 @@ export function ManageIntegrationsView() {
   const deleteInFlightRef = React.useRef(false)
   const saveConnectorInFlightRef = React.useRef(false)
   const saveLinkInFlightRef = React.useRef(false)
+  const saveRealmSettingsInFlightRef = React.useRef(false)
   const saveForwarderInFlightRef = React.useRef(false)
   const [deleteError, setDeleteError] = React.useState<{
     kind: "connector" | "link" | "mapping" | "forwarder"
@@ -469,7 +474,13 @@ export function ManageIntegrationsView() {
 
   async function handleSaveConnector(e: React.FormEvent) {
     e.preventDefault()
-    if (saveConnectorInFlightRef.current) return
+    if (
+      saveConnectorInFlightRef.current ||
+      mut.createConnector.isPending ||
+      mut.updateConnector.isPending
+    ) {
+      return
+    }
     setFormError(null)
     if (connName.trim().length < 2) {
       return setFormError("Connector name must be at least 2 characters.")
@@ -607,6 +618,7 @@ export function ManageIntegrationsView() {
 
   async function handleSaveRealmSettings(e: React.FormEvent) {
     e.preventDefault()
+    if (saveRealmSettingsInFlightRef.current || mut.updateRealmSettings.isPending) return
     setRealmError(null)
     if (!effectiveRealmId) return
     if (rsIssuer.trim() && !isValidHttpsUrlClient(rsIssuer)) {
@@ -615,9 +627,11 @@ export function ManageIntegrationsView() {
     if (rsJwks.trim() && !isValidHttpsUrlClient(rsJwks)) {
       return setRealmError("Workload JWKS URL must be a valid HTTPS URL.")
     }
+    const targetRealmId = effectiveRealmId
+    saveRealmSettingsInFlightRef.current = true
     try {
       await mut.updateRealmSettings.mutateAsync({
-        realmId: effectiveRealmId,
+        realmId: targetRealmId,
         body: {
           credentialLifetimeHours: rsLifetime.trim() ? Number(rsLifetime) : null,
           requireCompliantPostureOnRenew: rsRequirePosture,
@@ -632,16 +646,28 @@ export function ManageIntegrationsView() {
           workloadDefaultRole: rsRole,
         },
       })
-      setRsDraftState(null)
+      if (effectiveRealmIdRef.current === targetRealmId) {
+        setRsDraftState(null)
+      }
       g.flash("Realm integration settings updated.")
     } catch (err) {
-      setRealmError(errMsg(err, "Failed to save realm settings."))
+      if (effectiveRealmIdRef.current === targetRealmId) {
+        setRealmError(errMsg(err, "Failed to save realm settings."))
+      }
+    } finally {
+      saveRealmSettingsInFlightRef.current = false
     }
   }
 
   async function handleSaveForwarder(e: React.FormEvent) {
     e.preventDefault()
-    if (saveForwarderInFlightRef.current) return
+    if (
+      saveForwarderInFlightRef.current ||
+      mut.createForwarder.isPending ||
+      mut.updateForwarder.isPending
+    ) {
+      return
+    }
     setFormError(null)
     if (siemName.trim().length < 2 || !isValidHttpsUrlClient(siemUrl)) {
       return setFormError("Forwarder name (min 2 chars) and valid HTTPS endpoint URL are required.")
@@ -712,6 +738,9 @@ export function ManageIntegrationsView() {
         : null
   const realmFormWritable =
     writable && Boolean(effectiveRealmId) && !realmSettings.isLoading && !realmSettings.error
+
+  const savingConnector = mut.createConnector.isPending || mut.updateConnector.isPending
+  const savingForwarder = mut.createForwarder.isPending || mut.updateForwarder.isPending
 
   const deletePending =
     mut.deleteConnector.isPending ||
@@ -1500,6 +1529,7 @@ export function ManageIntegrationsView() {
                   <NativeSelect
                     aria-label="Select realm"
                     value={effectiveRealmId}
+                    disabled={mut.updateRealmSettings.isPending || activeRealms.length === 0}
                     onChange={(e) => {
                       setSelectedRealmId(e.target.value)
                       setRsDraftState(null)
@@ -1514,7 +1544,11 @@ export function ManageIntegrationsView() {
 
                 {realmError ? <ProblemText>{realmError}</ProblemText> : null}
 
-                {realmSettings.isPending ? (
+                {!effectiveRealmId ? (
+                  <EmptyState title="No active realms">
+                    Create or activate a realm to configure renewal limits and workload identity settings.
+                  </EmptyState>
+                ) : realmSettings.isPending ? (
                   <Loading label="Loading realm settings" />
                 ) : realmSettings.error ? (
                   <EmptyState title="Realm settings unavailable">
@@ -1621,7 +1655,10 @@ export function ManageIntegrationsView() {
                       type="submit"
                       disabled={!realmFormWritable || mut.updateRealmSettings.isPending}
                     >
-                      Save realm settings
+                      {mut.updateRealmSettings.isPending && (
+                        <Spinner data-icon="inline-start" aria-hidden />
+                      )}
+                      {mut.updateRealmSettings.isPending ? "Saving…" : "Save realm settings"}
                     </Button>
                   </div>
                 ) : null}
@@ -1873,13 +1910,20 @@ export function ManageIntegrationsView() {
               <Button
                 type="button"
                 variant="outline"
-                disabled={mut.createConnector.isPending || mut.updateConnector.isPending}
+                disabled={savingConnector}
                 onClick={closeConnectorDialog}
               >
                 Cancel
               </Button>
-              <Button type="submit" disabled={mut.createConnector.isPending || mut.updateConnector.isPending}>
-                {editingConnector ? "Save changes" : "Add connector"}
+              <Button type="submit" disabled={savingConnector}>
+                {savingConnector && <Spinner data-icon="inline-start" aria-hidden />}
+                {savingConnector
+                  ? editingConnector
+                    ? "Saving…"
+                    : "Adding…"
+                  : editingConnector
+                    ? "Save changes"
+                    : "Add connector"}
               </Button>
             </DialogFooter>
           </form>
@@ -2121,13 +2165,20 @@ export function ManageIntegrationsView() {
               <Button
                 type="button"
                 variant="outline"
-                disabled={mut.createForwarder.isPending || mut.updateForwarder.isPending}
+                disabled={savingForwarder}
                 onClick={closeForwarderDialog}
               >
                 Cancel
               </Button>
-              <Button type="submit" disabled={mut.createForwarder.isPending || mut.updateForwarder.isPending}>
-                {editingForwarder ? "Save changes" : "Add forwarder"}
+              <Button type="submit" disabled={savingForwarder}>
+                {savingForwarder && <Spinner data-icon="inline-start" aria-hidden />}
+                {savingForwarder
+                  ? editingForwarder
+                    ? "Saving…"
+                    : "Adding…"
+                  : editingForwarder
+                    ? "Save changes"
+                    : "Add forwarder"}
               </Button>
             </DialogFooter>
           </form>

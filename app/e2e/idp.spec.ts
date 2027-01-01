@@ -953,6 +953,8 @@ test.describe("Manage -> Integrations (PR 5)", () => {
     linksGate = Promise.resolve()
     await page.getByLabel("Filter links by realm").selectOption({ index: 1 })
     await expect(page.getByText("Filtered links boom")).toBeVisible()
+    await expect(page.getByText("Identity links unavailable")).toBeVisible()
+    await expect(page.getByText("No identity links match.")).toHaveCount(0)
     await expect(connFilter).toBeVisible()
     await page.unroute(/\/api\/guardian\/idp\/links(?:\?|$)/)
 
@@ -990,6 +992,8 @@ test.describe("Manage -> Integrations (PR 5)", () => {
     mapsGate = Promise.resolve()
     await page.getByLabel("Filter mappings by realm").selectOption({ index: 1 })
     await expect(page.getByText("Filtered mappings boom")).toBeVisible()
+    await expect(page.getByText("Policy mappings unavailable")).toBeVisible()
+    await expect(page.getByText("No policy mappings match.")).toHaveCount(0)
     await expect(mapConnFilter).toBeVisible()
     await page.unroute(/\/api\/guardian\/idp\/mappings(?:\?|$)/)
 
@@ -1024,10 +1028,10 @@ test.describe("Manage -> Integrations (PR 5)", () => {
     const savingBtn = linkDlg.getByRole("button", { name: "Saving…" })
     await expect(savingBtn).toBeDisabled()
     await expect(savingBtn.locator('[data-slot="spinner"], svg.animate-spin').first()).toBeVisible()
-    await expect.poll(() => releaseSaveLink).not.toBeNull()
-    expect(postLinkHits).toBe(1)
+    await expect.poll(() => postLinkHits).toBe(1)
     releaseSaveLink!()
     await expect(linkDlg).toHaveCount(0)
+    expect(postLinkHits).toBe(1)
     await page.unroute(/\/api\/guardian\/idp\/links$/)
 
     // 4. Realm settings 500 renders ReadError and hides "Credential lifetime cap (hours)".
@@ -1036,6 +1040,215 @@ test.describe("Manage -> Integrations (PR 5)", () => {
     )
     await page.getByRole("tab", { name: /Realm/i }).click()
     await expect(page.getByText("Realm settings boom")).toBeVisible()
+    await expect(page.getByText("Realm settings unavailable")).toBeVisible()
     await expect(page.getByLabel("Credential lifetime cap (hours)")).toHaveCount(0)
+  })
+
+  test("Round 4: realm settings save/empty/race, connector & forwarder pending spinners and double-submit guards", async ({
+    page,
+  }) => {
+    await asRole(page, "admin")
+
+    // 1. Connector add submit shows spinner + "Adding…" and rapid double-submit fires 1 POST.
+    await page.goto("/manage/integrations")
+    await page.getByRole("button", { name: "Add connector" }).click()
+    const connDlg = dialog(page, "Add IdP connector")
+    await connDlg.getByLabel("Name").fill("r4-conn-spinner")
+    let postConnHits = 0
+    let releaseSaveConn: (() => void) | null = null
+    const saveConnGate = new Promise<void>((resolve) => {
+      releaseSaveConn = resolve
+    })
+    await page.route(/\/api\/guardian\/idp\/connectors$/, async (route) => {
+      if (route.request().method() === "POST") {
+        postConnHits += 1
+        await saveConnGate
+      }
+      await route.continue()
+    })
+    await connDlg.evaluate((el) => {
+      const form = el.querySelector("form")
+      if (!form) throw new Error("Missing connector form")
+      const btn = Array.from(el.querySelectorAll<HTMLButtonElement>("button")).find(
+        (b) => b.textContent?.trim() === "Add connector",
+      )
+      if (!btn) throw new Error("Missing Add connector button")
+      btn.click()
+      btn.click()
+      form.requestSubmit()
+    })
+    const addingConnBtn = connDlg.getByRole("button", { name: "Adding…" })
+    await expect(addingConnBtn).toBeDisabled()
+    await expect(addingConnBtn.locator('[data-slot="spinner"], svg.animate-spin').first()).toBeVisible()
+    await expect.poll(() => postConnHits).toBe(1)
+    releaseSaveConn!()
+    await expect(connDlg).toHaveCount(0)
+    expect(postConnHits).toBe(1)
+    await page.unroute(/\/api\/guardian\/idp\/connectors$/)
+
+    // 2. Connector edit submit shows spinner + "Saving…".
+    await page.getByRole("button", { name: /Edit connector r4-conn-spinner/i }).click()
+    const editConnDlg = dialog(page, "Edit IdP connector")
+    let releaseEditConn: (() => void) | null = null
+    const editConnGate = new Promise<void>((resolve) => {
+      releaseEditConn = resolve
+    })
+    await page.route(/\/api\/guardian\/idp\/connectors\/[^/]+$/, async (route) => {
+      if (route.request().method() === "PUT") {
+        await editConnGate
+      }
+      await route.continue()
+    })
+    await editConnDlg.getByRole("button", { name: "Save changes" }).click()
+    const savingConnBtn = editConnDlg.getByRole("button", { name: "Saving…" })
+    await expect(savingConnBtn).toBeDisabled()
+    await expect(savingConnBtn.locator('[data-slot="spinner"], svg.animate-spin').first()).toBeVisible()
+    releaseEditConn!()
+    await expect(editConnDlg).toHaveCount(0)
+    await page.unroute(/\/api\/guardian\/idp\/connectors\/[^/]+$/)
+
+    // 3. Forwarder add submit shows spinner + "Adding…" and rapid double-submit fires 1 POST;
+    //    edit submit shows spinner + "Saving…".
+    await page.getByRole("tab", { name: "SIEM forwarders" }).click()
+    await page.getByRole("button", { name: "Add forwarder" }).click()
+    const fwdDlg = dialog(page, "Add SIEM forwarder")
+    await fwdDlg.getByLabel("Name").fill("r4-siem-spinner")
+    await fwdDlg.getByLabel("HTTPS endpoint URL").fill("https://siem.example.com/r4")
+    let postFwdHits = 0
+    let releaseSaveFwd: (() => void) | null = null
+    const saveFwdGate = new Promise<void>((resolve) => {
+      releaseSaveFwd = resolve
+    })
+    await page.route(/\/api\/guardian\/idp\/siem$/, async (route) => {
+      if (route.request().method() === "POST") {
+        postFwdHits += 1
+        await saveFwdGate
+      }
+      await route.continue()
+    })
+    await fwdDlg.evaluate((el) => {
+      const form = el.querySelector("form")
+      if (!form) throw new Error("Missing forwarder form")
+      const btn = Array.from(el.querySelectorAll<HTMLButtonElement>("button")).find(
+        (b) => b.textContent?.trim() === "Add forwarder",
+      )
+      if (!btn) throw new Error("Missing Add forwarder button")
+      btn.click()
+      btn.click()
+      form.requestSubmit()
+    })
+    const addingFwdBtn = fwdDlg.getByRole("button", { name: "Adding…" })
+    await expect(addingFwdBtn).toBeDisabled()
+    await expect(addingFwdBtn.locator('[data-slot="spinner"], svg.animate-spin').first()).toBeVisible()
+    await expect.poll(() => postFwdHits).toBe(1)
+    releaseSaveFwd!()
+    await expect(fwdDlg).toHaveCount(0)
+    expect(postFwdHits).toBe(1)
+    await page.unroute(/\/api\/guardian\/idp\/siem$/)
+
+    await page.getByRole("button", { name: /Edit forwarder r4-siem-spinner/i }).click()
+    const editFwdDlg = dialog(page, "Edit SIEM forwarder")
+    let releaseEditFwd: (() => void) | null = null
+    const editFwdGate = new Promise<void>((resolve) => {
+      releaseEditFwd = resolve
+    })
+    await page.route(/\/api\/guardian\/idp\/siem\/[^/]+$/, async (route) => {
+      if (route.request().method() === "PUT") {
+        await editFwdGate
+      }
+      await route.continue()
+    })
+    await editFwdDlg.getByRole("button", { name: "Save changes" }).click()
+    const savingFwdBtn = editFwdDlg.getByRole("button", { name: "Saving…" })
+    await expect(savingFwdBtn).toBeDisabled()
+    await expect(savingFwdBtn.locator('[data-slot="spinner"], svg.animate-spin').first()).toBeVisible()
+    releaseEditFwd!()
+    await expect(editFwdDlg).toHaveCount(0)
+    await page.unroute(/\/api\/guardian\/idp\/siem\/[^/]+$/)
+
+    // 4. Realm settings rapid double-submit fires 1 PUT, shows spinner + "Saving…", and disables Select realm mid-flight.
+    await page.getByRole("tab", { name: /Realm/i }).click()
+    const realmSelect = page.getByLabel("Select realm")
+    await expect(realmSelect).toBeVisible()
+    const lifetimeInput = page.getByLabel("Credential lifetime cap (hours)")
+    await expect(lifetimeInput).toBeVisible()
+    await lifetimeInput.fill("48")
+    let putRealmHits = 0
+    let releaseRealmSave: (() => void) | null = null
+    const realmSaveGate = new Promise<void>((resolve) => {
+      releaseRealmSave = resolve
+    })
+    await page.route(/\/api\/guardian\/idp\/realms\/[^/]+\/settings$/, async (route) => {
+      if (route.request().method() === "PUT") {
+        putRealmHits += 1
+        await realmSaveGate
+      }
+      await route.continue()
+    })
+    await page.evaluate(() => {
+      const btn = Array.from(document.querySelectorAll<HTMLButtonElement>("button")).find(
+        (b) => b.textContent?.trim() === "Save realm settings",
+      )
+      const form = btn?.closest("form")
+      if (!btn || !form) throw new Error("Missing Save realm settings form")
+      btn.click()
+      btn.click()
+      form.requestSubmit()
+    })
+    const savingRealmBtn = page.getByRole("button", { name: "Saving…" })
+    await expect(savingRealmBtn).toBeDisabled()
+    await expect(savingRealmBtn.locator('[data-slot="spinner"], svg.animate-spin').first()).toBeVisible()
+    await expect(realmSelect).toBeDisabled()
+    await expect.poll(() => putRealmHits).toBe(1)
+    releaseRealmSave!()
+    await expect(page.getByRole("button", { name: "Save realm settings" })).toBeVisible()
+    await expect(realmSelect).toBeEnabled()
+    expect(putRealmHits).toBe(1)
+    await page.unroute(/\/api\/guardian\/idp\/realms\/[^/]+\/settings$/)
+
+    // 4b. Cross-realm switch race: failing PUT for realm A does not leak error onto realm B.
+    let releaseRaceSave: (() => void) | null = null
+    const raceSaveGate = new Promise<void>((resolve) => {
+      releaseRaceSave = resolve
+    })
+    let racePutCount = 0
+    await page.route(/\/api\/guardian\/idp\/realms\/[^/]+\/settings$/, async (route) => {
+      if (route.request().method() === "PUT") {
+        racePutCount += 1
+        await raceSaveGate
+        await route.fulfill({ status: 500, json: { message: "Stale realm A error" } })
+        return
+      }
+      await route.continue()
+    })
+    expectRefusal(page, 500)
+    await lifetimeInput.fill("72")
+    await page.evaluate(() => {
+      const sel = document.querySelector<HTMLSelectElement>('select[aria-label="Select realm"]')
+      const btn = Array.from(document.querySelectorAll<HTMLButtonElement>("button")).find(
+        (b) => b.textContent?.trim() === "Save realm settings",
+      )
+      const form = btn?.closest("form")
+      if (!sel || sel.options.length < 2 || !form) throw new Error("Need >= 2 realms for race test")
+      const nextVal = sel.options[1].value
+      form.requestSubmit()
+      const nativeSetter = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value")?.set
+      nativeSetter?.call(sel, nextVal)
+      sel.dispatchEvent(new Event("change", { bubbles: true }))
+    })
+    await expect.poll(() => racePutCount).toBe(1)
+    releaseRaceSave!()
+    await expect(page.getByRole("button", { name: "Save realm settings" })).toBeVisible()
+    await expect(page.getByText("Stale realm A error")).toHaveCount(0)
+    await page.unroute(/\/api\/guardian\/idp\/realms\/[^/]+\/settings$/)
+
+    // 5. Zero active realms shows EmptyState ("No active realms") instead of infinite Loading.
+    await page.route("**/api/guardian/realms", (route) =>
+      route.fulfill({ status: 200, json: [] }),
+    )
+    await page.goto("/manage/integrations")
+    await page.getByRole("tab", { name: /Realm/i }).click()
+    await expect(page.getByText("No active realms")).toBeVisible()
+    await expect(page.getByRole("status").filter({ hasText: "Loading realm settings" })).toHaveCount(0)
   })
 })

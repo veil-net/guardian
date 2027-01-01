@@ -551,13 +551,13 @@ function DataOverview() {
       figure: scopedStoredBytes !== null ? formatBytes(scopedStoredBytes) : "—",
       context:
         scopedStoredBytes !== null || promOk
-          ? scopedAvailableBytes !== null
-            ? `${formatBytes(scopedAvailableBytes)} available · ${(scopedObjects ?? 0).toLocaleString()} objects`
-            : scopedMaxBytes !== null
-              ? scopedMaxBytes === 0 || scopedHasUnlimitedQuota
-                ? `Unlimited · ${(scopedObjects ?? 0).toLocaleString()} objects`
-                : `of ${formatBytes(scopedMaxBytes)} · ${(scopedObjects ?? 0).toLocaleString()} objects`
-              : `${(scopedObjects ?? 0).toLocaleString()} objects · ${(scopedShards ?? 0).toLocaleString()} shards`
+          ? scopedMaxBytes === 0 || scopedHasUnlimitedQuota
+            ? `Unlimited · ${(scopedObjects ?? 0).toLocaleString()} objects`
+            : scopedAvailableBytes !== null
+              ? `${formatBytes(scopedAvailableBytes)} available · ${(scopedObjects ?? 0).toLocaleString()} objects`
+              : scopedMaxBytes !== null
+                ? `of ${formatBytes(scopedMaxBytes)} · ${(scopedObjects ?? 0).toLocaleString()} objects`
+                : `${(scopedObjects ?? 0).toLocaleString()} objects · ${(scopedShards ?? 0).toLocaleString()} shards`
           : d?.prometheus === "none"
             ? "Prometheus not configured"
             : "Prometheus unavailable",
@@ -1007,15 +1007,17 @@ function DataOverview() {
                               Key saved
                             </Badge>
                           )}
-                          <span className="ml-auto text-xs text-muted-foreground">{live.label}</span>
+                          <span className="ml-auto text-xs text-foreground/60">{live.label}</span>
                         </span>
-                        <span className="truncate font-mono text-xs text-muted-foreground">
+                        <span className="truncate font-mono text-xs text-foreground/60">
                           {realmLabel(n.realmId)} · {n.dataZone ?? "Unassigned"}
                           {n.dataMaxSize
                             ? ` · ${n.dataMaxSize}`
                             : n.maxBytes === 0
                               ? " · Unlimited"
-                              : ""}
+                              : n.maxBytes != null && n.maxBytes > 0
+                                ? ` · ${formatBytes(n.maxBytes)}`
+                                : ""}
                           {n.storedBytes != null ? ` · ${formatBytes(n.storedBytes)}` : ""}
                           {n.compartmentsRedacted
                             ? " · Redacted"

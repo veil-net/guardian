@@ -4058,8 +4058,9 @@ test("DataOverview handles all-Unlimited cluster quota, isolates active cluster 
   ).toBeVisible()
   const tilesWhileOpen = page.locator('[aria-label="Data posture"]')
   await expect(tilesWhileOpen).not.toContainText("Field buckets API down")
-  await expect(tilesWhileOpen).toContainText("0 WORM-locked")
-  await expect(tilesWhileOpen).toContainText("1")
+  const bucketsTile = tilesWhileOpen.locator('[role="group"][aria-label^="Buckets"]')
+  await expect(bucketsTile.locator(".tabular-nums").first()).toHaveText("1")
+  await expect(bucketsTile).toContainText("0 WORM-locked")
 
   await page.unroute("**/api/guardian/data/cluster*")
   await page.unroute("**/api/guardian/realms/*/data/buckets")
@@ -4096,18 +4097,127 @@ test("DataOverview handles all-Unlimited cluster quota, isolates active cluster 
     body.nodes = body.nodes.filter((n) => n.realmId !== "office" || n.id === "n-ws-ops-01")
     await route.fulfill({ status: 200, json: body })
   })
-  await page.route("**/api/guardian/realms/office/data/buckets", async (route) => {
-    const res = await route.fetch()
-    const list = (await res.json()) as Array<Record<string, unknown>>
+  await page.route("**/api/guardian/realms/office/data/acls", async (route) => {
     await route.fulfill({
       status: 200,
-      json: list.map((b, i) =>
-        i === 0 ? { ...b, name: "ops-artifacts", residencyRealms: ["office"], residencyTaints: [] } : b,
-      ),
+      json: [
+        {
+          id: "acl-office-r4-single",
+          realmId: "office",
+          bucket: "",
+          name: "Office residency default",
+          status: "active",
+          taintsRedacted: false,
+          spec: {
+            id: "acl-office-r4-single",
+            bucket: "",
+            defaultDeny: true,
+            rules: [],
+            residencyRealms: ["office"],
+            residencyTaints: [],
+          },
+          createdAt: "2026-01-01T00:00:00.000Z",
+          updatedAt: "2026-01-01T00:00:00.000Z",
+        },
+      ],
     })
   })
   await page.goto("/data/explorer?realm=office")
-  await expect(page.getByRole("region", { name: "Bucket placement summary" })).toBeVisible()
-  await expect(page.getByRole("region", { name: "Bucket placement summary" })).toContainText("Key epoch:")
+  const placementSummary = page.getByRole("region", { name: "Bucket placement summary" })
+  await expect(placementSummary).toBeVisible()
+  await expect(placementSummary).toContainText("Key epoch:")
+  await expect(placementSummary).toContainText("Single eligible node")
+  await expect(placementSummary).toContainText("RS(1, 0)")
   await expectAccessible('[aria-label="Bucket placement summary"]')
+
+  // 5. /data/explorer?realm=office tone="warn" single-zone Callout passes axe color-contrast.
+  await page.unroute("**/api/guardian/data/cluster*")
+  await page.route("**/api/guardian/data/cluster*", async (route) => {
+    const res = await route.fetch()
+    const body = (await res.json()) as {
+      nodes: Array<Record<string, unknown>>
+      [k: string]: unknown
+    }
+    const base = body.nodes.find((n) => n.id === "n-ws-ops-01")
+    if (base) {
+      body.nodes = [
+        ...body.nodes.filter((n) => n.realmId !== "office"),
+        { ...base, id: "n-ws-ops-01", online: true, dataZone: "zone-a" },
+        { ...base, id: "n-ws-ops-02-z", name: "ws-ops-02-z", online: true, dataZone: "zone-a" },
+      ]
+    }
+    await route.fulfill({ status: 200, json: body })
+  })
+  await page.goto("/data/explorer?realm=office")
+  const warnSummary = page.getByRole("region", { name: "Bucket placement summary" })
+  await expect(warnSummary).toBeVisible()
+  await expect(warnSummary).toContainText("All eligible nodes sit in a single zone.")
+  await expectAccessible('[aria-label="Bucket placement summary"]')
+  await page.unroute("**/api/guardian/data/cluster*")
+  await page.unroute("**/api/guardian/realms/office/data/acls")
+})
+
+test("DataOverview handles mixed-quota cluster tile, mobile maxBytes fallback, and focused mobile row contrast", async ({
+  page,
+  expectAccessible,
+}) => {
+  await asRole(page, "admin")
+  await page.emulateMedia({ colorScheme: "light" })
+
+  await page.route("**/api/guardian/data/cluster*", async (route) => {
+    const res = await route.fetch()
+    const body = (await res.json()) as {
+      nodes: Array<Record<string, unknown>>
+      clusters?: Array<Record<string, unknown>>
+      metrics: Record<string, unknown>
+      [k: string]: unknown
+    }
+    let officeIdx = 0
+    body.nodes = body.nodes.map((n) => {
+      if (n.realmId !== "office") return n
+      officeIdx += 1
+      if (officeIdx === 1) {
+        return {
+          ...n,
+          maxBytes: 0,
+          dataMaxSize: null,
+          availableBytes: null,
+          storedBytes: 1024 * 1024,
+        }
+      }
+      return {
+        ...n,
+        maxBytes: 536_870_912_000,
+        dataMaxSize: null,
+        availableBytes: 268_435_456_000,
+        storedBytes: 2048,
+      }
+    })
+    if (Array.isArray(body.clusters)) {
+      body.clusters = body.clusters.map((c) =>
+        c.realmId === "office" ? { ...c, hasUnlimitedQuota: true, maxBytes: 0 } : c,
+      )
+    }
+    await route.fulfill({ status: 200, json: body })
+  })
+
+  await page.goto("/data")
+  const strip = page.getByRole("region", { name: "Storage cluster cards" })
+  const officeCard = strip.getByRole("button", { name: /\boffice\b/i })
+  await expect(officeCard).toContainText("Unlimited")
+  await officeCard.click()
+
+  const tiles = page.getByRole("region", { name: "Data posture" })
+  const storageTile = tiles.getByRole("group", { name: /Stored bytes/i })
+  await expect(storageTile).toContainText("Unlimited")
+  await expect(storageTile).not.toContainText("available")
+
+  if (isMobile(page)) {
+    const nodeList = page.getByRole("list", { name: "Storage nodes" })
+    const secondRow = nodeList.getByRole("listitem").filter({ hasNotText: "Unlimited" }).first()
+    await expect(secondRow).toContainText("500 GB")
+    const rowBtn = secondRow.getByRole("button")
+    await rowBtn.focus()
+    await expectAccessible('[aria-label="Storage nodes"]')
+  }
 })
