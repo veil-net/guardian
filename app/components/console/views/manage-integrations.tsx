@@ -162,16 +162,20 @@ export function ManageIntegrationsView() {
   const [forwarderOpen, setForwarderOpen] = React.useState(false)
   const [editingForwarder, setEditingForwarder] = React.useState<SiemForwarderView | null>(null)
   const previewLinks = useIdpLinks(
-    canReadEnabled && Boolean(previewMapping),
+    writable && Boolean(previewMapping),
     previewMapping
       ? { connectorId: previewMapping.connectorId, realmId: previewMapping.realmId }
       : undefined,
   )
   const editingConnectorIdRef = React.useRef<string | null>(null)
+  const editingLinkIdRef = React.useRef<string | null>(null)
   const editingForwarderIdRef = React.useRef<string | null>(null)
   React.useEffect(() => {
     editingConnectorIdRef.current = editingConnector?.id ?? null
   }, [editingConnector])
+  React.useEffect(() => {
+    editingLinkIdRef.current = editingLink?.id ?? null
+  }, [editingLink])
   React.useEffect(() => {
     editingForwarderIdRef.current = editingForwarder?.id ?? null
   }, [editingForwarder])
@@ -547,7 +551,9 @@ export function ManageIntegrationsView() {
 
   async function handleSaveLink(e: React.FormEvent) {
     e.preventDefault()
+    if (mut.upsertLink.isPending) return
     setFormError(null)
+    const targetId = editingLink?.id ?? null
     const cid = editingLink ? editingLink.connectorId : effectiveLinkConnectorId
     const nid = editingLink ? editingLink.nodeId : effectiveLinkNodeId
     if (!cid || !nid) return setFormError("Select both a connector and a node.")
@@ -573,16 +579,20 @@ export function ManageIntegrationsView() {
         postureState: linkPosture,
         userDisabled: linkUserDisabled,
       })
-      setLinkOpen(false)
-      setEditingLink(null)
-      setLinkUpn("")
-      setLinkExternalUserId("")
-      setLinkDeviceId("")
-      setLinkGroups("")
-      setLinkUserDisabled(false)
-      g.flash(editingLink ? "Identity link updated." : "Identity link saved.")
+      if (editingLinkIdRef.current === targetId) {
+        setLinkOpen(false)
+        setEditingLink(null)
+        setLinkUpn("")
+        setLinkExternalUserId("")
+        setLinkDeviceId("")
+        setLinkGroups("")
+        setLinkUserDisabled(false)
+      }
+      g.flash(targetId ? "Identity link updated." : "Identity link saved.")
     } catch (err) {
-      setFormError(errMsg(err, "Failed to save identity link."))
+      if (editingLinkIdRef.current === targetId) {
+        setFormError(errMsg(err, "Failed to save identity link."))
+      }
     }
   }
 
@@ -671,18 +681,23 @@ export function ManageIntegrationsView() {
     }
   }
 
-  const anyError =
-    status.error ||
-    connectors.error ||
-    (activeTab === "links"
-      ? links.error
+  const activeTabQuery =
+    activeTab === "links"
+      ? links
       : activeTab === "mappings"
-        ? mappings.error
+        ? mappings
         : activeTab === "realm"
-          ? realmSettings.error
+          ? realmSettings
           : activeTab === "siem"
-            ? forwarders.error
-            : null)
+            ? forwarders
+            : connectors
+  const activeError = status.error
+    ? { error: status.error, retry: status }
+    : activeTabQuery.error
+      ? { error: activeTabQuery.error, retry: activeTabQuery }
+      : connectors.error
+        ? { error: connectors.error, retry: connectors }
+        : null
   const realmFormWritable =
     writable && Boolean(effectiveRealmId) && !realmSettings.isLoading && !realmSettings.error
 
@@ -954,23 +969,11 @@ export function ManageIntegrationsView() {
         }
       />
 
-      {anyError ? (
+      {activeError ? (
         <ReadError
           title="Could not load integrations"
-          error={anyError}
-          retry={
-            status.error
-              ? status
-              : connectors.error
-                ? connectors
-                : links.error
-                  ? links
-                  : mappings.error
-                    ? mappings
-                    : realmSettings.error
-                      ? realmSettings
-                      : forwarders
-          }
+          error={activeError.error}
+          retry={activeError.retry}
         />
       ) : null}
 
@@ -1023,7 +1026,9 @@ export function ManageIntegrationsView() {
                 </Button>
               ) : null}
             </div>
-            {(connectors.data?.length ?? 0) === 0 ? (
+            {connectors.isPending ? (
+              <Loading label="Loading connectors" />
+            ) : connectors.error ? null : (connectors.data?.length ?? 0) === 0 ? (
               <EmptyState icon={<ShieldCheckIcon className="size-5" />} title="No IdP connectors configured">
                 Add an Entra ID or OIDC/SCIM connector to synchronize user/device posture and compile group-based access policies.
               </EmptyState>
@@ -1144,7 +1149,9 @@ export function ManageIntegrationsView() {
                 </Button>
               ) : null}
             </div>
-            {(links.data?.length ?? 0) === 0 && !hasLinkFilters ? (
+            {links.isPending && !hasLinkFilters ? (
+              <Loading label="Loading identity links" />
+            ) : links.error ? null : (links.data?.length ?? 0) === 0 && !hasLinkFilters ? (
               <EmptyState icon={<Link2Icon className="size-5" />} title="No identity links yet">
                 Link a node to an IdP user or Intune device so posture drops and group mappings resolve cleanly.
               </EmptyState>
@@ -1316,7 +1323,9 @@ export function ManageIntegrationsView() {
                 </Button>
               ) : null}
             </div>
-            {(mappings.data?.length ?? 0) === 0 && !hasMapFilters ? (
+            {mappings.isPending && !hasMapFilters ? (
+              <Loading label="Loading policy mappings" />
+            ) : mappings.error ? null : (mappings.data?.length ?? 0) === 0 && !hasMapFilters ? (
               <EmptyState icon={<ShieldCheckIcon className="size-5" />} title="No group policy mappings">
                 Create a mapping to translate IdP group membership into AnchorID-scoped network rules or data bucket ACLs.
               </EmptyState>
@@ -1469,6 +1478,10 @@ export function ManageIntegrationsView() {
 
                 {realmError ? <ProblemText>{realmError}</ProblemText> : null}
 
+                {realmSettings.isPending ? (
+                  <Loading label="Loading realm settings" />
+                ) : (
+                  <>
                 <div className="grid gap-4 sm:grid-cols-2">
                   <Field>
                     <FieldLabel htmlFor="rs-lifetime">Credential lifetime cap (hours)</FieldLabel>
@@ -1572,6 +1585,8 @@ export function ManageIntegrationsView() {
                     </Button>
                   </div>
                 ) : null}
+                  </>
+                )}
               </form>
             </Card>
           </TabsContent>
@@ -1588,7 +1603,9 @@ export function ManageIntegrationsView() {
                 </Button>
               ) : null}
             </div>
-            {(forwarders.data?.length ?? 0) === 0 ? (
+            {forwarders.isPending ? (
+              <Loading label="Loading SIEM forwarders" />
+            ) : forwarders.error ? null : (forwarders.data?.length ?? 0) === 0 ? (
               <EmptyState icon={<SendIcon className="size-5" />} title="No SIEM forwarders configured">
                 Add a webhook, Sentinel, or Splunk HEC destination to export enriched audit events.
               </EmptyState>
@@ -1833,6 +1850,7 @@ export function ManageIntegrationsView() {
       <Dialog
         open={linkOpen}
         onOpenChange={(o) => {
+          if (!o && mut.upsertLink.isPending) return
           setLinkOpen(o)
           if (!o) {
             setEditingLink(null)
@@ -1907,7 +1925,9 @@ export function ManageIntegrationsView() {
               <Button
                 type="button"
                 variant="outline"
+                disabled={mut.upsertLink.isPending}
                 onClick={() => {
+                  if (mut.upsertLink.isPending) return
                   setFormError(null)
                   setEditingLink(null)
                   setLinkOpen(false)

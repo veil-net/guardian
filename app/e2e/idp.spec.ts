@@ -745,6 +745,33 @@ test.describe("Manage -> Integrations (PR 5)", () => {
     await openPage(page, "Network", "Policies")
     await refetchedPolicies
 
+    // Navigate back to Data -> /data/cluster and /data/acls refetch immediately (invalidated!).
+    const primeAcls = page.waitForResponse((r) => /\/api\/guardian\/realms\/[^/]+\/data\/acls$/.test(new URL(r.url()).pathname))
+    await openPage(page, "Data", "Policies & holds")
+    await primeAcls
+    await openPage(page, "Manage", "Integrations")
+    await viewOf("IdP connectors").getByRole("button", { name: "Edit connector contoso-renamed" }).click()
+    const connDlg2 = dialog(page, "Edit IdP connector")
+    await connDlg2.getByLabel("Name").fill("contoso-entra")
+    await connDlg2.getByRole("button", { name: "Save changes" }).click()
+    await expect(connDlg2).toHaveCount(0)
+    const refetchedCluster = page.waitForResponse((r) => new URL(r.url()).pathname === "/api/guardian/data/cluster")
+    await openPage(page, "Data")
+    await refetchedCluster
+    const refetchedAcls = page.waitForResponse((r) => /\/api\/guardian\/realms\/[^/]+\/data\/acls$/.test(new URL(r.url()).pathname))
+    await openPage(page, "Data", "Policies & holds")
+    await refetchedAcls
+
+    // deleteConnector invalidates cached /data/cluster as well.
+    await openPage(page, "Manage", "Integrations")
+    await viewOf("IdP connectors").getByRole("button", { name: "Delete connector contoso-entra" }).click()
+    const delConnDlg = dialog(page, "Delete connector")
+    await delConnDlg.getByRole("button", { name: "Delete" }).click()
+    await expect(delConnDlg).toHaveCount(0)
+    const refetchedClusterAfterDel = page.waitForResponse((r) => new URL(r.url()).pathname === "/api/guardian/data/cluster")
+    await openPage(page, "Data")
+    await refetchedClusterAfterDel
+
     // 5. /manage/integrations with enabled: false renders calm disabled state.
     await page.route(/\/api\/guardian\/idp\/status$/, async (route) => {
       await route.fulfill({
@@ -757,5 +784,131 @@ test.describe("Manage -> Integrations (PR 5)", () => {
     await expect(page.getByText(/GUARDIAN_IDP_CONNECTORS=on/)).toBeVisible()
     await expect(page.getByText(/overlay\.idpConnectors=true/)).toBeVisible()
     await expect(page.getByRole("main").getByRole("alert")).toHaveCount(0)
+  })
+
+  test("Round 2: active-tab Retry, lazy-tab pending/500 hide EmptyState, dialog Escape guards while pending, and auditor /idp/links isolation", async ({
+    page,
+  }) => {
+    await asRole(page, "admin")
+    expectRefusal(page, 500)
+
+    // 1. Two failing tabs: switching to Policy mappings and clicking Retry refetches mappings (NOT links!).
+    let linksCalls = 0
+    let mappingsCalls = 0
+    await page.route(/\/api\/guardian\/idp\/links(?:\?|$)/, (route) => {
+      linksCalls += 1
+      return route.fulfill({ status: 500, json: { message: "Links boom" } })
+    })
+    await page.route(/\/api\/guardian\/idp\/mappings(?:\?|$)/, (route) => {
+      mappingsCalls += 1
+      return route.fulfill({ status: 500, json: { message: "Mappings boom" } })
+    })
+
+    await page.goto("/manage/integrations")
+    await page.getByRole("tab", { name: "Identity links" }).click()
+    await expect(page.getByText("Links boom")).toBeVisible()
+    await expect(page.getByText("No identity links yet")).toHaveCount(0)
+    await page.getByRole("tab", { name: "Policy mappings" }).click()
+    await expect(page.getByText("Mappings boom")).toBeVisible()
+    await expect(page.getByText("No group policy mappings")).toHaveCount(0)
+    const beforeLinks = linksCalls
+    const beforeMappings = mappingsCalls
+    await page.getByRole("button", { name: "Retry" }).click()
+    await expect.poll(() => mappingsCalls).toBeGreaterThan(beforeMappings)
+    expect(linksCalls).toBe(beforeLinks)
+
+    // 2. Lazy-tab pending hides EmptyState and shows Loading.
+    await page.unroute(/\/api\/guardian\/idp\/links(?:\?|$)/)
+    await page.unroute(/\/api\/guardian\/idp\/mappings(?:\?|$)/)
+    let releaseSiem: (() => void) | null = null
+    const siemGate = new Promise<void>((resolve) => {
+      releaseSiem = resolve
+    })
+    await page.route(/\/api\/guardian\/idp\/siem(?:\?|$)/, async (route) => {
+      await siemGate
+      await route.fulfill({ status: 200, json: [] })
+    })
+    await page.goto("/manage/integrations")
+    await page.getByRole("tab", { name: "SIEM forwarders" }).click()
+    await expect(page.getByText("No SIEM forwarders configured")).toHaveCount(0)
+    await expect(page.getByText(/Loading/i)).toBeVisible()
+    releaseSiem!()
+    await expect(page.getByText("No SIEM forwarders configured")).toBeVisible()
+
+    // Realm settings pending hides form and shows Loading.
+    let releaseRealm: (() => void) | null = null
+    const realmGate = new Promise<void>((resolve) => {
+      releaseRealm = resolve
+    })
+    await page.route(/\/api\/guardian\/idp\/realms\/[^/]+\/settings$/, async (route) => {
+      await realmGate
+      await route.continue()
+    })
+    await page.getByRole("tab", { name: /Realm/i }).click()
+    await expect(page.getByLabel("Credential lifetime cap (hours)")).toHaveCount(0)
+    await expect(page.getByText(/Loading/i)).toBeVisible()
+    releaseRealm!()
+    await expect(page.getByLabel("Credential lifetime cap (hours)")).toBeVisible()
+    await page.unroute(/\/api\/guardian\/idp\/realms\/[^/]+\/settings$/)
+    await page.unroute(/\/api\/guardian\/idp\/siem(?:\?|$)/)
+
+    // 3. IdpCompilePreviewDialog blocks Escape while compiling.
+    await page.goto("/manage/integrations")
+    await page.getByRole("tab", { name: "Policy mappings" }).click()
+    await page.getByRole("button", { name: "Preview" }).first().click()
+    const prevDlg = dialog(page, "Dry-run compile preview")
+    await expect(prevDlg.getByRole("button", { name: "Compile now" })).toBeEnabled()
+    let releaseCompileNow: (() => void) | null = null
+    const compileNowGate = new Promise<void>((resolve) => {
+      releaseCompileNow = resolve
+    })
+    await page.route(/\/api\/guardian\/idp\/mappings\/[^/]+\/compile$/, async (route) => {
+      await compileNowGate
+      await route.continue()
+    })
+    await prevDlg.getByRole("button", { name: "Compile now" }).click()
+    await expect(prevDlg.getByRole("button", { name: "Compiling…" })).toBeDisabled()
+    await page.keyboard.press("Escape")
+    await expect(prevDlg).toBeVisible()
+    releaseCompileNow!()
+    await expect(prevDlg).toHaveCount(0)
+    await page.unroute(/\/api\/guardian\/idp\/mappings\/[^/]+\/compile$/)
+
+    // 4. Identity Link dialog blocks Escape & Cancel while saving.
+    await page.getByRole("tab", { name: "Identity links" }).click()
+    await page.getByRole("button", { name: "Link node" }).click()
+    const linkDlg = dialog(page, "Link node identity")
+    let releaseSaveLink: (() => void) | null = null
+    const saveLinkGate = new Promise<void>((resolve) => {
+      releaseSaveLink = resolve
+    })
+    await page.route(/\/api\/guardian\/idp\/links$/, async (route) => {
+      if (route.request().method() === "POST") {
+        await saveLinkGate
+      }
+      await route.continue()
+    })
+    await linkDlg.getByRole("button", { name: "Save link" }).click()
+    await expect(linkDlg.getByRole("button", { name: "Cancel" })).toBeDisabled()
+    await page.keyboard.press("Escape")
+    await expect(linkDlg).toBeVisible()
+    releaseSaveLink!()
+    await expect(linkDlg).toHaveCount(0)
+    await page.unroute(/\/api\/guardian\/idp\/links$/)
+
+    // 5. Auditor on /manage/integrations Policy mappings tab makes 0 /idp/links requests.
+    let auditorLinksHits = 0
+    await page.route(/\/api\/guardian\/idp\/links(?:\?|$)/, (route) => {
+      auditorLinksHits += 1
+      return route.continue()
+    })
+    await asRole(page, "auditor")
+    await page.goto("/manage/integrations")
+    await page.getByRole("tab", { name: "Policy mappings" }).click()
+    const mapView = isMobile(page)
+      ? page.getByRole("list", { name: "Policy mappings" })
+      : page.getByRole("table")
+    await expect(mapView.getByText("finance-readers")).toBeVisible()
+    expect(auditorLinksHits).toBe(0)
   })
 })

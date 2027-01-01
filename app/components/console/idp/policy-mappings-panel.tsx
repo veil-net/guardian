@@ -51,6 +51,7 @@ import {
 import { EmptyState, ReadError } from "@/components/console/states"
 import { useConsole } from "@/hooks/use-console"
 import {
+  useCompileIdpMapping,
   useIdpConnectors,
   useIdpLinks,
   useIdpMappings,
@@ -133,65 +134,6 @@ export function idpMappingDeleteConsequences(mappingId?: string) {
       what: "Cannot be undone. Recreating the mapping requires entering its configuration again and recompiling.",
     },
   ]
-}
-
-export function DeleteMappingDialog({
-  mapping,
-  pending,
-  error,
-  onOpenChange,
-  onConfirm,
-}: {
-  mapping: { id: string; groupName: string } | null
-  pending: boolean
-  error: string | null
-  onOpenChange: (open: boolean) => void
-  onConfirm: () => void
-}) {
-  return (
-    <Dialog
-      open={Boolean(mapping)}
-      onOpenChange={(o) => {
-        if (!o && !pending) onOpenChange(false)
-      }}
-    >
-      <DialogContent className="sm:max-w-md">
-        <DialogHeader>
-          <DialogTitle>Delete policy mapping</DialogTitle>
-          <DialogDescription>
-            This deletes the policy mapping for{" "}
-            <span className="font-mono font-medium text-foreground">{mapping?.groupName}</span>.
-          </DialogDescription>
-        </DialogHeader>
-        <ConsequenceList items={idpMappingDeleteConsequences(mapping?.id)} />
-        {error ? <ProblemText>{error}</ProblemText> : null}
-        <DialogFooter>
-          <Button
-            type="button"
-            variant="outline"
-            disabled={pending}
-            focusableWhenDisabled
-            className="data-disabled:opacity-50"
-            onClick={() => {
-              if (!pending) onOpenChange(false)
-            }}
-          >
-            Cancel
-          </Button>
-          <Button
-            variant="destructive"
-            disabled={pending}
-            focusableWhenDisabled
-            className="data-disabled:opacity-50"
-            onClick={onConfirm}
-          >
-            {pending && <Spinner data-icon="inline-start" aria-hidden />}
-            {pending ? "Deleting…" : "Delete"}
-          </Button>
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
-  )
 }
 
 function targetDisplayLabel(targetKind: IdpMappingTargetKind, targetKey: string): string {
@@ -832,8 +774,16 @@ export function IdpCompilePreviewDialog({
   onCompiled,
   targetHref,
 }: IdpCompilePreviewDialogProps) {
+  const [compilingId, setCompilingId] = React.useState<string | null>(null)
+  const isCompiling = Boolean(mapping && compilingId === mapping.id)
   return (
-    <Dialog open={Boolean(mapping)} onOpenChange={onOpenChange}>
+    <Dialog
+      open={Boolean(mapping)}
+      onOpenChange={(o) => {
+        if (!o && isCompiling) return
+        onOpenChange(o)
+      }}
+    >
       <DialogContent showCloseButton={false} className="max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-xl">
         {mapping ? (
           <IdpCompilePreviewBody
@@ -844,6 +794,7 @@ export function IdpCompilePreviewDialog({
             linksError={linksError}
             nodes={nodes}
             canWrite={canWrite}
+            onCompilingChange={(active) => setCompilingId(active ? mapping.id : null)}
             onClose={() => onOpenChange(false)}
             onCompiled={onCompiled}
             targetHref={targetHref}
@@ -861,6 +812,7 @@ function IdpCompilePreviewBody({
   linksError,
   nodes,
   canWrite,
+  onCompilingChange,
   onClose,
   onCompiled,
   targetHref,
@@ -871,17 +823,25 @@ function IdpCompilePreviewBody({
   linksError: Error | null
   nodes: readonly { id: string; name: string; anchor?: string; anchorId?: string }[]
   canWrite: boolean
+  onCompilingChange: (compiling: boolean) => void
   onClose: () => void
   onCompiled?: (result: IdpCompilePreview) => void
   targetHref?: string
 }) {
   // Isolate dry-run preview from Compile now so callbacks and pending states never collide.
-  const { mutate: runPreview } = useIdpMutations().compileMapping
-  const { mutate: runCompile } = useIdpMutations().compileMapping
+  const { mutate: runPreview } = useCompileIdpMapping()
+  const { mutate: runCompile } = useCompileIdpMapping()
   const [preview, setPreview] = React.useState<IdpCompilePreview | null>(null)
   const [previewError, setPreviewError] = React.useState<string | null>(null)
   const [compiling, setCompiling] = React.useState(false)
   const [compileError, setCompileError] = React.useState<string | null>(null)
+  const mountedRef = React.useRef(true)
+  React.useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
   const loadingPreview = canWrite && !preview && !previewError
 
   React.useEffect(() => {
@@ -935,16 +895,21 @@ function IdpCompilePreviewBody({
   function handleCompileNow() {
     if (!canWrite || !mapping.enabled || compiling) return
     setCompiling(true)
+    onCompilingChange(true)
     setCompileError(null)
     runCompile(
       { id: mapping.id, dryRun: false },
       {
         onSuccess: (res) => {
+          onCompilingChange(false)
+          if (!mountedRef.current) return
           setCompiling(false)
           onCompiled?.(res)
           onClose()
         },
         onError: (err) => {
+          onCompilingChange(false)
+          if (!mountedRef.current) return
           setCompiling(false)
           setCompileError(errMsg(err, "Failed to compile policy mapping."))
         },
@@ -1069,7 +1034,7 @@ function IdpCompilePreviewBody({
           </div>
         ) : null}
 
-        {linksError ? (
+        {canWrite && linksError ? (
           <ProblemText>
             Could not load identity links for UPN/posture enrichment: {errMsg(linksError, "request failed.")}
           </ProblemText>
@@ -1469,18 +1434,54 @@ export function IdpPolicyMappingsPanel({
         }
       />
 
-      <DeleteMappingDialog
-        mapping={deleting}
-        pending={mut.deleteMapping.isPending}
-        error={deleteError}
+      <Dialog
+        open={Boolean(deleting)}
         onOpenChange={(o) => {
           if (!o && !mut.deleteMapping.isPending && !deleteInFlightRef.current) {
             setDeleteError(null)
             setDeleting(null)
           }
         }}
-        onConfirm={() => void handleConfirmDelete()}
-      />
+      >
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle>Delete policy mapping</DialogTitle>
+            <DialogDescription>
+              This deletes the policy mapping for{" "}
+              <span className="font-mono font-medium text-foreground">{deleting?.groupName}</span>.
+            </DialogDescription>
+          </DialogHeader>
+          <ConsequenceList items={idpMappingDeleteConsequences(deleting?.id)} />
+          {deleteError ? <ProblemText>{deleteError}</ProblemText> : null}
+          <DialogFooter>
+            <Button
+              type="button"
+              variant="outline"
+              disabled={mut.deleteMapping.isPending}
+              focusableWhenDisabled
+              className="data-disabled:opacity-50"
+              onClick={() => {
+                if (!mut.deleteMapping.isPending && !deleteInFlightRef.current) {
+                  setDeleteError(null)
+                  setDeleting(null)
+                }
+              }}
+            >
+              Cancel
+            </Button>
+            <Button
+              variant="destructive"
+              disabled={mut.deleteMapping.isPending}
+              focusableWhenDisabled
+              className="data-disabled:opacity-50"
+              onClick={() => void handleConfirmDelete()}
+            >
+              {mut.deleteMapping.isPending && <Spinner data-icon="inline-start" aria-hidden />}
+              {mut.deleteMapping.isPending ? "Deleting…" : "Delete"}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </Card>
   )
 }

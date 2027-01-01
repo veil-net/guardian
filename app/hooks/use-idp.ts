@@ -118,10 +118,39 @@ export function useSiemForwarders(enabled = true) {
   })
 }
 
+export function useCompileIdpMapping() {
+  const qc = useQueryClient()
+  const invalidateKeys = (...keys: readonly (readonly unknown[])[]) =>
+    Promise.all(keys.map((queryKey) => qc.invalidateQueries({ queryKey })))
+
+  return useMutation({
+    mutationFn: async ({ id, dryRun }: { id: string; dryRun: boolean }) =>
+      read<IdpCompilePreview>(
+        await fetch(
+          `/api/guardian/idp/mappings/${encodeURIComponent(id)}/compile${dryRun ? "?dryRun=true" : ""}`,
+          { method: "POST" },
+        ),
+      ),
+    onSuccess: (data, vars) => {
+      if (!vars.dryRun) {
+        return invalidateKeys(
+          idpKeys.mappings,
+          dataKeys.root,
+          policyKeys.all(data.realmId),
+          controlKeys.events(data.realmId),
+          controlKeys.all,
+          defenceKeys.all,
+        )
+      }
+    },
+  })
+}
+
 export function useIdpMutations() {
   const qc = useQueryClient()
   const invalidateKeys = (...keys: readonly (readonly unknown[])[]) =>
     Promise.all(keys.map((queryKey) => qc.invalidateQueries({ queryKey })))
+  const compileMapping = useCompileIdpMapping()
 
   const createConnector = useMutation({
     mutationFn: async (body: CreateIdpConnectorInput) =>
@@ -240,28 +269,6 @@ export function useIdpMutations() {
         controlKeys.all,
         defenceKeys.all,
       ),
-  })
-
-  const compileMapping = useMutation({
-    mutationFn: async ({ id, dryRun }: { id: string; dryRun: boolean }) =>
-      read<IdpCompilePreview>(
-        await fetch(
-          `/api/guardian/idp/mappings/${encodeURIComponent(id)}/compile${dryRun ? "?dryRun=true" : ""}`,
-          { method: "POST" },
-        ),
-      ),
-    onSuccess: (data, vars) => {
-      if (!vars.dryRun) {
-        return invalidateKeys(
-          idpKeys.mappings,
-          dataKeys.root,
-          policyKeys.all(data.realmId),
-          controlKeys.events(data.realmId),
-          controlKeys.all,
-          defenceKeys.all,
-        )
-      }
-    },
   })
 
   const updateRealmSettings = useMutation({
