@@ -3562,4 +3562,106 @@ describe('PoliciesService lease renewal lifecycle, mid-pass expiry, and SQL narr
       { mappingId: MAP_A, groupName: 'secops', connectorName: 'Entra' },
     ]);
   });
+
+  it('gates IdP provenance on write endpoints in PoliciesController (manager gets none with 0 queries; admin gets resolved provenance)', async () => {
+    const MAP_A = 'aaaaaaaa-1111-4111-8111-111111111111';
+    const h = makeHarness();
+    let provenanceQueries = 0;
+    const db = (h.service as unknown as { db: Database }).db;
+    (db as unknown as { select: unknown }).select = () => ({
+      from: (table: unknown) => {
+        expect(table).toBe(idpPolicyMappings);
+        return {
+          innerJoin: () => ({
+            where: () => {
+              provenanceQueries++;
+              return Promise.resolve([
+                {
+                  id: MAP_A,
+                  realmId: REALM_ID,
+                  targetKind: 'network-rules',
+                  targetKey: '',
+                  groupName: 'secops',
+                  connectorName: 'Entra',
+                },
+              ]);
+            },
+          }),
+        };
+      },
+    });
+
+    const dto = {
+      kind: 'rules' as const,
+      name: 'IdP rules',
+      spec: {
+        defaultDeny: true,
+        rules: [
+          {
+            id: 'idp-aaaaaaaa-1',
+            action: 'allow',
+            peerKind: 'any',
+            dstKind: 'any',
+            proto: 6,
+            portMin: 443,
+            portMax: 443,
+            priority: 10,
+          },
+        ],
+      },
+    };
+    const later = new Date(Date.now() + 3_600_000).toISOString();
+
+    const mgrCreated = await h.controller.create(REALM_ID, dto, MANAGER, ACTOR);
+    // Simulate an IdP-linked row persisted in Postgres (e.g. compiled mapping).
+    h.rows[0].sourceIdpRuleId = MAP_A;
+    const mgrUpdated = await h.controller.update(
+      REALM_ID,
+      mgrCreated.id,
+      { name: 'Manager Renamed' },
+      MANAGER,
+      ACTOR,
+    );
+    const mgrExtended = await h.controller.extend(
+      REALM_ID,
+      mgrCreated.id,
+      { notAfter: later },
+      MANAGER,
+      ACTOR,
+    );
+    expect(provenanceQueries).toBe(0);
+    for (const view of [mgrCreated, mgrUpdated, mgrExtended]) {
+      expect(view.sourceIdpRuleId).toBeNull();
+      expect(view.idpProvenance).toEqual([]);
+    }
+
+    const adminCreated = await h.controller.create(REALM_ID, dto, ADMIN, ACTOR);
+    const adminRow = h.rows.find((r) => r.id === adminCreated.id)!;
+    adminRow.sourceIdpRuleId = MAP_A;
+    const adminUpdated = await h.controller.update(
+      REALM_ID,
+      adminCreated.id,
+      { name: 'Admin Renamed' },
+      ADMIN,
+      ACTOR,
+    );
+    const adminExtended = await h.controller.extend(
+      REALM_ID,
+      adminCreated.id,
+      { notAfter: later },
+      ADMIN,
+      ACTOR,
+    );
+    expect(provenanceQueries).toBe(3);
+    expect(adminCreated.sourceIdpRuleId).toBeNull();
+    expect(adminCreated.idpProvenance).toEqual([
+      { mappingId: MAP_A, groupName: 'secops', connectorName: 'Entra' },
+    ]);
+    for (const view of [adminUpdated, adminExtended]) {
+      expect(view.sourceIdpRuleId).toBe(MAP_A);
+      expect(view.idpProvenance).toEqual([
+        { mappingId: MAP_A, groupName: 'secops', connectorName: 'Entra' },
+      ]);
+    }
+  });
 });

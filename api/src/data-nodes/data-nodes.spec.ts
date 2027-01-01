@@ -2786,4 +2786,194 @@ describe('DataNodesService clusterHealth per-node metrics, liveness, and redacte
       { mappingId: MAP_A, groupName: 'secops', connectorName: 'Entra' },
     ]);
   });
+
+  it('gates IdP provenance on write endpoints in DataNodesController (manager gets none with 0 queries; admin gets resolved provenance)', async () => {
+    const MAP_A = 'aaaaaaaa-1111-4111-8111-111111111111';
+    const now = new Date('2027-01-01T00:00:00.000Z');
+    const manager: GuardianPrincipal = {
+      kind: 'human',
+      subject: 'mgr-1',
+      username: 'manager',
+      roles: [GuardianRole.Manager],
+    };
+    const admin: GuardianPrincipal = {
+      kind: 'human',
+      subject: 'admin-1',
+      username: 'admin',
+      roles: [GuardianRole.Admin],
+    };
+    let currentRow: RealmPolicyRow | null = null;
+    let provenanceQueries = 0;
+    const db = {
+      select: () => ({
+        from: (table: unknown) => {
+          if (table === idpPolicyMappings) {
+            return {
+              innerJoin: () => ({
+                where: () => {
+                  provenanceQueries++;
+                  return Promise.resolve([
+                    {
+                      id: MAP_A,
+                      realmId: REALM_ID,
+                      targetKind: 'data-acl',
+                      targetKey: 'backups',
+                      groupName: 'secops',
+                      connectorName: 'Entra',
+                    },
+                  ]);
+                },
+              }),
+            };
+          }
+          return {
+            where: () => ({
+              limit: () => Promise.resolve(currentRow ? [currentRow] : []),
+            }),
+          };
+        },
+      }),
+      insert: () => ({
+        values: (vals: Record<string, unknown>) => {
+          currentRow = {
+            id: '33333333-3333-4333-8333-333333333889',
+            realmId: REALM_ID,
+            kind: 'data-acl',
+            name: String(vals.name),
+            targetKey: String(vals.targetKey),
+            targetSecondary: '',
+            targetNodeId: null,
+            spec: vals.spec as Record<string, unknown>,
+            status: 'active',
+            notAfter: null,
+            publishedAt: now,
+            reached: 1,
+            sourceIdpRuleId: MAP_A,
+            createdBySubject: ACTOR.subject,
+            createdByUsername: ACTOR.username,
+            createdAt: now,
+            updatedBySubject: ACTOR.subject,
+            updatedByUsername: ACTOR.username,
+            updatedAt: now,
+            deletedBySubject: null,
+            deletedByUsername: null,
+            deletedAt: null,
+          };
+          return { returning: () => Promise.resolve([currentRow]) };
+        },
+      }),
+      update: () => ({
+        set: (patch: Record<string, unknown>) => ({
+          where: () => ({
+            returning: () => {
+              if (currentRow) {
+                currentRow = { ...currentRow, ...patch };
+              }
+              return Promise.resolve(currentRow ? [currentRow] : []);
+            },
+          }),
+        }),
+      }),
+    } as unknown as Database;
+
+    const adminNodes = {
+      withPower: jest.fn(
+        (
+          _realmId: string,
+          _power: string,
+          fn: (client: {
+            publishDataAcl: () => Promise<{ reached: number }>;
+          }) => Promise<number>,
+        ) => fn({ publishDataAcl: () => Promise.resolve({ reached: 1 }) }),
+      ),
+    } as unknown as AdminNodeService;
+
+    const svc = new DataNodesService(
+      db,
+      adminNodes,
+      {
+        record: jest.fn(() => Promise.resolve()),
+      } as unknown as ControlEventsService,
+      { configured: () => false } as unknown as PrometheusClient,
+      testSealer(),
+      {
+        genesisOrNull: jest.fn().mockResolvedValue(null),
+      } as unknown as RealmService,
+    );
+    jest
+      .spyOn(
+        svc as unknown as { sweepExpired: () => Promise<number> },
+        'sweepExpired',
+      )
+      .mockResolvedValue(0);
+
+    const realmAccess = {
+      assertRealmAccess: jest.fn(() => Promise.resolve()),
+    } as unknown as RealmAccessService;
+    const ctrl = new DataNodesController(svc, realmAccess);
+
+    const spec = {
+      id: 'idp-aaaaaaaa',
+      bucket: 'backups',
+      defaultDeny: true,
+      rules: [
+        {
+          id: 'idp-aaaaaaaa-1',
+          action: 'allow' as const,
+          peerKind: 'id' as const,
+          peerId: PEER,
+          ops: ['get' as const],
+          priority: 10,
+        },
+      ],
+      residencyTaints: [],
+      residencyRealms: [],
+      canaryBucket: false,
+      canaryPrefixes: [],
+      requireJitDekWrap: false,
+      opsPerSec: 0,
+      maxConcurrentStreams: 0,
+    };
+
+    const mgrCreated = await ctrl.createAcl(
+      REALM_ID,
+      { name: 'IdP ACL', spec },
+      manager,
+      ACTOR,
+    );
+    const mgrUpdated = await ctrl.updateAcl(
+      REALM_ID,
+      mgrCreated.id,
+      { name: 'Manager Renamed' },
+      manager,
+      ACTOR,
+    );
+    expect(provenanceQueries).toBe(0);
+    for (const view of [mgrCreated, mgrUpdated]) {
+      expect(view.sourceIdpRuleId).toBeNull();
+      expect(view.idpProvenance).toEqual([]);
+    }
+
+    currentRow = null;
+    const adminCreated = await ctrl.createAcl(
+      REALM_ID,
+      { name: 'Admin IdP ACL', spec },
+      admin,
+      ACTOR,
+    );
+    const adminUpdated = await ctrl.updateAcl(
+      REALM_ID,
+      adminCreated.id,
+      { name: 'Admin Renamed' },
+      admin,
+      ACTOR,
+    );
+    expect(provenanceQueries).toBe(2);
+    for (const view of [adminCreated, adminUpdated]) {
+      expect(view.sourceIdpRuleId).toBe(MAP_A);
+      expect(view.idpProvenance).toEqual([
+        { mappingId: MAP_A, groupName: 'secops', connectorName: 'Entra' },
+      ]);
+    }
+  });
 });
