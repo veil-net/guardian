@@ -221,9 +221,12 @@ function SuggestedActions({ id, finding: f }: { id: string; finding: ApiFindingD
   const done = useFindingActionDone()
   const [error, setError] = React.useState("")
   const [marking, setMarking] = React.useState<number | null>(null)
+  const markInFlightRef = React.useRef(false)
   const decides = g.canOperateRealm(f.realmId)
 
   async function markDone(index: number) {
+    if (!decides || done.isPending || markInFlightRef.current) return
+    markInFlightRef.current = true
     setError("")
     setMarking(index)
     try {
@@ -231,6 +234,7 @@ function SuggestedActions({ id, finding: f }: { id: string; finding: ApiFindingD
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err))
     } finally {
+      markInFlightRef.current = false
       setMarking(null)
     }
   }
@@ -529,11 +533,14 @@ function Decision({ finding: f }: { finding: ApiFindingDetail }) {
   const set = useSetFindingStatus()
   const [error, setError] = React.useState("")
   const [asking, setAsking] = React.useState<FindingStatus | null>(null)
+  const decideInFlightRef = React.useRef(false)
   if (!g.isManager) return null
   // A manager who only views the finding's realm reads it, and sees who may decide.
   const decides = g.canOperateRealm(f.realmId)
 
   async function decide(status: FindingStatus) {
+    if (!decides || set.isPending || decideInFlightRef.current) return
+    decideInFlightRef.current = true
     setError("")
     setAsking(status)
     try {
@@ -542,6 +549,7 @@ function Decision({ finding: f }: { finding: ApiFindingDetail }) {
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err))
     } finally {
+      decideInFlightRef.current = false
       setAsking(null)
     }
   }

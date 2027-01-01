@@ -42,6 +42,7 @@ import { DataPager, usePager } from "@/components/console/data-pager"
 import { DataToolbar, narrowedBy, NoMatch, TableRefresh, TableSearch } from "@/components/console/data-toolbar"
 import { ProblemText } from "@/components/console/form-field"
 import { InfoTip } from "@/components/console/info-tip"
+import { PendingButton } from "@/components/console/pending-button"
 import { personName } from "@/components/console/protect/vocabulary"
 import {
   dataPanel,
@@ -400,7 +401,22 @@ function EndpointActions({
 }) {
   const g = useConsole()
   const probe = useProbeEndpoint()
+  const probeInFlightRef = React.useRef(false)
   const btnSize = touch ? "icon" : "icon-sm"
+
+  async function runProbe() {
+    if (probe.isPending || probeInFlightRef.current || !!unavailable) return
+    probeInFlightRef.current = true
+    try {
+      const x = await probe.mutateAsync(e.id)
+      g.flash(`${endpointName(x)} probed: ${x.outcome ? PROBE_RESULT[x.outcome] : "no result"}.`)
+    } catch (err) {
+      g.flash(err instanceof Error ? err.message : String(err))
+    } finally {
+      probeInFlightRef.current = false
+    }
+  }
+
   const probeBtn = (
     <Button
       size={btnSize}
@@ -409,13 +425,7 @@ function EndpointActions({
       focusableWhenDisabled
       className="data-disabled:opacity-50"
       aria-label={`Probe ${endpointName(e)} now`}
-      onClick={() =>
-        probe.mutate(e.id, {
-          onSuccess: (x) =>
-            g.flash(`${endpointName(x)} probed: ${x.outcome ? PROBE_RESULT[x.outcome] : "no result"}.`),
-          onError: (err) => g.flash(err.message),
-        })
-      }
+      onClick={() => void runProbe()}
     >
       {probe.isPending ? <Spinner aria-hidden /> : <RefreshCwIcon />}
     </Button>
@@ -451,8 +461,11 @@ function StopWatchingForm({ e, onDone }: { e: ApiEndpoint; onDone: () => void })
   const unwatch = useUnwatchEndpoint()
   const [error, setError] = React.useState("")
   const mounted = useMountedRef()
+  const confirmInFlightRef = React.useRef(false)
 
   async function confirm() {
+    if (unwatch.isPending || confirmInFlightRef.current) return
+    confirmInFlightRef.current = true
     setError("")
     try {
       await unwatch.mutateAsync(e.id)
@@ -460,6 +473,8 @@ function StopWatchingForm({ e, onDone }: { e: ApiEndpoint; onDone: () => void })
       if (mounted.current) onDone()
     } catch (err) {
       if (mounted.current) setError(err instanceof Error ? err.message : String(err))
+    } finally {
+      confirmInFlightRef.current = false
     }
   }
 
@@ -483,16 +498,16 @@ function StopWatchingForm({ e, onDone }: { e: ApiEndpoint; onDone: () => void })
       </div>
       <DialogFooter className="mx-0 mb-0 border-t px-4 py-3 sm:px-5">
         <DialogClose render={<Button variant="outline" />}>Cancel</DialogClose>
-        <Button
+        <PendingButton
           variant="destructive"
-          disabled={unwatch.isPending}
+          pending={unwatch.isPending}
+          pendingLabel="Stopping…"
           focusableWhenDisabled
           className="data-disabled:opacity-50"
           onClick={() => void confirm()}
         >
-          {unwatch.isPending && <Spinner data-icon="inline-start" aria-hidden />}
-          {unwatch.isPending ? "Stopping…" : "Stop watching"}
-        </Button>
+          Stop watching
+        </PendingButton>
       </DialogFooter>
     </>
   )

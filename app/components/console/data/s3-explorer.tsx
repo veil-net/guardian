@@ -1643,8 +1643,30 @@ function DeleteS3BucketDialog({
 }) {
   const g = useConsole()
   const del = useDeleteS3Bucket(realmId)
+  const inFlightRef = React.useRef(false)
+  const isDeleting = () => del.isPending || inFlightRef.current
+
+  function handleClose() {
+    if (isDeleting()) return
+    onClose()
+  }
+
+  async function confirmDelete() {
+    if (isDeleting()) return
+    inFlightRef.current = true
+    try {
+      await del.mutateAsync({ sessionId, name: bucket })
+      g.flash(`Deleted bucket ${bucket}`)
+      onDeleted()
+    } catch {
+      // Error is surfaced via del.error below.
+    } finally {
+      inFlightRef.current = false
+    }
+  }
+
   return (
-    <Dialog open onOpenChange={(o) => !o && onClose()}>
+    <Dialog open onOpenChange={(o) => !o && handleClose()}>
       <DialogContent className="sm:max-w-md">
         <DialogHeader>
           <DialogTitle>Delete bucket {bucket}?</DialogTitle>
@@ -1673,26 +1695,25 @@ function DeleteS3BucketDialog({
         />
         {del.error && <ProblemText>{del.error.message}</ProblemText>}
         <DialogFooter>
-          <Button variant="outline" onClick={onClose}>
+          <Button
+            variant="outline"
+            disabled={del.isPending}
+            focusableWhenDisabled
+            className="data-disabled:opacity-50"
+            onClick={handleClose}
+          >
             Cancel
           </Button>
-          <Button
+          <PendingButton
             variant="destructive"
-            disabled={del.isPending}
-            onClick={() =>
-              del.mutate(
-                { sessionId, name: bucket },
-                {
-                  onSuccess: () => {
-                    g.flash(`Deleted bucket ${bucket}`)
-                    onDeleted()
-                  },
-                }
-              )
-            }
+            pending={del.isPending}
+            pendingLabel="Deleting…"
+            focusableWhenDisabled
+            className="data-disabled:opacity-50"
+            onClick={() => void confirmDelete()}
           >
-            {del.isPending ? "Deleting…" : "Delete bucket"}
-          </Button>
+            Delete bucket
+          </PendingButton>
         </DialogFooter>
       </DialogContent>
     </Dialog>
@@ -1714,8 +1735,30 @@ function DeleteS3ObjectDialog({
 }) {
   const g = useConsole()
   const del = useDeleteS3Object(realmId, sessionId, bucket)
+  const inFlightRef = React.useRef(false)
+  const isDeleting = () => del.isPending || inFlightRef.current
+
+  function handleClose() {
+    if (isDeleting()) return
+    onClose()
+  }
+
+  async function confirmDelete() {
+    if (isDeleting()) return
+    inFlightRef.current = true
+    try {
+      await del.mutateAsync(objectKey)
+      g.flash(`Deleted ${objectKey}`)
+      onClose()
+    } catch {
+      // Error is surfaced via del.error below.
+    } finally {
+      inFlightRef.current = false
+    }
+  }
+
   return (
-    <Dialog open onOpenChange={(o) => !o && onClose()}>
+    <Dialog open onOpenChange={(o) => !o && handleClose()}>
       <DialogContent className="sm:max-w-md">
         <DialogHeader>
           <DialogTitle>Delete {objectKey}?</DialogTitle>
@@ -1729,23 +1772,25 @@ function DeleteS3ObjectDialog({
         />
         {del.error && <ProblemText>{del.error.message}</ProblemText>}
         <DialogFooter>
-          <Button variant="outline" onClick={onClose}>
+          <Button
+            variant="outline"
+            disabled={del.isPending}
+            focusableWhenDisabled
+            className="data-disabled:opacity-50"
+            onClick={handleClose}
+          >
             Cancel
           </Button>
-          <Button
+          <PendingButton
             variant="destructive"
-            disabled={del.isPending}
-            onClick={() =>
-              del.mutate(objectKey, {
-                onSuccess: () => {
-                  g.flash(`Deleted ${objectKey}`)
-                  onClose()
-                },
-              })
-            }
+            pending={del.isPending}
+            pendingLabel="Deleting…"
+            focusableWhenDisabled
+            className="data-disabled:opacity-50"
+            onClick={() => void confirmDelete()}
           >
-            {del.isPending ? "Deleting…" : "Delete object"}
-          </Button>
+            Delete object
+          </PendingButton>
         </DialogFooter>
       </DialogContent>
     </Dialog>

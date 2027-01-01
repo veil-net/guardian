@@ -4278,6 +4278,11 @@ test("Round 7: ConnectNodeS3Dialog and StorageNodeSheet retain focus while submi
   await expect(savingKeyBtn).toBeDisabled()
   await expect(savingKeyBtn).toBeFocused()
   await expect(savingKeyBtn).toHaveAttribute("aria-disabled", "true")
+  const sheetCancelSave = sheet.getByRole("button", { name: "Cancel" })
+  await expect(sheetCancelSave).toBeDisabled()
+  await expect(sheetCancelSave).toHaveAttribute("aria-disabled", "true")
+  await sheetCancelSave.evaluate((el) => (el as HTMLButtonElement).click())
+  await expect(savingKeyBtn).toBeVisible()
   await expect.poll(() => putCount).toBe(1)
   releasePut!()
   await expect(sheet.getByRole("button", { name: "Clear saved key" })).toBeVisible()
@@ -4313,12 +4318,21 @@ test("Round 7: ConnectNodeS3Dialog and StorageNodeSheet retain focus while submi
   const openGate = new Promise<void>((resolve) => {
     releaseOpen = resolve
   })
+  let holdManageOpen = false
+  let releaseManageOpen: (() => void) | null = null
+  const manageOpenGate = new Promise<void>((resolve) => {
+    releaseManageOpen = resolve
+  })
   await page.route("**/api/guardian/realms/office/data/s3/sessions", async (route) => {
     if (route.request().method() === "POST") {
       const body = route.request().postDataJSON() as { nodeId?: string } | null
       if (body?.nodeId === "n-ws-ops-02") {
         openCount += 1
-        await openGate
+        if (holdManageOpen) {
+          await manageOpenGate
+        } else {
+          await openGate
+        }
       }
     }
     return route.continue()
@@ -4377,6 +4391,25 @@ test("Round 7: ConnectNodeS3Dialog and StorageNodeSheet retain focus while submi
 
   await page.getByRole("button", { name: "Manage key" }).click()
   const manage = dialog(page, "Connect to ws-ops-02 S3 gateway")
+  holdManageOpen = true
+  const formClearBtn = manage.getByRole("button", { name: "Clear saved key" })
+  await expect(formClearBtn).toBeVisible()
+  await manage.getByLabel("Secret access key").fill("test-secret-do-not-echo")
+  await manage.getByRole("button", { name: "Connect for session" }).click()
+  const manageConnectingBtn = manage.getByRole("button", { name: "Connecting…" })
+  await expect(manageConnectingBtn).toBeDisabled()
+  await expect(formClearBtn).toBeDisabled()
+  await expect(formClearBtn).toHaveAttribute("aria-disabled", "true")
+  await formClearBtn.evaluate((el) => (el as HTMLButtonElement).click())
+  await expect(manage).not.toContainText("Deletes the sealed S3 keypair stored for ws-ops-02 in Postgres.")
+  await expect(manageConnectingBtn).toBeVisible()
+  await expect.poll(() => openCount).toBe(2)
+  releaseManageOpen!()
+  holdManageOpen = false
+  await expect(manage).toBeHidden()
+  await expect(page.getByText("Connected", { exact: true })).toBeVisible()
+
+  await page.getByRole("button", { name: "Manage key" }).click()
   await manage.getByRole("button", { name: "Clear saved key" }).click()
   const dlgClearBtn = manage.getByRole("button", { name: "Clear saved key" })
   await dlgClearBtn.evaluate((el) => {
@@ -4403,11 +4436,11 @@ test("Round 7: ConnectNodeS3Dialog and StorageNodeSheet retain focus while submi
   await expect(manage).toBeHidden()
   expect(dlgDelCount).toBe(1)
   await expect.poll(() => clusterRefetchHits).toBeGreaterThanOrEqual(1)
-  expect(openCount).toBe(1)
+  expect(openCount).toBe(2)
   releaseClusterRefetch!()
   await expect(page.getByRole("button", { name: "Reconnect saved key" })).toHaveCount(0)
   await expect(page.getByRole("button", { name: "Connect with S3 key" }).first()).toBeVisible()
-  expect(openCount).toBe(1)
+  expect(openCount).toBe(2)
 })
 
 test("Round 9: disconnect after save skips auto-reconnect, and double-click Reconnect/Load more fires once", async ({ page }) => {
@@ -4527,4 +4560,104 @@ test("Round 9: disconnect after save skips auto-reconnect, and double-click Reco
   releaseLoadMore!()
   await expect(objectList.getByText("r9-page2.txt")).toBeVisible()
   expect(loadMoreHits).toBe(1)
+})
+
+test("Round 10: DeleteS3BucketDialog and DeleteS3ObjectDialog retain focus, show spinner, and guard cancel while deleting", async ({ page }) => {
+  await asRole(page, "admin")
+  await page.goto("/data/explorer?realm=office&bucket=classified-intel")
+  await expect(page.getByText("Connected", { exact: true })).toBeVisible()
+
+  // 1. DeleteS3BucketDialog
+  let delBucketCount = 0
+  let releaseDelBucket: (() => void) | null = null
+  const delBucketGate = new Promise<void>((resolve) => {
+    releaseDelBucket = resolve
+  })
+  await page.route("**/api/guardian/realms/office/data/s3/sessions/*/buckets/decoy-trap", async (route) => {
+    if (route.request().method() === "DELETE") {
+      delBucketCount += 1
+      await delBucketGate
+    }
+    return route.continue()
+  })
+
+  const syncStrip = page.locator("div").filter({ hasText: "Bucket sync:" }).first()
+  await syncStrip.locator("span").filter({ hasText: "decoy-trap" }).getByRole("button", { name: "Create" }).click()
+  await expect(syncStrip.locator("span").filter({ hasText: "decoy-trap" })).toHaveCount(0)
+  await page.getByLabel("Select physical S3 bucket").selectOption("decoy-trap")
+  await page.getByRole("region", { name: "Bucket placement summary" }).getByRole("button", { name: "Delete bucket" }).click()
+  const delBucketDlg = dialog(page, "Delete bucket decoy-trap?")
+  await delBucketDlg.getByRole("button", { name: "Delete bucket" }).evaluate((el) => {
+    const b = el as HTMLButtonElement
+    b.focus()
+    b.click()
+    b.click()
+  })
+  const deletingBucketBtn = delBucketDlg.getByRole("button", { name: "Deleting…" })
+  await expect(deletingBucketBtn).toBeDisabled()
+  await expect(deletingBucketBtn).toHaveAttribute("aria-disabled", "true")
+  await expect(deletingBucketBtn).toBeFocused()
+  await expect(deletingBucketBtn.locator('[data-slot="spinner"]')).toBeVisible()
+  const bucketCancelBtn = delBucketDlg.getByRole("button", { name: "Cancel" })
+  await expect(bucketCancelBtn).toBeDisabled()
+  await expect(bucketCancelBtn).toHaveAttribute("aria-disabled", "true")
+  await bucketCancelBtn.evaluate((el) => (el as HTMLButtonElement).click())
+  await page.keyboard.press("Escape")
+  await expect(delBucketDlg).toBeVisible()
+  await expect.poll(() => delBucketCount).toBe(1)
+  releaseDelBucket!()
+  await expect(delBucketDlg).toBeHidden()
+  expect(delBucketCount).toBe(1)
+
+  // 2. DeleteS3ObjectDialog
+  let delObjectCount = 0
+  let releaseDelObject: (() => void) | null = null
+  const delObjectGate = new Promise<void>((resolve) => {
+    releaseDelObject = resolve
+  })
+  await page.route("**/api/guardian/realms/office/data/s3/sessions/*/buckets/classified-intel/object*", async (route) => {
+    if (route.request().method() === "DELETE") {
+      delObjectCount += 1
+      await delObjectGate
+    }
+    return route.continue()
+  })
+
+  await page.getByLabel("Select physical S3 bucket").selectOption("classified-intel")
+  const objectList = isMobile(page) ? page.getByRole("list", { name: "S3 objects" }) : page.locator("table")
+  await uploadS3File(page, {
+    name: "r10-del.txt",
+    mimeType: "text/plain",
+    buffer: Buffer.from("round 10 delete focus test", "utf8"),
+  })
+  await expect(objectList.getByText("r10-del.txt")).toBeVisible()
+  if (isMobile(page)) {
+    await objectList.getByRole("button", { name: /r10-del\.txt/ }).click()
+    await page.locator("[data-slot=sheet-content]").getByRole("button", { name: "Delete object" }).click()
+  } else {
+    await objectList.getByRole("button", { name: "Delete r10-del.txt" }).click()
+  }
+  const delObjectDlg = dialog(page, "Delete r10-del.txt?")
+  await delObjectDlg.getByRole("button", { name: "Delete object" }).evaluate((el) => {
+    const b = el as HTMLButtonElement
+    b.focus()
+    b.click()
+    b.click()
+  })
+  const deletingObjectBtn = delObjectDlg.getByRole("button", { name: "Deleting…" })
+  await expect(deletingObjectBtn).toBeDisabled()
+  await expect(deletingObjectBtn).toHaveAttribute("aria-disabled", "true")
+  await expect(deletingObjectBtn).toBeFocused()
+  await expect(deletingObjectBtn.locator('[data-slot="spinner"]')).toBeVisible()
+  const objectCancelBtn = delObjectDlg.getByRole("button", { name: "Cancel" })
+  await expect(objectCancelBtn).toBeDisabled()
+  await expect(objectCancelBtn).toHaveAttribute("aria-disabled", "true")
+  await objectCancelBtn.evaluate((el) => (el as HTMLButtonElement).click())
+  await page.keyboard.press("Escape")
+  await expect(delObjectDlg).toBeVisible()
+  await expect.poll(() => delObjectCount).toBe(1)
+  releaseDelObject!()
+  await expect(delObjectDlg).toBeHidden()
+  expect(delObjectCount).toBe(1)
+  await expect(objectList.getByText("r10-del.txt")).toHaveCount(0)
 })

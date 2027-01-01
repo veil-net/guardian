@@ -210,9 +210,6 @@ export function ConnectNodeS3Dialog({
               <Button
                 type="button"
                 variant="outline"
-                disabled={clearing}
-                focusableWhenDisabled
-                className="data-disabled:opacity-50"
                 onClick={handleClose}
               >
                 Cancel

@@ -61,9 +61,23 @@ function EndpointsInner() {
   const certificates = useCertificates({ enabled: g.can.manage, poll: false })
   const people = usePeople()
   const probeAll = useProbeAll()
+  const probeAllInFlightRef = React.useRef(false)
   const list = Object.values(endpoints.data ?? {})
   const unavailable =
     toolkit.data && !toolkit.data.available ? (toolkit.data.reason ?? "This guardian's conflux cannot issue certificates").replace(/\.$/, "") : null
+
+  async function runProbeAll() {
+    if (probeAll.isPending || probeAllInFlightRef.current || list.length === 0 || !!unavailable) return
+    probeAllInFlightRef.current = true
+    try {
+      const done = await probeAll.mutateAsync(undefined)
+      g.flash(`Probed ${done.length} endpoint${done.length === 1 ? "" : "s"}.`)
+    } catch (e) {
+      g.flash(e instanceof Error ? e.message : String(e))
+    } finally {
+      probeAllInFlightRef.current = false
+    }
+  }
 
   const watch = g.can.pkiManage && (
     <Button disabled={!!unavailable} onClick={() => g.openModal({ kind: "watch-endpoint" })}>
@@ -82,12 +96,7 @@ function EndpointsInner() {
             disabled={list.length === 0 || !!unavailable}
             focusableWhenDisabled
             className="data-disabled:opacity-50"
-            onClick={() =>
-              probeAll.mutate(undefined, {
-                onSuccess: (done) => g.flash(`Probed ${done.length} endpoint${done.length === 1 ? "" : "s"}.`),
-                onError: (e) => g.flash(e.message),
-              })
-            }
+            onClick={() => void runProbeAll()}
           >
             <RefreshCwIcon data-icon="inline-start" />
             Probe all

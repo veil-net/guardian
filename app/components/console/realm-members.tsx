@@ -292,14 +292,19 @@ function RemoveMemberForm({
   const remove = useRemoveRealmMember(realm.id)
   const [error, setError] = React.useState("")
   const mounted = useMountedRef()
+  const confirmInFlightRef = React.useRef(false)
 
   async function confirm() {
+    if (remove.isPending || confirmInFlightRef.current) return
+    confirmInFlightRef.current = true
     setError("")
     try {
       await remove.mutateAsync(member.subject)
       if (mounted.current) onDone()
     } catch (err) {
       if (mounted.current) setError(err instanceof Error ? err.message : String(err))
+    } finally {
+      confirmInFlightRef.current = false
     }
   }
 
@@ -381,10 +386,13 @@ function AddExistingMemberForm({
   const [error, setError] = React.useState("")
 
   const chosen = subject || eligible[0]?.id || ""
+  const submitInFlightRef = React.useRef(false)
 
   async function submit(e: React.FormEvent) {
     e.preventDefault()
+    if (add.isPending || submitInFlightRef.current) return
     if (!chosen) return setError("Select an account to add.")
+    submitInFlightRef.current = true
     setError("")
     try {
       const added = await add.mutateAsync({ subject: chosen, access })
@@ -392,6 +400,8 @@ function AddExistingMemberForm({
       g.flash(`Added ${added.username} to ${realm.name}.`)
     } catch (err) {
       if (mounted.current) setError(err instanceof Error ? err.message : String(err))
+    } finally {
+      submitInFlightRef.current = false
     }
   }
 
