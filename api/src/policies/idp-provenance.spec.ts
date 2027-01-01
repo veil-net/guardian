@@ -233,6 +233,16 @@ describe('resolveIdpProvenance', () => {
 
     const result = await resolveIdpProvenance(db, rows);
     expect(captured).toHaveLength(1);
+    expect(captured[0].sql).toContain('"idp_policy_mappings"."realm_id"');
+    expect(captured[0].sql).toContain('"idp_policy_mappings"."id" in');
+    expect(captured[0].sql).toContain(
+      'left("idp_policy_mappings"."id"::text, 8)',
+    );
+    expect(captured[0].params).toContain(REALM_A);
+    expect(captured[0].params).toContain(MAP_A);
+    expect(captured[0].params).toContain('aaaaaaaa');
+    expect(captured[0].params).toContain('bbbbbbbb');
+    expect(captured[0].params).toContain('cccccccc');
     expect(result.get('p-net')).toEqual([
       { mappingId: MAP_B, groupName: 'admins', connectorName: 'Entra' },
       { mappingId: MAP_A, groupName: 'secops', connectorName: 'Okta' },
@@ -241,6 +251,33 @@ describe('resolveIdpProvenance', () => {
       { mappingId: MAP_C, groupName: 'admins', connectorName: 'Alpha' },
     ]);
     expect(result.has('p-manual')).toBe(false);
+  });
+
+  it('resolves provenance for a node-targeted rules policy with matching targetKey', async () => {
+    const NODE_TARGET = 'anchor-node-1';
+    const { db, captured } = makeMockDb([
+      {
+        id: MAP_A,
+        realmId: REALM_A,
+        targetKind: 'network-rules',
+        targetKey: NODE_TARGET,
+        groupName: 'edge-ops',
+        connectorName: 'Entra',
+      },
+    ]);
+    const rows = [
+      makePolicyRow({
+        id: 'p-node',
+        kind: 'rules',
+        targetKey: NODE_TARGET,
+        spec: { rules: [{ id: 'idp-aaaaaaaa-1' }] },
+      }),
+    ];
+    const result = await resolveIdpProvenance(db, rows);
+    expect(captured).toHaveLength(1);
+    expect(result.get('p-node')).toEqual([
+      { mappingId: MAP_A, groupName: 'edge-ops', connectorName: 'Entra' },
+    ]);
   });
 
   it('excludes cross-realm, mismatched targetKind, and mismatched targetKey entries', async () => {

@@ -5571,7 +5571,9 @@ describe('IdP upsertIdentityLink pending flags and cae_revoked re-enforcement', 
       select: () => ({
         from: (table: unknown) => {
           if (table === idpPolicyMappings) {
-            return { where: () => ({ limit: () => Promise.resolve([mapping]) }) };
+            return {
+              where: () => ({ limit: () => Promise.resolve([mapping]) }),
+            };
           }
           if (table === idpIdentityLinks) {
             return { where: () => Promise.resolve([]) };
@@ -5667,7 +5669,9 @@ describe('IdP upsertIdentityLink pending flags and cae_revoked re-enforcement', 
       select: () => ({
         from: (table: unknown) => {
           if (table === idpPolicyMappings) {
-            return { where: () => ({ limit: () => Promise.resolve([mapping]) }) };
+            return {
+              where: () => ({ limit: () => Promise.resolve([mapping]) }),
+            };
           }
           if (table === idpIdentityLinks) {
             return { where: () => Promise.resolve([]) };
@@ -5754,7 +5758,7 @@ describe('IdP upsertIdentityLink pending flags and cae_revoked re-enforcement', 
     };
 
     const realmPolicyUpdates: Array<Record<string, unknown>> = [];
-    let currentMapping = mapNet;
+    let currentMapping: typeof mapNet | typeof mapAcl = mapNet;
     const db = {
       select: () => ({
         from: (table: unknown) => {

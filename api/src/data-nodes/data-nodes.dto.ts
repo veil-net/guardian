@@ -903,7 +903,9 @@ export function toDataAclView(
     status: row.status,
     spec,
     taintsRedacted: redact,
-    sourceIdpRuleId: includeIdpProvenance ? (row.sourceIdpRuleId ?? null) : null,
+    sourceIdpRuleId: includeIdpProvenance
+      ? (row.sourceIdpRuleId ?? null)
+      : null,
     idpProvenance: includeIdpProvenance ? idpProvenance : [],
     notAfter: row.notAfter ? row.notAfter.toISOString() : null,
     reached: row.reached ?? 0,

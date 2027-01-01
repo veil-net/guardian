@@ -87,7 +87,9 @@ function isAllIdpOwned(
   return (
     sourceIdpRuleId === mappingId ||
     (origRules.length > 0 &&
-      origRules.every((r) => typeof r.id === 'string' && r.id.startsWith('idp-')))
+      origRules.every(
+        (r) => typeof r.id === 'string' && r.id.startsWith('idp-'),
+      ))
   );
 }
 

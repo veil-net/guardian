@@ -109,10 +109,19 @@ import {
 const DATA_TIMEOUT_MS = 30_000;
 const DAY_MS = 86_400_000;
 /**
- * Freshness window matching `InBandTelemetry.freshMs` default (3 x 30s) and
- * `conflux.updater.ts`'s `ASK_WITHIN_MS`.
+ * Freshness window matching `InBandTelemetry.freshMs` default (3 x 30s).
  */
 export const DATA_NODE_FRESH_MS = 90_000;
+
+const DATA_CLUSTER_COUNTERS = new Set<DataClusterMetricField>([
+  'opsTotal',
+  'readBytesTotal',
+  'writtenBytesTotal',
+  'refusedTotal',
+  'repairsTotal',
+  'bitrotTotal',
+  'canaryHitsTotal',
+]);
 
 const DATA_CLUSTER_METRICS = {
   opsTotal: 'anchor_data_ops_total',
@@ -142,9 +151,24 @@ const DATA_CLUSTER_METRIC_FIELDS = new Map<string, DataClusterMetricField>(
   ).map(([field, name]) => [name, field]),
 );
 
+const DATA_CLUSTER_GAUGE_FIELDS = (
+  Object.keys(DATA_CLUSTER_METRICS) as DataClusterMetricField[]
+).filter((field) => !DATA_CLUSTER_COUNTERS.has(field));
+
+const DATA_GAUGE_SUFFIXES = DATA_CLUSTER_GAUGE_FIELDS.map((field) =>
+  DATA_CLUSTER_METRICS[field].slice('anchor_data_'.length),
+).join('|');
+
 const DATA_METRIC_SUFFIXES = Object.values(DATA_CLUSTER_METRICS)
   .map((name) => name.slice('anchor_data_'.length))
   .join('|');
+
+function metricSeriesKey(labels: Record<string, string>): string {
+  return Object.keys(labels)
+    .sort()
+    .map((k) => `${k}=${labels[k]}`)
+    .join('\0');
+}
 
 const toNanos = (date: Date | null | undefined): bigint =>
   date ? dateToNanos(date) : 0n;
@@ -524,29 +548,45 @@ export class DataNodesService {
       this.prometheus.configured() && Boolean(matcher),
       async () => {
         // Two batched instant queries total regardless of fleet size:
-        // 1. All 16 anchor_data_* metrics summed per (metric, guardian_node).
-        // 2. Latest sample timestamp per guardian_node using timestamp() (never
-        //    the instant query evaluation timestamp), wrapped per-metric before
-        //    label_replace so identical non-__name__ labels never collide.
+        // 1. Raw anchor_data_* series (counters summed, per-node gauges
+        //    deduplicated by newest sample timestamp so label changes such as
+        //    node renames never double-count overlapping series).
+        // 2. timestamp() across anchor_connections, data gauges, and ops_total
+        //    (never the instant query evaluation timestamp) for both node
+        //    liveness and per-series gauge freshness.
         const [metricSamples, seenSamples] = await Promise.all([
           this.prometheus.instant(
-            `sum by (__name__, guardian_node) ({__name__=~"anchor_data_(${DATA_METRIC_SUFFIXES})",${matcher}})`,
+            `{__name__=~"anchor_data_(${DATA_METRIC_SUFFIXES})",${matcher}}`,
           ),
           this.prometheus.instant(
-            `max by (guardian_node) (` +
-              `label_replace(max by (guardian_node) (timestamp(anchor_connections{${matcher}})), "src", "conn", "", "") ` +
-              `or label_replace(max by (guardian_node) (timestamp(anchor_data_stored_bytes{${matcher}})), "src", "stored", "", "") ` +
-              `or label_replace(max by (guardian_node) (timestamp(anchor_data_ops_total{${matcher}})), "src", "ops", "", "")` +
-              `)`,
+            `timestamp({__name__=~"anchor_connections|anchor_data_(${DATA_GAUGE_SUFFIXES}|ops_total)",${matcher}})`,
           ),
         ]);
 
+        const lastSeenByNode = new Map<string, number>();
+        const seenBySeries = new Map<string, number>();
+        for (const sample of seenSamples) {
+          const nodeId = sample.labels.guardian_node;
+          if (!nodeId || !Number.isFinite(sample.value) || sample.value <= 0) {
+            continue;
+          }
+          const sk = metricSeriesKey(sample.labels);
+          const prevSeriesTs = seenBySeries.get(sk);
+          if (prevSeriesTs === undefined || sample.value > prevSeriesTs) {
+            seenBySeries.set(sk, sample.value);
+          }
+          const prev = lastSeenByNode.get(nodeId);
+          if (prev === undefined || sample.value > prev) {
+            lastSeenByNode.set(nodeId, sample.value);
+          }
+        }
+
         const totals = emptyMetrics();
         const byNode = new Map<string, DataClusterMetrics>();
+        const gaugeTsByNodeField = new Map<string, number>();
         for (const sample of metricSamples) {
           const field = DATA_CLUSTER_METRIC_FIELDS.get(sample.labels.__name__);
           if (!field || !Number.isFinite(sample.value)) continue;
-          totals[field] = (totals[field] ?? 0) + sample.value;
           const nodeId = sample.labels.guardian_node;
           if (!nodeId) continue;
           let nodeMetrics = byNode.get(nodeId);
@@ -554,18 +594,26 @@ export class DataNodesService {
             nodeMetrics = emptyMetrics();
             byNode.set(nodeId, nodeMetrics);
           }
-          nodeMetrics[field] = (nodeMetrics[field] ?? 0) + sample.value;
-        }
-
-        const lastSeenByNode = new Map<string, number>();
-        for (const sample of seenSamples) {
-          const nodeId = sample.labels.guardian_node;
-          if (!nodeId || !Number.isFinite(sample.value) || sample.value <= 0) {
+          if (DATA_CLUSTER_COUNTERS.has(field)) {
+            totals[field] = (totals[field] ?? 0) + sample.value;
+            nodeMetrics[field] = (nodeMetrics[field] ?? 0) + sample.value;
             continue;
           }
-          const prev = lastSeenByNode.get(nodeId);
-          if (prev === undefined || sample.value > prev) {
-            lastSeenByNode.set(nodeId, sample.value);
+          const sampleTs =
+            seenBySeries.get(metricSeriesKey(sample.labels)) ?? -Infinity;
+          const fk = `${nodeId}\0${field}`;
+          const prevTs = gaugeTsByNodeField.get(fk);
+          if (prevTs !== undefined && sampleTs <= prevTs) continue;
+          gaugeTsByNodeField.set(fk, sampleTs);
+          nodeMetrics[field] = sample.value;
+        }
+
+        for (const nodeMetrics of byNode.values()) {
+          for (const field of DATA_CLUSTER_GAUGE_FIELDS) {
+            const value = nodeMetrics[field];
+            if (value !== null) {
+              totals[field] = (totals[field] ?? 0) + value;
+            }
           }
         }
 

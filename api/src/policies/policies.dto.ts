@@ -1341,7 +1341,9 @@ export function toPolicyView(
     targetNodeId: row.targetNodeId,
     spec: includeTaints ? row.spec : redactPolicySpecTaints(row.kind, row.spec),
     taintsRedacted,
-    sourceIdpRuleId: includeIdpProvenance ? (row.sourceIdpRuleId ?? null) : null,
+    sourceIdpRuleId: includeIdpProvenance
+      ? (row.sourceIdpRuleId ?? null)
+      : null,
     idpProvenance: includeIdpProvenance ? idpProvenance : [],
     status: row.status,
     notAfter: row.notAfter ? row.notAfter.toISOString() : null,

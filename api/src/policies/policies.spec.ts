@@ -3485,4 +3485,81 @@ describe('PoliciesService lease renewal lifecycle, mid-pass expiry, and SQL narr
     );
     expect(h.rows[0].sourceIdpRuleId).toBeNull();
   });
+
+  it('returns idpProvenance on create and update including taintsRedacted=true with provenance', async () => {
+    const MAP_A = 'aaaaaaaa-1111-4111-8111-111111111111';
+    const h = makeHarness();
+    const db = (h.service as unknown as { db: Database }).db;
+    (db as unknown as { select: unknown }).select = () => ({
+      from: (table: unknown) => {
+        expect(table).toBe(idpPolicyMappings);
+        return {
+          innerJoin: () => ({
+            where: () =>
+              Promise.resolve([
+                {
+                  id: MAP_A,
+                  realmId: REALM_ID,
+                  targetKind: 'network-rules',
+                  targetKey: '',
+                  groupName: 'secops',
+                  connectorName: 'Entra',
+                },
+              ]),
+          }),
+        };
+      },
+    });
+
+    const created = await h.service.create(
+      REALM_ID,
+      {
+        kind: 'rules',
+        name: 'IdP taint rules',
+        spec: {
+          defaultDeny: true,
+          rules: [
+            {
+              id: 'idp-aaaaaaaa-1',
+              action: 'allow',
+              peerKind: 'taint',
+              taint: 'finance',
+              dstKind: 'any',
+              proto: 6,
+              portMin: 443,
+              portMax: 443,
+              priority: 10,
+            },
+          ],
+        },
+      },
+      ACTOR,
+      true,
+      false,
+      false,
+      true,
+      MAP_A,
+    );
+    expect(created.taintsRedacted).toBe(false);
+    expect(created.sourceIdpRuleId).toBe(MAP_A);
+    expect(created.idpProvenance).toEqual([
+      { mappingId: MAP_A, groupName: 'secops', connectorName: 'Entra' },
+    ]);
+
+    const updated = await h.service.update(
+      REALM_ID,
+      created.id,
+      { name: 'Renamed' },
+      ACTOR,
+      false,
+      false,
+      undefined,
+      true,
+    );
+    expect(updated.taintsRedacted).toBe(true);
+    expect(updated.sourceIdpRuleId).toBe(MAP_A);
+    expect(updated.idpProvenance).toEqual([
+      { mappingId: MAP_A, groupName: 'secops', connectorName: 'Entra' },
+    ]);
+  });
 });

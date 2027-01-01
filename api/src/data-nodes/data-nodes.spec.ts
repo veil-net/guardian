@@ -35,7 +35,11 @@ import {
   DataNodesController,
 } from './data-nodes.controller';
 import { DATA_AUDIT_OPS, type DataAclSpec } from './data-nodes.dto';
-import { DataNodesService, evaluateDataAccess } from './data-nodes.service';
+import {
+  DATA_NODE_FRESH_MS,
+  DataNodesService,
+  evaluateDataAccess,
+} from './data-nodes.service';
 
 const REALM_ID = '22222222-2222-4222-8222-222222222222';
 const PEER = `anchor${'a'.repeat(51)}q`;
@@ -2128,7 +2132,7 @@ describe('DataNodesService clusterHealth per-node metrics, liveness, and redacte
                   currentRow = {
                     ...currentRow,
                     ...patch,
-                  } as RealmPolicyRow;
+                  };
                 }
                 return Promise.resolve(currentRow ? [currentRow] : []);
               },
@@ -2156,7 +2160,9 @@ describe('DataNodesService clusterHealth per-node metrics, liveness, and redacte
     const svc = new DataNodesService(
       db,
       adminNodes,
-      { record: jest.fn(() => Promise.resolve()) } as unknown as ControlEventsService,
+      {
+        record: jest.fn(() => Promise.resolve()),
+      } as unknown as ControlEventsService,
       { configured: () => false } as unknown as PrometheusClient,
       testSealer(),
       {
@@ -2239,5 +2245,446 @@ describe('DataNodesService clusterHealth per-node metrics, liveness, and redacte
     );
     expect(updatedPatches[0].sourceIdpRuleId).toBeNull();
     expect(updated.sourceIdpRuleId).toBeNull();
+  });
+
+  it('deduplicates overlapping storage gauge series by newest timestamp while summing counters', async () => {
+    const NODE_ID = '44444444-4444-4444-8444-444444444441';
+    const fixedNow = new Date('2027-01-01T12:00:00.000Z');
+    const nowSec = fixedNow.getTime() / 1000;
+    const oldSec = nowSec - 120;
+    const newSec = nowSec - 15;
+    jest.useFakeTimers().setSystemTime(fixedNow);
+    try {
+      const instant = jest.fn((expr: string) => {
+        if (expr.includes('timestamp(')) {
+          return Promise.resolve([
+            {
+              labels: {
+                __name__: 'anchor_data_stored_bytes',
+                guardian_node: NODE_ID,
+                guardian_node_name: 'old-name',
+              },
+              value: oldSec,
+            },
+            {
+              labels: {
+                __name__: 'anchor_data_stored_bytes',
+                guardian_node: NODE_ID,
+                guardian_node_name: 'new-name',
+              },
+              value: newSec,
+            },
+            {
+              labels: {
+                __name__: 'anchor_data_objects',
+                guardian_node: NODE_ID,
+                guardian_node_name: 'new-name',
+              },
+              value: newSec,
+            },
+            {
+              labels: {
+                __name__: 'anchor_data_objects',
+                guardian_node: NODE_ID,
+                guardian_node_name: 'old-name',
+              },
+              value: oldSec,
+            },
+            // Edge cases: <= 0, NaN, empty guardian_node
+            { labels: { guardian_node: NODE_ID }, value: 0 },
+            { labels: { guardian_node: NODE_ID }, value: -10 },
+            { labels: { guardian_node: NODE_ID }, value: Number.NaN },
+            { labels: { guardian_node: '' }, value: nowSec },
+          ]);
+        }
+        return Promise.resolve([
+          // Older before newer
+          {
+            labels: {
+              __name__: 'anchor_data_stored_bytes',
+              guardian_node: NODE_ID,
+              guardian_node_name: 'old-name',
+            },
+            value: 500,
+          },
+          {
+            labels: {
+              __name__: 'anchor_data_stored_bytes',
+              guardian_node: NODE_ID,
+              guardian_node_name: 'new-name',
+            },
+            value: 750,
+          },
+          // Newer before older
+          {
+            labels: {
+              __name__: 'anchor_data_objects',
+              guardian_node: NODE_ID,
+              guardian_node_name: 'new-name',
+            },
+            value: 0,
+          },
+          {
+            labels: {
+              __name__: 'anchor_data_objects',
+              guardian_node: NODE_ID,
+              guardian_node_name: 'old-name',
+            },
+            value: 19,
+          },
+          // Counters sum cleanly
+          {
+            labels: {
+              __name__: 'anchor_data_ops_total',
+              guardian_node: NODE_ID,
+              op: 'GET',
+            },
+            value: 40,
+          },
+          {
+            labels: {
+              __name__: 'anchor_data_ops_total',
+              guardian_node: NODE_ID,
+              op: 'PUT',
+            },
+            value: 25,
+          },
+          // Ignored malformed samples
+          {
+            labels: {
+              __name__: 'anchor_data_unknown_metric',
+              guardian_node: NODE_ID,
+            },
+            value: 999,
+          },
+          {
+            labels: {
+              __name__: 'anchor_data_stored_bytes',
+              guardian_node: '',
+            },
+            value: 12345,
+          },
+        ]);
+      });
+
+      const svc = new DataNodesService(
+        makeClusterDb([makeNodeRow({ id: NODE_ID })]),
+        {} as AdminNodeService,
+        {} as ControlEventsService,
+        { configured: () => true, instant } as unknown as PrometheusClient,
+        testSealer(),
+        {
+          genesisOrNull: jest.fn().mockResolvedValue(null),
+        } as unknown as RealmService,
+      );
+
+      const health = await svc.clusterHealth([REALM_ID], 'all');
+      expect(instant).toHaveBeenCalledTimes(2);
+      const queries = instant.mock.calls.map((c) => c[0]);
+      expect(queries[0]).toMatch(
+        /^\{__name__=~"anchor_data_\([^)]+\)",guardian_node=~"44444444-4444-4444-8444-444444444441"\}$/,
+      );
+      expect(queries[1]).toMatch(
+        /^timestamp\(\{__name__=~"anchor_connections\|anchor_data_\([^)]+\|ops_total\)",guardian_node=~"44444444-4444-4444-8444-444444444441"\}\)$/,
+      );
+      expect(health.metrics.storedBytes).toBe(750);
+      expect(health.metrics.objects).toBe(0);
+      expect(health.metrics.shards).toBeNull();
+      expect(health.metrics.opsTotal).toBe(65);
+      expect(health.nodes[0]).toMatchObject({
+        online: true,
+        lastSeen: new Date(newSec * 1000).toISOString(),
+        storedBytes: 750,
+        objects: 0,
+        shards: null,
+      });
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('enforces exact DATA_NODE_FRESH_MS boundary with pinned clock', async () => {
+    const fixedNow = new Date('2027-01-01T12:00:00.000Z');
+    const nowSec = fixedNow.getTime() / 1000;
+    const atBoundarySec = nowSec - DATA_NODE_FRESH_MS / 1000;
+    const pastBoundarySec = nowSec - (DATA_NODE_FRESH_MS + 1000) / 1000;
+    jest.useFakeTimers().setSystemTime(fixedNow);
+    try {
+      const instant = jest.fn((expr: string) => {
+        if (expr.includes('timestamp(')) {
+          return Promise.resolve([
+            { labels: { guardian_node: NODE_A }, value: atBoundarySec },
+            { labels: { guardian_node: NODE_B }, value: pastBoundarySec },
+          ]);
+        }
+        return Promise.resolve([]);
+      });
+      const svc = new DataNodesService(
+        makeClusterDb([
+          makeNodeRow({ id: NODE_A, anchorId: PEER }),
+          makeNodeRow({ id: NODE_B, anchorId: OTHER }),
+        ]),
+        {} as AdminNodeService,
+        {} as ControlEventsService,
+        { configured: () => true, instant } as unknown as PrometheusClient,
+        testSealer(),
+        {
+          genesisOrNull: jest.fn().mockResolvedValue(null),
+        } as unknown as RealmService,
+      );
+      const health = await svc.clusterHealth([REALM_ID], 'all');
+      expect(health.nodes.find((n) => n.id === NODE_A)?.online).toBe(true);
+      expect(health.nodes.find((n) => n.id === NODE_B)?.online).toBe(false);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('fails closed on corrupt taintGrant (no fallback to taints) and malformed sealed JSON shapes', async () => {
+    const sealer = testSealer();
+    const otherSealer = testSealer();
+    const validCommissioned = sealer.seal(
+      Buffer.from(JSON.stringify(['fallback-must-not-leak'])),
+      sealedAt(nodes.taints, PEER),
+    );
+    const corruptGrant = otherSealer.seal(
+      Buffer.from(JSON.stringify({ taints: ['bad'] })),
+      sealedAt(nodes.taintGrant, PEER),
+    );
+    const wrongShapeGrant = sealer.seal(
+      Buffer.from(JSON.stringify({ taints: [123] })),
+      sealedAt(nodes.taintGrant, OTHER),
+    );
+    const emptyObjGrant = sealer.seal(
+      Buffer.from(JSON.stringify({})),
+      sealedAt(nodes.taintGrant, PEER_C),
+    );
+    const NODE_D = '44444444-4444-4444-8444-444444444444';
+    const PEER_D = `anchor${'d'.repeat(51)}q`;
+    const wrongShapeTaints = sealer.seal(
+      Buffer.from(JSON.stringify({ taints: ['wrong-envelope'] })),
+      sealedAt(nodes.taints, PEER_D),
+    );
+
+    const warnSpy = jest
+      .spyOn(Logger.prototype, 'warn')
+      .mockImplementation(() => undefined);
+    try {
+      const movedAt = new Date('2026-12-27T10:00:00.000Z');
+      const svc = new DataNodesService(
+        makeClusterDb([
+          makeNodeRow({
+            id: NODE_A,
+            anchorId: PEER,
+            taints: validCommissioned,
+            taintGrant: corruptGrant,
+            taintsMovedAt: movedAt,
+          }),
+          makeNodeRow({
+            id: NODE_B,
+            anchorId: OTHER,
+            taints: null,
+            taintGrant: wrongShapeGrant,
+            taintsMovedAt: movedAt,
+          }),
+          makeNodeRow({
+            id: NODE_C,
+            anchorId: PEER_C,
+            taints: null,
+            taintGrant: emptyObjGrant,
+            taintsMovedAt: movedAt,
+          }),
+          makeNodeRow({
+            id: NODE_D,
+            anchorId: PEER_D,
+            taints: wrongShapeTaints,
+            taintGrant: null,
+            taintsMovedAt: null,
+          }),
+        ]),
+        {} as AdminNodeService,
+        {} as ControlEventsService,
+        { configured: () => false } as unknown as PrometheusClient,
+        sealer,
+        {
+          genesisOrNull: jest.fn().mockResolvedValue(null),
+        } as unknown as RealmService,
+      );
+
+      const health = await svc.clusterHealth([REALM_ID], 'all');
+      for (const n of health.nodes) {
+        expect(n.compartments).toEqual([]);
+        expect(n.compartmentsRedacted).toBe(true);
+      }
+      const logged = warnSpy.mock.calls.map((c) => String(c[0])).join('\n');
+      expect(logged).not.toContain('fallback-must-not-leak');
+      expect(logged).not.toContain('wrong-envelope');
+    } finally {
+      warnSpy.mockRestore();
+    }
+  });
+
+  it('returns idpProvenance on createAcl, updateAcl, and getAcl (including taintsRedacted=true with provenance)', async () => {
+    const MAP_A = 'aaaaaaaa-1111-4111-8111-111111111111';
+    const now = new Date('2027-01-01T00:00:00.000Z');
+    let currentRow: RealmPolicyRow | null = null;
+    const db = {
+      select: () => ({
+        from: (table: unknown) => {
+          if (table === idpPolicyMappings) {
+            return {
+              innerJoin: () => ({
+                where: () =>
+                  Promise.resolve([
+                    {
+                      id: MAP_A,
+                      realmId: REALM_ID,
+                      targetKind: 'data-acl',
+                      targetKey: 'backups',
+                      groupName: 'secops',
+                      connectorName: 'Entra',
+                    },
+                  ]),
+              }),
+            };
+          }
+          return {
+            where: () => ({
+              limit: () => Promise.resolve(currentRow ? [currentRow] : []),
+            }),
+          };
+        },
+      }),
+      insert: () => ({
+        values: (vals: Record<string, unknown>) => {
+          currentRow = {
+            id: '33333333-3333-4333-8333-333333333888',
+            realmId: REALM_ID,
+            kind: 'data-acl',
+            name: String(vals.name),
+            targetKey: String(vals.targetKey),
+            targetSecondary: '',
+            targetNodeId: null,
+            spec: vals.spec as Record<string, unknown>,
+            status: 'active',
+            notAfter: null,
+            publishedAt: now,
+            reached: 1,
+            sourceIdpRuleId: (vals.sourceIdpRuleId as string | null) ?? null,
+            createdBySubject: ACTOR.subject,
+            createdByUsername: ACTOR.username,
+            createdAt: now,
+            updatedBySubject: ACTOR.subject,
+            updatedByUsername: ACTOR.username,
+            updatedAt: now,
+            deletedBySubject: null,
+            deletedByUsername: null,
+            deletedAt: null,
+          };
+          return { returning: () => Promise.resolve([currentRow]) };
+        },
+      }),
+      update: () => ({
+        set: (patch: Record<string, unknown>) => ({
+          where: () => ({
+            returning: () => {
+              if (currentRow) {
+                currentRow = { ...currentRow, ...patch };
+              }
+              return Promise.resolve(currentRow ? [currentRow] : []);
+            },
+          }),
+        }),
+      }),
+    } as unknown as Database;
+
+    const adminNodes = {
+      withPower: jest.fn(
+        (
+          _realmId: string,
+          _power: string,
+          fn: (client: {
+            publishDataAcl: () => Promise<{ reached: number }>;
+          }) => Promise<number>,
+        ) => fn({ publishDataAcl: () => Promise.resolve({ reached: 1 }) }),
+      ),
+    } as unknown as AdminNodeService;
+
+    const svc = new DataNodesService(
+      db,
+      adminNodes,
+      {
+        record: jest.fn(() => Promise.resolve()),
+      } as unknown as ControlEventsService,
+      { configured: () => false } as unknown as PrometheusClient,
+      testSealer(),
+      {
+        genesisOrNull: jest.fn().mockResolvedValue(null),
+      } as unknown as RealmService,
+    );
+    jest
+      .spyOn(
+        svc as unknown as { sweepExpired: () => Promise<number> },
+        'sweepExpired',
+      )
+      .mockResolvedValue(0);
+
+    const specWithTaint = {
+      id: 'idp-aaaaaaaa',
+      bucket: 'backups',
+      defaultDeny: true,
+      rules: [
+        {
+          id: 'idp-aaaaaaaa-1',
+          action: 'allow' as const,
+          peerKind: 'taint' as const,
+          taint: 'secret',
+          ops: ['get' as const],
+          priority: 10,
+        },
+      ],
+      residencyTaints: ['eu-west'],
+      residencyRealms: [],
+      canaryBucket: false,
+      canaryPrefixes: [],
+      requireJitDekWrap: false,
+      opsPerSec: 0,
+      maxConcurrentStreams: 0,
+    };
+
+    const created = await svc.createAcl(
+      REALM_ID,
+      { name: 'IdP ACL', spec: specWithTaint },
+      ACTOR,
+      true,
+      true,
+      MAP_A,
+    );
+    expect(created.sourceIdpRuleId).toBe(MAP_A);
+    expect(created.idpProvenance).toEqual([
+      { mappingId: MAP_A, groupName: 'secops', connectorName: 'Entra' },
+    ]);
+
+    const updated = await svc.updateAcl(
+      REALM_ID,
+      created.id,
+      { name: 'Renamed ACL' },
+      ACTOR,
+      false,
+      undefined,
+      true,
+    );
+    expect(updated.taintsRedacted).toBe(true);
+    expect(updated.sourceIdpRuleId).toBe(MAP_A);
+    expect(updated.idpProvenance).toEqual([
+      { mappingId: MAP_A, groupName: 'secops', connectorName: 'Entra' },
+    ]);
+
+    const got = await svc.getAcl(REALM_ID, created.id, false, true);
+    expect(got.taintsRedacted).toBe(true);
+    expect(got.sourceIdpRuleId).toBe(MAP_A);
+    expect(got.idpProvenance).toEqual([
+      { mappingId: MAP_A, groupName: 'secops', connectorName: 'Entra' },
+    ]);
   });
 });
