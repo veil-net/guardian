@@ -37,7 +37,7 @@ import {
   type Cursor,
 } from '../common/paging';
 import { KeyedTurns } from '../common/turns';
-import { sealedAt } from '../crypto/seal';
+import { sealedAt, type Sealed } from '../crypto/seal';
 import { SealService } from '../crypto/seal.service';
 import {
   DRIZZLE,
@@ -61,6 +61,10 @@ import {
   PrometheusClient,
 } from '../observability/prometheus.client';
 import { nodesMatcher } from '../observability/promql';
+import {
+  resolveIdpProvenance,
+  shouldClearSourceIdpRuleId,
+} from '../policies/idp-provenance';
 import { collectPolicySpecTaints } from '../policies/policies.dto';
 import {
   isMissingWirePolicyError,
@@ -107,6 +111,58 @@ import {
 
 const DATA_TIMEOUT_MS = 30_000;
 const DAY_MS = 86_400_000;
+/**
+ * Freshness window matching `InBandTelemetry.freshMs` default (3 x 30s).
+ */
+export const DATA_NODE_FRESH_MS = 90_000;
+
+const DATA_CLUSTER_METRICS = {
+  opsTotal: 'anchor_data_ops_total',
+  readBytesTotal: 'anchor_data_read_bytes_total',
+  writtenBytesTotal: 'anchor_data_written_bytes_total',
+  refusedTotal: 'anchor_data_refused_total',
+  repairsTotal: 'anchor_data_repairs_total',
+  bitrotTotal: 'anchor_data_bitrot_total',
+  canaryHitsTotal: 'anchor_data_canary_hits_total',
+  buckets: 'anchor_data_buckets',
+  objects: 'anchor_data_objects',
+  shards: 'anchor_data_shards',
+  maxBytes: 'anchor_data_max_bytes',
+  storedBytes: 'anchor_data_stored_bytes',
+  availableBytes: 'anchor_data_available_bytes',
+  diskFreeBytes: 'anchor_data_disk_free_bytes',
+  diskTotalBytes: 'anchor_data_disk_total_bytes',
+  activeStreams: 'anchor_data_active_streams',
+} as const;
+
+type DataClusterMetrics = DataClusterHealthView['metrics'];
+type DataClusterMetricField = keyof DataClusterMetrics;
+
+const DATA_CLUSTER_METRIC_FIELDS = new Map<string, DataClusterMetricField>(
+  (
+    Object.entries(DATA_CLUSTER_METRICS) as [DataClusterMetricField, string][]
+  ).map(([field, name]) => [name, field]),
+);
+
+const DATA_CLUSTER_FIELDS = Object.keys(
+  DATA_CLUSTER_METRICS,
+) as DataClusterMetricField[];
+
+const DATA_TIMESTAMP_METRICS = [
+  'anchor_connections',
+  ...Object.values(DATA_CLUSTER_METRICS),
+];
+
+const DATA_METRIC_SUFFIXES = Object.values(DATA_CLUSTER_METRICS)
+  .map((name) => name.slice('anchor_data_'.length))
+  .join('|');
+
+function metricSeriesKey(labels: Record<string, string>): string {
+  return Object.keys(labels)
+    .sort()
+    .map((k) => `${k}=${labels[k]}`)
+    .join('\0');
+}
 
 const toNanos = (date: Date | null | undefined): bigint =>
   date ? dateToNanos(date) : 0n;
@@ -362,6 +418,7 @@ export class DataNodesService {
 
   async clusterHealth(
     realmIds: readonly string[] | null,
+    operatedRealmIds: ReadonlySet<string> | 'all' = new Set(),
   ): Promise<DataClusterHealthView> {
     if (realmIds !== null && realmIds.length === 0) {
       return {
@@ -396,6 +453,9 @@ export class DataNodesService {
             dataMaxSize: nodes.dataMaxSize,
             address: nodes.address,
             dataS3AccessKeyId: nodes.dataS3AccessKeyId,
+            taints: nodes.taints,
+            taintGrant: nodes.taintGrant,
+            taintsMovedAt: nodes.taintsMovedAt,
             status: nodes.status,
           })
           .from(nodes)
@@ -481,68 +541,100 @@ export class DataNodesService {
     const promResult = await fromStore(
       this.prometheus.configured() && Boolean(matcher),
       async () => {
-        const sel = `{${matcher}}`;
-        const q = async (name: string): Promise<number | null> => {
-          const rows = await this.prometheus.instant(`sum(${name}${sel})`);
-          return rows.length > 0 && Number.isFinite(rows[0].value)
-            ? rows[0].value
-            : null;
-        };
-        const [
-          opsTotal,
-          readBytesTotal,
-          writtenBytesTotal,
-          refusedTotal,
-          repairsTotal,
-          bitrotTotal,
-          canaryHitsTotal,
-          buckets,
-          objects,
-          shards,
-          maxBytes,
-          storedBytes,
-          availableBytes,
-          diskFreeBytes,
-          diskTotalBytes,
-          activeStreams,
-        ] = await Promise.all([
-          q('anchor_data_ops_total'),
-          q('anchor_data_read_bytes_total'),
-          q('anchor_data_written_bytes_total'),
-          q('anchor_data_refused_total'),
-          q('anchor_data_repairs_total'),
-          q('anchor_data_bitrot_total'),
-          q('anchor_data_canary_hits_total'),
-          q('anchor_data_buckets'),
-          q('anchor_data_objects'),
-          q('anchor_data_shards'),
-          q('anchor_data_max_bytes'),
-          q('anchor_data_stored_bytes'),
-          q('anchor_data_available_bytes'),
-          q('anchor_data_disk_free_bytes'),
-          q('anchor_data_disk_total_bytes'),
-          q('anchor_data_active_streams'),
+        // Two batched instant queries total regardless of fleet size:
+        // 1. Raw anchor_data_* series (all 16 metrics are emitted label-free
+        //    by anchor, so every metric is deduplicated per (node, field) by
+        //    newest sample timestamp so label changes such as node renames
+        //    never double-count overlapping series).
+        // 2. Per-metric label_replace(timestamp(...), "__guardian_metric", ...)
+        //    union across anchor_connections and all 16 anchor_data_* metrics
+        //    (never the instant query evaluation timestamp) for both node
+        //    liveness and per-series freshness. A non-__name__ label is
+        //    required because Prometheus `or` ignores `__name__` under default
+        //    ignoring(), so label_replace(..., "__name__", ...) lets
+        //    anchor_connections shadow every anchor_data_* branch with the
+        //    same labelset.
+        const timestampQuery = DATA_TIMESTAMP_METRICS.map(
+          (metric) =>
+            `label_replace(timestamp(${metric}{${matcher}}), "__guardian_metric", "${metric}", "", "")`,
+        ).join(' or ');
+        const [metricSamples, seenSamples] = await Promise.all([
+          this.prometheus.instant(
+            `{__name__=~"anchor_data_(${DATA_METRIC_SUFFIXES})",${matcher}}`,
+          ),
+          this.prometheus.instant(timestampQuery),
         ]);
-        return {
-          opsTotal,
-          readBytesTotal,
-          writtenBytesTotal,
-          refusedTotal,
-          repairsTotal,
-          bitrotTotal,
-          canaryHitsTotal,
-          buckets,
-          objects,
-          shards,
-          maxBytes,
-          storedBytes,
-          availableBytes,
-          diskFreeBytes,
-          diskTotalBytes,
-          activeStreams,
-        };
+
+        const lastSeenByNode = new Map<string, number>();
+        const seenBySeries = new Map<string, number>();
+        for (const sample of seenSamples) {
+          const nodeId = sample.labels.guardian_node;
+          if (!nodeId || !Number.isFinite(sample.value) || sample.value <= 0) {
+            continue;
+          }
+          const keyLabels: Record<string, string> = { ...sample.labels };
+          const metricName = keyLabels.__guardian_metric;
+          if (metricName) {
+            keyLabels.__name__ = metricName;
+          }
+          delete keyLabels.__guardian_metric;
+          const sk = metricSeriesKey(keyLabels);
+          const prevSeriesTs = seenBySeries.get(sk);
+          if (prevSeriesTs === undefined || sample.value > prevSeriesTs) {
+            seenBySeries.set(sk, sample.value);
+          }
+          const prev = lastSeenByNode.get(nodeId);
+          if (prev === undefined || sample.value > prev) {
+            lastSeenByNode.set(nodeId, sample.value);
+          }
+        }
+
+        const totals = emptyMetrics();
+        const byNode = new Map<string, DataClusterMetrics>();
+        const winnerByNodeField = new Map<
+          string,
+          { ts: number; seriesKey: string }
+        >();
+        for (const sample of metricSamples) {
+          const field = DATA_CLUSTER_METRIC_FIELDS.get(sample.labels.__name__);
+          if (!field || !Number.isFinite(sample.value)) continue;
+          const nodeId = sample.labels.guardian_node;
+          if (!nodeId) continue;
+          let nodeMetrics = byNode.get(nodeId);
+          if (!nodeMetrics) {
+            nodeMetrics = emptyMetrics();
+            byNode.set(nodeId, nodeMetrics);
+          }
+          const seriesKey = metricSeriesKey(sample.labels);
+          const sampleTs = seenBySeries.get(seriesKey) ?? -Infinity;
+          const fk = `${nodeId}\0${field}`;
+          const prev = winnerByNodeField.get(fk);
+          if (
+            prev !== undefined &&
+            (sampleTs < prev.ts ||
+              (sampleTs === prev.ts && seriesKey <= prev.seriesKey))
+          ) {
+            continue;
+          }
+          winnerByNodeField.set(fk, { ts: sampleTs, seriesKey });
+          nodeMetrics[field] = sample.value;
+        }
+
+        for (const nodeMetrics of byNode.values()) {
+          for (const field of DATA_CLUSTER_FIELDS) {
+            const value = nodeMetrics[field];
+            if (value !== null) {
+              totals[field] = (totals[field] ?? 0) + value;
+            }
+          }
+        }
+
+        return { totals, byNode, lastSeenByNode };
       },
     );
+
+    const promOk = promResult.prometheus === 'ok';
+    const nowMs = now.getTime();
 
     return {
       prometheus: promResult.prometheus,
@@ -550,6 +642,27 @@ export class DataNodesService {
       zones: [...zoneMap.entries()].map(([zone, count]) => ({ zone, count })),
       nodes: nodeRows.map((n) => {
         const accessKeyId = n.dataS3AccessKeyId ?? null;
+        const canSeeCompartments =
+          operatedRealmIds === 'all' || operatedRealmIds.has(n.realmId);
+        let compartments: string[] = [];
+        let compartmentsRedacted = true;
+        if (canSeeCompartments) {
+          const { taints, unsealFailed } = this.readNodeCompartments(n);
+          compartmentsRedacted = unsealFailed;
+          compartments = unsealFailed ? [] : taints;
+        }
+
+        const nodeMetrics = promOk ? promResult.byNode?.get(n.id) : undefined;
+        const seenSec = promOk
+          ? promResult.lastSeenByNode?.get(n.id)
+          : undefined;
+        const lastSeen =
+          seenSec !== undefined ? new Date(seenSec * 1000).toISOString() : null;
+        const online =
+          seenSec !== undefined
+            ? nowMs - seenSec * 1000 <= DATA_NODE_FRESH_MS
+            : null;
+
         return {
           id: n.id,
           realmId: n.realmId,
@@ -565,34 +678,85 @@ export class DataNodesService {
           dataS3AccessKeyId: accessKeyId,
           hasSavedS3Credentials: accessKeyId !== null,
           status: n.status,
+          online,
+          lastSeen,
+          compartments,
+          compartmentsRedacted,
+          storedBytes: nodeMetrics?.storedBytes ?? null,
+          availableBytes: nodeMetrics?.availableBytes ?? null,
+          maxBytes: nodeMetrics?.maxBytes ?? null,
+          diskFreeBytes: nodeMetrics?.diskFreeBytes ?? null,
+          diskTotalBytes: nodeMetrics?.diskTotalBytes ?? null,
+          objects: nodeMetrics?.objects ?? null,
+          shards: nodeMetrics?.shards ?? null,
+          buckets: nodeMetrics?.buckets ?? null,
+          activeStreams: nodeMetrics?.activeStreams ?? null,
         };
       }),
-      metrics:
-        promResult.prometheus === 'ok'
-          ? {
-              opsTotal: promResult.opsTotal ?? null,
-              readBytesTotal: promResult.readBytesTotal ?? null,
-              writtenBytesTotal: promResult.writtenBytesTotal ?? null,
-              refusedTotal: promResult.refusedTotal ?? null,
-              repairsTotal: promResult.repairsTotal ?? null,
-              bitrotTotal: promResult.bitrotTotal ?? null,
-              canaryHitsTotal: promResult.canaryHitsTotal ?? null,
-              buckets: promResult.buckets ?? null,
-              objects: promResult.objects ?? null,
-              shards: promResult.shards ?? null,
-              maxBytes: promResult.maxBytes ?? null,
-              storedBytes: promResult.storedBytes ?? null,
-              availableBytes: promResult.availableBytes ?? null,
-              diskFreeBytes: promResult.diskFreeBytes ?? null,
-              diskTotalBytes: promResult.diskTotalBytes ?? null,
-              activeStreams: promResult.activeStreams ?? null,
-            }
-          : emptyMetrics(),
+      metrics: promOk && promResult.totals ? promResult.totals : emptyMetrics(),
       activeFreezes: liveFreezes.length,
       wormBuckets,
       buckets: bucketRows.length,
       events24h,
     };
+  }
+
+  /**
+   * Unseals a data node's active compartments using the same precedence as
+   * `ConfluxNodeService.compartmentsOf` (`taintGrant` when `taintsMovedAt` is
+   * set, otherwise commissioned `taints`). Never logs raw taints or secret
+   * errors; marks `unsealFailed` so callers fail closed to redacted.
+   */
+  private readNodeCompartments(node: {
+    id: string;
+    anchorId: string;
+    taints: Sealed | null | undefined;
+    taintGrant: Sealed | null | undefined;
+    taintsMovedAt: Date | null | undefined;
+  }): { taints: string[]; unsealFailed: boolean } {
+    try {
+      if (node.taintGrant && node.taintsMovedAt) {
+        const parsed = JSON.parse(
+          this.sealer
+            .open(node.taintGrant, sealedAt(nodes.taintGrant, node.anchorId))
+            .toString('utf8'),
+        ) as { taints?: unknown };
+        if (
+          !parsed ||
+          !Array.isArray(parsed.taints) ||
+          !parsed.taints.every((t) => typeof t === 'string')
+        ) {
+          this.logger.warn(
+            `Could not unseal compartments for data node ${node.id}; redacting.`,
+          );
+          return { taints: [], unsealFailed: true };
+        }
+        return { taints: parsed.taints, unsealFailed: false };
+      }
+      if (!node.taints) {
+        return { taints: [], unsealFailed: false };
+      }
+      const parsed = JSON.parse(
+        this.sealer
+          .open(node.taints, sealedAt(nodes.taints, node.anchorId))
+          .toString('utf8'),
+      ) as unknown;
+      if (
+        !Array.isArray(parsed) ||
+        !parsed.every((t) => typeof t === 'string')
+      ) {
+        this.logger.warn(
+          `Could not unseal compartments for data node ${node.id}; redacting.`,
+        );
+        return { taints: [], unsealFailed: true };
+      }
+      return { taints: parsed, unsealFailed: false };
+    } catch {
+      this.logger.warn(
+        `Could not unseal compartments for data node ${node.id}; redacting.`,
+      );
+      return { taints: [], unsealFailed: true };
+    }
   }
 
   // --- S3 credentials -------------------------------------------------------
@@ -938,6 +1102,7 @@ export class DataNodesService {
   async listAcls(
     realmId: string,
     includeTaints: boolean,
+    includeIdpProvenance = false,
   ): Promise<DataAclView[]> {
     await this.sweepExpired(realmId);
     const rows = await this.db
@@ -951,19 +1116,38 @@ export class DataNodesService {
         ),
       )
       .orderBy(desc(realmPolicies.updatedAt));
-    return rows.map((r) => toDataAclView(r, includeTaints));
+    const provenance = includeIdpProvenance
+      ? await resolveIdpProvenance(this.db, rows)
+      : null;
+    return rows.map((r) =>
+      toDataAclView(
+        r,
+        includeTaints,
+        provenance?.get(r.id) ?? [],
+        includeIdpProvenance,
+      ),
+    );
   }
 
   async getAcl(
     realmId: string,
     aclId: string,
     includeTaints: boolean,
+    includeIdpProvenance = false,
   ): Promise<DataAclView> {
     const row = await this.findPolicy(realmId, aclId, 'data-acl');
     if (!row || row.status === 'deleted') {
       throw new NotFoundException('Data ACL not found.');
     }
-    return toDataAclView(row, includeTaints);
+    const provenance = includeIdpProvenance
+      ? await resolveIdpProvenance(this.db, [row])
+      : null;
+    return toDataAclView(
+      row,
+      includeTaints,
+      provenance?.get(row.id) ?? [],
+      includeIdpProvenance,
+    );
   }
 
   async createAcl(
@@ -971,6 +1155,8 @@ export class DataNodesService {
     dto: CreateDataAclDto,
     actor: Actor,
     includeTaints: boolean,
+    includeIdpProvenance = false,
+    sourceIdpRuleId?: string | null,
   ): Promise<DataAclView> {
     const checked = validateDataAclSpec(dto.spec);
     if (checked.error || !checked.spec) {
@@ -1033,6 +1219,7 @@ export class DataNodesService {
             notAfter,
             reached,
             publishedAt: new Date(),
+            ...(sourceIdpRuleId !== undefined ? { sourceIdpRuleId } : {}),
             createdBySubject: actor.subject,
             createdByUsername: actor.username,
             updatedBySubject: actor.subject,
@@ -1065,7 +1252,15 @@ export class DataNodesService {
         },
       });
 
-      return toDataAclView(saved, includeTaints);
+      const provenance = includeIdpProvenance
+        ? await resolveIdpProvenance(this.db, [saved])
+        : null;
+      return toDataAclView(
+        saved,
+        includeTaints,
+        provenance?.get(saved.id) ?? [],
+        includeIdpProvenance,
+      );
     });
   }
 
@@ -1076,6 +1271,7 @@ export class DataNodesService {
     actor: Actor,
     includeTaints: boolean,
     expectedUpdatedAt?: Date,
+    includeIdpProvenance = false,
   ): Promise<DataAclView> {
     const loaded = await this.findPolicy(realmId, aclId, 'data-acl');
     if (!loaded || loaded.status === 'deleted') {
@@ -1164,6 +1360,11 @@ export class DataNodesService {
             }),
         });
 
+        const clearSourceIdpRuleId = shouldClearSourceIdpRuleId(
+          existing.sourceIdpRuleId,
+          nextSpec,
+          dto.spec !== undefined,
+        );
         let updated: RealmPolicyRow | undefined;
         try {
           const rows = await this.db
@@ -1176,6 +1377,7 @@ export class DataNodesService {
               spec: nextSpec as unknown as Record<string, unknown>,
               notAfter: nextNotAfter,
               reached,
+              ...(clearSourceIdpRuleId ? { sourceIdpRuleId: null } : {}),
               publishedAt: new Date(),
               updatedAt: new Date(),
               updatedBySubject: actor.subject,
@@ -1217,7 +1419,15 @@ export class DataNodesService {
           },
         });
 
-        return toDataAclView(updated, includeTaints);
+        const provenance = includeIdpProvenance
+          ? await resolveIdpProvenance(this.db, [updated])
+          : null;
+        return toDataAclView(
+          updated,
+          includeTaints,
+          provenance?.get(updated.id) ?? [],
+          includeIdpProvenance,
+        );
       },
     );
   }
@@ -2079,7 +2289,7 @@ export class DataNodesService {
   }
 }
 
-function emptyMetrics() {
+function emptyMetrics(): DataClusterMetrics {
   return {
     opsTotal: null,
     readBytesTotal: null,

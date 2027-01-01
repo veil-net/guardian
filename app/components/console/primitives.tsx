@@ -11,14 +11,26 @@ import { motion, type HTMLMotionProps } from "motion/react"
 import { cn } from "cn"
 
 import { Button } from "@/components/ui/button"
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog"
 import { ProgressIndicator, ProgressTrack } from "@/components/ui/progress"
 import { Skeleton } from "@/components/ui/skeleton"
-import { Spinner } from "@/components/ui/spinner"
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
+import { ConsequenceList, type Consequence } from "@/components/console/consequence-list"
+import { ProblemText } from "@/components/console/form-field"
 import { InfoTip } from "@/components/console/info-tip"
+import { PendingButton } from "@/components/console/pending-button"
 import { BannerSlot } from "@/components/console/states"
 import { collapse, enter, fill, rowsIn, slide } from "@/components/console/motion"
+import { useConsole } from "@/hooks/use-console"
+import { useMountedRef } from "@/hooks/use-latest"
 import { useIsMobile } from "@/hooks/use-mobile"
 import { toneBadge, toneFill, type Tone } from "@/lib/guardian/tone"
 
@@ -46,7 +58,9 @@ const Stuck = React.createContext(false)
  * so a table panel that fits the window (`dataPanel`, `filterRail`) fits under
  * it. Below `md`, once scrolled, its title shrinks (`group-data-stuck/head`)
  * and what sits in `HeaderFold` folds away, the room it took kept below the
- * header so nothing beneath moves; the actions stay, full width. The
+ * header so nothing beneath moves. Below `sm` (`< 640px`), the actions stay
+ * (1 full width, 2 equal side-by-side when they fit, 3+ wrapped 2-up with a
+ * trailing full-width item for odd `3+` counts when pairs fit). The
  * deployment's banners follow it, under it (`BannerSlot`).
  */
 export function StickyHeader({ className, children }: { className?: string; children: React.ReactNode }) {
@@ -184,24 +198,48 @@ export function PageHeader({
           </HeaderFold>
         )}
       </div>
-      {/* On a phone the action takes the width: a big target at the top, where the page starts, and pinned there. */}
-      {children && <div className="ml-auto flex flex-wrap items-center gap-2 max-sm:w-full max-sm:*:flex-1">{children}</div>}
+      {/* Below `sm` (`< 640px`), the actions stay at the top: 1 full width, 2 equal side-by-side when they fit, 3+ wrapped 2-up with a trailing full-width item for odd `3+` counts when pairs fit. */}
+      {children && <div className="ml-auto flex flex-wrap items-center gap-2 max-sm:w-full max-sm:*:flex-1 max-sm:*:basis-2/5">{children}</div>}
       {below && <div className="w-full min-w-0">{below}</div>}
     </StickyHeader>
   )
 }
 
 /**
- * A control the role may use but the state forbids, with the reason in a
- * tooltip on a wrapper that takes focus, since a disabled button takes no
- * pointer. With no reason, the control alone.
+ * A natively disabled control the role may use but the state forbids, with the
+ * reason in a tooltip on a wrapper that takes focus, since a natively disabled
+ * button takes no pointer. With no reason, the tooltip is disabled and the
+ * wrapper is removed from tab order so the `<span>` stays mounted and avoids
+ * remounting the child (it does not preserve focus across
+ * `reason: null <-> "..."` transitions with a natively disabled child). For
+ * focus preservation across transitions, use `ReasonTooltip` with
+ * `focusableWhenDisabled` directly instead (no extra wrapper, single Tab stop).
  */
 export function Blocked({ reason, className, children }: { reason: React.ReactNode; className?: string; children: React.ReactElement }) {
-  if (!reason) return children
   return (
-    <Tooltip>
-      <TooltipTrigger render={<span tabIndex={0} className={cn("inline-flex", className)} />}>{children}</TooltipTrigger>
-      <TooltipContent>{reason}</TooltipContent>
+    <Tooltip disabled={!reason}>
+      <TooltipTrigger render={<span tabIndex={reason ? 0 : undefined} className={cn("inline-flex *:grow outline-none focus-visible:ring-3 focus-visible:ring-ring/50", className)} />}>{children}</TooltipTrigger>
+      {reason ? <TooltipContent>{reason}</TooltipContent> : null}
+    </Tooltip>
+  )
+}
+
+/**
+ * A tooltip for a `focusableWhenDisabled` control whose trigger stays mounted
+ * across `reason: null <-> "..."` transitions with zero extra DOM wrapper and
+ * a single Tab stop.
+ */
+export function ReasonTooltip({
+  reason,
+  children,
+}: {
+  reason: React.ReactNode
+  children: React.ReactElement
+}) {
+  return (
+    <Tooltip disabled={!reason}>
+      <TooltipTrigger render={children} />
+      {reason ? <TooltipContent>{reason}</TooltipContent> : null}
     </Tooltip>
   )
 }
@@ -767,17 +805,17 @@ export function LoadOlder({
   return (
     <div className={cn("flex flex-wrap items-center gap-3 text-xs text-muted-foreground", framed && "border-t px-4 py-2.5")}>
       Older {what} are available.
-      <Button
+      <PendingButton
         variant="outline"
         size="sm"
         className="ml-auto data-disabled:opacity-50"
-        disabled={reading}
+        pending={reading}
+        pendingLabel="Loading…"
         focusableWhenDisabled
         onClick={onLoad}
       >
-        {reading && <Spinner data-icon="inline-start" aria-hidden />}
-        {reading ? "Loading…" : "Load older"}
-      </Button>
+        Load older
+      </PendingButton>
     </div>
   )
 }
@@ -971,6 +1009,105 @@ export function rowOpenProps(open: () => void) {
     onClick: open,
     className: "group/row cursor-pointer has-[:focus-visible]:bg-muted",
   }
+}
+
+/** A dialog whose header and footer stay pinned while its body scrolls inside the viewport. */
+export const scrollDialog = "flex max-h-dvh flex-col gap-0 overflow-hidden p-0"
+
+/**
+ * Confirmation dialog for a destructive or state-changing action: pins header
+ * and footer inside `max-h-dvh`, wraps long unbroken identifiers, scrolls the
+ * consequence body, blocks dismissal and duplicate clicks while pending, and
+ * guards post-await settlement against unmount.
+ */
+export function ConfirmConsequenceDialog({
+  title,
+  description,
+  items,
+  confirmLabel,
+  pendingLabel = "Working…",
+  pending,
+  error,
+  flashMessage,
+  sizeClassName = "sm:max-w-md",
+  onConfirm,
+  onSuccess,
+  onClose,
+}: {
+  title: React.ReactNode
+  description: React.ReactNode
+  items: Consequence[]
+  confirmLabel: string
+  pendingLabel?: string
+  pending: boolean
+  error?: Error | string | null
+  flashMessage?: string
+  sizeClassName?: string
+  onConfirm: () => Promise<unknown>
+  onSuccess?: () => void
+  onClose: () => void
+}) {
+  const g = useConsole()
+  const mounted = useMountedRef()
+  const inFlightRef = React.useRef(false)
+  const isBusy = () => pending || inFlightRef.current
+  const errorText = error instanceof Error ? error.message : error
+
+  function handleClose() {
+    if (isBusy()) return
+    onClose()
+  }
+
+  async function confirm() {
+    if (isBusy()) return
+    inFlightRef.current = true
+    try {
+      await onConfirm()
+      if (!mounted.current) return
+      if (flashMessage) g.flash(flashMessage)
+      onSuccess?.()
+    } catch {
+      // Error is surfaced via `error` below.
+    } finally {
+      inFlightRef.current = false
+    }
+  }
+
+  return (
+    <Dialog open onOpenChange={(o) => !o && handleClose()}>
+      <DialogContent className={cn(scrollDialog, sizeClassName)}>
+        <DialogHeader className="min-w-0 shrink-0 px-4 pt-4 pr-10">
+          <DialogTitle className="min-w-0 leading-snug wrap-anywhere">{title}</DialogTitle>
+          <DialogDescription className="min-w-0 wrap-anywhere">{description}</DialogDescription>
+        </DialogHeader>
+        <div className="min-h-0 flex-1 overflow-y-auto px-4 py-3">
+          <ConsequenceList items={items} />
+          {errorText && <ProblemText className="mt-3">{errorText}</ProblemText>}
+        </div>
+        <DialogFooter className="mx-0 mb-0 shrink-0">
+          <Button
+            variant="outline"
+            disabled={pending}
+            focusableWhenDisabled
+            className="data-disabled:opacity-50"
+            onClick={handleClose}
+          >
+            Cancel
+          </Button>
+          <PendingButton
+            variant="destructive"
+            pending={pending}
+            pendingLabel={pendingLabel}
+            focusableWhenDisabled
+            className="data-disabled:opacity-50"
+            onClick={() => void confirm()}
+          >
+            {confirmLabel}
+          </PendingButton>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  )
 }
 
 /** The name in a row that opens something: the row's one stop for the keyboard, named for what it opens. */

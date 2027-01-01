@@ -36,6 +36,7 @@ import { ProductPages } from "@/components/product-pages"
 import { useAccounts, useUnlockAccount } from "@/hooks/use-accounts"
 import { useAuthorities, useCertificates } from "@/hooks/use-certificates"
 import { useConsole } from "@/hooks/use-console"
+import { useIdpStatus } from "@/hooks/use-idp"
 import type { ApiAccount, ApiAuthority, ApiCertificate } from "@/lib/guardian/api-types"
 import { fday, listWords, plural } from "@/lib/guardian/format"
 import { ReadError } from "@/components/console/states"
@@ -115,6 +116,7 @@ function ManageOverview({ header }: { header: React.ReactNode }) {
 function IdpSummaryCard() {
   const g = useConsole()
   const brokered = g.deployment.identityMode === "brokered"
+  const status = useIdpStatus(g.can.idpRead)
   return (
     <Card className="gap-0 py-0">
       <PanelHeader
@@ -127,21 +129,45 @@ function IdpSummaryCard() {
           </Link>
         }
       />
-      <div className="flex flex-col gap-3 p-4 sm:flex-row sm:items-center sm:justify-between">
-        <div className="flex items-start gap-3">
-          <ShieldCheckIcon aria-hidden className="mt-0.5 size-4 shrink-0 text-primary dark:text-sidebar-primary" />
-          <div className="space-y-0.5">
-            <p className="text-sm font-medium">
-              {brokered ? "External IdP federation active" : "Manage IdP connectors, SCIM/group mapping, and SIEM export"}
-            </p>
-            <p className="text-xs text-muted-foreground">
-              Configure Entra ID, Okta, or Keycloak group mappings, posture enforcement, and outbound SIEM connectors directly under Manage.
-            </p>
+      <div className="flex flex-col gap-3 p-4">
+        <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+          <div className="flex items-start gap-3">
+            <ShieldCheckIcon aria-hidden className="mt-0.5 size-4 shrink-0 text-primary dark:text-sidebar-primary" />
+            <div className="space-y-0.5">
+              <p className="text-sm font-medium">
+                {brokered ? "External IdP federation active" : "Manage IdP connectors, SCIM/group mapping, and SIEM export"}
+              </p>
+              <p className="text-xs text-muted-foreground">
+                Configure Entra ID, Okta, or Keycloak group mappings, posture enforcement, and outbound SIEM connectors directly under Manage.
+              </p>
+            </div>
           </div>
+          {g.can.idpWrite && (
+            <Link href="/manage/integrations" className={cn(linkText, "shrink-0 text-xs font-medium")}>
+              Configure IdP
+            </Link>
+          )}
         </div>
-        <Link href="/manage/integrations" className={cn(linkText, "shrink-0 text-xs font-medium")}>
-          Configure IdP
-        </Link>
+
+        {status.isPending ? (
+          <Loading label="Loading IdP connector status…" lines={1} className="p-0" />
+        ) : status.error ? (
+          <ReadError title="IdP status could not be loaded" error={status.error} retry={status} />
+        ) : !status.data.enabled ? (
+          <div className="border border-border bg-muted/40 px-3 py-2 text-xs text-foreground/60">
+            IdP connectors disabled (set <code className="font-mono">GUARDIAN_IDP_CONNECTORS=on</code> or Helm{" "}
+            <code className="font-mono">overlay.idpConnectors=true</code>)
+          </div>
+        ) : (
+          <FactFlow
+            className="border-t pt-3"
+            facts={[
+              { key: "connectors", k: "Connectors", v: status.data.connectorCount },
+              { key: "links", k: "Identity links", v: status.data.activeLinks },
+              { key: "mappings", k: "Active mappings", v: status.data.activeMappings },
+            ]}
+          />
+        )}
       </div>
     </Card>
   )

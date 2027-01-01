@@ -1,9 +1,11 @@
 "use client"
 
 import * as React from "react"
-import { InfoIcon } from "lucide-react"
+import Link from "next/link"
+import { FolderOpenIcon, InfoIcon } from "lucide-react"
 
 import { Badge } from "@/components/ui/badge"
+import { buttonVariants } from "@/components/ui/button"
 import { Field, FieldLabel } from "@/components/ui/field"
 import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select"
 import {
@@ -36,11 +38,24 @@ import {
 } from "@/lib/guardian/data"
 import { softBadge } from "@/components/console/primitives"
 
+export function s3ExplorerHref(opts: {
+  realmId?: string | null
+  nodeId?: string | null
+  bucket?: string | null
+}): string {
+  const qs = new URLSearchParams()
+  if (opts.realmId && opts.realmId !== "all") qs.set("realm", opts.realmId)
+  if (opts.nodeId) qs.set("node", opts.nodeId)
+  if (opts.bucket) qs.set("bucket", opts.bucket)
+  const s = qs.toString()
+  return s ? `/data/explorer?${s}` : "/data/explorer"
+}
+
 type ClientTab = "aws" | "rclone" | "sdk" | "conflux"
 type AccessPath = "overlay" | "loopback"
 
 /**
- * Contextual "Connect S3 client" drawer: resolves a storage node's deterministic
+ * Contextual "External S3 client" drawer: resolves a storage node's deterministic
  * VeilNet overlay IPv6 URL, explains the two-layer auth model (host-local SigV4
  * keys + overlay AnchorID ACLs), and renders copy-ready client profiles.
  */
@@ -115,12 +130,18 @@ export function ConnectS3Sheet({
     genesis: selectedNode?.role === "genesis",
   })
 
+  const explorerHref = s3ExplorerHref({
+    realmId: selectedNode?.realmId ?? null,
+    nodeId: selectedNode?.id ?? null,
+    bucket: targetBucket || null,
+  })
+
   return (
     <Sheet open={open} onOpenChange={onOpenChange}>
       <SheetContent className="overflow-y-auto data-[side=right]:w-full data-[side=right]:sm:max-w-2xl">
         <SheetHeader>
           <SheetTitle className="flex flex-wrap items-center gap-2">
-            <span>Connect S3 client</span>
+            <span>External S3 client</span>
             {resolved.configured && (
               <Badge variant="secondary" className={softBadge}>
                 {resolved.mode === "overlay" ? "Overlay listener" : "Host listener"}
@@ -128,11 +149,25 @@ export function ConnectS3Sheet({
             )}
           </SheetTitle>
           <SheetDescription>
-            Connect AWS CLI, rclone, restic, or S3 SDKs using host-local SigV4 keys and overlay identity ACLs.
+            Set up AWS CLI, rclone, restic, or S3 SDKs outside Guardian using host-local SigV4 keys and overlay identity ACLs.
           </SheetDescription>
         </SheetHeader>
 
         <div className="flex flex-col gap-5 px-4 pb-8 text-sm">
+          <div className="flex flex-wrap items-center justify-between gap-3 border border-border bg-muted/40 px-3 py-2.5 text-xs">
+            <span className="flex min-w-0 flex-1 items-center gap-2 text-foreground">
+              <FolderOpenIcon aria-hidden className="size-4 shrink-0 text-primary dark:text-sidebar-primary" />
+              <span>Browse, upload, and manage objects directly inside Guardian</span>
+            </span>
+            <Link
+              href={explorerHref}
+              onClick={() => onOpenChange(false)}
+              className={buttonVariants({ variant: "outline", size: "sm" })}
+            >
+              Open S3 browser
+            </Link>
+          </div>
+
           {nodes.length === 0 ? (
             <div className="flex gap-2.5 border bg-muted px-3 py-3 text-xs/relaxed">
               <InfoIcon aria-hidden className="mt-0.5 size-4 shrink-0 text-foreground/60" />

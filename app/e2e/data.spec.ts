@@ -1,8 +1,46 @@
 import http from "node:http"
 import type { Page, Response } from "@playwright/test"
-import { asRole, capabilitiesAs, chooseRealm, dialog, expect, expectRefusal, holdAnswers, isMobile, rail, tabBar, test, toast } from "./fixtures"
+import { asRole, capabilitiesAs, chooseRealm, dialog, expect, expectRefusal, holdAnswers, isMobile, openPage, productPages, rail, tabBar, test, toast } from "./fixtures"
 
 const products = (page: Page) => (isMobile(page) ? tabBar(page) : rail(page))
+
+async function goDataPage(page: Page, title: string, href: string) {
+  if (isMobile(page)) {
+    await page.goto(href)
+  } else {
+    await openPage(page, "Data", title)
+  }
+}
+
+async function unmountExplorerToBuckets(page: Page) {
+  if (isMobile(page)) {
+    await tabBar(page).getByRole("link", { name: "Data", exact: true }).click()
+    await expect(page.getByRole("heading", { level: 1, name: "Data", exact: true })).toBeVisible()
+  } else {
+    await productPages(page, "Data").getByRole("link", { name: "Buckets", exact: true }).click()
+    await expect(page.getByRole("heading", { level: 1, name: "Buckets", exact: true })).toBeVisible()
+  }
+}
+
+async function uploadS3File(
+  page: Page,
+  file: { name: string; mimeType: string; buffer: Buffer },
+  userMeta?: Array<{ key: string; value: string }>,
+) {
+  await page.getByRole("button", { name: "Upload object" }).click()
+  const dlg = dialog(page, /^Upload object to /)
+  await dlg.getByLabel("File").setInputFiles(file)
+  if (userMeta && userMeta.length > 0) {
+    await dlg.getByRole("button", { name: /User metadata \(x-amz-meta-\*\)/ }).click()
+    for (let i = 0; i < userMeta.length; i += 1) {
+      if (i > 0) await dlg.getByRole("button", { name: "Add metadata" }).click()
+      await dlg.getByLabel(`Metadata key ${i + 1}`).fill(userMeta[i]!.key)
+      await dlg.getByLabel(`Metadata value ${i + 1}`).fill(userMeta[i]!.value)
+    }
+  }
+  await dlg.getByRole("button", { name: "Upload", exact: true }).click()
+  await expect(dlg).toBeHidden()
+}
 
 async function settleResponse(page: Page, respPromise: Promise<Response>) {
   const resp = await respPromise
@@ -37,7 +75,7 @@ async function installClusterRetargetMock(page: import("@playwright/test").Page)
       })
     },
   }
-  await page.route("**/api/guardian/realms/office/data/cluster*", async (route) => {
+  await page.route("**/api/guardian/data/cluster*", async (route) => {
     if (!savedCluster) {
       const resp = await route.fetch()
       savedCluster = (await resp.json()) as { nodes: ClusterNodeMock[] }
@@ -196,14 +234,22 @@ test("data overview shows 503 unavailable state and 4-step Storage setup guide w
   await expect(guide).toContainText("1. Storage node")
   await expect(guide).toContainText("2. S3 listener")
   await expect(guide).toContainText("3. Bucket & policy")
-  await expect(guide).toContainText("4. Connect S3 client")
+  await expect(guide).toContainText("4. Browse or connect S3")
+  await expect(guide.getByRole("link", { name: "Open S3 browser" })).toHaveAttribute("href", /\/data\/explorer/)
+  await expect(guide.getByRole("button", { name: "External S3 client" })).toBeVisible()
 })
 
-test("ConnectS3Sheet shows dual-stack URLs, overlay vs loopback toggle, and all 4 client tabs", async ({ page }) => {
+test("ConnectS3Sheet shows External S3 client copy, Open S3 browser link, dual-stack URLs, overlay vs loopback toggle, and all 4 client tabs", async ({ page }) => {
   await page.goto("/data")
-  await page.getByRole("button", { name: "Connect S3 client" }).click()
+  await page.getByRole("button", { name: "External S3 client" }).click()
   const sheet = page.locator("[data-slot=sheet-content]")
   await expect(sheet).toBeVisible()
+  await expect(sheet).toContainText("External S3 client")
+  await expect(sheet).toContainText("Browse, upload, and manage objects directly inside Guardian")
+  await expect(sheet.getByRole("link", { name: "Open S3 browser" })).toHaveAttribute(
+    "href",
+    /^\/data\/explorer\?realm=/,
+  )
   await expect(sheet).toContainText("http://[fd")
   await expect(sheet).toContainText("http://10.20.0.5:9000")
 
@@ -280,9 +326,10 @@ test("buckets CRUD via StepsForm, 1-click physical creation, IdP-free ACL wizard
   await pol.getByRole("button", { name: /Save policy|Publish policy/ }).click()
   await expect(pol).toBeHidden()
 
-  // Close sheet and run standalone simulator.
+  // Close sheet and run standalone simulator on Policies & holds.
   await page.keyboard.press("Escape")
   await expect(sheet).toBeHidden()
+  await goDataPage(page, "Policies & holds", "/data/policies?realm=office")
   await page.getByRole("button", { name: "Test access" }).click()
   const sim = dialog(page, "Test bucket access")
   await sim.getByLabel("Bucket").selectOption("classified-intel")
@@ -346,7 +393,7 @@ test("whole-bucket WORM hold via DataFreezeWizard and ConsequenceList lift enfor
 })
 
 test("S3 Explorer auto-connects, syncs physical buckets, browses prefixes, uploads >150KB, deletes, and manages saved keys", async ({ page }) => {
-  await page.goto("/data/buckets?realm=office&tab=explorer")
+  await page.goto("/data/explorer?realm=office")
   await expect(page.getByText("Connected", { exact: true })).toBeVisible()
 
   // Sync strip: unregistered field-staging -> Register pre-fills RegisterBucketWizard.
@@ -375,11 +422,10 @@ test("S3 Explorer auto-connects, syncs physical buckets, browses prefixes, uploa
   // Return to root prefix and upload a > 150 KB application/json file (proving BFF bypasses MAX_BODY = 100_000).
   await page.getByRole("navigation", { name: "Object prefix path" }).getByRole("button", { name: "/" }).click()
   const largePayload = JSON.stringify({ pad: "x".repeat(160_000) })
-  const uploadInput = page.locator("input[type='file']")
   const putDone = page.waitForResponse(
     (r) => r.request().method() === "PUT" && r.url().includes("/data/s3/sessions/") && r.url().includes("large-upload.json"),
   )
-  await uploadInput.setInputFiles({
+  await uploadS3File(page, {
     name: "large-upload.json",
     mimeType: "application/json",
     buffer: Buffer.from(largePayload, "utf8"),
@@ -460,14 +506,14 @@ test("auditor sees read-only views with redacted taints and no write controls", 
   })
   await page.goto("/data/buckets?realm=office")
   await expect(page.getByRole("button", { name: "Register bucket" })).toHaveCount(0)
-  await expect(page.getByRole("tab", { name: "S3 explorer" })).toBeVisible()
+  await expect(page.getByRole("link", { name: "Open S3 browser" })).toBeVisible()
   await page.getByRole("button", { name: /^Open classified-intel\b/ }).click()
   const sheet = page.locator("[data-slot=sheet-content]")
   await sheet.getByRole("tab", { name: "Access policy" }).click()
   await expect(sheet).toContainText("Compartment (taint) selectors are redacted")
   await expect(sheet.getByRole("button", { name: /Edit policy|Save policy|Publish policy/ })).toHaveCount(0)
   await page.keyboard.press("Escape")
-  await page.getByRole("tab", { name: "Policies & holds" }).click()
+  await goDataPage(page, "Policies & holds", "/data/policies?realm=office")
   await expect(page.getByText("Redacted (read-only view)")).toBeVisible()
 })
 
@@ -546,7 +592,7 @@ test("data audit bucket filter submits on Enter, Refresh fires one request, and 
   }
   page.on("request", onBucket)
   await bucketInput.fill("classified-intel")
-  await page.waitForTimeout(200)
+  await page.evaluate(() => new Promise<void>((r) => requestAnimationFrame(() => requestAnimationFrame(() => r()))))
   expect(bucketRequests).toBe(0)
   const submitted = page.waitForRequest(
     (r) => new URL(r.url()).pathname === "/api/guardian/data/audit" && new URL(r.url()).searchParams.get("bucket") === "classified-intel",
@@ -564,8 +610,7 @@ test("data audit bucket filter submits on Enter, Refresh fires one request, and 
   page.on("request", onRefresh)
   const refreshed = page.waitForResponse((r) => new URL(r.url()).pathname === "/api/guardian/data/audit")
   await page.getByRole("button", { name: "Refresh data activity" }).click()
-  await refreshed
-  await page.waitForTimeout(150)
+  await settleResponse(page, refreshed)
   expect(refreshRequests).toBe(1)
   page.off("request", onRefresh)
 
@@ -618,10 +663,9 @@ test("data audit bucket filter submits on Enter, Refresh fires one request, and 
     (r) => new URL(r.url()).pathname === "/api/guardian/data/audit" && !new URL(r.url()).searchParams.has("cursor"),
   )
   await page.getByRole("button", { name: "Refresh data activity" }).click()
-  await postRefreshResp
+  await settleResponse(page, postRefreshResp)
   await expect(auditList.getByText("page-1-obj.bin")).toBeVisible()
   await expect(auditList.getByText("page-2-obj.bin")).toHaveCount(0)
-  await page.waitForTimeout(150)
   expect(postCursorReqs).toHaveLength(1)
   expect(postCursorReqs[0]!.searchParams.has("cursor")).toBe(false)
   page.off("request", onPostCursor)
@@ -730,7 +774,7 @@ test("S3 Explorer renders exact live API wire contract including null etag and l
     }),
   )
 
-  await page.goto("/data/buckets?realm=office&tab=explorer")
+  await page.goto("/data/explorer?realm=office")
   await expect(page.getByText("Connected", { exact: true })).toBeVisible()
   // Uses session.accessKeyId and session.anchorId (not node.dataS3AccessKeyId or ephemeralAnchorId).
   await expect(page.getByText(/VNLIVEKEY9/)).toBeVisible()
@@ -750,10 +794,9 @@ test("S3 Explorer renders exact live API wire contract including null etag and l
 })
 
 test("S3 Explorer invalidates cached HEAD metadata after overwriting an object", async ({ page }) => {
-  await page.goto("/data/buckets?realm=office&tab=explorer")
+  await page.goto("/data/explorer?realm=office")
   await expect(page.getByText("Connected", { exact: true })).toBeVisible()
   const objectList = isMobile(page) ? page.getByRole("list", { name: "S3 objects" }) : page.locator("table")
-  const uploadInput = page.locator("input[type='file']")
   const waitForToastsGone = async () => {
     await expect(page.locator("[data-slot=toast]")).toHaveCount(0, { timeout: 10_000 })
   }
@@ -761,7 +804,7 @@ test("S3 Explorer invalidates cached HEAD metadata after overwriting an object",
   // Upload v1 (200 bytes) and open its HEAD sheet to populate the cache.
   await expect(page.getByRole("button", { name: "Upload object" })).toBeEnabled()
   const put1 = page.waitForResponse((r) => r.request().method() === "PUT" && r.url().includes("overwrite.txt"))
-  await uploadInput.setInputFiles({
+  await uploadS3File(page, {
     name: "overwrite.txt",
     mimeType: "text/plain",
     buffer: Buffer.alloc(200, "a"),
@@ -782,7 +825,7 @@ test("S3 Explorer invalidates cached HEAD metadata after overwriting an object",
 
   // Overwrite with v2 (4096 bytes) and re-open HEAD sheet — must show 4.0 KB, not stale 200 B.
   const put2 = page.waitForResponse((r) => r.request().method() === "PUT" && r.url().includes("overwrite.txt"))
-  await uploadInput.setInputFiles({
+  await uploadS3File(page, {
     name: "overwrite.txt",
     mimeType: "text/plain",
     buffer: Buffer.alloc(4096, "b"),
@@ -799,10 +842,10 @@ test("S3 Explorer invalidates cached HEAD metadata after overwriting an object",
   await expect(objSheet).toContainText("4.0 KB")
 })
 
-test("S3 Explorer enforces auditor RBAC, closes sessions on tab/realm switch, surfaces auto-connect error, and guards node-switch race", async ({ page }) => {
-  // 1. Auditor on ?tab=explorer sees zero connect/write controls (after nodes load).
+test("S3 Explorer enforces auditor RBAC, closes sessions on route/realm switch, surfaces auto-connect error, and guards node-switch race", async ({ page }) => {
+  // 1. Auditor on /data/explorer sees zero connect/write controls (after nodes load).
   await asRole(page, "auditor")
-  await page.goto("/data/buckets?realm=office&tab=explorer")
+  await page.goto("/data/explorer?realm=office")
   await expect(page.getByLabel("Node", { exact: true })).toBeVisible()
   await expect(page.getByRole("button", { name: "Connect with S3 key" })).toHaveCount(0)
   await expect(page.getByRole("button", { name: "Reconnect saved key" })).toHaveCount(0)
@@ -812,17 +855,17 @@ test("S3 Explorer enforces auditor RBAC, closes sessions on tab/realm switch, su
   // Switch back to admin for session lifecycle & race checks.
   await asRole(page, "admin")
 
-  // 2. Tab switch sends DELETE for active S3 session.
-  await page.goto("/data/buckets?realm=office&tab=explorer")
+  // 2. Route switch sends DELETE for active S3 session.
+  await page.goto("/data/explorer?realm=office")
   await expect(page.getByText("Connected", { exact: true })).toBeVisible()
-  const deleteOnTab = page.waitForRequest(
+  const deleteOnRoute = page.waitForRequest(
     (r) => r.method() === "DELETE" && r.url().includes("/realms/office/data/s3/sessions/"),
   )
-  await page.getByRole("tab", { name: /^Buckets\b/ }).click()
-  await deleteOnTab
+  await unmountExplorerToBuckets(page)
+  await deleteOnRoute
 
   // 3. Realm switch sends DELETE for prior realm's session.
-  await page.getByRole("tab", { name: "S3 explorer" }).click()
+  await goDataPage(page, "S3 browser", "/data/explorer?realm=office")
   await expect(page.getByText("Connected", { exact: true })).toBeVisible()
   const deleteOnRealm = page.waitForRequest(
     (r) => r.method() === "DELETE" && r.url().includes("/realms/office/data/s3/sessions/"),
@@ -836,7 +879,7 @@ test("S3 Explorer enforces auditor RBAC, closes sessions on tab/realm switch, su
     if (route.request().method() !== "POST") return route.continue()
     return route.fulfill({ status: 502, json: { statusCode: 502, message: "Bridge dial failed" } })
   })
-  await page.goto("/data/buckets?realm=office&tab=explorer")
+  await page.goto("/data/explorer?realm=office")
   await expect(page.getByRole("alert").filter({ hasText: "Bridge dial failed" })).toBeVisible()
   await page.unroute("**/api/guardian/realms/office/data/s3/sessions")
 
@@ -871,7 +914,7 @@ test("S3 Explorer enforces auditor RBAC, closes sessions on tab/realm switch, su
   const closedStale = page.waitForRequest(
     (r) => r.method() === "DELETE" && r.url().includes("/s3/sessions/sess-stale-node-a"),
   )
-  await page.goto("/data/buckets?realm=office&tab=explorer")
+  await page.goto("/data/explorer?realm=office")
   await postNodeA
   await page.getByLabel("Node", { exact: true }).selectOption({ label: "ws-ops-02" })
   gate.release?.()
@@ -940,7 +983,7 @@ test("DataOverview hides Set endpoint for auditor, loads field buckets for rugge
   // 2. ConnectS3Sheet on /data for rugged-01 (field) populates field-logs.
   await asRole(page, "admin")
   await page.goto("/data")
-  await page.getByRole("button", { name: "Connect S3 client" }).click()
+  await page.getByRole("button", { name: "External S3 client" }).click()
   const sheet = page.locator("[data-slot=sheet-content]")
   await sheet.getByLabel("Storage node").selectOption("n-rugged-01")
   await expect(sheet.getByLabel("Target bucket (optional)").locator("option", { hasText: "field-logs" })).toHaveCount(1)
@@ -1032,7 +1075,7 @@ test("wizards recover from partial register failure, preserve custom ACL rate li
   await page.unroute("**/api/guardian/realms/office/data/acls/*")
 
   // 3. DataFreezeWizard normalizes bucket on suspect -> worm and displays decoyBucket in review.
-  await page.goto("/data/buckets?realm=office&tab=policies")
+  await page.goto("/data/policies?realm=office")
   await page.getByRole("button", { name: "Apply hold or freeze" }).click()
   const frz = dialog(page, "Apply hold or freeze")
   // Default is suspect with the first bucket preselected. Pick classified-intel + decoy-trap, verify review shows decoyBucket.
@@ -1092,7 +1135,7 @@ test("Export CSV shows visible outline border and Policies & holds fits 390px mo
   expect(borderTopColor).not.toBe("rgba(0, 0, 0, 0)")
 
   await page.setViewportSize({ width: 390, height: 844 })
-  await page.goto("/data/buckets?realm=office&tab=policies")
+  await page.goto("/data/policies?realm=office")
   const overridesList = page.getByRole("list", { name: "Bucket policy overrides" })
   await expect(overridesList).toBeVisible()
   const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)
@@ -1207,7 +1250,7 @@ test("RegisterBucketWizard creates physical bucket before ACL/freeze", async ({ 
   })
 
   const clusterLoaded = page.waitForResponse(
-    (r) => r.url().includes("/api/guardian/realms/office/data/cluster") && r.status() === 200,
+    (r) => r.url().includes("/api/guardian/data/cluster") && r.status() === 200,
   )
   await page.goto("/data/buckets?realm=office")
   await clusterLoaded
@@ -1377,10 +1420,9 @@ test("S3ExplorerPanel closes session if unmounted mid-open", async ({ page }) =>
   })
   const postReq = page.waitForRequest((r) => r.method() === "POST" && r.url().includes("/realms/office/data/s3/sessions"))
   const delReq = page.waitForRequest((r) => r.method() === "DELETE" && r.url().includes("/s3/sessions/sess-unmount-mid-open"), { timeout: 5_000 })
-  await page.goto("/data/buckets?realm=office&tab=explorer")
+  await page.goto("/data/explorer?realm=office")
   await postReq
-  await page.getByRole("tab", { name: "Buckets" }).click()
-  await expect(page.getByRole("tab", { name: "Buckets" })).toHaveAttribute("aria-selected", "true")
+  await unmountExplorerToBuckets(page)
   gate.release?.()
   await delReq
 })
@@ -1428,11 +1470,11 @@ test("S3ExplorerPanel Manage key closes previous session and aborts in-flight up
   page.on("requestfailed", (req) => {
     if (req.method() === "PUT" && req.url().includes("/object?key=slow.txt")) abortedPut = true
   })
-  await page.goto("/data/buckets?realm=office&tab=explorer")
+  await page.goto("/data/explorer?realm=office")
   await expect(page.getByText("Connected", { exact: true })).toBeVisible()
   await expect(page.getByLabel("Select physical S3 bucket")).toHaveValue("manage-bkt")
   const putStarted = page.waitForRequest((r) => r.method() === "PUT" && r.url().includes("/object?key=slow.txt"))
-  await page.locator('input[type="file"]').setInputFiles({
+  await uploadS3File(page, {
     name: "slow.txt",
     mimeType: "text/plain",
     buffer: Buffer.from("replace-me"),
@@ -1513,7 +1555,7 @@ test("ConnectNodeS3Dialog closes session on mid-open cancel and DataOverview Man
       },
     })
   })
-  await page.goto("/data/buckets?realm=office&tab=explorer")
+  await page.goto("/data/explorer?realm=office")
   await page.getByLabel("Node", { exact: true }).selectOption({ label: "ws-ops-02" })
   await page.getByRole("button", { name: "Connect with S3 key" }).first().click()
   const dlg = dialog(page, "Connect to ws-ops-02 S3 gateway")
@@ -1599,7 +1641,7 @@ test("S3ExplorerPanel closes displaced session on node removal refetch and close
     route.fulfill({ json: [] }),
   )
 
-  await page.goto("/data/buckets?realm=office&tab=explorer")
+  await page.goto("/data/explorer?realm=office")
   await expect(page.getByText("Connected", { exact: true })).toBeVisible()
   await expect(page.getByText(/VNNODEAKEY/)).toBeVisible()
 
@@ -1671,14 +1713,13 @@ test("S3ExplorerPanel handleDisconnect sends a single DELETE on unmount and pres
   })
 
   // (a) Held DELETE on Disconnect + tab switch/unmount sends exactly 1 DELETE.
-  await page.goto("/data/buckets?realm=office&tab=explorer")
+  await page.goto("/data/explorer?realm=office")
   await expect(page.getByText("Connected", { exact: true })).toBeVisible()
   const del1Resp = page.waitForResponse((r) => r.request().method() === "DELETE" && r.url().includes("/s3/sessions/sess-disc-1"))
   const del1Started = page.waitForRequest((r) => r.method() === "DELETE" && r.url().includes("/s3/sessions/sess-disc-1"))
   await page.getByRole("button", { name: "Disconnect" }).click()
   await del1Started
-  await page.getByRole("tab", { name: "Buckets" }).click()
-  await expect(page.getByRole("tab", { name: "Buckets" })).toHaveAttribute("aria-selected", "true")
+  await unmountExplorerToBuckets(page)
   releaseDel1()
   await settleResponse(page, del1Resp)
   expect(deletedIds.filter((id) => id === "sess-disc-1")).toHaveLength(1)
@@ -1702,7 +1743,7 @@ test("S3ExplorerPanel handleDisconnect sends a single DELETE on unmount and pres
     return route.fulfill({ json: { sessionId: sid, closed: true } })
   })
 
-  await page.goto("/data/buckets?realm=office&tab=explorer")
+  await page.goto("/data/explorer?realm=office")
   await expect(page.getByText("Connected", { exact: true })).toBeVisible()
   const delS1Resp = page.waitForResponse((r) => r.request().method() === "DELETE" && r.url().includes("/s3/sessions/sess-disc-1"))
   const delS1Req = page.waitForRequest((r) => r.method() === "DELETE" && r.url().includes("/s3/sessions/sess-disc-1"))
@@ -1799,7 +1840,7 @@ test("S3ExplorerPanel cross-node retargeting resets selection and closes open ob
     return route.fulfill({ json: { sessionId: sid, closed: true } })
   })
 
-  await page.goto("/data/buckets?realm=office&tab=explorer")
+  await page.goto("/data/explorer?realm=office")
   await expect(page.getByText("Connected", { exact: true })).toBeVisible()
 
   // Trigger a held cluster refetch via save: true while we select bucket-a-2, navigate into sub/, and open S3ObjectSheet.
@@ -1816,6 +1857,11 @@ test("S3ExplorerPanel cross-node retargeting resets selection and closes open ob
   await page.getByLabel("Select physical S3 bucket").selectOption("bucket-a-2")
   await page.getByRole("button", { name: "sub/" }).click()
   await expect(page.getByRole("navigation", { name: "Object prefix path" })).toContainText("sub")
+  if (isMobile(page)) {
+    const closeToast = page.getByRole("button", { name: "Close toast" })
+    if (await closeToast.count()) await closeToast.first().click()
+    await expect(page.locator("[data-slot=toast]")).toHaveCount(0)
+  }
   await page.getByRole("button", { name: /doc-a\.txt/ }).first().click()
   const sheet = page.locator("[data-slot=sheet-content]")
   await expect(sheet).toBeVisible()
@@ -1864,7 +1910,7 @@ test("S3ExplorerPanel closes displaced session when replacement lacks saved key 
   })
 
   // Case 1: replacement node B lacks saved key -> displaced session closes and Connected disappears.
-  await page.goto("/data/buckets?realm=office&tab=explorer")
+  await page.goto("/data/explorer?realm=office")
   await expect(page.getByText("Connected", { exact: true })).toBeVisible()
   cluster.removeNodeA = true
   cluster.nodeBHasKey = false
@@ -1883,7 +1929,7 @@ test("S3ExplorerPanel closes displaced session when replacement lacks saved key 
 
   // Case 2: replacement node B has saved key, auto-connect returns 502 -> alert shown, Connected count 0.
   cluster.removeNodeA = false
-  await page.goto("/data/buckets?realm=office&tab=explorer")
+  await page.goto("/data/explorer?realm=office")
   await expect(page.getByText("Connected", { exact: true })).toBeVisible()
   cluster.removeNodeA = true
   cluster.nodeBHasKey = true
@@ -1918,7 +1964,7 @@ test("S3ExplorerPanel ignores stale node-A rejection on node B and closes stale 
   })
   const postAResp = page.waitForResponse((r) => r.request().method() === "POST" && r.url().includes("/realms/office/data/s3/sessions"))
   const postA = page.waitForRequest((r) => r.method() === "POST" && r.url().includes("/realms/office/data/s3/sessions"))
-  await page.goto("/data/buckets?realm=office&tab=explorer")
+  await page.goto("/data/explorer?realm=office")
   await postA
   await page.getByLabel("Node", { exact: true }).selectOption({ label: "ws-ops-02" })
   releaseRejectA()
@@ -1954,7 +2000,7 @@ test("S3ExplorerPanel ignores stale node-A rejection on node B and closes stale 
     return route.fulfill({ json: { sessionId: sid, closed: true } })
   })
   const postStarted = page.waitForRequest((r) => r.method() === "POST" && r.url().includes("/realms/office/data/s3/sessions"))
-  await page.goto("/data/buckets?realm=office&tab=explorer")
+  await page.goto("/data/explorer?realm=office")
   await postStarted
   await page.getByRole("button", { name: "Connect with S3 key" }).first().click()
   const clearDlg = dialog(page, "Connect to ws-ops-01 S3 gateway")
@@ -2036,7 +2082,7 @@ test("S3ExplorerPanel closes ConnectNodeS3Dialog and DeleteS3ObjectDialog and cl
   })
 
   // (a) ConnectNodeS3Dialog and DeleteS3ObjectDialog both close when refetch removes ws-ops-01.
-  await page.goto("/data/buckets?realm=office&tab=explorer")
+  await page.goto("/data/explorer?realm=office")
   await expect(page.getByText("Connected", { exact: true })).toBeVisible()
 
   cluster.removeNodeA = true
@@ -2063,7 +2109,7 @@ test("S3ExplorerPanel closes ConnectNodeS3Dialog and DeleteS3ObjectDialog and cl
 
   // DeleteS3ObjectDialog closes on cross-node retargeting.
   cluster.removeNodeA = false
-  await page.goto("/data/buckets?realm=office&tab=explorer")
+  await page.goto("/data/explorer?realm=office")
   await expect(page.getByText("Connected", { exact: true })).toBeVisible()
   cluster.removeNodeA = true
   cluster.holdCluster()
@@ -2092,7 +2138,7 @@ test("S3ExplorerPanel closes ConnectNodeS3Dialog and DeleteS3ObjectDialog and cl
   // (b) autoError from ws-ops-01 clears when Clear saved key triggers refetch retargeting to ws-ops-02 (no saved key).
   cluster.removeNodeA = false
   failNodeA = true
-  await page.goto("/data/buckets?realm=office&tab=explorer")
+  await page.goto("/data/explorer?realm=office")
   await expect(page.locator('[role="alert"]:not(#__next-route-announcer__)')).toContainText("Node A auto-connect offline")
   cluster.removeNodeA = true
   await page.getByRole("button", { name: "Connect with S3 key" }).first().click()
@@ -2144,7 +2190,7 @@ test("S3ExplorerPanel closes displaced session when retargeting to a saved-key n
   })
 
   // 1. Node B has saved key and fails auto-connect -> autoTriedNodeRef.current = "n-ws-ops-02".
-  await page.goto("/data/buckets?realm=office&tab=explorer")
+  await page.goto("/data/explorer?realm=office")
   await expect(page.locator('[role="alert"]:not(#__next-route-announcer__)')).toContainText("Node B offline")
 
   // 2. Clear saved key removes node B via refetch -> explorer falls back to node A without clearing autoTriedNodeRef.
@@ -2227,12 +2273,12 @@ test("S3ExplorerPanel isolates refetch-driven stale node-A rejection without onC
   })
   const postResp = page.waitForResponse((r) => r.request().method() === "POST" && r.url().includes("/s3/sessions"))
   const postReq = page.waitForRequest((r) => r.method() === "POST" && r.url().includes("/s3/sessions"))
-  await page.goto("/data/buckets?realm=office&tab=explorer")
+  await page.goto("/data/explorer?realm=office")
   await postReq
   cluster.removeNodeA = true
   await page.clock.fastForward("02:00")
   await Promise.all([
-    page.waitForResponse((r) => r.request().method() === "GET" && r.url().includes("/realms/office/data/cluster")),
+    page.waitForResponse((r) => r.request().method() === "GET" && r.url().includes("/api/guardian/data/cluster")),
     page.evaluate(() => window.dispatchEvent(new Event("visibilitychange"))),
   ])
   await expect(page.getByLabel("Node", { exact: true })).toHaveValue("n-ws-ops-02")
@@ -2381,7 +2427,7 @@ test("BFF fixture backend completes multipart upload (>100KB part) and aborts cl
 
 test("DataPolicyWizard shows realm ID, presets, admin-lockout warning with one-click fix, and root realm option; Policies card summarizes rules; Activity explains ephemeral nodes", async ({ page }) => {
   await asRole(page, "admin")
-  await page.goto("/data/buckets?realm=office&tab=policies")
+  await page.goto("/data/policies?realm=office")
   const card = page.locator("[data-slot=card]").filter({ hasText: "Realm default access policy" }).first()
   await expect(card).toContainText("office")
   await expect(card).toContainText("realm")
@@ -2468,7 +2514,7 @@ test("DataPolicyWizard shows realm ID, presets, admin-lockout warning with one-c
     savedDefaultAclBodies.push(route.request().postDataJSON() as { spec?: { rules?: Array<{ id: string; priority: number }> } })
     return route.fulfill({ json: { id: "acl-unsorted-default" } })
   })
-  await page.goto("/data/buckets?realm=office&tab=policies")
+  await page.goto("/data/policies?realm=office")
   // Read-only card list displays effective evaluation order (priority 300 before priority 100).
   await expect(
     card.getByRole("list", { name: "Realm default policy rules" }).locator("li"),
@@ -2528,7 +2574,7 @@ test("S3ExplorerPanel hides Bucket sync while buckets query is pending or errore
     return route.continue()
   })
 
-  await page.goto("/data/buckets?realm=office&tab=explorer")
+  await page.goto("/data/explorer?realm=office")
   await expect(page.getByText("Connected", { exact: true })).toBeVisible()
   // While GET .../buckets is still pending, Bucket sync must NOT flash false "not yet on node" entries.
   await expect(page.getByText("Bucket sync:")).toHaveCount(0)
@@ -2560,7 +2606,7 @@ test("S3ExplorerPanel shows empty state for zero physical buckets and avoids 100
     }
     return route.continue()
   })
-  await page.goto("/data/buckets?realm=office&tab=explorer")
+  await page.goto("/data/explorer?realm=office")
   await expect(page.getByText("No buckets on this node")).toBeVisible()
   await expect(page.getByText("Bucket sync:")).toBeVisible()
   await expect(page.getByRole("button", { name: "Register bucket" })).toBeVisible()
@@ -2586,7 +2632,7 @@ test("S3ExplorerPanel shows empty state for zero physical buckets and avoids 100
   const physBucketsLoaded = page.waitForResponse(
     (r) => r.request().method() === "GET" && r.url().includes("/api/guardian/realms/office/data/s3/sessions/") && r.url().endsWith("/buckets"),
   )
-  await page.goto("/data/buckets?realm=office&tab=explorer")
+  await page.goto("/data/explorer?realm=office")
   await Promise.all([settleResponse(page, physBucketsLoaded), regBucketsRequested])
   await expect(page.getByText("Loading S3 buckets")).toBeVisible()
   await expect(page.getByText("No buckets on this node")).toHaveCount(0)
@@ -2608,7 +2654,7 @@ test("S3ExplorerPanel shows empty state for zero physical buckets and avoids 100
     }
     return route.continue()
   })
-  await page.goto("/data/buckets?realm=office&tab=explorer")
+  await page.goto("/data/explorer?realm=office")
   await expect(page.getByText("Could not check registered buckets for this realm.")).toBeVisible()
   await expect(page.getByText("Bucket sync:")).toHaveCount(0)
   await expect(page.getByRole("button", { name: "Register bucket" })).toHaveCount(0)
@@ -2658,7 +2704,7 @@ test("S3ExplorerPanel shows empty state for zero physical buckets and avoids 100
   await page.route("**/api/guardian/realms/office/data/s3/sessions/*/buckets/*/objects*", (route) =>
     route.fulfill({ json: { commonPrefixes: [], contents: [], isTruncated: false } }),
   )
-  await page.goto("/data/buckets?realm=office&tab=explorer")
+  await page.goto("/data/explorer?realm=office")
   await page.getByRole("button", { name: "Register bucket" }).click()
   const reg = dialog(page, "Register bucket")
   await reg.getByLabel("Bucket name").fill("fresh-explorer-bkt")
@@ -2671,9 +2717,7 @@ test("S3ExplorerPanel shows empty state for zero physical buckets and avoids 100
   await doneDlg.getByRole("button", { name: "Done" }).click()
   await expect(page.getByLabel("Select physical S3 bucket")).toHaveValue("fresh-explorer-bkt")
   await expect(page.getByText("Bucket sync:")).toHaveCount(0)
-  const sheet1 = page.locator("[data-slot=sheet-content]")
-  await sheet1.getByRole("button", { name: "Close" }).click()
-  await expect(sheet1).toBeHidden()
+  await expect(page.locator("[data-slot=sheet-content]")).toHaveCount(0)
 
   // Registering an existing unregistered physical bucket (createPhysical off) refreshes active Explorer session buckets.
   physicalList = [
@@ -2695,9 +2739,7 @@ test("S3ExplorerPanel shows empty state for zero physical buckets and avoids 100
   const doneUnreg = dialog(page, "unreg-phys-bkt registered")
   await expect(doneUnreg).toBeVisible()
   await doneUnreg.getByRole("button", { name: "Done" }).click()
-  const sheet2 = page.locator("[data-slot=sheet-content]")
-  await sheet2.getByRole("button", { name: "Close" }).click()
-  await expect(sheet2).toBeHidden()
+  await expect(page.locator("[data-slot=sheet-content]")).toHaveCount(0)
   await expect(page.getByText("Bucket sync:")).toHaveCount(0)
   await expect(page.getByLabel("Select physical S3 bucket").locator("option", { hasText: "unreg-phys-bkt" })).not.toContainText("(unregistered)")
 
@@ -2726,10 +2768,10 @@ test("S3ExplorerPanel shows empty state for zero physical buckets and avoids 100
     await putGate
     return route.fulfill({ json: { bucket: "empty-upload-bkt", key: "zero.txt", etag: '"d41d8cd9"' } })
   })
-  await page.goto("/data/buckets?realm=office&tab=explorer")
+  await page.goto("/data/explorer?realm=office")
   await expect(page.getByLabel("Select physical S3 bucket")).toHaveValue("empty-upload-bkt")
   const putStarted = page.waitForRequest((r) => r.method() === "PUT" && r.url().includes("/object?key=zero.txt"))
-  await page.locator('input[type="file"]').setInputFiles({
+  await uploadS3File(page, {
     name: "zero.txt",
     mimeType: "text/plain",
     buffer: Buffer.alloc(0),
@@ -2738,8 +2780,21 @@ test("S3ExplorerPanel shows empty state for zero physical buckets and avoids 100
   const uploadBtn = page.getByRole("button", { name: /Uploading/ })
   await expect(uploadBtn).toHaveText("Uploading…")
   await expect(uploadBtn).not.toContainText("100%")
+  await expect(uploadBtn).toHaveAttribute("aria-disabled", "true")
+  await expect(uploadBtn.locator("xpath=ancestor::span[@tabindex='0']")).toHaveCount(0)
+  // Dialog closure returns focus to the trigger via pointer modality; cycle focus with keyboard so :focus-visible opens the tooltip.
+  await uploadBtn.focus()
+  await page.keyboard.press("Shift+Tab")
+  await page.keyboard.press("Tab")
+  await expect(uploadBtn).toBeFocused()
+  await expect(page.locator("[data-slot=tooltip-content][data-open]")).toContainText(
+    "Wait for the current upload to finish.",
+  )
   releasePut()
-  await expect(page.getByRole("button", { name: "Upload object" })).toBeVisible()
+  const readyBtn = page.getByRole("button", { name: "Upload object" })
+  await expect(readyBtn).toBeVisible()
+  await expect(readyBtn).toBeFocused()
+  await expect(readyBtn).not.toHaveAttribute("aria-disabled", "true")
 })
 
 test("BFF enforces 2 MiB limit on POST .../complete (Content-Length & chunked) and 100 KB on POST .../uploads", async ({ page }) => {
@@ -2850,10 +2905,10 @@ test("S3ExplorerPanel aborts in-flight upload on Clear saved key and displaced-s
   })
 
   // (a) Abort in-flight upload on Clear saved key (onCleared)
-  await page.goto("/data/buckets?realm=office&tab=explorer")
+  await page.goto("/data/explorer?realm=office")
   await expect(page.getByLabel("Select physical S3 bucket")).toHaveValue("abort-bkt")
   const putReq1 = page.waitForRequest((r) => r.method() === "PUT" && r.url().includes("/object?key=slow.txt"))
-  await page.locator('input[type="file"]').setInputFiles({
+  await uploadS3File(page, {
     name: "slow.txt",
     mimeType: "text/plain",
     buffer: Buffer.from("hello"),
@@ -2867,10 +2922,10 @@ test("S3ExplorerPanel aborts in-flight upload on Clear saved key and displaced-s
   await expect.poll(() => abortedCount).toBe(1)
 
   // (b) Abort in-flight upload on displaced-session teardown when refetch removes ws-ops-01
-  await page.goto("/data/buckets?realm=office&tab=explorer")
+  await page.goto("/data/explorer?realm=office")
   await expect(page.getByLabel("Select physical S3 bucket")).toHaveValue("abort-bkt")
   const putReq2 = page.waitForRequest((r) => r.method() === "PUT" && r.url().includes("/object?key=slow.txt"))
-  await page.locator('input[type="file"]').setInputFiles({
+  await uploadS3File(page, {
     name: "slow.txt",
     mimeType: "text/plain",
     buffer: Buffer.from("hello-displaced"),
@@ -2883,10 +2938,2925 @@ test("S3ExplorerPanel aborts in-flight upload on Clear saved key and displaced-s
   cluster.removeNodeA = true
   await page.clock.fastForward("02:00")
   await Promise.all([
-    page.waitForResponse((r) => r.request().method() === "GET" && r.url().includes("/realms/office/data/cluster")),
+    page.waitForResponse((r) => r.request().method() === "GET" && r.url().includes("/api/guardian/data/cluster")),
     page.evaluate(() => window.dispatchEvent(new Event("visibilitychange"))),
   ])
   await delDisplaced
   await expect(page.getByLabel("Node", { exact: true })).toHaveValue("n-ws-ops-02")
   await expect.poll(() => abortedCount).toBe(2)
+})
+
+test("DataOverview cluster card strip filters nodes and freezes reactively, resets zone/liveness filters, and avoids mobile horizontal overflow", async ({ page }) => {
+  await page.goto("/data")
+  await expect(page.getByRole("heading", { level: 1, name: "Data", exact: true })).toBeVisible()
+
+  // Header shows both disambiguated S3 actions without clicking through to /data/explorer yet.
+  await expect(page.getByRole("link", { name: "Open S3 browser" })).toHaveAttribute("href", "/data/explorer")
+  await expect(page.getByRole("button", { name: "External S3 client" })).toBeVisible()
+
+  // Cluster card strip renders All clusters + at-risk-first realm cards with aria-pressed.
+  const strip = page.getByRole("region", { name: "Storage cluster cards" })
+  await expect(strip).toBeVisible()
+  const cards = strip.getByRole("button")
+  await expect(cards).toHaveCount(3)
+  await expect(cards.nth(0)).toContainText("All clusters")
+  await expect(cards.nth(0)).toHaveAttribute("aria-pressed", "true")
+  // field has rugged-01 offline (bad) so it sorts ahead of office (ok/warn).
+  await expect(cards.nth(1)).toContainText("field")
+  await expect(cards.nth(2)).toContainText("office")
+
+  // Zone filter + liveness filter narrow nodes, then selecting a cluster resets both filters.
+  const zoneStrip = page.getByRole("group", { name: "Filter by zone" })
+  await zoneStrip.getByRole("button", { name: /site-a/ }).click()
+  await expect(zoneStrip.getByRole("button", { name: /site-a/ })).toHaveAttribute("aria-pressed", "true")
+  await expect(page.getByRole("button", { name: /^Open ws-ops-01\b/ })).toBeVisible()
+  await expect(page.getByRole("button", { name: /^Open ws-ops-02\b/ })).toHaveCount(0)
+
+  const livenessTabs = page.getByRole("tablist", { name: "Filter by liveness" })
+  await livenessTabs.getByRole("tab", { name: /Offline/ }).click()
+  await expect(page.getByText("No storage nodes match.")).toBeVisible()
+
+  // Select Field cluster card -> resets zone & liveness filters and shows rugged-01.
+  await cards.nth(1).click()
+  await expect(cards.nth(1)).toHaveAttribute("aria-pressed", "true")
+  await expect(zoneStrip.getByRole("button", { name: /All zones/ })).toHaveAttribute("aria-pressed", "true")
+  await expect(livenessTabs.getByRole("tab", { name: /^All/ })).toHaveAttribute("aria-selected", "true")
+  await expect(page.getByRole("button", { name: /^Open rugged-01\b/ })).toBeVisible()
+  await expect(page.getByRole("button", { name: /^Open ws-ops-01\b/ })).toHaveCount(0)
+
+  // Cluster search and At risk | Healthy filter pills narrow the strip.
+  const clusterFilter = page.getByRole("tablist", { name: "Filter storage clusters" })
+  await clusterFilter.getByRole("tab", { name: /Healthy/ }).click()
+  await expect(strip).toContainText("No clusters match.")
+  await clusterFilter.getByRole("tab", { name: /^All/ }).click()
+  const clusterSearch = page.getByRole("searchbox", { name: "Search storage clusters" })
+  await clusterSearch.fill("office")
+  await expect(strip.getByRole("button")).toHaveCount(2) // All clusters + Office
+  await clusterSearch.fill("")
+
+  // No page-level horizontal overflow on mobile (390px) or desktop.
+  const overflow = await page.evaluate(
+    () => document.documentElement.scrollWidth > document.documentElement.clientWidth + 1,
+  )
+  expect(overflow).toBe(false)
+})
+
+test("StorageNodeSheet shows liveness, compartments, per-node metrics, direct S3 key save/clear, and redacts for auditor", async ({ page }) => {
+  await asRole(page, "admin")
+  await page.route("**/api/guardian/data/cluster*", async (route) => {
+    const resp = await route.fetch()
+    const body = (await resp.json()) as { nodes: Array<Record<string, unknown>> }
+    return route.fulfill({
+      json: {
+        ...body,
+        nodes: body.nodes.map((n) =>
+          n.id === "n-ws-ops-01"
+            ? { ...n, compartments: ["classified", "eu-west"], compartmentsRedacted: false }
+            : n,
+        ),
+      },
+    })
+  })
+
+  await page.goto("/data")
+  await page.getByRole("button", { name: /^Open ws-ops-01\b/ }).click()
+  const sheet = page.locator("[data-slot=sheet-content]")
+  await expect(sheet).toBeVisible()
+  await expect(sheet).toContainText("Online")
+  await expect(sheet).toContainText("classified")
+  await expect(sheet).toContainText("eu-west")
+  await expect(sheet).toContainText("3,120") // objects
+  await expect(sheet).toContainText("9,360") // shards
+  await expect(sheet.getByRole("link", { name: "Open S3 browser" })).toHaveAttribute(
+    "href",
+    "/data/explorer?realm=office&node=n-ws-ops-01",
+  )
+  await expect(sheet.getByRole("button", { name: "External S3 client" })).toBeVisible()
+
+  // Direct inline S3 credential save (PUT .../s3-credentials) without opening a session.
+  let putBody: Record<string, unknown> | null = null
+  await page.route("**/api/guardian/realms/office/data/nodes/n-ws-ops-01/s3-credentials", async (route) => {
+    if (route.request().method() === "PUT") {
+      putBody = route.request().postDataJSON() as Record<string, unknown>
+      return route.fulfill({
+        json: {
+          nodeId: "n-ws-ops-01",
+          dataS3AccessKeyId: "VNDIRECTKEY9999",
+          hasSavedS3Credentials: true,
+        },
+      })
+    }
+    if (route.request().method() === "DELETE") {
+      return route.fulfill({
+        json: {
+          nodeId: "n-ws-ops-01",
+          dataS3AccessKeyId: null,
+          hasSavedS3Credentials: false,
+        },
+      })
+    }
+    return route.continue()
+  })
+
+  await sheet.getByRole("button", { name: "Replace S3 key" }).click()
+  await sheet.getByLabel("Access key ID").fill("VNDIRECTKEY9999")
+  await sheet.getByLabel("Secret access key").fill("direct-secret-0123456789")
+  await sheet.getByRole("button", { name: "Save sealed key" }).click()
+  await expect.poll(() => putBody).toEqual({
+    accessKeyId: "VNDIRECTKEY9999",
+    secretAccessKey: "direct-secret-0123456789",
+  })
+
+  // Direct clear saved key confirmation.
+  const delReq = page.waitForRequest(
+    (r) => r.method() === "DELETE" && r.url().includes("/data/nodes/n-ws-ops-01/s3-credentials"),
+  )
+  await sheet.getByRole("button", { name: "Clear saved key" }).click()
+  await sheet.getByRole("button", { name: "Confirm clear key" }).click()
+  await delReq
+
+  // Auditor sees Redacted compartments and NO Save/Replace/Clear/Manage S3 key controls.
+  await page.unroute("**/api/guardian/data/cluster*")
+  await asRole(page, "auditor")
+  await page.route("**/api/guardian/data/cluster*", async (route) => {
+    const resp = await route.fetch()
+    const body = (await resp.json()) as { nodes: Array<Record<string, unknown>> }
+    return route.fulfill({
+      json: {
+        ...body,
+        nodes: body.nodes.map((n) =>
+          n.id === "n-ws-ops-01"
+            ? { ...n, compartments: ["MUST-NOT-LEAK"], compartmentsRedacted: true }
+            : n,
+        ),
+      },
+    })
+  })
+
+  await page.goto("/data")
+  const ws01Row = isMobile(page)
+    ? page.getByRole("listitem").filter({ has: page.getByRole("button", { name: /^Open ws-ops-01\b/ }) })
+    : page.locator("table").getByRole("row").filter({ hasText: "ws-ops-01" })
+  await expect(ws01Row).toContainText("Redacted")
+  await expect(ws01Row).not.toContainText("MUST-NOT-LEAK")
+
+  await page.getByRole("button", { name: /^Open ws-ops-01\b/ }).click()
+  const audSheet = page.locator("[data-slot=sheet-content]")
+  await expect(audSheet).toContainText("Compartments redacted for this role")
+  await expect(audSheet).not.toContainText("MUST-NOT-LEAK")
+  await expect(audSheet.getByRole("button", { name: /Save S3 key|Replace S3 key|Clear saved key|Manage S3 key/ })).toHaveCount(0)
+})
+
+test("Data navigation promotes 5 routes for Admin/Manager/Auditor and Activity only for user", async ({ page }) => {
+  for (const role of ["admin", "manager", "auditor"] as const) {
+    await asRole(page, role)
+    await page.goto("/data")
+    const links = productPages(page, "Data").getByRole("link")
+    await expect(links).toHaveText(
+      isMobile(page)
+        ? ["Buckets", "S3 browser", "Policies & holds", "Activity"]
+        : ["Overview", "Buckets", "S3 browser", "Policies & holds", "Activity"],
+    )
+  }
+
+  await asRole(page, "user")
+  await page.goto("/data/audit")
+  if (!isMobile(page)) {
+    await expect(productPages(page, "Data").getByRole("link")).toHaveText(["Activity"])
+  }
+  await page.goto("/data/explorer?realm=office")
+  await expect(page).toHaveURL(/\/data\/audit(\?|$)/)
+  await page.goto("/data/policies?realm=office")
+  await expect(page).toHaveURL(/\/data\/audit(\?|$)/)
+
+  // Direct navigation works for admin/auditor with separate headings & disambiguated S3 actions.
+  await asRole(page, "admin")
+  await page.goto("/data/explorer?realm=office")
+  await expect(page.getByRole("heading", { level: 1, name: "S3 browser", exact: true })).toBeVisible()
+  await expect(page.getByRole("button", { name: "External S3 client" })).toBeVisible()
+  await page.goto("/data/policies?realm=office")
+  await expect(page.getByRole("heading", { level: 1, name: "Policies & holds", exact: true })).toBeVisible()
+  await expect(page.getByText("Realm default access policy", { exact: true })).toBeVisible()
+})
+
+test("ResidencyPicker shows realm/taint chips with live node match, DataPolicyWizard preserves existing notAfter, and BucketSheet links to S3 browser", async ({ page }) => {
+  await asRole(page, "admin")
+  const existingExpiry = "2027-02-15T00:00:00.000Z"
+
+  await page.route("**/api/guardian/data/cluster*", async (route) => {
+    const resp = await route.fetch()
+    const body = (await resp.json()) as { nodes: Array<Record<string, unknown>> }
+    return route.fulfill({
+      json: {
+        ...body,
+        nodes: body.nodes.map((n, i) => ({
+          ...n,
+          compartments: i === 0 ? ["office", "restricted"] : ["office"],
+          compartmentsRedacted: false,
+        })),
+      },
+    })
+  })
+
+  await page.route("**/api/guardian/realms/office/data/acls", async (route) => {
+    if (route.request().method() !== "GET") return route.continue()
+    const resp = await route.fetch()
+    const list = (await resp.json()) as Array<{ bucket: string; spec: Record<string, unknown>; notAfter: string | null }>
+    return route.fulfill({
+      json: list.map((a) =>
+        a.bucket === "classified-intel"
+          ? {
+              ...a,
+              notAfter: existingExpiry,
+              spec: {
+                ...a.spec,
+                residencyRealms: ["office"],
+                residencyTaints: ["office"],
+              },
+            }
+          : a,
+      ),
+    })
+  })
+
+  const savedBodies: Array<{ notAfter?: string | null; spec?: { residencyRealms?: string[]; residencyTaints?: string[] } }> = []
+  await page.route("**/api/guardian/realms/office/data/acls/*", async (route) => {
+    if (route.request().method() === "PUT") {
+      savedBodies.push(route.request().postDataJSON() as (typeof savedBodies)[number])
+      return route.fulfill({ json: { id: "acl-classified" } })
+    }
+    return route.continue()
+  })
+
+  // Buckets view renders pure Buckets (no inner tablist) with prefixed residency chips and BucketSheet placement section.
+  await page.goto("/data/buckets?realm=office")
+  await expect(page.getByRole("tablist", { name: "Buckets and policies views" })).toHaveCount(0)
+  await expect(page.getByRole("link", { name: "Open S3 browser" })).toBeVisible()
+  await expect(page.getByRole("button", { name: "External S3 client" })).toBeVisible()
+  const bucketsRegion = isMobile(page) ? page.getByRole("list", { name: "Buckets" }) : page.getByRole("table")
+  await expect(bucketsRegion.getByText("realm: office").first()).toBeVisible()
+  await expect(bucketsRegion.getByText("taint: office").first()).toBeVisible()
+
+  await page.getByRole("button", { name: /^Open classified-intel\b/ }).click()
+  const sheet = page.locator("[data-slot=sheet-content]")
+  await expect(sheet).toContainText("Effective residency & placement")
+  await expect(sheet.getByText("realm: office")).toBeVisible()
+  await expect(sheet.getByText("taint: office")).toBeVisible()
+  await expect(sheet).toContainText(/Matches \d+ of \d+ storage node/)
+  await expect(sheet.getByRole("link", { name: "Browse in Guardian" })).toHaveAttribute(
+    "href",
+    "/data/explorer?realm=office&bucket=classified-intel",
+  )
+  await expect(sheet.getByRole("button", { name: "External S3 client" })).toBeVisible()
+  await expect(sheet.getByRole("link", { name: "Edit policy" })).toHaveAttribute(
+    "href",
+    "/data/policies?realm=office",
+  )
+
+  // DataPolicyWizard preserves existing notAfter and renders ResidencyPicker with live match feedback.
+  await sheet.getByRole("tab", { name: "Access policy" }).click()
+  await sheet.getByRole("button", { name: "Edit policy" }).click()
+  const pol = dialog(page, /Access policy for classified-intel/)
+  await expect(pol.getByLabel("Policy expiry", { exact: true })).toHaveValue("keep")
+  await pol.getByRole("button", { name: "Next" }).click()
+  await pol.getByRole("button", { name: "Next" }).click()
+  await expect(pol).toContainText(/Matches \d+ of \d+ storage node/)
+  await expect(pol.getByRole("group", { name: "Residency realm options" })).toBeVisible()
+  await expect(pol.getByText("realm: office")).toBeVisible()
+  await expect(pol.getByText("taint: office")).toBeVisible()
+
+  // Narrowing to restricted matches fewer nodes and updates summary live.
+  await pol.getByLabel("Residency compartments (taints)").fill("restricted")
+  await pol.getByRole("button", { name: "Add", exact: true }).click()
+  await expect(pol.getByText("taint: restricted")).toBeVisible()
+  await pol.getByRole("button", { name: "Next" }).click()
+  await pol.getByRole("button", { name: "Save policy" }).click()
+  await expect(pol).toBeHidden()
+
+  expect(savedBodies[0]?.notAfter).toBe(existingExpiry)
+  expect(savedBodies[0]?.spec?.residencyRealms).toEqual(["office"])
+  expect(savedBodies[0]?.spec?.residencyTaints).toEqual(["office", "restricted"])
+
+  // Clicking Browse in Guardian navigates straight to /data/explorer with realm & bucket params.
+  await sheet.getByRole("tab", { name: "Overview" }).click()
+  await sheet.getByRole("link", { name: "Browse in Guardian" }).click()
+  await expect(page).toHaveURL(/\/data\/explorer\?realm=office&bucket=classified-intel$/)
+  await expect(page.getByRole("heading", { level: 1, name: "S3 browser", exact: true })).toBeVisible()
+})
+
+test("S3 browser shows bucket placement strip, deletes empty bucket, handles 409 non-empty, paginates, uploads user metadata, and derives encoding honestly", async ({ page }) => {
+  await asRole(page, "admin")
+  await page.goto("/data/explorer?realm=office&bucket=classified-intel")
+  await expect(page.getByText("Connected", { exact: true })).toBeVisible()
+
+  // 1. Bucket placement strip renders eligible node count, RS(k, m), Key epoch, and Anchor-gap InfoTip.
+  const placement = page.getByRole("region", { name: "Bucket placement summary" })
+  await expect(placement).toBeVisible()
+  await expect(placement).toContainText(/2 eligible nodes/)
+  await expect(placement).toContainText("RS(1, 1)")
+  await expect(placement).toContainText("Key epoch:")
+  await expect(placement.getByRole("button", { name: "About per-object shard placement" })).toBeVisible()
+
+  // 2. Non-empty Delete bucket surfaces 409 error inside ConsequenceList confirmation dialog.
+  expectRefusal(page, 409)
+  await placement.getByRole("button", { name: "Delete bucket" }).click()
+  const delNonEmpty = dialog(page, "Delete bucket classified-intel?")
+  await expect(delNonEmpty).toContainText("Fails if any objects remain in the bucket")
+  await delNonEmpty.getByRole("button", { name: "Delete bucket" }).click()
+  await expect(delNonEmpty.getByRole("alert")).toContainText("not empty")
+  await delNonEmpty.getByRole("button", { name: "Cancel" }).click()
+  await expect(delNonEmpty).toBeHidden()
+
+  // 3. Create & delete an empty physical bucket (decoy-trap is missing on node in fixture).
+  const syncStrip = page.locator("div").filter({ hasText: "Bucket sync:" }).first()
+  await syncStrip.locator("span").filter({ hasText: "decoy-trap" }).getByRole("button", { name: "Create" }).click()
+  await expect(syncStrip.locator("span").filter({ hasText: "decoy-trap" })).toHaveCount(0)
+  await page.getByLabel("Select physical S3 bucket").selectOption("decoy-trap")
+  await expect(page.getByRole("region", { name: "Bucket placement summary" })).toContainText("Key epoch:")
+  await page.getByRole("region", { name: "Bucket placement summary" }).getByRole("button", { name: "Delete bucket" }).click()
+  const delEmpty = dialog(page, "Delete bucket decoy-trap?")
+  await delEmpty.getByRole("button", { name: "Delete bucket" }).click()
+  await expect(delEmpty).toBeHidden()
+  await expect(page.getByLabel("Select physical S3 bucket")).not.toHaveValue("decoy-trap")
+
+  // 4. Upload small object with x-amz-meta-* user metadata and verify Inline encoding + metadata in S3ObjectSheet.
+  await page.getByLabel("Select physical S3 bucket").selectOption("classified-intel")
+  const objectList = isMobile(page) ? page.getByRole("list", { name: "S3 objects" }) : page.locator("table")
+  const putMeta = page.waitForResponse(
+    (r) => r.request().method() === "PUT" && r.url().includes("meta-note.txt"),
+  )
+  await uploadS3File(
+    page,
+    {
+      name: "meta-note.txt",
+      mimeType: "text/plain",
+      buffer: Buffer.from("inline metadata test"),
+    },
+    [{ key: "owner", value: "secops" }],
+  )
+  const putMetaResp = await putMeta
+  expect(putMetaResp.status()).toBe(200)
+  expect(putMetaResp.request().headers()["x-amz-meta-owner"]).toBe("secops")
+
+  await expect(objectList.getByText("meta-note.txt")).toBeVisible()
+  await objectList.getByRole("button", { name: /^Open .*meta-note\.txt/ }).click()
+  const inlineSheet = page.locator("[data-slot=sheet-content]")
+  await expect(inlineSheet).toContainText("Derived encoding & placement")
+  await expect(inlineSheet).toContainText("Inline")
+  await expect(inlineSheet).toContainText("stored directly in the manifest without erasure coding")
+  await expect(inlineSheet).toContainText("owner")
+  await expect(inlineSheet).toContainText("secops")
+  await page.keyboard.press("Escape")
+  await expect(inlineSheet).toBeHidden()
+
+  // 5. Large object (> 64 KiB) shows Erasure-coded + RS(k, m) + honest Anchor-gap note (no fake storing node IDs).
+  await objectList.getByRole("button", { name: /reports\// }).click()
+  await expect(objectList.getByText("2026-q4-posture.pdf")).toBeVisible()
+  await objectList.getByRole("button", { name: /^Open .*2026-q4-posture\.pdf/ }).click()
+  const largeSheet = page.locator("[data-slot=sheet-content]")
+  await expect(largeSheet).toContainText("Erasure-coded")
+  await expect(largeSheet).toContainText("RS(1, 1)")
+  await expect(largeSheet).not.toContainText("Shard 0")
+  await largeSheet.getByRole("button", { name: "About derived encoding and placement" }).click()
+  await expect(page.locator("[data-slot=tooltip-content][data-open]")).toContainText("Exact storing node IDs, manifest version, per-object key epoch, and live shard health are not yet exposed by Anchor's S3 gateway headers.")
+  await page.keyboard.press("Escape")
+  await page.keyboard.press("Escape")
+  await expect(largeSheet).toBeHidden()
+
+  // 6. "Load more" pagination appends next page via continuationToken and deduplicates overlapping keys/prefixes.
+  await page.route("**/api/guardian/realms/office/data/s3/sessions/*/buckets/classified-intel/objects*", (route) => {
+    const u = new URL(route.request().url())
+    const token = u.searchParams.get("continuationToken")
+    if (token === "1") {
+      return route.fulfill({
+        json: {
+          name: "classified-intel",
+          prefix: "",
+          delimiter: "/",
+          keyCount: 2,
+          maxKeys: 2,
+          isTruncated: false,
+          nextContinuationToken: null,
+          contents: [
+            { key: "alpha.txt", lastModified: null, etag: null, size: 12, storageClass: "STANDARD" },
+            { key: "beta.txt", lastModified: null, etag: null, size: 24, storageClass: "STANDARD" },
+          ],
+          commonPrefixes: ["dup-dir/"],
+        },
+      })
+    }
+    return route.fulfill({
+      json: {
+        name: "classified-intel",
+        prefix: "",
+        delimiter: "/",
+        keyCount: 2,
+        maxKeys: 2,
+        isTruncated: true,
+        nextContinuationToken: "1",
+        contents: [
+          { key: "alpha.txt", lastModified: null, etag: null, size: 12, storageClass: "STANDARD" },
+        ],
+        commonPrefixes: ["dup-dir/"],
+      },
+    })
+  })
+  await page.goto("/data/explorer?realm=office&bucket=classified-intel")
+  await expect(objectList.getByText("alpha.txt")).toBeVisible()
+  await expect(objectList.getByText("beta.txt")).toHaveCount(0)
+  const nextPageReq = page.waitForRequest(
+    (r) => r.url().includes("/buckets/classified-intel/objects") && new URL(r.url()).searchParams.get("continuationToken") === "1",
+  )
+  await page.getByRole("button", { name: "Load more" }).click()
+  await nextPageReq
+  await expect(objectList.getByText("beta.txt")).toBeVisible()
+  await expect(objectList.getByText("alpha.txt")).toHaveCount(1)
+  await expect(objectList.getByText("dup-dir/")).toHaveCount(1)
+  await expect(page.getByRole("button", { name: "Load more" })).toHaveCount(0)
+})
+
+test("auditor on S3 browser sees read-only explanation with links to Buckets, Policies & holds, and Activity", async ({ page }) => {
+  await asRole(page, "auditor")
+  await page.goto("/data/explorer?realm=office")
+  await expect(page.getByRole("heading", { level: 1, name: "S3 browser", exact: true })).toBeVisible()
+  await expect(page.getByText("Opening an interactive S3 browser session requires operator write access.")).toBeVisible()
+  const main = page.getByRole("main")
+  await expect(main.getByRole("link", { name: "Buckets" })).toHaveAttribute("href", "/data/buckets?realm=office")
+  await expect(main.getByRole("link", { name: "Policies & holds" })).toHaveAttribute("href", "/data/policies?realm=office")
+  await expect(main.getByRole("link", { name: "Activity" })).toHaveAttribute("href", "/data/audit?realm=office")
+})
+
+test("admin creates, previews, and compiles IdP data-acl mappings with provenance badges and BucketSheet link", async ({ page }) => {
+  // Seeded finance-readers mapping and alice@contoso.example link live on the root realm (g).
+  await page.goto("/data/policies?realm=g")
+  const panel = page.getByTestId("idp-policy-mappings-panel")
+  await expect(panel).toBeVisible()
+  const mappingsView = isMobile(page)
+    ? panel.getByRole("list", { name: "IdP policy mappings" })
+    : panel.getByRole("table")
+  await expect(mappingsView.getByText("finance-readers")).toBeVisible()
+
+  // Dry-run compile preview resolves node name, UPN, posture badge, and shortened AnchorID.
+  const financeRow = isMobile(page)
+    ? mappingsView.getByRole("listitem").filter({ hasText: "finance-readers" })
+    : mappingsView.locator("tbody tr").filter({ hasText: "finance-readers" })
+  await financeRow.getByRole("button", { name: "Preview" }).click()
+  const preview = dialog(page, "Dry-run compile preview")
+  await expect(preview).toBeVisible()
+  await expect(preview.getByText("alice@contoso.example")).toBeVisible()
+  await expect(preview.getByText("Compliant", { exact: true })).toBeVisible()
+  await expect(preview.getByText("idp-33333333-*")).toBeVisible()
+  await preview.getByRole("button", { name: "Compile now" }).click()
+  await expect(preview).toBeHidden()
+
+  // Provenance badge appears on compiled finance-ledger override row.
+  const overridesView = isMobile(page)
+    ? page.getByRole("list", { name: "Bucket policy overrides" })
+    : page.getByRole("table").first()
+  const ledgerRow = isMobile(page)
+    ? overridesView.getByRole("listitem").filter({ hasText: "finance-ledger" })
+    : overridesView.locator("tbody tr").filter({ hasText: "finance-ledger" })
+  await expect(ledgerRow.getByText("IdP: finance-readers")).toBeVisible()
+
+  // DataPolicyWizard Step 2 warns about overwriting idp-* rules and shows compact rule badge.
+  await ledgerRow.getByRole("button", { name: "Edit policy" }).click()
+  const wizard = dialog(page, /Access policy for finance-ledger/)
+  await wizard.getByRole("button", { name: "Next" }).click()
+  await expect(wizard.getByText("IdP: finance-readers")).toBeVisible()
+  await expect(wizard.getByText(/will be overwritten the next time the IdP mapping compiles/i)).toBeVisible()
+  await expect(wizard.getByText("IdP rule")).toBeVisible()
+  await page.keyboard.press("Escape")
+  await expect(wizard).toBeHidden()
+
+  // Create a new mapping in office targeting ops-backups with admin op -> verifies S3 bridge admin warning.
+  await page.goto("/data/policies?realm=office")
+  await expect(panel).toBeVisible()
+  await panel.getByRole("button", { name: "New mapping" }).click()
+  const createDlg = dialog(page, "New policy mapping")
+  await createDlg.getByLabel("IdP group name").fill("secops-admins")
+  await createDlg.getByLabel(/Bucket name/).fill("ops-backups")
+  await createDlg.getByRole("checkbox", { name: "Admin / key wrap" }).check()
+  await expect(createDlg.getByText(/S3 bridge admin note/i)).toBeVisible()
+  await createDlg.getByRole("button", { name: "Create mapping" }).click()
+  await expect(createDlg).toBeHidden()
+  const opsRow = isMobile(page)
+    ? mappingsView.getByRole("listitem").filter({ hasText: "ops-backups" })
+    : mappingsView.locator("tbody tr").filter({ hasText: "ops-backups" })
+  await expect(opsRow).toBeVisible()
+  await opsRow.getByRole("button", { name: "Compile" }).click()
+  await expect(toast(page, /Compiled \d+ rule\(s\) for secops-admins/)).toBeVisible()
+
+  // BucketSheet displays provenance + link to manage policies & IdP mappings when an ACL has provenance.
+  await page.route(/\/api\/guardian\/realms\/office\/data\/acls$/, async (route) => {
+    const resp = await route.fetch()
+    const body = (await resp.json()) as Array<Record<string, unknown>>
+    await route.fulfill({
+      status: resp.status(),
+      json: body.map((acl) =>
+        acl.bucket === "ops-backups"
+          ? {
+              ...acl,
+              idpProvenance: [
+                {
+                  mappingId: "33333333-3333-4333-8333-333333333333",
+                  groupName: "secops-admins",
+                  connectorName: "contoso-entra",
+                },
+              ],
+            }
+          : acl,
+      ),
+    })
+  })
+  await page.goto("/data/buckets?realm=office")
+  const bucketsView = isMobile(page)
+    ? page.getByRole("list", { name: "Buckets" })
+    : page.getByRole("table")
+  const opsBucketRow = isMobile(page)
+    ? bucketsView.getByRole("listitem").filter({ hasText: "ops-backups" })
+    : bucketsView.locator("tbody tr").filter({ hasText: "ops-backups" })
+  await expect(opsBucketRow.getByText("IdP: secops-admins")).toBeVisible()
+  await opsBucketRow.getByRole("button", { name: /^Open ops-backups\b/ }).click()
+  const sheet = page.locator("[data-slot=sheet-content]")
+  await sheet.getByRole("tab", { name: "Access policy" }).click()
+  await expect(sheet.getByText("IdP: secops-admins")).toBeVisible()
+  await expect(sheet.getByRole("link", { name: /Manage policies & IdP mappings/i })).toHaveAttribute(
+    "href",
+    "/data/policies?realm=office",
+  )
+})
+
+test("manager sees IdP-managed indicator and wizard warning with zero /idp requests and no group/connector leak on Data policies", async ({ page }) => {
+  await asRole(page, "manager")
+  const idpRequests: string[] = []
+  page.on("request", (req) => {
+    if (new URL(req.url()).pathname.startsWith("/api/guardian/idp/")) {
+      idpRequests.push(req.url())
+    }
+  })
+
+  await page.route(/\/api\/guardian\/realms\/office\/data\/acls$/, async (route) => {
+    if (route.request().method() !== "GET") {
+      await route.continue()
+      return
+    }
+    const resp = await route.fetch()
+    const body = (await resp.json()) as Array<Record<string, unknown>>
+    const patched = body.map((acl) =>
+      acl.bucket === "ops-backups"
+        ? {
+            ...acl,
+            sourceIdpRuleId: null,
+            idpProvenance: [],
+            spec: {
+              ...(acl.spec as Record<string, unknown>),
+              rules: [
+                {
+                  id: "idp-33333333-1",
+                  action: "allow",
+                  peerKind: "id",
+                  peerId: "anchor1dummy0000000000000000000000",
+                  ops: ["get", "list"],
+                  priority: 200,
+                },
+                ...(((acl.spec as { rules?: unknown[] }).rules) ?? []),
+              ],
+            },
+          }
+        : acl,
+    )
+    await route.fulfill({ status: resp.status(), json: patched })
+  })
+
+  await page.goto("/data/policies?realm=office")
+  await expect(page.getByRole("heading", { level: 1, name: "Policies & holds" })).toBeVisible()
+  await expect(page.getByTestId("idp-policy-mappings-panel")).toHaveCount(0)
+
+  const overridesView = isMobile(page)
+    ? page.getByRole("list", { name: "Bucket policy overrides" })
+    : page.getByRole("table").first()
+  const opsRow = isMobile(page)
+    ? overridesView.getByRole("listitem").filter({ hasText: "ops-backups" })
+    : overridesView.locator("tbody tr").filter({ hasText: "ops-backups" })
+  await expect(opsRow.getByText("IdP rule")).toBeVisible()
+  await expect(page.getByText("finance-readers")).toHaveCount(0)
+  await expect(page.getByText("contoso-entra")).toHaveCount(0)
+
+  await opsRow.getByRole("button", { name: "Edit policy" }).click()
+  const wizard = dialog(page, /Access policy for ops-backups/)
+  await wizard.getByRole("button", { name: "Next" }).click()
+  await expect(wizard.getByText("IdP-managed rules")).toBeVisible()
+  await expect(wizard.getByText(/will be overwritten the next time the IdP mapping compiles/i)).toBeVisible()
+  await expect(wizard.getByText("IdP rule")).toBeVisible()
+  expect(idpRequests).toEqual([])
+})
+
+test("Data policies IdP panel shows calm disabled notice when overlay.idpConnectors is off", async ({ page }) => {
+  await page.route(/\/api\/guardian\/idp\/status$/, async (route) => {
+    await route.fulfill({
+      status: 200,
+      json: { enabled: false, connectorCount: 0, activeLinks: 0, activeMappings: 0 },
+    })
+  })
+  await page.goto("/data/policies?realm=office")
+  const panel = page.getByTestId("idp-policy-mappings-panel")
+  await expect(panel).toBeVisible()
+  await expect(panel.getByText(/GUARDIAN_IDP_CONNECTORS=on/)).toBeVisible()
+  await expect(panel.getByText(/overlay\.idpConnectors=true/)).toBeVisible()
+})
+
+test("ResidencyPicker evaluates cross-realm field selection against full cluster", async ({ page }) => {
+  await asRole(page, "admin")
+  await page.goto("/data/buckets?realm=office")
+  await page.getByRole("button", { name: /^Open field-telemetry\b/ }).click()
+  const sheet = page.locator("[data-slot=sheet-content]")
+  await sheet.getByRole("tab", { name: "Access policy" }).click()
+  await sheet.getByRole("button", { name: "Set up policy wizard" }).click()
+
+  const wiz = dialog(page, /Access policy for field-telemetry/)
+  await wiz.getByRole("button", { name: "Next" }).click()
+  await wiz.getByRole("button", { name: "Next" }).click()
+  // Selecting cross-realm "field" must find rugged-01 (not 0 nodes).
+  await wiz.getByRole("group", { name: "Residency realm options" }).getByRole("checkbox", { name: /^field\b/i }).click()
+  await expect(wiz).toContainText(/Matches 1 of \d+ storage node/)
+  await expect(wiz.locator("[aria-label='Eligible storage nodes']")).toContainText("rugged-01")
+})
+
+test("DataPolicyWizard blocks publishing an override from an inherited taintsRedacted default policy", async ({ page }) => {
+  await asRole(page, "admin")
+  const writeRequests: Array<{ method: string; url: string; body: unknown }> = []
+
+  await page.route("**/api/guardian/realms/office/data/acls", async (route) => {
+    if (route.request().method() === "POST") {
+      writeRequests.push({
+        method: "POST",
+        url: route.request().url(),
+        body: route.request().postDataJSON(),
+      })
+      return route.fulfill({ status: 201, json: { id: "acl-bad" } })
+    }
+    const resp = await route.fetch()
+    const list = (await resp.json()) as Array<{ bucket: string; spec: Record<string, unknown>; taintsRedacted: boolean }>
+    const withRedactedDefault = [
+      {
+        id: "acl-default-redacted",
+        realmId: "office",
+        bucket: "",
+        name: "Office default ACL",
+        status: "active",
+        spec: {
+          id: "acl-default",
+          bucket: "",
+          defaultDeny: true,
+          rules: [],
+          residencyTaints: [],
+          residencyRealms: [],
+          canaryBucket: false,
+          canaryPrefixes: [],
+          requireJitDekWrap: false,
+          opsPerSec: 0,
+          maxConcurrentStreams: 0,
+        },
+        taintsRedacted: true,
+        sourceIdpRuleId: null,
+        idpProvenance: [],
+        notAfter: null,
+        reached: 2,
+        publishedAt: "2026-09-20T00:00:00.000Z",
+        createdAt: "2026-09-20T00:00:00.000Z",
+        updatedAt: "2026-09-20T00:00:00.000Z",
+      },
+      ...list.filter((a) => a.bucket !== ""),
+    ]
+    return route.fulfill({ json: withRedactedDefault })
+  })
+
+  await page.goto("/data/buckets?realm=office")
+  await page.getByRole("button", { name: /^Open field-telemetry\b/ }).click()
+  const sheet = page.locator("[data-slot=sheet-content]")
+  await sheet.getByRole("tab", { name: "Access policy" }).click()
+  await sheet.getByRole("button", { name: "Set up policy wizard" }).click()
+
+  const wiz = dialog(page, /Access policy for field-telemetry/)
+  await wiz.getByRole("button", { name: "Next" }).click()
+  await wiz.getByRole("button", { name: "Next" }).click()
+  // Inheriting a redacted default policy (isOwn === false, taintsRedacted === true) must refuse submit.
+  await wiz.getByRole("button", { name: "Next" }).click()
+  await wiz.getByRole("button", { name: "Publish policy" }).click()
+  await expect(wiz.getByText(/Cannot overwrite a policy while its residency compartments are redacted/i)).toBeVisible()
+  expect(writeRequests).toEqual([])
+})
+
+test("DataPolicies shows ReadError on acls 500 instead of empty default policy state", async ({ page }) => {
+  await asRole(page, "admin")
+  expectRefusal(page, 500)
+  await page.route("**/api/guardian/realms/office/data/acls", (route) =>
+    route.fulfill({ status: 500, json: { message: "ACL store unavailable" } }),
+  )
+  await page.goto("/data/policies?realm=office")
+  await expect(page.getByText("Could not load realm default policy")).toBeVisible()
+  await expect(page.getByText("Could not load bucket policy overrides")).toBeVisible()
+  await expect(page.getByText(/No realm default policy configured/i)).toHaveCount(0)
+})
+
+test("DataBuckets and DataExplorer surface cluster error without flashing 0 nodes / No RS", async ({ page }) => {
+  await asRole(page, "admin")
+  expectRefusal(page, 500)
+  await page.route("**/api/guardian/data/cluster*", (route) =>
+    route.fulfill({ status: 500, json: { message: "Cluster API unavailable" } }),
+  )
+
+  await page.goto("/data/buckets?realm=office")
+  const bucketsRegion = isMobile(page) ? page.getByRole("list", { name: "Buckets" }) : page.getByRole("table")
+  await expect(bucketsRegion.getByText("Cluster unavailable").first()).toBeVisible()
+  await expect(bucketsRegion.getByText("0 nodes")).toHaveCount(0)
+  await expect(bucketsRegion.getByText("No RS")).toHaveCount(0)
+
+  await page.goto("/data/explorer?realm=office")
+  await expect(page.getByText("Could not load storage cluster")).toBeVisible()
+  await expect(page.getByText("0 eligible nodes")).toHaveCount(0)
+})
+
+test("S3ExplorerPanel keeps Clear filters and Load more visible when search matches 0 loaded items on truncated list", async ({ page }) => {
+  await asRole(page, "admin")
+  await page.route("**/api/guardian/realms/office/data/s3/sessions/*/buckets/classified-intel/objects*", (route) =>
+    route.fulfill({
+      json: {
+        name: "classified-intel",
+        prefix: "",
+        delimiter: "/",
+        keyCount: 1,
+        maxKeys: 1,
+        isTruncated: true,
+        nextContinuationToken: "tok-2",
+        contents: [
+          {
+            key: "alpha.txt",
+            lastModified: "2026-09-20T00:00:00.000Z",
+            etag: '"e1"',
+            size: 12,
+            storageClass: "STANDARD",
+          },
+        ],
+        commonPrefixes: [],
+      },
+    }),
+  )
+  await page.goto("/data/explorer?realm=office&bucket=classified-intel")
+  await expect(page.getByRole("button", { name: /^Open alpha\.txt\b/ })).toBeVisible()
+  await page.getByLabel("Filter S3 keys").fill("zzz-no-match")
+  await expect(page.getByRole("button", { name: "Clear filters" })).toBeVisible()
+  await expect(page.getByRole("button", { name: "Load more" })).toBeVisible()
+})
+
+test("DataOverview scopes Activity tile to selected cluster, limits bucket fan-out to 1 request, and gates scoped-manager freeze action", async ({ page }) => {
+  await asRole(page, "admin")
+  const bucketRequests: string[] = []
+  page.on("request", (req) => {
+    const pathname = new URL(req.url()).pathname
+    if (/^\/api\/guardian\/realms\/[^/]+\/data\/buckets$/.test(pathname)) {
+      bucketRequests.push(pathname)
+    }
+  })
+
+  await page.route("**/api/guardian/realms/field/data/cluster*", async (route) => {
+    const resp = await route.fetch()
+    const body = (await resp.json()) as Record<string, unknown>
+    return route.fulfill({
+      json: {
+        ...body,
+        events24h: { ops: 77, refused: 3, canaryHits: 0, bitrot: 1, repairs: 0 },
+      },
+    })
+  })
+
+  await page.goto("/data")
+  const strip = page.getByRole("region", { name: "Storage cluster cards" })
+  bucketRequests.length = 0
+  await strip.getByRole("button", { name: /\bfield\b/i }).click()
+  await expect(page.getByText("77").first()).toBeVisible()
+  await expect.poll(() => bucketRequests.length).toBe(1)
+  expect(bucketRequests[0]).toBe("/api/guardian/realms/field/data/buckets")
+
+  // scoped-manager (manages lab, not field) selecting read-only field cluster must NOT see Apply hold or freeze.
+  await asRole(page, "scoped-manager")
+  await page.route("**/api/guardian/data/cluster*", async (route) => {
+    const resp = await route.fetch()
+    const body = (await resp.json()) as { nodes: Array<Record<string, unknown>> }
+    return route.fulfill({
+      json: {
+        ...body,
+        nodes: [
+          ...body.nodes,
+          {
+            id: "n-field-ro-1",
+            realmId: "field",
+            name: "rugged-01",
+            anchorId: "anchor1rugged01",
+            role: "member",
+            dataNode: true,
+            dataZone: "field-east",
+            dataS3Endpoint: "overlay:9000",
+            status: "active",
+            online: true,
+            lastSeen: "2026-09-20T00:00:00.000Z",
+            compartments: [],
+            compartmentsRedacted: true,
+            storedBytes: 1024,
+            availableBytes: 2048,
+            maxBytes: 4096,
+            diskFreeBytes: 4096,
+            diskTotalBytes: 8192,
+            objects: 1,
+            shards: 2,
+            buckets: 1,
+            activeStreams: 0,
+          },
+        ],
+      },
+    })
+  })
+  await page.unroute("**/api/guardian/realms/field/data/cluster*")
+  await page.route("**/api/guardian/realms/field/data/cluster*", (route) =>
+    route.fulfill({
+      json: {
+        prometheus: "none",
+        dataNodes: 1,
+        zones: [{ zone: "field-east", count: 1 }],
+        nodes: [],
+        metrics: {},
+        activeFreezes: 0,
+        wormBuckets: 0,
+        buckets: 0,
+        events24h: { ops: 2, refused: 0, canaryHits: 0, bitrot: 0, repairs: 0 },
+      },
+    }),
+  )
+  await page.route("**/api/guardian/realms/field/data/buckets", (route) =>
+    route.fulfill({ json: [] }),
+  )
+  await page.goto("/data")
+  const scopedStrip = page.getByRole("region", { name: "Storage cluster cards" })
+  await scopedStrip.getByRole("button", { name: /\bfield\b/i }).click()
+  await expect(page.getByRole("button", { name: "Apply hold or freeze" })).toHaveCount(0)
+})
+
+test("ConnectNodeS3Dialog clears secretAccessKey immediately on submit and on close", async ({ page }) => {
+  await asRole(page, "admin")
+  expectRefusal(page, 403)
+  let releasePost = () => {}
+  const postGate = new Promise<void>((resolve) => {
+    releasePost = resolve
+  })
+  await page.route("**/api/guardian/realms/office/data/s3/sessions", async (route) => {
+    await postGate
+    return route.fulfill({ status: 403, json: { message: "Bad secret" } })
+  })
+
+  await page.goto("/data/explorer?realm=office")
+  await page.getByLabel("Node", { exact: true }).selectOption("n-ws-ops-02")
+  await page.getByRole("button", { name: "Connect with S3 key" }).first().click()
+  const dlg = dialog(page, /Connect to ws-ops-02 S3 gateway/)
+  await dlg.getByLabel("Access key ID").fill("VNTESTKEY")
+  const sk = dlg.getByLabel("Secret access key")
+  await sk.fill("super-secret-value")
+  await dlg.getByRole("button", { name: "Connect for session" }).click()
+  // Cleared immediately while request is still in flight
+  await expect(sk).toHaveValue("")
+  releasePost()
+  await expect(dlg.getByText("Bad secret")).toBeVisible()
+
+  // Close and reopen: input must be cleared on close as well.
+  await sk.fill("second-secret-value")
+  await dlg.getByRole("button", { name: "Cancel" }).click()
+  await expect(dlg).toHaveCount(0)
+  await page.getByRole("button", { name: "Connect with S3 key" }).first().click()
+  const reopened = dialog(page, /Connect to ws-ops-02 S3 gateway/)
+  await expect(reopened.getByLabel("Secret access key")).toHaveValue("")
+})
+
+test("DataOverview handles bucket tile error/refresh, realm-wide WORM freeze 0, single bucket request on Freeze wizard, and maxBytes=0 Unlimited", async ({ page }) => {
+  await asRole(page, "admin")
+  expectRefusal(page, 500)
+  let bucketCalls = 0
+  let failBuckets = true
+  const bucketUrls: string[] = []
+
+  await page.route("**/api/guardian/data/cluster*", async (route) => {
+    const res = await route.fetch()
+    const body = (await res.json()) as {
+      nodes: Array<Record<string, unknown>>
+      [k: string]: unknown
+    }
+    body.nodes = body.nodes.map((n, i) =>
+      i === 0 ? { ...n, maxBytes: 0, dataMaxSize: null } : n,
+    )
+    await route.fulfill({ status: 200, json: body })
+  })
+  await page.route("**/api/guardian/realms/*/data/freezes", (route) =>
+    route.fulfill({
+      status: 200,
+      json: [
+        {
+          id: "freeze-realm-wide-1",
+          realmId: "office",
+          bucket: "",
+          suspect: "",
+          reason: "Realm hold",
+          decoyBucket: "",
+          status: "active",
+          notAfter: null,
+          reached: 1,
+          publishedAt: "2026-12-01T00:00:00.000Z",
+          createdAt: "2026-12-01T00:00:00.000Z",
+          updatedAt: "2026-12-01T00:00:00.000Z",
+        },
+      ],
+    }),
+  )
+  await page.route("**/api/guardian/realms/*/data/buckets", (route) => {
+    bucketUrls.push(new URL(route.request().url()).pathname)
+    bucketCalls += 1
+    if (failBuckets) {
+      return route.fulfill({ status: 500, json: { message: "Buckets API down" } })
+    }
+    return route.fulfill({ status: 200, json: [{ id: "b1", realmId: "office", name: "alpha", wormLocked: false }] })
+  })
+
+  await page.goto("/data")
+  // maxBytes: 0 renders "Unlimited" rather than "0 B" (in the desktop table, or the node sheet on mobile)
+  if (isMobile(page)) {
+    await page.getByRole("list", { name: "Storage nodes" }).getByRole("button").first().click()
+    await expect(page.getByRole("dialog").getByText("Unlimited")).toBeVisible()
+    await page.keyboard.press("Escape")
+  } else {
+    await expect(page.getByRole("table").getByText("Unlimited")).toBeVisible()
+  }
+
+  // Select office cluster -> bucket tile enters error state (not silently "ready")
+  const strip = page.getByRole("region", { name: "Storage cluster cards" })
+  await strip.getByRole("button", { name: /\boffice\b/i }).click()
+  await expect(page.getByText("Buckets API down")).toBeVisible()
+
+  // Refresh refetches buckets for active cluster realm; realm-wide WORM freeze yields 0 WORM-locked
+  const beforeRefresh = bucketCalls
+  failBuckets = false
+  await page.getByRole("button", { name: "Refresh storage overview" }).click()
+  await expect.poll(() => bucketCalls).toBeGreaterThan(beforeRefresh)
+  await expect(page.getByText("Buckets API down")).toHaveCount(0)
+  await expect(page.getByText(/0 WORM-locked/)).toBeVisible()
+
+  // Fresh load in all-realms view: opening Freeze wizard fetches only 1 target realm's buckets, not N
+  bucketUrls.length = 0
+  await page.goto("/data")
+  await page.getByRole("button", { name: "Apply hold or freeze" }).click()
+  await expect(dialog(page, /Apply.*freeze/i)).toBeVisible()
+  await expect.poll(() => bucketUrls.length).toBeGreaterThan(0)
+  const requestedRealms = new Set(bucketUrls.map((u) => u.split("/")[4]))
+  expect(requestedRealms.size).toBe(1)
+})
+
+test("RegisterBucketWizard and DataPolicyWizard show calm loading/unavailable state when cluster is pending or 500", async ({ page }) => {
+  await asRole(page, "admin")
+  expectRefusal(page, 500)
+
+  let releaseCluster: (() => void) | null = null
+  const clusterGate = new Promise<void>((resolve) => {
+    releaseCluster = resolve
+  })
+  await page.route("**/api/guardian/data/cluster*", async (route) => {
+    await clusterGate
+    await route.fulfill({ status: 500, json: { message: "Cluster API down" } })
+  })
+
+  await page.goto("/data/buckets?realm=office")
+  await page.getByRole("button", { name: "Register bucket" }).click()
+  const rb = dialog(page, "Register bucket")
+  await rb.getByLabel("Bucket name").fill("r2-pending-bucket")
+  await rb.getByRole("button", { name: "Next" }).click()
+  await rb.getByRole("button", { name: "Next" }).click()
+  // Pending cluster must show calm loading skeleton, not "Matches 0 of 0 storage nodes"
+  await expect(rb.getByRole("status").filter({ hasText: "Loading storage node topology" })).toBeVisible()
+  await expect(rb.getByText(/Matches 0 of 0/)).toHaveCount(0)
+
+  releaseCluster!()
+  await expect(rb.getByText(/Storage node topology unavailable/)).toBeVisible()
+  await expect(rb.getByText(/Matches 0 of 0/)).toHaveCount(0)
+  await rb.getByRole("button", { name: "Next" }).click()
+  await expect(rb.getByText("Unavailable")).toBeVisible()
+  await expect(rb.getByText(/No RS \(0 eligible nodes\)/)).toHaveCount(0)
+  await rb.getByRole("button", { name: "Cancel" }).click()
+
+  // DataPolicyWizard also shows calm unavailable state (not "Matches 0 of 0") on 500 cluster
+  await page.goto("/data/policies?realm=office")
+  await page.getByRole("button", { name: /Edit default policy|Configure default policy/ }).click()
+  const dp = dialog(page, /Access policy|default policy|policy/i)
+  await dp.getByRole("button", { name: "Next" }).click()
+  await dp.getByRole("button", { name: "Next" }).click()
+  await expect(dp.getByText(/Storage node topology unavailable/)).toBeVisible()
+  await expect(dp.getByText(/Matches 0 of 0/)).toHaveCount(0)
+})
+
+test("DataExplorer shows Loading while cluster is pending and S3ExplorerPanel shows Unavailable on registeredBucketsError", async ({ page }) => {
+  await asRole(page, "admin")
+  expectRefusal(page, 500)
+  let releaseCluster: (() => void) | null = null
+  const clusterGate = new Promise<void>((resolve) => {
+    releaseCluster = resolve
+  })
+  await page.route("**/api/guardian/data/cluster*", async (route) => {
+    await clusterGate
+    await route.continue()
+  })
+  await page.route("**/api/guardian/realms/office/data/buckets", (route) =>
+    route.fulfill({ status: 500, json: { message: "Buckets unavailable" } }),
+  )
+
+  await page.goto("/data/explorer?realm=office")
+  await expect(page.getByText(/Loading storage cluster/i)).toBeVisible()
+  await expect(page.getByText("No storage nodes in this realm")).toHaveCount(0)
+  releaseCluster!()
+
+  // ws-ops-01 auto-connects with saved credentials; Key epoch must show "Unavailable" (not "Unregistered")
+  await expect(page.getByText(/Key epoch:\s*Unavailable/)).toBeVisible()
+  await expect(page.getByText(/Key epoch:\s*Unregistered/)).toHaveCount(0)
+})
+
+test("DataOverview handles all-Unlimited cluster quota, isolates active cluster Buckets tile from ConnectS3Sheet errors, uses Loading skeleton in wizard, and passes S3 Callout contrast", async ({
+  page,
+  expectAccessible,
+}) => {
+  await asRole(page, "admin")
+  await page.emulateMedia({ colorScheme: "light" })
+  expectRefusal(page, 500)
+
+  // 1. All office nodes have maxBytes: 0, dataMaxSize: null, availableBytes: null, storedBytes > 0.
+  await page.route("**/api/guardian/data/cluster*", async (route) => {
+    const res = await route.fetch()
+    const body = (await res.json()) as {
+      nodes: Array<Record<string, unknown>>
+      metrics: Record<string, unknown>
+      [k: string]: unknown
+    }
+    body.nodes = body.nodes.map((n) =>
+      n.realmId === "office"
+        ? {
+            ...n,
+            maxBytes: 0,
+            dataMaxSize: null,
+            availableBytes: null,
+            storedBytes: 1024 * 1024,
+          }
+        : n,
+    )
+    if (body.metrics) {
+      body.metrics = { ...body.metrics, availableBytes: null, maxBytes: 0 }
+    }
+    await route.fulfill({ status: 200, json: body })
+  })
+  // 2. office buckets succeed (200), field buckets fail (500).
+  await page.route("**/api/guardian/realms/*/data/buckets", (route) => {
+    const pathname = new URL(route.request().url()).pathname
+    if (pathname.includes("/realms/office/")) {
+      return route.fulfill({
+        status: 200,
+        json: [
+          {
+            id: "b-office-1",
+            realmId: "office",
+            name: "alpha",
+            wormLocked: false,
+            residencyRealms: ["office"],
+            residencyTaints: [],
+            keyEpoch: 1,
+          },
+        ],
+      })
+    }
+    return route.fulfill({ status: 500, json: { message: "Field buckets API down" } })
+  })
+
+  await page.goto("/data")
+  const strip = page.getByRole("region", { name: "Storage cluster cards" })
+  const officeCard = strip.getByRole("button", { name: /\boffice\b/i })
+  await expect(officeCard).toContainText("Unlimited")
+  await expect(officeCard).not.toContainText("/ 0 B")
+
+  if (isMobile(page)) {
+    const nodeList = page.getByRole("list", { name: "Storage nodes" })
+    await expect(nodeList.getByRole("listitem").filter({ hasText: "ws-ops-01" })).toContainText("Unlimited")
+  }
+
+  // Selecting office shows Unlimited in Storage tile (never "of 0 B").
+  await officeCard.click()
+  const tiles = page.getByRole("region", { name: "Data posture" })
+  await expect(tiles).toContainText("Unlimited")
+  await expect(tiles).not.toContainText("of 0 B")
+  await expect(tiles).toContainText("1")
+  await expect(tiles).not.toContainText("Field buckets API down")
+
+  // Opening ws-ops-01 -> External S3 client keeps Buckets tile ready with office's count (isolated from field 500).
+  await page.getByRole("button", { name: /^Open ws-ops-01\b/ }).click()
+  const sheet = page.locator("[data-slot=sheet-content]").first()
+  await expect(sheet).toBeVisible()
+  const fieldBucketsFailed = page.waitForResponse(
+    (r) => new URL(r.url()).pathname.includes("/data/buckets") && r.status() === 500,
+  )
+  await sheet.getByRole("button", { name: "External S3 client" }).click()
+  await fieldBucketsFailed
+  await expect(
+    page
+      .locator("[data-slot=sheet-content]")
+      .filter({ hasText: "Browse, upload, and manage objects directly inside Guardian" }),
+  ).toBeVisible()
+  const tilesWhileOpen = page.locator('[aria-label="Data posture"]')
+  await expect(tilesWhileOpen).not.toContainText("Field buckets API down")
+  const bucketsTile = tilesWhileOpen.locator('[role="group"][aria-label^="Buckets"]')
+  await expect(bucketsTile.locator(".tabular-nums").first()).toHaveText("1")
+  await expect(bucketsTile).toContainText("0 WORM-locked")
+
+  await page.unroute("**/api/guardian/data/cluster*")
+  await page.unroute("**/api/guardian/realms/*/data/buckets")
+
+  // 3. RegisterBucketWizard pending cluster renders <Loading> skeleton ("Loading storage node topology").
+  let releaseCluster: (() => void) | null = null
+  const clusterGate = new Promise<void>((resolve) => {
+    releaseCluster = resolve
+  })
+  await page.route("**/api/guardian/data/cluster*", async (route) => {
+    await clusterGate
+    await route.continue()
+  })
+  await page.goto("/data/buckets?realm=office")
+  await page.getByRole("button", { name: "Register bucket" }).click()
+  const rb = dialog(page, "Register bucket")
+  await rb.getByLabel("Bucket name").fill("r3-skeleton-bucket")
+  await rb.getByRole("button", { name: "Next" }).click()
+  await rb.getByRole("button", { name: "Next" }).click()
+  const topologyLoading = rb.getByRole("status").filter({ hasText: "Loading storage node topology" })
+  await expect(topologyLoading).toBeVisible()
+  await expect(topologyLoading.locator('[data-slot="skeleton"]').first()).toBeVisible()
+  releaseCluster!()
+  await rb.getByRole("button", { name: "Cancel" }).click()
+  await page.unroute("**/api/guardian/data/cluster*")
+
+  // 4. /data/explorer?realm=office in light mode with single-node bucket Callout passes axe color-contrast.
+  await page.route("**/api/guardian/data/cluster*", async (route) => {
+    const res = await route.fetch()
+    const body = (await res.json()) as {
+      nodes: Array<Record<string, unknown>>
+      [k: string]: unknown
+    }
+    body.nodes = body.nodes.filter((n) => n.realmId !== "office" || n.id === "n-ws-ops-01")
+    await route.fulfill({ status: 200, json: body })
+  })
+  await page.route("**/api/guardian/realms/office/data/acls", async (route) => {
+    await route.fulfill({
+      status: 200,
+      json: [
+        {
+          id: "acl-office-r4-single",
+          realmId: "office",
+          bucket: "",
+          name: "Office residency default",
+          status: "active",
+          taintsRedacted: false,
+          spec: {
+            id: "acl-office-r4-single",
+            bucket: "",
+            defaultDeny: true,
+            rules: [],
+            residencyRealms: ["office"],
+            residencyTaints: [],
+          },
+          createdAt: "2026-01-01T00:00:00.000Z",
+          updatedAt: "2026-01-01T00:00:00.000Z",
+        },
+      ],
+    })
+  })
+  await page.goto("/data/explorer?realm=office")
+  const placementSummary = page.getByRole("region", { name: "Bucket placement summary" })
+  await expect(placementSummary).toBeVisible()
+  await expect(placementSummary).toContainText("Key epoch:")
+  await expect(placementSummary).toContainText("Single eligible node")
+  await expect(placementSummary).toContainText("RS(1, 0)")
+  await expectAccessible('[aria-label="Bucket placement summary"]')
+
+  // 5. /data/explorer?realm=office tone="warn" single-zone Callout passes axe color-contrast.
+  await page.unroute("**/api/guardian/data/cluster*")
+  await page.route("**/api/guardian/data/cluster*", async (route) => {
+    const res = await route.fetch()
+    const body = (await res.json()) as {
+      nodes: Array<Record<string, unknown>>
+      [k: string]: unknown
+    }
+    const base = body.nodes.find((n) => n.id === "n-ws-ops-01")
+    if (base) {
+      body.nodes = [
+        ...body.nodes.filter((n) => n.realmId !== "office"),
+        { ...base, id: "n-ws-ops-01", online: true, dataZone: "zone-a" },
+        { ...base, id: "n-ws-ops-02-z", name: "ws-ops-02-z", online: true, dataZone: "zone-a" },
+      ]
+    }
+    await route.fulfill({ status: 200, json: body })
+  })
+  await page.goto("/data/explorer?realm=office")
+  const warnSummary = page.getByRole("region", { name: "Bucket placement summary" })
+  await expect(warnSummary).toBeVisible()
+  await expect(warnSummary).toContainText("All eligible nodes sit in a single zone.")
+  await expectAccessible('[aria-label="Bucket placement summary"]')
+  await page.unroute("**/api/guardian/data/cluster*")
+  await page.unroute("**/api/guardian/realms/office/data/acls")
+})
+
+test("DataOverview handles mixed-quota cluster tile, live-first maxBytes precedence, and focused mobile row contrast", async ({
+  page,
+  expectAccessible,
+}) => {
+  await asRole(page, "admin")
+  await page.emulateMedia({ colorScheme: "light" })
+
+  await page.route("**/api/guardian/data/cluster*", async (route) => {
+    const res = await route.fetch()
+    const body = (await res.json()) as {
+      nodes: Array<Record<string, unknown>>
+      metrics: Record<string, unknown>
+      [k: string]: unknown
+    }
+    let officeIdx = 0
+    body.nodes = body.nodes.map((n) => {
+      if (n.realmId !== "office") return n
+      officeIdx += 1
+      if (officeIdx === 1) {
+        return {
+          ...n,
+          maxBytes: 0,
+          dataMaxSize: null,
+          availableBytes: null,
+          storedBytes: 1024 * 1024,
+        }
+      }
+      return {
+        ...n,
+        maxBytes: 536_870_912_000,
+        dataMaxSize: "1 TB",
+        availableBytes: 268_435_456_000,
+        storedBytes: 2048,
+      }
+    })
+    await route.fulfill({ status: 200, json: body })
+  })
+
+  await page.goto("/data")
+  const strip = page.getByRole("region", { name: "Storage cluster cards" })
+  const officeCard = strip.getByRole("button", { name: /\boffice\b/i })
+  await expect(officeCard).toContainText("Unlimited")
+  await officeCard.click()
+
+  const tiles = page.getByRole("region", { name: "Data posture" })
+  const storageTile = tiles.getByRole("group", { name: /Stored bytes/i })
+  await expect(storageTile).toContainText("Unlimited")
+  await expect(storageTile).not.toContainText("available")
+
+  if (isMobile(page)) {
+    const nodeList = page.getByRole("list", { name: "Storage nodes" })
+    const secondRow = nodeList.getByRole("listitem").filter({ hasNotText: "Unlimited" }).first()
+    await expect(secondRow).toContainText("500 GB (1 TB)")
+    const rowBtn = secondRow.getByRole("button")
+    await page.keyboard.press("Tab")
+    await rowBtn.focus()
+    await expect.poll(() => rowBtn.evaluate((el) => el.matches(":focus-visible"))).toBe(true)
+    const { rowBg, cardBg } = await rowBtn.evaluate((el) => {
+      let card: Element | null = el.closest('[data-slot="card"]') ?? el.parentElement
+      let bg = card ? getComputedStyle(card).backgroundColor : "rgba(0, 0, 0, 0)"
+      while (card && (bg === "rgba(0, 0, 0, 0)" || bg === "transparent")) {
+        card = card.parentElement
+        bg = card ? getComputedStyle(card).backgroundColor : "rgba(0, 0, 0, 0)"
+      }
+      return { rowBg: getComputedStyle(el).backgroundColor, cardBg: bg }
+    })
+    expect(rowBg).not.toBe("rgba(0, 0, 0, 0)")
+    expect(rowBg).not.toBe(cardBg)
+    await expectAccessible('[aria-label="Storage nodes"]')
+  }
+})
+
+test("Round 7: ConnectNodeS3Dialog and StorageNodeSheet retain focus while submitting or clearing", async ({ page }) => {
+  await asRole(page, "admin")
+
+  // 1. StorageNodeSheet: Save sealed key and Confirm clear key stay focused while pending.
+  let releasePut: (() => void) | null = null
+  const putGate = new Promise<void>((resolve) => {
+    releasePut = resolve
+  })
+  let releaseDel: (() => void) | null = null
+  const delGate = new Promise<void>((resolve) => {
+    releaseDel = resolve
+  })
+  let putCount = 0
+  let delCount = 0
+  await page.route("**/api/guardian/realms/office/data/nodes/n-ws-ops-01/s3-credentials", async (route) => {
+    if (route.request().method() === "PUT") {
+      putCount += 1
+      await putGate
+      return route.fulfill({
+        json: { nodeId: "n-ws-ops-01", dataS3AccessKeyId: "VNROUND7KEY", hasSavedS3Credentials: true },
+      })
+    }
+    if (route.request().method() === "DELETE") {
+      delCount += 1
+      await delGate
+      return route.fulfill({
+        json: { nodeId: "n-ws-ops-01", dataS3AccessKeyId: null, hasSavedS3Credentials: false },
+      })
+    }
+    return route.continue()
+  })
+
+  await page.goto("/data")
+  await page.getByRole("button", { name: /^Open ws-ops-01\b/ }).click()
+  const sheet = page.locator("[data-slot=sheet-content]")
+  await sheet.getByRole("button", { name: "Replace S3 key" }).click()
+  await sheet.getByLabel("Access key ID").fill("VNROUND7KEY")
+  await sheet.getByLabel("Secret access key").fill("round7-secret-value")
+  const saveKeyBtn = sheet.getByRole("button", { name: "Save sealed key" })
+  await saveKeyBtn.evaluate((el) => {
+    const b = el as HTMLButtonElement
+    b.focus()
+    b.click()
+    b.click()
+  })
+  const savingKeyBtn = sheet.getByRole("button", { name: "Saving…" })
+  await expect(savingKeyBtn).toBeDisabled()
+  await expect(savingKeyBtn).toBeFocused()
+  await expect(savingKeyBtn).toHaveAttribute("aria-disabled", "true")
+  const sheetCancelSave = sheet.getByRole("button", { name: "Cancel" })
+  await expect(sheetCancelSave).toBeDisabled()
+  await expect(sheetCancelSave).toHaveAttribute("aria-disabled", "true")
+  await sheetCancelSave.evaluate((el) => (el as HTMLButtonElement).click())
+  await expect(savingKeyBtn).toBeVisible()
+  await expect.poll(() => putCount).toBe(1)
+  releasePut!()
+  await expect(sheet.getByRole("button", { name: "Clear saved key" })).toBeVisible()
+  expect(putCount).toBe(1)
+
+  await sheet.getByRole("button", { name: "Clear saved key" }).click()
+  const confirmClearBtn = sheet.getByRole("button", { name: "Confirm clear key" })
+  await confirmClearBtn.evaluate((el) => {
+    const b = el as HTMLButtonElement
+    b.focus()
+    b.click()
+    b.click()
+  })
+  const clearingSheetBtn = sheet.getByRole("button", { name: "Clearing…" })
+  await expect(clearingSheetBtn).toBeDisabled()
+  await expect(clearingSheetBtn).toBeFocused()
+  await expect(clearingSheetBtn).toHaveAttribute("aria-disabled", "true")
+  await expect(clearingSheetBtn.locator('[data-slot="spinner"], svg.animate-spin')).toBeVisible()
+  const sheetCancelClear = sheet.getByRole("button", { name: "Cancel" })
+  await expect(sheetCancelClear).toBeDisabled()
+  await expect(sheetCancelClear).toHaveAttribute("aria-disabled", "true")
+  await sheetCancelClear.evaluate((el) => (el as HTMLButtonElement).click())
+  await expect(clearingSheetBtn).toBeVisible()
+  await expect.poll(() => delCount).toBe(1)
+  releaseDel!()
+  await expect(sheet.getByRole("button", { name: "Replace S3 key" })).toBeVisible()
+  expect(delCount).toBe(1)
+  await page.unroute("**/api/guardian/realms/office/data/nodes/n-ws-ops-01/s3-credentials")
+
+  // 2. ConnectNodeS3Dialog: Connect and save and Clear saved key stay focused while pending.
+  let openCount = 0
+  let releaseOpen: (() => void) | null = null
+  const openGate = new Promise<void>((resolve) => {
+    releaseOpen = resolve
+  })
+  let holdManageOpen = false
+  let releaseManageOpen: (() => void) | null = null
+  const manageOpenGate = new Promise<void>((resolve) => {
+    releaseManageOpen = resolve
+  })
+  await page.route("**/api/guardian/realms/office/data/s3/sessions", async (route) => {
+    if (route.request().method() === "POST") {
+      const body = route.request().postDataJSON() as { nodeId?: string } | null
+      if (body?.nodeId === "n-ws-ops-02") {
+        openCount += 1
+        if (holdManageOpen) {
+          await manageOpenGate
+        } else {
+          await openGate
+        }
+      }
+    }
+    return route.continue()
+  })
+  let dlgDelCount = 0
+  let releaseDlgDel: (() => void) | null = null
+  const dlgDelGate = new Promise<void>((resolve) => {
+    releaseDlgDel = resolve
+  })
+  await page.route("**/api/guardian/realms/office/data/nodes/n-ws-ops-02/s3-credentials", async (route) => {
+    if (route.request().method() === "DELETE") {
+      dlgDelCount += 1
+      await dlgDelGate
+    }
+    return route.continue()
+  })
+  let holdClusterRefetch = false
+  let clusterRefetchHits = 0
+  let releaseClusterRefetch: (() => void) | null = null
+  const clusterRefetchGate = new Promise<void>((resolve) => {
+    releaseClusterRefetch = resolve
+  })
+  await page.route("**/api/guardian/data/cluster*", async (route) => {
+    if (route.request().method() === "GET" && holdClusterRefetch) {
+      clusterRefetchHits += 1
+      const res = await route.fetch()
+      await clusterRefetchGate
+      return route.fulfill({ response: res })
+    }
+    return route.continue()
+  })
+
+  await page.goto("/data/explorer?realm=office")
+  await page.getByLabel("Node", { exact: true }).selectOption({ label: "ws-ops-02" })
+  await page.getByRole("button", { name: "Connect with S3 key" }).first().click()
+  const conn = dialog(page, "Connect to ws-ops-02 S3 gateway")
+  await conn.getByLabel("Access key ID").fill("VN00TESTKEY1234567890")
+  await conn.getByLabel("Secret access key").fill("test-secret-do-not-echo")
+  await conn.getByRole("checkbox", { name: "Save sealed S3 key on this storage node" }).check()
+  const connectSubmit = conn.getByRole("button", { name: "Connect and save" })
+  await connectSubmit.evaluate((el) => {
+    const b = el as HTMLButtonElement
+    b.focus()
+    b.click()
+    b.click()
+  })
+  const connectingBtn = conn.getByRole("button", { name: "Connecting…" })
+  await expect(connectingBtn).toBeDisabled()
+  await expect(connectingBtn).toBeFocused()
+  await expect(connectingBtn).toHaveAttribute("aria-disabled", "true")
+  await expect.poll(() => openCount).toBe(1)
+  releaseOpen!()
+  await expect(conn).toBeHidden()
+  await expect(page.getByText("Connected", { exact: true })).toBeVisible()
+  expect(openCount).toBe(1)
+
+  await page.getByRole("button", { name: "Manage key" }).click()
+  const manage = dialog(page, "Connect to ws-ops-02 S3 gateway")
+  holdManageOpen = true
+  const formClearBtn = manage.getByRole("button", { name: "Clear saved key" })
+  await expect(formClearBtn).toBeVisible()
+  await manage.getByLabel("Secret access key").fill("test-secret-do-not-echo")
+  await manage.getByRole("button", { name: "Connect for session" }).click()
+  const manageConnectingBtn = manage.getByRole("button", { name: "Connecting…" })
+  await expect(manageConnectingBtn).toBeDisabled()
+  await expect(formClearBtn).toBeDisabled()
+  await expect(formClearBtn).toHaveAttribute("aria-disabled", "true")
+  await formClearBtn.evaluate((el) => (el as HTMLButtonElement).click())
+  await expect(manage).not.toContainText("Deletes the sealed S3 keypair stored for ws-ops-02 in Postgres.")
+  await expect(manageConnectingBtn).toBeVisible()
+  await expect.poll(() => openCount).toBe(2)
+  releaseManageOpen!()
+  holdManageOpen = false
+  await expect(manage).toBeHidden()
+  await expect(page.getByText("Connected", { exact: true })).toBeVisible()
+
+  await page.getByRole("button", { name: "Manage key" }).click()
+  await manage.getByRole("button", { name: "Clear saved key" }).click()
+  const dlgClearBtn = manage.getByRole("button", { name: "Clear saved key" })
+  await dlgClearBtn.evaluate((el) => {
+    const b = el as HTMLButtonElement
+    b.focus()
+    b.click()
+    b.click()
+  })
+  const clearingDlgBtn = manage.getByRole("button", { name: "Clearing…" })
+  await expect(clearingDlgBtn).toBeDisabled()
+  await expect(clearingDlgBtn).toBeFocused()
+  await expect(clearingDlgBtn).toHaveAttribute("aria-disabled", "true")
+  await expect(clearingDlgBtn.locator('[data-slot="spinner"], svg.animate-spin')).toBeVisible()
+  const dlgBackBtn = manage.getByRole("button", { name: "Back" })
+  await expect(dlgBackBtn).toBeDisabled()
+  await expect(dlgBackBtn).toHaveAttribute("aria-disabled", "true")
+  await dlgBackBtn.evaluate((el) => (el as HTMLButtonElement).click())
+  await page.keyboard.press("Escape")
+  await expect(manage).toBeVisible()
+  await expect(clearingDlgBtn).toBeVisible()
+  await expect.poll(() => dlgDelCount).toBe(1)
+  holdClusterRefetch = true
+  releaseDlgDel!()
+  await expect(manage).toBeHidden()
+  expect(dlgDelCount).toBe(1)
+  await expect.poll(() => clusterRefetchHits).toBeGreaterThanOrEqual(1)
+  expect(openCount).toBe(2)
+  releaseClusterRefetch!()
+  await expect(page.getByRole("button", { name: "Reconnect saved key" })).toHaveCount(0)
+  await expect(page.getByRole("button", { name: "Connect with S3 key" }).first()).toBeVisible()
+  expect(openCount).toBe(2)
+})
+
+test("Round 9: disconnect after save skips auto-reconnect, and double-click Reconnect/Load more fires once", async ({ page }) => {
+  await asRole(page, "admin")
+
+  // 1. Connect ws-ops-02 (starts with hasSavedS3Credentials: false) using save: true, then Disconnect.
+  //    Zero POST /s3/sessions should fire after Disconnect even though the node now has a saved key.
+  let openCount = 0
+  let releaseReconnect: (() => void) | null = null
+  const reconnectGate = new Promise<void>((resolve) => {
+    releaseReconnect = resolve
+  })
+  let holdReconnect = false
+  await page.route("**/api/guardian/realms/office/data/s3/sessions", async (route) => {
+    if (route.request().method() === "POST") {
+      const body = route.request().postDataJSON() as { nodeId?: string } | null
+      if (body?.nodeId === "n-ws-ops-02") {
+        openCount += 1
+        if (holdReconnect) await reconnectGate
+      }
+    }
+    return route.continue()
+  })
+
+  await page.goto("/data/explorer?realm=office")
+  await page.getByLabel("Node", { exact: true }).selectOption({ label: "ws-ops-02" })
+  await page.getByRole("button", { name: "Connect with S3 key" }).first().click()
+  const conn = dialog(page, "Connect to ws-ops-02 S3 gateway")
+  await conn.getByLabel("Access key ID").fill("VN00R9KEY1234567890")
+  await conn.getByLabel("Secret access key").fill("r9-secret-do-not-echo")
+  await conn.getByRole("checkbox", { name: "Save sealed S3 key on this storage node" }).check()
+  await conn.getByRole("button", { name: "Connect and save" }).click()
+  await expect(conn).toBeHidden()
+  await expect(page.getByText("Connected", { exact: true })).toBeVisible()
+  expect(openCount).toBe(1)
+
+  // Wait until cluster refetch has updated ws-ops-02 option label to include "Key saved".
+  await expect(page.getByLabel("Node", { exact: true }).locator("option", { hasText: /ws-ops-02.*Key saved/ })).toHaveCount(1)
+
+  await page.getByRole("button", { name: "Disconnect" }).click()
+  await expect(page.getByRole("button", { name: "Reconnect saved key" })).toBeVisible()
+  // Allow React effects/microtasks to flush before asserting no auto-connect fired.
+  await page.evaluate(() => new Promise<void>((r) => requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(r, 0)))))
+  expect(openCount).toBe(1)
+
+  // 2. Synchronous double-click on Reconnect saved key fires exactly 1 POST /s3/sessions.
+  let loadMoreHits = 0
+  let releaseLoadMore: (() => void) | null = null
+  const loadMoreGate = new Promise<void>((resolve) => {
+    releaseLoadMore = resolve
+  })
+  await page.route("**/api/guardian/realms/office/data/s3/sessions/*/buckets/classified-intel/objects*", async (route) => {
+    const u = new URL(route.request().url())
+    const token = u.searchParams.get("continuationToken")
+    if (token === "tok-r9-2") {
+      loadMoreHits += 1
+      await loadMoreGate
+      return route.fulfill({
+        json: {
+          name: "classified-intel",
+          prefix: "",
+          delimiter: "/",
+          keyCount: 1,
+          maxKeys: 1,
+          isTruncated: false,
+          nextContinuationToken: null,
+          contents: [
+            { key: "r9-page2.txt", lastModified: null, etag: null, size: 24, storageClass: "STANDARD" },
+          ],
+          commonPrefixes: [],
+        },
+      })
+    }
+    return route.fulfill({
+      json: {
+        name: "classified-intel",
+        prefix: "",
+        delimiter: "/",
+        keyCount: 1,
+        maxKeys: 1,
+        isTruncated: true,
+        nextContinuationToken: "tok-r9-2",
+        contents: [
+          { key: "r9-page1.txt", lastModified: null, etag: null, size: 12, storageClass: "STANDARD" },
+        ],
+        commonPrefixes: [],
+      },
+    })
+  })
+
+  holdReconnect = true
+  const reconnectBtn = page.getByRole("button", { name: "Reconnect saved key" })
+  await reconnectBtn.evaluate((el) => {
+    const b = el as HTMLButtonElement
+    b.focus()
+    b.click()
+    b.click()
+  })
+  await expect(page.getByRole("button", { name: "Reconnecting…" })).toBeDisabled()
+  await expect.poll(() => openCount).toBe(2)
+  releaseReconnect!()
+  await expect(page.getByText("Connected", { exact: true })).toBeVisible()
+  expect(openCount).toBe(2)
+
+  // 3. Synchronous double-click on Load more fires exactly 1 continuation request.
+  const objectList = isMobile(page) ? page.getByRole("list", { name: "S3 objects" }) : page.locator("table")
+  await expect(objectList.getByText("r9-page1.txt")).toBeVisible()
+  const loadMoreBtn = page.getByRole("button", { name: "Load more" })
+  await loadMoreBtn.evaluate((el) => {
+    const b = el as HTMLButtonElement
+    b.focus()
+    b.click()
+    b.click()
+  })
+  await expect(page.getByRole("button", { name: "Loading…" })).toBeDisabled()
+  await expect.poll(() => loadMoreHits).toBe(1)
+  releaseLoadMore!()
+  await expect(objectList.getByText("r9-page2.txt")).toBeVisible()
+  expect(loadMoreHits).toBe(1)
+})
+
+test("Round 10: DeleteS3BucketDialog and DeleteS3ObjectDialog retain focus, show spinner, and guard cancel while deleting", async ({ page }) => {
+  await asRole(page, "admin")
+  await page.goto("/data/explorer?realm=office&bucket=classified-intel")
+  await expect(page.getByText("Connected", { exact: true })).toBeVisible()
+
+  // 1. DeleteS3BucketDialog
+  let delBucketCount = 0
+  let releaseDelBucket: (() => void) | null = null
+  const delBucketGate = new Promise<void>((resolve) => {
+    releaseDelBucket = resolve
+  })
+  await page.route("**/api/guardian/realms/office/data/s3/sessions/*/buckets/decoy-trap", async (route) => {
+    if (route.request().method() === "DELETE") {
+      delBucketCount += 1
+      await delBucketGate
+    }
+    return route.continue()
+  })
+
+  const syncStrip = page.locator("div").filter({ hasText: "Bucket sync:" }).first()
+  await syncStrip.locator("span").filter({ hasText: "decoy-trap" }).getByRole("button", { name: "Create" }).click()
+  await expect(syncStrip.locator("span").filter({ hasText: "decoy-trap" })).toHaveCount(0)
+  await page.getByLabel("Select physical S3 bucket").selectOption("decoy-trap")
+  await page.getByRole("region", { name: "Bucket placement summary" }).getByRole("button", { name: "Delete bucket" }).click()
+  const delBucketDlg = dialog(page, "Delete bucket decoy-trap?")
+  await delBucketDlg.getByRole("button", { name: "Delete bucket" }).evaluate((el) => {
+    const b = el as HTMLButtonElement
+    b.focus()
+    b.click()
+    b.click()
+  })
+  const deletingBucketBtn = delBucketDlg.getByRole("button", { name: "Deleting…" })
+  await expect(deletingBucketBtn).toBeDisabled()
+  await expect(deletingBucketBtn).toHaveAttribute("aria-disabled", "true")
+  await expect(deletingBucketBtn).toBeFocused()
+  await expect(deletingBucketBtn.locator('[data-slot="spinner"]')).toBeVisible()
+  const bucketCancelBtn = delBucketDlg.getByRole("button", { name: "Cancel" })
+  await expect(bucketCancelBtn).toBeDisabled()
+  await expect(bucketCancelBtn).toHaveAttribute("aria-disabled", "true")
+  await bucketCancelBtn.evaluate((el) => (el as HTMLButtonElement).click())
+  await page.keyboard.press("Escape")
+  await expect(delBucketDlg).toBeVisible()
+  await expect.poll(() => delBucketCount).toBe(1)
+  releaseDelBucket!()
+  await expect(delBucketDlg).toBeHidden()
+  expect(delBucketCount).toBe(1)
+
+  // 2. DeleteS3ObjectDialog
+  let delObjectCount = 0
+  let releaseDelObject: (() => void) | null = null
+  const delObjectGate = new Promise<void>((resolve) => {
+    releaseDelObject = resolve
+  })
+  await page.route("**/api/guardian/realms/office/data/s3/sessions/*/buckets/classified-intel/object*", async (route) => {
+    if (route.request().method() === "DELETE") {
+      delObjectCount += 1
+      await delObjectGate
+    }
+    return route.continue()
+  })
+
+  await page.getByLabel("Select physical S3 bucket").selectOption("classified-intel")
+  const objectList = isMobile(page) ? page.getByRole("list", { name: "S3 objects" }) : page.locator("table")
+  await uploadS3File(page, {
+    name: "r10-del.txt",
+    mimeType: "text/plain",
+    buffer: Buffer.from("round 10 delete focus test", "utf8"),
+  })
+  await expect(objectList.getByText("r10-del.txt")).toBeVisible()
+  if (isMobile(page)) {
+    await objectList.getByRole("button", { name: /r10-del\.txt/ }).click()
+    await page.locator("[data-slot=sheet-content]").getByRole("button", { name: "Delete object" }).click()
+  } else {
+    await objectList.getByRole("button", { name: "Delete r10-del.txt" }).click()
+  }
+  const delObjectDlg = dialog(page, "Delete r10-del.txt?")
+  await delObjectDlg.getByRole("button", { name: "Delete object" }).evaluate((el) => {
+    const b = el as HTMLButtonElement
+    b.focus()
+    b.click()
+    b.click()
+  })
+  const deletingObjectBtn = delObjectDlg.getByRole("button", { name: "Deleting…" })
+  await expect(deletingObjectBtn).toBeDisabled()
+  await expect(deletingObjectBtn).toHaveAttribute("aria-disabled", "true")
+  await expect(deletingObjectBtn).toBeFocused()
+  await expect(deletingObjectBtn.locator('[data-slot="spinner"]')).toBeVisible()
+  const objectCancelBtn = delObjectDlg.getByRole("button", { name: "Cancel" })
+  await expect(objectCancelBtn).toBeDisabled()
+  await expect(objectCancelBtn).toHaveAttribute("aria-disabled", "true")
+  await objectCancelBtn.evaluate((el) => (el as HTMLButtonElement).click())
+  await page.keyboard.press("Escape")
+  await expect(delObjectDlg).toBeVisible()
+  await expect.poll(() => delObjectCount).toBe(1)
+  releaseDelObject!()
+  await expect(delObjectDlg).toBeHidden()
+  expect(delObjectCount).toBe(1)
+  await expect(objectList.getByText("r10-del.txt")).toHaveCount(0)
+})
+
+test("Round 11: missingOnNode Create button guards synchronous double-click and ConfirmS3DeleteDialog ignores stale settlement after cross-node retarget unmount", async ({ page }) => {
+  await asRole(page, "admin")
+
+  // 1. Synchronous double-click on missingOnNode Create fires exactly 1 POST .../buckets.
+  let createBucketPosts = 0
+  let releaseCreateBucket: (() => void) | null = null
+  const createBucketGate = new Promise<void>((resolve) => {
+    releaseCreateBucket = resolve
+  })
+  await page.route("**/api/guardian/realms/office/data/s3/sessions/*/buckets", async (route) => {
+    if (route.request().method() === "POST") {
+      createBucketPosts += 1
+      await createBucketGate
+    }
+    return route.continue()
+  })
+
+  await page.goto("/data/explorer?realm=office&bucket=classified-intel")
+  await expect(page.getByText("Connected", { exact: true })).toBeVisible()
+  const syncStrip = page.locator("div").filter({ hasText: "Bucket sync:" }).first()
+  const createBtn = syncStrip.locator("span").filter({ hasText: "decoy-trap" }).getByRole("button", { name: "Create" })
+  await expect(createBtn).toBeVisible()
+  await createBtn.evaluate((el) => {
+    const b = el as HTMLButtonElement
+    b.focus()
+    b.click()
+    b.click()
+  })
+  await expect.poll(() => createBucketPosts).toBe(1)
+  releaseCreateBucket!()
+  await expect(syncStrip.locator("span").filter({ hasText: "decoy-trap" })).toHaveCount(0)
+  expect(createBucketPosts).toBe(1)
+  await page.unroute("**/api/guardian/realms/office/data/s3/sessions/*/buckets")
+
+  // 2. Cross-node retargeting unmount mid-DELETE (bucket and object): stale settlement must NOT flash or close ws-ops-02 dialog/state.
+  const cluster = await installClusterRetargetMock(page)
+  cluster.nodeBHasKey = true
+  let sessSeq = 0
+  let releaseStaleBucketDel: (() => void) | null = null
+  let staleBucketDelGate = new Promise<void>((resolve) => {
+    releaseStaleBucketDel = resolve
+  })
+  let releaseStaleObjDel: (() => void) | null = null
+  let staleObjDelGate = new Promise<void>((resolve) => {
+    releaseStaleObjDel = resolve
+  })
+
+  await page.route("**/api/guardian/realms/office/data/s3/sessions", (route) => {
+    if (route.request().method() !== "POST") return route.continue()
+    sessSeq += 1
+    const body = route.request().postDataJSON() as { nodeId: string }
+    const isB = body.nodeId === "n-ws-ops-02"
+    return route.fulfill({
+      status: 201,
+      json: {
+        sessionId: `sess-r11-${isB ? "b" : "a"}-${sessSeq}`,
+        realmId: "office",
+        nodeId: body.nodeId,
+        anchorId: isB ? "anchor1r11b0000000000000000000000000000000000000000" : "anchor1r11a0000000000000000000000000000000000000000",
+        targetAddr: isB ? "[fd32::2]:9000" : "[fd32::1]:9000",
+        accessKeyId: isB ? "VNR11BKEY0002" : "VNR11AKEY0001",
+        expiresAt: "2026-12-30T00:00:00.000Z",
+        saved: true,
+      },
+    })
+  })
+  await page.route("**/api/guardian/realms/office/data/s3/sessions/*/buckets", (route) => {
+    const isB = route.request().url().includes("sess-r11-b-")
+    return route.fulfill({
+      json: [
+        {
+          name: isB ? "bucket-b" : "bucket-a",
+          creationDate: "2026-12-01T00:00:00.000Z",
+          registered: false,
+          bucketId: null,
+        },
+      ],
+    })
+  })
+  await page.route("**/api/guardian/realms/office/data/s3/sessions/*/buckets/*/objects*", (route) => {
+    const isB = route.request().url().includes("sess-r11-b-")
+    return route.fulfill({
+      json: {
+        commonPrefixes: [],
+        contents: [
+          { key: isB ? "obj-b.txt" : "obj-a.txt", size: 12, etag: '"e1"', lastModified: "2026-12-01T00:00:00.000Z" },
+        ],
+        isTruncated: false,
+      },
+    })
+  })
+  await page.route("**/api/guardian/realms/office/data/s3/sessions/*/buckets/*/object/head*", (route) => {
+    const isB = route.request().url().includes("sess-r11-b-")
+    return route.fulfill({
+      json: {
+        bucket: isB ? "bucket-b" : "bucket-a",
+        key: isB ? "obj-b.txt" : "obj-a.txt",
+        contentType: "text/plain",
+        contentLength: 12,
+        etag: '"e1"',
+        lastModified: "2026-12-01T00:00:00.000Z",
+        userMeta: {},
+      },
+    })
+  })
+  await page.route("**/api/guardian/realms/office/data/s3/sessions/*/buckets/*", async (route) => {
+    if (route.request().method() !== "DELETE") return route.fallback()
+    if (route.request().url().includes("sess-r11-a-")) {
+      await staleBucketDelGate
+    }
+    return route.fulfill({ status: 204 })
+  })
+  await page.route("**/api/guardian/realms/office/data/s3/sessions/*/buckets/*/object*", async (route) => {
+    if (route.request().method() !== "DELETE") return route.fallback()
+    if (route.request().url().includes("sess-r11-a-")) {
+      await staleObjDelGate
+    }
+    return route.fulfill({ status: 204 })
+  })
+  await page.route("**/api/guardian/realms/office/data/s3/sessions/*", (route) => {
+    if (route.request().method() !== "DELETE") return route.fallback()
+    const sid = route.request().url().split("/").pop() ?? ""
+    return route.fulfill({ json: { sessionId: sid, closed: true } })
+  })
+
+  // 2a. Bucket DELETE unmount mid-flight.
+  staleBucketDelGate = new Promise<void>((resolve) => {
+    releaseStaleBucketDel = resolve
+  })
+  await page.goto("/data/explorer?realm=office")
+  await expect(page.getByText("Connected", { exact: true })).toBeVisible()
+  await expect(page.getByLabel("Select physical S3 bucket")).toHaveValue("bucket-a")
+
+  cluster.removeNodeA = true
+  cluster.holdCluster()
+  await page.getByRole("button", { name: "Manage key" }).click()
+  const saveDlgA = dialog(page, "Connect to ws-ops-01 S3 gateway")
+  await saveDlgA.getByLabel("Access key ID").fill("VNR11AKEY0001")
+  await saveDlgA.getByLabel("Secret access key").fill("r11-a-secret-0123456789")
+  await saveDlgA.getByRole("checkbox", { name: "Save sealed S3 key on this storage node" }).check()
+  await saveDlgA.getByRole("button", { name: "Connect and save" }).click()
+  await expect(saveDlgA).toBeHidden()
+
+  await page.getByRole("region", { name: "Bucket placement summary" }).getByRole("button", { name: "Delete bucket" }).click()
+  const delBucketA = dialog(page, "Delete bucket bucket-a?")
+  const staleBucketDelReq = page.waitForRequest(
+    (r) => r.method() === "DELETE" && r.url().includes("sess-r11-a-") && r.url().endsWith("/buckets/bucket-a"),
+  )
+  await delBucketA.getByRole("button", { name: "Delete bucket" }).click()
+  await staleBucketDelReq
+  const staleBucketDelResp = page.waitForResponse(
+    (r) => r.request().method() === "DELETE" && r.url().includes("sess-r11-a-") && r.url().endsWith("/buckets/bucket-a"),
+  )
+
+  cluster.releaseCluster()
+  await expect(delBucketA).toBeHidden()
+  await expect(page.getByLabel("Select physical S3 bucket")).toHaveValue("bucket-b")
+  await page.getByRole("region", { name: "Bucket placement summary" }).getByRole("button", { name: "Delete bucket" }).click()
+  const delBucketB = dialog(page, "Delete bucket bucket-b?")
+  await expect(delBucketB).toBeVisible()
+
+  releaseStaleBucketDel!()
+  await settleResponse(page, staleBucketDelResp)
+  await expect(delBucketB).toBeVisible()
+  await expect(toast(page, "Deleted bucket bucket-a")).toHaveCount(0)
+
+  // 2b. Object DELETE unmount mid-flight.
+  cluster.removeNodeA = false
+  staleObjDelGate = new Promise<void>((resolve) => {
+    releaseStaleObjDel = resolve
+  })
+  await page.goto("/data/explorer?realm=office")
+  await expect(page.getByText("Connected", { exact: true })).toBeVisible()
+  await expect(page.getByLabel("Select physical S3 bucket")).toHaveValue("bucket-a")
+
+  cluster.removeNodeA = true
+  cluster.holdCluster()
+  await page.getByRole("button", { name: "Manage key" }).click()
+  const saveDlgA2 = dialog(page, "Connect to ws-ops-01 S3 gateway")
+  await saveDlgA2.getByLabel("Access key ID").fill("VNR11AKEY0001")
+  await saveDlgA2.getByLabel("Secret access key").fill("r11-a-secret-0123456789")
+  await saveDlgA2.getByRole("checkbox", { name: "Save sealed S3 key on this storage node" }).check()
+  await saveDlgA2.getByRole("button", { name: "Connect and save" }).click()
+  await expect(saveDlgA2).toBeHidden()
+
+  if (isMobile(page)) {
+    await page.getByRole("button", { name: /^Open .*obj-a\.txt/ }).click()
+    await page.locator("[data-slot=sheet-content]").getByRole("button", { name: "Delete object" }).click()
+  } else {
+    await page.getByRole("button", { name: "Delete obj-a.txt" }).click()
+  }
+  const delObjA = dialog(page, "Delete obj-a.txt?")
+  const staleObjDelReq = page.waitForRequest(
+    (r) => r.method() === "DELETE" && r.url().includes("sess-r11-a-") && r.url().includes("/object"),
+  )
+  await delObjA.getByRole("button", { name: "Delete object" }).click()
+  await staleObjDelReq
+  const staleObjDelResp = page.waitForResponse(
+    (r) => r.request().method() === "DELETE" && r.url().includes("sess-r11-a-") && r.url().includes("/object"),
+  )
+
+  cluster.releaseCluster()
+  await expect(delObjA).toBeHidden()
+  await expect(page.getByLabel("Select physical S3 bucket")).toHaveValue("bucket-b")
+  if (isMobile(page)) {
+    await page.getByRole("button", { name: /^Open .*obj-b\.txt/ }).click()
+    await page.locator("[data-slot=sheet-content]").getByRole("button", { name: "Delete object" }).click()
+  } else {
+    await page.getByRole("button", { name: "Delete obj-b.txt" }).click()
+  }
+  const delObjB = dialog(page, "Delete obj-b.txt?")
+  await expect(delObjB).toBeVisible()
+
+  releaseStaleObjDel!()
+  await settleResponse(page, staleObjDelResp)
+  await expect(delObjB).toBeVisible()
+  await expect(toast(page, "Deleted obj-a.txt")).toHaveCount(0)
+})
+
+test("R12 W1/W5: ConnectNodeS3Dialog serializes clear and submit, uses plain SealService-free LabelWithInfo copy", async ({ page }) => {
+  await asRole(page, "admin")
+  let postCount = 0
+  let delCount = 0
+  let releasePost: (() => void) | null = null
+  const postGate = new Promise<void>((resolve) => {
+    releasePost = resolve
+  })
+
+  await page.route("**/api/guardian/realms/office/data/s3/sessions", async (route) => {
+    if (route.request().method() !== "POST") return route.continue()
+    const body = route.request().postDataJSON() as { nodeId?: string; save?: boolean } | null
+    if (body?.save) {
+      postCount += 1
+      await postGate
+      return route.fulfill({
+        status: 201,
+        json: {
+          sessionId: "sess-r12-w1",
+          realmId: "office",
+          nodeId: "n-ws-ops-01",
+          anchorId: "anchor1r12w10000000000000000000000000000000000000000",
+          targetAddr: "[fd32::1]:9000",
+          accessKeyId: "VNR12W1KEY",
+          expiresAt: "2026-12-30T00:00:00.000Z",
+          saved: true,
+        },
+      })
+    }
+    return route.fulfill({
+      status: 201,
+      json: {
+        sessionId: "sess-r12-w1-init",
+        realmId: "office",
+        nodeId: "n-ws-ops-01",
+        anchorId: "anchor1r12w10000000000000000000000000000000000000000",
+        targetAddr: "[fd32::1]:9000",
+        accessKeyId: "VNINITKEY",
+        expiresAt: "2026-12-30T00:00:00.000Z",
+        saved: true,
+      },
+    })
+  })
+  await page.route("**/api/guardian/realms/office/data/s3/sessions/*/buckets", (route) => {
+    if (route.request().method() === "GET") return route.fulfill({ json: [] })
+    return route.continue()
+  })
+  await page.route("**/api/guardian/realms/office/data/s3/sessions/*", (route) => {
+    if (route.request().method() === "DELETE") {
+      return route.fulfill({ json: { sessionId: "closed", closed: true } })
+    }
+    return route.continue()
+  })
+  await page.route("**/api/guardian/realms/office/data/nodes/n-ws-ops-01/s3-credentials", (route) => {
+    if (route.request().method() === "DELETE") {
+      delCount += 1
+      return route.fulfill({
+        json: { nodeId: "n-ws-ops-01", dataS3AccessKeyId: null, hasSavedS3Credentials: false },
+      })
+    }
+    return route.continue()
+  })
+
+  await page.goto("/data/explorer?realm=office")
+  await expect(page.getByText("Connected", { exact: true })).toBeVisible()
+  await page.getByRole("button", { name: "Manage key" }).click()
+  const dlg = dialog(page, "Connect to ws-ops-01 S3 gateway")
+
+  // W5: exact accessible name preserved, no inline SealService jargon
+  const saveCb = dlg.getByRole("checkbox", { name: "Save sealed S3 key on this storage node", exact: true })
+  await expect(saveCb).toBeVisible()
+  await expect(dlg).not.toContainText("SealService")
+  await expect(dlg.getByRole("button", { name: /About saving sealed S3 key/i })).toBeVisible()
+
+  await dlg.getByLabel("Access key ID").fill("VNR12W1KEY")
+  await dlg.getByLabel("Secret access key").fill("r12-secret-0123456789")
+  await saveCb.check()
+
+  // W1: same-tick Clear saved key click + form.requestSubmit() must NEVER run POST { save: true } and DELETE concurrently
+  await dlg.evaluate((el) => {
+    const form = el.querySelector("form")
+    const clearBtn = Array.from(el.querySelectorAll("button")).find((b) => b.textContent?.trim() === "Clear saved key")
+    if (!form || !clearBtn) throw new Error("Missing form or Clear saved key button")
+    clearBtn.click()
+    form.requestSubmit()
+  })
+  await page.evaluate(() => new Promise<void>((r) => requestAnimationFrame(() => requestAnimationFrame(() => r()))))
+  expect(postCount).toBe(0)
+  // Now we should be in confirm-clear view; back out and verify reverse order (requestSubmit then click)
+  await dlg.getByRole("button", { name: "Back" }).click()
+  await dlg.getByLabel("Secret access key").fill("r12-secret-0123456789")
+  await dlg.evaluate((el) => {
+    const form = el.querySelector("form")
+    const clearBtn = Array.from(el.querySelectorAll("button")).find((b) => b.textContent?.trim() === "Clear saved key")
+    if (!form || !clearBtn) throw new Error("Missing form or Clear saved key button")
+    form.requestSubmit()
+    clearBtn.click()
+  })
+  await expect.poll(() => postCount).toBe(1)
+  expect(delCount).toBe(0)
+  releasePost!()
+  await expect(dlg).toBeHidden()
+})
+
+test("R12 W2: missingOnNode Create uses warn dot, shows Creating spinner on active pill, tooltip on sibling, and suppresses stale toast on session switch", async ({ page }) => {
+  await asRole(page, "admin")
+  let releaseCreate: (() => void) | null = null
+  const createGate = new Promise<void>((resolve) => {
+    releaseCreate = resolve
+  })
+
+  await page.route("**/api/guardian/realms/office/data/buckets", (route) => {
+    if (route.request().method() !== "GET") return route.continue()
+    return route.fulfill({
+      json: [
+        { id: "rb-1", realmId: "office", name: "missing-alpha", description: null, resilienceNote: null, hasAcl: false, aclDefaultDeny: false, wormLocked: false, activeFreezes: 0, canaryEnabled: false, lastKeyEpoch: 1, ops24h: 0, refused24h: 0 },
+        { id: "rb-2", realmId: "office", name: "missing-beta", description: null, resilienceNote: null, hasAcl: false, aclDefaultDeny: false, wormLocked: false, activeFreezes: 0, canaryEnabled: false, lastKeyEpoch: 1, ops24h: 0, refused24h: 0 },
+      ],
+    })
+  })
+  await page.route("**/api/guardian/realms/office/data/s3/sessions/*/buckets", async (route) => {
+    if (route.request().method() === "GET") {
+      return route.fulfill({ json: [] })
+    }
+    if (route.request().method() === "POST") {
+      const body = route.request().postDataJSON() as { name?: string }
+      await createGate
+      return route.fulfill({ status: 201, json: { name: body.name, created: true } })
+    }
+    return route.continue()
+  })
+
+  await page.goto("/data/explorer?realm=office")
+  const syncBar = page.locator("div").filter({ hasText: /^Bucket sync:/ }).first()
+  await expect(syncBar).toBeVisible()
+  // Warn dot (not ok accent fill)
+  const dot = syncBar.locator("span[aria-hidden]").first()
+  await expect(dot).toHaveClass(/bg-destructive\/60/)
+
+  const createButtons = syncBar.getByRole("button", { name: "Create", exact: true })
+  await expect(createButtons).toHaveCount(2)
+  await createButtons.first().click()
+
+  // Active button shows Creating…, sibling is disabled & focusable with tooltip reason
+  await expect(syncBar.getByRole("button", { name: "Creating…" })).toBeVisible()
+  const sibling = syncBar.getByRole("button", { name: "Create", exact: true })
+  await expect(sibling).toBeDisabled()
+  await expect(sibling).toHaveAttribute("aria-disabled", "true")
+  await sibling.hover()
+  await expect(page.locator("[data-slot=tooltip-content][data-open]")).toContainText("Another bucket is being created.")
+
+  // Disconnect/switch session before create resolves -> stale toast must be suppressed
+  const createResp = page.waitForResponse(
+    (r) => r.request().method() === "POST" && r.url().includes("/s3/sessions/") && r.url().endsWith("/buckets"),
+  )
+  await page.getByRole("button", { name: "Disconnect" }).click()
+  releaseCreate!()
+  await settleResponse(page, createResp)
+  await expect(toast(page, "Created physical bucket missing-alpha")).toHaveCount(0)
+})
+
+test("R12 W3/F7: S3 dialog/sheet snapshots ignore bucket-list refetch drops and usePutS3Object invalidates original bucket", async ({ page }) => {
+  await asRole(page, "admin")
+  let dropBucketA = false
+  let putCalls = 0
+  let releasePut: (() => void) | null = null
+  const putGate = new Promise<void>((resolve) => {
+    releasePut = resolve
+  })
+  let bucketAListCalls = 0
+
+  await page.route("**/api/guardian/realms/office/data/s3/sessions/*/buckets", (route) => {
+    if (route.request().method() !== "GET") return route.continue()
+    const items = dropBucketA
+      ? [{ name: "bucket-b", creationDate: "2026-09-20T00:00:00.000Z", registered: true, bucketId: "bb" }]
+      : [
+          { name: "bucket-a", creationDate: "2026-09-20T00:00:00.000Z", registered: true, bucketId: "ba" },
+          { name: "bucket-b", creationDate: "2026-09-20T00:00:00.000Z", registered: true, bucketId: "bb" },
+        ]
+    return route.fulfill({ json: items })
+  })
+  await page.route("**/api/guardian/realms/office/data/s3/sessions/*/buckets/*/objects*", (route) => {
+    const url = route.request().url()
+    if (url.includes("/bucket-a/objects")) {
+      bucketAListCalls += 1
+      return route.fulfill({
+        json: {
+          name: "bucket-a",
+          prefix: "",
+          delimiter: "/",
+          keyCount: 1,
+          maxKeys: 1000,
+          isTruncated: false,
+          nextContinuationToken: null,
+          contents: [{ key: "alpha.txt", size: 12, etag: "ea", lastModified: "2026-09-20T00:00:00.000Z", storageClass: "STANDARD" }],
+          commonPrefixes: [],
+        },
+      })
+    }
+    return route.fulfill({
+      json: {
+        name: "bucket-b",
+        prefix: "",
+        delimiter: "/",
+        keyCount: 1,
+        maxKeys: 1000,
+        isTruncated: false,
+        nextContinuationToken: null,
+        contents: [{ key: "beta.txt", size: 12, etag: "eb", lastModified: "2026-09-20T00:00:00.000Z", storageClass: "STANDARD" }],
+        commonPrefixes: [],
+      },
+    })
+  })
+  await page.route("**/api/guardian/realms/office/data/s3/sessions/*/buckets/*/object/head*", (route) => {
+    const url = route.request().url()
+    const b = url.includes("/bucket-a/") ? "bucket-a" : "bucket-b"
+    const k = new URL(url).searchParams.get("key") ?? ""
+    return route.fulfill({
+      json: { bucket: b, key: k, contentType: "text/plain", contentLength: 12, etag: "e1", lastModified: "2026-09-20T00:00:00.000Z", userMeta: {} },
+    })
+  })
+  let deletedUrl = ""
+  await page.route("**/api/guardian/realms/office/data/s3/sessions/*/buckets/*/object?*", async (route) => {
+    if (route.request().method() === "DELETE") {
+      deletedUrl = route.request().url()
+      return route.fulfill({ json: { bucket: "bucket-a", key: "alpha.txt", deleted: true } })
+    }
+    if (route.request().method() === "PUT") {
+      putCalls += 1
+      await putGate
+      return route.fulfill({ json: { bucket: "bucket-a", key: "up.txt", etag: "eu" } })
+    }
+    return route.continue()
+  })
+
+  await page.goto("/data/explorer?realm=office")
+  const bucketSelect = page.getByLabel("Select physical S3 bucket")
+  await expect(bucketSelect).toHaveValue("bucket-a")
+
+  // F7: start upload against bucket-a, switch select to bucket-b mid-upload, finish -> invalidates bucket-a!
+  await page.getByRole("button", { name: "Upload object" }).click()
+  const upDlg = dialog(page, "Upload object to bucket-a")
+  await upDlg.getByLabel("File").setInputFiles({ name: "up.txt", mimeType: "text/plain", buffer: Buffer.from("hello") })
+  await upDlg.getByRole("button", { name: "Upload", exact: true }).click()
+  await expect.poll(() => putCalls).toBe(1)
+  const callsBeforeSwitch = bucketAListCalls
+  await bucketSelect.selectOption("bucket-b")
+  await expect(bucketSelect).toHaveValue("bucket-b")
+  releasePut!()
+  await expect(toast(page, "Uploaded up.txt")).toBeVisible()
+  // Switch back to bucket-a or verify bucket-a cache entry was invalidated (refetch fires on mount/select or immediately)
+  await bucketSelect.selectOption("bucket-a")
+  await expect.poll(() => bucketAListCalls).toBeGreaterThan(callsBeforeSwitch)
+
+  let releaseDroppedBuckets: (() => void) | null = null
+  const droppedBucketsGate = new Promise<void>((resolve) => {
+    releaseDroppedBuckets = resolve
+  })
+  await page.route("**/api/guardian/realms/office/data/s3/sessions/*/buckets", async (route) => {
+    if (route.request().method() !== "GET") return route.continue()
+    if (dropBucketA) {
+      await droppedBucketsGate
+      return route.fulfill({
+        json: [{ name: "bucket-b", creationDate: "2026-09-20T00:00:00.000Z", registered: true, bucketId: "bb" }],
+      })
+    }
+    return route.fulfill({
+      json: [
+        { name: "bucket-a", creationDate: "2026-09-20T00:00:00.000Z", registered: true, bucketId: "ba" },
+        { name: "bucket-b", creationDate: "2026-09-20T00:00:00.000Z", registered: true, bucketId: "bb" },
+      ],
+    })
+  })
+  // Trigger refetch dropping bucket-a, open DeleteS3ObjectDialog before refetch settles, then release.
+  dropBucketA = true
+  const bucketsRefetchStarted = page.waitForRequest(
+    (r) => r.method() === "GET" && /\/s3\/sessions\/[^/]+\/buckets$/.test(new URL(r.url()).pathname),
+  )
+  await page.getByRole("button", { name: "Refresh S3 objects" }).click()
+  await bucketsRefetchStarted
+  if (isMobile(page)) {
+    await page.getByRole("button", { name: /^Open .*alpha\.txt/ }).click()
+    await page.locator("[data-slot=sheet-content]").getByRole("button", { name: "Delete object" }).click()
+  } else {
+    await page.getByRole("button", { name: "Delete alpha.txt" }).click()
+  }
+  const delDlg = dialog(page, "Delete alpha.txt?")
+  await expect(delDlg).toContainText("bucket-a")
+  releaseDroppedBuckets!()
+  await expect(bucketSelect).toHaveValue("bucket-b")
+  await expect(delDlg).toContainText("bucket-a")
+  await delDlg.getByRole("button", { name: "Delete object" }).click()
+  await expect(delDlg).toBeHidden()
+  expect(deletedUrl).toContain("/buckets/bucket-a/object")
+})
+
+test("R12 W4: ConfirmConsequenceDialog, ConnectNodeS3Dialog, and UploadS3ObjectDialog scroll cleanly with zero horizontal overflow at narrow viewports", async ({ page }) => {
+  await asRole(page, "admin")
+  const longKey = `prefix/${"superlongunbrokenkeysegment".repeat(6)}.bin`
+  await page.route("**/api/guardian/realms/office/data/s3/sessions/*/buckets/*/objects*", (route) =>
+    route.fulfill({
+      json: {
+        name: "classified-intel",
+        prefix: "",
+        delimiter: "/",
+        keyCount: 1,
+        maxKeys: 1000,
+        isTruncated: false,
+        nextContinuationToken: null,
+        contents: [{ key: longKey, size: 128, etag: "elong", lastModified: "2026-09-20T00:00:00.000Z", storageClass: "STANDARD" }],
+        commonPrefixes: [],
+      },
+    }),
+  )
+  await page.route("**/api/guardian/realms/office/data/s3/sessions/*/buckets/*/object/head*", (route) =>
+    route.fulfill({
+      json: { bucket: "classified-intel", key: longKey, contentType: "application/octet-stream", contentLength: 128, etag: "elong", lastModified: "2026-09-20T00:00:00.000Z", userMeta: {} },
+    }),
+  )
+
+  await page.setViewportSize({ width: 390, height: 640 })
+  await page.goto("/data/explorer?realm=office")
+  await expect(page.getByText("Connected", { exact: true })).toBeVisible()
+
+  // ConfirmConsequenceDialog with long unbroken key
+  await page.getByRole("button", { name: new RegExp(`^Open .*${longKey.slice(0, 12)}`) }).click()
+  await page.locator("[data-slot=sheet-content]").getByRole("button", { name: "Delete object" }).click()
+  const delDlg = dialog(page, `Delete ${longKey}?`)
+  await expect(delDlg).toBeVisible()
+  const delMetrics = await delDlg.evaluate((el) => {
+    const r = el.getBoundingClientRect()
+    return { scrollWidth: el.scrollWidth, clientWidth: el.clientWidth, bottom: r.bottom }
+  })
+  expect(delMetrics.scrollWidth).toBeLessThanOrEqual(delMetrics.clientWidth + 1)
+  expect(delMetrics.bottom).toBeLessThanOrEqual(641)
+  await delDlg.getByRole("button", { name: "Cancel" }).click()
+  await expect(delDlg).toBeHidden()
+
+  // ConnectNodeS3Dialog at 390x520
+  await page.setViewportSize({ width: 390, height: 520 })
+  await page.getByRole("button", { name: "Manage key" }).click()
+  const connDlg = dialog(page, "Connect to ws-ops-01 S3 gateway")
+  await expect(connDlg).toBeVisible()
+  const connMetrics = await connDlg.evaluate((el) => {
+    const r = el.getBoundingClientRect()
+    const footer = el.querySelector("[data-slot=dialog-footer]")?.getBoundingClientRect()
+    return {
+      scrollWidth: el.scrollWidth,
+      clientWidth: el.clientWidth,
+      bottom: r.bottom,
+      footerBottom: footer?.bottom ?? 0,
+    }
+  })
+  expect(connMetrics.scrollWidth).toBeLessThanOrEqual(connMetrics.clientWidth + 1)
+  expect(connMetrics.bottom).toBeLessThanOrEqual(521)
+  expect(connMetrics.footerBottom).toBeLessThanOrEqual(521)
+  await connDlg.getByRole("button", { name: "Cancel" }).click()
+
+  // UploadS3ObjectDialog with 15 metadata rows at 390x640
+  await page.setViewportSize({ width: 390, height: 640 })
+  await page.getByRole("button", { name: "Upload object" }).click()
+  const upDlg = dialog(page, /^Upload object to /)
+  await upDlg.getByRole("button", { name: /User metadata \(x-amz-meta-\*\)/ }).click()
+  for (let i = 0; i < 14; i++) {
+    await upDlg.getByRole("button", { name: "Add metadata" }).click()
+  }
+  const upMetrics = await upDlg.evaluate((el) => {
+    const r = el.getBoundingClientRect()
+    const footer = el.querySelector("[data-slot=dialog-footer]")?.getBoundingClientRect()
+    return {
+      scrollWidth: el.scrollWidth,
+      clientWidth: el.clientWidth,
+      bottom: r.bottom,
+      footerBottom: footer?.bottom ?? 0,
+    }
+  })
+  expect(upMetrics.scrollWidth).toBeLessThanOrEqual(upMetrics.clientWidth + 1)
+  expect(upMetrics.bottom).toBeLessThanOrEqual(641)
+  expect(upMetrics.footerBottom).toBeLessThanOrEqual(641)
+  await upDlg.getByRole("button", { name: "Cancel" }).click()
+})
+
+test("R12 F6: cross-node retarget mid-DELETE s3-credentials preserves ws-ops-02 session and suppresses stale toast", async ({ page }) => {
+  await page.clock.install()
+  await asRole(page, "admin")
+  const cluster = await installClusterRetargetMock(page)
+  cluster.nodeAHasKey = true
+  cluster.nodeBHasKey = true
+  let releaseDel!: () => void
+  const delGate = new Promise<void>((resolve) => {
+    releaseDel = resolve
+  })
+
+  await page.route("**/api/guardian/realms/office/data/s3/sessions", async (route) => {
+    if (route.request().method() !== "POST") return route.continue()
+    const body = route.request().postDataJSON() as { nodeId?: string }
+    const isB = body.nodeId === "n-ws-ops-02"
+    return route.fulfill({
+      status: 201,
+      json: {
+        sessionId: isB ? "sess-f6-b" : "sess-f6-a",
+        realmId: "office",
+        nodeId: body.nodeId,
+        anchorId: "anchor1f60000000000000000000000000000000000000000000",
+        targetAddr: "[fd32::1]:9000",
+        accessKeyId: isB ? "VNKEYB" : "VNKEYA",
+        expiresAt: "2026-12-30T00:00:00.000Z",
+        saved: true,
+      },
+    })
+  })
+  await page.route("**/api/guardian/realms/office/data/s3/sessions/*/buckets", (route) => {
+    if (route.request().method() === "GET") return route.fulfill({ json: [] })
+    return route.continue()
+  })
+  await page.route("**/api/guardian/realms/office/data/s3/sessions/*", (route) => {
+    if (route.request().method() === "DELETE") return route.fulfill({ json: { sessionId: "closed", closed: true } })
+    return route.continue()
+  })
+  await page.route("**/api/guardian/realms/office/data/nodes/n-ws-ops-01/s3-credentials", async (route) => {
+    if (route.request().method() === "DELETE") {
+      await delGate
+      return route.fulfill({ json: { nodeId: "n-ws-ops-01", dataS3AccessKeyId: null, hasSavedS3Credentials: false } })
+    }
+    return route.continue()
+  })
+
+  await page.goto("/data/explorer?realm=office")
+  await expect(page.getByText("Connected", { exact: true })).toBeVisible()
+
+  await page.getByRole("button", { name: "Manage key" }).click()
+  const dlg = dialog(page, "Connect to ws-ops-01 S3 gateway")
+  await dlg.getByRole("button", { name: "Clear saved key" }).click()
+  const delStarted = page.waitForRequest(
+    (r) => r.method() === "DELETE" && r.url().includes("/nodes/n-ws-ops-01/s3-credentials"),
+  )
+  const delResp = page.waitForResponse(
+    (r) => r.request().method() === "DELETE" && r.url().includes("/nodes/n-ws-ops-01/s3-credentials"),
+  )
+  cluster.holdCluster()
+  await dlg.getByRole("button", { name: "Clear saved key" }).click()
+  await delStarted
+
+  // Drop node A from cluster via held cluster refetch -> explorer retargets to ws-ops-02 and connects sess-f6-b
+  const clusterReq = page.waitForRequest(
+    (r) => r.method() === "GET" && r.url().includes("/data/cluster"),
+  )
+  await page.clock.fastForward("02:00")
+  await page.evaluate(() => window.dispatchEvent(new Event("visibilitychange")))
+  await clusterReq
+  cluster.removeNodeA = true
+  cluster.releaseCluster()
+  await expect(page.getByText("VNKEYB")).toBeVisible()
+
+  releaseDel()
+  await settleResponse(page, delResp)
+  await expect(page.getByText("Connected", { exact: true })).toBeVisible()
+  await expect(page.getByText("VNKEYB")).toBeVisible()
+  await expect(toast(page, "Cleared saved S3 key on ws-ops-01")).toHaveCount(0)
+})
+
+test("R12 F8/F9: LiftFreezeDialog and RegisterBucketWizard block dismissal and duplicate submits while pending", async ({ page }) => {
+  await asRole(page, "admin")
+  let liftCount = 0
+  let releaseLift!: () => void
+  const liftGate = new Promise<void>((resolve) => {
+    releaseLift = resolve
+  })
+  await page.route("**/api/guardian/realms/office/data/freezes/*", async (route) => {
+    if (route.request().method() === "DELETE") {
+      liftCount += 1
+      await liftGate
+      return route.fulfill({ json: { deleted: true } })
+    }
+    return route.continue()
+  })
+
+  await page.goto("/data/policies?realm=office")
+  const liftBtn = page.getByRole("button", { name: "Lift", exact: true }).first()
+  await expect(liftBtn).toBeVisible()
+  await liftBtn.click()
+  const liftDlg = dialog(page, /^Lift freeze on /)
+  const confirmLift = liftDlg.getByRole("button", { name: "Lift freeze" })
+  await confirmLift.evaluate((el) => {
+    const b = el as HTMLButtonElement
+    b.click()
+    b.click()
+  })
+  await expect(liftDlg.getByRole("button", { name: "Lifting…" })).toBeDisabled()
+  await expect.poll(() => liftCount).toBe(1)
+  await page.keyboard.press("Escape")
+  await expect(liftDlg).toBeVisible()
+  releaseLift()
+  await expect(liftDlg).toBeHidden()
+  expect(liftCount).toBe(1)
+
+  // RegisterBucketWizard blocks dismissal while create POST is pending
+  let createCount = 0
+  let releaseCreate!: () => void
+  const createGate = new Promise<void>((resolve) => {
+    releaseCreate = resolve
+  })
+  await page.route("**/api/guardian/realms/office/data/buckets", async (route) => {
+    if (route.request().method() === "POST") {
+      createCount += 1
+      await createGate
+      return route.fulfill({
+        status: 201,
+        json: { id: "b-new-r12", realmId: "office", name: "r12-guard-bucket", description: null, resilienceNote: null, hasAcl: false, aclDefaultDeny: false, wormLocked: false, activeFreezes: 0, canaryEnabled: false, lastKeyEpoch: 1, ops24h: 0, refused24h: 0 },
+      })
+    }
+    return route.continue()
+  })
+  await page.goto("/data/buckets?realm=office")
+  await page.getByRole("button", { name: "Register bucket" }).click()
+  const wiz = dialog(page, "Register bucket")
+  await wiz.getByLabel("Bucket name").fill("r12-guard-bucket")
+  await wiz.getByRole("button", { name: "Next" }).click()
+  await wiz.getByRole("radio", { name: /Configure policy later|Inherit realm default/ }).click()
+  await wiz.getByRole("button", { name: "Next" }).click()
+  await wiz.getByRole("button", { name: "Next" }).click()
+  const submitWiz = wiz.getByRole("button", { name: "Register and publish" })
+  await submitWiz.click()
+  await expect.poll(() => createCount).toBe(1)
+  await page.keyboard.press("Escape")
+  await expect(wiz).toBeVisible()
+  releaseCreate()
+  await expect(dialog(page, "r12-guard-bucket registered")).toBeVisible()
+})
+
+test("R12 ResidencyPicker enforces shared TAINT regex (65-char rejected, = and # accepted)", async ({ page }) => {
+  await asRole(page, "admin")
+  await page.goto("/data/buckets?realm=office")
+  await page.getByRole("button", { name: "Register bucket" }).click()
+  const wiz = dialog(page, "Register bucket")
+  await wiz.getByLabel("Bucket name").fill("taint-check-bucket")
+  await wiz.getByRole("button", { name: "Next" }).click()
+  await wiz.getByRole("button", { name: "Next" }).click()
+  const taintInput = wiz.getByLabel("Residency compartments (taints)")
+  const addBtn = wiz.getByRole("button", { name: "Add", exact: true })
+
+  await taintInput.fill("a".repeat(65))
+  await addBtn.click()
+  await expect(wiz.getByRole("alert")).toBeVisible()
+
+  await taintInput.fill("tier=gold#1")
+  await addBtn.click()
+  await expect(wiz.getByRole("alert")).toHaveCount(0)
+  await expect(wiz.getByLabel("Selected residency compartments")).toContainText("taint: tier=gold#1")
+})
+
+test("R13: stale mutation errors clear on reopen/cancel in BucketSheet, ConnectNodeS3Dialog, and NodeS3CredentialsSection", async ({ page }) => {
+  await asRole(page, "admin")
+  expectRefusal(page, 500)
+
+  // 1. BucketSheet delete error clears on close + reopen
+  await page.route("**/api/guardian/realms/office/data/buckets", async (route) => {
+    if (route.request().method() !== "GET") return route.continue()
+    return route.fulfill({
+      json: [
+        {
+          id: "b-err-1",
+          realmId: "office",
+          name: "err-bucket",
+          description: null,
+          resilienceNote: null,
+          hasAcl: false,
+          aclDefaultDeny: false,
+          wormLocked: false,
+          activeFreezes: 0,
+          canaryEnabled: false,
+          lastKeyEpoch: 1,
+          ops24h: 0,
+          refused24h: 0,
+        },
+      ],
+    })
+  })
+  await page.route("**/api/guardian/realms/office/data/buckets/b-err-1", (route) => {
+    if (route.request().method() === "DELETE") {
+      return route.fulfill({ status: 500, json: { message: "Delete bucket boom" } })
+    }
+    return route.continue()
+  })
+  await page.route("**/api/guardian/realms/office/data/acls", (route) =>
+    route.request().method() === "GET" ? route.fulfill({ json: [] }) : route.continue(),
+  )
+  await page.route("**/api/guardian/realms/office/data/freezes", (route) =>
+    route.request().method() === "GET" ? route.fulfill({ json: [] }) : route.continue(),
+  )
+
+  await page.goto("/data/buckets?realm=office")
+  if (isMobile(page)) {
+    await page.getByRole("button", { name: /^Open .*err-bucket/ }).click()
+  } else {
+    await page.getByRole("cell", { name: /err-bucket/ }).click()
+  }
+  const bSheet = page.locator("[data-slot=sheet-content]")
+  await expect(bSheet).toBeVisible()
+  await bSheet.getByRole("button", { name: "Delete bucket" }).click()
+  const bDlg = dialog(page, "Delete bucket err-bucket?")
+  await bDlg.getByRole("button", { name: "Delete bucket" }).click()
+  await expect(bDlg).toContainText("Delete bucket boom")
+  await bDlg.getByRole("button", { name: "Cancel" }).click()
+  await expect(bDlg).toBeHidden()
+  await bSheet.getByRole("button", { name: "Delete bucket" }).click()
+  const bDlg2 = dialog(page, "Delete bucket err-bucket?")
+  await expect(bDlg2).not.toContainText("Delete bucket boom")
+  await bDlg2.getByRole("button", { name: "Cancel" }).click()
+
+  // 2. ConnectNodeS3Dialog clear error clears on Back + reopen
+  await page.route("**/api/guardian/realms/office/data/nodes/*/s3-credentials", (route) => {
+    if (route.request().method() === "DELETE") {
+      return route.fulfill({ status: 500, json: { message: "Clear key boom" } })
+    }
+    return route.continue()
+  })
+  await page.goto("/data/explorer?realm=office")
+  await expect(page.getByText("Connected", { exact: true })).toBeVisible()
+  await page.getByRole("button", { name: "Manage key" }).click()
+  const cDlg = dialog(page, /^Connect to .* S3 gateway$/)
+  await cDlg.getByRole("button", { name: "Clear saved key" }).click()
+  await cDlg.getByRole("button", { name: "Clear saved key" }).click()
+  await expect(cDlg).toContainText("Clear key boom")
+  await cDlg.getByRole("button", { name: "Back" }).click()
+  await cDlg.getByRole("button", { name: "Clear saved key" }).click()
+  await expect(cDlg).not.toContainText("Clear key boom")
+  await cDlg.getByRole("button", { name: "Back" }).click()
+  await cDlg.getByRole("button", { name: "Cancel" }).click()
+
+  // 3. NodeS3CredentialsSection clear error clears on Cancel + reopen
+  await page.goto("/data?realm=office")
+  const nodeRow = isMobile(page)
+    ? page.getByRole("button", { name: /^Open .*ws-ops-01/ }).first()
+    : page.getByRole("cell", { name: /ws-ops-01/ }).first()
+  await expect(nodeRow).toBeVisible()
+  await nodeRow.click()
+  const nSheet = page.locator("[data-slot=sheet-content]")
+  await expect(nSheet).toBeVisible()
+  await nSheet.getByRole("button", { name: "Clear saved key" }).click()
+  await nSheet.getByRole("button", { name: "Confirm clear key" }).click()
+  await expect(nSheet).toContainText("Clear key boom")
+  await nSheet.getByRole("button", { name: "Cancel" }).click()
+  await nSheet.getByRole("button", { name: "Clear saved key" }).click()
+  await expect(nSheet).not.toContainText("Clear key boom")
+})
+
+test("R13: creatingBucket is scoped by sessionId across nodes", async ({ page }) => {
+  await asRole(page, "admin")
+  const cluster = await installClusterRetargetMock(page)
+  cluster.nodeAHasKey = true
+  cluster.nodeBHasKey = true
+  let releaseCreate!: () => void
+  const createGate = new Promise<void>((resolve) => {
+    releaseCreate = resolve
+  })
+
+  await page.route("**/api/guardian/realms/office/data/s3/sessions", async (route) => {
+    if (route.request().method() !== "POST") return route.continue()
+    const body = route.request().postDataJSON() as { nodeId?: string }
+    const isB = body.nodeId === "n-ws-ops-02"
+    return route.fulfill({
+      status: 201,
+      json: {
+        sessionId: isB ? "sess-cb-b" : "sess-cb-a",
+        realmId: "office",
+        nodeId: body.nodeId,
+        anchorId: isB ? "anchorb000000000000000000000000000000000000000000000" : "anchora000000000000000000000000000000000000000000000",
+        targetAddr: "[fd32::1]:9000",
+        accessKeyId: isB ? "VNKEYB" : "VNKEYA",
+        expiresAt: "2026-12-30T00:00:00.000Z",
+        saved: true,
+      },
+    })
+  })
+  await page.route("**/api/guardian/realms/office/data/buckets", (route) => {
+    if (route.request().method() !== "GET") return route.continue()
+    return route.fulfill({
+      json: [
+        { id: "rb-shared", realmId: "office", name: "shared-missing", description: null, resilienceNote: null, hasAcl: false, aclDefaultDeny: false, wormLocked: false, activeFreezes: 0, canaryEnabled: false, lastKeyEpoch: 1, ops24h: 0, refused24h: 0 },
+      ],
+    })
+  })
+  await page.route("**/api/guardian/realms/office/data/s3/sessions/*", (route) => {
+    if (route.request().method() === "DELETE") return route.fulfill({ json: { sessionId: "closed", closed: true } })
+    return route.continue()
+  })
+  await page.route("**/api/guardian/realms/office/data/s3/sessions/*/buckets", async (route) => {
+    if (route.request().method() === "GET") return route.fulfill({ json: [] })
+    if (route.request().method() === "POST") {
+      const body = route.request().postDataJSON() as { name?: string }
+      await createGate
+      return route.fulfill({ status: 201, json: { name: body.name, created: true } })
+    }
+    return route.continue()
+  })
+
+  await page.goto("/data/explorer?realm=office")
+  const syncBar = page.locator("div").filter({ hasText: /^Bucket sync:/ }).first()
+  await expect(syncBar).toBeVisible()
+  await syncBar.getByRole("button", { name: "Create", exact: true }).click()
+  await expect(syncBar.getByRole("button", { name: "Creating…" })).toBeVisible()
+
+  // Switch to node B while node A create is still pending -> node B must NOT show Creating…
+  await page.getByLabel("Node", { exact: true }).selectOption({ label: "ws-ops-02 · Key saved" })
+  await expect(page.getByText("VNKEYB")).toBeVisible()
+  const syncBarB = page.locator("div").filter({ hasText: /^Bucket sync:/ }).first()
+  await expect(syncBarB.getByRole("button", { name: "Creating…" })).toHaveCount(0)
+  await expect(syncBarB.getByRole("button", { name: "Create", exact: true })).toBeDisabled()
+
+  releaseCreate()
+  await expect(syncBarB.getByRole("button", { name: "Create", exact: true })).toBeEnabled()
+})
+
+test("R13: S3ObjectSheet and UploadS3ObjectDialog pin residency to target bucket after refetch drops bucket-a", async ({ page }) => {
+  await asRole(page, "admin")
+  let dropBucketA = false
+  let releaseDrop!: () => void
+  const dropGate = new Promise<void>((resolve) => {
+    releaseDrop = resolve
+  })
+
+  await page.route("**/api/guardian/realms/office/data/acls", (route) => {
+    if (route.request().method() !== "GET") return route.continue()
+    return route.fulfill({
+      json: [
+        {
+          id: "acl-ba",
+          realmId: "office",
+          bucket: "bucket-a",
+          name: "bucket-a-acl",
+          status: "active",
+          spec: {
+            id: "bucket-a-acl",
+            bucket: "bucket-a",
+            defaultDeny: true,
+            rules: [],
+            residencyTaints: [],
+            residencyRealms: ["no-such-realm"],
+            canaryBucket: false,
+            canaryPrefixes: [],
+            requireJitDekWrap: false,
+            opsPerSec: 0,
+            maxConcurrentStreams: 0,
+          },
+          sourceIdpRuleId: null,
+          notAfter: null,
+          reached: 1,
+          publishedAt: "2026-09-20T00:00:00.000Z",
+          createdAt: "2026-09-20T00:00:00.000Z",
+          updatedAt: "2026-09-20T00:00:00.000Z",
+        },
+      ],
+    })
+  })
+  await page.route("**/api/guardian/realms/office/data/s3/sessions/*/buckets", async (route) => {
+    if (route.request().method() !== "GET") return route.continue()
+    if (dropBucketA) {
+      await dropGate
+      return route.fulfill({
+        json: [{ name: "bucket-b", creationDate: "2026-09-20T00:00:00.000Z", registered: true, bucketId: "bb" }],
+      })
+    }
+    return route.fulfill({
+      json: [
+        { name: "bucket-a", creationDate: "2026-09-20T00:00:00.000Z", registered: true, bucketId: "ba" },
+        { name: "bucket-b", creationDate: "2026-09-20T00:00:00.000Z", registered: true, bucketId: "bb" },
+      ],
+    })
+  })
+  await page.route("**/api/guardian/realms/office/data/s3/sessions/*/buckets/*/objects*", (route) => {
+    const isA = route.request().url().includes("/bucket-a/")
+    return route.fulfill({
+      json: {
+        name: isA ? "bucket-a" : "bucket-b",
+        prefix: "",
+        delimiter: "/",
+        keyCount: 1,
+        maxKeys: 1000,
+        isTruncated: false,
+        nextContinuationToken: null,
+        contents: [{ key: isA ? "alpha.txt" : "beta.txt", size: 128 * 1024, etag: "e1", lastModified: "2026-09-20T00:00:00.000Z", storageClass: "STANDARD" }],
+        commonPrefixes: [],
+      },
+    })
+  })
+  await page.route("**/api/guardian/realms/office/data/s3/sessions/*/buckets/*/object/head*", (route) =>
+    route.fulfill({
+      json: { bucket: "bucket-a", key: "alpha.txt", contentType: "text/plain", contentLength: 128 * 1024, etag: "e1", lastModified: "2026-09-20T00:00:00.000Z", userMeta: {} },
+    }),
+  )
+
+  await page.goto("/data/explorer?realm=office")
+  const bucketSelect = page.getByLabel("Select physical S3 bucket")
+  await expect(bucketSelect).toHaveValue("bucket-a")
+
+  // Trigger refetch that drops bucket-a, open S3ObjectSheet for alpha.txt before it settles
+  dropBucketA = true
+  const refetchReq = page.waitForRequest(
+    (r) => r.method() === "GET" && /\/s3\/sessions\/[^/]+\/buckets$/.test(new URL(r.url()).pathname),
+  )
+  await page.getByRole("button", { name: "Refresh S3 objects" }).click()
+  await refetchReq
+  if (isMobile(page)) {
+    await page.getByRole("button", { name: /^Open .*alpha\.txt/ }).click()
+  } else {
+    await page.getByRole("cell", { name: "Open alpha.txt" }).click()
+  }
+  const sheet = page.locator("[data-slot=sheet-content]")
+  await expect(sheet).toContainText("No RS")
+  releaseDrop()
+  await expect(bucketSelect).toHaveValue("bucket-b")
+  // S3ObjectSheet must remain pinned to bucket-a's residency (No RS / 0 eligible), not bucket-b's!
+  await expect(sheet).toContainText("No RS")
+  await expect(sheet).toContainText("0 eligible nodes")
+  await page.keyboard.press("Escape")
+  await expect(sheet).toBeHidden()
+
+  // Verify UploadS3ObjectDialog also pins residency to bucket-a across refetch dropping bucket-a
+  dropBucketA = false
+  let releaseDrop2!: () => void
+  const dropGate2 = new Promise<void>((resolve) => {
+    releaseDrop2 = resolve
+  })
+  await page.unroute("**/api/guardian/realms/office/data/s3/sessions/*/buckets")
+  await page.route("**/api/guardian/realms/office/data/s3/sessions/*/buckets", async (route) => {
+    if (route.request().method() !== "GET") return route.continue()
+    if (dropBucketA) {
+      await dropGate2
+      return route.fulfill({
+        json: [{ name: "bucket-b", creationDate: "2026-09-20T00:00:00.000Z", registered: true, bucketId: "bb" }],
+      })
+    }
+    return route.fulfill({
+      json: [
+        { name: "bucket-a", creationDate: "2026-09-20T00:00:00.000Z", registered: true, bucketId: "ba" },
+        { name: "bucket-b", creationDate: "2026-09-20T00:00:00.000Z", registered: true, bucketId: "bb" },
+      ],
+    })
+  })
+  await page.getByRole("button", { name: "Refresh S3 objects" }).click()
+  await expect(bucketSelect).toHaveValue("bucket-a")
+  dropBucketA = true
+  const refetchReq2 = page.waitForRequest(
+    (r) => r.method() === "GET" && /\/s3\/sessions\/[^/]+\/buckets$/.test(new URL(r.url()).pathname),
+  )
+  await page.getByRole("button", { name: "Refresh S3 objects" }).click()
+  await refetchReq2
+  await page.getByRole("button", { name: "Upload object" }).click()
+  const upDlg = dialog(page, "Upload object to bucket-a")
+  await upDlg.getByLabel("File").setInputFiles({
+    name: "big.bin",
+    mimeType: "application/octet-stream",
+    buffer: Buffer.alloc(128 * 1024, 1),
+  })
+  await expect(upDlg).toContainText("Erasure-coded (No RS)")
+  releaseDrop2()
+  await expect(bucketSelect).toHaveValue("bucket-b")
+  await expect(upDlg).toContainText("Erasure-coded (No RS)")
+  await upDlg.getByRole("button", { name: "Cancel" }).click()
+})
+
+test("R13: UploadS3ObjectDialog Remove metadata row 1 has tooltip and >=44x44 target on mobile", async ({ page }) => {
+  await asRole(page, "admin")
+  await page.goto("/data/explorer?realm=office")
+  await expect(page.getByText("Connected", { exact: true })).toBeVisible()
+  await page.getByRole("button", { name: "Upload object" }).click()
+  const upDlg = dialog(page, /^Upload object to /)
+  await upDlg.getByRole("button", { name: /User metadata \(x-amz-meta-\*\)/ }).click()
+  const rmBtn = upDlg.getByRole("button", { name: "Remove metadata row 1" })
+  await expect(rmBtn).toBeVisible()
+  if (isMobile(page)) {
+    const box = await rmBtn.boundingBox()
+    expect(box!.width).toBeGreaterThanOrEqual(44)
+    expect(box!.height).toBeGreaterThanOrEqual(44)
+  } else {
+    await rmBtn.hover()
+    await expect(page.locator("[data-slot=tooltip-content][data-open]")).toContainText("Remove metadata row 1")
+  }
+})
+
+test("All clusters card shows 1 unknown when a storage node reports unknown liveness", async ({ page }) => {
+  await page.route("**/api/guardian/data/cluster*", async (route) => {
+    const resp = await route.fetch()
+    const body = (await resp.json()) as { nodes: Array<Record<string, unknown>> }
+    return route.fulfill({
+      response: resp,
+      json: {
+        ...body,
+        nodes: body.nodes.map((n, i) => (i === 0 ? { ...n, online: null } : n)),
+      },
+    })
+  })
+  await page.goto("/data")
+  const strip = page.getByRole("region", { name: "Storage cluster cards" })
+  const allClustersCard = strip.getByRole("button", { name: /All clusters/ })
+  await expect(allClustersCard).toBeVisible()
+  await expect(allClustersCard).toContainText("1 unknown")
+})
+
+test("Upload object stays focusable with tooltip when no physical buckets exist", async ({ page }) => {
+  await asRole(page, "admin")
+  await page.route("**/api/guardian/realms/office/data/s3/sessions/*/buckets", async (route) => {
+    if (route.request().method() === "GET") return route.fulfill({ json: [] })
+    return route.continue()
+  })
+  await page.goto("/data/explorer?realm=office")
+  await expect(page.getByText("Connected", { exact: true })).toBeVisible()
+  await expect(page.getByText("No buckets on this node")).toBeVisible()
+  const uploadBtn = page.getByRole("button", { name: "Upload object" })
+  await expect(uploadBtn).toBeVisible()
+  await expect(uploadBtn).toHaveAttribute("aria-disabled", "true")
+  await expect(uploadBtn.locator("xpath=ancestor::span[@tabindex='0']")).toHaveCount(0)
+  await uploadBtn.focus()
+  await expect(uploadBtn).toBeFocused()
+  await expect(page.locator("[data-slot=tooltip-content][data-open]")).toContainText(
+    "Create or select a bucket first.",
+  )
+})
+
+test("PageHeader mobile action layout keeps equal row-1 buttons and full-width trailing/single actions", async ({ page }) => {
+  await asRole(page, "admin")
+  for (const size of [
+    { width: 390, height: 844 },
+    { width: 600, height: 800 },
+  ]) {
+    await page.setViewportSize(size)
+    await page.goto("/data/buckets?realm=office")
+    const openLink = page.getByRole("link", { name: "Open S3 browser" })
+    const extBtn = page.getByRole("button", { name: "External S3 client" })
+    const regBtn = page.getByRole("button", { name: "Register bucket" })
+    await expect(openLink).toBeVisible()
+    await expect(extBtn).toBeVisible()
+    await expect(regBtn).toBeVisible()
+
+    const b1 = (await openLink.boundingBox())!
+    const b2 = (await extBtn.boundingBox())!
+    const b3 = (await regBtn.boundingBox())!
+    expect(Math.abs(b1.y - b2.y)).toBeLessThanOrEqual(1)
+    expect(Math.abs(b1.width - b2.width)).toBeLessThanOrEqual(1)
+    expect(b3.y).toBeGreaterThan(b1.y + b1.height - 1)
+    expect(Math.abs(b3.x - b1.x)).toBeLessThanOrEqual(1)
+    expect(Math.abs(b3.width - (b2.x + b2.width - b1.x))).toBeLessThanOrEqual(1)
+
+    await page.goto("/data/explorer?realm=office")
+    const explorerExt = page.getByRole("button", { name: "External S3 client" })
+    await expect(explorerExt).toBeVisible()
+    const eBox = (await explorerExt.boundingBox())!
+    const headerRowWidth = await explorerExt.evaluate((el) => {
+      const header = el.parentElement!.parentElement!
+      const cs = getComputedStyle(header)
+      return header.getBoundingClientRect().width - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight)
+    })
+    expect(Math.abs(eBox.width - headerRowWidth)).toBeLessThanOrEqual(1)
+
+    await page.goto("/network/policies?realm=office")
+    const testAccessBtn = page.getByRole("button", { name: "Test access" })
+    const newRuleBtn = page.getByRole("button", { name: "New access rule" })
+    await expect(testAccessBtn).toBeVisible()
+    await expect(newRuleBtn).toBeVisible()
+    const a = (await testAccessBtn.boundingBox())!
+    const b = (await newRuleBtn.boundingBox())!
+    expect(Math.abs(a.y - b.y)).toBeLessThanOrEqual(1)
+    expect(Math.abs(a.width - b.width)).toBeLessThanOrEqual(1)
+  }
 })

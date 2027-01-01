@@ -65,10 +65,12 @@ export function useRealmsDataBuckets(realmIds: string[], enabled = true) {
       retry: retryUnlessAnswered,
     })),
   })
+  const byRealm = new Map(realmIds.map((id, i) => [id, results[i]]))
   return {
     buckets: results.flatMap((q) => q.data ?? []),
     isPending: results.some((q) => q.isPending),
     error: results.find((q) => q.error)?.error ?? null,
+    byRealm,
   }
 }
 

@@ -51,6 +51,8 @@ const ROUTES = [
   { path: "/defence/agent?tab=setup", heading: "Intrusion Agent", title: "Intrusion Agent · Guardian" },
   { path: "/data", heading: "Data", title: "Data · Guardian" },
   { path: "/data/buckets", heading: "Buckets", title: "Buckets · Guardian" },
+  { path: "/data/explorer", heading: "S3 browser", title: "S3 browser · Guardian" },
+  { path: "/data/policies", heading: "Policies & holds", title: "Policies & holds · Guardian" },
   { path: "/data/audit", heading: "Activity", title: "Activity · Guardian" },
   { path: "/manage", heading: "Manage", title: "Manage · Guardian" },
   { path: "/manage/people", heading: "People", title: "People · Guardian" },

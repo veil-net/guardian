@@ -7,7 +7,6 @@ import { cn } from "cn"
 
 import { Button } from "@/components/ui/button"
 import { Sheet, SheetContent, SheetDescription, SheetFooter, SheetHeader, SheetTitle } from "@/components/ui/sheet"
-import { Spinner } from "@/components/ui/spinner"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 import { agentHref, findingRef, parseRef } from "@/components/console/agent/params"
 import {
@@ -27,10 +26,11 @@ import {
 import { DataPager, usePager } from "@/components/console/data-pager"
 import { FindingCallout } from "@/components/console/finding-callout"
 import { ProblemText } from "@/components/console/form-field"
+import { PendingButton } from "@/components/console/pending-button"
 import {
-  Blocked,
   linkText,
   Loading,
+  ReasonTooltip,
   SheetSection,
   tableCell,
   tableHead,
@@ -40,7 +40,7 @@ import { StateMark } from "@/components/console/protect/vocabulary"
 import { ReadError } from "@/components/console/states"
 import { useConsole } from "@/hooks/use-console"
 import { useFinding, useFindingActionDone, useRerunQuery, useSetFindingStatus } from "@/hooks/use-findings"
-import { useLatest } from "@/hooks/use-latest"
+import { useLatest, useMountedRef } from "@/hooks/use-latest"
 import { useIsMobile } from "@/hooks/use-mobile"
 import type {
   ApiFindingDetail,
@@ -77,7 +77,7 @@ export function FindingSheet({ open, onClose }: { open: string | null; onClose: 
         {phone && <span aria-hidden className="mx-auto mt-2 h-1 w-9 shrink-0 bg-border" />}
         <div ref={body} tabIndex={-1} className="flex min-h-0 flex-1 flex-col outline-none">
           {detail.data ? (
-            <FindingBody finding={detail.data} />
+            <FindingBody key={`${detail.data.realmId}:${detail.data.id}`} finding={detail.data} />
           ) : (
             <>
               <SheetHeader className="border-b pr-12">
@@ -221,17 +221,22 @@ function SuggestedActions({ id, finding: f }: { id: string; finding: ApiFindingD
   const done = useFindingActionDone()
   const [error, setError] = React.useState("")
   const [marking, setMarking] = React.useState<number | null>(null)
+  const mounted = useMountedRef()
+  const markInFlightRef = React.useRef(false)
   const decides = g.canOperateRealm(f.realmId)
 
   async function markDone(index: number) {
+    if (!decides || done.isPending || markInFlightRef.current) return
+    markInFlightRef.current = true
     setError("")
     setMarking(index)
     try {
       await done.mutateAsync({ realmId: f.realmId, id: f.id, index })
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err))
+      if (mounted.current) setError(err instanceof Error ? err.message : String(err))
     } finally {
-      setMarking(null)
+      markInFlightRef.current = false
+      if (mounted.current) setMarking(null)
     }
   }
 
@@ -250,17 +255,18 @@ function SuggestedActions({ id, finding: f }: { id: string; finding: ApiFindingD
           const named = isNodeStep(a.kind)
           const nodeName = step?.node.name ?? a.nodeId ?? ""
           const mark = (
-            <Button
+            <PendingButton
               variant="ghost"
               size="sm"
+              pending={marking === i}
+              pendingLabel="Marking…"
               disabled={!decides || marking !== null}
               focusableWhenDisabled
               className="data-disabled:opacity-50"
               onClick={() => void markDone(i)}
             >
-              {marking === i && <Spinner data-icon="inline-start" aria-hidden />}
-              {marking === i ? "Marking…" : "Mark done"}
-            </Button>
+              Mark done
+            </PendingButton>
           )
           return (
             <li key={i} className="flex flex-wrap items-center gap-x-3 gap-y-2 px-3 py-2.5">
@@ -278,7 +284,7 @@ function SuggestedActions({ id, finding: f }: { id: string; finding: ApiFindingD
                 )}
               </span>
               {!a.done && step && <ActButton step={step} />}
-              {!a.done && g.isManager && (decides ? mark : <Blocked reason={DECIDER}>{mark}</Blocked>)}
+              {!a.done && g.isManager && <ReasonTooltip reason={decides ? null : DECIDER}>{mark}</ReasonTooltip>}
             </li>
           )
         })}
@@ -295,19 +301,20 @@ function SuggestedActions({ id, finding: f }: { id: string; finding: ApiFindingD
  */
 function ActButton({ step }: { step: NonNullable<ReturnType<typeof nodeStep>> }) {
   if (step.taken) return <span className="text-xs text-muted-foreground">{step.taken}</span>
-  const button = (
-    <Button
-      variant="outline"
-      size="sm"
-      disabled={!!step.reason}
-      focusableWhenDisabled
-      className="data-disabled:opacity-50"
-      onClick={step.open}
-    >
-      {ACTION_WORD[step.kind]}
-    </Button>
+  return (
+    <ReasonTooltip reason={step.reason}>
+      <Button
+        variant="outline"
+        size="sm"
+        disabled={!!step.reason}
+        focusableWhenDisabled
+        className="data-disabled:opacity-50"
+        onClick={step.open}
+      >
+        {ACTION_WORD[step.kind]}
+      </Button>
+    </ReasonTooltip>
   )
-  return step.reason ? <Blocked reason={step.reason}>{button}</Blocked> : button
 }
 
 const num = (v: unknown) => (typeof v === "number" ? v : 0)
@@ -527,46 +534,44 @@ function Decision({ finding: f }: { finding: ApiFindingDetail }) {
   const set = useSetFindingStatus()
   const [error, setError] = React.useState("")
   const [asking, setAsking] = React.useState<FindingStatus | null>(null)
+  const mounted = useMountedRef()
+  const decideInFlightRef = React.useRef(false)
   if (!g.isManager) return null
   // A manager who only views the finding's realm reads it, and sees who may decide.
   const decides = g.canOperateRealm(f.realmId)
 
   async function decide(status: FindingStatus) {
+    if (!decides || set.isPending || decideInFlightRef.current) return
+    decideInFlightRef.current = true
     setError("")
     setAsking(status)
     try {
       await set.mutateAsync({ realmId: f.realmId, id: f.id, status })
-      g.flash(`${f.title}: ${STATUS_WORD[status].toLowerCase()}.`)
+      if (mounted.current) g.flash(`${f.title}: ${STATUS_WORD[status].toLowerCase()}.`)
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err))
+      if (mounted.current) setError(err instanceof Error ? err.message : String(err))
     } finally {
-      setAsking(null)
+      decideInFlightRef.current = false
+      if (mounted.current) setAsking(null)
     }
   }
 
   const settled = isSettled(f.status)
-  const button = (status: FindingStatus, label: string, pending: string, variant: "default" | "outline") => {
-    const b = (
-      <Button
-        key={status}
+  const button = (status: FindingStatus, label: string, pending: string, variant: "default" | "outline") => (
+    <ReasonTooltip key={status} reason={decides ? null : DECIDER}>
+      <PendingButton
         variant={variant}
+        pending={asking === status}
+        pendingLabel={pending}
         disabled={!decides || asking !== null}
         focusableWhenDisabled
         className="data-disabled:opacity-50"
         onClick={() => void decide(status)}
       >
-        {asking === status && <Spinner data-icon="inline-start" aria-hidden />}
-        {asking === status ? pending : label}
-      </Button>
-    )
-    return decides ? (
-      b
-    ) : (
-      <Blocked key={status} reason={DECIDER}>
-        {b}
-      </Blocked>
-    )
-  }
+        {label}
+      </PendingButton>
+    </ReasonTooltip>
+  )
 
   return (
     <SheetFooter className="mt-0 flex-row flex-wrap items-center border-t bg-muted/50 px-4 py-3 sm:px-5">

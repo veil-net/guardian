@@ -1,6 +1,21 @@
 import { expect, test } from "@playwright/test"
 
-import { dataS3DownloadHref, uploadS3Object, type S3UploadProgress } from "@/hooks/use-data-s3"
+import {
+  dataS3DownloadHref,
+  fetchS3ObjectsPage,
+  uploadS3Object,
+  type S3UploadProgress,
+} from "@/hooks/use-data-s3"
+import { TAINT } from "@/lib/guardian/taints"
+import {
+  evaluateBucketResidency,
+  formatResidencySummary,
+  idpMappingPrefixFromRuleId,
+  INLINE_THRESHOLD_BYTES,
+  isIdpRuleId,
+  resolveRealmName,
+  rsProfileForEligibleCount,
+} from "@/lib/guardian/residency"
 import { proxyErrorResponseStatus } from "@/lib/server/api"
 import {
   cliS3Export,
@@ -14,8 +29,10 @@ import {
   S3_CREDENTIALS_PATH,
   sortDataAclRules,
   summarizeDataAclRule,
+  validateS3UserMeta,
 } from "@/lib/guardian/data"
 import { isServiceUnavailable, jsonBody, read } from "@/lib/query"
+import { createFixtureS3 } from "@/lib/server/fixture-s3"
 import { overlayIpv6FromRealmAndAnchor } from "@/lib/server/overlay-ipv6"
 
 // Pure helpers, not a screen: run once on desktop project.
@@ -90,12 +107,12 @@ test("overlayIpv6FromRealmAndAnchor rejects non-ASCII Kelvin sign U+212A before 
   expect(overlayIpv6FromRealmAndAnchor(kelvinRealm, ML_DSA_87_VECTOR.anchorId)).toBeNull()
 })
 
-test("erasureProfileForNodes maps node counts 1, 2, 3, 4, and 6 to expected RS profiles", () => {
-  expect(erasureProfileForNodes(1)).toMatchObject({ k: 1, m: 0, label: "RS(1,0)" })
-  expect(erasureProfileForNodes(2)).toMatchObject({ k: 1, m: 1, label: "RS(1,1)" })
-  expect(erasureProfileForNodes(3)).toMatchObject({ k: 2, m: 1, label: "RS(2,1)" })
-  expect(erasureProfileForNodes(4)).toMatchObject({ k: 2, m: 2, label: "RS(2,2)" })
-  expect(erasureProfileForNodes(6)).toMatchObject({ k: 4, m: 2, label: "RS(4,2)" })
+test("erasureProfileForNodes maps node counts 1, 2, 3, 4, and 6 to expected canonical RS profiles", () => {
+  expect(erasureProfileForNodes(1)).toMatchObject({ k: 1, m: 0, label: "RS(1, 0)" })
+  expect(erasureProfileForNodes(2)).toMatchObject({ k: 1, m: 1, label: "RS(1, 1)" })
+  expect(erasureProfileForNodes(3)).toMatchObject({ k: 2, m: 1, label: "RS(2, 1)" })
+  expect(erasureProfileForNodes(4)).toMatchObject({ k: 2, m: 2, label: "RS(2, 2)" })
+  expect(erasureProfileForNodes(6)).toMatchObject({ k: 4, m: 2, label: "RS(4, 2)" })
 })
 
 test("cliStartS3GatewayLines emits --data-max-size, --s3-listen, and conflux s3 export", () => {
@@ -482,4 +499,484 @@ test("uploadS3Object handles single-PUT, multipart progress+complete, abort-on-f
     )
   ).rejects.toThrow()
   expect(abortedDeletes).toEqual([])
+})
+
+test("rsProfileForEligibleCount matches anchor erasure.ProfileForNodes across 0..12", () => {
+  expect(INLINE_THRESHOLD_BYTES).toBe(64 * 1024)
+  expect(rsProfileForEligibleCount(0)).toBeNull()
+  expect(rsProfileForEligibleCount(-2)).toBeNull()
+  expect(rsProfileForEligibleCount(1)).toEqual({ data: 1, parity: 0, total: 1, label: "RS(1, 0)", tolerance: 0 })
+  expect(rsProfileForEligibleCount(2)).toEqual({ data: 1, parity: 1, total: 2, label: "RS(1, 1)", tolerance: 1 })
+  expect(rsProfileForEligibleCount(3)).toEqual({ data: 2, parity: 1, total: 3, label: "RS(2, 1)", tolerance: 1 })
+  expect(rsProfileForEligibleCount(4)).toEqual({ data: 2, parity: 2, total: 4, label: "RS(2, 2)", tolerance: 2 })
+  expect(rsProfileForEligibleCount(5)).toEqual({ data: 2, parity: 2, total: 4, label: "RS(2, 2)", tolerance: 2 })
+  expect(rsProfileForEligibleCount(6)).toEqual({ data: 4, parity: 2, total: 6, label: "RS(4, 2)", tolerance: 2 })
+  expect(rsProfileForEligibleCount(12)).toEqual({ data: 4, parity: 2, total: 6, label: "RS(4, 2)", tolerance: 2 })
+})
+
+test("evaluateBucketResidency enforces OR within realms/taints, AND between both, redaction, and warnings", () => {
+  const realms = [
+    { id: "office", name: "Office", anchorRealmId: "realm1office" },
+    { id: "field", name: "Field", anchorRealmId: "realm1field" },
+    { id: "lab", name: "Lab", anchorRealmId: "realm1lab" },
+  ]
+  const mkNode = (overrides: Record<string, unknown>) =>
+    ({
+      id: "n-1",
+      realmId: "office",
+      name: "n-1",
+      anchorId: "anchor1n1",
+      role: "member",
+      dataNode: true,
+      dataZone: "zone-a",
+      dataS3Endpoint: "overlay:9000",
+      status: "active",
+      online: true,
+      lastSeen: "2026-09-24T00:00:00Z",
+      compartments: [],
+      compartmentsRedacted: false,
+      storedBytes: 100,
+      availableBytes: 1000,
+      maxBytes: 1100,
+      diskFreeBytes: 2000,
+      diskTotalBytes: 4000,
+      objects: 10,
+      shards: 20,
+      buckets: 1,
+      activeStreams: 0,
+      ...overrides,
+    }) as Parameters<typeof evaluateBucketResidency>[0][number]
+
+  const nodes = [
+    mkNode({ id: "n1", realmId: "office", dataZone: "zone-a", compartments: ["finance", "prod"], online: true }),
+    mkNode({ id: "n2", realmId: "office", dataZone: "zone-b", compartments: ["ops"], online: true }),
+    mkNode({ id: "n3", realmId: "field", dataZone: "zone-c", compartments: ["finance"], online: false }),
+    mkNode({ id: "n4", realmId: "lab", dataZone: "zone-d", compartments: ["dev"], online: true }),
+    mkNode({ id: "n5", realmId: "office", dataZone: "zone-a", compartments: ["finance"], status: "revoked" }),
+    mkNode({ id: "n6", realmId: "office", dataZone: "zone-a", compartments: ["finance"], dataNode: false }),
+  ]
+
+  // Empty policy matches all 4 active data nodes across 4 zones
+  const all = evaluateBucketResidency(nodes, realms, {})
+  expect(all.eligibleNodes.map((n) => n.id)).toEqual(["n1", "n2", "n3", "n4"])
+  expect(all.onlineEligibleCount).toBe(3)
+  expect(all.zones).toEqual(["zone-a", "zone-b", "zone-c", "zone-d"])
+  expect(all.rsProfile?.label).toBe("RS(2, 2)")
+  expect(all.redacted).toBe(false)
+  expect(all.warningTone).toBe("ok")
+  expect(all.warningText).toBeNull()
+
+  // OR within realms
+  const byRealm = evaluateBucketResidency(nodes, realms, {
+    residencyRealms: ["realm1office", "realm1field"],
+  })
+  expect(byRealm.eligibleNodes.map((n) => n.id)).toEqual(["n1", "n2", "n3"])
+
+  // OR within taints
+  const byTaint = evaluateBucketResidency(nodes, realms, {
+    residencyTaints: ["finance", "dev"],
+  })
+  expect(byTaint.eligibleNodes.map((n) => n.id)).toEqual(["n1", "n3", "n4"])
+
+  // AND between realms and taints (also covers offline < k warning when 2 nodes RS(1,1) -> wait 2 nodes has k=1, so use 3 nodes with 1 online vs k=2)
+  const realmAndTaint = evaluateBucketResidency(nodes, realms, {
+    residencyRealms: ["realm1office", "realm1field"],
+    residencyTaints: ["finance"],
+  })
+  expect(realmAndTaint.eligibleNodes.map((n) => n.id)).toEqual(["n1", "n3"])
+  expect(realmAndTaint.onlineEligibleCount).toBe(1)
+  expect(realmAndTaint.rsProfile?.label).toBe("RS(1, 1)")
+  expect(realmAndTaint.warningTone).toBe("ok")
+
+  // 0 eligible -> bad
+  const none = evaluateBucketResidency(nodes, realms, {
+    residencyRealms: ["realm1lab"],
+    residencyTaints: ["finance"],
+  })
+  expect(none.eligibleNodes).toEqual([])
+  expect(none.rsProfile).toBeNull()
+  expect(none.warningTone).toBe("bad")
+  expect(none.warningText).toBe("No active storage nodes match this residency policy.")
+
+  // 1 eligible -> bad
+  const one = evaluateBucketResidency(nodes, realms, {
+    residencyRealms: ["realm1lab"],
+  })
+  expect(one.eligibleNodes.map((n) => n.id)).toEqual(["n4"])
+  expect(one.rsProfile?.label).toBe("RS(1, 0)")
+  expect(one.warningTone).toBe("bad")
+  expect(one.warningText).toBe("Single eligible node (RS(1, 0)): zero node failure tolerance.")
+
+  // Single zone >= 2 -> warn
+  const singleZone = evaluateBucketResidency(
+    [
+      mkNode({ id: "z1", dataZone: "site-a", online: true }),
+      mkNode({ id: "z2", dataZone: "site-a", online: true }),
+    ],
+    realms,
+    {}
+  )
+  expect(singleZone.zones).toEqual(["site-a"])
+  expect(singleZone.warningTone).toBe("warn")
+  expect(singleZone.warningText).toBe("All eligible nodes sit in a single zone.")
+
+  // Fewer online than k -> warn (3 nodes -> RS(2,1) requires k=2 online)
+  const underK = evaluateBucketResidency(
+    [
+      mkNode({ id: "o1", dataZone: "z1", online: true }),
+      mkNode({ id: "o2", dataZone: "z2", online: false }),
+      mkNode({ id: "o3", dataZone: "z3", online: null }),
+    ],
+    realms,
+    {}
+  )
+  expect(underK.rsProfile?.data).toBe(2)
+  expect(underK.onlineEligibleCount).toBe(1)
+  expect(underK.warningTone).toBe("warn")
+  expect(underK.warningText).toBe("Fewer eligible nodes are currently online than required data shards.")
+
+  // taintsRedacted on spec -> never guesses, sets redacted: true
+  const specRedacted = evaluateBucketResidency(nodes, realms, {
+    residencyRealms: ["realm1office"],
+    taintsRedacted: true,
+  })
+  expect(specRedacted.redacted).toBe(true)
+  expect(specRedacted.eligibleNodes.map((n) => n.id)).toEqual(["n1", "n2"])
+  expect(specRedacted.warningText).toMatch(/redacted/i)
+
+  // compartmentsRedacted on realm-matching nodes when residencyTaints is non-empty -> redacted: true
+  const nodeRedacted = evaluateBucketResidency(
+    [
+      mkNode({ id: "r1", realmId: "office", dataZone: "z1", compartments: [], compartmentsRedacted: true }),
+      mkNode({ id: "r2", realmId: "office", dataZone: "z2", compartments: [], compartmentsRedacted: true }),
+    ],
+    realms,
+    { residencyRealms: ["realm1office"], residencyTaints: ["finance"] }
+  )
+  expect(nodeRedacted.redacted).toBe(true)
+  expect(nodeRedacted.warningText).toMatch(/redacted/i)
+})
+
+test("evaluateBucketResidency walks hierarchical realmPath ancestry and guards against parent cycles", () => {
+  const realms = [
+    { id: "g", name: "Root", anchorRealmId: "realm1root", parent: null },
+    { id: "office", name: "Office", anchorRealmId: "realm1office", parent: "g" },
+    { id: "eng", name: "Engineering", anchorRealmId: "realm1eng", parent: "office" },
+    { id: "cycle-a", name: "Cycle A", anchorRealmId: "realm1cyclea", parent: "cycle-b" },
+    { id: "cycle-b", name: "Cycle B", anchorRealmId: "realm1cycleb", parent: "cycle-a" },
+  ]
+  const mkNode = (id: string, realmId: string, dataZone: string) =>
+    ({
+      id,
+      realmId,
+      name: id,
+      anchorId: `anchor1${id}`,
+      role: "member",
+      dataNode: true,
+      dataZone,
+      dataS3Endpoint: "overlay:9000",
+      status: "active",
+      online: true,
+      lastSeen: "2026-09-24T00:00:00Z",
+      compartments: [],
+      compartmentsRedacted: false,
+      storedBytes: 100,
+      availableBytes: 1000,
+      maxBytes: 1100,
+      diskFreeBytes: 2000,
+      diskTotalBytes: 4000,
+      objects: 10,
+      shards: 20,
+      buckets: 1,
+      activeStreams: 0,
+    }) as Parameters<typeof evaluateBucketResidency>[0][number]
+
+  const nodes = [
+    mkNode("n-eng", "eng", "z1"),
+    mkNode("n-office", "office", "z2"),
+    mkNode("n-cycle", "cycle-a", "z3"),
+  ]
+
+  // Root anchorRealmId matches descendants via parent chain (matches anchor slices.Contains(realmPath, want))
+  const rootMatch = evaluateBucketResidency(nodes, realms, { residencyRealms: ["realm1root"] })
+  expect(rootMatch.eligibleNodes.map((n) => n.id)).toEqual(["n-eng", "n-office"])
+
+  // Mid-level parent realm matches descendant
+  const parentMatch = evaluateBucketResidency(nodes, realms, { residencyRealms: ["realm1office"] })
+  expect(parentMatch.eligibleNodes.map((n) => n.id)).toEqual(["n-eng", "n-office"])
+
+  // Cycle terminates cleanly and matches cycle members without hanging
+  const cycleMatch = evaluateBucketResidency(nodes, realms, { residencyRealms: ["realm1cycleb"] })
+  expect(cycleMatch.eligibleNodes.map((n) => n.id)).toEqual(["n-cycle"])
+
+  const cycleMiss = evaluateBucketResidency(nodes, realms, { residencyRealms: ["realm1nonexistent"] })
+  expect(cycleMiss.eligibleNodes).toEqual([])
+})
+
+test("resolveRealmName and formatResidencySummary resolve anchorRealmId and id consistently", () => {
+  const realms = [
+    { id: "office", name: "Office", anchorRealmId: "realm1office0000000000" },
+    { id: "field", name: "Field", anchorRealmId: "realm1field00000000000" },
+  ]
+  expect(resolveRealmName(realms, "realm1office0000000000")).toBe("Office")
+  expect(resolveRealmName(realms, "field")).toBe("Field")
+  expect(resolveRealmName(realms, "realm1unknown00000000000000")).toMatch(/^realm1/)
+
+  expect(formatResidencySummary(realms, [], [])).toBe("Any storage node")
+  expect(formatResidencySummary(realms, ["realm1office0000000000"], ["restricted"])).toBe(
+    "realm: Office, taint: restricted"
+  )
+  expect(
+    formatResidencySummary(realms, ["office"], ["restricted"], { taintsRedacted: true })
+  ).toBe("Redacted (read-only)")
+})
+
+test("isIdpRuleId and idpMappingPrefixFromRuleId parse lowercase idp-<8hex>-* identifiers strictly", () => {
+  expect(isIdpRuleId("idp-33333333-1")).toBe(true)
+  expect(isIdpRuleId("IDP-AABBCCDD-rule")).toBe(false)
+  expect(isIdpRuleId("idp-AABBCCDD-rule")).toBe(false)
+  expect(isIdpRuleId("idp-1234567-1")).toBe(false)
+  expect(isIdpRuleId("allow-office-read")).toBe(false)
+  expect(isIdpRuleId(null)).toBe(false)
+  expect(isIdpRuleId(undefined)).toBe(false)
+
+  expect(idpMappingPrefixFromRuleId("idp-33333333-1")).toBe("33333333")
+  expect(idpMappingPrefixFromRuleId("IDP-AABBCCDD-rule")).toBeNull()
+  expect(idpMappingPrefixFromRuleId("idp-AABBCCDD-rule")).toBeNull()
+  expect(idpMappingPrefixFromRuleId("idp-xyz12345-1")).toBeNull()
+  expect(idpMappingPrefixFromRuleId(null)).toBeNull()
+})
+
+test("uploadS3Object sends sanitized x-amz-meta-* headers on single and multipart uploads and rejects invalid keys", async () => {
+  const seenHeaders: Array<{ method: string; headers: Headers }> = []
+  const fakeFetch: typeof fetch = async (input, init) => {
+    const method = init?.method ?? "GET"
+    seenHeaders.push({ method, headers: new Headers(init?.headers) })
+    const url = String(input)
+    if (method === "POST" && url.includes("/uploads?")) {
+      return new Response(JSON.stringify({ bucket: "b", key: "k", uploadId: "u1" }), {
+        status: 201,
+        headers: { "content-type": "application/json" },
+      })
+    }
+    if (method === "PUT" && url.includes("/parts/")) {
+      return new Response(JSON.stringify({ partNumber: 1, etag: '"e1"' }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      })
+    }
+    return new Response(JSON.stringify({ bucket: "b", key: "k", etag: '"ok"' }), {
+      status: 200,
+      headers: { "content-type": "application/json" },
+    })
+  }
+
+  const small = new File(["hi"], "hi.txt", { type: "text/plain" })
+  await uploadS3Object("office", "s-1", "b", { key: "hi.txt", file: small, userMeta: { Owner: "secops", "env-tag": "prod" } }, fakeFetch)
+  expect(seenHeaders[0].method).toBe("PUT")
+  expect(seenHeaders[0].headers.get("x-amz-meta-owner")).toBe("secops")
+  expect(seenHeaders[0].headers.get("x-amz-meta-env-tag")).toBe("prod")
+
+  seenHeaders.length = 0
+  const big = new File(["abcdef"], "big.bin")
+  await uploadS3Object(
+    "office",
+    "s-1",
+    "b",
+    { key: "big.bin", file: big, multipartThresholdBytes: 2, partSizeBytes: 6, userMeta: { Classification: "internal" } },
+    fakeFetch
+  )
+  expect(seenHeaders[0].method).toBe("POST")
+  expect(seenHeaders[0].headers.get("x-amz-meta-classification")).toBe("internal")
+
+  // Invalid keys fail client-side before fetch is called
+  seenHeaders.length = 0
+  await expect(
+    uploadS3Object("office", "s-1", "b", { key: "hi.txt", file: small, userMeta: { "": "x" } }, fakeFetch)
+  ).rejects.toThrow(/metadata key/i)
+  await expect(
+    uploadS3Object("office", "s-1", "b", { key: "hi.txt", file: small, userMeta: { "bad key": "x" } }, fakeFetch)
+  ).rejects.toThrow(/metadata key/i)
+  await expect(
+    uploadS3Object("office", "s-1", "b", { key: "hi.txt", file: small, userMeta: { ok: "bad\nval" } }, fakeFetch)
+  ).rejects.toThrow(/control/i)
+
+  // Limit, duplicate, and Latin-1 ByteString checks before fetch is called
+  const tooMany = Object.fromEntries(Array.from({ length: 33 }, (_, i) => [`k${i}`, "v"]))
+  await expect(
+    uploadS3Object("office", "s-1", "b", { key: "hi.txt", file: small, userMeta: tooMany }, fakeFetch)
+  ).rejects.toThrow(/32/)
+  await expect(
+    uploadS3Object("office", "s-1", "b", { key: "hi.txt", file: small, userMeta: { ["a".repeat(129)]: "v" } }, fakeFetch)
+  ).rejects.toThrow(/128/)
+  await expect(
+    uploadS3Object("office", "s-1", "b", { key: "hi.txt", file: small, userMeta: { ok: "x".repeat(1025) } }, fakeFetch)
+  ).rejects.toThrow(/1024/)
+  await expect(
+    uploadS3Object("office", "s-1", "b", { key: "hi.txt", file: small, userMeta: { Owner: "a", owner: "b" } }, fakeFetch)
+  ).rejects.toThrow(/duplicate/i)
+  await expect(
+    uploadS3Object("office", "s-1", "b", { key: "hi.txt", file: small, userMeta: { dash: "a—b" } }, fakeFetch)
+  ).rejects.toThrow(/latin-1|bytestring/i)
+  expect(seenHeaders).toEqual([])
+})
+
+test("fetchS3ObjectsPage passes maxKeys and continuationToken query params", async () => {
+  let calledUrl = ""
+  await fetchS3ObjectsPage(
+    "office",
+    "s-1",
+    "classified-intel",
+    "reports/",
+    { maxKeys: 2, continuationToken: "2" },
+    async (input) => {
+      calledUrl = String(input)
+      return new Response(
+        JSON.stringify({
+          name: "classified-intel",
+          prefix: "reports/",
+          delimiter: "/",
+          keyCount: 0,
+          maxKeys: 2,
+          isTruncated: false,
+          nextContinuationToken: null,
+          contents: [],
+          commonPrefixes: [],
+        }),
+        { status: 200, headers: { "content-type": "application/json" } }
+      )
+    }
+  )
+  expect(calledUrl).toBe(
+    "/api/guardian/realms/office/data/s3/sessions/s-1/buckets/classified-intel/objects?prefix=reports%2F&delimiter=%2F&maxKeys=2&continuationToken=2"
+  )
+})
+
+test("validateS3UserMeta accepts valid positive and boundary inputs", () => {
+  expect(validateS3UserMeta(undefined)).toEqual({ ok: true, entries: {} })
+  expect(validateS3UserMeta({})).toEqual({ ok: true, entries: {} })
+
+  // Exactly 32 headers, key length 128, value length 1024, Latin-1 upper bound (0xFF), lowercase normalization
+  const exact32 = Object.fromEntries(Array.from({ length: 32 }, (_, i) => [`Key-${i}`, `val-${i}`]))
+  const res32 = validateS3UserMeta(exact32)
+  expect(res32.ok).toBe(true)
+  if (res32.ok) {
+    expect(Object.keys(res32.entries)).toHaveLength(32)
+    expect(res32.entries["key-0"]).toBe("val-0")
+  }
+
+  const maxKey = "a".repeat(128)
+  const maxVal = "v".repeat(1024)
+  expect(validateS3UserMeta({ [maxKey]: maxVal, latin1: "caf\u00e9-\u00ff" })).toEqual({
+    ok: true,
+    entries: { [maxKey]: maxVal, latin1: "caf\u00e9-\u00ff" },
+  })
+})
+
+test("createFixtureS3 returns 404 NoSuchBucket on missing bucket delete and isolates sessions across realms", () => {
+  const nodes = [
+    {
+      id: "n-office-1",
+      realmId: "office",
+      name: "ws-ops-01",
+      status: "active",
+      dataNode: true,
+      hasSavedS3Credentials: true,
+      dataS3AccessKeyId: "VN00OFFICE",
+      overlayIpv6: "fd78::1",
+      dataS3Endpoint: "overlay:9000",
+    },
+    {
+      id: "n-field-1",
+      realmId: "field",
+      name: "ws-field-01",
+      status: "active",
+      dataNode: true,
+      hasSavedS3Credentials: true,
+      dataS3AccessKeyId: "VN00FIELD",
+      overlayIpv6: "fd78::2",
+      dataS3Endpoint: "overlay:9000",
+    },
+  ] as Parameters<typeof createFixtureS3>[0]["nodes"] extends () => infer T ? T : never
+
+  const s3 = createFixtureS3({
+    nodes: () => nodes,
+    updateNode: () => {},
+    buckets: () => [],
+    refusal: (status, message) => Object.assign(new Error(message), { status }),
+  })
+
+  const officeSession = s3.openSession("office", { nodeId: "n-office-1" })
+  expect(() => s3.deleteBucket("office", officeSession.sessionId, "does-not-exist")).toThrow(
+    expect.objectContaining({ status: 404, message: expect.stringMatching(/NoSuchBucket/) })
+  )
+
+  // Cross-realm isolation: office session cannot be used against "field" realm
+  expect(() => s3.listBuckets("field", officeSession.sessionId)).toThrow(
+    expect.objectContaining({ status: 404 })
+  )
+  expect(() => s3.listObjects("field", officeSession.sessionId, "classified-intel")).toThrow(
+    expect.objectContaining({ status: 404 })
+  )
+  expect(() => s3.headObject("field", officeSession.sessionId, "classified-intel", "index.json")).toThrow(
+    expect.objectContaining({ status: 404 })
+  )
+  expect(() => s3.putObject("field", officeSession.sessionId, "classified-intel", "x.txt", 1, "text/plain")).toThrow(
+    expect.objectContaining({ status: 404 })
+  )
+  expect(() => s3.deleteObject("field", officeSession.sessionId, "classified-intel", "index.json")).toThrow(
+    expect.objectContaining({ status: 404 })
+  )
+  expect(() => s3.closeSession("field", officeSession.sessionId)).toThrow(
+    expect.objectContaining({ status: 404 })
+  )
+
+  // Opening a session with a node from another realm is refused
+  expect(() => s3.openSession("field", { nodeId: "n-office-1" })).toThrow(
+    expect.objectContaining({ status: 404 })
+  )
+
+  // Revoked node rejects saveCredentials and openSession with 409 Conflict
+  const revokedS3 = createFixtureS3({
+    nodes: () => [
+      {
+        id: "n-revoked-1",
+        realmId: "office",
+        name: "ws-revoked-01",
+        anchorId: "anchor1revoked0000000000000000000000000000000000000",
+        role: "storage",
+        status: "revoked",
+        dataNode: true,
+        hasSavedS3Credentials: true,
+        dataS3AccessKeyId: "VNREVOKEDKEY",
+      } as never,
+    ],
+    updateNode: () => {},
+    buckets: () => [],
+    refusal: (status, message) => Object.assign(new Error(message), { status }),
+  })
+  expect(() =>
+    revokedS3.saveCredentials("office", "n-revoked-1", { accessKeyId: "VNA", secretAccessKey: "SK" })
+  ).toThrow(expect.objectContaining({ status: 409 }))
+  expect(() => revokedS3.openSession("office", { nodeId: "n-revoked-1" })).toThrow(
+    expect.objectContaining({ status: 409 })
+  )
+  // Non-string credential fields are rejected instead of coerced via String(...)
+  expect(() =>
+    s3.saveCredentials("office", "n-office-1", { accessKeyId: 12345 as unknown, secretAccessKey: "ok" })
+  ).toThrow(expect.objectContaining({ status: 400 }))
+  expect(() =>
+    s3.saveCredentials("office", "n-office-1", { accessKeyId: "VNA", secretAccessKey: {} as unknown })
+  ).toThrow(expect.objectContaining({ status: 400 }))
+})
+
+test("TAINT regex enforces 64-char limit and allows = and # while rejecting spaces, commas, + and @", () => {
+  expect(TAINT.test("a".repeat(64))).toBe(true)
+  expect(TAINT.test("a".repeat(65))).toBe(false)
+  expect(TAINT.test("tier=gold")).toBe(true)
+  expect(TAINT.test("rack#1")).toBe(true)
+  expect(TAINT.test("has space")).toBe(false)
+  expect(TAINT.test("a,b")).toBe(false)
+  expect(TAINT.test("a+b")).toBe(false)
+  expect(TAINT.test("a@b")).toBe(false)
 })

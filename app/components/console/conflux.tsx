@@ -7,10 +7,10 @@ import { cn } from "cn"
 import { Button, buttonVariants } from "@/components/ui/button"
 import { Card } from "@/components/ui/card"
 import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select"
-import { Spinner } from "@/components/ui/spinner"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 import { CopyButton } from "@/components/console/copy-button"
 import { InfoTip } from "@/components/console/info-tip"
+import { PendingButton } from "@/components/console/pending-button"
 import {
   Blocked,
   Eyebrow,
@@ -25,6 +25,7 @@ import {
 } from "@/components/console/primitives"
 import { useConsole } from "@/hooks/use-console"
 import { confluxDownloadHref, useCheckConflux, useConflux } from "@/hooks/use-conflux"
+import { useMountedRef } from "@/hooks/use-latest"
 import type { ApiConflux, ApiConfluxBuild } from "@/lib/guardian/api-types"
 import { ago, fdate, ftime, short } from "@/lib/guardian/format"
 import { bytes } from "@/lib/guardian/metric-format"
@@ -61,14 +62,22 @@ export function ConfluxPanel() {
   const g = useConsole()
   const q = useConflux()
   const check = useCheckConflux()
+  const mounted = useMountedRef()
+  const checkInFlightRef = React.useRef(false)
   const c = q.data
 
   const checkNow = async () => {
+    if (check.isPending || checkInFlightRef.current) return
+    checkInFlightRef.current = true
     try {
       const done = await check.mutateAsync()
-      g.flash(done.changed ? "A newer conflux release is now served." : "Up to date: this is the latest conflux release on the channel.")
+      if (mounted.current) {
+        g.flash(done.changed ? "A newer conflux release is now served." : "Up to date: this is the latest conflux release on the channel.")
+      }
     } catch (e) {
-      g.flash(e instanceof Error ? e.message : String(e))
+      if (mounted.current) g.flash(e instanceof Error ? e.message : String(e))
+    } finally {
+      checkInFlightRef.current = false
     }
   }
   const offCheck = c && !c.status.updates
@@ -88,7 +97,6 @@ export function ConfluxPanel() {
                   ? "This stack runs a conflux build installed with setup.sh, and follows no channel."
                   : "Updates are disabled (GUARDIAN_CONFLUX_UPDATES in secrets/.env)."
               }
-              className="outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
             >
               <Button variant="outline" size="sm" disabled>
                 <RefreshCwIcon data-icon="inline-start" />
@@ -96,10 +104,16 @@ export function ConfluxPanel() {
               </Button>
             </Blocked>
           ) : (
-            <Button variant="outline" size="sm" onClick={() => void checkNow()} disabled={check.isPending}>
-              {check.isPending ? <Spinner data-icon="inline-start" /> : <RefreshCwIcon data-icon="inline-start" />}
-              {check.isPending ? "Checking…" : "Check now"}
-            </Button>
+            <PendingButton
+              variant="outline"
+              size="sm"
+              pending={check.isPending}
+              pendingLabel="Checking…"
+              onClick={() => void checkNow()}
+            >
+              <RefreshCwIcon data-icon="inline-start" />
+              Check now
+            </PendingButton>
           ))
         }
       />

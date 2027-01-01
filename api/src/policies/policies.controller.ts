@@ -43,6 +43,13 @@ function canRedirect(user: GuardianPrincipal): boolean {
   return hasPermission(resolvePrincipalPermissions(user), 'node-control:write');
 }
 
+function canReadIdpProvenance(user: GuardianPrincipal): boolean {
+  return hasPermission(
+    resolvePrincipalPermissions(user),
+    'idp-integrations:read',
+  );
+}
+
 @Controller('realms/:realmId/policies')
 export class PoliciesController {
   constructor(
@@ -76,6 +83,7 @@ export class PoliciesController {
       realmId,
       query,
       await this.canOperatePolicies(realmId, user),
+      canReadIdpProvenance(user),
     );
   }
 
@@ -106,6 +114,7 @@ export class PoliciesController {
       realmId,
       policyId,
       await this.canOperatePolicies(realmId, user),
+      canReadIdpProvenance(user),
     );
   }
 
@@ -124,6 +133,8 @@ export class PoliciesController {
       actor,
       canWritePolicies(user),
       canRedirect(user),
+      false,
+      canReadIdpProvenance(user),
     );
   }
 
@@ -144,6 +155,8 @@ export class PoliciesController {
       actor,
       canWritePolicies(user),
       canRedirect(user),
+      undefined,
+      canReadIdpProvenance(user),
     );
   }
 
@@ -176,6 +189,7 @@ export class PoliciesController {
       actor,
       canWritePolicies(user),
       canRedirect(user),
+      canReadIdpProvenance(user),
     );
   }
 
@@ -200,6 +214,7 @@ export class PoliciesController {
       body,
       actor,
       canWritePolicies(user),
+      canReadIdpProvenance(user),
     );
   }
 }

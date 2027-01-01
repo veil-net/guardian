@@ -159,6 +159,15 @@ async function forward(request: NextRequest, ctx: { params: Promise<{ path: stri
     return text === null ? tooLarge() : text
   }
 
+  const s3MetaHeaders: Record<string, string> = {}
+  if (isS3ObjectPut || isS3MultipartInit) {
+    request.headers.forEach((value, name) => {
+      if (name.toLowerCase().startsWith("x-amz-meta-")) {
+        s3MetaHeaders[name] = value
+      }
+    })
+  }
+
   if (!live) {
     let parsed: unknown
     if (isS3ObjectPut) {
@@ -182,6 +191,7 @@ async function forward(request: NextRequest, ctx: { params: Promise<{ path: stri
     const id = request.cookies.get(FIXTURE_COOKIE)?.value ?? randomToken()
     const answer = fixtureBackendFor(id, { fresh: request.cookies.has(FIXTURE_FRESH) })(request.method, `/${path.join("/")}`, request.nextUrl.searchParams, parsed, {
       role: request.cookies.get(FIXTURE_ROLE)?.value,
+      ...(Object.keys(s3MetaHeaders).length > 0 ? { headers: s3MetaHeaders } : {}),
     })
     // A file — an export, a conflux build — arrives as the API sends one: its own type and name.
     const res = answer.headers
@@ -211,14 +221,6 @@ async function forward(request: NextRequest, ctx: { params: Promise<{ path: stri
   // The operator's address as caddy saw it, so the API logs who acted rather than this container.
   const forwardedFor = request.headers.get("x-forwarded-for")
   const contentLength = request.headers.get("content-length")
-  const s3MetaHeaders: Record<string, string> = {}
-  if (isS3ObjectPut || isS3MultipartInit) {
-    request.headers.forEach((value, name) => {
-      if (name.toLowerCase().startsWith("x-amz-meta-")) {
-        s3MetaHeaders[name] = value
-      }
-    })
-  }
   const call = (session: Session) =>
     apiFetch(session, `/${path.map(encodeURIComponent).join("/")}${request.nextUrl.search}`, {
       method: request.method,

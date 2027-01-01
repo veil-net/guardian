@@ -3,10 +3,94 @@
  * wrappers for the Anchor v2 Data plane (`/data/*` and `/realms/:id/data/*`).
  */
 import type { ApiPolicyStatus } from "@/lib/guardian/api-types"
+import type { IdpPolicyProvenance } from "@/lib/guardian/idp"
+import { rsProfileForEligibleCount } from "@/lib/guardian/residency"
 
 export const MAX_DATA_BUCKET_LEN = 63
 export const MAX_DATA_KEY_BYTES = 1024
 export const MAX_DATA_FREEZE_TTL_MS = 7 * 86_400_000
+export const S3_META_KEY_RE = /^[a-z0-9._-]+$/i
+export const CONTROL_CHAR_RE = /[\x00-\x1f\x7f]/
+export const MAX_USER_META_HEADERS = 32
+export const MAX_USER_META_KEY_BYTES = 128
+export const MAX_USER_META_VALUE_BYTES = 1024
+
+const NON_LATIN1_RE = /[^\x00-\xff]/
+const utf8Encoder = new TextEncoder()
+
+/**
+ * Validates and normalizes a single S3 user metadata (`x-amz-meta-*`) entry
+ * before calling `fetch` or persisting in the fixture store.
+ */
+export function validateS3MetaEntry(
+  rawKey: string,
+  rawValue: string
+): { ok: true; key: string; value: string } | { ok: false; error: string } {
+  const lower = rawKey.trim().toLowerCase()
+  const key = lower.startsWith("x-amz-meta-") ? lower.slice("x-amz-meta-".length) : lower
+  if (!key || !S3_META_KEY_RE.test(key)) {
+    return {
+      ok: false,
+      error: `Invalid metadata key "${rawKey}". Use letters, digits, dots, underscores, or hyphens.`,
+    }
+  }
+  if (CONTROL_CHAR_RE.test(key) || CONTROL_CHAR_RE.test(rawValue)) {
+    return {
+      ok: false,
+      error: `Metadata "${key}" must not contain control characters.`,
+    }
+  }
+  if (NON_LATIN1_RE.test(rawValue)) {
+    return {
+      ok: false,
+      error: `Metadata "${key}" value must contain only Latin-1 (ByteString) characters.`,
+    }
+  }
+  if (utf8Encoder.encode(key).length > MAX_USER_META_KEY_BYTES) {
+    return {
+      ok: false,
+      error: `Metadata key "${key}" exceeds ${MAX_USER_META_KEY_BYTES} bytes.`,
+    }
+  }
+  if (utf8Encoder.encode(rawValue).length > MAX_USER_META_VALUE_BYTES) {
+    return {
+      ok: false,
+      error: `Metadata "${key}" value exceeds ${MAX_USER_META_VALUE_BYTES} bytes.`,
+    }
+  }
+  return { ok: true, key, value: rawValue }
+}
+
+/**
+ * Validates an entire `x-amz-meta-*` record enforcing header count, key/value
+ * byte limits, control-char and Latin-1 ByteString checks, and case-insensitive
+ * duplicate detection.
+ */
+export function validateS3UserMeta(
+  userMeta?: Record<string, string>
+): { ok: true; entries: Record<string, string> } | { ok: false; error: string } {
+  if (!userMeta) return { ok: true, entries: {} }
+  const entries: Record<string, string> = {}
+  const seen = new Set<string>()
+  let count = 0
+  for (const [rawKey, rawValue] of Object.entries(userMeta)) {
+    const res = validateS3MetaEntry(rawKey, rawValue)
+    if (!res.ok) return res
+    if (seen.has(res.key)) {
+      return { ok: false, error: `Duplicate metadata key "${res.key}".` }
+    }
+    seen.add(res.key)
+    count += 1
+    if (count > MAX_USER_META_HEADERS) {
+      return {
+        ok: false,
+        error: `At most ${MAX_USER_META_HEADERS} user metadata headers are allowed.`,
+      }
+    }
+    entries[res.key] = res.value
+  }
+  return { ok: true, entries }
+}
 
 export const DATA_OPS = ["get", "put", "delete", "list", "admin"] as const
 export type ApiDataOpKind = (typeof DATA_OPS)[number]
@@ -89,6 +173,8 @@ export interface ApiDataAcl {
   status: ApiPolicyStatus
   spec: ApiDataAclSpec
   taintsRedacted: boolean
+  sourceIdpRuleId: string | null
+  idpProvenance: IdpPolicyProvenance[]
   notAfter: string | null
   reached: number
   publishedAt: string | null
@@ -144,6 +230,19 @@ export interface ApiDataClusterNode {
   hasSavedS3Credentials?: boolean
   dataS3AccessKeyId?: string | null
   status: string
+  online: boolean | null
+  lastSeen: string | null
+  compartments: string[]
+  compartmentsRedacted: boolean
+  storedBytes: number | null
+  availableBytes: number | null
+  maxBytes: number | null
+  diskFreeBytes: number | null
+  diskTotalBytes: number | null
+  objects: number | null
+  shards: number | null
+  buckets: number | null
+  activeStreams: number | null
 }
 
 export interface ApiDataClusterHealth {
@@ -384,24 +483,24 @@ export function formatBytes(bytes: number | null | undefined): string {
 }
 
 /**
- * Auto Reed-Solomon erasure profile matching `anchor/internal/erasure/erasure.go:ProfileForNodes`
- * for counts >= 2. The `count <= 1` (`RS(1,0)`) entry is a Guardian display fallback only;
+ * Auto Reed-Solomon erasure profile derived from `rsProfileForEligibleCount`
+ * (matching `anchor/internal/erasure/erasure.go:ProfileForNodes` for counts >= 2).
+ * The `count <= 1` (`RS(1, 0)`) entry is a Guardian display fallback only;
  * anchor's `ProfileForNodes` returns `ErrTooFewNodes` for fewer than 2 nodes.
  */
 export function erasureProfileForNodes(count: number): { k: number; m: number; label: string; detail: string } {
-  if (count <= 1) {
-    return { k: 1, m: 0, label: "RS(1,0)", detail: "Local single-node storage; no parity redundancy until a second storage node joins." }
-  }
-  if (count === 2) {
-    return { k: 1, m: 1, label: "RS(1,1)", detail: "Mirror redundancy; tolerates 1 node loss." }
-  }
-  if (count === 3) {
-    return { k: 2, m: 1, label: "RS(2,1)", detail: "Striped with 1 parity shard; tolerates 1 node loss." }
-  }
-  if (count <= 5) {
-    return { k: 2, m: 2, label: "RS(2,2)", detail: "Tolerates up to 2 simultaneous node losses." }
-  }
-  return { k: 4, m: 2, label: "RS(4,2)", detail: "High-efficiency striping; tolerates up to 2 simultaneous node losses." }
+  const rs = rsProfileForEligibleCount(count <= 1 ? 1 : count)!
+  const detail =
+    rs.data === 1 && rs.parity === 0
+      ? "Local single-node storage; no parity redundancy until a second storage node joins."
+      : rs.data === 1 && rs.parity === 1
+        ? "Mirror redundancy; tolerates 1 node loss."
+        : rs.data === 2 && rs.parity === 1
+          ? "Striped with 1 parity shard; tolerates 1 node loss."
+          : rs.data === 2 && rs.parity === 2
+            ? "Tolerates up to 2 simultaneous node losses."
+            : "High-efficiency striping; tolerates up to 2 simultaneous node losses."
+  return { k: rs.data, m: rs.parity, label: rs.label, detail }
 }
 
 export interface ResolvedS3Endpoint {

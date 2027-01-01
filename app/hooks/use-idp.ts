@@ -9,12 +9,15 @@ import type {
   IdpCompilePreview,
   IdpConnectorView,
   IdpIdentityLinkView,
+  IdpListFilters,
   IdpPolicyMappingView,
   IdpRealmSettingsView,
   IdpStatusView,
   SiemForwarderView,
   UpdateIdpConnectorInput,
+  UpdateIdpPolicyMappingInput,
   UpdateIdpRealmSettingsInput,
+  UpdateSiemForwarderInput,
   UpsertIdpIdentityLinkInput,
 } from "@/lib/guardian/idp"
 import { controlKeys } from "@/hooks/use-control"
@@ -54,21 +57,62 @@ export function useIdpConnectors(enabled = true) {
   })
 }
 
-export function useIdpLinks(enabled = true) {
+function idpFilterQuery(filters?: IdpListFilters): string {
+  if (!filters) return ""
+  const qs = new URLSearchParams()
+  if (filters.connectorId) qs.set("connectorId", filters.connectorId)
+  if (filters.realmId) qs.set("realmId", filters.realmId)
+  const s = qs.toString()
+  return s ? `?${s}` : ""
+}
+
+export function idpFilterKey(base: readonly unknown[], filters?: IdpListFilters): readonly unknown[] {
+  if (!filters || (!filters.connectorId && !filters.realmId)) return base
+  return [
+    ...base,
+    {
+      ...(filters.connectorId ? { connectorId: filters.connectorId } : {}),
+      ...(filters.realmId ? { realmId: filters.realmId } : {}),
+    },
+  ] as const
+}
+
+export function useIdpLinks(enabled = true, filters?: IdpListFilters) {
   return useQuery({
-    queryKey: idpKeys.links,
-    queryFn: async () => read<IdpIdentityLinkView[]>(await fetch("/api/guardian/idp/links")),
+    queryKey: idpFilterKey(idpKeys.links, filters),
+    queryFn: async () =>
+      read<IdpIdentityLinkView[]>(await fetch(`/api/guardian/idp/links${idpFilterQuery(filters)}`)),
     retry: retryUnlessAnswered,
     enabled,
   })
 }
 
-export function useIdpMappings(enabled = true) {
+export function useIdpMappings(enabled = true, filters?: IdpListFilters) {
   return useQuery({
-    queryKey: idpKeys.mappings,
-    queryFn: async () => read<IdpPolicyMappingView[]>(await fetch("/api/guardian/idp/mappings")),
+    queryKey: idpFilterKey(idpKeys.mappings, filters),
+    queryFn: async () =>
+      read<IdpPolicyMappingView[]>(await fetch(`/api/guardian/idp/mappings${idpFilterQuery(filters)}`)),
     retry: retryUnlessAnswered,
     enabled,
+  })
+}
+
+export function useIdpMappingPreview(mappingId: string | null, enabled: boolean) {
+  return useQuery({
+    queryKey: [...idpKeys.all, "preview", mappingId] as const,
+    queryFn: async ({ signal }) =>
+      read<IdpCompilePreview>(
+        await fetch(
+          `/api/guardian/idp/mappings/${encodeURIComponent(mappingId!)}/compile?dryRun=true`,
+          { method: "POST", signal },
+        ),
+      ),
+    enabled: enabled && Boolean(mappingId),
+    gcTime: 0,
+    staleTime: 0,
+    retry: false,
+    refetchOnWindowFocus: false,
+    refetchOnReconnect: false,
   })
 }
 
@@ -93,10 +137,39 @@ export function useSiemForwarders(enabled = true) {
   })
 }
 
+export function useCompileIdpMapping() {
+  const qc = useQueryClient()
+  const invalidateKeys = (...keys: readonly (readonly unknown[])[]) =>
+    Promise.all(keys.map((queryKey) => qc.invalidateQueries({ queryKey })))
+
+  return useMutation({
+    mutationFn: async ({ id, dryRun }: { id: string; dryRun: boolean }) =>
+      read<IdpCompilePreview>(
+        await fetch(
+          `/api/guardian/idp/mappings/${encodeURIComponent(id)}/compile${dryRun ? "?dryRun=true" : ""}`,
+          { method: "POST" },
+        ),
+      ),
+    onSuccess: (data, vars) => {
+      if (!vars.dryRun) {
+        return invalidateKeys(
+          idpKeys.mappings,
+          dataKeys.root,
+          policyKeys.all(data.realmId),
+          controlKeys.events(data.realmId),
+          controlKeys.all,
+          defenceKeys.all,
+        )
+      }
+    },
+  })
+}
+
 export function useIdpMutations() {
   const qc = useQueryClient()
   const invalidateKeys = (...keys: readonly (readonly unknown[])[]) =>
     Promise.all(keys.map((queryKey) => qc.invalidateQueries({ queryKey })))
+  const compileMapping = useCompileIdpMapping()
 
   const createConnector = useMutation({
     mutationFn: async (body: CreateIdpConnectorInput) =>
@@ -121,7 +194,7 @@ export function useIdpMutations() {
       ),
     // Request variables may carry clientSecret, webhookSecret, or scimToken; never retain in mutation cache.
     gcTime: 0,
-    onSuccess: () => invalidateKeys(idpKeys.connectors),
+    onSuccess: () => invalidateKeys(idpKeys.connectors, dataKeys.root, realmKeys.realms),
   })
 
   const deleteConnector = useMutation({
@@ -129,7 +202,15 @@ export function useIdpMutations() {
       read<{ id: string; deleted: true }>(
         await fetch(`/api/guardian/idp/connectors/${encodeURIComponent(id)}`, { method: "DELETE" }),
       ),
-    onSuccess: () => invalidateKeys(idpKeys.status, idpKeys.connectors, idpKeys.links, idpKeys.mappings),
+    onSuccess: () =>
+      invalidateKeys(
+        idpKeys.status,
+        idpKeys.connectors,
+        idpKeys.links,
+        idpKeys.mappings,
+        dataKeys.root,
+        realmKeys.realms,
+      ),
   })
 
   const syncConnector = useMutation({
@@ -182,6 +263,17 @@ export function useIdpMutations() {
     onSuccess: () => invalidateKeys(idpKeys.status, idpKeys.mappings),
   })
 
+  const updateMapping = useMutation({
+    mutationFn: async ({ id, body }: { id: string; body: UpdateIdpPolicyMappingInput }) =>
+      read<IdpPolicyMappingView>(
+        await fetch(`/api/guardian/idp/mappings/${encodeURIComponent(id)}`, {
+          method: "PUT",
+          ...jsonBody(body),
+        }),
+      ),
+    onSuccess: () => invalidateKeys(idpKeys.status, idpKeys.mappings),
+  })
+
   const deleteMapping = useMutation({
     mutationFn: async (id: string) =>
       read<{ id: string; deleted: true }>(
@@ -196,28 +288,6 @@ export function useIdpMutations() {
         controlKeys.all,
         defenceKeys.all,
       ),
-  })
-
-  const compileMapping = useMutation({
-    mutationFn: async ({ id, dryRun }: { id: string; dryRun: boolean }) =>
-      read<IdpCompilePreview>(
-        await fetch(
-          `/api/guardian/idp/mappings/${encodeURIComponent(id)}/compile${dryRun ? "?dryRun=true" : ""}`,
-          { method: "POST" },
-        ),
-      ),
-    onSuccess: (data, vars) => {
-      if (!vars.dryRun) {
-        return invalidateKeys(
-          idpKeys.mappings,
-          dataKeys.root,
-          policyKeys.all(data.realmId),
-          controlKeys.events(data.realmId),
-          controlKeys.all,
-          defenceKeys.all,
-        )
-      }
-    },
   })
 
   const updateRealmSettings = useMutation({
@@ -236,6 +306,19 @@ export function useIdpMutations() {
       read<SiemForwarderView>(
         await fetch("/api/guardian/idp/siem", {
           method: "POST",
+          ...jsonBody(body),
+        }),
+      ),
+    // Request variables may carry authToken; never retain in mutation cache.
+    gcTime: 0,
+    onSuccess: () => invalidateKeys(idpKeys.siem),
+  })
+
+  const updateForwarder = useMutation({
+    mutationFn: async ({ id, body }: { id: string; body: UpdateSiemForwarderInput }) =>
+      read<SiemForwarderView>(
+        await fetch(`/api/guardian/idp/siem/${encodeURIComponent(id)}`, {
+          method: "PUT",
           ...jsonBody(body),
         }),
       ),
@@ -270,10 +353,12 @@ export function useIdpMutations() {
     upsertLink,
     deleteLink,
     createMapping,
+    updateMapping,
     deleteMapping,
     compileMapping,
     updateRealmSettings,
     createForwarder,
+    updateForwarder,
     deleteForwarder,
     exportForwarder,
   }

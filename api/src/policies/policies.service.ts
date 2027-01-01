@@ -67,6 +67,10 @@ import {
 } from '../realm-control/realm-control.service';
 import { toNanos as dateToNanos } from '../realm/realm.chain';
 import {
+  resolveIdpProvenance,
+  shouldClearSourceIdpRuleId,
+} from './idp-provenance';
+import {
   ACTIVE_DEFENSE_KINDS,
   collectPolicySpecTaints,
   isActiveDefenseKind,
@@ -335,21 +339,41 @@ export class PoliciesService
     realmId: string,
     query: ListPoliciesQueryDto,
     includeTaints: boolean,
+    includeIdpProvenance = false,
   ): Promise<PolicyView[]> {
     await this.sweepExpiredInDb(new Date(), realmId);
     const rows = await this.listRows(realmId, query);
-    return rows.map((r) => toPolicyView(r, includeTaints));
+    const provenance = includeIdpProvenance
+      ? await resolveIdpProvenance(this.db, rows)
+      : null;
+    return rows.map((r) =>
+      toPolicyView(
+        r,
+        includeTaints,
+        provenance?.get(r.id) ?? [],
+        includeIdpProvenance,
+      ),
+    );
   }
 
   async get(
     realmId: string,
     policyId: string,
     includeTaints: boolean,
+    includeIdpProvenance = false,
   ): Promise<PolicyView> {
     await this.sweepExpiredInDb(new Date(), realmId);
     const row = await this.findRow(realmId, policyId);
     if (!row) throw new NotFoundException('Policy not found.');
-    return toPolicyView(row, includeTaints);
+    const provenance = includeIdpProvenance
+      ? await resolveIdpProvenance(this.db, [row])
+      : null;
+    return toPolicyView(
+      row,
+      includeTaints,
+      provenance?.get(row.id) ?? [],
+      includeIdpProvenance,
+    );
   }
 
   async create(
@@ -359,6 +383,8 @@ export class PoliciesService
     includeTaints: boolean,
     canRedirect: boolean,
     createOnly = false,
+    includeIdpProvenance = false,
+    sourceIdpRuleId?: string | null,
   ): Promise<PolicyView> {
     if (dto.kind === 'redirect' && !canRedirect) {
       throw new ForbiddenException(
@@ -443,6 +469,7 @@ export class PoliciesService
             notAfter,
             publishedAt: publishStart,
             reached,
+            ...(sourceIdpRuleId !== undefined ? { sourceIdpRuleId } : {}),
             createdBySubject: actor.subject,
             createdByUsername: actor.username,
             updatedBySubject: actor.subject,
@@ -476,7 +503,15 @@ export class PoliciesService
         },
       });
 
-      return toPolicyView(saved, includeTaints);
+      const provenance = includeIdpProvenance
+        ? await resolveIdpProvenance(this.db, [saved])
+        : null;
+      return toPolicyView(
+        saved,
+        includeTaints,
+        provenance?.get(saved.id) ?? [],
+        includeIdpProvenance,
+      );
     });
   }
 
@@ -488,6 +523,7 @@ export class PoliciesService
     includeTaints: boolean,
     canRedirect: boolean,
     expectedUpdatedAt?: Date,
+    includeIdpProvenance = false,
   ): Promise<PolicyView> {
     const existing = await this.findRow(realmId, policyId);
     if (!existing || existing.status === 'deleted') {
@@ -501,6 +537,7 @@ export class PoliciesService
       includeTaints,
       canRedirect,
       expectedUpdatedAt,
+      includeIdpProvenance,
     );
   }
 
@@ -512,6 +549,7 @@ export class PoliciesService
     includeTaints: boolean,
     canRedirect: boolean,
     expectedUpdatedAt?: Date,
+    includeIdpProvenance = false,
   ): Promise<PolicyView> {
     if (loaded.kind === 'redirect' && !canRedirect) {
       throw new ForbiddenException(
@@ -644,6 +682,11 @@ export class PoliciesService
         const wireChanged =
           (nextStatus === 'paused' && existing.status !== 'paused') ||
           nextStatus === 'active';
+        const clearSourceIdpRuleId = shouldClearSourceIdpRuleId(
+          existing.sourceIdpRuleId,
+          nextSpec,
+          kind === 'rules' && dto.spec !== undefined,
+        );
         let updated: RealmPolicyRow | null;
         try {
           updated = await this.updateRow(
@@ -654,6 +697,7 @@ export class PoliciesService
               status: nextStatus,
               notAfter: nextNotAfter,
               reached,
+              ...(clearSourceIdpRuleId ? { sourceIdpRuleId: null } : {}),
               publishedAt:
                 nextStatus === 'active'
                   ? (publishStart ?? new Date())
@@ -710,7 +754,15 @@ export class PoliciesService
           },
         });
 
-        return toPolicyView(updated, includeTaints);
+        const provenance = includeIdpProvenance
+          ? await resolveIdpProvenance(this.db, [updated])
+          : null;
+        return toPolicyView(
+          updated,
+          includeTaints,
+          provenance?.get(updated.id) ?? [],
+          includeIdpProvenance,
+        );
       },
     );
   }
@@ -892,6 +944,7 @@ export class PoliciesService
     actor: Actor,
     includeTaints: boolean,
     canRedirect: boolean,
+    includeIdpProvenance = false,
   ): Promise<PolicyView> {
     const existing = await this.findRow(realmId, policyId);
     if (!existing || existing.status === 'deleted') {
@@ -904,6 +957,8 @@ export class PoliciesService
       actor,
       includeTaints,
       canRedirect,
+      undefined,
+      includeIdpProvenance,
     );
   }
 
@@ -913,6 +968,7 @@ export class PoliciesService
     dto: PromoteToBlockDto,
     actor: Actor,
     includeTaints: boolean,
+    includeIdpProvenance = false,
   ): Promise<{ blocked: BlockedView; policy: PolicyView }> {
     const loaded = await this.findRow(realmId, policyId);
     if (!loaded || loaded.status === 'deleted') {
@@ -950,7 +1006,7 @@ export class PoliciesService
         const { row } = await this.removeUnlocked(realmId, existing, actor);
         return {
           blocked,
-          policy: toPolicyView(row, includeTaints),
+          policy: toPolicyView(row, includeTaints, [], includeIdpProvenance),
         };
       },
     );
@@ -1891,6 +1947,16 @@ export class PoliciesService
             'Policy changed concurrently; please reload and retry.',
           );
         }
+        const nextSourceIdpRuleId =
+          values.sourceIdpRuleId !== undefined
+            ? values.sourceIdpRuleId
+            : shouldClearSourceIdpRuleId(
+                  existing.sourceIdpRuleId,
+                  values.spec,
+                  true,
+                )
+              ? null
+              : existing.sourceIdpRuleId;
         const [updated] = await tx
           .update(realmPolicies)
           .set({
@@ -1901,6 +1967,7 @@ export class PoliciesService
             notAfter: values.notAfter ?? null,
             publishedAt,
             reached: values.reached ?? 0,
+            sourceIdpRuleId: nextSourceIdpRuleId,
             updatedBySubject: values.updatedBySubject,
             updatedByUsername: values.updatedByUsername,
             updatedAt: now,

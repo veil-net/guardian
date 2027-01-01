@@ -9,7 +9,7 @@ import { isIPv4 } from "node:net"
 import { createFixtureData } from "@/lib/server/fixture-data"
 import { createFixtureS3 } from "@/lib/server/fixture-s3"
 import { fixtureOverlayIpv6 } from "@/lib/server/overlay-ipv6"
-import { createFixtureIdp } from "@/lib/server/fixture-idp"
+import { createFixtureIdp, type IdpProvenanceResolver } from "@/lib/server/fixture-idp"
 import { createFixturePolicies } from "@/lib/server/fixture-policies"
 import { FIXTURE_NOW } from "@/lib/guardian/format"
 import { ANCHOR_ID, GRANT_ID_PRINTABLE, isValidCidr, MAX_WIRE_TIME_MS, parseIpv6Groups, SAFE_BINDING_ID } from "@/lib/guardian/control"
@@ -633,10 +633,13 @@ function createFixtureBackend({ fresh = false }: FixtureStart = {}): FixtureBack
   const pki = createFixturePki()
 
   // Replicated policies, active defense, rule simulation, and offline JIT grants (PR 3).
+  let resolveProvenance: IdpProvenanceResolver = () => []
+  const callResolveProvenance: IdpProvenanceResolver = (...args) => resolveProvenance(...args)
   let policyEventSeq = 0
   const policiesApi = createFixturePolicies({
     refusal: (status, message) => new Refusal(status, message),
     nodes: () => nodes,
+    resolveProvenance: callResolveProvenance,
     recordEvent: (realmId, nodeId, action, details) => {
       controlEvents.unshift({
         id: `ce-p3-${++policyEventSeq}`,
@@ -689,6 +692,8 @@ function createFixtureBackend({ fresh = false }: FixtureStart = {}): FixtureBack
     nodes: () => nodes,
     realmAnchorId: (realmId) => realms.find((r) => r.id === realmId)?.realmId ?? `realm${"0".repeat(52)}`,
     realmAnchorIds: () => realms.map((r) => r.realmId),
+    compartmentsOf,
+    resolveProvenance: callResolveProvenance,
     recordEvent: (realmId, nodeId, action, details) => {
       controlEvents.unshift({
         id: `ce-p4-${++policyEventSeq}`,
@@ -781,6 +786,14 @@ function createFixtureBackend({ fresh = false }: FixtureStart = {}): FixtureBack
     refusal: (status, message) => new Refusal(status, message),
     nodes: () => nodes,
     realms: () => realms.map((r) => ({ id: r.id, name: r.name })),
+    onCompileMapping: (mapping, matchedAnchorIds) => {
+      if (mapping.targetKind === "data-acl") dataApi.applyIdpCompiledAcl(mapping, matchedAnchorIds)
+      else policiesApi.applyIdpCompiledRules(mapping, matchedAnchorIds)
+    },
+    onDeleteMapping: (mapping) => {
+      if (mapping.targetKind === "data-acl") dataApi.removeIdpMappingAcl(mapping)
+      else policiesApi.removeIdpMappingRules(mapping)
+    },
     recordEvent: (realmId, nodeId, action, details) => {
       controlEvents.unshift({
         id: `ce-p5-${++policyEventSeq}`,
@@ -796,6 +809,7 @@ function createFixtureBackend({ fresh = false }: FixtureStart = {}): FixtureBack
       })
     },
   })
+  resolveProvenance = idpApi.provenanceFor
 
   /** Every active realm's inventory, for what changed since the agent wrote. */
   const activeInventories = () => realms.filter((r) => r.status === "active").map((r) => fixtureInventory(nodes, r.id, CHANGES_QUERY))
@@ -1141,7 +1155,7 @@ function createFixtureBackend({ fresh = false }: FixtureStart = {}): FixtureBack
         (a === "agents" && method === "GET") ||
         (a === "audit" && method === "GET") ||
         ((a === "control-events" || a === "control-events.csv") && method === "GET") ||
-        (a === "data" && (id === "cluster" || id === "audit") && method === "GET") ||
+        (a === "data" && (id === "cluster" || id === "audit" || id === "audit.csv") && method === "GET") ||
         (a === "defence" && (id === "overview" || id === "protections" || id === "catches") && method === "GET")
       if (!allowedGlobal) {
         if (a !== "realms") throw new Refusal(403, "Forbidden resource")
@@ -1354,7 +1368,9 @@ function createFixtureBackend({ fresh = false }: FixtureStart = {}): FixtureBack
 
     if (a === "data" && id === "cluster" && method === "GET") {
       if (isUserOnly) throw new Refusal(403, "Forbidden resource")
-      return dataApi.clusterHealth(scopedRealms ?? null)
+      const operatedRealmIds: ReadonlySet<string> | "all" =
+        !scoped && fixtureRole(caller.role) === "admin" ? "all" : new Set()
+      return dataApi.clusterHealth(scopedRealms ?? null, operatedRealmIds)
     }
     if (a === "data" && (id === "audit" || id === "audit.csv") && method === "GET") {
       const ownedIds = isUserOnly ? new Set(nodes.filter((n) => userOwnsNode(n)).map((n) => n.id)) : null
@@ -2493,6 +2509,7 @@ function createFixtureBackend({ fresh = false }: FixtureStart = {}): FixtureBack
           ? true
           : Boolean(myMemberships?.some((m) => m.realmId === id && m.access === "operator"))
       const canRedirect = !scoped && effectiveRole === "admin"
+      const canReadIdp = !scoped && (effectiveRole === "admin" || effectiveRole === "auditor")
       return policiesApi.handlePolicies({
         realmId: id,
         method,
@@ -2503,6 +2520,7 @@ function createFixtureBackend({ fresh = false }: FixtureStart = {}): FixtureBack
         actor: { subject: callerSubject, username: person },
         canWrite,
         canRedirect,
+        canReadIdp,
       })
     }
 
@@ -2610,9 +2628,21 @@ function createFixtureBackend({ fresh = false }: FixtureStart = {}): FixtureBack
           }
           if (parts[6] === "buckets" && parts[7]) {
             const bucket = decodePathSegment(parts[7])
+            const extractMetaHeaders = (): Record<string, string> => {
+              const out: Record<string, string> = {}
+              if (caller.headers) {
+                for (const [k, v] of Object.entries(caller.headers)) {
+                  if (k.toLowerCase().startsWith("x-amz-meta-")) out[k] = v
+                }
+              }
+              return out
+            }
             if (!parts[8] && method === "DELETE") return s3Api.deleteBucket(id, sessionId, bucket)
             if (parts[8] === "objects" && method === "GET") {
-              return s3Api.listObjects(id, sessionId, bucket, query.get("prefix") ?? "", query.get("delimiter") ?? "/")
+              return s3Api.listObjects(id, sessionId, bucket, query.get("prefix") ?? "", query.get("delimiter") ?? "/", {
+                maxKeys: query.get("maxKeys"),
+                continuationToken: query.get("continuationToken"),
+              })
             }
             if (parts[8] === "object" && parts[9] === "head" && method === "GET") {
               return s3Api.headObject(id, sessionId, bucket, query.get("key") ?? "")
@@ -2629,7 +2659,7 @@ function createFixtureBackend({ fresh = false }: FixtureStart = {}): FixtureBack
                       ? body.length
                       : 0
               const ct = typeof meta?.contentType === "string" && meta.contentType.trim() ? meta.contentType.trim() : "application/octet-stream"
-              return s3Api.putObject(id, sessionId, bucket, key, sz, ct)
+              return s3Api.putObject(id, sessionId, bucket, key, sz, ct, extractMetaHeaders())
             }
             if (parts[8] === "object" && method === "DELETE") {
               return s3Api.deleteObject(id, sessionId, bucket, query.get("key") ?? "")
@@ -2641,7 +2671,7 @@ function createFixtureBackend({ fresh = false }: FixtureStart = {}): FixtureBack
                 typeof payload.contentType === "string" && payload.contentType.trim()
                   ? payload.contentType.trim()
                   : "application/octet-stream"
-              return new Answer(201, s3Api.createMultipartUpload(id, sessionId, bucket, key, ct))
+              return new Answer(201, s3Api.createMultipartUpload(id, sessionId, bucket, key, ct, extractMetaHeaders()))
             }
             if (parts[8] === "uploads" && parts[9]) {
               const uploadId = decodePathSegment(parts[9])
@@ -2679,6 +2709,7 @@ function createFixtureBackend({ fresh = false }: FixtureStart = {}): FixtureBack
           }
         }
       }
+      const canReadIdp = !scoped && (effectiveRole === "admin" || effectiveRole === "auditor")
       return dataApi.handleRealmData({
         realmId: id,
         method,
@@ -2688,6 +2719,8 @@ function createFixtureBackend({ fresh = false }: FixtureStart = {}): FixtureBack
         body: (body ?? {}) as Record<string, unknown>,
         canWrite,
         canDecoy,
+        canReadIdp,
+        canReadCompartments: canDecoy,
         ownedNodeIds: ownedIds,
       })
     }

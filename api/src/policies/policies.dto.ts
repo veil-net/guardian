@@ -22,6 +22,7 @@ import { TAINT } from '../conflux-node/conflux-node.dto';
 import { ANCHOR_ID } from '../conflux-node/conflux-node.manifest';
 import type { RealmPolicyRow, RealmPolicyStatus } from '../database/schema';
 import { rfc3339 } from '../flow-records/flow-query.dto';
+import type { IdpPolicyProvenance } from './idp-provenance';
 import {
   isValidCidr,
   parseIpv4,
@@ -1290,6 +1291,8 @@ export interface PolicyView {
   targetNodeId: string | null;
   spec: Record<string, unknown>;
   taintsRedacted: boolean;
+  sourceIdpRuleId: string | null;
+  idpProvenance: IdpPolicyProvenance[];
   status: RealmPolicyStatus;
   notAfter: string | null;
   publishedAt: string | null;
@@ -1324,6 +1327,8 @@ export interface SimulationResult {
 export function toPolicyView(
   row: RealmPolicyRow,
   includeTaints: boolean,
+  idpProvenance: IdpPolicyProvenance[] = [],
+  includeIdpProvenance = false,
 ): PolicyView {
   const taintsRedacted =
     !includeTaints && collectPolicySpecTaints(row.kind, row.spec).length > 0;
@@ -1336,6 +1341,10 @@ export function toPolicyView(
     targetNodeId: row.targetNodeId,
     spec: includeTaints ? row.spec : redactPolicySpecTaints(row.kind, row.spec),
     taintsRedacted,
+    sourceIdpRuleId: includeIdpProvenance
+      ? (row.sourceIdpRuleId ?? null)
+      : null,
+    idpProvenance: includeIdpProvenance ? idpProvenance : [],
     status: row.status,
     notAfter: row.notAfter ? row.notAfter.toISOString() : null,
     publishedAt: row.publishedAt ? row.publishedAt.toISOString() : null,

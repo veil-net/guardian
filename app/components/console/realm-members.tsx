@@ -20,7 +20,6 @@ import {
 import { FieldGroup } from "@/components/ui/field"
 import { Input } from "@/components/ui/input"
 import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select"
-import { Spinner } from "@/components/ui/spinner"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { ChoiceList } from "@/components/console/choice-list"
 import { ConsequenceList } from "@/components/console/consequence-list"
@@ -28,7 +27,8 @@ import { FormField, ProblemText, problemOf, type FieldProblem } from "@/componen
 import { InfoTip } from "@/components/console/info-tip"
 import { EditButton, EditForm, useEditing } from "@/components/console/inline-edit"
 import { swap } from "@/components/console/motion"
-import { Blocked, Loading, PanelHeader } from "@/components/console/primitives"
+import { PendingButton } from "@/components/console/pending-button"
+import { Loading, PanelHeader, ReasonTooltip } from "@/components/console/primitives"
 import { ReadError } from "@/components/console/states"
 import { StepsForm, StepsReview, stepsDialog, useSteps, type Step } from "@/components/console/steps"
 import { useAccounts } from "@/hooks/use-accounts"
@@ -194,16 +194,23 @@ function MemberAccessEdit({
   const { editing, pencil, open, close } = useEditing()
   const [access, setAccess] = React.useState<"viewer" | "operator">(member.access)
   const [error, setError] = React.useState("")
+  const mounted = useMountedRef()
+  const saveInFlightRef = React.useRef(false)
 
   async function save() {
+    if (update.isPending || saveInFlightRef.current) return
     if (access === member.access) return close()
+    saveInFlightRef.current = true
     setError("")
     try {
       await update.mutateAsync({ subject: member.subject, access })
+      if (!mounted.current) return
       close()
       g.flash(`${member.username} is now ${access === "operator" ? "an operator" : "a viewer"} in ${realm.name}.`)
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err))
+      if (mounted.current) setError(err instanceof Error ? err.message : String(err))
+    } finally {
+      saveInFlightRef.current = false
     }
   }
 
@@ -292,14 +299,19 @@ function RemoveMemberForm({
   const remove = useRemoveRealmMember(realm.id)
   const [error, setError] = React.useState("")
   const mounted = useMountedRef()
+  const confirmInFlightRef = React.useRef(false)
 
   async function confirm() {
+    if (remove.isPending || confirmInFlightRef.current) return
+    confirmInFlightRef.current = true
     setError("")
     try {
       await remove.mutateAsync(member.subject)
       if (mounted.current) onDone()
     } catch (err) {
       if (mounted.current) setError(err instanceof Error ? err.message : String(err))
+    } finally {
+      confirmInFlightRef.current = false
     }
   }
 
@@ -324,16 +336,16 @@ function RemoveMemberForm({
       </div>
       <DialogFooter className="mx-0 mb-0 border-t px-4 py-3 sm:px-5">
         <DialogClose render={<Button variant="outline" />}>Cancel</DialogClose>
-        <Button
+        <PendingButton
           variant="destructive"
-          disabled={remove.isPending}
+          pending={remove.isPending}
+          pendingLabel="Removing…"
           focusableWhenDisabled
           className="data-disabled:opacity-50"
           onClick={() => void confirm()}
         >
-          {remove.isPending && <Spinner data-icon="inline-start" aria-hidden />}
-          {remove.isPending ? "Removing…" : "Remove member"}
-        </Button>
+          Remove member
+        </PendingButton>
       </DialogFooter>
     </>
   )
@@ -381,17 +393,24 @@ function AddExistingMemberForm({
   const [error, setError] = React.useState("")
 
   const chosen = subject || eligible[0]?.id || ""
+  const submitInFlightRef = React.useRef(false)
 
   async function submit(e: React.FormEvent) {
     e.preventDefault()
+    if (add.isPending || submitInFlightRef.current) return
     if (!chosen) return setError("Select an account to add.")
+    submitInFlightRef.current = true
     setError("")
     try {
       const added = await add.mutateAsync({ subject: chosen, access })
-      if (mounted.current) onClose()
-      g.flash(`Added ${added.username} to ${realm.name}.`)
+      if (mounted.current) {
+        onClose()
+        g.flash(`Added ${added.username} to ${realm.name}.`)
+      }
     } catch (err) {
       if (mounted.current) setError(err instanceof Error ? err.message : String(err))
+    } finally {
+      submitInFlightRef.current = false
     }
   }
 
@@ -458,17 +477,18 @@ function AddExistingMemberForm({
       </div>
       <DialogFooter className="mx-0 mb-0 border-t px-4 py-3 sm:px-5">
         <DialogClose render={<Button type="button" variant="outline" />}>Cancel</DialogClose>
-        <Blocked reason={eligible.length === 0 ? "No unassigned guardian-manager accounts are available." : null}>
-          <Button
+        <ReasonTooltip reason={eligible.length === 0 ? "No unassigned guardian-manager accounts are available." : null}>
+          <PendingButton
             type="submit"
-            disabled={add.isPending || eligible.length === 0}
+            pending={add.isPending}
+            pendingLabel="Adding…"
+            disabled={eligible.length === 0}
             focusableWhenDisabled
             className="data-disabled:opacity-50"
           >
-            {add.isPending && <Spinner data-icon="inline-start" aria-hidden />}
-            {add.isPending ? "Adding…" : "Add member"}
-          </Button>
-        </Blocked>
+            Add member
+          </PendingButton>
+        </ReasonTooltip>
       </DialogFooter>
     </form>
   )
@@ -485,6 +505,7 @@ function ProvisionScopedAccountForm({ realm }: { realm: RealmView }) {
   const [access, setAccess] = React.useState<"viewer" | "operator">("operator")
   const [error, setError] = React.useState("")
   const [problem, setProblem] = React.useState<FieldProblem | null>(null)
+  const submitInFlightRef = React.useRef(false)
 
   const cleanUser = username.trim().toLowerCase()
 
@@ -511,11 +532,13 @@ function ProvisionScopedAccountForm({ realm }: { realm: RealmView }) {
   }
 
   async function submit() {
+    if (provision.isPending || submitInFlightRef.current) return
     const p0 = personProblem()
     if (p0) {
       steps.go(0)
       return setProblem(p0)
     }
+    submitInFlightRef.current = true
     const asked = g.state.modal
     try {
       const res = await provision.mutateAsync({
@@ -540,6 +563,8 @@ function ProvisionScopedAccountForm({ realm }: { realm: RealmView }) {
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err))
+    } finally {
+      submitInFlightRef.current = false
     }
   }
 

@@ -4,7 +4,6 @@ import * as React from "react"
 import { PlusIcon, RefreshCwIcon, TriangleAlertIcon } from "lucide-react"
 
 import { Button } from "@/components/ui/button"
-import { Spinner } from "@/components/ui/spinner"
 import { certificatesHref } from "@/components/console/certificates/certificates-tab"
 import {
   authClass,
@@ -17,12 +16,14 @@ import {
 } from "@/components/console/discover/endpoints"
 import { NeedsAuditor, useAddressParams } from "@/components/console/discover/scope"
 import { TileStrip, type Tile } from "@/components/console/figure-tiles"
-import { Blocked, Loading, Note, Page, PageHeader } from "@/components/console/primitives"
+import { PendingButton } from "@/components/console/pending-button"
+import { Blocked, Loading, Note, Page, PageHeader, ReasonTooltip } from "@/components/console/primitives"
 import { RequireCapability } from "@/components/console/section-disabled"
 import { usePeople } from "@/components/console/protect/owner"
 import { safeClass } from "@/components/console/class-mark"
 import { useCertificates, useCertToolkit, useEndpoints, useProbeAll } from "@/hooks/use-certificates"
 import { useConsole } from "@/hooks/use-console"
+import { useMountedRef } from "@/hooks/use-latest"
 import type { ApiCertificate, ApiEndpoint } from "@/lib/guardian/api-types"
 import { daysLeft } from "@/lib/guardian/format"
 import { ReadError } from "@/components/console/states"
@@ -61,9 +62,24 @@ function EndpointsInner() {
   const certificates = useCertificates({ enabled: g.can.manage, poll: false })
   const people = usePeople()
   const probeAll = useProbeAll()
+  const mounted = useMountedRef()
+  const probeAllInFlightRef = React.useRef(false)
   const list = Object.values(endpoints.data ?? {})
   const unavailable =
     toolkit.data && !toolkit.data.available ? (toolkit.data.reason ?? "This guardian's conflux cannot issue certificates").replace(/\.$/, "") : null
+
+  async function runProbeAll() {
+    if (probeAll.isPending || probeAllInFlightRef.current || list.length === 0 || !!unavailable) return
+    probeAllInFlightRef.current = true
+    try {
+      const done = await probeAll.mutateAsync(undefined)
+      if (mounted.current) g.flash(`Probed ${done.length} endpoint${done.length === 1 ? "" : "s"}.`)
+    } catch (e) {
+      if (mounted.current) g.flash(e instanceof Error ? e.message : String(e))
+    } finally {
+      probeAllInFlightRef.current = false
+    }
+  }
 
   const watch = g.can.pkiManage && (
     <Button disabled={!!unavailable} onClick={() => g.openModal({ kind: "watch-endpoint" })}>
@@ -74,23 +90,20 @@ function EndpointsInner() {
   const header = (
     <PageHeader title="TLS endpoints" description="Post-quantum key exchange status of each endpoint this guardian probes.">
       {g.can.pkiManage && (
-        <Blocked reason={unavailable ?? (list.length === 0 ? "No endpoints are watched yet." : null)}>
-          <Button
+        <ReasonTooltip reason={unavailable ?? (list.length === 0 ? "No endpoints are watched yet." : null)}>
+          <PendingButton
             variant="outline"
-            disabled={probeAll.isPending || list.length === 0 || !!unavailable}
+            pending={probeAll.isPending}
+            pendingLabel="Probing…"
+            disabled={list.length === 0 || !!unavailable}
             focusableWhenDisabled
             className="data-disabled:opacity-50"
-            onClick={() =>
-              probeAll.mutate(undefined, {
-                onSuccess: (done) => g.flash(`Probed ${done.length} endpoint${done.length === 1 ? "" : "s"}.`),
-                onError: (e) => g.flash(e.message),
-              })
-            }
+            onClick={() => void runProbeAll()}
           >
-            {probeAll.isPending ? <Spinner data-icon="inline-start" /> : <RefreshCwIcon data-icon="inline-start" />}
-            {probeAll.isPending ? "Probing…" : "Probe all"}
-          </Button>
-        </Blocked>
+            <RefreshCwIcon data-icon="inline-start" />
+            Probe all
+          </PendingButton>
+        </ReasonTooltip>
       )}
       {watch && <Blocked reason={unavailable}>{watch}</Blocked>}
     </PageHeader>

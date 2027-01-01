@@ -53,6 +53,17 @@ function canDecoy(user: GuardianPrincipal): boolean {
   );
 }
 
+function canReadIdpProvenance(user: GuardianPrincipal): boolean {
+  return hasPermission(
+    resolvePrincipalPermissions(user),
+    'idp-integrations:read',
+  );
+}
+
+function canReadNodeCompartments(user: GuardianPrincipal): boolean {
+  return hasPermission(resolvePrincipalPermissions(user), 'node-control:write');
+}
+
 @Controller('data')
 export class AllRealmsDataController {
   constructor(
@@ -67,7 +78,16 @@ export class AllRealmsDataController {
     @CurrentUser() user: GuardianPrincipal,
   ): Promise<DataClusterHealthView> {
     const realmIds = await this.realmAccess.readableRealmIds(user);
-    return this.dataNodes.clusterHealth(realmIds);
+    let operatedRealmIds: ReadonlySet<string> | 'all';
+    if (!canReadNodeCompartments(user)) {
+      operatedRealmIds = new Set();
+    } else if (this.realmAccess.isServiceAccount(user)) {
+      operatedRealmIds = realmIds === null ? 'all' : new Set(realmIds);
+    } else {
+      const operated = await this.realmAccess.operatedRealmIds(user);
+      operatedRealmIds = operated === null ? 'all' : new Set(operated);
+    }
+    return this.dataNodes.clusterHealth(realmIds, operatedRealmIds);
   }
 }
 
@@ -92,6 +112,20 @@ export class DataNodesController {
       });
   }
 
+  private async canOperateNodeCompartments(
+    realmId: string,
+    user: GuardianPrincipal,
+  ): Promise<boolean> {
+    if (!canReadNodeCompartments(user)) return false;
+    return this.realmAccess
+      .assertRealmAccess(realmId, user, 'operator')
+      .then(() => true)
+      .catch((err) => {
+        if (err instanceof ForbiddenException) return false;
+        throw err;
+      });
+  }
+
   @Get('cluster')
   @RequirePermission('data-nodes:read')
   async cluster(
@@ -99,7 +133,14 @@ export class DataNodesController {
     @CurrentUser() user: GuardianPrincipal,
   ): Promise<DataClusterHealthView> {
     await this.realmAccess.assertRealmAccess(realmId, user, 'viewer');
-    return this.dataNodes.clusterHealth([realmId]);
+    const canSeeCompartments = await this.canOperateNodeCompartments(
+      realmId,
+      user,
+    );
+    return this.dataNodes.clusterHealth(
+      [realmId],
+      canSeeCompartments ? new Set([realmId]) : new Set(),
+    );
   }
 
   // --- S3 credentials -------------------------------------------------------
@@ -192,6 +233,7 @@ export class DataNodesController {
     return this.dataNodes.listAcls(
       realmId,
       await this.canOperateData(realmId, user),
+      canReadIdpProvenance(user),
     );
   }
 
@@ -222,6 +264,7 @@ export class DataNodesController {
       realmId,
       aclId,
       await this.canOperateData(realmId, user),
+      canReadIdpProvenance(user),
     );
   }
 
@@ -234,7 +277,13 @@ export class DataNodesController {
     @CurrentActor() actor: Actor,
   ): Promise<DataAclView> {
     await this.realmAccess.assertRealmAccess(realmId, user, 'operator');
-    return this.dataNodes.createAcl(realmId, body, actor, true);
+    return this.dataNodes.createAcl(
+      realmId,
+      body,
+      actor,
+      true,
+      canReadIdpProvenance(user),
+    );
   }
 
   @Put('acls/:aclId')
@@ -247,7 +296,15 @@ export class DataNodesController {
     @CurrentActor() actor: Actor,
   ): Promise<DataAclView> {
     await this.realmAccess.assertRealmAccess(realmId, user, 'operator');
-    return this.dataNodes.updateAcl(realmId, aclId, body, actor, true);
+    return this.dataNodes.updateAcl(
+      realmId,
+      aclId,
+      body,
+      actor,
+      true,
+      undefined,
+      canReadIdpProvenance(user),
+    );
   }
 
   @Delete('acls/:aclId')

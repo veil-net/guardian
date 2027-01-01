@@ -25,6 +25,7 @@ import type {
   RealmPolicyRow,
   RealmPolicyStatus,
 } from '../database/schema';
+import type { IdpPolicyProvenance } from '../policies/idp-provenance';
 import { REALM_ID, Rfc3339Instant } from '../policies/policies.dto';
 import { Utf8Bytes } from '../realm-control/realm-control.dto';
 
@@ -717,6 +718,8 @@ export interface DataAclView {
   status: RealmPolicyStatus;
   spec: DataAclSpec;
   taintsRedacted: boolean;
+  sourceIdpRuleId: string | null;
+  idpProvenance: IdpPolicyProvenance[];
   notAfter: string | null;
   reached: number;
   publishedAt: string | null;
@@ -772,6 +775,19 @@ export interface DataClusterNodeView {
   dataS3AccessKeyId: string | null;
   hasSavedS3Credentials: boolean;
   status: string;
+  online: boolean | null;
+  lastSeen: string | null;
+  compartments: string[];
+  compartmentsRedacted: boolean;
+  storedBytes: number | null;
+  availableBytes: number | null;
+  maxBytes: number | null;
+  diskFreeBytes: number | null;
+  diskTotalBytes: number | null;
+  objects: number | null;
+  shards: number | null;
+  buckets: number | null;
+  activeStreams: number | null;
 }
 
 export interface DataClusterHealthView {
@@ -845,6 +861,8 @@ export interface DataSimulationResult {
 export function toDataAclView(
   row: RealmPolicyRow,
   includeTaints: boolean,
+  idpProvenance: IdpPolicyProvenance[] = [],
+  includeIdpProvenance = false,
 ): DataAclView {
   const raw = row.spec as unknown as DataAclSpec;
   const isObj = (v: unknown): v is Record<string, unknown> =>
@@ -885,6 +903,10 @@ export function toDataAclView(
     status: row.status,
     spec,
     taintsRedacted: redact,
+    sourceIdpRuleId: includeIdpProvenance
+      ? (row.sourceIdpRuleId ?? null)
+      : null,
+    idpProvenance: includeIdpProvenance ? idpProvenance : [],
     notAfter: row.notAfter ? row.notAfter.toISOString() : null,
     reached: row.reached ?? 0,
     publishedAt: row.publishedAt ? row.publishedAt.toISOString() : null,

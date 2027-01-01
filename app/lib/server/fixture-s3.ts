@@ -7,6 +7,7 @@ import type { ApiNode } from "@/lib/guardian/api-types"
 import {
   validateBucketName,
   validateKeyPrefix,
+  validateS3UserMeta,
   type ApiDataBucket,
   type ApiDataS3BucketItem,
   type ApiDataS3CredentialsView,
@@ -19,6 +20,15 @@ import { FIXTURE_NOW } from "@/lib/guardian/format"
 
 const UPLOAD_ID_RE = /^[\x21-\x2e\x30-\x7e]{1,256}$/
 const MAX_MULTIPART_PARTS = 10_000
+
+function normalizeUserMeta(
+  refusal: (status: number, message: string) => Error,
+  raw?: Record<string, string>
+): Record<string, string> {
+  const res = validateS3UserMeta(raw)
+  if (!res.ok) throw refusal(400, res.error)
+  return res.entries
+}
 
 function assertValidObjectTarget(
   refusal: (status: number, message: string) => Error,
@@ -39,6 +49,7 @@ function assertValidObjectTarget(
 const HOUR = 3_600_000
 
 interface StoredObject {
+  realmId: string
   bucket: string
   key: string
   size: number
@@ -65,6 +76,7 @@ export function createFixtureS3(deps: {
       bucket: string
       key: string
       contentType: string
+      userMeta: Record<string, string>
       parts: Map<number, { size: number; etag: string }>
     }
   >()
@@ -88,6 +100,7 @@ export function createFixtureS3(deps: {
 
   const objects: StoredObject[] = [
     {
+      realmId: "office",
       bucket: "classified-intel",
       key: "reports/2026-q4-posture.pdf",
       size: 148 * 1024 * 1024,
@@ -97,6 +110,7 @@ export function createFixtureS3(deps: {
       userMeta: { classification: "official-sensitive", source: "collector-eu", stripes: "10" },
     },
     {
+      realmId: "office",
       bucket: "classified-intel",
       key: "reports/2026-q3-summary.pdf",
       size: 84 * 1024 * 1024,
@@ -106,6 +120,7 @@ export function createFixtureS3(deps: {
       userMeta: { classification: "official", stripes: "6" },
     },
     {
+      realmId: "office",
       bucket: "classified-intel",
       key: "telemetry/capture-01.parquet",
       size: 412 * 1024 * 1024,
@@ -115,6 +130,7 @@ export function createFixtureS3(deps: {
       userMeta: { format: "parquet", "pqc-suite": "ML-KEM-1024/ML-DSA-87", stripes: "26" },
     },
     {
+      realmId: "office",
       bucket: "classified-intel",
       key: "canary/keys-export-2026.tar",
       size: 4096,
@@ -124,6 +140,7 @@ export function createFixtureS3(deps: {
       userMeta: { lure: "corp" },
     },
     {
+      realmId: "office",
       bucket: "classified-intel",
       key: "index.json",
       size: 1842,
@@ -133,6 +150,7 @@ export function createFixtureS3(deps: {
       userMeta: { schema: "v2" },
     },
     {
+      realmId: "office",
       bucket: "ops-backups",
       key: "postgres/nightly-2026-09-23.sql.zst",
       size: 286 * 1024 * 1024,
@@ -184,8 +202,14 @@ export function createFixtureS3(deps: {
     saveCredentials(realmId: string, nodeId: string, body: Record<string, unknown>): ApiDataS3CredentialsView {
       const node = deps.nodes().find((n) => n.id === nodeId && n.realmId === realmId && n.dataNode)
       if (!node) throw deps.refusal(404, "Storage node not found.")
-      const ak = String(body.accessKeyId ?? "").trim()
-      const sk = String(body.secretAccessKey ?? "").trim()
+      if (node.status !== "active") {
+        throw deps.refusal(409, "Node is revoked; S3 credentials cannot be saved.")
+      }
+      if (typeof body.accessKeyId !== "string" || typeof body.secretAccessKey !== "string") {
+        throw deps.refusal(400, "Both accessKeyId and secretAccessKey must be strings.")
+      }
+      const ak = body.accessKeyId.trim()
+      const sk = body.secretAccessKey.trim()
       if (!ak || !sk) throw deps.refusal(400, "Both accessKeyId and secretAccessKey are required.")
       deps.updateNode(node.id, { hasSavedS3Credentials: true, dataS3AccessKeyId: ak })
       return { nodeId: node.id, dataS3AccessKeyId: ak, hasSavedS3Credentials: true }
@@ -211,6 +235,9 @@ export function createFixtureS3(deps: {
       }
       const node = deps.nodes().find((n) => n.id === nodeId && n.realmId === realmId && n.dataNode)
       if (!node) throw deps.refusal(404, "Storage node not found in this realm.")
+      if (node.status !== "active") {
+        throw deps.refusal(409, "Node is revoked; cannot open S3 session.")
+      }
       const usingSaved = Boolean(node.hasSavedS3Credentials && !hasEphemeral)
       if (!usingSaved && !hasEphemeral) {
         throw deps.refusal(400, "Enter S3 Access Key ID and Secret Access Key, or save credentials on this node first.")
@@ -257,20 +284,46 @@ export function createFixtureS3(deps: {
       const bErr = validateBucketName(name)
       if (bErr) throw deps.refusal(400, bErr)
       const { node } = sessionOf(realmId, sessionId)
-      if (objects.some((o) => o.bucket === name)) {
+      const phys = ensurePhysical(node.name)
+      if (!phys.has(name)) {
+        throw deps.refusal(404, `NoSuchBucket: bucket ${name} does not exist on this node.`)
+      }
+      if (objects.some((o) => o.realmId === realmId && o.bucket === name)) {
         throw deps.refusal(409, `Bucket ${name} is not empty. Delete its objects first.`)
       }
-      ensurePhysical(node.name).delete(name)
+      phys.delete(name)
       return { name, deleted: true }
     },
-    listObjects(realmId: string, sessionId: string, bucket: string, prefix = "", delimiter = "/"): ApiDataS3ObjectList {
+    listObjects(
+      realmId: string,
+      sessionId: string,
+      bucket: string,
+      prefix = "",
+      delimiter = "/",
+      opts?: { maxKeys?: number | string | null; continuationToken?: string | null }
+    ): ApiDataS3ObjectList {
       const bErr = validateBucketName(bucket)
       if (bErr) throw deps.refusal(400, bErr)
       sessionOf(realmId, sessionId)
+      let maxKeys = 1000
+      if (opts?.maxKeys !== undefined && opts.maxKeys !== null && opts.maxKeys !== "") {
+        const parsed = Number(opts.maxKeys)
+        if (!Number.isInteger(parsed) || parsed < 1 || parsed > 1000) {
+          throw deps.refusal(400, "maxKeys must be an integer between 1 and 1000.")
+        }
+        maxKeys = parsed
+      }
+      let offset = 0
+      if (opts?.continuationToken !== undefined && opts.continuationToken !== null && opts.continuationToken !== "") {
+        if (!/^\d+$/.test(String(opts.continuationToken))) {
+          throw deps.refusal(400, "Invalid continuationToken.")
+        }
+        offset = Number.parseInt(String(opts.continuationToken), 10)
+      }
       const prefixSet = new Set<string>()
       const items: ApiDataS3ObjectItem[] = []
       for (const o of objects) {
-        if (o.bucket !== bucket || !o.key.startsWith(prefix)) continue
+        if (o.realmId !== realmId || o.bucket !== bucket || !o.key.startsWith(prefix)) continue
         const rest = o.key.slice(prefix.length)
         const idx = delimiter ? rest.indexOf(delimiter) : -1
         if (idx >= 0) {
@@ -285,16 +338,24 @@ export function createFixtureS3(deps: {
           })
         }
       }
-      const commonPrefixes = [...prefixSet].sort()
-      const contents = items.sort((a, b) => a.key.localeCompare(b.key))
+      const allPrefixes = [...prefixSet].sort()
+      const allContents = items.sort((a, b) => a.key.localeCompare(b.key))
+      const combined: Array<{ kind: "prefix"; value: string } | { kind: "object"; value: ApiDataS3ObjectItem }> = [
+        ...allPrefixes.map((value) => ({ kind: "prefix" as const, value })),
+        ...allContents.map((value) => ({ kind: "object" as const, value })),
+      ]
+      const page = combined.slice(offset, offset + maxKeys)
+      const commonPrefixes = page.filter((e): e is { kind: "prefix"; value: string } => e.kind === "prefix").map((e) => e.value)
+      const contents = page.filter((e): e is { kind: "object"; value: ApiDataS3ObjectItem } => e.kind === "object").map((e) => e.value)
+      const isTruncated = offset + maxKeys < combined.length
       return {
         name: bucket,
         prefix,
         delimiter: delimiter || null,
         keyCount: contents.length + commonPrefixes.length,
-        maxKeys: 1000,
-        isTruncated: false,
-        nextContinuationToken: null,
+        maxKeys,
+        isTruncated,
+        nextContinuationToken: isTruncated ? String(offset + maxKeys) : null,
         contents,
         commonPrefixes,
       }
@@ -302,7 +363,7 @@ export function createFixtureS3(deps: {
     headObject(realmId: string, sessionId: string, bucket: string, key: string): ApiDataS3ObjectHead {
       assertValidObjectTarget(deps.refusal, bucket, key)
       sessionOf(realmId, sessionId)
-      const o = objects.find((x) => x.bucket === bucket && x.key === key)
+      const o = objects.find((x) => x.realmId === realmId && x.bucket === bucket && x.key === key)
       if (!o) throw deps.refusal(404, "Object not found.")
       return {
         bucket: o.bucket,
@@ -314,18 +375,28 @@ export function createFixtureS3(deps: {
         userMeta: { ...o.userMeta },
       }
     },
-    putObject(realmId: string, sessionId: string, bucket: string, key: string, size: number, contentType: string): { bucket: string; key: string; etag: string | null } {
+    putObject(
+      realmId: string,
+      sessionId: string,
+      bucket: string,
+      key: string,
+      size: number,
+      contentType: string,
+      userMeta?: Record<string, string>
+    ): { bucket: string; key: string; etag: string | null } {
       assertValidObjectTarget(deps.refusal, bucket, key)
       sessionOf(realmId, sessionId)
-      const existing = objects.findIndex((x) => x.bucket === bucket && x.key === key)
+      const normalizedMeta = normalizeUserMeta(deps.refusal, userMeta)
+      const existing = objects.findIndex((x) => x.realmId === realmId && x.bucket === bucket && x.key === key)
       const made: StoredObject = {
+        realmId,
         bucket,
         key,
         size,
         contentType: contentType || "application/octet-stream",
         etag: `${FIXTURE_NOW.toString(16)}abcd1234ef`,
         lastModified: iso(FIXTURE_NOW),
-        userMeta: {},
+        userMeta: normalizedMeta,
       }
       if (existing >= 0) objects[existing] = made
       else objects.push(made)
@@ -334,7 +405,7 @@ export function createFixtureS3(deps: {
     deleteObject(realmId: string, sessionId: string, bucket: string, key: string) {
       assertValidObjectTarget(deps.refusal, bucket, key)
       sessionOf(realmId, sessionId)
-      const idx = objects.findIndex((x) => x.bucket === bucket && x.key === key)
+      const idx = objects.findIndex((x) => x.realmId === realmId && x.bucket === bucket && x.key === key)
       if (idx >= 0) objects.splice(idx, 1)
       return { bucket, key, deleted: true }
     },
@@ -343,10 +414,12 @@ export function createFixtureS3(deps: {
       sessionId: string,
       bucket: string,
       key: string,
-      contentType: string
+      contentType: string,
+      userMeta?: Record<string, string>
     ): { bucket: string; key: string; uploadId: string } {
       assertValidObjectTarget(deps.refusal, bucket, key)
       sessionOf(realmId, sessionId)
+      const normalizedMeta = normalizeUserMeta(deps.refusal, userMeta)
       const trimmedCt = (contentType || "application/octet-stream").trim()
       if (Buffer.byteLength(trimmedCt, "utf8") > 256 || /[\x00-\x1f\x7f]/.test(trimmedCt)) {
         throw deps.refusal(400, "Invalid Content-Type header.")
@@ -358,6 +431,7 @@ export function createFixtureS3(deps: {
         bucket,
         key,
         contentType: trimmedCt || "application/octet-stream",
+        userMeta: normalizedMeta,
         parts: new Map(),
       })
       return { bucket, key, uploadId }
@@ -435,15 +509,16 @@ export function createFixtureS3(deps: {
         totalSize += stored.size
       }
       multipartUploads.delete(uploadId)
-      const existing = objects.findIndex((x) => x.bucket === bucket && x.key === key)
+      const existing = objects.findIndex((x) => x.realmId === realmId && x.bucket === bucket && x.key === key)
       const made: StoredObject = {
+        realmId,
         bucket,
         key,
         size: totalSize,
         contentType: upload.contentType,
         etag: `"${FIXTURE_NOW.toString(16)}mp-${parts.length}"`,
         lastModified: iso(FIXTURE_NOW),
-        userMeta: {},
+        userMeta: { ...upload.userMeta },
       }
       if (existing >= 0) objects[existing] = made
       else objects.push(made)

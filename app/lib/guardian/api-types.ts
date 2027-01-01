@@ -4,6 +4,7 @@
  * Keycloak realm.
  */
 
+import type { IdpPolicyProvenance } from "./idp"
 import type {
   AccountRealmScope,
   CredentialRefusal,
@@ -2033,6 +2034,8 @@ export interface ApiPolicy {
   publishedAt: string | null
   reached: number | null
   taintsRedacted: boolean
+  sourceIdpRuleId: string | null
+  idpProvenance: IdpPolicyProvenance[]
   createdBy: string
   createdAt: string
   updatedBy: string

@@ -12,7 +12,7 @@ import { NeedsAuditor } from "@/components/console/discover/scope"
 import { RequireCredential } from "@/components/console/first-run"
 import { RequireCapability } from "@/components/console/section-disabled"
 import { ALL_REALMS, discoverHref, POLICY_LABEL, scopeFrom, SOURCE_LABEL, WINDOW_WORDS, type DiscoverScope } from "@/components/console/inventory/vocabulary"
-import { Blocked, Loading, Page, PageHeader } from "@/components/console/primitives"
+import { Loading, Page, PageHeader, ReasonTooltip } from "@/components/console/primitives"
 import { useRealmChoice } from "@/components/console/realm-scope"
 import { EmptyState, ReadError } from "@/components/console/states"
 import { useConsole } from "@/hooks/use-console"
@@ -74,7 +74,7 @@ function ReadinessReport() {
             <ArrowLeftIcon data-icon="inline-start" />
             Reports
           </Link>
-          <Blocked
+          <ReasonTooltip
             reason={
               report.isPending
                 ? "Wait for the report to finish loading."
@@ -83,11 +83,16 @@ function ReadinessReport() {
                   : null
             }
           >
-            <Button onClick={() => window.print()} disabled={!report.data} focusableWhenDisabled className="data-disabled:opacity-50">
+            <Button
+              onClick={() => window.print()}
+              disabled={!report.data}
+              focusableWhenDisabled
+              className="data-disabled:opacity-50"
+            >
               <PrinterIcon data-icon="inline-start" />
               Print or save as PDF
             </Button>
-          </Blocked>
+          </ReasonTooltip>
         </>
       )}
     </PageHeader>

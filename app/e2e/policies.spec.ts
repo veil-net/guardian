@@ -96,3 +96,170 @@ test("mobile shows Network policies and auditor can navigate to Temporary access
   await expect(page).toHaveURL(/\/network\/jit/)
   await expect(page.getByRole("heading", { level: 1, name: "Temporary access" })).toBeVisible()
 })
+
+test("admin previews and compiles IdP network mapping, resolves node name + UPN, and warns before editing idp-* rules @desktop", async ({
+  page,
+}) => {
+  const consoleErrors: string[] = []
+  page.on("console", (msg) => {
+    if (msg.type() === "error") consoleErrors.push(msg.text())
+  })
+
+  // Seeded secops-admins mapping and alice@contoso.example link live on the root realm (g).
+  await page.goto("/network/policies?realm=g")
+  const panel = page.getByTestId("idp-policy-mappings-panel")
+  await expect(panel).toBeVisible()
+  const secopsRow = panel.locator("tbody tr").filter({ hasText: "secops-admins" })
+  await expect(secopsRow).toBeVisible()
+
+  // Dry-run preview resolves node name, UPN, and posture badge.
+  await secopsRow.getByRole("button", { name: "Preview" }).click()
+  const preview = dialog(page, "Dry-run compile preview")
+  await expect(preview).toBeVisible()
+  await expect(preview.getByText("alice@contoso.example")).toBeVisible()
+  await expect(preview.getByText("Compliant", { exact: true })).toBeVisible()
+  await expect(preview.getByText("idp-33333333-*")).toBeVisible()
+  await preview.getByRole("button", { name: "Compile now" }).click()
+  await expect(preview).toBeHidden()
+
+  // Compiled provenance banner + rule badge + resolved node name and UPN (rule itself never carries groupName).
+  await expect(page.getByText("IdP-managed rules")).toBeVisible()
+  await expect(page.getByText("IdP: secops-admins")).toBeVisible()
+  const rulesTable = page.getByRole("table").first()
+  const idpRuleRow = rulesTable.locator("tbody tr").filter({ hasText: "idp-33333333-1" })
+  await expect(idpRuleRow.getByText("IdP rule")).toBeVisible()
+  await expect(idpRuleRow.getByText(/genesis-1 \(alice@contoso\.example\)/)).toBeVisible()
+  await expect(idpRuleRow).not.toContainText("secops-admins")
+
+  // Pause/resume toggle on idp-* rule warns that manual edits will be overwritten on next compile.
+  await idpRuleRow.getByRole("button", { name: /^Active \(idp-33333333-1\): pause$/ }).click()
+  await expect(page.getByText(/manual edits to idp-\* rules will be overwritten on next compile/i)).toBeVisible()
+  await idpRuleRow.getByRole("button", { name: /^Paused \(idp-33333333-1\): resume$/ }).click()
+  await expect(page.getByText(/manual edits to idp-\* rules will be overwritten on next compile/i)).toBeVisible()
+
+  // Edit dialog warns before modifying IdP-compiled rule.
+  await idpRuleRow.getByRole("button", { name: /^Edit / }).click()
+  const editDlg = dialog(page, "Edit access rule")
+  await expect(editDlg.getByText(/Manual changes will be overwritten the next time the IdP mapping compiles/i)).toBeVisible()
+  await editDlg.getByRole("button", { name: "Cancel" }).click()
+  await expect(editDlg).toBeHidden()
+
+  // Delete dialog also warns before removing IdP-compiled rule.
+  await idpRuleRow.getByRole("button", { name: /^Remove / }).click()
+  const delDlg = dialog(page, "Remove access rule")
+  await expect(delDlg.getByText(/Removing it manually will be overwritten/i)).toBeVisible()
+  await delDlg.getByRole("button", { name: "Cancel" }).click()
+  await expect(delDlg).toBeHidden()
+
+  expect(consoleErrors.filter((t) => t.includes("same key"))).toEqual([])
+})
+
+test("manager sees IdP-managed indicator, node name resolution, and edit warning with zero /idp requests and no group/connector leak @desktop", async ({
+  page,
+}) => {
+  await asRole(page, "manager")
+  const idpRequests: string[] = []
+  page.on("request", (req) => {
+    if (new URL(req.url()).pathname.startsWith("/api/guardian/idp/")) {
+      idpRequests.push(req.url())
+    }
+  })
+
+  // Grab a real node anchorId in office via the API so the rule resolves to a real node name.
+  let officeAnchor = ""
+  let officeNodeName = ""
+
+  await page.route(/\/api\/guardian\/realms\/office\/policies$/, async (route) => {
+    const nodesResp = await page.request.get(route.request().url().replace(/\/policies$/, "/nodes"))
+    expect(nodesResp.ok()).toBe(true)
+    const nodes = (await nodesResp.json()) as Array<{ name: string; anchorId: string }>
+    expect(nodes.length).toBeGreaterThan(0)
+    officeAnchor = nodes[0].anchorId
+    officeNodeName = nodes[0].name
+    const resp = await route.fetch()
+    const policies = (await resp.json()) as Array<Record<string, unknown>>
+    const patched = policies.map((p) =>
+      p.kind === "rules" && p.targetKey === ""
+        ? {
+            ...p,
+            sourceIdpRuleId: null,
+            idpProvenance: [],
+            spec: {
+              ...(p.spec as Record<string, unknown>),
+              rules: [
+                {
+                  id: "idp-33333333-1",
+                  enabled: true,
+                  action: "allow",
+                  peerKind: "id",
+                  peerId: officeAnchor || "anchor1fallback",
+                  dstKind: "prefix",
+                  dstPrefix: "10.20.0.0/24",
+                  proto: 6,
+                  portMin: 443,
+                  portMax: 443,
+                  priority: 250,
+                },
+                ...(((p.spec as { rules?: unknown[] }).rules) ?? []),
+              ],
+            },
+          }
+        : p,
+    )
+    await route.fulfill({ status: resp.status(), json: patched })
+  })
+
+  await page.goto("/network/policies?realm=office")
+  await expect(page.getByRole("heading", { level: 1, name: "Network policies" })).toBeVisible()
+  await expect(page.getByTestId("idp-policy-mappings-panel")).toHaveCount(0)
+  await expect(page.getByText("IdP-managed rules").first()).toBeVisible()
+  await expect(page.getByText("secops-admins")).toHaveCount(0)
+  await expect(page.getByText("contoso-entra")).toHaveCount(0)
+  const idpRuleRow = page.getByRole("table").locator("tbody tr").filter({ hasText: "idp-33333333-1" })
+  await expect(idpRuleRow.getByText("IdP rule")).toBeVisible()
+  await expect(idpRuleRow.getByText(officeNodeName, { exact: true })).toBeVisible()
+  await idpRuleRow.getByRole("button", { name: /^Edit / }).click()
+  const editDlg = dialog(page, "Edit access rule")
+  await expect(editDlg.getByText(/Manual changes will be overwritten the next time the IdP mapping compiles/i)).toBeVisible()
+  expect(idpRequests).toEqual([])
+})
+
+test("IdpPolicyMappingsPanel fetches /idp/links lazily only when Preview is clicked @desktop", async ({
+  page,
+}) => {
+  const linkRequests: string[] = []
+  page.on("request", (req) => {
+    if (new URL(req.url()).pathname === "/api/guardian/idp/links") {
+      linkRequests.push(req.url())
+    }
+  })
+
+  // Test on /data/policies?realm=g so the parent view does not independently call useIdpLinks
+  // (Network policies intentionally calls useIdpLinks for rule-row UPN enrichment).
+  await page.goto("/data/policies?realm=g")
+  const panel = page.getByTestId("idp-policy-mappings-panel")
+  await expect(panel).toBeVisible()
+  await expect(panel.locator("tbody tr").filter({ hasText: "finance-readers" })).toBeVisible()
+  expect(linkRequests).toEqual([])
+
+  await panel.locator("tbody tr").filter({ hasText: "finance-readers" }).getByRole("button", { name: "Preview" }).click()
+  await expect(dialog(page, "Dry-run compile preview")).toBeVisible()
+  await expect.poll(() => linkRequests.length).toBeGreaterThanOrEqual(1)
+  expect(linkRequests.some((u) => new URL(u).searchParams.get("connectorId") === "11111111-1111-4111-8111-111111111111")).toBe(true)
+})
+
+test("Network policies IdP panel shows calm disabled notice when overlay.idpConnectors is off @desktop", async ({
+  page,
+}) => {
+  await page.route(/\/api\/guardian\/idp\/status$/, async (route) => {
+    await route.fulfill({
+      status: 200,
+      json: { enabled: false, connectorCount: 0, activeLinks: 0, activeMappings: 0 },
+    })
+  })
+  await page.goto("/network/policies?realm=office")
+  const panel = page.getByTestId("idp-policy-mappings-panel")
+  await expect(panel).toBeVisible()
+  await expect(panel.getByText(/GUARDIAN_IDP_CONNECTORS=on/)).toBeVisible()
+  await expect(panel.getByText(/overlay\.idpConnectors=true/)).toBeVisible()
+})

@@ -16,11 +16,11 @@ import { RequireCapability } from "@/components/console/section-disabled"
 import { ALL_REALMS } from "@/components/console/inventory/vocabulary"
 import { NodeListItem } from "@/components/console/node-list"
 import {
-  Blocked,
   dataPanel,
   dataPanelBody,
   Page,
   PageHeader,
+  ReasonTooltip,
   RowOpenButton,
   Segmented,
   TableRows,
@@ -206,12 +206,19 @@ function Machines() {
           )}
           <div className="ml-auto flex items-center gap-2">
             <TableRefresh refresh={refresh} label="Refresh nodes" className="ml-0" />
-            <Blocked reason={rows.length === 0 ? "No nodes match the current filters." : null}>
-              <Button variant="outline" size="sm" onClick={exportCsv} disabled={rows.length === 0} focusableWhenDisabled className="data-disabled:opacity-50">
+            <ReasonTooltip reason={rows.length === 0 ? "No nodes match the current filters." : null}>
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={exportCsv}
+                disabled={rows.length === 0}
+                focusableWhenDisabled
+                className="data-disabled:opacity-50"
+              >
                 <DownloadIcon data-icon="inline-start" />
                 Export CSV
               </Button>
-            </Blocked>
+            </ReasonTooltip>
           </div>
         </DataToolbar>
 

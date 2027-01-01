@@ -1,10 +1,12 @@
 "use client"
 
 import * as React from "react"
+import Link from "next/link"
 import {
   ArrowDownIcon,
   ArrowUpIcon,
   CheckIcon,
+  FolderOpenIcon,
   PlayIcon,
   PlusIcon,
   Trash2Icon,
@@ -12,7 +14,7 @@ import {
 import { cn } from "cn"
 
 import { Badge } from "@/components/ui/badge"
-import { Button } from "@/components/ui/button"
+import { Button, buttonVariants } from "@/components/ui/button"
 import { Checkbox } from "@/components/ui/checkbox"
 import {
   Dialog,
@@ -27,6 +29,9 @@ import { Input } from "@/components/ui/input"
 import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { ChoiceList } from "@/components/console/choice-list"
+import { s3ExplorerHref } from "@/components/console/data/connect-s3-sheet"
+import { ResidencyPicker } from "@/components/console/data/residency-picker"
+import { IdpProvenanceBadge } from "@/components/console/idp/policy-mappings-panel"
 import { CopyCodeBlock, dataRealmLabelWithAnchor } from "@/components/console/views/data-shared"
 import { ConsequenceList } from "@/components/console/consequence-list"
 import { FormField, problemOf, ProblemText, type FieldProblem } from "@/components/console/form-field"
@@ -38,10 +43,12 @@ import {
 } from "@/components/console/primitives"
 import { StepsForm, StepsReview, stepsDialog, useSteps, type Step } from "@/components/console/steps"
 import { useConsole } from "@/hooks/use-console"
+import { useMountedRef } from "@/hooks/use-latest"
 import {
   useCreateDataAcl,
   useCreateDataBucket,
   useCreateDataFreeze,
+  useDataCluster,
   useDeleteDataAcl,
   useSimulateDataAcl,
   useUpdateDataAcl,
@@ -69,7 +76,8 @@ import {
   type ApiDataOpKind,
   type ApiDataSimulationResult,
 } from "@/lib/guardian/data"
-import { getNow, short } from "@/lib/guardian/format"
+import { fdate, getNow, short } from "@/lib/guardian/format"
+import { evaluateBucketResidency, formatResidencySummary, isIdpRuleId } from "@/lib/guardian/residency"
 import { toneBadge } from "@/lib/guardian/tone"
 
 type BucketPreset = "realm-rw" | "read-only" | "compartment" | "canary" | "inherit"
@@ -166,14 +174,16 @@ function presetToSpec(opts: {
   writerNodeAnchor: string
   compartment: string
   prefix: string
+  residencyRealms?: string[]
+  residencyTaints?: string[]
 }): ApiDataAclSpec | null {
   const base: ApiDataAclSpec = {
     id: `acl-${opts.bucket || "default"}`.slice(0, 64),
     bucket: opts.bucket,
     defaultDeny: true,
     rules: [],
-    residencyTaints: [],
-    residencyRealms: [],
+    residencyTaints: [...(opts.residencyTaints ?? [])],
+    residencyRealms: [...(opts.residencyRealms ?? [])],
     canaryBucket: false,
     canaryPrefixes: [],
     requireJitDekWrap: false,
@@ -228,7 +238,12 @@ function presetToSpec(opts: {
     case "compartment":
       return {
         ...base,
-        residencyTaints: opts.compartment ? [opts.compartment] : [],
+        residencyTaints:
+          opts.residencyTaints && opts.residencyTaints.length > 0
+            ? [...opts.residencyTaints]
+            : opts.compartment
+              ? [opts.compartment]
+              : [],
         rules: [
           {
             id: "compartment-rw",
@@ -275,6 +290,8 @@ export function RegisterBucketWizard({
   onConnectS3: (bucketName: string) => void
 }) {
   const g = useConsole()
+  const mountedRef = useMountedRef()
+  const submitInFlightRef = React.useRef(false)
   const realm = g.realms.find((r) => r.id === realmId)
   const realmDisplay = dataRealmLabelWithAnchor(g.realms, g.realmLabel, realmId)
   const realmPath = realmAnchorPath(g.realms, realmId)
@@ -288,12 +305,14 @@ export function RegisterBucketWizard({
   const openS3 = useOpenS3Session(realmId)
   const createS3Bucket = useCreateS3Bucket(realmId)
   const closeS3 = useCloseS3Session(realmId)
+  const cluster = useDataCluster("all", g.can.dataRead && Boolean(realmId))
+  const clusterNodes = React.useMemo(() => cluster.data?.nodes ?? [], [cluster.data?.nodes])
   const steps = useSteps(BUCKET_STEPS.length)
 
-  const erasure = erasureProfileForNodes(storageNodeCount)
+  const initialErasure = erasureProfileForNodes(storageNodeCount)
   const [name, setName] = React.useState(initialName)
   const [description, setDescription] = React.useState("")
-  const [resilienceNote, setResilienceNote] = React.useState(`${erasure.label} auto`)
+  const [resilienceNote, setResilienceNote] = React.useState(`${initialErasure.label} auto`)
   const [createPhysical, setCreatePhysical] = React.useState(Boolean(savedKeyNode) && !initialName)
   const [preset, setPreset] = React.useState<BucketPreset>("realm-rw")
   const [presetOps, setPresetOps] = React.useState<ApiDataOpKind[]>([
@@ -301,6 +320,8 @@ export function RegisterBucketWizard({
   ])
   const [writerNode, setWriterNode] = React.useState(realmNodes[0]?.anchor ?? "")
   const [compartment, setCompartment] = React.useState(realm?.name ?? "office")
+  const [residencyRealms, setResidencyRealms] = React.useState<string[]>([])
+  const [residencyTaints, setResidencyTaints] = React.useState<string[]>([])
   const [prefix, setPrefix] = React.useState("")
   const [requireJit, setRequireJit] = React.useState(false)
   const [initialWorm, setInitialWorm] = React.useState(false)
@@ -311,6 +332,19 @@ export function RegisterBucketWizard({
   const [createdBucket, setCreatedBucket] = React.useState<ApiDataBucket | null>(null)
   const [physicalCreatedFor, setPhysicalCreatedFor] = React.useState<string | null>(null)
   const physicalCreated = Boolean(createdBucket && physicalCreatedFor === createdBucket.name)
+
+  const residencyEval = React.useMemo(
+    () =>
+      evaluateBucketResidency(clusterNodes, g.realms, {
+        residencyRealms: preset === "inherit" ? [] : residencyRealms,
+        residencyTaints: preset === "inherit" ? [] : residencyTaints,
+      }),
+    [clusterNodes, g.realms, preset, residencyRealms, residencyTaints]
+  )
+  const effectiveNodeCount =
+    preset === "inherit" ? storageNodeCount : residencyEval.eligibleNodes.length
+  const erasure = erasureProfileForNodes(effectiveNodeCount)
+
   const draftPresetSpec = presetToSpec({
     bucket: name.trim(),
     preset,
@@ -319,6 +353,8 @@ export function RegisterBucketWizard({
     writerNodeAnchor: writerNode,
     compartment: compartment.trim(),
     prefix: prefix.trim(),
+    residencyRealms,
+    residencyTaints,
   })
   const showBucketAdminWarning =
     Boolean(draftPresetSpec) &&
@@ -335,6 +371,11 @@ export function RegisterBucketWizard({
     openS3.isPending ||
     createS3Bucket.isPending ||
     closeS3.isPending
+
+  function handleClose() {
+    if (pending || submitInFlightRef.current) return
+    onClose()
+  }
 
   function check(at: number): FieldProblem | null {
     if (at === 0) {
@@ -357,6 +398,7 @@ export function RegisterBucketWizard({
   }
 
   async function submit() {
+    if (pending || submitInFlightRef.current) return
     const p0 = check(0)
     if (p0) {
       steps.go(0)
@@ -369,6 +411,7 @@ export function RegisterBucketWizard({
     }
     const bucketName = name.trim()
     setError("")
+    submitInFlightRef.current = true
     try {
       let created: ApiDataBucket
       if (registeredBucket && registeredBucket.name === bucketName) {
@@ -382,6 +425,7 @@ export function RegisterBucketWizard({
             bucketId: registeredBucket.id,
             body: { description: nextDesc, resilienceNote: nextRes },
           })
+          if (!mountedRef.current) return
           setRegisteredBucket(created)
         } else {
           created = registeredBucket
@@ -392,6 +436,7 @@ export function RegisterBucketWizard({
           description: description.trim() || undefined,
           resilienceNote: resilienceNote.trim() || undefined,
         })
+        if (!mountedRef.current) return
         setRegisteredBucket(created)
       }
       // Create the physical S3 bucket BEFORE publishing restrictive ACLs or WORM
@@ -400,10 +445,11 @@ export function RegisterBucketWizard({
         const sess = await openS3.mutateAsync({ nodeId: savedKeyNode.id })
         try {
           await createS3Bucket.mutateAsync({ sessionId: sess.sessionId, name: bucketName })
-          setPhysicalCreatedFor(bucketName)
+          if (mountedRef.current) setPhysicalCreatedFor(bucketName)
         } finally {
           await closeS3.mutateAsync(sess.sessionId).catch(() => undefined)
         }
+        if (!mountedRef.current) return
       }
       const spec = presetToSpec({
         bucket: bucketName,
@@ -413,6 +459,8 @@ export function RegisterBucketWizard({
         writerNodeAnchor: writerNode,
         compartment: compartment.trim(),
         prefix: prefix.trim(),
+        residencyRealms,
+        residencyTaints,
       })
       if (spec) {
         spec.requireJitDekWrap = requireJit
@@ -422,16 +470,19 @@ export function RegisterBucketWizard({
             name: `${bucketName} ACL`,
             spec,
           })
+          if (!mountedRef.current) return
           setPublishedAcl({ id: acl.id, bucket: bucketName, key: aclKey })
         } else if (publishedAcl.key !== aclKey) {
           const acl = await updateAcl.mutateAsync({
             aclId: publishedAcl.id,
             body: { name: `${bucketName} ACL`, spec },
           })
+          if (!mountedRef.current) return
           setPublishedAcl({ id: acl.id, bucket: bucketName, key: aclKey })
         }
       } else if (publishedAcl?.bucket === bucketName) {
         await deleteAcl.mutateAsync(publishedAcl.id)
+        if (!mountedRef.current) return
         setPublishedAcl(null)
       }
       if (initialWorm) {
@@ -441,11 +492,15 @@ export function RegisterBucketWizard({
           reason: "Initial WORM retention hold enabled at registration",
           notAfter: null,
         })
+        if (!mountedRef.current) return
       }
+      if (!mountedRef.current) return
       g.flash(`Registered ${created.name}`)
       setCreatedBucket(created)
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err))
+      if (mountedRef.current) setError(err instanceof Error ? err.message : String(err))
+    } finally {
+      submitInFlightRef.current = false
     }
   }
 
@@ -497,8 +552,16 @@ export function RegisterBucketWizard({
                 onConnectS3(createdBucket.name)
               }}
             >
-              Connect S3 client
+              External S3 client
             </Button>
+            <Link
+              href={s3ExplorerHref({ realmId, bucket: createdBucket.name })}
+              onClick={() => onCreated(createdBucket)}
+              className={buttonVariants({ variant: "outline" })}
+            >
+              <FolderOpenIcon data-icon="inline-start" aria-hidden />
+              Open S3 browser
+            </Link>
             <Button onClick={() => onCreated(createdBucket)}>Done</Button>
           </DialogFooter>
         </DialogContent>
@@ -515,7 +578,7 @@ export function RegisterBucketWizard({
   }
 
   return (
-    <Dialog open onOpenChange={(o) => !o && onClose()}>
+    <Dialog open onOpenChange={(o) => !o && handleClose()}>
       <DialogContent className={stepsDialog}>
         <StepsForm
           title="Register bucket"
@@ -596,7 +659,7 @@ export function RegisterBucketWizard({
                 hint={`${erasure.label} auto · ${erasure.detail}`}
                 after={
                   <div className="flex flex-wrap gap-1.5 pt-1">
-                    {[`${erasure.label} auto`, "RS(2,1) cross-zone", "WORM archival"].map((chip) => (
+                    {[`${erasure.label} auto`, "RS(2, 1) cross-zone", "WORM archival"].map((chip) => (
                       <Button
                         key={chip}
                         type="button"
@@ -635,6 +698,12 @@ export function RegisterBucketWizard({
                 setPreset(next)
                 if (next !== "inherit" && next !== "canary") {
                   setPresetOps([...BUCKET_PRESET_DEFAULT_OPS[next]])
+                }
+                if (next === "compartment") {
+                  const trimmed = compartment.trim()
+                  if (trimmed) {
+                    setResidencyTaints((prev) => (prev.length > 0 ? prev : [trimmed]))
+                  }
                 }
               }}
               choices={[
@@ -698,7 +767,17 @@ export function RegisterBucketWizard({
                       className="font-mono"
                       value={compartment}
                       onChange={(e) => {
-                        setCompartment(e.target.value)
+                        const next = e.target.value
+                        const prevTrimmed = compartment.trim()
+                        setCompartment(next)
+                        setResidencyTaints((prev) => {
+                          const nextTrimmed = next.trim()
+                          if (prev.length === 0) return nextTrimmed ? [nextTrimmed] : []
+                          if (prev.length === 1 && prev[0] === prevTrimmed) {
+                            return nextTrimmed ? [nextTrimmed] : []
+                          }
+                          return prev
+                        })
                         setProblem(null)
                       }}
                       placeholder="office"
@@ -762,6 +841,25 @@ export function RegisterBucketWizard({
                 </FormField>
               )}
               {preset !== "inherit" && (
+                <ResidencyPicker
+                  idPrefix="rb-residency"
+                  selectedRealms={residencyRealms}
+                  onRealmsChange={setResidencyRealms}
+                  selectedTaints={residencyTaints}
+                  onTaintsChange={(next) => {
+                    setResidencyTaints(next)
+                    if (preset === "compartment" && !compartment.trim() && next.length > 0) {
+                      setCompartment(next[0])
+                    }
+                  }}
+                  realms={g.realms}
+                  nodes={clusterNodes}
+                  clusterPending={cluster.isPending}
+                  clusterError={cluster.error?.message ?? null}
+                  knownTaints={compartment.trim() ? [compartment.trim()] : []}
+                />
+              )}
+              {preset !== "inherit" && (
                 <Field orientation="horizontal">
                   <Checkbox
                     id="rb-jit"
@@ -812,6 +910,24 @@ export function RegisterBucketWizard({
                 ...(preset !== "inherit" && preset !== "canary"
                   ? ([["Allowed ops", presetOps.join(", ") || "—", 2]] as [string, string, number][])
                   : []),
+                ...(preset !== "inherit"
+                  ? ([
+                      [
+                        "Residency",
+                        formatResidencySummary(g.realms, residencyRealms, residencyTaints),
+                        2,
+                      ],
+                      [
+                        "Estimated RS",
+                        cluster.isPending
+                          ? "Loading…"
+                          : cluster.error
+                            ? "Unavailable"
+                            : `${residencyEval.rsProfile?.label ?? "No RS"} (${residencyEval.eligibleNodes.length} eligible node${residencyEval.eligibleNodes.length === 1 ? "" : "s"})`,
+                        2,
+                      ],
+                    ] as [string, string, number][])
+                  : []),
                 ["WORM hold", initialWorm ? "Enabled (indefinite)" : "Disabled", 2],
               ]}
             >
@@ -848,6 +964,8 @@ export function DataPolicyWizard({
   onClose: () => void
 }) {
   const g = useConsole()
+  const mountedRef = useMountedRef()
+  const submitInFlightRef = React.useRef(false)
   const realm = g.realms.find((r) => r.id === realmId)
   const realmDisplay = dataRealmLabelWithAnchor(g.realms, g.realmLabel, realmId)
   const realmPath = realmAnchorPath(g.realms, realmId)
@@ -855,14 +973,17 @@ export function DataPolicyWizard({
   const create = useCreateDataAcl(realmId)
   const update = useUpdateDataAcl(realmId)
   const simulate = useSimulateDataAcl(realmId)
+  const cluster = useDataCluster("all", g.can.dataRead && Boolean(realmId))
+  const clusterNodes = React.useMemo(() => cluster.data?.nodes ?? [], [cluster.data?.nodes])
   const steps = useSteps(POLICY_STEPS.length)
 
   const isOwn = Boolean(existing && existing.bucket === bucketName)
   const isDefault = bucketName === ""
+  const taintsRedacted = Boolean(existing?.taintsRedacted)
 
   const [policyPreset, setPolicyPreset] = React.useState<PolicyPreset | "">(existing ? "" : "full")
   const [defaultDeny, setDefaultDeny] = React.useState(existing?.spec.defaultDeny ?? true)
-  const [expiry, setExpiry] = React.useState("none")
+  const [expiry, setExpiry] = React.useState(existing?.notAfter ? "keep" : "none")
   const [rules, setRules] = React.useState<ApiDataAclRule[]>(
     existing?.spec.rules
       ? sortDataAclRules(existing.spec.rules).map((r) => ({ ...r, ops: [...r.ops] }))
@@ -871,7 +992,12 @@ export function DataPolicyWizard({
   const [requireJit, setRequireJit] = React.useState(existing?.spec.requireJitDekWrap ?? false)
   const [canaryBucket, setCanaryBucket] = React.useState(existing?.spec.canaryBucket ?? false)
   const [canaryText, setCanaryText] = React.useState((existing?.spec.canaryPrefixes ?? []).join(", "))
-  const [taintsText, setTaintsText] = React.useState((existing?.spec.residencyTaints ?? []).join(", "))
+  const [residencyRealms, setResidencyRealms] = React.useState<string[]>(
+    () => [...(existing?.spec.residencyRealms ?? [])]
+  )
+  const [residencyTaints, setResidencyTaints] = React.useState<string[]>(
+    () => [...(existing?.spec.residencyTaints ?? [])]
+  )
   const existingOps = existing?.spec.opsPerSec ?? 0
   const existingStreams = existing?.spec.maxConcurrentStreams ?? 0
   const matchedPreset = THROUGHPUT_PRESETS.find(
@@ -899,8 +1025,10 @@ export function DataPolicyWizard({
         ...r,
         priority: (rules.length - i) * 100,
       })),
-      residencyTaints: taintsText.split(",").map((s) => s.trim()).filter(Boolean),
-      residencyRealms: existing?.spec.residencyRealms ?? [],
+      residencyTaints: taintsRedacted
+        ? [...(existing?.spec.residencyTaints ?? [])]
+        : [...residencyTaints],
+      residencyRealms: [...residencyRealms],
       canaryBucket,
       canaryPrefixes: canaryText.split(",").map((s) => s.trim()).filter(Boolean),
       requireJitDekWrap: requireJit,
@@ -1035,11 +1163,29 @@ export function DataPolicyWizard({
     )
   }
 
+  const pending = create.isPending || update.isPending
+
+  function handleClose() {
+    if (pending || submitInFlightRef.current) return
+    onClose()
+  }
+
   async function submit() {
+    if (pending || submitInFlightRef.current) return
+    if (taintsRedacted) {
+      setError("Cannot overwrite a policy while its residency compartments are redacted for this role.")
+      return
+    }
     setError("")
     const spec = buildSpec()
     const exp = EXPIRY_PRESETS.find((e) => e.value === expiry)
-    const notAfter = exp && exp.ms > 0 ? new Date(getNow() + exp.ms).toISOString() : null
+    const notAfter =
+      expiry === "keep" && existing?.notAfter
+        ? existing.notAfter
+        : exp && exp.ms > 0
+          ? new Date(getNow() + exp.ms).toISOString()
+          : null
+    submitInFlightRef.current = true
     try {
       if (isOwn && existing) {
         await update.mutateAsync({
@@ -1053,15 +1199,18 @@ export function DataPolicyWizard({
           notAfter,
         })
       }
+      if (!mountedRef.current) return
       g.flash(isDefault ? "Realm default policy published" : `Policy published for ${bucketName}`)
       onClose()
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err))
+      if (mountedRef.current) setError(err instanceof Error ? err.message : String(err))
+    } finally {
+      submitInFlightRef.current = false
     }
   }
 
   return (
-    <Dialog open onOpenChange={(o) => !o && onClose()}>
+    <Dialog open onOpenChange={(o) => !o && handleClose()}>
       <DialogContent className={stepsDialog}>
         <StepsForm
           title={isDefault ? `Realm default access policy · ${realm?.name ?? "Realm"}` : `Access policy for ${bucketName}`}
@@ -1076,7 +1225,7 @@ export function DataPolicyWizard({
           onSubmit={() => void submit()}
           submitLabel={isOwn ? "Save policy" : "Publish policy"}
           pendingLabel="Publishing…"
-          pending={create.isPending || update.isPending}
+          pending={pending}
           error={error}
           setError={setError}
         >
@@ -1149,6 +1298,11 @@ export function DataPolicyWizard({
                   Policy expiry
                 </LabelWithInfo>
                 <NativeSelect id="dp-expiry" value={expiry} onChange={(e) => setExpiry(e.target.value)}>
+                  {existing?.notAfter && (
+                    <NativeSelectOption value="keep">
+                      Keep current expiry ({fdate(existing.notAfter)})
+                    </NativeSelectOption>
+                  )}
                   {EXPIRY_PRESETS.map((p) => (
                     <NativeSelectOption key={p.value} value={p.value}>
                       {p.label}
@@ -1170,6 +1324,20 @@ export function DataPolicyWizard({
                   Add rule
                 </Button>
               </div>
+              {existing && (existing.idpProvenance?.length > 0 || existing.spec.rules.some((r) => isIdpRuleId(r.id))) && (
+                <div className="flex flex-col gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="text-xs text-muted-foreground">IdP provenance</span>
+                    <IdpProvenanceBadge
+                      provenance={existing.idpProvenance}
+                      hasIdpRules={existing.spec.rules.some((r) => isIdpRuleId(r.id))}
+                    />
+                  </div>
+                  <Callout tone="warn" className="text-xs">
+                    This policy contains rules compiled from an IdP group mapping. Editing or removing <code className="font-mono">idp-*</code> rules manually will be overwritten the next time the IdP mapping compiles.
+                  </Callout>
+                </div>
+              )}
               {bridgeAdminWarning}
               {rules.length === 0 ? (
                 <p className="border bg-muted px-3 py-4 text-center text-xs text-foreground/60">
@@ -1180,9 +1348,10 @@ export function DataPolicyWizard({
                   {rules.map((r, idx) => (
                     <div key={`${r.id}-${idx}`} className="flex flex-col gap-2.5 border p-3">
                       <div className="flex items-center justify-between gap-2">
-                        <span className="flex items-center gap-2 font-mono text-xs text-muted-foreground">
+                        <span className="flex flex-wrap items-center gap-2 font-mono text-xs text-muted-foreground">
                           <StatusDot tone={r.action === "allow" ? "ok" : "bad"} />
-                          #{idx + 1} · {r.id}
+                          <span>#{idx + 1} · {r.id}</span>
+                          {isIdpRuleId(r.id) && <IdpProvenanceBadge ruleId={r.id} compact />}
                         </span>
                         <div className="flex items-center gap-1">
                           <Tooltip>
@@ -1381,17 +1550,18 @@ export function DataPolicyWizard({
                   />
                 )}
               </FormField>
-              <FormField id="dp-taints" label="Shard residency compartments" optional hint="Comma-separated taint labels.">
-                {(aria) => (
-                  <Input
-                    {...aria}
-                    className="font-mono"
-                    value={taintsText}
-                    onChange={(e) => setTaintsText(e.target.value)}
-                    placeholder="office, restricted"
-                  />
-                )}
-              </FormField>
+              <ResidencyPicker
+                idPrefix="dp-residency"
+                selectedRealms={residencyRealms}
+                onRealmsChange={setResidencyRealms}
+                selectedTaints={residencyTaints}
+                onTaintsChange={setResidencyTaints}
+                taintsRedacted={taintsRedacted}
+                realms={g.realms}
+                nodes={clusterNodes}
+                clusterPending={cluster.isPending}
+                clusterError={cluster.error?.message ?? null}
+              />
               <Field>
                 <FieldLabel htmlFor="dp-rate">Rate &amp; stream limits</FieldLabel>
                 <NativeSelect id="dp-rate" value={throughput} onChange={(e) => setThroughput(e.target.value)}>
@@ -1419,6 +1589,18 @@ export function DataPolicyWizard({
                 ["Target", isDefault ? "Realm default (all unprotected buckets)" : bucketName, 0],
                 ["Posture", defaultDeny ? "Default deny" : "Default allow", 0],
                 ["Rules", `${rules.length} ordered rule${rules.length === 1 ? "" : "s"}`, 1],
+                [
+                  "Expiry",
+                  expiry === "keep" && existing?.notAfter
+                    ? `Keep (${fdate(existing.notAfter)})`
+                    : (EXPIRY_PRESETS.find((e) => e.value === expiry)?.label ?? "No expiry"),
+                  0,
+                ],
+                [
+                  "Residency",
+                  formatResidencySummary(g.realms, residencyRealms, residencyTaints, { taintsRedacted }),
+                  2,
+                ],
                 ["Canary", canaryBucket ? "Whole bucket" : canaryText.trim() || "Off", 2],
               ]}
             >
@@ -1508,6 +1690,8 @@ export function DataFreezeWizard({
   onClose: () => void
 }) {
   const g = useConsole()
+  const mountedRef = useMountedRef()
+  const submitInFlightRef = React.useRef(false)
   const create = useCreateDataFreeze(realmId)
   const steps = useSteps(FREEZE_STEPS.length)
   const realmNodes = g.nodes.filter((n) => n.realm === realmId && n.status === "active" && !n.observer)
@@ -1534,7 +1718,13 @@ export function DataFreezeWizard({
     return null
   }
 
+  function handleClose() {
+    if (create.isPending || submitInFlightRef.current) return
+    onClose()
+  }
+
   async function submit() {
+    if (create.isPending || submitInFlightRef.current) return
     if (mode === "worm" && confirmName.trim() !== effectiveBucket) {
       return setProblem({ field: "df-confirm", message: `Type ${effectiveBucket} to confirm.` })
     }
@@ -1543,6 +1733,7 @@ export function DataFreezeWizard({
       mode === "worm" && indefinite
         ? null
         : new Date(getNow() + ttlMinutes * 60_000).toISOString()
+    submitInFlightRef.current = true
     try {
       await create.mutateAsync({
         bucket: effectiveBucket,
@@ -1551,15 +1742,18 @@ export function DataFreezeWizard({
         reason: reason.trim(),
         notAfter,
       })
+      if (!mountedRef.current) return
       g.flash(mode === "worm" ? `WORM hold applied to ${effectiveBucket}` : "Suspect freeze applied")
       onClose()
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err))
+      if (mountedRef.current) setError(err instanceof Error ? err.message : String(err))
+    } finally {
+      submitInFlightRef.current = false
     }
   }
 
   return (
-    <Dialog open onOpenChange={(o) => !o && onClose()}>
+    <Dialog open onOpenChange={(o) => !o && handleClose()}>
       <DialogContent className={stepsDialog}>
         <StepsForm
           title="Apply hold or freeze"

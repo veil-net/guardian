@@ -1,6 +1,6 @@
 import type { Page } from "@playwright/test"
 
-import { asRole, dialog, expect, isMobile, openPage, productPages, test, toast } from "./fixtures"
+import { asRole, dialog, expect, expectRefusal, isMobile, openPage, productPages, test, toast } from "./fixtures"
 
 /**
  * Manage's overview over the fixture deployment: six people (one pending
@@ -219,4 +219,62 @@ test("a user is told Manage is not theirs", async ({ page }) => {
   await asRole(page, "user")
   await page.goto("/manage")
   await expect(page.getByText("Auditor or Manager role required")).toBeVisible()
+})
+
+test("Identity provider & integrations card shows live counts and calm disabled state", async ({ page }) => {
+  await page.goto("/manage")
+  const idpCard = card(page, "Identity provider & integrations")
+  await expect(idpCard).toBeVisible()
+  await expect(idpCard).toContainText(/Connectors\s*1/)
+  await expect(idpCard).toContainText(/Identity links\s*1/)
+  await expect(idpCard).toContainText(/Active mappings\s*2/)
+
+  await page.route(/\/api\/guardian\/idp\/status$/, async (route) => {
+    await route.fulfill({
+      status: 200,
+      json: { enabled: false, connectorCount: 0, activeLinks: 0, activeMappings: 0 },
+    })
+  })
+  await page.reload()
+  await expect(idpCard).toContainText(
+    "IdP connectors disabled (set GUARDIAN_IDP_CONNECTORS=on or Helm overlay.idpConnectors=true)",
+  )
+  await expect(idpCard.getByRole("alert")).toHaveCount(0)
+})
+
+test("Identity provider & integrations card shows HTTP 503 with Retry and stays hidden for manager", async ({ page }) => {
+  expectRefusal(page, 503)
+  let fail = true
+  await page.route(/\/api\/guardian\/idp\/status$/, async (route) => {
+    if (fail) {
+      fail = false
+      await route.fulfill({ status: 503, json: { statusCode: 503, message: "IdP backend offline" } })
+      return
+    }
+    await route.continue()
+  })
+  await page.goto("/manage")
+  const idpCard = card(page, "Identity provider & integrations")
+  await expect(idpCard.getByRole("alert")).toContainText("HTTP 503")
+  await idpCard.getByRole("button", { name: "Retry" }).click()
+  await expect(idpCard).toContainText(/Connectors\s*1/)
+
+  const idpCalls: string[] = []
+  page.on("request", (req) => {
+    if (new URL(req.url()).pathname.startsWith("/api/guardian/idp/")) idpCalls.push(req.url())
+  })
+  await asRole(page, "manager")
+  await page.goto("/manage")
+  await expect(page.getByRole("heading", { level: 1, name: "Manage" })).toBeVisible()
+  await expect(page.getByText("Identity provider & integrations")).toHaveCount(0)
+  expect(idpCalls).toEqual([])
+})
+
+test("Identity provider & integrations card hides Configure IdP for read-only auditor", async ({ page }) => {
+  await asRole(page, "auditor")
+  await page.goto("/manage")
+  const idpCard = card(page, "Identity provider & integrations")
+  await expect(idpCard).toBeVisible()
+  await expect(idpCard.getByRole("link", { name: "Open Integrations" })).toBeVisible()
+  await expect(idpCard.getByRole("link", { name: "Configure IdP" })).toHaveCount(0)
 })
