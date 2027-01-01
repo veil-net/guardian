@@ -3922,8 +3922,8 @@ test("RegisterBucketWizard and DataPolicyWizard show calm loading/unavailable st
   await rb.getByLabel("Bucket name").fill("r2-pending-bucket")
   await rb.getByRole("button", { name: "Next" }).click()
   await rb.getByRole("button", { name: "Next" }).click()
-  // Pending cluster must show calm loading box, not "Matches 0 of 0 storage nodes"
-  await expect(rb.getByText("Loading storage node topology…")).toBeVisible()
+  // Pending cluster must show calm loading skeleton, not "Matches 0 of 0 storage nodes"
+  await expect(rb.getByRole("status").filter({ hasText: "Loading storage node topology" })).toBeVisible()
   await expect(rb.getByText(/Matches 0 of 0/)).toHaveCount(0)
 
   releaseCluster!()
@@ -3967,4 +3967,147 @@ test("DataExplorer shows Loading while cluster is pending and S3ExplorerPanel sh
   // ws-ops-01 auto-connects with saved credentials; Key epoch must show "Unavailable" (not "Unregistered")
   await expect(page.getByText(/Key epoch:\s*Unavailable/)).toBeVisible()
   await expect(page.getByText(/Key epoch:\s*Unregistered/)).toHaveCount(0)
+})
+
+test("DataOverview handles all-Unlimited cluster quota, isolates active cluster Buckets tile from ConnectS3Sheet errors, uses Loading skeleton in wizard, and passes S3 Callout contrast", async ({
+  page,
+  expectAccessible,
+}) => {
+  await asRole(page, "admin")
+  await page.emulateMedia({ colorScheme: "light" })
+  expectRefusal(page, 500)
+
+  // 1. All office nodes have maxBytes: 0, dataMaxSize: null, availableBytes: null, storedBytes > 0.
+  await page.route("**/api/guardian/data/cluster*", async (route) => {
+    const res = await route.fetch()
+    const body = (await res.json()) as {
+      nodes: Array<Record<string, unknown>>
+      metrics: Record<string, unknown>
+      [k: string]: unknown
+    }
+    body.nodes = body.nodes.map((n) =>
+      n.realmId === "office"
+        ? {
+            ...n,
+            maxBytes: 0,
+            dataMaxSize: null,
+            availableBytes: null,
+            storedBytes: 1024 * 1024,
+          }
+        : n,
+    )
+    if (body.metrics) {
+      body.metrics = { ...body.metrics, availableBytes: null, maxBytes: 0 }
+    }
+    await route.fulfill({ status: 200, json: body })
+  })
+  // 2. office buckets succeed (200), field buckets fail (500).
+  await page.route("**/api/guardian/realms/*/data/buckets", (route) => {
+    const pathname = new URL(route.request().url()).pathname
+    if (pathname.includes("/realms/office/")) {
+      return route.fulfill({
+        status: 200,
+        json: [
+          {
+            id: "b-office-1",
+            realmId: "office",
+            name: "alpha",
+            wormLocked: false,
+            residencyRealms: ["office"],
+            residencyTaints: [],
+            keyEpoch: 1,
+          },
+        ],
+      })
+    }
+    return route.fulfill({ status: 500, json: { message: "Field buckets API down" } })
+  })
+
+  await page.goto("/data")
+  const strip = page.getByRole("region", { name: "Storage cluster cards" })
+  const officeCard = strip.getByRole("button", { name: /\boffice\b/i })
+  await expect(officeCard).toContainText("Unlimited")
+  await expect(officeCard).not.toContainText("/ 0 B")
+
+  if (isMobile(page)) {
+    const nodeList = page.getByRole("list", { name: "Storage nodes" })
+    await expect(nodeList.getByRole("listitem").filter({ hasText: "ws-ops-01" })).toContainText("Unlimited")
+  }
+
+  // Selecting office shows Unlimited in Storage tile (never "of 0 B").
+  await officeCard.click()
+  const tiles = page.getByRole("region", { name: "Data posture" })
+  await expect(tiles).toContainText("Unlimited")
+  await expect(tiles).not.toContainText("of 0 B")
+  await expect(tiles).toContainText("1")
+  await expect(tiles).not.toContainText("Field buckets API down")
+
+  // Opening ws-ops-01 -> External S3 client keeps Buckets tile ready with office's count (isolated from field 500).
+  await page.getByRole("button", { name: /^Open ws-ops-01\b/ }).click()
+  const sheet = page.locator("[data-slot=sheet-content]").first()
+  await expect(sheet).toBeVisible()
+  const fieldBucketsFailed = page.waitForResponse(
+    (r) => new URL(r.url()).pathname.includes("/data/buckets") && r.status() === 500,
+  )
+  await sheet.getByRole("button", { name: "External S3 client" }).click()
+  await fieldBucketsFailed
+  await expect(
+    page
+      .locator("[data-slot=sheet-content]")
+      .filter({ hasText: "Browse, upload, and manage objects directly inside Guardian" }),
+  ).toBeVisible()
+  const tilesWhileOpen = page.locator('[aria-label="Data posture"]')
+  await expect(tilesWhileOpen).not.toContainText("Field buckets API down")
+  await expect(tilesWhileOpen).toContainText("0 WORM-locked")
+  await expect(tilesWhileOpen).toContainText("1")
+
+  await page.unroute("**/api/guardian/data/cluster*")
+  await page.unroute("**/api/guardian/realms/*/data/buckets")
+
+  // 3. RegisterBucketWizard pending cluster renders <Loading> skeleton ("Loading storage node topology").
+  let releaseCluster: (() => void) | null = null
+  const clusterGate = new Promise<void>((resolve) => {
+    releaseCluster = resolve
+  })
+  await page.route("**/api/guardian/data/cluster*", async (route) => {
+    await clusterGate
+    await route.continue()
+  })
+  await page.goto("/data/buckets?realm=office")
+  await page.getByRole("button", { name: "Register bucket" }).click()
+  const rb = dialog(page, "Register bucket")
+  await rb.getByLabel("Bucket name").fill("r3-skeleton-bucket")
+  await rb.getByRole("button", { name: "Next" }).click()
+  await rb.getByRole("button", { name: "Next" }).click()
+  const topologyLoading = rb.getByRole("status").filter({ hasText: "Loading storage node topology" })
+  await expect(topologyLoading).toBeVisible()
+  await expect(topologyLoading.locator('[data-slot="skeleton"]').first()).toBeVisible()
+  releaseCluster!()
+  await rb.getByRole("button", { name: "Cancel" }).click()
+  await page.unroute("**/api/guardian/data/cluster*")
+
+  // 4. /data/explorer?realm=office in light mode with single-node bucket Callout passes axe color-contrast.
+  await page.route("**/api/guardian/data/cluster*", async (route) => {
+    const res = await route.fetch()
+    const body = (await res.json()) as {
+      nodes: Array<Record<string, unknown>>
+      [k: string]: unknown
+    }
+    body.nodes = body.nodes.filter((n) => n.realmId !== "office" || n.id === "n-ws-ops-01")
+    await route.fulfill({ status: 200, json: body })
+  })
+  await page.route("**/api/guardian/realms/office/data/buckets", async (route) => {
+    const res = await route.fetch()
+    const list = (await res.json()) as Array<Record<string, unknown>>
+    await route.fulfill({
+      status: 200,
+      json: list.map((b, i) =>
+        i === 0 ? { ...b, name: "ops-artifacts", residencyRealms: ["office"], residencyTaints: [] } : b,
+      ),
+    })
+  })
+  await page.goto("/data/explorer?realm=office")
+  await expect(page.getByRole("region", { name: "Bucket placement summary" })).toBeVisible()
+  await expect(page.getByRole("region", { name: "Bucket placement summary" })).toContainText("Key epoch:")
+  await expectAccessible('[aria-label="Bucket placement summary"]')
 })

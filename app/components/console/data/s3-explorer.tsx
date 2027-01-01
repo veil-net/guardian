@@ -620,7 +620,7 @@ export function S3ExplorerPanel({
         </div>
 
         {(resolved.overlayUrl || resolved.overlayIpv4Url) && (
-          <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 border-t bg-muted/40 px-4 py-2 text-xs text-muted-foreground">
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 border-t bg-muted/40 px-4 py-2 text-xs text-foreground/60">
             {resolved.overlayUrl && (
               <span className="flex min-w-0 max-w-full items-center gap-1 font-mono">
                 <span className="min-w-0 wrap-anywhere">IPv6: {resolved.overlayUrl}</span>
@@ -878,7 +878,7 @@ export function S3ExplorerPanel({
                     >
                       {rsLabel}
                     </Badge>
-                    <span className="text-muted-foreground">
+                    <span className="text-foreground/60">
                       Key epoch: <span className="font-mono text-foreground">{keyEpochLabel}</span>
                     </span>
                     {residency.warningText && (

@@ -132,6 +132,7 @@ interface ClusterSummary {
   rsProfile: RsProfile | null
   storedBytes: number | null
   maxBytes: number | null
+  hasUnlimitedQuota: boolean
   activeFreezes: number
   health: ClusterHealth
   healthLabel: string
@@ -229,6 +230,7 @@ function buildClusterSummaries(
       rsProfile: rsProfileForEligibleCount(group.length),
       storedBytes: sumOptional(group.map((n) => n.storedBytes)),
       maxBytes: sumOptional(group.map((n) => n.maxBytes)),
+      hasUnlimitedQuota: group.some((n) => n.maxBytes === 0),
       activeFreezes,
       health,
       healthLabel,
@@ -444,6 +446,9 @@ function DataOverview() {
     : promOk && d?.metrics.maxBytes !== null && d?.metrics.maxBytes !== undefined
       ? d.metrics.maxBytes
       : sumOptional(list.map((n) => n.maxBytes))
+  const scopedHasUnlimitedQuota = activeCluster
+    ? activeCluster.hasUnlimitedQuota
+    : scopedMaxBytes === 0 || list.some((n) => n.maxBytes === 0)
   const scopedObjects = activeCluster
     ? sumOptional(scopedNodes.map((n) => n.objects))
     : promOk && d?.metrics.objects !== null && d?.metrics.objects !== undefined
@@ -460,11 +465,17 @@ function DataOverview() {
       ? d.metrics.activeStreams
       : sumOptional(list.map((n) => n.activeStreams))
 
+  const activeBucketsResult = activeClusterRealmId
+    ? bucketsQuery.byRealm.get(activeClusterRealmId)
+    : undefined
+  const activeBucketsPending = activeBucketsResult?.isPending ?? false
+  const activeBucketsError = activeBucketsResult?.error ?? null
   const scopedBucketsLoaded =
-    activeClusterRealmId !== null && !bucketsQuery.isPending && !bucketsQuery.error
-  const scopedBuckets = activeClusterRealmId
-    ? bucketsQuery.buckets.filter((b) => b.realmId === activeClusterRealmId)
-    : []
+    activeClusterRealmId !== null &&
+    activeBucketsResult !== undefined &&
+    !activeBucketsPending &&
+    !activeBucketsError
+  const scopedBuckets = activeClusterRealmId ? (activeBucketsResult?.data ?? []) : []
   const tileBucketsFigure = activeClusterRealmId
     ? scopedBucketsLoaded
       ? scopedBuckets.length
@@ -510,9 +521,9 @@ function DataOverview() {
         : cluster.isPending
           ? "loading"
           : activeClusterRealmId
-            ? bucketsQuery.error
-              ? { error: bucketsQuery.error.message }
-              : bucketsQuery.isPending
+            ? activeBucketsError
+              ? { error: activeBucketsError.message }
+              : activeBucketsPending
                 ? "loading"
                 : "ready"
             : "ready",
@@ -543,7 +554,9 @@ function DataOverview() {
           ? scopedAvailableBytes !== null
             ? `${formatBytes(scopedAvailableBytes)} available · ${(scopedObjects ?? 0).toLocaleString()} objects`
             : scopedMaxBytes !== null
-              ? `of ${formatBytes(scopedMaxBytes)} · ${(scopedObjects ?? 0).toLocaleString()} objects`
+              ? scopedMaxBytes === 0 || scopedHasUnlimitedQuota
+                ? `Unlimited · ${(scopedObjects ?? 0).toLocaleString()} objects`
+                : `of ${formatBytes(scopedMaxBytes)} · ${(scopedObjects ?? 0).toLocaleString()} objects`
               : `${(scopedObjects ?? 0).toLocaleString()} objects · ${(scopedShards ?? 0).toLocaleString()} shards`
           : d?.prometheus === "none"
             ? "Prometheus not configured"
@@ -801,7 +814,11 @@ function DataOverview() {
                     {c.storedBytes !== null && (
                       <span className="font-mono">
                         {formatBytes(c.storedBytes)}
-                        {c.maxBytes !== null ? ` / ${formatBytes(c.maxBytes)}` : ""}
+                        {c.hasUnlimitedQuota || c.maxBytes === 0
+                          ? " / Unlimited"
+                          : c.maxBytes !== null
+                            ? ` / ${formatBytes(c.maxBytes)}`
+                            : ""}
                       </span>
                     )}
                     {c.activeFreezes > 0 && <span>{plural(c.activeFreezes, "freeze")}</span>}
@@ -994,7 +1011,11 @@ function DataOverview() {
                         </span>
                         <span className="truncate font-mono text-xs text-muted-foreground">
                           {realmLabel(n.realmId)} · {n.dataZone ?? "Unassigned"}
-                          {n.dataMaxSize ? ` · ${n.dataMaxSize}` : ""}
+                          {n.dataMaxSize
+                            ? ` · ${n.dataMaxSize}`
+                            : n.maxBytes === 0
+                              ? " · Unlimited"
+                              : ""}
                           {n.storedBytes != null ? ` · ${formatBytes(n.storedBytes)}` : ""}
                           {n.compartmentsRedacted
                             ? " · Redacted"

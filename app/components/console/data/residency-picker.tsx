@@ -10,6 +10,7 @@ import { Checkbox } from "@/components/ui/checkbox"
 import { Field, FieldDescription, FieldLabel } from "@/components/ui/field"
 import { Input } from "@/components/ui/input"
 import { ProblemText } from "@/components/console/form-field"
+import { Loading } from "@/components/console/primitives"
 import { EligibleNodesChips, ResidencyEvaluationBanner } from "@/components/console/views/data-shared"
 import type { ApiDataClusterNode } from "@/lib/guardian/data"
 import { short } from "@/lib/guardian/format"
@@ -158,11 +159,8 @@ export function ResidencyPicker({
     <div className="flex flex-col gap-4">
       <div className="flex flex-col gap-2">
         {clusterPending ? (
-          <div
-            role="status"
-            className="flex items-center gap-2 border border-border bg-muted/40 px-3 py-2 text-xs text-foreground/60"
-          >
-            Loading storage node topology…
+          <div className="border border-border bg-muted/40 px-3 py-2.5">
+            <Loading label="Loading storage node topology" lines={2} />
           </div>
         ) : clusterError ? (
           <div
