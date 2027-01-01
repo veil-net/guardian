@@ -343,7 +343,7 @@ export class EntraIdpAdapter implements IdpAdapter {
             : undefined;
         let groups: string[] | undefined;
         if (Array.isArray(u.memberOf)) {
-          groups = [];
+          const seen = new Set<string>();
           for (const g of u.memberOf) {
             if (g && typeof g === 'object') {
               const rec = g as Record<string, unknown>;
@@ -351,12 +351,13 @@ export class EntraIdpAdapter implements IdpAdapter {
                 typeof rec.displayName === 'string' &&
                 rec.displayName.trim()
               ) {
-                groups.push(rec.displayName.trim());
+                seen.add(rec.displayName.trim());
               } else if (typeof rec.id === 'string' && rec.id.trim()) {
-                groups.push(rec.id.trim());
+                seen.add(rec.id.trim());
               }
             }
           }
+          groups = [...seen];
         }
         const dev = devicePosture.get(id);
         identities.push({

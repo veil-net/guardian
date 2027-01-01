@@ -1093,6 +1093,7 @@ export class DataNodesService {
     actor: Actor,
     includeTaints: boolean,
     includeIdpProvenance = false,
+    sourceIdpRuleId?: string | null,
   ): Promise<DataAclView> {
     const checked = validateDataAclSpec(dto.spec);
     if (checked.error || !checked.spec) {
@@ -1155,6 +1156,7 @@ export class DataNodesService {
             notAfter,
             reached,
             publishedAt: new Date(),
+            ...(sourceIdpRuleId !== undefined ? { sourceIdpRuleId } : {}),
             createdBySubject: actor.subject,
             createdByUsername: actor.username,
             updatedBySubject: actor.subject,
@@ -1295,6 +1297,16 @@ export class DataNodesService {
             }),
         });
 
+        const clearSourceIdpRuleId =
+          dto.spec !== undefined &&
+          Boolean(existing.sourceIdpRuleId) &&
+          !nextSpec.rules.some(
+            (r) =>
+              typeof r.id === 'string' &&
+              r.id.startsWith(
+                `idp-${existing.sourceIdpRuleId!.slice(0, 8).toLowerCase()}-`,
+              ),
+          );
         let updated: RealmPolicyRow | undefined;
         try {
           const rows = await this.db
@@ -1307,6 +1319,7 @@ export class DataNodesService {
               spec: nextSpec as unknown as Record<string, unknown>,
               notAfter: nextNotAfter,
               reached,
+              ...(clearSourceIdpRuleId ? { sourceIdpRuleId: null } : {}),
               publishedAt: new Date(),
               updatedAt: new Date(),
               updatedBySubject: actor.subject,

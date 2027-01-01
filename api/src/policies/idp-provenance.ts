@@ -14,7 +14,7 @@ export interface IdpPolicyProvenance {
   connectorName: string;
 }
 
-const IDP_RULE_PREFIX_RE = /^idp-([0-9a-f]{8})-/i;
+const IDP_RULE_PREFIX_RE = /^idp-([0-9a-f]{8})-/;
 const UUID_RE =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -43,7 +43,7 @@ export function extractIdpMappingPrefixes(spec: unknown): string[] {
     if (typeof id !== 'string') continue;
     const match = IDP_RULE_PREFIX_RE.exec(id);
     if (match) {
-      seen.add(match[1].toLowerCase());
+      seen.add(match[1]);
     }
   }
   return [...seen];

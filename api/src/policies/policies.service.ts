@@ -381,6 +381,7 @@ export class PoliciesService
     canRedirect: boolean,
     createOnly = false,
     includeIdpProvenance = false,
+    sourceIdpRuleId?: string | null,
   ): Promise<PolicyView> {
     if (dto.kind === 'redirect' && !canRedirect) {
       throw new ForbiddenException(
@@ -465,6 +466,7 @@ export class PoliciesService
             notAfter,
             publishedAt: publishStart,
             reached,
+            ...(sourceIdpRuleId !== undefined ? { sourceIdpRuleId } : {}),
             createdBySubject: actor.subject,
             createdByUsername: actor.username,
             updatedBySubject: actor.subject,
@@ -677,6 +679,20 @@ export class PoliciesService
         const wireChanged =
           (nextStatus === 'paused' && existing.status !== 'paused') ||
           nextStatus === 'active';
+        const clearSourceIdpRuleId =
+          kind === 'rules' &&
+          dto.spec !== undefined &&
+          Boolean(existing.sourceIdpRuleId) &&
+          (!isRecord(nextSpec) ||
+            !Array.isArray(nextSpec.rules) ||
+            !nextSpec.rules.some(
+              (r) =>
+                isRecord(r) &&
+                typeof r.id === 'string' &&
+                r.id.startsWith(
+                  `idp-${existing.sourceIdpRuleId!.slice(0, 8).toLowerCase()}-`,
+                ),
+            ));
         let updated: RealmPolicyRow | null;
         try {
           updated = await this.updateRow(
@@ -687,6 +703,7 @@ export class PoliciesService
               status: nextStatus,
               notAfter: nextNotAfter,
               reached,
+              ...(clearSourceIdpRuleId ? { sourceIdpRuleId: null } : {}),
               publishedAt:
                 nextStatus === 'active'
                   ? (publishStart ?? new Date())

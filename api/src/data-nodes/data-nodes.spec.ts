@@ -2063,4 +2063,181 @@ describe('DataNodesService clusterHealth per-node metrics, liveness, and redacte
       { mappingId: MAP_A, groupName: 'secops', connectorName: 'Okta' },
     ]);
   });
+
+  it('stores sourceIdpRuleId atomically on createAcl and clears it when updateAcl removes all matching rules', async () => {
+    const MAP_A = 'aaaaaaaa-1111-4111-8111-111111111111';
+    const now = new Date('2027-01-01T00:00:00.000Z');
+    const insertedValues: Array<Record<string, unknown>> = [];
+    const updatedPatches: Array<Record<string, unknown>> = [];
+    let currentRow: RealmPolicyRow | null = null;
+
+    const db = {
+      select: () => ({
+        from: (table: unknown) => {
+          if (table === idpPolicyMappings) {
+            return {
+              innerJoin: () => ({
+                where: () => Promise.resolve([]),
+              }),
+            };
+          }
+          return {
+            where: () => ({
+              limit: () => Promise.resolve(currentRow ? [currentRow] : []),
+            }),
+          };
+        },
+      }),
+      insert: () => ({
+        values: (vals: Record<string, unknown>) => {
+          insertedValues.push(vals);
+          currentRow = {
+            id: '33333333-3333-4333-8333-333333333999',
+            realmId: REALM_ID,
+            kind: 'data-acl',
+            name: String(vals.name),
+            targetKey: String(vals.targetKey),
+            targetSecondary: '',
+            targetNodeId: null,
+            spec: vals.spec as Record<string, unknown>,
+            status: 'active',
+            notAfter: null,
+            publishedAt: now,
+            reached: 1,
+            sourceIdpRuleId: (vals.sourceIdpRuleId as string | null) ?? null,
+            createdBySubject: ACTOR.subject,
+            createdByUsername: ACTOR.username,
+            createdAt: now,
+            updatedBySubject: ACTOR.subject,
+            updatedByUsername: ACTOR.username,
+            updatedAt: now,
+            deletedBySubject: null,
+            deletedByUsername: null,
+            deletedAt: null,
+          };
+          return { returning: () => Promise.resolve([currentRow]) };
+        },
+      }),
+      update: () => ({
+        set: (patch: Record<string, unknown>) => {
+          updatedPatches.push(patch);
+          return {
+            where: () => ({
+              returning: () => {
+                if (currentRow) {
+                  currentRow = {
+                    ...currentRow,
+                    ...patch,
+                  } as RealmPolicyRow;
+                }
+                return Promise.resolve(currentRow ? [currentRow] : []);
+              },
+            }),
+          };
+        },
+      }),
+    } as unknown as Database;
+
+    const adminNodes = {
+      withPower: jest.fn(
+        (
+          _realmId: string,
+          _power: string,
+          fn: (client: {
+            publishDataAcl: () => Promise<{ reached: number }>;
+          }) => Promise<number>,
+        ) =>
+          fn({
+            publishDataAcl: () => Promise.resolve({ reached: 1 }),
+          }),
+      ),
+    } as unknown as AdminNodeService;
+
+    const svc = new DataNodesService(
+      db,
+      adminNodes,
+      { record: jest.fn(() => Promise.resolve()) } as unknown as ControlEventsService,
+      { configured: () => false } as unknown as PrometheusClient,
+      testSealer(),
+      {
+        genesisOrNull: jest.fn().mockResolvedValue(null),
+      } as unknown as RealmService,
+    );
+    jest
+      .spyOn(
+        svc as unknown as { sweepExpired: () => Promise<number> },
+        'sweepExpired',
+      )
+      .mockResolvedValue(0);
+
+    const created = await svc.createAcl(
+      REALM_ID,
+      {
+        name: 'IdP ACL',
+        spec: {
+          id: 'idp-aaaaaaaa',
+          bucket: 'backups',
+          defaultDeny: true,
+          rules: [
+            {
+              id: 'idp-aaaaaaaa-1',
+              action: 'allow',
+              peerKind: 'id',
+              peerId: PEER,
+              ops: ['get'],
+              priority: 10,
+            },
+          ],
+          residencyTaints: [],
+          residencyRealms: [],
+          canaryBucket: false,
+          canaryPrefixes: [],
+          requireJitDekWrap: false,
+          opsPerSec: 0,
+          maxConcurrentStreams: 0,
+        },
+      },
+      ACTOR,
+      true,
+      true,
+      MAP_A,
+    );
+    expect(insertedValues[0].sourceIdpRuleId).toBe(MAP_A);
+    expect(created.sourceIdpRuleId).toBe(MAP_A);
+
+    const updated = await svc.updateAcl(
+      REALM_ID,
+      created.id,
+      {
+        spec: {
+          id: 'idp-aaaaaaaa',
+          bucket: 'backups',
+          defaultDeny: true,
+          rules: [
+            {
+              id: 'manual-1',
+              action: 'allow',
+              peerKind: 'id',
+              peerId: PEER,
+              ops: ['get'],
+              priority: 10,
+            },
+          ],
+          residencyTaints: [],
+          residencyRealms: [],
+          canaryBucket: false,
+          canaryPrefixes: [],
+          requireJitDekWrap: false,
+          opsPerSec: 0,
+          maxConcurrentStreams: 0,
+        },
+      },
+      ACTOR,
+      true,
+      undefined,
+      true,
+    );
+    expect(updatedPatches[0].sourceIdpRuleId).toBeNull();
+    expect(updated.sourceIdpRuleId).toBeNull();
+  });
 });

@@ -100,7 +100,7 @@ describe('extractIdpMappingPrefixes', () => {
           { id: 'IDP-01234567-1' },
         ],
       }),
-    ).toEqual(['aabbccdd', '01234567']);
+    ).toEqual(['aabbccdd']);
   });
 });
 

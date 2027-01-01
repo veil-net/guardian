@@ -312,7 +312,7 @@ function makeHarness(
         notAfter: values.notAfter ?? null,
         publishedAt: now,
         reached: values.reached ?? 0,
-        sourceIdpRuleId: null,
+        sourceIdpRuleId: values.sourceIdpRuleId ?? null,
         createdBySubject: values.createdBySubject ?? ACTOR.subject,
         createdByUsername: values.createdByUsername ?? ACTOR.username,
         createdAt: existingIdx >= 0 ? rows[existingIdx].createdAt : now,
@@ -2528,7 +2528,9 @@ describe('PoliciesService lease renewal lifecycle, mid-pass expiry, and SQL narr
                     notAfter: (vals.notAfter as Date | null) ?? null,
                     publishedAt: (vals.publishedAt as Date | null) ?? null,
                     reached: Number(vals.reached ?? 0),
-                    sourceIdpRuleId: null,
+                    sourceIdpRuleId:
+                      (vals.sourceIdpRuleId as string | null | undefined) ??
+                      null,
                     createdBySubject: String(vals.createdBySubject),
                     createdByUsername:
                       (vals.createdByUsername as string | null) ?? null,
@@ -3420,5 +3422,67 @@ describe('PoliciesService lease renewal lifecycle, mid-pass expiry, and SQL narr
     expect(audGet.idpProvenance).toEqual([
       { mappingId: MAP_A, groupName: 'secops', connectorName: 'Okta' },
     ]);
+  });
+
+  it('clears sourceIdpRuleId atomically when update removes all idp-<8hex>-* rules for that mapping', async () => {
+    const MAP_A = 'aaaaaaaa-1111-4111-8111-111111111111';
+    const h = makeHarness();
+    const created = await h.service.create(
+      REALM_ID,
+      {
+        kind: 'rules',
+        name: 'IdP rules',
+        spec: {
+          defaultDeny: true,
+          rules: [
+            {
+              id: 'idp-aaaaaaaa-1',
+              action: 'allow',
+              peerKind: 'any',
+              dstKind: 'any',
+              proto: 6,
+              portMin: 443,
+              portMax: 443,
+              priority: 10,
+            },
+          ],
+        },
+      },
+      ACTOR,
+      true,
+      false,
+      false,
+      false,
+      MAP_A,
+    );
+    expect(h.rows[0].sourceIdpRuleId).toBe(MAP_A);
+
+    await h.service.update(
+      REALM_ID,
+      created.id,
+      {
+        spec: {
+          defaultDeny: true,
+          rules: [
+            {
+              id: 'manual-1',
+              action: 'allow',
+              peerKind: 'any',
+              dstKind: 'any',
+              proto: 6,
+              portMin: 443,
+              portMax: 443,
+              priority: 10,
+            },
+          ],
+        },
+      },
+      ACTOR,
+      true,
+      false,
+      undefined,
+      false,
+    );
+    expect(h.rows[0].sourceIdpRuleId).toBeNull();
   });
 });
