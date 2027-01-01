@@ -3,6 +3,7 @@ import {
   ConflictException,
   ForbiddenException,
   Logger,
+  ServiceUnavailableException,
 } from '@nestjs/common';
 import type { SQL } from 'drizzle-orm';
 import { PgDialect } from 'drizzle-orm/pg-core';
@@ -20,7 +21,12 @@ import type { PrometheusClient } from '../observability/prometheus.client';
 import type { ControlEventsService } from '../realm-control/control-events.service';
 import type { RealmService } from '../realm/realm.service';
 import { testSealer } from '../testing/sealer';
-import { DataNodesController } from './data-nodes.controller';
+import type { RealmAccessService } from '../auth/realm-access.service';
+import { GuardianRole, type GuardianPrincipal } from '../auth/roles';
+import {
+  AllRealmsDataController,
+  DataNodesController,
+} from './data-nodes.controller';
 import { DATA_AUDIT_OPS, type DataAclSpec } from './data-nodes.dto';
 import { DataNodesService, evaluateDataAccess } from './data-nodes.service';
 
@@ -730,10 +736,14 @@ describe('DataNodesService clusterHealth capacity metrics and audit ops', () => 
       anchor_data_disk_total_bytes: 1_000_000,
     };
     const instant = jest.fn((expr: string) => {
-      const m = expr.match(/sum\((anchor_data_[a-z_]+)\{/);
-      const name = m?.[1] ?? '';
+      if (expr.includes('timestamp(')) {
+        return Promise.resolve([]);
+      }
       return Promise.resolve(
-        name in values ? [{ labels: {}, value: values[name] }] : [],
+        Object.entries(values).map(([name, value]) => ({
+          labels: { __name__: name, guardian_node: NODE_ID },
+          value,
+        })),
       );
     });
     let selectCall = 0;
@@ -1177,5 +1187,524 @@ describe('DataNodesService S3 credentials and cluster node view (Limit 3 control
     });
     expect('dataS3SecretSealed' in health.nodes[0]).toBe(false);
     expect('secretAccessKey' in health.nodes[0]).toBe(false);
+  });
+});
+
+describe('DataNodesService clusterHealth per-node metrics, liveness, and redacted compartments', () => {
+  const NODE_A = '44444444-4444-4444-8444-444444444441';
+  const NODE_B = '44444444-4444-4444-8444-444444444442';
+  const NODE_C = '44444444-4444-4444-8444-444444444443';
+  const REALM_B = '22222222-2222-4222-8222-222222222223';
+  const PEER_C = `anchor${'c'.repeat(51)}q`;
+
+  function makeClusterDb(rows: Array<Record<string, unknown>>) {
+    let selectCall = 0;
+    return {
+      select: () => ({
+        from: () => ({
+          limit: () => Promise.resolve([]),
+          where: () => {
+            selectCall += 1;
+            if (selectCall === 1) {
+              return {
+                orderBy: () => Promise.resolve(rows),
+              };
+            }
+            if (selectCall === 4) {
+              return { groupBy: () => Promise.resolve([]) };
+            }
+            return Promise.resolve([]);
+          },
+        }),
+      }),
+    } as unknown as Database;
+  }
+
+  function makeNodeRow(overrides: Record<string, unknown>) {
+    return {
+      id: NODE_A,
+      realmId: REALM_ID,
+      name: 'storage-1',
+      anchorId: PEER,
+      role: 'member',
+      dataNode: true,
+      dataZone: 'eu-west',
+      dataS3Endpoint: 'overlay:9000',
+      dataMaxSize: '100GiB',
+      address: '10.9.0.5',
+      dataS3AccessKeyId: null,
+      taints: null,
+      taintGrant: null,
+      taintsMovedAt: null,
+      status: 'active',
+      ...overrides,
+    };
+  }
+
+  it('uses <= 2 batched PromQL queries, populates per-node storage metrics, sums cluster metrics, and computes online/lastSeen', async () => {
+    const nowSec = Math.floor(Date.now() / 1000);
+    const freshSec = nowSec - 20;
+    const staleSec = nowSec - 180;
+
+    const instant = jest.fn((expr: string) => {
+      if (expr.includes('timestamp(')) {
+        return Promise.resolve([
+          { labels: { guardian_node: NODE_A }, value: freshSec },
+          { labels: { guardian_node: NODE_B }, value: staleSec },
+        ]);
+      }
+      return Promise.resolve([
+        {
+          labels: {
+            __name__: 'anchor_data_stored_bytes',
+            guardian_node: NODE_A,
+          },
+          value: 20_000,
+        },
+        {
+          labels: {
+            __name__: 'anchor_data_stored_bytes',
+            guardian_node: NODE_B,
+          },
+          value: 5_000,
+        },
+        {
+          labels: {
+            __name__: 'anchor_data_available_bytes',
+            guardian_node: NODE_A,
+          },
+          value: 80_000,
+        },
+        {
+          labels: {
+            __name__: 'anchor_data_available_bytes',
+            guardian_node: NODE_B,
+          },
+          value: 45_000,
+        },
+        {
+          labels: {
+            __name__: 'anchor_data_max_bytes',
+            guardian_node: NODE_A,
+          },
+          value: 100_000,
+        },
+        {
+          labels: {
+            __name__: 'anchor_data_max_bytes',
+            guardian_node: NODE_B,
+          },
+          value: 50_000,
+        },
+        {
+          labels: {
+            __name__: 'anchor_data_disk_free_bytes',
+            guardian_node: NODE_A,
+          },
+          value: 400_000,
+        },
+        {
+          labels: {
+            __name__: 'anchor_data_disk_total_bytes',
+            guardian_node: NODE_A,
+          },
+          value: 900_000,
+        },
+        {
+          labels: { __name__: 'anchor_data_objects', guardian_node: NODE_A },
+          value: 42,
+        },
+        {
+          labels: { __name__: 'anchor_data_objects', guardian_node: NODE_B },
+          value: 8,
+        },
+        {
+          labels: { __name__: 'anchor_data_shards', guardian_node: NODE_A },
+          value: 120,
+        },
+        {
+          labels: { __name__: 'anchor_data_buckets', guardian_node: NODE_A },
+          value: 3,
+        },
+        {
+          labels: {
+            __name__: 'anchor_data_active_streams',
+            guardian_node: NODE_A,
+          },
+          value: 4,
+        },
+        {
+          labels: {
+            __name__: 'anchor_data_active_streams',
+            guardian_node: NODE_B,
+          },
+          value: 2,
+        },
+        {
+          labels: { __name__: 'anchor_data_ops_total', guardian_node: NODE_A },
+          value: 100,
+        },
+        {
+          labels: { __name__: 'anchor_data_ops_total', guardian_node: NODE_B },
+          value: 50,
+        },
+      ]);
+    });
+
+    const svc = new DataNodesService(
+      makeClusterDb([
+        makeNodeRow({ id: NODE_A, anchorId: PEER, name: 'fresh' }),
+        makeNodeRow({ id: NODE_B, anchorId: OTHER, name: 'stale' }),
+        makeNodeRow({ id: NODE_C, anchorId: PEER_C, name: 'silent' }),
+      ]),
+      {} as AdminNodeService,
+      {} as ControlEventsService,
+      { configured: () => true, instant } as unknown as PrometheusClient,
+      testSealer(),
+      {
+        genesisOrNull: jest.fn().mockResolvedValue(null),
+      } as unknown as RealmService,
+    );
+
+    const health = await svc.clusterHealth([REALM_ID], 'all');
+    expect(instant.mock.calls.length).toBeLessThanOrEqual(2);
+    expect(health.prometheus).toBe('ok');
+
+    expect(health.metrics).toMatchObject({
+      opsTotal: 150,
+      storedBytes: 25_000,
+      availableBytes: 125_000,
+      maxBytes: 150_000,
+      diskFreeBytes: 400_000,
+      diskTotalBytes: 900_000,
+      objects: 50,
+      shards: 120,
+      buckets: 3,
+      activeStreams: 6,
+      refusedTotal: null,
+    });
+
+    const nodeA = health.nodes.find((n) => n.id === NODE_A)!;
+    const nodeB = health.nodes.find((n) => n.id === NODE_B)!;
+    const nodeC = health.nodes.find((n) => n.id === NODE_C)!;
+
+    expect(nodeA).toMatchObject({
+      online: true,
+      lastSeen: new Date(freshSec * 1000).toISOString(),
+      storedBytes: 20_000,
+      availableBytes: 80_000,
+      maxBytes: 100_000,
+      diskFreeBytes: 400_000,
+      diskTotalBytes: 900_000,
+      objects: 42,
+      shards: 120,
+      buckets: 3,
+      activeStreams: 4,
+    });
+    expect(nodeB).toMatchObject({
+      online: false,
+      lastSeen: new Date(staleSec * 1000).toISOString(),
+      storedBytes: 5_000,
+      availableBytes: 45_000,
+      maxBytes: 50_000,
+      diskFreeBytes: null,
+      diskTotalBytes: null,
+      objects: 8,
+      shards: null,
+      buckets: null,
+      activeStreams: 2,
+    });
+    expect(nodeC).toMatchObject({
+      online: null,
+      lastSeen: null,
+      storedBytes: null,
+      availableBytes: null,
+      maxBytes: null,
+      diskFreeBytes: null,
+      diskTotalBytes: null,
+      objects: null,
+      shards: null,
+      buckets: null,
+      activeStreams: null,
+    });
+  });
+
+  it('sets online/lastSeen and per-node metrics to null when Prometheus is none or down', async () => {
+    for (const mode of ['none', 'down'] as const) {
+      const prometheus =
+        mode === 'none'
+          ? ({ configured: () => false } as unknown as PrometheusClient)
+          : ({
+              configured: () => true,
+              instant: jest
+                .fn()
+                .mockRejectedValue(
+                  new ServiceUnavailableException('prometheus down'),
+                ),
+            } as unknown as PrometheusClient);
+
+      const svc = new DataNodesService(
+        makeClusterDb([makeNodeRow({ id: NODE_A })]),
+        {} as AdminNodeService,
+        {} as ControlEventsService,
+        prometheus,
+        testSealer(),
+        {
+          genesisOrNull: jest.fn().mockResolvedValue(null),
+        } as unknown as RealmService,
+      );
+
+      const health = await svc.clusterHealth([REALM_ID], 'all');
+      expect(health.prometheus).toBe(mode);
+      expect(health.nodes[0]).toMatchObject({
+        online: null,
+        lastSeen: null,
+        storedBytes: null,
+        availableBytes: null,
+        maxBytes: null,
+        diskFreeBytes: null,
+        diskTotalBytes: null,
+        objects: null,
+        shards: null,
+        buckets: null,
+        activeStreams: null,
+      });
+    }
+  });
+
+  it('exposes unsealed compartments (including moved taintGrant) to operators and redacts for non-operators', async () => {
+    const sealer = testSealer();
+    const commissionedA = sealer.seal(
+      Buffer.from(JSON.stringify(['eu', 'finance'])),
+      sealedAt(nodes.taints, PEER),
+    );
+    const movedGrantA = sealer.seal(
+      Buffer.from(JSON.stringify({ gen: '2', taints: ['eu-restricted'] })),
+      sealedAt(nodes.taintGrant, PEER),
+    );
+    const commissionedB = sealer.seal(
+      Buffer.from(JSON.stringify(['us'])),
+      sealedAt(nodes.taints, OTHER),
+    );
+    const movedDefaultB = sealer.seal(
+      Buffer.from(JSON.stringify({ gen: '3', taints: [] })),
+      sealedAt(nodes.taintGrant, OTHER),
+    );
+
+    const rows = [
+      makeNodeRow({
+        id: NODE_A,
+        realmId: REALM_ID,
+        anchorId: PEER,
+        taints: commissionedA,
+        taintGrant: movedGrantA,
+        taintsMovedAt: new Date('2026-12-27T09:00:00.000Z'),
+      }),
+      makeNodeRow({
+        id: NODE_B,
+        realmId: REALM_ID,
+        anchorId: OTHER,
+        taints: commissionedB,
+        taintGrant: movedDefaultB,
+        taintsMovedAt: new Date('2026-12-27T09:05:00.000Z'),
+      }),
+      makeNodeRow({
+        id: NODE_C,
+        realmId: REALM_B,
+        anchorId: PEER_C,
+        taints: null,
+        taintGrant: null,
+        taintsMovedAt: null,
+      }),
+    ];
+
+    const prometheus = {
+      configured: () => false,
+    } as unknown as PrometheusClient;
+
+    // Operator for REALM_ID only: sees NODE_A moved taint, NODE_B moved to default ([]), NODE_C empty (unredacted).
+    const opHealth = await new DataNodesService(
+      makeClusterDb(rows),
+      {} as AdminNodeService,
+      {} as ControlEventsService,
+      prometheus,
+      sealer,
+      {
+        genesisOrNull: jest.fn().mockResolvedValue(null),
+      } as unknown as RealmService,
+    ).clusterHealth([REALM_ID, REALM_B], new Set([REALM_ID]));
+
+    expect(opHealth.nodes.find((n) => n.id === NODE_A)).toMatchObject({
+      compartments: ['eu-restricted'],
+      compartmentsRedacted: false,
+    });
+    expect(opHealth.nodes.find((n) => n.id === NODE_B)).toMatchObject({
+      compartments: [],
+      compartmentsRedacted: false,
+    });
+    expect(opHealth.nodes.find((n) => n.id === NODE_C)).toMatchObject({
+      compartments: [],
+      compartmentsRedacted: false,
+    });
+
+    // Non-operator (default empty set): NODE_A redacted, NODE_B (moved to []) unredacted, NODE_C (no taints) unredacted.
+    const viewerHealth = await new DataNodesService(
+      makeClusterDb(rows),
+      {} as AdminNodeService,
+      {} as ControlEventsService,
+      prometheus,
+      sealer,
+      {
+        genesisOrNull: jest.fn().mockResolvedValue(null),
+      } as unknown as RealmService,
+    ).clusterHealth([REALM_ID, REALM_B], new Set());
+
+    expect(viewerHealth.nodes.find((n) => n.id === NODE_A)).toMatchObject({
+      compartments: [],
+      compartmentsRedacted: true,
+    });
+    expect(viewerHealth.nodes.find((n) => n.id === NODE_B)).toMatchObject({
+      compartments: [],
+      compartmentsRedacted: false,
+    });
+    expect(viewerHealth.nodes.find((n) => n.id === NODE_C)).toMatchObject({
+      compartments: [],
+      compartmentsRedacted: false,
+    });
+  });
+
+  it('degrades gracefully without logging secret details when sealed taints fail to open', async () => {
+    const otherSealer = testSealer();
+    const corrupt = otherSealer.seal(
+      Buffer.from(JSON.stringify(['top-secret-compartment'])),
+      sealedAt(nodes.taints, OTHER),
+    );
+    const warnSpy = jest
+      .spyOn(Logger.prototype, 'warn')
+      .mockImplementation(() => undefined);
+    try {
+      const svc = new DataNodesService(
+        makeClusterDb([
+          makeNodeRow({ id: NODE_A, anchorId: PEER, taints: corrupt }),
+        ]),
+        {} as AdminNodeService,
+        {} as ControlEventsService,
+        { configured: () => false } as unknown as PrometheusClient,
+        testSealer(),
+        {
+          genesisOrNull: jest.fn().mockResolvedValue(null),
+        } as unknown as RealmService,
+      );
+
+      const health = await svc.clusterHealth([REALM_ID], 'all');
+      expect(health.nodes[0]).toMatchObject({
+        compartments: [],
+        compartmentsRedacted: true,
+      });
+      const logged = warnSpy.mock.calls.map((c) => String(c[0])).join('\n');
+      expect(logged).not.toContain('top-secret-compartment');
+      expect(logged).not.toContain('Unsupported state');
+    } finally {
+      warnSpy.mockRestore();
+    }
+  });
+
+  it('AllRealmsDataController and DataNodesController pass operatedRealmIds strictly from existing RBAC helpers', async () => {
+    const clusterHealth = jest.fn().mockResolvedValue({});
+    const dataNodes = { clusterHealth } as unknown as DataNodesService;
+
+    const admin: GuardianPrincipal = {
+      kind: 'human',
+      subject: 'admin-1',
+      username: 'admin',
+      roles: [GuardianRole.Admin],
+    };
+    const auditor: GuardianPrincipal = {
+      kind: 'human',
+      subject: 'aud-1',
+      username: 'auditor',
+      roles: [GuardianRole.Auditor],
+    };
+    const scopedManager: GuardianPrincipal = {
+      kind: 'human',
+      subject: 'mgr-1',
+      username: 'manager',
+      roles: [GuardianRole.Manager],
+    };
+    const scopedManagerAuditor: GuardianPrincipal = {
+      kind: 'human',
+      subject: 'mgraud-1',
+      username: 'mgraud',
+      roles: [GuardianRole.Manager, GuardianRole.Auditor],
+    };
+    const scopedSa: GuardianPrincipal = {
+      kind: 'service',
+      subject: 'sa-1',
+      username: 'sa',
+      roles: [],
+      serviceAccountId: 'sa-uuid',
+      clientId: 'sa-client',
+      realmScope: 'specific',
+      scopes: ['data-nodes:read', 'data-nodes:write'],
+    };
+
+    const realmAccess = {
+      readableRealmIds: jest.fn((u: GuardianPrincipal) => {
+        if (u === scopedManager) return Promise.resolve([REALM_ID, REALM_B]);
+        if (u === scopedSa) return Promise.resolve([REALM_ID]);
+        return Promise.resolve(null);
+      }),
+      operatedRealmIds: jest.fn((u: GuardianPrincipal) => {
+        if (u === admin) return Promise.resolve(null);
+        if (u === scopedManager || u === scopedManagerAuditor) {
+          return Promise.resolve([REALM_ID]);
+        }
+        return Promise.resolve([]);
+      }),
+      isServiceAccount: jest.fn((u: GuardianPrincipal) => u.kind === 'service'),
+      assertRealmAccess: jest.fn(
+        (realmId: string, u: GuardianPrincipal, access: string) => {
+          if (access === 'operator' && (u === auditor || realmId === REALM_B)) {
+            return Promise.reject(new ForbiddenException('read-only'));
+          }
+          return Promise.resolve();
+        },
+      ),
+    } as unknown as RealmAccessService;
+
+    const allCtrl = new AllRealmsDataController(dataNodes, realmAccess);
+    await allCtrl.cluster(admin);
+    expect(clusterHealth).toHaveBeenLastCalledWith(null, 'all');
+
+    await allCtrl.cluster(auditor);
+    expect(clusterHealth).toHaveBeenLastCalledWith(null, new Set());
+
+    await allCtrl.cluster(scopedManager);
+    expect(clusterHealth).toHaveBeenLastCalledWith(
+      [REALM_ID, REALM_B],
+      new Set([REALM_ID]),
+    );
+
+    await allCtrl.cluster(scopedManagerAuditor);
+    expect(clusterHealth).toHaveBeenLastCalledWith(null, new Set([REALM_ID]));
+
+    await allCtrl.cluster(scopedSa);
+    expect(clusterHealth).toHaveBeenLastCalledWith(
+      [REALM_ID],
+      new Set([REALM_ID]),
+    );
+
+    const realmCtrl = new DataNodesController(dataNodes, realmAccess);
+    await realmCtrl.cluster(REALM_ID, admin);
+    expect(clusterHealth).toHaveBeenLastCalledWith(
+      [REALM_ID],
+      new Set([REALM_ID]),
+    );
+
+    await realmCtrl.cluster(REALM_ID, auditor);
+    expect(clusterHealth).toHaveBeenLastCalledWith([REALM_ID], new Set());
+
+    await realmCtrl.cluster(REALM_B, scopedManager);
+    expect(clusterHealth).toHaveBeenLastCalledWith([REALM_B], new Set());
   });
 });

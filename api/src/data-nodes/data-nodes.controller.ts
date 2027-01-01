@@ -67,7 +67,16 @@ export class AllRealmsDataController {
     @CurrentUser() user: GuardianPrincipal,
   ): Promise<DataClusterHealthView> {
     const realmIds = await this.realmAccess.readableRealmIds(user);
-    return this.dataNodes.clusterHealth(realmIds);
+    let operatedRealmIds: ReadonlySet<string> | 'all';
+    if (!canWriteData(user)) {
+      operatedRealmIds = new Set();
+    } else if (this.realmAccess.isServiceAccount(user)) {
+      operatedRealmIds = realmIds === null ? 'all' : new Set(realmIds);
+    } else {
+      const operated = await this.realmAccess.operatedRealmIds(user);
+      operatedRealmIds = operated === null ? 'all' : new Set(operated);
+    }
+    return this.dataNodes.clusterHealth(realmIds, operatedRealmIds);
   }
 }
 
@@ -99,7 +108,11 @@ export class DataNodesController {
     @CurrentUser() user: GuardianPrincipal,
   ): Promise<DataClusterHealthView> {
     await this.realmAccess.assertRealmAccess(realmId, user, 'viewer');
-    return this.dataNodes.clusterHealth([realmId]);
+    const canOperate = await this.canOperateData(realmId, user);
+    return this.dataNodes.clusterHealth(
+      [realmId],
+      canOperate ? new Set([realmId]) : new Set(),
+    );
   }
 
   // --- S3 credentials -------------------------------------------------------

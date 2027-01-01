@@ -772,6 +772,19 @@ export interface DataClusterNodeView {
   dataS3AccessKeyId: string | null;
   hasSavedS3Credentials: boolean;
   status: string;
+  online: boolean | null;
+  lastSeen: string | null;
+  compartments: string[];
+  compartmentsRedacted: boolean;
+  storedBytes: number | null;
+  availableBytes: number | null;
+  maxBytes: number | null;
+  diskFreeBytes: number | null;
+  diskTotalBytes: number | null;
+  objects: number | null;
+  shards: number | null;
+  buckets: number | null;
+  activeStreams: number | null;
 }
 
 export interface DataClusterHealthView {
