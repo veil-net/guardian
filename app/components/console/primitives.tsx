@@ -191,15 +191,37 @@ export function PageHeader({
 }
 
 /**
- * A control the role may use but the state forbids, with the reason in a
- * tooltip on a wrapper that takes focus, since a disabled button takes no
- * pointer. With no reason, the tooltip is disabled and the wrapper is removed
- * from tab order so the child stays mounted and keeps focus across transitions.
+ * A natively disabled control the role may use but the state forbids, with the
+ * reason in a tooltip on a wrapper that takes focus, since a natively disabled
+ * button takes no pointer. With no reason, the tooltip is disabled and the
+ * wrapper is removed from tab order so the child stays mounted and keeps focus
+ * across transitions. For `focusableWhenDisabled` buttons, use `ReasonTooltip`
+ * directly instead (no extra wrapper, single Tab stop).
  */
 export function Blocked({ reason, className, children }: { reason: React.ReactNode; className?: string; children: React.ReactElement }) {
   return (
     <Tooltip disabled={!reason}>
       <TooltipTrigger render={<span tabIndex={reason ? 0 : undefined} className={cn("inline-flex *:grow outline-none focus-visible:ring-3 focus-visible:ring-ring/50", className)} />}>{children}</TooltipTrigger>
+      {reason ? <TooltipContent>{reason}</TooltipContent> : null}
+    </Tooltip>
+  )
+}
+
+/**
+ * A tooltip for a `focusableWhenDisabled` control whose trigger stays mounted
+ * across `reason: null <-> "..."` transitions with zero extra DOM wrapper and
+ * a single Tab stop.
+ */
+export function ReasonTooltip({
+  reason,
+  children,
+}: {
+  reason: React.ReactNode
+  children: React.ReactElement
+}) {
+  return (
+    <Tooltip disabled={!reason}>
+      <TooltipTrigger render={children} />
       {reason ? <TooltipContent>{reason}</TooltipContent> : null}
     </Tooltip>
   )

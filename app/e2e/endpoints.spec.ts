@@ -89,7 +89,21 @@ test("a manager probes one now, probes all, and stops watching one @desktop", as
   await page.getByRole("button", { name: "Probe mail.example.gov:443 now" }).click()
   await expect(toast(page, "mail.example.gov:443 probed: failed.")).toBeVisible()
 
+  let releaseProbeAll: (() => void) | null = null
+  const probeAllGate = new Promise<void>((resolve) => {
+    releaseProbeAll = resolve
+  })
+  await page.route("**/api/guardian/pki/endpoints/probe", async (route) => {
+    if (route.request().method() === "POST") {
+      await probeAllGate
+    }
+    await route.continue()
+  })
   await page.getByRole("button", { name: "Probe all" }).click()
+  const probingBtn = page.getByRole("button", { name: "Probing…", exact: true })
+  await expect(probingBtn).toBeDisabled()
+  await expect(probingBtn).toHaveAttribute("aria-disabled", "true")
+  releaseProbeAll!()
   await expect(toast(page, "Probed 6 endpoints.")).toBeVisible()
 
   await page.getByRole("button", { name: "More actions for mail.example.gov:443" }).click()

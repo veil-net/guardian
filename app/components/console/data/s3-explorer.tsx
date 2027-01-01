@@ -160,7 +160,10 @@ export function S3ExplorerPanel({
   }>({ key: "", pages: [], loading: false, error: "" })
   const autoTriedNodeRef = React.useRef<string | null>(null)
   const openSeqRef = React.useRef(0)
+  const openInFlightRef = React.useRef<{ seq: number; nodeId: string } | null>(null)
   const loadSeqRef = React.useRef(0)
+  const loadMoreInFlightSeqRef = React.useRef<number | null>(null)
+  const loadMoreInFlightKeyRef = React.useRef("")
   const pagesKeyRef = React.useRef("")
   const mountedRef = React.useRef(true)
   const activeNodeIdRef = React.useRef("")
@@ -220,28 +223,36 @@ export function S3ExplorerPanel({
 
   const openSavedSession = React.useCallback(
     (targetNodeId: string) => {
+      if (openInFlightRef.current?.nodeId === targetNodeId) return
       const seq = ++openSeqRef.current
-      void openMutateAsync({ nodeId: targetNodeId }).then(
-        (next) => {
-          if (!mountedRef.current || openSeqRef.current !== seq || activeNodeIdRef.current !== targetNodeId) {
-            closeS3SessionKeepalive(next.realmId, next.sessionId)
-            return
+      openInFlightRef.current = { seq, nodeId: targetNodeId }
+      void openMutateAsync({ nodeId: targetNodeId })
+        .then(
+          (next) => {
+            if (!mountedRef.current || openSeqRef.current !== seq || activeNodeIdRef.current !== targetNodeId) {
+              closeS3SessionKeepalive(next.realmId, next.sessionId)
+              return
+            }
+            const prev = sessionRef.current
+            if (prev && prev.sessionId !== next.sessionId) {
+              closeS3SessionKeepalive(prev.realmId, prev.sessionId)
+            }
+            sessionRef.current = next
+            setAutoError("")
+            setSession(next)
+          },
+          (err: unknown) => {
+            if (!mountedRef.current || openSeqRef.current !== seq || activeNodeIdRef.current !== targetNodeId) {
+              return
+            }
+            setAutoError(err instanceof Error ? err.message : String(err))
           }
-          const prev = sessionRef.current
-          if (prev && prev.sessionId !== next.sessionId) {
-            closeS3SessionKeepalive(prev.realmId, prev.sessionId)
+        )
+        .finally(() => {
+          if (openInFlightRef.current?.seq === seq) {
+            openInFlightRef.current = null
           }
-          sessionRef.current = next
-          setAutoError("")
-          setSession(next)
-        },
-        (err: unknown) => {
-          if (!mountedRef.current || openSeqRef.current !== seq || activeNodeIdRef.current !== targetNodeId) {
-            return
-          }
-          setAutoError(err instanceof Error ? err.message : String(err))
-        }
-      )
+        })
     },
     [openMutateAsync]
   )
@@ -311,7 +322,12 @@ export function S3ExplorerPanel({
   const loadMoreError = extraState.key === pagesKey ? extraState.error : ""
 
   React.useEffect(() => {
-    pagesKeyRef.current = pagesKey
+    if (pagesKeyRef.current !== pagesKey) {
+      pagesKeyRef.current = pagesKey
+      loadSeqRef.current += 1
+      loadMoreInFlightSeqRef.current = null
+      loadMoreInFlightKeyRef.current = ""
+    }
   })
 
   const mergedObjects = React.useMemo(() => {
@@ -401,6 +417,7 @@ export function S3ExplorerPanel({
     abortUpload()
     openSeqRef.current += 1
     loadSeqRef.current += 1
+    autoTriedNodeRef.current = activeSession.nodeId
     sessionRef.current = null
     setSession(null)
     setPrefix("")
@@ -450,18 +467,21 @@ export function S3ExplorerPanel({
   }
 
   async function handleLoadMore() {
+    const requestKey = pagesKey
     if (
       !activeSession ||
       !activeBucket ||
       !mergedObjects.isTruncated ||
       !mergedObjects.nextContinuationToken ||
-      loadingMore
+      loadingMore ||
+      (loadMoreInFlightSeqRef.current !== null && loadMoreInFlightKeyRef.current === requestKey)
     ) {
       return
     }
-    const requestKey = pagesKey
     const token = mergedObjects.nextContinuationToken
     const seq = ++loadSeqRef.current
+    loadMoreInFlightSeqRef.current = seq
+    loadMoreInFlightKeyRef.current = requestKey
     setExtraState((prev) => ({
       key: requestKey,
       pages: prev.key === requestKey ? prev.pages : [],
@@ -495,6 +515,11 @@ export function S3ExplorerPanel({
         loading: false,
         error: err instanceof Error ? err.message : String(err),
       }))
+    } finally {
+      if (loadMoreInFlightSeqRef.current === seq) {
+        loadMoreInFlightSeqRef.current = null
+        loadMoreInFlightKeyRef.current = ""
+      }
     }
   }
 

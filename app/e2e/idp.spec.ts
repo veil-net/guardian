@@ -1500,6 +1500,22 @@ test.describe("Manage -> Integrations (PR 5)", () => {
     const previewCompileDlg = dialog(page, "Dry-run compile preview")
     const compileNowBtn = previewCompileDlg.getByRole("button", { name: "Compile now" })
     await expect(compileNowBtn).toBeEnabled()
+    const enabledOpenPolicyLink = previewCompileDlg.getByRole("link", { name: "Open policy screen" })
+    await enabledOpenPolicyLink.focus()
+    await page.keyboard.press("Tab")
+    const enabledTabTarget = await page.evaluate(() => ({
+      tag: document.activeElement?.tagName,
+      text: document.activeElement?.textContent?.trim(),
+    }))
+    expect(enabledTabTarget.tag).toBe("BUTTON")
+    expect(enabledTabTarget.text).toBe("Compile now")
+    await expect(page.locator("[data-slot=tooltip-content][data-open]")).toHaveCount(0)
+    await page.keyboard.press("Tab")
+    const enabledAfterTabTarget = await page.evaluate(() => ({
+      tag: document.activeElement?.tagName,
+      text: document.activeElement?.textContent?.trim(),
+    }))
+    expect(enabledAfterTabTarget.text).not.toBe("Compile now")
     let releaseCompileNow: (() => void) | null = null
     const compileNowGate = new Promise<void>((resolve) => {
       releaseCompileNow = resolve
@@ -1537,7 +1553,7 @@ test.describe("Manage -> Integrations (PR 5)", () => {
     expect(compileNowHits).toBe(1)
     await page.unroute(/\/api\/guardian\/idp\/mappings\/[^/]+\/compile$/)
 
-    // 4. Disabled Compile / Compile now buttons are wrapped in Blocked tooltips on both /manage/integrations and /data/policies.
+    // 4. Disabled Compile / Compile now buttons use ReasonTooltip directly with focusableWhenDisabled (single Tab stop) on both /manage/integrations and /data/policies.
     await page.route(/\/api\/guardian\/idp\/mappings(?:\?|$)/, async (route) => {
       if (route.request().method() !== "GET") {
         await route.continue()
@@ -1631,7 +1647,7 @@ test.describe("Manage -> Integrations (PR 5)", () => {
     const newMappingWrapper = disabledNewMapping.locator("xpath=ancestor::span[@tabindex='0'][1]")
     await expect(newMappingWrapper).toHaveCount(1)
     await newMappingWrapper.hover()
-    await expect(page.locator("[data-slot=tooltip-content]")).toContainText("Add an IdP connector first.")
+    await expect(page.locator("[data-slot=tooltip-content][data-open]")).toContainText("Add an IdP connector first.")
     await page.unroute(/\/api\/guardian\/idp\/connectors(?:\?|$)/)
 
     // 5. Zero active realms hides Select realm alongside "No active realms".

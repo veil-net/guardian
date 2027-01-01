@@ -57,14 +57,20 @@ export function ConnectNodeS3Dialog({
     }
   }, [])
 
+  const clearing = clear.isPending
+  const isClearing = () => clear.isPending || clearInFlightRef.current
+  const busy = open.isPending || clear.isPending
+  const isBusy = () => open.isPending || openInFlightRef.current || clear.isPending || clearInFlightRef.current
+
   function handleClose() {
+    if (isClearing()) return
     setSecretAccessKey("")
     onClose()
   }
 
   function submit(e: React.FormEvent) {
     e.preventDefault()
-    if (open.isPending || openInFlightRef.current) return
+    if (isBusy()) return
     const ak = accessKeyId.trim()
     const sk = secretAccessKey.trim()
     if (!ak) return setProblem({ field: "s3-ak", message: "Access key ID is required." })
@@ -113,7 +119,16 @@ export function ConnectNodeS3Dialog({
             />
             {clear.error && <ProblemText>{clear.error.message}</ProblemText>}
             <DialogFooter>
-              <Button variant="outline" onClick={() => setConfirmClear(false)}>
+              <Button
+                variant="outline"
+                disabled={clearing}
+                focusableWhenDisabled
+                className="data-disabled:opacity-50"
+                onClick={() => {
+                  if (isClearing()) return
+                  setConfirmClear(false)
+                }}
+              >
                 Back
               </Button>
               <PendingButton
@@ -123,7 +138,7 @@ export function ConnectNodeS3Dialog({
                 focusableWhenDisabled
                 className="data-disabled:opacity-50"
                 onClick={() => {
-                  if (clear.isPending || clearInFlightRef.current) return
+                  if (isBusy()) return
                   clearInFlightRef.current = true
                   clear.mutate(undefined, {
                     onSuccess: () => {
@@ -178,11 +193,28 @@ export function ConnectNodeS3Dialog({
             {error && <ProblemText>{error}</ProblemText>}
             <DialogFooter>
               {node.hasSavedS3Credentials && (
-                <Button type="button" variant="destructive" className="sm:mr-auto" onClick={() => setConfirmClear(true)}>
+                <Button
+                  type="button"
+                  variant="destructive"
+                  disabled={busy}
+                  focusableWhenDisabled
+                  className="sm:mr-auto data-disabled:opacity-50"
+                  onClick={() => {
+                    if (isBusy()) return
+                    setConfirmClear(true)
+                  }}
+                >
                   Clear saved key
                 </Button>
               )}
-              <Button type="button" variant="outline" onClick={handleClose}>
+              <Button
+                type="button"
+                variant="outline"
+                disabled={clearing}
+                focusableWhenDisabled
+                className="data-disabled:opacity-50"
+                onClick={handleClose}
+              >
                 Cancel
               </Button>
               <PendingButton

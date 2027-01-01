@@ -56,6 +56,7 @@ import {
   Loading,
   Page,
   PageHeader,
+  ReasonTooltip,
   StatusDot,
   tableCell,
   tableHead,
@@ -867,41 +868,36 @@ export function ManageIntegrationsView() {
         : null
     return (
       <div className="flex flex-wrap items-center gap-2 md:flex-nowrap md:justify-end md:gap-1">
-        <Tooltip disabled={!disabledReason}>
-          <TooltipTrigger
-            render={
-              <PendingButton
-                size="sm"
-                variant="outline"
-                className="max-md:h-11 data-disabled:opacity-50"
-                pending={syncingThis}
-                pendingLabel="Syncing…"
-                disabled={Boolean(disabledReason)}
-                focusableWhenDisabled
-                onClick={() => {
-                  if (!c.enabled || mut.syncConnector.isPending || syncInFlightRef.current) return
-                  syncInFlightRef.current = true
-                  void mut.syncConnector
-                    .mutateAsync(c.id)
-                    .then((r) =>
-                      g.flash(
-                        r.error
-                          ? `Sync failed: ${r.error}`
-                          : `Synced ${r.updatedLinks} identity link(s).`,
-                      ),
-                    )
-                    .catch((err) => g.flash(errMsg(err, "Sync failed.")))
-                    .finally(() => {
-                      syncInFlightRef.current = false
-                    })
-                }}
-              >
-                <RefreshCwIcon data-icon="inline-start" className="size-3.5" /> Sync
-              </PendingButton>
-            }
-          />
-          {disabledReason ? <TooltipContent>{disabledReason}</TooltipContent> : null}
-        </Tooltip>
+        <ReasonTooltip reason={disabledReason}>
+          <PendingButton
+            size="sm"
+            variant="outline"
+            className="max-md:h-11 data-disabled:opacity-50"
+            pending={syncingThis}
+            pendingLabel="Syncing…"
+            disabled={Boolean(disabledReason)}
+            focusableWhenDisabled
+            onClick={() => {
+              if (!c.enabled || mut.syncConnector.isPending || syncInFlightRef.current) return
+              syncInFlightRef.current = true
+              void mut.syncConnector
+                .mutateAsync(c.id)
+                .then((r) =>
+                  g.flash(
+                    r.error
+                      ? `Sync failed: ${r.error}`
+                      : `Synced ${r.updatedLinks} identity link(s).`,
+                  ),
+                )
+                .catch((err) => g.flash(errMsg(err, "Sync failed.")))
+                .finally(() => {
+                  syncInFlightRef.current = false
+                })
+            }}
+          >
+            <RefreshCwIcon data-icon="inline-start" className="size-3.5" /> Sync
+          </PendingButton>
+        </ReasonTooltip>
         <Button
           size="sm"
           variant="outline"
@@ -966,35 +962,30 @@ export function ManageIntegrationsView() {
         >
           <PencilIcon data-icon="inline-start" className="size-3.5" /> Edit
         </Button>
-        <Tooltip disabled={!compileDisabledReason}>
-          <TooltipTrigger
-            render={
-              <PendingButton
-                size="sm"
-                variant="outline"
-                className="max-md:h-11 data-disabled:opacity-50"
-                pending={compilingThis}
-                pendingLabel="Compiling…"
-                disabled={Boolean(compileDisabledReason)}
-                focusableWhenDisabled
-                onClick={() => {
-                  if (!m.enabled || mut.compileMapping.isPending || compileInFlightRef.current) return
-                  compileInFlightRef.current = true
-                  void mut.compileMapping
-                    .mutateAsync({ id: m.id, dryRun: false })
-                    .then((res) => g.flash(`Compiled ${res.ruleCount} AnchorID rule(s).`))
-                    .catch((err) => g.flash(errMsg(err, "Compile failed.")))
-                    .finally(() => {
-                      compileInFlightRef.current = false
-                    })
-                }}
-              >
-                <PlayIcon data-icon="inline-start" className="size-3.5" /> Compile
-              </PendingButton>
-            }
-          />
-          {compileDisabledReason ? <TooltipContent>{compileDisabledReason}</TooltipContent> : null}
-        </Tooltip>
+        <ReasonTooltip reason={compileDisabledReason}>
+          <PendingButton
+            size="sm"
+            variant="outline"
+            className="max-md:h-11 data-disabled:opacity-50"
+            pending={compilingThis}
+            pendingLabel="Compiling…"
+            disabled={Boolean(compileDisabledReason)}
+            focusableWhenDisabled
+            onClick={() => {
+              if (!m.enabled || mut.compileMapping.isPending || compileInFlightRef.current) return
+              compileInFlightRef.current = true
+              void mut.compileMapping
+                .mutateAsync({ id: m.id, dryRun: false })
+                .then((res) => g.flash(`Compiled ${res.ruleCount} AnchorID rule(s).`))
+                .catch((err) => g.flash(errMsg(err, "Compile failed.")))
+                .finally(() => {
+                  compileInFlightRef.current = false
+                })
+            }}
+          >
+            <PlayIcon data-icon="inline-start" className="size-3.5" /> Compile
+          </PendingButton>
+        </ReasonTooltip>
         {renderDeleteButton({ kind: "mapping", id: m.id, name: m.groupName }, `Delete mapping ${m.groupName}`, "Delete mapping")}
       </div>
     )
@@ -1009,37 +1000,32 @@ export function ManageIntegrationsView() {
         : null
     return (
       <div className="flex flex-wrap items-center gap-2 md:flex-nowrap md:justify-end md:gap-1">
-        <Tooltip disabled={!disabledReason}>
-          <TooltipTrigger
-            render={
-              <PendingButton
-                size="sm"
-                variant="outline"
-                className="max-md:h-11 data-disabled:opacity-50"
-                pending={exportingThis}
-                pendingLabel="Exporting…"
-                disabled={Boolean(disabledReason)}
-                focusableWhenDisabled
-                onClick={() => {
-                  if (!f.enabled || mut.exportForwarder.isPending || exportInFlightRef.current) return
-                  exportInFlightRef.current = true
-                  void mut.exportForwarder
-                    .mutateAsync(f.id)
-                    .then((r) =>
-                      g.flash(r.error ? `Export failed: ${r.error}` : `Exported ${r.sent} event(s).`),
-                    )
-                    .catch((err) => g.flash(errMsg(err, "Export failed.")))
-                    .finally(() => {
-                      exportInFlightRef.current = false
-                    })
-                }}
-              >
-                <SendIcon data-icon="inline-start" className="size-3.5" /> Export now
-              </PendingButton>
-            }
-          />
-          {disabledReason ? <TooltipContent>{disabledReason}</TooltipContent> : null}
-        </Tooltip>
+        <ReasonTooltip reason={disabledReason}>
+          <PendingButton
+            size="sm"
+            variant="outline"
+            className="max-md:h-11 data-disabled:opacity-50"
+            pending={exportingThis}
+            pendingLabel="Exporting…"
+            disabled={Boolean(disabledReason)}
+            focusableWhenDisabled
+            onClick={() => {
+              if (!f.enabled || mut.exportForwarder.isPending || exportInFlightRef.current) return
+              exportInFlightRef.current = true
+              void mut.exportForwarder
+                .mutateAsync(f.id)
+                .then((r) =>
+                  g.flash(r.error ? `Export failed: ${r.error}` : `Exported ${r.sent} event(s).`),
+                )
+                .catch((err) => g.flash(errMsg(err, "Export failed.")))
+                .finally(() => {
+                  exportInFlightRef.current = false
+                })
+            }}
+          >
+            <SendIcon data-icon="inline-start" className="size-3.5" /> Export now
+          </PendingButton>
+        </ReasonTooltip>
         <Button
           size="sm"
           variant="outline"

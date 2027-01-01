@@ -43,6 +43,7 @@ import {
   linkText,
   Loading,
   PanelHeader,
+  ReasonTooltip,
   StatusDot,
   tableCell,
   tableHead,
@@ -1089,35 +1090,31 @@ function IdpCompilePreviewBody({
             Open policy screen
           </Link>
         )}
-        {canWrite && (() => {
-          const compileNowReason = !mapping.enabled
-            ? "Mapping is disabled"
-            : loadingPreview
-              ? "Loading preview…"
-              : compiling || parentCompilePending
-                ? "Compile already in progress"
-                : null
-          return (
-            <Tooltip disabled={!compileNowReason}>
-              <TooltipTrigger
-                render={
-                  <PendingButton
-                    type="button"
-                    pending={compiling}
-                    pendingLabel="Compiling…"
-                    disabled={!mapping.enabled || loadingPreview || parentCompilePending}
-                    focusableWhenDisabled
-                    className="data-disabled:opacity-50"
-                    onClick={() => void handleCompileNow()}
-                  >
-                    Compile now
-                  </PendingButton>
-                }
-              />
-              {compileNowReason ? <TooltipContent>{compileNowReason}</TooltipContent> : null}
-            </Tooltip>
-          )
-        })()}
+        {canWrite && (
+          <ReasonTooltip
+            reason={
+              !mapping.enabled
+                ? "Mapping is disabled"
+                : loadingPreview
+                  ? "Loading preview…"
+                  : compiling || parentCompilePending
+                    ? "Compile already in progress"
+                    : null
+            }
+          >
+            <PendingButton
+              type="button"
+              pending={compiling}
+              pendingLabel="Compiling…"
+              disabled={!mapping.enabled || loadingPreview || parentCompilePending}
+              focusableWhenDisabled
+              className="data-disabled:opacity-50"
+              onClick={() => void handleCompileNow()}
+            >
+              Compile now
+            </PendingButton>
+          </ReasonTooltip>
+        )}
       </DialogFooter>
     </>
   )
@@ -1327,35 +1324,29 @@ export function IdpPolicyMappingsPanel({
                         <PencilIcon data-icon="inline-start" aria-hidden />
                         Edit
                       </Button>
-                      {(() => {
-                        const compileReason = !m.enabled
-                          ? "Mapping is disabled"
-                          : mut.compileMapping.isPending
-                            ? "Compile already in progress"
-                            : null
-                        return (
-                          <Tooltip disabled={!compileReason}>
-                            <TooltipTrigger
-                              render={
-                                <PendingButton
-                                  variant="outline"
-                                  size="sm"
-                                  className="h-11 data-disabled:opacity-50"
-                                  pending={isCompilingThis}
-                                  pendingLabel="Compiling…"
-                                  disabled={!m.enabled || mut.compileMapping.isPending}
-                                  focusableWhenDisabled
-                                  onClick={() => handleCompile(m)}
-                                >
-                                  <PlayIcon data-icon="inline-start" aria-hidden />
-                                  Compile
-                                </PendingButton>
-                              }
-                            />
-                            {compileReason ? <TooltipContent>{compileReason}</TooltipContent> : null}
-                          </Tooltip>
-                        )
-                      })()}
+                      <ReasonTooltip
+                        reason={
+                          !m.enabled
+                            ? "Mapping is disabled"
+                            : mut.compileMapping.isPending
+                              ? "Compile already in progress"
+                              : null
+                        }
+                      >
+                        <PendingButton
+                          variant="outline"
+                          size="sm"
+                          className="h-11 data-disabled:opacity-50"
+                          pending={isCompilingThis}
+                          pendingLabel="Compiling…"
+                          disabled={!m.enabled || mut.compileMapping.isPending}
+                          focusableWhenDisabled
+                          onClick={() => handleCompile(m)}
+                        >
+                          <PlayIcon data-icon="inline-start" aria-hidden />
+                          Compile
+                        </PendingButton>
+                      </ReasonTooltip>
                       <Button
                         variant="ghost"
                         size="icon-sm"
@@ -1439,34 +1430,28 @@ export function IdpPolicyMappingsPanel({
                             >
                               Edit
                             </Button>
-                            {(() => {
-                              const compileReason = !m.enabled
-                                ? "Mapping is disabled"
-                                : mut.compileMapping.isPending
-                                  ? "Compile already in progress"
-                                  : null
-                              return (
-                                <Tooltip disabled={!compileReason}>
-                                  <TooltipTrigger
-                                    render={
-                                      <PendingButton
-                                        variant="outline"
-                                        size="xs"
-                                        className="data-disabled:opacity-50"
-                                        pending={isCompilingThis}
-                                        pendingLabel="Compiling…"
-                                        disabled={!m.enabled || mut.compileMapping.isPending}
-                                        focusableWhenDisabled
-                                        onClick={() => handleCompile(m)}
-                                      >
-                                        Compile
-                                      </PendingButton>
-                                    }
-                                  />
-                                  {compileReason ? <TooltipContent>{compileReason}</TooltipContent> : null}
-                                </Tooltip>
-                              )
-                            })()}
+                            <ReasonTooltip
+                              reason={
+                                !m.enabled
+                                  ? "Mapping is disabled"
+                                  : mut.compileMapping.isPending
+                                    ? "Compile already in progress"
+                                    : null
+                              }
+                            >
+                              <PendingButton
+                                variant="outline"
+                                size="xs"
+                                className="data-disabled:opacity-50"
+                                pending={isCompilingThis}
+                                pendingLabel="Compiling…"
+                                disabled={!m.enabled || mut.compileMapping.isPending}
+                                focusableWhenDisabled
+                                onClick={() => handleCompile(m)}
+                              >
+                                Compile
+                              </PendingButton>
+                            </ReasonTooltip>
                             <Button
                               variant="ghost"
                               size="icon-xs"

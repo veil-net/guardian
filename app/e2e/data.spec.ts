@@ -4296,6 +4296,11 @@ test("Round 7: ConnectNodeS3Dialog and StorageNodeSheet retain focus while submi
   await expect(clearingSheetBtn).toBeFocused()
   await expect(clearingSheetBtn).toHaveAttribute("aria-disabled", "true")
   await expect(clearingSheetBtn.locator('[data-slot="spinner"], svg.animate-spin')).toBeVisible()
+  const sheetCancelClear = sheet.getByRole("button", { name: "Cancel" })
+  await expect(sheetCancelClear).toBeDisabled()
+  await expect(sheetCancelClear).toHaveAttribute("aria-disabled", "true")
+  await sheetCancelClear.evaluate((el) => (el as HTMLButtonElement).click())
+  await expect(clearingSheetBtn).toBeVisible()
   await expect.poll(() => delCount).toBe(1)
   releaseDel!()
   await expect(sheet.getByRole("button", { name: "Replace S3 key" })).toBeVisible()
@@ -4327,6 +4332,21 @@ test("Round 7: ConnectNodeS3Dialog and StorageNodeSheet retain focus while submi
     if (route.request().method() === "DELETE") {
       dlgDelCount += 1
       await dlgDelGate
+    }
+    return route.continue()
+  })
+  let holdClusterRefetch = false
+  let clusterRefetchHits = 0
+  let releaseClusterRefetch: (() => void) | null = null
+  const clusterRefetchGate = new Promise<void>((resolve) => {
+    releaseClusterRefetch = resolve
+  })
+  await page.route("**/api/guardian/data/cluster*", async (route) => {
+    if (route.request().method() === "GET" && holdClusterRefetch) {
+      clusterRefetchHits += 1
+      const res = await route.fetch()
+      await clusterRefetchGate
+      return route.fulfill({ response: res })
     }
     return route.continue()
   })
@@ -4370,8 +4390,141 @@ test("Round 7: ConnectNodeS3Dialog and StorageNodeSheet retain focus while submi
   await expect(clearingDlgBtn).toBeFocused()
   await expect(clearingDlgBtn).toHaveAttribute("aria-disabled", "true")
   await expect(clearingDlgBtn.locator('[data-slot="spinner"], svg.animate-spin')).toBeVisible()
+  const dlgBackBtn = manage.getByRole("button", { name: "Back" })
+  await expect(dlgBackBtn).toBeDisabled()
+  await expect(dlgBackBtn).toHaveAttribute("aria-disabled", "true")
+  await dlgBackBtn.evaluate((el) => (el as HTMLButtonElement).click())
+  await page.keyboard.press("Escape")
+  await expect(manage).toBeVisible()
+  await expect(clearingDlgBtn).toBeVisible()
   await expect.poll(() => dlgDelCount).toBe(1)
+  holdClusterRefetch = true
   releaseDlgDel!()
   await expect(manage).toBeHidden()
   expect(dlgDelCount).toBe(1)
+  await expect.poll(() => clusterRefetchHits).toBeGreaterThanOrEqual(1)
+  expect(openCount).toBe(1)
+  releaseClusterRefetch!()
+  await expect(page.getByRole("button", { name: "Reconnect saved key" })).toHaveCount(0)
+  await expect(page.getByRole("button", { name: "Connect with S3 key" }).first()).toBeVisible()
+  expect(openCount).toBe(1)
+})
+
+test("Round 9: disconnect after save skips auto-reconnect, and double-click Reconnect/Load more fires once", async ({ page }) => {
+  await asRole(page, "admin")
+
+  // 1. Connect ws-ops-02 (starts with hasSavedS3Credentials: false) using save: true, then Disconnect.
+  //    Zero POST /s3/sessions should fire after Disconnect even though the node now has a saved key.
+  let openCount = 0
+  let releaseReconnect: (() => void) | null = null
+  const reconnectGate = new Promise<void>((resolve) => {
+    releaseReconnect = resolve
+  })
+  let holdReconnect = false
+  await page.route("**/api/guardian/realms/office/data/s3/sessions", async (route) => {
+    if (route.request().method() === "POST") {
+      const body = route.request().postDataJSON() as { nodeId?: string } | null
+      if (body?.nodeId === "n-ws-ops-02") {
+        openCount += 1
+        if (holdReconnect) await reconnectGate
+      }
+    }
+    return route.continue()
+  })
+
+  await page.goto("/data/explorer?realm=office")
+  await page.getByLabel("Node", { exact: true }).selectOption({ label: "ws-ops-02" })
+  await page.getByRole("button", { name: "Connect with S3 key" }).first().click()
+  const conn = dialog(page, "Connect to ws-ops-02 S3 gateway")
+  await conn.getByLabel("Access key ID").fill("VN00R9KEY1234567890")
+  await conn.getByLabel("Secret access key").fill("r9-secret-do-not-echo")
+  await conn.getByRole("checkbox", { name: "Save sealed S3 key on this storage node" }).check()
+  await conn.getByRole("button", { name: "Connect and save" }).click()
+  await expect(conn).toBeHidden()
+  await expect(page.getByText("Connected", { exact: true })).toBeVisible()
+  expect(openCount).toBe(1)
+
+  // Wait until cluster refetch has updated ws-ops-02 option label to include "Key saved".
+  await expect(page.getByLabel("Node", { exact: true }).locator("option", { hasText: /ws-ops-02.*Key saved/ })).toHaveCount(1)
+
+  await page.getByRole("button", { name: "Disconnect" }).click()
+  await expect(page.getByRole("button", { name: "Reconnect saved key" })).toBeVisible()
+  // Allow any erroneous auto-connect effect to run before asserting openCount stayed 1.
+  await page.waitForTimeout(300)
+  expect(openCount).toBe(1)
+
+  // 2. Synchronous double-click on Reconnect saved key fires exactly 1 POST /s3/sessions.
+  let loadMoreHits = 0
+  let releaseLoadMore: (() => void) | null = null
+  const loadMoreGate = new Promise<void>((resolve) => {
+    releaseLoadMore = resolve
+  })
+  await page.route("**/api/guardian/realms/office/data/s3/sessions/*/buckets/classified-intel/objects*", async (route) => {
+    const u = new URL(route.request().url())
+    const token = u.searchParams.get("continuationToken")
+    if (token === "tok-r9-2") {
+      loadMoreHits += 1
+      await loadMoreGate
+      return route.fulfill({
+        json: {
+          name: "classified-intel",
+          prefix: "",
+          delimiter: "/",
+          keyCount: 1,
+          maxKeys: 1,
+          isTruncated: false,
+          nextContinuationToken: null,
+          contents: [
+            { key: "r9-page2.txt", lastModified: null, etag: null, size: 24, storageClass: "STANDARD" },
+          ],
+          commonPrefixes: [],
+        },
+      })
+    }
+    return route.fulfill({
+      json: {
+        name: "classified-intel",
+        prefix: "",
+        delimiter: "/",
+        keyCount: 1,
+        maxKeys: 1,
+        isTruncated: true,
+        nextContinuationToken: "tok-r9-2",
+        contents: [
+          { key: "r9-page1.txt", lastModified: null, etag: null, size: 12, storageClass: "STANDARD" },
+        ],
+        commonPrefixes: [],
+      },
+    })
+  })
+
+  holdReconnect = true
+  const reconnectBtn = page.getByRole("button", { name: "Reconnect saved key" })
+  await reconnectBtn.evaluate((el) => {
+    const b = el as HTMLButtonElement
+    b.focus()
+    b.click()
+    b.click()
+  })
+  await expect(page.getByRole("button", { name: "Reconnecting…" })).toBeDisabled()
+  await expect.poll(() => openCount).toBe(2)
+  releaseReconnect!()
+  await expect(page.getByText("Connected", { exact: true })).toBeVisible()
+  expect(openCount).toBe(2)
+
+  // 3. Synchronous double-click on Load more fires exactly 1 continuation request.
+  const objectList = isMobile(page) ? page.getByRole("list", { name: "S3 objects" }) : page.locator("table")
+  await expect(objectList.getByText("r9-page1.txt")).toBeVisible()
+  const loadMoreBtn = page.getByRole("button", { name: "Load more" })
+  await loadMoreBtn.evaluate((el) => {
+    const b = el as HTMLButtonElement
+    b.focus()
+    b.click()
+    b.click()
+  })
+  await expect(page.getByRole("button", { name: "Loading…" })).toBeDisabled()
+  await expect.poll(() => loadMoreHits).toBe(1)
+  releaseLoadMore!()
+  await expect(objectList.getByText("r9-page2.txt")).toBeVisible()
+  expect(loadMoreHits).toBe(1)
 })

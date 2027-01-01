@@ -7,9 +7,7 @@ import { cn } from "cn"
 
 import { Button } from "@/components/ui/button"
 import { Sheet, SheetContent, SheetDescription, SheetFooter, SheetHeader, SheetTitle } from "@/components/ui/sheet"
-import { Spinner } from "@/components/ui/spinner"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
-import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { agentHref, findingRef, parseRef } from "@/components/console/agent/params"
 import {
   ACTION_WORD,
@@ -28,9 +26,11 @@ import {
 import { DataPager, usePager } from "@/components/console/data-pager"
 import { FindingCallout } from "@/components/console/finding-callout"
 import { ProblemText } from "@/components/console/form-field"
+import { PendingButton } from "@/components/console/pending-button"
 import {
   linkText,
   Loading,
+  ReasonTooltip,
   SheetSection,
   tableCell,
   tableHead,
@@ -250,17 +250,18 @@ function SuggestedActions({ id, finding: f }: { id: string; finding: ApiFindingD
           const named = isNodeStep(a.kind)
           const nodeName = step?.node.name ?? a.nodeId ?? ""
           const mark = (
-            <Button
+            <PendingButton
               variant="ghost"
               size="sm"
+              pending={marking === i}
+              pendingLabel="Marking…"
               disabled={!decides || marking !== null}
               focusableWhenDisabled
               className="data-disabled:opacity-50"
               onClick={() => void markDone(i)}
             >
-              {marking === i && <Spinner data-icon="inline-start" aria-hidden />}
-              {marking === i ? "Marking…" : "Mark done"}
-            </Button>
+              Mark done
+            </PendingButton>
           )
           return (
             <li key={i} className="flex flex-wrap items-center gap-x-3 gap-y-2 px-3 py-2.5">
@@ -278,12 +279,7 @@ function SuggestedActions({ id, finding: f }: { id: string; finding: ApiFindingD
                 )}
               </span>
               {!a.done && step && <ActButton step={step} />}
-              {!a.done && g.isManager && (decides ? mark : (
-                <Tooltip>
-                  <TooltipTrigger render={mark} />
-                  <TooltipContent>{DECIDER}</TooltipContent>
-                </Tooltip>
-              ))}
+              {!a.done && g.isManager && <ReasonTooltip reason={decides ? null : DECIDER}>{mark}</ReasonTooltip>}
             </li>
           )
         })}
@@ -300,24 +296,20 @@ function SuggestedActions({ id, finding: f }: { id: string; finding: ApiFindingD
  */
 function ActButton({ step }: { step: NonNullable<ReturnType<typeof nodeStep>> }) {
   if (step.taken) return <span className="text-xs text-muted-foreground">{step.taken}</span>
-  const button = (
-    <Button
-      variant="outline"
-      size="sm"
-      disabled={!!step.reason}
-      focusableWhenDisabled
-      className="data-disabled:opacity-50"
-      onClick={step.open}
-    >
-      {ACTION_WORD[step.kind]}
-    </Button>
+  return (
+    <ReasonTooltip reason={step.reason}>
+      <Button
+        variant="outline"
+        size="sm"
+        disabled={!!step.reason}
+        focusableWhenDisabled
+        className="data-disabled:opacity-50"
+        onClick={step.open}
+      >
+        {ACTION_WORD[step.kind]}
+      </Button>
+    </ReasonTooltip>
   )
-  return step.reason ? (
-    <Tooltip>
-      <TooltipTrigger render={button} />
-      <TooltipContent>{step.reason}</TooltipContent>
-    </Tooltip>
-  ) : button
 }
 
 const num = (v: unknown) => (typeof v === "number" ? v : 0)
@@ -555,29 +547,21 @@ function Decision({ finding: f }: { finding: ApiFindingDetail }) {
   }
 
   const settled = isSettled(f.status)
-  const button = (status: FindingStatus, label: string, pending: string, variant: "default" | "outline") => {
-    const b = (
-      <Button
-        key={status}
+  const button = (status: FindingStatus, label: string, pending: string, variant: "default" | "outline") => (
+    <ReasonTooltip key={status} reason={decides ? null : DECIDER}>
+      <PendingButton
         variant={variant}
+        pending={asking === status}
+        pendingLabel={pending}
         disabled={!decides || asking !== null}
         focusableWhenDisabled
         className="data-disabled:opacity-50"
         onClick={() => void decide(status)}
       >
-        {asking === status && <Spinner data-icon="inline-start" aria-hidden />}
-        {asking === status ? pending : label}
-      </Button>
-    )
-    return decides ? (
-      b
-    ) : (
-      <Tooltip key={status}>
-        <TooltipTrigger render={b} />
-        <TooltipContent>{DECIDER}</TooltipContent>
-      </Tooltip>
-    )
-  }
+        {label}
+      </PendingButton>
+    </ReasonTooltip>
+  )
 
   return (
     <SheetFooter className="mt-0 flex-row flex-wrap items-center border-t bg-muted/50 px-4 py-3 sm:px-5">

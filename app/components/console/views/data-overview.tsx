@@ -1338,6 +1338,8 @@ function NodeS3CredentialsSection({
   const [error, setError] = React.useState("")
   const saveInFlightRef = React.useRef(false)
   const clearInFlightRef = React.useRef(false)
+  const busy = save.isPending || clear.isPending
+  const isBusy = () => save.isPending || saveInFlightRef.current || clear.isPending || clearInFlightRef.current
 
   const clearInputs = () => {
     setAccessKeyId("")
@@ -1486,7 +1488,11 @@ function NodeS3CredentialsSection({
               type="button"
               size="sm"
               variant="outline"
+              disabled={busy}
+              focusableWhenDisabled
+              className="data-disabled:opacity-50"
               onClick={() => {
+                if (isBusy()) return
                 clearInputs()
                 setMode("view")
               }}
@@ -1531,7 +1537,18 @@ function NodeS3CredentialsSection({
             >
               Confirm clear key
             </PendingButton>
-            <Button type="button" size="sm" variant="outline" onClick={() => setMode("view")}>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              disabled={busy}
+              focusableWhenDisabled
+              className="data-disabled:opacity-50"
+              onClick={() => {
+                if (isBusy()) return
+                setMode("view")
+              }}
+            >
               Cancel
             </Button>
           </div>

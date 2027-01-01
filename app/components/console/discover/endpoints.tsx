@@ -47,6 +47,7 @@ import {
   dataPanel,
   dataPanelBody,
   Meter,
+  ReasonTooltip,
   Segmented,
   StatusDot,
   tableCell,
@@ -416,15 +417,12 @@ function EndpointActions({
         })
       }
     >
-      {probe.isPending ? <Spinner /> : <RefreshCwIcon />}
+      {probe.isPending ? <Spinner aria-hidden /> : <RefreshCwIcon />}
     </Button>
   )
   return (
     <div className="flex items-center justify-end gap-1">
-      <Tooltip>
-        <TooltipTrigger render={probeBtn} />
-        <TooltipContent>{unavailable ?? "Probe now"}</TooltipContent>
-      </Tooltip>
+      <ReasonTooltip reason={unavailable ?? "Probe now"}>{probeBtn}</ReasonTooltip>
       <DropdownMenu>
         <Tooltip>
           <TooltipTrigger
