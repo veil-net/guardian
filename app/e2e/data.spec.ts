@@ -3812,4 +3812,159 @@ test("ConnectNodeS3Dialog clears secretAccessKey immediately on submit and on cl
   await expect(sk).toHaveValue("")
   releasePost()
   await expect(dlg.getByText("Bad secret")).toBeVisible()
+
+  // Close and reopen: input must be cleared on close as well.
+  await sk.fill("second-secret-value")
+  await dlg.getByRole("button", { name: "Cancel" }).click()
+  await expect(dlg).toHaveCount(0)
+  await page.getByRole("button", { name: "Connect with S3 key" }).first().click()
+  const reopened = dialog(page, /Connect to ws-ops-02 S3 gateway/)
+  await expect(reopened.getByLabel("Secret access key")).toHaveValue("")
+})
+
+test("DataOverview handles bucket tile error/refresh, realm-wide WORM freeze 0, single bucket request on Freeze wizard, and maxBytes=0 Unlimited", async ({ page }) => {
+  await asRole(page, "admin")
+  expectRefusal(page, 500)
+  let bucketCalls = 0
+  let failBuckets = true
+  const bucketUrls: string[] = []
+
+  await page.route("**/api/guardian/data/cluster*", async (route) => {
+    const res = await route.fetch()
+    const body = (await res.json()) as {
+      nodes: Array<Record<string, unknown>>
+      [k: string]: unknown
+    }
+    body.nodes = body.nodes.map((n, i) =>
+      i === 0 ? { ...n, maxBytes: 0, dataMaxSize: null } : n,
+    )
+    await route.fulfill({ status: 200, json: body })
+  })
+  await page.route("**/api/guardian/realms/*/data/freezes", (route) =>
+    route.fulfill({
+      status: 200,
+      json: [
+        {
+          id: "freeze-realm-wide-1",
+          realmId: "office",
+          bucket: "",
+          suspect: "",
+          reason: "Realm hold",
+          decoyBucket: "",
+          status: "active",
+          notAfter: null,
+          reached: 1,
+          publishedAt: "2026-12-01T00:00:00.000Z",
+          createdAt: "2026-12-01T00:00:00.000Z",
+          updatedAt: "2026-12-01T00:00:00.000Z",
+        },
+      ],
+    }),
+  )
+  await page.route("**/api/guardian/realms/*/data/buckets", (route) => {
+    bucketUrls.push(new URL(route.request().url()).pathname)
+    bucketCalls += 1
+    if (failBuckets) {
+      return route.fulfill({ status: 500, json: { message: "Buckets API down" } })
+    }
+    return route.fulfill({ status: 200, json: [{ id: "b1", realmId: "office", name: "alpha", wormLocked: false }] })
+  })
+
+  await page.goto("/data")
+  // maxBytes: 0 renders "Unlimited" rather than "0 B" (in the desktop table, or the node sheet on mobile)
+  if (isMobile(page)) {
+    await page.getByRole("list", { name: "Storage nodes" }).getByRole("button").first().click()
+    await expect(page.getByRole("dialog").getByText("Unlimited")).toBeVisible()
+    await page.keyboard.press("Escape")
+  } else {
+    await expect(page.getByRole("table").getByText("Unlimited")).toBeVisible()
+  }
+
+  // Select office cluster -> bucket tile enters error state (not silently "ready")
+  const strip = page.getByRole("region", { name: "Storage cluster cards" })
+  await strip.getByRole("button", { name: /\boffice\b/i }).click()
+  await expect(page.getByText("Buckets API down")).toBeVisible()
+
+  // Refresh refetches buckets for active cluster realm; realm-wide WORM freeze yields 0 WORM-locked
+  const beforeRefresh = bucketCalls
+  failBuckets = false
+  await page.getByRole("button", { name: "Refresh storage overview" }).click()
+  await expect.poll(() => bucketCalls).toBeGreaterThan(beforeRefresh)
+  await expect(page.getByText("Buckets API down")).toHaveCount(0)
+  await expect(page.getByText(/0 WORM-locked/)).toBeVisible()
+
+  // Fresh load in all-realms view: opening Freeze wizard fetches only 1 target realm's buckets, not N
+  bucketUrls.length = 0
+  await page.goto("/data")
+  await page.getByRole("button", { name: "Apply hold or freeze" }).click()
+  await expect(dialog(page, /Apply.*freeze/i)).toBeVisible()
+  await expect.poll(() => bucketUrls.length).toBeGreaterThan(0)
+  const requestedRealms = new Set(bucketUrls.map((u) => u.split("/")[4]))
+  expect(requestedRealms.size).toBe(1)
+})
+
+test("RegisterBucketWizard and DataPolicyWizard show calm loading/unavailable state when cluster is pending or 500", async ({ page }) => {
+  await asRole(page, "admin")
+  expectRefusal(page, 500)
+
+  let releaseCluster: (() => void) | null = null
+  const clusterGate = new Promise<void>((resolve) => {
+    releaseCluster = resolve
+  })
+  await page.route("**/api/guardian/data/cluster*", async (route) => {
+    await clusterGate
+    await route.fulfill({ status: 500, json: { message: "Cluster API down" } })
+  })
+
+  await page.goto("/data/buckets?realm=office")
+  await page.getByRole("button", { name: "Register bucket" }).click()
+  const rb = dialog(page, "Register bucket")
+  await rb.getByLabel("Bucket name").fill("r2-pending-bucket")
+  await rb.getByRole("button", { name: "Next" }).click()
+  await rb.getByRole("button", { name: "Next" }).click()
+  // Pending cluster must show calm loading box, not "Matches 0 of 0 storage nodes"
+  await expect(rb.getByText("Loading storage node topology…")).toBeVisible()
+  await expect(rb.getByText(/Matches 0 of 0/)).toHaveCount(0)
+
+  releaseCluster!()
+  await expect(rb.getByText(/Storage node topology unavailable/)).toBeVisible()
+  await expect(rb.getByText(/Matches 0 of 0/)).toHaveCount(0)
+  await rb.getByRole("button", { name: "Next" }).click()
+  await expect(rb.getByText("Unavailable")).toBeVisible()
+  await expect(rb.getByText(/No RS \(0 eligible nodes\)/)).toHaveCount(0)
+  await rb.getByRole("button", { name: "Cancel" }).click()
+
+  // DataPolicyWizard also shows calm unavailable state (not "Matches 0 of 0") on 500 cluster
+  await page.goto("/data/policies?realm=office")
+  await page.getByRole("button", { name: /Edit default policy|Configure default policy/ }).click()
+  const dp = dialog(page, /Access policy|default policy|policy/i)
+  await dp.getByRole("button", { name: "Next" }).click()
+  await dp.getByRole("button", { name: "Next" }).click()
+  await expect(dp.getByText(/Storage node topology unavailable/)).toBeVisible()
+  await expect(dp.getByText(/Matches 0 of 0/)).toHaveCount(0)
+})
+
+test("DataExplorer shows Loading while cluster is pending and S3ExplorerPanel shows Unavailable on registeredBucketsError", async ({ page }) => {
+  await asRole(page, "admin")
+  expectRefusal(page, 500)
+  let releaseCluster: (() => void) | null = null
+  const clusterGate = new Promise<void>((resolve) => {
+    releaseCluster = resolve
+  })
+  await page.route("**/api/guardian/data/cluster*", async (route) => {
+    await clusterGate
+    await route.continue()
+  })
+  await page.route("**/api/guardian/realms/office/data/buckets", (route) =>
+    route.fulfill({ status: 500, json: { message: "Buckets unavailable" } }),
+  )
+
+  await page.goto("/data/explorer?realm=office")
+  await expect(page.getByText(/Loading storage cluster/i)).toBeVisible()
+  await expect(page.getByText("No storage nodes in this realm")).toHaveCount(0)
+  releaseCluster!()
+
+  // ws-ops-01 auto-connects with saved credentials; Key epoch must show "Unavailable" (not "Unregistered")
+  await expect(page.getByText(/Key epoch:\s*Unavailable/)).toBeVisible()
+  await expect(page.getByText(/Key epoch:\s*Unregistered/)).toHaveCount(0)
 })

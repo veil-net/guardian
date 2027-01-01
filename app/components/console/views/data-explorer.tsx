@@ -11,7 +11,7 @@ import { RegisterBucketWizard } from "@/components/console/data/wizards"
 import { useFallbackRealm } from "@/components/console/discover/scope"
 import { RequireCredential } from "@/components/console/first-run"
 import { ALL_REALMS } from "@/components/console/inventory/vocabulary"
-import { Page, PageHeader } from "@/components/console/primitives"
+import { Loading, Page, PageHeader } from "@/components/console/primitives"
 import { RealmScope, useScopedParams } from "@/components/console/realm-scope"
 import { RequireCapability } from "@/components/console/section-disabled"
 import { EmptyState, ReadError } from "@/components/console/states"
@@ -101,6 +101,8 @@ function DataExplorer() {
         <EmptyState title="No realm available">
           Create or request access to a realm to browse S3 buckets and objects.
         </EmptyState>
+      ) : cluster.isPending ? (
+        <Loading label="Loading storage cluster" />
       ) : cluster.error ? (
         <ReadError
           title="Could not load storage cluster"

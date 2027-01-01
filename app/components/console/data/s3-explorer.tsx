@@ -380,7 +380,9 @@ export function S3ExplorerPanel({
     ? String(activeRegisteredBucket.lastKeyEpoch)
     : registeredBucketsPending
       ? "…"
-      : "Unregistered"
+      : registeredBucketsError
+        ? "Unavailable"
+        : "Unregistered"
   const eligibleSummary = `${residency.eligibleNodes.length} eligible node${residency.eligibleNodes.length === 1 ? "" : "s"}`
 
   const q = search.trim().toLowerCase()
@@ -805,14 +807,14 @@ export function S3ExplorerPanel({
                 >
                   <div className="flex min-w-0 flex-wrap items-center gap-2">
                     <StatusDot tone="muted" />
-                    <span className="text-muted-foreground">
+                    <span className="text-foreground/60">
                       {clusterNodes === undefined
                         ? "Cluster topology unavailable"
                         : aclsError
                           ? "Policy unavailable"
                           : "Loading placement…"}
                     </span>
-                    <span className="text-muted-foreground">
+                    <span className="text-foreground/60">
                       Key epoch: <span className="font-mono text-foreground">{keyEpochLabel}</span>
                     </span>
                     {placementGapTip}
@@ -831,10 +833,10 @@ export function S3ExplorerPanel({
                     <Badge variant="outline" className={toneBadge.warn}>
                       Partial
                     </Badge>
-                    <span className="text-muted-foreground">
+                    <span className="text-foreground/60">
                       Key epoch: <span className="font-mono text-foreground">{keyEpochLabel}</span>
                     </span>
-                    <span className="text-muted-foreground">
+                    <span className="text-foreground/60">
                       {residency.warningText ?? "Residency compartments are redacted for your role."}
                     </span>
                     {placementGapTip}
@@ -853,7 +855,7 @@ export function S3ExplorerPanel({
                     <Badge variant="outline" className={toneBadge.ok}>
                       {rsLabel}
                     </Badge>
-                    <span className="text-muted-foreground">
+                    <span className="text-foreground/60">
                       Key epoch: <span className="font-mono text-foreground">{keyEpochLabel}</span>
                     </span>
                     {placementGapTip}
@@ -938,23 +940,150 @@ export function S3ExplorerPanel({
                 <div className="p-6">
                   <Loading label="Loading S3 objects" />
                 </div>
-              ) : prefixes.length === 0 && objects.length === 0 ? (
+              ) : (
                 <>
-                  {q && loadedItemCount > 0 ? (
-                    <EmptyState
-                      title="No loaded objects match this filter"
-                      action={
-                        <Button variant="outline" size="sm" onClick={() => setSearch("")}>
-                          Clear filters
-                        </Button>
-                      }
-                    >
-                      Clear the filter to see loaded items{mergedObjects.isTruncated ? " or load more objects below." : "."}
-                    </EmptyState>
+                  {prefixes.length === 0 && objects.length === 0 ? (
+                    q && loadedItemCount > 0 ? (
+                      <EmptyState
+                        title="No loaded objects match this filter"
+                        action={
+                          <Button variant="outline" size="sm" onClick={() => setSearch("")}>
+                            Clear filters
+                          </Button>
+                        }
+                      >
+                        Clear the filter to see loaded items{mergedObjects.isTruncated ? " or load more objects below." : "."}
+                      </EmptyState>
+                    ) : (
+                      <EmptyState title="No objects in this prefix">
+                        Upload a file (large files automatically use 32 MiB chunked multipart uploads) or choose another bucket above.
+                      </EmptyState>
+                    )
                   ) : (
-                    <EmptyState title="No objects in this prefix">
-                      Upload a file (large files automatically use 32 MiB chunked multipart uploads) or choose another bucket above.
-                    </EmptyState>
+                    <>
+                      <ul aria-label="S3 objects" className="divide-y md:hidden">
+                        {prefixes.map((p) => (
+                          <li key={p}>
+                            <button
+                              type="button"
+                              onClick={() => setPrefix(p)}
+                              className="flex min-h-12 w-full items-center gap-2.5 px-4 py-3 text-left text-sm outline-none active:bg-muted"
+                            >
+                              <FolderIcon aria-hidden className="size-4 shrink-0 text-primary dark:text-sidebar-primary" />
+                              <span className="min-w-0 flex-1 truncate font-mono">{p.slice(prefix.length)}</span>
+                            </button>
+                          </li>
+                        ))}
+                        {objects.map((o) => (
+                          <li key={o.key}>
+                            <button
+                              type="button"
+                              onClick={() => setSelectedKey(o.key)}
+                              className="flex min-h-14 w-full flex-col gap-0.5 px-4 py-3 text-left outline-none active:bg-muted"
+                            >
+                              <span className="truncate font-mono text-sm font-medium">
+                                <span className="sr-only">Open </span>
+                                {o.key.slice(prefix.length)}
+                              </span>
+                              <span className="font-mono text-xs text-muted-foreground">
+                                {formatBytes(o.size)} · {o.lastModified ? fdate(o.lastModified) : "—"}
+                              </span>
+                            </button>
+                          </li>
+                        ))}
+                      </ul>
+
+                      <Table className="max-md:hidden">
+                        <TableHeader>
+                          <TableRow className={tableHeadRow}>
+                            <TableHead className={tableHead}>Key</TableHead>
+                            <TableHead className={cn(tableHead, "text-right")}>Size</TableHead>
+                            <TableHead className={tableHead}>ETag</TableHead>
+                            <TableHead className={tableHead}>Modified</TableHead>
+                            <TableHead className={cn(tableHead, "text-right")}>Actions</TableHead>
+                          </TableRow>
+                        </TableHeader>
+                        <TableRows animateKey={`${activeBucket}|${prefix}`}>
+                          {prefixes.map((p) => (
+                            <TableRow key={p} {...rowOpenProps(() => setPrefix(p))}>
+                              <TableCell className={tableCell} colSpan={4}>
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation()
+                                    setPrefix(p)
+                                  }}
+                                  className="inline-flex items-center gap-2 font-mono text-sm font-medium hover:underline"
+                                >
+                                  <FolderIcon aria-hidden className="size-4 text-primary dark:text-sidebar-primary" />
+                                  <span>{p.slice(prefix.length)}</span>
+                                </button>
+                              </TableCell>
+                              <TableCell className={cn(tableCell, "text-right text-xs text-muted-foreground")}>
+                                Prefix
+                              </TableCell>
+                            </TableRow>
+                          ))}
+                          {objects.map((o: ApiDataS3ObjectItem) => (
+                            <TableRow key={o.key} {...rowOpenProps(() => setSelectedKey(o.key))}>
+                              <TableCell className={tableCell}>
+                                <RowOpenButton
+                                  name={o.key}
+                                  onOpen={() => setSelectedKey(o.key)}
+                                  className={cn(linkText, "font-mono text-sm")}
+                                >
+                                  {o.key.slice(prefix.length)}
+                                </RowOpenButton>
+                              </TableCell>
+                              <TableCell className={cn(tableCell, "text-right font-mono tabular-nums")}>
+                                {formatBytes(o.size)}
+                              </TableCell>
+                              <TableCell className={cn(tableCell, "font-mono text-xs text-muted-foreground")}>
+                                {o.etag ? (o.etag.length > 14 ? short(o.etag) : o.etag) : "—"}
+                              </TableCell>
+                              <TableCell className={cn(tableCell, "font-mono text-xs text-muted-foreground")}>
+                                {o.lastModified ? fdate(o.lastModified) : "—"}
+                              </TableCell>
+                              <TableCell className={cn(tableCell, "text-right")} onClick={(e) => e.stopPropagation()}>
+                                <div className="inline-flex items-center gap-1">
+                                  <Tooltip>
+                                    <TooltipTrigger
+                                      render={
+                                        <a
+                                          href={dataS3DownloadHref(realmId, activeSession.sessionId, activeBucket, o.key)}
+                                          aria-label={`Download ${o.key}`}
+                                          className={buttonVariants({ variant: "ghost", size: "icon-xs" })}
+                                        />
+                                      }
+                                    >
+                                      <DownloadIcon aria-hidden className="size-3.5" />
+                                    </TooltipTrigger>
+                                    <TooltipContent>Download object</TooltipContent>
+                                  </Tooltip>
+                                  {canWrite && (
+                                    <Tooltip>
+                                      <TooltipTrigger
+                                        render={
+                                          <Button
+                                            variant="ghost"
+                                            size="icon-xs"
+                                            aria-label={`Delete ${o.key}`}
+                                            onClick={() => setDeletingKey(o.key)}
+                                          />
+                                        }
+                                      >
+                                        <Trash2Icon aria-hidden className="size-3.5" />
+                                      </TooltipTrigger>
+                                      <TooltipContent>Delete object</TooltipContent>
+                                    </Tooltip>
+                                  )}
+                                </div>
+                              </TableCell>
+                            </TableRow>
+                          ))}
+                        </TableRows>
+                      </Table>
+                    </>
                   )}
                   {((mergedObjects.isTruncated && mergedObjects.nextContinuationToken) || loadMoreError) && (
                     <div className="flex flex-wrap items-center justify-between gap-3 border-t px-4 py-3 text-xs">
@@ -964,157 +1093,6 @@ export function S3ExplorerPanel({
                         ) : (
                           <span className="text-muted-foreground">
                             Showing {loadedItemCount} item{loadedItemCount === 1 ? "" : "s"}. More objects available.
-                          </span>
-                        )}
-                      </div>
-                      {mergedObjects.isTruncated && mergedObjects.nextContinuationToken && (
-                        <Button
-                          variant="outline"
-                          size="sm"
-                          disabled={loadingMore}
-                          onClick={() => void handleLoadMore()}
-                        >
-                          {loadingMore && <Spinner data-icon="inline-start" aria-hidden />}
-                          {loadingMore ? "Loading…" : "Load more"}
-                        </Button>
-                      )}
-                    </div>
-                  )}
-                </>
-              ) : (
-                <>
-                  <ul aria-label="S3 objects" className="divide-y md:hidden">
-                    {prefixes.map((p) => (
-                      <li key={p}>
-                        <button
-                          type="button"
-                          onClick={() => setPrefix(p)}
-                          className="flex min-h-12 w-full items-center gap-2.5 px-4 py-3 text-left text-sm outline-none active:bg-muted"
-                        >
-                          <FolderIcon aria-hidden className="size-4 shrink-0 text-primary dark:text-sidebar-primary" />
-                          <span className="min-w-0 flex-1 truncate font-mono">{p.slice(prefix.length)}</span>
-                        </button>
-                      </li>
-                    ))}
-                    {objects.map((o) => (
-                      <li key={o.key}>
-                        <button
-                          type="button"
-                          onClick={() => setSelectedKey(o.key)}
-                          className="flex min-h-14 w-full flex-col gap-0.5 px-4 py-3 text-left outline-none active:bg-muted"
-                        >
-                          <span className="truncate font-mono text-sm font-medium">
-                            <span className="sr-only">Open </span>
-                            {o.key.slice(prefix.length)}
-                          </span>
-                          <span className="font-mono text-xs text-muted-foreground">
-                            {formatBytes(o.size)} · {o.lastModified ? fdate(o.lastModified) : "—"}
-                          </span>
-                        </button>
-                      </li>
-                    ))}
-                  </ul>
-
-                  <Table className="max-md:hidden">
-                    <TableHeader>
-                      <TableRow className={tableHeadRow}>
-                        <TableHead className={tableHead}>Key</TableHead>
-                        <TableHead className={cn(tableHead, "text-right")}>Size</TableHead>
-                        <TableHead className={tableHead}>ETag</TableHead>
-                        <TableHead className={tableHead}>Modified</TableHead>
-                        <TableHead className={cn(tableHead, "text-right")}>Actions</TableHead>
-                      </TableRow>
-                    </TableHeader>
-                    <TableRows animateKey={`${activeBucket}|${prefix}`}>
-                      {prefixes.map((p) => (
-                        <TableRow key={p} {...rowOpenProps(() => setPrefix(p))}>
-                          <TableCell className={tableCell} colSpan={4}>
-                            <button
-                              type="button"
-                              onClick={(e) => {
-                                e.stopPropagation()
-                                setPrefix(p)
-                              }}
-                              className="inline-flex items-center gap-2 font-mono text-sm font-medium hover:underline"
-                            >
-                              <FolderIcon aria-hidden className="size-4 text-primary dark:text-sidebar-primary" />
-                              <span>{p.slice(prefix.length)}</span>
-                            </button>
-                          </TableCell>
-                          <TableCell className={cn(tableCell, "text-right text-xs text-muted-foreground")}>
-                            Prefix
-                          </TableCell>
-                        </TableRow>
-                      ))}
-                      {objects.map((o: ApiDataS3ObjectItem) => (
-                        <TableRow key={o.key} {...rowOpenProps(() => setSelectedKey(o.key))}>
-                          <TableCell className={tableCell}>
-                            <RowOpenButton
-                              name={o.key}
-                              onOpen={() => setSelectedKey(o.key)}
-                              className={cn(linkText, "font-mono text-sm")}
-                            >
-                              {o.key.slice(prefix.length)}
-                            </RowOpenButton>
-                          </TableCell>
-                          <TableCell className={cn(tableCell, "text-right font-mono tabular-nums")}>
-                            {formatBytes(o.size)}
-                          </TableCell>
-                          <TableCell className={cn(tableCell, "font-mono text-xs text-muted-foreground")}>
-                            {o.etag ? (o.etag.length > 14 ? short(o.etag) : o.etag) : "—"}
-                          </TableCell>
-                          <TableCell className={cn(tableCell, "font-mono text-xs text-muted-foreground")}>
-                            {o.lastModified ? fdate(o.lastModified) : "—"}
-                          </TableCell>
-                          <TableCell className={cn(tableCell, "text-right")} onClick={(e) => e.stopPropagation()}>
-                            <div className="inline-flex items-center gap-1">
-                              <Tooltip>
-                                <TooltipTrigger
-                                  render={
-                                    <a
-                                      href={dataS3DownloadHref(realmId, activeSession.sessionId, activeBucket, o.key)}
-                                      aria-label={`Download ${o.key}`}
-                                      className={buttonVariants({ variant: "ghost", size: "icon-xs" })}
-                                    />
-                                  }
-                                >
-                                  <DownloadIcon aria-hidden className="size-3.5" />
-                                </TooltipTrigger>
-                                <TooltipContent>Download object</TooltipContent>
-                              </Tooltip>
-                              {canWrite && (
-                                <Tooltip>
-                                  <TooltipTrigger
-                                    render={
-                                      <Button
-                                        variant="ghost"
-                                        size="icon-xs"
-                                        aria-label={`Delete ${o.key}`}
-                                        onClick={() => setDeletingKey(o.key)}
-                                      />
-                                    }
-                                  >
-                                    <Trash2Icon aria-hidden className="size-3.5" />
-                                  </TooltipTrigger>
-                                  <TooltipContent>Delete object</TooltipContent>
-                                </Tooltip>
-                              )}
-                            </div>
-                          </TableCell>
-                        </TableRow>
-                      ))}
-                    </TableRows>
-                  </Table>
-
-                  {((mergedObjects.isTruncated && mergedObjects.nextContinuationToken) || loadMoreError) && (
-                    <div className="flex flex-wrap items-center justify-between gap-3 border-t px-4 py-3 text-xs">
-                      <div className="min-w-0 flex-1">
-                        {loadMoreError ? (
-                          <ProblemText>{loadMoreError}</ProblemText>
-                        ) : (
-                          <span className="text-muted-foreground">
-                            Showing {mergedObjects.commonPrefixes.length + mergedObjects.contents.length} item
-                            {mergedObjects.commonPrefixes.length + mergedObjects.contents.length === 1 ? "" : "s"}. More objects available.
                           </span>
                         )}
                       </div>

@@ -834,6 +834,8 @@ export function RegisterBucketWizard({
                   }}
                   realms={g.realms}
                   nodes={clusterNodes}
+                  clusterPending={cluster.isPending}
+                  clusterError={cluster.error?.message ?? null}
                   knownTaints={compartment.trim() ? [compartment.trim()] : []}
                 />
               )}
@@ -897,7 +899,11 @@ export function RegisterBucketWizard({
                       ],
                       [
                         "Estimated RS",
-                        `${residencyEval.rsProfile?.label ?? "No RS"} (${residencyEval.eligibleNodes.length} eligible node${residencyEval.eligibleNodes.length === 1 ? "" : "s"})`,
+                        cluster.isPending
+                          ? "Loading…"
+                          : cluster.error
+                            ? "Unavailable"
+                            : `${residencyEval.rsProfile?.label ?? "No RS"} (${residencyEval.eligibleNodes.length} eligible node${residencyEval.eligibleNodes.length === 1 ? "" : "s"})`,
                         2,
                       ],
                     ] as [string, string, number][])
@@ -1519,6 +1525,8 @@ export function DataPolicyWizard({
                 taintsRedacted={taintsRedacted}
                 realms={g.realms}
                 nodes={clusterNodes}
+                clusterPending={cluster.isPending}
+                clusterError={cluster.error?.message ?? null}
               />
               <Field>
                 <FieldLabel htmlFor="dp-rate">Rate &amp; stream limits</FieldLabel>

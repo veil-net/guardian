@@ -35,6 +35,8 @@ export function ResidencyPicker({
   taintsRedacted = false,
   realms,
   nodes,
+  clusterPending = false,
+  clusterError = null,
   knownTaints = [],
   disabled = false,
   idPrefix = "residency",
@@ -44,8 +46,16 @@ export function ResidencyPicker({
   selectedTaints: string[]
   onTaintsChange: (next: string[]) => void
   taintsRedacted?: boolean
-  realms: readonly { id: string; name: string; anchorRealmId?: string | null; status?: string }[]
+  realms: readonly {
+    id: string
+    name: string
+    parent?: string | null
+    anchorRealmId?: string | null
+    status?: string
+  }[]
   nodes: readonly ApiDataClusterNode[]
+  clusterPending?: boolean
+  clusterError?: string | null
   knownTaints?: readonly string[]
   disabled?: boolean
   idPrefix?: string
@@ -147,8 +157,26 @@ export function ResidencyPicker({
   return (
     <div className="flex flex-col gap-4">
       <div className="flex flex-col gap-2">
-        <ResidencyEvaluationBanner evaluation={evaluation} totalActiveNodes={totalActiveNodes} />
-        <EligibleNodesChips nodes={evaluation.eligibleNodes} />
+        {clusterPending ? (
+          <div
+            role="status"
+            className="flex items-center gap-2 border border-border bg-muted/40 px-3 py-2 text-xs text-foreground/60"
+          >
+            Loading storage node topology…
+          </div>
+        ) : clusterError ? (
+          <div
+            role="status"
+            className="flex items-center gap-2 border border-border bg-muted/40 px-3 py-2 text-xs text-foreground/60"
+          >
+            Storage node topology unavailable ({clusterError}).
+          </div>
+        ) : (
+          <>
+            <ResidencyEvaluationBanner evaluation={evaluation} totalActiveNodes={totalActiveNodes} />
+            <EligibleNodesChips nodes={evaluation.eligibleNodes} />
+          </>
+        )}
       </div>
 
       <Field>

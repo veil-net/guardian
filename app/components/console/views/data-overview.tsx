@@ -315,7 +315,9 @@ function DataOverview() {
   const activityData = activeClusterRealmId ? activityCluster.data : d
   const refresh = useRefresh([
     dataKeys.cluster(realmId),
-    ...(activeClusterRealmId ? [dataKeys.cluster(activeClusterRealmId)] : []),
+    ...(activeClusterRealmId
+      ? [dataKeys.cluster(activeClusterRealmId), dataKeys.buckets(activeClusterRealmId)]
+      : []),
     ...freezeRealmIds.map((id) => dataKeys.freezes(id)),
   ])
 
@@ -341,18 +343,23 @@ function DataOverview() {
     g.can.dataWrite && freezeTargetRealmId && g.canOperateRealm(freezeTargetRealmId)
   )
 
-  const bucketRealmIds =
-    !connectOpen && !freezeOpen && activeClusterRealmId
-      ? [activeClusterRealmId]
-      : realmId !== "all"
+  const singleBucketRealmId = !connectOpen
+    ? freezeOpen
+      ? freezeTargetRealmId
+      : activeClusterRealmId
+    : null
+  const bucketRealmIds = singleBucketRealmId
+    ? [singleBucketRealmId]
+    : connectOpen
+      ? realmId !== "all"
         ? [realmId]
         : [
             ...new Set([
               ...list.map((n) => n.realmId),
               ...(commissionRealm ? [commissionRealm.id] : []),
-              ...(freezeOpen && freezeTargetRealmId ? [freezeTargetRealmId] : []),
             ]),
           ]
+      : []
   const bucketsQuery = useRealmsDataBuckets(
     bucketRealmIds,
     g.can.dataRead && (connectOpen || freezeOpen || activeClusterRealmId !== null) && bucketRealmIds.length > 0
@@ -466,7 +473,7 @@ function DataOverview() {
   const tileWormCount = activeClusterRealmId
     ? scopedBucketsLoaded
       ? scopedBuckets.filter((b) => b.wormLocked).length
-      : new Set(scopedFreezes.filter((f) => !f.suspect).map((f) => f.bucket)).size
+      : new Set(scopedFreezes.filter((f) => Boolean(f.bucket) && !f.suspect).map((f) => f.bucket)).size
     : (d?.wormBuckets ?? 0)
   const tileFreezeCount = activeClusterRealmId ? scopedFreezes.length : (d?.activeFreezes ?? 0)
 
@@ -498,7 +505,17 @@ function DataOverview() {
       key: "buckets",
       area: "Buckets",
       label: activeCluster ? activeCluster.name : "Registered",
-      state: cluster.error ? { error: cluster.error.message } : cluster.isPending ? "loading" : "ready",
+      state: cluster.error
+        ? { error: cluster.error.message }
+        : cluster.isPending
+          ? "loading"
+          : activeClusterRealmId
+            ? bucketsQuery.error
+              ? { error: bucketsQuery.error.message }
+              : bucketsQuery.isPending
+                ? "loading"
+                : "ready"
+            : "ready",
       figure: tileBucketsFigure,
       context: `${tileWormCount} WORM-locked · ${plural(tileFreezeCount, "freeze")}`,
       counts: [
@@ -1069,12 +1086,16 @@ function DataOverview() {
                             <span>
                               {n.storedBytes != null ? formatBytes(n.storedBytes) : "—"}
                               {n.maxBytes != null
-                                ? ` / ${formatBytes(n.maxBytes)}`
+                                ? n.maxBytes === 0
+                                  ? n.dataMaxSize
+                                    ? ` / ${n.dataMaxSize}`
+                                    : " / Unlimited"
+                                  : ` / ${formatBytes(n.maxBytes)}`
                                 : n.dataMaxSize
                                   ? ` / ${n.dataMaxSize}`
                                   : ""}
                             </span>
-                            {n.maxBytes != null && n.dataMaxSize && (
+                            {n.maxBytes != null && n.maxBytes > 0 && n.dataMaxSize && (
                               <span className="text-muted-foreground">{n.dataMaxSize}</span>
                             )}
                           </div>
@@ -1607,7 +1628,12 @@ function StorageNodeSheet({
                             }}
                           >
                             <span className="font-mono">
-                              {node.dataMaxSize ?? (node.maxBytes !== null ? formatBytes(node.maxBytes) : "Unbounded (free disk)")}
+                              {node.dataMaxSize ??
+                                (node.maxBytes === 0
+                                  ? "Unlimited"
+                                  : node.maxBytes !== null
+                                    ? formatBytes(node.maxBytes)
+                                    : "Unbounded (free disk)")}
                             </span>
                           </InlineEdit>
                         </div>
