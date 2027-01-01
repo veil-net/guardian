@@ -983,7 +983,7 @@ export function createFixtureData(deps: {
     const scopedBuckets = buckets.filter((b) => inScope(b.realmId))
     const scopedFreezes = freezes.filter((f) => f.status === "active" && inScope(f.realmId))
     const wormSet = new Set(
-      scopedFreezes.filter((f) => !f.suspect).map((f) => `${f.realmId}:${f.bucket}`)
+      scopedFreezes.filter((f) => Boolean(f.bucket) && !f.suspect).map((f) => `${f.realmId}:${f.bucket}`)
     )
     const cutoff = FIXTURE_NOW - DAY
     const recentOps = ops.filter((o) => inScope(o.realmId) && Date.parse(o.observedAt) >= cutoff)
@@ -1123,7 +1123,13 @@ export function createFixtureData(deps: {
         policyLabel: "data ACL",
         refusal: deps.refusal,
       })
-      if (plan.action === "noop") return
+      if (plan.action === "noop") {
+        if (existing.sourceIdpRuleId === mapping.id) {
+          existing.sourceIdpRuleId = null
+          existing.updatedAt = now
+        }
+        return
+      }
       if (plan.action === "delete") {
         existing.status = "deleted"
         existing.updatedAt = now
@@ -1132,8 +1138,6 @@ export function createFixtureData(deps: {
       existing.spec = { ...existing.spec, rules: plan.rules }
       if (compiledRules.length === 0 && existing.sourceIdpRuleId === mapping.id) {
         existing.sourceIdpRuleId = null
-      } else if (compiledRules.length > 0 && !existing.sourceIdpRuleId) {
-        existing.sourceIdpRuleId = mapping.id
       }
       existing.updatedAt = now
       return
@@ -1184,8 +1188,14 @@ export function createFixtureData(deps: {
       policyLabel: "data ACL",
       refusal: deps.refusal,
     })
-    if (plan.action === "noop") return
     const now = iso(FIXTURE_NOW)
+    if (plan.action === "noop") {
+      if (existing.sourceIdpRuleId === mapping.id) {
+        existing.sourceIdpRuleId = null
+        existing.updatedAt = now
+      }
+      return
+    }
     if (plan.action === "delete") {
       existing.status = "deleted"
       existing.updatedAt = now

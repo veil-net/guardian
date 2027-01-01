@@ -28,8 +28,10 @@ import {
   S3_CREDENTIALS_PATH,
   sortDataAclRules,
   summarizeDataAclRule,
+  validateS3UserMeta,
 } from "@/lib/guardian/data"
 import { isServiceUnavailable, jsonBody, read } from "@/lib/query"
+import { createFixtureS3 } from "@/lib/server/fixture-s3"
 import { overlayIpv6FromRealmAndAnchor } from "@/lib/server/overlay-ipv6"
 
 // Pure helpers, not a screen: run once on desktop project.
@@ -846,5 +848,88 @@ test("fetchS3ObjectsPage passes maxKeys and continuationToken query params", asy
   )
   expect(calledUrl).toBe(
     "/api/guardian/realms/office/data/s3/sessions/s-1/buckets/classified-intel/objects?prefix=reports%2F&delimiter=%2F&maxKeys=2&continuationToken=2"
+  )
+})
+
+test("validateS3UserMeta accepts valid positive and boundary inputs", () => {
+  expect(validateS3UserMeta(undefined)).toEqual({ ok: true, entries: {} })
+  expect(validateS3UserMeta({})).toEqual({ ok: true, entries: {} })
+
+  // Exactly 32 headers, key length 128, value length 1024, Latin-1 upper bound (0xFF), lowercase normalization
+  const exact32 = Object.fromEntries(Array.from({ length: 32 }, (_, i) => [`Key-${i}`, `val-${i}`]))
+  const res32 = validateS3UserMeta(exact32)
+  expect(res32.ok).toBe(true)
+  if (res32.ok) {
+    expect(Object.keys(res32.entries)).toHaveLength(32)
+    expect(res32.entries["key-0"]).toBe("val-0")
+  }
+
+  const maxKey = "a".repeat(128)
+  const maxVal = "v".repeat(1024)
+  expect(validateS3UserMeta({ [maxKey]: maxVal, latin1: "caf\u00e9-\u00ff" })).toEqual({
+    ok: true,
+    entries: { [maxKey]: maxVal, latin1: "caf\u00e9-\u00ff" },
+  })
+})
+
+test("createFixtureS3 returns 404 NoSuchBucket on missing bucket delete and isolates sessions across realms", () => {
+  const nodes = [
+    {
+      id: "n-office-1",
+      realmId: "office",
+      name: "ws-ops-01",
+      dataNode: true,
+      hasSavedS3Credentials: true,
+      dataS3AccessKeyId: "VN00OFFICE",
+      overlayIpv6: "fd78::1",
+      dataS3Endpoint: "overlay:9000",
+    },
+    {
+      id: "n-field-1",
+      realmId: "field",
+      name: "ws-field-01",
+      dataNode: true,
+      hasSavedS3Credentials: true,
+      dataS3AccessKeyId: "VN00FIELD",
+      overlayIpv6: "fd78::2",
+      dataS3Endpoint: "overlay:9000",
+    },
+  ] as Parameters<typeof createFixtureS3>[0]["nodes"] extends () => infer T ? T : never
+
+  const s3 = createFixtureS3({
+    nodes: () => nodes,
+    updateNode: () => {},
+    buckets: () => [],
+    refusal: (status, message) => Object.assign(new Error(message), { status }),
+  })
+
+  const officeSession = s3.openSession("office", { nodeId: "n-office-1" })
+  expect(() => s3.deleteBucket("office", officeSession.sessionId, "does-not-exist")).toThrow(
+    expect.objectContaining({ status: 404, message: expect.stringMatching(/NoSuchBucket/) })
+  )
+
+  // Cross-realm isolation: office session cannot be used against "field" realm
+  expect(() => s3.listBuckets("field", officeSession.sessionId)).toThrow(
+    expect.objectContaining({ status: 404 })
+  )
+  expect(() => s3.listObjects("field", officeSession.sessionId, "classified-intel")).toThrow(
+    expect.objectContaining({ status: 404 })
+  )
+  expect(() => s3.headObject("field", officeSession.sessionId, "classified-intel", "index.json")).toThrow(
+    expect.objectContaining({ status: 404 })
+  )
+  expect(() => s3.putObject("field", officeSession.sessionId, "classified-intel", "x.txt", 1, "text/plain")).toThrow(
+    expect.objectContaining({ status: 404 })
+  )
+  expect(() => s3.deleteObject("field", officeSession.sessionId, "classified-intel", "index.json")).toThrow(
+    expect.objectContaining({ status: 404 })
+  )
+  expect(() => s3.closeSession("field", officeSession.sessionId)).toThrow(
+    expect.objectContaining({ status: 404 })
+  )
+
+  // Opening a session with a node from another realm is refused
+  expect(() => s3.openSession("field", { nodeId: "n-office-1" })).toThrow(
+    expect.objectContaining({ status: 404 })
   )
 })

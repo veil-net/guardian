@@ -331,8 +331,8 @@ export function createFixtureIdp(deps: FixtureIdpDeps) {
       if (tmpl.proto !== undefined && (typeof tmpl.proto !== "number" || !Number.isInteger(tmpl.proto) || tmpl.proto < 0 || tmpl.proto > 255)) {
         throw deps.refusal(400, "specTemplate.proto must be an integer 0..255.")
       }
-      const rawMin = tmpl.portMin ?? tmpl.portStart
-      const rawMax = tmpl.portMax ?? tmpl.portEnd
+      const rawMin = tmpl.portMin !== undefined ? tmpl.portMin : tmpl.portStart
+      const rawMax = tmpl.portMax !== undefined ? tmpl.portMax : tmpl.portEnd
       const pMin = rawMin === undefined ? 0 : rawMin
       const pMax = rawMax === undefined ? pMin : rawMax
       if (typeof pMin !== "number" || !Number.isInteger(pMin) || typeof pMax !== "number" || !Number.isInteger(pMax)) {
@@ -477,8 +477,7 @@ export function createFixtureIdp(deps: FixtureIdpDeps) {
         }
         for (let i = mappings.length - 1; i >= 0; i--) {
           if (mappings[i].connectorId === id) {
-            const [removed] = mappings.splice(i, 1)
-            deps.onDeleteMapping?.(removed)
+            mappings.splice(i, 1)
           }
         }
         return { id, deleted: true }

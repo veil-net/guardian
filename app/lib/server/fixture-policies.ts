@@ -1380,8 +1380,8 @@ export function createFixturePolicies(deps: FixturePoliciesDeps) {
       const rulePrefix = `idp-${mapping.id.slice(0, 8).toLowerCase()}-`
       const tmpl = mapping.specTemplate
       const proto = typeof tmpl.proto === "number" ? tmpl.proto : 6
-      const rawMin = tmpl.portMin ?? tmpl.portStart
-      const rawMax = tmpl.portMax ?? tmpl.portEnd
+      const rawMin = tmpl.portMin !== undefined ? tmpl.portMin : tmpl.portStart
+      const rawMax = tmpl.portMax !== undefined ? tmpl.portMax : tmpl.portEnd
       const portMin = typeof rawMin === "number" ? rawMin : 0
       const portMax = typeof rawMax === "number" ? rawMax : portMin
       const dstPrefix = typeof tmpl.dstPrefix === "string" ? tmpl.dstPrefix.trim() : ""
@@ -1425,7 +1425,13 @@ export function createFixturePolicies(deps: FixturePoliciesDeps) {
           policyLabel: "network rules policy",
           refusal: deps.refusal,
         })
-        if (plan.action === "noop") return
+        if (plan.action === "noop") {
+          if (existing.sourceIdpRuleId === mapping.id) {
+            existing.sourceIdpRuleId = null
+            existing.updatedAt = ts
+          }
+          return
+        }
         if (plan.action === "delete") {
           existing.status = "deleted"
           existing.deletedAt = ts
@@ -1435,8 +1441,6 @@ export function createFixturePolicies(deps: FixturePoliciesDeps) {
         existing.spec = { ...existing.spec, rules: plan.rules }
         if (compiledRules.length === 0 && existing.sourceIdpRuleId === mapping.id) {
           existing.sourceIdpRuleId = null
-        } else if (compiledRules.length > 0 && !existing.sourceIdpRuleId) {
-          existing.sourceIdpRuleId = mapping.id
         }
         existing.updatedAt = ts
         return
@@ -1496,8 +1500,14 @@ export function createFixturePolicies(deps: FixturePoliciesDeps) {
         policyLabel: "network rules policy",
         refusal: deps.refusal,
       })
-      if (plan.action === "noop") return
       const ts = nowIso()
+      if (plan.action === "noop") {
+        if (existing.sourceIdpRuleId === mapping.id) {
+          existing.sourceIdpRuleId = null
+          existing.updatedAt = ts
+        }
+        return
+      }
       if (plan.action === "delete") {
         existing.status = "deleted"
         existing.deletedAt = ts
