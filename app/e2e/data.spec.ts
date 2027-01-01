@@ -22,6 +22,26 @@ async function unmountExplorerToBuckets(page: Page) {
   }
 }
 
+async function uploadS3File(
+  page: Page,
+  file: { name: string; mimeType: string; buffer: Buffer },
+  userMeta?: Array<{ key: string; value: string }>,
+) {
+  await page.getByRole("button", { name: "Upload object" }).click()
+  const dlg = dialog(page, /^Upload object to /)
+  await dlg.getByLabel("File").setInputFiles(file)
+  if (userMeta && userMeta.length > 0) {
+    await dlg.getByRole("button", { name: /User metadata \(x-amz-meta-\*\)/ }).click()
+    for (let i = 0; i < userMeta.length; i += 1) {
+      if (i > 0) await dlg.getByRole("button", { name: "Add metadata" }).click()
+      await dlg.getByLabel(`Metadata key ${i + 1}`).fill(userMeta[i]!.key)
+      await dlg.getByLabel(`Metadata value ${i + 1}`).fill(userMeta[i]!.value)
+    }
+  }
+  await dlg.getByRole("button", { name: "Upload", exact: true }).click()
+  await expect(dlg).toBeHidden()
+}
+
 async function settleResponse(page: Page, respPromise: Promise<Response>) {
   const resp = await respPromise
   await resp.finished()
@@ -402,11 +422,10 @@ test("S3 Explorer auto-connects, syncs physical buckets, browses prefixes, uploa
   // Return to root prefix and upload a > 150 KB application/json file (proving BFF bypasses MAX_BODY = 100_000).
   await page.getByRole("navigation", { name: "Object prefix path" }).getByRole("button", { name: "/" }).click()
   const largePayload = JSON.stringify({ pad: "x".repeat(160_000) })
-  const uploadInput = page.locator("input[type='file']")
   const putDone = page.waitForResponse(
     (r) => r.request().method() === "PUT" && r.url().includes("/data/s3/sessions/") && r.url().includes("large-upload.json"),
   )
-  await uploadInput.setInputFiles({
+  await uploadS3File(page, {
     name: "large-upload.json",
     mimeType: "application/json",
     buffer: Buffer.from(largePayload, "utf8"),
@@ -780,7 +799,6 @@ test("S3 Explorer invalidates cached HEAD metadata after overwriting an object",
   await page.goto("/data/explorer?realm=office")
   await expect(page.getByText("Connected", { exact: true })).toBeVisible()
   const objectList = isMobile(page) ? page.getByRole("list", { name: "S3 objects" }) : page.locator("table")
-  const uploadInput = page.locator("input[type='file']")
   const waitForToastsGone = async () => {
     await expect(page.locator("[data-slot=toast]")).toHaveCount(0, { timeout: 10_000 })
   }
@@ -788,7 +806,7 @@ test("S3 Explorer invalidates cached HEAD metadata after overwriting an object",
   // Upload v1 (200 bytes) and open its HEAD sheet to populate the cache.
   await expect(page.getByRole("button", { name: "Upload object" })).toBeEnabled()
   const put1 = page.waitForResponse((r) => r.request().method() === "PUT" && r.url().includes("overwrite.txt"))
-  await uploadInput.setInputFiles({
+  await uploadS3File(page, {
     name: "overwrite.txt",
     mimeType: "text/plain",
     buffer: Buffer.alloc(200, "a"),
@@ -809,7 +827,7 @@ test("S3 Explorer invalidates cached HEAD metadata after overwriting an object",
 
   // Overwrite with v2 (4096 bytes) and re-open HEAD sheet — must show 4.0 KB, not stale 200 B.
   const put2 = page.waitForResponse((r) => r.request().method() === "PUT" && r.url().includes("overwrite.txt"))
-  await uploadInput.setInputFiles({
+  await uploadS3File(page, {
     name: "overwrite.txt",
     mimeType: "text/plain",
     buffer: Buffer.alloc(4096, "b"),
@@ -1458,7 +1476,7 @@ test("S3ExplorerPanel Manage key closes previous session and aborts in-flight up
   await expect(page.getByText("Connected", { exact: true })).toBeVisible()
   await expect(page.getByLabel("Select physical S3 bucket")).toHaveValue("manage-bkt")
   const putStarted = page.waitForRequest((r) => r.method() === "PUT" && r.url().includes("/object?key=slow.txt"))
-  await page.locator('input[type="file"]').setInputFiles({
+  await uploadS3File(page, {
     name: "slow.txt",
     mimeType: "text/plain",
     buffer: Buffer.from("replace-me"),
@@ -1841,6 +1859,11 @@ test("S3ExplorerPanel cross-node retargeting resets selection and closes open ob
   await page.getByLabel("Select physical S3 bucket").selectOption("bucket-a-2")
   await page.getByRole("button", { name: "sub/" }).click()
   await expect(page.getByRole("navigation", { name: "Object prefix path" })).toContainText("sub")
+  if (isMobile(page)) {
+    const closeToast = page.getByRole("button", { name: "Close toast" })
+    if (await closeToast.count()) await closeToast.first().click()
+    await expect(page.locator("[data-slot=toast]")).toHaveCount(0)
+  }
   await page.getByRole("button", { name: /doc-a\.txt/ }).first().click()
   const sheet = page.locator("[data-slot=sheet-content]")
   await expect(sheet).toBeVisible()
@@ -2750,7 +2773,7 @@ test("S3ExplorerPanel shows empty state for zero physical buckets and avoids 100
   await page.goto("/data/explorer?realm=office")
   await expect(page.getByLabel("Select physical S3 bucket")).toHaveValue("empty-upload-bkt")
   const putStarted = page.waitForRequest((r) => r.method() === "PUT" && r.url().includes("/object?key=zero.txt"))
-  await page.locator('input[type="file"]').setInputFiles({
+  await uploadS3File(page, {
     name: "zero.txt",
     mimeType: "text/plain",
     buffer: Buffer.alloc(0),
@@ -2874,7 +2897,7 @@ test("S3ExplorerPanel aborts in-flight upload on Clear saved key and displaced-s
   await page.goto("/data/explorer?realm=office")
   await expect(page.getByLabel("Select physical S3 bucket")).toHaveValue("abort-bkt")
   const putReq1 = page.waitForRequest((r) => r.method() === "PUT" && r.url().includes("/object?key=slow.txt"))
-  await page.locator('input[type="file"]').setInputFiles({
+  await uploadS3File(page, {
     name: "slow.txt",
     mimeType: "text/plain",
     buffer: Buffer.from("hello"),
@@ -2891,7 +2914,7 @@ test("S3ExplorerPanel aborts in-flight upload on Clear saved key and displaced-s
   await page.goto("/data/explorer?realm=office")
   await expect(page.getByLabel("Select physical S3 bucket")).toHaveValue("abort-bkt")
   const putReq2 = page.waitForRequest((r) => r.method() === "PUT" && r.url().includes("/object?key=slow.txt"))
-  await page.locator('input[type="file"]').setInputFiles({
+  await uploadS3File(page, {
     name: "slow.txt",
     mimeType: "text/plain",
     buffer: Buffer.from("hello-displaced"),
@@ -3208,4 +3231,144 @@ test("ResidencyPicker shows realm/taint chips with live node match, DataPolicyWi
   await sheet.getByRole("link", { name: "Browse in Guardian" }).click()
   await expect(page).toHaveURL(/\/data\/explorer\?realm=office&bucket=classified-intel$/)
   await expect(page.getByRole("heading", { level: 1, name: "S3 browser", exact: true })).toBeVisible()
+})
+
+test("S3 browser shows bucket placement strip, deletes empty bucket, handles 409 non-empty, paginates, uploads user metadata, and derives encoding honestly", async ({ page }) => {
+  await asRole(page, "admin")
+  await page.goto("/data/explorer?realm=office&bucket=classified-intel")
+  await expect(page.getByText("Connected", { exact: true })).toBeVisible()
+
+  // 1. Bucket placement strip renders eligible node count, RS(k, m), Key epoch, and Anchor-gap InfoTip.
+  const placement = page.getByRole("region", { name: "Bucket placement summary" })
+  await expect(placement).toBeVisible()
+  await expect(placement).toContainText(/2 eligible nodes/)
+  await expect(placement).toContainText("RS(1, 1)")
+  await expect(placement).toContainText("Key epoch:")
+  await expect(placement.getByRole("button", { name: "About per-object shard placement" })).toBeVisible()
+
+  // 2. Non-empty Delete bucket surfaces 409 error inside ConsequenceList confirmation dialog.
+  expectRefusal(page, 409)
+  await placement.getByRole("button", { name: "Delete bucket" }).click()
+  const delNonEmpty = dialog(page, "Delete bucket classified-intel?")
+  await expect(delNonEmpty).toContainText("Fails if any objects remain in the bucket")
+  await delNonEmpty.getByRole("button", { name: "Delete bucket" }).click()
+  await expect(delNonEmpty.getByRole("alert")).toContainText("not empty")
+  await delNonEmpty.getByRole("button", { name: "Cancel" }).click()
+  await expect(delNonEmpty).toBeHidden()
+
+  // 3. Create & delete an empty physical bucket (decoy-trap is missing on node in fixture).
+  const syncStrip = page.locator("div").filter({ hasText: "Bucket sync:" }).first()
+  await syncStrip.locator("span").filter({ hasText: "decoy-trap" }).getByRole("button", { name: "Create" }).click()
+  await expect(syncStrip.locator("span").filter({ hasText: "decoy-trap" })).toHaveCount(0)
+  await page.getByLabel("Select physical S3 bucket").selectOption("decoy-trap")
+  await expect(page.getByRole("region", { name: "Bucket placement summary" })).toContainText("Key epoch:")
+  await page.getByRole("region", { name: "Bucket placement summary" }).getByRole("button", { name: "Delete bucket" }).click()
+  const delEmpty = dialog(page, "Delete bucket decoy-trap?")
+  await delEmpty.getByRole("button", { name: "Delete bucket" }).click()
+  await expect(delEmpty).toBeHidden()
+  await expect(page.getByLabel("Select physical S3 bucket")).not.toHaveValue("decoy-trap")
+
+  // 4. Upload small object with x-amz-meta-* user metadata and verify Inline encoding + metadata in S3ObjectSheet.
+  await page.getByLabel("Select physical S3 bucket").selectOption("classified-intel")
+  const objectList = isMobile(page) ? page.getByRole("list", { name: "S3 objects" }) : page.locator("table")
+  const putMeta = page.waitForResponse(
+    (r) => r.request().method() === "PUT" && r.url().includes("meta-note.txt"),
+  )
+  await uploadS3File(
+    page,
+    {
+      name: "meta-note.txt",
+      mimeType: "text/plain",
+      buffer: Buffer.from("inline metadata test"),
+    },
+    [{ key: "owner", value: "secops" }],
+  )
+  const putMetaResp = await putMeta
+  expect(putMetaResp.status()).toBe(200)
+  expect(putMetaResp.request().headers()["x-amz-meta-owner"]).toBe("secops")
+
+  await expect(objectList.getByText("meta-note.txt")).toBeVisible()
+  await objectList.getByRole("button", { name: /^Open .*meta-note\.txt/ }).click()
+  const inlineSheet = page.locator("[data-slot=sheet-content]")
+  await expect(inlineSheet).toContainText("Derived encoding & placement")
+  await expect(inlineSheet).toContainText("Inline")
+  await expect(inlineSheet).toContainText("stored directly in the manifest without erasure coding")
+  await expect(inlineSheet).toContainText("owner")
+  await expect(inlineSheet).toContainText("secops")
+  await page.keyboard.press("Escape")
+  await expect(inlineSheet).toBeHidden()
+
+  // 5. Large object (> 64 KiB) shows Erasure-coded + RS(k, m) + honest Anchor-gap note (no fake storing node IDs).
+  await objectList.getByRole("button", { name: /reports\// }).click()
+  await expect(objectList.getByText("2026-q4-posture.pdf")).toBeVisible()
+  await objectList.getByRole("button", { name: /^Open .*2026-q4-posture\.pdf/ }).click()
+  const largeSheet = page.locator("[data-slot=sheet-content]")
+  await expect(largeSheet).toContainText("Erasure-coded")
+  await expect(largeSheet).toContainText("RS(1, 1)")
+  await expect(largeSheet).toContainText("Exact storing node IDs, manifest version, per-object key epoch, and live shard health are not yet exposed by Anchor's S3 gateway headers.")
+  await expect(largeSheet).not.toContainText("Shard 0")
+  await page.keyboard.press("Escape")
+  await expect(largeSheet).toBeHidden()
+
+  // 6. "Load more" pagination appends next page via continuationToken and deduplicates overlapping keys/prefixes.
+  await page.route("**/api/guardian/realms/office/data/s3/sessions/*/buckets/classified-intel/objects*", (route) => {
+    const u = new URL(route.request().url())
+    const token = u.searchParams.get("continuationToken")
+    if (token === "1") {
+      return route.fulfill({
+        json: {
+          name: "classified-intel",
+          prefix: "",
+          delimiter: "/",
+          keyCount: 2,
+          maxKeys: 2,
+          isTruncated: false,
+          nextContinuationToken: null,
+          contents: [
+            { key: "alpha.txt", lastModified: null, etag: null, size: 12, storageClass: "STANDARD" },
+            { key: "beta.txt", lastModified: null, etag: null, size: 24, storageClass: "STANDARD" },
+          ],
+          commonPrefixes: ["dup-dir/"],
+        },
+      })
+    }
+    return route.fulfill({
+      json: {
+        name: "classified-intel",
+        prefix: "",
+        delimiter: "/",
+        keyCount: 2,
+        maxKeys: 2,
+        isTruncated: true,
+        nextContinuationToken: "1",
+        contents: [
+          { key: "alpha.txt", lastModified: null, etag: null, size: 12, storageClass: "STANDARD" },
+        ],
+        commonPrefixes: ["dup-dir/"],
+      },
+    })
+  })
+  await page.goto("/data/explorer?realm=office&bucket=classified-intel")
+  await expect(objectList.getByText("alpha.txt")).toBeVisible()
+  await expect(objectList.getByText("beta.txt")).toHaveCount(0)
+  const nextPageReq = page.waitForRequest(
+    (r) => r.url().includes("/buckets/classified-intel/objects") && new URL(r.url()).searchParams.get("continuationToken") === "1",
+  )
+  await page.getByRole("button", { name: "Load more" }).click()
+  await nextPageReq
+  await expect(objectList.getByText("beta.txt")).toBeVisible()
+  await expect(objectList.getByText("alpha.txt")).toHaveCount(1)
+  await expect(objectList.getByText("dup-dir/")).toHaveCount(1)
+  await expect(page.getByRole("button", { name: "Load more" })).toHaveCount(0)
+})
+
+test("auditor on S3 browser sees read-only explanation with links to Buckets, Policies & holds, and Activity", async ({ page }) => {
+  await asRole(page, "auditor")
+  await page.goto("/data/explorer?realm=office")
+  await expect(page.getByRole("heading", { level: 1, name: "S3 browser", exact: true })).toBeVisible()
+  await expect(page.getByText("Opening an interactive S3 browser session requires operator write access.")).toBeVisible()
+  const main = page.getByRole("main")
+  await expect(main.getByRole("link", { name: "Buckets" })).toHaveAttribute("href", "/data/buckets?realm=office")
+  await expect(main.getByRole("link", { name: "Policies & holds" })).toHaveAttribute("href", "/data/policies?realm=office")
+  await expect(main.getByRole("link", { name: "Activity" })).toHaveAttribute("href", "/data/audit?realm=office")
 })

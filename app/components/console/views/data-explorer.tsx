@@ -106,6 +106,8 @@ function DataExplorer() {
           key={realmId}
           realmId={realmId}
           nodes={realmNodes}
+          clusterNodes={cluster.data?.nodes ?? []}
+          acls={aclList}
           registeredBuckets={bucketList}
           registeredBucketsPending={buckets.isPending}
           registeredBucketsError={Boolean(buckets.error)}
