@@ -1233,6 +1233,35 @@ export class IdpService {
     }
   }
 
+  private async clearStaleSourceIdpRuleId(
+    existing: Pick<
+      typeof realmPolicies.$inferSelect,
+      'id' | 'status' | 'sourceIdpRuleId' | 'updatedAt'
+    >,
+    mappingId: string,
+  ): Promise<void> {
+    if (existing.sourceIdpRuleId !== mappingId) return;
+    const [cleared] = await this.db
+      .update(realmPolicies)
+      .set({ sourceIdpRuleId: null, updatedAt: new Date() })
+      .where(
+        and(
+          eq(realmPolicies.id, existing.id),
+          eq(realmPolicies.sourceIdpRuleId, mappingId),
+          eq(realmPolicies.status, existing.status),
+          existing.updatedAt instanceof Date
+            ? eq(realmPolicies.updatedAt, existing.updatedAt)
+            : undefined,
+        ),
+      )
+      .returning({ id: realmPolicies.id });
+    if (!cleared) {
+      throw new ConflictException(
+        'Policy changed concurrently; please refresh and retry.',
+      );
+    }
+  }
+
   async updateMapping(
     id: string,
     dto: UpdateIdpPolicyMappingDto,
@@ -1297,110 +1326,98 @@ export class IdpService {
       mapping.targetKey,
     );
     return this.turns.run(lockKey, async () => {
-      const { existing, clearPointer } = await this.withOptimisticPolicyRetry(
-        async () => {
-          const [current] = await this.db
-            .select()
-            .from(realmPolicies)
-            .where(
-              and(
-                eq(realmPolicies.realmId, mapping.realmId),
-                eq(realmPolicies.kind, policyKind),
-                eq(realmPolicies.targetKey, mapping.targetKey),
-                inArray(realmPolicies.status, ['active', 'paused']),
-              ),
-            )
-            .limit(1);
-          if (!current) {
-            return { existing: undefined, clearPointer: false };
-          }
-          if (current.status === 'paused') {
-            throw new ConflictException(
-              'Cannot delete mapping while its target policy is paused; resume or remove the policy first.',
-            );
-          }
-          const expectedUpdatedAt =
-            current.updatedAt instanceof Date ? current.updatedAt : undefined;
-          let planAction: 'noop' | 'update' | 'delete';
-          if (mapping.targetKind === 'data-acl') {
-            const spec = current.spec as unknown as DataAclSpec;
-            const orig = Array.isArray(spec.rules) ? spec.rules : [];
-            const plan = planMappingRuleRemoval({
-              origRules: orig,
-              rulePrefix,
-              defaultDeny: spec.defaultDeny !== false,
-              sourceIdpRuleId: current.sourceIdpRuleId,
-              mappingId: mapping.id,
-              policyLabel: 'data ACL',
-            });
-            planAction = plan.action;
-            if (plan.action === 'delete') {
-              await this.dataNodes.deleteAcl(
-                mapping.realmId,
-                current.id,
-                actor,
-                expectedUpdatedAt,
-              );
-            } else if (plan.action === 'update') {
-              await this.dataNodes.updateAcl(
-                mapping.realmId,
-                current.id,
-                { spec: { ...spec, rules: plan.rules } },
-                actor,
-                true,
-                expectedUpdatedAt,
-              );
-            }
-          } else {
-            const orig = Array.isArray(current.spec.rules)
-              ? (current.spec.rules as Array<Record<string, unknown>>)
-              : [];
-            const plan = planMappingRuleRemoval({
-              origRules: orig,
-              rulePrefix,
-              defaultDeny: current.spec.defaultDeny !== false,
-              sourceIdpRuleId: current.sourceIdpRuleId,
-              mappingId: mapping.id,
-              policyLabel: 'network rules policy',
-            });
-            planAction = plan.action;
-            if (plan.action === 'delete') {
-              await this.policies.remove(
-                mapping.realmId,
-                current.id,
-                actor,
-                true,
-                expectedUpdatedAt,
-              );
-            } else if (plan.action === 'update') {
-              await this.policies.update(
-                mapping.realmId,
-                current.id,
-                { spec: { ...current.spec, rules: plan.rules } },
-                actor,
-                true,
-                false,
-                expectedUpdatedAt,
-              );
-            }
-          }
-          // updateAcl / policies.update clear sourceIdpRuleId atomically inside
-          // their own UPDATE; only clear here on noop when a stale pointer exists.
-          return { existing: current, clearPointer: planAction === 'noop' };
-        },
-      );
-
-      if (existing && clearPointer && existing.sourceIdpRuleId === mapping.id) {
-        await this.db
-          .update(realmPolicies)
-          .set({ sourceIdpRuleId: null })
+      await this.withOptimisticPolicyRetry(async () => {
+        const [current] = await this.db
+          .select()
+          .from(realmPolicies)
           .where(
             and(
-              eq(realmPolicies.id, existing.id),
-              eq(realmPolicies.sourceIdpRuleId, mapping.id),
+              eq(realmPolicies.realmId, mapping.realmId),
+              eq(realmPolicies.kind, policyKind),
+              eq(realmPolicies.targetKey, mapping.targetKey),
+              inArray(realmPolicies.status, ['active', 'paused']),
             ),
+          )
+          .limit(1);
+        if (!current) {
+          return;
+        }
+        if (current.status === 'paused') {
+          throw new ConflictException(
+            'Cannot delete mapping while its target policy is paused; resume or remove the policy first.',
           );
-      }
+        }
+        const expectedUpdatedAt =
+          current.updatedAt instanceof Date ? current.updatedAt : undefined;
+        let planAction: 'noop' | 'update' | 'delete';
+        if (mapping.targetKind === 'data-acl') {
+          const spec = current.spec as unknown as DataAclSpec;
+          const orig = Array.isArray(spec.rules) ? spec.rules : [];
+          const plan = planMappingRuleRemoval({
+            origRules: orig,
+            rulePrefix,
+            defaultDeny: spec.defaultDeny !== false,
+            sourceIdpRuleId: current.sourceIdpRuleId,
+            mappingId: mapping.id,
+            policyLabel: 'data ACL',
+          });
+          planAction = plan.action;
+          if (plan.action === 'delete') {
+            await this.dataNodes.deleteAcl(
+              mapping.realmId,
+              current.id,
+              actor,
+              expectedUpdatedAt,
+            );
+          } else if (plan.action === 'update') {
+            await this.dataNodes.updateAcl(
+              mapping.realmId,
+              current.id,
+              { spec: { ...spec, rules: plan.rules } },
+              actor,
+              true,
+              expectedUpdatedAt,
+            );
+          }
+        } else {
+          const orig = Array.isArray(current.spec.rules)
+            ? (current.spec.rules as Array<Record<string, unknown>>)
+            : [];
+          const plan = planMappingRuleRemoval({
+            origRules: orig,
+            rulePrefix,
+            defaultDeny: current.spec.defaultDeny !== false,
+            sourceIdpRuleId: current.sourceIdpRuleId,
+            mappingId: mapping.id,
+            policyLabel: 'network rules policy',
+          });
+          planAction = plan.action;
+          if (plan.action === 'delete') {
+            await this.policies.remove(
+              mapping.realmId,
+              current.id,
+              actor,
+              true,
+              expectedUpdatedAt,
+            );
+          } else if (plan.action === 'update') {
+            await this.policies.update(
+              mapping.realmId,
+              current.id,
+              { spec: { ...current.spec, rules: plan.rules } },
+              actor,
+              true,
+              false,
+              expectedUpdatedAt,
+            );
+          }
+        }
+        // updateAcl / policies.update clear sourceIdpRuleId atomically inside
+        // their own UPDATE; only clear here on noop when a stale pointer exists.
+        if (planAction === 'noop') {
+          await this.clearStaleSourceIdpRuleId(current, mapping.id);
+        }
+      });
 
       const [deleted] = await this.db
         .delete(idpPolicyMappings)
@@ -1547,17 +1564,7 @@ export class IdpService {
                 ? existing.updatedAt
                 : undefined;
             if (plan.action === 'noop') {
-              if (existing.sourceIdpRuleId === mapping.id) {
-                await this.db
-                  .update(realmPolicies)
-                  .set({ sourceIdpRuleId: null })
-                  .where(
-                    and(
-                      eq(realmPolicies.id, existing.id),
-                      eq(realmPolicies.sourceIdpRuleId, mapping.id),
-                    ),
-                  );
-              }
+              await this.clearStaleSourceIdpRuleId(existing, mapping.id);
               return;
             }
             if (plan.action === 'delete') {
@@ -1665,17 +1672,7 @@ export class IdpService {
                 ? existing.updatedAt
                 : undefined;
             if (plan.action === 'noop') {
-              if (existing.sourceIdpRuleId === mapping.id) {
-                await this.db
-                  .update(realmPolicies)
-                  .set({ sourceIdpRuleId: null })
-                  .where(
-                    and(
-                      eq(realmPolicies.id, existing.id),
-                      eq(realmPolicies.sourceIdpRuleId, mapping.id),
-                    ),
-                  );
-              }
+              await this.clearStaleSourceIdpRuleId(existing, mapping.id);
               return;
             }
             if (plan.action === 'delete') {

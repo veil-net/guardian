@@ -177,7 +177,7 @@ export class IdpEventsService {
                 if (!g || typeof g !== 'object') return '';
                 const rec = g as Record<string, unknown>;
                 const raw =
-                  typeof rec.display === 'string'
+                  typeof rec.display === 'string' && rec.display.trim()
                     ? rec.display.trim()
                     : typeof rec.value === 'string'
                       ? rec.value.trim()

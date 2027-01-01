@@ -1160,6 +1160,87 @@ describe('IdP enforcement retry after transient failure', () => {
     expect(link.groups).toEqual(['secops']);
   });
 
+  it('falls back to SCIM group value when display is empty or whitespace-only', async () => {
+    const connector = {
+      id: '11111111-1111-4111-8111-111111111111',
+      name: 'corp-scim-blank-display',
+      kind: 'scim',
+      enabled: true,
+      issuerUrl: null,
+      tenantId: null,
+      graphBaseUrl: null,
+      jwksUrl: null,
+      clientId: null,
+      sealedClientSecret: null,
+      sealedWebhookSecret: null,
+      sealedScimToken: 'sealed-scim',
+      failMode: 'fail-open-offline',
+      autoQuarantineOnNonCompliant: true,
+      autoBlockOnRevoke: false,
+      autoRotateKeysOnRevoke: false,
+      lastSyncAt: null,
+      lastSyncStatus: null,
+      lastSyncError: null,
+      syncCursor: null,
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    };
+    const link = {
+      id: '22222222-2222-4222-8222-222222222222',
+      connectorId: connector.id,
+      realmId: '33333333-3333-4333-8333-333333333333',
+      nodeId: '44444444-4444-4444-8444-444444444444',
+      externalUserId: 'u-scim-blank',
+      userDisabled: false,
+      revocationEnforcementPending: false,
+      postureEnforcementPending: false,
+      groups: [] as string[],
+      upn: 'u@example.com',
+    };
+    const idpMock = {
+      assertEnabled: () => undefined,
+      getConnectorRow: () => Promise.resolve(connector),
+      openSecret: () => 'scim-secret-token',
+    } as unknown as IdpService;
+    const db = {
+      select: () => ({
+        from: () => ({
+          where: () => Promise.resolve([{ ...link }]),
+        }),
+      }),
+      update: () => ({
+        set: (patch: Record<string, unknown>) => {
+          Object.assign(link, patch);
+          return { where: () => Promise.resolve(undefined) };
+        },
+      }),
+    } as unknown as Database;
+
+    const svc = new IdpEventsService(
+      db,
+      idpMock,
+      {} as RealmControlService,
+      {} as JitService,
+      {
+        record: jest.fn(() => Promise.resolve()),
+      } as unknown as ControlEventsService,
+    );
+
+    const res = await svc.ingestScimUser(
+      connector.id,
+      'Bearer scim-secret-token',
+      {
+        id: 'u-scim-blank',
+        groups: [
+          { display: '', value: 'secops' },
+          { display: '   ', value: 'finance' },
+        ],
+      },
+    );
+    expect(res.updatedLinks).toBe(1);
+    expect(link.groups).toEqual(['secops', 'finance']);
+  });
+
   it('commits userDisabled and non_compliant immediately with *EnforcementPending=true on transient sync failure and retries on next sync', async () => {
     const connector = {
       id: '11111111-1111-4111-8111-111111111111',
@@ -5924,20 +6005,90 @@ describe('IdP upsertIdentityLink pending flags and cae_revoked re-enforcement', 
       },
     } as unknown as ConfigService;
 
+    const evalPolicyWhere = (
+      cond: SQL,
+      row: RealmPolicyRow,
+    ): { matches: boolean; checkedCols: Set<string> } => {
+      const { sql: whereSql, params } = pgDialect.sqlToQuery(cond);
+      const checkedCols = new Set<string>();
+      const parts = whereSql
+        .replace(/^\((.*)\)$/, '$1')
+        .split(/\s+and\s+/i)
+        .map((p) => p.trim());
+      let matches = true;
+      for (const part of parts) {
+        const m = part.match(
+          /^"realm_policies"\."([a-z0-9_]+)"\s*=\s*\$(\d+)$/,
+        );
+        if (!m) {
+          throw new Error(`Unrecognized realmPolicies WHERE clause: ${part}`);
+        }
+        const col = m[1];
+        const val = params[Number(m[2]) - 1];
+        checkedCols.add(col);
+        if (col === 'id') {
+          if (row.id !== val) matches = false;
+        } else if (col === 'source_idp_rule_id') {
+          if (row.sourceIdpRuleId !== val) matches = false;
+        } else if (col === 'status') {
+          if (row.status !== val) matches = false;
+        } else if (col === 'updated_at') {
+          const expectedMs =
+            val instanceof Date
+              ? val.getTime()
+              : typeof val === 'string'
+                ? Date.parse(val)
+                : NaN;
+          if (
+            !(row.updatedAt instanceof Date) ||
+            row.updatedAt.getTime() !== expectedMs
+          ) {
+            matches = false;
+          }
+        } else {
+          throw new Error(`Unrecognized realmPolicies column: ${col}`);
+        }
+      }
+      return { matches, checkedCols };
+    };
+
     const makeFixture = (
       mapping: typeof netMapping | typeof aclMapping,
       policy: RealmPolicyRow,
+      beforeUpdate?: (attempt: number) => void,
     ) => {
       const updatedTables: unknown[] = [];
+      const checkedColsHistory: Array<Set<string>> = [];
+      const patches: Array<Record<string, unknown>> = [];
+      let updateAttempt = 0;
       const dbUpdate = jest.fn((table: unknown) => {
         updatedTables.push(table);
         return {
           set: (patch: Record<string, unknown>) => ({
-            where: () => {
-              if (table === realmPolicies && 'sourceIdpRuleId' in patch) {
-                policy.sourceIdpRuleId = patch.sourceIdpRuleId as string | null;
+            where: (cond: SQL) => {
+              let result: Array<{ id: string }> = [];
+              if (table === realmPolicies) {
+                updateAttempt += 1;
+                beforeUpdate?.(updateAttempt);
+                const { matches, checkedCols } = evalPolicyWhere(cond, policy);
+                checkedColsHistory.push(checkedCols);
+                patches.push(patch);
+                if (matches) {
+                  if ('sourceIdpRuleId' in patch) {
+                    policy.sourceIdpRuleId = patch.sourceIdpRuleId as
+                      string | null;
+                  }
+                  if (patch.updatedAt instanceof Date) {
+                    policy.updatedAt = patch.updatedAt;
+                  }
+                  result = [{ id: policy.id }];
+                }
               }
-              return Promise.resolve(undefined);
+              const promise = Promise.resolve(result) as Promise<
+                Array<{ id: string }>
+              > & { returning: () => Promise<Array<{ id: string }>> };
+              promise.returning = () => Promise.resolve(result);
+              return promise;
             },
           }),
         };
@@ -5954,7 +6105,7 @@ describe('IdP upsertIdentityLink pending flags and cae_revoked re-enforcement', 
               return { where: () => Promise.resolve([]) };
             }
             return {
-              where: () => ({ limit: () => Promise.resolve([policy]) }),
+              where: () => ({ limit: () => Promise.resolve([{ ...policy }]) }),
             };
           },
         }),
@@ -5965,7 +6116,7 @@ describe('IdP upsertIdentityLink pending flags and cae_revoked re-enforcement', 
           }),
         }),
       } as unknown as Database;
-      return { db, updatedTables };
+      return { db, updatedTables, checkedColsHistory, patches };
     };
 
     const netPolicy = makePolicy('rules', '');
@@ -5988,9 +6139,14 @@ describe('IdP upsertIdentityLink pending flags and cae_revoked re-enforcement', 
     );
     expect(netUpdate).not.toHaveBeenCalled();
     expect(netPolicy.sourceIdpRuleId).toBeNull();
+    expect(netPolicy.updatedAt.getTime()).toBeGreaterThan(now.getTime());
     expect(
       netFix.updatedTables.filter((t) => t === realmPolicies),
     ).toHaveLength(1);
+    expect(netFix.checkedColsHistory[0]).toEqual(
+      new Set(['id', 'source_idp_rule_id', 'status', 'updated_at']),
+    );
+    expect(netFix.patches[0].updatedAt).toBeInstanceOf(Date);
 
     const aclPolicy = makePolicy('data-acl', 'backups');
     const aclUpdate = jest.fn();
@@ -6015,9 +6171,14 @@ describe('IdP upsertIdentityLink pending flags and cae_revoked re-enforcement', 
     );
     expect(aclUpdate).not.toHaveBeenCalled();
     expect(aclPolicy.sourceIdpRuleId).toBeNull();
+    expect(aclPolicy.updatedAt.getTime()).toBeGreaterThan(now.getTime());
     expect(
       aclFix.updatedTables.filter((t) => t === realmPolicies),
     ).toHaveLength(1);
+    expect(aclFix.checkedColsHistory[0]).toEqual(
+      new Set(['id', 'source_idp_rule_id', 'status', 'updated_at']),
+    );
+    expect(aclFix.patches[0].updatedAt).toBeInstanceOf(Date);
 
     // deleteMapping noop with stale sourceIdpRuleId clears pointer without calling update
     const delNoopPolicy = makePolicy('rules', '');
@@ -6043,9 +6204,301 @@ describe('IdP upsertIdentityLink pending flags and cae_revoked re-enforcement', 
     });
     expect(delNoopUpdate).not.toHaveBeenCalled();
     expect(delNoopPolicy.sourceIdpRuleId).toBeNull();
+    expect(delNoopPolicy.updatedAt.getTime()).toBeGreaterThan(now.getTime());
     expect(
       delNoopFix.updatedTables.filter((t) => t === realmPolicies),
     ).toHaveLength(1);
+    expect(delNoopFix.checkedColsHistory[0]).toEqual(
+      new Set(['id', 'source_idp_rule_id', 'status', 'updated_at']),
+    );
+    expect(delNoopFix.patches[0].updatedAt).toBeInstanceOf(Date);
+
+    // Concurrent pointer change to MAP_B preserves MAP_B across all three noop paths.
+    const mapB = 'BBBBBBBB-2222-4222-8222-222222222222';
+    const later = new Date('2027-01-01T00:05:00.000Z');
+    const raceMapBNet = makePolicy('rules', '');
+    const raceMapBNetUpdate = jest.fn();
+    const raceMapBNetFix = makeFixture(netMapping, raceMapBNet, (attempt) => {
+      if (attempt === 1) {
+        raceMapBNet.sourceIdpRuleId = mapB;
+        raceMapBNet.updatedAt = later;
+      }
+    });
+    const raceMapBNetSvc = new IdpService(
+      raceMapBNetFix.db,
+      config,
+      {} as SealService,
+      {
+        update: raceMapBNetUpdate,
+        remove: jest.fn(),
+      } as unknown as PoliciesService,
+      {} as DataNodesService,
+      {
+        record: jest.fn(() => Promise.resolve()),
+      } as unknown as ControlEventsService,
+    );
+    await raceMapBNetSvc.compileMapping(
+      mapId,
+      { subject: 'admin', username: 'admin', sourceAddr: null },
+      false,
+    );
+    expect(raceMapBNet.sourceIdpRuleId).toBe(mapB);
+    expect(raceMapBNetUpdate).not.toHaveBeenCalled();
+
+    const raceMapBAcl = makePolicy('data-acl', 'backups');
+    const raceMapBAclUpdate = jest.fn();
+    const raceMapBAclFix = makeFixture(aclMapping, raceMapBAcl, (attempt) => {
+      if (attempt === 1) {
+        raceMapBAcl.sourceIdpRuleId = mapB;
+        raceMapBAcl.updatedAt = later;
+      }
+    });
+    const raceMapBAclSvc = new IdpService(
+      raceMapBAclFix.db,
+      config,
+      {} as SealService,
+      {} as PoliciesService,
+      {
+        updateAcl: raceMapBAclUpdate,
+        deleteAcl: jest.fn(),
+      } as unknown as DataNodesService,
+      {
+        record: jest.fn(() => Promise.resolve()),
+      } as unknown as ControlEventsService,
+    );
+    await raceMapBAclSvc.compileMapping(
+      mapId,
+      { subject: 'admin', username: 'admin', sourceAddr: null },
+      false,
+    );
+    expect(raceMapBAcl.sourceIdpRuleId).toBe(mapB);
+    expect(raceMapBAclUpdate).not.toHaveBeenCalled();
+
+    const raceMapBDel = makePolicy('rules', '');
+    const raceMapBDelUpdate = jest.fn();
+    const raceMapBDelFix = makeFixture(netMapping, raceMapBDel, (attempt) => {
+      if (attempt === 1) {
+        raceMapBDel.sourceIdpRuleId = mapB;
+        raceMapBDel.updatedAt = later;
+      }
+    });
+    const raceMapBDelSvc = new IdpService(
+      raceMapBDelFix.db,
+      config,
+      {} as SealService,
+      {
+        update: raceMapBDelUpdate,
+        remove: jest.fn(),
+      } as unknown as PoliciesService,
+      {} as DataNodesService,
+      {
+        record: jest.fn(() => Promise.resolve()),
+      } as unknown as ControlEventsService,
+    );
+    await raceMapBDelSvc.deleteMapping(mapId, {
+      subject: 'admin',
+      username: 'admin',
+      sourceAddr: null,
+    });
+    expect(raceMapBDel.sourceIdpRuleId).toBe(mapB);
+    expect(raceMapBDelUpdate).not.toHaveBeenCalled();
+
+    // Concurrent updatedAt change + newly added idp-aaaaaaaa-1 rule causes retry (does not clear on stale snapshot).
+    const raceRuleNet = makePolicy('rules', '');
+    const raceRuleNetUpdate = jest.fn(() =>
+      Promise.resolve({ id: raceRuleNet.id }),
+    );
+    const raceRuleNetFix = makeFixture(netMapping, raceRuleNet, (attempt) => {
+      if (attempt === 1) {
+        raceRuleNet.updatedAt = later;
+        raceRuleNet.spec = {
+          defaultDeny: true,
+          rules: [
+            { id: 'idp-aaaaaaaa-1', action: 'allow' },
+            { id: 'idp-bbbbbbbb-1', action: 'allow' },
+          ],
+        };
+      }
+    });
+    const raceRuleNetSvc = new IdpService(
+      raceRuleNetFix.db,
+      config,
+      {} as SealService,
+      {
+        update: raceRuleNetUpdate,
+        remove: jest.fn(),
+      } as unknown as PoliciesService,
+      {} as DataNodesService,
+      {
+        record: jest.fn(() => Promise.resolve()),
+      } as unknown as ControlEventsService,
+    );
+    await raceRuleNetSvc.compileMapping(
+      mapId,
+      { subject: 'admin', username: 'admin', sourceAddr: null },
+      false,
+    );
+    expect(raceRuleNetUpdate).toHaveBeenCalledTimes(1);
+    expect(raceRuleNet.sourceIdpRuleId).toBe(mapId);
+
+    const raceRuleAcl = makePolicy('data-acl', 'backups');
+    const raceRuleAclUpdate = jest.fn(() =>
+      Promise.resolve({ id: raceRuleAcl.id }),
+    );
+    const raceRuleAclFix = makeFixture(aclMapping, raceRuleAcl, (attempt) => {
+      if (attempt === 1) {
+        raceRuleAcl.updatedAt = later;
+        raceRuleAcl.spec = {
+          defaultDeny: true,
+          rules: [
+            { id: 'idp-aaaaaaaa-1', action: 'allow' },
+            { id: 'idp-bbbbbbbb-1', action: 'allow' },
+          ],
+        };
+      }
+    });
+    const raceRuleAclSvc = new IdpService(
+      raceRuleAclFix.db,
+      config,
+      {} as SealService,
+      {} as PoliciesService,
+      {
+        updateAcl: raceRuleAclUpdate,
+        deleteAcl: jest.fn(),
+      } as unknown as DataNodesService,
+      {
+        record: jest.fn(() => Promise.resolve()),
+      } as unknown as ControlEventsService,
+    );
+    await raceRuleAclSvc.compileMapping(
+      mapId,
+      { subject: 'admin', username: 'admin', sourceAddr: null },
+      false,
+    );
+    expect(raceRuleAclUpdate).toHaveBeenCalledTimes(1);
+    expect(raceRuleAcl.sourceIdpRuleId).toBe(mapId);
+
+    const raceRuleDel = makePolicy('rules', '');
+    const raceRuleDelUpdate = jest.fn(() =>
+      Promise.resolve({ id: raceRuleDel.id }),
+    );
+    const raceRuleDelFix = makeFixture(netMapping, raceRuleDel, (attempt) => {
+      if (attempt === 1) {
+        raceRuleDel.updatedAt = later;
+        raceRuleDel.spec = {
+          defaultDeny: true,
+          rules: [
+            { id: 'idp-aaaaaaaa-1', action: 'allow' },
+            { id: 'idp-bbbbbbbb-1', action: 'allow' },
+          ],
+        };
+      }
+    });
+    const raceRuleDelSvc = new IdpService(
+      raceRuleDelFix.db,
+      config,
+      {} as SealService,
+      {
+        update: raceRuleDelUpdate,
+        remove: jest.fn(),
+      } as unknown as PoliciesService,
+      {} as DataNodesService,
+      {
+        record: jest.fn(() => Promise.resolve()),
+      } as unknown as ControlEventsService,
+    );
+    await raceRuleDelSvc.deleteMapping(mapId, {
+      subject: 'admin',
+      username: 'admin',
+      sourceAddr: null,
+    });
+    expect(raceRuleDelUpdate).toHaveBeenCalledTimes(1);
+    expect(raceRuleDel.sourceIdpRuleId).toBe(mapId);
+
+    // Concurrent status='paused' (even with unchanged updatedAt) causes retry and throws 409 without clearing pointer.
+    const racePausedNet = makePolicy('rules', '');
+    const racePausedNetFix = makeFixture(
+      netMapping,
+      racePausedNet,
+      (attempt) => {
+        if (attempt === 1) racePausedNet.status = 'paused';
+      },
+    );
+    const racePausedNetSvc = new IdpService(
+      racePausedNetFix.db,
+      config,
+      {} as SealService,
+      { update: jest.fn(), remove: jest.fn() } as unknown as PoliciesService,
+      {} as DataNodesService,
+      {
+        record: jest.fn(() => Promise.resolve()),
+      } as unknown as ControlEventsService,
+    );
+    await expect(
+      racePausedNetSvc.compileMapping(
+        mapId,
+        { subject: 'admin', username: 'admin', sourceAddr: null },
+        false,
+      ),
+    ).rejects.toThrow(ConflictException);
+    expect(racePausedNet.sourceIdpRuleId).toBe(mapId);
+
+    const racePausedAcl = makePolicy('data-acl', 'backups');
+    const racePausedAclFix = makeFixture(
+      aclMapping,
+      racePausedAcl,
+      (attempt) => {
+        if (attempt === 1) racePausedAcl.status = 'paused';
+      },
+    );
+    const racePausedAclSvc = new IdpService(
+      racePausedAclFix.db,
+      config,
+      {} as SealService,
+      {} as PoliciesService,
+      {
+        updateAcl: jest.fn(),
+        deleteAcl: jest.fn(),
+      } as unknown as DataNodesService,
+      {
+        record: jest.fn(() => Promise.resolve()),
+      } as unknown as ControlEventsService,
+    );
+    await expect(
+      racePausedAclSvc.compileMapping(
+        mapId,
+        { subject: 'admin', username: 'admin', sourceAddr: null },
+        false,
+      ),
+    ).rejects.toThrow(ConflictException);
+    expect(racePausedAcl.sourceIdpRuleId).toBe(mapId);
+
+    const racePausedDel = makePolicy('rules', '');
+    const racePausedDelFix = makeFixture(
+      netMapping,
+      racePausedDel,
+      (attempt) => {
+        if (attempt === 1) racePausedDel.status = 'paused';
+      },
+    );
+    const racePausedDelSvc = new IdpService(
+      racePausedDelFix.db,
+      config,
+      {} as SealService,
+      { update: jest.fn(), remove: jest.fn() } as unknown as PoliciesService,
+      {} as DataNodesService,
+      {
+        record: jest.fn(() => Promise.resolve()),
+      } as unknown as ControlEventsService,
+    );
+    await expect(
+      racePausedDelSvc.deleteMapping(mapId, {
+        subject: 'admin',
+        username: 'admin',
+        sourceAddr: null,
+      }),
+    ).rejects.toThrow(ConflictException);
+    expect(racePausedDel.sourceIdpRuleId).toBe(mapId);
 
     // deleteMapping on an uppercase-ID mapping with lowercase rule id must match and update (no stale post-update db.update)
     const upperPolicy: RealmPolicyRow = {
